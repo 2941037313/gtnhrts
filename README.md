@@ -1,0 +1,85 @@
+# GTNH RTS Commander (`gtnhrts`)
+
+> Pure client-side RTS automation, multi-stage crafting, 3D building, Tinkers' Construct & OreSim mod for **Minecraft 1.7.10 / GregTech: New Horizons (GTNH) 2.9.0** (Java 17–26).
+> 面向 **GT: New Horizons 2.9.0**（Java 17–26）的纯客户端 RTS 自动化指挥、多阶段合成、3D 上帝视角建造与种子雷达模组。
+
+[![Build & Test](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](LICENSE)
+
+---
+
+## 核心特性 / Key Features
+
+- **纯客户端免服务端依赖**：无任何服务端类/发包耦合，所有自动化均通过原版玩家点击与界面协议完成。
+- **多阶段全自动合成调度（Production Planner & Queue）**
+  - 自动解析 GT5u 单方块/多方块机器、工作台、熔炉（含 GTNH 削弱燃料计算）、匠魂（模具台 / 部件加工台 / 冶炼炉 / 铸造）、Railcraft 焦炉等多级前置。
+  - 支持任务运行中无损追加排队并自动衔接、缺料立即提示（不盲目巡箱）、无线 AE2 终端直读、支持多方块预览与一键打包建造。
+- **NEI 深度联动**
+  - 配方界面 `[R]` 按钮在 NEI 上层直接弹出轻量化选数浮窗；支持直接钉选指定机器配方、快捷加入队列。
+- **3D RTS 上帝视角建造（内置 Hcrab / RTSbuilding）**
+  - 按 `G` 进入俯视 3D 建造空间：单方块/多方块全息投影预览（支持 `R` 旋转、`P` 钉选、连点堆叠）、安全 1×1 防误拆拆除队列、主动框选与箱子读取白/黑/被动产线名单联动。
+- **生态与辅助子系统**
+  - **CropsNH 农业育种 & 林业/Gendustry 养蜂**、**Thaumcraft 4 研究台自动解题**。
+  - **OreSim & SeedCracker 矿脉/油田雷达**：实时预测与辅助定位矿脉。
+  - **本地 HTTP+JSON AI API（端口 `127.0.0.1:25575`）**：参见 [UI_API_REFERENCE.md](UI_API_REFERENCE.md)。
+
+---
+
+## 运行环境与安装 / Requirements & Installation
+
+- **游戏版本**：Minecraft 1.7.10 — **GTNH 2.9.0**（LWJGL3ify / Java 17–26）
+- **安装方式**：下载构建产物 `gtnhrts-<version>.jar`，放入 `.minecraft/mods/` 目录即可（纯客户端，无需服务端安装）。
+
+---
+
+## 从源码构建与测试 / Build & Headless Tests
+
+需要 **JDK 17**（Gradle Toolchain 与 Mixin 注解处理器已固定为 Java 17）：
+
+```bash
+# Linux / macOS
+./gradlew test build --no-daemon
+
+# Windows PowerShell
+.\gradlew.bat test build --no-daemon
+```
+
+- 构建产物输出在 `build/libs/gtnhrts-0.1.0.jar`。
+- `src/test/java` 下的 JUnit 5 测试为**无头纯 Java 回归测试**，可在无 Minecraft 客户端环境下毫秒级跑完规划器、队列调度、寻路、燃油数学、多方块模板与 HTTP API 集成测试。
+
+---
+
+## 仓库目录结构 / Repository Structure
+
+```text
+gtnhrts/
+├── src/main/java/com/gtnhrts/       # 核心纯客户端自动化、规划、NEI、OreSim、UI、Mixins
+├── src/main/java/com/rtsbuilding/   # 内置 RTS Building: Build From Above 3D 视角与投影建造核心
+├── src/uiCore/ & src/uiKit/         # Liquid Glass UI 渲染引擎与组件库
+├── src/main/resources/              # Mixin 配置、mcmod.info、zh_CN / en_US 本地化文件
+├── src/test/java/com/gtnhrts/       # 无头 JUnit 5 回归测试套件
+├── ui-template/                     # UI 设计稿原型与样式参考
+└── UI_API_REFERENCE.md              # UI & HTTP API 接口参考文档
+```
+
+---
+
+## 反馈 Bug 与参与贡献 / Bug Reports & Contributing
+
+欢迎通过 GitHub **Issues** 提交 Bug 复现、优化建议或直接提交 **Pull Request**！
+
+- 提交 Bug 时，请尽量使用 Issue 模板并提供：
+  1. GTNH 版本及 `gtnhrts` JAR 版本/构建 SHA；
+  2. `logs/fml-client-latest.log` 相关片段；
+  3. 触发步骤（配方/机器/坐标/截图或短视频）。
+- 提交 PR 前的规范与约束检查清单请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+---
+
+## 开源协议与致谢 / License & Credits
+
+- 本项目采用 **GNU Lesser General Public License v3.0 (LGPL-3.0)** 开源，详见 [LICENSE](LICENSE)。选用 LGPL-3.0 以保持与内置的 [Hcrab/RTSbuilding](https://github.com/Hcrab/RTSbuilding)（LGPL-3.0）及 GTNH 官方社区协议完全兼容。
+- **Credits**：
+  - [Hcrab / JerryLunar](https://github.com/Hcrab/RTSbuilding) — 原版 *RTS Building: Build From Above* 模组与俯视建造设计；
+  - [GTNewHorizons](https://github.com/GTNewHorizons) — GTNH 2.9.0 整合包、Forge/Mixin/RFB 构建链与开源社区；
+  - [Kiwi233/Translation-of-GTNH](https://github.com/Kiwi233/Translation-of-GTNH) — GTNH 中文译名参考标准。

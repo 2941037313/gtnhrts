@@ -1,0 +1,530 @@
+package com.gtnhrts.ai;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.Tags;
+import com.gtnhrts.api.ui.AiChatLog;
+import com.gtnhrts.api.ui.AiUiApi;
+import com.gtnhrts.api.ui.UiActionResult;
+import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import cpw.mods.fml.common.gameevent.TickEvent;
+import net.minecraft.client.Minecraft;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+/**
+ * Central pure-client AI coordinator backing {@link AiUiApi} and {@link AiLocalApiServer}.
+ *
+ * <p>No chat commands are registered — all player interaction is driven cleanly through
+ * {@link com.gtnhrts.api.ui.RtsUiApi#ai()} or the localhost HTTP+JSON API.</p>
+ */
+public final class AiAgentController {
+    private static final AiAgentController INSTANCE = new AiAgentController();
+    private static final int MAX_HISTORY_MESSAGES = 16;
+    private static final int MAX_UI_CHAT_MESSAGES = 200;
+
+    private final ConcurrentLinkedQueue<Runnable> clientThreadQueue = new ConcurrentLinkedQueue<>();
+    private final Deque<JsonObject> chatHistory = new ArrayDeque<>();
+    private final AiChatLog uiChatLog = new AiChatLog(MAX_UI_CHAT_MESSAGES);
+    private final CopyOnWriteArrayList<AiUiApi.AiUiListener> listeners = new CopyOnWriteArrayList<>();
+    private final AtomicBoolean busy = new AtomicBoolean(false);
+    private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
+    private final ExecutorService aiExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "gtnhrts-ai-agent");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ExecutorService probeExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "gtnhrts-ai-probe");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private volatile Thread clientThreadRef;
+    private volatile String activePhase = "";
+    private volatile Future<?> activeFuture;
+    private AiLocalApiServer localServer;
+
+    private AiAgentController() {}
+
+    public static AiAgentController get() {
+        return INSTANCE;
+    }
+
+    public boolean isBusy() {
+        return busy.get();
+    }
+
+    public String getActivePhase() {
+        return activePhase;
+    }
+
+    public AiChatLog getUiChatLog() {
+        return uiChatLog;
+    }
+
+    public void addUiListener(AiUiApi.AiUiListener listener) {
+        if (listener != null && !listeners.contains(listener)) {
+            listeners.add(listener);
+        }
+    }
+
+    public void removeUiListener(AiUiApi.AiUiListener listener) {
+        if (listener != null) {
+            listeners.remove(listener);
+        }
+    }
+
+    public synchronized void clearHistory() {
+        chatHistory.clear();
+        uiChatLog.clear();
+        postToClientThread(() -> {
+            for (AiUiApi.AiUiListener l : listeners) {
+                try {
+                    l.onHistoryCleared();
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    public synchronized int getHistoryMessageCount() {
+        return chatHistory.size();
+    }
+
+    public synchronized List<JsonObject> getHistorySnapshot() {
+        return new ArrayList<>(chatHistory);
+    }
+
+    public AiChatLog.Message appendSystemNotice(String text) {
+        if (text == null || text.trim().isEmpty()) return null;
+        AiChatLog.Message msg = uiChatLog.append(AiChatLog.Role.SYSTEM, text.trim());
+        notifyMessageAdded(msg);
+        return msg;
+    }
+
+    public boolean isLocalServerRunning() {
+        return localServer != null && localServer.isRunning();
+    }
+
+    public int getLocalServerPort() {
+        return localServer != null ? localServer.getBoundPort() : -1;
+    }
+
+    public void startLocalServerIfEnabled() {
+        if (!RtsConfig.aiLocalServerEnabled) {
+            stopLocalServer();
+            return;
+        }
+        restartLocalServer(true, RtsConfig.aiLocalServerPort, RtsConfig.aiLocalServerToken);
+    }
+
+    public synchronized boolean restartLocalServer(boolean enabled, int port, String token) {
+        RtsConfig.aiLocalServerEnabled = enabled;
+        RtsConfig.aiLocalServerPort = Math.max(1024, Math.min(65535, port));
+        RtsConfig.aiLocalServerToken = token != null ? token.trim() : "";
+        RtsConfig.save();
+
+        stopLocalServer();
+        boolean ok = true;
+        if (!enabled) {
+            GtnhRtsMod.LOG.info("[AI] Local AI HTTP server disabled.");
+        } else {
+            try {
+                AiLocalApiServer srv = new AiLocalApiServer(new AiLocalApiServer.Backend() {
+                    @Override
+                    public boolean isInWorld() {
+                        Minecraft mc = Minecraft.getMinecraft();
+                        return mc != null && mc.thePlayer != null && mc.theWorld != null;
+                    }
+
+                    @Override
+                    public String getModVersion() {
+                        return Tags.VERSION;
+                    }
+
+                    @Override
+                    public String executeTool(String toolName, JsonObject arguments) {
+                        return executeToolOnClientThread(toolName, arguments);
+                    }
+
+                    @Override
+                    public JsonObject handleChat(String message) {
+                        OpenAiCompatClient.ChatOutcome outcome = askBlocking(message);
+                        JsonObject out = new JsonObject();
+                        out.addProperty("ok", outcome.success);
+                        out.addProperty("reply", outcome.reply);
+                        if (!outcome.error.isEmpty()) out.addProperty("error", outcome.error);
+                        JsonArray arr = new JsonArray();
+                        for (OpenAiCompatClient.ExecutedTool et : outcome.executedTools) {
+                            JsonObject to = new JsonObject();
+                            to.addProperty("name", et.name);
+                            to.addProperty("arguments", et.argumentsJson);
+                            to.addProperty("result", et.resultJson);
+                            arr.add(to);
+                        }
+                        out.add("executedTools", arr);
+                        return out;
+                    }
+                });
+                srv.start(RtsConfig.aiLocalServerPort, RtsConfig.aiLocalServerToken);
+                localServer = srv;
+                Runtime.getRuntime().addShutdownHook(new Thread(this::stopLocalServer, "gtnhrts-ai-http-shutdown"));
+                GtnhRtsMod.LOG.info("[AI] Local AI HTTP+JSON API listening on http://127.0.0.1:{}/api/v1 (auth={})",
+                        srv.getBoundPort(), !RtsConfig.aiLocalServerToken.isEmpty());
+            } catch (Throwable t) {
+                GtnhRtsMod.LOG.warn("[AI] Failed to start local AI HTTP server on 127.0.0.1:{}: {}",
+                        RtsConfig.aiLocalServerPort, t.toString());
+                ok = false;
+            }
+        }
+        notifyConfigChanged();
+        return ok;
+    }
+
+    public synchronized void stopLocalServer() {
+        if (localServer != null) {
+            localServer.stop();
+            localServer = null;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    //  Runtime Config Setters (persisted cleanly to config/gtnhrts.cfg for UI)
+    // -------------------------------------------------------------------------
+
+    public void setApiConfig(String baseUrl, String apiKey, String model) {
+        if (baseUrl != null && !baseUrl.trim().isEmpty()) {
+            RtsConfig.aiApiBaseUrl = baseUrl.trim();
+        }
+        if (apiKey != null) {
+            RtsConfig.aiApiKey = apiKey.trim();
+        }
+        if (model != null && !model.trim().isEmpty()) {
+            RtsConfig.aiModel = model.trim();
+        }
+        RtsConfig.save();
+        notifyConfigChanged();
+    }
+
+    public void updateFullLlmConfig(boolean apiEnabled,
+                                    String baseUrl,
+                                    String apiKey,
+                                    String model,
+                                    int maxToolRounds,
+                                    String systemPromptExtra) {
+        RtsConfig.aiApiEnabled = apiEnabled;
+        if (baseUrl != null && !baseUrl.trim().isEmpty()) {
+            RtsConfig.aiApiBaseUrl = baseUrl.trim();
+        }
+        if (apiKey != null) {
+            RtsConfig.aiApiKey = apiKey.trim();
+        }
+        if (model != null && !model.trim().isEmpty()) {
+            RtsConfig.aiModel = model.trim();
+        }
+        RtsConfig.aiMaxToolRounds = Math.max(1, Math.min(16, maxToolRounds));
+        RtsConfig.aiSystemPromptExtra = systemPromptExtra != null ? systemPromptExtra.trim() : "";
+        RtsConfig.save();
+        notifyConfigChanged();
+    }
+
+    public void notifyConfigChanged() {
+        postToClientThread(() -> {
+            AiUiApi.AiConfigSnapshot snap = AiUiApi.get().getConfig();
+            for (AiUiApi.AiUiListener l : listeners) {
+                try {
+                    l.onConfigChanged(snap);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    public String getMaskedApiKey() {
+        String key = OpenAiCompatClient.resolveEffectiveApiKey(RtsConfig.aiApiKey);
+        if (key.isEmpty()) return "(未配置)";
+        if (key.length() <= 8) return "****";
+        return key.substring(0, 4) + "..." + key.substring(key.length() - 4);
+    }
+
+    public boolean cancelCurrentRequest() {
+        if (!busy.get()) return false;
+        cancelRequested.set(true);
+        Future<?> fut = activeFuture;
+        if (fut != null) {
+            fut.cancel(true);
+        }
+        setBusyPhase(true, "正在取消...");
+        return true;
+    }
+
+    public void testConnectionAsync(Consumer<UiActionResult> onFinishedClientThread) {
+        final String url = RtsConfig.aiApiBaseUrl;
+        final String key = RtsConfig.aiApiKey;
+        final String model = RtsConfig.aiModel;
+        probeExecutor.submit(() -> {
+            OpenAiCompatClient.ConnectionTestResult res = OpenAiCompatClient.testConnection(url, key, model);
+            UiActionResult uiRes = res.ok
+                    ? UiActionResult.ok(res.message)
+                    : UiActionResult.fail("CONNECTION_FAILED", res.message);
+            if (onFinishedClientThread != null) {
+                postToClientThread(() -> onFinishedClientThread.accept(uiRes));
+            }
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    //  Async & Blocking AI Conversation Entrypoints
+    // -------------------------------------------------------------------------
+
+    /** Sends {@code userPrompt} asynchronously to the configured OpenAI-compatible AI model. */
+    public boolean askAsync(String userPrompt, Consumer<OpenAiCompatClient.ChatOutcome> onFinishedClientThread) {
+        if (userPrompt == null || userPrompt.trim().isEmpty()) return false;
+        if (!RtsConfig.aiApiEnabled) {
+            OpenAiCompatClient.ChatOutcome err = new OpenAiCompatClient.ChatOutcome(
+                    false, "", "AI API 已在设置中禁用 (aiApiEnabled=false)", Collections.emptyList());
+            if (onFinishedClientThread != null) {
+                postToClientThread(() -> onFinishedClientThread.accept(err));
+            }
+            return false;
+        }
+        if (!busy.compareAndSet(false, true)) {
+            OpenAiCompatClient.ChatOutcome err = new OpenAiCompatClient.ChatOutcome(
+                    false, "", "AI 正在处理上一条指令，请稍候...", Collections.emptyList());
+            if (onFinishedClientThread != null) {
+                postToClientThread(() -> onFinishedClientThread.accept(err));
+            }
+            return false;
+        }
+        cancelRequested.set(false);
+        final String prompt = userPrompt.trim();
+        AiChatLog.Message userMsg = uiChatLog.append(AiChatLog.Role.USER, prompt);
+        notifyMessageAdded(userMsg);
+        setBusyPhase(true, "思考中...");
+
+        activeFuture = aiExecutor.submit(() -> {
+            OpenAiCompatClient.ChatOutcome outcome;
+            try {
+                outcome = runTurnInternal(prompt);
+            } catch (Throwable t) {
+                outcome = new OpenAiCompatClient.ChatOutcome(
+                        false, "", "AI 调用异常: " + t.getMessage(), Collections.emptyList());
+            } finally {
+                activeFuture = null;
+                busy.set(false);
+                cancelRequested.set(false);
+                setBusyPhase(false, "");
+            }
+            final OpenAiCompatClient.ChatOutcome finalOutcome = outcome;
+            recordOutcomeToUiLog(finalOutcome);
+            postToClientThread(() -> {
+                for (AiUiApi.AiUiListener l : listeners) {
+                    try {
+                        l.onTurnFinished(finalOutcome);
+                    } catch (Throwable ignored) {}
+                }
+                if (onFinishedClientThread != null) {
+                    onFinishedClientThread.accept(finalOutcome);
+                }
+            });
+        });
+        return true;
+    }
+
+    /** Blocking natural-language turn (used by local HTTP {@code POST /api/v1/chat}). */
+    public OpenAiCompatClient.ChatOutcome askBlocking(String userPrompt) {
+        if (userPrompt == null || userPrompt.trim().isEmpty()) {
+            return new OpenAiCompatClient.ChatOutcome(false, "", "Empty prompt", Collections.emptyList());
+        }
+        if (!RtsConfig.aiApiEnabled) {
+            return new OpenAiCompatClient.ChatOutcome(false, "", "aiApiEnabled=false", Collections.emptyList());
+        }
+        if (!busy.compareAndSet(false, true)) {
+            return new OpenAiCompatClient.ChatOutcome(false, "", "AI is busy processing another request", Collections.emptyList());
+        }
+        cancelRequested.set(false);
+        String prompt = userPrompt.trim();
+        AiChatLog.Message userMsg = uiChatLog.append(AiChatLog.Role.USER, prompt);
+        notifyMessageAdded(userMsg);
+        setBusyPhase(true, "思考中...");
+        try {
+            OpenAiCompatClient.ChatOutcome outcome = runTurnInternal(prompt);
+            recordOutcomeToUiLog(outcome);
+            postToClientThread(() -> {
+                for (AiUiApi.AiUiListener l : listeners) {
+                    try {
+                        l.onTurnFinished(outcome);
+                    } catch (Throwable ignored) {}
+                }
+            });
+            return outcome;
+        } finally {
+            busy.set(false);
+            cancelRequested.set(false);
+            setBusyPhase(false, "");
+        }
+    }
+
+    private OpenAiCompatClient.ChatOutcome runTurnInternal(String prompt) {
+        String liveCtx = runOnClientThreadBlocking(() ->
+                AiToolExecutor.buildCompactContextSummary(Minecraft.getMinecraft()), "未在世界中");
+        String systemPrompt = AiToolSchema.buildDefaultSystemPrompt(liveCtx, RtsConfig.aiSystemPromptExtra);
+        List<JsonObject> history = getHistorySnapshot();
+
+        OpenAiCompatClient.TurnListener progressListener = new OpenAiCompatClient.TurnListener() {
+            @Override
+            public void onPhaseChanged(String phaseText) {
+                setBusyPhase(true, phaseText);
+            }
+
+            @Override
+            public void onToolExecuted(OpenAiCompatClient.ExecutedTool et) {
+                AiChatLog.Message toolMsg = uiChatLog.appendToolCall(et.name, et.argumentsJson, et.resultJson);
+                notifyMessageAdded(toolMsg);
+                postToClientThread(() -> {
+                    for (AiUiApi.AiUiListener l : listeners) {
+                        try {
+                            l.onToolCalled(et.name, et.argumentsJson, et.resultJson);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+            }
+        };
+
+        OpenAiCompatClient.ChatOutcome outcome = OpenAiCompatClient.runConversation(
+                RtsConfig.aiApiBaseUrl,
+                RtsConfig.aiApiKey,
+                RtsConfig.aiModel,
+                systemPrompt,
+                history,
+                prompt,
+                RtsConfig.aiMaxToolRounds,
+                this::executeToolOnClientThread,
+                cancelRequested::get,
+                progressListener);
+
+        if (outcome.success && !outcome.reply.isEmpty()) {
+            synchronized (this) {
+                chatHistory.addLast(AiToolSchema.messageObj("user", prompt));
+                chatHistory.addLast(AiToolSchema.messageObj("assistant", outcome.reply));
+                while (chatHistory.size() > MAX_HISTORY_MESSAGES) {
+                    chatHistory.removeFirst();
+                }
+            }
+        }
+        return outcome;
+    }
+
+    private void recordOutcomeToUiLog(OpenAiCompatClient.ChatOutcome outcome) {
+        if (outcome == null) return;
+        if (outcome.success) {
+            AiChatLog.Message msg = uiChatLog.appendAssistant(outcome.reply, outcome.executedTools);
+            notifyMessageAdded(msg);
+        } else {
+            AiChatLog.Message msg = uiChatLog.append(AiChatLog.Role.ERROR, outcome.error);
+            notifyMessageAdded(msg);
+        }
+    }
+
+    private void setBusyPhase(boolean isBusy, String phase) {
+        String p = phase != null ? phase : "";
+        this.activePhase = p;
+        postToClientThread(() -> {
+            for (AiUiApi.AiUiListener l : listeners) {
+                try {
+                    l.onBusyStateChanged(isBusy, p);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private void notifyMessageAdded(AiChatLog.Message msg) {
+        if (msg == null) return;
+        postToClientThread(() -> {
+            for (AiUiApi.AiUiListener l : listeners) {
+                try {
+                    l.onMessageAdded(msg);
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    /** Executes {@code task} immediately if already on the Minecraft Client Thread, else queues it for next tick. */
+    public void postToClientThread(Runnable task) {
+        if (task == null) return;
+        if (Thread.currentThread() == clientThreadRef) {
+            try {
+                task.run();
+            } catch (Throwable t) {
+                GtnhRtsMod.LOG.error("[AI] Immediate client-thread task failed", t);
+            }
+        } else {
+            clientThreadQueue.add(task);
+        }
+    }
+
+    /** Thread-safe tool execution hopping onto the Minecraft Client Thread and waiting up to 10s. */
+    public String executeToolOnClientThread(String toolName, JsonObject args) {
+        if (Thread.currentThread() == clientThreadRef) {
+            return AiToolExecutor.executeOnClientThread(toolName, args);
+        }
+        return runOnClientThreadBlocking(
+                () -> AiToolExecutor.executeOnClientThread(toolName, args),
+                "{\"ok\":false,\"error\":\"Client thread timed out executing tool " + toolName + "\"}");
+    }
+
+    public void executeToolAsync(String toolName, JsonObject args, Consumer<String> onResultClientThread) {
+        postToClientThread(() -> {
+            String res = AiToolExecutor.executeOnClientThread(toolName, args);
+            if (onResultClientThread != null) {
+                onResultClientThread.accept(res);
+            }
+        });
+    }
+
+    private String runOnClientThreadBlocking(java.util.concurrent.Callable<String> task, String fallbackOnTimeout) {
+        CompletableFuture<String> fut = new CompletableFuture<>();
+        clientThreadQueue.add(() -> {
+            try {
+                fut.complete(task.call());
+            } catch (Throwable t) {
+                fut.complete("{\"ok\":false,\"error\":\"" + t.getClass().getSimpleName() + ": " + t.getMessage() + "\"}");
+            }
+        });
+        try {
+            return fut.get(10, TimeUnit.SECONDS);
+        } catch (Throwable t) {
+            return fallbackOnTimeout;
+        }
+    }
+
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) return;
+        clientThreadRef = Thread.currentThread();
+        int processed = 0;
+        Runnable r;
+        while (processed < 32 && (r = clientThreadQueue.poll()) != null) {
+            processed++;
+            try {
+                r.run();
+            } catch (Throwable t) {
+                GtnhRtsMod.LOG.error("[AI] Client-thread task failed", t);
+            }
+        }
+    }
+}

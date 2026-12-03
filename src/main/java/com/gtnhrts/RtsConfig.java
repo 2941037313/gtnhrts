@@ -1,0 +1,226 @@
+package com.gtnhrts;
+
+import net.minecraftforge.common.config.Configuration;
+
+import java.io.File;
+
+public final class RtsConfig {
+    public static int stationScanRadius = 96;
+    public static int storageScanRadius = 96;
+    public static int storageScanVerticalRadius = 0; // 0 = use storageScanRadius (spherical)
+    public static String defaultStorageFilterMode = "BLACKLIST";
+    public static int clickCooldownTicks = 1;
+    public static int machineWaitTimeoutTicks = 2400; // 120 seconds
+    public static int machineStallTimeoutTicks = 400; // 20 seconds without output change
+    public static int pathPrimaryTimeoutMs = 1500;
+    public static int pathFailureTimeoutMs = 4000;
+    public static boolean allowPathBreakBlocks = false;
+    public static boolean allowPathPlaceBlocks = false;
+    public static boolean allowSprint = true;
+    public static boolean freeLook = false;
+    public static boolean showHud = true;
+    public static boolean renderPath = true;
+    public static int toolMinDurability = 5;
+    public static boolean useAe2DirectPickBlock = true;
+    public static boolean useStructureLibAutoBuild = true;
+    public static boolean avoidAoEToolsForDemolition = true;
+    public static int demolitionPostBreakCooldownTicks = 2;
+
+    // AI API settings (OpenAI-compatible LLM client + local localhost HTTP/JSON tool server)
+    public static boolean aiApiEnabled = true;
+    public static String aiApiBaseUrl = "https://api.openai.com/v1";
+    public static String aiApiKey = "";
+    public static String aiModel = "gpt-4o-mini";
+    public static int aiMaxToolRounds = 6;
+    public static String aiSystemPromptExtra = "";
+    public static boolean aiLocalServerEnabled = true;
+    public static int aiLocalServerPort = 25575;
+    public static String aiLocalServerToken = "";
+
+    // TRM-UI / Liquid Glass UI & Seamless Dynamic Island settings
+    public static String uiThemeId = "trm-dark";
+    public static float uiGlassBlurSigma = 0.75f;
+    public static float uiGlassTintStrength = 0.12f;
+    public static float uiGlassEdgeGlow = 0.90f;
+    public static float uiGlassBloomStrength = 0.0f;
+    public static int uiIosBlurLevel = 4;
+    public static int uiIosTransparency = 76;
+    public static boolean uiIosFrostOnly = false;
+    public static int uiIslandStyle = 6; // 0=PILL, 2=COMPACT, 6=LIQUID_GLASS, 7=BOUNCE, 8=MUSIC_CAPSULE
+    public static boolean uiIslandRotate = true;
+    public static boolean uiIslandShowFps = true;
+    public static boolean uiIslandShowPing = true;
+    public static boolean uiIslandShowClock = true;
+    public static boolean uiShowNeiSidebars = true;
+    public static String uiCustomPaletteJson = "";
+
+    private static File configFile;
+
+    private RtsConfig() {}
+
+    public static void load(File configDir) {
+        configFile = new File(configDir, "gtnhrts.cfg");
+        Configuration cfg = new Configuration(configFile);
+        try {
+            cfg.load();
+            stationScanRadius = cfg.getInt("stationScanRadius", "scanner", 96, 8, 256,
+                    "Block radius around the player to scan for machines and crafting stations.");
+            storageScanRadius = cfg.getInt("storageScanRadius", "scanner", 96, 4, 256,
+                    "Block radius around the player to read storage chests/containers.");
+            storageScanVerticalRadius = cfg.getInt("storageScanVerticalRadius", "scanner", 0, 0, 128,
+                    "Optional vertical Y radius for storage scanning (0 = spherical using storageScanRadius).");
+            defaultStorageFilterMode = cfg.getString("defaultStorageFilterMode", "scanner", "BLACKLIST",
+                    "Default storage filter mode: BLACKLIST, WHITELIST, or HYBRID.");
+            clickCooldownTicks = cfg.getInt("clickCooldownTicks", "execution", 1, 0, 10,
+                    "Minimum ticks between GUI windowClick packets (1 = fast, 1 click/tick).");
+            machineWaitTimeoutTicks = cfg.getInt("machineWaitTimeoutTicks", "execution", 2400, 200, 24000,
+                    "Maximum ticks to wait for a single machine processing batch.");
+            machineStallTimeoutTicks = cfg.getInt("machineStallTimeoutTicks", "execution", 400, 60, 6000,
+                    "Ticks without progress/output before declaring a machine stalled.");
+            useAe2DirectPickBlock = cfg.getBoolean("useAe2DirectPickBlock", "execution", true,
+                    "Use AE2 official PacketPickBlock with a linked Wireless Terminal to pull RTS projection blocks directly without opening terminal GUIs.");
+            useStructureLibAutoBuild = cfg.getBoolean("useStructureLibAutoBuild", "execution", true,
+                    "After placing a GT multiblock controller via RTS projection, automatically Shift+Right-Click with StructureLib Hologram Projector + AE2 Wireless Terminal.");
+            avoidAoEToolsForDemolition = cfg.getBoolean("avoidAoEToolsForDemolition", "execution", true,
+                    "Reject 3x3/AoE mining tools (Hammer, Excavator, 3x3 Drill, etc.) during surgical RTS block demolition.");
+            demolitionPostBreakCooldownTicks = cfg.getInt("demolitionPostBreakCooldownTicks", "execution", 2, 0, 10,
+                    "Safety cooldown ticks after breaking a block so ultra-fast tools never break through into adjacent blocks.");
+            pathPrimaryTimeoutMs = cfg.getInt("pathPrimaryTimeoutMs", "baritone", 1500, 200, 10000,
+                    "Primary A* search timeout in milliseconds.");
+            pathFailureTimeoutMs = cfg.getInt("pathFailureTimeoutMs", "baritone", 4000, 500, 20000,
+                    "Failure A* search timeout in milliseconds.");
+            allowPathBreakBlocks = cfg.getBoolean("allowPathBreakBlocks", "baritone", false,
+                    "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
+            allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", "baritone", false,
+                    "Whether base-navigation pathing may place scaffold blocks.");
+            allowSprint = cfg.getBoolean("allowSprint", "baritone", true,
+                    "Whether Baritone may sprint while walking between stations.");
+            freeLook = cfg.getBoolean("freeLook", "baritone", false,
+                    "Whether Baritone rotates silently (server-side) while walking.");
+            showHud = cfg.getBoolean("showHud", "ui", true,
+                    "Show the live production & task HUD overlay.");
+            renderPath = cfg.getBoolean("renderPath", "ui", true,
+                    "Render the active Baritone path and target station outline in world.");
+            toolMinDurability = cfg.getInt("toolMinDurability", "crafting", 5, 0, 100,
+                    "Minimum remaining durability required for GT crafting tools.");
+            aiApiEnabled = cfg.getBoolean("aiApiEnabled", "ai", true,
+                    "Enable the built-in OpenAI-compatible AI agent client (driven via UI API / local HTTP API).");
+            aiApiBaseUrl = cfg.getString("aiApiBaseUrl", "ai", "https://api.openai.com/v1",
+                    "OpenAI-compatible API base URL (e.g. https://api.openai.com/v1, https://api.deepseek.com/v1, http://127.0.0.1:11434/v1).");
+            aiApiKey = cfg.getString("aiApiKey", "ai", "",
+                    "API key for the OpenAI-compatible LLM endpoint (falls back to GTNHRTS_AI_API_KEY / OPENAI_API_KEY env vars if blank).");
+            aiModel = cfg.getString("aiModel", "ai", "gpt-4o-mini",
+                    "Model name sent to /chat/completions (e.g. gpt-4o-mini, deepseek-chat, qwen-plus, gemini-2.5-flash).");
+            aiMaxToolRounds = cfg.getInt("aiMaxToolRounds", "ai", 6, 1, 16,
+                    "Maximum consecutive tool-calling rounds per AI prompt.");
+            aiSystemPromptExtra = cfg.getString("aiSystemPromptExtra", "ai", "",
+                    "Optional extra instructions appended to the AI assistant's system prompt.");
+            aiLocalServerEnabled = cfg.getBoolean("aiLocalServerEnabled", "ai", true,
+                    "Expose a localhost-only (127.0.0.1) HTTP+JSON AI tool server so external AI agents/MCP bridges can control GTNH-RTS.");
+            aiLocalServerPort = cfg.getInt("aiLocalServerPort", "ai", 25575, 1024, 65535,
+                    "Localhost TCP port for the GTNH-RTS AI HTTP+JSON API server (127.0.0.1 only).");
+            aiLocalServerToken = cfg.getString("aiLocalServerToken", "ai", "",
+                    "Optional Bearer token for the localhost AI HTTP API server (blank = no auth required on localhost).");
+
+            uiThemeId = cfg.getString("uiThemeId", "ui", "trm-dark",
+                    "Active TRM-UI / MuoniumPlayer theme ID.");
+            uiGlassBlurSigma = cfg.getFloat("uiGlassBlurSigma", "ui", 0.75f, 0.0f, 12.0f,
+                    "MuoniumPlayer GlassLiquidSurface blur sigma.");
+            uiGlassTintStrength = cfg.getFloat("uiGlassTintStrength", "ui", 0.12f, 0.0f, 1.0f,
+                    "MuoniumPlayer GlassLook two-tier wash tint strength.");
+            uiGlassEdgeGlow = cfg.getFloat("uiGlassEdgeGlow", "ui", 0.90f, 0.0f, 1.5f,
+                    "MuoniumPlayer GlassRefraction edge glow strength.");
+            uiGlassBloomStrength = cfg.getFloat("uiGlassBloomStrength", "ui", 0.36f, 0.0f, 1.0f,
+                    "MuoniumPlayer BLOOM_SKSL highlight bloom strength.");
+            uiIosBlurLevel = cfg.getInt("uiIosBlurLevel", "ui", 4, 0, 10,
+                    "iOSMusic glass.fsh blur level (0..10).");
+            uiIosTransparency = cfg.getInt("uiIosTransparency", "ui", 76, 15, 94,
+                    "iOSMusic glass transparency percentage (15..94).");
+            uiIosFrostOnly = cfg.getBoolean("uiIosFrostOnly", "ui", false,
+                    "iOSMusic frost-only mode (disables 14px RGB dispersion rim).");
+            uiIslandStyle = cfg.getInt("uiIslandStyle", "ui", 6, 0, 8,
+                    "Dynamic Island style ID (0=PILL, 2=COMPACT, 6=LIQUID_GLASS, 7=BOUNCE, 8=MUSIC_CAPSULE).");
+            uiIslandRotate = cfg.getBoolean("uiIslandRotate", "ui", true,
+                    "Auto-rotate Dynamic Island pages (FPS/Ping/Clock <-> Now Playing <-> GTNH-RTS Queue).");
+            uiIslandShowFps = cfg.getBoolean("uiIslandShowFps", "ui", true,
+                    "Show FPS chip on Dynamic Island status page.");
+            uiIslandShowPing = cfg.getBoolean("uiIslandShowPing", "ui", true,
+                    "Show Ping chip on Dynamic Island status page.");
+            uiIslandShowClock = cfg.getBoolean("uiIslandShowClock", "ui", true,
+                    "Show real-time clock chip on Dynamic Island status page.");
+            uiShowNeiSidebars = cfg.getBoolean("uiShowNeiSidebars", "ui", true,
+                    "Show GTNH 2.9.0 NEI left bookmarks, right item grid, and bottom search bar alongside LiquidCommanderScreen.");
+            uiCustomPaletteJson = cfg.getString("uiCustomPaletteJson", "ui", "",
+                    "Serialized per-theme 10-slot HSB custom palette overrides.");
+        } finally {
+            if (cfg.hasChanged()) {
+                cfg.save();
+            }
+        }
+    }
+
+    /** Persists live runtime config adjustments changed from the UI API. */
+    public static void save() {
+        if (configFile == null) return;
+        try {
+            Configuration cfg = new Configuration(configFile);
+            cfg.load();
+            cfg.get("scanner", "stationScanRadius", 96).set(Math.max(8, Math.min(256, stationScanRadius)));
+            cfg.get("scanner", "storageScanRadius", 96).set(Math.max(4, Math.min(256, storageScanRadius)));
+            cfg.get("scanner", "storageScanVerticalRadius", 0).set(Math.max(0, Math.min(128, storageScanVerticalRadius)));
+            cfg.get("scanner", "defaultStorageFilterMode", "BLACKLIST").set(
+                    defaultStorageFilterMode != null ? defaultStorageFilterMode : "BLACKLIST");
+            cfg.get("execution", "clickCooldownTicks", 1).set(Math.max(0, Math.min(10, clickCooldownTicks)));
+            cfg.get("execution", "machineWaitTimeoutTicks", 2400).set(Math.max(200, Math.min(24000, machineWaitTimeoutTicks)));
+            cfg.get("execution", "machineStallTimeoutTicks", 400).set(Math.max(60, Math.min(6000, machineStallTimeoutTicks)));
+            cfg.get("execution", "useAe2DirectPickBlock", true).set(useAe2DirectPickBlock);
+            cfg.get("execution", "useStructureLibAutoBuild", true).set(useStructureLibAutoBuild);
+            cfg.get("execution", "avoidAoEToolsForDemolition", true).set(avoidAoEToolsForDemolition);
+            cfg.get("execution", "demolitionPostBreakCooldownTicks", 2).set(
+                    Math.max(0, Math.min(10, demolitionPostBreakCooldownTicks)));
+            cfg.get("baritone", "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
+            cfg.get("baritone", "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
+            cfg.get("baritone", "allowSprint", true).set(allowSprint);
+            cfg.get("baritone", "freeLook", false).set(freeLook);
+            cfg.get("ui", "showHud", true).set(showHud);
+            cfg.get("ui", "renderPath", true).set(renderPath);
+            cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));
+            cfg.get("ai", "aiApiEnabled", true).set(aiApiEnabled);
+            cfg.get("ai", "aiApiBaseUrl", "https://api.openai.com/v1").set(
+                    aiApiBaseUrl != null ? aiApiBaseUrl : "https://api.openai.com/v1");
+            cfg.get("ai", "aiApiKey", "").set(aiApiKey != null ? aiApiKey : "");
+            cfg.get("ai", "aiModel", "gpt-4o-mini").set(aiModel != null ? aiModel : "gpt-4o-mini");
+            cfg.get("ai", "aiMaxToolRounds", 6).set(Math.max(1, Math.min(16, aiMaxToolRounds)));
+            cfg.get("ai", "aiSystemPromptExtra", "").set(aiSystemPromptExtra != null ? aiSystemPromptExtra : "");
+            cfg.get("ai", "aiLocalServerEnabled", true).set(aiLocalServerEnabled);
+            cfg.get("ai", "aiLocalServerPort", 25575).set(Math.max(1024, Math.min(65535, aiLocalServerPort)));
+            cfg.get("ai", "aiLocalServerToken", "").set(aiLocalServerToken != null ? aiLocalServerToken : "");
+            cfg.get("ui", "uiThemeId", "trm-dark").set(uiThemeId != null ? uiThemeId : "trm-dark");
+            cfg.get("ui", "uiGlassBlurSigma", 0.75f).set(Math.max(0.0f, Math.min(12.0f, uiGlassBlurSigma)));
+            cfg.get("ui", "uiGlassTintStrength", 0.12f).set(Math.max(0.0f, Math.min(1.0f, uiGlassTintStrength)));
+            cfg.get("ui", "uiGlassEdgeGlow", 0.90f).set(Math.max(0.0f, Math.min(1.5f, uiGlassEdgeGlow)));
+            cfg.get("ui", "uiGlassBloomStrength", 0.36f).set(Math.max(0.0f, Math.min(1.0f, uiGlassBloomStrength)));
+            cfg.get("ui", "uiIosBlurLevel", 4).set(Math.max(0, Math.min(10, uiIosBlurLevel)));
+            cfg.get("ui", "uiIosTransparency", 76).set(Math.max(15, Math.min(94, uiIosTransparency)));
+            cfg.get("ui", "uiIosFrostOnly", false).set(uiIosFrostOnly);
+            cfg.get("ui", "uiIslandStyle", 6).set(uiIslandStyle);
+            cfg.get("ui", "uiIslandRotate", true).set(uiIslandRotate);
+            cfg.get("ui", "uiIslandShowFps", true).set(uiIslandShowFps);
+            cfg.get("ui", "uiIslandShowPing", true).set(uiIslandShowPing);
+            cfg.get("ui", "uiIslandShowClock", true).set(uiIslandShowClock);
+            cfg.get("ui", "uiShowNeiSidebars", true).set(uiShowNeiSidebars);
+            cfg.get("ui", "uiCustomPaletteJson", "").set(uiCustomPaletteJson != null ? uiCustomPaletteJson : "");
+            cfg.save();
+        } catch (Throwable ignored) {}
+    }
+
+    public static void setStorageScanRadius(int radius) {
+        storageScanRadius = Math.max(4, Math.min(256, radius));
+        save();
+    }
+
+    public static void setStorageScanVerticalRadius(int verticalRadius) {
+        storageScanVerticalRadius = Math.max(0, Math.min(128, verticalRadius));
+        save();
+    }
+}

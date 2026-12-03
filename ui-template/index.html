@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GTNH-RTS Commander — MuoniumPlayer &amp; iOSMusic 液态玻璃 UI 模板</title>
+  <link rel="stylesheet" href="styles/app.css" />
+</head>
+<body class="true-glass">
+  <!-- Live 3D GTNH World Backdrop + Verbatim WebGL2 Liquid Glass Compositor -->
+  <canvas id="world-canvas"></canvas>
+  <canvas id="glass-canvas"></canvas>
+
+  <!-- ======================== Top-Center Dynamic Island HUD ======================== -->
+  <div class="island-host">
+    <div class="dynamic-island" id="dynamic-island" data-glass-surface="island" title="左键展开控制 · 右键切换轮播页"></div>
+  </div>
+
+  <!-- ======================== 3D Building & Safe 1x1 Demolition Workspace ======================== -->
+  <div class="b3d-layer" id="b3d-layer">
+    <div class="b3d-click-stage" id="b3d-click-stage"></div>
+
+    <!-- Optional GTNH 2.9.0 NEI Sidebars & 26px Bottom Search Clearance (Verbatim MuoniumPlayer GlassLiquidSurface!) -->
+    <aside class="b3d-nei-pane left" data-glass-surface="mp-nei">
+      <div class="nei-head"><span>NEI 左侧书签</span><span class="mono" id="b3d-nei-left-cnt">0</span></div>
+      <div class="nei-grid" id="b3d-nei-left"></div>
+      <div class="nei-foot">左键装入热键 · 右键移出书签</div>
+    </aside>
+    <aside class="b3d-nei-pane right" data-glass-surface="mp-nei">
+      <div class="nei-head"><span>NEI 右侧物品栏</span><span class="mono" id="b3d-nei-right-cnt">24/24</span></div>
+      <div class="nei-grid" id="b3d-nei-right"></div>
+      <div class="nei-foot">左键设投影 · 右键加队列 · Shift+点收藏</div>
+    </aside>
+    <div class="b3d-nei-bottom" data-glass-surface="mp-nei">
+      <span style="font-size:11px;color:var(--mp-muted);">⌕</span>
+      <input class="nei-search-in" id="b3d-nei-search-in" placeholder="NEI 搜索：物品名 / @gregtech / @ae2 / HV..." />
+      <button class="nei-search-clr" id="b3d-nei-search-clr" title="清空 NEI 搜索">✕</button>
+    </div>
+
+    <!-- Left 54px Floating Glass Tool Rail (Auto-Match Projection + CAD Shapes + Occlusion Culling!) -->
+    <nav class="b3d-surface b3d-left-rail" id="b3d-left-rail" data-glass-surface="b3d" data-glass-fusion="14" data-fusion-items=":scope > .b3d-tool-btn" aria-label="3D 建造与安全拆除工具条">
+      <button class="b3d-tool-btn active" data-btool="single" title="智能投影建造 · 自动识别：多方块控制器→StructureLib全息 / 单方块→虚拟幽灵投影">◫</button>
+      <button class="b3d-tool-btn" data-btool="box" title="框选区域铺设 · 实心/空心/墙/地板/阶梯/圆柱">⊞</button>
+      <button class="b3d-tool-btn" data-btool="blueprint" title="蓝图切换摆放 & 蓝图收集 (3D 长方体选区) · BlueprintPanel">▤</button>
+      <button class="b3d-tool-btn" data-btool="culling" id="b3d-culling-btn" title="隐藏遮蔽 / 透视切片 / 区域裁剪 (RtsCullingBox)">👁<span class="b3d-tool-badge" id="b3d-cull-badge" style="display:none;">开</span></button>
+      <button class="b3d-tool-btn" data-btool="demolish" title="GTNH 安全 1x1 拆除队列 (单格 / 区域拆除 / 同类连锁 / 立即单拆)">⛏</button>
+      <button class="b3d-tool-btn" data-btool="wrench" title="格雷扳手多面连接 · WorldNavUiApi.wrenchConnect">🔧</button>
+      <button class="b3d-tool-btn" data-btool="region" title="3D 白名单 / 黑名单 / 被动产线保护区域框选 (3D 长方体选区)">⬚</button>
+      <button class="b3d-tool-btn" data-btool="nav" title="Baritone 寻路 / 手持物品右键交互 useItemOnBlock">◎</button>
+      <div class="b3d-rail-sep"></div>
+      <button class="b3d-tool-btn" id="b3d-undo-btn" title="撤销上一步投影/拆除 (Ctrl+Z)">↺<span class="b3d-tool-badge" id="b3d-undo-cnt">0</span></button>
+      <button class="b3d-tool-btn" id="b3d-settings-btn" title="玻璃与模组运行设置">⚙</button>
+    </nav>
+
+    <!-- Right Collapsible Floating Triggers (GlassEdgeBatch Fusion Group + Planner Production Line Drawer!) -->
+    <div class="b3d-right-triggers" data-glass-fusion="14" data-fusion-items=":scope > .b3d-trigger-pill">
+      <button class="b3d-surface b3d-pill b3d-trigger-pill" id="b3d-trig-browse" data-glass-surface="pill">
+        <span>⌕</span><span>选材与存储</span>
+      </button>
+      <button class="b3d-surface b3d-pill b3d-trigger-pill" id="b3d-trig-planner" data-glass-surface="pill">
+        <span>📐</span><span>Planner 产线投影 (<span class="mono" id="b3d-pl-cnt">2</span>)</span>
+      </button>
+      <button class="b3d-surface b3d-pill b3d-trigger-pill" id="b3d-trig-proj" data-glass-surface="pill">
+        <span>◫</span><span>投影队列 (<span class="mono" id="b3d-proj-cnt">4</span>)</span>
+      </button>
+      <button class="b3d-surface b3d-pill b3d-trigger-pill" id="b3d-trig-demo" data-glass-surface="pill">
+        <span>⛏</span><span>安全拆除 (<span class="mono" id="b3d-demo-cnt">3</span>)</span>
+      </button>
+    </div>
+
+    <!-- Occlusion Culling Active Status Banner -->
+    <div class="b3d-cull-banner mono" id="b3d-cull-banner"></div>
+
+    <!-- Right Collapsible Glass Drawer -->
+    <aside class="b3d-surface b3d-right-drawer" id="b3d-right-drawer" data-glass-surface="b3d"></aside>
+
+    <!-- Contextual Parameter Capsule (Box / StructureLib / Safe Demolition / Wrench) -->
+    <div class="b3d-surface b3d-pill b3d-context-pill" id="b3d-context-pill" data-glass-surface="pill"></div>
+
+    <!-- Radial 4-Way Facing Compass Popover -->
+    <div class="b3d-surface b3d-compass-pop" id="b3d-compass-pop" data-glass-surface="popover">
+      <button class="b3d-compass-btn active" style="grid-area:n;" data-bface="NORTH">N</button>
+      <button class="b3d-compass-btn" style="grid-area:w;" data-bface="WEST">W</button>
+      <span style="grid-area:c;font-size:10px;color:var(--mp-muted);">朝向</span>
+      <button class="b3d-compass-btn" style="grid-area:e;" data-bface="EAST">E</button>
+      <button class="b3d-compass-btn" style="grid-area:s;" data-bface="SOUTH">S</button>
+    </div>
+
+    <!-- Bottom Center 6-Slot Hotbar + Build & Safety Controls Dock -->
+    <div class="b3d-surface b3d-bottom-dock" data-glass-surface="b3d">
+      <div class="b3d-hotbar" id="b3d-hotbar" data-glass-fusion="12" data-fusion-items=":scope > .b3d-slot"></div>
+      <div class="b3d-dock-sep"></div>
+      <button class="mp-btn sm" id="b3d-facing-btn" title="展开四向朝向罗盘 [R]">🧭 NORTH</button>
+      <button class="mp-btn sm primary" id="b3d-proj-toggle" title="ProjectionUiApi.toggleProjectionMode">投影:开</button>
+      <button class="mp-btn sm primary" id="b3d-auto-toggle" title="ProjectionUiApi.toggleAutoBuild">⚡ 自建:开</button>
+      <button class="mp-btn sm primary" id="b3d-ae2-toggle" title="ProjectionUiApi.setUseAe2DirectPickBlock">AE2直拉</button>
+      <button class="mp-btn sm" id="b3d-rts-cam-btn" title="WorldNavUiApi.toggleRtsCamera">俯视:关</button>
+      <button class="mp-btn sm danger" id="b3d-stop-btn" title="RtsUiApi.stopAll() [P]">■ 急停</button>
+    </div>
+
+    <div class="b3d-keybind-whisper">
+      左键画布：放置幽灵投影 / 标记安全 1x1 拆除 · 右键虚影：移除 · 1–6 切热键 · R 旋转 · [ / ] 换主题 · ESC 回主界面
+    </div>
+  </div>
+
+  <!-- ======================== Main Centered Viewport (MuoniumPlayer Unified Liquid Glass Window) ======================== -->
+  <div class="viewport-frame show-nei" id="viewport-frame">
+    <!-- Optional NEI Left Bookmarks Mock (Verbatim MuoniumPlayer GlassLiquidSurface!) -->
+    <aside class="nei-mock-pane left" data-glass-surface="mp-nei">
+      <div class="nei-head"><span>NEI 左侧书签</span><span class="mono" id="nei-left-cnt">0</span></div>
+      <div class="nei-grid" id="nei-left-grid"></div>
+      <div class="nei-foot">左键下单 · 右键移出书签</div>
+    </aside>
+
+    <!-- Main App Shell: Unified MuoniumPlayer SPlayer Glass Window -->
+    <main class="app-shell" id="app-shell" data-glass-surface="mp-shell">
+      <div class="app-upper">
+        <!-- Left Navigation Sidebar -->
+        <aside class="app-sidebar" id="app-sidebar">
+          <div class="mp-brand">
+            <div class="mp-brand-badge">GT</div>
+            <div class="mp-brand-text">
+              <div class="mp-brand-title">GTNH-RTS</div>
+              <div class="mp-brand-sub mono" id="brand-ver">0.9.4 · 纯客户端</div>
+            </div>
+          </div>
+
+          <div class="mp-sidebar-scroll">
+            <div class="mp-sidebar-section-label">核心指挥</div>
+            <button class="mp-nav-item active" data-route="home"><span class="mp-nav-icon">⌂</span><span class="mp-nav-label">基地总览与工作流</span></button>
+            <button class="mp-nav-item" data-route="ai"><span class="mp-nav-icon">✦</span><span class="mp-nav-label">AI 指挥官</span><span class="mp-nav-count mono">26</span></button>
+            <button class="mp-nav-item" data-route="crafting"><span class="mp-nav-icon">☰</span><span class="mp-nav-label">合成、库存与队列</span><span class="mp-nav-count mono" id="nav-queue-cnt">3</span></button>
+            <button class="mp-nav-item" data-route="blueprints"><span class="mp-nav-icon">▤</span><span class="mp-nav-label">蓝图库与 Planner</span><span class="mp-nav-count mono" id="nav-bp-cnt">4</span></button>
+            <button class="mp-nav-item" data-route="storage"><span class="mp-nav-icon">⚙</span><span class="mp-nav-label">站点与箱子名单</span><span class="mp-nav-count mono" id="nav-chest-cnt">18</span></button>
+            <button class="mp-nav-item" data-route="lines"><span class="mp-nav-icon">⑂</span><span class="mp-nav-label">产线管理</span></button>
+
+            <div class="mp-sidebar-section-label">特色自动化</div>
+            <button class="mp-nav-item" data-route="special"><span class="mp-nav-icon">❀</span><span class="mp-nav-label">农业 · 养蜂 · TC4</span></button>
+            <button class="mp-nav-item" data-route="oresim"><span class="mp-nav-icon">◎</span><span class="mp-nav-label">矿脉与油田雷达</span></button>
+            <button class="mp-nav-item" data-route="tinkers"><span class="mp-nav-icon">⚒</span><span class="mp-nav-label">匠魂定制工坊</span></button>
+            <button class="mp-nav-item" data-route="world"><span class="mp-nav-icon">🧭</span><span class="mp-nav-label">世界导航与交互</span></button>
+
+            <div class="mp-sidebar-section-label">快捷投影常驻</div>
+            <div id="sidebar-pinned"></div>
+          </div>
+        </aside>
+
+        <!-- Main Content Column -->
+        <div class="app-main-col" id="app-main-col">
+          <header class="mp-header">
+            <div class="mp-header-left">
+              <button class="mp-icon-btn" id="sidebar-toggle" title="折叠/展开侧栏">☰</button>
+              <button class="mp-icon-btn" id="nav-back" title="后退">‹</button>
+              <button class="mp-icon-btn" id="nav-fwd" title="前进">›</button>
+              <div class="mp-search-wrap">
+                <span class="mp-search-ico">⌕</span>
+                <input class="mp-search-input" id="global-search" placeholder="模糊搜索 GTNH 物品、库存、站点或矿脉..." />
+              </div>
+            </div>
+
+            <div class="mp-header-right" data-glass-fusion="10" data-fusion-items=":scope > button">
+              <button class="mp-btn sm primary" id="muonium-mod-btn" title="模拟是否已安装 MuoniumPlayer v2.7.1-gtnh.3：已安装时灵动岛无缝合并为 FPS / 正在播放音乐 / RTS队列 三态轮播；未安装时启用 gtnhrts 独立同款灵动岛">♪ Muonium联动: 已装</button>
+              <button class="mp-btn sm active" id="header-nei-btn" title="模拟 GTNH 2.9.0 NEI 左右留空与 NEI 搜索">NEI 侧栏</button>
+              <button class="mp-btn sm" id="header-world-btn" title="进入全屏 3D 建造与安全 1x1 拆除空间工作台">3D 建造</button>
+              <button class="mp-btn sm primary" id="header-theme-btn" title="左键换主题 · 右键打开 10 色 HSB 调色板">🎨 <span id="header-theme-name">液态玻璃</span></button>
+              <button class="mp-icon-btn" id="header-settings-btn" title="玻璃参数与 RtsUiApi.config() 设置">⚙</button>
+            </div>
+          </header>
+
+          <section class="mp-stage" id="mp-stage"></section>
+        </div>
+      </div>
+
+      <!-- Bottom Transport ControlsBar (MuoniumPlayer exact 80px bar, hidden when iOSMusic right rail owns controls) -->
+      <footer class="mp-controls-bar" id="mp-controls-bar">
+        <div class="mp-bar-scrubber" id="bar-scrubber" title="点击演示进度">
+          <div class="mp-bar-scrubber-fill" id="bar-scrubber-fill" style="width:64%"></div>
+        </div>
+
+        <div class="mp-bar-left">
+          <div class="mp-now-cover" id="bar-cover" title="点击查看多阶段合成树">芯</div>
+          <div style="min-width:0;">
+            <div class="bar-title" id="bar-title">纳米处理器 ×16</div>
+            <div class="bar-sub" id="bar-sub">HV 电路组装机 #1 (超净间) · 并行 3 台运行中</div>
+          </div>
+        </div>
+
+        <div class="mp-bar-center" data-glass-fusion="12" data-fusion-items=":scope > button">
+          <button class="mp-icon-btn" id="bar-resume-btn" title="RtsUiApi.resumeInterruptedJob() 断点续做">↺</button>
+          <button class="mp-play-fab" id="bar-play-btn" title="启动 / 暂停生产队列">⏸</button>
+          <button class="mp-icon-btn" id="bar-stop-btn" title="RtsUiApi.stopAll() 一键急停 [P]" style="color:#FB7185;">■</button>
+          <button class="mp-icon-btn active" id="bar-auto-btn" title="自动建造开关">⚡</button>
+          <button class="mp-icon-btn" id="bar-ai-btn" title="快速切到 AI 指挥官">✦</button>
+        </div>
+
+        <div class="mp-bar-right">
+          <span class="mp-chip accent mono" id="bar-ae2-chip" style="font-size:10.5px;">AE2 直连</span>
+          <button class="mp-icon-btn" id="bar-queue-btn" title="待产队列弹层 (QueuePopover)">☰</button>
+          <button class="mp-icon-btn" id="bar-world-btn" title="收起到顶部灵动岛进入 3D 建造">⤢</button>
+        </div>
+      </footer>
+
+      <!-- QueuePopover anchored above bottom-right (uses SkijaEffects.dimmedLiquidBackdrop 0.46 veil!) -->
+      <div class="mp-popover" id="mp-queue-popover" data-glass-surface="popover"></div>
+    </main>
+
+    <!-- Optional NEI Right Item Grid Mock with Live Search (Verbatim MuoniumPlayer GlassLiquidSurface!) -->
+    <aside class="nei-mock-pane right" data-glass-surface="mp-nei">
+      <div class="nei-head"><span>NEI 右侧物品栏</span><span class="mono" id="nei-right-cnt">24/24</span></div>
+      <div class="nei-grid" id="nei-right-grid"></div>
+      <div class="nei-search-row">
+        <input class="nei-search-in" id="nei-search-in" placeholder="NEI 搜索 (@mod / 名称 / HV)..." />
+        <button class="nei-search-clr" id="nei-search-clr" title="清空 NEI 搜索">✕</button>
+      </div>
+      <div class="nei-foot">左键加队列 · Shift+点收藏到书签</div>
+    </aside>
+  </div>
+
+  <!-- Modal Host: Theme Picker / 10-Color HSB Palette / Settings & Glass Tuner (dimmedLiquidBackdrop!) -->
+  <div class="mp-overlay-mask" id="mp-overlay-mask">
+    <div class="mp-sheet" id="mp-overlay-sheet" data-glass-surface="sheet"></div>
+  </div>
+
+  <div class="mp-toast-stack" id="mp-toast-stack"></div>
+
+  <script src="js/themes.js"></script>
+  <script src="js/rts-api-mock.js"></script>
+  <script src="js/glass-engine.js"></script>
+  <script src="js/world-backdrop.js"></script>
+  <script src="js/node-graph.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

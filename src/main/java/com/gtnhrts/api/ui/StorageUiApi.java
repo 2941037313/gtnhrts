@@ -1,0 +1,264 @@
+package com.gtnhrts.api.ui;
+
+import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.world.PassiveBlacklistStore;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StorageAccessConfig;
+import net.minecraft.client.Minecraft;
+
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Complete UI API for runtime-adjustable Chest/Storage Read Range,
+ * Blacklist / Whitelist / Hybrid storage filtering, and Passive Line Blacklist protection.
+ */
+public final class StorageUiApi {
+    private static final StorageUiApi INSTANCE = new StorageUiApi();
+
+    public static final class StorageConfigSnapshot {
+        public final StorageAccessConfig.StorageFilterMode mode;
+        public final int horizontalRadius;
+        public final int verticalRadius;
+        public final boolean whitelistRespectsRange;
+        public final boolean hybridIncludeInRange;
+        public final boolean allowAe2InWhitelistMode;
+        public final Set<BlockPos3> whitelistBlocks;
+        public final List<PassiveBlacklistStore.Region> whitelistRegions;
+        public final Set<BlockPos3> blacklistBlocks;
+        public final List<PassiveBlacklistStore.Region> blacklistRegions;
+        public final int readableStorageCount;
+        public final String summary;
+
+        public StorageConfigSnapshot(StorageAccessConfig.StorageFilterMode mode,
+                                     int horizontalRadius,
+                                     int verticalRadius,
+                                     boolean whitelistRespectsRange,
+                                     boolean hybridIncludeInRange,
+                                     boolean allowAe2InWhitelistMode,
+                                     Set<BlockPos3> whitelistBlocks,
+                                     List<PassiveBlacklistStore.Region> whitelistRegions,
+                                     Set<BlockPos3> blacklistBlocks,
+                                     List<PassiveBlacklistStore.Region> blacklistRegions,
+                                     int readableStorageCount,
+                                     String summary) {
+            this.mode = mode;
+            this.horizontalRadius = horizontalRadius;
+            this.verticalRadius = verticalRadius;
+            this.whitelistRespectsRange = whitelistRespectsRange;
+            this.hybridIncludeInRange = hybridIncludeInRange;
+            this.allowAe2InWhitelistMode = allowAe2InWhitelistMode;
+            this.whitelistBlocks = whitelistBlocks;
+            this.whitelistRegions = whitelistRegions;
+            this.blacklistBlocks = blacklistBlocks;
+            this.blacklistRegions = blacklistRegions;
+            this.readableStorageCount = readableStorageCount;
+            this.summary = summary != null ? summary : "";
+        }
+    }
+
+    private StorageUiApi() {}
+
+    public static StorageUiApi get() {
+        return INSTANCE;
+    }
+
+    public StorageConfigSnapshot getConfig() {
+        StorageAccessConfig cfg = StorageAccessConfig.get();
+        cfg.ensureLoadedCurrent();
+        return new StorageConfigSnapshot(
+                cfg.getFilterMode(),
+                cfg.getStorageScanRadius(),
+                cfg.getStorageScanVerticalRadius(),
+                cfg.isWhitelistRespectsRange(),
+                cfg.isHybridIncludeInRange(),
+                cfg.isAllowAe2WirelessInWhitelistMode(),
+                cfg.getWhitelistPositions(),
+                cfg.getWhitelistRegions(),
+                cfg.getBlacklistPositions(),
+                cfg.getBlacklistRegions(),
+                StationRegistry.get().getStorageContentsSnapshot().size(),
+                cfg.getStatusSummary());
+    }
+
+    public void setFilterMode(StorageAccessConfig.StorageFilterMode mode) {
+        StorageAccessConfig.get().setFilterMode(mode);
+    }
+
+    public StorageAccessConfig.StorageFilterMode cycleFilterMode() {
+        return StorageAccessConfig.get().cycleFilterMode();
+    }
+
+    public void setHorizontalRadius(int radius) {
+        StorageAccessConfig.get().setStorageScanRadius(radius);
+    }
+
+    public int adjustHorizontalRadius(int delta) {
+        StorageAccessConfig cfg = StorageAccessConfig.get();
+        cfg.setStorageScanRadius(cfg.getStorageScanRadius() + delta);
+        return cfg.getStorageScanRadius();
+    }
+
+    public void setVerticalRadius(int verticalRadius) {
+        StorageAccessConfig.get().setStorageScanVerticalRadius(verticalRadius);
+    }
+
+    public int adjustVerticalRadius(int delta) {
+        StorageAccessConfig cfg = StorageAccessConfig.get();
+        cfg.setStorageScanVerticalRadius(cfg.getStorageScanVerticalRadius() + delta);
+        return cfg.getStorageScanVerticalRadius();
+    }
+
+    public void setWhitelistRespectsRange(boolean respectsRange) {
+        StorageAccessConfig.get().setWhitelistRespectsRange(respectsRange);
+    }
+
+    public void setHybridIncludeInRange(boolean includeInRange) {
+        StorageAccessConfig.get().setHybridIncludeInRange(includeInRange);
+    }
+
+    public void setAllowAe2InWhitelistMode(boolean allow) {
+        StorageAccessConfig.get().setAllowAe2WirelessInWhitelistMode(allow);
+    }
+
+    // -------------------------------------------------------------------------
+    //  Storage Whitelist & Blacklist Entries
+    // -------------------------------------------------------------------------
+
+    public boolean toggleWhitelistBlock(BlockPos3 pos) {
+        return StorageAccessConfig.get().toggleWhitelistBlock(pos);
+    }
+
+    public void addWhitelistBlock(BlockPos3 pos) {
+        StorageAccessConfig.get().addWhitelistBlock(pos);
+    }
+
+    public void removeWhitelistBlock(BlockPos3 pos) {
+        StorageAccessConfig.get().removeWhitelistBlock(pos);
+    }
+
+    public void addWhitelistRegion(String label, BlockPos3 corner1, BlockPos3 corner2) {
+        if (corner1 == null || corner2 == null) return;
+        String lbl = (label == null || label.trim().isEmpty()) ? "白名单仓储区" : label.trim();
+        StorageAccessConfig.get().addWhitelistRegion(new PassiveBlacklistStore.Region(
+                lbl, corner1.x, corner1.y, corner1.z, corner2.x, corner2.y, corner2.z));
+    }
+
+    public boolean removeWhitelistRegionAt(BlockPos3 pos) {
+        return StorageAccessConfig.get().removeWhitelistRegionAt(pos);
+    }
+
+    public boolean removeWhitelistRegion(int index) {
+        return StorageAccessConfig.get().removeWhitelistRegion(index);
+    }
+
+    public void clearWhitelist() {
+        StorageAccessConfig.get().clearWhitelist();
+    }
+
+    public boolean toggleBlacklistBlock(BlockPos3 pos) {
+        return StorageAccessConfig.get().toggleBlacklistBlock(pos);
+    }
+
+    public void addBlacklistBlock(BlockPos3 pos) {
+        StorageAccessConfig.get().addBlacklistBlock(pos);
+    }
+
+    public void removeBlacklistBlock(BlockPos3 pos) {
+        StorageAccessConfig.get().removeBlacklistBlock(pos);
+    }
+
+    public void addBlacklistRegion(String label, BlockPos3 corner1, BlockPos3 corner2) {
+        if (corner1 == null || corner2 == null) return;
+        String lbl = (label == null || label.trim().isEmpty()) ? "黑名单仓储区" : label.trim();
+        StorageAccessConfig.get().addBlacklistRegion(new PassiveBlacklistStore.Region(
+                lbl, corner1.x, corner1.y, corner1.z, corner2.x, corner2.y, corner2.z));
+    }
+
+    public boolean removeBlacklistRegionAt(BlockPos3 pos) {
+        return StorageAccessConfig.get().removeBlacklistRegionAt(pos);
+    }
+
+    public boolean removeBlacklistRegion(int index) {
+        return StorageAccessConfig.get().removeBlacklistRegion(index);
+    }
+
+    public void clearBlacklist() {
+        StorageAccessConfig.get().clearBlacklist();
+    }
+
+    public boolean isStorageReadable(BlockPos3 pos) {
+        Minecraft mc = Minecraft.getMinecraft();
+        BlockPos3 feet = (mc != null && mc.thePlayer != null)
+                ? InputOverrideHandler.getPlayerFeet(mc.thePlayer) : null;
+        return StorageAccessConfig.get().isStorageReadable(pos, feet);
+    }
+
+    public boolean isInWhitelist(BlockPos3 pos) {
+        return StorageAccessConfig.get().isInStorageWhitelist(pos);
+    }
+
+    public boolean isInBlacklist(BlockPos3 pos) {
+        return StorageAccessConfig.get().isInStorageBlacklist(pos);
+    }
+
+    public UiActionResult toggleLookedBlockWhitelist() {
+        BlockPos3 pos = WorldNavUiApi.get().getLookedBlockPos();
+        if (pos == null) return UiActionResult.fail("NO_TARGET", "准星未指向任何方块。");
+        boolean added = toggleWhitelistBlock(pos);
+        return UiActionResult.ok((added ? "已加入存储白名单: " : "已移出存储白名单: ") + pos);
+    }
+
+    public UiActionResult toggleLookedBlockBlacklist() {
+        BlockPos3 pos = WorldNavUiApi.get().getLookedBlockPos();
+        if (pos == null) return UiActionResult.fail("NO_TARGET", "准星未指向任何方块。");
+        boolean added = toggleBlacklistBlock(pos);
+        return UiActionResult.ok((added ? "已加入存储黑名单: " : "已移出存储黑名单: ") + pos);
+    }
+
+    // -------------------------------------------------------------------------
+    //  Passive Line Protection Blacklist
+    // -------------------------------------------------------------------------
+
+    public Set<BlockPos3> getPassiveBlockedBlocks() {
+        PassiveBlacklistStore.get().ensureLoadedCurrent();
+        return PassiveBlacklistStore.get().getBlockedPositions();
+    }
+
+    public List<PassiveBlacklistStore.Region> getPassiveBlockedRegions() {
+        PassiveBlacklistStore.get().ensureLoadedCurrent();
+        return PassiveBlacklistStore.get().getBlockedRegions();
+    }
+
+    public boolean togglePassiveBlock(BlockPos3 pos) {
+        return PassiveBlacklistStore.get().toggleBlock(pos);
+    }
+
+    public void addPassiveBlock(BlockPos3 pos) {
+        PassiveBlacklistStore.get().addBlock(pos);
+    }
+
+    public void removePassiveBlock(BlockPos3 pos) {
+        PassiveBlacklistStore.get().removeBlock(pos);
+    }
+
+    public void addPassiveRegion(String label, BlockPos3 corner1, BlockPos3 corner2) {
+        if (corner1 == null || corner2 == null) return;
+        String lbl = (label == null || label.trim().isEmpty()) ? "被动产线保护区" : label.trim();
+        PassiveBlacklistStore.get().addRegion(new PassiveBlacklistStore.Region(
+                lbl, corner1.x, corner1.y, corner1.z, corner2.x, corner2.y, corner2.z));
+    }
+
+    public boolean removePassiveRegionAt(BlockPos3 pos) {
+        return PassiveBlacklistStore.get().removeRegionAt(pos);
+    }
+
+    public boolean removePassiveRegion(int index) {
+        return PassiveBlacklistStore.get().removeRegion(index);
+    }
+
+    public void clearPassiveRegions() {
+        PassiveBlacklistStore.get().clearRegions();
+    }
+}

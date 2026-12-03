@@ -1,0 +1,1036 @@
+package com.gtnhrts.ui.glass;
+
+import com.gtnhrts.ui.theme.RtsTheme;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.ScaledResolution;
+import net.minecraft.client.renderer.OpenGlHelper;
+import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.texture.TextureUtil;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
+
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.geom.Arc2D;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.RoundRectangle2D;
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.IntBuffer;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Pure native OpenGL + Angelica Vulkan ({@code SDL_GPU}) TRM-UI Hi-DPI 2D vector renderer.
+ *
+ * <p>Uses 2x Hi-DPI Java2D anti-aliased 9-slice textures uploaded via Minecraft's own
+ * {@link TextureUtil#uploadTextureImageAllocate} and drawn strictly as standard
+ * {@link Tessellator#startDrawingQuads()} batches — zero Skija, zero JNI, zero custom shaders,
+ * zero {@code GL_TRIANGLE_FAN}/{@code GL_LINE_LOOP} hazards, 100% compatible with both
+ * OpenGL and Angelica 2.2+ {@code SDL_GPU} Vulkan.</p>
+ */
+public final class LiquidGlassRenderer {
+
+    private static final int PATCH_SCALE = 2;
+
+    private static final class NinePatch {
+        final int texId;
+        final int logicalSize;
+        final int corner;
+
+        NinePatch(int texId, int logicalSize, int corner) {
+            this.texId = texId;
+            this.logicalSize = logicalSize;
+            this.corner = corner;
+        }
+    }
+
+    private static final Map<Integer, NinePatch> FILL_PATCHES = new HashMap<>();
+    private static final Map<Integer, NinePatch> STROKE_PATCHES = new HashMap<>();
+    private static final Map<Integer, NinePatch> SHADOW_PATCHES = new HashMap<>();
+    private static final Map<String, Integer> DONUT_CACHE = new LinkedHashMap<String, Integer>(24, 0.75f, true);
+    private static int circleRingTexId = 0;
+
+    // Thread-safe CPU-only pre-rasterized patch image caches (populated by background UiPrewarmer, drained on render thread)
+    private static final ConcurrentHashMap<Integer, BufferedImage> FILL_CPU = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, BufferedImage> STROKE_CPU = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, BufferedImage> SHADOW_CPU = new ConcurrentHashMap<>();
+    private static volatile BufferedImage circleRingCpuImg;
+
+    // Render-thread-only reusable pixel/direct buffers (eliminates Minecraft TextureUtil's 16MB int[] allocation per upload!)
+    private static int[] uploadPixelScratch;
+    private static IntBuffer uploadDirectBuf;
+
+    // Hierarchical opacity stack (for smooth TRM dropdown/popover, modal, stage, and window fades)
+    private static final float[] ALPHA_STACK = new float[32];
+    private static int alphaDepth = 0;
+    private static float activeAlpha = 1.0f;
+
+    // Nested physical-pixel scissor stack (strictly intersected & clamped >= 0 for Vulkan safety)
+    private static final int[][] CLIP_STACK = new int[32][4];
+    private static int clipDepth = 0;
+
+    private static int cachedDispW;
+    private static int cachedDispH;
+    private static int cachedGuiScaleSetting = -1;
+    private static int cachedScaleFactor = 2;
+
+    // Lightweight theme-switch ring pulse
+    private static float waveOriginX;
+    private static float waveOriginY;
+    private static int waveColor = 0xFF4AA3F0;
+    private static long waveStartMs;
+
+    private LiquidGlassRenderer() {}
+
+    /** Resets per-frame opacity and scissor stacks safely at frame boundaries. */
+    public static void resetFrameState() {
+        alphaDepth = 0;
+        activeAlpha = 1.0f;
+        if (clipDepth > 0) {
+            clipDepth = 0;
+            try {
+                GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    // =========================================================================
+    //  Hierarchical Alpha Stack (used by animated Popups, Modals, Stage, Morph)
+    // =========================================================================
+
+    public static void pushAlpha(float multiplier) {
+        float clamped = Math.max(0.0f, Math.min(1.0f, multiplier));
+        if (alphaDepth < ALPHA_STACK.length) {
+            ALPHA_STACK[alphaDepth++] = activeAlpha;
+        }
+        activeAlpha *= clamped;
+    }
+
+    public static void popAlpha() {
+        if (alphaDepth > 0) {
+            activeAlpha = ALPHA_STACK[--alphaDepth];
+        } else {
+            activeAlpha = 1.0f;
+        }
+    }
+
+    public static float currentAlpha() {
+        return activeAlpha;
+    }
+
+    public static int modulateAlpha(int argb) {
+        if (activeAlpha >= 0.999f) return argb;
+        int a = (argb >>> 24) & 0xFF;
+        int na = Math.max(0, Math.min(255, Math.round(a * activeAlpha)));
+        return (na << 24) | (argb & 0x00FFFFFF);
+    }
+
+    // =========================================================================
+    //  Scale & Backend Helpers
+    // =========================================================================
+
+    public static int getScaleFactor(Minecraft mc) {
+        if (mc == null) return 2;
+        int w = mc.displayWidth;
+        int h = mc.displayHeight;
+        int gs = mc.gameSettings != null ? mc.gameSettings.guiScale : 0;
+        if (w != cachedDispW || h != cachedDispH || gs != cachedGuiScaleSetting) {
+            ScaledResolution sr = new ScaledResolution(mc, w, h);
+            cachedDispW = w;
+            cachedDispH = h;
+            cachedGuiScaleSetting = gs;
+            cachedScaleFactor = Math.max(1, sr.getScaleFactor());
+        }
+        return cachedScaleFactor;
+    }
+
+    private static double activeScale(Minecraft mc) {
+        if (UiScaleFrame.isActive()) return UiScaleFrame.dpr();
+        return getScaleFactor(mc);
+    }
+
+    /** Always false in pure native GL/Vulkan mode (no Skija/SkSL shaders required). */
+    public static boolean isShaderPathActive() {
+        return false;
+    }
+
+    public static void triggerThemeWave(float virtualX, float virtualY, int accentColor) {
+        waveOriginX = virtualX;
+        waveOriginY = virtualY;
+        waveColor = accentColor;
+        waveStartMs = System.currentTimeMillis();
+    }
+
+    /** No-op in pure TRM-UI layered surface mode (zero framebuffer readback). */
+    public static void captureBackdropIfNeeded(Minecraft mc, boolean isHud) {
+    }
+
+    // =========================================================================
+    //  TRM-UI Layered Surfaces (100% Consistent across OpenGL & Vulkan)
+    // =========================================================================
+
+    public static void drawGlassSurface(double x, double y, double w, double h, double radius,
+                                        int tintRgb, float tintAlpha, boolean isRootShell, boolean isIslandSurface) {
+        if (w <= 1.0 || h <= 1.0) return;
+        double r = Math.max(0.0, Math.min(radius, Math.min(w, h) * 0.5));
+        RtsTheme.ThemeDef theme = RtsTheme.active();
+        RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
+
+        int fill;
+        if (theme.trueGlass) {
+            // Clean translucent layered panel for legacy glass themes without backdrop blur hazards
+            float alpha = isRootShell ? 0.90f : (isIslandSurface ? 0.88f : 0.86f);
+            fill = RtsTheme.withAlpha(tintRgb, alpha);
+        } else {
+            fill = 0xFF000000 | (tintRgb & 0xFFFFFF);
+        }
+        int border = theme.trueGlass
+                ? RtsTheme.withAlpha(pal.ink, pal.dark ? 0.22f : 0.14f)
+                : pal.trmHairline();
+        float shadowA = (isRootShell || isIslandSurface)
+                ? (pal.dark ? 0.54f : 0.22f)
+                : (pal.dark ? 0.32f : 0.14f);
+        float shadowBlur = (isRootShell || isIslandSurface) ? 26.0f : 16.0f;
+        float shadowOff = (isRootShell || isIslandSurface) ? 10.0f : 5.0f;
+        drawSdfPanel(x, y, w, h, r, fill, fill, border, 1.0f, shadowA, shadowBlur, shadowOff, 0.0f, -1.0f);
+    }
+
+    public static void drawSheetGlassSurface(double x, double y, double w, double h, double radius, int tintRgb) {
+        if (w <= 1.0 || h <= 1.0) return;
+        double r = Math.max(0.0, Math.min(radius, Math.min(w, h) * 0.5));
+        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        int fill = 0xFF000000 | (pal.trmSurface() & 0xFFFFFF);
+        drawSdfPanel(x, y, w, h, r, fill, fill, pal.trmHairline(), 1.0f,
+                pal.dark ? 0.62f : 0.24f, 28.0f, 11.0f, 0.0f, -1.0f);
+    }
+
+    public static void drawMusicCardSurface(double x, double y, double w, double h, double radius,
+                                            int accentRgb, int secondaryRgb) {
+        if (w <= 1.0 || h <= 1.0) return;
+        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        int surf = pal.trmSurface();
+        drawSdfPanel(x, y, w, h, radius, surf, surf, pal.trmHairline(), 1.0f,
+                pal.dark ? 0.58f : 0.22f, 24.0f, 10.0f, 0.0f, -1.0f);
+    }
+
+    // =========================================================================
+    //  Hi-DPI 9-Slice Anti-Aliased Vector Primitives (Vulkan-Safe Quads Only)
+    // =========================================================================
+
+    public static void drawSdfPanel(double x, double y, double w, double h, double radius,
+                                    int topArgb, int botArgb, int borderArgb, float borderWidth,
+                                    float shadowAlpha, float shadowBlur, float shadowOffY,
+                                    float topSheen, float hueRimPhase) {
+        if (w <= 0.5 || h <= 0.5 || activeAlpha <= 0.004f) return;
+        double r = Math.max(0.0, Math.min(radius, Math.min(w, h) * 0.5));
+
+        // 1. Soft Gaussian drop shadow (cached 9-slice)
+        if (shadowAlpha > 0.004f && shadowBlur > 0.5f) {
+            drawSoftShadow(x, y + shadowOffY * 0.45, w, h, r, shadowBlur, shadowAlpha * 0.66f);
+        }
+
+        // 2. Fill (solid or smooth vertical gradient)
+        int topM = modulateAlpha(topArgb);
+        int botM = modulateAlpha(botArgb);
+        boolean hasTop = ((topM >>> 24) & 0xFF) > 1;
+        boolean hasBot = ((botM >>> 24) & 0xFF) > 1;
+        if (hasTop || hasBot) {
+            if (r <= 0.65) {
+                drawSolidOrGradientQuad(x, y, w, h, topM, botM);
+            } else {
+                int rKey = quantizeRadius(r);
+                NinePatch patch = getFillPatch(rKey);
+                drawNinePatch(patch, x, y, w, h, r, topM, botM, true);
+            }
+        }
+
+        // 3. Crisp 2x Hi-DPI anti-aliased hairline border (cached 8-edge 9-slice)
+        int borderM = modulateAlpha(borderArgb);
+        if (borderWidth > 0.05f && ((borderM >>> 24) & 0xFF) > 1) {
+            if (r <= 0.65) {
+                drawSquareOutline(x, y, w, h, Math.max(0.5, borderWidth), borderM);
+            } else {
+                int rKey = quantizeRadius(r);
+                int bwQ = Math.max(1, Math.min(6, Math.round(borderWidth * 2.0f)));
+                NinePatch strokePatch = getStrokePatch(rKey, bwQ);
+                double drawCorner = Math.min(Math.min(w, h) * 0.5, r + 1.0);
+                drawNinePatch(strokePatch, x, y, w, h, drawCorner, borderM, borderM, false);
+            }
+        }
+    }
+
+    public static void renderThemeWave(int screenW, int screenH) {
+        if (waveStartMs <= 0L) return;
+        long elapsed = System.currentTimeMillis() - waveStartMs;
+        if (elapsed >= 680L) {
+            waveStartMs = 0L;
+            return;
+        }
+        float p = elapsed / 680.0f;
+        float maxR = (float) Math.hypot(screenW, screenH) * 0.72f;
+        for (int ring = 0; ring < 3; ring++) {
+            float rp = Math.max(0f, Math.min(1f, (p - ring * 0.09f) / 0.78f));
+            if (rp <= 0f || rp >= 1f) continue;
+            float rad = 18.0f + maxR * (float) (1.0 - Math.pow(1.0 - rp, 2.4));
+            float alpha = (1.0f - rp) * (0.32f - ring * 0.07f);
+            drawCircleOutline(waveOriginX, waveOriginY, rad, 2.0f - ring * 0.4f, RtsTheme.withAlpha(waveColor, alpha));
+        }
+    }
+
+    public static void drawRoundedRect(double x, double y, double w, double h, double radius, int argb) {
+        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
+        int col = modulateAlpha(argb);
+        if (((col >>> 24) & 0xFF) <= 1) return;
+        double r = Math.max(0.0, Math.min(radius, Math.min(w, h) * 0.5));
+        if (r <= 0.65) {
+            drawSolidOrGradientQuad(x, y, w, h, col, col);
+            return;
+        }
+        int rKey = quantizeRadius(r);
+        NinePatch patch = getFillPatch(rKey);
+        drawNinePatch(patch, x, y, w, h, r, col, col, true);
+    }
+
+    public static void drawRoundedGradientRect(double x, double y, double w, double h, double radius,
+                                               int topArgb, int bottomArgb) {
+        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
+        int tCol = modulateAlpha(topArgb);
+        int bCol = modulateAlpha(bottomArgb);
+        if (((tCol >>> 24) & 0xFF) <= 1 && ((bCol >>> 24) & 0xFF) <= 1) return;
+        double r = Math.max(0.0, Math.min(radius, Math.min(w, h) * 0.5));
+        if (r <= 0.65) {
+            drawSolidOrGradientQuad(x, y, w, h, tCol, bCol);
+            return;
+        }
+        int rKey = quantizeRadius(r);
+        NinePatch patch = getFillPatch(rKey);
+        drawNinePatch(patch, x, y, w, h, r, tCol, bCol, true);
+    }
+
+    public static void drawRoundedOutline(double x, double y, double w, double h, double radius,
+                                          float lineWidth, int argb) {
+        if (w <= 0.0 || h <= 0.0 || activeAlpha <= 0.004f) return;
+        drawSdfPanel(x, y, w, h, radius, 0, 0, argb, lineWidth, 0f, 0f, 0f, 0f, -1f);
+    }
+
+    public static void drawCircle(double cx, double cy, double radius, int argb) {
+        if (radius <= 0.2 || activeAlpha <= 0.004f) return;
+        drawRoundedRect(cx - radius, cy - radius, radius * 2.0, radius * 2.0, radius, argb);
+    }
+
+    public static void drawCircleOutline(double cx, double cy, double radius, float lineWidth, int argb) {
+        if (radius <= 0.5 || activeAlpha <= 0.004f) return;
+        int col = modulateAlpha(argb);
+        if (((col >>> 24) & 0xFF) <= 1) return;
+        int tex = getCircleRingTex();
+        float a = ((col >>> 24) & 0xFF) / 255.0f;
+        float r = ((col >> 16) & 0xFF) / 255.0f;
+        float g = ((col >> 8) & 0xFF) / 255.0f;
+        float b = (col & 0xFF) / 255.0f;
+
+        beginTexturedState(tex);
+        GL11.glColor4f(r, g, b, a);
+        double x0 = cx - radius;
+        double y0 = cy - radius;
+        double x1 = cx + radius;
+        double y1 = cy + radius;
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        t.addVertexWithUV(x0, y1, 0.0, 0.0, 1.0);
+        t.addVertexWithUV(x1, y1, 0.0, 1.0, 1.0);
+        t.addVertexWithUV(x1, y0, 0.0, 1.0, 0.0);
+        t.addVertexWithUV(x0, y0, 0.0, 0.0, 0.0);
+        t.draw();
+        GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    /**
+     * Draws a crisp 2x Hi-DPI anti-aliased multi-segment TRM-UI Donut Ring chart (matching Web Preview's
+     * {@code <Ring>} component) using an LRU-cached ARGB texture rendered as a single Vulkan-safe quad.
+     */
+    public static void drawDonutRing(double x, double y, double size, double thickness,
+                                     int trackArgb, int[] values, int[] colors) {
+        if (size <= 8.0) return;
+        int sz = Math.max(32, Math.min(256, (int) Math.round(size)));
+        int th = Math.max(4, Math.min(sz / 3, (int) Math.round(thickness)));
+        int n = (values != null && colors != null) ? Math.min(values.length, colors.length) : 0;
+
+        StringBuilder key = new StringBuilder(64);
+        key.append(sz).append(':').append(th).append(':').append(trackArgb);
+        long total = 0L;
+        for (int i = 0; i < n; i++) {
+            int v = Math.max(0, values[i]);
+            total += v;
+            key.append('|').append(v).append('@').append(colors[i]);
+        }
+        String cacheKey = key.toString();
+        Integer cached = DONUT_CACHE.get(cacheKey);
+        int texId;
+        if (cached != null) {
+            texId = cached.intValue();
+        } else {
+            int px = sz * PATCH_SCALE;
+            BufferedImage img = new BufferedImage(px, px, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = img.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+            g.scale(PATCH_SCALE, PATCH_SCALE);
+
+            double pad = th * 0.5 + 1.5;
+            double dia = sz - pad * 2.0;
+
+            // Base circular track
+            g.setStroke(new BasicStroke((float) th, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND));
+            g.setColor(new Color((trackArgb >> 16) & 0xFF, (trackArgb >> 8) & 0xFF, trackArgb & 0xFF, (trackArgb >>> 24) & 0xFF));
+            g.draw(new Ellipse2D.Double(pad, pad, dia, dia));
+
+            if (total > 0L) {
+                int nonZero = 0;
+                for (int i = 0; i < n; i++) {
+                    if (values[i] > 0) nonZero++;
+                }
+                double gapDeg = nonZero > 1 ? 3.5 : 0.0;
+                double cursorDeg = 90.0; // Start at 12 o'clock, sweep clockwise (negative extent in Java2D)
+                g.setStroke(new BasicStroke((float) th, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND));
+                for (int i = 0; i < n; i++) {
+                    int v = Math.max(0, values[i]);
+                    if (v <= 0) continue;
+                    double rawSweep = 360.0 * v / (double) total;
+                    double drawSweep = Math.max(2.0, rawSweep - gapDeg);
+                    int col = colors[i];
+                    g.setColor(new Color((col >> 16) & 0xFF, (col >> 8) & 0xFF, col & 0xFF, (col >>> 24) & 0xFF));
+                    g.draw(new Arc2D.Double(pad, pad, dia, dia, cursorDeg - gapDeg * 0.5, -drawSweep, Arc2D.OPEN));
+                    cursorDeg -= rawSweep;
+                }
+            }
+            g.dispose();
+
+            if (DONUT_CACHE.size() >= 16) {
+                String oldestKey = DONUT_CACHE.keySet().iterator().next();
+                Integer oldTex = DONUT_CACHE.remove(oldestKey);
+                if (oldTex != null && oldTex.intValue() != 0) {
+                    try { TextureUtil.deleteTexture(oldTex.intValue()); } catch (Throwable ignored) {}
+                }
+            }
+            texId = uploadDirectArgbTexture(img);
+            DONUT_CACHE.put(cacheKey, Integer.valueOf(texId));
+        }
+
+        beginTexturedState(texId);
+        GL11.glColor4f(1.0f, 1.0f, 1.0f, activeAlpha);
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        t.addVertexWithUV(x, y + size, 0.0, 0.0, 1.0);
+        t.addVertexWithUV(x + size, y + size, 0.0, 1.0, 1.0);
+        t.addVertexWithUV(x + size, y, 0.0, 1.0, 0.0);
+        t.addVertexWithUV(x, y, 0.0, 0.0, 0.0);
+        t.draw();
+        GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    // =========================================================================
+    //  Nested Vulkan-Safe Physical Scissor Clip Stack
+    // =========================================================================
+
+    public static void pushClip(Minecraft mc, double x, double y, double w, double h) {
+        if (mc == null) return;
+        double sf = activeScale(mc);
+        int dispW = Math.max(1, mc.displayWidth);
+        int dispH = Math.max(1, mc.displayHeight);
+        int sx0 = Math.max(0, Math.min(dispW, (int) Math.floor(x * sf)));
+        int sx1 = Math.max(sx0, Math.min(dispW, (int) Math.ceil((x + Math.max(0.0, w)) * sf)));
+        int syBottom = Math.max(0, Math.min(dispH, (int) Math.floor(dispH - (y + Math.max(0.0, h)) * sf)));
+        int syTop = Math.max(syBottom, Math.min(dispH, (int) Math.ceil(dispH - y * sf)));
+
+        if (clipDepth > 0) {
+            int[] parent = CLIP_STACK[clipDepth - 1];
+            int px0 = parent[0], py0 = parent[1], px1 = px0 + parent[2], py1 = py0 + parent[3];
+            sx0 = Math.max(sx0, px0);
+            sx1 = Math.max(sx0, Math.min(sx1, px1));
+            syBottom = Math.max(syBottom, py0);
+            syTop = Math.max(syBottom, Math.min(syTop, py1));
+        }
+
+        int sw = Math.max(0, sx1 - sx0);
+        int sh = Math.max(0, syTop - syBottom);
+        if (clipDepth < CLIP_STACK.length) {
+            CLIP_STACK[clipDepth][0] = sx0;
+            CLIP_STACK[clipDepth][1] = syBottom;
+            CLIP_STACK[clipDepth][2] = sw;
+            CLIP_STACK[clipDepth][3] = sh;
+            clipDepth++;
+        }
+        // Angelica 2.2 Vulkan SDLGPU logs warnings on 0-width/0-height degenerate scissors;
+        // clamp degenerate clips to a 1x1 off-corner pixel (0,0,1,1) to avoid spam while keeping fragments clipped!
+        GL11.glEnable(GL11.GL_SCISSOR_TEST);
+        if (sw <= 0 || sh <= 0) {
+            GL11.glScissor(0, 0, 1, 1);
+        } else {
+            GL11.glScissor(sx0, syBottom, sw, sh);
+        }
+    }
+
+    public static void popClip() {
+        if (clipDepth > 0) {
+            clipDepth--;
+        }
+        if (clipDepth > 0) {
+            int[] parent = CLIP_STACK[clipDepth - 1];
+            GL11.glEnable(GL11.GL_SCISSOR_TEST);
+            if (parent[2] <= 0 || parent[3] <= 0) {
+                GL11.glScissor(0, 0, 1, 1);
+            } else {
+                GL11.glScissor(parent[0], parent[1], parent[2], parent[3]);
+            }
+        } else {
+            GL11.glDisable(GL11.GL_SCISSOR_TEST);
+        }
+    }
+
+    public static void enableScissor(Minecraft mc, int x, int y, int w, int h) {
+        pushClip(mc, x, y, w, h);
+    }
+
+    public static void disableScissor() {
+        popClip();
+    }
+
+    // =========================================================================
+    //  Internal Quad & 9-Slice Batch Helpers (Pure GL_QUADS, Zero GL_TRIANGLE_FAN)
+    // =========================================================================
+
+    private static void beginTexturedState(int texId) {
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glDisable(GL11.GL_ALPHA_TEST);
+        GL11.glDisable(GL11.GL_CULL_FACE);
+        GL11.glDisable(GL11.GL_LIGHTING);
+        OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
+                GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
+    }
+
+    private static void drawSolidOrGradientQuad(double x, double y, double w, double h, int topArgb, int botArgb) {
+        float a1 = ((topArgb >>> 24) & 0xFF) / 255.0f;
+        float r1 = ((topArgb >> 16) & 0xFF) / 255.0f;
+        float g1 = ((topArgb >> 8) & 0xFF) / 255.0f;
+        float b1 = (topArgb & 0xFF) / 255.0f;
+        float a2 = ((botArgb >>> 24) & 0xFF) / 255.0f;
+        float r2 = ((botArgb >> 16) & 0xFF) / 255.0f;
+        float g2 = ((botArgb >> 8) & 0xFF) / 255.0f;
+        float b2 = (botArgb & 0xFF) / 255.0f;
+
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glDisable(GL11.GL_ALPHA_TEST);
+        GL11.glDisable(GL11.GL_CULL_FACE);
+        GL11.glDisable(GL11.GL_LIGHTING);
+        OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
+                GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+
+        boolean grad = (topArgb != botArgb);
+        if (grad) GL11.glShadeModel(GL11.GL_SMOOTH);
+
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        t.setColorRGBA_F(r2, g2, b2, a2);
+        t.addVertex(x, y + h, 0.0);
+        t.addVertex(x + w, y + h, 0.0);
+        t.setColorRGBA_F(r1, g1, b1, a1);
+        t.addVertex(x + w, y, 0.0);
+        t.addVertex(x, y, 0.0);
+        t.draw();
+
+        if (grad) GL11.glShadeModel(GL11.GL_FLAT);
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    private static void drawSquareOutline(double x, double y, double w, double h, double bw, int argb) {
+        double b = Math.min(bw, Math.min(w, h) * 0.5);
+        drawSolidOrGradientQuad(x, y, w, b, argb, argb);
+        drawSolidOrGradientQuad(x, y + h - b, w, b, argb, argb);
+        if (h > b * 2.0) {
+            drawSolidOrGradientQuad(x, y + b, b, h - b * 2.0, argb, argb);
+            drawSolidOrGradientQuad(x + w - b, y + b, b, h - b * 2.0, argb, argb);
+        }
+    }
+
+    private static void drawSoftShadow(double x, double y, double w, double h, double r, float blur, float alpha) {
+        float effAlpha = alpha * activeAlpha;
+        if (effAlpha <= 0.004f) return;
+        int pad = Math.max(4, Math.min(24, Math.round(blur * 0.55f)));
+        int rKey = quantizeRadius(r);
+        NinePatch shadow = getShadowPatch(rKey, pad);
+        int col = (Math.max(0, Math.min(255, Math.round(effAlpha * 255.0f))) << 24);
+        double sx = x - pad;
+        double sy = y - pad;
+        double sw = w + pad * 2.0;
+        double sh = h + pad * 2.0;
+        double drawCorner = Math.min(Math.min(sw, sh) * 0.5, shadow.corner);
+        drawNinePatch(shadow, sx, sy, sw, sh, drawCorner, col, col, true);
+    }
+
+    private static void drawNinePatch(NinePatch patch, double x, double y, double w, double h,
+                                      double cornerDraw, int topArgb, int botArgb, boolean drawCenter) {
+        if (patch == null || patch.texId == 0 || w <= 0.0 || h <= 0.0) return;
+
+        double cw = Math.min(cornerDraw, w * 0.5);
+        double ch = Math.min(cornerDraw, h * 0.5);
+        double uC = (double) patch.corner / (double) patch.logicalSize;
+        double u1 = 1.0 - uC;
+
+        double[] xs = { x, x + cw, x + w - cw, x + w };
+        double[] ys = { y, y + ch, y + h - ch, y + h };
+        double[] us = { 0.0, uC, u1, 1.0 };
+        double[] vs = { 0.0, uC, u1, 1.0 };
+
+        boolean grad = (topArgb != botArgb);
+        float a1 = ((topArgb >>> 24) & 0xFF) / 255.0f;
+        float r1 = ((topArgb >> 16) & 0xFF) / 255.0f;
+        float g1 = ((topArgb >> 8) & 0xFF) / 255.0f;
+        float b1 = (topArgb & 0xFF) / 255.0f;
+        float a2 = ((botArgb >>> 24) & 0xFF) / 255.0f;
+        float r2 = ((botArgb >> 16) & 0xFF) / 255.0f;
+        float g2 = ((botArgb >> 8) & 0xFF) / 255.0f;
+        float b2 = (botArgb & 0xFF) / 255.0f;
+
+        beginTexturedState(patch.texId);
+        if (grad) {
+            GL11.glShadeModel(GL11.GL_SMOOTH);
+            GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+        } else {
+            GL11.glColor4f(r1, g1, b1, a1);
+        }
+
+        double invH = 1.0 / Math.max(1e-6, h);
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        for (int row = 0; row < 3; row++) {
+            double y0 = ys[row];
+            double y1 = ys[row + 1];
+            if (y1 - y0 <= 0.001) continue;
+            double v0 = vs[row];
+            double v1 = vs[row + 1];
+
+            float fTop = (float) Math.max(0.0, Math.min(1.0, (y0 - y) * invH));
+            float fBot = (float) Math.max(0.0, Math.min(1.0, (y1 - y) * invH));
+            float rt = r1 + (r2 - r1) * fTop, gt = g1 + (g2 - g1) * fTop, bt = b1 + (b2 - b1) * fTop, at = a1 + (a2 - a1) * fTop;
+            float rb = r1 + (r2 - r1) * fBot, gb = g1 + (g2 - g1) * fBot, bb = b1 + (b2 - b1) * fBot, ab = a1 + (a2 - a1) * fBot;
+
+            for (int col = 0; col < 3; col++) {
+                if (!drawCenter && row == 1 && col == 1) continue;
+                double x0 = xs[col];
+                double x1 = xs[col + 1];
+                if (x1 - x0 <= 0.001) continue;
+                double u0 = us[col];
+                double uR = us[col + 1];
+
+                if (grad) t.setColorRGBA_F(rb, gb, bb, ab);
+                t.addVertexWithUV(x0, y1, 0.0, u0, v1);
+                t.addVertexWithUV(x1, y1, 0.0, uR, v1);
+                if (grad) t.setColorRGBA_F(rt, gt, bt, at);
+                t.addVertexWithUV(x1, y0, 0.0, uR, v0);
+                t.addVertexWithUV(x0, y0, 0.0, u0, v0);
+            }
+        }
+        t.draw();
+
+        if (grad) GL11.glShadeModel(GL11.GL_FLAT);
+        GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    // =========================================================================
+    //  2x Hi-DPI Java2D Texture Patch Generators (Cached Once per Radius)
+    // =========================================================================
+
+    private static int quantizeRadius(double r) {
+        return Math.max(1, Math.min(48, (int) Math.round(r)));
+    }
+
+    private static BufferedImage rasterizeFillPatch(int r) {
+        int logical = r * 2 + 4;
+        int px = logical * PATCH_SCALE;
+        BufferedImage img = new BufferedImage(px, px, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+        g.scale(PATCH_SCALE, PATCH_SCALE);
+        g.setColor(Color.WHITE);
+        g.fill(new RoundRectangle2D.Double(0.0, 0.0, logical, logical, r * 2.0, r * 2.0));
+        g.dispose();
+        return img;
+    }
+
+    private static NinePatch getFillPatch(int r) {
+        NinePatch existing = FILL_PATCHES.get(r);
+        if (existing != null) return existing;
+
+        BufferedImage img = FILL_CPU.remove(r);
+        if (img == null) {
+            img = rasterizeFillPatch(r);
+        }
+        int logical = r * 2 + 4;
+        int texId = uploadWhiteAlphaTexture(img);
+        NinePatch patch = new NinePatch(texId, logical, r);
+        FILL_PATCHES.put(r, patch);
+        return patch;
+    }
+
+    private static BufferedImage rasterizeStrokePatch(int r, int bwQ) {
+        float bw = bwQ * 0.5f;
+        int corner = r + 1;
+        int logical = corner * 2 + 4;
+        int px = logical * PATCH_SCALE;
+        BufferedImage img = new BufferedImage(px, px, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+        g.scale(PATCH_SCALE, PATCH_SCALE);
+        g.setColor(Color.WHITE);
+        g.setStroke(new BasicStroke(bw, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        double inset = bw * 0.5;
+        double arc = Math.max(0.0, (r - inset) * 2.0);
+        g.draw(new RoundRectangle2D.Double(inset, inset, logical - bw, logical - bw, arc, arc));
+        g.dispose();
+        return img;
+    }
+
+    private static NinePatch getStrokePatch(int r, int bwQ) {
+        int key = (r << 4) | (bwQ & 0xF);
+        NinePatch existing = STROKE_PATCHES.get(key);
+        if (existing != null) return existing;
+
+        BufferedImage img = STROKE_CPU.remove(key);
+        if (img == null) {
+            img = rasterizeStrokePatch(r, bwQ);
+        }
+        int corner = r + 1;
+        int logical = corner * 2 + 4;
+        int texId = uploadWhiteAlphaTexture(img);
+        NinePatch patch = new NinePatch(texId, logical, corner);
+        STROKE_PATCHES.put(key, patch);
+        return patch;
+    }
+
+    private static BufferedImage rasterizeShadowPatch(int r, int pad) {
+        int corner = pad + r;
+        int logical = corner * 2 + 6;
+        BufferedImage mask = new BufferedImage(logical, logical, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = mask.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setColor(Color.WHITE);
+        g.fill(new RoundRectangle2D.Double(pad, pad, logical - pad * 2.0, logical - pad * 2.0, r * 2.0, r * 2.0));
+        g.dispose();
+
+        int[] pixels = new int[logical * logical];
+        mask.getRGB(0, 0, logical, logical, pixels, 0, logical);
+        float[] a = new float[logical * logical];
+        float[] tmp = new float[logical * logical];
+        for (int i = 0; i < pixels.length; i++) {
+            a[i] = ((pixels[i] >>> 24) & 0xFF) / 255.0f;
+        }
+        int blurR = Math.max(1, (int) Math.round(pad * 0.42));
+        for (int pass = 0; pass < 3; pass++) {
+            boxBlurH(a, tmp, logical, logical, blurR);
+            boxBlurV(tmp, a, logical, logical, blurR);
+        }
+        for (int i = 0; i < pixels.length; i++) {
+            int ai = Math.max(0, Math.min(255, Math.round(a[i] * 255.0f)));
+            pixels[i] = (ai << 24) | 0x00FFFFFF;
+        }
+        mask.setRGB(0, 0, logical, logical, pixels, 0, logical);
+        return mask;
+    }
+
+    private static NinePatch getShadowPatch(int r, int pad) {
+        int key = (r << 8) | (pad & 0xFF);
+        NinePatch existing = SHADOW_PATCHES.get(key);
+        if (existing != null) return existing;
+
+        BufferedImage mask = SHADOW_CPU.remove(key);
+        if (mask == null) {
+            mask = rasterizeShadowPatch(r, pad);
+        }
+        int corner = pad + r;
+        int logical = corner * 2 + 6;
+        int texId = uploadDirectArgbTexture(mask);
+        NinePatch patch = new NinePatch(texId, logical, corner);
+        SHADOW_PATCHES.put(key, patch);
+        return patch;
+    }
+
+    private static BufferedImage rasterizeCircleRing() {
+        int sz = 128;
+        BufferedImage img = new BufferedImage(sz, sz, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+        g.setColor(Color.WHITE);
+        g.setStroke(new BasicStroke(3.0f));
+        g.draw(new Ellipse2D.Double(3.0, 3.0, sz - 6.0, sz - 6.0));
+        g.dispose();
+        return img;
+    }
+
+    private static int getCircleRingTex() {
+        if (circleRingTexId != 0) return circleRingTexId;
+        BufferedImage img = circleRingCpuImg;
+        circleRingCpuImg = null;
+        if (img == null) {
+            img = rasterizeCircleRing();
+        }
+        circleRingTexId = uploadWhiteAlphaTexture(img);
+        return circleRingTexId;
+    }
+
+    /**
+     * Pure-CPU background pre-rasterization of common TRM-UI 9-slice fill, hairline stroke, and
+     * 3-pass Gaussian shadow patches (zero OpenGL calls; 100% thread-safe and headless-test safe).
+     */
+    static int prewarmCommonPatchesCpu() {
+        int count = 0;
+        int[] fillRadii = { 1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 14, 16, 18, 19, 20 };
+        for (int r : fillRadii) {
+            if (!FILL_CPU.containsKey(r)) {
+                FILL_CPU.put(r, rasterizeFillPatch(r));
+                count++;
+            }
+        }
+        int[][] strokes = {
+                { 7, 2 }, { 8, 2 }, { 8, 3 }, { 9, 2 }, { 10, 2 },
+                { 12, 2 }, { 14, 2 }, { 16, 2 }, { 18, 2 }, { 19, 2 }, { 20, 2 }
+        };
+        for (int[] s : strokes) {
+            int key = (s[0] << 4) | (s[1] & 0xF);
+            if (!STROKE_CPU.containsKey(key)) {
+                STROKE_CPU.put(key, rasterizeStrokePatch(s[0], s[1]));
+                count++;
+            }
+        }
+        int[][] shadows = {
+                { 16, 14 }, { 16, 15 }, { 14, 14 }, { 12, 14 }, { 18, 14 }, { 20, 14 },
+                { 12, 11 }, { 10, 10 }, { 12, 10 }, { 14, 10 }, { 18, 10 }, { 19, 10 },
+                { 10, 9 }, { 12, 9 }, { 14, 9 }, { 9, 8 }, { 10, 8 }, { 14, 7 }, { 8, 4 }, { 7, 4 }
+        };
+        for (int[] sh : shadows) {
+            int key = (sh[0] << 8) | (sh[1] & 0xFF);
+            if (!SHADOW_CPU.containsKey(key)) {
+                SHADOW_CPU.put(key, rasterizeShadowPatch(sh[0], sh[1]));
+                count++;
+            }
+        }
+        if (circleRingCpuImg == null) {
+            circleRingCpuImg = rasterizeCircleRing();
+            count++;
+        }
+        return count;
+    }
+
+    /** True while pre-rasterized CPU patches are waiting for budgeted render-thread GPU upload. */
+    static boolean hasPendingPatchUploads() {
+        return !FILL_CPU.isEmpty() || !STROKE_CPU.isEmpty() || !SHADOW_CPU.isEmpty()
+                || (circleRingCpuImg != null && circleRingTexId == 0);
+    }
+
+    /** Render-thread only: drains pre-rasterized 9-slice patches to GL within {@code deadlineNs}. */
+    static int uploadPendingPatchesBudgeted(long deadlineNs) {
+        int uploaded = 0;
+        for (Iterator<Map.Entry<Integer, BufferedImage>> it = FILL_CPU.entrySet().iterator(); it.hasNext(); ) {
+            if (uploaded > 0 && System.nanoTime() >= deadlineNs) return uploaded;
+            Map.Entry<Integer, BufferedImage> e = it.next();
+            int r = e.getKey().intValue();
+            BufferedImage img = FILL_CPU.remove(r);
+            if (img != null && !FILL_PATCHES.containsKey(r)) {
+                int logical = r * 2 + 4;
+                FILL_PATCHES.put(r, new NinePatch(uploadWhiteAlphaTexture(img), logical, r));
+                uploaded++;
+            }
+        }
+        for (Iterator<Map.Entry<Integer, BufferedImage>> it = STROKE_CPU.entrySet().iterator(); it.hasNext(); ) {
+            if (uploaded > 0 && System.nanoTime() >= deadlineNs) return uploaded;
+            Map.Entry<Integer, BufferedImage> e = it.next();
+            int key = e.getKey().intValue();
+            BufferedImage img = STROKE_CPU.remove(key);
+            if (img != null && !STROKE_PATCHES.containsKey(key)) {
+                int r = key >>> 4;
+                int corner = r + 1;
+                int logical = corner * 2 + 4;
+                STROKE_PATCHES.put(key, new NinePatch(uploadWhiteAlphaTexture(img), logical, corner));
+                uploaded++;
+            }
+        }
+        for (Iterator<Map.Entry<Integer, BufferedImage>> it = SHADOW_CPU.entrySet().iterator(); it.hasNext(); ) {
+            if (uploaded > 0 && System.nanoTime() >= deadlineNs) return uploaded;
+            Map.Entry<Integer, BufferedImage> e = it.next();
+            int key = e.getKey().intValue();
+            BufferedImage img = SHADOW_CPU.remove(key);
+            if (img != null && !SHADOW_PATCHES.containsKey(key)) {
+                int r = key >>> 8;
+                int pad = key & 0xFF;
+                int corner = pad + r;
+                int logical = corner * 2 + 6;
+                SHADOW_PATCHES.put(key, new NinePatch(uploadDirectArgbTexture(img), logical, corner));
+                uploaded++;
+            }
+        }
+        if (circleRingTexId == 0 && circleRingCpuImg != null && (uploaded == 0 || System.nanoTime() < deadlineNs)) {
+            getCircleRingTex();
+            uploaded++;
+        }
+        return uploaded;
+    }
+
+    private static void boxBlurH(float[] src, float[] dst, int w, int h, int r) {
+        float inv = 1.0f / (r * 2 + 1);
+        for (int y = 0; y < h; y++) {
+            int row = y * w;
+            float sum = 0f;
+            for (int dx = -r; dx <= r; dx++) {
+                int sx = Math.max(0, Math.min(w - 1, dx));
+                sum += src[row + sx];
+            }
+            for (int x = 0; x < w; x++) {
+                dst[row + x] = sum * inv;
+                int addX = Math.min(w - 1, x + r + 1);
+                int subX = Math.max(0, x - r);
+                sum += src[row + addX] - src[row + subX];
+            }
+        }
+    }
+
+    private static void boxBlurV(float[] src, float[] dst, int w, int h, int r) {
+        float inv = 1.0f / (r * 2 + 1);
+        for (int x = 0; x < w; x++) {
+            float sum = 0f;
+            for (int dy = -r; dy <= r; dy++) {
+                int sy = Math.max(0, Math.min(h - 1, dy));
+                sum += src[sy * w + x];
+            }
+            for (int y = 0; y < h; y++) {
+                dst[y * w + x] = sum * inv;
+                int addY = Math.min(h - 1, y + r + 1);
+                int subY = Math.max(0, y - r);
+                sum += src[addY * w + x] - src[subY * w + x];
+            }
+        }
+    }
+
+    // =========================================================================
+    //  Zero-Churn Incremental GL Texture Uploaders (Render-Thread Only)
+    // =========================================================================
+
+    private static int[] borrowPixelScratch(int count) {
+        if (uploadPixelScratch == null || uploadPixelScratch.length < count) {
+            uploadPixelScratch = new int[Math.max(4096, count)];
+        }
+        return uploadPixelScratch;
+    }
+
+    private static IntBuffer borrowDirectIntBuffer(int count) {
+        if (uploadDirectBuf == null || uploadDirectBuf.capacity() < count) {
+            int cap = Math.max(4096, count);
+            uploadDirectBuf = ByteBuffer.allocateDirect(cap * 4).order(ByteOrder.nativeOrder()).asIntBuffer();
+        }
+        uploadDirectBuf.clear();
+        return uploadDirectBuf;
+    }
+
+    /** Render-thread only: allocates a 2D RGBA texture once with linear filter &amp; clamp-to-edge. */
+    static int allocateLinearClampTexture(int width, int height) {
+        int texId = TextureUtil.glGenTextures();
+        TextureUtil.allocateTexture(texId, width, height);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+        return texId;
+    }
+
+    /**
+     * Render-thread only: copies a sub-rectangle from a {@link BufferedImage} into the reusable scratch buffer,
+     * optionally normalizing RGB to pure white (keeping exact anti-aliased alpha so GL_LINEAR never creates dark halos).
+     */
+    static int[] extractSubPixels(BufferedImage img, int x, int y, int w, int h, boolean whiteAlphaOnly) {
+        int count = w * h;
+        int[] pixels = borrowPixelScratch(count);
+        if (img.getType() == BufferedImage.TYPE_INT_ARGB
+                && img.getRaster().getDataBuffer() instanceof DataBufferInt) {
+            int[] src = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
+            int stride = img.getWidth();
+            int dstOff = 0;
+            for (int row = 0; row < h; row++) {
+                int srcOff = (y + row) * stride + x;
+                if (whiteAlphaOnly) {
+                    for (int col = 0; col < w; col++) {
+                        pixels[dstOff++] = (src[srcOff + col] & 0xFF000000) | 0x00FFFFFF;
+                    }
+                } else {
+                    System.arraycopy(src, srcOff, pixels, dstOff, w);
+                    dstOff += w;
+                }
+            }
+        } else {
+            img.getRGB(x, y, w, h, pixels, 0, w);
+            if (whiteAlphaOnly) {
+                for (int i = 0; i < count; i++) {
+                    pixels[i] = (pixels[i] & 0xFF000000) | 0x00FFFFFF;
+                }
+            }
+        }
+        return pixels;
+    }
+
+    /**
+     * Render-thread only: uploads pre-extracted ARGB pixels to a sub-rectangle of an already-allocated texture
+     * via {@code GL11.glTexSubImage2D} (zero 16MB heap churn; 100% OpenGL &amp; Angelica Vulkan native).
+     */
+    static void uploadSubImagePixels(int texId, int x, int y, int w, int h, int[] pixels) {
+        if (texId == 0 || pixels == null || w <= 0 || h <= 0) return;
+        int count = w * h;
+        IntBuffer buf = borrowDirectIntBuffer(count);
+        buf.put(pixels, 0, count);
+        buf.flip();
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
+        GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_PIXELS, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0);
+        GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
+        GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, x, y, w, h,
+                GL12.GL_BGRA, GL12.GL_UNSIGNED_INT_8_8_8_8_REV, buf);
+    }
+
+    /**
+     * Normalizes RGB to pure white (keeping exact anti-aliased alpha) so GL_LINEAR never creates
+     * dark halos along Light-theme borders or soft shadows, then uploads without 16MB temporary arrays.
+     */
+    static int uploadWhiteAlphaTexture(BufferedImage img) {
+        int w = img.getWidth();
+        int h = img.getHeight();
+        int[] pixels = extractSubPixels(img, 0, 0, w, h, true);
+        int texId = allocateLinearClampTexture(w, h);
+        uploadSubImagePixels(texId, 0, 0, w, h, pixels);
+        return texId;
+    }
+
+    private static int uploadDirectArgbTexture(BufferedImage img) {
+        int w = img.getWidth();
+        int h = img.getHeight();
+        int[] pixels = extractSubPixels(img, 0, 0, w, h, false);
+        int texId = allocateLinearClampTexture(w, h);
+        uploadSubImagePixels(texId, 0, 0, w, h, pixels);
+        return texId;
+    }
+}

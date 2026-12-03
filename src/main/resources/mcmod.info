@@ -1,0 +1,35 @@
+{
+  "modListVersion": 2,
+  "modList": [
+    {
+      "modid": "${modId}",
+      "name": "GTNH RTS 指挥官",
+      "description": "面向 GTNH 2.9.0 的全自动客户端辅助模组：集成 Baritone 寻路、多阶段单方块/多方块与匠魂全自动合成、NEI 联动、种子挖矿雷达 (OreSim & SeedCracker)，并内置原版 RTS Building: Build From Above 上帝视角建造面板。",
+      "version": "${modVersion}",
+      "mcversion": "${minecraftVersion}",
+      "authorList": ["GTNH-RTS"],
+      "credits": "内置原版 RTS Building: Build From Above (Hcrab / JerryLunar, https://github.com/Hcrab/RTSbuilding, LGPL-3.0)；GTNH 译名遵循 Kiwi233/Translation-of-GTNH 标准。",
+      "requiredMods": [],
+      "dependencies": [],
+      "useDependencyInformation": false
+    },
+    {
+      "modid": "rtsbuilding",
+      "name": "RTS building Build From Above",
+      "description": "使用 RTS 风格俯视建造面板规划、建造、挖掘并管理基地材料。",
+      "version": "0.0.1",
+      "mcversion": "${minecraftVersion}",
+      "url": "https://github.com/Hcrab/RTSbuilding",
+      "updateUrl": "",
+      "authorList": ["JerryLunar / 寄居蟹L-crab"],
+      "credits": "Original mod & UI by Hcrab / JerryLunar and contributors (https://github.com/Hcrab/RTSbuilding).",
+      "logoFile": "logo.png",
+      "screenshots": [],
+      "parent": "",
+      "requiredMods": [],
+      "dependencies": [],
+      "dependants": [],
+      "useDependencyInformation": false
+    }
+  ]
+}

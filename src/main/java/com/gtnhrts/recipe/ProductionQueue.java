@@ -1,0 +1,333 @@
+package com.gtnhrts.recipe;
+
+import com.gtnhrts.world.WorldStation;
+import net.minecraft.item.ItemStack;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Client-side RTS production queue and per-item NEI recipe pin registry.
+ * Decoupled from GUI rendering so queue mutations and replanning are unit-testable.
+ */
+public final class ProductionQueue {
+    public static final class QueueEntry {
+        public final String entryId = java.util.UUID.randomUUID().toString();
+        public final ItemKey target;
+        private final ItemStack iconStack;
+        private int count;
+        private volatile ProductionPlan lastPlan;
+
+        public QueueEntry(ItemKey target, ItemStack iconStack, int count) {
+            this.target = target;
+            this.iconStack = iconStack != null ? iconStack.copy() : null;
+            this.count = Math.max(1, count);
+        }
+
+        public int getCount() {
+            return count;
+        }
+
+        public void setCount(int count) {
+            this.count = Math.max(1, Math.min(9999, count));
+        }
+
+        public void adjustCount(int delta) {
+            setCount(this.count + delta);
+        }
+
+        public ItemStack getIconStack() {
+            return iconStack;
+        }
+
+        public ProductionPlan getLastPlan() {
+            return lastPlan;
+        }
+
+        public void setLastPlan(ProductionPlan plan) {
+            this.lastPlan = plan;
+        }
+    }
+
+    private static final ProductionQueue INSTANCE = new ProductionQueue();
+
+    private final List<QueueEntry> entries = new ArrayList<>();
+    /** User-pinned machineId or recipeId per output item canonical key (set from NEI). */
+    private final Map<String, String> pinnedRecipes = new LinkedHashMap<>();
+    private int selectedIndex = -1;
+
+    /**
+     * Pure-Java headless-safe resolution lifecycle rules (zero Minecraft dependencies).
+     */
+    public static final class ResolutionPolicy {
+        public static final long UNOPENED_STALE_TIMEOUT_MS = 1500L;
+
+        private ResolutionPolicy() {}
+
+        /**
+         * Decides whether a pending NEI recipe resolution should be cleared when a GUI opens.
+         * Leaving {@code GuiRecipe} (Esc to world, opening inventory/console, or stale unopened request)
+         * always clears the pending resolution so future NEI views never get stuck on red {@code S} buttons.
+         */
+        public static boolean shouldClearOnGuiChange(boolean hasPending,
+                                                     boolean isGuiRecipe,
+                                                     boolean recipeGuiWasSeen,
+                                                     long startedAtMs,
+                                                     long nowMs) {
+            if (!hasPending || isGuiRecipe) return false;
+            if (recipeGuiWasSeen) return true;
+            // Even if GuiRecipe never opened (e.g. item had 0 recipes or user immediately switched screens),
+            // opening any non-GuiRecipe screen after a resolution request indicates we left the flow.
+            return startedAtMs <= 0L || (nowMs - startedAtMs) >= 0L;
+        }
+
+        /**
+         * Decides the effective button mode on an NEI recipe card while a resolution is pending:
+         * <ul>
+         *   <li>{@code KEEP_RESOLVE_ENABLED}: card produces target -> show green clickable {@code [S]}</li>
+         *   <li>{@code KEEP_RESOLVE_DISABLED}: card does not produce target, but another recipe in this crafting tab does</li>
+         *   <li>{@code FALLBACK_TO_ADD_KEEP_PENDING}: user opened a Usage GUI or unrelated tab temporarily -> show {@code [R]}</li>
+         *   <li>{@code CLEAR_AND_FALLBACK_TO_ADD}: user navigated to a different item's Crafting GUI -> clear stale pending &amp; show {@code [R]}</li>
+         * </ul>
+         */
+        public enum ButtonDecision {
+            NORMAL_ADD,
+            KEEP_RESOLVE_ENABLED,
+            KEEP_RESOLVE_DISABLED,
+            FALLBACK_TO_ADD_KEEP_PENDING,
+            CLEAR_AND_FALLBACK_TO_ADD
+        }
+
+        public static ButtonDecision decideButtonMode(boolean hasPending,
+                                                      boolean isUsageGui,
+                                                      boolean thisRecipeProducesTarget,
+                                                      boolean currentHandlerProducesTarget,
+                                                      boolean anyHandlerInGuiProducesTarget) {
+            if (!hasPending) return ButtonDecision.NORMAL_ADD;
+            if (thisRecipeProducesTarget) return ButtonDecision.KEEP_RESOLVE_ENABLED;
+            if (isUsageGui) return ButtonDecision.FALLBACK_TO_ADD_KEEP_PENDING;
+            if (currentHandlerProducesTarget) return ButtonDecision.KEEP_RESOLVE_DISABLED;
+            if (anyHandlerInGuiProducesTarget) return ButtonDecision.FALLBACK_TO_ADD_KEEP_PENDING;
+            return ButtonDecision.CLEAR_AND_FALLBACK_TO_ADD;
+        }
+    }
+
+    /** Set when user clicks a node in the RTS Recipe Tree to pick an alternate recipe in NEI. */
+    private ItemKey pendingResolutionKey;
+    private ItemStack pendingResolutionStack;
+    private long pendingResolutionStartedAtMs;
+    private boolean pendingResolutionGuiSeen;
+
+    public ProductionQueue() {}
+
+    public static ProductionQueue get() {
+        return INSTANCE;
+    }
+
+    public List<QueueEntry> getEntries() {
+        return Collections.unmodifiableList(entries);
+    }
+
+    public boolean isEmpty() {
+        return entries.isEmpty();
+    }
+
+    public int size() {
+        return entries.size();
+    }
+
+    public int getSelectedIndex() {
+        if (entries.isEmpty()) return -1;
+        if (selectedIndex < 0 || selectedIndex >= entries.size()) {
+            selectedIndex = 0;
+        }
+        return selectedIndex;
+    }
+
+    public void setSelectedIndex(int idx) {
+        if (entries.isEmpty()) {
+            this.selectedIndex = -1;
+        } else {
+            this.selectedIndex = Math.max(0, Math.min(entries.size() - 1, idx));
+        }
+    }
+
+    public QueueEntry getSelectedEntry() {
+        int idx = getSelectedIndex();
+        return idx >= 0 ? entries.get(idx) : null;
+    }
+
+    public int setOrAdd(ItemKey key, ItemStack iconStack, int count) {
+        if (key == null || count <= 0) return -1;
+        for (int i = 0; i < entries.size(); i++) {
+            QueueEntry e = entries.get(i);
+            if (e.target.equals(key)) {
+                e.setCount(count);
+                selectedIndex = i;
+                return i;
+            }
+        }
+        entries.add(new QueueEntry(key, iconStack, count));
+        selectedIndex = entries.size() - 1;
+        return selectedIndex;
+    }
+
+    public int addOrIncrement(ItemKey key, ItemStack iconStack, int delta) {
+        if (key == null || delta <= 0) return -1;
+        for (int i = 0; i < entries.size(); i++) {
+            QueueEntry e = entries.get(i);
+            if (e.target.equals(key)) {
+                e.adjustCount(delta);
+                selectedIndex = i;
+                return i;
+            }
+        }
+        entries.add(new QueueEntry(key, iconStack, delta));
+        selectedIndex = entries.size() - 1;
+        return selectedIndex;
+    }
+
+    public int addWithPinnedRecipe(ItemKey key, ItemStack iconStack, int delta, String machineOrRecipeId) {
+        if (key != null && machineOrRecipeId != null && !machineOrRecipeId.isEmpty()) {
+            pinnedRecipes.put(key.canonicalKey(), machineOrRecipeId);
+        }
+        return addOrIncrement(key, iconStack, delta);
+    }
+
+    /** Appends a fresh distinct queue entry (never mutating a live running entry for the same item). */
+    public int addNewEntryWithPinnedRecipe(ItemKey key, ItemStack iconStack, int count, String machineOrRecipeId) {
+        if (key == null || count <= 0) return -1;
+        if (machineOrRecipeId != null && !machineOrRecipeId.isEmpty()) {
+            pinnedRecipes.put(key.canonicalKey(), machineOrRecipeId);
+        }
+        entries.add(new QueueEntry(key, iconStack, count));
+        selectedIndex = entries.size() - 1;
+        return selectedIndex;
+    }
+
+    public int indexOfEntryId(String entryId) {
+        if (entryId == null || entryId.isEmpty()) return -1;
+        for (int i = 0; i < entries.size(); i++) {
+            if (entryId.equals(entries.get(i).entryId)) return i;
+        }
+        return -1;
+    }
+
+    public QueueEntry findByEntryId(String entryId) {
+        int idx = indexOfEntryId(entryId);
+        return idx >= 0 ? entries.get(idx) : null;
+    }
+
+    public boolean removeByEntryId(String entryId) {
+        int idx = indexOfEntryId(entryId);
+        if (idx < 0) return false;
+        remove(idx);
+        return true;
+    }
+
+    public void adjustCount(int index, int delta) {
+        if (index < 0 || index >= entries.size()) return;
+        entries.get(index).adjustCount(delta);
+    }
+
+    public void remove(int index) {
+        if (index < 0 || index >= entries.size()) return;
+        entries.remove(index);
+        if (entries.isEmpty()) {
+            selectedIndex = -1;
+        } else if (selectedIndex >= entries.size()) {
+            selectedIndex = entries.size() - 1;
+        }
+    }
+
+    public void clear() {
+        entries.clear();
+        selectedIndex = -1;
+    }
+
+    public void pinRecipe(ItemKey item, String machineOrRecipeId) {
+        if (item == null) return;
+        if (machineOrRecipeId == null || machineOrRecipeId.isEmpty()) {
+            pinnedRecipes.remove(item.canonicalKey());
+        } else {
+            pinnedRecipes.put(item.canonicalKey(), machineOrRecipeId);
+        }
+    }
+
+    public void clearPinnedRecipes() {
+        pinnedRecipes.clear();
+    }
+
+    public boolean unpinRecipe(String canonicalItemKey) {
+        if (canonicalItemKey == null || canonicalItemKey.isEmpty()) return false;
+        return pinnedRecipes.remove(canonicalItemKey) != null;
+    }
+
+    public Map<String, String> getPinnedRecipes() {
+        return Collections.unmodifiableMap(pinnedRecipes);
+    }
+
+    public void beginRecipeResolution(ItemKey item, ItemStack stack) {
+        this.pendingResolutionKey = item;
+        this.pendingResolutionStack = stack != null ? stack.copy() : null;
+        this.pendingResolutionStartedAtMs = System.currentTimeMillis();
+        this.pendingResolutionGuiSeen = false;
+    }
+
+    public void markResolutionGuiOpened() {
+        if (this.pendingResolutionKey != null) {
+            this.pendingResolutionGuiSeen = true;
+        }
+    }
+
+    public boolean onGuiChanged(boolean isGuiRecipe) {
+        if (isGuiRecipe) {
+            markResolutionGuiOpened();
+            return false;
+        }
+        if (ResolutionPolicy.shouldClearOnGuiChange(
+                pendingResolutionKey != null,
+                false,
+                pendingResolutionGuiSeen,
+                pendingResolutionStartedAtMs,
+                System.currentTimeMillis())) {
+            clearPendingResolution();
+            return true;
+        }
+        return false;
+    }
+
+    public ItemKey getPendingResolutionKey() {
+        return pendingResolutionKey;
+    }
+
+    public ItemStack getPendingResolutionStack() {
+        return pendingResolutionStack;
+    }
+
+    public boolean isResolvingRecipe() {
+        return pendingResolutionKey != null;
+    }
+
+    public void clearPendingResolution() {
+        this.pendingResolutionKey = null;
+        this.pendingResolutionStack = null;
+        this.pendingResolutionStartedAtMs = 0L;
+        this.pendingResolutionGuiSeen = false;
+    }
+
+    public void replanAll(Map<ItemKey, Integer> stock, List<WorldStation> stations, IRecipeSource source) {
+        replanAll(stock, stations, source, null);
+    }
+
+    public void replanAll(Map<ItemKey, Integer> stock, List<WorldStation> stations, IRecipeSource source, ItemKey fluidCellKey) {
+        for (QueueEntry e : entries) {
+            ProductionPlan plan = ProductionPlanner.plan(
+                    e.target, e.getCount(), true, stock, stations, source, pinnedRecipes, fluidCellKey);
+            e.setLastPlan(plan);
+        }
+    }
+}

@@ -1,0 +1,37 @@
+# Gradle & build outputs
+.gradle/
+build/
+out/
+bin/
+.nb-gradle/
+
+# Preserve Gradle Wrapper
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
+
+# Local dev client / server runtime data & saves
+run/
+logs/
+*.log
+hs_err_pid*.log
+replay_pid*.log
+
+# IDE & editor files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.classpath
+.project
+.settings/
+
+# Local configs & OS temp files
+local.properties
+*.local.cfg
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+*.orig
+*.swp

@@ -1,0 +1,608 @@
+package com.gtnhrts.bees;
+
+import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.execution.HeadlessContainerHelper;
+import com.gtnhrts.execution.TaskManager;
+import com.gtnhrts.execution.actions.WalkAndOpenAction;
+import com.gtnhrts.execution.gui.GuiClickDriver;
+import com.gtnhrts.world.PassiveBlacklistStore;
+import net.minecraft.client.Minecraft;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.EnumChatFormatting;
+import net.minecraft.world.World;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Live GTNH 2.9.0 Automated Bee Breeding Controller (Item 10).
+ *
+ * <p>Supports Forestry Apiaries, Alvearies, Bee Houses, and Gendustry Industrial Apiaries using
+ * soft reflection on {@code forestry.api.apiculture.BeeManager.beeRoot}. Automatically walks to
+ * non-blacklisted apiaries, harvests finished combs/offspring, pairs optimal Princess + Drone
+ * via {@link BeeBreedingPlanner}, and steps through multi-generation mutation trees until a purebred
+ * target Princess + Drone is produced.</p>
+ */
+public final class BeeBreedingAutoController {
+    private static final BeeBreedingAutoController INSTANCE = new BeeBreedingAutoController();
+
+    private enum Phase {
+        IDLE,
+        SCAN_AND_PICK_APIARY,
+        WALK_AND_OPEN,
+        OPERATE_APIARY,
+        CLOSING
+    }
+
+    private static final Object REFLECT_LOCK = new Object();
+    private static volatile boolean reflectInit;
+    private static volatile boolean available;
+    private static Object beeRoot;
+    private static Method mIsMember;
+    private static Method mGetMember;
+    private static Method mGetType;
+    private static Method mGetMutations;
+    private static Method mAlleleGetUid;
+    private static Method mAlleleGetName;
+    private static Method mMutGetAllele0;
+    private static Method mMutGetAllele1;
+    private static Method mMutGetTemplate;
+    private static Method mMutGetBaseChance;
+    private static Method mMutGetSpecialConditions;
+    private static Object alleleRegistryInst;
+    private static Method mGetRegisteredAlleles;
+    private static Class<?> clsBeeSpecies;
+    private static Method mBeeSpeciesGetName;
+
+    private static final Object CACHE_LOCK = new Object();
+    private static volatile BeesCacheSnapshot cacheSnapshot;
+
+    private static final class BeesCacheSnapshot {
+        final List<BeeBreedingPlanner.BeeMutationEdge> liveMutations;
+        final List<BeeSpeciesRecord> registeredSpecies;
+
+        BeesCacheSnapshot(List<BeeBreedingPlanner.BeeMutationEdge> liveMutations,
+                          List<BeeSpeciesRecord> registeredSpecies) {
+            this.liveMutations = liveMutations;
+            this.registeredSpecies = registeredSpecies;
+        }
+    }
+
+    private Phase phase = Phase.IDLE;
+    private String targetSpecies = "";
+    private BlockPos3 homeAnchor;
+    private BlockPos3 activeApiaryPos;
+    private int apiaryRotateIndex;
+    private WalkAndOpenAction walkAction;
+    private final GuiClickDriver clicker = new GuiClickDriver();
+    private int scanCooldown;
+    private int generationsCompleted;
+    private String statusText = "未启动";
+
+    public int getGenerationsCompleted() {
+        return generationsCompleted;
+    }
+
+    private BeeBreedingAutoController() {}
+
+    public static BeeBreedingAutoController get() {
+        return INSTANCE;
+    }
+
+    public boolean isActive() {
+        return phase != Phase.IDLE;
+    }
+
+    public String getStatusText() {
+        return statusText;
+    }
+
+    private static void initReflection() {
+        if (reflectInit) return;
+        synchronized (REFLECT_LOCK) {
+            if (reflectInit) return;
+            try {
+                Class<?> mgrCls = Class.forName("forestry.api.apiculture.BeeManager");
+                beeRoot = mgrCls.getField("beeRoot").get(null);
+                if (beeRoot != null) {
+                    Class<?> rootCls = beeRoot.getClass();
+                    mIsMember = rootCls.getMethod("isMember", ItemStack.class);
+                    mGetMember = rootCls.getMethod("getMember", ItemStack.class);
+                    mGetType = rootCls.getMethod("getType", ItemStack.class);
+                    mGetMutations = rootCls.getMethod("getMutations", boolean.class);
+                    try {
+                        Class<?> clsAllele = Class.forName("forestry.api.genetics.IAllele");
+                        mAlleleGetUid = clsAllele.getMethod("getUID");
+                        mAlleleGetName = clsAllele.getMethod("getName");
+                    } catch (Throwable ignored) {}
+                    try {
+                        Class<?> clsMut = Class.forName("forestry.api.genetics.IMutation");
+                        mMutGetAllele0 = clsMut.getMethod("getAllele0");
+                        mMutGetAllele1 = clsMut.getMethod("getAllele1");
+                        mMutGetTemplate = clsMut.getMethod("getTemplate");
+                        mMutGetBaseChance = clsMut.getMethod("getBaseChance");
+                        mMutGetSpecialConditions = clsMut.getMethod("getSpecialConditions");
+                    } catch (Throwable ignored) {}
+                    try {
+                        Class<?> clsAlleleMgr = Class.forName("forestry.api.genetics.AlleleManager");
+                        alleleRegistryInst = clsAlleleMgr.getField("alleleRegistry").get(null);
+                        if (alleleRegistryInst != null) {
+                            mGetRegisteredAlleles = alleleRegistryInst.getClass().getMethod("getRegisteredAlleles");
+                        }
+                        clsBeeSpecies = Class.forName("forestry.api.apiculture.IAlleleBeeSpecies");
+                        mBeeSpeciesGetName = clsBeeSpecies.getMethod("getName");
+                    } catch (Throwable ignored) {}
+                    available = true;
+                }
+            } catch (Throwable ignored) {
+                available = false;
+            } finally {
+                reflectInit = true;
+            }
+        }
+    }
+
+    public static boolean isAvailable() {
+        initReflection();
+        return available;
+    }
+
+    public boolean startBreeding(String speciesName) {
+        initReflection();
+        Minecraft mc = Minecraft.getMinecraft();
+        if (!available || mc == null || mc.thePlayer == null || speciesName == null || speciesName.trim().isEmpty()) {
+            return false;
+        }
+        this.targetSpecies = speciesName.trim();
+        this.homeAnchor = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        this.phase = Phase.SCAN_AND_PICK_APIARY;
+        this.scanCooldown = 0;
+        this.statusText = "自动养蜂育种启动：目标 [" + targetSpecies + "]";
+        TaskManager.sendChat(EnumChatFormatting.GOLD + "[GTNH-RTS] " + statusText);
+        return true;
+    }
+
+    public void stop() {
+        boolean wasActive = isActive();
+        phase = Phase.IDLE;
+        activeApiaryPos = null;
+        if (walkAction != null) {
+            walkAction.cancel(Minecraft.getMinecraft());
+            walkAction = null;
+        }
+        clicker.clear();
+        if (wasActive) {
+            HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+            HeadlessContainerHelper.closeServerContainerSafely(Minecraft.getMinecraft());
+        }
+        statusText = "已停止";
+    }
+
+    public void tick(Minecraft mc) {
+        if (phase == Phase.IDLE || mc == null || mc.thePlayer == null || mc.theWorld == null) return;
+
+        switch (phase) {
+            case SCAN_AND_PICK_APIARY: {
+                if (scanCooldown > 0) {
+                    scanCooldown--;
+                    return;
+                }
+                List<BlockPos3> apiaries = findNearbyApiaries(mc.theWorld, homeAnchor, 20);
+                if (apiaries.isEmpty()) {
+                    statusText = "养蜂育种: 附近未找到蜂箱/工业蜂箱/蜂房";
+                    scanCooldown = 40;
+                    return;
+                }
+                activeApiaryPos = apiaries.get(Math.floorMod(apiaryRotateIndex++, apiaries.size()));
+                walkAction = new WalkAndOpenAction(activeApiaryPos, "Apiary");
+                phase = Phase.WALK_AND_OPEN;
+                statusText = "前往蜂箱 @" + activeApiaryPos;
+                break;
+            }
+
+            case WALK_AND_OPEN: {
+                com.gtnhrts.execution.actions.IExecutionStep.Status st = walkAction.tick(mc);
+                if (st == com.gtnhrts.execution.actions.IExecutionStep.Status.FAILED) {
+                    scanCooldown = 40;
+                    phase = Phase.SCAN_AND_PICK_APIARY;
+                } else if (st == com.gtnhrts.execution.actions.IExecutionStep.Status.DONE) {
+                    phase = Phase.OPERATE_APIARY;
+                }
+                break;
+            }
+
+            case OPERATE_APIARY: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open == null) {
+                    phase = Phase.SCAN_AND_PICK_APIARY;
+                    scanCooldown = 20;
+                    return;
+                }
+                if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+                    clicker.tick(mc);
+                    return;
+                }
+
+                // Correctly resolve non-player apiary slots by slotIndex (Forestry puts player slots 0..35 FIRST!):
+                // Forestry Apiary/Alveary/BeeHouse: 0=Queen/Princess, 1=Drone, 2..8=Outputs, 9..11=Frames
+                // Gendustry Industrial Apiary:      0=Queen/Princess, 1=Drone, 2..5=Upgrades (DO NOT TOUCH!), 6..14=Outputs
+                boolean isGendustry = open.getClass().getName().toLowerCase().contains("gendustry");
+                int outMin = isGendustry ? 6 : 2;
+                int outMax = isGendustry ? 14 : 8;
+                Slot queenSlot = null;
+                Slot droneSlot = null;
+                List<Slot> outputSlots = new ArrayList<>();
+                for (Object obj : open.inventorySlots) {
+                    if (!(obj instanceof Slot)) continue;
+                    Slot s = (Slot) obj;
+                    if (com.gtnhrts.execution.gui.ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+                    int idx = s.getSlotIndex();
+                    if (idx == 0 && queenSlot == null) {
+                        queenSlot = s;
+                    } else if (idx == 1 && droneSlot == null) {
+                        droneSlot = s;
+                    } else if (idx >= outMin && idx <= outMax) {
+                        outputSlots.add(s);
+                    }
+                }
+                if (queenSlot == null || droneSlot == null) {
+                    phase = Phase.CLOSING;
+                    return;
+                }
+
+                // 1. Collect all output items into player inventory (never touch Frames or Gendustry Upgrades!)
+                for (Slot outSlot : outputSlots) {
+                    if (outSlot != null && outSlot.getHasStack() && !isFrameItem(outSlot.getStack())) {
+                        clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                        return;
+                    }
+                }
+
+                // 2. If apiary is currently empty (no active Queen/Princess), pick optimal Princess + Drone pair!
+                if (!queenSlot.getHasStack()) {
+                    List<BeeBreedingPlanner.BeeCandidate> invBees = collectBeesFromOpenContainer(open);
+                    Set<String> owned = new HashSet<>();
+                    for (BeeBreedingPlanner.BeeCandidate b : invBees) {
+                        if (!b.primarySpecies.isEmpty()) owned.add(b.primarySpecies);
+                        if (!b.secondarySpecies.isEmpty()) owned.add(b.secondarySpecies);
+                    }
+                    // Check if we already achieved a purebred target Princess + Drone!
+                    boolean hasPureP = false, hasPureD = false;
+                    for (BeeBreedingPlanner.BeeCandidate b : invBees) {
+                        if (b.isPure(targetSpecies)) {
+                            if (b.princess) hasPureP = true;
+                            else if (!b.queen) hasPureD = true;
+                        }
+                    }
+                    if (hasPureP && hasPureD) {
+                        statusText = "育种完成！已获得纯种 [" + targetSpecies + "] 公主蜂与雄蜂！";
+                        TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
+                        HeadlessContainerHelper.closeServerContainerSafely(mc);
+                        phase = Phase.IDLE;
+                        return;
+                    }
+
+                    String stepTarget = targetSpecies;
+                    String pA = null, pB = null;
+                    List<BeeBreedingPlanner.BeeMutationEdge> path = BeeBreedingPlanner.planBreedingPath(
+                            owned, targetSpecies, loadLiveMutations());
+                    if (!path.isEmpty()) {
+                        BeeBreedingPlanner.BeeMutationEdge nextStep = path.get(0);
+                        stepTarget = nextStep.resultSpecies;
+                        pA = nextStep.parentA;
+                        pB = nextStep.parentB;
+                    }
+
+                    BeeBreedingPlanner.PairChoice choice = BeeBreedingPlanner.chooseBestPair(invBees, pA, pB, stepTarget);
+                    if (choice != null) {
+                        Slot srcP = findSlotByNumber(open, choice.princess.slotIndex);
+                        if (srcP != null) {
+                            clicker.enqueueMoveExact(open, srcP, queenSlot, 1);
+                            statusText = "装入育种组合: " + choice.princess.primarySpecies + " × " + choice.drone.primarySpecies
+                                    + " -> " + stepTarget;
+                            return;
+                        }
+                    }
+                } else if (!droneSlot.getHasStack()) {
+                    // Princess is loaded without a Queen yet -> load matching Drone!
+                    BeeBreedingPlanner.BeeCandidate loadedP = inspectBee(queenSlot.getStack(), queenSlot.slotNumber);
+                    if (loadedP != null && loadedP.princess && !loadedP.queen) {
+                        List<BeeBreedingPlanner.BeeCandidate> pool = collectBeesFromOpenContainer(open);
+                        pool.add(loadedP);
+                        Set<String> owned = new HashSet<>();
+                        for (BeeBreedingPlanner.BeeCandidate b : pool) {
+                            if (!b.primarySpecies.isEmpty()) owned.add(b.primarySpecies);
+                        }
+                        List<BeeBreedingPlanner.BeeMutationEdge> path = BeeBreedingPlanner.planBreedingPath(
+                                owned, targetSpecies, loadLiveMutations());
+                        String stepTarget = !path.isEmpty() ? path.get(0).resultSpecies : targetSpecies;
+                        String pA = !path.isEmpty() ? path.get(0).parentA : null;
+                        String pB = !path.isEmpty() ? path.get(0).parentB : null;
+                        BeeBreedingPlanner.PairChoice choice = BeeBreedingPlanner.chooseBestPair(
+                                pool, pA, pB, stepTarget);
+                        if (choice != null && choice.drone != null) {
+                            Slot srcD = findSlotByNumber(open, choice.drone.slotIndex);
+                            if (srcD != null) {
+                                clicker.enqueueMoveExact(open, srcD, droneSlot, 1);
+                                generationsCompleted++;
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                phase = Phase.CLOSING;
+                break;
+            }
+
+            case CLOSING: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open != null) {
+                    if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+                        clicker.tick(mc);
+                        return;
+                    }
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                }
+                scanCooldown = 80; // Poll apiaries every 4 seconds
+                phase = Phase.SCAN_AND_PICK_APIARY;
+                break;
+            }
+
+            default:
+                break;
+        }
+    }
+
+    public static List<BlockPos3> findNearbyApiaries(World world, BlockPos3 center, int radius) {
+        if (world == null || center == null || world.getChunkProvider() == null) return Collections.emptyList();
+        List<BlockPos3> out = new ArrayList<>();
+        int minCx = (center.x - radius) >> 4;
+        int maxCx = (center.x + radius) >> 4;
+        int minCz = (center.z - radius) >> 4;
+        int maxCz = (center.z + radius) >> 4;
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                if (!world.getChunkProvider().chunkExists(cx, cz)) continue;
+                net.minecraft.world.chunk.Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
+                if (chunk == null || !chunk.isChunkLoaded || chunk.chunkTileEntityMap == null) continue;
+                @SuppressWarnings("unchecked")
+                Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
+                for (TileEntity te : tes) {
+                    if (te == null || te.isInvalid()) continue;
+                    if (Math.abs(te.xCoord - center.x) > radius
+                            || Math.abs(te.yCoord - center.y) > 4
+                            || Math.abs(te.zCoord - center.z) > radius) {
+                        continue;
+                    }
+                    String cn = te.getClass().getName();
+                    if (cn.contains("TileApiary") || cn.contains("TileBeeHouse")
+                            || cn.contains("TileAlvearyPlain") || cn.contains("gendustry.machines.apiary")) {
+                        BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
+                        if (!PassiveBlacklistStore.get().isBlacklisted(p)) {
+                            out.add(p);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static Slot findSlotByNumber(Container open, int slotNumber) {
+        if (open == null || open.inventorySlots == null) return null;
+        for (Object obj : open.inventorySlots) {
+            if (obj instanceof Slot && ((Slot) obj).slotNumber == slotNumber) {
+                return (Slot) obj;
+            }
+        }
+        return null;
+    }
+
+    private static List<BeeBreedingPlanner.BeeCandidate> collectBeesFromOpenContainer(Container open) {
+        List<BeeBreedingPlanner.BeeCandidate> out = new ArrayList<>();
+        for (Object obj : open.inventorySlots) {
+            if (!(obj instanceof Slot)) continue;
+            Slot s = (Slot) obj;
+            if (!com.gtnhrts.execution.gui.ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+            if (!s.getHasStack()) continue;
+            BeeBreedingPlanner.BeeCandidate bc = inspectBee(s.getStack(), s.slotNumber);
+            if (bc != null) out.add(bc);
+        }
+        return out;
+    }
+
+    public static BeeBreedingPlanner.BeeCandidate inspectBee(ItemStack stack, int slotIndex) {
+        initReflection();
+        if (!available || stack == null || beeRoot == null) return null;
+        try {
+            if (!Boolean.TRUE.equals(mIsMember.invoke(beeRoot, stack))) return null;
+            Object bee = mGetMember.invoke(beeRoot, stack);
+            Object typeEnum = mGetType.invoke(beeRoot, stack);
+            if (bee == null || typeEnum == null) return null;
+            String tName = typeEnum.toString().toUpperCase();
+            boolean isPrincess = tName.contains("PRINCESS");
+            boolean isQueen = tName.contains("QUEEN");
+            boolean analyzed = Boolean.TRUE.equals(bee.getClass().getMethod("isAnalyzed").invoke(bee));
+            Object genome = bee.getClass().getMethod("getGenome").invoke(bee);
+            Object prim = genome.getClass().getMethod("getPrimary").invoke(genome);
+            Object sec = genome.getClass().getMethod("getSecondary").invoke(genome);
+            String primName = canonicalSpeciesName(prim);
+            String secName = canonicalSpeciesName(sec);
+            int fertility = ((Number) genome.getClass().getMethod("getFertility").invoke(genome)).intValue();
+            return new BeeBreedingPlanner.BeeCandidate(slotIndex, isPrincess, isQueen, primName, secName, analyzed, fertility);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Language-independent canonical species name extracted from Forestry/ExtraBees/MagicBees {@code IAlleleSpecies}:
+     * prefers UID suffix (e.g. {@code "forestry.speciesImperial"} -&gt; {@code "Imperial"}, {@code "extrabees.species.copper"} -&gt; {@code "copper"})
+     * so breeding graphs work identically in zh_CN, en_US, and all other locales!
+     */
+    public static String canonicalSpeciesName(Object allele) {
+        if (allele == null) return "";
+        try {
+            Method mUid = mAlleleGetUid != null ? mAlleleGetUid : allele.getClass().getMethod("getUID");
+            Object uidObj = mUid.invoke(allele);
+            if (uidObj != null) {
+                String uid = uidObj.toString().trim();
+                int idx = uid.indexOf("species.");
+                if (idx >= 0 && idx + 8 < uid.length()) {
+                    return uid.substring(idx + 8);
+                }
+                idx = uid.indexOf("species");
+                if (idx >= 0 && idx + 7 < uid.length()) {
+                    String tail = uid.substring(idx + 7);
+                    if (tail.startsWith(".") || tail.startsWith("_")) tail = tail.substring(1);
+                    if (!tail.isEmpty()) return tail;
+                }
+                int dot = uid.lastIndexOf('.');
+                if (dot >= 0 && dot + 1 < uid.length()) {
+                    return uid.substring(dot + 1);
+                }
+                if (!uid.isEmpty()) return uid;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            Method mName = mAlleleGetName != null ? mAlleleGetName : allele.getClass().getMethod("getName");
+            Object nameObj = mName.invoke(allele);
+            return nameObj != null ? nameObj.toString() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static BeesCacheSnapshot getOrBuildCacheSnapshot() {
+        BeesCacheSnapshot snap = cacheSnapshot;
+        if (snap != null) return snap;
+        synchronized (CACHE_LOCK) {
+            snap = cacheSnapshot;
+            if (snap != null) return snap;
+            initReflection();
+            if (!available || beeRoot == null) {
+                snap = new BeesCacheSnapshot(Collections.emptyList(), Collections.emptyList());
+                cacheSnapshot = snap;
+                return snap;
+            }
+            long t0 = System.currentTimeMillis();
+            List<BeeBreedingPlanner.BeeMutationEdge> muts = loadLiveMutationsUncached();
+            List<BeeSpeciesRecord> species = loadAllRegisteredSpeciesUncached();
+            snap = new BeesCacheSnapshot(
+                    Collections.unmodifiableList(muts),
+                    Collections.unmodifiableList(species));
+            cacheSnapshot = snap;
+            com.gtnhrts.core.ClientWarmupManager.logPerf("bees_registry_cache",
+                    System.currentTimeMillis() - t0,
+                    "species=" + species.size() + ", mutations=" + muts.size());
+            return snap;
+        }
+    }
+
+    public static List<BeeBreedingPlanner.BeeMutationEdge> loadLiveMutations() {
+        return getOrBuildCacheSnapshot().liveMutations;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<BeeBreedingPlanner.BeeMutationEdge> loadLiveMutationsUncached() {
+        if (!available || beeRoot == null) return Collections.emptyList();
+        List<BeeBreedingPlanner.BeeMutationEdge> out = new ArrayList<>();
+        try {
+            Collection<?> muts = (Collection<?>) mGetMutations.invoke(beeRoot, false);
+            for (Object m : muts) {
+                if (m == null) continue;
+                Object a0 = (mMutGetAllele0 != null ? mMutGetAllele0 : m.getClass().getMethod("getAllele0")).invoke(m);
+                Object a1 = (mMutGetAllele1 != null ? mMutGetAllele1 : m.getClass().getMethod("getAllele1")).invoke(m);
+                Object[] tmpl = (Object[]) (mMutGetTemplate != null ? mMutGetTemplate : m.getClass().getMethod("getTemplate")).invoke(m);
+                float chance = ((Number) (mMutGetBaseChance != null ? mMutGetBaseChance : m.getClass().getMethod("getBaseChance")).invoke(m)).floatValue();
+                Collection<String> conds = (Collection<String>) (mMutGetSpecialConditions != null
+                        ? mMutGetSpecialConditions : m.getClass().getMethod("getSpecialConditions")).invoke(m);
+                if (a0 == null || a1 == null || tmpl == null || tmpl.length == 0 || tmpl[0] == null) continue;
+                String pA = canonicalSpeciesName(a0);
+                String pB = canonicalSpeciesName(a1);
+                String res = canonicalSpeciesName(tmpl[0]);
+                out.add(new BeeBreedingPlanner.BeeMutationEdge(pA, pB, res, chance,
+                        conds != null ? new ArrayList<>(conds) : Collections.emptyList()));
+            }
+        } catch (Throwable t) {
+            GtnhRtsMod.LOG.debug("[BeeBreeding] Failed to load live bee mutations: {}", t.getMessage());
+        }
+        return out;
+    }
+
+    /** Complete catalog descriptor for any live registered Forestry / ExtraBees / MagicBees / GregTech / Gendustry bee species. */
+    public static final class BeeSpeciesRecord {
+        public final String uid;
+        public final String canonicalName;
+        public final String displayName;
+        public final String modName;
+
+        public BeeSpeciesRecord(String uid, String canonicalName, String displayName, String modName) {
+            this.uid = uid;
+            this.canonicalName = canonicalName;
+            this.displayName = displayName;
+            this.modName = modName;
+        }
+    }
+
+    /** Lists EVERY live registered bee species from Forestry's {@code AlleleManager.alleleRegistry}. */
+    public static List<BeeSpeciesRecord> loadAllRegisteredSpecies() {
+        return getOrBuildCacheSnapshot().registeredSpecies;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<BeeSpeciesRecord> loadAllRegisteredSpeciesUncached() {
+        List<BeeSpeciesRecord> out = new ArrayList<>();
+        if (!available || alleleRegistryInst == null || mGetRegisteredAlleles == null || clsBeeSpecies == null) return out;
+        try {
+            java.util.Map<String, Object> all = (java.util.Map<String, Object>) mGetRegisteredAlleles.invoke(alleleRegistryInst);
+            if (all != null) {
+                Method mGetName = mBeeSpeciesGetName != null ? mBeeSpeciesGetName : clsBeeSpecies.getMethod("getName");
+                for (java.util.Map.Entry<String, Object> e : all.entrySet()) {
+                    Object al = e.getValue();
+                    if (al == null || !clsBeeSpecies.isInstance(al)) continue;
+                    String uid = e.getKey() != null ? e.getKey() : "";
+                    String canon = canonicalSpeciesName(al);
+                    String disp = "";
+                    try {
+                        Object n = mGetName.invoke(al);
+                        if (n != null) disp = n.toString().trim();
+                    } catch (Throwable ignored) {}
+                    if (disp.isEmpty()) disp = canon;
+                    out.add(new BeeSpeciesRecord(uid, canon, disp, inferBeeModName(uid)));
+                }
+            }
+        } catch (Throwable t) {
+            GtnhRtsMod.LOG.debug("[BeeBreeding] Failed to enumerate all bee species: {}", t.getMessage());
+        }
+        return out;
+    }
+
+    private static String inferBeeModName(String uid) {
+        String u = uid != null ? uid.toLowerCase(java.util.Locale.ROOT) : "";
+        if (u.startsWith("gregtech.") || u.contains("gt.bee") || u.contains("gtnh")) return "GregTech";
+        if (u.startsWith("magicbees.") || u.contains("magicbees")) return "MagicBees";
+        if (u.startsWith("extrabees.") || u.contains("extrabees") || u.contains("binnie")) return "ExtraBees";
+        if (u.startsWith("gendustry.")) return "Gendustry";
+        if (u.startsWith("computronics.")) return "Computronics";
+        if (u.startsWith("forestry.")) return "Forestry";
+        return "其他模组";
+    }
+
+    private static boolean isFrameItem(ItemStack st) {
+        if (st == null || st.getItem() == null) return false;
+        String unloc = st.getItem().getUnlocalizedName(st);
+        return unloc != null && unloc.toLowerCase().contains("frame");
+    }
+}

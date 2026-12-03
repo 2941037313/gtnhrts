@@ -1,0 +1,386 @@
+package com.gtnhrts.ui.glass;
+
+import net.minecraft.client.renderer.OpenGlHelper;
+import net.minecraft.client.renderer.Tessellator;
+import org.lwjgl.opengl.GL11;
+
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.geom.Arc2D;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.Line2D;
+import java.awt.geom.Path2D;
+import java.awt.geom.Rectangle2D;
+import java.awt.image.BufferedImage;
+import java.util.EnumMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Crisp 2x Hi-DPI anti-aliased vector icon cache backed by Java2D + Minecraft {@code TextureUtil}
+ * and drawn as single {@link Tessellator#startDrawingQuads()} sprites.
+ *
+ * <p>100% native OpenGL &amp; Angelica Vulkan ({@code SDL_GPU}) compatible, zero Skija/JNI dependencies,
+ * supporting smooth arbitrary-angle rotation (e.g. TRM-UI {@code 0° <-> 180°} dropdown chevrons).</p>
+ */
+public final class RtsIcons {
+
+    public enum Icon {
+        HOME, AI_SPARK, CRAFTING, BLUEPRINTS, STORAGE, LINES,
+        SPECIAL_LEAF, ORESIM, TINKERS, WORLD,
+        PLAY, PAUSE, STOP, RESUME, BOLT, SEARCH,
+        MENU, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_DOWN, SETTINGS, PALETTE, CUBE_3D,
+        ISLAND_DOT, CLOSE, CHECK, PLUS, MINUS, MUSIC, SUN, MOON
+    }
+
+    private static final int SPRITE_PX = 64;
+    private static final Map<Icon, Integer> ICON_TEXTURES = new EnumMap<>(Icon.class);
+    private static final ConcurrentHashMap<Icon, BufferedImage> CPU_IMAGES = new ConcurrentHashMap<>(32);
+
+    private RtsIcons() {}
+
+    public static void draw(Icon icon, double cx, double cy, double size, int argb) {
+        drawRotated(icon, cx, cy, size, argb, 0.0f);
+    }
+
+    /** Draws a crisp cached vector icon rotated clockwise by {@code degrees} around its center. */
+    public static void drawRotated(Icon icon, double cx, double cy, double size, int argb, float degrees) {
+        if (icon == null || size <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
+        int col = LiquidGlassRenderer.modulateAlpha(argb);
+        int alpha = (col >>> 24) & 0xFF;
+        if (alpha <= 1) return;
+
+        int texId = getIconTexture(icon);
+        if (texId == 0) return;
+
+        float a = alpha / 255.0f;
+        float r = ((col >> 16) & 0xFF) / 255.0f;
+        float g = ((col >> 8) & 0xFF) / 255.0f;
+        float b = (col & 0xFF) / 255.0f;
+
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glDisable(GL11.GL_ALPHA_TEST);
+        GL11.glDisable(GL11.GL_CULL_FACE);
+        GL11.glDisable(GL11.GL_LIGHTING);
+        OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
+                GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
+        GL11.glColor4f(r, g, b, a);
+
+        // Sprite canvas has slight padding around the unit icon so strokes & rotation never clip
+        double half = size * 0.56;
+        double cos = 1.0;
+        double sin = 0.0;
+        if (Math.abs(degrees) > 0.25f) {
+            double rad = Math.toRadians(degrees);
+            cos = Math.cos(rad);
+            sin = Math.sin(rad);
+        }
+
+        // 4 corners around (cx, cy) in screen space (Y down, clockwise positive degrees)
+        double dx0 = -half, dy0 = -half;
+        double dx1 = half,  dy1 = -half;
+        double dx2 = half,  dy2 = half;
+        double dx3 = -half, dy3 = half;
+
+        double x0 = cx + dx0 * cos - dy0 * sin, y0 = cy + dx0 * sin + dy0 * cos;
+        double x1 = cx + dx1 * cos - dy1 * sin, y1 = cy + dx1 * sin + dy1 * cos;
+        double x2 = cx + dx2 * cos - dy2 * sin, y2 = cy + dx2 * sin + dy2 * cos;
+        double x3 = cx + dx3 * cos - dy3 * sin, y3 = cy + dx3 * sin + dy3 * cos;
+
+        Tessellator t = Tessellator.instance;
+        t.startDrawingQuads();
+        t.addVertexWithUV(x3, y3, 0.0, 0.0, 1.0);
+        t.addVertexWithUV(x2, y2, 0.0, 1.0, 1.0);
+        t.addVertexWithUV(x1, y1, 0.0, 1.0, 0.0);
+        t.addVertexWithUV(x0, y0, 0.0, 0.0, 0.0);
+        t.draw();
+
+        GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    /** Pure-CPU background pre-rasterization of all 31 vector icons (zero OpenGL calls; thread-safe &amp; headless-safe). */
+    public static int prewarmAllCpu() {
+        int count = 0;
+        for (Icon icon : Icon.values()) {
+            if (!CPU_IMAGES.containsKey(icon)) {
+                CPU_IMAGES.put(icon, rasterizeIcon(icon));
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** True while pre-rasterized icons are waiting for budgeted render-thread GPU upload. */
+    static boolean hasPendingGpuUploads() {
+        return !CPU_IMAGES.isEmpty();
+    }
+
+    /** Render-thread only: drains pre-rasterized vector icons to GL within {@code deadlineNs}. */
+    static int uploadPendingBudgeted(long deadlineNs) {
+        int uploaded = 0;
+        for (Iterator<Map.Entry<Icon, BufferedImage>> it = CPU_IMAGES.entrySet().iterator(); it.hasNext(); ) {
+            if (uploaded > 0 && System.nanoTime() >= deadlineNs) return uploaded;
+            Map.Entry<Icon, BufferedImage> e = it.next();
+            Icon icon = e.getKey();
+            BufferedImage img = CPU_IMAGES.remove(icon);
+            if (img != null && !ICON_TEXTURES.containsKey(icon)) {
+                int texId = LiquidGlassRenderer.uploadWhiteAlphaTexture(img);
+                ICON_TEXTURES.put(icon, texId);
+                uploaded++;
+            }
+        }
+        return uploaded;
+    }
+
+    private static int getIconTexture(Icon icon) {
+        Integer existing = ICON_TEXTURES.get(icon);
+        if (existing != null) return existing;
+
+        BufferedImage img = CPU_IMAGES.remove(icon);
+        if (img == null) {
+            img = rasterizeIcon(icon);
+        }
+        int texId = LiquidGlassRenderer.uploadWhiteAlphaTexture(img);
+        ICON_TEXTURES.put(icon, texId);
+        return texId;
+    }
+
+    /** Rasterizes a crisp white-on-transparent 64×64 anti-aliased icon image (safe in headless tests too). */
+    static BufferedImage rasterizeIcon(Icon icon) {
+        BufferedImage img = new BufferedImage(SPRITE_PX, SPRITE_PX, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+        g.setColor(Color.WHITE);
+
+        double cx = SPRITE_PX * 0.5;
+        double cy = SPRITE_PX * 0.5;
+        double s = SPRITE_PX * 0.42; // Leaves clean margin so caps/joins never touch sprite edges
+        float sw = (float) (s * 0.21);
+        g.setStroke(new BasicStroke(sw, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+
+        switch (icon) {
+            case HOME -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx - s * 0.85, cy - s * 0.05);
+                p.lineTo(cx, cy - s * 0.85);
+                p.lineTo(cx + s * 0.85, cy - s * 0.05);
+                p.moveTo(cx - s * 0.62, cy - s * 0.15);
+                p.lineTo(cx - s * 0.62, cy + s * 0.78);
+                p.lineTo(cx + s * 0.62, cy + s * 0.78);
+                p.lineTo(cx + s * 0.62, cy - s * 0.15);
+                g.draw(p);
+            }
+            case AI_SPARK -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx, cy - s * 0.92);
+                p.lineTo(cx + s * 0.24, cy - s * 0.24);
+                p.lineTo(cx + s * 0.92, cy);
+                p.lineTo(cx + s * 0.24, cy + s * 0.24);
+                p.lineTo(cx, cy + s * 0.92);
+                p.lineTo(cx - s * 0.24, cy + s * 0.24);
+                p.lineTo(cx - s * 0.92, cy);
+                p.lineTo(cx - s * 0.24, cy - s * 0.24);
+                p.closePath();
+                g.fill(p);
+            }
+            case CRAFTING, MENU -> {
+                for (int i = -1; i <= 1; i++) {
+                    double ly = cy + i * s * 0.52;
+                    g.draw(new Line2D.Double(cx - s * 0.75, ly, cx + s * 0.75, ly));
+                }
+            }
+            case BLUEPRINTS -> {
+                g.draw(new Rectangle2D.Double(cx - s * 0.72, cy - s * 0.72, s * 1.44, s * 1.44));
+                g.draw(new Line2D.Double(cx - s * 0.72, cy - s * 0.15, cx + s * 0.72, cy - s * 0.15));
+                g.draw(new Line2D.Double(cx - s * 0.10, cy - s * 0.15, cx - s * 0.10, cy + s * 0.72));
+            }
+            case STORAGE -> {
+                g.draw(new Rectangle2D.Double(cx - s * 0.75, cy - s * 0.62, s * 1.50, s * 1.24));
+                g.draw(new Line2D.Double(cx - s * 0.75, cy - s * 0.12, cx + s * 0.75, cy - s * 0.12));
+                g.draw(new Line2D.Double(cx - s * 0.22, cy + s * 0.18, cx + s * 0.22, cy + s * 0.18));
+            }
+            case LINES -> {
+                drawCircle(g, cx - s * 0.55, cy - s * 0.45, s * 0.24, false);
+                drawCircle(g, cx + s * 0.55, cy - s * 0.45, s * 0.24, false);
+                drawCircle(g, cx, cy + s * 0.55, s * 0.24, false);
+                g.draw(new Line2D.Double(cx - s * 0.35, cy - s * 0.28, cx, cy + s * 0.30));
+                g.draw(new Line2D.Double(cx + s * 0.35, cy - s * 0.28, cx, cy + s * 0.30));
+            }
+            case SPECIAL_LEAF -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx, cy - s * 0.85);
+                p.lineTo(cx + s * 0.65, cy - s * 0.15);
+                p.lineTo(cx + s * 0.45, cy + s * 0.58);
+                p.lineTo(cx, cy + s * 0.78);
+                p.lineTo(cx - s * 0.45, cy + s * 0.58);
+                p.lineTo(cx - s * 0.65, cy - s * 0.15);
+                p.closePath();
+                g.draw(p);
+                g.draw(new Line2D.Double(cx, cy - s * 0.38, cx, cy + s * 0.85));
+            }
+            case ORESIM -> {
+                drawCircle(g, cx, cy, s * 0.78, false);
+                drawCircle(g, cx, cy, s * 0.34, false);
+                g.draw(new Line2D.Double(cx, cy - s * 0.92, cx, cy - s * 0.52));
+                g.draw(new Line2D.Double(cx, cy + s * 0.52, cx, cy + s * 0.92));
+                g.draw(new Line2D.Double(cx - s * 0.92, cy, cx - s * 0.52, cy));
+                g.draw(new Line2D.Double(cx + s * 0.52, cy, cx + s * 0.92, cy));
+            }
+            case TINKERS -> {
+                g.draw(new Line2D.Double(cx - s * 0.65, cy + s * 0.65, cx + s * 0.35, cy - s * 0.35));
+                g.draw(new Line2D.Double(cx - s * 0.05, cy - s * 0.75, cx + s * 0.75, cy + s * 0.05));
+            }
+            case WORLD -> {
+                drawCircle(g, cx, cy, s * 0.78, false);
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx, cy - s * 0.56);
+                p.lineTo(cx + s * 0.24, cy + s * 0.06);
+                p.lineTo(cx - s * 0.24, cy + s * 0.06);
+                p.closePath();
+                g.fill(p);
+            }
+            case PLAY -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx - s * 0.38, cy - s * 0.62);
+                p.lineTo(cx - s * 0.38, cy + s * 0.62);
+                p.lineTo(cx + s * 0.64, cy);
+                p.closePath();
+                g.fill(p);
+            }
+            case PAUSE -> {
+                g.fill(new Rectangle2D.Double(cx - s * 0.52, cy - s * 0.58, s * 0.36, s * 1.16));
+                g.fill(new Rectangle2D.Double(cx + s * 0.16, cy - s * 0.58, s * 0.36, s * 1.16));
+            }
+            case STOP -> g.fill(new Rectangle2D.Double(cx - s * 0.48, cy - s * 0.48, s * 0.96, s * 0.96));
+            case RESUME -> {
+                g.draw(new Arc2D.Double(cx - s * 0.68, cy - s * 0.68, s * 1.36, s * 1.36, -45.0, -275.0, Arc2D.OPEN));
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx + s * 0.45, cy - s * 0.85);
+                p.lineTo(cx + s * 0.72, cy - s * 0.28);
+                p.lineTo(cx + s * 0.18, cy - s * 0.35);
+                p.closePath();
+                g.fill(p);
+            }
+            case BOLT -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx + s * 0.18, cy - s * 0.82);
+                p.lineTo(cx - s * 0.42, cy + s * 0.05);
+                p.lineTo(cx + s * 0.06, cy + s * 0.05);
+                p.lineTo(cx - s * 0.18, cy + s * 0.82);
+                g.draw(p);
+            }
+            case SEARCH -> {
+                drawCircle(g, cx - s * 0.18, cy - s * 0.18, s * 0.54, false);
+                g.draw(new Line2D.Double(cx + s * 0.22, cy + s * 0.22, cx + s * 0.76, cy + s * 0.76));
+            }
+            case CHEVRON_LEFT -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx + s * 0.28, cy - s * 0.56);
+                p.lineTo(cx - s * 0.28, cy);
+                p.lineTo(cx + s * 0.28, cy + s * 0.56);
+                g.draw(p);
+            }
+            case CHEVRON_RIGHT -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx - s * 0.28, cy - s * 0.56);
+                p.lineTo(cx + s * 0.28, cy);
+                p.lineTo(cx - s * 0.28, cy + s * 0.56);
+                g.draw(p);
+            }
+            case CHEVRON_DOWN -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx - s * 0.54, cy - s * 0.22);
+                p.lineTo(cx, cy + s * 0.34);
+                p.lineTo(cx + s * 0.54, cy - s * 0.22);
+                g.draw(p);
+            }
+            case SETTINGS -> {
+                drawCircle(g, cx, cy, s * 0.52, false);
+                for (int i = 0; i < 6; i++) {
+                    double ang = (Math.PI * 2.0 * i) / 6.0;
+                    g.draw(new Line2D.Double(
+                            cx + Math.cos(ang) * s * 0.56, cy + Math.sin(ang) * s * 0.56,
+                            cx + Math.cos(ang) * s * 0.88, cy + Math.sin(ang) * s * 0.88));
+                }
+            }
+            case PALETTE -> {
+                drawCircle(g, cx, cy, s * 0.74, false);
+                drawCircle(g, cx - s * 0.28, cy - s * 0.16, s * 0.14, true);
+                drawCircle(g, cx + s * 0.18, cy - s * 0.28, s * 0.14, true);
+                drawCircle(g, cx + s * 0.30, cy + s * 0.16, s * 0.14, true);
+            }
+            case CUBE_3D -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx, cy - s * 0.82);
+                p.lineTo(cx + s * 0.74, cy - s * 0.38);
+                p.lineTo(cx + s * 0.74, cy + s * 0.38);
+                p.lineTo(cx, cy + s * 0.82);
+                p.lineTo(cx - s * 0.74, cy + s * 0.38);
+                p.lineTo(cx - s * 0.74, cy - s * 0.38);
+                p.closePath();
+                g.draw(p);
+                g.draw(new Line2D.Double(cx, cy, cx, cy + s * 0.82));
+                g.draw(new Line2D.Double(cx, cy, cx + s * 0.74, cy - s * 0.38));
+                g.draw(new Line2D.Double(cx, cy, cx - s * 0.74, cy - s * 0.38));
+            }
+            case ISLAND_DOT -> {
+                drawCircle(g, cx, cy, s * 0.65, false);
+                drawCircle(g, cx, cy, s * 0.24, true);
+            }
+            case CLOSE -> {
+                g.draw(new Line2D.Double(cx - s * 0.55, cy - s * 0.55, cx + s * 0.55, cy + s * 0.55));
+                g.draw(new Line2D.Double(cx + s * 0.55, cy - s * 0.55, cx - s * 0.55, cy + s * 0.55));
+            }
+            case CHECK -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx - s * 0.62, cy + s * 0.04);
+                p.lineTo(cx - s * 0.14, cy + s * 0.54);
+                p.lineTo(cx + s * 0.68, cy - s * 0.48);
+                g.draw(p);
+            }
+            case PLUS -> {
+                g.draw(new Line2D.Double(cx - s * 0.58, cy, cx + s * 0.58, cy));
+                g.draw(new Line2D.Double(cx, cy - s * 0.58, cx, cy + s * 0.58));
+            }
+            case MINUS -> g.draw(new Line2D.Double(cx - s * 0.58, cy, cx + s * 0.58, cy));
+            case MUSIC -> {
+                Path2D.Double p = new Path2D.Double();
+                p.moveTo(cx - s * 0.28, cy + s * 0.52);
+                p.lineTo(cx - s * 0.28, cy - s * 0.58);
+                p.lineTo(cx + s * 0.56, cy - s * 0.74);
+                p.lineTo(cx + s * 0.56, cy + s * 0.34);
+                g.draw(p);
+                drawCircle(g, cx - s * 0.42, cy + s * 0.54, s * 0.20, true);
+                drawCircle(g, cx + s * 0.42, cy + s * 0.36, s * 0.20, true);
+            }
+            case SUN -> {
+                drawCircle(g, cx, cy, s * 0.40, false);
+                for (int i = 0; i < 8; i++) {
+                    double ang = (Math.PI * 2.0 * i) / 8.0;
+                    g.draw(new Line2D.Double(
+                            cx + Math.cos(ang) * s * 0.62, cy + Math.sin(ang) * s * 0.62,
+                            cx + Math.cos(ang) * s * 0.88, cy + Math.sin(ang) * s * 0.88));
+                }
+            }
+            case MOON -> {
+                g.draw(new Arc2D.Double(cx - s * 0.72, cy - s * 0.72, s * 1.44, s * 1.44, -45.0, -225.0, Arc2D.OPEN));
+                g.draw(new Arc2D.Double(cx - s * 0.26, cy - s * 0.68, s * 1.08, s * 1.08, -115.0, -140.0, Arc2D.OPEN));
+            }
+        }
+        g.dispose();
+        return img;
+    }
+
+    private static void drawCircle(Graphics2D g, double cx, double cy, double r, boolean fill) {
+        Ellipse2D.Double e = new Ellipse2D.Double(cx - r, cy - r, r * 2.0, r * 2.0);
+        if (fill) g.fill(e);
+        else g.draw(e);
+    }
+}

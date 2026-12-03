@@ -1,0 +1,225 @@
+package com.gtnhrts.execution;
+
+import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.StorageCacheStore;
+import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemStack;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Properties;
+import java.util.Set;
+
+/**
+ * Persists interrupted {@link ProductionJob} progress per world/dimension so that after manual stop,
+ * disconnect/relog, death, or fault, the player can resume cleanly: harvesting in-flight machines,
+ * recalculating remaining target quantity from live inventory, and replanning only the unfinished work.
+ */
+public final class JobRecoveryManager {
+    public static final class RecoverySnapshot {
+        public final ItemKey target;
+        public final int originalCount;
+        public final int baselineInvCount;
+        public final boolean queueMode;
+        public final List<BlockPos3> inFlightMachines;
+        public final long savedAtMs;
+
+        public RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount,
+                                boolean queueMode, List<BlockPos3> inFlightMachines, long savedAtMs) {
+            this.target = target;
+            this.originalCount = Math.max(1, originalCount);
+            this.baselineInvCount = Math.max(0, baselineInvCount);
+            this.queueMode = queueMode;
+            this.inFlightMachines = inFlightMachines == null
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(inFlightMachines));
+            this.savedAtMs = savedAtMs;
+        }
+
+        /** Computes remaining items still needed given the player's current live inventory count. */
+        public int computeRemaining(int currentInvCount) {
+            int produced = Math.max(0, currentInvCount - baselineInvCount);
+            return Math.max(0, originalCount - produced);
+        }
+    }
+
+    private static final JobRecoveryManager INSTANCE = new JobRecoveryManager();
+    private RecoverySnapshot memorySnapshot;
+    private String checkedWorldDimKey = "";
+    private boolean diskCheckedForKey;
+
+    private JobRecoveryManager() {}
+
+    public static JobRecoveryManager get() {
+        return INSTANCE;
+    }
+
+    /** Resets in-memory snapshot &amp; negative disk lookup cache on world unload/disconnect. */
+    public void clearMemoryCache() {
+        this.memorySnapshot = null;
+        this.checkedWorldDimKey = "";
+        this.diskCheckedForKey = false;
+    }
+
+    public void saveActiveProgress(Minecraft mc, ItemKey target, int originalCount,
+                                   int baselineInvCount, boolean queueMode,
+                                   List<ActiveMachineRun> runningRuns) {
+        if (target == null || originalCount <= 0) return;
+        Set<BlockPos3> machines = new LinkedHashSet<>();
+        if (runningRuns != null) {
+            for (ActiveMachineRun r : runningRuns) {
+                if (r != null && r.assignedStation != null) {
+                    machines.add(r.assignedStation.pos);
+                }
+            }
+        }
+        RecoverySnapshot snap = new RecoverySnapshot(
+                target, originalCount, baselineInvCount, queueMode,
+                new ArrayList<>(machines), System.currentTimeMillis());
+        String key = resolveWorldDimKey(mc);
+        this.memorySnapshot = snap;
+        this.checkedWorldDimKey = key != null ? key : "";
+        this.diskCheckedForKey = true;
+        File f = resolveFile(mc, true);
+        if (f != null) {
+            writeSnapshot(f, snap);
+        }
+    }
+
+    public void saveSnapshotDirect(Minecraft mc, RecoverySnapshot snap) {
+        if (snap == null) return;
+        String key = resolveWorldDimKey(mc);
+        this.memorySnapshot = snap;
+        this.checkedWorldDimKey = key != null ? key : "";
+        this.diskCheckedForKey = true;
+        File f = resolveFile(mc, true);
+        if (f != null) {
+            writeSnapshot(f, snap);
+        }
+    }
+
+    public RecoverySnapshot load(Minecraft mc) {
+        String key = resolveWorldDimKey(mc);
+        if (key == null) return null;
+        if (key.equals(checkedWorldDimKey)) {
+            if (memorySnapshot != null) return memorySnapshot;
+            if (diskCheckedForKey) return null;
+        }
+        File f = resolveFile(mc, false);
+        RecoverySnapshot loaded = (f != null && f.isFile()) ? readSnapshot(f) : null;
+        this.checkedWorldDimKey = key;
+        this.diskCheckedForKey = true;
+        this.memorySnapshot = loaded;
+        return loaded;
+    }
+
+    public boolean hasRecoverable(Minecraft mc) {
+        return load(mc) != null;
+    }
+
+    public void clear(Minecraft mc) {
+        String key = resolveWorldDimKey(mc);
+        this.memorySnapshot = null;
+        this.checkedWorldDimKey = key != null ? key : "";
+        this.diskCheckedForKey = true;
+        File f = resolveFile(mc, false);
+        if (f != null && f.exists()) {
+            f.delete();
+        }
+    }
+
+    /** Counts matching stacks of {@code target} currently in player's main inventory. */
+    public static int countTargetInInventory(Minecraft mc, ItemKey target) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || target == null) return 0;
+        int sum = 0;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, target)) {
+                sum += st.stackSize;
+            }
+        }
+        return sum;
+    }
+
+    private static String resolveWorldDimKey(Minecraft mc) {
+        if (mc == null || mc.mcDataDir == null || mc.theWorld == null) return null;
+        String worldKey = StorageCacheStore.resolveCurrentWorldKey(mc);
+        if (worldKey == null || worldKey.isEmpty()) return null;
+        int dim = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
+        return worldKey + "_d" + dim;
+    }
+
+    private static File resolveFile(Minecraft mc, boolean createDir) {
+        String key = resolveWorldDimKey(mc);
+        if (key == null) return null;
+        File dir = new File(new File(mc.mcDataDir, "config/gtnhrts"), "recovery");
+        if (createDir && !dir.exists()) dir.mkdirs();
+        return new File(dir, key + ".properties");
+    }
+
+    public static void writeSnapshot(File file, RecoverySnapshot snap) {
+        if (file == null || snap == null) return;
+        Properties p = new Properties();
+        p.setProperty("registryId", snap.target.registryId);
+        p.setProperty("meta", Integer.toString(snap.target.meta));
+        p.setProperty("displayName", snap.target.displayName);
+        p.setProperty("originalCount", Integer.toString(snap.originalCount));
+        p.setProperty("baselineInvCount", Integer.toString(snap.baselineInvCount));
+        p.setProperty("queueMode", Boolean.toString(snap.queueMode));
+        p.setProperty("savedAtMs", Long.toString(snap.savedAtMs));
+        StringBuilder mb = new StringBuilder();
+        for (BlockPos3 pos : snap.inFlightMachines) {
+            if (mb.length() > 0) mb.append(';');
+            mb.append(pos.x).append(',').append(pos.y).append(',').append(pos.z);
+        }
+        p.setProperty("inFlightMachines", mb.toString());
+        try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
+            p.store(w, "GTNH-RTS Interruption Recovery Snapshot");
+        } catch (Throwable t) {
+            GtnhRtsMod.LOG.warn("[JobRecovery] Failed to write recovery snapshot: {}", t.toString());
+        }
+    }
+
+    public static RecoverySnapshot readSnapshot(File file) {
+        if (file == null || !file.isFile()) return null;
+        Properties p = new Properties();
+        try (InputStreamReader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
+            p.load(r);
+            String reg = p.getProperty("registryId", "").trim();
+            if (reg.isEmpty()) return null;
+            int meta = Integer.parseInt(p.getProperty("meta", "0").trim());
+            String name = p.getProperty("displayName", reg);
+            int orig = Integer.parseInt(p.getProperty("originalCount", "1").trim());
+            int base = Integer.parseInt(p.getProperty("baselineInvCount", "0").trim());
+            boolean qMode = Boolean.parseBoolean(p.getProperty("queueMode", "false").trim());
+            long savedAt = Long.parseLong(p.getProperty("savedAtMs", "0").trim());
+            List<BlockPos3> machines = new ArrayList<>();
+            String rawM = p.getProperty("inFlightMachines", "").trim();
+            if (!rawM.isEmpty()) {
+                for (String token : rawM.split(";")) {
+                    String[] xyz = token.split(",");
+                    if (xyz.length == 3) {
+                        machines.add(new BlockPos3(
+                                Integer.parseInt(xyz[0].trim()),
+                                Integer.parseInt(xyz[1].trim()),
+                                Integer.parseInt(xyz[2].trim())));
+                    }
+                }
+            }
+            return new RecoverySnapshot(ItemKey.of(reg, meta, name), orig, base, qMode, machines, savedAt);
+        } catch (Throwable t) {
+            GtnhRtsMod.LOG.warn("[JobRecovery] Failed to read recovery snapshot: {}", t.toString());
+            return null;
+        }
+    }
+}

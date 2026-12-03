@@ -1,0 +1,215 @@
+package com.gtnhrts.api.ui;
+
+import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.execution.TaskManager;
+import com.gtnhrts.projection.GhostProjection;
+import com.gtnhrts.projection.ProjectionManager;
+import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.recipe.ItemKeyAdapter;
+import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemStack;
+import net.minecraftforge.common.util.ForgeDirection;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Complete UI API for RTS Ghost Projections, AE2 Zero-GUI Direct PickBlock,
+ * and StructureLib Hologram Projector + AE2 Multiblock Auto-Building.
+ */
+public final class ProjectionUiApi {
+    private static final ProjectionUiApi INSTANCE = new ProjectionUiApi();
+
+    public static final class ProjectionStatusSnapshot {
+        public final boolean projectionModeEnabled;
+        public final boolean autoBuildEnabled;
+        public final boolean useAe2DirectPickBlock;
+        public final boolean useStructureLibAutoBuild;
+        public final ForgeDirection placementFacing;
+        public final int totalCount;
+        public final int pendingOrActiveCount;
+        public final int failedCount;
+        public final int undoCount;
+        public final BlockPos3 activeTargetPos;
+
+        public ProjectionStatusSnapshot(boolean projectionModeEnabled,
+                                        boolean autoBuildEnabled,
+                                        boolean useAe2DirectPickBlock,
+                                        boolean useStructureLibAutoBuild,
+                                        ForgeDirection placementFacing,
+                                        int totalCount,
+                                        int pendingOrActiveCount,
+                                        int failedCount,
+                                        int undoCount,
+                                        BlockPos3 activeTargetPos) {
+            this.projectionModeEnabled = projectionModeEnabled;
+            this.autoBuildEnabled = autoBuildEnabled;
+            this.useAe2DirectPickBlock = useAe2DirectPickBlock;
+            this.useStructureLibAutoBuild = useStructureLibAutoBuild;
+            this.placementFacing = placementFacing;
+            this.totalCount = totalCount;
+            this.pendingOrActiveCount = pendingOrActiveCount;
+            this.failedCount = failedCount;
+            this.undoCount = undoCount;
+            this.activeTargetPos = activeTargetPos;
+        }
+    }
+
+    public static final class ProjectionEntrySnapshot {
+        public final BlockPos3 pos;
+        public final ItemKey itemKey;
+        public final String displayName;
+        public final ForgeDirection desiredFacing;
+        public final String groupLabel;
+        public final GhostProjection.Status status;
+        public final String statusDetail;
+        public final boolean active;
+
+        public ProjectionEntrySnapshot(GhostProjection gp, boolean active) {
+            this.pos = gp.pos;
+            this.itemKey = gp.itemKey;
+            this.displayName = gp.itemKey != null ? gp.itemKey.displayName : "";
+            this.desiredFacing = gp.getDesiredFacing();
+            this.groupLabel = gp.groupLabel;
+            this.status = gp.getStatus();
+            this.statusDetail = gp.getStatusDetail();
+            this.active = active;
+        }
+    }
+
+    private ProjectionUiApi() {}
+
+    public static ProjectionUiApi get() {
+        return INSTANCE;
+    }
+
+    public ProjectionStatusSnapshot getStatus() {
+        ProjectionManager pm = ProjectionManager.get();
+        return new ProjectionStatusSnapshot(
+                pm.isProjectionModeEnabled(),
+                pm.isAutoBuildEnabled(),
+                pm.isUseAe2DirectPickBlock(),
+                pm.isUseStructureLibAutoBuild(),
+                pm.getPlacementFacing(),
+                pm.size(),
+                pm.countPendingOrActive(),
+                pm.countFailed(),
+                pm.getUndoCount(),
+                pm.getActiveTargetPos());
+    }
+
+    public List<ProjectionEntrySnapshot> getAllProjections() {
+        ProjectionManager pm = ProjectionManager.get();
+        BlockPos3 activePos = pm.getActiveTargetPos();
+        List<GhostProjection> raw = pm.getAllProjections();
+        List<ProjectionEntrySnapshot> out = new ArrayList<>(raw.size());
+        for (GhostProjection gp : raw) {
+            out.add(new ProjectionEntrySnapshot(gp, gp.pos.equals(activePos)));
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    public void setProjectionModeEnabled(boolean enabled) {
+        ProjectionManager.get().setProjectionModeEnabled(enabled);
+    }
+
+    public boolean toggleProjectionMode() {
+        return ProjectionManager.get().toggleProjectionMode();
+    }
+
+    public void setAutoBuildEnabled(boolean enabled) {
+        ProjectionManager.get().setAutoBuildEnabled(enabled);
+    }
+
+    public boolean toggleAutoBuild() {
+        return ProjectionManager.get().toggleAutoBuild();
+    }
+
+    public void setUseAe2DirectPickBlock(boolean enabled) {
+        ProjectionManager.get().setUseAe2DirectPickBlock(enabled);
+    }
+
+    public void setUseStructureLibAutoBuild(boolean enabled) {
+        ProjectionManager.get().setUseStructureLibAutoBuild(enabled);
+    }
+
+    public void setPlacementFacing(ForgeDirection facing) {
+        ProjectionManager.get().setPlacementFacing(facing);
+    }
+
+    public ForgeDirection rotatePlacementFacing(int quarterTurns) {
+        return ProjectionManager.get().rotatePlacementFacing(quarterTurns);
+    }
+
+    public UiActionResult addProjection(BlockPos3 pos, ItemKey itemKey, ForgeDirection facing, String groupLabel) {
+        if (itemKey == null) return UiActionResult.fail("INVALID_ARG", "方块 ItemKey 不能为空。");
+        ItemStack stack = ItemKeyAdapter.toStack(itemKey);
+        return addProjection(pos, stack, facing, groupLabel);
+    }
+
+    public UiActionResult addProjection(BlockPos3 pos, ItemStack prototype, ForgeDirection facing, String groupLabel) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.theWorld == null) return UiActionResult.notInWorld();
+        if (pos == null || prototype == null || !(prototype.getItem() instanceof ItemBlock)) {
+            return UiActionResult.fail("INVALID_BLOCK", "提供的物品不是可放置方块。");
+        }
+        ForgeDirection dir = facing != null ? facing : ProjectionManager.get().getPlacementFacing();
+        GhostProjection gp = ProjectionManager.get().addProjection(
+                mc.theWorld, pos, prototype, dir, groupLabel != null ? groupLabel : "", false);
+        return gp != null
+                ? UiActionResult.ok("已添加幽灵投影: " + gp.itemKey.displayName + " @" + pos)
+                : UiActionResult.fail("SKIPPED", "该位置已存在目标方块或无法创建投影。");
+    }
+
+    public UiActionResult rotateProjection(BlockPos3 pos, int quarterTurns) {
+        GhostProjection gp = ProjectionManager.get().rotateProjection(pos, quarterTurns, false);
+        return gp != null
+                ? UiActionResult.ok("已旋转投影朝向为: " + gp.getDesiredFacing())
+                : UiActionResult.fail("NOT_FOUND", "坐标 " + pos + " 处没有投影。");
+    }
+
+    public UiActionResult removeProjection(BlockPos3 pos) {
+        GhostProjection gp = ProjectionManager.get().removeProjection(pos);
+        return gp != null
+                ? UiActionResult.ok("已移除投影 @" + pos)
+                : UiActionResult.fail("NOT_FOUND", "坐标 " + pos + " 处没有投影。");
+    }
+
+    public int removeProjectionsIn(Collection<BlockPos3> positions) {
+        return ProjectionManager.get().removeProjectionsIn(positions, false);
+    }
+
+    public void clearAll() {
+        ProjectionManager.get().clearAll();
+    }
+
+    public int clearFailed() {
+        return ProjectionManager.get().clearFailed();
+    }
+
+    public int retryFailed() {
+        return ProjectionManager.get().retryFailed();
+    }
+
+    public boolean undoLastAction() {
+        return ProjectionManager.get().undoLastAction();
+    }
+
+    public UiActionResult startStructureLibAutoBuild(BlockPos3 controllerPos, int maxClicks) {
+        if (controllerPos == null) return UiActionResult.fail("INVALID_ARG", "控制器坐标不能为空。");
+        int clicks = Math.max(1, Math.min(200, maxClicks));
+        boolean ok = TaskManager.get().startStructureLibAutoBuild(controllerPos, clicks);
+        return ok
+                ? UiActionResult.ok("已启动全息投影仪多方块自动建造 @" + controllerPos)
+                : UiActionResult.fail("AUTOBUILD_FAILED", TaskManager.get().getLastNotice());
+    }
+
+    public UiActionResult startStructureLibAutoBuildLookedBlock(int maxClicks) {
+        BlockPos3 pos = WorldNavUiApi.get().getLookedBlockPos();
+        if (pos == null) return UiActionResult.fail("NO_TARGET", "准星未指向任何多方块控制器。");
+        return startStructureLibAutoBuild(pos, maxClicks);
+    }
+}

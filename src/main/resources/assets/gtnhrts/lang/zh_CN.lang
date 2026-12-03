@@ -1,0 +1,477 @@
+key.categories.gtnhrts=GTNH RTS 指挥官
+key.gtnhrts.open_rts=打开 GTNH 自动合成面板
+key.gtnhrts.open_oresim=打开 GTNH 种子挖矿与资源雷达 (OreSim)
+key.gtnhrts.nei_produce=添加 NEI 悬停物品到生产队列
+key.gtnhrts.stop_all=停止当前任务与寻路
+key.gtnhrts.toggle_hud=切换生产状态 HUD
+
+gui.gtnhrts.state.on=开
+gui.gtnhrts.state.off=关
+
+gui.gtnhrts.tab.queue=生产队列
+gui.gtnhrts.tab.tree=合成树
+gui.gtnhrts.tab.stations=基地机器
+gui.gtnhrts.tab.tinkers=匠魂工具
+gui.gtnhrts.tab.tinkers_short=匠魂
+
+gui.gtnhrts.btn.scan=扫描基地
+gui.gtnhrts.btn.scan_short=扫描
+gui.gtnhrts.btn.start=开始生产 >
+gui.gtnhrts.btn.start_all=开始全部生产 >
+gui.gtnhrts.btn.stop=停止任务
+gui.gtnhrts.btn.tree_short=合成树
+gui.gtnhrts.btn.walk=走过去
+gui.gtnhrts.btn.add_held=+ 添加手持
+gui.gtnhrts.btn.add_held_short=+手持
+gui.gtnhrts.btn.clear_queue=清空队列
+gui.gtnhrts.btn.rts_build=RTS 建造 [G]
+gui.gtnhrts.btn.rts_build_short=建造[G]
+gui.gtnhrts.btn.oresim=种子挖矿 [O]
+gui.gtnhrts.btn.oresim_short=挖矿[O]
+gui.gtnhrts.btn.import_planner=导入规划器
+gui.gtnhrts.btn.import_planner_short=规划器
+gui.gtnhrts.btn.reset_pins=重置配方
+
+gui.gtnhrts.status.running=执行中:
+gui.gtnhrts.status.summary=单:%d 多:%d 炉:%d 台:%d 箱:%d
+gui.gtnhrts.status.nei_hint=点击/拖拽 NEI 添加
+
+gui.gtnhrts.queue.empty_title=生产队列为空
+gui.gtnhrts.queue.empty_hint1=左键点击或拖拽右侧 NEI 列表中的物品即可加入队列
+gui.gtnhrts.queue.empty_hint2=也可以在任意 NEI 配方界面点击 [R] 按钮直接添加
+gui.gtnhrts.plan.pending=点击“扫描基地”计算多阶段方案
+gui.gtnhrts.plan.stages=阶段
+
+gui.gtnhrts.tree.empty=请先从右侧 NEI 添加目标物品以查看合成树
+gui.gtnhrts.tree.no_plan=暂无可用合成树
+gui.gtnhrts.tree.missing=缺失
+gui.gtnhrts.tree.center=居中
+gui.gtnhrts.tree.run_this=生产此项 >
+gui.gtnhrts.tree.hint=拖拽平移 | 滚轮缩放 | 点击节点在 NEI 中切换配方
+gui.gtnhrts.tree.click_swap=左键点击：打开 NEI 为该节点指定机器/配方
+gui.gtnhrts.tree.bom=基础原料统计 (已有 / 需要):
+gui.gtnhrts.tree.produced=计划生产: %d (%d 批)
+gui.gtnhrts.badge.tool=工具
+gui.gtnhrts.badge.stock=库存
+gui.gtnhrts.badge.inv2x2=背包2x2
+gui.gtnhrts.bom.have_need=已有: %d / 需要: %d
+
+gui.gtnhrts.stations.empty=附近未扫描到机器、合成站或容器，请点击“扫描基地”。
+gui.gtnhrts.stations.row_info=%s (%s米) @%d,%d,%d
+gui.gtnhrts.tag.mb=多方块
+gui.gtnhrts.tag.gt=单方块
+gui.gtnhrts.tag.furnace=熔炉
+gui.gtnhrts.tag.craft=合成
+gui.gtnhrts.tag.stencil=模具
+gui.gtnhrts.tag.partbuilder=部件
+gui.gtnhrts.tag.toolstation=组装台
+gui.gtnhrts.tag.toolforge=装配台
+gui.gtnhrts.tag.smeltery=冶炼炉
+gui.gtnhrts.tag.casttable=浇铸台
+gui.gtnhrts.tag.castbasin=铸造盆
+gui.gtnhrts.tag.fluid_trash=流体垃圾桶
+gui.gtnhrts.tag.box=容器
+
+gui.gtnhrts.tic.not_loaded=匠魂工具/材料数据尚未加载。
+gui.gtnhrts.tic.stats=等级:%d 耐久:%d 速度:%s 攻击:%d
+gui.gtnhrts.tic.add_queue=+ 加入合成队列
+gui.gtnhrts.tic.craft_now=自动合成 >
+gui.gtnhrts.tic.preset.flint_wood=燧石/木
+gui.gtnhrts.tic.preset.stone_wood=石/木
+gui.gtnhrts.tic.preset.iron_wood=铁/木
+gui.gtnhrts.tic.preset.bronze_wood=青铜/木
+gui.gtnhrts.tic.preset.steel_iron=钢/铁
+gui.gtnhrts.tic.preset.cobalt_iron=钴/铁
+gui.gtnhrts.tic.part.head=工具头
+gui.gtnhrts.tic.part.handle=手柄
+gui.gtnhrts.tic.part.accessory=配件
+gui.gtnhrts.tic.part.extra=附加件
+
+gui.gtnhrts.notice.hold_item=请先在手中拿取目标物品
+gui.gtnhrts.notice.planner_imported=已从 GTNH 规划器导入 %d 个目标
+gui.gtnhrts.notice.planner_empty=当前 GTNH 规划器标签页未找到最终产物
+
+gui.gtnhrts.nei_btn.add_title=添加到 RTS 自动生产队列
+gui.gtnhrts.nei_btn.add_desc=点击: +1 | Shift: +16 | Ctrl: +64
+gui.gtnhrts.nei_btn.select_title=选择此配方用于 RTS 合成树
+gui.gtnhrts.nei_btn.select_desc=点击锁定此机器/配方并返回 RTS 界面
+gui.gtnhrts.nei_btn.select_mismatch=此配方不产出当前目标物品
+
+gui.gtnhrts.oresim.title=GTNH 种子雷达与矿脉模拟
+gui.gtnhrts.oresim.tab.finder=矿脉/油田雷达
+gui.gtnhrts.oresim.tab.esp=3D 透视配置
+gui.gtnhrts.oresim.tab.cracker=种子反推
+gui.gtnhrts.oresim.veins=矿脉
+gui.gtnhrts.oresim.oil=地下流体
+gui.gtnhrts.oresim.radius=半径:%d区块
+gui.gtnhrts.oresim.btn.scan=刷新
+gui.gtnhrts.oresim.search_hint=搜索矿石 / 矿脉 / 地下流体...
+gui.gtnhrts.oresim.pattern.equal=等距网格
+gui.gtnhrts.oresim.pattern.axis=轴对称网格
+gui.gtnhrts.oresim.status.mining_tag=[自动挖矿]
+gui.gtnhrts.oresim.status.seed_line=种子: %d (%s) | 维度: %s | 矿脉分布: %s
+gui.gtnhrts.oresim.status.no_seed=尚未设置世界种子 — 请在“种子反推”页手动输入或反推
+gui.gtnhrts.oresim.need_seed_hint=请先在 [种子反推] 标签页设置或反推世界种子。
+gui.gtnhrts.oresim.no_veins=在半径 %d 区块内未找到匹配的 GTNH 矿脉。
+gui.gtnhrts.oresim.no_oil=当前维度未找到地下流体矿藏。
+gui.gtnhrts.oresim.btn.mine=挖矿 >
+gui.gtnhrts.oresim.btn.esp_on=透视*
+gui.gtnhrts.oresim.btn.esp_off=透视
+gui.gtnhrts.oresim.btn.stop_mining=停止挖矿 [P]
+gui.gtnhrts.oresim.vein_coords=  (%d米)  [%d, Y=%d, %d]
+gui.gtnhrts.oresim.oil_line1=%s — %d L/周期  (初始储量: %d)
+gui.gtnhrts.oresim.oil_line2=区块 (%d,%d) -> 坐标 (%d, %d)  |  距离 %d米
+gui.gtnhrts.oresim.style.outlines=线框
+gui.gtnhrts.oresim.style.boxes=实心盒
+gui.gtnhrts.oresim.style.veins=矿脉框
+gui.gtnhrts.oresim.source.none=未设置
+gui.gtnhrts.oresim.source.singleplayer=单人自动获取
+gui.gtnhrts.oresim.source.saved=已保存配置
+gui.gtnhrts.oresim.source.manual=手动输入
+gui.gtnhrts.oresim.source.cracked=种子反推
+gui.gtnhrts.oresim.struct.desert_pyramid=沙漠神殿
+gui.gtnhrts.oresim.struct.jungle_temple=丛林神庙
+gui.gtnhrts.oresim.struct.witch_hut=女巫小屋
+gui.gtnhrts.oresim.struct.village=村庄
+gui.gtnhrts.oresim.esp.master=3D 透视: %s
+gui.gtnhrts.oresim.esp.style=样式: %s
+gui.gtnhrts.oresim.esp.range=范围: %d米
+gui.gtnhrts.oresim.esp.beacons=中心信标: %s
+gui.gtnhrts.oresim.esp.oil=流体柱: %s
+gui.gtnhrts.oresim.esp.show_all=显示全部矿脉
+gui.gtnhrts.oresim.esp.hide_all=全部隐藏
+gui.gtnhrts.oresim.esp.alpha=填充透明度: %d%%
+gui.gtnhrts.oresim.esp.no_dim_veins=当前维度 %s 未注册 GTNH 矿脉
+gui.gtnhrts.oresim.esp.vein_row=%s (高度:%d-%d, 权重:%d) — %s
+gui.gtnhrts.oresim.cracker.seed_title=世界种子 (64位完整种子，或用于 GTNH 矿脉的 48位 S48):
+gui.gtnhrts.oresim.cracker.seed_lbl=种子:
+gui.gtnhrts.oresim.cracker.apply=应用
+gui.gtnhrts.oresim.cracker.auto_sp=单人获取
+gui.gtnhrts.oresim.cracker.sp_read=已读取单人存档种子: %d
+gui.gtnhrts.oresim.cracker.sp_only=自动获取仅在单人模式下可用
+gui.gtnhrts.oresim.cracker.section_title=GTNH 1.7.10 客户端种子反推 (原版结构 + GTNH 矿脉 + 生物群系)
+gui.gtnhrts.oresim.cracker.stats1=已扫描区块: %d   |   1.7.10 结构: %d   |   GTNH 矿脉: %d
+gui.gtnhrts.oresim.cracker.stats2=地牢: %d   |   生物群系 (64位还原): %d   |   信息熵: %s / 48.0 比特
+gui.gtnhrts.oresim.cracker.autoscan=自动扫描: %s
+gui.gtnhrts.oresim.cracker.scan_loaded=扫描已加载区块
+gui.gtnhrts.oresim.cracker.scanned_banner=已扫描 %d 个已加载区块 (%d 个 GTNH 矿脉, %d 个结构)
+gui.gtnhrts.oresim.cracker.cancel=取消反推
+gui.gtnhrts.oresim.cracker.start=开始反推 >
+gui.gtnhrts.oresim.cracker.reset=重置
+gui.gtnhrts.oresim.cracker.add_struct=添加结构区块:
+gui.gtnhrts.oresim.cracker.cx=区块X:
+gui.gtnhrts.oresim.cracker.cz=区块Z:
+gui.gtnhrts.oresim.cracker.add_btn=+ 添加
+gui.gtnhrts.oresim.cracker.ready_summary=就绪: 已收集 %d 个结构 + %d 个 GTNH 矿脉 (%s 比特)
+gui.gtnhrts.oresim.cracker.tip=提示: GTNH 矿脉仅依赖 48位种子 S48 — 2个以上结构加矿脉即可反推！
+gui.gtnhrts.oresim.cracker.applied=已应用种子: %d
+gui.gtnhrts.oresim.cracker.invalid_offset=区块 (%d,%d) 的 1.7.10 区域偏移无效 — 偏移量必须在 0..23 之间！
+gui.gtnhrts.oresim.cracker.added_struct=已添加 %s @(%d,%d)
+gui.gtnhrts.oresim.cracker.invalid_int=请输入整数区块坐标 X 和 Z (即方块坐标 >> 4)
+gui.gtnhrts.oresim.footer_hint=快捷键 [O] 种子雷达 | [P] 停止挖矿 | GTNH 2.9.0 精确 XSTR + Fnv1a64 算法
+gtnhrts.oresim.vein_name_fmt=%s矿脉
+
+hud.gtnhrts.title=GTNH RTS 指挥官
+hud.gtnhrts.target=目标: %dx %s
+hud.gtnhrts.action=当前: %s
+hud.gtnhrts.progress=进度: %d/%d 完成
+hud.gtnhrts.progress_parallel=  |  %d 台并行中
+hud.gtnhrts.run_tag=[运行]
+hud.gtnhrts.more_pending=  ... 还有 %d 个待执行阶段
+hud.gtnhrts.oresim_miner=种子挖矿: %s
+hud.gtnhrts.oresim_mined=已挖掘: %d 个矿石
+hud.gtnhrts.baritone=Baritone 寻路: %s%s
+hud.gtnhrts.mouse_locked=鼠标已自动接管 - 按 [P] 键停止
+hud.gtnhrts.hotkeys=[G] RTS建造  [B] 自动合成  [O] 种子雷达  [K] NEI添加  [P] 停止  [H] HUD
+
+# 以下机器与工作站名称严格遵循 Kiwi233/Translation-of-GTNH 官方汉化标准
+gtnhrts.station.crafting_table=工作台
+gtnhrts.station.tic_crafting_station=合成站
+gtnhrts.station.furnace=熔炉
+gtnhrts.station.storage=储物容器
+gtnhrts.station.storage_drawer=储物抽屉
+gtnhrts.station.fluid_trash=垃圾桶（流体）
+gtnhrts.station.tic_stencil_table=模具加工台
+gtnhrts.station.tic_part_builder=部件加工台
+gtnhrts.station.tic_tool_station=工具组装台
+gtnhrts.station.tic_tool_forge=工具装配台
+gtnhrts.station.tic_smeltery=冶炼炉
+gtnhrts.station.tic_casting_table=浇铸台
+gtnhrts.station.tic_casting_basin=铸造盆
+gtnhrts.station.tic_faucet=浇注口
+gtnhrts.station.railcraft_coke_oven=铁路焦炉
+gtnhrts.station.inv2x2=背包 2x2
+gtnhrts.station.machine=机器
+
+gtnhrts.machine.vanilla:crafting_table=工作台
+gtnhrts.machine.vanilla:furnace=熔炉
+gtnhrts.machine.tconstruct:stencil_table=模具加工台
+gtnhrts.machine.tconstruct:part_builder=部件加工台
+gtnhrts.machine.tconstruct:tool_station=工具组装台
+gtnhrts.machine.tconstruct:tool_forge=工具装配台
+gtnhrts.machine.tconstruct:smeltery=冶炼炉
+gtnhrts.machine.tconstruct:casting_table=浇铸台
+gtnhrts.machine.tconstruct:casting_basin=铸造盆
+gtnhrts.machine.storage:chest=储物容器
+gtnhrts.machine.utility:fluid_trash=垃圾桶（流体）
+gtnhrts.machine.railcraft:coke_oven=铁路焦炉
+
+gtnhrts.smeltery_fluid_suffix= [冶炼炉]
+gtnhrts.item.ufc=通用流体单元
+gtnhrts.cleanroom=超净间
+gtnhrts.cleanroom_short=超净
+
+gtnhrts.dim.overworld=主世界
+gtnhrts.dim.nether=下界
+gtnhrts.dim.theend=末地
+gtnhrts.dim.the_end=末地
+gtnhrts.dim.twilight=暮色森林
+gtnhrts.dim.twilight_forest=暮色森林
+gtnhrts.dim.moon=月球
+gtnhrts.dim.mars=火星
+gtnhrts.dim.asteroids=小行星带
+gtnhrts.dim.venus=金星
+gtnhrts.dim.mercury=水星
+gtnhrts.dim.europa=木卫二
+gtnhrts.dim.io=木卫一
+gtnhrts.dim.ganymede=木卫三
+gtnhrts.dim.callisto=木卫四
+gtnhrts.dim.titan=土卫六
+gtnhrts.dim.enceladus=土卫二
+gtnhrts.dim.ceres=谷神星
+gtnhrts.dim.pluto=冥王星
+gtnhrts.dim.ross128b=罗斯128b
+gtnhrts.dim.ross128ba=罗斯128ba
+
+gtnhrts.baritone.state.idle=空闲
+gtnhrts.baritone.state.calculating=路径计算中
+gtnhrts.baritone.state.following=自动寻路中
+gtnhrts.baritone.state.arrived=已到达
+gtnhrts.baritone.state.failed=寻路失败
+
+gtnhrts.plan.ready=方案就绪: 共 %d 阶段，目标 %dx %s
+gtnhrts.plan.invalid_target=无效目标
+gtnhrts.plan.invalid_target_desc=无效的生产目标或数量
+gtnhrts.plan.no_recipe_or_station=无可用配方或缺少基础原料/机器
+gtnhrts.plan.cannot_produce=无法生产 %dx %s: 
+gtnhrts.plan.budget_exceeded=规划器搜索超限 (节点数=%d)
+gtnhrts.plan.cycle_depth=配方循环或超出最大深度
+gtnhrts.plan.base_missing=缺少基础原料 (无合成配方)
+gtnhrts.plan.missing_station=缺少机器/工作站: %s，且无手搓替代配方
+gtnhrts.plan.inputs_unreachable=当前原料无法合成所需中间产物
+gtnhrts.plan.chunked=分批
+gtnhrts.plan.missing_tool=缺少工具/模具: %s
+gtnhrts.plan.missing_tool_short=缺少工具/模具
+gtnhrts.plan.plus_stock=+%d 库存
+gtnhrts.plan.insufficient_material=基础原料不足或缺少中间加工机器
+gtnhrts.plan.missing_amt=缺少 %d
+gtnhrts.plan.need_have=需要 %d (已有 %d)
+gtnhrts.plan.no_recipe=无可用配方
+gtnhrts.plan.missing_station_short=缺少: %s
+
+gtnhrts.notice.scanned=已扫描 %d 个基地工作站/容器
+gtnhrts.notice.queue_empty=生产队列为空 - 请在右侧 NEI 点击物品添加
+gtnhrts.notice.no_target=未选中生产目标
+gtnhrts.notice.auto_indexing=正在自动扫描 %d 个未缓存箱子...
+gtnhrts.notice.walking_to=正在前往 %s @%s
+gtnhrts.notice.walking_to_simple=正在前往 %s
+gtnhrts.notice.walking_to_oil=正在前往 %s (%d L/周期)
+gtnhrts.notice.stopped=已停止
+
+chat.gtnhrts.hud_enabled=[GTNH-RTS] 生产状态 HUD 已开启。
+chat.gtnhrts.hud_hidden=[GTNH-RTS] 生产状态 HUD 已隐藏。
+chat.gtnhrts.auto_indexing=[GTNH-RTS] 正在自动索引 %d 个未缓存箱子 (纯客户端模式)...
+chat.gtnhrts.starting_job=[GTNH-RTS] 开始自动生产 %dx %s (共 %d 阶段，已扫描 %d 个工作站)
+chat.gtnhrts.stopped=[GTNH-RTS] 已停止当前自动任务与寻路。
+chat.gtnhrts.oresim_prefix=[种子挖矿] 
+chat.gtnhrts.miner.stopped=[种子挖矿] 已停止自动挖矿，累计挖掘: %d 个矿石。
+chat.gtnhrts.miner.inv_full=[种子挖矿] 背包已满！累计挖掘 %d 个矿石后停止。
+chat.gtnhrts.miner.no_more_veins=[种子挖矿] 附近没有更多匹配矿脉，累计挖掘: %d 个矿石。
+chat.gtnhrts.miner.vein_complete=[种子挖矿] 当前矿脉已采完！累计挖掘: %d 个矿石。
+
+gtnhrts.job.completed=已完成: %dx %s
+gtnhrts.job.failed=执行失败: %s
+gtnhrts.job.canceled=已取消
+gtnhrts.job.parallel_prefix=并行加工中 (%d 台运行中): 
+gtnhrts.job.smeltery_parallel=冶炼炉并行熔炼 (%d 项同时熔炼): 
+gtnhrts.job.dispatching=正在调度下一阶段...
+
+gtnhrts.action.indexing_chest=正在自动扫描箱子 %d/%d
+gtnhrts.action.walking=正在前往 %s @%s
+gtnhrts.action.opening=正在打开 %s
+gtnhrts.action.waiting_gui=等待 %s 界面打开
+gtnhrts.action.preparing=准备前往 %s
+gtnhrts.action.recycling_fluid=正在 %2$s 回收 %1$s 流体单元
+gtnhrts.action.fetching=正在从储物容器 @%s 提取材料
+gtnhrts.action.offloading=正在向储物容器 @%2$s 存入溢出物品 (%1$d)
+gtnhrts.action.crafting=正在 %s 合成 (%d/%dx %s)
+gtnhrts.action.loading=正在装料: 
+gtnhrts.action.collecting=正在取货: 
+gtnhrts.action.processing=正在加工: 
+gtnhrts.action.loading_mb=多方块装料: 
+gtnhrts.action.collecting_mb=多方块取货: 
+gtnhrts.action.processing_mb=多方块加工: 
+gtnhrts.action.tic_craft=匠魂 %s -> %s (%d/%d)
+gtnhrts.action.smeltery_melt=冶炼炉熔炼 -> %s (%d/%d)
+gtnhrts.action.smeltery_alloy=冶炼炉合金 -> %s
+
+gtnhrts.miner.heading=正在前往 %s @(%d,%d,%d)
+gtnhrts.miner.stopped=已停止 (已挖 %d)
+gtnhrts.miner.inv_full=背包已满 (已挖 %d)
+gtnhrts.miner.mining_block=正在挖掘 %s @%s (已挖 %d)
+gtnhrts.miner.traveling=前往 %s (%d米, Y=%d)
+gtnhrts.miner.tunneling=掘进至 %s (%d米, 已挖 %d)
+gtnhrts.miner.collecting_drop=拾取掉落矿石 (已挖 %d)
+gtnhrts.miner.next_vein=前往下一处 %s (%d米)
+
+gtnhrts.cracker.ready=就绪 — 探索原版结构与 GTNH 矿脉，或手动添加坐标
+gtnhrts.cracker.cancelled=已取消反推
+gtnhrts.cracker.cleared=已清空采样数据
+gtnhrts.cracker.need_structs=至少需要 2 个原版结构 (沙漠神殿/丛林神庙/女巫小屋/村庄)，当前 %d 个
+gtnhrts.cracker.low_entropy=信息熵不足 (%s 比特)，请继续探索更多结构或矿脉 (至少需要 24 比特)。
+gtnhrts.cracker.cracking_48=正在反推 48位结构种子 (%d 个结构, %d 个矿脉, %s 比特)...
+gtnhrts.cracker.no_match=未找到匹配的 48位种子 — 请检查手动输入的结构坐标
+gtnhrts.cracker.found_s48=已破解 S48=%d (%d 个候选, %s秒) — GTNH 矿脉雷达已解锁！
+gtnhrts.cracker.lifting=正在通过 %2$d 个群系将 %1$d 个 S48 候选还原为 64位完整种子...
+gtnhrts.cracker.cracked_64=成功破解 64位完整种子: %d (%s秒)
+gtnhrts.cracker.cracked_s48_modded=已破解 S48=%d (模组群系 — GTNH 矿脉雷达 100%% 精确可用！)
+gtnhrts.cracker.error=反推出错: %s
+
+
+# Legit Ghost Projection, Baritone Placement, and GTNH Planner RTS Integration
+gtnhrts.on=开
+gtnhrts.paused=暂停
+gtnhrts.projection.batch_default=批量投影
+gtnhrts.projection.status.placing=寻路放置中
+gtnhrts.projection.status.fetching=前往箱子取料
+gtnhrts.projection.status.crafting=自动合成制造中
+
+gtnhrts.place.not_in_world=玩家未在世界中
+gtnhrts.place.obstructed=目标位置 @(%d,%d,%d) 已被其他方块占用
+gtnhrts.place.missing_item=背包中缺少物品: %s
+gtnhrts.place.no_support=目标位置 @(%d,%d,%d) 周围没有可依附的实体方块
+gtnhrts.place.no_support_short=周围无实体支撑方块
+gtnhrts.place.out_of_reach=已到达 (%d,%d,%d) 附近但无法触及放置面
+gtnhrts.place.path_failed=无法寻路至放置点 (%d,%d,%d): %s
+gtnhrts.place.verify_failed=放置 %s @(%d,%d,%d) 未生效 (请检查是否被阻挡)
+
+gtnhrts.action.walking_place=正在前往放置 %s @%s
+gtnhrts.action.placing=正在放置 %s @%s
+gtnhrts.action.preparing_place=准备放置 %s
+
+chat.gtnhrts.projection.added=[GTNH-RTS] 已放置投影: %s @(%d, %d, %d)%s
+chat.gtnhrts.projection.auto_hint= (自动合成与放置已启动)
+chat.gtnhrts.projection.paused_hint= (自动建造已暂停)
+chat.gtnhrts.projection.batch_added=[GTNH-RTS] 已加入 %d 个方块投影 [%s]%s
+chat.gtnhrts.projection.removed=[GTNH-RTS] 已移除投影: %s @(%d, %d, %d)
+chat.gtnhrts.projection.placed=[GTNH-RTS] 已完成放置: %s @(%d, %d, %d)
+chat.gtnhrts.projection.failed=[GTNH-RTS] 投影 %s @(%d,%d,%d) 建造失败: %s
+chat.gtnhrts.projection.fetching=[GTNH-RTS] 正在从储物箱提取 %dx %s 以放置投影 @(%d,%d,%d)
+chat.gtnhrts.projection.crafting=[GTNH-RTS] 开始自动制造 %dx %s (共 %d 阶段) 以建造投影 @(%d,%d,%d)
+chat.gtnhrts.projection.craft_failed=[GTNH-RTS] 无法自动制造投影物品 %s: %s
+chat.gtnhrts.projection.auto_enabled=[GTNH-RTS] 投影自动制造与建造: 开启
+chat.gtnhrts.projection.auto_paused=[GTNH-RTS] 投影自动制造与建造: 暂停
+chat.gtnhrts.projection.retried=[GTNH-RTS] 已重置 %d 个失败投影准备重试
+chat.gtnhrts.projection.cleared=[GTNH-RTS] 已清空 %d 个投影
+chat.gtnhrts.projection.mode_on=[GTNH-RTS] 投影模式: 开 (合法自动合成与寻路建造，不凭空刷方块)
+chat.gtnhrts.projection.mode_off=[GTNH-RTS] 投影模式: 关 (已切换至 RTS 服务端建造工具模式)
+chat.gtnhrts.projection.rotated=[GTNH-RTS] 已转向投影: %s @(%d, %d, %d) -> %s
+chat.gtnhrts.projection.batch_removed=[GTNH-RTS] 已批量移除 %d 个投影 (Ctrl+Z 可撤回)
+chat.gtnhrts.projection.undo_add=[GTNH-RTS] 已撤回添加 %d 个投影
+chat.gtnhrts.projection.undo_remove=[GTNH-RTS] 已恢复 %d 个投影
+
+gtnhrts.facing.north=北 (N)
+gtnhrts.facing.east=东 (E)
+gtnhrts.facing.south=南 (S)
+gtnhrts.facing.west=西 (W)
+gtnhrts.facing.unknown=自动
+gtnhrts.projection.facing_status=投影朝向: %s
+
+hud.gtnhrts.projections=投影队列: %d 待建%s (自动建造: %s)
+hud.gtnhrts.projections_failed=，%d 失败
+hud.gtnhrts.projection_active=正在建造: %s @(%d,%d,%d)
+
+gtnhrts.rts.topbar.controls_hint=按住 Ctrl + 移动鼠标旋转 | WASD 移动 | 中键平移 | 右键放投影 | 左键移除 | R/Alt+R 转向 | B 自动合成
+gtnhrts.rts.topbar.idle_hint=就绪 — 点击右侧 NEI 或左侧书签选择方块/机器，右键放置投影，按 B 展开自动合成面板
+gtnhrts.rts.topbar.proj_status=朝向: %s | 投影: %d 待建%s | 自动建造: %s | %s
+gtnhrts.rts.topbar.failed_part= (%d 失败)
+gtnhrts.rts.pill.planner=产线
+gtnhrts.rts.pill.proj_mode_on=投影:开
+gtnhrts.rts.pill.proj_mode_off=投影:关
+gtnhrts.rts.pill.auto_on=自建:开
+gtnhrts.rts.pill.auto_off=自建:关
+gtnhrts.rts.pill.undo=撤回(%d)
+gtnhrts.rts.pill.clear=清空(%d)
+
+gtnhrts.dock.tab.world=世界
+gtnhrts.dock.tab.queue=队列
+gtnhrts.dock.tab.tree=配方树
+gtnhrts.dock.tab.stations=工作站
+gtnhrts.dock.tab.tinkers=匠魂
+gtnhrts.dock.tab.blueprints=蓝图
+gtnhrts.dock.tab.planner=产线
+gtnhrts.dock.pick_nei_hint=点击右侧 NEI / 左侧书签 -> 选择投影
+
+gtnhrts.nei.selected_proj=已选投影方块: %s [%s] (右键放投影 | R 旋转)
+gtnhrts.nei.added_queue=已加入自动合成队列: %s x%d
+
+gtnhrts.wheel.place_proj=放置投影
+gtnhrts.wheel.rotate_proj=旋转投影
+gtnhrts.wheel.quick_build=快速建造开关
+gtnhrts.wheel.auto_pause=暂停自动建造
+gtnhrts.wheel.auto_resume=开启自动建造
+gtnhrts.wheel.facing_hint=选择投影朝向 (北/东/南/西)
+
+gtnhrts.workflow.craft_row=合成: %s
+gtnhrts.workflow.proj_row=投影 (%d)
+gtnhrts.workflow.waiting=等待中
+
+gtnhrts.planner_dock.title=GTNH 产线规划
+gtnhrts.planner_dock.not_loaded=未安装 GTNH Planner
+gtnhrts.planner_dock.no_plan=当前无产线方案
+gtnhrts.planner_dock.empty_plan=请先在 GTNH 规划器中设计产线
+gtnhrts.planner_dock.import_queue=导入成品队列
+gtnhrts.planner_dock.row_stats=需:%d  已投:%d  库存:%d
+gtnhrts.planner_dock.proj_summary=当前投影: %d 进行/待建，%d 失败
+gtnhrts.planner_dock.auto_on=自动建造:开
+gtnhrts.planner_dock.auto_off=自动建造:关
+gtnhrts.planner_dock.retry=重试失败
+gtnhrts.planner_dock.clear=清空投影
+
+# 任务书新功能本地化 (恢复继续、残留清理、多存储、黑名单、匠魂下拉搜索、秒填岩浆)
+gui.gtnhrts.btn.resume=恢复
+gui.gtnhrts.btn.clean=清理
+gui.gtnhrts.btn.blacklist=屏蔽
+gui.gtnhrts.btn.blacklisted=黑名单✓
+gui.gtnhrts.tic.search_hint=输入关键词搜索材料...
+gui.gtnhrts.tic.no_match=无匹配材料
+gtnhrts.station.jabba_barrel=JABBA 木桶
+gtnhrts.station.ae2_terminal=AE2 ME 存储
+gtnhrts.action.recovery_cleanup=正在回收/清理机器 (%d/%d)...
+gtnhrts.recovery.none=没有可恢复的中断任务
+gtnhrts.recovery.harvesting=正在恢复中断任务 %dx %s：回收 %d 台运行中机器...
+gtnhrts.recovery.already_done=已恢复 %dx %s：背包中目标数量已达标！
+gtnhrts.recovery.resumed=已继续 %s：剩余 %d/%d（重新规划 %d 阶段）
+gtnhrts.cleanup.starting=正在清理 %s 内残留物品与液体...
+gtnhrts.cleanup.done=容器残留清理完成
+gtnhrts.miner.plugging_lava=秒填岩浆防烫伤中...
+gui.gtnhrts.btn.bl_corner1=黑名单区:点1
+gui.gtnhrts.btn.bl_corner2=确认封锁区
+gui.gtnhrts.btn.bl_clear_reg=清区
+gui.gtnhrts.btn.crop_start=作物提属性
+gui.gtnhrts.btn.crop_stop=停作物育种
+gui.gtnhrts.btn.bee_start=自动养蜂
+gui.gtnhrts.btn.bee_stop=停自动养蜂
+gtnhrts.machine.chisel:chisel=凿子
+gtnhrts.station.water_source=水源/集水器
+gtnhrts.machine.gtnhrts:water_source=集水器/水源
+hud.gtnhrts.mouse_locked_dyn=鼠标已自动接管 - 按 [%s] 键停止
+hud.gtnhrts.hotkeys_dyn=[%s] 3D建造  [%s] 控制台  [%s] 矿脉雷达  [%s] 停止  [%s] HUD
+gtnhrts.action.fetching_ae2=正在从 AE2 无线终端提取原料
+gui.gtnhrts.tree.tool_ready=工具/模具就绪
+gui.gtnhrts.tree.in_stock=已有库存
+gtnhrts.station.cauldron=炼药锅
+gtnhrts.place.swap_failed=无法将 %s 切换至快捷栏
+gtnhrts.action.findit_scan=正在通过 FindIt (Y) 定位缺失物品...
+gtnhrts.action.findit_done=FindIt 箱子检索完成
+chat.gtnhrts.planner_imported=[GTNH-RTS] 已从 GTNH Planner 导入 %d 项产线目标到生产队列

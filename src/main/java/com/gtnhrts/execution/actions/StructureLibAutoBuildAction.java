@@ -1,0 +1,339 @@
+package com.gtnhrts.execution.actions;
+
+import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.baritone.BaritoneEngine;
+import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.baritone.api.Goals;
+import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.execution.HeadlessContainerHelper;
+import com.gtnhrts.projection.ProjectionManager;
+import com.gtnhrts.projection.StructureLibBridge;
+import net.minecraft.block.Block;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.item.ItemStack;
+import net.minecraft.network.play.client.C03PacketPlayer;
+import net.minecraft.network.play.client.C0BPacketEntityAction;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.world.World;
+
+/**
+ * Pure-client automatic GTNH multiblock builder using GTNH's native StructureLib Hologram Projector
+ * ({@code structurelib:item.structurelib.constructableTrigger}) + {@code structurecompat}'s AE2
+ * Wireless Terminal extractor!
+ *
+ * <p>Once a GT multiblock controller is placed in the world via RTS projection, this action:
+ * <ol>
+ *   <li>Ensures the player holds a StructureLib Hologram Projector (auto-pulling one from AE2 via
+ *       {@code PacketPickBlock} if stored in the ME network);</li>
+ *   <li>Walks within legitimate interaction reach of the controller;</li>
+ *   <li>Holds {@code SNEAK} and Shift+Right-Clicks the controller at StructureLib's server-configured
+ *       {@code autoPlaceInterval}, allowing GTNH's native {@code ISurvivalConstructable.survivalConstruct}
+ *       + {@code WirelessTerminalStackExtractor} to pull all casings/coils/hatches directly from AE2;</li>
+ *   <li>Reconciles {@link ProjectionManager} after every click so matching RTS ghost blocks automatically
+ *       confirm and clear with zero duplicate manual placement!</li>
+ * </ol>
+ * </p>
+ */
+public final class StructureLibAutoBuildAction implements IExecutionStep {
+    private enum Phase {
+        INIT,
+        FETCH_PROJECTOR,
+        WALKING,
+        EQUIP_SYNC,
+        CLICKING
+    }
+
+    private final BlockPos3 controllerPos;
+    private final int maxClicks;
+    private Phase phase = Phase.INIT;
+    private Ae2PickBlockFetchAction fetchProjector;
+    private int swapWaitTicks;
+    private int clicksSent;
+    private int consecutiveNoChangeClicks;
+    private int lastWorldBlockCount = -1;
+    private long lastClickMs;
+    private int waitSettleTicks;
+    private boolean waitingAfterClick;
+    private String statusText;
+    private String failureReason = "";
+
+    public StructureLibAutoBuildAction(BlockPos3 controllerPos) {
+        this(controllerPos, 40);
+    }
+
+    public StructureLibAutoBuildAction(BlockPos3 controllerPos, int maxClicks) {
+        this.controllerPos = controllerPos;
+        this.maxClicks = Math.max(1, maxClicks);
+        this.statusText = "全息投影仪 AE2 自动建多方块 @" + controllerPos;
+    }
+
+    public BlockPos3 getControllerPos() {
+        return controllerPos;
+    }
+
+    public int getClicksSent() {
+        return clicksSent;
+    }
+
+    @Override
+    public Status tick(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            failureReason = "Not in world";
+            return Status.FAILED;
+        }
+        if (!StructureLibBridge.isAvailable()) {
+            failureReason = "StructureLib not loaded";
+            return Status.FAILED;
+        }
+        TileEntity te = mc.theWorld.getTileEntity(controllerPos.x, controllerPos.y, controllerPos.z);
+        if (!StructureLibBridge.isSurvivalConstructableController(te)) {
+            failureReason = "Target @" + controllerPos + " is not a StructureLib survival-constructable controller";
+            return Status.FAILED;
+        }
+
+        switch (phase) {
+            case INIT: {
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
+                int projSlot = StructureLibBridge.findHologramProjectorSlot(mc.thePlayer);
+                if (projSlot < 0) {
+                    ItemStack proto = StructureLibBridge.createHologramProjectorPrototype();
+                    if (proto != null && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)
+                            && UnifiedStorageBridge.isAe2PickBlockSupported()) {
+                        fetchProjector = new Ae2PickBlockFetchAction(
+                                StructureLibBridge.getHologramProjectorKey(), proto);
+                        phase = Phase.FETCH_PROJECTOR;
+                        statusText = "从 AE2 拉取全息投影仪以自动建造多方块";
+                        return Status.RUNNING;
+                    }
+                    failureReason = "缺少全息投影仪 (structurelib:item.structurelib.constructableTrigger)";
+                    return Status.FAILED;
+                }
+                return beginWalkOrEquip(mc);
+            }
+
+            case FETCH_PROJECTOR: {
+                if (fetchProjector == null) {
+                    phase = Phase.INIT;
+                    return Status.RUNNING;
+                }
+                Status fs = fetchProjector.tick(mc);
+                statusText = fetchProjector.getStatusText();
+                if (fs == Status.DONE) {
+                    fetchProjector = null;
+                    return beginWalkOrEquip(mc);
+                } else if (fs == Status.FAILED) {
+                    failureReason = "AE2 中未找到全息投影仪: " + fetchProjector.getFailureReason();
+                    fetchProjector = null;
+                    return Status.FAILED;
+                }
+                return Status.RUNNING;
+            }
+
+            case WALKING: {
+                InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, controllerPos);
+                if (hit != null) {
+                    BaritoneEngine.get().cancel();
+                    return equipProjectorOrClick(mc);
+                }
+                BaritoneEngine.State st = BaritoneEngine.get().getState();
+                if (st == BaritoneEngine.State.ARRIVED || st == BaritoneEngine.State.IDLE) {
+                    if (InputOverrideHandler.findReachableBlockHit(mc, controllerPos) != null) {
+                        return equipProjectorOrClick(mc);
+                    }
+                    failureReason = "Arrived near controller @" + controllerPos + " but cannot aim";
+                    return Status.FAILED;
+                }
+                if (st == BaritoneEngine.State.FAILED) {
+                    failureReason = "Cannot path to multiblock controller @" + controllerPos;
+                    return Status.FAILED;
+                }
+                return Status.RUNNING;
+            }
+
+            case EQUIP_SYNC: {
+                if (--swapWaitTicks <= 0) {
+                    phase = Phase.CLICKING;
+                }
+                return Status.RUNNING;
+            }
+
+            case CLICKING: {
+                long now = System.currentTimeMillis();
+                long intervalMs = StructureLibBridge.getSafeAutoPlaceIntervalMs();
+                if (waitingAfterClick) {
+                    if (++waitSettleTicks < 6 || (now - lastClickMs) < intervalMs) {
+                        return Status.RUNNING;
+                    }
+                    waitingAfterClick = false;
+                    // Reconcile RTS ghost projections with blocks StructureLib just placed!
+                    int clearedGhosts = ProjectionManager.get().reconcileWithWorld(mc.theWorld);
+                    int nowBlocks = countNonAirAround(mc.theWorld, controllerPos, 10);
+                    int delta = (lastWorldBlockCount >= 0) ? (nowBlocks - lastWorldBlockCount) : 1;
+                    lastWorldBlockCount = nowBlocks;
+                    if (delta <= 0 && clearedGhosts <= 0) {
+                        consecutiveNoChangeClicks++;
+                        if (consecutiveNoChangeClicks >= 2) {
+                            GtnhRtsMod.LOG.info("[StructureLibAutoBuild] Completed @{} after {} Shift+Right-Clicks",
+                                    controllerPos, clicksSent);
+                            statusText = "多方块全息自动建造完成 (" + clicksSent + " 次拉料)";
+                            return Status.DONE;
+                        }
+                    } else {
+                        consecutiveNoChangeClicks = 0;
+                        GtnhRtsMod.LOG.info("[StructureLibAutoBuild] Click #{} @{} placed +{} block(s) (cleared {} ghosts)",
+                                clicksSent, controllerPos, Math.max(0, delta), clearedGhosts);
+                    }
+                    if (clicksSent >= maxClicks) {
+                        GtnhRtsMod.LOG.info("[StructureLibAutoBuild] Reached max clicks ({}) @{}", maxClicks, controllerPos);
+                        return Status.DONE;
+                    }
+                }
+
+                InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, controllerPos);
+                if (aim == null) {
+                    return beginWalkOrEquip(mc);
+                }
+                int projSlot = StructureLibBridge.findHologramProjectorSlot(mc.thePlayer);
+                if (projSlot < 0) {
+                    failureReason = "Hologram Projector missing from inventory";
+                    return Status.FAILED;
+                }
+                if (projSlot >= 9) {
+                    return equipProjectorOrClick(mc);
+                }
+
+                EntityPlayerSP player = mc.thePlayer;
+                player.inventory.currentItem = projSlot;
+                mc.playerController.updateController();
+                ItemStack held = player.inventory.getCurrentItem();
+                if (!StructureLibBridge.isHologramProjector(held)) {
+                    swapWaitTicks = 2;
+                    phase = Phase.EQUIP_SYNC;
+                    return Status.RUNNING;
+                }
+
+                if (lastWorldBlockCount < 0) {
+                    lastWorldBlockCount = countNonAirAround(mc.theWorld, controllerPos, 10);
+                }
+
+                // Orient cleanly toward the controller and send legit SNEAK + Right-Click!
+                // Also set client movementInput.sneak=true during onPlayerRightClick so MC client skips
+                // Block.onBlockActivated (preventing the controller GUI from opening on client!)
+                player.rotationYaw = aim.rotation.yaw;
+                player.rotationPitch = aim.rotation.pitch;
+                boolean prevClientSneak = player.movementInput != null && player.movementInput.sneak;
+                if (player.movementInput != null) player.movementInput.sneak = true;
+                boolean sentSneak = false;
+                if (mc.getNetHandler() != null) {
+                    mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
+                            aim.rotation.yaw, aim.rotation.pitch, player.onGround));
+                    if (!prevClientSneak) {
+                        mc.getNetHandler().addToSendQueue(new C0BPacketEntityAction(player, 1)); // START_SNEAKING
+                        sentSneak = true;
+                    }
+                }
+                try {
+                    mc.playerController.onPlayerRightClick(
+                            player, mc.theWorld, held,
+                            aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ,
+                            aim.hit.sideHit, aim.hit.hitVec);
+                    player.swingItem();
+                } finally {
+                    if (player.movementInput != null) player.movementInput.sneak = prevClientSneak;
+                    if (sentSneak && mc.getNetHandler() != null) {
+                        mc.getNetHandler().addToSendQueue(new C0BPacketEntityAction(player, 2)); // STOP_SNEAKING
+                    }
+                }
+
+                clicksSent++;
+                lastClickMs = System.currentTimeMillis();
+                waitSettleTicks = 0;
+                waitingAfterClick = true;
+                statusText = "全息投影仪从 AE2 自动建多方块中 (第 " + clicksSent + " 轮)";
+                return Status.RUNNING;
+            }
+        }
+        return Status.RUNNING;
+    }
+
+    private Status beginWalkOrEquip(Minecraft mc) {
+        if (InputOverrideHandler.findReachableBlockHit(mc, controllerPos) != null) {
+            BaritoneEngine.get().cancel();
+            return equipProjectorOrClick(mc);
+        }
+        BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, controllerPos, false);
+        if (vantage != null) {
+            BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
+        } else {
+            BaritoneEngine.get().setGoalAndPath(Goals.near(controllerPos.x, controllerPos.y, controllerPos.z, 2));
+        }
+        phase = Phase.WALKING;
+        statusText = "前往多方块控制器 @" + controllerPos;
+        return Status.RUNNING;
+    }
+
+    private Status equipProjectorOrClick(Minecraft mc) {
+        int slot = StructureLibBridge.findHologramProjectorSlot(mc.thePlayer);
+        if (slot < 0) {
+            failureReason = "Hologram Projector not in inventory";
+            return Status.FAILED;
+        }
+        if (slot >= 9) {
+            int hotbar = 8;
+            for (int i = 8; i >= 0; i--) {
+                if (mc.thePlayer.inventory.mainInventory[i] == null) {
+                    hotbar = i;
+                    break;
+                }
+            }
+            HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, hotbar);
+            mc.thePlayer.inventory.currentItem = hotbar;
+            mc.playerController.updateController();
+            swapWaitTicks = 2;
+            phase = Phase.EQUIP_SYNC;
+            return Status.RUNNING;
+        }
+        mc.thePlayer.inventory.currentItem = slot;
+        mc.playerController.updateController();
+        phase = Phase.CLICKING;
+        return Status.RUNNING;
+    }
+
+    private static int countNonAirAround(World world, BlockPos3 center, int radius) {
+        int count = 0;
+        int minY = Math.max(1, center.y - 4);
+        int maxY = Math.min(254, center.y + radius);
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                int x = center.x + dx;
+                int z = center.z + dz;
+                for (int y = minY; y <= maxY; y++) {
+                    Block b = world.getBlock(x, y, z);
+                    if (b != null && !b.isAir(world, x, y, z)) count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    @Override
+    public String getStatusText() {
+        return statusText;
+    }
+
+    @Override
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    @Override
+    public void cancel(Minecraft mc) {
+        if (fetchProjector != null) {
+            fetchProjector.cancel(mc);
+            fetchProjector = null;
+        }
+        BaritoneEngine.get().cancel();
+    }
+}

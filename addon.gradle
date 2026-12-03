@@ -1,0 +1,40 @@
+test {
+    useJUnitPlatform()
+    javaLauncher = javaToolchains.launcherFor {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+    // Work around Windows ANSI @argfile decoding mismatch when project directory contains non-ASCII chars (e.g. D:\用户\...)
+    doFirst {
+        def hasNonAscii = projectDir.absolutePath.chars().anyMatch { it > 127 }
+        if (hasNonAscii) {
+            def stagingDir = new File(System.getProperty('java.io.tmpdir'), 'gtnhrts-test-cp')
+            stagingDir.deleteDir()
+            def mainDest = new File(stagingDir, 'main')
+            def testDest = new File(stagingDir, 'test')
+            project.copy {
+                from sourceSets.main.output
+                into mainDest
+            }
+            project.copy {
+                from sourceSets.test.output
+                into testDest
+            }
+            classpath = files(testDest, mainDest) + classpath.filter { f -> !f.absolutePath.startsWith(projectDir.absolutePath) }
+        }
+    }
+    systemProperty 'java.awt.headless', 'true'
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+    }
+}
+
+if (project.hasProperty('e2eClient')) {
+    tasks.matching { it.name.startsWith('runClient') }.configureEach {
+        if (it.hasProperty('extraJvmArgs')) {
+            it.extraJvmArgs.add('-Dgtnhrts.e2e=true')
+        } else if (it.hasProperty('jvmArgs')) {
+            it.jvmArgs('-Dgtnhrts.e2e=true')
+        }
+    }
+}

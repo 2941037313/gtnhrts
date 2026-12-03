@@ -1,0 +1,1528 @@
+package com.gtnhrts.crops;
+
+import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.baritone.BaritoneEngine;
+import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.baritone.api.Goals;
+import com.gtnhrts.baritone.api.Rotation;
+import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.execution.HeadlessContainerHelper;
+import com.gtnhrts.execution.ProductionJob;
+import com.gtnhrts.execution.actions.BlockPlaceAction;
+import com.gtnhrts.execution.actions.IExecutionStep;
+import com.gtnhrts.execution.actions.MineBlockAction;
+import com.gtnhrts.execution.actions.StorageFetchAction;
+import com.gtnhrts.projection.GhostProjection;
+import com.gtnhrts.recipe.InGameRecipeSource;
+import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.recipe.ProductionPlanner;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.WorldStation;
+import cpw.mods.fml.common.registry.GameData;
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
+import net.minecraft.client.Minecraft;
+import net.minecraft.init.Blocks;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemHoe;
+import net.minecraft.item.ItemStack;
+import net.minecraft.network.play.client.C03PacketPlayer;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.Vec3;
+import net.minecraft.world.World;
+import net.minecraftforge.common.util.ForgeDirection;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Pure-client Survival auto-farm construction step for a player-designated {@link CropsFarmZone} ("杂交位置我自己定").
+ *
+ * <p>Executes completely autonomously via legitimate Baritone movement, inventory hotbar swaps,
+ * storage fetches / auto-crafting for missing materials, mining, placing, water pouring,
+ * interior-to-rim anti-trample hoeing, Crop Sticks placement, and checkerboard parent seed planting.</p>
+ */
+public final class CropsFarmBuilderAction implements IExecutionStep {
+    private enum Phase {
+        PREP_MATERIALS,
+        RUNNING_SUB_DEPOSIT,
+        RUNNING_SUB_FETCH,
+        RUNNING_SUB_CRAFT,
+        PICK_NEXT_STEP,
+        RUNNING_SUB_STEP,
+        INTERACT_WALK,
+        INTERACT_ACT,
+        INTERACT_VERIFY
+    }
+
+    private final CropsFarmZone zone;
+    private final List<String> parentSeedCropIds;
+    private final String targetOutputCrop;
+    private final CropsNhRegistryBridge.CrossSlotSnipePlan crossSlotSnipePlan;
+    private Phase phase = Phase.PREP_MATERIALS;
+
+    private com.gtnhrts.execution.actions.StorageDepositAction subDeposit;
+    private StorageFetchAction subFetch;
+    private ProductionJob subCraft;
+    private IExecutionStep subStep;
+    private CropsFarmBuilderPlanner.BuildStep activeStep;
+
+    private final Set<String> unobtainableKeys = new HashSet<>();
+    private final Map<String, Integer> stepRetries = new HashMap<>();
+    private final Set<String> skippedSteps = new HashSet<>();
+    private int prepAttempts;
+    private int midBuildPrepRetries;
+    private boolean triedDepositThisPrep;
+    private int interactWaitTicks;
+    private int interactWalkTicks;
+    private int raytraceRetries;
+    private int verifyTicks;
+    private int swapWaitTicks;
+    private int swapRetries;
+    private boolean sentBucketFallbackUse;
+    private String statusText = "准备自动建田...";
+    private String failureReason = "";
+
+    public CropsFarmBuilderAction(CropsFarmZone zone, List<String> parentSeedCropIds) {
+        this(zone, parentSeedCropIds, null, null);
+    }
+
+    public CropsFarmBuilderAction(CropsFarmZone zone, List<String> parentSeedCropIds, String targetOutputCrop) {
+        this(zone, parentSeedCropIds, targetOutputCrop, null);
+    }
+
+    public CropsFarmBuilderAction(CropsFarmZone zone,
+                                  List<String> parentSeedCropIds,
+                                  String targetOutputCrop,
+                                  CropsNhRegistryBridge.CrossSlotSnipePlan crossSlotSnipePlan) {
+        this.zone = zone;
+        this.parentSeedCropIds = parentSeedCropIds == null
+                ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(parentSeedCropIds));
+        this.targetOutputCrop = targetOutputCrop != null ? targetOutputCrop.trim() : "";
+        this.crossSlotSnipePlan = crossSlotSnipePlan;
+    }
+
+    public CropsFarmZone getZone() {
+        return zone;
+    }
+
+    @Override
+    public Status tick(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            failureReason = "Not in world";
+            return Status.FAILED;
+        }
+        if (zone == null || !zone.isValid()) {
+            failureReason = "Invalid CropsFarmZone";
+            return Status.FAILED;
+        }
+
+        switch (phase) {
+            case PREP_MATERIALS:
+                return tickPrepMaterials(mc);
+
+            case RUNNING_SUB_DEPOSIT: {
+                if (subDeposit == null) {
+                    phase = Phase.PREP_MATERIALS;
+                    return Status.RUNNING;
+                }
+                statusText = "建田整理背包: " + subDeposit.getStatusText();
+                Status st = subDeposit.tick(mc);
+                if (st == Status.DONE || st == Status.FAILED) {
+                    if (st == Status.FAILED) {
+                        GtnhRtsMod.LOG.warn("[CropsBuilder] Sub-deposit failed: {}", subDeposit.getFailureReason());
+                    }
+                    subDeposit = null;
+                    phase = Phase.PREP_MATERIALS;
+                }
+                return Status.RUNNING;
+            }
+
+            case RUNNING_SUB_FETCH: {
+                if (subFetch == null) {
+                    phase = Phase.PREP_MATERIALS;
+                    return Status.RUNNING;
+                }
+                statusText = "建田取料: " + subFetch.getStatusText();
+                Status st = subFetch.tick(mc);
+                if (st == Status.DONE || st == Status.FAILED) {
+                    if (st == Status.FAILED) {
+                        GtnhRtsMod.LOG.warn("[CropsBuilder] Sub-fetch failed: {}", subFetch.getFailureReason());
+                    }
+                    subFetch = null;
+                    phase = Phase.PREP_MATERIALS;
+                }
+                return Status.RUNNING;
+            }
+
+            case RUNNING_SUB_CRAFT: {
+                if (subCraft == null) {
+                    phase = Phase.PREP_MATERIALS;
+                    return Status.RUNNING;
+                }
+                statusText = "建田自动合成: " + subCraft.getCurrentStepText();
+                subCraft.tick(mc);
+                if (subCraft.getState() == ProductionJob.State.COMPLETED) {
+                    subCraft = null;
+                    phase = Phase.PREP_MATERIALS;
+                } else if (subCraft.getState() == ProductionJob.State.FAILED
+                        || subCraft.getState() == ProductionJob.State.CANCELED) {
+                    GtnhRtsMod.LOG.warn("[CropsBuilder] Sub-craft failed: {}", subCraft.getFailureReason());
+                    subCraft = null;
+                    phase = Phase.PREP_MATERIALS;
+                }
+                return Status.RUNNING;
+            }
+
+            case PICK_NEXT_STEP:
+                return tickPickNextStep(mc);
+
+            case RUNNING_SUB_STEP: {
+                if (subStep == null) {
+                    phase = Phase.PICK_NEXT_STEP;
+                    return Status.RUNNING;
+                }
+                statusText = "建田施工: " + subStep.getStatusText();
+                Status st = subStep.tick(mc);
+                if (st == Status.DONE) {
+                    subStep = null;
+                    activeStep = null;
+                    phase = Phase.PICK_NEXT_STEP;
+                } else if (st == Status.FAILED) {
+                    String err = subStep.getFailureReason();
+                    subStep.cancel(mc);
+                    subStep = null;
+                    return handleStepFailure(err);
+                }
+                return Status.RUNNING;
+            }
+
+            case INTERACT_WALK:
+                return tickInteractWalk(mc);
+
+            case INTERACT_ACT:
+                return tickInteractAct(mc);
+
+            case INTERACT_VERIFY:
+                return tickInteractVerify(mc);
+        }
+        return Status.RUNNING;
+    }
+
+    private Status tickPrepMaterials(Minecraft mc) {
+        if (++prepAttempts > 12) {
+            phase = Phase.PICK_NEXT_STEP;
+            return Status.RUNNING;
+        }
+        LiveBlockInspector inspector = new LiveBlockInspector(mc.theWorld);
+        int heldDirt = countInPlayerInv(mc, CropsFarmBuilderPlanner.KEY_DIRT);
+        int heldWater = countInPlayerInv(mc, CropsFarmBuilderPlanner.KEY_WATER_BUCKET);
+        int heldEmptyBuckets = countInPlayerInv(mc, CropsFarmBuilderPlanner.KEY_EMPTY_BUCKET);
+        int activeWaterSources = 0;
+        for (BlockPos3 wp : CropsFarmBuilderPlanner.computeWaterPits(zone)) {
+            if (inspector.isWaterSource(wp.x, wp.y, wp.z)) activeWaterSources++;
+        }
+        int effectiveWater = heldWater + Math.min(heldEmptyBuckets, activeWaterSources);
+        boolean hasHoe = findAnyHoeSlot(mc) >= 0;
+        int heldSticks = countCropSticksInInv(mc);
+        int heldUnder = zone.underSoilBlock != null ? countInPlayerInv(mc, zone.underSoilBlock) : 0;
+        Map<String, Integer> heldSeeds = countHeldSeedsMap(mc);
+        Map<ItemKey, Integer> stockSnapForResolve = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        CropsFarmBuilderPlanner.SoilSpec crossSoilOverride =
+                crossSlotSnipePlan != null ? crossSlotSnipePlan.crossSoil : null;
+        CropsFarmBuilderPlanner.UnderSoilResolver underResolver = buildLiveUnderSoilResolver(mc, stockSnapForResolve);
+
+        Map<ItemKey, Integer> heldExtraSoils = new LinkedHashMap<>();
+        CropsFarmBuilderPlanner.SoilResolver liveSoilResolver =
+                cid -> CropsNhRegistryBridge.getBestAvailableSoilSpecForCrop(cid, stockSnapForResolve);
+        for (String cropId : parentSeedCropIds) {
+            CropsFarmBuilderPlanner.SoilSpec sp = liveSoilResolver.resolve(cropId);
+            if (!sp.isDirtBased()) {
+                heldExtraSoils.put(sp.soilBlock, countInPlayerInv(mc, sp.soilBlock));
+            }
+        }
+        if (crossSoilOverride != null && !crossSoilOverride.isDirtBased()) {
+            heldExtraSoils.put(crossSoilOverride.soilBlock, countInPlayerInv(mc, crossSoilOverride.soilBlock));
+        } else if (!targetOutputCrop.isEmpty()) {
+            CropsFarmBuilderPlanner.SoilSpec sp = liveSoilResolver.resolve(targetOutputCrop);
+            if (!sp.isDirtBased()) {
+                heldExtraSoils.put(sp.soilBlock, countInPlayerInv(mc, sp.soilBlock));
+            }
+        }
+
+        Map<ItemKey, Integer> heldUnderBlocks = new LinkedHashMap<>();
+        for (String cropId : parentSeedCropIds) {
+            ItemKey uk = underResolver.resolveDesiredUnderSoil(cropId, false);
+            if (uk != null) heldUnderBlocks.put(uk, countInPlayerInv(mc, uk));
+        }
+        ItemKey crossUk = underResolver.resolveDesiredUnderSoil(targetOutputCrop, true);
+        if (crossUk != null) heldUnderBlocks.put(crossUk, countInPlayerInv(mc, crossUk));
+
+        CropsFarmBuilderPlanner.MaterialRequirements req = CropsFarmBuilderPlanner.computeMissingMaterials(
+                zone, inspector, parentSeedCropIds, targetOutputCrop, liveSoilResolver,
+                crossSoilOverride, underResolver,
+                heldDirt, effectiveWater, hasHoe, heldSticks, heldUnder, heldUnderBlocks, heldExtraSoils, heldSeeds);
+        boolean wantsPickaxe = !hasPickaxeInInv(mc);
+        boolean wantsSpade = !hasReinforcedSpadeInInv(mc);
+        boolean wantsFertilizer = needsHighTierFertilizer() && countHighPotencyFertilizerInInv(mc) < 4;
+        if (req.isEmpty() && !wantsPickaxe && !wantsSpade && !wantsFertilizer) {
+            phase = Phase.PICK_NEXT_STEP;
+            return Status.RUNNING;
+        }
+
+        // Build prioritized list of missing physical items to fetch or auto-craft
+        StationRegistry.get().scanAroundPlayer();
+        Map<BlockPos3, Map<ItemKey, Integer>> storageSnap = StationRegistry.get().getStorageContentsSnapshot();
+        List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages = new ArrayList<>(storageSnap.entrySet());
+        BlockPos3 zoneCenter = zone.centerPos();
+        sortedStorages.sort((a, b) -> {
+            double da = WorldStation.AE2_WIRELESS_POS.equals(a.getKey()) ? 25.0D : a.getKey().distSq(zoneCenter);
+            double db = WorldStation.AE2_WIRELESS_POS.equals(b.getKey()) ? 25.0D : b.getKey().distSq(zoneCenter);
+            return Double.compare(da, db);
+        });
+
+        Map<ItemKey, Integer> missing = new LinkedHashMap<>();
+        if (req.dirtNeeded > 0) missing.put(CropsFarmBuilderPlanner.KEY_DIRT, req.dirtNeeded);
+        if (req.waterBucketsNeeded > 0) missing.put(CropsFarmBuilderPlanner.KEY_WATER_BUCKET, req.waterBucketsNeeded);
+        if (req.needsHoe) {
+            ItemKey existingHoe = findNearestToolInStorage(sortedStorages, "_hoe", ":hoe");
+            missing.put(existingHoe != null ? existingHoe : CropsFarmBuilderPlanner.KEY_FALLBACK_HOE, 1);
+        }
+        // Speed bonus: if player has no usable non-vanilla pickaxe/drill (GTNH disables vanilla pickaxes via IguanaTweaks!),
+        // grab a nearby Tinkers pickaxe or GT drill if available.
+        if (wantsPickaxe) {
+            ItemKey existingPick = findNearestModdedPickaxe(sortedStorages);
+            if (existingPick != null) missing.put(existingPick, 1);
+        }
+        if (wantsSpade) {
+            boolean hasAnySpade = hasSpadeInInv(mc);
+            ItemKey existingSpade = findNearestSpadeInStorage(sortedStorages, hasAnySpade);
+            if (existingSpade != null) {
+                missing.put(existingSpade, 1);
+            } else if (!hasAnySpade) {
+                // Auto-craft fallback when neither Reinforced Spade nor ordinary Spade exists in inventory or storage:
+                // prefer crafting Reinforced Spade first, then gracefully fall back to ordinary Spade!
+                missing.put(ItemKey.of("cropsnh:reinforcedSpade", 0, "Reinforced Spade"), 1);
+                missing.put(ItemKey.of("cropsnh:spade", 0, "Spade"), 1);
+            }
+        }
+        if (wantsFertilizer) {
+            ItemKey fertKey = findNearestFertilizerInStorage(sortedStorages);
+            if (fertKey != null) {
+                missing.put(fertKey, 16);
+            }
+        }
+        if (req.cropSticksNeeded > 0) {
+            ItemKey stickKey = resolveLiveCropStickKey();
+            missing.put(stickKey, req.cropSticksNeeded);
+        }
+        if (req.underSoilNeeded > 0 && req.underSoilKey != null) {
+            missing.put(req.underSoilKey, req.underSoilNeeded);
+        }
+        for (Map.Entry<ItemKey, Integer> us : req.underSoilBlocksNeeded.entrySet()) {
+            if (us.getKey() != null && us.getValue() > 0) {
+                missing.merge(us.getKey(), us.getValue(), Integer::sum);
+            }
+        }
+        for (Map.Entry<ItemKey, Integer> es : req.extraSoilBlocksNeeded.entrySet()) {
+            if (es.getKey() != null && es.getValue() > 0) {
+                missing.merge(es.getKey(), es.getValue(), Integer::sum);
+            }
+        }
+        for (Map.Entry<String, Integer> se : req.parentSeedsNeeded.entrySet()) {
+            ItemKey sk = resolveBestAvailableSeedKey(se.getKey(), sortedStorages);
+            if (sk != null) missing.put(sk, se.getValue());
+        }
+
+        // Remove items already proven unobtainable so we never spin in a loop
+        missing.entrySet().removeIf(e -> unobtainableKeys.contains(e.getKey().canonicalKey()));
+        if (missing.isEmpty()) {
+            phase = Phase.PICK_NEXT_STEP;
+            return Status.RUNNING;
+        }
+
+        // 0. If player backpack has < 4 free slots before fetching farm supplies, auto-deposit surplus non-farm items!
+        if (!triedDepositThisPrep && countEmptySlots(mc) < 4) {
+            BlockPos3 depositTarget = findBestDepositTarget(mc, sortedStorages);
+            if (depositTarget != null) {
+                triedDepositThisPrep = true;
+                Set<ItemKey> keep = buildFarmKeepSet(mc, sortedStorages);
+                subDeposit = new com.gtnhrts.execution.actions.StorageDepositAction(depositTarget, keep, 6);
+                phase = Phase.RUNNING_SUB_DEPOSIT;
+                GtnhRtsMod.LOG.info("[CropsBuilder] Freeing backpack space (<4 empty slots) into @{}", depositTarget);
+                return Status.RUNNING;
+            }
+        }
+
+        // 1. Try fetching from any known public storage / drawer / AE2 — NEAREST TO FARM ZONE FIRST!
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> stEntry : sortedStorages) {
+            Map<ItemKey, Integer> canTake = new LinkedHashMap<>();
+            for (Map.Entry<ItemKey, Integer> need : missing.entrySet()) {
+                int avail = countMatchingInMap(stEntry.getValue(), need.getKey());
+                if (avail > 0) {
+                    canTake.put(need.getKey(), Math.min(avail, need.getValue()));
+                }
+            }
+            if (!canTake.isEmpty()) {
+                subFetch = new StorageFetchAction(stEntry.getKey(), canTake);
+                phase = Phase.RUNNING_SUB_FETCH;
+                GtnhRtsMod.LOG.info("[CropsBuilder] Auto-fetching farm supplies {} from @{}", canTake, stEntry.getKey());
+                return Status.RUNNING;
+            }
+        }
+
+        // 2. Try auto-crafting the first craftable missing item (e.g. Crop Sticks, Stone Hoe, Water Bucket)
+        Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        List<WorldStation> stations = StationRegistry.get().getStations();
+        for (Map.Entry<ItemKey, Integer> need : missing.entrySet()) {
+            ProductionPlan plan = ProductionPlanner.plan(
+                    need.getKey(), need.getValue(), true, stock, stations, InGameRecipeSource.get());
+            if (plan != null && plan.success && !plan.stages.isEmpty()) {
+                subCraft = new ProductionJob(plan);
+                phase = Phase.RUNNING_SUB_CRAFT;
+                GtnhRtsMod.LOG.info("[CropsBuilder] Auto-crafting missing farm supply {} x{}",
+                        need.getKey().displayName, need.getValue());
+                return Status.RUNNING;
+            }
+            unobtainableKeys.add(need.getKey().canonicalKey());
+        }
+
+        // Proceed to build whatever steps we have materials for!
+        phase = Phase.PICK_NEXT_STEP;
+        return Status.RUNNING;
+    }
+
+    private Status tickPickNextStep(Minecraft mc) {
+        LiveBlockInspector inspector = new LiveBlockInspector(mc.theWorld);
+        Map<ItemKey, Integer> stockSnap = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        CropsFarmBuilderPlanner.SoilSpec crossSoilOverride =
+                crossSlotSnipePlan != null ? crossSlotSnipePlan.crossSoil : null;
+        CropsFarmBuilderPlanner.UnderSoilResolver underResolver = buildLiveUnderSoilResolver(mc, stockSnap);
+        List<CropsFarmBuilderPlanner.BuildStep> steps = CropsFarmBuilderPlanner.planBuildSteps(
+                zone, inspector, parentSeedCropIds, targetOutputCrop,
+                cid -> CropsNhRegistryBridge.getBestAvailableSoilSpecForCrop(cid, stockSnap),
+                crossSoilOverride, underResolver);
+
+        CropsFarmBuilderPlanner.BuildStep next = null;
+        for (CropsFarmBuilderPlanner.BuildStep cand : steps) {
+            String key = stepId(cand);
+            if (skippedSteps.contains(key)) continue;
+            // Skip planting if we have 0 matching seeds left (still finish all other steps & hand off cleanly!)
+            if (cand.type == CropsFarmBuilderPlanner.StepType.PLANT_PARENT_SEED
+                    && findSeedSlotInInv(mc, cand.seedCropHint) < 0) {
+                skippedSteps.add(key);
+                continue;
+            }
+            next = cand;
+            break;
+        }
+
+        if (next == null) {
+            BaritoneEngine.get().cancel();
+            statusText = "建田完成: " + zone.name;
+            GtnhRtsMod.LOG.info("[CropsBuilder] Completed auto-farm construction in zone {}", zone);
+            return Status.DONE;
+        }
+
+        activeStep = next;
+        statusText = "建田: " + next;
+        switch (next.type) {
+            case CLEAR_OBSTRUCTION:
+            case DIG_UNDER_SOIL:
+            case DIG_WATER_PIT:
+            case DIG_NON_DIRT_SOIL: {
+                // Never walk down into dug soil/water/sub-soil pits to collect dirt drops (prevents 2-deep pit trapping!)
+                subStep = new MineBlockAction(next.pos, false);
+                phase = Phase.RUNNING_SUB_STEP;
+                return Status.RUNNING;
+            }
+            case CAP_WATER_PIT: {
+                // Zero-flood remodel: prefer scooping the water source with an Empty Bucket (recycles water for Phase 4!);
+                // if no Empty Bucket is held, cap the water source with Dirt so Phase 2/3 excavations never flood!
+                if (findItemKeySlot(mc, CropsFarmBuilderPlanner.KEY_EMPTY_BUCKET) >= 0) {
+                    interactWalkTicks = 0;
+                    raytraceRetries = 0;
+                    swapWaitTicks = 0;
+                    swapRetries = 0;
+                    sentBucketFallbackUse = false;
+                    BlockPos3 vantage = findAntiTrampleVantage(mc, next);
+                    BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                    if (canInteractFrom(mc, feet, next)) {
+                        BaritoneEngine.get().cancel();
+                        phase = Phase.INTERACT_ACT;
+                    } else if (vantage != null) {
+                        BaritoneEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
+                        phase = Phase.INTERACT_WALK;
+                    } else {
+                        BaritoneEngine.get().setGoalAndPath(Goals.near(next.pos.x, zone.y, next.pos.z, 2), false, false);
+                        phase = Phase.INTERACT_WALK;
+                    }
+                    return Status.RUNNING;
+                }
+                ItemKey placeKey = CropsFarmBuilderPlanner.KEY_DIRT;
+                ItemStack proto = ItemKeyAdapter.toStack(placeKey);
+                if (countInPlayerInv(mc, placeKey) <= 0) {
+                    if (midBuildPrepRetries < 2) {
+                        midBuildPrepRetries++;
+                        prepAttempts = 0;
+                        triedDepositThisPrep = false;
+                        activeStep = null;
+                        phase = Phase.PREP_MATERIALS;
+                        return Status.RUNNING;
+                    }
+                    failureReason = "缺少封水用泥土: " + placeKey.displayName;
+                    return Status.FAILED;
+                }
+                GhostProjection gp = new GhostProjection(next.pos, placeKey, proto, ForgeDirection.UNKNOWN, "CropsFarm");
+                subStep = new BlockPlaceAction(gp);
+                phase = Phase.RUNNING_SUB_STEP;
+                return Status.RUNNING;
+            }
+            case PLACE_WATER_FLOOR:
+            case PLACE_DIRT:
+            case PLACE_UNDER_SOIL: {
+                ItemKey placeKey = next.blockOrItem != null ? next.blockOrItem : CropsFarmBuilderPlanner.KEY_DIRT;
+                ItemStack proto = ItemKeyAdapter.toStack(placeKey);
+                if (countInPlayerInv(mc, placeKey) <= 0) {
+                    if (midBuildPrepRetries < 2) {
+                        midBuildPrepRetries++;
+                        prepAttempts = 0;
+                        triedDepositThisPrep = false;
+                        activeStep = null;
+                        phase = Phase.PREP_MATERIALS;
+                        GtnhRtsMod.LOG.info("[CropsBuilder] Mid-build supply low ({}), re-entering PREP_MATERIALS (retry {}/2)",
+                                placeKey.displayName, midBuildPrepRetries);
+                        return Status.RUNNING;
+                    }
+                    failureReason = "缺少建田方块: " + placeKey.displayName;
+                    return Status.FAILED;
+                }
+                GhostProjection gp = new GhostProjection(next.pos, placeKey, proto, ForgeDirection.UNKNOWN, "CropsFarm");
+                subStep = new BlockPlaceAction(gp);
+                phase = Phase.RUNNING_SUB_STEP;
+                return Status.RUNNING;
+            }
+            case POUR_WATER:
+            case HOE_SOIL:
+            case PLACE_CROP_STICKS:
+            case PLANT_PARENT_SEED: {
+                interactWalkTicks = 0;
+                raytraceRetries = 0;
+                swapWaitTicks = 0;
+                swapRetries = 0;
+                sentBucketFallbackUse = false;
+                BlockPos3 vantage = findAntiTrampleVantage(mc, next);
+                BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                if (canInteractFrom(mc, feet, next)) {
+                    BaritoneEngine.get().cancel();
+                    phase = Phase.INTERACT_ACT;
+                } else if (vantage != null) {
+                    BaritoneEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
+                    phase = Phase.INTERACT_WALK;
+                } else {
+                    BaritoneEngine.get().setGoalAndPath(Goals.near(next.pos.x, zone.y, next.pos.z, 2), false, false);
+                    phase = Phase.INTERACT_WALK;
+                }
+                return Status.RUNNING;
+            }
+        }
+        return Status.RUNNING;
+    }
+
+    private Status tickInteractWalk(Minecraft mc) {
+        if (activeStep == null) {
+            phase = Phase.PICK_NEXT_STEP;
+            return Status.RUNNING;
+        }
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (canInteractFrom(mc, feet, activeStep)) {
+            BaritoneEngine.get().cancel();
+            phase = Phase.INTERACT_ACT;
+            return Status.RUNNING;
+        }
+        BaritoneEngine.State st = BaritoneEngine.get().getState();
+        // Sneak-step to the exact safe pit rim edge when adjacent to POUR_WATER / CAP_WATER_PIT so downward raytrace clears the lip!
+        if ((activeStep.type == CropsFarmBuilderPlanner.StepType.POUR_WATER
+                || activeStep.type == CropsFarmBuilderPlanner.StepType.CAP_WATER_PIT)
+                && Math.abs(feet.x - activeStep.pos.x) + Math.abs(feet.z - activeStep.pos.z) == 1
+                && feet.y == zone.y
+                && (st == BaritoneEngine.State.ARRIVED || st == BaritoneEngine.State.IDLE)
+                && interactWalkTicks < 40) {
+            interactWalkTicks++;
+            double dx = (activeStep.pos.x + 0.5D) - mc.thePlayer.posX;
+            double dz = (activeStep.pos.z + 0.5D) - mc.thePlayer.posZ;
+            float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            InputOverrideHandler in = BaritoneEngine.get().input();
+            in.clearAllKeys();
+            in.setLookTarget(new Rotation(yaw, 60.0F), false);
+            in.setInput(InputOverrideHandler.Input.SNEAK, true);
+            in.setInput(InputOverrideHandler.Input.MOVE_FORWARD, true);
+            return Status.RUNNING;
+        }
+        if (++interactWalkTicks > 160 || st == BaritoneEngine.State.ARRIVED || st == BaritoneEngine.State.FAILED
+                || st == BaritoneEngine.State.IDLE) {
+            BaritoneEngine.get().cancel();
+            if (canInteractFrom(mc, feet, activeStep) || isWithinReachDist(mc, activeStep.pos)) {
+                phase = Phase.INTERACT_ACT;
+                return Status.RUNNING;
+            }
+            return handleStepFailure("Cannot reach " + activeStep);
+        }
+        return Status.RUNNING;
+    }
+
+    private Status tickInteractAct(Minecraft mc) {
+        if (activeStep == null) {
+            phase = Phase.PICK_NEXT_STEP;
+            return Status.RUNNING;
+        }
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (swapWaitTicks > 0) {
+            swapWaitTicks--;
+            return Status.RUNNING;
+        }
+
+        int slot = findToolOrItemSlotForStep(mc, activeStep);
+        if (slot < 0) {
+            if (activeStep.type == CropsFarmBuilderPlanner.StepType.PLANT_PARENT_SEED) {
+                skippedSteps.add(stepId(activeStep));
+                activeStep = null;
+                phase = Phase.PICK_NEXT_STEP;
+                return Status.RUNNING;
+            }
+            failureReason = "建田缺少物品/工具执行 " + activeStep;
+            return Status.FAILED;
+        }
+        if (slot >= 9) {
+            if (++swapRetries > 6) {
+                return handleStepFailure("Hotbar swap failed for " + activeStep);
+            }
+            int hotbarTarget = (activeStep.type == CropsFarmBuilderPlanner.StepType.PLACE_CROP_STICKS) ? 7 : 8;
+            HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, hotbarTarget, swapRetries >= 2);
+            swapWaitTicks = 3;
+            return Status.RUNNING;
+        }
+
+        swapRetries = 0;
+        mc.thePlayer.inventory.currentItem = slot;
+        mc.playerController.updateController();
+        ItemStack held = mc.thePlayer.inventory.getCurrentItem();
+        if (held == null) {
+            swapWaitTicks = 2;
+            return Status.RUNNING;
+        }
+
+        BlockPos3 clickPos;
+        int side = 1; // UP face
+        double hx, hy, hz;
+        switch (activeStep.type) {
+            case CAP_WATER_PIT:
+                clickPos = activeStep.pos;
+                hx = clickPos.x + 0.5D;
+                hy = clickPos.y + 0.80D;
+                hz = clickPos.z + 0.5D;
+                break;
+            case POUR_WATER:
+                // Click TOP face of the solid floor block beneath the dug water pit!
+                clickPos = new BlockPos3(activeStep.pos.x, activeStep.pos.y - 1, activeStep.pos.z);
+                hx = clickPos.x + 0.5D;
+                hy = clickPos.y + 1.0D;
+                hz = clickPos.z + 0.5D;
+                break;
+            case HOE_SOIL:
+                clickPos = activeStep.pos;
+                hx = clickPos.x + 0.5D;
+                hy = clickPos.y + 1.0D;
+                hz = clickPos.z + 0.5D;
+                break;
+            case PLACE_CROP_STICKS:
+                // Right-click TOP face of the farmland soil directly below cropY
+                clickPos = new BlockPos3(activeStep.pos.x, activeStep.pos.y - 1, activeStep.pos.z);
+                hx = clickPos.x + 0.5D;
+                hy = clickPos.y + 0.94D;
+                hz = clickPos.z + 0.5D;
+                break;
+            case PLANT_PARENT_SEED:
+                // Right-click directly on the Crop Stick TileEntity at (x, cropY, z)
+                clickPos = activeStep.pos;
+                hx = clickPos.x + 0.5D;
+                hy = clickPos.y + 0.35D;
+                hz = clickPos.z + 0.5D;
+                break;
+            default:
+                phase = Phase.PICK_NEXT_STEP;
+                return Status.RUNNING;
+        }
+
+        Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+        if (activeStep.type == CropsFarmBuilderPlanner.StepType.POUR_WATER) {
+            // Test all 4 inner walls + pit floor: ANY face whose adjacent block (hit + sideNormal) equals activeStep.pos
+            // places the water source cleanly INSIDE the 1x1 water pit with zero risk of flooding y=zone.y!
+            BlockPos3 wp = activeStep.pos;
+            double[][] candidates = {
+                    {wp.x + 1.25D, wp.y + 0.50D, wp.z + 0.50D}, // EAST inner wall
+                    {wp.x - 0.25D, wp.y + 0.50D, wp.z + 0.50D}, // WEST inner wall
+                    {wp.x + 0.50D, wp.y + 0.50D, wp.z + 1.25D}, // SOUTH inner wall
+                    {wp.x + 0.50D, wp.y + 0.50D, wp.z - 0.25D}, // NORTH inner wall
+                    {wp.x + 0.50D, wp.y - 0.10D, wp.z + 0.50D}  // PIT FLOOR top face
+            };
+            net.minecraft.util.MovingObjectPosition validMop = null;
+            for (double[] cand : candidates) {
+                net.minecraft.util.MovingObjectPosition mop = mc.theWorld.rayTraceBlocks(
+                        Vec3.createVectorHelper(eye.xCoord, eye.yCoord, eye.zCoord),
+                        Vec3.createVectorHelper(cand[0], cand[1], cand[2]), false);
+                if (mop != null && mop.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK) {
+                    ForgeDirection fd = ForgeDirection.getOrientation(mop.sideHit);
+                    int placeX = mop.blockX + fd.offsetX;
+                    int placeY = mop.blockY + fd.offsetY;
+                    int placeZ = mop.blockZ + fd.offsetZ;
+                    if (placeX == wp.x && placeY == wp.y && placeZ == wp.z) {
+                        validMop = mop;
+                        break;
+                    }
+                }
+            }
+            if (validMop == null) {
+                if (++raytraceRetries <= 2) {
+                    BlockPos3 vantage = findAntiTrampleVantage(mc, activeStep);
+                    if (vantage != null) {
+                        BaritoneEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
+                        interactWalkTicks = 0;
+                        phase = Phase.INTERACT_WALK;
+                        return Status.RUNNING;
+                    }
+                }
+                return handleStepFailure("No unobstructed inner wall or floor raytrace into water pit @" + wp);
+            }
+            Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
+                    validMop.hitVec.xCoord, validMop.hitVec.yCoord, validMop.hitVec.zCoord);
+            mc.thePlayer.rotationYaw = rot.yaw;
+            mc.thePlayer.rotationPitch = rot.pitch;
+            if (mc.getNetHandler() != null) {
+                mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
+                        rot.yaw, rot.pitch, mc.thePlayer.onGround));
+            }
+            // Vanilla 1.7.10 ItemBucket pours water inside onItemRightClick (sendUseItem), not onItemUse!
+            mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
+            sentBucketFallbackUse = true;
+            mc.thePlayer.swingItem();
+            verifyTicks = 0;
+            interactWaitTicks = 0;
+            phase = Phase.INTERACT_VERIFY;
+            return Status.RUNNING;
+        }
+
+        if (activeStep.type == CropsFarmBuilderPlanner.StepType.CAP_WATER_PIT) {
+            // Aim directly at the water source surface with Empty Bucket (useLiquids=true) to scoop water cleanly!
+            BlockPos3 wp = activeStep.pos;
+            net.minecraft.util.MovingObjectPosition mop = mc.theWorld.rayTraceBlocks(
+                    Vec3.createVectorHelper(eye.xCoord, eye.yCoord, eye.zCoord),
+                    Vec3.createVectorHelper(wp.x + 0.5D, wp.y + 0.80D, wp.z + 0.5D), true);
+            if (mop == null || mop.typeOfHit != net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK
+                    || mop.blockX != wp.x || mop.blockY != wp.y || mop.blockZ != wp.z) {
+                if (++raytraceRetries <= 2) {
+                    BlockPos3 vantage = findAntiTrampleVantage(mc, activeStep);
+                    if (vantage != null) {
+                        BaritoneEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
+                        interactWalkTicks = 0;
+                        phase = Phase.INTERACT_WALK;
+                        return Status.RUNNING;
+                    }
+                }
+                return handleStepFailure("No unobstructed liquid raytrace to water pit @" + wp);
+            }
+            Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
+                    mop.hitVec.xCoord, mop.hitVec.yCoord, mop.hitVec.zCoord);
+            mc.thePlayer.rotationYaw = rot.yaw;
+            mc.thePlayer.rotationPitch = rot.pitch;
+            if (mc.getNetHandler() != null) {
+                mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
+                        rot.yaw, rot.pitch, mc.thePlayer.onGround));
+            }
+            mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
+            mc.thePlayer.swingItem();
+            verifyTicks = 0;
+            interactWaitTicks = 0;
+            phase = Phase.INTERACT_VERIFY;
+            return Status.RUNNING;
+        }
+
+        Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hx, hy, hz);
+        mc.thePlayer.rotationYaw = rot.yaw;
+        mc.thePlayer.rotationPitch = rot.pitch;
+        if (mc.getNetHandler() != null) {
+            mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
+                    rot.yaw, rot.pitch, mc.thePlayer.onGround));
+        }
+
+        Vec3 hitVec = Vec3.createVectorHelper(hx, hy, hz);
+        mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
+                clickPos.x, clickPos.y, clickPos.z, side, hitVec);
+        mc.thePlayer.swingItem();
+
+        verifyTicks = 0;
+        interactWaitTicks = 0;
+        phase = Phase.INTERACT_VERIFY;
+        return Status.RUNNING;
+    }
+
+    private Status tickInteractVerify(Minecraft mc) {
+        if (activeStep == null) {
+            phase = Phase.PICK_NEXT_STEP;
+            return Status.RUNNING;
+        }
+        LiveBlockInspector inspector = new LiveBlockInspector(mc.theWorld);
+        if (isStepSatisfied(inspector, activeStep)) {
+            GtnhRtsMod.LOG.info("[CropsBuilder] Completed step {}", activeStep);
+            activeStep = null;
+            phase = Phase.PICK_NEXT_STEP;
+            return Status.RUNNING;
+        }
+        if (++verifyTicks >= 10) {
+            return handleStepFailure("Verification failed for " + activeStep);
+        }
+        return Status.RUNNING;
+    }
+
+    private boolean isStepSatisfied(LiveBlockInspector insp, CropsFarmBuilderPlanner.BuildStep step) {
+        BlockPos3 p = step.pos;
+        switch (step.type) {
+            case CAP_WATER_PIT:
+                return !insp.isWaterSource(p.x, p.y, p.z);
+            case POUR_WATER:
+                return insp.isWaterSource(p.x, p.y, p.z);
+            case HOE_SOIL:
+                return insp.isFarmland(p.x, p.y, p.z);
+            case PLACE_CROP_STICKS:
+                return insp.isCropStick(p.x, p.y, p.z);
+            case PLANT_PARENT_SEED:
+                return insp.hasPlantedCrop(p.x, p.y, p.z);
+            default:
+                return true;
+        }
+    }
+
+    private Status handleStepFailure(String err) {
+        if (activeStep == null) {
+            phase = Phase.PICK_NEXT_STEP;
+            return Status.RUNNING;
+        }
+        String id = stepId(activeStep);
+        int tries = stepRetries.getOrDefault(id, 0) + 1;
+        stepRetries.put(id, tries);
+        GtnhRtsMod.LOG.warn("[CropsBuilder] Step {} failed attempt {}/3: {}", activeStep, tries, err);
+        if (tries >= 3) {
+            if (activeStep.type == CropsFarmBuilderPlanner.StepType.PLANT_PARENT_SEED) {
+                skippedSteps.add(id);
+                activeStep = null;
+                phase = Phase.PICK_NEXT_STEP;
+                return Status.RUNNING;
+            }
+            failureReason = "建田步骤失败 (" + activeStep + "): " + err;
+            return Status.FAILED;
+        }
+        activeStep = null;
+        phase = Phase.PICK_NEXT_STEP;
+        return Status.RUNNING;
+    }
+
+    /** Picks the closest safe solid vantage tile within vanilla reach (preferring non-farmland border tiles!). */
+    private BlockPos3 findAntiTrampleVantage(Minecraft mc, CropsFarmBuilderPlanner.BuildStep step) {
+        World w = mc.theWorld;
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        BlockPos3 target = step.pos;
+
+        // POUR_WATER / CAP_WATER_PIT geometry: player eye must be on an immediate cardinal neighbor (d = 1.0 < 1.31)
+        // so the downward ray clears the 1-block-deep pit rim and hits the pit floor or water surface cleanly!
+        if (step.type == CropsFarmBuilderPlanner.StepType.POUR_WATER
+                || step.type == CropsFarmBuilderPlanner.StepType.CAP_WATER_PIT) {
+            int[][] cardinals = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            BlockPos3 bestCard = null;
+            double bestDist = Double.MAX_VALUE;
+            for (int[] d : cardinals) {
+                int x = target.x + d[0];
+                int z = target.z + d[1];
+                int y = zone.y;
+                Block below = w.getBlock(x, y - 1, z);
+                if (below == null || !below.getMaterial().blocksMovement() || below.getMaterial() == Material.water) {
+                    continue;
+                }
+                Block atFeet = w.getBlock(x, y, z);
+                Block atHead = w.getBlock(x, y + 1, z);
+                if (atFeet != null && atFeet.getMaterial().blocksMovement()) continue;
+                if (atHead != null && atHead.getMaterial().blocksMovement()) continue;
+                double dist = feet.distSq(new BlockPos3(x, y, z));
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestCard = new BlockPos3(x, y, z);
+                }
+            }
+            if (bestCard != null) return bestCard;
+        }
+
+        BlockPos3 best = null;
+        double bestScore = Double.MAX_VALUE;
+
+        for (int dx = -4; dx <= 4; dx++) {
+            for (int dz = -4; dz <= 4; dz++) {
+                int x = target.x + dx;
+                int z = target.z + dz;
+                int y = zone.y;
+                if ((step.type == CropsFarmBuilderPlanner.StepType.POUR_WATER
+                        || step.type == CropsFarmBuilderPlanner.StepType.CAP_WATER_PIT)
+                        && x == target.x && z == target.z) {
+                    continue; // Never stand inside/over the water pit when pouring or scooping!
+                }
+                double reachSq = (x + 0.5D - (target.x + 0.5D)) * (x + 0.5D - (target.x + 0.5D))
+                        + (z + 0.5D - (target.z + 0.5D)) * (z + 0.5D - (target.z + 0.5D));
+                if (reachSq > 12.25D) continue; // Strictly inside 3.5-block horizontal reach
+                Block below = w.getBlock(x, y - 1, z);
+                if (below == null || !below.getMaterial().blocksMovement() || below.getMaterial() == Material.water) {
+                    continue;
+                }
+                Block atFeet = w.getBlock(x, y, z);
+                Block atHead = w.getBlock(x, y + 1, z);
+                if (atFeet != null && atFeet.getMaterial().blocksMovement()) continue;
+                if (atHead != null && atHead.getMaterial().blocksMovement()) continue;
+
+                // Strongly prefer standing on solid non-farmland ground outside the tilled soil!
+                double penalty = (below == Blocks.farmland) ? 30.0D : 0.0D;
+                if (zone.containsXZ(x, z)) penalty += 5.0D;
+                double distFromPlayer = feet.distSq(new BlockPos3(x, y, z));
+                double score = penalty + distFromPlayer;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = new BlockPos3(x, y, z);
+                }
+            }
+        }
+        return best;
+    }
+
+    private boolean canInteractFrom(Minecraft mc, BlockPos3 feet, CropsFarmBuilderPlanner.BuildStep step) {
+        if (step.type == CropsFarmBuilderPlanner.StepType.POUR_WATER
+                || step.type == CropsFarmBuilderPlanner.StepType.CAP_WATER_PIT) {
+            if (feet.x == step.pos.x && feet.z == step.pos.z) return false;
+            int manhattan = Math.abs(feet.x - step.pos.x) + Math.abs(feet.z - step.pos.z);
+            if (manhattan != 1 || feet.y != zone.y) return false;
+            double hdx = mc.thePlayer.posX - (step.pos.x + 0.5D);
+            double hdz = mc.thePlayer.posZ - (step.pos.z + 0.5D);
+            return (hdx * hdx + hdz * hdz) <= 1.18D * 1.18D;
+        }
+        return isWithinReachDist(mc, step.pos);
+    }
+
+    private static boolean isWithinReachDist(Minecraft mc, BlockPos3 pos) {
+        double distSq = mc.thePlayer.getDistanceSq(pos.x + 0.5D, pos.y + 0.5D, pos.z + 0.5D);
+        return distSq <= 17.5D;
+    }
+
+    private int findToolOrItemSlotForStep(Minecraft mc, CropsFarmBuilderPlanner.BuildStep step) {
+        switch (step.type) {
+            case CAP_WATER_PIT:
+                return findItemKeySlot(mc, CropsFarmBuilderPlanner.KEY_EMPTY_BUCKET);
+            case POUR_WATER:
+                return findItemKeySlot(mc, CropsFarmBuilderPlanner.KEY_WATER_BUCKET);
+            case HOE_SOIL:
+                return findAnyHoeSlot(mc);
+            case PLACE_CROP_STICKS:
+                return findCropStickSlot(mc);
+            case PLANT_PARENT_SEED:
+                return findSeedSlotInInv(mc, step.seedCropHint);
+            default:
+                return -1;
+        }
+    }
+
+    private static int findItemKeySlot(Minecraft mc, ItemKey key) {
+        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
+        for (int i = 0; i < inv.length; i++) {
+            ItemStack st = inv[i];
+            if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, key)) return i;
+        }
+        return -1;
+    }
+
+    private static int findAnyHoeSlot(Minecraft mc) {
+        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
+        int fallback = -1;
+        for (int i = 0; i < inv.length; i++) {
+            ItemStack st = inv[i];
+            if (!isHoeStack(st)) continue;
+            if (st.getItem().isDamageable() && st.getMaxDamage() <= 1) continue;
+            String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
+            if (!reg.contains("wooden")) return i; // Prefer Iron/Diamond/GT Hoe over Wooden Hoe
+            if (fallback < 0) fallback = i;
+        }
+        return fallback;
+    }
+
+    public static boolean isHoeStack(ItemStack st) {
+        if (st == null || st.getItem() == null || st.stackSize <= 0) return false;
+        if (st.getItem() instanceof ItemHoe) return true;
+        String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
+        String unloc = String.valueOf(st.getItem().getUnlocalizedName(st)).toLowerCase(Locale.ROOT);
+        String disp = String.valueOf(st.getDisplayName()).toLowerCase(Locale.ROOT);
+        if (reg.contains("hoe") || unloc.contains(".hoe") || unloc.endsWith("hoe")) return true;
+        // GT5u MetaGenerated_Tool01 Hoe (damage 36 / display contains 锄 or Hoe)
+        return (reg.contains("metatool") && (disp.contains("hoe") || disp.contains("锄")));
+    }
+
+    private static int findCropStickSlot(Minecraft mc) {
+        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
+        for (int i = 0; i < inv.length; i++) {
+            if (isCropStickStack(inv[i])) return i;
+        }
+        return -1;
+    }
+
+    public static boolean isCropStickStack(ItemStack st) {
+        if (st == null || st.getItem() == null || st.stackSize <= 0) return false;
+        String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
+        String unloc = String.valueOf(st.getItem().getUnlocalizedName(st)).toLowerCase(Locale.ROOT);
+        return reg.contains("cropstick") || unloc.contains("cropstick") || reg.equals("ic2:blockcrop");
+    }
+
+    private static int countCropSticksInInv(Minecraft mc) {
+        int sum = 0;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (isCropStickStack(st)) sum += st.stackSize;
+        }
+        return sum;
+    }
+
+    private static int countInPlayerInv(Minecraft mc, ItemKey key) {
+        if (key == null) return 0;
+        int sum = 0;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, key)) {
+                sum += st.stackSize;
+            }
+        }
+        return sum;
+    }
+
+    private Map<String, Integer> countHeldSeedsMap(Minecraft mc) {
+        Map<String, Integer> out = new LinkedHashMap<>();
+        for (String cropId : parentSeedCropIds) {
+            if (cropId == null || cropId.trim().isEmpty()) continue;
+            String k = cropId.trim().toLowerCase(Locale.ROOT);
+            if (out.containsKey(k)) continue;
+            int total = 0;
+            for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+                if (isSeedForCrop(st, k)) total += st.stackSize;
+            }
+            out.put(k, total);
+        }
+        return out;
+    }
+
+    private static int findSeedSlotInInv(Minecraft mc, String cropId) {
+        if (cropId == null || cropId.isEmpty()) return -1;
+        String lower = cropId.toLowerCase(Locale.ROOT);
+        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
+        // Prefer CropsNH seed bags first, then vanilla seeds
+        for (int i = 0; i < inv.length; i++) {
+            if (inv[i] != null && inv[i].hasTagCompound() && isSeedForCrop(inv[i], lower)) return i;
+        }
+        for (int i = 0; i < inv.length; i++) {
+            if (isSeedForCrop(inv[i], lower)) return i;
+        }
+        return -1;
+    }
+
+    public static boolean isSeedForCrop(ItemStack st, String cropIdLower) {
+        if (st == null || st.getItem() == null || st.stackSize <= 0 || cropIdLower == null || cropIdLower.isEmpty()) {
+            return false;
+        }
+        // 1. Live CropsNH CropRegistry match (exact for 100% of CropsNH Seed Bags + ALL Vanilla/Mod alternate seeds!)
+        if (CropsNhRegistryBridge.isAvailable()) {
+            String identified = CropsNhRegistryBridge.identifySeedCropId(st);
+            if (identified != null && CropsNhPlanner.cropIdMatches(identified, cropIdLower)) {
+                return true;
+            }
+        }
+        String stripped = cropIdLower.contains(":")
+                ? cropIdLower.substring(cropIdLower.lastIndexOf(':') + 1)
+                : cropIdLower;
+        // 2. Fallback vanilla seed / plantable direct match
+        ItemKey vanilla = resolveVanillaSeedKey(stripped);
+        if (vanilla != null && ItemKeyAdapter.stackMatches(st, vanilla)) {
+            return true;
+        }
+        // 3. Fallback CropsNH seed bag NBT match
+        String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
+        if (reg.contains("cropsnh") || reg.contains("seed")) {
+            String nbt = st.hasTagCompound() ? st.getTagCompound().toString().toLowerCase(Locale.ROOT) : "";
+            String disp = String.valueOf(st.getDisplayName()).toLowerCase(Locale.ROOT);
+            if (nbt.contains(stripped) || disp.contains(stripped)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Picks the best seed ItemKey for {@code cropId} using live CropsNH alternate seeds (preferring keys in storage). */
+    public static ItemKey resolveBestAvailableSeedKey(String cropId,
+                                                      List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
+        List<ItemKey> candidates = new ArrayList<>();
+        if (CropsNhRegistryBridge.isAvailable()) {
+            candidates.addAll(CropsNhRegistryBridge.getAlternateSeedKeys(cropId));
+        }
+        ItemKey fallback = resolveVanillaSeedKey(cropId);
+        if (fallback != null) candidates.add(fallback);
+
+        // Prefer a candidate key actually present in storage (or a stored CropsNH Seed Bag!)
+        if (sortedStorages != null) {
+            for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> st : sortedStorages) {
+                Map<ItemKey, Integer> map = st.getValue();
+                if (map == null) continue;
+                for (ItemKey cand : candidates) {
+                    if (countMatchingInMap(map, cand) > 0) return cand;
+                }
+            }
+        }
+        return candidates.isEmpty() ? null : candidates.get(0);
+    }
+
+    public static ItemKey resolveVanillaSeedKey(String cropId) {
+        if (cropId == null) return null;
+        String s = cropId.toLowerCase(Locale.ROOT);
+        if (s.contains(":")) s = s.substring(s.lastIndexOf(':') + 1);
+        switch (s) {
+            case "wheat":
+                return ItemKey.of("minecraft:wheat_seeds", 0, "Wheat Seeds");
+            case "carrot":
+            case "carrots":
+                return ItemKey.of("minecraft:carrot", 0, "Carrot");
+            case "potato":
+            case "potatoes":
+                return ItemKey.of("minecraft:potato", 0, "Potato");
+            case "sugarcane":
+            case "reed":
+            case "reeds":
+                return ItemKey.of("minecraft:reeds", 0, "Sugar Canes");
+            case "pumpkin":
+                return ItemKey.of("minecraft:pumpkin_seeds", 0, "Pumpkin Seeds");
+            case "melon":
+                return ItemKey.of("minecraft:melon_seeds", 0, "Melon Seeds");
+            case "netherwart":
+            case "nether_wart":
+                return ItemKey.of("minecraft:nether_wart", 0, "Nether Wart");
+            case "dandelion":
+                return ItemKey.of("minecraft:yellow_flower", 0, "Dandelion");
+            case "poppy":
+            case "rose":
+                return ItemKey.of("minecraft:red_flower", 0, "Poppy");
+            default:
+                return null;
+        }
+    }
+
+    private static ItemKey resolveLiveCropStickKey() {
+        Item direct = GameData.getItemRegistry().getObject("cropsnh:cropSticks");
+        if (direct != null) return ItemKeyAdapter.fromStack(new ItemStack(direct, 1, 0));
+        for (Object k : GameData.getItemRegistry().getKeys()) {
+            String s = String.valueOf(k);
+            if (s.toLowerCase(Locale.ROOT).contains("cropsnh") && s.toLowerCase(Locale.ROOT).contains("stick")) {
+                Item it = GameData.getItemRegistry().getObject(s);
+                if (it != null) return ItemKeyAdapter.fromStack(new ItemStack(it, 1, 0));
+            }
+        }
+        return CropsFarmBuilderPlanner.KEY_CROP_STICKS;
+    }
+
+    private static boolean hasPickaxeInInv(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) return false;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (!isPickaxeOrDrillStack(st)) continue;
+            float dig = st.getItem().getDigSpeed(st, Blocks.cobblestone, 0);
+            if (dig > 1.5F) return true;
+        }
+        return false;
+    }
+
+    public static boolean isPickaxeOrDrillStack(ItemStack st) {
+        if (st == null || st.getItem() == null || st.stackSize <= 0) return false;
+        if (st.getItem().isDamageable() && st.getMaxDamage() <= 1) return false;
+        if (st.hasTagCompound() && st.getTagCompound().hasKey("InfiTool")
+                && st.getTagCompound().getCompoundTag("InfiTool").getBoolean("Broken")) return false;
+        String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
+        if (reg.startsWith("minecraft:")) return false;
+        if (st.getItem() instanceof net.minecraft.item.ItemPickaxe) return true;
+        if (reg.contains("pickaxe") || reg.contains("drill") || reg.contains("vajra")) return true;
+        if (reg.contains("metatool")) {
+            int dmg = st.getItemDamage();
+            String disp = String.valueOf(st.getDisplayName()).toLowerCase(Locale.ROOT);
+            if (dmg == 100 || dmg == 102 || dmg == 104 || dmg == 106
+                    || disp.contains("pickaxe") || disp.contains("drill") || disp.contains("镐") || disp.contains("钻")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static ItemKey findNearestModdedPickaxe(List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : sortedStorages) {
+            Map<ItemKey, Integer> contents = entry.getValue();
+            if (contents == null) continue;
+            for (Map.Entry<ItemKey, Integer> e : contents.entrySet()) {
+                if (e.getValue() <= 0 || e.getKey() == null) continue;
+                String reg = e.getKey().registryId.toLowerCase(Locale.ROOT);
+                if (reg.startsWith("minecraft:")) continue; // Skip IguanaTweaks-disabled vanilla pickaxes in GTNH
+                String disp = e.getKey().displayName != null ? e.getKey().displayName.toLowerCase(Locale.ROOT) : "";
+                if (reg.contains("pickaxe") || reg.contains("drill") || reg.contains("vajra")) {
+                    return e.getKey();
+                }
+                if (reg.contains("metatool")
+                        && (e.getKey().meta == 100 || e.getKey().meta == 102 || e.getKey().meta == 104 || e.getKey().meta == 106
+                        || disp.contains("pickaxe") || disp.contains("drill") || disp.contains("镐") || disp.contains("钻"))) {
+                    return e.getKey();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasSpadeInInv(Minecraft mc) {
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (CropsNhRegistryBridge.isSpade(st)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasReinforcedSpadeInInv(Minecraft mc) {
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (CropsNhRegistryBridge.isReinforcedSpade(st)) return true;
+        }
+        return false;
+    }
+
+    private static ItemKey findNearestSpadeInStorage(List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages,
+                                                     boolean reinforcedOnly) {
+        ItemKey fallbackStoneSpade = null;
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : sortedStorages) {
+            Map<ItemKey, Integer> contents = entry.getValue();
+            if (contents == null) continue;
+            for (Map.Entry<ItemKey, Integer> e : contents.entrySet()) {
+                if (e.getValue() <= 0 || e.getKey() == null) continue;
+                String reg = e.getKey().registryId.toLowerCase(Locale.ROOT);
+                if (reg.equals("cropsnh:reinforcedspade")) return e.getKey();
+                if (!reinforcedOnly && fallbackStoneSpade == null && reg.equals("cropsnh:spade")) {
+                    fallbackStoneSpade = e.getKey();
+                }
+            }
+        }
+        return fallbackStoneSpade;
+    }
+
+    /**
+     * Live TWO-LAYER {@code y - 2} sub-soil resolver:
+     * <ul>
+     *   <li>Checks live world blocks at {@code (x, y - 2, z)} via CropsNH's real {@code SubSoilRequirement.canGrow},
+     *       so valid player-placed ores/blocks are NEVER dug up unnecessarily;</li>
+     *   <li>Handles BOTH parent-crop {@code y - 2} growth requirements AND cross-slot breeding/pool-sniping
+     *       {@code y - 2} requirements independently per tile!</li>
+     * </ul>
+     */
+    private CropsFarmBuilderPlanner.UnderSoilResolver buildLiveUnderSoilResolver(
+            Minecraft mc, Map<ItemKey, Integer> availableStock) {
+        return new CropsFarmBuilderPlanner.UnderSoilResolver() {
+            @Override
+            public boolean isExistingUnderSoilSatisfied(int x, int underY, int z, String cropId, boolean isCrossSlot) {
+                Block blk = mc.theWorld.getBlock(x, underY, z);
+                int meta = mc.theWorld.getBlockMetadata(x, underY, z);
+                TileEntity te = mc.theWorld.getTileEntity(x, underY, z);
+                if (zone.underSoilBlock != null) {
+                    LiveBlockInspector insp = new LiveBlockInspector(mc.theWorld);
+                    if (insp.matchesBlockKey(x, underY, z, zone.underSoilBlock)) return true;
+                    // Also accept if existing block ALREADY satisfies live CropsNH SubSoilRequirement!
+                    if (isCrossSlot && !targetOutputCrop.isEmpty()
+                            && CropsNhRegistryBridge.isSubSoilValidForMutation(targetOutputCrop, parentSeedCropIds, blk, meta, te)
+                            && CropsNhRegistryBridge.cropRequiresSubSoil(targetOutputCrop)) {
+                        return true;
+                    }
+                    return false;
+                }
+                if (isCrossSlot) {
+                    if (targetOutputCrop.isEmpty()) return true;
+                    return CropsNhRegistryBridge.isSubSoilValidForMutation(
+                            targetOutputCrop, parentSeedCropIds, blk, meta, te);
+                }
+                if (cropId == null || cropId.isEmpty()) return true;
+                return CropsNhRegistryBridge.isSubSoilValidForCrop(cropId, blk, meta, te);
+            }
+
+            @Override
+            public ItemKey resolveDesiredUnderSoil(String cropId, boolean isCrossSlot) {
+                if (zone.underSoilBlock != null) return zone.underSoilBlock;
+                if (isCrossSlot) {
+                    if (crossSlotSnipePlan != null && crossSlotSnipePlan.crossRequiresSubSoil
+                            && crossSlotSnipePlan.crossSubSoil != null) {
+                        return crossSlotSnipePlan.crossSubSoil;
+                    }
+                    if (!targetOutputCrop.isEmpty()) {
+                        List<ItemKey> cands = CropsNhRegistryBridge.getRequiredSubSoilsForCropAndMutation(
+                                targetOutputCrop, parentSeedCropIds);
+                        return pickFirstAvailableKey(cands, availableStock);
+                    }
+                    return null;
+                }
+                if (cropId == null || cropId.isEmpty()) return null;
+                List<ItemKey> cands = CropsNhRegistryBridge.getRequiredSubSoilsForCrop(cropId);
+                return pickFirstAvailableKey(cands, availableStock);
+            }
+        };
+    }
+
+    private static ItemKey pickFirstAvailableKey(List<ItemKey> candidates, Map<ItemKey, Integer> stock) {
+        if (candidates == null || candidates.isEmpty()) return null;
+        if (stock != null) {
+            ItemKey best = null;
+            int bestCount = 0;
+            for (ItemKey k : candidates) {
+                int cnt = countMatchingInMap(stock, k);
+                if (cnt >= 4 && cnt > bestCount) {
+                    bestCount = cnt;
+                    best = k;
+                }
+            }
+            if (best != null) return best;
+            for (ItemKey k : candidates) {
+                if (countMatchingInMap(stock, k) > 0) return k;
+            }
+        }
+        return candidates.get(0);
+    }
+
+    private boolean needsHighTierFertilizer() {
+        if (!targetOutputCrop.isEmpty() && CropsNhRegistryBridge.getCropTier(targetOutputCrop) >= 4) return true;
+        for (String p : parentSeedCropIds) {
+            if (CropsNhRegistryBridge.getCropTier(p) >= 4) return true;
+        }
+        return false;
+    }
+
+    private static int countHighPotencyFertilizerInInv(Minecraft mc) {
+        int sum = 0;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (CropsNhRegistryBridge.getFertilizerMaxStorage(st) >= 60) sum += st.stackSize;
+        }
+        return sum;
+    }
+
+    private static ItemKey findNearestFertilizerInStorage(List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
+        ItemKey best = null;
+        int bestPotency = 0;
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : sortedStorages) {
+            Map<ItemKey, Integer> contents = entry.getValue();
+            if (contents == null) continue;
+            for (Map.Entry<ItemKey, Integer> e : contents.entrySet()) {
+                if (e.getValue() <= 0 || e.getKey() == null) continue;
+                ItemStack proto = ItemKeyAdapter.toStack(e.getKey());
+                int pot = CropsNhRegistryBridge.getFertilizerPotency(proto);
+                if (pot > bestPotency) {
+                    bestPotency = pot;
+                    best = e.getKey();
+                    if (pot >= 100) return best; // cropsnh:fertilizer (max potency 100!)
+                }
+            }
+        }
+        return best;
+    }
+
+    private static ItemKey findNearestToolInStorage(List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages,
+                                                    String suffix, String contains) {
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : sortedStorages) {
+            Map<ItemKey, Integer> contents = entry.getValue();
+            if (contents == null) continue;
+            for (Map.Entry<ItemKey, Integer> e : contents.entrySet()) {
+                if (e.getValue() <= 0 || e.getKey() == null) continue;
+                String reg = e.getKey().registryId.toLowerCase(Locale.ROOT);
+                if (reg.endsWith(suffix) || reg.contains(contains)) {
+                    return e.getKey();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int countMatchingInMap(Map<ItemKey, Integer> map, ItemKey target) {
+        if (map == null || target == null) return 0;
+        int sum = 0;
+        for (Map.Entry<ItemKey, Integer> e : map.entrySet()) {
+            if (e.getKey() != null && e.getKey().matches(target)) sum += Math.max(0, e.getValue());
+        }
+        return sum;
+    }
+
+    private static String stepId(CropsFarmBuilderPlanner.BuildStep step) {
+        return step.type.name() + "@" + step.pos.x + "," + step.pos.y + "," + step.pos.z;
+    }
+
+    @Override
+    public String getStatusText() {
+        return statusText;
+    }
+
+    @Override
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    @Override
+    public void cancel(Minecraft mc) {
+        if (subDeposit != null) subDeposit.cancel(mc);
+        if (subFetch != null) subFetch.cancel(mc);
+        if (subCraft != null) subCraft.cancel(mc);
+        if (subStep != null) subStep.cancel(mc);
+        BaritoneEngine.get().cancel();
+    }
+
+    private static int countEmptySlots(Minecraft mc) {
+        int empty = 0;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st == null || st.stackSize <= 0) empty++;
+        }
+        return empty;
+    }
+
+    private static BlockPos3 findBestDepositTarget(Minecraft mc,
+                                                   List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
+        // Prefer AE2 Wireless Terminal if carried (instant zero-walk deposit!)
+        if (com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
+            return WorldStation.AE2_WIRELESS_POS;
+        }
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : sortedStorages) {
+            BlockPos3 pos = e.getKey();
+            if (WorldStation.AE2_WIRELESS_POS.equals(pos)) continue;
+            if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicDeposit(pos)) continue;
+            return pos;
+        }
+        return null;
+    }
+
+    private Set<ItemKey> buildFarmKeepSet(Minecraft mc,
+                                          List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
+        Set<ItemKey> keep = new HashSet<>();
+        keep.add(CropsFarmBuilderPlanner.KEY_DIRT);
+        keep.add(CropsFarmBuilderPlanner.KEY_EMPTY_BUCKET);
+        keep.add(CropsFarmBuilderPlanner.KEY_WATER_BUCKET);
+        keep.add(resolveLiveCropStickKey());
+        if (zone.underSoilBlock != null) keep.add(zone.underSoilBlock);
+        if (crossSlotSnipePlan != null) {
+            if (crossSlotSnipePlan.crossSoil != null && crossSlotSnipePlan.crossSoil.soilBlock != null) {
+                keep.add(crossSlotSnipePlan.crossSoil.soilBlock);
+            }
+            if (crossSlotSnipePlan.crossSubSoil != null) {
+                keep.add(crossSlotSnipePlan.crossSubSoil);
+            }
+        }
+        for (String p : parentSeedCropIds) {
+            CropsFarmBuilderPlanner.SoilSpec sp = CropsNhRegistryBridge.getSoilSpecForCrop(p);
+            if (sp != null && sp.soilBlock != null) keep.add(sp.soilBlock);
+            for (ItemKey sub : CropsNhRegistryBridge.getRequiredSubSoilsForCrop(p)) {
+                keep.add(sub);
+            }
+            ItemKey sk = resolveBestAvailableSeedKey(p, sortedStorages);
+            if (sk != null) keep.add(sk);
+        }
+        // Also protect any carried Hoe, Spade, or matching Seed Bag currently in inventory
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st == null || st.getItem() == null) continue;
+            if (isHoeStack(st) || isPickaxeOrDrillStack(st) || isCropStickStack(st) || CropsNhRegistryBridge.isSpade(st)
+                    || CropsNhRegistryBridge.isFertilizer(st) || CropsNhRegistryBridge.isPlantCure(st)
+                    || CropsNhRegistryBridge.identifySeedCropId(st) != null) {
+                ItemKey k = ItemKeyAdapter.fromStack(st);
+                if (k != null) keep.add(k);
+            }
+        }
+        return keep;
+    }
+
+    /** Live Minecraft 1.7.10 client-world adapter for {@link CropsFarmBuilderPlanner.BlockInspector}. */
+    private static final class LiveBlockInspector implements CropsFarmBuilderPlanner.BlockInspector {
+        private final World world;
+
+        LiveBlockInspector(World world) {
+            this.world = world;
+        }
+
+        @Override
+        public boolean isAirOrReplaceable(int x, int y, int z) {
+            Block b = world.getBlock(x, y, z);
+            if (b == null || b == Blocks.air || b.isAir(world, x, y, z)) return true;
+            if (b.getMaterial() == Material.water) {
+                // Flowing water (meta > 0) is safely replaceable by Dirt; source water (meta == 0) is preserved.
+                return world.getBlockMetadata(x, y, z) > 0;
+            }
+            return b.getMaterial().isReplaceable();
+        }
+
+        @Override
+        public boolean isProtectedContainer(int x, int y, int z) {
+            Block b = world.getBlock(x, y, z);
+            if (b == null) return false;
+            if (b == Blocks.chest || b == Blocks.trapped_chest || b == Blocks.ender_chest || b == Blocks.bedrock) {
+                return true;
+            }
+            TileEntity te = world.getTileEntity(x, y, z);
+            return te != null && !CropsNhAutoController.isCropStickTile(te);
+        }
+
+        @Override
+        public boolean isSolid(int x, int y, int z) {
+            Block b = world.getBlock(x, y, z);
+            return b != null && b != Blocks.air && b.getMaterial().blocksMovement();
+        }
+
+        @Override
+        public boolean isWaterSource(int x, int y, int z) {
+            Block b = world.getBlock(x, y, z);
+            return b != null && b.getMaterial() == Material.water && world.getBlockMetadata(x, y, z) == 0;
+        }
+
+        @Override
+        public boolean isDirtOrGrass(int x, int y, int z) {
+            Block b = world.getBlock(x, y, z);
+            return b == Blocks.dirt || b == Blocks.grass;
+        }
+
+        @Override
+        public boolean isFarmland(int x, int y, int z) {
+            return world.getBlock(x, y, z) == Blocks.farmland;
+        }
+
+        @Override
+        public boolean isCropStick(int x, int y, int z) {
+            TileEntity te = world.getTileEntity(x, y, z);
+            return CropsNhAutoController.isCropStickTile(te);
+        }
+
+        @Override
+        public boolean hasPlantedCrop(int x, int y, int z) {
+            TileEntity te = world.getTileEntity(x, y, z);
+            return CropsNhAutoController.tileHasPlantedCrop(te);
+        }
+
+        @Override
+        public boolean matchesBlockKey(int x, int y, int z, ItemKey expectedBlock) {
+            if (expectedBlock == null) return true;
+            Block b = world.getBlock(x, y, z);
+            if (b == null || b == Blocks.air) return false;
+            String reg = GameData.getBlockRegistry().getNameForObject(b);
+            int meta = world.getBlockMetadata(x, y, z);
+            return expectedBlock.registryId.equals(reg) && (expectedBlock.meta < 0 || expectedBlock.meta == meta);
+        }
+    }
+}

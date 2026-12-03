@@ -1,0 +1,476 @@
+key.categories.gtnhrts=GTNH RTS Commander
+key.gtnhrts.open_rts=Open GTNH Auto-Craft Panel
+key.gtnhrts.open_oresim=Open GTNH OreSim & SeedCracker
+key.gtnhrts.nei_produce=Add Hovered NEI Item to RTS Queue
+key.gtnhrts.stop_all=Stop Active Task / Pathing
+key.gtnhrts.toggle_hud=Toggle Production HUD
+
+gui.gtnhrts.state.on=ON
+gui.gtnhrts.state.off=OFF
+
+gui.gtnhrts.tab.queue=Queue
+gui.gtnhrts.tab.tree=Recipe Tree
+gui.gtnhrts.tab.stations=Stations
+gui.gtnhrts.tab.tinkers=TiC Tools
+gui.gtnhrts.tab.tinkers_short=TiC
+
+gui.gtnhrts.btn.scan=Scan Base
+gui.gtnhrts.btn.scan_short=Scan
+gui.gtnhrts.btn.start=Start >
+gui.gtnhrts.btn.start_all=Start Production >
+gui.gtnhrts.btn.stop=Stop
+gui.gtnhrts.btn.tree_short=Tree
+gui.gtnhrts.btn.walk=Walk
+gui.gtnhrts.btn.add_held=+ Add Held
+gui.gtnhrts.btn.add_held_short=+Held
+gui.gtnhrts.btn.clear_queue=Clear
+gui.gtnhrts.btn.rts_build=RTS Build [G]
+gui.gtnhrts.btn.rts_build_short=RTS[G]
+gui.gtnhrts.btn.oresim=OreSim [O]
+gui.gtnhrts.btn.oresim_short=Ore[O]
+gui.gtnhrts.btn.import_planner=Import Planner
+gui.gtnhrts.btn.import_planner_short=Planner
+gui.gtnhrts.btn.reset_pins=Reset Pins
+
+gui.gtnhrts.status.running=Active:
+gui.gtnhrts.status.summary=GT:%d  MB:%d  Fur:%d  Craft:%d  Box:%d
+gui.gtnhrts.status.nei_hint=Click/Drag NEI item -> Add
+
+gui.gtnhrts.queue.empty_title=Production Queue is Empty
+gui.gtnhrts.queue.empty_hint1=Left-click or drag any item from the NEI panel on the right
+gui.gtnhrts.queue.empty_hint2=Or click the [R] button inside any NEI Recipe view
+gui.gtnhrts.plan.pending=Click Scan Base to calculate plan
+gui.gtnhrts.plan.stages=stage(s)
+
+gui.gtnhrts.tree.empty=Add an item from NEI first to inspect its Recipe Tree
+gui.gtnhrts.tree.no_plan=No recipe tree available
+gui.gtnhrts.tree.missing=Missing
+gui.gtnhrts.tree.center=Center
+gui.gtnhrts.tree.run_this=Craft This >
+gui.gtnhrts.tree.hint=Drag: Pan | Scroll: Zoom | Click Node: Pick Recipe in NEI
+gui.gtnhrts.tree.click_swap=Left-click to pick alternate recipe in NEI
+gui.gtnhrts.tree.bom=Base Materials (Have / Need):
+gui.gtnhrts.tree.produced=Produced: %d (%d batch(es))
+gui.gtnhrts.badge.tool=Tool
+gui.gtnhrts.badge.stock=Stock
+gui.gtnhrts.badge.inv2x2=2x2
+gui.gtnhrts.bom.have_need=Have: %d / Need: %d
+
+gui.gtnhrts.stations.empty=No nearby machines, crafting stations, or chests found.
+gui.gtnhrts.stations.row_info=%s (%sm) @%d,%d,%d
+gui.gtnhrts.tag.mb=MB
+gui.gtnhrts.tag.gt=GT
+gui.gtnhrts.tag.furnace=Furnace
+gui.gtnhrts.tag.craft=Craft
+gui.gtnhrts.tag.stencil=Stencil
+gui.gtnhrts.tag.partbuilder=PartBld
+gui.gtnhrts.tag.toolstation=ToolStn
+gui.gtnhrts.tag.toolforge=ToolFrg
+gui.gtnhrts.tag.smeltery=Smeltery
+gui.gtnhrts.tag.casttable=CastTbl
+gui.gtnhrts.tag.castbasin=CastBsn
+gui.gtnhrts.tag.fluid_trash=Trash
+gui.gtnhrts.tag.box=Box
+
+gui.gtnhrts.tic.not_loaded=Tinkers' Construct tools/materials not loaded.
+gui.gtnhrts.tic.stats=HL:%d  Dur:%d  Spd:%s  Atk:%d
+gui.gtnhrts.tic.add_queue=+ Add to Queue
+gui.gtnhrts.tic.craft_now=Auto-Craft >
+gui.gtnhrts.tic.preset.flint_wood=Flint/Wood
+gui.gtnhrts.tic.preset.stone_wood=Stone/Wood
+gui.gtnhrts.tic.preset.iron_wood=Iron/Wood
+gui.gtnhrts.tic.preset.bronze_wood=Bronze/Wood
+gui.gtnhrts.tic.preset.steel_iron=Steel/Iron
+gui.gtnhrts.tic.preset.cobalt_iron=Cobalt/Iron
+gui.gtnhrts.tic.part.head=Head
+gui.gtnhrts.tic.part.handle=Handle
+gui.gtnhrts.tic.part.accessory=Accessory
+gui.gtnhrts.tic.part.extra=Extra
+
+gui.gtnhrts.notice.hold_item=Hold an item in hand first
+gui.gtnhrts.notice.planner_imported=Imported %d target(s) from GTNH Planner
+gui.gtnhrts.notice.planner_empty=No final outputs found in active GTNH Planner tab
+
+gui.gtnhrts.nei_btn.add_title=Add to RTS Production Queue
+gui.gtnhrts.nei_btn.add_desc=Click: +1 | Shift: +16 | Ctrl: +64
+gui.gtnhrts.nei_btn.select_title=Select Recipe for RTS Tree
+gui.gtnhrts.nei_btn.select_desc=Click to use this recipe & return to RTS
+gui.gtnhrts.nei_btn.select_mismatch=Does not produce target item
+
+gui.gtnhrts.oresim.title=GTNH OreSim & SeedCracker
+gui.gtnhrts.oresim.tab.finder=Finder
+gui.gtnhrts.oresim.tab.esp=ESP Config
+gui.gtnhrts.oresim.tab.cracker=SeedCracker
+gui.gtnhrts.oresim.veins=Ore Veins
+gui.gtnhrts.oresim.oil=Oil/Gas
+gui.gtnhrts.oresim.radius=R:%dc
+gui.gtnhrts.oresim.btn.scan=Scan
+gui.gtnhrts.oresim.search_hint=Search ore / vein / oil...
+gui.gtnhrts.oresim.pattern.equal=Equal Spacing
+gui.gtnhrts.oresim.pattern.axis=Axis Symmetrical
+gui.gtnhrts.oresim.status.mining_tag=[MINING]
+gui.gtnhrts.oresim.status.seed_line=Seed: %d (%s) | Dim: %s | Pattern: %s
+gui.gtnhrts.oresim.status.no_seed=No World Seed set — enter manually or crack in SeedCracker tab
+gui.gtnhrts.oresim.need_seed_hint=Set or crack a world seed in the [SeedCracker] tab first.
+gui.gtnhrts.oresim.no_veins=No matching GTNH ore veins found within %d chunks.
+gui.gtnhrts.oresim.no_oil=No Underground Oil/Gas fields found in this dimension.
+gui.gtnhrts.oresim.btn.mine=Mine >
+gui.gtnhrts.oresim.btn.esp_on=ESP*
+gui.gtnhrts.oresim.btn.esp_off=ESP
+gui.gtnhrts.oresim.btn.stop_mining=Stop Mining [P]
+gui.gtnhrts.oresim.vein_coords=  (%dm)  [%d, Y=%d, %d]
+gui.gtnhrts.oresim.oil_line1=%s — %d L/cycle  (pristine: %d)
+gui.gtnhrts.oresim.oil_line2=Chunk (%d,%d) -> Block (%d, %d)  |  %dm away
+gui.gtnhrts.oresim.style.outlines=Outlines
+gui.gtnhrts.oresim.style.boxes=Boxes
+gui.gtnhrts.oresim.style.veins=Veins
+gui.gtnhrts.oresim.source.none=None
+gui.gtnhrts.oresim.source.singleplayer=Singleplayer Auto
+gui.gtnhrts.oresim.source.saved=Saved Config
+gui.gtnhrts.oresim.source.manual=Manual
+gui.gtnhrts.oresim.source.cracked=SeedCracker
+gui.gtnhrts.oresim.struct.desert_pyramid=Desert Pyramid
+gui.gtnhrts.oresim.struct.jungle_temple=Jungle Temple
+gui.gtnhrts.oresim.struct.witch_hut=Witch Hut
+gui.gtnhrts.oresim.struct.village=Village
+gui.gtnhrts.oresim.esp.master=ESP: %s
+gui.gtnhrts.oresim.esp.style=Style: %s
+gui.gtnhrts.oresim.esp.range=Range: %dm
+gui.gtnhrts.oresim.esp.beacons=Beacons: %s
+gui.gtnhrts.oresim.esp.oil=Oil ESP: %s
+gui.gtnhrts.oresim.esp.show_all=Show All Veins
+gui.gtnhrts.oresim.esp.hide_all=Hide All
+gui.gtnhrts.oresim.esp.alpha=Box Alpha: %d%%
+gui.gtnhrts.oresim.esp.no_dim_veins=No GTNH veins registered for dimension %s
+gui.gtnhrts.oresim.esp.vein_row=%s (Y:%d-%d, W:%d) — %s
+gui.gtnhrts.oresim.cracker.seed_title=World Seed (64-bit, or 48-bit S48 for GTNH OreSim):
+gui.gtnhrts.oresim.cracker.seed_lbl=Seed:
+gui.gtnhrts.oresim.cracker.apply=Apply
+gui.gtnhrts.oresim.cracker.auto_sp=Auto SP
+gui.gtnhrts.oresim.cracker.sp_read=Read Singleplayer seed: %d
+gui.gtnhrts.oresim.cracker.sp_only=Auto-detect only works in Singleplayer
+gui.gtnhrts.oresim.cracker.section_title=GTNH 1.7.10 Client SeedCracker (Structures + GTNH Veins + Biomes)
+gui.gtnhrts.oresim.cracker.stats1=Scanned Chunks: %d   |   1.7.10 Structures: %d   |   GTNH Ore Veins: %d
+gui.gtnhrts.oresim.cracker.stats2=Dungeons: %d   |   Biomes (64-bit Lift): %d   |   Entropy: %s / 48.0 bits
+gui.gtnhrts.oresim.cracker.autoscan=Auto-Scan: %s
+gui.gtnhrts.oresim.cracker.scan_loaded=Scan Loaded Chunks
+gui.gtnhrts.oresim.cracker.scanned_banner=Scanned %d loaded chunks (%d GTNH veins, %d structures)
+gui.gtnhrts.oresim.cracker.cancel=Cancel Crack
+gui.gtnhrts.oresim.cracker.start=Crack Seed >
+gui.gtnhrts.oresim.cracker.reset=Reset
+gui.gtnhrts.oresim.cracker.add_struct=Add Structure Chunk:
+gui.gtnhrts.oresim.cracker.cx=cX:
+gui.gtnhrts.oresim.cracker.cz=cZ:
+gui.gtnhrts.oresim.cracker.add_btn=+ Add
+gui.gtnhrts.oresim.cracker.ready_summary=Ready: %d struct(s) + %d GTNH vein(s) collected (%s bits)
+gui.gtnhrts.oresim.cracker.tip=Tip: GTNH Veins need only 48-bit S48 — 2+ structures + GTNH veins crack S48!
+gui.gtnhrts.oresim.cracker.applied=Applied seed: %d
+gui.gtnhrts.oresim.cracker.invalid_offset=Invalid 1.7.10 region offset for chunk (%d,%d) — offset must be 0..23!
+gui.gtnhrts.oresim.cracker.added_struct=Added %s @(%d,%d)
+gui.gtnhrts.oresim.cracker.invalid_int=Enter integer Chunk X and Chunk Z (e.g. blockX >> 4)
+gui.gtnhrts.oresim.footer_hint=Hotkey [O] OreSim | [P] Stop Mining | GTNH 2.9.0 Exact XSTR + Fnv1a64
+gtnhrts.oresim.vein_name_fmt=%s Vein
+
+hud.gtnhrts.title=GTNH RTS Commander
+hud.gtnhrts.target=Target: %dx %s
+hud.gtnhrts.action=Action: %s
+hud.gtnhrts.progress=Progress: %d/%d done
+hud.gtnhrts.progress_parallel=  |  %d running in parallel
+hud.gtnhrts.run_tag=[RUN]
+hud.gtnhrts.more_pending=  ... +%d pending stage(s)
+hud.gtnhrts.oresim_miner=OreSim Miner: %s
+hud.gtnhrts.oresim_mined=Mined: %d ore block(s)
+hud.gtnhrts.baritone=Baritone: %s%s
+hud.gtnhrts.mouse_locked=Mouse Locked (Auto) - Press [P] to Stop
+hud.gtnhrts.hotkeys=[G] RTS Build  [B] Craft  [O] OreSim  [K] NEI  [P] Stop  [H] HUD
+
+gtnhrts.station.crafting_table=Crafting Table
+gtnhrts.station.tic_crafting_station=Crafting Station
+gtnhrts.station.furnace=Furnace
+gtnhrts.station.storage=Storage
+gtnhrts.station.storage_drawer=Storage Drawer
+gtnhrts.station.fluid_trash=Fluid Trash Can
+gtnhrts.station.tic_stencil_table=Stencil Table
+gtnhrts.station.tic_part_builder=Part Builder
+gtnhrts.station.tic_tool_station=Tool Station
+gtnhrts.station.tic_tool_forge=Tool Forge
+gtnhrts.station.tic_smeltery=Smeltery
+gtnhrts.station.tic_casting_table=Casting Table
+gtnhrts.station.tic_casting_basin=Casting Basin
+gtnhrts.station.tic_faucet=Seared Faucet
+gtnhrts.station.railcraft_coke_oven=Coke Oven
+gtnhrts.station.inv2x2=Inventory 2x2
+gtnhrts.station.machine=Machine
+
+gtnhrts.machine.vanilla:crafting_table=Crafting Table
+gtnhrts.machine.vanilla:furnace=Furnace
+gtnhrts.machine.tconstruct:stencil_table=Stencil Table
+gtnhrts.machine.tconstruct:part_builder=Part Builder
+gtnhrts.machine.tconstruct:tool_station=Tool Station
+gtnhrts.machine.tconstruct:tool_forge=Tool Forge
+gtnhrts.machine.tconstruct:smeltery=Smeltery
+gtnhrts.machine.tconstruct:casting_table=Casting Table
+gtnhrts.machine.tconstruct:casting_basin=Casting Basin
+gtnhrts.machine.storage:chest=Storage
+gtnhrts.machine.utility:fluid_trash=Fluid Trash Can
+gtnhrts.machine.railcraft:coke_oven=Railcraft Coke Oven
+
+gtnhrts.smeltery_fluid_suffix= [Smeltery]
+gtnhrts.item.ufc=Universal Fluid Cell
+gtnhrts.cleanroom=Cleanroom
+gtnhrts.cleanroom_short=CR
+
+gtnhrts.dim.overworld=Overworld
+gtnhrts.dim.nether=Nether
+gtnhrts.dim.theend=The End
+gtnhrts.dim.the_end=The End
+gtnhrts.dim.twilight=Twilight Forest
+gtnhrts.dim.twilight_forest=Twilight Forest
+gtnhrts.dim.moon=Moon
+gtnhrts.dim.mars=Mars
+gtnhrts.dim.asteroids=Asteroids
+gtnhrts.dim.venus=Venus
+gtnhrts.dim.mercury=Mercury
+gtnhrts.dim.europa=Europa
+gtnhrts.dim.io=Io
+gtnhrts.dim.ganymede=Ganymede
+gtnhrts.dim.callisto=Callisto
+gtnhrts.dim.titan=Titan
+gtnhrts.dim.enceladus=Enceladus
+gtnhrts.dim.ceres=Ceres
+gtnhrts.dim.pluto=Pluto
+gtnhrts.dim.ross128b=Ross128b
+gtnhrts.dim.ross128ba=Ross128ba
+
+gtnhrts.baritone.state.idle=Idle
+gtnhrts.baritone.state.calculating=Calculating
+gtnhrts.baritone.state.following=Following
+gtnhrts.baritone.state.arrived=Arrived
+gtnhrts.baritone.state.failed=Failed
+
+gtnhrts.plan.ready=Plan ready: %d stage(s) to make %dx %s
+gtnhrts.plan.invalid_target=Invalid target
+gtnhrts.plan.invalid_target_desc=Invalid production target or count
+gtnhrts.plan.no_recipe_or_station=No satisfiable recipe or missing base resources/stations
+gtnhrts.plan.cannot_produce=Cannot produce %dx %s: 
+gtnhrts.plan.budget_exceeded=Planner search budget exceeded (nodes=%d)
+gtnhrts.plan.cycle_depth=Recipe cycle or max depth exceeded
+gtnhrts.plan.base_missing=Base material missing (no recipe)
+gtnhrts.plan.missing_station=Missing station: %s and no crafting fallback
+gtnhrts.plan.inputs_unreachable=Inputs unreachable from current base materials
+gtnhrts.plan.chunked=chunked
+gtnhrts.plan.missing_tool=Missing tool/catalyst: %s
+gtnhrts.plan.missing_tool_short=Missing tool/catalyst
+gtnhrts.plan.plus_stock=+%d stock
+gtnhrts.plan.insufficient_material=Insufficient base material or missing intermediate machine
+gtnhrts.plan.missing_amt=Missing %d
+gtnhrts.plan.need_have=Need %d (have %d)
+gtnhrts.plan.no_recipe=No recipe
+gtnhrts.plan.missing_station_short=Missing: %s
+
+gtnhrts.notice.scanned=Scanned %d base station(s)
+gtnhrts.notice.queue_empty=Production queue is empty - click an item in NEI to add
+gtnhrts.notice.no_target=No target selected
+gtnhrts.notice.auto_indexing=Auto-indexing %d new chest(s)...
+gtnhrts.notice.walking_to=Walking to %s @%s
+gtnhrts.notice.walking_to_simple=Walking to %s
+gtnhrts.notice.walking_to_oil=Walking to %s (%d L/cyc)
+gtnhrts.notice.stopped=Stopped
+
+chat.gtnhrts.hud_enabled=[GTNH-RTS] HUD enabled.
+chat.gtnhrts.hud_hidden=[GTNH-RTS] HUD hidden.
+chat.gtnhrts.auto_indexing=[GTNH-RTS] Auto-indexing %d uncached chest(s) (pure-client mode)...
+chat.gtnhrts.starting_job=[GTNH-RTS] Starting %dx %s (%d stage(s), %d stations scanned)
+chat.gtnhrts.stopped=[GTNH-RTS] Stopped active task and pathing.
+chat.gtnhrts.oresim_prefix=[OreSim-Baritone] 
+chat.gtnhrts.miner.stopped=[OreSim-Baritone] Mining stopped. Total mined: %d
+chat.gtnhrts.miner.inv_full=[OreSim-Baritone] Inventory full! Stopping after %d ore(s).
+chat.gtnhrts.miner.no_more_veins=[OreSim-Baritone] No more matching veins nearby. Total mined: %d
+chat.gtnhrts.miner.vein_complete=[OreSim-Baritone] Vein complete! Total mined: %d
+
+gtnhrts.job.completed=Completed: %dx %s
+gtnhrts.job.failed=Failed: %s
+gtnhrts.job.canceled=Canceled
+gtnhrts.job.parallel_prefix=Parallel (%d running): 
+gtnhrts.job.smeltery_parallel=Smeltery melting (%d in parallel): 
+gtnhrts.job.dispatching=Dispatching next stage...
+
+gtnhrts.action.indexing_chest=Auto-indexing uncached chest %d/%d
+gtnhrts.action.walking=Walking to %s @%s
+gtnhrts.action.opening=Opening %s
+gtnhrts.action.waiting_gui=Waiting for %s GUI
+gtnhrts.action.preparing=Preparing to visit %s
+gtnhrts.action.recycling_fluid=Recycling %s cells at %s
+gtnhrts.action.fetching=Fetching materials from Storage @%s
+gtnhrts.action.offloading=Offloading overflow items (%d) to Storage @%s
+gtnhrts.action.crafting=Crafting on %s (%d/%dx %s)
+gtnhrts.action.loading=Loading 
+gtnhrts.action.collecting=Collecting from 
+gtnhrts.action.processing=Processing in 
+gtnhrts.action.loading_mb=Loading MB 
+gtnhrts.action.collecting_mb=Collecting MB 
+gtnhrts.action.processing_mb=Multiblock 
+gtnhrts.action.tic_craft=Tinkers %s -> %s (%d/%d)
+gtnhrts.action.smeltery_melt=Smeltery Melt -> %s (%d/%d)
+gtnhrts.action.smeltery_alloy=Smeltery Alloy -> %s
+
+gtnhrts.miner.heading=Heading to %s @(%d,%d,%d)
+gtnhrts.miner.stopped=Stopped (mined %d)
+gtnhrts.miner.inv_full=Inventory full (mined %d)
+gtnhrts.miner.mining_block=Mining %s ore @%s (mined %d)
+gtnhrts.miner.traveling=Traveling to %s (%dm, Y=%d)
+gtnhrts.miner.tunneling=Tunneling to %s (%dm, mined %d)
+gtnhrts.miner.collecting_drop=Collecting ore drop (mined %d)
+gtnhrts.miner.next_vein=Advancing to next %s (%dm)
+
+gtnhrts.cracker.ready=Ready — explore structures & ore veins or add coordinates
+gtnhrts.cracker.cancelled=Cancelled
+gtnhrts.cracker.cleared=Cleared observations
+gtnhrts.cracker.need_structs=Need >= 2 structures (Desert/Jungle/Witch/Village); have %d
+gtnhrts.cracker.low_entropy=Low entropy (%s bits). Find more structures/veins (need >=24 bits).
+gtnhrts.cracker.cracking_48=Cracking 48-bit seed (%d structs, %d GTNH veins, %s bits)...
+gtnhrts.cracker.no_match=No matching 48-bit seed found — verify structure coordinates
+gtnhrts.cracker.found_s48=Found S48=%d (%d candidates, %ss) — OreSim unlocked!
+gtnhrts.cracker.lifting=Lifting %d S48 candidate(s) to 64-bit via %d biomes...
+gtnhrts.cracker.cracked_64=CRACKED 64-bit Seed: %d (%ss)
+gtnhrts.cracker.cracked_s48_modded=Cracked S48=%d (modded biomes — GTNH OreSim 100%% valid!)
+gtnhrts.cracker.error=Error: %s
+
+
+# Legit Ghost Projection, Baritone Placement, and GTNH Planner RTS Integration
+gtnhrts.on=ON
+gtnhrts.paused=PAUSED
+gtnhrts.projection.batch_default=Batch Projection
+gtnhrts.projection.status.placing=Placing
+gtnhrts.projection.status.fetching=Fetching from storage
+gtnhrts.projection.status.crafting=Auto-crafting
+
+gtnhrts.place.not_in_world=Player not in world
+gtnhrts.place.obstructed=Target position @(%d,%d,%d) is occupied
+gtnhrts.place.missing_item=Item %s not in inventory
+gtnhrts.place.no_support=No adjacent solid support block at (%d,%d,%d)
+gtnhrts.place.no_support_short=No adjacent support block
+gtnhrts.place.out_of_reach=Arrived near (%d,%d,%d) but cannot reach placement face
+gtnhrts.place.path_failed=Cannot path to placement site (%d,%d,%d): %s
+gtnhrts.place.verify_failed=Placement of %s @(%d,%d,%d) was rejected by server
+
+gtnhrts.action.walking_place=Walking to place %s @%s
+gtnhrts.action.placing=Placing %s @%s
+gtnhrts.action.preparing_place=Preparing to place %s
+
+chat.gtnhrts.projection.added=[GTNH-RTS] Placed projection: %s @(%d, %d, %d)%s
+chat.gtnhrts.projection.auto_hint= (auto-crafting & building)
+chat.gtnhrts.projection.paused_hint= (auto-build paused)
+chat.gtnhrts.projection.batch_added=[GTNH-RTS] Queued %d projection(s) [%s]%s
+chat.gtnhrts.projection.removed=[GTNH-RTS] Removed projection: %s @(%d, %d, %d)
+chat.gtnhrts.projection.placed=[GTNH-RTS] Placed %s @(%d, %d, %d)
+chat.gtnhrts.projection.failed=[GTNH-RTS] Projection %s @(%d,%d,%d) failed: %s
+chat.gtnhrts.projection.fetching=[GTNH-RTS] Fetching %dx %s from storage for projection @(%d,%d,%d)
+chat.gtnhrts.projection.crafting=[GTNH-RTS] Auto-crafting %dx %s (%d stage(s)) for projection @(%d,%d,%d)
+chat.gtnhrts.projection.craft_failed=[GTNH-RTS] Cannot craft %s for projection: %s
+chat.gtnhrts.projection.auto_enabled=[GTNH-RTS] Auto-build projections: ON
+chat.gtnhrts.projection.auto_paused=[GTNH-RTS] Auto-build projections: PAUSED
+chat.gtnhrts.projection.retried=[GTNH-RTS] Reset %d failed projection(s) to retry
+chat.gtnhrts.projection.cleared=[GTNH-RTS] Cleared %d ghost projection(s)
+chat.gtnhrts.projection.mode_on=[GTNH-RTS] Projection Mode: ON (legit auto-craft & walk-build)
+chat.gtnhrts.projection.mode_off=[GTNH-RTS] Projection Mode: OFF (server RTS Builder tools active)
+chat.gtnhrts.projection.rotated=[GTNH-RTS] Rotated projection: %s @(%d, %d, %d) -> %s
+chat.gtnhrts.projection.batch_removed=[GTNH-RTS] Removed %d projection(s) (Ctrl+Z to undo)
+chat.gtnhrts.projection.undo_add=[GTNH-RTS] Undid placement of %d projection(s)
+chat.gtnhrts.projection.undo_remove=[GTNH-RTS] Restored %d projection(s)
+
+gtnhrts.facing.north=North (N)
+gtnhrts.facing.east=East (E)
+gtnhrts.facing.south=South (S)
+gtnhrts.facing.west=West (W)
+gtnhrts.facing.unknown=Auto
+gtnhrts.projection.facing_status=Projection Facing: %s
+
+hud.gtnhrts.projections=Projections: %d pending%s (Auto: %s)
+hud.gtnhrts.projections_failed=, %d failed
+hud.gtnhrts.projection_active=Building: %s @(%d,%d,%d)
+
+gtnhrts.rts.topbar.controls_hint=Hold Ctrl + Move Mouse: Rotate | WASD: Move | Mid-Drag: Pan | R-Click: Project | L-Click: Remove | R/Alt+R: Facing | B: Auto-Craft
+gtnhrts.rts.topbar.idle_hint=Ready - Click NEI on right or Bookmarks on left to select a block/machine, right-click to project, press B for Auto-Craft
+gtnhrts.rts.topbar.proj_status=Facing: %s | Projections: %d active%s | Auto-Build: %s | %s
+gtnhrts.rts.topbar.failed_part= (%d failed)
+gtnhrts.rts.pill.planner=Planner
+gtnhrts.rts.pill.proj_mode_on=Proj:ON
+gtnhrts.rts.pill.proj_mode_off=Proj:OFF
+gtnhrts.rts.pill.auto_on=Auto:ON
+gtnhrts.rts.pill.auto_off=Auto:OFF
+gtnhrts.rts.pill.undo=Undo(%d)
+gtnhrts.rts.pill.clear=Clear(%d)
+
+gtnhrts.dock.tab.world=World
+gtnhrts.dock.tab.queue=Queue
+gtnhrts.dock.tab.tree=Recipe Tree
+gtnhrts.dock.tab.stations=Stations
+gtnhrts.dock.tab.tinkers=TiC
+gtnhrts.dock.tab.blueprints=Blueprints
+gtnhrts.dock.tab.planner=Planner
+gtnhrts.dock.pick_nei_hint=Click NEI / Bookmarks -> Project
+
+gtnhrts.nei.selected_proj=Projection Selected: %s [%s] (Right-Click: Place | R: Rotate)
+gtnhrts.nei.added_queue=Queued for Auto-Craft: %s x%d
+
+gtnhrts.wheel.place_proj=Place Projection
+gtnhrts.wheel.rotate_proj=Rotate Projection
+gtnhrts.wheel.quick_build=Toggle QuickBuild
+gtnhrts.wheel.auto_pause=Pause Auto-Build
+gtnhrts.wheel.auto_resume=Resume Auto-Build
+gtnhrts.wheel.facing_hint=Choose Projection Facing (N/E/S/W)
+
+gtnhrts.workflow.craft_row=Craft: %s
+gtnhrts.workflow.proj_row=Projections (%d)
+gtnhrts.workflow.waiting=Queued
+
+gtnhrts.planner_dock.title=GTNH Planner Line
+gtnhrts.planner_dock.not_loaded=GTNH Planner not installed
+gtnhrts.planner_dock.no_plan=No active plan
+gtnhrts.planner_dock.empty_plan=Design a line in GTNH Planner first
+gtnhrts.planner_dock.import_queue=Import Outputs
+gtnhrts.planner_dock.row_stats=Need:%d  Proj:%d  Stock:%d
+gtnhrts.planner_dock.proj_summary=Projections: %d active, %d failed
+gtnhrts.planner_dock.auto_on=Auto:ON
+gtnhrts.planner_dock.auto_off=Auto:OFF
+gtnhrts.planner_dock.retry=Retry
+gtnhrts.planner_dock.clear=Clear
+
+# Task Book Features (Recovery, Cleanup, Storage, Blacklist, Tinkers Dropdown, Lava Safety)
+gui.gtnhrts.btn.resume=Resume
+gui.gtnhrts.btn.clean=Clean
+gui.gtnhrts.btn.blacklist=Mute
+gui.gtnhrts.btn.blacklisted=Muted
+gui.gtnhrts.tic.search_hint=Type to search materials...
+gui.gtnhrts.tic.no_match=No matching materials
+gtnhrts.station.jabba_barrel=JABBA Barrel
+gtnhrts.station.ae2_terminal=AE2 ME Storage
+gtnhrts.action.recovery_cleanup=Harvesting/cleaning station (%d/%d)...
+gtnhrts.recovery.none=No interrupted job to recover
+gtnhrts.recovery.harvesting=Recovering interrupted %dx %s: harvesting %d in-flight machine(s)...
+gtnhrts.recovery.already_done=Recovered %dx %s already complete in inventory!
+gtnhrts.recovery.resumed=Resumed %s: %d/%d remaining (%d stages replanned)
+gtnhrts.cleanup.starting=Cleaning residual items/fluids from %s...
+gtnhrts.cleanup.done=Container residual cleanup complete
+gtnhrts.miner.plugging_lava=Plugging exposed lava...
+gui.gtnhrts.btn.bl_corner1=Mute Zone: P1
+gui.gtnhrts.btn.bl_corner2=Confirm Zone
+gui.gtnhrts.btn.bl_clear_reg=Clear Zones
+gui.gtnhrts.btn.crop_start=Auto Crops
+gui.gtnhrts.btn.crop_stop=Stop Crops
+gui.gtnhrts.btn.bee_start=Auto Bees
+gui.gtnhrts.btn.bee_stop=Stop Bees
+gtnhrts.machine.chisel:chisel=Chisel
+gtnhrts.station.water_source=Water Source
+gtnhrts.machine.gtnhrts:water_source=Water Tank / Water Source
+hud.gtnhrts.mouse_locked_dyn=Mouse Locked (Auto) - Press [%s] to Stop
+hud.gtnhrts.hotkeys_dyn=[%s] 3D  [%s] Console  [%s] OreSim  [%s] Stop  [%s] HUD
+gtnhrts.action.fetching_ae2=Fetching materials from AE2 Wireless Terminal
+gui.gtnhrts.tree.tool_ready=Tool/Mold Ready
+gui.gtnhrts.tree.in_stock=In Stock
+gtnhrts.station.cauldron=Cauldron
+gtnhrts.place.swap_failed=Failed to swap %s into hotbar
+gtnhrts.action.findit_scan=Locating missing item via FindIt (Y)...
+gtnhrts.action.findit_done=FindIt chest lookup complete
+chat.gtnhrts.planner_imported=[GTNH-RTS] Imported %d target item(s) from GTNH Planner into production queue
