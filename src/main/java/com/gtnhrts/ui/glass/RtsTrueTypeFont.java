@@ -518,6 +518,9 @@ public final class RtsTrueTypeFont {
             FontMetrics fm = page.g.getFontMetrics();
             String s = String.valueOf(ch);
             int advPx = Math.max(2, fm.charWidth(ch));
+            if (!chosen.canDisplay(ch) && ch >= 0x2E80) {
+                advPx = Math.max(advPx, Math.max(16, Math.round(cssSize * OVERSAMPLE)));
+            }
             int drawW = Math.max(advPx + 4, fm.stringWidth(s) + 4);
             int drawH = cellHeightPx;
 
