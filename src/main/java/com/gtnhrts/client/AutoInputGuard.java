@@ -100,20 +100,61 @@ public final class AutoInputGuard {
     }
 
     public static boolean isMouseLocked(Minecraft mc) {
-        if (watchLocked) return true;
+        if (watchLocked) {
+            return mc == null || mc.currentScreen == null;
+        }
         if (!TaskManager.get().isAutoControlActive()) return false;
         if (mc == null) return false;
         GuiScreen screen = mc.currentScreen;
-        return screen == null || !isExemptGui(screen);
+        return screen == null || !isUserInteractiveGui(mc, screen);
+    }
+
+    /** Pure-Java headless-testable screen interactivity classifier (zero Minecraft class references, Bug #1). */
+    public static final class ScreenLockPolicy {
+        private ScreenLockPolicy() {}
+
+        public static boolean isScreenInteractive(boolean quantityOverlayOpen,
+                                                  boolean isContainer,
+                                                  boolean isServerWindow,
+                                                  String className) {
+            if (quantityOverlayOpen) return true;
+            if (className == null || className.isEmpty()) return false;
+            if (!isContainer) return true;
+            if (className.startsWith("com.rtsbuilding.")
+                    || className.startsWith("codechicken.nei.")
+                    || className.endsWith(".LiquidCommanderScreen")
+                    || className.equals("net.minecraft.client.gui.inventory.GuiInventory")
+                    || className.equals("net.minecraft.client.gui.inventory.GuiContainerCreative")) {
+                return true;
+            }
+            return !isServerWindow;
+        }
+    }
+
+    public static boolean isScreenInteractive(boolean quantityOverlayOpen,
+                                              boolean isContainer,
+                                              boolean isServerWindow,
+                                              String className) {
+        return ScreenLockPolicy.isScreenInteractive(quantityOverlayOpen, isContainer, isServerWindow, className);
+    }
+
+    public static boolean isUserInteractiveGui(Minecraft mc, GuiScreen gui) {
+        if (com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.isOpen()) return true;
+        if (gui == null) return false;
+        boolean isContainer = gui instanceof net.minecraft.client.gui.inventory.GuiContainer;
+        boolean isServerWindow = false;
+        if (isContainer) {
+            net.minecraft.inventory.Container c = ((net.minecraft.client.gui.inventory.GuiContainer) gui).inventorySlots;
+            if (c != null && c.windowId != 0
+                    && (mc == null || mc.thePlayer == null || c != mc.thePlayer.inventoryContainer)) {
+                isServerWindow = true;
+            }
+        }
+        return isScreenInteractive(false, isContainer, isServerWindow, gui.getClass().getName());
     }
 
     private static boolean isExemptGui(GuiScreen gui) {
-        return com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.isOpen()
-                || gui instanceof LiquidCommanderScreen
-                || gui instanceof GuiIngameMenu
-                || gui instanceof GuiChat
-                || (gui != null && gui.getClass().getName().startsWith("com.rtsbuilding."))
-                || (gui != null && gui.getClass().getName().startsWith("codechicken.nei."));
+        return isUserInteractiveGui(Minecraft.getMinecraft(), gui);
     }
 
     private void syncMouseHelper(Minecraft mc) {
@@ -124,6 +165,7 @@ public final class AutoInputGuard {
         if (mc.mouseHelper != lockedMouseHelper) {
             mc.mouseHelper = lockedMouseHelper;
         }
+        // Lock camera rotation & cursor-grabbing whenever watchLocked or automated in-world control is active
         lockedMouseHelper.locked = watchLocked || (TaskManager.get().isAutoControlActive() && mc.currentScreen == null);
     }
 
@@ -135,16 +177,15 @@ public final class AutoInputGuard {
 
         if (watchLocked) {
             mc.gameSettings.pauseOnLostFocus = false;
-            if (mc.inGameHasFocus) {
-                mc.inGameHasFocus = false;
+            if (mc.currentScreen == null) {
+                if (mc.inGameHasFocus) {
+                    mc.inGameHasFocus = false;
+                }
+                if (Mouse.isCreated() && Mouse.isGrabbed()) {
+                    Mouse.setGrabbed(false);
+                }
             }
-            if (Mouse.isCreated() && Mouse.isGrabbed()) {
-                Mouse.setGrabbed(false);
-            }
-            if (mc.currentScreen instanceof GuiIngameMenu) {
-                mc.displayGuiScreen(null);
-            }
-            // Check Ctrl+Shift+U physical emergency unlock chord before draining keyboard events
+            // Check Ctrl+Shift+U physical emergency unlock chord
             boolean ctrl = Keyboard.isCreated()
                     && (Keyboard.isKeyDown(Keyboard.KEY_LCONTROL) || Keyboard.isKeyDown(Keyboard.KEY_RCONTROL));
             boolean shift = Keyboard.isCreated()
@@ -154,20 +195,24 @@ public final class AutoInputGuard {
             if (chord && !unlockChordWasDown) {
                 watchLocked = false;
                 unlockChordWasDown = true;
-                TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] 观战锁定已解除，现在可以正常操作游戏窗口。");
+                TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] 屏幕视角锁定已解除，现在可以正常移动视角。");
                 return;
             }
             unlockChordWasDown = chord;
 
-            // Drain ALL physical mouse and keyboard events so the game window is strictly view-only
-            if (Mouse.isCreated()) {
-                while (Mouse.next()) {
-                    // discard user mouse clicks, movement, and wheel
+            // Bug #1: Screen lock ONLY blocks camera rotation & in-world clicks;
+            // allow clicking/interacting with NEI, inventory, BetterQuesting, mod GUIs, and RTS screens!
+            if (mc.currentScreen == null) {
+                if (Mouse.isCreated()) {
+                    while (Mouse.next()) {
+                        // discard raw in-world mouse movement/clicks while camera is locked
+                    }
                 }
-            }
-            if (Keyboard.isCreated()) {
-                while (Keyboard.next()) {
-                    // discard user keyboard presses
+            } else if (!isUserInteractiveGui(mc, mc.currentScreen) && TaskManager.get().isAutoControlActive()) {
+                if (Mouse.isCreated()) {
+                    while (Mouse.next()) {
+                        // only guard an actively bot-driven server container GUI
+                    }
                 }
             }
             return;
@@ -180,20 +225,21 @@ public final class AutoInputGuard {
             return;
         }
 
-        // Allow [P] emergency stop even while an automated chest/machine GUI is open
+        // Allow [P / F6] pause/stop toggle even while an automated chest/machine GUI is open
         int stopCode = RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
         boolean stopDown = stopCode > 0 && Keyboard.isCreated() && Keyboard.isKeyDown(stopCode);
-        if (stopDown && !stopKeyWasDown && mc.currentScreen != null && !isExemptGui(mc.currentScreen)) {
-            TaskManager.get().stopAll(true);
+        if (stopDown && !stopKeyWasDown && mc.currentScreen != null && !isUserInteractiveGui(mc, mc.currentScreen)) {
+            TaskManager.get().togglePauseOrStopFromHotkey();
             stopKeyWasDown = true;
             return;
         }
         stopKeyWasDown = stopDown;
 
-        // Drain LWJGL GUI mouse event buffer before GuiScreen.handleInput() runs in Minecraft.runTick()
-        if (mc.currentScreen != null && !isExemptGui(mc.currentScreen) && Mouse.isCreated()) {
+        // Only drain mouse events when a bot-owned server container is visibly open on screen;
+        // never block NEI, inventory, quest GUIs, or mod GUIs!
+        if (mc.currentScreen != null && !isUserInteractiveGui(mc, mc.currentScreen) && Mouse.isCreated()) {
             while (Mouse.next()) {
-                // Consume physical mouse clicks, drags, and scroll events so automated GUI clicks stay undisturbed
+                // Consume physical mouse clicks, drags, and scroll events on bot-owned server containers
             }
         }
     }
@@ -201,28 +247,26 @@ public final class AutoInputGuard {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onWorldMouse(MouseEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
-        if (watchLocked || (TaskManager.get().isAutoControlActive() && (mc == null || mc.currentScreen == null))) {
+        boolean inWorld = (mc == null || mc.currentScreen == null);
+        if (inWorld && (watchLocked || TaskManager.get().isAutoControlActive())) {
             event.setCanceled(true);
         }
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onGuiOpen(GuiOpenEvent event) {
-        if (watchLocked && event != null && event.gui instanceof GuiIngameMenu) {
-            event.setCanceled(true);
-        }
+        // Keep pauseOnLostFocus=false in watchLocked, but allow user to open NEI / Quest / Mod / Pause GUIs
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onRawKeyInput(InputEvent.KeyInputEvent event) {
-        if (watchLocked && event != null && event.isCancelable()) {
-            event.setCanceled(true);
-        }
+        // Do not swallow keyboard events so user can open Inventory/NEI/Quest/Mod GUIs and type normally
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onRawMouseInput(InputEvent.MouseInputEvent event) {
-        if (watchLocked && event != null && event.isCancelable()) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (watchLocked && (mc == null || mc.currentScreen == null) && event != null && event.isCancelable()) {
             event.setCanceled(true);
         }
     }

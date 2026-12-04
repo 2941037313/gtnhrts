@@ -30,6 +30,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private enum Phase {
         INIT,
         WIRELESS_OPEN,
+        BACKPACK_OPEN,
         WALK_AND_OPEN,
         FETCHING,
         CLOSING,
@@ -58,6 +59,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private ItemKey ae2LastKey;
     private int ae2StallCount;
     private int ae2PacketsSent;
+    private int totalFetchedCount;
     private String failureReason = "";
 
     public StorageFetchAction(BlockPos3 chestPos, Map<ItemKey, Integer> neededItems) {
@@ -69,6 +71,10 @@ public final class StorageFetchAction implements IExecutionStep {
 
     public BlockPos3 getChestPos() {
         return chestPos;
+    }
+
+    public int getTotalFetchedCount() {
+        return totalFetchedCount;
     }
 
     @Override
@@ -85,6 +91,13 @@ public final class StorageFetchAction implements IExecutionStep {
                     wirelessWaitTicks = 0;
                     wirelessRetries = 0;
                     phase = Phase.WIRELESS_OPEN;
+                    return Status.RUNNING;
+                }
+                if (com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(chestPos)) {
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    wirelessWaitTicks = 0;
+                    wirelessRetries = 0;
+                    phase = Phase.BACKPACK_OPEN;
                     return Status.RUNNING;
                 }
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
@@ -131,6 +144,36 @@ public final class StorageFetchAction implements IExecutionStep {
                 }
                 wirelessRetries++;
                 wirelessWaitTicks = (res == 0) ? 3 : 12;
+                return Status.RUNNING;
+            }
+
+            case BACKPACK_OPEN: {
+                Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open != null) {
+                    phase = Phase.FETCHING;
+                    syncWaitTicks = 0;
+                    return Status.RUNNING;
+                }
+                if (wirelessWaitTicks > 0) {
+                    wirelessWaitTicks--;
+                    return Status.RUNNING;
+                }
+                if (wirelessRetries >= 6) {
+                    failureReason = "Failed to open carried/worn backpack @" + chestPos;
+                    com.gtnhrts.execution.HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    return Status.FAILED;
+                }
+                int res = com.gtnhrts.compat.BackpackStorageBridge.tryOpenVirtualBackpack(mc, chestPos);
+                if (res < 0) {
+                    failureReason = "Carried/worn backpack no longer present @" + chestPos;
+                    return Status.FAILED;
+                }
+                if (res > 0) {
+                    com.gtnhrts.execution.HeadlessContainerHelper.markAutoContainerOpenRequested();
+                }
+                wirelessRetries++;
+                wirelessWaitTicks = (res == 0) ? 3 : 10;
                 return Status.RUNNING;
             }
 
@@ -447,6 +490,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         }
                         req.setValue(Math.max(0, need - satisfiedAmount));
                         fetchedAnything = true;
+                        totalFetchedCount += takeItems;
                         postFetchSettleTicks = 0;
                         queuedAny = true;
                     }

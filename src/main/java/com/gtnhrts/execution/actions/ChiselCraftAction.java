@@ -76,8 +76,8 @@ public final class ChiselCraftAction implements IExecutionStep {
                     swapWaitTicks--;
                     return Status.RUNNING;
                 }
-                if (mc.currentScreen != null) {
-                    mc.thePlayer.closeScreen();
+                if (com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                     swapWaitTicks = 2;
                     return Status.RUNNING;
                 }
@@ -147,7 +147,7 @@ public final class ChiselCraftAction implements IExecutionStep {
                 int inputSlotIdx = findChiselInputSlot(c);
                 if (inputSlotIdx < 0) {
                     failureReason = "SlotChiselInput not found in ContainerChisel";
-                    mc.thePlayer.closeScreen();
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.FAILED;
                 }
                 Slot inSlot = (Slot) c.inventorySlots.get(inputSlotIdx);
@@ -165,7 +165,7 @@ public final class ChiselCraftAction implements IExecutionStep {
                 int srcSlotIdx = findSourceItemInContainer(c, mc, inputKey);
                 if (srcSlotIdx < 0) {
                     failureReason = "Missing input " + inputKey.displayName + " in inventory for Chisel";
-                    mc.thePlayer.closeScreen();
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.FAILED;
                 }
                 Slot srcSlot = (Slot) c.inventorySlots.get(srcSlotIdx);
@@ -232,7 +232,7 @@ public final class ChiselCraftAction implements IExecutionStep {
                 if (ticksInPhase > 20) {
                     failureReason = "Target variation " + targetKey.displayName + " not visible in Chisel GUI (scrolled "
                             + currentScrollOffset + "/" + readChiselMaxScroll(c) + ")";
-                    mc.thePlayer.closeScreen();
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.FAILED;
                 }
                 return Status.RUNNING;
@@ -253,7 +253,7 @@ public final class ChiselCraftAction implements IExecutionStep {
                     int destSlot = findDropPlayerSlot(c, mc, cursor);
                     if (destSlot < 0) {
                         failureReason = "No free inventory slot to store chiseled " + targetKey.displayName;
-                        mc.thePlayer.closeScreen();
+                        com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                         return Status.FAILED;
                     }
                     mc.playerController.windowClick(c.windowId, destSlot, 0, 0, mc.thePlayer);
@@ -273,8 +273,8 @@ public final class ChiselCraftAction implements IExecutionStep {
             }
 
             case CLOSE_AND_FINISH: {
-                if (mc.currentScreen != null) {
-                    mc.thePlayer.closeScreen();
+                if (com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                 }
                 GtnhRtsMod.LOG.info("[ChiselCraft] Carved {}x {} cleanly.",
                         Math.max(0, countInPlayerInventory(mc, targetKey) - initialTargetCount), targetKey.displayName);
@@ -289,7 +289,7 @@ public final class ChiselCraftAction implements IExecutionStep {
     @Override
     public void cancel(Minecraft mc) {
         if (mc != null && mc.thePlayer != null && isChiselContainerOpen(mc)) {
-            mc.thePlayer.closeScreen();
+            com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
         }
     }
 

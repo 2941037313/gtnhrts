@@ -275,15 +275,62 @@ public final class LiquidOverlays {
             qtyInput.allSelected = false;
             return true;
         }
-        if (typedChar >= '0' && typedChar <= '9') {
+        char digit = resolveDigitChar(typedChar, keyCode, ctrlDown);
+        if (digit != '\0') {
             String base = qtyInput.allSelected ? "" : qtyInput.value;
             qtyInput.allSelected = false;
-            String next = QuantityMath.sanitizeInput(base + typedChar);
+            String next = QuantityMath.sanitizeInput(base + digit);
             qtyInput.value = next;
             return true;
         }
         // Swallow all other keys while Quantity Picker is open (blocks NEI R/U/K/O, WASD, 1-6, B/G!)
         return true;
+    }
+
+    /**
+     * Pure-Java headless-testable digit resolver (zero LWJGL/Minecraft class references, Bug #3):
+     * resolves ASCII digits ('0'..'9'), full-width Chinese IME digits ('０'..'９'), and LWJGL keycodes.
+     */
+    public static final class DigitKeyPolicy {
+        private DigitKeyPolicy() {}
+
+        public static char resolveDigitChar(char typedChar, int keyCode, boolean ctrlDown) {
+            if (ctrlDown) return '\0';
+            if (typedChar >= '0' && typedChar <= '9') {
+                return typedChar;
+            }
+            if (typedChar >= '\uFF10' && typedChar <= '\uFF19') {
+                return (char) ('0' + (typedChar - '\uFF10'));
+            }
+            // LWJGL 2/3 standard scan/key codes (KEY_1=2 .. KEY_9=10, KEY_0=11; NUMPAD 71..82)
+            switch (keyCode) {
+                case 11:
+                case 82: return '0';
+                case 2:
+                case 79: return '1';
+                case 3:
+                case 80: return '2';
+                case 4:
+                case 81: return '3';
+                case 5:
+                case 75: return '4';
+                case 6:
+                case 76: return '5';
+                case 7:
+                case 77: return '6';
+                case 8:
+                case 71: return '7';
+                case 9:
+                case 72: return '8';
+                case 10:
+                case 73: return '9';
+                default: return '\0';
+            }
+        }
+    }
+
+    public static char resolveDigitChar(char typedChar, int keyCode, boolean ctrlDown) {
+        return DigitKeyPolicy.resolveDigitChar(typedChar, keyCode, ctrlDown);
     }
 
     private void confirmQuantityPicker(LiquidWidgets ui, boolean startImmediately, Consumer<String> toast) {

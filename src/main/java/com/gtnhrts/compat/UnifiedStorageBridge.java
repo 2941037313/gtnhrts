@@ -339,10 +339,11 @@ public final class UnifiedStorageBridge {
         return ae2Available;
     }
 
-    /** Returns true if {@code stack} is a permanent carry utility (AE2 Wireless Terminal, Healing Axe, GT/IC2 Toolbox, or StructureLib Hologram Projector). */
+    /** Returns true if {@code stack} is a permanent carry utility (AE2 Wireless Terminal, Healing Axe, GT/IC2 Toolbox, Hologram Projector, or any Backpack/Bag/Pouch). */
     public static boolean isKeepUtilityItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         if (com.gtnhrts.projection.StructureLibBridge.isHologramProjector(stack)) return true;
+        if (com.gtnhrts.compat.BackpackStorageBridge.isAnyBackpackItem(stack)) return true;
         String cls = stack.getItem().getClass().getName().toLowerCase(java.util.Locale.ROOT);
         String reg = String.valueOf(net.minecraft.item.Item.itemRegistry.getNameForObject(stack.getItem())).toLowerCase(java.util.Locale.ROOT);
         return cls.contains("wirelessterminal") || cls.contains("wirelesscraftingterminal")

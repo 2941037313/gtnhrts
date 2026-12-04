@@ -242,6 +242,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
     private static boolean isRiskyRightClickItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         if (stack.getItem() instanceof ItemBlock) return true;
+        if (com.gtnhrts.compat.BackpackStorageBridge.isAnyBackpackItem(stack)) return true;
         // Bug #100: GT5u MetaGeneratedItem (gt.metaitem.01/.02/.03) implements IFluidContainerItem globally even for
         // dusts/ingots/ores/molds! Only treat actual fluid-bearing or empty fluid containers as risky right-click items!
         if (com.gtnhrts.recipe.ItemKeyAdapter.getContainedFluid(stack) != null

@@ -28,8 +28,94 @@ public final class ProductionPlanner {
     private static final int MAX_FLUID_CHUNK_MB = 16000;
     /** Consolidate duplicate solid stages up to 4 full stacks (256 items) into one bulk machine run. */
     private static final int MAX_SOLID_CONSOLIDATED_ITEMS = 256;
+    /**
+     * Bug #8: Maximum inventory input slots a single crafting/water-fill/chisel stage may demand simultaneously
+     * (player has 36 slots total; capping single-stage input footprint at 18 slots leaves generous room for
+     * hotbar tools, backpacks, and outputs so 32 unstackable water buckets never lock up chest fetching!).
+     */
+    public static final int MAX_INVENTORY_SLOTS_PER_STAGE = 18;
+    private static final int MAX_REUSABLE_CONTAINER_CHUNKS = 64;
 
     private ProductionPlanner() {}
+
+    /** True if {@code key} is any GT or Railcraft Crowbar (Bug #9 cross-mod tool family). */
+    public static boolean isCrowbarKey(ItemKey key) {
+        if (key == null || key.registryId == null) return false;
+        if ("gregtech:gt.metatool.01".equals(key.registryId) && key.meta == 20) return true;
+        return key.registryId.startsWith("Railcraft:tool.crowbar");
+    }
+
+    /** True if {@code key} is a craftable GT MetaTool or Crowbar that should auto-pick the best owned material. */
+    public static boolean isBestMaterialToolTarget(ItemKey key) {
+        if (key == null || key.registryId == null) return false;
+        return isCrowbarKey(key) || key.registryId.contains("gt.metatool.");
+    }
+
+    /** True if {@code recipeOut} satisfies {@code target} directly or via the unified Crowbar family (Bug #9). */
+    static boolean matchesTargetOrToolFamily(ItemKey recipeOut, ItemKey target) {
+        if (recipeOut == null || target == null) return false;
+        if (recipeOut.matches(target)) return true;
+        return isCrowbarKey(recipeOut) && isCrowbarKey(target);
+    }
+
+    /**
+     * Estimates the real Minecraft stack size of an {@link ItemKey} (pure-Java headless safe!).
+     * Filled fluid buckets & tools have maxStackSize=1; empty buckets/pearls=16; normal items=64.
+     */
+    public static int estimateMaxStackSize(ItemKey key) {
+        if (key == null || key.isFluid() || key.isSmelteryFluid()) return 64;
+        try {
+            net.minecraft.item.ItemStack st = ItemKeyAdapter.toStack(key);
+            if (st != null && st.getItem() != null) {
+                return Math.max(1, st.getMaxStackSize());
+            }
+        } catch (Throwable ignored) {}
+        String id = key.registryId != null ? key.registryId.toLowerCase(java.util.Locale.ROOT) : "";
+        boolean isChiselTool = id.equals("chisel:chisel") || id.equals("chisel:diamondchisel")
+                || id.equals("chisel:obsidianchisel") || id.equals("chisel:netherstarchisel")
+                || id.endsWith(":chisel") || id.endsWith("_chisel");
+        if (id.contains("water_bucket") || id.contains("lava_bucket") || id.contains("milk_bucket")
+                || id.contains("claybucketwater") || id.contains("claybucketlava") || id.contains("claybucketmilk")
+                || id.contains("bucketwater") || id.contains("bucketlava") || id.contains("bucketmilk")
+                || id.contains("bucket_water") || id.contains("bucket_lava")
+                || id.contains("gt.metatool") || id.contains("tool.crowbar")
+                || id.contains("pickaxe") || id.contains("shovel") || id.contains("sword")
+                || isChiselTool || id.contains("wrench")) {
+            return 1;
+        }
+        if (id.equals("minecraft:bucket") || id.contains("claybucketfired") || id.contains("claybucketunfired")
+                || id.contains("ender_pearl") || id.contains("snowball") || id.contains("minecraft:egg")) {
+            return 16;
+        }
+        return 64;
+    }
+
+    /** Computes how many inventory slots a stage needs simultaneously for its consumed inputs + tools (Bug #8). */
+    public static int estimateStageInputSlots(RecipeStep recipe, int batches) {
+        if (recipe == null) return 0;
+        int safeBatches = Math.max(1, batches);
+        int slots = 0;
+        for (IngredientSpec spec : recipe.inputs) {
+            if (spec.isProgrammedCircuit || spec.alternatives.isEmpty()) continue;
+            ItemKey rep = spec.alternatives.get(0);
+            if (rep.isFluid() || rep.isSmelteryFluid()) continue;
+            if (spec.nonConsumed) {
+                slots += 1;
+            } else {
+                int maxStack = Math.max(1, estimateMaxStackSize(rep));
+                int req = Math.max(1, spec.count * safeBatches);
+                slots += Math.max(1, (req + maxStack - 1) / maxStack);
+            }
+        }
+        int outputSlots = 0;
+        if (!recipe.primaryOutput.isFluid() && !recipe.primaryOutput.isSmelteryFluid()) {
+            int outMax = Math.max(1, estimateMaxStackSize(recipe.primaryOutput));
+            if (outMax <= 1) {
+                outputSlots = Math.max(1, recipe.primaryOutputCount * safeBatches);
+            }
+        }
+        return Math.max(slots, outputSlots);
+    }
 
     public static ProductionPlan plan(ItemKey target, int count,
                                       Map<ItemKey, Integer> initialStock,
@@ -711,16 +797,22 @@ public final class ProductionPlanner {
                 return false;
             }
         }
-        // Check consumed inputs (both fluid tank/cell cap and solid 4-stack carry cap)
+        // Check consumed inputs (both fluid tank/cell cap, solid 4-stack carry cap, and real inventory slot footprint!)
         Set<ItemKey> allKeys = new HashSet<>(a.consumedInputs.keySet());
         allKeys.addAll(b.consumedInputs.keySet());
+        int totalSolidSlots = a.requiredTools.size();
         for (ItemKey k : allKeys) {
             int sum = a.consumedInputs.getOrDefault(k, 0) + b.consumedInputs.getOrDefault(k, 0);
             if (k.isFluid() || k.isSmelteryFluid()) {
                 if (sum > MAX_FLUID_CHUNK_MB) return false;
             } else {
                 if (sum > MAX_SOLID_CONSOLIDATED_ITEMS) return false;
+                int maxStack = Math.max(1, estimateMaxStackSize(k));
+                totalSolidSlots += Math.max(1, (sum + maxStack - 1) / maxStack);
             }
+        }
+        if (totalSolidSlots > MAX_INVENTORY_SLOTS_PER_STAGE) {
+            return false;
         }
         return true;
     }
@@ -916,7 +1008,7 @@ public final class ProductionPlanner {
             List<RecipeStep> unreachableCandidates = null;
 
             for (RecipeStep step : rawCandidates) {
-                if (!step.primaryOutput.matches(target)) continue;
+                if (!matchesTargetOrToolFamily(step.primaryOutput, target)) continue;
                 WorldStation assigned = findBestStationFor(step);
                 if (assigned == null && step.kind != RecipeStep.Kind.CRAFTING_2X2 && step.kind != RecipeStep.Kind.CHISEL) {
                     sawUnavailableMachine = true;
@@ -946,11 +1038,15 @@ public final class ProductionPlanner {
             if (options.isEmpty()) {
                 uncraftableMemo.add(memoKey);
                 String reason;
-                if (sawUnavailableMachine && unreachableCandidates == null) {
-                    reason = RtsI18n.trf("gtnhrts.plan.missing_station", "Missing station: %s and no crafting fallback", missingStationHint);
+                String detail = describeUnreachableInputs(unreachableCandidates, reachability);
+                // Bug #19: Never discard missingStationHint when unreachable fallback candidates exist
+                // (e.g. Alloy Smelter unavailable while Furnace(dustRedAlloy) has missing dust)!
+                if (sawUnavailableMachine && missingStationHint != null) {
+                    String missSt = RtsI18n.trf("gtnhrts.plan.missing_station",
+                            "Missing station: %s and no crafting fallback", missingStationHint);
+                    reason = detail.isEmpty() ? missSt : (missSt + " (" + detail + ")");
                 } else {
                     String base = RtsI18n.tr("gtnhrts.plan.inputs_unreachable", "Inputs unreachable from current base materials");
-                    String detail = describeUnreachableInputs(unreachableCandidates, reachability);
                     reason = detail.isEmpty() ? base : (base + " [" + detail + "]");
                 }
                 recordFailure(depth, new ProductionPlan.MissingRequirement(target, neededCount, reason));
@@ -958,29 +1054,31 @@ public final class ProductionPlanner {
             }
 
             String pinned = pinnedRecipes.get(target.canonicalKey());
-            // Sort priority (Yield-First when materials are sufficient!):
-            // 1. User-pinned NEI / GTNH Planner recipe
-            // 2. Non-recycling recipes BEFORE recycling recipes
-            // 3. Deterministic 100% recipes BEFORE chanced recipes
-            // 4. Composite depth, stock readiness, AND yield-efficiency score:
-            //    - Machines keep a -100 advantage over equal-depth crafting stations
-            //    - When materials are sufficiently available (stockReadiness >= 140), higher-yield recipes
-            //      (lower consumedInputsPerOutput, e.g. Bender 1:1 vs Hammer 1.5:1 vs Crafting 2:1,
-            //       Extruder/Wiremill/Ore-Doubling) get a strong bonus ahead of low-yield shortcuts!
-            // 5. Machine processing BEFORE Crafting Station fallback on ties
-            // 6. Pure-fluid recipes BEFORE filled-cell recipes (excluding Empty Cell)
-            // 7. Yield per output directly (lower consumed inputs per output wins!)
-            // 8. Lower voltage tier & fewer inputs
-            options.sort(Comparator
-                    .comparingInt((CandidateOption o) -> matchesPinned(o.recipe, pinned) ? 0 : 1)
-                    .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
-                    .thenComparingInt(o -> o.recipe.outputChance >= 10000 ? 0 : (10001 - o.recipe.outputChance))
-                    .thenComparingInt(o -> effectiveDepth(o) * 100 - o.stockReadiness + yieldPenalty(o))
-                    .thenComparingInt(o -> kindPriority(o.recipe.kind))
-                    .thenComparingInt(o -> countCellItemInputs(o.recipe))
-                    .thenComparingDouble(o -> o.recipe.consumedInputsPerOutput())
-                    .thenComparingInt(o -> o.recipe.minTier)
-                    .thenComparingInt(o -> o.recipe.inputs.size()));
+            boolean bestMaterialToolTarget = isBestMaterialToolTarget(target);
+            // Sort priority (Yield-First when materials are sufficient, and Best-Available-Material for GT tools/Crowbars!):
+            if (bestMaterialToolTarget) {
+                // Bug #9: Regardless of which tool/crowbar material recipe the user clicked,
+                // pick the highest-durability/tier material directly craftable from current stock!
+                options.sort(Comparator
+                        .comparingInt((CandidateOption o) -> o.recipe.isRecycle ? 1 : 0)
+                        .thenComparingInt(o -> o.reachDepth <= 2 ? 0 : 1)
+                        .thenComparingInt(o -> -o.recipe.toolQualityScore)
+                        .thenComparingInt(o -> effectiveDepth(o) * 100 - o.stockReadiness + yieldPenalty(o))
+                        .thenComparingInt(o -> kindPriority(o.recipe.kind))
+                        .thenComparingInt(o -> o.recipe.minTier)
+                        .thenComparingInt(o -> o.recipe.inputs.size()));
+            } else {
+                options.sort(Comparator
+                        .comparingInt((CandidateOption o) -> matchesPinned(o.recipe, pinned) ? 0 : 1)
+                        .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
+                        .thenComparingInt(o -> o.recipe.outputChance >= 10000 ? 0 : (10001 - o.recipe.outputChance))
+                        .thenComparingInt(o -> effectiveDepth(o) * 100 - o.stockReadiness + yieldPenalty(o))
+                        .thenComparingInt(o -> kindPriority(o.recipe.kind))
+                        .thenComparingInt(o -> countCellItemInputs(o.recipe))
+                        .thenComparingDouble(o -> o.recipe.consumedInputsPerOutput())
+                        .thenComparingInt(o -> o.recipe.minTier)
+                        .thenComparingInt(o -> o.recipe.inputs.size()));
+            }
 
             // Build diverse trial list (at most 10 candidates per machineId) so 400 metal variants on one machine
             // never crowd out another machine (e.g. LCR vs singleblock, or Crafting Table vs Assembler)!
@@ -1055,7 +1153,9 @@ public final class ProductionPlanner {
                     if (have >= reqTotal) {
                         scoreSum += 220;
                     } else if (have >= spec.count) {
-                        scoreSum += 60;
+                        // Bug #18: Scale partial-stock readiness proportionally by coverage ratio so
+                        // 10/12 ingots in stock strongly beats 2/12 leftover dust (avoiding unnecessary grinding!).
+                        scoreSum += 40 + (int) (120L * have / reqTotal);
                     } else if (canSatisfyInOneStepFromStock(spec, reqTotal - have)) {
                         scoreSum += 90;
                     }
@@ -1124,9 +1224,15 @@ public final class ProductionPlanner {
         private RecipeTreeNode tryExecuteCandidate(CandidateOption opt, int neededCount, int depth, Set<ItemKey> visiting) {
             RecipeStep recipe = opt.recipe;
             int minBatches = (neededCount + recipe.primaryOutputCount - 1) / recipe.primaryOutputCount;
-            // If a multi-batch stage consumes > MAX_FLUID_CHUNK_MB of a single fluid (e.g. 128,000L Chlorine for 32x SiCl4),
-            // split it into smaller consecutive chunks so the player's reusable Universal Fluid Cells never overflow!
+            // Chunking checks for multi-batch stages:
+            // 1. Fluid chunking (> MAX_FLUID_CHUNK_MB of a single fluid)
+            // 2. Inventory slot footprint chunking (Bug #8: e.g. 32 unstackable Water Clay Buckets for 128x Cement > 18 slots!)
+            // 3. Reusable container-return chunking (Bug #7: e.g. crafting 128x Cement with only 1-4 reusable buckets + Water Source!)
             if (minBatches > 1 && recipe.outputChance >= 10000) {
+                int maxChunkBatches = minBatches;
+                boolean isReusableContainerWave = false;
+
+                // 1) Fluid volume cap
                 int maxFluidInPerBatch = 0;
                 for (IngredientSpec spec : recipe.inputs) {
                     if (!spec.isProgrammedCircuit && !spec.nonConsumed && !spec.alternatives.isEmpty()
@@ -1137,40 +1243,105 @@ public final class ProductionPlanner {
                     }
                 }
                 if (maxFluidInPerBatch > 0 && (long) maxFluidInPerBatch * minBatches > MAX_FLUID_CHUNK_MB) {
-                    int maxChunkBatches = Math.max(1, MAX_FLUID_CHUNK_MB / maxFluidInPerBatch);
-                    if (maxChunkBatches < minBatches) {
-                        int numChunks = (minBatches + maxChunkBatches - 1) / maxChunkBatches;
-                        // Bug #112: Reject absurdly exploded fluid-chunk branches (e.g. 740+ chunks of Malt Mash/Biomass
-                        // totaling millions of liters!) so the planner never freezes the client thread and immediately
-                        // tries cleaner industrial/petrochemical alternatives instead!
-                        if (numChunks > 24 || stages.size() + numChunks > 160) {
+                    maxChunkBatches = Math.min(maxChunkBatches, Math.max(1, MAX_FLUID_CHUNK_MB / maxFluidInPerBatch));
+                }
+
+                // 2) Inventory slot capacity cap (Bug #8)
+                int totalSlotsNeeded = estimateStageInputSlots(recipe, minBatches);
+                if (totalSlotsNeeded > MAX_INVENTORY_SLOTS_PER_STAGE) {
+                    int lo = 1, hi = minBatches;
+                    while (lo < hi) {
+                        int mid = (lo + hi + 1) >>> 1;
+                        if (estimateStageInputSlots(recipe, mid) <= MAX_INVENTORY_SLOTS_PER_STAGE) {
+                            lo = mid;
+                        } else {
+                            hi = mid - 1;
+                        }
+                    }
+                    maxChunkBatches = Math.min(maxChunkBatches, Math.max(1, lo));
+                }
+
+                // 3) Reusable container-return wave cap (Bug #7):
+                // If this recipe returns empty containers in extraOutputs (e.g. clayBucketFired / minecraft:bucket)
+                // and consumes filled containers (e.g. clayBucketWater / water_bucket) which can be refilled via
+                // WATER_FILL, cap each wave to the physical buckets currently owned so 1-4 buckets can loop!
+                if (!recipe.extraOutputs.isEmpty()) {
+                    for (RecipeStep.ItemAmount ret : recipe.extraOutputs) {
+                        if (ret == null || ret.count <= 0 || ret.item.isFluid()) continue;
+                        int ownedEmpty = countMatching(ret.item);
+                        for (IngredientSpec spec : recipe.inputs) {
+                            if (spec.isProgrammedCircuit || spec.nonConsumed || spec.alternatives.isEmpty()) continue;
+                            ItemKey inKey = spec.alternatives.get(0);
+                            if (inKey.isFluid() || estimateMaxStackSize(inKey) > 1) continue;
+                            int ownedFilled = countMatchingAny(spec, minBatches * spec.count);
+                            int reqTotal = spec.count * minBatches;
+                            if (ownedFilled < reqTotal) {
+                                int physicalPool = ownedFilled + ownedEmpty;
+                                int cycleBatches = physicalPool / Math.max(1, spec.count);
+                                if (cycleBatches >= 1 && cycleBatches < maxChunkBatches) {
+                                    maxChunkBatches = cycleBatches;
+                                    isReusableContainerWave = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (maxChunkBatches < minBatches) {
+                    int numChunks = (minBatches + maxChunkBatches - 1) / maxChunkBatches;
+                    int maxAllowedChunks = isReusableContainerWave ? MAX_REUSABLE_CONTAINER_CHUNKS : 24;
+                    int maxStageCap = isReusableContainerWave ? 220 : 160;
+                    if (numChunks > maxAllowedChunks || stages.size() + numChunks > maxStageCap) {
+                        return null;
+                    }
+                    int remainingBatches = minBatches;
+                    RecipeTreeNode lastChunkNode = null;
+                    int totalProduced = 0;
+                    int prevWaveStageIdx = -1;
+                    while (remainingBatches > 0) {
+                        if (searchNodes > MAX_SEARCH_NODES || stages.size() >= maxStageCap) {
                             return null;
                         }
-                        int remainingBatches = minBatches;
-                        RecipeTreeNode lastChunkNode = null;
-                        int totalProduced = 0;
-                        while (remainingBatches > 0) {
-                            if (budgetExceeded() || stages.size() >= 160) {
-                                return null;
-                            }
-                            int chunkBatches = Math.min(remainingBatches, maxChunkBatches);
-                            int chunkNeed = chunkBatches * recipe.primaryOutputCount;
-                            RecipeTreeNode chunkNode = executeSingleBatchGroup(opt, chunkNeed, chunkBatches, chunkBatches, depth, visiting);
-                            if (chunkNode == null) {
-                                return null;
-                            }
-                            lastChunkNode = chunkNode;
-                            totalProduced += chunkNode.craftedCount;
-                            remainingBatches -= chunkBatches;
+                        int chunkBatches = Math.min(remainingBatches, maxChunkBatches);
+                        int chunkNeed = chunkBatches * recipe.primaryOutputCount;
+                        int stageBefore = stages.size();
+                        RecipeTreeNode chunkNode = executeSingleBatchGroup(
+                                opt, chunkNeed, chunkBatches, chunkBatches, depth, visiting);
+                        if (chunkNode == null) {
+                            return null;
                         }
-                        if (lastChunkNode != null) {
-                            String note = (opt.station != null ? opt.station.displayName : RtsI18n.tr("gtnhrts.station.inv2x2", "Inventory 2x2"))
-                                    + " x" + minBatches + " (" + RtsI18n.tr("gtnhrts.plan.chunked", "chunked") + ")"
-                                    + (recipe.requiredCircuit >= 0 ? " [C#" + recipe.requiredCircuit + "]" : "");
-                            return new RecipeTreeNode(
-                                    recipe.primaryOutput, neededCount, 0, totalProduced,
-                                    recipe, opt.station, minBatches, false, false, note, lastChunkNode.children);
+                        // Mark wave stages keepUnmerged & link sequentially to previous wave so consolidateStages
+                        // never re-merges them past inventory capacity and reusable buckets finish before next wave!
+                        int waveMainStageIdx = stages.size() - 1;
+                        if (waveMainStageIdx >= stageBefore) {
+                            RawStage waveMain = stages.get(waveMainStageIdx);
+                            waveMain.keepUnmerged = true;
+                            if (prevWaveStageIdx >= 0) {
+                                // Chain the earliest sub-stage of this wave (e.g. WATER_FILL) onto prevWaveStageIdx
+                                RawStage firstInWave = stages.get(stageBefore);
+                                firstInWave.keepUnmerged = true;
+                                if (firstInWave.explicitDeps instanceof java.util.HashSet
+                                        || firstInWave.explicitDeps instanceof java.util.LinkedHashSet) {
+                                    firstInWave.explicitDeps.add(prevWaveStageIdx);
+                                }
+                                if (waveMain != firstInWave && (waveMain.explicitDeps instanceof java.util.HashSet
+                                        || waveMain.explicitDeps instanceof java.util.LinkedHashSet)) {
+                                    waveMain.explicitDeps.add(prevWaveStageIdx);
+                                }
+                            }
+                            prevWaveStageIdx = waveMainStageIdx;
                         }
+                        lastChunkNode = chunkNode;
+                        totalProduced += chunkNode.craftedCount;
+                        remainingBatches -= chunkBatches;
+                    }
+                    if (lastChunkNode != null) {
+                        String note = (opt.station != null ? opt.station.displayName : RtsI18n.tr("gtnhrts.station.inv2x2", "Inventory 2x2"))
+                                + " x" + minBatches + " (" + RtsI18n.tr("gtnhrts.plan.chunked", "chunked") + ")"
+                                + (recipe.requiredCircuit >= 0 ? " [C#" + recipe.requiredCircuit + "]" : "");
+                        return new RecipeTreeNode(
+                                recipe.primaryOutput, neededCount, 0, totalProduced,
+                                recipe, opt.station, minBatches, false, false, note, lastChunkNode.children);
                     }
                 }
             }
@@ -1432,7 +1603,9 @@ public final class ProductionPlanner {
                 if (remaining <= 0) break;
                 List<ItemKey> matchingKeys = new ArrayList<>();
                 for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
-                    if (e.getValue() > 0 && e.getKey().matches(alt)) {
+                    // Bug #2: NEVER consume an ancestor target currently in `visiting` from existing stock
+                    // (blocks self-loops like Cobblestone -> Hammer+Stone -> Furnace(Cobblestone from stock)!).
+                    if (e.getValue() > 0 && e.getKey().matches(alt) && !matchesAnyVisiting(e.getKey(), visiting)) {
                         matchingKeys.add(e.getKey());
                     }
                 }
@@ -1598,7 +1771,7 @@ public final class ProductionPlanner {
             String pinned = pinnedRecipes.get(target.canonicalKey());
             List<CandidateOption> all = new ArrayList<>();
             for (RecipeStep s : candidates) {
-                if (!s.primaryOutput.matches(target)) continue;
+                if (!matchesTargetOrToolFamily(s.primaryOutput, target)) continue;
                 int rd = reachability != null ? reachability.getRecipeDepth(s) : 0;
                 int estBatches = (neededCount + s.primaryOutputCount - 1) / s.primaryOutputCount;
                 all.add(new CandidateOption(s, findBestStationFor(s), scoreStockReadiness(s, estBatches), rd >= 0 ? rd : 999));
@@ -1607,9 +1780,12 @@ public final class ProductionPlanner {
                 return RecipeTreeNode.missingLeaf(target, neededCount, have, asCatalyst,
                         RtsI18n.tr("gtnhrts.plan.no_recipe", "No recipe"));
             }
+            // Bug #19: In diagnostic tree, if a machine recipe's inputs are ALREADY in stock (stockReadiness >= 140)
+            // while another machine exists with 0% inputs in stock, show the ready-input machine (missing station) first!
             all.sort(Comparator
                     .comparingInt((CandidateOption o) -> matchesPinned(o.recipe, pinned) ? 0 : 1)
                     .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
+                    .thenComparingInt(o -> (o.station != null && o.reachDepth < 999) ? 0 : ((o.stockReadiness >= 140) ? 1 : 2))
                     .thenComparingInt(o -> (o.station != null || o.recipe.kind == RecipeStep.Kind.CRAFTING_2X2 || o.recipe.kind == RecipeStep.Kind.CHISEL) ? 0 : 1)
                     .thenComparingInt(o -> o.reachDepth < 999 ? 0 : 1)
                     .thenComparingInt(o -> effectiveDepth(o) * 100 - o.stockReadiness)
@@ -1799,32 +1975,48 @@ public final class ProductionPlanner {
 
         private static int effectiveDepth(CandidateOption opt) {
             int rd = opt.reachDepth;
-            // A tiny partial-stock leftover (e.g. 1x Bronze Dust when needing 4x) gives Horn-SAT depth=0
-            // even though we still must craft the shortfall — bump to >= 1 so higher-yield machines (Alloy Smelter) win!
-            if (rd == 0 && opt.stockReadiness < 100) {
-                rd = 1;
+            // Bug #18: ReachabilityMap.getRecipeDepth() returns >= 1 (never 0!).
+            // A tiny partial-stock leftover (e.g. 1x Bronze Dust when needing 32x) gives Horn-SAT depth=1
+            // even though we still must grind/mix the shortfall — bump when stockReadiness < 140 so
+            // direct Alloy Smelter (ready ingots, stockReadiness >= 140) decisively beats Dust->Furnace!
+            if (rd <= 1 && opt.stockReadiness < 140) {
+                rd = rd + 1;
             }
             if (opt.recipe.isMachineRecipe()) return rd;
-            // Prefer GT machines (e.g. GT Extruder / Fluid Solidifier / Alloy Smelter / LV Centrifuge) over Tinkers' Smeltery/Casting, Chisel, or Cauldron
-            if (opt.recipe.isTinkersSmelteryRecipe() || opt.recipe.kind == RecipeStep.Kind.CHISEL) return rd + 2;
+            // Bug #2: Chisel is a direct 1-click conversion; do not penalize it behind Stone->Hammer loops.
+            if (opt.recipe.kind == RecipeStep.Kind.CHISEL) return rd;
+            // Prefer GT machines (e.g. GT Extruder / Fluid Solidifier / Alloy Smelter / LV Centrifuge) over Tinkers' Smeltery/Casting or Cauldron
+            if (opt.recipe.isTinkersSmelteryRecipe()) return rd + 2;
             return rd + 1;
         }
 
+        private static boolean matchesAnyVisiting(ItemKey key, Set<ItemKey> visiting) {
+            if (key == null || visiting == null || visiting.isEmpty()) return false;
+            for (ItemKey v : visiting) {
+                if (v == null) continue;
+                if (key.equals(v)) return true;
+                // Only block when a concrete key is covered by a visiting wildcard/exact target;
+                // NEVER treat a wildcard ingredient (e.g. TConstruct:pickaxeHead@*) as a cycle just because
+                // a concrete sibling (TConstruct:pickaxeHead@2) is in visiting (stoneHead@1 is still valid!).
+                if (key.meta != ItemKey.WILDCARD_META && key.matches(v)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /**
-         * Returns true if {@code step} has a consumed ingredient that is NOT satisfied from current stock AND
-         * every alternative of that ingredient is already on the active recursion stack ({@code visiting}) —
-         * pruning guaranteed 1-hop cycles (e.g., Iron Plate -> Iron Ingot -> Iron Plate) before candidate selection.
+         * Returns true if {@code step} has a consumed ingredient whose alternatives are ALL on the active
+         * recursion stack ({@code visiting}) — pruning BOTH recursive cycles (Iron Plate -> Iron Ingot -> Iron Plate)
+         * AND stock-backed self-loops (Bug #2: Cobblestone -> Hammer+Stone -> Furnace(Cobblestone from stock)).
          */
         private boolean hasImmediateCycleInput(RecipeStep step, int estBatches, Set<ItemKey> visiting) {
             if (visiting == null || visiting.isEmpty()) return false;
-            int safeBatches = Math.max(1, estBatches);
             for (IngredientSpec spec : step.inputs) {
                 if (spec.isProgrammedCircuit || spec.nonConsumed || spec.alternatives.isEmpty()) continue;
-                int req = Math.max(1, spec.count * safeBatches);
-                if (countMatchingAny(spec, req) >= req) continue;
                 boolean allVisiting = true;
                 for (ItemKey alt : spec.alternatives) {
-                    if (!visiting.contains(alt)) {
+                    if (!matchesAnyVisiting(alt, visiting)) {
                         allVisiting = false;
                         break;
                     }
@@ -1850,6 +2042,14 @@ public final class ProductionPlanner {
             if (opt.recipe.isTinkersSmelteryRecipe()) {
                 costPerOut = Math.min(1.5, costPerOut);
             }
+            // Bug #18 / #19: Alloy Smelter stoichiometric multi-input recipes (e.g. 1 Copper + 4 Redstone -> 1 Red Alloy)
+            // are direct alloying, NOT material waste — cap costPerOut and give direct Alloy Smelter priority over
+            // grinding ingots to dust + mixing + furnace!
+            int alloyBonus = 0;
+            if ("gt.recipe.alloysmelter".equals(opt.recipe.machineId)) {
+                costPerOut = Math.min(1.5, costPerOut);
+                alloyBonus = 30;
+            }
             int unpackPenalty = 0;
             if (opt.stockReadiness < 200 && isStorageBlockUnpack(opt.recipe)) {
                 costPerOut = Math.max(1.0, costPerOut);
@@ -1859,7 +2059,7 @@ public final class ProductionPlanner {
             // Apply stronger yield-first weighting only for normal-ratio recipes when stock is ready,
             // so higher stockReadiness never makes (-stockReadiness + yieldPenalty) worse!
             double weight = (opt.stockReadiness >= 140 && costPerOut <= 2.5) ? 90.0 : 40.0;
-            return (int) Math.round(costPerOut * weight) - byproductBonus + unpackPenalty;
+            return (int) Math.round(costPerOut * weight) - byproductBonus - alloyBonus + unpackPenalty;
         }
 
         private static boolean isStorageBlockUnpack(RecipeStep recipe) {

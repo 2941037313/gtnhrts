@@ -14,10 +14,28 @@ import java.util.Objects;
 public final class WorldStation {
     /** Virtual station coordinates for the player's carried linked AE2 Wireless Terminal (zero walk distance!). */
     public static final BlockPos3 AE2_WIRELESS_POS = new BlockPos3(0, -1000, 0);
+    /** Sentinel Y coordinate for virtual carried/worn backpacks (zero walk distance, Bug #14). */
+    public static final int VIRTUAL_BACKPACK_Y = -1100;
+
+    /**
+     * Pure-Java headless-testable Steam machine usability rule (Bugs #18 &amp; #19):
+     * a placed Bronze/Steel Steam Alloy Smelter or Forge Hammer is ONLY disabled when explicitly confirmed
+     * unpressurized/paused/vent-blocked — NEVER merely because continuous boiler L/t &lt; 32/64 L/t!
+     */
+    public static boolean isSteamMachineUnderpoweredPure(WorldStation st, int ratedSteamGenLt,
+                                                         java.util.Set<BlockPos3> unpressurizedSteamMachines) {
+        if (st == null) return false;
+        if (!st.isBronzeSteam() && !st.isHighPressureSteam()) return false;
+        return unpressurizedSteamMachines != null && unpressurizedSteamMachines.contains(st.pos);
+    }
+
+    public static boolean isVirtualBackpackPos(BlockPos3 pos) {
+        return pos != null && pos.y == VIRTUAL_BACKPACK_Y;
+    }
 
     public static double effectiveStorageDistSq(BlockPos3 pos, BlockPos3 origin) {
         if (pos == null || origin == null) return Double.MAX_VALUE;
-        if (AE2_WIRELESS_POS.equals(pos)) return 0.0;
+        if (AE2_WIRELESS_POS.equals(pos) || isVirtualBackpackPos(pos)) return 0.0;
         return pos.distSq(origin);
     }
 

@@ -435,6 +435,13 @@ public final class ProjectionManager {
         if (key == null) return null;
         GhostProjection proj = new GhostProjection(pos, key, prototype, facing, groupLabel);
         synchronized (this) {
+            // Bug #17: Do not overwrite an actively placing/crafting projection at the exact same coordinate!
+            GhostProjection existing = projections.get(pos);
+            if (existing != null && (existing.getStatus() == GhostProjection.Status.PLACING
+                    || existing.getStatus() == GhostProjection.Status.CRAFTING
+                    || existing.getStatus() == GhostProjection.Status.FETCHING)) {
+                return existing;
+            }
             projections.put(pos, proj);
             lastAddedTimeMs = System.currentTimeMillis();
             pushUndo(new UndoAction(UndoKind.ADD_BATCH, Collections.singletonList(proj), null, null));
@@ -670,6 +677,27 @@ public final class ProjectionManager {
                                        double minX, double minY, double minZ,
                                        double maxX, double maxY, double maxZ) {
         return ProjectionMath.intersectAabb(ox, oy, oz, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /**
+     * Checks whether {@code pos} has at least one adjacent non-DONE/non-FAILED ghost projection
+     * that will provide solid support once built (Bug #17: chained mid-air pipe/block projections).
+     */
+    public synchronized boolean hasAdjacentPendingProjection(BlockPos3 pos) {
+        if (pos == null || projections.isEmpty()) return false;
+        BlockPos3[] neighbors = {
+                pos.offset(0, -1, 0), pos.offset(0, 1, 0),
+                pos.offset(-1, 0, 0), pos.offset(1, 0, 0),
+                pos.offset(0, 0, -1), pos.offset(0, 0, 1)
+        };
+        for (BlockPos3 n : neighbors) {
+            GhostProjection adj = projections.get(n);
+            if (adj != null && adj.getStatus() != GhostProjection.Status.DONE
+                    && adj.getStatus() != GhostProjection.Status.FAILED) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

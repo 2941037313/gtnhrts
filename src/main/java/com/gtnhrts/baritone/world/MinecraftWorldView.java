@@ -292,7 +292,15 @@ public final class MinecraftWorldView implements IWorldView {
     public boolean canPlaceAt(int x, int y, int z) {
         if (!allowPlace) return false;
         Block b = getBlock(x, y, z);
-        return b == Blocks.air || b.getMaterial().isReplaceable();
+        if (!(b == Blocks.air || b.getMaterial().isReplaceable())) return false;
+        // Bug #12: Never place temporary scaffolding inside an active GhostProjection coordinate!
+        try {
+            if (com.gtnhrts.projection.ProjectionManager.get().getProjection(
+                    new com.gtnhrts.baritone.api.BlockPos3(x, y, z)) != null) {
+                return false;
+            }
+        } catch (Throwable ignored) {}
+        return true;
     }
 
     @Override

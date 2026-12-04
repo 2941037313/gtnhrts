@@ -687,10 +687,17 @@ public final class CameraOrbitService {
                 this.cameraMoveHeartbeatTicks = 0;
             }
         } else if (minecraft != null && minecraft.thePlayer != null) {
-            // Pure client-side camera mode: follow player's anchor smoothly with zero server packets
-            this.anchorX = Math.floor(minecraft.thePlayer.posX) + 0.5D;
-            this.anchorY = minecraft.thePlayer.posY;
-            this.anchorZ = Math.floor(minecraft.thePlayer.posZ) + 0.5D;
+            // Pure client-side camera mode: follow player's anchor smoothly with zero server packets,
+            // EXCEPT when RTS background crafting/building is walking the player while the user is
+            // actively placing projections in BuilderScreen (Bug #17: keep user's 3D viewport steady!).
+            boolean freezeAnchorForBuilder =
+                    (minecraft.currentScreen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen)
+                    && com.gtnhrts.execution.TaskManager.get().isAutoControlActive();
+            if (!freezeAnchorForBuilder) {
+                this.anchorX = Math.floor(minecraft.thePlayer.posX) + 0.5D;
+                this.anchorY = minecraft.thePlayer.posY;
+                this.anchorZ = Math.floor(minecraft.thePlayer.posZ) + 0.5D;
+            }
         }
 
         this.pendingPanX = 0.0F;

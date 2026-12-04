@@ -158,15 +158,19 @@ public final class CraftStationAction implements IExecutionStep {
                 }
 
                 // Fast path: invoke GTNH NEI's native CraftingStationOverlayHandler / DefaultOverlayHandler!
-                // Pulls ALL remaining batches from player inventory AND adjacent Tinkers' chest in 1 atomic NEI call!
+                // Bug #11: Allow NEI transfer even on subsequent batches when a non-consumed GT tool remains in the grid
+                // (NEI DefaultOverlayHandler safely clears & refills up to 64 batches in 1 instant call!).
                 int remainingBatches = Math.max(1, stage.batches - batchesCompleted);
                 if (!triedNeiFillThisBatch && station != null) {
                     triedNeiFillThisBatch = true;
-                    boolean gridAlreadyEmpty = true;
+                    boolean hasNearBreakingToolInGrid = false;
                     for (Slot gs : slots.craftGridSlots) {
-                        if (gs.getHasStack()) { gridAlreadyEmpty = false; break; }
+                        if (gs.getHasStack() && ToolSet1710.isNearBreaking(gs.getStack())) {
+                            hasNearBreakingToolInGrid = true;
+                            break;
+                        }
                     }
-                    if (gridAlreadyEmpty) {
+                    if (!hasNearBreakingToolInGrid) {
                         int transferred = com.gtnhrts.nei.NeiCraftingOverlayHelper.tryFillViaNei(mc, stage.recipe, remainingBatches);
                         if (transferred > 0) {
                             pendingCraftExpectedBatches = Math.min(remainingBatches, transferred);
@@ -185,12 +189,24 @@ public final class CraftStationAction implements IExecutionStep {
                 }
 
                 // Scan all pattern positions and enqueue missing grid slots in grouped NEI-style bursts!
-                boolean hasToolInPattern = false;
+                // Bug #11: When crafting with a GT tool, allow multi-batch shift-click up to the tool's safe durability!
+                int maxSafeToolBatches = remainingBatches;
                 for (IngredientSpec sp : pattern) {
-                    if (sp != null && sp.nonConsumed) { hasToolInPattern = true; break; }
+                    if (sp != null && sp.nonConsumed) {
+                        Slot existingToolSlot = findPlayerOrGridSlotForTool(slots, sp);
+                        if (existingToolSlot != null && existingToolSlot.getHasStack()) {
+                            int safeUses = ToolSet1710.estimateSafeCraftUses(existingToolSlot.getStack());
+                            if (safeUses > 0) {
+                                maxSafeToolBatches = Math.min(maxSafeToolBatches, safeUses);
+                            } else {
+                                maxSafeToolBatches = 1;
+                            }
+                        } else {
+                            maxSafeToolBatches = 1;
+                        }
+                    }
                 }
-                int directBatch = (hasToolInPattern && stage.recipe.primaryOutputCount == 1)
-                        ? 1 : Math.min(remainingBatches, 64);
+                int directBatch = Math.max(1, Math.min(Math.min(remainingBatches, 64), maxSafeToolBatches));
                 int movedThisTick = 0;
                 java.util.Set<Integer> scheduledGridSlots = new java.util.HashSet<>();
                 java.util.Set<Integer> usedPlayerSlots = new java.util.HashSet<>();
@@ -277,11 +293,14 @@ public final class CraftStationAction implements IExecutionStep {
                             srcStack.stackSize, srcStack.getDisplayName());
                     clicker.enqueueMoveExact(open, playerSrc, gridSlot, wantInSlot);
                     scheduledGridSlots.add(targetGridIndex);
+                    usedPlayerSlots.add(playerSrc.slotNumber);
                     movedThisTick++;
-                    if (fillAttempts >= 12) {
-                        clicker.setCooldown(4);
+                    if (fillAttempts >= 16) {
+                        clicker.setCooldown(2);
                     }
-                    return Status.RUNNING;
+                    if (movedThisTick >= 9) {
+                        return Status.RUNNING;
+                    }
                 }
                 if (movedThisTick > 0) {
                     return Status.RUNNING;
@@ -476,6 +495,17 @@ public final class CraftStationAction implements IExecutionStep {
             sb.append(i).append("=").append(gs != null ? (gs.getDisplayName() + "x" + gs.stackSize) : "empty");
         }
         return sb.append("]").toString();
+    }
+
+    private static Slot findPlayerOrGridSlotForTool(ContainerSlotAdapter slots, IngredientSpec spec) {
+        if (slots == null || spec == null) return null;
+        for (Slot gs : slots.craftGridSlots) {
+            ItemStack st = gs.getStack();
+            if (st != null && st.stackSize > 0 && matchesSpec(st, spec) && !ToolSet1710.isNearBreaking(st)) {
+                return gs;
+            }
+        }
+        return findPlayerSlotForSpec(slots, spec);
     }
 
     private static Slot findPlayerSlotForSpec(ContainerSlotAdapter slots, IngredientSpec spec) {

@@ -393,7 +393,8 @@ public final class StorageAccessConfig {
     /** Live check combining range, BLACKLIST/WHITELIST/HYBRID mode, PassiveBlacklistStore, and ProductionLineStore. */
     public synchronized boolean isStorageReadable(BlockPos3 pos, BlockPos3 playerFeet) {
         if (pos == null) return false;
-        boolean isWireless = WorldStation.AE2_WIRELESS_POS.equals(pos);
+        boolean isWireless = WorldStation.AE2_WIRELESS_POS.equals(pos)
+                || WorldStation.isVirtualBackpackPos(pos);
         if (!isWireless && isolatedTestFile == null) {
             if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
                 return false;
@@ -432,9 +433,11 @@ public final class StorageAccessConfig {
         if (pos == null) return false;
         StorageFilterMode m = mode != null ? mode : StorageFilterMode.BLACKLIST;
 
-        if (WorldStation.AE2_WIRELESS_POS.equals(pos)) {
+        if (WorldStation.AE2_WIRELESS_POS.equals(pos)
+                || WorldStation.isVirtualBackpackPos(pos)) {
             if (isBlacklisted) return false;
-            if (m == StorageFilterMode.WHITELIST && !allowAe2WirelessInWhitelistMode) return false;
+            if (WorldStation.AE2_WIRELESS_POS.equals(pos)
+                    && m == StorageFilterMode.WHITELIST && !allowAe2WirelessInWhitelistMode) return false;
             return true;
         }
 

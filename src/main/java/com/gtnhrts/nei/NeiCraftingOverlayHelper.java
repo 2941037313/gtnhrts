@@ -66,83 +66,122 @@ public final class NeiCraftingOverlayHelper {
             java.lang.reflect.Field itemsField = posStackCls.getField("items");
             java.lang.reflect.Field itemField = posStackCls.getField("item");
 
-            // Ensure CraftingStationOverlayHandler has offsetx=5 BEFORE calling canCraft / transferRecipe!
-            if (overlayHandler.getClass().getName().contains("CraftingStationOverlayHandler")) {
-                try {
-                    java.lang.reflect.Field ox = overlayHandler.getClass().getField("offsetx");
-                    ox.setInt(overlayHandler, 5);
-                } catch (Throwable ignored) {}
-            }
+            // Bug #11: Resolve dynamic (offsetx, offsety) from the ACTUAL crafting grid slot 0 coordinates
+            // so Tinkers' Crafting Station with an adjacent chest sidebar (+116px) maps slots accurately!
+            syncOverlayOffsets(overlayHandler, gui);
+
             Method canCraftM = null;
             try {
                 canCraftM = overlayHandler.getClass().getMethod("canCraft", GuiContainer.class, iRecipeHandlerCls, int.class);
             } catch (Throwable ignored) {}
 
-            Object bestHandler = null;
-            int bestIndex = -1;
-            int bestScore = -1;
-
-            for (Object h : handlers) {
-                if (h == null) continue;
-                String hName = h.getClass().getName();
-                // Restrict to standard crafting table handlers (shaped / shapeless)
-                if (!hName.contains("Shaped") && !hName.contains("Shapeless") && !hName.contains("Crafting")) {
-                    continue;
-                }
-                int count = ((Number) numRecipesM.invoke(h)).intValue();
-                for (int r = 0; r < count; r++) {
-                    Object resPs = getResultM.invoke(h, r);
-                    if (resPs == null) continue;
-                    ItemStack resStack = (ItemStack) itemField.get(resPs);
-                    if (resStack == null || !ItemKeyAdapter.stackMatches(resStack, recipe.primaryOutput)) continue;
-
-                    // Verify NEI itself sees ALL ingredients for this exact recipe index in player inventory / adjacent Tinkers' chest!
-                    if (canCraftM != null) {
-                        boolean craftable = Boolean.TRUE.equals(canCraftM.invoke(overlayHandler, gui, h, r));
-                        if (!craftable) continue;
-                    }
-
-                    @SuppressWarnings("unchecked")
-                    List<Object> ingList = (List<Object>) getIngredsM.invoke(h, r);
-                    if (ingList == null || ingList.isEmpty()) continue;
-
-                    int score = scoreIngredientMatch(recipe.craftingGrid, ingList, itemsField);
-                    if (score > bestScore) {
-                        bestScore = score;
-                        bestHandler = h;
-                        bestIndex = r;
-                    }
-                }
-            }
-
-            if (bestHandler == null || bestIndex < 0 || bestScore <= 0) {
-                return 0;
-            }
-
-            int mult = Math.max(1, Math.min(64, desiredBatches));
-            Method transferM = overlayHandler.getClass().getMethod(
-                    "transferRecipe", GuiContainer.class, iRecipeHandlerCls, int.class, int.class);
+            // Bug #11 KILLER FIXES:
+            // (1) Enable BogoSorter's SetCanTakeStack BEFORE calling canCraft() (previously only set before transferRecipe(),
+            //     causing NEI's presenceOverlay() -> slot.canTakeStack() to return false for EVERY slot!).
+            // (2) Temporarily bind mc.currentScreen = gui during canCraft()/transferRecipe() when running headlessly
+            //     inside BuilderScreen/LiquidCommanderScreen/Quest/NEI, because NEI DefaultOverlayHandler.clearIngredients()
+            //     and moveIngredients() abort immediately if (gui.mc.currentScreen != gui)!
             Boolean prevBogo = com.gtnhrts.execution.HeadlessContainerHelper.setBogoCanTakeStack(true);
-            int transferred;
+            net.minecraft.client.gui.GuiScreen prevScreen = mc.currentScreen;
+            boolean swappedScreen = (prevScreen != gui);
+            if (swappedScreen) {
+                mc.currentScreen = gui;
+            }
             try {
-                transferred = ((Number) transferM.invoke(overlayHandler, gui, bestHandler, bestIndex, mult)).intValue();
+                Object bestHandler = null;
+                int bestIndex = -1;
+                int bestScore = -1;
+
+                for (Object h : handlers) {
+                    if (h == null) continue;
+                    String hName = h.getClass().getName();
+                    // Restrict to standard crafting table handlers (shaped / shapeless)
+                    if (!hName.contains("Shaped") && !hName.contains("Shapeless") && !hName.contains("Crafting")) {
+                        continue;
+                    }
+                    int count = ((Number) numRecipesM.invoke(h)).intValue();
+                    for (int r = 0; r < count; r++) {
+                        Object resPs = getResultM.invoke(h, r);
+                        if (resPs == null) continue;
+                        ItemStack resStack = (ItemStack) itemField.get(resPs);
+                        if (resStack == null || !ItemKeyAdapter.stackMatches(resStack, recipe.primaryOutput)) continue;
+
+                        // Verify NEI itself sees ALL ingredients for this exact recipe index in player inventory / adjacent Tinkers' chest!
+                        if (canCraftM != null) {
+                            boolean craftable = Boolean.TRUE.equals(canCraftM.invoke(overlayHandler, gui, h, r));
+                            if (!craftable) continue;
+                        }
+
+                        @SuppressWarnings("unchecked")
+                        List<Object> ingList = (List<Object>) getIngredsM.invoke(h, r);
+                        if (ingList == null || ingList.isEmpty()) continue;
+
+                        int score = scoreIngredientMatch(recipe.craftingGrid, ingList, itemsField);
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestHandler = h;
+                            bestIndex = r;
+                        }
+                    }
+                }
+
+                if (bestHandler == null || bestIndex < 0 || bestScore <= 0) {
+                    return 0;
+                }
+
+                int mult = Math.max(1, Math.min(64, desiredBatches));
+                Method transferM = overlayHandler.getClass().getMethod(
+                        "transferRecipe", GuiContainer.class, iRecipeHandlerCls, int.class, int.class);
+                int transferred = ((Number) transferM.invoke(overlayHandler, gui, bestHandler, bestIndex, mult)).intValue();
+                if (transferred > 0 && hasAnyCraftingGridItem(gui)) {
+                    GtnhRtsMod.LOG.info("[NeiCraftingOverlay] NEI {} transferred {}x {} into {}",
+                            overlayHandler.getClass().getSimpleName(), transferred,
+                            recipe.primaryOutput.displayName, gui.getClass().getSimpleName());
+                    return transferred;
+                }
+                return 0;
             } finally {
+                if (swappedScreen) {
+                    mc.currentScreen = prevScreen;
+                }
                 if (prevBogo != null && !prevBogo) {
                     com.gtnhrts.execution.HeadlessContainerHelper.setBogoCanTakeStack(false);
                 }
             }
-            if (transferred > 0 && hasAnyCraftingGridItem(gui)) {
-                GtnhRtsMod.LOG.info("[NeiCraftingOverlay] NEI {} transferred {}x {} into {}",
-                        overlayHandler.getClass().getSimpleName(), transferred,
-                        recipe.primaryOutput.displayName, gui.getClass().getSimpleName());
-                return transferred;
-            }
-            return 0;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.debug("[NeiCraftingOverlay] Native NEI overlay fallback for {}: {}",
                     recipe.primaryOutput.displayName, t.getMessage());
             return 0;
         }
+    }
+
+    private static void syncOverlayOffsets(Object overlayHandler, GuiContainer gui) {
+        if (overlayHandler == null || gui == null || gui.inventorySlots == null) return;
+        try {
+            int minX = Integer.MAX_VALUE;
+            int minY = Integer.MAX_VALUE;
+            for (Object obj : gui.inventorySlots.inventorySlots) {
+                if (!(obj instanceof net.minecraft.inventory.Slot)) continue;
+                net.minecraft.inventory.Slot s = (net.minecraft.inventory.Slot) obj;
+                if (s.inventory instanceof net.minecraft.inventory.InventoryCrafting) {
+                    if (s.xDisplayPosition < minX) minX = s.xDisplayPosition;
+                    if (s.yDisplayPosition < minY) minY = s.yDisplayPosition;
+                }
+            }
+            if (minX < Integer.MAX_VALUE && minY < Integer.MAX_VALUE) {
+                // NEI crafting PositionedStack top-left slot is at relx=25, rely=6
+                int computedOx = minX - 25;
+                int computedOy = minY - 6;
+                try {
+                    java.lang.reflect.Field ox = overlayHandler.getClass().getField("offsetx");
+                    ox.setInt(overlayHandler, computedOx);
+                } catch (Throwable ignored) {}
+                try {
+                    java.lang.reflect.Field oy = overlayHandler.getClass().getField("offsety");
+                    oy.setInt(overlayHandler, computedOy);
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static boolean hasAnyCraftingGridItem(GuiContainer gui) {
@@ -158,6 +197,16 @@ public final class NeiCraftingOverlayHelper {
     }
 
     private static Object resolveOverlayHandler(GuiContainer gui) {
+        // First ask NEI's RecipeInfo registry for the exact registered handler of this GUI (handles Tinkers, Avaritia, etc.)
+        try {
+            Class<?> recipeInfoCls = Class.forName("codechicken.nei.recipe.RecipeInfo");
+            Method getOverlayM = recipeInfoCls.getMethod("getOverlayHandler", GuiContainer.class, String.class);
+            Object reg = getOverlayM.invoke(null, gui, "crafting");
+            if (reg != null) {
+                return reg;
+            }
+        } catch (Throwable ignored) {}
+
         try {
             // Prefer Tinkers' Construct CraftingStationOverlayHandler when CraftingStationContainer is open!
             if (gui.inventorySlots != null

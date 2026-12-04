@@ -183,6 +183,17 @@ public final class HeadlessContainerHelper {
     }
 
     /**
+     * True when the player is viewing ANY user-interactive screen (RTS screens, NEI/Inventory,
+     * BetterQuesting/quest screens, mod GUIs) that should NOT be forcibly closed or overwritten
+     * when RTS automation opens/closes a server container in the background (Bug #1).
+     */
+    public static boolean isHeadlessHostScreen(Minecraft mc) {
+        if (mc == null || mc.currentScreen == null) return false;
+        if (isInRtsScreen(mc)) return true;
+        return com.gtnhrts.client.AutoInputGuard.isUserInteractiveGui(mc, mc.currentScreen);
+    }
+
+    /**
      * True ONLY when a genuine server-backed container (Chest, Machine, Workbench, Hatch, etc.)
      * is currently open — strictly excludes both {@code inventoryContainer} and {@link BuilderScreen}'s
      * local dummy container ({@code windowId == 0}).
@@ -340,7 +351,7 @@ public final class HeadlessContainerHelper {
             return;
         }
 
-        if (isInRtsScreen(mc)) {
+        if (isHeadlessHostScreen(mc)) {
             int wid = open.windowId;
             try {
                 if (mc.thePlayer.sendQueue != null) {
@@ -359,9 +370,11 @@ public final class HeadlessContainerHelper {
             try {
                 mc.thePlayer.inventory.setItemStack(null);
             } catch (Throwable ignored) {}
-            // Restore BuilderScreen's local dummy container (windowId == 0) so NEI & BuilderScreen stay intact
-            Container rtsDummy = ((GuiContainer) mc.currentScreen).inventorySlots;
-            mc.thePlayer.openContainer = rtsDummy != null ? rtsDummy : mc.thePlayer.inventoryContainer;
+            // Restore the host screen's local container (or inventoryContainer) so NEI/Quest/Mod/RTS GUI stays intact
+            Container hostContainer = (mc.currentScreen instanceof GuiContainer)
+                    ? ((GuiContainer) mc.currentScreen).inventorySlots
+                    : mc.thePlayer.inventoryContainer;
+            mc.thePlayer.openContainer = hostContainer != null ? hostContainer : mc.thePlayer.inventoryContainer;
             return;
         }
 
@@ -409,9 +422,9 @@ public final class HeadlessContainerHelper {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null) return;
 
-        // If the user is leaving an RTS dummy-container screen (BuilderScreen or LiquidCommanderScreen)
-        // for null, pause menu, or switching between RTS screens, cleanly close any hidden server container.
-        if (isInRtsScreen(mc) && event.gui != mc.currentScreen
+        // If the user is leaving a headless-host screen while a hidden server container is attached,
+        // cleanly close the hidden server container when returning to world / switching non-container screens.
+        if (isHeadlessHostScreen(mc) && activeHeadlessGui != null && event.gui != mc.currentScreen
                 && (event.gui == null
                 || !(event.gui instanceof GuiContainer)
                 || event.gui instanceof BuilderScreen
@@ -452,7 +465,7 @@ public final class HeadlessContainerHelper {
             return;
         }
 
-        if (!isInRtsScreen(mc)) return;
+        if (!isHeadlessHostScreen(mc)) return;
 
         // Close any previous hidden GUI cleanly before binding the new container
         if (activeHeadlessGui != null && activeHeadlessGui != incoming) {

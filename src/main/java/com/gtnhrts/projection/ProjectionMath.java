@@ -101,7 +101,7 @@ public final class ProjectionMath {
         return hitDot >= 0.25 || (sideHit == faceOrdinal && hitDot >= 0.20);
     }
 
-    /** Pure reach & non-overlap predicate for Baritone {@code GoalPlaceBlock}. */
+    /** Pure reach & non-overlap predicate for Baritone {@code GoalPlaceBlock} (Bug #12: allow dy=-4..2 from ground reach). */
     public static boolean isInPlaceGoal(int targetX, int targetY, int targetZ,
                                         int prefDx, int prefDz,
                                         int px, int py, int pz) {
@@ -112,8 +112,13 @@ public final class ProjectionMath {
         if (dx == 0 && dz == 0 && (dy == 0 || dy == -1)) {
             return false;
         }
-        int distSq = dx * dx + dy * dy + dz * dz;
-        if (distSq < 1 || distSq > 10 || dy < -2 || dy > 2) {
+        if (dy < -4 || dy > 2) {
+            return false;
+        }
+        // Eye-to-target distance check (player eye is at py + 1.62; vanilla reach is ~4.5, keep 4.0 margin -> 16.0)
+        double eyeDy = (py + 1.62) - (targetY + 0.5);
+        double eyeDistSq = dx * dx + eyeDy * eyeDy + dz * dz;
+        if (eyeDistSq < 0.75 || eyeDistSq > 16.0) {
             return false;
         }
         if (prefDx != 0 || prefDz != 0) {

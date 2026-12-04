@@ -46,6 +46,7 @@ public final class BlockPlaceAction implements IExecutionStep {
     private Phase phase = Phase.INIT;
     private boolean triedRelaxedSide;
     private boolean triedTightVantage;
+    private boolean triedScaffoldPath;
     private int placeRetries;
     private int swapRetries;
     private int verifyTicks;
@@ -148,6 +149,12 @@ public final class BlockPlaceAction implements IExecutionStep {
                             return Status.RUNNING;
                         }
                     }
+                    if (!triedScaffoldPath && com.gtnhrts.baritone.pathing.PathExecutor.hasScaffoldBlock(mc)) {
+                        // Bug #12: Target is elevated or unreachable on foot -> retry with automatic pillaring/scaffolding!
+                        triedScaffoldPath = true;
+                        BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN), false, true);
+                        return Status.RUNNING;
+                    }
                     failureReason = RtsI18n.trf("gtnhrts.place.out_of_reach",
                             "Arrived near (%d,%d,%d) but cannot reach placement face", pos.x, pos.y, pos.z);
                     return Status.FAILED;
@@ -156,6 +163,12 @@ public final class BlockPlaceAction implements IExecutionStep {
                     if (!triedRelaxedSide && projection.getDesiredFacing() != ForgeDirection.UNKNOWN) {
                         triedRelaxedSide = true;
                         BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN));
+                        return Status.RUNNING;
+                    }
+                    if (!triedScaffoldPath && com.gtnhrts.baritone.pathing.PathExecutor.hasScaffoldBlock(mc)) {
+                        // Bug #12: Normal walking path failed -> automatically pillar/scaffold up to reach target!
+                        triedScaffoldPath = true;
+                        BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN), false, true);
                         return Status.RUNNING;
                     }
                     failureReason = RtsI18n.trf("gtnhrts.place.path_failed",
@@ -356,7 +369,7 @@ public final class BlockPlaceAction implements IExecutionStep {
         int bestDistSq = Integer.MAX_VALUE;
         for (int dx = -3; dx <= 3; dx++) {
             for (int dz = -3; dz <= 3; dz++) {
-                for (int dy = -2; dy <= 2; dy++) {
+                for (int dy = -4; dy <= 2; dy++) {
                     int sx = targetPos.x + dx;
                     int sy = targetPos.y + dy;
                     int sz = targetPos.z + dz;

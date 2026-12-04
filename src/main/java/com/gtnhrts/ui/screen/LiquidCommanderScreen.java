@@ -2128,7 +2128,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     @Override public void run() { cr.adjustQueueCount(qe.index, -1); lastSnapshotMs = 0L; }
                 });
                 ui.drawIconButton(x + rowW - 150, ry + 8, 30, 28, RtsIcons.Icon.PLUS, "ghost", mx, my, new Runnable() {
-                    @Override public void run() { cr.adjustQueueCount(qe.index, 1); lastSnapshotMs = 0L; }
+                    @Override
+                    public void run() {
+                        if (isShiftKeyDown()) {
+                            openQuantityPicker(qe.target, qe.iconStack, null);
+                        } else {
+                            cr.adjustQueueCount(qe.index, 1);
+                            lastSnapshotMs = 0L;
+                        }
+                    }
                 });
                 ui.drawIconTextButton(x + rowW - 114, ry + 8, 66, 28, RtsIcons.Icon.PLAY, "生产", "primary", mx, my, new Runnable() {
                     @Override public void run() { showToast(cr.startQueueEntry(qe.index).message); lastSnapshotMs = 0L; }
@@ -2145,11 +2153,28 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
         } else if ("tree".equals(craftSubTab)) {
             // Integrated TRM-UI Hierarchical Production Recipe Tree (replaces deleted legacy RtsCommanderGui Tree tab!)
+            // Bug #4: Also fall back to ProductionQueue.getLastDiagnosticEntry() when a missing-material craft
+            // failed and was pulled straight into the Recipe Tree so the player sees every missing leaf!
             CraftingUiApi.QueueEntrySnapshot sel = null;
             for (CraftingUiApi.QueueEntrySnapshot qe : cachedQueueEntries) {
                 if (qe.selected) { sel = qe; break; }
             }
             if (sel == null && !cachedQueueEntries.isEmpty()) sel = cachedQueueEntries.get(0);
+            final com.gtnhrts.recipe.ProductionQueue.QueueEntry diagEntry =
+                    com.gtnhrts.recipe.ProductionQueue.get().getLastDiagnosticEntry();
+            boolean useDiagnostic = (diagEntry != null && diagEntry.getLastPlan() != null
+                    && diagEntry.getLastPlan().rootTree != null)
+                    && (sel == null || sel.lastPlan == null || sel.lastPlan.rootTree == null
+                    || (sel.lastPlan.success && !diagEntry.getLastPlan().success));
+            final com.gtnhrts.recipe.ProductionPlan activeTreePlan = useDiagnostic
+                    ? diagEntry.getLastPlan()
+                    : (sel != null ? sel.lastPlan : null);
+            final String activeTreeName = useDiagnostic
+                    ? (diagEntry.target != null ? diagEntry.target.displayName : "?")
+                    : (sel != null ? sel.displayName : "");
+            final int activeTreeCount = useDiagnostic
+                    ? diagEntry.getCount()
+                    : (sel != null ? sel.count : 0);
 
             ui.drawIconTextButton(x, by, 118, 32, RtsIcons.Icon.RESUME, "重扫并规划", "ghost", mx, my, new Runnable() {
                 @Override
@@ -2161,7 +2186,25 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }, null);
             final CraftingUiApi.QueueEntrySnapshot targetEntry = sel;
-            if (targetEntry != null) {
+            if (useDiagnostic) {
+                ui.drawIconTextButton(x + 126, by, 134, 32, RtsIcons.Icon.PLAY, "重试此缺料项", "primary", mx, my, new Runnable() {
+                    @Override
+                    public void run() {
+                        com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
+                        UiActionResult r = cr.enqueueOrStart(diagEntry.target, diagEntry.getIconStack(), diagEntry.getCount(), null);
+                        showToast(r != null ? r.message : "已重试规划");
+                        lastSnapshotMs = 0L;
+                    }
+                }, null);
+                ui.drawIconTextButton(x + 268, by, 98, 32, RtsIcons.Icon.CLOSE, "关闭诊断", "ghost", mx, my, new Runnable() {
+                    @Override
+                    public void run() {
+                        com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
+                        cachedFlatTreeRoot = null;
+                        lastSnapshotMs = 0L;
+                    }
+                }, null);
+            } else if (targetEntry != null) {
                 ui.drawIconTextButton(x + 126, by, 126, 32, RtsIcons.Icon.PLAY, "立即启动此项", "primary", mx, my, new Runnable() {
                     @Override public void run() { showToast(cr.startQueueEntry(targetEntry.index).message); lastSnapshotMs = 0L; }
                 }, null);
@@ -2170,19 +2213,19 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int treeY = by + 42;
             int treeH = Math.max(120, (y + h) - treeY);
             ui.drawCard(x, treeY, w, treeH, false);
-            if (sel == null || sel.lastPlan == null || sel.lastPlan.rootTree == null) {
+            if (activeTreePlan == null || activeTreePlan.rootTree == null) {
                 fBold.draw("尚未选中可展开的规划配方树", x + 18, treeY + 18, pal.ink);
                 fSub.draw("请先在「生产队列」或 NEI 栏添加目标物品，再点击上方「重扫并规划」展开多阶段依赖树。", x + 18, treeY + 42, pal.muted);
             } else {
-                if (cachedFlatTreeRoot != sel.lastPlan.rootTree) {
-                    cachedFlatTreeRoot = sel.lastPlan.rootTree;
+                if (cachedFlatTreeRoot != activeTreePlan.rootTree) {
+                    cachedFlatTreeRoot = activeTreePlan.rootTree;
                     List<Object[]> built = new ArrayList<>();
-                    flattenTreeNodes(sel.lastPlan.rootTree, 0, built);
+                    flattenTreeNodes(activeTreePlan.rootTree, 0, built);
                     cachedFlatTree = built;
                 }
                 List<Object[]> flat = cachedFlatTree;
-                fBold.draw(fBold.trim("依赖树：" + sel.displayName + " ×" + sel.count + " · " + sel.lastPlan.summary, w - 36),
-                        x + 16, treeY + 12, sel.lastPlan.success ? pal.trmOk() : pal.trmWarn());
+                fBold.draw(fBold.trim("依赖树：" + activeTreeName + " ×" + activeTreeCount + " · " + activeTreePlan.summary, w - 36),
+                        x + 16, treeY + 12, activeTreePlan.success ? pal.trmOk() : pal.trmDanger());
                 int listTop = treeY + 38;
                 int listH = Math.max(60, treeH - 46);
                 int rowH = 44;
@@ -2260,7 +2303,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 fBold.draw(fBold.trim(it.displayName, Math.max(80, rowW - 240)), x + 44, ry + 7, pal.ink);
                 fSub.draw("当前库存：" + it.stock + " · " + (it.craftable ? "可自动合成" : (sq.isEmpty() ? "已索引库存" : "仅存储")), x + 44, ry + 24, pal.muted);
                 ui.drawIconTextButton(x + rowW - 170, ry + 7, 78, 28, RtsIcons.Icon.PLUS, "入队", "primary", mx, my, new Runnable() {
-                    @Override public void run() { int idx = cr.addToQueue(it.key, 1); lastSnapshotMs = 0L; showToast("已加入队列 #" + (idx + 1) + "：" + it.displayName); }
+                    @Override
+                    public void run() {
+                        if (isShiftKeyDown()) {
+                            int idx = cr.addToQueue(it.key, 1);
+                            lastSnapshotMs = 0L;
+                            showToast("已加入队列 #" + (idx + 1) + "：" + it.displayName);
+                        } else {
+                            openQuantityPicker(it.key, it.iconStack, null);
+                        }
+                    }
                 }, null);
                 ui.drawIconTextButton(x + rowW - 84, ry + 7, 74, 28, RtsIcons.Icon.STORAGE, "提取", "ghost", mx, my, new Runnable() {
                     @Override public void run() { showToast(cr.fetchFromStorage(it.key, 16).message); }
@@ -3126,9 +3178,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         int stopKeyCode = com.gtnhrts.client.RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
         if (stopKeyCode != 0 && keyCode == stopKeyCode && !isCtrlKeyDown()) {
-            RtsUiApi.get().stopAll(false);
-            MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已停止", "err");
-            showToast("已触发一键急停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]");
+            if (isShiftKeyDown()) {
+                RtsUiApi.get().stopAll(false);
+                MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已强制停止", "err");
+                showToast("已触发一键急停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]");
+            } else {
+                String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
+                if (msg != null && !msg.isEmpty()) showToast(msg);
+            }
             lastSnapshotMs = 0L;
             return;
         }

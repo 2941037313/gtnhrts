@@ -92,9 +92,15 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().open(key, outStack, machineId);
     }
 
-    private static LiquidCommanderScreen openRtsRecipeTreeScreen(Minecraft mc) {
+    public static LiquidCommanderScreen openRtsRecipeTreeScreen(Minecraft mc) {
+        if (mc == null) return null;
         if (com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get().isEnabled()) {
             com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get().setLocalCameraEnabled(false, false);
+        }
+        if (mc.currentScreen instanceof LiquidCommanderScreen) {
+            LiquidCommanderScreen existing = (LiquidCommanderScreen) mc.currentScreen;
+            existing.openCraftingSubTab("tree");
+            return existing;
         }
         LiquidCommanderScreen screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
         screen.openCraftingSubTab("tree");
@@ -156,6 +162,12 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     public static ItemStack extractPrimaryOutput(RecipeHandlerRef ref) {
         if (ref == null || ref.handler == null || isBlockRendererMultiblockHandler(ref.handler)) return null;
         try {
+            // Bug #2: Chisel NEI RecipeHandlerChisel displays the whole carving group in getOtherStacks()
+            // and stores the specifically looked-up variant's slot coordinates in CachedChiselRecipe.focus!
+            ItemStack chiselFocused = tryExtractFocusedChiselOutput(ref);
+            if (chiselFocused != null) {
+                return chiselFocused;
+            }
             PositionedStack res = ref.handler.getResultStack(ref.recipeIndex);
             if (res != null && res.items != null) {
                 for (ItemStack st : res.items) {
@@ -298,8 +310,44 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         } catch (LinkageError | RuntimeException ignored) {}
     }
 
+    private static ItemStack tryExtractFocusedChiselOutput(RecipeHandlerRef ref) {
+        if (ref == null || ref.handler == null) return null;
+        String cls = ref.handler.getClass().getName();
+        if (!cls.contains("RecipeHandlerChisel")) return null;
+        try {
+            if (!(ref.handler instanceof codechicken.nei.recipe.TemplateRecipeHandler)) return null;
+            codechicken.nei.recipe.TemplateRecipeHandler trh = (codechicken.nei.recipe.TemplateRecipeHandler) ref.handler;
+            if (trh.arecipes == null || ref.recipeIndex < 0 || ref.recipeIndex >= trh.arecipes.size()) return null;
+            Object cached = trh.arecipes.get(ref.recipeIndex);
+            if (cached == null) return null;
+            java.lang.reflect.Field fFocus = cached.getClass().getField("focus");
+            Object focusObj = fFocus.get(cached);
+            if (focusObj instanceof java.awt.Point) {
+                java.awt.Point pt = (java.awt.Point) focusObj;
+                List<PositionedStack> others = ref.handler.getOtherStacks(ref.recipeIndex);
+                if (others != null) {
+                    for (PositionedStack ps : others) {
+                        if (ps == null || ps.items == null || ps.items.length == 0) continue;
+                        if (Math.abs(ps.relx - (pt.x + 1)) <= 2 && Math.abs(ps.rely - (pt.y + 1)) <= 2) {
+                            ItemStack st = ps.item != null ? ps.item : ps.items[0];
+                            if (st != null && !isDummyBlockRendererStack(st)) {
+                                return st.copy();
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     public static String resolveMachineId(IRecipeHandler handler) {
         if (handler == null || isBlockRendererMultiblockHandler(handler)) return "";
+        String handlerCls = handler.getClass().getName();
+        if (handlerCls.contains("RecipeHandlerChisel")
+                || handlerCls.toLowerCase(java.util.Locale.ROOT).contains(".chisel.")) {
+            return "chisel:chisel";
+        }
         if (handler instanceof FurnaceRecipeHandler) {
             return "vanilla:furnace";
         }

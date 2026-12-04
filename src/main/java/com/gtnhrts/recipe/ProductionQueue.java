@@ -118,6 +118,13 @@ public final class ProductionQueue {
     /** Set when user clicks a node in the RTS Recipe Tree to pick an alternate recipe in NEI. */
     private ItemKey pendingResolutionKey;
     private ItemStack pendingResolutionStack;
+
+    /**
+     * Snapshot of the most recent failed/missing-material production plan so the Recipe Tree tab
+     * can open immediately and show exactly which materials or stations are missing even if the
+     * unplannable entry was removed from the active queue (Bug #4).
+     */
+    private QueueEntry lastDiagnosticEntry;
     private long pendingResolutionStartedAtMs;
     private boolean pendingResolutionGuiSeen;
 
@@ -310,6 +317,21 @@ public final class ProductionQueue {
 
     public boolean isResolvingRecipe() {
         return pendingResolutionKey != null;
+    }
+
+    public void setLastDiagnosticPlan(QueueEntry source, ProductionPlan plan) {
+        if (source == null || source.target == null || plan == null) return;
+        QueueEntry copy = new QueueEntry(source.target, source.getIconStack(), source.getCount());
+        copy.setLastPlan(plan);
+        this.lastDiagnosticEntry = copy;
+    }
+
+    public QueueEntry getLastDiagnosticEntry() {
+        return lastDiagnosticEntry;
+    }
+
+    public void clearLastDiagnosticPlan() {
+        this.lastDiagnosticEntry = null;
     }
 
     public void clearPendingResolution() {

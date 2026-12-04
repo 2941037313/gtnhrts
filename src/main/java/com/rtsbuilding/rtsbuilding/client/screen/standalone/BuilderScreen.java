@@ -500,7 +500,11 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
             this.legacyDragLastY = Double.NaN;
         }
         // Forward to GuiContainer.mouseMovedOrUp so NEI's overrideMouseUp -> NeiBridge.onMouseUp fires!
-        if (!this.blueprintNameWindowPanel.isOpen()) {
+        // Bug #17: Guard against accidental -999 cursor drop when headless background crafting holds a stack.
+        boolean headlessCursorBusy = com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(this.mc)
+                && this.mc != null && this.mc.thePlayer != null
+                && this.mc.thePlayer.inventory.getItemStack() != null;
+        if (!this.blueprintNameWindowPanel.isOpen() && !headlessCursorBusy) {
             super.mouseMovedOrUp(mouseX, mouseY, button);
         }
     }
@@ -618,10 +622,11 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
     }
     @Override
     public void handleKeyboardInput() {
-        int keyCode = Keyboard.getEventKey() == Keyboard.KEY_NONE
-                ? Keyboard.getEventCharacter() + 256
-                : Keyboard.getEventKey();
-        if (Keyboard.getEventKeyState()) {
+        int rawKey = Keyboard.getEventKey();
+        char rawChar = Keyboard.getEventCharacter();
+        int keyCode = rawKey == Keyboard.KEY_NONE ? rawChar + 256 : rawKey;
+        if (Keyboard.getEventKeyState()
+                || (rawKey == Keyboard.KEY_NONE && Character.isDefined(rawChar) && rawChar != '\0')) {
             super.handleKeyboardInput();
         } else {
             keyReleased(keyCode, 0, 0);
@@ -719,6 +724,46 @@ static boolean hasRecipeViewerLoaded() {
         RtsCullingClientState.syncForCurrentWorld();
         RtsCullingClientState.setActiveManager(this.cullingManager);
         return this.cullingManager.addBoxDirect(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /** Returns all currently active 3D culling boxes (Bug #16: per-region restore). */
+    public java.util.List<com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox> getCullingBoxes() {
+        return new java.util.ArrayList<>(this.cullingManager.boxes());
+    }
+
+    /** Removes a single culling box by ID and rebuilds only its affected chunks (Bug #16). */
+    public boolean removeCullingBox(int boxId) {
+        boolean removed = this.cullingManager.removeBoxById(boxId);
+        com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingManager activeMgr =
+                RtsCullingClientState.activeManager();
+        if (!removed && activeMgr != null && activeMgr != this.cullingManager) {
+            removed = activeMgr.removeBoxById(boxId);
+        }
+        return removed;
+    }
+
+    /** Reveals a single hidden block inside any culling box under the cursor (Bug #16). */
+    public BlockPos revealCulledBlockAtCursor() {
+        RayTraceResult hit = this.cursorPicker.pickBlockHitIgnoringRangeCulling(false);
+        if (hit == null || hit.getBlockPos() == null) return null;
+        BlockPos pos = hit.getBlockPos();
+        if (!this.cullingManager.shouldCullWorldBlock(pos.getX(), pos.getY(), pos.getZ())) return null;
+        this.cullingManager.revealWorldBlock(pos);
+        com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingManager activeMgr =
+                RtsCullingClientState.activeManager();
+        if (activeMgr != null && activeMgr != this.cullingManager) {
+            activeMgr.revealWorldBlock(pos);
+        }
+        return pos;
+    }
+
+    /** Picks the nearest hidden culling box under the current 3D cursor ray (Bug #16). */
+    public com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox pickCullingBoxAtCursor() {
+        if (this.mc == null || this.mc.renderViewEntity == null) return null;
+        com.rtsbuilding.rtsbuilding.platform.math.Vec3d origin = this.cursorPicker.currentRayOrigin();
+        com.rtsbuilding.rtsbuilding.platform.math.Vec3d dir = this.cursorPicker.computeCursorRayDirection();
+        if (origin == null || dir == null) return null;
+        return this.cullingManager.pickBoxAtRay(origin, dir, 128.0D);
     }
 
     /** Returns the number of currently active 3D culling boxes in this world/dimension. */

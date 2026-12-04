@@ -816,15 +816,18 @@ public final class GtMachineInspector {
     }
 
     /**
-     * Checks whether a GT Steam singleblock is severely underpowered (installed boiler L/t < machine demand)
-     * so ProductionPlanner avoids dispatching jobs that would starve and continuously restart the machine.
+     * Checks whether a GT Steam singleblock is definitively unusable (e.g. paused, exhaust vent blocked,
+     * or verified empty buffer on integrated server).
+     * <p>Bug #18 / #19: NEVER disable a Steam Alloy Smelter or Forge Hammer merely because continuous
+     * rated boiler L/t is below 32/64 L/t — GT Steam machines carry a 16,000 L internal steam tank and
+     * may be fed by Railcraft boilers, steam tanks, or distant boilers connected via pipes. Multi-machine
+     * concurrency is still governed by {@link #canDispatchWithinPowerBudget}.
      */
     public static boolean isSteamMachineUnderpowered(WorldStation st, PowerBudget budget) {
         if (st == null || budget == null) return false;
         int demand = estimateSteamDemandLt(st);
         if (demand <= 0) return false;
-        if (budget.ratedSteamGenLt < demand) return true;
-        return budget.unpressurizedSteamMachines != null && budget.unpressurizedSteamMachines.contains(st.pos);
+        return WorldStation.isSteamMachineUnderpoweredPure(st, budget.ratedSteamGenLt, budget.unpressurizedSteamMachines);
     }
 
     /** Scans loaded client chunks around {@code center} for GT Boilers, Generators, Battery Buffers, and Consumers. */
@@ -856,17 +859,46 @@ public final class GtMachineInspector {
                     @SuppressWarnings("unchecked")
                     java.util.Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
                     for (TileEntity te : tes) {
-                        if (te == null || te.isInvalid() || !(te instanceof IGregTechTileEntity)) continue;
+                        if (te == null || te.isInvalid()) continue;
                         BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
                         if (p.distSq(center) > rSq) continue;
+                        if (!(te instanceof IGregTechTileEntity)) {
+                            // Bug #18/#19: Also recognize Railcraft boilers & Steam storage tanks in power budget!
+                            String teCls = te.getClass().getSimpleName();
+                            if (teCls.contains("TileBoilerFirebox")) {
+                                boilers++;
+                                activeBoilers++;
+                                ratedSteamGen += 180;
+                                activeSteamGen += 180;
+                            } else if (te instanceof net.minecraftforge.fluids.IFluidHandler) {
+                                try {
+                                    net.minecraftforge.fluids.FluidTankInfo[] infos =
+                                            ((net.minecraftforge.fluids.IFluidHandler) te).getTankInfo(net.minecraftforge.common.util.ForgeDirection.UNKNOWN);
+                                    if (infos != null) {
+                                        for (net.minecraftforge.fluids.FluidTankInfo info : infos) {
+                                            if (info != null && info.fluid != null && info.fluid.amount >= 1000
+                                                    && info.fluid.getFluid() != null
+                                                    && info.fluid.getFluid().getName() != null
+                                                    && info.fluid.getFluid().getName().toLowerCase(java.util.Locale.ROOT).contains("steam")) {
+                                                ratedSteamGen += 64;
+                                                activeSteamGen += 64;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                            continue;
+                        }
                         IGregTechTileEntity gte = (IGregTechTileEntity) te;
                         IMetaTileEntity mte = gte.getMetaTileEntity();
                         if (mte == null) continue;
                         String cls = mte.getClass().getSimpleName();
                         int mteId = gte.getMetaTileID();
 
-                        // 1. GT Boilers (singleblock & large multiblock)
-                        if (cls.startsWith("MTEBoiler") || cls.startsWith("MTELargeBoiler")) {
+                        // 1. GT Boilers (singleblock, thermal, GT++, & large multiblock)
+                        if (cls.startsWith("MTEBoiler") || cls.startsWith("MTELargeBoiler")
+                                || cls.startsWith("MTEThermalBoiler") || cls.startsWith("MTEAdvancedBoiler")) {
                             boilers++;
                             int rate = ratedBoilerSteamLt(cls, mteId);
                             ratedSteamGen += rate;

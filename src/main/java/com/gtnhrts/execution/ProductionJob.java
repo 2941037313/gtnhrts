@@ -103,9 +103,39 @@ public final class ProductionJob {
     private int idleZeroRunningTicks;
     private int idleFinishedRunningTicks;
     private boolean pauseNewDispatches;
+    /** Bug #15: User explicitly paused via F6 / KEY_STOP_ALL (keeps running furnaces alive, resumes on next F6). */
+    private boolean userPaused;
+    /** Bug #15: Auto-suspended while waiting for furnace/machine smelting so player regains full control until ready. */
+    private boolean furnaceSuspended;
+    private boolean furnaceReadyNotified;
+    private int furnaceWaitIdleTicks;
+    private int consecutiveZeroFetchTicks;
     private BlockPos3 openCraftingStationPos;
     private State state = State.RUNNING;
     private String failureReason = "";
+
+    /**
+     * Pure-Java headless-testable state machine for Bug #15 (furnace suspend & completion reminder + F6 toggle).
+     */
+    public static final class FurnaceSuspendPolicy {
+        public static final int MIN_SUSPEND_REMAINING_TICKS = 60;
+        public static final int IDLE_WAIT_CONFIRM_TICKS = 5;
+
+        private FurnaceSuspendPolicy() {}
+
+        public static boolean shouldAutoSuspendForFurnace(boolean hasActiveStep,
+                                                          boolean hasRunningFurnaceOrSmelter,
+                                                          long maxRemainingTicks,
+                                                          int idleWaitTicks) {
+            return !hasActiveStep && hasRunningFurnaceOrSmelter
+                    && maxRemainingTicks >= MIN_SUSPEND_REMAINING_TICKS
+                    && idleWaitTicks >= IDLE_WAIT_CONFIRM_TICKS;
+        }
+
+        public static boolean isCookingComplete(boolean hasAnyStillWorking) {
+            return !hasAnyStillWorking;
+        }
+    }
 
     public void setPauseNewDispatches(boolean pause) {
         this.pauseNewDispatches = pause;
@@ -113,6 +143,48 @@ public final class ProductionJob {
 
     public boolean isPauseNewDispatches() {
         return pauseNewDispatches;
+    }
+
+    /** True when the player paused via F6 or the job auto-suspended waiting for furnace smelting (Bug #15). */
+    public boolean isPausedOrSuspended() {
+        return state == State.RUNNING && (userPaused || furnaceSuspended);
+    }
+
+    public boolean isUserPaused() {
+        return userPaused;
+    }
+
+    public boolean isFurnaceSuspended() {
+        return furnaceSuspended;
+    }
+
+    public boolean isFurnaceReadyForResume() {
+        return furnaceSuspended && furnaceReadyNotified;
+    }
+
+    /** Pauses active movement/GUI actions without discarding progress or in-flight furnaces (Bug #15). */
+    public void pauseByUser(Minecraft mc) {
+        if (state != State.RUNNING) return;
+        userPaused = true;
+        if (activeStep != null) {
+            activeStep.cancel(mc);
+            activeStep = null;
+            activeStepStageIdx = -1;
+            activeStepIsLoad = false;
+            activeStepIsCollect = false;
+        }
+        closeOpenCraftingStationIfAny(mc);
+        highlightedTarget = null;
+        com.gtnhrts.baritone.BaritoneEngine.get().cancel();
+    }
+
+    /** Resumes from either F6 user-pause or furnace-smelting background suspend (Bug #15). */
+    public void resumeFromPause() {
+        userPaused = false;
+        furnaceSuspended = false;
+        furnaceReadyNotified = false;
+        furnaceWaitIdleTicks = 0;
+        consecutiveZeroFetchTicks = 0;
     }
 
     public ProductionJob(ProductionPlan plan) {
@@ -242,11 +314,18 @@ public final class ProductionJob {
                     return;
                 }
             }
+            // Bug #15: When user-paused (F6) or auto-suspended waiting on a cooking furnace, keep lightweight
+            // background monitoring alive WITHOUT moving, clicking, or locking the player's camera!
+            if (userPaused || furnaceSuspended) {
+                monitorSuspendedFurnaces(mc);
+                return;
+            }
             dispatchNextAction(mc);
             if (activeStep == null) {
                 if (runningStages.isEmpty() && activeSmelteryMelts.isEmpty() && !pauseNewDispatches) {
                     idleZeroRunningTicks++;
                     idleFinishedRunningTicks = 0;
+                    furnaceWaitIdleTicks = 0;
                     if (idleZeroRunningTicks >= 60) {
                         diagnoseAndFailIdleStall(mc);
                     }
@@ -254,13 +333,42 @@ public final class ProductionJob {
                     idleZeroRunningTicks = 0;
                     boolean anyStillWorking = false;
                     boolean anyFluidOutputStage = false;
+                    boolean anyFurnaceOrSmelter = false;
+                    long maxRemainingTicks = 0L;
                     for (ActiveMachineRun r : runningStages.values()) {
-                        if (r.isWorkingInWorld(mc) || r.isProductionLineRun()) {
+                        boolean working = r.isWorkingInWorld(mc) || r.isProductionLineRun();
+                        if (working) {
                             anyStillWorking = true;
                         }
                         if (r.stage != null && r.stage.recipe.primaryOutput.isFluid()) {
                             anyFluidOutputStage = true;
                         }
+                        if (r.stage != null && (r.stage.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.SMELTING
+                                || (r.assignedStation != null && r.assignedStation.type == StationType.VANILLA_FURNACE))) {
+                            anyFurnaceOrSmelter = true;
+                            long rem = r.estimateRemainingTicks(jobTick);
+                            if (rem > maxRemainingTicks) maxRemainingTicks = rem;
+                        }
+                    }
+                    // Bug #15: Auto-suspend when waiting purely on slow furnace smelting so player is free to play
+                    // and gets notified to press [F6] once smelting completes!
+                    if (anyFurnaceOrSmelter && anyStillWorking && !anyFluidOutputStage) {
+                        furnaceWaitIdleTicks++;
+                        if (FurnaceSuspendPolicy.shouldAutoSuspendForFurnace(
+                                false, true, maxRemainingTicks, furnaceWaitIdleTicks)) {
+                            furnaceSuspended = true;
+                            furnaceReadyNotified = false;
+                            closeOpenCraftingStationIfAny(mc);
+                            long secs = Math.max(1L, (maxRemainingTicks + 19L) / 20L);
+                            String keyLbl = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
+                            String msg = "熔炉烧制中（约 " + secs + " 秒），任务已挂起释放视角 · 烧好后提醒，按 [" + keyLbl + "] 可继续";
+                            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("熔炉挂起", "约 " + secs + " 秒 · 按[" + keyLbl + "]继续", "info");
+                            com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(msg);
+                            TaskManager.sendChat(net.minecraft.util.EnumChatFormatting.AQUA + "[GTNH-RTS] " + msg);
+                            return;
+                        }
+                    } else {
+                        furnaceWaitIdleTicks = 0;
                     }
                     if (anyFluidOutputStage && !anyStillWorking && countTotalEmptyUniversalCells(mc) <= 0) {
                         idleFinishedRunningTicks++;
@@ -277,12 +385,14 @@ public final class ProductionJob {
                 } else {
                     idleZeroRunningTicks = 0;
                     idleFinishedRunningTicks = 0;
+                    furnaceWaitIdleTicks = 0;
                 }
                 // All pending stages depend on currently-running machines that are still actively processing
                 return;
             }
             idleZeroRunningTicks = 0;
             idleFinishedRunningTicks = 0;
+            furnaceWaitIdleTicks = 0;
         }
 
         IExecutionStep.Status st = activeStep.tick(mc);
@@ -396,7 +506,13 @@ public final class ProductionJob {
         activeStepIsCollect = false;
 
         if (finished instanceof StorageFetchAction) {
-            fullDepositChests.remove(((StorageFetchAction) finished).getChestPos());
+            StorageFetchAction fetchDone = (StorageFetchAction) finished;
+            if (fetchDone.getTotalFetchedCount() > 0) {
+                fullDepositChests.remove(fetchDone.getChestPos());
+                consecutiveZeroFetchTicks = 0;
+            } else {
+                consecutiveZeroFetchTicks++;
+            }
             return; // Auxiliary chest trip complete; immediately resume dispatching
         }
         if (finished instanceof FluidDisposeAction) {
@@ -410,8 +526,13 @@ public final class ProductionJob {
         if (finished instanceof StorageDepositAction) {
             StorageDepositAction dep = (StorageDepositAction) finished;
             if (dep.getDepositedCount() == 0) {
-                if (StationRegistry.get().getKnownFreeSlots(dep.getChestPos()) == 0
-                        || dep.getDepositAttempts() > 0
+                // Bug #8: If deposit moved 0 items because EVERY inventory slot was protected (depositAttempts == 0),
+                // pause deposits immediately instead of opening every single chest in the base in a loop!
+                if (dep.getDepositAttempts() == 0) {
+                    lastDepositZeroTick = jobTick;
+                    GtnhRtsMod.LOG.info("[ParallelJob] Deposit to chest@{} had 0 depositable non-protected items -> pausing deposits",
+                            dep.getChestPos());
+                } else if (StationRegistry.get().getKnownFreeSlots(dep.getChestPos()) == 0
                         || countFreeMainInvSlots(mc) < 10) {
                     fullDepositChests.add(dep.getChestPos());
                     GtnhRtsMod.LOG.info("[ParallelJob] Marking chest@{} full/read-only for deposits (attempts={})",
@@ -1164,6 +1285,33 @@ public final class ProductionJob {
         return new StorageDepositAction(bestChest, keepAllNonHot, 36);
     }
 
+    private void monitorSuspendedFurnaces(Minecraft mc) {
+        if (!furnaceSuspended || furnaceReadyNotified || runningStages.isEmpty()) return;
+        // Poll every 10 ticks (0.5s) to detect when cooking furnaces finish without locking player input
+        if ((jobTick % 10L) != 0L) return;
+        boolean anyStillWorking = false;
+        for (ActiveMachineRun r : runningStages.values()) {
+            if (r == null) continue;
+            if (r.isWorkingInWorld(mc) || r.isProductionLineRun()) {
+                anyStillWorking = true;
+                break;
+            }
+        }
+        if (FurnaceSuspendPolicy.isCookingComplete(anyStillWorking)) {
+            furnaceReadyNotified = true;
+            String keyLbl = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
+            String msg = "熔炉/机器已烧制完成！按 [" + keyLbl + "] 继续收集并完成任务";
+            try {
+                if (mc != null && mc.thePlayer != null) {
+                    mc.thePlayer.playSound("random.orb", 0.55F, 1.25F);
+                }
+            } catch (Throwable ignored) {}
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("烧制完成", "按 [" + keyLbl + "] 继续任务", "ok");
+            com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(msg);
+            TaskManager.sendChat(net.minecraft.util.EnumChatFormatting.GREEN + "[GTNH-RTS] " + msg);
+        }
+    }
+
     private int estimateInputSlotsNeeded(Minecraft mc, Map<ItemKey, Integer> reqs) {
         if (reqs == null || reqs.isEmpty()) return 0;
         Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
@@ -1174,7 +1322,9 @@ public final class ProductionJob {
             if (deficit <= 0) continue;
             int unit = e.getKey().isFluid() ? 1000 : 1;
             int items = (deficit + unit - 1) / unit;
-            slots += Math.max(1, (items + 63) / 64);
+            // Bug #8: Use REAL maxStackSize (e.g. 1 for water clay buckets, 16 for empty buckets, 64 for blocks)!
+            int maxStack = e.getKey().isFluid() ? 64 : Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(e.getKey()));
+            slots += Math.max(1, (items + maxStack - 1) / maxStack);
         }
         return slots;
     }
@@ -1213,9 +1363,10 @@ public final class ProductionJob {
         for (int i = 0; i < plan.stages.size(); i++) {
             if (i == current.stageIndex || completedStages[i] || runningStages.containsKey(i)) continue;
             ProductionPlan.PlannedStage next = plan.stages.get(i);
+            // Bug #11: Keep Crafting Station open across BOTH consecutive 3x3 AND 2x2 crafting stages!
             if (next.recipe.isMachineRecipe() || next.recipe.isTinkersRecipe()
                     || next.recipe.isTinkersSmelteryRecipe() || next.recipe.isProductionLineRecipe()
-                    || next.recipe.kind != com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3) {
+                    || !next.recipe.isCraftingRecipe()) {
                 continue;
             }
             if (next.station == null || !current.station.pos.equals(next.station.pos)) continue;
@@ -2007,7 +2158,8 @@ public final class ProductionJob {
             batchList.put(e.getKey(), take);
             int unit = e.getKey().isFluid() ? 1000 : 1;
             int items = (take + unit - 1) / unit;
-            estimatedUsedSlots += Math.max(1, (items + 63) / 64);
+            int maxStack = e.getKey().isFluid() ? 64 : Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(e.getKey()));
+            estimatedUsedSlots += Math.max(1, (items + maxStack - 1) / maxStack);
         }
         if (batchList.isEmpty()) {
             return new StorageFetchAction(chosenChest, mandatoryDeficits);
@@ -2044,8 +2196,9 @@ public final class ProductionJob {
             int cappedTotal = Math.min(maxCap, Math.min(availInChest, Math.max(alreadyPlanned, totalNeed)));
             if (cappedTotal > alreadyPlanned) {
                 int unit = key.isFluid() ? 1000 : 1;
-                int slotsBefore = Math.max(1, ((alreadyPlanned + unit - 1) / unit + 63) / 64);
-                int slotsAfter = Math.max(1, ((cappedTotal + unit - 1) / unit + 63) / 64);
+                int maxStack = key.isFluid() ? 64 : Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(key));
+                int slotsBefore = Math.max(1, ((alreadyPlanned + unit - 1) / unit + maxStack - 1) / maxStack);
+                int slotsAfter = Math.max(1, ((cappedTotal + unit - 1) / unit + maxStack - 1) / maxStack);
                 int extraSlots = Math.max(0, slotsAfter - slotsBefore);
                 if (extraSlots <= extraSlotBudget) {
                     batchList.put(key, cappedTotal);
@@ -2079,10 +2232,11 @@ public final class ProductionJob {
                     if (cappedTotal <= alreadyPlanned) continue;
 
                     int unit = key.isFluid() ? 1000 : 1;
+                    int maxStack = key.isFluid() ? 64 : Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(key));
                     int itemsBefore = alreadyPlanned > 0 ? (alreadyPlanned + unit - 1) / unit : 0;
                     int itemsAfter = (cappedTotal + unit - 1) / unit;
-                    int slotsBefore = itemsBefore > 0 ? Math.max(1, (itemsBefore + 63) / 64) : 0;
-                    int slotsAfter = Math.max(1, (itemsAfter + 63) / 64);
+                    int slotsBefore = itemsBefore > 0 ? Math.max(1, (itemsBefore + maxStack - 1) / maxStack) : 0;
+                    int slotsAfter = Math.max(1, (itemsAfter + maxStack - 1) / maxStack);
                     int extraSlotsNeeded = Math.max(0, slotsAfter - slotsBefore);
                     if (extraSlotsNeeded <= extraSlotBudget) {
                         batchList.put(key, cappedTotal);

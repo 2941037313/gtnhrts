@@ -86,10 +86,81 @@ public final class TaskManager {
         }
     }
 
+    /** Pure-Java headless-testable multi-stack projection batch fetch calculator (Bugs #6 & #13). */
+    public static final class ProjectionFetchPlanner {
+        private ProjectionFetchPlanner() {}
+
+        public static Map<ItemKey, Integer> planBatchForContainer(
+                ItemKey primaryKey,
+                int primaryTotalQueued,
+                int primaryAlreadyInInv,
+                Map<ItemKey, Integer> extraTotalQueued,
+                Map<ItemKey, Integer> currentInvStock,
+                Map<ItemKey, Integer> containerStock,
+                int freeInvSlots) {
+            Map<ItemKey, Integer> batch = new LinkedHashMap<>();
+            if (primaryKey == null || containerStock == null || containerStock.isEmpty()) return batch;
+            int slotBudget = Math.max(1, freeInvSlots - 2);
+            int primaryMaxStack = Math.max(1, ProductionPlanner.estimateMaxStackSize(primaryKey));
+            int primaryNeed = Math.max(0, primaryTotalQueued - primaryAlreadyInInv);
+            int primaryAvail = countMatchingStatic(containerStock, primaryKey);
+            if (primaryNeed > 0 && primaryAvail > 0) {
+                int partialRoom = (primaryAlreadyInInv > 0 && primaryMaxStack > 1)
+                        ? ((primaryMaxStack - (primaryAlreadyInInv % primaryMaxStack)) % primaryMaxStack)
+                        : 0;
+                int maxCarry = partialRoom + slotBudget * primaryMaxStack;
+                int take = Math.max(1, Math.min(primaryAvail, Math.min(primaryNeed, maxCarry)));
+                batch.put(primaryKey, take);
+                int extraAbovePartial = Math.max(0, take - partialRoom);
+                int slotsUsed = extraAbovePartial > 0 ? ((extraAbovePartial + primaryMaxStack - 1) / primaryMaxStack) : 0;
+                slotBudget = Math.max(0, slotBudget - slotsUsed);
+            }
+            if (slotBudget > 0 && extraTotalQueued != null) {
+                for (Map.Entry<ItemKey, Integer> ex : extraTotalQueued.entrySet()) {
+                    if (slotBudget <= 0) break;
+                    ItemKey k = ex.getKey();
+                    if (k == null || k.equals(primaryKey)) continue;
+                    int alreadyInv = countMatchingStatic(currentInvStock, k);
+                    int needMore = ex.getValue() - alreadyInv;
+                    if (needMore <= 0) continue;
+                    int avail = countMatchingStatic(containerStock, k);
+                    if (avail <= 0) continue;
+                    int maxStack = Math.max(1, ProductionPlanner.estimateMaxStackSize(k));
+                    int partialRoom = (alreadyInv > 0 && maxStack > 1)
+                            ? ((maxStack - (alreadyInv % maxStack)) % maxStack)
+                            : 0;
+                    int maxCarry = partialRoom + slotBudget * maxStack;
+                    int take = Math.min(avail, Math.min(needMore, maxCarry));
+                    if (take <= 0) continue;
+                    int extraAbovePartial = Math.max(0, take - partialRoom);
+                    int slotsNeed = extraAbovePartial > 0 ? ((extraAbovePartial + maxStack - 1) / maxStack) : 0;
+                    if (slotsNeed <= slotBudget) {
+                        batch.put(k, take);
+                        slotBudget -= slotsNeed;
+                    }
+                }
+            }
+            return batch;
+        }
+
+        private static int countMatchingStatic(Map<ItemKey, Integer> map, ItemKey key) {
+            if (map == null || map.isEmpty() || key == null) return 0;
+            int sum = 0;
+            for (Map.Entry<ItemKey, Integer> e : map.entrySet()) {
+                if (e.getValue() > 0 && e.getKey() != null && e.getKey().matches(key)) {
+                    sum += e.getValue();
+                }
+            }
+            return sum;
+        }
+    }
+
     // Legit Ghost Projection auto-build state
     private GhostProjection activeProjection;
     private IExecutionStep activeProjectionStep;
     private boolean activeJobIsForProjection;
+    private int projectionChainFetchCount;
+    private final java.util.Set<BlockPos3> projectionVisitedChestsThisTrip = new java.util.HashSet<>();
     private int projectionTickCounter;
     private long lastProjectionScanMs;
     private long lastObservedProjectionAddMs;
@@ -137,7 +208,7 @@ public final class TaskManager {
 
     /** True while an automated production job, projection builder, demolition step, chest index scan, recovery/cleanup, seed miner, or Baritone movement is active. */
     public boolean isAutoControlActive() {
-        return (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING)
+        return (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING && !activeJob.isPausedOrSuspended())
                 || activeProjectionStep != null
                 || activeDemolitionStep != null
                 || pendingStructureCheckPos != null
@@ -154,6 +225,61 @@ public final class TaskManager {
                 || com.gtnhrts.bees.BeeBreedingAutoController.get().isActive()
                 || com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive()
                 || BaritoneEngine.get().isBusy();
+    }
+
+    /** True if a production job is currently paused by user (F6) or auto-suspended waiting for furnace smelting (Bug #15). */
+    public boolean hasPausedOrSuspendedJob() {
+        return activeJob != null && activeJob.isPausedOrSuspended();
+    }
+
+    /**
+     * Unified F6 / KEY_STOP_ALL toggle (Bug #15):
+     * <ul>
+     *   <li>Active {@link ProductionJob} running -> pause gracefully (keeps cooking furnaces alive, releases mouse/camera)</li>
+     *   <li>Paused or furnace-suspended {@link ProductionJob} -> resume immediately</li>
+     *   <li>Other active automation (projection/miner/etc.) -> stop cleanly</li>
+     *   <li>Idle with recoverable interrupted job -> resume interrupted job</li>
+     *   <li>Idle with queued items -> start production queue</li>
+     * </ul>
+     */
+    public String togglePauseOrStopFromHotkey() {
+        Minecraft mc = Minecraft.getMinecraft();
+        String keyLbl = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
+        if (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING) {
+            if (activeJob.isPausedOrSuspended()) {
+                activeJob.resumeFromPause();
+                String msg = "已继续任务：" + activeJob.getPlan().target.displayName;
+                setNotice(msg);
+                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("任务已继续", activeJob.getPlan().target.displayName, "ok");
+                com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(msg);
+                sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + msg);
+                return msg;
+            } else {
+                activeJob.pauseByUser(mc);
+                String msg = "任务已暂停 · 按 [" + keyLbl + "] 继续（Shift+" + keyLbl + " 彻底停止）";
+                setNotice(msg);
+                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("任务已暂停", "按 [" + keyLbl + "] 继续", "warn");
+                com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(msg);
+                sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + msg);
+                return msg;
+            }
+        }
+        if (isAutoControlActive()) {
+            stopAll(true);
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("一键急停", "自动化已暂停/停止 · 按[" + keyLbl + "]可恢复", "err");
+            return "自动化已停止";
+        }
+        if (hasRecoverableJob()) {
+            boolean ok = resumeInterruptedJob();
+            String msg = ok ? "已恢复中断的生产任务" : "无法恢复中断任务";
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(ok ? "任务已恢复" : "恢复失败", msg, ok ? "ok" : "warn");
+            return msg;
+        }
+        if (!ProductionQueue.get().isEmpty()) {
+            boolean ok = startQueueProduction();
+            return ok ? "已启动生产队列" : "队列无法启动";
+        }
+        return "";
     }
 
     public boolean hasRecoverableJob() {
@@ -334,6 +460,7 @@ public final class TaskManager {
         java.util.List<StationRegistry.StorageSelector.DepositCandidate> depositCandidates = new java.util.ArrayList<>();
         java.util.Map<BlockPos3, java.util.Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
         for (WorldStation st : StationRegistry.get().getStationsOfType(StationType.STORAGE)) {
+            if (com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(st.pos)) continue;
             if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicDeposit(st.pos)) continue;
             boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(st.pos);
             if (isWireless) {
@@ -531,6 +658,9 @@ public final class TaskManager {
             }
             boolean wasRunningQueue = runningQueue;
             String failedId = entry.entryId;
+            // Bug #4: Preserve full missing-material diagnostic plan + rootTree BEFORE removing from active queue,
+            // and automatically pull up the Recipe Tree view so the player sees immediately what is missing!
+            ProductionQueue.get().setLastDiagnosticPlan(entry, plan);
             if (QueueDispatchLogic.shouldRemoveUnplannableEntry(false, false)) {
                 removeQueueEntry(failedId, index);
             }
@@ -546,6 +676,8 @@ public final class TaskManager {
                 return launchQueueEntry(0, allowAutoIndexFallback, maxFailureSkips - 1);
             }
             runningQueue = false;
+            // Auto-open the Recipe Tree UI showing the exact missing ingredients / stations (Bug #4)
+            com.gtnhrts.nei.RtsRecipeButton.openRtsRecipeTreeScreen(mc);
             return false;
         }
 
@@ -869,10 +1001,13 @@ public final class TaskManager {
                 boolean isToolOrMissShortfall = failMsg != null
                         && (failMsg.contains("Missing crafting ingredient")
                                 || failMsg.contains("Missing Part Builder material")
+                                || failMsg.contains("Crafting recipe output did not appear")
+                                || failMsg.contains("Missing Chisel tool")
                                 || failMsg.contains("MISS_TOOL[")
                                 || failMsg.contains("MISS["));
+                // Bug #10: Allow up to 12 automatic tool/material replans so worn/broken tools always auto-replenish!
                 if ((isChancedShortfall && activeJobChancedReplanCount < 10)
-                        || (isToolOrMissShortfall && activeJobAutoReplanCount < 3)) {
+                        || (isToolOrMissShortfall && activeJobAutoReplanCount < 12)) {
                     ProductionPlan oldPlan = activeJob.getPlan();
                     int nowInv = JobRecoveryManager.countTargetInInventory(mc, oldPlan.target);
                     int gained = Math.max(0, nowInv - activeJobBaselineTargetCount);
@@ -920,7 +1055,7 @@ public final class TaskManager {
                             rmsg = "概率产物未凑齐，按剩余缺口自动补批重规划 (" + activeJobChancedReplanCount + "/10): " + replan.summary;
                         } else {
                             activeJobAutoReplanCount++;
-                            rmsg = "工具耗损/缺料自动重规划 (" + activeJobAutoReplanCount + "/3): " + replan.summary;
+                            rmsg = "工具耗损/缺料自动补货重规划 (" + activeJobAutoReplanCount + "/12): " + replan.summary;
                         }
                         activeJob = new ProductionJob(replan);
                         setNotice(rmsg);
@@ -1002,10 +1137,20 @@ public final class TaskManager {
                 if ((finished instanceof StorageFetchAction
                         || finished instanceof com.gtnhrts.execution.actions.Ae2PickBlockFetchAction)
                         && activeProjection != null) {
-                    // Fetched from chest / AE2 direct pick-block -> proceed straight to physical Baritone placement!
-                    activeProjection.setStatus(GhostProjection.Status.PLACING,
-                            RtsI18n.tr("gtnhrts.projection.status.placing", "Placing"));
-                    activeProjectionStep = new BlockPlaceAction(activeProjection);
+                    // Bug #6: Before walking all the way back to the build site, chain-visit neighboring chests/drawers
+                    // in the same storage area to finish picking up remaining multiblock / multi-stack materials in ONE trip!
+                    StorageFetchAction nextChained = tryChainNearbyProjectionFetch(mc, activeProjection);
+                    if (nextChained != null) {
+                        activeProjection.setStatus(GhostProjection.Status.FETCHING,
+                                RtsI18n.tr("gtnhrts.projection.status.fetching", "Fetching from storage"));
+                        activeProjectionStep = nextChained;
+                    } else {
+                        projectionChainFetchCount = 0;
+                        projectionVisitedChestsThisTrip.clear();
+                        activeProjection.setStatus(GhostProjection.Status.PLACING,
+                                RtsI18n.tr("gtnhrts.projection.status.placing", "Placing"));
+                        activeProjectionStep = new BlockPlaceAction(activeProjection);
+                    }
                 } else if (activeProjection != null) {
                     GhostProjection doneProj = activeProjection;
                     ProjectionManager.get().removeProjection(doneProj.pos);
@@ -1150,7 +1295,11 @@ public final class TaskManager {
                     projectionBatchWaitTicks = 0;
                 }
                 long sinceAddMs = addMs > 0L ? (System.currentTimeMillis() - addMs) : 9999L;
-                if (activeProjection != null || sinceAddMs >= 500L || projectionBatchWaitTicks >= 5) {
+                // Bug #17: Give the user a 1.8s batching window while actively placing projections in BuilderScreen
+                // so placing multiple pipes/blocks accumulates cleanly into one batch instead of crafting after 1 block!
+                boolean inBuilderScreen = mc.currentScreen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen;
+                long waitMs = inBuilderScreen ? 1800L : 500L;
+                if (activeProjection != null || sinceAddMs >= waitMs || (!inBuilderScreen && projectionBatchWaitTicks >= 5)) {
                     tryDispatchNextProjection(mc);
                 } else {
                     projectionBatchWaitTicks++;
@@ -1187,6 +1336,10 @@ public final class TaskManager {
         if (next == null) return;
 
         if (!ProjectionManager.hasAdjacentSupport(mc.theWorld, next.pos)) {
+            // Bug #17: If an adjacent ghost projection exists, defer silently until the neighbor projection is placed!
+            if (pm.hasAdjacentPendingProjection(next.pos)) {
+                return;
+            }
             next.recordFailure(RtsI18n.tr("gtnhrts.place.no_support_short", "No adjacent support block"), 10000L);
             return;
         }
@@ -1212,9 +1365,13 @@ public final class TaskManager {
         Map<BlockPos3, Map<ItemKey, Integer>> storageSnap = StationRegistry.get().getStorageContentsSnapshot();
         int totalQueuedSame = Math.max(1, pm.countQueuedFor(next.itemKey));
 
-        // Case 1b (Post-IV AE2 Fast-Path): If player carries a linked AE2 Wireless Terminal (inventory OR Baubles!),
-        // pull the exact projection block straight into the hotbar via AE2's official PacketPickBlock — ZERO terminal GUI!
-        if (pm.isUseAe2DirectPickBlock()
+        Map<ItemKey, Integer> extraNeedAll = collectAllPendingProjectionNeeds(pm, next.itemKey);
+        boolean isMultiItemOrMultiStack = totalQueuedSame > 64 || !extraNeedAll.isEmpty();
+
+        // Case 1b (Post-IV AE2 Fast-Path): Use 1-packet PacketPickBlock for single-stack single-type pulls;
+        // for >64 multi-stack or multi-component multiblocks, fall through to Case 2 batch StorageFetchAction (Bugs #6 & #13)!
+        if (!isMultiItemOrMultiStack
+                && pm.isUseAe2DirectPickBlock()
                 && com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)
                 && com.gtnhrts.compat.UnifiedStorageBridge.isAe2PickBlockSupported()
                 && com.gtnhrts.world.StorageAccessConfig.get().isStorageReadable(StationRegistry.AE2_WIRELESS_POS, feet)) {
@@ -1235,72 +1392,60 @@ public final class TaskManager {
             }
         }
 
-        // Case 2: Already exists in a cached base chest/AE2 -> strictly pick nearest to live feet
-        // (breaking tight local-rack ties by multi-item overlap) and sweep ALL pending projection items in that SAME
-        // storage in ONE trip instead of walking back and forth 1 item at a time!
-        WorldStation bestChest = findNearestChestWith(stations, storageSnap, next.itemKey, feet);
+        // Case 2 (Bugs #6 & #13): Pick best storage container using multi-item batch overlap & quantity,
+        // fill ALL available inventory slots (NO 64-item cap!), and chain nearby storage containers before walking back!
+        Map<ItemKey, Integer> primaryReqMap = Collections.singletonMap(next.itemKey, totalQueuedSame);
+        BlockPos3 bestStoragePos = StationRegistry.get().findBestStorageForBatch(
+                primaryReqMap, extraNeedAll.keySet(), feet);
+        WorldStation bestChest = bestStoragePos != null ? StationRegistry.get().getStationAt(bestStoragePos) : null;
+        if (bestChest == null) {
+            bestChest = findNearestChestWith(stations, storageSnap, next.itemKey, feet);
+        }
         if (bestChest != null) {
             Map<ItemKey, Integer> chestMap = storageSnap.get(bestChest.pos);
-            int inChest = countMatchingStock(chestMap, next.itemKey);
-            int fetchCount = Math.max(1, Math.min(inChest, Math.min(totalQueuedSame, 64)));
-            Map<ItemKey, Integer> batchFetch = new LinkedHashMap<>();
-            batchFetch.put(next.itemKey, fetchCount);
-
-            int freeSlots = 0;
-            for (ItemStack invSt : mc.thePlayer.inventory.mainInventory) {
-                if (invSt == null || invSt.stackSize <= 0) freeSlots++;
+            int freeSlots = countFreeMainInventorySlots(mc);
+            int primaryAlreadyInInv = countMatchingStock(invStock, next.itemKey);
+            Map<ItemKey, Integer> batchFetch = ProjectionFetchPlanner.planBatchForContainer(
+                    next.itemKey, totalQueuedSame, primaryAlreadyInInv,
+                    extraNeedAll, invStock, chestMap, freeSlots);
+            if (batchFetch.isEmpty()) {
+                int inChest = countMatchingStock(chestMap, next.itemKey);
+                batchFetch.put(next.itemKey, Math.max(1, Math.min(inChest, totalQueuedSame)));
             }
-            // Projections only consume inventory (placing blocks/machines), so keeping 1 spare slot is plenty
-            // and allows sweeping multiple pending machines/blocks in a single trip even with a busy inventory!
-            int slotBudget = Math.max(0, freeSlots - 1 - Math.max(1, (fetchCount + 63) / 64));
-            if (slotBudget > 0 && chestMap != null && !chestMap.isEmpty()) {
-                Map<ItemKey, Integer> extraNeed = new LinkedHashMap<>();
-                for (GhostProjection gp : pm.getAllProjections()) {
-                    if (gp == null || gp.itemKey == null || gp.itemKey.equals(next.itemKey)) continue;
-                    if (gp.getStatus() == GhostProjection.Status.DONE || gp.getStatus() == GhostProjection.Status.FAILED) continue;
-                    extraNeed.merge(gp.itemKey, 1, Integer::sum);
-                }
-                for (Map.Entry<ItemKey, Integer> ex : extraNeed.entrySet()) {
-                    if (slotBudget <= 0) break;
-                    ItemKey k = ex.getKey();
-                    int alreadyInv = countMatchingStock(invStock, k);
-                    int needMore = ex.getValue() - alreadyInv;
-                    if (needMore <= 0) continue;
-                    int avail = countMatchingStock(chestMap, k);
-                    if (avail <= 0) continue;
-                    int take = Math.min(64, Math.min(avail, needMore));
-                    int slotsNeed = Math.max(1, (take + 63) / 64);
-                    if (slotsNeed <= slotBudget) {
-                        batchFetch.put(k, take);
-                        slotBudget -= slotsNeed;
-                    }
-                }
-            }
+            int fetchCount = batchFetch.getOrDefault(next.itemKey, 1);
 
+            projectionChainFetchCount = 1;
+            projectionVisitedChestsThisTrip.clear();
+            projectionVisitedChestsThisTrip.add(bestChest.pos);
             activeProjection = next;
             pm.setActiveTargetPos(next.pos);
             next.setStatus(GhostProjection.Status.FETCHING,
                     RtsI18n.tr("gtnhrts.projection.status.fetching", "Fetching from storage"));
             activeProjectionStep = new StorageFetchAction(bestChest.pos, batchFetch);
             sendChat(EnumChatFormatting.AQUA + RtsI18n.trf("chat.gtnhrts.projection.fetching",
-                    "[GTNH-RTS] Fetching %dx %s from storage for projection @(%d,%d,%d)",
-                    fetchCount, next.itemKey.displayName, next.pos.x, next.pos.y, next.pos.z));
+                    "[GTNH-RTS] Fetching %dx %s (+%d extra types) from storage for projection @(%d,%d,%d)",
+                    fetchCount, next.itemKey.displayName, Math.max(0, batchFetch.size() - 1),
+                    next.pos.x, next.pos.y, next.pos.z));
             return;
         }
 
         // Case 3: Missing from inventory & chests -> invoke full legit GTNH Multi-Stage Auto-Crafting!
         Map<ItemKey, Integer> totalStock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
-        int batchCap = (next.groupLabel != null && next.groupLabel.startsWith("多方块:")) ? 64 : 16;
+        int freeSlotsCraft = countFreeMainInventorySlots(mc);
+        boolean isMultiblockProj = next.groupLabel != null && next.groupLabel.startsWith("多方块:");
+        int batchCap = isMultiblockProj
+                ? Math.min(256, Math.max(64, freeSlotsCraft * 32))
+                : Math.min(128, Math.max(32, freeSlotsCraft * 16));
         int batchTarget = Math.min(batchCap, totalQueuedSame);
         ProductionPlan plan = ProductionPlanner.plan(
                 next.itemKey, batchTarget, true, totalStock, stations,
                 InGameRecipeSource.get(), ProductionQueue.get().getPinnedRecipes(),
                 ItemKeyAdapter.getUniversalFluidCellKey());
-        if (!plan.success && batchTarget > 1) {
-            // Fall back to crafting 1 at a time if raw materials only suffice for fewer than the full batch
-            batchTarget = 1;
+        // Step down gracefully (halving) instead of jumping straight from 64 to 1 (Bug #6 & #13)!
+        while (!plan.success && batchTarget > 1) {
+            batchTarget = Math.max(1, batchTarget / 2);
             plan = ProductionPlanner.plan(
-                    next.itemKey, 1, true, totalStock, stations,
+                    next.itemKey, batchTarget, true, totalStock, stations,
                     InGameRecipeSource.get(), ProductionQueue.get().getPinnedRecipes(),
                     ItemKeyAdapter.getUniversalFluidCellKey());
         }
@@ -1334,6 +1479,96 @@ public final class TaskManager {
                 "[GTNH-RTS] Auto-crafting %dx %s (%d stage(s)) for projection @(%d,%d,%d)",
                 batchTarget, next.itemKey.displayName, plan.stages.size(),
                 next.pos.x, next.pos.y, next.pos.z));
+    }
+
+    private static int countFreeMainInventorySlots(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
+        int free = 0;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st == null || st.stackSize <= 0) free++;
+        }
+        return free;
+    }
+
+    private static Map<ItemKey, Integer> collectAllPendingProjectionNeeds(ProjectionManager pm, ItemKey excludePrimary) {
+        Map<ItemKey, Integer> needs = new LinkedHashMap<>();
+        for (GhostProjection gp : pm.getAllProjections()) {
+            if (gp == null || gp.itemKey == null) continue;
+            if (excludePrimary != null && gp.itemKey.equals(excludePrimary)) continue;
+            if (gp.getStatus() == GhostProjection.Status.DONE || gp.getStatus() == GhostProjection.Status.FAILED) continue;
+            needs.merge(gp.itemKey, 1, Integer::sum);
+        }
+        return needs;
+    }
+
+    /**
+     * Bug #6: After finishing a StorageFetchAction for a multiblock/projection, checks if neighboring chests/drawers
+     * (within 10 blocks of the player, or virtual carried backpacks!) hold additional needed projection blocks
+     * and chains the next fetch BEFORE walking back to the build site!
+     */
+    private StorageFetchAction tryChainNearbyProjectionFetch(Minecraft mc, GhostProjection primaryProj) {
+        if (mc == null || mc.thePlayer == null || primaryProj == null) return null;
+        if (projectionChainFetchCount >= 6) return null;
+        int freeSlots = countFreeMainInventorySlots(mc);
+        if (freeSlots < 3) return null;
+
+        ProjectionManager pm = ProjectionManager.get();
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        Map<ItemKey, Integer> invStock = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<BlockPos3, Map<ItemKey, Integer>> storageSnap = StationRegistry.get().getStorageContentsSnapshot();
+        Map<ItemKey, Integer> allNeeds = collectAllPendingProjectionNeeds(pm, null);
+
+        Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
+        for (Map.Entry<ItemKey, Integer> e : allNeeds.entrySet()) {
+            int have = countMatchingStock(invStock, e.getKey());
+            int deficit = e.getValue() - have;
+            if (deficit > 0) {
+                deficits.put(e.getKey(), deficit);
+            }
+        }
+        if (deficits.isEmpty()) return null;
+
+        // Look for an unvisited nearby storage container (<= 10 blocks away, or carried backpack / AE2 wireless)
+        BlockPos3 bestPos = null;
+        int bestMatches = 0;
+        double bestDistSq = Double.MAX_VALUE;
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> se : storageSnap.entrySet()) {
+            BlockPos3 pos = se.getKey();
+            if (pos == null || projectionVisitedChestsThisTrip.contains(pos)) continue;
+            if (!com.gtnhrts.world.StorageAccessConfig.get().isStorageReadable(pos, feet)) continue;
+            boolean isVirtual = StationRegistry.AE2_WIRELESS_POS.equals(pos)
+                    || com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(pos);
+            double dSq = isVirtual ? 0.0 : pos.distSq(feet);
+            if (!isVirtual && dSq > 100.0) continue; // Only chain within 10 blocks of current storage area!
+            int matches = 0;
+            for (ItemKey dk : deficits.keySet()) {
+                if (countMatchingStock(se.getValue(), dk) > 0) matches++;
+            }
+            if (matches > 0 && (matches > bestMatches || (matches == bestMatches && dSq < bestDistSq))) {
+                bestMatches = matches;
+                bestDistSq = dSq;
+                bestPos = pos;
+            }
+        }
+        if (bestPos == null) return null;
+
+        Map<ItemKey, Integer> chestMap = storageSnap.get(bestPos);
+        ItemKey anchorKey = deficits.keySet().iterator().next();
+        for (ItemKey dk : deficits.keySet()) {
+            if (countMatchingStock(chestMap, dk) > 0) { anchorKey = dk; break; }
+        }
+        Map<ItemKey, Integer> extra = new LinkedHashMap<>(allNeeds);
+        extra.remove(anchorKey);
+        Map<ItemKey, Integer> batch = ProjectionFetchPlanner.planBatchForContainer(
+                anchorKey, allNeeds.getOrDefault(anchorKey, 1), countMatchingStock(invStock, anchorKey),
+                extra, invStock, chestMap, freeSlots);
+        if (batch.isEmpty()) return null;
+
+        projectionChainFetchCount++;
+        projectionVisitedChestsThisTrip.add(bestPos);
+        GtnhRtsMod.LOG.info("[Projection] Chaining nearby storage stop #{}/6 @{} (freeSlots={}, items={})",
+                projectionChainFetchCount, bestPos, freeSlots, batch.size());
+        return new StorageFetchAction(bestPos, batch);
     }
 
     private void tryDispatchNextDemolition(Minecraft mc) {
@@ -1589,13 +1824,20 @@ public final class TaskManager {
                 }
                 StationRegistry.get().recordOpenStorageContainer(targetPos, open);
                 wasManualStorageOpen = true;
-            } else if (lastLookedStoragePos != null) {
-                String cls = open.getClass().getName();
-                boolean looksLikeStorage = !cls.contains("Workbench") && !cls.contains("Furnace")
-                        && !cls.contains("ModularContainer") && !cls.contains("CraftingStation");
-                if (looksLikeStorage) {
-                    StationRegistry.get().recordOpenStorageContainer(lastLookedStoragePos, open);
+            } else {
+                // Bug #14: Also cache manually opened carried/worn backpacks (Eydamos Backpack, Ender Pouch, Golden Bag, etc.)!
+                BlockPos3 backpackPos = com.gtnhrts.compat.BackpackStorageBridge.identifyOpenBackpackContainer(mc, open);
+                if (backpackPos != null) {
+                    StationRegistry.get().recordOpenStorageContainer(backpackPos, open);
                     wasManualStorageOpen = true;
+                } else if (lastLookedStoragePos != null) {
+                    String cls = open.getClass().getName();
+                    boolean looksLikeStorage = !cls.contains("Workbench") && !cls.contains("Furnace")
+                            && !cls.contains("ModularContainer") && !cls.contains("CraftingStation");
+                    if (looksLikeStorage) {
+                        StationRegistry.get().recordOpenStorageContainer(lastLookedStoragePos, open);
+                        wasManualStorageOpen = true;
+                    }
                 }
             }
         }

@@ -64,6 +64,8 @@ public final class RecipeStep {
     public final ItemKey primaryOutput;
     public final int primaryOutputCount;
     public final List<ItemAmount> extraOutputs;
+    /** Optional durability/tier quality score for craftable tools (e.g. GT metatools / Railcraft crowbars, Bug #9). */
+    public final int toolQualityScore;
 
     public RecipeStep(String recipeId, Kind kind, String machineId, int minTier, int requiredCircuit,
                       int durationTicks, List<IngredientSpec> inputs, List<IngredientSpec> craftingGrid,
@@ -103,6 +105,17 @@ public final class RecipeStep {
                       int actualFluidOutputSlots, int primaryOutputSlotIndex,
                       int durationTicks, List<IngredientSpec> inputs, List<IngredientSpec> craftingGrid,
                       boolean shaped, ItemKey primaryOutput, int primaryOutputCount, List<ItemAmount> extraOutputs) {
+        this(recipeId, kind, machineId, minTier, requiredCircuit, requiredHeat, requiresCleanroom, isRecycle,
+                outputChance, actualFluidOutputSlots, primaryOutputSlotIndex, durationTicks, inputs, craftingGrid,
+                shaped, primaryOutput, primaryOutputCount, extraOutputs, 0);
+    }
+
+    public RecipeStep(String recipeId, Kind kind, String machineId, int minTier, int requiredCircuit,
+                      int requiredHeat, boolean requiresCleanroom, boolean isRecycle, int outputChance,
+                      int actualFluidOutputSlots, int primaryOutputSlotIndex,
+                      int durationTicks, List<IngredientSpec> inputs, List<IngredientSpec> craftingGrid,
+                      boolean shaped, ItemKey primaryOutput, int primaryOutputCount, List<ItemAmount> extraOutputs,
+                      int toolQualityScore) {
         this.recipeId = Objects.requireNonNull(recipeId, "recipeId");
         this.kind = Objects.requireNonNull(kind, "kind");
         this.machineId = machineId == null ? "" : machineId;
@@ -121,6 +134,7 @@ public final class RecipeStep {
         this.primaryOutput = Objects.requireNonNull(primaryOutput, "primaryOutput");
         this.primaryOutputCount = Math.max(1, primaryOutputCount);
         this.extraOutputs = extraOutputs == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(extraOutputs));
+        this.toolQualityScore = Math.max(0, toolQualityScore);
     }
 
     public boolean isMachineRecipe() {

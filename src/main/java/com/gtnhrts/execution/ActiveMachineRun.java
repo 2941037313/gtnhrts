@@ -110,6 +110,14 @@ public final class ActiveMachineRun {
         }
     }
 
+    /** Estimates remaining processing ticks for furnace/machine suspend countdowns (Bug #15). */
+    public long estimateRemainingTicks(long nowTick) {
+        if (stage == null) return 0L;
+        long totalEst = Math.max(20L, stage.estimatedDurationTicks());
+        long elapsed = Math.max(0L, nowTick - loadedAtTick);
+        return Math.max(0L, totalEst - elapsed);
+    }
+
     /**
      * Returns true when this asynchronously running station should be visited to collect finished outputs
      * or top up partial inputs.

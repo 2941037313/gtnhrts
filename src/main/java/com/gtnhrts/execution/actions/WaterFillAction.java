@@ -102,7 +102,9 @@ public final class WaterFillAction implements IExecutionStep {
                 }
                 if (!pathStarted) {
                     pathStarted = true;
-                    BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, ticksInPhase > 0);
+                    BlockPos3 vantage = targetIsLiquid
+                            ? findWaterStandVantage(mc, pos)
+                            : InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, ticksInPhase > 0);
                     if (vantage != null) {
                         BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
                     } else {
@@ -132,8 +134,7 @@ public final class WaterFillAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (mc.currentScreen != null
-                        && !(mc.currentScreen instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen)
-                        && !(mc.currentScreen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen)) {
+                        && !com.gtnhrts.execution.HeadlessContainerHelper.isHeadlessHostScreen(mc)) {
                     mc.thePlayer.closeScreen();
                     return Status.RUNNING;
                 }
@@ -160,8 +161,14 @@ public final class WaterFillAction implements IExecutionStep {
                 }
 
                 if (targetIsLiquid && mc.theWorld.getBlockMetadata(pos.x, pos.y, pos.z) != 0) {
-                    failureReason = "Water block at " + pos + " is flowing (not a source block)";
-                    return Status.FAILED;
+                    // Bug #7: If this exact water block briefly turned flowing, look for a nearby still source block
+                    BlockPos3 nearbyStill = findNearbyStillWater(mc, pos);
+                    if (nearbyStill != null) {
+                        pos = nearbyStill;
+                    } else {
+                        failureReason = "Water block at " + pos + " is flowing (not a source block)";
+                        return Status.FAILED;
+                    }
                 }
                 Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos, targetIsLiquid);
@@ -238,6 +245,55 @@ public final class WaterFillAction implements IExecutionStep {
             }
         }
         return Status.RUNNING;
+    }
+
+    private static BlockPos3 findWaterStandVantage(Minecraft mc, BlockPos3 waterPos) {
+        if (mc == null || mc.theWorld == null || waterPos == null) return null;
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        BlockPos3 best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dz = -3; dz <= 3; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                for (int dy = 0; dy <= 2; dy++) {
+                    int sx = waterPos.x + dx;
+                    int sy = waterPos.y + dy;
+                    int sz = waterPos.z + dz;
+                    Block below = mc.theWorld.getBlock(sx, sy - 1, sz);
+                    Block b0 = mc.theWorld.getBlock(sx, sy, sz);
+                    Block b1 = mc.theWorld.getBlock(sx, sy + 1, sz);
+                    if (below == null || !below.getMaterial().blocksMovement()) continue;
+                    if (b0 != null && b0.getMaterial().blocksMovement()) continue;
+                    if (b1 != null && b1.getMaterial().blocksMovement()) continue;
+                    if (b0 == Blocks.water || b0 == Blocks.flowing_water) continue;
+                    Vec3 eye = Vec3.createVectorHelper(sx + 0.5, sy + 1.62, sz + 0.5);
+                    if (InputOverrideHandler.findReachableBlockHitFrom(mc.theWorld, eye, waterPos, 4.2D, true) != null) {
+                        BlockPos3 cand = new BlockPos3(sx, sy, sz);
+                        double d = feet != null ? cand.distSq(feet) : (dx * dx + dz * dz);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            best = cand;
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static BlockPos3 findNearbyStillWater(Minecraft mc, BlockPos3 center) {
+        if (mc == null || mc.theWorld == null || center == null) return null;
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                int x = center.x + dx;
+                int y = center.y;
+                int z = center.z + dz;
+                if (mc.theWorld.getBlock(x, y, z) == Blocks.water && mc.theWorld.getBlockMetadata(x, y, z) == 0) {
+                    return new BlockPos3(x, y, z);
+                }
+            }
+        }
+        return null;
     }
 
     private static int chooseHorizontalSide(BlockPos3 pos, Vec3 eye) {

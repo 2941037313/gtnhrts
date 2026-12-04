@@ -72,8 +72,22 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private static final Set<String> PREFERRED_TOOL_MATERIALS = new HashSet<>(Arrays.asList(
             "Iron", "Steel", "Bronze", "WroughtIron", "Copper", "Aluminium",
-            "Wood", "Rubber", "Flint", "Gold", "Silver", "Invar", "Tin", "Lead", "Brass"
+            "Wood", "Rubber", "Flint", "Gold", "Silver", "Invar", "Tin", "Lead", "Brass",
+            "DamascusSteel", "StainlessSteel", "Titanium", "TungstenSteel", "TungstenCarbide",
+            "VanadiumSteel", "CobaltBrass", "BlackSteel", "RedSteel", "BlueSteel", "DarkSteel",
+            "Thaumium", "Void", "Chrome", "Nickel", "Electrum", "RoseGold", "SterlingSilver",
+            "HSSE", "HSSG", "HSSS", "VibrantAlloy", "EnergeticAlloy", "Manyullyn", "Alumite",
+            "Osmium", "Iridium", "Osmiridium", "Naquadah", "NaquadahAlloy", "Neutronium",
+            "Duranium", "Tritanium", "Cobalt", "Tungsten", "Chrome", "Ultimet", "MeteoriticIron",
+            "MeteoriticSteel", "Knightmetal", "FierySteel", "ShadowIron", "ShadowSteel"
     ));
+
+    private static final String[] CROWBAR_FAMILY_REG_IDS = {
+            "Railcraft:tool.crowbar",
+            "Railcraft:tool.crowbar.reinforced",
+            "Railcraft:tool.crowbar.magic",
+            "Railcraft:tool.crowbar.void"
+    };
 
     private static final class IndexedGtRecipe {
         final String recipeMapName;
@@ -319,6 +333,14 @@ public final class InGameRecipeSource implements IRecipeSource {
                         }
                     }
                 } catch (Throwable ignored) {}
+            }
+            // 4. Chisel 2 carving outputs (Bug #2: so Chisel variants appear in search instead of only vanilla cobblestone)
+            if (com.gtnhrts.compat.ChiselRecipeBridge.isAvailable()) {
+                for (List<ItemKey> grp : com.gtnhrts.compat.ChiselRecipeBridge.getAllCarvingGroups()) {
+                    for (ItemKey k : grp) {
+                        if (k != null) unique.putIfAbsent(k.canonicalKey(), k);
+                    }
+                }
             }
             List<ItemKey> keys = new ArrayList<>(unique.size());
             List<SearchEntry> entries = new ArrayList<>(unique.size());
@@ -636,6 +658,11 @@ public final class InGameRecipeSource implements IRecipeSource {
         collectGtFromIndex(wildcard ? snap.gtByItem.get(targetItem) : snap.gtByExact.get(exact), found);
         collectFurnaceFromIndex(wildcard ? snap.furnaceByItem.get(targetItem) : snap.furnaceByExact.get(exact), found);
         collectCraftingFromIndex(wildcard ? snap.craftByItem.get(targetItem) : snap.craftByExact.get(exact), found);
+        // Bug #9: Cross-mod Crowbar unification — whether user clicked GT Crowbar or any Railcraft Crowbar,
+        // gather ALL Crowbar recipes so ProductionPlanner automatically crafts the best available material!
+        if (ProductionPlanner.isCrowbarKey(target)) {
+            collectCrossModCrowbarRecipes(snap, target, found);
+        }
         collectRailcraftCokeOvenRecipes(snap, target, found);
         found.addAll(com.gtnhrts.tinkers.TinkersRecipeBridge.findRecipesProducing(target));
         if (!wildcard) {
@@ -1179,17 +1206,45 @@ public final class InGameRecipeSource implements IRecipeSource {
         return isUndesirableRecycleInputToken(combinedLower, true);
     }
 
+    private void collectCrossModCrowbarRecipes(RecipeIndexSnapshot snap, ItemKey target, List<RecipeStep> found) {
+        Set<String> seenIds = new HashSet<>();
+        for (RecipeStep r : found) seenIds.add(r.recipeId);
+        // Include gregtech:gt.metatool.01@20 (all GT material crowbars) if target was a Railcraft crowbar
+        if (!"gregtech:gt.metatool.01".equals(target.registryId) || target.meta != 20) {
+            Item gtTool = GameData.getItemRegistry().getObject("gregtech:gt.metatool.01");
+            if (gtTool != null) {
+                List<RecipeStep> extra = new ArrayList<>();
+                collectCraftingFromIndex(snap.craftByExact.get(exactKey(gtTool, 20)), extra);
+                for (RecipeStep r : extra) {
+                    if (seenIds.add(r.recipeId)) found.add(r);
+                }
+            }
+        }
+        // Include Railcraft crowbars (Iron/Steel/Thaumium/Void) too
+        for (String rcId : CROWBAR_FAMILY_REG_IDS) {
+            if (rcId.equals(target.registryId)) continue;
+            Item rcItem = GameData.getItemRegistry().getObject(rcId);
+            if (rcItem != null) {
+                List<RecipeStep> extra = new ArrayList<>();
+                collectCraftingFromIndex(snap.craftByItem.get(rcItem), extra);
+                for (RecipeStep r : extra) {
+                    if (seenIds.add(r.recipeId)) found.add(r);
+                }
+            }
+        }
+    }
+
     private void collectCraftingFromIndex(List<IRecipe> list, List<RecipeStep> out) {
         if (list == null || list.isEmpty()) return;
-        // For GT MetaGeneratedTools (Forge Hammer, Wrench, Saw, File, etc.), strictly use primary common materials
-        // (Iron/Bronze/Steel/WroughtIron/Flint/Wood/Rubber) whenever available so the planner never wastes
-        // Alloy Smelter batches making Cupronickel/Invar/Tin Alloy tools!
-        boolean onlyPrimaryGtTool = false;
+        // Bug #9: Keep all preferred GT MetaGeneratedTool materials (Wood/Flint/Bronze/Iron/WroughtIron/Steel/
+        // DamascusSteel/StainlessSteel/CobaltBrass/VanadiumSteel/Titanium/TungstenSteel/etc.) so the planner
+        // can automatically select the BEST tool material from the player's available stock (saws, files, crowbars, etc.)!
+        boolean hasAnyPreferredGtTool = false;
         for (IRecipe r : list) {
             if (r == null) continue;
             ItemStack o = r.getRecipeOutput();
-            if (o != null && isGtMetaTool(o.getItem()) && hasPrimaryToolMaterial(o)) {
-                onlyPrimaryGtTool = true;
+            if (o != null && isGtMetaTool(o.getItem()) && isPreferredToolMaterial(o)) {
+                hasAnyPreferredGtTool = true;
                 break;
             }
         }
@@ -1199,7 +1254,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             if (recipe == null) continue;
             ItemStack output = recipe.getRecipeOutput();
             if (output == null || output.stackSize <= 0) continue;
-            if (onlyPrimaryGtTool && isGtMetaTool(output.getItem()) && !hasPrimaryToolMaterial(output)) {
+            if (hasAnyPreferredGtTool && isGtMetaTool(output.getItem()) && !isPreferredToolMaterial(output)) {
                 continue;
             }
             ItemKey outKey = ItemKeyAdapter.fromStack(output);
@@ -1211,6 +1266,26 @@ public final class InGameRecipeSource implements IRecipeSource {
                 added++;
             }
         }
+    }
+
+    /** Computes a durability/tier quality score for GT MetaGeneratedTools and Railcraft Crowbars (Bug #9). */
+    private static int computeToolQualityScore(ItemStack output) {
+        if (output == null || output.getItem() == null) return 0;
+        if (isGtMetaTool(output.getItem()) && output.hasTagCompound() && output.getTagCompound().hasKey("GT.ToolStats")) {
+            NBTTagCompound stats = output.getTagCompound().getCompoundTag("GT.ToolStats");
+            long maxDmg = stats.getLong("MaxDamage");
+            if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
+            int quality = stats.getInteger("HarvestLevel");
+            if (quality <= 0) quality = stats.getInteger("ToolQuality");
+            int base = (int) Math.min(500_000L, Math.max(1L, maxDmg / 100L));
+            return base + quality * 80;
+        }
+        String reg = GameData.getItemRegistry().getNameForObject(output.getItem());
+        if ("Railcraft:tool.crowbar".equals(reg)) return 250;
+        if ("Railcraft:tool.crowbar.reinforced".equals(reg)) return 512;
+        if ("Railcraft:tool.crowbar.magic".equals(reg)) return 600;
+        if ("Railcraft:tool.crowbar.void".equals(reg)) return 700;
+        return 0;
     }
 
     private static boolean isGtProgrammedCircuit(ItemStack stack) {
@@ -2062,19 +2137,54 @@ public final class InGameRecipeSource implements IRecipeSource {
                 : (nonEmptyCount <= 4);
         RecipeStep.Kind kind = fits2x2 ? RecipeStep.Kind.CRAFTING_2X2 : RecipeStep.Kind.CRAFTING_3X3;
 
+        // Bug #7: Record container-return items (e.g. clayBucketWater -> clayBucketFired, water_bucket -> bucket)
+        // in extraOutputs so ProductionPlanner can recycle and refill buckets across multi-wave crafts!
+        Map<ItemKey, Integer> returnedContainers = new LinkedHashMap<>();
+        for (IngredientSpec sp : aggregated) {
+            if (sp.nonConsumed || sp.isProgrammedCircuit || sp.alternatives.isEmpty()) continue;
+            ItemStack repStack = ItemKeyAdapter.toStack(sp.alternatives.get(0));
+            if (repStack != null && repStack.getItem() != null && repStack.getItem().hasContainerItem(repStack)) {
+                try {
+                    ItemStack cont = repStack.getItem().getContainerItem(repStack);
+                    if (cont != null && cont.getItem() != null && cont.stackSize > 0) {
+                        ItemKey contKey = ItemKeyAdapter.fromStack(cont);
+                        if (contKey != null && !contKey.matches(sp.alternatives.get(0))) {
+                            returnedContainers.merge(contKey, cont.stackSize * Math.max(1, sp.count), Integer::sum);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        List<RecipeStep.ItemAmount> extraOutputs = Collections.emptyList();
+        if (!returnedContainers.isEmpty()) {
+            extraOutputs = new ArrayList<>(returnedContainers.size());
+            for (Map.Entry<ItemKey, Integer> ce : returnedContainers.entrySet()) {
+                extraOutputs.add(new RecipeStep.ItemAmount(ce.getKey(), ce.getValue()));
+            }
+        }
+
+        int toolScore = computeToolQualityScore(recipe.getRecipeOutput());
+
         return new RecipeStep(
                 "craft:" + idx + ":" + outKey.canonicalKey(),
                 kind,
                 "vanilla:crafting_table",
                 0,
                 -1,
+                0,
+                false,
+                false,
+                10000,
+                -1,
+                0,
                 1,
                 aggregated,
                 grid,
                 shaped,
                 outKey,
                 outCount,
-                Collections.emptyList()
+                extraOutputs,
+                toolScore
         );
     }
 

@@ -763,9 +763,51 @@ public final class NeiBridge {
             return items != null ? items.size() : 0;
         }
 
+        private static java.lang.reflect.Field fSubpanelMouseDown;
+        private static boolean subpanelFieldSearched;
+
+        private static int getSubpanelMouseDown(codechicken.nei.AbstractSubpanel<?> sub) {
+            if (sub == null) return -1;
+            if (!subpanelFieldSearched) {
+                subpanelFieldSearched = true;
+                try {
+                    fSubpanelMouseDown = codechicken.nei.AbstractSubpanel.class.getDeclaredField("mouseDownItemIndex");
+                    fSubpanelMouseDown.setAccessible(true);
+                } catch (Throwable ignored) {
+                    fSubpanelMouseDown = null;
+                }
+            }
+            if (fSubpanelMouseDown == null) return -1;
+            try {
+                return fSubpanelMouseDown.getInt(sub);
+            } catch (Throwable ignored) {
+                return -1;
+            }
+        }
+
+        private static void clearSubpanelMouseDown(codechicken.nei.AbstractSubpanel<?> sub) {
+            if (sub == null) return;
+            getSubpanelMouseDown(sub); // ensure field resolved
+            if (fSubpanelMouseDown != null) {
+                try {
+                    fSubpanelMouseDown.setInt(sub, -1);
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        private static codechicken.nei.AbstractSubpanel<?>[] getItemSubpanels() {
+            if (ItemPanels.itemPanel == null) return new codechicken.nei.AbstractSubpanel<?>[0];
+            return new codechicken.nei.AbstractSubpanel<?>[] {
+                    ItemPanels.itemPanel.historyPanel,
+                    ItemPanels.itemPanel.craftablesPanel
+            };
+        }
+
         private static void clearPanelMouseDownSlots() {
             if (ItemPanels.itemPanel != null) {
                 ItemPanels.itemPanel.mouseDownSlot = -1;
+                clearSubpanelMouseDown(ItemPanels.itemPanel.historyPanel);
+                clearSubpanelMouseDown(ItemPanels.itemPanel.craftablesPanel);
             }
             if (ItemPanels.bookmarkPanel != null) {
                 ItemPanels.bookmarkPanel.mouseDownSlot = -1;
@@ -775,6 +817,9 @@ public final class NeiBridge {
         @Override
         public boolean keyTyped(GuiContainer gui, char keyChar, int keyCode) {
             if (com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.isOpen()) {
+                // Bug #3: GTNH NEI overwrites GuiContainer.handleKeyboardInput() without calling super,
+                // so forward keystrokes directly to StandaloneQuantityPickerOverlay here!
+                com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().handleKeyTyped(keyChar, keyCode);
                 return true;
             }
             // Modal overlay isolation: consume ALL keys before NEI LayoutManager can steal R/U/A/O/Backspace!
@@ -897,6 +942,11 @@ public final class NeiBridge {
                         || getHoveredSlot(ItemPanels.bookmarkPanel, mousex, mousey) != null) {
                     return true; // Block middle-click NEI cheat give packets while in RTS screens
                 }
+                for (codechicken.nei.AbstractSubpanel<?> sub : getItemSubpanels()) {
+                    if (sub != null && sub.getSlotMouseOver(mousex, mousey) != null) {
+                        return true;
+                    }
+                }
             }
             return false;
         }
@@ -923,6 +973,7 @@ public final class NeiBridge {
             if (button != 0 && button != 1) return;
 
             PanelWidget<?> activePanel = null;
+            codechicken.nei.AbstractSubpanel<?> activeSubpanel = null;
             ItemsGrid.ItemsGridSlot slot = null;
             if (isPanelReady(ItemPanels.itemPanel)) {
                 ItemsGrid.ItemsGridSlot s = ItemPanels.itemPanel.getSlotMouseOver(mousex, mousey);
@@ -938,13 +989,33 @@ public final class NeiBridge {
                     slot = s;
                 }
             }
-            if (activePanel == null || slot == null) return;
+            // Bug #5: Handle GTNH NEI bottom subpanels (historyPanel 2x4 & craftablesPanel)
+            // so left-clicking them selects the block/item in RTS instead of opening NEI GuiCraftingRecipe!
+            if (slot == null) {
+                for (codechicken.nei.AbstractSubpanel<?> sub : getItemSubpanels()) {
+                    if (sub == null) continue;
+                    int downIdx = getSubpanelMouseDown(sub);
+                    if (downIdx < 0) continue;
+                    ItemsGrid.ItemsGridSlot s = sub.getSlotMouseOver(mousex, mousey);
+                    if (s != null && s.itemIndex == downIdx) {
+                        activeSubpanel = sub;
+                        slot = s;
+                        break;
+                    }
+                }
+            }
+            if ((activePanel == null && activeSubpanel == null) || slot == null) return;
 
             ItemStack stack = slot.getItemStack();
             if (stack == null || stack.getItem() == null) return;
 
-            // Consume NEI mouseDownSlot so NEI NEVER cheat-gives items in RTS mode!
-            activePanel.mouseDownSlot = -1;
+            // Consume NEI mouseDownSlot / subpanel mouseDownItemIndex so NEI NEVER opens recipes or cheat-gives!
+            if (activePanel != null) {
+                activePanel.mouseDownSlot = -1;
+            }
+            if (activeSubpanel != null) {
+                clearSubpanelMouseDown(activeSubpanel);
+            }
 
             if (button == 1) {
                 // Plain right-click to view recipes in NEI should clear any stale tree resolution

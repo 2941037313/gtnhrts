@@ -27,22 +27,68 @@ public final class PathExecutor {
 
     private final PathResult path;
     private final boolean allowBreak;
+    private final boolean allowPlace;
     private int index; // current step index (moving from positions[index] to positions[index+1])
     private int ticksOnStep;
     private int breakTicksOnStep;
+    private int scaffoldCooldownTicks;
     private int doorClickCooldown;
     private BlockPos3 openedDoorToClose;
     private boolean finished;
     private boolean failed;
 
     public PathExecutor(PathResult path) {
-        this(path, RtsConfig.allowPathBreakBlocks);
+        this(path, RtsConfig.allowPathBreakBlocks, RtsConfig.allowPathPlaceBlocks);
     }
 
     public PathExecutor(PathResult path, boolean allowBreak) {
+        this(path, allowBreak, RtsConfig.allowPathPlaceBlocks);
+    }
+
+    public PathExecutor(PathResult path, boolean allowBreak, boolean allowPlace) {
         this.path = path;
         this.allowBreak = allowBreak;
+        this.allowPlace = allowPlace;
         this.index = 0;
+    }
+
+    /** Pure-Java headless-testable disposable scaffold block classifier (zero Minecraft class references, Bug #12). */
+    public static final class ScaffoldPolicy {
+        private ScaffoldPolicy() {}
+
+        public static boolean isDisposableScaffoldBlockId(String registryId) {
+            if (registryId == null || registryId.isEmpty()) return false;
+            String id = registryId.toLowerCase(java.util.Locale.ROOT);
+            return id.equals("minecraft:dirt")
+                    || id.equals("minecraft:cobblestone")
+                    || id.equals("minecraft:stone")
+                    || id.equals("minecraft:netherrack")
+                    || id.equals("minecraft:planks")
+                    || id.equals("minecraft:end_stone")
+                    || id.contains("scaffold");
+        }
+    }
+
+    public static boolean isDisposableScaffoldBlockId(String registryId) {
+        return ScaffoldPolicy.isDisposableScaffoldBlockId(registryId);
+    }
+
+    /** Returns main-inventory slot index (0..35) of a disposable solid scaffold block, or -1 if none carried. */
+    public static int findScaffoldSlotInInventory(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return -1;
+        for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
+            net.minecraft.item.ItemStack st = mc.thePlayer.inventory.mainInventory[i];
+            if (st == null || st.stackSize <= 0 || !(st.getItem() instanceof net.minecraft.item.ItemBlock)) continue;
+            Object reg = net.minecraft.item.Item.itemRegistry.getNameForObject(st.getItem());
+            if (reg != null && isDisposableScaffoldBlockId(String.valueOf(reg))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public static boolean hasScaffoldBlock(Minecraft mc) {
+        return findScaffoldSlotInInventory(mc) >= 0;
     }
 
     public PathResult getPath() {
@@ -249,6 +295,13 @@ public final class PathExecutor {
             }
         }
 
+        // Bug #12: Execute temporary scaffolding / pillaring / bridging when path uses scaffold placement
+        if (scaffoldCooldownTicks > 0) scaffoldCooldownTicks--;
+        if ((allowPlace || RtsConfig.allowPathPlaceBlocks)
+                && tryExecuteScaffoldPlacement(mc, input, src, dst, move)) {
+            return;
+        }
+
         // Check if destination feet or head is a closed door/fence gate and open it legitimately
         if (tryOpenBlockingDoor(mc, input, dst)) {
             return;
@@ -336,6 +389,114 @@ public final class PathExecutor {
                 input.setInput(Input.SPRINT, false);
             }
         }
+    }
+
+    /**
+     * Bug #12: Executes legit survival-mode pillaring ({@link MoveType#PILLAR_UP}) and step/bridge scaffolding
+     * ({@link MoveType#TRAVERSE}/{@link MoveType#ASCEND} over air) using disposable blocks (dirt/cobblestone/scaffolding).
+     */
+    private boolean tryExecuteScaffoldPlacement(Minecraft mc, InputOverrideHandler input,
+                                                BlockPos3 src, BlockPos3 dst, MoveType move) {
+        EntityPlayerSP player = mc.thePlayer;
+        if (player == null || mc.theWorld == null) return false;
+
+        // Case 1: Pillar straight up (dst == src.up() without ladder/water)
+        if (move == MoveType.PILLAR_UP && !player.isOnLadder() && !player.isInWater()) {
+            Block atSrc = mc.theWorld.getBlock(src.x, src.y, src.z);
+            boolean srcAlreadySolid = atSrc != null && !atSrc.isAir(mc.theWorld, src.x, src.y, src.z)
+                    && atSrc.getMaterial().blocksMovement();
+            if (srcAlreadySolid) {
+                return false; // Already pillared up onto dst!
+            }
+            int slot = findScaffoldSlotInInventory(mc);
+            if (slot < 0) return false;
+            if (!equipScaffoldSlot(mc, slot)) return true;
+
+            // Center horizontally over src before jumping & placing under feet
+            double cx = src.x + 0.5;
+            double cz = src.z + 0.5;
+            double dx = cx - player.posX;
+            double dz = cz - player.posZ;
+            if (dx * dx + dz * dz > 0.14 * 0.14) {
+                float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+                input.setLookTarget(new Rotation(yaw, 0.0F), false);
+                input.setInput(Input.MOVE_FORWARD, true);
+                input.setInput(Input.SNEAK, true);
+                return true;
+            }
+            // Look straight down at top face of block below src, jump, and right-click when feet clear src.y + 0.92
+            input.setLookTarget(new Rotation(player.rotationYaw, 88.0F), false);
+            input.setInput(Input.MOVE_FORWARD, false);
+            input.setInput(Input.JUMP, true);
+            double feetY = player.boundingBox != null ? player.boundingBox.minY : (player.posY - player.yOffset);
+            if (feetY >= src.y + 0.92 && scaffoldCooldownTicks == 0) {
+                net.minecraft.item.ItemStack held = player.inventory.getCurrentItem();
+                if (held != null && held.getItem() instanceof net.minecraft.item.ItemBlock) {
+                    net.minecraft.util.Vec3 hitVec = net.minecraft.util.Vec3.createVectorHelper(
+                            src.x + 0.5, src.y, src.z + 0.5);
+                    mc.playerController.onPlayerRightClick(player, mc.theWorld, held,
+                            src.x, src.y - 1, src.z, 1, hitVec);
+                    player.swingItem();
+                    scaffoldCooldownTicks = 4;
+                }
+            }
+            return true;
+        }
+
+        // Case 2: Bridge / Ascend step block at dst.down() when floor beneath dst is currently air/replaceable
+        if (move != MoveType.PILLAR_UP && move != MoveType.DOWNWARD
+                && move != MoveType.FLIGHT_UP && move != MoveType.FLIGHT_DOWN
+                && move != MoveType.ELEVATOR_UP && move != MoveType.ELEVATOR_DOWN
+                && (dst.y == src.y || dst.y == src.y + 1)) {
+            BlockPos3 floorPos = dst.down();
+            Block fb = mc.theWorld.getBlock(floorPos.x, floorPos.y, floorPos.z);
+            boolean floorSolid = fb != null && !fb.isAir(mc.theWorld, floorPos.x, floorPos.y, floorPos.z)
+                    && fb.getMaterial().blocksMovement();
+            if (floorSolid) return false;
+
+            com.gtnhrts.projection.ProjectionManager.SupportAnchor anchor =
+                    com.gtnhrts.projection.ProjectionManager.findSupportFace(mc.theWorld, floorPos, null);
+            if (anchor == null) return false;
+            int slot = findScaffoldSlotInInventory(mc);
+            if (slot < 0) return false;
+            if (!equipScaffoldSlot(mc, slot)) return true;
+
+            net.minecraft.util.Vec3 eye = InputOverrideHandler.getEyePosition(player);
+            net.minecraft.util.Vec3 hitVec = net.minecraft.util.Vec3.createVectorHelper(
+                    anchor.supportPos.x + 0.5 - anchor.fromTargetToSupport.offsetX * 0.5,
+                    anchor.supportPos.y + 0.5 - anchor.fromTargetToSupport.offsetY * 0.5,
+                    anchor.supportPos.z + 0.5 - anchor.fromTargetToSupport.offsetZ * 0.5);
+            Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hitVec.xCoord, hitVec.yCoord, hitVec.zCoord);
+            input.setLookTarget(rot, false);
+            input.setInput(Input.SNEAK, true);
+            input.setInput(Input.MOVE_FORWARD, false);
+            if (scaffoldCooldownTicks == 0) {
+                net.minecraft.item.ItemStack held = player.inventory.getCurrentItem();
+                if (held != null && held.getItem() instanceof net.minecraft.item.ItemBlock) {
+                    player.rotationYaw = rot.yaw;
+                    player.rotationPitch = rot.pitch;
+                    mc.playerController.onPlayerRightClick(player, mc.theWorld, held,
+                            anchor.supportPos.x, anchor.supportPos.y, anchor.supportPos.z, anchor.sideHit, hitVec);
+                    player.swingItem();
+                    scaffoldCooldownTicks = 4;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private boolean equipScaffoldSlot(Minecraft mc, int invSlot) {
+        if (invSlot < 9) {
+            mc.thePlayer.inventory.currentItem = invSlot;
+            mc.playerController.updateController();
+            return true;
+        }
+        if (scaffoldCooldownTicks == 0) {
+            com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, invSlot, 8);
+            scaffoldCooldownTicks = 3;
+        }
+        return false;
     }
 
     private boolean tryOpenBlockingDoor(Minecraft mc, InputOverrideHandler input, BlockPos3 dst) {

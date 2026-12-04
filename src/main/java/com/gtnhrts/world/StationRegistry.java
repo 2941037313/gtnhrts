@@ -441,6 +441,9 @@ public final class StationRegistry {
             storageContents.remove(AE2_WIRELESS_POS);
         }
 
+        // Virtual carried & worn backpacks (Adventure Backpack, Forestry, Golden Bag, TConstruct Knapsack, Eydamos, Ender Pouch, Shulker, etc.) (Bug #14)
+        refreshVirtualCarriedBackpacks(player);
+
         // 1. Fast TileEntity scan across loaded chunks (GT machines/multiblocks/cleanrooms, Furnaces, TiC Crafting Stations, Chests)
         List<int[]> cleanroomBoxes = new ArrayList<>();
         for (int dx = -chunkRad; dx <= chunkRad; dx++) {
@@ -902,6 +905,7 @@ public final class StationRegistry {
                 }
 
                 storageContents.keySet().removeIf(p -> !AE2_WIRELESS_POS.equals(p)
+                        && !com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(p)
                         && p.distSq(feet) <= scanRadiusSq
                         && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4)
                         && !allDiscoveredStations.containsKey(p));
@@ -1047,11 +1051,13 @@ public final class StationRegistry {
             return WorldStation.storage(pos, RtsI18n.tr("gtnhrts.station.ae2_terminal", "AE2 ME Storage"));
         }
 
-        // 5. Generic storage chest/container (excluding machines)
+        // 5. Generic storage chest/container (excluding machines) + world-placed backpacks/strongboxes/shulkers (Bug #14)
         if (te instanceof IInventory) {
             String lower = clsName.toLowerCase();
             if (lower.contains("chest") || lower.contains("barrel") || lower.contains("drawer")
-                    || lower.contains("crate") || lower.contains("cabinet") || lower.contains("storage")) {
+                    || lower.contains("crate") || lower.contains("cabinet") || lower.contains("storage")
+                    || lower.contains("backpack") || lower.contains("shulker") || lower.contains("strongbox")
+                    || lower.contains("locker") || lower.contains("knapsack") || lower.contains("toolbox")) {
                 String name = resolveStorageDisplayName(world, pos, (IInventory) te);
                 return WorldStation.storage(pos, name);
             }
@@ -1222,7 +1228,17 @@ public final class StationRegistry {
             Block above = world.getBlock(x, y + 1, z);
             boolean topClear = above == null || above == Blocks.air
                     || (above != Blocks.water && above != Blocks.flowing_water && !above.getMaterial().blocksMovement());
-            return y >= feet.y - 4 && y <= feet.y + 2 && topClear;
+            if (!(y >= feet.y - 4 && y <= feet.y + 2 && topClear)) {
+                return false;
+            }
+            // Bug #7: Require at least 2 adjacent horizontal still water source blocks (2x2 or 1x3 infinite pool)
+            // so scooping reusable buckets never drains a 1x1 finite puddle and breaks mid-job!
+            int adjSources = 0;
+            if (world.getBlock(x + 1, y, z) == Blocks.water && world.getBlockMetadata(x + 1, y, z) == 0) adjSources++;
+            if (world.getBlock(x - 1, y, z) == Blocks.water && world.getBlockMetadata(x - 1, y, z) == 0) adjSources++;
+            if (world.getBlock(x, y, z + 1) == Blocks.water && world.getBlockMetadata(x, y, z + 1) == 0) adjSources++;
+            if (world.getBlock(x, y, z - 1) == Blocks.water && world.getBlockMetadata(x, y, z - 1) == 0) adjSources++;
+            return adjSources >= 2;
         }
         String reg = String.valueOf(cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(block));
         boolean isTank = ("Railcraft:machine.alpha".equals(reg) && world.getBlockMetadata(x, y, z) == 14)
@@ -1699,6 +1715,10 @@ public final class StationRegistry {
             return new LinkedHashMap<>(cachedAvailableStock);
         }
 
+        // Refresh live client-readable carried/worn backpack contents so stock counts are always current (Bug #14)
+        if (player != null) {
+            refreshVirtualCarriedBackpacks(player);
+        }
         Map<ItemKey, Integer> total = new LinkedHashMap<>();
         if (player != null) {
             for (int i = 0; i < player.inventory.mainInventory.length; i++) {
@@ -1759,6 +1779,34 @@ public final class StationRegistry {
         return h;
     }
 
+    /** Scans and updates virtual stations & live NBT contents for all backpacks carried or worn by {@code player} (Bug #14). */
+    public synchronized void refreshVirtualCarriedBackpacks(EntityPlayerSP player) {
+        if (player == null) return;
+        java.util.Set<BlockPos3> activeVirtual = new java.util.HashSet<>();
+        java.util.List<com.gtnhrts.compat.BackpackStorageBridge.CarriedBackpack> bags =
+                com.gtnhrts.compat.BackpackStorageBridge.scanPlayerBackpacks(player);
+        for (com.gtnhrts.compat.BackpackStorageBridge.CarriedBackpack bag : bags) {
+            activeVirtual.add(bag.virtualPos);
+            WorldStation st = WorldStation.storage(bag.virtualPos, bag.displayName);
+            allDiscoveredStations.put(bag.virtualPos, st);
+            stations.put(bag.virtualPos, st);
+            if (bag.clientNbtReadable && bag.liveContents != null) {
+                storageContents.put(bag.virtualPos, new LinkedHashMap<>(bag.liveContents));
+                storageRevision++;
+            }
+        }
+        // Remove stale virtual backpack slots that were moved/dropped
+        java.util.Iterator<BlockPos3> it = stations.keySet().iterator();
+        while (it.hasNext()) {
+            BlockPos3 p = it.next();
+            if (com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(p) && !activeVirtual.contains(p)) {
+                it.remove();
+                allDiscoveredStations.remove(p);
+                storageContents.remove(p);
+            }
+        }
+    }
+
     public Map<ItemKey, Integer> collectPlayerInventoryStock(EntityPlayerSP player) {
         Map<ItemKey, Integer> inv = new LinkedHashMap<>();
         if (player == null) return inv;
@@ -1773,6 +1821,11 @@ public final class StationRegistry {
 
     private static void addStackAndContainedFluid(Map<ItemKey, Integer> counts, ItemStack stack, int totalCount) {
         if (stack == null || totalCount <= 0) return;
+        // Bug #10: Never count broken or near-breaking tools as usable stock so ProductionPlanner and
+        // StorageFetchAction automatically fetch a spare or craft a brand-new replacement tool!
+        if (com.gtnhrts.baritone.world.ToolSet1710.isBrokenOrNearBreaking(stack)) {
+            return;
+        }
         ItemKey key = ItemKeyAdapter.fromStack(stack);
         if (key != null) {
             counts.merge(key, totalCount, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));

@@ -105,12 +105,17 @@ public final class ToolSet1710 {
             return false;
         }
         // 2. GregTech 5u MetaGeneratedTool NBT durability (GT.ToolStats: Damage / MaxDamage)
+        // Bug #10: GT5u scales Damage/MaxDamage by ~100 per container craft (50-400 per craft!),
+        // so comparing raw remaining <= 5 allowed 50-durability tools to shatter mid-craft!
         if (stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")) {
             net.minecraft.nbt.NBTTagCompound stats = stack.getTagCompound().getCompoundTag("GT.ToolStats");
             long maxDmg = stats.getLong("MaxDamage");
+            if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
             long dmg = stats.getLong("Damage");
+            if (dmg <= 0) dmg = stats.getInteger("Damage");
             if (maxDmg > 0) {
-                return (maxDmg - dmg) <= RtsConfig.toolMinDurability;
+                int dmgPerCraft = readGtDamagePerCraft(stack);
+                return isGtToolDurabilityLow(dmg, maxDmg, dmgPerCraft, RtsConfig.toolMinDurability);
             }
             return false;
         }
@@ -124,6 +129,64 @@ public final class ToolSet1710 {
         }
         int remaining = max - stack.getItemDamage();
         return remaining <= RtsConfig.toolMinDurability;
+    }
+
+    /** Pure-Java headless-testable GT5u durability guard (zero Minecraft class references, Bug #10). */
+    public static final class DurabilityPolicy {
+        private DurabilityPolicy() {}
+
+        public static boolean isGtToolDurabilityLow(long dmg, long maxDmg, int damagePerCraft, int minCrafts) {
+            if (maxDmg <= 0) return false;
+            long remaining = maxDmg - dmg;
+            if (remaining <= 0) return true;
+            int perCraft = Math.max(100, damagePerCraft);
+            long safeThreshold = Math.min(maxDmg / 5L, (long) Math.max(1, minCrafts) * (long) perCraft);
+            long required = Math.max(perCraft, safeThreshold);
+            return remaining < required;
+        }
+    }
+
+    public static boolean isGtToolDurabilityLow(long dmg, long maxDmg, int damagePerCraft, int minCrafts) {
+        return DurabilityPolicy.isGtToolDurabilityLow(dmg, maxDmg, damagePerCraft, minCrafts);
+    }
+
+    /** Estimates how many safe crafting-grid uses remain on {@code stack} before reaching near-breaking threshold. */
+    public static int estimateSafeCraftUses(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return 64;
+        if (isBrokenOrNearBreaking(stack)) return 0;
+        if (stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")) {
+            net.minecraft.nbt.NBTTagCompound stats = stack.getTagCompound().getCompoundTag("GT.ToolStats");
+            long maxDmg = stats.getLong("MaxDamage");
+            if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
+            long dmg = stats.getLong("Damage");
+            if (dmg <= 0) dmg = stats.getInteger("Damage");
+            if (maxDmg > 0) {
+                int perCraft = Math.max(100, readGtDamagePerCraft(stack));
+                long threshold = Math.max(perCraft, Math.min(maxDmg / 5L, (long) Math.max(1, RtsConfig.toolMinDurability) * perCraft));
+                long usable = Math.max(0L, (maxDmg - dmg) - threshold);
+                return (int) Math.min(64L, Math.max(1L, usable / perCraft));
+            }
+        }
+        if (stack.isItemStackDamageable() && stack.getMaxDamage() > 1) {
+            int rem = (stack.getMaxDamage() - stack.getItemDamage()) - RtsConfig.toolMinDurability;
+            return Math.max(1, Math.min(64, rem));
+        }
+        return 64;
+    }
+
+    private static int readGtDamagePerCraft(ItemStack stack) {
+        try {
+            java.lang.reflect.Method mStats = stack.getItem().getClass().getMethod("getToolStats", ItemStack.class);
+            Object ts = mStats.invoke(stack.getItem(), stack);
+            if (ts != null) {
+                java.lang.reflect.Method mDmg = ts.getClass().getMethod("getToolDamagePerContainerCraft");
+                Object v = mDmg.invoke(ts);
+                if (v instanceof Number && ((Number) v).intValue() > 0) {
+                    return ((Number) v).intValue();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 100;
     }
 
     private static float computeBreakRatePerTick(EntityPlayerSP player, World world, Block block, int meta,

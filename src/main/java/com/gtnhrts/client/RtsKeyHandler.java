@@ -92,9 +92,14 @@ public final class RtsKeyHandler {
             }
         }
         if (KEY_STOP_ALL.isPressed()) {
-            if (TaskManager.get().isAutoControlActive()) {
-                TaskManager.get().stopAll(true);
-                MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已停止", "err");
+            // Bug #15: F6 / KEY_STOP_ALL toggles Pause <-> Resume (Shift+F6 performs hard stop/cancel!)
+            if (net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
+                if (TaskManager.get().isAutoControlActive() || TaskManager.get().hasPausedOrSuspendedJob()) {
+                    TaskManager.get().stopAll(true);
+                    MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已强制停止", "err");
+                }
+            } else {
+                TaskManager.get().togglePauseOrStopFromHotkey();
             }
         }
         if (KEY_TOGGLE_HUD.isPressed()) {

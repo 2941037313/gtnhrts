@@ -228,6 +228,8 @@ public final class Builder3DHud {
     private String lastSyncedSelectionId = "";
     private String demoMode = "SINGLE"; // SINGLE | BOX | CONNECTED | INSTANT
     private boolean bpCaptureBoxMode = false;
+    private boolean cullSingleRevealMode = false;
+    private boolean cullListOpen = false;
     private ForgeDirection wrenchSide = ForgeDirection.NORTH;
     private String regionMode = "BOX"; // BOX | SINGLE
     private String regionKind = "whitelist"; // whitelist | blacklist | passive | line
@@ -1814,33 +1816,59 @@ public final class Builder3DHud {
                 }
             }
         } else if (activeTool == Tool.CULLING) {
-            int cullCount = screen.getActiveCullingBoxCount();
-            int w = Math.min(maxW, 578);
+            java.util.List<com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox> cullBoxes = screen.getCullingBoxes();
+            int cullCount = cullBoxes.size();
+            int w = Math.min(maxW, 650);
             int x = centerMidX - w / 2;
             drawCapsuleBg(x, y, w, h, pal);
-            String restoreLbl = "恢复全部可见 (" + cullCount + ")";
-            int restoreW = Math.max(114, (int) Math.ceil(RtsTrueTypeFont.regular(12.0f).width(restoreLbl)) + 20);
-            int cancelW = !areaBox.isIdle() ? 56 : 0;
-            int confirmW = areaBox.isReady() ? (w < 470 ? 92 : 148) : 0;
-            int rightBlock = restoreW + (cancelW > 0 ? cancelW + 5 : 0) + (confirmW > 0 ? confirmW + 5 : 0) + 14;
+            String modeLbl = cullSingleRevealMode ? "单格恢复" : "框选隐藏";
+            int modeW = 76;
+            String listLbl = "区域(" + cullCount + ")";
+            int listW = Math.max(72, (int) Math.ceil(RtsTrueTypeFont.regular(12.0f).width(listLbl)) + 18);
+            String restoreLbl = "全恢复";
+            int restoreW = 62;
+            int cancelW = (!cullSingleRevealMode && !areaBox.isIdle()) ? 52 : 0;
+            int confirmW = (!cullSingleRevealMode && areaBox.isReady()) ? 88 : 0;
+            int rightBlock = modeW + listW + restoreW + 10
+                    + (cancelW > 0 ? cancelW + 5 : 0) + (confirmW > 0 ? confirmW + 5 : 0) + 18;
             String info;
-            if (areaBox.isReady()) {
+            if (cullSingleRevealMode) {
+                info = "单格恢复：左键点已隐藏方块恢复单格可见 · Shift+右键恢复整盒";
+            } else if (areaBox.isReady()) {
                 info = "隐藏遮蔽 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
                         + " (" + areaBox.getVolume() + "格) · 滚轮调高";
             } else if (areaBox.hasCornerA()) {
                 info = "隐藏遮蔽：已选角点 1 · 点世界选角点 2";
             } else {
-                info = "隐藏遮蔽：左键选角点 1/2 · 滚轮调高度";
+                info = "隐藏遮蔽：左键框选隐藏 · Shift+右键恢复单个范围";
             }
-            fBold.draw(fBold.trim(info, Math.max(70, w - rightBlock - 14)), x + 12, y + (h - fBold.height()) * 0.5,
-                    areaBox.isReady() ? pal.trmWarn() : pal.ink);
+            fBold.draw(fBold.trim(info, Math.max(60, w - rightBlock - 14)), x + 12, y + (h - fBold.height()) * 0.5,
+                    cullSingleRevealMode ? pal.trmOk() : (areaBox.isReady() ? pal.trmWarn() : pal.ink));
+
             int rx = x + w - 8 - restoreW;
             ui.drawIconTextButton(rx, y + 5, restoreW, 26, null, restoreLbl, cullCount > 0 ? "danger" : "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     int cleared = screen.clearAllCullingBoxes();
                     areaBox.reset();
+                    cullListOpen = false;
                     showToast(cleared > 0 ? ("已清除 " + cleared + " 个裁剪盒并恢复全部可见") : "当前无遮蔽裁剪盒，全部方块已可见");
+                }
+            }, null);
+            rx -= (listW + 5);
+            ui.drawIconTextButton(rx, y + 5, listW, 26, null, listLbl, cullListOpen ? "on" : "ghost", mx, my, new Runnable() {
+                @Override
+                public void run() {
+                    cullListOpen = !cullListOpen;
+                }
+            }, null);
+            rx -= (modeW + 5);
+            ui.drawIconTextButton(rx, y + 5, modeW, 26, null, modeLbl, cullSingleRevealMode ? "primary" : "ghost", mx, my, new Runnable() {
+                @Override
+                public void run() {
+                    cullSingleRevealMode = !cullSingleRevealMode;
+                    areaBox.reset();
+                    showToast(cullSingleRevealMode ? "已切换为「单格恢复」：点击被隐藏的方块即可恢复单个可见" : "已切换为「框选隐藏」");
                 }
             }, null);
             if (cancelW > 0) {
@@ -1851,10 +1879,51 @@ public final class Builder3DHud {
             }
             if (confirmW > 0) {
                 rx -= (confirmW + 5);
-                ui.drawIconTextButton(rx, y + 5, confirmW, 26, RtsIcons.Icon.CHECK,
-                        w < 470 ? "确认隐藏" : "确认隐藏 (Enter)", "primary", mx, my, new Runnable() {
-                            @Override public void run() { confirmActiveAreaBox(); }
+                ui.drawIconTextButton(rx, y + 5, confirmW, 26, RtsIcons.Icon.CHECK, "确认隐藏", "primary", mx, my, new Runnable() {
+                    @Override public void run() { confirmActiveAreaBox(); }
+                }, null);
+            }
+
+            // Expandable per-region restore popover right above the CULLING capsule (Bug #16)
+            if (cullListOpen) {
+                int popW = Math.min(w, 380);
+                int rowH = 30;
+                int shown = Math.min(cullBoxes.size(), 6);
+                int popH = Math.max(58, 34 + Math.max(1, shown) * rowH + 8);
+                int popX = x + w - popW;
+                int popY = Math.max(12, y - popH - 8);
+                recordPanel(popX, popY, popW, popH);
+                LiquidGlassRenderer.drawSheetGlassSurface(popX, popY, popW, popH, 12.0, pal.trmSurface());
+                RtsTrueTypeFont fCullSub = RtsTrueTypeFont.regular(11.0f);
+                fBold.draw("已隐藏范围列表（单个恢复可见）", popX + 12, popY + 9, pal.ink);
+                if (cullBoxes.isEmpty()) {
+                    fCullSub.draw("当前无隐藏范围。", popX + 12, popY + 34, pal.muted);
+                } else {
+                    int listTop = popY + 30;
+                    int listH = popH - 36;
+                    int vis = Math.max(1, listH / rowH);
+                    int scroll = ui.registerScrollRegion("cull_box_list", popX + 6, listTop, popW - 12, listH, cullBoxes.size(), vis);
+                    int ry = listTop;
+                    for (int i = scroll; i < cullBoxes.size() && ry + 26 <= popY + popH - 4; i++) {
+                        final com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox b = cullBoxes.get(i);
+                        int bw = b.max().getX() - b.min().getX() + 1;
+                        int bh = b.max().getY() - b.min().getY() + 1;
+                        int bd = b.max().getZ() - b.min().getZ() + 1;
+                        String desc = "#" + b.id() + "  " + bw + "×" + bh + "×" + bd
+                                + "  (" + b.min().getX() + "," + b.min().getY() + "," + b.min().getZ() + ")";
+                        ui.drawRow(popX + 8, ry, popW - 18, 26, false, false);
+                        fCullSub.draw(fCullSub.trim(desc, popW - 102), popX + 14, ry + 7, pal.ink);
+                        ui.drawIconTextButton(popX + popW - 84, ry + 2, 70, 22, null, "恢复可见", "primary", mx, my, new Runnable() {
+                            @Override
+                            public void run() {
+                                if (screen.removeCullingBox(b.id())) {
+                                    showToast("已恢复隐藏范围 #" + b.id() + " 可见");
+                                }
+                            }
                         }, null);
+                        ry += rowH;
+                    }
+                }
             }
         } else if (activeTool == Tool.DEMOLISH) {
             if ("BOX".equals(demoMode) && !areaBox.isIdle()) {
@@ -2396,6 +2465,27 @@ public final class Builder3DHud {
             return true;
         }
         if ((button == 0 || button == 1) && screen.isWorldArea(mcMouseX, mcMouseY)) {
+            // Bug #16: Single-region restore (Shift+Right-Click on any culling box) & single-block reveal mode
+            if (activeTool == Tool.CULLING) {
+                if (button == 1 && net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
+                    com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox picked = screen.pickCullingBoxAtCursor();
+                    if (picked != null && screen.removeCullingBox(picked.id())) {
+                        showToast("已恢复隐藏范围 #" + picked.id() + " 可见");
+                        return true;
+                    }
+                    showToast("准星未指向任何隐藏范围");
+                    return true;
+                }
+                if (cullSingleRevealMode && button == 0) {
+                    com.rtsbuilding.rtsbuilding.platform.math.BlockPos revealed = screen.revealCulledBlockAtCursor();
+                    if (revealed != null) {
+                        showToast("已恢复单格可见 (" + revealed.getX() + ", " + revealed.getY() + ", " + revealed.getZ() + ")");
+                    } else {
+                        showToast("准星位置未被隐藏（请指向已隐藏区域内的方块）");
+                    }
+                    return true;
+                }
+            }
             // Unified 3D Box Selection for DEMOLISH(BOX), BLUEPRINT(capture), CULLING, and REGION(BOX/draft)
             if (isAreaBoxModeActive()) {
                 RayTraceResult hit = screen.pickBlockHit();

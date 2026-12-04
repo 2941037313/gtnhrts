@@ -167,6 +167,14 @@ public final class MineBlockAction implements IExecutionStep {
                 if (isAir) {
                     return finishBlockBroken(mc);
                 }
+                // Bug #10: Detect mid-mine tool breakage / near-breaking immediately instead of punching bare-handed for 400 ticks!
+                if (lastToolMatch != null && lastToolMatch.slot >= 0) {
+                    net.minecraft.item.ItemStack curHeld = mc.thePlayer.inventory.getCurrentItem();
+                    if (curHeld == null || com.gtnhrts.baritone.world.ToolSet1710.isBrokenOrNearBreaking(curHeld)) {
+                        stopBreaking(mc);
+                        return prepareToolAndStartMining(mc);
+                    }
+                }
                 if (++mineTicks > 400) {
                     stopBreaking(mc);
                     failureReason = "Mining @" + pos + " timed out after 400 ticks";

@@ -200,7 +200,7 @@ public final class BaritoneEngine {
                 }
                 inProgress = null;
                 if (res.isPresent()) {
-                    currentExecutor = new PathExecutor(res.get(), allowBreakForGoal);
+                    currentExecutor = new PathExecutor(res.get(), allowBreakForGoal, allowPlaceForGoal);
                     state = State.PATHING;
                 } else {
                     activeGoal = null;
