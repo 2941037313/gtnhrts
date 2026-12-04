@@ -1,17 +1,17 @@
-# Gradle & build outputs
-.gradle/
-build/
-out/
-bin/
-.nb-gradle/
+# Gradle & build outputs (anchored to repo root so Java packages named `build` are tracked)
+/.gradle/
+/build/
+/out/
+/bin/
+/.nb-gradle/
 
 # Preserve Gradle Wrapper
 !gradle/wrapper/gradle-wrapper.jar
 !gradle/wrapper/gradle-wrapper.properties
 
 # Local dev client / server runtime data & saves
-run/
-logs/
+/run/
+/logs/
 *.log
 hs_err_pid*.log
 replay_pid*.log

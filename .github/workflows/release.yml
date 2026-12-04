@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run headless tests & build mod JAR
+        run: |
+          chmod +x gradlew
+          ./gradlew test build --no-daemon
+
+      - name: Run static architecture & localization checks
+        run: |
+          if grep -rnE '^\s*import\s+(net\.minecraft\.server|net\.minecraft\.entity\.player\.EntityPlayerMP|net\.minecraft\.world\.WorldServer)' \
+            src/main/java/com/gtnhrts \
+            --exclude-dir=dev; then
+            echo "ERROR: Server-side imports found in pure-client source!"
+            exit 1
+          fi
+
+          if grep -rnE '^\s*import\s+(net\.minecraft\.|org\.lwjgl\.)' src/test/java; then
+            echo "ERROR: Minecraft/LWJGL imports found in headless unit tests!"
+            exit 1
+          fi
+
+          python3 - <<'EOF'
+          from pathlib import Path
+          def read_keys(p):
+              keys = set()
+              for line in Path(p).read_text(encoding='utf-8').splitlines():
+                  s = line.strip()
+                  if s and not s.startswith('#') and '=' in s:
+                      keys.add(s.split('=', 1)[0])
+              return keys
+          en = read_keys('src/main/resources/assets/gtnhrts/lang/en_US.lang')
+          zh = read_keys('src/main/resources/assets/gtnhrts/lang/zh_CN.lang')
+          if en != zh:
+              print('Only in en_US:', sorted(en - zh))
+              print('Only in zh_CN:', sorted(zh - en))
+              raise SystemExit(1)
+          EOF
+
+      - name: Prepare release assets
+        run: |
+          mkdir -p release-assets
+          find build/libs -maxdepth 1 -type f -name 'gtnhrts-*.jar' \
+            ! -name '*-dev.jar' ! -name '*-sources.jar' \
+            -exec cp {} release-assets/ \;
+          (cd release-assets && sha256sum *.jar > SHA256SUMS.txt)
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "GTNH RTS Commander ${{ github.ref_name }}"
+          body: |
+            ## 安装说明 / Installation
+            - 适用整合包：**GT: New Horizons 2.9.0**（Minecraft 1.7.10 / Java 17–26，纯客户端）
+            - 下载下方 `gtnhrts-*.jar`，放入客户端 `.minecraft/mods/` 即可使用，无需服务端安装。
+            - 可对比 `SHA256SUMS.txt` 校验文件完整性。
+
+            ## 核心功能 / Highlights
+            - 多阶段全自动合成规划与机器并行调度（GT5u / 工作台 / 熔炉 / 匠魂 / 焦炉等）
+            - NEI `[R]` 轻量化选数浮窗与配方钉选、运行中无损追加队列
+            - 内置 3D 上帝视角建造（单方块连续投影、`[R]` 旋转多方块预览、安全 1×1 拆除）
+            - CropsNH 育种、林业/Gendustry 养蜂、TC4 研究台解题、OreSim/SeedCracker 与本地 HTTP AI 接口
+
+            欢迎通过 [Issues](../../issues) 反馈 Bug 或提 PR 共同完善！
+          files: |
+            release-assets/*
+          draft: false
+          prerelease: false
