@@ -90,12 +90,13 @@ public final class InputOverrideHandler {
     /**
      * Returns the player's integer feet block position in MC 1.7.10.
      * IMPORTANT: In 1.7.10 client EntityPlayerSP, posY is eye height; boundingBox.minY is feet Y.
+     * Snaps grounded half-slabs / soul-sand / chests (frac >= 0.48) via floor(feetY + 0.52) so start node is never inside a slab!
      */
     public static BlockPos3 getPlayerFeet(EntityPlayerSP player) {
         double feetY = player.boundingBox != null ? player.boundingBox.minY : (player.posY - player.yOffset);
         return new BlockPos3(
                 (int) Math.floor(player.posX),
-                (int) Math.floor(feetY + 0.05),
+                com.gtnhrts.baritone.pathing.MobilityMath.computeFeetBlockY(feetY, player.onGround),
                 (int) Math.floor(player.posZ)
         );
     }
@@ -136,6 +137,18 @@ public final class InputOverrideHandler {
         return world.rayTraceBlocks(startCopy, end, stopOnLiquid);
     }
 
+    /** Ranked unobstructed line-of-sight vantage plan for first-try composite pathing + sequential fallbacks. */
+    public static final class VantagePlan {
+        public final java.util.List<BlockPos3> primaryCompositeVantages;
+        public final java.util.List<BlockPos3> allRankedVantages;
+
+        public VantagePlan(java.util.List<BlockPos3> primaryCompositeVantages,
+                           java.util.List<BlockPos3> allRankedVantages) {
+            this.primaryCompositeVantages = primaryCompositeVantages;
+            this.allRankedVantages = allRankedVantages;
+        }
+    }
+
     /**
      * Finds the nearest walkable standing block within vanilla reach of {@code target} whose eye position
      * has an unobstructed raytrace line-of-sight to {@code target}. Solves piped/cabled GT factories where
@@ -146,31 +159,52 @@ public final class InputOverrideHandler {
     }
 
     public static BlockPos3 findBestLineOfSightStandPos(Minecraft mc, BlockPos3 target, boolean excludeCurrentFeet) {
-        java.util.List<BlockPos3> cands = findLineOfSightStandCandidates(mc, target, excludeCurrentFeet);
+        java.util.List<BlockPos3> cands = findLineOfSightStandCandidates(mc, target, excludeCurrentFeet, null);
         return cands.isEmpty() ? null : cands.get(0);
     }
 
-    /**
-     * Bug #89: Returns up to 8 ranked walkable line-of-sight vantage tiles around {@code target},
-     * strongly preferring same-floor / ground-level tiles with at least one walkable neighbor exit
-     * over elevated machine/boiler tops (preventing Baritone "No valid path found to GoalBlock(top-of-boiler)").
-     */
     public static java.util.List<BlockPos3> findLineOfSightStandCandidates(Minecraft mc, BlockPos3 target, boolean excludeCurrentFeet) {
+        return findLineOfSightStandCandidates(mc, target, excludeCurrentFeet, null);
+    }
+
+    public static java.util.List<BlockPos3> findLineOfSightStandCandidates(Minecraft mc,
+                                                                           BlockPos3 target,
+                                                                           boolean excludeCurrentFeet,
+                                                                           BlockPos3 nextTargetHint) {
+        return computeLineOfSightVantagePlan(mc, target, excludeCurrentFeet, nextTargetHint).allRankedVantages;
+    }
+
+    /**
+     * Computes unobstructed LOS stand candidates within {@code reach - 0.45} around {@code target},
+     * strongly rewarding shared-LOS "sweet-spot" tiles that also reach {@code nextTargetHint} without moving!
+     */
+    public static VantagePlan computeLineOfSightVantagePlan(Minecraft mc,
+                                                            BlockPos3 target,
+                                                            boolean excludeCurrentFeet,
+                                                            BlockPos3 nextTargetHint) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null || target == null) {
-            return java.util.Collections.emptyList();
+            return new VantagePlan(java.util.Collections.emptyList(), java.util.Collections.emptyList());
         }
         net.minecraft.world.World world = mc.theWorld;
-        double reach = Math.max(3.4, (mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5) - 0.35);
+        if (!world.blockExists(target.x, target.y, target.z)) {
+            return new VantagePlan(java.util.Collections.emptyList(), java.util.Collections.emptyList());
+        }
+        double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
+        double reach = Math.max(3.3D, rawReach - 0.45D);
         BlockPos3 playerFeet = getPlayerFeet(mc.thePlayer);
         ForgeDirection termFace = null;
         try {
             termFace = com.gtnhrts.compat.UnifiedStorageBridge.findTerminalPartDirection(
                     world.getTileEntity(target.x, target.y, target.z));
         } catch (Throwable ignored) {}
+        boolean nextHintLoaded = nextTargetHint != null
+                && !nextTargetHint.equals(target)
+                && world.blockExists(nextTargetHint.x, nextTargetHint.y, nextTargetHint.z);
 
         java.util.List<Object[]> scored = new java.util.ArrayList<>();
-        for (int dx = -3; dx <= 3; dx++) {
-            for (int dz = -3; dz <= 3; dz++) {
+        for (int dx = -4; dx <= 4; dx++) {
+            for (int dz = -4; dz <= 4; dz++) {
+                if (dx * dx + dz * dz > 16) continue;
                 for (int dy = -5; dy <= 2; dy++) {
                     int sx = target.x + dx;
                     int sy = target.y + dy;
@@ -179,7 +213,9 @@ public final class InputOverrideHandler {
                     if (excludeCurrentFeet && sx == playerFeet.x && sy == playerFeet.y && sz == playerFeet.z) continue;
                     if (sx == target.x && sz == target.z && (sy == target.y || sy + 1 == target.y)) continue;
                     if (!isStandableTile(world, sx, sy, sz)) continue;
-                    Vec3 eye = Vec3.createVectorHelper(sx + 0.5, sy + 1.62, sz + 0.5);
+
+                    double standFeetY = resolveStandSurfaceY(world, sx, sy, sz);
+                    Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
                     if (findReachableBlockHitFrom(world, eye, target, reach) == null) continue;
 
                     // Count accessible same-level exits to avoid isolated perched tops or 1x1 pits
@@ -193,46 +229,126 @@ public final class InputOverrideHandler {
                             exits++;
                         }
                     }
-                    // CRITICAL: Never prefer standing directly ON TOP of the target block (sy == target.y + 1),
-                    // otherwise mining it drops the player into a 2-deep 1x1 pit!
-                    boolean standingOnTarget = (sx == target.x && sz == target.z && sy == target.y + 1);
-                    double elevPenalty = (standingOnTarget ? 120.0 : 0.0)
-                            + ((sy > target.y && sy != playerFeet.y) ? 10.0 : 0.0)
-                            + Math.abs(sy - playerFeet.y) * 5.0
-                            + (exits == 0 ? 40.0 : (exits == 1 ? 3.0 : 0.0));
-                    double faceBonus = 0.0;
-                    if (termFace != null) {
-                        // Strongly prefer standing directly in front of an AE2 Terminal face!
-                        int fx = target.x + termFace.offsetX;
-                        int fz = target.z + termFace.offsetZ;
-                        if (sx == fx && sz == fz && sy == target.y) faceBonus = -12.0;
-                        else if (dx * termFace.offsetX + dz * termFace.offsetZ > 0) faceBonus = -4.0;
+
+                    BlockPos3 candPos = new BlockPos3(sx, sy, sz);
+                    boolean sharedLosToNext = false;
+                    if (nextHintLoaded && candPos.distSq(nextTargetHint) <= 25.0D) {
+                        sharedLosToNext = findReachableBlockHitFrom(world, eye, nextTargetHint, reach) != null;
                     }
-                    double score = (dx * dx + dy * dy + dz * dz) * 1.5
-                            + new BlockPos3(sx, sy, sz).distSq(playerFeet) * 0.12
-                            + elevPenalty + faceBonus;
-                    scored.add(new Object[]{score, new BlockPos3(sx, sy, sz)});
+
+                    double score = com.gtnhrts.baritone.pathing.MobilityMath.scoreVantageCandidate(
+                            candPos,
+                            target,
+                            playerFeet,
+                            exits,
+                            termFace != null ? termFace.offsetX : 0,
+                            termFace != null ? termFace.offsetZ : 0,
+                            termFace != null,
+                            nextTargetHint,
+                            sharedLosToNext
+                    );
+                    scored.add(new Object[]{score, candPos});
                 }
             }
         }
         scored.sort(java.util.Comparator.comparingDouble(a -> (Double) a[0]));
-        int limit = Math.min(8, scored.size());
-        java.util.List<BlockPos3> out = new java.util.ArrayList<>(limit);
+        int limit = Math.min(10, scored.size());
+        java.util.List<BlockPos3> sortedPositions = new java.util.ArrayList<>(limit);
+        java.util.List<Double> sortedScores = new java.util.ArrayList<>(limit);
         for (int i = 0; i < limit; i++) {
-            out.add((BlockPos3) scored.get(i)[1]);
+            sortedScores.add((Double) scored.get(i)[0]);
+            sortedPositions.add((BlockPos3) scored.get(i)[1]);
         }
-        return out;
+        java.util.List<BlockPos3> primary = com.gtnhrts.baritone.pathing.MobilityMath.selectPrimaryCompositeVantages(
+                sortedPositions, sortedScores, 8);
+        return new VantagePlan(primary, sortedPositions);
     }
 
-    private static boolean isStandableTile(net.minecraft.world.World world, int x, int y, int z) {
-        if (y < 1 || y > 253) return false;
+    private static double resolveStandSurfaceY(net.minecraft.world.World world, int x, int y, int z) {
+        try {
+            net.minecraft.block.Block floor = world.getBlock(x, y - 1, z);
+            if (floor != null) {
+                floor.setBlockBoundsBasedOnState(world, x, y - 1, z);
+                double top = floor.getBlockBoundsMaxY();
+                if (top >= 0.45D && top <= 1.05D) {
+                    return (y - 1) + top;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return y;
+    }
+
+    public static boolean isStandableTile(net.minecraft.world.World world, int x, int y, int z) {
+        if (world == null || y < 1 || y > 253 || !world.blockExists(x, y, z)) return false;
         net.minecraft.block.Block floor = world.getBlock(x, y - 1, z);
-        net.minecraft.block.Block feetB = world.getBlock(x, y, z);
-        net.minecraft.block.Block headB = world.getBlock(x, y + 1, z);
-        if (floor == null || !floor.getMaterial().blocksMovement()) return false;
-        if (feetB != null && feetB.getMaterial().blocksMovement()) return false;
-        if (headB != null && headB.getMaterial().blocksMovement()) return false;
+        if (floor == null || floor == net.minecraft.init.Blocks.air) return false;
+        if (isDangerousStandBlock(floor)) return false;
+        if (floor instanceof net.minecraft.block.BlockFence
+                || floor instanceof net.minecraft.block.BlockWall
+                || floor instanceof net.minecraft.block.BlockFenceGate) {
+            return false;
+        }
+        net.minecraft.block.material.Material floorMat = floor.getMaterial();
+        if (floorMat == null
+                || floorMat == net.minecraft.block.material.Material.air
+                || floorMat == net.minecraft.block.material.Material.water
+                || floorMat == net.minecraft.block.material.Material.lava
+                || floorMat == net.minecraft.block.material.Material.fire
+                || floorMat == net.minecraft.block.material.Material.portal) {
+            return false;
+        }
+        try {
+            floor.setBlockBoundsBasedOnState(world, x, y - 1, z);
+            if (floor.getBlockBoundsMaxY() > 1.05D) {
+                return false;
+            }
+        } catch (Throwable ignored) {}
+        if (!(floor instanceof net.minecraft.block.BlockSlab)
+                && !(floor instanceof net.minecraft.block.BlockStairs)
+                && !floorMat.blocksMovement()) {
+            return false;
+        }
+        return isPassableStandSpace(world, x, y, z) && isPassableStandSpace(world, x, y + 1, z);
+    }
+
+    private static boolean isPassableStandSpace(net.minecraft.world.World world, int x, int y, int z) {
+        net.minecraft.block.Block b = world.getBlock(x, y, z);
+        if (b == null || b == net.minecraft.init.Blocks.air) return true;
+        if (isDangerousStandBlock(b)) return false;
+        if (b instanceof net.minecraft.block.BlockFence
+                || b instanceof net.minecraft.block.BlockWall
+                || b instanceof net.minecraft.block.BlockFenceGate) {
+            return false;
+        }
+        net.minecraft.block.material.Material mat = b.getMaterial();
+        if (mat == net.minecraft.block.material.Material.carpet || b == net.minecraft.init.Blocks.snow_layer) {
+            return world.getBlockMetadata(x, y, z) <= 2;
+        }
+        if (mat != null && mat.blocksMovement()) {
+            return false;
+        }
+        try {
+            int meta = world.getBlockMetadata(x, y, z);
+            if (b.hasTileEntity(meta) && b.getCollisionBoundingBoxFromPool(world, x, y, z) != null) {
+                return false;
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
         return true;
+    }
+
+    private static boolean isDangerousStandBlock(net.minecraft.block.Block b) {
+        if (b == null) return false;
+        net.minecraft.block.material.Material m = b.getMaterial();
+        return m == net.minecraft.block.material.Material.lava
+                || m == net.minecraft.block.material.Material.fire
+                || m == net.minecraft.block.material.Material.portal
+                || b == net.minecraft.init.Blocks.cactus
+                || b == net.minecraft.init.Blocks.web
+                || b == net.minecraft.init.Blocks.fire
+                || b == net.minecraft.init.Blocks.portal
+                || b == net.minecraft.init.Blocks.end_portal;
     }
 
     /** Pure testable helper (Bug #90): checks whether an eye position & hit point properly target an AE2 CableBus Terminal panel face. */
@@ -479,6 +595,10 @@ public final class InputOverrideHandler {
         EntityPlayerSP player = mc.thePlayer;
         player.rotationYaw = aimHit.rotation.yaw;
         player.rotationPitch = aimHit.rotation.pitch;
+        if (mc.getNetHandler() != null) {
+            mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
+                    aimHit.rotation.yaw, aimHit.rotation.pitch, player.onGround));
+        }
         ItemStack held = player.getCurrentEquippedItem();
         MovingObjectPosition hit = aimHit.hit;
         boolean ok = mc.playerController.onPlayerRightClick(
@@ -548,6 +668,12 @@ public final class InputOverrideHandler {
         MovingObjectPosition trace = rayTraceFromPlayer(mc, rot, reach);
         if (trace == null || trace.typeOfHit != MovingObjectPosition.MovingObjectType.BLOCK) {
             return;
+        }
+        mc.thePlayer.rotationYaw = rot.yaw;
+        mc.thePlayer.rotationPitch = rot.pitch;
+        if (mc.getNetHandler() != null) {
+            mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
+                    rot.yaw, rot.pitch, mc.thePlayer.onGround));
         }
         ItemStack held = mc.thePlayer.getCurrentEquippedItem();
         if (mc.playerController.onPlayerRightClick(

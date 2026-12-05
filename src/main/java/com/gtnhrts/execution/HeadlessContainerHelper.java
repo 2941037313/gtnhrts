@@ -183,6 +183,17 @@ public final class HeadlessContainerHelper {
     }
 
     /**
+     * True when the player is viewing ANY user-interactive screen (RTS screens, NEI/Inventory,
+     * BetterQuesting/quest screens, mod GUIs) that should NOT be forcibly closed or overwritten
+     * when RTS automation opens/closes a server container in the background (Bug #1).
+     */
+    public static boolean isHeadlessHostScreen(Minecraft mc) {
+        if (mc == null || mc.currentScreen == null) return false;
+        if (isInRtsScreen(mc)) return true;
+        return com.gtnhrts.client.AutoInputGuard.isUserInteractiveGui(mc, mc.currentScreen);
+    }
+
+    /**
      * True ONLY when a genuine server-backed container (Chest, Machine, Workbench, Hatch, etc.)
      * is currently open — strictly excludes both {@code inventoryContainer} and {@link BuilderScreen}'s
      * local dummy container ({@code windowId == 0}).
@@ -222,6 +233,45 @@ public final class HeadlessContainerHelper {
     }
 
     /**
+     * Pure-Java headless-testable hotbar swap target and post-swap verification policy.
+     * Checks {@code chosenHotbar} first and requires full NBT tag equality so filled Universal Fluid Cells
+     * or charged electric tools are never confused with empty cells or uncharged tools in hotbar slot 0.
+     */
+    public static final class HotbarSwapPolicy {
+        private HotbarSwapPolicy() {}
+
+        public static int chooseTargetHotbarSlot(int preferredHotbarSlot, boolean[] hotbarOccupied) {
+            int clamped = Math.max(0, Math.min(8, preferredHotbarSlot));
+            if (hotbarOccupied == null || hotbarOccupied.length < 9) return clamped;
+            if (!hotbarOccupied[clamped]) {
+                return clamped;
+            }
+            for (int i = 8; i >= 0; i--) {
+                if (!hotbarOccupied[i]) {
+                    return i;
+                }
+            }
+            return clamped;
+        }
+
+        public static int resolveLandedHotbarSlot(int chosenHotbar, boolean[] exactStackAndTagMatches) {
+            int clamped = Math.max(0, Math.min(8, chosenHotbar));
+            if (exactStackAndTagMatches == null || exactStackAndTagMatches.length < 9) {
+                return clamped;
+            }
+            if (exactStackAndTagMatches[clamped]) {
+                return clamped;
+            }
+            for (int i = 0; i < 9; i++) {
+                if (exactStackAndTagMatches[i]) {
+                    return i;
+                }
+            }
+            return clamped;
+        }
+    }
+
+    /**
      * Legitimately swaps {@code mainInventory[mainInvIdx]} into {@code hotbarSlot} (0..8) using
      * the exact {@code ContainerPlayer} slotNumber, with optional mode-0 pickup/place fallback.
      */
@@ -251,33 +301,32 @@ public final class HeadlessContainerHelper {
         int srcSlot = findPlayerInventoryContainerSlot(mc, mainInvIdx);
         if (srcSlot < 0) return false;
 
-        int chosenHotbar = hotbarSlot;
-        if (mc.thePlayer.inventory.mainInventory[hotbarSlot] != null) {
-            for (int i = 8; i >= 0; i--) {
-                if (mc.thePlayer.inventory.mainInventory[i] == null) {
-                    chosenHotbar = i;
-                    break;
-                }
-            }
+        boolean[] occupied = new boolean[9];
+        for (int i = 0; i < 9; i++) {
+            occupied[i] = mc.thePlayer.inventory.mainInventory[i] != null;
         }
+        int chosenHotbar = HotbarSwapPolicy.chooseTargetHotbarSlot(hotbarSlot, occupied);
 
-        net.minecraft.item.ItemStack expected = mc.thePlayer.inventory.mainInventory[mainInvIdx];
+        net.minecraft.item.ItemStack rawExpected = mc.thePlayer.inventory.mainInventory[mainInvIdx];
+        net.minecraft.item.ItemStack expected = rawExpected != null ? rawExpected.copy() : null;
         // ALWAYS send EXACTLY ONE atomic MODE_HOTBAR_SWAP (mode=2) packet per tick!
         // Vanilla Container.slotClick(mode=2) atomically moves/swaps srcSlot <-> hotbar[chosenHotbar]
         // whether hotbar[chosenHotbar] is empty OR occupied, with ZERO cursor involvement and ZERO
         // risk of multi-packet same-tick server rejection leaving stacks trapped on the server cursor!
         playerInventoryWindowClick(mc, srcSlot, chosenHotbar, 2);
 
-        // Select whichever hotbar slot now holds the item
+        // Select whichever hotbar slot now holds the exact item + NBT tags (checking chosenHotbar first!)
         int landedHotbar = chosenHotbar;
         if (expected != null) {
+            boolean[] exactMatches = new boolean[9];
             for (int i = 0; i < 9; i++) {
                 net.minecraft.item.ItemStack hs = mc.thePlayer.inventory.mainInventory[i];
-                if (hs != null && hs.getItem() == expected.getItem() && hs.getItemDamage() == expected.getItemDamage()) {
-                    landedHotbar = i;
-                    break;
-                }
+                exactMatches[i] = hs != null
+                        && hs.getItem() == expected.getItem()
+                        && hs.getItemDamage() == expected.getItemDamage()
+                        && net.minecraft.item.ItemStack.areItemStackTagsEqual(hs, expected);
             }
+            landedHotbar = HotbarSwapPolicy.resolveLandedHotbarSlot(chosenHotbar, exactMatches);
         }
         mc.thePlayer.inventory.currentItem = landedHotbar;
         mc.playerController.updateController();
@@ -340,7 +389,7 @@ public final class HeadlessContainerHelper {
             return;
         }
 
-        if (isInRtsScreen(mc)) {
+        if (isHeadlessHostScreen(mc)) {
             int wid = open.windowId;
             try {
                 if (mc.thePlayer.sendQueue != null) {
@@ -359,9 +408,11 @@ public final class HeadlessContainerHelper {
             try {
                 mc.thePlayer.inventory.setItemStack(null);
             } catch (Throwable ignored) {}
-            // Restore BuilderScreen's local dummy container (windowId == 0) so NEI & BuilderScreen stay intact
-            Container rtsDummy = ((GuiContainer) mc.currentScreen).inventorySlots;
-            mc.thePlayer.openContainer = rtsDummy != null ? rtsDummy : mc.thePlayer.inventoryContainer;
+            // Restore the host screen's local container (or inventoryContainer) so NEI/Quest/Mod/RTS GUI stays intact
+            Container hostContainer = (mc.currentScreen instanceof GuiContainer)
+                    ? ((GuiContainer) mc.currentScreen).inventorySlots
+                    : mc.thePlayer.inventoryContainer;
+            mc.thePlayer.openContainer = hostContainer != null ? hostContainer : mc.thePlayer.inventoryContainer;
             return;
         }
 
@@ -409,9 +460,9 @@ public final class HeadlessContainerHelper {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null) return;
 
-        // If the user is leaving an RTS dummy-container screen (BuilderScreen or LiquidCommanderScreen)
-        // for null, pause menu, or switching between RTS screens, cleanly close any hidden server container.
-        if (isInRtsScreen(mc) && event.gui != mc.currentScreen
+        // If the user is leaving a headless-host screen while a hidden server container is attached,
+        // cleanly close the hidden server container when returning to world / switching non-container screens.
+        if (isHeadlessHostScreen(mc) && activeHeadlessGui != null && event.gui != mc.currentScreen
                 && (event.gui == null
                 || !(event.gui instanceof GuiContainer)
                 || event.gui instanceof BuilderScreen
@@ -452,7 +503,7 @@ public final class HeadlessContainerHelper {
             return;
         }
 
-        if (!isInRtsScreen(mc)) return;
+        if (!isHeadlessHostScreen(mc)) return;
 
         // Close any previous hidden GUI cleanly before binding the new container
         if (activeHeadlessGui != null && activeHeadlessGui != incoming) {

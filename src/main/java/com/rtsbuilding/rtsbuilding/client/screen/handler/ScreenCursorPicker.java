@@ -201,8 +201,11 @@ public final class ScreenCursorPicker implements RtsCullingWorldInput.Cursor {
             return null;
         }
         BlockPos clicked = hit.getBlockPos();
+        // Bug #17: Placed ghost projections count as solid anchor blocks for blueprint placement too.
+        boolean clickedIsGhost = com.gtnhrts.projection.ProjectionManager.get().getProjection(
+                new com.gtnhrts.baritone.api.BlockPos3(clicked.getX(), clicked.getY(), clicked.getZ())) != null;
         // Blueprint dragging should keep the building center vertically above the cursor target.
-        return BlueprintReplaceRules.canBlueprintReplace(BlockState.fromWorld(mc.theWorld, clicked))
+        return (!clickedIsGhost && BlueprintReplaceRules.canBlueprintReplace(BlockState.fromWorld(mc.theWorld, clicked)))
                 ? clicked
                 : clicked.up();
     }

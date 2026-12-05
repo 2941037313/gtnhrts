@@ -61,6 +61,12 @@ final class LiquidCommanderPages {
     // Route 6: Lines
     String lineFilter = "ALL";
     String newLineMode = "PASSIVE";
+    String activeGlobalFilter = "";
+    private long lastLinesCacheMs = 0L;
+    private List<ProductionLine> cachedAllLines = Collections.emptyList();
+    private List<ProductionLine> cachedLinesFilterSrc;
+    private String cachedLinesFilterKey = "";
+    private List<ProductionLine> cachedFilteredLines = Collections.emptyList();
 
     // Route 7: Special (CropsNH + Bees + TC4)
     String specialTab = "crops";
@@ -111,12 +117,18 @@ final class LiquidCommanderPages {
     private List<BeesUiApi.BeeSpeciesEntry> cachedFilteredBees = Collections.emptyList();
     private int cachedNearbyApiaries = 0;
     private int cachedApiaryRadius = -1;
+    private long lastTc4CacheMs = 0L;
+    private Tc4UiApi.Tc4StatusSnapshot cachedTc4Status;
 
     // Route 8: OreSim + SeedCracker
     String oreTab = "veins"; // veins | oil | cracker | esp
     int oreRadiusChunks = 24;
     SeedObservations.StructureType crackerStructType = SeedObservations.StructureType.DESERT_PYRAMID;
     String crackerObsTab = "structures"; // structures | veins | biomes
+    private long lastOreStatusMs = 0L;
+    private OreSimUiApi.OreSimStatusSnapshot cachedOreSimStatus;
+    private long lastSeedCrackerMs = 0L;
+    private OreSimUiApi.SeedCrackerSnapshot cachedSeedCrackerSnap;
     private String cachedVeinsKey = "";
     private long lastVeinsQueryMs = 0L;
     private List<GtnhOreSimulator.VeinSearchResult> cachedOreVeins = Collections.emptyList();
@@ -142,11 +154,21 @@ final class LiquidCommanderPages {
     private String cachedTicMatFilterKey = "";
     private List<TinkersRecipeBridge.MaterialSpec> cachedTicFilteredMats = Collections.emptyList();
     private String cachedTicPreviewKey = "";
+    private long lastTicSlotResolveMs = 0L;
     private ItemStack cachedTicPreviewStack;
+    private final TinkersRecipeBridge.MaterialSpec[] cachedTicSlotChosenMats = new TinkersRecipeBridge.MaterialSpec[4];
+    private final String[] cachedTicSlotLabels = new String[] { "", "", "", "" };
+    private final String[] cachedTicSlotPartKeys = new String[] { "", "", "", "" };
+    private TinkersRecipeBridge.MaterialSpec cachedTicHeadMat;
+    private TinkersRecipeBridge.MaterialSpec cachedTicHandleMat;
 
     // Route 10: World
     String worldSubTab = "proj";
     ForgeDirection wrenchSide = ForgeDirection.NORTH;
+    private long lastWorldSnapMs = 0L;
+    private ProjectionUiApi.ProjectionStatusSnapshot cachedWorldProjStatus;
+    private DemolitionUiApi.DemolitionStatusSnapshot cachedWorldDemoStatus;
+    private List<ProjectionUiApi.ProjectionEntrySnapshot> cachedWorldProjList = Collections.emptyList();
 
     // Registered inputs
     LiquidWidgets.TextInput inLineName;
@@ -188,6 +210,11 @@ final class LiquidCommanderPages {
     void renderLines(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
                      int scroll, final Consumer<String> toast, final Runnable onOpen3DRegionDraft) {
         final ProductionLineUiApi api = RtsUiApi.lines();
+        long now = System.currentTimeMillis();
+        if (lastLinesCacheMs == 0L || (now - lastLinesCacheMs) >= 150L) {
+            lastLinesCacheMs = now;
+            cachedAllLines = api.getAllLines();
+        }
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
@@ -227,7 +254,7 @@ final class LiquidCommanderPages {
             @Override
             public void run() {
                 String nm = inLineName.value.trim();
-                if (nm.isEmpty()) nm = "新建产线 #" + (api.getAllLines().size() + 1);
+                if (nm.isEmpty()) nm = "新建产线 #" + (cachedAllLines.size() + 1);
                 ProductionLine.Mode mode = "BLACK_BOX".equals(newLineMode)
                         ? ProductionLine.Mode.BLACK_BOX
                         : ("SINGLE_MACHINE_PROXY".equals(newLineMode)
@@ -235,6 +262,7 @@ final class LiquidCommanderPages {
                         : ProductionLine.Mode.PASSIVE);
                 RegionDrawDraft.beginProductionLine(nm, mode);
                 inLineName.value = "";
+                lastLinesCacheMs = 0L;
                 if (onOpen3DRegionDraft != null) {
                     onOpen3DRegionDraft.run();
                 } else {
@@ -243,11 +271,23 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        List<ProductionLine> allLines = api.getAllLines();
-        List<ProductionLine> filtered = new ArrayList<>();
-        for (ProductionLine pl : allLines) {
-            if ("ALL".equals(lineFilter) || pl.mode.name().equals(lineFilter)) filtered.add(pl);
+        String gq = activeGlobalFilter != null ? activeGlobalFilter.trim().toLowerCase(Locale.ROOT) : "";
+        String fKey = lineFilter + "|" + gq;
+        if (cachedLinesFilterSrc != cachedAllLines || !fKey.equals(cachedLinesFilterKey)) {
+            cachedLinesFilterSrc = cachedAllLines;
+            cachedLinesFilterKey = fKey;
+            List<ProductionLine> built = new ArrayList<>();
+            for (ProductionLine pl : cachedAllLines) {
+                if (!"ALL".equals(lineFilter) && !pl.mode.name().equals(lineFilter)) continue;
+                if (!gq.isEmpty() && !pl.name.toLowerCase(Locale.ROOT).contains(gq)
+                        && !formatLineModeLabel(pl.mode).toLowerCase(Locale.ROOT).contains(gq)) {
+                    continue;
+                }
+                built.add(pl);
+            }
+            cachedFilteredLines = built;
         }
+        List<ProductionLine> filtered = cachedFilteredLines;
 
         int listTop = cy + 66;
         int listH = Math.max(80, (y + h) - listTop);
@@ -292,16 +332,17 @@ final class LiquidCommanderPages {
                 @Override
                 public void run() {
                     RegionDrawDraft.beginProductionLine(pl.id, pl.name, pl.mode);
+                    lastLinesCacheMs = 0L;
                     if (onOpen3DRegionDraft != null) {
                         onOpen3DRegionDraft.run();
                     }
                 }
             }, null);
             ui.drawIconTextButton(togX, ly + 11, togW, 28, null, pl.enabled ? "暂停" : "启用", "ghost", mx, my, new Runnable() {
-                @Override public void run() { toast.accept(api.setLineEnabled(pl.id, !pl.enabled).message); }
+                @Override public void run() { lastLinesCacheMs = 0L; toast.accept(api.setLineEnabled(pl.id, !pl.enabled).message); }
             }, null);
             ui.drawIconButton(delX, ly + 11, delW, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                @Override public void run() { api.removeLine(pl.id); toast.accept("已删除产线：" + pl.name); }
+                @Override public void run() { api.removeLine(pl.id); lastLinesCacheMs = 0L; toast.accept("已删除产线：" + pl.name); }
             });
             ly += rowH;
         }
@@ -898,7 +939,12 @@ final class LiquidCommanderPages {
     private void renderTc4Tab(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
                               final Consumer<String> toast) {
         final Tc4UiApi tc4 = RtsUiApi.tc4();
-        Tc4UiApi.Tc4StatusSnapshot ts = tc4.getStatus();
+        long now = System.currentTimeMillis();
+        if (cachedTc4Status == null || (now - lastTc4CacheMs) >= 150L) {
+            lastTc4CacheMs = now;
+            cachedTc4Status = tc4.getStatus();
+        }
+        Tc4UiApi.Tc4StatusSnapshot ts = cachedTc4Status;
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(15f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
@@ -910,7 +956,7 @@ final class LiquidCommanderPages {
         fReg.draw("当前状态：" + (ts.lastStatus.isEmpty() ? "等待研究台界面打开" : ts.lastStatus), x + 18, y + 72, pal.ink);
 
         ui.drawIconTextButton(x + 18, y + 112, 168, 36, RtsIcons.Icon.AI_SPARK, "立即求解当前笔记", "primary", mx, my, new Runnable() {
-            @Override public void run() { toast.accept(tc4.solveOpenResearchTable().message); }
+            @Override public void run() { lastTc4CacheMs = 0L; toast.accept(tc4.solveOpenResearchTable().message); }
         }, null);
     }
 
@@ -921,8 +967,18 @@ final class LiquidCommanderPages {
     void renderOreSim(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
                       int scroll, final Consumer<String> toast) {
         final OreSimUiApi ore = RtsUiApi.oresim();
-        final OreSimUiApi.OreSimStatusSnapshot st = ore.getStatus();
-        final OreSimUiApi.SeedCrackerSnapshot sc = ore.getSeedCrackerStatus();
+        long now = System.currentTimeMillis();
+        if (cachedOreSimStatus == null || (now - lastOreStatusMs) >= 150L) {
+            lastOreStatusMs = now;
+            cachedOreSimStatus = ore.getStatus();
+        }
+        // Only poll heavy SeedCracker observation/entropy snapshot on the "cracker" sub-tab!
+        if ("cracker".equals(oreTab) && (cachedSeedCrackerSnap == null || (now - lastSeedCrackerMs) >= 150L)) {
+            lastSeedCrackerMs = now;
+            cachedSeedCrackerSnap = ore.getSeedCrackerStatus();
+        }
+        final OreSimUiApi.OreSimStatusSnapshot st = cachedOreSimStatus;
+        final OreSimUiApi.SeedCrackerSnapshot sc = cachedSeedCrackerSnap;
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13f);
@@ -941,10 +997,13 @@ final class LiquidCommanderPages {
         // 4 Sliding TRM-UI Tabs (matches approved web preview 1:1!)
         int ty = y + 46;
         final String[] oreKeys = { "veins", "oil", "cracker", "esp" };
+        String crackerTabLabel = sc != null
+                ? ("✦ 种子反推 (" + (sc.structures.size() + sc.gtnhVeins.size()) + ")")
+                : "✦ 种子反推";
         String[] oreLabels = {
                 "GTNH 矿脉预测",
                 "地下流体油田",
-                "✦ 种子反推 (" + (sc.structures.size() + sc.gtnhVeins.size()) + ")",
+                crackerTabLabel,
                 "ESP 透视配置"
         };
         int activeTabIdx = "oil".equals(oreTab) ? 1 : ("cracker".equals(oreTab) ? 2 : ("esp".equals(oreTab) ? 3 : 0));
@@ -954,6 +1013,11 @@ final class LiquidCommanderPages {
 
         int by = ty + 42;
         int bh = Math.max(160, (y + h) - by);
+        String effOreQuery = inOreQuery.value.trim();
+        if (effOreQuery.isEmpty() && activeGlobalFilter != null && !activeGlobalFilter.trim().isEmpty()) {
+            effOreQuery = activeGlobalFilter.trim();
+        }
+        final String queryFinal = effOreQuery;
 
         if ("veins".equals(oreTab)) {
             ui.drawTextInputWithIcon(inOreQuery, x, by, Math.max(140, w - 340), 32, RtsIcons.Icon.SEARCH);
@@ -961,6 +1025,7 @@ final class LiquidCommanderPages {
                 @Override
                 public void run() {
                     boolean ok = ore.tryAutoDetectSingleplayerSeed();
+                    lastOreStatusMs = 0L;
                     lastVeinsQueryMs = 0L;
                     lastOilsQueryMs = 0L;
                     toast.accept(ok ? "已自动读取单人存档 64 位种子" : "联机服无本地单人存档，请前往「种子反推」");
@@ -970,19 +1035,19 @@ final class LiquidCommanderPages {
                 @Override public void run() { oreTab = "cracker"; }
             }, null);
             ui.drawIconTextButton(x + w - 108, by, 108, 32, RtsIcons.Icon.STOP, "停止采矿", "danger", mx, my, new Runnable() {
-                @Override public void run() { ore.stopMiner(); toast.accept("已停止 OreSim 自动采矿"); }
+                @Override public void run() { ore.stopMiner(); lastOreStatusMs = 0L; toast.accept("已停止 OreSim 自动采矿"); }
             }, null);
 
             BlockPos3 oreFeet = RtsUiApi.world().getPlayerFeet();
             int pcx = oreFeet != null ? (oreFeet.x >> 4) : 0;
             int pcz = oreFeet != null ? (oreFeet.z >> 4) : 0;
-            String vKey = st.hasSeed + "|" + st.activeSeed + "|" + oreRadiusChunks + "|" + pcx + "," + pcz + "|" + inOreQuery.value.trim();
+            String vKey = st.hasSeed + "|" + st.activeSeed + "|" + oreRadiusChunks + "|" + pcx + "," + pcz + "|" + queryFinal;
             long oreNow = System.currentTimeMillis();
             long vTtl = cachedOreVeins.isEmpty() ? 300L : 1500L;
             if (!vKey.equals(cachedVeinsKey) || (oreNow - lastVeinsQueryMs) >= vTtl) {
                 cachedVeinsKey = vKey;
                 lastVeinsQueryMs = oreNow;
-                cachedOreVeins = st.hasSeed ? ore.findNearestVeins(inOreQuery.value, oreRadiusChunks, 48)
+                cachedOreVeins = st.hasSeed ? ore.findNearestVeins(queryFinal, oreRadiusChunks, 48)
                         : Collections.<GtnhOreSimulator.VeinSearchResult>emptyList();
             }
             List<GtnhOreSimulator.VeinSearchResult> veins = cachedOreVeins;
@@ -1005,7 +1070,7 @@ final class LiquidCommanderPages {
                     @Override public void run() { toast.accept(RtsUiApi.world().walkTo(new BlockPos3(cx, cy, cz), 2).message); }
                 }, null);
                 ui.drawIconTextButton(x + rowW - 90, ly + 5, 84, 28, RtsIcons.Icon.PLAY, "自动挖矿", "primary", mx, my, new Runnable() {
-                    @Override public void run() { toast.accept(ore.startMineVein(vp.roll, inOreQuery.value).message); }
+                    @Override public void run() { lastOreStatusMs = 0L; toast.accept(ore.startMineVein(vp.roll, queryFinal).message); }
                 }, null);
                 ly += rowStep;
             }
@@ -1025,13 +1090,13 @@ final class LiquidCommanderPages {
             BlockPos3 oilFeet = RtsUiApi.world().getPlayerFeet();
             int ocx = oilFeet != null ? (oilFeet.x >> 4) : 0;
             int ocz = oilFeet != null ? (oilFeet.z >> 4) : 0;
-            String oKey = st.hasSeed + "|" + st.activeSeed + "|" + ocx + "," + ocz + "|" + inOreQuery.value.trim();
+            String oKey = st.hasSeed + "|" + st.activeSeed + "|" + ocx + "," + ocz + "|" + queryFinal;
             long oilNow = System.currentTimeMillis();
             long oTtl = cachedOreOils.isEmpty() ? 300L : 1500L;
             if (!oKey.equals(cachedOilsKey) || (oilNow - lastOilsQueryMs) >= oTtl) {
                 cachedOilsKey = oKey;
                 lastOilsQueryMs = oilNow;
-                cachedOreOils = st.hasSeed ? ore.findNearestOilFields(inOreQuery.value, 4, 48)
+                cachedOreOils = st.hasSeed ? ore.findNearestOilFields(queryFinal, 4, 48)
                         : Collections.<GtnhOreSimulator.PredictedOilField>emptyList();
             }
             List<GtnhOreSimulator.PredictedOilField> oils = cachedOreOils;
@@ -1063,7 +1128,8 @@ final class LiquidCommanderPages {
                 for (String ln : eLines) { fReg.draw(ln, x + 16, ey, pal.muted); ey += 18; }
             }
         } else if ("cracker".equals(oreTab)) {
-            renderSeedCrackerTab(fr, ui, ore, st, sc, x, by, w, bh, mx, my, toast);
+            OreSimUiApi.SeedCrackerSnapshot liveSc = sc != null ? sc : ore.getSeedCrackerStatus();
+            renderSeedCrackerTab(fr, ui, ore, st, liveSc, x, by, w, bh, mx, my, toast);
         } else {
             renderOreEspTab(fr, ui, ore, st, x, by, w, bh, mx, my, toast);
         }
@@ -1681,13 +1747,27 @@ final class LiquidCommanderPages {
         // ---- Right Card: Live Assembled Tool Preview (cached per material combo!) + Dynamic 2/3/4 Slots + Live Stats ----
         ui.drawCard(rightX, bodyY, rightW, bodyH, true);
         String prevKey = tool.registryId + "|" + activeMats[0] + "," + activeMats[1] + "," + activeMats[2] + "," + activeMats[3];
-        if (!prevKey.equals(cachedTicPreviewKey)) {
+        if (!prevKey.equals(cachedTicPreviewKey) || (ticNow - lastTicSlotResolveMs) >= 200L) {
+            boolean keyChanged = !prevKey.equals(cachedTicPreviewKey);
             cachedTicPreviewKey = prevKey;
-            ItemStack built = tic.buildCustomToolStack(tool, activeMats[0], activeMats[1], activeMats[2], activeMats[3]);
-            if (built == null && tool.toolItem != null) {
-                built = new ItemStack(tool.toolItem);
+            lastTicSlotResolveMs = ticNow;
+            if (keyChanged) {
+                ItemStack built = tic.buildCustomToolStack(tool, activeMats[0], activeMats[1], activeMats[2], activeMats[3]);
+                if (built == null && tool.toolItem != null) {
+                    built = new ItemStack(tool.toolItem);
+                }
+                cachedTicPreviewStack = built;
             }
-            cachedTicPreviewStack = built;
+            for (int s = 0; s < partCount && s < 4; s++) {
+                cachedTicSlotLabels[s] = tic.getSlotLabel(tool, s);
+                cachedTicSlotPartKeys[s] = tic.getSlotPartKey(tool, s);
+                List<TinkersRecipeBridge.MaterialSpec> slotCompat = tic.getCompatibleMaterialsForSlot(tool, s);
+                TinkersRecipeBridge.MaterialSpec chosen = findMatById(slotCompat, activeMats[s]);
+                if (chosen == null) chosen = tic.getMaterialSpec(activeMats[s]);
+                cachedTicSlotChosenMats[s] = chosen;
+            }
+            cachedTicHeadMat = tic.getMaterialSpec(activeMats[0]);
+            cachedTicHandleMat = tic.getMaterialSpec(activeMats[1]);
         }
         ItemStack preview = cachedTicPreviewStack;
         if (preview != null) LiquidWidgets.drawItemStack(mc, fr, preview, rightX + 14, bodyY + 12);
@@ -1700,22 +1780,21 @@ final class LiquidCommanderPages {
                 for (int s = 0; s < 4; s++) {
                     activeMats[s] = s < partCount ? tic.getDefaultMaterialIdForSlot(tool, s) : 0;
                 }
+                cachedTicPreviewKey = "";
                 toast.accept("已重置 " + tool.displayName + " 为推荐适用材质");
             }
         }, null);
 
-        // Dynamic Slot Cards (strictly renders actual 2 / 3 / 4 parts!)
+        // Dynamic Slot Cards (strictly renders actual 2 / 3 / 4 parts using cached slot materials!)
         int sy = bodyY + 52;
-        for (int s = 0; s < partCount; s++) {
+        for (int s = 0; s < partCount && s < 4; s++) {
             final int si = s;
             boolean active = s == ticActiveSlot;
             boolean hov = mx >= rightX + 12 && mx < rightX + rightW - 12 && my >= sy && my < sy + 36;
             ui.drawRow(rightX + 12, sy, rightW - 24, 36, active, hov);
-            String slotLbl = (active ? "▶ " : "") + tic.getSlotLabel(tool, s);
-            String pKey = tic.getSlotPartKey(tool, s);
-            List<TinkersRecipeBridge.MaterialSpec> slotCompat = tic.getCompatibleMaterialsForSlot(tool, s);
-            TinkersRecipeBridge.MaterialSpec chosen = findMatById(slotCompat, activeMats[s]);
-            if (chosen == null) chosen = tic.getMaterialSpec(activeMats[s]);
+            String slotLbl = (active ? "▶ " : "") + cachedTicSlotLabels[s];
+            String pKey = cachedTicSlotPartKeys[s];
+            TinkersRecipeBridge.MaterialSpec chosen = cachedTicSlotChosenMats[s];
             String mName = chosen != null ? chosen.displayName : ("#" + activeMats[s]);
             int dotCol = chosen != null ? (0xFF000000 | (chosen.primaryColor & 0xFFFFFF)) : pal.muted;
 
@@ -1732,9 +1811,9 @@ final class LiquidCommanderPages {
             sy += 41;
         }
 
-        // Live Stats Tiles below slots
-        TinkersRecipeBridge.MaterialSpec headMat = tic.getMaterialSpec(activeMats[0]);
-        TinkersRecipeBridge.MaterialSpec handleMat = tic.getMaterialSpec(activeMats[1]);
+        // Live Stats Tiles below slots (from cached head/handle MaterialSpecs)
+        TinkersRecipeBridge.MaterialSpec headMat = cachedTicHeadMat;
+        TinkersRecipeBridge.MaterialSpec handleMat = cachedTicHandleMat;
         int headLv = headMat != null ? headMat.harvestLevel : 0;
         float hMod = handleMat != null ? Math.max(0.3f, handleMat.handleModifier) : 1.0f;
         int estDur = headMat != null ? Math.round(headMat.durability * hMod * (tool.requiresToolForge() ? 1.5f : 1.0f)) : 0;
@@ -1777,6 +1856,15 @@ final class LiquidCommanderPages {
         final ProjectionUiApi proj = RtsUiApi.projection();
         final DemolitionUiApi demo = RtsUiApi.demolition();
         final WorldNavUiApi nav = RtsUiApi.world();
+        long now = System.currentTimeMillis();
+        if (cachedWorldProjStatus == null || cachedWorldDemoStatus == null || (now - lastWorldSnapMs) >= 150L) {
+            lastWorldSnapMs = now;
+            cachedWorldProjStatus = proj.getStatus();
+            cachedWorldDemoStatus = demo.getStatus();
+            if ("proj".equals(worldSubTab)) {
+                cachedWorldProjList = proj.getAllProjections();
+            }
+        }
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
@@ -1789,21 +1877,21 @@ final class LiquidCommanderPages {
         int ty = y + 48;
         final String[] wKeys = { "proj", "demo", "nav" };
         String[] wLabels = {
-                "幽灵投影队列 (" + proj.getStatus().totalCount + ")",
-                "安全 1×1 拆除 (" + demo.getStatus().queueSize + ")",
+                "幽灵投影队列 (" + cachedWorldProjStatus.totalCount + ")",
+                "安全 1×1 拆除 (" + cachedWorldDemoStatus.queueSize + ")",
                 "寻路与扳手连接"
         };
         RtsIcons.Icon[] wIcons = { RtsIcons.Icon.CUBE_3D, RtsIcons.Icon.STOP, RtsIcons.Icon.WORLD };
         int wIdx = "demo".equals(worldSubTab) ? 1 : ("nav".equals(worldSubTab) ? 2 : 0);
         ui.drawSegmentControl("world_tabs", x, ty, w, 36, wLabels, wIcons, wIdx, mx, my, new IntConsumer() {
-            @Override public void accept(int idx) { worldSubTab = wKeys[idx]; }
+            @Override public void accept(int idx) { worldSubTab = wKeys[idx]; lastWorldSnapMs = 0L; }
         });
 
         int by = ty + 46;
         int bh = Math.max(180, h - (by - y));
 
         if ("proj".equals(worldSubTab)) {
-            ProjectionUiApi.ProjectionStatusSnapshot ps = proj.getStatus();
+            ProjectionUiApi.ProjectionStatusSnapshot ps = cachedWorldProjStatus;
             ui.drawCard(x, by, w, bh, false);
             int ax = x + 16;
             int ay = by + 16;
@@ -1817,26 +1905,26 @@ final class LiquidCommanderPages {
             int bHoloW = remTb - bAutoW - bAe2W;
             int cxBtn = ax;
             ui.drawIconTextButton(cxBtn, ay, bAutoW, 32, RtsIcons.Icon.BOLT, ps.autoBuildEnabled ? "自建：开" : "自建：关", ps.autoBuildEnabled ? "on" : "ghost", mx, my, new Runnable() {
-                @Override public void run() { toast.accept("自动建造：" + (proj.toggleAutoBuild() ? "已开启" : "已暂停")); }
+                @Override public void run() { lastWorldSnapMs = 0L; toast.accept("自动建造：" + (proj.toggleAutoBuild() ? "已开启" : "已暂停")); }
             }, null);
             cxBtn += bAutoW + bGap;
             ui.drawIconTextButton(cxBtn, ay, bAe2W, 32, null, ps.useAe2DirectPickBlock ? "AE2直拉：开" : "AE2直拉：关", ps.useAe2DirectPickBlock ? "on" : "ghost", mx, my, new Runnable() {
-                @Override public void run() { proj.setUseAe2DirectPickBlock(!ps.useAe2DirectPickBlock); }
+                @Override public void run() { proj.setUseAe2DirectPickBlock(!ps.useAe2DirectPickBlock); lastWorldSnapMs = 0L; }
             }, null);
             cxBtn += bAe2W + bGap;
             ui.drawIconTextButton(cxBtn, ay, bHoloW, 32, RtsIcons.Icon.CUBE_3D, "准星全息自建", "ghost", mx, my, new Runnable() {
-                @Override public void run() { toast.accept(proj.startStructureLibAutoBuildLookedBlock(64).message); }
+                @Override public void run() { lastWorldSnapMs = 0L; toast.accept(proj.startStructureLibAutoBuildLookedBlock(64).message); }
             }, null);
             cxBtn += bHoloW + bGap;
             ui.drawIconTextButton(cxBtn, ay, rotW, 32, RtsIcons.Icon.RESUME, "旋转", "ghost", mx, my, new Runnable() {
-                @Override public void run() { toast.accept("朝向：" + proj.rotatePlacementFacing(1)); }
+                @Override public void run() { lastWorldSnapMs = 0L; toast.accept("朝向：" + proj.rotatePlacementFacing(1)); }
             }, null);
             cxBtn += rotW + bGap;
             ui.drawIconTextButton(cxBtn, ay, clrW, 32, RtsIcons.Icon.CLOSE, "清空", "danger", mx, my, new Runnable() {
-                @Override public void run() { proj.clearAll(); toast.accept("已清空投影队列"); }
+                @Override public void run() { proj.clearAll(); lastWorldSnapMs = 0L; toast.accept("已清空投影队列"); }
             }, null);
 
-            List<ProjectionUiApi.ProjectionEntrySnapshot> list = proj.getAllProjections();
+            List<ProjectionUiApi.ProjectionEntrySnapshot> list = cachedWorldProjList;
             int listY = by + 62;
             int listH = Math.max(60, bh - 74);
             int rowStep = 36;
@@ -1846,10 +1934,18 @@ final class LiquidCommanderPages {
             int ry = listY;
             for (int i = pScroll; i < list.size() && ry + 34 <= by + bh - 10; i++) {
                 final ProjectionUiApi.ProjectionEntrySnapshot e = list.get(i);
-                ui.drawRow(x + 16, ry, rowW, 32, false, false);
-                fReg.draw(fReg.trim(e.displayName + " @ " + e.pos + " [" + e.desiredFacing + "] " + e.status, Math.max(60, rowW - 56)), x + 26, ry + 8, pal.ink);
+                String statusName = e.status != null ? e.status.name() : "PENDING";
+                boolean isFailed = "FAILED".equals(statusName);
+                ui.drawRow(x + 16, ry, rowW, 32, e.active || isFailed, false);
+                String statusSummary = Builder3DHud.HudLogic.formatProjectionStatusLine(
+                        String.valueOf(e.pos),
+                        com.gtnhrts.projection.ProjectionManager.facingLabel(e.desiredFacing),
+                        statusName,
+                        e.statusDetail);
+                fReg.draw(fReg.trim(e.displayName + " · " + statusSummary, Math.max(60, rowW - 56)),
+                        x + 26, ry + 8, isFailed ? pal.trmDanger() : pal.ink);
                 ui.drawIconButton(x + 16 + rowW - 34, ry + 4, 28, 24, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                    @Override public void run() { proj.removeProjection(e.pos); }
+                    @Override public void run() { proj.removeProjection(e.pos); lastWorldSnapMs = 0L; }
                 });
                 ry += rowStep;
             }
@@ -1861,7 +1957,7 @@ final class LiquidCommanderPages {
                 for (String ln : eLines) { fSub.draw(ln, x + 16, ey, pal.muted); ey += 16; }
             }
         } else if ("demo".equals(worldSubTab)) {
-            DemolitionUiApi.DemolitionStatusSnapshot ds = demo.getStatus();
+            DemolitionUiApi.DemolitionStatusSnapshot ds = cachedWorldDemoStatus;
             ui.drawCard(x, by, w, bh, false);
             int dAvail = Math.max(240, w - 32);
             int dGap = 6;
@@ -1872,13 +1968,14 @@ final class LiquidCommanderPages {
             int d3W = dRem - d1W - d2W;
             int dxBtn = x + 16;
             ui.drawIconTextButton(dxBtn, by + 16, d1W, 32, RtsIcons.Icon.PLAY, ds.autoDemolishEnabled ? "自动拆除：开" : "启动自动拆除", "primary", mx, my, new Runnable() {
-                @Override public void run() { toast.accept("自动拆除：" + (demo.toggleAutoDemolish() ? "已开启" : "已暂停")); }
+                @Override public void run() { lastWorldSnapMs = 0L; toast.accept("自动拆除：" + (demo.toggleAutoDemolish() ? "已开启" : "已暂停")); }
             }, null);
             dxBtn += d1W + dGap;
             ui.drawIconTextButton(dxBtn, by + 16, d2W, 32, null, "标记准星方块", "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     BlockPos3 looked = nav.getLookedBlockPos();
+                    lastWorldSnapMs = 0L;
                     toast.accept(looked != null ? demo.addBlock(looked).message : "准星未指向方块");
                 }
             }, null);
@@ -1887,12 +1984,13 @@ final class LiquidCommanderPages {
                 @Override
                 public void run() {
                     BlockPos3 looked = nav.getLookedBlockPos();
+                    lastWorldSnapMs = 0L;
                     toast.accept(looked != null ? demo.mineSingleBlockNow(looked).message : "准星未指向方块");
                 }
             }, null);
             dxBtn += d3W + dGap;
             ui.drawIconTextButton(dxBtn, by + 16, dClrW, 32, RtsIcons.Icon.CLOSE, "清空", "danger", mx, my, new Runnable() {
-                @Override public void run() { demo.clearAll(); toast.accept("已清空拆除队列"); }
+                @Override public void run() { demo.clearAll(); lastWorldSnapMs = 0L; toast.accept("已清空拆除队列"); }
             }, null);
 
             ui.drawTextInputWithIcon(inDemoA, x + 16, by + 62, (w - 172) / 2, 32, null);
@@ -1904,6 +2002,7 @@ final class LiquidCommanderPages {
                     if (feet == null) { toast.accept("需先进入世界"); return; }
                     BlockPos3 a = parsePos(inDemoA.value, feet);
                     BlockPos3 b = parsePos(inDemoB.value, new BlockPos3(a.x + 3, a.y + 2, a.z + 3));
+                    lastWorldSnapMs = 0L;
                     toast.accept(demo.addBox(a, b).message);
                 }
             }, null);

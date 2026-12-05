@@ -17,7 +17,6 @@ public final class AStarPathFinder {
     private static final double[] COEFFICIENTS = {1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 10.0};
     private static final double MIN_IMPROVEMENT = 0.01;
     private static final int MIN_DIST_PATH = 5;
-    private static final int MAX_EMPTY_CHUNK_HITS = 50;
 
     private final int startX;
     private final int startY;
@@ -38,6 +37,11 @@ public final class AStarPathFinder {
         this.world = world;
     }
 
+    /** Bijective 64-bit block coordinate packing (26-bit signed X, 26-bit signed Z, 12-bit Y) with zero hash collisions. */
+    public static long packNodeKey(int x, int y, int z) {
+        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | ((long) (y & 0xFFF));
+    }
+
     public void cancel() {
         this.cancelRequested = true;
     }
@@ -56,7 +60,7 @@ public final class AStarPathFinder {
         }
 
         Map<Long, PathNode> map = new HashMap<>(4096);
-        PathNode startNode = getOrCreate(map, startX, startY, startZ, BlockPos3.longHash(startX, startY, startZ));
+        PathNode startNode = getOrCreate(map, startX, startY, startZ, packNodeKey(startX, startY, startZ));
         startNode.cost = 0.0;
         startNode.combinedCost = startNode.estimatedCostToGoal;
 
@@ -76,9 +80,9 @@ public final class AStarPathFinder {
         long failureDeadline = startTime + failureTimeoutMs;
         boolean failing = true;
         int numNodes = 0;
-        int emptyChunkHits = 0;
+        boolean touchedUnloadedChunk = false;
 
-        while (!openSet.isEmpty() && emptyChunkHits < MAX_EMPTY_CHUNK_HITS && !cancelRequested) {
+        while (!openSet.isEmpty() && !cancelRequested) {
             if ((numNodes & 63) == 0) {
                 long now = System.currentTimeMillis();
                 if (now >= failureDeadline || (!failing && now >= primaryDeadline)) {
@@ -98,8 +102,10 @@ public final class AStarPathFinder {
                 int ny = current.y + move.dy;
                 int nz = current.z + move.dz;
                 if (ny < 1 || ny > 254) continue;
-                if (((nx >> 4) != (current.x >> 4) || (nz >> 4) != (current.z >> 4)) && !world.isLoaded(nx, nz)) {
-                    emptyChunkHits++;
+                if (!world.isLoaded(nx, nz)
+                        || (move.dx != 0 && move.dz != 0
+                        && (!world.isLoaded(current.x + move.dx, current.z) || !world.isLoaded(current.x, current.z + move.dz)))) {
+                    touchedUnloadedChunk = true;
                     continue;
                 }
 
@@ -109,7 +115,7 @@ public final class AStarPathFinder {
                     continue;
                 }
 
-                long hash = BlockPos3.longHash(res.x, res.y, res.z);
+                long hash = packNodeKey(res.x, res.y, res.z);
                 PathNode neighbor = getOrCreate(map, res.x, res.y, res.z, hash);
                 double tentativeCost = current.cost + actionCost;
                 if (neighbor.cost - tentativeCost > MIN_IMPROVEMENT) {
@@ -141,6 +147,12 @@ public final class AStarPathFinder {
             return Optional.empty();
         }
 
+        // Complete graph exhaustion within loaded chunks (not timed out and never reached an unloaded chunk edge):
+        // goal is provably unreachable, so never walk a partial path into a dead-end wall!
+        if (openSet.isEmpty() && !touchedUnloadedChunk) {
+            return Optional.empty();
+        }
+
         // Incremental cost backoff: pick lowest coefficient that advances meaningfully toward goal
         for (int i = 0; i < COEFFICIENTS.length; i++) {
             PathNode candidate = bestSoFar[i];
@@ -149,7 +161,7 @@ public final class AStarPathFinder {
             }
         }
 
-        // Allow short partial advance if goal is close and partially reachable
+        // Allow short partial advance if goal is close and partially reachable across unloaded chunk boundary / timeout
         PathNode bestFallback = bestSoFar[0];
         if (bestFallback != null && bestFallback != startNode
                 && bestFallback.estimatedCostToGoal < startNode.estimatedCostToGoal - 0.5) {

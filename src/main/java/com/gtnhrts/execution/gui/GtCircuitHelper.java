@@ -95,13 +95,22 @@ public final class GtCircuitHelper {
     }
 
     /**
+     * Normalizes a recipe or config circuit number: {@code <= 0} means no programmed circuit ({@code -1});
+     * positive values are clamped to GT5u's valid Ghost Circuit range {@code 1..24}.
+     */
+    public static int normalizeRequiredCircuit(int raw) {
+        return raw <= 0 ? -1 : Math.min(24, raw);
+    }
+
+    /**
      * Returns true if the recipe requires no specific circuit, or the machine already matches it.
      */
     public static boolean isCircuitSatisfied(WorldStation station, TileEntity te, Slot circuitSlot, int requiredCircuit) {
-        if (requiredCircuit < 0) return true;
-        int current = readCurrentCircuit(te, circuitSlot);
-        if (current == requiredCircuit) return true;
-        return station != null && station.configuredCircuit == requiredCircuit && current < 0;
+        int req = normalizeRequiredCircuit(requiredCircuit);
+        if (req < 0) return true;
+        int current = normalizeRequiredCircuit(readCurrentCircuit(te, circuitSlot));
+        if (current == req) return true;
+        return station != null && normalizeRequiredCircuit(station.configuredCircuit) == req && current < 0;
     }
 
     /**
@@ -113,8 +122,8 @@ public final class GtCircuitHelper {
         try {
             GhostCircuitSyncHandler gsh = findGhostCircuitSyncHandler(open, circuitSlot);
             if (gsh == null) return false;
-            int clamped = targetCircuit <= 0 ? -1 : Math.min(24, targetCircuit);
-            int cur = readCurrentCircuit(open, null, circuitSlot);
+            int clamped = normalizeRequiredCircuit(targetCircuit);
+            int cur = normalizeRequiredCircuit(readCurrentCircuit(open, null, circuitSlot));
             if (cur == clamped) return true;
             // Send exact SYNC_CIRCUIT_CONFIG packet to server WITHOUT locally mutating client handler,
             // so readCurrentCircuit() only reports clamped after the server actually applies & syncs it back!

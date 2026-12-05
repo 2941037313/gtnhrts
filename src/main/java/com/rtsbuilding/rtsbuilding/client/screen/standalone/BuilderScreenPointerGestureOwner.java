@@ -219,11 +219,15 @@ final class BuilderScreenPointerGestureOwner {
                 return false;
             }
             RayTraceResult hit = screen.cursorPicker.pickBlockHit();
+            boolean hitIsGhost = hit != null && hit.getBlockPos() != null
+                    && com.gtnhrts.projection.ProjectionManager.get().getProjection(
+                            new com.gtnhrts.baritone.api.BlockPos3(
+                                    hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ())) != null;
             BlockPos targetPos = hit == null
                     ? null
-                    : BlockState.fromWorld(screen.getMinecraft().theWorld, hit.getBlockPos()).getBlock()
+                    : (!hitIsGhost && BlockState.fromWorld(screen.getMinecraft().theWorld, hit.getBlockPos()).getBlock()
                             .isReplaceable(screen.getMinecraft().theWorld,
-                                    hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ())
+                                    hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ()))
                             ? hit.getBlockPos()
                             : hit.getBlockPos().offset(hit.sideHit);
             BlockState state = BuildGhostBlockStateResolver.resolve(screen.getMinecraft(), targetPos);

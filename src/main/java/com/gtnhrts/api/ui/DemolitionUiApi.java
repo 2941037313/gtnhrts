@@ -22,6 +22,8 @@ public final class DemolitionUiApi {
         public final boolean avoidAoETools;
         public final int postBreakCooldownTicks;
         public final int queueSize;
+        public final int undoCount;
+        public final long lastUndoableSeq;
         public final BlockPos3 activeTargetPos;
 
         public DemolitionStatusSnapshot(boolean autoDemolishEnabled,
@@ -29,10 +31,22 @@ public final class DemolitionUiApi {
                                         int postBreakCooldownTicks,
                                         int queueSize,
                                         BlockPos3 activeTargetPos) {
+            this(autoDemolishEnabled, avoidAoETools, postBreakCooldownTicks, queueSize, 0, 0L, activeTargetPos);
+        }
+
+        public DemolitionStatusSnapshot(boolean autoDemolishEnabled,
+                                        boolean avoidAoETools,
+                                        int postBreakCooldownTicks,
+                                        int queueSize,
+                                        int undoCount,
+                                        long lastUndoableSeq,
+                                        BlockPos3 activeTargetPos) {
             this.autoDemolishEnabled = autoDemolishEnabled;
             this.avoidAoETools = avoidAoETools;
             this.postBreakCooldownTicks = postBreakCooldownTicks;
             this.queueSize = queueSize;
+            this.undoCount = undoCount;
+            this.lastUndoableSeq = lastUndoableSeq;
             this.activeTargetPos = activeTargetPos;
         }
     }
@@ -42,6 +56,7 @@ public final class DemolitionUiApi {
         public final String label;
         public final DemolitionManager.Status status;
         public final String statusDetail;
+        public final int dimensionId;
         public final boolean active;
 
         public DemolitionEntrySnapshot(DemolitionManager.DemolitionTarget dt, boolean active) {
@@ -49,6 +64,7 @@ public final class DemolitionUiApi {
             this.label = dt.label;
             this.status = dt.getStatus();
             this.statusDetail = dt.getStatusDetail();
+            this.dimensionId = dt.dimensionId;
             this.active = active;
         }
     }
@@ -59,20 +75,37 @@ public final class DemolitionUiApi {
         return INSTANCE;
     }
 
+    private static Integer activeDimensionOrNull() {
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null && mc.theWorld != null && mc.theWorld.provider != null) {
+                return Integer.valueOf(mc.theWorld.provider.dimensionId);
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     public DemolitionStatusSnapshot getStatus() {
         DemolitionManager dm = DemolitionManager.get();
+        Integer dim = activeDimensionOrNull();
+        int qSize = dim != null ? dm.size(dim.intValue()) : dm.size();
         return new DemolitionStatusSnapshot(
                 dm.isAutoDemolishEnabled(),
                 RtsConfig.avoidAoEToolsForDemolition,
                 RtsConfig.demolitionPostBreakCooldownTicks,
-                dm.size(),
+                qSize,
+                dm.getUndoCount(),
+                dm.getLastUndoableSeq(),
                 dm.getActiveTargetPos());
     }
 
     public List<DemolitionEntrySnapshot> getAllTargets() {
         DemolitionManager dm = DemolitionManager.get();
         BlockPos3 active = dm.getActiveTargetPos();
-        List<DemolitionManager.DemolitionTarget> raw = dm.getAllTargets();
+        Integer dim = activeDimensionOrNull();
+        List<DemolitionManager.DemolitionTarget> raw = dim != null
+                ? dm.getAllTargets(dim.intValue())
+                : dm.getAllTargets();
         List<DemolitionEntrySnapshot> out = new ArrayList<>(raw.size());
         for (DemolitionManager.DemolitionTarget dt : raw) {
             out.add(new DemolitionEntrySnapshot(dt, dt.pos.equals(active)));
@@ -141,8 +174,20 @@ public final class DemolitionUiApi {
         return DemolitionManager.get().retryFailed();
     }
 
+    public boolean undoLastAction() {
+        return DemolitionManager.get().undoLastAction();
+    }
+
     public boolean undoLastAdd() {
         return DemolitionManager.get().undoLastAdd();
+    }
+
+    public int getUndoCount() {
+        return DemolitionManager.get().getUndoCount();
+    }
+
+    public long getLastUndoableSeq() {
+        return DemolitionManager.get().getLastUndoableSeq();
     }
 
     public UiActionResult mineSingleBlockNow(BlockPos3 pos) {

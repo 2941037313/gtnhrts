@@ -77,6 +77,7 @@ public final class StorageAccessConfig {
     private String loadedWorldKey = "";
     private int loadedDim = Integer.MIN_VALUE;
     private final File isolatedTestFile;
+    private volatile int revision = 1;
 
     private StorageAccessConfig() {
         this.isolatedTestFile = null;
@@ -91,6 +92,11 @@ public final class StorageAccessConfig {
 
     public static StorageAccessConfig get() {
         return INSTANCE;
+    }
+
+    /** Monotonically increasing revision counter incremented whenever storage access rules mutate. */
+    public int getRevision() {
+        return revision;
     }
 
     /** Creates a standalone file-backed instance for headless unit tests without touching global state or Minecraft. */
@@ -129,6 +135,7 @@ public final class StorageAccessConfig {
         whitelistRespectsRange = true;
         hybridIncludeInRange = false;
         allowAe2WirelessInWhitelistMode = true;
+        revision++;
     }
 
     public void ensureLoadedCurrent() {
@@ -393,7 +400,8 @@ public final class StorageAccessConfig {
     /** Live check combining range, BLACKLIST/WHITELIST/HYBRID mode, PassiveBlacklistStore, and ProductionLineStore. */
     public synchronized boolean isStorageReadable(BlockPos3 pos, BlockPos3 playerFeet) {
         if (pos == null) return false;
-        boolean isWireless = WorldStation.AE2_WIRELESS_POS.equals(pos);
+        boolean isWireless = WorldStation.AE2_WIRELESS_POS.equals(pos)
+                || WorldStation.isVirtualBackpackPos(pos);
         if (!isWireless && isolatedTestFile == null) {
             if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
                 return false;
@@ -432,9 +440,11 @@ public final class StorageAccessConfig {
         if (pos == null) return false;
         StorageFilterMode m = mode != null ? mode : StorageFilterMode.BLACKLIST;
 
-        if (WorldStation.AE2_WIRELESS_POS.equals(pos)) {
+        if (WorldStation.AE2_WIRELESS_POS.equals(pos)
+                || WorldStation.isVirtualBackpackPos(pos)) {
             if (isBlacklisted) return false;
-            if (m == StorageFilterMode.WHITELIST && !allowAe2WirelessInWhitelistMode) return false;
+            if (WorldStation.AE2_WIRELESS_POS.equals(pos)
+                    && m == StorageFilterMode.WHITELIST && !allowAe2WirelessInWhitelistMode) return false;
             return true;
         }
 
@@ -491,6 +501,7 @@ public final class StorageAccessConfig {
     // -------------------------------------------------------------------------
 
     private void saveCurrent() {
+        revision++;
         File f = isolatedTestFile != null ? isolatedTestFile : resolveFile(loadedWorldKey, loadedDim);
         if (f != null) {
             saveToFile(f);
@@ -557,6 +568,7 @@ public final class StorageAccessConfig {
             parseRegions(p, "whitelistRegion", whitelistRegions, "白名单仓储区");
             blacklistRegions.clear();
             parseRegions(p, "blacklistRegion", blacklistRegions, "黑名单仓储区");
+            revision++;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[StorageAccessConfig] Load failed: {}", t.toString());
         }

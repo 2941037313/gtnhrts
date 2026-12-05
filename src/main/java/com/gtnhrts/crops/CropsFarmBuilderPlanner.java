@@ -357,11 +357,17 @@ public final class CropsFarmBuilderPlanner {
             tileSoils.put(sp, spec);
         }
 
-        // Phase 1: Clear obstructions at cropY and cropY + 1 inside zone
+        // Phase 1: Clear obstructions at cropY and cropY + 1 inside zone (boustrophedon snake Z order!)
+        int spanZ = zone.maxZ - zone.minZ + 1;
         for (int dy = 1; dy >= 0; dy--) {
             int cy = zone.y + dy;
-            for (int x = zone.minX; x <= zone.maxX; x++) {
-                for (int z = zone.minZ; z <= zone.maxZ; z++) {
+            boolean revX = (dy == 0);
+            int spanX = zone.maxX - zone.minX + 1;
+            for (int ix = 0; ix < spanX; ix++) {
+                int x = revX ? (zone.maxX - ix) : (zone.minX + ix);
+                boolean revZ = (ix & 1) != 0;
+                for (int iz = 0; iz < spanZ; iz++) {
+                    int z = revZ ? (zone.maxZ - iz) : (zone.minZ + iz);
                     if (dy == 0 && world.isCropStick(x, cy, z)) continue;
                     if (!world.isAirOrReplaceable(x, cy, z) && !world.isProtectedContainer(x, cy, z)) {
                         steps.add(new BuildStep(StepType.CLEAR_OBSTRUCTION, new BlockPos3(x, cy, z), null, ""));
@@ -369,6 +375,9 @@ public final class CropsFarmBuilderPlanner {
                 }
             }
         }
+
+        List<BlockPos3> snakeSoilPositions = new ArrayList<>(layout.farmlandSoilPositions);
+        sortSnakeByXZ(snakeSoilPositions, zone.minX);
 
         // Phase 2: Per-tile y - 2 under-soil blocks (handles BOTH parent-crop y-2 growth requirements
         // AND cross-slot breeding/pool-sniping y-2 requirements, while NEVER digging already-valid y-2 blocks!).
@@ -378,7 +387,7 @@ public final class CropsFarmBuilderPlanner {
         Set<BlockPos3> phase2ClosedSoil = new LinkedHashSet<>();
         boolean hasPhase2Dig = false;
         int uy = zone.underSoilY();
-        for (BlockPos3 sp : layout.farmlandSoilPositions) {
+        for (BlockPos3 sp : snakeSoilPositions) {
             BlockPos3 cp = new BlockPos3(sp.x, zone.y, sp.z);
             String roleCrop = roles.get(cp);
             boolean isCross = (roleCrop == null || roleCrop.isEmpty());
@@ -421,7 +430,7 @@ public final class CropsFarmBuilderPlanner {
         // Phase 3: Level each remaining tile to its exact required soil block FIRST (enclosing all 4 walls around water pits!)
         List<BuildStep> phase3Steps = new ArrayList<>();
         Set<BlockPos3> phase3DigPositions = new LinkedHashSet<>();
-        for (BlockPos3 sp : layout.farmlandSoilPositions) {
+        for (BlockPos3 sp : snakeSoilPositions) {
             if (phase2ClosedSoil.contains(sp)) continue;
             SoilSpec spec = tileSoils.get(sp);
             boolean soilReady;
@@ -513,10 +522,12 @@ public final class CropsFarmBuilderPlanner {
             steps.add(new BuildStep(StepType.PLACE_CROP_STICKS, cp, KEY_CROP_STICKS, ""));
         }
 
-        // Phase 7: Plant graph-colored parent seeds on empty parent crop slots
+        // Phase 7: Plant graph-colored parent seeds on empty parent crop slots in boustrophedon (snake) Z order
         // (2-parent uses x&1 striping -> 100% cross-slot coverage; 3/4-parent uses '+' hub assignment!)
         if (!roles.isEmpty()) {
-            for (BlockPos3 cp : layout.parentCropPositions) {
+            List<BlockPos3> snakeParentPositions = new ArrayList<>(layout.parentCropPositions);
+            sortSnakeByXZ(snakeParentPositions, zone.minX);
+            for (BlockPos3 cp : snakeParentPositions) {
                 String seedId = roles.get(cp);
                 if (seedId == null || seedId.trim().isEmpty()) continue;
                 if (!world.hasPlantedCrop(cp.x, cp.y, cp.z)) {
@@ -677,13 +688,31 @@ public final class CropsFarmBuilderPlanner {
     }
 
     /**
-     * Anti-trample ordering: sorts coordinates by DESCENDING distance from the nearest zone edge
-     * so interior tiles are tilled/planted first and outer rim tiles last (never crossing freshly tilled soil!).
+     * Boustrophedon (snake) column ordering: sorts by ascending {@code x}, alternating ascending/descending {@code z}
+     * on alternating columns so adjacent columns connect in 1 step instead of sprinting across the entire farm length.
      */
-    private static void sortInteriorToRim(List<BlockPos3> list, CropsFarmZone zone) {
+    public static void sortSnakeByXZ(List<BlockPos3> list, int minX) {
+        if (list == null || list.size() <= 1) return;
+        list.sort((a, b) -> {
+            if (a.x != b.x) return Integer.compare(a.x, b.x);
+            boolean reverseZ = ((a.x - minX) & 1) != 0;
+            return reverseZ ? Integer.compare(b.z, a.z) : Integer.compare(a.z, b.z);
+        });
+    }
+
+    /**
+     * Anti-trample concentric clockwise ordering: sorts coordinates by DESCENDING distance from the nearest zone edge
+     * (interior tiles tilled/planted first, outer rim last) and then by clockwise perimeter angle
+     * {@code Math.atan2(p.z - centerZ, p.x - centerX)} so each concentric ring walks smoothly in 1 continuous loop!
+     */
+    public static void sortInteriorToRim(List<BlockPos3> list, CropsFarmZone zone) {
+        if (list == null || list.size() <= 1 || zone == null) return;
+        final double centerX = 0.5D * (zone.minX + zone.maxX);
+        final double centerZ = 0.5D * (zone.minZ + zone.maxZ);
         list.sort(Comparator.comparingInt((BlockPos3 p) -> -edgeDistance(p, zone))
-                .thenComparingInt(p -> p.x)
-                .thenComparingInt(p -> p.z));
+                .thenComparingDouble((BlockPos3 p) -> Math.atan2(p.z - centerZ, p.x - centerX))
+                .thenComparingInt((BlockPos3 p) -> p.x)
+                .thenComparingInt((BlockPos3 p) -> p.z));
     }
 
     private static int edgeDistance(BlockPos3 p, CropsFarmZone zone) {

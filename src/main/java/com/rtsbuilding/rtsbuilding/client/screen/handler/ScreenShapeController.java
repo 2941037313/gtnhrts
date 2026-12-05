@@ -139,6 +139,10 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
         this.worldOperations.clear();
     }
 
+    public void onScreenRemoved() {
+        this.placementHistory.clear();
+    }
+
     public void rotateShapeByStep(int step) {
         int raw = this.modeState.activeRotateDegrees()
                 + (step * SHAPE_ROTATE_STEP_DEGREES);
@@ -285,17 +289,6 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
                 this.controller.placeSelectedFluid(hit, forcePlace, rayOrigin, rayDir);
             } else {
                 this.controller.placeSelected(hit, forcePlace, rayOrigin, rayDir);
-                // Single block pending ghost 鈥?resolve target position for accurate direction
-                BlockPos placePos = ShapePlacementTargetResolver.resolveClickedTarget(
-                        hit.getBlockPos(),
-                        hit.sideHit,
-                        ShapePlacementTargetResolver.minecraftWorld(
-                                this.screen.getMinecraft(),
-                                this.worldOperations.placementStack()));
-                BlockState pendingState = resolvePendingGhostBlockState(placePos);
-                if (placePos != null) {
-                    PlacementAnimationRenderer.addPendingBatch(Collections.singletonList(placePos.toImmutable()), pendingState);
-                }
             }
             return;
         }
@@ -557,8 +550,8 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
         if (scrollY == 0.0D || !canAdjustCurrentShapeHeight()) {
             return false;
         }
-        int delta = scrollY > 0.0D ? 1 : -1;
-        return adjustShapeHeightNudge(isAltDown() ? delta * 4 : delta);
+        int step = com.gtnhrts.projection.AreaBoxSelection.computeWheelStep(scrollY, isAltDown());
+        return step != 0 && adjustShapeHeightNudge(step);
     }
 
 

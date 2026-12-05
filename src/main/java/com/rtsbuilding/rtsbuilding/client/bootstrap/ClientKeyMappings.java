@@ -19,7 +19,7 @@ public final class ClientKeyMappings {
     public static final KeyBinding QUICK_DROP = key("key.rtsbuilding.quick_drop", Keyboard.KEY_Q);
     public static final KeyBinding ROTATE_SHAPE = key("key.rtsbuilding.rotate_shape", Keyboard.KEY_R);
     public static final KeyBinding OPEN_CRAFT_TERMINAL = key("key.rtsbuilding.open_craft_terminal", Keyboard.KEY_C);
-    public static final KeyBinding PIN_QUICK_SLOT = key("key.rtsbuilding.pin_quick_slot", Keyboard.KEY_P);
+    public static final KeyBinding PIN_QUICK_SLOT = key("key.rtsbuilding.pin_quick_slot", Keyboard.KEY_NONE);
     public static final KeyBinding BLUEPRINT_CANCEL = key("key.rtsbuilding.blueprint_cancel", Keyboard.KEY_X);
     public static final KeyBinding DECREASE_SENSITIVITY = key("key.rtsbuilding.decrease_sensitivity", Keyboard.KEY_LBRACKET);
     public static final KeyBinding INCREASE_SENSITIVITY = key("key.rtsbuilding.increase_sensitivity", Keyboard.KEY_RBRACKET);

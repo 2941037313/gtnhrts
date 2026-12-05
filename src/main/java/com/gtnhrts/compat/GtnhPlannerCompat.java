@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Soft-compatibility bridge with {@code gtnhplanner} (GTNH Planner 0.2.0-beta.3+).
@@ -35,8 +36,8 @@ public final class GtnhPlannerCompat {
     private static final long PLAN_NAMES_CACHE_TTL_MS = 2000L;
     private static final long LINE_SNAPSHOT_CACHE_TTL_MS = 2500L;
 
-    private static Boolean loadedOverride;
-    private static boolean reflectInit;
+    private static volatile Boolean loadedOverride;
+    private static volatile boolean reflectInit;
     private static Class<?> clsPlan;
     private static Method mPlanLoaded;
     private static Method mPlanGetInstance;
@@ -46,14 +47,14 @@ public final class GtnhPlannerCompat {
     private static Method mPlanSnapshotLatest;
     private static Method mCardModelOf;
     private static Object dummyWiredProxy;
-    private static final Map<String, Method> NO_ARG_METHOD_CACHE = new java.util.HashMap<>();
-    private static final Map<String, Field> FIELD_CACHE = new java.util.HashMap<>();
+    private static final Map<String, Method> NO_ARG_METHOD_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Field> FIELD_CACHE = new ConcurrentHashMap<>();
     private static final Object MISSING_MEMBER = new Object();
-    private static final Map<String, Object> MISSING_CACHE = new java.util.HashMap<>();
+    private static final Map<String, Object> MISSING_CACHE = new ConcurrentHashMap<>();
 
-    private static List<String> cachedPlanNames;
-    private static long cachedPlanNamesAtMs;
-    private static final Map<Integer, CachedLineEntry> CACHED_LINES = new java.util.HashMap<>();
+    private static volatile List<String> cachedPlanNames;
+    private static volatile long cachedPlanNamesAtMs;
+    private static final Map<Integer, CachedLineEntry> CACHED_LINES = new ConcurrentHashMap<>();
 
     private static final class CachedLineEntry {
         final int graphIdentity;
@@ -467,8 +468,10 @@ public final class GtnhPlannerCompat {
             Object plan = getPlanInstance();
             Object graph = plan != null ? invokeNoArg(plan, "getActiveGraph") : null;
             if (graph == null) {
-                Class<?> apiCls = Class.forName("com.gtnhplanner.api.PlanAPI");
-                graph = apiCls.getMethod("getActiveGraph").invoke(null);
+                ensureReflectInit();
+                if (mPlanApiGetActiveGraph != null) {
+                    graph = mPlanApiGetActiveGraph.invoke(null);
+                }
             }
             if (graph == null) return 0;
 
@@ -477,8 +480,10 @@ public final class GtnhPlannerCompat {
             if (edges != null) {
                 for (Object edge : edges) {
                     if (edge == null) continue;
-                    Object srcId = firstNonNull(readField(edge, "sourceNodeId"), readField(edge, "fromNode"), readField(edge, "source"));
-                    Object srcPort = firstNonNull(readField(edge, "sourceOutputIndex"), readField(edge, "fromPort"), readField(edge, "sourcePort"));
+                    Object rawSrc = firstNonNull(readField(edge, "sourceNodeId"), readField(edge, "fromNode"), readField(edge, "source"));
+                    Object srcId = unwrapEndpointNodeId(rawSrc);
+                    Object rawPort = firstNonNull(readField(edge, "sourceOutputIndex"), readField(edge, "fromPort"), readField(edge, "sourcePort"));
+                    Object srcPort = unwrapEndpointPortIndex(rawPort);
                     if (srcId != null && srcPort != null) {
                         wiredOutputs.add(srcId + ":" + srcPort);
                     }
@@ -491,7 +496,7 @@ public final class GtnhPlannerCompat {
             int imported = 0;
             for (Object node : nodes) {
                 if (node == null) continue;
-                Object nodeId = readField(node, "id");
+                Object nodeId = unwrapEndpointNodeId(firstNonNull(readField(node, "id"), invokeNoArg(node, "id"), invokeNoArg(node, "getId")));
                 Object outputsObj = readField(node, "outputs");
                 if (!(outputsObj instanceof Collection)) continue;
 
@@ -591,6 +596,34 @@ public final class GtnhPlannerCompat {
             if (amt instanceof Number) return Math.max(1, (int) Math.ceil(((Number) amt).doubleValue()));
         } catch (Throwable ignored) {}
         return 1;
+    }
+
+    /**
+     * Pure-Java reflection helper unwrapping a GTNH Planner {@code Node} endpoint (from {@code edge.fromNode} /
+     * {@code edge.source}) to its {@link UUID} {@code id} so {@code wiredOutputs} keys match {@code node.id}.
+     */
+    public static Object unwrapEndpointNodeId(Object rawEndpoint) {
+        if (rawEndpoint == null) return null;
+        if (rawEndpoint instanceof UUID || rawEndpoint instanceof CharSequence || rawEndpoint instanceof Number) {
+            return rawEndpoint;
+        }
+        Object innerId = firstNonNull(
+                readField(rawEndpoint, "id"),
+                invokeNoArg(rawEndpoint, "id"),
+                invokeNoArg(rawEndpoint, "getId"));
+        return innerId != null ? innerId : rawEndpoint;
+    }
+
+    public static Object unwrapEndpointPortIndex(Object rawPort) {
+        if (rawPort == null) return null;
+        if (rawPort instanceof Number || rawPort instanceof CharSequence) {
+            return rawPort;
+        }
+        Object innerIdx = firstNonNull(
+                readField(rawPort, "index"),
+                invokeNoArg(rawPort, "index"),
+                invokeNoArg(rawPort, "getIndex"));
+        return innerIdx != null ? innerIdx : rawPort;
     }
 
     private static Object firstNonNull(Object... vals) {

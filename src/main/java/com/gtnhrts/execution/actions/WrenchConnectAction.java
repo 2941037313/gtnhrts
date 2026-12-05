@@ -46,6 +46,7 @@ public final class WrenchConnectAction implements IExecutionStep {
     private int sideIdx;
     private Phase phase = Phase.WALKING;
     private boolean pathStarted;
+    private int swapWaitTicks;
     private int waitTicks;
     private int retries;
     private String failureReason = "";
@@ -120,17 +121,38 @@ public final class WrenchConnectAction implements IExecutionStep {
 
             case CONNECTING: {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
+                if (swapWaitTicks > 0) {
+                    swapWaitTicks--;
+                    return Status.RUNNING;
+                }
                 if (!isWithinReach(mc)) {
                     pathStarted = false;
                     phase = Phase.WALKING;
                     return Status.RUNNING;
                 }
                 boolean isCable = isCableTile(te);
+                int foundSlot = findMatchingToolSlot(mc.thePlayer, isCable);
+                if (foundSlot < 0) {
+                    failureReason = isCable
+                            ? "Missing usable GT Wire Cutter in inventory to connect cable @" + pos
+                            : "Missing usable GT Wrench in inventory to connect pipe @" + pos;
+                    return Status.FAILED;
+                }
+                if (foundSlot >= 9) {
+                    equipTool(mc, isCable);
+                    swapWaitTicks = 2;
+                    return Status.RUNNING;
+                }
                 if (!equipTool(mc, isCable)) {
                     failureReason = isCable
-                            ? "Missing GT Wire Cutter in inventory to connect cable @" + pos
-                            : "Missing GT Wrench in inventory to connect pipe @" + pos;
+                            ? "Missing usable GT Wire Cutter in inventory to connect cable @" + pos
+                            : "Missing usable GT Wrench in inventory to connect pipe @" + pos;
                     return Status.FAILED;
+                }
+                ItemStack held = mc.thePlayer.getCurrentEquippedItem();
+                if (!matchesTool(held, isCable)) {
+                    swapWaitTicks = 1;
+                    return Status.RUNNING;
                 }
                 ForgeDirection desired = targetSides.get(sideIdx);
                 ClickTarget click = findWrenchClickTarget(mc, pos, desired);
@@ -148,7 +170,6 @@ public final class WrenchConnectAction implements IExecutionStep {
                     mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, player.onGround));
                 }
-                ItemStack held = player.getCurrentEquippedItem();
                 boolean ok = mc.playerController.onPlayerRightClick(
                         player, mc.theWorld, held,
                         pos.x, pos.y, pos.z,
@@ -220,17 +241,22 @@ public final class WrenchConnectAction implements IExecutionStep {
         return false;
     }
 
-    static boolean equipTool(Minecraft mc, boolean needWireCutter) {
-        EntityPlayerSP player = mc.thePlayer;
-        if (player == null || player.inventory == null) return false;
-        int found = -1;
-        for (int i = 0; i < player.inventory.mainInventory.length; i++) {
+    private static int findMatchingToolSlot(EntityPlayerSP player, boolean needWireCutter) {
+        if (player == null || player.inventory == null) return -1;
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                player.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
             ItemStack st = player.inventory.mainInventory[i];
             if (matchesTool(st, needWireCutter)) {
-                found = i;
-                break;
+                return i;
             }
         }
+        return -1;
+    }
+
+    static boolean equipTool(Minecraft mc, boolean needWireCutter) {
+        EntityPlayerSP player = mc.thePlayer;
+        int found = findMatchingToolSlot(player, needWireCutter);
         if (found < 0) return false;
         if (found < 9) {
             player.inventory.currentItem = found;
@@ -249,7 +275,11 @@ public final class WrenchConnectAction implements IExecutionStep {
     }
 
     private static boolean matchesTool(ItemStack stack, boolean needWireCutter) {
-        if (stack == null || stack.getItem() == null) return false;
+        if (!com.gtnhrts.execution.GtnhToolMatcher.isToolStackUsable(stack)) return false;
+        java.util.Set<String> classes = com.gtnhrts.execution.GtnhToolMatcher.collectToolClasses(stack);
+        if (classes.contains(needWireCutter ? "cutter" : "wrench")) {
+            return true;
+        }
         String targetOre = needWireCutter ? "craftingToolWireCutter" : "craftingToolWrench";
         try {
             int[] ids = OreDictionary.getOreIDs(stack);
@@ -264,7 +294,9 @@ public final class WrenchConnectAction implements IExecutionStep {
         String reg = cpw.mods.fml.common.registry.GameData.getItemRegistry().getNameForObject(stack.getItem());
         if ("gregtech:gt.metatool.01".equals(reg)) {
             int dmg = stack.getItemDamage();
-            return needWireCutter ? (dmg == 26) : (dmg == 16);
+            return needWireCutter
+                    ? (dmg == 26 || dmg == 192 || dmg == 196 || dmg == 198 || dmg == 200)
+                    : (dmg == 16 || dmg == 120 || dmg == 122 || dmg == 124);
         }
         return false;
     }

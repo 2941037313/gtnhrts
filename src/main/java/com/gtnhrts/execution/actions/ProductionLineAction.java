@@ -58,6 +58,8 @@ public final class ProductionLineAction implements IExecutionStep {
         FEED_CLOSE,
         HARVEST_FINDIT_WAIT,
         HARVEST_NEXT_PORT,
+        HARVEST_AE2_PICK_FAST,
+        HARVEST_WIRELESS_OPEN,
         HARVEST_WALK_AND_OPEN,
         HARVEST_FROM_DRAWER,
         HARVEST_TAKE_ITEMS,
@@ -70,9 +72,11 @@ public final class ProductionLineAction implements IExecutionStep {
     private final ProductionLine line;
     private final Mode mode;
     private final GuiClickDriver clicker = new GuiClickDriver();
+    private BlockPos3 nextTargetHint;
 
     private Phase phase = Phase.INIT;
     private WalkAndOpenAction activeWalk;
+    private Ae2PickBlockFetchAction activeAe2Pick;
     private BlockPos3 activePortPos;
     private boolean activePortIsAe2;
 
@@ -80,6 +84,10 @@ public final class ProductionLineAction implements IExecutionStep {
     private final List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> feedQueue = new ArrayList<>();
     private int feedPortIdx;
     private int feedBatchesLoaded;
+    private int unitsFedThisVisit;
+    private boolean sawFullInputPort;
+    private BlockPos3 lastFullInputPortPos;
+    private boolean didTopUpThisVisit;
     private int feedSettleTicks;
 
     /** Output port harvest queue. */
@@ -90,6 +98,9 @@ public final class ProductionLineAction implements IExecutionStep {
     private int visitCollected;
     private int findItWaitTicks;
     private boolean shadowReconciledThisOpen;
+    private int wirelessWaitTicks;
+    private int wirelessRetries;
+    private int ae2RepoWaitTicks;
     private int ae2CooldownTicks;
     private int ae2LastInvCount = -1;
     private int ae2StallTicks;
@@ -105,6 +116,28 @@ public final class ProductionLineAction implements IExecutionStep {
         this.mode = mode;
     }
 
+    public ProductionLineAction withNextTargetHint(BlockPos3 hint) {
+        this.nextTargetHint = hint;
+        if (this.activeWalk != null && !hasNextPortInCurrentPhase()) {
+            this.activeWalk.setNextTargetHint(hint);
+        }
+        return this;
+    }
+
+    public BlockPos3 getNextTargetHint() {
+        return nextTargetHint;
+    }
+
+    private boolean hasNextPortInCurrentPhase() {
+        if (phase == Phase.FEED_WALK_AND_OPEN) {
+            return feedPortIdx + 1 < feedQueue.size();
+        }
+        if (phase == Phase.HARVEST_WALK_AND_OPEN) {
+            return peekNextPhysicalHarvestPortPos(harvestPortIdx + 1) != null;
+        }
+        return false;
+    }
+
     public ProductionLine getLine() {
         return line;
     }
@@ -112,6 +145,14 @@ public final class ProductionLineAction implements IExecutionStep {
     public BlockPos3 getCurrentHighlightPos() {
         if (activePortPos != null && !WorldStation.AE2_WIRELESS_POS.equals(activePortPos)) {
             return activePortPos;
+        }
+        if (mode == Mode.COLLECT_OR_TOPUP) {
+            for (ProductionLine.PortBinding pb : line.findOutputPortsFor(stage.recipe.primaryOutput)) {
+                if (!pb.isAe2()) return pb.pos;
+            }
+            for (ProductionLine.PortBinding pb : line.outputPorts) {
+                if (!pb.isAe2()) return pb.pos;
+            }
         }
         return line.getAnchorPos();
     }
@@ -127,6 +168,10 @@ public final class ProductionLineAction implements IExecutionStep {
             case INIT: {
                 initialTargetInvCount = countTargetInPlayerInv(mc);
                 visitCollected = 0;
+                unitsFedThisVisit = 0;
+                sawFullInputPort = false;
+                lastFullInputPortPos = null;
+                didTopUpThisVisit = false;
 
                 if (mode == Mode.LOAD_ONLY) {
                     if (line.mode == ProductionLine.Mode.PASSIVE) {
@@ -137,7 +182,7 @@ public final class ProductionLineAction implements IExecutionStep {
                                 line.name, stage.expectedOutputCount, stage.recipe.primaryOutput.displayName);
                         return Status.DONE;
                     }
-                    buildFeedQueue();
+                    buildFeedQueue(mc);
                     if (feedQueue.isEmpty()) {
                         initHarvestTracker(mc);
                         run.loadedOnce = true;
@@ -148,18 +193,21 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Mode.COLLECT_OR_TOPUP
+                // Mode.COLLECT_OR_TOPUP: order AE2 ports first (0 walk), then physical output ports nearest-neighbor!
                 harvestPorts.clear();
-                harvestPorts.addAll(line.findOutputPortsFor(stage.recipe.primaryOutput));
+                BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                harvestPorts.addAll(orderOutputPortsNearestNeighbor(
+                        line.findOutputPortsFor(stage.recipe.primaryOutput), feet));
                 if (harvestPorts.isEmpty()) {
                     failureReason = "Production line '" + line.name + "' has no OUTPUT_PORT for "
                             + stage.recipe.primaryOutput.displayName;
                     return Status.FAILED;
                 }
 
-                // Tier 2 FindIt silent probe: if tracker is in FINDIT_PROBE mode and we haven't confirmed a hit yet,
+                // Tier 2 FindIt silent probe: if tracker is in FINDIT_PROBE mode and we don't also have pending top-up inputs,
                 // send a single FindIt pulse and ONLY walk/open the chest if our OUTPUT_PORT lights up!
-                if (run.harvestTracker != null
+                if (!run.hasRemainingInputsToLoad()
+                        && run.harvestTracker != null
                         && run.harvestTracker.getTier() == AdaptiveHarvestTracker.Tier.FINDIT_PROBE
                         && !stage.recipe.primaryOutput.isFluid()) {
                     ItemStack probeStack = ItemKeyAdapter.toStack(stage.recipe.primaryOutput);
@@ -182,17 +230,21 @@ public final class ProductionLineAction implements IExecutionStep {
 
             case FEED_NEXT_PORT: {
                 if (feedPortIdx >= feedQueue.size()) {
-                    onFeedComplete(mc);
-                    return Status.DONE;
+                    Status feedDoneStatus = onFeedComplete(mc);
+                    if (feedDoneStatus != Status.DONE) {
+                        return feedDoneStatus;
+                    }
+                    return mode == Mode.COLLECT_OR_TOPUP ? finishHarvestAfterOptionalTopUp(mc) : Status.DONE;
                 }
                 Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry = feedQueue.get(feedPortIdx);
                 activePortPos = entry.getKey();
-                activePortIsAe2 = WorldStation.AE2_WIRELESS_POS.equals(activePortPos);
+                activePortIsAe2 = com.gtnhrts.lines.ProductionLineRecipeBridge.LineExecutionPolicy.isWirelessAe2Port(activePortPos);
                 if (activePortIsAe2) {
                     failureReason = "INPUT_PORT cannot be virtual AE2 terminal on line '" + line.name + "'";
                     return Status.FAILED;
                 }
-                activeWalk = new WalkAndOpenAction(activePortPos, line.name + " 输入口");
+                BlockPos3 portHint = resolveNextFeedHint(feedPortIdx);
+                activeWalk = new WalkAndOpenAction(activePortPos, line.name + " 输入口", portHint);
                 feedSettleTicks = 0;
                 phase = Phase.FEED_WALK_AND_OPEN;
                 return Status.RUNNING;
@@ -239,20 +291,18 @@ public final class ProductionLineAction implements IExecutionStep {
                     Slot src = findMatchingPlayerSlot(slots.playerSlots, key);
                     if (src == null || !src.getHasStack()) continue;
                     ItemStack st = src.getStack();
+                    int perCellMb = key.isFluid() ? resolveFluidPerContainerMb(st) : 1;
                     int itemCountToMove;
-                    int satisfiedAmount;
                     if (key.isFluid()) {
-                        net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
-                        int perCellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
                         int cellsNeeded = Math.max(1, (need + perCellMb - 1) / perCellMb);
                         itemCountToMove = Math.min(st.stackSize, cellsNeeded);
-                        satisfiedAmount = itemCountToMove * perCellMb;
                     } else {
                         itemCountToMove = Math.min(st.stackSize, need);
-                        satisfiedAmount = itemCountToMove;
                     }
                     Slot dst = findDestinationSlot(dstSlots, st);
                     if (dst == null) {
+                        sawFullInputPort = true;
+                        lastFullInputPortPos = activePortPos;
                         GtnhRtsMod.LOG.warn("[ProdLine] Input port @{} full while feeding {}x {}",
                                 activePortPos, itemCountToMove, key.displayName);
                         continue;
@@ -261,14 +311,12 @@ public final class ProductionLineAction implements IExecutionStep {
                             ? (dst.getStack().getMaxStackSize() - dst.getStack().stackSize)
                             : st.getMaxStackSize();
                     int actualMove = Math.min(itemCountToMove, Math.max(1, dstSpace));
-                    int actualSatisfied = key.isFluid()
-                            ? actualMove * Math.max(1, ItemKeyAdapter.getContainedFluid(st) != null
-                                    ? ItemKeyAdapter.getContainedFluid(st).amount : 1000)
-                            : actualMove;
+                    int actualSatisfied = key.isFluid() ? actualMove * perCellMb : actualMove;
                     clicker.enqueueMoveExact(open, src, dst, actualMove);
                     req.setValue(Math.max(0, need - actualSatisfied));
                     decrementRunRemaining(key, actualSatisfied);
                     feedBatchesLoaded++;
+                    unitsFedThisVisit += actualMove;
                     movedAny = true;
                     feedSettleTicks = 0;
                     GtnhRtsMod.LOG.info("[ProdLine] Fed {}x {} into '{}' INPUT_PORT@{}",
@@ -337,16 +385,36 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
                 ProductionLine.PortBinding pb = harvestPorts.get(harvestPortIdx);
                 activePortPos = pb.pos;
-                activePortIsAe2 = pb.isAe2();
+                activePortIsAe2 = pb.isAe2()
+                        || com.gtnhrts.lines.ProductionLineRecipeBridge.LineExecutionPolicy.isWirelessAe2Port(activePortPos);
                 shadowReconciledThisOpen = false;
                 harvestSettleTicks = 0;
 
                 if (activePortIsAe2) {
-                    activeWalk = new WalkAndOpenAction(WorldStation.AE2_WIRELESS_POS, line.name + " AE2 输出口");
-                    ae2CooldownTicks = 4;
+                    activeWalk = null;
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    int remNeed = Math.max(1, stage.expectedOutputCount - run.collectedOutput);
+                    // Zero-GUI pick-block fast-path for PASSIVE solid single-stack AE2 wireless pulls when not already in inv
+                    if (line.mode == ProductionLine.Mode.PASSIVE
+                            && !stage.recipe.primaryOutput.isFluid()
+                            && countTargetInPlayerInv(mc) <= 0
+                            && remNeed <= Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(stage.recipe.primaryOutput))
+                            && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)
+                            && UnifiedStorageBridge.isAe2PickBlockSupported()) {
+                        ItemStack proto = ItemKeyAdapter.toStack(stage.recipe.primaryOutput);
+                        if (proto != null && proto.getItem() != null) {
+                            activeAe2Pick = new Ae2PickBlockFetchAction(stage.recipe.primaryOutput, proto);
+                            phase = Phase.HARVEST_AE2_PICK_FAST;
+                            return Status.RUNNING;
+                        }
+                    }
+                    wirelessWaitTicks = 0;
+                    wirelessRetries = 0;
+                    ae2RepoWaitTicks = 0;
+                    ae2CooldownTicks = 2;
                     ae2LastInvCount = -1;
                     ae2StallTicks = 0;
-                    phase = Phase.HARVEST_WALK_AND_OPEN;
+                    phase = Phase.HARVEST_WIRELESS_OPEN;
                     return Status.RUNNING;
                 }
 
@@ -356,13 +424,17 @@ public final class ProductionLineAction implements IExecutionStep {
                     Map<ItemKey, Integer> liveContents = StorageDrawerBridge.readContents(te);
                     reconcileShadowIfProxy(liveContents);
                     int liveCount = countMatching(liveContents, stage.recipe.primaryOutput);
-                    if (liveCount <= 0) {
+                    int baseline = run.baselineOutputSnapshot.getOrDefault(activePortPos, 0);
+                    int remNeed = Math.max(0, stage.expectedOutputCount - run.collectedOutput);
+                    int clampable = com.gtnhrts.lines.ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
+                            line.mode, remNeed, liveCount, baseline);
+                    if (clampable <= 0) {
                         harvestPortIdx++;
                         return Status.RUNNING;
                     }
                     activeWalk = null;
                     com.gtnhrts.baritone.BaritoneEngine.get().setGoalAndPath(
-                            com.gtnhrts.baritone.api.Goals.getToBlock(activePortPos));
+                            com.gtnhrts.baritone.api.Goals.near(activePortPos, 2));
                     drawerCooldownTicks = 0;
                     drawerStallTicks = 0;
                     drawerLastInvCount = -1;
@@ -370,8 +442,78 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                activeWalk = new WalkAndOpenAction(activePortPos, line.name + " 输出口");
+                BlockPos3 portHint = resolveNextHarvestHint(harvestPortIdx);
+                activeWalk = new WalkAndOpenAction(activePortPos, line.name + " 输出口", portHint);
                 phase = Phase.HARVEST_WALK_AND_OPEN;
+                return Status.RUNNING;
+            }
+
+            case HARVEST_AE2_PICK_FAST: {
+                if (activeAe2Pick == null) {
+                    phase = Phase.HARVEST_WIRELESS_OPEN;
+                    return Status.RUNNING;
+                }
+                Status ps = activeAe2Pick.tick(mc);
+                if (ps == Status.DONE) {
+                    activeAe2Pick = null;
+                    updateCollectedDelta(mc);
+                    if (run.isComplete()) {
+                        return finishHarvestVisit(mc);
+                    }
+                    // If partial stack was pulled and more is needed, open wireless terminal for remaining items
+                    wirelessWaitTicks = 0;
+                    wirelessRetries = 0;
+                    ae2RepoWaitTicks = 0;
+                    ae2CooldownTicks = 2;
+                    ae2LastInvCount = -1;
+                    ae2StallTicks = 0;
+                    phase = Phase.HARVEST_WIRELESS_OPEN;
+                    return Status.RUNNING;
+                }
+                if (ps == Status.FAILED) {
+                    activeAe2Pick = null;
+                    // Fall back to opening the wireless terminal directly (e.g. if item was already in inv or repo needed check)
+                    wirelessWaitTicks = 0;
+                    wirelessRetries = 0;
+                    ae2RepoWaitTicks = 0;
+                    ae2CooldownTicks = 2;
+                    ae2LastInvCount = -1;
+                    ae2StallTicks = 0;
+                    phase = Phase.HARVEST_WIRELESS_OPEN;
+                    return Status.RUNNING;
+                }
+                return Status.RUNNING;
+            }
+
+            case HARVEST_WIRELESS_OPEN: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
+                    ae2RepoWaitTicks = 0;
+                    ae2CooldownTicks = 2;
+                    phase = Phase.HARVEST_TAKE_ITEMS;
+                    return Status.RUNNING;
+                }
+                if (wirelessWaitTicks > 0) {
+                    wirelessWaitTicks--;
+                    return Status.RUNNING;
+                }
+                if (wirelessRetries >= 6) {
+                    HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    harvestPortIdx++;
+                    phase = Phase.HARVEST_NEXT_PORT;
+                    return Status.RUNNING;
+                }
+                int res = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc);
+                if (res < 0) {
+                    failureReason = "Missing linked AE2 Wireless Terminal in inventory for line '" + line.name + "'";
+                    return Status.FAILED;
+                }
+                if (res > 0) {
+                    HeadlessContainerHelper.markAutoContainerOpenRequested();
+                }
+                wirelessRetries++;
+                wirelessWaitTicks = (res == 0) ? 3 : 12;
                 return Status.RUNNING;
             }
 
@@ -437,8 +579,22 @@ public final class ProductionLineAction implements IExecutionStep {
                     phase = Phase.HARVEST_NEXT_PORT;
                     return Status.RUNNING;
                 }
-                int remNeed = stage.expectedOutputCount - run.collectedOutput;
-                boolean takeStack = remNeed >= Math.max(1, match.prototype.getMaxStackSize());
+                int remNeed = Math.max(0, stage.expectedOutputCount - run.collectedOutput);
+                int baseline = run.baselineOutputSnapshot.getOrDefault(activePortPos, 0);
+                boolean isFluidOut = stage.recipe.primaryOutput.isFluid();
+                int perCellMb = isFluidOut ? resolveFluidPerContainerMb(match.prototype) : 1;
+                int liveUnits = isFluidOut ? match.storedCount * perCellMb : match.storedCount;
+                int clampedUnits = com.gtnhrts.lines.ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
+                        line.mode, remNeed, liveUnits, baseline);
+                if (clampedUnits <= 0) {
+                    harvestPortIdx++;
+                    phase = Phase.HARVEST_NEXT_PORT;
+                    return Status.RUNNING;
+                }
+                int itemsWanted = isFluidOut ? Math.max(1, (clampedUnits + perCellMb - 1) / perCellMb) : clampedUnits;
+                int maxAllowedItems = isFluidOut ? Math.max(0, clampedUnits / perCellMb) : clampedUnits;
+                boolean takeStack = itemsWanted >= Math.max(1, match.prototype.getMaxStackSize())
+                        && (line.mode != ProductionLine.Mode.BLACK_BOX || maxAllowedItems >= Math.max(1, match.prototype.getMaxStackSize()));
                 int side = StorageDrawerBridge.getFrontSide(te);
                 float[] hit = StorageDrawerBridge.computeHitCoordsForSlot(mc.theWorld, activePortPos, te, match.slotIndex);
                 drawerLastInvCount = nowInv;
@@ -478,22 +634,32 @@ public final class ProductionLineAction implements IExecutionStep {
                                 return Status.RUNNING;
                             }
                         }
+                        ae2LastInvCount = -1;
                     }
                     if (run.isComplete()) {
                         phase = Phase.HARVEST_CLOSE;
                         return Status.RUNNING;
                     }
                     List<UnifiedStorageBridge.StoredEntry> aeEntries = UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
+                    if (aeEntries.isEmpty() && ae2RepoWaitTicks < 15) {
+                        ae2RepoWaitTicks++;
+                        return Status.RUNNING;
+                    }
                     if (!shadowReconciledThisOpen && !aeEntries.isEmpty()) {
                         shadowReconciledThisOpen = true;
                         Map<ItemKey, Integer> aeMap = new LinkedHashMap<>();
                         for (UnifiedStorageBridge.StoredEntry se : aeEntries) {
                             ItemKey k = ItemKeyAdapter.fromStack(se.template);
                             if (k != null) aeMap.merge(k, se.count, Integer::sum);
+                            net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(se.template);
+                            if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                                ItemKey fk = ItemKeyAdapter.fromFluid(fs);
+                                if (fk != null) aeMap.merge(fk, fs.amount * se.count, Integer::sum);
+                            }
                         }
                         reconcileShadowIfProxy(aeMap);
                     }
-                    int remNeed = stage.expectedOutputCount - run.collectedOutput;
+                    int remNeed = Math.max(0, stage.expectedOutputCount - run.collectedOutput);
                     ItemKey target = stage.recipe.primaryOutput;
                     UnifiedStorageBridge.StoredEntry match = null;
                     for (UnifiedStorageBridge.StoredEntry se : aeEntries) {
@@ -502,17 +668,26 @@ public final class ProductionLineAction implements IExecutionStep {
                             break;
                         }
                     }
-                    // For BLACK_BOX / AE2 output, ensure we only take outputs produced AFTER baseline when applicable
+                    if (match == null) {
+                        phase = Phase.HARVEST_CLOSE;
+                        return Status.RUNNING;
+                    }
+                    int perCellMb = target.isFluid() ? resolveFluidPerContainerMb(match.template) : 1;
+                    int liveUnits = target.isFluid() ? match.count * perCellMb : match.count;
                     int baseline = run.baselineOutputSnapshot.getOrDefault(activePortPos, 0);
-                    int availableNew = match != null ? Math.max(0, match.count - baseline) : 0;
-                    if (match == null || (line.mode == ProductionLine.Mode.BLACK_BOX && availableNew <= 0)) {
+                    int clampedNeed = com.gtnhrts.lines.ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
+                            line.mode, remNeed, liveUnits, baseline);
+                    if (clampedNeed <= 0) {
                         phase = Phase.HARVEST_CLOSE;
                         return Status.RUNNING;
                     }
                     int itemsNeeded = target.isFluid()
-                            ? Math.max(1, (remNeed + 999) / 1000)
-                            : remNeed;
-                    boolean takeStack = itemsNeeded >= Math.max(1, match.template.getMaxStackSize());
+                            ? Math.max(1, (clampedNeed + perCellMb - 1) / perCellMb)
+                            : clampedNeed;
+                    int maxStack = Math.max(1, match.template.getMaxStackSize());
+                    int maxAllowedItems = target.isFluid() ? Math.max(0, clampedNeed / perCellMb) : clampedNeed;
+                    boolean takeStack = itemsNeeded >= maxStack
+                            && (line.mode != ProductionLine.Mode.BLACK_BOX || maxAllowedItems >= maxStack);
                     ae2LastInvCount = nowInv;
                     if (UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, target, takeStack)) {
                         ae2CooldownTicks = 4;
@@ -527,18 +702,22 @@ public final class ProductionLineAction implements IExecutionStep {
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, null, te);
                 List<Slot> srcSlots = !slots.storageSlots.isEmpty() ? slots.storageSlots : slots.machineOutputSlots;
 
+                Map<ItemKey, Integer> realMap = snapshotSlots(srcSlots);
                 // Ground-truth overwrite & speedFactor auto-calibration BEFORE taking items out!
                 if (!shadowReconciledThisOpen) {
                     shadowReconciledThisOpen = true;
-                    Map<ItemKey, Integer> realMap = snapshotSlots(srcSlots);
                     reconcileShadowIfProxy(realMap);
                 }
 
                 updateCollectedDelta(mc);
+                ItemKey target = stage.recipe.primaryOutput;
                 int remNeed = Math.max(0, stage.expectedOutputCount - run.collectedOutput);
+                int liveInPort = countMatching(realMap, target);
+                int baseline = run.baselineOutputSnapshot.getOrDefault(activePortPos, 0);
+                int clampedNeed = com.gtnhrts.lines.ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
+                        line.mode, remNeed, liveInPort, baseline);
                 boolean tookAny = false;
-                if (remNeed > 0) {
-                    ItemKey target = stage.recipe.primaryOutput;
+                if (clampedNeed > 0) {
                     for (Slot s : srcSlots) {
                         if (!s.getHasStack()) continue;
                         ItemStack st = s.getStack();
@@ -552,18 +731,17 @@ public final class ProductionLineAction implements IExecutionStep {
                         int dstSpace = dst.getHasStack()
                                 ? (dst.getStack().getMaxStackSize() - dst.getStack().stackSize)
                                 : st.getMaxStackSize();
+                        int perCellMb = target.isFluid() ? resolveFluidPerContainerMb(st) : 1;
                         int takeItems;
                         if (target.isFluid()) {
-                            net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
-                            int perCellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
-                            int cellsNeeded = Math.max(1, (remNeed + perCellMb - 1) / perCellMb);
+                            int cellsNeeded = Math.max(1, (clampedNeed + perCellMb - 1) / perCellMb);
                             takeItems = Math.min(Math.min(st.stackSize, dstSpace), cellsNeeded);
                         } else {
-                            takeItems = Math.min(Math.min(st.stackSize, dstSpace), remNeed);
+                            takeItems = Math.min(Math.min(st.stackSize, dstSpace), clampedNeed);
                         }
                         if (takeItems <= 0) continue;
                         clicker.enqueueMoveExact(open, s, dst, takeItems);
-                        recordShadowHarvested(target.isFluid() ? takeItems * 1000 : takeItems);
+                        recordShadowHarvested(target.isFluid() ? takeItems * perCellMb : takeItems);
                         tookAny = true;
                         harvestSettleTicks = 0;
                         GtnhRtsMod.LOG.info("[ProdLine] Harvesting {}x {} from '{}' OUTPUT_PORT@{}",
@@ -587,6 +765,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         clicker.tick(mc);
                         return Status.RUNNING;
                     }
+                    StationRegistry.get().recordOpenStorageContainer(activePortPos, open);
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                 }
                 updateCollectedDelta(mc);
@@ -601,7 +780,82 @@ public final class ProductionLineAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    private void buildFeedQueue() {
+    private static int resolveFluidPerContainerMb(ItemStack st) {
+        if (st == null) return 1000;
+        net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
+        if (fs != null && fs.amount > 0) return fs.amount;
+        int cap = ItemKeyAdapter.getContainerCapacity(st);
+        return cap > 0 ? cap : 1000;
+    }
+
+    private static List<ProductionLine.PortBinding> orderOutputPortsNearestNeighbor(
+            List<ProductionLine.PortBinding> ports, BlockPos3 startFeet) {
+        if (ports == null || ports.size() <= 1) {
+            return ports == null ? java.util.Collections.emptyList() : new ArrayList<>(ports);
+        }
+        List<ProductionLine.PortBinding> ordered = new ArrayList<>(ports.size());
+        List<ProductionLine.PortBinding> physical = new ArrayList<>(ports.size());
+        for (ProductionLine.PortBinding pb : ports) {
+            if (pb == null) continue;
+            if (pb.isAe2() || WorldStation.isZeroWalkVirtualStorage(pb.pos)) {
+                ordered.add(pb);
+            } else {
+                physical.add(pb);
+            }
+        }
+        if (physical.size() <= 1) {
+            ordered.addAll(physical);
+            return ordered;
+        }
+        List<BlockPos3> rawPositions = new ArrayList<>(physical.size());
+        for (ProductionLine.PortBinding pb : physical) {
+            rawPositions.add(pb.pos);
+        }
+        List<BlockPos3> sortedPos = ChestIndexAction.Routing.sortNearestNeighbor(rawPositions, startFeet);
+        boolean[] used = new boolean[physical.size()];
+        for (BlockPos3 sp : sortedPos) {
+            for (int i = 0; i < physical.size(); i++) {
+                if (!used[i] && sp.equals(physical.get(i).pos)) {
+                    ordered.add(physical.get(i));
+                    used[i] = true;
+                }
+            }
+        }
+        for (int i = 0; i < physical.size(); i++) {
+            if (!used[i]) ordered.add(physical.get(i));
+        }
+        return ordered;
+    }
+
+    private BlockPos3 resolveNextFeedHint(int currentIdx) {
+        for (int i = currentIdx + 1; i < feedQueue.size(); i++) {
+            BlockPos3 p = feedQueue.get(i).getKey();
+            if (p != null && !WorldStation.isZeroWalkVirtualStorage(p)) return p;
+        }
+        return nextTargetHint;
+    }
+
+    private BlockPos3 peekNextPhysicalHarvestPortPos(int fromIdx) {
+        for (int i = fromIdx; i < harvestPorts.size(); i++) {
+            ProductionLine.PortBinding pb = harvestPorts.get(i);
+            if (pb != null && !pb.isAe2() && !WorldStation.isZeroWalkVirtualStorage(pb.pos)) {
+                return pb.pos;
+            }
+        }
+        if (!didTopUpThisVisit && run.hasRemainingInputsToLoad() && line.mode != ProductionLine.Mode.PASSIVE) {
+            for (ProductionLine.PortBinding inPort : line.inputPorts) {
+                if (inPort != null && !inPort.isAe2()) return inPort.pos;
+            }
+        }
+        return null;
+    }
+
+    private BlockPos3 resolveNextHarvestHint(int currentIdx) {
+        BlockPos3 nextPort = peekNextPhysicalHarvestPortPos(currentIdx + 1);
+        return nextPort != null ? nextPort : nextTargetHint;
+    }
+
+    private void buildFeedQueue(Minecraft mc) {
         feedQueue.clear();
         Map<BlockPos3, Map<ItemKey, Integer>> grouped = new LinkedHashMap<>();
         for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
@@ -620,27 +874,70 @@ public final class ProductionLineAction implements IExecutionStep {
                         .merge(e.getKey(), e.getValue(), Integer::sum);
             }
         }
+        if (grouped.size() <= 1 || mc == null || mc.thePlayer == null) {
+            feedQueue.addAll(grouped.entrySet());
+            return;
+        }
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        List<BlockPos3> orderedPos = ChestIndexAction.Routing.sortNearestNeighbor(
+                new ArrayList<>(grouped.keySet()), feet);
+        for (BlockPos3 p : orderedPos) {
+            Map<ItemKey, Integer> needs = grouped.remove(p);
+            if (needs != null) {
+                feedQueue.add(new java.util.AbstractMap.SimpleEntry<>(p, needs));
+            }
+        }
         feedQueue.addAll(grouped.entrySet());
     }
 
-    private void onFeedComplete(Minecraft mc) {
+    private Status onFeedComplete(Minecraft mc) {
+        if (unitsFedThisVisit <= 0 && !feedQueue.isEmpty()) {
+            if (!run.loadedOnce) {
+                if (sawFullInputPort) {
+                    failureReason = "Production line '" + line.name + "' INPUT_PORT @"
+                            + (lastFullInputPortPos != null ? lastFullInputPortPos : "?") + " is full (0 items loaded)";
+                } else {
+                    failureReason = "Missing required input items in inventory for production line '" + line.name + "'";
+                }
+                return Status.FAILED;
+            }
+            GtnhRtsMod.LOG.info("[ProdLine] Top-up deferred on '{}' (INPUT_PORT currently full; waiting for line to consume buffer)",
+                    line.name);
+            return Status.DONE;
+        }
+
+        boolean firstLoad = !run.loadedOnce;
         run.loadedOnce = true;
-        // 1. Register work in VirtualMachineShadow for SINGLE_MACHINE_PROXY!
+
+        // 1. Register ONLY actually-completed fed batches in VirtualMachineShadow for SINGLE_MACHINE_PROXY!
         if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
             VirtualMachineShadow shadow = VirtualMachineShadowManager.get().getOrCreate(line);
             if (shadow != null) {
-                int machineTier = run.assignedStation != null ? run.assignedStation.tier : stage.recipe.minTier;
-                int ocDur = VirtualMachineShadow.computeOverclockedDuration(
-                        stage.recipe.durationTicks, stage.recipe.minTier, machineTier);
-                shadow.enqueueFedWork(stage.recipe.primaryOutput, stage.recipe.primaryOutputCount,
-                        stage.recipe.extraOutputs, ocDur, Math.max(1, stage.batches));
-                GtnhRtsMod.LOG.info("[ShadowSim] Enqueued {}x {} (ocDur={}t, speed={}x) on proxy '{}'",
-                        stage.batches, stage.recipe.primaryOutput.displayName, ocDur,
-                        String.format(java.util.Locale.ROOT, "%.2f", shadow.getSpeedFactor()), line.name);
+                int fullyFedNow = com.gtnhrts.lines.ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
+                        stage.batches, stage.consumedInputs, run.remainingItemsToLoad, run.remainingFluidsToLoad);
+                // Ensure at least 1 batch is tracked if partial multi-item batch started feeding so shadow monitors progress
+                if (fullyFedNow == 0 && unitsFedThisVisit > 0 && run.fedShadowBatches == 0 && !run.hasRemainingInputsToLoad()) {
+                    fullyFedNow = Math.max(1, stage.batches);
+                }
+                int newlyFedBatches = Math.max(0, fullyFedNow - run.fedShadowBatches);
+                if (newlyFedBatches > 0) {
+                    run.fedShadowBatches = fullyFedNow;
+                    int machineTier = run.assignedStation != null ? run.assignedStation.tier : stage.recipe.minTier;
+                    int ocDur = VirtualMachineShadow.computeOverclockedDuration(
+                            stage.recipe.durationTicks, stage.recipe.minTier, machineTier);
+                    shadow.enqueueFedWork(stage.recipe.primaryOutput, stage.recipe.primaryOutputCount,
+                            stage.recipe.extraOutputs, ocDur, newlyFedBatches);
+                    GtnhRtsMod.LOG.info("[ShadowSim] Enqueued {}x {} (totalFed={}/{}, ocDur={}t, speed={}x) on proxy '{}'",
+                            newlyFedBatches, stage.recipe.primaryOutput.displayName, run.fedShadowBatches, stage.batches, ocDur,
+                            String.format(java.util.Locale.ROOT, "%.2f", shadow.getSpeedFactor()), line.name);
+                }
             }
         }
-        // 2. Initialize 4-tier AdaptiveHarvestTracker & output baselines for BLACK_BOX!
-        initHarvestTracker(mc);
+        // 2. Initialize 4-tier AdaptiveHarvestTracker & output baselines on initial feed!
+        if (firstLoad) {
+            initHarvestTracker(mc);
+        }
+        return Status.DONE;
     }
 
     private void initHarvestTracker(Minecraft mc) {
@@ -649,45 +946,104 @@ public final class ProductionLineAction implements IExecutionStep {
         }
         List<ProductionLine.PortBinding> outs = line.findOutputPortsFor(stage.recipe.primaryOutput);
         if (outs.isEmpty()) return;
-        ProductionLine.PortBinding primaryPort = outs.get(0);
-        boolean isAe2 = primaryPort.isAe2();
-        boolean isSynced = false;
-        int baseline = 0;
-        if (isAe2) {
-            Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
-            Map<ItemKey, Integer> aeMap = snap.get(WorldStation.AE2_WIRELESS_POS);
-            baseline = countMatching(aeMap, stage.recipe.primaryOutput);
-        } else if (mc != null && mc.theWorld != null) {
-            TileEntity te = mc.theWorld.getTileEntity(primaryPort.pos.x, primaryPort.pos.y, primaryPort.pos.z);
-            isSynced = te != null && StorageDrawerBridge.isClientSyncedStorage(te);
-            if (isSynced) {
-                baseline = countMatching(StorageDrawerBridge.readContents(te), stage.recipe.primaryOutput);
+
+        Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
+        boolean allSynced = true;
+        boolean anyAe2 = false;
+        int primaryBaseline = 0;
+
+        for (int i = 0; i < outs.size(); i++) {
+            ProductionLine.PortBinding port = outs.get(i);
+            boolean portAe2 = port.isAe2()
+                    || com.gtnhrts.lines.ProductionLineRecipeBridge.LineExecutionPolicy.isWirelessAe2Port(port.pos);
+            int base = 0;
+            if (portAe2) {
+                anyAe2 = true;
+                allSynced = false;
+                base = countMatching(snap.get(WorldStation.AE2_WIRELESS_POS), stage.recipe.primaryOutput);
+            } else if (mc != null && mc.theWorld != null) {
+                TileEntity te = mc.theWorld.getTileEntity(port.pos.x, port.pos.y, port.pos.z);
+                boolean synced = te != null && StorageDrawerBridge.isClientSyncedStorage(te);
+                if (!synced) allSynced = false;
+                if (synced) {
+                    base = countMatching(StorageDrawerBridge.readContents(te), stage.recipe.primaryOutput);
+                } else {
+                    base = countMatching(snap.get(port.pos), stage.recipe.primaryOutput);
+                }
             } else {
-                Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
-                baseline = countMatching(snap.get(primaryPort.pos), stage.recipe.primaryOutput);
+                allSynced = false;
             }
+            run.baselineOutputSnapshot.put(port.pos, base);
+            if (i == 0) primaryBaseline = base;
         }
-        run.baselineOutputSnapshot.put(primaryPort.pos, baseline);
+
+        ProductionLine.PortBinding primaryPort = outs.get(0);
+        boolean isPrimaryAe2 = primaryPort.isAe2()
+                || com.gtnhrts.lines.ProductionLineRecipeBridge.LineExecutionPolicy.isWirelessAe2Port(primaryPort.pos);
         BlockPos3 feet = mc != null && mc.thePlayer != null ? InputOverrideHandler.getPlayerFeet(mc.thePlayer) : primaryPort.pos;
-        double distSq = isAe2 ? 0.0D : primaryPort.pos.distSq(feet);
+        double distSq = isPrimaryAe2 ? 0.0D : primaryPort.pos.distSq(feet);
         AdaptiveHarvestTracker.Tier tier = AdaptiveHarvestTracker.selectTier(
-                isAe2, isSynced, baseline, distSq, FindItBridge.isAvailable());
-        String lrId = com.gtnhrts.lines.ProductionLineRecipeBridge.extractLineRecipeId(stage.recipe.recipeId);
+                anyAe2 && outs.size() == 1, allSynced, primaryBaseline, distSq, FindItBridge.isAvailable());
+        String lrId = com.gtnhrts.lines.ProductionLineRecipeBridge.extractLineRecipeId(stage.recipe.recipeId, line.id);
         double learned = ProductionLineStore.get().getLearnedCycleTicks(
                 line.id, lrId, Math.max(60.0D, stage.estimatedDurationTicks()));
         run.harvestTracker = new AdaptiveHarvestTracker(tier, learned);
         GtnhRtsMod.LOG.info("[ProdLine] '{}' armed 4-tier harvest: tier={} baseline={} learnedCycle={}t",
-                line.name, tier, baseline, Math.round(learned));
+                line.name, tier, primaryBaseline, Math.round(learned));
     }
 
     private Status finishHarvestVisit(Minecraft mc) {
         updateCollectedDelta(mc);
+        // If not yet complete and this line still has remaining top-up inputs in inventory, feed them now!
+        if (!run.isComplete() && !didTopUpThisVisit && run.hasRemainingInputsToLoad()
+                && line.mode != ProductionLine.Mode.PASSIVE) {
+            buildFeedQueue(mc);
+            if (!feedQueue.isEmpty() && hasAnyFeedableInputInPlayerInv(mc)) {
+                didTopUpThisVisit = true;
+                unitsFedThisVisit = 0;
+                sawFullInputPort = false;
+                feedPortIdx = 0;
+                phase = Phase.FEED_NEXT_PORT;
+                return Status.RUNNING;
+            }
+        }
+        return finishHarvestAfterOptionalTopUp(mc);
+    }
+
+    private boolean hasAnyFeedableInputInPlayerInv(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) return false;
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : feedQueue) {
+            for (Map.Entry<ItemKey, Integer> need : entry.getValue().entrySet()) {
+                if (need.getValue() <= 0 || need.getKey() == null) continue;
+                ItemKey key = need.getKey();
+                if (key.isFluid()) {
+                    if (com.gtnhrts.execution.gui.FluidGuiHelper.countFluidInPlayerInventory(mc, key.getFluidName()) > 0) {
+                        return true;
+                    }
+                } else {
+                    for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+                        if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, key)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private Status finishHarvestAfterOptionalTopUp(Minecraft mc) {
+        updateCollectedDelta(mc);
         if (run.isComplete()) {
-            if (line.mode == ProductionLine.Mode.BLACK_BOX && run.harvestTracker != null) {
-                int elapsed = Math.max(10, run.harvestTracker.getTotalElapsedTicks());
-                double perBatch = elapsed / (double) Math.max(1, stage.batches);
-                String lrId = com.gtnhrts.lines.ProductionLineRecipeBridge.extractLineRecipeId(stage.recipe.recipeId);
-                ProductionLineStore.get().recordObservedCycleTicks(line.id, lrId, perBatch);
+            if ((line.mode == ProductionLine.Mode.BLACK_BOX || line.mode == ProductionLine.Mode.PASSIVE)
+                    && run.harvestTracker != null) {
+                int rawElapsed = run.harvestTracker.getTotalElapsedTicks();
+                if (line.mode == ProductionLine.Mode.BLACK_BOX || rawElapsed >= 10) {
+                    int elapsed = Math.max(10, rawElapsed);
+                    double perBatch = elapsed / (double) Math.max(1, stage.batches);
+                    String lrId = com.gtnhrts.lines.ProductionLineRecipeBridge.extractLineRecipeId(stage.recipe.recipeId, line.id);
+                    ProductionLineStore.get().recordObservedCycleTicks(line.id, lrId, perBatch);
+                }
             }
             if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
                 VirtualMachineShadow sh = VirtualMachineShadowManager.get().getByLineId(line.id);
@@ -700,9 +1056,11 @@ public final class ProductionLineAction implements IExecutionStep {
                     stage.recipe.primaryOutput.displayName);
             return Status.DONE;
         }
-        if (visitCollected > 0) {
+        if (visitCollected > 0 || unitsFedThisVisit > 0) {
             run.emptyCollectVisits = 0;
-            if (run.harvestTracker != null) run.harvestTracker.recordPartialProgress();
+            if (visitCollected > 0 && run.harvestTracker != null) {
+                run.harvestTracker.recordPartialProgress();
+            }
             return Status.DONE;
         }
         if (run.harvestTracker != null) {
@@ -748,6 +1106,13 @@ public final class ProductionLineAction implements IExecutionStep {
         Integer cur = map.get(key);
         if (cur != null) {
             map.put(key, Math.max(0, cur - amount));
+            return;
+        }
+        for (Map.Entry<ItemKey, Integer> e : map.entrySet()) {
+            if (e.getKey() != null && e.getValue() > 0 && e.getKey().matches(key)) {
+                e.setValue(Math.max(0, e.getValue() - amount));
+                return;
+            }
         }
     }
 
@@ -819,6 +1184,7 @@ public final class ProductionLineAction implements IExecutionStep {
     private static Slot findDestinationSlot(List<Slot> dstSlots, ItemStack sample) {
         Slot empty = null;
         for (Slot s : dstSlots) {
+            if (!s.isItemValid(sample)) continue;
             ItemStack cur = s.getStack();
             if (cur == null) {
                 if (empty == null) empty = s;
@@ -850,7 +1216,17 @@ public final class ProductionLineAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
-        if (activeWalk != null) activeWalk.cancel(mc);
+        if (activeWalk != null) {
+            activeWalk.cancel(mc);
+            activeWalk = null;
+        }
+        if (activeAe2Pick != null) {
+            activeAe2Pick.cancel(mc);
+            activeAe2Pick = null;
+        }
+        com.gtnhrts.baritone.BaritoneEngine.get().cancel();
+        clicker.clear();
+        HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
         HeadlessContainerHelper.closeServerContainerSafely(mc);
     }
 }

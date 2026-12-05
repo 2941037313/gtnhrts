@@ -14,11 +14,13 @@ import org.lwjgl.opengl.GL11;
  */
 public final class UiScaleFrame {
 
-    private static boolean active;
+    private static int depth;
     private static boolean prevDepthTest;
+    private static boolean prevDepthMask = true;
     private static boolean prevAlphaTest;
     private static boolean prevCullFace;
     private static boolean prevLighting;
+    private static boolean prevBlend;
     private static double virtualW = 1280.0;
     private static double virtualH = 720.0;
     private static double uiDpr = 1.0;
@@ -46,16 +48,30 @@ public final class UiScaleFrame {
         virtualH = ph / dpr;
     }
 
-    /** Enters the Hi-DPI virtual CSS-pixel orthographic frame (100% OpenGL &amp; Angelica Vulkan native). */
+    /** Enters the Hi-DPI virtual CSS-pixel orthographic frame (re-entrant; 100% OpenGL &amp; Angelica Vulkan native). */
     public static void begin(Minecraft mc) {
+        if (depth > 0) {
+            depth++;
+            GL11.glDisable(GL11.GL_DEPTH_TEST);
+            GL11.glDepthMask(false);
+            GL11.glDisable(GL11.GL_LIGHTING);
+            GL11.glDisable(GL11.GL_ALPHA_TEST);
+            GL11.glDisable(GL11.GL_CULL_FACE);
+            GL11.glEnable(GL11.GL_BLEND);
+            OpenGlHelper.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
+                    GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            return;
+        }
         update(mc);
-        active = true;
         LiquidGlassRenderer.resetFrameState();
 
         prevDepthTest = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        prevDepthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
         prevAlphaTest = GL11.glIsEnabled(GL11.GL_ALPHA_TEST);
         prevCullFace = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         prevLighting = GL11.glIsEnabled(GL11.GL_LIGHTING);
+        prevBlend = GL11.glIsEnabled(GL11.GL_BLEND);
 
         GL11.glDisable(GL11.GL_DEPTH_TEST);
         GL11.glDepthMask(false);
@@ -75,12 +91,16 @@ public final class UiScaleFrame {
         GL11.glPushMatrix();
         GL11.glLoadIdentity();
         GL11.glTranslatef(0.0f, 0.0f, -2000.0f);
+        depth = 1;
     }
 
-    /** Restores Minecraft GL matrices and render state cleanly. */
+    /** Restores Minecraft GL matrices and render state cleanly on outermost frame exit. */
     public static void end() {
-        if (!active) return;
-        active = false;
+        if (depth <= 0) return;
+        depth--;
+        if (depth > 0) {
+            return;
+        }
         LiquidGlassRenderer.resetFrameState();
 
         GL11.glMatrixMode(GL11.GL_MODELVIEW);
@@ -89,7 +109,7 @@ public final class UiScaleFrame {
         GL11.glPopMatrix();
         GL11.glMatrixMode(GL11.GL_MODELVIEW);
 
-        GL11.glDepthMask(true);
+        GL11.glDepthMask(prevDepthMask);
         if (prevDepthTest) GL11.glEnable(GL11.GL_DEPTH_TEST);
         else GL11.glDisable(GL11.GL_DEPTH_TEST);
         if (prevAlphaTest) GL11.glEnable(GL11.GL_ALPHA_TEST);
@@ -98,6 +118,8 @@ public final class UiScaleFrame {
         else GL11.glDisable(GL11.GL_CULL_FACE);
         if (prevLighting) GL11.glEnable(GL11.GL_LIGHTING);
         else GL11.glDisable(GL11.GL_LIGHTING);
+        if (prevBlend) GL11.glEnable(GL11.GL_BLEND);
+        else GL11.glDisable(GL11.GL_BLEND);
         GL11.glEnable(GL11.GL_TEXTURE_2D);
         GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     }
@@ -108,7 +130,11 @@ public final class UiScaleFrame {
     }
 
     public static boolean isActive() {
-        return active;
+        return depth > 0;
+    }
+
+    public static int getDepth() {
+        return depth;
     }
 
     public static double width() {

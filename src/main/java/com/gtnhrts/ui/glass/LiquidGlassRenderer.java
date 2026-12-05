@@ -55,7 +55,13 @@ public final class LiquidGlassRenderer {
     private static final Map<Integer, NinePatch> FILL_PATCHES = new HashMap<>();
     private static final Map<Integer, NinePatch> STROKE_PATCHES = new HashMap<>();
     private static final Map<Integer, NinePatch> SHADOW_PATCHES = new HashMap<>();
-    private static final Map<String, Integer> DONUT_CACHE = new LinkedHashMap<String, Integer>(24, 0.75f, true);
+    // Zero-allocation 16-slot primitive FNV-1a 64-bit LRU cache for Donut Ring textures (zero StringBuilder / Long boxing!)
+    private static final int DONUT_CACHE_CAP = 16;
+    private static final long[] DONUT_KEYS = new long[DONUT_CACHE_CAP];
+    private static final int[] DONUT_TEX = new int[DONUT_CACHE_CAP];
+    private static final long[] DONUT_STAMP = new long[DONUT_CACHE_CAP];
+    private static int donutCount = 0;
+    private static long donutClock = 0L;
     private static int circleRingTexId = 0;
 
     // Thread-safe CPU-only pre-rasterized patch image caches (populated by background UiPrewarmer, drained on render thread)
@@ -109,14 +115,18 @@ public final class LiquidGlassRenderer {
     public static void pushAlpha(float multiplier) {
         float clamped = Math.max(0.0f, Math.min(1.0f, multiplier));
         if (alphaDepth < ALPHA_STACK.length) {
-            ALPHA_STACK[alphaDepth++] = activeAlpha;
+            ALPHA_STACK[alphaDepth] = activeAlpha;
         }
+        alphaDepth++;
         activeAlpha *= clamped;
     }
 
     public static void popAlpha() {
         if (alphaDepth > 0) {
-            activeAlpha = ALPHA_STACK[--alphaDepth];
+            alphaDepth--;
+            if (alphaDepth < ALPHA_STACK.length) {
+                activeAlpha = ALPHA_STACK[alphaDepth];
+            }
         } else {
             activeAlpha = 1.0f;
         }
@@ -352,6 +362,33 @@ public final class LiquidGlassRenderer {
         GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
+    private static final long FNV64_INIT = 0xcbf29ce484222325L;
+    private static final long FNV64_PRIME = 0x100000001b3L;
+
+    private static long mixFnv64(long h, int val) {
+        h = (h ^ (val & 0xFFL)) * FNV64_PRIME;
+        h = (h ^ ((val >>> 8) & 0xFFL)) * FNV64_PRIME;
+        h = (h ^ ((val >>> 16) & 0xFFL)) * FNV64_PRIME;
+        h = (h ^ ((val >>> 24) & 0xFFL)) * FNV64_PRIME;
+        return h;
+    }
+
+    /** Pure-Java zero-allocation 64-bit FNV-1a cache key for Donut Ring segments. */
+    public static long computeDonutHash(int sz, int th, int trackArgb, int[] values, int[] colors) {
+        int n = (values != null && colors != null) ? Math.min(values.length, colors.length) : 0;
+        long h = FNV64_INIT;
+        h = mixFnv64(h, sz);
+        h = mixFnv64(h, th);
+        h = mixFnv64(h, trackArgb);
+        h = mixFnv64(h, n);
+        for (int i = 0; i < n; i++) {
+            int v = Math.max(0, values[i]);
+            h = mixFnv64(h, v);
+            h = mixFnv64(h, colors[i]);
+        }
+        return h;
+    }
+
     /**
      * Draws a crisp 2x Hi-DPI anti-aliased multi-segment TRM-UI Donut Ring chart (matching Web Preview's
      * {@code <Ring>} component) using an LRU-cached ARGB texture rendered as a single Vulkan-safe quad.
@@ -363,20 +400,20 @@ public final class LiquidGlassRenderer {
         int th = Math.max(4, Math.min(sz / 3, (int) Math.round(thickness)));
         int n = (values != null && colors != null) ? Math.min(values.length, colors.length) : 0;
 
-        StringBuilder key = new StringBuilder(64);
-        key.append(sz).append(':').append(th).append(':').append(trackArgb);
-        long total = 0L;
-        for (int i = 0; i < n; i++) {
-            int v = Math.max(0, values[i]);
-            total += v;
-            key.append('|').append(v).append('@').append(colors[i]);
+        long cacheKey = computeDonutHash(sz, th, trackArgb, values, colors);
+        int texId = 0;
+        for (int i = 0; i < donutCount; i++) {
+            if (DONUT_KEYS[i] == cacheKey && DONUT_TEX[i] != 0) {
+                DONUT_STAMP[i] = ++donutClock;
+                texId = DONUT_TEX[i];
+                break;
+            }
         }
-        String cacheKey = key.toString();
-        Integer cached = DONUT_CACHE.get(cacheKey);
-        int texId;
-        if (cached != null) {
-            texId = cached.intValue();
-        } else {
+        if (texId == 0) {
+            long total = 0L;
+            for (int i = 0; i < n; i++) {
+                total += Math.max(0, values[i]);
+            }
             int px = sz * PATCH_SCALE;
             BufferedImage img = new BufferedImage(px, px, BufferedImage.TYPE_INT_ARGB);
             Graphics2D g = img.createGraphics();
@@ -414,15 +451,27 @@ public final class LiquidGlassRenderer {
             }
             g.dispose();
 
-            if (DONUT_CACHE.size() >= 16) {
-                String oldestKey = DONUT_CACHE.keySet().iterator().next();
-                Integer oldTex = DONUT_CACHE.remove(oldestKey);
-                if (oldTex != null && oldTex.intValue() != 0) {
-                    try { TextureUtil.deleteTexture(oldTex.intValue()); } catch (Throwable ignored) {}
+            texId = uploadDirectArgbTexture(img);
+            int slot;
+            if (donutCount < DONUT_CACHE_CAP) {
+                slot = donutCount++;
+            } else {
+                slot = 0;
+                long oldest = DONUT_STAMP[0];
+                for (int i = 1; i < DONUT_CACHE_CAP; i++) {
+                    if (DONUT_STAMP[i] < oldest) {
+                        oldest = DONUT_STAMP[i];
+                        slot = i;
+                    }
+                }
+                int oldTex = DONUT_TEX[slot];
+                if (oldTex != 0) {
+                    try { TextureUtil.deleteTexture(oldTex); } catch (Throwable ignored) {}
                 }
             }
-            texId = uploadDirectArgbTexture(img);
-            DONUT_CACHE.put(cacheKey, Integer.valueOf(texId));
+            DONUT_KEYS[slot] = cacheKey;
+            DONUT_TEX[slot] = texId;
+            DONUT_STAMP[slot] = ++donutClock;
         }
 
         beginTexturedState(texId);
@@ -441,18 +490,23 @@ public final class LiquidGlassRenderer {
     //  Nested Vulkan-Safe Physical Scissor Clip Stack
     // =========================================================================
 
-    public static void pushClip(Minecraft mc, double x, double y, double w, double h) {
-        if (mc == null) return;
-        double sf = activeScale(mc);
-        int dispW = Math.max(1, mc.displayWidth);
-        int dispH = Math.max(1, mc.displayHeight);
-        int sx0 = Math.max(0, Math.min(dispW, (int) Math.floor(x * sf)));
-        int sx1 = Math.max(sx0, Math.min(dispW, (int) Math.ceil((x + Math.max(0.0, w)) * sf)));
-        int syBottom = Math.max(0, Math.min(dispH, (int) Math.floor(dispH - (y + Math.max(0.0, h)) * sf)));
-        int syTop = Math.max(syBottom, Math.min(dispH, (int) Math.ceil(dispH - y * sf)));
+    /**
+     * Pure-Java scissor stack push (100% headless-testable; strictly symmetric with {@link #popClipRectPure()}
+     * even when {@code clipDepth > CLIP_STACK.length}).
+     *
+     * @return active scissor rectangle {@code [sx0, syBottom, sw, sh]}
+     */
+    public static int[] pushClipRectPure(int dispW, int dispH, double sf, double x, double y, double w, double h) {
+        int safeW = Math.max(1, dispW);
+        int safeH = Math.max(1, dispH);
+        int sx0 = Math.max(0, Math.min(safeW, (int) Math.floor(x * sf)));
+        int sx1 = Math.max(sx0, Math.min(safeW, (int) Math.ceil((x + Math.max(0.0, w)) * sf)));
+        int syBottom = Math.max(0, Math.min(safeH, (int) Math.floor(safeH - (y + Math.max(0.0, h)) * sf)));
+        int syTop = Math.max(syBottom, Math.min(safeH, (int) Math.ceil(safeH - y * sf)));
 
         if (clipDepth > 0) {
-            int[] parent = CLIP_STACK[clipDepth - 1];
+            int parentIdx = Math.min(clipDepth - 1, CLIP_STACK.length - 1);
+            int[] parent = CLIP_STACK[parentIdx];
             int px0 = parent[0], py0 = parent[1], px1 = px0 + parent[2], py1 = py0 + parent[3];
             sx0 = Math.max(sx0, px0);
             sx1 = Math.max(sx0, Math.min(sx1, px1));
@@ -468,7 +522,41 @@ public final class LiquidGlassRenderer {
             CLIP_STACK[clipDepth][2] = sw;
             CLIP_STACK[clipDepth][3] = sh;
             clipDepth++;
+            return CLIP_STACK[clipDepth - 1];
         }
+        // Overflow depth: still increment clipDepth so every pushClip matches exactly one popClip!
+        clipDepth++;
+        return CLIP_STACK[CLIP_STACK.length - 1];
+    }
+
+    /**
+     * Pure-Java scissor stack pop returning the restored parent scissor rect, or {@code null} when stack empties.
+     */
+    public static int[] popClipRectPure() {
+        if (clipDepth > 0) {
+            clipDepth--;
+        }
+        if (clipDepth > 0) {
+            return CLIP_STACK[Math.min(clipDepth - 1, CLIP_STACK.length - 1)];
+        }
+        return null;
+    }
+
+    public static int getClipDepth() {
+        return clipDepth;
+    }
+
+    public static void pushClip(Minecraft mc, double x, double y, double w, double h) {
+        if (mc == null) {
+            pushClipRectPure(1280, 720, 1.0, x, y, w, h);
+            return;
+        }
+        double sf = activeScale(mc);
+        int[] rect = pushClipRectPure(mc.displayWidth, mc.displayHeight, sf, x, y, w, h);
+        int sx0 = rect[0];
+        int syBottom = rect[1];
+        int sw = rect[2];
+        int sh = rect[3];
         // Angelica 2.2 Vulkan SDLGPU logs warnings on 0-width/0-height degenerate scissors;
         // clamp degenerate clips to a 1x1 off-corner pixel (0,0,1,1) to avoid spam while keeping fragments clipped!
         GL11.glEnable(GL11.GL_SCISSOR_TEST);
@@ -480,11 +568,8 @@ public final class LiquidGlassRenderer {
     }
 
     public static void popClip() {
-        if (clipDepth > 0) {
-            clipDepth--;
-        }
-        if (clipDepth > 0) {
-            int[] parent = CLIP_STACK[clipDepth - 1];
+        int[] parent = popClipRectPure();
+        if (parent != null) {
             GL11.glEnable(GL11.GL_SCISSOR_TEST);
             if (parent[2] <= 0 || parent[3] <= 0) {
                 GL11.glScissor(0, 0, 1, 1);
@@ -589,10 +674,8 @@ public final class LiquidGlassRenderer {
         double uC = (double) patch.corner / (double) patch.logicalSize;
         double u1 = 1.0 - uC;
 
-        double[] xs = { x, x + cw, x + w - cw, x + w };
-        double[] ys = { y, y + ch, y + h - ch, y + h };
-        double[] us = { 0.0, uC, u1, 1.0 };
-        double[] vs = { 0.0, uC, u1, 1.0 };
+        double x00 = x, x01 = x + cw, x02 = x + w - cw, x03 = x + w;
+        double y00 = y, y01 = y + ch, y02 = y + h - ch, y03 = y + h;
 
         boolean grad = (topArgb != botArgb);
         float a1 = ((topArgb >>> 24) & 0xFF) / 255.0f;
@@ -616,11 +699,11 @@ public final class LiquidGlassRenderer {
         Tessellator t = Tessellator.instance;
         t.startDrawingQuads();
         for (int row = 0; row < 3; row++) {
-            double y0 = ys[row];
-            double y1 = ys[row + 1];
+            double y0 = (row == 0) ? y00 : ((row == 1) ? y01 : y02);
+            double y1 = (row == 0) ? y01 : ((row == 1) ? y02 : y03);
             if (y1 - y0 <= 0.001) continue;
-            double v0 = vs[row];
-            double v1 = vs[row + 1];
+            double v0 = (row == 0) ? 0.0 : ((row == 1) ? uC : u1);
+            double v1 = (row == 0) ? uC : ((row == 1) ? u1 : 1.0);
 
             float fTop = (float) Math.max(0.0, Math.min(1.0, (y0 - y) * invH));
             float fBot = (float) Math.max(0.0, Math.min(1.0, (y1 - y) * invH));
@@ -629,11 +712,11 @@ public final class LiquidGlassRenderer {
 
             for (int col = 0; col < 3; col++) {
                 if (!drawCenter && row == 1 && col == 1) continue;
-                double x0 = xs[col];
-                double x1 = xs[col + 1];
+                double x0 = (col == 0) ? x00 : ((col == 1) ? x01 : x02);
+                double x1 = (col == 0) ? x01 : ((col == 1) ? x02 : x03);
                 if (x1 - x0 <= 0.001) continue;
-                double u0 = us[col];
-                double uR = us[col + 1];
+                double u0 = (col == 0) ? 0.0 : ((col == 1) ? uC : u1);
+                double uR = (col == 0) ? uC : ((col == 1) ? u1 : 1.0);
 
                 if (grad) t.setColorRGBA_F(rb, gb, bb, ab);
                 t.addVertexWithUV(x0, y1, 0.0, u0, v1);

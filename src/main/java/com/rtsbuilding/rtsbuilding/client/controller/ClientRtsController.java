@@ -341,4 +341,69 @@ public static AreaMineBounds computeAreaMineBounds(BlockPos pointA, BlockPos poi
     public boolean isRotateCaptured() { return this.cameraOrbitService.isRotateCaptured(); }
     public void endRotateCapture() { this.cameraOrbitService.endRotateCapture(0.0D, 0.0D); }
     public float getCameraYawDeg() { return this.cameraOrbitService.getLocalYawDeg(); }
+
+    public void syncLocalAnchor(double x, double y, double z) {
+        this.anchorX = x;
+        this.anchorY = y;
+        this.anchorZ = z;
+        this.cameraOrbitService.setBounds(x, y, z, this.maxRadius);
+    }
+
+    /** Clears all transient camera, screen, remote-menu, storage, mining, and workflow state on world unload or logout. */
+    public void clearState() {
+        this.enabled = false;
+        this.anchorX = 0.0D;
+        this.anchorY = 0.0D;
+        this.anchorZ = 0.0D;
+        this.maxRadius = 0.0D;
+        this.homeSelectionMode = false;
+        this.closeRangeAllowed = false;
+        this.suppressBuilderScreenRestoreUntilRtsRestart = false;
+        this.mode = BuilderMode.INTERACT;
+        this.questDetectPhase = -1;
+        this.questDetectStartedAtMs = 0L;
+        this.questDetectFinishedAtMs = 0L;
+        this.questDetectExpiryMs = 0L;
+        this.questDetectScannedTasks = 0;
+        this.questDetectTotalTasks = 0;
+        this.questDetectCompletedTasks = 0;
+        this.chunkCurtainVisible = false;
+        this.lastFunnelTarget = null;
+        this.funnelTargetCooldownTicks = 0;
+        this.pendingCraftTerminalOpen = false;
+        this.pendingCraftTerminalOpenTicks = 0;
+        this.pendingRemoteMenuOpenTicks = 0;
+        this.screenlessRemoteMenuTicks = 0;
+        this.relaxedRemoteMenu = null;
+        this.clearRemoteMenuValidationState();
+        this.cameraOrbitService.resetServerCameraEntityId();
+        this.cameraOrbitService.endRotateCapture(0.0D, 0.0D);
+        this.cameraOrbitService.clearState();
+        this.buildPlacementService.clearSelectedItem(() -> {});
+        this.miningOperationService.clearMiningState();
+        this.storageStateManager.clearStorageState();
+        this.storageStateManager.clearQuickSlotsLocal();
+        this.storageStateManager.clearGuiBindingsLocal();
+        this.clearWorkflowData();
+        this.clearResumeScanData();
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null) {
+                if (mc.currentScreen instanceof BuilderScreen
+                        || mc.currentScreen instanceof RtsHomeScreen
+                        || mc.currentScreen instanceof RtsCraftTerminalScreen) {
+                    mc.displayGuiScreen(null);
+                }
+                this.cameraOrbitService.restorePreviousView(mc, mc.thePlayer);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (org.lwjgl.input.Mouse.isCreated() && org.lwjgl.input.Mouse.isGrabbed()
+                    && (Minecraft.getMinecraft() == null || Minecraft.getMinecraft().theWorld == null)) {
+                org.lwjgl.input.Mouse.setGrabbed(false);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 }

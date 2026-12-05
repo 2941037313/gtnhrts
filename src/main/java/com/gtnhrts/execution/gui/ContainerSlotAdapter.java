@@ -36,6 +36,63 @@ public final class ContainerSlotAdapter {
     public Slot fluidContainerOutSlot;
     public Slot craftResultSlot;
     public Slot circuitSlot;
+    public Slot specialSlot;
+
+    /**
+     * Pure-Java headless-testable slot classification policy excluding Armor, Baubles, and Offhand
+     * equipment slots from both {@code playerSlots} and {@code nonPlayer} machine/storage slots,
+     * and restricting player inventory slots strictly to {@code 0 <= slotIndex < 36}.
+     */
+    public static final class SlotClassificationPolicy {
+        private SlotClassificationPolicy() {}
+
+        public static boolean isPlayerMainInventoryIndex(int slotIndex) {
+            return slotIndex >= 0 && slotIndex < 36;
+        }
+
+        public static boolean isExcludedEquipmentClassName(String className) {
+            if (className == null || className.isEmpty()) return false;
+            return className.contains("PlayerArmor")
+                    || className.contains("SlotArmor")
+                    || className.contains("Armor")
+                    || className.contains("Bauble")
+                    || className.contains("Offhand");
+        }
+
+        public static boolean isExcludedEquipmentSlot(boolean isInventoryPlayer,
+                                                      int slotIndex,
+                                                      String slotClassName,
+                                                      String inventoryClassName,
+                                                      String handlerClassName) {
+            if (isInventoryPlayer && !isPlayerMainInventoryIndex(slotIndex)) {
+                return true;
+            }
+            return isExcludedEquipmentClassName(slotClassName)
+                    || isExcludedEquipmentClassName(inventoryClassName)
+                    || isExcludedEquipmentClassName(handlerClassName);
+        }
+
+        public static boolean isPlayerMainInventorySlot(boolean isInventoryPlayer,
+                                                        boolean isModularPlayerSlot,
+                                                        int slotIndex,
+                                                        String slotClassName,
+                                                        String inventoryClassName,
+                                                        String handlerClassName) {
+            if (isExcludedEquipmentSlot(isInventoryPlayer, slotIndex, slotClassName, inventoryClassName, handlerClassName)) {
+                return false;
+            }
+            if (!isPlayerMainInventoryIndex(slotIndex)) {
+                return false;
+            }
+            if (isInventoryPlayer || isModularPlayerSlot) {
+                return true;
+            }
+            if (handlerClassName != null && !handlerClassName.isEmpty()) {
+                return handlerClassName.contains("PlayerMainInv") || handlerClassName.contains("PlayerInv");
+            }
+            return false;
+        }
+    }
 
     private ContainerSlotAdapter() {}
 
@@ -47,6 +104,9 @@ public final class ContainerSlotAdapter {
         for (Object obj : container.inventorySlots) {
             if (!(obj instanceof Slot)) continue;
             Slot slot = (Slot) obj;
+            if (isExcludedEquipmentSlot(slot)) {
+                continue;
+            }
             if (isPlayerInventorySlot(slot)) {
                 adapter.playerSlots.add(slot);
             } else {
@@ -145,6 +205,10 @@ public final class ContainerSlotAdapter {
                     if (isPhantomOrDisabledSlot(s)) {
                         continue;
                     }
+                    if (layout.specialSlot >= 0 && invIdx == layout.specialSlot) {
+                        adapter.specialSlot = s;
+                        continue;
+                    }
                     if (layout.isInputSlot(invIdx)) {
                         adapter.machineInputSlots.add(s);
                     } else if (layout.isOutputSlot(invIdx)) {
@@ -167,40 +231,46 @@ public final class ContainerSlotAdapter {
     }
 
     /**
-     * Detects player inventory slots across Vanilla, Forge, ModularUI 1 (PlayerMainInvWrapper / InvWrapper),
-     * and ModularUI 2 (ModularSlot.isPlayerSlot).
+     * Returns true if {@code slot} is an Armor, Bauble, or Offhand equipment slot that must be excluded
+     * from both player main-inventory operations and non-player container slots.
+     */
+    public static boolean isExcludedEquipmentSlot(Slot slot) {
+        if (slot == null) return false;
+        boolean isInvPlayer = isUnderlyingInventoryPlayer(slot);
+        int slotIdx = slot.getSlotIndex();
+        String slotCls = resolveSlotClassNames(slot);
+        String invCls = slot.inventory != null ? slot.inventory.getClass().getName() : "";
+        String handlerCls = resolveHandlerClassName(slot);
+        return SlotClassificationPolicy.isExcludedEquipmentSlot(
+                isInvPlayer, slotIdx, slotCls, invCls, handlerCls);
+    }
+
+    /**
+     * Detects player main-inventory slots ({@code 0 <= slotIndex < 36}) across Vanilla, Forge,
+     * ModularUI 1 ({@code PlayerMainInvWrapper} / {@code InvWrapper}), and ModularUI 2 ({@code ModularSlot.isPlayerSlot}),
+     * strictly excluding Armor, Baubles, and Offhand equipment slots.
      */
     public static boolean isPlayerInventorySlot(Slot slot) {
         if (slot == null) return false;
+        boolean isInvPlayer = isUnderlyingInventoryPlayer(slot);
+        boolean isModularPlayer = false;
+        try {
+            if (ModularSlot.isPlayerSlot(slot)) {
+                isModularPlayer = true;
+            }
+        } catch (LinkageError | RuntimeException ignored) {}
+        int slotIdx = slot.getSlotIndex();
+        String slotCls = resolveSlotClassNames(slot);
+        String invCls = slot.inventory != null ? slot.inventory.getClass().getName() : "";
+        String handlerCls = resolveHandlerClassName(slot);
+        return SlotClassificationPolicy.isPlayerMainInventorySlot(
+                isInvPlayer, isModularPlayer, slotIdx, slotCls, invCls, handlerCls);
+    }
+
+    private static boolean isUnderlyingInventoryPlayer(Slot slot) {
         if (slot.inventory instanceof InventoryPlayer) {
             return true;
         }
-        // ModularUI 2
-        try {
-            if (ModularSlot.isPlayerSlot(slot)) {
-                return true;
-            }
-            if (slot instanceof ModularSlot) {
-                Object handler = ((ModularSlot) slot).getItemHandler();
-                if (handler != null) {
-                    String cls = handler.getClass().getSimpleName();
-                    if (cls.contains("PlayerMainInv") || cls.contains("PlayerInv") || cls.contains("PlayerArmor")) {
-                        return true;
-                    }
-                }
-            }
-            if (slot instanceof com.cleanroommc.modularui.utils.item.SlotItemHandler) {
-                Object handler = ((com.cleanroommc.modularui.utils.item.SlotItemHandler) slot).getItemHandler();
-                if (handler != null) {
-                    String cls = handler.getClass().getSimpleName();
-                    if (cls.contains("PlayerMainInv") || cls.contains("PlayerInv") || cls.contains("PlayerArmor")) {
-                        return true;
-                    }
-                }
-            }
-        } catch (LinkageError | RuntimeException ignored) {}
-
-        // ModularUI 1 (GTNH)
         try {
             if (slot instanceof SlotItemHandler) {
                 Object handler = ((SlotItemHandler) slot).getItemHandler();
@@ -209,16 +279,52 @@ public final class ContainerSlotAdapter {
                         return true;
                     }
                 }
-                if (handler != null) {
-                    String cls = handler.getClass().getSimpleName();
-                    if (cls.contains("PlayerMainInv") || cls.contains("PlayerInv") || cls.contains("PlayerArmor")) {
-                        return true;
-                    }
+            }
+        } catch (LinkageError | RuntimeException ignored) {}
+        return false;
+    }
+
+    private static String resolveSlotClassNames(Slot slot) {
+        Class<?> c = slot.getClass();
+        String first = c.getName();
+        Class<?> sup = c.getSuperclass();
+        if (sup == null || sup == Slot.class || sup == Object.class) {
+            return first;
+        }
+        StringBuilder sb = new StringBuilder(first);
+        while (sup != null && sup != Slot.class && sup != Object.class) {
+            sb.append('|').append(sup.getName());
+            sup = sup.getSuperclass();
+        }
+        return sb.toString();
+    }
+
+    private static String resolveHandlerClassName(Slot slot) {
+        try {
+            if (slot instanceof ModularSlot) {
+                ModularSlot ms = (ModularSlot) slot;
+                Object handler = ms.getItemHandler();
+                Object sh = ms.getSyncHandler();
+                if (handler != null && sh != null) {
+                    return handler.getClass().getName() + "|" + sh.getClass().getName();
                 }
+                if (handler != null) return handler.getClass().getName();
+                if (sh != null) return sh.getClass().getName();
+            }
+            if (slot instanceof com.cleanroommc.modularui.utils.item.SlotItemHandler) {
+                Object handler = ((com.cleanroommc.modularui.utils.item.SlotItemHandler) slot).getItemHandler();
+                if (handler != null) return handler.getClass().getName();
             }
         } catch (LinkageError | RuntimeException ignored) {}
 
-        return false;
+        try {
+            if (slot instanceof SlotItemHandler) {
+                Object handler = ((SlotItemHandler) slot).getItemHandler();
+                if (handler != null) return handler.getClass().getName();
+            }
+        } catch (LinkageError | RuntimeException ignored) {}
+
+        return "";
     }
 
     private static boolean isGhostCircuitSlot(Slot slot) {

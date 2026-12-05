@@ -118,6 +118,7 @@ public final class PutItemAction implements IExecutionStep {
                 for (Object obj : open.inventorySlots) {
                     if (!(obj instanceof Slot)) continue;
                     Slot s = (Slot) obj;
+                    if (ContainerSlotAdapter.isExcludedEquipmentSlot(s)) continue;
                     if (ContainerSlotAdapter.isPlayerInventorySlot(s)) {
                         playerSlots.add(s);
                     } else {
@@ -147,7 +148,11 @@ public final class PutItemAction implements IExecutionStep {
                 ItemStack sample = src.getStack();
                 TileEntity targetTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
                 // Hard dry-boiler explosion guard (#62): NEVER insert solid fuel into a GT Boiler with water < 500L!
-                if (ItemKeyAdapter.getContainedFluid(sample) == null && isDryGtBoiler(mc, targetPos, targetTe)) {
+                if (ItemKeyAdapter.getContainedFluid(sample) == null && isDryGtBoiler(open, targetTe)) {
+                    if (syncTicks < 4) {
+                        syncTicks++;
+                        return Status.RUNNING;
+                    }
                     failureReason = "安全拦截：拒绝向缺水锅炉@" + targetPos + " (water<500L) 添加燃料，防止干烧注水爆炸！";
                     GtnhRtsMod.LOG.warn("[PutItem] {}", failureReason);
                     phase = Phase.CLOSING;
@@ -166,13 +171,14 @@ public final class PutItemAction implements IExecutionStep {
                             if (all != null && !all.isEmpty()) tank = all.get(0);
                         }
                         if (tank != null) {
-                            int pourCount = remainingCount > 1 ? Math.min(remainingCount, sample.stackSize) : 1;
-                            GtnhRtsMod.LOG.info("[PutItem] Pouring {}x {} into ModularUI fluid slot of container@{}",
-                                    pourCount, itemKey.displayName, targetPos);
+                            boolean batchAll = sample.stackSize <= remainingCount;
+                            int pourCount = batchAll ? sample.stackSize : 1;
+                            GtnhRtsMod.LOG.info("[PutItem] Pouring {}x {} (batch={}) into ModularUI fluid slot of container@{}",
+                                    pourCount, itemKey.displayName, batchAll, targetPos);
                             clicker.enqueueLeftClick(open, src.slotNumber);
                             pendingFluidTank = tank;
                             pendingFluidReturnSlot = src.slotNumber;
-                            pendingFluidBatch = remainingCount > 1;
+                            pendingFluidBatch = batchAll;
                             pendingFluidStep = 0;
                             remainingCount -= pourCount;
                             movedTotal += pourCount;
@@ -218,19 +224,31 @@ public final class PutItemAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    private static boolean isDryGtBoiler(Minecraft mc, BlockPos3 pos, TileEntity clientTe) {
+    private static boolean isDryGtBoiler(Container open, TileEntity clientTe) {
         try {
-            if (mc != null && mc.theWorld != null && mc.theWorld.isRemote) {
-                // In pure-client mode, GT boiler internal water (mFluid) is not synced until GUI opens; never false-positive!
+            if (!(clientTe instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity)) {
                 return false;
             }
-            if (clientTe instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity) {
-                Object mte = ((gregtech.api.interfaces.tileentity.IGregTechTileEntity) clientTe).getMetaTileEntity();
-                if (mte != null && mte.getClass().getSimpleName().startsWith("MTEBoiler")) {
-                    int water = com.gtnhrts.world.GtMachineInspector.readBoilerWaterAmount(mte);
-                    return water < 500;
-                }
+            Object mte = ((gregtech.api.interfaces.tileentity.IGregTechTileEntity) clientTe).getMetaTileEntity();
+            if (mte == null || !mte.getClass().getSimpleName().startsWith("MTEBoiler")) {
+                return false;
             }
+            List<com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler> handlers = FluidGuiHelper.findFluidHandlers(open);
+            if (handlers != null && !handlers.isEmpty()) {
+                int syncedWater = 0;
+                for (com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler h : handlers) {
+                    net.minecraftforge.fluids.FluidStack cur = h.getValue();
+                    if (cur != null && cur.getFluid() != null && cur.amount > 0) {
+                        String fn = cur.getFluid().getName();
+                        if (fn != null && fn.toLowerCase().contains("water")) {
+                            syncedWater += cur.amount;
+                        }
+                    }
+                }
+                return syncedWater < 500;
+            }
+            int water = com.gtnhrts.world.GtMachineInspector.readBoilerWaterAmount(mte);
+            return water < 500;
         } catch (Throwable ignored) {}
         return false;
     }

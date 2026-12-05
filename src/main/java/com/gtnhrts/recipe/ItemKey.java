@@ -17,26 +17,60 @@ public final class ItemKey {
     /** Virtual fluid key for molten metals/liquids inside a Tinkers' Construct Smeltery (never bottled in GT cells). */
     public static final String SMELTERY_FLUID_PREFIX = "ticfluid:";
 
+    private static final byte KIND_SOLID = 0;
+    private static final byte KIND_FLUID = 1;
+    private static final byte KIND_SMELTERY_FLUID = 2;
+
     public final String registryId;
     public final int meta;
     public final String displayName;
     public final Set<String> oreTags;
 
+    private final int cachedHash;
+    private final byte kind;
+    private final String fluidName;
+    private final String canonicalKey;
+
     public ItemKey(String registryId, int meta) {
-        this(registryId, meta, registryId + (meta != 0 && meta != WILDCARD_META ? ":" + meta : ""), Collections.emptySet());
+        this(registryId, meta,
+                registryId != null && meta != 0 && meta != WILDCARD_META ? (registryId + ":" + meta) : registryId,
+                Collections.emptySet(), true);
     }
 
     public ItemKey(String registryId, int meta, String displayName, Set<String> oreTags) {
+        this(registryId, meta, displayName,
+                oreTags == null || oreTags.isEmpty()
+                        ? Collections.emptySet()
+                        : Collections.unmodifiableSet(new LinkedHashSet<>(oreTags)),
+                true);
+    }
+
+    /** Package-private constructor accepting an already-unmodifiable {@code oreTags} set from {@link ItemKeyAdapter}. */
+    ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, boolean trusted) {
         this.registryId = Objects.requireNonNull(registryId, "registryId");
         this.meta = meta;
         this.displayName = displayName == null || displayName.isEmpty() ? registryId : displayName;
-        this.oreTags = oreTags == null || oreTags.isEmpty()
-                ? Collections.emptySet()
-                : Collections.unmodifiableSet(new LinkedHashSet<>(oreTags));
+        this.oreTags = trustedImmutableOreTags == null ? Collections.emptySet() : trustedImmutableOreTags;
+        this.cachedHash = 31 * this.registryId.hashCode() + this.meta;
+        if (this.registryId.startsWith(FLUID_PREFIX)) {
+            this.kind = KIND_FLUID;
+            this.fluidName = this.registryId.substring(FLUID_PREFIX.length());
+        } else if (this.registryId.startsWith(SMELTERY_FLUID_PREFIX)) {
+            this.kind = KIND_SMELTERY_FLUID;
+            this.fluidName = this.registryId.substring(SMELTERY_FLUID_PREFIX.length());
+        } else {
+            this.kind = KIND_SOLID;
+            this.fluidName = null;
+        }
+        this.canonicalKey = this.registryId + "@" + this.meta;
     }
 
     public static ItemKey of(String registryId, int meta, String displayName) {
-        return new ItemKey(registryId, meta, displayName, Collections.emptySet());
+        return new ItemKey(registryId, meta, displayName, Collections.emptySet(), true);
+    }
+
+    public static ItemKey of(String registryId, int meta) {
+        return new ItemKey(registryId, meta);
     }
 
     public static ItemKey of(String registryId) {
@@ -47,7 +81,7 @@ public final class ItemKey {
         String norm = Objects.requireNonNull(fluidName, "fluidName").toLowerCase(Locale.ROOT);
         return new ItemKey(FLUID_PREFIX + norm, 0,
                 displayName != null && !displayName.isEmpty() ? displayName : fluidName,
-                Collections.emptySet());
+                Collections.emptySet(), true);
     }
 
     public static ItemKey fluid(String fluidName) {
@@ -55,18 +89,18 @@ public final class ItemKey {
     }
 
     public boolean isFluid() {
-        return registryId.startsWith(FLUID_PREFIX);
+        return kind == KIND_FLUID;
     }
 
     public String getFluidName() {
-        return isFluid() ? registryId.substring(FLUID_PREFIX.length()) : null;
+        return kind == KIND_FLUID ? fluidName : null;
     }
 
     public static ItemKey smelteryFluid(String fluidName, String displayName) {
         String norm = Objects.requireNonNull(fluidName, "fluidName").toLowerCase(Locale.ROOT);
         return new ItemKey(SMELTERY_FLUID_PREFIX + norm, 0,
                 displayName != null && !displayName.isEmpty() ? displayName : fluidName,
-                Collections.emptySet());
+                Collections.emptySet(), true);
     }
 
     public static ItemKey smelteryFluid(String fluidName) {
@@ -74,11 +108,11 @@ public final class ItemKey {
     }
 
     public boolean isSmelteryFluid() {
-        return registryId.startsWith(SMELTERY_FLUID_PREFIX);
+        return kind == KIND_SMELTERY_FLUID;
     }
 
     public String getSmelteryFluidName() {
-        return isSmelteryFluid() ? registryId.substring(SMELTERY_FLUID_PREFIX.length()) : null;
+        return kind == KIND_SMELTERY_FLUID ? fluidName : null;
     }
 
     /**
@@ -86,8 +120,11 @@ public final class ItemKey {
      */
     public boolean matches(ItemKey pattern) {
         if (pattern == null) return false;
-        if (!this.registryId.equals(pattern.registryId)) return false;
-        return pattern.meta == WILDCARD_META || this.meta == WILDCARD_META || this.meta == pattern.meta;
+        if (this == pattern) return true;
+        if (pattern.meta != WILDCARD_META && this.meta != WILDCARD_META) {
+            if (this.meta != pattern.meta || this.cachedHash != pattern.cachedHash) return false;
+        }
+        return this.registryId.equals(pattern.registryId);
     }
 
     public boolean hasOreTag(String tag) {
@@ -95,7 +132,7 @@ public final class ItemKey {
     }
 
     public String canonicalKey() {
-        return registryId + "@" + meta;
+        return canonicalKey;
     }
 
     @Override
@@ -103,21 +140,22 @@ public final class ItemKey {
         if (this == o) return true;
         if (!(o instanceof ItemKey)) return false;
         ItemKey that = (ItemKey) o;
-        return meta == that.meta && registryId.equals(that.registryId);
+        if (this.cachedHash != that.cachedHash) return false;
+        return this.meta == that.meta && this.registryId.equals(that.registryId);
     }
 
     @Override
     public int hashCode() {
-        return 31 * registryId.hashCode() + meta;
+        return cachedHash;
     }
 
     @Override
     public String toString() {
-        if (isFluid()) {
-            return displayName + " (fluid:" + getFluidName() + ")";
+        if (kind == KIND_FLUID) {
+            return displayName + " (fluid:" + fluidName + ")";
         }
-        if (isSmelteryFluid()) {
-            return displayName + " (ticfluid:" + getSmelteryFluidName() + ")";
+        if (kind == KIND_SMELTERY_FLUID) {
+            return displayName + " (ticfluid:" + fluidName + ")";
         }
         return displayName + " (" + registryId + (meta != 0 ? ":" + meta : "") + ")";
     }

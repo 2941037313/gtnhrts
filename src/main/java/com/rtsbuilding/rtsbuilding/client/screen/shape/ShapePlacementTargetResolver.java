@@ -208,6 +208,11 @@ public final class ShapePlacementTargetResolver {
             if (!hasChunkAt(pos) || face == null) {
                 return false;
             }
+            // Bug #17: Placed ghost projections count as solid occupied blocks for shape anchoring
+            if (com.gtnhrts.projection.ProjectionManager.get().getProjection(
+                    new com.gtnhrts.baritone.api.BlockPos3(pos.getX(), pos.getY(), pos.getZ())) != null) {
+                return false;
+            }
             BlockState state = BlockState.fromWorld(this.minecraft.theWorld, pos);
             boolean blockReplaceable = state.getBlock().isReplaceable(
                     this.minecraft.theWorld, pos.getX(), pos.getY(), pos.getZ());

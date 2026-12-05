@@ -1,6 +1,6 @@
 package com.gtnhrts.mixins;
 
-import com.gtnhrts.baritone.control.BaritoneHookBridge;
+import com.gtnhrts.client.AutoInputGuard;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import org.objectweb.asm.Opcodes;
@@ -11,7 +11,9 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 @Mixin(Minecraft.class)
 public class MixinMinecraft {
     /**
-     * Keep player movement ticks alive even when an RTS/chat/HUD screen is open while Baritone is active.
+     * Keep in-world block breaking alive when non-interactive overlays are up while Baritone is active,
+     * without leaking raw world inputs into GuiChat, GuiIngameMenu, GuiInventory, NEI GuiRecipe, or RTS screens
+     * (entity movement updates already tick cleanly via {@code theWorld.updateEntities()}).
      */
     @Redirect(
             method = "runTick",
@@ -23,9 +25,6 @@ public class MixinMinecraft {
             require = 0
     )
     private boolean gtnhrts$allowUserInputWhilePathing(GuiScreen screen) {
-        return (BaritoneHookBridge.isActive()
-                && !(screen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen)
-                && !(screen instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen))
-                || screen.allowUserInput;
+        return AutoInputGuard.shouldAllowUserInputWhilePathing((Minecraft) (Object) this, screen);
     }
 }

@@ -86,6 +86,25 @@ public final class MineBlockAction implements IExecutionStep {
         return lastToolMatch;
     }
 
+    /** Pure-Java headless-testable policy for zero-pathfind tick-1 in-place mining. */
+    public static final class InPlacePolicy {
+        private InPlacePolicy() {}
+
+        public static boolean shouldStartMiningImmediatelyOnTick1(boolean hasReachableUnobstructedHit,
+                                                                  int matchedToolSlot,
+                                                                  boolean matchedExactOrBareHand) {
+            if (!hasReachableUnobstructedHit) return false;
+            if (matchedToolSlot == com.gtnhrts.execution.GtnhToolMatchLogic.SLOT_UNBREAKABLE
+                    || matchedToolSlot == com.gtnhrts.execution.GtnhToolMatchLogic.SLOT_REJECTED_ONLY_AOE) {
+                return false;
+            }
+            if (matchedToolSlot == com.gtnhrts.execution.GtnhToolMatchLogic.SLOT_NONE) {
+                return matchedExactOrBareHand;
+            }
+            return matchedToolSlot >= 0 && matchedToolSlot < 9;
+        }
+    }
+
     @Override
     public Status tick(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
@@ -101,8 +120,18 @@ public final class MineBlockAction implements IExecutionStep {
                 HeadlessContainerHelper.closeServerContainerSafely(mc);
                 InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, pos);
                 if (hit != null) {
-                    BaritoneEngine.get().cancel();
-                    return prepareToolAndStartMining(mc);
+                    if (pathStarted) {
+                        BaritoneEngine.get().cancel();
+                    } else {
+                        BaritoneEngine.get().input().clearAllKeys();
+                    }
+                    Status prep = prepareToolAndStartMining(mc);
+                    if (prep == Status.RUNNING && phase == Phase.MINING) {
+                        // Already within valid mining reach + unobstructed LOS + tool equipped in hotbar:
+                        // start breaking IMMEDIATELY on tick 1 without calling BaritoneEngine.setGoalAndPath!
+                        return executeMiningTick(mc, blk, hit);
+                    }
+                    return prep;
                 }
                 if (!pathStarted) {
                     pathStarted = true;
@@ -120,9 +149,14 @@ public final class MineBlockAction implements IExecutionStep {
                 }
                 BaritoneEngine.State st = BaritoneEngine.get().getState();
                 if (st == BaritoneEngine.State.ARRIVED || st == BaritoneEngine.State.IDLE) {
-                    if (InputOverrideHandler.findReachableBlockHit(mc, pos) != null) {
+                    InputOverrideHandler.AimHit arrivedHit = InputOverrideHandler.findReachableBlockHit(mc, pos);
+                    if (arrivedHit != null) {
                         BaritoneEngine.get().input().clearAllKeys();
-                        return prepareToolAndStartMining(mc);
+                        Status prep = prepareToolAndStartMining(mc);
+                        if (prep == Status.RUNNING && phase == Phase.MINING) {
+                            return executeMiningTick(mc, blk, arrivedHit);
+                        }
+                        return prep;
                     }
                     if (walkVantage != null && vantageNudgeTicks < 20) {
                         vantageNudgeTicks++;
@@ -167,92 +201,7 @@ public final class MineBlockAction implements IExecutionStep {
                 if (isAir) {
                     return finishBlockBroken(mc);
                 }
-                if (++mineTicks > 400) {
-                    stopBreaking(mc);
-                    failureReason = "Mining @" + pos + " timed out after 400 ticks";
-                    return Status.FAILED;
-                }
-                if (mineTicks % 90 == 0 && repositionAttempts < 2) {
-                    repositionAttempts++;
-                    stopBreaking(mc);
-                    pathStarted = false;
-                    repositionExcludeCurrent = true;
-                    phase = Phase.WALKING;
-                    return Status.RUNNING;
-                }
-                InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
-                if (aim == null || aim.hit == null
-                        || aim.hit.blockX != pos.x || aim.hit.blockY != pos.y || aim.hit.blockZ != pos.z) {
-                    stopBreaking(mc);
-                    pathStarted = false;
-                    phase = Phase.WALKING;
-                    return Status.RUNNING;
-                }
-
-                // Live over-speed / instant-break check:
-                // 1) True 1-tick instant break (liveRel >= 1.0F, e.g. Vajra, Eff-V + Haste II on soft blocks):
-                //    NEVER press CLICK_LEFT! Send ONE coordinate-locked clickBlock(pos) and enter WAIT_INSTANT_SETTLE
-                //    so zero packets can ever bleed into adjacent or behind blocks!
-                EntityPlayerSP player = mc.thePlayer;
-                float liveRel = blk.getPlayerRelativeBlockHardness(player, mc.theWorld, pos.x, pos.y, pos.z);
-                if (liveRel >= 1.0F) {
-                    BaritoneEngine.get().input().setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
-                    player.rotationYaw = aim.rotation.yaw;
-                    player.rotationPitch = aim.rotation.pitch;
-                    if (mc.getNetHandler() != null) {
-                        mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
-                                aim.rotation.yaw, aim.rotation.pitch, player.onGround));
-                    }
-                    mc.playerController.clickBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
-                    player.swingItem();
-                    instantSettleTicks = 0;
-                    phase = Phase.WAIT_INSTANT_SETTLE;
-                    return Status.RUNNING;
-                }
-
-                // 2) Multi-tick breaking (0 < liveRel < 1.0F, e.g. GT Wrench, Drills, Pickaxes, Wood):
-                //    - When 3D Builder / Commander GUI is open, RTS external camera is active, or window is unfocused,
-                //      MC 1.7.10 skips func_147115_a() and entityRenderer.getMouseOver() raycasts from the sky camera!
-                //      Drive legit Survival playerController.clickBlock / onPlayerDamageBlock directly with strict
-                //      coordinate lock on (pos.x, pos.y, pos.z) and synced C05PacketPlayerLook.
-                //    - Otherwise in normal first-person focus, lock rotation, verify mc.objectMouseOver == pos, and
-                //      hold CLICK_LEFT (released immediately on Phase.START when isAir==true -> 0 collateral damage).
-                InputOverrideHandler in = BaritoneEngine.get().input();
-                in.setLookTarget(aim.rotation, false);
-                player.rotationYaw = aim.rotation.yaw;
-                player.rotationPitch = aim.rotation.pitch;
-                boolean directControllerMode = com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(
-                        mc.currentScreen != null,
-                        mc.renderViewEntity != player,
-                        mc.inGameHasFocus);
-                if (directControllerMode) {
-                    in.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
-                    if ((!startedDamagePacket || (mineTicks % 4 == 0)) && mc.getNetHandler() != null) {
-                        mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
-                                aim.rotation.yaw, aim.rotation.pitch, player.onGround));
-                    }
-                    if (!startedDamagePacket) {
-                        mc.playerController.clickBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
-                        startedDamagePacket = true;
-                    } else {
-                        mc.playerController.onPlayerDamageBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
-                    }
-                    player.swingItem();
-                    return Status.RUNNING;
-                }
-                if (mc.entityRenderer != null) {
-                    mc.entityRenderer.getMouseOver(1.0F);
-                }
-                net.minecraft.util.MovingObjectPosition mop = mc.objectMouseOver;
-                boolean crosshairLocked = mop != null
-                        && mop.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK
-                        && mop.blockX == pos.x && mop.blockY == pos.y && mop.blockZ == pos.z;
-                if (crosshairLocked) {
-                    in.setInput(InputOverrideHandler.Input.CLICK_LEFT, true);
-                } else {
-                    in.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
-                }
-                return Status.RUNNING;
+                return executeMiningTick(mc, blk, null);
             }
 
             case WAIT_INSTANT_SETTLE: {
@@ -319,6 +268,105 @@ public final class MineBlockAction implements IExecutionStep {
                 }
                 return Status.RUNNING;
             }
+        }
+        return Status.RUNNING;
+    }
+
+    private Status executeMiningTick(Minecraft mc, Block blk, InputOverrideHandler.AimHit precomputedAim) {
+        // Bug #10: Detect mid-mine tool breakage / near-breaking immediately instead of punching bare-handed for 400 ticks!
+        if (lastToolMatch != null && lastToolMatch.slot >= 0) {
+            net.minecraft.item.ItemStack curHeld = mc.thePlayer.inventory.getCurrentItem();
+            if (curHeld == null || com.gtnhrts.baritone.world.ToolSet1710.isBrokenOrNearBreaking(curHeld)) {
+                stopBreaking(mc);
+                return prepareToolAndStartMining(mc);
+            }
+        }
+        if (++mineTicks > 400) {
+            stopBreaking(mc);
+            failureReason = "Mining @" + pos + " timed out after 400 ticks";
+            return Status.FAILED;
+        }
+        if (mineTicks % 90 == 0 && repositionAttempts < 2) {
+            repositionAttempts++;
+            stopBreaking(mc);
+            pathStarted = false;
+            repositionExcludeCurrent = true;
+            phase = Phase.WALKING;
+            return Status.RUNNING;
+        }
+        InputOverrideHandler.AimHit aim = precomputedAim != null
+                ? precomputedAim
+                : InputOverrideHandler.findReachableBlockHit(mc, pos);
+        if (aim == null || aim.hit == null
+                || aim.hit.blockX != pos.x || aim.hit.blockY != pos.y || aim.hit.blockZ != pos.z) {
+            stopBreaking(mc);
+            pathStarted = false;
+            phase = Phase.WALKING;
+            return Status.RUNNING;
+        }
+
+        // Live over-speed / instant-break check:
+        // 1) True 1-tick instant break (liveRel >= 1.0F, e.g. Vajra, Eff-V + Haste II on soft blocks):
+        //    NEVER press CLICK_LEFT! Send ONE coordinate-locked clickBlock(pos) and enter WAIT_INSTANT_SETTLE
+        //    so zero packets can ever bleed into adjacent or behind blocks!
+        EntityPlayerSP player = mc.thePlayer;
+        float liveRel = blk.getPlayerRelativeBlockHardness(player, mc.theWorld, pos.x, pos.y, pos.z);
+        if (liveRel >= 1.0F) {
+            BaritoneEngine.get().input().setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
+            player.rotationYaw = aim.rotation.yaw;
+            player.rotationPitch = aim.rotation.pitch;
+            if (mc.getNetHandler() != null) {
+                mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
+                        aim.rotation.yaw, aim.rotation.pitch, player.onGround));
+            }
+            mc.playerController.clickBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
+            player.swingItem();
+            instantSettleTicks = 0;
+            phase = Phase.WAIT_INSTANT_SETTLE;
+            return Status.RUNNING;
+        }
+
+        // 2) Multi-tick breaking (0 < liveRel < 1.0F, e.g. GT Wrench, Drills, Pickaxes, Wood):
+        //    - When 3D Builder / Commander GUI is open, RTS external camera is active, or window is unfocused,
+        //      MC 1.7.10 skips func_147115_a() and entityRenderer.getMouseOver() raycasts from the sky camera!
+        //      Drive legit Survival playerController.clickBlock / onPlayerDamageBlock directly with strict
+        //      coordinate lock on (pos.x, pos.y, pos.z) and synced C05PacketPlayerLook.
+        //    - Otherwise in normal first-person focus, lock rotation, verify mc.objectMouseOver == pos, and
+        //      hold CLICK_LEFT (released immediately on Phase.START when isAir==true -> 0 collateral damage).
+        InputOverrideHandler in = BaritoneEngine.get().input();
+        in.setLookTarget(aim.rotation, false);
+        player.rotationYaw = aim.rotation.yaw;
+        player.rotationPitch = aim.rotation.pitch;
+        boolean directControllerMode = com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(
+                mc.currentScreen != null,
+                mc.renderViewEntity != player,
+                mc.inGameHasFocus);
+        if (directControllerMode) {
+            in.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
+            if ((!startedDamagePacket || (mineTicks % 4 == 0)) && mc.getNetHandler() != null) {
+                mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
+                        aim.rotation.yaw, aim.rotation.pitch, player.onGround));
+            }
+            if (!startedDamagePacket) {
+                mc.playerController.clickBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
+                startedDamagePacket = true;
+            } else {
+                mc.playerController.onPlayerDamageBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
+            }
+            player.swingItem();
+            return Status.RUNNING;
+        }
+        if (mc.entityRenderer != null) {
+            mc.entityRenderer.getMouseOver(1.0F);
+        }
+        net.minecraft.util.MovingObjectPosition mop = mc.objectMouseOver;
+        boolean crosshairLocked = mop != null
+                && mop.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK
+                && mop.blockX == pos.x && mop.blockY == pos.y && mop.blockZ == pos.z;
+        if (crosshairLocked) {
+            in.setInput(InputOverrideHandler.Input.CLICK_LEFT, true);
+        } else {
+            in.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
         }
         return Status.RUNNING;
     }

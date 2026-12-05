@@ -14,11 +14,49 @@ import java.util.Objects;
 public final class WorldStation {
     /** Virtual station coordinates for the player's carried linked AE2 Wireless Terminal (zero walk distance!). */
     public static final BlockPos3 AE2_WIRELESS_POS = new BlockPos3(0, -1000, 0);
+    /** Sentinel Y coordinate for virtual carried/worn backpacks (zero walk distance, Bug #14). */
+    public static final int VIRTUAL_BACKPACK_Y = -1100;
+
+    /**
+     * Pure-Java headless-testable Steam machine usability rule (Bugs #18 &amp; #19):
+     * a placed Bronze/Steel Steam Alloy Smelter or Forge Hammer is ONLY disabled when explicitly confirmed
+     * unpressurized/paused/vent-blocked — NEVER merely because continuous boiler L/t &lt; 32/64 L/t!
+     */
+    public static boolean isSteamMachineUnderpoweredPure(WorldStation st, int ratedSteamGenLt,
+                                                         java.util.Set<BlockPos3> unpressurizedSteamMachines) {
+        if (st == null) return false;
+        if (!st.isBronzeSteam() && !st.isHighPressureSteam()) return false;
+        return unpressurizedSteamMachines != null && unpressurizedSteamMachines.contains(st.pos);
+    }
+
+    public static boolean isVirtualBackpackPos(BlockPos3 pos) {
+        return pos != null && pos.y == VIRTUAL_BACKPACK_Y;
+    }
+
+    /**
+     * True for carried/worn zero-walk virtual storage coordinates: linked AE2 Wireless Terminal ({@code y = -1000})
+     * and carried/worn Backpacks ({@code y = -1100}). Pure-Java safe (zero Minecraft class references).
+     */
+    public static boolean isZeroWalkVirtualStorage(BlockPos3 pos) {
+        return AE2_WIRELESS_POS.equals(pos) || (pos != null && pos.y == VIRTUAL_BACKPACK_Y);
+    }
 
     public static double effectiveStorageDistSq(BlockPos3 pos, BlockPos3 origin) {
-        if (pos == null || origin == null) return Double.MAX_VALUE;
-        if (AE2_WIRELESS_POS.equals(pos)) return 0.0;
+        if (pos == null) return Double.MAX_VALUE;
+        if (isZeroWalkVirtualStorage(pos)) return 0.0;
+        if (origin == null) return Double.MAX_VALUE;
         return pos.distSq(origin);
+    }
+
+    /** Computes overclock-adjusted processing duration in ticks when running on {@code station}. */
+    public static int estimateDurationTicksOn(WorldStation station, int recipeDurationTicks, int recipeMinTier, int batches) {
+        int base = Math.max(1, recipeDurationTicks);
+        int stationTier = (station != null && station.tier > 0) ? station.tier : recipeMinTier;
+        int overclocks = Math.max(0, stationTier - Math.max(1, recipeMinTier));
+        int divisor = 1 << Math.min(4, overclocks);
+        int perBatch = Math.max(1, base / divisor);
+        long total = (long) perBatch * Math.max(1, batches);
+        return (int) Math.min(Integer.MAX_VALUE, total);
     }
 
     public final BlockPos3 pos;

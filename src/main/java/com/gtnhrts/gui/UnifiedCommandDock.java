@@ -264,6 +264,9 @@ public final class UnifiedCommandDock {
         }
     }
 
+    private int cachedStationCount = 0;
+    private long lastStationCountMs = 0L;
+
     public void renderTooltips(int drawX, int drawY) {
         // Legacy embedded commander tooltips removed — TRM-UI LiquidCommanderScreen renders its own crisp tooltips.
     }
@@ -279,7 +282,12 @@ public final class UnifiedCommandDock {
         int pad = ultraCompact ? 4 : (compact ? 6 : 10);
 
         int qSize = ProductionQueue.get().size();
-        int stCount = StationRegistry.get().getStations().size();
+        long now = System.currentTimeMillis();
+        if (now - lastStationCountMs >= 250L) {
+            lastStationCountMs = now;
+            cachedStationCount = StationRegistry.get().getEffectiveStationCount();
+        }
+        int stCount = cachedStationCount;
 
         x = addChip(font, x, y, h, pad, DockTab.WORLD,
                 RtsI18n.tr("gtnhrts.dock.tab.world", "World")) + gap;

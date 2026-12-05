@@ -38,10 +38,23 @@ public final class ActiveMachineRun {
     public int chancedLocalRetries;
     /** Optional bound ProductionLine (SINGLE_MACHINE_PROXY, BLACK_BOX, or PASSIVE) for explicit-port routing. */
     public com.gtnhrts.lines.ProductionLine boundLine;
+    /** Number of complete recipe batches already enqueued into VirtualMachineShadow across feed/top-up visits. */
+    public int fedShadowBatches;
     /** 4-tier adaptive zero-timer harvest tracker (used by BLACK_BOX and PASSIVE production lines). */
     public com.gtnhrts.lines.AdaptiveHarvestTracker harvestTracker;
     /** Baseline output port counts captured prior to feeding a BLACK_BOX/PASSIVE line. */
     public final Map<com.gtnhrts.baritone.api.BlockPos3, Integer> baselineOutputSnapshot = new LinkedHashMap<>();
+
+    /**
+     * Pure-Java solid singleblock early-completion &amp; stack-full check:
+     * visits immediately when output slots hold {@code >= neededRem} OR when a multi-stack stage
+     * ({@code expectedOutputCount > 64}) has filled a full stack ({@code >= 64}) in output slots.
+     */
+    public static boolean shouldVisitForSolidOutputSlot(int inOut, int neededRem, int expectedOutputCount, long sinceVisit) {
+        return sinceVisit >= 40L
+                && neededRem > 0
+                && (inOut >= neededRem || (expectedOutputCount > 64 && inOut >= 64));
+    }
 
     public ActiveMachineRun(ProductionPlan.PlannedStage stage, long nowTick) {
         this(stage, stage.station, nowTick);
@@ -110,6 +123,24 @@ public final class ActiveMachineRun {
         }
     }
 
+    /** Overclock-adjusted runtime estimate on the dynamically assigned station (honors higher-tier parallel peers). */
+    public int estimatedAssignedDurationTicks() {
+        if (stage == null) return 20;
+        if (assignedStation != null && assignedStation.tier > 0) {
+            return WorldStation.estimateDurationTicksOn(
+                    assignedStation, stage.recipe.durationTicks, stage.recipe.minTier, stage.batches);
+        }
+        return stage.estimatedDurationTicks();
+    }
+
+    /** Estimates remaining processing ticks for furnace/machine suspend countdowns (Bug #15). */
+    public long estimateRemainingTicks(long nowTick) {
+        if (stage == null) return 0L;
+        long totalEst = Math.max(20L, estimatedAssignedDurationTicks());
+        long elapsed = Math.max(0L, nowTick - loadedAtTick);
+        return Math.max(0L, totalEst - elapsed);
+    }
+
     /**
      * Returns true when this asynchronously running station should be visited to collect finished outputs
      * or top up partial inputs.
@@ -133,17 +164,17 @@ public final class ActiveMachineRun {
         }
         // 2. Machine isn't active (either finished very quickly before first observation, or idle/needs check)
         if (!active) {
-            int expected = stage != null ? stage.estimatedDurationTicks() : 30;
+            int expected = stage != null ? estimatedAssignedDurationTicks() : 30;
             int waitIdle = Math.max(25, Math.min(80, expected + 10));
             if (sinceVisit >= waitIdle) {
                 return true;
             }
         }
         // 3. Machine still needs more inputs (multi-stack or multi-tank batch):
-        //    - Solid inputs: wait until machine finishes current stack (!active) so we never interrupt mid-work!
+        //    - Solid inputs: wait until machine finishes current stack (!active) AND server had >=25 ticks to start ticking!
         //    - Fluid inputs: allow refilling tank every 15s (300 ticks) if tank is smaller than total fluid needed.
         if (hasRemainingInputsToLoad()) {
-            if (!active) return true;
+            if (!active && sinceVisit >= (sawActive ? 5 : 25)) return true;
             boolean hasFluidRem = false;
             for (int v : remainingFluidsToLoad.values()) {
                 if (v > 0) { hasFluidRem = true; break; }
@@ -166,18 +197,17 @@ public final class ActiveMachineRun {
                 }
             }
         }
-        // 4b. Bug #108: Early solid collection for over-provisioned chanced stages (<100%):
-        //     the moment output slots hold >= neededRem (e.g. Gallium Dust dropped on batch #2 of 16),
-        //     collect immediately instead of waiting for all remaining surplus batches!
+        // 4b. Early solid collection & >64 output-slot full guard across ALL solid GT_SINGLEBLOCK stages:
+        //     collect immediately once output slots hold >= neededRem OR when a >64 batch fills a 64-stack!
         if (stage != null && !stage.recipe.primaryOutput.isFluid()
-                && stage.recipe.outputChance < 10000
+                && !stage.recipe.primaryOutput.isSmelteryFluid()
                 && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK
                 && sinceVisit >= 40) {
             int neededRem = stage.expectedOutputCount - collectedOutput;
             if (neededRem > 0) {
                 int inOut = GtMachineInspector.getSingleblockOutputItemCount(
                         mc.theWorld, assignedStation.pos, stage.recipe.primaryOutput);
-                if (inOut >= neededRem) {
+                if (shouldVisitForSolidOutputSlot(inOut, neededRem, stage.expectedOutputCount, sinceVisit)) {
                     return true;
                 }
             }
@@ -186,6 +216,34 @@ public final class ActiveMachineRun {
         if (stage != null && stage.recipe.primaryOutput.isFluid()
                 && stage.expectedOutputCount > 16000 && sinceVisit >= 600) {
             return true;
+        }
+        return false;
+    }
+
+    /**
+     * Returns true when this running stage can be collected immediately with zero inline wait
+     * (zero remaining inputs to load, ready for visit, and either finished working, ready on a
+     * {@code ProductionLine}, or a {@code GT_SINGLEBLOCK} whose output already satisfies remaining demand / full stack).
+     */
+    public boolean isReadyToCollectNow(Minecraft mc, long nowTick) {
+        if (hasRemainingInputsToLoad()) return false;
+        if (!isReadyForVisit(mc, nowTick)) return false;
+        if (boundLine != null) return true;
+        if (!isWorkingInWorld(mc)) return true;
+        if (stage != null && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK
+                && mc != null && mc.theWorld != null) {
+            int neededRem = stage.expectedOutputCount - collectedOutput;
+            if (neededRem <= 0) return true;
+            if (stage.recipe.primaryOutput.isFluid()) {
+                int inTank = GtMachineInspector.getSingleblockOutputFluidAmount(
+                        mc.theWorld, assignedStation.pos, stage.recipe.primaryOutput.getFluidName());
+                return inTank >= neededRem;
+            }
+            if (!stage.recipe.primaryOutput.isSmelteryFluid()) {
+                int inOut = GtMachineInspector.getSingleblockOutputItemCount(
+                        mc.theWorld, assignedStation.pos, stage.recipe.primaryOutput);
+                return shouldVisitForSolidOutputSlot(inOut, neededRem, stage.expectedOutputCount, nowTick - lastVisitTick);
+            }
         }
         return false;
     }

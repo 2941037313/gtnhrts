@@ -500,7 +500,11 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
             this.legacyDragLastY = Double.NaN;
         }
         // Forward to GuiContainer.mouseMovedOrUp so NEI's overrideMouseUp -> NeiBridge.onMouseUp fires!
-        if (!this.blueprintNameWindowPanel.isOpen()) {
+        // Bug #17: Guard against accidental -999 cursor drop when headless background crafting holds a stack.
+        boolean headlessCursorBusy = com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(this.mc)
+                && this.mc != null && this.mc.thePlayer != null
+                && this.mc.thePlayer.inventory.getItemStack() != null;
+        if (!this.blueprintNameWindowPanel.isOpen() && !headlessCursorBusy) {
             super.mouseMovedOrUp(mouseX, mouseY, button);
         }
     }
@@ -564,7 +568,7 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
             // still allow mouse wheel zoom, ignore stray click/move events during grab.
             int wheel = Mouse.getEventDWheel();
             if (wheel != 0) {
-                this.controller.queueScroll(wheel > 0 ? 1.0D : -1.0D);
+                this.controller.queueScroll(com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(wheel));
             }
             return;
         }
@@ -573,7 +577,7 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
         if (wheel != 0) {
             int x = Mouse.getEventX() * this.width / Math.max(1, this.mc.displayWidth);
             int y = this.height - Mouse.getEventY() * this.height / Math.max(1, this.mc.displayHeight) - 1;
-            mouseScrolled(x, y, 0.0D, wheel > 0 ? 1.0D : -1.0D);
+            mouseScrolled(x, y, 0.0D, com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(wheel));
         }
     }
 
@@ -586,12 +590,31 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
     }
     @Override
     protected void keyTyped(char typedChar, int keyCode) {
-        // When NEI's search bar is focused, never hijack keystrokes for RTS hotkeys.
-        if (com.gtnhrts.nei.NeiBridge.isSearchFieldFocused()) {
+        // When any NEI text field (search or quantity) is focused, Esc unfocuses NEI instead of closing BuilderScreen!
+        if (com.gtnhrts.nei.NeiBridge.isAnyTextFieldFocused()) {
+            if (keyCode == Keyboard.KEY_ESCAPE) {
+                com.gtnhrts.nei.NeiBridge.clearNeiTextFocus();
+                return;
+            }
             super.keyTyped(typedChar, keyCode);
             return;
         }
         if (!this.blueprintNameWindowPanel.isOpen() && this.builder3dHud.keyTyped(typedChar, keyCode)) {
+            return;
+        }
+        // Pressing [P] / [Shift+P] inside 3D Builder pauses/resumes or emergency-stops automation!
+        int stopKey = com.gtnhrts.client.RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
+        if (!isSearchFocused() && stopKey != Keyboard.KEY_NONE && keyCode == stopKey) {
+            if (net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
+                com.gtnhrts.execution.TaskManager.get().stopAll(true);
+                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已强制停止", "err");
+                this.builder3dHud.showToast("已强制停止全部自动化任务");
+            } else {
+                String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
+                if (msg != null && !msg.isEmpty()) {
+                    this.builder3dHud.showToast(msg);
+                }
+            }
             return;
         }
         // Pressing [B] inside 3D Builder returns cleanly to the TRM-UI Commander Console!
@@ -618,10 +641,11 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
     }
     @Override
     public void handleKeyboardInput() {
-        int keyCode = Keyboard.getEventKey() == Keyboard.KEY_NONE
-                ? Keyboard.getEventCharacter() + 256
-                : Keyboard.getEventKey();
-        if (Keyboard.getEventKeyState()) {
+        int rawKey = Keyboard.getEventKey();
+        char rawChar = Keyboard.getEventCharacter();
+        int keyCode = rawKey == Keyboard.KEY_NONE ? rawChar + 256 : rawKey;
+        if (Keyboard.getEventKeyState()
+                || (rawKey == Keyboard.KEY_NONE && Character.isDefined(rawChar) && rawChar != '\0')) {
             super.handleKeyboardInput();
         } else {
             keyReleased(keyCode, 0, 0);
@@ -719,6 +743,46 @@ static boolean hasRecipeViewerLoaded() {
         RtsCullingClientState.syncForCurrentWorld();
         RtsCullingClientState.setActiveManager(this.cullingManager);
         return this.cullingManager.addBoxDirect(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /** Returns all currently active 3D culling boxes (Bug #16: per-region restore). */
+    public java.util.List<com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox> getCullingBoxes() {
+        return new java.util.ArrayList<>(this.cullingManager.boxes());
+    }
+
+    /** Removes a single culling box by ID and rebuilds only its affected chunks (Bug #16). */
+    public boolean removeCullingBox(int boxId) {
+        boolean removed = this.cullingManager.removeBoxById(boxId);
+        com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingManager activeMgr =
+                RtsCullingClientState.activeManager();
+        if (!removed && activeMgr != null && activeMgr != this.cullingManager) {
+            removed = activeMgr.removeBoxById(boxId);
+        }
+        return removed;
+    }
+
+    /** Reveals a single hidden block inside any culling box under the cursor (Bug #16). */
+    public BlockPos revealCulledBlockAtCursor() {
+        RayTraceResult hit = this.cursorPicker.pickBlockHitIgnoringRangeCulling(false);
+        if (hit == null || hit.getBlockPos() == null) return null;
+        BlockPos pos = hit.getBlockPos();
+        if (!this.cullingManager.shouldCullWorldBlock(pos.getX(), pos.getY(), pos.getZ())) return null;
+        this.cullingManager.revealWorldBlock(pos);
+        com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingManager activeMgr =
+                RtsCullingClientState.activeManager();
+        if (activeMgr != null && activeMgr != this.cullingManager) {
+            activeMgr.revealWorldBlock(pos);
+        }
+        return pos;
+    }
+
+    /** Picks the nearest hidden culling box under the current 3D cursor ray (Bug #16). */
+    public com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox pickCullingBoxAtCursor() {
+        if (this.mc == null || this.mc.renderViewEntity == null) return null;
+        com.rtsbuilding.rtsbuilding.platform.math.Vec3d origin = this.cursorPicker.currentRayOrigin();
+        com.rtsbuilding.rtsbuilding.platform.math.Vec3d dir = this.cursorPicker.computeCursorRayDirection();
+        if (origin == null || dir == null) return null;
+        return this.cullingManager.pickBoxAtRay(origin, dir, 128.0D);
     }
 
     /** Returns the number of currently active 3D culling boxes in this world/dimension. */

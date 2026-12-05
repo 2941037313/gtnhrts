@@ -10,6 +10,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.inventory.IInventory;
+import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraftforge.client.event.GuiScreenEvent;
@@ -21,6 +23,7 @@ import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
@@ -37,10 +40,12 @@ public final class Tc4ResearchAutoController {
     private static final Tc4ResearchAutoController INSTANCE = new Tc4ResearchAutoController();
     private static final int SOLVE_BUTTON_ID = 94741;
 
-    private static boolean reflectInit;
-    private static boolean tc4Available;
+    private static final Object REFLECT_LOCK = new Object();
+    private static volatile boolean reflectInit;
+    private static volatile boolean tc4Available;
     private static Class<?> clsGuiResearchTable;
     private static Class<?> clsAspect;
+    private static Class<?> clsScribeTools;
     private static Field fGuiNote;
     private static Field fGuiTile;
     private static Field fNoteHexes;
@@ -51,6 +56,11 @@ public final class Tc4ResearchAutoController {
     private static Field fEntryAspect;
     private static Field fEntryType;
     private static Field fAspectMap;
+    private static Field fAspectListMap;
+    private static Field fTableBonusAspects;
+    private static Field fTcProxy;
+    private static volatile Field fProxyPlayerKnowledge;
+    private static volatile Method mGetAspectsDiscovered;
     private static Method mAspectGetTag;
     private static Method mAspectGetComponents;
     private static SimpleNetworkWrapper tcPacketHandler;
@@ -77,45 +87,67 @@ public final class Tc4ResearchAutoController {
 
     private static void initReflection() {
         if (reflectInit) return;
-        reflectInit = true;
-        try {
-            clsGuiResearchTable = Class.forName("thaumcraft.client.gui.GuiResearchTable");
-            clsAspect = Class.forName("thaumcraft.api.aspects.Aspect");
-            fGuiNote = clsGuiResearchTable.getDeclaredField("note");
-            fGuiNote.setAccessible(true);
-            fGuiTile = clsGuiResearchTable.getDeclaredField("tileEntity");
-            fGuiTile.setAccessible(true);
+        synchronized (REFLECT_LOCK) {
+            if (reflectInit) return;
+            try {
+                clsGuiResearchTable = Class.forName("thaumcraft.client.gui.GuiResearchTable");
+                clsAspect = Class.forName("thaumcraft.api.aspects.Aspect");
+                try {
+                    clsScribeTools = Class.forName("thaumcraft.api.IScribeTools");
+                } catch (Throwable ignored) {
+                    clsScribeTools = null;
+                }
+                fGuiNote = clsGuiResearchTable.getDeclaredField("note");
+                fGuiNote.setAccessible(true);
+                fGuiTile = clsGuiResearchTable.getDeclaredField("tileEntity");
+                fGuiTile.setAccessible(true);
 
-            Class<?> clsNote = Class.forName("thaumcraft.common.lib.research.ResearchNoteData");
-            fNoteHexes = clsNote.getField("hexes");
-            fNoteHexEntries = clsNote.getField("hexEntries");
-            fNoteComplete = clsNote.getField("complete");
+                Class<?> clsNote = Class.forName("thaumcraft.common.lib.research.ResearchNoteData");
+                fNoteHexes = clsNote.getField("hexes");
+                fNoteHexEntries = clsNote.getField("hexEntries");
+                fNoteComplete = clsNote.getField("complete");
 
-            Class<?> clsHex = Class.forName("thaumcraft.common.lib.utils.HexUtils$Hex");
-            fHexQ = clsHex.getField("q");
-            fHexR = clsHex.getField("r");
+                Class<?> clsHex = Class.forName("thaumcraft.common.lib.utils.HexUtils$Hex");
+                fHexQ = clsHex.getField("q");
+                fHexR = clsHex.getField("r");
 
-            Class<?> clsHexEntry = Class.forName("thaumcraft.common.lib.research.ResearchManager$HexEntry");
-            fEntryAspect = clsHexEntry.getField("aspect");
-            fEntryType = clsHexEntry.getField("type");
+                Class<?> clsHexEntry = Class.forName("thaumcraft.common.lib.research.ResearchManager$HexEntry");
+                fEntryAspect = clsHexEntry.getField("aspect");
+                fEntryType = clsHexEntry.getField("type");
 
-            fAspectMap = clsAspect.getField("aspects");
-            mAspectGetTag = clsAspect.getMethod("getTag");
-            mAspectGetComponents = clsAspect.getMethod("getComponents");
+                fAspectMap = clsAspect.getField("aspects");
+                mAspectGetTag = clsAspect.getMethod("getTag");
+                mAspectGetComponents = clsAspect.getMethod("getComponents");
 
-            Class<?> clsPktHandler = Class.forName("thaumcraft.common.lib.network.PacketHandler");
-            tcPacketHandler = (SimpleNetworkWrapper) clsPktHandler.getField("INSTANCE").get(null);
+                try {
+                    Class<?> clsAspectList = Class.forName("thaumcraft.api.aspects.AspectList");
+                    fAspectListMap = clsAspectList.getField("aspects");
+                } catch (Throwable ignored) {}
+                try {
+                    Class<?> clsTable = Class.forName("thaumcraft.common.tiles.TileResearchTable");
+                    fTableBonusAspects = clsTable.getField("bonusAspects");
+                } catch (Throwable ignored) {}
+                try {
+                    Class<?> clsTc = Class.forName("thaumcraft.common.Thaumcraft");
+                    fTcProxy = clsTc.getField("proxy");
+                } catch (Throwable ignored) {}
 
-            Class<?> clsPlace = Class.forName("thaumcraft.common.lib.network.playerdata.PacketAspectPlaceToServer");
-            ctorPlacePkt = clsPlace.getConstructor(EntityPlayer.class, byte.class, byte.class,
-                    int.class, int.class, int.class, clsAspect);
+                Class<?> clsPktHandler = Class.forName("thaumcraft.common.lib.network.PacketHandler");
+                tcPacketHandler = (SimpleNetworkWrapper) clsPktHandler.getField("INSTANCE").get(null);
 
-            Class<?> clsCombine = Class.forName("thaumcraft.common.lib.network.playerdata.PacketAspectCombinationToServer");
-            ctorCombinePkt = clsCombine.getConstructor(EntityPlayer.class, int.class, int.class, int.class,
-                    clsAspect, clsAspect, boolean.class, boolean.class, boolean.class);
-            tc4Available = true;
-        } catch (Throwable ignored) {
-            tc4Available = false;
+                Class<?> clsPlace = Class.forName("thaumcraft.common.lib.network.playerdata.PacketAspectPlaceToServer");
+                ctorPlacePkt = clsPlace.getConstructor(EntityPlayer.class, byte.class, byte.class,
+                        int.class, int.class, int.class, clsAspect);
+
+                Class<?> clsCombine = Class.forName("thaumcraft.common.lib.network.playerdata.PacketAspectCombinationToServer");
+                ctorCombinePkt = clsCombine.getConstructor(EntityPlayer.class, int.class, int.class, int.class,
+                        clsAspect, clsAspect, boolean.class, boolean.class, boolean.class);
+                tc4Available = true;
+            } catch (Throwable ignored) {
+                tc4Available = false;
+            } finally {
+                reflectInit = true;
+            }
         }
     }
 
@@ -191,11 +223,24 @@ public final class Tc4ResearchAutoController {
         }
     }
 
+    private static boolean hasUsableScribeTools(TileEntity tableTe) {
+        if (!(tableTe instanceof IInventory)) return false;
+        ItemStack scribe = ((IInventory) tableTe).getStackInSlot(0);
+        if (scribe == null || scribe.getItem() == null || scribe.stackSize <= 0) return false;
+        if (clsScribeTools != null && !clsScribeTools.isInstance(scribe.getItem())) return false;
+        int maxDamage = scribe.getMaxDamage();
+        return maxDamage <= 0 || scribe.getItemDamage() < maxDamage;
+    }
+
     /** Solves the currently open Thaumcraft 4 Research Table note and queues official placement packets. */
     @SuppressWarnings("unchecked")
     public boolean solveOpenResearchTable(Minecraft mc) {
         initReflection();
         if (!tc4Available || mc == null || mc.thePlayer == null) return false;
+        if (isBusy()) {
+            lastStatus = "TC4 自动解题正在发包执行中，请稍候...";
+            return false;
+        }
         GuiScreen gui = mc.currentScreen;
         if (gui == null || !clsGuiResearchTable.isInstance(gui)) {
             lastStatus = "请先打开神秘时代研究台界面";
@@ -213,19 +258,15 @@ public final class Tc4ResearchAutoController {
                 lastStatus = "当前研究笔记已完成！";
                 return true;
             }
+            // Verify non-depleted IScribeTools in TileResearchTable slot 0 BEFORE consuming any aspects!
+            if (!hasUsableScribeTools(te)) {
+                lastStatus = "研究台缺少笔墨或墨水已耗尽，请先补充笔墨后再解题";
+                TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + lastStatus);
+                return false;
+            }
 
             Map<String, Object> allAspects = (Map<String, Object>) fAspectMap.get(null);
-            Tc4ResearchPuzzleSolver.AspectGraph graph = new Tc4ResearchPuzzleSolver.AspectGraph();
-            for (Map.Entry<String, Object> e : allAspects.entrySet()) {
-                Object asp = e.getValue();
-                String tag = (String) mAspectGetTag.invoke(asp);
-                Object[] comps = (Object[]) mAspectGetComponents.invoke(asp);
-                if (comps != null && comps.length == 2 && comps[0] != null && comps[1] != null) {
-                    graph.addAspect(tag, (String) mAspectGetTag.invoke(comps[0]), (String) mAspectGetTag.invoke(comps[1]));
-                } else {
-                    graph.addAspect(tag, null, null);
-                }
-            }
+            Tc4ResearchPuzzleSolver.AspectGraph graph = buildLiveAspectGraph();
 
             Map<String, Object> hexes = (Map<String, Object>) fNoteHexes.get(note);
             Map<String, Object> entries = (Map<String, Object>) fNoteHexEntries.get(note);
@@ -250,21 +291,28 @@ public final class Tc4ResearchAutoController {
                 board.put(coord, aspTag);
             }
 
-            Map<String, Integer> pool = readPlayerAspectPool(mc.thePlayer, te);
-            Tc4ResearchPuzzleSolver.SolveResult res = Tc4ResearchPuzzleSolver.solve(board, roots, graph, pool);
+            Map<String, Integer> playerPool = readPlayerDiscoveredPool(mc.thePlayer);
+            Map<String, Integer> bonusPool = readTableBonusPool(te);
+            Map<String, Integer> combinedPool = Tc4ResearchPuzzleSolver.mergeAspectPools(playerPool, bonusPool);
+
+            Tc4ResearchPuzzleSolver.SolveResult res = Tc4ResearchPuzzleSolver.solve(board, roots, graph, combinedPool);
             if (!res.solved) {
                 lastStatus = "TC4 自动解题失败: " + res.message;
                 TaskManager.sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + lastStatus);
                 return false;
             }
 
+            List<Tc4ResearchPuzzleSolver.CombinePacketPlan> combinePlans =
+                    Tc4ResearchPuzzleSolver.planCombinePacketFlags(res.combines, playerPool, bonusPool);
+
             pendingPackets.clear();
-            for (Tc4ResearchPuzzleSolver.CombineStep cs : res.combines) {
-                Object a1 = allAspects.get(cs.aspect1);
-                Object a2 = allAspects.get(cs.aspect2);
+            for (Tc4ResearchPuzzleSolver.CombinePacketPlan cp : combinePlans) {
+                Object a1 = allAspects.get(cp.step.aspect1);
+                Object a2 = allAspects.get(cp.step.aspect2);
                 if (a1 != null && a2 != null) {
                     pendingPackets.add(ctorCombinePkt.newInstance(
-                            mc.thePlayer, te.xCoord, te.yCoord, te.zCoord, a1, a2, false, false, true));
+                            mc.thePlayer, te.xCoord, te.yCoord, te.zCoord,
+                            a1, a2, cp.bonusAspect1, cp.bonusAspect2, true));
                 }
             }
             for (Tc4ResearchPuzzleSolver.PlaceStep ps : res.placements) {
@@ -287,36 +335,54 @@ public final class Tc4ResearchAutoController {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Integer> readPlayerAspectPool(EntityPlayer player, TileEntity tableTe) {
+    private static Map<String, Integer> readPlayerDiscoveredPool(EntityPlayer player) {
         Map<String, Integer> pool = new HashMap<>();
+        if (player == null || fTcProxy == null) return pool;
         try {
-            Class<?> tcCls = Class.forName("thaumcraft.common.Thaumcraft");
-            Object proxy = tcCls.getField("proxy").get(null);
-            Object pk = proxy.getClass().getField("playerKnowledge").get(proxy);
-            Object aspectList = pk.getClass().getMethod("getAspectsDiscovered", String.class)
-                    .invoke(pk, player.getCommandSenderName());
-            if (aspectList != null) {
-                Map<Object, Integer> map = (Map<Object, Integer>) aspectList.getClass().getField("aspects").get(aspectList);
-                for (Map.Entry<Object, Integer> e : map.entrySet()) {
-                    if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
-                        String tag = (String) mAspectGetTag.invoke(e.getKey());
-                        pool.merge(tag, e.getValue(), Integer::sum);
-                    }
-                }
+            Object proxy = fTcProxy.get(null);
+            if (proxy == null) return pool;
+            Field pkField = fProxyPlayerKnowledge;
+            if (pkField == null) {
+                pkField = proxy.getClass().getField("playerKnowledge");
+                fProxyPlayerKnowledge = pkField;
             }
-            // Add table bonus aspects stored in TileResearchTable.bonusAspects
-            Field fBonus = tableTe.getClass().getField("bonusAspects");
-            Object bonusList = fBonus.get(tableTe);
-            if (bonusList != null) {
-                Map<Object, Integer> bmap = (Map<Object, Integer>) bonusList.getClass().getField("aspects").get(bonusList);
-                for (Map.Entry<Object, Integer> e : bmap.entrySet()) {
-                    if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
-                        String tag = (String) mAspectGetTag.invoke(e.getKey());
-                        pool.merge(tag, e.getValue(), Integer::sum);
-                    }
-                }
+            Object pk = pkField.get(proxy);
+            if (pk == null) return pool;
+            Method discMethod = mGetAspectsDiscovered;
+            if (discMethod == null) {
+                discMethod = pk.getClass().getMethod("getAspectsDiscovered", String.class);
+                mGetAspectsDiscovered = discMethod;
             }
+            Object aspectList = discMethod.invoke(pk, player.getCommandSenderName());
+            extractAspectListInto(aspectList, pool);
         } catch (Throwable ignored) {}
         return pool;
+    }
+
+    private static Map<String, Integer> readTableBonusPool(TileEntity tableTe) {
+        Map<String, Integer> pool = new HashMap<>();
+        if (tableTe == null) return pool;
+        try {
+            Field bonusField = fTableBonusAspects != null ? fTableBonusAspects : tableTe.getClass().getField("bonusAspects");
+            if (fTableBonusAspects == null) fTableBonusAspects = bonusField;
+            Object bonusList = bonusField.get(tableTe);
+            extractAspectListInto(bonusList, pool);
+        } catch (Throwable ignored) {}
+        return pool;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void extractAspectListInto(Object aspectList, Map<String, Integer> target) throws Exception {
+        if (aspectList == null) return;
+        Field listField = fAspectListMap != null ? fAspectListMap : aspectList.getClass().getField("aspects");
+        if (fAspectListMap == null) fAspectListMap = listField;
+        Map<Object, Integer> map = (Map<Object, Integer>) listField.get(aspectList);
+        if (map == null) return;
+        for (Map.Entry<Object, Integer> e : map.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                String tag = (String) mAspectGetTag.invoke(e.getKey());
+                target.merge(tag, e.getValue(), Integer::sum);
+            }
+        }
     }
 }

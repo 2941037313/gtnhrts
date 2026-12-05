@@ -39,6 +39,25 @@ public final class Goals {
     }
 
     /**
+     * Pure idempotence check: true when BaritoneEngine is already calculating/pathing for an equal goal
+     * with identical break/place permissions, so redundant {@code setGoalAndPath} calls do not cancel &amp; restart A*.
+     */
+    public static boolean shouldKeepActiveSearch(Goal activeGoal,
+                                                 boolean activeBreak,
+                                                 boolean activePlace,
+                                                 boolean engineBusy,
+                                                 Goal requestedGoal,
+                                                 boolean requestedBreak,
+                                                 boolean requestedPlace) {
+        return engineBusy
+                && activeGoal != null
+                && requestedGoal != null
+                && activeBreak == requestedBreak
+                && activePlace == requestedPlace
+                && activeGoal.equals(requestedGoal);
+    }
+
+    /**
      * Stand within vanilla block-placement reach (<= 3.5 blocks) of {@code targetPos} while
      * strictly OUTSIDE {@code targetPos}'s column/hitbox so the player body never blocks placement.
      * When {@code preferredSide} is a horizontal facing, gently guides pathfinding toward that side
@@ -70,6 +89,23 @@ public final class Goals {
             int tx = this.x + (preferredSide.offsetY == 0 ? preferredSide.offsetX * 2 : 0);
             int tz = this.z + (preferredSide.offsetY == 0 ? preferredSide.offsetZ * 2 : 0);
             return blockHeuristic(tx - px, this.y - py, tz - pz);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof GoalPlaceBlock)) return false;
+            GoalPlaceBlock that = (GoalPlaceBlock) o;
+            return x == that.x && y == that.y && z == that.z && preferredSide == that.preferredSide;
+        }
+
+        @Override
+        public int hashCode() {
+            int result = x;
+            result = 31 * result + y;
+            result = 31 * result + z;
+            result = 31 * result + (preferredSide != null ? preferredSide.hashCode() : 0);
+            return result;
         }
 
         @Override
@@ -112,6 +148,19 @@ public final class Goals {
         }
 
         @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof GoalBlock)) return false;
+            GoalBlock that = (GoalBlock) o;
+            return x == that.x && y == that.y && z == that.z;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (31 * x + y) + z;
+        }
+
+        @Override
         public String toString() {
             return "GoalBlock(" + x + "," + y + "," + z + ")";
         }
@@ -139,6 +188,19 @@ public final class Goals {
         @Override
         public double heuristic(int x, int y, int z) {
             return blockHeuristic(this.x - x, this.y - y, this.z - z);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof GoalNear)) return false;
+            GoalNear that = (GoalNear) o;
+            return x == that.x && y == that.y && z == that.z && rangeSq == that.rangeSq;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (31 * (31 * x + y) + z) + rangeSq;
         }
 
         @Override
@@ -185,6 +247,19 @@ public final class Goals {
         }
 
         @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof GoalGetToBlock)) return false;
+            GoalGetToBlock that = (GoalGetToBlock) o;
+            return x == that.x && y == that.y && z == that.z;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (31 * x + y) + z ^ 0x5A3C9E11;
+        }
+
+        @Override
         public String toString() {
             return "GoalGetToBlock(" + x + "," + y + "," + z + ")";
         }
@@ -217,6 +292,19 @@ public final class Goals {
         }
 
         @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof GoalAdjacentBlock)) return false;
+            GoalAdjacentBlock that = (GoalAdjacentBlock) o;
+            return x == that.x && y == that.y && z == that.z;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (31 * x + y) + z ^ 0x3C6EF372;
+        }
+
+        @Override
         public String toString() {
             return "GoalAdjacentBlock(" + x + "," + y + "," + z + ")";
         }
@@ -239,23 +327,45 @@ public final class Goals {
         public double heuristic(int x, int y, int z) {
             return blockHeuristic(this.x - x, 0, this.z - z);
         }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof GoalXZ)) return false;
+            GoalXZ that = (GoalXZ) o;
+            return x == that.x && z == that.z;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * x + z;
+        }
+
+        @Override
+        public String toString() {
+            return "GoalXZ(" + x + "," + z + ")";
+        }
     }
 
     public static final class GoalComposite implements Goal {
         private final Goal[] goals;
 
         public GoalComposite(List<Goal> goals) {
-            this.goals = goals.toArray(new Goal[0]);
+            this.goals = goals != null ? goals.toArray(new Goal[0]) : new Goal[0];
         }
 
         public GoalComposite(Goal... goals) {
-            this.goals = goals;
+            this.goals = goals != null ? goals.clone() : new Goal[0];
+        }
+
+        public int size() {
+            return goals.length;
         }
 
         @Override
         public boolean isInGoal(int x, int y, int z) {
             for (Goal g : goals) {
-                if (g.isInGoal(x, y, z)) return true;
+                if (g != null && g.isInGoal(x, y, z)) return true;
             }
             return false;
         }
@@ -264,10 +374,29 @@ public final class Goals {
         public double heuristic(int x, int y, int z) {
             double min = Double.POSITIVE_INFINITY;
             for (Goal g : goals) {
+                if (g == null) continue;
                 double h = g.heuristic(x, y, z);
                 if (h < min) min = h;
             }
             return min;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof GoalComposite)) return false;
+            GoalComposite that = (GoalComposite) o;
+            return java.util.Arrays.equals(goals, that.goals);
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Arrays.hashCode(goals);
+        }
+
+        @Override
+        public String toString() {
+            return "GoalComposite" + java.util.Arrays.toString(goals);
         }
     }
 }

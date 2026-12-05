@@ -202,6 +202,19 @@ public final class RtsUiApi {
         return UiActionResult.ok("已停止所有自动化任务。");
     }
 
+    /** Non-destructive Pause <-> Resume toggle (matching hotkey [P]), preserving active jobs and running furnaces. */
+    public UiActionResult togglePauseOrStop() {
+        String msg = TaskManager.get().togglePauseOrStopFromHotkey();
+        if (msg == null || msg.isEmpty()) {
+            return UiActionResult.fail("IDLE", "当前无运行或待产任务。");
+        }
+        return UiActionResult.ok(msg);
+    }
+
+    public boolean hasPausedOrSuspendedJob() {
+        return TaskManager.get().hasPausedOrSuspendedJob();
+    }
+
     public boolean hasRecoverableJob() {
         return TaskManager.get().hasRecoverableJob();
     }
@@ -228,7 +241,18 @@ public final class RtsUiApi {
         int dim = inWorld ? WorldNavUiApi.get().getCurrentDimensionId() : 0;
         TaskManager tm = TaskManager.get();
         ProductionJob job = tm.getActiveJob();
-        String jobSummary = job != null ? job.getCurrentStepText() : "";
+        String jobSummary = "";
+        if (job != null) {
+            if (job.isFurnaceReadyForResume()) {
+                jobSummary = "烧制完成待继续 · " + job.getCurrentStepText();
+            } else if (job.isFurnaceSuspended()) {
+                jobSummary = "等待烧制中 · " + job.getCurrentStepText();
+            } else if (job.isUserPaused()) {
+                jobSummary = "已暂停 · " + job.getCurrentStepText();
+            } else {
+                jobSummary = job.getCurrentStepText();
+            }
+        }
         AiAgentController ai = AiAgentController.get();
         boolean recoverable = tm.hasRecoverableJob();
         return new GlobalStatusSnapshot(

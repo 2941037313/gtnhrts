@@ -109,6 +109,9 @@ public final class CraftingUiApi {
         public final int totalStages;
         public final int runningMachineCount;
         public final boolean pauseNewDispatches;
+        public final boolean userPaused;
+        public final boolean furnaceSuspended;
+        public final boolean furnaceReadyForResume;
         public final String failureReason;
         public final ProductionPlan plan;
 
@@ -123,6 +126,25 @@ public final class CraftingUiApi {
                                  boolean pauseNewDispatches,
                                  String failureReason,
                                  ProductionPlan plan) {
+            this(active, state, targetName, targetCount, currentStepText, completedStages,
+                    totalStages, runningMachineCount, pauseNewDispatches, false, false, false,
+                    failureReason, plan);
+        }
+
+        public ActiveJobSnapshot(boolean active,
+                                 ProductionJob.State state,
+                                 String targetName,
+                                 int targetCount,
+                                 String currentStepText,
+                                 int completedStages,
+                                 int totalStages,
+                                 int runningMachineCount,
+                                 boolean pauseNewDispatches,
+                                 boolean userPaused,
+                                 boolean furnaceSuspended,
+                                 boolean furnaceReadyForResume,
+                                 String failureReason,
+                                 ProductionPlan plan) {
             this.active = active;
             this.state = state;
             this.targetName = targetName != null ? targetName : "";
@@ -132,12 +154,19 @@ public final class CraftingUiApi {
             this.totalStages = totalStages;
             this.runningMachineCount = runningMachineCount;
             this.pauseNewDispatches = pauseNewDispatches;
+            this.userPaused = userPaused;
+            this.furnaceSuspended = furnaceSuspended;
+            this.furnaceReadyForResume = furnaceReadyForResume;
             this.failureReason = failureReason != null ? failureReason : "";
             this.plan = plan;
         }
 
+        public boolean isPausedOrSuspended() {
+            return active && (userPaused || furnaceSuspended);
+        }
+
         public static ActiveJobSnapshot idle() {
-            return new ActiveJobSnapshot(false, null, "", 0, "", 0, 0, 0, false, "", null);
+            return new ActiveJobSnapshot(false, null, "", 0, "", 0, 0, 0, false, false, false, false, "", null);
         }
     }
 
@@ -371,6 +400,9 @@ public final class CraftingUiApi {
                 plan != null ? plan.stages.size() : 0,
                 job.getRunningMachineCount(),
                 job.isPauseNewDispatches(),
+                job.isUserPaused(),
+                job.isFurnaceSuspended(),
+                job.isFurnaceReadyForResume(),
                 job.getFailureReason(),
                 plan);
     }

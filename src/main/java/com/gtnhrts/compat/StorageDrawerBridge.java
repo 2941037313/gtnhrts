@@ -15,6 +15,7 @@ import net.minecraft.world.World;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Soft-reflection bridge for Storage Drawers (GTNH 2.9.0 / StorageDrawers 2.2.x).
@@ -37,8 +38,20 @@ public final class StorageDrawerBridge {
         }
     }
 
-    private static boolean initialized;
-    private static boolean available;
+    private static final float[][] UV_CANDIDATES = {
+            {0.5F, 0.5F},
+            {0.25F, 0.75F},
+            {0.75F, 0.75F},
+            {0.25F, 0.25F},
+            {0.75F, 0.25F},
+            {0.5F, 0.75F},
+            {0.5F, 0.25F}
+    };
+
+    private static final ConcurrentHashMap<Class<?>, Boolean> CTRL_OR_SLAVE_CLASS_CACHE = new ConcurrentHashMap<>();
+
+    private static volatile boolean initialized;
+    private static volatile boolean available;
 
     private static Class<?> clsTileDrawers;
     private static Class<?> clsBlockDrawers;
@@ -52,54 +65,71 @@ public final class StorageDrawerBridge {
     private static Method mGetStoredItemCount;
     private static Method mIsVendingUnlimited;
     private static Method mGetDrawerSlot;
+    private static int drawerSlotParamCount;
     private static SimpleNetworkWrapper sdNetwork;
     private static Constructor<?> ctorBlockClickMessage;
 
     private StorageDrawerBridge() {}
 
+    static boolean isControllerOrSlaveClass(Class<?> cls) {
+        if (cls == null) return false;
+        Boolean cached = CTRL_OR_SLAVE_CLASS_CACHE.get(cls);
+        if (cached != null) return cached;
+        String n = cls.getName();
+        boolean match = n.contains("storagedrawers") && (n.contains("Controller") || n.contains("Slave"));
+        CTRL_OR_SLAVE_CLASS_CACHE.putIfAbsent(cls, match);
+        return match;
+    }
+
     private static void init() {
         if (initialized) return;
-        initialized = true;
-        try {
-            clsIDrawerGroup = Class.forName("com.jaquadro.minecraft.storagedrawers.api.storage.IDrawerGroup");
-            clsTileDrawers = Class.forName("com.jaquadro.minecraft.storagedrawers.block.tile.TileEntityDrawers");
-            clsBlockDrawers = Class.forName("com.jaquadro.minecraft.storagedrawers.block.BlockDrawers");
-            Class<?> clsIDrawer = Class.forName("com.jaquadro.minecraft.storagedrawers.api.storage.IDrawer");
+        synchronized (StorageDrawerBridge.class) {
+            if (initialized) return;
+            try {
+                clsIDrawerGroup = Class.forName("com.jaquadro.minecraft.storagedrawers.api.storage.IDrawerGroup");
+                clsTileDrawers = Class.forName("com.jaquadro.minecraft.storagedrawers.block.tile.TileEntityDrawers");
+                clsBlockDrawers = Class.forName("com.jaquadro.minecraft.storagedrawers.block.BlockDrawers");
+                Class<?> clsIDrawer = Class.forName("com.jaquadro.minecraft.storagedrawers.api.storage.IDrawer");
 
-            mGetDrawerCount = clsIDrawerGroup.getMethod("getDrawerCount");
-            mGetDrawer = clsIDrawerGroup.getMethod("getDrawer", int.class);
-            try {
-                mIsDrawerEnabled = clsIDrawerGroup.getMethod("isDrawerEnabled", int.class);
-            } catch (NoSuchMethodException ignored) {}
-            mGetDirection = clsTileDrawers.getMethod("getDirection");
-            try {
-                mGetRotation = clsTileDrawers.getMethod("getRotation");
-            } catch (NoSuchMethodException ignored) {}
-            mGetStoredItemPrototype = clsIDrawer.getMethod("getStoredItemPrototype");
-            mGetStoredItemCount = clsIDrawer.getMethod("getStoredItemCount");
-            try {
-                mIsVendingUnlimited = clsIDrawer.getMethod("isVendingUnlimited");
-            } catch (NoSuchMethodException ignored) {}
-            try {
-                mGetDrawerSlot = clsBlockDrawers.getMethod("getDrawerSlot", int.class, int.class, float.class, float.class, float.class);
-            } catch (NoSuchMethodException e) {
-                mGetDrawerSlot = clsBlockDrawers.getMethod("getDrawerSlot", int.class, float.class, float.class, float.class);
-            }
+                mGetDrawerCount = clsIDrawerGroup.getMethod("getDrawerCount");
+                mGetDrawer = clsIDrawerGroup.getMethod("getDrawer", int.class);
+                try {
+                    mIsDrawerEnabled = clsIDrawerGroup.getMethod("isDrawerEnabled", int.class);
+                } catch (NoSuchMethodException ignored) {}
+                mGetDirection = clsTileDrawers.getMethod("getDirection");
+                try {
+                    mGetRotation = clsTileDrawers.getMethod("getRotation");
+                } catch (NoSuchMethodException ignored) {}
+                mGetStoredItemPrototype = clsIDrawer.getMethod("getStoredItemPrototype");
+                mGetStoredItemCount = clsIDrawer.getMethod("getStoredItemCount");
+                try {
+                    mIsVendingUnlimited = clsIDrawer.getMethod("isVendingUnlimited");
+                } catch (NoSuchMethodException ignored) {}
+                try {
+                    mGetDrawerSlot = clsBlockDrawers.getMethod("getDrawerSlot", int.class, int.class, float.class, float.class, float.class);
+                    drawerSlotParamCount = 5;
+                } catch (NoSuchMethodException e) {
+                    mGetDrawerSlot = clsBlockDrawers.getMethod("getDrawerSlot", int.class, float.class, float.class, float.class);
+                    drawerSlotParamCount = 4;
+                }
 
-            Class<?> clsSD = Class.forName("com.jaquadro.minecraft.storagedrawers.StorageDrawers");
-            Field fNet = clsSD.getField("network");
-            Object netObj = fNet.get(null);
-            if (netObj instanceof SimpleNetworkWrapper) {
-                sdNetwork = (SimpleNetworkWrapper) netObj;
+                Class<?> clsSD = Class.forName("com.jaquadro.minecraft.storagedrawers.StorageDrawers");
+                Field fNet = clsSD.getField("network");
+                Object netObj = fNet.get(null);
+                if (netObj instanceof SimpleNetworkWrapper) {
+                    sdNetwork = (SimpleNetworkWrapper) netObj;
+                }
+                Class<?> clsMsg = Class.forName("com.jaquadro.minecraft.storagedrawers.network.BlockClickMessage");
+                ctorBlockClickMessage = clsMsg.getConstructor(
+                        int.class, int.class, int.class, int.class,
+                        float.class, float.class, float.class,
+                        boolean.class, boolean.class);
+                available = true;
+            } catch (Throwable t) {
+                available = false;
+            } finally {
+                initialized = true;
             }
-            Class<?> clsMsg = Class.forName("com.jaquadro.minecraft.storagedrawers.network.BlockClickMessage");
-            ctorBlockClickMessage = clsMsg.getConstructor(
-                    int.class, int.class, int.class, int.class,
-                    float.class, float.class, float.class,
-                    boolean.class, boolean.class);
-            available = true;
-        } catch (Throwable t) {
-            available = false;
         }
     }
 
@@ -276,26 +306,15 @@ public final class StorageDrawerBridge {
         int rot = getRotation(te);
         Block block = world != null ? world.getBlock(pos.x, pos.y, pos.z) : null;
 
-        // Candidate (u, v) points across the face: center first (1x1), then all 4 quadrants (1x2, 2x2, compacting)
-        float[][] uvCandidates = {
-                {0.5F, 0.5F},
-                {0.25F, 0.75F},
-                {0.75F, 0.75F},
-                {0.25F, 0.25F},
-                {0.75F, 0.25F},
-                {0.5F, 0.75F},
-                {0.5F, 0.25F}
-        };
-
         float[] fallback = facePoint(side, 0.5F, 0.5F);
         if (block == null || !clsBlockDrawers.isInstance(block) || mGetDrawerSlot == null) {
             return fallback;
         }
 
-        for (float[] uv : uvCandidates) {
+        for (float[] uv : UV_CANDIDATES) {
             float[] hit = facePoint(side, uv[0], uv[1]);
             try {
-                int resolved = (mGetDrawerSlot.getParameterTypes().length == 5)
+                int resolved = (drawerSlotParamCount == 5)
                         ? (Integer) mGetDrawerSlot.invoke(block, side, rot, hit[0], hit[1], hit[2])
                         : (Integer) mGetDrawerSlot.invoke(block, side, hit[0], hit[1], hit[2]);
                 if (resolved == targetSlot) {

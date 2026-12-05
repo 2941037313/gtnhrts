@@ -42,6 +42,8 @@ public final class RtsPlannerLinePanel {
     private static final int FOOTER_H = 42;
     private static final int ROW_H = 24;
 
+    private static final long STATS_CACHE_TTL_MS = 250L;
+
     private boolean open = true;
     private int selectedPlanIndex = -1;
     private GtnhPlannerCompat.PlannerLineSnapshot snapshot;
@@ -49,6 +51,47 @@ public final class RtsPlannerLinePanel {
     private long lastRefreshMs;
     private int scrollOffset;
     private int hoveredRow = -1;
+    private int lastCols = 1;
+    private int lastVisibleRows = 4;
+
+    // 250ms throttled stock & projection counts per row (eliminates 120,000 ItemKey.matches calls per frame!)
+    private long lastStatsRefreshMs;
+    private GtnhPlannerCompat.PlannerLineSnapshot cachedStatsSnapshot;
+    private int[] rowStock = new int[0];
+    private int[] rowQueued = new int[0];
+    private int cachedPending;
+    private int cachedFailed;
+
+    /** Pure-Java headless-safe 1-col / 2-col scroll &amp; column width math (zero MC/LWJGL refs). */
+    public static final class ScrollMath {
+        private ScrollMath() {}
+
+        public static int computeTotalVisualRows(int itemCount, int cols) {
+            if (itemCount <= 0) return 0;
+            int c = Math.max(1, cols);
+            return (itemCount + c - 1) / c;
+        }
+
+        public static int computeMaxScroll(int itemCount, int cols, int visibleRows) {
+            int totalVisualRows = computeTotalVisualRows(itemCount, cols);
+            return Math.max(0, totalVisualRows - Math.max(1, visibleRows));
+        }
+
+        public static int clampScrollOffset(int scrollOffset, int itemCount, int cols, int visibleRows) {
+            int max = computeMaxScroll(itemCount, cols, visibleRows);
+            return Math.max(0, Math.min(scrollOffset, max));
+        }
+
+        /**
+         * Computes usable per-column width inside the embedded Planner dock list, subtracting {@code scrollbarW + 4}
+         * from the right side whenever {@code maxRowScroll > 0} so right-column hitboxes match rendered cells 1:1.
+         */
+        public static int computeEmbeddedColWidth(int listW, int cols, int maxRowScroll, int scrollbarW) {
+            int c = Math.max(1, cols);
+            int innerW = maxRowScroll > 0 ? (listW - 2 - (scrollbarW + 4)) : (listW - 4);
+            return Math.max(24, (innerW - (c - 1) * 4) / c);
+        }
+    }
 
     private RtsPlannerLinePanel() {}
 
@@ -77,6 +120,7 @@ public final class RtsPlannerLinePanel {
 
     public void refreshNow() {
         this.lastRefreshMs = System.currentTimeMillis();
+        this.lastStatsRefreshMs = 0L;
         if (!GtnhPlannerCompat.isLoaded()) {
             this.planNames = Collections.emptyList();
             this.snapshot = null;
@@ -97,6 +141,38 @@ public final class RtsPlannerLinePanel {
         long now = System.currentTimeMillis();
         if (now - lastRefreshMs >= 1500L) {
             refreshNow();
+        }
+    }
+
+    private void invalidateStatsCache() {
+        this.lastStatsRefreshMs = 0L;
+    }
+
+    private void refreshStatsIfNeeded(Minecraft mc, List<GtnhPlannerCompat.PlannedMachine> machines) {
+        int n = machines != null ? machines.size() : 0;
+        long now = System.currentTimeMillis();
+        if (cachedStatsSnapshot == snapshot
+                && rowStock.length == n
+                && rowQueued.length == n
+                && (now - lastStatsRefreshMs) < STATS_CACHE_TTL_MS) {
+            return;
+        }
+        lastStatsRefreshMs = now;
+        cachedStatsSnapshot = snapshot;
+        cachedPending = ProjectionManager.get().countPendingOrActive();
+        cachedFailed = ProjectionManager.get().countFailed();
+        if (rowStock.length != n) {
+            rowStock = new int[n];
+            rowQueued = new int[n];
+        }
+        if (n == 0) return;
+        Map<ItemKey, Integer> totalStock = (mc != null && mc.thePlayer != null)
+                ? StationRegistry.get().getAvailableStockReadOnly(mc.thePlayer.inventory, mc.theWorld)
+                : Collections.<ItemKey, Integer>emptyMap();
+        for (int i = 0; i < n; i++) {
+            GtnhPlannerCompat.PlannedMachine m = machines.get(i);
+            rowStock[i] = countStock(totalStock, m.itemKey);
+            rowQueued[i] = ProjectionManager.get().countQueuedFor(m.itemKey);
         }
     }
 
@@ -189,6 +265,12 @@ public final class RtsPlannerLinePanel {
         hoveredRow = -1;
         List<GtnhPlannerCompat.PlannedMachine> machines = snapshot != null
                 ? snapshot.aggregatedMachines : Collections.emptyList();
+        Minecraft mc = Minecraft.getMinecraft();
+        int visibleRows = Math.max(1, listH / ROW_H);
+        lastCols = 1;
+        lastVisibleRows = visibleRows;
+        clampScroll();
+        refreshStatsIfNeeded(mc, machines);
 
         if (machines.isEmpty()) {
             String emptyMsg = GtnhPlannerCompat.isLoaded()
@@ -196,14 +278,8 @@ public final class RtsPlannerLinePanel {
                     : RtsI18n.tr("gtnhrts.planner_dock.not_loaded", "GTNH Planner not installed");
             g.drawString(font, trimText(font, emptyMsg, pw - 18), px + 10, listY + 10, 0xFF99AABB, false);
         } else {
-            Minecraft mc = Minecraft.getMinecraft();
-            Map<ItemKey, Integer> totalStock = (mc != null && mc.thePlayer != null)
-                    ? StationRegistry.get().collectAvailableStock(mc.thePlayer)
-                    : Collections.emptyMap();
             ItemStack selectedPreview = controller != null ? controller.getSelectedItemPreview() : null;
-
-            int visibleRows = Math.max(1, listH / ROW_H);
-            int start = Math.max(0, Math.min(scrollOffset, Math.max(0, machines.size() - visibleRows)));
+            int start = scrollOffset;
             int end = Math.min(machines.size(), start + visibleRows);
 
             for (int i = start; i < end; i++) {
@@ -226,8 +302,8 @@ public final class RtsPlannerLinePanel {
                     g.renderItem(m.machineStack, px + 8, ry + 3);
                 }
 
-                int queued = ProjectionManager.get().countQueuedFor(m.itemKey);
-                int stock = countStock(totalStock, m.itemKey);
+                int queued = i < rowQueued.length ? rowQueued[i] : 0;
+                int stock = i < rowStock.length ? rowStock[i] : 0;
 
                 String tierPrefix = (m.tier != null && !m.tier.isEmpty()) ? ("[" + m.tier + "] ") : "";
                 String circuitSuffix = m.circuitNumber > 0 ? (" #" + m.circuitNumber) : "";
@@ -244,8 +320,8 @@ public final class RtsPlannerLinePanel {
         // Footer: Projection queue summary + Auto-Build toggle + Retry + Clear
         int fy = py + ph - FOOTER_H;
         g.fill(px + 1, fy, px + pw - 1, py + ph - 1, 0xFF17202E);
-        int pending = ProjectionManager.get().countPendingOrActive();
-        int failed = ProjectionManager.get().countFailed();
+        int pending = cachedPending;
+        int failed = cachedFailed;
         String summary = RtsI18n.trf("gtnhrts.planner_dock.proj_summary",
                 "Projections: %d active, %d failed", pending, failed);
         g.drawString(font, trimText(font, summary, pw - 12), px + 6, fy + 4,
@@ -258,7 +334,8 @@ public final class RtsPlannerLinePanel {
                 : RtsI18n.tr("gtnhrts.planner_dock.auto_off", "Auto:OFF");
         int b1W = 68;
         int b2W = 64;
-        int b3W = pw - 16 - b1W - b2W - 8;
+        int b3W = pw - 16 - b1W - b1W + 4;
+        b3W = pw - 16 - b1W - b2W - 8;
         drawMiniBtn(g, font, px + 6, btnY, b1W, 18, autoTxt,
                 inRect(mouseX, mouseY, px + 6, btnY, b1W, 18), autoOn,
                 autoOn ? 0xFF55FF99 : 0xFFFFBB55);
@@ -326,25 +403,25 @@ public final class RtsPlannerLinePanel {
 
         List<GtnhPlannerCompat.PlannedMachine> machines = snapshot != null
                 ? snapshot.aggregatedMachines : Collections.emptyList();
+        Minecraft mc = Minecraft.getMinecraft();
+        int cols = listW >= 340 ? 2 : 1;
+        int visibleRows = Math.max(1, (listH - 4) / ROW_H);
+        lastCols = cols;
+        lastVisibleRows = visibleRows;
+        clampScroll();
+        refreshStatsIfNeeded(mc, machines);
+
         if (machines.isEmpty()) {
             String emptyMsg = GtnhPlannerCompat.isLoaded()
                     ? RtsI18n.tr("gtnhrts.planner_dock.empty_plan", "Design a line in GTNH Planner first")
                     : RtsI18n.tr("gtnhrts.planner_dock.not_loaded", "GTNH Planner not installed");
             g.drawString(font, trimText(font, emptyMsg, listW - 12), listX + 8, listY + 10, com.gtnhrts.gui.PlannerTheme.MUTED, false);
         } else {
-            Minecraft mc = Minecraft.getMinecraft();
-            Map<ItemKey, Integer> totalStock = (mc != null && mc.thePlayer != null)
-                    ? StationRegistry.get().collectAvailableStock(mc.thePlayer)
-                    : Collections.emptyMap();
             ItemStack selectedPreview = controller != null ? controller.getSelectedItemPreview() : null;
-
-            int cols = listW >= 340 ? 2 : 1;
-            int visibleRows = Math.max(1, (listH - 4) / ROW_H);
-            int totalRows = (machines.size() + cols - 1) / cols;
-            int maxRowScroll = Math.max(0, totalRows - visibleRows);
-            int innerW = maxRowScroll > 0 ? (listW - com.gtnhrts.gui.PlannerTheme.SCROLLBAR_W - 6) : (listW - 4);
-            int colW = (innerW - (cols - 1) * 4) / cols;
-            int startRow = Math.max(0, Math.min(scrollOffset, maxRowScroll));
+            int totalRows = ScrollMath.computeTotalVisualRows(machines.size(), cols);
+            int maxRowScroll = ScrollMath.computeMaxScroll(machines.size(), cols, visibleRows);
+            int colW = ScrollMath.computeEmbeddedColWidth(listW, cols, maxRowScroll, com.gtnhrts.gui.PlannerTheme.SCROLLBAR_W);
+            int startRow = scrollOffset;
             int endRow = Math.min(totalRows, startRow + visibleRows);
 
             for (int r = startRow; r < endRow; r++) {
@@ -364,8 +441,8 @@ public final class RtsPlannerLinePanel {
                     if (m.machineStack != null) {
                         g.renderItem(m.machineStack, cx + 4, ry + 3);
                     }
-                    int queued = ProjectionManager.get().countQueuedFor(m.itemKey);
-                    int stock = countStock(totalStock, m.itemKey);
+                    int queued = idx < rowQueued.length ? rowQueued[idx] : 0;
+                    int stock = idx < rowStock.length ? rowStock[idx] : 0;
                     int tx = cx + 23;
                     if (m.tier != null && !m.tier.isEmpty()) {
                         tx += com.gtnhrts.gui.PlannerTheme.drawTierChipByName(font, m.tier, tx, ry + 2) + 3;
@@ -393,8 +470,8 @@ public final class RtsPlannerLinePanel {
         g.fill(px, fy, px + pw, py + ph, com.gtnhrts.gui.PlannerTheme.NAMEBAR);
         g.fill(px, fy, px + pw, fy + 1, com.gtnhrts.gui.PlannerTheme.SHADOW);
         g.fill(px, fy + 1, px + pw, fy + 2, com.gtnhrts.gui.PlannerTheme.HIGHLIGHT);
-        int pending = ProjectionManager.get().countPendingOrActive();
-        int failed = ProjectionManager.get().countFailed();
+        int pending = cachedPending;
+        int failed = cachedFailed;
         boolean autoOn = ProjectionManager.get().isAutoBuildEnabled();
 
         int fBtnY = fy + 4;
@@ -476,18 +553,33 @@ public final class RtsPlannerLinePanel {
         int listX = px + 4;
         int listW = pw - 8;
         if (snapshot != null && !snapshot.isEmpty() && inRect(mouseX, mouseY, listX, listY, listW, listH)) {
+            int count = snapshot.aggregatedMachines.size();
             int cols = listW >= 340 ? 2 : 1;
-            int colW = (listW - 4 - (cols - 1) * 4) / cols;
-            int visibleRows = Math.max(1, listH / ROW_H);
-            int totalRows = (snapshot.aggregatedMachines.size() + cols - 1) / cols;
-            int startRow = Math.max(0, Math.min(scrollOffset, Math.max(0, totalRows - visibleRows)));
-            int relRow = (int) ((mouseY - (listY + 2)) / ROW_H);
-            int col = Math.max(0, Math.min(cols - 1, (int) ((mouseX - (listX + 2)) / Math.max(1, colW + 4))));
-            int idx = (startRow + relRow) * cols + col;
-            if (idx >= 0 && idx < snapshot.aggregatedMachines.size()) {
-                selectMachineForProjection(controller, snapshot.aggregatedMachines.get(idx));
+            int visibleRows = Math.max(1, (listH - 4) / ROW_H);
+            lastCols = cols;
+            lastVisibleRows = visibleRows;
+            clampScroll();
+            int maxRowScroll = ScrollMath.computeMaxScroll(count, cols, visibleRows);
+            int usableRight = maxRowScroll > 0
+                    ? (listX + listW - (com.gtnhrts.gui.PlannerTheme.SCROLLBAR_W + 4))
+                    : (listX + listW - 2);
+            if (maxRowScroll > 0 && mouseX >= usableRight) {
+                double frac = Math.max(0.0, Math.min(1.0, (mouseY - (listY + 2)) / Math.max(1.0, listH - 4)));
+                scrollOffset = ScrollMath.clampScrollOffset((int) Math.round(frac * maxRowScroll), count, cols, visibleRows);
                 return true;
             }
+            int colW = ScrollMath.computeEmbeddedColWidth(listW, cols, maxRowScroll, com.gtnhrts.gui.PlannerTheme.SCROLLBAR_W);
+            int relRow = (int) Math.floor((mouseY - (listY + 2)) / ROW_H);
+            int col = Math.max(0, Math.min(cols - 1, (int) Math.floor((mouseX - (listX + 2)) / Math.max(1.0, colW + 4))));
+            int cx = listX + 2 + col * (colW + 4);
+            if (relRow >= 0 && relRow < visibleRows && mouseX >= cx && mouseX < cx + colW) {
+                int idx = (scrollOffset + relRow) * cols + col;
+                if (idx >= 0 && idx < count) {
+                    selectMachineForProjection(controller, snapshot.aggregatedMachines.get(idx));
+                    return true;
+                }
+            }
+            return true;
         }
 
         // Footer buttons
@@ -508,6 +600,7 @@ public final class RtsPlannerLinePanel {
 
         if (inRect(mouseX, mouseY, b1X, fBtnY, b1W, 16)) {
             boolean next = ProjectionManager.get().toggleAutoBuild();
+            invalidateStatsCache();
             ProjectionManager.postHudToast(RtsI18n.tr(
                     next ? "chat.gtnhrts.projection.auto_enabled" : "chat.gtnhrts.projection.auto_paused",
                     next ? "[GTNH-RTS] Auto-build projections: ON" : "[GTNH-RTS] Auto-build projections: PAUSED"));
@@ -515,6 +608,7 @@ public final class RtsPlannerLinePanel {
         }
         if (inRect(mouseX, mouseY, b2X, fBtnY, b2W, 16)) {
             int retried = ProjectionManager.get().retryFailed();
+            invalidateStatsCache();
             ProjectionManager.postHudToast(RtsI18n.trf(
                     "chat.gtnhrts.projection.retried", "[GTNH-RTS] Reset %d failed projection(s) to retry", retried));
             return true;
@@ -522,6 +616,7 @@ public final class RtsPlannerLinePanel {
         if (inRect(mouseX, mouseY, b3X, fBtnY, b3W, 16)) {
             int count = ProjectionManager.get().size();
             ProjectionManager.get().clearAll();
+            invalidateStatsCache();
             TaskManager.get().stopAll(false);
             ProjectionManager.postHudToast(RtsI18n.trf(
                     "chat.gtnhrts.projection.cleared", "[GTNH-RTS] Cleared %d ghost projection(s)", count));
@@ -533,12 +628,18 @@ public final class RtsPlannerLinePanel {
     public boolean mouseScrolledEmbedded(double mouseX, double mouseY, double scrollY,
                                          int px, int py, int pw, int ph) {
         if (!inRect(mouseX, mouseY, px, py, pw, ph)) return false;
+        int barH = 20;
+        int footH = 24;
+        int listH = Math.max(24, ph - barH - footH - 6);
+        int listW = pw - 8;
+        lastCols = listW >= 340 ? 2 : 1;
+        lastVisibleRows = Math.max(1, (listH - 4) / ROW_H);
         if (scrollY > 0.0D) {
             scrollOffset = Math.max(0, scrollOffset - 1);
         } else if (scrollY < 0.0D) {
             scrollOffset++;
-            clampScroll();
         }
+        clampScroll();
         return true;
     }
 
@@ -606,6 +707,9 @@ public final class RtsPlannerLinePanel {
         int listH = Math.max(24, ph - HEADER_H - TOOLBAR_H - FOOTER_H - 4);
         if (snapshot != null && !snapshot.isEmpty()
                 && inRect(mouseX, mouseY, px + 5, listY, pw - 10, listH)) {
+            lastCols = 1;
+            lastVisibleRows = Math.max(1, listH / ROW_H);
+            clampScroll();
             int relRow = (int) ((mouseY - (listY + 1)) / ROW_H);
             int idx = scrollOffset + relRow;
             if (idx >= 0 && idx < snapshot.aggregatedMachines.size()) {
@@ -623,6 +727,7 @@ public final class RtsPlannerLinePanel {
         int b3W = pw - 16 - b1W - b2W - 8;
         if (inRect(mouseX, mouseY, px + 6, btnY, b1W, 18)) {
             boolean next = ProjectionManager.get().toggleAutoBuild();
+            invalidateStatsCache();
             ProjectionManager.postHudToast(RtsI18n.tr(
                     next ? "chat.gtnhrts.projection.auto_enabled" : "chat.gtnhrts.projection.auto_paused",
                     next ? "[GTNH-RTS] Auto-build projections: ON" : "[GTNH-RTS] Auto-build projections: PAUSED"));
@@ -630,6 +735,7 @@ public final class RtsPlannerLinePanel {
         }
         if (inRect(mouseX, mouseY, px + 6 + b1W + 4, btnY, b2W, 18)) {
             int retried = ProjectionManager.get().retryFailed();
+            invalidateStatsCache();
             ProjectionManager.postHudToast(RtsI18n.trf(
                     "chat.gtnhrts.projection.retried", "[GTNH-RTS] Reset %d failed projection(s) to retry", retried));
             return true;
@@ -637,6 +743,7 @@ public final class RtsPlannerLinePanel {
         if (inRect(mouseX, mouseY, px + 6 + b1W + 4 + b2W + 4, btnY, b3W, 18)) {
             int count = ProjectionManager.get().size();
             ProjectionManager.get().clearAll();
+            invalidateStatsCache();
             TaskManager.get().stopAll(false);
             ProjectionManager.postHudToast(RtsI18n.trf(
                     "chat.gtnhrts.projection.cleared", "[GTNH-RTS] Cleared %d ghost projection(s)", count));
@@ -651,12 +758,16 @@ public final class RtsPlannerLinePanel {
         if (!open || !contains(mouseX, mouseY, topBarBottomY, bottomPanelTopY)) {
             return false;
         }
+        int ph = panelH(topBarBottomY, bottomPanelTopY);
+        int listH = Math.max(24, ph - HEADER_H - TOOLBAR_H - FOOTER_H - 4);
+        lastCols = 1;
+        lastVisibleRows = Math.max(1, listH / ROW_H);
         if (scrollY > 0.0D) {
             scrollOffset = Math.max(0, scrollOffset - 1);
         } else if (scrollY < 0.0D) {
             scrollOffset++;
-            clampScroll();
         }
+        clampScroll();
         return true;
     }
 
@@ -668,9 +779,8 @@ public final class RtsPlannerLinePanel {
     }
 
     private void clampScroll() {
-        int max = snapshot == null ? 0 : Math.max(0, snapshot.aggregatedMachines.size() - 4);
-        if (scrollOffset > max) scrollOffset = max;
-        if (scrollOffset < 0) scrollOffset = 0;
+        int count = snapshot == null ? 0 : snapshot.aggregatedMachines.size();
+        scrollOffset = ScrollMath.clampScrollOffset(scrollOffset, count, lastCols, lastVisibleRows);
     }
 
     private static int countStock(Map<ItemKey, Integer> stock, ItemKey key) {

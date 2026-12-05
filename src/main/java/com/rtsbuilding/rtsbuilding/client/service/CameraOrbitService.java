@@ -29,9 +29,9 @@ public final class CameraOrbitService {
     private static final float MOVE_ACCELERATION_SECONDS = 0.055F;
     private static final float MOVE_DECELERATION_SECONDS = 0.050F;
     private static final float MOVE_SMOOTH_EPSILON = 0.002F;
-    private static final float SCROLL_RESPONSE_SECONDS = 0.045F;
+    private static final float SCROLL_RESPONSE_SECONDS = 0.032F;
     private static final float SCROLL_SMOOTH_EPSILON = 0.0005F;
-    private static final float MAX_SMOOTH_SCROLL_REMAINING = 16.0F;
+    private static final float MAX_SMOOTH_SCROLL_REMAINING = 64.0F;
     private static final float CAMERA_INPUT_EPSILON = 1.0e-4F;
     private static final int CAMERA_IDLE_HEARTBEAT_TICKS = 20;
     private static final int CAMERA_RESTORE_COOLDOWN_TICKS = 10;
@@ -138,6 +138,14 @@ public final class CameraOrbitService {
 
     /** Called by the controller when disabling the camera (normal disable). */
     public void clearState() {
+        endRotateCapture(0.0D, 0.0D);
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null && (mc.renderViewEntity == this.localMirrorCamera || mc.theWorld == null)) {
+                mc.renderViewEntity = mc.thePlayer;
+            }
+        } catch (Throwable ignored) {
+        }
         this.viewRestoration.clear();
         this.localMirrorCamera = null;
         this.localStateReady = false;
@@ -178,7 +186,17 @@ public final class CameraOrbitService {
 
     /** Restores the player's previous camera entity and view settings. */
     public void restorePreviousView(Minecraft minecraft, Entity fallbackEntity) {
+        if (minecraft == null) {
+            this.viewRestoration.clear();
+            return;
+        }
+        if (minecraft.theWorld == null && fallbackEntity == null) {
+            this.viewRestoration.clear();
+            minecraft.renderViewEntity = null;
+            return;
+        }
         this.viewRestoration.restore(minecraft, fallbackEntity);
+        this.viewRestoration.clear();
     }
 
     /** Sets the RTS camera view (FPP, no bobbing, no FOV effect). */
@@ -604,6 +622,24 @@ public final class CameraOrbitService {
     // =========================================================================
 
     /**
+     * Pure frame-rate-independent per-frame velocity smoothing step for forward/strafe/vertical axes.
+     */
+    public static float[] stepSmoothAxes(float smoothForward, float smoothStrafe, float smoothVertical,
+                                         float targetForward, float targetStrafe, float targetVertical,
+                                         float frameSeconds) {
+        float nextForward = RtsCameraSmoothingMath.approachAxis(
+                smoothForward, targetForward, frameSeconds,
+                MOVE_ACCELERATION_SECONDS, MOVE_DECELERATION_SECONDS, MOVE_SMOOTH_EPSILON);
+        float nextStrafe = RtsCameraSmoothingMath.approachAxis(
+                smoothStrafe, targetStrafe, frameSeconds,
+                MOVE_ACCELERATION_SECONDS, MOVE_DECELERATION_SECONDS, MOVE_SMOOTH_EPSILON);
+        float nextVertical = RtsCameraSmoothingMath.approachAxis(
+                smoothVertical, targetVertical, frameSeconds,
+                MOVE_ACCELERATION_SECONDS, MOVE_DECELERATION_SECONDS, MOVE_SMOOTH_EPSILON);
+        return new float[] { nextForward, nextStrafe, nextVertical };
+    }
+
+    /**
      * Processes accumulated camera input for this tick and sends camera-move
      * packets to the server.
      *
@@ -625,15 +661,17 @@ public final class CameraOrbitService {
         CameraInputSampler.Input cameraInput = CameraInputSampler.read(minecraft);
         float keyboardScale = getKeyboardMoveSensitivityScale();
         if (this.settings.smooth()) {
-            this.smoothForward = RtsCameraSmoothingMath.approachAxis(
-                    this.smoothForward, cameraInput.forward(), SMOOTH_TICK_SECONDS,
-                    MOVE_ACCELERATION_SECONDS, MOVE_DECELERATION_SECONDS, MOVE_SMOOTH_EPSILON);
-            this.smoothStrafe = RtsCameraSmoothingMath.approachAxis(
-                    this.smoothStrafe, cameraInput.strafe(), SMOOTH_TICK_SECONDS,
-                    MOVE_ACCELERATION_SECONDS, MOVE_DECELERATION_SECONDS, MOVE_SMOOTH_EPSILON);
-            this.smoothVertical = RtsCameraSmoothingMath.approachAxis(
-                    this.smoothVertical, cameraInput.vertical(), SMOOTH_TICK_SECONDS,
-                    MOVE_ACCELERATION_SECONDS, MOVE_DECELERATION_SECONDS, MOVE_SMOOTH_EPSILON);
+            // When render frames are active, applySmoothFrameMovement steps smoothForward/Strafe/Vertical
+            // every render frame using exact frameSeconds; only fall back to tick-step before the first frame.
+            if (this.lastSmoothCameraFrameNanos == 0L) {
+                float[] stepped = stepSmoothAxes(
+                        this.smoothForward, this.smoothStrafe, this.smoothVertical,
+                        cameraInput.forward(), cameraInput.strafe(), cameraInput.vertical(),
+                        SMOOTH_TICK_SECONDS);
+                this.smoothForward = stepped[0];
+                this.smoothStrafe = stepped[1];
+                this.smoothVertical = stepped[2];
+            }
         } else {
             this.smoothForward = cameraInput.forward();
             this.smoothStrafe = cameraInput.strafe();
@@ -687,10 +725,19 @@ public final class CameraOrbitService {
                 this.cameraMoveHeartbeatTicks = 0;
             }
         } else if (minecraft != null && minecraft.thePlayer != null) {
-            // Pure client-side camera mode: follow player's anchor smoothly with zero server packets
-            this.anchorX = Math.floor(minecraft.thePlayer.posX) + 0.5D;
-            this.anchorY = minecraft.thePlayer.posY;
-            this.anchorZ = Math.floor(minecraft.thePlayer.posZ) + 0.5D;
+            // Pure client-side camera mode: follow player's anchor smoothly with zero server packets,
+            // EXCEPT when RTS background crafting/building is walking the player while the user is
+            // actively placing projections in BuilderScreen (Bug #17: keep user's 3D viewport steady!).
+            boolean freezeAnchorForBuilder =
+                    (minecraft.currentScreen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen)
+                    && com.gtnhrts.execution.TaskManager.get().isAutoControlActive();
+            if (!freezeAnchorForBuilder) {
+                this.anchorX = Math.floor(minecraft.thePlayer.posX) + 0.5D;
+                this.anchorY = minecraft.thePlayer.posY;
+                this.anchorZ = Math.floor(minecraft.thePlayer.posZ) + 0.5D;
+                com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get()
+                        .syncLocalAnchor(this.anchorX, this.anchorY, this.anchorZ);
+            }
         }
 
         this.pendingPanX = 0.0F;
@@ -776,6 +823,16 @@ public final class CameraOrbitService {
         }
 
         CameraInputSampler.Input input = CameraInputSampler.read(minecraft);
+        this.smoothForward = RtsCameraSmoothingMath.approachAxis(
+                this.smoothForward, input.forward(), frameSeconds,
+                MOVE_ACCELERATION_SECONDS, MOVE_DECELERATION_SECONDS, MOVE_SMOOTH_EPSILON);
+        this.smoothStrafe = RtsCameraSmoothingMath.approachAxis(
+                this.smoothStrafe, input.strafe(), frameSeconds,
+                MOVE_ACCELERATION_SECONDS, MOVE_DECELERATION_SECONDS, MOVE_SMOOTH_EPSILON);
+        this.smoothVertical = RtsCameraSmoothingMath.approachAxis(
+                this.smoothVertical, input.vertical(), frameSeconds,
+                MOVE_ACCELERATION_SECONDS, MOVE_DECELERATION_SECONDS, MOVE_SMOOTH_EPSILON);
+
         float scrollForFrame = 0.0F;
         if (Math.abs(this.smoothScrollRemaining) > SCROLL_SMOOTH_EPSILON) {
             RtsCameraSmoothingMath.DecayStep scrollStep =

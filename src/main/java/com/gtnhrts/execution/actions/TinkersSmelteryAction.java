@@ -72,6 +72,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     private final GuiClickDriver clicker = new GuiClickDriver();
     private WalkAndOpenAction walkOpen;
+    private BlockPos3 nextTargetHint;
+    private String allowedAlloyOutput;
 
     private Phase phase;
     private int waitTicks = 0;
@@ -86,11 +88,17 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     public static final class MeltLoadSpec {
         public final ProductionPlan.PlannedStage stage;
         public final int alreadyLoaded;
+        public final String allowedAlloyOutput;
         public int loadedThisVisit;
 
         public MeltLoadSpec(ProductionPlan.PlannedStage stage, int alreadyLoaded) {
+            this(stage, alreadyLoaded, null);
+        }
+
+        public MeltLoadSpec(ProductionPlan.PlannedStage stage, int alreadyLoaded, String allowedAlloyOutput) {
             this.stage = stage;
             this.alreadyLoaded = alreadyLoaded;
+            this.allowedAlloyOutput = allowedAlloyOutput;
         }
     }
 
@@ -128,6 +136,27 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     public static TinkersSmelteryAction createParallelMeltLoader(ProductionPlan.PlannedStage primaryStage,
                                                                  List<MeltLoadSpec> specs) {
         return new TinkersSmelteryAction(primaryStage, true, specs);
+    }
+
+    public TinkersSmelteryAction withNextTargetHint(BlockPos3 hint) {
+        this.nextTargetHint = hint;
+        if (this.walkOpen != null && this.phase == Phase.MELT_OPEN) {
+            this.walkOpen.setNextTargetHint(hint);
+        }
+        return this;
+    }
+
+    public BlockPos3 getNextTargetHint() {
+        return nextTargetHint;
+    }
+
+    public TinkersSmelteryAction withAllowedAlloyOutput(String allowedAlloyOutput) {
+        this.allowedAlloyOutput = allowedAlloyOutput;
+        return this;
+    }
+
+    public String getAllowedAlloyOutput() {
+        return allowedAlloyOutput;
     }
 
     private TinkersSmelteryAction(ProductionPlan.PlannedStage stage, boolean loadWaveOnly, List<MeltLoadSpec> batchMeltSpecs) {
@@ -246,14 +275,57 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     // ======================== Smeltery Melting ========================
 
+    private String checkResidualReactiveAlloyConflict(java.util.Collection<String> existingTankFluids) {
+        if (existingTankFluids == null || existingTankFluids.isEmpty()) return null;
+        if (loadWaveOnly && batchMeltSpecs != null && !batchMeltSpecs.isEmpty()) {
+            for (MeltLoadSpec spec : batchMeltSpecs) {
+                if (spec == null || spec.stage == null) continue;
+                int need = Math.max(0, spec.stage.batches - (spec.alreadyLoaded + spec.loadedThisVisit));
+                if (need <= 0) continue;
+                String fn = spec.stage.recipe.primaryOutput.getSmelteryFluidName();
+                String badAlloy = TinkersRecipeBridge.findReactingAlloyInSmeltery(
+                        existingTankFluids, fn, spec.allowedAlloyOutput);
+                if (badAlloy != null) {
+                    return "Smeltery @" + smelteryPos + " holds residual fluid " + existingTankFluids
+                            + " that would react with " + fn + " into unwanted alloy " + badAlloy
+                            + " (drain Smeltery tank first)";
+                }
+            }
+            return null;
+        }
+        String badAlloy = TinkersRecipeBridge.findReactingAlloyInSmeltery(
+                existingTankFluids, castFluidName, allowedAlloyOutput);
+        if (badAlloy != null) {
+            return "Smeltery @" + smelteryPos + " holds residual fluid " + existingTankFluids
+                    + " that would react with " + castFluidName + " into unwanted alloy " + badAlloy
+                    + " (drain Smeltery tank first)";
+        }
+        return null;
+    }
+
     private Status tickMeltOpen(Minecraft mc) {
         if (smelteryPos == null) {
             failureReason = "Missing Smeltery controller position";
             return Status.FAILED;
         }
         if (walkOpen == null) {
+            if (mc.theWorld.blockExists(smelteryPos.x, smelteryPos.y, smelteryPos.z)) {
+                TileEntity preTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
+                List<String> preFluids = new ArrayList<>();
+                for (FluidStack fs : TinkersRecipeBridge.getSmelteryFluids(preTe)) {
+                    if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                        preFluids.add(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT));
+                    }
+                }
+                String preConflict = checkResidualReactiveAlloyConflict(preFluids);
+                if (preConflict != null) {
+                    failureReason = preConflict;
+                    return Status.FAILED;
+                }
+            }
             walkOpen = new WalkAndOpenAction(smelteryPos,
-                    com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"));
+                    com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"),
+                    nextTargetHint);
         }
         Status st = walkOpen.tick(mc);
         if (st == Status.FAILED) {
@@ -271,6 +343,12 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                 if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                     fluidsSnapshotBeforeLoad.merge(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT), fs.amount, Integer::sum);
                 }
+            }
+            String liveConflict = checkResidualReactiveAlloyConflict(fluidsSnapshotBeforeLoad.keySet());
+            if (liveConflict != null) {
+                com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                failureReason = liveConflict;
+                return Status.FAILED;
             }
             waveItems = 0;
             batchLoadedAny = 0;
@@ -555,7 +633,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             phase = Phase.CAST_WALK_TO_TABLE;
         } else {
             walkOpen = new WalkAndOpenAction(smelteryPos,
-                    com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"));
+                    com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"),
+                    castingPos);
             phase = Phase.CAST_OPEN_SMELTERY_SELECT;
         }
         return Status.RUNNING;
@@ -564,7 +643,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private Status tickCastOpenSmelterySelect(Minecraft mc) {
         if (walkOpen == null) {
             walkOpen = new WalkAndOpenAction(smelteryPos,
-                    com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"));
+                    com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"),
+                    castingPos);
         }
         Status st = walkOpen.tick(mc);
         if (st == Status.FAILED) {

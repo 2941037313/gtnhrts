@@ -53,7 +53,12 @@ public final class ChiselRecipeBridge {
     }
 
     public static void clearCache() {
-        cachedCarvingGroups = null;
+        synchronized (ChiselRecipeBridge.class) {
+            cachedCarvingGroups = null;
+            if (!available) {
+                checked = false;
+            }
+        }
     }
 
     private static void ensureInit() {

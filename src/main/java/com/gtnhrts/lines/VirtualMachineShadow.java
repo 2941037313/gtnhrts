@@ -205,6 +205,11 @@ public final class VirtualMachineShadow {
         return !inputQueue.isEmpty();
     }
 
+    /** Returns the currently executing head batch without removing it, or {@code null} when idle. */
+    public QueuedBatch peekHeadBatch() {
+        return inputQueue.peekFirst();
+    }
+
     public int getQueuedBatchCount() {
         int sum = 0;
         for (QueuedBatch b : inputQueue) sum += b.remainingBatches;
@@ -258,11 +263,11 @@ public final class VirtualMachineShadow {
 
     /**
      * Exact GT5u singleblock/multiblock overclocked recipe duration (pure formula):
-     * Each tier above recipe tier halves duration (minimum 1 tick).
+     * ULV (tier 0, &lt;= 8 EU/t) recipes run at 1x on LV (tier 1); each tier above {@code Math.max(1, recipeTier)} halves duration.
      */
     public static int computeOverclockedDuration(int baseDurationTicks, int recipeTier, int machineTier) {
         int dur = Math.max(1, baseDurationTicks);
-        int ocSteps = Math.max(0, machineTier - Math.max(0, recipeTier));
+        int ocSteps = Math.max(0, machineTier - Math.max(1, recipeTier));
         for (int i = 0; i < ocSteps && dur > 1; i++) {
             dur = Math.max(1, dur / 2);
         }

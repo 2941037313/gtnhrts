@@ -46,6 +46,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     private final GuiClickDriver clicker = new GuiClickDriver();
     private WalkAndOpenAction walkAction;
     private Phase phase = Phase.NEXT_TARGET;
+    private boolean orderedTargets;
     private int targetIdx;
     private BlockPos3 currentPos;
     private WorldStation currentStation;
@@ -59,6 +60,34 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
     public MachineRecoveryHarvestAction(List<BlockPos3> machinePositions, boolean harvestOutputsOnlyIfWorking) {
         this.harvestOutputsOnlyIfWorking = harvestOutputsOnlyIfWorking;
         expandTargets(machinePositions);
+    }
+
+    /** Greedy nearest-neighbor tour ordering starting from {@code origin} (pure, deterministic). */
+    public static List<BlockPos3> orderTargetsNearestNeighbor(List<BlockPos3> raw, BlockPos3 origin) {
+        if (raw == null || raw.size() <= 1) {
+            return raw == null ? new ArrayList<>() : new ArrayList<>(raw);
+        }
+        List<BlockPos3> remaining = new ArrayList<>();
+        for (BlockPos3 p : raw) {
+            if (p != null) remaining.add(p);
+        }
+        List<BlockPos3> ordered = new ArrayList<>(remaining.size());
+        BlockPos3 cur = origin != null ? origin : (remaining.isEmpty() ? null : remaining.get(0));
+        while (!remaining.isEmpty()) {
+            int bestIdx = 0;
+            double bestDist = Double.MAX_VALUE;
+            for (int i = 0; i < remaining.size(); i++) {
+                BlockPos3 cand = remaining.get(i);
+                double d = cur != null ? cand.distSq(cur) : 0.0;
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            cur = remaining.remove(bestIdx);
+            ordered.add(cur);
+        }
+        return ordered;
     }
 
     private void expandTargets(List<BlockPos3> rawPositions) {
@@ -96,24 +125,32 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
 
         switch (phase) {
             case NEXT_TARGET: {
-                if (targetIdx >= targets.size()) {
-                    phase = Phase.DONE;
-                    return Status.DONE;
+                if (!orderedTargets) {
+                    orderedTargets = true;
+                    BlockPos3 feet = com.gtnhrts.baritone.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                    List<BlockPos3> sorted = orderTargetsNearestNeighbor(targets, feet);
+                    targets.clear();
+                    targets.addAll(sorted);
                 }
-                currentPos = targets.get(targetIdx++);
-                currentStation = StationRegistry.get().getStationAt(currentPos);
-                TileEntity te = mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
-                if (te == null) {
-                    return Status.RUNNING;
+                while (targetIdx < targets.size()) {
+                    BlockPos3 cand = targets.get(targetIdx++);
+                    TileEntity te = mc.theWorld.getTileEntity(cand.x, cand.y, cand.z);
+                    if (te != null) {
+                        currentPos = cand;
+                        currentStation = StationRegistry.get().getStationAt(currentPos);
+                        BlockPos3 nextHint = peekNextValidTarget(mc, targetIdx);
+                        String label = currentStation != null ? currentStation.displayName : ("Machine@" + currentPos);
+                        walkAction = new WalkAndOpenAction(currentPos, label, nextHint);
+                        drainAttempts = 0;
+                        waitWorkingTicks = 0;
+                        pendingDrainTank = null;
+                        fluidDelay = 0;
+                        phase = Phase.WALK_AND_OPEN;
+                        return Status.RUNNING;
+                    }
                 }
-                String label = currentStation != null ? currentStation.displayName : ("Machine@" + currentPos);
-                walkAction = new WalkAndOpenAction(currentPos, label);
-                drainAttempts = 0;
-                waitWorkingTicks = 0;
-                pendingDrainTank = null;
-                fluidDelay = 0;
-                phase = Phase.WALK_AND_OPEN;
-                return Status.RUNNING;
+                phase = Phase.DONE;
+                return Status.DONE;
             }
 
             case WALK_AND_OPEN: {
@@ -145,7 +182,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 }
 
                 TileEntity te = mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
-                boolean working = GtMachineInspector.isMachineActive(te);
+                boolean working = isStationWorking(mc, currentPos, currentStation, te);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, currentStation, te);
 
                 // 1. Always collect finished outputs first
@@ -242,6 +279,36 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             return true;
         }
         return false;
+    }
+
+    private BlockPos3 peekNextValidTarget(Minecraft mc, int fromIdx) {
+        for (int i = fromIdx; i < targets.size(); i++) {
+            BlockPos3 cand = targets.get(i);
+            if (cand == null) continue;
+            if (!mc.theWorld.blockExists(cand.x, cand.y, cand.z)
+                    || mc.theWorld.getTileEntity(cand.x, cand.y, cand.z) != null) {
+                return cand;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isStationWorking(Minecraft mc, BlockPos3 pos, WorldStation station, TileEntity te) {
+        if (te == null) return false;
+        if (te instanceof net.minecraft.tileentity.TileEntityFurnace) {
+            if (((net.minecraft.tileentity.TileEntityFurnace) te).isBurning()) return true;
+            if (mc != null && mc.theWorld != null && pos != null
+                    && mc.theWorld.getBlock(pos.x, pos.y, pos.z) == net.minecraft.init.Blocks.lit_furnace) {
+                return true;
+            }
+        }
+        if ((station != null && station.type == StationType.RAILCRAFT_COKE_OVEN)
+                || te.getClass().getName().contains("CokeOven")) {
+            if (MachineProcessAction.isRailcraftCokeOvenCooking(te)) {
+                return true;
+            }
+        }
+        return GtMachineInspector.isMachineActive(te);
     }
 
     @Override

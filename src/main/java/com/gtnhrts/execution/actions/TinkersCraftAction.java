@@ -38,12 +38,14 @@ public final class TinkersCraftAction implements IExecutionStep {
 
     private final ProductionPlan.PlannedStage stage;
     private final WorldStation station;
+    private com.gtnhrts.baritone.api.BlockPos3 nextTargetHint;
     private final WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
 
     private Phase phase = Phase.WALK_AND_OPEN;
     private int batchesDone = 0;
     private int waitTicks = 0;
+    private int partBuilderShardSettleTicks = 0;
     private int missingInputSyncTicks = 0;
     private boolean stencilPacketSent = false;
     private String failureReason = "";
@@ -51,7 +53,19 @@ public final class TinkersCraftAction implements IExecutionStep {
     public TinkersCraftAction(ProductionPlan.PlannedStage stage) {
         this.stage = stage;
         this.station = stage.station;
-        this.walkAction = new WalkAndOpenAction(station.pos, station.displayName);
+        this.walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
+    }
+
+    public TinkersCraftAction withNextTargetHint(com.gtnhrts.baritone.api.BlockPos3 hint) {
+        this.nextTargetHint = hint;
+        if (this.walkAction != null) {
+            this.walkAction.setNextTargetHint(hint);
+        }
+        return this;
+    }
+
+    public com.gtnhrts.baritone.api.BlockPos3 getNextTargetHint() {
+        return nextTargetHint;
     }
 
     public WorldStation getStation() {
@@ -89,10 +103,12 @@ public final class TinkersCraftAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 // Clear any stale items in input slots before loading
+                // (for Stencil Table & Part Builder, return directly to player inventory instead of PatternChest!)
                 for (int slotIdx : getClearableInputSlots(open)) {
                     Slot s = getSlotSafe(open, slotIdx);
                     if (s != null && s.getHasStack()) {
-                        if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL) {
+                        if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL
+                                || stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
                             Slot directDst = findPlayerSlotForOutput(open, s.getStack());
                             if (directDst != null) {
                                 clicker.enqueueLeftClick(open, s.slotNumber);
@@ -120,6 +136,7 @@ public final class TinkersCraftAction implements IExecutionStep {
                 stencilPacketSent = false;
                 missingInputSyncTicks = 0;
                 waitTicks = 0;
+                partBuilderShardSettleTicks = 0;
                 phase = Phase.LOAD_INPUTS;
                 return Status.RUNNING;
             }
@@ -211,12 +228,9 @@ public final class TinkersCraftAction implements IExecutionStep {
                     GtnhRtsMod.LOG.info("[TinkersCraft] Crafted batch {}/{} of {} at {}",
                             batchesDone, stage.batches, stage.recipe.primaryOutput.displayName, station.displayName);
 
-                    // For Part Builder, also collect any leftover shard in slot 5 (tick-paced via clicker queue)
+                    // Wait 2 settle ticks after output clicks complete so server syncs any generated shard in slot 5!
                     if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
-                        Slot shardSlot = getSlotSafe(open, 5);
-                        if (shardSlot != null && shardSlot.getHasStack()) {
-                            clicker.enqueueShiftClick(open, shardSlot.slotNumber);
-                        }
+                        partBuilderShardSettleTicks = 2;
                     }
 
                     if (batchesDone >= stage.batches) {
@@ -249,10 +263,15 @@ public final class TinkersCraftAction implements IExecutionStep {
                         clicker.tick(mc);
                         return Status.RUNNING;
                     }
+                    if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER && partBuilderShardSettleTicks > 0) {
+                        partBuilderShardSettleTicks--;
+                        return Status.RUNNING;
+                    }
                     for (int slotIdx : getClearableInputSlots(open)) {
                         Slot s = getSlotSafe(open, slotIdx);
                         if (s != null && s.getHasStack()) {
-                            if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL) {
+                            if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL
+                                    || stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
                                 Slot directDst = findPlayerSlotForOutput(open, s.getStack());
                                 if (directDst != null) {
                                     clicker.enqueueLeftClick(open, s.slotNumber);
@@ -268,7 +287,13 @@ public final class TinkersCraftAction implements IExecutionStep {
                     if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
                         Slot shardSlot = getSlotSafe(open, 5);
                         if (shardSlot != null && shardSlot.getHasStack()) {
-                            clicker.enqueueShiftClick(open, shardSlot.slotNumber);
+                            Slot directDst = findPlayerSlotForOutput(open, shardSlot.getStack());
+                            if (directDst != null) {
+                                clicker.enqueueLeftClick(open, shardSlot.slotNumber);
+                                clicker.enqueueLeftClick(open, directDst.slotNumber);
+                            } else {
+                                clicker.enqueueShiftClick(open, shardSlot.slotNumber);
+                            }
                             return Status.RUNNING;
                         }
                     }
@@ -320,6 +345,10 @@ public final class TinkersCraftAction implements IExecutionStep {
 
     private Status tickLoadPartBuilder(Minecraft mc, Container open) {
         // PartCrafterContainer: slot 0 = Top Pattern, slot 2 = Top Material, slot 4 = Output Part, slot 5 = Shard
+        if (partBuilderShardSettleTicks > 0) {
+            partBuilderShardSettleTicks--;
+            return Status.RUNNING;
+        }
         Slot outSlot = getSlotSafe(open, 4);
         if (outSlot != null && outSlot.getHasStack() && matchesExpectedOutput(outSlot.getStack())) {
             missingInputSyncTicks = 0;
@@ -329,7 +358,13 @@ public final class TinkersCraftAction implements IExecutionStep {
         }
         Slot shardSlot = getSlotSafe(open, 5);
         if (shardSlot != null && shardSlot.getHasStack()) {
-            clicker.enqueueShiftClick(open, shardSlot.slotNumber);
+            Slot directDst = findPlayerSlotForOutput(open, shardSlot.getStack());
+            if (directDst != null) {
+                clicker.enqueueLeftClick(open, shardSlot.slotNumber);
+                clicker.enqueueLeftClick(open, directDst.slotNumber);
+            } else {
+                clicker.enqueueShiftClick(open, shardSlot.slotNumber);
+            }
             return Status.RUNNING;
         }
         Slot patSlot = getSlotSafe(open, 0);
@@ -352,10 +387,16 @@ public final class TinkersCraftAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // 1. Place reusable Wooden Pattern in slot 0
+        // 1. Place reusable Wooden Pattern in slot 0 (return wrong pattern directly to player inv instead of PatternChest!)
         if (!patSlot.getHasStack() || !matchesSpec(patSlot.getStack(), patSpec)) {
             if (patSlot.getHasStack()) {
-                clicker.enqueueShiftClick(open, patSlot.slotNumber);
+                Slot directDst = findPlayerSlotForOutput(open, patSlot.getStack());
+                if (directDst != null) {
+                    clicker.enqueueLeftClick(open, patSlot.slotNumber);
+                    clicker.enqueueLeftClick(open, directDst.slotNumber);
+                } else {
+                    clicker.enqueueShiftClick(open, patSlot.slotNumber);
+                }
                 return Status.RUNNING;
             }
             Slot src = findPlayerOrPatternChestSlotMatching(open, patSpec);
@@ -466,14 +507,20 @@ public final class TinkersCraftAction implements IExecutionStep {
                 list.add(2);
                 list.add(3);
                 break;
-            case TIC_TOOL_ASSEMBLY:
-                int maxIn = Math.min(4, Math.max(3, stage.recipe.inputs.size()));
-                for (int i = 1; i <= maxIn; i++) {
-                    if (i < open.inventorySlots.size() && !ContainerSlotAdapter.isPlayerInventorySlot((Slot) open.inventorySlots.get(i))) {
+            case TIC_TOOL_ASSEMBLY: {
+                // Always inspect slots 1..4 so 2/3-part tools on a 4-slot Tool Forge clear stale slot 4 parts!
+                Slot firstPartSlot = getSlotSafe(open, 1);
+                for (int i = 1; i <= 4; i++) {
+                    Slot s = getSlotSafe(open, i);
+                    if (s != null
+                            && !ContainerSlotAdapter.isExcludedEquipmentSlot(s)
+                            && !ContainerSlotAdapter.isPlayerInventorySlot(s)
+                            && (firstPartSlot == null || s.inventory == firstPartSlot.inventory)) {
                         list.add(i);
                     }
                 }
                 break;
+            }
             default:
                 break;
         }
@@ -500,6 +547,7 @@ public final class TinkersCraftAction implements IExecutionStep {
             if (!(obj instanceof Slot)) continue;
             Slot s = (Slot) obj;
             if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+            if (!s.isItemValid(outStack)) continue;
             if (!s.getHasStack()) {
                 if (empty == null) empty = s;
             } else {

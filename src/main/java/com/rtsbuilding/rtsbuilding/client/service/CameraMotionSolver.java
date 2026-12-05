@@ -13,7 +13,7 @@ import java.util.Objects;
 final class CameraMotionSolver {
     private static final float ROTATE_GAIN_X = 0.24F;
     private static final float ROTATE_GAIN_Y = 0.22F;
-    private static final double DOLLY_PER_SCROLL = 2.6D;
+    private static final double DOLLY_PER_SCROLL = 5.5D;
     private static final double VERTICAL_SPEED = 0.32D;
     private static final double FAST_VERTICAL_SPEED = 0.55D;
     private static final double MIN_HEIGHT_OFFSET = -35.0D;
@@ -41,7 +41,8 @@ final class CameraMotionSolver {
         double z = pose.z + dz;
         if (input.scroll != 0.0F) {
             double pitchRad = Math.toRadians(pitch);
-            double dolly = input.scroll * DOLLY_PER_SCROLL;
+            double altitudeBoost = 1.0D + Math.min(2.2D, Math.max(0.0D, Math.abs(pose.heightOffset) - 6.0D) * 0.042D);
+            double dolly = input.scroll * DOLLY_PER_SCROLL * altitudeBoost * (input.fast ? 1.75D : 1.0D);
             x += -Math.sin(yawRad) * Math.cos(pitchRad) * dolly;
             y += -Math.sin(pitchRad) * dolly;
             z += Math.cos(yawRad) * Math.cos(pitchRad) * dolly;

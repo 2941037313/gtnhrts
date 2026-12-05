@@ -29,6 +29,34 @@ public final class RtsRecipeButtonHandler {
     private static final int MAX_RECIPES_TO_PROBE = 48;
     private static final int MAX_HANDLERS_TO_PROBE = 12;
 
+    /** Pure-Java headless-testable bounds &amp; quick-craft policy (zero MC/LWJGL/NEI class references). */
+    public static final class ButtonPolicy {
+        public static final String TOOLTIP_HINT_ZH =
+                "左键: 选数合成 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组";
+
+        private ButtonPolicy() {}
+
+        public static boolean isInsideBounds(int mouseX, int mouseY, int btnX, int btnY, int btnW, int btnH) {
+            return btnW > 0 && btnH > 0
+                    && mouseX >= btnX && mouseY >= btnY
+                    && mouseX < btnX + btnW && mouseY < btnY + btnH;
+        }
+
+        public static int quickCraftCount(boolean shiftDown, boolean ctrlDown, int maxStackSize) {
+            if (ctrlDown) {
+                return maxStackSize > 1 ? maxStackSize : 64;
+            }
+            if (shiftDown) {
+                return 1;
+            }
+            return 0;
+        }
+
+        public static int quickCraftCount(boolean shiftDown, boolean ctrlDown) {
+            return quickCraftCount(shiftDown, ctrlDown, 64);
+        }
+    }
+
     @SubscribeEvent
     public void onGuiOpen(GuiOpenEvent event) {
         if (event == null) return;

@@ -36,6 +36,81 @@ public final class MultiblockProcessAction implements IExecutionStep {
         COLLECT_OR_TOPUP
     }
 
+    /**
+     * Pure-Java headless-testable multiblock bus/hatch traversal ordering and Multi-Input Hatch stay-open policy.
+     */
+    public static final class HatchOrderPolicy {
+        private HatchOrderPolicy() {}
+
+        public static List<BlockPos3> orderNearestNeighbor(List<BlockPos3> positions, BlockPos3 startFeet) {
+            if (positions == null || positions.isEmpty()) return java.util.Collections.emptyList();
+            if (positions.size() == 1 || startFeet == null) return new ArrayList<>(positions);
+            List<BlockPos3> remaining = new ArrayList<>(positions);
+            List<BlockPos3> ordered = new ArrayList<>(remaining.size());
+            BlockPos3 cur = startFeet;
+            while (!remaining.isEmpty()) {
+                int bestIdx = 0;
+                double bestCost = travelCost(cur, remaining.get(0));
+                for (int i = 1; i < remaining.size(); i++) {
+                    double c = travelCost(cur, remaining.get(i));
+                    if (c < bestCost) {
+                        bestCost = c;
+                        bestIdx = i;
+                    }
+                }
+                BlockPos3 chosen = remaining.remove(bestIdx);
+                ordered.add(chosen);
+                cur = chosen;
+            }
+            return ordered;
+        }
+
+        public static double travelCost(BlockPos3 from, BlockPos3 to) {
+            if (from == null || to == null) return Double.MAX_VALUE;
+            double dx = to.x - from.x;
+            double dy = to.y - from.y;
+            double dz = to.z - from.z;
+            double extraVertical = Math.abs(dy) > 2.0D ? (Math.abs(dy) - 2.0D) * 1.5D : 0.0D;
+            return Math.sqrt(dx * dx + dy * dy + dz * dz) + extraVertical;
+        }
+
+        public static boolean shouldStayOpenForNextFluid(BlockPos3 activeHatchPos,
+                                                         List<BlockPos3> orderedInputHatches,
+                                                         int nextFluidIdx,
+                                                         int totalFluids,
+                                                         int nextOverflowOffset) {
+            if (activeHatchPos == null || orderedInputHatches == null || orderedInputHatches.isEmpty()) {
+                return false;
+            }
+            if (nextFluidIdx < 0 || nextFluidIdx >= totalFluids) {
+                return false;
+            }
+            int idx = Math.floorMod(nextFluidIdx + Math.max(0, nextOverflowOffset), orderedInputHatches.size());
+            return activeHatchPos.equals(orderedInputHatches.get(idx));
+        }
+
+        public static BlockPos3 resolveNextHint(List<BlockPos3> currentSequence,
+                                                int currentIdx,
+                                                List<BlockPos3> followUpSequence) {
+            if (currentSequence != null && currentIdx + 1 < currentSequence.size()) {
+                BlockPos3 next = currentSequence.get(currentIdx + 1);
+                BlockPos3 cur = currentIdx >= 0 ? currentSequence.get(currentIdx) : null;
+                if (next != null && !next.equals(cur)) {
+                    return next;
+                }
+            }
+            if (followUpSequence != null && !followUpSequence.isEmpty()) {
+                BlockPos3 next = followUpSequence.get(0);
+                BlockPos3 cur = (currentSequence != null && currentIdx >= 0 && currentIdx < currentSequence.size())
+                        ? currentSequence.get(currentIdx) : null;
+                if (next != null && !next.equals(cur)) {
+                    return next;
+                }
+            }
+            return null;
+        }
+    }
+
     private enum Phase {
         INIT,
         REPAIR_MAINTENANCE_WALK,
@@ -65,6 +140,12 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private Phase afterClosePhase;
     private WalkAndOpenAction activeWalk;
     private BlockPos3 activeHatchPos;
+    private BlockPos3 loadedCatalystBusPos;
+
+    private List<BlockPos3> activeInputBuses;
+    private List<BlockPos3> activeInputHatches;
+    private List<BlockPos3> activeOutputBuses;
+    private List<BlockPos3> activeOutputHatches;
 
     private final List<Map.Entry<ItemKey, Integer>> fluidLoadQueue = new ArrayList<>();
     private final List<BlockPos3> reclaimHatchQueue = new ArrayList<>();
@@ -123,6 +204,10 @@ public final class MultiblockProcessAction implements IExecutionStep {
         this.stage = run.stage;
         this.station = run.assignedStation;
         this.mode = mode;
+        this.activeInputBuses = station.inputBuses;
+        this.activeInputHatches = station.inputHatches;
+        this.activeOutputBuses = station.outputBuses;
+        this.activeOutputHatches = station.outputHatches;
         for (Map.Entry<ItemKey, Integer> e : run.remainingFluidsToLoad.entrySet()) {
             if (e.getValue() > 0) {
                 fluidLoadQueue.add(e);
@@ -163,14 +248,17 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 if (mode == Mode.COLLECT_OR_TOPUP) {
                     // Top up remaining inputs first if any are still pending and we carry them; otherwise go straight to outputs!
                     if (hasCarryableRemainingItems() && !station.inputBuses.isEmpty()) {
+                        refreshOrderedInputPaths(mc);
                         inputBusIdx = 0;
-                        startWalkTo(station.inputBuses.get(0), station.displayName + " Input Bus #1", Phase.IN_INPUT_BUS);
+                        startWalkTo(activeInputBuses.get(0), station.displayName + " Input Bus #1",
+                                Phase.IN_INPUT_BUS, nextInputBusHint(0));
                     } else if (hasCarryableRemainingFluids() && !station.inputHatches.isEmpty()) {
+                        activeInputHatches = HatchOrderPolicy.orderNearestNeighbor(station.inputHatches, playerFeet(mc));
                         fluidLoadIdx = 0;
                         fluidHatchOverflowOffset = 0;
-                        startNextFluidHatchLoad();
+                        startNextFluidHatchLoad(mc);
                     } else {
-                        beginOutputCollection();
+                        beginOutputCollection(mc);
                     }
                     return Status.RUNNING;
                 }
@@ -293,7 +381,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
             case ENABLE_WORK_WALK: {
                 if (!GtMachineInspector.isMultiblockWorkDisabled(mc.theWorld, station.pos)) {
                     com.gtnhrts.baritone.BaritoneEngine.get().cancel();
-                    return startLoadingAfterMaintenance();
+                    return startLoadingAfterMaintenance(mc);
                 }
                 if (isWithinMaintenanceReach(mc, station.pos)) {
                     com.gtnhrts.baritone.BaritoneEngine.get().cancel();
@@ -317,7 +405,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         maintWaitTicks = 0;
                         return Status.RUNNING;
                     }
-                    return startLoadingAfterMaintenance();
+                    return startLoadingAfterMaintenance(mc);
                 }
                 return Status.RUNNING;
             }
@@ -326,18 +414,18 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 if (!GtMachineInspector.isMultiblockWorkDisabled(mc.theWorld, station.pos)) {
                     GtnhRtsMod.LOG.info("[Multiblock] {} controller @{} verified work-enabled (allowed=true)!",
                             station.displayName, station.pos);
-                    return startLoadingAfterMaintenance();
+                    return startLoadingAfterMaintenance(mc);
                 }
                 if (maintWaitTicks > 0) {
                     maintWaitTicks--;
                     return Status.RUNNING;
                 }
                 if (maintAttempts >= 3) {
-                    return startLoadingAfterMaintenance();
+                    return startLoadingAfterMaintenance(mc);
                 }
                 int slot = findSoftMalletSlot(mc);
                 if (slot < 0) {
-                    return startLoadingAfterMaintenance();
+                    return startLoadingAfterMaintenance(mc);
                 }
                 if (slot >= 9) {
                     int hb = 8;
@@ -405,11 +493,12 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
             case IN_INPUT_BUS: {
                 if (!com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
-                    if (inputBusIdx < station.inputBuses.size()) {
-                        startWalkTo(station.inputBuses.get(inputBusIdx),
-                                station.displayName + " Input Bus #" + (inputBusIdx + 1), Phase.IN_INPUT_BUS);
+                    if (inputBusIdx < activeInputBuses.size()) {
+                        startWalkTo(activeInputBuses.get(inputBusIdx),
+                                station.displayName + " Input Bus #" + (inputBusIdx + 1),
+                                Phase.IN_INPUT_BUS, nextInputBusHint(inputBusIdx));
                     } else if (fluidLoadIdx < fluidLoadQueue.size()) {
-                        startNextFluidHatchLoad();
+                        startNextFluidHatchLoad(mc);
                     } else if (mode == Mode.LOAD_ONLY) {
                         run.loadedOnce = true;
                         phase = Phase.DONE_OR_FAIL;
@@ -458,7 +547,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             GtnhRtsMod.LOG.warn("[Multiblock] Circuit #{} not confirmed on Input Bus@{} (reopen retry {}/2) — closing & reopening",
                                     req, activeHatchPos, circuitReopenRetries);
                             com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
-                            startWalkTo(activeHatchPos, station.displayName + " Input Bus", Phase.IN_INPUT_BUS);
+                            startWalkTo(activeHatchPos, station.displayName + " Input Bus",
+                                    Phase.IN_INPUT_BUS, nextInputBusHint(inputBusIdx));
                             return Status.RUNNING;
                         }
                     } else if (circuitAttempts > 0) {
@@ -487,6 +577,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         clicker.enqueueMoveExact(open, src, dst, 1);
                         run.catalystsToLoad.remove(cat);
                         if (!run.catalystsLoaded.contains(cat)) run.catalystsLoaded.add(cat);
+                        loadedCatalystBusPos = activeHatchPos;
                         loadedAnythingThisVisit = true;
                         return Status.RUNNING;
                     }
@@ -530,7 +621,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
                 // If this Input Bus filled up and the multiblock has additional Input Buses, try the next bus!
                 if ((countPositive(run.remainingItemsToLoad) > 0 || !run.catalystsToLoad.isEmpty())
-                        && inputBusIdx + 1 < station.inputBuses.size()) {
+                        && inputBusIdx + 1 < activeInputBuses.size()) {
                     inputBusIdx++;
                     closeAndThen(Phase.IN_INPUT_BUS);
                     return Status.RUNNING;
@@ -554,14 +645,14 @@ public final class MultiblockProcessAction implements IExecutionStep {
             case IN_INPUT_HATCH: {
                 if (!com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
                     if (fluidLoadIdx < fluidLoadQueue.size()) {
-                        startNextFluidHatchLoad();
+                        startNextFluidHatchLoad(mc);
                     } else if (mode == Mode.LOAD_ONLY) {
                         run.loadedOnce = true;
                         GtnhRtsMod.LOG.info("[Multiblock] Loaded {} fluids -> leaving to run asynchronously ({})",
                                 station.displayName, stage);
                         phase = Phase.DONE_OR_FAIL;
                     } else if (mode == Mode.COLLECT_OR_TOPUP) {
-                        beginOutputCollection();
+                        beginOutputCollection(mc);
                     } else {
                         phase = Phase.WAIT_PROCESSING;
                         pollCooldown = 15;
@@ -612,7 +703,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 if (needMb > 0 && !hatchFullThisPass) {
                     FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, fluidKey.getFluidName());
                     if (tank == null) {
-                        if (fluidHatchOverflowOffset + 1 < station.inputHatches.size()) {
+                        if (fluidHatchOverflowOffset + 1 < activeInputHatches.size()) {
                             hatchFullThisPass = true;
                         } else {
                             failureReason = "Input Hatch @" + activeHatchPos + " cannot accept " + fluidKey.displayName;
@@ -663,7 +754,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     }
                 }
                 boolean overflowedToNextHatch = hatchFullThisPass && req.getValue() > 0
-                        && fluidHatchOverflowOffset + 1 < station.inputHatches.size();
+                        && fluidHatchOverflowOffset + 1 < activeInputHatches.size();
                 hatchFullThisPass = false;
                 if (overflowedToNextHatch) {
                     fluidHatchOverflowOffset++;
@@ -676,6 +767,16 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 fluidLoadIdx++;
                 fluidHatchOverflowOffset = 0;
                 if (fluidLoadIdx < fluidLoadQueue.size()) {
+                    // Quadruple / Nonuple Multi-Input Hatch optimization: if the next fluid targets the EXACT SAME
+                    // currently-open hatch, stay right in IN_INPUT_HATCH and pour immediately without closing/reopening!
+                    if (HatchOrderPolicy.shouldStayOpenForNextFluid(
+                            activeHatchPos, activeInputHatches, fluidLoadIdx, fluidLoadQueue.size(), fluidHatchOverflowOffset)) {
+                        hatchCleanAttempts = 0;
+                        drainZeroAttempts = 0;
+                        GtnhRtsMod.LOG.info("[Multiblock] Staying open on Multi-Input Hatch@{} for fluid #{}/{}",
+                                activeHatchPos, fluidLoadIdx + 1, fluidLoadQueue.size());
+                        return Status.RUNNING;
+                    }
                     closeAndThen(Phase.IN_INPUT_HATCH);
                 } else if (mode == Mode.LOAD_ONLY) {
                     run.loadedOnce = true;
@@ -697,7 +798,9 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             station.displayName, run.collectedOutput, stage.expectedOutputCount,
                             stage.recipe.primaryOutput.displayName);
                     if (!run.catalystsLoaded.isEmpty() && !station.inputBuses.isEmpty()) {
-                        startWalkTo(station.inputBuses.get(0), station.displayName + " Input Bus", Phase.IN_RETRIEVE_CATALYSTS);
+                        BlockPos3 catBus = loadedCatalystBusPos != null ? loadedCatalystBusPos : activeInputBuses.get(0);
+                        BlockPos3 reclaimHint = populateReclaimHatchQueue(mc) ? reclaimHatchQueue.get(0) : null;
+                        startWalkTo(catBus, station.displayName + " Input Bus", Phase.IN_RETRIEVE_CATALYSTS, reclaimHint);
                         return Status.RUNNING;
                     }
                     if (beginResidualInputHatchReclaim(mc)) {
@@ -755,11 +858,11 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             fluidLoadIdx = i;
                             fluidHatchOverflowOffset = 0;
                             hatchFullThisPass = false;
-                            startNextFluidHatchLoad();
+                            startNextFluidHatchLoad(mc);
                             return Status.RUNNING;
                         }
                     }
-                    beginOutputCollection();
+                    beginOutputCollection(mc);
                     return Status.RUNNING;
                 }
 
@@ -779,9 +882,12 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
             case IN_OUTPUT_BUS: {
                 if (!com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
-                    if (outputBusIdx < station.outputBuses.size()) {
-                        startWalkTo(station.outputBuses.get(outputBusIdx),
-                                station.displayName + " Output Bus #" + (outputBusIdx + 1), Phase.IN_OUTPUT_BUS);
+                    if (outputBusIdx < activeOutputBuses.size()) {
+                        BlockPos3 hint = HatchOrderPolicy.resolveNextHint(
+                                activeOutputBuses, outputBusIdx,
+                                stage.recipe.producesFluid() ? activeOutputHatches : java.util.Collections.emptyList());
+                        startWalkTo(activeOutputBuses.get(outputBusIdx),
+                                station.displayName + " Output Bus #" + (outputBusIdx + 1), Phase.IN_OUTPUT_BUS, hint);
                         return Status.RUNNING;
                     }
                     phase = Phase.WAIT_PROCESSING;
@@ -808,7 +914,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         Slot dst = findFreeSlot(slots.playerSlots, ItemKeyAdapter.fromStack(outSt));
                         if (dst == null) {
                             GtnhRtsMod.LOG.info("[Multiblock] Player inventory full while collecting {}x {} from Output Bus@{} -> closing to offload",
-                                    outSt.stackSize, outSt.getDisplayName(), activeHatchPos);
+                                     outSt.stackSize, outSt.getDisplayName(), activeHatchPos);
                             closeAndThen(Phase.WAIT_PROCESSING);
                             return Status.RUNNING;
                         }
@@ -830,12 +936,12 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 updateCollectedDelta(mc);
-                if (!run.isComplete() && outputBusIdx + 1 < station.outputBuses.size()) {
+                if (!run.isComplete() && outputBusIdx + 1 < activeOutputBuses.size()) {
                     outputBusIdx++;
                     closeAndThen(Phase.IN_OUTPUT_BUS);
                     return Status.RUNNING;
                 }
-                boolean alsoFluid = stage.recipe.producesFluid() && !station.outputHatches.isEmpty();
+                boolean alsoFluid = stage.recipe.producesFluid() && !activeOutputHatches.isEmpty();
                 pollCooldown = 50;
                 closeAndThen(alsoFluid ? Phase.IN_OUTPUT_HATCH : Phase.WAIT_PROCESSING);
                 return Status.RUNNING;
@@ -843,9 +949,12 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
             case IN_OUTPUT_HATCH: {
                 if (!com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
-                    if (outputHatchIdx < station.outputHatches.size()) {
-                        startWalkTo(station.outputHatches.get(outputHatchIdx),
-                                station.displayName + " Output Hatch #" + (outputHatchIdx + 1), Phase.IN_OUTPUT_HATCH);
+                    if (outputHatchIdx < activeOutputHatches.size()) {
+                        BlockPos3 hint = byproductUnblockPass ? null
+                                : HatchOrderPolicy.resolveNextHint(
+                                        activeOutputHatches, outputHatchIdx, java.util.Collections.emptyList());
+                        startWalkTo(activeOutputHatches.get(outputHatchIdx),
+                                station.displayName + " Output Hatch #" + (outputHatchIdx + 1), Phase.IN_OUTPUT_HATCH, hint);
                     } else {
                         pollCooldown = 50;
                         phase = Phase.WAIT_PROCESSING;
@@ -925,7 +1034,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 outputHatchIdx++;
-                if (outputHatchIdx >= station.outputHatches.size()
+                if (outputHatchIdx >= activeOutputHatches.size()
                         && visitCollected == 0
                         && !run.isComplete()
                         && fullByproductHatchIdx >= 0) {
@@ -940,7 +1049,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     }
                 }
                 pollCooldown = 50;
-                closeAndThen(outputHatchIdx < station.outputHatches.size() ? Phase.IN_OUTPUT_HATCH : Phase.WAIT_PROCESSING);
+                closeAndThen(outputHatchIdx < activeOutputHatches.size() ? Phase.IN_OUTPUT_HATCH : Phase.WAIT_PROCESSING);
                 return Status.RUNNING;
             }
 
@@ -975,8 +1084,10 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 if (!com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    BlockPos3 hint = HatchOrderPolicy.resolveNextHint(
+                            reclaimHatchQueue, reclaimHatchIdx, java.util.Collections.emptyList());
                     startWalkTo(reclaimHatchQueue.get(reclaimHatchIdx),
-                            station.displayName + " Input Hatch (reclaim)", Phase.IN_RECLAIM_INPUT_HATCHES);
+                            station.displayName + " Input Hatch (reclaim)", Phase.IN_RECLAIM_INPUT_HATCHES, hint);
                     return Status.RUNNING;
                 }
                 Container open = mc.thePlayer.openContainer;
@@ -1031,18 +1142,57 @@ public final class MultiblockProcessAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    private void beginOutputCollection() {
+    private static BlockPos3 playerFeet(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) return null;
+        return new BlockPos3(
+                (int) Math.floor(mc.thePlayer.posX),
+                (int) Math.floor(mc.thePlayer.posY + 0.52D),
+                (int) Math.floor(mc.thePlayer.posZ));
+    }
+
+    private void refreshOrderedInputPaths(Minecraft mc) {
+        BlockPos3 feet = playerFeet(mc);
+        activeInputBuses = HatchOrderPolicy.orderNearestNeighbor(station.inputBuses, feet);
+        BlockPos3 hatchOrigin = !activeInputBuses.isEmpty() ? activeInputBuses.get(0) : feet;
+        activeInputHatches = HatchOrderPolicy.orderNearestNeighbor(station.inputHatches, hatchOrigin);
+    }
+
+    private BlockPos3 nextInputBusHint(int currentIdx) {
+        if (currentIdx + 1 < activeInputBuses.size()
+                && (countPositive(run.remainingItemsToLoad) > 1 || !run.catalystsToLoad.isEmpty())) {
+            return activeInputBuses.get(currentIdx + 1);
+        }
+        if (fluidLoadIdx < fluidLoadQueue.size() && !activeInputHatches.isEmpty()) {
+            BlockPos3 cur = (currentIdx >= 0 && currentIdx < activeInputBuses.size()) ? activeInputBuses.get(currentIdx) : null;
+            BlockPos3 nh = activeInputHatches.get(0);
+            if (!nh.equals(cur)) return nh;
+        }
+        return null;
+    }
+
+    private void beginOutputCollection(Minecraft mc) {
         outputBusIdx = 0;
         outputHatchIdx = 0;
         byproductUnblockPass = false;
         fullByproductHatchIdx = -1;
         fullByproductHatchMb = 0;
-        if (!stage.recipe.primaryOutput.isFluid() && !station.outputBuses.isEmpty()) {
-            startWalkTo(station.outputBuses.get(0), station.displayName + " Output Bus #1", Phase.IN_OUTPUT_BUS);
-        } else if (!station.outputHatches.isEmpty()) {
-            startWalkTo(station.outputHatches.get(0), station.displayName + " Output Hatch #1", Phase.IN_OUTPUT_HATCH);
-        } else if (!station.outputBuses.isEmpty()) {
-            startWalkTo(station.outputBuses.get(0), station.displayName + " Output Bus #1", Phase.IN_OUTPUT_BUS);
+        BlockPos3 feet = playerFeet(mc);
+        activeOutputBuses = HatchOrderPolicy.orderNearestNeighbor(station.outputBuses, feet);
+        BlockPos3 hatchOrigin = (!stage.recipe.primaryOutput.isFluid() && !activeOutputBuses.isEmpty())
+                ? activeOutputBuses.get(activeOutputBuses.size() - 1) : feet;
+        activeOutputHatches = HatchOrderPolicy.orderNearestNeighbor(station.outputHatches, hatchOrigin);
+
+        if (!stage.recipe.primaryOutput.isFluid() && !activeOutputBuses.isEmpty()) {
+            BlockPos3 hint = HatchOrderPolicy.resolveNextHint(
+                    activeOutputBuses, 0,
+                    stage.recipe.producesFluid() ? activeOutputHatches : java.util.Collections.emptyList());
+            startWalkTo(activeOutputBuses.get(0), station.displayName + " Output Bus #1", Phase.IN_OUTPUT_BUS, hint);
+        } else if (!activeOutputHatches.isEmpty()) {
+            BlockPos3 hint = HatchOrderPolicy.resolveNextHint(activeOutputHatches, 0, java.util.Collections.emptyList());
+            startWalkTo(activeOutputHatches.get(0), station.displayName + " Output Hatch #1", Phase.IN_OUTPUT_HATCH, hint);
+        } else if (!activeOutputBuses.isEmpty()) {
+            BlockPos3 hint = HatchOrderPolicy.resolveNextHint(activeOutputBuses, 0, java.util.Collections.emptyList());
+            startWalkTo(activeOutputBuses.get(0), station.displayName + " Output Bus #1", Phase.IN_OUTPUT_BUS, hint);
         } else {
             phase = Phase.WAIT_PROCESSING;
         }
@@ -1090,23 +1240,42 @@ public final class MultiblockProcessAction implements IExecutionStep {
         return false;
     }
 
-    private void startNextFluidHatchLoad() {
+    private void startNextFluidHatchLoad(Minecraft mc) {
         if (station.inputHatches.isEmpty()) {
             failureReason = station.displayName + " has no Input Hatches";
             phase = Phase.DONE_OR_FAIL;
             return;
         }
-        int hatchIdx = (fluidLoadIdx + fluidHatchOverflowOffset) % station.inputHatches.size();
+        if (activeInputHatches == null || activeInputHatches.isEmpty()) {
+            activeInputHatches = HatchOrderPolicy.orderNearestNeighbor(station.inputHatches, playerFeet(mc));
+        }
+        int hatchIdx = Math.floorMod(fluidLoadIdx + fluidHatchOverflowOffset, activeInputHatches.size());
         hatchCleanAttempts = 0;
         drainZeroAttempts = 0;
-        BlockPos3 hatch = station.inputHatches.get(hatchIdx);
-        startWalkTo(hatch, station.displayName + " Input Hatch #" + (hatchIdx + 1), Phase.IN_INPUT_HATCH);
+        BlockPos3 hatch = activeInputHatches.get(hatchIdx);
+        BlockPos3 nextHint = null;
+        if (fluidLoadIdx + 1 < fluidLoadQueue.size() && activeInputHatches.size() > 1) {
+            BlockPos3 nh = activeInputHatches.get(Math.floorMod(fluidLoadIdx + 1, activeInputHatches.size()));
+            if (!nh.equals(hatch)) {
+                nextHint = nh;
+            }
+        } else if (mode == Mode.FULL) {
+            List<BlockPos3> follow = !stage.recipe.primaryOutput.isFluid() && !station.outputBuses.isEmpty()
+                    ? HatchOrderPolicy.orderNearestNeighbor(station.outputBuses, hatch)
+                    : HatchOrderPolicy.orderNearestNeighbor(station.outputHatches, hatch);
+            if (!follow.isEmpty() && !follow.get(0).equals(hatch)) {
+                nextHint = follow.get(0);
+            }
+        }
+        startWalkTo(hatch, station.displayName + " Input Hatch #" + (hatchIdx + 1), Phase.IN_INPUT_HATCH, nextHint);
     }
 
     private boolean beginResidualInputHatchReclaim(Minecraft mc) {
         if (!populateReclaimHatchQueue(mc)) return false;
         reclaimHatchIdx = 0;
-        startWalkTo(reclaimHatchQueue.get(0), station.displayName + " Input Hatch (reclaim)", Phase.IN_RECLAIM_INPUT_HATCHES);
+        BlockPos3 hint = HatchOrderPolicy.resolveNextHint(reclaimHatchQueue, 0, java.util.Collections.emptyList());
+        startWalkTo(reclaimHatchQueue.get(0), station.displayName + " Input Hatch (reclaim)",
+                Phase.IN_RECLAIM_INPUT_HATCHES, hint);
         return true;
     }
 
@@ -1120,18 +1289,23 @@ public final class MultiblockProcessAction implements IExecutionStep {
         reclaimHatchQueue.clear();
         if (station.inputHatches.isEmpty()) return false;
         if (FluidGuiHelper.countEmptyFluidContainersInInventory(mc) <= 0) return false;
+        List<BlockPos3> sourceHatches = (activeInputHatches != null && !activeInputHatches.isEmpty())
+                ? activeInputHatches : station.inputHatches;
+        List<BlockPos3> raw = new ArrayList<>();
         int fluidIdx = 0;
         for (Map.Entry<ItemKey, Integer> e : stage.consumedInputs.entrySet()) {
             if (!e.getKey().isFluid() || e.getValue() <= 0) continue;
             String fn = e.getKey().getFluidName();
             if ((e.getValue() % 1000 != 0) && !isRawAbundantFluid(fn)) {
-                BlockPos3 h = station.inputHatches.get(fluidIdx % station.inputHatches.size());
-                if (!reclaimHatchQueue.contains(h)) {
-                    reclaimHatchQueue.add(h);
+                BlockPos3 h = sourceHatches.get(fluidIdx % sourceHatches.size());
+                if (!raw.contains(h)) {
+                    raw.add(h);
                 }
             }
             fluidIdx++;
         }
+        if (raw.isEmpty()) return false;
+        reclaimHatchQueue.addAll(HatchOrderPolicy.orderNearestNeighbor(raw, playerFeet(mc)));
         return !reclaimHatchQueue.isEmpty();
     }
 
@@ -1140,8 +1314,12 @@ public final class MultiblockProcessAction implements IExecutionStep {
     }
 
     private void startWalkTo(BlockPos3 pos, String label, Phase nextPhase) {
+        startWalkTo(pos, label, nextPhase, null);
+    }
+
+    private void startWalkTo(BlockPos3 pos, String label, Phase nextPhase, BlockPos3 nextTargetHint) {
         activeHatchPos = pos;
-        activeWalk = new WalkAndOpenAction(pos, label);
+        activeWalk = new WalkAndOpenAction(pos, label, nextTargetHint);
         afterWalkPhase = nextPhase;
         phase = Phase.WALK_AND_OPEN_SUB;
     }
@@ -1274,7 +1452,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
             phase = Phase.ENABLE_WORK_WALK;
             return Status.RUNNING;
         }
-        return startLoadingAfterMaintenance();
+        return startLoadingAfterMaintenance(mc);
     }
 
     public static int findSoftMalletSlot(Minecraft mc) {
@@ -1300,20 +1478,22 @@ public final class MultiblockProcessAction implements IExecutionStep {
         return -1;
     }
 
-    private Status startLoadingAfterMaintenance() {
+    private Status startLoadingAfterMaintenance(Minecraft mc) {
         if (stage.recipe.requiredCircuit >= 0 && station.inputBuses.isEmpty()) {
             failureReason = station.displayName + " requires an Input Bus to configure Programmed Circuit #" + stage.recipe.requiredCircuit;
             phase = Phase.DONE_OR_FAIL;
             return Status.FAILED;
         }
+        refreshOrderedInputPaths(mc);
         if ((!run.remainingItemsToLoad.isEmpty() || !run.catalystsToLoad.isEmpty() || stage.recipe.requiredCircuit >= 0)
-                && !station.inputBuses.isEmpty()) {
+                && !activeInputBuses.isEmpty()) {
             inputBusIdx = 0;
-            startWalkTo(station.inputBuses.get(0), station.displayName + " Input Bus #1", Phase.IN_INPUT_BUS);
+            startWalkTo(activeInputBuses.get(0), station.displayName + " Input Bus #1",
+                    Phase.IN_INPUT_BUS, nextInputBusHint(0));
         } else if (!fluidLoadQueue.isEmpty()) {
             fluidLoadIdx = 0;
             fluidHatchOverflowOffset = 0;
-            startNextFluidHatchLoad();
+            startNextFluidHatchLoad(mc);
         } else if (mode == Mode.LOAD_ONLY) {
             run.loadedOnce = true;
             return Status.DONE;

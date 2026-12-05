@@ -12,6 +12,7 @@ import com.gtnhrts.oresim.miner.BaritoneOreMiner;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.culling.Frustrum;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import org.lwjgl.opengl.GL11;
@@ -42,6 +43,9 @@ public final class OreSimOverlayRenderer {
         double camY = view.lastTickPosY + (view.posY - view.lastTickPosY) * event.partialTicks;
         double camZ = view.lastTickPosZ + (view.posZ - view.lastTickPosZ) * event.partialTicks;
 
+        Frustrum frustum = new Frustrum();
+        frustum.setPosition(camX, camY, camZ);
+
         int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
         int range = OreSimConfig.espRangeBlocks;
         double rangeSq = (double) range * range;
@@ -69,8 +73,9 @@ public final class OreSimOverlayRenderer {
         EspStyle style = OreSimConfig.espStyle;
 
         // 1. Predicted Ore Blocks (OUTLINES or BOXES, or close-range ores in VEINS mode)
+        // Iterate chunks in concentric rings r = 0 .. chunkRadius outward from (pcx, pcz) with Frustrum culling
+        // so visible ores in front of the player are never starved by -X chunks behind the camera!
         if (OreSimConfig.espEnabled) {
-            int drawn = 0;
             double blockLimitSq = (style == EspStyle.VEINS) ? Math.min(rangeSq, 36.0 * 36.0) : rangeSq;
 
             // Optional translucent box fills for BOXES mode
@@ -78,20 +83,34 @@ public final class OreSimOverlayRenderer {
                 t.startDrawing(GL11.GL_QUADS);
                 float alpha = OreSimConfig.fillAlpha;
                 int fillCount = 0;
-                for (int cx = pcx - chunkRadius; cx <= pcx + chunkRadius && fillCount < MAX_BLOCK_BOXES_PER_FRAME; cx++) {
-                    for (int cz = pcz - chunkRadius; cz <= pcz + chunkRadius && fillCount < MAX_BLOCK_BOXES_PER_FRAME; cz++) {
-                        List<PredictedOre> ores = mgr.getCachedChunkOres(cx, cz);
-                        for (int i = 0, n = ores.size(); i < n && fillCount < MAX_BLOCK_BOXES_PER_FRAME; i++) {
-                            PredictedOre po = ores.get(i);
-                            if (!shouldHighlightVein(po.veinName, activeMinerVein)) continue;
-                            if (tracker.isResolved(dimId, po.packPos())) continue;
-                            double dx = po.x + 0.5 - camX;
-                            double dy = po.y + 0.5 - camY;
-                            double dz = po.z + 0.5 - camZ;
-                            if (dx * dx + dy * dy + dz * dz > blockLimitSq) continue;
-                            addFilledBox(t, po.x + 0.02, po.y + 0.02, po.z + 0.02,
-                                    po.x + 0.98, po.y + 0.98, po.z + 0.98, po.colorRgb, alpha);
-                            fillCount++;
+                for (int r = 0; r <= chunkRadius && fillCount < MAX_BLOCK_BOXES_PER_FRAME; r++) {
+                    for (int dxRing = -r; dxRing <= r && fillCount < MAX_BLOCK_BOXES_PER_FRAME; dxRing++) {
+                        for (int dzRing = -r; dzRing <= r && fillCount < MAX_BLOCK_BOXES_PER_FRAME; dzRing++) {
+                            if (Math.max(Math.abs(dxRing), Math.abs(dzRing)) != r) continue;
+                            int cx = pcx + dxRing;
+                            int cz = pcz + dzRing;
+                            List<PredictedOre> ores = mgr.getCachedChunkOres(cx, cz);
+                            if (ores.isEmpty()) continue;
+                            double cMinX = (cx << 4);
+                            double cMinZ = (cz << 4);
+                            if (!frustum.isBoxInFrustum(cMinX, 0.0D, cMinZ, cMinX + 18.0D, 256.0D, cMinZ + 18.0D)) {
+                                continue;
+                            }
+                            for (int i = 0, n = ores.size(); i < n && fillCount < MAX_BLOCK_BOXES_PER_FRAME; i++) {
+                                PredictedOre po = ores.get(i);
+                                if (!shouldHighlightVein(po.veinName, activeMinerVein)) continue;
+                                if (tracker.isResolved(dimId, po.packPos())) continue;
+                                double dx = po.x + 0.5 - camX;
+                                double dy = po.y + 0.5 - camY;
+                                double dz = po.z + 0.5 - camZ;
+                                if (dx * dx + dy * dy + dz * dz > blockLimitSq) continue;
+                                if (!frustum.isBoxInFrustum(po.x, po.y, po.z, po.x + 1.0D, po.y + 1.0D, po.z + 1.0D)) {
+                                    continue;
+                                }
+                                addFilledBox(t, po.x + 0.02, po.y + 0.02, po.z + 0.02,
+                                        po.x + 0.98, po.y + 0.98, po.z + 0.98, po.colorRgb, alpha);
+                                fillCount++;
+                            }
                         }
                     }
                 }
@@ -99,21 +118,36 @@ public final class OreSimOverlayRenderer {
             }
 
             // Crisp wireframe outlines for predicted blocks
+            int drawn = 0;
             t.startDrawing(GL11.GL_LINES);
-            for (int cx = pcx - chunkRadius; cx <= pcx + chunkRadius && drawn < MAX_BLOCK_BOXES_PER_FRAME; cx++) {
-                for (int cz = pcz - chunkRadius; cz <= pcz + chunkRadius && drawn < MAX_BLOCK_BOXES_PER_FRAME; cz++) {
-                    List<PredictedOre> ores = mgr.getCachedChunkOres(cx, cz);
-                    for (int i = 0, n = ores.size(); i < n && drawn < MAX_BLOCK_BOXES_PER_FRAME; i++) {
-                        PredictedOre po = ores.get(i);
-                        if (!shouldHighlightVein(po.veinName, activeMinerVein)) continue;
-                        if (tracker.isResolved(dimId, po.packPos())) continue;
-                        double dx = po.x + 0.5 - camX;
-                        double dy = po.y + 0.5 - camY;
-                        double dz = po.z + 0.5 - camZ;
-                        if (dx * dx + dy * dy + dz * dz > blockLimitSq) continue;
-                        addWireBox(t, po.x + 0.01, po.y + 0.01, po.z + 0.01,
-                                po.x + 0.99, po.y + 0.99, po.z + 0.99, po.colorRgb, 0.85F);
-                        drawn++;
+            for (int r = 0; r <= chunkRadius && drawn < MAX_BLOCK_BOXES_PER_FRAME; r++) {
+                for (int dxRing = -r; dxRing <= r && drawn < MAX_BLOCK_BOXES_PER_FRAME; dxRing++) {
+                    for (int dzRing = -r; dzRing <= r && drawn < MAX_BLOCK_BOXES_PER_FRAME; dzRing++) {
+                        if (Math.max(Math.abs(dxRing), Math.abs(dzRing)) != r) continue;
+                        int cx = pcx + dxRing;
+                        int cz = pcz + dzRing;
+                        List<PredictedOre> ores = mgr.getCachedChunkOres(cx, cz);
+                        if (ores.isEmpty()) continue;
+                        double cMinX = (cx << 4);
+                        double cMinZ = (cz << 4);
+                        if (!frustum.isBoxInFrustum(cMinX, 0.0D, cMinZ, cMinX + 18.0D, 256.0D, cMinZ + 18.0D)) {
+                            continue;
+                        }
+                        for (int i = 0, n = ores.size(); i < n && drawn < MAX_BLOCK_BOXES_PER_FRAME; i++) {
+                            PredictedOre po = ores.get(i);
+                            if (!shouldHighlightVein(po.veinName, activeMinerVein)) continue;
+                            if (tracker.isResolved(dimId, po.packPos())) continue;
+                            double dx = po.x + 0.5 - camX;
+                            double dy = po.y + 0.5 - camY;
+                            double dz = po.z + 0.5 - camZ;
+                            if (dx * dx + dy * dy + dz * dz > blockLimitSq) continue;
+                            if (!frustum.isBoxInFrustum(po.x, po.y, po.z, po.x + 1.0D, po.y + 1.0D, po.z + 1.0D)) {
+                                continue;
+                            }
+                            addWireBox(t, po.x + 0.01, po.y + 0.01, po.z + 0.01,
+                                    po.x + 0.99, po.y + 0.99, po.z + 0.99, po.colorRgb, 0.85F);
+                            drawn++;
+                        }
                     }
                 }
             }
@@ -125,7 +159,9 @@ public final class OreSimOverlayRenderer {
                     VeinRoll roll = veins.get(i);
                     if (!shouldHighlightVein(roll.vein.internalName, activeMinerVein)) continue;
                     int col = roll.vein.primaryColor;
-                    if (style == EspStyle.VEINS) {
+                    if (style == EspStyle.VEINS
+                            && frustum.isBoxInFrustum(roll.veinWestX, roll.veinMinY - 1, roll.veinNorthZ,
+                                    roll.veinEastX, roll.veinMinY + 8, roll.veinSouthZ)) {
                         addWireBox(t, roll.veinWestX, roll.veinMinY - 1, roll.veinNorthZ,
                                 roll.veinEastX, roll.veinMinY + 8, roll.veinSouthZ, col, 0.72F);
                     }
@@ -134,23 +170,28 @@ public final class OreSimOverlayRenderer {
                     double bz = roll.centerBlockZ() + 0.5;
                     int yLo = Math.max(2, roll.veinMinY - 1);
                     int yHi = Math.min(240, Math.max(roll.veinMinY + 12, (int) camY + 12));
-                    setColor(t, col, 0.85F);
-                    t.addVertex(bx, yLo, bz);
-                    t.addVertex(bx, yHi, bz);
-                    addWireBox(t, bx - 0.6, roll.centerBlockY() - 0.6, bz - 0.6,
-                            bx + 0.6, roll.centerBlockY() + 0.6, bz + 0.6, col, 0.95F);
+                    if (frustum.isBoxInFrustum(bx - 0.6D, yLo, bz - 0.6D, bx + 0.6D, yHi, bz + 0.6D)) {
+                        setColor(t, col, 0.85F);
+                        t.addVertex(bx, yLo, bz);
+                        t.addVertex(bx, yHi, bz);
+                        addWireBox(t, bx - 0.6, roll.centerBlockY() - 0.6, bz - 0.6,
+                                bx + 0.6, roll.centerBlockY() + 0.6, bz + 0.6, col, 0.95F);
+                    }
                 }
             }
 
             // 3. Underground Oil/Gas Field Pillars
             if (OreSimConfig.showFluidFields) {
                 List<PredictedOilField> oils = mgr.getNearbyOilFieldsSnapshot();
+                double pillarMaxY = Math.min(180.0D, camY + 24.0D);
                 for (int i = 0, n = oils.size(); i < n; i++) {
                     PredictedOilField f = oils.get(i);
                     double ox = f.centerBlockX() + 0.5;
                     double oz = f.centerBlockZ() + 0.5;
-                    addWireBox(t, ox - 1.5, 4, oz - 1.5, ox + 1.5, Math.min(180, camY + 24), oz + 1.5,
-                            f.colorRgb, 0.65F);
+                    if (frustum.isBoxInFrustum(ox - 1.5D, 4.0D, oz - 1.5D, ox + 1.5D, pillarMaxY, oz + 1.5D)) {
+                        addWireBox(t, ox - 1.5, 4, oz - 1.5, ox + 1.5, pillarMaxY, oz + 1.5,
+                                f.colorRgb, 0.65F);
+                    }
                 }
             }
 
@@ -159,7 +200,9 @@ public final class OreSimOverlayRenderer {
 
         // 4. Active Baritone Mining Target Highlight (bright gold outline)
         BlockPos3 mineTarget = miner.getMiningTarget();
-        if (mineTarget != null) {
+        if (mineTarget != null
+                && frustum.isBoxInFrustum(mineTarget.x - 0.02D, mineTarget.y - 0.02D, mineTarget.z - 0.02D,
+                        mineTarget.x + 1.02D, mineTarget.y + 1.02D, mineTarget.z + 1.02D)) {
             GL11.glLineWidth(3.5F);
             t.startDrawing(GL11.GL_LINES);
             addWireBox(t, mineTarget.x - 0.02, mineTarget.y - 0.02, mineTarget.z - 0.02,

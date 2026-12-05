@@ -33,6 +33,7 @@ public final class ProjectionUiApi {
         public final int pendingOrActiveCount;
         public final int failedCount;
         public final int undoCount;
+        public final long lastUndoableSeq;
         public final BlockPos3 activeTargetPos;
 
         public ProjectionStatusSnapshot(boolean projectionModeEnabled,
@@ -45,6 +46,21 @@ public final class ProjectionUiApi {
                                         int failedCount,
                                         int undoCount,
                                         BlockPos3 activeTargetPos) {
+            this(projectionModeEnabled, autoBuildEnabled, useAe2DirectPickBlock, useStructureLibAutoBuild,
+                    placementFacing, totalCount, pendingOrActiveCount, failedCount, undoCount, 0L, activeTargetPos);
+        }
+
+        public ProjectionStatusSnapshot(boolean projectionModeEnabled,
+                                        boolean autoBuildEnabled,
+                                        boolean useAe2DirectPickBlock,
+                                        boolean useStructureLibAutoBuild,
+                                        ForgeDirection placementFacing,
+                                        int totalCount,
+                                        int pendingOrActiveCount,
+                                        int failedCount,
+                                        int undoCount,
+                                        long lastUndoableSeq,
+                                        BlockPos3 activeTargetPos) {
             this.projectionModeEnabled = projectionModeEnabled;
             this.autoBuildEnabled = autoBuildEnabled;
             this.useAe2DirectPickBlock = useAe2DirectPickBlock;
@@ -54,6 +70,7 @@ public final class ProjectionUiApi {
             this.pendingOrActiveCount = pendingOrActiveCount;
             this.failedCount = failedCount;
             this.undoCount = undoCount;
+            this.lastUndoableSeq = lastUndoableSeq;
             this.activeTargetPos = activeTargetPos;
         }
     }
@@ -66,6 +83,7 @@ public final class ProjectionUiApi {
         public final String groupLabel;
         public final GhostProjection.Status status;
         public final String statusDetail;
+        public final int dimensionId;
         public final boolean active;
 
         public ProjectionEntrySnapshot(GhostProjection gp, boolean active) {
@@ -76,6 +94,7 @@ public final class ProjectionUiApi {
             this.groupLabel = gp.groupLabel;
             this.status = gp.getStatus();
             this.statusDetail = gp.getStatusDetail();
+            this.dimensionId = gp.dimensionId;
             this.active = active;
         }
     }
@@ -86,25 +105,41 @@ public final class ProjectionUiApi {
         return INSTANCE;
     }
 
+    private static Integer activeDimensionOrNull() {
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null && mc.theWorld != null && mc.theWorld.provider != null) {
+                return Integer.valueOf(mc.theWorld.provider.dimensionId);
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     public ProjectionStatusSnapshot getStatus() {
         ProjectionManager pm = ProjectionManager.get();
+        Integer dim = activeDimensionOrNull();
+        int total = dim != null ? pm.size(dim.intValue()) : pm.size();
+        int pending = dim != null ? pm.countPendingOrActive(dim.intValue()) : pm.countPendingOrActive();
+        int failed = dim != null ? pm.countFailed(dim.intValue()) : pm.countFailed();
         return new ProjectionStatusSnapshot(
                 pm.isProjectionModeEnabled(),
                 pm.isAutoBuildEnabled(),
                 pm.isUseAe2DirectPickBlock(),
                 pm.isUseStructureLibAutoBuild(),
                 pm.getPlacementFacing(),
-                pm.size(),
-                pm.countPendingOrActive(),
-                pm.countFailed(),
+                total,
+                pending,
+                failed,
                 pm.getUndoCount(),
+                pm.getLastUndoableSeq(),
                 pm.getActiveTargetPos());
     }
 
     public List<ProjectionEntrySnapshot> getAllProjections() {
         ProjectionManager pm = ProjectionManager.get();
         BlockPos3 activePos = pm.getActiveTargetPos();
-        List<GhostProjection> raw = pm.getAllProjections();
+        Integer dim = activeDimensionOrNull();
+        List<GhostProjection> raw = dim != null ? pm.getAllProjections(dim.intValue()) : pm.getAllProjections();
         List<ProjectionEntrySnapshot> out = new ArrayList<>(raw.size());
         for (GhostProjection gp : raw) {
             out.add(new ProjectionEntrySnapshot(gp, gp.pos.equals(activePos)));
@@ -196,6 +231,14 @@ public final class ProjectionUiApi {
 
     public boolean undoLastAction() {
         return ProjectionManager.get().undoLastAction();
+    }
+
+    public int getUndoCount() {
+        return ProjectionManager.get().getUndoCount();
+    }
+
+    public long getLastUndoableSeq() {
+        return ProjectionManager.get().getLastUndoableSeq();
     }
 
     public UiActionResult startStructureLibAutoBuild(BlockPos3 controllerPos, int maxClicks) {

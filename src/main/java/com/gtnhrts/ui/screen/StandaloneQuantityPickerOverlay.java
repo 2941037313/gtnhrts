@@ -24,12 +24,13 @@ public final class StandaloneQuantityPickerOverlay {
     private final LiquidWidgets ui = new LiquidWidgets();
     private final LiquidOverlays overlays = new LiquidOverlays();
     private GuiScreen ownerScreen;
+    private long lastKeyEventNanos = Long.MIN_VALUE;
 
     private final Consumer<String> toastConsumer = new Consumer<String>() {
         @Override
         public void accept(String msg) {
             if (msg != null && !msg.isEmpty()) {
-                Builder3DHud.postGlobalToast(msg);
+                Builder3DHud.GlobalToastBus.postWithMeta(msg, "ok", true);
             }
         }
     };
@@ -100,7 +101,9 @@ public final class StandaloneQuantityPickerOverlay {
         int wheel = Mouse.getEventDWheel();
         if (wheel != 0) {
             overlays.scroll(wheel);
-            ui.handleMouseWheel(vmx, vmy, wheel);
+            if (!overlays.isQuantityPickerOpen()) {
+                ui.handleMouseWheel(vmx, vmy, wheel);
+            }
         }
         if (btn >= 0) {
             if (pressed) {
@@ -124,13 +127,41 @@ public final class StandaloneQuantityPickerOverlay {
             close();
             return false;
         }
-        if (Keyboard.getEventKeyState()) {
-            char ch = Keyboard.getEventCharacter();
-            int code = Keyboard.getEventKey();
-            overlays.handleKeyTyped(ui, ch, code, toastConsumer);
-            if (!overlays.isOpen()) {
-                ownerScreen = null;
+        int code = Keyboard.getEventKey();
+        char ch = Keyboard.getEventCharacter();
+        boolean pressed = Keyboard.getEventKeyState()
+                || (code == Keyboard.KEY_NONE && Character.isDefined(ch) && ch != '\0');
+        if (pressed) {
+            handleKeyTyped(ch, code);
+        }
+        return true;
+    }
+
+    /**
+     * Direct keyboard entrypoint used by {@link com.gtnhrts.nei.NeiBridge} because GTNH NEI's
+     * {@code GuiContainer.handleKeyboardInput()} does not call {@code super.handleKeyboardInput()}.
+     * Deduplicates against {@link Keyboard#getEventNanoseconds()} so a single physical keystroke
+     * is never processed twice even on non-NEI containers.
+     */
+    public boolean handleKeyTyped(char ch, int code) {
+        if (!overlays.isOpen()) return false;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.currentScreen == null || mc.currentScreen != ownerScreen) {
+            close();
+            return false;
+        }
+        try {
+            if (Keyboard.isCreated()) {
+                long nanos = Keyboard.getEventNanoseconds();
+                if (nanos != 0L && nanos == lastKeyEventNanos) {
+                    return true;
+                }
+                lastKeyEventNanos = nanos;
             }
+        } catch (Throwable ignored) {}
+        overlays.handleKeyTyped(ui, ch, code, toastConsumer);
+        if (!overlays.isOpen()) {
+            ownerScreen = null;
         }
         return true;
     }

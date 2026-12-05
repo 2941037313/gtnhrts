@@ -21,12 +21,17 @@ public final class PlacementHistoryManager {
 
     /** Current active instance for network handler static callbacks. */
     private static PlacementHistoryManager INSTANCE = null;
+    private static final PlacementHistoryManager FALLBACK = new PlacementHistoryManager();
 
     /** Cached undoSize from last server sync (preserved before INSTANCE is available). */
     private static int CACHED_UNDO_SIZE = 0;
 
     private BuilderScreen screen;
     private int undoSize = 0;
+
+    public static PlacementHistoryManager get() {
+        return INSTANCE != null ? INSTANCE : FALLBACK;
+    }
 
     /**
      * Initialises the manager, binding the owning Screen.
@@ -75,11 +80,17 @@ public final class PlacementHistoryManager {
 
     // ===== Lifecycle =====
 
-    /** Clears all state. */
+    /** Clears all state and releases the bound BuilderScreen reference. */
     public void clear() {
+        this.screen = null;
         this.undoSize = 0;
         CACHED_UNDO_SIZE = 0;
+        PlacementHistoryManager prev = INSTANCE;
         INSTANCE = null;
+        if (prev != null && prev != this) {
+            prev.screen = null;
+            prev.undoSize = 0;
+        }
     }
 
     public BuilderScreen getScreen() {

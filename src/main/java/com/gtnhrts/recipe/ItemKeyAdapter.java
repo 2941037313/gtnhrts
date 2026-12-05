@@ -18,6 +18,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Converts between MC 1.7.10 {@link ItemStack}s / {@link FluidStack}s and pure {@link ItemKey}s.
@@ -25,6 +26,36 @@ import java.util.Set;
 public final class ItemKeyAdapter {
     private static volatile boolean ae2fcReflectInit;
     private static java.lang.reflect.Method mAe2fcGetFluidStack;
+
+    private static final ConcurrentHashMap<Item, String> ITEM_REGISTRY_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Item, Set<String>> ORE_TAGS_META0_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<OreCacheKey, Set<String>> ORE_TAGS_CACHE = new ConcurrentHashMap<>();
+    private static volatile ItemKey cachedUniversalFluidCellKey;
+
+    private static final class OreCacheKey {
+        final Item item;
+        final int meta;
+        final int hash;
+
+        OreCacheKey(Item item, int meta) {
+            this.item = item;
+            this.meta = meta;
+            this.hash = 31 * System.identityHashCode(item) + meta;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof OreCacheKey)) return false;
+            OreCacheKey that = (OreCacheKey) o;
+            return this.meta == that.meta && this.item == that.item;
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+    }
 
     /**
      * Pure-Java headless-safe matching helpers for solid items, fluids, wildcard metadata,
@@ -45,7 +76,22 @@ public final class ItemKeyAdapter {
         }
 
         public static String normalizeFluidName(String raw) {
-            if (raw == null) return null;
+            if (raw == null || raw.isEmpty()) return null;
+            int len = raw.length();
+            boolean alreadyClean = !raw.startsWith(ItemKey.FLUID_PREFIX)
+                    && !raw.startsWith(ItemKey.SMELTERY_FLUID_PREFIX)
+                    && raw.charAt(0) > ' '
+                    && raw.charAt(len - 1) > ' ';
+            if (alreadyClean) {
+                for (int i = 0; i < len; i++) {
+                    char c = raw.charAt(i);
+                    if (c >= 'A' && c <= 'Z') {
+                        alreadyClean = false;
+                        break;
+                    }
+                }
+                if (alreadyClean) return raw;
+            }
             String s = raw.trim().toLowerCase(Locale.ROOT);
             if (s.startsWith(ItemKey.FLUID_PREFIX)) s = s.substring(ItemKey.FLUID_PREFIX.length());
             if (s.startsWith(ItemKey.SMELTERY_FLUID_PREFIX)) s = s.substring(ItemKey.SMELTERY_FLUID_PREFIX.length());
@@ -59,6 +105,76 @@ public final class ItemKeyAdapter {
             return rawMeta;
         }
 
+        public static boolean metasMatch(int candMeta, int targetMeta) {
+            int cm = candMeta < 0 ? ItemKey.WILDCARD_META : candMeta;
+            int tm = targetMeta < 0 ? ItemKey.WILDCARD_META : targetMeta;
+            return cm == ItemKey.WILDCARD_META || tm == ItemKey.WILDCARD_META || cm == tm;
+        }
+
+        /**
+         * Zero-allocation check whether {@code targetReg} has {@code baseReg} as its exact item registry ID
+         * (either identical, or followed immediately by a {@code '#'} NBT/fluid discriminator suffix).
+         */
+        public static boolean hasMatchingBaseRegistry(String baseReg, String targetReg) {
+            if (baseReg == null || targetReg == null) return false;
+            int baseLen = baseReg.length();
+            int targetLen = targetReg.length();
+            if (targetLen == baseLen) {
+                return baseReg.equals(targetReg);
+            }
+            if (targetLen > baseLen && targetReg.charAt(baseLen) == '#') {
+                return targetReg.regionMatches(0, baseReg, 0, baseLen);
+            }
+            return false;
+        }
+
+        /**
+         * Zero-allocation solid/container fast-path matcher equivalent to {@code matchesKey(actual, target)}
+         * without constructing an {@link ItemKey}, formatting localized display names, or querying OreDictionary.
+         */
+        public static boolean matchesSolidFast(String baseReg,
+                                               int normalizedMeta,
+                                               String rawFluidSuffix,
+                                               String ticSignature,
+                                               ItemKey target) {
+            if (baseReg == null || target == null || target.isFluid() || target.isSmelteryFluid()) {
+                return false;
+            }
+            if (!hasMatchingBaseRegistry(baseReg, target.registryId)) {
+                return false;
+            }
+            int effMeta = (ticSignature != null && !ticSignature.isEmpty()) ? 0 : normalizedMeta;
+            if (!metasMatch(effMeta, target.meta)) {
+                return false;
+            }
+            int baseLen = baseReg.length();
+            String targetReg = target.registryId;
+            if ((ticSignature == null || ticSignature.isEmpty()) && (rawFluidSuffix == null || rawFluidSuffix.isEmpty())) {
+                return targetReg.length() == baseLen;
+            }
+            if (ticSignature == null || ticSignature.isEmpty()) {
+                int flLen = rawFluidSuffix.length();
+                if (targetReg.length() != baseLen + 7 + flLen) return false;
+                if (!targetReg.regionMatches(baseLen, "#fluid=", 0, 7)) return false;
+                boolean asciiOnly = true;
+                for (int i = 0; i < flLen; i++) {
+                    if (rawFluidSuffix.charAt(i) > 127) {
+                        asciiOnly = false;
+                        break;
+                    }
+                }
+                if (asciiOnly) {
+                    return targetReg.regionMatches(true, baseLen + 7, rawFluidSuffix, 0, flLen);
+                }
+                return targetReg.substring(baseLen + 7).equals(rawFluidSuffix.toLowerCase(Locale.ROOT));
+            }
+            String fullReg = baseReg + ticSignature;
+            if (rawFluidSuffix != null && !rawFluidSuffix.isEmpty()) {
+                fullReg = fullReg + "#fluid=" + rawFluidSuffix.toLowerCase(Locale.ROOT);
+            }
+            return fullReg.equals(targetReg);
+        }
+
         public static boolean matchesKey(ItemKey candidate, ItemKey target) {
             if (candidate == null || target == null) return false;
             if (target.isFluid() || target.isSmelteryFluid()) {
@@ -68,9 +184,7 @@ public final class ItemKeyAdapter {
             }
             if (candidate.matches(target)) return true;
             if (candidate.registryId.equals(target.registryId)) {
-                int cm = candidate.meta < 0 ? ItemKey.WILDCARD_META : candidate.meta;
-                int tm = target.meta < 0 ? ItemKey.WILDCARD_META : target.meta;
-                return cm == ItemKey.WILDCARD_META || tm == ItemKey.WILDCARD_META || cm == tm;
+                return metasMatch(candidate.meta, target.meta);
             }
             return false;
         }
@@ -104,6 +218,54 @@ public final class ItemKeyAdapter {
     }
 
     private ItemKeyAdapter() {}
+
+    /** Thread-safe O(1) cached lookup of {@code GameData.getItemRegistry().getNameForObject(item)}. */
+    public static String getCachedRegistryId(Item item) {
+        if (item == null) return "";
+        String cached = ITEM_REGISTRY_CACHE.get(item);
+        if (cached != null) return cached;
+        String regName = null;
+        try {
+            regName = GameData.getItemRegistry().getNameForObject(item);
+        } catch (Throwable ignored) {}
+        if (regName != null && !regName.isEmpty()) {
+            ITEM_REGISTRY_CACHE.putIfAbsent(item, regName);
+            return regName;
+        }
+        return "item:" + Item.getIdFromItem(item);
+    }
+
+    private static Set<String> getCachedOreTags(Item item, int normalizedMeta, ItemStack stack) {
+        int probeMeta = normalizedMeta == ItemKey.WILDCARD_META ? 0 : normalizedMeta;
+        if (probeMeta == 0) {
+            Set<String> cached0 = ORE_TAGS_META0_CACHE.get(item);
+            if (cached0 != null) return cached0;
+            Set<String> resolved0 = resolveOreTagsUncached(item, 0, normalizedMeta == ItemKey.WILDCARD_META ? null : stack);
+            ORE_TAGS_META0_CACHE.putIfAbsent(item, resolved0);
+            return resolved0;
+        }
+        OreCacheKey key = new OreCacheKey(item, probeMeta);
+        Set<String> cached = ORE_TAGS_CACHE.get(key);
+        if (cached != null) return cached;
+        Set<String> resolved = resolveOreTagsUncached(item, probeMeta, stack);
+        ORE_TAGS_CACHE.putIfAbsent(key, resolved);
+        return resolved;
+    }
+
+    private static Set<String> resolveOreTagsUncached(Item item, int probeMeta, ItemStack existingStack) {
+        try {
+            ItemStack probeStack = existingStack != null ? existingStack : new ItemStack(item, 1, probeMeta);
+            int[] ids = OreDictionary.getOreIDs(probeStack);
+            if (ids != null && ids.length > 0) {
+                Set<String> tags = new LinkedHashSet<>(ids.length * 2);
+                for (int id : ids) {
+                    tags.add(OreDictionary.getOreName(id));
+                }
+                return Collections.unmodifiableSet(tags);
+            }
+        } catch (Throwable ignored) {}
+        return Collections.emptySet();
+    }
 
     public static ItemKey fromFluid(FluidStack fs) {
         if (fs == null || fs.getFluid() == null) return null;
@@ -196,9 +358,8 @@ public final class ItemKeyAdapter {
             } catch (LinkageError | RuntimeException ignored) {}
         }
         Item item = stack.getItem();
-        String clsName = item.getClass().getName();
-        String regName = GameData.getItemRegistry().getNameForObject(item);
-        if ("ae2fc:fluid_drop".equals(regName) || clsName.endsWith("ItemFluidDrop")) {
+        String regName = getCachedRegistryId(item);
+        if ("ae2fc:fluid_drop".equals(regName) || item.getClass().getName().endsWith("ItemFluidDrop")) {
             if (stack.hasTagCompound() && stack.getTagCompound().hasKey("Fluid", 8)) {
                 String fname = stack.getTagCompound().getString("Fluid");
                 if (fname != null && !fname.isEmpty()) {
@@ -299,21 +460,35 @@ public final class ItemKeyAdapter {
      * Returns the canonical {@link ItemKey} for an empty IC2 Universal Fluid Cell (preferred because it holds arbitrary partial mB).
      */
     public static ItemKey getUniversalFluidCellKey() {
+        ItemKey cached = cachedUniversalFluidCellKey;
+        if (cached != null) return cached;
         if (GtMachineInspector.isGregTechLoaded()) {
             try {
                 ItemStack ufc = gregtech.api.enums.ItemList.Cell_Universal_Fluid.get(1);
                 if (ufc != null && ufc.getItem() != null) {
-                    return fromStack(ufc);
+                    ItemKey resolved = fromStack(ufc);
+                    if (resolved != null) {
+                        cachedUniversalFluidCellKey = resolved;
+                        return resolved;
+                    }
                 }
             } catch (LinkageError | RuntimeException ignored) {}
         }
         Item ufc = GameData.getItemRegistry().getObject("IC2:itemFluidCell");
         if (ufc != null) {
-            return fromStack(new ItemStack(ufc, 1, 0));
+            ItemKey resolved = fromStack(new ItemStack(ufc, 1, 0));
+            if (resolved != null) {
+                cachedUniversalFluidCellKey = resolved;
+                return resolved;
+            }
         }
         Item gtCell = GameData.getItemRegistry().getObject("gregtech:gt.metaitem.01");
         if (gtCell != null) {
-            return fromStack(new ItemStack(gtCell, 1, 32405));
+            ItemKey resolved = fromStack(new ItemStack(gtCell, 1, 32405));
+            if (resolved != null) {
+                cachedUniversalFluidCellKey = resolved;
+                return resolved;
+            }
         }
         return ItemKey.of("IC2:itemFluidCell", 0,
                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.item.ufc", "Universal Fluid Cell"));
@@ -322,10 +497,7 @@ public final class ItemKeyAdapter {
     public static ItemKey fromStack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return null;
         Item item = stack.getItem();
-        String regName = GameData.getItemRegistry().getNameForObject(item);
-        if (regName == null || regName.isEmpty()) {
-            regName = "item:" + Item.getIdFromItem(item);
-        }
+        String regName = getCachedRegistryId(item);
         int meta = stack.getItemDamage();
         // Bug #114: Forge OreDictionary.WILDCARD_VALUE (32767), negative wildcard meta, and damageable tools match by wildcard meta
         meta = MatchLogic.normalizeMeta(meta, item.isDamageable() && !item.getHasSubtypes());
@@ -346,12 +518,14 @@ public final class ItemKeyAdapter {
                 meta = 0;
             }
         }
+        boolean hasFluidSuffix = false;
         // Distinguish filled IFluidContainerItem (e.g., IC2 Universal Fluid Cell with NBT fluid) from empty cells!
         if (item instanceof IFluidContainerItem) {
             try {
                 FluidStack contained = ((IFluidContainerItem) item).getFluid(stack);
                 if (contained != null && contained.getFluid() != null && contained.amount > 0) {
                     regName = regName + "#fluid=" + contained.getFluid().getName().toLowerCase(Locale.ROOT);
+                    hasFluidSuffix = true;
                 }
             } catch (Throwable ignored) {}
         }
@@ -361,24 +535,20 @@ public final class ItemKeyAdapter {
         } catch (Throwable t) {
             displayName = regName;
         }
-        Set<String> oreTags = Collections.emptySet();
-        if (!regName.contains("#fluid=")) {
-            try {
-                ItemStack probeStack = meta == ItemKey.WILDCARD_META ? new ItemStack(item, 1, 0) : stack;
-                int[] ids = OreDictionary.getOreIDs(probeStack);
-                if (ids != null && ids.length > 0) {
-                    oreTags = new LinkedHashSet<>();
-                    for (int id : ids) {
-                        oreTags.add(OreDictionary.getOreName(id));
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-        return new ItemKey(regName, meta, displayName, oreTags);
+        Set<String> oreTags = hasFluidSuffix
+                ? Collections.emptySet()
+                : getCachedOreTags(item, meta, stack);
+        return new ItemKey(regName, meta, displayName, oreTags, true);
     }
 
+    /**
+     * Zero-allocation hot-path comparison between an in-world/inventory {@link ItemStack} and a target {@link ItemKey}.
+     * Avoids {@code stack.getDisplayName()}, {@code OreDictionary.getOreIDs()}, and {@link ItemKey} allocation!
+     */
     public static boolean stackMatches(ItemStack stack, ItemKey key) {
-        if (stack == null || stack.getItem() == null || key == null) return false;
+        if (stack == null || key == null) return false;
+        Item item = stack.getItem();
+        if (item == null) return false;
         if (key.isFluid() || key.isSmelteryFluid()) {
             String wantFluid = MatchLogic.extractFluidNameFromKey(key);
             if (wantFluid == null) return false;
@@ -387,16 +557,45 @@ public final class ItemKeyAdapter {
                     && fs.getFluid().getName() != null
                     && fs.getFluid().getName().equalsIgnoreCase(wantFluid);
         }
-        // If target itself came from a virtual display stack or fluid container, allow fluid-display comparison cleanly
-        FluidStack disp = getDisplayFluid(stack);
-        if (disp != null && disp.getFluid() != null) {
-            ItemKey dispFluidKey = fromFluid(disp);
-            if (MatchLogic.matchesKey(dispFluidKey, key)) {
-                return true;
+        String baseReg = getCachedRegistryId(item);
+        if (!MatchLogic.hasMatchingBaseRegistry(baseReg, key.registryId)) {
+            return false;
+        }
+        String ticSig = null;
+        if (stack.hasTagCompound()) {
+            net.minecraft.nbt.NBTTagCompound tag = stack.getTagCompound();
+            if (tag != null && tag.hasKey("InfiTool")) {
+                net.minecraft.nbt.NBTTagCompound infi = tag.getCompoundTag("InfiTool");
+                if (infi != null && infi.hasKey("Head") && infi.hasKey("Handle")) {
+                    StringBuilder sig = new StringBuilder("#tic=")
+                            .append(infi.getInteger("Head")).append(',')
+                            .append(infi.getInteger("Handle"));
+                    if (infi.hasKey("Accessory")) {
+                        sig.append(',').append(infi.getInteger("Accessory"));
+                    }
+                    if (infi.hasKey("Extra")) {
+                        sig.append(',').append(infi.getInteger("Extra"));
+                    }
+                    ticSig = sig.toString();
+                }
             }
         }
-        ItemKey actual = fromStack(stack);
-        return MatchLogic.matchesKey(actual, key);
+        int normMeta = ticSig != null
+                ? 0
+                : MatchLogic.normalizeMeta(stack.getItemDamage(), item.isDamageable() && !item.getHasSubtypes());
+        if (!MatchLogic.metasMatch(normMeta, key.meta)) {
+            return false;
+        }
+        String rawFluidName = null;
+        if (item instanceof IFluidContainerItem) {
+            try {
+                FluidStack contained = ((IFluidContainerItem) item).getFluid(stack);
+                if (contained != null && contained.getFluid() != null && contained.amount > 0) {
+                    rawFluidName = contained.getFluid().getName();
+                }
+            } catch (Throwable ignored) {}
+        }
+        return MatchLogic.matchesSolidFast(baseReg, normMeta, rawFluidName, ticSig, key);
     }
 
     /**

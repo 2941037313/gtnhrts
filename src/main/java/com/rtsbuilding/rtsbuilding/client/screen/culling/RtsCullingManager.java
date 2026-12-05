@@ -323,16 +323,35 @@ public final class RtsCullingManager {
         if (selectedId < 0) {
             return true;
         }
-        int deleting = selectedId;
-        Optional<RtsCullingBox> removed = boxById(deleting);
-        boxes.removeIf(box -> box.id() == deleting);
-        selectedId = -1;
-        hoveredId = -1;
+        return removeBoxById(selectedId);
+    }
+
+    /**
+     * Removes a single hidden culling box by its unique {@code id} and rebuilds only the chunks
+     * intersecting that box (Bug #16: single-region restore without clearing all hidden regions).
+     */
+    public boolean removeBoxById(int id) {
+        if (id < 0) return false;
+        Optional<RtsCullingBox> removed = boxById(id);
+        if (!removed.isPresent()) return false;
+        boxes.removeIf(box -> box.id() == id);
+        if (selectedId == id) selectedId = -1;
+        if (hoveredId == id) hoveredId = -1;
         handleInteraction.clear();
-        boxAnimator.clearIfBox(deleting);
-        removed.ifPresent(this::markBoxDirty);
+        boxAnimator.clearIfBox(id);
+        RtsCullingBox box = removed.get();
+        revealedBlocks.removeIf(pos -> pos != null && !isInsideAnyCullVolume(pos));
+        markBoxDirty(box);
         notifyStateChanged();
         return true;
+    }
+
+    /** Picks the nearest hidden culling box intersected by the given 3D cursor ray, or {@code null}. */
+    public RtsCullingBox pickBoxAtRay(Vec3d origin, Vec3d direction, double maxDistance) {
+        if (origin == null || direction == null || boxes.isEmpty()) return null;
+        Optional<RtsCullingBox.RayHit> hit = nearestHit(origin, direction);
+        if (!hit.isPresent() || hit.get().enterDistance() > maxDistance) return null;
+        return hit.get().box();
     }
 
     public void adjustSelectedDimension(EnumFacing.Axis axis, int delta) {

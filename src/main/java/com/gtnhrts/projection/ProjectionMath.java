@@ -101,7 +101,7 @@ public final class ProjectionMath {
         return hitDot >= 0.25 || (sideHit == faceOrdinal && hitDot >= 0.20);
     }
 
-    /** Pure reach & non-overlap predicate for Baritone {@code GoalPlaceBlock}. */
+    /** Pure reach & non-overlap predicate for Baritone {@code GoalPlaceBlock} (Bug #12: allow dy=-4..2 from ground reach). */
     public static boolean isInPlaceGoal(int targetX, int targetY, int targetZ,
                                         int prefDx, int prefDz,
                                         int px, int py, int pz) {
@@ -112,8 +112,13 @@ public final class ProjectionMath {
         if (dx == 0 && dz == 0 && (dy == 0 || dy == -1)) {
             return false;
         }
-        int distSq = dx * dx + dy * dy + dz * dz;
-        if (distSq < 1 || distSq > 10 || dy < -2 || dy > 2) {
+        if (dy < -4 || dy > 2) {
+            return false;
+        }
+        // Eye-to-target distance check (player eye is at py + 1.62; vanilla reach is ~4.5, keep 4.0 margin -> 16.0)
+        double eyeDy = (py + 1.62) - (targetY + 0.5);
+        double eyeDistSq = dx * dx + eyeDy * eyeDy + dz * dz;
+        if (eyeDistSq < 0.75 || eyeDistSq > 16.0) {
             return false;
         }
         if (prefDx != 0 || prefDz != 0) {
@@ -125,6 +130,33 @@ public final class ProjectionMath {
         return true;
     }
 
+    /**
+     * Pure headless check whether a target block is immediately placeable in-place from the player's
+     * current pose (no player 0.6x1.8 AABB overlap with {@code target}, unobstructed LOS, and within reach).
+     */
+    public static boolean canPlaceImmediatelyInPlace(double playerX, double playerFeetY, double playerZ,
+                                                     double eyeHeight,
+                                                     int targetX, int targetY, int targetZ,
+                                                     double hitX, double hitY, double hitZ,
+                                                     double maxReach,
+                                                     boolean hasUnobstructedLos) {
+        if (!hasUnobstructedLos || maxReach <= 0.0) {
+            return false;
+        }
+        // Player 0.6 x 1.8 AABB must not intersect [target, target + 1]
+        boolean overlapsX = (playerX + 0.3D > targetX) && (playerX - 0.3D < targetX + 1.0D);
+        boolean overlapsY = (playerFeetY + 1.8D > targetY) && (playerFeetY < targetY + 1.0D);
+        boolean overlapsZ = (playerZ + 0.3D > targetZ) && (playerZ - 0.3D < targetZ + 1.0D);
+        if (overlapsX && overlapsY && overlapsZ) {
+            return false;
+        }
+        double eyeY = playerFeetY + eyeHeight;
+        double dx = hitX - playerX;
+        double dy = hitY - eyeY;
+        double dz = hitZ - playerZ;
+        return (dx * dx + dy * dy + dz * dz) <= maxReach * maxReach;
+    }
+
     /** Candidate record for deterministic bottom-up support-aware projection build ordering. */
     public static final class BuildCandidate {
         public final int index;
@@ -132,13 +164,20 @@ public final class ProjectionMath {
         public final boolean hasSupport;
         public final boolean inInventory;
         public final double distSq;
+        public final boolean inPlaceReady;
 
         public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory, double distSq) {
+            this(index, y, hasSupport, inInventory, distSq, false);
+        }
+
+        public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory,
+                              double distSq, boolean inPlaceReady) {
             this.index = index;
             this.y = y;
             this.hasSupport = hasSupport;
             this.inInventory = inInventory;
             this.distSq = distSq;
+            this.inPlaceReady = inPlaceReady;
         }
     }
 
@@ -157,6 +196,7 @@ public final class ProjectionMath {
         if (a.hasSupport != b.hasSupport) return a.hasSupport;
         if (a.y != b.y) return a.y < b.y;
         if (a.inInventory != b.inInventory) return a.inInventory;
+        if (a.inPlaceReady != b.inPlaceReady) return a.inPlaceReady;
         return a.distSq < b.distSq;
     }
 
@@ -207,6 +247,26 @@ public final class ProjectionMath {
         return tmin >= 0.0 ? tmin : -1.0;
     }
 
+    /** Zero-allocation clockwise Y-rotation X component matching {@code MultiblockStructureExtractor.PureMath.rotateOffset}. */
+    public static int rotateOffsetX(int dx, int dz, int rotSteps) {
+        switch (Math.floorMod(rotSteps, 4)) {
+            case 1: return -dz;
+            case 2: return -dx;
+            case 3: return dz;
+            default: return dx;
+        }
+    }
+
+    /** Zero-allocation clockwise Y-rotation Z component matching {@code MultiblockStructureExtractor.PureMath.rotateOffset}. */
+    public static int rotateOffsetZ(int dx, int dz, int rotSteps) {
+        switch (Math.floorMod(rotSteps, 4)) {
+            case 1: return dx;
+            case 2: return -dz;
+            case 3: return -dx;
+            default: return dz;
+        }
+    }
+
     /** Pure node count entry for headless line-layout & aggregation calculation. */
     public static final class GridSlotOffset {
         public final int sourceIndex;
@@ -241,13 +301,8 @@ public final class ProjectionMath {
                 int row = slotIdx / cols;
                 int localX = col * step;
                 int localZ = row * (step + 1);
-                int rx, rz;
-                switch (rot) {
-                    case 1:  rx = -localZ; rz = localX;  break;
-                    case 2:  rx = -localX; rz = -localZ; break;
-                    case 3:  rx = localZ;  rz = -localX; break;
-                    default: rx = localX;  rz = localZ;  break;
-                }
+                int rx = rotateOffsetX(localX, localZ, rot);
+                int rz = rotateOffsetZ(localX, localZ, rot);
                 result.add(new GridSlotOffset(nodeIdx, rx, 0, rz));
                 slotIdx++;
             }
@@ -268,20 +323,18 @@ public final class ProjectionMath {
         return map;
     }
 
+    private static final double[] EMPTY_SEGMENTS = new double[0];
+
     /**
-     * Pure geometry for the SINGLE directional arrow rendered exclusively on a ghost block's
-     * {@code facing} face (no duplicate top-face helper arrow).
+     * Zero-allocation overload writing the 18 coordinates of the single facing-face arrow directly into {@code out18}.
      *
-     * <p>Returns 3 line segments ({@code 18} doubles packed as {@code [x1,y1,z1, x2,y2,z2, ...]}):
-     * shaft from the facing-face center outward along {@code (nx, ny, nz)}, plus two arrowhead wings.
-     * For horizontal facings ({@code ny == 0}), all vertices sit at {@code y == by + 0.5} on the
-     * corresponding side face (zero geometry on the top face). For vertical facings
-     * ({@code UP}/{@code DOWN}), the single arrow sits on that vertical facing face itself.
-     * Returns an empty array for invalid/non-cardinal normals.</p>
+     * @return {@code 18} when {@code (nx, ny, nz)} is a valid cardinal normal, or {@code 0} otherwise.
      */
-    public static double[] computeFacingFaceArrowSegments(int bx, int by, int bz, int nx, int ny, int nz) {
-        if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) != 1) {
-            return new double[0];
+    public static int computeFacingFaceArrowSegments(int bx, int by, int bz,
+                                                     int nx, int ny, int nz,
+                                                     double[] out18) {
+        if (out18 == null || out18.length < 18 || Math.abs(nx) + Math.abs(ny) + Math.abs(nz) != 1) {
+            return 0;
         }
         double rx;
         double ry;
@@ -309,14 +362,29 @@ public final class ProjectionMath {
         double wing2Y = baseY + ny * 0.11D - ry * 0.13D;
         double wing2Z = baseZ + nz * 0.11D - rz * 0.13D;
 
-        return new double[]{
-                // Shaft
-                baseX, baseY, baseZ, tipX, tipY, tipZ,
-                // Wing 1
-                tipX, tipY, tipZ, wing1X, wing1Y, wing1Z,
-                // Wing 2
-                tipX, tipY, tipZ, wing2X, wing2Y, wing2Z
-        };
+        // Shaft
+        out18[0] = baseX; out18[1] = baseY; out18[2] = baseZ;
+        out18[3] = tipX;  out18[4] = tipY;  out18[5] = tipZ;
+        // Wing 1
+        out18[6] = tipX;   out18[7] = tipY;   out18[8] = tipZ;
+        out18[9] = wing1X; out18[10] = wing1Y; out18[11] = wing1Z;
+        // Wing 2
+        out18[12] = tipX;   out18[13] = tipY;   out18[14] = tipZ;
+        out18[15] = wing2X; out18[16] = wing2Y; out18[17] = wing2Z;
+        return 18;
+    }
+
+    /**
+     * Pure geometry for the SINGLE directional arrow rendered exclusively on a ghost block's
+     * {@code facing} face (no duplicate top-face helper arrow).
+     */
+    public static double[] computeFacingFaceArrowSegments(int bx, int by, int bz, int nx, int ny, int nz) {
+        if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) != 1) {
+            return EMPTY_SEGMENTS;
+        }
+        double[] out = new double[18];
+        computeFacingFaceArrowSegments(bx, by, bz, nx, ny, nz, out);
+        return out;
     }
 
     /** Pure headless-testable 3D world-hover / selection preview mode for each Builder3D tool. */

@@ -173,6 +173,11 @@ public final class GtnhToolMatchLogic {
                 if (req.requiresToolToDrop && (!levelMatch || (!req.requiredToolClass.isEmpty() && !classMatch))) {
                     continue;
                 }
+                // On fragile blocks that drop by bare hand (!requiresToolToDrop && !specialGtOrModTool),
+                // skip non-effective tools with digSpeed <= 1.05F so bare hand SLOT_NONE wins instead of wasting GT Wrench durability!
+                if (!req.requiresToolToDrop && !req.specialGtOrModTool && !c.effective && c.digSpeed <= 1.05F) {
+                    continue;
+                }
 
                 double score = 0.0;
                 if (classMatch && !req.requiredToolClass.isEmpty()) score += 500.0;
@@ -214,6 +219,26 @@ public final class GtnhToolMatchLogic {
         }
         return new MatchResult(SLOT_NONE, req, false, false, false, bareHandRelHardness,
                 "缺少匹配工具: 需要 " + req.describe());
+    }
+
+    /** Extracts the head material ID from a Tinkers' Construct {@code #tic=<head>,<handle>...} registry key, or -1. */
+    public static int parseTicHeadMaterialId(String registryId) {
+        if (registryId == null) return -1;
+        int idx = registryId.indexOf("#tic=");
+        if (idx < 0) return -1;
+        int start = idx + 5;
+        int end = start;
+        while (end < registryId.length()) {
+            char ch = registryId.charAt(end);
+            if (ch == ',' || ch == '#') break;
+            end++;
+        }
+        if (end <= start) return -1;
+        try {
+            return Integer.parseInt(registryId.substring(start, end).trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     public static boolean isInstantBreakRisk(float relHardness) {

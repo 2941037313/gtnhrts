@@ -24,7 +24,10 @@ import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.common.util.ForgeDirection;
 import org.lwjgl.opengl.GL11;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * Renders all active {@link GhostProjection} holograms, persistent 3D storage/blacklist/production-line
@@ -46,7 +49,45 @@ import java.util.List;
  */
 public final class ProjectionRenderer {
 
+    private static final float[] RGB_STATUS_AMBER   = { 1.00F, 0.78F, 0.15F };
+    private static final float[] RGB_STATUS_EMERALD = { 0.20F, 1.00F, 0.45F };
+    private static final float[] RGB_STATUS_CRIMSON = { 1.00F, 0.25F, 0.25F };
+    private static final float[] RGB_STATUS_DONE    = { 0.45F, 1.00F, 0.65F };
+    private static final float[] RGB_STATUS_CYAN    = { 0.18F, 0.82F, 1.00F };
+    private static final float[] RGB_HOVERED_WIRE   = { 1.00F, 0.96F, 0.55F };
+
+    private static final float[] RGB_LINE_PASSIVE   = { 0.98F, 0.42F, 0.14F };
+    private static final float[] RGB_LINE_PROXY     = { 0.34F, 0.72F, 1.00F };
+    private static final float[] RGB_LINE_BLACKBOX  = { 0.56F, 0.38F, 1.00F };
+
+    private static final float[] RGB_PREV_NONE      = { 0.00F, 0.00F, 0.00F };
+    private static final float[] RGB_PREV_CYAN      = { 0.35F, 0.92F, 1.00F };
+    private static final float[] RGB_PREV_DEMOLISH  = { 0.98F, 0.18F, 0.18F };
+    private static final float[] RGB_PREV_BLUEPRINT = { 0.18F, 0.72F, 1.00F };
+    private static final float[] RGB_PREV_CULLING   = { 1.00F, 0.62F, 0.14F };
+    private static final float[] RGB_PREV_REG_WL    = { 0.15F, 0.92F, 0.45F };
+    private static final float[] RGB_PREV_REG_BL    = { 0.96F, 0.20F, 0.22F };
+    private static final float[] RGB_PREV_REG_PAS   = { 0.98F, 0.42F, 0.14F };
+    private static final float[] RGB_PREV_REG_LINE  = { 0.56F, 0.38F, 1.00F };
+    private static final float[] RGB_PREV_WRENCH    = { 1.00F, 0.82F, 0.24F };
+    private static final float[] RGB_PREV_NAV       = { 0.38F, 0.78F, 1.00F };
+
     private int lastLoadedLinesWorldId = 0;
+
+    // Reusable single-render-thread scratch buffers & WeakHashMaps eliminating per-frame heap churn
+    private final List<GhostProjection> frameProjections = new ArrayList<>();
+    private final List<DemolitionManager.DemolitionTarget> frameDemolitions = new ArrayList<>();
+    private final double[] arrowSegsBuf = new double[18];
+    private final Map<GhostProjection, BlockPos> ghostBlockPosCache = new WeakHashMap<>();
+    private final Map<GhostProjection, BlockState> ghostBlockStateCache = new WeakHashMap<>();
+
+    private int cachedHoverPosX = Integer.MIN_VALUE;
+    private int cachedHoverPosY = Integer.MIN_VALUE;
+    private int cachedHoverPosZ = Integer.MIN_VALUE;
+    private BlockPos cachedHoverBlockPos;
+    private net.minecraft.item.Item cachedHoverItem;
+    private int cachedHoverDamage = Integer.MIN_VALUE;
+    private BlockState cachedHoverBlockState;
 
     @SubscribeEvent
     public void onRenderWorldLast(RenderWorldLastEvent event) {
@@ -59,7 +100,9 @@ public final class ProjectionRenderer {
             ProductionLineStore.get().ensureLoadedCurrent();
         }
 
-        List<GhostProjection> projections = ProjectionManager.get().getAllProjections();
+        int activeDim = ProjectionManager.dimensionOf(mc.theWorld);
+        List<GhostProjection> projections = this.frameProjections;
+        ProjectionManager.get().copyProjectionsTo(activeDim, projections);
 
         GhostProjection hoveredExisting = null;
         BlockPos3 hoverPreviewPos = null;
@@ -67,7 +110,8 @@ public final class ProjectionRenderer {
         ForgeDirection hoverPreviewFacing = ProjectionManager.get().getPlacementFacing();
 
         ProjectionMath.ToolPreviewKind toolPreviewKind = ProjectionMath.ToolPreviewKind.NONE;
-        BlockPos3 toolHoverSolidPos = null;
+        boolean hasToolHoverSolid = false;
+        int toolHoverX = 0, toolHoverY = 0, toolHoverZ = 0;
         boolean hasAreaBox = false;
         int areaMinX = 0, areaMinY = 0, areaMinZ = 0;
         int areaMaxX = 0, areaMaxY = 0, areaMaxZ = 0;
@@ -106,13 +150,16 @@ public final class ProjectionRenderer {
                     dir = bs.computeCursorRayDirection();
                     if (origin != null && dir != null && !projections.isEmpty()) {
                         hoveredExisting = ProjectionManager.get().raycastProjection(
-                                origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, 192.0D);
+                                activeDim, origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, 192.0D);
                     }
                     blockHit = bs.pickBlockHit();
                     if (blockHit != null && blockHit.typeOfHit == RayTraceResult.Type.BLOCK
                             && blockHit.getBlockPos() != null) {
                         BlockPos bp = blockHit.getBlockPos();
-                        toolHoverSolidPos = new BlockPos3(bp.getX(), bp.getY(), bp.getZ());
+                        hasToolHoverSolid = true;
+                        toolHoverX = bp.getX();
+                        toolHoverY = bp.getY();
+                        toolHoverZ = bp.getZ();
                     }
                 }
 
@@ -129,7 +176,7 @@ public final class ProjectionRenderer {
                                 && !bs.hasActiveShapeSession()) {
                             ItemStack proto = controller.resolveProjectionPrototype();
                             MultiblockStructureExtractor.MultiblockBlueprint mb =
-                                    proto != null ? MultiblockStructureExtractor.extract(proto, mc.theWorld) : null;
+                                    proto != null ? hud.getMultiblockBlueprintFor(proto, mc.theWorld) : null;
                             if (mb != null && blockHit != null && blockHit.typeOfHit == RayTraceResult.Type.BLOCK) {
                                 activeMbPreview = mb;
                                 activeMbAnchor = BuildPlacementService.resolveTargetBlockPos(mc.theWorld, blockHit);
@@ -149,11 +196,12 @@ public final class ProjectionRenderer {
                                 hoverPreviewProto = proto;
                             } else if (hoveredExisting != null && origin != null && dir != null) {
                                 ProjectionManager.ProjectionRayHit ghostHit = ProjectionManager.get()
-                                        .raycastProjectionWithFace(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, 192.0D);
+                                        .raycastProjectionWithFace(activeDim, origin.x, origin.y, origin.z,
+                                                dir.x, dir.y, dir.z, 192.0D);
                                 if (ghostHit != null && ghostHit.hitFace != null) {
                                     BlockPos3 adj = ghostHit.projection.pos.offset(
                                             ghostHit.hitFace.offsetX, ghostHit.hitFace.offsetY, ghostHit.hitFace.offsetZ);
-                                    if (ProjectionManager.get().getProjection(adj) == null) {
+                                    if (ProjectionManager.get().getProjection(activeDim, adj) == null) {
                                         hoverPreviewPos = adj;
                                         hoverPreviewProto = proto;
                                     }
@@ -174,13 +222,15 @@ public final class ProjectionRenderer {
                         areaMaxY = areaBox.getMaxY();
                         areaMaxZ = areaBox.getMaxZ();
                     } else if (areaCornerA != null) {
-                        BlockPos3 liveB = toolHoverSolidPos != null ? toolHoverSolidPos : areaCornerA;
-                        areaMinX = Math.min(areaCornerA.x, liveB.x);
-                        areaMinY = Math.min(areaCornerA.y, liveB.y);
-                        areaMinZ = Math.min(areaCornerA.z, liveB.z);
-                        areaMaxX = Math.max(areaCornerA.x, liveB.x);
-                        areaMaxY = Math.max(areaCornerA.y, liveB.y);
-                        areaMaxZ = Math.max(areaCornerA.z, liveB.z);
+                        int liveBx = hasToolHoverSolid ? toolHoverX : areaCornerA.x;
+                        int liveBy = hasToolHoverSolid ? toolHoverY : areaCornerA.y;
+                        int liveBz = hasToolHoverSolid ? toolHoverZ : areaCornerA.z;
+                        areaMinX = Math.min(areaCornerA.x, liveBx);
+                        areaMinY = Math.min(areaCornerA.y, liveBy);
+                        areaMinZ = Math.min(areaCornerA.z, liveBz);
+                        areaMaxX = Math.max(areaCornerA.x, liveBx);
+                        areaMaxY = Math.max(areaCornerA.y, liveBy);
+                        areaMaxZ = Math.max(areaCornerA.z, liveBz);
                     }
                 }
             }
@@ -189,12 +239,13 @@ public final class ProjectionRenderer {
         boolean hasToolOverlay = hasAreaBox
                 || (toolPreviewKind != ProjectionMath.ToolPreviewKind.NONE
                 && toolPreviewKind != ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN
-                && toolHoverSolidPos != null);
+                && hasToolHoverSolid);
 
         java.util.Set<BlockPos3> blacklistedBlocks = com.gtnhrts.world.PassiveBlacklistStore.get().getBlockedPositions();
         java.util.List<com.gtnhrts.world.PassiveBlacklistStore.Region> blacklistedRegions =
                 com.gtnhrts.world.PassiveBlacklistStore.get().getBlockedRegions();
-        java.util.List<DemolitionManager.DemolitionTarget> demolitions = DemolitionManager.get().getAllTargets();
+        List<DemolitionManager.DemolitionTarget> demolitions = this.frameDemolitions;
+        DemolitionManager.get().copyTargetsTo(activeDim, demolitions);
         com.gtnhrts.world.StorageAccessConfig sac = com.gtnhrts.world.StorageAccessConfig.get();
         java.util.Set<BlockPos3> wlBlocks = sac.getWhitelistPositions();
         java.util.List<com.gtnhrts.world.PassiveBlacklistStore.Region> wlRegions = sac.getWhitelistRegions();
@@ -220,22 +271,23 @@ public final class ProjectionRenderer {
         double pulse = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 220.0);
 
         // Pass 0: Real 3D translucent block models via RTS LegacyGhostBlockRenderer (strictly placement ghosts only!)
-        for (GhostProjection p : projections) {
+        for (int i = 0, n = projections.size(); i < n; i++) {
+            GhostProjection p = projections.get(i);
             boolean isActive = p.pos.equals(activeTarget)
                     || p.getStatus() == GhostProjection.Status.CRAFTING
                     || p.getStatus() == GhostProjection.Status.FETCHING
                     || p.getStatus() == GhostProjection.Status.PLACING;
             float modelScale = isActive ? (float) (0.91 + 0.04 * pulse) : 0.92F;
             float modelAlpha = isActive ? 0.52F : 0.38F;
-            BlockState animState = ProjectionManager.blockStateForAnimation(p.prototype);
-            LegacyGhostBlockRenderer.renderAt(mc, animState,
-                    new BlockPos(p.pos.x, p.pos.y, p.pos.z), modelAlpha, modelScale);
+            BlockState animState = getCachedGhostState(p);
+            BlockPos renderPos = getCachedGhostPos(p);
+            LegacyGhostBlockRenderer.renderAt(mc, animState, renderPos, modelAlpha, modelScale);
         }
         if (toolPreviewKind == ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN
                 && hoverPreviewPos != null && hoverPreviewProto != null) {
-            BlockState previewState = ProjectionManager.blockStateForAnimation(hoverPreviewProto);
-            LegacyGhostBlockRenderer.renderAt(mc, previewState,
-                    new BlockPos(hoverPreviewPos.x, hoverPreviewPos.y, hoverPreviewPos.z),
+            BlockState previewState = getCachedHoverState(hoverPreviewProto);
+            BlockPos previewPos = getCachedHoverPos(hoverPreviewPos.x, hoverPreviewPos.y, hoverPreviewPos.z);
+            LegacyGhostBlockRenderer.renderAt(mc, previewState, previewPos,
                     (float) (0.36 + 0.12 * pulse), 0.94F);
         }
 
@@ -253,7 +305,8 @@ public final class ProjectionRenderer {
         // Pass 1: Translucent fills
         Tessellator tess = Tessellator.instance;
         tess.startDrawingQuads();
-        for (GhostProjection p : projections) {
+        for (int i = 0, n = projections.size(); i < n; i++) {
+            GhostProjection p = projections.get(i);
             boolean isActive = p.pos.equals(activeTarget);
             boolean isHovered = hoveredExisting != null && p.pos.equals(hoveredExisting.pos);
             float[] rgb = colorFor(p.getStatus());
@@ -268,7 +321,7 @@ public final class ProjectionRenderer {
 
             ForgeDirection facing = p.getDesiredFacing();
             if (isValidFacing(facing)) {
-                addFrontFacePanel(tess, p.pos, facing,
+                addFrontFacePanel(tess, p.pos.x, p.pos.y, p.pos.z, facing,
                         1.00F, 0.94F, 0.45F, isHovered ? 0.56F : 0.40F);
             }
         }
@@ -280,21 +333,21 @@ public final class ProjectionRenderer {
                     ForgeDirection.NORTH.ordinal(), activeMbRotSteps);
             ForgeDirection mbFacing = (faceOrd >= 0 && faceOrd < ForgeDirection.VALID_DIRECTIONS.length)
                     ? ForgeDirection.VALID_DIRECTIONS[faceOrd] : ForgeDirection.NORTH;
-            for (MultiblockStructureExtractor.BlockSpec sp : activeMbPreview.blocks) {
-                int[] off = MultiblockStructureExtractor.PureMath.rotateOffset(
-                        sp.dx, sp.dy, sp.dz, activeMbRotSteps);
-                BlockPos3 bp = new BlockPos3(activeMbAnchor.x + off[0],
-                        activeMbAnchor.y + liftY + off[1],
-                        activeMbAnchor.z + off[2]);
+            List<MultiblockStructureExtractor.BlockSpec> mbBlocks = activeMbPreview.blocks;
+            for (int i = 0, n = mbBlocks.size(); i < n; i++) {
+                MultiblockStructureExtractor.BlockSpec sp = mbBlocks.get(i);
+                int bpx = activeMbAnchor.x + ProjectionMath.rotateOffsetX(sp.dx, sp.dz, activeMbRotSteps);
+                int bpy = activeMbAnchor.y + liftY + sp.dy;
+                int bpz = activeMbAnchor.z + ProjectionMath.rotateOffsetZ(sp.dx, sp.dz, activeMbRotSteps);
                 double pad = 0.02;
                 float r = sp.isController ? 1.00F : (sp.isOptionalHatch ? 1.00F : 0.30F);
                 float g = sp.isController ? 0.85F : (sp.isOptionalHatch ? 0.65F : 0.88F);
                 float b = sp.isController ? 0.25F : (sp.isOptionalHatch ? 0.20F : 1.00F);
                 float a = sp.isController ? (float) (0.34 + 0.14 * pulse) : (float) (0.18 + 0.08 * pulse);
-                addFilledBox(tess, bp.x + pad, bp.y + pad, bp.z + pad,
-                        bp.x + 1.0 - pad, bp.y + 1.0 - pad, bp.z + 1.0 - pad, r, g, b, a);
+                addFilledBox(tess, bpx + pad, bpy + pad, bpz + pad,
+                        bpx + 1.0 - pad, bpy + 1.0 - pad, bpz + 1.0 - pad, r, g, b, a);
                 if (sp.isController && isValidFacing(mbFacing)) {
-                    addFrontFacePanel(tess, bp, mbFacing, 1.00F, 0.90F, 0.28F, (float) (0.45 + 0.15 * pulse));
+                    addFrontFacePanel(tess, bpx, bpy, bpz, mbFacing, 1.00F, 0.90F, 0.28F, (float) (0.45 + 0.15 * pulse));
                 }
             }
         } else if (toolPreviewKind == ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN && hoverPreviewPos != null) {
@@ -305,13 +358,13 @@ public final class ProjectionRenderer {
                     hoverPreviewPos.x + 1.0 - pad, hoverPreviewPos.y + 1.0 - pad, hoverPreviewPos.z + 1.0 - pad,
                     0.35F, 0.92F, 1.00F, previewAlpha);
             if (ProjectionMath.shouldRenderFacingArrow(toolPreviewKind) && isValidFacing(hoverPreviewFacing)) {
-                addFrontFacePanel(tess, hoverPreviewPos, hoverPreviewFacing,
+                addFrontFacePanel(tess, hoverPreviewPos.x, hoverPreviewPos.y, hoverPreviewPos.z, hoverPreviewFacing,
                         1.00F, 0.88F, 0.28F, (float) (0.42 + 0.14 * pulse));
             }
         }
         // Non-placement active tool overlay (Demolish RED / Blueprint BLUE / Culling AMBER / Region / Wrench / Nav)
         if (hasToolOverlay) {
-            float[] rgb = ProjectionMath.previewRgb(toolPreviewKind);
+            float[] rgb = previewColorFor(toolPreviewKind);
             if (hasAreaBox) {
                 float fillAlpha = areaIsReady ? (float) (0.18 + 0.08 * pulse) : 0.14F;
                 addFilledBox(tess,
@@ -324,7 +377,7 @@ public final class ProjectionRenderer {
                             areaCornerA.x + 1.02, areaCornerA.y + 1.02, areaCornerA.z + 1.02,
                             rgb[0], rgb[1], rgb[2], 0.30F);
                 }
-            } else if (toolHoverSolidPos != null) {
+            } else if (hasToolHoverSolid) {
                 boolean isLightweight = toolPreviewKind == ProjectionMath.ToolPreviewKind.WRENCH_GOLD
                         || toolPreviewKind == ProjectionMath.ToolPreviewKind.NAV_BLUE;
                 float fillAlpha = isLightweight
@@ -333,8 +386,8 @@ public final class ProjectionRenderer {
                                 ? (float) (0.24 + 0.12 * pulse)
                                 : (float) (0.18 + 0.08 * pulse));
                 addFilledBox(tess,
-                        toolHoverSolidPos.x - 0.012, toolHoverSolidPos.y - 0.012, toolHoverSolidPos.z - 0.012,
-                        toolHoverSolidPos.x + 1.012, toolHoverSolidPos.y + 1.012, toolHoverSolidPos.z + 1.012,
+                        toolHoverX - 0.012, toolHoverY - 0.012, toolHoverZ - 0.012,
+                        toolHoverX + 1.012, toolHoverY + 1.012, toolHoverZ + 1.012,
                         rgb[0], rgb[1], rgb[2], fillAlpha);
             }
         }
@@ -366,7 +419,8 @@ public final class ProjectionRenderer {
                     r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.15F, 0.92F, 0.45F, 0.09F);
         }
         // Pass 1d: Production Line 3D regions (synchronized live with 2D Route 6 ProductionLineStore!)
-        for (ProductionLine line : productionLines) {
+        for (int i = 0, n = productionLines.size(); i < n; i++) {
+            ProductionLine line = productionLines.get(i);
             if (line == null || !line.enabled) continue;
             float[] lrgb = productionLineColor(line.mode);
             if (line.region != null) {
@@ -383,7 +437,8 @@ public final class ProjectionRenderer {
             }
         }
         // Pass 1e: Crimson/Amber tint for queued Surgical Demolition targets
-        for (DemolitionManager.DemolitionTarget dt : demolitions) {
+        for (int i = 0, n = demolitions.size(); i < n; i++) {
+            DemolitionManager.DemolitionTarget dt = demolitions.get(i);
             boolean isActiveDem = dt.pos.equals(activeDemolitionTarget);
             float r = isActiveDem ? 1.00F : 0.96F;
             float g = isActiveDem ? 0.56F : 0.20F;
@@ -421,7 +476,8 @@ public final class ProjectionRenderer {
             addWireBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
                     r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.22F, 1.00F, 0.55F, 0.88F);
         }
-        for (ProductionLine line : productionLines) {
+        for (int i = 0, n = productionLines.size(); i < n; i++) {
+            ProductionLine line = productionLines.get(i);
             if (line == null || !line.enabled) continue;
             float[] lrgb = productionLineColor(line.mode);
             if (line.region != null) {
@@ -437,18 +493,21 @@ public final class ProjectionRenderer {
                         lrgb[0], lrgb[1], lrgb[2], 0.95F);
             }
         }
-        for (DemolitionManager.DemolitionTarget dt : demolitions) {
+        for (int i = 0, n = demolitions.size(); i < n; i++) {
+            DemolitionManager.DemolitionTarget dt = demolitions.get(i);
             boolean isActiveDem = dt.pos.equals(activeDemolitionTarget);
             float r = 1.00F;
             float g = isActiveDem ? 0.72F : 0.22F;
-            float b = isActiveDem ? 0.15F : 0.22F;
+            float b = isActiveDem ? 0.22F : 0.22F;
+            if (isActiveDem) b = 0.15F;
             addWireBox(tess, dt.pos.x - 0.008, dt.pos.y - 0.008, dt.pos.z - 0.008,
                     dt.pos.x + 1.008, dt.pos.y + 1.008, dt.pos.z + 1.008, r, g, b, isActiveDem ? 1.00F : 0.88F);
         }
-        for (GhostProjection p : projections) {
+        for (int i = 0, n = projections.size(); i < n; i++) {
+            GhostProjection p = projections.get(i);
             boolean isActive = p.pos.equals(activeTarget);
             boolean isHovered = hoveredExisting != null && p.pos.equals(hoveredExisting.pos);
-            float[] rgb = isHovered ? new float[]{ 1.00F, 0.96F, 0.55F } : colorFor(p.getStatus());
+            float[] rgb = isHovered ? RGB_HOVERED_WIRE : colorFor(p.getStatus());
             float alpha = (isHovered || isActive) ? 0.98F : 0.82F;
             double pad = isHovered ? 0.002 : 0.008;
             addWireBox(tess,
@@ -458,7 +517,7 @@ public final class ProjectionRenderer {
 
             ForgeDirection facing = p.getDesiredFacing();
             if (isValidFacing(facing)) {
-                addFrontFacePointer(tess, p.pos, facing, 1.0F, 0.92F, 0.35F, 0.95F);
+                addFrontFacePointer(tess, p.pos.x, p.pos.y, p.pos.z, facing, 1.0F, 0.92F, 0.35F, 0.95F);
             }
         }
         if (toolPreviewKind == ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN
@@ -468,21 +527,21 @@ public final class ProjectionRenderer {
                     ForgeDirection.NORTH.ordinal(), activeMbRotSteps);
             ForgeDirection mbFacing = (faceOrd >= 0 && faceOrd < ForgeDirection.VALID_DIRECTIONS.length)
                     ? ForgeDirection.VALID_DIRECTIONS[faceOrd] : ForgeDirection.NORTH;
-            for (MultiblockStructureExtractor.BlockSpec sp : activeMbPreview.blocks) {
-                int[] off = MultiblockStructureExtractor.PureMath.rotateOffset(
-                        sp.dx, sp.dy, sp.dz, activeMbRotSteps);
-                BlockPos3 bp = new BlockPos3(activeMbAnchor.x + off[0],
-                        activeMbAnchor.y + liftY + off[1],
-                        activeMbAnchor.z + off[2]);
+            List<MultiblockStructureExtractor.BlockSpec> mbBlocks = activeMbPreview.blocks;
+            for (int i = 0, n = mbBlocks.size(); i < n; i++) {
+                MultiblockStructureExtractor.BlockSpec sp = mbBlocks.get(i);
+                int bpx = activeMbAnchor.x + ProjectionMath.rotateOffsetX(sp.dx, sp.dz, activeMbRotSteps);
+                int bpy = activeMbAnchor.y + liftY + sp.dy;
+                int bpz = activeMbAnchor.z + ProjectionMath.rotateOffsetZ(sp.dx, sp.dz, activeMbRotSteps);
                 double pad = 0.008;
                 float r = sp.isController ? 1.00F : (sp.isOptionalHatch ? 1.00F : 0.60F);
                 float g = sp.isController ? 0.90F : (sp.isOptionalHatch ? 0.72F : 0.96F);
                 float b = sp.isController ? 0.30F : (sp.isOptionalHatch ? 0.24F : 1.00F);
-                addWireBox(tess, bp.x + pad, bp.y + pad, bp.z + pad,
-                        bp.x + 1.0 - pad, bp.y + 1.0 - pad, bp.z + 1.0 - pad,
+                addWireBox(tess, bpx + pad, bpy + pad, bpz + pad,
+                        bpx + 1.0 - pad, bpy + 1.0 - pad, bpz + 1.0 - pad,
                         r, g, b, sp.isController ? 1.0F : 0.84F);
                 if (sp.isController && isValidFacing(mbFacing)) {
-                    addFrontFacePointer(tess, bp, mbFacing, 1.0F, 0.92F, 0.25F, 1.0F);
+                    addFrontFacePointer(tess, bpx, bpy, bpz, mbFacing, 1.0F, 0.92F, 0.25F, 1.0F);
                 }
             }
         } else if (toolPreviewKind == ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN && hoverPreviewPos != null) {
@@ -492,11 +551,12 @@ public final class ProjectionRenderer {
                     hoverPreviewPos.x + 1.0 - pad, hoverPreviewPos.y + 1.0 - pad, hoverPreviewPos.z + 1.0 - pad,
                     0.75F, 0.98F, 1.00F, 0.95F);
             if (ProjectionMath.shouldRenderFacingArrow(toolPreviewKind) && isValidFacing(hoverPreviewFacing)) {
-                addFrontFacePointer(tess, hoverPreviewPos, hoverPreviewFacing, 1.0F, 0.90F, 0.25F, 1.0F);
+                addFrontFacePointer(tess, hoverPreviewPos.x, hoverPreviewPos.y, hoverPreviewPos.z,
+                        hoverPreviewFacing, 1.0F, 0.90F, 0.25F, 1.0F);
             }
         }
         if (hasToolOverlay) {
-            float[] rgb = ProjectionMath.previewRgb(toolPreviewKind);
+            float[] rgb = previewColorFor(toolPreviewKind);
             if (hasAreaBox) {
                 addWireBox(tess,
                         areaMinX - 0.015, areaMinY - 0.015, areaMinZ - 0.015,
@@ -516,10 +576,10 @@ public final class ProjectionRenderer {
                             areaCornerA.x + 1.02, areaCornerA.y + 1.02, areaCornerA.z + 1.02,
                             1.0F, 1.0F, 1.0F, 0.92F);
                 }
-            } else if (toolHoverSolidPos != null) {
+            } else if (hasToolHoverSolid) {
                 addWireBox(tess,
-                        toolHoverSolidPos.x - 0.012, toolHoverSolidPos.y - 0.012, toolHoverSolidPos.z - 0.012,
-                        toolHoverSolidPos.x + 1.012, toolHoverSolidPos.y + 1.012, toolHoverSolidPos.z + 1.012,
+                        toolHoverX - 0.012, toolHoverY - 0.012, toolHoverZ - 0.012,
+                        toolHoverX + 1.012, toolHoverY + 1.012, toolHoverZ + 1.012,
                         rgb[0], rgb[1], rgb[2], 0.96F);
             }
         }
@@ -528,6 +588,45 @@ public final class ProjectionRenderer {
         GL11.glDepthMask(true);
         GL11.glPopAttrib();
         GL11.glPopMatrix();
+    }
+
+    private BlockPos getCachedGhostPos(GhostProjection p) {
+        BlockPos pos = ghostBlockPosCache.get(p);
+        if (pos == null) {
+            pos = new BlockPos(p.pos.x, p.pos.y, p.pos.z);
+            ghostBlockPosCache.put(p, pos);
+        }
+        return pos;
+    }
+
+    private BlockState getCachedGhostState(GhostProjection p) {
+        BlockState st = ghostBlockStateCache.get(p);
+        if (st == null) {
+            st = ProjectionManager.blockStateForAnimation(p.prototype);
+            ghostBlockStateCache.put(p, st);
+        }
+        return st;
+    }
+
+    private BlockPos getCachedHoverPos(int x, int y, int z) {
+        if (cachedHoverBlockPos == null || x != cachedHoverPosX || y != cachedHoverPosY || z != cachedHoverPosZ) {
+            cachedHoverPosX = x;
+            cachedHoverPosY = y;
+            cachedHoverPosZ = z;
+            cachedHoverBlockPos = new BlockPos(x, y, z);
+        }
+        return cachedHoverBlockPos;
+    }
+
+    private BlockState getCachedHoverState(ItemStack proto) {
+        net.minecraft.item.Item item = proto.getItem();
+        int dmg = proto.getItemDamage();
+        if (cachedHoverBlockState == null || item != cachedHoverItem || dmg != cachedHoverDamage) {
+            cachedHoverItem = item;
+            cachedHoverDamage = dmg;
+            cachedHoverBlockState = ProjectionManager.blockStateForAnimation(proto);
+        }
+        return cachedHoverBlockState;
     }
 
     private static boolean isAreaPreviewTool(ProjectionMath.ToolPreviewKind kind) {
@@ -542,12 +641,30 @@ public final class ProjectionRenderer {
 
     private static float[] productionLineColor(ProductionLine.Mode mode) {
         if (mode == ProductionLine.Mode.PASSIVE) {
-            return new float[]{ 0.98F, 0.42F, 0.14F }; // Orange-red
+            return RGB_LINE_PASSIVE;
         }
         if (mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
-            return new float[]{ 0.34F, 0.72F, 1.00F }; // Cyan-purple
+            return RGB_LINE_PROXY;
         }
-        return new float[]{ 0.56F, 0.38F, 1.00F };     // BLACK_BOX purple-blue
+        return RGB_LINE_BLACKBOX;
+    }
+
+    private static float[] previewColorFor(ProjectionMath.ToolPreviewKind kind) {
+        if (kind == null) return RGB_PREV_CYAN;
+        switch (kind) {
+            case PLACEMENT_CYAN:         return RGB_PREV_CYAN;
+            case DEMOLISH_RED:           return RGB_PREV_DEMOLISH;
+            case BLUEPRINT_CAPTURE_BLUE: return RGB_PREV_BLUEPRINT;
+            case CULLING_AMBER:          return RGB_PREV_CULLING;
+            case REGION_WHITELIST_GREEN: return RGB_PREV_REG_WL;
+            case REGION_BLACKLIST_RED:   return RGB_PREV_REG_BL;
+            case REGION_PASSIVE_ORANGE:  return RGB_PREV_REG_PAS;
+            case REGION_LINE_PURPLE:     return RGB_PREV_REG_LINE;
+            case WRENCH_GOLD:            return RGB_PREV_WRENCH;
+            case NAV_BLUE:               return RGB_PREV_NAV;
+            case NONE:
+            default:                     return RGB_PREV_NONE;
+        }
     }
 
     private static boolean isValidFacing(ForgeDirection dir) {
@@ -558,61 +675,61 @@ public final class ProjectionRenderer {
         switch (status) {
             case CRAFTING:
             case FETCHING:
-                return new float[]{ 1.00F, 0.78F, 0.15F }; // Amber Gold
+                return RGB_STATUS_AMBER;
             case PLACING:
-                return new float[]{ 0.20F, 1.00F, 0.45F }; // Bright Emerald
+                return RGB_STATUS_EMERALD;
             case FAILED:
-                return new float[]{ 1.00F, 0.25F, 0.25F }; // Crimson Red
+                return RGB_STATUS_CRIMSON;
             case DONE:
-                return new float[]{ 0.45F, 1.00F, 0.65F };
+                return RGB_STATUS_DONE;
             case PENDING:
             default:
-                return new float[]{ 0.18F, 0.82F, 1.00F }; // Hologram Cyan
+                return RGB_STATUS_CYAN;
         }
     }
 
     /** Draws a subtle glowing inset panel on the block's FRONT face so machine front is unmistakable. */
-    private static void addFrontFacePanel(Tessellator tess, BlockPos3 pos, ForgeDirection dir,
+    private static void addFrontFacePanel(Tessellator tess, int px, int py, int pz, ForgeDirection dir,
                                           float r, float g, float b, float a) {
         double inset = 0.14;
         double out = 0.006;
-        double x1 = pos.x + inset, x2 = pos.x + 1.0 - inset;
-        double y1 = pos.y + inset, y2 = pos.y + 1.0 - inset;
-        double z1 = pos.z + inset, z2 = pos.z + 1.0 - inset;
+        double x1 = px + inset, x2 = px + 1.0 - inset;
+        double y1 = py + inset, y2 = py + 1.0 - inset;
+        double z1 = pz + inset, z2 = pz + 1.0 - inset;
         tess.setColorRGBA_F(r, g, b, a);
         switch (dir) {
             case NORTH: {
-                double z = pos.z - out;
+                double z = pz - out;
                 tess.addVertex(x1, y1, z); tess.addVertex(x1, y2, z);
                 tess.addVertex(x2, y2, z); tess.addVertex(x2, y1, z);
                 break;
             }
             case SOUTH: {
-                double z = pos.z + 1.0 + out;
+                double z = pz + 1.0 + out;
                 tess.addVertex(x1, y1, z); tess.addVertex(x2, y1, z);
                 tess.addVertex(x2, y2, z); tess.addVertex(x1, y2, z);
                 break;
             }
             case WEST: {
-                double x = pos.x - out;
+                double x = px - out;
                 tess.addVertex(x, y1, z1); tess.addVertex(x, y1, z2);
                 tess.addVertex(x, y2, z2); tess.addVertex(x, y2, z1);
                 break;
             }
             case EAST: {
-                double x = pos.x + 1.0 + out;
+                double x = px + 1.0 + out;
                 tess.addVertex(x, y1, z1); tess.addVertex(x, y2, z1);
                 tess.addVertex(x, y2, z2); tess.addVertex(x, y1, z2);
                 break;
             }
             case UP: {
-                double y = pos.y + 1.0 + out;
+                double y = py + 1.0 + out;
                 tess.addVertex(x1, y, z1); tess.addVertex(x1, y, z2);
                 tess.addVertex(x2, y, z2); tess.addVertex(x2, y, z1);
                 break;
             }
             case DOWN: {
-                double y = pos.y - out;
+                double y = py - out;
                 tess.addVertex(x1, y, z1); tess.addVertex(x2, y, z1);
                 tess.addVertex(x2, y, z2); tess.addVertex(x1, y, z2);
                 break;
@@ -626,17 +743,17 @@ public final class ProjectionRenderer {
      * Draws the single outward directional pointer centered on the block's facing face
      * (never draws a duplicate helper arrow on the top face for horizontal facings).
      */
-    private static void addFrontFacePointer(Tessellator tess, BlockPos3 pos, ForgeDirection dir,
-                                            float r, float g, float b, float a) {
-        double[] segs = ProjectionMath.computeFacingFaceArrowSegments(
-                pos.x, pos.y, pos.z, dir.offsetX, dir.offsetY, dir.offsetZ);
-        if (segs.length == 0) {
+    private void addFrontFacePointer(Tessellator tess, int px, int py, int pz, ForgeDirection dir,
+                                     float r, float g, float b, float a) {
+        int count = ProjectionMath.computeFacingFaceArrowSegments(
+                px, py, pz, dir.offsetX, dir.offsetY, dir.offsetZ, arrowSegsBuf);
+        if (count == 0) {
             return;
         }
         tess.setColorRGBA_F(r, g, b, a);
-        for (int i = 0; i < segs.length; i += 6) {
-            tess.addVertex(segs[i], segs[i + 1], segs[i + 2]);
-            tess.addVertex(segs[i + 3], segs[i + 4], segs[i + 5]);
+        for (int i = 0; i < count; i += 6) {
+            tess.addVertex(arrowSegsBuf[i], arrowSegsBuf[i + 1], arrowSegsBuf[i + 2]);
+            tess.addVertex(arrowSegsBuf[i + 3], arrowSegsBuf[i + 4], arrowSegsBuf[i + 5]);
         }
     }
 

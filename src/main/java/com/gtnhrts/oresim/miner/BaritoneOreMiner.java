@@ -22,18 +22,24 @@ import gregtech.api.interfaces.IOreMaterial;
 import gregtech.common.ores.OreInfo;
 import gregtech.common.ores.OreManager;
 import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.entity.item.EntityItem;
 import net.minecraft.init.Blocks;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemStack;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.world.World;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -53,9 +59,176 @@ public final class BaritoneOreMiner {
         COLLECTING_DROPS
     }
 
+    /**
+     * Tight cardinal/vertical mining goal for buried ores so {@code BaritoneEngine} ({@code allowBreak = true})
+     * never declares {@code ARRIVED} 2 blocks away behind an unbroken solid stone wall.
+     */
+    public static final class GoalMineOre implements Goal {
+        public final int x;
+        public final int y;
+        public final int z;
+
+        public GoalMineOre(BlockPos3 pos) {
+            this(pos.x, pos.y, pos.z);
+        }
+
+        public GoalMineOre(int x, int y, int z) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+
+        @Override
+        public boolean isInGoal(int px, int py, int pz) {
+            return MinerScoringPolicy.isInTightMineGoal(this.x, this.y, this.z, px, py, pz);
+        }
+
+        @Override
+        public double heuristic(int px, int py, int pz) {
+            return Goals.blockHeuristic(this.x - px, this.y - py, this.z - pz);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof GoalMineOre)) return false;
+            GoalMineOre that = (GoalMineOre) o;
+            return x == that.x && y == that.y && z == that.z;
+        }
+
+        @Override
+        public int hashCode() {
+            return (31 * (31 * x + y) + z) ^ 0x6B43A917;
+        }
+
+        @Override
+        public String toString() {
+            return "GoalMineOre(" + x + "," + y + "," + z + ")";
+        }
+    }
+
+    /**
+     * Pure-Java (Minecraft/GregTech-import-free) scoring, pocket-locality, goal, and drop-filter policy
+     * eliminating buried-ore wall deadlocks and cross-vein zig-zagging.
+     */
+    public static final class MinerScoringPolicy {
+        public static final double POST_BREAK_DROP_RADIUS = 2.5D;
+        public static final double POCKET_LOCALITY_RADIUS = 3.5D;
+        public static final double EXPOSED_ORE_MAX_BONUS = 1.25D;
+        public static final double Y_SLICE_PENALTY_PER_BLOCK = 1.35D;
+        public static final double COMPOSITE_POCKET_SCORE_WINDOW = 3.0D;
+
+        private MinerScoringPolicy() {}
+
+        /**
+         * Tight mining goal check: requires either cardinal adjacency ({@code |dx| + |dz| == 1 && dy in [-1, 1]})
+         * or direct vertical adjacency ({@code dx == 0 && dz == 0 && (dy == -2 || dy == 1)}), guaranteeing at least
+         * one face of the buried ore block is directly exposed to the player's 2-block cleared body space.
+         */
+        public static boolean isInTightMineGoal(int oreX, int oreY, int oreZ, int px, int py, int pz) {
+            int dx = px - oreX;
+            int dy = py - oreY;
+            int dz = pz - oreZ;
+            int card = Math.abs(dx) + Math.abs(dz);
+            return (card == 1 && dy >= -1 && dy <= 1)
+                    || (dx == 0 && dz == 0 && (dy == -2 || dy == 1));
+        }
+
+        public static Goal createTightMineGoal(BlockPos3 orePos) {
+            return new GoalMineOre(orePos);
+        }
+
+        /**
+         * Scores a candidate ore block (lower is better): combines Euclidean distance from {@code playerFeet},
+         * Y-slice elevation penalty outside the comfortable {@code [feet.y, feet.y + 1]} tunnel band,
+         * cluster-locality bonus near {@code lastMinedPos}, and a capped exposed-ore bonus so distant cave ores
+         * never pull the miner away from an active {@code < 3m} pocket.
+         */
+        public static double scoreOreCandidate(BlockPos3 orePos,
+                                               BlockPos3 playerFeet,
+                                               BlockPos3 lastMinedPos,
+                                               boolean exposedToAir) {
+            double distFeet = Math.sqrt(orePos.distSq(playerFeet));
+            int sliceOutside;
+            if (orePos.y < playerFeet.y) {
+                sliceOutside = playerFeet.y - orePos.y;
+            } else if (orePos.y > playerFeet.y + 1) {
+                sliceOutside = orePos.y - (playerFeet.y + 1);
+            } else {
+                sliceOutside = 0;
+            }
+            double yPenalty = sliceOutside * Y_SLICE_PENALTY_PER_BLOCK
+                    + Math.abs(orePos.y - playerFeet.y) * 0.15D;
+
+            double localityBonus = 0.0D;
+            if (lastMinedPos != null) {
+                double distLast = Math.sqrt(orePos.distSq(lastMinedPos));
+                if (distLast < POCKET_LOCALITY_RADIUS) {
+                    localityBonus = (POCKET_LOCALITY_RADIUS - distLast) * 1.25D;
+                    if (orePos.y == lastMinedPos.y && distLast <= 3.0D) {
+                        localityBonus += 0.35D;
+                    }
+                }
+            }
+
+            double exposedBonus = exposedToAir ? EXPOSED_ORE_MAX_BONUS : 0.0D;
+            return distFeet + yPenalty - localityBonus - exposedBonus;
+        }
+
+        /**
+         * Filters ranked targets for {@code GoalComposite} to stay within {@link #COMPOSITE_POCKET_SCORE_WINDOW}
+         * of the best candidate so A* finishes the active local pocket before jumping to distant cave targets.
+         */
+        public static List<BlockPos3> selectActivePocketTargets(List<BlockPos3> sortedPositions,
+                                                                List<Double> sortedScores,
+                                                                int maxTargets) {
+            if (sortedPositions == null || sortedPositions.isEmpty()) {
+                return Collections.emptyList();
+            }
+            int limit = Math.max(1, Math.min(maxTargets, sortedPositions.size()));
+            double bestScore = (sortedScores != null && !sortedScores.isEmpty()) ? sortedScores.get(0) : 0.0D;
+            double cutoff = bestScore + COMPOSITE_POCKET_SCORE_WINDOW;
+            List<BlockPos3> out = new ArrayList<>(limit);
+            for (int i = 0; i < sortedPositions.size() && out.size() < limit; i++) {
+                double sc = (sortedScores != null && i < sortedScores.size()) ? sortedScores.get(i) : bestScore;
+                if (i == 0 || sc <= cutoff) {
+                    out.add(sortedPositions.get(i));
+                }
+            }
+            return out;
+        }
+
+        /**
+         * Returns true for cheap tunnel waste blocks ({@code cobblestone}, {@code stone}, {@code dirt},
+         * {@code gravel}, {@code netherrack}) so post-break drop pickup never backtracks down the tunnel
+         * chasing excavated filler while still picking up crushed ores, dusts, and gems (including Redstone/Glowstone).
+         */
+        public static boolean isIgnoredFillerDrop(String itemIdentifier) {
+            if (itemIdentifier == null || itemIdentifier.isEmpty()) return false;
+            String s = itemIdentifier.trim().toLowerCase(Locale.ROOT);
+            int colon = s.lastIndexOf(':');
+            if (colon >= 0 && colon + 1 < s.length()) {
+                s = s.substring(colon + 1);
+            }
+            if (s.startsWith("tile.")) {
+                s = s.substring(5);
+            }
+            if (s.endsWith(".name")) {
+                s = s.substring(0, s.length() - 5);
+            }
+            return s.equals("cobblestone")
+                    || s.equals("stonebrick")
+                    || s.equals("stone")
+                    || s.equals("dirt")
+                    || s.equals("gravel")
+                    || s.equals("netherrack")
+                    || s.equals("hellrock");
+        }
+    }
+
     private static final int MAX_COMPOSITE_TARGETS = 16;
     private static final int MAX_MINING_TICKS_PER_BLOCK = 240;
-    private static final int MAX_DROP_COLLECT_TICKS = 80;
+    private static final int MAX_DROP_COLLECT_TICKS = 45;
     private static final int REPATH_INTERVAL_TICKS = 40;
 
     private final OreSimManager manager;
@@ -67,6 +240,8 @@ public final class BaritoneOreMiner {
     private final Set<Long> exhaustedVeinCenters = new HashSet<>();
 
     private BlockPos3 miningTarget;
+    private BlockPos3 lastMinedPos;
+    private BlockPos3 dropOriginPos;
     private int miningTicks;
     private BlockPos3 dropTarget;
     private int dropCollectTicks;
@@ -119,6 +294,8 @@ public final class BaritoneOreMiner {
         populateWantedMaterials(vein.vein);
         this.exhaustedVeinCenters.clear();
         this.miningTarget = null;
+        this.lastMinedPos = null;
+        this.dropOriginPos = null;
         this.miningTicks = 0;
         this.dropTarget = null;
         this.dropCollectTicks = 0;
@@ -137,6 +314,8 @@ public final class BaritoneOreMiner {
         state = State.IDLE;
         activeVein = null;
         miningTarget = null;
+        lastMinedPos = null;
+        dropOriginPos = null;
         dropTarget = null;
         miningTicks = 0;
         dropCollectTicks = 0;
@@ -239,7 +418,7 @@ public final class BaritoneOreMiner {
             return;
         }
 
-        // 5. Inside/near the vein: gather exposed wanted ores (0.25x priority) + OreSim predicted blocks!
+        // 5. Inside/near the vein: gather exposed wanted ores + OreSim predicted blocks via MinerScoringPolicy!
         List<BlockPos3> targets = collectNearestOreTargets(world, dimId, feet);
         if (targets.isEmpty()) {
             // Vein exhausted! Advance to next nearest vein of the same type
@@ -252,11 +431,15 @@ public final class BaritoneOreMiner {
             return;
         }
 
-        // Build GoalComposite targeting stand-in-reach positions around the nearest 16 predicted/exposed ore blocks
+        // Build GoalComposite using tight cardinal/vertical mining goals so Baritone never stops behind a stone wall
         List<Goal> goals = new ArrayList<>(Math.min(MAX_COMPOSITE_TARGETS, targets.size()));
         for (int i = 0; i < Math.min(MAX_COMPOSITE_TARGETS, targets.size()); i++) {
             BlockPos3 p = targets.get(i);
-            goals.add(Goals.near(p.x, p.y, p.z, 2));
+            if (feet.x == p.x && feet.z == p.z && feet.y == p.y + 1 && !isSafeSolidSupport(world, p.x, p.y - 1, p.z)) {
+                goals.add(new Goals.GoalAdjacentBlock(p));
+            } else {
+                goals.add(MinerScoringPolicy.createTightMineGoal(p));
+            }
         }
 
         state = State.PATHING_TO_ORE;
@@ -275,24 +458,30 @@ public final class BaritoneOreMiner {
             // Successfully mined!
             manager.getTracker().markResolved(dimId, pos.x, pos.y, pos.z);
             minedCount++;
+            lastMinedPos = pos;
             miningTarget = null;
             miningTicks = 0;
-            mc.thePlayer.inventory.currentItem = mc.thePlayer.inventory.currentItem;
             BaritoneEngine.get().input().clearAllKeys();
             BaritoneEngine.get().input().clearLookTarget();
             BaritoneEngine.get().input().tick(mc, false);
 
-            // Switch briefly to drop collection if an item entity spawned nearby
-            EntityItem nearDrop = findNearestDrop(mc, world, 6.0);
+            // Switch briefly to drop collection centered strictly on the just-mined ore (2.5m), ignoring tunnel cobble!
+            EntityItem nearDrop = findNearestValuableDropAround(world, pos, MinerScoringPolicy.POST_BREAK_DROP_RADIUS);
             if (nearDrop != null) {
+                dropOriginPos = pos;
                 dropTarget = new BlockPos3(
                         (int) Math.floor(nearDrop.posX),
-                        (int) Math.floor(nearDrop.posY),
+                        (int) Math.floor(nearDrop.posY + 0.125D),
                         (int) Math.floor(nearDrop.posZ));
                 dropCollectTicks = 0;
                 state = State.COLLECTING_DROPS;
-                BaritoneEngine.get().setGoalAndPath(Goals.near(dropTarget.x, dropTarget.y, dropTarget.z, 1), false, false);
+                Goal dropGoal = Goals.near(dropTarget.x, dropTarget.y, dropTarget.z, 1);
+                BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                if (!dropGoal.isInGoal(feet.x, feet.y, feet.z)) {
+                    BaritoneEngine.get().setGoalAndPath(dropGoal, false, false);
+                }
             } else {
+                dropOriginPos = null;
                 state = State.PATHING_TO_ORE;
                 repathCooldown = 0;
             }
@@ -312,18 +501,23 @@ public final class BaritoneOreMiner {
 
         AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
         if (aim == null) {
-            // Lost line of sight / reach -> path closer to it
+            // Lost line of sight / reach -> path tightly to expose a cardinal face
             miningTarget = null;
             miningTicks = 0;
             BaritoneEngine.get().input().clearAllKeys();
-            BaritoneEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 2), true, false);
+            BaritoneEngine.get().setGoalAndPath(MinerScoringPolicy.createTightMineGoal(pos), true, false);
             state = State.PATHING_TO_ORE;
             repathCooldown = 15;
             return;
         }
 
         int bestSlot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, world, pos.x, pos.y, pos.z);
-        mc.thePlayer.inventory.currentItem = bestSlot;
+        if (mc.thePlayer.inventory.currentItem != bestSlot) {
+            mc.thePlayer.inventory.currentItem = bestSlot;
+            if (mc.playerController != null) {
+                mc.playerController.updateController();
+            }
+        }
         InputOverrideHandler input = BaritoneEngine.get().input();
         input.clearAllKeys();
         input.setLookTarget(aim.rotation, false);
@@ -333,9 +527,11 @@ public final class BaritoneOreMiner {
 
     private void tickCollectDrops(Minecraft mc, World world) {
         dropCollectTicks++;
-        EntityItem item = findNearestDrop(mc, world, 6.0);
+        BlockPos3 center = dropOriginPos != null ? dropOriginPos : InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        EntityItem item = findNearestValuableDropAround(world, center, MinerScoringPolicy.POST_BREAK_DROP_RADIUS);
         if (item == null || dropCollectTicks > MAX_DROP_COLLECT_TICKS) {
             dropTarget = null;
+            dropOriginPos = null;
             dropCollectTicks = 0;
             BaritoneEngine.get().cancel();
             state = State.PATHING_TO_ORE;
@@ -346,25 +542,38 @@ public final class BaritoneOreMiner {
         if (!BaritoneEngine.get().isBusy()) {
             BlockPos3 p = new BlockPos3(
                     (int) Math.floor(item.posX),
-                    (int) Math.floor(item.posY),
+                    (int) Math.floor(item.posY + 0.125D),
                     (int) Math.floor(item.posZ));
-            BaritoneEngine.get().setGoalAndPath(Goals.near(p.x, p.y, p.z, 1), false, false);
+            Goal dropGoal = Goals.near(p.x, p.y, p.z, 1);
+            BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+            if (!dropGoal.isInGoal(feet.x, feet.y, feet.z)) {
+                BaritoneEngine.get().setGoalAndPath(dropGoal, false, false);
+            }
         }
     }
 
-    private EntityItem findNearestDrop(Minecraft mc, World world, double radius) {
-        EntityPlayerSP p = mc.thePlayer;
+    private static EntityItem findNearestValuableDropAround(World world, BlockPos3 center, double radius) {
+        if (world == null || center == null) return null;
+        double cx = center.x + 0.5D;
+        double cy = center.y + 0.5D;
+        double cz = center.z + 0.5D;
+        double maxDistSq = radius * radius;
         AxisAlignedBB box = AxisAlignedBB.getBoundingBox(
-                p.posX - radius, p.posY - 3.0, p.posZ - radius,
-                p.posX + radius, p.posY + 3.0, p.posZ + radius);
+                cx - radius, cy - radius, cz - radius,
+                cx + radius, cy + radius, cz + radius);
         @SuppressWarnings("unchecked")
         List<EntityItem> items = world.getEntitiesWithinAABB(EntityItem.class, box);
         EntityItem best = null;
         double bestDist = Double.MAX_VALUE;
         for (EntityItem ei : items) {
             if (ei == null || ei.isDead) continue;
-            double d = ei.getDistanceSqToEntity(p);
-            if (d < bestDist) {
+            ItemStack st = ei.getEntityItem();
+            if (st == null || st.stackSize <= 0 || isCheapFillerDropStack(st)) continue;
+            double dx = ei.posX - cx;
+            double dy = ei.posY - cy;
+            double dz = ei.posZ - cz;
+            double d = dx * dx + dy * dy + dz * dz;
+            if (d <= maxDistSq && d < bestDist) {
                 bestDist = d;
                 best = ei;
             }
@@ -372,12 +581,35 @@ public final class BaritoneOreMiner {
         return best;
     }
 
-    /** Finds the closest exposed wanted GT ore within player reach (skipping underfoot & lava-adjacent blocks). */
+    private static boolean isCheapFillerDropStack(ItemStack st) {
+        if (st == null || st.getItem() == null) return true;
+        Item it = st.getItem();
+        if (it instanceof ItemBlock) {
+            Block blk = ((ItemBlock) it).field_150939_a;
+            if (blk == Blocks.cobblestone
+                    || blk == Blocks.stone
+                    || blk == Blocks.dirt
+                    || blk == Blocks.gravel
+                    || blk == Blocks.netherrack) {
+                return true;
+            }
+        }
+        try {
+            Object reg = Item.itemRegistry.getNameForObject(it);
+            if (reg != null && MinerScoringPolicy.isIgnoredFillerDrop(reg.toString())) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        String unloc = it.getUnlocalizedName(st);
+        return unloc != null && MinerScoringPolicy.isIgnoredFillerDrop(unloc);
+    }
+
+    /** Finds the closest reachable wanted GT ore (preferring active pocket around {@code lastMinedPos}, avoiding caves/lava underfoot). */
     private BlockPos3 findReachableWantedOre(Minecraft mc, World world) {
         EntityPlayerSP player = mc.thePlayer;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
         BlockPos3 underFeet = feet.down();
-        double bestDistSq = Double.MAX_VALUE;
+        double bestScore = Double.MAX_VALUE;
         BlockPos3 best = null;
 
         for (int dx = -4; dx <= 4; dx++) {
@@ -387,16 +619,19 @@ public final class BaritoneOreMiner {
                     int y = feet.y + dy;
                     int z = feet.z + dz;
                     if (y < 2 || y > 254) continue;
-                    if (x == underFeet.x && y == underFeet.y && z == underFeet.z) continue; // Don't mine under feet!
+                    if (x == underFeet.x && y == underFeet.y && z == underFeet.z
+                            && !isSafeSolidSupport(world, x, y - 1, z)) {
+                        continue; // Never mine under feet above a cave or liquid!
+                    }
                     if (!isWantedOreAt(world, x, y, z)) continue;
 
                     BlockPos3 candidate = new BlockPos3(x, y, z);
                     if (hasAdjacentLava(world, candidate)) continue;
                     if (InputOverrideHandler.findReachableBlockHit(mc, candidate) == null) continue;
 
-                    double dSq = candidate.distSq(feet);
-                    if (dSq < bestDistSq) {
-                        bestDistSq = dSq;
+                    double sc = MinerScoringPolicy.scoreOreCandidate(candidate, feet, lastMinedPos, true);
+                    if (sc < bestScore) {
+                        bestScore = sc;
                         best = candidate;
                     }
                 }
@@ -405,9 +640,32 @@ public final class BaritoneOreMiner {
         return best;
     }
 
+    private static boolean isSafeSolidSupport(World world, int x, int y, int z) {
+        if (world == null || y < 1 || y > 254 || !world.blockExists(x, y, z)) return false;
+        Block b = world.getBlock(x, y, z);
+        if (b == null || b == Blocks.air) return false;
+        Material m = b.getMaterial();
+        return m != null && m.blocksMovement() && !m.isLiquid() && m != Material.fire;
+    }
+
+    private static boolean hasExposedPassableFace(World world, int x, int y, int z) {
+        int[][] dirs = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        for (int[] d : dirs) {
+            int nx = x + d[0], ny = y + d[1], nz = z + d[2];
+            if (ny < 0 || ny > 255 || !world.blockExists(nx, ny, nz)) continue;
+            Block nb = world.getBlock(nx, ny, nz);
+            if (nb == null || nb == Blocks.air) return true;
+            Material m = nb.getMaterial();
+            if (m != null && !m.blocksMovement() && m != Material.lava) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * Collects candidate targets sorted by weighted distance (exposed real GT ores prioritized 4x
-     * over buried OreSim predicted ores, mirroring {@code oHfok/oresim}'s 0.25x priority weighting).
+     * Collects candidate targets scored by {@link MinerScoringPolicy} (cluster locality near {@code lastMinedPos},
+     * Y-slice elevation penalty, and capped exposed-ore bonus) and selects the active pocket window.
      */
     private List<BlockPos3> collectNearestOreTargets(World world, int dimId, BlockPos3 feet) {
         final class WeightedTarget {
@@ -424,7 +682,7 @@ public final class BaritoneOreMiner {
         Set<Long> seen = new HashSet<>();
         MinedOreTracker tracker = manager.getTracker();
 
-        // A. Nearby real exposed wanted GT ores within 12m (0.25x distance priority!)
+        // A. Nearby real wanted GT ores within 10m (genuine air-exposed faces get capped EXPOSED_ORE_MAX_BONUS)
         for (int dx = -10; dx <= 10; dx++) {
             for (int dy = -6; dy <= 6; dy++) {
                 for (int dz = -10; dz <= 10; dz++) {
@@ -438,7 +696,9 @@ public final class BaritoneOreMiner {
                     BlockPos3 pos = new BlockPos3(x, y, z);
                     if (hasAdjacentLava(world, pos)) continue;
                     seen.add(packed);
-                    candidates.add(new WeightedTarget(pos, Math.sqrt(pos.distSq(feet)) * 0.25));
+                    boolean exposed = hasExposedPassableFace(world, x, y, z);
+                    candidates.add(new WeightedTarget(
+                            pos, MinerScoringPolicy.scoreOreCandidate(pos, feet, lastMinedPos, exposed)));
                 }
             }
         }
@@ -457,27 +717,33 @@ public final class BaritoneOreMiner {
                     PredictedOre po = sim.get(i);
                     long packed = po.packPos();
                     if (seen.contains(packed) || tracker.isResolved(dimId, packed)) continue;
+                    boolean exposed = false;
                     if (world.blockExists(po.x, po.y, po.z)) {
                         Block b = world.getBlock(po.x, po.y, po.z);
                         if (b == null || b == Blocks.air || b.getMaterial().isLiquid() || b == Blocks.bedrock) {
                             tracker.markResolved(dimId, po.x, po.y, po.z);
                             continue;
                         }
+                        exposed = hasExposedPassableFace(world, po.x, po.y, po.z);
                     }
                     BlockPos3 pos = new BlockPos3(po.x, po.y, po.z);
                     if (hasAdjacentLava(world, pos)) continue;
                     seen.add(packed);
-                    candidates.add(new WeightedTarget(pos, Math.sqrt(pos.distSq(feet))));
+                    candidates.add(new WeightedTarget(
+                            pos, MinerScoringPolicy.scoreOreCandidate(pos, feet, lastMinedPos, exposed)));
                 }
             }
         }
 
         candidates.sort(Comparator.comparingDouble(w -> w.score));
-        List<BlockPos3> out = new ArrayList<>(Math.min(MAX_COMPOSITE_TARGETS, candidates.size()));
-        for (int i = 0; i < Math.min(MAX_COMPOSITE_TARGETS, candidates.size()); i++) {
-            out.add(candidates.get(i).pos);
+        List<BlockPos3> sortedPos = new ArrayList<>(candidates.size());
+        List<Double> sortedScores = new ArrayList<>(candidates.size());
+        for (int i = 0; i < candidates.size(); i++) {
+            WeightedTarget wt = candidates.get(i);
+            sortedPos.add(wt.pos);
+            sortedScores.add(wt.score);
         }
-        return out;
+        return MinerScoringPolicy.selectActivePocketTargets(sortedPos, sortedScores, MAX_COMPOSITE_TARGETS);
     }
 
     private boolean advanceToNextVein(Minecraft mc) {
@@ -493,6 +759,8 @@ public final class BaritoneOreMiner {
             long key = GtnhOreSimMath.packChunkPos(r.roll.oreseedX, r.roll.oreseedZ);
             if (exhaustedVeinCenters.contains(key)) continue;
             activeVein = r.roll;
+            lastMinedPos = null;
+            dropOriginPos = null;
             wantedMaterialIds.clear();
             populateWantedMaterials(r.roll.vein);
             state = State.APPROACHING_VEIN;

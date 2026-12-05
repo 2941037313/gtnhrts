@@ -25,13 +25,16 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.World;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Guarded GT5-Unofficial TileEntity inspector supporting Singleblocks, Multiblocks (EBF, LCR, DT, etc.),
@@ -42,6 +45,169 @@ public final class GtMachineInspector {
     private static final int[][] DIRS6 = {
             {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
     };
+
+    /**
+     * Thread-safe reflection handle cache with negative-lookup sentinels so per-tick machine &amp; boiler
+     * polling never re-walks superclass hierarchies or re-throws {@link NoSuchFieldException} /
+     * {@link NoSuchMethodException} on missing fields/methods. Zero Minecraft class dependencies.
+     */
+    public static final class ReflectionCache {
+        private static final Class<?>[] EMPTY_PARAMS = new Class<?>[0];
+        private static final FieldHolder MISSING_FIELD = new FieldHolder(null);
+        private static final MethodHolder MISSING_METHOD = new MethodHolder(null);
+        private static final ConcurrentHashMap<FieldKey, FieldHolder> FIELD_CACHE = new ConcurrentHashMap<>();
+        private static final ConcurrentHashMap<MethodKey, MethodHolder> METHOD_CACHE = new ConcurrentHashMap<>();
+
+        private static final class FieldHolder {
+            final Field field;
+            FieldHolder(Field field) { this.field = field; }
+        }
+
+        private static final class MethodHolder {
+            final Method method;
+            MethodHolder(Method method) { this.method = method; }
+        }
+
+        private static final class FieldKey {
+            final Class<?> owner;
+            final String name;
+            final int hash;
+
+            FieldKey(Class<?> owner, String name) {
+                this.owner = owner;
+                this.name = name;
+                this.hash = 31 * System.identityHashCode(owner) + name.hashCode();
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                if (this == o) return true;
+                if (!(o instanceof FieldKey)) return false;
+                FieldKey that = (FieldKey) o;
+                return this.owner == that.owner && this.name.equals(that.name);
+            }
+
+            @Override
+            public int hashCode() {
+                return hash;
+            }
+        }
+
+        private static final class MethodKey {
+            final Class<?> owner;
+            final String name;
+            final Class<?>[] params;
+            final int hash;
+
+            MethodKey(Class<?> owner, String name, Class<?>[] params) {
+                this.owner = owner;
+                this.name = name;
+                this.params = (params == null || params.length == 0) ? EMPTY_PARAMS : params;
+                int h = 31 * System.identityHashCode(owner) + name.hashCode();
+                for (Class<?> p : this.params) {
+                    h = 31 * h + System.identityHashCode(p);
+                }
+                this.hash = h;
+            }
+
+            @Override
+            public boolean equals(Object o) {
+                if (this == o) return true;
+                if (!(o instanceof MethodKey)) return false;
+                MethodKey that = (MethodKey) o;
+                return this.owner == that.owner
+                        && this.name.equals(that.name)
+                        && Arrays.equals(this.params, that.params);
+            }
+
+            @Override
+            public int hashCode() {
+                return hash;
+            }
+        }
+
+        private ReflectionCache() {}
+
+        public static Field findField(Class<?> clazz, String name) {
+            if (clazz == null || name == null || name.isEmpty()) return null;
+            FieldKey key = new FieldKey(clazz, name);
+            FieldHolder cached = FIELD_CACHE.get(key);
+            if (cached != null) {
+                return cached.field;
+            }
+            Field resolved = null;
+            Class<?> c = clazz;
+            while (c != null) {
+                try {
+                    Field f = c.getDeclaredField(name);
+                    f.setAccessible(true);
+                    resolved = f;
+                    break;
+                } catch (NoSuchFieldException ignored) {
+                    c = c.getSuperclass();
+                } catch (Throwable ignored) {
+                    break;
+                }
+            }
+            FieldHolder holder = resolved != null ? new FieldHolder(resolved) : MISSING_FIELD;
+            FIELD_CACHE.putIfAbsent(key, holder);
+            return resolved;
+        }
+
+        public static Method findMethod(Class<?> clazz, String name, Class<?>... paramTypes) {
+            if (clazz == null || name == null || name.isEmpty()) return null;
+            Class<?>[] normParams = (paramTypes == null || paramTypes.length == 0) ? EMPTY_PARAMS : paramTypes.clone();
+            MethodKey key = new MethodKey(clazz, name, normParams);
+            MethodHolder cached = METHOD_CACHE.get(key);
+            if (cached != null) {
+                return cached.method;
+            }
+            Method resolved = null;
+            try {
+                Method m = clazz.getMethod(name, normParams);
+                m.setAccessible(true);
+                resolved = m;
+            } catch (NoSuchMethodException e) {
+                Class<?> c = clazz;
+                while (c != null) {
+                    try {
+                        Method m = c.getDeclaredMethod(name, normParams);
+                        m.setAccessible(true);
+                        resolved = m;
+                        break;
+                    } catch (NoSuchMethodException ignored) {
+                        c = c.getSuperclass();
+                    } catch (Throwable ignored) {
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            MethodHolder holder = resolved != null ? new MethodHolder(resolved) : MISSING_METHOD;
+            METHOD_CACHE.putIfAbsent(key, holder);
+            return resolved;
+        }
+
+        public static int readIntField(Object target, String name, int fallback) {
+            if (target == null) return fallback;
+            Field f = findField(target.getClass(), name);
+            if (f == null) return fallback;
+            try {
+                return f.getInt(target);
+            } catch (Throwable ignored) {
+                return fallback;
+            }
+        }
+
+        public static boolean isFieldCached(Class<?> clazz, String name) {
+            return clazz != null && name != null && FIELD_CACHE.containsKey(new FieldKey(clazz, name));
+        }
+
+        public static boolean isMethodCached(Class<?> clazz, String name, Class<?>... paramTypes) {
+            if (clazz == null || name == null) return false;
+            Class<?>[] normParams = (paramTypes == null || paramTypes.length == 0) ? EMPTY_PARAMS : paramTypes;
+            return METHOD_CACHE.containsKey(new MethodKey(clazz, name, normParams));
+        }
+    }
 
     private GtMachineInspector() {}
 
@@ -265,7 +431,8 @@ public final class GtMachineInspector {
                 return null;
             }
             try {
-                RecipeMap<?> map = (RecipeMap<?>) mte.getClass().getMethod("getRecipeMap").invoke(mte);
+                Method mRecMap = ReflectionCache.findMethod(mte.getClass(), "getRecipeMap");
+                RecipeMap<?> map = mRecMap != null ? (RecipeMap<?>) mRecMap.invoke(mte) : null;
                 if (map != null && map.unlocalizedName != null && !map.unlocalizedName.isEmpty()) {
                     String name = mte.getLocalName();
                     if (name == null || name.isEmpty()) name = map.unlocalizedName;
@@ -456,7 +623,8 @@ public final class GtMachineInspector {
                     IMetaTileEntity hmte = ((IGregTechTileEntity) hte).getMetaTileEntity();
                     if (hmte != null && hmte.getClass().getSimpleName().contains("MultiInput")) {
                         try {
-                            Object mt = hmte.getClass().getMethod("getMaxType").invoke(hmte);
+                            Method mMaxType = ReflectionCache.findMethod(hmte.getClass(), "getMaxType");
+                            Object mt = mMaxType != null ? mMaxType.invoke(hmte) : null;
                             if (mt instanceof Number && ((Number) mt).intValue() > 1) {
                                 cap = ((Number) mt).intValue();
                             }
@@ -621,19 +789,7 @@ public final class GtMachineInspector {
     }
 
     private static int readIntField(Object target, String name, int fallback) {
-        try {
-            Class<?> c = target.getClass();
-            while (c != null) {
-                try {
-                    Field f = c.getDeclaredField(name);
-                    f.setAccessible(true);
-                    return f.getInt(target);
-                } catch (NoSuchFieldException ignored) {
-                    c = c.getSuperclass();
-                }
-            }
-        } catch (Throwable ignored) {}
-        return fallback;
+        return ReflectionCache.readIntField(target, name, fallback);
     }
 
     public static final class SlotLayout {
@@ -816,15 +972,18 @@ public final class GtMachineInspector {
     }
 
     /**
-     * Checks whether a GT Steam singleblock is severely underpowered (installed boiler L/t < machine demand)
-     * so ProductionPlanner avoids dispatching jobs that would starve and continuously restart the machine.
+     * Checks whether a GT Steam singleblock is definitively unusable (e.g. paused, exhaust vent blocked,
+     * or verified empty buffer on integrated server).
+     * <p>Bug #18 / #19: NEVER disable a Steam Alloy Smelter or Forge Hammer merely because continuous
+     * rated boiler L/t is below 32/64 L/t — GT Steam machines carry a 16,000 L internal steam tank and
+     * may be fed by Railcraft boilers, steam tanks, or distant boilers connected via pipes. Multi-machine
+     * concurrency is still governed by {@link #canDispatchWithinPowerBudget}.
      */
     public static boolean isSteamMachineUnderpowered(WorldStation st, PowerBudget budget) {
         if (st == null || budget == null) return false;
         int demand = estimateSteamDemandLt(st);
         if (demand <= 0) return false;
-        if (budget.ratedSteamGenLt < demand) return true;
-        return budget.unpressurizedSteamMachines != null && budget.unpressurizedSteamMachines.contains(st.pos);
+        return WorldStation.isSteamMachineUnderpoweredPure(st, budget.ratedSteamGenLt, budget.unpressurizedSteamMachines);
     }
 
     /** Scans loaded client chunks around {@code center} for GT Boilers, Generators, Battery Buffers, and Consumers. */
@@ -856,17 +1015,46 @@ public final class GtMachineInspector {
                     @SuppressWarnings("unchecked")
                     java.util.Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
                     for (TileEntity te : tes) {
-                        if (te == null || te.isInvalid() || !(te instanceof IGregTechTileEntity)) continue;
+                        if (te == null || te.isInvalid()) continue;
                         BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
                         if (p.distSq(center) > rSq) continue;
+                        if (!(te instanceof IGregTechTileEntity)) {
+                            // Bug #18/#19: Also recognize Railcraft boilers & Steam storage tanks in power budget!
+                            String teCls = te.getClass().getSimpleName();
+                            if (teCls.contains("TileBoilerFirebox")) {
+                                boilers++;
+                                activeBoilers++;
+                                ratedSteamGen += 180;
+                                activeSteamGen += 180;
+                            } else if (te instanceof net.minecraftforge.fluids.IFluidHandler) {
+                                try {
+                                    net.minecraftforge.fluids.FluidTankInfo[] infos =
+                                            ((net.minecraftforge.fluids.IFluidHandler) te).getTankInfo(net.minecraftforge.common.util.ForgeDirection.UNKNOWN);
+                                    if (infos != null) {
+                                        for (net.minecraftforge.fluids.FluidTankInfo info : infos) {
+                                            if (info != null && info.fluid != null && info.fluid.amount >= 1000
+                                                    && info.fluid.getFluid() != null
+                                                    && info.fluid.getFluid().getName() != null
+                                                    && info.fluid.getFluid().getName().toLowerCase(java.util.Locale.ROOT).contains("steam")) {
+                                                ratedSteamGen += 64;
+                                                activeSteamGen += 64;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                            continue;
+                        }
                         IGregTechTileEntity gte = (IGregTechTileEntity) te;
                         IMetaTileEntity mte = gte.getMetaTileEntity();
                         if (mte == null) continue;
                         String cls = mte.getClass().getSimpleName();
                         int mteId = gte.getMetaTileID();
 
-                        // 1. GT Boilers (singleblock & large multiblock)
-                        if (cls.startsWith("MTEBoiler") || cls.startsWith("MTELargeBoiler")) {
+                        // 1. GT Boilers (singleblock, thermal, GT++, & large multiblock)
+                        if (cls.startsWith("MTEBoiler") || cls.startsWith("MTELargeBoiler")
+                                || cls.startsWith("MTEThermalBoiler") || cls.startsWith("MTEAdvancedBoiler")) {
                             boilers++;
                             int rate = ratedBoilerSteamLt(cls, mteId);
                             ratedSteamGen += rate;
@@ -948,11 +1136,12 @@ public final class GtMachineInspector {
                             long stEu = gte.getStoredEU();
                             if (cls.contains("DebugPower") || cls.contains("CreativeEnergy")) {
                                 try {
-                                    java.lang.reflect.Method mActV = mte.getClass().getMethod("getActualVoltage");
-                                    java.lang.reflect.Method mAmp = mte.getClass().getMethod("getAmperage");
-                                    java.lang.reflect.Method mProd = mte.getClass().getMethod("isProducing");
-                                    boolean prod = Boolean.TRUE.equals(mProd.invoke(mte));
-                                    if (prod) {
+                                    Class<?> mteCls = mte.getClass();
+                                    Method mActV = ReflectionCache.findMethod(mteCls, "getActualVoltage");
+                                    Method mAmp = ReflectionCache.findMethod(mteCls, "getAmperage");
+                                    Method mProd = ReflectionCache.findMethod(mteCls, "isProducing");
+                                    boolean prod = mProd != null && Boolean.TRUE.equals(mProd.invoke(mte));
+                                    if (prod && mActV != null && mAmp != null) {
                                         long av = ((Number) mActV.invoke(mte)).longValue();
                                         long aa = ((Number) mAmp.invoke(mte)).longValue();
                                         if (av > 0) {
@@ -1017,10 +1206,10 @@ public final class GtMachineInspector {
     }
 
     private static int readBoilerSteamAmount(Object mte) {
+        if (mte == null) return 0;
         try {
             Field f = findFieldRecursive(mte.getClass(), "mSteam");
             if (f != null) {
-                f.setAccessible(true);
                 Object v = f.get(mte);
                 if (v instanceof net.minecraftforge.fluids.FluidStack) {
                     return ((net.minecraftforge.fluids.FluidStack) v).amount;
@@ -1031,10 +1220,10 @@ public final class GtMachineInspector {
     }
 
     public static int readBoilerWaterAmount(Object mte) {
+        if (mte == null) return 0;
         try {
             Field f = findFieldRecursive(mte.getClass(), "mFluid");
             if (f != null) {
-                f.setAccessible(true);
                 Object v = f.get(mte);
                 if (v instanceof net.minecraftforge.fluids.FluidStack) {
                     return ((net.minecraftforge.fluids.FluidStack) v).amount;
@@ -1120,13 +1309,6 @@ public final class GtMachineInspector {
     }
 
     private static Field findFieldRecursive(Class<?> c, String name) {
-        while (c != null) {
-            try {
-                return c.getDeclaredField(name);
-            } catch (NoSuchFieldException ignored) {
-                c = c.getSuperclass();
-            }
-        }
-        return null;
+        return ReflectionCache.findField(c, name);
     }
 }

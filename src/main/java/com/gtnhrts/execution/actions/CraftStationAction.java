@@ -23,6 +23,57 @@ import java.util.List;
  * by returning them safely to the player's inventory before closing the GUI.
  */
 public final class CraftStationAction implements IExecutionStep {
+    /**
+     * Pure-Java headless-testable batch-cap and result-collection safety rules (zero Minecraft imports).
+     * Ensures NEI / direct grid fills never shatter low-durability GT tools, never overflow player inventory
+     * on unstackable/small-stack outputs, and never falsely increment {@code batchesCompleted} when
+     * {@code craftResultSlot} still holds an uncollected output stack.
+     */
+    public static final class BatchSafetyPolicy {
+        private BatchSafetyPolicy() {}
+
+        public static int computeMaxOutputBatchesFitInPlayerSlots(int emptyPlayerSlots,
+                                                                  int mergeableItemSpace,
+                                                                  int outputMaxStackSize,
+                                                                  int primaryOutputCount) {
+            int maxStack = Math.max(1, outputMaxStackSize);
+            int perBatch = Math.max(1, primaryOutputCount);
+            long totalItemSpace = (long) Math.max(0, emptyPlayerSlots) * maxStack
+                    + Math.max(0, mergeableItemSpace);
+            long batches = totalItemSpace / perBatch;
+            if (batches > 64L) return 64;
+            return (int) Math.max(0L, batches);
+        }
+
+        public static int computeSafeBatchCap(int remainingBatches,
+                                              int maxSafeToolBatches,
+                                              int maxOutputBatchesFit,
+                                              boolean gridFillFreesAtLeastOnePlayerSlot) {
+            int rem = Math.max(1, Math.min(64, remainingBatches));
+            int toolCap = Math.max(1, maxSafeToolBatches);
+            int fitCap = maxOutputBatchesFit > 0
+                    ? maxOutputBatchesFit
+                    : (gridFillFreesAtLeastOnePlayerSlot ? 1 : 0);
+            if (fitCap <= 0) {
+                return 0;
+            }
+            return Math.max(1, Math.min(rem, Math.min(toolCap, fitCap)));
+        }
+
+        public static int resolveCompletedBatches(int gainedItems,
+                                                  int primaryOutputCount,
+                                                  boolean resultSlotStillHasStack) {
+            if (gainedItems > 0) {
+                int perBatch = Math.max(1, primaryOutputCount);
+                return Math.max(1, gainedItems / perBatch);
+            }
+            if (resultSlotStillHasStack) {
+                return 0;
+            }
+            return 1;
+        }
+    }
+
     private enum Phase {
         WALK_AND_OPEN,
         CLEAR_GRID,
@@ -34,6 +85,7 @@ public final class CraftStationAction implements IExecutionStep {
 
     private final ProductionPlan.PlannedStage stage;
     private final WorldStation station; // null means 2x2 player inventory
+    private com.gtnhrts.baritone.api.BlockPos3 nextTargetHint;
     private final WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private final boolean reuseAlreadyOpen;
@@ -43,6 +95,7 @@ public final class CraftStationAction implements IExecutionStep {
     private int batchesCompleted;
     private int fillAttempts;
     private int resultWaitTicks;
+    private int takeResultRetries;
     private boolean triedNeiFillThisBatch;
     private int neiFillSettleTicks;
     private int pendingCraftBeforeCount = -1;
@@ -59,9 +112,21 @@ public final class CraftStationAction implements IExecutionStep {
         this.station = stage.station;
         this.reuseAlreadyOpen = reuseAlreadyOpen;
         this.keepOpenOnDone = keepOpenOnDone;
-        this.walkAction = station != null ? new WalkAndOpenAction(station.pos, station.displayName) : null;
+        this.walkAction = station != null ? new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint) : null;
         this.phase = station != null ? Phase.WALK_AND_OPEN : Phase.CLEAR_GRID;
         this.clicker.setFastBurstEnabled(true);
+    }
+
+    public CraftStationAction withNextTargetHint(com.gtnhrts.baritone.api.BlockPos3 hint) {
+        this.nextTargetHint = hint;
+        if (this.walkAction != null) {
+            this.walkAction.setNextTargetHint(hint);
+        }
+        return this;
+    }
+
+    public com.gtnhrts.baritone.api.BlockPos3 getNextTargetHint() {
+        return nextTargetHint;
     }
 
     public void setKeepOpenOnDone(boolean keepOpenOnDone) {
@@ -157,40 +222,61 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Fast path: invoke GTNH NEI's native CraftingStationOverlayHandler / DefaultOverlayHandler!
-                // Pulls ALL remaining batches from player inventory AND adjacent Tinkers' chest in 1 atomic NEI call!
+                // Compute BOTH safe tool durability cap AND player inventory output capacity BEFORE calling NEI
+                // or filling the grid, so shift-clicking craftResultSlot NEVER shatters a worn GT tool or overflows
+                // unstackable/small-stack outputs (maxStackSize == 1 or 16)!
                 int remainingBatches = Math.max(1, stage.batches - batchesCompleted);
+                int maxSafeToolBatches = computeMaxSafeToolBatches(slots, pattern, remainingBatches);
+                int maxOutputBatchesFit = computeMaxOutputBatchesFit(
+                        slots, stage.recipe.primaryOutput, stage.recipe.primaryOutputCount);
+                boolean freesSlotOnFill = maxOutputBatchesFit <= 0
+                        && singleBatchFreesAnyPlayerSlot(slots, stage.recipe.inputs);
+                int safeBatchCap = BatchSafetyPolicy.computeSafeBatchCap(
+                        remainingBatches, maxSafeToolBatches, maxOutputBatchesFit, freesSlotOnFill);
+
+                // If NEI already filled the grid (or items from an earlier tick already yield the output) -> take result!
+                ItemStack existingOut = slots.craftResultSlot.getStack();
+                if (existingOut != null && matchesCraftOutput(existingOut, stage.recipe.primaryOutput)) {
+                    if (maxOutputBatchesFit <= 0) {
+                        failureReason = "Player inventory full while crafting " + stage.recipe.primaryOutput.displayName;
+                        phase = Phase.CLEANUP_GRID;
+                        return Status.RUNNING;
+                    }
+                    resultWaitTicks = 0;
+                    takeResultRetries = 0;
+                    phase = Phase.TAKE_RESULT;
+                    return Status.RUNNING;
+                }
+
+                if (safeBatchCap <= 0) {
+                    failureReason = "Player inventory full while crafting " + stage.recipe.primaryOutput.displayName;
+                    phase = Phase.CLEANUP_GRID;
+                    return Status.RUNNING;
+                }
+
+                // Fast path: invoke GTNH NEI's native CraftingStationOverlayHandler / DefaultOverlayHandler!
+                // Bug #11: Allow NEI transfer even on subsequent batches when a non-consumed GT tool remains in the grid,
+                // strictly bounded by safeBatchCap (tool durability & player output slot space!).
                 if (!triedNeiFillThisBatch && station != null) {
                     triedNeiFillThisBatch = true;
-                    boolean gridAlreadyEmpty = true;
+                    boolean hasNearBreakingToolInGrid = false;
                     for (Slot gs : slots.craftGridSlots) {
-                        if (gs.getHasStack()) { gridAlreadyEmpty = false; break; }
+                        if (gs.getHasStack() && ToolSet1710.isNearBreaking(gs.getStack())) {
+                            hasNearBreakingToolInGrid = true;
+                            break;
+                        }
                     }
-                    if (gridAlreadyEmpty) {
-                        int transferred = com.gtnhrts.nei.NeiCraftingOverlayHelper.tryFillViaNei(mc, stage.recipe, remainingBatches);
+                    if (!hasNearBreakingToolInGrid) {
+                        int transferred = com.gtnhrts.nei.NeiCraftingOverlayHelper.tryFillViaNei(mc, stage.recipe, safeBatchCap);
                         if (transferred > 0) {
-                            pendingCraftExpectedBatches = Math.min(remainingBatches, transferred);
+                            pendingCraftExpectedBatches = Math.min(safeBatchCap, transferred);
                             neiFillSettleTicks = 1;
                             return Status.RUNNING;
                         }
                     }
                 }
 
-                // If NEI already filled the grid and produced the exact expected output -> take result immediately!
-                ItemStack existingOut = slots.craftResultSlot.getStack();
-                if (existingOut != null && matchesCraftOutput(existingOut, stage.recipe.primaryOutput)) {
-                    resultWaitTicks = 0;
-                    phase = Phase.TAKE_RESULT;
-                    return Status.RUNNING;
-                }
-
-                // Scan all pattern positions and enqueue missing grid slots in grouped NEI-style bursts!
-                boolean hasToolInPattern = false;
-                for (IngredientSpec sp : pattern) {
-                    if (sp != null && sp.nonConsumed) { hasToolInPattern = true; break; }
-                }
-                int directBatch = (hasToolInPattern && stage.recipe.primaryOutputCount == 1)
-                        ? 1 : Math.min(remainingBatches, 64);
+                int directBatch = safeBatchCap;
                 int movedThisTick = 0;
                 java.util.Set<Integer> scheduledGridSlots = new java.util.HashSet<>();
                 java.util.Set<Integer> usedPlayerSlots = new java.util.HashSet<>();
@@ -277,18 +363,22 @@ public final class CraftStationAction implements IExecutionStep {
                             srcStack.stackSize, srcStack.getDisplayName());
                     clicker.enqueueMoveExact(open, playerSrc, gridSlot, wantInSlot);
                     scheduledGridSlots.add(targetGridIndex);
+                    usedPlayerSlots.add(playerSrc.slotNumber);
                     movedThisTick++;
-                    if (fillAttempts >= 12) {
-                        clicker.setCooldown(4);
+                    if (fillAttempts >= 16) {
+                        clicker.setCooldown(2);
                     }
-                    return Status.RUNNING;
+                    if (movedThisTick >= 9) {
+                        return Status.RUNNING;
+                    }
                 }
                 if (movedThisTick > 0) {
                     return Status.RUNNING;
                 }
 
-                pendingCraftExpectedBatches = Math.max(1, Math.min(remainingBatches, countMaxCraftableInGrid(slots, pattern, gridSize)));
+                pendingCraftExpectedBatches = Math.max(1, Math.min(safeBatchCap, countMaxCraftableInGrid(slots, pattern, gridSize)));
                 resultWaitTicks = 0;
+                takeResultRetries = 0;
                 phase = Phase.TAKE_RESULT;
                 return Status.RUNNING;
             }
@@ -309,14 +399,40 @@ public final class CraftStationAction implements IExecutionStep {
                     int gainedItems = pendingCraftBeforeCount >= 0 ? Math.max(0, afterCount - pendingCraftBeforeCount) : 0;
                     // Early-exit settle as soon as gainedItems > 0; wait full settle budget before fallback!
                     if (gainedItems > 0 || pendingCraftSettleTicks == 0) {
+                        ContainerSlotAdapter curSlots = inspectActive(mc, open);
+                        boolean outStillPresent = curSlots.craftResultSlot != null
+                                && curSlots.craftResultSlot.getHasStack()
+                                && matchesCraftOutput(curSlots.craftResultSlot.getStack(), stage.recipe.primaryOutput);
+                        int craftedBatches = BatchSafetyPolicy.resolveCompletedBatches(
+                                gainedItems, stage.recipe.primaryOutputCount, outStillPresent);
+                        pendingCraftBeforeCount = -1;
+                        pendingCraftSettleTicks = 0;
+                        if (craftedBatches <= 0) {
+                            // Never falsely increment batchesCompleted while result stack sits uncollected in craftResultSlot!
+                            int fitNow = computeMaxOutputBatchesFit(
+                                    curSlots, stage.recipe.primaryOutput, stage.recipe.primaryOutputCount);
+                            if (fitNow <= 0) {
+                                failureReason = "Player inventory full while collecting crafted "
+                                        + stage.recipe.primaryOutput.displayName;
+                                phase = Phase.CLEANUP_GRID;
+                                return Status.RUNNING;
+                            }
+                            takeResultRetries++;
+                            if (takeResultRetries >= 3) {
+                                failureReason = "Failed to collect crafted output "
+                                        + stage.recipe.primaryOutput.displayName + " from crafting grid";
+                                phase = Phase.CLEANUP_GRID;
+                                return Status.RUNNING;
+                            }
+                            resultWaitTicks = 0;
+                            return Status.RUNNING;
+                        }
+                        takeResultRetries = 0;
                         int perBatch = Math.max(1, stage.recipe.primaryOutputCount);
-                        int craftedBatches = gainedItems > 0 ? Math.max(1, gainedItems / perBatch) : 1;
                         batchesCompleted += craftedBatches;
                         GtnhRtsMod.LOG.info("[CraftStation] Crafted {}x {} (+{} batches, total {}/{})",
                                 Math.max(perBatch, gainedItems), stage.recipe.primaryOutput.displayName,
                                 craftedBatches, batchesCompleted, stage.batches);
-                        pendingCraftBeforeCount = -1;
-                        pendingCraftSettleTicks = 0;
                         if (batchesCompleted >= stage.batches) {
                             phase = Phase.CLEANUP_GRID;
                         } else {
@@ -356,9 +472,16 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Shift-click takes ALL craftable batches in the grid in ONE atomic click; measure exact delta 1 tick later!
+                // Shift-click takes ALL craftable batches in the grid in ONE atomic click;
+                // on retry #2 fall back to direct cursor pickup + player slot placement!
                 pendingCraftBeforeCount = countOutputInPlayerInv(mc, stage.recipe.primaryOutput);
-                clicker.enqueueShiftClick(open, slots.craftResultSlot.slotNumber);
+                Slot directDst = (takeResultRetries >= 2) ? findPlayerDestinationSlotForOutput(slots, out) : null;
+                if (directDst != null) {
+                    clicker.enqueueLeftClick(open, slots.craftResultSlot.slotNumber);
+                    clicker.enqueueLeftClick(open, directDst.slotNumber);
+                } else {
+                    clicker.enqueueShiftClick(open, slots.craftResultSlot.slotNumber);
+                }
                 pendingCraftSettleTicks = 6;
                 return Status.RUNNING;
             }
@@ -476,6 +599,101 @@ public final class CraftStationAction implements IExecutionStep {
             sb.append(i).append("=").append(gs != null ? (gs.getDisplayName() + "x" + gs.stackSize) : "empty");
         }
         return sb.append("]").toString();
+    }
+
+    private static int computeMaxSafeToolBatches(ContainerSlotAdapter slots, List<IngredientSpec> pattern, int remainingBatches) {
+        int maxSafeToolBatches = Math.max(1, remainingBatches);
+        if (pattern == null) return maxSafeToolBatches;
+        for (IngredientSpec sp : pattern) {
+            if (sp != null && sp.nonConsumed) {
+                Slot existingToolSlot = findPlayerOrGridSlotForTool(slots, sp);
+                if (existingToolSlot != null && existingToolSlot.getHasStack()) {
+                    int safeUses = ToolSet1710.estimateSafeCraftUses(existingToolSlot.getStack());
+                    if (safeUses > 0) {
+                        maxSafeToolBatches = Math.min(maxSafeToolBatches, safeUses);
+                    } else {
+                        maxSafeToolBatches = 1;
+                    }
+                } else {
+                    maxSafeToolBatches = 1;
+                }
+            }
+        }
+        return maxSafeToolBatches;
+    }
+
+    private static int resolveOutputMaxStackSize(ItemKey outputKey) {
+        try {
+            ItemStack sample = ItemKeyAdapter.toStack(outputKey);
+            if (sample != null && sample.getItem() != null) {
+                return Math.max(1, sample.getMaxStackSize());
+            }
+        } catch (Throwable ignored) {}
+        return Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(outputKey));
+    }
+
+    private static int computeMaxOutputBatchesFit(ContainerSlotAdapter slots, ItemKey outputKey, int primaryOutputCount) {
+        if (slots == null) return 0;
+        int outMaxStack = resolveOutputMaxStackSize(outputKey);
+        int emptySlots = 0;
+        int mergeableSpace = 0;
+        for (Slot ps : slots.playerSlots) {
+            ItemStack st = ps.getStack();
+            if (st == null || st.stackSize <= 0) {
+                emptySlots++;
+            } else if (outMaxStack > 1 && matchesCraftOutput(st, outputKey)) {
+                int slotMax = Math.max(1, st.getMaxStackSize());
+                if (st.stackSize < slotMax && !st.hasTagCompound()) {
+                    mergeableSpace += (slotMax - st.stackSize);
+                }
+            }
+        }
+        return BatchSafetyPolicy.computeMaxOutputBatchesFitInPlayerSlots(
+                emptySlots, mergeableSpace, outMaxStack, primaryOutputCount);
+    }
+
+    private static boolean singleBatchFreesAnyPlayerSlot(ContainerSlotAdapter slots, List<IngredientSpec> inputs) {
+        if (slots == null || inputs == null) return false;
+        for (IngredientSpec sp : inputs) {
+            if (sp == null || sp.isProgrammedCircuit || sp.nonConsumed) continue;
+            int req = Math.max(1, sp.count);
+            for (Slot ps : slots.playerSlots) {
+                ItemStack st = ps.getStack();
+                if (st != null && st.stackSize > 0 && st.stackSize <= req && matchesSpec(st, sp)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Slot findPlayerDestinationSlotForOutput(ContainerSlotAdapter slots, ItemStack sample) {
+        if (slots == null || sample == null) return null;
+        Slot empty = null;
+        int maxStack = Math.max(1, sample.getMaxStackSize());
+        for (Slot s : slots.playerSlots) {
+            ItemStack cur = s.getStack();
+            if (cur == null || cur.stackSize <= 0) {
+                if (empty == null) empty = s;
+            } else if (maxStack > 1
+                    && cur.isItemEqual(sample)
+                    && ItemStack.areItemStackTagsEqual(cur, sample)
+                    && cur.stackSize + sample.stackSize <= maxStack) {
+                return s;
+            }
+        }
+        return empty;
+    }
+
+    private static Slot findPlayerOrGridSlotForTool(ContainerSlotAdapter slots, IngredientSpec spec) {
+        if (slots == null || spec == null) return null;
+        for (Slot gs : slots.craftGridSlots) {
+            ItemStack st = gs.getStack();
+            if (st != null && st.stackSize > 0 && matchesSpec(st, spec) && !ToolSet1710.isNearBreaking(st)) {
+                return gs;
+            }
+        }
+        return findPlayerSlotForSpec(slots, spec);
     }
 
     private static Slot findPlayerSlotForSpec(ContainerSlotAdapter slots, IngredientSpec spec) {

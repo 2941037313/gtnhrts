@@ -32,7 +32,8 @@ public final class UseItemOnBlockAction implements IExecutionStep {
 
     private Phase phase = Phase.WALK;
     private boolean pathStarted;
-    private int ticksInPhase;
+    private int walkTicks;
+    private int pathAttempts;
     private int swapWaitTicks;
     private int swapRetries;
     private int settleTicks;
@@ -63,32 +64,45 @@ public final class UseItemOnBlockAction implements IExecutionStep {
 
         switch (phase) {
             case WALK: {
+                com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                 if (InputOverrideHandler.findReachableBlockHit(mc, pos) != null) {
                     BaritoneEngine.get().cancel();
                     pathStarted = false;
-                    ticksInPhase = 0;
+                    walkTicks = 0;
+                    pathAttempts = 0;
                     phase = Phase.USE;
                     return Status.RUNNING;
                 }
+                walkTicks++;
+                if (walkTicks > 600) {
+                    BaritoneEngine.get().cancel();
+                    failureReason = "Cannot reach block @" + pos + " (walk timeout)";
+                    return Status.FAILED;
+                }
                 if (!pathStarted) {
+                    if (pathAttempts >= 4) {
+                        failureReason = "Cannot reach block @" + pos;
+                        return Status.FAILED;
+                    }
                     pathStarted = true;
-                    BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, ticksInPhase > 0);
+                    boolean retry = pathAttempts > 0;
+                    pathAttempts++;
+                    BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, retry);
                     if (vantage != null) {
                         BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
                     } else {
                         BaritoneEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 3));
                     }
-                } else if (!BaritoneEngine.get().isBusy() || ++ticksInPhase > 160) {
-                    BaritoneEngine.get().cancel();
+                } else if (!BaritoneEngine.get().isBusy()) {
+                    pathStarted = false;
                     if (InputOverrideHandler.findReachableBlockHit(mc, pos) != null
                             || mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5) <= 20.25) {
-                        pathStarted = false;
-                        ticksInPhase = 0;
+                        walkTicks = 0;
+                        pathAttempts = 0;
                         phase = Phase.USE;
                         return Status.RUNNING;
                     }
-                    pathStarted = false;
-                    if (ticksInPhase > 160) {
+                    if (pathAttempts >= 4) {
                         failureReason = "Cannot reach block @" + pos;
                         return Status.FAILED;
                     }
@@ -133,12 +147,33 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
+                InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
+                if (aim == null && mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5) > 20.25) {
+                    pathStarted = false;
+                    walkTicks = 0;
+                    pathAttempts = 0;
+                    phase = Phase.WALK;
+                    return Status.RUNNING;
+                }
                 Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
-                int side = chooseSide(mc, eye);
-                double hx = pos.x + 0.5 + ForgeDirection.getOrientation(side).offsetX * 0.45;
-                double hy = pos.y + 0.5 + ForgeDirection.getOrientation(side).offsetY * 0.45;
-                double hz = pos.z + 0.5 + ForgeDirection.getOrientation(side).offsetZ * 0.45;
-                Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hx, hy, hz);
+                int side;
+                Vec3 hitVec;
+                Rotation rot;
+                boolean canUseDirectAim = aim != null && aim.hit != null && aim.hit.hitVec != null
+                        && (preferredSide == null || preferredSide == ForgeDirection.UNKNOWN
+                                || aim.hit.sideHit == preferredSide.ordinal());
+                if (canUseDirectAim) {
+                    side = aim.hit.sideHit;
+                    hitVec = aim.hit.hitVec;
+                    rot = aim.rotation;
+                } else {
+                    side = chooseSide(mc, eye);
+                    double hx = pos.x + 0.5 + ForgeDirection.getOrientation(side).offsetX * 0.45;
+                    double hy = pos.y + 0.5 + ForgeDirection.getOrientation(side).offsetY * 0.45;
+                    double hz = pos.z + 0.5 + ForgeDirection.getOrientation(side).offsetZ * 0.45;
+                    hitVec = Vec3.createVectorHelper(hx, hy, hz);
+                    rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hx, hy, hz);
+                }
                 mc.thePlayer.rotationYaw = rot.yaw;
                 mc.thePlayer.rotationPitch = rot.pitch;
                 if (mc.getNetHandler() != null) {
@@ -146,7 +181,6 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                             rot.yaw, rot.pitch, mc.thePlayer.onGround));
                 }
 
-                Vec3 hitVec = Vec3.createVectorHelper(hx, hy, hz);
                 mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
                         pos.x, pos.y, pos.z, side, hitVec);
                 mc.thePlayer.swingItem();
@@ -168,7 +202,8 @@ public final class UseItemOnBlockAction implements IExecutionStep {
 
     private int findMatchingSlot(Minecraft mc) {
         ItemStack[] main = mc.thePlayer.inventory.mainInventory;
-        for (int i = 0; i < main.length; i++) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(main.length);
+        for (int i = 0; i < scanLen; i++) {
             ItemStack st = main[i];
             if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, itemKey)) {
                 return i;

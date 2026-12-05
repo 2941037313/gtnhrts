@@ -76,6 +76,39 @@ public final class MachineProcessAction implements IExecutionStep {
         }
     }
 
+    /**
+     * Pure-Java headless-safe solid input top-up helper (zero Minecraft imports).
+     * Allows topping up matching partial stacks ({@code stackSize < maxStackSize}, e.g. 72 Ingots in a
+     * Compressor or Alloy Smelter leaving a 1-Ingot partial stack) even when zero machine input slots are empty!
+     */
+    public static final class InputTopUpLogic {
+        private InputTopUpLogic() {}
+
+        public static boolean hasPartialStackSpace(int currentStackSize, int maxStackSize) {
+            return currentStackSize > 0 && maxStackSize > 1 && currentStackSize < maxStackSize;
+        }
+
+        public static boolean canUseEmptyInputSlot(int emptySlotCount,
+                                                   boolean alreadyPresentInMachine,
+                                                   int reserveEmptyForOtherTypes) {
+            if (emptySlotCount <= 0) return false;
+            if (alreadyPresentInMachine && emptySlotCount <= Math.max(0, reserveEmptyForOtherTypes)) {
+                return false;
+            }
+            return true;
+        }
+
+        public static boolean canInsertSolidInput(int remainingNeed,
+                                                  boolean hasMatchingPartialSlot,
+                                                  int emptySlotCount,
+                                                  boolean alreadyPresentInMachine,
+                                                  int reserveEmptyForOtherTypes) {
+            if (remainingNeed <= 0) return false;
+            if (hasMatchingPartialSlot) return true;
+            return canUseEmptyInputSlot(emptySlotCount, alreadyPresentInMachine, reserveEmptyForOtherTypes);
+        }
+    }
+
     private enum Phase {
         WALK_AND_OPEN,
         CONFIGURE_CIRCUIT,
@@ -91,6 +124,7 @@ public final class MachineProcessAction implements IExecutionStep {
     private final Mode mode;
     private final boolean allowLeaveEarly;
     private final Map<ItemKey, Integer> protectedIngredients;
+    private com.gtnhrts.baritone.api.BlockPos3 nextTargetHint;
     private WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
 
@@ -146,7 +180,19 @@ public final class MachineProcessAction implements IExecutionStep {
         this.mode = mode;
         this.allowLeaveEarly = allowLeaveEarly;
         this.protectedIngredients = protectedIngredients != null ? protectedIngredients : Collections.emptyMap();
-        this.walkAction = new WalkAndOpenAction(station.pos, station.displayName);
+        this.walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
+    }
+
+    public MachineProcessAction withNextTargetHint(com.gtnhrts.baritone.api.BlockPos3 hint) {
+        this.nextTargetHint = hint;
+        if (this.walkAction != null) {
+            this.walkAction.setNextTargetHint(hint);
+        }
+        return this;
+    }
+
+    public com.gtnhrts.baritone.api.BlockPos3 getNextTargetHint() {
+        return nextTargetHint;
     }
 
     public WorldStation getStation() {
@@ -202,22 +248,22 @@ public final class MachineProcessAction implements IExecutionStep {
                             GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot), curCirc, stage.recipe.requiredCircuit);
                 }
 
+                int reqCircInit = GtCircuitHelper.normalizeRequiredCircuit(stage.recipe.requiredCircuit);
                 if (station.type == StationType.GT_SINGLEBLOCK && GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot)) {
-                    int req = stage.recipe.requiredCircuit <= 0 ? -1 : stage.recipe.requiredCircuit;
-                    int cur = GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot);
-                    if (cur != req) {
+                    int cur = GtCircuitHelper.normalizeRequiredCircuit(GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot));
+                    if (cur != reqCircInit) {
                         if (circuitSettleTicks > 0) {
                             circuitSettleTicks--;
                             return Status.RUNNING;
                         }
                         if (circuitAttempts < 5) {
                             circuitAttempts++;
-                            if (GtCircuitHelper.trySetCircuit(open, slots.circuitSlot, req)) {
+                            if (GtCircuitHelper.trySetCircuit(open, slots.circuitSlot, reqCircInit)) {
                                 circuitSettleTicks = 8;
                                 return Status.RUNNING;
                             }
                         }
-                        // If a server dimension-unload (WorldEvent.Unload) invalidated the open MUI2 container,
+                        // If a server dimension-unload invalidated the open MUI2 container,
                         // close and re-open the machine cleanly to get a fresh live ModularContainer!
                         if (circuitReopenRetries < 2) {
                             circuitReopenRetries++;
@@ -225,14 +271,14 @@ public final class MachineProcessAction implements IExecutionStep {
                             circuitSettleTicks = 0;
                             loggedOpen = false;
                             GtnhRtsMod.LOG.warn("[MachineProcess] Circuit #{} not confirmed on {} (reopen retry {}/2) — closing & reopening GUI",
-                                    req, station.displayName, circuitReopenRetries);
+                                    reqCircInit, station.displayName, circuitReopenRetries);
                             com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
-                            walkAction = new WalkAndOpenAction(station.pos, station.displayName);
+                            walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
                             phase = Phase.WALK_AND_OPEN;
                             return Status.RUNNING;
                         }
-                        if (req >= 0 && !GtCircuitHelper.isCircuitSatisfied(station, te, slots.circuitSlot, req)) {
-                            failureReason = station.displayName + " requires Programmed Circuit #" + req
+                        if (reqCircInit >= 0 && !GtCircuitHelper.isCircuitSatisfied(station, te, slots.circuitSlot, reqCircInit)) {
+                            failureReason = station.displayName + " requires Programmed Circuit #" + reqCircInit
                                     + " (currently " + (cur >= 0 ? "#" + cur : "unset") + ")";
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
@@ -241,8 +287,8 @@ public final class MachineProcessAction implements IExecutionStep {
                         GtnhRtsMod.LOG.info("[MachineProcess] Server confirmed ghost circuit #{} on {}",
                                 cur, station.displayName);
                     }
-                } else if (station.type == StationType.GT_SINGLEBLOCK && stage.recipe.requiredCircuit > 0) {
-                    failureReason = station.displayName + " does not support Programmed Circuit #" + stage.recipe.requiredCircuit;
+                } else if (station.type == StationType.GT_SINGLEBLOCK && reqCircInit > 0) {
+                    failureReason = station.displayName + " does not support Programmed Circuit #" + reqCircInit;
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
@@ -267,7 +313,7 @@ public final class MachineProcessAction implements IExecutionStep {
                 com.gtnhrts.baritone.api.BlockPos3 tpos = station.getTelemetryPos();
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
-                if (slots.machineInputSlots.isEmpty() && run.remainingFluidsToLoad.isEmpty()) {
+                if (slots.machineInputSlots.isEmpty() && slots.specialSlot == null && run.remainingFluidsToLoad.isEmpty()) {
                     failureReason = "Could not detect input slots on " + station.displayName;
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
@@ -355,15 +401,15 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
 
-                // 2. Insert any required non-consumed mold/catalyst/lens not already inside machine inputs
+                // 2. Insert any required non-consumed mold/catalyst/lens/data-stick not already inside machine inputs or specialSlot
                 for (ItemKey cat : new ArrayList<>(run.catalystsToLoad)) {
-                    if (containsInSlots(slots.machineInputSlots, cat)) {
+                    if (findLoadedCatalystSlot(slots, cat) != null) {
                         run.catalystsToLoad.remove(cat);
                         if (!run.catalystsLoaded.contains(cat)) run.catalystsLoaded.add(cat);
                         continue;
                     }
                     Slot src = findMatchingPlayerSlot(slots, cat);
-                    Slot dst = findFreeMachineInputSlot(slots, cat, 0);
+                    Slot dst = findCatalystDestinationSlot(slots, cat, src != null ? src.getStack() : null);
                     if (src != null && dst != null) {
                         clicker.enqueueMoveExact(open, src, dst, 1);
                         run.catalystsToLoad.remove(cat);
@@ -545,15 +591,14 @@ public final class MachineProcessAction implements IExecutionStep {
                     int totalProducedNow = run.collectedOutput + Math.max(0, invDelta - visitCollected) + outInMachine;
                     if (totalProducedNow >= stage.expectedOutputCount) {
                         for (ItemKey cat : new ArrayList<>(run.catalystsLoaded)) {
-                            for (Slot inSlot : slots.machineInputSlots) {
-                                if (inSlot.getHasStack() && ItemKeyAdapter.stackMatches(inSlot.getStack(), cat)) {
-                                    GtnhRtsMod.LOG.info("[MachineProcess] Precision-pulling {} from {} at {}/{} to prevent excess fluid consumption",
-                                            cat.displayName, station.displayName, totalProducedNow, stage.expectedOutputCount);
-                                    clicker.enqueueShiftClick(open, inSlot.slotNumber);
-                                    run.catalystsLoaded.remove(cat);
-                                    ticksSinceProgress = 0;
-                                    return Status.RUNNING;
-                                }
+                            Slot catSlot = findLoadedCatalystSlot(slots, cat);
+                            if (catSlot != null && com.gtnhrts.execution.MachineCleanupHelper.canPlayerReceive(slots, catSlot.getStack())) {
+                                GtnhRtsMod.LOG.info("[MachineProcess] Precision-pulling {} from {} at {}/{} to prevent excess fluid consumption",
+                                        cat.displayName, station.displayName, totalProducedNow, stage.expectedOutputCount);
+                                clicker.enqueueShiftClick(open, catSlot.slotNumber);
+                                run.catalystsLoaded.remove(cat);
+                                ticksSinceProgress = 0;
+                                return Status.RUNNING;
                             }
                         }
                     }
@@ -690,9 +735,9 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // 4. Top up remaining inputs if space freed up
+                // 4. Top up remaining inputs if space freed up (including partial stack space < maxStackSize!)
                 if (run.hasRemainingInputsToLoad() && !triedTopUpThisVisit
-                        && (hasAnyEmptySlot(slots.machineInputSlots) || hasRemainingFluids())) {
+                        && (canInsertAnyRemainingSolid(slots) || hasRemainingFluids())) {
                     triedTopUpThisVisit = true;
                     fluidTankFullThisPass = false;
                     phase = Phase.INSERT_INPUTS;
@@ -721,17 +766,20 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
 
-                // Self-heal Ghost Circuit if a machine was opened idle with mismatched circuit
-                if (!active && stage.recipe.requiredCircuit >= 0 && station.type == StationType.GT_SINGLEBLOCK
+                // Self-heal Ghost Circuit if a machine was opened idle with mismatched or stale circuit
+                // (normalizes raw 0 -> -1 so 0 never misfires AND stale #24 is cleared when requiredCircuit == -1!)
+                int reqCirc = GtCircuitHelper.normalizeRequiredCircuit(stage.recipe.requiredCircuit);
+                if (!active && station.type == StationType.GT_SINGLEBLOCK
                         && GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot)) {
-                    int curCirc = GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot);
-                    if (curCirc != stage.recipe.requiredCircuit && circuitAttempts < 4) {
+                    int curCirc = GtCircuitHelper.normalizeRequiredCircuit(
+                            GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot));
+                    if (curCirc != reqCirc && circuitAttempts < 4) {
                         if (circuitSettleTicks > 0) {
                             circuitSettleTicks--;
                             return Status.RUNNING;
                         }
                         circuitAttempts++;
-                        GtCircuitHelper.trySetCircuit(open, slots.circuitSlot, stage.recipe.requiredCircuit);
+                        GtCircuitHelper.trySetCircuit(open, slots.circuitSlot, reqCirc);
                         circuitSettleTicks = 6;
                         idleGraceTicks = 0;
                         run.emptyCollectVisits = 0;
@@ -796,7 +844,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     if (run.emptyCollectVisits >= maxEmptyVisits) {
                         failureReason = station.displayName + " stalled (" + run.collectedOutput + "/"
                                 + stage.expectedOutputCount + ", check EU/steam/cleanroom/fluid/circuit #"
-                                + stage.recipe.requiredCircuit + ")";
+                                + reqCirc + ")";
                         phase = Phase.RETRIEVE_AND_CLEANUP;
                         return Status.RUNNING;
                     }
@@ -805,8 +853,9 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
 
                 // Legacy Mode.FULL wait loop
-                if (run.hasRemainingInputsToLoad() && (hasAnyEmptySlot(slots.machineInputSlots)
+                if (run.hasRemainingInputsToLoad() && (canInsertAnyRemainingSolid(slots)
                         || (hasRemainingFluids() && totalWaitTicks % 20 == 0))) {
+                    triedTopUpThisVisit = true;
                     fluidTankFullThisPass = false;
                     phase = Phase.INSERT_INPUTS;
                     return Status.RUNNING;
@@ -834,7 +883,7 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
                 if (ticksSinceProgress > RtsConfig.machineStallTimeoutTicks) {
                     failureReason = station.displayName + " stalled (check EU/steam, cleanroom, fluid, or circuit #"
-                            + stage.recipe.requiredCircuit + ")";
+                            + reqCirc + ")";
                     phase = Phase.RETRIEVE_AND_CLEANUP;
                     return Status.RUNNING;
                 }
@@ -858,16 +907,24 @@ public final class MachineProcessAction implements IExecutionStep {
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
 
-                // Retrieve inserted non-consumed molds/lenses/catalysts
+                // Retrieve inserted non-consumed molds/lenses/catalysts (from machineInputSlots OR specialSlot),
+                // strictly verifying MachineCleanupHelper.canPlayerReceive BEFORE removing from run.catalystsLoaded!
                 if (!run.catalystsLoaded.isEmpty()) {
-                    ItemKey cat = run.catalystsLoaded.remove(0);
-                    for (Slot inSlot : slots.machineInputSlots) {
-                        if (inSlot.getHasStack() && ItemKeyAdapter.stackMatches(inSlot.getStack(), cat)) {
-                            clicker.enqueueShiftClick(open, inSlot.slotNumber);
+                    for (int i = 0; i < run.catalystsLoaded.size(); i++) {
+                        ItemKey cat = run.catalystsLoaded.get(i);
+                        Slot foundSlot = findLoadedCatalystSlot(slots, cat);
+                        if (foundSlot == null) {
+                            run.catalystsLoaded.remove(i);
+                            return Status.RUNNING;
+                        }
+                        if (com.gtnhrts.execution.MachineCleanupHelper.canPlayerReceive(slots, foundSlot.getStack())) {
+                            run.catalystsLoaded.remove(i);
+                            clicker.enqueueShiftClick(open, foundSlot.slotNumber);
                             return Status.RUNNING;
                         }
                     }
-                    return Status.RUNNING;
+                    GtnhRtsMod.LOG.info("[MachineProcess] Player inventory full while retrieving catalyst(s) {} from {} — retaining in catalystsLoaded",
+                            run.catalystsLoaded, station.displayName);
                 }
 
                 // Reclaim residual INPUT fluid, guaranteed extra OUTPUT fluids (Bug #119: e.g. 6000L Hydrogen from
@@ -938,6 +995,11 @@ public final class MachineProcessAction implements IExecutionStep {
                         run.collectedOutput += (visitDelta - visitCollected);
                         visitCollected = visitDelta;
                     }
+                }
+                if (mode == Mode.COLLECT_OR_TOPUP && !run.isComplete()
+                        && (visitCollected > 0 || loadedAnythingThisVisit)) {
+                    // Reset sawActive after partial collect / top-up so ActiveMachineRun doesn't rubberband-reopen 5 ticks later
+                    run.sawActive = false;
                 }
                 if (mode == Mode.COLLECT_OR_TOPUP && visitCollected > 0 && !run.isComplete()) {
                     GtnhRtsMod.LOG.info("[MachineProcess] Partial collect from {} (+{}, total {}/{})",
@@ -1175,11 +1237,114 @@ public final class MachineProcessAction implements IExecutionStep {
         return false;
     }
 
-    private static boolean hasAnyEmptySlot(List<Slot> slots) {
-        for (Slot s : slots) {
-            if (!s.getHasStack()) return true;
+    private boolean canInsertAnyRemainingSolid(ContainerSlotAdapter slots) {
+        if (slots == null) return false;
+        for (ItemKey cat : run.catalystsToLoad) {
+            if (findLoadedCatalystSlot(slots, cat) != null) {
+                return true;
+            }
+            Slot src = findMatchingPlayerSlot(slots, cat);
+            if ((mode != Mode.FULL || src != null || !triedTopUpThisVisit)
+                    && findCatalystDestinationSlot(slots, cat, src != null ? src.getStack() : null) != null) {
+                return true;
+            }
+        }
+        int emptyCount = countEmptySlots(slots.machineInputSlots);
+        for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
+            int need = e.getValue();
+            if (need <= 0) continue;
+            ItemKey key = e.getKey();
+            if (mode == Mode.FULL && findMatchingPlayerSlot(slots, key) == null && triedTopUpThisVisit) {
+                continue;
+            }
+            boolean hasPartial = false;
+            for (Slot s : slots.machineInputSlots) {
+                ItemStack st = s.getStack();
+                if (st != null && ItemKeyAdapter.stackMatches(st, key)
+                        && InputTopUpLogic.hasPartialStackSpace(st.stackSize, st.getMaxStackSize())) {
+                    hasPartial = true;
+                    break;
+                }
+            }
+            boolean alreadyPresent = containsInSlots(slots.machineInputSlots, key);
+            int reserve = countOtherUnloadedItemTypes(slots, key);
+            if (InputTopUpLogic.canInsertSolidInput(need, hasPartial, emptyCount, alreadyPresent, reserve)) {
+                return true;
+            }
         }
         return false;
+    }
+
+    private static Slot findLoadedCatalystSlot(ContainerSlotAdapter slots, ItemKey cat) {
+        if (slots == null || cat == null) return null;
+        for (Slot inSlot : slots.machineInputSlots) {
+            if (inSlot != null && inSlot.getHasStack() && ItemKeyAdapter.stackMatches(inSlot.getStack(), cat)) {
+                return inSlot;
+            }
+        }
+        if (slots.specialSlot != null && slots.specialSlot.getHasStack()
+                && ItemKeyAdapter.stackMatches(slots.specialSlot.getStack(), cat)) {
+            return slots.specialSlot;
+        }
+        return null;
+    }
+
+    private Slot findCatalystDestinationSlot(ContainerSlotAdapter slots, ItemKey cat, ItemStack srcStack) {
+        if (slots == null || cat == null) return null;
+        if (prefersSpecialSlotForCatalyst(cat) && canPlaceInSpecialSlot(slots.specialSlot, srcStack)) {
+            return slots.specialSlot;
+        }
+        int unloadedConsumedTypes = countUnloadedConsumedItemTypes(slots);
+        int reserve = slots.specialSlot != null ? unloadedConsumedTypes : 0;
+        Slot inDst = findFreeMachineInputSlot(slots, cat, reserve);
+        if (inDst != null && (srcStack == null || inDst.isItemValid(srcStack))) {
+            return inDst;
+        }
+        if (canPlaceInSpecialSlot(slots.specialSlot, srcStack)) {
+            return slots.specialSlot;
+        }
+        Slot fallbackIn = findFreeMachineInputSlot(slots, cat, 0);
+        if (fallbackIn != null && (srcStack == null || fallbackIn.isItemValid(srcStack))) {
+            return fallbackIn;
+        }
+        return null;
+    }
+
+    private static boolean prefersSpecialSlotForCatalyst(ItemKey cat) {
+        if (cat == null) return false;
+        String reg = cat.registryId != null ? cat.registryId.toLowerCase() : "";
+        String disp = cat.displayName != null ? cat.displayName.toLowerCase() : "";
+        if (reg.contains("gt.metaitem.01") && (cat.meta == 32707 || cat.meta == 32708)) {
+            return true;
+        }
+        for (String tag : cat.oreTags) {
+            if ("toolDataStick".equals(tag) || "toolDataOrb".equals(tag)) return true;
+        }
+        return disp.contains("data stick") || disp.contains("data orb") || disp.contains("闪存") || disp.contains("数据球");
+    }
+
+    private static boolean canPlaceInSpecialSlot(Slot specialSlot, ItemStack srcStack) {
+        if (specialSlot == null || specialSlot.getHasStack()) return false;
+        return srcStack == null || specialSlot.isItemValid(srcStack);
+    }
+
+    private int countUnloadedConsumedItemTypes(ContainerSlotAdapter slots) {
+        int unloaded = 0;
+        for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
+            if (e.getValue() <= 0) continue;
+            if (!containsInSlots(slots.machineInputSlots, e.getKey())) {
+                unloaded++;
+            }
+        }
+        return unloaded;
+    }
+
+    private static int countEmptySlots(List<Slot> slots) {
+        int empty = 0;
+        for (Slot s : slots) {
+            if (!s.getHasStack()) empty++;
+        }
+        return empty;
     }
 
     private static boolean containsInSlots(List<Slot> slots, ItemKey key) {
@@ -1223,13 +1388,20 @@ public final class MachineProcessAction implements IExecutionStep {
                 other++;
             }
         }
-        return other + run.catalystsToLoad.size();
+        int inputCatalysts = 0;
+        for (ItemKey cat : run.catalystsToLoad) {
+            if (!prefersSpecialSlotForCatalyst(cat)) {
+                inputCatalysts++;
+            }
+        }
+        return other + inputCatalysts;
     }
 
     private static Slot findFreeMachineInputSlot(ContainerSlotAdapter slots, ItemKey key, int reserveEmptyForOtherTypes) {
         for (Slot s : slots.machineInputSlots) {
             ItemStack st = s.getStack();
-            if (st != null && ItemKeyAdapter.stackMatches(st, key) && st.stackSize < st.getMaxStackSize()) {
+            if (st != null && ItemKeyAdapter.stackMatches(st, key)
+                    && InputTopUpLogic.hasPartialStackSpace(st.stackSize, st.getMaxStackSize())) {
                 return s;
             }
         }
@@ -1245,7 +1417,7 @@ public final class MachineProcessAction implements IExecutionStep {
         if (firstEmpty == null) return null;
         // Never steal the last empty input slot(s) for a 2nd stack of an item already in the machine
         // when other distinct recipe inputs still need an empty slot!
-        if (alreadyPresent && emptyCount <= reserveEmptyForOtherTypes) {
+        if (!InputTopUpLogic.canUseEmptyInputSlot(emptyCount, alreadyPresent, reserveEmptyForOtherTypes)) {
             return null;
         }
         return firstEmpty;

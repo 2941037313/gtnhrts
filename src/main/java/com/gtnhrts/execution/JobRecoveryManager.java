@@ -72,21 +72,42 @@ public final class JobRecoveryManager {
         this.diskCheckedForKey = false;
     }
 
-    public void saveActiveProgress(Minecraft mc, ItemKey target, int originalCount,
-                                   int baselineInvCount, boolean queueMode,
-                                   List<ActiveMachineRun> runningRuns) {
-        if (target == null || originalCount <= 0) return;
+    public static List<BlockPos3> collectInFlightPositions(List<ActiveMachineRun> runningRuns) {
         Set<BlockPos3> machines = new LinkedHashSet<>();
         if (runningRuns != null) {
             for (ActiveMachineRun r : runningRuns) {
-                if (r != null && r.assignedStation != null) {
+                if (r == null) continue;
+                if (r.boundLine != null) {
+                    boolean addedPort = false;
+                    for (com.gtnhrts.lines.ProductionLine.PortBinding pb : r.boundLine.outputPorts) {
+                        if (pb != null && pb.pos != null && !pb.isAe2()) {
+                            machines.add(pb.pos);
+                            addedPort = true;
+                        }
+                    }
+                    if (!addedPort
+                            && r.boundLine.mode == com.gtnhrts.lines.ProductionLine.Mode.SINGLE_MACHINE_PROXY
+                            && r.assignedStation != null && r.assignedStation.pos != null
+                            && !com.gtnhrts.world.WorldStation.AE2_WIRELESS_POS.equals(r.assignedStation.pos)) {
+                        machines.add(r.assignedStation.pos);
+                    }
+                } else if (r.assignedStation != null && r.assignedStation.pos != null
+                        && !com.gtnhrts.world.WorldStation.AE2_WIRELESS_POS.equals(r.assignedStation.pos)) {
                     machines.add(r.assignedStation.pos);
                 }
             }
         }
+        return new ArrayList<>(machines);
+    }
+
+    public void saveActiveProgress(Minecraft mc, ItemKey target, int originalCount,
+                                   int baselineInvCount, boolean queueMode,
+                                   List<ActiveMachineRun> runningRuns) {
+        if (target == null || originalCount <= 0) return;
+        List<BlockPos3> machines = collectInFlightPositions(runningRuns);
         RecoverySnapshot snap = new RecoverySnapshot(
                 target, originalCount, baselineInvCount, queueMode,
-                new ArrayList<>(machines), System.currentTimeMillis());
+                machines, System.currentTimeMillis());
         String key = resolveWorldDimKey(mc);
         this.memorySnapshot = snap;
         this.checkedWorldDimKey = key != null ? key : "";
@@ -139,11 +160,20 @@ public final class JobRecoveryManager {
         }
     }
 
-    /** Counts matching stacks of {@code target} currently in player's main inventory. */
+    /** Counts matching items (or millibuckets for fluid targets) currently in player's main inventory. */
     public static int countTargetInInventory(Minecraft mc, ItemKey target) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || target == null) return 0;
+        if (target.isFluid()) {
+            return com.gtnhrts.execution.gui.FluidGuiHelper.countFluidInPlayerInventory(mc, target.getFluidName());
+        }
+        if (target.isSmelteryFluid()) {
+            return com.gtnhrts.execution.gui.FluidGuiHelper.countFluidInPlayerInventory(mc, target.getSmelteryFluidName());
+        }
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        int scanLen = GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
+            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, target)) {
                 sum += st.stackSize;
             }

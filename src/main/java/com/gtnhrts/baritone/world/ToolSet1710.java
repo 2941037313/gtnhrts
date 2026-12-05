@@ -19,15 +19,97 @@ public final class ToolSet1710 {
     private ToolSet1710() {}
 
     public static int getBestHotbarSlot(EntityPlayerSP player, World world, int x, int y, int z) {
-        if (player == null || world == null) return 0;
+        if (player == null || player.inventory == null || world == null) return 0;
         Block block = world.getBlock(x, y, z);
+        if (block == null) return player.inventory.currentItem;
         int meta = world.getBlockMetadata(x, y, z);
+        float hardness = block.getBlockHardness(world, x, y, z);
         int origSlot = player.inventory.currentItem;
+
+        boolean onClientMainThread = false;
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            onClientMainThread = mc != null && mc.func_152345_ab();
+        } catch (Throwable ignored) {}
 
         int bestSlot = origSlot;
         boolean bestCanHarvest = false;
         float bestRate = -1.0F;
 
+        if (onClientMainThread) {
+            try {
+                for (int slot = 0; slot < 9; slot++) {
+                    ItemStack stack = player.inventory.getStackInSlot(slot);
+                    if (stack != null && stack.getItem() instanceof ItemSword) {
+                        continue;
+                    }
+                    if (isBrokenOrNearBreaking(stack)) {
+                        continue;
+                    }
+                    player.inventory.currentItem = slot;
+                    boolean canHarvest = block.getMaterial().isToolNotRequired()
+                            || ForgeHooks.canHarvestBlock(block, player, meta);
+                    float rate = computeBreakRatePerTick(player, world, block, meta, x, y, z, stack, canHarvest);
+                    if (rate <= 0.0F) {
+                        continue;
+                    }
+                    if ((canHarvest && !bestCanHarvest) || (canHarvest == bestCanHarvest && rate > bestRate)) {
+                        bestCanHarvest = canHarvest;
+                        bestRate = rate;
+                        bestSlot = slot;
+                    }
+                }
+            } finally {
+                player.inventory.currentItem = origSlot;
+            }
+        } else {
+            for (int slot = 0; slot < 9; slot++) {
+                ItemStack stack = player.inventory.getStackInSlot(slot);
+                if (stack != null && stack.getItem() instanceof ItemSword) {
+                    continue;
+                }
+                if (isBrokenOrNearBreaking(stack)) {
+                    continue;
+                }
+                boolean canHarvest = canStackHarvestBlockReadOnly(block, meta, stack);
+                float rate = computeStackBreakRateReadOnly(player, block, meta, hardness, stack, canHarvest);
+                if (rate <= 0.0F) {
+                    continue;
+                }
+                if ((canHarvest && !bestCanHarvest) || (canHarvest == bestCanHarvest && rate > bestRate)) {
+                    bestCanHarvest = canHarvest;
+                    bestRate = rate;
+                    bestSlot = slot;
+                }
+            }
+        }
+        return bestSlot;
+    }
+
+    /**
+     * Thread-safe break-time estimator safe to invoke from {@code gtnhrts-pathfinder} background A* threads:
+     * NEVER mutates {@code player.inventory.currentItem} or fires client-thread-only Forge events!
+     */
+    public static double estimateBreakTicks(EntityPlayerSP player, World world, int x, int y, int z) {
+        if (player == null || player.inventory == null || world == null) return 1_000_000.0;
+        Block block = world.getBlock(x, y, z);
+        if (block == null) return 0.0;
+        int meta = world.getBlockMetadata(x, y, z);
+        return estimateBreakTicks(player, world, block, meta, x, y, z);
+    }
+
+    public static double estimateBreakTicks(EntityPlayerSP player, World world, Block block, int meta, int x, int y, int z) {
+        if (player == null || player.inventory == null || world == null) return 1_000_000.0;
+        if (block == null) return 0.0;
+        float hardness = block.getBlockHardness(world, x, y, z);
+        if (hardness < 0.0F) {
+            return 1_000_000.0;
+        }
+        if (hardness == 0.0F) {
+            return 1.0;
+        }
+        boolean bestCanHarvest = false;
+        float bestRate = -1.0F;
         for (int slot = 0; slot < 9; slot++) {
             ItemStack stack = player.inventory.getStackInSlot(slot);
             if (stack != null && stack.getItem() instanceof ItemSword) {
@@ -36,51 +118,92 @@ public final class ToolSet1710 {
             if (isBrokenOrNearBreaking(stack)) {
                 continue;
             }
-
-            player.inventory.currentItem = slot;
-            boolean canHarvest = block.getMaterial().isToolNotRequired()
-                    || ForgeHooks.canHarvestBlock(block, player, meta);
-            float rate = computeBreakRatePerTick(player, world, block, meta, x, y, z, stack, canHarvest);
+            boolean canHarvest = canStackHarvestBlockReadOnly(block, meta, stack);
+            float rate = computeStackBreakRateReadOnly(player, block, meta, hardness, stack, canHarvest);
             if (rate <= 0.0F) {
                 continue;
             }
-            // Strictly prefer any tool that can actually harvest the block (e.g. Tinkers' Construct / GT tools
-            // over IguanaTweaks-disabled vanilla pickaxes in GTNH!)
             if ((canHarvest && !bestCanHarvest) || (canHarvest == bestCanHarvest && rate > bestRate)) {
                 bestCanHarvest = canHarvest;
                 bestRate = rate;
-                bestSlot = slot;
             }
         }
-
-        player.inventory.currentItem = origSlot;
-        return bestSlot;
+        if (bestRate <= 0.0F) {
+            return 1_000_000.0;
+        }
+        return Math.ceil(1.0 / bestRate) + 1.0;
     }
 
-    public static double estimateBreakTicks(EntityPlayerSP player, World world, int x, int y, int z) {
-        if (player == null || world == null) return 1_000_000.0;
-        Block block = world.getBlock(x, y, z);
-        float hardness = block.getBlockHardness(world, x, y, z);
-        if (hardness < 0.0F) {
-            return 1_000_000.0;
+    private static boolean canStackHarvestBlockReadOnly(Block block, int meta, ItemStack stack) {
+        if (block == null) return false;
+        if (block.getMaterial().isToolNotRequired()) return true;
+        if (stack == null || stack.getItem() == null) return false;
+        try {
+            if (ForgeHooks.canToolHarvestBlock(block, meta, stack)) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            String reqTool = block.getHarvestTool(meta);
+            if (reqTool != null) {
+                int reqLvl = block.getHarvestLevel(meta);
+                int toolLvl = stack.getItem().getHarvestLevel(stack, reqTool);
+                if (toolLvl < 0 && stack.hasTagCompound() && stack.getTagCompound().hasKey("InfiTool")) {
+                    net.minecraft.nbt.NBTTagCompound infi = stack.getTagCompound().getCompoundTag("InfiTool");
+                    java.util.Set<String> classes = stack.getItem().getToolClasses(stack);
+                    if (classes != null && classes.contains(reqTool)) {
+                        toolLvl = Math.max(infi.getInteger("HarvestLevel"), infi.getInteger("HarvestLevel2"));
+                    }
+                }
+                if (toolLvl >= 0) {
+                    return toolLvl >= reqLvl;
+                }
+            }
+            return stack.getItem().canHarvestBlock(block, stack);
+        } catch (Throwable ignored) {
+            return false;
         }
-        if (hardness == 0.0F) {
-            return 1.0;
-        }
-        int bestSlot = getBestHotbarSlot(player, world, x, y, z);
-        int origSlot = player.inventory.currentItem;
-        player.inventory.currentItem = bestSlot;
-        int meta = world.getBlockMetadata(x, y, z);
-        boolean canHarvest = block.getMaterial().isToolNotRequired()
-                || ForgeHooks.canHarvestBlock(block, player, meta);
-        float rate = computeBreakRatePerTick(player, world, block, meta, x, y, z,
-                player.inventory.getStackInSlot(bestSlot), canHarvest);
-        player.inventory.currentItem = origSlot;
+    }
 
-        if (rate <= 0.0F) {
-            return 1_000_000.0;
+    private static float computeStackBreakRateReadOnly(EntityPlayerSP player,
+                                                       Block block,
+                                                       int meta,
+                                                       float hardness,
+                                                       ItemStack stack,
+                                                       boolean canHarvest) {
+        if (hardness < 0.0F) return 0.0F;
+        if (hardness == 0.0F) return 1.0F;
+        float speed = 1.0F;
+        if (stack != null && stack.getItem() != null) {
+            try {
+                speed = stack.getItem().getDigSpeed(stack, block, meta);
+            } catch (Throwable ignored) {
+                speed = 1.0F;
+            }
+            if (speed > 1.0F) {
+                try {
+                    int eff = EnchantmentHelper.getEnchantmentLevel(Enchantment.efficiency.effectId, stack);
+                    if (eff > 0) {
+                        speed += eff * eff + 1;
+                    }
+                } catch (Throwable ignored) {}
+            }
         }
-        return Math.ceil(1.0 / rate) + 1.0;
+        if (player != null) {
+            try {
+                if (player.isPotionActive(net.minecraft.potion.Potion.digSpeed)) {
+                    int amp = player.getActivePotionEffect(net.minecraft.potion.Potion.digSpeed).getAmplifier();
+                    speed *= 1.0F + (amp + 1) * 0.2F;
+                }
+                if (player.isPotionActive(net.minecraft.potion.Potion.digSlowdown)) {
+                    int amp = player.getActivePotionEffect(net.minecraft.potion.Potion.digSlowdown).getAmplifier();
+                    speed *= Math.max(0.05F, 1.0F - (amp + 1) * 0.2F);
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (speed <= 0.0F) return 0.0F;
+        float divisor = canHarvest ? 30.0F : 100.0F;
+        return speed / hardness / divisor;
     }
 
     public static boolean isNearBreaking(ItemStack stack) {
@@ -105,12 +228,17 @@ public final class ToolSet1710 {
             return false;
         }
         // 2. GregTech 5u MetaGeneratedTool NBT durability (GT.ToolStats: Damage / MaxDamage)
+        // Bug #10: GT5u scales Damage/MaxDamage by ~100 per container craft (50-400 per craft!),
+        // so comparing raw remaining <= 5 allowed 50-durability tools to shatter mid-craft!
         if (stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")) {
             net.minecraft.nbt.NBTTagCompound stats = stack.getTagCompound().getCompoundTag("GT.ToolStats");
             long maxDmg = stats.getLong("MaxDamage");
+            if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
             long dmg = stats.getLong("Damage");
+            if (dmg <= 0) dmg = stats.getInteger("Damage");
             if (maxDmg > 0) {
-                return (maxDmg - dmg) <= RtsConfig.toolMinDurability;
+                int dmgPerCraft = readGtDamagePerCraft(stack);
+                return isGtToolDurabilityLow(dmg, maxDmg, dmgPerCraft, RtsConfig.toolMinDurability);
             }
             return false;
         }
@@ -124,6 +252,64 @@ public final class ToolSet1710 {
         }
         int remaining = max - stack.getItemDamage();
         return remaining <= RtsConfig.toolMinDurability;
+    }
+
+    /** Pure-Java headless-testable GT5u durability guard (zero Minecraft class references, Bug #10). */
+    public static final class DurabilityPolicy {
+        private DurabilityPolicy() {}
+
+        public static boolean isGtToolDurabilityLow(long dmg, long maxDmg, int damagePerCraft, int minCrafts) {
+            if (maxDmg <= 0) return false;
+            long remaining = maxDmg - dmg;
+            if (remaining <= 0) return true;
+            int perCraft = Math.max(100, damagePerCraft);
+            long safeThreshold = Math.min(maxDmg / 5L, (long) Math.max(1, minCrafts) * (long) perCraft);
+            long required = Math.max(perCraft, safeThreshold);
+            return remaining < required;
+        }
+    }
+
+    public static boolean isGtToolDurabilityLow(long dmg, long maxDmg, int damagePerCraft, int minCrafts) {
+        return DurabilityPolicy.isGtToolDurabilityLow(dmg, maxDmg, damagePerCraft, minCrafts);
+    }
+
+    /** Estimates how many safe crafting-grid uses remain on {@code stack} before reaching near-breaking threshold. */
+    public static int estimateSafeCraftUses(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return 64;
+        if (isBrokenOrNearBreaking(stack)) return 0;
+        if (stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")) {
+            net.minecraft.nbt.NBTTagCompound stats = stack.getTagCompound().getCompoundTag("GT.ToolStats");
+            long maxDmg = stats.getLong("MaxDamage");
+            if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
+            long dmg = stats.getLong("Damage");
+            if (dmg <= 0) dmg = stats.getInteger("Damage");
+            if (maxDmg > 0) {
+                int perCraft = Math.max(100, readGtDamagePerCraft(stack));
+                long threshold = Math.max(perCraft, Math.min(maxDmg / 5L, (long) Math.max(1, RtsConfig.toolMinDurability) * perCraft));
+                long usable = Math.max(0L, (maxDmg - dmg) - threshold);
+                return (int) Math.min(64L, Math.max(1L, usable / perCraft));
+            }
+        }
+        if (stack.isItemStackDamageable() && stack.getMaxDamage() > 1) {
+            int rem = (stack.getMaxDamage() - stack.getItemDamage()) - RtsConfig.toolMinDurability;
+            return Math.max(1, Math.min(64, rem));
+        }
+        return 64;
+    }
+
+    private static int readGtDamagePerCraft(ItemStack stack) {
+        try {
+            java.lang.reflect.Method mStats = stack.getItem().getClass().getMethod("getToolStats", ItemStack.class);
+            Object ts = mStats.invoke(stack.getItem(), stack);
+            if (ts != null) {
+                java.lang.reflect.Method mDmg = ts.getClass().getMethod("getToolDamagePerContainerCraft");
+                Object v = mDmg.invoke(ts);
+                if (v instanceof Number && ((Number) v).intValue() > 0) {
+                    return ((Number) v).intValue();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 100;
     }
 
     private static float computeBreakRatePerTick(EntityPlayerSP player, World world, Block block, int meta,

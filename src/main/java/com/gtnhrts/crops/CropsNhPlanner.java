@@ -503,6 +503,14 @@ public final class CropsNhPlanner {
         return roles;
     }
 
+    /**
+     * Computes the walkable air block Y above a dropped Seed Bag, snapping items resting on
+     * {@code 15/16}-tall Farmland ({@code y + 0.9375}) up to {@code y + 1} instead of solid Farmland {@code y}.
+     */
+    public static int computeSeedDropStandY(double dropPosY) {
+        return (int) Math.floor(dropPosY + 0.125D);
+    }
+
     /** Backwards-compatible 7-arg overload. */
     public static FarmAction computeNextAction(Mode mode,
                                                List<CropPlotState> plots,
@@ -512,7 +520,20 @@ public final class CropsNhPlanner {
                                                int targetGain,
                                                int maxResistance) {
         return computeNextAction(mode, plots, targetCropId, requiredParents,
-                targetGrowth, targetGain, maxResistance, Integer.MIN_VALUE, false, null);
+                targetGrowth, targetGain, maxResistance, Integer.MIN_VALUE, false, null, -1, null, null, null);
+    }
+
+    /** 8-arg overload with {@code playerFeet} proximity tie-breaking within the winning {@link ActionType} tier. */
+    public static FarmAction computeNextAction(Mode mode,
+                                               List<CropPlotState> plots,
+                                               String targetCropId,
+                                               List<String> requiredParents,
+                                               int targetGrowth,
+                                               int targetGain,
+                                               int maxResistance,
+                                               BlockPos3 playerFeet) {
+        return computeNextAction(mode, plots, targetCropId, requiredParents,
+                targetGrowth, targetGain, maxResistance, Integer.MIN_VALUE, false, null, -1, null, null, playerFeet);
     }
 
     public static FarmAction computeNextAction(Mode mode,
@@ -570,13 +591,11 @@ public final class CropsNhPlanner {
                                                int fixedParentParity) {
         return computeNextAction(mode, plots, targetCropId, requiredParents, targetGrowth, targetGain,
                 maxResistance, bestHeldTargetStatScore, targetAlreadyOwnedInInv, plantableSeedsAvailable,
-                fixedParentParity, null, null);
+                fixedParentParity, null, null, null);
     }
 
     /**
-     * Full planner entrypoint with locked {@code fixedParentParity} and optional immutable zone layout coordinates
-     * ({@code fixedParentPositions} / {@code fixedCrossPositions}) so 3/4-parent '+' hub role assignments stay
-     * 100% invariant even if a single Crop Stick is temporarily missing!
+     * Backwards-compatible 13-arg entrypoint delegating with {@code playerFeet = null}.
      */
     public static FarmAction computeNextAction(Mode mode,
                                                List<CropPlotState> plots,
@@ -591,15 +610,51 @@ public final class CropsNhPlanner {
                                                int fixedParentParity,
                                                List<BlockPos3> fixedParentPositions,
                                                List<BlockPos3> fixedCrossPositions) {
+        return computeNextAction(mode, plots, targetCropId, requiredParents, targetGrowth, targetGain,
+                maxResistance, bestHeldTargetStatScore, targetAlreadyOwnedInInv, plantableSeedsAvailable,
+                fixedParentParity, fixedParentPositions, fixedCrossPositions, null);
+    }
+
+    /**
+     * Full planner entrypoint with locked {@code fixedParentParity}, optional immutable zone layout coordinates,
+     * and optional {@code playerFeet} tie-breaking (picking minimum {@code pos.distSq(playerFeet)} within the
+     * winning {@link ActionType} priority tier to eliminate cross-farm zig-zag sprints).
+     */
+    public static FarmAction computeNextAction(Mode mode,
+                                               List<CropPlotState> plots,
+                                               String targetCropId,
+                                               List<String> requiredParents,
+                                               int targetGrowth,
+                                               int targetGain,
+                                               int maxResistance,
+                                               int bestHeldTargetStatScore,
+                                               boolean targetAlreadyOwnedInInv,
+                                               Set<String> plantableSeedsAvailable,
+                                               int fixedParentParity,
+                                               List<BlockPos3> fixedParentPositions,
+                                               List<BlockPos3> fixedCrossPositions,
+                                               BlockPos3 playerFeet) {
         if (mode == Mode.IDLE || plots == null || plots.isEmpty()) {
             return new FarmAction(ActionType.WAIT_GROWTH, null, "", "Idle");
         }
 
         // Priority 1: ALWAYS eradicate weeds immediately before they destroy neighboring parent crops!
+        CropPlotState bestWeed = null;
+        double bestWeedDistSq = Double.MAX_VALUE;
         for (CropPlotState p : plots) {
             if (p.weed) {
-                return new FarmAction(ActionType.REMOVE_WEED, p.pos, "", "发现杂草，立即铲除 @" + p.pos);
+                if (playerFeet == null) {
+                    return new FarmAction(ActionType.REMOVE_WEED, p.pos, "", "发现杂草，立即铲除 @" + p.pos);
+                }
+                double dSq = p.pos.distSq(playerFeet);
+                if (bestWeed == null || dSq < bestWeedDistSq) {
+                    bestWeed = p;
+                    bestWeedDistSq = dSq;
+                }
             }
+        }
+        if (bestWeed != null) {
+            return new FarmAction(ActionType.REMOVE_WEED, bestWeed.pos, "", "发现杂草，立即铲除 @" + bestWeed.pos);
         }
 
         // Index plots by coordinate for O(1) orthogonal neighbor queries
@@ -629,7 +684,8 @@ public final class CropsNhPlanner {
 
         if (mode == Mode.STAT_LEVEL) {
             return computeStatLevelAction(parentSlots, crossSlots, byPos, targetCropId,
-                    targetGrowth, targetGain, maxResistance, bestHeldTargetStatScore, plantableSeedsAvailable);
+                    targetGrowth, targetGain, maxResistance, bestHeldTargetStatScore,
+                    plantableSeedsAvailable, playerFeet);
         }
 
         List<BlockPos3> roleParentPos = (fixedParentPositions != null && !fixedParentPositions.isEmpty())
@@ -638,7 +694,7 @@ public final class CropsNhPlanner {
                 ? fixedCrossPositions : crossPositions;
 
         return computeAutoMutateAction(parentSlots, crossSlots, roleParentPos, roleCrossPos, byPos,
-                targetCropId, requiredParents, targetAlreadyOwnedInInv, plantableSeedsAvailable);
+                targetCropId, requiredParents, targetAlreadyOwnedInInv, plantableSeedsAvailable, playerFeet);
     }
 
     /** Public helper exposing the exact detected checkerboard parent parity for a plot list. */
@@ -649,6 +705,24 @@ public final class CropsNhPlanner {
         return detectBestParentParity(plots, byPos, requiredParents);
     }
 
+    private static FarmAction pickNearestAction(List<FarmAction> candidates, BlockPos3 playerFeet) {
+        if (candidates == null || candidates.isEmpty()) return null;
+        if (playerFeet == null || candidates.size() == 1) {
+            return candidates.get(0);
+        }
+        FarmAction best = candidates.get(0);
+        double bestDistSq = best.targetPos != null ? best.targetPos.distSq(playerFeet) : Double.MAX_VALUE;
+        for (int i = 1; i < candidates.size(); i++) {
+            FarmAction cand = candidates.get(i);
+            double dSq = cand.targetPos != null ? cand.targetPos.distSq(playerFeet) : Double.MAX_VALUE;
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                best = cand;
+            }
+        }
+        return best;
+    }
+
     private static FarmAction computeStatLevelAction(List<CropPlotState> parentSlots,
                                                      List<CropPlotState> crossSlots,
                                                      Map<BlockPos3, CropPlotState> byPos,
@@ -657,59 +731,87 @@ public final class CropsNhPlanner {
                                                      int targetGain,
                                                      int maxResistance,
                                                      int bestHeldTargetStatScore,
-                                                     Set<String> plantableSeedsAvailable) {
+                                                     Set<String> plantableSeedsAvailable,
+                                                     BlockPos3 playerFeet) {
         int weakestParentScore = Integer.MAX_VALUE;
         BlockPos3 weakestParentPos = null;
+        double weakestParentDistSq = Double.MAX_VALUE;
         int emptyParentCount = 0;
+        List<FarmAction> wrongParents = new ArrayList<>();
 
         for (CropPlotState p : parentSlots) {
             if (p.isEmpty()) {
                 emptyParentCount++;
             } else if (!cropIdMatches(p.cropId, targetCropId)) {
-                return new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, p.cropId,
-                        "清理非目标亲本 " + p.cropId + " @" + p.pos);
+                wrongParents.add(new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, p.cropId,
+                        "清理非目标亲本 " + p.cropId + " @" + p.pos));
             } else {
                 int sc = statScore(p.growth, p.gain, p.resistance, targetGrowth, targetGain, maxResistance);
-                if (sc < weakestParentScore) {
+                double dSq = playerFeet != null ? p.pos.distSq(playerFeet) : 0.0D;
+                if (sc < weakestParentScore || (sc == weakestParentScore && playerFeet != null && dSq < weakestParentDistSq)) {
                     weakestParentScore = sc;
                     weakestParentPos = p.pos;
+                    weakestParentDistSq = dSq;
                 }
             }
         }
+        if (!wrongParents.isEmpty()) {
+            return pickNearestAction(wrongParents, playerFeet);
+        }
 
         // 1. Inspect cross-breeding offspring slots first (weed-safe & stat selection!)
+        List<FarmAction> dangerousClears = new ArrayList<>();
+        List<FarmAction> harvestUpgrades = new ArrayList<>();
+        List<FarmAction> lowStatClears = new ArrayList<>();
         for (CropPlotState c : crossSlots) {
             if (!c.isEmpty()) {
                 if (!cropIdMatches(c.cropId, targetCropId) || c.growth > targetGrowth + 1) {
-                    return new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
+                    FarmAction act = new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
                             "清除非目标/高杂草风险子代 " + c.cropId + " (Gr=" + c.growth + ")");
+                    if (playerFeet == null) return act;
+                    dangerousClears.add(act);
+                    continue;
                 }
                 int offScore = statScore(c.growth, c.gain, c.resistance, targetGrowth, targetGain, maxResistance);
                 if (offScore > weakestParentScore) {
                     if (c.mature) {
-                        return new FarmAction(ActionType.HARVEST_UPGRADE_PARENT, c.pos, targetCropId,
+                        FarmAction act = new FarmAction(ActionType.HARVEST_UPGRADE_PARENT, c.pos, targetCropId,
                                 "收获高属性子代 (" + c.growth + "/" + c.gain + "/" + c.resistance + ") 替换最弱亲本 @" + weakestParentPos);
+                        if (playerFeet == null) return act;
+                        harvestUpgrades.add(act);
                     }
                     continue; // Promising offspring still growing -> protect it!
                 } else {
-                    return new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
+                    FarmAction act = new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
                             "淘汰低属性子代 (" + c.growth + "/" + c.gain + "/" + c.resistance + ")");
+                    if (playerFeet == null) return act;
+                    lowStatClears.add(act);
                 }
             }
         }
+        if (!dangerousClears.isEmpty()) return pickNearestAction(dangerousClears, playerFeet);
+        if (!harvestUpgrades.isEmpty()) return pickNearestAction(harvestUpgrades, playerFeet);
+        if (!lowStatClears.isEmpty()) return pickNearestAction(lowStatClears, playerFeet);
 
         // 2. If any parent slot is empty and we have a seed available to plant, plant our best matching seed!
         boolean canPlantTarget = (plantableSeedsAvailable == null) || setContainsNorm(plantableSeedsAvailable, targetCropId);
+        List<FarmAction> extraCrossOnParent = new ArrayList<>();
+        List<FarmAction> plantParentActs = new ArrayList<>();
         for (CropPlotState p : parentSlots) {
             if (p.isEmpty() && p.crossCrop) {
-                return new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, targetCropId,
+                FarmAction act = new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, targetCropId,
                         "拆除亲本位多余双层架 @" + p.pos);
-            }
-            if (p.isEmpty() && !p.crossCrop && canPlantTarget) {
-                return new FarmAction(ActionType.PLANT_PARENT_SEED, p.pos, targetCropId,
+                if (playerFeet == null) return act;
+                extraCrossOnParent.add(act);
+            } else if (p.isEmpty() && !p.crossCrop && canPlantTarget) {
+                FarmAction act = new FarmAction(ActionType.PLANT_PARENT_SEED, p.pos, targetCropId,
                         "补种亲本 " + targetCropId + " @" + p.pos);
+                if (playerFeet == null) return act;
+                plantParentActs.add(act);
             }
         }
+        if (!extraCrossOnParent.isEmpty()) return pickNearestAction(extraCrossOnParent, playerFeet);
+        if (!plantParentActs.isEmpty()) return pickNearestAction(plantParentActs, playerFeet);
 
         // 3. If player already carries a stronger seed bag in inventory than the weakest planted parent, replace it!
         if (emptyParentCount == 0 && weakestParentPos != null && bestHeldTargetStatScore > weakestParentScore) {
@@ -718,15 +820,19 @@ public final class CropsNhPlanner {
         }
 
         // 4. Place double cross-sticks ONLY on cross slots that have >= 2 breedable/mature adjacent target parents!
+        List<FarmAction> crossStickActs = new ArrayList<>();
         for (CropPlotState c : crossSlots) {
             if (c.isEmpty() && !c.crossCrop) {
                 int breedableAdj = countBreedableNeighborsMatching(byPos, c.pos, targetCropId);
                 if (breedableAdj >= 2) {
-                    return new FarmAction(ActionType.PLACE_CROSS_STICKS, c.pos, targetCropId,
+                    FarmAction act = new FarmAction(ActionType.PLACE_CROSS_STICKS, c.pos, targetCropId,
                             "放置双层杂交架 @" + c.pos);
+                    if (playerFeet == null) return act;
+                    crossStickActs.add(act);
                 }
             }
         }
+        if (!crossStickActs.isEmpty()) return pickNearestAction(crossStickActs, playerFeet);
 
         return new FarmAction(ActionType.WAIT_GROWTH, null, targetCropId, "等待作物杂交与成熟...");
     }
@@ -739,25 +845,35 @@ public final class CropsNhPlanner {
                                                       String stepTarget,
                                                       List<String> requiredParents,
                                                       boolean targetAlreadyOwnedInInv,
-                                                      Set<String> plantableSeedsAvailable) {
+                                                      Set<String> plantableSeedsAvailable,
+                                                      BlockPos3 playerFeet) {
         if (targetAlreadyOwnedInInv && (requiredParents == null || requiredParents.isEmpty())) {
             return new FarmAction(ActionType.GOAL_COMPLETED, null, stepTarget,
                     "突变培育完成！已持有目标作物: " + stepTarget);
         }
 
         // 1a. ALWAYS prioritize harvesting any MATURE target mutation on cross slots first!
+        List<FarmAction> matureTargets = new ArrayList<>();
         for (CropPlotState c : crossSlots) {
             if (!c.isEmpty() && cropIdMatches(c.cropId, stepTarget) && c.mature) {
-                return new FarmAction(ActionType.HARVEST_TARGET_MUTATION, c.pos, stepTarget,
-                        "突变成功！收获目标作物 " + stepTarget + " @" + c.pos);
+                matureTargets.add(new FarmAction(ActionType.HARVEST_TARGET_MUTATION, c.pos, stepTarget,
+                        "突变成功！收获目标作物 " + stepTarget + " @" + c.pos));
             }
         }
+        if (!matureTargets.isEmpty()) {
+            return pickNearestAction(matureTargets, playerFeet);
+        }
+
         // 1b. Clear non-target offspring on cross slots (while protecting growing immature targets!)
+        List<FarmAction> unwantedCross = new ArrayList<>();
         for (CropPlotState c : crossSlots) {
             if (!c.isEmpty() && !cropIdMatches(c.cropId, stepTarget)) {
-                return new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
-                        "清理非目标杂交产物 " + c.cropId + " @" + c.pos);
+                unwantedCross.add(new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
+                        "清理非目标杂交产物 " + c.cropId + " @" + c.pos));
             }
+        }
+        if (!unwantedCross.isEmpty()) {
+            return pickNearestAction(unwantedCross, playerFeet);
         }
 
         // 2. Assign exact graph-colored parent roles (2-parent x&1 striping, 3/4-parent '+' hub layout)
@@ -786,6 +902,7 @@ public final class CropsNhPlanner {
 
         // 3. Ensure every parent slot matches its assigned parent role (clear old/wrong parents when advancing stages!)
         if (!desiredRoles.isEmpty()) {
+            List<FarmAction> clearWrongParents = new ArrayList<>();
             for (CropPlotState p : parentSlots) {
                 String wantParent = desiredRoles.get(p.pos);
                 if (wantParent == null || wantParent.isEmpty()) continue;
@@ -793,35 +910,46 @@ public final class CropsNhPlanner {
                 if (!p.isEmpty() && !cropIdMatches(p.cropId, wantParent)) {
                     // Only clear an old parent if we actually have the replacement seed (or at least keep non-blocking)
                     if (haveWantSeed) {
-                        return new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, wantParent,
-                                "清理旧亲本 " + p.cropId + " -> 准备换种 " + wantParent + " @" + p.pos);
+                        clearWrongParents.add(new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, wantParent,
+                                "清理旧亲本 " + p.cropId + " -> 准备换种 " + wantParent + " @" + p.pos));
                     }
-                }
-                if (p.isEmpty() && p.crossCrop) {
-                    return new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, wantParent,
-                            "拆除亲本位双层架以便种植 " + wantParent + " @" + p.pos);
+                } else if (p.isEmpty() && p.crossCrop) {
+                    clearWrongParents.add(new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, wantParent,
+                            "拆除亲本位双层架以便种植 " + wantParent + " @" + p.pos));
                 }
             }
+            if (!clearWrongParents.isEmpty()) {
+                return pickNearestAction(clearWrongParents, playerFeet);
+            }
+
+            List<FarmAction> plantParents = new ArrayList<>();
             for (CropPlotState p : parentSlots) {
                 String wantParent = desiredRoles.get(p.pos);
                 if (wantParent == null || wantParent.isEmpty()) continue;
                 boolean haveWantSeed = (plantableSeedsAvailable == null) || setContainsNorm(plantableSeedsAvailable, wantParent);
                 if (p.isEmpty() && !p.crossCrop && haveWantSeed) {
-                    return new FarmAction(ActionType.PLANT_PARENT_SEED, p.pos, wantParent,
-                            "种植突变亲本 " + wantParent + " @" + p.pos);
+                    plantParents.add(new FarmAction(ActionType.PLANT_PARENT_SEED, p.pos, wantParent,
+                            "种植突变亲本 " + wantParent + " @" + p.pos));
                 }
+            }
+            if (!plantParents.isEmpty()) {
+                return pickNearestAction(plantParents, playerFeet);
             }
         }
 
         // 4. Anti-weed cross-stick placement: ONLY place double cross-sticks on cross-slots whose adjacent
         //    breedable/mature parents actually cover ALL required distinct parents (or >= 2 for same-species)!
+        List<FarmAction> placeCrossSticks = new ArrayList<>();
         for (CropPlotState c : crossSlots) {
             if (c.isEmpty() && !c.crossCrop) {
                 if (crossSlotHasReadyParents(byPos, c.pos, requiredParents, distinctReqNorm)) {
-                    return new FarmAction(ActionType.PLACE_CROSS_STICKS, c.pos, stepTarget,
-                            "亲本就绪，放置双层突变杂交架 @" + c.pos);
+                    placeCrossSticks.add(new FarmAction(ActionType.PLACE_CROSS_STICKS, c.pos, stepTarget,
+                            "亲本就绪，放置双层突变杂交架 @" + c.pos));
                 }
             }
+        }
+        if (!placeCrossSticks.isEmpty()) {
+            return pickNearestAction(placeCrossSticks, playerFeet);
         }
 
         return new FarmAction(ActionType.WAIT_GROWTH, null, stepTarget,

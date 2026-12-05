@@ -11,6 +11,8 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidStack;
 
+import com.gtnhrts.world.GtMachineInspector;
+
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -18,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Unified soft-reflection storage bridge covering GTNH 2.9.0 high-capacity storage systems:
@@ -27,7 +30,7 @@ import java.util.Set;
  *       <b>Super/Quantum Tanks</b> ({@code MTEDigitalTankBase});</li>
  *   <li><b>JABBA Better Barrels</b> ({@code TileEntityBarrel} full multi-stack capacity);</li>
  *   <li><b>Applied Energistics 2</b> (ME Drive, ME Chest, ME Interface, ME Terminal / Crafting Terminal
- *       via {@code IGrid}/{@code IStorageGrid} on server, {@code GuiMEMonitorable} {@code ItemRepo} on client,
+ *       via {@code GuiMEMonitorable} {@code ItemRepo} on client,
  *       and official {@code PacketInventoryAction} extraction).</li>
  * </ul>
  */
@@ -44,7 +47,17 @@ public final class UnifiedStorageBridge {
         }
     }
 
-    private static boolean gtDigitalInit;
+    private static final class MethodHolder {
+        static final MethodHolder MISSING = new MethodHolder(null);
+        final Method method;
+        MethodHolder(Method method) { this.method = method; }
+    }
+
+    private static final String[] REPO_LIST_FIELD_NAMES = {"list", "view"};
+    private static final ConcurrentHashMap<Class<?>, MethodHolder> SET_TARGET_STACK_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<net.minecraft.item.Item, Boolean> KEEP_UTILITY_FAST_CACHE = new ConcurrentHashMap<>();
+
+    private static volatile boolean gtDigitalInit;
     private static Class<?> clsIGtTile;
     private static Method mGetMetaTe;
     private static Class<?> clsDigitalChest;
@@ -53,26 +66,49 @@ public final class UnifiedStorageBridge {
     private static Method mGetFillableStack;
     private static Method mGetLocalName;
 
-    private static boolean jabbaInit;
+    private static volatile boolean jabbaInit;
     private static Class<?> clsJabbaBarrel;
     private static Method mBarrelGetStorage;
 
-    private static boolean ae2Init;
-    private static boolean ae2Available;
+    private static volatile boolean ae2Init;
+    private static volatile boolean ae2Available;
     private static Class<?> clsTileCableBus;
     private static Class<?> clsTileChest;
     private static Class<?> clsGuiMonitorable;
     private static Class<?> clsContainerMonitorable;
     private static Class<?> clsPacketMonitorableAction;
     private static Class<?> clsMonitorableAction;
+    private static Constructor<?> ctorPacketMonitorableAction;
     private static Class<?> clsPacketInventoryAction;
     private static Class<?> clsInventoryAction;
+    private static Constructor<?> ctorPacketInventoryAction;
+    private static boolean packetInvActionThirdLong;
     private static Class<?> clsPacketPickBlock;
+    private static Constructor<?> ctorPacketPickBlock;
     private static Class<?> clsGuiCraftAmount;
     private static Object aeNetworkInstance;
     private static Method mAeSendToServer;
     private static Field fGuiRepo;
     private static Method mGetPart;
+
+    private static volatile boolean baublesInit;
+    private static Method mGetBaubles;
+
+    private static volatile boolean aeWirelessInit;
+    private static Object aeWirelessRegistry;
+    private static Method mIsWirelessTerminal;
+    private static Method mGetWirelessTerminalHandler;
+    private static Class<?> clsIWirelessTermHandler;
+    private static Method mIWirelessGetEncryptionKey;
+
+    private static volatile boolean aeStorageInit;
+    private static Object aeStorageRegistry;
+    private static Method mCreateAeItemStack;
+
+    private static volatile boolean wctInit;
+    private static Object wctNetworkInstance;
+    private static Constructor<?> ctorWctPacketOpenGui;
+    private static Method mWctSendToServer;
 
     private UnifiedStorageBridge() {}
 
@@ -81,8 +117,7 @@ public final class UnifiedStorageBridge {
     /** Returns true for Storage Drawers Controller / Slave tiles (prevents double-counting individual drawers!). */
     public static boolean isDrawerControllerOrSlave(TileEntity te) {
         if (te == null) return false;
-        String n = te.getClass().getName();
-        return n.contains("storagedrawers") && (n.contains("Controller") || n.contains("Slave"));
+        return StorageDrawerBridge.isControllerOrSlaveClass(te.getClass());
     }
 
     /**
@@ -114,17 +149,22 @@ public final class UnifiedStorageBridge {
 
     private static void initGtDigital() {
         if (gtDigitalInit) return;
-        gtDigitalInit = true;
-        try {
-            clsIGtTile = Class.forName("gregtech.api.interfaces.tileentity.IGregTechTileEntity");
-            mGetMetaTe = clsIGtTile.getMethod("getMetaTileEntity");
-            clsDigitalChest = Class.forName("gregtech.common.tileentities.storage.MTEDigitalChestBase");
-            mGetStoredItemData = clsDigitalChest.getMethod("getStoredItemData");
-            clsDigitalTank = Class.forName("gregtech.common.tileentities.storage.MTEDigitalTankBase");
-            mGetFillableStack = clsDigitalTank.getMethod("getFillableStack");
-            Class<?> clsIMte = Class.forName("gregtech.api.interfaces.metatileentity.IMetaTileEntity");
-            mGetLocalName = clsIMte.getMethod("getLocalName");
-        } catch (Throwable ignored) {}
+        synchronized (UnifiedStorageBridge.class) {
+            if (gtDigitalInit) return;
+            try {
+                clsIGtTile = Class.forName("gregtech.api.interfaces.tileentity.IGregTechTileEntity");
+                mGetMetaTe = clsIGtTile.getMethod("getMetaTileEntity");
+                clsDigitalChest = Class.forName("gregtech.common.tileentities.storage.MTEDigitalChestBase");
+                mGetStoredItemData = clsDigitalChest.getMethod("getStoredItemData");
+                clsDigitalTank = Class.forName("gregtech.common.tileentities.storage.MTEDigitalTankBase");
+                mGetFillableStack = clsDigitalTank.getMethod("getFillableStack");
+                Class<?> clsIMte = Class.forName("gregtech.api.interfaces.metatileentity.IMetaTileEntity");
+                mGetLocalName = clsIMte.getMethod("getLocalName");
+            } catch (Throwable ignored) {
+            } finally {
+                gtDigitalInit = true;
+            }
+        }
     }
 
     public static boolean isGtDigitalChest(TileEntity te) {
@@ -170,6 +210,7 @@ public final class UnifiedStorageBridge {
         try {
             Object mte = mGetMetaTe.invoke(te);
             if (mte == null) return Collections.emptyList();
+            Class<?> mteCls = mte.getClass();
             List<StoredEntry> out = new ArrayList<>();
 
             // Primary path: exact GT5u MTEQuantumChest / MTEDigitalChestBase internal bulk storage + output slot
@@ -177,24 +218,26 @@ public final class UnifiedStorageBridge {
             ItemStack mainProto = null;
             long mainTotal = 0L;
             try {
-                Method mGetItemStack = mte.getClass().getMethod("getItemStack");
-                Method mGetItemCount = mte.getClass().getMethod("getItemCount");
-                Object stObj = mGetItemStack.invoke(mte);
-                Object cntObj = mGetItemCount.invoke(mte);
-                if (stObj instanceof ItemStack && cntObj instanceof Number) {
-                    ItemStack st = (ItemStack) stObj;
-                    if (st.getItem() != null) {
-                        mainProto = st.copy();
-                        mainProto.stackSize = 1;
-                        mainTotal = Math.max(0L, ((Number) cntObj).longValue());
+                Method mGetItemStack = GtMachineInspector.ReflectionCache.findMethod(mteCls, "getItemStack");
+                Method mGetItemCount = GtMachineInspector.ReflectionCache.findMethod(mteCls, "getItemCount");
+                if (mGetItemStack != null && mGetItemCount != null) {
+                    Object stObj = mGetItemStack.invoke(mte);
+                    Object cntObj = mGetItemCount.invoke(mte);
+                    if (stObj instanceof ItemStack && cntObj instanceof Number) {
+                        ItemStack st = (ItemStack) stObj;
+                        if (st.getItem() != null) {
+                            mainProto = st.copy();
+                            mainProto.stackSize = 1;
+                            mainTotal = Math.max(0L, ((Number) cntObj).longValue());
+                        }
                     }
                 }
             } catch (Throwable ignored) {}
 
             // Also include mInventory[1] (getExtraItemStack / output slot) if present
             try {
-                Method mGetExtra = mte.getClass().getMethod("getExtraItemStack");
-                Object extraObj = mGetExtra.invoke(mte);
+                Method mGetExtra = GtMachineInspector.ReflectionCache.findMethod(mteCls, "getExtraItemStack");
+                Object extraObj = mGetExtra != null ? mGetExtra.invoke(mte) : null;
                 if (extraObj instanceof ItemStack) {
                     ItemStack extra = (ItemStack) extraObj;
                     if (extra.getItem() != null && extra.stackSize > 0) {
@@ -248,7 +291,8 @@ public final class UnifiedStorageBridge {
                 return (FluidStack) fs;
             }
             try {
-                Object fs2 = mte.getClass().getMethod("getFluid").invoke(mte);
+                Method mGetFluid = GtMachineInspector.ReflectionCache.findMethod(mte.getClass(), "getFluid");
+                Object fs2 = mGetFluid != null ? mGetFluid.invoke(mte) : null;
                 if (fs2 instanceof FluidStack && ((FluidStack) fs2).amount > 0) {
                     return (FluidStack) fs2;
                 }
@@ -263,11 +307,16 @@ public final class UnifiedStorageBridge {
 
     private static void initJabba() {
         if (jabbaInit) return;
-        jabbaInit = true;
-        try {
-            clsJabbaBarrel = Class.forName("mcp.mobius.betterbarrels.common.blocks.TileEntityBarrel");
-            mBarrelGetStorage = clsJabbaBarrel.getMethod("getStorage");
-        } catch (Throwable ignored) {}
+        synchronized (UnifiedStorageBridge.class) {
+            if (jabbaInit) return;
+            try {
+                clsJabbaBarrel = Class.forName("mcp.mobius.betterbarrels.common.blocks.TileEntityBarrel");
+                mBarrelGetStorage = clsJabbaBarrel.getMethod("getStorage");
+            } catch (Throwable ignored) {
+            } finally {
+                jabbaInit = true;
+            }
+        }
     }
 
     public static boolean isJabbaBarrel(TileEntity te) {
@@ -282,8 +331,10 @@ public final class UnifiedStorageBridge {
         try {
             Object storage = mBarrelGetStorage.invoke(te);
             if (storage == null) return null;
-            Method mGetItem = storage.getClass().getMethod("getItem");
-            Method mGetAmount = storage.getClass().getMethod("getAmount");
+            Class<?> stCls = storage.getClass();
+            Method mGetItem = GtMachineInspector.ReflectionCache.findMethod(stCls, "getItem");
+            Method mGetAmount = GtMachineInspector.ReflectionCache.findMethod(stCls, "getAmount");
+            if (mGetItem == null || mGetAmount == null) return null;
             ItemStack proto = (ItemStack) mGetItem.invoke(storage);
             int amount = (Integer) mGetAmount.invoke(storage);
             if (proto != null && proto.getItem() != null && amount > 0) {
@@ -299,38 +350,124 @@ public final class UnifiedStorageBridge {
 
     private static void initAe2() {
         if (ae2Init) return;
-        ae2Init = true;
-        try {
-            clsTileCableBus = Class.forName("appeng.tile.networking.TileCableBus");
-            mGetPart = clsTileCableBus.getMethod("getPart", ForgeDirection.class);
-            clsTileChest = Class.forName("appeng.tile.storage.TileChest");
-            clsContainerMonitorable = Class.forName("appeng.container.implementations.ContainerMEMonitorable");
+        synchronized (UnifiedStorageBridge.class) {
+            if (ae2Init) return;
             try {
-                clsGuiMonitorable = Class.forName("appeng.client.gui.implementations.GuiMEMonitorable");
-                fGuiRepo = clsGuiMonitorable.getDeclaredField("repo");
-                fGuiRepo.setAccessible(true);
+                clsTileCableBus = Class.forName("appeng.tile.networking.TileCableBus");
+                mGetPart = clsTileCableBus.getMethod("getPart", ForgeDirection.class);
+                clsTileChest = Class.forName("appeng.tile.storage.TileChest");
+                clsContainerMonitorable = Class.forName("appeng.container.implementations.ContainerMEMonitorable");
+                try {
+                    clsGuiMonitorable = Class.forName("appeng.client.gui.implementations.GuiMEMonitorable");
+                    fGuiRepo = clsGuiMonitorable.getDeclaredField("repo");
+                    fGuiRepo.setAccessible(true);
+                } catch (Throwable ignored) {}
+                try {
+                    clsPacketMonitorableAction = Class.forName("appeng.core.sync.packets.PacketMonitorableAction");
+                    clsMonitorableAction = Class.forName("appeng.helpers.MonitorableAction");
+                    ctorPacketMonitorableAction = clsPacketMonitorableAction.getConstructor(clsMonitorableAction, int.class);
+                } catch (Throwable ignored) {}
+                try {
+                    clsPacketPickBlock = Class.forName("appeng.core.sync.packets.PacketPickBlock");
+                    ctorPacketPickBlock = clsPacketPickBlock.getConstructor(ItemStack.class);
+                } catch (Throwable ignored) {}
+                try {
+                    clsGuiCraftAmount = Class.forName("appeng.client.gui.implementations.GuiCraftAmount");
+                } catch (Throwable ignored) {}
+                try {
+                    clsPacketInventoryAction = Class.forName("appeng.core.sync.packets.PacketInventoryAction");
+                    clsInventoryAction = Class.forName("appeng.helpers.InventoryAction");
+                    for (Constructor<?> c : clsPacketInventoryAction.getConstructors()) {
+                        Class<?>[] pt = c.getParameterTypes();
+                        if (pt.length == 3 && pt[0] == clsInventoryAction && (pt[2] == long.class || pt[2] == int.class)) {
+                            ctorPacketInventoryAction = c;
+                            packetInvActionThirdLong = (pt[2] == long.class);
+                            break;
+                        }
+                    }
+                    Class<?> netHandlerCls = Class.forName("appeng.core.sync.network.NetworkHandler");
+                    aeNetworkInstance = netHandlerCls.getField("instance").get(null);
+                    Class<?> aePacketCls = Class.forName("appeng.core.sync.AppEngPacket");
+                    mAeSendToServer = netHandlerCls.getMethod("sendToServer", aePacketCls);
+                } catch (Throwable ignored) {}
+                ae2Available = true;
+            } catch (Throwable ignored) {
+                ae2Available = false;
+            } finally {
+                ae2Init = true;
+            }
+        }
+    }
+
+    private static void initBaubles() {
+        if (baublesInit) return;
+        synchronized (UnifiedStorageBridge.class) {
+            if (baublesInit) return;
+            try {
+                Class<?> baublesApiCls = Class.forName("baubles.api.BaublesApi");
+                mGetBaubles = baublesApiCls.getMethod("getBaubles", net.minecraft.entity.player.EntityPlayer.class);
+            } catch (Throwable ignored) {
+                mGetBaubles = null;
+            } finally {
+                baublesInit = true;
+            }
+        }
+    }
+
+    private static void initAeWireless() {
+        if (aeWirelessInit) return;
+        synchronized (UnifiedStorageBridge.class) {
+            if (aeWirelessInit) return;
+            try {
+                Class<?> aeApiCls = Class.forName("appeng.api.AEApi");
+                Object api = aeApiCls.getMethod("instance").invoke(null);
+                Object regs = api.getClass().getMethod("registries").invoke(api);
+                aeWirelessRegistry = regs.getClass().getMethod("wireless").invoke(regs);
+                if (aeWirelessRegistry != null) {
+                    mIsWirelessTerminal = aeWirelessRegistry.getClass().getMethod("isWirelessTerminal", ItemStack.class);
+                    mGetWirelessTerminalHandler = aeWirelessRegistry.getClass().getMethod("getWirelessTerminalHandler", ItemStack.class);
+                }
             } catch (Throwable ignored) {}
             try {
-                clsPacketMonitorableAction = Class.forName("appeng.core.sync.packets.PacketMonitorableAction");
-                clsMonitorableAction = Class.forName("appeng.helpers.MonitorableAction");
+                clsIWirelessTermHandler = Class.forName("appeng.api.features.IWirelessTermHandler");
+                mIWirelessGetEncryptionKey = clsIWirelessTermHandler.getMethod("getEncryptionKey", ItemStack.class);
             } catch (Throwable ignored) {}
+            aeWirelessInit = true;
+        }
+    }
+
+    private static void initAeStorage() {
+        if (aeStorageInit) return;
+        synchronized (UnifiedStorageBridge.class) {
+            if (aeStorageInit) return;
             try {
-                clsPacketPickBlock = Class.forName("appeng.core.sync.packets.PacketPickBlock");
+                Class<?> aeApiCls = Class.forName("appeng.api.AEApi");
+                Object api = aeApiCls.getMethod("instance").invoke(null);
+                aeStorageRegistry = api.getClass().getMethod("storage").invoke(api);
+                if (aeStorageRegistry != null) {
+                    mCreateAeItemStack = aeStorageRegistry.getClass().getMethod("createItemStack", ItemStack.class);
+                }
             } catch (Throwable ignored) {}
+            aeStorageInit = true;
+        }
+    }
+
+    private static void initWct() {
+        if (wctInit) return;
+        synchronized (UnifiedStorageBridge.class) {
+            if (wctInit) return;
             try {
-                clsGuiCraftAmount = Class.forName("appeng.client.gui.implementations.GuiCraftAmount");
-            } catch (Throwable ignored) {}
-            try {
-                clsPacketInventoryAction = Class.forName("appeng.core.sync.packets.PacketInventoryAction");
-                clsInventoryAction = Class.forName("appeng.helpers.InventoryAction");
-                Class<?> netHandlerCls = Class.forName("appeng.core.sync.network.NetworkHandler");
-                aeNetworkInstance = netHandlerCls.getField("instance").get(null);
-                Class<?> aePacketCls = Class.forName("appeng.core.sync.AppEngPacket");
-                mAeSendToServer = netHandlerCls.getMethod("sendToServer", aePacketCls);
-            } catch (Throwable ignored) {}
-            ae2Available = true;
-        } catch (Throwable ignored) {
-            ae2Available = false;
+                Class<?> pktCls = Class.forName("net.p455w0rd.wirelesscraftingterminal.core.sync.packets.PacketOpenGui");
+                Class<?> baseCls = Class.forName("net.p455w0rd.wirelesscraftingterminal.core.sync.WCTPacket");
+                Class<?> netCls = Class.forName("net.p455w0rd.wirelesscraftingterminal.core.sync.network.NetworkHandler");
+                wctNetworkInstance = netCls.getField("instance").get(null);
+                ctorWctPacketOpenGui = pktCls.getConstructor(int.class);
+                mWctSendToServer = netCls.getMethod("sendToServer", baseCls);
+            } catch (Throwable ignored) {
+                wctNetworkInstance = null;
+            } finally {
+                wctInit = true;
+            }
         }
     }
 
@@ -339,16 +476,22 @@ public final class UnifiedStorageBridge {
         return ae2Available;
     }
 
-    /** Returns true if {@code stack} is a permanent carry utility (AE2 Wireless Terminal, Healing Axe, GT/IC2 Toolbox, or StructureLib Hologram Projector). */
+    /** Returns true if {@code stack} is a permanent carry utility (AE2 Wireless Terminal, Healing Axe, GT/IC2 Toolbox, Hologram Projector, or any Backpack/Bag/Pouch). */
     public static boolean isKeepUtilityItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         if (com.gtnhrts.projection.StructureLibBridge.isHologramProjector(stack)) return true;
-        String cls = stack.getItem().getClass().getName().toLowerCase(java.util.Locale.ROOT);
-        String reg = String.valueOf(net.minecraft.item.Item.itemRegistry.getNameForObject(stack.getItem())).toLowerCase(java.util.Locale.ROOT);
-        return cls.contains("wirelessterminal") || cls.contains("wirelesscraftingterminal")
+        if (com.gtnhrts.compat.BackpackStorageBridge.isAnyBackpackItem(stack)) return true;
+        net.minecraft.item.Item item = stack.getItem();
+        Boolean cached = KEEP_UTILITY_FAST_CACHE.get(item);
+        if (cached != null) return cached;
+        String cls = item.getClass().getName().toLowerCase(java.util.Locale.ROOT);
+        String reg = ItemKeyAdapter.getCachedRegistryId(item).toLowerCase(java.util.Locale.ROOT);
+        boolean match = cls.contains("wirelessterminal") || cls.contains("wirelesscraftingterminal")
                 || cls.contains("itemhealingaxe") || cls.contains("itemgttoolbox") || cls.contains("itemtoolbox")
                 || reg.contains("wirelessterminal") || reg.contains("defoliageaxe")
                 || reg.contains("gt.toolbox") || reg.contains("gt.item_toolbox") || reg.contains("itemtoolbox");
+        KEEP_UTILITY_FAST_CACHE.putIfAbsent(item, match);
+        return match;
     }
 
     /**
@@ -371,9 +514,9 @@ public final class UnifiedStorageBridge {
         if (player == null) return null;
         initAe2();
         if (!ae2Available) return null;
+        initBaubles();
+        if (mGetBaubles == null) return null;
         try {
-            Class<?> baublesApiCls = Class.forName("baubles.api.BaublesApi");
-            Method mGetBaubles = baublesApiCls.getMethod("getBaubles", net.minecraft.entity.player.EntityPlayer.class);
             Object invObj = mGetBaubles.invoke(null, player);
             if (invObj instanceof net.minecraft.inventory.IInventory) {
                 net.minecraft.inventory.IInventory baubles = (net.minecraft.inventory.IInventory) invObj;
@@ -405,29 +548,34 @@ public final class UnifiedStorageBridge {
 
     public static boolean isLinkedWirelessTerminal(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
-        try {
-            // 1. Official AE2 IWirelessTermRegistry check (covers AE2, WCT, AE2FC, Universal Wireless Terminals!)
-            Class<?> aeApiCls = Class.forName("appeng.api.AEApi");
-            Object api = aeApiCls.getMethod("instance").invoke(null);
-            Object regs = api.getClass().getMethod("registries").invoke(api);
-            Object wReg = regs.getClass().getMethod("wireless").invoke(regs);
-            boolean isW = (Boolean) wReg.getClass().getMethod("isWirelessTerminal", ItemStack.class).invoke(wReg, stack);
-            if (isW) {
-                Object handler = wReg.getClass().getMethod("getWirelessTerminalHandler", ItemStack.class).invoke(wReg, stack);
-                if (handler != null) {
-                    String key = (String) handler.getClass().getMethod("getEncryptionKey", ItemStack.class).invoke(handler, stack);
-                    if (key != null && !key.isEmpty()) return true;
+        initAeWireless();
+        if (aeWirelessRegistry != null && mIsWirelessTerminal != null && mGetWirelessTerminalHandler != null) {
+            try {
+                boolean isW = (Boolean) mIsWirelessTerminal.invoke(aeWirelessRegistry, stack);
+                if (isW) {
+                    Object handler = mGetWirelessTerminalHandler.invoke(aeWirelessRegistry, stack);
+                    if (handler != null) {
+                        Method mGetKey = (clsIWirelessTermHandler != null && clsIWirelessTermHandler.isInstance(handler))
+                                ? mIWirelessGetEncryptionKey
+                                : GtMachineInspector.ReflectionCache.findMethod(handler.getClass(), "getEncryptionKey", ItemStack.class);
+                        if (mGetKey != null) {
+                            String key = (String) mGetKey.invoke(handler, stack);
+                            if (key != null && !key.isEmpty()) return true;
+                        }
+                    }
                 }
-            }
-        } catch (Throwable ignored) {}
-        try {
-            Class<?> handlerCls = Class.forName("appeng.api.features.IWirelessTermHandler");
-            if (!handlerCls.isInstance(stack.getItem())) return false;
-            String key = (String) handlerCls.getMethod("getEncryptionKey", ItemStack.class).invoke(stack.getItem(), stack);
-            return key != null && !key.isEmpty();
-        } catch (Throwable ignored) {
-            return false;
+            } catch (Throwable ignored) {}
         }
+        if (clsIWirelessTermHandler != null && mIWirelessGetEncryptionKey != null
+                && clsIWirelessTermHandler.isInstance(stack.getItem())) {
+            try {
+                String key = (String) mIWirelessGetEncryptionKey.invoke(stack.getItem(), stack);
+                return key != null && !key.isEmpty();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 
     /**
@@ -438,14 +586,13 @@ public final class UnifiedStorageBridge {
     public static boolean sendAe2PickBlock(ItemStack prototype) {
         if (prototype == null || prototype.getItem() == null) return false;
         initAe2();
-        if (!ae2Available || clsPacketPickBlock == null || aeNetworkInstance == null || mAeSendToServer == null) {
+        if (!ae2Available || ctorPacketPickBlock == null || aeNetworkInstance == null || mAeSendToServer == null) {
             return false;
         }
         try {
             ItemStack single = prototype.copy();
             single.stackSize = 1;
-            Constructor<?> ctor = clsPacketPickBlock.getConstructor(ItemStack.class);
-            Object pkt = ctor.newInstance(single);
+            Object pkt = ctorPacketPickBlock.newInstance(single);
             mAeSendToServer.invoke(aeNetworkInstance, pkt);
             return true;
         } catch (Throwable t) {
@@ -456,7 +603,7 @@ public final class UnifiedStorageBridge {
 
     public static boolean isAe2PickBlockSupported() {
         initAe2();
-        return ae2Available && clsPacketPickBlock != null && aeNetworkInstance != null && mAeSendToServer != null;
+        return ae2Available && ctorPacketPickBlock != null && aeNetworkInstance != null && mAeSendToServer != null;
     }
 
     public static boolean isAe2CraftAmountScreen(GuiScreen screen) {
@@ -502,14 +649,13 @@ public final class UnifiedStorageBridge {
     }
 
     private static boolean trySendWctOpenGuiPacket() {
+        initWct();
+        if (wctNetworkInstance == null || ctorWctPacketOpenGui == null || mWctSendToServer == null) {
+            return false;
+        }
         try {
-            Class<?> pktCls = Class.forName("net.p455w0rd.wirelesscraftingterminal.core.sync.packets.PacketOpenGui");
-            Class<?> baseCls = Class.forName("net.p455w0rd.wirelesscraftingterminal.core.sync.WCTPacket");
-            Class<?> netCls = Class.forName("net.p455w0rd.wirelesscraftingterminal.core.sync.network.NetworkHandler");
-            Object inst = netCls.getField("instance").get(null);
-            if (inst == null) return false;
-            Object pkt = pktCls.getConstructor(int.class).newInstance(0);
-            netCls.getMethod("sendToServer", baseCls).invoke(inst, pkt);
+            Object pkt = ctorWctPacketOpenGui.newInstance(0);
+            mWctSendToServer.invoke(wctNetworkInstance, pkt);
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -553,6 +699,40 @@ public final class UnifiedStorageBridge {
         return ae2Available && clsContainerMonitorable != null && clsContainerMonitorable.isInstance(open);
     }
 
+    private static Iterable<?> readAeRepoList(Object repo) {
+        if (repo == null) return null;
+        Class<?> repoCls = repo.getClass();
+        for (String fn : REPO_LIST_FIELD_NAMES) {
+            Field f = GtMachineInspector.ReflectionCache.findField(repoCls, fn);
+            if (f != null) {
+                try {
+                    Object val = f.get(repo);
+                    if (val instanceof Iterable) {
+                        return (Iterable<?>) val;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static Method findSetTargetStackMethod(Class<?> containerCls) {
+        MethodHolder cached = SET_TARGET_STACK_CACHE.get(containerCls);
+        if (cached != null) return cached.method;
+        Method resolved = null;
+        try {
+            for (Method m : containerCls.getMethods()) {
+                if ("setTargetStack".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                    m.setAccessible(true);
+                    resolved = m;
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {}
+        SET_TARGET_STACK_CACHE.putIfAbsent(containerCls, resolved != null ? new MethodHolder(resolved) : MethodHolder.MISSING);
+        return resolved;
+    }
+
     /**
      * Pure-client ME Network storage reader from the active AE2 {@code GuiMEMonitorable}'s live {@code ItemRepo}
      * (supports both visible GUI and headless RTS {@code BuilderScreen} mode).
@@ -578,28 +758,25 @@ public final class UnifiedStorageBridge {
         }
         try {
             Object repo = fGuiRepo.get(gui);
-            if (repo == null) return Collections.emptyList();
-            // ItemRepo exposes getList() or view field (List<IAEItemStack>)
-            Iterable<?> list = null;
-            for (String fn : new String[]{"list", "view"}) {
-                try {
-                    Field f = repo.getClass().getDeclaredField(fn);
-                    f.setAccessible(true);
-                    Object val = f.get(repo);
-                    if (val instanceof Iterable) {
-                        list = (Iterable<?>) val;
-                        break;
-                    }
-                } catch (NoSuchFieldException ignored) {}
-            }
+            Iterable<?> list = readAeRepoList(repo);
             if (list == null) return Collections.emptyList();
 
             List<StoredEntry> out = new ArrayList<>();
+            Class<?> lastAeCls = null;
+            Method mGetStackSize = null;
+            Method mGetItemStack = null;
             for (Object aeStack : list) {
                 if (aeStack == null) continue;
-                long qty = ((Number) aeStack.getClass().getMethod("getStackSize").invoke(aeStack)).longValue();
+                Class<?> aeCls = aeStack.getClass();
+                if (aeCls != lastAeCls) {
+                    lastAeCls = aeCls;
+                    mGetStackSize = GtMachineInspector.ReflectionCache.findMethod(aeCls, "getStackSize");
+                    mGetItemStack = GtMachineInspector.ReflectionCache.findMethod(aeCls, "getItemStack");
+                }
+                if (mGetStackSize == null || mGetItemStack == null) continue;
+                long qty = ((Number) mGetStackSize.invoke(aeStack)).longValue();
                 if (qty <= 0L) continue;
-                ItemStack mcStack = (ItemStack) aeStack.getClass().getMethod("getItemStack").invoke(aeStack);
+                ItemStack mcStack = (ItemStack) mGetItemStack.invoke(aeStack);
                 if (mcStack != null && mcStack.getItem() != null) {
                     mcStack.stackSize = 1;
                     out.add(new StoredEntry(mcStack, (int) Math.min(MAX_SAFE_READ_COUNT, qty)));
@@ -613,8 +790,8 @@ public final class UnifiedStorageBridge {
 
     /**
      * Pure-client ME Terminal withdrawal: sets {@code ContainerMEMonitorable}'s target AE stack (or matches
-     * from server/client repo) and sends AE2's official {@code PacketInventoryAction(SHIFT_CLICK)} to extract
-     * directly into the player's inventory without requiring a visible GUI!
+     * from client repo) and sends AE2's official {@code PacketMonitorableAction} / {@code PacketInventoryAction}
+     * to extract directly into the player's inventory without requiring a visible GUI!
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static boolean tryWithdrawFromOpenAe2Terminal(Minecraft mc, Container open, ItemKey wanted, boolean fullStack) {
@@ -625,45 +802,30 @@ public final class UnifiedStorageBridge {
             return false;
         }
         try {
-            // Find matching IAEItemStack from open Container's client monitor or current GuiMEMonitorable repo
             Object targetAeStack = findAeStackInOpenMonitorable(mc, open, wanted);
             if (targetAeStack == null) return false;
 
-            // Set ContainerMEMonitorable.setTargetStack(IAEStack) — sends PacketCompressedNBT to server!
-            for (Method m : open.getClass().getMethods()) {
-                if ("setTargetStack".equals(m.getName()) && m.getParameterTypes().length == 1) {
-                    m.invoke(open, targetAeStack);
-                    break;
-                }
+            Method mSetTarget = findSetTargetStackMethod(open.getClass());
+            if (mSetTarget != null) {
+                mSetTarget.invoke(open, targetAeStack);
             }
 
             // Bug #79 (GTNH 2.9.0 AE2 rv3-beta-1095-GTNH): ME Terminal withdrawal uses PacketMonitorableAction(MonitorableAction, int)!
-            if (clsPacketMonitorableAction != null && clsMonitorableAction != null) {
+            if (ctorPacketMonitorableAction != null && clsMonitorableAction != null) {
                 Object actionEnum = Enum.valueOf((Class<Enum>) clsMonitorableAction,
                         fullStack ? "SHIFT_CLICK" : "PICKUP_SINGLE");
-                Constructor<?> mCtor = clsPacketMonitorableAction.getConstructor(clsMonitorableAction, int.class);
-                Object pkt = mCtor.newInstance(actionEnum, 0);
+                Object pkt = ctorPacketMonitorableAction.newInstance(actionEnum, 0);
                 mAeSendToServer.invoke(aeNetworkInstance, pkt);
                 return true;
             }
 
             // Legacy AE2 fallback (PacketInventoryAction with valid InventoryAction enum constants)
-            if (clsPacketInventoryAction == null || clsInventoryAction == null) return false;
+            if (ctorPacketInventoryAction == null || clsInventoryAction == null) return false;
             Object actionEnum = Enum.valueOf((Class<Enum>) clsInventoryAction,
                     fullStack ? "SHIFT_CLICK" : "PICKUP_OR_SET_DOWN");
-            Constructor<?> ctor = null;
-            for (Constructor<?> c : clsPacketInventoryAction.getConstructors()) {
-                Class<?>[] pt = c.getParameterTypes();
-                if (pt.length == 3 && pt[0] == clsInventoryAction && (pt[2] == long.class || pt[2] == int.class)) {
-                    ctor = c;
-                    break;
-                }
-            }
-            if (ctor == null) return false;
-            Class<?>[] pt = ctor.getParameterTypes();
-            Object pkt = (pt[2] == long.class)
-                    ? ctor.newInstance(actionEnum, -1, 0L)
-                    : ctor.newInstance(actionEnum, -1, 0);
+            Object pkt = packetInvActionThirdLong
+                    ? ctorPacketInventoryAction.newInstance(actionEnum, -1, 0L)
+                    : ctorPacketInventoryAction.newInstance(actionEnum, -1, 0);
             mAeSendToServer.invoke(aeNetworkInstance, pkt);
             return true;
         } catch (Throwable t) {
@@ -682,42 +844,38 @@ public final class UnifiedStorageBridge {
             if (screen != null && clsGuiMonitorable != null && clsGuiMonitorable.isInstance(screen) && fGuiRepo != null) {
                 try {
                     Object repo = fGuiRepo.get(screen);
-                    if (repo != null) {
-                        for (String fn : new String[]{"list", "view"}) {
-                            try {
-                                Field f = repo.getClass().getDeclaredField(fn);
-                                f.setAccessible(true);
-                                Object val = f.get(repo);
-                                if (val instanceof Iterable) {
-                                    for (Object aeStack : (Iterable<?>) val) {
-                                        if (matchesAeStack(aeStack, wanted)) return aeStack;
-                                    }
-                                }
-                            } catch (NoSuchFieldException ignored) {}
+                    Iterable<?> list = readAeRepoList(repo);
+                    if (list != null) {
+                        for (Object aeStack : list) {
+                            if (matchesAeStack(aeStack, wanted)) return aeStack;
                         }
                     }
                 } catch (Throwable ignored) {}
             }
         }
         // 2. Fallback: construct AEItemStack directly via AEApi.instance().storage().createItemStack(...)
-        try {
-            ItemStack mcProto = ItemKeyAdapter.toStack(wanted);
-            if (mcProto != null) {
-                Class<?> aeApiCls = Class.forName("appeng.api.AEApi");
-                Object api = aeApiCls.getMethod("instance").invoke(null);
-                Object storage = api.getClass().getMethod("storage").invoke(api);
-                return storage.getClass().getMethod("createItemStack", ItemStack.class).invoke(storage, mcProto);
-            }
-        } catch (Throwable ignored) {}
+        initAeStorage();
+        if (aeStorageRegistry != null && mCreateAeItemStack != null) {
+            try {
+                ItemStack mcProto = ItemKeyAdapter.toStack(wanted);
+                if (mcProto != null) {
+                    return mCreateAeItemStack.invoke(aeStorageRegistry, mcProto);
+                }
+            } catch (Throwable ignored) {}
+        }
         return null;
     }
 
     private static boolean matchesAeStack(Object aeStack, ItemKey wanted) {
         if (aeStack == null) return false;
         try {
-            long qty = ((Number) aeStack.getClass().getMethod("getStackSize").invoke(aeStack)).longValue();
+            Class<?> aeCls = aeStack.getClass();
+            Method mGetStackSize = GtMachineInspector.ReflectionCache.findMethod(aeCls, "getStackSize");
+            Method mGetItemStack = GtMachineInspector.ReflectionCache.findMethod(aeCls, "getItemStack");
+            if (mGetStackSize == null || mGetItemStack == null) return false;
+            long qty = ((Number) mGetStackSize.invoke(aeStack)).longValue();
             if (qty <= 0L) return false;
-            ItemStack mcStack = (ItemStack) aeStack.getClass().getMethod("getItemStack").invoke(aeStack);
+            ItemStack mcStack = (ItemStack) mGetItemStack.invoke(aeStack);
             return mcStack != null && ItemKeyAdapter.stackMatches(mcStack, wanted);
         } catch (Throwable ignored) {
             return false;

@@ -165,6 +165,142 @@ public final class TinkersRecipeBridge {
     private static Method mSendToServer;
     private static Constructor<?> ctorPatternTablePacket;
 
+    /** Pure-Java descriptor of a Tinkers' Construct Smeltery alloy reaction (lowercase fluid names). */
+    public static final class AlloyReactionRule {
+        public final String outputFluid;
+        public final java.util.Set<String> inputFluids;
+
+        public AlloyReactionRule(String outputFluid, Collection<String> inputFluids) {
+            this.outputFluid = normalizeSmelteryFluidName(outputFluid);
+            java.util.Set<String> norm = new java.util.LinkedHashSet<>();
+            if (inputFluids != null) {
+                for (String f : inputFluids) {
+                    String nf = normalizeSmelteryFluidName(f);
+                    if (!nf.isEmpty()) {
+                        norm.add(nf);
+                    }
+                }
+            }
+            this.inputFluids = Collections.unmodifiableSet(norm);
+        }
+    }
+
+    /** Custom non-ToolMaterial Tinkers' Construct weapon/bow part categories. */
+    public enum SpecialPartKind {
+        NONE,
+        BOWSTRING,
+        FLETCHING,
+        ARROW_SHAFT
+    }
+
+    /** Cheap non-metal Part Builder template material IDs safe to consume when creating a Cast (Stone, Wood, Flint, Cactus, Bone, Netherrack, Paper). */
+    public static final int[] SAFE_CAST_TEMPLATE_MATERIAL_IDS = new int[]{1, 0, 3, 4, 5, 6, 9};
+
+    private static final List<AlloyReactionRule> FALLBACK_ALLOY_RULES = Collections.unmodifiableList(java.util.Arrays.asList(
+            new AlloyReactionRule("molten.bronze", java.util.Arrays.asList("molten.copper", "molten.tin")),
+            new AlloyReactionRule("bronze.molten", java.util.Arrays.asList("copper.molten", "tin.molten")),
+            new AlloyReactionRule("molten.brass", java.util.Arrays.asList("molten.copper", "molten.zinc")),
+            new AlloyReactionRule("brass.molten", java.util.Arrays.asList("copper.molten", "zinc.molten")),
+            new AlloyReactionRule("molten.aluminumbrass", java.util.Arrays.asList("molten.copper", "molten.aluminium")),
+            new AlloyReactionRule("molten.aluminumbrass", java.util.Arrays.asList("molten.copper", "molten.aluminum")),
+            new AlloyReactionRule("aluminumbrass.molten", java.util.Arrays.asList("copper.molten", "aluminum.molten")),
+            new AlloyReactionRule("molten.manyullyn", java.util.Arrays.asList("molten.cobalt", "molten.ardite")),
+            new AlloyReactionRule("manyullyn.molten", java.util.Arrays.asList("cobalt.molten", "ardite.molten")),
+            new AlloyReactionRule("molten.invar", java.util.Arrays.asList("molten.iron", "molten.nickel")),
+            new AlloyReactionRule("invar.molten", java.util.Arrays.asList("iron.molten", "nickel.molten")),
+            new AlloyReactionRule("molten.electrum", java.util.Arrays.asList("molten.gold", "molten.silver")),
+            new AlloyReactionRule("electrum.molten", java.util.Arrays.asList("gold.molten", "silver.molten")),
+            new AlloyReactionRule("molten.solderingalloy", java.util.Arrays.asList("molten.lead", "molten.tin")),
+            new AlloyReactionRule("molten.alumite", java.util.Arrays.asList("molten.aluminium", "molten.iron", "molten.obsidian")),
+            new AlloyReactionRule("molten.alumite", java.util.Arrays.asList("molten.aluminum", "molten.iron", "molten.obsidian")),
+            new AlloyReactionRule("alumite.molten", java.util.Arrays.asList("aluminum.molten", "iron.molten", "obsidian.molten")),
+            new AlloyReactionRule("molten.pigiron", java.util.Arrays.asList("molten.iron", "emerald.liquid", "blood")),
+            new AlloyReactionRule("pigiron.molten", java.util.Arrays.asList("iron.molten", "emerald.liquid", "blood"))
+    ));
+
+    public static String normalizeSmelteryFluidName(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.startsWith(ItemKey.SMELTERY_FLUID_PREFIX)) {
+            s = s.substring(ItemKey.SMELTERY_FLUID_PREFIX.length()).trim();
+        } else if (s.startsWith(ItemKey.FLUID_PREFIX)) {
+            s = s.substring(ItemKey.FLUID_PREFIX.length()).trim();
+        }
+        return s;
+    }
+
+    /**
+     * Pure-Java reactive-alloy detector: returns the unwanted alloy fluid name that would form in the Smeltery
+     * if {@code candidateFluid} enters a tank already containing {@code existingFluids}, or {@code null} if safe
+     * (including when the formed alloy matches {@code allowedAlloyOutput} and no other unwanted alloy forms).
+     */
+    public static String findReactingAlloyOutput(Collection<AlloyReactionRule> rules,
+                                                 Collection<String> existingFluids,
+                                                 String candidateFluid,
+                                                 String allowedAlloyOutput) {
+        if (rules == null || rules.isEmpty() || existingFluids == null || existingFluids.isEmpty()) {
+            return null;
+        }
+        String cand = normalizeSmelteryFluidName(candidateFluid);
+        if (cand.isEmpty()) return null;
+        String allowed = normalizeSmelteryFluidName(allowedAlloyOutput);
+
+        java.util.Set<String> tankSet = new java.util.HashSet<>();
+        for (String ef : existingFluids) {
+            String nf = normalizeSmelteryFluidName(ef);
+            if (!nf.isEmpty()) {
+                tankSet.add(nf);
+            }
+        }
+        if (tankSet.isEmpty()) return null;
+        tankSet.add(cand);
+        if (tankSet.size() < 2) return null;
+
+        for (AlloyReactionRule rule : rules) {
+            if (rule == null || rule.inputFluids.size() < 2) continue;
+            if (!rule.inputFluids.contains(cand)) continue;
+            if (!tankSet.containsAll(rule.inputFluids)) continue;
+            if (!allowed.isEmpty() && rule.outputFluid.equals(allowed)) {
+                // Also verify the newly formed alloy itself doesn't chain-react with another residual fluid in tankSet!
+                java.util.Set<String> afterAlloy = new java.util.HashSet<>(tankSet);
+                afterAlloy.add(rule.outputFluid);
+                for (AlloyReactionRule chain : rules) {
+                    if (chain == null || chain.inputFluids.size() < 2) continue;
+                    if (!chain.inputFluids.contains(rule.outputFluid)) continue;
+                    if (afterAlloy.containsAll(chain.inputFluids) && !chain.outputFluid.equals(allowed)) {
+                        return chain.outputFluid;
+                    }
+                }
+                continue;
+            }
+            return rule.outputFluid;
+        }
+        return null;
+    }
+
+    public static boolean wouldFluidsReactInSmeltery(Collection<AlloyReactionRule> rules,
+                                                     Collection<String> existingFluids,
+                                                     String candidateFluid,
+                                                     String allowedAlloyOutput) {
+        return findReactingAlloyOutput(rules, existingFluids, candidateFluid, allowedAlloyOutput) != null;
+    }
+
+    public static String findReactingAlloyInSmeltery(Collection<String> existingFluids,
+                                                     String candidateFluid,
+                                                     String allowedAlloyOutput) {
+        TinkersIndexSnapshot snap = isSmelteryAvailable() ? requireSnapshot() : indexSnapshot;
+        Collection<AlloyReactionRule> rules = (snap != null && !snap.unmodAlloyReactions.isEmpty())
+                ? snap.unmodAlloyReactions
+                : FALLBACK_ALLOY_RULES;
+        return findReactingAlloyOutput(rules, existingFluids, candidateFluid, allowedAlloyOutput);
+    }
+
+    public static boolean wouldFluidsReactInSmeltery(Collection<String> existingFluids,
+                                                     String candidateFluid,
+                                                     String allowedAlloyOutput) {
+        return findReactingAlloyInSmeltery(existingFluids, candidateFluid, allowedAlloyOutput) != null;
+    }
+
     /**
      * Immutable-after-publish index snapshot built off-thread and published atomically via {@code volatile}.
      * Guarantees zero partial-map visibility and zero lock contention on UI render frames.
@@ -184,6 +320,7 @@ public final class TinkersRecipeBridge {
         final List<RecipeStep> allSmelteryAlloyRecipes = new ArrayList<>();
         final List<RecipeStep> allCastingTableRecipes = new ArrayList<>();
         final List<RecipeStep> allCastingBasinRecipes = new ArrayList<>();
+        final List<AlloyReactionRule> alloyReactions = new ArrayList<>();
         final List<ToolSpec> cachedTools = new ArrayList<>();
         final Map<String, ToolSpec> toolsByRegistryId = new HashMap<>();
         final List<MaterialSpec> cachedMaterials = new ArrayList<>();
@@ -195,6 +332,7 @@ public final class TinkersRecipeBridge {
         List<RecipeStep> unmodSmelteryAlloy = Collections.emptyList();
         List<RecipeStep> unmodCastingTable = Collections.emptyList();
         List<RecipeStep> unmodCastingBasin = Collections.emptyList();
+        List<AlloyReactionRule> unmodAlloyReactions = Collections.emptyList();
         List<ToolSpec> unmodTools = Collections.emptyList();
         List<MaterialSpec> unmodMaterials = Collections.emptyList();
 
@@ -209,6 +347,7 @@ public final class TinkersRecipeBridge {
             unmodSmelteryAlloy = Collections.unmodifiableList(allSmelteryAlloyRecipes);
             unmodCastingTable = Collections.unmodifiableList(allCastingTableRecipes);
             unmodCastingBasin = Collections.unmodifiableList(allCastingBasinRecipes);
+            unmodAlloyReactions = Collections.unmodifiableList(alloyReactions);
             unmodTools = Collections.unmodifiableList(cachedTools);
             unmodMaterials = Collections.unmodifiableList(cachedMaterials);
         }
@@ -216,6 +355,7 @@ public final class TinkersRecipeBridge {
 
     private static final Object INDEX_LOCK = new Object();
     private static volatile TinkersIndexSnapshot indexSnapshot;
+    private static volatile long lastIndexFailMs;
 
     public static boolean isAvailable() {
         if (reflectChecked) return available;
@@ -362,36 +502,57 @@ public final class TinkersRecipeBridge {
     public static void clearCache() {
         synchronized (INDEX_LOCK) {
             indexSnapshot = null;
+            lastIndexFailMs = 0L;
+        }
+    }
+
+    /**
+     * Pure-Java safe index builder wrapper: returns {@code null} whenever {@code builder} throws,
+     * guaranteeing a half-populated snapshot is NEVER frozen or published to {@code indexSnapshot}.
+     */
+    public static <T> T buildSnapshotOrNullOnError(java.util.concurrent.Callable<T> builder) {
+        if (builder == null) return null;
+        try {
+            return builder.call();
+        } catch (Throwable t) {
+            GtnhRtsMod.LOG.warn("Error indexing Tinkers' Construct recipes (will retry cleanly): {}", t.toString());
+            return null;
         }
     }
 
     public static void ensureIndexed() {
         if (indexSnapshot != null || !isAvailable()) return;
+        long now = System.currentTimeMillis();
+        if (lastIndexFailMs > 0L && (now - lastIndexFailMs) < 5000L) return;
         synchronized (INDEX_LOCK) {
             if (indexSnapshot != null || !isAvailable()) return;
-            long t0 = System.currentTimeMillis();
-            TinkersIndexSnapshot snap = new TinkersIndexSnapshot();
-            try {
+            long nowLocked = System.currentTimeMillis();
+            if (lastIndexFailMs > 0L && (nowLocked - lastIndexFailMs) < 5000L) return;
+            long t0 = nowLocked;
+            TinkersIndexSnapshot built = buildSnapshotOrNullOnError(() -> {
+                TinkersIndexSnapshot snap = new TinkersIndexSnapshot();
                 indexToolsAndMaterials(snap);
                 indexStencilAndPartBuilderRecipes(snap);
                 if (smelteryAvailable) {
                     indexSmelteryAndCastingRecipes(snap);
                 }
                 snap.freeze();
-                indexSnapshot = snap;
+                return snap;
+            });
+            if (built != null) {
+                lastIndexFailMs = 0L;
+                indexSnapshot = built;
                 long elapsed = System.currentTimeMillis() - t0;
                 GtnhRtsMod.LOG.info("Indexed Tinkers' Construct in {}ms on {} ({} tools, {} materials, {} stencil, {} part-builder, {} melt, {} alloy, {} table-cast, {} basin-cast).",
                         elapsed, Thread.currentThread().getName(),
-                        snap.cachedTools.size(), snap.cachedMaterials.size(),
-                        snap.allStencilRecipes.size(), snap.allPartBuilderRecipes.size(),
-                        snap.allSmelteryMeltRecipes.size(), snap.allSmelteryAlloyRecipes.size(),
-                        snap.allCastingTableRecipes.size(), snap.allCastingBasinRecipes.size());
+                        built.cachedTools.size(), built.cachedMaterials.size(),
+                        built.allStencilRecipes.size(), built.allPartBuilderRecipes.size(),
+                        built.allSmelteryMeltRecipes.size(), built.allSmelteryAlloyRecipes.size(),
+                        built.allCastingTableRecipes.size(), built.allCastingBasinRecipes.size());
                 com.gtnhrts.core.ClientWarmupManager.logPerf("tinkers_catalog", elapsed,
-                        "tools=" + snap.cachedTools.size() + " materials=" + snap.cachedMaterials.size());
-            } catch (Throwable t) {
-                snap.freeze();
-                indexSnapshot = snap;
-                GtnhRtsMod.LOG.warn("Error indexing Tinkers' Construct recipes: {}", t.toString());
+                        "tools=" + built.cachedTools.size() + " materials=" + built.cachedMaterials.size());
+            } else {
+                lastIndexFailMs = System.currentTimeMillis();
             }
         }
     }
@@ -731,14 +892,77 @@ public final class TinkersRecipeBridge {
         }
     }
 
-    private static int partTemplateMaterialRank(int meta) {
+    public static int partTemplateMaterialRank(int meta) {
         if (meta == 1) return 0; // Stone (Cobblestone) — best cast template!
         if (meta == 0) return 1; // Wood
         if (meta == 3) return 2; // Flint
-        if (meta == 5) return 3; // Bone
-        if (meta == 4) return 4; // Cactus
-        if (meta == 9) return 5; // Paper
+        if (meta == 4) return 3; // Cactus
+        if (meta == 5) return 4; // Bone
+        if (meta == 6) return 5; // Netherrack
+        if (meta == 9) return 6; // Paper
         return 10 + Math.max(0, meta);
+    }
+
+    public static boolean isSafeCastTemplateMaterialId(int meta) {
+        for (int id : SAFE_CAST_TEMPLATE_MATERIAL_IDS) {
+            if (id == meta) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Orders ONLY cheap non-metal template material IDs ({@code Stone=1, Wood=0, Flint=3, Cactus=4, Bone=5, Netherrack=6, Paper=9})
+     * by {@link #partTemplateMaterialRank(int)}, prioritizing any metas craftable in the Part Builder first when known.
+     */
+    public static List<Integer> orderSafeCastTemplateMaterialIds(Collection<Integer> craftablePartBuilderMetas) {
+        List<Integer> primary = new ArrayList<>(SAFE_CAST_TEMPLATE_MATERIAL_IDS.length);
+        List<Integer> secondary = new ArrayList<>(SAFE_CAST_TEMPLATE_MATERIAL_IDS.length);
+        boolean hasCraftableFilter = craftablePartBuilderMetas != null && !craftablePartBuilderMetas.isEmpty();
+        for (int id : SAFE_CAST_TEMPLATE_MATERIAL_IDS) {
+            if (!hasCraftableFilter || craftablePartBuilderMetas.contains(id)) {
+                primary.add(id);
+            } else {
+                secondary.add(id);
+            }
+        }
+        primary.sort(Comparator.comparingInt(TinkersRecipeBridge::partTemplateMaterialRank));
+        secondary.sort(Comparator.comparingInt(TinkersRecipeBridge::partTemplateMaterialRank));
+        List<Integer> ordered = new ArrayList<>(SAFE_CAST_TEMPLATE_MATERIAL_IDS.length);
+        ordered.addAll(primary);
+        ordered.addAll(secondary);
+        return ordered;
+    }
+
+    /**
+     * Pure-Java helper constructing a safe {@link IngredientSpec} for a consumed tool-part cast template
+     * that NEVER uses {@link ItemKey#WILDCARD_META} and NEVER incinerates Cobalt/Manyullyn/metal tool parts.
+     */
+    public static IngredientSpec buildSafeConsumedPartCastSpec(String partRegistryId,
+                                                               String baseDisplayName,
+                                                               int count,
+                                                               Collection<Integer> craftablePartBuilderMetas) {
+        List<Integer> orderedIds = orderSafeCastTemplateMaterialIds(craftablePartBuilderMetas);
+        List<ItemKey> safeAlts = new ArrayList<>(orderedIds.size());
+        String label = (baseDisplayName != null && !baseDisplayName.isEmpty()) ? baseDisplayName : partRegistryId;
+        for (int matId : orderedIds) {
+            safeAlts.add(ItemKey.of(partRegistryId, matId, label));
+        }
+        return IngredientSpec.consumedAny(safeAlts, Math.max(1, count), label);
+    }
+
+    private static boolean isToolPartItem(TinkersIndexSnapshot snap, Item item, String regId) {
+        if (item == null) return false;
+        if (clsIToolPart != null && clsIToolPart.isInstance(item)) return true;
+        if (snap != null) {
+            if (regId != null && snap.partBuilderByItem.containsKey(regId)) return true;
+            for (ToolSpec ts : snap.cachedTools) {
+                if (ts.headItem == item || ts.handleItem == item
+                        || ts.accessoryItem == item || ts.extraItem == item) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void indexSmelteryAndCastingRecipes(TinkersIndexSnapshot snap) throws Exception {
@@ -816,6 +1040,7 @@ public final class TinkersRecipeBridge {
                 ItemKey outKey = ItemKeyAdapter.fromSmelteryFluid(result);
                 if (outKey == null) continue;
                 List<IngredientSpec> inputs = new ArrayList<>(mixers.size());
+                List<String> mixerFluidNames = new ArrayList<>(mixers.size());
                 boolean ok = true;
                 for (FluidStack m : mixers) {
                     if (m == null || m.getFluid() == null || m.amount <= 0) {
@@ -828,8 +1053,16 @@ public final class TinkersRecipeBridge {
                         break;
                     }
                     inputs.add(IngredientSpec.consumed(mk, m.amount));
+                    String mf = mk.getSmelteryFluidName();
+                    if (mf != null && !mf.isEmpty()) {
+                        mixerFluidNames.add(mf);
+                    }
                 }
                 if (!ok || inputs.isEmpty()) continue;
+
+                if (mixerFluidNames.size() >= 2) {
+                    snap.alloyReactions.add(new AlloyReactionRule(outKey.getSmelteryFluidName(), mixerFluidNames));
+                }
 
                 RecipeStep step = new RecipeStep(
                         "tic_alloy:" + (alloyIdx++) + ":" + outKey.getSmelteryFluidName(),
@@ -891,13 +1124,43 @@ public final class TinkersRecipeBridge {
             if (castStack != null && castStack.getItem() != null) {
                 ItemKey castKey = ItemKeyAdapter.fromStack(castStack);
                 if (castKey == null) continue;
-                if (castStack.getItemDamage() == Short.MAX_VALUE && castKey.meta != ItemKey.WILDCARD_META) {
-                    castKey = new ItemKey(castKey.registryId, ItemKey.WILDCARD_META, castKey.displayName, castKey.oreTags);
-                }
-                if (consumeCast) {
-                    inputs.add(IngredientSpec.consumed(castKey, Math.max(1, castStack.stackSize)));
+                int reqCount = Math.max(1, castStack.stackSize);
+                if (consumeCast
+                        && castStack.getItemDamage() == Short.MAX_VALUE
+                        && isToolPartItem(snap, castStack.getItem(), castKey.registryId)) {
+                    // NEVER use WILDCARD_META on consumed tool-part templates — strictly restrict to cheap
+                    // non-metal Part Builder template IDs (Stone/Wood/Flint/Cactus/Bone/Netherrack/Paper)
+                    // so Cobalt/Manyullyn/metal tool parts in inventory/storage are NEVER incinerated!
+                    java.util.Set<Integer> pbMetas = new java.util.HashSet<>();
+                    List<RecipeStep> pbList = snap.partBuilderByItem.get(castKey.registryId);
+                    if (pbList != null) {
+                        for (RecipeStep pbStep : pbList) {
+                            if (pbStep.primaryOutput != null && isSafeCastTemplateMaterialId(pbStep.primaryOutput.meta)) {
+                                pbMetas.add(pbStep.primaryOutput.meta);
+                            }
+                        }
+                    }
+                    List<Integer> orderedSafeIds = orderSafeCastTemplateMaterialIds(pbMetas);
+                    List<ItemKey> safeAlts = new ArrayList<>(orderedSafeIds.size());
+                    for (int matId : orderedSafeIds) {
+                        ItemKey concreteKey = ItemKeyAdapter.fromStack(new ItemStack(castStack.getItem(), 1, matId));
+                        if (concreteKey == null || concreteKey.meta == ItemKey.WILDCARD_META) {
+                            concreteKey = new ItemKey(castKey.registryId, matId, castKey.displayName, castKey.oreTags);
+                        }
+                        if (!safeAlts.contains(concreteKey)) {
+                            safeAlts.add(concreteKey);
+                        }
+                    }
+                    inputs.add(IngredientSpec.consumedAny(safeAlts, reqCount, castKey.displayName));
                 } else {
-                    inputs.add(IngredientSpec.nonConsumedCatalyst(castKey));
+                    if (castStack.getItemDamage() == Short.MAX_VALUE && castKey.meta != ItemKey.WILDCARD_META) {
+                        castKey = new ItemKey(castKey.registryId, ItemKey.WILDCARD_META, castKey.displayName, castKey.oreTags);
+                    }
+                    if (consumeCast) {
+                        inputs.add(IngredientSpec.consumed(castKey, reqCount));
+                    } else {
+                        inputs.add(IngredientSpec.nonConsumedCatalyst(castKey));
+                    }
                 }
             }
 
@@ -922,9 +1185,15 @@ public final class TinkersRecipeBridge {
         // Prefer reusable Metal Casts (!consumeCast -> nonConsumed catalyst) before single-use consumed casts
         Comparator<RecipeStep> castPref = Comparator
                 .comparingInt((RecipeStep r) -> hasNonConsumedInput(r) ? 0 : 1)
-                .thenComparingDouble(RecipeStep::consumedInputsPerOutput);
+                .thenComparingDouble(RecipeStep::consumedInputsPerOutput)
+                .thenComparingInt(r -> partTemplateMaterialRank(r.primaryOutput != null ? r.primaryOutput.meta : 0));
         for (List<RecipeStep> list : byOutput.values()) {
             list.sort(castPref);
+        }
+        if (isTable) {
+            for (List<RecipeStep> list : snap.castingTableByItem.values()) {
+                list.sort(castPref);
+            }
         }
     }
 
@@ -994,8 +1263,11 @@ public final class TinkersRecipeBridge {
             }
         }
 
-        String combined = (r + " " + (unloc != null ? unloc : "") + " " + (disp != null ? disp : "")
-                + " " + (oreTags != null ? oreTags : "")).toLowerCase(Locale.ROOT);
+        String combined = com.gtnhrts.recipe.InGameRecipeSource.sanitizeForRecycleCheck(
+                com.gtnhrts.recipe.InGameRecipeSource.stripModNamespace(r)
+                        + " " + (unloc != null ? unloc : "")
+                        + " " + (disp != null ? disp : "")
+                        + " " + (oreTags != null ? oreTags : ""));
 
         // Hard reject English + Chinese fabricated/mold/tool keywords BEFORE raw whitelist
         boolean isMoldOrFabricated = combined.contains("cast") || combined.contains("pattern")
@@ -1246,18 +1518,59 @@ public final class TinkersRecipeBridge {
         return "挖掘工具";
     }
 
+    public static SpecialPartKind classifySpecialPartName(String regId, String classSimpleName) {
+        String name = ((regId != null ? regId : "") + " " + (classSimpleName != null ? classSimpleName : ""))
+                .toLowerCase(Locale.ROOT);
+        if (name.contains("bowstring")) return SpecialPartKind.BOWSTRING;
+        if (name.contains("fletch")) return SpecialPartKind.FLETCHING;
+        if (name.contains("arrowshaft") || name.contains("arrow_shaft")) return SpecialPartKind.ARROW_SHAFT;
+        return SpecialPartKind.NONE;
+    }
+
+    public static String customMaterialClassToken(SpecialPartKind kind) {
+        if (kind == SpecialPartKind.BOWSTRING) return "BowstringMaterial";
+        if (kind == SpecialPartKind.FLETCHING) return "FletchingMaterial";
+        if (kind == SpecialPartKind.ARROW_SHAFT) return "ArrowShaftMaterial";
+        return "";
+    }
+
+    public static List<MaterialSpec> getFallbackSpecialPartMaterials(SpecialPartKind kind) {
+        List<MaterialSpec> out = new ArrayList<>();
+        if (kind == SpecialPartKind.BOWSTRING) {
+            out.add(new MaterialSpec(0, "String", "线 (普通弓弦)", 0, 100, 100, 0, 1.0f, 0xE2E8F0));
+            out.add(new MaterialSpec(1, "Enchanted Fabric", "附魔布弓弦", 0, 130, 100, 0, 1.1f, 0xA855F7));
+            out.add(new MaterialSpec(2, "Flamestring", "火焰弓弦", 0, 160, 120, 1, 1.2f, 0xF97316));
+        } else if (kind == SpecialPartKind.FLETCHING) {
+            out.add(new MaterialSpec(0, "Feather", "羽毛箭羽", 0, 100, 100, 0, 1.0f, 0xF8FAFC));
+            out.add(new MaterialSpec(1, "Leaf", "树叶箭羽", 0, 85, 90, 0, 0.9f, 0x22C55E));
+            out.add(new MaterialSpec(2, "Slime", "绿史莱姆箭羽", 0, 135, 100, 0, 1.2f, 0x84CC16));
+            out.add(new MaterialSpec(3, "BlueSlime", "蓝史莱姆箭羽", 0, 145, 100, 0, 1.25f, 0x38BDF8));
+            out.add(new MaterialSpec(4, "SlimeLeaf", "史莱姆树叶箭羽", 0, 160, 110, 0, 1.3f, 0x14B8A6));
+        } else if (kind == SpecialPartKind.ARROW_SHAFT) {
+            out.add(new MaterialSpec(0, "Wood", "木箭杆", 0, 100, 100, 0, 1.0f, 0xA16207));
+            out.add(new MaterialSpec(1, "Bone", "骨质箭杆", 0, 110, 100, 0, 0.95f, 0xF1F5F9));
+            out.add(new MaterialSpec(2, "Reed", "甘蔗箭杆", 0, 80, 100, 0, 1.5f, 0x84CC16));
+            out.add(new MaterialSpec(3, "Blaze", "烈焰箭杆", 0, 120, 100, 0, 0.8f, 0xF59E0B));
+        }
+        return out;
+    }
+
     public static boolean isBowstringPart(Item partItem) {
         if (partItem == null) return false;
         String reg = GameData.getItemRegistry().getNameForObject(partItem);
-        String name = ((reg != null ? reg : "") + " " + partItem.getClass().getSimpleName()).toLowerCase(Locale.ROOT);
-        return name.contains("bowstring");
+        return classifySpecialPartName(reg, partItem.getClass().getSimpleName()) == SpecialPartKind.BOWSTRING;
     }
 
     public static boolean isFletchingPart(Item partItem) {
         if (partItem == null) return false;
         String reg = GameData.getItemRegistry().getNameForObject(partItem);
-        String name = ((reg != null ? reg : "") + " " + partItem.getClass().getSimpleName()).toLowerCase(Locale.ROOT);
-        return name.contains("fletch");
+        return classifySpecialPartName(reg, partItem.getClass().getSimpleName()) == SpecialPartKind.FLETCHING;
+    }
+
+    public static boolean isArrowShaftPart(Item partItem) {
+        if (partItem == null) return false;
+        String reg = GameData.getItemRegistry().getNameForObject(partItem);
+        return classifySpecialPartName(reg, partItem.getClass().getSimpleName()) == SpecialPartKind.ARROW_SHAFT;
     }
 
     /**
@@ -1265,6 +1578,7 @@ public final class TinkersRecipeBridge {
      * <ul>
      *   <li>Bowstring slots -&gt; registered {@code BowstringMaterial} custom materials;</li>
      *   <li>Fletching slots -&gt; registered {@code FletchingMaterial} custom materials;</li>
+     *   <li>Arrow Shaft slots -&gt; registered {@code ArrowShaftMaterial} custom materials;</li>
      *   <li>Standard tool parts -&gt; exact intersection with live Part Builder (honoring IguanaTinkerTweaks
      *       {@code restrictions.cfg}) &amp; Smeltery Casting Table recipes for that {@code partItem}!</li>
      * </ul>
@@ -1296,9 +1610,11 @@ public final class TinkersRecipeBridge {
 
         List<MaterialSpec> resolved;
         if (isBowstringPart(partItem)) {
-            resolved = Collections.unmodifiableList(loadSpecialPartMaterials(partItem, true));
+            resolved = Collections.unmodifiableList(loadSpecialPartMaterials(partItem, SpecialPartKind.BOWSTRING));
         } else if (isFletchingPart(partItem)) {
-            resolved = Collections.unmodifiableList(loadSpecialPartMaterials(partItem, false));
+            resolved = Collections.unmodifiableList(loadSpecialPartMaterials(partItem, SpecialPartKind.FLETCHING));
+        } else if (isArrowShaftPart(partItem)) {
+            resolved = Collections.unmodifiableList(loadSpecialPartMaterials(partItem, SpecialPartKind.ARROW_SHAFT));
         } else {
             java.util.Set<Integer> validIds = new java.util.HashSet<>();
             if (regId != null) {
@@ -1331,31 +1647,33 @@ public final class TinkersRecipeBridge {
         return resolved;
     }
 
-    private static List<MaterialSpec> loadSpecialPartMaterials(Item partItem, boolean bowstring) {
+    private static List<MaterialSpec> loadSpecialPartMaterials(Item partItem, SpecialPartKind kind) {
         List<MaterialSpec> out = new ArrayList<>();
         java.util.Set<Integer> seen = new java.util.HashSet<>();
         try {
             @SuppressWarnings("unchecked")
             List<Object> customs = (List<Object>) clsTConstructRegistry.getField("customMaterials").get(null);
             if (customs != null) {
-                String wantCls = bowstring ? "BowstringMaterial" : "FletchingMaterial";
-                for (Object cm : customs) {
-                    if (cm == null) continue;
-                    boolean match = false;
-                    for (Class<?> c = cm.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
-                        if (c.getSimpleName().contains(wantCls)) { match = true; break; }
+                String wantCls = customMaterialClassToken(kind);
+                if (!wantCls.isEmpty()) {
+                    for (Object cm : customs) {
+                        if (cm == null) continue;
+                        boolean match = false;
+                        for (Class<?> c = cm.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                            if (c.getSimpleName().contains(wantCls)) { match = true; break; }
+                        }
+                        if (!match) continue;
+                        Integer matIdObj = readIntFieldHierarchy(cm, "materialID");
+                        if (matIdObj == null) continue;
+                        int val = matIdObj.intValue();
+                        if (!seen.add(val)) continue;
+                        out.add(buildSpecialPartMaterialSpec(partItem, kind, val, cm));
                     }
-                    if (!match) continue;
-                    Integer matIdObj = readIntFieldHierarchy(cm, "materialID");
-                    if (matIdObj == null) continue;
-                    int val = matIdObj.intValue();
-                    if (!seen.add(val)) continue;
-                    out.add(buildSpecialPartMaterialSpec(partItem, bowstring, val));
                 }
             }
         } catch (Throwable ignored) {}
 
-        // Also query Item#getSubItems so ALL GTNH / TiC / ExtraTiC bowstrings & fletchings appear!
+        // Also query Item#getSubItems so ALL GTNH / TiC / ExtraTiC bowstrings, fletchings, & arrow shafts appear!
         if (partItem != null) {
             try {
                 List<ItemStack> subs = new ArrayList<>();
@@ -1364,23 +1682,13 @@ public final class TinkersRecipeBridge {
                     if (st == null || st.getItem() == null) continue;
                     int val = st.getItemDamage();
                     if (!seen.add(val)) continue;
-                    out.add(buildSpecialPartMaterialSpec(partItem, bowstring, val));
+                    out.add(buildSpecialPartMaterialSpec(partItem, kind, val, null));
                 }
             } catch (Throwable ignored) {}
         }
 
         if (out.isEmpty()) {
-            if (bowstring) {
-                out.add(new MaterialSpec(0, "String", "线 (普通弓弦)", 0, 100, 100, 0, 1.0f, 0xE2E8F0));
-                out.add(new MaterialSpec(1, "Enchanted Fabric", "附魔布弓弦", 0, 130, 100, 0, 1.1f, 0xA855F7));
-                out.add(new MaterialSpec(2, "Flamestring", "火焰弓弦", 0, 160, 120, 1, 1.2f, 0xF97316));
-            } else {
-                out.add(new MaterialSpec(0, "Feather", "羽毛箭羽", 0, 100, 100, 0, 1.0f, 0xF8FAFC));
-                out.add(new MaterialSpec(1, "Leaf", "树叶箭羽", 0, 85, 90, 0, 0.9f, 0x22C55E));
-                out.add(new MaterialSpec(2, "Slime", "绿史莱姆箭羽", 0, 135, 100, 0, 1.2f, 0x84CC16));
-                out.add(new MaterialSpec(3, "BlueSlime", "蓝史莱姆箭羽", 0, 145, 100, 0, 1.25f, 0x38BDF8));
-                out.add(new MaterialSpec(4, "SlimeLeaf", "史莱姆树叶箭羽", 0, 160, 110, 0, 1.3f, 0x14B8A6));
-            }
+            out.addAll(getFallbackSpecialPartMaterials(kind));
         }
         out.sort(java.util.Comparator.comparingInt(m -> m.id));
         return out;
@@ -1411,7 +1719,7 @@ public final class TinkersRecipeBridge {
         return null;
     }
 
-    private static MaterialSpec buildSpecialPartMaterialSpec(Item partItem, boolean bowstring, int val) {
+    private static MaterialSpec buildSpecialPartMaterialSpec(Item partItem, SpecialPartKind kind, int val, Object customMat) {
         String disp = "";
         if (partItem != null) {
             try {
@@ -1419,12 +1727,31 @@ public final class TinkersRecipeBridge {
                 disp = sample.getDisplayName();
             } catch (Throwable ignored) {}
         }
-        if (disp == null || disp.trim().isEmpty()) {
-            disp = (bowstring ? "弓弦 #" : "箭羽 #") + val;
+        if ((disp == null || disp.trim().isEmpty() || disp.endsWith(".name")) && customMat != null) {
+            ItemStack inSt = readFieldHierarchy(customMat, "input", ItemStack.class);
+            if (inSt != null) {
+                try {
+                    String inDisp = inSt.getDisplayName();
+                    if (inDisp != null && !inDisp.trim().isEmpty()) {
+                        disp = inDisp.trim();
+                    }
+                } catch (Throwable ignored) {}
+            }
         }
-        int col = bowstring
-                ? (val == 2 ? 0xF97316 : (val == 1 ? 0xA855F7 : (val == 0 ? 0xE2E8F0 : 0x38BDF8)))
-                : (val == 4 ? 0x14B8A6 : (val == 3 ? 0x38BDF8 : (val == 2 ? 0x84CC16 : (val == 1 ? 0x22C55E : 0xF8FAFC))));
+        if (disp == null || disp.trim().isEmpty()) {
+            String prefix = kind == SpecialPartKind.BOWSTRING
+                    ? "弓弦 #"
+                    : (kind == SpecialPartKind.FLETCHING ? "箭羽 #" : "箭杆 #");
+            disp = prefix + val;
+        }
+        int col;
+        if (kind == SpecialPartKind.BOWSTRING) {
+            col = val == 2 ? 0xF97316 : (val == 1 ? 0xA855F7 : (val == 0 ? 0xE2E8F0 : 0x38BDF8));
+        } else if (kind == SpecialPartKind.FLETCHING) {
+            col = val == 4 ? 0x14B8A6 : (val == 3 ? 0x38BDF8 : (val == 2 ? 0x84CC16 : (val == 1 ? 0x22C55E : 0xF8FAFC)));
+        } else {
+            col = val == 3 ? 0xF59E0B : (val == 2 ? 0x84CC16 : (val == 1 ? 0xF1F5F9 : (val == 0 ? 0xA16207 : 0x94A3B8)));
+        }
         return new MaterialSpec(val, disp, disp, 0, 100, 100, 0, 1.0f, col);
     }
 

@@ -17,13 +17,58 @@ import net.minecraftforge.fluids.FluidStack;
  * empty Universal Fluid Cells cleanly without ever locking up the player's cell pool.
  */
 public final class FluidDisposeAction implements IExecutionStep {
+
+    /**
+     * Pure-Java headless-testable click verification &amp; timeout policy for {@link FluidDisposeAction}.
+     * Polls up to {@value #MAX_VERIFY_TICKS} ticks for server {@code S2FPacketSetSlot} syncs so emptied cells
+     * are accurately counted and never trigger false {@code ZERO-CELL DEADLOCK}.
+     */
+    public static final class VerifyPolicy {
+        public static final int MAX_WALK_TICKS = 1200;
+        public static final int MAX_DISPOSE_CLICK_TICKS = 240;
+        public static final int MAX_VERIFY_TICKS = 5;
+        public static final int MAX_NO_PROGRESS_CLICKS = 8;
+
+        public enum Outcome {
+            PROGRESS,
+            WAIT_MORE,
+            NO_PROGRESS
+        }
+
+        private VerifyPolicy() {}
+
+        public static Outcome evaluatePoll(int pendingBefore, int currentCount, int verifyTicks, int maxVerifyTicks) {
+            if (currentCount < pendingBefore) {
+                return Outcome.PROGRESS;
+            }
+            if (verifyTicks < maxVerifyTicks) {
+                return Outcome.WAIT_MORE;
+            }
+            return Outcome.NO_PROGRESS;
+        }
+
+        public static int computeEmptiedDelta(int pendingBefore, int currentCount) {
+            return Math.max(0, pendingBefore - currentCount);
+        }
+
+        public static boolean hasTimedOut(int walkTicks, int disposeClickTicks, int noProgressClicks) {
+            return walkTicks > MAX_WALK_TICKS
+                    || disposeClickTicks > MAX_DISPOSE_CLICK_TICKS
+                    || noProgressClicks >= MAX_NO_PROGRESS_CLICKS;
+        }
+    }
+
     private final WorldStation trashStation;
     private final String fluidName;
-    private int ticks;
+    private int walkTicks;
+    private int disposeClickTicks;
     private int selectWaitTicks;
     private int noProgressClicks;
     private int emptiedCount;
     private boolean walking;
+    private boolean verifyingClick;
+    private int pendingBefore;
+    private int verifyTicks;
     private String failureReason = "";
 
     public FluidDisposeAction(WorldStation trashStation, String fluidName) {
@@ -65,16 +110,30 @@ public final class FluidDisposeAction implements IExecutionStep {
             failureReason = "Player not in world";
             return Status.FAILED;
         }
-        ticks++;
-        if (ticks > 200 || noProgressClicks >= 8) {
-            BaritoneEngine.get().cancel();
-            GtnhRtsMod.LOG.info("[FluidDispose] Finished {} recycle attempt (emptied={}, ticks={}, noProg={})",
-                    fluidName, emptiedCount, ticks, noProgressClicks);
-            return Status.DONE;
-        }
         if (com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
             com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
             return Status.RUNNING;
+        }
+
+        // Poll multi-tick VERIFY_CLICK BEFORE checking findMatchingFluidCellSlot < 0 so the final emptied cell
+        // synced via server S2FPacketSetSlot is always credited to emptiedCount!
+        if (verifyingClick) {
+            disposeClickTicks++;
+            verifyTicks++;
+            int now = countMatchingCells(mc);
+            VerifyPolicy.Outcome outcome = VerifyPolicy.evaluatePoll(
+                    pendingBefore, now, verifyTicks, VerifyPolicy.MAX_VERIFY_TICKS);
+            if (outcome == VerifyPolicy.Outcome.PROGRESS) {
+                emptiedCount += VerifyPolicy.computeEmptiedDelta(pendingBefore, now);
+                noProgressClicks = 0;
+                verifyingClick = false;
+            } else if (outcome == VerifyPolicy.Outcome.WAIT_MORE) {
+                return Status.RUNNING;
+            } else {
+                verifyingClick = false;
+                noProgressClicks++;
+                selectWaitTicks = 1;
+            }
         }
 
         int slotIdx = findMatchingFluidCellSlot(mc);
@@ -85,8 +144,16 @@ public final class FluidDisposeAction implements IExecutionStep {
             return Status.DONE;
         }
 
+        if (VerifyPolicy.hasTimedOut(walkTicks, disposeClickTicks, noProgressClicks)) {
+            BaritoneEngine.get().cancel();
+            GtnhRtsMod.LOG.info("[FluidDispose] Finished {} recycle attempt (emptied={}, walkTicks={}, clickTicks={}, noProg={})",
+                    fluidName, emptiedCount, walkTicks, disposeClickTicks, noProgressClicks);
+            return Status.DONE;
+        }
+
         InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, trashStation.pos);
         if (hit == null) {
+            walkTicks++;
             if (!walking || !BaritoneEngine.get().isBusy()) {
                 BaritoneEngine.get().setGoalAndPath(new Goals.GoalGetToBlock(trashStation.pos));
                 walking = true;
@@ -99,6 +166,7 @@ public final class FluidDisposeAction implements IExecutionStep {
             walking = false;
         }
 
+        disposeClickTicks++;
         if (selectWaitTicks > 0) {
             selectWaitTicks--;
             return Status.RUNNING;
@@ -114,25 +182,30 @@ public final class FluidDisposeAction implements IExecutionStep {
         // Sync hotbar selection to server (C09PacketHeldItemChange) BEFORE right-clicking!
         if (mc.thePlayer.inventory.currentItem != slotIdx) {
             mc.thePlayer.inventory.currentItem = slotIdx;
+            mc.playerController.updateController();
             selectWaitTicks = 2;
             return Status.RUNNING;
         }
+        mc.playerController.updateController();
 
-        int before = countMatchingCells(mc);
+        pendingBefore = countMatchingCells(mc);
         BaritoneEngine.get().input().rightClickBlockNow(mc, hit);
-        int after = countMatchingCells(mc);
-        if (after < before) {
-            emptiedCount += (before - after);
+        int immediateNow = countMatchingCells(mc);
+        if (immediateNow < pendingBefore) {
+            emptiedCount += VerifyPolicy.computeEmptiedDelta(pendingBefore, immediateNow);
             noProgressClicks = 0;
+            verifyingClick = false;
         } else {
-            noProgressClicks++;
-            selectWaitTicks = 2;
+            verifyingClick = true;
+            verifyTicks = 0;
         }
         return Status.RUNNING;
     }
 
     private int findMatchingFluidCellSlot(Minecraft mc) {
-        for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (isMatchingPartialCell(st)) return i;
         }
@@ -141,7 +214,10 @@ public final class FluidDisposeAction implements IExecutionStep {
 
     private int countMatchingCells(Minecraft mc) {
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
+            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (isMatchingPartialCell(st)) sum += st.stackSize;
         }
         return sum;

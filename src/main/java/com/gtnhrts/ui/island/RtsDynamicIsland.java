@@ -55,6 +55,7 @@ public final class RtsDynamicIsland {
     private double curW = 248.0;
     private double curH = 38.0;
     private boolean boundsInitialized;
+    private long lastFrameNs;
     private int lastModeSignature = Integer.MIN_VALUE;
     private double latchedTaskWidth;
     private double lastX;
@@ -70,11 +71,16 @@ public final class RtsDynamicIsland {
     private boolean playerAbsorbImpact;
     private long playerAbsorbStartedAt;
 
-    // 250ms throttled telemetry cache
+    // 250ms throttled telemetry cache (pre-formatted strings so render passes do zero per-frame formatting)
     private long lastSampleMs;
     private int cachedFps = 60;
+    private String cachedFpsStr = "60";
     private int cachedPing = -1;
+    private String cachedPingStr = "--";
     private String cachedClock = "12:00";
+    private String cachedFootLeft = "60 FPS · -- ms · 12:00";
+    private String cachedKeybindFooter = "";
+    private com.gtnhrts.api.ui.ProjectionUiApi.ProjectionStatusSnapshot cachedProjStatus;
     private MuoniumIslandBridge.RtsSummarySnapshot cachedSummary =
             new MuoniumIslandBridge.RtsSummarySnapshot("GTNH-RTS 就绪", "[G] 3D · [B] 控制台",
                     "GTNH-RTS 就绪", "[G] 3D · [B] 控制台",
@@ -82,11 +88,13 @@ public final class RtsDynamicIsland {
     private String[] cachedRts = new String[] { "GTNH-RTS 就绪", "[G] 3D · [B] 控制台" };
     private double cachedProgress = 0.0;
     private boolean cachedRunning = false;
+    private boolean cachedPaused = false;
 
-    // Priority notice slot
+    // Priority notice slot with smooth 140ms fade-in/out
     private String noticeTitle = "";
     private String noticeValue = "";
     private String noticeTone = "info";
+    private long noticeStartedAt;
     private long noticeExpiresAt;
 
     private static Field debugFpsField;
@@ -181,10 +189,20 @@ public final class RtsDynamicIsland {
     }
 
     public void publishNotice(String title, String value, String tone, long durationMs) {
+        long now = System.currentTimeMillis();
         this.noticeTitle = title != null ? title : "";
         this.noticeValue = value != null ? value : "";
         this.noticeTone = tone != null ? tone : "info";
-        this.noticeExpiresAt = System.currentTimeMillis() + Math.max(800L, durationMs);
+        this.noticeStartedAt = now;
+        this.noticeExpiresAt = now + Math.max(800L, durationMs);
+    }
+
+    public String getNoticeTone() {
+        return noticeTone;
+    }
+
+    public boolean hasActiveNotice(long nowMs) {
+        return noticeExpiresAt > nowMs && !noticeTitle.isEmpty();
     }
 
     public void renderHud(Minecraft mc, boolean inGuiScreen) {
@@ -206,6 +224,10 @@ public final class RtsDynamicIsland {
         }
 
         long t0 = System.nanoTime();
+        double dtSec = lastFrameNs == 0L ? (1.0 / 60.0) : Math.max(0.0005, (t0 - lastFrameNs) / 1_000_000_000.0);
+        lastFrameNs = t0;
+        double lerpFactor = Layout.computeLerpFactor(dtSec);
+
         boolean ownFrame = !UiScaleFrame.isActive();
         if (ownFrame) {
             UiScaleFrame.begin(mc);
@@ -218,8 +240,10 @@ public final class RtsDynamicIsland {
                 lastSampleMs = now;
             }
             boolean hasNotice = noticeExpiresAt > now && !noticeTitle.isEmpty();
+            float noticeAlpha = hasNotice ? Layout.computeNoticeAlpha(now, noticeStartedAt, noticeExpiresAt) : 0.0f;
             if (!hasNotice && noticeExpiresAt > 0L) {
                 noticeExpiresAt = 0L;
+                noticeStartedAt = 0L;
             }
 
             // CRITICAL: Only capture live 3D world when rendering directly on HUD!
@@ -230,7 +254,8 @@ public final class RtsDynamicIsland {
             }
 
             int style = RtsConfig.uiIslandStyle;
-            MuoniumIslandBridge.RotationPage page = MuoniumIslandBridge.currentActivePage(now, false);
+            boolean taskPinned = cachedSummary.taskActive || MuoniumIslandBridge.isTaskRunningOrPaused();
+            MuoniumIslandBridge.RotationPage page = MuoniumIslandBridge.currentActivePage(now, false, taskPinned);
 
             double targetW;
             double targetH;
@@ -250,10 +275,10 @@ public final class RtsDynamicIsland {
                 curH = targetH;
                 boundsInitialized = true;
             } else {
-                curW += (targetW - curW) * 0.24;
-                curH += (targetH - curH) * 0.24;
-                if (Math.abs(targetW - curW) < 0.5) curW = targetW;
-                if (Math.abs(targetH - curH) < 0.5) curH = targetH;
+                curW += (targetW - curW) * lerpFactor;
+                curH += (targetH - curH) * lerpFactor;
+                if (Math.abs(targetW - curW) < 0.35) curW = targetW;
+                if (Math.abs(targetH - curH) < 0.35) curH = targetH;
             }
 
             double drawW = clampIslandWidth(curW, sw);
@@ -285,9 +310,9 @@ public final class RtsDynamicIsland {
             hasLiveBounds = true;
 
             if (expanded) {
-                renderExpandedCard(mc, x, y, drawW, drawH, drawR);
+                renderExpandedCard(mc, x, y, drawW, drawH, drawR, hasNotice, noticeAlpha);
             } else {
-                renderCollapsedPill(style, page, hasNotice, x, y, drawW, drawH, drawR);
+                renderCollapsedPill(style, page, hasNotice, noticeAlpha, x, y, drawW, drawH, drawR);
                 if (absorbGlow > 0.01) {
                     int rimAlpha = Math.max(0, Math.min(255, (int) Math.round(absorbGlow * 96.0)));
                     int rimCol = (rimAlpha << 24) | 0xFFFFFF;
@@ -319,8 +344,23 @@ public final class RtsDynamicIsland {
         public static final double MAX_STATUS_WIDTH = 420.0;
         public static final double MAX_NOTICE_WIDTH = 460.0;
         public static final double MAX_RTS_WIDTH = 540.0;
+        public static final long NOTICE_FADE_MS = 140L;
 
         private Layout() {}
+
+        /** Frame-rate-independent exponential smoothing factor {@code 1 - exp(-min(0.1, dtSec) * 16.5)}. */
+        public static double computeLerpFactor(double dtSec) {
+            double clamped = Math.max(0.0, Math.min(0.1, dtSec));
+            return 1.0 - Math.exp(-clamped * 16.5);
+        }
+
+        /** Smooth 140ms fade-in and fade-out opacity for priority Dynamic Island notices. */
+        public static float computeNoticeAlpha(long nowMs, long startedAtMs, long expiresAtMs) {
+            if (expiresAtMs <= 0L || nowMs >= expiresAtMs) return 0.0f;
+            float fadeIn = startedAtMs <= 0L ? 1.0f : Math.min(1.0f, Math.max(0.0f, (nowMs - startedAtMs) / (float) NOTICE_FADE_MS));
+            float fadeOut = Math.min(1.0f, Math.max(0.0f, (expiresAtMs - nowMs) / (float) NOTICE_FADE_MS));
+            return Math.min(fadeIn, fadeOut);
+        }
 
         public static double clampIslandWidth(double desiredW, double screenW) {
             double maxAvail = Math.max(150.0, screenW - 24.0);
@@ -384,21 +424,11 @@ public final class RtsDynamicIsland {
                     Math.ceil(leftOff + tw + rightPad + PILL_EXTRA_PAD)));
         }
 
-        private static final String[] DIGITS = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" };
         private static final String[] TRIPLE_DIGITS = { "000", "111", "222", "333", "444", "555", "666", "777", "888", "999" };
         private static final String[] QUAD_CLOCKS = { "00:00", "11:11", "22:22", "33:33", "44:44", "55:55", "66:66", "77:77", "88:88", "99:99" };
 
         private static char widestDigitChar(RtsTrueTypeFont font) {
-            char best = '8';
-            float bestW = -1f;
-            for (int i = 0; i < DIGITS.length; i++) {
-                float w = font.width(DIGITS[i]);
-                if (w > bestW) {
-                    bestW = w;
-                    best = (char) ('0' + i);
-                }
-            }
-            return best;
+            return font != null ? font.widestDigitChar() : '8';
         }
 
         private static boolean isAsciiLetter(char c) {
@@ -702,7 +732,7 @@ public final class RtsDynamicIsland {
         return carouselW;
     }
 
-    private void renderCollapsedPill(int style, MuoniumIslandBridge.RotationPage page, boolean hasNotice,
+    private void renderCollapsedPill(int style, MuoniumIslandBridge.RotationPage page, boolean hasNotice, float noticeAlpha,
                                      double x, double y, double w, double h, double r) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
@@ -743,10 +773,11 @@ public final class RtsDynamicIsland {
                 bd = RtsTheme.withAlpha(pal.accent, pal.dark ? 0.46f : 0.38f);
                 borderW = 1.1f;
             }
-            if (hasNotice) {
-                if ("ok".equals(noticeTone)) bd = RtsTheme.withAlpha(0xFF2F9E6A, 0.72f);
-                else if ("warn".equals(noticeTone)) bd = RtsTheme.withAlpha(0xFFFF9500, 0.72f);
-                else if ("err".equals(noticeTone)) bd = RtsTheme.withAlpha(0xFFD0533F, 0.72f);
+            if (hasNotice && noticeAlpha > 0.05f) {
+                float bdAlpha = 0.72f * noticeAlpha;
+                if ("ok".equals(noticeTone)) bd = RtsTheme.withAlpha(0xFF2F9E6A, bdAlpha);
+                else if ("warn".equals(noticeTone)) bd = RtsTheme.withAlpha(0xFFFF9500, bdAlpha);
+                else if ("err".equals(noticeTone)) bd = RtsTheme.withAlpha(0xFFD0533F, bdAlpha);
             }
             LiquidGlassRenderer.drawSdfPanel(x, y, w, h, r, surf, surfBot, bd, borderW,
                     shadowA, 18.0f, 6.0f, 0f, -1f);
@@ -760,7 +791,7 @@ public final class RtsDynamicIsland {
         } else if (style == STYLE_BOUNCE) {
             int bg = 0xF00A1222;
             int bd = 0x26FFFFFF;
-            if (hasNotice) {
+            if (hasNotice && noticeAlpha > 0.05f) {
                 if ("ok".equals(noticeTone)) { bg = 0xF20C2A1E; bd = 0x6E34D399; }
                 else if ("warn".equals(noticeTone)) { bg = 0xF22E1E0A; bd = 0x70FFD478; }
                 else if ("err".equals(noticeTone)) { bg = 0xF2300E16; bd = 0x70FF878C; }
@@ -776,11 +807,11 @@ public final class RtsDynamicIsland {
         double plateD = style == STYLE_COMPACT ? 20.0 : 24.0;
         double plateX = x + (h - plateD) * 0.5 + 1.0;
         double plateY = y + (h - plateD) * 0.5;
-        boolean accentPlate = (page == MuoniumIslandBridge.RotationPage.RTS_QUEUE || hasNotice);
+        boolean accentPlate = (page == MuoniumIslandBridge.RotationPage.RTS_QUEUE || (hasNotice && noticeAlpha > 0.25f));
         int plateCol = accentPlate ? pal.accent : (trmFlat ? pal.trmChipNeutralBg() : 0xCC1E2C42);
         LiquidGlassRenderer.drawRoundedRect(plateX, plateY, plateD, plateD, plateD * 0.5, plateCol);
 
-        RtsIcons.Icon plateIco = hasNotice
+        RtsIcons.Icon plateIco = (hasNotice && noticeAlpha > 0.25f)
                 ? RtsIcons.Icon.AI_SPARK
                 : (page == MuoniumIslandBridge.RotationPage.RTS_QUEUE ? RtsIcons.Icon.CUBE_3D : RtsIcons.Icon.ISLAND_DOT);
         int icoCol = accentPlate ? pal.onAccent() : (trmFlat ? pal.ink : 0xFFE6F1FF);
@@ -798,30 +829,81 @@ public final class RtsDynamicIsland {
         int subInk = trmFlat ? pal.muted : 0xFFDCE8FA;
         int sepCol = trmFlat ? (pal.dark ? pal.trmHairline() : pal.trmLine()) : 0x42FFFFFF;
 
-        if (hasNotice) {
-            int valCol = "ok".equals(noticeTone) ? (trmFlat ? pal.trmOk() : COL_GOOD)
-                    : ("warn".equals(noticeTone) ? (trmFlat ? pal.trmWarn() : COL_WARN)
-                    : ("err".equals(noticeTone) ? (trmFlat ? pal.trmDanger() : COL_BAD) : mainInk));
-            if (h <= 30.5) {
-                // Slim 28-30px pills: single-line centered notice so text never touches rounded top/bottom edges
-                double cyLine = y + (h - fBold.height()) * 0.5;
-                String inline = noticeValue.isEmpty() ? noticeTitle : (noticeTitle + " · " + noticeValue);
-                String trimmed = fBold.trim(inline, (float) maxTextW);
-                double drawX = tx + Math.max(0.0, (maxTextW - fBold.width(trimmed)) * 0.5);
-                if (trmFlat) fBold.draw(trimmed, drawX, cyLine, valCol);
-                else fBold.drawShadow(trimmed, drawX, cyLine, valCol);
-            } else {
-                double stackH = fTiny.height() + fBold.height() - 3.0;
-                double sy = y + (h - stackH) * 0.5;
-                String trimTitle = fTiny.trim(noticeTitle, (float) maxTextW);
-                String trimVal = fBold.trim(noticeValue, (float) maxTextW);
-                double blockW = Math.max(fTiny.width(trimTitle), fBold.width(trimVal));
-                double drawX = tx + Math.max(0.0, (maxTextW - blockW) * 0.5);
-                fTiny.draw(trimTitle, drawX, sy, trmFlat ? pal.muted : COL_MUTED);
-                if (trmFlat) fBold.draw(trimVal, drawX, sy + fTiny.height() - 3.0, valCol);
-                else fBold.drawShadow(trimVal, drawX, sy + fTiny.height() - 3.0, valCol);
+        float baseAlpha = hasNotice ? Math.max(0.0f, 1.0f - noticeAlpha) : 1.0f;
+        if (baseAlpha > 0.02f) {
+            boolean pushedBase = baseAlpha < 0.99f;
+            if (pushedBase) LiquidGlassRenderer.pushAlpha(baseAlpha);
+            try {
+                drawCollapsedCarouselContent(page, x, y, w, h, tx, rightMargin, maxTextW, trmFlat, pal,
+                        fBold, fReg, fTiny, mainInk, subInk, sepCol);
+            } finally {
+                if (pushedBase) LiquidGlassRenderer.popAlpha();
             }
-        } else if (page == MuoniumIslandBridge.RotationPage.RTS_QUEUE) {
+        }
+
+        if (hasNotice && noticeAlpha > 0.01f) {
+            boolean pushedNotice = noticeAlpha < 0.99f;
+            if (pushedNotice) LiquidGlassRenderer.pushAlpha(noticeAlpha);
+            try {
+                int valCol = "ok".equals(noticeTone) ? (trmFlat ? pal.trmOk() : COL_GOOD)
+                        : ("warn".equals(noticeTone) ? (trmFlat ? pal.trmWarn() : COL_WARN)
+                        : ("err".equals(noticeTone) ? (trmFlat ? pal.trmDanger() : COL_BAD) : mainInk));
+                if (h <= 30.5) {
+                    // Slim 28-30px pills: single-line centered notice so text never touches rounded top/bottom edges
+                    double cyLine = y + (h - fBold.height()) * 0.5;
+                    String inline = noticeValue.isEmpty() ? noticeTitle : (noticeTitle + " · " + noticeValue);
+                    String trimmed = fBold.trim(inline, (float) maxTextW);
+                    double drawX = tx + Math.max(0.0, (maxTextW - fBold.width(trimmed)) * 0.5);
+                    if (trmFlat) fBold.draw(trimmed, drawX, cyLine, valCol);
+                    else fBold.drawShadow(trimmed, drawX, cyLine, valCol);
+                } else {
+                    double stackH = fTiny.height() + fBold.height() - 3.0;
+                    double sy = y + (h - stackH) * 0.5;
+                    String trimTitle = fTiny.trim(noticeTitle, (float) maxTextW);
+                    String trimVal = fBold.trim(noticeValue, (float) maxTextW);
+                    double blockW = Math.max(fTiny.width(trimTitle), fBold.width(trimVal));
+                    double drawX = tx + Math.max(0.0, (maxTextW - blockW) * 0.5);
+                    fTiny.draw(trimTitle, drawX, sy, trmFlat ? pal.muted : COL_MUTED);
+                    if (trmFlat) fBold.draw(trimVal, drawX, sy + fTiny.height() - 3.0, valCol);
+                    else fBold.drawShadow(trimVal, drawX, sy + fTiny.height() - 3.0, valCol);
+                }
+            } finally {
+                if (pushedNotice) LiquidGlassRenderer.popAlpha();
+            }
+        }
+
+        // Right 6-bar live spectrum (verbatim MusicCapsuleCard, Light & Dark contrast-safe)
+        if (style == STYLE_MUSIC_CAPSULE) {
+            double eqX = x + w - 26.0;
+            double baseY = y + h * 0.5 + 6.0;
+            double t = (System.currentTimeMillis() % 4000L) / 180.0;
+            int barAlt = trmFlat ? RtsTheme.withAlpha(pal.accent, pal.dark ? 0.55f : 0.48f) : 0xFFCADEFB;
+            for (int i = 0; i < 6; i++) {
+                double amp = cachedRunning
+                        ? (0.35 + 0.65 * Math.abs(Math.sin(t + i * 0.85)))
+                        : (0.25 + 0.30 * Math.abs(Math.sin(t * 0.45 + i * 1.1)));
+                double bh = Math.max(2.5, 12.0 * amp);
+                LiquidGlassRenderer.drawRoundedRect(eqX + i * 3.2, baseY - bh, 2.0, bh, 1.0,
+                        i % 2 == 0 ? pal.accent : barAlt);
+            }
+        }
+
+        // Micro 2px progress bar along bottom edge during active automation (Light & Dark contrast-safe)
+        if (cachedRunning && cachedProgress > 0.01) {
+            double bw = Math.max(0.0, w - 34.0);
+            int trackCol = trmFlat ? pal.trmHairline() : 0x22FFFFFF;
+            LiquidGlassRenderer.drawRoundedRect(x + 17.0, y + h - 3.5, bw, 2.0, 1.0, trackCol);
+            LiquidGlassRenderer.drawRoundedRect(x + 17.0, y + h - 3.5, bw * cachedProgress, 2.0, 1.0, pal.accent);
+        }
+    }
+
+    private void drawCollapsedCarouselContent(MuoniumIslandBridge.RotationPage page,
+                                              double x, double y, double w, double h,
+                                              double tx, double rightMargin, double maxTextW,
+                                              boolean trmFlat, RtsTheme.Palette pal,
+                                              RtsTrueTypeFont fBold, RtsTrueTypeFont fReg, RtsTrueTypeFont fTiny,
+                                              int mainInk, int subInk, int sepCol) {
+        if (page == MuoniumIslandBridge.RotationPage.RTS_QUEUE) {
             String title = cachedRts[0] != null ? cachedRts[0] : "GTNH-RTS";
             String sub = cachedRts[1] != null ? cachedRts[1] : "";
             double cy = y + (h - fBold.height()) * 0.5;
@@ -869,7 +951,7 @@ public final class RtsDynamicIsland {
                 double fpsSlotW = Layout.statusFpsValueSlotWidth();
                 double unitW = fTiny.width("FPS");
                 double chipW = fpsSlotW + Layout.STATUS_VAL_UNIT_GAP + unitW;
-                String val = String.valueOf(cachedFps);
+                String val = cachedFpsStr;
                 double valW = fBold.width(val);
                 double valX = cx + fpsSlotW - valW;
                 double unitX = cx + fpsSlotW + Layout.STATUS_VAL_UNIT_GAP;
@@ -891,7 +973,7 @@ public final class RtsDynamicIsland {
                 double pingSlotW = Layout.statusPingValueSlotWidth();
                 double unitW = fTiny.width("ms");
                 double chipW = pingSlotW + Layout.STATUS_VAL_UNIT_GAP + unitW;
-                String val = cachedPing >= 0 ? String.valueOf(cachedPing) : "--";
+                String val = cachedPingStr;
                 double valW = fBold.width(val);
                 double actualChipW = valW + Layout.STATUS_VAL_UNIT_GAP + unitW;
                 double chipStart = cx + Math.max(0.0, (chipW - actualChipW) * 0.5);
@@ -923,33 +1005,10 @@ public final class RtsDynamicIsland {
                 if (trmFlat) { fBold.draw(fallback, drawX, cyBold, mainInk); } else { fBold.drawShadow(fallback, drawX, cyBold, COL_NEUTRAL); }
             }
         }
-
-        // Right 6-bar live spectrum (verbatim MusicCapsuleCard, Light & Dark contrast-safe)
-        if (style == STYLE_MUSIC_CAPSULE) {
-            double eqX = x + w - 26.0;
-            double baseY = y + h * 0.5 + 6.0;
-            double t = (System.currentTimeMillis() % 4000L) / 180.0;
-            int barAlt = trmFlat ? RtsTheme.withAlpha(pal.accent, pal.dark ? 0.55f : 0.48f) : 0xFFCADEFB;
-            for (int i = 0; i < 6; i++) {
-                double amp = cachedRunning
-                        ? (0.35 + 0.65 * Math.abs(Math.sin(t + i * 0.85)))
-                        : (0.25 + 0.30 * Math.abs(Math.sin(t * 0.45 + i * 1.1)));
-                double bh = Math.max(2.5, 12.0 * amp);
-                LiquidGlassRenderer.drawRoundedRect(eqX + i * 3.2, baseY - bh, 2.0, bh, 1.0,
-                        i % 2 == 0 ? pal.accent : barAlt);
-            }
-        }
-
-        // Micro 2px progress bar along bottom edge during active automation (Light & Dark contrast-safe)
-        if (cachedRunning && cachedProgress > 0.01) {
-            double bw = Math.max(0.0, w - 34.0);
-            int trackCol = trmFlat ? pal.trmHairline() : 0x22FFFFFF;
-            LiquidGlassRenderer.drawRoundedRect(x + 17.0, y + h - 3.5, bw, 2.0, 1.0, trackCol);
-            LiquidGlassRenderer.drawRoundedRect(x + 17.0, y + h - 3.5, bw * cachedProgress, 2.0, 1.0, pal.accent);
-        }
     }
 
-    private void renderExpandedCard(Minecraft mc, double x, double y, double w, double h, double r) {
+    private void renderExpandedCard(Minecraft mc, double x, double y, double w, double h, double r,
+                                    boolean hasNotice, float noticeAlpha) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
         boolean trmFlat = !theme.trueGlass;
@@ -987,10 +1046,41 @@ public final class RtsDynamicIsland {
             float headMaxW = (float) Math.max(48.0, w - 128.0);
             if (trmFlat) {
                 fTitle.draw(fTitle.trim(title, headMaxW), x + 76, y + 20, titleCol);
-                fSub.draw(fSub.trim(sub, headMaxW), x + 76, y + 41, subCol);
             } else {
                 fTitle.drawShadow(fTitle.trim(title, headMaxW), x + 76, y + 20, titleCol);
-                fSub.drawShadow(fSub.trim(sub, headMaxW), x + 76, y + 41, subCol);
+            }
+
+            if (hasNotice && noticeAlpha > 0.01f) {
+                float baseSubAlpha = Math.max(0.0f, 1.0f - noticeAlpha);
+                if (baseSubAlpha > 0.02f) {
+                    LiquidGlassRenderer.pushAlpha(baseSubAlpha);
+                    try {
+                        if (trmFlat) fSub.draw(fSub.trim(sub, headMaxW), x + 76, y + 41, subCol);
+                        else fSub.drawShadow(fSub.trim(sub, headMaxW), x + 76, y + 41, subCol);
+                    } finally {
+                        LiquidGlassRenderer.popAlpha();
+                    }
+                }
+                boolean pushedNotice = noticeAlpha < 0.99f;
+                if (pushedNotice) LiquidGlassRenderer.pushAlpha(noticeAlpha);
+                try {
+                    int nBg = "ok".equals(noticeTone) ? pal.trmOkSoft()
+                            : ("warn".equals(noticeTone) ? pal.trmWarnSoft()
+                            : ("err".equals(noticeTone) ? pal.trmDangerSoft() : pal.trmAccentSoft()));
+                    int nFg = "ok".equals(noticeTone) ? (trmFlat ? pal.trmOk() : COL_GOOD)
+                            : ("warn".equals(noticeTone) ? (trmFlat ? pal.trmWarn() : COL_WARN)
+                            : ("err".equals(noticeTone) ? (trmFlat ? pal.trmDanger() : COL_BAD) : (trmFlat ? pal.trmAccentText() : 0xFFFFFFFF)));
+                    String inline = noticeValue.isEmpty() ? noticeTitle : (noticeTitle + " · " + noticeValue);
+                    String trimNotice = fSub.trim(inline, Math.max(36.0f, headMaxW - 14.0f));
+                    double pillW = Math.min(headMaxW, fSub.width(trimNotice) + 14.0);
+                    LiquidGlassRenderer.drawRoundedRect(x + 74, y + 39, pillW, 20.0, 6.0, nBg);
+                    fSub.draw(trimNotice, x + 81, y + 39 + (20.0 - fSub.height()) * 0.5, nFg);
+                } finally {
+                    if (pushedNotice) LiquidGlassRenderer.popAlpha();
+                }
+            } else {
+                if (trmFlat) fSub.draw(fSub.trim(sub, headMaxW), x + 76, y + 41, subCol);
+                else fSub.drawShadow(fSub.trim(sub, headMaxW), x + 76, y + 41, subCol);
             }
 
             // Top-right button to open main console
@@ -1017,22 +1107,23 @@ public final class RtsDynamicIsland {
 
                     // 5 transport controls (symmetric across any clamped width, crisp Light Mode contrast!)
                     double cy = y + 110;
-                    boolean autoOn = RtsUiApi.projection().getStatus().autoBuildEnabled;
+                    boolean autoOn = cachedProjStatus != null && cachedProjStatus.autoBuildEnabled;
+                    boolean activelyRunning = cachedRunning && !cachedPaused;
                     drawCardCtrl(expandedCtrlX(x, w, 0), cy, 32, false, false, trmFlat, pal, RtsIcons.Icon.RESUME, trmFlat ? pal.ink : 0xFFF2F8FF);
                     drawCardCtrl(expandedCtrlX(x, w, 1), cy, 32, false, autoOn, trmFlat, pal, RtsIcons.Icon.BOLT,
                             autoOn ? pal.trmAccentText() : (trmFlat ? pal.ink : 0xFFF2F8FF));
                     drawCardCtrl(expandedCtrlX(x, w, 2), cy, 42, true, false, trmFlat, pal,
-                            cachedRunning ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, trmFlat ? pal.onAccent() : 0xFF0B101A);
+                            activelyRunning ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, trmFlat ? pal.onAccent() : 0xFF0B101A);
                     drawCardCtrl(expandedCtrlX(x, w, 3), cy, 32, false, false, trmFlat, pal, RtsIcons.Icon.STOP, trmFlat ? pal.trmDanger() : 0xFFFF8899);
                     drawCardCtrl(expandedCtrlX(x, w, 4), cy, 32, false, false, trmFlat, pal, RtsIcons.Icon.CLOSE, trmFlat ? pal.ink : 0xFFE2EEFF);
 
-                    // Bottom telemetry line (anchored to CARD_H so it never climbs over title during expand animation, trimmed to avoid collision!)
+                    // Bottom telemetry & live keybind line (pre-formatted at 250ms, trimmed cleanly)
                     double footDivY = y + CARD_H - 25.0;
                     double footTxtY = y + CARD_H - 20.0;
                     LiquidGlassRenderer.drawRoundedRect(x + 22, footDivY, Math.max(0.0, w - 44), 1.0, 0.5, trmFlat ? pal.trmHairline() : 0x30FFFFFF);
-                    String footLeft = cachedFps + " FPS · " + (cachedPing >= 0 ? (cachedPing + " ms") : "-- ms") + " · " + cachedClock;
-                    String footRightRaw = AngelicaHudHook.getBackendName();
-                    float maxRightW = (float) Math.max(48.0, (w - 48.0) * 0.42);
+                    String footLeft = cachedFootLeft;
+                    String footRightRaw = cachedKeybindFooter.isEmpty() ? AngelicaHudHook.getBackendName() : cachedKeybindFooter;
+                    float maxRightW = (float) Math.max(48.0, (w - 48.0) * 0.48);
                     String footRight = fTiny.trim(footRightRaw, maxRightW);
                     double rightW = fTiny.width(footRight);
                     float maxLeftW = (float) Math.max(48.0, (w - 48.0) - rightW - 10.0);
@@ -1112,26 +1203,30 @@ public final class RtsDynamicIsland {
             return true;
         }
         if (Math.hypot(mouseX - expandedCtrlX(lastX, lastW, 0), mouseY - cy) <= 18.0) {
-            publishNotice("断点续做", RtsUiApi.get().resumeInterruptedJob().message, "ok", 2200L);
+            com.gtnhrts.api.ui.UiActionResult res = RtsUiApi.get().resumeInterruptedJob();
+            publishNotice("断点续做", res.message, res.ok ? "ok" : "warn", 2200L);
+            lastSampleMs = 0L;
             return true;
         }
         if (Math.hypot(mouseX - expandedCtrlX(lastX, lastW, 1), mouseY - cy) <= 18.0) {
             boolean on = RtsUiApi.projection().toggleAutoBuild();
             publishNotice("自动建造", on ? "已开启" : "已暂停", "info", 1800L);
+            lastSampleMs = 0L;
             return true;
         }
         if (Math.hypot(mouseX - expandedCtrlX(lastX, lastW, 2), mouseY - cy) <= 22.0) {
-            if (RtsUiApi.crafting().isRunningQueue()) {
-                RtsUiApi.get().stopAll(false);
-                publishNotice("队列已暂停", "全部自动化已停止", "warn", 2000L);
-            } else {
-                publishNotice("队列启动", RtsUiApi.crafting().startQueueAll().message, "ok", 2000L);
+            String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
+            if (msg == null || msg.isEmpty()) {
+                com.gtnhrts.api.ui.UiActionResult res = RtsUiApi.crafting().startQueueAll();
+                publishNotice("队列启动", res.message, res.ok ? "ok" : "warn", 2000L);
             }
+            lastSampleMs = 0L;
             return true;
         }
         if (Math.hypot(mouseX - expandedCtrlX(lastX, lastW, 3), mouseY - cy) <= 18.0) {
-            RtsUiApi.get().stopAll(false);
+            RtsUiApi.get().stopAll(true);
             publishNotice("一键急停", "全部任务与寻路已终止", "err", 2200L);
+            lastSampleMs = 0L;
             return true;
         }
         if (Math.hypot(mouseX - expandedCtrlX(lastX, lastW, 4), mouseY - cy) <= 18.0) {
@@ -1145,6 +1240,7 @@ public final class RtsDynamicIsland {
     private void sampleTelemetry(Minecraft mc, long now) {
         cachedClock = CLOCK_FMT.format(new Date(now));
         cachedFps = readDebugFps();
+        cachedFpsStr = String.valueOf(cachedFps);
         cachedPing = -1;
         try {
             if (mc.thePlayer != null && mc.getNetHandler() != null) {
@@ -1161,9 +1257,23 @@ public final class RtsDynamicIsland {
                 }
             }
         } catch (Throwable ignored) {}
+        cachedPingStr = cachedPing >= 0 ? String.valueOf(cachedPing) : "--";
+        cachedFootLeft = cachedFpsStr + " FPS · " + (cachedPing >= 0 ? (cachedPingStr + " ms") : "-- ms") + " · " + cachedClock;
+        try {
+            cachedProjStatus = RtsUiApi.projection().getStatus();
+        } catch (Throwable ignored) {
+            cachedProjStatus = null;
+        }
+        try {
+            cachedKeybindFooter = "[" + com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel() + "] 控制台 · ["
+                    + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "] · " + AngelicaHudHook.getBackendName();
+        } catch (Throwable ignored) {
+            cachedKeybindFooter = AngelicaHudHook.getBackendName();
+        }
         cachedSummary = MuoniumIslandBridge.captureLiveRtsSummary();
         cachedRts = new String[] { cachedSummary.title, cachedSummary.sub };
         cachedRunning = cachedSummary.taskActive;
+        cachedPaused = cachedSummary.taskPaused;
         cachedProgress = cachedSummary.progress;
     }
 

@@ -242,9 +242,12 @@ public final class BuildPlacementService {
             // Never double-offset by sideHit here; only filter occupied non-replaceable blocks when skipIfOccupied && !overwriteExisting.
             if (skipIfOccupied && !overwriteExisting) {
                 net.minecraft.block.Block existing = mc.theWorld.getBlock(bp.getX(), bp.getY(), bp.getZ());
-                if (existing != null
+                boolean worldSolid = existing != null
                         && !existing.isAir(mc.theWorld, bp.getX(), bp.getY(), bp.getZ())
-                        && !existing.isReplaceable(mc.theWorld, bp.getX(), bp.getY(), bp.getZ())) {
+                        && !existing.isReplaceable(mc.theWorld, bp.getX(), bp.getY(), bp.getZ());
+                boolean hasGhost = com.gtnhrts.projection.ProjectionManager.get().getProjection(
+                        new com.gtnhrts.baritone.api.BlockPos3(bp.getX(), bp.getY(), bp.getZ())) != null;
+                if (worldSolid || hasGhost) {
                     continue;
                 }
             }
@@ -290,9 +293,15 @@ public final class BuildPlacementService {
             net.minecraft.world.World world, RayTraceResult hit) {
         if (hit == null || hit.getBlockPos() == null) return null;
         BlockPos bp = hit.getBlockPos();
-        net.minecraft.block.Block hitBlock = world.getBlock(bp.getX(), bp.getY(), bp.getZ());
-        if (hitBlock != null && hitBlock.isReplaceable(world, bp.getX(), bp.getY(), bp.getZ())) {
-            return new com.gtnhrts.baritone.api.BlockPos3(bp.getX(), bp.getY(), bp.getZ());
+        com.gtnhrts.baritone.api.BlockPos3 hitPos3 = new com.gtnhrts.baritone.api.BlockPos3(bp.getX(), bp.getY(), bp.getZ());
+        // Bug #17: Placed ghost projections count as solid anchor blocks so the next projection
+        // can snap directly onto their clicked face instead of overwriting the air cell inside them!
+        boolean isPlacedGhost = com.gtnhrts.projection.ProjectionManager.get().getProjection(hitPos3) != null;
+        if (!isPlacedGhost) {
+            net.minecraft.block.Block hitBlock = world.getBlock(bp.getX(), bp.getY(), bp.getZ());
+            if (hitBlock != null && hitBlock.isReplaceable(world, bp.getX(), bp.getY(), bp.getZ())) {
+                return hitPos3;
+            }
         }
         EnumFacing side = hit.sideHit != null ? hit.sideHit : EnumFacing.UP;
         BlockPos placed = bp.offset(side);
