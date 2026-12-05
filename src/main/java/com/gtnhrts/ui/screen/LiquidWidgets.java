@@ -102,21 +102,253 @@ public final class LiquidWidgets {
         public final int maxLen;
         public boolean password;
         public boolean allSelected;
+        public int caretPos;
         public int lastX, lastY, lastW, lastH;
         public boolean visibleThisFrame;
         public boolean blockedByModal;
+        public boolean clearButtonVisible;
         public Runnable onEnter;
+        public Runnable onChange;
+
+        private String lastSyncedValue;
+        private String cachedMaskedValue = "";
 
         public TextInput(String id, String initial, String placeholder, int maxLen) {
             this.id = id;
             this.value = initial != null ? initial : "";
             this.placeholder = placeholder != null ? placeholder : "";
             this.maxLen = Math.max(8, maxLen);
+            this.caretPos = this.value.length();
+            this.lastSyncedValue = this.value;
+        }
+
+        public void syncCaret() {
+            if (value == null) value = "";
+            if (!value.equals(lastSyncedValue)) {
+                caretPos = value.length();
+                lastSyncedValue = value;
+            } else if (caretPos < 0) {
+                caretPos = 0;
+            } else if (caretPos > value.length()) {
+                caretPos = value.length();
+            }
+        }
+
+        void commitEdit(TextEditPolicy.EditState st) {
+            boolean changed = !st.value.equals(this.value);
+            this.value = st.value;
+            this.caretPos = st.caretPos;
+            this.allSelected = st.allSelected;
+            this.lastSyncedValue = this.value;
+            if (changed && onChange != null) {
+                onChange.run();
+            }
+        }
+
+        String maskedText() {
+            int len = value.length();
+            if (cachedMaskedValue.length() != len) {
+                StringBuilder sb = new StringBuilder(len);
+                for (int i = 0; i < len; i++) sb.append('•');
+                cachedMaskedValue = sb.toString();
+            }
+            return cachedMaskedValue;
         }
 
         public boolean contains(int mx, int my) {
             return visibleThisFrame && !blockedByModal
                     && mx >= lastX && mx < lastX + lastW && my >= lastY && my < lastY + lastH;
+        }
+
+        public boolean containsClearButton(int mx, int my) {
+            return clearButtonVisible && contains(mx, my) && mx >= lastX + lastW - 24;
+        }
+    }
+
+    /**
+     * Pure-Java headless-safe text editing &amp; word-boundary policy (zero {@code net.minecraft.*} / {@code org.lwjgl.*} refs).
+     */
+    public static final class TextEditPolicy {
+        public static final int KEY_BACK = 14;
+        public static final int KEY_HOME = 199;
+        public static final int KEY_LEFT = 203;
+        public static final int KEY_RIGHT = 205;
+        public static final int KEY_END = 207;
+        public static final int KEY_DELETE = 211;
+        public static final int KEY_A = 30;
+        public static final int KEY_X = 45;
+        public static final int KEY_C = 46;
+        public static final int KEY_V = 47;
+
+        public static final class EditState {
+            public final String value;
+            public final int caretPos;
+            public final boolean allSelected;
+
+            public EditState(String value, int caretPos, boolean allSelected) {
+                this.value = value != null ? value : "";
+                this.caretPos = Math.max(0, Math.min(this.value.length(), caretPos));
+                this.allSelected = allSelected && !this.value.isEmpty();
+            }
+        }
+
+        private TextEditPolicy() {}
+
+        private static boolean isWordChar(char c) {
+            return Character.isLetterOrDigit(c) || c == '_';
+        }
+
+        public static int prevWordBoundary(String s, int pos) {
+            if (s == null || s.isEmpty()) return 0;
+            int i = Math.max(0, Math.min(s.length(), pos));
+            while (i > 0 && Character.isWhitespace(s.charAt(i - 1))) i--;
+            if (i > 0) {
+                if (isWordChar(s.charAt(i - 1))) {
+                    while (i > 0 && isWordChar(s.charAt(i - 1))) i--;
+                } else {
+                    while (i > 0 && !Character.isWhitespace(s.charAt(i - 1)) && !isWordChar(s.charAt(i - 1))) i--;
+                }
+            }
+            return i;
+        }
+
+        public static int nextWordBoundary(String s, int pos) {
+            if (s == null || s.isEmpty()) return 0;
+            int len = s.length();
+            int i = Math.max(0, Math.min(len, pos));
+            if (i < len) {
+                if (isWordChar(s.charAt(i))) {
+                    while (i < len && isWordChar(s.charAt(i))) i++;
+                } else if (!Character.isWhitespace(s.charAt(i))) {
+                    while (i < len && !Character.isWhitespace(s.charAt(i)) && !isWordChar(s.charAt(i))) i++;
+                }
+            }
+            while (i < len && Character.isWhitespace(s.charAt(i))) i++;
+            return i;
+        }
+
+        public static EditState clear() {
+            return new EditState("", 0, false);
+        }
+
+        public static EditState applyPaste(EditState cur, String rawClip, int maxLen) {
+            if (rawClip == null || rawClip.isEmpty()) return cur;
+            String clean = rawClip.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ');
+            String base = cur.allSelected ? "" : cur.value;
+            int caret = cur.allSelected ? 0 : Math.max(0, Math.min(base.length(), cur.caretPos));
+            int avail = Math.max(0, maxLen - base.length());
+            if (avail <= 0) return new EditState(base, caret, false);
+            String ins = clean.length() > avail ? clean.substring(0, avail) : clean;
+            String next = base.substring(0, caret) + ins + base.substring(caret);
+            return new EditState(next, caret + ins.length(), false);
+        }
+
+        public static EditState applyKey(EditState cur, char ch, int keyCode, boolean ctrlDown, int maxLen) {
+            String val = cur.value;
+            int caret = Math.max(0, Math.min(val.length(), cur.caretPos));
+            boolean allSel = cur.allSelected;
+
+            if (keyCode == KEY_LEFT) {
+                if (allSel) return new EditState(val, 0, false);
+                int nextCaret = ctrlDown ? prevWordBoundary(val, caret) : Math.max(0, caret - 1);
+                return new EditState(val, nextCaret, false);
+            }
+            if (keyCode == KEY_RIGHT) {
+                if (allSel) return new EditState(val, val.length(), false);
+                int nextCaret = ctrlDown ? nextWordBoundary(val, caret) : Math.min(val.length(), caret + 1);
+                return new EditState(val, nextCaret, false);
+            }
+            if (keyCode == KEY_HOME) {
+                return new EditState(val, 0, false);
+            }
+            if (keyCode == KEY_END) {
+                return new EditState(val, val.length(), false);
+            }
+            // Backspace (or ASCII 127 from Ctrl+Backspace on Linux/Windows)
+            if (keyCode == KEY_BACK || ch == 127) {
+                if (allSel) return clear();
+                if (caret <= 0) return new EditState(val, 0, false);
+                int cutStart = (ctrlDown || ch == 127) ? prevWordBoundary(val, caret) : (caret - 1);
+                String next = val.substring(0, cutStart) + val.substring(caret);
+                return new EditState(next, cutStart, false);
+            }
+            // Forward Delete
+            if (keyCode == KEY_DELETE) {
+                if (allSel) return clear();
+                if (caret >= val.length()) return new EditState(val, caret, false);
+                int cutEnd = ctrlDown ? nextWordBoundary(val, caret) : (caret + 1);
+                String next = val.substring(0, caret) + val.substring(cutEnd);
+                return new EditState(next, caret, false);
+            }
+            // Select All (Ctrl+A or SOH ch==1)
+            if ((ctrlDown && keyCode == KEY_A) || ch == 1) {
+                return new EditState(val, val.length(), !val.isEmpty());
+            }
+            // Printable character insertion at caretPos
+            if (ch >= 32) {
+                String base = allSel ? "" : val;
+                int insPos = allSel ? 0 : caret;
+                if (base.length() >= maxLen) {
+                    return new EditState(base, insPos, false);
+                }
+                String next = base.substring(0, insPos) + ch + base.substring(insPos);
+                return new EditState(next, insPos + 1, false);
+            }
+            return cur;
+        }
+    }
+
+    /** Pure-Java headless-safe thin scrollbar thumb geometry &amp; drag/track-click math. */
+    public static final class ScrollBarMath {
+        private ScrollBarMath() {}
+
+        public static double computeThumbHeight(int trackH, int visibleItems, int totalItems) {
+            if (totalItems <= 0 || visibleItems <= 0) return trackH;
+            double ratio = Math.min(1.0, (double) visibleItems / totalItems);
+            return Math.max(18.0, trackH * ratio);
+        }
+
+        public static double computeThumbY(int trackY, int trackH, int scroll, int visibleItems, int totalItems) {
+            double thumbH = computeThumbHeight(trackH, visibleItems, totalItems);
+            int maxSc = Math.max(1, totalItems - Math.max(1, visibleItems));
+            double frac = Math.max(0.0, Math.min(1.0, (double) scroll / maxSc));
+            return trackY + (trackH - thumbH) * frac;
+        }
+
+        public static int scrollFromGrabY(int trackY, int trackH, double thumbH, double grabOffsetPx,
+                                          int mouseY, int maxScroll) {
+            if (maxScroll <= 0) return 0;
+            double travel = Math.max(1.0, trackH - thumbH);
+            double desiredTop = (mouseY - grabOffsetPx) - trackY;
+            double frac = Math.max(0.0, Math.min(1.0, desiredTop / travel));
+            return Math.max(0, Math.min(maxScroll, (int) Math.round(frac * maxScroll)));
+        }
+    }
+
+    private static final class ScrollBarZone {
+        final String regionId; // "__popup__" for activePopup
+        final int x, y, h;
+        final double thumbY, thumbH;
+        final int maxScroll;
+        final boolean popupBar;
+
+        ScrollBarZone(String regionId, int x, int y, int h, double thumbY, double thumbH, int maxScroll, boolean popupBar) {
+            this.regionId = regionId;
+            this.x = x;
+            this.y = y;
+            this.h = h;
+            this.thumbY = thumbY;
+            this.thumbH = thumbH;
+            this.maxScroll = Math.max(0, maxScroll);
+            this.popupBar = popupBar;
+        }
+
+        boolean contains(int mx, int my) {
+            return mx >= x - 6 && mx <= x + 9 && my >= y - 2 && my <= y + h + 2;
+        }
+
+        boolean containsThumb(int my) {
+            return my >= thumbY - 2.0 && my <= thumbY + thumbH + 2.0;
         }
     }
 
@@ -181,15 +413,27 @@ public final class LiquidWidgets {
     private final List<HitZone> popupHits = new ArrayList<>(32);
     private final List<SliderZone> sliders = new ArrayList<>(16);
     private final List<ScrollZone> scrollZones = new ArrayList<>(16);
+    private final List<ScrollBarZone> scrollBars = new ArrayList<>(16);
     private final Map<String, Integer> scrollOffsets = new HashMap<>();
     private final List<TextInput> inputs = new ArrayList<>(32);
     private String focusedInputId;
     private String draggingSliderId;
+    private String draggingScrollBarId;
+    private double draggingScrollGrabOffsetPx;
+    private int lastKnownMouseX = -1000;
+    private int lastKnownMouseY = -1000;
+
+    // Deferred hover tooltip state (rendered in top overlay pass so it never clips under panels)
+    private String deferredTooltipText;
+    private String deferredTooltipSub;
+    private int deferredTooltipX;
+    private int deferredTooltipY;
 
     // Modal click/scroll/input isolation watermarks (prevents clicking through Settings modal into underlying page!)
     private int modalHitStart = 0;
     private int modalSliderStart = 0;
     private int modalScrollStart = 0;
+    private int modalScrollBarStart = 0;
     // Horizontal clamping bounds for top-layer Popups/Dropdowns (keeps popups inside center shell, never over NEI!)
     private int popupClampMinX = 8;
     private int popupClampMaxX = Integer.MAX_VALUE;
@@ -216,14 +460,19 @@ public final class LiquidWidgets {
         popupHits.clear();
         sliders.clear();
         scrollZones.clear();
+        scrollBars.clear();
         modalHitStart = 0;
         modalSliderStart = 0;
         modalScrollStart = 0;
+        modalScrollBarStart = 0;
         popupClampMinX = 8;
         popupClampMaxX = Integer.MAX_VALUE;
+        deferredTooltipText = null;
+        deferredTooltipSub = null;
         for (TextInput ti : inputs) {
             ti.visibleThisFrame = false;
             ti.blockedByModal = false;
+            ti.clearButtonVisible = false;
         }
 
         // Advance active popup enter/exit animation smoothly (enter ~180ms, exit ~220ms)
@@ -253,8 +502,60 @@ public final class LiquidWidgets {
         modalHitStart = hits.size();
         modalSliderStart = sliders.size();
         modalScrollStart = scrollZones.size();
+        modalScrollBarStart = scrollBars.size();
+        deferredTooltipText = null;
+        deferredTooltipSub = null;
         for (TextInput ti : inputs) {
             ti.blockedByModal = true;
+        }
+    }
+
+    /** Schedules a top-layer hover tooltip to render at the end of the current frame. */
+    public void deferTooltip(String text, int mx, int my) {
+        deferTooltip(text, "", mx, my);
+    }
+
+    public void deferTooltip(String title, String sub, int mx, int my) {
+        if (title == null || title.isEmpty() || isPopupOpen()) return;
+        this.deferredTooltipText = title;
+        this.deferredTooltipSub = sub != null ? sub : "";
+        this.deferredTooltipX = mx;
+        this.deferredTooltipY = my;
+    }
+
+    public String getDeferredTooltipText() {
+        return deferredTooltipText;
+    }
+
+    /** Renders any deferred hover tooltip cleanly inside viewport bounds {@code (vw, vh)}. */
+    public void renderDeferredTooltip(int vw, int vh) {
+        if (deferredTooltipText == null || deferredTooltipText.isEmpty() || isPopupOpen()) return;
+        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        RtsTrueTypeFont fMain = RtsTrueTypeFont.bold(11.5f);
+        RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
+        boolean hasSub = deferredTooltipSub != null && !deferredTooltipSub.isEmpty();
+
+        float maxTextW = Math.max(80.0f, Math.min(280.0f, vw - 36.0f));
+        String t1 = fMain.trim(deferredTooltipText, maxTextW);
+        String t2 = hasSub ? fSub.trim(deferredTooltipSub, maxTextW) : "";
+        double contentW = hasSub ? Math.max(fMain.width(t1), fSub.width(t2)) : fMain.width(t1);
+        int tw = (int) Math.ceil(contentW) + 18;
+        int th = hasSub ? 38 : 24;
+
+        int tx = deferredTooltipX + 10;
+        int ty = deferredTooltipY + 14;
+        if (tx + tw > vw - 8) tx = Math.max(8, deferredTooltipX - tw - 6);
+        if (ty + th > vh - 8) ty = Math.max(8, deferredTooltipY - th - 6);
+
+        int bg = pal.trmSurface();
+        int bd = pal.dark ? pal.trmFocusLine() : pal.trmLine();
+        LiquidGlassRenderer.drawSdfPanel(tx, ty, tw, th, 7.0, bg, bg, bd, 1.0f,
+                pal.dark ? 0.50f : 0.22f, 14.0f, 4.0f, 0f, -1f);
+        if (hasSub) {
+            fMain.draw(t1, tx + 9, ty + 5, pal.ink);
+            fSub.draw(t2, tx + 9, ty + 20, pal.muted);
+        } else {
+            fMain.draw(t1, tx + 9, ty + (th - fMain.height()) * 0.5, pal.ink);
         }
     }
 
@@ -339,23 +640,54 @@ public final class LiquidWidgets {
         return cur;
     }
 
+    public static final int WHEEL_ROWS_PER_NOTCH = 4;
+    public static final int WHEEL_ROWS_SHIFT_PER_NOTCH = 10;
+
+    public static int computeWheelNotches(int wheelDelta) {
+        if (wheelDelta == 0) return 0;
+        int abs = Math.abs(wheelDelta);
+        if (abs >= 120) return abs / 120;
+        if (abs <= 15) return abs;
+        return 1;
+    }
+
+    public static int computeWheelRowDelta(int wheelDelta, boolean shiftDown) {
+        if (wheelDelta == 0) return 0;
+        int notches = computeWheelNotches(wheelDelta);
+        int step = notches * (shiftDown ? WHEEL_ROWS_SHIFT_PER_NOTCH : WHEEL_ROWS_PER_NOTCH);
+        return wheelDelta > 0 ? -step : step;
+    }
+
     public void setScrollOffset(String id, int offset) {
         scrollOffsets.put(id, Math.max(0, offset));
     }
 
+    public int getScrollOffset(String id) {
+        return scrollOffsets.getOrDefault(id, 0);
+    }
+
     /** Routes a mouse wheel delta to active popup first, then whichever registered scroll region contains {@code (mx, my)}. */
     public boolean handleMouseWheel(int mx, int my, int wheelDelta) {
+        boolean shiftDown = false;
+        try {
+            shiftDown = GuiScreen.isShiftKeyDown();
+        } catch (Throwable ignored) {}
+        return handleMouseWheel(mx, my, wheelDelta, shiftDown);
+    }
+
+    public boolean handleMouseWheel(int mx, int my, int wheelDelta, boolean shiftDown) {
         if (wheelDelta == 0) return false;
         if (activePopup != null && activePopup.open
                 && mx >= activePopup.popX && mx < activePopup.popX + activePopup.popW
                 && my >= activePopup.popY && my < activePopup.popY + activePopup.popH) {
             if (activePopup.maxScrollPx > 0) {
-                int deltaPx = wheelDelta > 0 ? -36 : 36;
+                int notches = computeWheelNotches(wheelDelta);
+                int deltaPx = (wheelDelta > 0 ? -1 : 1) * notches * (shiftDown ? 120 : 64);
                 activePopup.scrollPx = Math.max(0, Math.min(activePopup.maxScrollPx, activePopup.scrollPx + deltaPx));
             }
             return true;
         }
-        int step = wheelDelta > 0 ? -1 : 1;
+        int step = computeWheelRowDelta(wheelDelta, shiftDown);
         for (int i = scrollZones.size() - 1; i >= modalScrollStart; i--) {
             ScrollZone sz = scrollZones.get(i);
             if (sz.contains(mx, my)) {
@@ -368,25 +700,79 @@ public final class LiquidWidgets {
         return false;
     }
 
-    /** Draws a subtle 3.5px TRM-UI rounded scrollbar track &amp; thumb when {@code totalItems > visibleItems}. */
+    /**
+     * Draws a crisp TRM-UI rounded scrollbar track &amp; interactive thumb when {@code totalItems > visibleItems},
+     * automatically binding mouse-drag and track-click to the matching registered {@link ScrollZone}.
+     */
     public void drawThinScrollBar(int x, int y, int h, int scroll, int visibleItems, int totalItems) {
         if (totalItems <= visibleItems || h < 18 || visibleItems <= 0) return;
-        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
-        LiquidGlassRenderer.drawRoundedRect(x, y, 3.5, h, 1.75, pal.trmHairline());
-        double ratio = Math.min(1.0, (double) visibleItems / totalItems);
-        double thumbH = Math.max(18.0, h * ratio);
+        String matchedId = null;
         int maxSc = Math.max(1, totalItems - visibleItems);
-        double frac = Math.max(0.0, Math.min(1.0, (double) scroll / maxSc));
-        double thumbY = y + (h - thumbH) * frac;
-        LiquidGlassRenderer.drawRoundedRect(x, thumbY, 3.5, thumbH, 1.75, RtsTheme.withAlpha(pal.muted, 0.72f));
+        for (int i = scrollZones.size() - 1; i >= modalScrollStart; i--) {
+            ScrollZone sz = scrollZones.get(i);
+            if (sz.maxScroll == maxSc && Math.abs(sz.y - y) <= 12 && Math.abs(sz.h - h) <= 16) {
+                matchedId = sz.id;
+                break;
+            }
+        }
+        drawThinScrollBarInternal(matchedId, false, x, y, h, scroll, visibleItems, totalItems);
+    }
+
+    private void drawPopupThinScrollBar(int x, int y, int h, int scroll, int visibleItems, int totalItems) {
+        if (totalItems <= visibleItems || h < 18 || visibleItems <= 0) return;
+        drawThinScrollBarInternal("__popup__", true, x, y, h, scroll, visibleItems, totalItems);
+    }
+
+    private void drawThinScrollBarInternal(String regionId, boolean popupBar,
+                                           int x, int y, int h, int scroll, int visibleItems, int totalItems) {
+        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        double thumbH = ScrollBarMath.computeThumbHeight(h, visibleItems, totalItems);
+        double thumbY = ScrollBarMath.computeThumbY(y, h, scroll, visibleItems, totalItems);
+        int maxSc = Math.max(1, totalItems - visibleItems);
+        boolean draggingThis = regionId != null && regionId.equals(draggingScrollBarId);
+        boolean hovered = regionId != null
+                && lastKnownMouseX >= x - 6 && lastKnownMouseX <= x + 9
+                && lastKnownMouseY >= y - 2 && lastKnownMouseY <= y + h + 2;
+        double barW = (draggingThis || hovered) ? 5.0 : 3.5;
+        double drawX = (draggingThis || hovered) ? (x - 0.75) : x;
+        LiquidGlassRenderer.drawRoundedRect(drawX, y, barW, h, barW * 0.5, pal.trmHairline());
+        int thumbCol = draggingThis ? pal.accent
+                : (hovered ? RtsTheme.withAlpha(pal.ink, 0.78f) : RtsTheme.withAlpha(pal.muted, 0.72f));
+        LiquidGlassRenderer.drawRoundedRect(drawX, thumbY, barW, thumbH, barW * 0.5, thumbCol);
+        if (regionId != null) {
+            scrollBars.add(new ScrollBarZone(regionId, x, y, h, thumbY, thumbH, maxSc, popupBar));
+        }
+    }
+
+    /** Headless-safe registration of a scrollbar track &amp; thumb hitbox (zero OpenGL calls) for unit tests. */
+    public void registerScrollBarHeadless(String regionId, int x, int y, int h, int scroll, int visibleItems, int totalItems) {
+        if (regionId == null || totalItems <= visibleItems || h < 18 || visibleItems <= 0) return;
+        double thumbH = ScrollBarMath.computeThumbHeight(h, visibleItems, totalItems);
+        double thumbY = ScrollBarMath.computeThumbY(y, h, scroll, visibleItems, totalItems);
+        int maxSc = Math.max(1, totalItems - visibleItems);
+        scrollBars.add(new ScrollBarZone(regionId, x, y, h, thumbY, thumbH, maxSc, false));
     }
 
     public boolean handleMouseClicked(int mx, int my, int button) {
+        lastKnownMouseX = mx;
+        lastKnownMouseY = my;
         // 1. Active floating TRM-UI Dropdown/Popover always receives priority!
         if (activePopup != null && activePopup.open) {
             boolean inPop = mx >= activePopup.popX && mx < activePopup.popX + activePopup.popW
                     && my >= activePopup.popY && my < activePopup.popY + activePopup.popH;
             if (inPop) {
+                if (button == 0) {
+                    for (int i = scrollBars.size() - 1; i >= 0; i--) {
+                        ScrollBarZone sb = scrollBars.get(i);
+                        if (sb.popupBar && sb.contains(mx, my)) {
+                            draggingScrollBarId = sb.regionId;
+                            draggingScrollGrabOffsetPx = sb.containsThumb(my) ? (my - sb.thumbY) : (sb.thumbH * 0.5);
+                            activePopup.scrollPx = ScrollBarMath.scrollFromGrabY(
+                                    sb.y, sb.h, sb.thumbH, draggingScrollGrabOffsetPx, my, sb.maxScroll);
+                            return true;
+                        }
+                    }
+                }
                 for (int i = popupHits.size() - 1; i >= 0; i--) {
                     HitZone hz = popupHits.get(i);
                     if (hz.contains(mx, my)) {
@@ -410,8 +796,14 @@ public final class LiquidWidgets {
 
         for (TextInput ti : inputs) {
             if (ti.contains(mx, my)) {
+                ti.syncCaret();
                 focusedInputId = ti.id;
+                if (button == 1 || (button == 0 && ti.containsClearButton(mx, my))) {
+                    ti.commitEdit(TextEditPolicy.clear());
+                    return true;
+                }
                 ti.allSelected = false;
+                ti.caretPos = ti.value.length();
                 return true;
             }
         }
@@ -419,6 +811,17 @@ public final class LiquidWidgets {
         focusedInputId = null;
 
         if (button == 0) {
+            for (int i = scrollBars.size() - 1; i >= modalScrollBarStart; i--) {
+                ScrollBarZone sb = scrollBars.get(i);
+                if (!sb.popupBar && sb.contains(mx, my)) {
+                    draggingScrollBarId = sb.regionId;
+                    draggingScrollGrabOffsetPx = sb.containsThumb(my) ? (my - sb.thumbY) : (sb.thumbH * 0.5);
+                    int next = ScrollBarMath.scrollFromGrabY(
+                            sb.y, sb.h, sb.thumbH, draggingScrollGrabOffsetPx, my, sb.maxScroll);
+                    scrollOffsets.put(sb.regionId, next);
+                    return true;
+                }
+            }
             for (int i = sliders.size() - 1; i >= modalSliderStart; i--) {
                 SliderZone s = sliders.get(i);
                 if (s.contains(mx, my)) {
@@ -439,22 +842,54 @@ public final class LiquidWidgets {
     }
 
     public void handleMouseDragged(int mx) {
-        if (draggingSliderId == null) return;
-        for (int i = sliders.size() - 1; i >= modalSliderStart; i--) {
-            SliderZone s = sliders.get(i);
-            if (s.id.equals(draggingSliderId)) { s.applyMouseX(mx); return; }
+        handleMouseDragged(mx, lastKnownMouseY);
+    }
+
+    public void handleMouseDragged(int mx, int my) {
+        lastKnownMouseX = mx;
+        lastKnownMouseY = my;
+        if (draggingScrollBarId != null) {
+            for (int i = scrollBars.size() - 1; i >= 0; i--) {
+                ScrollBarZone sb = scrollBars.get(i);
+                if (sb.regionId.equals(draggingScrollBarId)) {
+                    int next = ScrollBarMath.scrollFromGrabY(
+                            sb.y, sb.h, sb.thumbH, draggingScrollGrabOffsetPx, my, sb.maxScroll);
+                    if (sb.popupBar) {
+                        if (activePopup != null) activePopup.scrollPx = next;
+                    } else {
+                        scrollOffsets.put(sb.regionId, next);
+                    }
+                    return;
+                }
+            }
+        }
+        if (draggingSliderId != null) {
+            for (int i = sliders.size() - 1; i >= modalSliderStart; i--) {
+                SliderZone s = sliders.get(i);
+                if (s.id.equals(draggingSliderId)) { s.applyMouseX(mx); return; }
+            }
         }
     }
 
-    public void handleMouseReleased() { draggingSliderId = null; }
+    public void handleMouseReleased() {
+        draggingSliderId = null;
+        draggingScrollBarId = null;
+    }
 
     public boolean handleKeyTyped(char ch, int keyCode) {
+        boolean ctrlDown = false;
+        try { ctrlDown = GuiScreen.isCtrlKeyDown(); } catch (Throwable ignored) {}
+        return handleKeyTyped(ch, keyCode, ctrlDown);
+    }
+
+    public boolean handleKeyTyped(char ch, int keyCode, boolean ctrlDown) {
         if (focusedInputId == null) return false;
         TextInput target = null;
         for (TextInput ti : inputs) {
             if (ti.id.equals(focusedInputId) && ti.visibleThisFrame && !ti.blockedByModal) { target = ti; break; }
         }
         if (target == null) { focusedInputId = null; return false; }
+        target.syncCaret();
         if (keyCode == Keyboard.KEY_ESCAPE) {
             target.allSelected = false;
             focusedInputId = null;
@@ -465,59 +900,33 @@ public final class LiquidWidgets {
             if (target.onEnter != null) target.onEnter.run();
             return true;
         }
-        if (keyCode == Keyboard.KEY_BACK || keyCode == Keyboard.KEY_DELETE) {
-            if (target.allSelected) {
-                target.value = "";
-                target.allSelected = false;
-            } else if (!target.value.isEmpty()) {
-                target.value = target.value.substring(0, target.value.length() - 1);
-            }
-            return true;
-        }
-        boolean ctrlDown = false;
-        try { ctrlDown = GuiScreen.isCtrlKeyDown(); } catch (Throwable ignored) {}
-        // Ctrl+A (Select All: keyCode KEY_A with Ctrl, OR ASCII SOH ch==1)
-        if ((ctrlDown && keyCode == Keyboard.KEY_A) || ch == 1) {
-            target.allSelected = !target.value.isEmpty();
-            return true;
-        }
         // Ctrl+C (Copy: keyCode KEY_C with Ctrl, OR ASCII ETX ch==3)
-        if ((ctrlDown && keyCode == Keyboard.KEY_C) || ch == 3) {
+        if ((ctrlDown && keyCode == TextEditPolicy.KEY_C) || ch == 3) {
             if (!target.password && !target.value.isEmpty()) {
                 try { GuiScreen.setClipboardString(target.value); } catch (Throwable ignored) {}
             }
             return true;
         }
         // Ctrl+X (Cut: keyCode KEY_X with Ctrl, OR ASCII CAN ch==24)
-        if ((ctrlDown && keyCode == Keyboard.KEY_X) || ch == 24) {
+        if ((ctrlDown && keyCode == TextEditPolicy.KEY_X) || ch == 24) {
             if (!target.password && !target.value.isEmpty()) {
                 try { GuiScreen.setClipboardString(target.value); } catch (Throwable ignored) {}
             }
-            target.value = "";
-            target.allSelected = false;
+            target.commitEdit(TextEditPolicy.clear());
             return true;
         }
         // Ctrl+V (Paste: keyCode KEY_V with Ctrl, OR ASCII SYN ch==22 matching vanilla GuiTextField + lwjgl3ify!)
-        if ((ctrlDown && keyCode == Keyboard.KEY_V) || ch == 22) {
+        if ((ctrlDown && keyCode == TextEditPolicy.KEY_V) || ch == 22) {
             String clip = null;
             try { clip = GuiScreen.getClipboardString(); } catch (Throwable ignored) {}
             if (clip != null && !clip.isEmpty()) {
-                String clean = clip.replace('\n', ' ').replace('\r', ' ');
-                String base = target.allSelected ? "" : target.value;
-                target.allSelected = false;
-                String combined = base + clean;
-                target.value = combined.length() > target.maxLen ? combined.substring(0, target.maxLen) : combined;
+                TextEditPolicy.EditState cur = new TextEditPolicy.EditState(target.value, target.caretPos, target.allSelected);
+                target.commitEdit(TextEditPolicy.applyPaste(cur, clip, target.maxLen));
             }
             return true;
         }
-        if (ch >= 32 && ch != 127) {
-            if (target.allSelected) {
-                target.value = "";
-                target.allSelected = false;
-            }
-            if (target.value.length() < target.maxLen) target.value += ch;
-            return true;
-        }
+        TextEditPolicy.EditState cur = new TextEditPolicy.EditState(target.value, target.caretPos, target.allSelected);
+        target.commitEdit(TextEditPolicy.applyKey(cur, ch, keyCode, ctrlDown, target.maxLen));
         return true;
     }
 
@@ -832,6 +1241,8 @@ public final class LiquidWidgets {
      * smooth scale, vertical slide, and fade animations. Must be invoked at the end of {@code drawScreen}.
      */
     public void renderPopups(int vw, int vh, int mx, int my) {
+        lastKnownMouseX = mx;
+        lastKnownMouseY = my;
         if (activePopup == null || activePopup.progress <= 0.004f) return;
 
         final PopupState ps = activePopup;
@@ -1008,7 +1419,7 @@ public final class LiquidWidgets {
             }
         }
         if (scrollable) {
-            drawThinScrollBar(px + popW - 7, listTop + 2, listViewportH - 4,
+            drawPopupThinScrollBar(px + popW - 7, listTop + 2, listViewportH - 4,
                     ps.scrollPx, listViewportH, listViewportH + ps.maxScrollPx);
         }
     }
@@ -1211,14 +1622,18 @@ public final class LiquidWidgets {
         drawTextInputWithIcon(input, x, y, w, h, null);
     }
 
-    /** Crisp TRM-UI TextInput (r=8px --rs, hairline stroke brightening on focus, tail-scrolling &amp; masking). */
+    /** Crisp TRM-UI TextInput (r=8px --rs, O(N) caret-windowing, right-click clear, and clickable × clear icon). */
     public void drawTextInputWithIcon(TextInput input, int x, int y, int w, int h, RtsIcons.Icon leadingIcon) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
+        input.syncCaret();
         input.lastX = x; input.lastY = y; input.lastW = w; input.lastH = h;
         input.visibleThisFrame = true;
         input.blockedByModal = false;
         boolean focused = input.id.equals(focusedInputId);
+        boolean empty = input.value.isEmpty();
+        boolean showClearBtn = !empty && w >= 64;
+        input.clearButtonVisible = showClearBtn;
 
         int bg = theme.trueGlass
                 ? RtsTheme.withAlpha(pal.input, focused ? 0.34f : 0.22f)
@@ -1232,28 +1647,33 @@ public final class LiquidWidgets {
             textX = x + 28.0;
         }
 
-        RtsTrueTypeFont font = RtsTrueTypeFont.regular(12.5f);
-        boolean empty = input.value.isEmpty();
-        double availW = Math.max(16.0, x + w - textX - 11.0);
-        String rawShown;
-        if (empty) {
-            rawShown = input.placeholder;
-        } else if (input.password) {
-            StringBuilder sb = new StringBuilder(input.value.length());
-            for (int i = 0; i < input.value.length(); i++) sb.append('•');
-            rawShown = sb.toString();
-        } else {
-            rawShown = input.value;
-        }
-        int col = empty ? pal.muted : pal.ink;
-        String shown;
-        if (!empty && focused) {
-            // Tail-scroll when focused so the end of a long URL/key/prompt and caret stay visible!
-            shown = rawShown;
-            double maxTailW = Math.max(12.0, availW - 4.0);
-            while (shown.length() > 1 && font.width(shown) > maxTailW) {
-                shown = shown.substring(1);
+        double rightPad = showClearBtn ? 24.0 : 11.0;
+        if (showClearBtn) {
+            boolean clearHov = lastKnownMouseX >= x + w - 24 && lastKnownMouseX < x + w
+                    && lastKnownMouseY >= y && lastKnownMouseY < y + h;
+            if (clearHov) {
+                LiquidGlassRenderer.drawRoundedRect(x + w - 21.0, y + (h - 16.0) * 0.5, 16.0, 16.0, 8.0, pal.trmInkHover());
             }
+            RtsIcons.draw(RtsIcons.Icon.CLOSE, x + w - 13.0, y + h * 0.5, 9.5, clearHov ? pal.ink : pal.muted);
+        }
+
+        RtsTrueTypeFont font = RtsTrueTypeFont.regular(12.5f);
+        double availW = Math.max(16.0, x + w - textX - rightPad);
+        String rawShown = empty ? input.placeholder : (input.password ? input.maskedText() : input.value);
+        int col = empty ? pal.muted : pal.ink;
+
+        String shown;
+        double caretOffsetPx = 0.0;
+        if (!empty && focused) {
+            int caret = Math.max(0, Math.min(rawShown.length(), input.caretPos));
+            double maxTailW = Math.max(12.0, availW - 4.0);
+            long slice = font.computeVisibleSlice(rawShown, caret, (float) maxTailW);
+            int visStart = (int) (slice >>> 32);
+            int visEnd = (int) slice;
+            shown = (visStart == 0 && visEnd == rawShown.length())
+                    ? rawShown
+                    : rawShown.substring(visStart, visEnd);
+            caretOffsetPx = font.widthRange(rawShown, visStart, Math.max(visStart, Math.min(visEnd, caret)));
         } else {
             shown = font.trim(rawShown, (float) availW);
         }
@@ -1270,8 +1690,8 @@ public final class LiquidWidgets {
         }
 
         if (focused && ((System.currentTimeMillis() / 520L) % 2L == 0L)) {
-            double cx = textX + (empty ? 0.0 : font.width(shown)) + 1.5;
-            if (cx < x + w - 6.0) {
+            double cx = textX + (empty ? 0.0 : caretOffsetPx) + 1.0;
+            if (cx < x + w - (showClearBtn ? 22.0 : 6.0)) {
                 LiquidGlassRenderer.drawRoundedRect(cx, y + 7.0, 1.5, h - 14.0, 0.75, pal.accent);
             }
         }

@@ -110,6 +110,72 @@ public final class AreaBoxSelection {
         return true;
     }
 
+    public static final int ALT_WHEEL_STEP = 4;
+
+    /**
+     * Converts raw {@code Mouse.getEventDWheel()} values into signed wheel-notch units across both
+     * legacy Win32 LWJGL2 ({@code ±120} per notch) and GTNH 2.9.0 {@code lwjgl3ify}/GLFW/X11
+     * ({@code ±1} per notch), never attenuating {@code ±1} into {@code 1/120 = 0.0083}!
+     */
+    public static double normalizeWheelScrollNotches(int rawWheel) {
+        if (rawWheel == 0) {
+            return 0.0D;
+        }
+        int abs = Math.abs(rawWheel);
+        double notches;
+        if (abs >= 120) {
+            notches = abs / 120.0D;
+        } else if (abs <= 15) {
+            notches = (double) abs;
+        } else {
+            notches = Math.max(1.0D, abs / 120.0D);
+        }
+        return rawWheel > 0 ? notches : -notches;
+    }
+
+    /**
+     * Computes signed vertical block delta from a mouse wheel scroll amount, preserving multi-notch bursts
+     * and scaling by {@link #ALT_WHEEL_STEP} ({@code ±4} blocks per notch) when {@code altDown} is held.
+     */
+    public static int computeWheelStep(double scrollY, boolean altDown) {
+        if (!Double.isFinite(scrollY) || scrollY == 0.0D) {
+            return 0;
+        }
+        int sign = scrollY > 0.0D ? 1 : -1;
+        int notches = Math.max(1, (int) Math.round(Math.abs(scrollY)));
+        int perNotch = altDown ? ALT_WHEEL_STEP : 1;
+        return sign * notches * perNotch;
+    }
+
+    /**
+     * Adjusts height directly from raw wheel {@code scrollY}, preserving multi-notch deltas
+     * and supporting {@code Shift} (bottom plane) + {@code Alt} ({@code ±4} blocks per notch).
+     */
+    public boolean adjustHeightFromScroll(double scrollY, boolean adjustBottom, boolean altDown) {
+        if (this.state != State.READY) {
+            return false;
+        }
+        int step = computeWheelStep(scrollY, altDown);
+        if (step == 0) {
+            return false;
+        }
+        return adjustHeight(step, adjustBottom);
+    }
+
+    /** Cancels and resets the selection if it is currently non-idle ({@code CORNER_A_SET} or {@code READY}). */
+    public boolean cancelIfActive() {
+        if (isIdle()) {
+            return false;
+        }
+        reset();
+        return true;
+    }
+
+    /** Right-click ({@code button == 1}) cancels/resets an active selection; returns {@code true} if canceled. */
+    public boolean cancelOnRightClick(int button) {
+        return button == 1 && cancelIfActive();
+    }
+
     public boolean isIdle() {
         return this.state == State.IDLE;
     }

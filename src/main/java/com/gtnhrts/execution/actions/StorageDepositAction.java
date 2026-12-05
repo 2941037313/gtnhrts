@@ -22,6 +22,43 @@ import java.util.Set;
  * Updates {@link StationRegistry} storage cache on close so downstream stages fetch them back seamlessly.
  */
 public final class StorageDepositAction implements IExecutionStep {
+    /**
+     * Pure-Java headless-testable slot eviction priority policy (lower score = evicted FIRST):
+     * <ul>
+     *   <li>Tier 0 (0..5): Non-protected stackable solid clutter ({@code maxStackSize > 1}, non-damageable, non-fluid-container)</li>
+     *   <li>Tier 1 (100..105): Non-protected stackable fluid cells / excess empty fluid containers</li>
+     *   <li>Tier 2 (200..205): Non-protected single-item filled fluid containers (e.g. buckets)</li>
+     *   <li>Tier 3 (300..305): Non-protected single-item tools / damageable / unstackable items (evicted LAST!)</li>
+     * </ul>
+     * Main-inventory slots (+0) are evicted ahead of hotbar slots (+5) within each tier.
+     */
+    public static final class EvictionPolicy {
+        private EvictionPolicy() {}
+
+        public static int scoreCandidate(boolean isProtectedOrUtility,
+                                         boolean isRejectedSlot,
+                                         boolean hasStorageSpace,
+                                         int maxStackSize,
+                                         boolean isDamageable,
+                                         boolean isFluidContainer,
+                                         boolean isHotbarSlot) {
+            if (isProtectedOrUtility || isRejectedSlot || !hasStorageSpace) {
+                return Integer.MAX_VALUE;
+            }
+            int hotbarPenalty = isHotbarSlot ? 5 : 0;
+            if (maxStackSize > 1 && !isDamageable && !isFluidContainer) {
+                return hotbarPenalty;
+            }
+            if (maxStackSize > 1 && !isDamageable) {
+                return 100 + hotbarPenalty;
+            }
+            if (isFluidContainer && !isDamageable) {
+                return 200 + hotbarPenalty;
+            }
+            return 300 + hotbarPenalty;
+        }
+    }
+
     private enum Phase {
         WALK_AND_OPEN,
         WIRELESS_OPEN,
@@ -32,6 +69,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private final BlockPos3 chestPos;
     private final Set<ItemKey> keepForNextStage;
     private final int targetFreeSlots;
+    private BlockPos3 nextTargetHint;
     private final WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private Phase phase = Phase.WALK_AND_OPEN;
@@ -49,11 +87,27 @@ public final class StorageDepositAction implements IExecutionStep {
     private String failureReason = "";
 
     public StorageDepositAction(BlockPos3 chestPos, Set<ItemKey> keepForNextStage, int targetFreeSlots) {
+        this(chestPos, keepForNextStage, targetFreeSlots, null);
+    }
+
+    public StorageDepositAction(BlockPos3 chestPos, Set<ItemKey> keepForNextStage, int targetFreeSlots, BlockPos3 nextTargetHint) {
         this.chestPos = chestPos;
         this.keepForNextStage = keepForNextStage;
         this.targetFreeSlots = targetFreeSlots;
+        this.nextTargetHint = nextTargetHint;
         this.walkAction = new WalkAndOpenAction(chestPos,
-                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"));
+                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"),
+                nextTargetHint);
+    }
+
+    public StorageDepositAction withNextTargetHint(BlockPos3 hint) {
+        this.nextTargetHint = hint;
+        this.walkAction.setNextTargetHint(hint);
+        return this;
+    }
+
+    public BlockPos3 getNextTargetHint() {
+        return nextTargetHint;
     }
 
     public BlockPos3 getChestPos() {
@@ -177,53 +231,54 @@ public final class StorageDepositAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Pick a player slot that is NOT needed by the upcoming stage (keep up to 1 stack of empty Universal Fluid Cells, Wireless Terminal, Healing Axe)
+                // Select best player slot via tiered EvictionPolicy: stackable clutter FIRST -> fluid cells -> single fluid containers -> tools LAST!
                 boolean isAe2Term = com.gtnhrts.compat.UnifiedStorageBridge.isAe2MonitorableContainer(open);
                 boolean keptOneEmptyFluidStack = false;
-                Slot fallbackTool = null;
+                Slot bestSlot = null;
+                int bestScore = Integer.MAX_VALUE;
                 for (Slot ps : slots.playerSlots) {
-                    if (rejectedPlayerSlots.contains(ps.slotNumber)) continue;
+                    boolean rejected = rejectedPlayerSlots.contains(ps.slotNumber);
                     ItemStack st = ps.getStack();
                     if (st == null || st.stackSize <= 0) continue;
-                    if (com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st)) continue;
-                    if (!(st.getItem() instanceof net.minecraft.item.ItemBlock)
-                            && ItemKeyAdapter.isEmptyFluidContainer(st)
-                            && ItemKeyAdapter.isPartialFluidContainer(st)) {
+
+                    boolean protectedItem = com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st)
+                            || shouldKeep(st);
+                    boolean emptyFluidCont = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
+                            && ItemKeyAdapter.isEmptyFluidContainer(st);
+                    if (!protectedItem && emptyFluidCont && ItemKeyAdapter.isPartialFluidContainer(st)) {
                         if (!keptOneEmptyFluidStack) {
                             keptOneEmptyFluidStack = true;
-                            continue;
+                            protectedItem = true;
                         }
                     }
-                    if (shouldKeep(st)) continue;
-                    if (!isAe2Term) {
-                        Slot dst = findStorageDest(slots, st);
-                        if (dst == null) {
+                    boolean hasSpace = true;
+                    if (!protectedItem && !rejected && !isAe2Term) {
+                        hasSpace = findStorageDest(slots, st) != null;
+                        if (!hasSpace) {
                             hadItemWithNoStorageSpace = true;
-                            continue;
                         }
                     }
-                    if (st.getMaxStackSize() == 1 && ItemKeyAdapter.getContainedFluid(st) == null) {
-                        if (fallbackTool == null) fallbackTool = ps;
-                        continue;
+                    boolean isFluidCont = emptyFluidCont || ItemKeyAdapter.getContainedFluid(st) != null;
+                    boolean isHotbar = (ps.inventory instanceof net.minecraft.entity.player.InventoryPlayer)
+                            && ps.getSlotIndex() >= 0 && ps.getSlotIndex() < 9;
+                    int score = EvictionPolicy.scoreCandidate(
+                            protectedItem, rejected, hasSpace,
+                            st.getMaxStackSize(), st.isItemStackDamageable(),
+                            isFluidCont, isHotbar);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestSlot = ps;
                     }
-                    GtnhRtsMod.LOG.info("[StorageDeposit] Shift-offloading {}x {} to chest@{}",
-                            st.stackSize, st.getDisplayName(), chestPos);
-                    lastClickedPlayerSlot = ps.slotNumber;
-                    lastClickedSlotStackBefore = st.stackSize;
-                    postClickSyncWaitTicks = isAe2Term ? 2 : 0;
-                    depositAttempts++;
-                    clicker.enqueueShiftClick(open, ps.slotNumber);
-                    return Status.RUNNING;
                 }
-                if (fallbackTool != null) {
-                    ItemStack st = fallbackTool.getStack();
-                    GtnhRtsMod.LOG.info("[StorageDeposit] Shift-offloading tool/single {}x {} to chest@{}",
-                            st.stackSize, st.getDisplayName(), chestPos);
-                    lastClickedPlayerSlot = fallbackTool.slotNumber;
+                if (bestSlot != null && bestScore < Integer.MAX_VALUE) {
+                    ItemStack st = bestSlot.getStack();
+                    GtnhRtsMod.LOG.info("[StorageDeposit] Shift-offloading {}x {} (priority={}) to chest@{}",
+                            st.stackSize, st.getDisplayName(), bestScore, chestPos);
+                    lastClickedPlayerSlot = bestSlot.slotNumber;
                     lastClickedSlotStackBefore = st.stackSize;
                     postClickSyncWaitTicks = isAe2Term ? 2 : 0;
                     depositAttempts++;
-                    clicker.enqueueShiftClick(open, fallbackTool.slotNumber);
+                    clicker.enqueueShiftClick(open, bestSlot.slotNumber);
                     return Status.RUNNING;
                 }
                 phase = Phase.CLOSING;

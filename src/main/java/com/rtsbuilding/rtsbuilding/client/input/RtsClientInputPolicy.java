@@ -18,9 +18,14 @@ final class RtsClientInputPolicy {
     }
 
     static boolean isOverlayContainer(GuiScreen screen) {
-        return screen instanceof GuiContainer
-                && !(screen instanceof BuilderScreen)
-                && !(screen instanceof RtsCraftTerminalScreen);
+        if (!(screen instanceof GuiContainer)
+                || screen instanceof BuilderScreen
+                || screen instanceof RtsCraftTerminalScreen
+                || ((GuiContainer) screen).inventorySlots instanceof com.gtnhrts.gui.RtsDummyContainer) {
+            return false;
+        }
+        String cls = screen.getClass().getName();
+        return !cls.startsWith("codechicken.nei.") && !cls.startsWith("com.gtnhrts.");
     }
 
     static boolean canHandleOverlayInput(GuiScreen screen) {

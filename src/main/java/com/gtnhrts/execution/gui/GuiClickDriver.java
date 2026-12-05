@@ -103,6 +103,35 @@ public final class GuiClickDriver {
     public static final class CooldownPolicy {
         private CooldownPolicy() {}
 
+        public static boolean isSensitiveItem(boolean isDamageable, boolean hasTagCompound, int maxStackSize) {
+            return isDamageable || hasTagCompound || maxStackSize <= 1;
+        }
+
+        public static boolean canContinueFastBurst(boolean fastBurstEnabled,
+                                                   boolean firstOpTouchedSensitive,
+                                                   boolean cursorCurrentlySensitive,
+                                                   int currentBurstCount,
+                                                   int maxBurst,
+                                                   boolean sameWindow,
+                                                   int nextMode,
+                                                   int nextSlotNumber,
+                                                   boolean nextTargetHasStack,
+                                                   boolean nextTargetIsSensitive) {
+            if (!fastBurstEnabled || firstOpTouchedSensitive || cursorCurrentlySensitive) {
+                return false;
+            }
+            if (currentBurstCount >= maxBurst || !sameWindow || nextSlotNumber < 0) {
+                return false;
+            }
+            if (nextMode != MODE_PICKUP) {
+                return false;
+            }
+            if (nextTargetHasStack && nextTargetIsSensitive) {
+                return false;
+            }
+            return true;
+        }
+
         public static int computePostClickCooldown(int baseCooldownTicks, boolean hasRemainingOps,
                                                    boolean isPickupFromNonEmptySlot,
                                                    boolean isNbtOrDamageableOrUnstackable) {
@@ -226,42 +255,53 @@ public final class GuiClickDriver {
             return false;
         }
         Container activeContainer = swapToPlayerInv ? mc.thePlayer.inventoryContainer : open;
+        ItemStack cursorBefore = mc.thePlayer.inventory.getItemStack();
+        boolean cursorBeforeSensitive = isSensitiveStack(cursorBefore);
+        ItemStack beforeTarget = (op.mode == MODE_PICKUP) ? getSlotStack(activeContainer, op.slotNumber) : null;
         boolean isPickupFromNonEmptySlot = false;
         boolean isNbtOrDamageableOrUnstackable = false;
-        if (op.mode == MODE_PICKUP && op.slotNumber >= 0
-                && activeContainer != null && activeContainer.inventorySlots != null
-                && op.slotNumber < activeContainer.inventorySlots.size()
-                && mc.thePlayer.inventory.getItemStack() == null) {
-            Object slotObj = activeContainer.inventorySlots.get(op.slotNumber);
-            if (slotObj instanceof Slot) {
-                ItemStack before = ((Slot) slotObj).getStack();
-                if (before != null && before.getItem() != null) {
-                    isPickupFromNonEmptySlot = true;
-                    isNbtOrDamageableOrUnstackable = before.isItemStackDamageable()
-                            || before.hasTagCompound()
-                            || before.getMaxStackSize() <= 1;
-                }
+        if (op.mode == MODE_PICKUP && beforeTarget != null && beforeTarget.getItem() != null) {
+            boolean targetSens = isSensitiveStack(beforeTarget);
+            if (cursorBefore == null || targetSens) {
+                isPickupFromNonEmptySlot = true;
+                isNbtOrDamageableOrUnstackable = targetSens;
             }
         }
+        boolean firstOpTouchedSensitive = isNbtOrDamageableOrUnstackable
+                || cursorBeforeSensitive
+                || isSensitiveStack(getSlotStack(activeContainer, op.slotNumber));
         Boolean prevBogo = setBogoCanTakeStack(true);
         if (swapToPlayerInv) {
             mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
         }
         try {
             mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
-            if (fastBurstEnabled && !isNbtOrDamageableOrUnstackable) {
-                // Fast NEI-like grid fill burst for safe non-NBT/non-damageable stackable items
+            if (fastBurstEnabled && !firstOpTouchedSensitive) {
+                // Fast NEI-like grid fill burst for safe non-NBT/non-damageable stackable items;
+                // NEVER burst into or across an NBT/damageable/unstackable pickup!
                 int burst = 1;
                 while (burst < MAX_FAST_CRAFT_BURST) {
                     ClickOp next = queue.peekFirst();
-                    if (next == null || next.windowId != op.windowId) {
+                    if (next == null) {
+                        break;
+                    }
+                    ItemStack curCursor = mc.thePlayer.inventory.getItemStack();
+                    boolean curSensitive = isSensitiveStack(curCursor);
+                    ItemStack nextTarget = getSlotStack(activeContainer, next.slotNumber);
+                    boolean nextHasStack = nextTarget != null && nextTarget.getItem() != null;
+                    boolean nextSensitive = nextHasStack && isSensitiveStack(nextTarget);
+                    if (!CooldownPolicy.canContinueFastBurst(
+                            fastBurstEnabled, firstOpTouchedSensitive, curSensitive,
+                            burst, MAX_FAST_CRAFT_BURST,
+                            next.windowId == op.windowId, next.mode, next.slotNumber,
+                            nextHasStack, nextSensitive)) {
                         break;
                     }
                     queue.pollFirst();
                     mc.playerController.windowClick(next.windowId, next.slotNumber, next.mouseButton, next.mode, mc.thePlayer);
                     burst++;
                 }
-            } else if (op.mode == MODE_PICKUP && op.mouseButton == 1) {
+            } else if (!firstOpTouchedSensitive && op.mode == MODE_PICKUP && op.mouseButton == 1) {
                 // Burst consecutive single-item right-clicks on the same slot/container (like MouseTweaks)
                 int burst = 1;
                 while (burst < MAX_RIGHT_CLICK_BURST) {
@@ -293,6 +333,23 @@ public final class GuiClickDriver {
         return true;
     }
 
+    private static ItemStack getSlotStack(Container container, int slotNumber) {
+        if (container == null || container.inventorySlots == null
+                || slotNumber < 0 || slotNumber >= container.inventorySlots.size()) {
+            return null;
+        }
+        Object slotObj = container.inventorySlots.get(slotNumber);
+        return (slotObj instanceof Slot) ? ((Slot) slotObj).getStack() : null;
+    }
+
+    private static boolean isSensitiveStack(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return false;
+        return CooldownPolicy.isSensitiveItem(
+                stack.isItemStackDamageable(),
+                stack.hasTagCompound(),
+                stack.getMaxStackSize());
+    }
+
     /**
      * If the player is still holding an item on the GUI cursor, queues placing it into an empty player slot.
      * Bug #117: If the player's inventory is 100% full (no mergeable or empty slot), safely drops the cursor item
@@ -314,6 +371,7 @@ public final class GuiClickDriver {
             if (!(obj instanceof Slot)) continue;
             Slot s = (Slot) obj;
             if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+            if (!s.isItemValid(held)) continue;
             ItemStack st = s.getStack();
             if (st == null) {
                 if (emptySlot == null) emptySlot = s;

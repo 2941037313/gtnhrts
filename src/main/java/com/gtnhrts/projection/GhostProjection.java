@@ -32,6 +32,7 @@ public final class GhostProjection {
     public final ItemStack prototype;
     private ForgeDirection desiredFacing;
     public final String groupLabel;
+    public final int dimensionId;
     public final long createdAtMs;
 
     private Status status = Status.PENDING;
@@ -41,12 +42,35 @@ public final class GhostProjection {
 
     public GhostProjection(BlockPos3 pos, ItemKey itemKey, ItemStack prototype,
                            ForgeDirection desiredFacing, String groupLabel) {
+        this(pos, itemKey, prototype, desiredFacing, groupLabel, 0);
+    }
+
+    public GhostProjection(BlockPos3 pos, ItemKey itemKey, String groupLabel, int dimensionId) {
+        this(pos, itemKey, null, null, groupLabel, dimensionId);
+    }
+
+    public GhostProjection(BlockPos3 pos, ItemKey itemKey, ItemStack prototype,
+                           ForgeDirection desiredFacing, String groupLabel, int dimensionId) {
         this.pos = pos;
         this.itemKey = itemKey;
         this.prototype = prototype != null ? copySingle(prototype) : null;
         this.desiredFacing = desiredFacing != null ? desiredFacing : ForgeDirection.UNKNOWN;
         this.groupLabel = groupLabel != null ? groupLabel : "";
+        this.dimensionId = dimensionId;
         this.createdAtMs = System.currentTimeMillis();
+    }
+
+    public GhostProjection withDimension(int targetDimensionId) {
+        if (this.dimensionId == targetDimensionId) {
+            return this;
+        }
+        GhostProjection copy = new GhostProjection(
+                this.pos, this.itemKey, this.prototype, this.desiredFacing, this.groupLabel, targetDimensionId);
+        copy.status = this.status;
+        copy.statusDetail = this.statusDetail;
+        copy.failCount = this.failCount;
+        copy.retryAfterMs = this.retryAfterMs;
+        return copy;
     }
 
     private static ItemStack copySingle(ItemStack stack) {

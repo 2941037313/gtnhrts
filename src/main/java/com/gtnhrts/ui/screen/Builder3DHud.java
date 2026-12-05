@@ -96,20 +96,41 @@ public final class Builder3DHud {
 
     /** Thread-safe pure-Java HUD toast mailbox (zero {@code net.minecraft.*} / LWJGL refs for headless tests). */
     public static final class GlobalToastBus {
-        private static final AtomicReference<String> PENDING = new AtomicReference<>();
+        public static final class ToastEntry {
+            public final String message;
+            public final String tone;
+            public final boolean alreadyOnIsland;
+
+            public ToastEntry(String message, String tone, boolean alreadyOnIsland) {
+                this.message = message != null ? message : "";
+                this.tone = (tone != null && !tone.isEmpty()) ? tone : "info";
+                this.alreadyOnIsland = alreadyOnIsland;
+            }
+        }
+
+        private static final AtomicReference<ToastEntry> PENDING = new AtomicReference<>();
 
         private GlobalToastBus() {}
 
         public static void post(String msg) {
+            postWithMeta(msg, "info", false);
+        }
+
+        public static void postWithMeta(String msg, String tone, boolean alreadyOnIsland) {
             if (msg == null) return;
             String trimmed = msg.trim();
             if (!trimmed.isEmpty()) {
-                PENDING.set(trimmed);
+                PENDING.set(new ToastEntry(trimmed, tone, alreadyOnIsland));
             }
         }
 
-        public static String poll() {
+        public static ToastEntry pollEntry() {
             return PENDING.getAndSet(null);
+        }
+
+        public static String poll() {
+            ToastEntry entry = pollEntry();
+            return entry != null ? entry.message : null;
         }
 
         public static void clearForTest() {
@@ -178,6 +199,160 @@ public final class Builder3DHud {
             return clickedFileName != null && !clickedFileName.isEmpty()
                     && clickedFileName.equals(currentSelectedFileName);
         }
+
+        /** Requires Ctrl modifier for '[' / ']' theme cycling so plain '[' / ']' never hijacks BuilderScreen camera speed. */
+        public static boolean shouldCycleThemeOnBracketKey(char typedChar, int keyCode, boolean ctrlDown) {
+            if (!ctrlDown) return false;
+            // LWJGL KEY_LBRACKET = 26, KEY_RBRACKET = 27
+            return typedChar == '[' || typedChar == ']' || keyCode == 26 || keyCode == 27;
+        }
+
+        public static int themeCycleDirection(char typedChar, int keyCode) {
+            return (typedChar == '[' || keyCode == 26) ? -1 : 1;
+        }
+
+        /** Formats concise status + failure reason for the 3D Builder projection queue drawer. */
+        public static String formatProjectionStatusLine(String posText,
+                                                        String facingLabel,
+                                                        String statusName,
+                                                        String statusDetail) {
+            String safePos = posText != null ? posText : "";
+            String safeFacing = (facingLabel != null && !facingLabel.isEmpty()) ? facingLabel : "自动";
+            String detail = statusDetail != null ? statusDetail.trim() : "";
+            String st = statusName != null ? statusName : "PENDING";
+            if ("FAILED".equals(st)) {
+                String reason = detail.isEmpty() ? "缺少支撑或原料" : detail;
+                return "失败: " + reason + (safePos.isEmpty() ? "" : (" · " + safePos));
+            }
+            String badge;
+            switch (st) {
+                case "CRAFTING": badge = detail.isEmpty() ? "合成中" : ("合成: " + detail); break;
+                case "FETCHING": badge = detail.isEmpty() ? "取料中" : ("取料: " + detail); break;
+                case "PLACING":  badge = detail.isEmpty() ? "放置中" : ("放置: " + detail); break;
+                case "DONE":     badge = "已完成"; break;
+                default:         badge = detail.isEmpty() ? "待建" : detail; break;
+            }
+            return badge + " · " + safePos + " · " + safeFacing;
+        }
+
+        public static boolean shouldClearHotbarSlotOnRightClick(int button, boolean cursorHasHeldItem) {
+            return button == 1 && !cursorHasHeldItem;
+        }
+
+        public static boolean shouldUnmarkDemolishOnRightClick(int button, String activeToolName, boolean areaBoxMode) {
+            return button == 1 && "DEMOLISH".equals(activeToolName) && !areaBoxMode;
+        }
+
+        /** Pure-Java scroll-wheel guard verifying areaBox never steals wheel over modals, popovers/drawers, HUD chrome, or NEI. */
+        public static boolean shouldAdjustAreaBoxWheel(boolean overlaysOpen,
+                                                       boolean uiConsumedWheel,
+                                                       boolean insideHudPanel,
+                                                       boolean insideWorldArea,
+                                                       boolean areaBoxModeActive,
+                                                       boolean areaBoxReady) {
+            return !overlaysOpen
+                    && !uiConsumedWheel
+                    && !insideHudPanel
+                    && insideWorldArea
+                    && areaBoxModeActive
+                    && areaBoxReady;
+        }
+    }
+
+    /** Pure-Java headless-testable Ctrl+Z routing policy across ProjectionManager and DemolitionManager. */
+    public static final class UndoRoutingPolicy {
+        public enum UndoDomain {
+            NONE,
+            PROJECTION,
+            DEMOLITION
+        }
+
+        private UndoRoutingPolicy() {}
+
+        public static boolean preferDemolitionFirst(String activeToolName,
+                                                    String activeDrawerKey,
+                                                    long projLastSeq,
+                                                    long demoLastSeq) {
+            if ("DEMOLISH".equals(activeToolName)) {
+                return true;
+            }
+            if ("demo".equalsIgnoreCase(activeDrawerKey) || "DEMOLITION".equalsIgnoreCase(activeDrawerKey)) {
+                return true;
+            }
+            return demoLastSeq > projLastSeq;
+        }
+
+        public static UndoDomain selectTarget(String activeToolName,
+                                              String activeDrawerKey,
+                                              int projUndoCount,
+                                              long projLastSeq,
+                                              int demoUndoCount,
+                                              long demoLastSeq) {
+            boolean hasProj = projUndoCount > 0;
+            boolean hasDemo = demoUndoCount > 0;
+            if (!hasProj && !hasDemo) {
+                return UndoDomain.NONE;
+            }
+            if (preferDemolitionFirst(activeToolName, activeDrawerKey, projLastSeq, demoLastSeq)) {
+                return hasDemo ? UndoDomain.DEMOLITION : UndoDomain.PROJECTION;
+            }
+            return hasProj ? UndoDomain.PROJECTION : UndoDomain.DEMOLITION;
+        }
+
+        public static UndoDomain executeWithFallback(boolean preferDemolitionFirst,
+                                                     java.util.function.BooleanSupplier undoProjection,
+                                                     java.util.function.BooleanSupplier undoDemolition) {
+            if (preferDemolitionFirst) {
+                if (undoDemolition != null && undoDemolition.getAsBoolean()) {
+                    return UndoDomain.DEMOLITION;
+                }
+                if (undoProjection != null && undoProjection.getAsBoolean()) {
+                    return UndoDomain.PROJECTION;
+                }
+                return UndoDomain.NONE;
+            }
+            if (undoProjection != null && undoProjection.getAsBoolean()) {
+                return UndoDomain.PROJECTION;
+            }
+            if (undoDemolition != null && undoDemolition.getAsBoolean()) {
+                return UndoDomain.DEMOLITION;
+            }
+            return UndoDomain.NONE;
+        }
+    }
+
+    /** Pure-Java headless-testable 2-click armed confirmation policy for Clear-All when queue > 10 without Shift. */
+    public static final class ClearAllConfirmPolicy {
+        public static final int GUARD_THRESHOLD = 10;
+        public static final long CONFIRM_WINDOW_MS = 3000L;
+        public static final String CONFIRM_PROMPT = "再点一次确认清空 (或按住Shift点击)";
+
+        private long armedUntilMs = 0L;
+
+        public boolean onClick(int queueCount, boolean shiftKeyDown, long nowMs) {
+            if (queueCount <= 0) {
+                armedUntilMs = 0L;
+                return true;
+            }
+            if (shiftKeyDown || queueCount <= GUARD_THRESHOLD) {
+                armedUntilMs = 0L;
+                return true;
+            }
+            if (isArmed(nowMs)) {
+                armedUntilMs = 0L;
+                return true;
+            }
+            armedUntilMs = nowMs + CONFIRM_WINDOW_MS;
+            return false;
+        }
+
+        public boolean isArmed(long nowMs) {
+            return armedUntilMs > 0L && nowMs <= armedUntilMs;
+        }
+
+        public void disarm() {
+            armedUntilMs = 0L;
+        }
     }
 
     private static volatile boolean pendingBlueprintCapture = false;
@@ -207,13 +382,21 @@ public final class Builder3DHud {
         String displayName = "";
         ItemStack stack;
         boolean multiblock;
+        com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint cachedMbBp;
+        boolean mbExtracted;
+        int mbExtractedWorldId;
     }
+
+    private static final long STATUS_SNAPSHOT_TTL_MS = 150L;
+    private static final long DRAWER_LIST_TTL_MS = 200L;
 
     private final LiquidWidgets ui = new LiquidWidgets();
     private final LiquidOverlays overlays = new LiquidOverlays();
     private final AreaBoxSelection areaBox = new AreaBoxSelection();
     private final List<int[]> panelBounds = new ArrayList<>(12);
     private final HotbarSlot[] hotbar = new HotbarSlot[6];
+    private final ClearAllConfirmPolicy projClearGuard = new ClearAllConfirmPolicy();
+    private final ClearAllConfirmPolicy demoClearGuard = new ClearAllConfirmPolicy();
 
     private BuilderScreen screen;
     private ClientRtsController controller;
@@ -266,6 +449,21 @@ public final class Builder3DHud {
     private List<CraftingUiApi.ItemSearchResult> cachedBrowseItems = Collections.emptyList();
     private String lastBrowseQuery = "\u0000";
     private long lastBrowseMs = 0L;
+
+    // 60fps throttled status & drawer snapshots + cached multiblock & facing menu options
+    private ProjectionUiApi.ProjectionStatusSnapshot cachedProjStatus;
+    private DemolitionUiApi.DemolitionStatusSnapshot cachedDemoStatus;
+    private long lastStatusSnapshotMs = 0L;
+    private List<ProjectionUiApi.ProjectionEntrySnapshot> cachedProjEntries = Collections.emptyList();
+    private long lastProjEntriesMs = 0L;
+    private List<DemolitionUiApi.DemolitionEntrySnapshot> cachedDemoEntries = Collections.emptyList();
+    private long lastDemoEntriesMs = 0L;
+    private ForgeDirection cachedFacingMenuDir;
+    private List<LiquidWidgets.MenuOption> cachedFacingMenuOpts;
+    private ItemStack cachedExtProto;
+    private int cachedExtWorldId;
+    private com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint cachedExtMbBp;
+    private boolean cachedExtExtracted;
 
     public Builder3DHud() {
         for (int i = 0; i < hotbar.length; i++) {
@@ -400,8 +598,7 @@ public final class Builder3DHud {
     }
 
     /**
-     * Highest-priority wheel handler invoked by {@code BuilderScreenScrollRouter}:
-     * consumes mouse wheel exclusively when modal is open or when any 3D box selection is READY for height adjustment.
+     * Legacy wheel handler kept for compatibility; preserves multi-notch and Alt (±4) step scaling.
      */
     public boolean handleMouseWheel(int wheelDelta) {
         if (wheelDelta == 0) return false;
@@ -410,16 +607,128 @@ public final class Builder3DHud {
             return true;
         }
         if (isAreaBoxModeActive() && areaBox.isReady()) {
-            int step = wheelDelta > 0 ? 1 : -1;
             boolean adjustBottom = false;
-            try { adjustBottom = GuiScreen.isShiftKeyDown(); } catch (Throwable ignored) {}
-            areaBox.adjustHeight(step, adjustBottom);
-            showToast((adjustBottom ? ("底面 Y=" + areaBox.getMinY()) : ("顶面 Y=" + areaBox.getMaxY()))
-                    + " · 尺寸 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
-                    + " (" + areaBox.getVolume() + "格)");
+            boolean altDown = false;
+            try {
+                adjustBottom = GuiScreen.isShiftKeyDown();
+                altDown = Keyboard.isKeyDown(Keyboard.KEY_LMENU) || Keyboard.isKeyDown(Keyboard.KEY_RMENU);
+            } catch (Throwable ignored) {}
+            int step = AreaBoxSelection.computeWheelStep(wheelDelta / 120.0D, altDown);
+            if (step != 0) {
+                areaBox.adjustHeight(step, adjustBottom);
+                showToast((adjustBottom ? ("底面 Y=" + areaBox.getMinY()) : ("顶面 Y=" + areaBox.getMaxY()))
+                        + " · 尺寸 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                        + " (" + areaBox.getVolume() + "格)");
+            }
             return true;
         }
         return false;
+    }
+
+    public void invalidateHudDataCaches() {
+        this.lastStatusSnapshotMs = 0L;
+        this.lastProjEntriesMs = 0L;
+        this.lastDemoEntriesMs = 0L;
+    }
+
+    private ProjectionUiApi.ProjectionStatusSnapshot getProjStatusThrottled(ProjectionUiApi projApi, long nowMs) {
+        if (cachedProjStatus == null || (nowMs - lastStatusSnapshotMs) >= STATUS_SNAPSHOT_TTL_MS) {
+            cachedProjStatus = projApi.getStatus();
+            cachedDemoStatus = RtsUiApi.demolition().getStatus();
+            lastStatusSnapshotMs = nowMs;
+        }
+        return cachedProjStatus;
+    }
+
+    private DemolitionUiApi.DemolitionStatusSnapshot getDemoStatusThrottled(DemolitionUiApi demoApi, long nowMs) {
+        if (cachedDemoStatus == null || (nowMs - lastStatusSnapshotMs) >= STATUS_SNAPSHOT_TTL_MS) {
+            cachedProjStatus = RtsUiApi.projection().getStatus();
+            cachedDemoStatus = demoApi.getStatus();
+            lastStatusSnapshotMs = nowMs;
+        }
+        return cachedDemoStatus;
+    }
+
+    private List<ProjectionUiApi.ProjectionEntrySnapshot> getProjEntriesThrottled(ProjectionUiApi projApi, long nowMs) {
+        if (lastProjEntriesMs == 0L || (nowMs - lastProjEntriesMs) >= DRAWER_LIST_TTL_MS) {
+            cachedProjEntries = projApi.getAllProjections();
+            lastProjEntriesMs = nowMs;
+        }
+        return cachedProjEntries;
+    }
+
+    private List<DemolitionUiApi.DemolitionEntrySnapshot> getDemoEntriesThrottled(DemolitionUiApi demoApi, long nowMs) {
+        if (lastDemoEntriesMs == 0L || (nowMs - lastDemoEntriesMs) >= DRAWER_LIST_TTL_MS) {
+            cachedDemoEntries = demoApi.getAllTargets();
+            lastDemoEntriesMs = nowMs;
+        }
+        return cachedDemoEntries;
+    }
+
+    public com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint getActiveSlotMultiblockBlueprint(
+            net.minecraft.world.World world) {
+        if (world == null || hotbarIdx < 0 || hotbarIdx >= hotbar.length) return null;
+        HotbarSlot cur = hotbar[hotbarIdx];
+        if (cur.stack == null) return null;
+        int wid = System.identityHashCode(world);
+        if (!cur.mbExtracted || cur.mbExtractedWorldId != wid) {
+            cur.mbExtracted = true;
+            cur.mbExtractedWorldId = wid;
+            cur.cachedMbBp = com.gtnhrts.projection.MultiblockStructureExtractor.extract(cur.stack, world);
+        }
+        return cur.cachedMbBp;
+    }
+
+    /** Cached multiblock structure lookup for both HUD and ProjectionRenderer (zero per-frame extraction!). */
+    public com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint getMultiblockBlueprintFor(
+            ItemStack proto, net.minecraft.world.World world) {
+        if (proto == null || proto.getItem() == null || world == null) return null;
+        if (hotbarIdx >= 0 && hotbarIdx < hotbar.length) {
+            HotbarSlot cur = hotbar[hotbarIdx];
+            if (cur.stack != null && cur.stack.isItemEqual(proto)) {
+                return getActiveSlotMultiblockBlueprint(world);
+            }
+        }
+        int wid = System.identityHashCode(world);
+        if (!cachedExtExtracted || cachedExtWorldId != wid
+                || cachedExtProto == null || !cachedExtProto.isItemEqual(proto)) {
+            cachedExtProto = proto.copy();
+            cachedExtWorldId = wid;
+            cachedExtExtracted = true;
+            cachedExtMbBp = com.gtnhrts.projection.MultiblockStructureExtractor.extract(proto, world);
+        }
+        return cachedExtMbBp;
+    }
+
+    private void performUnifiedUndo() {
+        final ProjectionUiApi projApi = RtsUiApi.projection();
+        final DemolitionUiApi demoApi = RtsUiApi.demolition();
+        String toolName = activeTool != null ? activeTool.name() : "";
+        boolean demoFirst = UndoRoutingPolicy.preferDemolitionFirst(
+                toolName, activeDrawer, projApi.getLastUndoableSeq(), demoApi.getLastUndoableSeq());
+        UndoRoutingPolicy.UndoDomain undone = UndoRoutingPolicy.executeWithFallback(
+                demoFirst,
+                new java.util.function.BooleanSupplier() {
+                    @Override public boolean getAsBoolean() { return projApi.undoLastAction(); }
+                },
+                new java.util.function.BooleanSupplier() {
+                    @Override public boolean getAsBoolean() { return demoApi.undoLastAction(); }
+                });
+        invalidateHudDataCaches();
+        projClearGuard.disarm();
+        demoClearGuard.disarm();
+        if (undone == UndoRoutingPolicy.UndoDomain.NONE) {
+            showToast("暂无可撤销的投影或拆除记录");
+        } else {
+            String detailed = pollGlobalToast();
+            if (detailed != null && !detailed.isEmpty()) {
+                showToast(detailed);
+            } else {
+                showToast(undone == UndoRoutingPolicy.UndoDomain.DEMOLITION
+                        ? "已撤销上一步拆除操作"
+                        : "已撤销上一步幽灵投影");
+            }
+        }
     }
 
     private static String getSelectedBlueprintFileSafe() {
@@ -452,7 +761,7 @@ public final class Builder3DHud {
         bpCaptureBoxMode = true;
         activeDrawer = null;
         areaBox.reset();
-        showToast("已进入蓝图框选采集：左键点世界角点 1/2 · 滚轮调高 (Shift 调底) · Enter 保存");
+        showToast("已进入蓝图框选采集：左键点世界角点 1/2 · 右键取消 · 滚轮调高 (Shift 调底) · Enter 保存");
     }
 
     public boolean hasFocusedInput() {
@@ -515,6 +824,7 @@ public final class Builder3DHud {
         ForgeDirection ctrlFacing = (facingOrd >= 0 && facingOrd < ForgeDirection.VALID_DIRECTIONS.length)
                 ? ForgeDirection.VALID_DIRECTIONS[facingOrd] : ForgeDirection.NORTH;
         String groupLabel = "多方块:" + bp.displayName + "@" + base.x + "," + (base.y + liftY) + "," + base.z;
+        int dimId = ProjectionManager.dimensionOf(mc.theWorld);
 
         List<com.gtnhrts.projection.MultiblockStructureExtractor.BlockSpec> sorted = new ArrayList<>(bp.blocks);
         sorted.sort((a, b) -> {
@@ -533,11 +843,12 @@ public final class Builder3DHud {
             ItemKey resolvedKey = com.gtnhrts.recipe.ItemKeyAdapter.fromStack(proto);
             if (resolvedKey == null) resolvedKey = ik;
             batch.add(new com.gtnhrts.projection.GhostProjection(
-                    wp, resolvedKey, proto, spec.isController ? ctrlFacing : ForgeDirection.UNKNOWN, groupLabel));
+                    wp, resolvedKey, proto, spec.isController ? ctrlFacing : ForgeDirection.UNKNOWN, groupLabel, dimId));
         }
         int added = com.gtnhrts.projection.ProjectionManager.get()
                 .addProjectionsBatch(mc.theWorld, batch, groupLabel);
         cancelPinnedMultiblock();
+        invalidateHudDataCaches();
         if (added > 0) {
             showToast("已打包投放整机任务「" + bp.displayName + "」(" + added + " 个方块，自动合成+建造)");
             com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("整机建造任务",
@@ -579,12 +890,29 @@ public final class Builder3DHud {
     }
 
     private void setSlotStack(int idx, ItemStack stack) {
-        if (idx < 0 || idx >= hotbar.length || stack == null || stack.getItem() == null) return;
+        if (idx < 0 || idx >= hotbar.length) return;
+        HotbarSlot slot = hotbar[idx];
+        slot.cachedMbBp = null;
+        slot.mbExtracted = false;
+        slot.mbExtractedWorldId = 0;
+        if (stack == null || stack.getItem() == null) {
+            slot.itemId = "";
+            slot.displayName = "";
+            slot.stack = null;
+            slot.multiblock = false;
+            if (idx == hotbarIdx) {
+                cancelPinnedMultiblock();
+                if (controller != null) {
+                    controller.clearSelectedItem();
+                }
+                lastSyncedSelectionId = "";
+            }
+            return;
+        }
         ResourceLocation rl = RtsRegistries.ITEMS.getKey(stack.getItem());
         String id = rl != null ? rl.toString() : "";
         ItemStack copy = stack.copy();
         copy.stackSize = 1;
-        HotbarSlot slot = hotbar[idx];
         slot.itemId = id;
         slot.displayName = copy.getDisplayName();
         slot.stack = copy;
@@ -867,10 +1195,11 @@ public final class Builder3DHud {
             // 0. Theme-matched TRM-UI skin for GTNH 2.9.0 NEI (left Bookmarks dock, right Item Grid, bottom Search, < > 组 - +)
             TrNeiSkinRenderer.render(screen, leftEdge, rightEdge, pal, theme, neiOverlay);
 
+            final long now = System.currentTimeMillis();
             final ProjectionUiApi projApi = RtsUiApi.projection();
             final DemolitionUiApi demoApi = RtsUiApi.demolition();
-            final ProjectionUiApi.ProjectionStatusSnapshot projSt = projApi.getStatus();
-            final DemolitionUiApi.DemolitionStatusSnapshot demoSt = demoApi.getStatus();
+            final ProjectionUiApi.ProjectionStatusSnapshot projSt = getProjStatusThrottled(projApi, now);
+            final DemolitionUiApi.DemolitionStatusSnapshot demoSt = getDemoStatusThrottled(demoApi, now);
 
             // 1. Top-Center Return & Mode Capsule (+ Active RegionDrawDraft Guidance Banner)
             renderTopCapsule(fr, leftEdge, rightEdge, centerMidX, vmx, vmy, pal);
@@ -888,11 +1217,11 @@ public final class Builder3DHud {
             RtsTrueTypeFont fWhisp = RtsTrueTypeFont.regular(10.5f);
             String whisp;
             if (isAreaBoxModeActive()) {
-                whisp = "左键选角点 1/2 · 滚轮调高度 (Shift 调底) · Enter 确认 · Esc 取消 · Ctrl+移动旋转视角";
+                whisp = "左键选角点 1/2 · 右键取消 · 滚轮调高 (Shift 调底 · Alt ±4) · Enter 确认 · Ctrl+移动旋转视角";
             } else if (activeTool == Tool.BLUEPRINT && !selectedBpFile.isEmpty()) {
                 whisp = "左/右键世界：放置蓝图 · R：旋转 90° · 再次点击蓝图或 Esc：取消蓝图 · Ctrl+移动旋转视角";
             } else if (activeTool == Tool.DEMOLISH) {
-                whisp = "左/右键方块：安全 1×1 拆除 · 点「框选批量」可两点+滚轮调高批量拆 · Ctrl+移动旋转视角";
+                whisp = "左键方块：加入安全拆除 · 右键方块：取消标记 · Ctrl+Z：撤销 · Ctrl+移动旋转视角";
             } else {
                 whisp = "右键世界：放置投影 · 左键虚影：移除 · Ctrl+移动：旋转视角 · WASD：移动 · 1–6：切热键 · R：旋转 · ESC：回控制台";
             }
@@ -908,7 +1237,7 @@ public final class Builder3DHud {
             renderContextCapsule(fr, leftEdge, rightEdge, centerMidX, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
 
             // 4. Left Floating 48px Vertical 8-Tool Rail (+ Undo & Settings)
-            renderLeftToolRail(leftEdge, vh, bottomReserve, vmx, vmy, pal, projApi, projSt);
+            renderLeftToolRail(leftEdge, vh, bottomReserve, vmx, vmy, pal, projApi, projSt, demoSt);
 
             // 5. Top-Right Collapsible Trigger Pills + Animated Slide-Out Drawer
             renderRightTriggersAndDrawer(mc, fr, rightEdge, centerW, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
@@ -918,7 +1247,6 @@ public final class Builder3DHud {
                 @Override public void accept(String s) { showToast(s); }
             });
 
-            long now = System.currentTimeMillis();
             boolean toastOn = now < toastUntilMs && !toastText.isEmpty() && !ui.isPopupOpen();
             toastAnim = toastOn ? Math.min(1.0f, toastAnim + ui.dt() / 0.16f) : Math.max(0.0f, toastAnim - ui.dt() / 0.16f);
             if (toastAnim > 0.01f && !toastText.isEmpty() && !ui.isPopupOpen()) {
@@ -952,7 +1280,7 @@ public final class Builder3DHud {
     private void renderRegionDraftBanner(int centerMidX, int centerW, RegionDrawDraft draft, RtsTheme.Palette pal) {
         RtsTrueTypeFont fB = RtsTrueTypeFont.bold(11.5f);
         String kindLbl = formatDraftKindLabel(draft);
-        String msg = "正在划定「" + draft.label + "」(" + kindLbl + ") · 左键点角1/角2 · 滚轮调高度 (Shift 调底) · Enter 保存";
+        String msg = "正在划定「" + draft.label + "」(" + kindLbl + ") · 左键点角1/角2 · 右键取消 · 滚轮调高度 · Enter 保存";
         int bw = Math.min(centerW - 32, (int) Math.ceil(fB.width(msg)) + 32);
         int bx = centerMidX - bw / 2;
         int by = 52;
@@ -1072,7 +1400,8 @@ public final class Builder3DHud {
 
     private void renderLeftToolRail(int leftEdge, int vh, int bottomReserve, int mx, int my,
                                     RtsTheme.Palette pal, final ProjectionUiApi projApi,
-                                    ProjectionUiApi.ProjectionStatusSnapshot projSt) {
+                                    ProjectionUiApi.ProjectionStatusSnapshot projSt,
+                                    DemolitionUiApi.DemolitionStatusSnapshot demoSt) {
         Tool[] tools = Tool.values();
         int btnSz = 36;
         int gap = 4;
@@ -1116,17 +1445,17 @@ public final class Builder3DHud {
         LiquidGlassRenderer.drawRoundedRect(x + 11, cy + 2, railW - 22, 1.0, 0.5, pal.trmHairline());
         cy += 9;
 
-        // Undo button with live undo badge
+        // Undo button with live combined undo badge (Projection + Demolition)
         int undoBx = x + 6;
         ui.drawIconButton(undoBx, cy, btnSz, btnSz, RtsIcons.Icon.RESUME, "text", mx, my, new Runnable() {
             @Override
             public void run() {
-                boolean ok = projApi.undoLastAction();
-                showToast(ok ? "已撤销上一步幽灵投影" : "暂无可撤销的投影记录");
+                performUnifiedUndo();
             }
         });
-        if (projSt.undoCount > 0) {
-            String uTxt = String.valueOf(Math.min(99, projSt.undoCount));
+        int totalUndo = projSt.undoCount + demoSt.undoCount;
+        if (totalUndo > 0) {
+            String uTxt = String.valueOf(Math.min(99, totalUndo));
             int uw = Math.max(15, (int) Math.ceil(RtsTrueTypeFont.mono(9.0f, true).width(uTxt)) + 6);
             LiquidGlassRenderer.drawRoundedRect(undoBx + btnSz - uw + 2, cy - 1, uw, 13, 6.5, pal.accent);
             RtsTrueTypeFont.mono(9.0f, true).drawCentered(uTxt, undoBx + btnSz - uw * 0.5 + 2, cy + 1, pal.onAccent());
@@ -1160,6 +1489,9 @@ public final class Builder3DHud {
         if (t == null) return;
         activeTool = t;
         areaBox.reset();
+        projClearGuard.disarm();
+        demoClearGuard.disarm();
+        invalidateHudDataCaches();
         if (t != Tool.BOX && screen != null && screen.hasActiveShapeSession()) {
             screen.cancelShapeBuildSession();
         }
@@ -1198,7 +1530,7 @@ public final class Builder3DHud {
             activeDrawer = "blueprint";
         } else if (t == Tool.CULLING) {
             activeDrawer = null;
-            showToast("隐藏遮蔽：左键选角点 1/2 · 滚轮调高度 · Enter 隐藏遮蔽");
+            showToast("隐藏遮蔽：左键选角点 1/2 · 右键取消 · 滚轮调高度 · Enter 隐藏遮蔽");
             return;
         } else if (t == Tool.DEMOLISH) {
             activeDrawer = "demo";
@@ -1209,7 +1541,7 @@ public final class Builder3DHud {
                 regionKind = getRegionPreviewColorKind();
                 if (draft.lineMode != null) regionLineMode = draft.lineMode;
                 activeDrawer = null;
-                showToast("正在 3D 划定「" + draft.label + "」：左键选角点 1/2 · 滚轮调高 · Enter 保存");
+                showToast("正在 3D 划定「" + draft.label + "」：左键选角点 1/2 · 右键取消 · 滚轮调高 · Enter 保存");
                 return;
             }
             activeDrawer = null;
@@ -1251,6 +1583,9 @@ public final class Builder3DHud {
                 @Override
                 public void run() {
                     activeDrawer = key.equals(activeDrawer) ? null : key;
+                    projClearGuard.disarm();
+                    demoClearGuard.disarm();
+                    invalidateHudDataCaches();
                     if ("planner".equals(activeDrawer)) {
                         RtsPlannerLinePanel.get().refreshNow();
                         refreshCatalogsIfNeeded(true);
@@ -1298,9 +1633,14 @@ public final class Builder3DHud {
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(12.5f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(11.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
+        final long nowMs = System.currentTimeMillis();
 
         ui.drawIconButton(x + w - 34, y + 10, 24, 24, RtsIcons.Icon.CLOSE, "text", mx, my, new Runnable() {
-            @Override public void run() { activeDrawer = null; }
+            @Override public void run() {
+                activeDrawer = null;
+                projClearGuard.disarm();
+                demoClearGuard.disarm();
+            }
         });
 
         if ("browse".equals(kind)) {
@@ -1409,7 +1749,7 @@ public final class Builder3DHud {
                 }, null);
             }
         } else if ("proj".equals(kind)) {
-            List<ProjectionUiApi.ProjectionEntrySnapshot> list = projApi.getAllProjections();
+            final List<ProjectionUiApi.ProjectionEntrySnapshot> list = getProjEntriesThrottled(projApi, nowMs);
             fBold.draw("幽灵投影队列 (" + list.size() + ")", x + 14, y + 11, pal.ink);
             fSub.draw("支持单条旋转、删除与失败项一键重试", x + 14, y + 27, pal.muted);
 
@@ -1422,14 +1762,29 @@ public final class Builder3DHud {
             int ry = listY;
             for (int i = sc; i < list.size() && ry + 32 <= listY + listH; i++) {
                 final ProjectionUiApi.ProjectionEntrySnapshot e = list.get(i);
-                ui.drawRow(x + 12, ry, rowW, 32, e.active, false);
-                fReg.draw(fReg.trim(e.displayName, Math.max(40, rowW - 66)), x + 18, ry + 4, pal.ink);
-                fSub.draw(fSub.trim(e.pos + " · " + e.desiredFacing, Math.max(40, rowW - 66)), x + 18, ry + 18, pal.muted);
+                String statusName = e.status != null ? e.status.name() : "PENDING";
+                boolean isFailed = "FAILED".equals(statusName);
+                ui.drawRow(x + 12, ry, rowW, 32, e.active || isFailed, false);
+                fReg.draw(fReg.trim(e.displayName, Math.max(40, rowW - 66)), x + 18, ry + 4,
+                        isFailed ? pal.trmDanger() : pal.ink);
+                String subTxt = HudLogic.formatProjectionStatusLine(
+                        String.valueOf(e.pos),
+                        ProjectionManager.facingLabel(e.desiredFacing),
+                        statusName,
+                        e.statusDetail);
+                int subCol = isFailed ? pal.trmDanger() : (e.active ? pal.trmAccentText() : pal.muted);
+                fSub.draw(fSub.trim(subTxt, Math.max(40, rowW - 66)), x + 18, ry + 18, subCol);
                 ui.drawIconButton(x + 12 + rowW - 52, ry + 4, 22, 24, RtsIcons.Icon.RESUME, "ghost", mx, my, new Runnable() {
-                    @Override public void run() { projApi.rotateProjection(e.pos, 1); }
+                    @Override public void run() {
+                        projApi.rotateProjection(e.pos, 1);
+                        invalidateHudDataCaches();
+                    }
                 });
                 ui.drawIconButton(x + 12 + rowW - 26, ry + 4, 22, 24, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                    @Override public void run() { projApi.removeProjection(e.pos); }
+                    @Override public void run() {
+                        projApi.removeProjection(e.pos);
+                        invalidateHudDataCaches();
+                    }
                 });
                 ry += rowStep;
             }
@@ -1439,16 +1794,33 @@ public final class Builder3DHud {
             int bw = (w - 34) / 3;
             int by = y + h - 38;
             ui.drawIconTextButton(x + 12, by, bw, 28, null, "重试失败", "ghost", mx, my, new Runnable() {
-                @Override public void run() { showToast("已重试失败投影：" + projApi.retryFailed() + " 项"); }
+                @Override public void run() {
+                    int n = projApi.retryFailed();
+                    invalidateHudDataCaches();
+                    showToast("已重试失败投影：" + n + " 项");
+                }
             }, null);
             ui.drawIconTextButton(x + 17 + bw, by, bw, 28, null, "清失败", "ghost", mx, my, new Runnable() {
-                @Override public void run() { showToast("已清除失败项：" + projApi.clearFailed() + " 项"); }
+                @Override public void run() {
+                    int n = projApi.clearFailed();
+                    invalidateHudDataCaches();
+                    showToast("已清除失败项：" + n + " 项");
+                }
             }, null);
-            ui.drawIconTextButton(x + 22 + bw * 2, by, bw, 28, null, "清空", "danger", mx, my, new Runnable() {
-                @Override public void run() { projApi.clearAll(); showToast("已清空幽灵投影队列"); }
+            String projClearLbl = projClearGuard.isArmed(nowMs) ? "确认清空" : "清空";
+            ui.drawIconTextButton(x + 22 + bw * 2, by, bw, 28, null, projClearLbl, "danger", mx, my, new Runnable() {
+                @Override public void run() {
+                    if (!projClearGuard.onClick(list.size(), GuiScreen.isShiftKeyDown(), System.currentTimeMillis())) {
+                        showToast(ClearAllConfirmPolicy.CONFIRM_PROMPT);
+                        return;
+                    }
+                    projApi.clearAll();
+                    invalidateHudDataCaches();
+                    showToast("已清空幽灵投影队列 (可 Ctrl+Z 恢复)");
+                }
             }, null);
         } else if ("demo".equals(kind)) {
-            List<DemolitionUiApi.DemolitionEntrySnapshot> list = demoApi.getAllTargets();
+            final List<DemolitionUiApi.DemolitionEntrySnapshot> list = getDemoEntriesThrottled(demoApi, nowMs);
             fBold.draw("安全 1×1 拆除队列 (" + list.size() + ")", x + 14, y + 11, pal.trmDanger());
             fSub.draw("防 3×3: " + (demoSt.avoidAoETools ? "开" : "关") + " · 破后冷却 " + demoSt.postBreakCooldownTicks + "t", x + 14, y + 27, pal.muted);
 
@@ -1465,7 +1837,10 @@ public final class Builder3DHud {
                 fReg.draw(fReg.trim(d.label.isEmpty() ? d.pos.toString() : d.label, Math.max(40, rowW - 38)), x + 18, ry + 4, pal.ink);
                 fSub.draw(d.pos + " · " + d.status, x + 18, ry + 18, pal.muted);
                 ui.drawIconButton(x + 12 + rowW - 26, ry + 4, 22, 24, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                    @Override public void run() { demoApi.removeTarget(d.pos); }
+                    @Override public void run() {
+                        demoApi.removeTarget(d.pos);
+                        invalidateHudDataCaches();
+                    }
                 });
                 ry += rowStep;
             }
@@ -1476,13 +1851,30 @@ public final class Builder3DHud {
             int by = y + h - 38;
             ui.drawIconTextButton(x + 12, by, bw, 28, demoSt.autoDemolishEnabled ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY,
                     demoSt.autoDemolishEnabled ? "暂停" : "执行", "primary", mx, my, new Runnable() {
-                        @Override public void run() { showToast("自动拆除：" + (demoApi.toggleAutoDemolish() ? "已开启" : "已暂停")); }
+                        @Override public void run() {
+                            boolean on = demoApi.toggleAutoDemolish();
+                            invalidateHudDataCaches();
+                            showToast("自动拆除：" + (on ? "已开启" : "已暂停"));
+                        }
                     }, null);
             ui.drawIconTextButton(x + 17 + bw, by, bw, 28, null, "重试", "ghost", mx, my, new Runnable() {
-                @Override public void run() { showToast("已重试失败拆除：" + demoApi.retryFailed() + " 项"); }
+                @Override public void run() {
+                    int n = demoApi.retryFailed();
+                    invalidateHudDataCaches();
+                    showToast("已重试失败拆除：" + n + " 项");
+                }
             }, null);
-            ui.drawIconTextButton(x + 22 + bw * 2, by, bw, 28, null, "清空", "danger", mx, my, new Runnable() {
-                @Override public void run() { demoApi.clearAll(); showToast("已清空拆除队列"); }
+            String demoClearLbl = demoClearGuard.isArmed(nowMs) ? "确认清空" : "清空";
+            ui.drawIconTextButton(x + 22 + bw * 2, by, bw, 28, null, demoClearLbl, "danger", mx, my, new Runnable() {
+                @Override public void run() {
+                    if (!demoClearGuard.onClick(list.size(), GuiScreen.isShiftKeyDown(), System.currentTimeMillis())) {
+                        showToast(ClearAllConfirmPolicy.CONFIRM_PROMPT);
+                        return;
+                    }
+                    demoApi.clearAll();
+                    invalidateHudDataCaches();
+                    showToast("已清空拆除队列 (可 Ctrl+Z 恢复)");
+                }
             }, null);
         } else {
             // Blueprint library drawer
@@ -1571,7 +1963,7 @@ public final class Builder3DHud {
             Minecraft mcLive = Minecraft.getMinecraft();
             com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint mbBp =
                     (!emptySlot && mcLive != null)
-                            ? com.gtnhrts.projection.MultiblockStructureExtractor.extract(cur.stack, mcLive.theWorld)
+                            ? getActiveSlotMultiblockBlueprint(mcLive.theWorld)
                             : null;
             if (hasPinnedMultiblock()) {
                 com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint pb = pinnedMultiblockBp;
@@ -2206,6 +2598,7 @@ public final class Builder3DHud {
         if (activeTool == Tool.DEMOLISH && "BOX".equals(demoMode)) {
             UiActionResult res = RtsUiApi.demolition().addBox(pMin, pMax);
             areaBox.reset();
+            invalidateHudDataCaches();
             showToast(res.message);
             return;
         }
@@ -2315,6 +2708,35 @@ public final class Builder3DHud {
                 pal.dark ? 0.44f : 0.16f, 16.0f, 5.0f, 0f, -1f);
     }
 
+    private static final ForgeDirection[] CARDINAL_FACINGS = {
+            ForgeDirection.NORTH, ForgeDirection.EAST, ForgeDirection.SOUTH, ForgeDirection.WEST
+    };
+
+    private List<LiquidWidgets.MenuOption> getOrBuildFacingMenuOptions(final ProjectionUiApi projApi,
+                                                                       ForgeDirection currentFacing) {
+        if (cachedFacingMenuOpts != null && cachedFacingMenuDir == currentFacing) {
+            return cachedFacingMenuOpts;
+        }
+        List<LiquidWidgets.MenuOption> built = new ArrayList<>(CARDINAL_FACINGS.length);
+        for (final ForgeDirection fd : CARDINAL_FACINGS) {
+            built.add(new LiquidWidgets.MenuOption(
+                    ProjectionManager.facingLabel(fd), "", RtsIcons.Icon.WORLD,
+                    currentFacing == fd, false, false,
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            ui.closePopup();
+                            projApi.setPlacementFacing(fd);
+                            invalidateHudDataCaches();
+                            showToast("建筑朝向：" + ProjectionManager.facingLabel(fd));
+                        }
+                    }));
+        }
+        cachedFacingMenuDir = currentFacing;
+        cachedFacingMenuOpts = built;
+        return built;
+    }
+
     // ======================== 5. Bottom-Center 6-Slot Hotbar + Control Dock ========================
 
     private void renderBottomDock(Minecraft mc, FontRenderer fr, int leftEdge, int rightEdge, int centerMidX,
@@ -2343,7 +2765,7 @@ public final class Builder3DHud {
         LiquidGlassRenderer.drawSdfPanel(x, y, totalW, h, 12.0, bg, bg, pal.trmHairline(), 1.0f,
                 pal.dark ? 0.52f : 0.20f, 20.0f, 7.0f, 0f, -1f);
 
-        // 6 Hotbar Slots
+        // 6 Hotbar Slots (Left-Click selects slot, Right-Click with empty cursor clears slot!)
         int sx = x + 10;
         int sy = y + (h - slotSz) / 2;
         RtsTrueTypeFont fNum = RtsTrueTypeFont.mono(9.5f, true);
@@ -2369,6 +2791,18 @@ public final class Builder3DHud {
             }
             ui.addHit(sx, sy, slotSz, slotSz, new Runnable() {
                 @Override public void run() { applyHotbarSlot(idx); }
+            }, new Runnable() {
+                @Override public void run() {
+                    Minecraft mcCur = Minecraft.getMinecraft();
+                    boolean cursorHasHeldItem = mcCur != null && mcCur.thePlayer != null
+                            && mcCur.thePlayer.inventory != null
+                            && mcCur.thePlayer.inventory.getItemStack() != null;
+                    if (HudLogic.shouldClearHotbarSlotOnRightClick(1, cursorHasHeldItem)) {
+                        boolean hadItem = hotbar[idx].stack != null;
+                        setSlotStack(idx, null);
+                        showToast(hadItem ? ("已清空热键槽 [" + (idx + 1) + "]") : ("热键槽 [" + (idx + 1) + "] 已为空"));
+                    }
+                }
             });
             sx += slotSz + slotGap;
         }
@@ -2381,40 +2815,42 @@ public final class Builder3DHud {
         int cx = divX + divPad + 1;
         int by = y + (h - 32) / 2;
 
-        // Facing Selector (opens upward TRM N/E/S/W menu!)
+        // Facing Selector (opens upward TRM N/E/S/W menu; zero allocation when popup is closed!)
         String facLbl = ProjectionManager.facingLabel(projSt.placementFacing);
-        List<LiquidWidgets.MenuOption> facOpts = new ArrayList<>();
-        ForgeDirection[] cardinals = { ForgeDirection.NORTH, ForgeDirection.EAST, ForgeDirection.SOUTH, ForgeDirection.WEST };
-        for (final ForgeDirection fd : cardinals) {
-            facOpts.add(new LiquidWidgets.MenuOption(
-                    ProjectionManager.facingLabel(fd), "", RtsIcons.Icon.WORLD,
-                    projSt.placementFacing == fd, false, false,
-                    new Runnable() {
-                        @Override
-                        public void run() {
-                            ui.closePopup();
-                            projApi.setPlacementFacing(fd);
-                            showToast("建筑朝向：" + ProjectionManager.facingLabel(fd));
-                        }
-                    }));
-        }
+        List<LiquidWidgets.MenuOption> facOpts = ui.isPopupOpen("b3d_facing")
+                ? getOrBuildFacingMenuOptions(projApi, projSt.placementFacing)
+                : Collections.<LiquidWidgets.MenuOption>emptyList();
         ui.drawMenuTrigger("b3d_facing", cx, by, facW, 32, RtsIcons.Icon.WORLD, facLbl,
                 false, true, false, "建筑朝向", "R 旋转", new Runnable() {
-                    @Override public void run() { projApi.rotatePlacementFacing(1); }
+                    @Override public void run() {
+                        projApi.rotatePlacementFacing(1);
+                        invalidateHudDataCaches();
+                    }
                 }, facOpts, mx, my, new Runnable() {
-                    @Override public void run() { projApi.rotatePlacementFacing(1); }
+                    @Override public void run() {
+                        projApi.rotatePlacementFacing(1);
+                        invalidateHudDataCaches();
+                    }
                 });
         cx += facW + ctlGap;
 
         ui.drawIconTextButton(cx, by, projW, 32, null, "投影:" + (projSt.projectionModeEnabled ? "开" : "关"),
                 projSt.projectionModeEnabled ? "primary" : "ghost", mx, my, new Runnable() {
-                    @Override public void run() { showToast("幽灵投影：" + (projApi.toggleProjectionMode() ? "已开启" : "已隐藏")); }
+                    @Override public void run() {
+                        boolean on = projApi.toggleProjectionMode();
+                        invalidateHudDataCaches();
+                        showToast("幽灵投影：" + (on ? "已开启" : "已隐藏"));
+                    }
                 }, null);
         cx += projW + ctlGap;
 
         ui.drawIconTextButton(cx, by, autoW, 32, RtsIcons.Icon.BOLT, "自建:" + (projSt.autoBuildEnabled ? "开" : "关"),
                 projSt.autoBuildEnabled ? "primary" : "ghost", mx, my, new Runnable() {
-                    @Override public void run() { showToast("自动建造：" + (projApi.toggleAutoBuild() ? "已开启" : "已暂停")); }
+                    @Override public void run() {
+                        boolean on = projApi.toggleAutoBuild();
+                        invalidateHudDataCaches();
+                        showToast("自动建造：" + (on ? "已开启" : "已暂停"));
+                    }
                 }, null);
         cx += autoW + ctlGap;
 
@@ -2423,6 +2859,7 @@ public final class Builder3DHud {
             public void run() {
                 boolean next = !projSt.useAe2DirectPickBlock;
                 projApi.setUseAe2DirectPickBlock(next);
+                invalidateHudDataCaches();
                 showToast("AE2 无线直拉：" + (next ? "已开启" : "已关闭"));
             }
         }, null);
@@ -2431,9 +2868,10 @@ public final class Builder3DHud {
         ui.drawIconTextButton(cx, by, stopW, 32, RtsIcons.Icon.STOP, "急停", "danger", mx, my, new Runnable() {
             @Override
             public void run() {
-                RtsUiApi.get().stopAll(false);
+                RtsUiApi.get().stopAll(true);
                 projApi.setAutoBuildEnabled(false);
                 RtsUiApi.demolition().setAutoDemolishEnabled(false);
+                invalidateHudDataCaches();
                 MuoniumIslandBridge.publishNotice("一键急停", "3D 自动建造与拆除已全部停止", "err");
                 showToast("已紧急停止所有自动建造与拆除");
             }
@@ -2459,6 +2897,7 @@ public final class Builder3DHud {
 
         if (ui.handleMouseClicked(vmx, vmy, button)) {
             NeiBridge.clearNeiTextFocus();
+            invalidateHudDataCaches();
             return true;
         }
         if (containsMc(mcMouseX, mcMouseY)) {
@@ -2486,8 +2925,15 @@ public final class Builder3DHud {
                     return true;
                 }
             }
-            // Unified 3D Box Selection for DEMOLISH(BOX), BLUEPRINT(capture), CULLING, and REGION(BOX/draft)
+            // Unified 3D Box Selection for DEMOLISH(BOX), BLUEPRINT(capture), CULLING, and REGION(BOX/draft):
+            // Left-Click (button == 0) sets Corner 1 / Corner 2; Right-Click (button == 1) cancels active box!
             if (isAreaBoxModeActive()) {
+                if (button == 1) {
+                    if (areaBox.cancelOnRightClick(button)) {
+                        showToast("已取消当前框选");
+                    }
+                    return true;
+                }
                 RayTraceResult hit = screen.pickBlockHit();
                 if (hit != null && hit.getBlockPos() != null) {
                     int bx = hit.getBlockPos().getX();
@@ -2495,11 +2941,11 @@ public final class Builder3DHud {
                     int bz = hit.getBlockPos().getZ();
                     if (areaBox.isIdle() || areaBox.isReady()) {
                         areaBox.setCornerA(bx, by, bz);
-                        showToast("已选定角点 1 (" + bx + ", " + by + ", " + bz + ") · 再点世界选角点 2");
+                        showToast("已选定角点 1 (" + bx + ", " + by + ", " + bz + ") · 再点世界选角点 2 · 右键取消");
                     } else {
                         areaBox.setCornerB(bx, by, bz);
                         showToast("选区就绪 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
-                                + " (" + areaBox.getVolume() + "格) · 滚轮调高度 (Shift 调底) · Enter 确认");
+                                + " (" + areaBox.getVolume() + "格) · 滚轮调高 (Shift调底 · Alt±4) · Enter确认 · 右键取消");
                     }
                 } else {
                     showToast("请将准星对准实体方块再点击选定角点");
@@ -2513,9 +2959,16 @@ public final class Builder3DHud {
                     BlockPos3 pos = new BlockPos3(hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ());
                     if (activeTool == Tool.DEMOLISH) {
                         DemolitionUiApi d = RtsUiApi.demolition();
-                        if ("CONNECTED".equals(demoMode)) showToast(d.addConnectedSameBlock(pos, 64).message);
-                        else if ("INSTANT".equals(demoMode)) showToast(d.mineSingleBlockNow(pos).message);
-                        else showToast(d.addBlock(pos).message);
+                        if (HudLogic.shouldUnmarkDemolishOnRightClick(button, activeTool.name(), false)) {
+                            showToast(d.removeTarget(pos).message);
+                        } else if ("CONNECTED".equals(demoMode)) {
+                            showToast(d.addConnectedSameBlock(pos, 64).message);
+                        } else if ("INSTANT".equals(demoMode)) {
+                            showToast(d.mineSingleBlockNow(pos).message);
+                        } else {
+                            showToast(d.addBlock(pos).message);
+                        }
+                        invalidateHudDataCaches();
                     } else if (activeTool == Tool.WRENCH) {
                         showToast(RtsUiApi.world().wrenchConnect(pos, Collections.singletonList(wrenchSide)).message);
                     } else if (activeTool == Tool.REGION) {
@@ -2552,10 +3005,13 @@ public final class Builder3DHud {
     }
 
     public boolean mouseScrolled(double mcMouseX, double mcMouseY, double scrollY) {
-        if (screen == null || screen.getMinecraft() == null) return false;
-        int wheel = scrollY > 0.0D ? 120 : (scrollY < 0.0D ? -120 : 0);
-        if (wheel == 0) return false;
-        if (handleMouseWheel(wheel)) {
+        if (screen == null || screen.getMinecraft() == null || scrollY == 0.0D) return false;
+        int wheel = (int) Math.round(scrollY * 120.0D);
+        if (wheel == 0) {
+            wheel = scrollY > 0.0D ? 120 : -120;
+        }
+        if (overlays.isOpen()) {
+            overlays.scroll(wheel);
             return true;
         }
         UiScaleFrame.update(screen.getMinecraft());
@@ -2564,7 +3020,28 @@ public final class Builder3DHud {
         if (ui.handleMouseWheel(vmx, vmy, wheel)) {
             return true;
         }
-        return containsMc(mcMouseX, mcMouseY);
+        if (containsMc(mcMouseX, mcMouseY)) {
+            return true;
+        }
+        if (!screen.isWorldArea((int) mcMouseX, (int) mcMouseY)) {
+            return false;
+        }
+        if (HudLogic.shouldAdjustAreaBoxWheel(
+                false, false, false, true, isAreaBoxModeActive(), areaBox.isReady())) {
+            boolean adjustBottom = false;
+            boolean altDown = false;
+            try {
+                adjustBottom = GuiScreen.isShiftKeyDown();
+                altDown = Keyboard.isKeyDown(Keyboard.KEY_LMENU) || Keyboard.isKeyDown(Keyboard.KEY_RMENU);
+            } catch (Throwable ignored) {}
+            if (areaBox.adjustHeightFromScroll(scrollY, adjustBottom, altDown)) {
+                showToast((adjustBottom ? ("底面 Y=" + areaBox.getMinY()) : ("顶面 Y=" + areaBox.getMaxY()))
+                        + " · 尺寸 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                        + " (" + areaBox.getVolume() + "格)");
+            }
+            return true;
+        }
+        return false;
     }
 
     public boolean keyTyped(char typedChar, int keyCode) {
@@ -2586,6 +3063,7 @@ public final class Builder3DHud {
             }
             if (activeTool == Tool.BLUEPRINT && BlueprintPanel.hasSelectedBlueprint() && BlueprintPanel.hasPinnedPreview()) {
                 if (BlueprintPanel.confirmPinnedPreview()) {
+                    invalidateHudDataCaches();
                     showToast("已将蓝图加入 3D 投影队列");
                 }
                 return true;
@@ -2594,7 +3072,12 @@ public final class Builder3DHud {
         if (keyCode == Keyboard.KEY_ESCAPE) {
             if (ui.handleEscape()) return true;
             if (overlays.isOpen()) { overlays.close(ui); return true; }
-            if (activeDrawer != null) { activeDrawer = null; return true; }
+            if (activeDrawer != null) {
+                activeDrawer = null;
+                projClearGuard.disarm();
+                demoClearGuard.disarm();
+                return true;
+            }
             if (hasPinnedMultiblock()) {
                 cancelPinnedMultiblock();
                 showToast("已取消多方块整机预览");
@@ -2632,15 +3115,14 @@ public final class Builder3DHud {
             applyHotbarSlot(keyCode - Keyboard.KEY_1);
             return true;
         }
-        // Ctrl+Z undo projection
-        if (keyCode == Keyboard.KEY_Z && (Keyboard.isKeyDown(Keyboard.KEY_LCONTROL) || Keyboard.isKeyDown(Keyboard.KEY_RCONTROL))) {
-            boolean ok = RtsUiApi.projection().undoLastAction();
-            showToast(ok ? "已撤销上一步幽灵投影" : "暂无可撤销投影");
+        // Ctrl+Z unified undo across Projection & Demolition
+        if (keyCode == Keyboard.KEY_Z && GuiScreen.isCtrlKeyDown()) {
+            performUnifiedUndo();
             return true;
         }
-        // [ / ] toggles TRM Dark / Light
-        if (typedChar == '[' || typedChar == ']') {
-            RtsTheme.ThemeDef next = RtsTheme.cycle(1);
+        // Ctrl+[ / Ctrl+] toggles TRM Dark / Light (plain [ / ] stays bound to BuilderScreen camera speed!)
+        if (HudLogic.shouldCycleThemeOnBracketKey(typedChar, keyCode, GuiScreen.isCtrlKeyDown())) {
+            RtsTheme.ThemeDef next = RtsTheme.cycle(HudLogic.themeCycleDirection(typedChar, keyCode));
             showToast("已切换主题：" + next.shortName);
             return true;
         }

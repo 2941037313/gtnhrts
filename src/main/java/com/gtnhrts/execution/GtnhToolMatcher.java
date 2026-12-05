@@ -450,6 +450,10 @@ public final class GtnhToolMatcher {
                 out.add("shovel");
                 out.add("axe");
             }
+        } else if (reg.startsWith("tconstruct:")) {
+            if (reg.contains("pickaxe")) out.add("pickaxe");
+            if (reg.contains("shovel") || reg.contains("mattock")) out.add("shovel");
+            if (reg.contains("hatchet") || reg.contains("mattock")) out.add("axe");
         }
         return out;
     }
@@ -521,8 +525,25 @@ public final class GtnhToolMatcher {
                 try {
                     lvl = proto.getItem().getHarvestLevel(proto, want);
                 } catch (Throwable ignored) {}
+                if (lvl < 0 && proto.hasTagCompound() && proto.getTagCompound().hasKey("InfiTool")) {
+                    NBTTagCompound infi = proto.getTagCompound().getCompoundTag("InfiTool");
+                    lvl = Math.max(infi.getInteger("HarvestLevel"), infi.getInteger("HarvestLevel2"));
+                }
+                if (lvl < 0 && k.registryId != null && k.registryId.contains("#tic=")) {
+                    int headMat = GtnhToolMatchLogic.parseTicHeadMaterialId(k.registryId);
+                    if (headMat >= 0) {
+                        com.gtnhrts.tinkers.TinkersRecipeBridge.MaterialSpec ms =
+                                com.gtnhrts.tinkers.TinkersRecipeBridge.getMaterialSpec(headMat);
+                        if (ms != null) {
+                            lvl = ms.harvestLevel;
+                        }
+                    }
+                }
             }
-            if (req.requiredHarvestLevel >= 0 && lvl >= 0 && lvl < req.requiredHarvestLevel) continue;
+            if (req.requiredHarvestLevel >= 0) {
+                if (lvl >= 0 && lvl < req.requiredHarvestLevel) continue;
+                if (lvl < 0 && k.registryId != null && k.registryId.contains("#tic=")) continue;
+            }
 
             int prio = 10 + Math.max(0, lvl) * 5;
             if ("gregtech:gt.metatool.01".equalsIgnoreCase(k.registryId)) prio += 10;

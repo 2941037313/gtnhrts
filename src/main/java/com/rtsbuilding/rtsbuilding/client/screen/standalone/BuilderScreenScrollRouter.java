@@ -56,10 +56,6 @@ final class BuilderScreenScrollRouter {
         }
         if (net.minecraft.client.Minecraft.getMinecraft().currentScreen instanceof BuilderScreen) {
             BuilderScreen bs = (BuilderScreen) net.minecraft.client.Minecraft.getMinecraft().currentScreen;
-            int wheelDelta = scrollY > 0.0D ? 120 : (scrollY < 0.0D ? -120 : 0);
-            if (wheelDelta != 0 && bs.getBuilder3dHud().handleMouseWheel(wheelDelta)) {
-                return true;
-            }
             if (bs.getBuilder3dHud().mouseScrolled(mouseX, mouseY, scrollY)) {
                 return true;
             }
@@ -97,9 +93,10 @@ final class BuilderScreenScrollRouter {
                 != MiningOperationService.AREA_MINE_PHASE_NONE) {
             if (this.controller.getAreaMinePhase()
                     == MiningOperationService.AREA_MINE_PHASE_NEED_HEIGHT) {
-                int delta = scrollY > 0.0D ? 1 : -1;
-                this.controller.adjustAreaMineHeightOffset(
-                        fast ? delta * 4 : delta);
+                int step = com.gtnhrts.projection.AreaBoxSelection.computeWheelStep(scrollY, fast);
+                if (step != 0) {
+                    this.controller.adjustAreaMineHeightOffset(step);
+                }
             }
             return true;
         }

@@ -35,8 +35,46 @@ import java.util.List;
  */
 public final class RtsHudOverlay {
     private static final long NOTICE_TTL_MS = 8000L;
+    private static final long HUD_CACHE_TTL_MS = 100L;
     private static final int MAX_VISIBLE_STAGES = 6;
     private static volatile boolean islandRenderedInOverlay = false;
+
+    // 100ms throttled HUD line & width cache (invalidated immediately when job or stage progress changes)
+    private long lastHudBuildMs;
+    private List<Line> cachedLines = java.util.Collections.emptyList();
+    private double cachedContentW = 180.0;
+    private ProductionJob cachedJobRef;
+    private int cachedDoneStages = -1;
+    private int cachedRunningStages = -1;
+    private int cachedPausedMask = -1;
+    private String cachedStepText = "";
+    private int cachedProjPending = -1;
+    private int cachedProjFailed = -1;
+    private boolean cachedAutoBuild;
+    private com.gtnhrts.projection.GhostProjection cachedActiveProj;
+    private boolean cachedMining;
+    private int cachedMinedCount = -1;
+    private boolean cachedPathing;
+    private int cachedPathIdx = -1;
+    private boolean cachedMouseLocked;
+    private boolean cachedShowNotice;
+    private String cachedNoticeText = "";
+    private int cachedMaxCardW = -1;
+
+    /** Drains pending HUD toast to Dynamic Island ONLY when not already published with an explicit tone! */
+    public static void drainGlobalToastToIsland(long nowMs) {
+        Builder3DHud.GlobalToastBus.ToastEntry entry = Builder3DHud.GlobalToastBus.pollEntry();
+        if (entry == null) return;
+        String lastTone = MuoniumIslandBridge.getLastPublishedTone();
+        long sinceLastMs = nowMs - MuoniumIslandBridge.getLastPublishedAtMs();
+        boolean activeNonInfo = RtsDynamicIsland.get().hasActiveNotice(nowMs)
+                && lastTone != null && !"info".equals(lastTone);
+        if (LayoutPolicy.shouldPublishGlobalToastToIsland(
+                entry.message, entry.alreadyOnIsland, activeNonInfo, sinceLastMs)) {
+            String resolvedTone = LayoutPolicy.resolveToastTone(entry.tone, entry.message);
+            MuoniumIslandBridge.publishNotice("GTNH-RTS", entry.message, resolvedTone);
+        }
+    }
 
     /** Invoked by Angelica 2.2+ {@code ClientEventType.POST_RENDER_HUD} after HUDCaching composite. */
     public static void onAngelicaPostRenderHud() {
@@ -50,10 +88,7 @@ public final class RtsHudOverlay {
         if (!RtsConfig.showHud) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.gameSettings.showDebugInfo || mc.currentScreen != null) return;
-        String globalToast = Builder3DHud.pollGlobalToast();
-        if (globalToast != null) {
-            MuoniumIslandBridge.publishNotice("GTNH-RTS", globalToast, "info");
-        }
+        drainGlobalToastToIsland(System.currentTimeMillis());
         RtsDynamicIsland.get().renderHud(mc, false);
     }
 
@@ -96,12 +131,10 @@ public final class RtsHudOverlay {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.gameSettings.showDebugInfo) return;
 
-        // Drain global HUD toasts to Dynamic Island whenever player is in-world (never spams vanilla chat!)
+        long now = System.currentTimeMillis();
+        // Drain global HUD toasts to Dynamic Island whenever player is in-world (preserving err/ok/warn tones!)
         if (mc.currentScreen == null) {
-            String globalToast = Builder3DHud.pollGlobalToast();
-            if (globalToast != null) {
-                MuoniumIslandBridge.publishNotice("GTNH-RTS", globalToast, "info");
-            }
+            drainGlobalToastToIsland(now);
         }
 
         // Render standalone Liquid Glass Dynamic Island (skips when Angelica HUDCaching hook owns the pass, or when MuoniumPlayer is installed)
@@ -124,95 +157,23 @@ public final class RtsHudOverlay {
 
         String notice = TaskManager.get().getLastNotice();
         boolean showRecentNotice = !notice.isEmpty()
-                && (System.currentTimeMillis() - TaskManager.get().getLastNoticeTimeMs()) < NOTICE_TTL_MS;
+                && (now - TaskManager.get().getLastNoticeTimeMs()) < NOTICE_TTL_MS;
 
         if (job == null && activeProj == null && projPending == 0 && !mining && !pathing && !showRecentNotice) {
             return;
         }
 
-        List<Line> lines = new ArrayList<>();
-        lines.add(new Line(RtsI18n.tr("hud.gtnhrts.title", "GTNH RTS Commander"), 0xFF55E0FF));
-
-        if (projPending > 0 || projFailed > 0) {
-            boolean autoOn = com.gtnhrts.projection.ProjectionManager.get().isAutoBuildEnabled();
-            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.projections",
-                    "Projections: %d pending%s (%s)",
-                    projPending,
-                    projFailed > 0 ? RtsI18n.trf("hud.gtnhrts.projections_failed", ", %d failed", projFailed) : "",
-                    autoOn ? RtsI18n.tr("gtnhrts.on", "ON") : RtsI18n.tr("gtnhrts.paused", "PAUSED")),
-                    0xFF55E8FF));
-            if (activeProj != null) {
-                lines.add(new Line(RtsI18n.trf("hud.gtnhrts.projection_active",
-                        "Building: %s @(%d,%d,%d)",
-                        activeProj.itemKey.displayName, activeProj.pos.x, activeProj.pos.y, activeProj.pos.z),
-                        0xFF66FFAA));
-            }
-        }
-
-        if (job != null) {
-            ProductionPlan plan = job.getPlan();
-            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.target", "Target: %dx %s",
-                    plan.targetCount, plan.target.displayName), 0xFFFFD859));
-            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.action", "Action: %s",
-                    job.getCurrentStepText()), 0xFFFFFFFF));
-
-            int total = plan.stages.size();
-            int done = job.getCompletedStageCount();
-            int running = job.getRunningMachineCount();
-            String progLine = RtsI18n.trf("hud.gtnhrts.progress", "Progress: %d/%d done", done, total)
-                    + (running > 0 ? RtsI18n.trf("hud.gtnhrts.progress_parallel", "  |  %d running in parallel", running) : "");
-            lines.add(new Line(progLine, 0xFF66EEFF));
-
-            // Show active parallel machines first, then next upcoming pending stages
-            int shown = 0;
-            String runTag = RtsI18n.tr("hud.gtnhrts.run_tag", "[RUN]");
-            for (com.gtnhrts.execution.ActiveMachineRun run : job.getRunningRunsSnapshot()) {
-                if (shown >= MAX_VISIBLE_STAGES) break;
-                lines.add(new Line(runTag + " " + run.shortLabel(), 0xFF55FFAA));
-                shown++;
-            }
-            for (int i = 0; i < total && shown < MAX_VISIBLE_STAGES; i++) {
-                if (job.isStageCompleted(i) || job.isStageRunning(i)) continue;
-                ProductionPlan.PlannedStage s = plan.stages.get(i);
-                String where = s.station != null ? s.station.displayName : RtsI18n.tr("gui.gtnhrts.badge.inv2x2", "2x2");
-                lines.add(new Line("[  ] #" + (i + 1) + " " + where + " -> "
-                        + s.expectedOutputCount + "x " + s.recipe.primaryOutput.displayName, 0xFFBBBBBB));
-                shown++;
-            }
-            int remaining = total - done - running;
-            if (remaining > Math.max(0, MAX_VISIBLE_STAGES - running)) {
-                lines.add(new Line(RtsI18n.trf("hud.gtnhrts.more_pending", "  ... +%d pending stage(s)", remaining), 0xFF999999));
-            }
-        } else if (mining) {
-            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.oresim_miner", "OreSim Miner: %s", miner.getStatusText()), 0xFF63F08A));
-            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.oresim_mined", "Mined: %d ore block(s)", miner.getMinedCount()), 0xFFFFD859));
-        } else if (showRecentNotice) {
-            lines.add(new Line(notice, 0xFFEAEAEA));
-        }
-
-        if (pathing) {
-            PathResult p = baritone.getCurrentPath();
-            String nodes = p != null ? (" (" + baritone.getCurrentPathIndex() + "/" + p.length() + ")") : "";
-            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.baritone", "Baritone: %s%s",
-                    RtsI18n.baritoneState(baritone.getState()), nodes), 0xFF88D4FF));
-        }
-
-        if (com.gtnhrts.client.AutoInputGuard.isMouseLocked(mc)) {
-            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.mouse_locked_dyn",
-                    "Mouse Locked (Auto) - Press [%s] to Stop",
-                    RtsKeyHandler.stopAllKeyLabel()), 0xFFFFAA44));
-        }
-
-        lines.add(new Line(RtsI18n.trf("hud.gtnhrts.hotkeys_dyn",
-                "[%s] 3D  [%s] Console  [%s] OreSim  [%s] Stop  [%s] HUD",
-                RtsKeyHandler.builderKeyLabel(),
-                RtsKeyHandler.openRtsKeyLabel(),
-                RtsKeyHandler.openOreSimKeyLabel(),
-                RtsKeyHandler.stopAllKeyLabel(),
-                RtsKeyHandler.toggleHudKeyLabel()), 0xFF8899AA));
+        int done = job != null ? job.getCompletedStageCount() : 0;
+        int running = job != null ? job.getRunningMachineCount() : 0;
+        int pausedMask = job == null ? 0
+                : ((job.isUserPaused() ? 1 : 0) | (job.isFurnaceSuspended() ? 2 : 0) | (job.isFurnaceReadyForResume() ? 4 : 0));
+        String stepText = job != null ? job.getCurrentStepText() : "";
+        boolean autoBuild = com.gtnhrts.projection.ProjectionManager.get().isAutoBuildEnabled();
+        int minedCount = mining ? miner.getMinedCount() : 0;
+        int pathIdx = pathing ? baritone.getCurrentPathIndex() : -1;
+        boolean mouseLocked = com.gtnhrts.client.AutoInputGuard.isMouseLocked(mc);
 
         // Sleek, compact Hi-DPI TRM-UI task telemetry card docked cleanly in bottom-right
-        // (never overlaps InGameInfoXML top-left, ArmorStatus mid-left, JourneyMap top-right, Chat bottom-left, or Center Crosshair/AE2!)
         UiScaleFrame.begin(mc);
         try {
             int vw = (int) Math.round(UiScaleFrame.width());
@@ -221,14 +182,60 @@ public final class RtsHudOverlay {
             RtsTrueTypeFont fHead = RtsTrueTypeFont.bold(12.5f);
             RtsTrueTypeFont fBody = RtsTrueTypeFont.regular(11.5f);
             RtsTrueTypeFont fFoot = RtsTrueTypeFont.regular(10.0f);
-
             int maxCardW = Math.max(160, Math.min(340, Math.min(vw - 24, Math.max(240, vw / 3))));
-            double contentW = Math.min(200.0, Math.max(120.0, maxCardW - 26.0));
-            for (int i = 0; i < lines.size(); i++) {
-                RtsTrueTypeFont fn = i == 0 ? fHead : (i == lines.size() - 1 ? fFoot : fBody);
-                contentW = Math.max(contentW, Math.min(maxCardW - 26.0, fn.width(lines.get(i).text)));
+
+            boolean cacheHit = !cachedLines.isEmpty()
+                    && (now - lastHudBuildMs) < HUD_CACHE_TTL_MS
+                    && cachedJobRef == job
+                    && cachedDoneStages == done
+                    && cachedRunningStages == running
+                    && cachedPausedMask == pausedMask
+                    && stepText.equals(cachedStepText)
+                    && cachedProjPending == projPending
+                    && cachedProjFailed == projFailed
+                    && cachedAutoBuild == autoBuild
+                    && cachedActiveProj == activeProj
+                    && cachedMining == mining
+                    && cachedMinedCount == minedCount
+                    && cachedPathing == pathing
+                    && cachedPathIdx == pathIdx
+                    && cachedMouseLocked == mouseLocked
+                    && cachedShowNotice == showRecentNotice
+                    && (!showRecentNotice || notice.equals(cachedNoticeText))
+                    && cachedMaxCardW == maxCardW;
+
+            if (!cacheHit) {
+                List<Line> built = buildHudLines(job, done, running, activeProj, projPending, projFailed, autoBuild,
+                        miner, mining, minedCount, baritone, pathing, mouseLocked, showRecentNotice, notice);
+                double contentW = Math.min(200.0, Math.max(120.0, maxCardW - 26.0));
+                for (int i = 0; i < built.size(); i++) {
+                    RtsTrueTypeFont fn = i == 0 ? fHead : (i == built.size() - 1 ? fFoot : fBody);
+                    contentW = Math.max(contentW, Math.min(maxCardW - 26.0, fn.width(built.get(i).text)));
+                }
+                cachedLines = built;
+                cachedContentW = contentW;
+                lastHudBuildMs = now;
+                cachedJobRef = job;
+                cachedDoneStages = done;
+                cachedRunningStages = running;
+                cachedPausedMask = pausedMask;
+                cachedStepText = stepText;
+                cachedProjPending = projPending;
+                cachedProjFailed = projFailed;
+                cachedAutoBuild = autoBuild;
+                cachedActiveProj = activeProj;
+                cachedMining = mining;
+                cachedMinedCount = minedCount;
+                cachedPathing = pathing;
+                cachedPathIdx = pathIdx;
+                cachedMouseLocked = mouseLocked;
+                cachedShowNotice = showRecentNotice;
+                cachedNoticeText = showRecentNotice ? notice : "";
+                cachedMaxCardW = maxCardW;
             }
-            int[] bounds = LayoutPolicy.computeCardBounds(vw, vh, lines.size(), contentW);
+
+            List<Line> lines = cachedLines;
+            int[] bounds = LayoutPolicy.computeCardBounds(vw, vh, lines.size(), cachedContentW);
             int cx = bounds[0];
             int cy = bounds[1];
             int cardW = bounds[2];
@@ -271,6 +278,117 @@ public final class RtsHudOverlay {
         }
     }
 
+    private static List<Line> buildHudLines(ProductionJob job, int done, int running,
+                                            com.gtnhrts.projection.GhostProjection activeProj,
+                                            int projPending, int projFailed, boolean autoOn,
+                                            com.gtnhrts.oresim.miner.BaritoneOreMiner miner, boolean mining, int minedCount,
+                                            BaritoneEngine baritone, boolean pathing,
+                                            boolean mouseLocked, boolean showRecentNotice, String notice) {
+        List<Line> lines = new ArrayList<>();
+        lines.add(new Line(RtsI18n.tr("hud.gtnhrts.title", "GTNH RTS Commander"), 0xFF55E0FF));
+
+        if (projPending > 0 || projFailed > 0) {
+            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.projections",
+                    "Projections: %d pending%s (%s)",
+                    projPending,
+                    projFailed > 0 ? RtsI18n.trf("hud.gtnhrts.projections_failed", ", %d failed", projFailed) : "",
+                    autoOn ? RtsI18n.tr("gtnhrts.on", "ON") : RtsI18n.tr("gtnhrts.paused", "PAUSED")),
+                    0xFF55E8FF));
+            if (activeProj != null) {
+                lines.add(new Line(RtsI18n.trf("hud.gtnhrts.projection_active",
+                        "Building: %s @(%d,%d,%d)",
+                        activeProj.itemKey.displayName, activeProj.pos.x, activeProj.pos.y, activeProj.pos.z),
+                        0xFF66FFAA));
+            }
+        }
+
+        if (job != null) {
+            ProductionPlan plan = job.getPlan();
+            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.target", "Target: %dx %s",
+                    plan.targetCount, plan.target.displayName), 0xFFFFD859));
+            String stepLabel = job.isFurnaceReadyForResume()
+                    ? ("烧制已完成 · 按 [" + RtsKeyHandler.stopAllKeyLabel() + "] 继续")
+                    : (job.isFurnaceSuspended() ? ("等待烧制中 · " + job.getCurrentStepText())
+                    : (job.isUserPaused() ? ("已暂停 · 按 [" + RtsKeyHandler.stopAllKeyLabel() + "] 继续")
+                    : job.getCurrentStepText()));
+            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.action", "Action: %s",
+                    stepLabel), job.isPausedOrSuspended() ? 0xFFFFAA44 : 0xFFFFFFFF));
+
+            int total = plan.stages.size();
+            String progLine = RtsI18n.trf("hud.gtnhrts.progress", "Progress: %d/%d done", done, total)
+                    + (running > 0 ? RtsI18n.trf("hud.gtnhrts.progress_parallel", "  |  %d running in parallel", running) : "");
+            lines.add(new Line(progLine, 0xFF66EEFF));
+
+            // Show active parallel machines first, then next upcoming pending stages
+            int shown = 0;
+            String runTag = RtsI18n.tr("hud.gtnhrts.run_tag", "[RUN]");
+            for (com.gtnhrts.execution.ActiveMachineRun run : job.getRunningRunsSnapshot()) {
+                if (shown >= MAX_VISIBLE_STAGES) break;
+                lines.add(new Line(runTag + " " + run.shortLabel(), 0xFF55FFAA));
+                shown++;
+            }
+            for (int i = 0; i < total && shown < MAX_VISIBLE_STAGES; i++) {
+                if (job.isStageCompleted(i) || job.isStageRunning(i)) continue;
+                ProductionPlan.PlannedStage s = plan.stages.get(i);
+                String where = s.station != null ? s.station.displayName : RtsI18n.tr("gui.gtnhrts.badge.inv2x2", "2x2");
+                lines.add(new Line("[  ] #" + (i + 1) + " " + where + " -> "
+                        + s.expectedOutputCount + "x " + s.recipe.primaryOutput.displayName, 0xFFBBBBBB));
+                shown++;
+            }
+            int remaining = total - done - running;
+            if (remaining > Math.max(0, MAX_VISIBLE_STAGES - running)) {
+                lines.add(new Line(RtsI18n.trf("hud.gtnhrts.more_pending", "  ... +%d pending stage(s)", remaining), 0xFF999999));
+            }
+            if (plan.baseResourcesUsed != null && !plan.baseResourcesUsed.isEmpty()) {
+                int stockTypes = plan.baseResourcesUsed.size();
+                lines.add(new Line(RtsI18n.trf("hud.gtnhrts.ready_stock_header",
+                        "Ready Stock (%d type(s)):", stockTypes), 0xFF66EEFF));
+                int maxShownStock = 3;
+                int shownStock = 0;
+                for (java.util.Map.Entry<com.gtnhrts.recipe.ItemKey, Integer> se : plan.baseResourcesUsed.entrySet()) {
+                    if (shownStock >= maxShownStock) break;
+                    com.gtnhrts.recipe.ItemKey ik = se.getKey();
+                    int qty = se.getValue() != null ? se.getValue().intValue() : 0;
+                    if (ik != null && qty > 0) {
+                        lines.add(new Line("  \u2713 " + qty + "x " + ik.displayName, 0xFF55FFAA));
+                        shownStock++;
+                    }
+                }
+                if (stockTypes > shownStock) {
+                    lines.add(new Line(RtsI18n.trf("hud.gtnhrts.ready_stock_more",
+                            "  + %d more type(s)...", stockTypes - shownStock), 0xFF999999));
+                }
+            }
+        } else if (mining) {
+            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.oresim_miner", "OreSim Miner: %s", miner.getStatusText()), 0xFF63F08A));
+            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.oresim_mined", "Mined: %d ore block(s)", minedCount), 0xFFFFD859));
+        } else if (showRecentNotice) {
+            lines.add(new Line(notice, 0xFFEAEAEA));
+        }
+
+        if (pathing) {
+            PathResult p = baritone.getCurrentPath();
+            String nodes = p != null ? (" (" + baritone.getCurrentPathIndex() + "/" + p.length() + ")") : "";
+            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.baritone", "Baritone: %s%s",
+                    RtsI18n.baritoneState(baritone.getState()), nodes), 0xFF88D4FF));
+        }
+
+        if (mouseLocked) {
+            lines.add(new Line(RtsI18n.trf("hud.gtnhrts.mouse_locked_dyn",
+                    "Mouse Locked (Auto) - Press [%s] to Stop",
+                    RtsKeyHandler.stopAllKeyLabel()), 0xFFFFAA44));
+        }
+
+        lines.add(new Line(RtsI18n.trf("hud.gtnhrts.hotkeys_dyn",
+                "[%s] 3D  [%s] Console  [%s] OreSim  [%s] Stop  [%s] HUD",
+                RtsKeyHandler.builderKeyLabel(),
+                RtsKeyHandler.openRtsKeyLabel(),
+                RtsKeyHandler.openOreSimKeyLabel(),
+                RtsKeyHandler.stopAllKeyLabel(),
+                RtsKeyHandler.toggleHudKeyLabel()), 0xFF8899AA));
+        return lines;
+    }
+
     /**
      * Pure-Java headless-safe layout &amp; whitelist policy helpers (zero {@code net.minecraft.*} references).
      */
@@ -308,6 +426,43 @@ public final class RtsHudOverlay {
             if (isChat || isPauseMenu) return false;
             if (isVanillaInventory) return neiVisible;
             return true;
+        }
+
+        /**
+         * Prevents {@link RtsHudOverlay} from re-publishing a toast as {@code "info"} when it was already
+         * published to the Dynamic Island (or when a non-info notice {@code "err"}/{@code "ok"}/{@code "warn"}
+         * was just published within the same tick window).
+         */
+        public static boolean shouldPublishGlobalToastToIsland(String message,
+                                                               boolean alreadyOnIsland,
+                                                               boolean islandHasActiveNonInfoNotice,
+                                                               long msSinceLastIslandPublish) {
+            if (message == null || message.trim().isEmpty()) return false;
+            if (alreadyOnIsland) return false;
+            if (islandHasActiveNonInfoNotice && msSinceLastIslandPublish >= 0L && msSinceLastIslandPublish < 600L) {
+                return false;
+            }
+            return true;
+        }
+
+        public static String resolveToastTone(String explicitTone, String message) {
+            if (explicitTone != null && !explicitTone.isEmpty() && !"info".equals(explicitTone)) {
+                return explicitTone;
+            }
+            if (message != null) {
+                if (message.contains("失败") || message.contains("错误") || message.contains("急停")
+                        || message.contains("Failed") || message.contains("Cannot")) {
+                    return "err";
+                }
+                if (message.contains("缺少") || message.contains("暂停") || message.contains("不足")) {
+                    return "warn";
+                }
+                if (message.contains("已完成") || message.contains("成功") || message.contains("已恢复")
+                        || message.contains("已启动")) {
+                    return "ok";
+                }
+            }
+            return "info";
         }
     }
 

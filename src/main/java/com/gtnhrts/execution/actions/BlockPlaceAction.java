@@ -9,6 +9,7 @@ import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.projection.GhostProjection;
 import com.gtnhrts.projection.ProjectionManager;
+import com.gtnhrts.projection.ProjectionMath;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
@@ -18,8 +19,11 @@ import net.minecraft.network.play.client.C03PacketPlayer;
 import net.minecraft.network.play.client.C0BPacketEntityAction;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.AxisAlignedBB;
+import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.util.Vec3;
 import net.minecraftforge.common.util.ForgeDirection;
+
+import java.util.List;
 
 /**
  * 100% legit Survival physical block/machine placement action driven by Baritone.
@@ -103,9 +107,12 @@ public final class BlockPlaceAction implements IExecutionStep {
                             "No adjacent solid support block at (%d,%d,%d)", pos.x, pos.y, pos.z);
                     return Status.FAILED;
                 }
-                if (canPlaceFromCurrentPosition(mc, pos, support)) {
+                ProjectionManager.SupportAnchor inPlaceSupport = resolveImmediateInPlaceSupport(mc, pos, support);
+                if (inPlaceSupport != null) {
+                    // Already within valid placement reach + unobstructed LOS + non-overlapping hitbox:
+                    // place IMMEDIATELY on tick 1 without calling BaritoneEngine.setGoalAndPath!
                     phase = Phase.PLACING;
-                    return Status.RUNNING;
+                    return tickPlacing(mc, pos, inPlaceSupport);
                 }
                 if (playerOverlapsTarget(mc, pos)) {
                     BlockPos3 clearVantage = findClosePlaceVantage(mc, pos, support);
@@ -122,28 +129,29 @@ public final class BlockPlaceAction implements IExecutionStep {
             }
 
             case WALKING: {
-                ProjectionManager.SupportAnchor support = ProjectionManager.findSupportFace(mc.theWorld, pos, projection.prototype);
-                if (support != null && canPlaceFromCurrentPosition(mc, pos, support)) {
+                ProjectionManager.SupportAnchor primary = ProjectionManager.findSupportFace(mc.theWorld, pos, projection.prototype);
+                ProjectionManager.SupportAnchor reachable = primary != null ? resolveImmediateInPlaceSupport(mc, pos, primary) : null;
+                if (reachable != null) {
                     BaritoneEngine.get().cancel();
                     phase = Phase.PLACING;
-                    return Status.RUNNING;
+                    return tickPlacing(mc, pos, reachable);
                 }
                 BaritoneEngine.State st = BaritoneEngine.get().getState();
                 if (st == BaritoneEngine.State.ARRIVED) {
-                    if (support != null && canPlaceFromCurrentPosition(mc, pos, support)) {
+                    if (reachable != null) {
                         phase = Phase.PLACING;
-                        return Status.RUNNING;
+                        return tickPlacing(mc, pos, reachable);
                     }
                     if (!triedRelaxedSide) {
                         triedRelaxedSide = true;
                         BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN));
                         return Status.RUNNING;
                     }
-                    if (!triedTightVantage && support != null) {
+                    if (!triedTightVantage && primary != null) {
                         // Bug #54: Goals.placeBlock can stop at dist ~4.2 on elevated floor (just outside 4.15 reach).
                         // Step to an exact walkable tile strictly inside reach and outside targetPos AABB!
                         triedTightVantage = true;
-                        BlockPos3 vantage = findClosePlaceVantage(mc, pos, support);
+                        BlockPos3 vantage = findClosePlaceVantage(mc, pos, primary);
                         if (vantage != null) {
                             BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
                             return Status.RUNNING;
@@ -180,45 +188,7 @@ public final class BlockPlaceAction implements IExecutionStep {
             }
 
             case PLACING: {
-                com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
-                if (swapWaitTicks > 0) {
-                    swapWaitTicks--;
-                    return Status.RUNNING;
-                }
-                int equipRes = equipItemToHotbar(mc);
-                if (equipRes < 0) {
-                    failureReason = RtsI18n.trf("gtnhrts.place.missing_item",
-                            "Item %s not in inventory", projection.itemKey.displayName);
-                    return Status.FAILED;
-                }
-                if (equipRes == 1) {
-                    swapRetries++;
-                    if (swapRetries > 6) {
-                        failureReason = RtsI18n.trf("gtnhrts.place.swap_failed",
-                                "Failed to swap %s into hotbar", projection.itemKey.displayName);
-                        return Status.FAILED;
-                    }
-                    // Wait 2 ticks after hotbar-swap windowClick so integrated/remote server syncs the newly equipped block!
-                    swapWaitTicks = 2;
-                    return Status.RUNNING;
-                }
-                swapRetries = 0;
-                ProjectionManager.SupportAnchor support = ProjectionManager.findSupportFace(mc.theWorld, pos, projection.prototype);
-                if (support == null) {
-                    failureReason = RtsI18n.trf("gtnhrts.place.no_support",
-                            "No adjacent solid support block at (%d,%d,%d)", pos.x, pos.y, pos.z);
-                    return Status.FAILED;
-                }
-                if (!canPlaceFromCurrentPosition(mc, pos, support)) {
-                    BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN));
-                    phase = Phase.WALKING;
-                    return Status.RUNNING;
-                }
-
-                executeVanillaPlace(mc, support);
-                verifyTicks = 0;
-                phase = Phase.VERIFYING;
-                return Status.RUNNING;
+                return tickPlacing(mc, pos, null);
             }
 
             case VERIFYING: {
@@ -307,6 +277,52 @@ public final class BlockPlaceAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    private Status tickPlacing(Minecraft mc, BlockPos3 pos, ProjectionManager.SupportAnchor preVerifiedSupport) {
+        com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (swapWaitTicks > 0) {
+            swapWaitTicks--;
+            return Status.RUNNING;
+        }
+        int equipRes = equipItemToHotbar(mc);
+        if (equipRes < 0) {
+            failureReason = RtsI18n.trf("gtnhrts.place.missing_item",
+                    "Item %s not in inventory", projection.itemKey.displayName);
+            return Status.FAILED;
+        }
+        if (equipRes == 1) {
+            swapRetries++;
+            if (swapRetries > 6) {
+                failureReason = RtsI18n.trf("gtnhrts.place.swap_failed",
+                        "Failed to swap %s into hotbar", projection.itemKey.displayName);
+                return Status.FAILED;
+            }
+            // Wait 2 ticks after hotbar-swap windowClick so integrated/remote server syncs the newly equipped block!
+            swapWaitTicks = 2;
+            return Status.RUNNING;
+        }
+        swapRetries = 0;
+        ProjectionManager.SupportAnchor support = preVerifiedSupport;
+        if (support == null) {
+            ProjectionManager.SupportAnchor primary = ProjectionManager.findSupportFace(mc.theWorld, pos, projection.prototype);
+            if (primary == null) {
+                failureReason = RtsI18n.trf("gtnhrts.place.no_support",
+                        "No adjacent solid support block at (%d,%d,%d)", pos.x, pos.y, pos.z);
+                return Status.FAILED;
+            }
+            support = resolveImmediateInPlaceSupport(mc, pos, primary);
+        }
+        if (support == null) {
+            BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN));
+            phase = Phase.WALKING;
+            return Status.RUNNING;
+        }
+
+        executeVanillaPlace(mc, support);
+        verifyTicks = 0;
+        phase = Phase.VERIFYING;
+        return Status.RUNNING;
+    }
+
     /** Pure-Java headless-testable vantage tile filter avoiding player AABB self-overlap deadlocks. */
     public static final class VantageLogic {
         private VantageLogic() {}
@@ -325,6 +341,14 @@ public final class BlockPlaceAction implements IExecutionStep {
                                                     int feetX, int feetY, int feetZ) {
             return playerCurrentlyOverlapsTarget && sx == feetX && sy == feetY && sz == feetZ;
         }
+
+        /**
+         * Pure headless check whether tick-1 in-place placement may fire immediately without invoking
+         * {@code BaritoneEngine.setGoalAndPath}.
+         */
+        public static boolean shouldPlaceImmediatelyOnTick1(boolean canPlaceInPlace, int inventorySlot) {
+            return canPlaceInPlace && inventorySlot >= 0 && inventorySlot < 9;
+        }
     }
 
     private static boolean playerOverlapsTarget(Minecraft mc, BlockPos3 targetPos) {
@@ -336,6 +360,60 @@ public final class BlockPlaceAction implements IExecutionStep {
         return player.boundingBox.intersectsWith(targetBox);
     }
 
+    private ProjectionManager.SupportAnchor resolveImmediateInPlaceSupport(
+            Minecraft mc, BlockPos3 targetPos, ProjectionManager.SupportAnchor primarySupport) {
+        if (playerOverlapsTarget(mc, targetPos)) {
+            return null;
+        }
+        if (primarySupport != null && canPlaceFromCurrentPosition(mc, targetPos, primarySupport)) {
+            return primarySupport;
+        }
+        List<ProjectionManager.SupportAnchor> allSupports =
+                ProjectionManager.findAllSupportFaces(mc.theWorld, targetPos, projection.prototype);
+        for (ProjectionManager.SupportAnchor alt : allSupports) {
+            if (alt != null && canPlaceFromCurrentPosition(mc, targetPos, alt)) {
+                return alt;
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasPlacementLineOfSight(Minecraft mc, Vec3 eye, BlockPos3 targetPos,
+                                                   ProjectionManager.SupportAnchor support) {
+        if (mc == null || mc.theWorld == null || eye == null || targetPos == null || support == null) {
+            return false;
+        }
+        ForgeDirection faceDir = ForgeDirection.getOrientation(support.sideHit);
+        Vec3 hitVec = computeFaceHitVec(support);
+        // World.rayTraceBlocks mutates its start Vec3 in MC 1.7.10 — always pass a defensive copy!
+        Vec3 start1 = Vec3.createVectorHelper(eye.xCoord, eye.yCoord, eye.zCoord);
+        Vec3 faceProbe = Vec3.createVectorHelper(
+                hitVec.xCoord + faceDir.offsetX * 0.03D,
+                hitVec.yCoord + faceDir.offsetY * 0.03D,
+                hitVec.zCoord + faceDir.offsetZ * 0.03D);
+        MovingObjectPosition mop1 = mc.theWorld.rayTraceBlocks(start1, faceProbe, false);
+        if (mop1 == null) {
+            return true;
+        }
+        if (mop1.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK) {
+            if (mop1.blockX == targetPos.x && mop1.blockY == targetPos.y && mop1.blockZ == targetPos.z) {
+                return true;
+            }
+            if (mop1.blockX == support.supportPos.x
+                    && mop1.blockY == support.supportPos.y
+                    && mop1.blockZ == support.supportPos.z
+                    && mop1.sideHit == support.sideHit) {
+                return true;
+            }
+        }
+        // Fallback for elevated ledges where targetPos interior itself is directly visible over the support lip
+        Vec3 start2 = Vec3.createVectorHelper(eye.xCoord, eye.yCoord, eye.zCoord);
+        Vec3 targetCenter = Vec3.createVectorHelper(targetPos.x + 0.5D, targetPos.y + 0.5D, targetPos.z + 0.5D);
+        MovingObjectPosition mop2 = mc.theWorld.rayTraceBlocks(start2, targetCenter, false);
+        return mop2 == null || (mop2.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK
+                && mop2.blockX == targetPos.x && mop2.blockY == targetPos.y && mop2.blockZ == targetPos.z);
+    }
+
     private boolean canPlaceFromCurrentPosition(Minecraft mc, BlockPos3 targetPos, ProjectionManager.SupportAnchor support) {
         EntityPlayerSP player = mc.thePlayer;
         if (player == null || support == null) return false;
@@ -345,14 +423,20 @@ public final class BlockPlaceAction implements IExecutionStep {
             return false;
         }
 
-        // 2. Support click point must be within legitimate vanilla block reach (keep safety margin of 0.35 blocks)
+        // 2. Support click point must be within legitimate vanilla block reach + unobstructed LOS
         double reach = Math.max(3.5, (mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5) - 0.35);
         Vec3 eye = InputOverrideHandler.getEyePosition(player);
         Vec3 hitVec = computeFaceHitVec(support);
-        double dx = hitVec.xCoord - eye.xCoord;
-        double dy = hitVec.yCoord - eye.yCoord;
-        double dz = hitVec.zCoord - eye.zCoord;
-        return (dx * dx + dy * dy + dz * dz) <= reach * reach;
+        double feetY = player.boundingBox != null ? player.boundingBox.minY : (player.posY - player.yOffset);
+        double eyeHeight = eye.yCoord - feetY;
+        if (!ProjectionMath.canPlaceImmediatelyInPlace(
+                eye.xCoord, feetY, eye.zCoord, eyeHeight,
+                targetPos.x, targetPos.y, targetPos.z,
+                hitVec.xCoord, hitVec.yCoord, hitVec.zCoord,
+                reach, true)) {
+            return false;
+        }
+        return hasPlacementLineOfSight(mc, eye, targetPos, support);
     }
 
     private static BlockPos3 findClosePlaceVantage(Minecraft mc, BlockPos3 targetPos, ProjectionManager.SupportAnchor support) {

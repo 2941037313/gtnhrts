@@ -60,7 +60,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
     private String failureReason = "";
 
     public StructureLibAutoBuildAction(BlockPos3 controllerPos) {
-        this(controllerPos, 40);
+        this(controllerPos, 64);
     }
 
     public StructureLibAutoBuildAction(BlockPos3 controllerPos, int maxClicks) {
@@ -169,14 +169,14 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                     waitingAfterClick = false;
                     // Reconcile RTS ghost projections with blocks StructureLib just placed!
                     int clearedGhosts = ProjectionManager.get().reconcileWithWorld(mc.theWorld);
-                    int nowBlocks = countNonAirAround(mc.theWorld, controllerPos, 10);
+                    int nowBlocks = countNonAirAround(mc.theWorld, controllerPos, 16);
                     int delta = (lastWorldBlockCount >= 0) ? (nowBlocks - lastWorldBlockCount) : 1;
                     lastWorldBlockCount = nowBlocks;
                     if (delta <= 0 && clearedGhosts <= 0) {
                         consecutiveNoChangeClicks++;
                         if (consecutiveNoChangeClicks >= 2) {
                             GtnhRtsMod.LOG.info("[StructureLibAutoBuild] Completed @{} after {} Shift+Right-Clicks",
-                                    controllerPos, clicksSent);
+                                     controllerPos, clicksSent);
                             statusText = "多方块全息自动建造完成 (" + clicksSent + " 次拉料)";
                             return Status.DONE;
                         }
@@ -215,7 +215,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                 }
 
                 if (lastWorldBlockCount < 0) {
-                    lastWorldBlockCount = countNonAirAround(mc.theWorld, controllerPos, 10);
+                    lastWorldBlockCount = countNonAirAround(mc.theWorld, controllerPos, 16);
                 }
 
                 // Orient cleanly toward the controller and send legit SNEAK + Right-Click!
@@ -289,8 +289,6 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                 }
             }
             HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, hotbar);
-            mc.thePlayer.inventory.currentItem = hotbar;
-            mc.playerController.updateController();
             swapWaitTicks = 2;
             phase = Phase.EQUIP_SYNC;
             return Status.RUNNING;
@@ -303,15 +301,34 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
 
     private static int countNonAirAround(World world, BlockPos3 center, int radius) {
         int count = 0;
-        int minY = Math.max(1, center.y - 4);
-        int maxY = Math.min(254, center.y + radius);
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dz = -radius; dz <= radius; dz++) {
-                int x = center.x + dx;
-                int z = center.z + dz;
-                for (int y = minY; y <= maxY; y++) {
-                    Block b = world.getBlock(x, y, z);
-                    if (b != null && !b.isAir(world, x, y, z)) count++;
+        int horizRadius = Math.max(16, radius);
+        int minX = center.x - horizRadius;
+        int maxX = center.x + horizRadius;
+        int minZ = center.z - horizRadius;
+        int maxZ = center.z + horizRadius;
+        int minY = Math.max(1, center.y - 15);
+        int maxY = Math.min(254, center.y + Math.max(16, radius));
+        net.minecraft.world.chunk.IChunkProvider cp = world.getChunkProvider();
+        for (int cx = minX >> 4; cx <= maxX >> 4; cx++) {
+            for (int cz = minZ >> 4; cz <= maxZ >> 4; cz++) {
+                if (cp != null && !cp.chunkExists(cx, cz)) continue;
+                net.minecraft.world.chunk.Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
+                if (chunk == null || chunk.isEmpty()) continue;
+                int x0 = Math.max(minX, cx << 4);
+                int x1 = Math.min(maxX, (cx << 4) + 15);
+                int z0 = Math.max(minZ, cz << 4);
+                int z1 = Math.min(maxZ, (cz << 4) + 15);
+                for (int x = x0; x <= x1; x++) {
+                    int lx = x & 15;
+                    for (int z = z0; z <= z1; z++) {
+                        int lz = z & 15;
+                        for (int y = minY; y <= maxY; y++) {
+                            Block b = chunk.getBlock(lx, y, lz);
+                            if (b != null && b != net.minecraft.init.Blocks.air && !b.isAir(world, x, y, z)) {
+                                count++;
+                            }
+                        }
+                    }
                 }
             }
         }

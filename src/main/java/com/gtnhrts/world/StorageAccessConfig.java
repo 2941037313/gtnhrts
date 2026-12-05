@@ -77,6 +77,7 @@ public final class StorageAccessConfig {
     private String loadedWorldKey = "";
     private int loadedDim = Integer.MIN_VALUE;
     private final File isolatedTestFile;
+    private volatile int revision = 1;
 
     private StorageAccessConfig() {
         this.isolatedTestFile = null;
@@ -91,6 +92,11 @@ public final class StorageAccessConfig {
 
     public static StorageAccessConfig get() {
         return INSTANCE;
+    }
+
+    /** Monotonically increasing revision counter incremented whenever storage access rules mutate. */
+    public int getRevision() {
+        return revision;
     }
 
     /** Creates a standalone file-backed instance for headless unit tests without touching global state or Minecraft. */
@@ -129,6 +135,7 @@ public final class StorageAccessConfig {
         whitelistRespectsRange = true;
         hybridIncludeInRange = false;
         allowAe2WirelessInWhitelistMode = true;
+        revision++;
     }
 
     public void ensureLoadedCurrent() {
@@ -494,6 +501,7 @@ public final class StorageAccessConfig {
     // -------------------------------------------------------------------------
 
     private void saveCurrent() {
+        revision++;
         File f = isolatedTestFile != null ? isolatedTestFile : resolveFile(loadedWorldKey, loadedDim);
         if (f != null) {
             saveToFile(f);
@@ -560,6 +568,7 @@ public final class StorageAccessConfig {
             parseRegions(p, "whitelistRegion", whitelistRegions, "白名单仓储区");
             blacklistRegions.clear();
             parseRegions(p, "blacklistRegion", blacklistRegions, "黑名单仓储区");
+            revision++;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[StorageAccessConfig] Load failed: {}", t.toString());
         }

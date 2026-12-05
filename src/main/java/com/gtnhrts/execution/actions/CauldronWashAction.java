@@ -41,9 +41,11 @@ public final class CauldronWashAction implements IExecutionStep {
     private final ItemKey inputKey;
     private Phase phase = Phase.WALK_TO_CAULDRON;
     private boolean pathStarted;
+    private int walkTicks;
+    private int pathAttempts;
     private int ticksInPhase;
     private int settleTicks;
-    private int waterAimSyncTicks;
+    private int swapWaitTicks;
     private int initialOutputCount = -1;
     private BlockPos3 waterSourcePos;
     private String failureReason = "";
@@ -79,8 +81,11 @@ public final class CauldronWashAction implements IExecutionStep {
             initialOutputCount = countOutputInInv(mc);
         }
         if (countOutputInInv(mc) - initialOutputCount >= stage.expectedOutputCount) {
+            BaritoneEngine.get().cancel();
             return Status.DONE;
         }
+
+        com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
 
         BlockPos3 pos = station.pos;
         if (mc.theWorld.getBlock(pos.x, pos.y, pos.z) != Blocks.cauldron) {
@@ -90,21 +95,43 @@ public final class CauldronWashAction implements IExecutionStep {
 
         switch (phase) {
             case WALK_TO_CAULDRON: {
-                double distSq = mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
-                if (distSq <= 12.0) {
+                if (InputOverrideHandler.findReachableBlockHit(mc, pos) != null) {
                     BaritoneEngine.get().cancel();
                     pathStarted = false;
-                    ticksInPhase = 0;
+                    walkTicks = 0;
+                    pathAttempts = 0;
                     phase = decideNextAction(mc, pos);
                     return Status.RUNNING;
                 }
+                walkTicks++;
+                if (walkTicks > 600) {
+                    BaritoneEngine.get().cancel();
+                    failureReason = "Timed out walking to Cauldron at " + pos;
+                    return Status.FAILED;
+                }
                 if (!pathStarted) {
+                    if (pathAttempts >= 5) {
+                        failureReason = "Cannot reach Cauldron at " + pos;
+                        return Status.FAILED;
+                    }
                     pathStarted = true;
-                    BaritoneEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 2));
+                    boolean retry = pathAttempts > 0;
+                    pathAttempts++;
+                    BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, retry);
+                    if (vantage != null) {
+                        BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
+                    } else {
+                        BaritoneEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 2));
+                    }
                 } else if (!BaritoneEngine.get().isBusy()) {
                     pathStarted = false;
-                    ticksInPhase++;
-                    if (ticksInPhase > 40) {
+                    if (InputOverrideHandler.findReachableBlockHit(mc, pos) != null) {
+                        walkTicks = 0;
+                        pathAttempts = 0;
+                        phase = decideNextAction(mc, pos);
+                        return Status.RUNNING;
+                    }
+                    if (pathAttempts >= 5) {
                         failureReason = "Cannot reach Cauldron at " + pos;
                         return Status.FAILED;
                     }
@@ -122,29 +149,78 @@ public final class CauldronWashAction implements IExecutionStep {
                     failureReason = "Cauldron at " + pos + " is empty (need a Water Bucket or Clay Water Bucket)";
                     return Status.FAILED;
                 }
+                Block wb = mc.theWorld.getBlock(waterSourcePos.x, waterSourcePos.y, waterSourcePos.z);
+                boolean isWaterLiquid = (wb == Blocks.water || wb == Blocks.flowing_water);
+                InputOverrideHandler.AimHit waterHit = InputOverrideHandler.findReachableBlockHit(
+                        mc, waterSourcePos, isWaterLiquid);
+                if (waterHit == null) {
+                    walkTicks++;
+                    if (walkTicks > 600) {
+                        BaritoneEngine.get().cancel();
+                        failureReason = "Timed out walking to Water Source at " + waterSourcePos;
+                        return Status.FAILED;
+                    }
+                    if (!pathStarted) {
+                        if (pathAttempts >= 5) {
+                            failureReason = "Cannot reach Water Source at " + waterSourcePos;
+                            return Status.FAILED;
+                        }
+                        pathStarted = true;
+                        boolean retry = pathAttempts > 0;
+                        pathAttempts++;
+                        BlockPos3 vantage = isWaterLiquid
+                                ? findLiquidStandVantage(mc, waterSourcePos)
+                                : InputOverrideHandler.findBestLineOfSightStandPos(mc, waterSourcePos, retry);
+                        if (vantage != null) {
+                            BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
+                        } else {
+                            BaritoneEngine.get().setGoalAndPath(Goals.near(waterSourcePos.x, waterSourcePos.y, waterSourcePos.z, 2));
+                        }
+                    } else if (!BaritoneEngine.get().isBusy()) {
+                        pathStarted = false;
+                        if (pathAttempts >= 5
+                                && InputOverrideHandler.findReachableBlockHit(mc, waterSourcePos, isWaterLiquid) == null) {
+                            failureReason = "Cannot reach Water Source at " + waterSourcePos;
+                            return Status.FAILED;
+                        }
+                    }
+                    return Status.RUNNING;
+                }
+                if (pathStarted) {
+                    BaritoneEngine.get().cancel();
+                    pathStarted = false;
+                }
+                walkTicks = 0;
+                pathAttempts = 0;
+
+                if (swapWaitTicks > 0) {
+                    swapWaitTicks--;
+                    return Status.RUNNING;
+                }
                 if (!ensureInHotbarAndSelect(mc, emptySlot)) {
                     return Status.RUNNING;
                 }
-                lookAtBlock(mc, waterSourcePos);
-                if (waterAimSyncTicks < 2) {
-                    waterAimSyncTicks++;
+                ItemStack held = mc.thePlayer.inventory.getCurrentItem();
+                if (held == null) {
                     return Status.RUNNING;
                 }
-                waterAimSyncTicks = 0;
-                ItemStack held = mc.thePlayer.inventory.getCurrentItem();
-                Block wb = mc.theWorld.getBlock(waterSourcePos.x, waterSourcePos.y, waterSourcePos.z);
-                if (wb == Blocks.water || wb == Blocks.flowing_water) {
+                Rotation rot = waterHit.rotation;
+                sendLookPacketAndRotate(mc, rot);
+                if (isWaterLiquid) {
                     mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
                 } else {
                     Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
                     double dx = eye.xCoord - (waterSourcePos.x + 0.5);
                     double dz = eye.zCoord - (waterSourcePos.z + 0.5);
-                    int side = Math.abs(dx) >= Math.abs(dz) ? (dx >= 0 ? 5 : 4) : (dz >= 0 ? 3 : 2);
+                    int horizSide = Math.abs(dx) >= Math.abs(dz) ? (dx >= 0 ? 5 : 4) : (dz >= 0 ? 3 : 2);
+                    int side = (waterHit.hit != null && waterHit.hit.sideHit >= 2) ? waterHit.hit.sideHit : horizSide;
+                    Vec3 hitVec = (waterHit.hit != null && waterHit.hit.sideHit >= 2)
+                            ? waterHit.hit.hitVec
+                            : Vec3.createVectorHelper(waterSourcePos.x + 0.5, waterSourcePos.y + 0.5, waterSourcePos.z + 0.5);
                     mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
-                            waterSourcePos.x, waterSourcePos.y, waterSourcePos.z, side,
-                            Vec3.createVectorHelper(waterSourcePos.x + 0.5, waterSourcePos.y + 0.5, waterSourcePos.z + 0.5));
+                            waterSourcePos.x, waterSourcePos.y, waterSourcePos.z, side, hitVec);
                 }
-                settleTicks = 6;
+                settleTicks = 4;
                 phase = Phase.SETTLE;
                 return Status.RUNNING;
             }
@@ -153,20 +229,41 @@ public final class CauldronWashAction implements IExecutionStep {
                 int waterSlot = findWaterBucketSlot(mc);
                 if (waterSlot < 0) {
                     waterSourcePos = findNearbyWaterRefillBlock(mc, pos);
+                    pathStarted = false;
+                    walkTicks = 0;
+                    pathAttempts = 0;
                     phase = Phase.REFILL_BUCKET_FROM_TANK;
+                    return Status.RUNNING;
+                }
+                InputOverrideHandler.AimHit caulHit = InputOverrideHandler.findReachableBlockHit(mc, pos);
+                if (caulHit == null) {
+                    pathStarted = false;
+                    walkTicks = 0;
+                    pathAttempts = 0;
+                    phase = Phase.WALK_TO_CAULDRON;
+                    return Status.RUNNING;
+                }
+                if (swapWaitTicks > 0) {
+                    swapWaitTicks--;
                     return Status.RUNNING;
                 }
                 if (!ensureInHotbarAndSelect(mc, waterSlot)) {
                     return Status.RUNNING;
                 }
-                lookAtBlock(mc, pos);
                 ItemStack held = mc.thePlayer.inventory.getCurrentItem();
+                if (held == null) {
+                    return Status.RUNNING;
+                }
+                sendLookPacketAndRotate(mc, caulHit.rotation);
                 GtnhRtsMod.LOG.info("[CauldronWash] Refilling empty Cauldron@{} with {}",
-                        pos, held != null ? held.getDisplayName() : "?");
+                        pos, held.getDisplayName());
+                int side = caulHit.hit != null ? caulHit.hit.sideHit : 1;
+                Vec3 hv = (caulHit.hit != null && caulHit.hit.hitVec != null)
+                        ? caulHit.hit.hitVec
+                        : Vec3.createVectorHelper(pos.x + 0.5, pos.y + 0.9, pos.z + 0.5);
                 mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
-                        pos.x, pos.y, pos.z, 1,
-                        Vec3.createVectorHelper(pos.x + 0.5, pos.y + 0.9, pos.z + 0.5));
-                settleTicks = 6;
+                        pos.x, pos.y, pos.z, side, hv);
+                settleTicks = 4;
                 phase = Phase.SETTLE;
                 return Status.RUNNING;
             }
@@ -177,6 +274,14 @@ public final class CauldronWashAction implements IExecutionStep {
                     phase = Phase.REFILL_CAULDRON;
                     return Status.RUNNING;
                 }
+                InputOverrideHandler.AimHit caulHit = InputOverrideHandler.findReachableBlockHit(mc, pos);
+                if (caulHit == null) {
+                    pathStarted = false;
+                    walkTicks = 0;
+                    pathAttempts = 0;
+                    phase = Phase.WALK_TO_CAULDRON;
+                    return Status.RUNNING;
+                }
                 int inSlot = findInputSlot(mc);
                 if (inSlot < 0) {
                     if (countOutputInInv(mc) - initialOutputCount >= stage.expectedOutputCount) {
@@ -185,20 +290,27 @@ public final class CauldronWashAction implements IExecutionStep {
                     failureReason = "Missing cauldron wash input in inventory: " + inputKey.displayName;
                     return Status.FAILED;
                 }
+                if (swapWaitTicks > 0) {
+                    swapWaitTicks--;
+                    return Status.RUNNING;
+                }
                 if (!ensureInHotbarAndSelect(mc, inSlot)) {
                     return Status.RUNNING;
                 }
-                lookAtBlock(mc, pos);
                 ItemStack held = mc.thePlayer.inventory.getCurrentItem();
                 if (held == null || !ItemKeyAdapter.stackMatches(held, inputKey)) {
                     return Status.RUNNING;
                 }
+                sendLookPacketAndRotate(mc, caulHit.rotation);
                 GtnhRtsMod.LOG.info("[CauldronWash] Washing {}x {} in Cauldron@{} (waterLvl={})",
                         held.stackSize, held.getDisplayName(), pos, waterLvl);
+                int side = caulHit.hit != null ? caulHit.hit.sideHit : 1;
+                Vec3 hv = (caulHit.hit != null && caulHit.hit.hitVec != null)
+                        ? caulHit.hit.hitVec
+                        : Vec3.createVectorHelper(pos.x + 0.5, pos.y + 0.9, pos.z + 0.5);
                 mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
-                        pos.x, pos.y, pos.z, 1,
-                        Vec3.createVectorHelper(pos.x + 0.5, pos.y + 0.9, pos.z + 0.5));
-                settleTicks = 6;
+                        pos.x, pos.y, pos.z, side, hv);
+                settleTicks = 4;
                 phase = Phase.SETTLE;
                 return Status.RUNNING;
             }
@@ -232,6 +344,9 @@ public final class CauldronWashAction implements IExecutionStep {
                 return Phase.REFILL_CAULDRON;
             }
             waterSourcePos = findNearbyWaterRefillBlock(mc, pos);
+            pathStarted = false;
+            walkTicks = 0;
+            pathAttempts = 0;
             return Phase.REFILL_BUCKET_FROM_TANK;
         }
         return Phase.WASH_STACK;
@@ -240,25 +355,68 @@ public final class CauldronWashAction implements IExecutionStep {
     private boolean ensureInHotbarAndSelect(Minecraft mc, int mainInvIdx) {
         if (mainInvIdx < 0) return false;
         if (mainInvIdx < 9) {
-            mc.thePlayer.inventory.currentItem = mainInvIdx;
+            if (mc.thePlayer.inventory.currentItem != mainInvIdx) {
+                mc.thePlayer.inventory.currentItem = mainInvIdx;
+                mc.playerController.updateController();
+                swapWaitTicks = 1;
+                return false;
+            }
+            mc.playerController.updateController();
             return true;
         }
-        // Bug #55: Resolve actual ContainerPlayer slotNumber via HeadlessContainerHelper
         com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, mainInvIdx, 8);
-        return false; // Wait 1 tick for swap sync
+        swapWaitTicks = 2;
+        return false;
     }
 
-    private static void lookAtBlock(Minecraft mc, BlockPos3 target) {
-        Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
-        Rotation rot = Rotation.lookAt(
-                eye.xCoord, eye.yCoord, eye.zCoord,
-                target.x + 0.5, target.y + 0.5, target.z + 0.5);
+    private static void sendLookPacketAndRotate(Minecraft mc, Rotation rot) {
+        if (rot == null) return;
         mc.thePlayer.rotationYaw = rot.yaw;
         mc.thePlayer.rotationPitch = rot.pitch;
+        if (mc.getNetHandler() != null) {
+            mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
+                    rot.yaw, rot.pitch, mc.thePlayer.onGround));
+        }
+    }
+
+    private static BlockPos3 findLiquidStandVantage(Minecraft mc, BlockPos3 waterPos) {
+        if (mc == null || mc.theWorld == null || waterPos == null) return null;
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        BlockPos3 best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dz = -3; dz <= 3; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                for (int dy = 0; dy <= 2; dy++) {
+                    int sx = waterPos.x + dx;
+                    int sy = waterPos.y + dy;
+                    int sz = waterPos.z + dz;
+                    Block below = mc.theWorld.getBlock(sx, sy - 1, sz);
+                    Block b0 = mc.theWorld.getBlock(sx, sy, sz);
+                    Block b1 = mc.theWorld.getBlock(sx, sy + 1, sz);
+                    if (below == null || !below.getMaterial().blocksMovement()) continue;
+                    if (b0 != null && b0.getMaterial().blocksMovement()) continue;
+                    if (b1 != null && b1.getMaterial().blocksMovement()) continue;
+                    if (b0 == Blocks.water || b0 == Blocks.flowing_water) continue;
+                    Vec3 eye = Vec3.createVectorHelper(sx + 0.5, sy + 1.62, sz + 0.5);
+                    if (InputOverrideHandler.findReachableBlockHitFrom(mc.theWorld, eye, waterPos, 4.2D, true) != null) {
+                        BlockPos3 cand = new BlockPos3(sx, sy, sz);
+                        double d = feet != null ? cand.distSq(feet) : (dx * dx + dz * dz);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            best = cand;
+                        }
+                    }
+                }
+            }
+        }
+        return best;
     }
 
     private int findInputSlot(Minecraft mc) {
-        for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, inputKey)) {
                 return i;
@@ -269,7 +427,10 @@ public final class CauldronWashAction implements IExecutionStep {
 
     private int countOutputInInv(Minecraft mc) {
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
+            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, stage.recipe.primaryOutput)) {
                 sum += st.stackSize;
             }
@@ -283,7 +444,9 @@ public final class CauldronWashAction implements IExecutionStep {
     }
 
     private static int findWaterBucketSlot(Minecraft mc) {
-        for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st == null || st.getItem() == null) continue;
             String reg = String.valueOf(GameData.getItemRegistry().getNameForObject(st.getItem())).toLowerCase();
@@ -300,7 +463,9 @@ public final class CauldronWashAction implements IExecutionStep {
     }
 
     private static int findEmptyBucketSlot(Minecraft mc) {
-        for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st == null || st.getItem() == null) continue;
             String reg = String.valueOf(GameData.getItemRegistry().getNameForObject(st.getItem())).toLowerCase();

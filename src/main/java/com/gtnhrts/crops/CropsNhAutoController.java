@@ -550,34 +550,54 @@ public final class CropsNhAutoController {
                     pickupOrigin.x - 3.0, pickupOrigin.y - 1.5, pickupOrigin.z - 3.0,
                     pickupOrigin.x + 4.0, pickupOrigin.y + 2.5, pickupOrigin.z + 4.0);
             @SuppressWarnings("unchecked")
-            List<EntityItem> drops = mc.theWorld.getEntitiesWithinAABB(EntityItem.class, box);
-            if (drops == null || drops.isEmpty()) {
+            List<EntityItem> rawDrops = mc.theWorld.getEntitiesWithinAABB(EntityItem.class, box);
+            List<EntityItem> drops = new ArrayList<>();
+            if (rawDrops != null) {
+                for (EntityItem d : rawDrops) {
+                    if (d != null && !d.isDead && d.getEntityItem() != null && d.getEntityItem().stackSize > 0) {
+                        drops.add(d);
+                    }
+                }
+            }
+            if (drops.isEmpty()) {
                 BaritoneEngine.get().cancel();
                 pickupTicks = 0;
                 pickupOrigin = null;
                 pickupWalkStarted = false;
             } else if (!pickupWalkStarted || !BaritoneEngine.get().isBusy()) {
                 pickupWalkStarted = true;
-                EntityItem targetDrop = drops.get(0);
-                // Prefer walking directly to any CropsNH seed bag drop first!
+                EntityItem targetDrop = null;
+                double bestSeedDist = Double.MAX_VALUE;
+                double bestAnyDist = Double.MAX_VALUE;
+                EntityItem fallbackDrop = null;
+                // Prefer walking directly to the closest live CropsNH seed bag drop first!
                 for (EntityItem d : drops) {
-                    if (d != null && d.getEntityItem() != null
-                            && CropsNhRegistryBridge.identifySeedCropId(d.getEntityItem()) != null) {
-                        targetDrop = d;
-                        break;
+                    double distSq = d.getDistanceSqToEntity(mc.thePlayer);
+                    if (CropsNhRegistryBridge.identifySeedCropId(d.getEntityItem()) != null) {
+                        if (distSq < bestSeedDist) {
+                            bestSeedDist = distSq;
+                            targetDrop = d;
+                        }
+                    } else if (distSq < bestAnyDist) {
+                        bestAnyDist = distSq;
+                        fallbackDrop = d;
                     }
                 }
+                if (targetDrop == null) {
+                    targetDrop = fallbackDrop;
+                }
+                int standY = CropsNhPlanner.computeSeedDropStandY(targetDrop.posY);
                 BlockPos3 dp = new BlockPos3(
                         (int) Math.floor(targetDrop.posX),
-                        (int) Math.floor(targetDrop.posY),
+                        standY,
                         (int) Math.floor(targetDrop.posZ));
                 net.minecraft.block.Block dropGround = mc.theWorld.getBlock(dp.x, dp.y - 1, dp.z);
-                if (dropGround != net.minecraft.init.Blocks.farmland) {
-                    // Solid non-farmland tile (Stone/Cobblestone/Dirt/Grass) -> walk directly onto the Seed Bag drop!
-                    BaritoneEngine.get().setGoalAndPath(Goals.block(dp), false, false);
-                } else {
-                    // Farmland -> stay within 1-block pickup radius so we collect Seed Bags without trampling Farmland!
-                    BaritoneEngine.get().setGoalAndPath(Goals.near(dp.x, dp.y, dp.z, 1), false, false);
+                com.gtnhrts.baritone.api.Goal goal = (dropGround != net.minecraft.init.Blocks.farmland)
+                        ? Goals.block(dp)
+                        : Goals.near(dp.x, dp.y, dp.z, 1);
+                BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                if (!goal.isInGoal(feet.x, feet.y, feet.z)) {
+                    BaritoneEngine.get().setGoalAndPath(goal, false, false);
                 }
             }
             return;
@@ -625,6 +645,28 @@ public final class CropsNhAutoController {
         boolean targetInInventory = containsNormalized(invCrops, targetCropId);
         int bestHeldStatScore = findBestHeldStatScore(mc, targetCropId);
 
+        if (mode == CropsNhPlanner.Mode.AUTO_MUTATE && targetInInventory) {
+            if (alsoStatLevelAfter) {
+                mode = CropsNhPlanner.Mode.STAT_LEVEL;
+                activeMutationChain = Collections.emptyList();
+                currentStageLabel = "提属性阶段: " + targetCropId;
+                statusText = "突变成功！已获得 " + targetCropId + "，自动切入提属性模式";
+                GtnhRtsMod.LOG.info("[CropsNH] Target {} obtained in inventory -> transitioning to STAT_LEVEL!", targetCropId);
+                TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
+                return;
+            }
+            statusText = "突变培育完成！已收获目标种子: " + targetCropId;
+            GtnhRtsMod.LOG.info("[CropsNH] AUTO_MUTATE GOAL COMPLETED: {} in player inventory!", targetCropId);
+            TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
+            mode = CropsNhPlanner.Mode.IDLE;
+            return;
+        }
+
+        // Compute stockNow + plantableSeedsNow ONCE per 6-tick evaluation cycle!
+        Map<ItemKey, Integer> stockNow = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        Set<String> plantableSeedsNow = new LinkedHashSet<>(invCrops);
+        plantableSeedsNow.addAll(CropsNhRegistryBridge.findObtainableCropIdsFromStock(stockNow));
+
         String stepTarget = targetCropId;
         List<String> stepParents = Collections.emptyList();
         CropsNhPlanner.CropMutationEdge activeEdgeNow = null;
@@ -633,30 +675,12 @@ public final class CropsNhAutoController {
                 : null;
         int lockedParity = (zoneLayout != null) ? zoneLayout.parentParity : -1;
         if (mode == CropsNhPlanner.Mode.AUTO_MUTATE) {
-            if (targetInInventory) {
-                if (alsoStatLevelAfter) {
-                    mode = CropsNhPlanner.Mode.STAT_LEVEL;
-                    activeMutationChain = Collections.emptyList();
-                    currentStageLabel = "提属性阶段: " + targetCropId;
-                    statusText = "突变成功！已获得 " + targetCropId + "，自动切入提属性模式";
-                    GtnhRtsMod.LOG.info("[CropsNH] Target {} obtained in inventory -> transitioning to STAT_LEVEL!", targetCropId);
-                    TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
-                    return;
-                }
-                statusText = "突变培育完成！已收获目标种子: " + targetCropId;
-                GtnhRtsMod.LOG.info("[CropsNH] AUTO_MUTATE GOAL COMPLETED: {} in player inventory!", targetCropId);
-                TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
-                mode = CropsNhPlanner.Mode.IDLE;
-                return;
-            }
-
             // Compute live multi-step mutation chain across BOTH deterministic mutations & mutation pools!
             // CRITICAL: Only count crops in player inventory, base storage, and PARENT slots as "owned" —
             // NEVER count an immature offspring still growing on a CROSS-SLOT as owned, so we protect it until
             // mature, harvest its Seed Bag, and pick it up BEFORE advancing to the next mutation stage!
             int parentParity = (lockedParity >= 0) ? lockedParity : CropsNhPlanner.detectParentParity(plots, null);
-            Set<String> plantableSeeds = collectOwnedAndObtainableCrops(mc, null, true);
-            Set<String> ownedForChain = new LinkedHashSet<>(plantableSeeds);
+            Set<String> ownedForChain = new LinkedHashSet<>(plantableSeedsNow);
             for (CropsNhPlanner.CropPlotState p : plots) {
                 if (!p.isEmpty() && !p.weed && (((p.pos.x + p.pos.z) & 1) == parentParity)) {
                     ownedForChain.add(p.cropId);
@@ -665,7 +689,6 @@ public final class CropsNhAutoController {
 
             List<CropsNhPlanner.CropMutationEdge> dets = CropsNhRegistryBridge.loadDeterministicMutations();
             List<CropsNhPlanner.MutationPoolDef> pools = CropsNhRegistryBridge.loadMutationPools();
-            Map<ItemKey, Integer> stockNow = StationRegistry.get().collectAvailableStock(mc.thePlayer);
             Set<String> growableForChain = new LinkedHashSet<>();
             for (String c : ownedForChain) {
                 if (CropsNhRegistryBridge.canGrowCropWithStock(c, stockNow)) {
@@ -702,12 +725,13 @@ public final class CropsNhAutoController {
             }
         }
 
-        Set<String> plantableSeedsNow = collectOwnedAndObtainableCrops(mc, null, true);
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         CropsNhPlanner.FarmAction act = CropsNhPlanner.computeNextAction(
                 mode, plots, stepTarget, stepParents, targetGrowth, targetGain, maxResistance,
                 bestHeldStatScore, targetInInventory, plantableSeedsNow, lockedParity,
                 zoneLayout != null ? zoneLayout.parentCropPositions : null,
-                zoneLayout != null ? zoneLayout.crossCropPositions : null);
+                zoneLayout != null ? zoneLayout.crossCropPositions : null,
+                feet);
         statusText = currentStageLabel.isEmpty() ? act.detail : ("[" + currentStageLabel + "] " + act.detail);
 
         if (act.type == CropsNhPlanner.ActionType.GOAL_COMPLETED) {
@@ -750,7 +774,7 @@ public final class CropsNhAutoController {
                         ? CropsNhRegistryBridge.computeOptimalCrossSlotPlan(
                                 activeEdgeNow.outputCrop, activeEdgeNow.parents,
                                 activeEdgeNow.poolMutation, activeEdgeNow.poolName,
-                                StationRegistry.get().collectAvailableStock(mc.thePlayer))
+                                stockNow)
                         : null;
                 GtnhRtsMod.LOG.info("[CropsNH] Two-layer mismatch under {} for {} (y-1 ok={}, y-2 ok={}), auto-converting!",
                         act.targetPos, act.cropHint, soilOk, subOk);
@@ -775,7 +799,7 @@ public final class CropsNhAutoController {
                         ? CropsNhRegistryBridge.computeOptimalCrossSlotPlan(
                                 activeEdgeNow.outputCrop, activeEdgeNow.parents,
                                 activeEdgeNow.poolMutation, activeEdgeNow.poolName,
-                                StationRegistry.get().collectAvailableStock(mc.thePlayer))
+                                stockNow)
                         : null;
                 GtnhRtsMod.LOG.info("[CropsNH] Cross-slot two-layer mismatch @{} for {} (y-1 ok={}, y-2 ok={}), auto-converting!",
                         act.targetPos, stepTarget, soilOk, subOk);
@@ -802,18 +826,13 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // Walk close enough to interact legitimately (anti-trample Baritone!)
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        if (act.targetPos.distSq(feet) > 14.0D) {
-            if (!BaritoneEngine.get().isBusy()) {
-                BaritoneEngine.get().setGoalAndPath(Goals.near(act.targetPos.x, act.targetPos.y, act.targetPos.z, 2), false, false);
-            }
+        // Check genuine line-of-sight reach FIRST; only cancel Baritone when aim != null (eliminating distSq <= 14.0 freeze!)
+        InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, act.targetPos);
+        if (aim == null) {
+            pathToReachablePlotStand(mc, act.targetPos, feet);
             return;
         }
         BaritoneEngine.get().cancel();
-
-        InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, act.targetPos);
-        if (aim == null) return;
         InputOverrideHandler input = BaritoneEngine.get().input();
 
         switch (act.type) {
@@ -837,10 +856,7 @@ public final class CropsNhAutoController {
                     input.setLookTarget(aim.rotation, false);
                     input.rightClickBlockNow(mc, aim);
                 } else {
-                    input.setLookTarget(aim.rotation, false);
-                    mc.playerController.clickBlock(aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ, aim.hit.sideHit);
-                    mc.playerController.onPlayerDamageBlock(aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ, aim.hit.sideHit);
-                    mc.thePlayer.swingItem();
+                    syncLookAndClickBlock(mc, input, aim, true);
                 }
                 recentTileActionMs.put(act.targetPos, nowMs);
                 GtnhRtsMod.LOG.info("[CropsNH] Eradicated weed @{}", act.targetPos);
@@ -903,18 +919,14 @@ public final class CropsNhAutoController {
                             break;
                         }
                         selectSafeCropClearHotbarSlot(mc);
-                        input.setLookTarget(aim.rotation, false);
-                        mc.playerController.clickBlock(aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ, aim.hit.sideHit);
-                        mc.thePlayer.swingItem();
+                        syncLookAndClickBlock(mc, input, aim, false);
                     }
                 } else {
                     // CRITICAL CropsNH 2.0.140 mechanic: ItemSpadeNH has BlockCropSticks in BLOCKS_AFFECTED!
                     // Left-clicking while holding a Spade or Axe instant-breaks the Crop Stick block itself!
                     // Switch to a bare-hand / non-tool slot so left-click uproots ONLY the crop and keeps the stick!
                     selectSafeCropClearHotbarSlot(mc);
-                    input.setLookTarget(aim.rotation, false);
-                    mc.playerController.clickBlock(aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ, aim.hit.sideHit);
-                    mc.thePlayer.swingItem();
+                    syncLookAndClickBlock(mc, input, aim, false);
                 }
                 recentTileActionMs.put(act.targetPos, nowMs);
                 GtnhRtsMod.LOG.info("[CropsNH] Executed {} @{} ({})", act.type, act.targetPos, act.detail);
@@ -1213,9 +1225,7 @@ public final class CropsNhAutoController {
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p.pos);
                 if (aim == null) return false;
                 selectSafeCropClearHotbarSlot(mc);
-                BaritoneEngine.get().input().setLookTarget(aim.rotation, false);
-                mc.playerController.clickBlock(aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ, aim.hit.sideHit);
-                mc.thePlayer.swingItem();
+                syncLookAndClickBlock(mc, BaritoneEngine.get().input(), aim, false);
                 recentTileActionMs.put(p.pos, nowMs);
                 GtnhRtsMod.LOG.info("[CropsNH] Cleared sick {} {} @{} to prevent disease spread",
                         isCross ? "cross-slot" : "parent", p.cropId, p.pos);
@@ -1278,15 +1288,41 @@ public final class CropsNhAutoController {
     }
 
     private static boolean walkCloseForPlotAction(Minecraft mc, BlockPos3 targetPos) {
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        if (targetPos.distSq(feet) > 14.0D) {
-            if (!BaritoneEngine.get().isBusy()) {
-                BaritoneEngine.get().setGoalAndPath(Goals.near(targetPos.x, targetPos.y, targetPos.z, 2), false, false);
-            }
-            return false;
+        InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
+        if (aim != null) {
+            BaritoneEngine.get().cancel();
+            return true;
         }
-        BaritoneEngine.get().cancel();
-        return true;
+        pathToReachablePlotStand(mc, targetPos, InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+        return false;
+    }
+
+    private static void pathToReachablePlotStand(Minecraft mc, BlockPos3 targetPos, BlockPos3 feet) {
+        BlockPos3 losStand = InputOverrideHandler.findBestLineOfSightStandPos(mc, targetPos, true);
+        com.gtnhrts.baritone.api.Goal goal = (losStand != null)
+                ? Goals.block(losStand)
+                : Goals.near(targetPos.x, targetPos.y, targetPos.z, 1);
+        if (feet == null || !goal.isInGoal(feet.x, feet.y, feet.z) || !BaritoneEngine.get().isBusy()) {
+            BaritoneEngine.get().setGoalAndPath(goal, false, false);
+        }
+    }
+
+    private static void syncLookAndClickBlock(Minecraft mc,
+                                              InputOverrideHandler input,
+                                              InputOverrideHandler.AimHit aim,
+                                              boolean alsoDamageBlock) {
+        mc.thePlayer.rotationYaw = aim.rotation.yaw;
+        mc.thePlayer.rotationPitch = aim.rotation.pitch;
+        if (mc.getNetHandler() != null) {
+            mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
+                    aim.rotation.yaw, aim.rotation.pitch, mc.thePlayer.onGround));
+        }
+        input.setLookTarget(aim.rotation, false);
+        mc.playerController.clickBlock(aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ, aim.hit.sideHit);
+        if (alsoDamageBlock) {
+            mc.playerController.onPlayerDamageBlock(aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ, aim.hit.sideHit);
+        }
+        mc.thePlayer.swingItem();
     }
 
     /** Finds the HIGHEST-POTENCY CropsNH fertilizer in inventory (cropsnh:fertilizer 100 > Forestry 50/25 > BoneMeal 5). */

@@ -63,7 +63,11 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
     @Override
     public void mouseReleased(int mouseX, int mouseY) {
-        if (!this.enabled || handlerRef == null || handlerRef.handler == null) return;
+        if (!this.enabled || !this.visible || handlerRef == null || handlerRef.handler == null) return;
+        if (!RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(
+                mouseX, mouseY, this.xPosition, this.yPosition, this.width, this.height)) {
+            return;
+        }
 
         String machineId = resolveMachineId(handlerRef.handler);
         Minecraft mc = Minecraft.getMinecraft();
@@ -82,10 +86,13 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(outStack);
         if (key == null) return;
 
-        if (GuiScreen.isCtrlKeyDown() || GuiScreen.isShiftKeyDown()) {
-            int count = GuiScreen.isCtrlKeyDown() ? 64 : 16;
-            com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, outStack, count, machineId);
-            MuoniumIslandBridge.publishNotice("已加入生产队列", outStack.getDisplayName() + " x" + count, "ok");
+        int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
+                GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), outStack.getMaxStackSize());
+        if (quickCount > 0) {
+            com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, outStack, quickCount, machineId);
+            MuoniumIslandBridge.publishNotice(
+                    com.gtnhrts.execution.TaskManager.get().isAutoControlActive() ? "已追加排队" : "立即合成",
+                    outStack.getDisplayName() + " x" + quickCount, "ok");
             return;
         }
 
@@ -119,7 +126,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             }
         } else {
             currenttip.add("\u00a7b" + tr("gui.gtnhrts.nei_btn.add_title", "Add to RTS Production Queue"));
-            currenttip.add("\u00a77" + tr("gui.gtnhrts.nei_btn.add_desc", "Click: Choose Qty | Shift: +16 | Ctrl: +64"));
+            currenttip.add("\u00a77" + tr("gui.gtnhrts.nei_btn.add_desc", RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH));
         }
         return currenttip;
     }

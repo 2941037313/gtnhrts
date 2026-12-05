@@ -12,7 +12,7 @@ final class CameraSensitivitySettings {
     private static final float MIN_ROTATE = 1.00F;
     private static final float MAX_ROTATE = 10.00F;
     private static final float ROTATE_STEP = 0.50F;
-    private static final float[] PRESETS = {0.50F, 0.75F, 1.00F, 1.25F, 1.50F, 2.00F};
+    private static final float[] PRESETS = {0.50F, 0.75F, 1.00F, 1.50F, 2.25F, 3.25F};
     private static final int DEFAULT_INDEX = 2;
 
     private float rotate = 5.00F;

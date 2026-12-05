@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Pure-client soft-reflection compatibility bridge for GTNH 2.9.0 backpack &amp; portable storage mods (Bug #14):
@@ -51,7 +52,158 @@ public final class BackpackStorageBridge {
     public static final int KIND_WORN_EYDAMOS = 3;
     public static final int KIND_BAUBLES = 4;
 
+    private static final String[] BASE36_SLOT_KEYS = new String[64];
+    private static final String[] GOLDEN_BAG_SLOT_KEYS = new String[54];
+    private static final String[] GENERIC_LIST_KEYS = {
+            "Items", "Inventory", "inventory", "ItemList", "items", "Contents"
+    };
+
+    static {
+        for (int i = 0; i < BASE36_SLOT_KEYS.length; i++) {
+            BASE36_SLOT_KEYS[i] = Integer.toString(i, 36);
+        }
+        for (int i = 0; i < GOLDEN_BAG_SLOT_KEYS.length; i++) {
+            GOLDEN_BAG_SLOT_KEYS[i] = "items_" + i;
+        }
+    }
+
+    private static final ConcurrentHashMap<net.minecraft.item.Item, Boolean> BACKPACK_ITEM_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<net.minecraft.item.Item, Boolean> SERVER_SYNCED_BACKPACK_CACHE = new ConcurrentHashMap<>();
+
+    private static volatile boolean advWearingInit;
+    private static Method mGetWearingBackpack;
+
+    private static volatile boolean ticKnapsackInit;
+    private static Method mTicStatsGet;
+    private static Field fTicStatsArmor;
+    private static Field fTicStatsKnapsack;
+    private static Field fTicProxyKnapsack;
+    private static Field fTicProxyArmorExtended;
+
+    private static volatile Boolean eydamosModLoaded;
+    private static volatile boolean eydamosOpenInit;
+    private static Method mEydamosSendOpenPersonalGui;
+
+    private static volatile boolean baublesInit;
+    private static Method mGetBaubles;
+
+    private static volatile boolean advNetInit;
+    private static Object advNetworkInstance;
+    private static Constructor<?> ctorAdvGuiMessage;
+    private static Method mAdvSendToServer;
+
+    private static volatile boolean ticNetInit;
+    private static Object ticPacketPipeline;
+    private static Constructor<?> ctorTicAccessoryPacket;
+    private static Method mTicSendToServer;
+
     private BackpackStorageBridge() {}
+
+    private static void initAdvWearing() {
+        if (advWearingInit) return;
+        synchronized (BackpackStorageBridge.class) {
+            if (advWearingInit) return;
+            try {
+                Class<?> wearingCls = Class.forName("com.darkona.adventurebackpack.util.Wearing");
+                mGetWearingBackpack = wearingCls.getMethod("getWearingBackpack", EntityPlayer.class);
+            } catch (Throwable ignored) {
+                mGetWearingBackpack = null;
+            } finally {
+                advWearingInit = true;
+            }
+        }
+    }
+
+    private static void initTicKnapsack() {
+        if (ticKnapsackInit) return;
+        synchronized (BackpackStorageBridge.class) {
+            if (ticKnapsackInit) return;
+            try {
+                Class<?> statsCls = Class.forName("tconstruct.armor.player.TPlayerStats");
+                mTicStatsGet = statsCls.getMethod("get", EntityPlayer.class);
+                fTicStatsArmor = statsCls.getField("armor");
+                fTicStatsKnapsack = statsCls.getField("knapsack");
+            } catch (Throwable ignored) {}
+            try {
+                Class<?> clientProxy = Class.forName("tconstruct.armor.ArmorProxyClient");
+                fTicProxyKnapsack = clientProxy.getField("knapsack");
+                fTicProxyArmorExtended = clientProxy.getField("armorExtended");
+            } catch (Throwable ignored) {}
+            ticKnapsackInit = true;
+        }
+    }
+
+    private static void initBaubles() {
+        if (baublesInit) return;
+        synchronized (BackpackStorageBridge.class) {
+            if (baublesInit) return;
+            try {
+                Class<?> baublesApi = Class.forName("baubles.api.BaublesApi");
+                mGetBaubles = baublesApi.getMethod("getBaubles", EntityPlayer.class);
+            } catch (Throwable ignored) {
+                mGetBaubles = null;
+            } finally {
+                baublesInit = true;
+            }
+        }
+    }
+
+    private static void initAdvNet() {
+        if (advNetInit) return;
+        synchronized (BackpackStorageBridge.class) {
+            if (advNetInit) return;
+            try {
+                Class<?> modNetCls = Class.forName("com.darkona.adventurebackpack.init.ModNetwork");
+                advNetworkInstance = modNetCls.getField("net").get(null);
+                Class<?> msgCls = Class.forName("com.darkona.adventurebackpack.network.GUIPacket$GUImessage");
+                ctorAdvGuiMessage = msgCls.getConstructor(byte.class, byte.class);
+                if (advNetworkInstance != null) {
+                    mAdvSendToServer = advNetworkInstance.getClass().getMethod("sendToServer",
+                            Class.forName("cpw.mods.fml.common.network.simpleimpl.IMessage"));
+                }
+            } catch (Throwable ignored) {
+                advNetworkInstance = null;
+            } finally {
+                advNetInit = true;
+            }
+        }
+    }
+
+    private static void initTicNet() {
+        if (ticNetInit) return;
+        synchronized (BackpackStorageBridge.class) {
+            if (ticNetInit) return;
+            try {
+                Class<?> tcCls = Class.forName("tconstruct.TConstruct");
+                ticPacketPipeline = tcCls.getField("packetPipeline").get(null);
+                Class<?> pktCls = Class.forName("tconstruct.util.network.AccessoryInventoryPacket");
+                ctorTicAccessoryPacket = pktCls.getConstructor(int.class);
+                if (ticPacketPipeline != null) {
+                    mTicSendToServer = ticPacketPipeline.getClass().getMethod("sendToServer",
+                            Class.forName("mantle.common.network.AbstractPacket"));
+                }
+            } catch (Throwable ignored) {
+                ticPacketPipeline = null;
+            } finally {
+                ticNetInit = true;
+            }
+        }
+    }
+
+    private static void initEydamosOpen() {
+        if (eydamosOpenInit) return;
+        synchronized (BackpackStorageBridge.class) {
+            if (eydamosOpenInit) return;
+            try {
+                Class<?> guiHelper = Class.forName("de.eydamos.backpack.helper.GuiHelper");
+                mEydamosSendOpenPersonalGui = guiHelper.getMethod("sendOpenPersonalGui", byte.class);
+            } catch (Throwable ignored) {
+                mEydamosSendOpenPersonalGui = null;
+            } finally {
+                eydamosOpenInit = true;
+            }
+        }
+    }
 
     /** Descriptor for a carried or worn backpack on the local player. */
     public static final class CarriedBackpack {
@@ -110,20 +262,26 @@ public final class BackpackStorageBridge {
     /** Returns true if {@code stack} is any supported backpack, portable bag, pouch, knapsack, or shulker box. */
     public static boolean isAnyBackpackItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
-        String cls = stack.getItem().getClass().getName();
-        String reg = "";
-        try {
-            Object name = net.minecraft.item.Item.itemRegistry.getNameForObject(stack.getItem());
-            if (name != null) reg = String.valueOf(name);
-        } catch (Throwable ignored) {}
-        return isBackpackClassOrRegistry(cls, reg);
+        net.minecraft.item.Item item = stack.getItem();
+        Boolean cached = BACKPACK_ITEM_CACHE.get(item);
+        if (cached != null) return cached;
+        String cls = item.getClass().getName();
+        String reg = ItemKeyAdapter.getCachedRegistryId(item);
+        boolean match = isBackpackClassOrRegistry(cls, reg);
+        BACKPACK_ITEM_CACHE.putIfAbsent(item, match);
+        return match;
     }
 
     /** Returns true if {@code stack} is a server-only backpack (Eydamos / Ender Pouch) whose contents live server-side until opened. */
     public static boolean isServerSyncedCarriedBackpack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
-        String cls = stack.getItem().getClass().getName().toLowerCase(Locale.ROOT);
-        return cls.contains("eydamos.backpack") || cls.contains("itemenderpouch");
+        net.minecraft.item.Item item = stack.getItem();
+        Boolean cached = SERVER_SYNCED_BACKPACK_CACHE.get(item);
+        if (cached != null) return cached;
+        String cls = item.getClass().getName().toLowerCase(Locale.ROOT);
+        boolean match = cls.contains("eydamos.backpack") || cls.contains("itemenderpouch");
+        SERVER_SYNCED_BACKPACK_CACHE.putIfAbsent(item, match);
+        return match;
     }
 
     /**
@@ -147,19 +305,20 @@ public final class BackpackStorageBridge {
         }
 
         // 2. Worn Adventure Backpack (com.darkona.adventurebackpack.util.Wearing)
-        try {
-            Class<?> wearingCls = Class.forName("com.darkona.adventurebackpack.util.Wearing");
-            Method getWearing = wearingCls.getMethod("getWearingBackpack", EntityPlayer.class);
-            Object wornObj = getWearing.invoke(null, player);
-            if (wornObj instanceof ItemStack) {
-                ItemStack worn = (ItemStack) wornObj;
-                Map<ItemKey, Integer> live = readItemStackBackpackContents(worn);
-                out.add(new CarriedBackpack(
-                        virtualPos(KIND_WORN_ADVENTURE, 0),
-                        safeDisplayName(worn, "冒险者背包(穿戴)"),
-                        KIND_WORN_ADVENTURE, 0, true, live));
-            }
-        } catch (Throwable ignored) {}
+        initAdvWearing();
+        if (mGetWearingBackpack != null) {
+            try {
+                Object wornObj = mGetWearingBackpack.invoke(null, player);
+                if (wornObj instanceof ItemStack) {
+                    ItemStack worn = (ItemStack) wornObj;
+                    Map<ItemKey, Integer> live = readItemStackBackpackContents(worn);
+                    out.add(new CarriedBackpack(
+                            virtualPos(KIND_WORN_ADVENTURE, 0),
+                            safeDisplayName(worn, "冒险者背包(穿戴)"),
+                            KIND_WORN_ADVENTURE, 0, true, live));
+                }
+            } catch (Throwable ignored) {}
+        }
 
         // 3. Tinkers' Construct Worn Knapsack (tconstruct.armor.ArmorProxyClient.knapsack / TPlayerStats)
         try {
@@ -181,24 +340,25 @@ public final class BackpackStorageBridge {
         }
 
         // 5. Baubles slots (in case a Forestry / Adventure / Satchel bag is worn in a BaublesExpanded slot)
-        try {
-            Class<?> baublesApi = Class.forName("baubles.api.BaublesApi");
-            Method getBaubles = baublesApi.getMethod("getBaubles", EntityPlayer.class);
-            Object invObj = getBaubles.invoke(null, player);
-            if (invObj instanceof IInventory) {
-                IInventory inv = (IInventory) invObj;
-                for (int i = 0; i < inv.getSizeInventory(); i++) {
-                    ItemStack st = inv.getStackInSlot(i);
-                    if (st == null || st.stackSize <= 0 || !isAnyBackpackItem(st)) continue;
-                    boolean serverOnly = isServerSyncedCarriedBackpack(st);
-                    Map<ItemKey, Integer> live = serverOnly ? null : readItemStackBackpackContents(st);
-                    out.add(new CarriedBackpack(
-                            virtualPos(KIND_BAUBLES, i),
-                            safeDisplayName(st, "饰品栏背包 #" + i),
-                            KIND_BAUBLES, i, !serverOnly, live));
+        initBaubles();
+        if (mGetBaubles != null) {
+            try {
+                Object invObj = mGetBaubles.invoke(null, player);
+                if (invObj instanceof IInventory) {
+                    IInventory inv = (IInventory) invObj;
+                    for (int i = 0; i < inv.getSizeInventory(); i++) {
+                        ItemStack st = inv.getStackInSlot(i);
+                        if (st == null || st.stackSize <= 0 || !isAnyBackpackItem(st)) continue;
+                        boolean serverOnly = isServerSyncedCarriedBackpack(st);
+                        Map<ItemKey, Integer> live = serverOnly ? null : readItemStackBackpackContents(st);
+                        out.add(new CarriedBackpack(
+                                virtualPos(KIND_BAUBLES, i),
+                                safeDisplayName(st, "饰品栏背包 #" + i),
+                                KIND_BAUBLES, i, !serverOnly, live));
+                    }
                 }
-            }
-        } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {}
+        }
 
         return out;
     }
@@ -235,8 +395,7 @@ public final class BackpackStorageBridge {
         // 2. Forestry Backpacks: Slots compound with base-36 keys ("0".."z", "10"..)
         if (tag.hasKey("Slots", 10)) {
             NBTTagCompound slotsTag = tag.getCompoundTag("Slots");
-            for (int i = 0; i < 64; i++) {
-                String k = Integer.toString(i, 36);
+            for (String k : BASE36_SLOT_KEYS) {
                 if (slotsTag.hasKey(k, 10)) {
                     addStackToCounts(counts, ItemStack.loadItemStackFromNBT(slotsTag.getCompoundTag(k)));
                 }
@@ -246,8 +405,7 @@ public final class BackpackStorageBridge {
 
         // 3. Extra Utilities Golden Bag of Holding: items_0..items_53
         boolean sawGoldenBagKeys = false;
-        for (int i = 0; i < 54; i++) {
-            String k = "items_" + i;
+        for (String k : GOLDEN_BAG_SLOT_KEYS) {
             if (tag.hasKey(k, 10)) {
                 sawGoldenBagKeys = true;
                 addStackToCounts(counts, ItemStack.loadItemStackFromNBT(tag.getCompoundTag(k)));
@@ -274,8 +432,7 @@ public final class BackpackStorageBridge {
         }
 
         // 6. Generic NBT tag lists used by Satchels, Iron Backpacks, ProjectRed, BetterStorage, Botania/Thaumcraft pouches
-        String[] listKeys = { "Items", "Inventory", "inventory", "ItemList", "items", "Contents" };
-        for (String lk : listKeys) {
+        for (String lk : GENERIC_LIST_KEYS) {
             if (tag.hasKey(lk, 9)) {
                 readNbtItemList(counts, tag.getTagList(lk, 10));
                 if (!counts.isEmpty()) return counts;
@@ -285,25 +442,24 @@ public final class BackpackStorageBridge {
     }
 
     private static Map<ItemKey, Integer> readTinkersKnapsackContents(EntityPlayer player) {
+        initTicKnapsack();
+        if (mTicStatsGet == null && fTicProxyKnapsack == null) return null;
         try {
             // Check whether the player actually wears a Knapsack in TConstruct ArmorExtended slot 2
-            Class<?> statsCls = Class.forName("tconstruct.armor.player.TPlayerStats");
-            Method mGet = statsCls.getMethod("get", EntityPlayer.class);
-            Object stats = mGet.invoke(null, player);
             IInventory armorInv = null;
             IInventory knapsackInv = null;
-            if (stats != null) {
-                Field fArmor = statsCls.getField("armor");
-                Field fKnap = statsCls.getField("knapsack");
-                Object a = fArmor.get(stats);
-                Object k = fKnap.get(stats);
-                if (a instanceof IInventory) armorInv = (IInventory) a;
-                if (k instanceof IInventory) knapsackInv = (IInventory) k;
+            if (mTicStatsGet != null && fTicStatsArmor != null && fTicStatsKnapsack != null) {
+                Object stats = mTicStatsGet.invoke(null, player);
+                if (stats != null) {
+                    Object a = fTicStatsArmor.get(stats);
+                    Object k = fTicStatsKnapsack.get(stats);
+                    if (a instanceof IInventory) armorInv = (IInventory) a;
+                    if (k instanceof IInventory) knapsackInv = (IInventory) k;
+                }
             }
-            if (knapsackInv == null) {
-                Class<?> clientProxy = Class.forName("tconstruct.armor.ArmorProxyClient");
-                Object k = clientProxy.getField("knapsack").get(null);
-                Object a = clientProxy.getField("armorExtended").get(null);
+            if (knapsackInv == null && fTicProxyKnapsack != null && fTicProxyArmorExtended != null) {
+                Object k = fTicProxyKnapsack.get(null);
+                Object a = fTicProxyArmorExtended.get(null);
                 if (k instanceof IInventory) knapsackInv = (IInventory) k;
                 if (a instanceof IInventory) armorInv = (IInventory) a;
             }
@@ -337,16 +493,14 @@ public final class BackpackStorageBridge {
         int slotIdx = vpos.x;
 
         if (kind == KIND_WORN_ADVENTURE) {
+            initAdvNet();
+            if (advNetworkInstance == null || ctorAdvGuiMessage == null || mAdvSendToServer == null) {
+                return -1;
+            }
             try {
-                Class<?> modNetCls = Class.forName("com.darkona.adventurebackpack.init.ModNetwork");
-                Object net = modNetCls.getField("net").get(null);
-                Class<?> msgCls = Class.forName("com.darkona.adventurebackpack.network.GUIPacket$GUImessage");
-                Constructor<?> ctor = msgCls.getConstructor(byte.class, byte.class);
                 // GUIPacket.BACKPACK_GUI = 1, GUIPacket.FROM_WEARING = 0
-                Object msg = ctor.newInstance((byte) 1, (byte) 0);
-                Method sendToServer = net.getClass().getMethod("sendToServer",
-                        Class.forName("cpw.mods.fml.common.network.simpleimpl.IMessage"));
-                sendToServer.invoke(net, msg);
+                Object msg = ctorAdvGuiMessage.newInstance((byte) 1, (byte) 0);
+                mAdvSendToServer.invoke(advNetworkInstance, msg);
                 return 1;
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.debug("[BackpackBridge] Failed to open worn Adventure Backpack: {}", t.getMessage());
@@ -355,14 +509,13 @@ public final class BackpackStorageBridge {
         }
 
         if (kind == KIND_WORN_TIC_KNAPSACK) {
+            initTicNet();
+            if (ticPacketPipeline == null || ctorTicAccessoryPacket == null || mTicSendToServer == null) {
+                return -1;
+            }
             try {
-                Class<?> tcCls = Class.forName("tconstruct.TConstruct");
-                Object pipeline = tcCls.getField("packetPipeline").get(null);
-                Class<?> pktCls = Class.forName("tconstruct.util.network.AccessoryInventoryPacket");
-                Object pkt = pktCls.getConstructor(int.class).newInstance(102);
-                Method send = pipeline.getClass().getMethod("sendToServer",
-                        Class.forName("mantle.common.network.AbstractPacket"));
-                send.invoke(pipeline, pkt);
+                Object pkt = ctorTicAccessoryPacket.newInstance(102);
+                mTicSendToServer.invoke(ticPacketPipeline, pkt);
                 return 1;
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.debug("[BackpackBridge] Failed to open TConstruct Knapsack: {}", t.getMessage());
@@ -371,10 +524,12 @@ public final class BackpackStorageBridge {
         }
 
         if (kind == KIND_WORN_EYDAMOS) {
+            initEydamosOpen();
+            if (mEydamosSendOpenPersonalGui == null) {
+                return -1;
+            }
             try {
-                Class<?> guiHelper = Class.forName("de.eydamos.backpack.helper.GuiHelper");
-                Method sendOpen = guiHelper.getMethod("sendOpenPersonalGui", byte.class);
-                sendOpen.invoke(null, (byte) 0);
+                mEydamosSendOpenPersonalGui.invoke(null, (byte) 0);
                 return 1;
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.debug("[BackpackBridge] Failed to open worn Eydamos Backpack: {}", t.getMessage());
@@ -443,12 +598,15 @@ public final class BackpackStorageBridge {
     }
 
     private static boolean isEydamosBackpackModLoaded() {
+        Boolean cached = eydamosModLoaded;
+        if (cached != null) return cached;
+        boolean loaded = false;
         try {
             Class.forName("de.eydamos.backpack.helper.GuiHelper", false, BackpackStorageBridge.class.getClassLoader());
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
+            loaded = true;
+        } catch (Throwable ignored) {}
+        eydamosModLoaded = loaded;
+        return loaded;
     }
 
     private static int pickSafeHotbarSlot(EntityPlayer player) {

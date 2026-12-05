@@ -44,8 +44,53 @@ public final class ProjectionManager {
     private static final ProjectionManager INSTANCE = new ProjectionManager();
     public static final int MAX_AUTO_RETRIES = 3;
     private static final int MAX_UNDO_HISTORY = 32;
+    private static final java.util.concurrent.atomic.AtomicLong SHARED_UNDO_SEQ =
+            new java.util.concurrent.atomic.AtomicLong(0L);
 
-    private final Map<BlockPos3, GhostProjection> projections = new LinkedHashMap<>();
+    /** Returns the next process-wide monotonic undo sequence shared across ProjectionManager and DemolitionManager. */
+    public static long nextUndoSequence() {
+        return SHARED_UNDO_SEQ.incrementAndGet();
+    }
+
+    public static int dimensionOf(World world) {
+        return (world != null && world.provider != null) ? world.provider.dimensionId : 0;
+    }
+
+    private static Integer activeClientWorldDimensionOrNull() {
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            if (mc != null && mc.theWorld != null && mc.theWorld.provider != null) {
+                return Integer.valueOf(mc.theWorld.provider.dimensionId);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static final class DimPosKey {
+        final int dimensionId;
+        final BlockPos3 pos;
+
+        DimPosKey(int dimensionId, BlockPos3 pos) {
+            this.dimensionId = dimensionId;
+            this.pos = pos;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof DimPosKey)) return false;
+            DimPosKey that = (DimPosKey) o;
+            return dimensionId == that.dimensionId && pos.equals(that.pos);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * dimensionId + pos.hashCode();
+        }
+    }
+
+    private final Map<DimPosKey, GhostProjection> projections = new LinkedHashMap<>();
     private final Deque<UndoAction> undoStack = new ArrayDeque<>();
     private boolean projectionModeEnabled = true;
     private boolean autoBuildEnabled = true;
@@ -66,14 +111,19 @@ public final class ProjectionManager {
     private static final class UndoAction {
         final UndoKind kind;
         final List<GhostProjection> snapshots;
+        final int rotateDim;
         final BlockPos3 rotatePos;
         final ForgeDirection previousFacing;
+        final long seq;
 
-        UndoAction(UndoKind kind, List<GhostProjection> snapshots, BlockPos3 rotatePos, ForgeDirection previousFacing) {
+        UndoAction(UndoKind kind, List<GhostProjection> snapshots, int rotateDim,
+                   BlockPos3 rotatePos, ForgeDirection previousFacing, long seq) {
             this.kind = kind;
             this.snapshots = snapshots;
+            this.rotateDim = rotateDim;
             this.rotatePos = rotatePos;
             this.previousFacing = previousFacing;
+            this.seq = seq;
         }
     }
 
@@ -81,6 +131,33 @@ public final class ProjectionManager {
 
     public static ProjectionManager get() {
         return INSTANCE;
+    }
+
+    /** Clears all transient session projections and undo history when unloading/disconnecting from a world. */
+    public synchronized void resetForWorldUnload() {
+        projections.clear();
+        undoStack.clear();
+        activeTargetPos = null;
+        lastAddedTimeMs = 0L;
+    }
+
+    private DimPosKey findKeyForPosLocked(BlockPos3 pos) {
+        if (pos == null) return null;
+        Integer liveDim = activeClientWorldDimensionOrNull();
+        if (liveDim != null) {
+            DimPosKey k = new DimPosKey(liveDim.intValue(), pos);
+            return projections.containsKey(k) ? k : null;
+        }
+        DimPosKey overworld = new DimPosKey(0, pos);
+        if (projections.containsKey(overworld)) {
+            return overworld;
+        }
+        for (DimPosKey k : projections.keySet()) {
+            if (k.pos.equals(pos)) {
+                return k;
+            }
+        }
+        return null;
     }
 
     public boolean isProjectionModeEnabled() {
@@ -154,11 +231,13 @@ public final class ProjectionManager {
         ForgeDirection prev;
         ForgeDirection next;
         synchronized (this) {
-            proj = projections.get(pos);
+            DimPosKey key = findKeyForPosLocked(pos);
+            proj = key != null ? projections.get(key) : null;
             if (proj == null) return null;
             prev = proj.getDesiredFacing();
             next = proj.rotateFacing(quarterTurns);
-            pushUndo(new UndoAction(UndoKind.ROTATE, Collections.emptyList(), pos, prev));
+            pushUndo(new UndoAction(UndoKind.ROTATE, Collections.emptyList(),
+                    proj.dimensionId, pos, prev, nextUndoSequence()));
         }
         if (notifyChat) {
             postHudToast(RtsI18n.trf(
@@ -178,12 +257,14 @@ public final class ProjectionManager {
         GhostProjection proj;
         ForgeDirection prev;
         synchronized (this) {
-            proj = projections.get(pos);
+            DimPosKey key = findKeyForPosLocked(pos);
+            proj = key != null ? projections.get(key) : null;
             if (proj == null) return null;
             prev = proj.getDesiredFacing();
             if (prev == targetFacing) return proj;
             proj.setDesiredFacing(targetFacing);
-            pushUndo(new UndoAction(UndoKind.ROTATE, Collections.emptyList(), pos, prev));
+            pushUndo(new UndoAction(UndoKind.ROTATE, Collections.emptyList(),
+                    proj.dimensionId, pos, prev, nextUndoSequence()));
         }
         if (notifyChat) {
             postHudToast(RtsI18n.trf(
@@ -196,6 +277,10 @@ public final class ProjectionManager {
 
     public synchronized int getUndoCount() {
         return undoStack.size();
+    }
+
+    public synchronized long getLastUndoableSeq() {
+        return undoStack.isEmpty() ? 0L : undoStack.peek().seq;
     }
 
     private void pushUndo(UndoAction action) {
@@ -223,7 +308,8 @@ public final class ProjectionManager {
                     int removed = 0;
                     synchronized (this) {
                         for (GhostProjection p : action.snapshots) {
-                            GhostProjection cur = projections.remove(p.pos);
+                            if (p == null || p.pos == null) continue;
+                            GhostProjection cur = projections.remove(new DimPosKey(p.dimensionId, p.pos));
                             if (cur != null) {
                                 if (p.pos.equals(activeTargetPos)) activeTargetPos = null;
                                 triggerDestroyAnim(cur);
@@ -245,7 +331,7 @@ public final class ProjectionManager {
                         for (GhostProjection p : action.snapshots) {
                             if (p == null || p.pos == null) continue;
                             p.resetForRetry();
-                            projections.put(p.pos, p);
+                            projections.put(new DimPosKey(p.dimensionId, p.pos), p);
                             triggerConfirmAnim(p.pos, p.prototype);
                             restored++;
                         }
@@ -261,7 +347,9 @@ public final class ProjectionManager {
                 case ROTATE: {
                     GhostProjection proj;
                     synchronized (this) {
-                        proj = projections.get(action.rotatePos);
+                        proj = action.rotatePos != null
+                                ? projections.get(new DimPosKey(action.rotateDim, action.rotatePos))
+                                : null;
                         if (proj != null && action.previousFacing != null) {
                             proj.setDesiredFacing(action.previousFacing);
                         }
@@ -289,14 +377,15 @@ public final class ProjectionManager {
         synchronized (this) {
             for (BlockPos3 pos : positions) {
                 if (pos == null) continue;
-                GhostProjection removed = projections.remove(pos);
+                DimPosKey key = findKeyForPosLocked(pos);
+                GhostProjection removed = key != null ? projections.remove(key) : null;
                 if (removed != null) {
                     if (pos.equals(activeTargetPos)) activeTargetPos = null;
                     removedList.add(removed);
                 }
             }
             if (!removedList.isEmpty()) {
-                pushUndo(new UndoAction(UndoKind.REMOVE_BATCH, removedList, null, null));
+                pushUndo(new UndoAction(UndoKind.REMOVE_BATCH, removedList, 0, null, null, nextUndoSequence()));
             }
         }
         for (GhostProjection g : removedList) {
@@ -379,16 +468,73 @@ public final class ProjectionManager {
         return projections.isEmpty();
     }
 
+    public synchronized boolean isEmpty(int dimensionId) {
+        for (GhostProjection p : projections.values()) {
+            if (p.dimensionId == dimensionId) return false;
+        }
+        return true;
+    }
+
     public synchronized int size() {
         return projections.size();
     }
 
+    public synchronized int size(int dimensionId) {
+        int count = 0;
+        for (GhostProjection p : projections.values()) {
+            if (p.dimensionId == dimensionId) count++;
+        }
+        return count;
+    }
+
+    public synchronized GhostProjection getProjection(int dimensionId, BlockPos3 pos) {
+        return pos != null ? projections.get(new DimPosKey(dimensionId, pos)) : null;
+    }
+
     public synchronized GhostProjection getProjection(BlockPos3 pos) {
-        return pos != null ? projections.get(pos) : null;
+        DimPosKey key = findKeyForPosLocked(pos);
+        return key != null ? projections.get(key) : null;
     }
 
     public synchronized List<GhostProjection> getAllProjections() {
+        if (projections.isEmpty()) return Collections.emptyList();
         return new ArrayList<>(projections.values());
+    }
+
+    public synchronized List<GhostProjection> getAllProjections(int dimensionId) {
+        if (projections.isEmpty()) return Collections.emptyList();
+        List<GhostProjection> out = new ArrayList<>();
+        for (GhostProjection p : projections.values()) {
+            if (p.dimensionId == dimensionId) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
+    /** Zero-allocation snapshot helper for {@link ProjectionRenderer} filtered to active dimension. */
+    public synchronized void copyProjectionsTo(int dimensionId, List<GhostProjection> out) {
+        out.clear();
+        if (!projections.isEmpty()) {
+            for (GhostProjection p : projections.values()) {
+                if (p.dimensionId == dimensionId) {
+                    out.add(p);
+                }
+            }
+        }
+    }
+
+    /** Zero-allocation snapshot helper for {@link ProjectionRenderer}. */
+    public synchronized void copyProjectionsTo(List<GhostProjection> out) {
+        Integer liveDim = activeClientWorldDimensionOrNull();
+        if (liveDim != null) {
+            copyProjectionsTo(liveDim.intValue(), out);
+            return;
+        }
+        out.clear();
+        if (!projections.isEmpty()) {
+            out.addAll(projections.values());
+        }
     }
 
     public synchronized int countPendingOrActive() {
@@ -401,10 +547,32 @@ public final class ProjectionManager {
         return count;
     }
 
+    public synchronized int countPendingOrActive(int dimensionId) {
+        int count = 0;
+        for (GhostProjection p : projections.values()) {
+            if (p.dimensionId == dimensionId
+                    && p.getStatus() != GhostProjection.Status.DONE
+                    && p.getStatus() != GhostProjection.Status.FAILED) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     public synchronized int countFailed() {
         int count = 0;
         for (GhostProjection p : projections.values()) {
             if (p.getStatus() == GhostProjection.Status.FAILED) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    public synchronized int countFailed(int dimensionId) {
+        int count = 0;
+        for (GhostProjection p : projections.values()) {
+            if (p.dimensionId == dimensionId && p.getStatus() == GhostProjection.Status.FAILED) {
                 count++;
             }
         }
@@ -422,6 +590,19 @@ public final class ProjectionManager {
         return count;
     }
 
+    public synchronized int countQueuedFor(int dimensionId, ItemKey key) {
+        if (key == null) return 0;
+        int count = 0;
+        for (GhostProjection p : projections.values()) {
+            if (p.dimensionId == dimensionId
+                    && p.getStatus() != GhostProjection.Status.DONE
+                    && p.itemKey.matches(key)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     /**
      * Adds or replaces a single ghost projection in the world (with optional chat notification).
      */
@@ -433,18 +614,20 @@ public final class ProjectionManager {
         }
         ItemKey key = ItemKeyAdapter.fromStack(prototype);
         if (key == null) return null;
-        GhostProjection proj = new GhostProjection(pos, key, prototype, facing, groupLabel);
+        int dimId = dimensionOf(world);
+        GhostProjection proj = new GhostProjection(pos, key, prototype, facing, groupLabel, dimId);
+        DimPosKey mapKey = new DimPosKey(dimId, pos);
         synchronized (this) {
             // Bug #17: Do not overwrite an actively placing/crafting projection at the exact same coordinate!
-            GhostProjection existing = projections.get(pos);
+            GhostProjection existing = projections.get(mapKey);
             if (existing != null && (existing.getStatus() == GhostProjection.Status.PLACING
                     || existing.getStatus() == GhostProjection.Status.CRAFTING
                     || existing.getStatus() == GhostProjection.Status.FETCHING)) {
                 return existing;
             }
-            projections.put(pos, proj);
+            projections.put(mapKey, proj);
             lastAddedTimeMs = System.currentTimeMillis();
-            pushUndo(new UndoAction(UndoKind.ADD_BATCH, Collections.singletonList(proj), null, null));
+            pushUndo(new UndoAction(UndoKind.ADD_BATCH, Collections.singletonList(proj), 0, null, null, nextUndoSequence()));
         }
         triggerPendingAnim(Collections.singletonList(proj));
         if (notifyChat) {
@@ -456,15 +639,24 @@ public final class ProjectionManager {
                             ? RtsI18n.tr("chat.gtnhrts.projection.auto_hint", " (auto-crafting & building)")
                             : RtsI18n.tr("chat.gtnhrts.projection.paused_hint", " (auto-build paused)")));
         }
-        GtnhRtsMod.LOG.info("[Projection] Added {} @{} facing={} group='{}'",
-                key.displayName, pos, facing, groupLabel);
+        GtnhRtsMod.LOG.info("[Projection] Added {} @{} dim={} facing={} group='{}'",
+                key.displayName, pos, dimId, facing, groupLabel);
         return proj;
     }
 
     /** Pure headless-friendly overload (for batch builders and unit tests). */
     public synchronized void addProjectionDirect(GhostProjection proj) {
         if (proj == null || proj.pos == null) return;
-        projections.put(proj.pos, proj);
+        projections.put(new DimPosKey(proj.dimensionId, proj.pos), proj);
+    }
+
+    /** Headless-friendly add that also records an undoable ADD_BATCH entry with a monotonic sequence number. */
+    public synchronized GhostProjection addProjectionUndoableHeadless(GhostProjection proj) {
+        if (proj == null || proj.pos == null) return null;
+        projections.put(new DimPosKey(proj.dimensionId, proj.pos), proj);
+        lastAddedTimeMs = System.currentTimeMillis();
+        pushUndo(new UndoAction(UndoKind.ADD_BATCH, Collections.singletonList(proj), 0, null, null, nextUndoSequence()));
+        return proj;
     }
 
     /**
@@ -474,20 +666,24 @@ public final class ProjectionManager {
     public int addProjectionsBatch(World world, Collection<GhostProjection> batch, String groupLabel) {
         if (batch == null || batch.isEmpty()) return 0;
         int added = 0;
+        int worldDim = dimensionOf(world);
         List<GhostProjection> addedList = new ArrayList<>();
         synchronized (this) {
-            for (GhostProjection proj : batch) {
-                if (proj == null || proj.pos == null) continue;
+            for (GhostProjection rawProj : batch) {
+                if (rawProj == null || rawProj.pos == null) continue;
+                GhostProjection proj = (world != null && rawProj.dimensionId != worldDim)
+                        ? rawProj.withDimension(worldDim)
+                        : rawProj;
                 if (world != null && proj.prototype != null && matchesWorldBlock(world, proj.pos, proj.prototype)) {
                     continue;
                 }
-                projections.put(proj.pos, proj);
+                projections.put(new DimPosKey(proj.dimensionId, proj.pos), proj);
                 addedList.add(proj);
                 added++;
             }
             if (!addedList.isEmpty()) {
                 lastAddedTimeMs = System.currentTimeMillis();
-                pushUndo(new UndoAction(UndoKind.ADD_BATCH, addedList, null, null));
+                pushUndo(new UndoAction(UndoKind.ADD_BATCH, addedList, 0, null, null, nextUndoSequence()));
             }
         }
         if (!addedList.isEmpty()) {
@@ -523,16 +719,37 @@ public final class ProjectionManager {
         } catch (Throwable ignored) {}
     }
 
-    public GhostProjection removeProjection(BlockPos3 pos) {
+    public GhostProjection removeProjection(int dimensionId, BlockPos3 pos) {
         if (pos == null) return null;
         GhostProjection removed;
         synchronized (this) {
-            removed = projections.remove(pos);
+            removed = projections.remove(new DimPosKey(dimensionId, pos));
             if (pos.equals(activeTargetPos)) {
                 activeTargetPos = null;
             }
             if (removed != null) {
-                pushUndo(new UndoAction(UndoKind.REMOVE_BATCH, Collections.singletonList(removed), null, null));
+                pushUndo(new UndoAction(UndoKind.REMOVE_BATCH, Collections.singletonList(removed),
+                        0, null, null, nextUndoSequence()));
+            }
+        }
+        if (removed != null) {
+            triggerDestroyAnim(removed);
+        }
+        return removed;
+    }
+
+    public GhostProjection removeProjection(BlockPos3 pos) {
+        if (pos == null) return null;
+        GhostProjection removed;
+        synchronized (this) {
+            DimPosKey key = findKeyForPosLocked(pos);
+            removed = key != null ? projections.remove(key) : null;
+            if (pos.equals(activeTargetPos)) {
+                activeTargetPos = null;
+            }
+            if (removed != null) {
+                pushUndo(new UndoAction(UndoKind.REMOVE_BATCH, Collections.singletonList(removed),
+                        0, null, null, nextUndoSequence()));
             }
         }
         if (removed != null) {
@@ -544,11 +761,24 @@ public final class ProjectionManager {
     public void clearAll() {
         List<GhostProjection> removed;
         synchronized (this) {
-            removed = new ArrayList<>(projections.values());
-            projections.clear();
+            Integer liveDim = activeClientWorldDimensionOrNull();
+            if (liveDim != null) {
+                removed = new ArrayList<>();
+                Iterator<Map.Entry<DimPosKey, GhostProjection>> it = projections.entrySet().iterator();
+                while (it.hasNext()) {
+                    GhostProjection p = it.next().getValue();
+                    if (p.dimensionId == liveDim.intValue()) {
+                        removed.add(p);
+                        it.remove();
+                    }
+                }
+            } else {
+                removed = new ArrayList<>(projections.values());
+                projections.clear();
+            }
             activeTargetPos = null;
             if (!removed.isEmpty()) {
-                pushUndo(new UndoAction(UndoKind.REMOVE_BATCH, removed, null, null));
+                pushUndo(new UndoAction(UndoKind.REMOVE_BATCH, removed, 0, null, null, nextUndoSequence()));
             }
         }
         for (GhostProjection g : removed) {
@@ -557,10 +787,13 @@ public final class ProjectionManager {
     }
 
     public synchronized int clearFailed() {
+        Integer liveDim = activeClientWorldDimensionOrNull();
         int removed = 0;
-        Iterator<Map.Entry<BlockPos3, GhostProjection>> it = projections.entrySet().iterator();
+        Iterator<Map.Entry<DimPosKey, GhostProjection>> it = projections.entrySet().iterator();
         while (it.hasNext()) {
-            if (it.next().getValue().getStatus() == GhostProjection.Status.FAILED) {
+            GhostProjection p = it.next().getValue();
+            if ((liveDim == null || p.dimensionId == liveDim.intValue())
+                    && p.getStatus() == GhostProjection.Status.FAILED) {
                 it.remove();
                 removed++;
             }
@@ -569,9 +802,11 @@ public final class ProjectionManager {
     }
 
     public synchronized int retryFailed() {
+        Integer liveDim = activeClientWorldDimensionOrNull();
         int reset = 0;
         for (GhostProjection p : projections.values()) {
-            if (p.getStatus() == GhostProjection.Status.FAILED) {
+            if ((liveDim == null || p.dimensionId == liveDim.intValue())
+                    && p.getStatus() == GhostProjection.Status.FAILED) {
                 p.resetForRetry();
                 reset++;
             }
@@ -580,16 +815,20 @@ public final class ProjectionManager {
     }
 
     /**
-     * Checks every active projection against the live world; removes projections that are now built
-     * and wakes auto-retryable failed projections whose backoff timer has elapsed.
+     * Checks every active projection in {@code world}'s dimension against the live world; removes projections
+     * that are now built and wakes auto-retryable failed projections whose backoff timer has elapsed.
      */
     public synchronized int reconcileWithWorld(World world) {
         if (world == null || projections.isEmpty()) return 0;
+        int worldDim = dimensionOf(world);
         long now = System.currentTimeMillis();
         int completedNow = 0;
-        Iterator<Map.Entry<BlockPos3, GhostProjection>> it = projections.entrySet().iterator();
+        Iterator<Map.Entry<DimPosKey, GhostProjection>> it = projections.entrySet().iterator();
         while (it.hasNext()) {
             GhostProjection p = it.next().getValue();
+            if (p.dimensionId != worldDim) {
+                continue;
+            }
             if (p.prototype != null && matchesWorldBlock(world, p.pos, p.prototype)) {
                 p.setStatus(GhostProjection.Status.DONE, "");
                 if (p.pos.equals(activeTargetPos)) {
@@ -606,6 +845,47 @@ public final class ProjectionManager {
     }
 
     /**
+     * Picks the best next ready projection in {@code dimensionId} using bottom-up support-aware ordering.
+     */
+    public synchronized GhostProjection pickNextReadyProjection(int dimensionId, World world,
+                                                                BlockPos3 playerFeet,
+                                                                Map<ItemKey, Integer> playerInvStock) {
+        if (projections.isEmpty()) return null;
+        List<GhostProjection> list = new ArrayList<>(projections.size());
+        List<BuildCandidate> candidates = new ArrayList<>(projections.size());
+        int idx = 0;
+        for (GhostProjection p : projections.values()) {
+            if (p.dimensionId != dimensionId) {
+                continue;
+            }
+            if (p.getStatus() == GhostProjection.Status.DONE || p.getStatus() == GhostProjection.Status.FAILED) {
+                continue;
+            }
+            boolean supported = world == null || hasAdjacentSupport(world, p.pos);
+            boolean inInv = hasMatchingKey(playerInvStock, p.itemKey);
+            double distSq = playerFeet != null ? p.pos.distSq(playerFeet) : 0.0;
+            boolean nonOverlapping = playerFeet != null
+                    && !(p.pos.x == playerFeet.x && p.pos.z == playerFeet.z
+                    && (p.pos.y == playerFeet.y || p.pos.y == playerFeet.y + 1));
+            boolean inPlaceReady = supported && inInv && nonOverlapping && distSq <= 16.0;
+            list.add(p);
+            candidates.add(new BuildCandidate(idx++, p.pos.y, supported, inInv, distSq, inPlaceReady));
+        }
+        int bestIdx = selectNextCandidateIndex(candidates);
+        return bestIdx >= 0 && bestIdx < list.size() ? list.get(bestIdx) : null;
+    }
+
+    public synchronized GhostProjection pickNextReadyProjection(int dimensionId, BlockPos3 playerFeet,
+                                                                Map<ItemKey, Integer> playerInvStock) {
+        return pickNextReadyProjection(dimensionId, null, playerFeet, playerInvStock);
+    }
+
+    public synchronized GhostProjection pickNextReadyProjection(World world, BlockPos3 playerFeet,
+                                                                Map<ItemKey, Integer> playerInvStock) {
+        return pickNextReadyProjection(dimensionOf(world), world, playerFeet, playerInvStock);
+    }
+
+    /**
      * Picks the best next buildable projection using bottom-up support-aware ordering:
      * <ol>
      *   <li>Has an adjacent solid support block in {@code world} (prevents floating blocks)</li>
@@ -616,26 +896,17 @@ public final class ProjectionManager {
      */
     public synchronized GhostProjection pickNextBuildable(World world, BlockPos3 playerFeet,
                                                           Map<ItemKey, Integer> playerInvStock) {
-        if (projections.isEmpty()) return null;
-        List<GhostProjection> list = new ArrayList<>();
-        List<BuildCandidate> candidates = new ArrayList<>();
-        int idx = 0;
-        for (GhostProjection p : projections.values()) {
-            if (p.getStatus() == GhostProjection.Status.DONE || p.getStatus() == GhostProjection.Status.FAILED) {
-                continue;
-            }
-            boolean supported = world == null || hasAdjacentSupport(world, p.pos);
-            boolean inInv = hasMatchingKey(playerInvStock, p.itemKey);
-            double distSq = playerFeet != null ? p.pos.distSq(playerFeet) : 0.0;
-            list.add(p);
-            candidates.add(new BuildCandidate(idx++, p.pos.y, supported, inInv, distSq));
-        }
-        int bestIdx = selectNextCandidateIndex(candidates);
-        return bestIdx >= 0 && bestIdx < list.size() ? list.get(bestIdx) : null;
+        return pickNextReadyProjection(world, playerFeet, playerInvStock);
     }
 
     private static boolean hasMatchingKey(Map<ItemKey, Integer> stock, ItemKey key) {
         if (stock == null || stock.isEmpty() || key == null) return false;
+        if (key.meta != ItemKey.WILDCARD_META) {
+            Integer exact = stock.get(key);
+            if (exact != null && exact > 0) {
+                return true;
+            }
+        }
         for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
             if (e.getValue() > 0 && e.getKey().matches(key)) {
                 return true;
@@ -651,13 +922,20 @@ public final class ProjectionManager {
         public final boolean hasSupport;
         public final boolean inInventory;
         public final double distSq;
+        public final boolean inPlaceReady;
 
         public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory, double distSq) {
+            this(index, y, hasSupport, inInventory, distSq, false);
+        }
+
+        public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory,
+                              double distSq, boolean inPlaceReady) {
             this.index = index;
             this.y = y;
             this.hasSupport = hasSupport;
             this.inInventory = inInventory;
             this.distSq = distSq;
+            this.inPlaceReady = inPlaceReady;
         }
     }
 
@@ -666,7 +944,8 @@ public final class ProjectionManager {
         if (candidates == null || candidates.isEmpty()) return -1;
         List<ProjectionMath.BuildCandidate> pure = new ArrayList<>(candidates.size());
         for (BuildCandidate c : candidates) {
-            pure.add(new ProjectionMath.BuildCandidate(c.index, c.y, c.hasSupport, c.inInventory, c.distSq));
+            pure.add(new ProjectionMath.BuildCandidate(
+                    c.index, c.y, c.hasSupport, c.inInventory, c.distSq, c.inPlaceReady));
         }
         return ProjectionMath.selectNextCandidateIndex(pure);
     }
@@ -679,25 +958,30 @@ public final class ProjectionManager {
         return ProjectionMath.intersectAabb(ox, oy, oz, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ);
     }
 
+    private static final int[][] ADJ6_OFFSETS = {
+            {0, -1, 0}, {0, 1, 0}, {-1, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 0, 1}
+    };
+
     /**
      * Checks whether {@code pos} has at least one adjacent non-DONE/non-FAILED ghost projection
-     * that will provide solid support once built (Bug #17: chained mid-air pipe/block projections).
+     * in {@code dimensionId} that will provide solid support once built (Bug #17: chained mid-air projections).
      */
-    public synchronized boolean hasAdjacentPendingProjection(BlockPos3 pos) {
+    public synchronized boolean hasAdjacentPendingProjection(int dimensionId, BlockPos3 pos) {
         if (pos == null || projections.isEmpty()) return false;
-        BlockPos3[] neighbors = {
-                pos.offset(0, -1, 0), pos.offset(0, 1, 0),
-                pos.offset(-1, 0, 0), pos.offset(1, 0, 0),
-                pos.offset(0, 0, -1), pos.offset(0, 0, 1)
-        };
-        for (BlockPos3 n : neighbors) {
-            GhostProjection adj = projections.get(n);
+        for (int[] off : ADJ6_OFFSETS) {
+            GhostProjection adj = projections.get(
+                    new DimPosKey(dimensionId, new BlockPos3(pos.x + off[0], pos.y + off[1], pos.z + off[2])));
             if (adj != null && adj.getStatus() != GhostProjection.Status.DONE
                     && adj.getStatus() != GhostProjection.Status.FAILED) {
                 return true;
             }
         }
         return false;
+    }
+
+    public synchronized boolean hasAdjacentPendingProjection(BlockPos3 pos) {
+        Integer liveDim = activeClientWorldDimensionOrNull();
+        return hasAdjacentPendingProjection(liveDim != null ? liveDim.intValue() : 0, pos);
     }
 
     /**
@@ -730,6 +1014,10 @@ public final class ProjectionManager {
             ForgeDirection.UP
     };
 
+    private static final ForgeDirection[] HORIZ_SEARCH_ORDER = {
+            ForgeDirection.NORTH, ForgeDirection.SOUTH, ForgeDirection.EAST, ForgeDirection.WEST
+    };
+
     /**
      * Finds the best adjacent solid support block + click face to place a block into {@code targetPos}.
      * Prefers {@code DOWN} (floor support) for normal blocks, or an adjacent GT Pipe/Machine for GT6 pipes/cables!
@@ -743,7 +1031,7 @@ public final class ProjectionManager {
         boolean preferGtNeighbor = false;
         boolean preferHorizontalFluidNeighbor = false;
         if (prototype != null && prototype.getItem() != null) {
-            String reg = GameData.getItemRegistry().getNameForObject(prototype.getItem());
+            String reg = ItemKeyAdapter.getCachedRegistryId(prototype.getItem());
             int dmg = prototype.getItemDamage();
             if ("gregtech:gt.blockmachines".equals(reg) && dmg >= 1200 && dmg <= 6999) {
                 preferGtNeighbor = true;
@@ -753,8 +1041,7 @@ public final class ProjectionManager {
             }
         }
         if (preferHorizontalFluidNeighbor) {
-            ForgeDirection[] horiz = {ForgeDirection.NORTH, ForgeDirection.SOUTH, ForgeDirection.EAST, ForgeDirection.WEST};
-            for (ForgeDirection dir : horiz) {
+            for (ForgeDirection dir : HORIZ_SEARCH_ORDER) {
                 int sx = targetPos.x + dir.offsetX;
                 int sy = targetPos.y + dir.offsetY;
                 int sz = targetPos.z + dir.offsetZ;
@@ -796,6 +1083,49 @@ public final class ProjectionManager {
     }
 
     /**
+     * Returns all valid adjacent solid {@link SupportAnchor}s around {@code targetPos} in priority order,
+     * allowing {@link com.gtnhrts.execution.actions.BlockPlaceAction} to pick an alternative visible support
+     * face immediately in-place when the primary face's line-of-sight is occluded.
+     */
+    public static List<SupportAnchor> findAllSupportFaces(World world, BlockPos3 targetPos, ItemStack prototype) {
+        if (world == null || targetPos == null) return Collections.emptyList();
+        boolean isSearedFaucet = false;
+        if (prototype != null && prototype.getItem() != null) {
+            String reg = ItemKeyAdapter.getCachedRegistryId(prototype.getItem());
+            if ("TConstruct:SearedBlock".equals(reg) && prototype.getItemDamage() == 1) {
+                isSearedFaucet = true;
+            }
+        }
+        List<SupportAnchor> out = new ArrayList<>(6);
+        if (isSearedFaucet) {
+            for (ForgeDirection dir : HORIZ_SEARCH_ORDER) {
+                int sx = targetPos.x + dir.offsetX;
+                int sy = targetPos.y + dir.offsetY;
+                int sz = targetPos.z + dir.offsetZ;
+                TileEntity te = world.getTileEntity(sx, sy, sz);
+                if (te != null && (te.getClass().getName().endsWith("SmelteryDrainLogic")
+                        || te instanceof net.minecraftforge.fluids.IFluidHandler)) {
+                    out.add(new SupportAnchor(new BlockPos3(sx, sy, sz), dir.getOpposite().ordinal(), dir));
+                }
+            }
+            if (!out.isEmpty()) return out;
+        }
+        for (ForgeDirection dir : SUPPORT_SEARCH_ORDER) {
+            int sx = targetPos.x + dir.offsetX;
+            int sy = targetPos.y + dir.offsetY;
+            int sz = targetPos.z + dir.offsetZ;
+            if (sy < 0 || sy > 255) continue;
+            Block b = world.getBlock(sx, sy, sz);
+            if (b != null && !b.isAir(world, sx, sy, sz)
+                    && !b.getMaterial().isLiquid()
+                    && !b.isReplaceable(world, sx, sy, sz)) {
+                out.add(new SupportAnchor(new BlockPos3(sx, sy, sz), dir.getOpposite().ordinal(), dir));
+            }
+        }
+        return out;
+    }
+
+    /**
      * Checks whether the block currently in {@code world} at {@code pos} matches {@code prototype}.
      * Handles both GregTech MetaTileEntities (by exact MetaTileID) and vanilla/modded blocks.
      */
@@ -809,7 +1139,7 @@ public final class ProjectionManager {
         }
 
         // GregTech machines: ItemBlockMachines damage == MetaTileEntity ID
-        String regName = GameData.getItemRegistry().getNameForObject(prototype.getItem());
+        String regName = ItemKeyAdapter.getCachedRegistryId(prototype.getItem());
         if ("gregtech:gt.blockmachines".equals(regName)) {
             if (!GtMachineInspector.isGregTechLoaded()) return false;
             TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
@@ -874,6 +1204,21 @@ public final class ProjectionManager {
     public synchronized ProjectionRayHit raycastProjectionWithFace(double ox, double oy, double oz,
                                                                    double dx, double dy, double dz,
                                                                    double maxDist) {
+        Integer liveDim = activeClientWorldDimensionOrNull();
+        return raycastProjectionWithFaceInternal(liveDim, ox, oy, oz, dx, dy, dz, maxDist);
+    }
+
+    public synchronized ProjectionRayHit raycastProjectionWithFace(int dimensionId,
+                                                                   double ox, double oy, double oz,
+                                                                   double dx, double dy, double dz,
+                                                                   double maxDist) {
+        return raycastProjectionWithFaceInternal(Integer.valueOf(dimensionId), ox, oy, oz, dx, dy, dz, maxDist);
+    }
+
+    private ProjectionRayHit raycastProjectionWithFaceInternal(Integer filterDim,
+                                                               double ox, double oy, double oz,
+                                                               double dx, double dy, double dz,
+                                                               double maxDist) {
         double lenSq = dx * dx + dy * dy + dz * dz;
         if (lenSq < 1.0E-12) return null;
         double invLen = 1.0 / Math.sqrt(lenSq);
@@ -883,6 +1228,9 @@ public final class ProjectionManager {
         ForgeDirection bestFace = ForgeDirection.UP;
         double bestT = maxDist;
         for (GhostProjection p : projections.values()) {
+            if (filterDim != null && p.dimensionId != filterDim.intValue()) {
+                continue;
+            }
             double tmin = 0.0;
             double tmax = bestT;
             ForgeDirection entryFace = ForgeDirection.UP;
@@ -964,9 +1312,21 @@ public final class ProjectionManager {
         return h != null ? h.projection : null;
     }
 
+    public synchronized GhostProjection raycastProjection(int dimensionId,
+                                                          double ox, double oy, double oz,
+                                                          double dx, double dy, double dz,
+                                                          double maxDist) {
+        ProjectionRayHit h = raycastProjectionWithFace(dimensionId, ox, oy, oz, dx, dy, dz, maxDist);
+        return h != null ? h.projection : null;
+    }
+
     public synchronized Map<ItemKey, Integer> summarizeMissingCounts() {
+        Integer liveDim = activeClientWorldDimensionOrNull();
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
         for (GhostProjection p : projections.values()) {
+            if (liveDim != null && p.dimensionId != liveDim.intValue()) {
+                continue;
+            }
             if (p.getStatus() == GhostProjection.Status.DONE || p.getStatus() == GhostProjection.Status.FAILED) {
                 continue;
             }

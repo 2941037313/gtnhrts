@@ -163,10 +163,26 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private static GtnhPlannerCompat.PlannerLineSnapshot sCachedPlannerSnap;
     private static int sCachedVeinCount = 0;
 
+    private static final String SIDEBAR_VERSION_BADGE = "v" + RtsUiApi.get().getModVersion() + " · 纯客户端";
+
     private RtsUiApi.GlobalStatusSnapshot cachedGlobalStatus;
     private List<CraftingUiApi.QueueEntrySnapshot> cachedQueueEntries = Collections.emptyList();
     private CraftingUiApi.ActiveJobSnapshot cachedActiveJob;
     private boolean cachedAutoBuild;
+    private StorageUiApi.StorageConfigSnapshot cachedStorageCfg;
+    private List<PassiveBlacklistStore.Region> cachedPassiveRegions = Collections.emptyList();
+    private int cachedPassiveBlockCount = 0;
+    private OreSimUiApi.OreSimStatusSnapshot cachedOreStatus;
+    private CropsUiApi.CropsStatusSnapshot cachedCropsStatus;
+    private List<CropsFarmZone> cachedCropsZones = Collections.emptyList();
+    private List<Map.Entry<String, String>> cachedPinnedList = Collections.emptyList();
+    private int cachedPinnedCount = 0;
+    private AiUiApi.AiStateSnapshot cachedAiState;
+    private AiUiApi.AiConfigSnapshot cachedAiConfig;
+    private List<AiChatLog.Message> cachedAiMsgs = Collections.emptyList();
+    private List<AiProviderPreset> cachedAiPresets = Collections.emptyList();
+    private List<AiUiApi.ToolDescriptor> cachedAiTools = Collections.emptyList();
+
     private int cachedGtSingleCount = sCachedGtSingleCount;
     private int cachedGtMultiCount = sCachedGtMultiCount;
     private int cachedEnabledLineCount = sCachedEnabledLineCount;
@@ -189,6 +205,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private String cachedStationFilterKey = "";
     private List<CraftingUiApi.StationSnapshot> cachedFilteredStations = Collections.emptyList();
 
+    private List<BlueprintPanel.BlueprintSummary> cachedBpFilterSrc;
+    private String cachedBpFilterQuery = "\u0000";
+    private List<BlueprintPanel.BlueprintSummary> cachedFilteredBlueprints = Collections.emptyList();
+    private BlueprintPanel.BlueprintSummary cachedBpMatsSrc;
+    private List<Map.Entry<ResourceLocation, Integer>> cachedSelectedBpMats = Collections.emptyList();
+
     private int cachedAiMsgCount = -1;
     private int cachedAiLastHash = 0;
     private int cachedAiWrapW = -1;
@@ -196,8 +218,35 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private List<Integer> cachedAiBubbleHeights = Collections.emptyList();
     private int cachedAiTotalChatPx = 0;
 
+    // Recipe Tree interactive collapse + missing-only filter + cached ItemStack icons
+    private boolean treeMissingOnly = false;
+    private final java.util.Set<String> collapsedTreePaths = new java.util.HashSet<>();
+    private final java.util.Map<ItemKey, ItemStack> treeIconCache = new java.util.HashMap<>();
     private RecipeTreeNode cachedFlatTreeRoot;
-    private List<Object[]> cachedFlatTree = Collections.emptyList();
+    private String cachedFlatTreeFilterSig = "";
+    private List<TreeFilterPolicy.FlatNode> cachedFlatTree = Collections.emptyList();
+
+    // Live cross-console Global Search (routes + stations + veins + recipes)
+    private int globalSearchBoxX, globalSearchBoxY, globalSearchBoxW, globalSearchBoxH;
+    private String lastOmniQuery = "\u0000";
+    private long lastOmniQueryMs = 0L;
+    private List<OmniHit> cachedOmniHits = Collections.emptyList();
+
+    private static final class OmniHit {
+        final String categoryBadge;
+        final String badgeTone;
+        final String title;
+        final String sub;
+        final Runnable onSelect;
+
+        OmniHit(String categoryBadge, String badgeTone, String title, String sub, Runnable onSelect) {
+            this.categoryBadge = categoryBadge;
+            this.badgeTone = badgeTone;
+            this.title = title;
+            this.sub = sub;
+            this.onSelect = onSelect;
+        }
+    }
 
     public LiquidCommanderScreen() {
         this(Route.HOME);
@@ -236,7 +285,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private void refreshSnapshotsIfNeeded(boolean force) {
         long now = System.currentTimeMillis();
-        if (!force && cachedGlobalStatus != null && (now - lastSnapshotMs) < 100L) {
+        if (!force && cachedGlobalStatus != null && (now - lastSnapshotMs) < 120L) {
             return;
         }
         lastSnapshotMs = now;
@@ -244,6 +293,39 @@ public final class LiquidCommanderScreen extends GuiContainer {
         cachedQueueEntries = RtsUiApi.crafting().getQueueEntries();
         cachedActiveJob = RtsUiApi.crafting().getActiveJob();
         cachedAutoBuild = RtsUiApi.projection().getStatus().autoBuildEnabled;
+
+        // 120ms route-shared UI snapshots (eliminates per-frame getConfig/getStatus/getPinnedRecipes/AI clones!)
+        if (force || cachedStorageCfg == null || route == Route.HOME || route == Route.STORAGE) {
+            cachedStorageCfg = RtsUiApi.storage().getConfig();
+            if (route == Route.STORAGE) {
+                cachedPassiveRegions = RtsUiApi.storage().getPassiveBlockedRegions();
+                cachedPassiveBlockCount = RtsUiApi.storage().getPassiveBlockedBlocks().size();
+            }
+        }
+        if (force || cachedOreStatus == null || route == Route.HOME || route == Route.ORESIM) {
+            cachedOreStatus = RtsUiApi.oresim().getStatus();
+        }
+        if (force || cachedCropsStatus == null || route == Route.HOME || route == Route.SPECIAL) {
+            cachedCropsStatus = RtsUiApi.crops().getStatus();
+            cachedCropsZones = RtsUiApi.crops().getAllZones();
+        }
+        if (force || cachedPinnedList.isEmpty() || route == Route.CRAFTING) {
+            Map<String, String> pinnedMap = RtsUiApi.crafting().getPinnedRecipes();
+            cachedPinnedCount = pinnedMap.size();
+            cachedPinnedList = pinnedMap.isEmpty()
+                    ? Collections.<Map.Entry<String, String>>emptyList()
+                    : new ArrayList<>(pinnedMap.entrySet());
+        }
+        if (force || cachedAiState == null || route == Route.AI) {
+            AiUiApi ai = RtsUiApi.ai();
+            cachedAiState = ai.getState();
+            cachedAiConfig = ai.getConfig();
+            if (route == Route.AI) {
+                cachedAiMsgs = ai.getMessages();
+                if (cachedAiPresets.isEmpty() || force) cachedAiPresets = ai.getProviderPresets();
+                if (cachedAiTools.isEmpty() || force) cachedAiTools = ai.getAvailableTools();
+            }
+        }
 
         // Crosshair target display name (cheap single-block lookup)
         String looked = "无";
@@ -353,6 +435,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private void refreshOreVeinCountSnapshot() {
         OreSimUiApi.OreSimStatusSnapshot os = RtsUiApi.oresim().getStatus();
+        cachedOreStatus = os;
         if (os.hasSeed) {
             cachedVeinCount = RtsUiApi.oresim().findNearestVeins("", 12, 32).size();
         } else {
@@ -377,7 +460,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     CommanderIslandTransition.DEFAULT_SPEED);
         }
 
-        inGlobalSearch = ui.registerInput("global_search", "", "模糊搜索 GTNH 物品、库存、站点或矿脉...", 48);
+        inGlobalSearch = ui.registerInput("global_search", "", "模糊搜索 GTNH 页面、物品、站点或矿脉...", 48);
         inCraftSearch = ui.registerInput("craft_search", "", "模糊搜索可合成物品或已索引仓储库存...", 48);
         inAiPrompt = ui.registerInput("ai_prompt", "", "输入自然语言指令 (Enter 发送)...", 160);
         AiUiApi.AiConfigSnapshot ac = RtsUiApi.ai().getConfig();
@@ -409,6 +492,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     /** Begins MuoniumPlayer-style animated collapse back into the top-center Dynamic Island capsule. */
     public void requestAnimatedClose() {
         if (closing) return;
+        ui.closePopup();
         if (overlays.isOpen()) {
             overlays.close();
         }
@@ -814,8 +898,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }
 
+            // Live Global Search Omni-Jump Popover (routes / stations / veins / recipes)
+            renderGlobalSearchOverlay(vw, vh, vmx, vmy, pal);
+
             // Top-layer TRM-UI animated Dropdowns & Popovers (Queue Popover, Selects — clamped inside center shell!)
             ui.renderPopups(vw, vh, vmx, vmy);
+
+            // Deferred icon-button hover tooltips (never clipped under panels or sidebars)
+            ui.renderDeferredTooltip(vw, vh);
 
             // 3-Ring Theme Wave
             LiquidGlassRenderer.renderThemeWave(vw, vh);
@@ -837,6 +927,137 @@ public final class LiquidCommanderScreen extends GuiContainer {
         fToast.draw(text, tx + 19, ty + (34 - fToast.height()) * 0.5, pal.ink);
     }
 
+    private void renderGlobalSearchOverlay(int vw, int vh, int mx, int my, RtsTheme.Palette pal) {
+        if (inGlobalSearch == null || overlays.isOpen() || ui.isPopupOpen()) return;
+        if (!inGlobalSearch.id.equals(ui.getFocusedInputId())) return;
+        final String q = inGlobalSearch.value != null ? inGlobalSearch.value.trim() : "";
+        if (q.isEmpty() || globalSearchBoxW < 80) return;
+
+        long now = System.currentTimeMillis();
+        if (!q.equals(lastOmniQuery) || (now - lastOmniQueryMs) >= 180L) {
+            lastOmniQuery = q;
+            lastOmniQueryMs = now;
+            cachedOmniHits = buildOmniSearchHits(q);
+        }
+        List<OmniHit> hits = cachedOmniHits;
+        int popW = Math.max(280, Math.min(440, globalSearchBoxW + 80));
+        int px = Math.max(shellX + 12, Math.min(shellX + shellW - popW - 12, globalSearchBoxX));
+        int py = globalSearchBoxY + globalSearchBoxH + 6;
+        int rowH = 34;
+        int count = Math.min(8, hits.size());
+        int popH = count == 0 ? 42 : (10 + count * rowH);
+        if (py + popH > vh - 12) {
+            popH = Math.max(42, vh - 12 - py);
+            count = Math.max(0, (popH - 10) / rowH);
+        }
+
+        int surf = pal.trmSurface();
+        LiquidGlassRenderer.drawSdfPanel(px, py, popW, popH, 12.0, surf, surf, pal.trmFocusLine(), 1.0f,
+                pal.dark ? 0.60f : 0.24f, 24.0f, 8.0f, 0f, -1f);
+        RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(12.0f);
+        RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
+        if (hits.isEmpty() || count == 0) {
+            fSub.drawCentered("无匹配页面/站点/矿脉/配方（按 Enter 搜索全量物品）", px + popW * 0.5, py + 14, pal.muted);
+            return;
+        }
+        int ry = py + 5;
+        for (int i = 0; i < count; i++) {
+            final OmniHit h = hits.get(i);
+            boolean hov = mx >= px + 5 && mx < px + popW - 5 && my >= ry && my < ry + rowH - 2;
+            if (hov) {
+                LiquidGlassRenderer.drawRoundedRect(px + 5, ry, popW - 10, rowH - 2, 7.0, pal.trmInkHover());
+            }
+            int chipW = ui.drawChip(this.fontRendererObj, px + 10, ry + 5, h.categoryBadge, h.badgeTone);
+            int tx = px + 16 + chipW;
+            int maxW = Math.max(60, (px + popW - 12) - tx);
+            fBold.draw(fBold.trim(h.title, maxW), tx, ry + 3, pal.ink);
+            fSub.draw(fSub.trim(h.sub, maxW), tx, ry + 18, pal.muted);
+            ui.addHit(px + 5, ry, popW - 10, rowH - 2, new Runnable() {
+                @Override
+                public void run() {
+                    ui.setFocusedInputId(null);
+                    if (h.onSelect != null) h.onSelect.run();
+                }
+            });
+            ry += rowH;
+        }
+    }
+
+    private List<OmniHit> buildOmniSearchHits(final String rawQuery) {
+        List<OmniHit> out = new ArrayList<>(8);
+        String ql = rawQuery.toLowerCase(Locale.ROOT);
+
+        // 1. Matching Routes
+        Route[] routes = Route.values();
+        for (int i = 0; i < routes.length && out.size() < 2; i++) {
+            final Route r = routes[i];
+            if (GlobalSearchPolicy.matchesRoute(r.name(), r.label, ql)) {
+                out.add(new OmniHit("页面", "accent", r.label, "点击直接跳转至该控制台页面", new Runnable() {
+                    @Override public void run() { navigate(r); }
+                }));
+            }
+        }
+
+        // 2. Matching Discovered Stations
+        for (int i = 0; i < cachedStationsSorted.size() && out.size() < 4; i++) {
+            final CraftingUiApi.StationSnapshot s = cachedStationsSorted.get(i);
+            String stType = formatStationType(s.type);
+            if (s.displayName.toLowerCase(Locale.ROOT).contains(ql) || stType.toLowerCase(Locale.ROOT).contains(ql)) {
+                out.add(new OmniHit("站点", "ok", s.displayName + " (" + Math.round(s.distanceBlocks) + "m)",
+                        stType + " · " + s.pos + " · 点击跳转站点列表", new Runnable() {
+                            @Override
+                            public void run() {
+                                stationTypeFilter = "ALL";
+                                storageSubTab = "stations";
+                                navigate(Route.STORAGE);
+                            }
+                        }));
+            }
+        }
+
+        // 3. Matching Predicted Ore Veins (when seed is known)
+        if (cachedOreStatus != null && cachedOreStatus.hasSeed && out.size() < 6) {
+            List<com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult> veins =
+                    RtsUiApi.oresim().findNearestVeins(rawQuery, 16, 2);
+            for (int i = 0; i < veins.size() && out.size() < 6; i++) {
+                final com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult vp = veins.get(i);
+                out.add(new OmniHit("矿脉", "warn", vp.roll.vein.displayName + " (" + Math.round(vp.distanceBlocks) + "m)",
+                        vp.roll.vein.summaryOres() + " · 点击打开矿脉雷达", new Runnable() {
+                            @Override
+                            public void run() {
+                                if (extraPages.inOreQuery != null) extraPages.inOreQuery.value = rawQuery;
+                                extraPages.oreTab = "veins";
+                                navigate(Route.ORESIM);
+                            }
+                        }));
+            }
+        }
+
+        // 4. Matching Craftable Recipes / Stock Items
+        if (out.size() < 8) {
+            List<CraftingUiApi.ItemSearchResult> items = RtsUiApi.crafting().searchItems(rawQuery, 8 - out.size());
+            for (int i = 0; i < items.size() && out.size() < 8; i++) {
+                final CraftingUiApi.ItemSearchResult it = items.get(i);
+                out.add(new OmniHit(it.craftable ? "配方" : "库存", it.craftable ? "accent" : "muted",
+                        it.displayName,
+                        "库存 " + it.stock + " · " + (it.craftable ? "点击选数入队自动合成" : "点击前往库存检索"),
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                if (it.craftable) {
+                                    openQuantityPicker(it.key, it.iconStack, null);
+                                } else {
+                                    if (inCraftSearch != null) inCraftSearch.value = rawQuery;
+                                    craftSubTab = "search";
+                                    navigate(Route.CRAFTING);
+                                }
+                            }
+                        }));
+            }
+        }
+        return out;
+    }
+
     // ======================== Left Navigation Sidebar (TRM-UI Gliding Active Pill) ========================
 
     private void renderSidebar(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal, RtsTheme.ThemeDef theme) {
@@ -849,7 +1070,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int inkCol = RtsTheme.withAlpha(pal.ink, labelAlpha);
             int subCol = RtsTheme.withAlpha(pal.muted, labelAlpha);
             RtsTrueTypeFont.bold(14.5f).draw("GTNH-RTS", x + 52, y + 11, inkCol);
-            RtsTrueTypeFont.mono(10.0f, false).draw("v0.1.0 · 纯客户端", x + 52, y + 29, subCol);
+            RtsTrueTypeFont.mono(10.0f, false).draw(SIDEBAR_VERSION_BADGE, x + 52, y + 29, subCol);
         }
 
         RtsTrueTypeFont fSec = RtsTrueTypeFont.bold(10.5f);
@@ -938,6 +1159,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 if (!active && hov) {
                     LiquidGlassRenderer.drawRoundedRect(x + 9, itemY, w - 18, rowH - 3, 8.0, pal.trmInkHover());
                 }
+                if (hov && labelAlpha <= 0.35f) {
+                    ui.deferTooltip(r.label, mx, my);
+                }
 
                 int icoCol = active ? pal.trmAccentText() : (hov ? pal.ink : pal.muted);
                 double iconCx = w < 80 ? (x + w * 0.5) : (x + 25.0);
@@ -1024,6 +1248,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     } else if (hov) {
                         LiquidGlassRenderer.drawRoundedRect(x + 9, ty, rowW, taskRowH - 3, 7.0, pal.trmInkHover());
                     }
+                    if (hov && labelAlpha <= 0.35f) {
+                        ui.deferTooltip(qe.displayName + " ×" + qe.count, mx, my);
+                    }
 
                     boolean ready = qe.lastPlan != null && qe.lastPlan.success;
                     int stages = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
@@ -1074,15 +1301,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
         LiquidGlassRenderer.drawRoundedRect(x + 12, footStatusY - 2, w - 24, 1.0, 0.5, pal.trmHairline());
         boolean httpOn = cachedGlobalStatus != null && cachedGlobalStatus.aiLocalServerRunning;
         int httpPort = cachedGlobalStatus != null ? cachedGlobalStatus.aiLocalServerPort : 25575;
+        String stLbl = httpOn ? ("HTTP :" + httpPort + " 在线") : "HTTP 接口离线";
         boolean httpHov = mx >= x + 9 && mx < x + w - 9 && my >= footStatusY && my < footStatusY + footStatusH;
         if (httpHov) {
             LiquidGlassRenderer.drawRoundedRect(x + 9, footStatusY, w - 18, footStatusH, 7.0, pal.trmInkHover());
+            if (labelAlpha <= 0.35f) {
+                ui.deferTooltip(stLbl, "点击配置本地 HTTP 自动化接口", mx, my);
+            }
         }
         double stDotCx = w < 80 ? (x + w * 0.5) : (x + 21.0);
         LiquidGlassRenderer.drawRoundedRect(stDotCx - 3.5, footStatusY + footStatusH * 0.5 - 3.5, 7.0, 7.0, 3.5,
                 httpOn ? pal.trmOk() : pal.muted);
         if (labelAlpha > 0.05f) {
-            String stLbl = httpOn ? ("HTTP :" + httpPort + " 在线") : "HTTP 接口离线";
             RtsTrueTypeFont.regular(11.5f).draw(stLbl, x + 31, footStatusY + (footStatusH - 13) * 0.5,
                     RtsTheme.withAlpha(httpOn ? pal.ink : pal.muted, labelAlpha));
         }
@@ -1096,10 +1326,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private void renderHeader(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal, RtsTheme.ThemeDef theme) {
         int cy = y + 10;
         boolean compact = w < 740;
-        ui.drawIconButton(x + 8, cy, 30, 32, RtsIcons.Icon.MENU, "text", mx, my, new Runnable() {
+        if (ui.drawIconButton(x + 8, cy, 30, 32, RtsIcons.Icon.MENU, "text", mx, my, new Runnable() {
             @Override public void run() { sidebarCollapsed = !sidebarCollapsed; }
-        });
-        ui.drawIconButton(x + 42, cy, 28, 32, RtsIcons.Icon.CHEVRON_LEFT, "text", mx, my, new Runnable() {
+        })) {
+            ui.deferTooltip(sidebarCollapsed ? "展开左侧导航栏" : "收起左侧导航栏", mx, my);
+        }
+        if (ui.drawIconButton(x + 42, cy, 28, 32, RtsIcons.Icon.CHEVRON_LEFT, "text", mx, my, new Runnable() {
             @Override
             public void run() {
                 if (histIdx > 0) {
@@ -1110,8 +1342,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     stageScroll = 0;
                 }
             }
-        });
-        ui.drawIconButton(x + 72, cy, 28, 32, RtsIcons.Icon.CHEVRON_RIGHT, "text", mx, my, new Runnable() {
+        })) {
+            ui.deferTooltip("后退上一页面", mx, my);
+        }
+        if (ui.drawIconButton(x + 72, cy, 28, 32, RtsIcons.Icon.CHEVRON_RIGHT, "text", mx, my, new Runnable() {
             @Override
             public void run() {
                 if (histIdx < history.size() - 1) {
@@ -1122,14 +1356,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     stageScroll = 0;
                 }
             }
-        });
+        })) {
+            ui.deferTooltip("前进下一页面", mx, my);
+        }
 
         // Right-aligned TRM-UI action buttons & animated Theme Dropdown
         int rx = x + w - 10;
         rx -= 30;
-        ui.drawIconButton(rx, cy, 30, 32, RtsIcons.Icon.SETTINGS, "text", mx, my, new Runnable() {
+        if (ui.drawIconButton(rx, cy, 30, 32, RtsIcons.Icon.SETTINGS, "text", mx, my, new Runnable() {
             @Override public void run() { overlays.open(LiquidOverlays.Sheet.SETTINGS); }
-        });
+        })) {
+            ui.deferTooltip("打开外观与运行设置", mx, my);
+        }
 
         // Single-click TRM Light / Dark toggle button (only TRM 浅色 & TRM 深色!)
         final boolean isDark = theme.base.dark;
@@ -1188,11 +1426,25 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int searchX = x + 106;
         int searchW = rx - searchX - 8;
         if (searchW >= 88) {
+            globalSearchBoxX = searchX;
+            globalSearchBoxY = cy;
+            globalSearchBoxW = searchW;
+            globalSearchBoxH = 32;
             inGlobalSearch.onEnter = new Runnable() {
                 @Override
                 public void run() {
+                    String gq = inGlobalSearch.value != null ? inGlobalSearch.value.trim() : "";
+                    if (!gq.isEmpty()) {
+                        for (Route r : Route.values()) {
+                            if (GlobalSearchPolicy.matchesRoute(r.name(), r.label, gq.toLowerCase(Locale.ROOT))) {
+                                navigate(r);
+                                ui.setFocusedInputId(null);
+                                return;
+                            }
+                        }
+                    }
                     if (inCraftSearch != null) {
-                        inCraftSearch.value = inGlobalSearch.value;
+                        inCraftSearch.value = gq;
                     }
                     navigate(Route.CRAFTING);
                     craftSubTab = "search";
@@ -1200,6 +1452,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             };
             ui.drawTextInputWithIcon(inGlobalSearch, searchX, cy, searchW, 32, RtsIcons.Icon.SEARCH);
+        } else {
+            globalSearchBoxW = 0;
         }
     }
 
@@ -1207,41 +1461,63 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private void renderControlsBar(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal) {
         CraftingUiApi.ActiveJobSnapshot job = cachedActiveJob;
-        boolean running = job != null && job.active;
+        boolean hasJob = job != null && job.active;
+        boolean jobPaused = hasJob && job.isPausedOrSuspended();
+        boolean activelyRunning = (hasJob && !jobPaused)
+                || (!hasJob && com.gtnhrts.execution.TaskManager.get().isAutoControlActive());
         boolean autoBuild = cachedAutoBuild;
 
         // Top 2px TRM-UI progress bar
-        double prog = (running && job.totalStages > 0) ? Math.min(1.0, (double) job.completedStages / job.totalStages) : 0.0;
+        double prog = (hasJob && job.totalStages > 0) ? Math.min(1.0, (double) job.completedStages / job.totalStages) : 0.0;
         if (prog > 0.005) {
-            LiquidGlassRenderer.drawRoundedRect(x + 10, y, (w - 20) * prog, 2.0, 1.0, pal.accent);
+            LiquidGlassRenderer.drawRoundedRect(x + 10, y, (w - 20) * prog, 2.0, 1.0,
+                    jobPaused ? pal.trmWarn() : pal.accent);
         }
 
         // Left active job badge (36x36 r=9)
-        LiquidGlassRenderer.drawRoundedRect(x + 14, y + 13, 36, 36, 9.0, running ? pal.accent : pal.trmChipNeutralBg());
+        int badgeBg = activelyRunning ? pal.accent : (jobPaused ? pal.trmWarn() : pal.trmChipNeutralBg());
+        String badgeGlyph = activelyRunning ? "产" : (jobPaused ? "暂" : "闲");
+        LiquidGlassRenderer.drawRoundedRect(x + 14, y + 13, 36, 36, 9.0, badgeBg);
         RtsTrueTypeFont fTag = RtsTrueTypeFont.bold(14.0f);
-        fTag.drawCentered(running ? "产" : "闲", x + 32, y + 31 - fTag.height() * 0.5, running ? pal.onAccent() : pal.muted);
+        fTag.drawCentered(badgeGlyph, x + 32, y + 31 - fTag.height() * 0.5,
+                (activelyRunning || jobPaused) ? pal.onAccent() : pal.muted);
 
         RtsTrueTypeFont fT1 = RtsTrueTypeFont.bold(13.0f);
         RtsTrueTypeFont fT2 = RtsTrueTypeFont.regular(11.0f);
-        String t1 = running ? (job.targetName + " ×" + job.targetCount) : "生产队列空闲";
-        String t2 = running ? job.currentStepText : "左键点击或拖入两侧 NEI 物品即可加入生产队列";
+        String stopKey = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
+        String t1 = hasJob ? (job.targetName + " ×" + job.targetCount) : "生产队列空闲";
+        String t2;
+        if (hasJob) {
+            if (job.furnaceReadyForResume) {
+                t2 = "烧制已完成 · 点击 ▶ 或按 [" + stopKey + "] 继续收集";
+            } else if (job.furnaceSuspended) {
+                t2 = "等待熔炉烧制中 · 点击 ▶ 或按 [" + stopKey + "] 继续";
+            } else if (job.userPaused) {
+                t2 = "任务已暂停 · 点击 ▶ 或按 [" + stopKey + "] 继续（Shift+" + stopKey + " 彻底停止）";
+            } else {
+                t2 = job.currentStepText;
+            }
+        } else {
+            t2 = "左键点击或拖入两侧 NEI 物品即可加入生产队列";
+        }
         int maxTxtW = Math.max(100, w / 2 - 196);
         fT1.draw(fT1.trim(t1, maxTxtW), x + 60, y + 13, pal.ink);
-        fT2.draw(fT2.trim(t2, maxTxtW), x + 60, y + 33, pal.muted);
+        fT2.draw(fT2.trim(t2, maxTxtW), x + 60, y + 33, jobPaused ? pal.trmWarn() : pal.muted);
 
         // Center 5 transport controls — verbatim Web Preview order: ↺ | ▶/⏸ | ■ | ⚡ | ✦
         int cx = x + w / 2;
         int cy = y + 13;
-        ui.drawIconButton(cx - 102, cy + 2, 34, 34, RtsIcons.Icon.RESUME, "text", mx, my, new Runnable() {
+        if (ui.drawIconButton(cx - 102, cy + 2, 34, 34, RtsIcons.Icon.RESUME, "text", mx, my, new Runnable() {
             @Override public void run() { showToast(RtsUiApi.get().resumeInterruptedJob().message); lastSnapshotMs = 0L; }
-        });
-        ui.drawIconButton(cx - 60, cy, 38, 38, running ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, "primary", mx, my, new Runnable() {
+        })) {
+            ui.deferTooltip("断点续做上次中断任务", mx, my);
+        }
+        if (ui.drawIconButton(cx - 60, cy, 38, 38, activelyRunning ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, "primary", mx, my, new Runnable() {
             @Override
             public void run() {
-                if (RtsUiApi.crafting().isRunningQueue()) {
-                    RtsUiApi.get().stopAll(false);
-                    MuoniumIslandBridge.publishNotice("队列暂停", "已停止派发任务", "warn");
-                    showToast("已暂停生产队列");
+                String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
+                if (msg != null && !msg.isEmpty()) {
+                    showToast(msg);
                 } else {
                     UiActionResult r = RtsUiApi.crafting().startQueueAll();
                     MuoniumIslandBridge.publishNotice("队列启动", r.message, r.ok ? "ok" : "warn");
@@ -1249,27 +1525,36 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
                 lastSnapshotMs = 0L;
             }
-        });
-        ui.drawIconButton(cx - 14, cy + 2, 34, 34, RtsIcons.Icon.STOP, "danger", mx, my, new Runnable() {
+        })) {
+            ui.deferTooltip(activelyRunning ? ("暂停当前任务 [" + stopKey + "]")
+                    : (jobPaused ? ("继续已暂停任务 [" + stopKey + "]") : "启动生产队列"), mx, my);
+        }
+        if (ui.drawIconButton(cx - 14, cy + 2, 34, 34, RtsIcons.Icon.STOP, "danger", mx, my, new Runnable() {
             @Override
             public void run() {
-                RtsUiApi.get().stopAll(false);
+                RtsUiApi.get().stopAll(true);
                 MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已停止", "err");
                 showToast("已触发一键急停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]");
                 lastSnapshotMs = 0L;
             }
-        });
-        ui.drawIconButton(cx + 27, cy + 2, 34, 34, RtsIcons.Icon.BOLT, autoBuild ? "on" : "text", mx, my, new Runnable() {
+        })) {
+            ui.deferTooltip("一键急停全部任务 [Shift+" + stopKey + "]", mx, my);
+        }
+        if (ui.drawIconButton(cx + 27, cy + 2, 34, 34, RtsIcons.Icon.BOLT, autoBuild ? "on" : "text", mx, my, new Runnable() {
             @Override
             public void run() {
                 boolean on = RtsUiApi.projection().toggleAutoBuild();
                 showToast("自动建造：" + (on ? "已开启" : "已暂停"));
                 lastSnapshotMs = 0L;
             }
-        });
-        ui.drawIconButton(cx + 69, cy + 2, 34, 34, RtsIcons.Icon.AI_SPARK, "text", mx, my, new Runnable() {
+        })) {
+            ui.deferTooltip("切换幽灵投影自动建造 (" + (autoBuild ? "当前：开" : "当前：关") + ")", mx, my);
+        }
+        if (ui.drawIconButton(cx + 69, cy + 2, 34, 34, RtsIcons.Icon.AI_SPARK, "text", mx, my, new Runnable() {
             @Override public void run() { navigate(Route.AI); }
-        });
+        })) {
+            ui.deferTooltip("打开 AI 指挥官", mx, my);
+        }
 
         // Right: AE2 status chip + Upward Animated Queue Popover + 3D jump
         int rightCursor = x + w - 12;
@@ -1318,6 +1603,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     // ======================== Stage Router ========================
 
     private void renderStage(int x, int y, int w, int h, int mx, int my) {
+        extraPages.activeGlobalFilter = inGlobalSearch != null ? inGlobalSearch.value : "";
         final Consumer<String> toast = new Consumer<String>() {
             @Override public void accept(String s) { showToast(s); }
         };
@@ -1350,9 +1636,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
         final RtsTheme.ThemeDef activeTheme = RtsTheme.active();
         final RtsUiApi.GlobalStatusSnapshot gs = cachedGlobalStatus != null ? cachedGlobalStatus : RtsUiApi.get().getGlobalStatus();
         final CraftingUiApi.ActiveJobSnapshot job = cachedActiveJob != null ? cachedActiveJob : CraftingUiApi.ActiveJobSnapshot.idle();
-        final OreSimUiApi.OreSimStatusSnapshot oreSt = RtsUiApi.oresim().getStatus();
-        final CropsUiApi.CropsStatusSnapshot cropSt = RtsUiApi.crops().getStatus();
-        final StorageUiApi.StorageConfigSnapshot storageCfg = RtsUiApi.storage().getConfig();
+        final OreSimUiApi.OreSimStatusSnapshot oreSt = cachedOreStatus != null ? cachedOreStatus : RtsUiApi.oresim().getStatus();
+        final CropsUiApi.CropsStatusSnapshot cropSt = cachedCropsStatus != null ? cachedCropsStatus : RtsUiApi.crops().getStatus();
+        final StorageUiApi.StorageConfigSnapshot storageCfg = cachedStorageCfg != null ? cachedStorageCfg : RtsUiApi.storage().getConfig();
 
         RtsTrueTypeFont fHero = RtsTrueTypeFont.bold(19.0f);
         RtsTrueTypeFont fSecTitle = RtsTrueTypeFont.bold(13.5f);
@@ -1407,7 +1693,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.drawIconTextButton(rx, hBtnY, btnStopW, 30, RtsIcons.Icon.STOP, "一键全停", "danger", mx, my, new Runnable() {
                 @Override
                 public void run() {
-                    RtsUiApi.get().stopAll(false);
+                    RtsUiApi.get().stopAll(true);
                     MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与 3D 建造已停止", "err");
                     showToast("已触发一键全停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]");
                     refreshSnapshotsIfNeeded(true);
@@ -1474,12 +1760,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
             // Left Hero Card: Current Production Status & Quick Jumps
             ui.drawCard(x, curY, leftW, heroH, false);
-            final boolean isRunning = job.active || RtsUiApi.crafting().isRunningQueue();
+            final boolean jobPaused = job.active && job.isPausedOrSuspended();
+            final boolean isRunning = (job.active && !jobPaused) || (!job.active && RtsUiApi.crafting().isRunningQueue());
             CraftingUiApi.QueueEntrySnapshot topQueue = !cachedQueueEntries.isEmpty() ? cachedQueueEntries.get(0) : null;
-            String prodChip = isRunning
-                    ? ("并行生产中 · " + Math.max(1, job.runningMachineCount) + " 台运行")
-                    : (topQueue != null ? ("待产就绪 · " + cachedQueueEntries.size() + " 项排队") : "生产队列空闲");
-            ui.drawChip(this.fontRendererObj, x + 14, curY + 12, prodChip, isRunning ? "accent" : "muted");
+            String prodChip = jobPaused
+                    ? (job.furnaceReadyForResume ? "烧制完成 · 待继续" : "任务已暂停 / 挂起")
+                    : (isRunning
+                            ? ("并行生产中 · " + Math.max(1, job.runningMachineCount) + " 台运行")
+                            : (topQueue != null ? ("待产就绪 · " + cachedQueueEntries.size() + " 项排队") : "生产队列空闲"));
+            ui.drawChip(this.fontRendererObj, x + 14, curY + 12, prodChip,
+                    jobPaused ? "warn" : (isRunning ? "accent" : "muted"));
 
             String heroTitle = job.active
                     ? (job.targetName + " ×" + job.targetCount)
@@ -1488,8 +1778,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
             double heroProg = 0.0;
             if (job.active) {
                 heroProg = job.totalStages > 0 ? Math.min(1.0, (double) job.completedStages / job.totalStages) : 0.15;
-                heroSub = (job.currentStepText.isEmpty() ? "自动分配工位中" : job.currentStepText)
-                        + " · 阶段 " + job.completedStages + "/" + job.totalStages;
+                String stepDesc = jobPaused
+                        ? (job.furnaceReadyForResume ? "烧制已完成，点击继续收集" : "已暂停（保留进度与运行中熔炉）")
+                        : (job.currentStepText.isEmpty() ? "自动分配工位中" : job.currentStepText);
+                heroSub = stepDesc + " · 阶段 " + job.completedStages + "/" + job.totalStages;
             } else if (topQueue != null) {
                 int stg = topQueue.lastPlan != null ? topQueue.lastPlan.stages.size() : 0;
                 heroSub = (topQueue.lastPlan != null && topQueue.lastPlan.success ? "原料规划就绪" : "待扫描或补料")
@@ -1501,19 +1793,19 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int badgeX = x + leftW - 56;
             int badgeY = curY + 14;
             LiquidGlassRenderer.drawRoundedRect(badgeX, badgeY, 42, 42, 10.0,
-                    isRunning ? pal.accent : (topQueue != null ? pal.trmWarn() : pal.trmChipNeutralBg()));
+                    isRunning ? pal.accent : ((jobPaused || topQueue != null) ? pal.trmWarn() : pal.trmChipNeutralBg()));
             if (topQueue != null && topQueue.iconStack != null) {
                 LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, topQueue.iconStack, badgeX + 9, badgeY + 9);
             } else {
                 RtsTrueTypeFont fBg = RtsTrueTypeFont.bold(15.0f);
-                fBg.drawCentered(isRunning ? "产" : "GT", badgeX + 21, badgeY + 21 - fBg.height() * 0.5,
-                        (isRunning || topQueue != null) ? pal.onAccent() : pal.muted);
+                fBg.drawCentered(isRunning ? "产" : (jobPaused ? "暂" : "GT"), badgeX + 21, badgeY + 21 - fBg.height() * 0.5,
+                        (isRunning || jobPaused || topQueue != null) ? pal.onAccent() : pal.muted);
             }
 
             int heroTxtMax = Math.max(80, leftW - 76);
             fBig.draw(fBig.trim(heroTitle, heroTxtMax), x + 14, curY + 36, pal.ink);
             fSub.draw(fSub.trim(heroSub, heroTxtMax), x + 14, curY + 59, pal.muted);
-            ui.drawProgressBar(x + 14, curY + 79, leftW - 28, 6, heroProg, pal.accent);
+            ui.drawProgressBar(x + 14, curY + 79, leftW - 28, 6, heroProg, jobPaused ? pal.trmWarn() : pal.accent);
 
             int lbY = curY + 98;
             int lbGap = 6;
@@ -1526,7 +1818,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 lb2 = Math.max(54, lbAvail * 22 / 100);
                 lb3 = Math.max(54, lbAvail * 22 / 100);
                 lb4 = Math.max(50, lbAvail - lb1 - lb2 - lb3);
-                runLbl = isRunning ? (job.pauseNewDispatches ? "恢复" : "暂停") : "执行队列";
+                runLbl = jobPaused ? "继续" : (isRunning ? "暂停" : "执行队列");
                 treeLbl = "配方树";
                 bpLbl = "蓝图库";
             } else {
@@ -1534,7 +1826,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 lb2 = Math.min(92, lbAvail * 24 / 100);
                 lb3 = Math.min(104, lbAvail * 26 / 100);
                 lb4 = Math.max(66, lbAvail - lb1 - lb2 - lb3);
-                runLbl = isRunning ? (job.pauseNewDispatches ? "恢复派发" : "暂停派发") : "执行队列";
+                runLbl = jobPaused ? "继续任务" : (isRunning ? "暂停任务" : "执行队列");
                 treeLbl = "合成配方树";
                 bpLbl = "蓝图与Planner";
             }
@@ -1542,10 +1834,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     runLbl, "primary", mx, my, new Runnable() {
                         @Override
                         public void run() {
-                            if (RtsUiApi.crafting().isRunningQueue()) {
-                                boolean next = !job.pauseNewDispatches;
-                                RtsUiApi.crafting().setPauseNewDispatches(next);
-                                showToast(next ? "已暂停新派发（当前加工继续完成）" : "已恢复派发新子任务");
+                            if (job.active || com.gtnhrts.execution.TaskManager.get().isAutoControlActive()) {
+                                String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
+                                if (msg != null && !msg.isEmpty()) showToast(msg);
                             } else {
                                 showToast(RtsUiApi.crafting().startQueueAll().message);
                             }
@@ -1682,6 +1973,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 public void run() {
                     boolean next = !RtsUiApi.oresim().getStatus().espEnabled;
                     RtsUiApi.oresim().setEspEnabled(next);
+                    lastSnapshotMs = 0L;
                     showToast(next ? ("已开启矿脉 3D 雷达透视 (" + RtsUiApi.oresim().getStatus().espStyle.displayLabel() + ")") : "已关闭矿脉 3D 雷达透视");
                 }
             });
@@ -1690,7 +1982,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             // Toggle 2: CropsNH Auto-Breeding
             int r1Y = curY + rowH;
             fBold.draw(fBold.trim("CropsNH 农田自动杂交托管", txtMax), rightX + 16, r1Y + 9, pal.ink);
-            List<CropsFarmZone> zones = RtsUiApi.crops().getAllZones();
+            List<CropsFarmZone> zones = cachedCropsZones;
             CropsFarmZone firstZone = !zones.isEmpty() ? zones.get(0) : null;
             String zLabel = firstZone != null
                     ? ((firstZone.name != null && !firstZone.name.trim().isEmpty()) ? firstZone.name.trim() : firstZone.id)
@@ -1773,7 +2065,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private void renderAi(int x, int y, int w, int h, int mx, int my) {
         final AiUiApi ai = RtsUiApi.ai();
-        AiUiApi.AiStateSnapshot st = ai.getState();
+        AiUiApi.AiStateSnapshot st = cachedAiState != null ? cachedAiState : ai.getState();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13f);
@@ -1781,7 +2073,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
         fTitle.draw(fTitle.trim("AI 指挥官 · AiUiApi", Math.max(120, w - 198)), x, y, pal.ink);
-        AiUiApi.AiConfigSnapshot aiCfg = ai.getConfig();
+        AiUiApi.AiConfigSnapshot aiCfg = cachedAiConfig != null ? cachedAiConfig : ai.getConfig();
         String aiSub = "状态：" + (st.busy ? "执行中" : "就绪")
                 + " · 模型：" + (aiCfg.model.isEmpty() ? "未配置" : aiCfg.model)
                 + " · 本地 HTTP：" + (st.localServerRunning ? ("127.0.0.1:" + st.localServerPort) : "已停止");
@@ -1795,7 +2087,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
         }, null);
         ui.drawIconTextButton(x + w - 88, y + 2, 88, 28, RtsIcons.Icon.CLOSE, "清空对话", "danger", mx, my, new Runnable() {
-            @Override public void run() { ai.clearConversation(); lastAiMsgCount = 0; showToast("已清空 AI 对话记录"); }
+            @Override public void run() { ai.clearConversation(); lastAiMsgCount = 0; lastSnapshotMs = 0L; showToast("已清空 AI 对话记录"); }
         }, null);
         fSub.draw(fSub.trim(aiSub, Math.max(120, w - 198)), x, y + 25, pal.muted);
 
@@ -1810,7 +2102,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         fBold.draw("自然语言指挥对话", x + 16, by + 12, pal.ink);
         ui.drawChip(this.fontRendererObj, x + leftW - 84, by + 10, st.busy ? "执行中" : "26 工具", st.busy ? "accent" : "ok");
 
-        List<AiChatLog.Message> msgs = ai.getMessages();
+        List<AiChatLog.Message> msgs = cachedAiMsgs;
         int chatTop = by + 38;
         int quickY = by + bh - 80;
         int chatH = Math.max(60, quickY - chatTop - 6);
@@ -1900,7 +2192,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         for (int i = 0; i < quickPrompts.length; i++) {
             final String qp = quickPrompts[i];
             ui.drawIconTextButton(x + 14 + i * (qpW + qpGap), quickY, qpW, 26, null, quickLabels[i], "ghost", mx, my, new Runnable() {
-                @Override public void run() { showToast(ai.sendMessage(qp).message); }
+                @Override public void run() { lastSnapshotMs = 0L; showToast(ai.sendMessage(qp).message); }
             }, null);
         }
 
@@ -1910,6 +2202,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 String p = inAiPrompt.value.trim();
                 if (p.isEmpty()) return;
                 inAiPrompt.value = "";
+                lastSnapshotMs = 0L;
                 showToast(ai.sendMessage(p).message);
             }
         };
@@ -1918,7 +2211,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 st.busy ? "取消" : "发送", st.busy ? "danger" : "primary", mx, my, new Runnable() {
                     @Override
                     public void run() {
-                        if (ai.getState().busy) { ai.cancelCurrentRequest(); showToast("已取消 AI 任务"); }
+                        if (ai.getState().busy) { ai.cancelCurrentRequest(); lastSnapshotMs = 0L; showToast("已取消 AI 任务"); }
                         else { inAiPrompt.onEnter.run(); }
                     }
                 }, null);
@@ -1934,7 +2227,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         int ry = by + 54;
         if ("config".equals(aiSubTab)) {
-            final List<AiProviderPreset> presets = ai.getProviderPresets();
+            final List<AiProviderPreset> presets = !cachedAiPresets.isEmpty() ? cachedAiPresets : ai.getProviderPresets();
             List<LiquidWidgets.MenuOption> presetOpts = new ArrayList<>();
             String curPresetLbl = "快速套用厂商预设";
             for (final AiProviderPreset preset : presets) {
@@ -1949,8 +2242,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                 ui.closePopup();
                                 ai.applyProviderPreset(preset);
                                 AiUiApi.AiConfigSnapshot nc = ai.getConfig();
+                                cachedAiConfig = nc;
                                 inAiBaseUrl.value = nc.baseUrl;
                                 inAiModel.value = nc.model;
+                                lastSnapshotMs = 0L;
                                 showToast("已套用预设：" + preset.displayName);
                             }
                         }));
@@ -1972,6 +2267,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 public void run() {
                     AiUiApi.AiConfigSnapshot cur = ai.getConfig();
                     String keyToSave = inAiKey.value.isEmpty() ? cur.apiKey : inAiKey.value;
+                    lastSnapshotMs = 0L;
                     showToast(ai.updateLlmConfig(true, inAiBaseUrl.value, keyToSave, inAiModel.value, cur.maxToolRounds, cur.systemPromptExtra).message);
                 }
             }, null);
@@ -1985,7 +2281,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }, null);
         } else if ("tools".equals(aiSubTab)) {
-            final List<AiUiApi.ToolDescriptor> tools = ai.getAvailableTools();
+            final List<AiUiApi.ToolDescriptor> tools = !cachedAiTools.isEmpty() ? cachedAiTools : ai.getAvailableTools();
             if (aiSelectedToolIdx >= tools.size()) aiSelectedToolIdx = 0;
             int listTop = ry;
             int listH = Math.max(60, (by + bh - 138) - listTop);
@@ -2014,6 +2310,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     JsonObject args = new JsonObject();
                     try { args = new JsonParser().parse(inAiToolArgs.value).getAsJsonObject(); } catch (Throwable ignored) {}
                     aiToolResult = ai.executeToolSync(tName, args);
+                    lastSnapshotMs = 0L;
                     showToast("已执行工具：" + tName);
                 }
             }, null);
@@ -2053,12 +2350,27 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                 try { p = Integer.parseInt(inHttpPort.value.trim()); } catch (Throwable ignored) {}
                                 showToast(ai.setLocalServerConfig(true, p, inHttpToken.value.trim()).message);
                             }
+                            lastSnapshotMs = 0L;
                         }
                     }, null);
         }
     }
 
     // ======================== Route 3: Crafting & Queue ========================
+
+    private ItemStack resolveTreeIcon(ItemKey key) {
+        if (key == null) return null;
+        if (treeIconCache.containsKey(key)) {
+            return treeIconCache.get(key);
+        }
+        ItemStack resolved = null;
+        try {
+            resolved = com.gtnhrts.recipe.ItemKeyAdapter.toStack(key);
+        } catch (Throwable ignored) {}
+        if (treeIconCache.size() > 512) treeIconCache.clear();
+        treeIconCache.put(key, resolved);
+        return resolved;
+    }
 
     private void renderCrafting(int x, int y, int w, int h, int mx, int my) {
         final CraftingUiApi cr = RtsUiApi.crafting();
@@ -2077,7 +2389,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 "生产队列 (" + cachedQueueEntries.size() + ")",
                 "合成配方树",
                 "搜索与库存",
-                "钉选配方 (" + cr.getPinnedRecipes().size() + ")"
+                "钉选配方 (" + cachedPinnedCount + ")"
         };
         int craftIdx = "tree".equals(craftSubTab) ? 1 : ("search".equals(craftSubTab) ? 2 : ("pinned".equals(craftSubTab) ? 3 : 0));
         ui.drawTabs("craft_tabs", x, ty, w, 34, craftLabels, craftIdx, mx, my, new IntConsumer() {
@@ -2152,9 +2464,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 fReg.draw("生产队列为空。左键点击右侧 NEI 物品栏，或在「搜索与库存」页搜索任意物品加入生产队列。", x + 18, ry + 28, pal.muted);
             }
         } else if ("tree".equals(craftSubTab)) {
-            // Integrated TRM-UI Hierarchical Production Recipe Tree (replaces deleted legacy RtsCommanderGui Tree tab!)
-            // Bug #4: Also fall back to ProductionQueue.getLastDiagnosticEntry() when a missing-material craft
-            // failed and was pulled straight into the Recipe Tree so the player sees every missing leaf!
             CraftingUiApi.QueueEntrySnapshot sel = null;
             for (CraftingUiApi.QueueEntrySnapshot qe : cachedQueueEntries) {
                 if (qe.selected) { sel = qe; break; }
@@ -2176,27 +2485,32 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     ? diagEntry.getCount()
                     : (sel != null ? sel.count : 0);
 
-            ui.drawIconTextButton(x, by, 118, 32, RtsIcons.Icon.RESUME, "重扫并规划", "ghost", mx, my, new Runnable() {
+            int btnCursor = x;
+            ui.drawIconTextButton(btnCursor, by, 110, 30, RtsIcons.Icon.RESUME, "重扫并规划", "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     int n = cr.scanAndReplanQueue();
                     int qCnt = cr.getQueueEntries().size();
+                    cachedFlatTreeRoot = null;
                     lastSnapshotMs = 0L;
                     showToast("已重扫 " + n + " 站点并规划 " + qCnt + " 项队列");
                 }
             }, null);
+            btnCursor += 116;
             final CraftingUiApi.QueueEntrySnapshot targetEntry = sel;
             if (useDiagnostic) {
-                ui.drawIconTextButton(x + 126, by, 134, 32, RtsIcons.Icon.PLAY, "重试此缺料项", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(btnCursor, by, 126, 30, RtsIcons.Icon.PLAY, "重试此缺料项", "primary", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
                         UiActionResult r = cr.enqueueOrStart(diagEntry.target, diagEntry.getIconStack(), diagEntry.getCount(), null);
                         showToast(r != null ? r.message : "已重试规划");
+                        cachedFlatTreeRoot = null;
                         lastSnapshotMs = 0L;
                     }
                 }, null);
-                ui.drawIconTextButton(x + 268, by, 98, 32, RtsIcons.Icon.CLOSE, "关闭诊断", "ghost", mx, my, new Runnable() {
+                btnCursor += 132;
+                ui.drawIconTextButton(btnCursor, by, 88, 30, RtsIcons.Icon.CLOSE, "关闭诊断", "ghost", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
@@ -2204,30 +2518,139 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         lastSnapshotMs = 0L;
                     }
                 }, null);
+                btnCursor += 94;
             } else if (targetEntry != null) {
-                ui.drawIconTextButton(x + 126, by, 126, 32, RtsIcons.Icon.PLAY, "立即启动此项", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(btnCursor, by, 118, 30, RtsIcons.Icon.PLAY, "立即启动此项", "primary", mx, my, new Runnable() {
                     @Override public void run() { showToast(cr.startQueueEntry(targetEntry.index).message); lastSnapshotMs = 0L; }
                 }, null);
+                btnCursor += 124;
             }
 
-            int treeY = by + 42;
-            int treeH = Math.max(120, (y + h) - treeY);
+            // Right-side Recipe Tree Filter & Collapse Controls: [仅展开缺料分支] + [全部展开]
+            int filterW = 128;
+            int expandAllW = 78;
+            int filterX = Math.max(btnCursor + 6, x + w - filterW - expandAllW - 6);
+            ui.drawIconTextButton(filterX, by, filterW, 30, null, "仅展开缺料分支",
+                    treeMissingOnly ? "on" : "ghost", mx, my, new Runnable() {
+                        @Override
+                        public void run() {
+                            treeMissingOnly = !treeMissingOnly;
+                            cachedFlatTreeRoot = null;
+                            ui.setScrollOffset("craft_tree_nodes", 0);
+                        }
+                    }, null);
+            if (filterX + filterW + 6 + expandAllW <= x + w + 2) {
+                ui.drawIconTextButton(filterX + filterW + 6, by, expandAllW, 30, null,
+                        collapsedTreePaths.isEmpty() ? "收起次级" : "全部展开", "ghost", mx, my, new Runnable() {
+                            @Override
+                            public void run() {
+                                if (collapsedTreePaths.isEmpty() && activeTreePlan != null && activeTreePlan.rootTree != null) {
+                                    for (int ci = 0; ci < activeTreePlan.rootTree.children.size(); ci++) {
+                                        RecipeTreeNode ch = activeTreePlan.rootTree.children.get(ci);
+                                        if (ch != null && !ch.children.isEmpty()) {
+                                            collapsedTreePaths.add("0/" + ci);
+                                        }
+                                    }
+                                } else {
+                                    collapsedTreePaths.clear();
+                                }
+                                cachedFlatTreeRoot = null;
+                            }
+                        }, null);
+            }
+
+            // Queue-entry selector pills row so player can switch active Recipe Tree target in 1 click!
+            int pillRowY = by + 36;
+            int treeY = pillRowY;
+            if (!cachedQueueEntries.isEmpty()) {
+                int pxCursor = x;
+                RtsTrueTypeFont fPill = RtsTrueTypeFont.bold(11.0f);
+                for (int qi = 0; qi < cachedQueueEntries.size(); qi++) {
+                    final CraftingUiApi.QueueEntrySnapshot qe = cachedQueueEntries.get(qi);
+                    String pText = fPill.trim(qe.displayName + " ×" + qe.count, 136);
+                    int pw = (int) Math.ceil(fPill.width(pText)) + 20;
+                    if (pxCursor + pw > x + w) break;
+                    boolean activePill = !useDiagnostic && sel != null && sel.index == qe.index;
+                    ui.drawIconTextButton(pxCursor, pillRowY, pw, 26, null, pText,
+                            activePill ? "on" : "ghost", mx, my, new Runnable() {
+                                @Override
+                                public void run() {
+                                    com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
+                                    cr.setSelectedQueueIndex(qe.index);
+                                    collapsedTreePaths.clear();
+                                    cachedFlatTreeRoot = null;
+                                    ui.setScrollOffset("craft_tree_nodes", 0);
+                                    lastSnapshotMs = 0L;
+                                }
+                            }, null);
+                    pxCursor += pw + 6;
+                }
+                treeY = pillRowY + 32;
+            } else {
+                treeY = by + 38;
+            }
+
+            int treeH = Math.max(110, (y + h) - treeY);
             ui.drawCard(x, treeY, w, treeH, false);
             if (activeTreePlan == null || activeTreePlan.rootTree == null) {
                 fBold.draw("尚未选中可展开的规划配方树", x + 18, treeY + 18, pal.ink);
                 fSub.draw("请先在「生产队列」或 NEI 栏添加目标物品，再点击上方「重扫并规划」展开多阶段依赖树。", x + 18, treeY + 42, pal.muted);
             } else {
-                if (cachedFlatTreeRoot != activeTreePlan.rootTree) {
+                String filterSig = treeMissingOnly + "|" + collapsedTreePaths.hashCode() + "|" + collapsedTreePaths.size();
+                if (cachedFlatTreeRoot != activeTreePlan.rootTree || !filterSig.equals(cachedFlatTreeFilterSig)) {
                     cachedFlatTreeRoot = activeTreePlan.rootTree;
-                    List<Object[]> built = new ArrayList<>();
-                    flattenTreeNodes(activeTreePlan.rootTree, 0, built);
-                    cachedFlatTree = built;
+                    cachedFlatTreeFilterSig = filterSig;
+                    cachedFlatTree = TreeFilterPolicy.flattenTree(activeTreePlan.rootTree, collapsedTreePaths, treeMissingOnly);
                 }
-                List<Object[]> flat = cachedFlatTree;
+                List<TreeFilterPolicy.FlatNode> flat = cachedFlatTree;
                 fBold.draw(fBold.trim("依赖树：" + activeTreeName + " ×" + activeTreeCount + " · " + activeTreePlan.summary, w - 36),
-                        x + 16, treeY + 12, activeTreePlan.success ? pal.trmOk() : pal.trmDanger());
-                int listTop = treeY + 38;
-                int listH = Math.max(60, treeH - 46);
+                        x + 16, treeY + 10, activeTreePlan.success ? pal.trmOk() : pal.trmDanger());
+                int listTop = treeY + 34;
+                if (!activeTreePlan.success && activeTreePlan.missing != null && !activeTreePlan.missing.isEmpty() && treeH >= 150) {
+                    int barY = treeY + 30;
+                    ui.drawRow(x + 12, barY, w - 24, 28, true, false);
+                    RtsTrueTypeFont fTag = RtsTrueTypeFont.bold(11.0f);
+                    String hdr = "最终缺料汇总：";
+                    fTag.draw(hdr, x + 20, barY + 7, pal.trmDanger());
+                    int px = x + 22 + (int) Math.ceil(fTag.width(hdr));
+                    for (int mi = 0; mi < activeTreePlan.missing.size(); mi++) {
+                        final com.gtnhrts.recipe.ProductionPlan.MissingRequirement mr = activeTreePlan.missing.get(mi);
+                        if (mr == null || mr.item == null) continue;
+                        String mReason = mr.reason != null ? mr.reason : "";
+                        boolean missStation = mReason.startsWith("Missing:") || mReason.startsWith("缺少:");
+                        String pillLbl = missStation
+                                ? (mr.item.displayName + " (" + mReason + ")")
+                                : (mr.item.displayName + " ×" + Math.max(1, mr.missingCount));
+                        ItemStack mIcon = resolveTreeIcon(mr.item);
+                        int iconPad = mIcon != null ? 20 : 0;
+                        int pillW = iconPad + (int) Math.ceil(fTag.width(pillLbl)) + 16;
+                        if (px + pillW > x + w - 18) {
+                            if (mi < activeTreePlan.missing.size()) {
+                                fSub.draw("+" + (activeTreePlan.missing.size() - mi), px + 2, barY + 7, pal.trmDanger());
+                            }
+                            break;
+                        }
+                        boolean pHov = mx >= px && mx < px + pillW && my >= barY + 2 && my < barY + 26;
+                        LiquidGlassRenderer.drawRoundedRect(px, barY + 2, pillW, 24, 6.0,
+                                pHov ? RtsTheme.withAlpha(pal.trmDanger(), 0.28f) : RtsTheme.withAlpha(pal.trmDanger(), 0.16f));
+                        if (mIcon != null) {
+                            LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, mIcon, px + 4, barY + 4);
+                        }
+                        fTag.draw(pillLbl, px + 8 + iconPad, barY + 6, pal.trmDanger());
+                        ui.addHit(px, barY + 2, pillW, 24, new Runnable() {
+                            @Override
+                            public void run() {
+                                ItemStack st = resolveTreeIcon(mr.item);
+                                if (st != null) {
+                                    NeiBridge.openRecipesFor(st);
+                                }
+                            }
+                        });
+                        px += pillW + 6;
+                    }
+                    listTop = barY + 34;
+                }
+                int listH = Math.max(60, (treeY + treeH - 8) - listTop);
                 int rowH = 44;
                 int cardH = 40;
                 int vis = Math.max(1, listH / rowH);
@@ -2235,33 +2658,95 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 int rowW = flat.size() > vis ? (w - 34) : (w - 24);
                 int ny = listTop;
                 for (int i = tScroll; i < flat.size() && ny + cardH <= treeY + treeH - 6; i++) {
-                    final RecipeTreeNode node = (RecipeTreeNode) flat.get(i)[0];
-                    int depth = ((Integer) flat.get(i)[1]).intValue();
-                    int indent = Math.min(140, depth * 18);
-                    boolean hov = mx >= x + 12 + indent && mx < x + 12 + rowW && my >= ny && my < ny + cardH;
-                    ui.drawRow(x + 12 + indent, ny, Math.max(120, rowW - indent), cardH, node.missing, hov);
-                    String status = node.missing ? ("缺料 · " + node.statusNote)
-                            : (node.station != null ? node.station.displayName : (node.statusNote.isEmpty() ? "已有库存" : node.statusNote));
-                    String tone = node.missing ? "err" : (node.craftedCount > 0 ? "accent" : "ok");
-                    String chipTxt = node.missing ? "缺失" : (node.craftedCount > 0 ? ("合成 ×" + node.craftedCount) : ("库存 ×" + node.fromStockCount));
-                    int chipW = ui.drawChip(this.fontRendererObj, x + 12 + rowW - 88, ny + 9, chipTxt, tone);
-                    int availTxt = Math.max(60, rowW - indent - chipW - 28);
-                    String label = (depth > 0 ? "└ " : "◆ ") + (node.item != null ? node.item.displayName : "?") + " ×" + node.requiredCount;
-                    fBold.draw(fBold.trim(label, availTxt), x + 20 + indent, ny + 5, node.missing ? pal.trmDanger() : pal.ink);
-                    fSub.draw(fSub.trim(status, availTxt), x + 20 + indent, ny + 22, pal.muted);
-                    if (node.item != null) {
-                        ui.addHit(x + 12 + indent, ny, Math.max(120, rowW - indent), cardH, new Runnable() {
+                    final TreeFilterPolicy.FlatNode fn = flat.get(i);
+                    final RecipeTreeNode node = fn.node;
+                    int depth = fn.depth;
+                    int indent = Math.min(132, depth * 16);
+                    int rxRow = x + 12 + indent;
+                    int rwRow = Math.max(120, rowW - indent);
+                    boolean hov = mx >= rxRow && mx < rxRow + rwRow && my >= ny && my < ny + cardH;
+
+                    boolean anyChildMissing = false;
+                    for (int ci = 0; ci < node.children.size(); ci++) {
+                        RecipeTreeNode ch = node.children.get(ci);
+                        if (ch != null && ch.missing) {
+                            anyChildMissing = true;
+                            break;
+                        }
+                    }
+                    boolean stationMiss = node.missing && (node.statusNote.startsWith("缺少:") || node.statusNote.startsWith("Missing:"));
+                    boolean isLeafBottleneck = node.missing && (!anyChildMissing || stationMiss);
+                    boolean isPendingUpstream = node.missing && !isLeafBottleneck;
+
+                    ui.drawRow(rxRow, ny, rwRow, cardH, isLeafBottleneck, hov);
+
+                    String status = isLeafBottleneck ? ("缺料 · " + node.statusNote)
+                            : (isPendingUpstream ? ("待合成 (缺底层原料) · " + node.statusNote)
+                            : (node.station != null ? node.station.displayName : (node.statusNote.isEmpty() ? "已有库存" : node.statusNote)));
+                    String tone = isLeafBottleneck ? "err" : (isPendingUpstream ? "warn" : (node.craftedCount > 0 ? "accent" : "ok"));
+                    String chipTxt = isLeafBottleneck ? (stationMiss ? "缺机器" : "缺原料")
+                            : (isPendingUpstream ? "缺前置"
+                            : (fn.collapsed ? ("已折叠 (" + node.children.size() + ")")
+                            : (node.craftedCount > 0 ? ("合成 ×" + node.craftedCount) : ("库存 ×" + node.fromStockCount))));
+                    int chipW = ui.drawChip(this.fontRendererObj, x + 12 + rowW - 92, ny + 9, chipTxt, tone);
+
+                    // Branch collapse/expand toggle [▾] / [▸] + ItemStack icon
+                    int curX = rxRow + 8;
+                    if (fn.expandable) {
+                        String arrowGlyph = fn.collapsed ? "[▸]" : "[▾]";
+                        boolean arrowHov = mx >= rxRow && mx < rxRow + 30 && my >= ny && my < ny + cardH;
+                        fBold.draw(arrowGlyph, curX, ny + 12, arrowHov ? pal.accent : pal.trmAccentText());
+                        ui.addHit(rxRow, ny, 30, cardH, new Runnable() {
                             @Override
                             public void run() {
-                                net.minecraft.item.ItemStack st = com.gtnhrts.recipe.ItemKeyAdapter.toStack(node.item);
+                                if (collapsedTreePaths.contains(fn.path)) collapsedTreePaths.remove(fn.path);
+                                else collapsedTreePaths.add(fn.path);
+                                cachedFlatTreeRoot = null;
+                            }
+                        });
+                        curX += 24;
+                    } else {
+                        fSub.draw(depth > 0 ? "└" : "◆", curX + 4, ny + 12, pal.muted);
+                        curX += 18;
+                    }
+
+                    ItemStack nodeIcon = resolveTreeIcon(node.item);
+                    if (nodeIcon != null) {
+                        LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, nodeIcon, curX, ny + 8);
+                        curX += 28;
+                    }
+
+                    int availTxt = Math.max(52, (x + 12 + rowW - 96) - curX);
+                    String label = (node.item != null ? node.item.displayName : "?") + " ×" + node.requiredCount;
+                    fBold.draw(fBold.trim(label, availTxt), curX, ny + 5, isLeafBottleneck ? pal.trmDanger() : pal.ink);
+                    fSub.draw(fSub.trim(status, availTxt), curX, ny + 22, pal.muted);
+
+                    int bodyHitX = fn.expandable ? (rxRow + 30) : rxRow;
+                    int bodyHitW = Math.max(60, rwRow - (bodyHitX - rxRow));
+                    ui.addHit(bodyHitX, ny, bodyHitW, cardH, new Runnable() {
+                        @Override
+                        public void run() {
+                            if (node.item != null) {
+                                ItemStack st = resolveTreeIcon(node.item);
                                 if (st != null) {
                                     com.gtnhrts.recipe.ProductionQueue.get().beginRecipeResolution(node.item, st);
                                     NeiBridge.openRecipesFor(st);
                                 }
                             }
-                        });
-                    }
+                        }
+                    }, fn.expandable ? new Runnable() {
+                        @Override
+                        public void run() {
+                            if (collapsedTreePaths.contains(fn.path)) collapsedTreePaths.remove(fn.path);
+                            else collapsedTreePaths.add(fn.path);
+                            cachedFlatTreeRoot = null;
+                        }
+                    } : null);
                     ny += rowH;
+                }
+                if (treeMissingOnly && flat.size() == 1 && !activeTreePlan.rootTree.missing && ny + 28 <= treeY + treeH - 6) {
+                    fSub.draw("✓ 当前配方树无缺料分支（全部原料与前置工序均就绪，关闭「仅展开缺料分支」可查看完整树）",
+                            x + 18, ny + 6, pal.trmOk());
                 }
                 ui.drawThinScrollBar(x + w - 12, listTop, listH, tScroll, vis, flat.size());
             }
@@ -2272,6 +2757,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }, null);
 
             String sq = inCraftSearch.value.trim();
+            if (sq.isEmpty() && inGlobalSearch != null && !inGlobalSearch.value.trim().isEmpty()) {
+                sq = inGlobalSearch.value.trim();
+            }
             long searchNow = System.currentTimeMillis();
             long searchTtl = cachedCraftSearchHits.isEmpty() ? 300L : 800L;
             if (!sq.equals(lastCraftSearchQuery) || (searchNow - lastCraftSearchMs) >= searchTtl) {
@@ -2327,29 +2815,45 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         : "未找到匹配「" + sq + "」的物品或库存，请换个中英文关键词。", w - 36), x + 18, listTop + 24, pal.muted);
             }
         } else {
-            Map<String, String> pinned = cr.getPinnedRecipes();
+            List<Map.Entry<String, String>> pinnedList = cachedPinnedList;
             ui.drawIconTextButton(x + w - 140, by, 140, 32, RtsIcons.Icon.CLOSE, "清空钉选配方", "danger", mx, my, new Runnable() {
-                @Override public void run() { cr.clearPinnedRecipes(); cr.scanAndReplanQueue(); lastSnapshotMs = 0L; showToast("已清空全部钉选配方并重规划"); }
+                @Override
+                public void run() {
+                    cr.clearPinnedRecipes();
+                    cr.scanAndReplanQueue();
+                    cachedPinnedList = Collections.emptyList();
+                    cachedPinnedCount = 0;
+                    lastSnapshotMs = 0L;
+                    showToast("已清空全部钉选配方并重规划");
+                }
             }, null);
-            int ry = by + 44;
-            for (final Map.Entry<String, String> e : pinned.entrySet()) {
-                if (ry + 38 > y + h) break;
-                ui.drawRow(x, ry, w, 36, false, false);
+            int listTop = by + 44;
+            int listH = Math.max(60, (y + h) - listTop);
+            int rowStep = 40;
+            int vis = Math.max(1, listH / rowStep);
+            int pScroll = ui.registerScrollRegion("craft_pinned_list", x, listTop, w, listH, pinnedList.size(), vis);
+            int rowW = pinnedList.size() > vis ? (w - 8) : w;
+            int ry = listTop;
+            for (int i = pScroll; i < pinnedList.size() && ry + 36 <= listTop + listH; i++) {
+                final Map.Entry<String, String> e = pinnedList.get(i);
+                ui.drawRow(x, ry, rowW, 36, false, false);
                 String machineDisp = com.gtnhrts.client.RtsI18n.machineName(e.getValue());
-                fReg.draw(fReg.trim(e.getKey() + "  →  " + machineDisp, Math.max(80, w - 76)), x + 14, ry + 10, pal.ink);
-                ui.drawIconButton(x + w - 36, ry + 4, 28, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
+                fReg.draw(fReg.trim(e.getKey() + "  →  " + machineDisp, Math.max(80, rowW - 56)), x + 14, ry + 10, pal.ink);
+                ui.drawIconButton(x + rowW - 36, ry + 4, 28, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         cr.unpinRecipe(e.getKey());
                         lastSnapshotMs = 0L;
+                        refreshSnapshotsIfNeeded(true);
                         showToast("已取消钉选并重规划：" + e.getKey());
                     }
                 });
-                ry += 40;
+                ry += rowStep;
             }
-            if (pinned.isEmpty()) {
-                ui.drawCard(x, ry, w, 68, false);
-                fReg.draw("暂无 NEI 钉选配方。在 NEI 配方页点击 [R]/[S] 按钮即可锁定指定机器与配方。", x + 18, ry + 25, pal.muted);
+            ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, pScroll, vis, pinnedList.size());
+            if (pinnedList.isEmpty()) {
+                ui.drawCard(x, listTop, w, 68, false);
+                fReg.draw("暂无 NEI 钉选配方。在 NEI 配方页点击 [R]/[S] 按钮即可锁定指定机器与配方。", x + 18, listTop + 25, pal.muted);
             }
         }
     }
@@ -2413,15 +2917,21 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }, null);
 
             String bq = inBpSearch.value.trim().toLowerCase(Locale.ROOT);
-            List<BlueprintPanel.BlueprintSummary> filtered = new ArrayList<>();
-            for (BlueprintPanel.BlueprintSummary b : cachedBlueprints) {
-                if (!bq.isEmpty() && !b.name.toLowerCase(Locale.ROOT).contains(bq)
-                        && !b.fileName.toLowerCase(Locale.ROOT).contains(bq)
-                        && !b.formatLabel.toLowerCase(Locale.ROOT).contains(bq)) {
-                    continue;
+            if (cachedBpFilterSrc != cachedBlueprints || !bq.equals(cachedBpFilterQuery)) {
+                cachedBpFilterSrc = cachedBlueprints;
+                cachedBpFilterQuery = bq;
+                List<BlueprintPanel.BlueprintSummary> built = new ArrayList<>();
+                for (BlueprintPanel.BlueprintSummary b : cachedBlueprints) {
+                    if (!bq.isEmpty() && !b.name.toLowerCase(Locale.ROOT).contains(bq)
+                            && !b.fileName.toLowerCase(Locale.ROOT).contains(bq)
+                            && !b.formatLabel.toLowerCase(Locale.ROOT).contains(bq)) {
+                        continue;
+                    }
+                    built.add(b);
                 }
-                filtered.add(b);
+                cachedFilteredBlueprints = built;
             }
+            List<BlueprintPanel.BlueprintSummary> filtered = cachedFilteredBlueprints;
 
             BlueprintPanel.BlueprintSummary selected = null;
             for (BlueprintPanel.BlueprintSummary b : filtered) {
@@ -2541,7 +3051,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
 
                 fSub.draw(fSub.trim("材料清点清单 (BlueprintMaterialInspector · 所需方块数)：", Math.max(80, rightW - 32)), rightX + 16, matHeaderY, pal.muted);
-                List<Map.Entry<ResourceLocation, Integer>> mats = new ArrayList<>(selBp.requiredItems.entrySet());
+                if (cachedBpMatsSrc != selBp) {
+                    cachedBpMatsSrc = selBp;
+                    cachedSelectedBpMats = new ArrayList<>(selBp.requiredItems.entrySet());
+                }
+                List<Map.Entry<ResourceLocation, Integer>> mats = cachedSelectedBpMats;
                 int mListY = matHeaderY + 18;
                 int mListH = Math.max(60, (by + bh - 12) - mListY);
                 int mRowStep = 34;
@@ -2695,7 +3209,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private void renderStorage(int x, int y, int w, int h, int mx, int my) {
         final StorageUiApi st = RtsUiApi.storage();
-        StorageUiApi.StorageConfigSnapshot cfg = st.getConfig();
+        StorageUiApi.StorageConfigSnapshot cfg = cachedStorageCfg != null ? cachedStorageCfg : st.getConfig();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.5f);
@@ -2703,7 +3217,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
         fTitle.draw(fTitle.trim("站点与箱子读取名单 · StorageUiApi", Math.max(120, w - 332)), x, y, pal.ink);
-        int readableBoxCnt = cachedGlobalStatus != null ? cachedGlobalStatus.readableStorageCount : 0;
+        int readableBoxCnt = cachedGlobalStatus != null ? cachedGlobalStatus.readableStorageCount : cfg.readableStorageCount;
         String stSub = "模式：" + formatStorageFilterMode(cfg.mode) + " · 半径 " + cfg.horizontalRadius + "m · 可读箱子 " + readableBoxCnt + " 个";
         ui.drawIconTextButton(x + w - 318, y + 2, 106, 28, RtsIcons.Icon.PLUS, "准星加白", "primary", mx, my, new Runnable() {
             @Override public void run() { showToast(st.toggleLookedBlockWhitelist().message); lastSnapshotMs = 0L; }
@@ -2740,23 +3254,24 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 @Override
                 public void accept(int idx) {
                     st.setFilterMode(modes[idx]);
+                    lastSnapshotMs = 0L;
                     showToast("已切换模式：" + formatStorageFilterMode(modes[idx]));
                 }
             });
             fReg.draw("动态以玩家为中心限制读取半径：" + cfg.horizontalRadius + " 格", x + 16, by + 94, pal.ink);
             ui.drawSlider("st_dist", x + 16, by + 114, 320, 4, 256, cfg.horizontalRadius, new java.util.function.DoubleConsumer() {
-                @Override public void accept(double v) { st.setHorizontalRadius((int) Math.round(v)); }
+                @Override public void accept(double v) { st.setHorizontalRadius((int) Math.round(v)); lastSnapshotMs = 0L; }
             });
             fReg.draw("白名单模式下仍允许 AE2 无线终端直连", x + 16, by + 150, pal.ink);
             ui.drawSwitch("st_ae2_wl", x + 310, by + 146, cfg.allowAe2InWhitelistMode, new Runnable() {
-                @Override public void run() { st.setAllowAe2InWhitelistMode(!cfg.allowAe2InWhitelistMode); }
+                @Override public void run() { st.setAllowAe2InWhitelistMode(!cfg.allowAe2InWhitelistMode); lastSnapshotMs = 0L; }
             });
 
             ui.drawIconTextButton(x + 16, by + 196, 174, 34, RtsIcons.Icon.CHECK, "准星方块切换白名单", "primary", mx, my, new Runnable() {
-                @Override public void run() { showToast(st.toggleLookedBlockWhitelist().message); }
+                @Override public void run() { lastSnapshotMs = 0L; showToast(st.toggleLookedBlockWhitelist().message); }
             }, null);
             ui.drawIconTextButton(x + 202, by + 196, 174, 34, RtsIcons.Icon.CLOSE, "准星方块切换黑名单", "danger", mx, my, new Runnable() {
-                @Override public void run() { showToast(st.toggleLookedBlockBlacklist().message); }
+                @Override public void run() { lastSnapshotMs = 0L; showToast(st.toggleLookedBlockBlacklist().message); }
             }, null);
         } else if ("stations".equals(storageSubTab)) {
             final String[] stKeys = { "ALL", "GT_SINGLEBLOCK", "GT_MULTIBLOCK", "STORAGE" };
@@ -2872,8 +3387,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }, null);
 
-            // Compact 3-column summary + clear pills
-            List<PassiveBlacklistStore.Region> pRegs = st.getPassiveBlockedRegions();
+            // Compact 3-column summary + clear pills (reads 120ms cached snapshots)
+            List<PassiveBlacklistStore.Region> pRegs = cachedPassiveRegions;
             int sumY = by + 112;
             int sGap = 8;
             int sColW = Math.max(120, (w - sGap * 2) / 3);
@@ -2888,7 +3403,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         @Override public void run() { st.clearBlacklist(); lastSnapshotMs = 0L; showToast("已清空黑名单"); }
                     });
             drawCompactListSummaryCard(ui, x + (sColW + sGap) * 2, sumY, w - (sColW + sGap) * 2,
-                    "被动保护 " + st.getPassiveBlockedBlocks().size() + "格 / " + pRegs.size() + "区",
+                    "被动保护 " + cachedPassiveBlockCount + "格 / " + pRegs.size() + "区",
                     pal.trmWarn(), mx, my, new Runnable() {
                         @Override public void run() { st.clearPassiveRegions(); lastSnapshotMs = 0L; showToast("已清空被动保护区"); }
                     });
@@ -3061,6 +3576,118 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
+    /** Pure-Java headless-safe Recipe Tree flattening, branch collapse, and missing-only branch filter. */
+    public static final class TreeFilterPolicy {
+        private static final int MAX_FLAT_NODES = 320;
+
+        public static final class FlatNode {
+            public final RecipeTreeNode node;
+            public final int depth;
+            public final String path;
+            public final boolean expandable;
+            public final boolean collapsed;
+
+            public FlatNode(RecipeTreeNode node, int depth, String path, boolean expandable, boolean collapsed) {
+                this.node = node;
+                this.depth = depth;
+                this.path = path != null ? path : "0";
+                this.expandable = expandable;
+                this.collapsed = collapsed;
+            }
+        }
+
+        private TreeFilterPolicy() {}
+
+        public static boolean hasMissingInSubtree(RecipeTreeNode node) {
+            if (node == null) return false;
+            if (node.missing) return true;
+            if (node.children != null) {
+                for (int i = 0, n = node.children.size(); i < n; i++) {
+                    if (hasMissingInSubtree(node.children.get(i))) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        public static List<FlatNode> flattenTree(RecipeTreeNode root,
+                                                 java.util.Set<String> collapsedPaths,
+                                                 boolean missingOnly) {
+            if (root == null) return Collections.emptyList();
+            List<FlatNode> out = new ArrayList<>();
+            appendFlat(root, 0, "0", collapsedPaths, missingOnly, out);
+            return out;
+        }
+
+        private static void appendFlat(RecipeTreeNode node, int depth, String path,
+                                       java.util.Set<String> collapsedPaths,
+                                       boolean missingOnly, List<FlatNode> out) {
+            if (node == null || out.size() >= MAX_FLAT_NODES) return;
+            boolean hasVisibleChildren = false;
+            if (node.children != null && !node.children.isEmpty()) {
+                if (!missingOnly) {
+                    hasVisibleChildren = true;
+                } else {
+                    for (int i = 0, n = node.children.size(); i < n; i++) {
+                        if (hasMissingInSubtree(node.children.get(i))) {
+                            hasVisibleChildren = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            boolean collapsed = hasVisibleChildren && collapsedPaths != null && collapsedPaths.contains(path);
+            out.add(new FlatNode(node, depth, path, hasVisibleChildren, collapsed));
+            if (!hasVisibleChildren || collapsed) return;
+
+            for (int ci = 0, n = node.children.size(); ci < n && out.size() < MAX_FLAT_NODES; ci++) {
+                RecipeTreeNode ch = node.children.get(ci);
+                if (ch == null) continue;
+                if (missingOnly && !hasMissingInSubtree(ch)) continue;
+                appendFlat(ch, depth + 1, path + "/" + ci, collapsedPaths, missingOnly, out);
+            }
+        }
+    }
+
+    /** Pure-Java headless-safe cross-console route matcher for Global Search (never loads outer GuiContainer). */
+    public static final class GlobalSearchPolicy {
+        private GlobalSearchPolicy() {}
+
+        public static boolean matchesRoute(String routeName, String routeLabel, String queryLower) {
+            if (queryLower == null) return false;
+            String q = queryLower.trim().toLowerCase(Locale.ROOT);
+            if (q.isEmpty()) return false;
+            if (routeName != null && routeName.toLowerCase(Locale.ROOT).contains(q)) return true;
+            if (routeLabel != null && routeLabel.toLowerCase(Locale.ROOT).contains(q)) return true;
+            if (routeName == null) return false;
+            switch (routeName) {
+                case "HOME":
+                    return "首页 主页 总览 仪表盘 dashboard overview".contains(q);
+                case "AI":
+                    return "llm http agent 工具 模型 对话".contains(q);
+                case "CRAFTING":
+                    return "合成 队列 配方 配方树 库存 钉选 craft queue tree stock".contains(q);
+                case "BLUEPRINTS":
+                    return "蓝图 流程图 planner blueprint schematic".contains(q);
+                case "STORAGE":
+                    return "仓储 站点 箱子 白名单 黑名单 ae2 storage station chest".contains(q);
+                case "LINES":
+                    return "产线 黑箱 被动 单机代理 line".contains(q);
+                case "SPECIAL":
+                    return "农业 作物 农田 养蜂 蜜蜂 神秘 tc4 crops bee thaum".contains(q);
+                case "ORESIM":
+                    return "矿脉 挖矿 油田 种子 反推 透视 esp ore vein oil seed".contains(q);
+                case "TINKERS":
+                    return "匠魂 工具 冶炼 部件 tic tinker".contains(q);
+                case "WORLD":
+                    return "世界 投影 拆除 寻路 扳手 baritone world projection demolish".contains(q);
+                default:
+                    return false;
+            }
+        }
+    }
+
     public static String formatStorageFilterMode(StorageAccessConfig.StorageFilterMode mode) {
         return Labels.formatStorageFilterMode(mode);
     }
@@ -3071,16 +3698,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     private static String formatAiRoleLabel(AiChatLog.Role role) {
         return Labels.formatAiRoleLabel(role);
-    }
-
-    private static void flattenTreeNodes(RecipeTreeNode node, int depth, List<Object[]> out) {
-        if (node == null || out.size() > 240) return;
-        out.add(new Object[] { node, Integer.valueOf(depth) });
-        if (node.children != null) {
-            for (RecipeTreeNode ch : node.children) {
-                flattenTreeNodes(ch, depth + 1, out);
-            }
-        }
     }
 
     private void openBuilderScreenForRegionDraft() {
@@ -3120,7 +3737,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
     @Override
     protected void mouseClickMove(int mouseX, int mouseY, int clickedMouseButton, long timeSinceLastClick) {
         UiScaleFrame.update(this.mc);
-        ui.handleMouseDragged(UiScaleFrame.fromMcGuiX(mouseX, this.width));
+        ui.handleMouseDragged(
+                UiScaleFrame.fromMcGuiX(mouseX, this.width),
+                UiScaleFrame.fromMcGuiY(mouseY, this.height));
         super.mouseClickMove(mouseX, mouseY, clickedMouseButton, timeSinceLastClick);
     }
 
@@ -3144,7 +3763,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 int vmx = UiScaleFrame.fromMcGuiX(mcMx, this.width);
                 int vmy = UiScaleFrame.fromMcGuiY(mcMy, this.height);
                 if (!ui.handleMouseWheel(vmx, vmy, wheel) && isPointInRtsPanel(mcMx, mcMy)) {
-                    stageScroll = Math.max(0, stageScroll - (wheel > 0 ? 1 : -1));
+                    stageScroll = Math.max(0, stageScroll + LiquidWidgets.computeWheelRowDelta(wheel, isShiftKeyDown()));
                 }
             }
         }
@@ -3158,14 +3777,34 @@ public final class LiquidCommanderScreen extends GuiContainer {
             return;
         }
         if (ui.handleKeyTyped(typedChar, keyCode)) return;
+
+        int invKeyCode = (this.mc != null && this.mc.gameSettings != null && this.mc.gameSettings.keyBindInventory != null)
+                ? this.mc.gameSettings.keyBindInventory.getKeyCode() : 0;
+        NeiBridge.KeyRoutingPolicy.KeyAction keyAct = NeiBridge.KeyRoutingPolicy.resolveCommanderKey(
+                keyCode,
+                invKeyCode,
+                NeiBridge.isAnyTextFieldFocused(),
+                ui.hasFocusedInput(),
+                ui.isPopupOpen(),
+                overlays.isOpen());
+        switch (keyAct) {
+            case UNFOCUS_NEI_TEXT:
+                NeiBridge.clearNeiTextFocus();
+                return;
+            case BLOCK_CLOSE_WHILE_TYPING:
+                return;
+            case CLOSE_POPUP_OR_MODAL:
+                if (ui.handleEscape()) return;
+                if (overlays.isOpen()) { overlays.close(ui); return; }
+                return;
+            case ANIMATED_CLOSE:
+                requestAnimatedClose();
+                return;
+            default:
+                break;
+        }
         if (NeiBridge.isAnyTextFieldFocused()) {
             super.keyTyped(typedChar, keyCode);
-            return;
-        }
-        if (keyCode == Keyboard.KEY_ESCAPE) {
-            if (ui.handleEscape()) return;
-            if (overlays.isOpen()) { overlays.close(ui); return; }
-            requestAnimatedClose();
             return;
         }
         if (overlays.isOpen()) return;
@@ -3179,7 +3818,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int stopKeyCode = com.gtnhrts.client.RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
         if (stopKeyCode != 0 && keyCode == stopKeyCode && !isCtrlKeyDown()) {
             if (isShiftKeyDown()) {
-                RtsUiApi.get().stopAll(false);
+                RtsUiApi.get().stopAll(true);
                 MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已强制停止", "err");
                 showToast("已触发一键急停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]");
             } else {

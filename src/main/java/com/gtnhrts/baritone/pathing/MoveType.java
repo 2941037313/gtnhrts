@@ -182,8 +182,10 @@ public enum MoveType {
     private static void evalDiagonal(IWorldView world, int x, int y, int z, int dx, int dz, MoveResult out) {
         int nx = x + dx;
         int nz = z + dz;
-        if (!world.isLoaded(nx, nz)) return;
-        if (!world.canWalkOn(nx, y - 1, nz) || world.isDangerous(nx, y - 1, nz)) return;
+        if (!world.isLoaded(nx, nz) || !world.isLoaded(x + dx, z) || !world.isLoaded(x, z + dz)) return;
+        if (world.isDangerous(nx, y - 1, nz)) return;
+        boolean supported = world.canWalkOn(nx, y - 1, nz);
+        if (!supported && !world.canFlyOrJetpack()) return;
         if (!world.canWalkThrough(nx, y, nz) || !world.canWalkThrough(nx, y + 1, nz)) return;
         if (world.isDangerous(nx, y, nz) || world.isDangerous(nx, y + 1, nz)) return;
 
@@ -196,10 +198,17 @@ public enum MoveType {
                 && !world.isDangerous(x, y - 1, z + dz);
         if (!sideA || !sideB) return;
 
-        double step = (world.isWater(x, y, z) || world.isWater(nx, y, nz))
-                ? ActionCosts.WALK_ONE_IN_WATER_COST
-                : (world.allowSprint() ? ActionCosts.SPRINT_ONE_BLOCK_COST : ActionCosts.WALK_ONE_BLOCK_COST);
-        double farmlandPenalty = world.isFarmland(nx, y - 1, nz) ? 6.0 : 0.0;
+        double speedDiv = Math.max(0.5D, world.movementSpeedMultiplier());
+        double step;
+        double farmlandPenalty = 0.0;
+        if (supported) {
+            step = (world.isWater(x, y, z) || world.isWater(nx, y, nz))
+                    ? ActionCosts.WALK_ONE_IN_WATER_COST
+                    : ((world.allowSprint() ? ActionCosts.SPRINT_ONE_BLOCK_COST : ActionCosts.WALK_ONE_BLOCK_COST) / speedDiv);
+            farmlandPenalty = world.isFarmland(nx, y - 1, nz) ? 6.0 : 0.0;
+        } else {
+            step = (ActionCosts.SPRINT_ONE_BLOCK_COST * 1.15D) / speedDiv;
+        }
 
         out.x = nx;
         out.y = y;

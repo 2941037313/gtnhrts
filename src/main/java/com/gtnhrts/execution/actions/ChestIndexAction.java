@@ -59,8 +59,8 @@ public final class ChestIndexAction {
          */
         public static double travelScore(BlockPos3 from, BlockPos3 to) {
             if (to == null) return Double.MAX_VALUE;
-            if (WorldStation.AE2_WIRELESS_POS.equals(to)) return 0.0D;
-            if (from == null) return 0.0D;
+            if (WorldStation.isZeroWalkVirtualStorage(to)) return 0.0D;
+            if (from == null || WorldStation.isZeroWalkVirtualStorage(from)) return 0.0D;
             double dx = (double) to.x - (double) from.x;
             double dy = (double) to.y - (double) from.y;
             double dz = (double) to.z - (double) from.z;
@@ -98,7 +98,7 @@ public final class ChestIndexAction {
                 BlockPos3 pos = candidates.get(i);
                 if (pos == null) continue;
                 int tier;
-                if (WorldStation.AE2_WIRELESS_POS.equals(pos)) {
+                if (WorldStation.isZeroWalkVirtualStorage(pos)) {
                     tier = 0;
                 } else if (hasPriority && priorityPositions.contains(pos)) {
                     tier = 1;
@@ -106,7 +106,9 @@ public final class ChestIndexAction {
                     tier = 2;
                 }
                 if (tier > bestTier) continue;
-                double score = (tier == 0) ? 0.0D : travelScore(currentPos, pos);
+                double score = (tier == 0)
+                        ? (WorldStation.AE2_WIRELESS_POS.equals(pos) ? -1.0D : 0.0D)
+                        : travelScore(currentPos, pos);
                 if (tier < bestTier
                         || score < bestScore - 1.0E-9D
                         || (Math.abs(score - bestScore) <= 1.0E-9D && compareCoords(pos, bestPos) < 0)) {
@@ -141,7 +143,7 @@ public final class ChestIndexAction {
                 if (idx < 0) break;
                 BlockPos3 next = remaining.remove(idx);
                 ordered.add(next);
-                if (!WorldStation.AE2_WIRELESS_POS.equals(next)) {
+                if (!WorldStation.isZeroWalkVirtualStorage(next)) {
                     cur = next;
                 }
             }
@@ -177,7 +179,7 @@ public final class ChestIndexAction {
                 if (idx < 0) break;
                 WorldStation next = remaining.remove(idx);
                 ordered.add(next);
-                if (!WorldStation.AE2_WIRELESS_POS.equals(next.pos)) {
+                if (!WorldStation.isZeroWalkVirtualStorage(next.pos)) {
                     cur = next.pos;
                 }
             }
@@ -217,10 +219,45 @@ public final class ChestIndexAction {
     private int totalTicks;
     private boolean done;
 
-    // GTNH FindIt (Y-key) targeted search phase
+    /**
+     * Pure-Java headless-testable multi-item FindIt progression policy:
+     * sequentially selects every still-missing non-fluid item in {@code missingHints} before falling back
+     * to a blind base-wide chest sweep.
+     */
+    public static final class MultiItemFindItPolicy {
+        private MultiItemFindItPolicy() {}
+
+        public static boolean hasHintInStock(Map<ItemKey, Integer> stock, ItemKey hint) {
+            if (stock == null || stock.isEmpty() || hint == null) return false;
+            for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0
+                        && e.getKey().matches(hint)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static int selectNextMissingHintIndex(List<ItemKey> missingHints,
+                                                     int startIdx,
+                                                     Map<ItemKey, Integer> currentStock) {
+            if (missingHints == null || missingHints.isEmpty()) return -1;
+            for (int i = Math.max(0, startIdx); i < missingHints.size(); i++) {
+                ItemKey hint = missingHints.get(i);
+                if (hint == null || hint.isFluid() || hint.isSmelteryFluid()) continue;
+                if (hasHintInStock(currentStock, hint)) continue;
+                return i;
+            }
+            return -1;
+        }
+    }
+
+    // GTNH FindIt (Y-key) targeted search phase across ALL missing non-fluid hints
     private boolean findItPhaseDone;
     private boolean findItRequestSent;
     private int findItWaitTicks;
+    private int nextFindItHintIdx;
+    private boolean anyFindItHitFound;
     private final Set<BlockPos3> forceRefreshPositions = new HashSet<>();
     private final Set<BlockPos3> findItPriorityPositions = new HashSet<>();
 
@@ -255,9 +292,21 @@ public final class ChestIndexAction {
     private boolean shouldRunFindItPhase() {
         if (!FindItBridge.isAvailable() || missingHints.isEmpty()) return false;
         for (ItemKey k : missingHints) {
-            if (k != null && !k.isFluid()) return true;
+            if (k != null && !k.isFluid() && !k.isSmelteryFluid()) return true;
         }
         return false;
+    }
+
+    private boolean hasRemainingFindItHints(Minecraft mc) {
+        if (!FindItBridge.isAvailable() || nextFindItHintIdx >= missingHints.size()) return false;
+        Map<ItemKey, Integer> stock = (mc != null && mc.thePlayer != null)
+                ? StationRegistry.get().collectAvailableStock(mc.thePlayer)
+                : Collections.emptyMap();
+        return MultiItemFindItPolicy.selectNextMissingHintIndex(missingHints, nextFindItHintIdx, stock) >= 0;
+    }
+
+    public int getNextFindItHintIdx() {
+        return nextFindItHintIdx;
     }
 
     public boolean isDone() {
@@ -293,13 +342,15 @@ public final class ChestIndexAction {
             return;
         }
         totalTicks++;
-        int maxTicks = Math.max(400, Math.max(initialTotalCount, visitedCount + remainingQueue.size() + 1) * 140 + 120);
+        int maxTicks = Math.max(400,
+                Math.max(initialTotalCount, visitedCount + remainingQueue.size() + 1) * 140
+                        + 120 + missingHints.size() * 25);
         if (totalTicks > maxTicks) {
             cancel(mc);
             return;
         }
 
-        // Phase 0: Optional GTNH FindIt (Y-key) pinpoint query for missing materials
+        // Phase 0: Optional GTNH FindIt (Y-key) pinpoint query across ALL still-missing non-fluid items
         if (!findItPhaseDone) {
             tickFindItPhase(mc);
             return;
@@ -308,6 +359,12 @@ public final class ChestIndexAction {
         // Dynamically pick the nearest unvisited container from the player's LIVE current feet!
         if (activeTarget == null) {
             pruneAlreadyCachedFromRemaining();
+            // Before falling back to any blind non-priority chest, query FindIt for the next still-missing hint!
+            if (findItPriorityPositions.isEmpty() && !hasZeroWalkInRemainingQueue() && hasRemainingFindItHints(mc)) {
+                findItPhaseDone = false;
+                tickFindItPhase(mc);
+                return;
+            }
             if (remainingQueue.isEmpty()) {
                 StationRegistry.get().flushStorageCacheIfNeeded(true);
                 done = true;
@@ -330,14 +387,19 @@ public final class ChestIndexAction {
             return;
         }
 
-        // Special fast path: in-place pure-client AE2 Wireless Terminal sync (ZERO walking!)
+        // Special fast path: in-place pure-client AE2 Wireless Terminal or carried/worn Backpack sync (ZERO walking!)
         if (StationRegistry.AE2_WIRELESS_POS.equals(target.pos)) {
             tickWirelessTerminalIndex(mc);
             return;
         }
+        if (WorldStation.isVirtualBackpackPos(target.pos)) {
+            tickVirtualBackpackIndex(mc, target.pos);
+            return;
+        }
 
         if (currentOpen == null) {
-            currentOpen = new WalkAndOpenAction(target.pos, target.displayName);
+            BlockPos3 nextHint = peekNextPhysicalTargetPos(target.pos);
+            currentOpen = new WalkAndOpenAction(target.pos, target.displayName, nextHint);
             holdTicks = 0;
             ae2RepoStableTicks = 0;
             ae2LastRepoSize = -1;
@@ -392,41 +454,73 @@ public final class ChestIndexAction {
         }
     }
 
+    private boolean hasZeroWalkInRemainingQueue() {
+        for (WorldStation ws : remainingQueue) {
+            if (ws != null && WorldStation.isZeroWalkVirtualStorage(ws.pos)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void pruneAlreadyCachedFromRemaining() {
         remainingQueue.removeIf(ws -> ws == null
                 || (!forceRefreshPositions.contains(ws.pos) && StationRegistry.get().hasCachedStorage(ws.pos)));
     }
 
+    private BlockPos3 peekNextPhysicalTargetPos(BlockPos3 afterPos) {
+        if (remainingQueue.isEmpty()) return null;
+        int nextIdx = Routing.pickNearestStationIndex(remainingQueue, afterPos, findItPriorityPositions);
+        if (nextIdx < 0 || nextIdx >= remainingQueue.size()) return null;
+        WorldStation ws = remainingQueue.get(nextIdx);
+        return (ws != null && !WorldStation.isZeroWalkVirtualStorage(ws.pos)) ? ws.pos : null;
+    }
+
     private void tickFindItPhase(Minecraft mc) {
         if (!findItRequestSent) {
-            // Check whether any non-AE2 chest exists nearby or we are doing stale-cache lookup
+            // Check whether any physical chest exists nearby or we are doing stale-cache lookup
             BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
             int rad = FindItBridge.getSearchRadius();
             double radSq = (double) (rad + 2) * (rad + 2);
             boolean anyNearbyChest = findItStaleLookupOnly;
             if (!anyNearbyChest) {
                 for (WorldStation ws : remainingQueue) {
-                    if (!StationRegistry.AE2_WIRELESS_POS.equals(ws.pos) && ws.pos.distSq(feet) <= radSq) {
+                    if (!WorldStation.isZeroWalkVirtualStorage(ws.pos) && ws.pos.distSq(feet) <= radSq) {
                         anyNearbyChest = true;
                         break;
                     }
                 }
             }
             if (!anyNearbyChest) {
+                nextFindItHintIdx = missingHints.size();
                 findItPhaseDone = true;
                 return;
             }
-            ItemStack queryStack = null;
-            for (ItemKey k : missingHints) {
-                if (k == null || k.isFluid()) continue;
-                ItemStack st = ItemKeyAdapter.toStack(k);
-                if (st != null && st.getItem() != null) {
-                    queryStack = st;
-                    break;
+
+            Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+            int hintIdx = MultiItemFindItPolicy.selectNextMissingHintIndex(missingHints, nextFindItHintIdx, stock);
+            if (hintIdx < 0) {
+                nextFindItHintIdx = missingHints.size();
+                if (findItStaleLookupOnly && !anyFindItHitFound && findItPriorityPositions.isEmpty()) {
+                    remainingQueue.clear();
                 }
-            }
-            if (queryStack == null || !FindItBridge.requestFindItem(queryStack)) {
                 findItPhaseDone = true;
+                return;
+            }
+            nextFindItHintIdx = hintIdx;
+
+            // Respect FindIt's 650ms request cooldown cleanly before sending the next sequential item query
+            if (FindItBridge.isOnCooldown()) {
+                return;
+            }
+
+            ItemStack queryStack = ItemKeyAdapter.toStack(missingHints.get(hintIdx));
+            nextFindItHintIdx = hintIdx + 1;
+            if (queryStack == null || queryStack.getItem() == null) {
+                return;
+            }
+            FindItBridge.clearHighlightedPositions();
+            if (!FindItBridge.requestFindItem(queryStack)) {
                 return;
             }
             findItRequestSent = true;
@@ -435,18 +529,30 @@ public final class ChestIndexAction {
         }
 
         findItWaitTicks++;
-        if (findItWaitTicks < 8) {
+        List<BlockPos3> hits = FindItBridge.getHighlightedPositions();
+        if (findItWaitTicks < 8 && hits.isEmpty()) {
             return;
         }
 
-        List<BlockPos3> hits = FindItBridge.getHighlightedPositions();
+        findItRequestSent = false;
+        findItWaitTicks = 0;
         if (!hits.isEmpty()) {
+            anyFindItHitFound = true;
             applyFindItPrioritization(mc, hits);
-        } else if (findItStaleLookupOnly) {
-            // Targeted FindIt lookup returned zero hits -> do NOT wander to uncached chests!
-            remainingQueue.clear();
+            // Visit newly highlighted priority chest(s) now; if later hints are still missing after priority chests
+            // are read, tick() automatically resumes FindIt for nextFindItHintIdx before any blind chest sweep!
+            findItPhaseDone = true;
+            return;
         }
-        findItPhaseDone = true;
+
+        // Zero hits for this hint -> stay in FindIt phase to query the next missing hint sequentially!
+        if (!hasRemainingFindItHints(mc)) {
+            if (findItStaleLookupOnly && !anyFindItHitFound && findItPriorityPositions.isEmpty()) {
+                // Targeted FindIt lookup across ALL missing hints returned zero hits -> do NOT wander to uncached chests!
+                remainingQueue.clear();
+            }
+            findItPhaseDone = true;
+        }
     }
 
     private void applyFindItPrioritization(Minecraft mc, List<BlockPos3> hits) {
@@ -454,15 +560,17 @@ public final class ChestIndexAction {
         List<WorldStation> prioritized = new ArrayList<>();
         List<WorldStation> remaining = new ArrayList<>();
 
-        // Keep AE2_WIRELESS_POS first if it was queued (zero walking!)
+        // Keep zero-walk virtual storages + previously found priority chests + new FindIt hits prioritized!
         for (WorldStation ws : remainingQueue) {
-            if (StationRegistry.AE2_WIRELESS_POS.equals(ws.pos)) {
+            if (WorldStation.isZeroWalkVirtualStorage(ws.pos)) {
                 prioritized.add(ws);
             } else if (hitSet.contains(ws.pos)) {
                 prioritized.add(ws);
                 findItPriorityPositions.add(ws.pos);
                 forceRefreshPositions.add(ws.pos);
                 hitSet.remove(ws.pos);
+            } else if (findItPriorityPositions.contains(ws.pos)) {
+                prioritized.add(ws);
             } else {
                 remaining.add(ws);
             }
@@ -554,6 +662,54 @@ public final class ChestIndexAction {
         int res = UnifiedStorageBridge.tryOpenPlayerWirelessTerminal(mc);
         if (res < 0) {
             forceRefreshPositions.remove(StationRegistry.AE2_WIRELESS_POS);
+            advanceNext();
+            return;
+        }
+        if (res > 0) {
+            HeadlessContainerHelper.markAutoContainerOpenRequested();
+        }
+        wirelessRetries++;
+        wirelessCooldownTicks = (res == 0) ? 3 : 12;
+    }
+
+    private void tickVirtualBackpackIndex(Minecraft mc, BlockPos3 vpos) {
+        Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+        if (open != null) {
+            holdTicks++;
+            if (holdTicks >= 4) {
+                StationRegistry.get().recordOpenStorageContainer(vpos, open);
+                StationRegistry.get().flushStorageCacheIfNeeded(true);
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
+                forceRefreshPositions.remove(vpos);
+                if (shouldExitEarlyAfterCacheUpdate(mc)) {
+                    done = true;
+                    return;
+                }
+                advanceNext();
+            }
+            return;
+        }
+        if (!wirelessOpening) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            wirelessOpening = true;
+            wirelessRetries = 0;
+            wirelessCooldownTicks = 0;
+            holdTicks = 0;
+        }
+        if (wirelessCooldownTicks > 0) {
+            wirelessCooldownTicks--;
+            return;
+        }
+        if (wirelessRetries >= 6) {
+            HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
+            forceRefreshPositions.remove(vpos);
+            advanceNext();
+            return;
+        }
+        int res = com.gtnhrts.compat.BackpackStorageBridge.tryOpenVirtualBackpack(mc, vpos);
+        if (res < 0) {
+            forceRefreshPositions.remove(vpos);
             advanceNext();
             return;
         }

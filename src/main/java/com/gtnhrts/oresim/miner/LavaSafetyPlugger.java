@@ -2,9 +2,11 @@ package com.gtnhrts.oresim.miner;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.baritone.api.Rotation;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.baritone.control.InputOverrideHandler.AimHit;
 import com.gtnhrts.baritone.control.InputOverrideHandler.Input;
+import com.gtnhrts.execution.HeadlessContainerHelper;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockFalling;
 import net.minecraft.block.material.Material;
@@ -13,6 +15,8 @@ import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.init.Blocks;
 import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.MovingObjectPosition;
+import net.minecraft.util.Vec3;
 import net.minecraft.world.World;
 
 /**
@@ -66,18 +70,30 @@ public final class LavaSafetyPlugger {
         }
 
         boolean urgentRetreat = lavaPos.distSq(feet) <= 2.25D || player.isBurning() || player.handleLavaMovement();
+        Rotation retreatRot = computeHorizontalLookTowardLava(player, lavaPos);
+
         if (fillerSlot >= 0 && plugCooldownTicks == 0) {
             AimHit placeAim = findPlugPlacementAim(mc, world, lavaPos);
             if (placeAim != null) {
                 player.inventory.currentItem = fillerSlot;
+                if (mc.playerController != null) {
+                    mc.playerController.updateController();
+                }
                 if (input != null) {
                     input.clearAllKeys();
-                    input.setLookTarget(placeAim.rotation, false);
+                    input.setLookTarget(urgentRetreat ? retreatRot : placeAim.rotation, false);
                     if (urgentRetreat) {
+                        player.rotationYaw = retreatRot.yaw;
+                        player.rotationPitch = retreatRot.pitch;
                         input.setInput(Input.MOVE_BACK, true);
                         input.setInput(Input.JUMP, true);
                     }
+                    input.tick(mc, true);
                     input.rightClickBlockNow(mc, placeAim);
+                    if (urgentRetreat) {
+                        player.rotationYaw = retreatRot.yaw;
+                        player.rotationPitch = retreatRot.pitch;
+                    }
                 }
                 plugCooldownTicks = 2;
                 GtnhRtsMod.LOG.info("[LavaGuard] Instant-plugged exposed lava @{} with hotbar slot {}", lavaPos, fillerSlot);
@@ -86,13 +102,29 @@ public final class LavaSafetyPlugger {
         }
 
         if (urgentRetreat && input != null) {
-            // Even without filler blocks, immediately step backward away from lava!
+            // Aim horizontally toward lavaPos first so MOVE_BACK always steps strictly AWAY from lava!
             input.clearAllKeys();
+            input.setLookTarget(retreatRot, false);
+            player.rotationYaw = retreatRot.yaw;
+            player.rotationPitch = retreatRot.pitch;
             input.setInput(Input.MOVE_BACK, true);
             input.setInput(Input.JUMP, true);
+            input.tick(mc, true);
             return true;
         }
         return false;
+    }
+
+    private static Rotation computeHorizontalLookTowardLava(EntityPlayerSP player, BlockPos3 lavaPos) {
+        Vec3 eye = InputOverrideHandler.getEyePosition(player);
+        double tx = lavaPos.x + 0.5D;
+        double tz = lavaPos.z + 0.5D;
+        double dx = tx - eye.xCoord;
+        double dz = tz - eye.zCoord;
+        if (dx * dx + dz * dz < 1e-6D) {
+            return new Rotation(player.rotationYaw, 0.0F);
+        }
+        return Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, tx, eye.yCoord, tz);
     }
 
     /** Finds the closest exposed lava block (preferring lava source blocks &amp; blocks directly touching air). */
@@ -136,7 +168,7 @@ public final class LavaSafetyPlugger {
     private static AimHit findPlugPlacementAim(Minecraft mc, World world, BlockPos3 lavaPos) {
         if (mc == null || mc.thePlayer == null || world == null || lavaPos == null) return null;
         double reach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
-        net.minecraft.util.Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+        Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
 
         // Priority order: floor directly under lava first (side 1 = UP), then 4 horizontal walls, then ceiling (side 0 = DOWN)
         // Each entry: {dx, dy, dz, requiredSideHitOnSupportFacingIntoLava}
@@ -148,6 +180,13 @@ public final class LavaSafetyPlugger {
                 {0, 0, -1, 3},
                 {0, 1, 0, 0}
         };
+        double[][] faceSamples = {
+                {0.0D, 0.0D},
+                {0.0D, 0.38D},
+                {0.0D, -0.35D},
+                {0.32D, 0.25D},
+                {-0.32D, 0.25D}
+        };
         for (int[] c : candidates) {
             int sx = lavaPos.x + c[0];
             int sy = lavaPos.y + c[1];
@@ -157,29 +196,39 @@ public final class LavaSafetyPlugger {
             Block sb = world.getBlock(sx, sy, sz);
             if (sb == null || sb == Blocks.air || !sb.getMaterial().isSolid()) continue;
 
-            // Compute exact face center on support facing INTO lavaPos
-            double fx = sx + 0.5D - c[0] * 0.49D;
-            double fy = sy + 0.5D - c[1] * 0.49D;
-            double fz = sz + 0.5D - c[2] * 0.49D;
-            double dx = fx - eye.xCoord;
-            double dy = fy - eye.yCoord;
-            double dz = fz - eye.zCoord;
-            if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+            for (double[] uv : faceSamples) {
+                double fx = sx + 0.5D - c[0] * 0.49D;
+                double fy = sy + 0.5D - c[1] * 0.49D;
+                double fz = sz + 0.5D - c[2] * 0.49D;
+                if (c[1] != 0) {
+                    fx += uv[0];
+                    fz += uv[1];
+                } else if (c[0] != 0) {
+                    fz += uv[0];
+                    fy += uv[1];
+                } else {
+                    fx += uv[0];
+                    fy += uv[1];
+                }
+                double dx = fx - eye.xCoord;
+                double dy = fy - eye.yCoord;
+                double dz = fz - eye.zCoord;
+                if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
 
-            com.gtnhrts.baritone.api.Rotation rot = com.gtnhrts.baritone.api.Rotation.lookAt(
-                    eye.xCoord, eye.yCoord, eye.zCoord, fx, fy, fz);
-            net.minecraft.util.MovingObjectPosition hit = InputOverrideHandler.rayTraceFromPlayer(mc, rot, reach);
-            if (hit != null && hit.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK
-                    && hit.blockX == sx && hit.blockY == sy && hit.blockZ == sz
-                    && hit.sideHit == reqSide) {
-                return new AimHit(rot, hit);
-            }
-            // Fallback: even if lava fluid sits along line of sight, construct exact hit on the required face
-            // (vanilla rayTraceBlocks(start, end, false) ignores liquids, so this handles thin-edge angles cleanly!)
-            if (hit == null || (hit.blockX == sx && hit.blockY == sy && hit.blockZ == sz)) {
-                net.minecraft.util.MovingObjectPosition directHit = new net.minecraft.util.MovingObjectPosition(
-                        sx, sy, sz, reqSide, net.minecraft.util.Vec3.createVectorHelper(fx, fy, fz));
-                return new AimHit(rot, directHit);
+                Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, fx, fy, fz);
+                MovingObjectPosition hit = InputOverrideHandler.rayTraceFromPlayer(mc, rot, reach);
+                if (hit != null && hit.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK
+                        && hit.blockX == sx && hit.blockY == sy && hit.blockZ == sz
+                        && hit.sideHit == reqSide) {
+                    return new AimHit(rot, hit);
+                }
+                // Liquid-only / grazing-edge fallback ONLY when no solid block obstructed the ray (hit == null);
+                // NEVER fabricate a hit through a front-hit solid wall!
+                if (hit == null) {
+                    MovingObjectPosition directHit = new MovingObjectPosition(
+                            sx, sy, sz, reqSide, Vec3.createVectorHelper(fx, fy, fz));
+                    return new AimHit(rot, directHit);
+                }
             }
         }
         return null;
@@ -199,14 +248,24 @@ public final class LavaSafetyPlugger {
     }
 
     private static int pullFillerToHotbar(Minecraft mc, EntityPlayerSP player) {
-        if (player == null || player.inventoryContainer == null || mc.playerController == null) return -1;
+        if (mc == null || player == null || player.inventory == null || mc.playerController == null) return -1;
+        int preferredIdx = -1;
+        int fallbackIdx = -1;
         for (int i = 9; i < 36; i++) {
-            ItemStack st = player.inventory.mainInventory[i];
-            if (fillerRank(st) > 0) {
-                // Swap main inventory slot i with hotbar slot 8 via vanilla hotbar-swap click
-                mc.playerController.windowClick(player.inventoryContainer.windowId, i, 8, 2, player);
-                return 8;
+            int rank = fillerRank(player.inventory.mainInventory[i]);
+            if (rank == 2) {
+                preferredIdx = i;
+                break;
             }
+            if (rank == 1 && fallbackIdx < 0) {
+                fallbackIdx = i;
+            }
+        }
+        int chosenIdx = preferredIdx >= 0 ? preferredIdx : fallbackIdx;
+        if (chosenIdx < 0) return -1;
+        if (HeadlessContainerHelper.swapMainInventoryToHotbar(mc, chosenIdx, 8)
+                || fillerRank(player.inventory.mainInventory[8]) > 0) {
+            return 8;
         }
         return -1;
     }

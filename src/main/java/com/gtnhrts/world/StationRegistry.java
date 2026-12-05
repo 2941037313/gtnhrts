@@ -12,6 +12,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockWorkbench;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.IInventory;
@@ -71,16 +72,18 @@ public final class StationRegistry {
     private static final long STOCK_CACHE_TTL_MS = 250L;
     private int storageRevision = 0;
     private Map<ItemKey, Integer> cachedAvailableStock;
+    private Map<ItemKey, Integer> cachedAvailableStockReadOnly;
     private long cachedAvailableStockAtMs;
     private int cachedStockStorageRev = -1;
     private int cachedStockInvFingerprint = 0;
-    private int cachedStockAccessHash = 0;
+    private int cachedStockAccessRev = -1;
     private int cachedStockFeetCellX = Integer.MIN_VALUE;
     private int cachedStockFeetCellZ = Integer.MIN_VALUE;
 
     private void bumpStorageRevision() {
         storageRevision++;
         cachedAvailableStock = null;
+        cachedAvailableStockReadOnly = null;
     }
 
     public GtMachineInspector.PowerBudget getLastPowerBudget() {
@@ -145,14 +148,18 @@ public final class StationRegistry {
             clear();
             lastDimension = dim;
             lastWorldKey = worldKey;
-            StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots);
+            StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots, storageLastUpdatedMs);
             PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
             com.gtnhrts.lines.ProductionLineStore.get().ensureLoadedFor(worldKey, dim);
             com.gtnhrts.crops.CropsFarmZoneStore.get().loadForWorld(worldKey, dim);
             BlockPos3 feet = currentPlayerFeet();
             // Register virtual station entries for cached positions so stock is immediately usable
-            for (BlockPos3 cachedPos : storageContents.keySet()) {
+            for (BlockPos3 cachedPos : new ArrayList<>(storageContents.keySet())) {
+                if (WorldStation.isVirtualBackpackPos(cachedPos)) {
+                    // Live carried/worn backpacks are refreshed directly from player slots below
+                    continue;
+                }
                 if (AE2_WIRELESS_POS.equals(cachedPos)) {
                     if (mc.thePlayer != null && com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
                         WorldStation ws = WorldStation.storage(AE2_WIRELESS_POS, "AE2 无线终端");
@@ -168,6 +175,9 @@ public final class StationRegistry {
                         stations.putIfAbsent(cachedPos, ws);
                     }
                 }
+            }
+            if (mc.thePlayer != null) {
+                refreshVirtualCarriedBackpacks(mc.thePlayer);
             }
             bumpStorageRevision();
         }
@@ -284,9 +294,7 @@ public final class StationRegistry {
     }
 
     public static double effectiveStorageDistSq(BlockPos3 pos, BlockPos3 origin) {
-        if (pos == null || origin == null) return Double.MAX_VALUE;
-        if (AE2_WIRELESS_POS.equals(pos)) return 0.0;
-        return pos.distSq(origin);
+        return WorldStation.effectiveStorageDistSq(pos, origin);
     }
 
     public WorldStation getStationAt(BlockPos3 pos) {
@@ -382,7 +390,7 @@ public final class StationRegistry {
             clear();
             lastDimension = dim;
             lastWorldKey = worldKey;
-            StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots);
+            StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots, storageLastUpdatedMs);
             PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
         } else {
@@ -391,7 +399,7 @@ public final class StationRegistry {
             // world block instead of blindly deleting them whenever the player walks 25+ blocks away!
             List<WorldStation> preservedNonTe = new ArrayList<>();
             for (WorldStation existing : allDiscoveredStations.values()) {
-                if (existing == null || AE2_WIRELESS_POS.equals(existing.pos)) continue;
+                if (existing == null || WorldStation.isZeroWalkVirtualStorage(existing.pos)) continue;
                 if (existing.type != StationType.CRAFTING_STATION
                         && existing.type != StationType.CAULDRON
                         && existing.type != StationType.WATER_SOURCE) {
@@ -412,9 +420,9 @@ public final class StationRegistry {
             // Large-base / multiplayer server persistence (#76):
             // Only prune stations inside currently loaded chunks within scan radius, keeping distant remembered
             // stations across a 200+ block base intact until the player returns to that chunk!
-            stations.keySet().removeIf(p -> !AE2_WIRELESS_POS.equals(p) && p.distSq(feet) <= scanRadiusSq
+            stations.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p) && p.distSq(feet) <= scanRadiusSq
                     && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4));
-            allDiscoveredStations.keySet().removeIf(p -> !AE2_WIRELESS_POS.equals(p) && p.distSq(feet) <= scanRadiusSq
+            allDiscoveredStations.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p) && p.distSq(feet) <= scanRadiusSq
                     && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4));
             PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
@@ -591,7 +599,7 @@ public final class StationRegistry {
 
         // Prune stale storage cache entries ONLY inside currently loaded chunks whose blocks are confirmed gone
         // (keep chests merely outside current radius/whitelist/blacklist so toggling modes is instant!)
-        storageContents.keySet().removeIf(p -> !AE2_WIRELESS_POS.equals(p)
+        storageContents.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p)
                 && p.distSq(feet) <= scanRadiusSq
                 && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4)
                 && !allDiscoveredStations.containsKey(p));
@@ -662,13 +670,13 @@ public final class StationRegistry {
                         clear();
                         lastDimension = dim;
                         lastWorldKey = worldKey;
-                        StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots);
+                        StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots, storageLastUpdatedMs);
                         PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
                         StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
                     } else {
                         List<WorldStation> preservedNonTe = new ArrayList<>();
                         for (WorldStation existing : allDiscoveredStations.values()) {
-                            if (existing == null || AE2_WIRELESS_POS.equals(existing.pos)) continue;
+                            if (existing == null || WorldStation.isZeroWalkVirtualStorage(existing.pos)) continue;
                             if (existing.type != StationType.CRAFTING_STATION
                                     && existing.type != StationType.CAULDRON
                                     && existing.type != StationType.WATER_SOURCE) {
@@ -686,9 +694,9 @@ public final class StationRegistry {
                                 }
                             }
                         }
-                        stations.keySet().removeIf(p -> !AE2_WIRELESS_POS.equals(p) && p.distSq(feet) <= scanRadiusSq
+                        stations.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p) && p.distSq(feet) <= scanRadiusSq
                                 && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4));
-                        allDiscoveredStations.keySet().removeIf(p -> !AE2_WIRELESS_POS.equals(p) && p.distSq(feet) <= scanRadiusSq
+                        allDiscoveredStations.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p) && p.distSq(feet) <= scanRadiusSq
                                 && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4));
                         PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
                         StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
@@ -713,6 +721,7 @@ public final class StationRegistry {
                         allDiscoveredStations.remove(AE2_WIRELESS_POS);
                         storageContents.remove(AE2_WIRELESS_POS);
                     }
+                    refreshVirtualCarriedBackpacks(player);
 
                     int side = chunkRad * 2 + 1;
                     chunkCoords = new int[side * side * 2];
@@ -724,7 +733,7 @@ public final class StationRegistry {
                         }
                     }
 
-                    int blockRadXZ = Math.min(radius, 24);
+                    int blockRadXZ = Math.min(radius, 40);
                     int blockRadY = 10;
                     minY = Math.max(1, feet.y - blockRadY);
                     maxY = Math.min(254, feet.y + blockRadY);
@@ -959,7 +968,7 @@ public final class StationRegistry {
         if (!force && now - lastCacheSaveMs < 3000L) return;
         lastCacheSaveMs = now;
         cacheDirty = false;
-        StorageCacheStore.save(lastWorldKey, lastDimension, storageContents, storageFreeSlots);
+        StorageCacheStore.save(lastWorldKey, lastDimension, storageContents, storageFreeSlots, storageLastUpdatedMs);
     }
 
     private WorldStation classifyTileEntity(World world, TileEntity te, BlockPos3 pos) {
@@ -1330,6 +1339,7 @@ public final class StationRegistry {
         }
         storageContents.put(pos, counts);
             storageFreeSlots.put(pos, counts.isEmpty() ? 1 : 0);
+            storageLastUpdatedMs.put(pos, System.currentTimeMillis());
             cacheDirty = true;
             return;
         }
@@ -1347,6 +1357,7 @@ public final class StationRegistry {
         }
         storageContents.put(pos, counts);
             storageFreeSlots.put(pos, 0);
+            storageLastUpdatedMs.put(pos, System.currentTimeMillis());
             cacheDirty = true;
             return;
         }
@@ -1365,6 +1376,7 @@ public final class StationRegistry {
         }
         storageContents.put(pos, counts);
             storageFreeSlots.put(pos, se == null ? 1 : 0);
+            storageLastUpdatedMs.put(pos, System.currentTimeMillis());
             cacheDirty = true;
             return;
         }
@@ -1398,6 +1410,7 @@ public final class StationRegistry {
         }
         storageContents.put(pos, counts);
                     storageFreeSlots.put(pos, freeSlots);
+                    storageLastUpdatedMs.put(pos, System.currentTimeMillis());
                     cacheDirty = true;
                     return;
                 }
@@ -1436,6 +1449,7 @@ public final class StationRegistry {
         }
         storageContents.put(pos, counts);
                         storageFreeSlots.put(pos, freeSlots);
+                        storageLastUpdatedMs.put(pos, System.currentTimeMillis());
                         cacheDirty = true;
                     }
                 }
@@ -1450,6 +1464,7 @@ public final class StationRegistry {
         initClientCompatReflection();
         if (holoTileInventoryMap == null || fCoordX == null || fNamedDataData == null) return;
         try {
+            long nowMs = System.currentTimeMillis();
             for (Map.Entry<?, ?> entry : holoTileInventoryMap.entrySet()) {
                 Object coord = entry.getKey();
                 Object namedData = entry.getValue();
@@ -1476,6 +1491,7 @@ public final class StationRegistry {
                 }
                 storageContents.put(pos, counts);
                 storageFreeSlots.put(pos, freeSlots);
+                storageLastUpdatedMs.put(pos, nowMs);
                 cacheDirty = true;
             }
         } catch (Throwable ignored) {}
@@ -1693,15 +1709,47 @@ public final class StationRegistry {
     }
 
     /**
+     * Zero-clone read-only view of player main inventory + all readable cached storage chests (250ms TTL + fingerprint).
+     * Ideal for UI/HUD stock queries that never mutate the returned map.
+     */
+    public Map<ItemKey, Integer> getAvailableStockReadOnly(InventoryPlayer inv, World world) {
+        EntityPlayerSP player = (inv != null && inv.player instanceof EntityPlayerSP) ? (EntityPlayerSP) inv.player : null;
+        if (player == null) {
+            try {
+                Minecraft mc = Minecraft.getMinecraft();
+                if (mc != null && mc.thePlayer != null && (inv == null || mc.thePlayer.inventory == inv)) {
+                    player = mc.thePlayer;
+                }
+            } catch (Throwable ignored) {}
+        }
+        ensureAvailableStockCached(player, inv, world);
+        return cachedAvailableStockReadOnly != null ? cachedAvailableStockReadOnly : Collections.<ItemKey, Integer>emptyMap();
+    }
+
+    public Map<ItemKey, Integer> getAvailableStockReadOnly(EntityPlayerSP player) {
+        return getAvailableStockReadOnly(
+                player != null ? player.inventory : null,
+                player != null ? player.worldObj : null);
+    }
+
+    /**
      * Aggregates player main inventory + all cached storage chests into one available stock map (items + fluids in cells).
-     * Uses a short-TTL (250ms) + inventory-fingerprint cache so repeated UI/HUD queries avoid re-scanning 36 player
-     * slots and hundreds of cached containers on consecutive frames.
+     * Uses a short-TTL (250ms) + inventory-fingerprint + {@link StorageAccessConfig#getRevision()} cache so repeated
+     * queries avoid re-scanning 36 player slots, formatting status strings, or iterating hundreds of containers.
      */
     public Map<ItemKey, Integer> collectAvailableStock(EntityPlayerSP player) {
+        ensureAvailableStockCached(
+                player,
+                player != null ? player.inventory : null,
+                player != null ? player.worldObj : null);
+        return cachedAvailableStock != null ? new LinkedHashMap<>(cachedAvailableStock) : new LinkedHashMap<ItemKey, Integer>();
+    }
+
+    private void ensureAvailableStockCached(EntityPlayerSP player, InventoryPlayer inv, World world) {
         BlockPos3 feet = player != null ? InputOverrideHandler.getPlayerFeet(player) : currentPlayerFeet();
         long now = System.currentTimeMillis();
-        int invFp = computeInventoryFingerprint(player);
-        int accessHash = StorageAccessConfig.get().getStatusSummary().hashCode();
+        int invFp = computeInventoryFingerprint(inv);
+        int accessRev = StorageAccessConfig.get().getRevision();
         int cellX = feet != null ? (feet.x >> 2) : 0;
         int cellZ = feet != null ? (feet.z >> 2) : 0;
 
@@ -1709,10 +1757,10 @@ public final class StationRegistry {
                 && (now - cachedAvailableStockAtMs) < STOCK_CACHE_TTL_MS
                 && cachedStockStorageRev == storageRevision
                 && cachedStockInvFingerprint == invFp
-                && cachedStockAccessHash == accessHash
+                && cachedStockAccessRev == accessRev
                 && cachedStockFeetCellX == cellX
                 && cachedStockFeetCellZ == cellZ) {
-            return new LinkedHashMap<>(cachedAvailableStock);
+            return;
         }
 
         // Refresh live client-readable carried/worn backpack contents so stock counts are always current (Bug #14)
@@ -1720,25 +1768,27 @@ public final class StationRegistry {
             refreshVirtualCarriedBackpacks(player);
         }
         Map<ItemKey, Integer> total = new LinkedHashMap<>();
-        if (player != null) {
-            for (int i = 0; i < player.inventory.mainInventory.length; i++) {
-                ItemStack st = player.inventory.mainInventory[i];
+        if (inv != null && inv.mainInventory != null) {
+            for (int i = 0; i < inv.mainInventory.length; i++) {
+                ItemStack st = inv.mainInventory[i];
                 if (st != null && st.stackSize > 0) {
                     addStackAndContainedFluid(total, st, st.stackSize);
                 }
             }
         }
+        StorageAccessConfig sac = StorageAccessConfig.get();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> storageEntry : storageContents.entrySet()) {
-            if (!StorageAccessConfig.get().isStorageReadable(storageEntry.getKey(), feet)) continue;
+            if (!sac.isStorageReadable(storageEntry.getKey(), feet)) continue;
             for (Map.Entry<ItemKey, Integer> e : storageEntry.getValue().entrySet()) {
                 total.merge(e.getKey(), e.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
             }
         }
         // Include live client-synced molten fluids inside discovered Tinkers' Construct Smelteries
-        if (player != null && player.worldObj != null && com.gtnhrts.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
+        World effWorld = world != null ? world : (player != null ? player.worldObj : null);
+        if (effWorld != null && com.gtnhrts.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
             for (WorldStation st : stations.values()) {
                 if (st.type != StationType.TIC_SMELTERY) continue;
-                TileEntity te = player.worldObj.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
+                TileEntity te = effWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
                 for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
                     if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                         ItemKey fk = ItemKeyAdapter.fromSmelteryFluid(fs);
@@ -1751,21 +1801,21 @@ public final class StationRegistry {
         }
 
         cachedAvailableStock = total;
+        cachedAvailableStockReadOnly = Collections.unmodifiableMap(total);
         cachedAvailableStockAtMs = now;
         cachedStockStorageRev = storageRevision;
         cachedStockInvFingerprint = invFp;
-        cachedStockAccessHash = accessHash;
+        cachedStockAccessRev = accessRev;
         cachedStockFeetCellX = cellX;
         cachedStockFeetCellZ = cellZ;
-        return new LinkedHashMap<>(total);
     }
 
-    private static int computeInventoryFingerprint(EntityPlayerSP player) {
-        if (player == null || player.inventory == null || player.inventory.mainInventory == null) {
+    private static int computeInventoryFingerprint(InventoryPlayer inventory) {
+        if (inventory == null || inventory.mainInventory == null) {
             return 0;
         }
         int h = 1;
-        ItemStack[] inv = player.inventory.mainInventory;
+        ItemStack[] inv = inventory.mainInventory;
         for (int i = 0; i < inv.length; i++) {
             ItemStack st = inv[i];
             if (st == null || st.getItem() == null || st.stackSize <= 0) {
@@ -1785,6 +1835,7 @@ public final class StationRegistry {
         java.util.Set<BlockPos3> activeVirtual = new java.util.HashSet<>();
         java.util.List<com.gtnhrts.compat.BackpackStorageBridge.CarriedBackpack> bags =
                 com.gtnhrts.compat.BackpackStorageBridge.scanPlayerBackpacks(player);
+        long nowMs = System.currentTimeMillis();
         for (com.gtnhrts.compat.BackpackStorageBridge.CarriedBackpack bag : bags) {
             activeVirtual.add(bag.virtualPos);
             WorldStation st = WorldStation.storage(bag.virtualPos, bag.displayName);
@@ -1792,6 +1843,7 @@ public final class StationRegistry {
             stations.put(bag.virtualPos, st);
             if (bag.clientNbtReadable && bag.liveContents != null) {
                 storageContents.put(bag.virtualPos, new LinkedHashMap<>(bag.liveContents));
+                storageLastUpdatedMs.put(bag.virtualPos, nowMs);
                 storageRevision++;
             }
         }
@@ -1803,6 +1855,7 @@ public final class StationRegistry {
                 it.remove();
                 allDiscoveredStations.remove(p);
                 storageContents.remove(p);
+                storageLastUpdatedMs.remove(p);
             }
         }
     }
@@ -1842,12 +1895,15 @@ public final class StationRegistry {
 
     /**
      * Pure-Java headless-safe storage container selector (zero Minecraft dependencies).
-     * Strictly honors player live coordinates (never skipping a near chest to run to a far chest),
-     * while breaking local-cluster ties (adjacent chests within {@value #LOCAL_CLUSTER_TOLERANCE} blocks)
-     * in favor of grabbing multiple needed materials in one single container open.
+     * Strictly honors player live coordinates (never skipping a near chest to run across the base),
+     * treats carried AE2 Wireless Terminal AND carried/worn Backpacks ({@code y = -1100}) as 0-walk Tier 0,
+     * breaks local-rack ties ({@value #LOCAL_CLUSTER_TOLERANCE} blocks) by multi-item batching, and widens
+     * up to {@value #MULTI_MANDATORY_CLUSTER_TOLERANCE} blocks when a nearby chest satisfies strictly more
+     * mandatory items so 1 container open beats 2 container opens!
      */
     public static final class StorageSelector {
         public static final double LOCAL_CLUSTER_TOLERANCE = 3.0D;
+        public static final double MULTI_MANDATORY_CLUSTER_TOLERANCE = 8.0D;
 
         public static final class FetchCandidate {
             public final BlockPos3 pos;
@@ -1880,12 +1936,43 @@ public final class StationRegistry {
 
         public static BlockPos3 selectBestFetch(List<FetchCandidate> candidates, BlockPos3 playerFeet) {
             if (candidates == null || candidates.isEmpty()) return null;
+
+            // Tier 0: Zero-walk carried virtual storages (AE2 Wireless Terminal + carried/worn Backpacks at y=-1100)
+            FetchCandidate bestZeroWalk = null;
+            for (FetchCandidate c : candidates) {
+                if (c == null || c.pos == null || !WorldStation.isZeroWalkVirtualStorage(c.pos)) continue;
+                if (bestZeroWalk == null) {
+                    bestZeroWalk = c;
+                    continue;
+                }
+                boolean cIsAe2 = WorldStation.AE2_WIRELESS_POS.equals(c.pos);
+                boolean bestIsAe2 = WorldStation.AE2_WIRELESS_POS.equals(bestZeroWalk.pos);
+                boolean better = (c.mandatoryMatches > bestZeroWalk.mandatoryMatches)
+                        || (c.mandatoryMatches == bestZeroWalk.mandatoryMatches
+                                && c.satisfiesFullCount && !bestZeroWalk.satisfiesFullCount)
+                        || (c.mandatoryMatches == bestZeroWalk.mandatoryMatches
+                                && c.satisfiesFullCount == bestZeroWalk.satisfiesFullCount
+                                && c.upcomingMatches > bestZeroWalk.upcomingMatches)
+                        || (c.mandatoryMatches == bestZeroWalk.mandatoryMatches
+                                && c.satisfiesFullCount == bestZeroWalk.satisfiesFullCount
+                                && c.upcomingMatches == bestZeroWalk.upcomingMatches
+                                && cIsAe2 && !bestIsAe2)
+                        || (c.mandatoryMatches == bestZeroWalk.mandatoryMatches
+                                && c.satisfiesFullCount == bestZeroWalk.satisfiesFullCount
+                                && c.upcomingMatches == bestZeroWalk.upcomingMatches
+                                && cIsAe2 == bestIsAe2
+                                && c.availableQty > bestZeroWalk.availableQty);
+                if (better) {
+                    bestZeroWalk = c;
+                }
+            }
+            if (bestZeroWalk != null) {
+                return bestZeroWalk.pos;
+            }
+
             double minDist = Double.MAX_VALUE;
             for (FetchCandidate c : candidates) {
                 if (c == null || c.pos == null) continue;
-                if (WorldStation.AE2_WIRELESS_POS.equals(c.pos)) {
-                    return c.pos; // Zero walking distance!
-                }
                 double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
                 if (d < minDist) {
                     minDist = d;
@@ -1893,29 +1980,52 @@ public final class StationRegistry {
             }
             if (minDist == Double.MAX_VALUE) return null;
 
-            double clusterCutoff = minDist + LOCAL_CLUSTER_TOLERANCE;
+            double tightCutoff = minDist + LOCAL_CLUSTER_TOLERANCE;
+            double multiMandatoryCutoff = minDist + MULTI_MANDATORY_CLUSTER_TOLERANCE;
             FetchCandidate best = null;
             double bestDist = Double.MAX_VALUE;
             for (FetchCandidate c : candidates) {
                 if (c == null || c.pos == null) continue;
                 double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
-                if (d > clusterCutoff + 1.0E-6D) continue;
-                boolean better = (best == null)
-                        || (c.mandatoryMatches > best.mandatoryMatches)
-                        || (c.mandatoryMatches == best.mandatoryMatches && c.satisfiesFullCount && !best.satisfiesFullCount)
-                        || (c.mandatoryMatches == best.mandatoryMatches && c.satisfiesFullCount == best.satisfiesFullCount
-                                && c.upcomingMatches > best.upcomingMatches)
-                        || (c.mandatoryMatches == best.mandatoryMatches && c.satisfiesFullCount == best.satisfiesFullCount
-                                && c.upcomingMatches == best.upcomingMatches && d < bestDist - 1.0E-6D)
-                        || (c.mandatoryMatches == best.mandatoryMatches && c.satisfiesFullCount == best.satisfiesFullCount
-                                && c.upcomingMatches == best.upcomingMatches && Math.abs(d - bestDist) <= 1.0E-6D
-                                && c.availableQty > best.availableQty);
-                if (better) {
+                if (d > tightCutoff + 1.0E-6D) continue;
+                if (isBetterFetchWithinCluster(c, d, best, bestDist)) {
+                    best = c;
+                    bestDist = d;
+                }
+            }
+
+            // Smart wider storage-room tolerance (<= minDist + 8.0m): if a slightly further chest in the same
+            // storage room satisfies STRICTLY MORE mandatory items than the tight-cluster winner, 1 chest open beats 2!
+            int tightMandatory = best != null ? best.mandatoryMatches : 0;
+            for (FetchCandidate c : candidates) {
+                if (c == null || c.pos == null) continue;
+                double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
+                if (d <= tightCutoff + 1.0E-6D || d > multiMandatoryCutoff + 1.0E-6D) continue;
+                if (c.mandatoryMatches <= tightMandatory) continue;
+                if (isBetterFetchWithinCluster(c, d, best, bestDist)) {
                     best = c;
                     bestDist = d;
                 }
             }
             return best != null ? best.pos : null;
+        }
+
+        private static boolean isBetterFetchWithinCluster(FetchCandidate c, double d,
+                                                          FetchCandidate best, double bestDist) {
+            if (best == null) return true;
+            if (c.mandatoryMatches != best.mandatoryMatches) {
+                return c.mandatoryMatches > best.mandatoryMatches;
+            }
+            if (c.satisfiesFullCount != best.satisfiesFullCount) {
+                return c.satisfiesFullCount;
+            }
+            if (c.upcomingMatches != best.upcomingMatches) {
+                return c.upcomingMatches > best.upcomingMatches;
+            }
+            if (Math.abs(d - bestDist) > 1.0E-6D) {
+                return d < bestDist;
+            }
+            return c.availableQty > best.availableQty;
         }
 
         public static BlockPos3 selectBestDeposit(List<DepositCandidate> candidates,
@@ -1927,6 +2037,7 @@ public final class StationRegistry {
             int minAmple = Math.max(1, preferredMinFreeSlots);
             for (DepositCandidate c : candidates) {
                 if (c == null || c.pos == null || c.freeSlots <= 0) continue;
+                if (WorldStation.isVirtualBackpackPos(c.pos)) continue;
                 if (WorldStation.AE2_WIRELESS_POS.equals(c.pos)) {
                     return c.pos; // Zero walking distance!
                 }
@@ -2012,18 +2123,29 @@ public final class StationRegistry {
 
     /**
      * Picks the nearest readable storage container for a multi-item batch fetch relative to {@code origin},
-     * breaking local rack ties (&lt;= 3 blocks) in favor of containers holding more required/upcoming items in one open.
+     * breaking local rack ties in favor of containers holding more required/upcoming items in one open.
      */
     public BlockPos3 findBestStorageForBatch(Map<ItemKey, Integer> mandatoryDeficits,
                                              java.util.Set<ItemKey> upcomingKeys,
                                              BlockPos3 origin) {
+        return findBestStorageForBatch(mandatoryDeficits, upcomingKeys, origin, Collections.emptySet());
+    }
+
+    public BlockPos3 findBestStorageForBatch(Map<ItemKey, Integer> mandatoryDeficits,
+                                             java.util.Set<ItemKey> upcomingKeys,
+                                             BlockPos3 origin,
+                                             java.util.Set<BlockPos3> excludedChests) {
         if (mandatoryDeficits == null || mandatoryDeficits.isEmpty()) return null;
         BlockPos3 feet = origin != null ? origin : currentPlayerFeet();
         Map<BlockPos3, Map<ItemKey, Integer>> snap = getStorageContentsSnapshot();
         java.util.Set<BlockPos3> uniquePos = new java.util.LinkedHashSet<>();
         for (ItemKey mk : mandatoryDeficits.keySet()) {
             if (mk == null) continue;
-            uniquePos.addAll(findStoragesContaining(mk));
+            for (BlockPos3 p : findStoragesContaining(mk)) {
+                if (excludedChests == null || !excludedChests.contains(p)) {
+                    uniquePos.add(p);
+                }
+            }
         }
         if (uniquePos.isEmpty()) return null;
 

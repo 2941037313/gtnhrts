@@ -1,6 +1,7 @@
 package com.gtnhrts.mixins;
 
 import com.gtnhrts.baritone.control.BaritoneHookBridge;
+import com.gtnhrts.client.AutoInputGuard;
 import net.minecraft.client.settings.GameSettings;
 import net.minecraft.client.settings.KeyBinding;
 import org.spongepowered.asm.mixin.Mixin;
@@ -13,13 +14,13 @@ public class MixinGameSettings {
     /**
      * Allows IC2 {@code KeyboardClient.sendKeyUpdate()} (which polls {@code GameSettings.isKeyDown} directly)
      * to observe Baritone's Jump/Forward/Sneak/Sprint states for IC2 Jetpacks, QuantumSuit, and NanoSuit
-     * without requiring real OS key presses or conflicting with Watch-Lock mode.
+     * without leaking synthetic Sneak into interactive GUIs (NEI / Inventory).
      */
     @Inject(method = "isKeyDown", at = @At("HEAD"), cancellable = true, require = 0)
     private static void gtnhrts$overrideIsKeyDown(KeyBinding keyBinding, CallbackInfoReturnable<Boolean> cir) {
         if (BaritoneHookBridge.isActive() && keyBinding != null) {
             Boolean forced = BaritoneHookBridge.getForcedKeyBinding(keyBinding);
-            if (forced != null) {
+            if (forced != null && AutoInputGuard.shouldAllowBaritoneKeyOverride(keyBinding)) {
                 cir.setReturnValue(forced);
             }
         }

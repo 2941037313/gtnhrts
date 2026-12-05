@@ -265,11 +265,12 @@ public final class MinecraftWorldView implements IWorldView {
         if (touchesLiquid(x, y, z)) {
             return ActionCosts.COST_INF;
         }
+        int meta = getMeta(x, y, z);
         // Avoid breaking TileEntity machines during navigation
-        if (b.hasTileEntity(getMeta(x, y, z))) {
+        if (b.hasTileEntity(meta)) {
             return ActionCosts.COST_INF;
         }
-        double ticks = ToolSet1710.estimateBreakTicks(player, world, x, y, z);
+        double ticks = ToolSet1710.estimateBreakTicks(player, world, b, meta, x, y, z);
         return ticks >= ActionCosts.COST_INF ? ActionCosts.COST_INF : ticks + 2.0;
     }
 
@@ -335,19 +336,29 @@ public final class MinecraftWorldView implements IWorldView {
 
     @Override
     public int findMatchingElevatorY(int x, int elevY, int z, boolean up) {
-        Block base = getBlock(x, elevY, z);
-        if (!GtnhMobilityInspector.isElevatorBlock(base)) return -1;
-        int baseMeta = getMeta(x, elevY, z);
-        int dir = up ? 1 : -1;
-        for (int dist = 2; dist <= 20; dist++) {
-            int ty = elevY + dir * dist;
-            if (ty < 1 || ty > 252) break;
-            Block cand = getBlock(x, ty, z);
-            if (GtnhMobilityInspector.isElevatorBlock(cand) && getMeta(x, ty, z) == baseMeta) {
-                return ty;
-            }
-        }
-        return -1;
+        return com.gtnhrts.baritone.pathing.MobilityMath.findMatchingElevatorY(
+                elevY, up, new com.gtnhrts.baritone.pathing.MobilityMath.ElevatorColumnView() {
+                    @Override
+                    public boolean isElevator(int y) {
+                        return isElevatorBlock(x, y, z);
+                    }
+
+                    @Override
+                    public int getMeta(int y) {
+                        return MinecraftWorldView.this.getMeta(x, y, z);
+                    }
+
+                    @Override
+                    public boolean isPassableHeadspace(int y) {
+                        return canWalkThrough(x, y, z);
+                    }
+
+                    @Override
+                    public boolean isSolidObstruction(int y) {
+                        Block b = getBlock(x, y, z);
+                        return b != null && b != Blocks.air && b.getMaterial() != null && b.getMaterial().blocksMovement();
+                    }
+                });
     }
 
     @Override

@@ -16,6 +16,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Seamless dual-mode bridge between GTNH-RTS and MuoniumPlayer v2.7.1-gtnh.3.
@@ -39,6 +42,13 @@ public final class MuoniumIslandBridge {
         RTS_QUEUE
     }
 
+    /** Logical carousel slot kinds resolved by {@link #resolveSlotOrder}. */
+    public enum SlotKind {
+        TASK,
+        NOW_PLAYING,
+        STATUS
+    }
+
     private static final long STATUS_MS = 4500L;
     private static final long NOW_PLAYING_MS = 5500L;
     private static final long RTS_QUEUE_MS = 5000L;
@@ -46,6 +56,8 @@ public final class MuoniumIslandBridge {
     private static volatile Boolean muoniumLoadedCache;
     private static volatile boolean mixinObserved;
     private static volatile RotationPage lockedPage; // null = auto-rotate
+    private static volatile String lastPublishedTone = "info";
+    private static volatile long lastPublishedAtMs = 0L;
 
     // Cached reflection handles into MuoniumPlayer (only initialized when MuoniumPlayer is loaded)
     private static volatile boolean reflectionInit;
@@ -100,14 +112,72 @@ public final class MuoniumIslandBridge {
         lockedPage = page;
     }
 
+    public static String getLastPublishedTone() {
+        return lastPublishedTone;
+    }
+
+    public static long getLastPublishedAtMs() {
+        return lastPublishedAtMs;
+    }
+
+    public static void resetNoticeTrackingForTest() {
+        lastPublishedTone = "info";
+        lastPublishedAtMs = 0L;
+    }
+
+    /**
+     * Resolves active Dynamic Island slot order:
+     * while any RTS task is running or paused, keeps {@link SlotKind#TASK} pinned first/continuously
+     * instead of hiding task progress behind FPS/Clock 50% of the time!
+     */
+    public static List<SlotKind> resolveSlotOrder(boolean taskRunningOrPaused, boolean musicAvailable) {
+        return resolveSlotOrder(taskRunningOrPaused, musicAvailable, RtsConfig.uiIslandRotate);
+    }
+
+    public static List<SlotKind> resolveSlotOrder(boolean taskRunningOrPaused,
+                                                  boolean musicAvailable,
+                                                  boolean rotateEnabled) {
+        if (taskRunningOrPaused) {
+            return Collections.singletonList(SlotKind.TASK);
+        }
+        if (!rotateEnabled) {
+            return Collections.singletonList(SlotKind.STATUS);
+        }
+        if (musicAvailable) {
+            return Arrays.asList(SlotKind.STATUS, SlotKind.NOW_PLAYING, SlotKind.TASK);
+        }
+        return Arrays.asList(SlotKind.STATUS, SlotKind.TASK);
+    }
+
+    /** Headless-safe check for whether an RTS job/task is currently running or paused/suspended. */
+    public static boolean isTaskRunningOrPaused() {
+        try {
+            TaskManager tm = TaskManager.get();
+            if (tm.getActiveJob() != null || tm.hasPausedOrSuspendedJob() || tm.isAutoControlActive()) {
+                return true;
+            }
+            return com.gtnhrts.ai.AiAgentController.get().isBusy();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static RotationPage currentActivePage(long nowMs, boolean musicAvailable) {
+        return currentActivePage(nowMs, musicAvailable, isTaskRunningOrPaused());
+    }
+
+    public static RotationPage currentActivePage(long nowMs, boolean musicAvailable, boolean taskRunningOrPaused) {
         if (lockedPage != null) {
             if (lockedPage == RotationPage.NOW_PLAYING && !musicAvailable) {
                 return RotationPage.RTS_QUEUE;
             }
             return lockedPage;
         }
-        if (!RtsConfig.uiIslandRotate) {
+        List<SlotKind> slots = resolveSlotOrder(taskRunningOrPaused, musicAvailable, RtsConfig.uiIslandRotate);
+        if (slots.size() == 1) {
+            SlotKind only = slots.get(0);
+            if (only == SlotKind.TASK) return RotationPage.RTS_QUEUE;
+            if (only == SlotKind.NOW_PLAYING) return RotationPage.NOW_PLAYING;
             return RotationPage.STATUS;
         }
         long total = STATUS_MS + (musicAvailable ? NOW_PLAYING_MS : 0L) + RTS_QUEUE_MS;
@@ -130,8 +200,9 @@ public final class MuoniumIslandBridge {
         ensureMuoniumHandles();
         if (mDescribeNowPlaying == null) return;
 
+        RtsSummarySnapshot liveSummary = captureLiveRtsSummary();
         boolean hasMusic = hasCurrentMusicTrack();
-        RotationPage page = currentActivePage(now, hasMusic);
+        RotationPage page = currentActivePage(now, hasMusic, liveSummary.taskActive || isTaskRunningOrPaused());
         try {
             boolean moving = false;
             if (mSampleMoving != null) {
@@ -166,11 +237,10 @@ public final class MuoniumIslandBridge {
             }
 
             // RotationPage.RTS_QUEUE: inject live GTNH-RTS queue / build / AI telemetry into MuoniumPlayer's island
-            String[] pair = buildLiveRtsSummary();
-            if (pair == null || pair[0] == null || pair[0].isEmpty()) {
+            if (liveSummary.title == null || liveSummary.title.isEmpty()) {
                 return;
             }
-            Object snapshot = mDescribeNowPlaying.invoke(null, pair[0], pair[1], now, moving);
+            Object snapshot = mDescribeNowPlaying.invoke(null, liveSummary.title, liveSummary.sub, now, moving);
             if (snapshot != null && !isSnapshotEmpty(snapshot)) {
                 cir.setReturnValue(snapshot);
             }
@@ -191,8 +261,11 @@ public final class MuoniumIslandBridge {
 
     /** Publishes a priority Dynamic Island toast (to MuoniumPlayer if linked, otherwise standalone). */
     public static void publishNotice(String title, String value, String tone) {
+        String safeTone = (tone != null && !tone.isEmpty()) ? tone : "info";
+        lastPublishedTone = safeTone;
+        lastPublishedAtMs = System.currentTimeMillis();
         try {
-            RtsDynamicIsland.get().publishNotice(title, value, tone, 2400L);
+            RtsDynamicIsland.get().publishNotice(title, value, safeTone, 2400L);
         } catch (Throwable ignored) {
             // Headless / dedicated-server safe (no LWJGL/GuiScreen on classpath)
         }
@@ -201,9 +274,9 @@ public final class MuoniumIslandBridge {
         if (mPublishNotice3 != null && noticeTypeTheme != null) {
             try {
                 Object chosenType = noticeTypeTheme;
-                if ("ok".equals(tone) && noticeTypeSuccess != null) {
+                if ("ok".equals(safeTone) && noticeTypeSuccess != null) {
                     chosenType = noticeTypeSuccess;
-                } else if (("err".equals(tone) || "warn".equals(tone)) && noticeTypeError != null) {
+                } else if (("err".equals(safeTone) || "warn".equals(safeTone)) && noticeTypeError != null) {
                     chosenType = noticeTypeError;
                 }
                 mPublishNotice3.invoke(null, chosenType,
@@ -370,16 +443,23 @@ public final class MuoniumIslandBridge {
         public final String idleSub;
         public final int modeId;
         public final boolean taskActive;
+        public final boolean taskPaused;
         public final double progress;
 
         public RtsSummarySnapshot(String title, String sub, String idleTitle, String idleSub,
                                   int modeId, boolean taskActive, double progress) {
+            this(title, sub, idleTitle, idleSub, modeId, taskActive, false, progress);
+        }
+
+        public RtsSummarySnapshot(String title, String sub, String idleTitle, String idleSub,
+                                  int modeId, boolean taskActive, boolean taskPaused, double progress) {
             this.title = title != null ? title : "GTNH-RTS";
             this.sub = sub != null ? sub : "";
             this.idleTitle = idleTitle != null ? idleTitle : "GTNH-RTS 就绪";
             this.idleSub = idleSub != null ? idleSub : "";
             this.modeId = modeId;
             this.taskActive = taskActive;
+            this.taskPaused = taskPaused;
             this.progress = Math.max(0.0, Math.min(1.0, progress));
         }
 
@@ -409,11 +489,21 @@ public final class MuoniumIslandBridge {
             if (job != null && job.active) {
                 int pct = job.totalStages > 0 ? Math.min(100, (job.completedStages * 100) / job.totalStages) : 0;
                 double progress = job.totalStages > 0 ? Math.min(1.0, (double) job.completedStages / job.totalStages) : 0.0;
+                boolean paused = job.isPausedOrSuspended();
                 String title = "[RTS] " + trim(job.targetName, 16) + " x" + job.targetCount;
-                String sub = pct + "% " + job.completedStages + "/" + job.totalStages
-                        + (job.runningMachineCount > 0 ? (" · 并行" + job.runningMachineCount + "台") : "");
+                String sub;
+                if (job.furnaceReadyForResume) {
+                    sub = "烧制完成 · 按[" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]继续";
+                } else if (job.furnaceSuspended) {
+                    sub = "等待烧制 " + pct + "% " + job.completedStages + "/" + job.totalStages;
+                } else if (job.userPaused) {
+                    sub = "已暂停 " + pct + "% " + job.completedStages + "/" + job.totalStages;
+                } else {
+                    sub = pct + "% " + job.completedStages + "/" + job.totalStages
+                            + (job.runningMachineCount > 0 ? (" · 并行" + job.runningMachineCount + "台") : "");
+                }
                 return new RtsSummarySnapshot(title, sub, idle[0], idle[1],
-                        RtsSummarySnapshot.MODE_CRAFTING, true, progress);
+                        RtsSummarySnapshot.MODE_CRAFTING, true, paused, progress);
             }
 
             AiUiApi.AiStateSnapshot ai = RtsUiApi.ai().getState();

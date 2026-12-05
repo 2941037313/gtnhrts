@@ -29,6 +29,7 @@ import codechicken.nei.guihook.GuiContainerManager;
 import codechicken.nei.guihook.IContainerDrawHandler;
 import codechicken.nei.guihook.IContainerInputHandler;
 import codechicken.nei.recipe.GuiCraftingRecipe;
+import codechicken.nei.recipe.GuiUsageRecipe;
 import cpw.mods.fml.common.Loader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
@@ -61,6 +62,82 @@ import java.util.Set;
  */
 public final class NeiBridge {
     private static boolean initialized;
+
+    /** Pure-Java headless-testable NEI sidebar click routing policy (zero MC/NEI/LWJGL class references). */
+    public static final class SidebarClickPolicy {
+        public enum Action {
+            NONE,
+            OPEN_USAGE,
+            OPEN_QUANTITY_PICKER,
+            SELECT_PROJECTION
+        }
+
+        private SidebarClickPolicy() {}
+
+        public static String rightClickRecipeMode() {
+            return "usage";
+        }
+
+        public static Action resolveClickAction(int button,
+                                                boolean isBuilderScreen,
+                                                boolean isCommanderScreen,
+                                                boolean shiftDown,
+                                                boolean isPlaceableBlock) {
+            if (!isBuilderScreen && !isCommanderScreen) return Action.NONE;
+            if (button == 1) return Action.OPEN_USAGE;
+            if (button != 0) return Action.NONE;
+            if (isBuilderScreen) {
+                return (shiftDown || !isPlaceableBlock) ? Action.OPEN_QUANTITY_PICKER : Action.SELECT_PROJECTION;
+            }
+            return Action.OPEN_QUANTITY_PICKER;
+        }
+    }
+
+    /** Pure-Java headless-testable keyboard routing policy for Esc &amp; Inventory key in skinned RTS screens. */
+    public static final class KeyRoutingPolicy {
+        public enum KeyAction {
+            DELEGATE,
+            UNFOCUS_NEI_TEXT,
+            CLOSE_POPUP_OR_MODAL,
+            ANIMATED_CLOSE,
+            BLOCK_CLOSE_WHILE_TYPING
+        }
+
+        private KeyRoutingPolicy() {}
+
+        public static KeyAction resolveCommanderKey(int keyCode,
+                                                    int inventoryKeyCode,
+                                                    boolean neiTextFieldFocused,
+                                                    boolean rtsInputFocused,
+                                                    boolean popupOpen,
+                                                    boolean modalOpen) {
+            if (neiTextFieldFocused) {
+                if (keyCode == 1) { // KEY_ESCAPE
+                    return KeyAction.UNFOCUS_NEI_TEXT;
+                }
+                if (inventoryKeyCode != 0 && keyCode == inventoryKeyCode) {
+                    return KeyAction.BLOCK_CLOSE_WHILE_TYPING;
+                }
+                return KeyAction.DELEGATE;
+            }
+            if (rtsInputFocused) {
+                return KeyAction.DELEGATE;
+            }
+            if (keyCode == 1) { // KEY_ESCAPE
+                if (popupOpen || modalOpen) {
+                    return KeyAction.CLOSE_POPUP_OR_MODAL;
+                }
+                return KeyAction.ANIMATED_CLOSE;
+            }
+            if (modalOpen) {
+                return KeyAction.DELEGATE;
+            }
+            if (inventoryKeyCode != 0 && keyCode == inventoryKeyCode) {
+                return KeyAction.ANIMATED_CLOSE;
+            }
+            return KeyAction.DELEGATE;
+        }
+    }
 
     private NeiBridge() {}
 
@@ -822,6 +899,12 @@ public final class NeiBridge {
                 com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().handleKeyTyped(keyChar, keyCode);
                 return true;
             }
+            // Guard bot-driven server containers against Esc / E closing the GUI mid-click inside NEI's loop
+            Minecraft mc = Minecraft.getMinecraft();
+            if (com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
+                    && gui != null && !com.gtnhrts.client.AutoInputGuard.isUserInteractiveGui(mc, gui)) {
+                return com.gtnhrts.client.AutoInputGuard.handleBotContainerKey(mc, keyCode, GuiScreen.isShiftKeyDown());
+            }
             // Modal overlay isolation: consume ALL keys before NEI LayoutManager can steal R/U/A/O/Backspace!
             if (gui instanceof LiquidCommanderScreen && ((LiquidCommanderScreen) gui).isModalOpen()) {
                 ((LiquidCommanderScreen) gui).handleModalKeyTyped(keyChar, keyCode);
@@ -835,9 +918,14 @@ public final class NeiBridge {
                 }
             }
 
-            // Do not hijack keys while typing in NEI's search bar or item quantity field
+            // Do not hijack typing keys while in NEI's search bar or quantity field, EXCEPT Esc unfocuses NEI cleanly!
             try {
                 if (isAnyTextFieldFocused()) {
+                    if (keyCode == Keyboard.KEY_ESCAPE
+                            && (gui instanceof LiquidCommanderScreen || gui instanceof BuilderScreen)) {
+                        clearTextFocus();
+                        return true;
+                    }
                     return false;
                 }
             } catch (Throwable ignored) {}
@@ -875,10 +963,13 @@ public final class NeiBridge {
                 return false;
             }
 
-            if (GuiScreen.isCtrlKeyDown() || GuiScreen.isShiftKeyDown()) {
-                int count = GuiScreen.isCtrlKeyDown() ? 64 : 16;
-                com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, hovered, count, null);
-                MuoniumIslandBridge.publishNotice("已加入生产队列", hovered.getDisplayName() + " x" + count, "ok");
+            int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
+                    GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), hovered.getMaxStackSize());
+            if (quickCount > 0) {
+                com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, hovered, quickCount, null);
+                MuoniumIslandBridge.publishNotice(
+                        com.gtnhrts.execution.TaskManager.get().isAutoControlActive() ? "已追加排队" : "立即合成",
+                        hovered.getDisplayName() + " x" + quickCount, "ok");
                 if (gui instanceof BuilderScreen) {
                     ((BuilderScreen) gui).onQueueMutatedFromNei();
                 } else if (gui instanceof LiquidCommanderScreen) {
@@ -1017,30 +1108,26 @@ public final class NeiBridge {
                 clearSubpanelMouseDown(activeSubpanel);
             }
 
-            if (button == 1) {
-                // Plain right-click to view recipes in NEI should clear any stale tree resolution
+            SidebarClickPolicy.Action action = SidebarClickPolicy.resolveClickAction(
+                    button, isBuilder, isLiquid, GuiScreen.isShiftKeyDown(), stack.getItem() instanceof ItemBlock);
+            if (action == SidebarClickPolicy.Action.OPEN_USAGE) {
+                // Right-click on NEI sidebar item opens Usage ("usage"), NOT duplicate Left-Click ("item")!
                 ProductionQueue.get().clearPendingResolution();
-                GuiCraftingRecipe.openRecipeGui("item", stack);
+                GuiUsageRecipe.openRecipeGui(SidebarClickPolicy.rightClickRecipeMode(), stack.copy());
                 return;
             }
 
-            // Left-click: open TRM-UI Quantity Picker (never spam vanilla chat or hard-insert x1!)
-            if (isBuilder) {
-                BuilderScreen bs = (BuilderScreen) gui;
-                boolean addToQueue = GuiScreen.isShiftKeyDown()
-                        || !(stack.getItem() instanceof ItemBlock);
-                if (addToQueue) {
-                    ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(stack);
-                    if (key != null && bs.getBuilder3dHud() != null) {
-                        bs.getBuilder3dHud().openQuantityPicker(key, stack);
-                    }
-                } else {
-                    RtsNeiGuiHandler.selectForProjection(stack);
-                }
-            } else if (isLiquid) {
+            // Left-click: open TRM-UI Quantity Picker (or select projection in BuilderScreen)
+            if (action == SidebarClickPolicy.Action.SELECT_PROJECTION && isBuilder) {
+                RtsNeiGuiHandler.selectForProjection(stack);
+            } else if (action == SidebarClickPolicy.Action.OPEN_QUANTITY_PICKER) {
                 ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(stack);
                 if (key != null) {
-                    ((LiquidCommanderScreen) gui).openQuantityPicker(key, stack, null);
+                    if (isBuilder && ((BuilderScreen) gui).getBuilder3dHud() != null) {
+                        ((BuilderScreen) gui).getBuilder3dHud().openQuantityPicker(key, stack);
+                    } else if (isLiquid) {
+                        ((LiquidCommanderScreen) gui).openQuantityPicker(key, stack, null);
+                    }
                 }
             }
         }
@@ -1070,15 +1157,21 @@ public final class NeiBridge {
 
         @Override
         public boolean mouseScrolled(GuiContainer gui, int mousex, int mousey, int scrolled) {
+            if (com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.isOpen()) {
+                return true;
+            }
             // Block NEI item-grid page scrolling when a TRM-UI modal is open OR 3D AreaBoxSelection is adjusting height
             // (do not invoke modal/HUD scroll here; handleMouseInput() consumes the wheel event once without double-scroll).
             if (gui instanceof LiquidCommanderScreen && ((LiquidCommanderScreen) gui).isModalOpen()) {
                 return true;
             }
             if (gui instanceof BuilderScreen) {
-                Builder3DHud hud = ((BuilderScreen) gui).getBuilder3dHud();
+                BuilderScreen bs = (BuilderScreen) gui;
+                Builder3DHud hud = bs.getBuilder3dHud();
                 if (hud != null && (hud.isOverlayBlocking()
-                        || (hud.getActiveAreaSelection() != null && hud.getActiveAreaSelection().isReady()))) {
+                        || (bs.isWorldArea(mousex, mousey)
+                            && hud.getActiveAreaSelection() != null
+                            && hud.getActiveAreaSelection().isReady()))) {
                     return true;
                 }
             }

@@ -2,25 +2,62 @@ package com.gtnhrts.execution.actions;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.compat.ChiselRecipeBridge;
+import com.gtnhrts.execution.HeadlessContainerHelper;
+import com.gtnhrts.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.execution.gui.GuiClickDriver;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.world.GtMachineInspector;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.Map;
 
 /**
  * 100% legit Survival execution step for GTNH Chisel 2 carving ({@link com.gtnhrts.recipe.RecipeStep.Kind#CHISEL}).
  *
  * <p>Holds the player's Chisel tool in the hotbar, right-clicks to open {@code ContainerChisel},
- * loads the source block stack into {@code SlotChiselInput}, clicks the matching {@code SlotChiselSelection}
- * variation (converting the whole stack in one click), places the carved stack into player inventory,
- * and closes the GUI cleanly.</p>
+ * loads the source block stack into {@code SlotChiselInput} via {@link GuiClickDriver}, scrolls rows via
+ * {@link ScrollPolicy}, clicks the matching {@code SlotChiselSelection} variation (converting the whole stack
+ * in one click), places the carved stack into player inventory, and closes the GUI cleanly.</p>
  */
 public final class ChiselCraftAction implements IExecutionStep {
+
+    /**
+     * Pure-Java headless-testable Chisel 2 row-scroll calculator.
+     * Chisel 2 displays {@value #VISIBLE_ROWS} rows of {@value #COLUMNS} slots (60 slots total) and indexes
+     * {@code MessageScrollUpdate} by <b>row</b> rather than slot index.
+     */
+    public static final class ScrollPolicy {
+        public static final int COLUMNS = 10;
+        public static final int VISIBLE_ROWS = 6;
+
+        private ScrollPolicy() {}
+
+        public static int computeMaxRowScroll(int activeVariations) {
+            if (activeVariations <= 0) return 0;
+            return Math.max(0, (activeVariations + COLUMNS - 1) / COLUMNS - VISIBLE_ROWS);
+        }
+
+        public static int computeNextRowScroll(int currentRowScroll, int maxRowScroll) {
+            if (maxRowScroll <= 0 || currentRowScroll >= maxRowScroll) {
+                return -1;
+            }
+            return Math.min(maxRowScroll, Math.max(0, currentRowScroll) + VISIBLE_ROWS);
+        }
+    }
+
+    private static volatile boolean chiselNetReflectInit;
+    private static Object cachedPacketHandler;
+    private static Constructor<?> cachedScrollMsgCtor;
+    private static Method cachedSendToServer;
+
     private enum Phase {
         PREPARE_HAND,
         WAIT_GUI,
@@ -34,6 +71,7 @@ public final class ChiselCraftAction implements IExecutionStep {
     private final ProductionPlan.PlannedStage stage;
     private final ItemKey inputKey;
     private final ItemKey targetKey;
+    private final GuiClickDriver clicker = new GuiClickDriver();
 
     private Phase phase = Phase.PREPARE_HAND;
     private int initialTargetCount = -1;
@@ -76,8 +114,8 @@ public final class ChiselCraftAction implements IExecutionStep {
                     swapWaitTicks--;
                     return Status.RUNNING;
                 }
-                if (com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
-                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
                     swapWaitTicks = 2;
                     return Status.RUNNING;
                 }
@@ -88,8 +126,7 @@ public final class ChiselCraftAction implements IExecutionStep {
                 }
                 if (chiselInvIdx >= 9) {
                     int targetHotbar = pickHotbarSlot(mc);
-                    // Bug #56: Route through HeadlessContainerHelper mode-0 swap (works reliably in GTNH 2.9.0 ContainerPlayer!)
-                    com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, chiselInvIdx, targetHotbar);
+                    HeadlessContainerHelper.swapMainInventoryToHotbar(mc, chiselInvIdx, targetHotbar);
                     swapWaitTicks = 3;
                     return Status.RUNNING;
                 } else {
@@ -101,6 +138,7 @@ public final class ChiselCraftAction implements IExecutionStep {
                     swapWaitTicks = 2;
                     return Status.RUNNING;
                 }
+                HeadlessContainerHelper.markAutoContainerOpenRequested();
                 mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
                 ticksInPhase = 0;
                 phase = Phase.WAIT_GUI;
@@ -120,6 +158,7 @@ public final class ChiselCraftAction implements IExecutionStep {
                         phase = Phase.PREPARE_HAND;
                         return Status.RUNNING;
                     }
+                    HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
                     failureReason = "ContainerChisel GUI did not open";
                     return Status.FAILED;
                 }
@@ -128,7 +167,13 @@ public final class ChiselCraftAction implements IExecutionStep {
 
             case PUT_INPUT: {
                 if (!isChiselContainerOpen(mc)) {
+                    clicker.clear();
                     phase = Phase.PREPARE_HAND;
+                    return Status.RUNNING;
+                }
+                Container c = mc.thePlayer.openContainer;
+                if (!clicker.isIdle()) {
+                    clicker.tick(mc);
                     return Status.RUNNING;
                 }
                 int craftedSoFar = countInPlayerInventory(mc, targetKey) - initialTargetCount;
@@ -137,8 +182,6 @@ public final class ChiselCraftAction implements IExecutionStep {
                     phase = Phase.CLOSE_AND_FINISH;
                     return Status.RUNNING;
                 }
-
-                Container c = mc.thePlayer.openContainer;
                 if (mc.thePlayer.inventory.getItemStack() != null) {
                     phase = Phase.DROP_CURSOR;
                     return Status.RUNNING;
@@ -147,7 +190,7 @@ public final class ChiselCraftAction implements IExecutionStep {
                 int inputSlotIdx = findChiselInputSlot(c);
                 if (inputSlotIdx < 0) {
                     failureReason = "SlotChiselInput not found in ContainerChisel";
-                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.FAILED;
                 }
                 Slot inSlot = (Slot) c.inventorySlots.get(inputSlotIdx);
@@ -157,45 +200,58 @@ public final class ChiselCraftAction implements IExecutionStep {
                         phase = Phase.WAIT_VARIATIONS;
                         return Status.RUNNING;
                     }
-                    // Eject unrelated block in chisel input slot back to player inventory
-                    mc.playerController.windowClick(c.windowId, inputSlotIdx, 0, 1, mc.thePlayer);
+                    // Eject unrelated block in chisel input slot back to player inventory via GuiClickDriver
+                    clicker.enqueueShiftClick(c, inputSlotIdx);
+                    clicker.tick(mc);
                     return Status.RUNNING;
                 }
 
-                int srcSlotIdx = findSourceItemInContainer(c, mc, inputKey);
+                int srcSlotIdx = findSourceItemInContainer(c, mc, inputKey, remaining);
                 if (srcSlotIdx < 0) {
                     failureReason = "Missing input " + inputKey.displayName + " in inventory for Chisel";
-                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.FAILED;
                 }
                 Slot srcSlot = (Slot) c.inventorySlots.get(srcSlotIdx);
                 ItemStack srcStack = srcSlot.getStack();
                 int want = Math.min(remaining, Math.min(srcStack.stackSize, srcStack.getMaxStackSize()));
 
-                if (srcStack.stackSize <= want) {
-                    mc.playerController.windowClick(c.windowId, srcSlotIdx, 0, 0, mc.thePlayer);
-                    mc.playerController.windowClick(c.windowId, inputSlotIdx, 0, 0, mc.thePlayer);
-                } else {
-                    mc.playerController.windowClick(c.windowId, srcSlotIdx, 0, 0, mc.thePlayer);
-                    for (int i = 0; i < want; i++) {
-                        mc.playerController.windowClick(c.windowId, inputSlotIdx, 1, 0, mc.thePlayer);
-                    }
-                    mc.playerController.windowClick(c.windowId, srcSlotIdx, 0, 0, mc.thePlayer);
+                // Guard split-stack free slot: if srcSlot stays occupied (srcStack.stackSize > want), verify
+                // the player has an empty or mergeable slot for the carved output BEFORE splitting!
+                if (srcStack.stackSize > want && !hasRoomForCarvedOutput(c, mc, targetKey, want)) {
+                    failureReason = "No free inventory slot to split and store chiseled " + targetKey.displayName;
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    return Status.FAILED;
                 }
+
+                clicker.enqueueMoveExact(c, srcSlot, inSlot, want);
+                clicker.tick(mc);
                 ticksInPhase = 0;
                 phase = Phase.WAIT_VARIATIONS;
                 return Status.RUNNING;
             }
 
             case WAIT_VARIATIONS: {
-                ticksInPhase++;
                 if (!isChiselContainerOpen(mc)) {
+                    clicker.clear();
                     phase = Phase.PREPARE_HAND;
                     return Status.RUNNING;
                 }
+                if (!clicker.isIdle()) {
+                    clicker.tick(mc);
+                    return Status.RUNNING;
+                }
+                Container c = mc.thePlayer.openContainer;
+                if (mc.thePlayer.inventory.getItemStack() != null) {
+                    if (!clicker.ensureCursorEmpty(mc, c)) {
+                        clicker.tick(mc);
+                        return Status.RUNNING;
+                    }
+                }
+                ticksInPhase++;
                 if (ticksInPhase == 1) {
                     currentScrollOffset = 0;
-                    syncChiselScroll(mc.thePlayer.openContainer, 0);
+                    syncChiselScroll(c, 0);
                 }
                 if (ticksInPhase >= 3) {
                     ticksInPhase = 0;
@@ -206,41 +262,47 @@ public final class ChiselCraftAction implements IExecutionStep {
 
             case PICK_VARIATION: {
                 if (!isChiselContainerOpen(mc)) {
+                    clicker.clear();
                     phase = Phase.PREPARE_HAND;
                     return Status.RUNNING;
                 }
                 Container c = mc.thePlayer.openContainer;
+                if (!clicker.isIdle()) {
+                    clicker.tick(mc);
+                    return Status.RUNNING;
+                }
                 int selIdx = findMatchingVariationSlot(c, targetKey);
                 if (selIdx >= 0) {
                     // Normal left-click on SlotChiselSelection converts the ENTIRE stack in SlotChiselInput onto cursor!
-                    mc.playerController.windowClick(c.windowId, selIdx, 0, 0, mc.thePlayer);
+                    clicker.enqueueLeftClick(c, selIdx);
+                    clicker.tick(mc);
                     ticksInPhase = 0;
                     phase = Phase.DROP_CURSOR;
                     return Status.RUNNING;
                 }
                 ticksInPhase++;
-                // Bug #60: GTNH 2.9.0 Chisel groups (like glass) have >60 variations! Scroll through pages via MessageScrollUpdate!
                 if (ticksInPhase == 3) {
-                    int maxScroll = readChiselMaxScroll(c);
-                    if (currentScrollOffset + 50 < maxScroll) {
-                        currentScrollOffset += 50;
+                    int maxRowScroll = readChiselMaxRowScroll(c);
+                    int nextRowScroll = ScrollPolicy.computeNextRowScroll(currentScrollOffset, maxRowScroll);
+                    if (nextRowScroll >= 0) {
+                        currentScrollOffset = nextRowScroll;
                         syncChiselScroll(c, currentScrollOffset);
                         ticksInPhase = 0;
                         return Status.RUNNING;
                     }
                 }
                 if (ticksInPhase > 20) {
-                    failureReason = "Target variation " + targetKey.displayName + " not visible in Chisel GUI (scrolled "
-                            + currentScrollOffset + "/" + readChiselMaxScroll(c) + ")";
-                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    failureReason = "Target variation " + targetKey.displayName + " not visible in Chisel GUI (rowScroll "
+                            + currentScrollOffset + "/" + readChiselMaxRowScroll(c) + ")";
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
                     return Status.FAILED;
                 }
                 return Status.RUNNING;
             }
 
             case DROP_CURSOR: {
-                ticksInPhase++;
                 if (!isChiselContainerOpen(mc)) {
+                    clicker.clear();
                     if (countInPlayerInventory(mc, targetKey) - initialTargetCount >= stage.expectedOutputCount) {
                         return Status.DONE;
                     }
@@ -248,15 +310,21 @@ public final class ChiselCraftAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 Container c = mc.thePlayer.openContainer;
+                if (!clicker.isIdle()) {
+                    clicker.tick(mc);
+                    return Status.RUNNING;
+                }
+                ticksInPhase++;
                 ItemStack cursor = mc.thePlayer.inventory.getItemStack();
                 if (cursor != null) {
                     int destSlot = findDropPlayerSlot(c, mc, cursor);
                     if (destSlot < 0) {
                         failureReason = "No free inventory slot to store chiseled " + targetKey.displayName;
-                        com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                        HeadlessContainerHelper.closeServerContainerSafely(mc);
                         return Status.FAILED;
                     }
-                    mc.playerController.windowClick(c.windowId, destSlot, 0, 0, mc.thePlayer);
+                    clicker.enqueueLeftClick(c, destSlot);
+                    clicker.tick(mc);
                     ticksInPhase = 0;
                     return Status.RUNNING;
                 }
@@ -273,8 +341,13 @@ public final class ChiselCraftAction implements IExecutionStep {
             }
 
             case CLOSE_AND_FINISH: {
-                if (com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
-                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                if (HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    Container open = mc.thePlayer.openContainer;
+                    if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+                        clicker.tick(mc);
+                        return Status.RUNNING;
+                    }
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
                 }
                 GtnhRtsMod.LOG.info("[ChiselCraft] Carved {}x {} cleanly.",
                         Math.max(0, countInPlayerInventory(mc, targetKey) - initialTargetCount), targetKey.displayName);
@@ -288,8 +361,12 @@ public final class ChiselCraftAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
-        if (mc != null && mc.thePlayer != null && isChiselContainerOpen(mc)) {
-            com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+        clicker.clear();
+        if (phase == Phase.WAIT_GUI || phase == Phase.PREPARE_HAND) {
+            HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+        }
+        if (mc != null && mc.thePlayer != null) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
         }
     }
 
@@ -304,44 +381,101 @@ public final class ChiselCraftAction implements IExecutionStep {
     }
 
     private static boolean isChiselContainerOpen(Minecraft mc) {
-        return mc.thePlayer != null && mc.thePlayer.openContainer != null
+        return mc != null && mc.thePlayer != null
+                && mc.thePlayer.openContainer != null
+                && mc.thePlayer.openContainer.windowId != 0
                 && mc.thePlayer.openContainer.getClass().getName().endsWith("ContainerChisel");
     }
 
-    private static int readChiselMaxScroll(Container c) {
-        if (c == null) return 60;
+    private static void ensureChiselNetReflect() {
+        if (chiselNetReflectInit) return;
+        chiselNetReflectInit = true;
         try {
-            Object selInv = c.getClass().getField("inventory").get(c);
-            if (selInv != null) {
-                Object v = selInv.getClass().getMethod("getMaxScroll").invoke(selInv);
-                if (v instanceof Integer) return (Integer) v;
+            Class<?> phCls = Class.forName("team.chisel.network.PacketHandler");
+            cachedPacketHandler = phCls.getField("INSTANCE").get(null);
+            Class<?> msgCls = Class.forName("team.chisel.network.message.MessageScrollUpdate");
+            cachedScrollMsgCtor = msgCls.getConstructor(int.class);
+            if (cachedPacketHandler != null) {
+                cachedSendToServer = GtMachineInspector.ReflectionCache.findMethod(
+                        cachedPacketHandler.getClass(), "sendToServer",
+                        cpw.mods.fml.common.network.simpleimpl.IMessage.class);
             }
         } catch (Throwable ignored) {}
-        return 60;
     }
 
-    private static void syncChiselScroll(Container c, int scrollOffset) {
+    private static Object getChiselSelectionInventory(Container c) {
+        if (c == null) return null;
+        Field invField = GtMachineInspector.ReflectionCache.findField(c.getClass(), "inventory");
+        if (invField == null) return null;
+        try {
+            return invField.get(c);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int readChiselMaxRowScroll(Container c) {
+        Object selInv = getChiselSelectionInventory(c);
+        if (selInv != null) {
+            Field fActive = GtMachineInspector.ReflectionCache.findField(selInv.getClass(), "activeVariations");
+            if (fActive != null) {
+                try {
+                    int activeVars = fActive.getInt(selInv);
+                    return ScrollPolicy.computeMaxRowScroll(activeVars);
+                } catch (Throwable ignored) {}
+            }
+            Method mGetActive = GtMachineInspector.ReflectionCache.findMethod(selInv.getClass(), "getActiveVariations");
+            if (mGetActive != null) {
+                try {
+                    Object v = mGetActive.invoke(selInv);
+                    if (v instanceof Number) {
+                        return ScrollPolicy.computeMaxRowScroll(((Number) v).intValue());
+                    }
+                } catch (Throwable ignored) {}
+            }
+            Method mGetMax = GtMachineInspector.ReflectionCache.findMethod(selInv.getClass(), "getMaxScroll");
+            if (mGetMax != null) {
+                try {
+                    Object v = mGetMax.invoke(selInv);
+                    if (v instanceof Number) {
+                        return Math.max(0, ((Number) v).intValue());
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return ScrollPolicy.computeMaxRowScroll(120);
+    }
+
+    private static void syncChiselScroll(Container c, int rowScrollOffset) {
         if (c == null) return;
         try {
-            Object selInv = c.getClass().getField("inventory").get(c);
+            Object selInv = getChiselSelectionInventory(c);
             if (selInv != null) {
-                selInv.getClass().getMethod("setCurrentScroll", int.class).invoke(selInv, scrollOffset);
-                selInv.getClass().getMethod("updateItems").invoke(selInv);
+                Method mSetScroll = GtMachineInspector.ReflectionCache.findMethod(
+                        selInv.getClass(), "setCurrentScroll", int.class);
+                Method mUpdateItems = GtMachineInspector.ReflectionCache.findMethod(
+                        selInv.getClass(), "updateItems");
+                if (mSetScroll != null) {
+                    mSetScroll.invoke(selInv, rowScrollOffset);
+                }
+                if (mUpdateItems != null) {
+                    mUpdateItems.invoke(selInv);
+                }
             }
-            Class<?> phCls = Class.forName("team.chisel.network.PacketHandler");
-            Object net = phCls.getField("INSTANCE").get(null);
-            Class<?> msgCls = Class.forName("team.chisel.network.message.MessageScrollUpdate");
-            Object msg = msgCls.getConstructor(int.class).newInstance(scrollOffset);
-            net.getClass().getMethod("sendToServer", cpw.mods.fml.common.network.simpleimpl.IMessage.class)
-                    .invoke(net, msg);
+            ensureChiselNetReflect();
+            if (cachedPacketHandler != null && cachedScrollMsgCtor != null && cachedSendToServer != null) {
+                Object msg = cachedScrollMsgCtor.newInstance(rowScrollOffset);
+                cachedSendToServer.invoke(cachedPacketHandler, msg);
+            }
         } catch (Throwable t) {
-            GtnhRtsMod.LOG.debug("[ChiselCraft] Failed to sync scroll {}: {}", scrollOffset, t.getMessage());
+            GtnhRtsMod.LOG.debug("[ChiselCraft] Failed to sync row scroll {}: {}", rowScrollOffset, t.getMessage());
         }
     }
 
     private static int findChiselInInventory(Minecraft mc) {
         ItemStack[] main = mc.thePlayer.inventory.mainInventory;
-        for (int i = 0; i < main.length; i++) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(main.length);
+        for (int i = 0; i < scanLen; i++) {
             if (ChiselRecipeBridge.isChiselItem(main[i])) return i;
         }
         return -1;
@@ -353,16 +487,6 @@ public final class ChiselCraftAction implements IExecutionStep {
             if (main[i] == null) return i;
         }
         return 0;
-    }
-
-    private static int findPlayerSlotInContainer(Container c, Minecraft mc, int playerInvIdx) {
-        for (int i = 0; i < c.inventorySlots.size(); i++) {
-            Slot s = (Slot) c.inventorySlots.get(i);
-            if (s.inventory == mc.thePlayer.inventory && s.getSlotIndex() == playerInvIdx) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     private static int findChiselInputSlot(Container c) {
@@ -386,24 +510,47 @@ public final class ChiselCraftAction implements IExecutionStep {
         return -1;
     }
 
-    private static int findSourceItemInContainer(Container c, Minecraft mc, ItemKey key) {
+    private static int findSourceItemInContainer(Container c, Minecraft mc, ItemKey key, int remaining) {
+        int fallbackIdx = -1;
         for (int i = 0; i < c.inventorySlots.size(); i++) {
             Slot s = (Slot) c.inventorySlots.get(i);
-            if (s.inventory == mc.thePlayer.inventory && s.getHasStack()
-                    && ItemKeyAdapter.stackMatches(s.getStack(), key)) {
-                return i;
+            if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+            if (s.getSlotIndex() == mc.thePlayer.inventory.currentItem) continue;
+            if (s.getHasStack() && ItemKeyAdapter.stackMatches(s.getStack(), key)) {
+                if (s.getStack().stackSize <= remaining) {
+                    return i; // Prefer stack <= remaining so picking it up frees its own slot!
+                }
+                if (fallbackIdx < 0) fallbackIdx = i;
             }
         }
-        return -1;
+        return fallbackIdx;
+    }
+
+    private static boolean hasRoomForCarvedOutput(Container c, Minecraft mc, ItemKey targetKey, int count) {
+        for (int i = 0; i < c.inventorySlots.size(); i++) {
+            Slot s = (Slot) c.inventorySlots.get(i);
+            if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+            if (s.getSlotIndex() == mc.thePlayer.inventory.currentItem) continue;
+            ItemStack existing = s.getStack();
+            if (existing == null) {
+                return true;
+            }
+            if (ItemKeyAdapter.stackMatches(existing, targetKey)
+                    && existing.stackSize + count <= existing.getMaxStackSize()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int findDropPlayerSlot(Container c, Minecraft mc, ItemStack cursor) {
         int emptyIdx = -1;
         for (int i = 0; i < c.inventorySlots.size(); i++) {
             Slot s = (Slot) c.inventorySlots.get(i);
-            if (s.inventory != mc.thePlayer.inventory) continue;
+            if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
             // Never click the locked held chisel hotbar slot
             if (s.getSlotIndex() == mc.thePlayer.inventory.currentItem) continue;
+            if (!s.isItemValid(cursor)) continue;
             ItemStack existing = s.getStack();
             if (existing == null) {
                 if (emptyIdx < 0) emptyIdx = i;
@@ -417,7 +564,10 @@ public final class ChiselCraftAction implements IExecutionStep {
 
     private static int countInPlayerInventory(Minecraft mc, ItemKey key) {
         int total = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
+            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st != null && ItemKeyAdapter.stackMatches(st, key)) {
                 total += st.stackSize;
             }

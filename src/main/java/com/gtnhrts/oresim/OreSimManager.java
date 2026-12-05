@@ -19,9 +19,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Central client-side coordinator for GTNH OreSim, SeedCracker, and Baritone Seed-Guided Mining.
@@ -47,27 +48,34 @@ public final class OreSimManager {
         }
     }
 
+    private static final class CachedVeinRoll {
+        final VeinRoll roll;
+        final boolean verifiedLoaded;
+
+        CachedVeinRoll(VeinRoll roll, boolean verifiedLoaded) {
+            this.roll = roll;
+            this.verifiedLoaded = verifiedLoaded;
+        }
+    }
+
     private static final OreSimManager INSTANCE = new OreSimManager();
-    /** Must exceed (2 * maxChunkRadius + 1)^2 = (2 * 8 + 1)^2 = 289 to prevent LRU thrash at range >= 129. */
+    /** Must exceed (2 * maxChunkRadius + 1)^2 = (2 * 8 + 1)^2 = 289 to prevent thrash at range >= 129. */
     private static final int MAX_CACHED_CHUNKS = 512;
+    private static final int MAX_CACHED_VEIN_ROLLS = 2048;
     private static final int CHUNKS_COMPUTED_PER_TICK = 4;
 
     private final MinedOreTracker tracker = new MinedOreTracker();
     private final GtnhSeedCracker seedCracker = new GtnhSeedCracker();
     private final BaritoneOreMiner miner = new BaritoneOreMiner(this);
 
-    private final Map<Long, List<PredictedOre>> chunkOreCache = new LinkedHashMap<Long, List<PredictedOre>>(256, 0.75F, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<Long, List<PredictedOre>> eldest) {
-            return size() > MAX_CACHED_CHUNKS;
-        }
-    };
-    private final List<VeinRoll> nearbyVeins = new ArrayList<>();
-    private final List<PredictedOilField> nearbyOilFields = new ArrayList<>();
+    private final ConcurrentHashMap<Long, List<PredictedOre>> chunkOreCache = new ConcurrentHashMap<>(256);
+    private final ConcurrentHashMap<Long, CachedVeinRoll> veinRollCache = new ConcurrentHashMap<>(256);
+    private volatile List<VeinRoll> nearbyVeins = Collections.emptyList();
+    private volatile List<PredictedOilField> nearbyOilFields = Collections.emptyList();
 
-    private boolean hasSeed = false;
-    private long activeSeed = 0L;
-    private SeedSource seedSource = SeedSource.NONE;
+    private volatile boolean hasSeed = false;
+    private volatile long activeSeed = 0L;
+    private volatile SeedSource seedSource = SeedSource.NONE;
     private String currentWorldKey = "";
     private int currentDimId = Integer.MIN_VALUE;
     private int lastCenterCx = Integer.MIN_VALUE;
@@ -123,8 +131,9 @@ public final class OreSimManager {
 
     public synchronized void invalidateSimulationCaches() {
         chunkOreCache.clear();
-        nearbyVeins.clear();
-        nearbyOilFields.clear();
+        veinRollCache.clear();
+        nearbyVeins = Collections.emptyList();
+        nearbyOilFields = Collections.emptyList();
         lastCenterCx = Integer.MIN_VALUE;
         lastCenterCz = Integer.MIN_VALUE;
         beaconRefreshCooldown = 0;
@@ -175,17 +184,35 @@ public final class OreSimManager {
         }
     }
 
-    public synchronized List<PredictedOre> getCachedChunkOres(int chunkX, int chunkZ) {
+    public List<PredictedOre> getCachedChunkOres(int chunkX, int chunkZ) {
         List<PredictedOre> list = chunkOreCache.get(GtnhOreSimMath.packChunkPos(chunkX, chunkZ));
         return list != null ? list : Collections.emptyList();
     }
 
-    public synchronized List<VeinRoll> getNearbyVeinsSnapshot() {
-        return new ArrayList<>(nearbyVeins);
+    public List<VeinRoll> getNearbyVeinsSnapshot() {
+        return nearbyVeins;
     }
 
-    public synchronized List<PredictedOilField> getNearbyOilFieldsSnapshot() {
-        return new ArrayList<>(nearbyOilFields);
+    public List<PredictedOilField> getNearbyOilFieldsSnapshot() {
+        return nearbyOilFields;
+    }
+
+    public VeinRoll getCachedOrPredictVeinAtOreChunk(World world, int dimId, String dimName,
+                                                     int oreseedX, int oreseedZ) {
+        long key = GtnhOreSimMath.packChunkPos(oreseedX, oreseedZ);
+        boolean centerLoaded = world != null
+                && world.getChunkProvider() != null
+                && world.getChunkProvider().chunkExists(oreseedX, oreseedZ);
+        CachedVeinRoll cached = veinRollCache.get(key);
+        if (cached != null && (cached.verifiedLoaded || !centerLoaded)) {
+            return cached.roll;
+        }
+        VeinRoll roll = GtnhOreSimulator.predictVeinAtOreChunk(activeSeed, dimId, dimName, oreseedX, oreseedZ, world);
+        if (veinRollCache.size() > MAX_CACHED_VEIN_ROLLS) {
+            veinRollCache.clear();
+        }
+        veinRollCache.put(key, new CachedVeinRoll(roll, centerLoaded));
+        return roll;
     }
 
     @SubscribeEvent
@@ -263,20 +290,20 @@ public final class OreSimManager {
                     int cx = pcx + dx;
                     int cz = pcz + dz;
                     long key = GtnhOreSimMath.packChunkPos(cx, cz);
-                    boolean exists;
-                    synchronized (this) {
-                        exists = chunkOreCache.containsKey(key);
-                    }
-                    if (!exists) {
+                    if (!chunkOreCache.containsKey(key)) {
                         List<PredictedOre> ores = GtnhOreSimulator.simulateChunk(
                                 activeSeed, dimId, dimName, cx, cz, world, tracker);
-                        synchronized (this) {
-                            chunkOreCache.put(key, ores);
-                        }
+                        List<PredictedOre> imm = ores.isEmpty()
+                                ? Collections.emptyList()
+                                : Collections.unmodifiableList(ores);
+                        chunkOreCache.put(key, imm);
                         computed++;
                     }
                 }
             }
+        }
+        if (chunkOreCache.size() > MAX_CACHED_CHUNKS) {
+            evictDistantChunks(pcx, pcz, chunkRadius + 3);
         }
 
         // Refresh nearby vein centers & oil fields whenever player changes chunk (or every 60 ticks)
@@ -292,7 +319,7 @@ public final class OreSimManager {
             for (int cx = pcx - vRad; cx <= pcx + vRad; cx++) {
                 for (int cz = pcz - vRad; cz <= pcz + vRad; cz++) {
                     if (!GtnhOreSimMath.isOreChunk(cx, cz, mode)) continue;
-                    VeinRoll roll = GtnhOreSimulator.predictVeinAtOreChunk(activeSeed, dimId, dimName, cx, cz, world);
+                    VeinRoll roll = getCachedOrPredictVeinAtOreChunk(world, dimId, dimName, cx, cz);
                     if (roll != null) {
                         veins.add(roll);
                     }
@@ -304,11 +331,23 @@ public final class OreSimManager {
                             mc.thePlayer.posX, mc.thePlayer.posZ, 2, "", 16)
                     : Collections.emptyList();
 
-            synchronized (this) {
-                nearbyVeins.clear();
-                nearbyVeins.addAll(veins);
-                nearbyOilFields.clear();
-                nearbyOilFields.addAll(oils);
+            this.nearbyVeins = veins.isEmpty()
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(veins);
+            this.nearbyOilFields = oils.isEmpty()
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(oils));
+        }
+    }
+
+    private void evictDistantChunks(int pcx, int pcz, int keepChebyshevRadius) {
+        Iterator<Map.Entry<Long, List<PredictedOre>>> it = chunkOreCache.entrySet().iterator();
+        while (it.hasNext() && chunkOreCache.size() > MAX_CACHED_CHUNKS) {
+            long packed = it.next().getKey();
+            int ecx = (int) (packed >> 32);
+            int ecz = (int) packed;
+            if (Math.max(Math.abs(ecx - pcx), Math.abs(ecz - pcz)) > keepChebyshevRadius) {
+                it.remove();
             }
         }
     }

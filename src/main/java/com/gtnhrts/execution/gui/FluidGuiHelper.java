@@ -191,26 +191,92 @@ public final class FluidGuiHelper {
     }
 
     /**
+     * Pure-Java headless-testable drain room policy ensuring ModularUI2 never drops unmergeable
+     * filled fluid cells on the floor when {@code freePlayerSlots == 0}.
+     */
+    public static final class DrainRoomPolicy {
+        private DrainRoomPolicy() {}
+
+        public static int computeExpectedDrainAmount(int tankFluidAmount, int emptyContainerCapacity) {
+            if (tankFluidAmount <= 0 || emptyContainerCapacity <= 0) return 0;
+            return Math.min(tankFluidAmount, emptyContainerCapacity);
+        }
+
+        public static boolean canMergeWithExistingFilledSlot(boolean sameContainerItem,
+                                                             int existingStackSize,
+                                                             int existingMaxStackSize,
+                                                             String existingFluidName,
+                                                             int existingFluidAmount,
+                                                             String targetFluidName,
+                                                             int tankFluidAmount,
+                                                             int emptyContainerCapacity) {
+            if (!sameContainerItem) return false;
+            if (existingStackSize <= 0 || existingStackSize >= existingMaxStackSize) return false;
+            if (existingFluidName == null || targetFluidName == null
+                    || !existingFluidName.equalsIgnoreCase(targetFluidName)) {
+                return false;
+            }
+            int expectedAmount = computeExpectedDrainAmount(tankFluidAmount, emptyContainerCapacity);
+            return expectedAmount > 0 && existingFluidAmount == expectedAmount;
+        }
+
+        public static boolean hasRoomForDrainResult(int emptyCellStackSize,
+                                                    int freePlayerSlots,
+                                                    boolean hasMergeableFilledStack) {
+            if (emptyCellStackSize <= 0) return false;
+            if (emptyCellStackSize == 1) return true;
+            return freePlayerSlots > 0 || hasMergeableFilledStack;
+        }
+    }
+
+    /**
      * Returns true if draining {@code targetFluid} into {@code emptyCellSlot} has room in the player's inventory
-     * for the resulting filled container (either stackSize == 1 so it replaces cursor in-place, or at least 1 free/matching slot).
+     * for the resulting filled container (either stackSize == 1 so it replaces cursor in-place, at least 1 free
+     * player slot, or an existing partial stack with the exact same container {@code Item} and filled fluid mB amount).
      */
     public static boolean hasInventoryRoomForDrainResult(ContainerSlotAdapter slots, Slot emptyCellSlot, FluidStack targetFluid) {
-        if (emptyCellSlot == null || emptyCellSlot.getStack() == null) return false;
-        if (emptyCellSlot.getStack().stackSize <= 1) return true;
-        if (countFreePlayerSlots(slots) > 0) return true;
-        // Check if an existing stack of filled containers for the same fluid has room to stack
-        if (targetFluid != null && targetFluid.getFluid() != null) {
+        if (slots == null || emptyCellSlot == null) return false;
+        ItemStack emptyCell = emptyCellSlot.getStack();
+        if (emptyCell == null || emptyCell.getItem() == null || emptyCell.stackSize <= 0) return false;
+        if (emptyCell.stackSize == 1) return true;
+        int freeSlots = countFreePlayerSlots(slots);
+        if (freeSlots > 0) return true;
+
+        if (targetFluid != null && targetFluid.getFluid() != null && targetFluid.amount > 0) {
             String fName = targetFluid.getFluid().getName();
+            int emptyCap = Math.max(1, ItemKeyAdapter.getContainerCapacity(emptyCell));
+            net.minecraft.item.Item expectedItem = emptyCell.getItem();
+            int expectedMeta = emptyCell.getItemDamage();
+            boolean checkSubtypeMeta = emptyCell.getHasSubtypes();
+            if (!(expectedItem instanceof IFluidContainerItem)) {
+                try {
+                    ItemStack single = emptyCell.copy();
+                    single.stackSize = 1;
+                    FluidStack probe = new FluidStack(targetFluid.getFluid(), Math.min(targetFluid.amount, emptyCap));
+                    ItemStack simFilled = FluidContainerRegistry.fillFluidContainer(probe, single);
+                    if (simFilled != null && simFilled.getItem() != null) {
+                        expectedItem = simFilled.getItem();
+                        expectedMeta = simFilled.getItemDamage();
+                        checkSubtypeMeta = simFilled.getHasSubtypes();
+                    }
+                } catch (Throwable ignored) {}
+            }
             for (Slot s : slots.playerSlots) {
                 ItemStack st = s.getStack();
-                if (st == null || st.stackSize >= st.getMaxStackSize()) continue;
+                if (st == null || st.getItem() == null) continue;
+                boolean sameItem = st.getItem() == expectedItem
+                        && (!checkSubtypeMeta || st.getItemDamage() == expectedMeta);
                 FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
-                if (fs != null && fs.getFluid() != null && fs.getFluid().getName().equalsIgnoreCase(fName)) {
+                String exName = (fs != null && fs.getFluid() != null) ? fs.getFluid().getName() : null;
+                int exAmt = fs != null ? fs.amount : 0;
+                if (DrainRoomPolicy.canMergeWithExistingFilledSlot(
+                        sameItem, st.stackSize, st.getMaxStackSize(),
+                        exName, exAmt, fName, targetFluid.amount, emptyCap)) {
                     return true;
                 }
             }
         }
-        return false;
+        return DrainRoomPolicy.hasRoomForDrainResult(emptyCell.stackSize, freeSlots, false);
     }
 
     public static int getFluidAmountInTank(FluidSlotSyncHandler sh, String fluidName) {

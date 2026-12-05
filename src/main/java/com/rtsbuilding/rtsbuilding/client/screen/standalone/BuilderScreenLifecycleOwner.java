@@ -120,6 +120,8 @@ final class BuilderScreenLifecycleOwner {
             screen.craftQuantityWindowPanel.close();
             screen.overlayRenderer.updateNativeCursorVisibility(false);
             RtsCullingClientState.clearActiveManager(screen.cullingManager);
+            screen.shapeController.onScreenRemoved();
+            com.rtsbuilding.rtsbuilding.client.screen.handler.PlacementHistoryManager.get().clear();
         }
 
     void removed() {
@@ -150,6 +152,8 @@ final class BuilderScreenLifecycleOwner {
             screen.funnelHotkeyTemporaryMode = false;
             screen.overlayRenderer.updateNativeCursorVisibility(false);
             RtsCullingClientState.clearActiveManager(screen.cullingManager);
+            screen.shapeController.onScreenRemoved();
+            com.rtsbuilding.rtsbuilding.client.screen.handler.PlacementHistoryManager.get().clear();
         }
 
     void tick() {

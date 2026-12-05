@@ -128,10 +128,18 @@ public final class RtsClientInputGate {
     public void onClientLoggingOut(FMLNetworkEvent.ClientDisconnectionFromServerEvent event) {
         overlayBootstrapRequested = false;
         activeOverlayScreen = null;
+        shiftImportDragging = false;
+        shiftImportDragScreen = null;
+        shiftImportDragSlots.clear();
+        pendingCraftRefillScreen = null;
+        pendingCraftRefillButton = -1;
+        pendingCraftRefillBlueprint = Collections.emptyList();
+        Arrays.fill(RETURN_QUEUE, null);
+        OVERLAY_CRAFT_DIALOG.close();
         RtsCullingClientState.resetForWorldChange();
-        // Clear stale workflow data so it does not linger in the UI
-        // when the player joins a different world (save).
-        ClientRtsController.get().clearWorkflowData();
+        ClientRtsController.get().clearState();
+        com.rtsbuilding.rtsbuilding.client.rendering.animation.PlacementAnimationRenderer.clearAll();
+        com.rtsbuilding.rtsbuilding.client.screen.handler.PlacementHistoryManager.get().clear();
     }
 
     public static List<Rectangle> getJeiOverlayExtraAreas(GuiScreen screen) {
@@ -176,13 +184,7 @@ public final class RtsClientInputGate {
 
     @SubscribeEvent
     public void onScreenRenderPost(GuiScreenEvent.DrawScreenEvent.Post event) {
-        if (event.gui instanceof BuilderScreen) {
-            return;
-        }
-        if (event.gui instanceof RtsCraftTerminalScreen) {
-            return;
-        }
-        if (!(event.gui instanceof GuiContainer)) {
+        if (!RtsClientInputPolicy.isOverlayContainer(event.gui)) {
             return;
         }
 

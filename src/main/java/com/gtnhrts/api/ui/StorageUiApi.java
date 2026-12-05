@@ -78,7 +78,7 @@ public final class StorageUiApi {
                 cfg.getWhitelistRegions(),
                 cfg.getBlacklistPositions(),
                 cfg.getBlacklistRegions(),
-                StationRegistry.get().getStorageContentsSnapshot().size(),
+                StationRegistry.get().getReadableStorageCount(),
                 cfg.getStatusSummary());
     }
 

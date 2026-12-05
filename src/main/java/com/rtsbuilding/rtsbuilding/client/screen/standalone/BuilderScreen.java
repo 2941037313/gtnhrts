@@ -568,7 +568,7 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
             // still allow mouse wheel zoom, ignore stray click/move events during grab.
             int wheel = Mouse.getEventDWheel();
             if (wheel != 0) {
-                this.controller.queueScroll(wheel > 0 ? 1.0D : -1.0D);
+                this.controller.queueScroll(com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(wheel));
             }
             return;
         }
@@ -577,7 +577,7 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
         if (wheel != 0) {
             int x = Mouse.getEventX() * this.width / Math.max(1, this.mc.displayWidth);
             int y = this.height - Mouse.getEventY() * this.height / Math.max(1, this.mc.displayHeight) - 1;
-            mouseScrolled(x, y, 0.0D, wheel > 0 ? 1.0D : -1.0D);
+            mouseScrolled(x, y, 0.0D, com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(wheel));
         }
     }
 
@@ -590,12 +590,31 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
     }
     @Override
     protected void keyTyped(char typedChar, int keyCode) {
-        // When NEI's search bar is focused, never hijack keystrokes for RTS hotkeys.
-        if (com.gtnhrts.nei.NeiBridge.isSearchFieldFocused()) {
+        // When any NEI text field (search or quantity) is focused, Esc unfocuses NEI instead of closing BuilderScreen!
+        if (com.gtnhrts.nei.NeiBridge.isAnyTextFieldFocused()) {
+            if (keyCode == Keyboard.KEY_ESCAPE) {
+                com.gtnhrts.nei.NeiBridge.clearNeiTextFocus();
+                return;
+            }
             super.keyTyped(typedChar, keyCode);
             return;
         }
         if (!this.blueprintNameWindowPanel.isOpen() && this.builder3dHud.keyTyped(typedChar, keyCode)) {
+            return;
+        }
+        // Pressing [P] / [Shift+P] inside 3D Builder pauses/resumes or emergency-stops automation!
+        int stopKey = com.gtnhrts.client.RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
+        if (!isSearchFocused() && stopKey != Keyboard.KEY_NONE && keyCode == stopKey) {
+            if (net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
+                com.gtnhrts.execution.TaskManager.get().stopAll(true);
+                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已强制停止", "err");
+                this.builder3dHud.showToast("已强制停止全部自动化任务");
+            } else {
+                String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
+                if (msg != null && !msg.isEmpty()) {
+                    this.builder3dHud.showToast(msg);
+                }
+            }
             return;
         }
         // Pressing [B] inside 3D Builder returns cleanly to the TRM-UI Commander Console!

@@ -60,9 +60,9 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
             return Status.FAILED;
         }
 
-        // Guard against stray AE2 GuiCraftAmount popup if ME storage hit 0 since last sync
-        if (UnifiedStorageBridge.isAe2CraftAmountScreen(mc.currentScreen)) {
-            mc.thePlayer.closeScreen();
+        // Guard against stray AE2 GuiCraftAmount / ContainerCraftAmount (visible OR headless) if ME storage hit 0 since last sync
+        if (isAe2CraftAmountOpen(mc)) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
             failureReason = "AE2 库存不足 (" + targetKey.displayName + ")";
             return Status.FAILED;
         }
@@ -81,7 +81,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
                 }
 
                 // PacketPickBlock requires at least 1 empty inventory slot when item isn't partially stacked
-                if (!hasFreeSlotOrPartialSpace(mc, targetKey, prototype)) {
+                if (!hasFreeSlotOrPartialSpace(mc, prototype)) {
                     Set<ItemKey> keep = new HashSet<>();
                     keep.add(targetKey);
                     subDeposit = new StorageDepositAction(WorldStation.AE2_WIRELESS_POS, keep, 4);
@@ -102,7 +102,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
                 statusText = subDeposit.getStatusText();
                 if (ds == Status.DONE) {
                     subDeposit = null;
-                    if (!hasFreeSlotOrPartialSpace(mc, targetKey, prototype)) {
+                    if (!hasFreeSlotOrPartialSpace(mc, prototype)) {
                         failureReason = "Inventory still full after AE2 offload";
                         return Status.FAILED;
                     }
@@ -123,6 +123,8 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
                     return Status.DONE;
                 }
                 if (++waitTicks >= 12) {
+                    HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
                     failureReason = "AE2 direct pull timed out for " + targetKey.displayName;
                     return Status.FAILED;
                 }
@@ -133,6 +135,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
     }
 
     private Status sendPickPacketAndWait() {
+        HeadlessContainerHelper.markAutoContainerOpenRequested();
         if (!UnifiedStorageBridge.sendAe2PickBlock(prototype)) {
             failureReason = "Failed to send AE2 PacketPickBlock for " + targetKey.displayName;
             return Status.FAILED;
@@ -143,19 +146,46 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    private static boolean hasFreeSlotOrPartialSpace(Minecraft mc, ItemKey key, ItemStack proto) {
+    private static boolean isAe2CraftAmountOpen(Minecraft mc) {
+        if (mc == null) return false;
+        if (UnifiedStorageBridge.isAe2CraftAmountScreen(mc.currentScreen)) {
+            return true;
+        }
+        if (UnifiedStorageBridge.isAe2CraftAmountScreen(HeadlessContainerHelper.getActiveHeadlessGui())) {
+            return true;
+        }
+        if (mc.thePlayer != null && mc.thePlayer.openContainer != null) {
+            String cn = mc.thePlayer.openContainer.getClass().getName();
+            if (cn.contains("ContainerCraftAmount") || cn.endsWith(".CraftAmount")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasFreeSlotOrPartialSpace(Minecraft mc, ItemStack proto) {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(inv.length);
         int maxStack = proto != null ? Math.max(1, proto.getMaxStackSize()) : 64;
-        for (ItemStack st : inv) {
+        for (int i = 0; i < scanLen; i++) {
+            ItemStack st = inv[i];
             if (st == null || st.stackSize <= 0) return true;
-            if (st.stackSize < maxStack && ItemKeyAdapter.stackMatches(st, key)) return true;
+            if (proto != null
+                    && st.stackSize < Math.min(maxStack, st.getMaxStackSize())
+                    && st.isItemEqual(proto)
+                    && ItemStack.areItemStackTagsEqual(st, proto)) {
+                return true;
+            }
         }
         return false;
     }
 
     private static int countInPlayerInv(Minecraft mc, ItemKey key) {
         int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
+            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, key)) {
                 sum += st.stackSize;
             }
@@ -179,8 +209,11 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
             subDeposit.cancel(mc);
             subDeposit = null;
         }
-        if (mc != null && mc.thePlayer != null && UnifiedStorageBridge.isAe2CraftAmountScreen(mc.currentScreen)) {
-            mc.thePlayer.closeScreen();
+        if (phase == Phase.WAITING_PICK) {
+            HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+        }
+        if (mc != null && mc.thePlayer != null && isAe2CraftAmountOpen(mc)) {
+            HeadlessContainerHelper.closeServerContainerSafely(mc);
         }
     }
 }

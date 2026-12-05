@@ -33,10 +33,30 @@ public final class WorldStation {
         return pos != null && pos.y == VIRTUAL_BACKPACK_Y;
     }
 
+    /**
+     * True for carried/worn zero-walk virtual storage coordinates: linked AE2 Wireless Terminal ({@code y = -1000})
+     * and carried/worn Backpacks ({@code y = -1100}). Pure-Java safe (zero Minecraft class references).
+     */
+    public static boolean isZeroWalkVirtualStorage(BlockPos3 pos) {
+        return AE2_WIRELESS_POS.equals(pos) || (pos != null && pos.y == VIRTUAL_BACKPACK_Y);
+    }
+
     public static double effectiveStorageDistSq(BlockPos3 pos, BlockPos3 origin) {
-        if (pos == null || origin == null) return Double.MAX_VALUE;
-        if (AE2_WIRELESS_POS.equals(pos) || isVirtualBackpackPos(pos)) return 0.0;
+        if (pos == null) return Double.MAX_VALUE;
+        if (isZeroWalkVirtualStorage(pos)) return 0.0;
+        if (origin == null) return Double.MAX_VALUE;
         return pos.distSq(origin);
+    }
+
+    /** Computes overclock-adjusted processing duration in ticks when running on {@code station}. */
+    public static int estimateDurationTicksOn(WorldStation station, int recipeDurationTicks, int recipeMinTier, int batches) {
+        int base = Math.max(1, recipeDurationTicks);
+        int stationTier = (station != null && station.tier > 0) ? station.tier : recipeMinTier;
+        int overclocks = Math.max(0, stationTier - Math.max(1, recipeMinTier));
+        int divisor = 1 << Math.min(4, overclocks);
+        int perBatch = Math.max(1, base / divisor);
+        long total = (long) perBatch * Math.max(1, batches);
+        return (int) Math.min(Integer.MAX_VALUE, total);
     }
 
     public final BlockPos3 pos;

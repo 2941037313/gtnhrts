@@ -20,8 +20,11 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -35,6 +38,7 @@ import java.util.Set;
  */
 public final class BeeBreedingAutoController {
     private static final BeeBreedingAutoController INSTANCE = new BeeBreedingAutoController();
+    private static final long PER_APIARY_COOLDOWN_MS = 4000L;
 
     private enum Phase {
         IDLE,
@@ -52,6 +56,11 @@ public final class BeeBreedingAutoController {
     private static Method mGetMember;
     private static Method mGetType;
     private static Method mGetMutations;
+    private static Method mBeeIsAnalyzed;
+    private static Method mBeeGetGenome;
+    private static Method mGenomeGetPrimary;
+    private static Method mGenomeGetSecondary;
+    private static Method mGenomeGetFertility;
     private static Method mAlleleGetUid;
     private static Method mAlleleGetName;
     private static Method mMutGetAllele0;
@@ -82,7 +91,8 @@ public final class BeeBreedingAutoController {
     private String targetSpecies = "";
     private BlockPos3 homeAnchor;
     private BlockPos3 activeApiaryPos;
-    private int apiaryRotateIndex;
+    private final Map<BlockPos3, Long> apiaryCooldownUntilMs = new HashMap<>();
+    private final Set<Integer> attemptedOutputSlots = new HashSet<>();
     private WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private int scanCooldown;
@@ -120,6 +130,17 @@ public final class BeeBreedingAutoController {
                     mGetMember = rootCls.getMethod("getMember", ItemStack.class);
                     mGetType = rootCls.getMethod("getType", ItemStack.class);
                     mGetMutations = rootCls.getMethod("getMutations", boolean.class);
+                    try {
+                        Class<?> clsBee = Class.forName("forestry.api.apiculture.IBee");
+                        mBeeIsAnalyzed = clsBee.getMethod("isAnalyzed");
+                        mBeeGetGenome = clsBee.getMethod("getGenome");
+                    } catch (Throwable ignored) {}
+                    try {
+                        Class<?> clsGenome = Class.forName("forestry.api.apiculture.IBeeGenome");
+                        mGenomeGetPrimary = clsGenome.getMethod("getPrimary");
+                        mGenomeGetSecondary = clsGenome.getMethod("getSecondary");
+                        mGenomeGetFertility = clsGenome.getMethod("getFertility");
+                    } catch (Throwable ignored) {}
                     try {
                         Class<?> clsAllele = Class.forName("forestry.api.genetics.IAllele");
                         mAlleleGetUid = clsAllele.getMethod("getUID");
@@ -163,8 +184,11 @@ public final class BeeBreedingAutoController {
         if (!available || mc == null || mc.thePlayer == null || speciesName == null || speciesName.trim().isEmpty()) {
             return false;
         }
+        stop();
         this.targetSpecies = speciesName.trim();
         this.homeAnchor = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        this.apiaryCooldownUntilMs.clear();
+        this.attemptedOutputSlots.clear();
         this.phase = Phase.SCAN_AND_PICK_APIARY;
         this.scanCooldown = 0;
         this.statusText = "自动养蜂育种启动：目标 [" + targetSpecies + "]";
@@ -176,6 +200,8 @@ public final class BeeBreedingAutoController {
         boolean wasActive = isActive();
         phase = Phase.IDLE;
         activeApiaryPos = null;
+        apiaryCooldownUntilMs.clear();
+        attemptedOutputSlots.clear();
         if (walkAction != null) {
             walkAction.cancel(Minecraft.getMinecraft());
             walkAction = null;
@@ -197,14 +223,35 @@ public final class BeeBreedingAutoController {
                     scanCooldown--;
                     return;
                 }
-                List<BlockPos3> apiaries = findNearbyApiaries(mc.theWorld, homeAnchor, 20);
+                BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                List<BlockPos3> apiaries = findNearbyApiaries(mc.theWorld, homeAnchor, 20, feet);
                 if (apiaries.isEmpty()) {
                     statusText = "养蜂育种: 附近未找到蜂箱/工业蜂箱/蜂房";
                     scanCooldown = 40;
                     return;
                 }
-                activeApiaryPos = apiaries.get(Math.floorMod(apiaryRotateIndex++, apiaries.size()));
-                walkAction = new WalkAndOpenAction(activeApiaryPos, "Apiary");
+                long nowMs = System.currentTimeMillis();
+                BlockPos3 nextPos = BeeBreedingPlanner.selectNearestReadyApiary(
+                        apiaries, apiaryCooldownUntilMs, nowMs, feet);
+                if (nextPos == null) {
+                    scanCooldown = 20;
+                    return;
+                }
+                activeApiaryPos = nextPos;
+                // Compute lookahead hint to the next nearest ready apiary for shared-vantage positioning!
+                BlockPos3 nextHint = null;
+                double bestHintDistSq = Double.MAX_VALUE;
+                for (BlockPos3 cand : apiaries) {
+                    if (cand.equals(nextPos)) continue;
+                    if (nowMs < apiaryCooldownUntilMs.getOrDefault(cand, 0L)) continue;
+                    double dSq = cand.distSq(nextPos);
+                    if (dSq < bestHintDistSq) {
+                        bestHintDistSq = dSq;
+                        nextHint = cand;
+                    }
+                }
+                walkAction = new WalkAndOpenAction(activeApiaryPos, "Apiary", nextHint);
+                attemptedOutputSlots.clear();
                 phase = Phase.WALK_AND_OPEN;
                 statusText = "前往蜂箱 @" + activeApiaryPos;
                 break;
@@ -213,9 +260,13 @@ public final class BeeBreedingAutoController {
             case WALK_AND_OPEN: {
                 com.gtnhrts.execution.actions.IExecutionStep.Status st = walkAction.tick(mc);
                 if (st == com.gtnhrts.execution.actions.IExecutionStep.Status.FAILED) {
-                    scanCooldown = 40;
+                    if (activeApiaryPos != null) {
+                        apiaryCooldownUntilMs.put(activeApiaryPos, System.currentTimeMillis() + PER_APIARY_COOLDOWN_MS);
+                    }
+                    scanCooldown = 10;
                     phase = Phase.SCAN_AND_PICK_APIARY;
                 } else if (st == com.gtnhrts.execution.actions.IExecutionStep.Status.DONE) {
+                    attemptedOutputSlots.clear();
                     phase = Phase.OPERATE_APIARY;
                 }
                 break;
@@ -260,22 +311,24 @@ public final class BeeBreedingAutoController {
                     return;
                 }
 
-                // 1. Collect all output items into player inventory (never touch Frames or Gendustry Upgrades!)
+                // 1. Collect output items into player inventory once per slot (guarded against full-inventory 20Hz spam!)
                 for (Slot outSlot : outputSlots) {
-                    if (outSlot != null && outSlot.getHasStack() && !isFrameItem(outSlot.getStack())) {
-                        clicker.enqueueShiftClick(open, outSlot.slotNumber);
-                        return;
+                    if (outSlot != null
+                            && outSlot.getHasStack()
+                            && !isFrameItem(outSlot.getStack())
+                            && !attemptedOutputSlots.contains(outSlot.slotNumber)) {
+                        attemptedOutputSlots.add(outSlot.slotNumber);
+                        if (canPlayerInventoryAcceptAny(open, outSlot.getStack())) {
+                            clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                            return;
+                        }
                     }
                 }
 
                 // 2. If apiary is currently empty (no active Queen/Princess), pick optimal Princess + Drone pair!
                 if (!queenSlot.getHasStack()) {
                     List<BeeBreedingPlanner.BeeCandidate> invBees = collectBeesFromOpenContainer(open);
-                    Set<String> owned = new HashSet<>();
-                    for (BeeBreedingPlanner.BeeCandidate b : invBees) {
-                        if (!b.primarySpecies.isEmpty()) owned.add(b.primarySpecies);
-                        if (!b.secondarySpecies.isEmpty()) owned.add(b.secondarySpecies);
-                    }
+                    Set<String> owned = BeeBreedingPlanner.collectOwnedSpeciesFromPool(invBees);
                     // Check if we already achieved a purebred target Princess + Drone!
                     boolean hasPureP = false, hasPureD = false;
                     for (BeeBreedingPlanner.BeeCandidate b : invBees) {
@@ -314,15 +367,13 @@ public final class BeeBreedingAutoController {
                         }
                     }
                 } else if (!droneSlot.getHasStack()) {
-                    // Princess is loaded without a Queen yet -> load matching Drone!
+                    // Princess is already loaded in queenSlot -> filter open container candidates to DRONES ONLY
+                    // with loadedP as the sole princess in pool, and include secondarySpecies in owned!
                     BeeBreedingPlanner.BeeCandidate loadedP = inspectBee(queenSlot.getStack(), queenSlot.slotNumber);
                     if (loadedP != null && loadedP.princess && !loadedP.queen) {
-                        List<BeeBreedingPlanner.BeeCandidate> pool = collectBeesFromOpenContainer(open);
-                        pool.add(loadedP);
-                        Set<String> owned = new HashSet<>();
-                        for (BeeBreedingPlanner.BeeCandidate b : pool) {
-                            if (!b.primarySpecies.isEmpty()) owned.add(b.primarySpecies);
-                        }
+                        List<BeeBreedingPlanner.BeeCandidate> pool = BeeBreedingPlanner.buildDroneOnlyPoolForLoadedPrincess(
+                                loadedP, collectBeesFromOpenContainer(open));
+                        Set<String> owned = BeeBreedingPlanner.collectOwnedSpeciesFromPool(pool);
                         List<BeeBreedingPlanner.BeeMutationEdge> path = BeeBreedingPlanner.planBreedingPath(
                                 owned, targetSpecies, loadLiveMutations());
                         String stepTarget = !path.isEmpty() ? path.get(0).resultSpecies : targetSpecies;
@@ -354,7 +405,11 @@ public final class BeeBreedingAutoController {
                     }
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                 }
-                scanCooldown = 80; // Poll apiaries every 4 seconds
+                if (activeApiaryPos != null) {
+                    apiaryCooldownUntilMs.put(activeApiaryPos, System.currentTimeMillis() + PER_APIARY_COOLDOWN_MS);
+                }
+                attemptedOutputSlots.clear();
+                scanCooldown = 2;
                 phase = Phase.SCAN_AND_PICK_APIARY;
                 break;
             }
@@ -364,9 +419,33 @@ public final class BeeBreedingAutoController {
         }
     }
 
+    private static boolean canPlayerInventoryAcceptAny(Container open, ItemStack stack) {
+        if (open == null || stack == null || stack.stackSize <= 0) return false;
+        int maxStack = stack.getMaxStackSize();
+        for (Object obj : open.inventorySlots) {
+            if (!(obj instanceof Slot)) continue;
+            Slot s = (Slot) obj;
+            if (!com.gtnhrts.execution.gui.ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+            if (!s.getHasStack()) return true;
+            ItemStack ex = s.getStack();
+            if (ex != null
+                    && ex.stackSize < maxStack
+                    && ex.isItemEqual(stack)
+                    && ItemStack.areItemStackTagsEqual(ex, stack)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static List<BlockPos3> findNearbyApiaries(World world, BlockPos3 center, int radius) {
+        return findNearbyApiaries(world, center, radius, center);
+    }
+
+    public static List<BlockPos3> findNearbyApiaries(World world, BlockPos3 center, int radius, BlockPos3 referenceFeet) {
         if (world == null || center == null || world.getChunkProvider() == null) return Collections.emptyList();
-        List<BlockPos3> out = new ArrayList<>();
+        List<BlockPos3> singleApiaries = new ArrayList<>();
+        List<BlockPos3> alvearyBlocks = new ArrayList<>();
         int minCx = (center.x - radius) >> 4;
         int maxCx = (center.x + radius) >> 4;
         int minCz = (center.z - radius) >> 4;
@@ -386,16 +465,24 @@ public final class BeeBreedingAutoController {
                         continue;
                     }
                     String cn = te.getClass().getName();
-                    if (cn.contains("TileApiary") || cn.contains("TileBeeHouse")
-                            || cn.contains("TileAlvearyPlain") || cn.contains("gendustry.machines.apiary")) {
-                        BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
-                        if (!PassiveBlacklistStore.get().isBlacklisted(p)) {
-                            out.add(p);
-                        }
+                    BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
+                    if (PassiveBlacklistStore.get().isBlacklisted(p)) continue;
+                    if (cn.contains("TileAlveary")) {
+                        alvearyBlocks.add(p);
+                    } else if (cn.contains("TileApiary") || cn.contains("TileBeeHouse")
+                            || cn.contains("gendustry.machines.apiary")) {
+                        singleApiaries.add(p);
                     }
                 }
             }
         }
+        List<BlockPos3> out = new ArrayList<>(singleApiaries);
+        out.addAll(BeeBreedingPlanner.deduplicateAlvearyClusters(alvearyBlocks, referenceFeet != null ? referenceFeet : center));
+        BlockPos3 sortRef = referenceFeet != null ? referenceFeet : center;
+        out.sort(Comparator.comparingDouble((BlockPos3 p) -> p.distSq(sortRef))
+                .thenComparingInt(p -> p.x)
+                .thenComparingInt(p -> p.y)
+                .thenComparingInt(p -> p.z));
         return out;
     }
 
@@ -433,13 +520,19 @@ public final class BeeBreedingAutoController {
             String tName = typeEnum.toString().toUpperCase();
             boolean isPrincess = tName.contains("PRINCESS");
             boolean isQueen = tName.contains("QUEEN");
-            boolean analyzed = Boolean.TRUE.equals(bee.getClass().getMethod("isAnalyzed").invoke(bee));
-            Object genome = bee.getClass().getMethod("getGenome").invoke(bee);
-            Object prim = genome.getClass().getMethod("getPrimary").invoke(genome);
-            Object sec = genome.getClass().getMethod("getSecondary").invoke(genome);
+            Method isAnalyzedM = mBeeIsAnalyzed != null ? mBeeIsAnalyzed : (mBeeIsAnalyzed = bee.getClass().getMethod("isAnalyzed"));
+            Method getGenomeM = mBeeGetGenome != null ? mBeeGetGenome : (mBeeGetGenome = bee.getClass().getMethod("getGenome"));
+            boolean analyzed = Boolean.TRUE.equals(isAnalyzedM.invoke(bee));
+            Object genome = getGenomeM.invoke(bee);
+            if (genome == null) return null;
+            Method getPrimM = mGenomeGetPrimary != null ? mGenomeGetPrimary : (mGenomeGetPrimary = genome.getClass().getMethod("getPrimary"));
+            Method getSecM = mGenomeGetSecondary != null ? mGenomeGetSecondary : (mGenomeGetSecondary = genome.getClass().getMethod("getSecondary"));
+            Method getFertM = mGenomeGetFertility != null ? mGenomeGetFertility : (mGenomeGetFertility = genome.getClass().getMethod("getFertility"));
+            Object prim = getPrimM.invoke(genome);
+            Object sec = getSecM.invoke(genome);
             String primName = canonicalSpeciesName(prim);
             String secName = canonicalSpeciesName(sec);
-            int fertility = ((Number) genome.getClass().getMethod("getFertility").invoke(genome)).intValue();
+            int fertility = ((Number) getFertM.invoke(genome)).intValue();
             return new BeeBreedingPlanner.BeeCandidate(slotIndex, isPrincess, isQueen, primName, secName, analyzed, fertility);
         } catch (Throwable ignored) {
             return null;

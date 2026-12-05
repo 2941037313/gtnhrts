@@ -43,23 +43,30 @@ public final class OreSimConfig {
     private static File cfgFile;
     private static File seedFile;
 
-    public static boolean espEnabled = true;
-    public static EspStyle espStyle = EspStyle.OUTLINES;
-    public static int espRangeBlocks = 96;
-    public static float fillAlpha = 0.24F;
-    public static float lineWidth = 2.0F;
-    public static boolean showVeinCenters = true;
-    public static boolean showFluidFields = false;
-    public static boolean showAllVeinsInEsp = false;
-    public static boolean autoScanSeedFeatures = true;
+    public static volatile boolean espEnabled = true;
+    public static volatile EspStyle espStyle = EspStyle.OUTLINES;
+    public static volatile int espRangeBlocks = 96;
+    public static volatile float fillAlpha = 0.24F;
+    public static volatile float lineWidth = 2.0F;
+    public static volatile boolean showVeinCenters = true;
+    public static volatile boolean showFluidFields = false;
+    public static volatile boolean showAllVeinsInEsp = false;
+    public static volatile boolean autoScanSeedFeatures = true;
 
     /** Internal names of veins explicitly enabled for 3D ESP (empty + showAllVeinsInEsp=false shows none until chosen). */
     private static final Set<String> enabledVeins = new HashSet<>();
+    private static volatile Set<String> enabledVeinsSnapshot = Collections.emptySet();
     private static final Map<String, Long> savedSeeds = new HashMap<>();
 
     private OreSimConfig() {}
 
-    public static void load(File modConfigRoot) {
+    private static void publishEnabledVeinsSnapshot() {
+        enabledVeinsSnapshot = enabledVeins.isEmpty()
+                ? Collections.emptySet()
+                : Collections.unmodifiableSet(new HashSet<>(enabledVeins));
+    }
+
+    public static synchronized void load(File modConfigRoot) {
         configDir = new File(modConfigRoot, "gtnhrts");
         if (!configDir.exists()) {
             configDir.mkdirs();
@@ -92,9 +99,12 @@ public final class OreSimConfig {
                         if (!t.isEmpty()) enabledVeins.add(t);
                     }
                 }
+                publishEnabledVeinsSnapshot();
             } catch (Exception e) {
                 GtnhRtsMod.LOG.warn("Failed to load oresim.properties: {}", e.getMessage());
             }
+        } else {
+            publishEnabledVeinsSnapshot();
         }
 
         if (seedFile.exists()) {
@@ -138,9 +148,9 @@ public final class OreSimConfig {
         }
     }
 
-    public static synchronized boolean isVeinEspEnabled(String veinInternalName) {
+    public static boolean isVeinEspEnabled(String veinInternalName) {
         if (showAllVeinsInEsp) return true;
-        return veinInternalName != null && enabledVeins.contains(veinInternalName);
+        return veinInternalName != null && enabledVeinsSnapshot.contains(veinInternalName);
     }
 
     public static synchronized void setVeinEspEnabled(String veinInternalName, boolean enabled) {
@@ -151,6 +161,7 @@ public final class OreSimConfig {
             showAllVeinsInEsp = false;
             enabledVeins.remove(veinInternalName);
         }
+        publishEnabledVeinsSnapshot();
         save();
     }
 
@@ -165,6 +176,7 @@ public final class OreSimConfig {
         } else {
             enabledVeins.add(veinInternalName);
         }
+        publishEnabledVeinsSnapshot();
         save();
     }
 
@@ -176,11 +188,12 @@ public final class OreSimConfig {
     public static synchronized void disableAllVeins() {
         showAllVeinsInEsp = false;
         enabledVeins.clear();
+        publishEnabledVeinsSnapshot();
         save();
     }
 
-    public static synchronized Set<String> getEnabledVeinsSnapshot() {
-        return Collections.unmodifiableSet(new HashSet<>(enabledVeins));
+    public static Set<String> getEnabledVeinsSnapshot() {
+        return enabledVeinsSnapshot;
     }
 
     public static synchronized Long getSavedSeed(String worldKey) {

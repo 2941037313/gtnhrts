@@ -206,17 +206,14 @@ public final class TrNeiSkinRenderer {
                 font.draw(trimmed, textX, ty, phCol);
             }
         } else {
-            String shown = sf.text;
-            int caretIndex = Math.max(0, Math.min(shown.length(), sf.cursorPos));
-            while (!shown.isEmpty() && font.width(shown) > maxW && shown.length() > 1) {
-                if (caretIndex > shown.length() / 2) {
-                    shown = shown.substring(1);
-                    caretIndex = Math.max(0, caretIndex - 1);
-                } else {
-                    shown = shown.substring(0, shown.length() - 1);
-                    caretIndex = Math.min(caretIndex, shown.length());
-                }
-            }
+            String raw = sf.text;
+            int caretIndex = Math.max(0, Math.min(raw.length(), sf.cursorPos));
+            long slice = font.computeVisibleSlice(raw, caretIndex, (float) maxW);
+            int visStart = (int) (slice >>> 32);
+            int visEnd = (int) slice;
+            String shown = (visStart == 0 && visEnd == raw.length())
+                    ? raw
+                    : raw.substring(visStart, visEnd);
             int txtCol = sf.noResults ? pal.trmDanger() : pal.ink;
             if (!shown.isEmpty()) {
                 if (theme.trueGlass) {
@@ -226,8 +223,8 @@ public final class TrNeiSkinRenderer {
                 }
             }
             if (sf.focused && ((System.currentTimeMillis() / 520L) % 2L == 0L)) {
-                String beforeCaret = shown.substring(0, Math.max(0, Math.min(caretIndex, shown.length())));
-                double cx = textX + font.width(beforeCaret) + 1.0;
+                int clampedCaret = Math.max(visStart, Math.min(visEnd, caretIndex));
+                double cx = textX + font.widthRange(raw, visStart, clampedCaret) + 1.0;
                 if (cx < sx + sw - rightReserve + 2.0) {
                     LiquidGlassRenderer.drawRoundedRect(cx, sy + 7.0, 1.6, Math.max(12.0, sh - 14.0), 0.8,
                             sf.inventorySearchMode ? pal.trmWarn() : pal.accent);

@@ -9,6 +9,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
@@ -20,10 +21,10 @@ import java.util.List;
  * so {@code ChestIndexAction} can prioritize opening only the exact uncached chests holding a missing material.</p>
  */
 public final class FindItBridge {
-    private static final long MIN_COOLDOWN_MS = 650L;
+    public static final long MIN_COOLDOWN_MS = 650L;
 
-    private static boolean initialized;
-    private static boolean available;
+    private static volatile boolean initialized;
+    private static volatile boolean available;
     private static Object networkChannel;
     private static Method mSendToServer;
     private static Constructor<?> ctorFindItemRequest;
@@ -33,13 +34,29 @@ public final class FindItBridge {
     private static Field fHighlighterExpire;
     private static int cachedSearchRadius = 16;
 
-    private static long lastRequestMs;
+    private static volatile long lastRequestMs;
 
     private FindItBridge() {}
 
-    private static void init() {
+    /**
+     * Pure-Java metadata sanitizer for FindIt queries: clamps wildcard metadata ({@code 32767} / {@code < 0})
+     * to {@code 0} so OreDictionary/wildcard {@link com.gtnhrts.recipe.ItemKey}s match real chest stacks.
+     */
+    public static int normalizeFindItMeta(int rawDamage) {
+        return (rawDamage < 0 || rawDamage == Short.MAX_VALUE) ? 0 : rawDamage;
+    }
+
+    /** Returns true while within FindIt's client/server request cooldown window. */
+    public static boolean isOnCooldown() {
+        return isOnCooldown(lastRequestMs, System.currentTimeMillis());
+    }
+
+    public static boolean isOnCooldown(long lastSentMs, long nowMs) {
+        return lastSentMs > 0L && (nowMs - lastSentMs) < MIN_COOLDOWN_MS;
+    }
+
+    private static synchronized void init() {
         if (initialized) return;
-        initialized = true;
         try {
             Class<?> clsNet = Class.forName("com.gtnh.findit.FindItNetwork");
             Field fChan = clsNet.getField("CHANNEL");
@@ -76,16 +93,18 @@ public final class FindItBridge {
         } catch (Throwable t) {
             available = false;
             GtnhRtsMod.LOG.debug("[FindItBridge] FindIt mod unavailable: {}", t.toString());
+        } finally {
+            initialized = true;
         }
     }
 
     public static boolean isAvailable() {
-        init();
+        if (!initialized) init();
         return available;
     }
 
     public static int getSearchRadius() {
-        init();
+        if (!initialized) init();
         return cachedSearchRadius;
     }
 
@@ -101,8 +120,8 @@ public final class FindItBridge {
             if (hl == null) return;
             fHighlighterExpire.setLong(hl, 0L);
             Object raw = fHighlighterPositions.get(hl);
-            if (raw instanceof List) {
-                ((List<?>) raw).clear();
+            if (raw instanceof Collection) {
+                ((Collection<?>) raw).clear();
             }
         } catch (Throwable ignored) {}
     }
@@ -116,15 +135,19 @@ public final class FindItBridge {
     public static boolean requestFindItem(ItemStack target) {
         if (!isAvailable() || target == null || target.getItem() == null) return false;
         long now = System.currentTimeMillis();
-        if (now - lastRequestMs < MIN_COOLDOWN_MS) return false;
+        if (isOnCooldown(lastRequestMs, now)) return false;
         try {
             ItemStack copy = target.copy();
             copy.stackSize = 1;
+            int clampedMeta = normalizeFindItMeta(copy.getItemDamage());
+            if (copy.getItemDamage() != clampedMeta) {
+                copy.setItemDamage(clampedMeta);
+            }
             Object packet = ctorFindItemRequest.newInstance(copy);
             mSendToServer.invoke(networkChannel, packet);
             lastRequestMs = now;
-            GtnhRtsMod.LOG.info("[FindItBridge] Sent FindItemRequest for {} (radius={})",
-                    copy.getDisplayName(), cachedSearchRadius);
+            GtnhRtsMod.LOG.info("[FindItBridge] Sent FindItemRequest for {} (meta={}, radius={})",
+                    copy.getDisplayName(), clampedMeta, cachedSearchRadius);
             return true;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.debug("[FindItBridge] Failed sending FindItemRequest: {}", t.toString());
@@ -134,7 +157,8 @@ public final class FindItBridge {
 
     /**
      * Reads the currently active highlighted container coordinates returned by the server's {@code BlockFoundResponse}.
-     * Returns an empty list if unavailable or if the highlight has expired.
+     * Snapshots {@code positions} via {@link Collection#toArray()} to avoid {@code ConcurrentModificationException}
+     * if Netty updates the highlight list concurrently.
      */
     public static List<BlockPos3> getHighlightedPositions() {
         if (!isAvailable()) return Collections.emptyList();
@@ -146,11 +170,11 @@ public final class FindItBridge {
             long expire = fHighlighterExpire.getLong(hl);
             if (expire <= System.currentTimeMillis()) return Collections.emptyList();
             Object raw = fHighlighterPositions.get(hl);
-            if (!(raw instanceof List)) return Collections.emptyList();
-            List<?> list = (List<?>) raw;
-            if (list.isEmpty()) return Collections.emptyList();
-            List<BlockPos3> out = new ArrayList<>(list.size());
-            for (Object o : list) {
+            if (!(raw instanceof Collection)) return Collections.emptyList();
+            Object[] snapshot = ((Collection<?>) raw).toArray();
+            if (snapshot.length == 0) return Collections.emptyList();
+            List<BlockPos3> out = new ArrayList<>(snapshot.length);
+            for (Object o : snapshot) {
                 if (o instanceof ChunkPosition) {
                     ChunkPosition cp = (ChunkPosition) o;
                     out.add(new BlockPos3(cp.chunkPosX, cp.chunkPosY, cp.chunkPosZ));

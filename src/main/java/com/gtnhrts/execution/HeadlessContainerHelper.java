@@ -233,6 +233,45 @@ public final class HeadlessContainerHelper {
     }
 
     /**
+     * Pure-Java headless-testable hotbar swap target and post-swap verification policy.
+     * Checks {@code chosenHotbar} first and requires full NBT tag equality so filled Universal Fluid Cells
+     * or charged electric tools are never confused with empty cells or uncharged tools in hotbar slot 0.
+     */
+    public static final class HotbarSwapPolicy {
+        private HotbarSwapPolicy() {}
+
+        public static int chooseTargetHotbarSlot(int preferredHotbarSlot, boolean[] hotbarOccupied) {
+            int clamped = Math.max(0, Math.min(8, preferredHotbarSlot));
+            if (hotbarOccupied == null || hotbarOccupied.length < 9) return clamped;
+            if (!hotbarOccupied[clamped]) {
+                return clamped;
+            }
+            for (int i = 8; i >= 0; i--) {
+                if (!hotbarOccupied[i]) {
+                    return i;
+                }
+            }
+            return clamped;
+        }
+
+        public static int resolveLandedHotbarSlot(int chosenHotbar, boolean[] exactStackAndTagMatches) {
+            int clamped = Math.max(0, Math.min(8, chosenHotbar));
+            if (exactStackAndTagMatches == null || exactStackAndTagMatches.length < 9) {
+                return clamped;
+            }
+            if (exactStackAndTagMatches[clamped]) {
+                return clamped;
+            }
+            for (int i = 0; i < 9; i++) {
+                if (exactStackAndTagMatches[i]) {
+                    return i;
+                }
+            }
+            return clamped;
+        }
+    }
+
+    /**
      * Legitimately swaps {@code mainInventory[mainInvIdx]} into {@code hotbarSlot} (0..8) using
      * the exact {@code ContainerPlayer} slotNumber, with optional mode-0 pickup/place fallback.
      */
@@ -262,33 +301,32 @@ public final class HeadlessContainerHelper {
         int srcSlot = findPlayerInventoryContainerSlot(mc, mainInvIdx);
         if (srcSlot < 0) return false;
 
-        int chosenHotbar = hotbarSlot;
-        if (mc.thePlayer.inventory.mainInventory[hotbarSlot] != null) {
-            for (int i = 8; i >= 0; i--) {
-                if (mc.thePlayer.inventory.mainInventory[i] == null) {
-                    chosenHotbar = i;
-                    break;
-                }
-            }
+        boolean[] occupied = new boolean[9];
+        for (int i = 0; i < 9; i++) {
+            occupied[i] = mc.thePlayer.inventory.mainInventory[i] != null;
         }
+        int chosenHotbar = HotbarSwapPolicy.chooseTargetHotbarSlot(hotbarSlot, occupied);
 
-        net.minecraft.item.ItemStack expected = mc.thePlayer.inventory.mainInventory[mainInvIdx];
+        net.minecraft.item.ItemStack rawExpected = mc.thePlayer.inventory.mainInventory[mainInvIdx];
+        net.minecraft.item.ItemStack expected = rawExpected != null ? rawExpected.copy() : null;
         // ALWAYS send EXACTLY ONE atomic MODE_HOTBAR_SWAP (mode=2) packet per tick!
         // Vanilla Container.slotClick(mode=2) atomically moves/swaps srcSlot <-> hotbar[chosenHotbar]
         // whether hotbar[chosenHotbar] is empty OR occupied, with ZERO cursor involvement and ZERO
         // risk of multi-packet same-tick server rejection leaving stacks trapped on the server cursor!
         playerInventoryWindowClick(mc, srcSlot, chosenHotbar, 2);
 
-        // Select whichever hotbar slot now holds the item
+        // Select whichever hotbar slot now holds the exact item + NBT tags (checking chosenHotbar first!)
         int landedHotbar = chosenHotbar;
         if (expected != null) {
+            boolean[] exactMatches = new boolean[9];
             for (int i = 0; i < 9; i++) {
                 net.minecraft.item.ItemStack hs = mc.thePlayer.inventory.mainInventory[i];
-                if (hs != null && hs.getItem() == expected.getItem() && hs.getItemDamage() == expected.getItemDamage()) {
-                    landedHotbar = i;
-                    break;
-                }
+                exactMatches[i] = hs != null
+                        && hs.getItem() == expected.getItem()
+                        && hs.getItemDamage() == expected.getItemDamage()
+                        && net.minecraft.item.ItemStack.areItemStackTagsEqual(hs, expected);
             }
+            landedHotbar = HotbarSwapPolicy.resolveLandedHotbarSlot(chosenHotbar, exactMatches);
         }
         mc.thePlayer.inventory.currentItem = landedHotbar;
         mc.playerController.updateController();

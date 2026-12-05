@@ -147,21 +147,109 @@ public final class Tc4ResearchPuzzleSolver {
         }
     }
 
+    public static final class CombinePacketPlan {
+        public final CombineStep step;
+        public final boolean bonusAspect1;
+        public final boolean bonusAspect2;
+
+        public CombinePacketPlan(CombineStep step, boolean bonusAspect1, boolean bonusAspect2) {
+            this.step = step;
+            this.bonusAspect1 = bonusAspect1;
+            this.bonusAspect2 = bonusAspect2;
+        }
+    }
+
     private static final class SearchState {
         final HexCoord coord;
+        final int aspectId;
         final String aspect;
         final double cost;
+        final int[] remainingPool;
         final SearchState prev;
 
-        SearchState(HexCoord coord, String aspect, double cost, SearchState prev) {
+        SearchState(HexCoord coord, int aspectId, String aspect, double cost, int[] remainingPool, SearchState prev) {
             this.coord = coord;
+            this.aspectId = aspectId;
             this.aspect = aspect;
             this.cost = cost;
+            this.remainingPool = remainingPool;
             this.prev = prev;
         }
     }
 
     private Tc4ResearchPuzzleSolver() {}
+
+    /** Packs axial hex {@code (q, r)} and dense {@code aspectId} into a collision-free primitive 64-bit search key. */
+    public static long packStateKey(int q, int r, int aspectId) {
+        return (((long) (q & 0xFFFF)) << 48)
+                | (((long) (r & 0xFFFF)) << 32)
+                | (aspectId & 0xFFFFFFFFL);
+    }
+
+    /** Merges {@code playerPool} and {@code bonusPool} counts into a combined solver pool without mutating inputs. */
+    public static Map<String, Integer> mergeAspectPools(Map<String, Integer> playerPool,
+                                                        Map<String, Integer> bonusPool) {
+        Map<String, Integer> merged = new HashMap<>();
+        if (playerPool != null) {
+            for (Map.Entry<String, Integer> e : playerPool.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                    merged.merge(e.getKey(), e.getValue(), Integer::sum);
+                }
+            }
+        }
+        if (bonusPool != null) {
+            for (Map.Entry<String, Integer> e : bonusPool.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                    merged.merge(e.getKey(), e.getValue(), Integer::sum);
+                }
+            }
+        }
+        return merged;
+    }
+
+    /**
+     * Computes exact {@code PacketAspectCombinationToServer} {@code (ab1, ab2)} table-bonus flags across a sequence
+     * of {@link CombineStep}s, consuming {@code playerKnowledge} first and setting {@code ab = true} when an input
+     * aspect must be drawn from {@code TileResearchTable.bonusAspects} (mirroring TC4's server packet handler).
+     */
+    public static List<CombinePacketPlan> planCombinePacketFlags(List<CombineStep> combines,
+                                                                 Map<String, Integer> playerPool,
+                                                                 Map<String, Integer> bonusPool) {
+        if (combines == null || combines.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Map<String, Integer> livePlayer = new HashMap<>();
+        if (playerPool != null) livePlayer.putAll(playerPool);
+        Map<String, Integer> liveBonus = new HashMap<>();
+        if (bonusPool != null) liveBonus.putAll(bonusPool);
+
+        List<CombinePacketPlan> plans = new ArrayList<>(combines.size());
+        for (CombineStep cs : combines) {
+            if (cs == null) continue;
+            boolean ab1 = consumePlayerOrBonus(cs.aspect1, livePlayer, liveBonus);
+            boolean ab2 = consumePlayerOrBonus(cs.aspect2, livePlayer, liveBonus);
+            // TC4 server always credits the newly combined compound aspect into playerKnowledge
+            livePlayer.put(cs.result, livePlayer.getOrDefault(cs.result, 0) + 1);
+            plans.add(new CombinePacketPlan(cs, ab1, ab2));
+        }
+        return plans;
+    }
+
+    private static boolean consumePlayerOrBonus(String tag,
+                                                Map<String, Integer> livePlayer,
+                                                Map<String, Integer> liveBonus) {
+        int p = livePlayer.getOrDefault(tag, 0);
+        if (p > 0) {
+            livePlayer.put(tag, p - 1);
+            return false;
+        }
+        int b = liveBonus.getOrDefault(tag, 0);
+        if (b > 0) {
+            liveBonus.put(tag, b - 1);
+            return true;
+        }
+        return false;
+    }
 
     /**
      * Solves a Thaumcraft 4 research note hex puzzle connecting ALL fixed root aspects into one valid graph.
@@ -226,22 +314,74 @@ public final class Tc4ResearchPuzzleSolver {
                                                             Set<HexCoord> targets,
                                                             AspectGraph graph,
                                                             Map<String, Integer> pool) {
+        // Build dense integer aspect table so search uses primitive long keys and int[] pool clones
+        List<String> tags = new ArrayList<>(graph.defs.keySet());
+        for (HexCoord c : board.keySet()) {
+            String t = board.get(c);
+            if (t != null && !graph.defs.containsKey(t) && !tags.contains(t)) {
+                tags.add(t);
+            }
+        }
+        int numAspects = tags.size();
+        if (numAspects == 0) return null;
+
+        String[] idToTag = tags.toArray(new String[0]);
+        Map<String, Integer> tagToId = new HashMap<>(numAspects * 2);
+        for (int i = 0; i < numAspects; i++) {
+            tagToId.put(idToTag[i], i);
+        }
+
+        int[] compAId = new int[numAspects];
+        int[] compBId = new int[numAspects];
+        int[][] adjIds = new int[numAspects][];
+        int[] initialPool = new int[numAspects];
+        for (int i = 0; i < numAspects; i++) {
+            String tag = idToTag[i];
+            initialPool[i] = Math.max(0, pool.getOrDefault(tag, 0));
+            AspectDef def = graph.defs.get(tag);
+            if (def != null && !def.primal) {
+                Integer a = tagToId.get(def.compA);
+                Integer b = tagToId.get(def.compB);
+                compAId[i] = a != null ? a : -1;
+                compBId[i] = b != null ? b : -1;
+            } else {
+                compAId[i] = -1;
+                compBId[i] = -1;
+            }
+            Set<String> linked = graph.getLinkedAspects(tag);
+            List<Integer> linkList = new ArrayList<>(linked.size());
+            for (String nb : linked) {
+                Integer nid = tagToId.get(nb);
+                if (nid != null) linkList.add(nid);
+            }
+            int[] arr = new int[linkList.size()];
+            for (int k = 0; k < linkList.size(); k++) arr[k] = linkList.get(k);
+            adjIds[i] = arr;
+        }
+
         PriorityQueue<SearchState> pq = new PriorityQueue<>(Comparator.comparingDouble(s -> s.cost));
-        Map<String, Double> bestCost = new HashMap<>();
+        Map<Long, Double> bestCost = new HashMap<>();
+        Map<Long, Integer> expandCounts = new HashMap<>();
 
         for (HexCoord src : sources) {
             String srcAspect = board.get(src);
             if (srcAspect == null) continue;
-            SearchState st = new SearchState(src, srcAspect, 0.0D, null);
+            Integer aid = tagToId.get(srcAspect);
+            if (aid == null) continue;
+            SearchState st = new SearchState(src, aid, srcAspect, 0.0D, initialPool, null);
             pq.add(st);
-            bestCost.put(src + "|" + srcAspect, 0.0D);
+            bestCost.put(packStateKey(src.q, src.r, aid), 0.0D);
         }
 
+        boolean[] visiting = new boolean[numAspects];
         int expanded = 0;
         while (!pq.isEmpty() && expanded++ < 40000) {
             SearchState cur = pq.poll();
-            String curKey = cur.coord + "|" + cur.aspect;
-            if (cur.cost > bestCost.getOrDefault(curKey, Double.MAX_VALUE) + 1e-6) continue;
+            long curKey = packStateKey(cur.coord.q, cur.coord.r, cur.aspectId);
+            double bestKnown = bestCost.getOrDefault(curKey, Double.MAX_VALUE);
+            int seen = expandCounts.getOrDefault(curKey, 0);
+            if (cur.cost > bestKnown + 1e-6 && seen >= 3) continue;
+            expandCounts.put(curKey, seen + 1);
 
             for (int d = 0; d < 6; d++) {
                 HexCoord nextCoord = cur.coord.neighbor(d);
@@ -259,15 +399,21 @@ public final class Tc4ResearchPuzzleSolver {
                 // Empty hex: never revisit a hex already placed along this path!
                 if (pathContainsCoord(cur, nextCoord)) continue;
 
-                // Try every aspect linked to cur.aspect
-                for (String nextAspect : graph.getLinkedAspects(cur.aspect)) {
-                    double stepCost = aspectPlacementCost(nextAspect, graph, pool);
-                    if (stepCost >= 1e8) continue;
+                // Try every aspect linked to cur.aspect, deducting from cur.remainingPool so scarce primals cannot double-spend!
+                int[] linkedIds = adjIds[cur.aspectId];
+                for (int i = 0; i < linkedIds.length; i++) {
+                    int nextId = linkedIds[i];
+                    int[] nextPool = cur.remainingPool.clone();
+                    double stepCost = simulateIndexedStepCost(nextId, compAId, compBId, nextPool, visiting);
+                    if (stepCost < 0.0D) continue;
                     double nextTotal = cur.cost + stepCost;
-                    String nk = nextCoord + "|" + nextAspect;
-                    if (nextTotal < bestCost.getOrDefault(nk, Double.MAX_VALUE) - 1e-6) {
-                        bestCost.put(nk, nextTotal);
-                        pq.add(new SearchState(nextCoord, nextAspect, nextTotal, cur));
+                    long nk = packStateKey(nextCoord.q, nextCoord.r, nextId);
+                    double prevBest = bestCost.getOrDefault(nk, Double.MAX_VALUE);
+                    if (nextTotal < prevBest - 1e-6 || expandCounts.getOrDefault(nk, 0) < 2) {
+                        if (nextTotal < prevBest) {
+                            bestCost.put(nk, nextTotal);
+                        }
+                        pq.add(new SearchState(nextCoord, nextId, idToTag[nextId], nextTotal, nextPool, cur));
                     }
                 }
             }
@@ -284,30 +430,104 @@ public final class Tc4ResearchPuzzleSolver {
         return false;
     }
 
-    private static double aspectPlacementCost(String tag, AspectGraph graph, Map<String, Integer> pool) {
-        int have = pool.getOrDefault(tag, 0);
-        if (have >= 5) return 1.0D;
-        if (have >= 2) return 1.35D;
-        if (have >= 1) return 2.2D;
-        // Not currently in pool -> check if synthesizable from available components
-        if (canSynthesize(tag, graph, pool, new HashSet<>())) {
-            return 6.5D;
+    private static double simulateIndexedStepCost(int aspectId,
+                                                  int[] compAId,
+                                                  int[] compBId,
+                                                  int[] poolCounts,
+                                                  boolean[] visiting) {
+        int have = poolCounts[aspectId];
+        if (have > 0) {
+            poolCounts[aspectId] = have - 1;
+            if (have >= 5) return 1.0D;
+            if (have >= 2) return 1.35D;
+            return 2.2D;
         }
-        return 1e9;
+        int combines = deductIndexedSynthesis(aspectId, compAId, compBId, poolCounts, visiting);
+        if (combines < 0) return -1.0D;
+        return 4.5D + 2.0D * combines;
     }
 
-    private static boolean canSynthesize(String tag, AspectGraph graph, Map<String, Integer> pool, Set<String> visiting) {
-        if (pool.getOrDefault(tag, 0) > 0) return true;
-        if (!visiting.add(tag)) return false;
+    private static int deductIndexedSynthesis(int aspectId,
+                                              int[] compAId,
+                                              int[] compBId,
+                                              int[] poolCounts,
+                                              boolean[] visiting) {
+        int avail = poolCounts[aspectId];
+        if (avail > 0) {
+            poolCounts[aspectId] = avail - 1;
+            return 0;
+        }
+        if (visiting[aspectId]) return -1;
+        int cA = compAId[aspectId];
+        int cB = compBId[aspectId];
+        if (cA < 0 || cB < 0) return -1;
+        visiting[aspectId] = true;
+        int stepsA = deductIndexedSynthesis(cA, compAId, compBId, poolCounts, visiting);
+        if (stepsA < 0) {
+            visiting[aspectId] = false;
+            return -1;
+        }
+        int stepsB = deductIndexedSynthesis(cB, compAId, compBId, poolCounts, visiting);
+        visiting[aspectId] = false;
+        if (stepsB < 0) {
+            return -1;
+        }
+        return 1 + stepsA + stepsB;
+    }
+
+    /**
+     * Simulates acquiring {@code tag} from {@code tempPool} (either directly or via recursive compound synthesis),
+     * deducting consumed aspects across BOTH left and right synthesis subtrees so shared primals with {@code count == 1}
+     * can never be double-counted. Commits deductions to {@code tempPool} atomically on success and returns positive
+     * placement cost, or leaves {@code tempPool} unchanged and returns {@code -1.0D} if impossible.
+     */
+    public static double simulateSynthesisCost(String tag,
+                                               AspectGraph graph,
+                                               Map<String, Integer> tempPool) {
+        if (tag == null || graph == null || tempPool == null) return -1.0D;
+        int have = tempPool.getOrDefault(tag, 0);
+        if (have > 0) {
+            tempPool.put(tag, have - 1);
+            if (have >= 5) return 1.0D;
+            if (have >= 2) return 1.35D;
+            return 2.2D;
+        }
+        Map<String, Integer> scratch = new HashMap<>(tempPool);
+        int combines = deductRecursiveSynthesis(tag, graph, scratch, new HashSet<>());
+        if (combines < 0) {
+            return -1.0D;
+        }
+        tempPool.clear();
+        tempPool.putAll(scratch);
+        return 4.5D + 2.0D * combines;
+    }
+
+    private static int deductRecursiveSynthesis(String tag,
+                                                AspectGraph graph,
+                                                Map<String, Integer> scratchPool,
+                                                Set<String> visiting) {
+        int avail = scratchPool.getOrDefault(tag, 0);
+        if (avail > 0) {
+            scratchPool.put(tag, avail - 1);
+            return 0;
+        }
+        if (!visiting.add(tag)) return -1;
         AspectDef def = graph.defs.get(tag);
         if (def == null || def.primal) {
             visiting.remove(tag);
-            return false;
+            return -1;
         }
-        boolean ok = canSynthesize(def.compA, graph, pool, visiting)
-                && canSynthesize(def.compB, graph, pool, visiting);
+        int stepsA = deductRecursiveSynthesis(def.compA, graph, scratchPool, visiting);
+        if (stepsA < 0) {
+            visiting.remove(tag);
+            return -1;
+        }
+        int stepsB = deductRecursiveSynthesis(def.compB, graph, scratchPool, visiting);
         visiting.remove(tag);
-        return ok;
+        if (stepsB < 0) {
+            return -1;
+        }
+        return 1 + stepsA + stepsB;
     }
 
     private static boolean ensureAspectAvailable(String tag, AspectGraph graph,

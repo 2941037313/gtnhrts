@@ -27,6 +27,17 @@ import java.util.Map;
  * and updates {@link StationRegistry} cache cleanly.
  */
 public final class StorageFetchAction implements IExecutionStep {
+    public static final int MAX_WITHDRAW_PACKETS_PER_VISIT = 256;
+
+    /** Pure-Java headless-testable withdraw packet budget policy. */
+    public static final class WithdrawCapPolicy {
+        private WithdrawCapPolicy() {}
+
+        public static boolean canSendNextWithdraw(int actionsSentSoFar) {
+            return actionsSentSoFar >= 0 && actionsSentSoFar < MAX_WITHDRAW_PACKETS_PER_VISIT;
+        }
+    }
+
     private enum Phase {
         INIT,
         WIRELESS_OPEN,
@@ -40,6 +51,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
     private final BlockPos3 chestPos;
     private final Map<ItemKey, Integer> remainingToTake;
+    private BlockPos3 nextTargetHint;
     private final WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private Phase phase = Phase.INIT;
@@ -63,14 +75,34 @@ public final class StorageFetchAction implements IExecutionStep {
     private String failureReason = "";
 
     public StorageFetchAction(BlockPos3 chestPos, Map<ItemKey, Integer> neededItems) {
+        this(chestPos, neededItems, null);
+    }
+
+    public StorageFetchAction(BlockPos3 chestPos, Map<ItemKey, Integer> neededItems, BlockPos3 nextTargetHint) {
         this.chestPos = chestPos;
         this.remainingToTake = new LinkedHashMap<>(neededItems);
+        this.nextTargetHint = nextTargetHint;
         this.walkAction = new WalkAndOpenAction(chestPos,
-                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"));
+                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"),
+                nextTargetHint);
     }
 
     public BlockPos3 getChestPos() {
         return chestPos;
+    }
+
+    public BlockPos3 getNextTargetHint() {
+        return nextTargetHint;
+    }
+
+    public void setNextTargetHint(BlockPos3 nextTargetHint) {
+        this.nextTargetHint = nextTargetHint;
+        this.walkAction.setNextTargetHint(nextTargetHint);
+    }
+
+    public StorageFetchAction withNextTargetHint(BlockPos3 hint) {
+        setNextTargetHint(hint);
+        return this;
     }
 
     public int getTotalFetchedCount() {
@@ -107,7 +139,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         phase = Phase.DRAWER_FETCHING;
                     } else {
                         BlockPos3 standGoal = computeDrawerFrontStandPos(mc, te);
-                        BaritoneEngine.get().setGoalAndPath(new Goals.GoalNear(standGoal, 2));
+                        BaritoneEngine.get().setGoalAndPath(
+                                new Goals.GoalNear(standGoal, computeDrawerApproachRadius(nextTargetHint)));
                         phase = Phase.DRAWER_WALK;
                     }
                 } else {
@@ -214,7 +247,8 @@ public final class StorageFetchAction implements IExecutionStep {
                 }
                 if (!isWithinDrawerReach(mc)) {
                     BlockPos3 standGoal = computeDrawerFrontStandPos(mc, te);
-                    BaritoneEngine.get().setGoalAndPath(new Goals.GoalNear(standGoal, 2));
+                    BaritoneEngine.get().setGoalAndPath(
+                            new Goals.GoalNear(standGoal, computeDrawerApproachRadius(nextTargetHint)));
                     phase = Phase.DRAWER_WALK;
                     return Status.RUNNING;
                 }
@@ -226,6 +260,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (gained > 0) {
                         int prevNeed = remainingToTake.getOrDefault(drawerLastKey, 0);
                         remainingToTake.put(drawerLastKey, Math.max(0, prevNeed - gained));
+                        totalFetchedCount += drawerLastKey.isFluid() ? Math.max(1, (gained + 999) / 1000) : gained;
                         drawerStallTicks = 0;
                         fetchedAnything = true;
                     } else {
@@ -240,7 +275,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     drawerLastInvCount = -1;
                 }
 
-                if (drawerClicksDone >= 64) {
+                if (!WithdrawCapPolicy.canSendNextWithdraw(drawerClicksDone)) {
                     StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                     return Status.DONE;
                 }
@@ -343,6 +378,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (gained > 0) {
                             int prevNeed = remainingToTake.getOrDefault(ae2LastKey, 0);
                             remainingToTake.put(ae2LastKey, Math.max(0, prevNeed - gained));
+                            totalFetchedCount += ae2LastKey.isFluid() ? Math.max(1, (gained + 999) / 1000) : gained;
                             ae2StallCount = 0;
                             fetchedAnything = true;
                         } else {
@@ -362,7 +398,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         ae2LastKey = null;
                         ae2LastInvCount = -1;
                     }
-                    if (ae2PacketsSent >= 64) {
+                    if (!WithdrawCapPolicy.canSendNextWithdraw(ae2PacketsSent)) {
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
@@ -560,11 +596,49 @@ public final class StorageFetchAction implements IExecutionStep {
         return dx * dx + dy * dy + dz * dz <= 20.0D;
     }
 
+    public static int computeDrawerApproachRadius(BlockPos3 nextTargetHint) {
+        return (nextTargetHint != null && !WorldStation.isZeroWalkVirtualStorage(nextTargetHint)) ? 1 : 2;
+    }
+
+    /**
+     * Pure-Java stand-goal bias for {@code DRAWER_WALK}: shifts the front stand tile up to 1 block laterally/outward
+     * toward {@code nextTargetHint} while staying strictly inside {@code TileEntityDrawers.onBlockClicked} reach.
+     */
+    public static BlockPos3 biasDrawerStandGoal(BlockPos3 frontStandPos,
+                                                BlockPos3 drawerPos,
+                                                int frontOffsetX,
+                                                int frontOffsetZ,
+                                                BlockPos3 nextTargetHint) {
+        if (frontStandPos == null || drawerPos == null
+                || nextTargetHint == null || WorldStation.isZeroWalkVirtualStorage(nextTargetHint)) {
+            return frontStandPos;
+        }
+        int hx = nextTargetHint.x - frontStandPos.x;
+        int hz = nextTargetHint.z - frontStandPos.z;
+        int tx = (frontOffsetX == 0) ? Integer.signum(hx) : 0;
+        int tz = (frontOffsetZ == 0) ? Integer.signum(hz) : 0;
+        int ox = (hx * frontOffsetX > 1) ? Integer.signum(frontOffsetX) : 0;
+        int oz = (hz * frontOffsetZ > 1) ? Integer.signum(frontOffsetZ) : 0;
+        if (tx == 0 && tz == 0 && ox == 0 && oz == 0) {
+            return frontStandPos;
+        }
+        BlockPos3 cand = new BlockPos3(frontStandPos.x + tx + ox, frontStandPos.y, frontStandPos.z + tz + oz);
+        double dx = (double) cand.x - (double) drawerPos.x;
+        double dy = (double) cand.y - ((double) drawerPos.y - 1.0D);
+        double dz = (double) cand.z - (double) drawerPos.z;
+        if (dx * dx + dy * dy + dz * dz <= 18.0D) {
+            return cand;
+        }
+        return frontStandPos;
+    }
+
     private BlockPos3 computeDrawerFrontStandPos(Minecraft mc, TileEntity te) {
         int side = StorageDrawerBridge.getFrontSide(te);
         ForgeDirection fd = ForgeDirection.getOrientation(side);
-        int fx = chestPos.x + (fd.offsetY == 0 ? fd.offsetX : 0);
-        int fz = chestPos.z + (fd.offsetY == 0 ? fd.offsetZ : 0);
+        int offX = fd.offsetY == 0 ? fd.offsetX : 0;
+        int offZ = fd.offsetY == 0 ? fd.offsetZ : 0;
+        int fx = chestPos.x + offX;
+        int fz = chestPos.z + offZ;
         // Drop Y down to floor level so 3-4 block tall drawer walls always produce a walkable stand goal in front of the wall!
         int fy = chestPos.y;
         if (mc != null && mc.theWorld != null) {
@@ -573,7 +647,17 @@ public final class StorageFetchAction implements IExecutionStep {
                 fy--;
             }
         }
-        return new BlockPos3(fx, fy, fz);
+        BlockPos3 base = new BlockPos3(fx, fy, fz);
+        BlockPos3 biased = biasDrawerStandGoal(base, chestPos, offX, offZ, nextTargetHint);
+        if (!biased.equals(base) && mc != null && mc.theWorld != null) {
+            if (mc.theWorld.isAirBlock(biased.x, biased.y, biased.z)
+                    && mc.theWorld.isAirBlock(biased.x, biased.y + 1, biased.z)
+                    && !mc.theWorld.isAirBlock(biased.x, biased.y - 1, biased.z)) {
+                return biased;
+            }
+            return base;
+        }
+        return biased;
     }
 
     private static int countInPlayerMainInv(Minecraft mc, ItemKey key) {

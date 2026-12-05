@@ -25,22 +25,99 @@ import java.util.Locale;
 public final class HotItemSafetyHelper {
     private static boolean gtHazmatReflectInit;
     private static Method mIsWearingFullHeatHazmat;
+    private static Method mIsWearingFullFrostHazmat;
     private static Method mGetHeatDamageFromItem;
     private static Method mProtectsAgainstHazardFully;
     private static Object enumHazardHeat;
+    private static Object enumHazardFrost;
     private static Method mBaublesGetBaubles;
+
+    /**
+     * Pure-Java headless-testable heat and cryogenic frostbite protection policy.
+     * <ul>
+     *   <li>Trusts {@code HazardProtection.isWearingFullHeatHazmat == false} when reflection succeeds
+     *       (never falling through to armor string heuristics on {@code Boolean.FALSE});</li>
+     *   <li>Excludes IC2 NanoSuit ({@code "nano"}) from fallback heat-protective armor heuristics;</li>
+     *   <li>Never lets {@code Potion.fireResistance} or {@code isImmuneToFire()} suppress cryogenic
+     *       ({@code <= 220K}, e.g. {@code liquid_nitrogen}, {@code liquid_oxygen}, {@code liquid_helium},
+     *       {@code cryotheum}) frostbite hazard protection.</li>
+     * </ul>
+     */
+    public static final class ProtectionPolicy {
+        private ProtectionPolicy() {}
+
+        public static boolean isCryogenicTemperature(int temperatureKelvin) {
+            return temperatureKelvin <= 220;
+        }
+
+        public static boolean isCryogenicFluidName(String fluidName) {
+            if (fluidName == null || fluidName.isEmpty()) return false;
+            String fl = fluidName.trim().toLowerCase(Locale.ROOT);
+            return fl.contains("liquid_nitrogen")
+                    || fl.contains("liquid_oxygen")
+                    || fl.contains("liquid_helium")
+                    || fl.contains("liquid_air")
+                    || fl.contains("liquid_hydrogen")
+                    || fl.contains("liquid_argon")
+                    || fl.contains("cryotheum");
+        }
+
+        public static boolean isArmorPieceFallbackHeatProtective(String armorClassName, String armorUnlocName) {
+            String cls = armorClassName != null ? armorClassName.toLowerCase(Locale.ROOT) : "";
+            String unloc = armorUnlocName != null ? armorUnlocName.toLowerCase(Locale.ROOT) : "";
+            // IC2 NanoSuit ("nano") does NOT protect against GTNH EBF hot ingots!
+            return cls.contains("hazmat") || cls.contains("quantum") || cls.contains("gravichest")
+                    || unloc.contains("hazmat") || unloc.contains("quantum")
+                    || unloc.contains("scuba") || unloc.contains("rubberboots");
+        }
+
+        public static boolean isProtectedAgainstHazard(boolean creativeMode,
+                                                       boolean isCryogenic,
+                                                       boolean immuneToFire,
+                                                       boolean hasFireResistance,
+                                                       Boolean hazmatReflectResult,
+                                                       int fallbackProtectedArmorPieces) {
+            return isProtectedAgainstHazard(creativeMode, isCryogenic, immuneToFire, hasFireResistance,
+                    hazmatReflectResult, false, fallbackProtectedArmorPieces);
+        }
+
+        public static boolean isProtectedAgainstHazard(boolean creativeMode,
+                                                       boolean isCryogenic,
+                                                       boolean immuneToFire,
+                                                       boolean hasFireResistance,
+                                                       Boolean hazmatReflectResult,
+                                                       boolean hasBaubleGloveProtection,
+                                                       int fallbackProtectedArmorPieces) {
+            if (creativeMode) return true;
+            if (isCryogenic) {
+                // Fire Resistance / fire immunity NEVER protects against cryogenic (<= 220K) frostbite!
+                if (hazmatReflectResult != null) {
+                    return hazmatReflectResult;
+                }
+                return fallbackProtectedArmorPieces >= 4;
+            }
+            if (immuneToFire || hasFireResistance) {
+                return true;
+            }
+            if (hazmatReflectResult != null) {
+                // Trust HazardProtection.isWearingFullHeatHazmat == false without falling through to armor string heuristic!
+                return hazmatReflectResult || hasBaubleGloveProtection;
+            }
+            return hasBaubleGloveProtection || fallbackProtectedArmorPieces >= 4;
+        }
+    }
 
     private HotItemSafetyHelper() {}
 
-    /** Returns true if {@code stack} deals heat/scald damage when carried unprotected in GTNH. */
+    /** Returns true if {@code stack} deals heat/scald or cryogenic frostbite damage when carried unprotected in GTNH. */
     public static boolean isHotItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
-        // 0. Exact GTNH 2.9.0 GTUtility.getHeatDamageFromItem(stack) > 0 (covers ALL GT/BartWorks/GT++ hot items!)
+        // 0. Exact GTNH 2.9.0 GTUtility.getHeatDamageFromItem(stack) != 0 (positive = heat, negative = frost!)
         initGtHazmatReflect();
         if (mGetHeatDamageFromItem != null) {
             try {
                 Object dmg = mGetHeatDamageFromItem.invoke(null, stack);
-                if (dmg instanceof Number && ((Number) dmg).floatValue() > 0.0f) {
+                if (dmg instanceof Number && ((Number) dmg).floatValue() != 0.0f) {
                     return true;
                 }
             } catch (Throwable ignored) {}
@@ -69,7 +146,8 @@ public final class HotItemSafetyHelper {
             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(stack);
             if (fs != null && fs.amount > 0 && fs.getFluid() != null) {
                 int temp = fs.getFluid().getTemperature(fs);
-                if (temp >= 373 || temp <= 220) {
+                if (temp >= 373 || ProtectionPolicy.isCryogenicTemperature(temp)
+                        || ProtectionPolicy.isCryogenicFluidName(fs.getFluid().getName())) {
                     return true;
                 }
             }
@@ -91,6 +169,9 @@ public final class HotItemSafetyHelper {
         if (key.isFluid()) {
             return isHotFluidName(key.getFluidName());
         }
+        if (isCryogenicKey(key)) {
+            return true;
+        }
         for (String tag : key.oreTags) {
             if (tag != null && (tag.startsWith("ingotHot") || tag.startsWith("cellPlasma"))) {
                 return true;
@@ -110,20 +191,86 @@ public final class HotItemSafetyHelper {
         return isHotDisplayName(key.displayName);
     }
 
+    /** Returns true if {@code key} is specifically a cryogenic ({@code <= 220K}) frostbite hazard rather than heat. */
+    public static boolean isCryogenicKey(ItemKey key) {
+        if (key == null || key.isSmelteryFluid()) return false;
+        if (key.isFluid()) {
+            return isCryogenicFluidName(key.getFluidName());
+        }
+        String contained = extractContainedFluidName(key);
+        if (contained != null) {
+            return isCryogenicFluidName(contained);
+        }
+        for (String tag : key.oreTags) {
+            if (tag != null) {
+                String lt = tag.toLowerCase(Locale.ROOT);
+                if (lt.contains("liquidnitrogen") || lt.contains("liquidoxygen")
+                        || lt.contains("liquidhelium") || lt.contains("liquidair")
+                        || lt.contains("liquidargon") || lt.contains("liquidhydrogen")
+                        || lt.contains("cryotheum")) {
+                    return true;
+                }
+            }
+        }
+        String reg = key.registryId != null ? key.registryId.toLowerCase(Locale.ROOT) : "";
+        if (ProtectionPolicy.isCryogenicFluidName(reg)) {
+            return true;
+        }
+        return false;
+    }
+
+    /** Returns true if {@code stack} is specifically a cryogenic ({@code <= 220K}) frostbite hazard item/container. */
+    public static boolean isCryogenicStack(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return false;
+        initGtHazmatReflect();
+        if (mGetHeatDamageFromItem != null) {
+            try {
+                Object dmg = mGetHeatDamageFromItem.invoke(null, stack);
+                if (dmg instanceof Number && ((Number) dmg).floatValue() < 0.0f) {
+                    return true;
+                }
+            } catch (Throwable ignored) {}
+        }
+        try {
+            net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(stack);
+            if (fs != null && fs.amount > 0 && fs.getFluid() != null) {
+                int temp = fs.getFluid().getTemperature(fs);
+                if (ProtectionPolicy.isCryogenicTemperature(temp)
+                        || ProtectionPolicy.isCryogenicFluidName(fs.getFluid().getName())) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    /** Returns true if the given fluid registry name is cryogenic ({@code <= 220K}). */
+    public static boolean isCryogenicFluidName(String fluidName) {
+        if (fluidName == null || fluidName.isEmpty()) return false;
+        if (ProtectionPolicy.isCryogenicFluidName(fluidName)) return true;
+        String fl = fluidName.trim().toLowerCase(Locale.ROOT);
+        try {
+            net.minecraftforge.fluids.Fluid f = net.minecraftforge.fluids.FluidRegistry.getFluid(fl);
+            if (f != null && ProtectionPolicy.isCryogenicTemperature(f.getTemperature())) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     /** Returns true if the given fluid registry name is scalding (>= 373K) or cryogenic (<= 220K). */
     public static boolean isHotFluidName(String fluidName) {
         if (fluidName == null || fluidName.isEmpty()) return false;
         String fl = fluidName.trim().toLowerCase(Locale.ROOT);
         if (fl.startsWith("molten.") || fl.contains("plasma") || fl.equals("lava") || fl.equals("steam")
-                || fl.contains("superheated") || fl.contains("liquid_oxygen") || fl.contains("liquid_nitrogen")
-                || fl.contains("liquid_helium") || fl.contains("liquid_air") || fl.contains("cryotheum")) {
+                || fl.contains("superheated") || ProtectionPolicy.isCryogenicFluidName(fl)) {
             return true;
         }
         try {
             net.minecraftforge.fluids.Fluid f = net.minecraftforge.fluids.FluidRegistry.getFluid(fl);
             if (f != null) {
                 int temp = f.getTemperature();
-                if (temp >= 373 || temp <= 220) {
+                if (temp >= 373 || ProtectionPolicy.isCryogenicTemperature(temp)) {
                     return true;
                 }
             }
@@ -140,45 +287,106 @@ public final class HotItemSafetyHelper {
         return (disp.startsWith("热") || disp.contains("炽热")) && disp.contains("锭");
     }
 
+    /**
+     * Hazard-aware player protection check: routes cryogenic ({@code <= 220K}) items/fluids to frost-hazmat
+     * protection (so {@code Potion.fireResistance} / {@code isImmuneToFire()} never suppresses frostbite protection!)
+     * and heat hazards to {@link #isPlayerHeatProtected(EntityPlayer)}.
+     */
+    public static boolean isPlayerProtectedAgainst(EntityPlayer player, ItemKey key) {
+        if (player == null) return false;
+        if (key == null || !isHotKey(key)) return true;
+        if (isCryogenicKey(key)) {
+            return isPlayerFrostProtected(player);
+        }
+        return isPlayerHeatProtected(player);
+    }
+
+    /** Overload checking exact {@link ItemStack} hazard type (cryogenic vs heat). */
+    public static boolean isPlayerProtectedAgainst(EntityPlayer player, ItemStack stack) {
+        if (player == null) return false;
+        if (stack == null || !isHotItem(stack)) return true;
+        if (isCryogenicStack(stack)) {
+            return isPlayerFrostProtected(player);
+        }
+        return isPlayerHeatProtected(player);
+    }
+
+    /** Returns true if {@code player} is currently immune to GTNH cryogenic frostbite damage. */
+    public static boolean isPlayerFrostProtected(EntityPlayer player) {
+        if (player == null) return false;
+        boolean creative = player.capabilities != null && player.capabilities.isCreativeMode;
+        if (creative) return true;
+
+        initGtHazmatReflect();
+        Boolean frostHazmat = null;
+        if (mIsWearingFullFrostHazmat != null) {
+            try {
+                Object res = mIsWearingFullFrostHazmat.invoke(null, player);
+                if (res instanceof Boolean) {
+                    frostHazmat = (Boolean) res;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (frostHazmat != null) {
+            return ProtectionPolicy.isProtectedAgainstHazard(false, true, false, false, frostHazmat, 0);
+        }
+        int protectedPieces = countFallbackProtectiveArmorPieces(player, enumHazardFrost);
+        return ProtectionPolicy.isProtectedAgainstHazard(false, true, false, false, null, protectedPieces);
+    }
+
     /** Returns true if {@code player} is currently immune to GTNH hot-ingot scald damage. */
     public static boolean isPlayerHeatProtected(EntityPlayer player) {
         if (player == null) return false;
-        if (player.capabilities != null && player.capabilities.isCreativeMode) return true;
-        if (player.isImmuneToFire()) return true;
+        boolean creative = player.capabilities != null && player.capabilities.isCreativeMode;
+        if (creative) return true;
+        boolean fireImmune = player.isImmuneToFire();
+        boolean fireRes = false;
         try {
-            if (player.isPotionActive(Potion.fireResistance)) return true;
+            fireRes = player.isPotionActive(Potion.fireResistance);
         } catch (Throwable ignored) {}
-
-        initGtHazmatReflect();
-        if (mIsWearingFullHeatHazmat != null) {
-            try {
-                Object res = mIsWearingFullHeatHazmat.invoke(null, player);
-                if (Boolean.TRUE.equals(res)) return true;
-            } catch (Throwable ignored) {}
-        }
-
-        // Check equipped Baubles / TravellersGear / Heat-Proof Gloves (if wearing heat-proof gloves, no chest stash needed!)
-        if (isWearingHeatProofGlovesInBaubles(player)) {
+        if (fireImmune || fireRes) {
             return true;
         }
 
-        // Fallback armor check: full set of Hazmat / Quantum / GraviSuite heat-shielded pieces
-        if (player.inventory != null && player.inventory.armorInventory != null) {
-            int protectedPieces = 0;
-            for (ItemStack armor : player.inventory.armorInventory) {
-                if (armor == null || armor.getItem() == null) continue;
-                if (isSingleItemFullHeatProtection(player, armor)) return true;
-                String cls = armor.getItem().getClass().getName().toLowerCase(Locale.ROOT);
-                String unloc = armor.getUnlocalizedName() != null ? armor.getUnlocalizedName().toLowerCase(Locale.ROOT) : "";
-                if (cls.contains("hazmat") || cls.contains("quantum") || cls.contains("gravichest")
-                        || cls.contains("nano") || unloc.contains("hazmat") || unloc.contains("quantum")
-                        || unloc.contains("scuba") || unloc.contains("rubberboots")) {
-                    protectedPieces++;
+        initGtHazmatReflect();
+        Boolean heatHazmat = null;
+        if (mIsWearingFullHeatHazmat != null) {
+            try {
+                Object res = mIsWearingFullHeatHazmat.invoke(null, player);
+                if (res instanceof Boolean) {
+                    heatHazmat = (Boolean) res;
                 }
-            }
-            if (protectedPieces >= 4) return true;
+            } catch (Throwable ignored) {}
         }
-        return false;
+        boolean baubleGloves = isWearingHeatProofGlovesInBaubles(player);
+        if (heatHazmat != null) {
+            // Trust HazardProtection.isWearingFullHeatHazmat (both TRUE and FALSE) without falling through to armor string heuristic!
+            return ProtectionPolicy.isProtectedAgainstHazard(
+                    false, false, false, false, heatHazmat, baubleGloves, 0);
+        }
+
+        int protectedPieces = countFallbackProtectiveArmorPieces(player, enumHazardHeat);
+        return ProtectionPolicy.isProtectedAgainstHazard(
+                false, false, false, false, null, baubleGloves, protectedPieces);
+    }
+
+    private static int countFallbackProtectiveArmorPieces(EntityPlayer player, Object enumHazard) {
+        if (player == null || player.inventory == null || player.inventory.armorInventory == null) {
+            return 0;
+        }
+        int protectedPieces = 0;
+        for (ItemStack armor : player.inventory.armorInventory) {
+            if (armor == null || armor.getItem() == null) continue;
+            if (isSingleItemFullHazardProtection(player, armor, enumHazard)) {
+                return 4;
+            }
+            String cls = armor.getItem().getClass().getName();
+            String unloc = armor.getUnlocalizedName();
+            if (ProtectionPolicy.isArmorPieceFallbackHeatProtective(cls, unloc)) {
+                protectedPieces++;
+            }
+        }
+        return protectedPieces;
     }
 
     private static boolean isWearingHeatProofGlovesInBaubles(EntityPlayer player) {
@@ -192,7 +400,7 @@ public final class HotItemSafetyHelper {
                     for (int i = 0; i < inv.getSizeInventory(); i++) {
                         ItemStack st = inv.getStackInSlot(i);
                         if (st == null || st.getItem() == null) continue;
-                        if (isSingleItemFullHeatProtection(player, st) || isHeatGloveItem(st)) {
+                        if (isSingleItemFullHazardProtection(player, st, enumHazardHeat) || isHeatGloveItem(st)) {
                             return true;
                         }
                     }
@@ -211,7 +419,7 @@ public final class HotItemSafetyHelper {
                     net.minecraft.inventory.IInventory inv = (net.minecraft.inventory.IInventory) armorInv;
                     for (int i = 0; i < inv.getSizeInventory(); i++) {
                         ItemStack st = inv.getStackInSlot(i);
-                        if (st != null && (isSingleItemFullHeatProtection(player, st) || isHeatGloveItem(st))) {
+                        if (st != null && (isSingleItemFullHazardProtection(player, st, enumHazardHeat) || isHeatGloveItem(st))) {
                             return true;
                         }
                     }
@@ -221,11 +429,11 @@ public final class HotItemSafetyHelper {
         return false;
     }
 
-    private static boolean isSingleItemFullHeatProtection(EntityPlayer player, ItemStack stack) {
-        if (stack == null || stack.getItem() == null) return false;
-        if (mProtectsAgainstHazardFully != null && enumHazardHeat != null) {
+    private static boolean isSingleItemFullHazardProtection(EntityPlayer player, ItemStack stack, Object enumHazard) {
+        if (stack == null || stack.getItem() == null || enumHazard == null) return false;
+        if (mProtectsAgainstHazardFully != null) {
             try {
-                Object res = mProtectsAgainstHazardFully.invoke(null, player, stack, enumHazardHeat);
+                Object res = mProtectsAgainstHazardFully.invoke(null, player, stack, enumHazard);
                 if (Boolean.TRUE.equals(res)) return true;
             } catch (Throwable ignored) {}
         }
@@ -351,6 +559,26 @@ public final class HotItemSafetyHelper {
         return (hasHot && !nonHot.isEmpty()) ? nonHot : mandatoryDeficits;
     }
 
+    /** Per-item hazard-aware overload honoring cryogenic vs heat protection separately. */
+    public static java.util.Map<ItemKey, Integer> filterDeferredHotDeficits(
+            java.util.Map<ItemKey, Integer> mandatoryDeficits, EntityPlayer player) {
+        if (mandatoryDeficits == null || mandatoryDeficits.isEmpty()) {
+            return mandatoryDeficits;
+        }
+        java.util.Map<ItemKey, Integer> safeNow = new java.util.LinkedHashMap<>();
+        boolean hasUnprotectedHazard = false;
+        for (java.util.Map.Entry<ItemKey, Integer> e : mandatoryDeficits.entrySet()) {
+            ItemKey k = e.getKey();
+            if (k == null || e.getValue() == null || e.getValue() <= 0) continue;
+            if (isHotKey(k) && !isPlayerProtectedAgainst(player, k)) {
+                hasUnprotectedHazard = true;
+            } else {
+                safeNow.put(k, e.getValue());
+            }
+        }
+        return (hasUnprotectedHazard && !safeNow.isEmpty()) ? safeNow : mandatoryDeficits;
+    }
+
     /** Returns true if {@code map} contains any hot item or hot/cryogenic fluid key. */
     public static boolean containsAnyHotKey(java.util.Map<ItemKey, Integer> map) {
         if (map == null || map.isEmpty()) return false;
@@ -371,6 +599,8 @@ public final class HotItemSafetyHelper {
             for (Method m : clsHp.getMethods()) {
                 if ("isWearingFullHeatHazmat".equals(m.getName()) && m.getParameterTypes().length == 1) {
                     mIsWearingFullHeatHazmat = m;
+                } else if ("isWearingFullFrostHazmat".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                    mIsWearingFullFrostHazmat = m;
                 } else if ("protectsAgainstHazardFully".equals(m.getName()) && m.getParameterTypes().length == 3) {
                     mProtectsAgainstHazardFully = m;
                 }
@@ -379,9 +609,11 @@ public final class HotItemSafetyHelper {
             Object[] consts = clsHaz.getEnumConstants();
             if (consts != null) {
                 for (Object c : consts) {
-                    if ("HEAT".equals(String.valueOf(c))) {
+                    String name = String.valueOf(c);
+                    if ("HEAT".equals(name)) {
                         enumHazardHeat = c;
-                        break;
+                    } else if ("FROST".equals(name)) {
+                        enumHazardFrost = c;
                     }
                 }
             }
@@ -392,6 +624,9 @@ public final class HotItemSafetyHelper {
                 if (mIsWearingFullHeatHazmat == null
                         && "isWearingFullHeatHazmat".equals(m.getName()) && m.getParameterTypes().length == 1) {
                     mIsWearingFullHeatHazmat = m;
+                } else if (mIsWearingFullFrostHazmat == null
+                        && "isWearingFullFrostHazmat".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                    mIsWearingFullFrostHazmat = m;
                 } else if ("getHeatDamageFromItem".equals(m.getName()) && m.getParameterTypes().length == 1) {
                     mGetHeatDamageFromItem = m;
                 }

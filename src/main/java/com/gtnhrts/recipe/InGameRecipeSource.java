@@ -167,23 +167,16 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    private static final class CachedReachability {
-        final String key;
-        final ReachabilityMap map;
-
-        CachedReachability(String key, ReachabilityMap map) {
-            this.key = key;
-            this.map = map;
-        }
-    }
+    private static final int[] EMPTY_INTS = new int[0];
+    private static final int MAX_REACH_CACHE_ENTRIES = 4;
 
     /**
      * Primitive packed-long array avoiding 500k+ single-element {@code long[1]} heap allocations
      * during Horn-SAT reachability closure.
      */
-    private static final class LongWaiterList {
-        private long[] data = new long[4];
-        private int size;
+    static final class LongWaiterList {
+        long[] data = new long[4];
+        int size;
 
         void add(long packed) {
             if (size == data.length) {
@@ -201,15 +194,350 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
+    /**
+     * Pure-Java headless-testable builder &amp; immutable compiled Horn-SAT rule graph.
+     * Separates the expensive 45,000-recipe graph compilation (Steps 1–3e) from the &lt;1.5ms
+     * flat {@code int[]} queue BFS executed whenever player/chest stock changes!
+     */
+    public static final class GraphBuilder {
+        private final Map<String, Integer> keyToId = new HashMap<>(8192);
+        private final List<String> idToKey = new ArrayList<>(8192);
+        private final List<LongWaiterList> waiters = new ArrayList<>(8192);
+        private final List<int[]> ruleOutputs = new ArrayList<>(16384);
+        private final List<Integer> ruleGroupCounts = new ArrayList<>(16384);
+        private final List<Integer> zeroInputOutputTokens = new ArrayList<>();
+
+        public int intern(String key) {
+            Integer existing = keyToId.get(key);
+            if (existing != null) return existing;
+            int id = idToKey.size();
+            keyToId.put(key, id);
+            idToKey.add(key);
+            waiters.add(new LongWaiterList());
+            return id;
+        }
+
+        public void addRule(List<int[]> inputGroups, List<Integer> outs) {
+            if (outs == null || outs.isEmpty()) return;
+            if (inputGroups == null || inputGroups.isEmpty()) {
+                for (Integer outTok : outs) {
+                    if (outTok != null) zeroInputOutputTokens.add(outTok);
+                }
+                return;
+            }
+            int rIdx = ruleOutputs.size();
+            int[] outArr = new int[outs.size()];
+            for (int i = 0; i < outs.size(); i++) outArr[i] = outs.get(i);
+            ruleOutputs.add(outArr);
+            ruleGroupCounts.add(inputGroups.size());
+            for (int g = 0; g < inputGroups.size(); g++) {
+                long packed = (((long) rIdx) << 32) | (g & 0xFFFFFFFFL);
+                for (int tok : inputGroups.get(g)) {
+                    waiters.get(tok).add(packed);
+                }
+            }
+        }
+
+        public CompiledReachabilityGraph build(String signature) {
+            int numTokens = idToKey.size();
+            String[] keysArr = idToKey.toArray(new String[numTokens]);
+            LongWaiterList[] waitersArr = waiters.toArray(new LongWaiterList[numTokens]);
+            int[] wildTokIds = new int[numTokens];
+            String[] wildRegs = new String[numTokens];
+            for (int t = 0; t < numTokens; t++) {
+                String k = keysArr[t];
+                int at = k.lastIndexOf('@');
+                if (at > 0 && !k.startsWith(ItemKey.FLUID_PREFIX)
+                        && !k.startsWith(ItemKey.SMELTERY_FLUID_PREFIX)) {
+                    String reg = k.substring(0, at);
+                    wildRegs[t] = reg;
+                    Integer wid = keyToId.get(reg + "@" + ItemKey.WILDCARD_META);
+                    wildTokIds[t] = (wid != null && wid != t) ? wid : -1;
+                } else {
+                    wildTokIds[t] = -1;
+                }
+            }
+
+            int numRules = ruleOutputs.size();
+            int[][] outsArr = ruleOutputs.toArray(new int[numRules][]);
+            int[] countsArr = new int[numRules];
+            int[] offsetsArr = new int[numRules];
+            int totalGroups = 0;
+            for (int r = 0; r < numRules; r++) {
+                int gc = ruleGroupCounts.get(r);
+                countsArr[r] = gc;
+                offsetsArr[r] = totalGroups;
+                totalGroups += gc;
+            }
+
+            int[] zeroOuts;
+            if (zeroInputOutputTokens.isEmpty()) {
+                zeroOuts = EMPTY_INTS;
+            } else {
+                Set<Integer> uniq = new java.util.LinkedHashSet<>(zeroInputOutputTokens);
+                zeroOuts = new int[uniq.size()];
+                int zi = 0;
+                for (int tok : uniq) zeroOuts[zi++] = tok;
+            }
+
+            return new CompiledReachabilityGraph(
+                    signature,
+                    Collections.unmodifiableMap(keyToId),
+                    keysArr,
+                    wildTokIds,
+                    wildRegs,
+                    waitersArr,
+                    outsArr,
+                    countsArr,
+                    offsetsArr,
+                    totalGroups,
+                    zeroOuts);
+        }
+    }
+
+    public static final class CompiledReachabilityGraph {
+        public final String signature;
+        final Map<String, Integer> keyToId;
+        final String[] idToKey;
+        final int[] wildcardTokenId;
+        final String[] tokenWildReg;
+        final LongWaiterList[] waiters;
+        final int[][] ruleOutputs;
+        final int[] ruleGroupCounts;
+        final int[] ruleGroupOffsets;
+        final int totalRuleGroups;
+        final int[] zeroInputOutputTokens;
+        final ConcurrentHashMap<String, int[]> oreTagIds = new ConcurrentHashMap<>(256);
+        final ConcurrentHashMap<Item, String> itemRegCache = new ConcurrentHashMap<>(2048);
+
+        CompiledReachabilityGraph(String signature,
+                                  Map<String, Integer> keyToId,
+                                  String[] idToKey,
+                                  int[] wildcardTokenId,
+                                  String[] tokenWildReg,
+                                  LongWaiterList[] waiters,
+                                  int[][] ruleOutputs,
+                                  int[] ruleGroupCounts,
+                                  int[] ruleGroupOffsets,
+                                  int totalRuleGroups,
+                                  int[] zeroInputOutputTokens) {
+            this.signature = signature != null ? signature : "";
+            this.keyToId = keyToId;
+            this.idToKey = idToKey;
+            this.wildcardTokenId = wildcardTokenId;
+            this.tokenWildReg = tokenWildReg;
+            this.waiters = waiters;
+            this.ruleOutputs = ruleOutputs;
+            this.ruleGroupCounts = ruleGroupCounts;
+            this.ruleGroupOffsets = ruleGroupOffsets;
+            this.totalRuleGroups = totalRuleGroups;
+            this.zeroInputOutputTokens = zeroInputOutputTokens;
+        }
+
+        public int tokenCount() {
+            return idToKey.length;
+        }
+
+        public int ruleCount() {
+            return ruleOutputs.length;
+        }
+
+        /** Prebakes or registers explicit {@code oreTag -> canonical member keys} (headless-test friendly). */
+        public void registerOreTagMembers(String oreTag, java.util.Collection<String> memberCanonicalKeys) {
+            if (oreTag == null || oreTag.isEmpty() || memberCanonicalKeys == null || memberCanonicalKeys.isEmpty()) {
+                return;
+            }
+            Set<Integer> ids = new java.util.LinkedHashSet<>();
+            for (String ck : memberCanonicalKeys) {
+                Integer id = keyToId.get(ck);
+                if (id != null) ids.add(id);
+            }
+            if (ids.isEmpty()) {
+                oreTagIds.put(oreTag, EMPTY_INTS);
+                return;
+            }
+            int[] arr = new int[ids.size()];
+            int i = 0;
+            for (int id : ids) arr[i++] = id;
+            oreTagIds.put(oreTag, arr);
+        }
+
+        int[] resolveOreTagMemberIds(String oreTag) {
+            int[] cached = oreTagIds.get(oreTag);
+            if (cached != null) return cached;
+            int[] resolved = EMPTY_INTS;
+            try {
+                if (OreDictionary.doesOreNameExist(oreTag)) {
+                    List<ItemStack> ores = OreDictionary.getOres(oreTag);
+                    if (ores != null && !ores.isEmpty()) {
+                        Set<Integer> ids = null;
+                        for (ItemStack oreStack : ores) {
+                            String ok = fastCanonicalKey(oreStack, itemRegCache);
+                            if (ok == null) continue;
+                            Integer id = keyToId.get(ok);
+                            if (id != null) {
+                                if (ids == null) ids = new java.util.LinkedHashSet<>();
+                                ids.add(id);
+                            }
+                        }
+                        if (ids != null && !ids.isEmpty()) {
+                            resolved = new int[ids.size()];
+                            int idx = 0;
+                            for (int id : ids) resolved[idx++] = id;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            int[] prev = oreTagIds.putIfAbsent(oreTag, resolved);
+            return prev != null ? prev : resolved;
+        }
+
+        /**
+         * Executes the pure O(E) flat {@code int[]} Horn-SAT BFS propagation for {@code initialStock}
+         * in &lt;1.5ms without rebuilding any station/recipe rules.
+         */
+        public ReachabilityMap propagate(Map<ItemKey, Integer> initialStock) {
+            int numTokens = idToKey.length;
+            if (numTokens == 0) {
+                return new ReachabilityMap(Collections.emptyMap(), Collections.emptyMap());
+            }
+            int numRules = ruleOutputs.length;
+            int[] tokenDepth = new int[numTokens];
+            Arrays.fill(tokenDepth, -1);
+
+            int[] remaining = ruleGroupCounts.clone();
+            int[] ruleMaxDepth = new int[numRules];
+            boolean[] groupSat = new boolean[totalRuleGroups];
+            int[] queue = new int[numTokens + 8];
+            int qHead = 0, qTail = 0;
+
+            if (initialStock != null) {
+                for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
+                    if (e.getValue() == null || e.getValue() <= 0 || e.getKey() == null) continue;
+                    ItemKey k = e.getKey();
+                    Integer exactId = keyToId.get(k.canonicalKey());
+                    if (exactId != null && tokenDepth[exactId] < 0) {
+                        tokenDepth[exactId] = 0;
+                        queue[qTail++] = exactId;
+                    }
+                    if (!k.isFluid() && !k.isSmelteryFluid()) {
+                        Integer wildId = keyToId.get(k.registryId + "@" + ItemKey.WILDCARD_META);
+                        if (wildId != null && tokenDepth[wildId] < 0) {
+                            tokenDepth[wildId] = 0;
+                            queue[qTail++] = wildId;
+                        }
+                        for (String oreTag : k.oreTags) {
+                            if (!isEquivalenceSeedOreTag(oreTag)) continue;
+                            for (int memberId : resolveOreTagMemberIds(oreTag)) {
+                                if (tokenDepth[memberId] < 0) {
+                                    tokenDepth[memberId] = 0;
+                                    queue[qTail++] = memberId;
+                                    int mWild = wildcardTokenId[memberId];
+                                    if (mWild >= 0 && tokenDepth[mWild] < 0) {
+                                        tokenDepth[mWild] = 0;
+                                        queue[qTail++] = mWild;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Seed 0-input rules (e.g. enabled PASSIVE production lines) at depth 1
+            for (int zOutTok : zeroInputOutputTokens) {
+                if (tokenDepth[zOutTok] < 0) {
+                    tokenDepth[zOutTok] = 1;
+                    queue[qTail++] = zOutTok;
+                    int wildId = wildcardTokenId[zOutTok];
+                    if (wildId >= 0 && tokenDepth[wildId] < 0) {
+                        tokenDepth[wildId] = 1;
+                        queue[qTail++] = wildId;
+                    }
+                }
+            }
+
+            while (qHead < qTail) {
+                int tok = queue[qHead++];
+                int depth = tokenDepth[tok];
+                LongWaiterList wList = waiters[tok];
+                long[] wData = wList.data;
+                int wSize = wList.size;
+                for (int i = 0; i < wSize; i++) {
+                    long packed = wData[i];
+                    int rIdx = (int) (packed >>> 32);
+                    int gIdx = (int) (packed & 0xFFFFFFFFL);
+                    int flatGroupIdx = ruleGroupOffsets[rIdx] + gIdx;
+                    if (groupSat[flatGroupIdx]) continue;
+                    groupSat[flatGroupIdx] = true;
+                    if (depth > ruleMaxDepth[rIdx]) ruleMaxDepth[rIdx] = depth;
+                    if (--remaining[rIdx] == 0) {
+                        int outDepth = ruleMaxDepth[rIdx] + 1;
+                        for (int outTok : ruleOutputs[rIdx]) {
+                            if (tokenDepth[outTok] < 0) {
+                                tokenDepth[outTok] = outDepth;
+                                queue[qTail++] = outTok;
+                                int wildId = wildcardTokenId[outTok];
+                                if (wildId >= 0 && tokenDepth[wildId] < 0) {
+                                    tokenDepth[wildId] = outDepth;
+                                    queue[qTail++] = wildId;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Map<String, Integer> exactOut = new HashMap<>(Math.max(16, qTail * 4 / 3 + 1));
+            Map<String, Integer> wildOut = new HashMap<>(Math.max(16, qTail / 2 + 1));
+            for (int t = 0; t < numTokens; t++) {
+                int d = tokenDepth[t];
+                if (d < 0) continue;
+                exactOut.put(idToKey[t], d);
+                String reg = tokenWildReg[t];
+                if (reg != null) {
+                    Integer prev = wildOut.get(reg);
+                    if (prev == null || d < prev) wildOut.put(reg, d);
+                }
+            }
+            return new ReachabilityMap(exactOut, wildOut);
+        }
+    }
+
+    private static boolean isEquivalenceSeedOreTag(String oreTag) {
+        return oreTag != null && !oreTag.isEmpty()
+                && !oreTag.contains("Any") && !oreTag.contains("any")
+                && !oreTag.startsWith("circuit") && !oreTag.startsWith("crafting");
+    }
+
     private final ConcurrentHashMap<String, List<RecipeStep>> resolvedCache = new ConcurrentHashMap<>();
     private final Object indexLock = new Object();
+    private final Object reachGraphLock = new Object();
     private volatile RecipeIndexSnapshot indexSnapshot;
+    private volatile CompiledReachabilityGraph compiledGraph;
+    private final ConcurrentHashMap<String, ReachabilityMap> reachResultCache = new ConcurrentHashMap<>(8);
+    private final java.util.Deque<String> reachResultOrder = new java.util.ArrayDeque<>(MAX_REACH_CACHE_ENTRIES + 1);
 
     private static volatile boolean shapedOreReflectInit;
     private static Method shapedOreWidthMethod;
     private static Method shapedOreHeightMethod;
     private static volatile boolean ic2AdvReflectInit;
     private static Method ic2AdvExpandMethod;
+    private static volatile boolean mtMcReflectInit;
+    private static Method mtMcGetItemStackMethod;
+    private static Method mtIngGetItemsMethod;
+    private static final ConcurrentHashMap<Class<?>, Method[]> MT_RECIPE_METHODS_CACHE = new ConcurrentHashMap<>(4);
+    private static volatile boolean ae2RecipeReflectInit;
+    private static Method ae2ShapedIsEnabled;
+    private static Method ae2ShapedGetWidth;
+    private static Method ae2ShapedGetHeight;
+    private static Method ae2ShapedGetIngredients;
+    private static Method ae2ShapelessIsEnabled;
+    private static Method ae2ShapelessGetInput;
+    private static Method ae2IngIsAir;
+    private static Method ae2IngGetItemStackSet;
+    private static final ConcurrentHashMap<String, Object> REFLECT_FIELD_CACHE = new ConcurrentHashMap<>(32);
+    private static final Object MISSING_REFLECT_FIELD = new Object();
 
     private InGameRecipeSource() {}
 
@@ -259,13 +587,29 @@ public final class InGameRecipeSource implements IRecipeSource {
         return Collections.emptyList();
     }
 
+    /** Invalidates compiled Horn-SAT reachability rules &amp; cached reachability results when Production Lines change. */
+    public void invalidateLineCache() {
+        synchronized (reachGraphLock) {
+            compiledGraph = null;
+        }
+        synchronized (reachResultOrder) {
+            reachResultCache.clear();
+            reachResultOrder.clear();
+        }
+    }
+
     public void clearCache() {
         synchronized (indexLock) {
             resolvedCache.clear();
             indexSnapshot = null;
-            cachedReach = null;
         }
-        com.gtnhrts.tinkers.TinkersRecipeBridge.clearCache();
+        invalidateLineCache();
+        try {
+            com.gtnhrts.tinkers.TinkersRecipeBridge.clearCache();
+        } catch (Throwable ignored) {}
+        try {
+            com.gtnhrts.compat.ChiselRecipeBridge.clearCache();
+        } catch (Throwable ignored) {}
     }
 
     /**
@@ -435,7 +779,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                     boolean hasItemIn = r.mInputs != null && r.mInputs.length > 0;
                     boolean hasFluidIn = r.mFluidInputs != null && r.mFluidInputs.length > 0;
-                    if (!hasItemIn && !hasFluidIn) continue;
+                    boolean hasSpecialIn = hasValidSpecialItem(r.mSpecialItems);
+                    if (!hasItemIn && !hasFluidIn && !hasSpecialIn) continue;
 
                     // 1. Index item outputs (Bug #104: allow >= 10% chance across all slots so Ore Washer / Chemical Bath /
                     //    Thermal Centrifuge / Sifter / HV+ Macerator ore byproducts like Gallium, Platinum, Indium, Gems work
@@ -855,6 +1200,86 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
+    /**
+     * Pure-Java helper expanding different-amount fluid alternatives ({@code :flalt}) AFTER the full
+     * {@code completeInputs} list (all item inputs + special items + ALL fluid inputs) has been assembled,
+     * so 2nd/3rd fluid inputs are never dropped!
+     */
+    public static List<List<IngredientSpec>> expandDiffAmountFluidVariants(
+            List<IngredientSpec> completeInputs,
+            List<Integer> fluidSpecIndices,
+            List<List<IngredientSpec>> perSlotAltSpecs) {
+        if (completeInputs == null || fluidSpecIndices == null || perSlotAltSpecs == null
+                || fluidSpecIndices.isEmpty() || fluidSpecIndices.size() != perSlotAltSpecs.size()) {
+            return Collections.emptyList();
+        }
+        List<List<IngredientSpec>> current = new ArrayList<>(4);
+        current.add(completeInputs);
+        int maxTotalVariants = 13; // primary + up to 12 :flalt variants
+        for (int s = 0; s < fluidSpecIndices.size(); s++) {
+            int specIndex = fluidSpecIndices.get(s);
+            List<IngredientSpec> alts = perSlotAltSpecs.get(s);
+            if (specIndex < 0 || specIndex >= completeInputs.size() || alts == null || alts.isEmpty()) continue;
+            int baseCount = current.size();
+            for (int b = 0; b < baseCount && current.size() < maxTotalVariants; b++) {
+                List<IngredientSpec> base = current.get(b);
+                for (IngredientSpec altSpec : alts) {
+                    if (altSpec == null) continue;
+                    List<IngredientSpec> clone = new ArrayList<>(base);
+                    clone.set(specIndex, altSpec);
+                    current.add(clone);
+                    if (current.size() >= maxTotalVariants) break;
+                }
+            }
+        }
+        return current.size() <= 1 ? Collections.emptyList() : new ArrayList<>(current.subList(1, current.size()));
+    }
+
+    private static boolean hasValidSpecialItem(Object specialItems) {
+        if (specialItems == null) return false;
+        if (specialItems instanceof ItemStack) {
+            return ((ItemStack) specialItems).getItem() != null;
+        }
+        if (specialItems instanceof ItemStack[]) {
+            for (ItemStack st : (ItemStack[]) specialItems) {
+                if (st != null && st.getItem() != null) return true;
+            }
+            return false;
+        }
+        if (specialItems instanceof Iterable) {
+            for (Object o : (Iterable<?>) specialItems) {
+                if (o instanceof ItemStack && ((ItemStack) o).getItem() != null) return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<ItemStack> extractSpecialItemStacks(Object specialItems) {
+        if (specialItems == null) return Collections.emptyList();
+        if (specialItems instanceof ItemStack) {
+            ItemStack st = (ItemStack) specialItems;
+            return st.getItem() != null ? Collections.singletonList(st) : Collections.emptyList();
+        }
+        if (specialItems instanceof ItemStack[]) {
+            ItemStack[] arr = (ItemStack[]) specialItems;
+            List<ItemStack> out = new ArrayList<>(arr.length);
+            for (ItemStack st : arr) {
+                if (st != null && st.getItem() != null) out.add(st);
+            }
+            return out;
+        }
+        if (specialItems instanceof Iterable) {
+            List<ItemStack> out = new ArrayList<>();
+            for (Object o : (Iterable<?>) specialItems) {
+                if (o instanceof ItemStack && ((ItemStack) o).getItem() != null) {
+                    out.add((ItemStack) o);
+                }
+            }
+            return out;
+        }
+        return Collections.emptyList();
+    }
+
     private void collectGtFromIndex(List<IndexedGtRecipe> indexedList, List<RecipeStep> out) {
         if (indexedList == null || indexedList.isEmpty()) return;
         // Sort by voltage (mEUt) ascending first so LV/MV/HV recipes are NEVER crowded out by late-game UV/MAX recipes!
@@ -868,7 +1293,6 @@ public final class InGameRecipeSource implements IRecipeSource {
             int mapSoFar = perMapCount.getOrDefault(entry.recipeMapName, 0);
             if (mapSoFar >= cap) continue;
             GTRecipe r = entry.recipe;
-            if (isUndesirableDecompressionRecipe(entry.recipeMapName, r)) continue;
 
             ItemKey matchedOutKey;
             int primaryOutCount;
@@ -926,9 +1350,50 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                 }
             }
-            // Fluid inputs (Bug #103: also expand GTRecipe.mAltFluidInputs wildcard fluid alternatives!)
+
+            // Special slot catalyst/tool inputs (r.mSpecialItems: ItemStack or ItemStack[])
+            if (validInputs && r.mSpecialItems != null) {
+                List<ItemStack> specialStacks = extractSpecialItemStacks(r.mSpecialItems);
+                if (!specialStacks.isEmpty()) {
+                    if (specialStacks.size() == 1 && isGtProgrammedCircuit(specialStacks.get(0))) {
+                        if (requiredCircuit < 0) {
+                            requiredCircuit = specialStacks.get(0).getItemDamage();
+                            inputs.add(IngredientSpec.circuit(requiredCircuit));
+                        }
+                    } else {
+                        List<ItemKey> spAlts = new ArrayList<>();
+                        String spLabel = null;
+                        for (ItemStack sp : specialStacks) {
+                            if (isGtProgrammedCircuit(sp)) continue;
+                            ItemKey spKey = ItemKeyAdapter.fromStack(sp);
+                            if (spKey == null) continue;
+                            if (spLabel == null) spLabel = spKey.displayName;
+                            List<ItemKey> expanded = expandGtRecipeInputKeys(r, -1, sp, spKey);
+                            if (expanded != null && !expanded.isEmpty()) {
+                                for (ItemKey ek : expanded) {
+                                    if (!spAlts.contains(ek) && spAlts.size() < MAX_ORE_ALTERNATIVES) {
+                                        spAlts.add(ek);
+                                    }
+                                }
+                            } else if (!spAlts.contains(spKey) && spAlts.size() < MAX_ORE_ALTERNATIVES) {
+                                spAlts.add(spKey);
+                            }
+                        }
+                        if (spAlts.isEmpty()) {
+                            validInputs = false;
+                        } else if (spAlts.size() == 1) {
+                            inputs.add(IngredientSpec.nonConsumedCatalyst(spAlts.get(0)));
+                        } else {
+                            inputs.add(IngredientSpec.tool(spAlts, spLabel != null ? spLabel : spAlts.get(0).displayName));
+                        }
+                    }
+                }
+            }
+
+            // Fluid inputs (Bug #103: also expand GTRecipe.mAltFluidInputs wildcard fluid alternatives AFTER all fluid slots!)
             boolean isCauldronMap = "gt.recipe.cauldron".equals(entry.recipeMapName);
-            List<List<IngredientSpec>> extraAltFluidInputVariants = null;
+            List<Integer> diffAltSpecIndices = null;
+            List<List<IngredientSpec>> diffAltSpecLists = null;
             if (validInputs && !isCauldronMap && r.mFluidInputs != null) {
                 for (int flIdx = 0; flIdx < r.mFluidInputs.length; flIdx++) {
                     FluidStack flIn = r.mFluidInputs[flIdx];
@@ -940,7 +1405,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                     List<ItemKey> sameAmtAlts = new ArrayList<>();
                     sameAmtAlts.add(flKey);
-                    List<FluidStack> diffAmtAlts = null;
+                    List<IngredientSpec> diffAmtSpecs = null;
                     if (r.mAltFluidInputs != null && flIdx < r.mAltFluidInputs.length && r.mAltFluidInputs[flIdx] != null) {
                         for (FluidStack altFl : r.mAltFluidInputs[flIdx]) {
                             if (altFl == null || altFl.getFluid() == null || altFl.amount <= 0) continue;
@@ -949,8 +1414,10 @@ public final class InGameRecipeSource implements IRecipeSource {
                             if (altFl.amount == flIn.amount) {
                                 if (!sameAmtAlts.contains(altKey)) sameAmtAlts.add(altKey);
                             } else {
-                                if (diffAmtAlts == null) diffAmtAlts = new ArrayList<>();
-                                if (diffAmtAlts.size() < 3) diffAmtAlts.add(altFl);
+                                if (diffAmtSpecs == null) diffAmtSpecs = new ArrayList<>(3);
+                                if (diffAmtSpecs.size() < 3) {
+                                    diffAmtSpecs.add(IngredientSpec.consumed(altKey, altFl.amount));
+                                }
                             }
                         }
                     }
@@ -960,22 +1427,25 @@ public final class InGameRecipeSource implements IRecipeSource {
                     } else {
                         inputs.add(IngredientSpec.consumed(flKey, flIn.amount));
                     }
-                    if (diffAmtAlts != null && extraAltFluidInputVariants == null) {
-                        extraAltFluidInputVariants = new ArrayList<>();
-                        for (FluidStack dAlt : diffAmtAlts) {
-                            ItemKey dk = ItemKeyAdapter.fromFluid(dAlt);
-                            if (dk != null) {
-                                List<IngredientSpec> clone = new ArrayList<>(inputs);
-                                clone.set(specIndex, IngredientSpec.consumed(dk, dAlt.amount));
-                                extraAltFluidInputVariants.add(clone);
-                            }
+                    if (diffAmtSpecs != null && !diffAmtSpecs.isEmpty()) {
+                        if (diffAltSpecIndices == null) {
+                            diffAltSpecIndices = new ArrayList<>(2);
+                            diffAltSpecLists = new ArrayList<>(2);
                         }
+                        diffAltSpecIndices.add(specIndex);
+                        diffAltSpecLists.add(diffAmtSpecs);
                     }
                 }
             }
             if (!validInputs || inputs.isEmpty()) continue;
 
+            List<List<IngredientSpec>> extraAltFluidInputVariants = (diffAltSpecIndices != null)
+                    ? expandDiffAmountFluidVariants(inputs, diffAltSpecIndices, diffAltSpecLists)
+                    : Collections.emptyList();
+
             // Extra item & fluid outputs (guaranteed 100% outputs only)
+            // Note: do NOT append BOTH a filled fluid-cell ItemKey (#fluid=...) AND a separate fluid:... mB entry —
+            // the filled cell ItemKey already satisfies both item-cell and fluid:... consumers without 2x matter creation!
             List<RecipeStep.ItemAmount> extras = new ArrayList<>();
             int skipItemIdx = entry.outputIdx >= 10000 ? (entry.outputIdx - 10000) : entry.outputIdx;
             if (r.mOutputs != null) {
@@ -988,13 +1458,6 @@ public final class InGameRecipeSource implements IRecipeSource {
                             ItemKey ek = ItemKeyAdapter.fromStack(extra);
                             if (ek != null) {
                                 extras.add(new RecipeStep.ItemAmount(ek, extra.stackSize));
-                            }
-                            FluidStack efs = ItemKeyAdapter.getContainedFluid(extra);
-                            if (efs != null && efs.getFluid() != null && efs.amount > 0) {
-                                ItemKey flEk = ItemKeyAdapter.fromFluid(efs);
-                                if (flEk != null) {
-                                    extras.add(new RecipeStep.ItemAmount(flEk, efs.amount * extra.stackSize));
-                                }
                             }
                         }
                     }
@@ -1069,7 +1532,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     primaryOutCount,
                     extras
             ));
-            if (extraAltFluidInputVariants != null) {
+            if (!extraAltFluidInputVariants.isEmpty()) {
                 int vIdx = 0;
                 for (List<IngredientSpec> altInputs : extraAltFluidInputVariants) {
                     out.add(new RecipeStep(
@@ -1101,17 +1564,9 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private void collectFurnaceFromIndex(List<IndexedFurnace> list, List<RecipeStep> out) {
         if (list == null || list.isEmpty()) return;
-        List<IndexedFurnace> primary = new ArrayList<>();
-        List<IndexedFurnace> recycle = new ArrayList<>();
-        for (IndexedFurnace f : list) {
-            if (isFurnaceRecycleInput(f.input)) {
-                if (recycle.size() < 16) recycle.add(f);
-            } else {
-                if (primary.size() < 256) primary.add(f);
-            }
-        }
-        emitFurnaceSteps(primary, false, out);
-        emitFurnaceSteps(recycle, true, out);
+        // Recycle furnace inputs are already filtered out during indexFurnaceRecipes!
+        int limit = Math.min(256, list.size());
+        emitFurnaceSteps(list.subList(0, limit), false, out);
     }
 
     private static void emitFurnaceSteps(List<IndexedFurnace> list, boolean isRecycle, List<RecipeStep> out) {
@@ -1157,7 +1612,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         StringBuilder oreTags = new StringBuilder();
         try {
             String rn = GameData.getItemRegistry().getNameForObject(item);
-            if (rn != null) reg = rn;
+            if (rn != null) reg = stripModNamespace(rn);
         } catch (Throwable ignored) {}
         try {
             String u = in.getUnlocalizedName();
@@ -1186,24 +1641,25 @@ public final class InGameRecipeSource implements IRecipeSource {
      */
     public static boolean isFurnaceRecycleInputToken(String combinedLower) {
         if (combinedLower == null || combinedLower.isEmpty()) return false;
-        if (combinedLower.contains("unfired") || combinedLower.contains("raw")
-                || combinedLower.contains("crushed") || combinedLower.contains("purified")
-                || combinedLower.contains("centrifuged") || combinedLower.contains("ore")
-                || combinedLower.contains("dust") || combinedLower.contains("clay")
-                || combinedLower.contains("sand") || combinedLower.contains("gravel")
-                || combinedLower.contains("cobble") || combinedLower.contains("log")
-                || combinedLower.contains("wood") || combinedLower.contains("plank")
-                || combinedLower.contains("resin") || combinedLower.contains("rubber")
-                || combinedLower.contains("slime") || combinedLower.contains("flour")
-                || combinedLower.contains("dough") || combinedLower.contains("wet")
-                || combinedLower.contains("netherrack") || combinedLower.contains("cactus")
-                || combinedLower.contains("kelp") || combinedLower.contains("meat")
-                || combinedLower.contains("pork") || combinedLower.contains("beef")
-                || combinedLower.contains("chicken") || combinedLower.contains("fish")
-                || combinedLower.contains("potato") || combinedLower.contains("mushroom")) {
+        String norm = sanitizeForRecycleCheck(combinedLower);
+        if (norm.contains("unfired") || norm.contains("raw")
+                || norm.contains("crushed") || norm.contains("purified")
+                || norm.contains("centrifuged") || norm.contains("ore")
+                || norm.contains("dust") || norm.contains("clay")
+                || norm.contains("sand") || norm.contains("gravel")
+                || norm.contains("cobble") || norm.contains("log")
+                || norm.contains("wood") || norm.contains("plank")
+                || norm.contains("resin") || norm.contains("rubber")
+                || norm.contains("slime") || norm.contains("flour")
+                || norm.contains("dough") || norm.contains("wet")
+                || norm.contains("netherrack") || norm.contains("cactus")
+                || norm.contains("kelp") || norm.contains("meat")
+                || norm.contains("pork") || norm.contains("beef")
+                || norm.contains("chicken") || norm.contains("fish")
+                || norm.contains("potato") || norm.contains("mushroom")) {
             return false;
         }
-        return isUndesirableRecycleInputToken(combinedLower, true);
+        return isUndesirableRecycleInputToken(norm, true);
     }
 
     private void collectCrossModCrowbarRecipes(RecipeIndexSnapshot snap, ItemKey target, List<RecipeStep> found) {
@@ -1353,7 +1809,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                     && inputIdx >= 0 && inputIdx < altRec.mOreDictIds.length && altRec.mOreDictIds[inputIdx] >= 0) {
                 try {
                     String oreName = OreDictionary.getOreName(altRec.mOreDictIds[inputIdx]);
-                    if (oreName != null && !oreName.isEmpty() && !"Unknown".equals(oreName)) {
+                    if (oreName != null && !oreName.isEmpty() && !"Unknown".equals(oreName)
+                            && OreDictionary.doesOreNameExist(oreName)) {
                         List<ItemStack> ores = OreDictionary.getOres(oreName);
                         if (ores != null) {
                             for (ItemStack ore : ores) {
@@ -1419,6 +1876,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 for (String tag : tags) {
                     if (!isExpandableGtOreTag(primaryKey.registryId, tag)) continue;
                     try {
+                        if (!OreDictionary.doesOreNameExist(tag)) continue;
                         List<ItemStack> ores = OreDictionary.getOres(tag);
                         if (ores == null) continue;
                         for (ItemStack ore : ores) {
@@ -1471,7 +1929,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                     && inputIdx >= 0 && inputIdx < altRec.mOreDictIds.length && altRec.mOreDictIds[inputIdx] >= 0) {
                 try {
                     String oreName = OreDictionary.getOreName(altRec.mOreDictIds[inputIdx]);
-                    if (oreName != null && !oreName.isEmpty() && !"Unknown".equals(oreName)) {
+                    if (oreName != null && !oreName.isEmpty() && !"Unknown".equals(oreName)
+                            && OreDictionary.doesOreNameExist(oreName)) {
                         List<ItemStack> ores = OreDictionary.getOres(oreName);
                         if (ores != null) {
                             for (ItemStack ore : ores) {
@@ -1534,6 +1993,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 for (String tag : tags) {
                     if (!isExpandableGtOreTag(reg, tag)) continue;
                     try {
+                        if (!OreDictionary.doesOreNameExist(tag)) continue;
                         List<ItemStack> ores = OreDictionary.getOres(tag);
                         if (ores == null) continue;
                         for (ItemStack ore : ores) {
@@ -1554,6 +2014,58 @@ public final class InGameRecipeSource implements IRecipeSource {
         if (ck != null && !ck.startsWith("dreamcraft:Circuit") && !out.contains(ck)) {
             out.add(ck);
         }
+    }
+
+    /**
+     * Pure-Java helper stripping mod namespace up to and including {@code ':'}
+     * (e.g. {@code "Railcraft:brick.abyssal"} -&gt; {@code "brick.abyssal"}).
+     */
+    public static String stripModNamespace(String reg) {
+        if (reg == null || reg.isEmpty()) return "";
+        int colon = reg.indexOf(':');
+        return colon >= 0 ? reg.substring(colon + 1) : reg;
+    }
+
+    /**
+     * Pure-Java sanitizer for recycle substring checks:
+     * strips leading {@code <modid>:} namespaces on tokens (so {@code "railcraft:*"} is never banned by {@code "rail"}),
+     * and masks safe raw/natural stems that contain fabricated substrings ({@code "chestnut"} vs {@code "chest"},
+     * {@code "pumpkin"} vs {@code "pump"}, {@code "cellulose"} vs {@code "cell"}, and
+     * {@code "oredense"}/{@code "denseore"} vs {@code "dense"}).
+     */
+    public static String sanitizeForRecycleCheck(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String s = raw.toLowerCase(Locale.ROOT);
+        if (s.indexOf(':') >= 0) {
+            StringBuilder sb = new StringBuilder(s.length());
+            int i = 0;
+            int n = s.length();
+            while (i < n) {
+                if (s.charAt(i) <= ' ') {
+                    sb.append(s.charAt(i++));
+                    continue;
+                }
+                int tokStart = i;
+                int colonPos = -1;
+                while (i < n && s.charAt(i) > ' ') {
+                    if (s.charAt(i) == ':' && colonPos < 0) colonPos = i;
+                    i++;
+                }
+                int copyStart = colonPos >= tokStart ? (colonPos + 1) : tokStart;
+                sb.append(s, copyStart, i);
+            }
+            s = sb.toString();
+        }
+        boolean isDenseOreToken = s.contains("oredense") || s.contains("denseore")
+                || (s.contains(" ore") && !s.contains("plate"));
+        if (s.contains("railcraft")) s = s.replace("railcraft", "");
+        if (s.contains("chestnut")) s = s.replace("chestnut", "");
+        if (s.contains("pumpkin")) s = s.replace("pumpkin", "");
+        if (s.contains("cellulose")) s = s.replace("cellulose", "");
+        if (s.contains("oredense")) s = s.replace("oredense", "ore");
+        if (s.contains("denseore")) s = s.replace("denseore", "ore");
+        if (isDenseOreToken && s.contains("dense ")) s = s.replace("dense ", "");
+        return s;
     }
 
     /**
@@ -1681,7 +2193,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             }
         } catch (Throwable ignored) {}
-        String combined = (reg + " " + unloc + oreTags).toLowerCase(Locale.ROOT);
+        String combined = (stripModNamespace(reg) + " " + unloc + oreTags).toLowerCase(Locale.ROOT);
         if (isUndesirableGtRecycleInput(reg, in.getItemDamage(), combined, false)) {
             return false;
         }
@@ -1704,9 +2216,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 || "gregtech:gt.metaitem.03".equals(reg))) {
             return meta < 17000;
         }
-        String rl = reg.toLowerCase(Locale.ROOT);
-        int colon = rl.indexOf(':');
-        String path = colon >= 0 ? rl.substring(colon + 1) : rl;
+        String path = sanitizeForRecycleCheck(stripModNamespace(reg));
         if (path.contains("machine") || path.contains("casing") || path.contains("frame")
                 || path.contains("pipe") || path.contains("cable") || path.contains("wire")
                 || path.contains("hatch") || path.contains("coil") || path.contains("chest")
@@ -1723,7 +2233,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 || path.contains("plank") || path.contains("wood") || path.contains("paper")
                 || path.contains("marble") || path.contains("basalt") || path.contains("granite")
                 || path.contains("slate") || path.contains("concrete") || path.contains("terracotta")
-                || path.contains("ceramic") || path.contains("porcelain");
+                || path.contains("ceramic") || path.contains("porcelain") || path.contains("coke");
     }
 
     private static boolean isUndesirableDecompressionRecipe(String mapName, GTRecipe r) {
@@ -1796,7 +2306,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
             // Skip remelting non-raw inputs when Alloy Smelter has an ingot/nugget/block mold (keep legit ingot+mold / dust+mold / sand+mold!)
             if (isAlloySmelter && in.stackSize == 0) continue;
-            String combined = (reg + " " + unloc + " " + disp + oreTags).toLowerCase(Locale.ROOT);
+            String combined = (stripModNamespace(reg) + " " + unloc + " " + disp + oreTags).toLowerCase(Locale.ROOT);
             if (isUndesirableGtRecycleInput(reg, in.getItemDamage(), combined, isArc || isAlloySmelter)) {
                 return true;
             }
@@ -1853,7 +2363,8 @@ public final class InGameRecipeSource implements IRecipeSource {
                 return true;
             }
         }
-        return isUndesirableRecycleInputToken(combinedLower, isArcOrRemelt);
+        String merged = stripModNamespace(reg) + " " + (combinedLower != null ? combinedLower : "");
+        return isUndesirableRecycleInputToken(merged, isArcOrRemelt);
     }
 
     /**
@@ -1862,6 +2373,8 @@ public final class InGameRecipeSource implements IRecipeSource {
      */
     public static boolean isUndesirableRecycleInputToken(String combinedLower, boolean isArcFurnace) {
         if (combinedLower == null || combinedLower.isEmpty()) return false;
+        combinedLower = sanitizeForRecycleCheck(combinedLower);
+        if (combinedLower.isEmpty()) return false;
         if (combinedLower.contains("superdense") || combinedLower.contains("dense")
                 || combinedLower.contains("diode") || combinedLower.contains("hull")
                 || combinedLower.contains("casing") || combinedLower.contains(" pipe")
@@ -1926,22 +2439,30 @@ public final class InGameRecipeSource implements IRecipeSource {
             shaped = true;
             width = sr.recipeWidth;
             height = sr.recipeHeight;
+            if (width > 3 || height > 3 || sr.recipeItems == null) return null;
             for (int r = 0; r < height && r < 3; r++) {
                 for (int c = 0; c < width && c < 3; c++) {
-                    ItemStack st = sr.recipeItems[r * width + c];
+                    int pos = r * width + c;
+                    ItemStack st = pos < sr.recipeItems.length ? sr.recipeItems[pos] : null;
                     if (st != null) {
-                        grid.set(r * 3 + c, toCraftingIngredient(st));
+                        IngredientSpec spec = toCraftingIngredient(st);
+                        if (spec == null) return null;
+                        grid.set(r * 3 + c, spec);
                     }
                 }
             }
         } else if (recipe instanceof ShapelessRecipes) {
             ShapelessRecipes sl = (ShapelessRecipes) recipe;
+            if (sl.recipeItems == null || sl.recipeItems.size() > 9) return null;
             shaped = false;
             int slot = 0;
             for (Object obj : sl.recipeItems) {
                 if (slot >= 9) break;
-                if (obj instanceof ItemStack) {
-                    grid.set(slot++, toCraftingIngredient((ItemStack) obj));
+                if (obj != null) {
+                    if (!(obj instanceof ItemStack)) return null;
+                    IngredientSpec spec = toCraftingIngredient((ItemStack) obj);
+                    if (spec == null) return null;
+                    grid.set(slot++, spec);
                 }
             }
             width = slot <= 4 ? 2 : 3;
@@ -2017,11 +2538,13 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (mtRec == null) return null;
                 shaped = true;
                 try {
-                    width = ((Number) mtRec.getClass().getMethod("getWidth").invoke(mtRec)).intValue();
-                    height = ((Number) mtRec.getClass().getMethod("getHeight").invoke(mtRec)).intValue();
-                    Object[] ings = (Object[]) mtRec.getClass().getMethod("getIngredients").invoke(mtRec);
-                    byte[] xs = (byte[]) mtRec.getClass().getMethod("getIngredientsX").invoke(mtRec);
-                    byte[] ys = (byte[]) mtRec.getClass().getMethod("getIngredientsY").invoke(mtRec);
+                    Method[] mtMethods = getMineTweakerRecipeMethods(mtRec.getClass(), true);
+                    if (mtMethods == null) return null;
+                    width = ((Number) mtMethods[0].invoke(mtRec)).intValue();
+                    height = ((Number) mtMethods[1].invoke(mtRec)).intValue();
+                    Object[] ings = (Object[]) mtMethods[2].invoke(mtRec);
+                    byte[] xs = (byte[]) mtMethods[3].invoke(mtRec);
+                    byte[] ys = (byte[]) mtMethods[4].invoke(mtRec);
                     if (ings == null || xs == null || ys == null) return null;
                     for (int i = 0; i < ings.length && i < xs.length && i < ys.length; i++) {
                         if (ings[i] == null) continue;
@@ -2040,7 +2563,9 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (mtRec == null) return null;
                 shaped = false;
                 try {
-                    Object[] ings = (Object[]) mtRec.getClass().getMethod("getIngredients").invoke(mtRec);
+                    Method[] mtMethods = getMineTweakerRecipeMethods(mtRec.getClass(), false);
+                    if (mtMethods == null) return null;
+                    Object[] ings = (Object[]) mtMethods[0].invoke(mtRec);
                     if (ings == null) return null;
                     int slot = 0;
                     for (Object ing : ings) {
@@ -2059,11 +2584,12 @@ public final class InGameRecipeSource implements IRecipeSource {
             } else if ("appeng.recipes.game.ShapedRecipe".equals(clsName)) {
                 // Applied Energistics 2 ShapedRecipe (ME Drive, Terminals, Controllers, Interfaces, Cables!)
                 try {
-                    if (Boolean.FALSE.equals(recipe.getClass().getMethod("isEnabled").invoke(recipe))) return null;
+                    ensureAe2RecipeReflectInit(recipe.getClass().getClassLoader());
+                    if (ae2ShapedIsEnabled == null || Boolean.FALSE.equals(ae2ShapedIsEnabled.invoke(recipe))) return null;
                     shaped = true;
-                    width = ((Number) recipe.getClass().getMethod("getWidth").invoke(recipe)).intValue();
-                    height = ((Number) recipe.getClass().getMethod("getHeight").invoke(recipe)).intValue();
-                    Object[] ings = (Object[]) recipe.getClass().getMethod("getIngredients").invoke(recipe);
+                    width = ((Number) ae2ShapedGetWidth.invoke(recipe)).intValue();
+                    height = ((Number) ae2ShapedGetHeight.invoke(recipe)).intValue();
+                    Object[] ings = (Object[]) ae2ShapedGetIngredients.invoke(recipe);
                     if (ings == null) return null;
                     for (int r = 0; r < height && r < 3; r++) {
                         for (int c = 0; c < width && c < 3; c++) {
@@ -2080,9 +2606,10 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             } else if ("appeng.recipes.game.ShapelessRecipe".equals(clsName)) {
                 try {
-                    if (Boolean.FALSE.equals(recipe.getClass().getMethod("isEnabled").invoke(recipe))) return null;
+                    ensureAe2RecipeReflectInit(recipe.getClass().getClassLoader());
+                    if (ae2ShapelessIsEnabled == null || Boolean.FALSE.equals(ae2ShapelessIsEnabled.invoke(recipe))) return null;
                     shaped = false;
-                    List<?> ings = (List<?>) recipe.getClass().getMethod("getInput").invoke(recipe);
+                    List<?> ings = (List<?>) ae2ShapelessGetInput.invoke(recipe);
                     if (ings == null) return null;
                     int slot = 0;
                     for (Object ing : ings) {
@@ -2190,27 +2717,99 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private static IngredientSpec expandIc2Input(Class<?> recipeClass, Object rawInput) {
         try {
-            Class<?> advCls = Class.forName("ic2.core.AdvRecipe", false, recipeClass.getClassLoader());
-            Method expand = advCls.getMethod("expand", Object.class);
-            Object res = expand.invoke(null, rawInput);
-            if (res instanceof List) {
-                return toOreCraftingIngredient(res);
+            Method expand = getIc2AdvExpandMethod(recipeClass.getClassLoader());
+            if (expand != null) {
+                Object res = expand.invoke(null, rawInput);
+                if (res instanceof List) {
+                    return toOreCraftingIngredient(res);
+                }
             }
         } catch (Throwable ignored) {}
         return toOreCraftingIngredient(rawInput);
+    }
+
+    private static void ensureMineTweakerReflectInit(ClassLoader loader) {
+        if (mtMcReflectInit) return;
+        synchronized (InGameRecipeSource.class) {
+            if (mtMcReflectInit) return;
+            try {
+                Class<?> clsMtMc = Class.forName("minetweaker.api.minecraft.MineTweakerMC", false, loader);
+                Class<?> clsIItemStack = Class.forName("minetweaker.api.item.IItemStack", false, loader);
+                Class<?> clsIIngredient = Class.forName("minetweaker.api.item.IIngredient", false, loader);
+                mtMcGetItemStackMethod = clsMtMc.getMethod("getItemStack", clsIItemStack);
+                mtIngGetItemsMethod = clsIIngredient.getMethod("getItems");
+            } catch (Throwable ignored) {
+                mtMcGetItemStackMethod = null;
+                mtIngGetItemsMethod = null;
+            }
+            mtMcReflectInit = true;
+        }
+    }
+
+    private static Method[] getMineTweakerRecipeMethods(Class<?> mtRecClass, boolean shaped) {
+        if (mtRecClass == null) return null;
+        Method[] cached = MT_RECIPE_METHODS_CACHE.get(mtRecClass);
+        if (cached != null) return cached.length == 0 ? null : cached;
+        try {
+            Method[] resolved = shaped
+                    ? new Method[]{
+                            mtRecClass.getMethod("getWidth"),
+                            mtRecClass.getMethod("getHeight"),
+                            mtRecClass.getMethod("getIngredients"),
+                            mtRecClass.getMethod("getIngredientsX"),
+                            mtRecClass.getMethod("getIngredientsY")
+                    }
+                    : new Method[]{
+                            mtRecClass.getMethod("getIngredients")
+                    };
+            MT_RECIPE_METHODS_CACHE.putIfAbsent(mtRecClass, resolved);
+            return resolved;
+        } catch (Throwable ignored) {
+            MT_RECIPE_METHODS_CACHE.putIfAbsent(mtRecClass, new Method[0]);
+            return null;
+        }
+    }
+
+    private static void ensureAe2RecipeReflectInit(ClassLoader loader) {
+        if (ae2RecipeReflectInit) return;
+        synchronized (InGameRecipeSource.class) {
+            if (ae2RecipeReflectInit) return;
+            try {
+                Class<?> clsShaped = Class.forName("appeng.recipes.game.ShapedRecipe", false, loader);
+                ae2ShapedIsEnabled = clsShaped.getMethod("isEnabled");
+                ae2ShapedGetWidth = clsShaped.getMethod("getWidth");
+                ae2ShapedGetHeight = clsShaped.getMethod("getHeight");
+                ae2ShapedGetIngredients = clsShaped.getMethod("getIngredients");
+
+                Class<?> clsShapeless = Class.forName("appeng.recipes.game.ShapelessRecipe", false, loader);
+                ae2ShapelessIsEnabled = clsShapeless.getMethod("isEnabled");
+                ae2ShapelessGetInput = clsShapeless.getMethod("getInput");
+
+                Class<?> clsIng = Class.forName("appeng.api.recipes.IIngredient", false, loader);
+                ae2IngIsAir = clsIng.getMethod("isAir");
+                ae2IngGetItemStackSet = clsIng.getMethod("getItemStackSet");
+            } catch (Throwable ignored) {
+                ae2ShapedIsEnabled = null;
+                ae2ShapelessIsEnabled = null;
+                ae2IngIsAir = null;
+                ae2IngGetItemStackSet = null;
+            }
+            ae2RecipeReflectInit = true;
+        }
     }
 
     /** Expands a CraftTweaker/MineTweaker {@code minetweaker.api.item.IIngredient} into MC 1.7.10 ItemStacks. */
     private static List<ItemStack> expandMineTweakerStacks(Object mtIng) {
         if (mtIng == null) return Collections.emptyList();
         try {
-            Object itemsObj = mtIng.getClass().getMethod("getItems").invoke(mtIng);
+            ensureMineTweakerReflectInit(mtIng.getClass().getClassLoader());
+            Method mGetItems = mtIngGetItemsMethod != null ? mtIngGetItemsMethod : mtIng.getClass().getMethod("getItems");
+            Method mGetStack = mtMcGetItemStackMethod;
+            if (mGetStack == null) return Collections.emptyList();
+            Object itemsObj = mGetItems.invoke(mtIng);
             if (!(itemsObj instanceof List)) return Collections.emptyList();
             List<?> mtItems = (List<?>) itemsObj;
             if (mtItems.isEmpty()) return Collections.emptyList();
-            Class<?> clsMtMc = Class.forName("minetweaker.api.minecraft.MineTweakerMC");
-            Class<?> clsIItemStack = Class.forName("minetweaker.api.item.IItemStack");
-            Method mGetStack = clsMtMc.getMethod("getItemStack", clsIItemStack);
             List<ItemStack> out = new ArrayList<>();
             for (Object it : mtItems) {
                 if (it == null) continue;
@@ -2239,9 +2838,12 @@ public final class InGameRecipeSource implements IRecipeSource {
             return Collections.singletonList(((ItemStack) aeIng).copy());
         }
         try {
-            Object isAir = aeIng.getClass().getMethod("isAir").invoke(aeIng);
+            ensureAe2RecipeReflectInit(aeIng.getClass().getClassLoader());
+            Method mIsAir = ae2IngIsAir != null ? ae2IngIsAir : aeIng.getClass().getMethod("isAir");
+            Method mGetSet = ae2IngGetItemStackSet != null ? ae2IngGetItemStackSet : aeIng.getClass().getMethod("getItemStackSet");
+            Object isAir = mIsAir.invoke(aeIng);
             if (Boolean.TRUE.equals(isAir)) return Collections.emptyList();
-            Object setObj = aeIng.getClass().getMethod("getItemStackSet").invoke(aeIng);
+            Object setObj = mGetSet.invoke(aeIng);
             if (setObj instanceof ItemStack[]) {
                 List<ItemStack> out = new ArrayList<>();
                 for (ItemStack st : (ItemStack[]) setObj) {
@@ -2411,22 +3013,60 @@ public final class InGameRecipeSource implements IRecipeSource {
         return result;
     }
 
-    private static String ingredientSignature(IngredientSpec spec) {
-        StringBuilder sb = new StringBuilder();
-        int limit = Math.min(4, spec.alternatives.size());
-        for (int i = 0; i < limit; i++) {
-            sb.append(spec.alternatives.get(i).canonicalKey()).append('|');
+    /**
+     * Pure-Java collision-free signature across ALL alternatives in {@code spec} (not truncated to the first 4!).
+     */
+    public static String ingredientSignature(IngredientSpec spec) {
+        if (spec == null || spec.alternatives.isEmpty()) return "";
+        int size = spec.alternatives.size();
+        if (size <= 6) {
+            StringBuilder sb = new StringBuilder(size * 24);
+            for (int i = 0; i < size; i++) {
+                sb.append(spec.alternatives.get(i).canonicalKey()).append('|');
+            }
+            return sb.toString();
         }
-        return sb.toString();
+        long fnv = 0xcbf29ce484222325L;
+        long poly = 17L;
+        for (int i = 0; i < size; i++) {
+            String ck = spec.alternatives.get(i).canonicalKey();
+            for (int c = 0; c < ck.length(); c++) {
+                char ch = ck.charAt(c);
+                fnv = (fnv ^ ch) * 0x100000001b3L;
+                poly = poly * 1315423911L + ch;
+            }
+            fnv = (fnv ^ '|') * 0x100000001b3L;
+            poly = poly * 31L + i;
+        }
+        return size + ":" + spec.alternatives.get(0).canonicalKey()
+                + ":" + Long.toHexString(fnv) + ":" + Long.toHexString(poly);
     }
 
-    private volatile CachedReachability cachedReach;
+    /**
+     * Pure-Java check whether a shaped grid's non-null entries all fit inside the top-left 2x2 inventory grid
+     * ({@code row <= 1 && col <= 1}), allowing early-game {@code ShapedUniversalRecipe} 2x2 crafts without a 3x3 table!
+     */
+    public static boolean fitsTopLeft2x2Grid(int width, int height, Object[] rawInputs) {
+        if (width <= 0 || height <= 0) return false;
+        if (width <= 2 && height <= 2) return true;
+        if (rawInputs == null || rawInputs.length == 0) return false;
+        boolean anyNonEmpty = false;
+        for (int pos = 0; pos < rawInputs.length; pos++) {
+            Object o = rawInputs[pos];
+            if (o == null || (o instanceof java.util.Collection && ((java.util.Collection<?>) o).isEmpty())) {
+                continue;
+            }
+            anyNonEmpty = true;
+            int r = pos / width;
+            int c = pos % width;
+            if (r > 1 || c > 1) return false;
+        }
+        return anyNonEmpty;
+    }
 
     public boolean hasCachedReachabilityFor(Map<ItemKey, Integer> initialStock, List<WorldStation> availableStations) {
         if (initialStock == null || initialStock.isEmpty()) return true;
-        CachedReachability cr = cachedReach;
-        if (cr == null || cr.map == null) return false;
-        return buildReachabilityCacheKey(initialStock, availableStations).equals(cr.key);
+        return reachResultCache.containsKey(buildReachabilityCacheKey(initialStock, availableStations));
     }
 
     /**
@@ -2448,22 +3088,67 @@ public final class InGameRecipeSource implements IRecipeSource {
         if (initialStock == null || initialStock.isEmpty()) {
             return new ReachabilityMap(Collections.emptyMap(), Collections.emptyMap());
         }
-        String reachCacheKey = buildReachabilityCacheKey(initialStock, availableStations);
-        CachedReachability cr = cachedReach;
-        if (cr != null && reachCacheKey.equals(cr.key) && cr.map != null) {
-            return cr.map;
+        String graphSig = buildGraphSignature(availableStations);
+        String reachCacheKey = buildStockSignature(initialStock) + "|" + graphSig;
+        ReachabilityMap cachedMap = reachResultCache.get(reachCacheKey);
+        if (cachedMap != null) {
+            return cachedMap;
         }
-        long t0 = System.currentTimeMillis();
 
-        // Intern canonical keys to compact integer token IDs for blazing-fast O(E) Horn-SAT closure
-        Map<String, Integer> keyToId = new HashMap<>(8192);
-        List<String> idToKey = new ArrayList<>(8192);
-        List<LongWaiterList> waiters = new ArrayList<>(8192); // token -> packed (ruleIdx << 32 | groupIdx)
+        CompiledReachabilityGraph graph = getOrCompileReachabilityGraph(snap, availableStations, graphSig);
+        long tProp0 = System.nanoTime();
+        ReachabilityMap result = graph.propagate(initialStock);
+        long propUs = (System.nanoTime() - tProp0) / 1000L;
+        GtnhRtsMod.LOG.debug("Horn-SAT stock reachability propagated in {}us ({} reachable across {} rules).",
+                propUs, result.size(), graph.ruleCount());
+        putReachabilityCache(reachCacheKey, result);
+        return result;
+    }
+
+    private void putReachabilityCache(String key, ReachabilityMap map) {
+        synchronized (reachResultOrder) {
+            if (reachResultCache.containsKey(key)) {
+                reachResultOrder.remove(key);
+            } else if (reachResultOrder.size() >= MAX_REACH_CACHE_ENTRIES) {
+                String oldest = reachResultOrder.pollFirst();
+                if (oldest != null) {
+                    reachResultCache.remove(oldest);
+                }
+            }
+            reachResultCache.put(key, map);
+            reachResultOrder.addLast(key);
+        }
+    }
+
+    private CompiledReachabilityGraph getOrCompileReachabilityGraph(RecipeIndexSnapshot snap,
+                                                                    List<WorldStation> availableStations,
+                                                                    String graphSig) {
+        CompiledReachabilityGraph cur = compiledGraph;
+        if (cur != null && graphSig.equals(cur.signature)) {
+            return cur;
+        }
+        synchronized (reachGraphLock) {
+            cur = compiledGraph;
+            if (cur != null && graphSig.equals(cur.signature)) {
+                return cur;
+            }
+            long t0 = System.currentTimeMillis();
+            CompiledReachabilityGraph built = compileReachabilityGraph(snap, availableStations, graphSig);
+            compiledGraph = built;
+            long elapsed = System.currentTimeMillis() - t0;
+            GtnhRtsMod.LOG.info("Compiled Horn-SAT reachability graph in {}ms ({} tokens, {} rules).",
+                    elapsed, built.tokenCount(), built.ruleCount());
+            ClientWarmupManager.logPerf("reachability-compile", elapsed,
+                    "tokens=" + built.tokenCount() + ", rules=" + built.ruleCount());
+            return built;
+        }
+    }
+
+    private CompiledReachabilityGraph compileReachabilityGraph(RecipeIndexSnapshot snap,
+                                                               List<WorldStation> availableStations,
+                                                               String graphSig) {
+        GraphBuilder builder = new GraphBuilder();
         Map<Item, String> itemRegCache = new IdentityHashMap<>(2048);
-
-        // Rule output lists & remaining unsatisfied group counters
-        List<int[]> ruleOutputs = new ArrayList<>(16384);
-        List<Integer> ruleGroupCounts = new ArrayList<>(16384);
 
         boolean hasFurnace = false;
         boolean hasCraftingTable = false;
@@ -2474,6 +3159,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         boolean hasTicCastingBasin = false;
         if (availableStations != null) {
             for (WorldStation s : availableStations) {
+                if (s == null) continue;
                 if (s.supportsMachine("vanilla:furnace", 0, 0, false)) hasFurnace = true;
                 if (s.type == StationType.CRAFTING_STATION) hasCraftingTable = true;
                 if (s.type == StationType.TIC_STENCIL_TABLE) hasTicStencil = true;
@@ -2492,7 +3178,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     String mapName = map.unlocalizedName;
                     boolean anyStationSupportsMap = false;
                     for (WorldStation s : availableStations) {
-                        if (s.supportsMachine(mapName, 0, 0, false)) {
+                        if (s != null && s.supportsMachine(mapName, 0, 0, false)) {
                             anyStationSupportsMap = true;
                             break;
                         }
@@ -2535,17 +3221,45 @@ public final class InGameRecipeSource implements IRecipeSource {
                                 for (int inIdx = 0; inIdx < r.mInputs.length; inIdx++) {
                                     ItemStack in = r.mInputs[inIdx];
                                     if (in == null || in.getItem() == null || isGtProgrammedCircuit(in)) continue;
-                                    // Bug #95 / #103: Universal GT5u wildcard input expansion in reachability too!
                                     List<String> oreKeys = expandGtRecipeInputCanonicalKeys(r, inIdx, in);
                                     if (oreKeys != null && !oreKeys.isEmpty()) {
                                         int[] toks = new int[oreKeys.size()];
                                         for (int oi = 0; oi < oreKeys.size(); oi++) {
-                                            toks[oi] = intern(oreKeys.get(oi), keyToId, idToKey, waiters);
+                                            toks[oi] = builder.intern(oreKeys.get(oi));
                                         }
                                         inputGroups.add(toks);
                                     } else {
                                         String ck = fastCanonicalKey(in, itemRegCache);
-                                        if (ck != null) inputGroups.add(new int[]{intern(ck, keyToId, idToKey, waiters)});
+                                        if (ck != null) inputGroups.add(new int[]{builder.intern(ck)});
+                                    }
+                                }
+                            }
+                            if (r.mSpecialItems != null) {
+                                List<ItemStack> spList = extractSpecialItemStacks(r.mSpecialItems);
+                                if (!spList.isEmpty()) {
+                                    Set<Integer> spToks = new java.util.LinkedHashSet<>();
+                                    boolean hasNonCircuitSpecial = false;
+                                    for (ItemStack sp : spList) {
+                                        if (isGtProgrammedCircuit(sp)) continue;
+                                        hasNonCircuitSpecial = true;
+                                        List<String> spKeys = expandGtRecipeInputCanonicalKeys(r, -1, sp);
+                                        if (spKeys != null && !spKeys.isEmpty()) {
+                                            for (String sk : spKeys) {
+                                                spToks.add(builder.intern(sk));
+                                                if (spToks.size() >= MAX_ORE_ALTERNATIVES) break;
+                                            }
+                                        } else {
+                                            String sck = fastCanonicalKey(sp, itemRegCache);
+                                            if (sck != null) spToks.add(builder.intern(sck));
+                                        }
+                                        if (spToks.size() >= MAX_ORE_ALTERNATIVES) break;
+                                    }
+                                    if (hasNonCircuitSpecial) {
+                                        if (spToks.isEmpty()) continue;
+                                        int[] arr = new int[spToks.size()];
+                                        int si = 0;
+                                        for (int tok : spToks) arr[si++] = tok;
+                                        inputGroups.add(arr);
                                     }
                                 }
                             }
@@ -2565,7 +3279,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                                     }
                                     int[] toks = new int[flKeys.size()];
                                     for (int fi = 0; fi < flKeys.size(); fi++) {
-                                        toks[fi] = intern(flKeys.get(fi), keyToId, idToKey, waiters);
+                                        toks[fi] = builder.intern(flKeys.get(fi));
                                     }
                                     inputGroups.add(toks);
                                 }
@@ -2576,18 +3290,18 @@ public final class InGameRecipeSource implements IRecipeSource {
                             List<Integer> outs = new ArrayList<>();
                             if (r.mOutputs != null) {
                                 for (int i = 0; i < r.mOutputs.length; i++) {
-                                    if (i >= maxOutSlots) break; // Bug #97b: Never mark slot 1+ byproducts reachable on 1-slot LV Macerators!
+                                    if (i >= maxOutSlots) break;
                                     ItemStack os = r.mOutputs[i];
                                     if (os == null || os.getItem() == null || os.stackSize <= 0) continue;
                                     int ch = (r.mOutputChances != null && i < r.mOutputChances.length) ? r.mOutputChances[i] : 10000;
                                     if (ch < 1000) continue;
                                     String ck = fastCanonicalKey(os, itemRegCache);
-                                    if (ck != null) outs.add(intern(ck, keyToId, idToKey, waiters));
+                                    if (ck != null) outs.add(builder.intern(ck));
                                     if (!isFluidCannerMap) {
                                         FluidStack cfs = ItemKeyAdapter.getContainedFluid(os);
                                         if (cfs != null && cfs.getFluid() != null && cfs.amount > 0) {
                                             String fk = ItemKey.FLUID_PREFIX + cfs.getFluid().getName().toLowerCase(Locale.ROOT) + "@0";
-                                            outs.add(intern(fk, keyToId, idToKey, waiters));
+                                            outs.add(builder.intern(fk));
                                         }
                                     }
                                 }
@@ -2599,11 +3313,11 @@ public final class InGameRecipeSource implements IRecipeSource {
                                     int ch = (r.mFluidOutputChances != null && i < r.mFluidOutputChances.length) ? r.mFluidOutputChances[i] : 10000;
                                     if (ch < 10000) continue;
                                     String fk = ItemKey.FLUID_PREFIX + fs.getFluid().getName().toLowerCase(Locale.ROOT) + "@0";
-                                    outs.add(intern(fk, keyToId, idToKey, waiters));
+                                    outs.add(builder.intern(fk));
                                 }
                             }
                             if (!outs.isEmpty()) {
-                                addRule(inputGroups, outs, ruleOutputs, ruleGroupCounts, waiters);
+                                builder.addRule(inputGroups, outs);
                             }
                         } catch (Throwable ignored) {}
                     }
@@ -2613,17 +3327,15 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // 2. Add Vanilla Furnace rules (skip fabricated metal-recycling inputs so Horn-SAT depth stays accurate)
+        // 2. Add Vanilla Furnace rules (recycle inputs already filtered during indexFurnaceRecipes!)
         if (hasFurnace) {
             for (List<IndexedFurnace> list : snap.furnaceByExact.values()) {
                 for (IndexedFurnace f : list) {
-                    if (isFurnaceRecycleInput(f.input)) continue;
                     String inK = fastCanonicalKey(f.input, itemRegCache);
                     String outK = fastCanonicalKey(f.output, itemRegCache);
                     if (inK != null && outK != null) {
-                        addRule(Collections.singletonList(new int[]{intern(inK, keyToId, idToKey, waiters)}),
-                                Collections.singletonList(intern(outK, keyToId, idToKey, waiters)),
-                                ruleOutputs, ruleGroupCounts, waiters);
+                        builder.addRule(Collections.singletonList(new int[]{builder.intern(inK)}),
+                                Collections.singletonList(builder.intern(outK)));
                     }
                 }
             }
@@ -2639,13 +3351,11 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
                 String outK = fastCanonicalKey(out, itemRegCache);
                 if (outK == null) continue;
-                // Only keep preferred tool materials in reachability too (avoid 150 tool variants overhead)
                 if (isGtMetaTool(out.getItem()) && !isPreferredToolMaterial(out)) continue;
 
-                List<int[]> groups = extractCraftingReachGroups(rec, hasCraftingTable, keyToId, idToKey, waiters, itemRegCache);
+                List<int[]> groups = extractCraftingReachGroups(rec, hasCraftingTable, builder, itemRegCache);
                 if (groups != null && !groups.isEmpty()) {
-                    addRule(groups, Collections.singletonList(intern(outK, keyToId, idToKey, waiters)),
-                            ruleOutputs, ruleGroupCounts, waiters);
+                    builder.addRule(groups, Collections.singletonList(builder.intern(outK)));
                 }
             }
         }
@@ -2654,31 +3364,31 @@ public final class InGameRecipeSource implements IRecipeSource {
         if (com.gtnhrts.tinkers.TinkersRecipeBridge.isAvailable()) {
             if (hasTicStencil) {
                 for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllStencilRecipes()) {
-                    addRecipeStepReachRule(rs, keyToId, idToKey, waiters, ruleOutputs, ruleGroupCounts);
+                    addRecipeStepReachRule(rs, builder);
                 }
             }
             if (hasTicPartBuilder) {
                 for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllPartBuilderRecipes()) {
-                    addRecipeStepReachRule(rs, keyToId, idToKey, waiters, ruleOutputs, ruleGroupCounts);
+                    addRecipeStepReachRule(rs, builder);
                 }
             }
             if (com.gtnhrts.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
                 if (hasTicSmeltery) {
                     for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllSmelteryMeltRecipes()) {
-                        addRecipeStepReachRule(rs, keyToId, idToKey, waiters, ruleOutputs, ruleGroupCounts);
+                        addRecipeStepReachRule(rs, builder);
                     }
                     for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllSmelteryAlloyRecipes()) {
-                        addRecipeStepReachRule(rs, keyToId, idToKey, waiters, ruleOutputs, ruleGroupCounts);
+                        addRecipeStepReachRule(rs, builder);
                     }
                 }
                 if (hasTicCastingTable) {
                     for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllCastingTableRecipes()) {
-                        addRecipeStepReachRule(rs, keyToId, idToKey, waiters, ruleOutputs, ruleGroupCounts);
+                        addRecipeStepReachRule(rs, builder);
                     }
                 }
                 if (hasTicCastingBasin) {
                     for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllCastingBasinRecipes()) {
-                        addRecipeStepReachRule(rs, keyToId, idToKey, waiters, ruleOutputs, ruleGroupCounts);
+                        addRecipeStepReachRule(rs, builder);
                     }
                 }
             }
@@ -2690,23 +3400,19 @@ public final class InGameRecipeSource implements IRecipeSource {
             if (!chiselTools.isEmpty()) {
                 int[] toolToks = new int[chiselTools.size()];
                 for (int ti = 0; ti < chiselTools.size(); ti++) {
-                    toolToks[ti] = intern(chiselTools.get(ti).canonicalKey(), keyToId, idToKey, waiters);
+                    toolToks[ti] = builder.intern(chiselTools.get(ti).canonicalKey());
                 }
                 List<List<ItemKey>> groups = com.gtnhrts.compat.ChiselRecipeBridge.getAllCarvingGroups();
                 for (int gi = 0; gi < groups.size(); gi++) {
                     List<ItemKey> members = groups.get(gi);
-                    int hubTok = intern("chisel_hub:" + gi + "@0", keyToId, idToKey, waiters);
+                    int hubTok = builder.intern("chisel_hub:" + gi + "@0");
                     List<Integer> allMemberToks = new ArrayList<>(members.size());
                     for (ItemKey mk : members) {
-                        int mTok = intern(mk.canonicalKey(), keyToId, idToKey, waiters);
+                        int mTok = builder.intern(mk.canonicalKey());
                         allMemberToks.add(mTok);
-                        addRule(Arrays.asList(new int[]{mTok}, toolToks),
-                                Collections.singletonList(hubTok),
-                                ruleOutputs, ruleGroupCounts, waiters);
+                        builder.addRule(Arrays.asList(new int[]{mTok}, toolToks), Collections.singletonList(hubTok));
                     }
-                    addRule(Collections.singletonList(new int[]{hubTok}),
-                            allMemberToks,
-                            ruleOutputs, ruleGroupCounts, waiters);
+                    builder.addRule(Collections.singletonList(new int[]{hubTok}), allMemberToks);
                 }
             }
         }
@@ -2722,22 +3428,13 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
         if (hasWaterSource) {
-            int waterFluidTok = intern(ItemKey.FLUID_PREFIX + "water@0", keyToId, idToKey, waiters);
-            addRule(Collections.singletonList(new int[]{intern("minecraft:bucket@0", keyToId, idToKey, waiters)}),
-                    Arrays.asList(
-                            intern("minecraft:water_bucket@0", keyToId, idToKey, waiters),
-                            waterFluidTok),
-                    ruleOutputs, ruleGroupCounts, waiters);
-            addRule(Collections.singletonList(new int[]{intern("IguanaTweaksTConstruct:clayBucketFired@0", keyToId, idToKey, waiters)}),
-                    Arrays.asList(
-                            intern("IguanaTweaksTConstruct:clayBucketWater@0", keyToId, idToKey, waiters),
-                            waterFluidTok),
-                    ruleOutputs, ruleGroupCounts, waiters);
-            addRule(Collections.singletonList(new int[]{intern("IC2:itemFluidCell@0", keyToId, idToKey, waiters)}),
-                    Arrays.asList(
-                            intern("IC2:itemFluidCell#fluid=water@0", keyToId, idToKey, waiters),
-                            waterFluidTok),
-                    ruleOutputs, ruleGroupCounts, waiters);
+            int waterFluidTok = builder.intern(ItemKey.FLUID_PREFIX + "water@0");
+            builder.addRule(Collections.singletonList(new int[]{builder.intern("minecraft:bucket@0")}),
+                    Arrays.asList(builder.intern("minecraft:water_bucket@0"), waterFluidTok));
+            builder.addRule(Collections.singletonList(new int[]{builder.intern("IguanaTweaksTConstruct:clayBucketFired@0")}),
+                    Arrays.asList(builder.intern("IguanaTweaksTConstruct:clayBucketWater@0"), waterFluidTok));
+            builder.addRule(Collections.singletonList(new int[]{builder.intern("IC2:itemFluidCell@0")}),
+                    Arrays.asList(builder.intern("IC2:itemFluidCell#fluid=water@0"), waterFluidTok));
         }
 
         // 3d-rc. Add Railcraft Coke Oven rules when present
@@ -2753,10 +3450,9 @@ public final class InGameRecipeSource implements IRecipeSource {
         if (hasRailcraftCokeOven && snap.cokeOvenRecipes != null) {
             for (RecipeStep cokeRec : snap.cokeOvenRecipes) {
                 if (cokeRec == null || cokeRec.inputs.isEmpty() || cokeRec.primaryOutput == null) continue;
-                int inTok = intern(cokeRec.inputs.get(0).alternatives.get(0).canonicalKey(), keyToId, idToKey, waiters);
-                int outTok = intern(cokeRec.primaryOutput.canonicalKey(), keyToId, idToKey, waiters);
-                addRule(Collections.singletonList(new int[]{inTok}), Collections.singletonList(outTok),
-                        ruleOutputs, ruleGroupCounts, waiters);
+                int inTok = builder.intern(cokeRec.inputs.get(0).alternatives.get(0).canonicalKey());
+                int outTok = builder.intern(cokeRec.primaryOutput.canonicalKey());
+                builder.addRule(Collections.singletonList(new int[]{inTok}), Collections.singletonList(outTok));
             }
         }
 
@@ -2769,145 +3465,37 @@ public final class InGameRecipeSource implements IRecipeSource {
                     List<int[]> inGroups = new ArrayList<>();
                     for (RecipeStep.ItemAmount ia : lr.inputs) {
                         if (ia != null && ia.item != null && ia.count > 0) {
-                            inGroups.add(new int[]{intern(ia.item.canonicalKey(), keyToId, idToKey, waiters)});
+                            inGroups.add(new int[]{builder.intern(ia.item.canonicalKey())});
                         }
                     }
                     List<Integer> outToks = new ArrayList<>();
                     for (RecipeStep.ItemAmount oa : lr.outputs) {
                         if (oa != null && oa.item != null && oa.count > 0) {
-                            outToks.add(intern(oa.item.canonicalKey(), keyToId, idToKey, waiters));
+                            outToks.add(builder.intern(oa.item.canonicalKey()));
                         }
                     }
                     if (!outToks.isEmpty()) {
-                        addRule(inGroups, outToks, ruleOutputs, ruleGroupCounts, waiters);
+                        builder.addRule(inGroups, outToks);
                     }
                 }
             } else if (pl.mode == com.gtnhrts.lines.ProductionLine.Mode.PASSIVE) {
                 List<Integer> outToks = new ArrayList<>();
                 for (ItemKey pout : pl.passiveOutputs) {
                     if (pout != null) {
-                        outToks.add(intern(pout.canonicalKey(), keyToId, idToKey, waiters));
+                        outToks.add(builder.intern(pout.canonicalKey()));
                     }
                 }
                 if (!outToks.isEmpty()) {
-                    addRule(Collections.emptyList(), outToks, ruleOutputs, ruleGroupCounts, waiters);
+                    builder.addRule(Collections.emptyList(), outToks);
                 }
             }
         }
 
-        // 4. O(E) Horn-SAT BFS Propagation
-        int numTokens = idToKey.size();
-        int numRules = ruleOutputs.size();
-        int[] tokenDepth = new int[numTokens];
-        Arrays.fill(tokenDepth, -1);
-
-        int[] remaining = new int[numRules];
-        int[] ruleMaxDepth = new int[numRules];
-        boolean[][] groupSat = new boolean[numRules][];
-        for (int r = 0; r < numRules; r++) {
-            int gc = ruleGroupCounts.get(r);
-            remaining[r] = gc;
-            groupSat[r] = new boolean[gc];
-        }
-
-        int[] queue = new int[Math.max(16, numTokens * 2)];
-        int qHead = 0, qTail = 0;
-
-        // Seed base stock (+ OreDictionary equivalents for items in starting stock!)
-        for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
-            if (e.getValue() == null || e.getValue() <= 0 || e.getKey() == null) continue;
-            ItemKey k = e.getKey();
-            qTail = seedToken(k.canonicalKey(), 0, keyToId, tokenDepth, queue, qTail);
-            if (!k.isFluid() && !k.isSmelteryFluid()) {
-                qTail = seedToken(k.registryId + "@" + ItemKey.WILDCARD_META, 0, keyToId, tokenDepth, queue, qTail);
-                for (String oreTag : k.oreTags) {
-                    if (oreTag == null || oreTag.contains("Any") || oreTag.contains("any")
-                            || oreTag.startsWith("circuit") || oreTag.startsWith("crafting")) {
-                        continue; // Never conflate distinct materials like Copper vs Annealed Copper via ingotAnyCopper!
-                    }
-                    try {
-                        List<ItemStack> ores = OreDictionary.getOres(oreTag);
-                        if (ores != null) {
-                            for (ItemStack oreStack : ores) {
-                                String ok = fastCanonicalKey(oreStack, itemRegCache);
-                                if (ok != null) {
-                                    qTail = seedToken(ok, 0, keyToId, tokenDepth, queue, qTail);
-                                }
-                            }
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            }
-        }
-
-        while (qHead < qTail) {
-            int tok = queue[qHead++];
-            int depth = tokenDepth[tok];
-            LongWaiterList wList = waiters.get(tok);
-            for (int i = 0; i < wList.size(); i++) {
-                long packed = wList.get(i);
-                int rIdx = (int) (packed >>> 32);
-                int gIdx = (int) (packed & 0xFFFFFFFFL);
-                if (groupSat[rIdx][gIdx]) continue;
-                groupSat[rIdx][gIdx] = true;
-                if (depth > ruleMaxDepth[rIdx]) ruleMaxDepth[rIdx] = depth;
-                if (--remaining[rIdx] == 0) {
-                    int outDepth = ruleMaxDepth[rIdx] + 1;
-                    int[] outs = ruleOutputs.get(rIdx);
-                    for (int outTok : outs) {
-                        if (tokenDepth[outTok] < 0) {
-                            tokenDepth[outTok] = outDepth;
-                            if (qTail < queue.length) queue[qTail++] = outTok;
-                            // Also mark wildcard registryId@32767 reachable!
-                            String keyStr = idToKey.get(outTok);
-                            int at = keyStr.lastIndexOf('@');
-                            if (at > 0 && !keyStr.startsWith(ItemKey.FLUID_PREFIX)
-                                    && !keyStr.startsWith(ItemKey.SMELTERY_FLUID_PREFIX)) {
-                                String wild = keyStr.substring(0, at + 1) + ItemKey.WILDCARD_META;
-                                Integer wildId = keyToId.get(wild);
-                                if (wildId != null && tokenDepth[wildId] < 0) {
-                                    tokenDepth[wildId] = outDepth;
-                                    if (qTail < queue.length) queue[qTail++] = wildId;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Map<String, Integer> exactOut = new HashMap<>();
-        Map<String, Integer> wildOut = new HashMap<>();
-        for (int t = 0; t < numTokens; t++) {
-            int d = tokenDepth[t];
-            if (d < 0) continue;
-            String k = idToKey.get(t);
-            exactOut.put(k, d);
-            int at = k.lastIndexOf('@');
-            if (at > 0 && !k.startsWith(ItemKey.FLUID_PREFIX)
-                    && !k.startsWith(ItemKey.SMELTERY_FLUID_PREFIX)) {
-                String reg = k.substring(0, at);
-                Integer prev = wildOut.get(reg);
-                if (prev == null || d < prev) wildOut.put(reg, d);
-            }
-        }
-        long elapsed = System.currentTimeMillis() - t0;
-        GtnhRtsMod.LOG.info("Forward reachability closure completed in {}ms: {} reachable items/fluids across {} station rules.",
-                elapsed, exactOut.size(), numRules);
-        ClientWarmupManager.logPerf("reachability", elapsed, "reachable=" + exactOut.size() + ", rules=" + numRules);
-        ReachabilityMap result = new ReachabilityMap(exactOut, wildOut);
-        this.cachedReach = new CachedReachability(reachCacheKey, result);
-        return result;
+        return builder.build(graphSig);
     }
 
-    private static String buildReachabilityCacheKey(Map<ItemKey, Integer> initialStock, List<WorldStation> availableStations) {
-        List<String> stockKeys = new ArrayList<>(initialStock.size());
-        for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
-            if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
-                stockKeys.add(e.getKey().canonicalKey());
-            }
-        }
-        Collections.sort(stockKeys);
+    /** Pure-Java station capability signature used as the cache key for {@link CompiledReachabilityGraph}. */
+    public static String stationCapabilitySignature(List<WorldStation> availableStations) {
         List<String> stKeys = new ArrayList<>();
         if (availableStations != null) {
             Set<String> uniq = new HashSet<>();
@@ -2915,74 +3503,56 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (s == null) continue;
                 uniq.add(s.type + "|" + s.machineId + "|" + s.tier + "|" + s.metaTileId
                         + "|" + s.heatCapacity + "|" + s.insideCleanroom + "|" + s.configuredCircuit
-                        + "|" + s.extraMachineIds.size()
+                        + "|" + (s.extraMachineIds.isEmpty() ? "0" : s.extraMachineIds.toString())
                         + "|" + s.inputBuses.size() + ":" + s.outputBuses.size()
                         + ":" + s.inputHatches.size() + ":" + s.outputHatches.size());
             }
             stKeys.addAll(uniq);
             Collections.sort(stKeys);
         }
-        StringBuilder sb = new StringBuilder(stockKeys.size() * 16 + stKeys.size() * 24);
-        sb.append("S:").append(stockKeys.size()).append(':');
-        for (String k : stockKeys) sb.append(k).append(';');
-        sb.append("|M:").append(stKeys.size()).append(':');
+        StringBuilder sb = new StringBuilder(stKeys.size() * 28 + 16);
+        sb.append("M:").append(stKeys.size()).append(':');
         for (String k : stKeys) sb.append(k).append(';');
         return sb.toString();
     }
 
-    private static void addRecipeStepReachRule(RecipeStep rs,
-                                               Map<String, Integer> keyToId,
-                                               List<String> idToKey,
-                                               List<LongWaiterList> waiters,
-                                               List<int[]> ruleOutputs,
-                                               List<Integer> ruleGroupCounts) {
+    private static String buildGraphSignature(List<WorldStation> availableStations) {
+        return stationCapabilitySignature(availableStations)
+                + "|lines=" + com.gtnhrts.lines.ProductionLineStore.get().getRevision();
+    }
+
+    private static String buildStockSignature(Map<ItemKey, Integer> initialStock) {
+        List<String> stockKeys = new ArrayList<>(initialStock.size());
+        for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                stockKeys.add(e.getKey().canonicalKey());
+            }
+        }
+        Collections.sort(stockKeys);
+        StringBuilder sb = new StringBuilder(stockKeys.size() * 20 + 8);
+        sb.append("S:").append(stockKeys.size()).append(':');
+        for (String k : stockKeys) sb.append(k).append(';');
+        return sb.toString();
+    }
+
+    private static String buildReachabilityCacheKey(Map<ItemKey, Integer> initialStock, List<WorldStation> availableStations) {
+        return buildStockSignature(initialStock) + "|" + buildGraphSignature(availableStations);
+    }
+
+    private static void addRecipeStepReachRule(RecipeStep rs, GraphBuilder builder) {
         if (rs == null || rs.primaryOutput == null || rs.inputs.isEmpty()) return;
         List<int[]> groups = new ArrayList<>(rs.inputs.size());
         for (IngredientSpec sp : rs.inputs) {
             if (sp.isProgrammedCircuit || sp.alternatives.isEmpty()) continue;
             int[] alts = new int[sp.alternatives.size()];
             for (int i = 0; i < sp.alternatives.size(); i++) {
-                alts[i] = intern(sp.alternatives.get(i).canonicalKey(), keyToId, idToKey, waiters);
+                alts[i] = builder.intern(sp.alternatives.get(i).canonicalKey());
             }
             groups.add(alts);
         }
         if (groups.isEmpty()) return;
-        int outTok = intern(rs.primaryOutput.canonicalKey(), keyToId, idToKey, waiters);
-        addRule(groups, Collections.singletonList(outTok), ruleOutputs, ruleGroupCounts, waiters);
-    }
-
-    private static int seedToken(String key, int depth, Map<String, Integer> keyToId, int[] tokenDepth, int[] queue, int qTail) {
-        Integer id = keyToId.get(key);
-        if (id != null && tokenDepth[id] < 0) {
-            tokenDepth[id] = depth;
-            if (qTail < queue.length) queue[qTail++] = id;
-        }
-        return qTail;
-    }
-
-    private static int intern(String key, Map<String, Integer> keyToId, List<String> idToKey, List<LongWaiterList> waiters) {
-        Integer existing = keyToId.get(key);
-        if (existing != null) return existing;
-        int id = idToKey.size();
-        keyToId.put(key, id);
-        idToKey.add(key);
-        waiters.add(new LongWaiterList());
-        return id;
-    }
-
-    private static void addRule(List<int[]> inputGroups, List<Integer> outs,
-                                List<int[]> ruleOutputs, List<Integer> ruleGroupCounts, List<LongWaiterList> waiters) {
-        int rIdx = ruleOutputs.size();
-        int[] outArr = new int[outs.size()];
-        for (int i = 0; i < outs.size(); i++) outArr[i] = outs.get(i);
-        ruleOutputs.add(outArr);
-        ruleGroupCounts.add(inputGroups.size());
-        for (int g = 0; g < inputGroups.size(); g++) {
-            long packed = (((long) rIdx) << 32) | (g & 0xFFFFFFFFL);
-            for (int tok : inputGroups.get(g)) {
-                waiters.get(tok).add(packed);
-            }
-        }
+        int outTok = builder.intern(rs.primaryOutput.canonicalKey());
+        builder.addRule(groups, Collections.singletonList(outTok));
     }
 
     private static String fastCanonicalKey(ItemStack stack) {
@@ -3012,25 +3582,32 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     private List<int[]> extractCraftingReachGroups(IRecipe rec, boolean has3x3,
-                                                   Map<String, Integer> keyToId, List<String> idToKey,
-                                                   List<LongWaiterList> waiters, Map<Item, String> itemRegCache) {
+                                                   GraphBuilder builder, Map<Item, String> itemRegCache) {
         List<Object> rawSlots = new ArrayList<>();
         int w = 3, h = 3;
         if (rec instanceof ShapedRecipes) {
             ShapedRecipes sr = (ShapedRecipes) rec;
             w = sr.recipeWidth; h = sr.recipeHeight;
+            if (w > 3 || h > 3) return null;
             if (!has3x3 && (w > 2 || h > 2)) return null;
             if (sr.recipeItems != null) Collections.addAll(rawSlots, (Object[]) sr.recipeItems);
         } else if (rec instanceof ShapelessRecipes) {
             ShapelessRecipes sl = (ShapelessRecipes) rec;
+            if (sl.recipeItems == null || sl.recipeItems.size() > 9) return null;
             if (!has3x3 && sl.recipeItems.size() > 4) return null;
             rawSlots.addAll(sl.recipeItems);
         } else if (rec instanceof ShapedOreRecipe) {
             ShapedOreRecipe sor = (ShapedOreRecipe) rec;
             w = readShapedOreWidth(sor); h = readShapedOreHeight(sor);
-            if (!has3x3 && (w > 2 || h > 2)) return null;
             Object[] arr = sor.getInput();
-            if (arr != null) Collections.addAll(rawSlots, arr);
+            if (arr == null) return null;
+            if (!has3x3 && (w > 2 || h > 2)) {
+                boolean isUniversal = "com.dreammaster.recipes.ShapedUniversalRecipe".equals(rec.getClass().getName());
+                if (!isUniversal || !fitsTopLeft2x2Grid(w, h, arr)) {
+                    return null;
+                }
+            }
+            Collections.addAll(rawSlots, arr);
         } else if (rec instanceof ShapelessOreRecipe) {
             ShapelessOreRecipe slor = (ShapelessOreRecipe) rec;
             if (!has3x3 && slor.getInput().size() > 4) return null;
@@ -3059,10 +3636,12 @@ public final class InGameRecipeSource implements IRecipeSource {
                 Object mtRec = readObjectField(rec, "recipe");
                 if (mtRec == null) return null;
                 try {
-                    w = ((Number) mtRec.getClass().getMethod("getWidth").invoke(mtRec)).intValue();
-                    h = ((Number) mtRec.getClass().getMethod("getHeight").invoke(mtRec)).intValue();
+                    Method[] mtMethods = getMineTweakerRecipeMethods(mtRec.getClass(), true);
+                    if (mtMethods == null) return null;
+                    w = ((Number) mtMethods[0].invoke(mtRec)).intValue();
+                    h = ((Number) mtMethods[1].invoke(mtRec)).intValue();
                     if (!has3x3 && (w > 2 || h > 2)) return null;
-                    Object[] ings = (Object[]) mtRec.getClass().getMethod("getIngredients").invoke(mtRec);
+                    Object[] ings = (Object[]) mtMethods[2].invoke(mtRec);
                     if (ings != null) {
                         for (Object ing : ings) {
                             if (ing != null) {
@@ -3079,7 +3658,9 @@ public final class InGameRecipeSource implements IRecipeSource {
                 Object mtRec = readObjectField(rec, "recipe");
                 if (mtRec == null) return null;
                 try {
-                    Object[] ings = (Object[]) mtRec.getClass().getMethod("getIngredients").invoke(mtRec);
+                    Method[] mtMethods = getMineTweakerRecipeMethods(mtRec.getClass(), false);
+                    if (mtMethods == null) return null;
+                    Object[] ings = (Object[]) mtMethods[0].invoke(mtRec);
                     if (ings == null) return null;
                     if (!has3x3 && ings.length > 4) return null;
                     for (Object ing : ings) {
@@ -3094,11 +3675,12 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             } else if ("appeng.recipes.game.ShapedRecipe".equals(cls)) {
                 try {
-                    if (Boolean.FALSE.equals(rec.getClass().getMethod("isEnabled").invoke(rec))) return null;
-                    w = ((Number) rec.getClass().getMethod("getWidth").invoke(rec)).intValue();
-                    h = ((Number) rec.getClass().getMethod("getHeight").invoke(rec)).intValue();
+                    ensureAe2RecipeReflectInit(rec.getClass().getClassLoader());
+                    if (ae2ShapedIsEnabled == null || Boolean.FALSE.equals(ae2ShapedIsEnabled.invoke(rec))) return null;
+                    w = ((Number) ae2ShapedGetWidth.invoke(rec)).intValue();
+                    h = ((Number) ae2ShapedGetHeight.invoke(rec)).intValue();
                     if (!has3x3 && (w > 2 || h > 2)) return null;
-                    Object[] ings = (Object[]) rec.getClass().getMethod("getIngredients").invoke(rec);
+                    Object[] ings = (Object[]) ae2ShapedGetIngredients.invoke(rec);
                     if (ings != null) {
                         for (Object ing : ings) {
                             if (ing != null) {
@@ -3113,8 +3695,9 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             } else if ("appeng.recipes.game.ShapelessRecipe".equals(cls)) {
                 try {
-                    if (Boolean.FALSE.equals(rec.getClass().getMethod("isEnabled").invoke(rec))) return null;
-                    List<?> ings = (List<?>) rec.getClass().getMethod("getInput").invoke(rec);
+                    ensureAe2RecipeReflectInit(rec.getClass().getClassLoader());
+                    if (ae2ShapelessIsEnabled == null || Boolean.FALSE.equals(ae2ShapelessIsEnabled.invoke(rec))) return null;
+                    List<?> ings = (List<?>) ae2ShapelessGetInput.invoke(rec);
                     if (ings == null) return null;
                     if (!has3x3 && ings.size() > 4) return null;
                     for (Object ing : ings) {
@@ -3139,32 +3722,30 @@ public final class InGameRecipeSource implements IRecipeSource {
             if (slotObj instanceof ItemStack) {
                 String ck = fastCanonicalKey((ItemStack) slotObj, itemRegCache);
                 if (ck != null && seenSlotSigs.add(ck)) {
-                    groups.add(new int[]{intern(ck, keyToId, idToKey, waiters)});
+                    groups.add(new int[]{builder.intern(ck)});
                 }
             } else if (slotObj instanceof List) {
                 List<?> list = (List<?>) slotObj;
                 if (list.isEmpty()) return null;
-                Set<Integer> altToks = new HashSet<>();
-                StringBuilder sig = new StringBuilder();
+                Set<Integer> altToks = new java.util.LinkedHashSet<>();
                 int cap = 0;
                 for (Object o : list) {
                     if (o instanceof ItemStack) {
                         ItemStack st = (ItemStack) o;
                         String ck = fastCanonicalKey(st, itemRegCache);
-                        if (ck != null && altToks.add(intern(ck, keyToId, idToKey, waiters))) {
-                            if (cap < 3) sig.append(ck).append('|');
+                        if (ck != null && altToks.add(builder.intern(ck))) {
                             cap++;
                         }
                         if (st.getItemDamage() == OreDictionary.WILDCARD_VALUE && st.getItem() != null) {
                             String m0Ck = fastCanonicalKey(new ItemStack(st.getItem(), 1, 0), itemRegCache);
-                            if (m0Ck != null) altToks.add(intern(m0Ck, keyToId, idToKey, waiters));
+                            if (m0Ck != null) altToks.add(builder.intern(m0Ck));
                             if (st.getItem().getHasSubtypes() && cap < MAX_ORE_ALTERNATIVES) {
                                 try {
                                     List<ItemStack> subs = new ArrayList<>();
                                     st.getItem().getSubItems(st.getItem(), null, subs);
                                     for (ItemStack sub : subs) {
                                         String sck = fastCanonicalKey(sub, itemRegCache);
-                                        if (sck != null && altToks.add(intern(sck, keyToId, idToKey, waiters))) {
+                                        if (sck != null && altToks.add(builder.intern(sck))) {
                                             if (++cap >= MAX_ORE_ALTERNATIVES) break;
                                         }
                                     }
@@ -3175,10 +3756,17 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                 }
                 if (altToks.isEmpty()) return null;
-                if (seenSlotSigs.add(sig.toString())) {
-                    int[] arr = new int[altToks.size()];
-                    int k = 0;
-                    for (int t : altToks) arr[k++] = t;
+                int[] arr = new int[altToks.size()];
+                long sigHash1 = 0xcbf29ce484222325L;
+                long sigHash2 = 17L;
+                int k = 0;
+                for (int t : altToks) {
+                    arr[k++] = t;
+                    sigHash1 = (sigHash1 ^ t) * 0x100000001b3L;
+                    sigHash2 = sigHash2 * 1315423911L + t;
+                }
+                String slotSig = arr.length + ":" + arr[0] + ":" + Long.toHexString(sigHash1) + ":" + Long.toHexString(sigHash2);
+                if (seenSlotSigs.add(slotSig)) {
                     groups.add(arr);
                 }
             }
@@ -3336,58 +3924,53 @@ public final class InGameRecipeSource implements IRecipeSource {
         return readIntField(sor, "height", 3);
     }
 
-    private static int readIntField(Object target, String fieldName, int fallback) {
-        try {
-            Class<?> c = target.getClass();
-            while (c != null) {
-                try {
-                    Field f = c.getDeclaredField(fieldName);
-                    f.setAccessible(true);
-                    return f.getInt(target);
-                } catch (NoSuchFieldException ignored) {
-                    c = c.getSuperclass();
-                }
+    private static Field resolveCachedField(Class<?> rootClass, String fieldName) {
+        if (rootClass == null || fieldName == null) return null;
+        String cacheKey = rootClass.getName() + "#" + fieldName;
+        Object cached = REFLECT_FIELD_CACHE.get(cacheKey);
+        if (cached != null) {
+            return cached == MISSING_REFLECT_FIELD ? null : (Field) cached;
+        }
+        Class<?> c = rootClass;
+        while (c != null) {
+            try {
+                Field f = c.getDeclaredField(fieldName);
+                f.setAccessible(true);
+                REFLECT_FIELD_CACHE.putIfAbsent(cacheKey, f);
+                return f;
+            } catch (NoSuchFieldException ignored) {
+                c = c.getSuperclass();
+            } catch (Throwable t) {
+                REFLECT_FIELD_CACHE.putIfAbsent(cacheKey, MISSING_REFLECT_FIELD);
+                return null;
             }
-            return fallback;
+        }
+        REFLECT_FIELD_CACHE.putIfAbsent(cacheKey, MISSING_REFLECT_FIELD);
+        return null;
+    }
+
+    private static int readIntField(Object target, String fieldName, int fallback) {
+        if (target == null) return fallback;
+        try {
+            Field f = resolveCachedField(target.getClass(), fieldName);
+            return f != null ? f.getInt(target) : fallback;
         } catch (Throwable ignored) {
             return fallback;
         }
     }
 
     private static Object readObjectField(Object target, String fieldName) {
+        if (target == null) return null;
         try {
-            Class<?> c = target.getClass();
-            while (c != null) {
-                try {
-                    Field f = c.getDeclaredField(fieldName);
-                    f.setAccessible(true);
-                    return f.get(target);
-                } catch (NoSuchFieldException ignored) {
-                    c = c.getSuperclass();
-                }
-            }
-            return null;
+            Field f = resolveCachedField(target.getClass(), fieldName);
+            return f != null ? f.get(target) : null;
         } catch (Throwable ignored) {
             return null;
         }
     }
 
     private static Object[] readObjectArrayField(Object target, String fieldName) {
-        try {
-            Class<?> c = target.getClass();
-            while (c != null) {
-                try {
-                    Field f = c.getDeclaredField(fieldName);
-                    f.setAccessible(true);
-                    Object v = f.get(target);
-                    return v instanceof Object[] ? (Object[]) v : null;
-                } catch (NoSuchFieldException ignored) {
-                    c = c.getSuperclass();
-                }
-            }
-            return null;
-        } catch (Throwable ignored) {
-            return null;
-        }
+        Object v = readObjectField(target, fieldName);
+        return v instanceof Object[] ? (Object[]) v : null;
     }
 }

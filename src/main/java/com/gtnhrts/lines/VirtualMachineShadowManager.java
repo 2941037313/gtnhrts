@@ -38,13 +38,36 @@ public final class VirtualMachineShadowManager {
         lineIdByMachinePos.clear();
     }
 
+    public synchronized void removeByLineId(String lineId) {
+        if (lineId == null) return;
+        VirtualMachineShadow removed = shadowsByLineId.remove(lineId);
+        if (removed != null && removed.machinePos != null) {
+            lineIdByMachinePos.remove(removed.machinePos, lineId);
+        }
+    }
+
+    public synchronized void invalidateForLineUpdate(ProductionLine line) {
+        if (line == null) return;
+        if (!line.enabled || line.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY || line.machinePos == null) {
+            removeByLineId(line.id);
+            return;
+        }
+        VirtualMachineShadow existing = shadowsByLineId.get(line.id);
+        if (existing != null && !line.machinePos.equals(existing.machinePos)) {
+            removeByLineId(line.id);
+        }
+    }
+
     /** Returns or creates the {@link VirtualMachineShadow} for a {@link ProductionLine.Mode#SINGLE_MACHINE_PROXY}. */
     public synchronized VirtualMachineShadow getOrCreate(ProductionLine line) {
-        if (line == null || line.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY || line.machinePos == null) {
+        if (line == null || !line.enabled || line.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY || line.machinePos == null) {
             return null;
         }
         VirtualMachineShadow sh = shadowsByLineId.get(line.id);
         if (sh == null || !line.machinePos.equals(sh.machinePos)) {
+            if (sh != null && sh.machinePos != null) {
+                lineIdByMachinePos.remove(sh.machinePos, line.id);
+            }
             sh = new VirtualMachineShadow(line.id, line.machinePos);
             shadowsByLineId.put(line.id, sh);
             lineIdByMachinePos.put(line.machinePos, line.id);
@@ -105,7 +128,10 @@ public final class VirtualMachineShadowManager {
                         if (outTe != null && StorageDrawerBridge.isClientSyncedStorage(outTe)) {
                             Map<ItemKey, Integer> live = StorageDrawerBridge.readContents(outTe);
                             if (live != null) {
-                                sh.reconcileWithRealOutput(live, null, 0);
+                                VirtualMachineShadow.QueuedBatch head = sh.peekHeadBatch();
+                                ItemKey trackedOut = head != null ? head.primaryOutput : null;
+                                int outPerBatch = head != null ? head.primaryOutPerBatch : 0;
+                                sh.reconcileWithRealOutput(live, trackedOut, outPerBatch);
                             }
                         }
                     }

@@ -1,10 +1,15 @@
 package com.gtnhrts.bees;
 
+import com.gtnhrts.baritone.api.BlockPos3;
+
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,6 +21,10 @@ import java.util.Set;
  * Princess + Drone pairs to either trigger a target mutation OR purify a hybrid into a 100% purebred pair.</p>
  */
 public final class BeeBreedingPlanner {
+    private static final int[][] DIRS6 = {
+            {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}
+    };
+
     public static final class BeeMutationEdge {
         public final String parentA;
         public final String parentB;
@@ -113,7 +122,8 @@ public final class BeeBreedingPlanner {
                 Double ca = bestCost.get(a);
                 Double cb = bestCost.get(b);
                 if (ca == null || cb == null) continue;
-                double stepPenalty = 10.0D + (100.0D / Math.max(1.0D, m.baseChance)) + m.conditions.size() * 3.0D;
+                int chancePct = Math.max(1, normalizeChancePercent(m.baseChance));
+                double stepPenalty = 10.0D + (100.0D / chancePct) + m.conditions.size() * 3.0D;
                 double candCost = Math.max(ca, cb) + Math.min(ca, cb) * 0.25D + stepPenalty;
                 if (candCost + 1e-6 < bestCost.getOrDefault(r, Double.MAX_VALUE)) {
                     bestCost.put(r, candCost);
@@ -189,11 +199,150 @@ public final class BeeBreedingPlanner {
                     } else {
                         continue; // Unrelated bees
                     }
+                } else {
+                    continue; // Target species is unreachable and not carried -> never breed random unrelated bees!
                 }
                 score += Math.min(4, p.fertility) * 15 + Math.min(4, d.fertility) * 15;
                 if (best == null || score > best.score) {
                     best = new PairChoice(p, d, purifying, score);
                 }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Builds the candidate pool when {@code queenSlot} already holds {@code loadedPrincess}:
+     * filters container candidates strictly to drones ({@code !b.princess && !b.queen}) so another
+     * princess in player inventory can never hijack {@link #chooseBestPair}.
+     */
+    public static List<BeeCandidate> buildDroneOnlyPoolForLoadedPrincess(BeeCandidate loadedPrincess,
+                                                                         Collection<BeeCandidate> containerCandidates) {
+        if (loadedPrincess == null || !loadedPrincess.princess || loadedPrincess.queen) {
+            return Collections.emptyList();
+        }
+        List<BeeCandidate> pool = new ArrayList<>();
+        pool.add(loadedPrincess);
+        if (containerCandidates != null) {
+            for (BeeCandidate b : containerCandidates) {
+                if (b != null && !b.princess && !b.queen) {
+                    pool.add(b);
+                }
+            }
+        }
+        return pool;
+    }
+
+    /** Collects all owned primary AND secondary (recessive) bee species present in {@code pool}. */
+    public static Set<String> collectOwnedSpeciesFromPool(Collection<BeeCandidate> pool) {
+        Set<String> owned = new HashSet<>();
+        if (pool == null) return owned;
+        for (BeeCandidate b : pool) {
+            if (b == null) continue;
+            if (!b.primarySpecies.isEmpty()) owned.add(b.primarySpecies);
+            if (!b.secondarySpecies.isEmpty()) owned.add(b.secondarySpecies);
+        }
+        return owned;
+    }
+
+    /**
+     * Deduplicates 3x3x3 Forestry Alveary multiblock clusters so all 27 constituent {@code TileAlveary*}
+     * blocks collapse to a single accessible exterior block (never the buried interior block at {@code +1,+1,+1}).
+     */
+    public static List<BlockPos3> deduplicateAlvearyClusters(Collection<BlockPos3> alvearyPositions,
+                                                             BlockPos3 referencePos) {
+        if (alvearyPositions == null || alvearyPositions.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<BlockPos3> sorted = new ArrayList<>(new LinkedHashSet<>(alvearyPositions));
+        sorted.sort(Comparator.comparingInt((BlockPos3 p) -> p.x)
+                .thenComparingInt(p -> p.y)
+                .thenComparingInt(p -> p.z));
+        Set<BlockPos3> remaining = new LinkedHashSet<>(sorted);
+        List<BlockPos3> representatives = new ArrayList<>();
+
+        while (!remaining.isEmpty()) {
+            BlockPos3 seed = remaining.iterator().next();
+            remaining.remove(seed);
+            List<BlockPos3> cluster = new ArrayList<>();
+            cluster.add(seed);
+            int minX = seed.x, maxX = seed.x;
+            int minY = seed.y, maxY = seed.y;
+            int minZ = seed.z, maxZ = seed.z;
+
+            ArrayDeque<BlockPos3> queue = new ArrayDeque<>();
+            queue.add(seed);
+            while (!queue.isEmpty()) {
+                BlockPos3 cur = queue.poll();
+                for (int[] d : DIRS6) {
+                    BlockPos3 nb = new BlockPos3(cur.x + d[0], cur.y + d[1], cur.z + d[2]);
+                    if (!remaining.contains(nb)) continue;
+                    int nMinX = Math.min(minX, nb.x), nMaxX = Math.max(maxX, nb.x);
+                    int nMinY = Math.min(minY, nb.y), nMaxY = Math.max(maxY, nb.y);
+                    int nMinZ = Math.min(minZ, nb.z), nMaxZ = Math.max(maxZ, nb.z);
+                    if (nMaxX - nMinX >= 3 || nMaxY - nMinY >= 4 || nMaxZ - nMinZ >= 3) {
+                        continue;
+                    }
+                    remaining.remove(nb);
+                    minX = nMinX; maxX = nMaxX;
+                    minY = nMinY; maxY = nMaxY;
+                    minZ = nMinZ; maxZ = nMaxZ;
+                    cluster.add(nb);
+                    queue.add(nb);
+                }
+            }
+
+            Set<BlockPos3> clusterSet = new HashSet<>(cluster);
+            final int cMinY = minY;
+            BlockPos3 best = null;
+            double bestScore = Double.MAX_VALUE;
+            for (BlockPos3 cand : cluster) {
+                int adjInCluster = 0;
+                int horizExposedFaces = 0;
+                for (int[] d : DIRS6) {
+                    BlockPos3 nb = new BlockPos3(cand.x + d[0], cand.y + d[1], cand.z + d[2]);
+                    if (clusterSet.contains(nb)) {
+                        adjInCluster++;
+                    } else if (d[1] == 0) {
+                        horizExposedFaces++;
+                    }
+                }
+                if (adjInCluster >= 6 && cluster.size() > 1) {
+                    continue; // Strictly skip buried 3x3x3 center core!
+                }
+                double distTerm = referencePos != null ? cand.distSq(referencePos) : 0.0D;
+                // Prefer waist/eye-level side wall faces (y == minY or minY + 1, horizExposedFaces > 0)
+                double heightPenalty = (cand.y > cMinY + 1) ? 25.0D : 0.0D;
+                double sideBonus = (horizExposedFaces > 0) ? 0.0D : 50.0D;
+                double sc = distTerm + heightPenalty + sideBonus;
+                if (best == null || sc < bestScore) {
+                    bestScore = sc;
+                    best = cand;
+                }
+            }
+            representatives.add(best != null ? best : seed);
+        }
+        return representatives;
+    }
+
+    /**
+     * Picks the nearest cooldown-ready apiary to {@code playerFeet}, eliminating {@code HashMap} bucket-order sprints.
+     */
+    public static BlockPos3 selectNearestReadyApiary(List<BlockPos3> apiaries,
+                                                     Map<BlockPos3, Long> cooldownUntilMs,
+                                                     long nowMs,
+                                                     BlockPos3 playerFeet) {
+        if (apiaries == null || apiaries.isEmpty()) return null;
+        BlockPos3 best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (BlockPos3 pos : apiaries) {
+            if (pos == null) continue;
+            long until = cooldownUntilMs != null ? cooldownUntilMs.getOrDefault(pos, 0L) : 0L;
+            if (nowMs < until) continue;
+            double dSq = playerFeet != null ? pos.distSq(playerFeet) : 0.0D;
+            if (best == null || dSq < bestDistSq) {
+                bestDistSq = dSq;
+                best = pos;
             }
         }
         return best;

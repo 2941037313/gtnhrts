@@ -54,6 +54,7 @@ public final class TaskManager {
     private int activeJobBaselineTargetCount;
     private int activeJobAutoReplanCount;
     private int activeJobChancedReplanCount;
+    private int activeJobGuiClosedReplanCount;
     private int pendingLaunchAfterIndex = -1;
     private boolean pendingLaunchQueueMode;
     private boolean runningQueue;
@@ -86,9 +87,53 @@ public final class TaskManager {
         }
     }
 
+    /** Pure-Java headless-safe emergency stop & GUI-closed auto-recovery policy (zero Minecraft/LWJGL refs). */
+    public static final class StopAndRecoveryPolicy {
+        public static final int MAX_GUI_CLOSED_REPLANS = 1;
+
+        private StopAndRecoveryPolicy() {}
+
+        public static boolean shouldPauseAutoBuildOnStop(boolean notify,
+                                                         boolean hadActiveProjection,
+                                                         boolean autoBuildEnabled,
+                                                         int projectionCount) {
+            return notify && (hadActiveProjection || (autoBuildEnabled && projectionCount > 0));
+        }
+
+        public static boolean shouldPauseAutoDemolishOnStop(boolean notify,
+                                                            boolean hadActiveDemolition,
+                                                            boolean autoDemolishEnabled,
+                                                            int demolitionCount) {
+            return notify && (hadActiveDemolition || (autoDemolishEnabled && demolitionCount > 0));
+        }
+
+        public static boolean shouldAutoReplanGuiClosed(String failureText, int alreadyReplannedCount) {
+            return failureText != null
+                    && failureText.contains("GUI closed")
+                    && alreadyReplannedCount < MAX_GUI_CLOSED_REPLANS;
+        }
+
+        public static String classifyChatTone(String formattedMsg) {
+            if (formattedMsg == null || formattedMsg.isEmpty()) return "accent";
+            if (formattedMsg.contains("\u00a7c") || formattedMsg.contains("\u00a74")) return "err";
+            if (formattedMsg.contains("\u00a7a") || formattedMsg.contains("\u00a72")) return "ok";
+            if (formattedMsg.contains("\u00a7e") || formattedMsg.contains("\u00a76")) return "warn";
+            return "accent";
+        }
+    }
+
     /** Pure-Java headless-testable multi-stack projection batch fetch calculator (Bugs #6 & #13). */
     public static final class ProjectionFetchPlanner {
+        public static final int MAX_CHAINED_STOPS = 8;
+        public static final double MAX_CHAINED_DIST_BLOCKS = 14.0;
+        public static final double MAX_CHAINED_DIST_SQ = MAX_CHAINED_DIST_BLOCKS * MAX_CHAINED_DIST_BLOCKS;
+
         private ProjectionFetchPlanner() {}
+
+        public static boolean canChainNearbyStorageStop(int currentStops, double distSq, boolean isVirtual) {
+            if (currentStops >= MAX_CHAINED_STOPS) return false;
+            return isVirtual || distSq <= MAX_CHAINED_DIST_SQ;
+        }
 
         public static Map<ItemKey, Integer> planBatchForContainer(
                 ItemKey primaryKey,
@@ -251,20 +296,23 @@ public final class TaskManager {
                 String msg = "已继续任务：" + activeJob.getPlan().target.displayName;
                 setNotice(msg);
                 com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("任务已继续", activeJob.getPlan().target.displayName, "ok");
-                com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(msg);
-                sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + msg);
+                com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(msg, "ok", true);
+                GtnhRtsMod.LOG.info("[GTNH-RTS] {}", msg);
                 return msg;
             } else {
                 activeJob.pauseByUser(mc);
                 String msg = "任务已暂停 · 按 [" + keyLbl + "] 继续（Shift+" + keyLbl + " 彻底停止）";
                 setNotice(msg);
                 com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("任务已暂停", "按 [" + keyLbl + "] 继续", "warn");
-                com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(msg);
-                sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + msg);
+                com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(msg, "warn", true);
+                GtnhRtsMod.LOG.info("[GTNH-RTS] {}", msg);
                 return msg;
             }
         }
-        if (isAutoControlActive()) {
+        boolean projOrDemoQueued = (ProjectionManager.get().isAutoBuildEnabled() && !ProjectionManager.get().isEmpty())
+                || (com.gtnhrts.projection.DemolitionManager.get().isAutoDemolishEnabled()
+                        && !com.gtnhrts.projection.DemolitionManager.get().isEmpty());
+        if (isAutoControlActive() || projOrDemoQueued) {
             stopAll(true);
             com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("一键急停", "自动化已暂停/停止 · 按[" + keyLbl + "]可恢复", "err");
             return "自动化已停止";
@@ -686,6 +734,7 @@ public final class TaskManager {
         activeJobIsForProjection = false;
         activeJobAutoReplanCount = 0;
         activeJobChancedReplanCount = 0;
+        activeJobGuiClosedReplanCount = 0;
         activeJobBaselineTargetCount = JobRecoveryManager.countTargetInInventory(mc, entry.target);
         activeJob = new ProductionJob(plan);
         JobRecoveryManager.get().saveActiveProgress(mc, entry.target, entry.getCount(),
@@ -716,13 +765,20 @@ public final class TaskManager {
     public void stopAll(boolean notify) {
         Minecraft mc = Minecraft.getMinecraft();
         boolean wasAutoActive = isAutoControlActive();
-        runningQueue = false;
+        boolean wasRunningQueue = this.runningQueue;
+        boolean wasJobForProjection = this.activeJobIsForProjection;
+        boolean hadActiveProjection = (this.activeProjection != null
+                || this.activeProjectionStep != null
+                || this.pendingStructureCheckPos != null);
+        boolean hadActiveDemolition = (this.activeDemolition != null || this.activeDemolitionStep != null);
+        this.runningQueue = false;
         activeQueueEntryIndex = -1;
         activeQueueEntryId = null;
         pendingLaunchAfterIndex = -1;
         activeJobIsForProjection = false;
         activeJobAutoReplanCount = 0;
         activeJobChancedReplanCount = 0;
+        activeJobGuiClosedReplanCount = 0;
         if (activeProjectionStep != null) {
             activeProjectionStep.cancel(mc);
             activeProjectionStep = null;
@@ -785,10 +841,10 @@ public final class TaskManager {
             activeChestIndex = null;
         }
         if (activeJob != null) {
-            if (activeJob.getState() == ProductionJob.State.RUNNING && !activeJobIsForProjection) {
+            if (activeJob.getState() == ProductionJob.State.RUNNING && !wasJobForProjection) {
                 JobRecoveryManager.get().saveActiveProgress(mc, activeJob.getPlan().target,
                         activeJob.getPlan().targetCount, activeJobBaselineTargetCount,
-                        runningQueue, activeJob.getRunningRunsSnapshot());
+                        wasRunningQueue, activeJob.getRunningRunsSnapshot());
             }
             activeJob.cancel(mc);
             activeJob = null;
@@ -803,9 +859,31 @@ public final class TaskManager {
             HeadlessContainerHelper.closeServerContainerSafely(mc);
         }
         if (notify) {
-            setNotice(RtsI18n.tr("gtnhrts.notice.stopped", "Stopped"));
-            sendChat(EnumChatFormatting.YELLOW + RtsI18n.tr("chat.gtnhrts.stopped",
-                    "[GTNH-RTS] Stopped active task and pathing."));
+            ProjectionManager pm = ProjectionManager.get();
+            com.gtnhrts.projection.DemolitionManager dm = com.gtnhrts.projection.DemolitionManager.get();
+            boolean pausedBuild = StopAndRecoveryPolicy.shouldPauseAutoBuildOnStop(
+                    true, hadActiveProjection, pm.isAutoBuildEnabled(), pm.size());
+            boolean pausedDemo = StopAndRecoveryPolicy.shouldPauseAutoDemolishOnStop(
+                    true, hadActiveDemolition, dm.isAutoDemolishEnabled(), dm.size());
+            if (pausedBuild) {
+                pm.setAutoBuildEnabled(false);
+            }
+            if (pausedDemo) {
+                dm.setAutoDemolishEnabled(false);
+            }
+            if (pausedBuild || pausedDemo) {
+                String stopToast = pausedBuild && pausedDemo
+                        ? "已急停任务并暂停自动建造与自动拆除"
+                        : (pausedBuild ? "已急停任务并暂停幽灵投影自动建造" : "已急停任务并暂停安全自动拆除");
+                setNotice(stopToast);
+                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("一键急停", stopToast, "err");
+                com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(stopToast, "err", true);
+                GtnhRtsMod.LOG.info("[GTNH-RTS] {}", stopToast);
+            } else {
+                setNotice(RtsI18n.tr("gtnhrts.notice.stopped", "Stopped"));
+                sendChat(EnumChatFormatting.YELLOW + RtsI18n.tr("chat.gtnhrts.stopped",
+                        "[GTNH-RTS] Stopped active task and pathing."));
+            }
         }
     }
 
@@ -818,6 +896,11 @@ public final class TaskManager {
                 wasInWorld = false;
                 wasManualStorageOpen = false;
                 lastLookedStoragePos = null;
+                stopAll(false);
+                ProjectionManager.get().resetForWorldUnload();
+                com.gtnhrts.projection.DemolitionManager.get().resetForWorldUnload();
+                com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get().clearState();
+                com.rtsbuilding.rtsbuilding.client.rendering.animation.PlacementAnimationRenderer.clearAll();
                 StationRegistry.get().onWorldUnloadOrDisconnect();
             }
             return;
@@ -885,7 +968,7 @@ public final class TaskManager {
             IExecutionStep.Status fst = activeDirectFetch.tick(mc);
             setNotice(activeDirectFetch.getStatusText());
             if (fst == IExecutionStep.Status.DONE || fst == IExecutionStep.Status.FAILED) {
-                setNotice(fst == IExecutionStep.Status.DONE ? "取料完成" : ("取料失败: " + activeDirectFetch.getStatusText()));
+                setNotice(fst == IExecutionStep.Status.DONE ? "取料完成" : ("取料失败: " + activeDirectFetch.getFailureReason()));
                 activeDirectFetch = null;
             }
             BaritoneEngine.get().onClientTick();
@@ -968,6 +1051,7 @@ public final class TaskManager {
                 activeJob = null;
                 activeJobAutoReplanCount = 0;
                 activeJobChancedReplanCount = 0;
+                activeJobGuiClosedReplanCount = 0;
                 activeQueueEntryIndex = -1;
                 activeQueueEntryId = null;
                 activeJobIsForProjection = false;
@@ -995,9 +1079,13 @@ public final class TaskManager {
                 }
             } else if (st == ProductionJob.State.FAILED) {
                 String failMsg = activeJob.getCurrentStepText();
+                String rawFailReason = activeJob.getFailureReason();
                 // Bug #107: Automatic deficit replanning for chanced-output RNG shortfalls (up to 10 waves)
-                // AND Bug #83/#9: Auto-replan & recover when a GT tool breaks or Part Builder/crafting material changes (up to 3)!
+                // AND Bug #83/#9: Auto-replan & recover when a GT tool breaks or Part Builder/crafting material changes!
+                // AND UX guard: If a container GUI closed unexpectedly once (e.g. lag spike / accidental Esc), auto-recover once!
                 boolean isChancedShortfall = failMsg != null && failMsg.contains("CHANCED_SHORTFALL[");
+                boolean isGuiClosedOnce = StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(failMsg, activeJobGuiClosedReplanCount)
+                        || StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(rawFailReason, activeJobGuiClosedReplanCount);
                 boolean isToolOrMissShortfall = failMsg != null
                         && (failMsg.contains("Missing crafting ingredient")
                                 || failMsg.contains("Missing Part Builder material")
@@ -1007,63 +1095,85 @@ public final class TaskManager {
                                 || failMsg.contains("MISS["));
                 // Bug #10: Allow up to 12 automatic tool/material replans so worn/broken tools always auto-replenish!
                 if ((isChancedShortfall && activeJobChancedReplanCount < 10)
+                        || isGuiClosedOnce
                         || (isToolOrMissShortfall && activeJobAutoReplanCount < 12)) {
-                    ProductionPlan oldPlan = activeJob.getPlan();
-                    int nowInv = JobRecoveryManager.countTargetInInventory(mc, oldPlan.target);
-                    int gained = Math.max(0, nowInv - activeJobBaselineTargetCount);
-                    int remaining = oldPlan.targetCount - gained;
-                    if (remaining <= 0) {
-                        // Target already satisfied in inventory!
-                        if (!activeJobIsForProjection) {
-                            JobRecoveryManager.get().clear(mc);
+                    if (isGuiClosedOnce && !activeJobIsForProjection && !activeJob.getRunningRunsSnapshot().isEmpty()) {
+                        int nextGuiClosed = activeJobGuiClosedReplanCount + 1;
+                        JobRecoveryManager.get().saveActiveProgress(mc, activeJob.getPlan().target,
+                                activeJob.getPlan().targetCount, activeJobBaselineTargetCount,
+                                runningQueue, activeJob.getRunningRunsSnapshot());
+                        if (resumeInterruptedJob()) {
+                            activeJobGuiClosedReplanCount = nextGuiClosed;
+                            String rmsg = "容器界面意外关闭，正在自动回收运行中机器并重规划 (" + nextGuiClosed + "/1)";
+                            setNotice(rmsg);
+                            sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + rmsg);
+                            BaritoneEngine.get().onClientTick();
+                            return;
                         }
-                        String doneMsg = "已完成: " + oldPlan.targetCount + "x " + oldPlan.target.displayName;
-                        setNotice(doneMsg);
-                        sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + doneMsg);
-                        int finishedIdx = activeQueueEntryIndex;
-                        String finishedEntryId = activeQueueEntryId;
-                        boolean wasProj = activeJobIsForProjection;
-                        activeJob = null;
-                        activeJobAutoReplanCount = 0;
-                        activeJobChancedReplanCount = 0;
-                        activeQueueEntryIndex = -1;
-                        activeQueueEntryId = null;
-                        activeJobIsForProjection = false;
-                        if (!wasProj) {
-                            removeQueueEntry(finishedEntryId, finishedIdx);
-                            if (QueueDispatchLogic.shouldAutoAdvanceAfterCompletion(runningQueue, ProductionQueue.get().size())) {
-                                launchQueueEntry(QueueDispatchLogic.nextIndexAfterRemoving(finishedIdx, ProductionQueue.get().size()), true);
-                            } else {
-                                runningQueue = false;
-                            }
-                        }
-                        BaritoneEngine.get().onClientTick();
-                        return;
+                        activeJobGuiClosedReplanCount = nextGuiClosed;
                     }
-                    StationRegistry.get().scanAroundPlayer();
-                    BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-                    List<WorldStation> stations = StationRegistry.get().getStationsSortedByDistance(feet);
-                    Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
-                    ProductionPlan replan = ProductionPlanner.plan(
-                            oldPlan.target, remaining, true, stock, stations,
-                            InGameRecipeSource.get(), ProductionQueue.get().getPinnedRecipes(),
-                            ItemKeyAdapter.getUniversalFluidCellKey());
-                    if (replan.success && !replan.stages.isEmpty()) {
-                        String rmsg;
-                        if (isChancedShortfall) {
-                            activeJobChancedReplanCount++;
-                            rmsg = "概率产物未凑齐，按剩余缺口自动补批重规划 (" + activeJobChancedReplanCount + "/10): " + replan.summary;
-                        } else {
-                            activeJobAutoReplanCount++;
-                            rmsg = "工具耗损/缺料自动补货重规划 (" + activeJobAutoReplanCount + "/12): " + replan.summary;
+                    ProductionPlan oldPlan = activeJob != null ? activeJob.getPlan() : null;
+                    if (oldPlan != null) {
+                        int nowInv = JobRecoveryManager.countTargetInInventory(mc, oldPlan.target);
+                        int gained = Math.max(0, nowInv - activeJobBaselineTargetCount);
+                        int remaining = oldPlan.targetCount - gained;
+                        if (remaining <= 0) {
+                            // Target already satisfied in inventory!
+                            if (!activeJobIsForProjection) {
+                                JobRecoveryManager.get().clear(mc);
+                            }
+                            String doneMsg = "已完成: " + oldPlan.targetCount + "x " + oldPlan.target.displayName;
+                            setNotice(doneMsg);
+                            sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + doneMsg);
+                            int finishedIdx = activeQueueEntryIndex;
+                            String finishedEntryId = activeQueueEntryId;
+                            boolean wasProj = activeJobIsForProjection;
+                            activeJob = null;
+                            activeJobAutoReplanCount = 0;
+                            activeJobChancedReplanCount = 0;
+                            activeJobGuiClosedReplanCount = 0;
+                            activeQueueEntryIndex = -1;
+                            activeQueueEntryId = null;
+                            activeJobIsForProjection = false;
+                            if (!wasProj) {
+                                removeQueueEntry(finishedEntryId, finishedIdx);
+                                if (QueueDispatchLogic.shouldAutoAdvanceAfterCompletion(runningQueue, ProductionQueue.get().size())) {
+                                    launchQueueEntry(QueueDispatchLogic.nextIndexAfterRemoving(finishedIdx, ProductionQueue.get().size()), true);
+                                } else {
+                                    runningQueue = false;
+                                }
+                            }
+                            BaritoneEngine.get().onClientTick();
+                            return;
                         }
-                        activeJob = new ProductionJob(replan);
-                        setNotice(rmsg);
-                        sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + rmsg);
-                        BaritoneEngine.get().onClientTick();
-                        return;
-                    } else if (isChancedShortfall) {
-                        failMsg = "概率产物补批重规划失败（原料不足）: " + replan.summary;
+                        StationRegistry.get().scanAroundPlayer();
+                        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                        List<WorldStation> stations = StationRegistry.get().getStationsSortedByDistance(feet);
+                        Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+                        ProductionPlan replan = ProductionPlanner.plan(
+                                oldPlan.target, remaining, true, stock, stations,
+                                InGameRecipeSource.get(), ProductionQueue.get().getPinnedRecipes(),
+                                ItemKeyAdapter.getUniversalFluidCellKey());
+                        if (replan.success && !replan.stages.isEmpty()) {
+                            String rmsg;
+                            if (isChancedShortfall) {
+                                activeJobChancedReplanCount++;
+                                rmsg = "概率产物未凑齐，按剩余缺口自动补批重规划 (" + activeJobChancedReplanCount + "/10): " + replan.summary;
+                            } else if (isGuiClosedOnce) {
+                                activeJobGuiClosedReplanCount++;
+                                rmsg = "容器界面意外关闭，已自动恢复重规划 (" + activeJobGuiClosedReplanCount + "/1): " + replan.summary;
+                            } else {
+                                activeJobAutoReplanCount++;
+                                rmsg = "工具耗损/缺料自动补货重规划 (" + activeJobAutoReplanCount + "/12): " + replan.summary;
+                            }
+                            activeJob = new ProductionJob(replan);
+                            setNotice(rmsg);
+                            sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + rmsg);
+                            BaritoneEngine.get().onClientTick();
+                            return;
+                        } else if (isChancedShortfall) {
+                            failMsg = "概率产物补批重规划失败（原料不足）: " + replan.summary;
+                        }
                     }
                 }
                 setNotice(failMsg);
@@ -1074,6 +1184,7 @@ public final class TaskManager {
                 activeJob = null;
                 activeJobAutoReplanCount = 0;
                 activeJobChancedReplanCount = 0;
+                activeJobGuiClosedReplanCount = 0;
                 activeQueueEntryIndex = -1;
                 activeQueueEntryId = null;
                 activeJobIsForProjection = false;
@@ -1111,14 +1222,21 @@ public final class TaskManager {
 
         // 5. Advance active Ghost Projection fetch / placement step
         if (activeProjectionStep != null) {
-            // If user deleted the projection mid-action, cancel cleanly
-            if (activeProjection != null && ProjectionManager.get().getProjection(activeProjection.pos) == null) {
+            int curDim = ProjectionManager.dimensionOf(mc.theWorld);
+            // If user deleted the projection mid-action or switched dimensions, cancel cleanly
+            if (activeProjection != null
+                    && (activeProjection.dimensionId != curDim
+                            || ProjectionManager.get().getProjection(activeProjection.dimensionId, activeProjection.pos) == null)) {
                 activeProjectionStep.cancel(mc);
                 activeProjectionStep = null;
+                if (activeProjection.dimensionId != curDim
+                        && activeProjection.getStatus() != GhostProjection.Status.DONE) {
+                    activeProjection.setStatus(GhostProjection.Status.PENDING, "");
+                }
                 activeProjection = null;
                 ProjectionManager.get().setActiveTargetPos(null);
-        pendingStructureCheckPos = null;
-        pendingStructureCheckTicks = 0;
+                pendingStructureCheckPos = null;
+                pendingStructureCheckTicks = 0;
                 BaritoneEngine.get().onClientTick();
                 return;
             }
@@ -1153,12 +1271,12 @@ public final class TaskManager {
                     }
                 } else if (activeProjection != null) {
                     GhostProjection doneProj = activeProjection;
-                    ProjectionManager.get().removeProjection(doneProj.pos);
+                    ProjectionManager.get().removeProjection(doneProj.dimensionId, doneProj.pos);
                     doneProj.setStatus(GhostProjection.Status.DONE, "");
                     activeProjection = null;
                     ProjectionManager.get().setActiveTargetPos(null);
-        pendingStructureCheckPos = null;
-        pendingStructureCheckTicks = 0;
+                    pendingStructureCheckPos = null;
+                    pendingStructureCheckTicks = 0;
                     String msg = RtsI18n.trf("chat.gtnhrts.projection.placed",
                             "[GTNH-RTS] Placed %s @(%d, %d, %d)",
                             doneProj.itemKey.displayName, doneProj.pos.x, doneProj.pos.y, doneProj.pos.z);
@@ -1186,8 +1304,8 @@ public final class TaskManager {
                     activeProjection.setStatus(GhostProjection.Status.PENDING, "");
                     activeProjection = null;
                     ProjectionManager.get().setActiveTargetPos(null);
-        pendingStructureCheckPos = null;
-        pendingStructureCheckTicks = 0;
+                    pendingStructureCheckPos = null;
+                    pendingStructureCheckTicks = 0;
                     GtnhRtsMod.LOG.info("[Projection] AE2 direct pull missed ({}) -> falling back to chests/crafting", reason);
                 } else if (activeProjection != null) {
                     activeProjection.recordFailure(reason, 12000L);
@@ -1198,8 +1316,8 @@ public final class TaskManager {
                             reason));
                     activeProjection = null;
                     ProjectionManager.get().setActiveTargetPos(null);
-        pendingStructureCheckPos = null;
-        pendingStructureCheckTicks = 0;
+                    pendingStructureCheckPos = null;
+                    pendingStructureCheckTicks = 0;
                 }
                 setNotice(reason);
             }
@@ -1209,9 +1327,17 @@ public final class TaskManager {
 
         // 5b. Advance active RTS Surgical Demolition step (auto-fetch safe 1x1 tool if needed, then MineBlockAction)
         if (activeDemolitionStep != null) {
-            if (activeDemolition != null && com.gtnhrts.projection.DemolitionManager.get().getTarget(activeDemolition.pos) == null) {
+            int curDim = com.gtnhrts.projection.DemolitionManager.dimensionOf(mc.theWorld);
+            if (activeDemolition != null
+                    && (activeDemolition.dimensionId != curDim
+                            || com.gtnhrts.projection.DemolitionManager.get()
+                                    .getTarget(activeDemolition.dimensionId, activeDemolition.pos) == null)) {
                 activeDemolitionStep.cancel(mc);
                 activeDemolitionStep = null;
+                if (activeDemolition.dimensionId != curDim
+                        && activeDemolition.getStatus() != com.gtnhrts.projection.DemolitionManager.Status.DONE) {
+                    activeDemolition.setStatus(com.gtnhrts.projection.DemolitionManager.Status.PENDING, "");
+                }
                 activeDemolition = null;
                 com.gtnhrts.projection.DemolitionManager.get().setActiveTargetPos(null);
                 BaritoneEngine.get().onClientTick();
@@ -1238,7 +1364,7 @@ public final class TaskManager {
                             activeDemolition.pos, true, com.gtnhrts.RtsConfig.avoidAoEToolsForDemolition);
                 } else if (activeDemolition != null) {
                     com.gtnhrts.projection.DemolitionManager.DemolitionTarget doneDem = activeDemolition;
-                    com.gtnhrts.projection.DemolitionManager.get().removeTarget(doneDem.pos);
+                    com.gtnhrts.projection.DemolitionManager.get().removeTarget(doneDem.dimensionId, doneDem.pos);
                     doneDem.setStatus(com.gtnhrts.projection.DemolitionManager.Status.DONE, "");
                     activeDemolition = null;
                     com.gtnhrts.projection.DemolitionManager.get().setActiveTargetPos(null);
@@ -1288,7 +1414,8 @@ public final class TaskManager {
                 && !com.gtnhrts.crops.CropsNhAutoController.get().isActive()
                 && !com.gtnhrts.bees.BeeBreedingAutoController.get().isActive()
                 && projectionTickCounter % 5 == 0) {
-            if (ProjectionManager.get().isAutoBuildEnabled() && !ProjectionManager.get().isEmpty()) {
+            int activeDim = ProjectionManager.dimensionOf(mc.theWorld);
+            if (ProjectionManager.get().isAutoBuildEnabled() && !ProjectionManager.get().isEmpty(activeDim)) {
                 long addMs = ProjectionManager.get().getLastAddedTimeMs();
                 if (addMs > 0L && addMs != lastObservedProjectionAddMs) {
                     lastObservedProjectionAddMs = addMs;
@@ -1300,7 +1427,7 @@ public final class TaskManager {
                 boolean inBuilderScreen = mc.currentScreen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen;
                 long waitMs = inBuilderScreen ? 1800L : 500L;
                 if (activeProjection != null || sinceAddMs >= waitMs || (!inBuilderScreen && projectionBatchWaitTicks >= 5)) {
-                    tryDispatchNextProjection(mc);
+                    tryDispatchNextProjection(mc, activeDim);
                 } else {
                     projectionBatchWaitTicks++;
                 }
@@ -1308,8 +1435,8 @@ public final class TaskManager {
             if (activeProjectionStep == null && activeJob == null && activeDirectStructureBuild == null
                     && activeDemolitionStep == null
                     && com.gtnhrts.projection.DemolitionManager.get().isAutoDemolishEnabled()
-                    && !com.gtnhrts.projection.DemolitionManager.get().isEmpty()) {
-                tryDispatchNextDemolition(mc);
+                    && !com.gtnhrts.projection.DemolitionManager.get().isEmpty(activeDim)) {
+                tryDispatchNextDemolition(mc, activeDim);
             }
         }
 
@@ -1325,19 +1452,19 @@ public final class TaskManager {
         BaritoneEngine.get().onClientTick();
     }
 
-    private void tryDispatchNextProjection(Minecraft mc) {
+    private void tryDispatchNextProjection(Minecraft mc, int activeDim) {
         ProjectionManager pm = ProjectionManager.get();
         pm.reconcileWithWorld(mc.theWorld);
-        if (pm.isEmpty()) return;
+        if (pm.isEmpty(activeDim)) return;
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         Map<ItemKey, Integer> invStock = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
-        GhostProjection next = pm.pickNextBuildable(mc.theWorld, feet, invStock);
+        GhostProjection next = pm.pickNextReadyProjection(activeDim, mc.theWorld, feet, invStock);
         if (next == null) return;
 
         if (!ProjectionManager.hasAdjacentSupport(mc.theWorld, next.pos)) {
             // Bug #17: If an adjacent ghost projection exists, defer silently until the neighbor projection is placed!
-            if (pm.hasAdjacentPendingProjection(next.pos)) {
+            if (pm.hasAdjacentPendingProjection(activeDim, next.pos)) {
                 return;
             }
             next.recordFailure(RtsI18n.tr("gtnhrts.place.no_support_short", "No adjacent support block"), 10000L);
@@ -1363,9 +1490,9 @@ public final class TaskManager {
 
         List<WorldStation> stations = StationRegistry.get().getStationsSortedByDistance(feet);
         Map<BlockPos3, Map<ItemKey, Integer>> storageSnap = StationRegistry.get().getStorageContentsSnapshot();
-        int totalQueuedSame = Math.max(1, pm.countQueuedFor(next.itemKey));
+        int totalQueuedSame = Math.max(1, pm.countQueuedFor(activeDim, next.itemKey));
 
-        Map<ItemKey, Integer> extraNeedAll = collectAllPendingProjectionNeeds(pm, next.itemKey);
+        Map<ItemKey, Integer> extraNeedAll = collectAllPendingProjectionNeeds(pm, activeDim, next.itemKey);
         boolean isMultiItemOrMultiStack = totalQueuedSame > 64 || !extraNeedAll.isEmpty();
 
         // Case 1b (Post-IV AE2 Fast-Path): Use 1-packet PacketPickBlock for single-stack single-type pulls;
@@ -1417,11 +1544,18 @@ public final class TaskManager {
             projectionChainFetchCount = 1;
             projectionVisitedChestsThisTrip.clear();
             projectionVisitedChestsThisTrip.add(bestChest.pos);
+            BlockPos3 nextHint = peekNextNearbyProjectionChestHint(
+                    bestChest.pos, batchFetch, invStock, storageSnap,
+                    collectAllPendingProjectionNeeds(pm, activeDim, null),
+                    projectionChainFetchCount, projectionVisitedChestsThisTrip);
+            if (nextHint == null) {
+                nextHint = next.pos;
+            }
             activeProjection = next;
             pm.setActiveTargetPos(next.pos);
             next.setStatus(GhostProjection.Status.FETCHING,
                     RtsI18n.tr("gtnhrts.projection.status.fetching", "Fetching from storage"));
-            activeProjectionStep = new StorageFetchAction(bestChest.pos, batchFetch);
+            activeProjectionStep = new StorageFetchAction(bestChest.pos, batchFetch, nextHint);
             sendChat(EnumChatFormatting.AQUA + RtsI18n.trf("chat.gtnhrts.projection.fetching",
                     "[GTNH-RTS] Fetching %dx %s (+%d extra types) from storage for projection @(%d,%d,%d)",
                     fetchCount, next.itemKey.displayName, Math.max(0, batchFetch.size() - 1),
@@ -1490,9 +1624,9 @@ public final class TaskManager {
         return free;
     }
 
-    private static Map<ItemKey, Integer> collectAllPendingProjectionNeeds(ProjectionManager pm, ItemKey excludePrimary) {
+    private static Map<ItemKey, Integer> collectAllPendingProjectionNeeds(ProjectionManager pm, int dimensionId, ItemKey excludePrimary) {
         Map<ItemKey, Integer> needs = new LinkedHashMap<>();
-        for (GhostProjection gp : pm.getAllProjections()) {
+        for (GhostProjection gp : pm.getAllProjections(dimensionId)) {
             if (gp == null || gp.itemKey == null) continue;
             if (excludePrimary != null && gp.itemKey.equals(excludePrimary)) continue;
             if (gp.getStatus() == GhostProjection.Status.DONE || gp.getStatus() == GhostProjection.Status.FAILED) continue;
@@ -1501,14 +1635,58 @@ public final class TaskManager {
         return needs;
     }
 
+    private static BlockPos3 peekNextNearbyProjectionChestHint(BlockPos3 referencePos,
+                                                               Map<ItemKey, Integer> plannedCurrentFetch,
+                                                               Map<ItemKey, Integer> invStock,
+                                                               Map<BlockPos3, Map<ItemKey, Integer>> storageSnap,
+                                                               Map<ItemKey, Integer> allNeeds,
+                                                               int currentStops,
+                                                               java.util.Set<BlockPos3> visitedChests) {
+        if (referencePos == null || storageSnap == null || allNeeds == null || allNeeds.isEmpty()) return null;
+        if (currentStops >= ProjectionFetchPlanner.MAX_CHAINED_STOPS) return null;
+        Map<ItemKey, Integer> remDeficits = new LinkedHashMap<>();
+        for (Map.Entry<ItemKey, Integer> e : allNeeds.entrySet()) {
+            int have = countMatchingStock(invStock, e.getKey()) + countMatchingStock(plannedCurrentFetch, e.getKey());
+            int rem = e.getValue() - have;
+            if (rem > 0) {
+                remDeficits.put(e.getKey(), rem);
+            }
+        }
+        if (remDeficits.isEmpty()) return null;
+        BlockPos3 bestPos = null;
+        int bestMatches = 0;
+        double bestDistSq = Double.MAX_VALUE;
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> se : storageSnap.entrySet()) {
+            BlockPos3 pos = se.getKey();
+            if (pos == null || visitedChests.contains(pos)) continue;
+            if (StationRegistry.AE2_WIRELESS_POS.equals(pos)
+                    || com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(pos)) {
+                continue;
+            }
+            if (!com.gtnhrts.world.StorageAccessConfig.get().isStorageReadable(pos, referencePos)) continue;
+            double dSq = pos.distSq(referencePos);
+            if (!ProjectionFetchPlanner.canChainNearbyStorageStop(currentStops, dSq, false)) continue;
+            int matches = 0;
+            for (ItemKey dk : remDeficits.keySet()) {
+                if (countMatchingStock(se.getValue(), dk) > 0) matches++;
+            }
+            if (matches > 0 && (matches > bestMatches || (matches == bestMatches && dSq < bestDistSq))) {
+                bestMatches = matches;
+                bestDistSq = dSq;
+                bestPos = pos;
+            }
+        }
+        return bestPos;
+    }
+
     /**
      * Bug #6: After finishing a StorageFetchAction for a multiblock/projection, checks if neighboring chests/drawers
-     * (within 10 blocks of the player, or virtual carried backpacks!) hold additional needed projection blocks
-     * and chains the next fetch BEFORE walking back to the build site!
+     * (within 14 blocks of the player, or virtual carried backpacks!) hold additional needed projection blocks
+     * and chains the next fetch (up to 8 stops) BEFORE walking back to the build site!
      */
     private StorageFetchAction tryChainNearbyProjectionFetch(Minecraft mc, GhostProjection primaryProj) {
         if (mc == null || mc.thePlayer == null || primaryProj == null) return null;
-        if (projectionChainFetchCount >= 6) return null;
+        if (projectionChainFetchCount >= ProjectionFetchPlanner.MAX_CHAINED_STOPS) return null;
         int freeSlots = countFreeMainInventorySlots(mc);
         if (freeSlots < 3) return null;
 
@@ -1516,7 +1694,7 @@ public final class TaskManager {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         Map<ItemKey, Integer> invStock = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
         Map<BlockPos3, Map<ItemKey, Integer>> storageSnap = StationRegistry.get().getStorageContentsSnapshot();
-        Map<ItemKey, Integer> allNeeds = collectAllPendingProjectionNeeds(pm, null);
+        Map<ItemKey, Integer> allNeeds = collectAllPendingProjectionNeeds(pm, primaryProj.dimensionId, null);
 
         Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
         for (Map.Entry<ItemKey, Integer> e : allNeeds.entrySet()) {
@@ -1528,7 +1706,7 @@ public final class TaskManager {
         }
         if (deficits.isEmpty()) return null;
 
-        // Look for an unvisited nearby storage container (<= 10 blocks away, or carried backpack / AE2 wireless)
+        // Look for an unvisited nearby storage container (<= 14 blocks away, or carried backpack / AE2 wireless)
         BlockPos3 bestPos = null;
         int bestMatches = 0;
         double bestDistSq = Double.MAX_VALUE;
@@ -1539,7 +1717,7 @@ public final class TaskManager {
             boolean isVirtual = StationRegistry.AE2_WIRELESS_POS.equals(pos)
                     || com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(pos);
             double dSq = isVirtual ? 0.0 : pos.distSq(feet);
-            if (!isVirtual && dSq > 100.0) continue; // Only chain within 10 blocks of current storage area!
+            if (!ProjectionFetchPlanner.canChainNearbyStorageStop(projectionChainFetchCount, dSq, isVirtual)) continue;
             int matches = 0;
             for (ItemKey dk : deficits.keySet()) {
                 if (countMatchingStock(se.getValue(), dk) > 0) matches++;
@@ -1566,25 +1744,31 @@ public final class TaskManager {
 
         projectionChainFetchCount++;
         projectionVisitedChestsThisTrip.add(bestPos);
-        GtnhRtsMod.LOG.info("[Projection] Chaining nearby storage stop #{}/6 @{} (freeSlots={}, items={})",
-                projectionChainFetchCount, bestPos, freeSlots, batch.size());
-        return new StorageFetchAction(bestPos, batch);
+        BlockPos3 nextHint = peekNextNearbyProjectionChestHint(
+                bestPos, batch, invStock, storageSnap, allNeeds,
+                projectionChainFetchCount, projectionVisitedChestsThisTrip);
+        if (nextHint == null) {
+            nextHint = primaryProj.pos;
+        }
+        GtnhRtsMod.LOG.info("[Projection] Chaining nearby storage stop #{}/{} @{} (freeSlots={}, items={})",
+                projectionChainFetchCount, ProjectionFetchPlanner.MAX_CHAINED_STOPS, bestPos, freeSlots, batch.size());
+        return new StorageFetchAction(bestPos, batch, nextHint);
     }
 
-    private void tryDispatchNextDemolition(Minecraft mc) {
+    private void tryDispatchNextDemolition(Minecraft mc, int activeDim) {
         com.gtnhrts.projection.DemolitionManager dm = com.gtnhrts.projection.DemolitionManager.get();
         dm.reconcileWithWorld(mc.theWorld);
-        if (dm.isEmpty()) return;
+        if (dm.isEmpty(activeDim)) return;
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        com.gtnhrts.projection.DemolitionManager.DemolitionTarget next = dm.pickNextTarget(feet);
+        com.gtnhrts.projection.DemolitionManager.DemolitionTarget next = dm.pickNextTarget(activeDim, feet);
         if (next == null) return;
 
         boolean avoidAoE = com.gtnhrts.RtsConfig.avoidAoEToolsForDemolition;
         GtnhToolMatcher.MatchResult match = GtnhToolMatcher.selectBestToolFromInventory(
                 mc.thePlayer, mc.theWorld, next.pos, avoidAoE);
         if (match.slot == GtnhToolMatcher.SLOT_UNBREAKABLE) {
-            dm.removeTarget(next.pos);
+            dm.removeTarget(activeDim, next.pos);
             return;
         }
         if (match.matchedExactToolAndLevel) {
@@ -1645,7 +1829,8 @@ public final class TaskManager {
                 dm.setActiveTargetPos(next.pos);
                 next.setStatus(com.gtnhrts.projection.DemolitionManager.Status.FETCHING_TOOL,
                         "从箱子取匹配工具: " + chestTool.displayName);
-                activeDemolitionStep = new StorageFetchAction(chest.pos, Collections.singletonMap(chestTool, 1));
+                activeDemolitionStep = new StorageFetchAction(
+                        chest.pos, Collections.singletonMap(chestTool, 1), next.pos);
                 GtnhRtsMod.LOG.info("[Demolition] Fetching matching 1x1 tool {} from @{} for @{}",
                         chestTool.displayName, chest.pos, next.pos);
                 return;
@@ -1876,17 +2061,12 @@ public final class TaskManager {
      */
     public static void sendChat(String msg) {
         if (msg == null || msg.isEmpty()) return;
-        String tone = "accent";
-        if (msg.contains("\u00a7c") || msg.contains("\u00a74")) {
-            tone = "err";
-        } else if (msg.contains("\u00a7a") || msg.contains("\u00a72")) {
-            tone = "ok";
-        }
+        String tone = StopAndRecoveryPolicy.classifyChatTone(msg);
         String clean = stripFormattingAndPrefix(msg);
         if (clean.isEmpty()) return;
         GtnhRtsMod.LOG.info("[GTNH-RTS] {}", clean);
         try {
-            com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(clean);
+            com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(clean, tone, true);
         } catch (Throwable ignored) {}
         try {
             com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("GTNH-RTS", clean, tone);

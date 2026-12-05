@@ -19,12 +19,18 @@ public final class ProductionQueue {
         public final ItemKey target;
         private final ItemStack iconStack;
         private int count;
+        private String pinnedRecipeOverride;
         private volatile ProductionPlan lastPlan;
 
         public QueueEntry(ItemKey target, ItemStack iconStack, int count) {
+            this(target, iconStack, count, null);
+        }
+
+        public QueueEntry(ItemKey target, ItemStack iconStack, int count, String pinnedRecipeOverride) {
             this.target = target;
             this.iconStack = iconStack != null ? iconStack.copy() : null;
             this.count = Math.max(1, count);
+            this.pinnedRecipeOverride = normalizePin(pinnedRecipeOverride);
         }
 
         public int getCount() {
@@ -43,6 +49,14 @@ public final class ProductionQueue {
             return iconStack;
         }
 
+        public String getPinnedRecipeOverride() {
+            return pinnedRecipeOverride;
+        }
+
+        public void setPinnedRecipeOverride(String machineOrRecipeId) {
+            this.pinnedRecipeOverride = normalizePin(machineOrRecipeId);
+        }
+
         public ProductionPlan getLastPlan() {
             return lastPlan;
         }
@@ -50,6 +64,12 @@ public final class ProductionQueue {
         public void setLastPlan(ProductionPlan plan) {
             this.lastPlan = plan;
         }
+    }
+
+    private static String normalizePin(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private static final ProductionQueue INSTANCE = new ProductionQueue();
@@ -198,21 +218,41 @@ public final class ProductionQueue {
     }
 
     public int addWithPinnedRecipe(ItemKey key, ItemStack iconStack, int delta, String machineOrRecipeId) {
-        if (key != null && machineOrRecipeId != null && !machineOrRecipeId.isEmpty()) {
-            pinnedRecipes.put(key.canonicalKey(), machineOrRecipeId);
+        String norm = normalizePin(machineOrRecipeId);
+        if (key != null && norm != null) {
+            pinnedRecipes.put(key.canonicalKey(), norm);
         }
-        return addOrIncrement(key, iconStack, delta);
+        int idx = addOrIncrement(key, iconStack, delta);
+        if (idx >= 0 && norm != null) {
+            entries.get(idx).setPinnedRecipeOverride(norm);
+        }
+        return idx;
     }
 
-    /** Appends a fresh distinct queue entry (never mutating a live running entry for the same item). */
+    /** Appends a fresh distinct queue entry with its own per-entry recipe pin (never mutating a live running entry). */
     public int addNewEntryWithPinnedRecipe(ItemKey key, ItemStack iconStack, int count, String machineOrRecipeId) {
         if (key == null || count <= 0) return -1;
-        if (machineOrRecipeId != null && !machineOrRecipeId.isEmpty()) {
-            pinnedRecipes.put(key.canonicalKey(), machineOrRecipeId);
+        String norm = normalizePin(machineOrRecipeId);
+        if (norm != null) {
+            pinnedRecipes.putIfAbsent(key.canonicalKey(), norm);
         }
-        entries.add(new QueueEntry(key, iconStack, count));
+        entries.add(new QueueEntry(key, iconStack, count, norm));
         selectedIndex = entries.size() - 1;
         return selectedIndex;
+    }
+
+    public void setEntryPinnedRecipe(int index, String machineOrRecipeId) {
+        if (index < 0 || index >= entries.size()) return;
+        entries.get(index).setPinnedRecipeOverride(machineOrRecipeId);
+    }
+
+    public Map<String, String> getEffectivePinnedRecipes(QueueEntry entry) {
+        if (entry == null || entry.pinnedRecipeOverride == null || entry.target == null) {
+            return Collections.unmodifiableMap(pinnedRecipes);
+        }
+        Map<String, String> merged = new LinkedHashMap<>(pinnedRecipes);
+        merged.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
+        return Collections.unmodifiableMap(merged);
     }
 
     public int indexOfEntryId(String entryId) {
@@ -257,20 +297,35 @@ public final class ProductionQueue {
 
     public void pinRecipe(ItemKey item, String machineOrRecipeId) {
         if (item == null) return;
-        if (machineOrRecipeId == null || machineOrRecipeId.isEmpty()) {
+        String norm = normalizePin(machineOrRecipeId);
+        if (norm == null) {
             pinnedRecipes.remove(item.canonicalKey());
         } else {
-            pinnedRecipes.put(item.canonicalKey(), machineOrRecipeId);
+            pinnedRecipes.put(item.canonicalKey(), norm);
+        }
+        QueueEntry sel = getSelectedEntry();
+        if (sel != null && item.equals(sel.target)) {
+            sel.setPinnedRecipeOverride(norm);
         }
     }
 
     public void clearPinnedRecipes() {
         pinnedRecipes.clear();
+        for (QueueEntry e : entries) {
+            e.setPinnedRecipeOverride(null);
+        }
     }
 
     public boolean unpinRecipe(String canonicalItemKey) {
         if (canonicalItemKey == null || canonicalItemKey.isEmpty()) return false;
-        return pinnedRecipes.remove(canonicalItemKey) != null;
+        boolean removed = pinnedRecipes.remove(canonicalItemKey) != null;
+        for (QueueEntry e : entries) {
+            if (e.target != null && canonicalItemKey.equals(e.target.canonicalKey()) && e.pinnedRecipeOverride != null) {
+                e.setPinnedRecipeOverride(null);
+                removed = true;
+            }
+        }
+        return removed;
     }
 
     public Map<String, String> getPinnedRecipes() {
@@ -321,7 +376,7 @@ public final class ProductionQueue {
 
     public void setLastDiagnosticPlan(QueueEntry source, ProductionPlan plan) {
         if (source == null || source.target == null || plan == null) return;
-        QueueEntry copy = new QueueEntry(source.target, source.getIconStack(), source.getCount());
+        QueueEntry copy = new QueueEntry(source.target, source.getIconStack(), source.getCount(), source.getPinnedRecipeOverride());
         copy.setLastPlan(plan);
         this.lastDiagnosticEntry = copy;
     }
@@ -346,10 +401,58 @@ public final class ProductionQueue {
     }
 
     public void replanAll(Map<ItemKey, Integer> stock, List<WorldStation> stations, IRecipeSource source, ItemKey fluidCellKey) {
-        for (QueueEntry e : entries) {
-            ProductionPlan plan = ProductionPlanner.plan(
-                    e.target, e.getCount(), true, stock, stations, source, pinnedRecipes, fluidCellKey);
-            e.setLastPlan(plan);
+        Map<ItemKey, Integer> workingStock = new LinkedHashMap<>();
+        if (stock != null) {
+            for (Map.Entry<ItemKey, Integer> se : stock.entrySet()) {
+                if (se.getKey() != null && se.getValue() != null && se.getValue() > 0) {
+                    workingStock.put(se.getKey(), se.getValue());
+                }
+            }
         }
+        for (QueueEntry e : entries) {
+            Map<String, String> effectivePins = getEffectivePinnedRecipes(e);
+            ProductionPlan plan = ProductionPlanner.plan(
+                    e.target, e.getCount(), true, workingStock, stations, source, effectivePins, fluidCellKey);
+            e.setLastPlan(plan);
+            if (plan != null && plan.success && !plan.baseResourcesUsed.isEmpty()) {
+                deductBaseResources(workingStock, plan.baseResourcesUsed);
+            }
+        }
+    }
+
+    /** Pure-Java stock deduction helper subtracting a successful plan's {@code baseResourcesUsed} for subsequent queue entries. */
+    public static void deductBaseResources(Map<ItemKey, Integer> workingStock, Map<ItemKey, Integer> baseUsed) {
+        if (workingStock == null || workingStock.isEmpty() || baseUsed == null || baseUsed.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<ItemKey, Integer> used : baseUsed.entrySet()) {
+            ItemKey usedKey = used.getKey();
+            int rem = used.getValue() != null ? used.getValue() : 0;
+            if (usedKey == null || rem <= 0) continue;
+
+            Integer exact = workingStock.get(usedKey);
+            if (exact != null && exact > 0) {
+                int take = Math.min(exact, rem);
+                if (exact - take <= 0) {
+                    workingStock.remove(usedKey);
+                } else {
+                    workingStock.put(usedKey, exact - take);
+                }
+                rem -= take;
+            }
+            if (rem <= 0) continue;
+
+            for (Map.Entry<ItemKey, Integer> se : workingStock.entrySet()) {
+                if (rem <= 0) break;
+                int have = se.getValue() != null ? se.getValue() : 0;
+                if (have <= 0 || se.getKey() == null) continue;
+                if (se.getKey().matches(usedKey) || usedKey.matches(se.getKey())) {
+                    int take = Math.min(have, rem);
+                    se.setValue(have - take);
+                    rem -= take;
+                }
+            }
+        }
+        workingStock.entrySet().removeIf(e -> e.getValue() == null || e.getValue() <= 0);
     }
 }

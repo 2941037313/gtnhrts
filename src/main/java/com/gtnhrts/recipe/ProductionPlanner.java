@@ -1,5 +1,6 @@
 package com.gtnhrts.recipe;
 
+import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
@@ -35,6 +36,86 @@ public final class ProductionPlanner {
      */
     public static final int MAX_INVENTORY_SLOTS_PER_STAGE = 18;
     private static final int MAX_REUSABLE_CONTAINER_CHUNKS = 64;
+
+    /**
+     * Pure-Java headless-testable station distance &amp; parallel-peer sharding policy:
+     * <ul>
+     *   <li>{@link RecipeStep.Kind#CRAFTING_2X2} defaults to zero-walk {@code station == null} ({@code INV2X2})
+     *       unless a Crafting Station sits within {@code <= 4} blocks of {@code origin}.</li>
+     *   <li>{@link RecipeStep.Kind#CRAFTING_3X3} only prefers {@link WorldStation#isTinkersCraftingStation()}
+     *       over a closer Vanilla Crafting Table within {@code <= 10} blocks distance difference.</li>
+     *   <li>Parallel peer sharding skips peer stations {@code > 36} blocks from {@code primaryPos} unless
+     *       {@code estimatedStageDurationTicks >= 1600L}.</li>
+     * </ul>
+     */
+    public static final class StationSelectionPolicy {
+        public static final double CRAFTING_2X2_MAX_STATION_DIST = 4.0D;
+        public static final double TINKERS_3X3_MAX_EXTRA_DIST = 10.0D;
+        public static final double PARALLEL_LOCAL_PEER_MAX_DIST = 36.0D;
+        public static final long PARALLEL_DISTANT_MIN_DURATION_TICKS = 1600L;
+
+        private StationSelectionPolicy() {}
+
+        public static WorldStation selectCrafting2x2Station(List<WorldStation> stations, BlockPos3 origin) {
+            if (origin == null || stations == null || stations.isEmpty()) {
+                return null;
+            }
+            double maxDistSq = CRAFTING_2X2_MAX_STATION_DIST * CRAFTING_2X2_MAX_STATION_DIST;
+            WorldStation best = null;
+            double bestDistSq = Double.MAX_VALUE;
+            for (WorldStation s : stations) {
+                if (s == null || s.type != StationType.CRAFTING_STATION) continue;
+                double dSq = s.pos.distSq(origin);
+                if (dSq > maxDistSq) continue;
+                if (best == null) {
+                    best = s;
+                    bestDistSq = dSq;
+                } else {
+                    boolean candTc = s.isTinkersCraftingStation();
+                    boolean bestTc = best.isTinkersCraftingStation();
+                    if (candTc != bestTc) {
+                        if (candTc) {
+                            best = s;
+                            bestDistSq = dSq;
+                        }
+                    } else if (dSq < bestDistSq - 1e-6D) {
+                        best = s;
+                        bestDistSq = dSq;
+                    }
+                }
+            }
+            return best;
+        }
+
+        public static boolean isBetterCrafting3x3Station(WorldStation cand, WorldStation best, BlockPos3 origin) {
+            boolean candTc = cand.isTinkersCraftingStation();
+            boolean bestTc = best.isTinkersCraftingStation();
+            if (origin != null) {
+                double candDist = Math.sqrt(cand.pos.distSq(origin));
+                double bestDist = Math.sqrt(best.pos.distSq(origin));
+                if (candTc && !bestTc) {
+                    return (candDist - bestDist) <= TINKERS_3X3_MAX_EXTRA_DIST;
+                }
+                if (!candTc && bestTc) {
+                    return (bestDist - candDist) > TINKERS_3X3_MAX_EXTRA_DIST;
+                }
+                return candDist < bestDist - 1e-6D;
+            }
+            if (candTc && !bestTc) {
+                return Math.sqrt(cand.pos.distSq(best.pos)) <= TINKERS_3X3_MAX_EXTRA_DIST;
+            }
+            return false;
+        }
+
+        public static boolean shouldIncludeParallelPeer(BlockPos3 primaryPos, BlockPos3 candidatePos,
+                                                        long estimatedStageDurationTicks) {
+            if (primaryPos == null || candidatePos == null) return false;
+            if (estimatedStageDurationTicks >= PARALLEL_DISTANT_MIN_DURATION_TICKS) {
+                return true;
+            }
+            return candidatePos.distSq(primaryPos) <= PARALLEL_LOCAL_PEER_MAX_DIST * PARALLEL_LOCAL_PEER_MAX_DIST;
+        }
+    }
 
     private ProductionPlanner() {}
 
@@ -145,6 +226,17 @@ public final class ProductionPlanner {
                                       IRecipeSource recipeSource,
                                       Map<String, String> pinnedRecipes,
                                       ItemKey autoFluidCellKey) {
+        return plan(target, count, produceAdditional, initialStock, availableStations, recipeSource,
+                pinnedRecipes, autoFluidCellKey, resolveLivePlayerOriginOrNull());
+    }
+
+    public static ProductionPlan plan(ItemKey target, int count, boolean produceAdditional,
+                                      Map<ItemKey, Integer> initialStock,
+                                      List<WorldStation> availableStations,
+                                      IRecipeSource recipeSource,
+                                      Map<String, String> pinnedRecipes,
+                                      ItemKey autoFluidCellKey,
+                                      BlockPos3 origin) {
         Map<ItemKey, Integer> initialCopy = copyPositiveStock(initialStock);
         if (target == null || count <= 0) {
             ItemKey safeTarget = target != null ? target : ItemKey.of("unknown");
@@ -156,7 +248,7 @@ public final class ProductionPlanner {
         }
 
         ReachabilityMap reachability = recipeSource.computeReachability(initialCopy, availableStations);
-        PlannerState state = new PlannerState(initialCopy, availableStations, recipeSource, pinnedRecipes, reachability);
+        PlannerState state = new PlannerState(initialCopy, availableStations, recipeSource, pinnedRecipes, reachability, origin);
         int needed = count;
         if (!produceAdditional) {
             int have = state.countMatching(target);
@@ -215,20 +307,43 @@ public final class ProductionPlanner {
         }
 
         RecipeTreeNode diagTree = state.buildDiagnosticTree(target, needed, 0, new HashSet<>());
-        if (state.deepestFailure != null && !state.bestMissing.contains(state.deepestFailure)) {
-            state.bestMissing.add(0, state.deepestFailure);
+        List<ProductionPlan.MissingRequirement> leafMissing = collectLeafMissingRequirements(diagTree);
+        List<ProductionPlan.MissingRequirement> missing;
+        if (!leafMissing.isEmpty()) {
+            missing = leafMissing;
+        } else {
+            if (state.deepestFailure != null && !state.bestMissing.contains(state.deepestFailure)) {
+                state.bestMissing.add(0, state.deepestFailure);
+            }
+            missing = state.bestMissing.isEmpty()
+                    ? Collections.singletonList(new ProductionPlan.MissingRequirement(target, needed,
+                    RtsI18n.tr("gtnhrts.plan.no_recipe_or_station", "No satisfiable recipe or missing base resources/stations")))
+                    : state.bestMissing;
         }
-        List<ProductionPlan.MissingRequirement> missing = state.bestMissing.isEmpty()
-                ? Collections.singletonList(new ProductionPlan.MissingRequirement(target, needed,
-                RtsI18n.tr("gtnhrts.plan.no_recipe_or_station", "No satisfiable recipe or missing base resources/stations")))
-                : state.bestMissing;
-        StringBuilder sb = new StringBuilder(RtsI18n.trf("gtnhrts.plan.cannot_produce",
-                "Cannot produce %dx %s: ", count, target.displayName));
-        for (int i = 0; i < Math.min(3, missing.size()); i++) {
-            if (i > 0) sb.append("; ");
-            sb.append(missing.get(i));
+        StringBuilder sb = new StringBuilder(RtsI18n.trf("gtnhrts.plan.cannot_produce_final",
+                "Cannot produce %dx %s — Final missing: ", count, target.displayName));
+        for (int i = 0; i < Math.min(5, missing.size()); i++) {
+            if (i > 0) sb.append(", ");
+            ProductionPlan.MissingRequirement mr = missing.get(i);
+            sb.append(formatConciseMissingItem(mr));
+        }
+        if (missing.size() > 5) {
+            sb.append(" (+").append(missing.size() - 5).append(")");
         }
         return ProductionPlan.fail(target, count, initialCopy, missing, diagTree, sb.toString());
+    }
+
+    private static BlockPos3 resolveLivePlayerOriginOrNull() {
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            if (mc != null && mc.thePlayer != null) {
+                return new BlockPos3(
+                        (int) Math.floor(mc.thePlayer.posX),
+                        (int) Math.floor(mc.thePlayer.posY + 0.52D),
+                        (int) Math.floor(mc.thePlayer.posZ));
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private static boolean planRequiresFluidCells(List<RawStage> stages) {
@@ -702,6 +817,7 @@ public final class ProductionPlanner {
         if (kind != RecipeStep.Kind.SMELTING && kind != RecipeStep.Kind.GT_MACHINE) {
             return Collections.emptyList();
         }
+        long estDurationTicks = estimateStageDurationTicks(st);
         int targetRank = st.station.getMachineSpeedRank();
         List<WorldStation> topPeers = new ArrayList<>();
         topPeers.add(st.station);
@@ -709,6 +825,9 @@ public final class ProductionPlanner {
 
         for (WorldStation cand : availableStations) {
             if (cand == null || cand.pos.equals(st.station.pos)) continue;
+            if (!StationSelectionPolicy.shouldIncludeParallelPeer(st.station.pos, cand.pos, estDurationTicks)) {
+                continue;
+            }
             if (!cand.supportsMachine(st.recipe.machineId, st.recipe.minTier, st.recipe.requiredHeat, st.recipe.requiresCleanroom)) {
                 continue;
             }
@@ -725,6 +844,11 @@ public final class ProductionPlanner {
             }
         }
 
+        if (topPeers.size() > 2) {
+            topPeers.subList(1, topPeers.size())
+                    .sort(Comparator.comparingDouble(s -> s.pos.distSq(st.station.pos)));
+        }
+
         // Priority rule: always use highest-tier machines first.
         // Once we have enough top-tier machines (>= 4 peers, or an 8x+ Multiblock rank>=100, or top peers cover all batches),
         // retire older lower-tier machines completely. While upgrading (e.g. 1x MV + 8x LV), combine them in parallel!
@@ -738,7 +862,8 @@ public final class ProductionPlanner {
                 || topPeers.size() >= st.batches;
         if (!enoughTopTier && !lowerAssistPeers.isEmpty()) {
             lowerAssistPeers.sort(Comparator.comparingInt(WorldStation::getMachineSpeedRank).reversed()
-                    .thenComparingInt(s -> -s.tier));
+                    .thenComparingInt(s -> -s.tier)
+                    .thenComparingDouble(s -> s.pos.distSq(st.station.pos)));
             for (WorldStation lp : lowerAssistPeers) {
                 result.add(lp);
                 if (result.size() >= 32) break;
@@ -912,6 +1037,7 @@ public final class ProductionPlanner {
         final IRecipeSource recipeSource;
         final Map<String, String> pinnedRecipes;
         final ReachabilityMap reachability;
+        final BlockPos3 origin;
         final List<RawStage> stages;
         final Set<ItemKey> reservedTools = new HashSet<>();
         final Set<String> uncraftableMemo = new HashSet<>();
@@ -923,13 +1049,14 @@ public final class ProductionPlanner {
 
         PlannerState(Map<ItemKey, Integer> initialStock, List<WorldStation> stations,
                      IRecipeSource recipeSource, Map<String, String> pinnedRecipes,
-                     ReachabilityMap reachability) {
+                     ReachabilityMap reachability, BlockPos3 origin) {
             this.stock = new LinkedHashMap<>(initialStock);
             this.baseUsed = new LinkedHashMap<>();
             this.stations = stations == null ? Collections.emptyList() : stations;
             this.recipeSource = recipeSource;
             this.pinnedRecipes = pinnedRecipes == null ? Collections.emptyMap() : pinnedRecipes;
             this.reachability = reachability;
+            this.origin = origin;
             this.stages = new ArrayList<>();
             this.deadlineMs = System.currentTimeMillis() + MAX_SEARCH_TIME_MS;
         }
@@ -1746,15 +1873,16 @@ public final class ProductionPlanner {
         }
 
         RecipeTreeNode buildDiagnosticTree(ItemKey target, int neededCount, int depth, Set<ItemKey> visiting) {
-            return buildDiagnosticTree(target, neededCount, depth, visiting, false);
+            return buildDiagnosticTree(target, neededCount, depth, visiting, false, new LinkedHashMap<>(this.stock));
         }
 
-        RecipeTreeNode buildDiagnosticTree(ItemKey target, int neededCount, int depth, Set<ItemKey> visiting, boolean asCatalyst) {
-            int have = countMatching(target);
+        RecipeTreeNode buildDiagnosticTree(ItemKey target, int neededCount, int depth, Set<ItemKey> visiting,
+                                           boolean asCatalyst, Map<ItemKey, Integer> diagStock) {
+            int have = takeOrCountDiagnosticStock(diagStock, target, neededCount, depth > 0 && !asCatalyst, asCatalyst);
             if (depth > 0 && have >= neededCount) {
                 return RecipeTreeNode.fromStock(target, neededCount, asCatalyst);
             }
-            if (depth >= 6 || visiting.contains(target)) {
+            if (depth >= 7 || matchesAnyVisiting(target, visiting)) {
                 return RecipeTreeNode.missingLeaf(target, neededCount, have, asCatalyst,
                         asCatalyst
                                 ? RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst")
@@ -1768,24 +1896,65 @@ public final class ProductionPlanner {
                                 : RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", neededCount, have));
             }
 
+            int toProduce = depth == 0 ? neededCount : Math.max(1, neededCount - have);
             String pinned = pinnedRecipes.get(target.canonicalKey());
-            List<CandidateOption> all = new ArrayList<>();
+            List<CandidateOption> nonCycle = new ArrayList<>();
+            List<CandidateOption> cycleFallback = new ArrayList<>();
             for (RecipeStep s : candidates) {
                 if (!matchesTargetOrToolFamily(s.primaryOutput, target)) continue;
                 int rd = reachability != null ? reachability.getRecipeDepth(s) : 0;
-                int estBatches = (neededCount + s.primaryOutputCount - 1) / s.primaryOutputCount;
-                all.add(new CandidateOption(s, findBestStationFor(s), scoreStockReadiness(s, estBatches), rd >= 0 ? rd : 999));
+                int estBatches = (toProduce + s.primaryOutputCount - 1) / s.primaryOutputCount;
+                CandidateOption opt = new CandidateOption(
+                        s, findBestStationFor(s),
+                        scoreDiagnosticStockReadiness(s, estBatches, diagStock),
+                        rd >= 0 ? rd : 999);
+                if (hasImmediateCycleInput(s, estBatches, visiting)) {
+                    cycleFallback.add(opt);
+                } else {
+                    nonCycle.add(opt);
+                }
             }
+            List<CandidateOption> all = !nonCycle.isEmpty() ? nonCycle : cycleFallback;
             if (all.isEmpty()) {
                 return RecipeTreeNode.missingLeaf(target, neededCount, have, asCatalyst,
-                        RtsI18n.tr("gtnhrts.plan.no_recipe", "No recipe"));
+                        asCatalyst
+                                ? RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst")
+                                : RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", neededCount, have));
             }
+
+            // Stop at canonical base stock materials (e.g. Iron Ingot, Brass Ingot, Bronze Ingot, Redstone, Logs, Cobblestone)
+            // when depth > 0 and NONE of their non-recycle synthesis inputs exist in stock — so plates/wires/casings drill
+            // cleanly down to missing Ingots instead of turning Brass Ingot into 90x Brass Nuggets or 1x Brass Block!
+            if (depth > 0 && !asCatalyst && isCanonicalBaseMaterial(target)) {
+                boolean hasStockBackedSynthesis = false;
+                for (CandidateOption o : all) {
+                    if (o.recipe.isRecycle || isTrivialStorageUnpackOrNuggetRecipe(o.recipe)) continue;
+                    boolean stOk = o.station != null
+                            || o.recipe.kind == RecipeStep.Kind.CRAFTING_2X2
+                            || o.recipe.kind == RecipeStep.Kind.CHISEL;
+                    if (stOk && (o.reachDepth < 999 || o.stockReadiness >= 60)) {
+                        hasStockBackedSynthesis = true;
+                        break;
+                    }
+                }
+                if (!hasStockBackedSynthesis) {
+                    return RecipeTreeNode.missingLeaf(target, neededCount, have, false,
+                            RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", neededCount, have));
+                }
+            }
+
             // Bug #19: In diagnostic tree, if a machine recipe's inputs are ALREADY in stock (stockReadiness >= 140)
             // while another machine exists with 0% inputs in stock, show the ready-input machine (missing station) first!
+            // Also deprioritize 0-stock block/nugget packing/unpacking recipes behind real crafting/machine synthesis.
             all.sort(Comparator
                     .comparingInt((CandidateOption o) -> matchesPinned(o.recipe, pinned) ? 0 : 1)
                     .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
-                    .thenComparingInt(o -> (o.station != null && o.reachDepth < 999) ? 0 : ((o.stockReadiness >= 140) ? 1 : 2))
+                    .thenComparingInt(o -> (o.reachDepth >= 999 && o.stockReadiness == 0
+                            && isTrivialStorageUnpackOrNuggetRecipe(o.recipe)) ? 1 : 0)
+                    .thenComparingInt(o -> ((o.station != null
+                            || o.recipe.kind == RecipeStep.Kind.CRAFTING_2X2
+                            || o.recipe.kind == RecipeStep.Kind.CHISEL) && o.reachDepth < 999)
+                            ? 0 : ((o.stockReadiness >= 140) ? 1 : 2))
                     .thenComparingInt(o -> (o.station != null || o.recipe.kind == RecipeStep.Kind.CRAFTING_2X2 || o.recipe.kind == RecipeStep.Kind.CHISEL) ? 0 : 1)
                     .thenComparingInt(o -> o.reachDepth < 999 ? 0 : 1)
                     .thenComparingInt(o -> effectiveDepth(o) * 100 - o.stockReadiness)
@@ -1796,7 +1965,6 @@ public final class ProductionPlanner {
             CandidateOption best = all.get(0);
             RecipeStep recipe = best.recipe;
             boolean stationMissing = best.station == null && recipe.kind != RecipeStep.Kind.CRAFTING_2X2 && recipe.kind != RecipeStep.Kind.CHISEL;
-            int toProduce = depth == 0 ? neededCount : Math.max(1, neededCount - have);
             int batches = (toProduce + recipe.primaryOutputCount - 1) / recipe.primaryOutputCount;
 
             List<RecipeTreeNode> children = new ArrayList<>();
@@ -1807,17 +1975,17 @@ public final class ProductionPlanner {
                     if (spec.isProgrammedCircuit) continue;
                     ItemKey rep = firstOrPlaceholder(spec);
                     if (spec.nonConsumed) {
-                        ItemKey existing = findExistingAlternative(spec);
+                        ItemKey existing = findExistingAlternativeInMap(spec, diagStock);
                         if (existing != null) {
                             children.add(RecipeTreeNode.fromStock(existing, 1, true));
                         } else {
                             // Recursively expand missing patterns/stencils/casts/tools to reveal actual missing materials!
                             RecipeTreeNode toolDiag = null;
-                            for (ItemKey alt : spec.alternatives) {
-                                List<RecipeStep> altRecs = recipeSource.findRecipesProducing(alt);
+                            ItemKey bestToolAlt = selectDiagnosticAlternative(spec, 1, visiting, diagStock, true);
+                            if (bestToolAlt != null) {
+                                List<RecipeStep> altRecs = recipeSource.findRecipesProducing(bestToolAlt);
                                 if (altRecs != null && !altRecs.isEmpty()) {
-                                    toolDiag = buildDiagnosticTree(alt, 1, depth + 1, visiting, true);
-                                    break;
+                                    toolDiag = buildDiagnosticTree(bestToolAlt, 1, depth + 1, visiting, true, diagStock);
                                 }
                             }
                             if (toolDiag == null) {
@@ -1829,13 +1997,34 @@ public final class ProductionPlanner {
                         }
                     } else {
                         int req = spec.count * batches;
-                        RecipeTreeNode child = buildDiagnosticTree(rep, req, depth + 1, visiting, false);
-                        if (child.missing) anyChildMissing = true;
-                        children.add(child);
+                        ConsumedStockMatch matched = consumeAnySpecFromDiagnosticStock(spec, req, visiting, diagStock);
+                        if (matched.taken >= req) {
+                            children.add(RecipeTreeNode.fromStock(
+                                    matched.lastKey != null ? matched.lastKey : rep, req, false));
+                        } else {
+                            int remReq = req - matched.taken;
+                            ItemKey chosenAlt = selectDiagnosticAlternative(spec, remReq, visiting, diagStock, false);
+                            RecipeTreeNode child = buildDiagnosticTree(
+                                    chosenAlt != null ? chosenAlt : rep, remReq, depth + 1, visiting, false, diagStock);
+                            if (matched.taken > 0) {
+                                child = new RecipeTreeNode(
+                                        child.item, req, matched.taken + child.fromStockCount, child.craftedCount,
+                                        child.recipe, child.station, child.batches, child.catalyst, child.missing,
+                                        child.statusNote, child.children);
+                            }
+                            if (child.missing) anyChildMissing = true;
+                            children.add(child);
+                        }
                     }
                 }
             } finally {
                 visiting.remove(target);
+            }
+
+            // Credit surplus produced by multi-output batches (e.g. 1 Log -> 4 Planks when only 2 needed) into diagStock
+            int producedTotal = batches * recipe.primaryOutputCount;
+            if (!asCatalyst && !stationMissing && !anyChildMissing && producedTotal > toProduce) {
+                diagStock.merge(recipe.primaryOutput, producedTotal - toProduce, Integer::sum);
             }
 
             String note = stationMissing
@@ -1844,8 +2033,149 @@ public final class ProductionPlanner {
                             + (recipe.requiresCleanroom ? " [" + RtsI18n.tr("gtnhrts.cleanroom_short", "CR") + "]" : "")
                     : ((best.station != null ? best.station.displayName : RtsI18n.tr("gtnhrts.station.inv2x2", "Inventory 2x2")) + " x" + batches);
             return new RecipeTreeNode(
-                    recipe.primaryOutput, neededCount, Math.min(have, neededCount), batches * recipe.primaryOutputCount,
+                    recipe.primaryOutput, neededCount, Math.min(have, neededCount), producedTotal,
                     recipe, best.station, batches, asCatalyst, stationMissing || anyChildMissing, note, children);
+        }
+
+        private static final class ConsumedStockMatch {
+            final int taken;
+            final ItemKey lastKey;
+            ConsumedStockMatch(int taken, ItemKey lastKey) {
+                this.taken = taken;
+                this.lastKey = lastKey;
+            }
+        }
+
+        private int takeOrCountDiagnosticStock(Map<ItemKey, Integer> diagStock, ItemKey target, int needed,
+                                               boolean deduct, boolean asCatalyst) {
+            if (diagStock == null || target == null) return 0;
+            int rem = Math.max(0, needed);
+            int totalAvail = 0;
+            for (Map.Entry<ItemKey, Integer> e : diagStock.entrySet()) {
+                int v = e.getValue() != null ? e.getValue() : 0;
+                if (v <= 0 || !e.getKey().matches(target)) continue;
+                int reserve = (!asCatalyst && isReservedTool(e.getKey())) ? 1 : 0;
+                int avail = Math.max(0, v - reserve);
+                if (avail <= 0) continue;
+                totalAvail += avail;
+                if (deduct && rem > 0) {
+                    int take = Math.min(avail, rem);
+                    e.setValue(v - take);
+                    rem -= take;
+                }
+            }
+            return totalAvail;
+        }
+
+        private ConsumedStockMatch consumeAnySpecFromDiagnosticStock(IngredientSpec spec, int needed,
+                                                                     Set<ItemKey> visiting,
+                                                                     Map<ItemKey, Integer> diagStock) {
+            int rem = needed;
+            ItemKey lastKey = null;
+            for (ItemKey alt : spec.alternatives) {
+                if (rem <= 0) break;
+                for (Map.Entry<ItemKey, Integer> e : diagStock.entrySet()) {
+                    int v = e.getValue() != null ? e.getValue() : 0;
+                    if (v <= 0 || !e.getKey().matches(alt) || matchesAnyVisiting(e.getKey(), visiting)) continue;
+                    int reserve = isReservedTool(e.getKey()) ? 1 : 0;
+                    int avail = Math.max(0, v - reserve);
+                    if (avail <= 0) continue;
+                    int take = Math.min(avail, rem);
+                    e.setValue(v - take);
+                    lastKey = e.getKey();
+                    rem -= take;
+                    if (rem <= 0) break;
+                }
+            }
+            return new ConsumedStockMatch(needed - rem, lastKey);
+        }
+
+        private ItemKey findExistingAlternativeInMap(IngredientSpec spec, Map<ItemKey, Integer> map) {
+            for (ItemKey alt : spec.alternatives) {
+                for (Map.Entry<ItemKey, Integer> e : map.entrySet()) {
+                    if (e.getValue() != null && e.getValue() > 0 && e.getKey().matches(alt)) {
+                        return e.getKey();
+                    }
+                }
+            }
+            return null;
+        }
+
+        private ItemKey selectDiagnosticAlternative(IngredientSpec spec, int needed, Set<ItemKey> visiting,
+                                                    Map<ItemKey, Integer> diagStock, boolean forTool) {
+            if (spec == null || spec.alternatives.isEmpty()) return null;
+            if (spec.alternatives.size() == 1) return spec.alternatives.get(0);
+            ItemKey best = null;
+            int bestScore = Integer.MIN_VALUE;
+            for (ItemKey alt : spec.alternatives) {
+                if (alt == null || matchesAnyVisiting(alt, visiting)) continue;
+                int score = 0;
+                if (reachability != null && reachability.isReachable(alt)) {
+                    score += 10000 - Math.min(500, reachability.getDepth(alt) * 10);
+                }
+                List<RecipeStep> recs = recipeSource.findRecipesProducing(alt);
+                if (recs != null && !recs.isEmpty()) {
+                    score += 500;
+                    boolean hasAvailableStation = false;
+                    int maxReadiness = 0;
+                    for (RecipeStep r : recs) {
+                        if (r.isRecycle || !matchesTargetOrToolFamily(r.primaryOutput, alt)) continue;
+                        int estB = Math.max(1, (needed + r.primaryOutputCount - 1) / r.primaryOutputCount);
+                        if (hasImmediateCycleInput(r, estB, visiting)) continue;
+                        if (findBestStationFor(r) != null
+                                || r.kind == RecipeStep.Kind.CRAFTING_2X2
+                                || r.kind == RecipeStep.Kind.CHISEL) {
+                            hasAvailableStation = true;
+                        }
+                        int sr = scoreDiagnosticStockReadiness(r, estB, diagStock);
+                        if (sr > maxReadiness) maxReadiness = sr;
+                    }
+                    if (hasAvailableStation) score += 2000;
+                    score += maxReadiness;
+                }
+                String reg = alt.registryId != null ? alt.registryId.toLowerCase(java.util.Locale.ROOT) : "";
+                if (forTool && reg.contains("metatool")) score += 400;
+                else if (reg.startsWith("gregtech:") || reg.startsWith("minecraft:")) score += 150;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = alt;
+                }
+            }
+            return best != null ? best : spec.alternatives.get(0);
+        }
+
+        private int scoreDiagnosticStockReadiness(RecipeStep recipe, int batches, Map<ItemKey, Integer> diagStock) {
+            int safeBatches = Math.max(1, batches);
+            int totalSpecs = 0;
+            int scoreSum = 0;
+            int missingTools = 0;
+            for (IngredientSpec spec : recipe.inputs) {
+                if (spec.isProgrammedCircuit) continue;
+                totalSpecs++;
+                if (spec.nonConsumed) {
+                    if (findExistingAlternativeInMap(spec, diagStock) != null) {
+                        scoreSum += 140;
+                    } else {
+                        missingTools++;
+                    }
+                } else {
+                    int reqTotal = Math.max(1, spec.count * safeBatches);
+                    int have = 0;
+                    for (ItemKey alt : spec.alternatives) {
+                        for (Map.Entry<ItemKey, Integer> e : diagStock.entrySet()) {
+                            if (e.getValue() != null && e.getValue() > 0 && e.getKey().matches(alt)) {
+                                have += e.getValue();
+                            }
+                        }
+                        if (have >= reqTotal) break;
+                    }
+                    if (have >= reqTotal) scoreSum += 220;
+                    else if (have > 0) scoreSum += 60 + (int) (100L * Math.min(have, reqTotal) / reqTotal);
+                }
+            }
+            if (recipe.kind == RecipeStep.Kind.PASSIVE_LINE) return 400;
+            if (totalSpecs == 0) return 0;
+            return (scoreSum / totalSpecs) - missingTools * 35;
         }
 
         private ItemKey findExistingAlternative(IngredientSpec spec) {
@@ -1887,14 +2217,7 @@ public final class ProductionPlanner {
 
         private WorldStation findBestStationFor(RecipeStep step) {
             if (step.kind == RecipeStep.Kind.CRAFTING_2X2) {
-                WorldStation fallback = null;
-                for (WorldStation s : stations) {
-                    if (s.type == StationType.CRAFTING_STATION) {
-                        if (s.isTinkersCraftingStation()) return s;
-                        if (fallback == null) fallback = s;
-                    }
-                }
-                return fallback;
+                return StationSelectionPolicy.selectCrafting2x2Station(stations, origin);
             }
 
             int fluidInCount = countDistinctFluidInputs(step);
@@ -1940,12 +2263,11 @@ public final class ProductionPlanner {
             return best;
         }
 
-        private static boolean isBetterStation(WorldStation cand, WorldStation best, RecipeStep step) {
-            // 0. For crafting stations, strongly prefer Tinkers' Construct Crafting Station over Vanilla Crafting Table!
+        private boolean isBetterStation(WorldStation cand, WorldStation best, RecipeStep step) {
+            // 0. For crafting stations, only let Tinkers' Crafting Station beat a closer Vanilla Crafting Table
+            //    when within <= 10 blocks distance difference!
             if (cand.type == StationType.CRAFTING_STATION && best.type == StationType.CRAFTING_STATION) {
-                boolean candTc = cand.isTinkersCraftingStation();
-                boolean bestTc = best.isTinkersCraftingStation();
-                if (candTc != bestTc) return candTc;
+                return StationSelectionPolicy.isBetterCrafting3x3Station(cand, best, origin);
             }
             // 1. Always prefer newer, faster machine tier/class (Multi-Smelter/Steam Oven > IV > EV > HV > MV > LV
             //    > High-Pressure Steel Steam > Bronze Steam > Vanilla Furnace) so old slow machines are immediately retired!
@@ -1970,7 +2292,10 @@ public final class ProductionPlanner {
             if (cand.tier != best.tier) {
                 return cand.tier > best.tier;
             }
-            return cand.heatCapacity > best.heatCapacity;
+            if (cand.heatCapacity != best.heatCapacity) {
+                return cand.heatCapacity > best.heatCapacity;
+            }
+            return origin != null && cand.pos.distSq(origin) < best.pos.distSq(origin) - 1e-6D;
         }
 
         private static int effectiveDepth(CandidateOption opt) {
@@ -2257,5 +2582,203 @@ public final class ProductionPlanner {
             this.stockReadiness = stockReadiness;
             this.reachDepth = reachDepth;
         }
+    }
+
+    /**
+     * Collects and aggregates the true leaf bottlenecks (missing base materials, non-craftable tools/catalysts,
+     * and missing required machines) from a diagnostic {@link RecipeTreeNode}, summing identical base-material
+     * shortfalls across all branches so intermediate items like Plates/Wires never mask missing Ingots!
+     */
+    public static List<ProductionPlan.MissingRequirement> collectLeafMissingRequirements(RecipeTreeNode root) {
+        if (root == null || !root.missing) {
+            return Collections.emptyList();
+        }
+        Map<String, LeafMissingAcc> aggregated = new LinkedHashMap<>();
+        collectLeafMissingRecursive(root, aggregated);
+        if (aggregated.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<ProductionPlan.MissingRequirement> out = new ArrayList<>(aggregated.size());
+        for (LeafMissingAcc acc : aggregated.values()) {
+            out.add(new ProductionPlan.MissingRequirement(acc.item, acc.missingCount, acc.reason));
+        }
+        return out;
+    }
+
+    private static final class LeafMissingAcc {
+        final ItemKey item;
+        int missingCount;
+        final String reason;
+        final boolean isCatalystOrStation;
+
+        LeafMissingAcc(ItemKey item, int missingCount, String reason, boolean isCatalystOrStation) {
+            this.item = item;
+            this.missingCount = missingCount;
+            this.reason = reason;
+            this.isCatalystOrStation = isCatalystOrStation;
+        }
+    }
+
+    private static void collectLeafMissingRecursive(RecipeTreeNode node, Map<String, LeafMissingAcc> out) {
+        if (node == null || !node.missing || node.item == null) return;
+        boolean nodeStationMissing = node.recipe != null
+                && node.station == null
+                && node.recipe.kind != RecipeStep.Kind.CRAFTING_2X2
+                && node.recipe.kind != RecipeStep.Kind.CHISEL;
+        boolean anyMissingChild = false;
+        for (RecipeTreeNode ch : node.children) {
+            if (ch != null && ch.missing) {
+                anyMissingChild = true;
+                break;
+            }
+        }
+
+        if (nodeStationMissing) {
+            String stKey = "station:" + node.item.canonicalKey() + ":" + node.statusNote;
+            if (!out.containsKey(stKey)) {
+                int shortfall = Math.max(1, node.requiredCount - node.fromStockCount);
+                out.put(stKey, new LeafMissingAcc(node.item, shortfall, node.statusNote, true));
+            }
+            if (anyMissingChild) {
+                for (RecipeTreeNode ch : node.children) {
+                    collectLeafMissingRecursive(ch, out);
+                }
+            }
+            return;
+        }
+
+        if (anyMissingChild) {
+            for (RecipeTreeNode ch : node.children) {
+                collectLeafMissingRecursive(ch, out);
+            }
+            return;
+        }
+
+        int shortfall = node.catalyst ? 1 : Math.max(1, node.requiredCount - node.fromStockCount);
+        String key = (node.catalyst ? "cat:" : "mat:") + node.item.canonicalKey();
+        LeafMissingAcc prev = out.get(key);
+        if (prev == null) {
+            String reason = node.statusNote != null && !node.statusNote.isEmpty()
+                    ? node.statusNote
+                    : RtsI18n.trf("gtnhrts.plan.missing_amt", "Missing %d", shortfall);
+            out.put(key, new LeafMissingAcc(node.item, shortfall, reason, node.catalyst));
+        } else if (!prev.isCatalystOrStation) {
+            prev.missingCount += shortfall;
+        }
+    }
+
+    private static String formatConciseMissingItem(ProductionPlan.MissingRequirement mr) {
+        if (mr == null || mr.item == null) return "";
+        String r = mr.reason != null ? mr.reason : "";
+        boolean isMissingStation = r.startsWith("Missing:") || r.startsWith("缺少:")
+                || r.startsWith("Missing station") || r.startsWith("缺少机器");
+        if (isMissingStation) {
+            return mr.item.displayName + " (" + r + ")";
+        }
+        return mr.item.displayName + " ×" + Math.max(1, mr.missingCount);
+    }
+
+    /**
+     * Identifies canonical raw/smelted base materials (Ingots, Gems, Ores, Logs, Redstone, Coal, Cobblestone, etc.)
+     * while NEVER matching manufactured intermediates (Plates, Double/Triple/Hot Ingots, Rods, Wires, Bolts, Rings,
+     * Gears, Casings, Circuits, Tools, Nuggets, Storage Blocks).
+     */
+    public static boolean isCanonicalBaseMaterial(ItemKey key) {
+        if (key == null || key.isFluid()) return false;
+        if (key.oreTags != null && !key.oreTags.isEmpty()) {
+            for (String tag : key.oreTags) {
+                if (tag == null || tag.isEmpty()) continue;
+                if (tag.startsWith("ingot")) {
+                    if (tag.startsWith("ingotHot") || tag.startsWith("ingotDouble")
+                            || tag.startsWith("ingotTriple") || tag.startsWith("ingotQuadruple")
+                            || tag.startsWith("ingotQuintuple")) {
+                        return false;
+                    }
+                    return true;
+                }
+                if (tag.startsWith("gem") && !tag.startsWith("gemChipped") && !tag.startsWith("gemFlawed")) {
+                    return true;
+                }
+                if (tag.startsWith("ore") || tag.startsWith("crushed")
+                        || "logWood".equals(tag) || "cobblestone".equals(tag)
+                        || "sand".equals(tag) || "gravel".equals(tag)
+                        || "dustRedstone".equals(tag) || "dustGlowstone".equals(tag)) {
+                    return true;
+                }
+            }
+        }
+        String reg = key.registryId != null ? key.registryId.toLowerCase(java.util.Locale.ROOT) : "";
+        int colon = reg.indexOf(':');
+        String path = colon >= 0 ? reg.substring(colon + 1) : reg;
+        String disp = key.displayName != null ? key.displayName.toLowerCase(java.util.Locale.ROOT) : "";
+        String combined = path + " " + disp;
+
+        // Manufactured shapes / hot or multi-ingots are ALWAYS intermediates, never base materials
+        if (combined.contains("plate") || combined.contains("板")
+                || combined.contains("hot") || combined.contains("热")
+                || combined.contains("double") || combined.contains("双重")
+                || combined.contains("triple") || combined.contains("三重")
+                || combined.contains("quad") || combined.contains("四重")
+                || combined.contains("quint") || combined.contains("五重")
+                || combined.contains("rod") || combined.contains("杆") || combined.contains("stick") || combined.contains("木棍")
+                || combined.contains("wire") || combined.contains("线") || combined.contains("cable")
+                || combined.contains("pipe") || combined.contains("管")
+                || combined.contains("bolt") || combined.contains("screw") || combined.contains("ring")
+                || combined.contains("gear") || combined.contains("齿轮") || combined.contains("rotor")
+                || combined.contains("foil") || combined.contains("spring")
+                || combined.contains("casing") || combined.contains("frame") || combined.contains("hull")
+                || combined.contains("circuit") || combined.contains("电路")
+                || combined.contains("motor") || combined.contains("piston") || combined.contains("pump")
+                || combined.contains("tool") || combined.contains("mold") || combined.contains("shape")
+                || combined.contains("nugget") || combined.contains("粒")
+                || combined.contains("tiny") || combined.contains("small")) {
+            return false;
+        }
+        if (path.contains("ingot") || disp.endsWith(" ingot") || disp.equals("ingot") || disp.endsWith("锭")) {
+            return true;
+        }
+        if ("minecraft:coal".equals(reg) || "minecraft:diamond".equals(reg) || "minecraft:emerald".equals(reg)
+                || "minecraft:redstone".equals(reg) || "minecraft:glowstone_dust".equals(reg)
+                || "minecraft:quartz".equals(reg) || "minecraft:clay_ball".equals(reg)
+                || "minecraft:cobblestone".equals(reg) || "minecraft:sand".equals(reg)
+                || "minecraft:gravel".equals(reg) || "minecraft:log".equals(reg) || "minecraft:log2".equals(reg)
+                || "minecraft:leather".equals(reg) || "minecraft:slime_ball".equals(reg)
+                || "minecraft:ender_pearl".equals(reg) || "minecraft:blaze_rod".equals(reg)) {
+            return true;
+        }
+        return path.startsWith("ore_") || path.endsWith("_ore");
+    }
+
+    private static boolean isTrivialStorageUnpackOrNuggetRecipe(RecipeStep step) {
+        if (step == null || step.isMachineRecipe()) return false;
+        if (step.kind != RecipeStep.Kind.CRAFTING_2X2 && step.kind != RecipeStep.Kind.CRAFTING_3X3) return false;
+        int consumedSpecs = 0;
+        int totalConsumedItems = 0;
+        for (IngredientSpec sp : step.inputs) {
+            if (sp.isProgrammedCircuit || sp.nonConsumed) continue;
+            consumedSpecs++;
+            totalConsumedItems += sp.count;
+        }
+        if (consumedSpecs == 1 && totalConsumedItems == 1 && step.primaryOutputCount == 9) {
+            return true; // 1x Storage Block -> 9x Ingots / 1x Ingot -> 9x Nuggets
+        }
+        if (step.primaryOutputCount == 1 && (totalConsumedItems == 9 || totalConsumedItems == 4) && consumedSpecs == 1) {
+            return true; // 9x Nuggets -> 1x Ingot / 4x Small Dust -> 1x Dust
+        }
+        if (step.primaryOutputCount == 1 && consumedSpecs == 9 && totalConsumedItems == 9) {
+            // Shaped 3x3 of 9 identical nuggets/tiny dusts -> 1 ingot/dust
+            ItemKey first = step.inputs.get(0).alternatives.isEmpty() ? null : step.inputs.get(0).alternatives.get(0);
+            if (first != null) {
+                boolean allSame = true;
+                for (IngredientSpec sp : step.inputs) {
+                    if (sp.alternatives.isEmpty() || !sp.alternatives.get(0).matches(first)) {
+                        allSame = false;
+                        break;
+                    }
+                }
+                if (allSame) return true;
+            }
+        }
+        return false;
     }
 }

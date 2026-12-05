@@ -83,25 +83,35 @@ public final class BaritoneEngine {
     }
 
     public void setGoalAndPath(Goal goal, boolean allowBreak, boolean allowPlace) {
+        if (goal == null) {
+            cancel();
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            cancel();
+            lastFailureReason = "Not in world";
+            state = State.FAILED;
+            return;
+        }
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (goal.isInGoal(feet)) {
+            cancel();
+            state = State.ARRIVED;
+            return;
+        }
+        if (com.gtnhrts.baritone.api.Goals.shouldKeepActiveSearch(
+                this.activeGoal, this.allowBreakForGoal, this.allowPlaceForGoal,
+                isBusy(), goal, allowBreak, allowPlace)) {
+            return;
+        }
+
         cancel();
-        if (goal == null) return;
         this.activeGoal = goal;
         this.allowBreakForGoal = allowBreak;
         this.allowPlaceForGoal = allowPlace;
         this.consecutiveFailures = 0;
         this.lastFailureReason = "";
-
-        Minecraft mc = Minecraft.getMinecraft();
-        if (mc.thePlayer == null || mc.theWorld == null) {
-            state = State.FAILED;
-            lastFailureReason = "Not in world";
-            return;
-        }
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        if (goal.isInGoal(feet)) {
-            state = State.ARRIVED;
-            return;
-        }
         startPathCalculation(mc, feet, goal);
     }
 
@@ -166,8 +176,8 @@ public final class BaritoneEngine {
                 consecutiveFailures++;
                 if (consecutiveFailures >= 3) {
                     activeGoal = null;
-                    state = State.FAILED;
                     lastFailureReason = "Path execution stalled or deviated 3 times";
+                    state = State.FAILED;
                     input.stopAll(mc);
                     return;
                 }
@@ -183,8 +193,9 @@ public final class BaritoneEngine {
         if (prev != null) {
             prev.cancel();
         }
+        int chunkRadius = Math.max(8, (RtsConfig.stationScanRadius >> 4) + 2);
         MinecraftWorldView worldView = MinecraftWorldView.capture(
-                mc.theWorld, mc.thePlayer, 6, allowBreakForGoal, allowPlaceForGoal);
+                mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal);
         AStarPathFinder finder = new AStarPathFinder(start, goal, worldView);
         inProgress = finder;
         state = State.CALCULATING;
@@ -204,16 +215,16 @@ public final class BaritoneEngine {
                     state = State.PATHING;
                 } else {
                     activeGoal = null;
-                    state = State.FAILED;
                     lastFailureReason = "No valid path found to " + goal;
+                    state = State.FAILED;
                 }
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.error("Baritone pathfinding threw exception", t);
                 if (inProgress == finder) {
                     inProgress = null;
                     activeGoal = null;
-                    state = State.FAILED;
                     lastFailureReason = "Pathfinder error: " + t.getMessage();
+                    state = State.FAILED;
                 }
             }
         });

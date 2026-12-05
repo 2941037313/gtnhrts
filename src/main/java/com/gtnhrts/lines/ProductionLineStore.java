@@ -36,6 +36,7 @@ public final class ProductionLineStore {
     private final Map<String, ProductionLine> linesById = new LinkedHashMap<>();
     /** Learned per-recipe observed cycle durations in ticks (key = lineId + ":" + recipeId). */
     private final Map<String, Double> learnedCycleTicks = new LinkedHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong revision = new java.util.concurrent.atomic.AtomicLong(1L);
     private String loadedWorldKey = "";
     private int loadedDim = Integer.MIN_VALUE;
 
@@ -45,11 +46,30 @@ public final class ProductionLineStore {
         return INSTANCE;
     }
 
+    /** Monotonic revision counter bumped whenever production lines are added, updated, removed, or reloaded. */
+    public long getRevision() {
+        return revision.get();
+    }
+
+    private void onLinesMutated() {
+        revision.incrementAndGet();
+        try {
+            com.gtnhrts.recipe.InGameRecipeSource.get().invalidateLineCache();
+        } catch (Throwable ignored) {}
+    }
+
     public synchronized void clearAllInMemory() {
+        boolean hadAny = !linesById.isEmpty();
         linesById.clear();
         learnedCycleTicks.clear();
         loadedWorldKey = "";
         loadedDim = Integer.MIN_VALUE;
+        VirtualMachineShadowManager.get().clearAll();
+        if (hadAny) {
+            onLinesMutated();
+        } else {
+            revision.incrementAndGet();
+        }
     }
 
     public synchronized void ensureLoadedFor(String worldKey, int dim) {
@@ -59,10 +79,12 @@ public final class ProductionLineStore {
         loadedDim = dim;
         linesById.clear();
         learnedCycleTicks.clear();
+        VirtualMachineShadowManager.get().clearAll();
         File f = resolveFile(worldKey, dim);
         if (f != null && f.isFile()) {
             loadFromFile(f, linesById, learnedCycleTicks);
         }
+        onLinesMutated();
     }
 
     public synchronized void ensureLoadedCurrent() {
@@ -79,13 +101,19 @@ public final class ProductionLineStore {
     public synchronized void putLine(ProductionLine line) {
         if (line == null || line.id.isEmpty()) return;
         linesById.put(line.id, line);
+        VirtualMachineShadowManager.get().invalidateForLineUpdate(line);
         saveCurrent();
+        onLinesMutated();
     }
 
     public synchronized boolean removeLine(String id) {
         if (id == null) return false;
         boolean removed = linesById.remove(id) != null;
-        if (removed) saveCurrent();
+        if (removed) {
+            VirtualMachineShadowManager.get().removeByLineId(id);
+            saveCurrent();
+            onLinesMutated();
+        }
         return removed;
     }
 

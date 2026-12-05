@@ -145,14 +145,13 @@ public final class PathExecutor {
         boolean highSpeedMode = mob.hasHighSpeed || horizSpeed > 0.36;
         double feetY = player.boundingBox.minY;
 
-        // Advance index if player already reached or skipped slightly ahead on the path
-        double lookAheadRad = Math.max(0.40, computeArrivalRadius(horizSpeed, highSpeedMode, false) + 0.12);
-        double lookAheadRadSq = lookAheadRad * lookAheadRad;
-        for (int lookAhead = Math.min(path.length() - 1, index + 3); lookAhead > index; lookAhead--) {
+        // Advance index if player already reached or skipped ahead along a straight/45-degree flat run (never across >=90-degree corners)
+        int maxLookAhead = MobilityMath.maxSafeLookAheadIndex(path, index);
+        for (int lookAhead = maxLookAhead; lookAhead > index; lookAhead--) {
             BlockPos3 node = path.positions.get(lookAhead);
-            if ((feet.equals(node) || Math.abs(feetY - node.y) < 0.55)
-                    && horizontalDistSq(player, node) < lookAheadRadSq
-                    && Math.abs(feetY - node.y) < 0.65) {
+            double rad = MobilityMath.computeLookAheadRadiusForNode(path, index, lookAhead, horizSpeed, highSpeedMode);
+            if (MobilityMath.isYMatchedForStep(feetY, feet.y, node.y)
+                    && horizontalDistSq(player, node) <= rad * rad) {
                 index = lookAhead;
                 ticksOnStep = 0;
                 if (index >= path.length() - 1) {
@@ -302,8 +301,8 @@ public final class PathExecutor {
             return;
         }
 
-        // Check if destination feet or head is a closed door/fence gate and open it legitimately
-        if (tryOpenBlockingDoor(mc, input, dst)) {
+        // Check if current or destination feet/head has a closed hand-openable door/fence gate and open it legitimately
+        if (tryOpenBlockingDoor(mc, input, src, dst)) {
             return;
         }
 
@@ -324,10 +323,10 @@ public final class PathExecutor {
         double dz = targetZ - player.posZ;
         double horizDistSq = dx * dx + dz * dz;
 
-        // Check step completion using velocity-adaptive arrival radius (fixes Quantum/Draconic/Infinity/DarkSteel overshoot!)
+        // Check step completion using velocity-adaptive arrival radius (tight <=0.24m on >=90-degree corners, half-slab Y aware)
         boolean isFinalNode = (index + 1 >= path.length() - 1);
-        double arrivalRad = computeArrivalRadius(horizSpeed, highSpeedMode, isFinalNode);
-        boolean yMatched = Math.abs(feetY - dst.y) < 0.42 || (feet.y == dst.y);
+        double arrivalRad = MobilityMath.computeSegmentArrivalRadius(path, index, horizSpeed, highSpeedMode);
+        boolean yMatched = MobilityMath.isYMatchedForStep(feetY, feet.y, dst.y);
         if (horizDistSq <= arrivalRad * arrivalRad && yMatched) {
             index++;
             ticksOnStep = 0;
@@ -355,27 +354,23 @@ public final class PathExecutor {
             input.setInput(Input.SPRINT, true);
         }
 
-        // Jump when ascending (skip unneeded jumps ONLY when runtime stepHeight >= 1.0F! Never jump onto farmland.)
+        // Jump ONLY when ascending (dst.y > src.y or deep dip > 0.58m; never jump on bottom slabs or flat 2-block walls!)
         boolean hasStep = player.stepHeight >= 1.0F;
-        if (dst.y > feetY + 0.1 && !nearFarmland) {
+        boolean needAscendJump = ((dst.y > src.y && dst.y > feetY + 0.1D) || (dst.y - feetY > 0.58D)) && !nearFarmland;
+        if (needAscendJump) {
             // Never sprint/boost during 1-block ascents with Quantum/High-Jump Boots (avoids ceiling bonks!)
             if (mob.hasHighJumpBoots) {
                 input.setInput(Input.SPRINT, false);
             }
-            if (player.isOnLadder() || player.isInWater()) {
-                input.setInput(Input.JUMP, true);
-            } else if (!hasStep && player.onGround && (horizDistSq < 1.35 * 1.35 || player.isCollidedHorizontally)) {
+            if (MobilityMath.shouldJumpForStep(src.y, dst.y, feetY, player.onGround,
+                    player.isInWater(), player.isOnLadder(), hasStep, nearFarmland,
+                    player.isCollidedHorizontally, horizDistSq)) {
                 input.setInput(Input.JUMP, true);
             } else if (mob.canJetpackFly && !player.onGround && feetY < dst.y - 0.05 && player.motionY < 0.12) {
                 // Non-creative jetpack / AdvNano / Copter assist onto elevated ledge
                 input.setInput(Input.JUMP, true);
             }
         } else if (player.isInWater() && feetY < dst.y + 0.2) {
-            input.setInput(Input.JUMP, true);
-        } else if (!hasStep && player.isCollidedHorizontally && player.onGround) {
-            if (mob.hasHighJumpBoots) {
-                input.setInput(Input.SPRINT, false);
-            }
             input.setInput(Input.JUMP, true);
         }
 
@@ -499,9 +494,9 @@ public final class PathExecutor {
         return false;
     }
 
-    private boolean tryOpenBlockingDoor(Minecraft mc, InputOverrideHandler input, BlockPos3 dst) {
+    private boolean tryOpenBlockingDoor(Minecraft mc, InputOverrideHandler input, BlockPos3 src, BlockPos3 dst) {
         if (doorClickCooldown > 0) return false;
-        BlockPos3[] check = {dst, dst.up()};
+        BlockPos3[] check = {src, src.up(), dst, dst.up()};
         for (BlockPos3 p : check) {
             Block b = mc.theWorld.getBlock(p.x, p.y, p.z);
             int meta = mc.theWorld.getBlockMetadata(p.x, p.y, p.z);

@@ -78,23 +78,39 @@ public final class StorageCacheStore {
     public static void save(String worldKey, int dimension,
                             Map<BlockPos3, Map<ItemKey, Integer>> contents,
                             Map<BlockPos3, Integer> freeSlots) {
+        save(worldKey, dimension, contents, freeSlots, null);
+    }
+
+    public static void save(String worldKey, int dimension,
+                            Map<BlockPos3, Map<ItemKey, Integer>> contents,
+                            Map<BlockPos3, Integer> freeSlots,
+                            Map<BlockPos3, Long> lastUpdatedMs) {
         if (worldKey == null || worldKey.isEmpty() || worldKey.contains("gtnhrts-e2e-")) return;
         File file = cacheFile(worldKey, dimension);
-        saveToFile(file, contents, freeSlots);
+        saveToFile(file, contents, freeSlots, lastUpdatedMs);
     }
 
     /** Atomic NBT serialization to a specific file (package-visible / testable outside Minecraft). */
     public static void saveToFile(File file,
                                   Map<BlockPos3, Map<ItemKey, Integer>> contents,
                                   Map<BlockPos3, Integer> freeSlots) {
+        saveToFile(file, contents, freeSlots, null);
+    }
+
+    /** Atomic NBT serialization to a specific file with per-container timestamps and OreDict tags. */
+    public static void saveToFile(File file,
+                                  Map<BlockPos3, Map<ItemKey, Integer>> contents,
+                                  Map<BlockPos3, Integer> freeSlots,
+                                  Map<BlockPos3, Long> lastUpdatedMs) {
         if (file == null) return;
         File parent = file.getParentFile();
         if (parent != null && !parent.exists()) {
             parent.mkdirs();
         }
+        long nowMs = System.currentTimeMillis();
         NBTTagCompound root = new NBTTagCompound();
-        root.setInteger("v", 2);
-        root.setLong("savedAt", System.currentTimeMillis());
+        root.setInteger("v", 3);
+        root.setLong("savedAt", nowMs);
         NBTTagList chests = new NBTTagList();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : contents.entrySet()) {
             BlockPos3 pos = e.getKey();
@@ -104,6 +120,8 @@ public final class StorageCacheStore {
             cTag.setInteger("y", pos.y);
             cTag.setInteger("z", pos.z);
             cTag.setInteger("f", freeSlots != null ? freeSlots.getOrDefault(pos, -1) : -1);
+            Long ts = lastUpdatedMs != null ? lastUpdatedMs.get(pos) : null;
+            cTag.setLong("t", (ts != null && ts > 0L) ? ts : nowMs);
             NBTTagList items = new NBTTagList();
             Map<ItemKey, Integer> map = e.getValue();
             if (map != null) {
@@ -114,6 +132,17 @@ public final class StorageCacheStore {
                     iTag.setInteger("m", ie.getKey().meta);
                     iTag.setString("d", ie.getKey().displayName != null ? ie.getKey().displayName : "");
                     iTag.setInteger("c", ie.getValue());
+                    if (!ie.getKey().oreTags.isEmpty()) {
+                        NBTTagList oreList = new NBTTagList();
+                        for (String ore : ie.getKey().oreTags) {
+                            if (ore != null && !ore.isEmpty()) {
+                                oreList.appendTag(new net.minecraft.nbt.NBTTagString(ore));
+                            }
+                        }
+                        if (oreList.tagCount() > 0) {
+                            iTag.setTag("o", oreList);
+                        }
+                    }
                     items.appendTag(iTag);
                 }
             }
@@ -144,9 +173,16 @@ public final class StorageCacheStore {
     public static int load(String worldKey, int dimension,
                            Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
                            Map<BlockPos3, Integer> freeSlotsOut) {
+        return load(worldKey, dimension, contentsOut, freeSlotsOut, null);
+    }
+
+    public static int load(String worldKey, int dimension,
+                           Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
+                           Map<BlockPos3, Integer> freeSlotsOut,
+                           Map<BlockPos3, Long> lastUpdatedMsOut) {
         if (worldKey == null || worldKey.isEmpty() || worldKey.contains("gtnhrts-e2e-")) return 0;
         File file = cacheFile(worldKey, dimension);
-        int loaded = loadFromFile(file, contentsOut, freeSlotsOut);
+        int loaded = loadFromFile(file, contentsOut, freeSlotsOut, lastUpdatedMsOut);
         if (loaded > 0) {
             GtnhRtsMod.LOG.info("[StorageCacheStore] Loaded {} cached storage container(s) for {} (dim {})",
                     loaded, worldKey, dimension);
@@ -158,16 +194,28 @@ public final class StorageCacheStore {
     public static int loadFromFile(File file,
                                    Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
                                    Map<BlockPos3, Integer> freeSlotsOut) {
+        return loadFromFile(file, contentsOut, freeSlotsOut, null);
+    }
+
+    /** Deserializes cached storage containers, hydrating OreDictionary tags in-world and populating timestamps. */
+    public static int loadFromFile(File file,
+                                   Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
+                                   Map<BlockPos3, Integer> freeSlotsOut,
+                                   Map<BlockPos3, Long> lastUpdatedMsOut) {
         if (file == null || !file.isFile()) return 0;
         try (FileInputStream fis = new FileInputStream(file)) {
             NBTTagCompound root = CompressedStreamTools.readCompressed(fis);
             if (root == null) return 0;
+            long savedAt = root.getLong("savedAt");
+            if (savedAt <= 0L) savedAt = System.currentTimeMillis();
             NBTTagList chests = root.getTagList("chests", Constants.NBT.TAG_COMPOUND);
             int loaded = 0;
             for (int i = 0; i < chests.tagCount(); i++) {
                 NBTTagCompound cTag = chests.getCompoundTagAt(i);
                 BlockPos3 pos = new BlockPos3(cTag.getInteger("x"), cTag.getInteger("y"), cTag.getInteger("z"));
                 int free = cTag.getInteger("f");
+                long chestTs = cTag.hasKey("t") ? cTag.getLong("t") : savedAt;
+                if (chestTs <= 0L) chestTs = savedAt;
                 NBTTagList items = cTag.getTagList("i", Constants.NBT.TAG_COMPOUND);
                 Map<ItemKey, Integer> map = new HashMap<>();
                 for (int j = 0; j < items.tagCount(); j++) {
@@ -177,15 +225,27 @@ public final class StorageCacheStore {
                     String disp = iTag.getString("d");
                     int count = iTag.getInteger("c");
                     if (id != null && !id.isEmpty() && count > 0) {
-                        ItemKey k = id.startsWith(ItemKey.FLUID_PREFIX)
-                                ? ItemKey.fluid(id.substring(ItemKey.FLUID_PREFIX.length()), disp)
-                                : ItemKey.of(id, meta, disp);
+                        java.util.Set<String> persistedOres = java.util.Collections.emptySet();
+                        if (iTag.hasKey("o", Constants.NBT.TAG_LIST)) {
+                            NBTTagList oreList = iTag.getTagList("o", Constants.NBT.TAG_STRING);
+                            if (oreList.tagCount() > 0) {
+                                persistedOres = new java.util.LinkedHashSet<>();
+                                for (int oi = 0; oi < oreList.tagCount(); oi++) {
+                                    String ore = oreList.getStringTagAt(oi);
+                                    if (ore != null && !ore.isEmpty()) persistedOres.add(ore);
+                                }
+                            }
+                        }
+                        ItemKey k = hydrateItemKeyWithFallback(id, meta, disp, persistedOres);
                         map.merge(k, count, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
                     }
                 }
                 contentsOut.put(pos, new LinkedHashMap<>(map));
                 if (free >= 0 && freeSlotsOut != null) {
                     freeSlotsOut.put(pos, free);
+                }
+                if (lastUpdatedMsOut != null) {
+                    lastUpdatedMsOut.put(pos, chestTs);
                 }
                 loaded++;
             }
@@ -194,5 +254,45 @@ public final class StorageCacheStore {
             GtnhRtsMod.LOG.debug("[StorageCacheStore] Failed loading cache {}: {}", file.getName(), t.toString());
             return 0;
         }
+    }
+
+    /**
+     * Safely hydrates {@code oreTags} (and localized display name if blank) when running inside a live
+     * Minecraft client, while falling back cleanly to {@code persistedOreTags} in headless JUnit tests.
+     */
+    public static ItemKey hydrateItemKeyWithFallback(String id, int meta, String disp,
+                                                     java.util.Set<String> persistedOreTags) {
+        if (id == null || id.isEmpty()) return null;
+        if (id.startsWith(ItemKey.FLUID_PREFIX)) {
+            return ItemKey.fluid(id.substring(ItemKey.FLUID_PREFIX.length()), disp);
+        }
+        if (id.startsWith(ItemKey.SMELTERY_FLUID_PREFIX)) {
+            return ItemKey.smelteryFluid(id.substring(ItemKey.SMELTERY_FLUID_PREFIX.length()), disp);
+        }
+        java.util.Set<String> mergedOres = (persistedOreTags != null && !persistedOreTags.isEmpty())
+                ? new java.util.LinkedHashSet<>(persistedOreTags)
+                : null;
+        String resolvedDisp = disp;
+        if (!id.contains("#fluid=")) {
+            try {
+                net.minecraft.item.ItemStack st = com.gtnhrts.recipe.ItemKeyAdapter.toStack(ItemKey.of(id, meta, disp));
+                if (st != null && st.getItem() != null) {
+                    ItemKey live = com.gtnhrts.recipe.ItemKeyAdapter.fromStack(st);
+                    if (live != null) {
+                        if (!live.oreTags.isEmpty()) {
+                            if (mergedOres == null) mergedOres = new java.util.LinkedHashSet<>();
+                            mergedOres.addAll(live.oreTags);
+                        }
+                        if ((resolvedDisp == null || resolvedDisp.isEmpty()) && live.displayName != null) {
+                            resolvedDisp = live.displayName;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Headless test environment without initialized FML GameData / OreDictionary
+            }
+        }
+        return new ItemKey(id, meta, resolvedDisp,
+                mergedOres != null ? mergedOres : java.util.Collections.emptySet());
     }
 }

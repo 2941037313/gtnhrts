@@ -83,19 +83,30 @@ public final class AutoInputGuard {
         }
     }
 
+    private static final ScreenLockPolicy.WatchLockPauseTracker PAUSE_FOCUS_TRACKER =
+            new ScreenLockPolicy.WatchLockPauseTracker();
+
     private LockedMouseHelper lockedMouseHelper;
     private boolean stopKeyWasDown;
+    private boolean escKeyWasDown;
     private boolean unlockChordWasDown;
+    private long lastWasdHintMs;
+    private long lastContainerBlockHintMs;
 
     public static void setWatchLocked(boolean enable) {
-        watchLocked = enable;
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc != null && enable) {
-            mc.gameSettings.pauseOnLostFocus = false;
-            mc.inGameHasFocus = false;
-            if (Mouse.isCreated() && Mouse.isGrabbed()) {
-                Mouse.setGrabbed(false);
+        watchLocked = enable;
+        if (mc != null && mc.gameSettings != null) {
+            mc.gameSettings.pauseOnLostFocus =
+                    PAUSE_FOCUS_TRACKER.onToggle(enable, mc.gameSettings.pauseOnLostFocus);
+            if (enable) {
+                mc.inGameHasFocus = false;
+                if (Mouse.isCreated() && Mouse.isGrabbed()) {
+                    Mouse.setGrabbed(false);
+                }
             }
+        } else if (!enable) {
+            PAUSE_FOCUS_TRACKER.reset();
         }
     }
 
@@ -109,8 +120,45 @@ public final class AutoInputGuard {
         return screen == null || !isUserInteractiveGui(mc, screen);
     }
 
-    /** Pure-Java headless-testable screen interactivity classifier (zero Minecraft class references, Bug #1). */
+    /** Pure-Java headless-testable screen interactivity &amp; input-guard policy (zero Minecraft/LWJGL class references). */
     public static final class ScreenLockPolicy {
+        public static final long WASD_HINT_COOLDOWN_MS = 5000L;
+
+        public enum BotContainerKeyAction {
+            PASS_THROUGH,
+            PAUSE_OR_TOGGLE,
+            HARD_STOP,
+            BLOCK_CONTAINER_CLOSE
+        }
+
+        /** Pure-Java state tracker preserving the player's original {@code pauseOnLostFocus} across Watch-Lock toggles. */
+        public static final class WatchLockPauseTracker {
+            private Boolean savedPauseOnLostFocus;
+
+            public synchronized boolean onToggle(boolean enable, boolean currentPauseOnLostFocus) {
+                if (enable) {
+                    if (savedPauseOnLostFocus == null) {
+                        savedPauseOnLostFocus = Boolean.valueOf(currentPauseOnLostFocus);
+                    }
+                    return false;
+                }
+                if (savedPauseOnLostFocus != null) {
+                    boolean restored = savedPauseOnLostFocus.booleanValue();
+                    savedPauseOnLostFocus = null;
+                    return restored;
+                }
+                return currentPauseOnLostFocus;
+            }
+
+            public synchronized Boolean getSaved() {
+                return savedPauseOnLostFocus;
+            }
+
+            public synchronized void reset() {
+                savedPauseOnLostFocus = null;
+            }
+        }
+
         private ScreenLockPolicy() {}
 
         public static boolean isScreenInteractive(boolean quantityOverlayOpen,
@@ -128,6 +176,76 @@ public final class AutoInputGuard {
                 return true;
             }
             return !isServerWindow;
+        }
+
+        /**
+         * Classifies physical keystrokes pressed while a bot-driven server container GUI is open:
+         * Shift+Stop -> HARD_STOP, Stop or Esc -> PAUSE_OR_TOGGLE, E / other keys -> BLOCK_CONTAINER_CLOSE.
+         */
+        public static BotContainerKeyAction classifyBotContainerKey(int keyCode,
+                                                                    int stopKeyCode,
+                                                                    int invKeyCode,
+                                                                    boolean shiftDown) {
+            if (keyCode <= 0) return BotContainerKeyAction.BLOCK_CONTAINER_CLOSE;
+            if (stopKeyCode > 0 && keyCode == stopKeyCode) {
+                return shiftDown ? BotContainerKeyAction.HARD_STOP : BotContainerKeyAction.PAUSE_OR_TOGGLE;
+            }
+            // LWJGL KEY_ESCAPE == 1: cleanly pause instead of closing container mid-click & failing active job!
+            if (keyCode == 1) {
+                return BotContainerKeyAction.PAUSE_OR_TOGGLE;
+            }
+            if (invKeyCode > 0 && keyCode == invKeyCode) {
+                return BotContainerKeyAction.BLOCK_CONTAINER_CLOSE;
+            }
+            return BotContainerKeyAction.BLOCK_CONTAINER_CLOSE;
+        }
+
+        /**
+         * Policy for {@code MixinMinecraft.gtnhrts$allowUserInputWhilePathing}:
+         * never force {@code allowUserInput = true} on GuiChat, GuiIngameMenu, GuiInventory, NEI GuiRecipe,
+         * RTS screens, or any user-interactive GUI!
+         */
+        public static boolean shouldAllowUserInputWhilePathing(boolean baritoneActive,
+                                                               boolean nativeAllowUserInput,
+                                                               String className,
+                                                               boolean isUserInteractive) {
+            if (nativeAllowUserInput) return true;
+            if (!baritoneActive) return false;
+            if (isUserInteractive) return false;
+            if (className == null || className.isEmpty()) return false;
+            if (className.equals("net.minecraft.client.gui.GuiChat")
+                    || className.equals("net.minecraft.client.gui.GuiSleepMP")
+                    || className.equals("net.minecraft.client.gui.GuiIngameMenu")
+                    || className.equals("net.minecraft.client.gui.inventory.GuiInventory")
+                    || className.equals("net.minecraft.client.gui.inventory.GuiContainerCreative")
+                    || className.startsWith("codechicken.nei.")
+                    || className.contains("GuiRecipe")
+                    || className.startsWith("com.rtsbuilding.")
+                    || className.endsWith(".LiquidCommanderScreen")) {
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * Policy for {@code MixinKeyBinding} &amp; {@code MixinGameSettings}:
+         * blocks synthetic Baritone Sneak from leaking into slot Shift-clicks in interactive GUIs (NEI/Inventory).
+         */
+        public static boolean shouldSuppressSyntheticKeyInGui(boolean baritoneActive,
+                                                              boolean isSneakKey,
+                                                              boolean hasOpenScreen,
+                                                              boolean isInteractiveGui) {
+            if (!baritoneActive) return true;
+            return isSneakKey && hasOpenScreen && isInteractiveGui;
+        }
+
+        public static boolean shouldShowWasdAutoWalkHint(boolean autoWalking,
+                                                         boolean hasOpenScreen,
+                                                         boolean physicalWasdDown,
+                                                         long nowMs,
+                                                         long lastHintMs) {
+            if (!autoWalking || hasOpenScreen || !physicalWasdDown) return false;
+            return lastHintMs <= 0L || (nowMs - lastHintMs) >= WASD_HINT_COOLDOWN_MS;
         }
     }
 
@@ -153,8 +271,75 @@ public final class AutoInputGuard {
         return isScreenInteractive(false, isContainer, isServerWindow, gui.getClass().getName());
     }
 
-    private static boolean isExemptGui(GuiScreen gui) {
-        return isUserInteractiveGui(Minecraft.getMinecraft(), gui);
+    /** Guard invoked by {@code MixinMinecraft} so GuiChat / GuiIngameMenu / GuiInventory / NEI GuiRecipe never leak world input. */
+    public static boolean shouldAllowUserInputWhilePathing(Minecraft mc, GuiScreen screen) {
+        if (screen == null) return true;
+        if (screen.allowUserInput) return true;
+        if (!com.gtnhrts.baritone.control.BaritoneHookBridge.isActive()) return false;
+        if (screen instanceof GuiChat
+                || screen instanceof GuiIngameMenu
+                || screen instanceof net.minecraft.client.gui.inventory.GuiInventory
+                || screen instanceof net.minecraft.client.gui.inventory.GuiContainerCreative
+                || screen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen
+                || screen instanceof LiquidCommanderScreen
+                || isNeiRecipeHierarchy(screen.getClass())) {
+            return false;
+        }
+        return ScreenLockPolicy.shouldAllowUserInputWhilePathing(
+                true, false, screen.getClass().getName(), isUserInteractiveGui(mc, screen));
+    }
+
+    private static boolean isNeiRecipeHierarchy(Class<?> cls) {
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            String n = cur.getName();
+            if (n.startsWith("codechicken.nei.") || n.endsWith(".GuiRecipe")) {
+                return true;
+            }
+            cur = cur.getSuperclass();
+        }
+        return false;
+    }
+
+    /** Guard invoked by {@code MixinKeyBinding} &amp; {@code MixinGameSettings} to block synthetic Sneak in interactive GUIs. */
+    public static boolean shouldAllowBaritoneKeyOverride(net.minecraft.client.settings.KeyBinding keyBinding) {
+        if (keyBinding == null || !com.gtnhrts.baritone.control.BaritoneHookBridge.isActive()) {
+            return false;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null && mc.gameSettings != null && mc.currentScreen != null) {
+            boolean isSneak = (keyBinding == mc.gameSettings.keyBindSneak);
+            if (ScreenLockPolicy.shouldSuppressSyntheticKeyInGui(
+                    true, isSneak, true, isUserInteractiveGui(mc, mc.currentScreen))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Handles a keystroke while a bot-driven server container is open (called from both ClientTickEvent
+     * and {@code NeiBridge.keyTyped} so lwjgl3ify / NEI container loops can never close the container via Esc/E).
+     */
+    public static boolean handleBotContainerKey(Minecraft mc, int keyCode, boolean shiftDown) {
+        int stopCode = RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
+        int invCode = (mc != null && mc.gameSettings != null)
+                ? mc.gameSettings.keyBindInventory.getKeyCode() : Keyboard.KEY_E;
+        ScreenLockPolicy.BotContainerKeyAction action =
+                ScreenLockPolicy.classifyBotContainerKey(keyCode, stopCode, invCode, shiftDown);
+        if (action == ScreenLockPolicy.BotContainerKeyAction.HARD_STOP) {
+            TaskManager.get().stopAll(true);
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已强制停止", "err");
+            return true;
+        }
+        if (action == ScreenLockPolicy.BotContainerKeyAction.PAUSE_OR_TOGGLE) {
+            TaskManager.get().togglePauseOrStopFromHotkey();
+            if (mc != null && !TaskManager.get().isAutoControlActive()) {
+                com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+            }
+            return true;
+        }
+        return action == ScreenLockPolicy.BotContainerKeyAction.BLOCK_CONTAINER_CLOSE;
     }
 
     private void syncMouseHelper(Minecraft mc) {
@@ -169,14 +354,30 @@ public final class AutoInputGuard {
         lockedMouseHelper.locked = watchLocked || (TaskManager.get().isAutoControlActive() && mc.currentScreen == null);
     }
 
+    private static boolean isPhysicalKeyDown(int keyCode) {
+        return keyCode > 0 && Keyboard.isCreated() && keyCode < Keyboard.KEYBOARD_SIZE && Keyboard.isKeyDown(keyCode);
+    }
+
+    private static boolean isPhysicalWasdHeld(Minecraft mc) {
+        if (mc == null || mc.gameSettings == null || !Keyboard.isCreated()) return false;
+        return isPhysicalKeyDown(mc.gameSettings.keyBindForward.getKeyCode())
+                || isPhysicalKeyDown(mc.gameSettings.keyBindBack.getKeyCode())
+                || isPhysicalKeyDown(mc.gameSettings.keyBindLeft.getKeyCode())
+                || isPhysicalKeyDown(mc.gameSettings.keyBindRight.getKeyCode());
+    }
+
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onClientTick(TickEvent.ClientTickEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
         syncMouseHelper(mc);
         if (mc == null || event.phase != TickEvent.Phase.START) return;
 
+        // Keep pauseOnLostFocus synchronized with Watch-Lock state (restores original user setting on unlock!)
         if (watchLocked) {
-            mc.gameSettings.pauseOnLostFocus = false;
+            if (mc.gameSettings != null) {
+                mc.gameSettings.pauseOnLostFocus =
+                        PAUSE_FOCUS_TRACKER.onToggle(true, mc.gameSettings.pauseOnLostFocus);
+            }
             if (mc.currentScreen == null) {
                 if (mc.inGameHasFocus) {
                     mc.inGameHasFocus = false;
@@ -193,14 +394,14 @@ public final class AutoInputGuard {
             boolean uDown = Keyboard.isCreated() && Keyboard.isKeyDown(Keyboard.KEY_U);
             boolean chord = ctrl && shift && uDown;
             if (chord && !unlockChordWasDown) {
-                watchLocked = false;
+                setWatchLocked(false);
                 unlockChordWasDown = true;
                 TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] 屏幕视角锁定已解除，现在可以正常移动视角。");
                 return;
             }
             unlockChordWasDown = chord;
 
-            // Bug #1: Screen lock ONLY blocks camera rotation & in-world clicks;
+            // Screen lock ONLY blocks camera rotation & in-world clicks;
             // allow clicking/interacting with NEI, inventory, BetterQuesting, mod GUIs, and RTS screens!
             if (mc.currentScreen == null) {
                 if (Mouse.isCreated()) {
@@ -208,40 +409,97 @@ public final class AutoInputGuard {
                         // discard raw in-world mouse movement/clicks while camera is locked
                     }
                 }
-            } else if (!isUserInteractiveGui(mc, mc.currentScreen) && TaskManager.get().isAutoControlActive()) {
-                if (Mouse.isCreated()) {
-                    while (Mouse.next()) {
-                        // only guard an actively bot-driven server container GUI
-                    }
-                }
             }
-            return;
+        } else {
+            unlockChordWasDown = false;
+            if (PAUSE_FOCUS_TRACKER.getSaved() != null && mc.gameSettings != null) {
+                mc.gameSettings.pauseOnLostFocus =
+                        PAUSE_FOCUS_TRACKER.onToggle(false, mc.gameSettings.pauseOnLostFocus);
+            }
         }
-        unlockChordWasDown = false;
 
         boolean autoActive = TaskManager.get().isAutoControlActive();
         if (!autoActive) {
             stopKeyWasDown = false;
+            escKeyWasDown = false;
             return;
         }
 
-        // Allow [P / F6] pause/stop toggle even while an automated chest/machine GUI is open
-        int stopCode = RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
-        boolean stopDown = stopCode > 0 && Keyboard.isCreated() && Keyboard.isKeyDown(stopCode);
-        if (stopDown && !stopKeyWasDown && mc.currentScreen != null && !isUserInteractiveGui(mc, mc.currentScreen)) {
-            TaskManager.get().togglePauseOrStopFromHotkey();
-            stopKeyWasDown = true;
-            return;
-        }
-        stopKeyWasDown = stopDown;
-
-        // Only drain mouse events when a bot-owned server container is visibly open on screen;
-        // never block NEI, inventory, quest GUIs, or mod GUIs!
-        if (mc.currentScreen != null && !isUserInteractiveGui(mc, mc.currentScreen) && Mouse.isCreated()) {
-            while (Mouse.next()) {
-                // Consume physical mouse clicks, drags, and scroll events on bot-owned server containers
+        // Throttled ergonomic hint when player physically holds WASD during automated Baritone walking
+        if (mc.currentScreen == null && com.gtnhrts.baritone.BaritoneEngine.get().isBusy()) {
+            long now = System.currentTimeMillis();
+            if (ScreenLockPolicy.shouldShowWasdAutoWalkHint(
+                    true, false, isPhysicalWasdHeld(mc), now, lastWasdHintMs)) {
+                lastWasdHintMs = now;
+                String keyLbl = RtsKeyHandler.stopAllKeyLabel();
+                String hint = "自动寻路进行中 · 按 [" + keyLbl + "] 暂停接管移动（Shift+" + keyLbl + " 急停）";
+                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                        "自动寻路中", "按 [" + keyLbl + "] 暂停接管移动", "info");
+                com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(hint, "info", true);
             }
         }
+
+        // Guard bot-driven server containers (chests/machines/workbenches):
+        // - Shift+[P] -> hard Emergency Stop
+        // - [P] or [Esc] -> non-destructive Pause (never aborts/deletes active crafting job!)
+        // - [E] / stray keys & physical mouse -> swallowed so container isn't closed or mis-clicked mid-operation
+        if (mc.currentScreen != null && !isUserInteractiveGui(mc, mc.currentScreen)) {
+            boolean shiftHeld = Keyboard.isCreated()
+                    && (Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT));
+            int stopCode = RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
+            int invCode = mc.gameSettings != null ? mc.gameSettings.keyBindInventory.getKeyCode() : Keyboard.KEY_E;
+            boolean handledAction = false;
+
+            if (Keyboard.isCreated()) {
+                while (Keyboard.next()) {
+                    if (!Keyboard.getEventKeyState()) continue;
+                    int evKey = Keyboard.getEventKey();
+                    ScreenLockPolicy.BotContainerKeyAction act =
+                            ScreenLockPolicy.classifyBotContainerKey(evKey, stopCode, invCode, shiftHeld);
+                    if (act == ScreenLockPolicy.BotContainerKeyAction.HARD_STOP
+                            || act == ScreenLockPolicy.BotContainerKeyAction.PAUSE_OR_TOGGLE) {
+                        handleBotContainerKey(mc, evKey, shiftHeld);
+                        stopKeyWasDown = true;
+                        escKeyWasDown = true;
+                        handledAction = true;
+                        break;
+                    } else if (evKey == invCode) {
+                        long now = System.currentTimeMillis();
+                        if (now - lastContainerBlockHintMs >= 3000L) {
+                            lastContainerBlockHintMs = now;
+                            String keyLbl = RtsKeyHandler.stopAllKeyLabel();
+                            String msg = "正在自动操作容器 · 按 Esc 或 [" + keyLbl + "] 可安全暂停";
+                            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("自动操作保护", msg, "info");
+                            com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(msg, "info", true);
+                        }
+                    }
+                }
+            }
+            if (!handledAction) {
+                boolean stopDown = isPhysicalKeyDown(stopCode);
+                boolean escDown = isPhysicalKeyDown(Keyboard.KEY_ESCAPE);
+                if (stopDown && !stopKeyWasDown) {
+                    handleBotContainerKey(mc, stopCode, shiftHeld);
+                    stopKeyWasDown = true;
+                    return;
+                }
+                if (escDown && !escKeyWasDown) {
+                    handleBotContainerKey(mc, Keyboard.KEY_ESCAPE, false);
+                    escKeyWasDown = true;
+                    return;
+                }
+                stopKeyWasDown = stopDown;
+                escKeyWasDown = escDown;
+            }
+            if (Mouse.isCreated()) {
+                while (Mouse.next()) {
+                    // Consume physical mouse clicks, drags, and scroll events on bot-owned server containers
+                }
+            }
+            return;
+        }
+        stopKeyWasDown = false;
+        escKeyWasDown = false;
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)

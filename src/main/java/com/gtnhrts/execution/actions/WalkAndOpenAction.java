@@ -22,20 +22,39 @@ public final class WalkAndOpenAction implements IExecutionStep {
         WAITING_GUI
     }
 
+    public static final int MAX_DRIFT_RETRIES = 4;
+
     private final BlockPos3 targetPos;
     private final String label;
+    private BlockPos3 nextTargetHint;
     private Phase phase = Phase.INIT;
     private int waitTicks;
     private int openSettleTicks;
     private int openRetries;
+    private int driftRetries;
+    private boolean startedWithUnloadedTarget;
+    private boolean triedSecondaryCompositeFallback;
     private boolean triedAdjacentFallback;
     private java.util.List<BlockPos3> vantageCandidates = null;
     private int vantageIndex = 0;
     private String failureReason = "";
 
     public WalkAndOpenAction(BlockPos3 targetPos, String label) {
+        this(targetPos, label, null);
+    }
+
+    public WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint) {
         this.targetPos = targetPos;
         this.label = label;
+        this.nextTargetHint = nextTargetHint;
+    }
+
+    public void setNextTargetHint(BlockPos3 nextTargetHint) {
+        this.nextTargetHint = nextTargetHint;
+    }
+
+    public BlockPos3 getNextTargetHint() {
+        return nextTargetHint;
     }
 
     public BlockPos3 getTargetPos() {
@@ -54,30 +73,42 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 // Close any unrelated server container first before walking (never closes RTS BuilderScreen!)
                 com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                 InputOverrideHandler.AimHit directHit = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
-                if (directHit != null) {
+                double initHorizSpeed = Math.hypot(mc.thePlayer.motionX, mc.thePlayer.motionZ);
+                if (directHit != null && (isWithinSafeEarlyCancelMargin(mc, directHit) || initHorizSpeed <= 0.03D)) {
+                    BaritoneEngine.get().cancel();
                     phase = Phase.OPENING;
                     return Status.RUNNING;
                 }
-                BaritoneEngine.get().setGoalAndPath(new Goals.GoalGetToBlock(targetPos));
+                BaritoneEngine.get().setGoalAndPath(buildPrimaryApproachGoal(mc, false));
                 phase = Phase.WALKING;
                 return Status.RUNNING;
             }
 
             case WALKING: {
+                // If targetPos was initially in an unloaded chunk and has now loaded nearby, upgrade once to LOS composite goal
+                if (startedWithUnloadedTarget
+                        && mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)
+                        && InputOverrideHandler.getPlayerFeet(mc.thePlayer).distSq(targetPos) <= 28.0D * 28.0D) {
+                    startedWithUnloadedTarget = false;
+                    vantageCandidates = null;
+                    vantageIndex = 0;
+                    BaritoneEngine.get().setGoalAndPath(buildPrimaryApproachGoal(mc, false));
+                }
+
                 InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
-                if (hit != null) {
+                if (hit != null && isWithinSafeEarlyCancelMargin(mc, hit)) {
                     BaritoneEngine.get().cancel();
                     phase = Phase.OPENING;
                     return Status.RUNNING;
                 }
                 BaritoneEngine.State st = BaritoneEngine.get().getState();
                 if (st == BaritoneEngine.State.ARRIVED) {
-                    // Check reach once arrived
+                    // Check reach once arrived (speed is now 0 / stopped)
                     if (InputOverrideHandler.findReachableBlockHit(mc, targetPos) != null) {
                         phase = Phase.OPENING;
                         return Status.RUNNING;
                     }
-                    // Bug #89: Try multiple ranked line-of-sight vantage tiles (ground-level preferred!) before failing
+                    // Try remaining ranked unobstructed line-of-sight vantage tiles before failing
                     BlockPos3 nextVantage = popNextVantage(mc, true);
                     if (nextVantage != null) {
                         BaritoneEngine.get().setGoalAndPath(Goals.block(nextVantage));
@@ -92,6 +123,19 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (st == BaritoneEngine.State.FAILED) {
+                    // If primary composite only included shared-LOS sweet spots behind a wall, try all remaining LOS vantages next
+                    if (!triedSecondaryCompositeFallback && vantageCandidates != null && vantageIndex < vantageCandidates.size()) {
+                        triedSecondaryCompositeFallback = true;
+                        java.util.List<com.gtnhrts.baritone.api.Goal> remGoals = new java.util.ArrayList<>();
+                        while (vantageIndex < vantageCandidates.size() && remGoals.size() < 6) {
+                            remGoals.add(Goals.block(vantageCandidates.get(vantageIndex++)));
+                        }
+                        if (!remGoals.isEmpty()) {
+                            BaritoneEngine.get().setGoalAndPath(
+                                    remGoals.size() == 1 ? remGoals.get(0) : Goals.composite(remGoals));
+                            return Status.RUNNING;
+                        }
+                    }
                     BlockPos3 nextVantage = popNextVantage(mc, false);
                     if (nextVantage != null) {
                         BaritoneEngine.get().setGoalAndPath(Goals.block(nextVantage));
@@ -112,8 +156,13 @@ public final class WalkAndOpenAction implements IExecutionStep {
             case OPENING: {
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
                 if (aim == null) {
-                    // Drifted out of reach; repath
-                    BaritoneEngine.get().setGoalAndPath(new Goals.GoalGetToBlock(targetPos));
+                    // Drifted out of reach; cap retries so momentum oscillation can never loop forever
+                    driftRetries++;
+                    if (driftRetries > MAX_DRIFT_RETRIES) {
+                        failureReason = "Repeatedly drifted out of reach of " + label + " @" + targetPos;
+                        return Status.FAILED;
+                    }
+                    BaritoneEngine.get().setGoalAndPath(buildPrimaryApproachGoal(mc, false));
                     phase = Phase.WALKING;
                     return Status.RUNNING;
                 }
@@ -143,7 +192,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                         failureReason = "Timed out opening GUI of " + label + " @" + targetPos;
                         return Status.FAILED;
                     }
-                    // Bug #57 / #89 / #90: If clicking from a borderline distance/angle didn't open the GUI, step to a closer vantage!
+                    // Step to a closer unobstructed LOS vantage if clicking from current tile did not open GUI
                     BlockPos3 nextVantage = popNextVantage(mc, true);
                     if (nextVantage != null) {
                         BaritoneEngine.get().setGoalAndPath(Goals.block(nextVantage));
@@ -158,13 +207,59 @@ public final class WalkAndOpenAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    private boolean isWithinSafeEarlyCancelMargin(Minecraft mc, InputOverrideHandler.AimHit hit) {
+        if (hit == null || hit.hit == null || hit.hit.hitVec == null) return false;
+        double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
+        net.minecraft.util.Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+        double dx = hit.hit.hitVec.xCoord - eye.xCoord;
+        double dy = hit.hit.hitVec.yCoord - eye.yCoord;
+        double dz = hit.hit.hitVec.zCoord - eye.zCoord;
+        double hitDistSq = dx * dx + dy * dy + dz * dz;
+        double horizSpeed = Math.hypot(mc.thePlayer.motionX, mc.thePlayer.motionZ);
+        return com.gtnhrts.baritone.pathing.MobilityMath.canEarlyCancelWalkForOpen(hitDistSq, rawReach, horizSpeed);
+    }
+
+    private com.gtnhrts.baritone.api.Goal buildPrimaryApproachGoal(Minecraft mc, boolean excludeCurrentFeet) {
+        if (!mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)) {
+            startedWithUnloadedTarget = true;
+            return new Goals.GoalGetToBlock(targetPos);
+        }
+        startedWithUnloadedTarget = false;
+        InputOverrideHandler.VantagePlan plan = InputOverrideHandler.computeLineOfSightVantagePlan(
+                mc, targetPos, excludeCurrentFeet, nextTargetHint);
+        this.vantageCandidates = plan.allRankedVantages;
+        if (!plan.primaryCompositeVantages.isEmpty()) {
+            java.util.Set<BlockPos3> primarySet = new java.util.HashSet<>(plan.primaryCompositeVantages);
+            java.util.List<BlockPos3> fallbackRemaining = new java.util.ArrayList<>();
+            for (BlockPos3 p : plan.allRankedVantages) {
+                if (!primarySet.contains(p)) {
+                    fallbackRemaining.add(p);
+                }
+            }
+            this.vantageCandidates = fallbackRemaining;
+            this.vantageIndex = 0;
+            java.util.List<com.gtnhrts.baritone.api.Goal> losGoals = new java.util.ArrayList<>(plan.primaryCompositeVantages.size());
+            for (BlockPos3 p : plan.primaryCompositeVantages) {
+                losGoals.add(Goals.block(p));
+            }
+            return losGoals.size() == 1 ? losGoals.get(0) : Goals.composite(losGoals);
+        }
+        this.vantageIndex = 0;
+        return new Goals.GoalGetToBlock(targetPos);
+    }
+
     private BlockPos3 popNextVantage(Minecraft mc, boolean excludeCurrentFeet) {
         if (vantageCandidates == null) {
-            vantageCandidates = InputOverrideHandler.findLineOfSightStandCandidates(mc, targetPos, excludeCurrentFeet);
+            vantageCandidates = InputOverrideHandler.findLineOfSightStandCandidates(
+                    mc, targetPos, excludeCurrentFeet, nextTargetHint);
             vantageIndex = 0;
         }
-        if (vantageIndex < vantageCandidates.size() && vantageIndex < 6) {
-            return vantageCandidates.get(vantageIndex++);
+        while (vantageIndex < vantageCandidates.size() && vantageIndex < 8) {
+            BlockPos3 cand = vantageCandidates.get(vantageIndex++);
+            if (excludeCurrentFeet && cand.equals(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
+                continue;
+            }
+            return cand;
         }
         return null;
     }

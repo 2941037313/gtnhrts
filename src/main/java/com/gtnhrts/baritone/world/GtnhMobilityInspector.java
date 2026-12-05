@@ -1,17 +1,27 @@
 package com.gtnhrts.baritone.world;
 
+import com.gtnhrts.baritone.pathing.MobilityMath;
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockDoor;
+import net.minecraft.block.BlockFence;
+import net.minecraft.block.BlockFenceGate;
+import net.minecraft.block.BlockWall;
+import net.minecraft.block.material.Material;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.init.Blocks;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.world.World;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Inspects GTNH 2.9.0 player equipment &amp; world mobility blocks for Baritone pathfinding (Item 7):
@@ -28,6 +38,43 @@ public final class GtnhMobilityInspector {
     private static volatile boolean abReflectionChecked;
     private static volatile Method abGetWearingCopterMethod;
     private static volatile Method abGetWearingJetpackMethod;
+
+    private static final class CachedItemDesc {
+        final String baseUnloc;
+        final String lowerPrefix;
+
+        CachedItemDesc(String baseUnloc, String lowerPrefix) {
+            this.baseUnloc = baseUnloc;
+            this.lowerPrefix = lowerPrefix;
+        }
+    }
+
+    private static final class CachedMobilitySnapshot {
+        final WeakReference<EntityPlayerSP> playerRef;
+        final int tickExisted;
+        final boolean inWater;
+        final boolean allowFlyCap;
+        final Item bootsItem;
+        final Item legsItem;
+        final Item chestItem;
+        final MobilityProfile profile;
+
+        CachedMobilitySnapshot(EntityPlayerSP player, boolean inWater, boolean allowFlyCap,
+                               Item bootsItem, Item legsItem, Item chestItem,
+                               MobilityProfile profile) {
+            this.playerRef = new WeakReference<>(player);
+            this.tickExisted = player.ticksExisted;
+            this.inWater = inWater;
+            this.allowFlyCap = allowFlyCap;
+            this.bootsItem = bootsItem;
+            this.legsItem = legsItem;
+            this.chestItem = chestItem;
+            this.profile = profile;
+        }
+    }
+
+    private static final ConcurrentHashMap<Item, CachedItemDesc> ITEM_DESC_CACHE = new ConcurrentHashMap<>(128);
+    private static volatile CachedMobilitySnapshot cachedSnapshot;
 
     public static final class MobilityProfile {
         public final boolean canFlyOrJetpack;
@@ -83,8 +130,35 @@ public final class GtnhMobilityInspector {
         if (player == null) {
             return new MobilityProfile(false, false, false, false, false, false, false, false, false, 1.0D);
         }
-        boolean creativeFly = player.capabilities != null
+        boolean allowFlyCap = player.capabilities != null
                 && (player.capabilities.allowFlying || player.capabilities.isFlying);
+        boolean inWater = player.isInWater();
+        Item bootsItem = null;
+        Item legsItem = null;
+        Item chestItem = null;
+        if (player.inventory != null && player.inventory.armorInventory != null) {
+            ItemStack b0 = player.inventory.armorInventory[0];
+            ItemStack l1 = player.inventory.armorInventory[1];
+            ItemStack c2 = player.inventory.armorInventory[2];
+            bootsItem = b0 != null ? b0.getItem() : null;
+            legsItem = l1 != null ? l1.getItem() : null;
+            chestItem = c2 != null ? c2.getItem() : null;
+        }
+
+        CachedMobilitySnapshot snap = cachedSnapshot;
+        if (snap != null
+                && snap.playerRef.get() == player
+                && player.ticksExisted >= snap.tickExisted
+                && (player.ticksExisted - snap.tickExisted) < 4
+                && snap.inWater == inWater
+                && snap.allowFlyCap == allowFlyCap
+                && snap.bootsItem == bootsItem
+                && snap.legsItem == legsItem
+                && snap.chestItem == chestItem) {
+            return snap.profile;
+        }
+
+        boolean creativeFly = allowFlyCap;
         boolean jetpackFly = false;
         boolean copterPack = false;
         boolean hoverMode = false;
@@ -110,7 +184,7 @@ public final class GtnhMobilityInspector {
         // 1. Adventure Backpack wearables (stored in ExtendedPlayer wearable slot, NOT armorInventory[2]!):
         //    both Helicopter Pack (CopterPack) and Coal/Steam Jetpack (CoalJetpack)
         ItemStack wearingCopter = getAdventureBackpackWearable(player, true);
-        if (wearingCopter != null && !player.isInWater()) {
+        if (wearingCopter != null && !inWater) {
             CopterState cs = inspectCopterStack(wearingCopter);
             if (cs.active && cs.fuelAmount > 0) {
                 jetpackFly = true;
@@ -120,7 +194,7 @@ public final class GtnhMobilityInspector {
             }
         }
         ItemStack wearingCoalJetpack = getAdventureBackpackWearable(player, false);
-        if (wearingCoalJetpack != null && !player.isInWater()) {
+        if (wearingCoalJetpack != null && !inWater) {
             CopterState js = inspectCoalJetpackStack(wearingCoalJetpack);
             if (js.active && js.fuelAmount > 0) {
                 jetpackFly = true;
@@ -129,11 +203,11 @@ public final class GtnhMobilityInspector {
         }
 
         // 2. Standard Armor Slots (Chestplate, Leggings, Boots)
+        boolean isCreativeMode = player.capabilities != null && player.capabilities.isCreativeMode;
         if (player.inventory != null && player.inventory.armorInventory != null) {
             ItemStack chest = player.inventory.armorInventory[2];
             if (chest != null && chest.getItem() != null) {
-                com.gtnhrts.baritone.pathing.MobilityMath.ChestFlightState cfs = inspectChestplateFlight(chest, player.isInWater(),
-                        player.capabilities != null && player.capabilities.isCreativeMode);
+                MobilityMath.ChestFlightState cfs = inspectChestplateFlight(chest, inWater, isCreativeMode, allowFlyCap);
                 if (cfs.canFly) {
                     if (cfs.creativeLike) {
                         creativeFly = true;
@@ -148,8 +222,7 @@ public final class GtnhMobilityInspector {
 
             // Leggings (slot 1): Quantum Leggings sprint boost (requires EU charge!)
             ItemStack legs = player.inventory.armorInventory[1];
-            if (isSpeedLeggings(legs) && hasUsableElectricChargeOrNonElectric(legs,
-                    player.capabilities != null && player.capabilities.isCreativeMode)) {
+            if (isSpeedLeggings(legs) && hasUsableElectricChargeOrNonElectric(legs, isCreativeMode)) {
                 speedLeggings = true;
                 speedMult = Math.max(speedMult, 2.2D);
             }
@@ -157,8 +230,7 @@ public final class GtnhMobilityInspector {
             // Boots (slot 0): Quantum Boots, Boots of the Traveller, Long Fall Boots, Slime Boots
             ItemStack boots = player.inventory.armorInventory[0];
             if (boots != null && boots.getItem() != null) {
-                boolean powered = hasUsableElectricChargeOrNonElectric(boots,
-                        player.capabilities != null && player.capabilities.isCreativeMode);
+                boolean powered = hasUsableElectricChargeOrNonElectric(boots, isCreativeMode);
                 if (powered && isStepAssistBoots(boots)) {
                     stepAssist = true;
                     speedMult = Math.max(speedMult, 1.35D);
@@ -173,8 +245,10 @@ public final class GtnhMobilityInspector {
         }
 
         boolean canFly = creativeFly || jetpackFly;
-        return new MobilityProfile(canFly, creativeFly, jetpackFly, copterPack, hoverMode,
+        MobilityProfile profile = new MobilityProfile(canFly, creativeFly, jetpackFly, copterPack, hoverMode,
                 stepAssist, fallImmune, speedLeggings, highJumpBoots, speedMult);
+        cachedSnapshot = new CachedMobilitySnapshot(player, inWater, allowFlyCap, bootsItem, legsItem, chestItem, profile);
+        return profile;
     }
 
     public static final class CopterState {
@@ -189,7 +263,10 @@ public final class GtnhMobilityInspector {
         }
     }
 
-    private static com.gtnhrts.baritone.pathing.MobilityMath.ChestFlightState inspectChestplateFlight(ItemStack stack, boolean inWater, boolean creativeMode) {
+    private static MobilityMath.ChestFlightState inspectChestplateFlight(ItemStack stack,
+                                                                         boolean inWater,
+                                                                         boolean creativeMode,
+                                                                         boolean allowFlying) {
         String combined = describeItem(stack);
         NBTTagCompound tag = stack.getTagCompound();
         boolean hasNbt = tag != null;
@@ -200,9 +277,9 @@ public final class GtnhMobilityInspector {
         double charge = readElectricCharge(stack);
         CopterState cs = inspectCopterStack(stack);
         int copterStatus = cs.active ? (cs.hoverMode ? 2 : 1) : 0;
-        return com.gtnhrts.baritone.pathing.MobilityMath.classifyFlightDescriptor(
+        return MobilityMath.classifyFlightDescriptor(
                 combined, hasNbt, isFlyActive, isHoverActive,
-                ic2Jetpack, ic2Hover, copterStatus, cs.fuelAmount, charge, inWater, creativeMode);
+                ic2Jetpack, ic2Hover, copterStatus, cs.fuelAmount, charge, inWater, creativeMode, allowFlying);
     }
 
     private static CopterState inspectCopterStack(ItemStack stack) {
@@ -216,6 +293,8 @@ public final class GtnhMobilityInspector {
         if (wearable.hasKey("fuelTank")) {
             NBTTagCompound tank = wearable.getCompoundTag("fuelTank");
             fuel = tank.getInteger("Amount");
+        } else if (root.hasKey("Fluid", 10)) {
+            fuel = root.getCompoundTag("Fluid").getInteger("Amount");
         }
         return new CopterState(status != 0, status == 2, fuel);
     }
@@ -263,7 +342,7 @@ public final class GtnhMobilityInspector {
         double d = tag.getDouble("charge");
         double i = tag.getInteger("charge");
         double e = tag.getFloat("electricity"); // GalaxySpace / Galacticraft electric armor
-        double rf = tag.getInteger("Energy");   // Draconic / EnderIO RF armor
+        double rf = tag.getInteger("Energy");   // Draconic / EnderIO / SimplyJetpacks RF armor
         return Math.max(Math.max(d, i), Math.max(e, rf));
     }
 
@@ -286,6 +365,7 @@ public final class GtnhMobilityInspector {
         }
         return combined.contains("jetpack")
                 || combined.contains("spacesuitjetplate")
+                || combined.contains("spacesuit_jetplate")
                 || combined.contains("copter")
                 || combined.contains("helicopter")
                 || combined.contains("gravichest")
@@ -371,29 +451,76 @@ public final class GtnhMobilityInspector {
         return unloc != null && unloc.toLowerCase(Locale.ROOT).contains("openblocks.elevator");
     }
 
-    /** Scans vertically from an elevator at (x, elevY, z) for a matching-color elevator within OpenBlocks' 20-block range. */
+    /**
+     * Scans vertically from an elevator at {@code (x, elevY, z)} for a matching-color elevator within OpenBlocks'
+     * 20-block range, enforcing {@code <= 4} intervening solid blocks and passable headspace at {@code ty + 1} &amp; {@code ty + 2}.
+     */
     public static int findMatchingElevatorY(World world, int x, int elevY, int z, boolean up) {
         if (world == null) return -1;
-        Block base = world.getBlock(x, elevY, z);
-        if (!isElevatorBlock(base)) return -1;
-        int baseMeta = world.getBlockMetadata(x, elevY, z);
-        int dir = up ? 1 : -1;
-        for (int dist = 2; dist <= 20; dist++) {
-            int ty = elevY + dir * dist;
-            if (ty < 1 || ty > 252) break;
-            Block cand = world.getBlock(x, ty, z);
-            if (isElevatorBlock(cand) && world.getBlockMetadata(x, ty, z) == baseMeta) {
-                return ty;
+        return MobilityMath.findMatchingElevatorY(elevY, up, new MobilityMath.ElevatorColumnView() {
+            @Override
+            public boolean isElevator(int y) {
+                return isElevatorBlock(world.getBlock(x, y, z));
             }
+
+            @Override
+            public int getMeta(int y) {
+                return world.getBlockMetadata(x, y, z);
+            }
+
+            @Override
+            public boolean isPassableHeadspace(int y) {
+                return isPassableElevatorSpace(world, x, y, z);
+            }
+
+            @Override
+            public boolean isSolidObstruction(int y) {
+                Block b = world.getBlock(x, y, z);
+                return b != null && b != Blocks.air && b.getMaterial() != null && b.getMaterial().blocksMovement();
+            }
+        });
+    }
+
+    private static boolean isPassableElevatorSpace(World world, int x, int y, int z) {
+        if (y < 0 || y >= 256 || !world.blockExists(x, y, z)) return false;
+        Block b = world.getBlock(x, y, z);
+        if (b == null || b == Blocks.air) return true;
+        Material m = b.getMaterial();
+        if (m == Material.lava || m == Material.fire || m == Material.portal
+                || b == Blocks.cactus || b == Blocks.web) {
+            return false;
         }
-        return -1;
+        if (b instanceof BlockFence || b instanceof BlockWall) return false;
+        if (b instanceof BlockFenceGate) return true;
+        if (b instanceof BlockDoor) {
+            return b != Blocks.iron_door && m != Material.iron;
+        }
+        if (m == Material.carpet || b == Blocks.snow_layer) {
+            return world.getBlockMetadata(x, y, z) <= 2;
+        }
+        return m == null || !m.blocksMovement();
     }
 
     private static String describeItem(ItemStack stack) {
         Item item = stack.getItem();
-        String cls = item.getClass().getName();
-        String reg = String.valueOf(Item.itemRegistry.getNameForObject(item));
-        String unloc = item.getUnlocalizedName(stack);
-        return (cls + " " + reg + " " + (unloc != null ? unloc : "")).toLowerCase(Locale.ROOT);
+        if (item == null) return "";
+        CachedItemDesc cached = ITEM_DESC_CACHE.computeIfAbsent(item, it -> {
+            String cls = it.getClass().getName();
+            String reg = String.valueOf(Item.itemRegistry.getNameForObject(it));
+            String baseUnloc = null;
+            try {
+                baseUnloc = it.getUnlocalizedName();
+            } catch (Throwable ignored) {}
+            String lower = (cls + " " + reg + " " + (baseUnloc != null ? baseUnloc : "")).toLowerCase(Locale.ROOT);
+            return new CachedItemDesc(baseUnloc, lower);
+        });
+        String stackUnloc = null;
+        try {
+            stackUnloc = item.getUnlocalizedName(stack);
+        } catch (Throwable ignored) {}
+        if (stackUnloc == null || stackUnloc.isEmpty() || Objects.equals(stackUnloc, cached.baseUnloc)) {
+            return cached.lowerPrefix;
+        }
+        return cached.lowerPrefix + " " + stackUnloc.toLowerCase(Locale.ROOT);
     }
 }

@@ -98,6 +98,24 @@ public final class LiquidOverlays {
             if (next > MAX_QTY) return MAX_QTY;
             return (int) next;
         }
+
+        /** Plain Enter/NumpadEnter starts or enqueues immediately; Shift+Enter adds to queue without starting. */
+        public static boolean shouldStartImmediatelyOnEnter(boolean shiftDown) {
+            return !shiftDown;
+        }
+
+        /** Mouse wheel delta per notch in Quantity Picker: ±1 normal, ±8 with Shift, ±64 with Ctrl. */
+        public static int wheelStepDelta(int wheelDelta, boolean shiftDown, boolean ctrlDown) {
+            if (wheelDelta == 0) return 0;
+            int dir = wheelDelta > 0 ? 1 : -1;
+            int notches = LiquidWidgets.computeWheelNotches(wheelDelta);
+            int unit = ctrlDown ? 64 : (shiftDown ? 8 : 1);
+            return dir * notches * unit;
+        }
+
+        public static int stepQuantityByWheel(String raw, int wheelDelta, boolean shiftDown, boolean ctrlDown) {
+            return stepQuantity(raw, wheelStepDelta(wheelDelta, shiftDown, ctrlDown));
+        }
     }
 
     private Sheet activeSheet = Sheet.NONE;
@@ -213,18 +231,52 @@ public final class LiquidOverlays {
         this.activeSheet = Sheet.NONE;
     }
 
+    /** Headless-safe opener for unit tests (zero ItemStack / Minecraft / LWJGL class loading). */
+    public void openQuantityPickerHeadless(LiquidWidgets ui, ItemKey key, String pinnedMachineId) {
+        if (key == null) return;
+        this.qtyKey = key;
+        this.qtyStackRaw = null;
+        this.qtyDisplayName = key.displayName != null ? key.displayName : key.registryId;
+        this.qtyPinnedMachineId = pinnedMachineId != null ? pinnedMachineId.trim() : "";
+        this.qtyOnMutated = null;
+        this.qtyAvailableStock = 0;
+        if (ui != null) {
+            ui.closePopup();
+            this.qtyInput = ui.registerInput("overlay_qty_input", "1", "输入数量 (1-9999)", 8);
+            this.qtyInput.value = "1";
+            this.qtyInput.allSelected = true;
+            ui.setFocusedInputId(this.qtyInput.id);
+        }
+        open(Sheet.QUANTITY_PICKER);
+    }
+
+    public String getQuantityInputValue() {
+        return qtyInput != null ? qtyInput.value : "";
+    }
+
     /**
      * Handles all keyboard input exclusively while the Quantity Picker modal is open so NEI shortcuts,
      * camera keys, and hotbar slots never conflict. Returns {@code true} whenever consumed.
      */
     public boolean handleKeyTyped(LiquidWidgets ui, char typedChar, int keyCode, Consumer<String> toast) {
+        boolean shiftDown = false;
+        boolean ctrlDown = false;
+        try {
+            shiftDown = GuiScreen.isShiftKeyDown();
+            ctrlDown = GuiScreen.isCtrlKeyDown();
+        } catch (Throwable ignored) {}
+        return handleKeyTyped(ui, typedChar, keyCode, shiftDown, ctrlDown, toast);
+    }
+
+    public boolean handleKeyTyped(LiquidWidgets ui, char typedChar, int keyCode,
+                                  boolean shiftDown, boolean ctrlDown, Consumer<String> toast) {
         if (activeSheet != Sheet.QUANTITY_PICKER) return false;
         if (keyCode == Keyboard.KEY_ESCAPE) {
             close(ui);
             return true;
         }
         if (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
-            confirmQuantityPicker(ui, false, toast);
+            confirmQuantityPicker(ui, QuantityMath.shouldStartImmediatelyOnEnter(shiftDown), toast);
             return true;
         }
         if (qtyInput == null) {
@@ -242,12 +294,6 @@ public final class LiquidOverlays {
             }
             return true;
         }
-        boolean shiftDown = false;
-        boolean ctrlDown = false;
-        try {
-            shiftDown = GuiScreen.isShiftKeyDown();
-            ctrlDown = GuiScreen.isCtrlKeyDown();
-        } catch (Throwable ignored) {}
         if ((ctrlDown && keyCode == Keyboard.KEY_A) || typedChar == 1) {
             qtyInput.allSelected = !qtyInput.value.isEmpty();
             return true;
@@ -264,13 +310,13 @@ public final class LiquidOverlays {
             return true;
         }
         if (keyCode == Keyboard.KEY_UP || keyCode == Keyboard.KEY_ADD || typedChar == '+') {
-            int step = shiftDown ? 16 : 1;
+            int step = ctrlDown ? 64 : (shiftDown ? 16 : 1);
             qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, step));
             qtyInput.allSelected = false;
             return true;
         }
         if (keyCode == Keyboard.KEY_DOWN || keyCode == Keyboard.KEY_SUBTRACT || typedChar == '-') {
-            int step = shiftDown ? 16 : 1;
+            int step = ctrlDown ? 64 : (shiftDown ? 16 : 1);
             qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, -step));
             qtyInput.allSelected = false;
             return true;
@@ -374,7 +420,25 @@ public final class LiquidOverlays {
     }
 
     public void scroll(int wheelDelta) {
-        if (wheelDelta == 0 || activeSheet == Sheet.QUANTITY_PICKER) return;
+        boolean shiftDown = false;
+        boolean ctrlDown = false;
+        try {
+            shiftDown = GuiScreen.isShiftKeyDown();
+            ctrlDown = GuiScreen.isCtrlKeyDown();
+        } catch (Throwable ignored) {}
+        scroll(wheelDelta, shiftDown, ctrlDown);
+    }
+
+    public void scroll(int wheelDelta, boolean shiftDown, boolean ctrlDown) {
+        if (wheelDelta == 0) return;
+        if (activeSheet == Sheet.QUANTITY_PICKER) {
+            if (qtyInput != null) {
+                qtyInput.value = String.valueOf(
+                        QuantityMath.stepQuantityByWheel(qtyInput.value, wheelDelta, shiftDown, ctrlDown));
+                qtyInput.allSelected = false;
+            }
+            return;
+        }
         int step = wheelDelta > 0 ? -36 : 36;
         scrollPx = Math.max(0, Math.min(maxScrollPx, scrollPx + step));
     }
@@ -496,7 +560,7 @@ public final class LiquidOverlays {
         int innerW = sw - pad * 2;
         String title = hasPin ? "选择生产数量 · 已锁定配方" : "选择生产数量";
         fTitle.draw(fTitle.trim(title, innerW - 36), sx + pad, sy + 16, pal.ink);
-        fSub.draw(fSub.trim("输入数字或点击快捷数量 · Enter 加入队列 · Esc 取消", innerW - 36), sx + pad, sy + 37, pal.muted);
+        fSub.draw(fSub.trim("滚轮调数 (±1 / Shift±8 / Ctrl±64) · Enter 立即合成 · Shift+Enter 仅入队", innerW - 36), sx + pad, sy + 37, pal.muted);
         ui.drawIconButton(sx + sw - 42, sy + 15, 28, 28, RtsIcons.Icon.CLOSE, "text", mx, my, new Runnable() {
             @Override public void run() { close(ui); }
         });
@@ -534,7 +598,7 @@ public final class LiquidOverlays {
             @Override
             public void run() {
                 if (qtyInput == null) return;
-                int delta = GuiScreen.isShiftKeyDown() ? -16 : -1;
+                int delta = GuiScreen.isCtrlKeyDown() ? -64 : (GuiScreen.isShiftKeyDown() ? -8 : -1);
                 qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, delta));
                 qtyInput.allSelected = false;
                 ui.setFocusedInputId(qtyInput.id);
@@ -550,7 +614,12 @@ public final class LiquidOverlays {
         });
         if (qtyInput != null) {
             qtyInput.onEnter = new Runnable() {
-                @Override public void run() { confirmQuantityPicker(ui, false, toast); }
+                @Override
+                public void run() {
+                    boolean shift = false;
+                    try { shift = GuiScreen.isShiftKeyDown(); } catch (Throwable ignored) {}
+                    confirmQuantityPicker(ui, QuantityMath.shouldStartImmediatelyOnEnter(shift), toast);
+                }
             };
             ui.drawTextInputWithIcon(qtyInput, sx + pad + stepBtnW + inGap, inY, inW, 36, RtsIcons.Icon.CRAFTING);
         }
@@ -558,7 +627,7 @@ public final class LiquidOverlays {
             @Override
             public void run() {
                 if (qtyInput == null) return;
-                int delta = GuiScreen.isShiftKeyDown() ? 16 : 1;
+                int delta = GuiScreen.isCtrlKeyDown() ? 64 : (GuiScreen.isShiftKeyDown() ? 8 : 1);
                 qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, delta));
                 qtyInput.allSelected = false;
                 ui.setFocusedInputId(qtyInput.id);
@@ -597,21 +666,22 @@ public final class LiquidOverlays {
             cx += wThis + chipGap;
         }
 
-        // 4. Footer Actions: 加入生产队列 (Enter) | 立即合成 / 追加排队 | 取消 (Esc)
+        // 4. Footer Actions: 立即合成 / 追加排队 (Enter) | 仅入队列 (Shift+Enter) | 取消 (Esc)
         int btnY = sy + sh - 52;
         int bGap = 8;
-        int cancelW = 92;
-        int craftNowW = 108;
-        int addQueueW = Math.max(140, innerW - cancelW - craftNowW - bGap * 2);
-        String craftBtnLabel = com.gtnhrts.execution.TaskManager.get().isAutoControlActive() ? "追加排队" : "立即合成";
-        ui.drawIconTextButton(sx + pad, btnY, addQueueW, 34, RtsIcons.Icon.PLUS, "加入生产队列 (Enter)", "primary", mx, my, new Runnable() {
-            @Override public void run() { confirmQuantityPicker(ui, false, toast); }
-        }, null);
-        ui.drawIconTextButton(sx + pad + addQueueW + bGap, btnY, craftNowW, 34, RtsIcons.Icon.PLAY, craftBtnLabel, "on", mx, my, new Runnable() {
+        int cancelW = 88;
+        int queueOnlyW = 98;
+        int craftNowW = Math.max(124, innerW - cancelW - queueOnlyW - bGap * 2);
+        String craftBtnLabel = com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
+                ? "追加排队 (Enter)" : "立即合成 (Enter)";
+        ui.drawIconTextButton(sx + pad, btnY, craftNowW, 34, RtsIcons.Icon.PLAY, craftBtnLabel, "primary", mx, my, new Runnable() {
             @Override public void run() { confirmQuantityPicker(ui, true, toast); }
         }, null);
-        ui.drawIconTextButton(sx + pad + addQueueW + bGap + craftNowW + bGap, btnY,
-                Math.max(70, (sx + pad + innerW) - (sx + pad + addQueueW + bGap + craftNowW + bGap)),
+        ui.drawIconTextButton(sx + pad + craftNowW + bGap, btnY, queueOnlyW, 34, RtsIcons.Icon.PLUS, "仅入队列", "ghost", mx, my, new Runnable() {
+            @Override public void run() { confirmQuantityPicker(ui, false, toast); }
+        }, null);
+        ui.drawIconTextButton(sx + pad + craftNowW + bGap + queueOnlyW + bGap, btnY,
+                Math.max(70, (sx + pad + innerW) - (sx + pad + craftNowW + bGap + queueOnlyW + bGap)),
                 34, RtsIcons.Icon.CLOSE, "取消 (Esc)", "ghost", mx, my, new Runnable() {
                     @Override public void run() { close(ui); }
                 }, null);

@@ -110,6 +110,9 @@ public final class ProductionJob {
     private boolean furnaceReadyNotified;
     private int furnaceWaitIdleTicks;
     private int consecutiveZeroFetchTicks;
+    private int stickyFetchStageIdx = -1;
+    private final Set<BlockPos3> currentSweepVisitedChests = new HashSet<>();
+    private int currentSweepStops;
     private BlockPos3 openCraftingStationPos;
     private State state = State.RUNNING;
     private String failureReason = "";
@@ -134,6 +137,436 @@ public final class ProductionJob {
 
         public static boolean isCookingComplete(boolean hasAnyStillWorking) {
             return !hasAnyStillWorking;
+        }
+    }
+
+    /**
+     * Pure-Java headless-testable multi-chest storage sweep &amp; pre-fetch budget policy.
+     * Eliminates {@code Drawer 1 -> Machine -> Drawer 2 -> Machine -> Drawer 3} cross-base ping-pong!
+     */
+    public static final class ShoppingSweepPolicy {
+        public static final double SWEEP_CLUSTER_RADIUS = 14.0D;
+        public static final int MAX_SWEEP_STOPS = 6;
+        public static final int MAX_SOLID_PREFETCH_CAP = 256;
+        public static final int MIN_FREE_SLOTS_FOR_SWEEP = MIN_FREE_SLOTS_AFTER_PREFETCH + 2;
+
+        private ShoppingSweepPolicy() {}
+
+        public static boolean canContinueSweep(int sweepStopsSoFar, int freeSlots, boolean carryingUnprotectedHotItem) {
+            return !carryingUnprotectedHotItem
+                    && sweepStopsSoFar < MAX_SWEEP_STOPS
+                    && freeSlots > MIN_FREE_SLOTS_FOR_SWEEP;
+        }
+
+        public static boolean isWithinSweepRange(BlockPos3 playerFeet, BlockPos3 storagePos) {
+            if (storagePos == null) return false;
+            if (WorldStation.isZeroWalkVirtualStorage(storagePos)) return true;
+            if (playerFeet == null) return false;
+            return com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, storagePos)
+                    <= SWEEP_CLUSTER_RADIUS * SWEEP_CLUSTER_RADIUS + 1.0E-6D;
+        }
+
+        public static BlockPos3 selectNextSweepChest(
+                List<StationRegistry.StorageSelector.FetchCandidate> candidates,
+                BlockPos3 playerFeet,
+                Set<BlockPos3> visitedChests,
+                int sweepStopsSoFar,
+                int freeSlots,
+                boolean carryingUnprotectedHotItem) {
+            if (!canContinueSweep(sweepStopsSoFar, freeSlots, carryingUnprotectedHotItem)) return null;
+            if (candidates == null || candidates.isEmpty()) return null;
+
+            List<StationRegistry.StorageSelector.FetchCandidate> withMandatory = new ArrayList<>();
+            List<StationRegistry.StorageSelector.FetchCandidate> upcomingOnly = new ArrayList<>();
+            for (StationRegistry.StorageSelector.FetchCandidate c : candidates) {
+                if (c == null || c.pos == null || c.availableQty <= 0) continue;
+                if (visitedChests != null && visitedChests.contains(c.pos)) continue;
+                if (!isWithinSweepRange(playerFeet, c.pos)) continue;
+                if (c.mandatoryMatches > 0) {
+                    withMandatory.add(c);
+                } else if (c.upcomingMatches > 0) {
+                    upcomingOnly.add(c);
+                }
+            }
+            if (!withMandatory.isEmpty()) {
+                return StationRegistry.StorageSelector.selectBestFetch(withMandatory, playerFeet);
+            }
+            if (upcomingOnly.isEmpty()) return null;
+
+            // Among upcoming-only chests in the storage cluster, pick zero-walk virtual first, else nearest (tie-breaking <= 3m by upcomingMatches)
+            for (StationRegistry.StorageSelector.FetchCandidate c : upcomingOnly) {
+                if (WorldStation.isZeroWalkVirtualStorage(c.pos)) {
+                    return c.pos;
+                }
+            }
+            double minDist = Double.MAX_VALUE;
+            for (StationRegistry.StorageSelector.FetchCandidate c : upcomingOnly) {
+                double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
+                if (d < minDist) minDist = d;
+            }
+            StationRegistry.StorageSelector.FetchCandidate best = null;
+            double bestDist = Double.MAX_VALUE;
+            for (StationRegistry.StorageSelector.FetchCandidate c : upcomingOnly) {
+                double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
+                if (d > minDist + StationRegistry.StorageSelector.LOCAL_CLUSTER_TOLERANCE + 1.0E-6D) continue;
+                boolean better = (best == null)
+                        || (c.upcomingMatches > best.upcomingMatches)
+                        || (c.upcomingMatches == best.upcomingMatches && d < bestDist - 1.0E-6D)
+                        || (c.upcomingMatches == best.upcomingMatches && Math.abs(d - bestDist) <= 1.0E-6D
+                                && c.availableQty > best.availableQty);
+                if (better) {
+                    best = c;
+                    bestDist = d;
+                }
+            }
+            return best != null ? best.pos : null;
+        }
+
+        /**
+         * Computes total item/fluid quantity to request from the current container, raising solid pre-fetch cap
+         * from {@code 64} to {@code Math.min(256, actualUpcomingDemand)} while clamping strictly within {@code extraSlotBudget}.
+         */
+        public static int computePreFetchQuantity(int alreadyHave, int alreadyPlanned, int totalUpcomingDemand,
+                                                  int availInChest, int maxStackSize, boolean isFluid,
+                                                  int extraSlotBudget) {
+            int safePlanned = Math.max(0, alreadyPlanned);
+            int remainingDemand = Math.max(0, totalUpcomingDemand - Math.max(0, alreadyHave));
+            int demandCap = isFluid
+                    ? Math.min(16000, remainingDemand)
+                    : Math.min(MAX_SOLID_PREFETCH_CAP, remainingDemand);
+            int desired = Math.min(Math.max(0, availInChest), Math.max(safePlanned, demandCap));
+            if (desired <= safePlanned) return safePlanned;
+
+            int unit = isFluid ? 1000 : 1;
+            int safeStack = isFluid ? 64 : Math.max(1, maxStackSize);
+            int itemsBefore = safePlanned > 0 ? (safePlanned + unit - 1) / unit : 0;
+            int slotsBefore = itemsBefore > 0 ? Math.max(1, (itemsBefore + safeStack - 1) / safeStack) : 0;
+            int maxAllowedSlots = slotsBefore + Math.max(0, extraSlotBudget);
+            if (maxAllowedSlots <= 0) return safePlanned;
+
+            int itemsDesired = (desired + unit - 1) / unit;
+            int slotsDesired = Math.max(1, (itemsDesired + safeStack - 1) / safeStack);
+            if (slotsDesired <= maxAllowedSlots) {
+                return desired;
+            }
+            int clamped = Math.min(desired, maxAllowedSlots * safeStack * unit);
+            return Math.max(safePlanned, clamped);
+        }
+    }
+
+    /**
+     * Pure-Java headless-testable ROI policy comparing inline wait ({@code Mode.FULL}) against round-trip walk
+     * + second GUI open ({@code Mode.LOAD_ONLY}), plus immediate adjacent collect preemption.
+     */
+    public static final class TravelAwareDispatchPolicy {
+        public static final int INLINE_STAY_MAX_TICKS = 65;
+        public static final int SOLO_INLINE_MAX_TICKS = 80;
+        public static final double ADJACENT_COLLECT_RADIUS = 5.5D;
+        public static final double SPRINT_BLOCKS_PER_TICK = 0.28D;
+        public static final int GUI_REOPEN_OVERHEAD_TICKS = 16;
+
+        private TravelAwareDispatchPolicy() {}
+
+        public static int estimateRoundTripWalkTicks(double oneWayBlocks) {
+            if (!Double.isFinite(oneWayBlocks)) return Integer.MAX_VALUE;
+            double walkEachWay = Math.max(0.0D, oneWayBlocks - 2.5D);
+            int walkTicks = (int) Math.ceil((2.0D * walkEachWay) / SPRINT_BLOCKS_PER_TICK);
+            return walkTicks + GUI_REOPEN_OVERHEAD_TICKS;
+        }
+
+        public static boolean shouldRunAsync(boolean isMultiblock,
+                                             boolean producesHotUnprotected,
+                                             boolean isChancedOutput,
+                                             boolean exceedsSingleLoadCapacity,
+                                             int estimatedDurationTicks,
+                                             boolean hasOtherWork,
+                                             double nearestOtherWorkDistBlocks) {
+            if (isMultiblock || producesHotUnprotected || isChancedOutput || exceedsSingleLoadCapacity) {
+                return true;
+            }
+            if (!hasOtherWork) {
+                return estimatedDurationTicks > SOLO_INLINE_MAX_TICKS;
+            }
+            if (estimatedDurationTicks > INLINE_STAY_MAX_TICKS) {
+                return true;
+            }
+            return estimatedDurationTicks > estimateRoundTripWalkTicks(nearestOtherWorkDistBlocks);
+        }
+
+        public static final double CHAIN_COLLECT_RADIUS = 10.0D;
+
+        public static boolean shouldPreemptWithAdjacentCollect(double collectDistBlocks, boolean machineStillWorking) {
+            return !machineStillWorking && collectDistBlocks <= ADJACENT_COLLECT_RADIUS;
+        }
+
+        public static boolean shouldChainReadyCollectBeforePending(boolean isReadyToCollectNow,
+                                                                   double collectDistBlocks,
+                                                                   double pendingStageDistBlocks) {
+            if (!isReadyToCollectNow || !Double.isFinite(collectDistBlocks)) {
+                return false;
+            }
+            if (collectDistBlocks <= CHAIN_COLLECT_RADIUS) {
+                return true;
+            }
+            return Double.isFinite(pendingStageDistBlocks)
+                    && collectDistBlocks * 2.0D < pendingStageDistBlocks;
+        }
+    }
+
+    /**
+     * Pure-Java headless-testable Tinkers' Smeltery parallel melt reactive-alloy guard.
+     * Prevents co-batching reactive pure metals (e.g. Copper + Tin -> Bronze, Cobalt + Ardite -> Manyullyn)
+     * unless ALL participating melt stages exclusively feed a {@code TIC_SMELTERY_ALLOY} stage for that exact alloy.
+     */
+    public static final class SmelteryMeltGuardPolicy {
+        private SmelteryMeltGuardPolicy() {}
+
+        public static String resolveAllowedAlloyForMelt(ProductionPlan plan,
+                                                        boolean[] completedStages,
+                                                        ProductionPlan.PlannedStage meltStage) {
+            if (plan == null || meltStage == null
+                    || meltStage.recipe.kind != com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT) {
+                return null;
+            }
+            String foundAlloy = null;
+            for (int i = 0; i < plan.stages.size(); i++) {
+                if (i == meltStage.stageIndex) continue;
+                if (completedStages != null && i < completedStages.length && completedStages[i]) continue;
+                ProductionPlan.PlannedStage cand = plan.stages.get(i);
+                if (!cand.dependsOn.contains(meltStage.stageIndex)) continue;
+                if (cand.recipe.kind != com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY) {
+                    return null;
+                }
+                String alloyFluid = cand.recipe.primaryOutput != null
+                        ? cand.recipe.primaryOutput.getSmelteryFluidName()
+                        : null;
+                if (alloyFluid == null || alloyFluid.isEmpty()) {
+                    return null;
+                }
+                if (foundAlloy == null) {
+                    foundAlloy = alloyFluid;
+                } else if (!foundAlloy.equalsIgnoreCase(alloyFluid)) {
+                    return null;
+                }
+            }
+            return foundAlloy;
+        }
+
+        public static boolean canCoBatchMeltStage(java.util.Collection<String> existingSmelteryAndBatchFluids,
+                                                  List<String> existingBatchStageFluids,
+                                                  List<String> existingBatchAllowedAlloys,
+                                                  String candidateFluid,
+                                                  String candidateAllowedAlloy) {
+            if (candidateFluid == null || candidateFluid.trim().isEmpty()) return false;
+            if (!com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+                    existingSmelteryAndBatchFluids, candidateFluid, null)) {
+                return true;
+            }
+            if (candidateAllowedAlloy == null || candidateAllowedAlloy.trim().isEmpty()) {
+                return false;
+            }
+            if (com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+                    existingSmelteryAndBatchFluids, candidateFluid, candidateAllowedAlloy)) {
+                return false;
+            }
+            if (existingBatchStageFluids != null && existingBatchAllowedAlloys != null) {
+                int n = Math.min(existingBatchStageFluids.size(), existingBatchAllowedAlloys.size());
+                for (int i = 0; i < n; i++) {
+                    String batchFluid = existingBatchStageFluids.get(i);
+                    if (batchFluid == null) continue;
+                    List<String> withoutBatchFluid = new ArrayList<>();
+                    if (existingSmelteryAndBatchFluids != null) {
+                        for (String f : existingSmelteryAndBatchFluids) {
+                            if (f != null && !f.equalsIgnoreCase(batchFluid)) {
+                                withoutBatchFluid.add(f);
+                            }
+                        }
+                    }
+                    boolean participates = !com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+                            withoutBatchFluid, candidateFluid, null);
+                    if (participates) {
+                        String batchAllowed = existingBatchAllowedAlloys.get(i);
+                        if (batchAllowed == null || !batchAllowed.equalsIgnoreCase(candidateAllowedAlloy)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+    }
+
+    public static boolean shouldPromoteIncompleteInlineMachineRun(ActiveMachineRun run) {
+        return run != null && !run.isComplete();
+    }
+
+    public static int computeMinFreeSlotsForCollect(int topUpInputSlotsNeeded, int catalystsLoadedCount) {
+        int safeTopUp = Math.max(0, topUpInputSlotsNeeded);
+        int safeCatalysts = Math.max(0, catalystsLoadedCount);
+        return Math.max(4 + safeCatalysts, safeTopUp + safeCatalysts + 2);
+    }
+
+    public static int computeNeededCauldronWaterLevels(int batches) {
+        return Math.max(1, (Math.max(1, batches) + 63) / 64);
+    }
+
+    public static int computeMinFreeSlotsForPendingStage(ProductionPlan.PlannedStage stage, int neededFetchSlots) {
+        int safeFetch = Math.max(0, neededFetchSlots);
+        int baseMin = Math.max(4, safeFetch + 2);
+        if (stage == null || stage.recipe == null || stage.recipe.primaryOutput == null) {
+            return baseMin;
+        }
+        if (stage.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.WATER_FILL
+                && !stage.recipe.primaryOutput.isFluid()
+                && !stage.recipe.primaryOutput.isSmelteryFluid()) {
+            int outMaxStack = Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(stage.recipe.primaryOutput));
+            int outCount = Math.max(1, stage.expectedOutputCount);
+            int outputSlots = Math.max(1, (outCount + outMaxStack - 1) / outMaxStack);
+            int extraExpansionSlots = (outMaxStack <= 1) ? Math.max(0, outCount - Math.max(1, safeFetch)) : 0;
+            int waterFillMin = Math.min(28, Math.max(outputSlots + 1, safeFetch + extraExpansionSlots + 1));
+            return Math.max(baseMin, waterFillMin);
+        }
+        return baseMin;
+    }
+
+    /**
+     * Resolves the true world coordinates visited when collecting from {@code run}:
+     * for {@code ProductionLine} runs, measures to {@code boundLine.outputPorts} (preferring matching output port,
+     * falling back to {@code boundLine.outputPorts.get(0).pos}) instead of {@code inputPorts.get(0).pos}!
+     */
+    public static BlockPos3 resolveCollectTargetPos(ActiveMachineRun run) {
+        if (run == null) return null;
+        if (run.boundLine != null && !run.boundLine.outputPorts.isEmpty()) {
+            if (run.stage != null && run.stage.recipe != null && run.stage.recipe.primaryOutput != null) {
+                List<com.gtnhrts.lines.ProductionLine.PortBinding> matched =
+                        run.boundLine.findOutputPortsFor(run.stage.recipe.primaryOutput);
+                if (matched != null && !matched.isEmpty() && matched.get(0).pos != null) {
+                    return matched.get(0).pos;
+                }
+            }
+            return run.boundLine.outputPorts.get(0).pos;
+        }
+        return run.assignedStation != null ? run.assignedStation.pos : null;
+    }
+
+    public static double computeCollectDistanceBlocks(ActiveMachineRun run, BlockPos3 fromPos) {
+        BlockPos3 targetPos = resolveCollectTargetPos(run);
+        if (targetPos == null) return Double.POSITIVE_INFINITY;
+        if (WorldStation.isZeroWalkVirtualStorage(targetPos)) return 0.0D;
+        if (fromPos == null || WorldStation.isZeroWalkVirtualStorage(fromPos)) return 0.0D;
+        return Math.sqrt(targetPos.distSq(fromPos));
+    }
+
+    /**
+     * Pure-Java headless-testable live nearest-station selector for non-machine stages
+     * ({@code CRAFTING_STATION}, {@code CAULDRON}, {@code WATER_SOURCE}, {@code TIC_*}).
+     */
+    public static final class StationSelectionPolicy {
+        public static final double TIC_CRAFTING_STATION_PREF_MARGIN = 8.0D;
+
+        private StationSelectionPolicy() {}
+
+        public static WorldStation selectNearestNonMachineStation(List<WorldStation> candidates,
+                                                                  ProductionPlan.PlannedStage stage,
+                                                                  BlockPos3 feet,
+                                                                  BlockPos3 openCraftingPos,
+                                                                  Set<BlockPos3> occupiedPositions) {
+            if (stage == null) return null;
+            if (stage.recipe.isCraftingRecipe()) {
+                // 1. If a Crafting Station GUI is ALREADY open on screen, reuse it immediately (0 walk, 0 GUI reopen)!
+                if (openCraftingPos != null
+                        && (occupiedPositions == null || !occupiedPositions.contains(openCraftingPos))) {
+                    if (candidates != null) {
+                        for (WorldStation cand : candidates) {
+                            if (cand != null && cand.type == StationType.CRAFTING_STATION
+                                    && openCraftingPos.equals(cand.pos)
+                                    && cand.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
+                                            stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) {
+                                return cand;
+                            }
+                        }
+                    }
+                    if (stage.station != null && openCraftingPos.equals(stage.station.pos)) {
+                        return stage.station;
+                    }
+                }
+                // 2. Pure 2x2 inventory craft with no open Crafting Station -> stay null (0-walk hand-craft)
+                if (stage.station == null) {
+                    return null;
+                }
+                // 3. Pick nearest active Crafting Station to live feet, preferring Tinkers' Crafting Station ONLY within <= 8m of nearest workbench!
+                WorldStation bestAny = null;
+                double bestAnyDist = Double.MAX_VALUE;
+                WorldStation bestTic = null;
+                double bestTicDist = Double.MAX_VALUE;
+                if (candidates != null) {
+                    for (WorldStation cand : candidates) {
+                        if (cand == null || cand.type != StationType.CRAFTING_STATION) continue;
+                        if (occupiedPositions != null && occupiedPositions.contains(cand.pos)) continue;
+                        if (!cand.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
+                                stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) {
+                            continue;
+                        }
+                        double d = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0D;
+                        if (d < bestAnyDist - 1.0E-6D
+                                || (Math.abs(d - bestAnyDist) <= 1.0E-6D
+                                        && cand.isTinkersCraftingStation()
+                                        && (bestAny == null || !bestAny.isTinkersCraftingStation()))) {
+                            bestAny = cand;
+                            bestAnyDist = d;
+                        }
+                        if (cand.isTinkersCraftingStation() && d < bestTicDist - 1.0E-6D) {
+                            bestTic = cand;
+                            bestTicDist = d;
+                        }
+                    }
+                }
+                if (bestTic != null && bestAny != null
+                        && bestTicDist <= bestAnyDist + TIC_CRAFTING_STATION_PREF_MARGIN + 1.0E-6D) {
+                    return bestTic;
+                }
+                if (bestAny != null) {
+                    return bestAny;
+                }
+                return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;
+            }
+
+            if (stage.station == null) return null;
+            com.gtnhrts.recipe.RecipeStep.Kind kind = stage.recipe.kind;
+            // Smeltery controller fluid state & Production Lines are bound to their specific controller/line
+            if (kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT
+                    || kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY
+                    || kind == com.gtnhrts.recipe.RecipeStep.Kind.CHISEL
+                    || stage.recipe.isProductionLineRecipe()) {
+                return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;
+            }
+
+            boolean isCasting = (kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_TABLE
+                    || kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_BASIN);
+            BlockPos3 reqSmeltery = isCasting ? stage.station.getLinkedSmelteryPos() : null;
+
+            WorldStation best = null;
+            double bestDist = Double.MAX_VALUE;
+            if (candidates != null) {
+                for (WorldStation cand : candidates) {
+                    if (cand == null) continue;
+                    if (occupiedPositions != null && occupiedPositions.contains(cand.pos)) continue;
+                    if (!cand.supportsMachine(stage.recipe.machineId, stage.recipe.minTier,
+                            stage.recipe.requiredHeat, stage.recipe.requiresCleanroom)) {
+                        continue;
+                    }
+                    if (isCasting && !java.util.Objects.equals(cand.getLinkedSmelteryPos(), reqSmeltery)) {
+                        continue;
+                    }
+                    double d = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0D;
+                    if (d < bestDist - 1.0E-6D) {
+                        bestDist = d;
+                        best = cand;
+                    }
+                }
+            }
+            if (best != null) return best;
+            return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;
         }
     }
 
@@ -162,6 +595,12 @@ public final class ProductionJob {
         return furnaceSuspended && furnaceReadyNotified;
     }
 
+    /** Updates furnace background-suspend flags (headless-safe for state &amp; HUD verification). */
+    public void setFurnaceSuspendedState(boolean suspended, boolean readyNotified) {
+        this.furnaceSuspended = suspended;
+        this.furnaceReadyNotified = suspended && readyNotified;
+    }
+
     /** Pauses active movement/GUI actions without discarding progress or in-flight furnaces (Bug #15). */
     public void pauseByUser(Minecraft mc) {
         if (state != State.RUNNING) return;
@@ -173,9 +612,14 @@ public final class ProductionJob {
             activeStepIsLoad = false;
             activeStepIsCollect = false;
         }
+        currentSweepVisitedChests.clear();
+        currentSweepStops = 0;
+        stickyFetchStageIdx = -1;
         closeOpenCraftingStationIfAny(mc);
         highlightedTarget = null;
-        com.gtnhrts.baritone.BaritoneEngine.get().cancel();
+        try {
+            com.gtnhrts.baritone.BaritoneEngine.get().cancel();
+        } catch (Throwable ignored) {}
     }
 
     /** Resumes from either F6 user-pause or furnace-smelting background suspend (Bug #15). */
@@ -185,6 +629,8 @@ public final class ProductionJob {
         furnaceReadyNotified = false;
         furnaceWaitIdleTicks = 0;
         consecutiveZeroFetchTicks = 0;
+        currentSweepVisitedChests.clear();
+        currentSweepStops = 0;
     }
 
     public ProductionJob(ProductionPlan plan) {
@@ -249,6 +695,14 @@ public final class ProductionJob {
         return highlightedTarget;
     }
 
+    private static String safeStopKeyLabel() {
+        try {
+            String lbl = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
+            if (lbl != null && !lbl.isEmpty()) return lbl;
+        } catch (Throwable ignored) {}
+        return "P";
+    }
+
     public String getCurrentStepText() {
         if (state == State.COMPLETED) {
             return RtsI18n.trf("gtnhrts.job.completed", "Completed: %dx %s", plan.targetCount, plan.target.displayName);
@@ -259,6 +713,22 @@ public final class ProductionJob {
         if (state == State.CANCELED) {
             return RtsI18n.tr("gtnhrts.job.canceled", "Canceled");
         }
+        if (userPaused) {
+            return "已暂停 · 按 [" + safeStopKeyLabel() + "] 继续";
+        }
+        if (furnaceSuspended) {
+            String keyLbl = safeStopKeyLabel();
+            if (furnaceReadyNotified) {
+                return "烧制已完成 · 按 [" + keyLbl + "] 继续收集";
+            }
+            long maxRemTicks = 0L;
+            for (ActiveMachineRun r : runningStages.values()) {
+                long rem = r.estimateRemainingTicks(jobTick);
+                if (rem > maxRemTicks) maxRemTicks = rem;
+            }
+            long secs = Math.max(1L, (maxRemTicks + 19L) / 20L);
+            return "熔炉烧制挂起中（约 " + secs + " 秒）· 按 [" + keyLbl + "] 继续";
+        }
         if (activeStep != null) {
             return activeStep.getStatusText();
         }
@@ -267,7 +737,8 @@ public final class ProductionJob {
             int shown = 0;
             for (ActiveMachineRun r : runningStages.values()) {
                 if (shown > 0) sb.append(", ");
-                sb.append(r.stage.station != null ? r.stage.station.displayName : "#" + (r.stage.stageIndex + 1));
+                WorldStation ws = r.assignedStation != null ? r.assignedStation : r.stage.station;
+                sb.append(ws != null ? ws.displayName : "#" + (r.stage.stageIndex + 1));
                 if (++shown >= 3) break;
             }
             return sb.toString();
@@ -507,13 +978,29 @@ public final class ProductionJob {
 
         if (finished instanceof StorageFetchAction) {
             StorageFetchAction fetchDone = (StorageFetchAction) finished;
+            if (fetchDone.getChestPos() != null) {
+                currentSweepVisitedChests.add(fetchDone.getChestPos());
+            }
             if (fetchDone.getTotalFetchedCount() > 0) {
                 fullDepositChests.remove(fetchDone.getChestPos());
                 consecutiveZeroFetchTicks = 0;
             } else {
                 consecutiveZeroFetchTicks++;
+                if (consecutiveZeroFetchTicks >= 2) {
+                    stickyFetchStageIdx = -1;
+                }
             }
-            return; // Auxiliary chest trip complete; immediately resume dispatching
+            // Multi-chest storage sweep: immediately chain nearby readable chests/drawers (<= 14m or zero-walk virtual)
+            // holding remaining mandatory or upcoming inputs/tools/UFCs BEFORE walking across the base to machines!
+            StorageFetchAction chainedSweep = tryCreateChainedSweepFetch(mc);
+            if (chainedSweep != null) {
+                currentSweepStops++;
+                startStep(chainedSweep, -1, false, false, chainedSweep.getChestPos());
+                return;
+            }
+            currentSweepVisitedChests.clear();
+            currentSweepStops = 0;
+            return;
         }
         if (finished instanceof FluidDisposeAction) {
             FluidDisposeAction disp = (FluidDisposeAction) finished;
@@ -597,6 +1084,20 @@ public final class ProductionJob {
                 }
             }
         } else if (idx >= 0) {
+            if (finished instanceof MachineProcessAction) {
+                ActiveMachineRun mpRun = ((MachineProcessAction) finished).getRun();
+                if (shouldPromoteIncompleteInlineMachineRun(mpRun)) {
+                    mpRun.lastVisitTick = jobTick;
+                    runningStages.put(idx, mpRun);
+                    GtnhRtsMod.LOG.info("[ParallelJob] Mode.FULL stage #{} returned incomplete ({}/{}) -> promoted to runningStages",
+                            idx + 1, mpRun.collectedOutput, mpRun.stage.expectedOutputCount);
+                    if (mpRun.chancedShortfall) {
+                        handleChancedShortfall(mc, mpRun);
+                        if (state == State.FAILED) return;
+                    }
+                    return;
+                }
+            }
             // Inline CraftStationAction or Mode.FULL singleblock finished completely
             markStageCompleted(idx);
         }
@@ -610,6 +1111,9 @@ public final class ProductionJob {
 
     private void markStageCompleted(int idx) {
         runningStages.remove(idx);
+        if (stickyFetchStageIdx == idx) {
+            stickyFetchStageIdx = -1;
+        }
         if (idx >= 0 && idx < completedStages.length && !completedStages[idx]) {
             completedStages[idx] = true;
             completedCount++;
@@ -682,9 +1186,178 @@ public final class ProductionJob {
         state = State.FAILED;
     }
 
+    private ProductionPlan.PlannedStage findReadyInHandCraftForOpenStation(Minecraft mc, BlockPos3 feet) {
+        if (openCraftingStationPos == null || HeadlessContainerHelper.getOpenServerContainer(mc) == null) {
+            return null;
+        }
+        if (isStationOccupied(openCraftingStationPos)) {
+            return null;
+        }
+        WorldStation openStation = StationRegistry.get().getStationAt(openCraftingStationPos);
+        Map<ItemKey, Integer> playerInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
+            ProductionPlan.PlannedStage s = plan.stages.get(i);
+            if (s.recipe.isMachineRecipe() || s.recipe.isTinkersRecipe()
+                    || s.recipe.isTinkersSmelteryRecipe() || s.recipe.isProductionLineRecipe()
+                    || !s.recipe.isCraftingRecipe()) {
+                continue;
+            }
+            if (openStation != null && !openStation.supportsMachine(
+                    s.recipe.machineId, s.recipe.minTier, s.recipe.requiredHeat, s.recipe.requiresCleanroom)) {
+                continue;
+            }
+            if (!areDependenciesComplete(s)) continue;
+            if (isAnyToolLocked(s.requiredTools)) continue;
+            if (hasInputsPhysicallyAvailable(playerInv, s)) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    private BlockPos3 resolvePostCollectTargetHint(Minecraft mc, ActiveMachineRun currentCollect) {
+        if (currentCollect == null) return null;
+        BlockPos3 fromPos = resolveCollectTargetPos(currentCollect);
+        int excludeIdx = currentCollect.stage != null ? currentCollect.stage.stageIndex : -1;
+        // 1. Another finished collectable machine nearby -> chain straight to it!
+        double bestCollectDist = Double.MAX_VALUE;
+        BlockPos3 bestCollectPos = null;
+        for (ActiveMachineRun other : runningStages.values()) {
+            if (other == currentCollect || (other.stage != null && other.stage.stageIndex == excludeIdx)) continue;
+            if (other.chancedShortfall || !other.isReadyToCollectNow(mc, jobTick)) continue;
+            BlockPos3 op = resolveCollectTargetPos(other);
+            if (op == null || WorldStation.isZeroWalkVirtualStorage(op)) continue;
+            double d = computeCollectDistanceBlocks(other, fromPos);
+            if (d < bestCollectDist) {
+                bestCollectDist = d;
+                bestCollectPos = op;
+            }
+        }
+        if (bestCollectPos != null && bestCollectDist <= TravelAwareDispatchPolicy.CHAIN_COLLECT_RADIUS) {
+            return bestCollectPos;
+        }
+        // 2. Immediate downstream consumer stage unlocked upon finishing this collect
+        if (!currentCollect.hasRemainingInputsToLoad() && currentCollect.stage != null) {
+            BlockPos3 down = findImmediateDownstreamStationPos(currentCollect.stage);
+            if (down != null && !WorldStation.isZeroWalkVirtualStorage(down)) {
+                return down;
+            }
+        }
+        if (bestCollectPos != null) {
+            return bestCollectPos;
+        }
+        return peekNextReadyPendingStationPos(mc, fromPos, excludeIdx);
+    }
+
+    private BlockPos3 resolvePostStageTargetHint(Minecraft mc, ProductionPlan.PlannedStage currentStage) {
+        if (currentStage == null) return null;
+        BlockPos3 fromPos = currentStage.station != null ? currentStage.station.pos : null;
+        BlockPos3 nextReady = peekNextReadyPendingStationPos(mc, fromPos, currentStage.stageIndex);
+        if (nextReady != null && !WorldStation.isZeroWalkVirtualStorage(nextReady)) {
+            return nextReady;
+        }
+        BlockPos3 down = findImmediateDownstreamStationPos(currentStage);
+        return (down != null && !WorldStation.isZeroWalkVirtualStorage(down)) ? down : null;
+    }
+
+    private BlockPos3 peekNextReadyPendingStationPos(Minecraft mc, BlockPos3 fromPos, int excludeStageIdx) {
+        if (mc == null || mc.thePlayer == null) return null;
+        BlockPos3 refFeet = fromPos != null ? fromPos : InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        BlockPos3 bestPos = null;
+        double bestDist = Double.MAX_VALUE;
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (i == excludeStageIdx || completedStages[i]
+                    || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) {
+                continue;
+            }
+            ProductionPlan.PlannedStage s = plan.stages.get(i);
+            if (s.station == null && s.recipe.isCraftingRecipe()) continue;
+            if (!areDependenciesComplete(s) || isAnyToolLocked(s.requiredTools)) continue;
+            if (!hasInputsPhysicallyAvailable(totalAvail, s)) continue;
+            WorldStation ws = s.station != null ? findFreeCompatibleStation(s, refFeet) : null;
+            if (ws == null || ws.pos == null || WorldStation.isZeroWalkVirtualStorage(ws.pos)) continue;
+            double d = refFeet != null ? Math.sqrt(ws.pos.distSq(refFeet)) : 0.0D;
+            if (d < bestDist) {
+                bestDist = d;
+                bestPos = ws.pos;
+            }
+        }
+        return bestPos;
+    }
+
+    private void executeReadyCollect(Minecraft mc, ActiveMachineRun readyToCollect) {
+        ProductionPlan.PlannedStage s = readyToCollect.stage;
+        // Batch Fix #44 (Zero-Dwell Anti-Scald): Before draining/collecting a hot ingot or hot molten fluid
+        // from a finished machine when the player lacks heat protection, pre-fetch ALL non-hot inputs/tools
+        // needed by its downstream consumer stage FIRST so the hot item stays safely inside the machine
+        // until the exact moment we are ready to load the consumer!
+        if (!readyToCollect.hasRemainingInputsToLoad()
+                && HotItemSafetyHelper.stageProducesHotItem(s)
+                && !HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)) {
+            IExecutionStep preHotFetch = createDownstreamNonHotPrepStep(mc, readyToCollect);
+            if (preHotFetch != null) {
+                BlockPos3 hl = preHotFetch instanceof StorageFetchAction
+                        ? ((StorageFetchAction) preHotFetch).getChestPos()
+                        : (preHotFetch instanceof StorageDepositAction ? ((StorageDepositAction) preHotFetch).getChestPos() : null);
+                startStep(preHotFetch, -1, false, false, hl);
+                return;
+            }
+        }
+        BlockPos3 collectPos = resolveCollectTargetPos(readyToCollect);
+        int minFreeForCollect = computeMinFreeSlotsForCollect(
+                estimateInputSlotsNeeded(mc, readyToCollect.getRemainingTopUpDeficits()),
+                readyToCollect.catalystsLoaded.size());
+        StorageDepositAction deposit = createStorageDepositIfNeeded(mc, s, readyToCollect.getRemainingTopUpDeficits(), minFreeForCollect);
+        if (deposit != null) {
+            if (collectPos != null && !WorldStation.isZeroWalkVirtualStorage(collectPos)) {
+                deposit.withNextTargetHint(collectPos);
+            }
+            startStep(deposit, -1, false, false, deposit.getChestPos());
+            return;
+        }
+        StorageFetchAction topUpFetch = createStorageFetchForCollect(mc, readyToCollect);
+        if (topUpFetch != null) {
+            if (collectPos != null && !WorldStation.isZeroWalkVirtualStorage(collectPos)) {
+                topUpFetch.withNextTargetHint(collectPos);
+            }
+            startStep(topUpFetch, -1, false, false, topUpFetch.getChestPos());
+            return;
+        }
+        boolean hasOtherWork = hasOtherWorkAvailable(mc, readyToCollect.stage.stageIndex);
+        BlockPos3 postCollectHint = resolvePostCollectTargetHint(mc, readyToCollect);
+        if (readyToCollect.isProductionLineRun()) {
+            com.gtnhrts.execution.actions.ProductionLineAction pla =
+                    new com.gtnhrts.execution.actions.ProductionLineAction(
+                            readyToCollect, readyToCollect.boundLine,
+                            com.gtnhrts.execution.actions.ProductionLineAction.Mode.COLLECT_OR_TOPUP)
+                            .withNextTargetHint(postCollectHint);
+            startStep(pla, s.stageIndex, false, true, pla.getCurrentHighlightPos());
+        } else if (readyToCollect.isMultiblock()) {
+            MultiblockProcessAction mb = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP);
+            startStep(mb, s.stageIndex, false, true, mb.getCurrentHighlightPos());
+        } else {
+            Map<ItemKey, Integer> prot = computeProtectedIngredients();
+            MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.COLLECT_OR_TOPUP, hasOtherWork, prot)
+                    .withNextTargetHint(postCollectHint);
+            startStep(mp, s.stageIndex, false, true, mp.getStation().pos);
+        }
+    }
+
     private void dispatchNextAction(Minecraft mc) {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         int freeSlots = countFreeMainInvSlots(mc);
+
+        if (stickyFetchStageIdx >= 0) {
+            if (stickyFetchStageIdx >= plan.stages.size()
+                    || completedStages[stickyFetchStageIdx]
+                    || runningStages.containsKey(stickyFetchStageIdx)
+                    || activeSmelteryMelts.containsKey(stickyFetchStageIdx)
+                    || !areDependenciesComplete(plan.stages.get(stickyFetchStageIdx))) {
+                stickyFetchStageIdx = -1;
+            }
+        }
 
         // Priority -2 (Anti-Hot-Ingot / Anti-Scald Protection):
         // If player is NOT heat-protected and currently holds a hot ingot (e.g. Hot Kanthal/Titanium/Tungsten)
@@ -703,7 +1376,8 @@ public final class ProductionJob {
                             startStep(mb, hotTopUp.stage.stageIndex, false, true, mb.getCurrentHighlightPos());
                         } else {
                             Map<ItemKey, Integer> prot = computeProtectedIngredients();
-                            MachineProcessAction mp = new MachineProcessAction(hotTopUp, MachineProcessAction.Mode.COLLECT_OR_TOPUP, false, prot);
+                            MachineProcessAction mp = new MachineProcessAction(hotTopUp, MachineProcessAction.Mode.COLLECT_OR_TOPUP, false, prot)
+                                    .withNextTargetHint(resolvePostCollectTargetHint(mc, hotTopUp));
                             startStep(mp, hotTopUp.stage.stageIndex, false, true, mp.getStation().pos);
                         }
                         return;
@@ -736,6 +1410,20 @@ public final class ProductionJob {
             }
         }
 
+        // Priority -1.5 (Open Crafting Station Immediate Continuation):
+        // Never let Priority 0 close an ALREADY-OPEN Crafting Station GUI when a ready in-hand crafting stage can use it!
+        if (!pauseNewDispatches && openCraftingStationPos != null) {
+            if (HeadlessContainerHelper.getOpenServerContainer(mc) == null) {
+                openCraftingStationPos = null;
+            } else {
+                ProductionPlan.PlannedStage openCraftStage = findReadyInHandCraftForOpenStation(mc, feet);
+                if (openCraftStage != null) {
+                    launchPendingStage(mc, openCraftStage, feet);
+                    return;
+                }
+            }
+        }
+
         // Priority -1: If UFC bootstrap is done AND empty Universal Fluid Cells are scarce (< 16) and a Fluid Trash Can exists,
         // recycle >=4 filled cells holding unneeded byproduct fluids (0 remaining plan demand, e.g. Hydrogen) back into empty UFCs!
         boolean ufcBootstrapDone = plan.fluidCellBootstrapStageIndex < 0
@@ -751,10 +1439,42 @@ public final class ProductionJob {
             }
         }
 
+        // Priority -0.5 (Nearby Zero-Wait Machine Collect Chaining):
+        // Chain finished zero-wait machine collections (<= 5.5m always, or <= 10.0m when not mid-sticky-fetch)
+        // before walking across the base!
+        ActiveMachineRun readyToCollect = pickBestReadyCollect(mc, feet);
+        double readyCollectDist = computeCollectDistanceBlocks(readyToCollect, feet);
+        boolean readyCollectNow = readyToCollect != null && readyToCollect.isReadyToCollectNow(mc, jobTick);
+        if (readyToCollect != null) {
+            boolean stillWorking = !readyToCollect.isProductionLineRun() && readyToCollect.isWorkingInWorld(mc);
+            if (TravelAwareDispatchPolicy.shouldPreemptWithAdjacentCollect(readyCollectDist, stillWorking)
+                    || (stickyFetchStageIdx < 0
+                            && TravelAwareDispatchPolicy.shouldChainReadyCollectBeforePending(
+                                    readyCollectNow, readyCollectDist, Double.POSITIVE_INFINITY))) {
+                executeReadyCollect(mc, readyToCollect);
+                return;
+            }
+        }
+
+        // Priority -0.25 (Sticky Multi-Chest Fetch Stage):
+        // Keep servicing stickyFetchStageIdx while gathering its mandatory deficits so piggybacked items from Chest 1
+        // never let another stage 35m away hijack the player before Chest 2 is opened!
+        if (!pauseNewDispatches && stickyFetchStageIdx >= 0 && runningStages.size() < MAX_CONCURRENT_MACHINES) {
+            ProductionPlan.PlannedStage stickyStage = plan.stages.get(stickyFetchStageIdx);
+            WorldStation stickyFree = stickyStage.station != null ? findFreeCompatibleStation(stickyStage, feet) : null;
+            Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+            if ((stickyStage.station == null || stickyFree != null)
+                    && !isAnyToolLocked(stickyStage.requiredTools)
+                    && hasInputsPhysicallyAvailable(totalAvail, stickyStage)) {
+                launchPendingStage(mc, stickyStage, feet);
+                return;
+            }
+            stickyFetchStageIdx = -1;
+        }
+
         // Priority 0: ALWAYS kick off slow critical-path machines (e.g. Electrolyzer Oxygen, EBF, LCR, Autoclave),
-        // UFC bootstrap, fluid-recycling consumers, and solid machines from tick 0!
-        // Note: Slow fluid producers (criticalPath >= 600 ticks, e.g. Electrolyzing Water for Oxygen) are allowed to
-        // start IMMEDIATELY into their 32,000L internal tank even while UFCs are still being crafted!
+        // UFC bootstrap, fluid-recycling consumers, and solid machines from tick 0 — UNLESS a zero-wait finished
+        // machine is much closer (collectDist * 2.0 < pendingStageDist), in which case collect it on the way!
         if (!pauseNewDispatches && runningStages.size() < MAX_CONCURRENT_MACHINES && freeSlots > 4) {
             int totalEmptyUfc = countTotalEmptyUniversalCells(mc);
             ProductionPlan.PlannedStage readyMachine = pickBestReadyPendingStage(mc, feet, true);
@@ -767,6 +1487,19 @@ public final class ProductionJob {
                         || stageConsumesFluid(readyMachine)
                         || runningStages.size() < 28;
                 if (allowedPreempt && highPriorityStart) {
+                    if (readyToCollect != null && !isBootstrapStage(readyMachine)) {
+                        WorldStation rmStation = readyMachine.station != null
+                                ? findFreeCompatibleStation(readyMachine, feet)
+                                : null;
+                        double pendingDist = (rmStation != null && rmStation.pos != null && feet != null)
+                                ? Math.sqrt(rmStation.pos.distSq(feet))
+                                : 0.0D;
+                        if (TravelAwareDispatchPolicy.shouldChainReadyCollectBeforePending(
+                                readyCollectNow, readyCollectDist, pendingDist)) {
+                            executeReadyCollect(mc, readyToCollect);
+                            return;
+                        }
+                    }
                     launchPendingStage(mc, readyMachine, feet);
                     return;
                 }
@@ -774,51 +1507,8 @@ public final class ProductionJob {
         }
 
         // Priority 1: Collect from any running machine that has completely finished (or needs top-up), freeing the machine & unlocking downstream stages!
-        ActiveMachineRun readyToCollect = pickBestReadyCollect(mc, feet);
         if (readyToCollect != null) {
-            ProductionPlan.PlannedStage s = readyToCollect.stage;
-            // Batch Fix #44 (Zero-Dwell Anti-Scald): Before draining/collecting a hot ingot or hot molten fluid
-            // from a finished machine when the player lacks heat protection, pre-fetch ALL non-hot inputs/tools
-            // needed by its downstream consumer stage FIRST so the hot item stays safely inside the machine
-            // until the exact moment we are ready to load the consumer!
-            if (!readyToCollect.hasRemainingInputsToLoad()
-                    && HotItemSafetyHelper.stageProducesHotItem(s)
-                    && !HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)) {
-                IExecutionStep preHotFetch = createDownstreamNonHotPrepStep(mc, readyToCollect);
-                if (preHotFetch != null) {
-                    BlockPos3 hl = preHotFetch instanceof StorageFetchAction
-                            ? ((StorageFetchAction) preHotFetch).getChestPos()
-                            : (preHotFetch instanceof StorageDepositAction ? ((StorageDepositAction) preHotFetch).getChestPos() : null);
-                    startStep(preHotFetch, -1, false, false, hl);
-                    return;
-                }
-            }
-            int minFreeForCollect = Math.max(4, estimateInputSlotsNeeded(mc, readyToCollect.getRemainingTopUpDeficits()) + 2);
-            StorageDepositAction deposit = createStorageDepositIfNeeded(mc, s, readyToCollect.getRemainingTopUpDeficits(), minFreeForCollect);
-            if (deposit != null) {
-                startStep(deposit, -1, false, false, deposit.getChestPos());
-                return;
-            }
-            StorageFetchAction topUpFetch = createStorageFetchForCollect(mc, readyToCollect);
-            if (topUpFetch != null) {
-                startStep(topUpFetch, -1, false, false, topUpFetch.getChestPos());
-                return;
-            }
-            boolean hasOtherWork = hasOtherWorkAvailable(mc, readyToCollect.stage.stageIndex);
-            if (readyToCollect.isProductionLineRun()) {
-                com.gtnhrts.execution.actions.ProductionLineAction pla =
-                        new com.gtnhrts.execution.actions.ProductionLineAction(
-                                readyToCollect, readyToCollect.boundLine,
-                                com.gtnhrts.execution.actions.ProductionLineAction.Mode.COLLECT_OR_TOPUP);
-                startStep(pla, s.stageIndex, false, true, pla.getCurrentHighlightPos());
-            } else if (readyToCollect.isMultiblock()) {
-                MultiblockProcessAction mb = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP);
-                startStep(mb, s.stageIndex, false, true, mb.getCurrentHighlightPos());
-            } else {
-                Map<ItemKey, Integer> prot = computeProtectedIngredients();
-                MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.COLLECT_OR_TOPUP, hasOtherWork, prot);
-                startStep(mp, s.stageIndex, false, true, mp.getStation().pos);
-            }
+            executeReadyCollect(mc, readyToCollect);
             return;
         }
 
@@ -842,19 +1532,20 @@ public final class ProductionJob {
         }
 
         // Priority 3: All pending stages depend on currently-running machines/Smeltery melts -> highlight nearest active target
-        ActiveMachineRun nearest = null;
+        BlockPos3 nearestPos = null;
         double bestDist = Double.MAX_VALUE;
         for (ActiveMachineRun r : runningStages.values()) {
-            if (r.assignedStation != null) {
-                double d = r.assignedStation.pos.distSq(feet);
+            BlockPos3 rPos = resolveCollectTargetPos(r);
+            if (rPos != null && !WorldStation.isZeroWalkVirtualStorage(rPos)) {
+                double d = computeCollectDistanceBlocks(r, feet);
                 if (d < bestDist) {
                     bestDist = d;
-                    nearest = r;
+                    nearestPos = rPos;
                 }
             }
         }
-        if (nearest != null && nearest.assignedStation != null) {
-            highlightedTarget = nearest.assignedStation.pos;
+        if (nearestPos != null) {
+            highlightedTarget = nearestPos;
         } else if (!activeSmelteryMelts.isEmpty()) {
             highlightedTarget = activeSmelteryMelts.values().iterator().next().smelteryPos;
         } else {
@@ -863,15 +1554,29 @@ public final class ProductionJob {
     }
 
     private void launchParallelSmelteryMelts(Minecraft mc, ProductionPlan.PlannedStage primary, BlockPos3 smelteryPos) {
-        // Gather ALL ready TIC_SMELTERY_MELT stages for this same Smeltery so multiple different metals
-        // (e.g. Iron + Copper + Zinc) load in ONE visit and melt simultaneously in parallel!
+        // Gather ALL ready non-reacting (or co-alloying) TIC_SMELTERY_MELT stages for this same Smeltery so safe
+        // metals load in ONE visit while reactive pure metals (e.g. Copper + Tin, Cobalt + Ardite) NEVER cross-react!
         Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
         Map<ItemKey, Integer> playerInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
         List<ProductionPlan.PlannedStage> batchStages = new ArrayList<>();
+        List<String> batchStageFluids = new ArrayList<>();
+        List<String> batchAllowedAlloys = new ArrayList<>();
+        Set<String> allSmelteryFluids = new java.util.LinkedHashSet<>();
         Set<String> claimedFluids = new HashSet<>();
+
+        TileEntity smTe = mc.theWorld != null ? mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z) : null;
+        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(smTe)) {
+            if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                allSmelteryFluids.add(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT));
+            }
+        }
         for (ActiveSmelteryMelt m : activeSmelteryMelts.values()) {
             if (m.waveMelting && smelteryPos.equals(m.smelteryPos) && m.fluidName != null) {
-                claimedFluids.add(m.fluidName.toLowerCase(java.util.Locale.ROOT));
+                String mf = m.fluidName.toLowerCase(java.util.Locale.ROOT);
+                claimedFluids.add(mf);
+                allSmelteryFluids.add(mf);
+                batchStageFluids.add(mf);
+                batchAllowedAlloys.add(SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, m.stage));
             }
         }
 
@@ -880,10 +1585,17 @@ public final class ProductionJob {
         if (existingPrimary == null || !existingPrimary.waveMelting) {
             batchStages.add(primary);
             String pf = primary.recipe.primaryOutput.getSmelteryFluidName();
-            if (pf != null) claimedFluids.add(pf.toLowerCase(java.util.Locale.ROOT));
+            String pAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, primary);
+            if (pf != null) {
+                String pfLower = pf.toLowerCase(java.util.Locale.ROOT);
+                claimedFluids.add(pfLower);
+                allSmelteryFluids.add(pfLower);
+                batchStageFluids.add(pfLower);
+                batchAllowedAlloys.add(pAllowed);
+            }
         }
 
-        // Add any other ready melt stages targeting the same Smeltery with distinct fluids
+        // Add any other ready melt stages targeting the same Smeltery ONLY if they will not react into an unwanted alloy!
         for (int i = 0; i < plan.stages.size(); i++) {
             if (i == primary.stageIndex || completedStages[i] || runningStages.containsKey(i)) continue;
             ActiveSmelteryMelt existing = activeSmelteryMelts.get(i);
@@ -893,10 +1605,19 @@ public final class ProductionJob {
             if (cand.station == null || !smelteryPos.equals(cand.station.pos)) continue;
             if (!areDependenciesComplete(cand)) continue;
             String cf = cand.recipe.primaryOutput.getSmelteryFluidName();
-            if (cf != null && claimedFluids.contains(cf.toLowerCase(java.util.Locale.ROOT))) continue;
+            if (cf == null || claimedFluids.contains(cf.toLowerCase(java.util.Locale.ROOT))) continue;
             if (existing == null && !hasInputsPhysicallyAvailable(totalAvail, cand)) continue;
+            String candAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, cand);
+            if (!SmelteryMeltGuardPolicy.canCoBatchMeltStage(
+                    allSmelteryFluids, batchStageFluids, batchAllowedAlloys, cf, candAllowed)) {
+                continue;
+            }
             batchStages.add(cand);
-            if (cf != null) claimedFluids.add(cf.toLowerCase(java.util.Locale.ROOT));
+            String cfLower = cf.toLowerCase(java.util.Locale.ROOT);
+            claimedFluids.add(cfLower);
+            allSmelteryFluids.add(cfLower);
+            batchStageFluids.add(cfLower);
+            batchAllowedAlloys.add(candAllowed);
         }
 
         // Fetch combined missing solid items for ALL parallel melt stages in ONE chest trip!
@@ -915,6 +1636,7 @@ public final class ProductionJob {
         int minFree = Math.max(4, neededFetchSlots + 2);
         StorageDepositAction deposit = createStorageDepositIfNeeded(mc, primary, combinedNeed, minFree);
         if (deposit != null) {
+            deposit.withNextTargetHint(smelteryPos);
             startStep(deposit, -1, false, false, deposit.getChestPos());
             return;
         }
@@ -927,8 +1649,13 @@ public final class ProductionJob {
         }
         StorageFetchAction fetch = buildBatchFetchFromDeficits(mc, playerInv, deficits, primary.stageIndex);
         if (fetch != null) {
+            fetch.withNextTargetHint(smelteryPos);
+            stickyFetchStageIdx = primary.stageIndex;
             startStep(fetch, -1, false, false, fetch.getChestPos());
             return;
+        }
+        if (stickyFetchStageIdx == primary.stageIndex) {
+            stickyFetchStageIdx = -1;
         }
 
         List<com.gtnhrts.execution.actions.TinkersSmelteryAction.MeltLoadSpec> specs = new ArrayList<>();
@@ -936,12 +1663,80 @@ public final class ProductionJob {
             ActiveSmelteryMelt ex = activeSmelteryMelts.get(s.stageIndex);
             int alreadyLoaded = ex != null ? ex.itemsLoadedTotal : 0;
             if (alreadyLoaded < s.batches) {
-                specs.add(new com.gtnhrts.execution.actions.TinkersSmelteryAction.MeltLoadSpec(s, alreadyLoaded));
+                String sAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, s);
+                specs.add(new com.gtnhrts.execution.actions.TinkersSmelteryAction.MeltLoadSpec(s, alreadyLoaded, sAllowed));
             }
         }
         com.gtnhrts.execution.actions.TinkersSmelteryAction loader =
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.createParallelMeltLoader(primary, specs);
+                com.gtnhrts.execution.actions.TinkersSmelteryAction.createParallelMeltLoader(primary, specs)
+                        .withNextTargetHint(resolvePostStageTargetHint(mc, primary));
         startStep(loader, primary.stageIndex, true, false, smelteryPos);
+    }
+
+    private static ProductionPlan.PlannedStage rebindStageStation(ProductionPlan.PlannedStage stage, WorldStation newStation) {
+        if (stage == null || newStation == null || stage.station == newStation) return stage;
+        if (stage.station != null && stage.station.pos.equals(newStation.pos)
+                && stage.station.type == newStation.type) {
+            return stage;
+        }
+        return new ProductionPlan.PlannedStage(
+                stage.stageIndex, stage.recipe, newStation, stage.batches,
+                stage.expectedOutputCount, stage.consumedInputs, stage.requiredTools, stage.dependsOn);
+    }
+
+    private static boolean exceedsSingleblockLoadCapacity(ProductionPlan.PlannedStage stage, WorldStation assigned) {
+        if (stage == null) return false;
+        int distinctSolids = stage.requiredTools.size();
+        for (Map.Entry<ItemKey, Integer> e : stage.consumedInputs.entrySet()) {
+            ItemKey k = e.getKey();
+            int qty = e.getValue() != null ? e.getValue() : 0;
+            if (k == null || qty <= 0 || k.isSmelteryFluid()) continue;
+            if (k.isFluid()) {
+                if (qty > 16000) return true;
+            } else {
+                distinctSolids++;
+                int maxStack = Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(k));
+                if (qty > maxStack) return true;
+            }
+        }
+        if (assigned != null && assigned.type == StationType.GT_SINGLEBLOCK
+                && distinctSolids > assigned.getItemInputSlots()) {
+            return true;
+        }
+        return false;
+    }
+
+    private double findNearestParallelizableWorkDist(Minecraft mc, BlockPos3 fromPos, int excludeStageIdx) {
+        double nearest = Double.POSITIVE_INFINITY;
+        for (ActiveMachineRun r : runningStages.values()) {
+            if (r.stage.stageIndex == excludeStageIdx) continue;
+            if (r.isReadyForVisit(mc, jobTick) || r.estimateRemainingTicks(jobTick) <= 25L) {
+                double d = computeCollectDistanceBlocks(r, fromPos);
+                if (d < nearest) nearest = d;
+            }
+        }
+        if (runningStages.size() + 1 < MAX_CONCURRENT_MACHINES) {
+            Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+            for (int i = 0; i < plan.stages.size(); i++) {
+                if (i == excludeStageIdx || completedStages[i]
+                        || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) {
+                    continue;
+                }
+                ProductionPlan.PlannedStage s = plan.stages.get(i);
+                // Pure 2x2 inventory crafts don't run on an external machine timer, so leaving a fast machine
+                // and reopening its GUI later saves 0 parallel machine time!
+                if (s.station == null && s.recipe.isCraftingRecipe()) continue;
+                if (!areDependenciesComplete(s) || isAnyToolLocked(s.requiredTools)) continue;
+                if (!hasInputsPhysicallyAvailable(totalAvail, s)) continue;
+                WorldStation ws = s.station != null ? findFreeCompatibleStation(s, fromPos) : null;
+                if (s.station != null && ws == null) continue;
+                if (ws != null) {
+                    double d = fromPos != null ? Math.sqrt(ws.pos.distSq(fromPos)) : 0.0D;
+                    if (d < nearest) nearest = d;
+                }
+            }
+        }
+        return nearest;
     }
 
     private void launchPendingStage(Minecraft mc, ProductionPlan.PlannedStage readyToStart, BlockPos3 feet) {
@@ -950,8 +1745,18 @@ public final class ProductionJob {
             launchParallelSmelteryMelts(mc, readyToStart, readyToStart.station.pos);
             return;
         }
+        // Dynamically rebind non-machine stages (CRAFTING_STATION, CAULDRON, WATER_SOURCE, TIC_*) to nearest active station!
+        if (!readyToStart.recipe.isMachineRecipe()) {
+            WorldStation liveStation = findFreeCompatibleStation(readyToStart, feet);
+            if (readyToStart.station != null && liveStation == null) {
+                if (stickyFetchStageIdx == readyToStart.stageIndex) stickyFetchStageIdx = -1;
+                return;
+            }
+            readyToStart = rebindStageStation(readyToStart, liveStation);
+        }
+
         int neededFetchSlots = estimateInputSlotsNeeded(mc, readyToStart.consumedInputs);
-        int minFree = Math.max(4, neededFetchSlots + 2);
+        int minFree = computeMinFreeSlotsForPendingStage(readyToStart, neededFetchSlots);
         StorageDepositAction deposit = createStorageDepositIfNeeded(mc, readyToStart, readyToStart.consumedInputs, minFree);
         if (deposit != null) {
             startStep(deposit, -1, false, false, deposit.getChestPos());
@@ -959,9 +1764,15 @@ public final class ProductionJob {
         }
         StorageFetchAction fetch = createStorageFetchIfNeeded(mc, readyToStart);
         if (fetch != null) {
+            stickyFetchStageIdx = readyToStart.stageIndex;
             startStep(fetch, -1, false, false, fetch.getChestPos());
             return;
         }
+        if (stickyFetchStageIdx == readyToStart.stageIndex) {
+            stickyFetchStageIdx = -1;
+        }
+
+        BlockPos3 postStageHint = resolvePostStageTargetHint(mc, readyToStart);
 
         if (readyToStart.recipe.isTinkersRecipe()) {
             // Bug #9: Never walk to & open Part Builder / Stencil Table if a required material is still missing!
@@ -979,14 +1790,18 @@ public final class ProductionJob {
                 }
             }
             com.gtnhrts.execution.actions.TinkersCraftAction tic =
-                    new com.gtnhrts.execution.actions.TinkersCraftAction(readyToStart);
+                    new com.gtnhrts.execution.actions.TinkersCraftAction(readyToStart)
+                            .withNextTargetHint(postStageHint);
             startStep(tic, readyToStart.stageIndex, false, false,
                     tic.getStation() != null ? tic.getStation().pos : null);
             return;
         }
         if (readyToStart.recipe.isTinkersSmelteryRecipe()) {
+            String allowedAlloy = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, readyToStart);
             com.gtnhrts.execution.actions.TinkersSmelteryAction sm =
-                    new com.gtnhrts.execution.actions.TinkersSmelteryAction(readyToStart);
+                    new com.gtnhrts.execution.actions.TinkersSmelteryAction(readyToStart)
+                            .withAllowedAlloyOutput(allowedAlloy)
+                            .withNextTargetHint(postStageHint);
             startStep(sm, readyToStart.stageIndex, false, false, sm.getCurrentHighlightPos());
             return;
         }
@@ -1031,7 +1846,8 @@ public final class ProductionJob {
                     line.mode, line.name, runningStages.size(), readyToStart);
             com.gtnhrts.execution.actions.ProductionLineAction pla =
                     new com.gtnhrts.execution.actions.ProductionLineAction(
-                            run, line, com.gtnhrts.execution.actions.ProductionLineAction.Mode.LOAD_ONLY);
+                            run, line, com.gtnhrts.execution.actions.ProductionLineAction.Mode.LOAD_ONLY)
+                            .withNextTargetHint(postStageHint);
             startStep(pla, readyToStart.stageIndex, true, false, pla.getCurrentHighlightPos());
             return;
         }
@@ -1041,7 +1857,8 @@ public final class ProductionJob {
                     && openCraftingStationPos.equals(readyToStart.station.pos)
                     && HeadlessContainerHelper.getOpenServerContainer(mc) != null;
             boolean keepOpenNext = hasImmediateNextCraftAtSameStation(mc, readyToStart);
-            CraftStationAction craft = new CraftStationAction(readyToStart, reuseOpen, keepOpenNext);
+            CraftStationAction craft = new CraftStationAction(readyToStart, reuseOpen, keepOpenNext)
+                    .withNextTargetHint(keepOpenNext ? null : postStageHint);
             if (!reuseOpen) {
                 closeOpenCraftingStationIfAny(mc);
             }
@@ -1053,6 +1870,11 @@ public final class ProductionJob {
 
         WorldStation assigned = findFreeCompatibleStation(readyToStart, feet);
         if (assigned == null) assigned = readyToStart.station;
+        BlockPos3 postMachineHint = peekNextReadyPendingStationPos(
+                mc, assigned != null ? assigned.pos : feet, readyToStart.stageIndex);
+        if (postMachineHint == null) {
+            postMachineHint = postStageHint;
+        }
         // Mode 1 (Single-Machine Explicit I/O Proxy): if assigned machine has an explicit proxy line bound,
         // ALWAYS route through its INPUT_PORT / OUTPUT_PORT + client-side VirtualMachineShadow!
         com.gtnhrts.lines.ProductionLine singleProxy = assigned != null
@@ -1066,18 +1888,26 @@ public final class ProductionJob {
                     singleProxy.name, assigned.displayName, assigned.pos, readyToStart);
             com.gtnhrts.execution.actions.ProductionLineAction pla =
                     new com.gtnhrts.execution.actions.ProductionLineAction(
-                            run, singleProxy, com.gtnhrts.execution.actions.ProductionLineAction.Mode.LOAD_ONLY);
+                            run, singleProxy, com.gtnhrts.execution.actions.ProductionLineAction.Mode.LOAD_ONLY)
+                            .withNextTargetHint(postMachineHint);
             startStep(pla, readyToStart.stageIndex, true, false, pla.getCurrentHighlightPos());
             return;
         }
         boolean isMultiblock = assigned != null && assigned.type == StationType.GT_MULTIBLOCK;
         boolean producesHotUnprotected = HotItemSafetyHelper.stageProducesHotItem(readyToStart)
                 && !HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer);
-        boolean runAsync = isMultiblock
-                || producesHotUnprotected
-                || readyToStart.estimatedDurationTicks() > ASYNC_DISPATCH_THRESHOLD_TICKS
-                || readyToStart.batches > 1
-                || hasOtherWorkAvailable(mc, readyToStart.stageIndex);
+        int estTicksOnAssigned = assigned != null
+                ? WorldStation.estimateDurationTicksOn(
+                        assigned, readyToStart.recipe.durationTicks, readyToStart.recipe.minTier, readyToStart.batches)
+                : readyToStart.estimatedDurationTicks();
+        boolean isChanced = readyToStart.recipe.outputChance < 10000;
+        boolean exceedsSingleLoad = exceedsSingleblockLoadCapacity(readyToStart, assigned);
+        double nearestAltDist = findNearestParallelizableWorkDist(
+                mc, assigned != null ? assigned.pos : feet, readyToStart.stageIndex);
+        boolean hasAltWork = Double.isFinite(nearestAltDist);
+        boolean runAsync = TravelAwareDispatchPolicy.shouldRunAsync(
+                isMultiblock, producesHotUnprotected, isChanced, exceedsSingleLoad,
+                estTicksOnAssigned, hasAltWork, nearestAltDist);
 
         if (assigned != null && assigned.type == StationType.GT_SINGLEBLOCK) {
             String outTankFluid = MachineProcessAction.getActualOutputTankFluid(readyToStart.recipe);
@@ -1097,13 +1927,15 @@ public final class ProductionJob {
                 startStep(mb, readyToStart.stageIndex, true, false, mb.getCurrentHighlightPos());
             } else {
                 Map<ItemKey, Integer> prot = computeProtectedIngredients();
-                MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.LOAD_ONLY, true, prot);
+                MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.LOAD_ONLY, true, prot)
+                        .withNextTargetHint(postMachineHint);
                 startStep(mp, readyToStart.stageIndex, true, false, mp.getStation().pos);
             }
         } else {
             ActiveMachineRun run = new ActiveMachineRun(readyToStart, assigned, jobTick);
             Map<ItemKey, Integer> prot = computeProtectedIngredients();
-            MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.FULL, false, prot);
+            MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.FULL, false, prot)
+                    .withNextTargetHint(postStageHint);
             startStep(mp, readyToStart.stageIndex, false, false, mp.getStation().pos);
         }
     }
@@ -1192,6 +2024,7 @@ public final class ProductionJob {
         if (hotProducer == null || hotProducer.stage == null) return null;
         int prodIdx = hotProducer.stage.stageIndex;
         ItemKey hotOut = hotProducer.stage.recipe.primaryOutput;
+        BlockPos3 hotCollectHint = resolveCollectTargetPos(hotProducer);
         Map<ItemKey, Integer> playerInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
         Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
         for (int i = 0; i < plan.stages.size(); i++) {
@@ -1235,12 +2068,18 @@ public final class ProductionJob {
             int minFree = Math.max(4, estimateInputSlotsNeeded(mc, missingNonHot) + 2);
             StorageDepositAction dep = createStorageDepositIfNeeded(mc, consumer, missingNonHot, minFree);
             if (dep != null) {
+                if (hotCollectHint != null && !WorldStation.isZeroWalkVirtualStorage(hotCollectHint)) {
+                    dep.withNextTargetHint(hotCollectHint);
+                }
                 GtnhRtsMod.LOG.info("[AntiScald] Freeing slots to pre-fetch non-hot inputs for {} before collecting hot {}",
                         consumer, hotOut.displayName);
                 return dep;
             }
             StorageFetchAction fetch = buildBatchFetchFromDeficits(mc, playerInv, missingNonHot, consumer.stageIndex);
             if (fetch != null) {
+                if (hotCollectHint != null && !WorldStation.isZeroWalkVirtualStorage(hotCollectHint)) {
+                    fetch.withNextTargetHint(hotCollectHint);
+                }
                 GtnhRtsMod.LOG.info("[AntiScald] Pre-fetching {} non-hot input(s) for {} BEFORE draining/collecting hot {} from {}",
                         missingNonHot.size(), consumer, hotOut.displayName, hotProducer.stage);
                 return fetch;
@@ -1257,6 +2096,7 @@ public final class ProductionJob {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
         for (WorldStation s : storages) {
+            if (WorldStation.isVirtualBackpackPos(s.pos)) continue;
             if (fullDepositChests.contains(s.pos)) continue;
             if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicDeposit(s.pos)) continue;
             boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(s.pos);
@@ -1299,7 +2139,7 @@ public final class ProductionJob {
         }
         if (FurnaceSuspendPolicy.isCookingComplete(anyStillWorking)) {
             furnaceReadyNotified = true;
-            String keyLbl = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
+            String keyLbl = safeStopKeyLabel();
             String msg = "熔炉/机器已烧制完成！按 [" + keyLbl + "] 继续收集并完成任务";
             try {
                 if (mc != null && mc.thePlayer != null) {
@@ -1330,6 +2170,14 @@ public final class ProductionJob {
     }
 
     private void startStep(IExecutionStep step, int stageIdx, boolean isLoad, boolean isCollect, BlockPos3 highlight) {
+        if (step instanceof StorageFetchAction) {
+            BlockPos3 cpos = ((StorageFetchAction) step).getChestPos();
+            if (cpos != null) currentSweepVisitedChests.add(cpos);
+            if (currentSweepStops <= 0) currentSweepStops = 1;
+        } else {
+            currentSweepVisitedChests.clear();
+            currentSweepStops = 0;
+        }
         if (openCraftingStationPos != null) {
             boolean reusing = (step instanceof CraftStationAction)
                     && ((CraftStationAction) step).isReusingAlreadyOpen()
@@ -1353,26 +2201,87 @@ public final class ProductionJob {
         }
     }
 
-    private boolean hasImmediateNextCraftAtSameStation(Minecraft mc, ProductionPlan.PlannedStage current) {
-        if (current == null || current.station == null) return false;
-        Map<ItemKey, Integer> projectedInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
-        // Simulate outputs gained upon completing current stage
-        if (current.recipe.primaryOutput != null && !current.recipe.primaryOutput.isFluid()) {
-            projectedInv.merge(current.recipe.primaryOutput, current.expectedOutputCount, Integer::sum);
+    /**
+     * Pure-Java inventory projection after {@code current} finishes: deducts {@code current.consumedInputs}
+     * BEFORE crediting {@code current}'s produced outputs so shared ingredients are never double-counted!
+     */
+    public static Map<ItemKey, Integer> computeProjectedInventoryAfterStage(
+            Map<ItemKey, Integer> currentInv,
+            ProductionPlan.PlannedStage current) {
+        Map<ItemKey, Integer> projected = new LinkedHashMap<>();
+        if (currentInv != null) {
+            for (Map.Entry<ItemKey, Integer> e : currentInv.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                    projected.put(e.getKey(), e.getValue());
+                }
+            }
         }
+        if (current == null) return projected;
+
+        // 1. Subtract consumedInputs of current stage FIRST!
+        for (Map.Entry<ItemKey, Integer> consumed : current.consumedInputs.entrySet()) {
+            ItemKey reqKey = consumed.getKey();
+            int remToDeduct = consumed.getValue() != null ? consumed.getValue() : 0;
+            if (reqKey == null || remToDeduct <= 0 || reqKey.isSmelteryFluid()) continue;
+            for (Map.Entry<ItemKey, Integer> invEntry : projected.entrySet()) {
+                if (remToDeduct <= 0) break;
+                int have = invEntry.getValue();
+                if (have <= 0) continue;
+                if (invEntry.getKey().matches(reqKey) || reqKey.matches(invEntry.getKey())) {
+                    int take = Math.min(have, remToDeduct);
+                    invEntry.setValue(have - take);
+                    remToDeduct -= take;
+                }
+            }
+        }
+
+        // 2. Credit primary & extra non-fluid outputs gained upon completing current stage
+        if (current.recipe.primaryOutput != null
+                && !current.recipe.primaryOutput.isFluid()
+                && !current.recipe.primaryOutput.isSmelteryFluid()
+                && current.expectedOutputCount > 0) {
+            projected.merge(current.recipe.primaryOutput, current.expectedOutputCount, Integer::sum);
+        }
+        for (com.gtnhrts.recipe.RecipeStep.ItemAmount ex : current.recipe.extraOutputs) {
+            if (ex != null && ex.item != null && ex.count > 0
+                    && !ex.item.isFluid() && !ex.item.isSmelteryFluid()) {
+                projected.merge(ex.item, ex.count * Math.max(1, current.batches), Integer::sum);
+            }
+        }
+        projected.entrySet().removeIf(e -> e.getValue() == null || e.getValue() <= 0);
+        return projected;
+    }
+
+    /**
+     * Pure-Java check whether keeping {@code current.station} open allows at least one subsequent
+     * crafting stage in {@code plan} to run immediately from the post-{@code current} player inventory.
+     */
+    public static boolean canChainNextCraftOnOpenStation(ProductionPlan plan,
+                                                         boolean[] completedStages,
+                                                         Set<Integer> runningStageIndices,
+                                                         ProductionPlan.PlannedStage current,
+                                                         Map<ItemKey, Integer> livePlayerInv) {
+        if (plan == null || current == null || current.station == null) return false;
+        if (current.station.type != StationType.CRAFTING_STATION) return false;
+        Map<ItemKey, Integer> projectedInv = computeProjectedInventoryAfterStage(livePlayerInv, current);
         for (int i = 0; i < plan.stages.size(); i++) {
-            if (i == current.stageIndex || completedStages[i] || runningStages.containsKey(i)) continue;
+            if (i == current.stageIndex) continue;
+            if (completedStages != null && i < completedStages.length && completedStages[i]) continue;
+            if (runningStageIndices != null && runningStageIndices.contains(i)) continue;
             ProductionPlan.PlannedStage next = plan.stages.get(i);
-            // Bug #11: Keep Crafting Station open across BOTH consecutive 3x3 AND 2x2 crafting stages!
             if (next.recipe.isMachineRecipe() || next.recipe.isTinkersRecipe()
                     || next.recipe.isTinkersSmelteryRecipe() || next.recipe.isProductionLineRecipe()
                     || !next.recipe.isCraftingRecipe()) {
                 continue;
             }
-            if (next.station == null || !current.station.pos.equals(next.station.pos)) continue;
+            if (!current.station.supportsMachine(next.recipe.machineId, next.recipe.minTier,
+                    next.recipe.requiredHeat, next.recipe.requiresCleanroom)) {
+                continue;
+            }
             boolean depsOk = true;
             for (int dep : next.dependsOn) {
-                if (dep != current.stageIndex && (dep < 0 || dep >= completedStages.length || !completedStages[dep])) {
+                if (dep == current.stageIndex) continue;
+                if (dep < 0 || completedStages == null || dep >= completedStages.length || !completedStages[dep]) {
                     depsOk = false;
                     break;
                 }
@@ -1381,8 +2290,7 @@ public final class ProductionJob {
             boolean invReady = true;
             for (Map.Entry<ItemKey, Integer> req : next.consumedInputs.entrySet()) {
                 if (req.getKey() == null || req.getValue() <= 0 || req.getKey().isSmelteryFluid()) continue;
-                int extraFromCur = next.dependsOn.contains(current.stageIndex) ? 0 : 0;
-                if (countMatching(projectedInv, req.getKey()) + extraFromCur < req.getValue()) {
+                if (countMatching(projectedInv, req.getKey()) < req.getValue()) {
                     invReady = false;
                     break;
                 }
@@ -1397,6 +2305,12 @@ public final class ProductionJob {
             if (invReady) return true;
         }
         return false;
+    }
+
+    private boolean hasImmediateNextCraftAtSameStation(Minecraft mc, ProductionPlan.PlannedStage current) {
+        if (current == null || current.station == null) return false;
+        Map<ItemKey, Integer> liveInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        return canChainNextCraftOnOpenStation(plan, completedStages, runningStages.keySet(), current, liveInv);
     }
 
     private ActiveMachineRun pickBestReadyCollect(Minecraft mc, BlockPos3 feet) {
@@ -1422,8 +2336,9 @@ public final class ProductionJob {
             if (producesFluid && !needsTopUp && (totalEmptyUfc <= 0 || (ufcPending && totalEmptyUfc < 2))) {
                 continue;
             }
-            boolean finished = !run.isWorkingInWorld(mc);
-            double dist = run.assignedStation != null ? Math.sqrt(run.assignedStation.pos.distSq(feet)) : 0.0;
+            boolean finished = run.isProductionLineRun() || !run.isWorkingInWorld(mc);
+            double dist = computeCollectDistanceBlocks(run, feet);
+            if (!Double.isFinite(dist)) dist = 0.0;
             boolean isBoot = isBootstrapStage(run.stage);
 
             // Banker's Algorithm for Universal Fluid Cells:
@@ -1565,7 +2480,9 @@ public final class ProductionJob {
             ProductionPlan.PlannedStage s = plan.stages.get(i);
             if (machinesOnly && !s.recipe.isMachineRecipe()) continue;
             if (!areDependenciesComplete(s)) continue;
-            WorldStation freeStation = s.station != null ? findFreeCompatibleStation(s, feet) : null;
+            WorldStation freeStation = (s.station != null || (openCraftingStationPos != null && s.recipe.isCraftingRecipe()))
+                    ? findFreeCompatibleStation(s, feet)
+                    : null;
             if (s.station != null && freeStation == null) continue;
             if (freeStation != null && s.recipe.isMachineRecipe() && powerBudget != null) {
                 int candSteamLt = com.gtnhrts.world.GtMachineInspector.estimateSteamDemandLt(freeStation);
@@ -1587,6 +2504,23 @@ public final class ProductionJob {
                 TileEntity smTe = mc.theWorld.getTileEntity(s.station.pos.x, s.station.pos.y, s.station.pos.z);
                 int cap = com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryBlockCapacity(smTe);
                 if (countCurrentlyMeltingItemsOn(s.station.pos) >= cap) continue;
+                String sFluid = s.recipe.primaryOutput.getSmelteryFluidName();
+                String sAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, s);
+                Set<String> curSmelteryFluids = new HashSet<>();
+                for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(smTe)) {
+                    if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                        curSmelteryFluids.add(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT));
+                    }
+                }
+                for (ActiveSmelteryMelt am : activeSmelteryMelts.values()) {
+                    if (am.waveMelting && s.station.pos.equals(am.smelteryPos) && am.fluidName != null) {
+                        curSmelteryFluids.add(am.fluidName.toLowerCase(java.util.Locale.ROOT));
+                    }
+                }
+                if (com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(curSmelteryFluids, sFluid, sAllowed)
+                        && hasOtherPendingSmelteryWorkOn(s.station.pos, s.stageIndex)) {
+                    continue;
+                }
             }
             if (isAnyToolLocked(s.requiredTools)) continue;
             if (!hasInputsPhysicallyAvailable(totalAvail, s)) continue;
@@ -1595,20 +2529,23 @@ public final class ProductionJob {
             boolean isMb = freeStation != null && freeStation.type == StationType.GT_MULTIBLOCK;
             boolean isSmelteryMelt = s.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT;
             boolean alreadyInHand = hasInputsPhysicallyAvailable(playerInv, s);
+            boolean isSticky = (stickyFetchStageIdx >= 0 && i == stickyFetchStageIdx);
+            boolean usesOpenCraft = openCraftingStationPos != null && freeStation != null
+                    && openCraftingStationPos.equals(freeStation.pos) && alreadyInHand;
             boolean consumesFluid = stageConsumesFluid(s);
             boolean pureFluidProducer = s.recipe.producesFluid() && !consumesFluid;
-            int estTicks = s.estimatedDurationTicks();
+            int estTicks = freeStation != null
+                    ? WorldStation.estimateDurationTicksOn(freeStation, s.recipe.durationTicks, s.recipe.minTier, s.batches)
+                    : s.estimatedDurationTicks();
             int cpTicks = plan.getCriticalPathTicks(s.stageIndex);
-            double dist = freeStation != null ? Math.sqrt(freeStation.pos.distSq(feet)) : 0.0;
+            double dist = (freeStation != null && !usesOpenCraft) ? Math.sqrt(freeStation.pos.distSq(feet)) : 0.0;
 
-            // Critical-Path-First Scoring (slow Electrolyzer Oxygen / EBF / Chemical Reactor start at t=0!):
-            // 1. UFC bootstrap first (-1600)
-            // 2. Critical-path + own-duration early-start bonus up to -1400 (beats fast in-hand tasks!)
-            // 3. Multiblocks (-1000), fluid-recycling consumers when low on empty cells (-900, or -300 always),
-            //    async Smeltery melts early (-450), inputs in hand (-220)
+            // Critical-Path-First Scoring + Sticky Multi-Chest Fetch & Open-Station Continuity:
             double criticalPathBonus = Math.min(1400.0, cpTicks * 0.25 + estTicks * 0.35);
             double score = (isBoot ? -1600.0 : 0.0)
                     - criticalPathBonus
+                    + (usesOpenCraft ? -1800.0 : 0.0)
+                    + (isSticky ? -550.0 : 0.0)
                     + (consumesFluid ? (lowOnEmptyCells ? -900.0 : -300.0) : 0.0)
                     + (veryLowOnEmptyCells && pureFluidProducer && cpTicks < 600 ? 250.0 : 0.0)
                     + (isMb ? -1000.0 : 0.0)
@@ -1624,15 +2561,71 @@ public final class ProductionJob {
         return best;
     }
 
+    private boolean hasOtherPendingSmelteryWorkOn(BlockPos3 smelteryPos, int excludeStageIdx) {
+        if (smelteryPos == null) return false;
+        for (Map.Entry<Integer, ActiveSmelteryMelt> e : activeSmelteryMelts.entrySet()) {
+            if (e.getKey() != excludeStageIdx && smelteryPos.equals(e.getValue().smelteryPos)) {
+                return true;
+            }
+        }
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (i == excludeStageIdx || completedStages[i]) continue;
+            ProductionPlan.PlannedStage s = plan.stages.get(i);
+            if (s.station == null) continue;
+            com.gtnhrts.recipe.RecipeStep.Kind k = s.recipe.kind;
+            if ((k == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY
+                    || k == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT)
+                    && smelteryPos.equals(s.station.pos)) {
+                return true;
+            }
+            if ((k == com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_TABLE
+                    || k == com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_BASIN)
+                    && smelteryPos.equals(s.station.getLinkedSmelteryPos())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Set<BlockPos3> collectOccupiedStationPositions() {
+        if (runningStages.isEmpty()) return Collections.emptySet();
+        Set<BlockPos3> occupied = new HashSet<>(runningStages.size());
+        for (ActiveMachineRun r : runningStages.values()) {
+            if (r.assignedStation != null && r.assignedStation.pos != null) {
+                occupied.add(r.assignedStation.pos);
+            }
+        }
+        return occupied;
+    }
+
+    private BlockPos3 findImmediateDownstreamStationPos(ProductionPlan.PlannedStage s) {
+        if (s == null) return null;
+        for (int i = s.stageIndex + 1; i < plan.stages.size(); i++) {
+            if (completedStages[i]) continue;
+            ProductionPlan.PlannedStage cand = plan.stages.get(i);
+            if (cand.dependsOn.contains(s.stageIndex) && cand.station != null) {
+                return cand.station.pos;
+            }
+        }
+        return null;
+    }
+
     /**
-     * Dynamically finds ANY unoccupied compatible station in {@link StationRegistry} so multiple copies of
-     * EBF, LCR, Bender, Wiremill, Alloy Smelter, Macerator, Cutting Machine, etc. all run concurrently in parallel!
+     * Dynamically finds ANY unoccupied compatible station in {@link StationRegistry} relative to live {@code feet}
+     * across BOTH non-machine stations ({@code CRAFTING_STATION}, {@code CAULDRON}, {@code WATER_SOURCE}, {@code TIC_*})
+     * AND parallel machine banks (EBF, LCR, Bender, Wiremill, Alloy Smelter, Macerator, etc.)!
      */
     private WorldStation findFreeCompatibleStation(ProductionPlan.PlannedStage s, BlockPos3 feet) {
-        if (s == null || s.station == null) return null;
+        if (s == null) return null;
         if (!s.recipe.isMachineRecipe()) {
-            return isStationOccupied(s.station.pos) ? null : s.station;
+            BlockPos3 activeOpenCraft = (openCraftingStationPos != null
+                    && HeadlessContainerHelper.getOpenServerContainer(Minecraft.getMinecraft()) != null)
+                    ? openCraftingStationPos
+                    : null;
+            return StationSelectionPolicy.selectNearestNonMachineStation(
+                    StationRegistry.get().getStations(), s, feet, activeOpenCraft, collectOccupiedStationPositions());
         }
+        if (s.station == null) return null;
         int fluidIn = 0;
         for (ItemKey k : s.consumedInputs.keySet()) {
             if (k.isFluid()) fluidIn++;
@@ -1655,7 +2648,8 @@ public final class ProductionJob {
         String wantTankFluid = MachineProcessAction.getActualOutputTankFluid(s.recipe);
         int maxCompatibleRank = s.station.getMachineSpeedRank();
         int topRankTotalCount = 0;
-        for (WorldStation stAll : StationRegistry.get().getStations()) {
+        List<WorldStation> allStations = StationRegistry.get().getStations();
+        for (WorldStation stAll : allStations) {
             if (!stAll.supportsMachine(s.recipe.machineId, s.recipe.minTier, s.recipe.requiredHeat, s.recipe.requiresCleanroom)) continue;
             if (!stAll.supportsCircuit(s.recipe.requiredCircuit)) continue;
             int r = stAll.getMachineSpeedRank();
@@ -1669,10 +2663,11 @@ public final class ProductionJob {
         boolean retireLowerTiers = (topRankTotalCount >= com.gtnhrts.recipe.ProductionPlanner.ENOUGH_TOP_TIER_PEERS)
                 || (maxCompatibleRank >= 100);
         int minAllowedRank = retireLowerTiers ? maxCompatibleRank : Math.min(s.station.getMachineSpeedRank(), 10);
+        BlockPos3 downstreamPos = findImmediateDownstreamStationPos(s);
 
         WorldStation best = null;
         double bestScore = Double.MAX_VALUE;
-        for (WorldStation cand : StationRegistry.get().getStations()) {
+        for (WorldStation cand : allStations) {
             if (isStationOccupied(cand.pos)) continue;
             if (!cand.supportsMachine(s.recipe.machineId, s.recipe.minTier, s.recipe.requiredHeat, s.recipe.requiresCleanroom)) {
                 continue;
@@ -1699,14 +2694,16 @@ public final class ProductionJob {
                     tankAffinity = 800.0;
                 }
             }
-            double dist = Math.sqrt(cand.pos.distSq(feet));
+            double dist = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0;
+            double downstreamTieBreak = downstreamPos != null ? 0.12 * Math.sqrt(cand.pos.distSq(downstreamPos)) : 0.0;
             // Strongly prefer higher-tier/faster stations whenever free, while letting idle lower-tier powered stations assist during upgrades!
             double score = -cand.getMachineSpeedRank() * 25.0
                     + (sameType ? 0.0 : 50.0)
                     + (circuitMatch ? -20.0 : 0.0)
                     + tankAffinity
                     - cand.tier * 5.0
-                    + dist;
+                    + dist
+                    + downstreamTieBreak;
             if (score < bestScore) {
                 bestScore = score;
                 best = cand;
@@ -1786,6 +2783,9 @@ public final class ProductionJob {
         closeOpenCraftingStationIfAny(mc);
         runningStages.clear();
         activeSmelteryMelts.clear();
+        currentSweepVisitedChests.clear();
+        currentSweepStops = 0;
+        stickyFetchStageIdx = -1;
         highlightedTarget = null;
         if (state == State.RUNNING) {
             state = State.CANCELED;
@@ -1804,6 +2804,7 @@ public final class ProductionJob {
         Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
         List<StationRegistry.StorageSelector.DepositCandidate> depositCandidates = new ArrayList<>();
         for (WorldStation s : storages) {
+            if (WorldStation.isVirtualBackpackPos(s.pos)) continue;
             if (fullDepositChests.contains(s.pos)) continue;
             if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicDeposit(s.pos)) continue;
             boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(s.pos);
@@ -1828,11 +2829,16 @@ public final class ProductionJob {
         BlockPos3 bestChest = StationRegistry.StorageSelector.selectBestDeposit(depositCandidates, feet, neededToFree);
         if (bestChest == null) return null;
 
-        // Batch Fix #41: Protect pre-fetched inputs for ALL upcoming stages whenever offloading junk/byproducts
-        // alone frees enough slots! Prevents BatchPreFetch -> StorageDeposit -> BatchPreFetch ping-pong thrashing!
+        // Batch Fix #41 + Final Target Guard: Always protect plan.target + current stage inputs/tools, and protect
+        // ALL upcoming stage inputs whenever offloading junk/byproducts alone frees enough slots!
         Set<ItemKey> immediateKeep = new HashSet<>();
         if (keepInputs != null) immediateKeep.addAll(keepInputs.keySet());
-        immediateKeep.addAll(stage.requiredTools);
+        if (stage != null) immediateKeep.addAll(stage.requiredTools);
+        if (plan.target != null
+                && (HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)
+                        || !HotItemSafetyHelper.isHotKey(plan.target))) {
+            immediateKeep.add(plan.target);
+        }
 
         Set<ItemKey> allUpcomingKeep = new HashSet<>(immediateKeep);
         for (int i = 0; i < plan.stages.size(); i++) {
@@ -1859,11 +2865,12 @@ public final class ProductionJob {
             if (!needed) junkSlots++;
         }
 
+        BlockPos3 postDepositHint = stage != null ? resolvePostFetchTargetHint(stage.stageIndex, bestChest) : null;
         if (freeSlots + junkSlots >= minFreeSlots) {
             int targetFree = Math.min(28, Math.max(minFreeSlots + 2, freeSlots + junkSlots));
-            return new StorageDepositAction(bestChest, allUpcomingKeep, targetFree);
+            return new StorageDepositAction(bestChest, allUpcomingKeep, targetFree, postDepositHint);
         }
-        return new StorageDepositAction(bestChest, immediateKeep, Math.min(28, minFreeSlots + 2));
+        return new StorageDepositAction(bestChest, immediateKeep, Math.min(28, minFreeSlots + 2), postDepositHint);
     }
 
     private static int countFreeMainInvSlots(Minecraft mc) {
@@ -1911,7 +2918,14 @@ public final class ProductionJob {
             int remItems = Math.max(1, run.stage.expectedOutputCount - run.collectedOutput);
             addVanillaFurnaceFuelDeficits(mc, deficits, run.stage.station, remItems);
         }
-        return buildBatchFetchFromDeficits(mc, inv, deficits, run.stage.stageIndex);
+        StorageFetchAction fetch = buildBatchFetchFromDeficits(mc, inv, deficits, run.stage.stageIndex);
+        if (fetch != null) {
+            BlockPos3 collectPos = resolveCollectTargetPos(run);
+            if (collectPos != null && !WorldStation.isZeroWalkVirtualStorage(collectPos)) {
+                fetch.withNextTargetHint(collectPos);
+            }
+        }
+        return fetch;
     }
 
     private StorageFetchAction createStorageFetchIfNeeded(Minecraft mc, ProductionPlan.PlannedStage stage) {
@@ -1981,11 +2995,12 @@ public final class ProductionJob {
             }
         }
 
-        // Bug #86: Cauldron Washing needs a Water Bucket (or empty Bucket to refill from nearby Tank/Water) when Cauldron is low/empty!
+        // Bug #86: Cauldron Washing washes up to 64 items per water level ((stage.batches + 63) / 64)!
         if (stage.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.CAULDRON_WASH
                 && stage.station != null && mc.theWorld != null) {
             int waterLvl = mc.theWorld.getBlockMetadata(stage.station.pos.x, stage.station.pos.y, stage.station.pos.z);
-            if ((waterLvl <= 0 || stage.batches > waterLvl)
+            int neededWaterLevels = computeNeededCauldronWaterLevels(stage.batches);
+            if ((waterLvl <= 0 || neededWaterLevels > waterLvl)
                     && !com.gtnhrts.execution.actions.CauldronWashAction.hasAnyBucketInInv(mc)) {
                 ItemKey waterBucket = ItemKey.of("minecraft:water_bucket", 0, "Water Bucket");
                 ItemKey clayWaterBucket = ItemKey.of("IguanaTweaksTConstruct:clayBucketWater", 0, "Clay Water Bucket");
@@ -2127,23 +3142,21 @@ public final class ProductionJob {
         Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = StationRegistry.get().getStorageContentsSnapshot();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
 
-        // 1. Choose the nearest storage container relative to the player's LIVE feet (AE2 Wireless = dist 0),
-        //    only breaking tight local-rack ties (<= 3 blocks) by more mandatory/upcoming matches in one open!
-        Set<ItemKey> allUpcomingKeys = new HashSet<>();
-        for (int i = 0; i < plan.stages.size(); i++) {
-            if (completedStages[i] || runningStages.containsKey(i)) continue;
-            for (Map.Entry<ItemKey, Integer> r : plan.stages.get(i).consumedInputs.entrySet()) {
-                if (r.getValue() > 0 && !r.getKey().isSmelteryFluid() && countMatching(inv, r.getKey()) < r.getValue()) {
-                    allUpcomingKeys.add(r.getKey());
-                }
-            }
+        // 1. Choose the nearest storage container relative to the player's LIVE feet (AE2 Wireless & Backpacks = dist 0),
+        //    including upcoming stage inputs, requiredTools, and UFCs in tie-breaking!
+        Set<ItemKey> allUpcomingKeys = collectAllUpcomingMissingKeys(mc, inv);
+        BlockPos3 chosenChest = StationRegistry.get().findBestStorageForBatch(
+                mandatoryDeficits, allUpcomingKeys, feet, currentSweepVisitedChests);
+        if (chosenChest == null && !currentSweepVisitedChests.isEmpty()) {
+            chosenChest = StationRegistry.get().findBestStorageForBatch(
+                    mandatoryDeficits, allUpcomingKeys, feet, Collections.emptySet());
         }
-        BlockPos3 chosenChest = StationRegistry.get().findBestStorageForBatch(mandatoryDeficits, allUpcomingKeys, feet);
         if (chosenChest == null) return null;
 
+        BlockPos3 postFetchHint = resolvePostFetchTargetHint(primaryStageIdx, chosenChest);
         Map<ItemKey, Integer> chestStock = chestSnap.get(chosenChest);
         if (chestStock == null || chestStock.isEmpty()) {
-            return new StorageFetchAction(chosenChest, mandatoryDeficits);
+            return new StorageFetchAction(chosenChest, mandatoryDeficits, postFetchHint);
         }
 
         // 2. Build the single-trip shopping list starting with mandatory deficits present in chosenChest
@@ -2162,19 +3175,72 @@ public final class ProductionJob {
             estimatedUsedSlots += Math.max(1, (items + maxStack - 1) / maxStack);
         }
         if (batchList.isEmpty()) {
-            return new StorageFetchAction(chosenChest, mandatoryDeficits);
+            return new StorageFetchAction(chosenChest, mandatoryDeficits, postFetchHint);
         }
 
-        // 3. Bug #124 Smart Single-Trip Multi-Item Batch Pre-Fetch from THIS SAME storage/AE2:
-        //    (a) Always top up ItemKeys ALREADY in batchList across all upcoming stages (including non-hot fluid cells!).
-        //    (b) Pre-fetch ALL other needed raw inputs & non-hot fluid cells from this SAME storage:
-        //        first for near-ready stages (deps complete/running), then for ALL remaining upcoming stages in the plan,
-        //        so a 15-stage chain sweeps all raw materials in ONE trip while preserving >= 4 free slots!
-        //    (Batch Fix #44: Skip piggyback pre-fetch on a hot-item final withdrawal so the hot item goes straight to the machine!)
+        // 3. Smart Multi-Item Batch Pre-Fetch from THIS SAME storage/AE2/Backpack (solids up to Math.min(256, demand)):
+        //    (Skip piggyback pre-fetch on a hot-item final withdrawal so the hot item goes straight to the Vacuum Freezer / machine!)
         if (fetchingHotFinalStep) {
-            return new StorageFetchAction(chosenChest, batchList);
+            return new StorageFetchAction(chosenChest, batchList, postFetchHint);
         }
-        int extraSlotBudget = Math.max(0, freeSlots - MIN_FREE_SLOTS_AFTER_PREFETCH - estimatedUsedSlots);
+        ProductionPlan.PlannedStage primaryStage = (primaryStageIdx >= 0 && primaryStageIdx < plan.stages.size())
+                ? plan.stages.get(primaryStageIdx)
+                : null;
+        int minFreeAfterFetch = Math.max(
+                MIN_FREE_SLOTS_AFTER_PREFETCH,
+                computeMinFreeSlotsForPendingStage(primaryStage, 0));
+        int extraSlotBudget = Math.max(0, freeSlots - minFreeAfterFetch - estimatedUsedSlots);
+        populatePiggybackPreFetch(mc, inv, chestStock, primaryStageIdx, batchList, extraSlotBudget);
+
+        if (batchList.size() > mandatoryDeficits.size()
+                || totalMapValues(batchList) > totalMapValues(mandatoryDeficits)) {
+            GtnhRtsMod.LOG.info("[ParallelJob] Single-trip chest batch pre-fetch @{} (freeSlots={}, items={}): {}",
+                    chosenChest, freeSlots, batchList.size(), batchList);
+        }
+        return new StorageFetchAction(chosenChest, batchList, postFetchHint);
+    }
+
+    private BlockPos3 resolvePostFetchTargetHint(int stageIdx, BlockPos3 currentChest) {
+        if (stageIdx >= 0 && stageIdx < plan.stages.size()) {
+            ProductionPlan.PlannedStage s = plan.stages.get(stageIdx);
+            WorldStation ws = s.station != null ? findFreeCompatibleStation(s, currentChest) : null;
+            if (ws != null && ws.pos != null && !WorldStation.isZeroWalkVirtualStorage(ws.pos)) {
+                return ws.pos;
+            }
+        }
+        return null;
+    }
+
+    private Set<ItemKey> collectAllUpcomingMissingKeys(Minecraft mc, Map<ItemKey, Integer> inv) {
+        Set<ItemKey> allUpcomingKeys = new HashSet<>();
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (completedStages[i] || runningStages.containsKey(i)) continue;
+            ProductionPlan.PlannedStage ps = plan.stages.get(i);
+            for (Map.Entry<ItemKey, Integer> r : ps.consumedInputs.entrySet()) {
+                if (r.getValue() > 0 && !r.getKey().isSmelteryFluid()
+                        && !HotItemSafetyHelper.isHotKey(r.getKey())
+                        && countMatching(inv, r.getKey()) < r.getValue()) {
+                    allUpcomingKeys.add(r.getKey());
+                }
+            }
+            for (ItemKey tool : ps.requiredTools) {
+                if (tool != null && !HotItemSafetyHelper.isHotKey(tool) && countMatching(inv, tool) < 1) {
+                    allUpcomingKeys.add(tool);
+                }
+            }
+        }
+        if (anyUpcomingFluidStages() && FluidGuiHelper.countEmptyFluidContainersInInventory(mc) < 16) {
+            allUpcomingKeys.add(ItemKeyAdapter.getUniversalFluidCellKey());
+        }
+        return allUpcomingKeys;
+    }
+
+    private int populatePiggybackPreFetch(Minecraft mc,
+                                          Map<ItemKey, Integer> inv,
+                                          Map<ItemKey, Integer> chestStock,
+                                          int primaryStageIdx,
+                                          Map<ItemKey, Integer> batchList,
+                                          int extraSlotBudget) {
         Map<ItemKey, Integer> nearReadyNeed = new LinkedHashMap<>();
         accumulateUpcomingDemand(nearReadyNeed, chestStock, primaryStageIdx, true);
 
@@ -2184,30 +3250,27 @@ public final class ProductionJob {
         Map<ItemKey, Integer> sameKeyFutureNeed = new LinkedHashMap<>();
         accumulateUpcomingDemandForExistingKeys(sameKeyFutureNeed, batchList.keySet(), chestStock);
 
-        // Pass A: merge extra demand for keys ALREADY being fetched (solids up to 64, non-hot fluids up to exact demand <= 16000L)
+        // Pass A: merge extra demand for keys ALREADY being fetched (solids up to Math.min(256, actualUpcomingDemand))
         for (Map.Entry<ItemKey, Integer> up : sameKeyFutureNeed.entrySet()) {
             ItemKey key = up.getKey();
             if (HotItemSafetyHelper.isHotKey(key)) continue;
             int availInChest = countMatching(chestStock, key);
             int alreadyHave = countMatching(inv, key);
             int alreadyPlanned = batchList.getOrDefault(key, 0);
-            int totalNeed = Math.max(0, up.getValue() - alreadyHave);
-            int maxCap = key.isFluid() ? 16000 : 64;
-            int cappedTotal = Math.min(maxCap, Math.min(availInChest, Math.max(alreadyPlanned, totalNeed)));
+            int maxStack = key.isFluid() ? 64 : Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(key));
+            int cappedTotal = ShoppingSweepPolicy.computePreFetchQuantity(
+                    alreadyHave, alreadyPlanned, up.getValue(), availInChest, maxStack, key.isFluid(), extraSlotBudget);
             if (cappedTotal > alreadyPlanned) {
                 int unit = key.isFluid() ? 1000 : 1;
-                int maxStack = key.isFluid() ? 64 : Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(key));
                 int slotsBefore = Math.max(1, ((alreadyPlanned + unit - 1) / unit + maxStack - 1) / maxStack);
                 int slotsAfter = Math.max(1, ((cappedTotal + unit - 1) / unit + maxStack - 1) / maxStack);
                 int extraSlots = Math.max(0, slotsAfter - slotsBefore);
-                if (extraSlots <= extraSlotBudget) {
-                    batchList.put(key, cappedTotal);
-                    extraSlotBudget -= extraSlots;
-                }
+                batchList.put(key, cappedTotal);
+                extraSlotBudget = Math.max(0, extraSlotBudget - extraSlots);
             }
         }
 
-        // Pass B1 + B2: piggyback other inputs (solids AND non-hot fluid cells) from this SAME storage
+        // Pass B1 + B2: piggyback other upcoming inputs, tools, and empty Universal Fluid Cells from this SAME storage
         if (extraSlotBudget > 0) {
             ItemKey ufc = ItemKeyAdapter.getUniversalFluidCellKey();
             if (countMatching(chestStock, ufc) > 0 && anyUpcomingFluidStages()) {
@@ -2226,32 +3289,184 @@ public final class ProductionJob {
                     if (availInChest <= 0) continue;
                     int alreadyHave = countMatching(inv, key);
                     int alreadyPlanned = batchList.getOrDefault(key, 0);
-                    int totalNeedFromChest = Math.max(0, up.getValue() - alreadyHave);
-                    int maxCap = key.isFluid() ? 16000 : 64;
-                    int cappedTotal = Math.min(maxCap, Math.min(availInChest, totalNeedFromChest));
+                    int maxStack = key.isFluid() ? 64 : Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(key));
+                    int cappedTotal = ShoppingSweepPolicy.computePreFetchQuantity(
+                            alreadyHave, alreadyPlanned, up.getValue(), availInChest, maxStack, key.isFluid(), extraSlotBudget);
                     if (cappedTotal <= alreadyPlanned) continue;
 
                     int unit = key.isFluid() ? 1000 : 1;
-                    int maxStack = key.isFluid() ? 64 : Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(key));
                     int itemsBefore = alreadyPlanned > 0 ? (alreadyPlanned + unit - 1) / unit : 0;
                     int itemsAfter = (cappedTotal + unit - 1) / unit;
                     int slotsBefore = itemsBefore > 0 ? Math.max(1, (itemsBefore + maxStack - 1) / maxStack) : 0;
                     int slotsAfter = Math.max(1, (itemsAfter + maxStack - 1) / maxStack);
                     int extraSlotsNeeded = Math.max(0, slotsAfter - slotsBefore);
-                    if (extraSlotsNeeded <= extraSlotBudget) {
-                        batchList.put(key, cappedTotal);
-                        extraSlotBudget -= extraSlotsNeeded;
-                    }
+                    batchList.put(key, cappedTotal);
+                    extraSlotBudget = Math.max(0, extraSlotBudget - extraSlotsNeeded);
+                }
+            }
+        }
+        return extraSlotBudget;
+    }
+
+    /**
+     * Multi-Chest Chained Shopping Sweep:
+     * right after a {@link StorageFetchAction} finishes, before walking 30+ blocks to the machine room,
+     * checks if any other unvisited readable storage container within {@code 14} blocks of live {@code feet}
+     * (or zero-walk virtual storage) holds remaining mandatory deficits OR upcoming stage inputs/tools/UFCs,
+     * chaining up to {@value ShoppingSweepPolicy#MAX_SWEEP_STOPS} stops in one storage-room pass!
+     */
+    private StorageFetchAction tryCreateChainedSweepFetch(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) return null;
+        if (userPaused || furnaceSuspended || pauseNewDispatches) return null;
+        int freeSlots = countFreeMainInvSlots(mc);
+        boolean heatProtected = HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer);
+        boolean carryingUnprotectedHot = !heatProtected && !HotItemSafetyHelper.findAllHotItemsInInventory(mc).isEmpty();
+        if (!ShoppingSweepPolicy.canContinueSweep(currentSweepStops, freeSlots, carryingUnprotectedHot)) {
+            return null;
+        }
+
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = StationRegistry.get().getStorageContentsSnapshot();
+        if (chestSnap.isEmpty()) return null;
+
+        // 1. Collect remaining mandatory deficits for stickyFetchStageIdx (or any ready pending stage)
+        Map<ItemKey, Integer> mandatoryDeficits = new LinkedHashMap<>();
+        int refStageIdx = stickyFetchStageIdx;
+        if (refStageIdx >= 0 && refStageIdx < plan.stages.size()
+                && !completedStages[refStageIdx]
+                && !runningStages.containsKey(refStageIdx)
+                && areDependenciesComplete(plan.stages.get(refStageIdx))) {
+            collectStageNonHotDeficits(mc, inv, plan.stages.get(refStageIdx), mandatoryDeficits);
+        }
+        if (mandatoryDeficits.isEmpty()) {
+            for (int i = 0; i < plan.stages.size(); i++) {
+                if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
+                ProductionPlan.PlannedStage s = plan.stages.get(i);
+                if (!areDependenciesComplete(s)) continue;
+                if (s.station != null && findFreeCompatibleStation(s, feet) == null) continue;
+                collectStageNonHotDeficits(mc, inv, s, mandatoryDeficits);
+                if (!mandatoryDeficits.isEmpty() && refStageIdx < 0) {
+                    refStageIdx = i;
                 }
             }
         }
 
-        if (batchList.size() > mandatoryDeficits.size()
-                || totalMapValues(batchList) > totalMapValues(mandatoryDeficits)) {
-            GtnhRtsMod.LOG.info("[ParallelJob] Single-trip chest batch pre-fetch @{} (freeSlots={}, items={}): {}",
-                    chosenChest, freeSlots, batchList.size(), batchList);
+        // 2. Collect total upcoming missing keys (inputs + tools + UFCs) across all uncompleted stages
+        Set<ItemKey> upcomingKeys = collectAllUpcomingMissingKeys(mc, inv);
+        if (mandatoryDeficits.isEmpty() && upcomingKeys.isEmpty()) {
+            return null;
         }
-        return new StorageFetchAction(chosenChest, batchList);
+
+        // 3. Score all unvisited readable storages within 14m (or zero-walk virtual storage), trying until a non-empty batch fits
+        Set<BlockPos3> triedInLoop = new HashSet<>(currentSweepVisitedChests);
+        for (int attempt = 0; attempt < 4; attempt++) {
+            List<StationRegistry.StorageSelector.FetchCandidate> candidates = new ArrayList<>();
+            for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> entry : chestSnap.entrySet()) {
+                BlockPos3 cPos = entry.getKey();
+                Map<ItemKey, Integer> cStock = entry.getValue();
+                if (cPos == null || cStock == null || cStock.isEmpty() || triedInLoop.contains(cPos)) continue;
+                if (!ShoppingSweepPolicy.isWithinSweepRange(feet, cPos)) continue;
+
+                int mandMatches = 0;
+                boolean satisfiesAllMand = true;
+                int availQty = 0;
+                for (Map.Entry<ItemKey, Integer> req : mandatoryDeficits.entrySet()) {
+                    int avail = countMatching(cStock, req.getKey());
+                    if (avail > 0) {
+                        mandMatches++;
+                        availQty += Math.min(avail, Math.max(1, req.getValue()));
+                        if (avail < req.getValue()) satisfiesAllMand = false;
+                    }
+                }
+                int upMatches = 0;
+                for (ItemKey uk : upcomingKeys) {
+                    if (mandatoryDeficits.containsKey(uk)) continue;
+                    int avail = countMatching(cStock, uk);
+                    if (avail > 0) {
+                        upMatches++;
+                        availQty += Math.min(avail, 64);
+                    }
+                }
+                if (mandMatches > 0 || upMatches > 0) {
+                    candidates.add(new StationRegistry.StorageSelector.FetchCandidate(
+                            cPos, mandMatches, upMatches, mandMatches > 0 && satisfiesAllMand, availQty));
+                }
+            }
+
+            BlockPos3 nextChest = ShoppingSweepPolicy.selectNextSweepChest(
+                    candidates, feet, triedInLoop, currentSweepStops, freeSlots, carryingUnprotectedHot);
+            if (nextChest == null) return null;
+            triedInLoop.add(nextChest);
+
+            Map<ItemKey, Integer> chestStock = chestSnap.get(nextChest);
+            if (chestStock == null || chestStock.isEmpty()) continue;
+
+            Map<ItemKey, Integer> batchList = new LinkedHashMap<>();
+            int estimatedUsedSlots = 0;
+            for (Map.Entry<ItemKey, Integer> e : mandatoryDeficits.entrySet()) {
+                if (e.getValue() <= 0 || HotItemSafetyHelper.isHotKey(e.getKey())) continue;
+                int availInChest = countMatching(chestStock, e.getKey());
+                if (availInChest <= 0) continue;
+                int take = Math.min(e.getValue(), availInChest);
+                int unit = e.getKey().isFluid() ? 1000 : 1;
+                int items = (take + unit - 1) / unit;
+                int maxStack = e.getKey().isFluid() ? 64 : Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(e.getKey()));
+                int slotsNeeded = Math.max(1, (items + maxStack - 1) / maxStack);
+                if (freeSlots - (estimatedUsedSlots + slotsNeeded) < MIN_FREE_SLOTS_AFTER_PREFETCH) continue;
+                batchList.put(e.getKey(), take);
+                estimatedUsedSlots += slotsNeeded;
+            }
+            int extraSlotBudget = Math.max(0, freeSlots - MIN_FREE_SLOTS_AFTER_PREFETCH - estimatedUsedSlots);
+            populatePiggybackPreFetch(mc, inv, chestStock, refStageIdx, batchList, extraSlotBudget);
+
+            if (!batchList.isEmpty()) {
+                GtnhRtsMod.LOG.info("[ParallelJob] Chained storage sweep stop #{}/{} @{} (freeSlots={}, items={}): {}",
+                        currentSweepStops + 1, ShoppingSweepPolicy.MAX_SWEEP_STOPS, nextChest, freeSlots, batchList.size(), batchList);
+                currentSweepVisitedChests.addAll(triedInLoop);
+                BlockPos3 hintAfterSweep = ShoppingSweepPolicy.selectNextSweepChest(
+                        candidates, nextChest, triedInLoop, currentSweepStops + 1,
+                        Math.max(0, freeSlots - estimatedUsedSlots), carryingUnprotectedHot);
+                if (hintAfterSweep == null || WorldStation.isZeroWalkVirtualStorage(hintAfterSweep)) {
+                    hintAfterSweep = resolvePostFetchTargetHint(refStageIdx, nextChest);
+                }
+                return new StorageFetchAction(nextChest, batchList, hintAfterSweep);
+            }
+        }
+        return null;
+    }
+
+    private void collectStageNonHotDeficits(Minecraft mc,
+                                            Map<ItemKey, Integer> inv,
+                                            ProductionPlan.PlannedStage stage,
+                                            Map<ItemKey, Integer> deficitsOut) {
+        for (Map.Entry<ItemKey, Integer> req : stage.consumedInputs.entrySet()) {
+            if (req.getKey() == null || req.getValue() <= 0 || req.getKey().isSmelteryFluid()) continue;
+            if (HotItemSafetyHelper.isHotKey(req.getKey())) continue;
+            int have = countMatching(inv, req.getKey());
+            int need = req.getValue() - have;
+            if (need > deficitsOut.getOrDefault(req.getKey(), 0)) {
+                deficitsOut.put(req.getKey(), need);
+            }
+        }
+        for (ItemKey tool : stage.requiredTools) {
+            if (tool == null || HotItemSafetyHelper.isHotKey(tool)) continue;
+            if (countMatching(inv, tool) < 1) {
+                deficitsOut.putIfAbsent(tool, 1);
+            }
+        }
+        if (stage.recipe.producesFluid() || stageConsumesFluid(stage)) {
+            int emptyCells = FluidGuiHelper.countEmptyFluidContainersInInventory(mc);
+            int wantCells = stage.recipe.producesFluid()
+                    ? Math.max(2, Math.min(20, (stage.expectedOutputCount + 999) / 1000))
+                    : 2;
+            if (emptyCells < wantCells) {
+                ItemKey ufc = ItemKeyAdapter.getUniversalFluidCellKey();
+                if (!StationRegistry.get().findStoragesContaining(ufc).isEmpty()) {
+                    deficitsOut.putIfAbsent(ufc, wantCells - emptyCells);
+                }
+            }
+        }
     }
 
     private void accumulateUpcomingDemandForExistingKeys(Map<ItemKey, Integer> out, Set<ItemKey> existingKeys,
@@ -2311,7 +3526,8 @@ public final class ProductionJob {
     private boolean anyUpcomingFluidStages() {
         for (int i = 0; i < plan.stages.size(); i++) {
             if (completedStages[i]) continue;
-            if (plan.stages.get(i).recipe.producesFluid()) return true;
+            ProductionPlan.PlannedStage ps = plan.stages.get(i);
+            if (ps.recipe.producesFluid() || stageConsumesFluid(ps)) return true;
         }
         return false;
     }
@@ -2324,6 +3540,9 @@ public final class ProductionJob {
 
     private Map<ItemKey, Integer> computeProtectedIngredients() {
         Map<ItemKey, Integer> reserved = new LinkedHashMap<>();
+        if (plan.target != null && plan.targetCount > 0) {
+            reserved.merge(plan.target, plan.targetCount, Integer::sum);
+        }
         for (int i = 0; i < plan.stages.size(); i++) {
             if (completedStages[i]) continue;
             ProductionPlan.PlannedStage s = plan.stages.get(i);
@@ -2404,7 +3623,7 @@ public final class ProductionJob {
             Map<ItemKey, Integer> toFetch = Collections.singletonMap(bestRecycleKey, bestRecycleCount);
             GtnhRtsMod.LOG.info("[ParallelJob] Fetching {}x unneeded {} cell(s) from nearest chest@{} to recycle at Fluid Trash Can",
                     bestRecycleCount, bestRecycleFluid, bestRecyclePos);
-            return new StorageFetchAction(bestRecyclePos, toFetch);
+            return new StorageFetchAction(bestRecyclePos, toFetch, trash.pos);
         }
         return null;
     }
@@ -2424,10 +3643,46 @@ public final class ProductionJob {
         return sum;
     }
 
+    /**
+     * Pure-Java headless-testable friendly diagnostic formatter for stalled stages
+     * (replaces raw {@code NO_FREE_STATION} / {@code MISS_IN} debug tokens with readable localized text).
+     */
+    public static String formatFriendlyStallMessage(String targetDisplayName,
+                                                    String stationDisplayName,
+                                                    List<String> missingInputs,
+                                                    List<String> missingTools,
+                                                    List<String> lockedTools,
+                                                    boolean noFreeStation,
+                                                    boolean underpowered) {
+        List<String> parts = new ArrayList<>();
+        if (missingInputs != null && !missingInputs.isEmpty()) {
+            parts.add("缺少材料 " + String.join("、", missingInputs));
+        }
+        if (missingTools != null && !missingTools.isEmpty()) {
+            parts.add("缺少工具/模具 " + String.join("、", missingTools));
+        }
+        if (lockedTools != null && !lockedTools.isEmpty()) {
+            parts.add("工具/模具占用中 " + String.join("、", lockedTools));
+        }
+        if (underpowered) {
+            String st = (stationDisplayName != null && !stationDisplayName.isEmpty()) ? stationDisplayName : "机器";
+            parts.add("蒸汽或电力供应不足（" + st + "）");
+        } else if (noFreeStation) {
+            String st = (stationDisplayName != null && !stationDisplayName.isEmpty()) ? stationDisplayName : "工作站";
+            parts.add("无可用机器/工作站（" + st + "）");
+        }
+        if (parts.isEmpty()) {
+            return "调度受阻：前置工序尚未就绪或所需机器不可用";
+        }
+        String stageName = (targetDisplayName != null && !targetDisplayName.isEmpty()) ? targetDisplayName : "当前工序";
+        return "调度受阻（工序「" + stageName + "」）：" + String.join("；", parts);
+    }
+
     private void diagnoseAndFailIdleStall(Minecraft mc) {
         Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        StringBuilder firstReason = new StringBuilder();
+        com.gtnhrts.world.GtMachineInspector.PowerBudget powerBudget = StationRegistry.get().getLastPowerBudget();
+        String friendlyFirst = null;
         int logged = 0;
         for (int i = 0; i < plan.stages.size(); i++) {
             if (completedStages[i] || runningStages.containsKey(i)) continue;
@@ -2435,13 +3690,34 @@ public final class ProductionJob {
             if (!areDependenciesComplete(s)) continue;
             StringBuilder diag = new StringBuilder();
             diag.append(s).append(" -> ");
+
+            List<String> missingIn = new ArrayList<>();
+            List<String> missingTools = new ArrayList<>();
+            List<String> lockedTools = new ArrayList<>();
+            boolean noFree = false;
+            boolean underpowered = false;
+
             WorldStation free = s.station != null ? findFreeCompatibleStation(s, feet) : null;
             if (s.station != null && free == null) {
+                noFree = true;
                 diag.append("NO_FREE_STATION(").append(s.station.displayName).append(") ");
+            } else if (free != null && s.recipe.isMachineRecipe() && powerBudget != null) {
+                int candSteamLt = com.gtnhrts.world.GtMachineInspector.estimateSteamDemandLt(free);
+                int candTierEu = s.recipe.minTier > 0 ? (8 << (2 * Math.min(s.recipe.minTier, 6))) : 0;
+                long candEuT = com.gtnhrts.world.GtMachineInspector.estimateElectricDemandEuT(free, candTierEu);
+                if (!com.gtnhrts.world.GtMachineInspector.canDispatchWithinPowerBudget(
+                        0, candSteamLt, powerBudget.activeSteamGenLt, powerBudget.ratedSteamGenLt,
+                        0L, candEuT, powerBudget.ratedEuGenPerTick, powerBudget.totalStoredEu)
+                        || free.isUnderpowered()) {
+                    underpowered = true;
+                    diag.append("UNDERPOWERED(").append(free.displayName).append(") ");
+                }
             }
             for (Map.Entry<ItemKey, Integer> req : s.consumedInputs.entrySet()) {
                 int have = countMatching(totalAvail, req.getKey());
                 if (have < req.getValue()) {
+                    String unit = req.getKey().isFluid() ? "L" : "";
+                    missingIn.add(req.getKey().displayName + " (" + have + unit + "/" + req.getValue() + unit + ")");
                     diag.append("MISS_IN[").append(req.getKey().displayName)
                             .append(" (").append(req.getKey().canonicalKey()).append("): have=")
                             .append(have).append("/need=").append(req.getValue()).append("] ");
@@ -2450,19 +3726,26 @@ public final class ProductionJob {
             for (ItemKey tool : s.requiredTools) {
                 int have = countMatching(totalAvail, tool);
                 if (have < 1) {
+                    missingTools.add(tool.displayName);
                     diag.append("MISS_TOOL[").append(tool.displayName)
                             .append(" (").append(tool.canonicalKey()).append(")] ");
+                } else if (isAnyToolLocked(Collections.singletonList(tool))) {
+                    lockedTools.add(tool.displayName);
+                    diag.append("LOCKED_TOOL[").append(tool.displayName).append("] ");
                 }
             }
             GtnhRtsMod.LOG.error("[ParallelJob] IDLE STALL blocked stage: {}", diag);
-            if (firstReason.length() == 0) {
-                firstReason.append(diag);
+            if (friendlyFirst == null) {
+                String stName = s.station != null ? s.station.displayName : RtsI18n.machineName(s.recipe.machineId);
+                friendlyFirst = formatFriendlyStallMessage(
+                        s.recipe.primaryOutput.displayName, stName,
+                        missingIn, missingTools, lockedTools, noFree, underpowered);
             }
             if (++logged >= 8) break;
         }
-        failureReason = firstReason.length() > 0
-                ? "Scheduler stalled with 0 running machines: " + firstReason
-                : "Scheduler stalled with 0 running machines and unresolved dependencies";
+        failureReason = friendlyFirst != null
+                ? friendlyFirst
+                : formatFriendlyStallMessage(null, null, null, null, null, false, false);
         highlightedTarget = null;
         state = State.FAILED;
     }

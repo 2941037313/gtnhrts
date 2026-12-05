@@ -30,7 +30,7 @@ public final class StandaloneQuantityPickerOverlay {
         @Override
         public void accept(String msg) {
             if (msg != null && !msg.isEmpty()) {
-                Builder3DHud.postGlobalToast(msg);
+                Builder3DHud.GlobalToastBus.postWithMeta(msg, "ok", true);
             }
         }
     };
@@ -101,7 +101,9 @@ public final class StandaloneQuantityPickerOverlay {
         int wheel = Mouse.getEventDWheel();
         if (wheel != 0) {
             overlays.scroll(wheel);
-            ui.handleMouseWheel(vmx, vmy, wheel);
+            if (!overlays.isQuantityPickerOpen()) {
+                ui.handleMouseWheel(vmx, vmy, wheel);
+            }
         }
         if (btn >= 0) {
             if (pressed) {
