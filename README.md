@@ -44,7 +44,7 @@
 .\gradlew.bat test build --no-daemon
 ```
 
-- 构建产物输出在 `build/libs/gtnhrts-0.1.1.jar`。
+- 构建产物输出在 `build/libs/gtnhrts-0.1.2.jar`。
 - `src/test/java` 下的 JUnit 5 测试为**无头纯 Java 回归测试**，可在无 Minecraft 客户端环境下毫秒级跑完规划器、队列调度、寻路、燃油数学、多方块模板与 HTTP API 集成测试。
 
 ---
