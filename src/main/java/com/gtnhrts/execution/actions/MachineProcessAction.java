@@ -129,6 +129,9 @@ public final class MachineProcessAction implements IExecutionStep {
     private final GuiClickDriver clicker = new GuiClickDriver();
 
     private Phase phase = Phase.WALK_AND_OPEN;
+    private Container machineWindow;
+    private Phase resumePhase;
+    private int reopenAttempts;
     private int initialTargetCount = -1;
     private int visitCollected;
     private boolean loadedAnythingThisVisit;
@@ -214,6 +217,25 @@ public final class MachineProcessAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        if (phase != Phase.WALK_AND_OPEN && phase != Phase.CLOSING) {
+            Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
+            if (open != machineWindow || open == null) {
+                // 正在搬槽或倒液时交给上层重新规划，避免重放已经部分执行的操作。
+                if (open != null || reopenAttempts >= 2 || clicker.hasQueuedOps()
+                        || pendingFluidTank != null || pendingDrainTank != null || pendingFluidInputEntry != null
+                        || mc.thePlayer.inventory.getItemStack() != null) {
+                    failureReason = station.displayName + " GUI closed during " + phase;
+                    return Status.FAILED;
+                }
+                reopenAttempts++;
+                resumePhase = phase;
+                walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
+                phase = Phase.WALK_AND_OPEN;
+                GtnhRtsMod.LOG.info("[MachineProcess] Reopening {} to resume {} ({}/2)",
+                        station.displayName, resumePhase, reopenAttempts);
+                return Status.RUNNING;
+            }
+        }
         switch (phase) {
             case WALK_AND_OPEN: {
                 Status st = walkAction.tick(mc);
@@ -222,6 +244,12 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
+                    machineWindow = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (resumePhase != null) {
+                        phase = resumePhase;
+                        resumePhase = null;
+                        return Status.RUNNING;
+                    }
                     initialTargetCount = countTargetInPlayerInv(mc);
                     visitCollected = 0;
                     phase = (mode == Mode.COLLECT_OR_TOPUP) ? Phase.WAIT_AND_COLLECT : Phase.CONFIGURE_CIRCUIT;

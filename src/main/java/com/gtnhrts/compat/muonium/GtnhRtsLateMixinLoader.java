@@ -3,7 +3,7 @@ package com.gtnhrts.compat.muonium;
 import com.gtnewhorizon.gtnhmixins.ILateMixinLoader;
 import com.gtnewhorizon.gtnhmixins.LateMixin;
 
-import java.util.Collections;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -23,9 +23,14 @@ public final class GtnhRtsLateMixinLoader implements ILateMixinLoader {
 
     @Override
     public List<String> getMixins(Set<String> loadedMods) {
+        List<String> mixins = new ArrayList<>();
         if (loadedMods != null && loadedMods.contains("muonium")) {
-            return Collections.singletonList("MixinMuoniumIslandAmbientStatus");
+            mixins.add("muonium.MixinMuoniumIslandAmbientStatus");
         }
-        return Collections.emptyList();
+        if (loadedMods != null && loadedMods.contains("appliedenergistics2")
+                && cpw.mods.fml.relauncher.FMLLaunchHandler.side().isClient()) {
+            mixins.add("ae2.MixinPacketMEInventoryUpdate");
+        }
+        return mixins;
     }
 }

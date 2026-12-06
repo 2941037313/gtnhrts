@@ -61,6 +61,31 @@ class ProductionPlannerTest {
         assertTrue(ProductionPlanner.plan(IRON_PLATE, 1, false, stock, List.of(),
                 new MapRecipeSource(), Map.of()).success);
     }
+    @Test
+    void gridOrderUsesHigherYieldForSticksUnlessWorkbenchRecipeIsPinned() {
+        ItemKey pick = ItemKey.of("minecraft:wooden_pickaxe");
+        MapRecipeSource recipes = new MapRecipeSource();
+        recipes.add(new RecipeStep("lathe:sticks", RecipeStep.Kind.GT_MACHINE, "gt.recipe.lathe", 1, -1, 20,
+                List.of(IngredientSpec.consumed(OAK_PLANK, 1)), List.of(), false, STICK, 2, List.of()));
+        recipes.add(new RecipeStep("grid:sticks", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table", 0, -1, 1,
+                List.of(IngredientSpec.consumed(OAK_PLANK, 2)), List.of(), true, STICK, 2, List.of()));
+        recipes.add(new RecipeStep("grid:pick", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+                List.of(IngredientSpec.consumed(OAK_PLANK, 3), IngredientSpec.consumed(STICK, 2)),
+                List.of(), true, pick, 1, List.of()));
+        List<WorldStation> stations = List.of(WorldStation.craftingStation(new BlockPos3(0, 64, 0), "Workbench"),
+                WorldStation.gtMachine(new BlockPos3(6, 64, 0), "gt.recipe.lathe", "Lathe", 2, 101, -1));
+        ProductionPlan enough = ProductionPlanner.plan(pick, 3, Map.of(OAK_PLANK, 15, STICK, 1), stations, recipes);
+        assertTrue(enough.success, enough.summary);
+        assertEquals("lathe:sticks", enough.stages.get(0).recipe.recipeId);
+        ProductionPlan scarce = ProductionPlanner.plan(pick, 3, Map.of(OAK_PLANK, 12, STICK, 1), stations, recipes);
+        assertTrue(scarce.success, scarce.summary);
+        assertEquals("lathe:sticks", scarce.stages.get(0).recipe.recipeId);
+        ProductionPlan pinned = ProductionPlanner.plan(pick, 3, true, Map.of(OAK_PLANK, 15), stations, recipes,
+                Map.of(STICK.canonicalKey(), "grid:sticks"));
+        assertTrue(pinned.success, pinned.summary);
+        assertEquals("grid:sticks", pinned.stages.get(0).recipe.recipeId);
+    }
+
     private static MapRecipeSource createBronzeChainRecipes() {
         MapRecipeSource src = new MapRecipeSource();
 

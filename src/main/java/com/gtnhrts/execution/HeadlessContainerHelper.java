@@ -553,7 +553,7 @@ public final class HeadlessContainerHelper {
         event.setCanceled(true);
         GtnhRtsMod.LOG.debug("[HeadlessContainer] Silently bound {} (container={}) while staying in {}",
                 incoming.getClass().getSimpleName(), container.getClass().getSimpleName(),
-                mc.currentScreen.getClass().getSimpleName());
+                mc.currentScreen == null ? "world" : mc.currentScreen.getClass().getSimpleName());
     }
 
     /**

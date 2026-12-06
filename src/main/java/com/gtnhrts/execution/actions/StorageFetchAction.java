@@ -51,7 +51,9 @@ public final class StorageFetchAction implements IExecutionStep {
     private final BlockPos3 chestPos;
     private final Map<ItemKey, Integer> remainingToTake;
     private BlockPos3 nextTargetHint;
-    private final WalkAndOpenAction walkAction;
+    private WalkAndOpenAction walkAction;
+    private Container fetchWindow;
+    private int reopenAttempts;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private Phase phase = Phase.INIT;
     private int syncWaitTicks;
@@ -70,7 +72,8 @@ public final class StorageFetchAction implements IExecutionStep {
     private int ae2CooldownTicks;
     private int ae2LastInvCount = -1;
     private ItemKey ae2LastKey;
-    private int ae2StallCount;
+    private int ae2ConfirmTicks;
+    private static final int AE2_SYNC_TIMEOUT_TICKS = 40;
     private int ae2PacketsSent;
     private int totalFetchedCount;
     private String failureReason = "";
@@ -153,6 +156,7 @@ public final class StorageFetchAction implements IExecutionStep {
             case WIRELESS_OPEN: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (com.gtnhrts.compat.UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
+                    fetchWindow = open;
                     phase = Phase.FETCHING;
                     syncWaitTicks = 0;
                     ae2CooldownTicks = 2;
@@ -184,6 +188,7 @@ public final class StorageFetchAction implements IExecutionStep {
             case BACKPACK_OPEN: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open != null) {
+                    fetchWindow = open;
                     phase = Phase.FETCHING;
                     syncWaitTicks = 0;
                     return Status.RUNNING;
@@ -357,6 +362,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
+                    fetchWindow = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
                     phase = Phase.FETCHING;
                 }
                 return Status.RUNNING;
@@ -364,7 +370,19 @@ public final class StorageFetchAction implements IExecutionStep {
 
             case FETCHING: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open == null) {
+                if (open == null || open != fetchWindow) {
+                    if (open == null && reopenAttempts < 2 && !clicker.hasQueuedOps()
+                            && mc.thePlayer.inventory.getItemStack() == null) {
+                        reopenAttempts++;
+                        clicker.clear();
+                        syncWaitTicks = 0;
+                        walkAction = new WalkAndOpenAction(chestPos,
+                                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
+                        phase = Phase.INIT;
+                        GtnhRtsMod.LOG.info("[StorageFetch] Reopening storage {} after window loss ({}/2)",
+                                chestPos, reopenAttempts);
+                        return Status.RUNNING;
+                    }
                     failureReason = "Storage GUI closed unexpectedly";
                     return Status.FAILED;
                 }
@@ -391,21 +409,14 @@ public final class StorageFetchAction implements IExecutionStep {
                             int prevNeed = remainingToTake.getOrDefault(ae2LastKey, 0);
                             remainingToTake.put(ae2LastKey, Math.max(0, prevNeed - gained));
                             totalFetchedCount += ae2LastKey.isFluid() ? Math.max(1, (gained + 999) / 1000) : gained;
-                            ae2StallCount = 0;
+                            ae2ConfirmTicks = 0;
                             fetchedAnything = true;
                         } else {
-                            ae2StallCount++;
-                            if (ae2StallCount >= 4) {
-                                if (!fetchedAnything) {
-                                    failureReason = "Player inventory full or AE2 withdraw stalled while fetching " + ae2LastKey.displayName;
-                                    ae2LastKey = null;
-                                    ae2LastInvCount = -1;
-                                    phase = Phase.CLOSING;
-                                    return Status.RUNNING;
-                                }
-                                remainingToTake.put(ae2LastKey, 0);
-                                ae2StallCount = 0;
-                            }
+                            // 等待同一笔请求的背包同步，避免高延迟时重复取料。
+                            if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
+                            failureReason = "AE2 取料后背包数量未增加：" + ae2LastKey.displayName;
+                            phase = Phase.CLOSING;
+                            return Status.RUNNING;
                         }
                         ae2LastKey = null;
                         ae2LastInvCount = -1;
@@ -437,11 +448,21 @@ public final class StorageFetchAction implements IExecutionStep {
                                         chestPos, itemsNeeded, key.displayName, fullStack);
                             }
                             ae2LastKey = key;
+                            syncWaitTicks = 0;
+                            ae2ConfirmTicks = 0;
                             ae2LastInvCount = before;
                             ae2PacketsSent++;
                             ae2CooldownTicks = 2;
                             return Status.RUNNING;
                         }
+                    }
+                    for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
+                        if (req.getValue() <= 0) continue;
+                        // ME 列表可能分多包到达；等到同步窗口结束再报告缺少的实物。
+                        if (++syncWaitTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
+                        failureReason = (req.getKey().isFluid() ? "AE2 中没有可提取的已装液容器：" : "AE2 无法提取：")
+                                + req.getKey().displayName;
+                        break;
                     }
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
@@ -556,7 +577,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
             case CLOSING: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open != null) {
+                if (open != null && open == fetchWindow) {
                     if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                         clicker.tick(mc);
                         return Status.RUNNING;
@@ -680,8 +701,7 @@ public final class StorageFetchAction implements IExecutionStep {
             if (!ItemKeyAdapter.stackMatches(st, key)) continue;
             if (key.isFluid()) {
                 net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
-                int perCell = (fs != null && fs.amount > 0) ? fs.amount : 1000;
-                total += perCell * st.stackSize;
+                if (fs != null) total += fs.amount * st.stackSize;
             } else {
                 total += st.stackSize;
             }

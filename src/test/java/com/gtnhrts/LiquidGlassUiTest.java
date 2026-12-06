@@ -118,7 +118,7 @@ public class LiquidGlassUiTest {
         Set<String> withMuonium = new HashSet<>(Arrays.asList("gregtech", "muonium", "angelica"));
         List<String> mixins = loader.getMixins(withMuonium);
         assertEquals(1, mixins.size());
-        assertEquals("MixinMuoniumIslandAmbientStatus", mixins.get(0));
+        assertEquals("muonium.MixinMuoniumIslandAmbientStatus", mixins.get(0));
     }
 
     @Test

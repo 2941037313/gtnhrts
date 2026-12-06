@@ -803,9 +803,8 @@ public final class UnifiedStorageBridge {
             if (targetAeStack == null) return false;
 
             Method mSetTarget = findSetTargetStackMethod(open.getClass());
-            if (mSetTarget != null) {
-                mSetTarget.invoke(open, targetAeStack);
-            }
+            if (mSetTarget == null) return false;
+            mSetTarget.invoke(open, targetAeStack);
 
             // Bug #79（GTNH 2.9.0 AE2 rv3-beta-1095-GTNH）：ME 终端取物现使用 PacketMonitorableAction(MonitorableAction, int)！
             if (ctorPacketMonitorableAction != null && clsMonitorableAction != null) {
@@ -838,7 +837,9 @@ public final class UnifiedStorageBridge {
                 mc.currentScreen
         };
         for (GuiScreen screen : candidates) {
-            if (screen != null && clsGuiMonitorable != null && clsGuiMonitorable.isInstance(screen) && fGuiRepo != null) {
+            if (screen instanceof net.minecraft.client.gui.inventory.GuiContainer
+                    && ((net.minecraft.client.gui.inventory.GuiContainer) screen).inventorySlots == open
+                    && clsGuiMonitorable != null && clsGuiMonitorable.isInstance(screen) && fGuiRepo != null) {
                 try {
                     Object repo = fGuiRepo.get(screen);
                     Iterable<?> list = readAeRepoList(repo);
@@ -850,6 +851,8 @@ public final class UnifiedStorageBridge {
                 } catch (Throwable ignored) {}
             }
         }
+        // 流体展示物不能取出或倒入机器。等待终端同步实际盛装流体的物品。
+        if (wanted.isFluid()) return null;
         // 2. 回退路径：通过 AEApi.instance().storage().createItemStack(...) 直接构造 AEItemStack
         initAeStorage();
         if (aeStorageRegistry != null && mCreateAeItemStack != null) {
@@ -873,7 +876,8 @@ public final class UnifiedStorageBridge {
             long qty = ((Number) mGetStackSize.invoke(aeStack)).longValue();
             if (qty <= 0L) return false;
             ItemStack mcStack = (ItemStack) mGetItemStack.invoke(aeStack);
-            return mcStack != null && ItemKeyAdapter.stackMatches(mcStack, wanted);
+            return ItemKeyAdapter.stackMatches(mcStack, wanted)
+                    && (!wanted.isFluid() || ItemKeyAdapter.getContainedFluid(mcStack) != null);
         } catch (Throwable ignored) {
             return false;
         }
