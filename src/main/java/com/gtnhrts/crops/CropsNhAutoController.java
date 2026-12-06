@@ -5,6 +5,7 @@ import com.gtnhrts.baritone.BaritoneEngine;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.HeadlessContainerHelper;
 import com.gtnhrts.execution.TaskManager;
 import com.gtnhrts.execution.actions.IExecutionStep;
@@ -119,7 +120,7 @@ public final class CropsNhAutoController {
     private boolean pickupWalkStarted;
     private int weedBreakWaitTicks;
     private long lastRestockAttemptMs;
-    private String statusText = "未启动";
+    private String statusText = "__IDLE__";
 
     private CropsNhAutoController() {}
 
@@ -168,6 +169,8 @@ public final class CropsNhAutoController {
     }
 
     public String getStatusText() {
+        if ("__IDLE__".equals(statusText)) return RtsI18n.zhEn("未启动", "Not started");
+        if ("__STOPPED__".equals(statusText)) return RtsI18n.zhEn("已停止", "Stopped");
         return statusText;
     }
 
@@ -217,7 +220,8 @@ public final class CropsNhAutoController {
     public MutationPlanSummary computePreviewFromSnapshot(PreviewInputs inputs) {
         if (inputs == null || !inputs.available) {
             return new MutationPlanSummary(inputs != null ? inputs.canonicalTarget : "", false, false,
-                    Collections.emptyList(), Collections.emptySet(), Collections.emptyList(), "CropsNH 未就绪");
+                    Collections.emptyList(), Collections.emptySet(), Collections.emptyList(),
+                    RtsI18n.zhEn("CropsNH 未就绪", "CropsNH not ready"));
         }
         long t0 = System.nanoTime();
         String canonical = inputs.canonicalTarget;
@@ -225,7 +229,7 @@ public final class CropsNhAutoController {
         if (inputs.alreadyOwned) {
             return new MutationPlanSummary(canonical, true, true, Collections.emptyList(),
                     owned, CropsNhRegistryBridge.getRequiredSubSoilsForCrop(canonical),
-                    "已持有目标作物种子: " + canonical);
+                    RtsI18n.zhEn("已持有目标作物种子: ", "Already own target crop seed: ") + canonical);
         }
         List<CropsNhPlanner.CropMutationEdge> dets = CropsNhRegistryBridge.loadDeterministicMutations();
         List<CropsNhPlanner.MutationPoolDef> pools = CropsNhRegistryBridge.loadMutationPools();
@@ -255,17 +259,20 @@ public final class CropsNhAutoController {
         }
         if (chain.isEmpty()) {
             return new MutationPlanSummary(canonical, false, false, Collections.emptyList(), owned, subSoils, null,
-                    "未找到从当前可用种子到 " + canonical + " 的杂交突变路径（请确认库存中有基础亲本种子）");
+                    RtsI18n.zhEn(
+                            "未找到从当前可用种子到 " + canonical + " 的杂交突变路径（请确认库存中有基础亲本种子）",
+                            "No mutation path found from available seeds to " + canonical + " (ensure base parent seeds are in stock)"));
         }
         CropsNhPlanner.CropMutationEdge step0 = chain.get(0);
         CropsNhRegistryBridge.CrossSlotSnipePlan snipe = CropsNhRegistryBridge.computeOptimalCrossSlotPlan(
                 step0.outputCrop, step0.parents, step0.poolMutation, step0.poolName, availStock);
-        StringBuilder sb = new StringBuilder("突变链路(").append(chain.size()).append("步): ");
+        StringBuilder sb = new StringBuilder(
+                RtsI18n.zhEn("突变链路(" + chain.size() + "步): ", "Mutation chain (" + chain.size() + " step(s)): "));
         for (int i = 0; i < chain.size(); i++) {
             if (i > 0) sb.append(" => ");
             sb.append(chain.get(i));
         }
-        sb.append(" | 杂交位配置: ").append(snipe.summary);
+        sb.append(RtsI18n.zhEn(" | 杂交位配置: ", " | Cross-slot setup: ")).append(snipe.summary);
         return new MutationPlanSummary(canonical, true, false, chain, owned, subSoils, snipe, sb.toString());
     }
 
@@ -287,7 +294,8 @@ public final class CropsNhAutoController {
         this.targetGain = Math.max(1, Math.min(31, maxGa));
         this.maxResistance = Math.max(0, Math.min(31, maxRe));
         this.mode = CropsNhPlanner.Mode.STAT_LEVEL;
-        this.statusText = "CropsNH 自动提属性: " + targetCropId + " -> " + targetGrowth + "/" + targetGain + "/" + maxResistance;
+        this.statusText = RtsI18n.zhEn("CropsNH 自动提属性: ", "CropsNH Auto Stat-Leveling: ")
+                + targetCropId + " -> " + targetGrowth + "/" + targetGain + "/" + maxResistance;
         TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
         return true;
     }
@@ -300,7 +308,7 @@ public final class CropsNhAutoController {
         this.targetCropId = CropsNhRegistryBridge.resolveCanonicalCropId(targetCrop);
         this.alsoStatLevelAfter = false;
         this.mode = CropsNhPlanner.Mode.AUTO_MUTATE;
-        this.statusText = "CropsNH 自动突变培育: " + targetCropId;
+        this.statusText = RtsI18n.zhEn("CropsNH 自动突变培育: ", "CropsNH Auto-Mutation: ") + targetCropId;
         TaskManager.sendChat(EnumChatFormatting.AQUA + "[GTNH-RTS] " + statusText);
         return true;
     }
@@ -369,14 +377,16 @@ public final class CropsNhAutoController {
                 }
             } else if (!plan.chain.isEmpty()) {
                 seedsToPlant.addAll(plan.chain.get(0).parents);
-                this.currentStageLabel = "步骤 1/" + plan.chain.size() + ": " + plan.chain.get(0);
+                this.currentStageLabel = RtsI18n.zhEn("步骤 1/", "Step 1/") + plan.chain.size() + ": " + plan.chain.get(0);
             } else if (plan.alreadyOwned) {
                 seedsToPlant.add(canonicalTarget);
-                this.currentStageLabel = "已持有 " + canonicalTarget;
+                this.currentStageLabel = RtsI18n.zhEn("已持有 ", "Already own ") + canonicalTarget;
             } else {
                 this.statusText = (plan.summaryText != null && !plan.summaryText.isEmpty())
                         ? plan.summaryText
-                        : ("未找到从当前可用种子到 " + canonicalTarget + " 的杂交突变路径（请确认库存中有基础亲本种子）");
+                        : RtsI18n.zhEn(
+                                "未找到从当前可用种子到 " + canonicalTarget + " 的杂交突变路径（请确认库存中有基础亲本种子）",
+                                "No mutation path found from available seeds to " + canonicalTarget + " (ensure base parent seeds are in stock)");
                 TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + statusText);
                 GtnhRtsMod.LOG.info("[CropsNH] Aborted AUTO_MUTATE in zone {}: unreachable target {}", effectiveZone.name, canonicalTarget);
                 return false;
@@ -386,7 +396,9 @@ public final class CropsNhAutoController {
             List<CropsNhPlanner.CropPlotState> existingPlots = scanFarmPlotsInZone(mc.theWorld, zone);
             Set<String> owned = collectOwnedAndObtainableCrops(mc, existingPlots, true);
             if (!canonicalTarget.isEmpty() && !containsNormalized(owned, canonicalTarget)) {
-                this.statusText = "未在农田区、背包或存储中找到 " + canonicalTarget + " 种子，无法单步提属性（请先杂交获取）";
+                this.statusText = RtsI18n.zhEn(
+                        "未在农田区、背包或存储中找到 " + canonicalTarget + " 种子，无法单步提属性（请先杂交获取）",
+                        "Seed " + canonicalTarget + " not found in farm zone, inventory, or storage — cannot stat-level (crossbreed it first)");
                 TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + statusText);
                 GtnhRtsMod.LOG.info("[CropsNH] Aborted STAT_LEVEL in zone {}: target seed {} not found in zone/inv/storage",
                         effectiveZone.name, canonicalTarget);
@@ -423,7 +435,8 @@ public final class CropsNhAutoController {
 
         if (skipBuilderForLiveStatLevel) {
             this.activeBuilder = null;
-            this.statusText = "CropsNH 单步提属性: " + effectiveZone.name + " -> " + canonicalTarget
+            this.statusText = RtsI18n.zhEn("CropsNH 单步提属性: ", "CropsNH Stat-Leveling: ")
+                    + effectiveZone.name + " -> " + canonicalTarget
                     + " (" + targetGrowth + "/" + targetGain + "/" + maxResistance + ")";
         } else {
             String step0Output = canonicalTarget;
@@ -432,7 +445,8 @@ public final class CropsNhAutoController {
             }
             this.activeBuilder = new CropsFarmBuilderAction(effectiveZone, seedsToPlant, step0Output, step0Snipe);
             this.statusText = (resolvedMode == CropsNhPlanner.Mode.AUTO_MUTATE
-                    ? "CropsNH 自动建田+突变培育: " : "CropsNH 自动建田+提属性: ")
+                    ? RtsI18n.zhEn("CropsNH 自动建田+突变培育: ", "CropsNH Auto-Build + Mutation: ")
+                    : RtsI18n.zhEn("CropsNH 自动建田+提属性: ", "CropsNH Auto-Build + Stat-Leveling: "))
                     + effectiveZone.name + " -> " + canonicalTarget
                     + (currentStageLabel.isEmpty() ? "" : (" [" + currentStageLabel + "]"));
         }
@@ -479,7 +493,7 @@ public final class CropsNhAutoController {
         recentFertilizeMs.clear();
         recentTileActionMs.clear();
         mode = CropsNhPlanner.Mode.IDLE;
-        statusText = "已停止";
+        statusText = "__STOPPED__";
         if (wasActive) {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
             HeadlessContainerHelper.closeServerContainerSafely(mc);
@@ -496,8 +510,10 @@ public final class CropsNhAutoController {
             statusText = activeBuilder.getStatusText();
             if (bst == IExecutionStep.Status.DONE) {
                 activeBuilder = null;
-                statusText = "建田完成，已自动切入 "
-                        + (mode == CropsNhPlanner.Mode.AUTO_MUTATE ? "多步突变杂交" : "自动提属性")
+                statusText = RtsI18n.zhEn("建田完成，已自动切入 ", "Farm build complete; switching to ")
+                        + (mode == CropsNhPlanner.Mode.AUTO_MUTATE
+                                ? RtsI18n.zhEn("多步突变杂交", "multi-step mutation")
+                                : RtsI18n.zhEn("自动提属性", "auto stat-leveling"))
                         + ": " + targetCropId;
                 GtnhRtsMod.LOG.info("[CropsNH] Farm build complete in {} -> handing off to {} ({})",
                         activeZone, mode, targetCropId);
@@ -508,7 +524,7 @@ public final class CropsNhAutoController {
                 activeBuilder.cancel(mc);
                 activeBuilder = null;
                 mode = CropsNhPlanner.Mode.IDLE;
-                statusText = "自动建田失败: " + err;
+                statusText = RtsI18n.zhEn("自动建田失败: ", "Auto-farm build failed: ") + err;
                 GtnhRtsMod.LOG.error("[CropsNH] Auto-farm build failed: {}", err);
                 TaskManager.sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + statusText);
             }
@@ -517,7 +533,7 @@ public final class CropsNhAutoController {
 
         // Phase B0: Full 20-TPS automatic inventory offloading when backpack is full before harvesting/restocking
         if (activeDeposit != null) {
-            statusText = "杂交整理背包: " + activeDeposit.getStatusText();
+            statusText = RtsI18n.zhEn("杂交整理背包: ", "Breeding inventory offload: ") + activeDeposit.getStatusText();
             IExecutionStep.Status dst = activeDeposit.tick(mc);
             if (dst == IExecutionStep.Status.DONE || dst == IExecutionStep.Status.FAILED) {
                 if (dst == IExecutionStep.Status.FAILED) {
@@ -531,7 +547,7 @@ public final class CropsNhAutoController {
 
         // Phase B: Full 20-TPS automatic restocking (next-stage mutation parent seeds or spare Crop Sticks)
         if (activeRestockFetch != null) {
-            statusText = "杂交补料: " + activeRestockFetch.getStatusText();
+            statusText = RtsI18n.zhEn("杂交补料: ", "Breeding restock: ") + activeRestockFetch.getStatusText();
             IExecutionStep.Status fst = activeRestockFetch.tick(mc);
             if (fst == IExecutionStep.Status.DONE || fst == IExecutionStep.Status.FAILED) {
                 if (fst == IExecutionStep.Status.FAILED) {
@@ -633,10 +649,11 @@ public final class CropsNhAutoController {
                 GtnhRtsMod.LOG.info("[CropsNH] No crop sticks detected in zone {} -> auto-launching builder for {}",
                         activeZone.name, rebuildOut);
                 activeBuilder = new CropsFarmBuilderAction(activeZone, rebuildParents, rebuildOut, rebuildSnipe);
-                statusText = "正在自动补建作物架与双层土壤: " + rebuildOut;
+                statusText = RtsI18n.zhEn("正在自动补建作物架与双层土壤: ", "Auto-rebuilding crop sticks & dual-layer soil: ")
+                        + rebuildOut;
                 return;
             }
-            statusText = "CropsNH: 农田范围内未检测到作物架";
+            statusText = RtsI18n.zhEn("CropsNH: 农田范围内未检测到作物架", "CropsNH: No crop sticks detected in farm range");
             return;
         }
 
@@ -649,13 +666,15 @@ public final class CropsNhAutoController {
             if (alsoStatLevelAfter) {
                 mode = CropsNhPlanner.Mode.STAT_LEVEL;
                 activeMutationChain = Collections.emptyList();
-                currentStageLabel = "提属性阶段: " + targetCropId;
-                statusText = "突变成功！已获得 " + targetCropId + "，自动切入提属性模式";
+                currentStageLabel = RtsI18n.zhEn("提属性阶段: ", "Stat-Leveling Stage: ") + targetCropId;
+                statusText = RtsI18n.zhEn(
+                        "突变成功！已获得 " + targetCropId + "，自动切入提属性模式",
+                        "Mutation succeeded! Obtained " + targetCropId + "; switching to stat-leveling");
                 GtnhRtsMod.LOG.info("[CropsNH] Target {} obtained in inventory -> transitioning to STAT_LEVEL!", targetCropId);
                 TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
                 return;
             }
-            statusText = "突变培育完成！已收获目标种子: " + targetCropId;
+            statusText = RtsI18n.zhEn("突变培育完成！已收获目标种子: ", "Mutation complete! Harvested target seed: ") + targetCropId;
             GtnhRtsMod.LOG.info("[CropsNH] AUTO_MUTATE GOAL COMPLETED: {} in player inventory!", targetCropId);
             TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
             mode = CropsNhPlanner.Mode.IDLE;
@@ -706,7 +725,9 @@ public final class CropsNhAutoController {
                 activeEdgeNow = chain.get(0);
                 stepTarget = activeEdgeNow.outputCrop;
                 stepParents = activeEdgeNow.parents;
-                currentStageLabel = "当前阶段: " + activeEdgeNow + " (余" + chain.size() + "步)";
+                currentStageLabel = RtsI18n.zhEn(
+                        "当前阶段: " + activeEdgeNow + " (余" + chain.size() + "步)",
+                        "Current stage: " + activeEdgeNow + " (" + chain.size() + " left)");
             } else {
                 // Target might already be growing on a cross-slot or planted on a parent slot awaiting harvest!
                 boolean growingOnPlot = false;
@@ -717,11 +738,15 @@ public final class CropsNhAutoController {
                     }
                 }
                 if (!growingOnPlot) {
-                    statusText = "CropsNH: 未找到通往 " + targetCropId + " 的可用突变路径";
+                    statusText = RtsI18n.zhEn(
+                            "CropsNH: 未找到通往 " + targetCropId + " 的可用突变路径",
+                            "CropsNH: No available mutation path to " + targetCropId);
                     return;
                 }
                 stepTarget = targetCropId;
-                currentStageLabel = "等待目标 " + targetCropId + " 成熟收获";
+                currentStageLabel = RtsI18n.zhEn(
+                        "等待目标 " + targetCropId + " 成熟收获",
+                        "Waiting for target " + targetCropId + " to mature");
             }
         }
 
@@ -779,7 +804,9 @@ public final class CropsNhAutoController {
                 GtnhRtsMod.LOG.info("[CropsNH] Two-layer mismatch under {} for {} (y-1 ok={}, y-2 ok={}), auto-converting!",
                         act.targetPos, act.cropHint, soilOk, subOk);
                 activeBuilder = new CropsFarmBuilderAction(activeZone, nextParents, stepTarget, stageSnipe);
-                statusText = "正在自动适配双层土壤(y-1/y-2)以种植 " + act.cropHint;
+                statusText = RtsI18n.zhEn(
+                        "正在自动适配双层土壤(y-1/y-2)以种植 " + act.cropHint,
+                        "Auto-adapting dual-layer soil (y-1/y-2) for " + act.cropHint);
                 return;
             }
         }
@@ -804,7 +831,9 @@ public final class CropsNhAutoController {
                 GtnhRtsMod.LOG.info("[CropsNH] Cross-slot two-layer mismatch @{} for {} (y-1 ok={}, y-2 ok={}), auto-converting!",
                         act.targetPos, stepTarget, soilOk, subOk);
                 activeBuilder = new CropsFarmBuilderAction(activeZone, nextParents, stepTarget, stageSnipe);
-                statusText = "正在自动适配杂交位双层方块(y-1/y-2)以锁土培育 " + stepTarget;
+                statusText = RtsI18n.zhEn(
+                        "正在自动适配杂交位双层方块(y-1/y-2)以锁土培育 " + stepTarget,
+                        "Auto-adapting cross-slot dual-layer soil (y-1/y-2) to snipe " + stepTarget);
                 return;
             }
         }
@@ -814,7 +843,9 @@ public final class CropsNhAutoController {
             if (tryStartSeedRestock(mc, act.cropHint)) {
                 return;
             }
-            statusText = "缺少亲本种子: " + act.cropHint + "（背包与储物均未找到）";
+            statusText = RtsI18n.zhEn(
+                    "缺少亲本种子: " + act.cropHint + "（背包与储物均未找到）",
+                    "Missing parent seed: " + act.cropHint + " (not found in inventory or storage)");
             return;
         }
         if (act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS
@@ -822,7 +853,9 @@ public final class CropsNhAutoController {
             if (tryStartCropStickRestock(mc)) {
                 return;
             }
-            statusText = "缺少作物架（无法放置双层杂交架）";
+            statusText = RtsI18n.zhEn(
+                    "缺少作物架（无法放置双层杂交架）",
+                    "Missing Crop Sticks (cannot place double cross-sticks)");
             return;
         }
 
@@ -912,7 +945,9 @@ public final class CropsNhAutoController {
                         }
                         if (act.type == CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION
                                 && livingTargetCopies <= 1 && targetRe < 20) {
-                            statusText = "目标作物 " + act.cropHint + " 已成熟但缺少铲子(普通铲/强化铲)，已保护活体防止左键毁苗！";
+                            statusText = RtsI18n.zhEn(
+                                    "目标作物 " + act.cropHint + " 已成熟但缺少铲子(普通铲/强化铲)，已保护活体防止左键毁苗！",
+                                    "Target crop " + act.cropHint + " is mature but Spade is missing — protecting live crop from left-click loss!");
                             GtnhRtsMod.LOG.warn("[CropsNH] Protecting lone mature {} @{} (Re={}) — no Spade available!",
                                     act.cropHint, act.targetPos, targetRe);
                             actionCooldown = 20;
@@ -1280,7 +1315,7 @@ public final class CropsNhAutoController {
         BaritoneEngine.get().input().setLookTarget(aim.rotation, false);
         BaritoneEngine.get().input().rightClickBlockNow(mc, aim);
         recentFertilizeMs.put(needFert.pos, nowMs);
-        statusText = "为高阶作物施肥保持生长营养 @" + needFert.pos;
+        statusText = RtsI18n.zhEn("为高阶作物施肥保持生长营养 @", "Fertilizing high-tier crop @") + needFert.pos;
         GtnhRtsMod.LOG.info("[CropsNH] Fertilized {} @{} (fertStorage was {}, cap={})",
                 needFert.isEmpty() ? ("CROSS->" + stepTarget) : needFert.cropId, needFert.pos, needFert.fertilizerStorage, heldMaxCap);
         actionCooldown = 6;

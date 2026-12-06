@@ -2,6 +2,7 @@ package com.gtnhrts.projection;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import cpw.mods.fml.common.registry.GameData;
@@ -30,6 +31,11 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class MultiblockStructureExtractor {
     private MultiblockStructureExtractor() {}
+
+    /** Localized multiblock projection group prefix (`"多方块: "` vs `"Multiblock: "`). */
+    public static String multiblockGroupPrefix() {
+        return RtsI18n.zhEn("多方块: ", "Multiblock: ");
+    }
 
     /** Single block requirement relative to controller/origin `(0, 0, 0)` facing NORTH. */
     public static final class BlockSpec {
@@ -139,22 +145,25 @@ public final class MultiblockStructureExtractor {
                 if (meta == 7) {
                     return buildHollowBox(
                             "railcraft:coke_oven",
-                            "焦炉 (Coke Oven 3x3x3)",
-                            "Railcraft:machine.alpha", 7, "焦炉砖",
+                            RtsI18n.zhEn("焦炉 (Coke Oven 3x3x3)", "Coke Oven (3x3x3)"),
+                            "Railcraft:machine.alpha", 7,
+                            RtsI18n.zhEn("焦炉砖", "Coke Oven Brick"),
                             1, 3, 1);
                 }
                 if (meta == 12) {
                     return buildHollowBox(
                             "railcraft:blast_furnace",
-                            "铁路高炉 (Blast Furnace 3x4x3)",
-                            "Railcraft:machine.alpha", 12, "高炉砖",
+                            RtsI18n.zhEn("铁路高炉 (Blast Furnace 3x4x3)", "Railcraft Blast Furnace (3x4x3)"),
+                            "Railcraft:machine.alpha", 12,
+                            RtsI18n.zhEn("高炉砖", "Blast Furnace Brick"),
                             1, 4, 1);
                 }
                 if (meta == 14) {
                     return buildHollowBox(
                             "railcraft:water_tank",
-                            "铁路水塔 (Water Tank 3x3x3)",
-                            "Railcraft:machine.alpha", 14, "水塔墙板",
+                            RtsI18n.zhEn("铁路水塔 (Water Tank 3x3x3)", "Railcraft Water Tank (3x3x3)"),
+                            "Railcraft:machine.alpha", 14,
+                            RtsI18n.zhEn("水塔墙板", "Water Tank Siding"),
                             1, 3, 1);
                 }
             }
@@ -179,13 +188,20 @@ public final class MultiblockStructureExtractor {
     }
 
     private static final Map<String, Optional<MultiblockBlueprint>> CACHE = new ConcurrentHashMap<>();
+    private static volatile String cachedLanguageCode = "";
 
     public static void clearCache() {
         CACHE.clear();
+        cachedLanguageCode = "";
     }
 
     public static MultiblockBlueprint extract(ItemStack stack, World world) {
         if (stack == null || stack.getItem() == null) return null;
+        String lang = RtsI18n.activeLanguageCode();
+        if (!lang.equals(cachedLanguageCode)) {
+            CACHE.clear();
+            cachedLanguageCode = lang;
+        }
         ItemKey key = ItemKeyAdapter.fromStack(stack);
         if (key == null) return null;
         String ck = key.canonicalKey();

@@ -5,6 +5,7 @@ import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.Tessellator;
 import org.lwjgl.opengl.GL11;
 
+import javax.imageio.ImageIO;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
@@ -12,13 +13,20 @@ import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 
 /**
  * High-DPI 2x oversampled TrueType glyph atlas rendered with JDK Java2D and uploaded incrementally via
@@ -37,7 +45,36 @@ public final class RtsTrueTypeFont {
     private static final Object FAMILY_LOCK = new Object();
     private static volatile Set<String> cachedFamilies;
     private static volatile String primaryFamily;
+    private static volatile String cjkFamily;
     private static volatile String monoFamily;
+    private static volatile Font cachedDirectOsCjkBaseFont;
+    private static volatile boolean directOsCjkFontProbed;
+
+    private static final String[] CJK_FAMILY_PREFS = {
+            "Microsoft YaHei UI", "微软雅黑 UI",
+            "Microsoft YaHei", "微软雅黑",
+            "PingFang SC", "苹方-简",
+            "HarmonyOS Sans SC", "MiSans",
+            "Hiragino Sans GB", "冬青黑体简体中文", "STHeiti", "华文黑体",
+            "Noto Sans CJK SC", "Noto Sans SC",
+            "Source Han Sans SC", "思源黑体", "思源黑体 CN",
+            "WenQuanYi Micro Hei", "文泉驿微米黑",
+            "WenQuanYi Zen Hei", "文泉驿正黑",
+            "DengXian", "等线",
+            "SimHei", "黑体",
+            "YouYuan", "幼圆",
+            "SimSun", "宋体", "NSimSun", "新宋体",
+            "KaiTi", "楷体", "FangSong", "仿宋",
+            "Arial Unicode MS",
+            Font.DIALOG, Font.SANS_SERIF
+    };
+
+    // Lazy-loaded Minecraft built-in unicode_page_XX.png + glyph_sizes.bin 100% tofu-proof fallback
+    private static final Object UNICODE_BITMAP_LOCK = new Object();
+    private static volatile byte[] unicodeGlyphSizes;
+    private static volatile boolean unicodeGlyphSizesLoaded;
+    private static final BufferedImage[] UNICODE_PAGE_IMAGES = new BufferedImage[256];
+    private static final boolean[] UNICODE_PAGE_PROBED = new boolean[256];
 
     private static final Object TABLE_LOCK = new Object();
     // Slots 0..3 = primaryFamily (style 0..3), Slots 4..7 = monoFamily (style 0..3)
@@ -66,25 +103,85 @@ public final class RtsTrueTypeFont {
         ensureFamiliesResolved();
     }
 
+    /** Returns true if {@code f} can natively display common Simplified Chinese UI characters (not {@code .notdef} tofu). */
+    public static boolean canDisplayCjkSample(Font f) {
+        return f != null
+                && f.canDisplay('中')
+                && f.canDisplay('文')
+                && f.canDisplay('基')
+                && f.canDisplay('储');
+    }
+
+    /**
+     * Pure-Java headless-testable CJK family selector across both English and localized AWT family names
+     * (e.g. {@code "微软雅黑"} on Chinese Windows OpenJDK where {@code "Microsoft YaHei"} is absent and
+     * {@code "Segoe UI"} is Latin-only).
+     */
+    public static String selectBestCjkFamily(Set<String> availableNames, Predicate<String> cjkCapable) {
+        if (availableNames == null || availableNames.isEmpty() || cjkCapable == null) {
+            return null;
+        }
+        Map<String, String> byLower = new HashMap<>(availableNames.size() * 2);
+        for (String name : availableNames) {
+            if (name != null && !name.isEmpty()) {
+                byLower.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
+            }
+        }
+        for (String pref : CJK_FAMILY_PREFS) {
+            String exact = availableNames.contains(pref) ? pref : byLower.get(pref.toLowerCase(Locale.ROOT));
+            if (exact != null && cjkCapable.test(exact)) {
+                return exact;
+            }
+        }
+        // Layer 3: scan any other installed CJK-capable font (e.g. Sarasa UI SC, LXGW WenKai, Droid Sans Fallback)
+        for (String name : availableNames) {
+            if (name != null && cjkCapable.test(name)) {
+                return name;
+            }
+        }
+        return null;
+    }
+
     private static void ensureFamiliesResolved() {
-        if (primaryFamily != null && monoFamily != null) return;
+        if (primaryFamily != null && cjkFamily != null && monoFamily != null) return;
         synchronized (FAMILY_LOCK) {
-            if (primaryFamily != null && monoFamily != null) return;
+            if (primaryFamily != null && cjkFamily != null && monoFamily != null) return;
             Set<String> avail = availableFamiliesLocked();
-            String[] primaryPrefs = {
-                    "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC",
-                    "Microsoft YaHei", "Source Han Sans SC", "Segoe UI", "SansSerif"
+            Predicate<String> canCjk = fam -> {
+                try {
+                    return canDisplayCjkSample(new Font(fam, Font.PLAIN, 20));
+                } catch (Throwable ignored) {
+                    return false;
+                }
             };
-            String chosenPrimary = Font.SANS_SERIF;
-            for (String p : primaryPrefs) {
-                if (avail.contains(p)) {
-                    chosenPrimary = p;
-                    break;
+
+            String resolvedCjk = selectBestCjkFamily(avail, canCjk);
+            if (resolvedCjk == null) {
+                // Check logical Dialog / SansSerif directly even if absent from getAvailableFontFamilyNames()
+                if (canCjk.test(Font.DIALOG)) {
+                    resolvedCjk = Font.DIALOG;
+                } else if (canCjk.test(Font.SANS_SERIF)) {
+                    resolvedCjk = Font.SANS_SERIF;
                 }
             }
+
+            // Prefer a CJK-capable UI font as primaryFamily so metrics & baseline stay uniform across mixed Chinese+English UI;
+            // NEVER let Latin-only "Segoe UI" shadow an available CJK font!
+            String chosenPrimary = resolvedCjk;
+            if (chosenPrimary == null) {
+                String[] latinFallbacks = { "Segoe UI", Font.DIALOG, Font.SANS_SERIF };
+                chosenPrimary = Font.SANS_SERIF;
+                for (String p : latinFallbacks) {
+                    if (avail.contains(p)) {
+                        chosenPrimary = p;
+                        break;
+                    }
+                }
+            }
+
             String[] monoPrefs = {
                     "JetBrains Mono", "Cascadia Code", "Consolas", "SF Mono",
-                    "Microsoft YaHei UI", Font.MONOSPACED
+                    "Microsoft YaHei UI", "微软雅黑 UI", Font.MONOSPACED
             };
             String chosenMono = chosenPrimary;
             for (String p : monoPrefs) {
@@ -93,6 +190,7 @@ public final class RtsTrueTypeFont {
                     break;
                 }
             }
+            cjkFamily = resolvedCjk != null ? resolvedCjk : Font.DIALOG;
             primaryFamily = chosenPrimary;
             monoFamily = chosenMono;
         }
@@ -103,6 +201,65 @@ public final class RtsTrueTypeFont {
         if (cached != null) return cached;
         ensureFamiliesResolved();
         return primaryFamily;
+    }
+
+    private static String cjkFamily() {
+        String cached = cjkFamily;
+        if (cached != null) return cached;
+        ensureFamiliesResolved();
+        return cjkFamily;
+    }
+
+    private static Font directOsCjkBaseFont() {
+        if (directOsCjkFontProbed) return cachedDirectOsCjkBaseFont;
+        synchronized (FAMILY_LOCK) {
+            if (directOsCjkFontProbed) return cachedDirectOsCjkBaseFont;
+            List<String> paths = new ArrayList<>();
+            String windir = System.getenv("WINDIR");
+            if (windir == null || windir.isEmpty()) windir = "C:\\Windows";
+            String[] winFonts = {
+                    "msyh.ttc", "msyh.ttf", "msyhl.ttc",
+                    "deng.ttf", "simhei.ttf", "simsun.ttc", "simkai.ttf"
+            };
+            for (String wf : winFonts) {
+                paths.add(windir + File.separator + "Fonts" + File.separator + wf);
+            }
+            String localAppData = System.getenv("LOCALAPPDATA");
+            if (localAppData != null && !localAppData.isEmpty()) {
+                for (String wf : winFonts) {
+                    paths.add(localAppData + "\\Microsoft\\Windows\\Fonts\\" + wf);
+                }
+            }
+            Collections.addAll(paths,
+                    "/System/Library/Fonts/PingFang.ttc",
+                    "/System/Library/Fonts/STHeiti Light.ttc",
+                    "/System/Library/Fonts/STHeiti Medium.ttc",
+                    "/Library/Fonts/Arial Unicode.ttf",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                    "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+                    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"
+            );
+            for (String p : paths) {
+                try {
+                    File f = new File(p);
+                    if (!f.isFile() || !f.canRead()) continue;
+                    Font created = Font.createFont(Font.TRUETYPE_FONT, f);
+                    Font derived = created.deriveFont(Font.PLAIN, 20.0f);
+                    if (canDisplayCjkSample(derived)) {
+                        cachedDirectOsCjkBaseFont = created;
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            directOsCjkFontProbed = true;
+            return cachedDirectOsCjkBaseFont;
+        }
     }
 
     private static String monoFamily() {
@@ -117,9 +274,18 @@ public final class RtsTrueTypeFont {
         if (existing != null) return existing;
         Set<String> set = new HashSet<>();
         try {
-            String[] names = GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames();
-            if (names != null) {
-                Collections.addAll(set, names);
+            GraphicsEnvironment ge = GraphicsEnvironment.getLocalGraphicsEnvironment();
+            String[] defNames = ge.getAvailableFontFamilyNames();
+            if (defNames != null) {
+                Collections.addAll(set, defNames);
+            }
+            String[] enNames = ge.getAvailableFontFamilyNames(Locale.ENGLISH);
+            if (enNames != null) {
+                Collections.addAll(set, enNames);
+            }
+            String[] zhNames = ge.getAvailableFontFamilyNames(Locale.SIMPLIFIED_CHINESE);
+            if (zhNames != null) {
+                Collections.addAll(set, zhNames);
             }
         } catch (Throwable ignored) {
         }
@@ -241,6 +407,8 @@ public final class RtsTrueTypeFont {
     private volatile boolean initialized;
     private Font awtFont;
     private Font fallbackCjkFont;
+    private Font fallbackDirectCjkFont;
+    private Font fallbackDialogFont;
     private Font fallbackSymbolFont;
     private Font fallbackSansFont;
     private volatile float lineHeight;
@@ -270,9 +438,19 @@ public final class RtsTrueTypeFont {
             if (initialized) return;
             int px = Math.max(16, Math.round(cssSize * OVERSAMPLE));
             this.awtFont = new Font(family, style, px);
-            this.fallbackCjkFont = new Font(primaryFamily(), style, px);
+            this.fallbackCjkFont = new Font(cjkFamily(), style, px);
+            this.fallbackDialogFont = new Font(Font.DIALOG, style, px);
             this.fallbackSymbolFont = new Font("Segoe UI Symbol", style, px);
             this.fallbackSansFont = new Font(Font.SANS_SERIF, style, px);
+            if (!canDisplayCjkSample(this.awtFont)
+                    && !canDisplayCjkSample(this.fallbackCjkFont)
+                    && !canDisplayCjkSample(this.fallbackDialogFont)
+                    && !canDisplayCjkSample(this.fallbackSansFont)) {
+                Font baseOsCjk = directOsCjkBaseFont();
+                if (baseOsCjk != null) {
+                    this.fallbackDirectCjkFont = baseOsCjk.deriveFont(style, (float) px);
+                }
+            }
             AtlasPage first = new AtlasPage(atlasSize);
             first.g.setFont(this.awtFont);
             FontMetrics fm = first.g.getFontMetrics();
@@ -391,6 +569,57 @@ public final class RtsTrueTypeFont {
 
     public int getAtlasSizeForTest() {
         return atlasSize;
+    }
+
+    /**
+     * Headless test helper: creates an isolated {@link RtsTrueTypeFont} where all AWT fonts are forced to
+     * {@code forcedLatinFont} (e.g. a font without CJK glyphs), allowing unit tests to verify the Layer-4
+     * {@code unicode_page_XX.png} bitmap fallback on any OS.
+     */
+    public static RtsTrueTypeFont createForcedFallbackFontForTest(Font forcedLatinFont, float cssSize) {
+        RtsTrueTypeFont inst = new RtsTrueTypeFont(forcedLatinFont.getFamily(), forcedLatinFont.getStyle(), cssSize, false);
+        synchronized (inst.rasterLock) {
+            int px = Math.max(16, Math.round(cssSize * OVERSAMPLE));
+            Font sized = forcedLatinFont.deriveFont(forcedLatinFont.getStyle(), (float) px);
+            inst.awtFont = sized;
+            inst.fallbackCjkFont = sized;
+            inst.fallbackDirectCjkFont = null;
+            inst.fallbackDialogFont = sized;
+            inst.fallbackSymbolFont = sized;
+            inst.fallbackSansFont = sized;
+            AtlasPage first = new AtlasPage(inst.atlasSize);
+            first.g.setFont(sized);
+            FontMetrics fm = first.g.getFontMetrics();
+            inst.ascentPx = Math.max(2, fm.getAscent());
+            inst.cellHeightPx = Math.max(px + 6, fm.getHeight() + 4);
+            inst.lineHeight = inst.cellHeightPx / OVERSAMPLE;
+            inst.pages.add(first);
+            inst.initialized = true;
+        }
+        return inst;
+    }
+
+    /** Headless test helper: counts non-transparent pixels rasterized on page 0 for {@code ch}. */
+    public static int countOpaqueAtlasPixelsForTest(RtsTrueTypeFont font, char ch) {
+        if (font == null) return 0;
+        Glyph gl = font.ensureGlyph(ch);
+        if (gl == null || gl.w <= 0f) return 0;
+        synchronized (font.rasterLock) {
+            AtlasPage p = font.pages.get(gl.pageIdx);
+            int x0 = Math.max(0, Math.round(gl.u0 * p.size));
+            int y0 = Math.max(0, Math.round(gl.v0 * p.size));
+            int x1 = Math.min(p.size, Math.round(gl.u1 * p.size));
+            int y1 = Math.min(p.size, Math.round(gl.v1 * p.size));
+            int opaque = 0;
+            for (int y = y0; y < y1; y++) {
+                for (int x = x0; x < x1; x++) {
+                    if (((p.img.getRGB(x, y) >>> 24) & 0xFF) > 16) {
+                        opaque++;
+                    }
+                }
+            }
+            return opaque;
+        }
     }
 
     /** Cached widest ASCII digit ('0'..'9') for zero-allocation Dynamic Island telemetry slot sizing. */
@@ -747,6 +976,183 @@ public final class RtsTrueTypeFont {
         GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
+    private Font chooseDisplayableFontLocked(char ch) {
+        if (awtFont != null && awtFont.canDisplay(ch)) return awtFont;
+        if (fallbackCjkFont != null && fallbackCjkFont.canDisplay(ch)) return fallbackCjkFont;
+        if (fallbackDirectCjkFont != null && fallbackDirectCjkFont.canDisplay(ch)) return fallbackDirectCjkFont;
+        if (fallbackDialogFont != null && fallbackDialogFont.canDisplay(ch)) return fallbackDialogFont;
+        if (fallbackSymbolFont != null && fallbackSymbolFont.canDisplay(ch)) return fallbackSymbolFont;
+        if (fallbackSansFont != null && fallbackSansFont.canDisplay(ch)) return fallbackSansFont;
+        // Lazy-probe direct OS CJK font file on first missing non-ASCII glyph (e.g. rare symbol/CJK extension)
+        if (ch >= 0x0080 && fallbackDirectCjkFont == null && !directOsCjkFontProbed) {
+            Font baseOsCjk = directOsCjkBaseFont();
+            if (baseOsCjk != null) {
+                int px = Math.max(16, Math.round(cssSize * OVERSAMPLE));
+                fallbackDirectCjkFont = baseOsCjk.deriveFont(style, (float) px);
+                if (fallbackDirectCjkFont.canDisplay(ch)) {
+                    return fallbackDirectCjkFont;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static byte[] getUnicodeGlyphSizes() {
+        if (unicodeGlyphSizesLoaded) return unicodeGlyphSizes;
+        synchronized (UNICODE_BITMAP_LOCK) {
+            if (unicodeGlyphSizesLoaded) return unicodeGlyphSizes;
+            String[] paths = {
+                    "/assets/minecraft/font/glyph_sizes.bin",
+                    "assets/minecraft/font/glyph_sizes.bin"
+            };
+            for (String p : paths) {
+                try (InputStream in = openClasspathResource(p)) {
+                    if (in == null) continue;
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream(65536);
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = in.read(buf)) != -1) {
+                        bos.write(buf, 0, r);
+                    }
+                    if (bos.size() >= 65536) {
+                        unicodeGlyphSizes = bos.toByteArray();
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            unicodeGlyphSizesLoaded = true;
+            return unicodeGlyphSizes;
+        }
+    }
+
+    private static BufferedImage getUnicodePageImage(int hiPage) {
+        if (hiPage < 0 || hiPage > 255) return null;
+        if (UNICODE_PAGE_PROBED[hiPage]) return UNICODE_PAGE_IMAGES[hiPage];
+        synchronized (UNICODE_BITMAP_LOCK) {
+            if (UNICODE_PAGE_PROBED[hiPage]) return UNICODE_PAGE_IMAGES[hiPage];
+            String hex = String.format(Locale.ROOT, "%02x", hiPage);
+            String[] paths = {
+                    "/assets/minecraft/textures/font/unicode_page_" + hex + ".png",
+                    "assets/minecraft/textures/font/unicode_page_" + hex + ".png"
+            };
+            for (String p : paths) {
+                try (InputStream in = openClasspathResource(p)) {
+                    if (in == null) continue;
+                    BufferedImage img = ImageIO.read(in);
+                    if (img != null && img.getWidth() >= 16 && img.getHeight() >= 16) {
+                        UNICODE_PAGE_IMAGES[hiPage] = img;
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            UNICODE_PAGE_PROBED[hiPage] = true;
+            return UNICODE_PAGE_IMAGES[hiPage];
+        }
+    }
+
+    private static InputStream openClasspathResource(String path) {
+        InputStream in = RtsTrueTypeFont.class.getResourceAsStream(path);
+        if (in != null) return in;
+        String rel = path.startsWith("/") ? path.substring(1) : path;
+        ClassLoader cl = Thread.currentThread().getContextClassLoader();
+        if (cl != null) {
+            in = cl.getResourceAsStream(rel);
+            if (in != null) return in;
+        }
+        return ClassLoader.getSystemResourceAsStream(rel);
+    }
+
+    /**
+     * Computes scaled horizontal advance (in 2x oversampled atlas px) from Minecraft's {@code glyph_sizes.bin},
+     * or {@code -1} if {@code ch} has no bitmap entry.
+     */
+    public static int measureUnicodeBitmapAdvancePx(int px, char ch) {
+        byte[] sizes = getUnicodeGlyphSizes();
+        int hi = (ch >>> 8) & 0xFF;
+        if (getUnicodePageImage(hi) == null) return -1;
+        int packed = (sizes != null && ch < sizes.length) ? (sizes[ch] & 0xFF) : 0x0F;
+        if (packed == 0) return -1;
+        int startCol = (packed >>> 4) & 0x0F;
+        int endCol = packed & 0x0F;
+        if (endCol < startCol) {
+            startCol = 0;
+            endCol = 15;
+        }
+        int srcCols = Math.max(1, (endCol - startCol) + 1);
+        int targetH = Math.max(12, Math.round(px * 0.92f));
+        int targetW = Math.max(2, Math.round(srcCols * (targetH / 16.0f)));
+        return targetW + Math.max(2, Math.round(px * 0.10f));
+    }
+
+    /**
+     * Blits a crisp scaled white glyph from Minecraft's built-in {@code unicode_page_XX.png} into {@code dstImg}
+     * whenever the OS/JRE has zero CJK TrueType fonts installed, guaranteeing zero {@code □} tofu boxes.
+     */
+    public static boolean renderUnicodeBitmapGlyph(BufferedImage dstImg, int dstX, int dstY,
+                                                   int cellHeightPx, int px, int style, char ch) {
+        if (dstImg == null) return false;
+        int hi = (ch >>> 8) & 0xFF;
+        BufferedImage pageImg = getUnicodePageImage(hi);
+        if (pageImg == null) return false;
+        byte[] sizes = getUnicodeGlyphSizes();
+        int packed = (sizes != null && ch < sizes.length) ? (sizes[ch] & 0xFF) : 0x0F;
+        if (packed == 0) return false;
+
+        int startCol = (packed >>> 4) & 0x0F;
+        int endCol = packed & 0x0F;
+        if (endCol < startCol) {
+            startCol = 0;
+            endCol = 15;
+        }
+        int cellW = Math.max(1, pageImg.getWidth() / 16);
+        int cellH = Math.max(1, pageImg.getHeight() / 16);
+        int lo = ch & 0xFF;
+        int gridX = lo & 0x0F;
+        int gridY = (lo >>> 4) & 0x0F;
+
+        int sx0 = gridX * cellW + (startCol * cellW) / 16;
+        int sx1 = Math.min((gridX + 1) * cellW, gridX * cellW + ((endCol + 1) * cellW + 15) / 16);
+        int sy0 = gridY * cellH;
+        int sy1 = Math.min(pageImg.getHeight(), sy0 + cellH);
+        int srcW = Math.max(1, sx1 - sx0);
+        int srcH = Math.max(1, sy1 - sy0);
+
+        int targetH = Math.max(12, Math.round(px * 0.92f));
+        int srcCols = Math.max(1, (endCol - startCol) + 1);
+        int targetW = Math.max(2, Math.round(srcCols * (targetH / 16.0f)));
+        int yOff = dstY + Math.max(1, (cellHeightPx - targetH) / 2);
+        boolean boldStyle = (style & Font.BOLD) != 0;
+
+        boolean anyOpaque = false;
+        int imgW = dstImg.getWidth();
+        int imgH = dstImg.getHeight();
+        for (int ty = 0; ty < targetH; ty++) {
+            int py = yOff + ty;
+            if (py < 0 || py >= imgH) continue;
+            int sy = sy0 + Math.min(srcH - 1, (ty * srcH) / targetH);
+            for (int tx = 0; tx < targetW; tx++) {
+                int pxDest = dstX + tx;
+                if (pxDest < 0 || pxDest >= imgW) continue;
+                int sx = sx0 + Math.min(srcW - 1, (tx * srcW) / targetW);
+                int alpha = (pageImg.getRGB(sx, sy) >>> 24) & 0xFF;
+                if (boldStyle && tx > 0) {
+                    int prevSx = sx0 + Math.min(srcW - 1, ((tx - 1) * srcW) / targetW);
+                    int prevAlpha = (pageImg.getRGB(prevSx, sy) >>> 24) & 0xFF;
+                    if (prevAlpha > alpha) {
+                        alpha = Math.min(255, Math.max(alpha, (prevAlpha * 3) / 4));
+                    }
+                }
+                if (alpha > 8) {
+                    dstImg.setRGB(pxDest, py, (alpha << 24) | 0x00FFFFFF);
+                    anyOpaque = true;
+                }
+            }
+        }
+        return anyOpaque;
+    }
+
     private Glyph ensureGlyph(char ch) {
         Glyph existing = lookupGlyph(ch);
         if (existing != null) return existing;
@@ -758,18 +1164,31 @@ public final class RtsTrueTypeFont {
 
             int pageIdx = pages.size() - 1;
             AtlasPage page = pages.get(pageIdx);
-            Font chosen = awtFont.canDisplay(ch) ? awtFont
-                    : (fallbackCjkFont.canDisplay(ch) ? fallbackCjkFont
-                    : (fallbackSymbolFont.canDisplay(ch) ? fallbackSymbolFont
-                    : (fallbackSansFont.canDisplay(ch) ? fallbackSansFont : awtFont)));
-            page.g.setFont(chosen);
+            int px = Math.max(16, Math.round(cssSize * OVERSAMPLE));
+            Font chosen = chooseDisplayableFontLocked(ch);
+            boolean useUnicodeBitmap = (chosen == null);
+            Font metricFont = chosen != null ? chosen : awtFont;
+            page.g.setFont(metricFont);
             FontMetrics fm = page.g.getFontMetrics();
             String s = String.valueOf(ch);
-            int advPx = Math.max(2, fm.charWidth(ch));
-            if (!chosen.canDisplay(ch) && ch >= 0x2E80) {
-                advPx = Math.max(advPx, Math.max(16, Math.round(cssSize * OVERSAMPLE)));
+
+            int advPx;
+            if (useUnicodeBitmap) {
+                int bmpAdv = measureUnicodeBitmapAdvancePx(px, ch);
+                if (bmpAdv > 0) {
+                    advPx = bmpAdv;
+                } else {
+                    advPx = Math.max(2, fm.charWidth(ch));
+                    if (ch >= 0x2E80) {
+                        advPx = Math.max(advPx, px);
+                    }
+                }
+            } else {
+                advPx = Math.max(2, fm.charWidth(ch));
             }
-            int drawW = Math.max(advPx + 4, fm.stringWidth(s) + 4);
+            int drawW = useUnicodeBitmap
+                    ? (advPx + 4)
+                    : Math.max(advPx + 4, fm.stringWidth(s) + 4);
             int drawH = cellHeightPx;
 
             if (ch == ' ') {
@@ -788,13 +1207,20 @@ public final class RtsTrueTypeFont {
                 page = new AtlasPage(atlasSize);
                 pages.add(page);
                 pageIdx = pages.size() - 1;
-                page.g.setFont(chosen);
+                page.g.setFont(metricFont);
             }
 
             int gx = page.cursorX;
             int gy = page.cursorY;
-            page.g.setColor(Color.WHITE);
-            page.g.drawString(s, gx + 2, gy + ascentPx);
+            boolean renderedBitmap = false;
+            if (useUnicodeBitmap) {
+                renderedBitmap = renderUnicodeBitmapGlyph(page.img, gx + 2, gy, drawH, px, style, ch);
+            }
+            if (!renderedBitmap) {
+                page.g.setFont(metricFont);
+                page.g.setColor(Color.WHITE);
+                page.g.drawString(s, gx + 2, gy + ascentPx);
+            }
             page.cursorX += drawW + PAD;
             if (drawH > page.rowHeight) page.rowHeight = drawH;
 

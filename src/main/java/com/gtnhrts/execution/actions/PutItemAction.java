@@ -2,6 +2,7 @@ package com.gtnhrts.execution.actions;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.execution.gui.FluidGuiHelper;
 import com.gtnhrts.execution.gui.GuiClickDriver;
@@ -153,7 +154,9 @@ public final class PutItemAction implements IExecutionStep {
                         syncTicks++;
                         return Status.RUNNING;
                     }
-                    failureReason = "安全拦截：拒绝向缺水锅炉@" + targetPos + " (water<500L) 添加燃料，防止干烧注水爆炸！";
+                    failureReason = RtsI18n.zhEn(
+                            "安全拦截：拒绝向缺水锅炉@" + targetPos + " (water<500L) 添加燃料，防止干烧注水爆炸！",
+                            "Safety block: refused to fuel dry boiler @" + targetPos + " (water<500L) to prevent steam explosion!");
                     GtnhRtsMod.LOG.warn("[PutItem] {}", failureReason);
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
@@ -293,7 +296,9 @@ public final class PutItemAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
-        return "装填 " + itemKey.displayName + " -> @" + targetPos + " (已放入 " + movedTotal + ")";
+        return RtsI18n.zhEn(
+                "装填 " + itemKey.displayName + " -> @" + targetPos + " (已放入 " + movedTotal + ")",
+                "Loading " + itemKey.displayName + " -> @" + targetPos + " (inserted " + movedTotal + ")");
     }
 
     @Override

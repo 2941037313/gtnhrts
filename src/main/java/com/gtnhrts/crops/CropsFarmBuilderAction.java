@@ -6,6 +6,7 @@ import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.api.Rotation;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.HeadlessContainerHelper;
 import com.gtnhrts.execution.ProductionJob;
 import com.gtnhrts.execution.actions.BlockPlaceAction;
@@ -89,7 +90,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
     private int swapWaitTicks;
     private int swapRetries;
     private boolean sentBucketFallbackUse;
-    private String statusText = "准备自动建田...";
+    private String statusText;
     private String failureReason = "";
 
     public CropsFarmBuilderAction(CropsFarmZone zone, List<String> parentSeedCropIds) {
@@ -110,6 +111,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 : Collections.unmodifiableList(new ArrayList<>(parentSeedCropIds));
         this.targetOutputCrop = targetOutputCrop != null ? targetOutputCrop.trim() : "";
         this.crossSlotSnipePlan = crossSlotSnipePlan;
+        this.statusText = RtsI18n.zhEn("准备自动建田...", "Preparing auto-farm build...");
     }
 
     public CropsFarmZone getZone() {
@@ -136,7 +138,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                     phase = Phase.PREP_MATERIALS;
                     return Status.RUNNING;
                 }
-                statusText = "建田整理背包: " + subDeposit.getStatusText();
+                statusText = RtsI18n.zhEn("建田整理背包: ", "Farm build offload: ") + subDeposit.getStatusText();
                 Status st = subDeposit.tick(mc);
                 if (st == Status.DONE || st == Status.FAILED) {
                     if (st == Status.FAILED) {
@@ -153,7 +155,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                     phase = Phase.PREP_MATERIALS;
                     return Status.RUNNING;
                 }
-                statusText = "建田取料: " + subFetch.getStatusText();
+                statusText = RtsI18n.zhEn("建田取料: ", "Farm build fetch: ") + subFetch.getStatusText();
                 Status st = subFetch.tick(mc);
                 if (st == Status.DONE || st == Status.FAILED) {
                     if (st == Status.FAILED) {
@@ -170,7 +172,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                     phase = Phase.PREP_MATERIALS;
                     return Status.RUNNING;
                 }
-                statusText = "建田自动合成: " + subCraft.getCurrentStepText();
+                statusText = RtsI18n.zhEn("建田自动合成: ", "Farm build auto-craft: ") + subCraft.getCurrentStepText();
                 subCraft.tick(mc);
                 if (subCraft.getState() == ProductionJob.State.COMPLETED) {
                     subCraft = null;
@@ -192,7 +194,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                     phase = Phase.PICK_NEXT_STEP;
                     return Status.RUNNING;
                 }
-                statusText = "建田施工: " + subStep.getStatusText();
+                statusText = RtsI18n.zhEn("建田施工: ", "Building farm: ") + subStep.getStatusText();
                 Status st = subStep.tick(mc);
                 if (st == Status.DONE) {
                     subStep = null;
@@ -429,13 +431,13 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
 
         if (next == null) {
             BaritoneEngine.get().cancel();
-            statusText = "建田完成: " + zone.name;
+            statusText = RtsI18n.zhEn("建田完成: ", "Farm build complete: ") + zone.name;
             GtnhRtsMod.LOG.info("[CropsBuilder] Completed auto-farm construction in zone {}", zone);
             return Status.DONE;
         }
 
         activeStep = next;
-        statusText = "建田: " + next;
+        statusText = RtsI18n.zhEn("建田: ", "Farm build: ") + next;
         switch (next.type) {
             case CLEAR_OBSTRUCTION:
             case DIG_UNDER_SOIL:
@@ -480,7 +482,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                         phase = Phase.PREP_MATERIALS;
                         return Status.RUNNING;
                     }
-                    failureReason = "缺少封水用泥土: " + placeKey.displayName;
+                    failureReason = RtsI18n.zhEn("缺少封水用泥土: ", "Missing dirt to cap water pit: ") + placeKey.displayName;
                     return Status.FAILED;
                 }
                 GhostProjection gp = new GhostProjection(next.pos, placeKey, proto, ForgeDirection.UNKNOWN, "CropsFarm");
@@ -504,7 +506,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                                 placeKey.displayName, midBuildPrepRetries);
                         return Status.RUNNING;
                     }
-                    failureReason = "缺少建田方块: " + placeKey.displayName;
+                    failureReason = RtsI18n.zhEn("缺少建田方块: ", "Missing farm block: ") + placeKey.displayName;
                     return Status.FAILED;
                 }
                 GhostProjection gp = new GhostProjection(next.pos, placeKey, proto, ForgeDirection.UNKNOWN, "CropsFarm");
@@ -600,7 +602,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 phase = Phase.PICK_NEXT_STEP;
                 return Status.RUNNING;
             }
-            failureReason = "建田缺少物品/工具执行 " + activeStep;
+            failureReason = RtsI18n.zhEn("建田缺少物品/工具执行 ", "Missing item/tool for farm step ") + activeStep;
             return Status.FAILED;
         }
         if (slot >= 9) {
@@ -828,7 +830,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 phase = Phase.PICK_NEXT_STEP;
                 return Status.RUNNING;
             }
-            failureReason = "建田步骤失败 (" + activeStep + "): " + err;
+            failureReason = RtsI18n.zhEn("建田步骤失败 (", "Farm build step failed (") + activeStep + "): " + err;
             return Status.FAILED;
         }
         activeStep = null;

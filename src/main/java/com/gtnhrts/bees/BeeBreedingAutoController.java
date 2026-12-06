@@ -3,6 +3,7 @@ package com.gtnhrts.bees;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.HeadlessContainerHelper;
 import com.gtnhrts.execution.TaskManager;
 import com.gtnhrts.execution.actions.WalkAndOpenAction;
@@ -77,11 +78,14 @@ public final class BeeBreedingAutoController {
     private static volatile BeesCacheSnapshot cacheSnapshot;
 
     private static final class BeesCacheSnapshot {
+        final String languageCode;
         final List<BeeBreedingPlanner.BeeMutationEdge> liveMutations;
         final List<BeeSpeciesRecord> registeredSpecies;
 
-        BeesCacheSnapshot(List<BeeBreedingPlanner.BeeMutationEdge> liveMutations,
+        BeesCacheSnapshot(String languageCode,
+                          List<BeeBreedingPlanner.BeeMutationEdge> liveMutations,
                           List<BeeSpeciesRecord> registeredSpecies) {
+            this.languageCode = languageCode != null ? languageCode : "";
             this.liveMutations = liveMutations;
             this.registeredSpecies = registeredSpecies;
         }
@@ -97,7 +101,7 @@ public final class BeeBreedingAutoController {
     private final GuiClickDriver clicker = new GuiClickDriver();
     private int scanCooldown;
     private int generationsCompleted;
-    private String statusText = "未启动";
+    private String statusText = "__IDLE__";
 
     public int getGenerationsCompleted() {
         return generationsCompleted;
@@ -114,6 +118,8 @@ public final class BeeBreedingAutoController {
     }
 
     public String getStatusText() {
+        if ("__IDLE__".equals(statusText)) return RtsI18n.zhEn("未启动", "Not started");
+        if ("__STOPPED__".equals(statusText)) return RtsI18n.zhEn("已停止", "Stopped");
         return statusText;
     }
 
@@ -191,7 +197,9 @@ public final class BeeBreedingAutoController {
         this.attemptedOutputSlots.clear();
         this.phase = Phase.SCAN_AND_PICK_APIARY;
         this.scanCooldown = 0;
-        this.statusText = "自动养蜂育种启动：目标 [" + targetSpecies + "]";
+        this.statusText = RtsI18n.zhEn(
+                "自动养蜂育种启动：目标 [" + targetSpecies + "]",
+                "Auto bee breeding started: target [" + targetSpecies + "]");
         TaskManager.sendChat(EnumChatFormatting.GOLD + "[GTNH-RTS] " + statusText);
         return true;
     }
@@ -211,7 +219,7 @@ public final class BeeBreedingAutoController {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
             HeadlessContainerHelper.closeServerContainerSafely(Minecraft.getMinecraft());
         }
-        statusText = "已停止";
+        statusText = "__STOPPED__";
     }
 
     public void tick(Minecraft mc) {
@@ -226,7 +234,9 @@ public final class BeeBreedingAutoController {
                 BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 List<BlockPos3> apiaries = findNearbyApiaries(mc.theWorld, homeAnchor, 20, feet);
                 if (apiaries.isEmpty()) {
-                    statusText = "养蜂育种: 附近未找到蜂箱/工业蜂箱/蜂房";
+                    statusText = RtsI18n.zhEn(
+                            "养蜂育种: 附近未找到蜂箱/工业蜂箱/蜂房",
+                            "Bee breeding: no Apiary / Industrial Apiary / Alveary found nearby");
                     scanCooldown = 40;
                     return;
                 }
@@ -253,7 +263,7 @@ public final class BeeBreedingAutoController {
                 walkAction = new WalkAndOpenAction(activeApiaryPos, "Apiary", nextHint);
                 attemptedOutputSlots.clear();
                 phase = Phase.WALK_AND_OPEN;
-                statusText = "前往蜂箱 @" + activeApiaryPos;
+                statusText = RtsI18n.zhEn("前往蜂箱 @", "Walking to Apiary @") + activeApiaryPos;
                 break;
             }
 
@@ -338,7 +348,9 @@ public final class BeeBreedingAutoController {
                         }
                     }
                     if (hasPureP && hasPureD) {
-                        statusText = "育种完成！已获得纯种 [" + targetSpecies + "] 公主蜂与雄蜂！";
+                        statusText = RtsI18n.zhEn(
+                                "育种完成！已获得纯种 [" + targetSpecies + "] 公主蜂与雄蜂！",
+                                "Breeding complete! Obtained purebred [" + targetSpecies + "] Princess & Drone!");
                         TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
                         HeadlessContainerHelper.closeServerContainerSafely(mc);
                         phase = Phase.IDLE;
@@ -361,7 +373,8 @@ public final class BeeBreedingAutoController {
                         Slot srcP = findSlotByNumber(open, choice.princess.slotIndex);
                         if (srcP != null) {
                             clicker.enqueueMoveExact(open, srcP, queenSlot, 1);
-                            statusText = "装入育种组合: " + choice.princess.primarySpecies + " × " + choice.drone.primarySpecies
+                            statusText = RtsI18n.zhEn("装入育种组合: ", "Loading breeding pair: ")
+                                    + choice.princess.primarySpecies + " × " + choice.drone.primarySpecies
                                     + " -> " + stepTarget;
                             return;
                         }
@@ -578,14 +591,16 @@ public final class BeeBreedingAutoController {
     }
 
     private static BeesCacheSnapshot getOrBuildCacheSnapshot() {
+        String lang = RtsI18n.activeLanguageCode();
         BeesCacheSnapshot snap = cacheSnapshot;
-        if (snap != null) return snap;
+        if (snap != null && lang.equals(snap.languageCode)) return snap;
         synchronized (CACHE_LOCK) {
+            lang = RtsI18n.activeLanguageCode();
             snap = cacheSnapshot;
-            if (snap != null) return snap;
+            if (snap != null && lang.equals(snap.languageCode)) return snap;
             initReflection();
             if (!available || beeRoot == null) {
-                snap = new BeesCacheSnapshot(Collections.emptyList(), Collections.emptyList());
+                snap = new BeesCacheSnapshot(lang, Collections.emptyList(), Collections.emptyList());
                 cacheSnapshot = snap;
                 return snap;
             }
@@ -593,6 +608,7 @@ public final class BeeBreedingAutoController {
             List<BeeBreedingPlanner.BeeMutationEdge> muts = loadLiveMutationsUncached();
             List<BeeSpeciesRecord> species = loadAllRegisteredSpeciesUncached();
             snap = new BeesCacheSnapshot(
+                    lang,
                     Collections.unmodifiableList(muts),
                     Collections.unmodifiableList(species));
             cacheSnapshot = snap;
@@ -690,7 +706,7 @@ public final class BeeBreedingAutoController {
         if (u.startsWith("gendustry.")) return "Gendustry";
         if (u.startsWith("computronics.")) return "Computronics";
         if (u.startsWith("forestry.")) return "Forestry";
-        return "其他模组";
+        return RtsI18n.zhEn("其他模组", "Other Mods");
     }
 
     private static boolean isFrameItem(ItemStack st) {

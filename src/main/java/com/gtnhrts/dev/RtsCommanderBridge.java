@@ -98,13 +98,34 @@ public final class RtsCommanderBridge {
             Minecraft mc = Minecraft.getMinecraft();
             mc.gameSettings.pauseOnLostFocus = false;
             mc.displayGuiScreen(null);
-            mc.launchIntegratedServer(worldFolder, worldFolder, null);
-            GtnhRtsMod.LOG.info("[CommanderBridge] Launching existing save '{}'", worldFolder);
+            launchOrCreateWorld(mc, worldFolder);
+            GtnhRtsMod.LOG.info("[CommanderBridge] Launching save '{}'", worldFolder);
         }
     }
 
     private int serverTickCounter;
     private boolean prevAutoActive;
+    private volatile String pendingScreenshotName;
+
+    @SubscribeEvent
+    public void onRenderTick(TickEvent.RenderTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) return;
+        String snapName = pendingScreenshotName;
+        if (snapName == null) return;
+        pendingScreenshotName = null;
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null) {
+                ScreenShotHelper.saveScreenshot(
+                        mc.mcDataDir, snapName + ".png",
+                        mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
+                GtnhRtsMod.LOG.info("[RTS-CMD] Saved UI screenshot {}.png ({}x{})",
+                        snapName, mc.displayWidth, mc.displayHeight);
+            }
+        } catch (Throwable t) {
+            GtnhRtsMod.LOG.error("[RTS-CMD] UI_SNAP failed", t);
+        }
+    }
 
     // Turbo in-game multi-machine bug-hunt runner (zero external PowerShell polling latency!)
     private static final class BatchItem {
@@ -162,7 +183,7 @@ public final class RtsCommanderBridge {
                 launched = true;
                 mc.gameSettings.pauseOnLostFocus = false;
                 mc.displayGuiScreen(null);
-                mc.launchIntegratedServer(worldFolder, worldFolder, null);
+                launchOrCreateWorld(mc, worldFolder);
             }
             return;
         }
@@ -706,7 +727,10 @@ public final class RtsCommanderBridge {
                     String dimName = com.gtnhrts.oresim.GtnhOreSimulator.getDimensionName(ws);
                     List<com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult> res =
                             com.gtnhrts.oresim.GtnhOreSimulator.findNearestVeins(
-                                    ws.getSeed(), dim, dimName, 0.0, 0.0, 64, q, 8, ws);
+                                    ws.getSeed(), dim, dimName,
+                                    mc.thePlayer != null ? mc.thePlayer.posX : 0.0,
+                                    mc.thePlayer != null ? mc.thePlayer.posZ : 0.0,
+                                    64, q, 8, null);
                     StringBuilder sb = new StringBuilder("VEINS dim=" + dim + " (" + dimName + ") query=" + q + " count=" + res.size() + "\n");
                     for (com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult r : res) {
                         sb.append("  ").append(r.roll.vein.displayName)
@@ -1085,6 +1109,30 @@ public final class RtsCommanderBridge {
                 if (!name.endsWith(".png")) name += ".png";
                 ScreenShotHelper.saveScreenshot(mc.mcDataDir, name, mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
                 return "SHOT saved=" + name;
+            }
+
+            case "OPEN_COMMANDER_UI": {
+                mc.gameSettings.language = "zh_CN";
+                mc.getLanguageManager().setCurrentLanguage(
+                        new net.minecraft.client.resources.Language("zh_CN", "CN", "简体中文", false));
+                mc.displayGuiScreen(new com.gtnhrts.ui.screen.LiquidCommanderScreen());
+                return "OPENED LiquidCommanderScreen (lang=" + mc.gameSettings.language + ")";
+            }
+
+            case "CLOSE_UI": {
+                mc.displayGuiScreen(null);
+                return "CLOSED UI";
+            }
+
+            case "SETUP_ALL_DRAWER_VARIANTS": {
+                StationRegistry.get().clear();
+                serverTasks.add(RtsCommanderBridge::setupAllDrawerVariantsOnServer);
+                return "SETUP_ALL_DRAWER_VARIANTS queued (StationRegistry cleared without scan)";
+            }
+
+            case "QUIT_CLIENT": {
+                mc.shutdown();
+                return "SHUTTING_DOWN";
             }
 
             case "CACHE_INFO": {
@@ -1931,6 +1979,182 @@ public final class RtsCommanderBridge {
                 return "BUILD_TASK2_ARENA queued at (" + cx + "," + cy + "," + cz + ")";
             }
 
+            case "SET_LANG": {
+                if (parts.length < 2) return "USAGE: SET_LANG <zh_CN|en_US>";
+                String code = parts[1].trim();
+                mc.gameSettings.language = code;
+                boolean found = false;
+                try {
+                    net.minecraft.client.resources.LanguageManager lm = mc.getLanguageManager();
+                    for (Object o : lm.getLanguages()) {
+                        if (o instanceof net.minecraft.client.resources.Language) {
+                            net.minecraft.client.resources.Language lang = (net.minecraft.client.resources.Language) o;
+                            if (code.equalsIgnoreCase(lang.getLanguageCode())) {
+                                lm.setCurrentLanguage(lang);
+                                lm.onResourceManagerReload(mc.getResourceManager());
+                                com.gtnhrts.oresim.GtnhOreSimulator.clearPoolCache();
+                                com.gtnhrts.api.ui.OreSimUiApi.get().invalidateCaches();
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    GtnhRtsMod.LOG.warn("[RTS-CMD] LanguageManager reload warning: {}", t.toString());
+                }
+                return "SET_LANG code=" + code + " applied=" + found + " active=" + com.gtnhrts.client.RtsI18n.activeLanguageCode();
+            }
+
+            case "OPEN_UI": {
+                if (parts.length < 2) return "USAGE: OPEN_UI <HOME|AI|CRAFTING|BLUEPRINTS|STORAGE|LINES|SPECIAL|ORESIM|TINKERS|WORLD|3D|CLOSE>";
+                String targetUi = parts[1].trim().toUpperCase(Locale.ROOT);
+                if ("CLOSE".equals(targetUi)) {
+                    if (com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get().isEnabled()) {
+                        com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get().setLocalCameraEnabled(false, false);
+                    }
+                    mc.displayGuiScreen(null);
+                    return "OPEN_UI closed";
+                }
+                if ("3D".equals(targetUi)) {
+                    com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get().setLocalCameraEnabled(true, true);
+                    return "OPEN_UI 3D screen=" + (mc.currentScreen != null ? mc.currentScreen.getClass().getSimpleName() : "none");
+                }
+                com.gtnhrts.ui.screen.LiquidCommanderScreen.Route route =
+                        com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.valueOf(targetUi);
+                mc.displayGuiScreen(new com.gtnhrts.ui.screen.LiquidCommanderScreen(route));
+                return "OPEN_UI route=" + route + " label=[" + route.label() + "]";
+            }
+
+            case "UI_SNAP": {
+                String name = parts.length >= 2 ? parts[1].trim() : ("rts_snap_" + System.currentTimeMillis());
+                pendingScreenshotName = name;
+                return "UI_SNAP scheduled=" + name + ".png";
+            }
+
+            case "MINE_START": {
+                String q = parts.length >= 2 ? parts[1].trim() : "iron";
+                int rad = parts.length >= 3 ? Integer.parseInt(parts[2]) : 24;
+                com.gtnhrts.api.ui.OreSimUiApi api = com.gtnhrts.api.ui.OreSimUiApi.get();
+                api.tryAutoDetectSingleplayerSeed();
+                com.gtnhrts.api.ui.UiActionResult res = api.startMineNearestVein(q, rad);
+                return "MINE_START ok=" + res.ok + " code=" + res.code + " msg=" + res.message;
+            }
+
+            case "MINE_STATUS": {
+                com.gtnhrts.api.ui.OreSimUiApi.OreSimStatusSnapshot st = com.gtnhrts.api.ui.OreSimUiApi.get().getStatus();
+                BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                return "MINE_STATUS active=" + st.minerActive + " state=" + st.minerState
+                        + " mined=" + st.minedCount + " feet=" + feet
+                        + " yaw=" + String.format(Locale.ROOT, "%.1f", mc.thePlayer.rotationYaw)
+                        + " pitch=" + String.format(Locale.ROOT, "%.1f", mc.thePlayer.rotationPitch)
+                        + " status=[" + st.minerStatus + "]";
+            }
+
+            case "MINE_STOP": {
+                com.gtnhrts.api.ui.OreSimUiApi.get().stopMiner();
+                return "MINE_STOPPED";
+            }
+
+            case "SETUP_WATER_MINE_ARENA": {
+                final int cx = (int) Math.floor(mc.thePlayer.posX);
+                final int cy = (int) Math.floor(mc.thePlayer.boundingBox.minY);
+                final int cz = (int) Math.floor(mc.thePlayer.posZ);
+                serverTasks.add(() -> {
+                    try {
+                        net.minecraft.server.MinecraftServer srv = net.minecraft.server.MinecraftServer.getServer();
+                        if (srv == null || srv.getConfigurationManager().playerEntityList.isEmpty()) return;
+                        net.minecraft.entity.player.EntityPlayerMP ep =
+                                (net.minecraft.entity.player.EntityPlayerMP) srv.getConfigurationManager().playerEntityList.get(0);
+                        WorldServer ws = srv.worldServerForDimension(ep.dimension);
+                        if (ws == null) return;
+                        // 1. Clean dry stone pad around player + Crafting Table + sunken 2x2 infinite Water Pool
+                        for (int x = cx - 8; x <= cx + 12; x++) {
+                            for (int z = cz - 8; z <= cz + 8; z++) {
+                                for (int y = Math.max(2, cy - 18); y <= cy - 1; y++) {
+                                    ws.setBlock(x, y, z, net.minecraft.init.Blocks.stone, 0, 2);
+                                }
+                                for (int y = cy; y <= cy + 6; y++) {
+                                    ws.setBlockToAir(x, y, z);
+                                }
+                            }
+                        }
+                        ws.setBlock(cx + 2, cy, cz, net.minecraft.init.Blocks.crafting_table, 0, 3);
+                        // 4x4 sunken water pool (16 source blocks so GTNH finite-water mode has plenty for 4 cells + bucket + 4 clay waves!)
+                        for (int wx = cx + 4; wx <= cx + 7; wx++) {
+                            for (int wz = cz - 1; wz <= cz + 2; wz++) {
+                                ws.setBlock(wx, cy - 2, wz, net.minecraft.init.Blocks.stone, 0, 2);
+                                ws.setBlock(wx, cy - 1, wz, net.minecraft.init.Blocks.water, 0, 3);
+                            }
+                        }
+                        // Clear inventory and stock 1x empty Iron Bucket + 4x empty IC2 Fluid Cells + 8x Clay Dust (for multi-wave 1-bucket Clay block crafting!) + Diamond Pickaxe in mainInv[15]
+                        for (int i = 0; i < ep.inventory.mainInventory.length; i++) {
+                            ep.inventory.mainInventory[i] = null;
+                        }
+                        ep.inventory.mainInventory[0] = new ItemStack(net.minecraft.init.Items.bucket, 1, 0);
+                        Item gtMeta1 = GameData.getItemRegistry().getObject("gregtech:gt.metaitem.01");
+                        if (gtMeta1 != null) {
+                            ep.inventory.mainInventory[1] = new ItemStack(gtMeta1, 16, 2805); // Clay Dust (8x Clay Dust + 1x Water Bucket -> 2x Clay across waves!)
+                        }
+                        ep.inventory.mainInventory[2] = new ItemStack(net.minecraft.init.Items.wheat, 8, 0);
+                        Item ufc = GameData.getItemRegistry().getObject("IC2:itemFluidCell");
+                        if (ufc != null) {
+                            ep.inventory.mainInventory[3] = new ItemStack(ufc, 4, 0);
+                        }
+                        // Put a charged GTNH IC2 Diamond Drill in non-hotbar slot 15 to verify automatic mainInv -> hotbar tool swap!
+                        Item ddrill = GameData.getItemRegistry().getObject("IC2:itemToolDDrill");
+                        if (ddrill != null) {
+                            ItemStack drillStack = new ItemStack(ddrill, 1, 1);
+                            net.minecraft.nbt.NBTTagCompound tag = new net.minecraft.nbt.NBTTagCompound();
+                            tag.setDouble("charge", 30000.0D);
+                            drillStack.setTagCompound(tag);
+                            ep.inventory.mainInventory[15] = drillStack;
+                        } else {
+                            ep.inventory.mainInventory[15] = new ItemStack(net.minecraft.init.Items.diamond_pickaxe, 1, 0);
+                        }
+                        ep.setGameType(net.minecraft.world.WorldSettings.GameType.SURVIVAL);
+                        ep.setHealth(20.0F);
+                        ep.getFoodStats().addStats(20, 20.0F);
+                        ep.setPositionAndUpdate(cx + 0.5D, cy, cz + 0.5D);
+                        ep.inventory.markDirty();
+                        ep.inventoryContainer.detectAndSendChanges();
+                        GtnhRtsMod.LOG.info("[RTS-CMD] SETUP_WATER_MINE_ARENA ready at ({},{},{})", cx, cy, cz);
+                    } catch (Throwable t) {
+                        GtnhRtsMod.LOG.error("[RTS-CMD] SETUP_WATER_MINE_ARENA failed", t);
+                    }
+                });
+                return "SETUP_WATER_MINE_ARENA queued at (" + cx + "," + cy + "," + cz + ")";
+            }
+
+            case "FLOOD_ABOVE_POS": {
+                if (parts.length < 4) return "USAGE: FLOOD_ABOVE_POS <cx> <waterY> <cz>";
+                final int fx = Integer.parseInt(parts[1]);
+                final int fy = Integer.parseInt(parts[2]);
+                final int fz = Integer.parseInt(parts[3]);
+                serverTasks.add(() -> {
+                    try {
+                        WorldServer ws = DimensionManager.getWorld(0);
+                        if (ws == null) return;
+                        // Create a 7x7 surface pond above the vein center surrounded by dry stone shore
+                        for (int dx = -8; dx <= 8; dx++) {
+                            for (int dz = -8; dz <= 8; dz++) {
+                                int x = fx + dx, z = fz + dz;
+                                for (int y = fy + 1; y <= fy + 6; y++) ws.setBlockToAir(x, y, z);
+                                ws.setBlock(x, fy - 1, z, net.minecraft.init.Blocks.stone, 0, 2);
+                                if (Math.abs(dx) <= 3 && Math.abs(dz) <= 3) {
+                                    ws.setBlock(x, fy, z, net.minecraft.init.Blocks.water, 0, 3);
+                                } else {
+                                    ws.setBlock(x, fy, z, net.minecraft.init.Blocks.stone, 0, 2);
+                                }
+                            }
+                        }
+                        GtnhRtsMod.LOG.info("[RTS-CMD] FLOOD_ABOVE_POS created 7x7 pond at ({},{},{})", fx, fy, fz);
+                    } catch (Throwable t) {
+                        GtnhRtsMod.LOG.error("[RTS-CMD] FLOOD_ABOVE_POS failed", t);
+                    }
+                });
+                return "FLOOD_ABOVE_POS queued @(" + fx + "," + fy + "," + fz + ")";
+            }
+
             case "SAVE_AND_QUIT": {
                 StationRegistry.get().onWorldUnloadOrDisconnect();
                 if (mc.theWorld != null) {
@@ -2404,6 +2628,159 @@ public final class RtsCommanderBridge {
         } catch (Throwable t) {
             return "BQ_CHECKBOX_ERR: " + t;
         }
+    }
+
+    private static void launchOrCreateWorld(Minecraft mc, String folder) {
+        File saveDir = new File(new File(mc.mcDataDir, "saves"), folder);
+        net.minecraft.world.WorldSettings settings = null;
+        if (!new File(saveDir, "level.dat").isFile()) {
+            boolean natural = folder != null && folder.toLowerCase(Locale.ROOT).contains("natural");
+            settings = new net.minecraft.world.WorldSettings(
+                    12345L,
+                    net.minecraft.world.WorldSettings.GameType.SURVIVAL,
+                    natural,
+                    false,
+                    natural ? net.minecraft.world.WorldType.DEFAULT : net.minecraft.world.WorldType.FLAT);
+        }
+        mc.launchIntegratedServer(folder, folder, settings);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void setupAllDrawerVariantsOnServer() {
+        try {
+            WorldServer ws = DimensionManager.getWorld(0);
+            if (ws == null || ws.playerEntities.isEmpty()) return;
+            net.minecraft.entity.player.EntityPlayerMP ep =
+                    (net.minecraft.entity.player.EntityPlayerMP) ws.playerEntities.get(0);
+            ws.difficultySetting = net.minecraft.world.EnumDifficulty.PEACEFUL;
+            ws.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
+            ws.getGameRules().setOrCreateGameRule("doWeatherCycle", "false");
+            ws.setWorldTime(6000L);
+            ws.getWorldInfo().setRaining(false);
+
+            int px = (int) Math.floor(ep.posX);
+            int py = Math.max(4, (int) Math.floor(ep.posY));
+            int pz = (int) Math.floor(ep.posZ);
+
+            for (int dx = -10; dx <= 10; dx++) {
+                for (int dz = -8; dz <= 8; dz++) {
+                    ws.setBlock(px + dx, py - 1, pz + dz, net.minecraft.init.Blocks.stone, 0, 3);
+                    for (int dy = 0; dy <= 5; dy++) {
+                        ws.setBlockToAir(px + dx, py + dy, pz + dz);
+                    }
+                }
+            }
+            ep.setGameType(net.minecraft.world.WorldSettings.GameType.SURVIVAL);
+            ep.inventory.clearInventory(null, -1);
+            if (ep.playerNetServerHandler != null) {
+                ep.playerNetServerHandler.setPlayerLocation(px + 0.5, py + 0.1, pz + 0.5, 180.0F, 5.0F);
+            } else {
+                ep.setPositionAndUpdate(px + 0.5, py + 0.1, pz + 0.5);
+            }
+            ep.inventoryContainer.detectAndSendChanges();
+
+            Class<?> clsTile = Class.forName("com.jaquadro.minecraft.storagedrawers.block.tile.TileEntityDrawers");
+            Class<?> clsStd = Class.forName("com.jaquadro.minecraft.storagedrawers.block.tile.TileEntityDrawersStandard");
+            Class<?> clsComp = Class.forName("com.jaquadro.minecraft.storagedrawers.block.tile.TileEntityDrawersComp");
+            Method mSetDir = clsTile.getMethod("setDirection", int.class);
+            Method mSetCap = clsTile.getMethod("setDrawerCapacity", int.class);
+            Method mGetDrawer = clsTile.getMethod("getDrawer", int.class);
+
+            int wz = pz - 3;
+            // 1) 1x1 fullDrawers1
+            placeMultiSlotDrawer(ws, px - 4, py, wz, "StorageDrawers:fullDrawers1", 0, 1, clsTile, clsStd, mSetDir, mSetCap, mGetDrawer,
+                    new ItemStack[]{ new ItemStack(net.minecraft.init.Blocks.brick_block, 1, 0) }, 64, false);
+            // 2) 1x2 fullDrawers2
+            placeMultiSlotDrawer(ws, px - 3, py, wz, "StorageDrawers:fullDrawers2", 1, 2, clsTile, clsStd, mSetDir, mSetCap, mGetDrawer,
+                    new ItemStack[]{
+                            new ItemStack(net.minecraft.init.Blocks.sandstone, 1, 0),
+                            new ItemStack(net.minecraft.init.Blocks.mossy_cobblestone, 1, 0)
+                    }, 64, false);
+            // 3) 2x2 fullDrawers4 (4 quadrants)
+            placeMultiSlotDrawer(ws, px - 2, py, wz, "StorageDrawers:fullDrawers4", 2, 4, clsTile, clsStd, mSetDir, mSetCap, mGetDrawer,
+                    new ItemStack[]{
+                            new ItemStack(net.minecraft.init.Blocks.wool, 1, 1),
+                            new ItemStack(net.minecraft.init.Blocks.wool, 1, 2),
+                            new ItemStack(net.minecraft.init.Blocks.wool, 1, 3),
+                            new ItemStack(net.minecraft.init.Blocks.wool, 1, 4)
+                    }, 64, false);
+            // 4) 小型 1x2 halfDrawers2 (halfDepth=true)
+            placeMultiSlotDrawer(ws, px - 1, py, wz, "StorageDrawers:halfDrawers2", 3, 2, clsTile, clsStd, mSetDir, mSetCap, mGetDrawer,
+                    new ItemStack[]{
+                            new ItemStack(net.minecraft.init.Blocks.stained_hardened_clay, 1, 5),
+                            new ItemStack(net.minecraft.init.Blocks.stained_hardened_clay, 1, 6)
+                    }, 64, false);
+            // 5) 小型 2x2 halfDrawers4 (halfDepth=true, 4 quadrants)
+            placeMultiSlotDrawer(ws, px, py, wz, "StorageDrawers:halfDrawers4", 5, 4, clsTile, clsStd, mSetDir, mSetCap, mGetDrawer,
+                    new ItemStack[]{
+                            new ItemStack(net.minecraft.init.Blocks.stained_glass, 1, 1),
+                            new ItemStack(net.minecraft.init.Blocks.stained_glass, 1, 2),
+                            new ItemStack(net.minecraft.init.Blocks.stained_glass, 1, 3),
+                            new ItemStack(net.minecraft.init.Blocks.stained_glass, 1, 4)
+                    }, 64, false);
+            // 6) 小型自定义镶框 2x2 halfCustom4 (halfDepth=true + framed + 4 quadrants; compdrawers is disabled in GTNH cfg)
+            placeMultiSlotDrawer(ws, px + 1, py, wz, "StorageDrawers:halfCustom4", 0, 4, clsTile, clsStd, mSetDir, mSetCap, mGetDrawer,
+                    new ItemStack[]{
+                            new ItemStack(net.minecraft.init.Blocks.quartz_block, 1, 0),
+                            new ItemStack(net.minecraft.init.Blocks.netherrack, 1, 0),
+                            new ItemStack(net.minecraft.init.Blocks.glowstone, 1, 0),
+                            new ItemStack(net.minecraft.init.Blocks.soul_sand, 1, 0)
+                    }, 64, true);
+            // 7) 自定义镶框 2x2 fullCustom4 (framed + 4 quadrants)
+            placeMultiSlotDrawer(ws, px + 2, py, wz, "StorageDrawers:fullCustom4", 0, 4, clsTile, clsStd, mSetDir, mSetCap, mGetDrawer,
+                    new ItemStack[]{
+                            new ItemStack(net.minecraft.init.Blocks.carpet, 1, 1),
+                            new ItemStack(net.minecraft.init.Blocks.carpet, 1, 2),
+                            new ItemStack(net.minecraft.init.Blocks.carpet, 1, 3),
+                            new ItemStack(net.minecraft.init.Blocks.carpet, 1, 4)
+                    }, 64, true);
+            // 8) 拓展木种小型 2x2 (StorageDrawersForestry:halfDrawers4 or StorageDrawersNatura:halfDrawers4)
+            String packId = GameData.getBlockRegistry().getObject("StorageDrawersForestry:halfDrawers4") != net.minecraft.init.Blocks.air
+                    ? "StorageDrawersForestry:halfDrawers4" : "StorageDrawersNatura:halfDrawers4";
+            placeMultiSlotDrawer(ws, px + 3, py, wz, packId, 0, 4, clsTile, clsStd, mSetDir, mSetCap, mGetDrawer,
+                    new ItemStack[]{
+                            new ItemStack(net.minecraft.init.Items.dye, 1, 4),
+                            new ItemStack(net.minecraft.init.Items.dye, 1, 5),
+                            new ItemStack(net.minecraft.init.Items.dye, 1, 6),
+                            new ItemStack(net.minecraft.init.Items.dye, 1, 7)
+                    }, 64, false);
+
+            GtnhRtsMod.LOG.info("[CommanderBridge] Placed all 8 Storage Drawers variants @z={} around x={}", wz, px);
+        } catch (Throwable t) {
+            GtnhRtsMod.LOG.error("[CommanderBridge] setupAllDrawerVariantsOnServer failed", t);
+        }
+    }
+
+    private static void placeMultiSlotDrawer(WorldServer ws, int x, int y, int z, String blockRegId, int meta,
+                                             int slotCount, Class<?> clsTile, Class<?> clsStd,
+                                             Method mSetDir, Method mSetCap, Method mGetDrawer,
+                                             ItemStack[] slotProtos, int perSlotCount, boolean frameCustom) throws Exception {
+        Block blk = GameData.getBlockRegistry().getObject(blockRegId);
+        if (blk == null || blk == net.minecraft.init.Blocks.air) return;
+        ws.setBlock(x, y, z, blk, meta, 3);
+        TileEntity te = ws.getTileEntity(x, y, z);
+        if (te == null || !clsTile.isInstance(te)) return;
+        if (clsStd.isInstance(te)) {
+            clsStd.getMethod("setDrawerCount", int.class).invoke(te, slotCount);
+        }
+        mSetCap.invoke(te, 32);
+        mSetDir.invoke(te, 3); // SOUTH (+Z facing player)
+        if (frameCustom) {
+            clsTile.getMethod("setMaterialSide", ItemStack.class)
+                    .invoke(te, new ItemStack(net.minecraft.init.Blocks.planks, 1, 0));
+            clsTile.getMethod("setMaterialTrim", ItemStack.class)
+                    .invoke(te, new ItemStack(net.minecraft.init.Blocks.log, 1, 0));
+        }
+        for (int i = 0; i < slotProtos.length && i < slotCount; i++) {
+            Object dr = mGetDrawer.invoke(te, i);
+            if (dr != null && slotProtos[i] != null) {
+                ItemStack p = slotProtos[i].copy();
+                p.stackSize = 1;
+                dr.getClass().getMethod("setStoredItem", ItemStack.class, int.class).invoke(dr, p, perSlotCount);
+            }
+        }
+        te.markDirty();
+        ws.markBlockForUpdate(x, y, z);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

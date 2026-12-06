@@ -62,8 +62,10 @@ public final class StorageFetchAction implements IExecutionStep {
     private int drawerCooldownTicks;
     private int drawerClicksDone;
     private int drawerStallTicks;
+    private int drawerPendingSyncTicks;
     private int drawerLastInvCount = -1;
     private ItemKey drawerLastKey;
+    private int lastLoggedDrawerSlot = -2;
     private int wirelessWaitTicks;
     private int wirelessRetries;
     private int ae2CooldownTicks;
@@ -262,17 +264,26 @@ public final class StorageFetchAction implements IExecutionStep {
                         remainingToTake.put(drawerLastKey, Math.max(0, prevNeed - gained));
                         totalFetchedCount += drawerLastKey.isFluid() ? Math.max(1, (gained + 999) / 1000) : gained;
                         drawerStallTicks = 0;
+                        drawerPendingSyncTicks = 0;
                         fetchedAnything = true;
+                        drawerLastKey = null;
+                        drawerLastInvCount = -1;
                     } else {
+                        drawerPendingSyncTicks++;
+                        if (drawerPendingSyncTicks < 8) {
+                            // Wait up to 8 ticks for integrated/remote server S2FPacketSetSlot before re-clicking
+                            return Status.RUNNING;
+                        }
+                        drawerPendingSyncTicks = 0;
                         drawerStallTicks++;
-                        if (drawerStallTicks >= 5) {
+                        if (drawerStallTicks >= 4) {
                             // Stop retrying this key if inventory is full or drawer is empty/locked
                             remainingToTake.put(drawerLastKey, 0);
                             drawerStallTicks = 0;
                         }
+                        drawerLastKey = null;
+                        drawerLastInvCount = -1;
                     }
-                    drawerLastKey = null;
-                    drawerLastInvCount = -1;
                 }
 
                 if (!WithdrawCapPolicy.canSendNextWithdraw(drawerClicksDone)) {
@@ -324,11 +335,13 @@ public final class StorageFetchAction implements IExecutionStep {
                         return Status.FAILED;
                     }
                     drawerClicksDone++;
-                    drawerCooldownTicks = 2; // 2 ticks for server inventory sync packet
-                    if (!loggedOpen) {
+                    drawerPendingSyncTicks = 0;
+                    drawerCooldownTicks = 2; // Minimum 2 ticks for server inventory sync packet
+                    if (!loggedOpen || match.slotIndex != lastLoggedDrawerSlot) {
                         loggedOpen = true;
-                        GtnhRtsMod.LOG.info("[StorageFetch] Withdrawing from Storage Drawer@{} slot={} side={} item={} need={} takeStack={}",
-                                chestPos, match.slotIndex, side, key.displayName, need, takeFullStack);
+                        lastLoggedDrawerSlot = match.slotIndex;
+                        GtnhRtsMod.LOG.info("[StorageFetch] Withdrawing from Storage Drawer@{} slot={} side={} hit=({},{},{}) item={} need={} takeStack={}",
+                                chestPos, match.slotIndex, side, hit[0], hit[1], hit[2], key.displayName, need, takeFullStack);
                     }
                     return Status.RUNNING;
                 }

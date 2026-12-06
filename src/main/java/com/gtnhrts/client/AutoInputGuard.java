@@ -329,7 +329,10 @@ public final class AutoInputGuard {
                 ScreenLockPolicy.classifyBotContainerKey(keyCode, stopCode, invCode, shiftDown);
         if (action == ScreenLockPolicy.BotContainerKeyAction.HARD_STOP) {
             TaskManager.get().stopAll(true);
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已强制停止", "err");
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                    RtsI18n.zhEn("一键急停", "Emergency Stop"),
+                    RtsI18n.zhEn("全部自动化与建造已强制停止", "All automation and building forcefully stopped"),
+                    "err");
             return true;
         }
         if (action == ScreenLockPolicy.BotContainerKeyAction.PAUSE_OR_TOGGLE) {
@@ -396,7 +399,9 @@ public final class AutoInputGuard {
             if (chord && !unlockChordWasDown) {
                 setWatchLocked(false);
                 unlockChordWasDown = true;
-                TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] 屏幕视角锁定已解除，现在可以正常移动视角。");
+                TaskManager.sendChat(EnumChatFormatting.YELLOW + RtsI18n.zhEn(
+                        "[GTNH-RTS] 屏幕视角锁定已解除，现在可以正常移动视角。",
+                        "[GTNH-RTS] Camera watch-lock released; mouse look restored."));
                 return;
             }
             unlockChordWasDown = chord;
@@ -432,9 +437,13 @@ public final class AutoInputGuard {
                     true, false, isPhysicalWasdHeld(mc), now, lastWasdHintMs)) {
                 lastWasdHintMs = now;
                 String keyLbl = RtsKeyHandler.stopAllKeyLabel();
-                String hint = "自动寻路进行中 · 按 [" + keyLbl + "] 暂停接管移动（Shift+" + keyLbl + " 急停）";
+                String hint = RtsI18n.zhEn(
+                        "自动寻路进行中 · 按 [" + keyLbl + "] 暂停接管移动（Shift+" + keyLbl + " 急停）",
+                        "Auto-pathing active · Press [" + keyLbl + "] to pause & take control (Shift+" + keyLbl + " hard stop)");
                 com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
-                        "自动寻路中", "按 [" + keyLbl + "] 暂停接管移动", "info");
+                        RtsI18n.zhEn("自动寻路中", "Auto-Pathing"),
+                        RtsI18n.zhEn("按 [" + keyLbl + "] 暂停接管移动", "Press [" + keyLbl + "] to pause & take over"),
+                        "info");
                 com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(hint, "info", true);
             }
         }
@@ -468,8 +477,11 @@ public final class AutoInputGuard {
                         if (now - lastContainerBlockHintMs >= 3000L) {
                             lastContainerBlockHintMs = now;
                             String keyLbl = RtsKeyHandler.stopAllKeyLabel();
-                            String msg = "正在自动操作容器 · 按 Esc 或 [" + keyLbl + "] 可安全暂停";
-                            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("自动操作保护", msg, "info");
+                            String msg = RtsI18n.zhEn(
+                                    "正在自动操作容器 · 按 Esc 或 [" + keyLbl + "] 可安全暂停",
+                                    "Automated container operation active · Press Esc or [" + keyLbl + "] to safely pause");
+                            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                                    RtsI18n.zhEn("自动操作保护", "Container Guard"), msg, "info");
                             com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(msg, "info", true);
                         }
                     }

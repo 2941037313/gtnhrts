@@ -70,7 +70,10 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
                     || !(draggedStack.getItem() instanceof ItemBlock)) {
                 ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(draggedStack);
                 if (key == null) return false;
-                int count = GuiScreen.isCtrlKeyDown() ? 64 : (GuiScreen.isShiftKeyDown() ? 16 : 1);
+                boolean isFluid = key.isFluid() || key.isSmelteryFluid();
+                int count = isFluid
+                        ? (GuiScreen.isCtrlKeyDown() ? 64000 : (GuiScreen.isShiftKeyDown() ? 16000 : 1000))
+                        : (GuiScreen.isCtrlKeyDown() ? 64 : (GuiScreen.isShiftKeyDown() ? 16 : 1));
                 ProductionQueue.get().addOrIncrement(key, draggedStack, count);
                 bs.onQueueMutatedFromNei();
                 draggedStack.stackSize = 0;
@@ -89,10 +92,15 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
             ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(draggedStack);
             if (key == null) return false;
 
-            int count = GuiScreen.isCtrlKeyDown() ? 64 : (GuiScreen.isShiftKeyDown() ? 16 : 1);
+            boolean isFluid = key.isFluid() || key.isSmelteryFluid();
+            int count = isFluid
+                    ? (GuiScreen.isCtrlKeyDown() ? 64000 : (GuiScreen.isShiftKeyDown() ? 16000 : 1000))
+                    : (GuiScreen.isCtrlKeyDown() ? 64 : (GuiScreen.isShiftKeyDown() ? 16 : 1));
             ProductionQueue.get().addOrIncrement(key, draggedStack, count);
             liquidGui.onQueueMutatedFromNei();
-            MuoniumIslandBridge.publishNotice("已加入生产队列", draggedStack.getDisplayName() + " x" + count, "ok");
+            String qtyLbl = isFluid ? (" " + count + " mB") : (" x" + count);
+            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已加入生产队列", "Added to Queue"),
+                    draggedStack.getDisplayName() + qtyLbl, "ok");
             draggedStack.stackSize = 0;
             return true;
         }

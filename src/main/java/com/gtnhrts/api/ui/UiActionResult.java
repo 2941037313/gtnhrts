@@ -1,5 +1,7 @@
 package com.gtnhrts.api.ui;
 
+import com.gtnhrts.client.RtsI18n;
+
 /**
  * Uniform immutable action result returned by GTNH-RTS UI API operations,
  * suitable for displaying toasts, status banners, or form validation feedback.
@@ -28,7 +30,8 @@ public final class UiActionResult {
     }
 
     public static UiActionResult notInWorld() {
-        return new UiActionResult(false, "NOT_IN_WORLD", "玩家当前未进入世界，无法执行此操作。");
+        return new UiActionResult(false, "NOT_IN_WORLD",
+                RtsI18n.zhEn("玩家当前未进入世界，无法执行此操作。", "Player is not currently in a world; cannot perform this action."));
     }
 
     @Override

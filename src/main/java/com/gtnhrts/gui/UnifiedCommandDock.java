@@ -336,7 +336,7 @@ public final class UnifiedCommandDock {
 
         // 0. Jump to TRM-UI Commander Console button
         com.gtnhrts.ui.theme.RtsTheme.Palette pal = com.gtnhrts.ui.theme.RtsTheme.resolvedPalette();
-        String conLbl = dockW < 340 ? "UI" : "控制台";
+        String conLbl = dockW < 340 ? "UI" : RtsI18n.zhEn("控制台", "Console");
         int conW = font.getStringWidth(conLbl) + 10;
         if (rx - conW >= minLeft) {
             rx -= conW;

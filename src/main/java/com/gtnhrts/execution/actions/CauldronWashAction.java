@@ -6,6 +6,7 @@ import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.api.Rotation;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
@@ -497,7 +498,7 @@ public final class CauldronWashAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
-        return "炼药锅洗矿 -> " + stage.recipe.primaryOutput.displayName;
+        return RtsI18n.zhEn("炼药锅洗矿 -> ", "Cauldron washing -> ") + stage.recipe.primaryOutput.displayName;
     }
 
     @Override

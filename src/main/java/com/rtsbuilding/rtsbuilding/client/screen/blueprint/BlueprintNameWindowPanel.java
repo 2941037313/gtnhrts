@@ -28,6 +28,11 @@ public final class BlueprintNameWindowPanel extends RtsWindowPanel {
     private static final int DEFAULT_H = BlueprintWindowLayout.NAME_H;
     private static final int MIN_W = 300;
     private static final int MIN_H = 122;
+    private final com.gtnhrts.ui.screen.ImeFocusBridge imeBridge = new com.gtnhrts.ui.screen.ImeFocusBridge();
+
+    public void releaseImeFocus() {
+        imeBridge.release();
+    }
 
     @Override
     public void init(BuilderScreen screen, ClientRtsController controller) {
@@ -40,8 +45,12 @@ public final class BlueprintNameWindowPanel extends RtsWindowPanel {
                 setOpen(true);
                 markBroughtToFront();
             }
+            imeBridge.setActive(true);
         } else if (isOpen()) {
             setOpen(false);
+            imeBridge.release();
+        } else {
+            imeBridge.setActive(false);
         }
     }
 
@@ -49,8 +58,11 @@ public final class BlueprintNameWindowPanel extends RtsWindowPanel {
     protected void renderContent(LegacyGuiGraphics g, int mouseX, int mouseY, float partialTick) {
         BlueprintUiState state = BlueprintUiStateAdapter.snapshot();
         if (!state.nameWindowOpen) {
+            imeBridge.setActive(false);
             return;
         }
+        imeBridge.setActive(true);
+        imeBridge.updateCandidateRectMcGui(contentX() + 12, contentY() + 26, Math.max(40, contentWidth() - 24), 18);
         BlueprintNameDialog.renderCoreContent(g,
                 net.minecraft.client.Minecraft.getMinecraft().fontRenderer, contentX(), contentY(),
                 contentWidth(), contentHeight(), mouseX, mouseY, state);
@@ -64,10 +76,12 @@ public final class BlueprintNameWindowPanel extends RtsWindowPanel {
         BlueprintNameDialog.ClickResult click = BlueprintNameDialog.clickContent(
                 mouseX, mouseY, contentX(), contentY(), contentWidth(), contentHeight());
         if (click == BlueprintNameDialog.ClickResult.CONFIRM) {
+            imeBridge.release();
             BlueprintUiStateAdapter.dispatch(BlueprintUiAction.simple(
                     BlueprintUiAction.Type.CONFIRM_NAME), controller);
             setOpen(false);
         } else if (click == BlueprintNameDialog.ClickResult.CANCEL) {
+            imeBridge.release();
             BlueprintUiStateAdapter.dispatch(BlueprintUiAction.simple(
                     BlueprintUiAction.Type.CANCEL_NAME), controller);
             setOpen(false);
@@ -81,6 +95,7 @@ public final class BlueprintNameWindowPanel extends RtsWindowPanel {
             return false;
         }
         if (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
+            imeBridge.release();
             BlueprintUiStateAdapter.dispatch(BlueprintUiAction.simple(
                     BlueprintUiAction.Type.CONFIRM_NAME), controller);
             setOpen(false);
@@ -105,6 +120,7 @@ public final class BlueprintNameWindowPanel extends RtsWindowPanel {
 
     @Override
     protected void onClose() {
+        imeBridge.release();
         if (BlueprintUiStateAdapter.snapshot().nameWindowOpen) {
             BlueprintUiStateAdapter.dispatch(BlueprintUiAction.simple(
                     BlueprintUiAction.Type.CANCEL_NAME), controller);

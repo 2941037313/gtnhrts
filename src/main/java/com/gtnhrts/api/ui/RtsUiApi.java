@@ -4,6 +4,7 @@ import com.gtnhrts.Tags;
 import com.gtnhrts.ai.AiAgentController;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.bees.BeeBreedingAutoController;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.crops.CropsNhAutoController;
 import com.gtnhrts.execution.ProductionJob;
@@ -199,14 +200,14 @@ public final class RtsUiApi {
 
     public UiActionResult stopAll(boolean notifyChat) {
         TaskManager.get().stopAll(notifyChat);
-        return UiActionResult.ok("已停止所有自动化任务。");
+        return UiActionResult.ok(RtsI18n.zhEn("已停止所有自动化任务。", "Stopped all automation tasks."));
     }
 
     /** Non-destructive Pause <-> Resume toggle (matching hotkey [P]), preserving active jobs and running furnaces. */
     public UiActionResult togglePauseOrStop() {
         String msg = TaskManager.get().togglePauseOrStopFromHotkey();
         if (msg == null || msg.isEmpty()) {
-            return UiActionResult.fail("IDLE", "当前无运行或待产任务。");
+            return UiActionResult.fail("IDLE", RtsI18n.zhEn("当前无运行或待产任务。", "No active or queued tasks."));
         }
         return UiActionResult.ok(msg);
     }
@@ -226,7 +227,7 @@ public final class RtsUiApi {
     public UiActionResult resumeInterruptedJob() {
         boolean ok = TaskManager.get().resumeInterruptedJob();
         return ok
-                ? UiActionResult.ok("已恢复中断的自动合成任务。")
+                ? UiActionResult.ok(RtsI18n.zhEn("已恢复中断的自动合成任务。", "Resumed interrupted crafting job."))
                 : UiActionResult.fail("RESUME_FAILED", TaskManager.get().getLastNotice());
     }
 
@@ -244,11 +245,11 @@ public final class RtsUiApi {
         String jobSummary = "";
         if (job != null) {
             if (job.isFurnaceReadyForResume()) {
-                jobSummary = "烧制完成待继续 · " + job.getCurrentStepText();
+                jobSummary = RtsI18n.zhEn("烧制完成待继续 · ", "Smelting ready to resume · ") + job.getCurrentStepText();
             } else if (job.isFurnaceSuspended()) {
-                jobSummary = "等待烧制中 · " + job.getCurrentStepText();
+                jobSummary = RtsI18n.zhEn("等待烧制中 · ", "Waiting for smelting · ") + job.getCurrentStepText();
             } else if (job.isUserPaused()) {
-                jobSummary = "已暂停 · " + job.getCurrentStepText();
+                jobSummary = RtsI18n.zhEn("已暂停 · ", "Paused · ") + job.getCurrentStepText();
             } else {
                 jobSummary = job.getCurrentStepText();
             }

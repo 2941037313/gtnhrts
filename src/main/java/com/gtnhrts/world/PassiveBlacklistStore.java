@@ -2,6 +2,7 @@ package com.gtnhrts.world;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import net.minecraft.client.Minecraft;
 
 import java.io.File;
@@ -31,7 +32,8 @@ public final class PassiveBlacklistStore {
         public final int maxX, maxY, maxZ;
 
         public Region(String label, int x1, int y1, int z1, int x2, int y2, int z2) {
-            this.label = (label == null || label.trim().isEmpty()) ? "被动产线区" : label.trim();
+            this.label = (label == null || label.trim().isEmpty())
+                    ? RtsI18n.zhEn("被动产线区", "Passive Line Zone") : label.trim();
             this.minX = Math.min(x1, x2);
             this.minY = Math.min(y1, y2);
             this.minZ = Math.min(z1, z2);
@@ -252,7 +254,8 @@ public final class PassiveBlacklistStore {
             }
             int rc = Integer.parseInt(p.getProperty("regionCount", "0").trim());
             for (int i = 0; i < rc; i++) {
-                String lbl = p.getProperty("region." + i + ".label", "被动产线区");
+                String lbl = p.getProperty("region." + i + ".label",
+                        RtsI18n.zhEn("被动产线区", "Passive Line Zone"));
                 String box = p.getProperty("region." + i + ".box", "").trim();
                 String[] c = box.split(",");
                 if (c.length == 6) {

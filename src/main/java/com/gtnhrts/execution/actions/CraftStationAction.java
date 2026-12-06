@@ -101,6 +101,7 @@ public final class CraftStationAction implements IExecutionStep {
     private int pendingCraftBeforeCount = -1;
     private int pendingCraftExpectedBatches = 1;
     private int pendingCraftSettleTicks;
+    private int cleanupGridRetries;
     private String failureReason = "";
 
     public CraftStationAction(ProductionPlan.PlannedStage stage) {
@@ -499,10 +500,16 @@ public final class CraftStationAction implements IExecutionStep {
                 ContainerSlotAdapter slots = inspectActive(mc, open);
                 for (Slot g : slots.craftGridSlots) {
                     if (g.getHasStack()) {
+                        if (++cleanupGridRetries > 12) {
+                            failureReason = "Inventory full while clearing crafting grid";
+                            phase = Phase.CLOSING;
+                            return Status.RUNNING;
+                        }
                         clicker.enqueueShiftClick(open, g.slotNumber);
                         return Status.RUNNING;
                     }
                 }
+                cleanupGridRetries = 0;
                 phase = Phase.CLOSING;
                 return Status.RUNNING;
             }

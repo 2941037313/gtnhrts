@@ -3,6 +3,7 @@ package com.gtnhrts.api.ui;
 import com.gtnhrts.ai.AiToolSchema;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.execution.ProductionJob;
 import com.gtnhrts.execution.TaskManager;
@@ -338,7 +339,7 @@ public final class CraftingUiApi {
     public ProductionPlan planCraft(ItemKey target, int count) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || target == null) return null;
-        int qty = Math.max(1, Math.min(9999, count));
+        int qty = Math.max(1, Math.min(ProductionQueue.QueueEntry.maxAllowedCount(target), count));
         StationRegistry.get().scanAroundPlayer();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         return ProductionPlanner.plan(
@@ -355,19 +356,23 @@ public final class CraftingUiApi {
     public UiActionResult startCraft(ItemKey target, int count) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null) return UiActionResult.notInWorld();
-        if (target == null) return UiActionResult.fail("INVALID_ARG", "目标物品不能为空。");
-        int qty = Math.max(1, Math.min(9999, count));
+        if (target == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("目标物品不能为空。", "Target item cannot be null."));
+        int qty = Math.max(1, Math.min(ProductionQueue.QueueEntry.maxAllowedCount(target), count));
         boolean ok = TaskManager.get().startProduction(target, qty);
         String notice = TaskManager.get().getLastNotice();
         return ok
-                ? UiActionResult.ok(notice.isEmpty() ? ("已启动合成: " + target.displayName + " x" + qty) : notice)
-                : UiActionResult.fail("CRAFT_FAILED", notice.isEmpty() ? "合成启动失败（缺少材料或机器）。" : notice);
+                ? UiActionResult.ok(notice.isEmpty()
+                        ? (RtsI18n.zhEn("已启动合成: ", "Started crafting: ") + target.displayName + " x" + qty)
+                        : notice)
+                : UiActionResult.fail("CRAFT_FAILED", notice.isEmpty()
+                        ? RtsI18n.zhEn("合成启动失败（缺少材料或机器）。", "Failed to start crafting (missing materials or machines).")
+                        : notice);
     }
 
     public UiActionResult startCraftByRegistryId(String registryId, int meta, int count) {
         ItemKey key = resolveExactItem(registryId, meta);
         if (key == null) {
-            return UiActionResult.fail("NOT_FOUND", "未找到注册物品: " + registryId + "@" + meta);
+            return UiActionResult.fail("NOT_FOUND", RtsI18n.zhEn("未找到注册物品: ", "Registered item not found: ") + registryId + "@" + meta);
         }
         return startCraft(key, count);
     }
@@ -381,7 +386,7 @@ public final class CraftingUiApi {
             hits = searchItems(query, 5);
         }
         if (hits.isEmpty()) {
-            return UiActionResult.fail("NOT_FOUND", "未找到匹配物品: " + query);
+            return UiActionResult.fail("NOT_FOUND", RtsI18n.zhEn("未找到匹配物品: ", "No matching item found: ") + query);
         }
         return startCraft(hits.get(0).key, count);
     }
@@ -469,14 +474,14 @@ public final class CraftingUiApi {
     public UiActionResult startQueueAll() {
         boolean ok = TaskManager.get().startQueueProduction();
         return ok
-                ? UiActionResult.ok("已启动生产队列。")
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动生产队列。", "Started production queue."))
                 : UiActionResult.fail("QUEUE_START_FAILED", TaskManager.get().getLastNotice());
     }
 
     public UiActionResult startQueueEntry(int index) {
         boolean ok = TaskManager.get().startQueueEntry(index);
         return ok
-                ? UiActionResult.ok("已启动/加入队列项 #" + index)
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动/加入队列项 #", "Started/enqueued queue entry #") + index)
                 : UiActionResult.fail("QUEUE_ENTRY_FAILED", TaskManager.get().getLastNotice());
     }
 
@@ -486,7 +491,9 @@ public final class CraftingUiApi {
         if (!ok) {
             return UiActionResult.fail("QUEUE_ENQUEUE_FAILED", TaskManager.get().getLastNotice());
         }
-        return UiActionResult.ok(wasBusy ? "已追加至排队队列，当前任务完成后自动继续。" : "已启动生产。");
+        return UiActionResult.ok(wasBusy
+                ? RtsI18n.zhEn("已追加至排队队列，当前任务完成后自动继续。", "Appended to production queue; will continue automatically after current job.")
+                : RtsI18n.zhEn("已启动生产。", "Started production."));
     }
 
     public void pinRecipe(ItemKey item, String machineOrRecipeId) {
@@ -553,46 +560,46 @@ public final class CraftingUiApi {
     }
 
     public UiActionResult walkToStation(BlockPos3 pos) {
-        if (pos == null) return UiActionResult.fail("INVALID_ARG", "坐标不能为空。");
+        if (pos == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("坐标不能为空。", "Coordinates cannot be null."));
         WorldStation st = StationRegistry.get().getStationAt(pos);
         if (st == null) {
-            return UiActionResult.fail("NOT_FOUND", "坐标 " + pos + " 处未注册站点。");
+            return UiActionResult.fail("NOT_FOUND", RtsI18n.zhEn("坐标 " + pos + " 处未注册站点。", "No station registered at " + pos + "."));
         }
         TaskManager.get().walkToStation(st);
-        return UiActionResult.ok("正在寻路前往: " + st.displayName);
+        return UiActionResult.ok(RtsI18n.zhEn("正在寻路前往: ", "Pathing to: ") + st.displayName);
     }
 
     public UiActionResult cleanupMachine(BlockPos3 pos) {
-        if (pos == null) return UiActionResult.fail("INVALID_ARG", "坐标不能为空。");
+        if (pos == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("坐标不能为空。", "Coordinates cannot be null."));
         WorldStation st = StationRegistry.get().getStationAt(pos);
         if (st == null) {
             StationRegistry.get().scanAroundPlayer();
             st = StationRegistry.get().getStationAt(pos);
         }
         if (st == null) {
-            return UiActionResult.fail("NOT_FOUND", "坐标 " + pos + " 处未发现可清理机器。");
+            return UiActionResult.fail("NOT_FOUND", RtsI18n.zhEn("坐标 " + pos + " 处未发现可清理机器。", "No cleanable machine found at " + pos + "."));
         }
         boolean ok = TaskManager.get().cleanupStation(st);
         return ok
-                ? UiActionResult.ok("已启动清理机器: " + st.displayName)
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动清理机器: ", "Started cleaning machine: ") + st.displayName)
                 : UiActionResult.fail("CLEANUP_FAILED", TaskManager.get().getLastNotice());
     }
 
     public UiActionResult fetchFromStorage(ItemKey target, int count) {
-        if (target == null) return UiActionResult.fail("INVALID_ARG", "目标物品不能为空。");
+        if (target == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("目标物品不能为空。", "Target item cannot be null."));
         int qty = Math.max(1, Math.min(2304, count));
         boolean ok = TaskManager.get().startFetchFromStorage(target, qty);
         return ok
-                ? UiActionResult.ok("已启动取料: " + target.displayName + " x" + qty)
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动取料: ", "Started fetching: ") + target.displayName + " x" + qty)
                 : UiActionResult.fail("FETCH_FAILED", TaskManager.get().getLastNotice());
     }
 
     public UiActionResult putItemIntoContainer(BlockPos3 pos, ItemKey target, int count) {
-        if (pos == null || target == null) return UiActionResult.fail("INVALID_ARG", "坐标与物品不能为空。");
+        if (pos == null || target == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("坐标与物品不能为空。", "Coordinates and item cannot be null."));
         int qty = Math.max(1, Math.min(2304, count));
         boolean ok = TaskManager.get().startPutItemIntoContainer(pos, target, qty);
         return ok
-                ? UiActionResult.ok("已启动放入容器: " + target.displayName + " x" + qty)
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动放入容器: ", "Started putting into container: ") + target.displayName + " x" + qty)
                 : UiActionResult.fail("PUT_FAILED", TaskManager.get().getLastNotice());
     }
 
@@ -600,20 +607,23 @@ public final class CraftingUiApi {
         int slots = Math.max(4, Math.min(34, targetFreeSlots));
         boolean ok = TaskManager.get().startDepositSurplusToChest(slots);
         return ok
-                ? UiActionResult.ok("已启动整理背包存仓（目标空位 " + slots + "）。")
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动整理背包存仓（目标空位 " + slots + "）。",
+                        "Started depositing surplus inventory (target free slots: " + slots + ")."))
                 : UiActionResult.fail("DEPOSIT_FAILED", TaskManager.get().getLastNotice());
     }
 
     public UiActionResult startStorageIndex(boolean forceRefreshWireless) {
         boolean ok = TaskManager.get().startStorageIndex(forceRefreshWireless);
         return ok
-                ? UiActionResult.ok("已启动附近存储索引。")
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动附近存储索引。", "Started indexing nearby storage."))
                 : UiActionResult.fail("INDEX_FAILED", TaskManager.get().getLastNotice());
     }
 
     public UiActionResult clearStorageCache(boolean deleteDiskFile) {
         StationRegistry.get().clearStorageCache(deleteDiskFile);
-        return UiActionResult.ok(deleteDiskFile ? "已清空内存与磁盘存储缓存。" : "已清空内存存储缓存。");
+        return UiActionResult.ok(deleteDiskFile
+                ? RtsI18n.zhEn("已清空内存与磁盘存储缓存。", "Cleared in-memory and disk storage cache.")
+                : RtsI18n.zhEn("已清空内存存储缓存。", "Cleared in-memory storage cache."));
     }
 
     public int getCachedStorageCount() {

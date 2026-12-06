@@ -36,8 +36,10 @@ public final class InputOverrideHandler {
 
     private final Map<Input, Boolean> forcedInputs = new EnumMap<>(Input.class);
     private Rotation lookTarget;
+    private Rotation visualWalkTarget;
     private Rotation savedRotation;
     private boolean silentLook;
+    private boolean smoothWalkMode;
     private boolean didBreakLastTick;
     private int breakingX = Integer.MIN_VALUE;
     private int breakingY = Integer.MIN_VALUE;
@@ -69,11 +71,27 @@ public final class InputOverrideHandler {
 
     public void setLookTarget(Rotation target, boolean silent) {
         this.lookTarget = target;
+        this.visualWalkTarget = null;
         this.silentLook = silent;
+        this.smoothWalkMode = false;
+    }
+
+    /**
+     * Sets an exact physics movement heading ({@code exactMoveTarget}, applied to {@code moveFlying}/{@code jump})
+     * paired with a stabilized look-ahead visual camera target ({@code visualTarget}) that glides smoothly
+     * without 20Hz snaps or &plusmn;180&deg; North wraparound flashes.
+     */
+    public void setWalkLookTarget(Rotation exactMoveTarget, Rotation visualTarget, boolean freeLookSilent) {
+        this.lookTarget = exactMoveTarget;
+        this.visualWalkTarget = visualTarget != null ? visualTarget : exactMoveTarget;
+        this.silentLook = freeLookSilent;
+        this.smoothWalkMode = true;
     }
 
     public void clearLookTarget() {
         this.lookTarget = null;
+        this.visualWalkTarget = null;
+        this.smoothWalkMode = false;
         BaritoneHookBridge.setOverrideMoveYaw(null);
     }
 
@@ -264,7 +282,7 @@ public final class InputOverrideHandler {
         return new VantagePlan(primary, sortedPositions);
     }
 
-    private static double resolveStandSurfaceY(net.minecraft.world.World world, int x, int y, int z) {
+    public static double resolveStandSurfaceY(net.minecraft.world.World world, int x, int y, int z) {
         try {
             net.minecraft.block.Block floor = world.getBlock(x, y - 1, z);
             if (floor != null) {
@@ -311,7 +329,7 @@ public final class InputOverrideHandler {
         return isPassableStandSpace(world, x, y, z) && isPassableStandSpace(world, x, y + 1, z);
     }
 
-    private static boolean isPassableStandSpace(net.minecraft.world.World world, int x, int y, int z) {
+    public static boolean isPassableStandSpace(net.minecraft.world.World world, int x, int y, int z) {
         net.minecraft.block.Block b = world.getBlock(x, y, z);
         if (b == null || b == net.minecraft.init.Blocks.air) return true;
         if (isDangerousStandBlock(b)) return false;
@@ -593,7 +611,9 @@ public final class InputOverrideHandler {
     public boolean rightClickBlockNow(Minecraft mc, AimHit aimHit) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null || aimHit == null) return false;
         EntityPlayerSP player = mc.thePlayer;
-        player.rotationYaw = aimHit.rotation.yaw;
+        float contYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
+                player.prevRotationYaw, aimHit.rotation.yaw);
+        player.rotationYaw = contYaw;
         player.rotationPitch = aimHit.rotation.pitch;
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
@@ -669,7 +689,8 @@ public final class InputOverrideHandler {
         if (trace == null || trace.typeOfHit != MovingObjectPosition.MovingObjectType.BLOCK) {
             return;
         }
-        mc.thePlayer.rotationYaw = rot.yaw;
+        mc.thePlayer.rotationYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
+                mc.thePlayer.prevRotationYaw, rot.yaw);
         mc.thePlayer.rotationPitch = rot.pitch;
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
@@ -698,15 +719,32 @@ public final class InputOverrideHandler {
             BaritoneHookBridge.setOverrideMoveYaw(null);
             return;
         }
+        EntityPlayerSP player = mc.thePlayer;
         if (silentLook && RtsConfig.freeLook) {
-            savedRotation = new Rotation(mc.thePlayer.rotationYaw, mc.thePlayer.rotationPitch);
-            mc.thePlayer.rotationYaw = lookTarget.yaw;
-            mc.thePlayer.rotationPitch = lookTarget.pitch;
+            savedRotation = new Rotation(player.rotationYaw, player.rotationPitch);
+            player.rotationYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
+                    player.prevRotationYaw, lookTarget.yaw);
+            player.rotationPitch = lookTarget.pitch;
+            BaritoneHookBridge.setOverrideMoveYaw(lookTarget.yaw);
+        } else if (smoothWalkMode && !isForced(Input.CLICK_LEFT) && !isForced(Input.CLICK_RIGHT)) {
+            savedRotation = null;
+            Rotation vis = visualWalkTarget != null ? visualWalkTarget : lookTarget;
+            player.rotationYaw = com.gtnhrts.baritone.pathing.MobilityMath.smoothWalkAngleStep(
+                    player.prevRotationYaw, vis.yaw, 0.24F, 13.5F, 0.65F);
+            float pitchDiff = vis.pitch - player.prevRotationPitch;
+            if (Math.abs(pitchDiff) <= 0.45F) {
+                player.rotationPitch = player.prevRotationPitch;
+            } else {
+                float pStep = Math.max(-5.5F, Math.min(5.5F, pitchDiff * 0.20F));
+                player.rotationPitch = Math.max(-90.0F, Math.min(90.0F, player.prevRotationPitch + pStep));
+            }
+            // Exact movement & jump physics always follow exact segment heading!
             BaritoneHookBridge.setOverrideMoveYaw(lookTarget.yaw);
         } else {
             savedRotation = null;
-            mc.thePlayer.rotationYaw = lookTarget.yaw;
-            mc.thePlayer.rotationPitch = lookTarget.pitch;
+            player.rotationYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
+                    player.prevRotationYaw, lookTarget.yaw);
+            player.rotationPitch = lookTarget.pitch;
             BaritoneHookBridge.setOverrideMoveYaw(lookTarget.yaw);
         }
     }

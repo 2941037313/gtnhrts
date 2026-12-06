@@ -70,7 +70,9 @@ public final class StationRegistry {
 
     // Short-TTL (250ms) stock aggregation cache eliminating repeated O(36 + storages) rebuilds during UI rendering
     private static final long STOCK_CACHE_TTL_MS = 250L;
+    private static final long CLIENT_SYNCED_REFRESH_TTL_MS = 500L;
     private int storageRevision = 0;
+    private long lastClientSyncedRefreshMs = 0L;
     private Map<ItemKey, Integer> cachedAvailableStock;
     private Map<ItemKey, Integer> cachedAvailableStockReadOnly;
     private long cachedAvailableStockAtMs;
@@ -162,7 +164,8 @@ public final class StationRegistry {
                 }
                 if (AE2_WIRELESS_POS.equals(cachedPos)) {
                     if (mc.thePlayer != null && com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
-                        WorldStation ws = WorldStation.storage(AE2_WIRELESS_POS, "AE2 无线终端");
+                        WorldStation ws = WorldStation.storage(AE2_WIRELESS_POS,
+                                RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
                         allDiscoveredStations.putIfAbsent(AE2_WIRELESS_POS, ws);
                         if (StorageAccessConfig.get().isStorageReadable(AE2_WIRELESS_POS, feet)) {
                             stations.putIfAbsent(AE2_WIRELESS_POS, ws);
@@ -436,7 +439,8 @@ public final class StationRegistry {
 
         // Virtual AE2 Wireless Terminal station (distance 0, works anywhere on a multiplayer server!) (#75)
         if (com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(player)) {
-            WorldStation wirelessSt = WorldStation.storage(AE2_WIRELESS_POS, "AE2 无线终端");
+            WorldStation wirelessSt = WorldStation.storage(AE2_WIRELESS_POS,
+                    RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
             allDiscoveredStations.put(AE2_WIRELESS_POS, wirelessSt);
             if (StorageAccessConfig.get().isStorageReadable(AE2_WIRELESS_POS, feet)) {
                 stations.put(AE2_WIRELESS_POS, wirelessSt);
@@ -709,7 +713,8 @@ public final class StationRegistry {
                     }
 
                     if (com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(player)) {
-                        WorldStation wirelessSt = WorldStation.storage(AE2_WIRELESS_POS, "AE2 无线终端");
+                        WorldStation wirelessSt = WorldStation.storage(AE2_WIRELESS_POS,
+                                RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
                         allDiscoveredStations.put(AE2_WIRELESS_POS, wirelessSt);
                         if (StorageAccessConfig.get().isStorageReadable(AE2_WIRELESS_POS, feet)) {
                             stations.put(AE2_WIRELESS_POS, wirelessSt);
@@ -943,18 +948,43 @@ public final class StationRegistry {
      */
     public boolean ensureStorageRegisteredAt(World world, BlockPos3 pos) {
         if (world == null || pos == null) return false;
-        WorldStation existing = stations.get(pos);
-        if (existing != null) {
-            return existing.type == StationType.STORAGE;
-        }
         if (PassiveBlacklistStore.get().isBlacklisted(pos)
                 || com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) return false;
         TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
+        WorldStation existing = stations.get(pos);
+        if (existing != null) {
+            if (existing.type == StationType.STORAGE && te != null && !te.isInvalid()
+                    && com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(te)
+                    && !com.gtnhrts.compat.UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
+                Map<ItemKey, Integer> prev = storageContents.get(pos);
+                tryImportClientSyncedStorageTile(pos, te);
+                WorldStation updated = classifyTileEntity(world, te, pos);
+                if (updated != null && updated.type == StationType.STORAGE) {
+                    stations.put(pos, updated);
+                    allDiscoveredStations.put(pos, updated);
+                }
+                Map<ItemKey, Integer> after = storageContents.get(pos);
+                if (!java.util.Objects.equals(prev, after)) {
+                    bumpStorageRevision();
+                }
+            }
+            return existing.type == StationType.STORAGE;
+        }
         if (te == null || te.isInvalid()) return false;
         WorldStation classified = classifyTileEntity(world, te, pos);
         if (classified != null && classified.type == StationType.STORAGE) {
             stations.put(pos, classified);
             allDiscoveredStations.put(pos, classified);
+            if (com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(te)
+                    && !com.gtnhrts.compat.UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
+                tryImportClientSyncedStorageTile(pos, te);
+                WorldStation refreshed = classifyTileEntity(world, te, pos);
+                if (refreshed != null && refreshed.type == StationType.STORAGE) {
+                    stations.put(pos, refreshed);
+                    allDiscoveredStations.put(pos, refreshed);
+                }
+            }
+            bumpStorageRevision();
             return true;
         }
         return false;
@@ -1060,8 +1090,11 @@ public final class StationRegistry {
             return WorldStation.storage(pos, RtsI18n.tr("gtnhrts.station.ae2_terminal", "AE2 ME Storage"));
         }
 
-        // 5. Generic storage chest/container (excluding machines) + world-placed backpacks/strongboxes/shulkers (Bug #14)
+        // 5. Generic storage chest/container (excluding machines & Framing Tables) + world-placed backpacks/strongboxes/shulkers (Bug #14)
         if (te instanceof IInventory) {
+            if (clsName.contains("FramingTable")) {
+                return null;
+            }
             String lower = clsName.toLowerCase();
             if (lower.contains("chest") || lower.contains("barrel") || lower.contains("drawer")
                     || lower.contains("crate") || lower.contains("cabinet") || lower.contains("storage")
@@ -1247,17 +1280,34 @@ public final class StationRegistry {
             if (world.getBlock(x - 1, y, z) == Blocks.water && world.getBlockMetadata(x - 1, y, z) == 0) adjSources++;
             if (world.getBlock(x, y, z + 1) == Blocks.water && world.getBlockMetadata(x, y, z + 1) == 0) adjSources++;
             if (world.getBlock(x, y, z - 1) == Blocks.water && world.getBlockMetadata(x, y, z - 1) == 0) adjSources++;
-            return adjSources >= 2;
+            if (adjSources < 2) {
+                return false;
+            }
+            // Require at least one dry standable shoreline tile within 2 blocks horizontally so deep lake centers
+            // and sealed underground pockets are never selected ahead of reachable bank water!
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    for (int dy = 0; dy <= 2; dy++) {
+                        if (InputOverrideHandler.isStandableTile(world, x + dx, y + dy, z + dz)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
         }
         String reg = String.valueOf(cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(block));
+        // Note: bartworks:BWHeatedWaterPumpBlock opens a GUI on right-click rather than filling held buckets
         boolean isTank = ("Railcraft:machine.alpha".equals(reg) && world.getBlockMetadata(x, y, z) == 14)
-                || "bartworks:BWHeatedWaterPumpBlock".equals(reg)
                 || "cookingforblockheads:sink".equals(reg);
         if (!isTank) return false;
-        if (y < feet.y - 1 || y > feet.y + 3) return false;
-        boolean hasHorizontalAir = world.isAirBlock(x + 1, y, z) || world.isAirBlock(x - 1, y, z)
-                || world.isAirBlock(x, y, z + 1) || world.isAirBlock(x, y, z - 1);
-        if (!hasHorizontalAir) return false;
+        if (y < feet.y - 3 || y > feet.y + 3) return false;
+        boolean hasHorizontalSpace = InputOverrideHandler.isPassableStandSpace(world, x + 1, y, z)
+                || InputOverrideHandler.isPassableStandSpace(world, x - 1, y, z)
+                || InputOverrideHandler.isPassableStandSpace(world, x, y, z + 1)
+                || InputOverrideHandler.isPassableStandSpace(world, x, y, z - 1);
+        if (!hasHorizontalSpace) return false;
         // Bug #52: Verify Railcraft Water Tank multiblock is actually formed AND has >= 1000 mB water
         // before registering as WATER_SOURCE so partial or boiler-drained (0 mB) tanks don't shadow
         // fast crafting recipes (e.g. Cactus Juice -> Water Clay Bucket).
@@ -1315,8 +1365,107 @@ public final class StationRegistry {
         TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
         if (te != null && !te.isInvalid()) {
             tryImportClientSyncedStorageTile(pos, te);
+            WorldStation updated = classifyTileEntity(world, te, pos);
+            if (updated != null && updated.type == StationType.STORAGE
+                    && !PassiveBlacklistStore.get().isBlacklisted(pos)) {
+                allDiscoveredStations.put(pos, updated);
+                BlockPos3 feet = currentPlayerFeet();
+                if (StorageAccessConfig.get().isStorageReadable(pos, feet)) {
+                    stations.put(pos, updated);
+                }
+            }
             bumpStorageRevision();
         }
+    }
+
+    /**
+     * Lightweight {@code chunkTileEntityMap} pass over loaded chunks around {@code origin} that discovers
+     * newly placed client-synced storages (all Storage Drawers variants: {@code 1x1}, {@code 1x2}, {@code 2x2},
+     * {@code 小型抽屉}, {@code 压缩抽屉}, custom/pack drawers, JABBA Barrels, GT Quantum/Super Chests &amp; Tanks)
+     * and live-refreshes their exact stored item counts with zero GUI opens.
+     */
+    public boolean refreshNearbyClientSyncedStorages(World world, BlockPos3 origin) {
+        if (world == null || world.getChunkProvider() == null) return false;
+        BlockPos3 feet = origin != null ? origin : currentPlayerFeet();
+        if (feet == null) return false;
+
+        boolean changed = false;
+        StorageAccessConfig sac = StorageAccessConfig.get();
+        int storageRadius = Math.max(RtsConfig.stationScanRadius, sac.getStorageScanRadius());
+        int scanRadiusSq = storageRadius * storageRadius;
+        int chunkRad = (storageRadius >> 4) + 1;
+        int pcx = feet.x >> 4;
+        int pcz = feet.z >> 4;
+
+        // Prune broken air blocks at previously cached non-virtual storage positions inside loaded chunks
+        for (BlockPos3 cachedPos : new ArrayList<>(storageContents.keySet())) {
+            if (cachedPos == null || WorldStation.isZeroWalkVirtualStorage(cachedPos)) continue;
+            int cx = cachedPos.x >> 4;
+            int cz = cachedPos.z >> 4;
+            if (Math.abs(cx - pcx) > chunkRad || Math.abs(cz - pcz) > chunkRad) continue;
+            if (!world.getChunkProvider().chunkExists(cx, cz)) continue;
+            Chunk chk = world.getChunkFromChunkCoords(cx, cz);
+            if (chk == null || !chk.isChunkLoaded) continue;
+            if (world.isAirBlock(cachedPos.x, cachedPos.y, cachedPos.z)
+                    && world.getTileEntity(cachedPos.x, cachedPos.y, cachedPos.z) == null) {
+                storageContents.remove(cachedPos);
+                storageFreeSlots.remove(cachedPos);
+                storageLastUpdatedMs.remove(cachedPos);
+                stations.remove(cachedPos);
+                allDiscoveredStations.remove(cachedPos);
+                cacheDirty = true;
+                changed = true;
+            }
+        }
+
+        for (int dx = -chunkRad; dx <= chunkRad; dx++) {
+            for (int dz = -chunkRad; dz <= chunkRad; dz++) {
+                int cx = pcx + dx;
+                int cz = pcz + dz;
+                if (!world.getChunkProvider().chunkExists(cx, cz)) continue;
+                Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
+                if (chunk == null || !chunk.isChunkLoaded) continue;
+
+                @SuppressWarnings("unchecked")
+                Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
+                for (TileEntity te : tes) {
+                    if (te == null || te.isInvalid()) continue;
+                    if (!com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(te)) continue;
+                    if (com.gtnhrts.compat.UnifiedStorageBridge.isDrawerControllerOrSlave(te)) continue;
+
+                    BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
+                    if (PassiveBlacklistStore.get().isBlacklisted(pos)) continue;
+                    double dSq = pos.distSq(feet);
+                    if (dSq > scanRadiusSq && !sac.isInStorageWhitelist(pos)) continue;
+
+                    Map<ItemKey, Integer> before = storageContents.get(pos);
+                    tryImportClientSyncedStorageTile(pos, te);
+                    Map<ItemKey, Integer> after = storageContents.get(pos);
+                    if (!java.util.Objects.equals(before, after)) {
+                        changed = true;
+                    }
+
+                    WorldStation ws = classifyTileEntity(world, te, pos);
+                    if (ws != null && ws.type == StationType.STORAGE) {
+                        WorldStation prevDiscovered = allDiscoveredStations.put(pos, ws);
+                        if (prevDiscovered == null || !java.util.Objects.equals(prevDiscovered.displayName, ws.displayName)) {
+                            changed = true;
+                        }
+                        if (sac.isStorageReadable(pos, feet)
+                                && !com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+                            WorldStation prevActive = stations.put(pos, ws);
+                            if (prevActive == null || !java.util.Objects.equals(prevActive.displayName, ws.displayName)) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (changed) {
+            bumpStorageRevision();
+        }
+        return changed;
     }
 
     /**
@@ -1464,6 +1613,8 @@ public final class StationRegistry {
         initClientCompatReflection();
         if (holoTileInventoryMap == null || fCoordX == null || fNamedDataData == null) return;
         try {
+            Minecraft mc = Minecraft.getMinecraft();
+            World world = mc != null ? mc.theWorld : null;
             long nowMs = System.currentTimeMillis();
             for (Map.Entry<?, ?> entry : holoTileInventoryMap.entrySet()) {
                 Object coord = entry.getKey();
@@ -1473,6 +1624,13 @@ public final class StationRegistry {
                 BlockPos3 pos = new BlockPos3(fCoordX.getInt(coord), fCoordY.getInt(coord), fCoordZ.getInt(coord));
                 WorldStation ws = stations.get(pos);
                 if (ws == null || ws.type != StationType.STORAGE) continue;
+                if (world != null) {
+                    TileEntity liveTe = world.getTileEntity(pos.x, pos.y, pos.z);
+                    // Never overwrite live client-synced drawers/barrels/digital-chests with HoloInventory's byte-packed snapshot!
+                    if (com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(liveTe)) {
+                        continue;
+                    }
+                }
                 Object rawData = fNamedDataData.get(namedData);
                 if (!(rawData instanceof ItemStack[])) continue;
                 ItemStack[] stacks = (ItemStack[]) rawData;
@@ -1571,7 +1729,8 @@ public final class StationRegistry {
                     storageContents.put(AE2_WIRELESS_POS, counts);
                     storageFreeSlots.put(AE2_WIRELESS_POS, 9999);
                     storageLastUpdatedMs.put(AE2_WIRELESS_POS, nowMs);
-                    WorldStation ws = WorldStation.storage(AE2_WIRELESS_POS, "AE2 无线终端");
+                    WorldStation ws = WorldStation.storage(AE2_WIRELESS_POS,
+                            RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
                     stations.putIfAbsent(AE2_WIRELESS_POS, ws);
                     allDiscoveredStations.putIfAbsent(AE2_WIRELESS_POS, ws);
                     deduplicateWiredAe2TerminalsAgainstWireless(mc, counts, nowMs);
@@ -1604,6 +1763,19 @@ public final class StationRegistry {
                 flushStorageCacheIfNeeded(false);
             }
             // NEVER fall through to vanilla slot scan on an AE2 container (would overwrite ME stock with empty!)
+            return;
+        }
+        // Never overwrite client-synced Storage Drawers / Barrels / GT Digital Chests with GUI container slots
+        // (e.g. Shift+Right-Click ContainerDrawers has SlotUpgrade + S30 signed-byte truncated SlotStorage!)
+        TileEntity liveStorageTe = (mc != null && mc.theWorld != null)
+                ? mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) : null;
+        if (com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(liveStorageTe)
+                || container.getClass().getName().startsWith("com.jaquadro.minecraft.storagedrawers.")) {
+            if (liveStorageTe != null && !liveStorageTe.isInvalid()) {
+                tryImportClientSyncedStorageTile(pos, liveStorageTe);
+                bumpStorageRevision();
+                flushStorageCacheIfNeeded(false);
+            }
             return;
         }
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
@@ -1753,6 +1925,12 @@ public final class StationRegistry {
         int cellX = feet != null ? (feet.x >> 2) : 0;
         int cellZ = feet != null ? (feet.z >> 2) : 0;
 
+        World effWorld = world != null ? world : (player != null ? player.worldObj : null);
+        if (effWorld != null && (now - lastClientSyncedRefreshMs) >= CLIENT_SYNCED_REFRESH_TTL_MS) {
+            lastClientSyncedRefreshMs = now;
+            refreshNearbyClientSyncedStorages(effWorld, feet);
+        }
+
         if (cachedAvailableStock != null
                 && (now - cachedAvailableStockAtMs) < STOCK_CACHE_TTL_MS
                 && cachedStockStorageRev == storageRevision
@@ -1784,7 +1962,6 @@ public final class StationRegistry {
             }
         }
         // Include live client-synced molten fluids inside discovered Tinkers' Construct Smelteries
-        World effWorld = world != null ? world : (player != null ? player.worldObj : null);
         if (effWorld != null && com.gtnhrts.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
             for (WorldStation st : stations.values()) {
                 if (st.type != StationType.TIC_SMELTERY) continue;

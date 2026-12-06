@@ -14,6 +14,7 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.crops.CropsFarmZone;
 import com.gtnhrts.gui.RtsDummyContainer;
@@ -68,25 +69,31 @@ import java.util.function.IntConsumer;
 public final class LiquidCommanderScreen extends GuiContainer {
 
     public enum Route {
-        HOME(RtsIcons.Icon.HOME, "基地总览与工作流", false),
-        AI(RtsIcons.Icon.AI_SPARK, "AI 指挥官", false),
-        CRAFTING(RtsIcons.Icon.CRAFTING, "合成、库存与队列", false),
-        BLUEPRINTS(RtsIcons.Icon.BLUEPRINTS, "蓝图库与 Planner", false),
-        STORAGE(RtsIcons.Icon.STORAGE, "站点与箱子名单", false),
-        LINES(RtsIcons.Icon.LINES, "产线管理", false),
-        SPECIAL(RtsIcons.Icon.SPECIAL_LEAF, "农业 · 养蜂 · TC4", true),
-        ORESIM(RtsIcons.Icon.ORESIM, "矿脉与油田雷达", true),
-        TINKERS(RtsIcons.Icon.TINKERS, "匠魂定制工坊", true),
-        WORLD(RtsIcons.Icon.WORLD, "世界导航与交互", true);
+        HOME(RtsIcons.Icon.HOME, "基地总览与工作流", "Base Overview", false),
+        AI(RtsIcons.Icon.AI_SPARK, "AI 指挥官", "AI Commander", false),
+        CRAFTING(RtsIcons.Icon.CRAFTING, "合成、库存与队列", "Crafting & Queue", false),
+        BLUEPRINTS(RtsIcons.Icon.BLUEPRINTS, "蓝图库与 Planner", "Blueprints & Planner", false),
+        STORAGE(RtsIcons.Icon.STORAGE, "站点与箱子名单", "Stations & Storage", false),
+        LINES(RtsIcons.Icon.LINES, "产线管理", "Production Lines", false),
+        SPECIAL(RtsIcons.Icon.SPECIAL_LEAF, "农业 · 养蜂 · TC4", "Crops · Bees · TC4", true),
+        ORESIM(RtsIcons.Icon.ORESIM, "矿脉与油田雷达", "Ore & Oil Radar", true),
+        TINKERS(RtsIcons.Icon.TINKERS, "匠魂定制工坊", "Tinkers' Workshop", true),
+        WORLD(RtsIcons.Icon.WORLD, "世界导航与交互", "World & Navigation", true);
 
         public final RtsIcons.Icon icon;
         public final String label;
+        public final String labelEn;
         public final boolean specialGroup;
 
-        Route(RtsIcons.Icon icon, String label, boolean specialGroup) {
+        Route(RtsIcons.Icon icon, String label, String labelEn, boolean specialGroup) {
             this.icon = icon;
             this.label = label;
+            this.labelEn = labelEn;
             this.specialGroup = specialGroup;
+        }
+
+        public String label() {
+            return RtsI18n.zhEn(label, labelEn);
         }
     }
 
@@ -163,7 +170,20 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private static GtnhPlannerCompat.PlannerLineSnapshot sCachedPlannerSnap;
     private static int sCachedVeinCount = 0;
 
-    private static final String SIDEBAR_VERSION_BADGE = "v" + RtsUiApi.get().getModVersion() + " · 纯客户端";
+    private static String sidebarVersionBadge() {
+        return RtsI18n.zhEn("GTNH-RTS " + RtsUiApi.get().getModVersion() + " · 纯客户端",
+                "GTNH-RTS " + RtsUiApi.get().getModVersion() + " · Pure Client");
+    }
+
+    private static String formatThemeShort(RtsTheme.ThemeDef td) {
+        if (td == null) return "";
+        return RtsI18n.zhEn(td.shortName, td.base.dark ? "TRM Dark" : "TRM Light");
+    }
+
+    private static String formatThemeFull(RtsTheme.ThemeDef td) {
+        if (td == null) return "";
+        return RtsI18n.zhEn(td.name, td.base.dark ? "TRM UI · Dark" : "TRM UI · Light");
+    }
 
     private RtsUiApi.GlobalStatusSnapshot cachedGlobalStatus;
     private List<CraftingUiApi.QueueEntrySnapshot> cachedQueueEntries = Collections.emptyList();
@@ -189,7 +209,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private int cachedBpCount = sCachedBlueprints.size();
     private int cachedPlannerCount = sCachedPlannerNames.size();
     private int cachedVeinCount = sCachedVeinCount;
-    private String cachedLookedBlockName = "无";
+    private String cachedLookedBlockName = "";
+    private String lastSyncedLangCode = "";
     private List<CraftingUiApi.StationSnapshot> cachedStationsSorted = sCachedStationsSorted;
     private int cachedStationsVersion = sCachedStationsVersion;
     private List<BlueprintPanel.BlueprintSummary> cachedBlueprints = sCachedBlueprints;
@@ -328,7 +349,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
 
         // Crosshair target display name (cheap single-block lookup)
-        String looked = "无";
+        String looked = RtsI18n.zhEn("无", "None");
         try {
             BlockPos3 lp = RtsUiApi.world().getLookedBlockPos();
             if (lp != null && this.mc != null && this.mc.theWorld != null) {
@@ -460,24 +481,53 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     CommanderIslandTransition.DEFAULT_SPEED);
         }
 
-        inGlobalSearch = ui.registerInput("global_search", "", "模糊搜索 GTNH 页面、物品、站点或矿脉...", 48);
-        inCraftSearch = ui.registerInput("craft_search", "", "模糊搜索可合成物品或已索引仓储库存...", 48);
-        inAiPrompt = ui.registerInput("ai_prompt", "", "输入自然语言指令 (Enter 发送)...", 160);
-        AiUiApi.AiConfigSnapshot ac = RtsUiApi.ai().getConfig();
-        inAiBaseUrl = ui.registerInput("ai_url", ac.baseUrl, "OpenAI 兼容 Base URL", 120);
-        inAiKey = ui.registerInput("ai_key", "", ac.hasEffectiveApiKey ? ("已配置 " + ac.maskedApiKey + " (输入覆盖)") : "输入 API Key", 120);
-        inAiKey.password = true;
-        inAiModel = ui.registerInput("ai_model", ac.model, "模型名 (如 deepseek-chat / gpt-4o-mini)", 64);
-        inAiToolArgs = ui.registerInput("ai_targs", "{}", "工具 JSON 参数", 160);
-        inHttpPort = ui.registerInput("http_port", String.valueOf(ac.localServerPort), "端口 (默认 25575)", 8);
-        inHttpToken = ui.registerInput("http_token", ac.localServerToken, "Bearer Token (空=免认证)", 64);
-        inHttpToken.password = true;
-        inBpSearch = ui.registerInput("bp_search", "", "按名称或格式过滤蓝图...", 40);
-        inRegLabel = ui.registerInput("reg_label", "", "3D 区域备注名 (如 主仓储区 / 乙烯产线)", 32);
-        inRegC1 = ui.registerInput("reg_c1", "", "可选手填角点 A x,y,z (留空请点 3D 划定)", 24);
-        inRegC2 = ui.registerInput("reg_c2", "", "可选手填角点 B x,y,z (留空请点 3D 划定)", 24);
-        extraPages.registerInputs(ui);
+        registerOrRefreshInputs(RtsUiApi.ai().getConfig());
         lastInitNanos = System.nanoTime() - initT0;
+    }
+
+    private void registerOrRefreshInputs(AiUiApi.AiConfigSnapshot ac) {
+        if (ac == null) {
+            ac = RtsUiApi.ai().getConfig();
+        }
+        inGlobalSearch = ui.registerInput("global_search", "",
+                RtsI18n.zhEn("模糊搜索 GTNH 页面、物品、站点或矿脉...", "Search GTNH pages, items, stations, or veins..."), 48);
+        inCraftSearch = ui.registerInput("craft_search", "",
+                RtsI18n.zhEn("模糊搜索可合成物品或已索引仓储库存...", "Search craftable items or indexed storage stock..."), 48);
+        inAiPrompt = ui.registerInput("ai_prompt", "",
+                RtsI18n.zhEn("输入自然语言指令 (Enter 发送)...", "Type a command in natural language (Enter to send)..."), 160);
+        inAiBaseUrl = ui.registerInput("ai_url", ac.baseUrl,
+                RtsI18n.zhEn("OpenAI 兼容 Base URL", "OpenAI-compatible Base URL"), 120);
+        inAiBaseUrl.imeEnabled = false;
+        inAiKey = ui.registerInput("ai_key", "",
+                ac.hasEffectiveApiKey
+                        ? RtsI18n.zhEn("已配置 " + ac.maskedApiKey + " (输入覆盖)", "Configured " + ac.maskedApiKey + " (type to override)")
+                        : RtsI18n.zhEn("输入 API Key", "Enter API Key"), 120);
+        inAiKey.password = true;
+        inAiKey.imeEnabled = false;
+        inAiModel = ui.registerInput("ai_model", ac.model,
+                RtsI18n.zhEn("模型名 (如 deepseek-chat / gpt-4o-mini)", "Model name (e.g. deepseek-chat / gpt-4o-mini)"), 64);
+        inAiModel.imeEnabled = false;
+        inAiToolArgs = ui.registerInput("ai_targs", "{}",
+                RtsI18n.zhEn("工具 JSON 参数", "Tool JSON arguments"), 160);
+        inHttpPort = ui.registerInput("http_port", String.valueOf(ac.localServerPort),
+                RtsI18n.zhEn("端口 (默认 25575)", "Port (default 25575)"), 8);
+        inHttpPort.imeEnabled = false;
+        inHttpToken = ui.registerInput("http_token", ac.localServerToken,
+                RtsI18n.zhEn("Bearer Token (空=免认证)", "Bearer Token (blank = no auth)"), 64);
+        inHttpToken.password = true;
+        inHttpToken.imeEnabled = false;
+        inBpSearch = ui.registerInput("bp_search", "",
+                RtsI18n.zhEn("按名称或格式过滤蓝图...", "Filter blueprints by name or format..."), 40);
+        inRegLabel = ui.registerInput("reg_label", "",
+                RtsI18n.zhEn("3D 区域备注名 (如 主仓储区 / 乙烯产线)", "3D region label (e.g. Main Storage / Ethylene Line)"), 32);
+        inRegC1 = ui.registerInput("reg_c1", "",
+                RtsI18n.zhEn("可选手填角点 A x,y,z (留空请点 3D 划定)", "Optional Corner A x,y,z (or draw in 3D)"), 24);
+        inRegC1.imeEnabled = false;
+        inRegC2 = ui.registerInput("reg_c2", "",
+                RtsI18n.zhEn("可选手填角点 B x,y,z (留空请点 3D 划定)", "Optional Corner B x,y,z (or draw in 3D)"), 24);
+        inRegC2.imeEnabled = false;
+        extraPages.registerInputs(ui);
+        lastSyncedLangCode = RtsI18n.activeLanguageCode();
     }
 
     @Override
@@ -522,7 +572,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     public void onQueueMutatedFromNei() {
         lastSnapshotMs = 0L;
-        showToast("已从 NEI 添加物品至生产队列");
+        showToast(RtsI18n.zhEn("已从 NEI 添加物品至生产队列", "Added item from NEI to production queue"));
     }
 
     public void openQuantityPicker(ItemKey key, ItemStack stack) {
@@ -572,6 +622,21 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     public boolean hasFocusedInput() {
         return ui.getFocusedInputId() != null || overlays.isOpen();
+    }
+
+    /**
+     * Direct focused-input key routing invoked by {@link NeiBridge} before NEI's LayoutManager / FindIt
+     * can steal R/U/A/T/O/Backspace while the mouse hovers over the NEI item panel.
+     */
+    public boolean handleFocusedInputKeyTyped(char typedChar, int keyCode) {
+        if (overlays.isOpen()) {
+            return handleModalKeyTyped(typedChar, keyCode);
+        }
+        if (ui.hasFocusedInput() && ui.handleKeyTyped(typedChar, keyCode)) {
+            lastSnapshotMs = 0L;
+            return true;
+        }
+        return false;
     }
 
     public void navigate(Route target) {
@@ -838,7 +903,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
             return;
         }
 
-        refreshSnapshotsIfNeeded(false);
+        String curLang = RtsI18n.activeLanguageCode();
+        if (!curLang.equals(lastSyncedLangCode)) {
+            RESOURCE_NAME_CACHE.clear();
+            lastOmniQuery = "\u0000";
+            lastCraftSearchQuery = "\u0000";
+            cachedAiMsgCount = -1;
+            refreshSnapshotsIfNeeded(true);
+            registerOrRefreshInputs(cachedAiConfig);
+        } else {
+            refreshSnapshotsIfNeeded(false);
+        }
         String globalToast = Builder3DHud.pollGlobalToast();
         if (globalToast != null) {
             showToast(globalToast);
@@ -959,7 +1034,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
         if (hits.isEmpty() || count == 0) {
-            fSub.drawCentered("无匹配页面/站点/矿脉/配方（按 Enter 搜索全量物品）", px + popW * 0.5, py + 14, pal.muted);
+            String noHitMsg = RtsI18n.zhEn("无匹配页面/站点/矿脉/配方（按 Enter 搜索全量物品）",
+                    "No matching page/station/vein/recipe (Enter to search items)");
+            fSub.drawCentered(fSub.trim(noHitMsg, Math.max(80, popW - 16)), px + popW * 0.5, py + 14, pal.muted);
             return;
         }
         int ry = py + 5;
@@ -993,8 +1070,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
         Route[] routes = Route.values();
         for (int i = 0; i < routes.length && out.size() < 2; i++) {
             final Route r = routes[i];
-            if (GlobalSearchPolicy.matchesRoute(r.name(), r.label, ql)) {
-                out.add(new OmniHit("页面", "accent", r.label, "点击直接跳转至该控制台页面", new Runnable() {
+            if (GlobalSearchPolicy.matchesRoute(r.name(), r.label + " " + r.labelEn, ql)) {
+                out.add(new OmniHit(RtsI18n.zhEn("页面", "Page"), "accent", r.label(),
+                        RtsI18n.zhEn("点击直接跳转至该控制台页面", "Click to open this console page"), new Runnable() {
                     @Override public void run() { navigate(r); }
                 }));
             }
@@ -1005,8 +1083,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             final CraftingUiApi.StationSnapshot s = cachedStationsSorted.get(i);
             String stType = formatStationType(s.type);
             if (s.displayName.toLowerCase(Locale.ROOT).contains(ql) || stType.toLowerCase(Locale.ROOT).contains(ql)) {
-                out.add(new OmniHit("站点", "ok", s.displayName + " (" + Math.round(s.distanceBlocks) + "m)",
-                        stType + " · " + s.pos + " · 点击跳转站点列表", new Runnable() {
+                out.add(new OmniHit(RtsI18n.zhEn("站点", "Station"), "ok", s.displayName + " (" + Math.round(s.distanceBlocks) + "m)",
+                        stType + " · " + s.pos + RtsI18n.zhEn(" · 点击跳转站点列表", " · Click to view stations"), new Runnable() {
                             @Override
                             public void run() {
                                 stationTypeFilter = "ALL";
@@ -1023,8 +1101,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     RtsUiApi.oresim().findNearestVeins(rawQuery, 16, 2);
             for (int i = 0; i < veins.size() && out.size() < 6; i++) {
                 final com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult vp = veins.get(i);
-                out.add(new OmniHit("矿脉", "warn", vp.roll.vein.displayName + " (" + Math.round(vp.distanceBlocks) + "m)",
-                        vp.roll.vein.summaryOres() + " · 点击打开矿脉雷达", new Runnable() {
+                out.add(new OmniHit(RtsI18n.zhEn("矿脉", "Vein"), "warn", vp.roll.vein.displayName + " (" + Math.round(vp.distanceBlocks) + "m)",
+                        vp.roll.vein.summaryOres() + RtsI18n.zhEn(" · 点击打开矿脉雷达", " · Click to open Ore Radar"), new Runnable() {
                             @Override
                             public void run() {
                                 if (extraPages.inOreQuery != null) extraPages.inOreQuery.value = rawQuery;
@@ -1040,9 +1118,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
             List<CraftingUiApi.ItemSearchResult> items = RtsUiApi.crafting().searchItems(rawQuery, 8 - out.size());
             for (int i = 0; i < items.size() && out.size() < 8; i++) {
                 final CraftingUiApi.ItemSearchResult it = items.get(i);
-                out.add(new OmniHit(it.craftable ? "配方" : "库存", it.craftable ? "accent" : "muted",
+                out.add(new OmniHit(it.craftable ? RtsI18n.zhEn("配方", "Recipe") : RtsI18n.zhEn("库存", "Stock"),
+                        it.craftable ? "accent" : "muted",
                         it.displayName,
-                        "库存 " + it.stock + " · " + (it.craftable ? "点击选数入队自动合成" : "点击前往库存检索"),
+                        RtsI18n.zhEn(
+                                "库存 " + it.stock + " · " + (it.craftable ? "点击选数入队自动合成" : "点击前往库存检索"),
+                                "Stock " + it.stock + " · " + (it.craftable ? "Click to queue auto-craft" : "Click to search stock")),
                         new Runnable() {
                             @Override
                             public void run() {
@@ -1072,7 +1153,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int inkCol = RtsTheme.withAlpha(pal.ink, labelAlpha);
             int subCol = RtsTheme.withAlpha(pal.muted, labelAlpha);
             RtsTrueTypeFont.bold(14.5f).draw("GTNH-RTS", x + 52, y + 11, inkCol);
-            RtsTrueTypeFont.mono(10.0f, false).draw(SIDEBAR_VERSION_BADGE, x + 52, y + 29, subCol);
+            RtsTrueTypeFont fVer = RtsTrueTypeFont.mono(10.0f, false);
+            fVer.draw(fVer.trim(sidebarVersionBadge(), Math.max(24, w - 60)), x + 52, y + 29, subCol);
         }
 
         RtsTrueTypeFont fSec = RtsTrueTypeFont.bold(10.5f);
@@ -1136,10 +1218,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
         try {
             if (labelAlpha > 0.05f) {
                 if (coreHeaderY >= navTopY - 14 && coreHeaderY <= navBottomLimit) {
-                    fSec.draw("核心指挥", x + 16, coreHeaderY, RtsTheme.withAlpha(pal.muted, labelAlpha));
+                    fSec.draw(RtsI18n.zhEn("核心指挥", "Core Command"), x + 16, coreHeaderY, RtsTheme.withAlpha(pal.muted, labelAlpha));
                 }
                 if (specialHeaderY >= navTopY - 14 && specialHeaderY <= navBottomLimit) {
-                    fSec.draw("特色自动化", x + 16, specialHeaderY, RtsTheme.withAlpha(pal.muted, labelAlpha));
+                    fSec.draw(RtsI18n.zhEn("特色自动化", "Special Automation"), x + 16, specialHeaderY, RtsTheme.withAlpha(pal.muted, labelAlpha));
                 }
             }
 
@@ -1162,7 +1244,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     LiquidGlassRenderer.drawRoundedRect(x + 9, itemY, w - 18, rowH - 3, 8.0, pal.trmInkHover());
                 }
                 if (hov && labelAlpha <= 0.35f) {
-                    ui.deferTooltip(r.label, mx, my);
+                    ui.deferTooltip(r.label(), mx, my);
                 }
 
                 int icoCol = active ? pal.trmAccentText() : (hov ? pal.ink : pal.muted);
@@ -1173,7 +1255,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     RtsTrueTypeFont nf = active ? fNavActive : fNav;
                     int lblCol = RtsTheme.withAlpha(active ? pal.trmAccentText() : pal.ink,
                             active ? labelAlpha : labelAlpha * (hov ? 1.0f : 0.86f));
-                    String lbl = nf.trim(r.label, Math.max(20, w - 66));
+                    String lbl = nf.trim(r.label(), Math.max(20, w - 66));
                     if (theme.trueGlass) {
                         nf.drawShadow(lbl, x + 40, itemY + (rowH - 3 - nf.height()) * 0.5, lblCol);
                     } else {
@@ -1210,10 +1292,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
         LiquidGlassRenderer.drawRoundedRect(x + 12, taskTopY, w - 24, 1.0, 0.5, pal.trmHairline());
         int taskListTop = taskTopY + 6;
         if (labelAlpha > 0.05f) {
-            fSec.draw("任务列表 (" + cachedQueueEntries.size() + ")", x + 14, taskTopY + 7, RtsTheme.withAlpha(pal.muted, labelAlpha));
+            fSec.draw(RtsI18n.zhEn("任务列表 (" + cachedQueueEntries.size() + ")", "Tasks (" + cachedQueueEntries.size() + ")"),
+                    x + 14, taskTopY + 7, RtsTheme.withAlpha(pal.muted, labelAlpha));
             if (!cachedQueueEntries.isEmpty()) {
                 RtsTrueTypeFont fLink = RtsTrueTypeFont.regular(10.5f);
-                String link = "管理 ›";
+                String link = RtsI18n.zhEn("管理 ›", "Manage ›");
                 int lw = (int) Math.ceil(fLink.width(link)) + 6;
                 fLink.draw(link, x + w - 12 - lw, taskTopY + 7, RtsTheme.withAlpha(pal.trmAccentText(), labelAlpha));
                 ui.addHit(x + w - 14 - lw, taskTopY + 4, lw + 4, 18, new Runnable() {
@@ -1233,7 +1316,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         try {
             if (totalTasks == 0) {
                 if (labelAlpha > 0.05f) {
-                    RtsTrueTypeFont.regular(11.0f).draw("暂无待产任务", x + 14, taskListTop + 8, RtsTheme.withAlpha(pal.muted, labelAlpha));
+                    RtsTrueTypeFont.regular(11.0f).draw(RtsI18n.zhEn("暂无待产任务", "No queued tasks"),
+                            x + 14, taskListTop + 8, RtsTheme.withAlpha(pal.muted, labelAlpha));
                 }
             } else {
                 RtsTrueTypeFont fTaskName = RtsTrueTypeFont.regular(11.5f);
@@ -1265,12 +1349,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     if (labelAlpha > 0.05f) {
                         String statTxt = activeJobMatch && cachedActiveJob.totalStages > 0
                                 ? (Math.round(100.0 * cachedActiveJob.completedStages / cachedActiveJob.totalStages) + "%")
-                                : (ready ? "就绪" : "待规划");
+                                : (ready ? RtsI18n.zhEn("就绪", "Ready") : RtsI18n.zhEn("待规划", "Pending"));
                         int statW = (int) Math.ceil(fCnt.width(statTxt)) + 4;
                         int nameMaxW = Math.max(24, rowW - 32 - statW);
                         fTaskName.draw(fTaskName.trim(qe.displayName + " ×" + qe.count, nameMaxW),
                                 x + 31, ty + 4, RtsTheme.withAlpha(isSel ? pal.trmAccentText() : pal.ink, labelAlpha));
-                        fTaskSub.draw(fTaskSub.trim(stages > 0 ? ("阶段 " + stages) : "点击查看队列", nameMaxW),
+                        fTaskSub.draw(fTaskSub.trim(stages > 0
+                                ? RtsI18n.zhEn("阶段 " + stages, stages + (stages == 1 ? " stage" : " stages"))
+                                : RtsI18n.zhEn("点击查看队列", "Click to view queue"), nameMaxW),
                                 x + 31, ty + 19, RtsTheme.withAlpha(pal.muted, labelAlpha));
                         fCnt.draw(statTxt, x + 9 + rowW - statW - 4, ty + 10,
                                 RtsTheme.withAlpha(activeJobMatch ? pal.trmAccentText() : pal.muted, labelAlpha));
@@ -1303,19 +1389,22 @@ public final class LiquidCommanderScreen extends GuiContainer {
         LiquidGlassRenderer.drawRoundedRect(x + 12, footStatusY - 2, w - 24, 1.0, 0.5, pal.trmHairline());
         boolean httpOn = cachedGlobalStatus != null && cachedGlobalStatus.aiLocalServerRunning;
         int httpPort = cachedGlobalStatus != null ? cachedGlobalStatus.aiLocalServerPort : 25575;
-        String stLbl = httpOn ? ("HTTP :" + httpPort + " 在线") : "HTTP 接口离线";
+        String stLbl = httpOn
+                ? RtsI18n.zhEn("HTTP :" + httpPort + " 在线", "HTTP :" + httpPort + " Online")
+                : RtsI18n.zhEn("HTTP 接口离线", "HTTP API Offline");
         boolean httpHov = mx >= x + 9 && mx < x + w - 9 && my >= footStatusY && my < footStatusY + footStatusH;
         if (httpHov) {
             LiquidGlassRenderer.drawRoundedRect(x + 9, footStatusY, w - 18, footStatusH, 7.0, pal.trmInkHover());
             if (labelAlpha <= 0.35f) {
-                ui.deferTooltip(stLbl, "点击配置本地 HTTP 自动化接口", mx, my);
+                ui.deferTooltip(stLbl, RtsI18n.zhEn("点击配置本地 HTTP 自动化接口", "Click to configure local HTTP automation API"), mx, my);
             }
         }
         double stDotCx = w < 80 ? (x + w * 0.5) : (x + 21.0);
         LiquidGlassRenderer.drawRoundedRect(stDotCx - 3.5, footStatusY + footStatusH * 0.5 - 3.5, 7.0, 7.0, 3.5,
                 httpOn ? pal.trmOk() : pal.muted);
         if (labelAlpha > 0.05f) {
-            RtsTrueTypeFont.regular(11.5f).draw(stLbl, x + 31, footStatusY + (footStatusH - 13) * 0.5,
+            RtsTrueTypeFont fHttp = RtsTrueTypeFont.regular(11.5f);
+            fHttp.draw(fHttp.trim(stLbl, Math.max(24, w - 42)), x + 31, footStatusY + (footStatusH - 13) * 0.5,
                     RtsTheme.withAlpha(httpOn ? pal.ink : pal.muted, labelAlpha));
         }
         ui.addHit(x + 9, footStatusY, w - 18, footStatusH, new Runnable() {
@@ -1331,7 +1420,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (ui.drawIconButton(x + 8, cy, 30, 32, RtsIcons.Icon.MENU, "text", mx, my, new Runnable() {
             @Override public void run() { sidebarCollapsed = !sidebarCollapsed; }
         })) {
-            ui.deferTooltip(sidebarCollapsed ? "展开左侧导航栏" : "收起左侧导航栏", mx, my);
+            ui.deferTooltip(sidebarCollapsed
+                    ? RtsI18n.zhEn("展开左侧导航栏", "Expand sidebar")
+                    : RtsI18n.zhEn("收起左侧导航栏", "Collapse sidebar"), mx, my);
         }
         if (ui.drawIconButton(x + 42, cy, 28, 32, RtsIcons.Icon.CHEVRON_LEFT, "text", mx, my, new Runnable() {
             @Override
@@ -1345,7 +1436,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }
         })) {
-            ui.deferTooltip("后退上一页面", mx, my);
+            ui.deferTooltip(RtsI18n.zhEn("后退上一页面", "Back"), mx, my);
         }
         if (ui.drawIconButton(x + 72, cy, 28, 32, RtsIcons.Icon.CHEVRON_RIGHT, "text", mx, my, new Runnable() {
             @Override
@@ -1359,7 +1450,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }
         })) {
-            ui.deferTooltip("前进下一页面", mx, my);
+            ui.deferTooltip(RtsI18n.zhEn("前进下一页面", "Forward"), mx, my);
         }
 
         // Right-aligned TRM-UI action buttons & animated Theme Dropdown
@@ -1368,12 +1459,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (ui.drawIconButton(rx, cy, 30, 32, RtsIcons.Icon.SETTINGS, "text", mx, my, new Runnable() {
             @Override public void run() { overlays.open(LiquidOverlays.Sheet.SETTINGS); }
         })) {
-            ui.deferTooltip("打开外观与运行设置", mx, my);
+            ui.deferTooltip(RtsI18n.zhEn("打开外观与运行设置", "Appearance & runtime settings"), mx, my);
         }
 
-        // Single-click TRM Light / Dark toggle button (only TRM 浅色 & TRM 深色!)
+        // Single-click TRM Light / Dark toggle button (TRM Light & TRM Dark)
         final boolean isDark = theme.base.dark;
-        String themeLbl = compact ? (isDark ? "深色" : "浅色") : (isDark ? "TRM 深色" : "TRM 浅色");
+        String themeLbl = compact
+                ? (isDark ? RtsI18n.zhEn("深色", "Dark") : RtsI18n.zhEn("浅色", "Light"))
+                : (isDark ? RtsI18n.zhEn("TRM 深色", "TRM Dark") : RtsI18n.zhEn("TRM 浅色", "TRM Light"));
         int themeW = compact ? 68 : 96;
         rx -= (themeW + 6);
         final int waveX = rx + themeW / 2;
@@ -1386,12 +1479,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         RtsTheme.select(nextId);
                         RtsTheme.ThemeDef td = RtsTheme.active();
                         LiquidGlassRenderer.triggerThemeWave(waveX, waveY, td.base.accent);
-                        MuoniumIslandBridge.publishNotice("当前主题", td.shortName, "info");
-                        showToast("已切换主题：" + td.shortName);
+                        String tShort = formatThemeShort(td);
+                        MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("当前主题", "Theme"), tShort, "info");
+                        showToast(RtsI18n.zhEn("已切换主题：" + tShort, "Theme switched: " + tShort));
                     }
                 }, null);
 
-        String b3dLbl = compact ? "3D" : "3D 建造";
+        String b3dLbl = compact ? "3D" : RtsI18n.zhEn("3D 建造", "3D Build");
         int b3dW = compact ? 58 : 88;
         rx -= (b3dW + 6);
         ui.drawIconTextButton(rx, cy, b3dW, 32, RtsIcons.Icon.CUBE_3D, b3dLbl, "ghost", mx, my, new Runnable() {
@@ -1399,7 +1493,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }, null);
 
         boolean neiOn = NeiBridge.isCommanderNeiActive();
-        String neiLbl = compact ? "NEI" : "NEI 侧栏";
+        String neiLbl = compact ? "NEI" : RtsI18n.zhEn("NEI 侧栏", "NEI Dock");
         int neiW = compact ? 62 : 94;
         rx -= (neiW + 6);
         ui.drawIconTextButton(rx, cy, neiW, 32, RtsIcons.Icon.BLUEPRINTS, neiLbl, neiOn ? "on" : "ghost", mx, my, new Runnable() {
@@ -1410,14 +1504,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 computeShellBounds();
                 NeiBridge.refreshLayout(LiquidCommanderScreen.this);
                 showToast(RtsConfig.uiShowNeiSidebars
-                        ? "已开启 GTNH 2.9.0 NEI 两侧书签/物品栏与底部搜索保护区"
-                        : "已隐藏 NEI 侧栏（控制台居中展开）");
+                        ? RtsI18n.zhEn("已开启 GTNH 2.9.0 NEI 两侧书签/物品栏与底部搜索保护区", "Enabled GTNH NEI sidebars & search bar dock")
+                        : RtsI18n.zhEn("已隐藏 NEI 侧栏（控制台居中展开）", "Hidden NEI sidebars (Console centered)"));
             }
         }, null);
 
         boolean mu = MuoniumIslandBridge.isMuoniumLoaded();
-        String muLbl = compact ? "灵动岛" : (mu ? "Muonium 灵动岛" : "灵动岛");
-        int muW = compact ? 80 : (mu ? 116 : 86);
+        String muLbl = compact
+                ? RtsI18n.zhEn("灵动岛", "Island")
+                : (mu ? RtsI18n.zhEn("Muonium 灵动岛", "Muonium Island") : RtsI18n.zhEn("灵动岛", "Island"));
+        int muW = compact ? 80 : (mu ? 124 : 86);
         rx -= (muW + 6);
         ui.drawIconTextButton(rx, cy, muW, 32, mu ? RtsIcons.Icon.MUSIC : RtsIcons.Icon.ISLAND_DOT,
                 muLbl, mu ? "on" : "ghost", mx, my, new Runnable() {
@@ -1438,7 +1534,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     String gq = inGlobalSearch.value != null ? inGlobalSearch.value.trim() : "";
                     if (!gq.isEmpty()) {
                         for (Route r : Route.values()) {
-                            if (GlobalSearchPolicy.matchesRoute(r.name(), r.label, gq.toLowerCase(Locale.ROOT))) {
+                            if (GlobalSearchPolicy.matchesRoute(r.name(), r.label + " " + r.labelEn, gq.toLowerCase(Locale.ROOT))) {
                                 navigate(r);
                                 ui.setFocusedInputId(null);
                                 return;
@@ -1478,7 +1574,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         // Left active job badge (36x36 r=9)
         int badgeBg = activelyRunning ? pal.accent : (jobPaused ? pal.trmWarn() : pal.trmChipNeutralBg());
-        String badgeGlyph = activelyRunning ? "产" : (jobPaused ? "暂" : "闲");
+        String badgeGlyph = activelyRunning
+                ? RtsI18n.zhEn("产", "GO")
+                : (jobPaused ? RtsI18n.zhEn("暂", "II") : RtsI18n.zhEn("闲", "GT"));
         LiquidGlassRenderer.drawRoundedRect(x + 14, y + 13, 36, 36, 9.0, badgeBg);
         RtsTrueTypeFont fTag = RtsTrueTypeFont.bold(14.0f);
         fTag.drawCentered(badgeGlyph, x + 32, y + 31 - fTag.height() * 0.5,
@@ -1487,20 +1585,24 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fT1 = RtsTrueTypeFont.bold(13.0f);
         RtsTrueTypeFont fT2 = RtsTrueTypeFont.regular(11.0f);
         String stopKey = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
-        String t1 = hasJob ? (job.targetName + " ×" + job.targetCount) : "生产队列空闲";
+        String t1 = hasJob ? (job.targetName + " ×" + job.targetCount) : RtsI18n.zhEn("生产队列空闲", "Production Queue Idle");
         String t2;
         if (hasJob) {
             if (job.furnaceReadyForResume) {
-                t2 = "烧制已完成 · 点击 ▶ 或按 [" + stopKey + "] 继续收集";
+                t2 = RtsI18n.zhEn("烧制已完成 · 点击 ▶ 或按 [" + stopKey + "] 继续收集",
+                        "Smelting done · Click ▶ or press [" + stopKey + "] to collect");
             } else if (job.furnaceSuspended) {
-                t2 = "等待熔炉烧制中 · 点击 ▶ 或按 [" + stopKey + "] 继续";
+                t2 = RtsI18n.zhEn("等待熔炉烧制中 · 点击 ▶ 或按 [" + stopKey + "] 继续",
+                        "Waiting on furnace · Click ▶ or press [" + stopKey + "] to resume");
             } else if (job.userPaused) {
-                t2 = "任务已暂停 · 点击 ▶ 或按 [" + stopKey + "] 继续（Shift+" + stopKey + " 彻底停止）";
+                t2 = RtsI18n.zhEn("任务已暂停 · 点击 ▶ 或按 [" + stopKey + "] 继续（Shift+" + stopKey + " 彻底停止）",
+                        "Paused · Click ▶ or [" + stopKey + "] to resume (Shift+" + stopKey + " to stop)");
             } else {
                 t2 = job.currentStepText;
             }
         } else {
-            t2 = "左键点击或拖入两侧 NEI 物品即可加入生产队列";
+            t2 = RtsI18n.zhEn("左键点击或拖入两侧 NEI 物品即可加入生产队列",
+                    "Left-click or drag NEI items to add to production queue");
         }
         int maxTxtW = Math.max(100, w / 2 - 196);
         fT1.draw(fT1.trim(t1, maxTxtW), x + 60, y + 13, pal.ink);
@@ -1512,7 +1614,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (ui.drawIconButton(cx - 102, cy + 2, 34, 34, RtsIcons.Icon.RESUME, "text", mx, my, new Runnable() {
             @Override public void run() { showToast(RtsUiApi.get().resumeInterruptedJob().message); lastSnapshotMs = 0L; }
         })) {
-            ui.deferTooltip("断点续做上次中断任务", mx, my);
+            ui.deferTooltip(RtsI18n.zhEn("断点续做上次中断任务", "Resume last interrupted job"), mx, my);
         }
         if (ui.drawIconButton(cx - 60, cy, 38, 38, activelyRunning ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, "primary", mx, my, new Runnable() {
             @Override
@@ -1522,40 +1624,47 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     showToast(msg);
                 } else {
                     UiActionResult r = RtsUiApi.crafting().startQueueAll();
-                    MuoniumIslandBridge.publishNotice("队列启动", r.message, r.ok ? "ok" : "warn");
+                    MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("队列启动", "Queue Started"), r.message, r.ok ? "ok" : "warn");
                     showToast(r.message);
                 }
                 lastSnapshotMs = 0L;
             }
         })) {
-            ui.deferTooltip(activelyRunning ? ("暂停当前任务 [" + stopKey + "]")
-                    : (jobPaused ? ("继续已暂停任务 [" + stopKey + "]") : "启动生产队列"), mx, my);
+            ui.deferTooltip(activelyRunning
+                    ? RtsI18n.zhEn("暂停当前任务 [" + stopKey + "]", "Pause active job [" + stopKey + "]")
+                    : (jobPaused
+                            ? RtsI18n.zhEn("继续已暂停任务 [" + stopKey + "]", "Resume paused job [" + stopKey + "]")
+                            : RtsI18n.zhEn("启动生产队列", "Start production queue")), mx, my);
         }
         if (ui.drawIconButton(cx - 14, cy + 2, 34, 34, RtsIcons.Icon.STOP, "danger", mx, my, new Runnable() {
             @Override
             public void run() {
                 RtsUiApi.get().stopAll(true);
-                MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已停止", "err");
-                showToast("已触发一键急停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]");
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("一键急停", "Emergency Stop"),
+                        RtsI18n.zhEn("全部自动化与建造已停止", "All automation & auto-build stopped"), "err");
+                showToast(RtsI18n.zhEn("已触发一键急停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]",
+                        "Emergency stop triggered [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]"));
                 lastSnapshotMs = 0L;
             }
         })) {
-            ui.deferTooltip("一键急停全部任务 [Shift+" + stopKey + "]", mx, my);
+            ui.deferTooltip(RtsI18n.zhEn("一键急停全部任务 [Shift+" + stopKey + "]",
+                    "Emergency stop all tasks [Shift+" + stopKey + "]"), mx, my);
         }
         if (ui.drawIconButton(cx + 27, cy + 2, 34, 34, RtsIcons.Icon.BOLT, autoBuild ? "on" : "text", mx, my, new Runnable() {
             @Override
             public void run() {
                 boolean on = RtsUiApi.projection().toggleAutoBuild();
-                showToast("自动建造：" + (on ? "已开启" : "已暂停"));
+                showToast(RtsI18n.zhEn("自动建造：" + (on ? "已开启" : "已暂停"), "Auto-Build: " + (on ? "Enabled" : "Paused")));
                 lastSnapshotMs = 0L;
             }
         })) {
-            ui.deferTooltip("切换幽灵投影自动建造 (" + (autoBuild ? "当前：开" : "当前：关") + ")", mx, my);
+            ui.deferTooltip(RtsI18n.zhEn("切换幽灵投影自动建造 (" + (autoBuild ? "当前：开" : "当前：关") + ")",
+                    "Toggle Ghost Auto-Build (" + (autoBuild ? "ON" : "OFF") + ")"), mx, my);
         }
         if (ui.drawIconButton(cx + 69, cy + 2, 34, 34, RtsIcons.Icon.AI_SPARK, "text", mx, my, new Runnable() {
             @Override public void run() { navigate(Route.AI); }
         })) {
-            ui.deferTooltip("打开 AI 指挥官", mx, my);
+            ui.deferTooltip(RtsI18n.zhEn("打开 AI 指挥官", "Open AI Commander"), mx, my);
         }
 
         // Right: AE2 status chip + Upward Animated Queue Popover + 3D jump
@@ -1571,7 +1680,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
         for (final CraftingUiApi.QueueEntrySnapshot qe : cachedQueueEntries) {
             boolean ready = qe.lastPlan != null && qe.lastPlan.success;
             int stages = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
-            String sub = "×" + qe.count + " · " + (ready ? ("就绪 " + stages + " 阶段") : "待规划");
+            String sub = "×" + qe.count + " · " + (ready
+                    ? RtsI18n.zhEn("就绪 " + stages + " 阶段", "Ready · " + stages + (stages == 1 ? " stage" : " stages"))
+                    : RtsI18n.zhEn("待规划", "Pending"));
             queueOpts.add(new LiquidWidgets.MenuOption(
                     qe.displayName, sub, RtsIcons.Icon.CRAFTING, qe.selected, false, false,
                     new Runnable() {
@@ -1587,14 +1698,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
         rightCursor -= (qBtnW + 6);
         ui.drawMenuTrigger("bar_queue", rightCursor, y + 15, qBtnW, 32, RtsIcons.Icon.MENU,
                 String.valueOf(cachedQueueEntries.size()), false, true, false,
-                "待产队列 (" + cachedQueueEntries.size() + ")", "完整管理 →",
+                RtsI18n.zhEn("待产队列 (" + cachedQueueEntries.size() + ")", "Queue (" + cachedQueueEntries.size() + ")"),
+                RtsI18n.zhEn("完整管理 →", "Manage →"),
                 new Runnable() {
                     @Override public void run() { navigate(Route.CRAFTING); craftSubTab = "queue"; }
                 },
                 queueOpts, mx, my, null);
 
         boolean ae2 = cachedGlobalStatus != null && cachedGlobalStatus.hasAe2WirelessTerminal;
-        String ae2Txt = ae2 ? "AE2 直连" : "本地仓储";
+        String ae2Txt = ae2 ? RtsI18n.zhEn("AE2 直连", "AE2 Linked") : RtsI18n.zhEn("本地仓储", "Local Stock");
         int ae2W = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(ae2Txt)) + 16;
         rightCursor -= (ae2W + 8);
         if (rightCursor > cx + 108) {
@@ -1674,15 +1786,20 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
             // ---- Band 1: Header (Title + Live Coords/Dim + 4 Right Action Buttons) ----
             boolean narrowHdr = cwArea < 760;
-            String hdrTitle = (narrowHdr && gs.hasRecoverableJob) ? "基地总览 · RtsUiApi" : "基地总览与工作流 · RtsUiApi";
+            String hdrTitle = (narrowHdr && gs.hasRecoverableJob)
+                    ? RtsI18n.zhEn("基地总览 · RtsUiApi", "Overview · RtsUiApi")
+                    : RtsI18n.zhEn("基地总览与工作流 · RtsUiApi", "Base Overview & Workflow · RtsUiApi");
 
             String posTxt = gs.playerPos != null
-                    ? ("坐标 (" + gs.playerPos.x + ", " + gs.playerPos.y + ", " + gs.playerPos.z + ")")
-                    : "未进入世界";
-            String dimTxt = gs.dimensionId == 0 ? "主世界"
-                    : (gs.dimensionId == -1 ? "下界"
-                    : (gs.dimensionId == 1 ? "末地" : ("DIM " + gs.dimensionId)));
-            String subLine = "纯客户端 GTNH-RTS v" + RtsUiApi.get().getModVersion() + " · " + posTxt + " · " + dimTxt;
+                    ? RtsI18n.zhEn("坐标 (" + gs.playerPos.x + ", " + gs.playerPos.y + ", " + gs.playerPos.z + ")",
+                            "Pos (" + gs.playerPos.x + ", " + gs.playerPos.y + ", " + gs.playerPos.z + ")")
+                    : RtsI18n.zhEn("未进入世界", "Not in world");
+            String dimTxt = gs.dimensionId == 0 ? RtsI18n.zhEn("主世界", "Overworld")
+                    : (gs.dimensionId == -1 ? RtsI18n.zhEn("下界", "Nether")
+                    : (gs.dimensionId == 1 ? RtsI18n.zhEn("末地", "The End") : ("DIM " + gs.dimensionId)));
+            String subLine = RtsI18n.zhEn(
+                    "纯客户端 GTNH-RTS v" + RtsUiApi.get().getModVersion() + " · " + posTxt + " · " + dimTxt,
+                    "Pure-Client GTNH-RTS v" + RtsUiApi.get().getModVersion() + " · " + posTxt + " · " + dimTxt);
 
             int btnStopW = narrowHdr ? 92 : 94;
             int btn3dW = narrowHdr ? 100 : 126;
@@ -1692,29 +1809,33 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int hBtnY = curY + 4;
 
             rx -= btnStopW;
-            ui.drawIconTextButton(rx, hBtnY, btnStopW, 30, RtsIcons.Icon.STOP, "一键全停", "danger", mx, my, new Runnable() {
+            ui.drawIconTextButton(rx, hBtnY, btnStopW, 30, RtsIcons.Icon.STOP,
+                    RtsI18n.zhEn("一键全停", "Stop All"), "danger", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     RtsUiApi.get().stopAll(true);
-                    MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与 3D 建造已停止", "err");
-                    showToast("已触发一键全停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]");
+                    MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("一键急停", "Emergency Stop"),
+                            RtsI18n.zhEn("全部自动化与 3D 建造已停止", "All automation & 3D building stopped"), "err");
+                    showToast(RtsI18n.zhEn("已触发一键全停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]",
+                            "Stopped all tasks [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]"));
                     refreshSnapshotsIfNeeded(true);
                 }
             }, null);
 
             rx -= (btn3dW + 6);
             ui.drawIconTextButton(rx, hBtnY, btn3dW, 30, RtsIcons.Icon.CUBE_3D,
-                    narrowHdr ? "3D 建造台" : "3D 建造工作台",
+                    narrowHdr ? RtsI18n.zhEn("3D 建造台", "3D Build") : RtsI18n.zhEn("3D 建造工作台", "3D Builder"),
                     gs.hasRecoverableJob ? "ghost" : "primary", mx, my, new Runnable() {
                         @Override public void run() { openBuilderScreen(UnifiedCommandDock.DockTab.WORLD); }
                     }, null);
 
             rx -= (btnScanW + 6);
-            ui.drawIconTextButton(rx, hBtnY, btnScanW, 30, RtsIcons.Icon.RESUME, "扫描站点", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(rx, hBtnY, btnScanW, 30, RtsIcons.Icon.RESUME,
+                    RtsI18n.zhEn("扫描站点", "Scan Base"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     int n = RtsUiApi.crafting().scanStationsAroundPlayer();
-                    showToast("已扫描周边站点：发现 " + n + " 个");
+                    showToast(RtsI18n.zhEn("已扫描周边站点：发现 " + n + " 个", "Scanned nearby stations: " + n + " found"));
                     refreshSnapshotsIfNeeded(true);
                 }
             }, null);
@@ -1722,7 +1843,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (gs.hasRecoverableJob) {
                 rx -= (btnResW + 6);
                 ui.drawIconTextButton(rx, hBtnY, btnResW, 30, RtsIcons.Icon.RESUME,
-                        narrowHdr ? "恢复任务" : "恢复中断任务", "primary", mx, my, new Runnable() {
+                        narrowHdr ? RtsI18n.zhEn("恢复任务", "Resume") : RtsI18n.zhEn("恢复中断任务", "Resume Job"),
+                        "primary", mx, my, new Runnable() {
                             @Override
                             public void run() {
                                 showToast(RtsUiApi.get().resumeInterruptedJob().message);
@@ -1741,10 +1863,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 LiquidGlassRenderer.drawSdfPanel(x, curY, cwArea, resumeH, 12.0,
                         pal.trmAccentSoft(), pal.trmAccentSoft(), RtsTheme.withAlpha(pal.accent, 0.45f), 1.0f,
                         0f, 0f, 0f, 0f, -1f);
-                ui.drawChip(this.fontRendererObj, x + 14, curY + 7, "断点续做可用 · RtsWorkflowResume", "accent");
-                String recText = "上次中断任务：" + (gs.recoverableSummary.isEmpty() ? "未完成生产流程" : gs.recoverableSummary);
+                ui.drawChip(this.fontRendererObj, x + 14, curY + 7,
+                        RtsI18n.zhEn("断点续做可用 · RtsWorkflowResume", "Resume Available · RtsWorkflowResume"), "accent");
+                String recText = RtsI18n.zhEn(
+                        "上次中断任务：" + (gs.recoverableSummary.isEmpty() ? "未完成生产流程" : gs.recoverableSummary),
+                        "Interrupted job: " + (gs.recoverableSummary.isEmpty() ? "Unfinished crafting workflow" : gs.recoverableSummary));
                 fReg.draw(fReg.trim(recText, cwArea - 134), x + 14, curY + 31, pal.ink);
-                ui.drawIconTextButton(x + cwArea - 104, curY + 12, 90, 30, RtsIcons.Icon.PLAY, "立即续做", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(x + cwArea - 104, curY + 12, 90, 30, RtsIcons.Icon.PLAY,
+                        RtsI18n.zhEn("立即续做", "Resume"), "primary", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         showToast(RtsUiApi.get().resumeInterruptedJob().message);
@@ -1766,30 +1892,40 @@ public final class LiquidCommanderScreen extends GuiContainer {
             final boolean isRunning = (job.active && !jobPaused) || (!job.active && RtsUiApi.crafting().isRunningQueue());
             CraftingUiApi.QueueEntrySnapshot topQueue = !cachedQueueEntries.isEmpty() ? cachedQueueEntries.get(0) : null;
             String prodChip = jobPaused
-                    ? (job.furnaceReadyForResume ? "烧制完成 · 待继续" : "任务已暂停 / 挂起")
+                    ? (job.furnaceReadyForResume
+                            ? RtsI18n.zhEn("烧制完成 · 待继续", "Smelting Done · Ready")
+                            : RtsI18n.zhEn("任务已暂停 / 挂起", "Job Paused / Suspended"))
                     : (isRunning
-                            ? ("并行生产中 · " + Math.max(1, job.runningMachineCount) + " 台运行")
-                            : (topQueue != null ? ("待产就绪 · " + cachedQueueEntries.size() + " 项排队") : "生产队列空闲"));
+                            ? RtsI18n.zhEn("并行生产中 · " + Math.max(1, job.runningMachineCount) + " 台运行",
+                                    "Crafting · " + Math.max(1, job.runningMachineCount) + " Active")
+                            : (topQueue != null
+                                    ? RtsI18n.zhEn("待产就绪 · " + cachedQueueEntries.size() + " 项排队",
+                                            "Queue Ready · " + cachedQueueEntries.size() + " Queued")
+                                    : RtsI18n.zhEn("生产队列空闲", "Production Queue Idle")));
             ui.drawChip(this.fontRendererObj, x + 14, curY + 12, prodChip,
                     jobPaused ? "warn" : (isRunning ? "accent" : "muted"));
 
             String heroTitle = job.active
                     ? (job.targetName + " ×" + job.targetCount)
-                    : (topQueue != null ? (topQueue.displayName + " ×" + topQueue.count) : "当前无活跃任务");
+                    : (topQueue != null ? (topQueue.displayName + " ×" + topQueue.count) : RtsI18n.zhEn("当前无活跃任务", "No Active Job"));
             String heroSub;
             double heroProg = 0.0;
             if (job.active) {
                 heroProg = job.totalStages > 0 ? Math.min(1.0, (double) job.completedStages / job.totalStages) : 0.15;
                 String stepDesc = jobPaused
-                        ? (job.furnaceReadyForResume ? "烧制已完成，点击继续收集" : "已暂停（保留进度与运行中熔炉）")
-                        : (job.currentStepText.isEmpty() ? "自动分配工位中" : job.currentStepText);
-                heroSub = stepDesc + " · 阶段 " + job.completedStages + "/" + job.totalStages;
+                        ? (job.furnaceReadyForResume
+                                ? RtsI18n.zhEn("烧制已完成，点击继续收集", "Smelting complete, click to collect")
+                                : RtsI18n.zhEn("已暂停（保留进度与运行中熔炉）", "Paused (progress & active furnaces kept)"))
+                        : (job.currentStepText.isEmpty() ? RtsI18n.zhEn("自动分配工位中", "Assigning stations...") : job.currentStepText);
+                heroSub = stepDesc + RtsI18n.zhEn(" · 阶段 ", " · Stage ") + job.completedStages + "/" + job.totalStages;
             } else if (topQueue != null) {
                 int stg = topQueue.lastPlan != null ? topQueue.lastPlan.stages.size() : 0;
-                heroSub = (topQueue.lastPlan != null && topQueue.lastPlan.success ? "原料规划就绪" : "待扫描或补料")
-                        + " · 阶段 0/" + stg + " · 点击启动全部";
+                heroSub = (topQueue.lastPlan != null && topQueue.lastPlan.success
+                        ? RtsI18n.zhEn("原料规划就绪", "Plan ready")
+                        : RtsI18n.zhEn("待扫描或补料", "Needs scan or inputs"))
+                        + RtsI18n.zhEn(" · 阶段 0/" + stg + " · 点击启动全部", " · Stage 0/" + stg + " · Click Run Queue");
             } else {
-                heroSub = "点击两侧 NEI 物品，或前往队列与蓝图库下单";
+                heroSub = RtsI18n.zhEn("点击两侧 NEI 物品，或前往队列与蓝图库下单", "Click NEI items or open Queue / Blueprints to start");
             }
 
             int badgeX = x + leftW - 56;
@@ -1800,7 +1936,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, topQueue.iconStack, badgeX + 9, badgeY + 9);
             } else {
                 RtsTrueTypeFont fBg = RtsTrueTypeFont.bold(15.0f);
-                fBg.drawCentered(isRunning ? "产" : (jobPaused ? "暂" : "GT"), badgeX + 21, badgeY + 21 - fBg.height() * 0.5,
+                fBg.drawCentered(isRunning ? RtsI18n.zhEn("产", "GO") : (jobPaused ? RtsI18n.zhEn("暂", "II") : "GT"),
+                        badgeX + 21, badgeY + 21 - fBg.height() * 0.5,
                         (isRunning || jobPaused || topQueue != null) ? pal.onAccent() : pal.muted);
             }
 
@@ -1820,17 +1957,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 lb2 = Math.max(54, lbAvail * 22 / 100);
                 lb3 = Math.max(54, lbAvail * 22 / 100);
                 lb4 = Math.max(50, lbAvail - lb1 - lb2 - lb3);
-                runLbl = jobPaused ? "继续" : (isRunning ? "暂停" : "执行队列");
-                treeLbl = "配方树";
-                bpLbl = "蓝图库";
+                runLbl = jobPaused ? RtsI18n.zhEn("继续", "Resume") : (isRunning ? RtsI18n.zhEn("暂停", "Pause") : RtsI18n.zhEn("执行队列", "Run"));
+                treeLbl = RtsI18n.zhEn("配方树", "Tree");
+                bpLbl = RtsI18n.zhEn("蓝图库", "Plans");
             } else {
                 lb1 = Math.min(112, lbAvail * 30 / 100);
                 lb2 = Math.min(92, lbAvail * 24 / 100);
                 lb3 = Math.min(104, lbAvail * 26 / 100);
                 lb4 = Math.max(66, lbAvail - lb1 - lb2 - lb3);
-                runLbl = jobPaused ? "继续任务" : (isRunning ? "暂停任务" : "执行队列");
-                treeLbl = "合成配方树";
-                bpLbl = "蓝图与Planner";
+                runLbl = jobPaused ? RtsI18n.zhEn("继续任务", "Resume") : (isRunning ? RtsI18n.zhEn("暂停任务", "Pause") : RtsI18n.zhEn("执行队列", "Run Queue"));
+                treeLbl = RtsI18n.zhEn("合成配方树", "Recipe Tree");
+                bpLbl = RtsI18n.zhEn("蓝图与Planner", "Blueprints");
             }
             ui.drawIconTextButton(x + 14, lbY, lb1, 30, isRunning ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY,
                     runLbl, "primary", mx, my, new Runnable() {
@@ -1857,8 +1994,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
             // Right Hero Card: 4-Channel Real-Time Workflow
             ui.drawCard(rightX, curY, rightW, heroH, false);
-            ui.drawChip(this.fontRendererObj, rightX + 14, curY + 12, "四通道实时工作流 · Workflow", "ok");
-            String lookStr = "准星：" + cachedLookedBlockName;
+            ui.drawChip(this.fontRendererObj, rightX + 14, curY + 12,
+                    RtsI18n.zhEn("四通道实时工作流 · Workflow", "4-Channel Live Workflow"), "ok");
+            String lookedDisp = (cachedLookedBlockName == null || cachedLookedBlockName.isEmpty())
+                    ? RtsI18n.zhEn("无", "None") : cachedLookedBlockName;
+            String lookStr = RtsI18n.zhEn("准星：", "Target: ") + lookedDisp;
             int lookMaxW = Math.max(60, rightW - 210);
             String lookTrim = fSub.trim(lookStr, lookMaxW);
             fSub.draw(lookTrim, rightX + rightW - 14 - fSub.width(lookTrim), curY + 15, pal.muted);
@@ -1868,20 +2008,27 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int tileH = 26;
             int tRow1Y = curY + 40;
             int tRow2Y = curY + 70;
-            String specState = gs.cropsActive ? "农田运行" : (gs.beesActive ? "养蜂中" : (gs.tc4Busy ? "TC4求解" : "就绪"));
-            String minerVal = gs.oreMinerActive ? (oreSt.minerStatus.isEmpty() ? "挖矿中" : oreSt.minerStatus) : "待机";
-            drawWorkflowTile(rightX + 14, tRow1Y, tileW, tileH, "幽灵投影",
-                    gs.queuedProjections + " (" + (cachedAutoBuild ? "自建开" : "停") + ")", pal, fSub, fMono);
-            drawWorkflowTile(rightX + 14 + tileW + tileGap, tRow1Y, tileW, tileH, "安全拆除",
-                    gs.queuedDemolitions + " (防3x3)", pal, fSub, fMono);
-            drawWorkflowTile(rightX + 14, tRow2Y, tileW, tileH, "种子挖矿", minerVal, pal, fSub, fMono);
-            drawWorkflowTile(rightX + 14 + tileW + tileGap, tRow2Y, tileW, tileH, "农/蜂/TC4", specState, pal, fSub, fMono);
+            String specState = gs.cropsActive
+                    ? RtsI18n.zhEn("农田运行", "Crops")
+                    : (gs.beesActive ? RtsI18n.zhEn("养蜂中", "Bees")
+                    : (gs.tc4Busy ? RtsI18n.zhEn("TC4求解", "TC4") : RtsI18n.zhEn("就绪", "Ready")));
+            String minerVal = gs.oreMinerActive
+                    ? (oreSt.minerStatus.isEmpty() ? RtsI18n.zhEn("挖矿中", "Mining") : oreSt.minerStatus)
+                    : RtsI18n.zhEn("待机", "Idle");
+            drawWorkflowTile(rightX + 14, tRow1Y, tileW, tileH, RtsI18n.zhEn("幽灵投影", "Projections"),
+                    gs.queuedProjections + " (" + (cachedAutoBuild ? RtsI18n.zhEn("自建开", "Auto") : RtsI18n.zhEn("停", "Off")) + ")", pal, fSub, fMono);
+            drawWorkflowTile(rightX + 14 + tileW + tileGap, tRow1Y, tileW, tileH, RtsI18n.zhEn("安全拆除", "Demolish"),
+                    gs.queuedDemolitions + RtsI18n.zhEn(" (防3x3)", " (1x1 Safe)"), pal, fSub, fMono);
+            drawWorkflowTile(rightX + 14, tRow2Y, tileW, tileH, RtsI18n.zhEn("种子挖矿", "Ore Miner"), minerVal, pal, fSub, fMono);
+            drawWorkflowTile(rightX + 14 + tileW + tileGap, tRow2Y, tileW, tileH, RtsI18n.zhEn("农/蜂/TC4", "Crops/Bees"), specState, pal, fSub, fMono);
 
             int rbY = curY + 98;
-            ui.drawIconTextButton(rightX + 14, rbY, 114, 30, RtsIcons.Icon.CUBE_3D, "进入 3D 建造", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(rightX + 14, rbY, 114, 30, RtsIcons.Icon.CUBE_3D,
+                    RtsI18n.zhEn("进入 3D 建造", "3D Builder"), "primary", mx, my, new Runnable() {
                 @Override public void run() { openBuilderScreen(UnifiedCommandDock.DockTab.WORLD); }
             }, null);
-            ui.drawIconTextButton(rightX + 136, rbY, 96, 30, RtsIcons.Icon.WORLD, "世界导航", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(rightX + 136, rbY, 96, 30, RtsIcons.Icon.WORLD,
+                    RtsI18n.zhEn("世界导航", "World Nav"), "ghost", mx, my, new Runnable() {
                 @Override public void run() { navigate(Route.WORLD); }
             }, null);
             curY += heroH + 8;
@@ -1890,31 +2037,38 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int sGap = 10;
             int sW = (cwArea - sGap * 3) / 4;
             drawWebStatCard(x, curY, sW, statH,
-                    "AI 指挥官 & HTTP",
-                    gs.aiLocalServerRunning ? (":" + gs.aiLocalServerPort) : "已停",
-                    "26 项工具 · " + (gs.aiBusy ? "执行中" : "就绪"),
+                    RtsI18n.zhEn("AI 指挥官 & HTTP", "AI Commander & HTTP"),
+                    gs.aiLocalServerRunning ? (":" + gs.aiLocalServerPort) : RtsI18n.zhEn("已停", "Off"),
+                    RtsI18n.zhEn("26 项工具 · " + (gs.aiBusy ? "执行中" : "就绪"), "26 Tools · " + (gs.aiBusy ? "Busy" : "Ready")),
                     Route.AI, pal, mx, my);
             drawWebStatCard(x + (sW + sGap), curY, sW, statH,
-                    "蓝图库 & Planner",
-                    cachedBpCount + " 蓝图 / " + cachedPlannerCount + " 链",
-                    "采集 · 清点缺料 · 一键投射",
+                    RtsI18n.zhEn("蓝图库 & Planner", "Blueprints & Planner"),
+                    RtsI18n.zhEn(cachedBpCount + " 蓝图 / " + cachedPlannerCount + " 链",
+                            cachedBpCount + " BP / " + cachedPlannerCount + " Plans"),
+                    RtsI18n.zhEn("采集 · 清点缺料 · 一键投射", "Capture · BOM · 3D Project"),
                     Route.BLUEPRINTS, pal, mx, my);
             drawWebStatCard(x + (sW + sGap) * 2, curY, sW, statH,
-                    "站点 & 箱子名单",
-                    gs.stationCount + " 站 / " + gs.readableStorageCount + " 箱",
-                    "模式: " + formatStorageFilterMode(storageCfg.mode) + " · " + (gs.hasAe2WirelessTerminal ? "AE2直连" : "本地"),
+                    RtsI18n.zhEn("站点 & 箱子名单", "Stations & Storage"),
+                    RtsI18n.zhEn(gs.stationCount + " 站 / " + gs.readableStorageCount + " 箱",
+                            gs.stationCount + " Stn / " + gs.readableStorageCount + " Box"),
+                    RtsI18n.zhEn("模式: " + formatStorageFilterMode(storageCfg.mode) + " · " + (gs.hasAe2WirelessTerminal ? "AE2直连" : "本地"),
+                            "Mode: " + formatStorageFilterMode(storageCfg.mode) + " · " + (gs.hasAe2WirelessTerminal ? "AE2" : "Local")),
                     Route.STORAGE, pal, mx, my);
             drawWebStatCard(x + (sW + sGap) * 3, curY, sW, statH,
-                    "特色与产线",
-                    cachedEnabledLineCount + " 产线 · " + cachedVeinCount + " 矿脉",
-                    "ESP:" + (oreSt.espEnabled ? oreSt.espStyle.displayLabel() : "关") + " · 匠魂就绪",
+                    RtsI18n.zhEn("特色与产线", "Lines & Special"),
+                    RtsI18n.zhEn(cachedEnabledLineCount + " 产线 · " + cachedVeinCount + " 矿脉",
+                            cachedEnabledLineCount + " Lines · " + cachedVeinCount + " Veins"),
+                    RtsI18n.zhEn("ESP:" + (oreSt.espEnabled ? oreSt.espStyle.displayLabel() : "关") + " · 匠魂就绪",
+                            "ESP:" + (oreSt.espEnabled ? oreSt.espStyle.displayLabel() : "Off") + " · TiC Ready"),
                     Route.SPECIAL, pal, mx, my);
             curY += statH + 10;
 
             // ---- Band 5: Facility Distribution Donut Chart + 3 Live Subsystem Quick Toggles ----
-            fSecTitle.draw("基地设施分布与子系统快捷控制", x, curY, pal.ink);
-            String goLink = "进入站点与产线 →";
+            String goLink = RtsI18n.zhEn("进入站点与产线 →", "Stations & Lines →");
             int goW = (int) Math.ceil(fSub.width(goLink)) + 8;
+            fSecTitle.draw(fSecTitle.trim(
+                    RtsI18n.zhEn("基地设施分布与子系统快捷控制", "Base Facility Breakdown & Quick Controls"),
+                    Math.max(100, cwArea - goW - 12)), x, curY, pal.ink);
             fSub.draw(goLink, x + cwArea - goW, curY + 2, pal.trmAccentText());
             ui.addHit(x + cwArea - goW - 4, curY - 2, goW + 8, 22, new Runnable() {
                 @Override public void run() { navigate(Route.STORAGE); }
@@ -1939,16 +2093,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
             RtsTrueTypeFont fRingNum = RtsTrueTypeFont.bold(15.0f);
             RtsTrueTypeFont fRingSub = RtsTrueTypeFont.regular(10.0f);
-            fRingNum.drawCentered(totalFac + " 设施", ringX + ringSz * 0.5, ringY + ringSz * 0.5 - 12, pal.ink);
-            fRingSub.drawCentered("可读仓储 " + storageCnt, ringX + ringSz * 0.5, ringY + ringSz * 0.5 + 4, pal.muted);
+            fRingNum.drawCentered(RtsI18n.zhEn(totalFac + " 设施", totalFac + " Total"),
+                    ringX + ringSz * 0.5, ringY + ringSz * 0.5 - 12, pal.ink);
+            fRingSub.drawCentered(RtsI18n.zhEn("可读仓储 " + storageCnt, "Storage " + storageCnt),
+                    ringX + ringSz * 0.5, ringY + ringSz * 0.5 + 4, pal.muted);
 
             int legX = ringX + ringSz + 20;
             int legW = Math.max(80, (x + leftW - 16) - legX);
             String[][] legend = {
-                    { "可读仓储 / AE2", storageCnt + " 容器" },
-                    { "格雷单机工作站", gtSingle + " 台" },
-                    { "多方块控制器", gtMulti + " 座" },
-                    { "已启用自定义产线", lineCnt + " 条" }
+                    { RtsI18n.zhEn("可读仓储 / AE2", "Readable Storage / AE2"), RtsI18n.zhEn(storageCnt + " 容器", String.valueOf(storageCnt)) },
+                    { RtsI18n.zhEn("格雷单机工作站", "GT Singleblocks"), RtsI18n.zhEn(gtSingle + " 台", String.valueOf(gtSingle)) },
+                    { RtsI18n.zhEn("多方块控制器", "GT Multiblocks"), RtsI18n.zhEn(gtMulti + " 座", String.valueOf(gtMulti)) },
+                    { RtsI18n.zhEn("已启用自定义产线", "Enabled Prod. Lines"), RtsI18n.zhEn(lineCnt + " 条", String.valueOf(lineCnt)) }
             };
             int legStartY = curY + (bottomCardsH - 4 * 28) / 2;
             for (int i = 0; i < 4; i++) {
@@ -1966,9 +2122,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
             // Toggle 1: OreSim 3D Radar ESP
             int r0Y = curY;
-            fBold.draw(fBold.trim("矿脉 / 油田 3D 雷达透视", txtMax), rightX + 16, r0Y + 9, pal.ink);
-            String espSub = oreSt.espRangeBlocks + " 格内已锁定 " + cachedVeinCount + " 处矿脉 · "
-                    + (oreSt.espEnabled ? oreSt.espStyle.displayLabel() : "已关闭");
+            fBold.draw(fBold.trim(RtsI18n.zhEn("矿脉 / 油田 3D 雷达透视", "Ore Vein & Oilfield 3D Radar ESP"), txtMax), rightX + 16, r0Y + 9, pal.ink);
+            String espSub = RtsI18n.zhEn(
+                    oreSt.espRangeBlocks + " 格内已锁定 " + cachedVeinCount + " 处矿脉 · "
+                            + (oreSt.espEnabled ? oreSt.espStyle.displayLabel() : "已关闭"),
+                    cachedVeinCount + " veins within " + oreSt.espRangeBlocks + "m · "
+                            + (oreSt.espEnabled ? oreSt.espStyle.displayLabel() : "Disabled"));
             fSub.draw(fSub.trim(espSub, txtMax), rightX + 16, r0Y + 26, pal.muted);
             ui.drawSwitch("home_sw_esp", rightX + rightW - 56, r0Y + (rowH - 20) / 2, oreSt.espEnabled, new Runnable() {
                 @Override
@@ -1976,20 +2135,25 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     boolean next = !RtsUiApi.oresim().getStatus().espEnabled;
                     RtsUiApi.oresim().setEspEnabled(next);
                     lastSnapshotMs = 0L;
-                    showToast(next ? ("已开启矿脉 3D 雷达透视 (" + RtsUiApi.oresim().getStatus().espStyle.displayLabel() + ")") : "已关闭矿脉 3D 雷达透视");
+                    String styleDisp = RtsUiApi.oresim().getStatus().espStyle.displayLabel();
+                    showToast(next
+                            ? RtsI18n.zhEn("已开启矿脉 3D 雷达透视 (" + styleDisp + ")", "Enabled Ore 3D Radar ESP (" + styleDisp + ")")
+                            : RtsI18n.zhEn("已关闭矿脉 3D 雷达透视", "Disabled Ore 3D Radar ESP"));
                 }
             });
             LiquidGlassRenderer.drawRoundedRect(rightX + 14, r0Y + rowH, rightW - 28, 1.0, 0.5, pal.trmHairline());
 
             // Toggle 2: CropsNH Auto-Breeding
             int r1Y = curY + rowH;
-            fBold.draw(fBold.trim("CropsNH 农田自动杂交托管", txtMax), rightX + 16, r1Y + 9, pal.ink);
+            fBold.draw(fBold.trim(RtsI18n.zhEn("CropsNH 农田自动杂交托管", "CropsNH Auto-Breeding & Harvest"), txtMax), rightX + 16, r1Y + 9, pal.ink);
             List<CropsFarmZone> zones = cachedCropsZones;
             CropsFarmZone firstZone = !zones.isEmpty() ? zones.get(0) : null;
             String zLabel = firstZone != null
                     ? ((firstZone.name != null && !firstZone.name.trim().isEmpty()) ? firstZone.name.trim() : firstZone.id)
-                    : "未划区";
-            String cropSub = "区域 [" + zLabel + "] · " + (cropSt.active ? ("运行中 · " + cropSt.statusText) : "待机（点开关启动）");
+                    : RtsI18n.zhEn("未划区", "No Zone");
+            String cropSub = RtsI18n.zhEn(
+                    "区域 [" + zLabel + "] · " + (cropSt.active ? ("运行中 · " + cropSt.statusText) : "待机（点开关启动）"),
+                    "Zone [" + zLabel + "] · " + (cropSt.active ? ("Running · " + cropSt.statusText) : "Idle (toggle to start)"));
             fSub.draw(fSub.trim(cropSub, txtMax), rightX + 16, r1Y + 26, pal.muted);
             ui.drawSwitch("home_sw_crops", rightX + rightW - 56, r1Y + (rowH - 20) / 2, cropSt.active, new Runnable() {
                 @Override
@@ -1997,7 +2161,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     CropsUiApi crApi = RtsUiApi.crops();
                     if (crApi.getStatus().active) {
                         crApi.stop();
-                        showToast("已停止 CropsNH 农田自动杂交");
+                        showToast(RtsI18n.zhEn("已停止 CropsNH 农田自动杂交", "Stopped CropsNH auto-breeding"));
                     } else {
                         String tgt = extraPages.selectedCropTarget;
                         if (tgt == null || tgt.isEmpty()) {
@@ -2006,7 +2170,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         }
                         if (tgt == null || tgt.isEmpty()) {
                             navigate(Route.SPECIAL);
-                            showToast("请先在「农业 · 养蜂 · TC4」选择目标作物与农田区");
+                            showToast(RtsI18n.zhEn("请先在「农业 · 养蜂 · TC4」选择目标作物与农田区",
+                                    "Select a target crop & farm zone in Crops · Bees · TC4 first"));
                         } else {
                             showToast(crApi.startAutoMutation(tgt).message);
                         }
@@ -2018,13 +2183,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
             // Toggle 3: Ghost Projection Auto-Build + AE2 Direct Pull
             int r2Y = curY + rowH * 2;
-            fBold.draw(fBold.trim("幽灵投影自动建造与 AE2 直拉", txtMax), rightX + 16, r2Y + 9, pal.ink);
-            fSub.draw(fSub.trim("幽灵投影就绪时自动补齐单/多方块", txtMax), rightX + 16, r2Y + 26, pal.muted);
+            fBold.draw(fBold.trim(RtsI18n.zhEn("幽灵投影自动建造与 AE2 直拉", "Ghost Projection Auto-Build & AE2 Pull"), txtMax), rightX + 16, r2Y + 9, pal.ink);
+            fSub.draw(fSub.trim(RtsI18n.zhEn("幽灵投影就绪时自动补齐单/多方块", "Auto-places singleblocks & multiblocks when projected"), txtMax), rightX + 16, r2Y + 26, pal.muted);
             ui.drawSwitch("home_sw_autobuild", rightX + rightW - 56, r2Y + (rowH - 20) / 2, cachedAutoBuild, new Runnable() {
                 @Override
                 public void run() {
                     boolean next = RtsUiApi.projection().toggleAutoBuild();
-                    showToast(next ? "已开启幽灵投影自动建造" : "已暂停幽灵投影自动建造");
+                    showToast(next
+                            ? RtsI18n.zhEn("已开启幽灵投影自动建造", "Enabled Ghost Projection Auto-Build")
+                            : RtsI18n.zhEn("已暂停幽灵投影自动建造", "Paused Ghost Projection Auto-Build"));
                     refreshSnapshotsIfNeeded(true);
                 }
             });
@@ -2074,22 +2241,34 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        fTitle.draw(fTitle.trim("AI 指挥官 · AiUiApi", Math.max(120, w - 198)), x, y, pal.ink);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn("AI 指挥官 · AiUiApi", "AI Commander · AiUiApi"), Math.max(120, w - 198)), x, y, pal.ink);
         AiUiApi.AiConfigSnapshot aiCfg = cachedAiConfig != null ? cachedAiConfig : ai.getConfig();
-        String aiSub = "状态：" + (st.busy ? "执行中" : "就绪")
-                + " · 模型：" + (aiCfg.model.isEmpty() ? "未配置" : aiCfg.model)
-                + " · 本地 HTTP：" + (st.localServerRunning ? ("127.0.0.1:" + st.localServerPort) : "已停止");
-        ui.drawIconTextButton(x + w - 186, y + 2, 92, 28, RtsIcons.Icon.BOLT, "测试连接", "ghost", mx, my, new Runnable() {
+        String aiSub = RtsI18n.zhEn(
+                "状态：" + (st.busy ? "执行中" : "就绪")
+                        + " · 模型：" + (aiCfg.model.isEmpty() ? "未配置" : aiCfg.model)
+                        + " · 本地 HTTP：" + (st.localServerRunning ? ("127.0.0.1:" + st.localServerPort) : "已停止"),
+                "Status: " + (st.busy ? "Busy" : "Ready")
+                        + " · Model: " + (aiCfg.model.isEmpty() ? "Unset" : aiCfg.model)
+                        + " · Local HTTP: " + (st.localServerRunning ? ("127.0.0.1:" + st.localServerPort) : "Stopped"));
+        ui.drawIconTextButton(x + w - 186, y + 2, 92, 28, RtsIcons.Icon.BOLT,
+                RtsI18n.zhEn("测试连接", "Test API"), "ghost", mx, my, new Runnable() {
             @Override
             public void run() {
                 ai.testConnectionAsync(new Consumer<UiActionResult>() {
                     @Override public void accept(UiActionResult res) { showToast(res.message); }
                 });
-                showToast("正在测试 API 连通性...");
+                showToast(RtsI18n.zhEn("正在测试 API 连通性...", "Testing API connection..."));
             }
         }, null);
-        ui.drawIconTextButton(x + w - 88, y + 2, 88, 28, RtsIcons.Icon.CLOSE, "清空对话", "danger", mx, my, new Runnable() {
-            @Override public void run() { ai.clearConversation(); lastAiMsgCount = 0; lastSnapshotMs = 0L; showToast("已清空 AI 对话记录"); }
+        ui.drawIconTextButton(x + w - 88, y + 2, 88, 28, RtsIcons.Icon.CLOSE,
+                RtsI18n.zhEn("清空对话", "Clear"), "danger", mx, my, new Runnable() {
+            @Override
+            public void run() {
+                ai.clearConversation();
+                lastAiMsgCount = 0;
+                lastSnapshotMs = 0L;
+                showToast(RtsI18n.zhEn("已清空 AI 对话记录", "Cleared AI chat history"));
+            }
         }, null);
         fSub.draw(fSub.trim(aiSub, Math.max(120, w - 198)), x, y + 25, pal.muted);
 
@@ -2101,8 +2280,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         // Left: Multi-Line Wrapped & Auto-Scrolling Chat Log + Quick Prompts + Prompt Input Box
         ui.drawCard(x, by, leftW, bh, false);
-        fBold.draw("自然语言指挥对话", x + 16, by + 12, pal.ink);
-        ui.drawChip(this.fontRendererObj, x + leftW - 84, by + 10, st.busy ? "执行中" : "26 工具", st.busy ? "accent" : "ok");
+        fBold.draw(RtsI18n.zhEn("自然语言指挥对话", "Natural Language Command Chat"), x + 16, by + 12, pal.ink);
+        ui.drawChip(this.fontRendererObj, x + leftW - 84, by + 10,
+                st.busy ? RtsI18n.zhEn("执行中", "Running") : RtsI18n.zhEn("26 工具", "26 Tools"),
+                st.busy ? "accent" : "ok");
 
         List<AiChatLog.Message> msgs = cachedAiMsgs;
         int chatTop = by + 38;
@@ -2127,7 +2308,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             for (int i = 0; i < msgs.size(); i++) {
                 AiChatLog.Message m = msgs.get(i);
                 String body = m.content != null ? m.content.trim() : "";
-                List<String> lines = fReg.wrap(body.isEmpty() ? "(空消息)" : body, wrapMaxW, 8);
+                List<String> lines = fReg.wrap(body.isEmpty() ? RtsI18n.zhEn("(空消息)", "(Empty message)") : body, wrapMaxW, 8);
                 if (lines.isEmpty()) lines = Collections.singletonList("");
                 newWrapped.add(lines);
                 int bhItem = 22 + lines.size() * lineH + 6;
@@ -2172,7 +2353,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 myY += bH + 6;
             }
             if (msgs.isEmpty()) {
-                List<String> emptyLines = fSub.wrap("点击下方快捷指令或直接输入自然语言，支持多轮 Function Calling 自动调用 26 项纯客户端工具。", leftW - 36, 3);
+                List<String> emptyLines = fSub.wrap(
+                        RtsI18n.zhEn("点击下方快捷指令或直接输入自然语言，支持多轮 Function Calling 自动调用 26 项纯客户端工具。",
+                                "Click a quick prompt below or type natural language. Supports multi-turn Function Calling across 26 pure-client tools."),
+                        leftW - 36, 3);
                 int ey = chatTop + 12;
                 for (String ln : emptyLines) {
                     fSub.draw(ln, x + 16, ey, pal.muted);
@@ -2187,8 +2371,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
 
         // Quick Prompt Pills (concise labels so 1280x720+NEI never truncates with '...')
-        final String[] quickLabels = { "扫描站点", "清点缺料", "查附近矿脉" };
-        final String[] quickPrompts = { "扫描基地站点与箱子", "清点队列缺料", "查询附近 GTNH 矿脉" };
+        final String[] quickLabels = {
+                RtsI18n.zhEn("扫描站点", "Scan Base"),
+                RtsI18n.zhEn("清点缺料", "Check Missing"),
+                RtsI18n.zhEn("查附近矿脉", "Nearby Veins")
+        };
+        final String[] quickPrompts = {
+                RtsI18n.zhEn("扫描基地站点与箱子", "Scan nearby base stations and storage chests"),
+                RtsI18n.zhEn("清点队列缺料", "Check missing materials in the production queue"),
+                RtsI18n.zhEn("查询附近 GTNH 矿脉", "Find nearby GTNH ore veins")
+        };
         int qpGap = 6;
         int qpW = (leftW - 28 - qpGap * 2) / 3;
         for (int i = 0; i < quickPrompts.length; i++) {
@@ -2210,18 +2402,28 @@ public final class LiquidCommanderScreen extends GuiContainer {
         };
         ui.drawTextInputWithIcon(inAiPrompt, x + 14, by + bh - 44, leftW - 110, 34, RtsIcons.Icon.AI_SPARK);
         ui.drawIconTextButton(x + leftW - 88, by + bh - 44, 74, 34, st.busy ? RtsIcons.Icon.STOP : RtsIcons.Icon.PLAY,
-                st.busy ? "取消" : "发送", st.busy ? "danger" : "primary", mx, my, new Runnable() {
+                st.busy ? RtsI18n.zhEn("取消", "Stop") : RtsI18n.zhEn("发送", "Send"),
+                st.busy ? "danger" : "primary", mx, my, new Runnable() {
                     @Override
                     public void run() {
-                        if (ai.getState().busy) { ai.cancelCurrentRequest(); lastSnapshotMs = 0L; showToast("已取消 AI 任务"); }
-                        else { inAiPrompt.onEnter.run(); }
+                        if (ai.getState().busy) {
+                            ai.cancelCurrentRequest();
+                            lastSnapshotMs = 0L;
+                            showToast(RtsI18n.zhEn("已取消 AI 任务", "Cancelled AI request"));
+                        } else {
+                            inAiPrompt.onEnter.run();
+                        }
                     }
                 }, null);
 
         // Right: Config / 26 Tools / Local HTTP TRM-UI Horizontal Sliding SegmentControl
         ui.drawCard(rightX, by, rightW, bh, false);
         final String[] aiTabs = { "config", "tools", "http" };
-        String[] aiTabLabels = { "模型配置", "26 工具", "HTTP 接口" };
+        String[] aiTabLabels = {
+                RtsI18n.zhEn("模型配置", "LLM Config"),
+                RtsI18n.zhEn("26 工具", "26 Tools"),
+                RtsI18n.zhEn("HTTP 接口", "HTTP API")
+        };
         int aiTabIdx = "tools".equals(aiSubTab) ? 1 : ("http".equals(aiSubTab) ? 2 : 0);
         ui.drawSegmentControl("ai_subtab", rightX + 12, by + 12, rightW - 24, 32, aiTabLabels, null, aiTabIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { aiSubTab = aiTabs[idx]; }
@@ -2231,10 +2433,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if ("config".equals(aiSubTab)) {
             final List<AiProviderPreset> presets = !cachedAiPresets.isEmpty() ? cachedAiPresets : ai.getProviderPresets();
             List<LiquidWidgets.MenuOption> presetOpts = new ArrayList<>();
-            String curPresetLbl = "快速套用厂商预设";
+            String curPresetLbl = RtsI18n.zhEn("快速套用厂商预设", "Apply Provider Preset");
             for (final AiProviderPreset preset : presets) {
                 boolean matched = preset.defaultBaseUrl != null && preset.defaultBaseUrl.equalsIgnoreCase(inAiBaseUrl.value.trim());
-                if (matched) curPresetLbl = "预设：" + preset.displayName;
+                if (matched) curPresetLbl = RtsI18n.zhEn("预设：" + preset.displayName, "Preset: " + preset.displayName);
                 presetOpts.add(new LiquidWidgets.MenuOption(
                         preset.displayName, preset.defaultModel != null ? preset.defaultModel : "",
                         RtsIcons.Icon.AI_SPARK, matched, false, false,
@@ -2247,8 +2449,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                 cachedAiConfig = nc;
                                 inAiBaseUrl.value = nc.baseUrl;
                                 inAiModel.value = nc.model;
+                                registerOrRefreshInputs(nc);
                                 lastSnapshotMs = 0L;
-                                showToast("已套用预设：" + preset.displayName);
+                                showToast(RtsI18n.zhEn("已套用预设：" + preset.displayName, "Applied preset: " + preset.displayName));
                             }
                         }));
             }
@@ -2258,28 +2461,33 @@ public final class LiquidCommanderScreen extends GuiContainer {
             fSub.draw("API Base URL", rightX + 14, ry, pal.muted);
             ui.drawTextInput(this.fontRendererObj, inAiBaseUrl, rightX + 14, ry + 18, rightW - 28, 30);
             ry += 56;
-            fSub.draw("API Key (留空保留当前密钥)", rightX + 14, ry, pal.muted);
+            fSub.draw(RtsI18n.zhEn("API Key (留空保留当前密钥)", "API Key (leave blank to keep current)"), rightX + 14, ry, pal.muted);
             ui.drawTextInput(this.fontRendererObj, inAiKey, rightX + 14, ry + 18, rightW - 28, 30);
             ry += 56;
-            fSub.draw("模型名称 Model", rightX + 14, ry, pal.muted);
+            fSub.draw(RtsI18n.zhEn("模型名称 Model", "Model Name"), rightX + 14, ry, pal.muted);
             ui.drawTextInput(this.fontRendererObj, inAiModel, rightX + 14, ry + 18, rightW - 28, 30);
             ry += 62;
-            ui.drawIconTextButton(rightX + 14, ry, (rightW - 38) / 2, 32, RtsIcons.Icon.CHECK, "保存配置", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(rightX + 14, ry, (rightW - 38) / 2, 32, RtsIcons.Icon.CHECK,
+                    RtsI18n.zhEn("保存配置", "Save Config"), "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     AiUiApi.AiConfigSnapshot cur = ai.getConfig();
                     String keyToSave = inAiKey.value.isEmpty() ? cur.apiKey : inAiKey.value;
+                    UiActionResult res = ai.updateLlmConfig(true, inAiBaseUrl.value, keyToSave, inAiModel.value, cur.maxToolRounds, cur.systemPromptExtra);
+                    inAiKey.value = "";
+                    registerOrRefreshInputs(ai.getConfig());
                     lastSnapshotMs = 0L;
-                    showToast(ai.updateLlmConfig(true, inAiBaseUrl.value, keyToSave, inAiModel.value, cur.maxToolRounds, cur.systemPromptExtra).message);
+                    showToast(res.message);
                 }
             }, null);
-            ui.drawIconTextButton(rightX + 24 + (rightW - 38) / 2, ry, (rightW - 38) / 2, 32, RtsIcons.Icon.BOLT, "测试连通性", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(rightX + 24 + (rightW - 38) / 2, ry, (rightW - 38) / 2, 32, RtsIcons.Icon.BOLT,
+                    RtsI18n.zhEn("测试连通性", "Test API"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     ai.testConnectionAsync(new Consumer<UiActionResult>() {
                         @Override public void accept(UiActionResult res) { showToast(res.message); }
                     });
-                    showToast("正在测试 API 连通性...");
+                    showToast(RtsI18n.zhEn("正在测试 API 连通性...", "Testing API connection..."));
                 }
             }, null);
         } else if ("tools".equals(aiSubTab)) {
@@ -2304,7 +2512,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
             ui.drawThinScrollBar(rightX + rightW - 12, listTop + 2, listH - 4, tScroll, vis, tools.size());
             ui.drawTextInput(this.fontRendererObj, inAiToolArgs, rightX + 12, by + bh - 124, rightW - 24, 30);
-            ui.drawIconTextButton(rightX + 12, by + bh - 86, rightW - 24, 32, RtsIcons.Icon.PLAY, "手动执行选中工具", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(rightX + 12, by + bh - 86, rightW - 24, 32, RtsIcons.Icon.PLAY,
+                    RtsI18n.zhEn("手动执行选中工具", "Run Selected Tool"), "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     if (tools.isEmpty()) return;
@@ -2313,7 +2522,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     try { args = new JsonParser().parse(inAiToolArgs.value).getAsJsonObject(); } catch (Throwable ignored) {}
                     aiToolResult = ai.executeToolSync(tName, args);
                     lastSnapshotMs = 0L;
-                    showToast("已执行工具：" + tName);
+                    showToast(RtsI18n.zhEn("已执行工具：" + tName, "Executed tool: " + tName));
                 }
             }, null);
             if (!aiToolResult.isEmpty()) {
@@ -2329,19 +2538,21 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     @Override
                     public void run() {
                         try { setClipboardString(aiToolResult); } catch (Throwable ignored) {}
-                        showToast("已复制工具返回 JSON 到剪贴板");
+                        showToast(RtsI18n.zhEn("已复制工具返回 JSON 到剪贴板", "Copied tool JSON result to clipboard"));
                     }
                 });
             }
         } else {
-            fSub.draw("本地端口（如 25575，供外部 Agent 接入）", rightX + 14, ry, pal.muted);
+            fSub.draw(RtsI18n.zhEn("本地端口（如 25575，供外部 Agent 接入）", "Local Port (e.g. 25575, for external agents)"), rightX + 14, ry, pal.muted);
             ui.drawTextInput(this.fontRendererObj, inHttpPort, rightX + 14, ry + 18, rightW - 28, 30);
             ry += 58;
-            fSub.draw("Bearer Token（留空=本地免密）", rightX + 14, ry, pal.muted);
+            fSub.draw(RtsI18n.zhEn("Bearer Token（留空=本地免密）", "Bearer Token (blank = no auth on localhost)"), rightX + 14, ry, pal.muted);
             ui.drawTextInput(this.fontRendererObj, inHttpToken, rightX + 14, ry + 18, rightW - 28, 30);
             ry += 62;
             ui.drawIconTextButton(rightX + 14, ry, rightW - 28, 34, RtsIcons.Icon.BOLT,
-                    st.localServerRunning ? ("停止本地接口 (:" + st.localServerPort + ")") : "启动本地 HTTP 自动化接口",
+                    st.localServerRunning
+                            ? RtsI18n.zhEn("停止本地接口 (:" + st.localServerPort + ")", "Stop Local HTTP API (:" + st.localServerPort + ")")
+                            : RtsI18n.zhEn("启动本地 HTTP 自动化接口", "Start Local HTTP Automation API"),
                     st.localServerRunning ? "danger" : "primary", mx, my, new Runnable() {
                         @Override
                         public void run() {
@@ -2382,16 +2593,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        fTitle.draw("自动合成、库存检索与生产队列", x, y, pal.ink);
-        fSub.draw("左键点击或直接拖入右侧 GTNH 2.9.0 NEI 物品即可加入多阶段自动生产队列", x, y + 25, pal.muted);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn("自动合成、库存检索与生产队列", "Auto-Crafting, Stock & Production Queue"), w), x, y, pal.ink);
+        fSub.draw(fSub.trim(RtsI18n.zhEn("左键点击或直接拖入右侧 GTNH 2.9.0 NEI 物品即可加入多阶段自动生产队列",
+                "Left-click or drag items from GTNH NEI to enqueue multi-stage auto-crafting"), w), x, y + 25, pal.muted);
 
         int ty = y + 48;
         final String[] craftTabs = { "queue", "tree", "search", "pinned" };
         String[] craftLabels = {
-                "生产队列 (" + cachedQueueEntries.size() + ")",
-                "合成配方树",
-                "搜索与库存",
-                "钉选配方 (" + cachedPinnedCount + ")"
+                RtsI18n.zhEn("生产队列 (" + cachedQueueEntries.size() + ")", "Queue (" + cachedQueueEntries.size() + ")"),
+                RtsI18n.zhEn("合成配方树", "Recipe Tree"),
+                RtsI18n.zhEn("搜索与库存", "Search & Stock"),
+                RtsI18n.zhEn("钉选配方 (" + cachedPinnedCount + ")", "Pinned (" + cachedPinnedCount + ")")
         };
         int craftIdx = "tree".equals(craftSubTab) ? 1 : ("search".equals(craftSubTab) ? 2 : ("pinned".equals(craftSubTab) ? 3 : 0));
         ui.drawTabs("craft_tabs", x, ty, w, 34, craftLabels, craftIdx, mx, my, new IntConsumer() {
@@ -2400,23 +2612,33 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         int by = ty + 42;
         if ("queue".equals(craftSubTab)) {
-            ui.drawIconTextButton(x, by, 114, 32, RtsIcons.Icon.PLAY, "启动全部", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x, by, 114, 32, RtsIcons.Icon.PLAY,
+                    RtsI18n.zhEn("启动全部", "Start All"), "primary", mx, my, new Runnable() {
                 @Override public void run() { showToast(cr.startQueueAll().message); lastSnapshotMs = 0L; }
             }, null);
-            ui.drawIconTextButton(x + 122, by, 114, 32, RtsIcons.Icon.RESUME, "重扫规划", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 122, by, 114, 32, RtsIcons.Icon.RESUME,
+                    RtsI18n.zhEn("重扫规划", "Replan All"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     int n = cr.scanAndReplanQueue();
                     int qCnt = cr.getQueueEntries().size();
                     lastSnapshotMs = 0L;
-                    showToast("已重扫 " + n + " 站点并规划 " + qCnt + " 项队列");
+                    showToast(RtsI18n.zhEn("已重扫 " + n + " 站点并规划 " + qCnt + " 项队列",
+                            "Rescanned " + n + " stations & planned " + qCnt + " queued items"));
                 }
             }, null);
-            ui.drawIconTextButton(x + 244, by, 114, 32, RtsIcons.Icon.STORAGE, "整理存仓", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 244, by, 114, 32, RtsIcons.Icon.STORAGE,
+                    RtsI18n.zhEn("整理存仓", "Deposit All"), "ghost", mx, my, new Runnable() {
                 @Override public void run() { showToast(cr.depositSurplusToChest(6).message); lastSnapshotMs = 0L; }
             }, null);
-            ui.drawIconTextButton(x + w - 92, by, 92, 32, RtsIcons.Icon.CLOSE, "清空队列", "danger", mx, my, new Runnable() {
-                @Override public void run() { cr.clearQueue(); lastSnapshotMs = 0L; showToast("已清空生产队列"); }
+            ui.drawIconTextButton(x + w - 92, by, 92, 32, RtsIcons.Icon.CLOSE,
+                    RtsI18n.zhEn("清空队列", "Clear All"), "danger", mx, my, new Runnable() {
+                @Override
+                public void run() {
+                    cr.clearQueue();
+                    lastSnapshotMs = 0L;
+                    showToast(RtsI18n.zhEn("已清空生产队列", "Cleared production queue"));
+                }
             }, null);
 
             List<CraftingUiApi.QueueEntrySnapshot> entries = cachedQueueEntries;
@@ -2433,13 +2655,19 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 fBold.draw(fBold.trim(qe.displayName + "  ×" + qe.count, rowW - 260), x + 44, ry + 8, pal.ink);
                 boolean planReady = qe.lastPlan != null && qe.lastPlan.success;
                 int stageCnt = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
-                fSub.draw(planReady ? ("规划就绪 · 共 " + stageCnt + " 阶段") : "待扫描或缺少原料", x + 44, ry + 25, planReady ? pal.trmOk() : pal.muted);
+                fSub.draw(planReady
+                                ? RtsI18n.zhEn("规划就绪 · 共 " + stageCnt + " 阶段",
+                                        "Plan ready · " + stageCnt + (stageCnt == 1 ? " stage" : " stages"))
+                                : RtsI18n.zhEn("待扫描或缺少原料", "Needs scan or missing inputs"),
+                        x + 44, ry + 25, planReady ? pal.trmOk() : pal.muted);
                 ui.addHit(x, ry, Math.max(80, rowW - 196), 44, new Runnable() {
                     @Override public void run() { cr.setSelectedQueueIndex(qe.index); lastSnapshotMs = 0L; }
                 });
 
+                final boolean qeFluid = qe.target != null && (qe.target.isFluid() || qe.target.isSmelteryFluid());
+                final int qeStep = qeFluid ? 1000 : 1;
                 ui.drawIconButton(x + rowW - 186, ry + 8, 30, 28, RtsIcons.Icon.MINUS, "ghost", mx, my, new Runnable() {
-                    @Override public void run() { cr.adjustQueueCount(qe.index, -1); lastSnapshotMs = 0L; }
+                    @Override public void run() { cr.adjustQueueCount(qe.index, -qeStep); lastSnapshotMs = 0L; }
                 });
                 ui.drawIconButton(x + rowW - 150, ry + 8, 30, 28, RtsIcons.Icon.PLUS, "ghost", mx, my, new Runnable() {
                     @Override
@@ -2447,12 +2675,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         if (isShiftKeyDown()) {
                             openQuantityPicker(qe.target, qe.iconStack, null);
                         } else {
-                            cr.adjustQueueCount(qe.index, 1);
+                            cr.adjustQueueCount(qe.index, qeStep);
                             lastSnapshotMs = 0L;
                         }
                     }
                 });
-                ui.drawIconTextButton(x + rowW - 114, ry + 8, 66, 28, RtsIcons.Icon.PLAY, "生产", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(x + rowW - 114, ry + 8, 66, 28, RtsIcons.Icon.PLAY,
+                        RtsI18n.zhEn("生产", "Run"), "primary", mx, my, new Runnable() {
                     @Override public void run() { showToast(cr.startQueueEntry(qe.index).message); lastSnapshotMs = 0L; }
                 }, null);
                 ui.drawIconButton(x + rowW - 42, ry + 8, 30, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
@@ -2463,7 +2692,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.drawThinScrollBar(x + w - 5, by + 44, listH, qScroll, vis, entries.size());
             if (entries.isEmpty()) {
                 ui.drawCard(x, ry, w, 76, false);
-                fReg.draw("生产队列为空。左键点击右侧 NEI 物品栏，或在「搜索与库存」页搜索任意物品加入生产队列。", x + 18, ry + 28, pal.muted);
+                fReg.draw(fReg.trim(RtsI18n.zhEn("生产队列为空。左键点击右侧 NEI 物品栏，或在「搜索与库存」页搜索任意物品加入生产队列。",
+                        "Production queue is empty. Left-click an item in NEI or add one from Search & Stock."), w - 36),
+                        x + 18, ry + 28, pal.muted);
             }
         } else if ("tree".equals(craftSubTab)) {
             CraftingUiApi.QueueEntrySnapshot sel = null;
@@ -2488,31 +2719,35 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     : (sel != null ? sel.count : 0);
 
             int btnCursor = x;
-            ui.drawIconTextButton(btnCursor, by, 110, 30, RtsIcons.Icon.RESUME, "重扫并规划", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(btnCursor, by, 110, 30, RtsIcons.Icon.RESUME,
+                    RtsI18n.zhEn("重扫并规划", "Replan All"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     int n = cr.scanAndReplanQueue();
                     int qCnt = cr.getQueueEntries().size();
                     cachedFlatTreeRoot = null;
                     lastSnapshotMs = 0L;
-                    showToast("已重扫 " + n + " 站点并规划 " + qCnt + " 项队列");
+                    showToast(RtsI18n.zhEn("已重扫 " + n + " 站点并规划 " + qCnt + " 项队列",
+                            "Rescanned " + n + " stations & planned " + qCnt + " queued items"));
                 }
             }, null);
             btnCursor += 116;
             final CraftingUiApi.QueueEntrySnapshot targetEntry = sel;
             if (useDiagnostic) {
-                ui.drawIconTextButton(btnCursor, by, 126, 30, RtsIcons.Icon.PLAY, "重试此缺料项", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(btnCursor, by, 126, 30, RtsIcons.Icon.PLAY,
+                        RtsI18n.zhEn("重试此缺料项", "Retry Missing"), "primary", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
                         UiActionResult r = cr.enqueueOrStart(diagEntry.target, diagEntry.getIconStack(), diagEntry.getCount(), null);
-                        showToast(r != null ? r.message : "已重试规划");
+                        showToast(r != null ? r.message : RtsI18n.zhEn("已重试规划", "Retried planning"));
                         cachedFlatTreeRoot = null;
                         lastSnapshotMs = 0L;
                     }
                 }, null);
                 btnCursor += 132;
-                ui.drawIconTextButton(btnCursor, by, 88, 30, RtsIcons.Icon.CLOSE, "关闭诊断", "ghost", mx, my, new Runnable() {
+                ui.drawIconTextButton(btnCursor, by, 88, 30, RtsIcons.Icon.CLOSE,
+                        RtsI18n.zhEn("关闭诊断", "Dismiss"), "ghost", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
@@ -2522,17 +2757,19 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }, null);
                 btnCursor += 94;
             } else if (targetEntry != null) {
-                ui.drawIconTextButton(btnCursor, by, 118, 30, RtsIcons.Icon.PLAY, "立即启动此项", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(btnCursor, by, 118, 30, RtsIcons.Icon.PLAY,
+                        RtsI18n.zhEn("立即启动此项", "Start Item"), "primary", mx, my, new Runnable() {
                     @Override public void run() { showToast(cr.startQueueEntry(targetEntry.index).message); lastSnapshotMs = 0L; }
                 }, null);
                 btnCursor += 124;
             }
 
-            // Right-side Recipe Tree Filter & Collapse Controls: [仅展开缺料分支] + [全部展开]
+            // Right-side Recipe Tree Filter & Collapse Controls
             int filterW = 128;
             int expandAllW = 78;
             int filterX = Math.max(btnCursor + 6, x + w - filterW - expandAllW - 6);
-            ui.drawIconTextButton(filterX, by, filterW, 30, null, "仅展开缺料分支",
+            ui.drawIconTextButton(filterX, by, filterW, 30, null,
+                    RtsI18n.zhEn("仅展开缺料分支", "Missing Only"),
                     treeMissingOnly ? "on" : "ghost", mx, my, new Runnable() {
                         @Override
                         public void run() {
@@ -2543,7 +2780,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     }, null);
             if (filterX + filterW + 6 + expandAllW <= x + w + 2) {
                 ui.drawIconTextButton(filterX + filterW + 6, by, expandAllW, 30, null,
-                        collapsedTreePaths.isEmpty() ? "收起次级" : "全部展开", "ghost", mx, my, new Runnable() {
+                        collapsedTreePaths.isEmpty()
+                                ? RtsI18n.zhEn("收起次级", "Collapse")
+                                : RtsI18n.zhEn("全部展开", "Expand All"),
+                        "ghost", mx, my, new Runnable() {
                             @Override
                             public void run() {
                                 if (collapsedTreePaths.isEmpty() && activeTreePlan != null && activeTreePlan.rootTree != null) {
@@ -2595,8 +2835,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int treeH = Math.max(110, (y + h) - treeY);
             ui.drawCard(x, treeY, w, treeH, false);
             if (activeTreePlan == null || activeTreePlan.rootTree == null) {
-                fBold.draw("尚未选中可展开的规划配方树", x + 18, treeY + 18, pal.ink);
-                fSub.draw("请先在「生产队列」或 NEI 栏添加目标物品，再点击上方「重扫并规划」展开多阶段依赖树。", x + 18, treeY + 42, pal.muted);
+                fBold.draw(RtsI18n.zhEn("尚未选中可展开的规划配方树", "No Planned Recipe Tree Selected"), x + 18, treeY + 18, pal.ink);
+                fSub.draw(fSub.trim(RtsI18n.zhEn("请先在「生产队列」或 NEI 栏添加目标物品，再点击上方「重扫并规划」展开多阶段依赖树。",
+                        "Add a target item in Queue or NEI first, then click Replan All above to view its multi-stage dependency tree."),
+                        w - 36), x + 18, treeY + 42, pal.muted);
             } else {
                 String filterSig = treeMissingOnly + "|" + collapsedTreePaths.hashCode() + "|" + collapsedTreePaths.size();
                 if (cachedFlatTreeRoot != activeTreePlan.rootTree || !filterSig.equals(cachedFlatTreeFilterSig)) {
@@ -2605,14 +2847,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     cachedFlatTree = TreeFilterPolicy.flattenTree(activeTreePlan.rootTree, collapsedTreePaths, treeMissingOnly);
                 }
                 List<TreeFilterPolicy.FlatNode> flat = cachedFlatTree;
-                fBold.draw(fBold.trim("依赖树：" + activeTreeName + " ×" + activeTreeCount + " · " + activeTreePlan.summary, w - 36),
+                fBold.draw(fBold.trim(RtsI18n.zhEn("依赖树：", "Recipe Tree: ") + activeTreeName + " ×" + activeTreeCount + " · " + activeTreePlan.summary, w - 36),
                         x + 16, treeY + 10, activeTreePlan.success ? pal.trmOk() : pal.trmDanger());
                 int listTop = treeY + 34;
                 if (!activeTreePlan.success && activeTreePlan.missing != null && !activeTreePlan.missing.isEmpty() && treeH >= 150) {
                     int barY = treeY + 30;
                     ui.drawRow(x + 12, barY, w - 24, 28, true, false);
                     RtsTrueTypeFont fTag = RtsTrueTypeFont.bold(11.0f);
-                    String hdr = "最终缺料汇总：";
+                    String hdr = RtsI18n.zhEn("最终缺料汇总：", "Missing Summary:");
                     fTag.draw(hdr, x + 20, barY + 7, pal.trmDanger());
                     int px = x + 22 + (int) Math.ceil(fTag.width(hdr));
                     for (int mi = 0; mi < activeTreePlan.missing.size(); mi++) {
@@ -2682,15 +2924,22 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
                     ui.drawRow(rxRow, ny, rwRow, cardH, isLeafBottleneck, hov);
 
-                    String status = isLeafBottleneck ? ("缺料 · " + node.statusNote)
-                            : (isPendingUpstream ? ("待合成 (缺底层原料) · " + node.statusNote)
-                            : (node.station != null ? node.station.displayName : (node.statusNote.isEmpty() ? "已有库存" : node.statusNote)));
+                    String status = isLeafBottleneck
+                            ? (RtsI18n.zhEn("缺料 · ", "Missing · ") + node.statusNote)
+                            : (isPendingUpstream
+                                    ? (RtsI18n.zhEn("待合成 (缺底层原料) · ", "Blocked by upstream · ") + node.statusNote)
+                                    : (node.station != null ? node.station.displayName
+                                            : (node.statusNote.isEmpty() ? RtsI18n.zhEn("已有库存", "In stock") : node.statusNote)));
                     String tone = isLeafBottleneck ? "err" : (isPendingUpstream ? "warn" : (node.craftedCount > 0 ? "accent" : "ok"));
-                    String chipTxt = isLeafBottleneck ? (stationMiss ? "缺机器" : "缺原料")
-                            : (isPendingUpstream ? "缺前置"
-                            : (fn.collapsed ? ("已折叠 (" + node.children.size() + ")")
-                            : (node.craftedCount > 0 ? ("合成 ×" + node.craftedCount) : ("库存 ×" + node.fromStockCount))));
-                    int chipW = ui.drawChip(this.fontRendererObj, x + 12 + rowW - 92, ny + 9, chipTxt, tone);
+                    String chipTxt = isLeafBottleneck
+                            ? (stationMiss ? RtsI18n.zhEn("缺机器", "No Machine") : RtsI18n.zhEn("缺原料", "Missing"))
+                            : (isPendingUpstream ? RtsI18n.zhEn("缺前置", "Upstream")
+                            : (fn.collapsed ? RtsI18n.zhEn("已折叠 (" + node.children.size() + ")", "Folded (" + node.children.size() + ")")
+                            : (node.craftedCount > 0 ? RtsI18n.zhEn("合成 ×" + node.craftedCount, "Craft ×" + node.craftedCount)
+                                    : RtsI18n.zhEn("库存 ×" + node.fromStockCount, "Stock ×" + node.fromStockCount))));
+                    int estChipW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(chipTxt)) + 16;
+                    int chipX = x + 12 + rowW - 8 - estChipW;
+                    int chipW = ui.drawChip(this.fontRendererObj, chipX, ny + 9, chipTxt, tone);
 
                     // Branch collapse/expand toggle [▾] / [▸] + ItemStack icon
                     int curX = rxRow + 8;
@@ -2718,7 +2967,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         curX += 28;
                     }
 
-                    int availTxt = Math.max(52, (x + 12 + rowW - 96) - curX);
+                    int availTxt = Math.max(52, (chipX - 8) - curX);
                     String label = (node.item != null ? node.item.displayName : "?") + " ×" + node.requiredCount;
                     fBold.draw(fBold.trim(label, availTxt), curX, ny + 5, isLeafBottleneck ? pal.trmDanger() : pal.ink);
                     fSub.draw(fSub.trim(status, availTxt), curX, ny + 22, pal.muted);
@@ -2747,14 +2996,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     ny += rowH;
                 }
                 if (treeMissingOnly && flat.size() == 1 && !activeTreePlan.rootTree.missing && ny + 28 <= treeY + treeH - 6) {
-                    fSub.draw("✓ 当前配方树无缺料分支（全部原料与前置工序均就绪，关闭「仅展开缺料分支」可查看完整树）",
+                    fSub.draw(fSub.trim(RtsI18n.zhEn("✓ 当前配方树无缺料分支（全部原料与前置工序均就绪，关闭「仅展开缺料分支」可查看完整树）",
+                            "✓ No missing branches in this recipe tree (disable 'Missing Only' to view the full tree)"), w - 36),
                             x + 18, ny + 6, pal.trmOk());
                 }
                 ui.drawThinScrollBar(x + w - 12, listTop, listH, tScroll, vis, flat.size());
             }
         } else if ("search".equals(craftSubTab)) {
             ui.drawTextInputWithIcon(inCraftSearch, x, by, w - 156, 32, RtsIcons.Icon.SEARCH);
-            ui.drawIconTextButton(x + w - 146, by, 146, 32, RtsIcons.Icon.STORAGE, "自动巡箱建索引", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 146, by, 146, 32, RtsIcons.Icon.STORAGE,
+                    RtsI18n.zhEn("自动巡箱建索引", "Index Chests"), "ghost", mx, my, new Runnable() {
                 @Override public void run() { showToast(cr.startStorageIndex(true).message); }
             }, null);
 
@@ -2791,21 +3042,28 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 ui.drawRow(x, ry, rowW, 42, false, false);
                 if (it.iconStack != null) LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, it.iconStack, x + 10, ry + 9);
                 fBold.draw(fBold.trim(it.displayName, Math.max(80, rowW - 240)), x + 44, ry + 7, pal.ink);
-                fSub.draw("当前库存：" + it.stock + " · " + (it.craftable ? "可自动合成" : (sq.isEmpty() ? "已索引库存" : "仅存储")), x + 44, ry + 24, pal.muted);
-                ui.drawIconTextButton(x + rowW - 170, ry + 7, 78, 28, RtsIcons.Icon.PLUS, "入队", "primary", mx, my, new Runnable() {
+                fSub.draw(RtsI18n.zhEn(
+                        "当前库存：" + it.stock + " · " + (it.craftable ? "可自动合成" : (sq.isEmpty() ? "已索引库存" : "仅存储")),
+                        "In Stock: " + it.stock + " · " + (it.craftable ? "Auto-Craftable" : (sq.isEmpty() ? "Indexed Stock" : "Stock Only"))),
+                        x + 44, ry + 24, pal.muted);
+                final boolean itFluid = it.key != null && (it.key.isFluid() || it.key.isSmelteryFluid());
+                ui.drawIconTextButton(x + rowW - 170, ry + 7, 78, 28, RtsIcons.Icon.PLUS,
+                        RtsI18n.zhEn("入队", "Queue"), "primary", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         if (isShiftKeyDown()) {
-                            int idx = cr.addToQueue(it.key, 1);
+                            int idx = cr.addToQueue(it.key, itFluid ? 1000 : 1);
                             lastSnapshotMs = 0L;
-                            showToast("已加入队列 #" + (idx + 1) + "：" + it.displayName);
+                            showToast(RtsI18n.zhEn("已加入队列 #" + (idx + 1) + "：" + it.displayName,
+                                    "Queued #" + (idx + 1) + ": " + it.displayName));
                         } else {
                             openQuantityPicker(it.key, it.iconStack, null);
                         }
                     }
                 }, null);
-                ui.drawIconTextButton(x + rowW - 84, ry + 7, 74, 28, RtsIcons.Icon.STORAGE, "提取", "ghost", mx, my, new Runnable() {
-                    @Override public void run() { showToast(cr.fetchFromStorage(it.key, 16).message); }
+                ui.drawIconTextButton(x + rowW - 84, ry + 7, 74, 28, RtsIcons.Icon.STORAGE,
+                        RtsI18n.zhEn("提取", "Fetch"), "ghost", mx, my, new Runnable() {
+                    @Override public void run() { showToast(cr.fetchFromStorage(it.key, itFluid ? 1000 : 16).message); }
                 }, null);
                 ry += rowStep;
             }
@@ -2813,12 +3071,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (hits.isEmpty()) {
                 ui.drawCard(x, listTop, w, 68, false);
                 fReg.draw(fReg.trim(sq.isEmpty()
-                        ? "当前无已索引仓储库存。请输入关键词搜索全量 GTNH 配方，或点击右上角「自动巡箱建索引」。"
-                        : "未找到匹配「" + sq + "」的物品或库存，请换个中英文关键词。", w - 36), x + 18, listTop + 24, pal.muted);
+                        ? RtsI18n.zhEn("当前无已索引仓储库存。请输入关键词搜索全量 GTNH 配方，或点击右上角「自动巡箱建索引」。",
+                                "No indexed storage items yet. Type a keyword to search all GTNH recipes, or click Index Chests.")
+                        : RtsI18n.zhEn("未找到匹配「" + sq + "」的物品或库存，请换个中英文关键词。",
+                                "No items or stock matching '" + sq + "'. Try another keyword."), w - 36), x + 18, listTop + 24, pal.muted);
             }
         } else {
             List<Map.Entry<String, String>> pinnedList = cachedPinnedList;
-            ui.drawIconTextButton(x + w - 140, by, 140, 32, RtsIcons.Icon.CLOSE, "清空钉选配方", "danger", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 140, by, 140, 32, RtsIcons.Icon.CLOSE,
+                    RtsI18n.zhEn("清空钉选配方", "Clear Pinned"), "danger", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     cr.clearPinnedRecipes();
@@ -2826,7 +3087,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     cachedPinnedList = Collections.emptyList();
                     cachedPinnedCount = 0;
                     lastSnapshotMs = 0L;
-                    showToast("已清空全部钉选配方并重规划");
+                    showToast(RtsI18n.zhEn("已清空全部钉选配方并重规划", "Cleared all pinned recipes & replanned"));
                 }
             }, null);
             int listTop = by + 44;
@@ -2847,7 +3108,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         cr.unpinRecipe(e.getKey());
                         lastSnapshotMs = 0L;
                         refreshSnapshotsIfNeeded(true);
-                        showToast("已取消钉选并重规划：" + e.getKey());
+                        showToast(RtsI18n.zhEn("已取消钉选并重规划：" + e.getKey(), "Unpinned & replanned: " + e.getKey()));
                     }
                 });
                 ry += rowStep;
@@ -2855,7 +3116,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, pScroll, vis, pinnedList.size());
             if (pinnedList.isEmpty()) {
                 ui.drawCard(x, listTop, w, 68, false);
-                fReg.draw("暂无 NEI 钉选配方。在 NEI 配方页点击 [R]/[S] 按钮即可锁定指定机器与配方。", x + 18, listTop + 25, pal.muted);
+                fReg.draw(fReg.trim(RtsI18n.zhEn("暂无 NEI 钉选配方。在 NEI 配方页点击 [R]/[S] 按钮即可锁定指定机器与配方。",
+                        "No pinned NEI recipes. Click [R]/[S] in an NEI recipe view to pin a specific machine & recipe."),
+                        w - 36), x + 18, listTop + 25, pal.muted);
             }
         }
     }
@@ -2869,10 +3132,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
 
-        fTitle.draw(fTitle.trim("蓝图库与 GTNH Planner", Math.max(120, w - 310)), x, y, pal.ink);
-        fSub.draw(fSub.trim("选区采集、材料清点、一键投射 3D 与产线导入", Math.max(120, w - 310)), x, y + 25, pal.muted);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn("蓝图库与 GTNH Planner", "Blueprints & GTNH Planner"), Math.max(120, w - 310)), x, y, pal.ink);
+        fSub.draw(fSub.trim(RtsI18n.zhEn("选区采集、材料清点、一键投射 3D 与产线导入",
+                "3D region capture, BOM check, 1-click 3D projection & Planner import"), Math.max(120, w - 310)), x, y + 25, pal.muted);
 
-        ui.drawIconTextButton(x + w - 296, y + 2, 146, 30, RtsIcons.Icon.CUBE_3D, "在 3D 中收集蓝图", "primary", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + w - 296, y + 2, 146, 30, RtsIcons.Icon.CUBE_3D,
+                RtsI18n.zhEn("在 3D 中收集蓝图", "Capture in 3D"), "primary", mx, my, new Runnable() {
             @Override
             public void run() {
                 Builder3DHud.setPendingBlueprintCapture(true);
@@ -2880,22 +3145,24 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS);
             }
         }, null);
-        ui.drawIconTextButton(x + w - 144, y + 2, 144, 30, RtsIcons.Icon.RESUME, "刷新蓝图/Planner", "ghost", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + w - 144, y + 2, 144, 30, RtsIcons.Icon.RESUME,
+                RtsI18n.zhEn("刷新蓝图/Planner", "Refresh All"), "ghost", mx, my, new Runnable() {
             @Override
             public void run() {
                 BlueprintPanel.reload();
                 RtsPlannerLinePanel.get().refreshNow();
                 lastSlowSnapshotMs = 0L;
                 refreshSnapshotsIfNeeded(true);
-                showToast("已刷新本地蓝图库 (" + cachedBpCount + ") 与 Planner 产线 (" + cachedPlannerCount + ")");
+                showToast(RtsI18n.zhEn("已刷新本地蓝图库 (" + cachedBpCount + ") 与 Planner 产线 (" + cachedPlannerCount + ")",
+                        "Refreshed Blueprints (" + cachedBpCount + ") & Planner lines (" + cachedPlannerCount + ")"));
             }
         }, null);
 
         int ty = y + 46;
         final String[] bpTabs = { "library", "planner" };
         String[] bpLabels = {
-                "蓝图库与材料清点 (" + cachedBpCount + ")",
-                "GTNH Planner 产线链 (" + cachedPlannerCount + ")"
+                RtsI18n.zhEn("蓝图库与材料清点 (" + cachedBpCount + ")", "Blueprint Library & BOM (" + cachedBpCount + ")"),
+                RtsI18n.zhEn("GTNH Planner 产线链 (" + cachedPlannerCount + ")", "GTNH Planner Lines (" + cachedPlannerCount + ")")
         };
         int bpIdx = "planner".equals(bpSubTab) ? 1 : 0;
         ui.drawTabs("bp_main_tabs", x, ty, w, 34, bpLabels, bpIdx, mx, my, new IntConsumer() {
@@ -2914,8 +3181,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
             // Left Card: Blueprint Search + Scrollable Library List
             ui.drawCard(x, by, leftW, bh, false);
             ui.drawTextInputWithIcon(inBpSearch, x + 12, by + 12, leftW - 92, 30, RtsIcons.Icon.SEARCH);
-            ui.drawIconTextButton(x + leftW - 74, by + 12, 62, 30, null, "目录", "ghost", mx, my, new Runnable() {
-                @Override public void run() { BlueprintPanel.openFolderForConsole(); showToast("已打开本地蓝图目录"); }
+            ui.drawIconTextButton(x + leftW - 74, by + 12, 62, 30, null,
+                    RtsI18n.zhEn("目录", "Folder"), "ghost", mx, my, new Runnable() {
+                @Override
+                public void run() {
+                    BlueprintPanel.openFolderForConsole();
+                    showToast(RtsI18n.zhEn("已打开本地蓝图目录", "Opened local blueprints folder"));
+                }
             }, null);
 
             String bq = inBpSearch.value.trim().toLowerCase(Locale.ROOT);
@@ -2957,10 +3229,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 boolean hov = mx >= x + 12 && mx < x + 12 + rowW && my >= ry && my < ry + 40;
                 ui.drawRow(x + 12, ry, rowW, 40, isSel, hov);
                 LiquidGlassRenderer.drawRoundedRect(x + 18, ry + 7, 26, 26, 7.0, isSel ? pal.accent : pal.trmChipNeutralBg());
-                RtsTrueTypeFont.bold(11.0f).drawCentered("蓝", x + 31, ry + 14, isSel ? pal.onAccent() : pal.ink);
+                RtsTrueTypeFont.bold(11.0f).drawCentered(RtsI18n.zhEn("蓝", "BP"), x + 31, ry + 14, isSel ? pal.onAccent() : pal.ink);
                 int nameMax = Math.max(50, rowW - 84);
                 fBold.draw(fBold.trim(bp.name, nameMax), x + 50, ry + 5, isSel ? pal.trmAccentText() : pal.ink);
-                fSub.draw(fSub.trim(bp.formatLabel + " · " + bp.sizeText + " · " + bp.blockCount + " 格", nameMax), x + 50, ry + 22, pal.muted);
+                fSub.draw(fSub.trim(bp.formatLabel + " · " + bp.sizeText + " · " + bp.blockCount + RtsI18n.zhEn(" 格", " blks"), nameMax), x + 50, ry + 22, pal.muted);
                 ui.addHit(x + 12, ry, Math.max(40, rowW - 34), 40, new Runnable() {
                     @Override
                     public void run() {
@@ -2974,14 +3246,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         BlueprintPanel.deleteBlueprintForConsole(bp.fileName);
                         lastSlowSnapshotMs = 0L;
                         refreshSnapshotsIfNeeded(true);
-                        showToast("已删除蓝图：" + bp.name);
+                        showToast(RtsI18n.zhEn("已删除蓝图：" + bp.name, "Deleted blueprint: " + bp.name));
                     }
                 });
                 ry += rowStep;
             }
             ui.drawThinScrollBar(x + leftW - 12, listY + 2, listH - 4, bScroll, vis, filtered.size());
             if (filtered.isEmpty()) {
-                List<String> emptyLines = fSub.wrap("暂无本地蓝图。点击右上角「在 3D 中收集蓝图」框选现有建筑，或放入 .nbt / .schematic 文件。",
+                List<String> emptyLines = fSub.wrap(
+                        RtsI18n.zhEn("暂无本地蓝图。点击右上角「在 3D 中收集蓝图」框选现有建筑，或放入 .nbt / .schematic 文件。",
+                                "No local blueprints found. Click Capture in 3D above to copy a structure, or drop .nbt / .schematic files into the folder."),
                         Math.max(80, leftW - 40), 3);
                 int boxH = Math.max(48, 16 + emptyLines.size() * 15);
                 ui.drawRow(x + 12, listY, leftW - 24, boxH, false, false);
@@ -2999,8 +3273,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 int fmtW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(selBp.formatLabel)) + 16;
                 fBold.draw(fBold.trim(selBp.name, Math.max(60, rightW - 36 - fmtW)), rightX + 16, by + 12, pal.ink);
                 ui.drawChip(this.fontRendererObj, rightX + rightW - 16 - fmtW, by + 10, selBp.formatLabel, "accent");
-                fSub.draw(fSub.trim("尺寸 " + selBp.sizeText + " · 共 " + selBp.blockCount + " 方块 · 当前旋转 "
-                        + (BlueprintPanel.getYRotationSteps() * 90) + "°", Math.max(80, rightW - 32)), rightX + 16, by + 31, pal.muted);
+                int rotDeg = BlueprintPanel.getYRotationSteps() * 90;
+                fSub.draw(fSub.trim(RtsI18n.zhEn(
+                        "尺寸 " + selBp.sizeText + " · 共 " + selBp.blockCount + " 方块 · 当前旋转 " + rotDeg + "°",
+                        "Size " + selBp.sizeText + " · " + selBp.blockCount + " blocks · Rotation " + rotDeg + "°"),
+                        Math.max(80, rightW - 32)), rightX + 16, by + 31, pal.muted);
 
                 int abY = by + 50;
                 int btnAvail = Math.max(180, rightW - 32);
@@ -3009,50 +3286,60 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     int b1 = 84;
                     int b2 = (btnAvail - b1 - 12) * 56 / 100;
                     int b3 = btnAvail - b1 - 12 - b2;
-                    ui.drawIconTextButton(rightX + 16, abY, b1, 28, RtsIcons.Icon.RESUME, "旋转 90°", "ghost", mx, my, new Runnable() {
+                    ui.drawIconTextButton(rightX + 16, abY, b1, 28, RtsIcons.Icon.RESUME,
+                            RtsI18n.zhEn("旋转 90°", "Rot 90°"), "ghost", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             BlueprintPanel.selectBlueprintForConsole(selBp.fileName);
                             BlueprintPanel.rotateSelectedY90();
-                            showToast("蓝图已旋转至 " + (BlueprintPanel.getYRotationSteps() * 90) + "°");
+                            int deg = BlueprintPanel.getYRotationSteps() * 90;
+                            showToast(RtsI18n.zhEn("蓝图已旋转至 " + deg + "°", "Rotated blueprint to " + deg + "°"));
                         }
                     }, null);
-                    ui.drawIconTextButton(rightX + 16 + b1 + 6, abY, b2, 28, RtsIcons.Icon.CUBE_3D, "一键投射至 3D 建造", "primary", mx, my, new Runnable() {
+                    ui.drawIconTextButton(rightX + 16 + b1 + 6, abY, b2, 28, RtsIcons.Icon.CUBE_3D,
+                            RtsI18n.zhEn("一键投射至 3D 建造", "Project in 3D"), "primary", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             BlueprintPanel.selectBlueprintForConsole(selBp.fileName);
                             openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS);
                         }
                     }, null);
-                    ui.drawIconTextButton(rightX + 16 + b1 + 6 + b2 + 6, abY, b3, 28, RtsIcons.Icon.AI_SPARK, "准星多方块全息", "ghost", mx, my, new Runnable() {
+                    ui.drawIconTextButton(rightX + 16 + b1 + 6 + b2 + 6, abY, b3, 28, RtsIcons.Icon.AI_SPARK,
+                            RtsI18n.zhEn("准星多方块全息", "Holo Build"), "ghost", mx, my, new Runnable() {
                         @Override public void run() { showToast(RtsUiApi.projection().startStructureLibAutoBuildLookedBlock(64).message); }
                     }, null);
                     matHeaderY = by + 86;
                 } else {
                     int b1 = (btnAvail - 6) * 38 / 100;
                     int b2 = btnAvail - 6 - b1;
-                    ui.drawIconTextButton(rightX + 16, abY, b1, 28, RtsIcons.Icon.RESUME, "旋转 90°", "ghost", mx, my, new Runnable() {
+                    ui.drawIconTextButton(rightX + 16, abY, b1, 28, RtsIcons.Icon.RESUME,
+                            RtsI18n.zhEn("旋转 90°", "Rot 90°"), "ghost", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             BlueprintPanel.selectBlueprintForConsole(selBp.fileName);
                             BlueprintPanel.rotateSelectedY90();
-                            showToast("蓝图已旋转至 " + (BlueprintPanel.getYRotationSteps() * 90) + "°");
+                            int deg = BlueprintPanel.getYRotationSteps() * 90;
+                            showToast(RtsI18n.zhEn("蓝图已旋转至 " + deg + "°", "Rotated blueprint to " + deg + "°"));
                         }
                     }, null);
-                    ui.drawIconTextButton(rightX + 16 + b1 + 6, abY, b2, 28, RtsIcons.Icon.CUBE_3D, "投射至 3D 建造", "primary", mx, my, new Runnable() {
+                    ui.drawIconTextButton(rightX + 16 + b1 + 6, abY, b2, 28, RtsIcons.Icon.CUBE_3D,
+                            RtsI18n.zhEn("投射至 3D 建造", "Project 3D"), "primary", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             BlueprintPanel.selectBlueprintForConsole(selBp.fileName);
                             openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS);
                         }
                     }, null);
-                    ui.drawIconTextButton(rightX + 16, abY + 34, btnAvail, 28, RtsIcons.Icon.AI_SPARK, "准星多方块全息", "ghost", mx, my, new Runnable() {
+                    ui.drawIconTextButton(rightX + 16, abY + 34, btnAvail, 28, RtsIcons.Icon.AI_SPARK,
+                            RtsI18n.zhEn("准星多方块全息", "Target Multiblock Holo-Build"), "ghost", mx, my, new Runnable() {
                         @Override public void run() { showToast(RtsUiApi.projection().startStructureLibAutoBuildLookedBlock(64).message); }
                     }, null);
                     matHeaderY = by + 120;
                 }
 
-                fSub.draw(fSub.trim("材料清点清单 (BlueprintMaterialInspector · 所需方块数)：", Math.max(80, rightW - 32)), rightX + 16, matHeaderY, pal.muted);
+                fSub.draw(fSub.trim(RtsI18n.zhEn("材料清点清单 (BlueprintMaterialInspector · 所需方块数)：",
+                        "Bill of Materials (BlueprintMaterialInspector · Required Blocks):"), Math.max(80, rightW - 32)),
+                        rightX + 16, matHeaderY, pal.muted);
                 if (cachedBpMatsSrc != selBp) {
                     cachedBpMatsSrc = selBp;
                     cachedSelectedBpMats = new ArrayList<>(selBp.requiredItems.entrySet());
@@ -3069,7 +3356,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     Map.Entry<ResourceLocation, Integer> me = mats.get(i);
                     String displayMat = resolveResourceDisplayName(me.getKey());
                     int need = me.getValue() != null ? me.getValue().intValue() : 0;
-                    String needTxt = "需 " + need;
+                    String needTxt = RtsI18n.zhEn("需 " + need, "Need " + need);
                     int needW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(needTxt)) + 16;
                     ui.drawRow(rightX + 14, myPos, mRowW, 30, false, false);
                     fReg.draw(fReg.trim(displayMat, Math.max(50, mRowW - 24 - needW)), rightX + 22, myPos + 7, pal.ink);
@@ -3078,12 +3365,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
                 ui.drawThinScrollBar(rightX + rightW - 12, mListY + 2, mListH - 4, mScroll, mVis, mats.size());
                 if (mats.isEmpty()) {
-                    fSub.draw(fSub.trim(selBp.error.isEmpty() ? "该蓝图无方块材料明细。" : ("解析提示：" + selBp.error), Math.max(80, rightW - 32)),
+                    fSub.draw(fSub.trim(selBp.error.isEmpty()
+                            ? RtsI18n.zhEn("该蓝图无方块材料明细。", "No block material entries in this blueprint.")
+                            : RtsI18n.zhEn("解析提示：" + selBp.error, "Parse note: " + selBp.error), Math.max(80, rightW - 32)),
                             rightX + 16, mListY + 10, pal.muted);
                 }
             } else {
-                fBold.draw(fBold.trim("3D 蓝图摆放与 StructureLib 全息多方块", rightW - 32), rightX + 16, by + 18, pal.ink);
-                List<String> descLines = fSub.wrap("在左侧选择蓝图查看材料清点，或直接对准任意 GT 多方块控制器启动全息自动建造。", Math.max(80, rightW - 32), 3);
+                fBold.draw(fBold.trim(RtsI18n.zhEn("3D 蓝图摆放与 StructureLib 全息多方块",
+                        "3D Blueprint Placement & StructureLib Multiblocks"), rightW - 32), rightX + 16, by + 18, pal.ink);
+                List<String> descLines = fSub.wrap(
+                        RtsI18n.zhEn("在左侧选择蓝图查看材料清点，或直接对准任意 GT 多方块控制器启动全息自动建造。",
+                                "Select a blueprint on the left to inspect its BOM, or look at any GT multiblock controller to auto-build via StructureLib."),
+                        Math.max(80, rightW - 32), 3);
                 int dy = by + 42;
                 for (String ln : descLines) {
                     fSub.draw(ln, rightX + 16, dy, pal.muted);
@@ -3092,10 +3385,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 int btnTop = Math.max(by + 78, dy + 10);
                 int b1w = Math.min(186, Math.max(110, (rightW - 40) / 2));
                 int b2w = Math.min(154, Math.max(100, rightW - 40 - b1w));
-                ui.drawIconTextButton(rightX + 16, btnTop, b1w, 32, RtsIcons.Icon.AI_SPARK, "对准星多方块自动建造", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(rightX + 16, btnTop, b1w, 32, RtsIcons.Icon.AI_SPARK,
+                        RtsI18n.zhEn("对准星多方块自动建造", "Auto-Build Multiblock"), "primary", mx, my, new Runnable() {
                     @Override public void run() { showToast(RtsUiApi.projection().startStructureLibAutoBuildLookedBlock(64).message); }
                 }, null);
-                ui.drawIconTextButton(rightX + 24 + b1w, btnTop, b2w, 32, RtsIcons.Icon.BLUEPRINTS, "打开 3D 蓝图面板", "ghost", mx, my, new Runnable() {
+                ui.drawIconTextButton(rightX + 24 + b1w, btnTop, b2w, 32, RtsIcons.Icon.BLUEPRINTS,
+                        RtsI18n.zhEn("打开 3D 蓝图面板", "3D Blueprints"), "ghost", mx, my, new Runnable() {
                     @Override public void run() { openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS); }
                 }, null);
             }
@@ -3106,8 +3401,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
             ui.drawCard(x, by, w, bh, false);
             if (!GtnhPlannerCompat.isLoaded()) {
-                fBold.draw(fBold.trim("未检测到 GTNH Planner 模组", Math.max(100, w - 36)), x + 18, by + 20, pal.ink);
-                List<String> lines = fSub.wrap("安装 gtnhplanner (0.2.0+) 后可在此自动读取已规划产线链，并一键将缺机加入生产队列或投射到 3D 空间。",
+                fBold.draw(fBold.trim(RtsI18n.zhEn("未检测到 GTNH Planner 模组", "GTNH Planner Mod Not Detected"), Math.max(100, w - 36)), x + 18, by + 20, pal.ink);
+                List<String> lines = fSub.wrap(
+                        RtsI18n.zhEn("安装 gtnhplanner (0.2.0+) 后可在此自动读取已规划产线链，并一键将缺机加入生产队列或投射到 3D 空间。",
+                                "Install gtnhplanner (0.2.0+) to import planned production lines, queue missing machines, or project them in 3D."),
                         Math.max(120, w - 36), 3);
                 int dy = by + 46;
                 for (String ln : lines) {
@@ -3115,15 +3412,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     dy += 16;
                 }
             } else if (cachedPlannerNames.isEmpty() || cachedPlannerSnap == null) {
-                fBold.draw(fBold.trim("尚未读取到打开的 GTNH Planner 产线方案", Math.max(100, w - 36)), x + 18, by + 20, pal.ink);
-                List<String> lines = fSub.wrap("请先在 GTNH Planner 内打开或保存任意产线图，然后点击右上角「刷新蓝图/Planner」。",
+                fBold.draw(fBold.trim(RtsI18n.zhEn("尚未读取到打开的 GTNH Planner 产线方案", "No GTNH Planner Production Lines Loaded"), Math.max(100, w - 36)), x + 18, by + 20, pal.ink);
+                List<String> lines = fSub.wrap(
+                        RtsI18n.zhEn("请先在 GTNH Planner 内打开或保存任意产线图，然后点击右上角「刷新蓝图/Planner」。",
+                                "Open or save a production line in GTNH Planner first, then click Refresh All above."),
                         Math.max(120, w - 36), 3);
                 int dy = by + 46;
                 for (String ln : lines) {
                     fSub.draw(ln, x + 18, dy, pal.muted);
                     dy += 16;
                 }
-                ui.drawIconTextButton(x + 18, Math.max(by + 80, dy + 10), Math.min(186, w - 36), 32, RtsIcons.Icon.LINES, "在 3D 中打开 Planner", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(x + 18, Math.max(by + 80, dy + 10), Math.min(186, w - 36), 32, RtsIcons.Icon.LINES,
+                        RtsI18n.zhEn("在 3D 中打开 Planner", "Open Planner in 3D"), "primary", mx, my, new Runnable() {
                     @Override public void run() { RtsPlannerLinePanel.get().refreshNow(); openBuilderScreen(UnifiedCommandDock.DockTab.PLANNER); }
                 }, null);
             } else {
@@ -3141,7 +3441,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         cachedPlannerSnap = GtnhPlannerCompat.readProductionLine(idx);
                     }
                 });
-                ui.drawIconTextButton(addBtnX, by + 14, btnAddW, 30, RtsIcons.Icon.PLUS, "全部机器加队列", "ghost", mx, my, new Runnable() {
+                ui.drawIconTextButton(addBtnX, by + 14, btnAddW, 30, RtsIcons.Icon.PLUS,
+                        RtsI18n.zhEn("全部机器加队列", "Queue Machines"), "ghost", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         int added = 0;
@@ -3154,15 +3455,19 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             }
                         }
                         lastSnapshotMs = 0L;
-                        showToast("已将 Planner 产线中的 " + added + " 种机器加入生产队列");
+                        showToast(RtsI18n.zhEn("已将 Planner 产线中的 " + added + " 种机器加入生产队列",
+                                "Queued " + added + " machine types from Planner line"));
                     }
                 }, null);
-                ui.drawIconTextButton(projBtnX, by + 14, btnProjW, 30, RtsIcons.Icon.CUBE_3D, "一键投射产线机器", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(projBtnX, by + 14, btnProjW, 30, RtsIcons.Icon.CUBE_3D,
+                        RtsI18n.zhEn("一键投射产线机器", "Project Line 3D"), "primary", mx, my, new Runnable() {
                     @Override public void run() { RtsPlannerLinePanel.get().refreshNow(); openBuilderScreen(UnifiedCommandDock.DockTab.PLANNER); }
                 }, null);
 
                 List<GtnhPlannerCompat.PlannedMachine> machines = cachedPlannerSnap.aggregatedMachines;
-                fSub.draw(fSub.trim("产线「" + cachedPlannerSnap.planName + "」 · 共 " + machines.size() + " 类设备 / " + cachedPlannerSnap.totalMachineCount + " 台机器",
+                fSub.draw(fSub.trim(RtsI18n.zhEn(
+                        "产线「" + cachedPlannerSnap.planName + "」 · 共 " + machines.size() + " 类设备 / " + cachedPlannerSnap.totalMachineCount + " 台机器",
+                        "Line '" + cachedPlannerSnap.planName + "' · " + machines.size() + " machine types / " + cachedPlannerSnap.totalMachineCount + " total machines"),
                         Math.max(100, w - 32)), x + 16, by + 52, pal.muted);
 
                 int mY = by + 72;
@@ -3178,20 +3483,25 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     ui.drawRow(x + 16, ry, rowW, 36, false, hov);
                     if (pm.machineStack != null) LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, pm.machineStack, x + 22, ry + 6);
                     int btnX = x + 16 + rowW - 82;
-                    String needTxt = "需 ×" + pm.requiredCount;
+                    String needTxt = RtsI18n.zhEn("需 ×" + pm.requiredCount, "Need ×" + pm.requiredCount);
                     int chipW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(needTxt)) + 16;
                     int chipX = btnX - 8 - chipW;
                     int textMaxW = Math.max(60, chipX - (x + 48) - 8);
-                    fBold.draw(fBold.trim(pm.displayName + (pm.multiblock ? " [多方块]" : ""), textMaxW), x + 48, ry + 5, pal.ink);
-                    fSub.draw(fSub.trim("等级 " + (pm.tier.isEmpty() ? "-" : pm.tier) + (pm.circuitNumber > 0 ? (" · 电路 #" + pm.circuitNumber) : ""), textMaxW), x + 48, ry + 20, pal.muted);
+                    fBold.draw(fBold.trim(pm.displayName + (pm.multiblock ? RtsI18n.zhEn(" [多方块]", " [Multiblock]") : ""), textMaxW), x + 48, ry + 5, pal.ink);
+                    fSub.draw(fSub.trim(RtsI18n.zhEn(
+                            "等级 " + (pm.tier.isEmpty() ? "-" : pm.tier) + (pm.circuitNumber > 0 ? (" · 电路 #" + pm.circuitNumber) : ""),
+                            "Tier " + (pm.tier.isEmpty() ? "-" : pm.tier) + (pm.circuitNumber > 0 ? (" · Circuit #" + pm.circuitNumber) : "")),
+                            textMaxW), x + 48, ry + 20, pal.muted);
                     ui.drawChip(this.fontRendererObj, chipX, ry + 7, needTxt, "accent");
-                    ui.drawIconTextButton(btnX, ry + 5, 74, 26, RtsIcons.Icon.PLUS, "入队", "ghost", mx, my, new Runnable() {
+                    ui.drawIconTextButton(btnX, ry + 5, 74, 26, RtsIcons.Icon.PLUS,
+                            RtsI18n.zhEn("入队", "Queue"), "ghost", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             if (pm.itemKey != null) {
                                 RtsUiApi.crafting().addToQueue(pm.itemKey, pm.requiredCount);
                                 lastSnapshotMs = 0L;
-                                showToast("已入队：" + pm.displayName + " ×" + pm.requiredCount);
+                                showToast(RtsI18n.zhEn("已入队：" + pm.displayName + " ×" + pm.requiredCount,
+                                        "Queued: " + pm.displayName + " ×" + pm.requiredCount));
                             }
                         }
                     }, null);
@@ -3200,7 +3510,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 ui.drawThinScrollBar(x + w - 14, mY + 2, mH - 4, pScroll, vis, machines.size());
                 if (machines.isEmpty()) {
                     ui.drawRow(x + 16, mY, w - 32, 46, false, false);
-                    fSub.draw(fSub.trim("当前 Planner 产线方案暂未汇总出机器清单，请在 GTNH Planner 内确认节点后刷新。", Math.max(100, w - 52)),
+                    fSub.draw(fSub.trim(RtsI18n.zhEn("当前 Planner 产线方案暂未汇总出机器清单，请在 GTNH Planner 内确认节点后刷新。",
+                            "No machines aggregated for this Planner line yet. Confirm nodes in GTNH Planner and refresh."),
+                            Math.max(100, w - 52)),
                             x + 26, mY + 15, pal.muted);
                 }
             }
@@ -3218,24 +3530,41 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        fTitle.draw(fTitle.trim("站点与箱子读取名单 · StorageUiApi", Math.max(120, w - 332)), x, y, pal.ink);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn("站点与箱子读取名单 · StorageUiApi", "Stations & Storage Access · StorageUiApi"),
+                Math.max(120, w - 332)), x, y, pal.ink);
         int readableBoxCnt = cachedGlobalStatus != null ? cachedGlobalStatus.readableStorageCount : cfg.readableStorageCount;
-        String stSub = "模式：" + formatStorageFilterMode(cfg.mode) + " · 半径 " + cfg.horizontalRadius + "m · 可读箱子 " + readableBoxCnt + " 个";
-        ui.drawIconTextButton(x + w - 318, y + 2, 106, 28, RtsIcons.Icon.PLUS, "准星加白", "primary", mx, my, new Runnable() {
+        String stSub = RtsI18n.zhEn(
+                "模式：" + formatStorageFilterMode(cfg.mode) + " · 半径 " + cfg.horizontalRadius + "m · 可读箱子 " + readableBoxCnt + " 个",
+                "Mode: " + formatStorageFilterMode(cfg.mode) + " · Radius " + cfg.horizontalRadius + "m · Readable Chests: " + readableBoxCnt);
+        ui.drawIconTextButton(x + w - 318, y + 2, 106, 28, RtsIcons.Icon.PLUS,
+                RtsI18n.zhEn("准星加白", "Whitelist"), "primary", mx, my, new Runnable() {
             @Override public void run() { showToast(st.toggleLookedBlockWhitelist().message); lastSnapshotMs = 0L; }
         }, null);
-        ui.drawIconTextButton(x + w - 206, y + 2, 106, 28, RtsIcons.Icon.CLOSE, "准星加黑", "danger", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + w - 206, y + 2, 106, 28, RtsIcons.Icon.CLOSE,
+                RtsI18n.zhEn("准星加黑", "Blacklist"), "danger", mx, my, new Runnable() {
             @Override public void run() { showToast(st.toggleLookedBlockBlacklist().message); lastSnapshotMs = 0L; }
         }, null);
-        ui.drawIconTextButton(x + w - 94, y + 2, 94, 28, RtsIcons.Icon.RESUME, "重扫站点", "ghost", mx, my, new Runnable() {
-            @Override public void run() { int n = RtsUiApi.crafting().scanStationsAroundPlayer(); refreshStationsSnapshot(); showToast("已扫描周边站点：发现 " + n + " 个"); lastSnapshotMs = 0L; }
+        ui.drawIconTextButton(x + w - 94, y + 2, 94, 28, RtsIcons.Icon.RESUME,
+                RtsI18n.zhEn("重扫站点", "Rescan"), "ghost", mx, my, new Runnable() {
+            @Override
+            public void run() {
+                int n = RtsUiApi.crafting().scanStationsAroundPlayer();
+                refreshStationsSnapshot();
+                showToast(RtsI18n.zhEn("已扫描周边站点：发现 " + n + " 个", "Scanned nearby stations: " + n + " found"));
+                lastSnapshotMs = 0L;
+            }
         }, null);
         fSub.draw(fSub.trim(stSub, Math.max(100, w - 328)), x, y + 25, pal.muted);
 
         int ty = y + 48;
         final String[] storageTabs = { "filter", "stations", "lists", "diag" };
         int stCnt = cachedGlobalStatus != null ? cachedGlobalStatus.stationCount : 0;
-        String[] storageLabels = { "读取范围与策略", "基地站点 (" + stCnt + ")", "白/黑/被动名单与 3D 区域", "权限诊断" };
+        String[] storageLabels = {
+                RtsI18n.zhEn("读取范围与策略", "Range & Policy"),
+                RtsI18n.zhEn("基地站点 (" + stCnt + ")", "Stations (" + stCnt + ")"),
+                RtsI18n.zhEn("白/黑/被动名单与 3D 区域", "Access Lists & 3D Regions"),
+                RtsI18n.zhEn("权限诊断", "Diagnostics")
+        };
         int stIdx = "stations".equals(storageSubTab) ? 1 : ("lists".equals(storageSubTab) ? 2 : ("diag".equals(storageSubTab) ? 3 : 0));
         ui.drawTabs("storage_tabs", x, ty, w, 34, storageLabels, stIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { storageSubTab = storageTabs[idx]; stageScroll = 0; }
@@ -3244,7 +3573,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int by = ty + 44;
         if ("filter".equals(storageSubTab)) {
             ui.drawCard(x, by, w, 260, false);
-            fBold.draw("扫描范围模式（白名单 / 黑名单长方体保护生效）", x + 16, by + 16, pal.ink);
+            fBold.draw(RtsI18n.zhEn("扫描范围模式（白名单 / 黑名单长方体保护生效）",
+                    "Storage Scan Policy (Whitelist / Blacklist 3D regions active)"), x + 16, by + 16, pal.ink);
             final StorageAccessConfig.StorageFilterMode[] modes = StorageAccessConfig.StorageFilterMode.values();
             String[] modeLabels = new String[modes.length];
             int activeModeIdx = 0;
@@ -3257,27 +3587,39 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 public void accept(int idx) {
                     st.setFilterMode(modes[idx]);
                     lastSnapshotMs = 0L;
-                    showToast("已切换模式：" + formatStorageFilterMode(modes[idx]));
+                    showToast(RtsI18n.zhEn("已切换模式：" + formatStorageFilterMode(modes[idx]),
+                            "Mode switched: " + formatStorageFilterMode(modes[idx])));
                 }
             });
-            fReg.draw("动态以玩家为中心限制读取半径：" + cfg.horizontalRadius + " 格", x + 16, by + 94, pal.ink);
+            fReg.draw(RtsI18n.zhEn("动态以玩家为中心限制读取半径：" + cfg.horizontalRadius + " 格",
+                    "Player-centered horizontal storage scan radius: " + cfg.horizontalRadius + " blocks"),
+                    x + 16, by + 94, pal.ink);
             ui.drawSlider("st_dist", x + 16, by + 114, 320, 4, 256, cfg.horizontalRadius, new java.util.function.DoubleConsumer() {
                 @Override public void accept(double v) { st.setHorizontalRadius((int) Math.round(v)); lastSnapshotMs = 0L; }
             });
-            fReg.draw("白名单模式下仍允许 AE2 无线终端直连", x + 16, by + 150, pal.ink);
-            ui.drawSwitch("st_ae2_wl", x + 310, by + 146, cfg.allowAe2InWhitelistMode, new Runnable() {
+            String ae2WlText = RtsI18n.zhEn("白名单模式下仍允许 AE2 无线终端直连", "Allow AE2 Wireless in Whitelist mode");
+            fReg.draw(ae2WlText, x + 16, by + 150, pal.ink);
+            int swX = Math.max(x + 310, x + 28 + (int) Math.ceil(fReg.width(ae2WlText)));
+            ui.drawSwitch("st_ae2_wl", swX, by + 146, cfg.allowAe2InWhitelistMode, new Runnable() {
                 @Override public void run() { st.setAllowAe2InWhitelistMode(!cfg.allowAe2InWhitelistMode); lastSnapshotMs = 0L; }
             });
 
-            ui.drawIconTextButton(x + 16, by + 196, 174, 34, RtsIcons.Icon.CHECK, "准星方块切换白名单", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 16, by + 196, 174, 34, RtsIcons.Icon.CHECK,
+                    RtsI18n.zhEn("准星方块切换白名单", "Toggle Target Whitelist"), "primary", mx, my, new Runnable() {
                 @Override public void run() { lastSnapshotMs = 0L; showToast(st.toggleLookedBlockWhitelist().message); }
             }, null);
-            ui.drawIconTextButton(x + 202, by + 196, 174, 34, RtsIcons.Icon.CLOSE, "准星方块切换黑名单", "danger", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 202, by + 196, 174, 34, RtsIcons.Icon.CLOSE,
+                    RtsI18n.zhEn("准星方块切换黑名单", "Toggle Target Blacklist"), "danger", mx, my, new Runnable() {
                 @Override public void run() { lastSnapshotMs = 0L; showToast(st.toggleLookedBlockBlacklist().message); }
             }, null);
         } else if ("stations".equals(storageSubTab)) {
             final String[] stKeys = { "ALL", "GT_SINGLEBLOCK", "GT_MULTIBLOCK", "STORAGE" };
-            String[] stLbls = { "全部站点", "格雷单机", "多方块", "存储/AE2" };
+            String[] stLbls = {
+                    RtsI18n.zhEn("全部站点", "All"),
+                    RtsI18n.zhEn("格雷单机", "GT Single"),
+                    RtsI18n.zhEn("多方块", "Multiblock"),
+                    RtsI18n.zhEn("存储/AE2", "Storage/AE2")
+            };
             int stFIdx = "GT_SINGLEBLOCK".equals(stationTypeFilter) ? 1
                     : ("GT_MULTIBLOCK".equals(stationTypeFilter) ? 2 : ("STORAGE".equals(stationTypeFilter) ? 3 : 0));
             ui.drawSegmentControl("station_type_filter", x, by, Math.min(420, w), 30, stLbls, null, stFIdx, mx, my, new IntConsumer() {
@@ -3310,16 +3652,22 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 final CraftingUiApi.StationSnapshot s = stations.get(i);
                 boolean isVirtualAe2 = com.gtnhrts.world.WorldStation.AE2_WIRELESS_POS.equals(s.pos) || s.pos.y < -500;
                 ui.drawRow(x, ry, rowW, 38, false, false);
-                fBold.draw(fBold.trim(s.displayName + (isVirtualAe2 ? " (无线直连)" : (" (" + Math.round(s.distanceBlocks) + "m)")), Math.max(80, rowW - 210)), x + 14, ry + 5, pal.ink);
+                fBold.draw(fBold.trim(s.displayName + (isVirtualAe2 ? RtsI18n.zhEn(" (无线直连)", " (Wireless)") : (" (" + Math.round(s.distanceBlocks) + "m)")),
+                        Math.max(80, rowW - 210)), x + 14, ry + 5, pal.ink);
                 String stTypeLbl = formatStationType(s.type);
-                fSub.draw(fSub.trim((isVirtualAe2 ? "虚拟无线网络 · 类型 " : ("坐标 " + s.pos + " · 类型 ")) + stTypeLbl, Math.max(80, rowW - 196)), x + 14, ry + 21, pal.muted);
+                fSub.draw(fSub.trim((isVirtualAe2
+                                ? RtsI18n.zhEn("虚拟无线网络 · 类型 ", "Virtual Wireless Network · Type: ")
+                                : RtsI18n.zhEn("坐标 " + s.pos + " · 类型 ", "Pos " + s.pos + " · Type: ")) + stTypeLbl,
+                        Math.max(80, rowW - 196)), x + 14, ry + 21, pal.muted);
                 if (isVirtualAe2) {
-                    ui.drawChip(this.fontRendererObj, x + rowW - 86, ry + 8, "无线直连", "ok");
+                    ui.drawChip(this.fontRendererObj, x + rowW - 86, ry + 8, RtsI18n.zhEn("无线直连", "Wireless"), "ok");
                 } else {
-                    ui.drawIconTextButton(x + rowW - 170, ry + 5, 76, 28, RtsIcons.Icon.WORLD, "寻路", "ghost", mx, my, new Runnable() {
+                    ui.drawIconTextButton(x + rowW - 170, ry + 5, 76, 28, RtsIcons.Icon.WORLD,
+                            RtsI18n.zhEn("寻路", "Walk"), "ghost", mx, my, new Runnable() {
                         @Override public void run() { showToast(RtsUiApi.crafting().walkToStation(s.pos).message); }
                     }, null);
-                    ui.drawIconTextButton(x + rowW - 86, ry + 5, 76, 28, RtsIcons.Icon.BOLT, "清机", "ghost", mx, my, new Runnable() {
+                    ui.drawIconTextButton(x + rowW - 86, ry + 5, 76, 28, RtsIcons.Icon.BOLT,
+                            RtsI18n.zhEn("清机", "Clean"), "ghost", mx, my, new Runnable() {
                         @Override public void run() { showToast(RtsUiApi.crafting().cleanupMachine(s.pos).message); }
                     }, null);
                 }
@@ -3328,12 +3676,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, sScroll, vis, stations.size());
             if (stations.isEmpty()) {
                 ui.drawCard(x, listTop, w, 68, false);
-                fReg.draw("暂无匹配站点。请点击右上角「重扫站点」扫描周边机器与箱子。", x + 16, listTop + 24, pal.muted);
+                fReg.draw(fReg.trim(RtsI18n.zhEn("暂无匹配站点。请点击右上角「重扫站点」扫描周边机器与箱子。",
+                        "No matching stations. Click Rescan above to scan nearby machines and chests."), w - 32),
+                        x + 16, listTop + 24, pal.muted);
             }
         } else if ("lists".equals(storageSubTab)) {
             ui.drawCard(x, by, w, 102, true);
             final String[] regKeys = { "whitelist", "blacklist", "passive" };
-            String[] regLabels = { "白名单大区", "黑名单屏蔽区", "被动产线保护区" };
+            String[] regLabels = {
+                    RtsI18n.zhEn("白名单大区", "Whitelist Zone"),
+                    RtsI18n.zhEn("黑名单屏蔽区", "Blacklist Zone"),
+                    RtsI18n.zhEn("被动产线保护区", "Passive Line Zone")
+            };
             int regIdx = "blacklist".equals(regKind) ? 1 : ("passive".equals(regKind) ? 2 : 0);
             int dropW = w < 580 ? 128 : 148;
             int draw3dW = w < 580 ? 148 : 176;
@@ -3343,7 +3697,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             });
             ui.drawTextInput(this.fontRendererObj, inRegLabel, x + 14 + dropW + 8, by + 11, lblW, 32);
             ui.drawIconTextButton(x + w - 14 - draw3dW, by + 11, draw3dW, 32, RtsIcons.Icon.CUBE_3D,
-                    w < 580 ? "3D 划定区域" : "+ 在 3D 中划定区域", "primary", mx, my, new Runnable() {
+                    w < 580 ? RtsI18n.zhEn("3D 划定区域", "Draw in 3D") : RtsI18n.zhEn("+ 在 3D 中划定区域", "+ Draw Region in 3D"),
+                    "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     RegionDrawDraft.TargetKind tk = "blacklist".equals(regKind)
@@ -3353,8 +3708,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             : RegionDrawDraft.TargetKind.STORAGE_WHITELIST);
                     String lbl = inRegLabel.value.trim();
                     if (lbl.isEmpty()) {
-                        lbl = "blacklist".equals(regKind) ? "黑名单屏蔽区"
-                                : ("passive".equals(regKind) ? "被动产线保护区" : "白名单大区");
+                        lbl = "blacklist".equals(regKind)
+                                ? RtsI18n.zhEn("黑名单屏蔽区", "Blacklist Zone")
+                                : ("passive".equals(regKind)
+                                        ? RtsI18n.zhEn("被动产线保护区", "Passive Line Zone")
+                                        : RtsI18n.zhEn("白名单大区", "Whitelist Zone"));
                     }
                     RegionDrawDraft.beginStorageRegion(tk, lbl);
                     inRegLabel.value = "";
@@ -3366,17 +3724,23 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int cw = Math.max(80, (w - 28 - coordSaveW - 16) / 2);
             ui.drawTextInput(this.fontRendererObj, inRegC1, x + 14, by + 55, cw, 32);
             ui.drawTextInput(this.fontRendererObj, inRegC2, x + 22 + cw, by + 55, cw, 32);
-            ui.drawIconTextButton(x + w - 14 - coordSaveW, by + 55, coordSaveW, 32, RtsIcons.Icon.CHECK, "按坐标保存", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 14 - coordSaveW, by + 55, coordSaveW, 32, RtsIcons.Icon.CHECK,
+                    RtsI18n.zhEn("按坐标保存", "Save Coords"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     BlockPos3 c1 = LiquidCommanderPages.parsePos(inRegC1.value, null);
                     BlockPos3 c2 = LiquidCommanderPages.parsePos(inRegC2.value, null);
                     if (c1 == null || c2 == null) {
-                        showToast("请填满两个合法坐标 (x,y,z)，或点击上方「+ 在 3D 中划定区域」手动框选");
+                        showToast(RtsI18n.zhEn("请填满两个合法坐标 (x,y,z)，或点击上方「+ 在 3D 中划定区域」手动框选",
+                                "Enter two valid coordinates (x,y,z), or click + Draw Region in 3D above"));
                         return;
                     }
                     String lbl = inRegLabel.value.trim().isEmpty()
-                            ? ("blacklist".equals(regKind) ? "黑名单坐标区" : ("passive".equals(regKind) ? "被动保护坐标区" : "白名单坐标区"))
+                            ? ("blacklist".equals(regKind)
+                                    ? RtsI18n.zhEn("黑名单坐标区", "Blacklist Coords")
+                                    : ("passive".equals(regKind)
+                                            ? RtsI18n.zhEn("被动保护坐标区", "Passive Coords")
+                                            : RtsI18n.zhEn("白名单坐标区", "Whitelist Coords")))
                             : inRegLabel.value.trim();
                     if ("whitelist".equals(regKind)) st.addWhitelistRegion(lbl, c1, c2);
                     else if ("blacklist".equals(regKind)) st.addBlacklistRegion(lbl, c1, c2);
@@ -3385,7 +3749,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     inRegC1.value = "";
                     inRegC2.value = "";
                     lastSnapshotMs = 0L;
-                    showToast("已按指定坐标保存区域：" + lbl);
+                    showToast(RtsI18n.zhEn("已按指定坐标保存区域：" + lbl, "Saved region by coordinates: " + lbl));
                 }
             }, null);
 
@@ -3395,19 +3759,37 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int sGap = 8;
             int sColW = Math.max(120, (w - sGap * 2) / 3);
             drawCompactListSummaryCard(ui, x, sumY, sColW,
-                    "白名单 " + cfg.whitelistBlocks.size() + "格 / " + cfg.whitelistRegions.size() + "区",
+                    RtsI18n.zhEn("白名单 " + cfg.whitelistBlocks.size() + "格 / " + cfg.whitelistRegions.size() + "区",
+                            "Whitelist " + cfg.whitelistBlocks.size() + " blk / " + cfg.whitelistRegions.size() + " reg"),
                     pal.trmOk(), mx, my, new Runnable() {
-                        @Override public void run() { st.clearWhitelist(); lastSnapshotMs = 0L; showToast("已清空白名单"); }
+                        @Override
+                        public void run() {
+                            st.clearWhitelist();
+                            lastSnapshotMs = 0L;
+                            showToast(RtsI18n.zhEn("已清空白名单", "Cleared whitelist"));
+                        }
                     });
             drawCompactListSummaryCard(ui, x + sColW + sGap, sumY, sColW,
-                    "黑名单 " + cfg.blacklistBlocks.size() + "格 / " + cfg.blacklistRegions.size() + "区",
+                    RtsI18n.zhEn("黑名单 " + cfg.blacklistBlocks.size() + "格 / " + cfg.blacklistRegions.size() + "区",
+                            "Blacklist " + cfg.blacklistBlocks.size() + " blk / " + cfg.blacklistRegions.size() + " reg"),
                     pal.trmDanger(), mx, my, new Runnable() {
-                        @Override public void run() { st.clearBlacklist(); lastSnapshotMs = 0L; showToast("已清空黑名单"); }
+                        @Override
+                        public void run() {
+                            st.clearBlacklist();
+                            lastSnapshotMs = 0L;
+                            showToast(RtsI18n.zhEn("已清空黑名单", "Cleared blacklist"));
+                        }
                     });
             drawCompactListSummaryCard(ui, x + (sColW + sGap) * 2, sumY, w - (sColW + sGap) * 2,
-                    "被动保护 " + cachedPassiveBlockCount + "格 / " + pRegs.size() + "区",
+                    RtsI18n.zhEn("被动保护 " + cachedPassiveBlockCount + "格 / " + pRegs.size() + "区",
+                            "Passive " + cachedPassiveBlockCount + " blk / " + pRegs.size() + " reg"),
                     pal.trmWarn(), mx, my, new Runnable() {
-                        @Override public void run() { st.clearPassiveRegions(); lastSnapshotMs = 0L; showToast("已清空被动保护区"); }
+                        @Override
+                        public void run() {
+                            st.clearPassiveRegions();
+                            lastSnapshotMs = 0L;
+                            showToast(RtsI18n.zhEn("已清空被动保护区", "Cleared passive protection regions"));
+                        }
                     });
 
             // Unified scrollable list of all saved 3D cuboid regions (synced live with 3D Tool.REGION!)
@@ -3437,7 +3819,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 boolean hov = mx >= x && mx < x + rowW && my >= ry && my < ry + 42;
                 ui.drawRow(x, ry, rowW, 42, false, hov);
 
-                String badge = "blacklist".equals(kindKey) ? "黑名单" : ("passive".equals(kindKey) ? "被动保护" : "白名单");
+                String badge = "blacklist".equals(kindKey)
+                        ? RtsI18n.zhEn("黑名单", "Blacklist")
+                        : ("passive".equals(kindKey) ? RtsI18n.zhEn("被动保护", "Passive") : RtsI18n.zhEn("白名单", "Whitelist"));
                 String tone = "blacklist".equals(kindKey) ? "err" : ("passive".equals(kindKey) ? "warn" : "ok");
                 int chipW = ui.drawChip(this.fontRendererObj, x + 12, ry + 10, badge, tone);
                 int tx = x + 20 + chipW;
@@ -3460,14 +3844,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         else if ("passive".equals(kindKey)) removed = st.removePassiveRegion(regListIdx);
                         else removed = st.removeWhitelistRegion(regListIdx);
                         lastSnapshotMs = 0L;
-                        showToast(removed ? ("已删除 3D 区域：" + reg.label) : "未能删除该区域");
+                        showToast(removed
+                                ? RtsI18n.zhEn("已删除 3D 区域：" + reg.label, "Deleted 3D region: " + reg.label)
+                                : RtsI18n.zhEn("未能删除该区域", "Failed to delete region"));
                     }
                 });
                 ry += rowStep;
             }
             ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, rScroll, vis, allRegions.size());
             if (allRegions.isEmpty()) {
-                List<String> eLines = fReg.wrap("暂无已保存的 3D 长方体区域。点击上方「+ 在 3D 中划定区域」进入 3D 空间选点+滚轮调高划定，或在 3D 建造台「3D 区域与产线划区」直接框选。",
+                List<String> eLines = fReg.wrap(
+                        RtsI18n.zhEn("暂无已保存的 3D 长方体区域。点击上方「+ 在 3D 中划定区域」进入 3D 空间选点+滚轮调高划定，或在 3D 建造台「3D 区域与产线划区」直接框选。",
+                                "No saved 3D cuboid regions. Click + Draw Region in 3D above to pick corners & scroll height in 3D, or use the Region tool in 3D Builder."),
                         Math.max(120, w - 36), 3);
                 ui.drawCard(x, listTop, w, Math.max(66, 22 + eLines.size() * 18), false);
                 int ey = listTop + 16;
@@ -3484,11 +3872,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 boolean readable = st.isStorageReadable(target);
                 boolean wl = st.isInWhitelist(target);
                 boolean bl = st.isInBlacklist(target);
-                fBold.draw("诊断坐标：" + target, x + 18, by + 18, pal.ink);
-                RtsTrueTypeFont.bold(15f).draw(readable ? "✓ 允许自动化读取与提取" : "✕ 禁止自动化读取", x + 18, by + 48, readable ? pal.trmOk() : pal.trmDanger());
-                fSub.draw("白名单命中：" + (wl ? "是" : "否") + "  ·  黑名单命中：" + (bl ? "是" : "否"), x + 18, by + 82, pal.muted);
+                fBold.draw(RtsI18n.zhEn("诊断坐标：", "Target Pos: ") + target, x + 18, by + 18, pal.ink);
+                RtsTrueTypeFont.bold(15f).draw(
+                        readable ? RtsI18n.zhEn("✓ 允许自动化读取与提取", "✓ Automation Read & Extract Allowed")
+                                : RtsI18n.zhEn("✕ 禁止自动化读取", "✕ Automation Access Blocked"),
+                        x + 18, by + 48, readable ? pal.trmOk() : pal.trmDanger());
+                fSub.draw(RtsI18n.zhEn(
+                        "白名单命中：" + (wl ? "是" : "否") + "  ·  黑名单命中：" + (bl ? "是" : "否"),
+                        "In Whitelist: " + (wl ? "Yes" : "No") + "  ·  In Blacklist: " + (bl ? "Yes" : "No")),
+                        x + 18, by + 82, pal.muted);
             } else {
-                fReg.draw("请进入世界后查看权限诊断。", x + 18, by + 50, pal.muted);
+                fReg.draw(RtsI18n.zhEn("请进入世界后查看权限诊断。", "Enter a world to view storage access diagnostics."),
+                        x + 18, by + 50, pal.muted);
             }
         }
     }
@@ -3498,7 +3893,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont f = RtsTrueTypeFont.bold(11.5f);
         int btnW = 48;
         f.draw(f.trim(label, Math.max(48, w - btnW - 22)), x + 10, y + (36 - f.height()) * 0.5, col);
-        ui.drawIconTextButton(x + w - btnW - 6, y + 5, btnW, 26, null, "清空", "danger", mx, my, onClear, null);
+        ui.drawIconTextButton(x + w - btnW - 6, y + 5, btnW, 26, null, RtsI18n.zhEn("清空", "Clear"), "danger", mx, my, onClear, null);
     }
 
     private static final java.util.Map<String, String> RESOURCE_NAME_CACHE = new java.util.HashMap<>();
@@ -3532,47 +3927,47 @@ public final class LiquidCommanderScreen extends GuiContainer {
         private Labels() {}
 
         public static String formatStorageFilterMode(StorageAccessConfig.StorageFilterMode mode) {
-            if (mode == null) return "黑名单";
+            if (mode == null) return RtsI18n.zhEn("黑名单", "Blacklist");
             switch (mode) {
-                case BLACKLIST: return "黑名单";
-                case WHITELIST: return "白名单";
-                case HYBRID: return "混合模式";
+                case BLACKLIST: return RtsI18n.zhEn("黑名单", "Blacklist");
+                case WHITELIST: return RtsI18n.zhEn("白名单", "Whitelist");
+                case HYBRID: return RtsI18n.zhEn("混合模式", "Hybrid");
                 default: return mode.name();
             }
         }
 
         public static String formatStationType(StationType type) {
-            if (type == null) return "未知站点";
+            if (type == null) return RtsI18n.zhEn("未知站点", "Unknown Station");
             switch (type) {
-                case CRAFTING_STATION: return "工作台";
-                case VANILLA_FURNACE: return "熔炉";
-                case GT_SINGLEBLOCK: return "格雷单机";
-                case GT_MULTIBLOCK: return "格雷多方块";
-                case TIC_STENCIL_TABLE: return "匠魂模板台";
-                case TIC_PART_BUILDER: return "匠魂部件台";
-                case TIC_TOOL_STATION: return "工具装配台";
-                case TIC_TOOL_FORGE: return "工具锻造台";
-                case TIC_SMELTERY: return "匠魂冶炼炉";
-                case TIC_CASTING_TABLE: return "铸造台";
-                case TIC_CASTING_BASIN: return "铸造盆";
-                case CAULDRON: return "炼药锅";
-                case WATER_SOURCE: return "无限水源";
-                case RAILCRAFT_COKE_OVEN: return "铁路焦炉";
-                case STORAGE: return "存储容器";
-                case FLUID_TRASH: return "流体垃圾桶";
-                case PRODUCTION_LINE: return "虚拟产线";
+                case CRAFTING_STATION: return RtsI18n.zhEn("工作台", "Crafting Table");
+                case VANILLA_FURNACE: return RtsI18n.zhEn("熔炉", "Furnace");
+                case GT_SINGLEBLOCK: return RtsI18n.zhEn("格雷单机", "GT Singleblock");
+                case GT_MULTIBLOCK: return RtsI18n.zhEn("格雷多方块", "GT Multiblock");
+                case TIC_STENCIL_TABLE: return RtsI18n.zhEn("匠魂模板台", "Stencil Table");
+                case TIC_PART_BUILDER: return RtsI18n.zhEn("匠魂部件台", "Part Builder");
+                case TIC_TOOL_STATION: return RtsI18n.zhEn("工具装配台", "Tool Station");
+                case TIC_TOOL_FORGE: return RtsI18n.zhEn("工具锻造台", "Tool Forge");
+                case TIC_SMELTERY: return RtsI18n.zhEn("匠魂冶炼炉", "TiC Smeltery");
+                case TIC_CASTING_TABLE: return RtsI18n.zhEn("铸造台", "Casting Table");
+                case TIC_CASTING_BASIN: return RtsI18n.zhEn("铸造盆", "Casting Basin");
+                case CAULDRON: return RtsI18n.zhEn("炼药锅", "Cauldron");
+                case WATER_SOURCE: return RtsI18n.zhEn("无限水源", "Water Source");
+                case RAILCRAFT_COKE_OVEN: return RtsI18n.zhEn("铁路焦炉", "Coke Oven");
+                case STORAGE: return RtsI18n.zhEn("存储容器", "Storage");
+                case FLUID_TRASH: return RtsI18n.zhEn("流体垃圾桶", "Fluid Void");
+                case PRODUCTION_LINE: return RtsI18n.zhEn("虚拟产线", "Production Line");
                 default: return type.name();
             }
         }
 
         public static String formatAiRoleLabel(AiChatLog.Role role) {
-            if (role == null) return "AI 指挥官";
+            if (role == null) return RtsI18n.zhEn("AI 指挥官", "AI Commander");
             switch (role) {
-                case USER: return "玩家指令";
-                case ASSISTANT: return "AI 指挥官";
-                case TOOL_CALL: return "AI · 工具调用";
-                case SYSTEM: return "系统消息";
-                case ERROR: return "错误提示";
+                case USER: return RtsI18n.zhEn("玩家指令", "Player");
+                case ASSISTANT: return RtsI18n.zhEn("AI 指挥官", "AI Commander");
+                case TOOL_CALL: return RtsI18n.zhEn("AI · 工具调用", "AI · Tool Call");
+                case SYSTEM: return RtsI18n.zhEn("系统消息", "System");
+                case ERROR: return RtsI18n.zhEn("错误提示", "Error");
                 default: return role.name();
             }
         }
@@ -3665,25 +4060,25 @@ public final class LiquidCommanderScreen extends GuiContainer {
             if (routeName == null) return false;
             switch (routeName) {
                 case "HOME":
-                    return "首页 主页 总览 仪表盘 dashboard overview".contains(q);
+                    return "首页 主页 总览 仪表盘 dashboard overview base workflow".contains(q);
                 case "AI":
-                    return "llm http agent 工具 模型 对话".contains(q);
+                    return "llm http agent 工具 模型 对话 commander chat tools model".contains(q);
                 case "CRAFTING":
-                    return "合成 队列 配方 配方树 库存 钉选 craft queue tree stock".contains(q);
+                    return "合成 队列 配方 配方树 库存 钉选 craft crafting queue tree stock pinned".contains(q);
                 case "BLUEPRINTS":
-                    return "蓝图 流程图 planner blueprint schematic".contains(q);
+                    return "蓝图 流程图 planner blueprint blueprints schematic".contains(q);
                 case "STORAGE":
-                    return "仓储 站点 箱子 白名单 黑名单 ae2 storage station chest".contains(q);
+                    return "仓储 站点 箱子 白名单 黑名单 ae2 storage station stations chest whitelist blacklist".contains(q);
                 case "LINES":
-                    return "产线 黑箱 被动 单机代理 line".contains(q);
+                    return "产线 黑箱 被动 单机代理 line lines production".contains(q);
                 case "SPECIAL":
-                    return "农业 作物 农田 养蜂 蜜蜂 神秘 tc4 crops bee thaum".contains(q);
+                    return "农业 作物 农田 养蜂 蜜蜂 神秘 tc4 crops crop bee bees thaum thaumcraft".contains(q);
                 case "ORESIM":
-                    return "矿脉 挖矿 油田 种子 反推 透视 esp ore vein oil seed".contains(q);
+                    return "矿脉 挖矿 油田 种子 反推 透视 esp ore ores vein veins oil radar seed".contains(q);
                 case "TINKERS":
-                    return "匠魂 工具 冶炼 部件 tic tinker".contains(q);
+                    return "匠魂 工具 冶炼 部件 tic tinker tinkers smeltery workshop".contains(q);
                 case "WORLD":
-                    return "世界 投影 拆除 寻路 扳手 baritone world projection demolish".contains(q);
+                    return "世界 投影 拆除 寻路 扳手 baritone world navigation projection demolish".contains(q);
                 default:
                     return false;
             }
@@ -3772,6 +4167,21 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     @Override
+    public void handleKeyboardInput() {
+        int rawKey = Keyboard.getEventKey();
+        char rawChar = Keyboard.getEventCharacter();
+        if (!Keyboard.getEventKeyState()
+                && !cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")
+                && rawKey == Keyboard.KEY_NONE
+                && Character.isDefined(rawChar)
+                && rawChar != '\0') {
+            this.keyTyped(rawChar, rawKey);
+            return;
+        }
+        super.handleKeyboardInput();
+    }
+
+    @Override
     protected void keyTyped(char typedChar, int keyCode) {
         if (overlays.handleKeyTyped(ui, typedChar, keyCode, new Consumer<String>() {
             @Override public void accept(String s) { showToast(s); }
@@ -3813,16 +4223,20 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (typedChar == '[' || typedChar == ']') {
             RtsTheme.ThemeDef next = RtsTheme.cycle(typedChar == ']' ? 1 : -1);
             LiquidGlassRenderer.triggerThemeWave(shellX + shellW * 0.5f, shellY + shellH * 0.5f, next.base.accent);
-            MuoniumIslandBridge.publishNotice("当前主题", next.shortName, "info");
-            showToast("已切换主题：" + next.name);
+            String tShort = formatThemeShort(next);
+            String tFull = formatThemeFull(next);
+            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("当前主题", "Theme"), tShort, "info");
+            showToast(RtsI18n.zhEn("已切换主题：" + tFull, "Theme switched: " + tFull));
             return;
         }
         int stopKeyCode = com.gtnhrts.client.RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
         if (stopKeyCode != 0 && keyCode == stopKeyCode && !isCtrlKeyDown()) {
             if (isShiftKeyDown()) {
                 RtsUiApi.get().stopAll(true);
-                MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已强制停止", "err");
-                showToast("已触发一键急停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]");
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("一键急停", "Emergency Stop"),
+                        RtsI18n.zhEn("全部自动化与建造已强制停止", "All automation & auto-build force-stopped"), "err");
+                showToast(RtsI18n.zhEn("已触发一键急停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]",
+                        "Emergency stop triggered [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]"));
             } else {
                 String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
                 if (msg != null && !msg.isEmpty()) showToast(msg);

@@ -3,6 +3,7 @@ package com.gtnhrts.execution.actions;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.FindItBridge;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
@@ -244,7 +245,8 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 BlockPos3 portHint = resolveNextFeedHint(feedPortIdx);
-                activeWalk = new WalkAndOpenAction(activePortPos, line.name + " 输入口", portHint);
+                activeWalk = new WalkAndOpenAction(activePortPos,
+                        line.name + RtsI18n.zhEn(" 输入口", " Input Port"), portHint);
                 feedSettleTicks = 0;
                 phase = Phase.FEED_WALK_AND_OPEN;
                 return Status.RUNNING;
@@ -443,7 +445,8 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
 
                 BlockPos3 portHint = resolveNextHarvestHint(harvestPortIdx);
-                activeWalk = new WalkAndOpenAction(activePortPos, line.name + " 输出口", portHint);
+                activeWalk = new WalkAndOpenAction(activePortPos,
+                        line.name + RtsI18n.zhEn(" 输出口", " Output Port"), portHint);
                 phase = Phase.HARVEST_WALK_AND_OPEN;
                 return Status.RUNNING;
             }
@@ -1201,10 +1204,12 @@ public final class ProductionLineAction implements IExecutionStep {
         if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
             VirtualMachineShadow sh = VirtualMachineShadowManager.get().getByLineId(line.id);
             String shStr = sh != null ? (" [" + sh.getStatusSummary() + "]") : "";
-            return "外挂桶 " + line.name + " -> " + stage.recipe.primaryOutput.displayName
+            return RtsI18n.zhEn("外挂桶 ", "Proxy ") + line.name + " -> " + stage.recipe.primaryOutput.displayName
                     + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ")" + shStr;
         }
-        return (line.mode == ProductionLine.Mode.PASSIVE ? "被动产线 " : "黑箱产线 ")
+        return (line.mode == ProductionLine.Mode.PASSIVE
+                ? RtsI18n.zhEn("被动产线 ", "Passive Line ")
+                : RtsI18n.zhEn("黑箱产线 ", "Black-Box Line "))
                 + line.name + " -> " + stage.recipe.primaryOutput.displayName
                 + " (" + run.collectedOutput + "/" + stage.expectedOutputCount + ")";
     }

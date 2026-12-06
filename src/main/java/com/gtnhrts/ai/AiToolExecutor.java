@@ -6,6 +6,7 @@ import com.gtnhrts.baritone.BaritoneEngine;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.execution.ProductionJob;
 import com.gtnhrts.execution.TaskManager;
@@ -65,7 +66,8 @@ public final class AiToolExecutor {
         JsonObject args = rawArgs != null ? rawArgs : new JsonObject();
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
-            return errJson("玩家当前未进入世界，无法执行模组操作。");
+            return errJson(RtsI18n.zhEn("玩家当前未进入世界，无法执行模组操作。",
+                    "Player is not currently in a world; cannot execute mod actions."));
         }
         String name = toolName != null ? toolName.trim().toLowerCase(Locale.ROOT) : "";
         try {
@@ -123,30 +125,31 @@ public final class AiToolExecutor {
                 case "stop_all":
                     return toolStopAll();
                 default:
-                    return errJson("未知工具: " + toolName);
+                    return errJson(RtsI18n.zhEn("未知工具: ", "Unknown tool: ") + toolName);
             }
         } catch (Throwable t) {
-            return errJson("工具 " + name + " 执行异常: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            return errJson(RtsI18n.zhEn("工具 " + name + " 执行异常: ", "Tool " + name + " execution failed: ")
+                    + t.getClass().getSimpleName() + ": " + t.getMessage());
         }
     }
 
     /** Compact one-paragraph live context injected into the LLM system prompt on every {@code /ai} turn. */
     public static String buildCompactContextSummary(Minecraft mc) {
-        if (mc == null || mc.thePlayer == null || mc.theWorld == null) return "未在世界中";
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) return RtsI18n.zhEn("未在世界中", "Not in world");
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         int dim = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
         TaskManager tm = TaskManager.get();
         StringBuilder sb = new StringBuilder();
-        sb.append("玩家坐标: (").append(feet.x).append(", ").append(feet.y).append(", ").append(feet.z)
+        sb.append(RtsI18n.zhEn("玩家坐标: (", "Player Pos: (")).append(feet.x).append(", ").append(feet.y).append(", ").append(feet.z)
                 .append(") dim=").append(dim);
-        sb.append(" | 自动任务运行中: ").append(tm.isAutoControlActive());
-        sb.append(" | AE2无线终端: ").append(UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer));
-        sb.append(" | 已发现站点: ").append(StationRegistry.get().getStations().size());
-        sb.append(" | 待建投影: ").append(ProjectionManager.get().size());
-        sb.append(" | 待拆队列: ").append(DemolitionManager.get().size());
-        sb.append(" | 箱子配置: ").append(StorageAccessConfig.get().getStatusSummary());
+        sb.append(RtsI18n.zhEn(" | 自动任务运行中: ", " | Auto Task Active: ")).append(tm.isAutoControlActive());
+        sb.append(RtsI18n.zhEn(" | AE2无线终端: ", " | AE2 Wireless Terminal: ")).append(UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer));
+        sb.append(RtsI18n.zhEn(" | 已发现站点: ", " | Discovered Stations: ")).append(StationRegistry.get().getStations().size());
+        sb.append(RtsI18n.zhEn(" | 待建投影: ", " | Queued Projections: ")).append(ProjectionManager.get().size());
+        sb.append(RtsI18n.zhEn(" | 待拆队列: ", " | Queued Demolitions: ")).append(DemolitionManager.get().size());
+        sb.append(RtsI18n.zhEn(" | 箱子配置: ", " | Storage Config: ")).append(StorageAccessConfig.get().getStatusSummary());
         if (tm.getActiveJob() != null) {
-            sb.append(" | 当前合成: ").append(tm.getActiveJob().getCurrentStepText());
+            sb.append(RtsI18n.zhEn(" | 当前合成: ", " | Active Craft: ")).append(tm.getActiveJob().getCurrentStepText());
         }
         return sb.toString();
     }
@@ -199,7 +202,7 @@ public final class AiToolExecutor {
         String query = getString(args, "query", "").trim();
         int limit = clamp(getInt(args, "limit", 12), 1, 30);
         if (query.isEmpty()) {
-            return errJson("缺少搜索关键词 query");
+            return errJson(RtsI18n.zhEn("缺少搜索关键词 query", "Missing search keyword 'query'"));
         }
         List<ScoredItem> ranked = searchItemsRanked(mc, query, limit);
         JsonObject out = okObj();
@@ -378,13 +381,13 @@ public final class AiToolExecutor {
 
     private static String toolPlaceProjection(Minecraft mc, JsonObject args) {
         if (!args.has("x") || !args.has("y") || !args.has("z")) {
-            return errJson("缺少目标坐标 x, y, z");
+            return errJson(RtsI18n.zhEn("缺少目标坐标 x, y, z", "Missing target coordinates x, y, z"));
         }
         ResolvedItem res = resolveTargetItem(mc, args);
         if (res.errorJson != null) return res.errorJson;
         ItemStack proto = ItemKeyAdapter.toStack(res.key);
         if (proto == null || !(proto.getItem() instanceof ItemBlock)) {
-            return errJson(res.key.displayName + " 不是可放置的方块物品。");
+            return errJson(res.key.displayName + RtsI18n.zhEn(" 不是可放置的方块物品。", " is not a placeable block item."));
         }
         int x = getInt(args, "x", 0);
         int y = getInt(args, "y", 64);
@@ -404,7 +407,7 @@ public final class AiToolExecutor {
 
     private static String toolStructureLibAutoBuild(JsonObject args) {
         if (!args.has("x") || !args.has("y") || !args.has("z")) {
-            return errJson("缺少控制器坐标 x, y, z");
+            return errJson(RtsI18n.zhEn("缺少控制器坐标 x, y, z", "Missing controller coordinates x, y, z"));
         }
         BlockPos3 pos = new BlockPos3(getInt(args, "x", 0), getInt(args, "y", 64), getInt(args, "z", 0));
         int maxClicks = clamp(getInt(args, "maxClicks", 40), 1, 200);
@@ -418,7 +421,7 @@ public final class AiToolExecutor {
 
     private static String toolDemolishBlocks(Minecraft mc, JsonObject args) {
         if (!args.has("x1") || !args.has("y1") || !args.has("z1")) {
-            return errJson("缺少起点坐标 x1, y1, z1");
+            return errJson(RtsI18n.zhEn("缺少起点坐标 x1, y1, z1", "Missing start coordinates x1, y1, z1"));
         }
         int x1 = getInt(args, "x1", 0);
         int y1 = getInt(args, "y1", 64);
@@ -466,9 +469,11 @@ public final class AiToolExecutor {
         if (wlPos != null) cfg.addWhitelistBlock(wlPos);
         BlockPos3 blPos = parsePosCsv(getString(args, "addBlacklistPos", ""));
         if (blPos != null) cfg.addBlacklistBlock(blPos);
-        com.gtnhrts.world.PassiveBlacklistStore.Region wlReg = parseRegionCsv(getString(args, "addWhitelistRegion", ""), "AI白名单区");
+        com.gtnhrts.world.PassiveBlacklistStore.Region wlReg = parseRegionCsv(
+                getString(args, "addWhitelistRegion", ""), RtsI18n.zhEn("AI白名单区", "AI Whitelist Zone"));
         if (wlReg != null) cfg.addWhitelistRegion(wlReg);
-        com.gtnhrts.world.PassiveBlacklistStore.Region blReg = parseRegionCsv(getString(args, "addBlacklistRegion", ""), "AI黑名单区");
+        com.gtnhrts.world.PassiveBlacklistStore.Region blReg = parseRegionCsv(
+                getString(args, "addBlacklistRegion", ""), RtsI18n.zhEn("AI黑名单区", "AI Blacklist Zone"));
         if (blReg != null) cfg.addBlacklistRegion(blReg);
         JsonObject out = okObj();
         out.addProperty("storageConfig", cfg.getStatusSummary());
@@ -490,7 +495,7 @@ public final class AiToolExecutor {
                 break;
             case "add_region":
                 store.addRegion(new com.gtnhrts.world.PassiveBlacklistStore.Region(
-                        getString(args, "label", "被动产线区"),
+                        getString(args, "label", RtsI18n.zhEn("被动产线区", "Passive Line Zone")),
                         getInt(args, "x", 0), getInt(args, "y", 64), getInt(args, "z", 0),
                         getInt(args, "x2", getInt(args, "x", 0)),
                         getInt(args, "y2", getInt(args, "y", 64)),
@@ -533,7 +538,8 @@ public final class AiToolExecutor {
             st = StationRegistry.get().getStationAt(pos);
         }
         if (st == null) {
-            return errJson("坐标 " + pos + " 未发现可清理的机器站点。");
+            return errJson(RtsI18n.zhEn("坐标 " + pos + " 未发现可清理的机器站点。",
+                    "No cleanable machine station found at " + pos + "."));
         }
         boolean ok = TaskManager.get().cleanupStation(st);
         JsonObject out = new JsonObject();
@@ -545,7 +551,7 @@ public final class AiToolExecutor {
 
     private static String toolCropsPreviewMutation(JsonObject args) {
         String target = getString(args, "targetCrop", "").trim();
-        if (target.isEmpty()) return errJson("缺少 targetCrop 参数。");
+        if (target.isEmpty()) return errJson(RtsI18n.zhEn("缺少 targetCrop 参数。", "Missing 'targetCrop' parameter."));
         String zoneId = getString(args, "zoneId", "").trim();
         com.gtnhrts.crops.CropsFarmZone zone = zoneId.isEmpty() ? null
                 : com.gtnhrts.crops.CropsFarmZoneStore.get().getZone(zoneId);
@@ -603,7 +609,7 @@ public final class AiToolExecutor {
         }
 
         String targetCrop = getString(args, "targetCrop", "").trim();
-        if (targetCrop.isEmpty()) return errJson("缺少 targetCrop 参数。");
+        if (targetCrop.isEmpty()) return errJson(RtsI18n.zhEn("缺少 targetCrop 参数。", "Missing 'targetCrop' parameter."));
         int maxGr = clamp(getInt(args, "maxGr", 21), 1, 23);
         int maxGa = clamp(getInt(args, "maxGa", 31), 1, 31);
         int maxRe = clamp(getInt(args, "maxRe", 0), 0, 31);
@@ -627,15 +633,19 @@ public final class AiToolExecutor {
                             getInt(args, "x1", feet.x - 1), getInt(args, "z1", feet.z - 1),
                             getInt(args, "x2", feet.x + 1), getInt(args, "z2", feet.z + 1), cy, null);
                 } else {
-                    return errJson("未找到 zoneId，请提供已保存的 zoneId 或农田坐标 x1, z1, x2, z2, y（至少 3x3）。");
+                    return errJson(RtsI18n.zhEn("未找到 zoneId，请提供已保存的 zoneId 或农田坐标 x1, z1, x2, z2, y（至少 3x3）。",
+                            "Farm zoneId not found; please provide a saved zoneId or farm coordinates x1, z1, x2, z2, y (at least 3x3)."));
                 }
             }
-            if (!zone.isValid()) return errJson("农田区域无效（必须至少 3x3 且 Y 在 3..250）。");
+            if (!zone.isValid()) {
+                return errJson(RtsI18n.zhEn("农田区域无效（必须至少 3x3 且 Y 在 3..250）。",
+                        "Invalid farm zone (must be at least 3x3 with Y in 3..250)."));
+            }
             ok = "start_zone_mutate".equals(action)
                     ? ctrl.startAutoMutationInZone(zone, targetCrop, alsoStat, maxGr, maxGa, maxRe)
                     : ctrl.startAutoStatLevelInZone(zone, targetCrop, maxGr, maxGa, maxRe);
         } else {
-            return errJson("未知 crops_control 操作: " + action);
+            return errJson(RtsI18n.zhEn("未知 crops_control 操作: ", "Unknown crops_control action: ") + action);
         }
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
@@ -654,7 +664,7 @@ public final class AiToolExecutor {
         }
         if ("start".equals(action)) {
             String species = getString(args, "targetSpecies", "").trim();
-            if (species.isEmpty()) return errJson("缺少 targetSpecies 目标蜂种名称。");
+            if (species.isEmpty()) return errJson(RtsI18n.zhEn("缺少 targetSpecies 目标蜂种名称。", "Missing 'targetSpecies' bee species name."));
             boolean ok = bees.startBreeding(species);
             JsonObject out = new JsonObject();
             out.addProperty("ok", ok);
@@ -681,7 +691,8 @@ public final class AiToolExecutor {
     private static String toolOreSimFindVeins(Minecraft mc, JsonObject args) {
         com.gtnhrts.oresim.OreSimManager mgr = com.gtnhrts.oresim.OreSimManager.get();
         if (!mgr.hasSeed()) {
-            return errJson("OreSim 尚未配置世界种子，无法预测矿脉（请先在 OreSim 中设置种子或运行 SeedCracker）。");
+            return errJson(RtsI18n.zhEn("OreSim 尚未配置世界种子，无法预测矿脉（请先在 OreSim 中设置种子或运行 SeedCracker）。",
+                    "OreSim world seed is not configured; cannot predict veins (set seed in OreSim or run SeedCracker first)."));
         }
         String query = getString(args, "query", "").trim();
         int rad = clamp(getInt(args, "radiusChunks", 24), 4, 64);
@@ -713,7 +724,8 @@ public final class AiToolExecutor {
     private static String toolOreSimFindOil(Minecraft mc, JsonObject args) {
         com.gtnhrts.oresim.OreSimManager mgr = com.gtnhrts.oresim.OreSimManager.get();
         if (!mgr.hasSeed()) {
-            return errJson("OreSim 尚未配置世界种子，无法预测地下油田。");
+            return errJson(RtsI18n.zhEn("OreSim 尚未配置世界种子，无法预测地下油田。",
+                    "OreSim world seed is not configured; cannot predict underground oil fields."));
         }
         String query = getString(args, "query", "").trim();
         int rad = clamp(getInt(args, "radiusRegions", 3), 1, 8);
@@ -759,13 +771,14 @@ public final class AiToolExecutor {
             return out.toString();
         }
         if (!"start".equals(action)) {
-            return errJson("未知 oresim_mine_vein 操作: " + action);
+            return errJson(RtsI18n.zhEn("未知 oresim_mine_vein 操作: ", "Unknown oresim_mine_vein action: ") + action);
         }
         if (!mgr.hasSeed()) {
-            return errJson("OreSim 尚未配置世界种子，请先设置种子。");
+            return errJson(RtsI18n.zhEn("OreSim 尚未配置世界种子，请先设置种子。",
+                    "OreSim world seed is not configured; please set a seed first."));
         }
         String query = getString(args, "query", "").trim();
-        if (query.isEmpty()) return errJson("请指定要挖掘的矿脉或矿物关键词 query。");
+        if (query.isEmpty()) return errJson(RtsI18n.zhEn("请指定要挖掘的矿脉或矿物关键词 query。", "Please specify a vein or ore keyword 'query' to mine."));
         int rad = clamp(getInt(args, "radiusChunks", 24), 4, 64);
         int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
         String dimName = com.gtnhrts.oresim.GtnhOreSimulator.getDimensionName(mc.theWorld);
@@ -774,7 +787,8 @@ public final class AiToolExecutor {
                         mgr.getActiveSeed(), dimId, dimName,
                         mc.thePlayer.posX, mc.thePlayer.posZ, rad, query, 1, mc.theWorld);
         if (hits.isEmpty()) {
-            return errJson("半径 " + rad + " 区块内未找到匹配“" + query + "”的矿脉。");
+            return errJson(RtsI18n.zhEn("半径 " + rad + " 区块内未找到匹配“" + query + "”的矿脉。",
+                    "No vein matching \"" + query + "\" found within " + rad + " chunks."));
         }
         com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult best = hits.get(0);
         boolean ok = miner.startMiningVein(best.roll, query);
@@ -830,7 +844,7 @@ public final class AiToolExecutor {
 
     private static String toolWalkTo(JsonObject args) {
         if (!args.has("x") || !args.has("y") || !args.has("z")) {
-            return errJson("缺少目标坐标 x, y, z");
+            return errJson(RtsI18n.zhEn("缺少目标坐标 x, y, z", "Missing target coordinates x, y, z"));
         }
         int x = getInt(args, "x", 0);
         int y = getInt(args, "y", 64);
@@ -874,18 +888,19 @@ public final class AiToolExecutor {
         if (!regId.isEmpty()) {
             ItemKey k = resolveExactRegistryKey(regId, meta);
             if (k == null) {
-                return new ResolvedItem(null, errJson("未找到注册物品: " + regId + "@" + meta));
+                return new ResolvedItem(null, errJson(RtsI18n.zhEn("未找到注册物品: ", "Registered item not found: ") + regId + "@" + meta));
             }
             return new ResolvedItem(k, null);
         }
 
         String query = getString(args, "query", "").trim();
         if (query.isEmpty()) {
-            return new ResolvedItem(null, errJson("请提供 query（中文/英文名）或 registryId。"));
+            return new ResolvedItem(null, errJson(RtsI18n.zhEn("请提供 query（中文/英文名）或 registryId。", "Please provide 'query' (item name) or 'registryId'.")));
         }
         List<ScoredItem> ranked = searchItemsRanked(mc, query, 8);
         if (ranked.isEmpty()) {
-            return new ResolvedItem(null, errJson("未找到匹配“" + query + "”的物品，请尝试更换关键词。"));
+            return new ResolvedItem(null, errJson(RtsI18n.zhEn("未找到匹配“" + query + "”的物品，请尝试更换关键词。",
+                    "No item matching \"" + query + "\" found; please try another keyword.")));
         }
         ScoredItem top = ranked.get(0);
         boolean clearWinner = ranked.size() == 1
@@ -897,7 +912,9 @@ public final class AiToolExecutor {
         JsonObject amb = new JsonObject();
         amb.addProperty("ok", false);
         amb.addProperty("ambiguous", true);
-        amb.addProperty("error", "“" + query + "”匹配到多个候选物品，请从 candidates 中选择精确 registryId + meta 再次调用。");
+        amb.addProperty("error", RtsI18n.zhEn(
+                "“" + query + "”匹配到多个候选物品，请从 candidates 中选择精确 registryId + meta 再次调用。",
+                "\"" + query + "\" matched multiple candidate items; please pick an exact registryId + meta from candidates and call again."));
         JsonArray arr = new JsonArray();
         for (ScoredItem si : ranked) {
             arr.add(itemToJson(si.key, si.craftable, si.stock, si.score));

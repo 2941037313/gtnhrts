@@ -1,6 +1,7 @@
 package com.gtnhrts.crops;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import net.minecraft.block.Block;
@@ -43,6 +44,7 @@ public final class CropsNhRegistryBridge {
     private static volatile CropsCacheSnapshot cacheSnapshot;
 
     private static final class CropsCacheSnapshot {
+        final String languageCode;
         final List<CropCatalogRecord> catalogRecords;
         final List<CropsNhPlanner.CropMutationEdge> deterministicMutations;
         final List<CropsNhPlanner.MutationPoolDef> mutationPools;
@@ -57,13 +59,15 @@ public final class CropsNhRegistryBridge {
         final ConcurrentHashMap<String, int[]> lightRangeCache = new ConcurrentHashMap<>();
         final ConcurrentHashMap<String, List<ItemKey>> altSeedKeysCache = new ConcurrentHashMap<>();
 
-        CropsCacheSnapshot(List<CropCatalogRecord> catalogRecords,
+        CropsCacheSnapshot(String languageCode,
+                           List<CropCatalogRecord> catalogRecords,
                            List<CropsNhPlanner.CropMutationEdge> deterministicMutations,
                            List<CropsNhPlanner.MutationPoolDef> mutationPools,
                            Map<String, String> altSeedKeyToCropId,
                            Map<String, Object> cardByIdLower,
                            Map<String, Object> cardByBareLower,
                            Map<String, List<Object>> rawDeterministicByOutNorm) {
+            this.languageCode = languageCode != null ? languageCode : "";
             this.catalogRecords = catalogRecords;
             this.deterministicMutations = deterministicMutations;
             this.mutationPools = mutationPools;
@@ -549,13 +553,16 @@ public final class CropsNhRegistryBridge {
     }
 
     private static CropsCacheSnapshot getOrBuildCacheSnapshot() {
+        String lang = RtsI18n.activeLanguageCode();
         CropsCacheSnapshot snap = cacheSnapshot;
-        if (snap != null) return snap;
+        if (snap != null && lang.equals(snap.languageCode)) return snap;
         synchronized (CACHE_LOCK) {
+            lang = RtsI18n.activeLanguageCode();
             snap = cacheSnapshot;
-            if (snap != null) return snap;
+            if (snap != null && lang.equals(snap.languageCode)) return snap;
             if (!isAvailable()) {
                 snap = new CropsCacheSnapshot(
+                        lang,
                         Collections.emptyList(),
                         Collections.emptyList(),
                         Collections.emptyList(),
@@ -622,7 +629,7 @@ public final class CropsNhRegistryBridge {
                             } catch (Throwable ignored) {}
                         }
 
-                        String soilHint = "耕地";
+                        String soilHint = RtsI18n.zhEn("耕地", "Farmland");
                         try {
                             if (mCropGetSoilsForNei != null) {
                                 Object sObj = mCropGetSoilsForNei.invoke(card, false);
@@ -633,7 +640,7 @@ public final class CropsNhRegistryBridge {
                             }
                         } catch (Throwable ignored) {}
 
-                        String subSoilHint = "无特殊要求";
+                        String subSoilHint = RtsI18n.zhEn("无特殊要求", "None required");
                         try {
                             if (mCropGetSubSoilsForNei != null) {
                                 Object ssObj = mCropGetSubSoilsForNei.invoke(card, false);
@@ -668,6 +675,7 @@ public final class CropsNhRegistryBridge {
             List<CropsNhPlanner.MutationPoolDef> pools = loadMutationPoolsUncached();
 
             snap = new CropsCacheSnapshot(
+                    lang,
                     Collections.unmodifiableList(records),
                     Collections.unmodifiableList(detMuts),
                     Collections.unmodifiableList(pools),
@@ -690,18 +698,26 @@ public final class CropsNhRegistryBridge {
 
     private static String classifyCropCategory(String tail, String disp, int tier, String subSoil) {
         String low = (tail + " " + disp).toLowerCase(Locale.ROOT);
-        if (low.contains("bonsai") || low.contains("盆栽")) return "盆栽原木";
-        if (low.contains("stonelily") || low.contains("lily") || low.contains("百合")) return "石材百合";
-        if (low.contains("berry") || low.contains("莓")) return "浆果矿莓";
+        if (low.contains("bonsai") || low.contains("盆栽")) return RtsI18n.zhEn("盆栽原木", "Bonsai & Logs");
+        if (low.contains("stonelily") || low.contains("lily") || low.contains("百合")) return RtsI18n.zhEn("石材百合", "Stone Lilies");
+        if (low.contains("berry") || low.contains("莓")) return RtsI18n.zhEn("浆果矿莓", "Berries & Oreberries");
         if (low.contains("nether") || low.contains("blaze") || low.contains("wither")
-                || low.contains("ender") || low.contains("tear") || low.contains("下界") || low.contains("末地")) return "下界末地";
+                || low.contains("ender") || low.contains("tear") || low.contains("下界") || low.contains("末地")) {
+            return RtsI18n.zhEn("下界末地", "Nether & End");
+        }
         if (low.contains("thaum") || low.contains("void") || low.contains("mana")
-                || low.contains("shimmer") || low.contains("magic") || low.contains("神秘") || low.contains("虚空")) return "魔导特产";
-        if (tier >= 6 || (!"无特殊要求".equals(subSoil) && !subSoil.isEmpty())) return "矿产与高阶";
+                || low.contains("shimmer") || low.contains("magic") || low.contains("神秘") || low.contains("虚空")) {
+            return RtsI18n.zhEn("魔导特产", "Magic & Arcane");
+        }
+        if (tier >= 6 || (!"无特殊要求".equals(subSoil) && !"None required".equals(subSoil) && !subSoil.isEmpty())) {
+            return RtsI18n.zhEn("矿产与高阶", "Ores & High-Tier");
+        }
         if (low.contains("flower") || low.contains("tulip") || low.contains("orchid")
-                || low.contains("poppy") || low.contains("rose") || low.contains("花")) return "花卉染料";
-        if (low.contains("shroom") || low.contains("mushroom") || low.contains("菇")) return "菌菇作物";
-        return "基础与食材";
+                || low.contains("poppy") || low.contains("rose") || low.contains("花")) {
+            return RtsI18n.zhEn("花卉染料", "Flowers & Dyes");
+        }
+        if (low.contains("shroom") || low.contains("mushroom") || low.contains("菇")) return RtsI18n.zhEn("菌菇作物", "Mushrooms");
+        return RtsI18n.zhEn("基础与食材", "Food & Basics");
     }
 
     /**
@@ -1286,18 +1302,20 @@ public final class CropsNhRegistryBridge {
         if (requiresSub && chosenSubSoil != null) {
             sb.append(", y-2=").append(chosenSubSoil.displayName);
         } else {
-            sb.append(", y-2=普通方块(排除矿石作物)");
+            sb.append(RtsI18n.zhEn(", y-2=普通方块(排除矿石作物)", ", y-2=Plain block (blocks ore crops)"));
         }
         if (!competitors.isEmpty()) {
-            sb.append(" [屏蔽杂交池干扰 ").append(bestBlockedComp).append("/").append(competitors.size());
-            if (bestSurviving.isEmpty()) sb.append(" 100%精准锁定!");
+            sb.append(RtsI18n.zhEn(" [屏蔽杂交池干扰 ", " [Pool filter "))
+                    .append(bestBlockedComp).append("/").append(competitors.size());
+            if (bestSurviving.isEmpty()) sb.append(RtsI18n.zhEn(" 100%精准锁定!", " 100% Locked!"));
             sb.append("]");
         }
         if (totalParents > 0 && bestBlockedParents > 0) {
-            sb.append(" [屏蔽亲本克隆 ").append(bestBlockedParents).append("/").append(totalParents).append("]");
+            sb.append(RtsI18n.zhEn(" [屏蔽亲本克隆 ", " [Parent clone block "))
+                    .append(bestBlockedParents).append("/").append(totalParents).append("]");
         }
         if (light[0] > 0 || light[1] < 15) {
-            sb.append(" [光照 ").append(light[0]).append("..").append(light[1]).append("]");
+            sb.append(RtsI18n.zhEn(" [光照 ", " [Light ")).append(light[0]).append("..").append(light[1]).append("]");
         }
         return new CrossSlotSnipePlan(
                 bestSoil, chosenSubSoil, requiresSub, reqSubSoils,

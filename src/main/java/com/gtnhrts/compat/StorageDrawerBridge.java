@@ -38,15 +38,77 @@ public final class StorageDrawerBridge {
         }
     }
 
-    private static final float[][] UV_CANDIDATES = {
-            {0.5F, 0.5F},
-            {0.25F, 0.75F},
-            {0.75F, 0.75F},
-            {0.25F, 0.25F},
-            {0.75F, 0.25F},
-            {0.5F, 0.75F},
-            {0.5F, 0.25F}
-    };
+    /**
+     * Pure-Java headless-testable UV &amp; half-depth hit coordinate math for all Storage Drawers variants
+     * ({@code 1x1}, {@code 1x2}, {@code 2x2}, half-depth {@code 小型抽屉}, and 3-slot {@code 压缩抽屉}).
+     */
+    public static final class HitCoordMath {
+        private static final float[][] UV_4SLOT = {
+                {0.25F, 0.75F},
+                {0.75F, 0.75F},
+                {0.25F, 0.25F},
+                {0.75F, 0.25F},
+                {0.5F, 0.75F},
+                {0.5F, 0.25F},
+                {0.5F, 0.5F},
+                {0.18F, 0.82F}, {0.82F, 0.82F}, {0.18F, 0.18F}, {0.82F, 0.18F},
+                {0.38F, 0.62F}, {0.62F, 0.62F}, {0.38F, 0.38F}, {0.62F, 0.38F}
+        };
+
+        private static final float[][] UV_2SLOT = {
+                {0.5F, 0.75F},
+                {0.5F, 0.25F},
+                {0.25F, 0.75F},
+                {0.75F, 0.75F},
+                {0.25F, 0.25F},
+                {0.75F, 0.25F},
+                {0.5F, 0.5F}
+        };
+
+        private static final float[][] UV_3SLOT_COMP = {
+                {0.5F, 0.75F},
+                {0.25F, 0.25F},
+                {0.75F, 0.25F},
+                {0.25F, 0.75F},
+                {0.75F, 0.75F},
+                {0.5F, 0.25F},
+                {0.5F, 0.5F}
+        };
+
+        private static final float[][] UV_1SLOT = {
+                {0.5F, 0.5F},
+                {0.5F, 0.75F},
+                {0.5F, 0.25F},
+                {0.25F, 0.75F},
+                {0.75F, 0.75F},
+                {0.25F, 0.25F},
+                {0.75F, 0.25F}
+        };
+
+        private HitCoordMath() {}
+
+        public static float[][] candidateUvsForDrawerCount(int drawerCount) {
+            if (drawerCount == 4) return UV_4SLOT;
+            if (drawerCount == 2) return UV_2SLOT;
+            if (drawerCount == 3) return UV_3SLOT_COMP;
+            if (drawerCount == 1) return UV_1SLOT;
+            return UV_4SLOT;
+        }
+
+        public static float[] facePoint(int side, float u, float v, boolean halfDepth) {
+            float near = halfDepth ? 0.5F : 0.02F;
+            float far = halfDepth ? 0.5F : 0.98F;
+            switch (side) {
+                case 0: return new float[] {u, near, v};          // DOWN (-Y)
+                case 1: return new float[] {u, far, v};           // UP (+Y)
+                case 2: return new float[] {1.0F - u, v, near};   // NORTH (-Z)
+                case 3: return new float[] {u, v, far};           // SOUTH (+Z)
+                case 4: return new float[] {near, v, u};          // WEST (-X)
+                case 5: return new float[] {far, v, 1.0F - u};    // EAST (+X)
+                default: return new float[] {0.5F, 0.5F, far};
+            }
+        }
+    }
 
     private static final ConcurrentHashMap<Class<?>, Boolean> CTRL_OR_SLAVE_CLASS_CACHE = new ConcurrentHashMap<>();
 
@@ -66,6 +128,8 @@ public final class StorageDrawerBridge {
     private static Method mIsVendingUnlimited;
     private static Method mGetDrawerSlot;
     private static int drawerSlotParamCount;
+    private static Field fHalfDepth;
+    private static Field fBlockDrawerCount;
     private static SimpleNetworkWrapper sdNetwork;
     private static Constructor<?> ctorBlockClickMessage;
 
@@ -112,6 +176,12 @@ public final class StorageDrawerBridge {
                     mGetDrawerSlot = clsBlockDrawers.getMethod("getDrawerSlot", int.class, float.class, float.class, float.class);
                     drawerSlotParamCount = 4;
                 }
+                try {
+                    fHalfDepth = clsBlockDrawers.getField("halfDepth");
+                } catch (NoSuchFieldException ignored) {}
+                try {
+                    fBlockDrawerCount = clsBlockDrawers.getField("drawerCount");
+                } catch (NoSuchFieldException ignored) {}
 
                 Class<?> clsSD = Class.forName("com.jaquadro.minecraft.storagedrawers.StorageDrawers");
                 Field fNet = clsSD.getField("network");
@@ -245,9 +315,36 @@ public final class StorageDrawerBridge {
         }
     }
 
-    /** Returns the display name of the first populated item in this drawer (or empty string if empty). */
+    /** Returns a summary label of stored items in this drawer (e.g. {@code "橡木"} or {@code "橡木 +3"} for multi-slot drawers). */
     public static String getPrimaryItemDisplayName(TileEntity te) {
         if (!isDrawerGroup(te)) return "";
+        try {
+            int count = (Integer) mGetDrawerCount.invoke(te);
+            String first = null;
+            int populated = 0;
+            for (int i = 0; i < count; i++) {
+                if (mIsDrawerEnabled != null && !(Boolean) mIsDrawerEnabled.invoke(te, i)) continue;
+                Object drawer = mGetDrawer.invoke(te, i);
+                if (drawer == null) continue;
+                ItemStack proto = (ItemStack) mGetStoredItemPrototype.invoke(drawer);
+                int stored = readSafeCount(drawer);
+                if (proto != null && proto.getItem() != null && stored > 0) {
+                    if (first == null) {
+                        first = proto.getDisplayName();
+                    }
+                    populated++;
+                }
+            }
+            if (first == null) return "";
+            return populated > 1 ? (first + " +" + (populated - 1)) : first;
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    /** Returns the number of enabled empty sub-slots in an {@code IDrawerGroup} tile. */
+    public static int countEmptyDrawerSlots(TileEntity te) {
+        if (!isDrawerGroup(te)) return 0;
+        int free = 0;
         try {
             int count = (Integer) mGetDrawerCount.invoke(te);
             for (int i = 0; i < count; i++) {
@@ -256,12 +353,12 @@ public final class StorageDrawerBridge {
                 if (drawer == null) continue;
                 ItemStack proto = (ItemStack) mGetStoredItemPrototype.invoke(drawer);
                 int stored = readSafeCount(drawer);
-                if (proto != null && proto.getItem() != null && stored > 0) {
-                    return proto.getDisplayName();
+                if (proto == null || proto.getItem() == null || stored <= 0) {
+                    free++;
                 }
             }
         } catch (Throwable ignored) {}
-        return "";
+        return free;
     }
 
     /** Finds the first populated drawer slot inside {@code te} matching {@code wanted}. */
@@ -297,22 +394,52 @@ public final class StorageDrawerBridge {
         }
     }
 
+    public static boolean isHalfDepthBlock(Block block) {
+        if (block == null) return false;
+        init();
+        if (!available || fHalfDepth == null || !clsBlockDrawers.isInstance(block)) return false;
+        try {
+            return fHalfDepth.getBoolean(block);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static int resolveDrawerSlotCount(Block block, TileEntity te) {
+        if (block != null && fBlockDrawerCount != null && clsBlockDrawers.isInstance(block)) {
+            try {
+                int bc = fBlockDrawerCount.getInt(block);
+                if (bc > 0) return bc;
+            } catch (Throwable ignored) {}
+        }
+        if (isDrawerGroup(te)) {
+            try {
+                return (Integer) mGetDrawerCount.invoke(te);
+            } catch (Throwable ignored) {}
+        }
+        return 1;
+    }
+
     /**
      * Computes exact local {@code (hitX, hitY, hitZ)} coordinates on the drawer's front face that resolve
-     * to {@code targetSlot} via {@code BlockDrawers.getDrawerSlot(...)}.
+     * to {@code targetSlot} via {@code BlockDrawers.getDrawerSlot(...)}, accounting for half-depth
+     * ({@code 小型抽屉}) front-face bounds and multi-slot ({@code 1x2}, {@code 2x2}, {@code 压缩抽屉}) quadrant centers.
      */
     public static float[] computeHitCoordsForSlot(World world, BlockPos3 pos, TileEntity te, int targetSlot) {
         int side = getFrontSide(te);
         int rot = getRotation(te);
         Block block = world != null ? world.getBlock(pos.x, pos.y, pos.z) : null;
+        boolean halfDepth = isHalfDepthBlock(block);
+        int slotCount = resolveDrawerSlotCount(block, te);
 
-        float[] fallback = facePoint(side, 0.5F, 0.5F);
+        float[] fallback = HitCoordMath.facePoint(side, 0.5F, 0.5F, halfDepth);
         if (block == null || !clsBlockDrawers.isInstance(block) || mGetDrawerSlot == null) {
             return fallback;
         }
 
-        for (float[] uv : UV_CANDIDATES) {
-            float[] hit = facePoint(side, uv[0], uv[1]);
+        float[][] candidates = HitCoordMath.candidateUvsForDrawerCount(slotCount);
+        for (float[] uv : candidates) {
+            float[] hit = HitCoordMath.facePoint(side, uv[0], uv[1], halfDepth);
             try {
                 int resolved = (drawerSlotParamCount == 5)
                         ? (Integer) mGetDrawerSlot.invoke(block, side, rot, hit[0], hit[1], hit[2])
@@ -323,18 +450,6 @@ public final class StorageDrawerBridge {
             } catch (Throwable ignored) {}
         }
         return fallback;
-    }
-
-    private static float[] facePoint(int side, float u, float v) {
-        switch (side) {
-            case 0: return new float[] {u, 0.01F, v};          // DOWN
-            case 1: return new float[] {u, 0.99F, v};          // UP
-            case 2: return new float[] {1.0F - u, v, 0.01F};   // NORTH (-Z)
-            case 3: return new float[] {u, v, 0.99F};          // SOUTH (+Z)
-            case 4: return new float[] {0.01F, v, u};          // WEST (-X)
-            case 5: return new float[] {0.99F, v, 1.0F - u};   // EAST (+X)
-            default: return new float[] {0.5F, 0.5F, 0.99F};
-        }
     }
 
     /**

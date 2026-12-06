@@ -266,12 +266,24 @@ public final class MinecraftWorldView implements IWorldView {
             return ActionCosts.COST_INF;
         }
         int meta = getMeta(x, y, z);
-        // Avoid breaking TileEntity machines during navigation
-        if (b.hasTileEntity(meta)) {
+        // Avoid breaking TileEntity machines/cables/chests during navigation, EXCEPT GTNH/BartWorks ore TileEntities!
+        if (b.hasTileEntity(meta) && !isBreakableOreBlock(b)) {
             return ActionCosts.COST_INF;
         }
         double ticks = ToolSet1710.estimateBreakTicks(player, world, b, meta, x, y, z);
         return ticks >= ActionCosts.COST_INF ? ActionCosts.COST_INF : ticks + 2.0;
+    }
+
+    private static boolean isBreakableOreBlock(Block b) {
+        if (b == null) return false;
+        String cls = b.getClass().getName();
+        if (cls.contains("BlockOres") || cls.contains("BWOre") || cls.contains("BlockOre")) {
+            return true;
+        }
+        String unloc = b.getUnlocalizedName();
+        if (unloc == null) return false;
+        String lower = unloc.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("blockores") || lower.startsWith("tile.ore") || lower.contains(".ore.");
     }
 
     private boolean touchesLiquid(int x, int y, int z) {

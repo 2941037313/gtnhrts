@@ -5,6 +5,7 @@ import com.gtnhrts.baritone.BaritoneEngine;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.execution.HeadlessContainerHelper;
 import com.gtnhrts.projection.ProjectionManager;
@@ -66,7 +67,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
     public StructureLibAutoBuildAction(BlockPos3 controllerPos, int maxClicks) {
         this.controllerPos = controllerPos;
         this.maxClicks = Math.max(1, maxClicks);
-        this.statusText = "全息投影仪 AE2 自动建多方块 @" + controllerPos;
+        this.statusText = RtsI18n.zhEn("全息投影仪 AE2 自动建多方块 @", "Hologram Projector AE2 auto-build @") + controllerPos;
     }
 
     public BlockPos3 getControllerPos() {
@@ -104,10 +105,14 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                         fetchProjector = new Ae2PickBlockFetchAction(
                                 StructureLibBridge.getHologramProjectorKey(), proto);
                         phase = Phase.FETCH_PROJECTOR;
-                        statusText = "从 AE2 拉取全息投影仪以自动建造多方块";
+                        statusText = RtsI18n.zhEn(
+                                "从 AE2 拉取全息投影仪以自动建造多方块",
+                                "Pulling Hologram Projector from AE2 for multiblock auto-build");
                         return Status.RUNNING;
                     }
-                    failureReason = "缺少全息投影仪 (structurelib:item.structurelib.constructableTrigger)";
+                    failureReason = RtsI18n.zhEn(
+                            "缺少全息投影仪 (structurelib:item.structurelib.constructableTrigger)",
+                            "Missing Hologram Projector (structurelib:item.structurelib.constructableTrigger)");
                     return Status.FAILED;
                 }
                 return beginWalkOrEquip(mc);
@@ -124,7 +129,8 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                     fetchProjector = null;
                     return beginWalkOrEquip(mc);
                 } else if (fs == Status.FAILED) {
-                    failureReason = "AE2 中未找到全息投影仪: " + fetchProjector.getFailureReason();
+                    failureReason = RtsI18n.zhEn("AE2 中未找到全息投影仪: ", "Hologram Projector not found in AE2: ")
+                            + fetchProjector.getFailureReason();
                     fetchProjector = null;
                     return Status.FAILED;
                 }
@@ -177,7 +183,9 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                         if (consecutiveNoChangeClicks >= 2) {
                             GtnhRtsMod.LOG.info("[StructureLibAutoBuild] Completed @{} after {} Shift+Right-Clicks",
                                      controllerPos, clicksSent);
-                            statusText = "多方块全息自动建造完成 (" + clicksSent + " 次拉料)";
+                            statusText = RtsI18n.zhEn(
+                                    "多方块全息自动建造完成 (" + clicksSent + " 次拉料)",
+                                    "Multiblock hologram auto-build complete (" + clicksSent + " pull(s))");
                             return Status.DONE;
                         }
                     } else {
@@ -251,7 +259,9 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                 lastClickMs = System.currentTimeMillis();
                 waitSettleTicks = 0;
                 waitingAfterClick = true;
-                statusText = "全息投影仪从 AE2 自动建多方块中 (第 " + clicksSent + " 轮)";
+                statusText = RtsI18n.zhEn(
+                        "全息投影仪从 AE2 自动建多方块中 (第 " + clicksSent + " 轮)",
+                        "Hologram Projector auto-building multiblock from AE2 (pass " + clicksSent + ")");
                 return Status.RUNNING;
             }
         }
@@ -270,7 +280,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
             BaritoneEngine.get().setGoalAndPath(Goals.near(controllerPos.x, controllerPos.y, controllerPos.z, 2));
         }
         phase = Phase.WALKING;
-        statusText = "前往多方块控制器 @" + controllerPos;
+        statusText = RtsI18n.zhEn("前往多方块控制器 @", "Walking to multiblock controller @") + controllerPos;
         return Status.RUNNING;
     }
 

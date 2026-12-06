@@ -1396,6 +1396,12 @@ public final class ProductionPlanner {
                     for (RecipeStep.ItemAmount ret : recipe.extraOutputs) {
                         if (ret == null || ret.count <= 0 || ret.item.isFluid()) continue;
                         int ownedEmpty = countMatching(ret.item);
+                        if ("minecraft:bucket".equals(ret.item.registryId)
+                                || "IguanaTweaksTConstruct:clayBucketFired".equals(ret.item.registryId)) {
+                            ownedEmpty = Math.max(ownedEmpty,
+                                    countMatching(ItemKey.of("minecraft:bucket", 0, "Bucket"))
+                                            + countMatching(ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket")));
+                        }
                         for (IngredientSpec spec : recipe.inputs) {
                             if (spec.isProgrammedCircuit || spec.nonConsumed || spec.alternatives.isEmpty()) continue;
                             ItemKey inKey = spec.alternatives.get(0);
@@ -1404,8 +1410,8 @@ public final class ProductionPlanner {
                             int reqTotal = spec.count * minBatches;
                             if (ownedFilled < reqTotal) {
                                 int physicalPool = ownedFilled + ownedEmpty;
-                                int cycleBatches = physicalPool / Math.max(1, spec.count);
-                                if (cycleBatches >= 1 && cycleBatches < maxChunkBatches) {
+                                int cycleBatches = Math.max(1, physicalPool / Math.max(1, spec.count));
+                                if (cycleBatches < maxChunkBatches) {
                                     maxChunkBatches = cycleBatches;
                                     isReusableContainerWave = true;
                                 }
@@ -1601,7 +1607,10 @@ public final class ProductionPlanner {
             stock.merge(recipe.primaryOutput, producedTotal, Integer::sum);
             for (RecipeStep.ItemAmount extra : recipe.extraOutputs) {
                 if (extra.count > 0) {
-                    stock.merge(extra.item, extra.count * minBatches, Integer::sum);
+                    ItemKey creditedKey = resolveActualReturnedContainer(extra.item, recipe.kind, consumedForStage);
+                    if (creditedKey != null) {
+                        stock.merge(creditedKey, extra.count * minBatches, Integer::sum);
+                    }
                 }
             }
 
@@ -1622,6 +1631,49 @@ public final class ProductionPlanner {
                     note,
                     childNodes
             );
+        }
+
+        private static ItemKey resolveActualReturnedContainer(ItemKey declaredReturn,
+                                                              RecipeStep.Kind kind,
+                                                              Map<ItemKey, Integer> consumedForStage) {
+            if (declaredReturn == null) return null;
+            if ((kind != RecipeStep.Kind.CRAFTING_2X2 && kind != RecipeStep.Kind.CRAFTING_3X3)
+                    || consumedForStage == null || consumedForStage.isEmpty()) {
+                return declaredReturn;
+            }
+            boolean isBucketReturn = "minecraft:bucket".equals(declaredReturn.registryId)
+                    || "IguanaTweaksTConstruct:clayBucketFired".equals(declaredReturn.registryId);
+            if (!isBucketReturn) {
+                return declaredReturn;
+            }
+            boolean usedVanillaWaterBucket = false;
+            boolean usedClayWaterBucket = false;
+            boolean usedNonContainerWater = false;
+            for (Map.Entry<ItemKey, Integer> e : consumedForStage.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null || e.getValue() <= 0) continue;
+                String reg = e.getKey().registryId;
+                if ("minecraft:water_bucket".equals(reg) || "minecraft:milk_bucket".equals(reg) || "minecraft:lava_bucket".equals(reg)) {
+                    usedVanillaWaterBucket = true;
+                } else if ("IguanaTweaksTConstruct:clayBucketWater".equals(reg) || "IguanaTweaksTConstruct:clayBucketMilk".equals(reg)) {
+                    usedClayWaterBucket = true;
+                } else if (reg != null && reg.toLowerCase(java.util.Locale.ROOT).contains("freshwater")) {
+                    usedNonContainerWater = true;
+                }
+            }
+            if (usedVanillaWaterBucket && !usedClayWaterBucket) {
+                return "minecraft:bucket".equals(declaredReturn.registryId)
+                        ? declaredReturn
+                        : ItemKey.of("minecraft:bucket", 0, "Bucket");
+            }
+            if (usedClayWaterBucket && !usedVanillaWaterBucket) {
+                return "IguanaTweaksTConstruct:clayBucketFired".equals(declaredReturn.registryId)
+                        ? declaredReturn
+                        : ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket");
+            }
+            if (usedNonContainerWater && !usedVanillaWaterBucket && !usedClayWaterBucket) {
+                return null;
+            }
+            return declaredReturn;
         }
 
         private void markExactSmallFluidProducers(int stageStart, IngredientSpec spec) {

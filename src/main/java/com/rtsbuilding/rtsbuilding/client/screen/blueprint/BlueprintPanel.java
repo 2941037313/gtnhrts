@@ -1,5 +1,6 @@
 package com.rtsbuilding.rtsbuilding.client.screen.blueprint;
 
+import com.gtnhrts.client.RtsI18n;
 import com.rtsbuilding.rtsbuilding.Config;
 import com.rtsbuilding.rtsbuilding.client.bootstrap.ClientKeyMappings;
 import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
@@ -544,9 +545,11 @@ public final class BlueprintPanel {
         if (completion != null) {
             setStatus(completion.status(), completion.messageKey(), completion.detail());
             if (completion.status() == S2CBlueprintStatusPayload.SUCCESS) {
-                com.gtnhrts.projection.ProjectionManager.postHudToast("蓝图已保存：" + completion.detail());
+                com.gtnhrts.projection.ProjectionManager.postHudToast(
+                        RtsI18n.zhEn("蓝图已保存：", "Blueprint saved: ") + completion.detail());
             } else if (completion.status() == S2CBlueprintStatusPayload.ERROR) {
-                com.gtnhrts.projection.ProjectionManager.postHudToast("蓝图保存失败：" + completion.detail());
+                com.gtnhrts.projection.ProjectionManager.postHudToast(
+                        RtsI18n.zhEn("蓝图保存失败：", "Blueprint save failed: ") + completion.detail());
             }
         }
     }

@@ -26,11 +26,17 @@ public final class ImeFocusBridge {
     private static Method mBeginTextInput;
     private static Method mEndTextInput;
     private static Method mIsTextInputActive;
+    private static Field fTextInputDepth;
     private static Field fTextBuffer;
 
     private GuiTextField proxyField;
     private boolean active;
     private boolean directBeginFallback;
+    private int lastDisplayW = -1;
+    private int lastDisplayH = -1;
+    private int lastGuiScale = -1;
+    private int cachedScaledW = 1;
+    private int cachedScaledH = 1;
 
     /**
      * Pure-Java headless-testable policy deciding whether a printable character event should be skipped
@@ -56,16 +62,39 @@ public final class ImeFocusBridge {
         return (keyCode <= 0 || keyCode >= 256) ? 0 : keyCode;
     }
 
-    /** Returns {@code true} if {@code lwjgl3ify 3.x} SDL3 text input is currently active. */
+    /**
+     * Pure-Java helper resolving whether SDL3 text input is active across both {@code lwjgl3ify 3.1+}
+     * ({@code isTextInputActive()}) and GTNH 2.9.0's {@code lwjgl3ify 3.0.x} ({@code textInputDepth > 0}).
+     */
+    public static boolean resolveTextInputActive(Boolean methodResult, Number depthFieldValue) {
+        if (methodResult != null) {
+            return methodResult.booleanValue();
+        }
+        return depthFieldValue != null && depthFieldValue.intValue() > 0;
+    }
+
+    /** Returns {@code true} if {@code lwjgl3ify 3.x} SDL3 text input is currently active (supports both 3.0.x and 3.1+). */
     public static boolean isLwjgl3ifyTextInputActive() {
         ensureLwjgl3ifyProbed();
-        if (mIsTextInputActive == null) return false;
-        try {
-            Object res = mIsTextInputActive.invoke(null);
-            return Boolean.TRUE.equals(res);
-        } catch (Throwable ignored) {
-            return false;
+        Boolean methodRes = null;
+        if (mIsTextInputActive != null) {
+            try {
+                Object res = mIsTextInputActive.invoke(null);
+                if (res instanceof Boolean) {
+                    methodRes = (Boolean) res;
+                }
+            } catch (Throwable ignored) {}
         }
+        Number depthVal = null;
+        if (methodRes == null && fTextInputDepth != null) {
+            try {
+                Object rawDepth = fTextInputDepth.get(null);
+                if (rawDepth instanceof Number) {
+                    depthVal = (Number) rawDepth;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return resolveTextInputActive(methodRes, depthVal);
     }
 
     /**
@@ -98,6 +127,11 @@ public final class ImeFocusBridge {
                 } catch (Throwable ignored) {}
                 try {
                     mIsTextInputActive = cls.getMethod("isTextInputActive");
+                } catch (Throwable ignored) {}
+                try {
+                    Field depthField = cls.getDeclaredField("textInputDepth");
+                    depthField.setAccessible(true);
+                    fTextInputDepth = depthField;
                 } catch (Throwable ignored) {}
                 try {
                     fTextBuffer = cls.getField("textBuffer");
@@ -150,13 +184,21 @@ public final class ImeFocusBridge {
         try {
             Minecraft mc = Minecraft.getMinecraft();
             if (mc == null || mc.displayWidth <= 0 || mc.displayHeight <= 0) return;
-            ScaledResolution sr = new ScaledResolution(mc, mc.displayWidth, mc.displayHeight);
-            int sw = Math.max(1, sr.getScaledWidth());
-            int sh = Math.max(1, sr.getScaledHeight());
+            int guiScale = mc.gameSettings != null ? mc.gameSettings.guiScale : 0;
+            if (mc.displayWidth != lastDisplayW || mc.displayHeight != lastDisplayH || guiScale != lastGuiScale) {
+                ScaledResolution sr = new ScaledResolution(mc, mc.displayWidth, mc.displayHeight);
+                cachedScaledW = Math.max(1, sr.getScaledWidth());
+                cachedScaledH = Math.max(1, sr.getScaledHeight());
+                lastDisplayW = mc.displayWidth;
+                lastDisplayH = mc.displayHeight;
+                lastGuiScale = guiScale;
+            }
+            int sw = cachedScaledW;
+            int sh = cachedScaledH;
             int mcX = UiScaleFrame.toMcGuiX(caretVirtualX, sw);
             int mcY = UiScaleFrame.toMcGuiY(inputVirtualY, sh);
-            int mcW = Math.max(8, UiScaleFrame.toMcGuiX(inputVirtualW, sw));
-            int mcH = Math.max(10, UiScaleFrame.toMcGuiY(inputVirtualH, sh));
+            int mcW = Math.max(8, UiScaleFrame.toMcGuiX(caretVirtualX + inputVirtualW, sw) - mcX);
+            int mcH = Math.max(10, UiScaleFrame.toMcGuiY(inputVirtualY + inputVirtualH, sh) - mcY);
             updateCandidateRectMcGui(mcX, mcY, mcW, mcH);
         } catch (Throwable ignored) {}
     }
@@ -199,7 +241,8 @@ public final class ImeFocusBridge {
         if (proxy != null) {
             try {
                 ensureLwjgl3ifyProbed();
-                boolean needRebegin = mIsTextInputActive != null && !isLwjgl3ifyTextInputActive();
+                boolean hasTextInputSensor = (mIsTextInputActive != null || fTextInputDepth != null);
+                boolean needRebegin = hasTextInputSensor && !isLwjgl3ifyTextInputActive();
                 if (!proxy.isFocused() || needRebegin) {
                     if (proxy.isFocused()) {
                         proxy.setFocused(false);

@@ -6,6 +6,7 @@ import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.api.Rotation;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;
@@ -235,7 +236,8 @@ public final class UseItemOnBlockAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
-        return "使用 " + (itemKey != null ? itemKey.displayName : "物品") + " @" + pos
+        String name = itemKey != null ? itemKey.displayName : RtsI18n.zhEn("物品", "Item");
+        return RtsI18n.zhEn("使用 ", "Using ") + name + " @" + pos
                 + " (" + doneCount + "/" + repeatCount + ")";
     }
 

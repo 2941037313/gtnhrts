@@ -1,6 +1,7 @@
 package com.gtnhrts.execution;
 
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 
 import java.util.Collections;
 import java.util.List;
@@ -70,12 +71,12 @@ public final class GtnhToolMatchLogic {
         }
 
         public String describe() {
-            if (unbreakable) return "不可破坏方块";
-            String tool = requiredToolClass.isEmpty() ? "任意工具/空手" : requiredToolClass;
+            if (unbreakable) return RtsI18n.zhEn("不可破坏方块", "Unbreakable block");
+            String tool = requiredToolClass.isEmpty() ? RtsI18n.zhEn("任意工具/空手", "Any tool / bare hand") : requiredToolClass;
             if (requiredHarvestLevel >= 0) {
                 String lvl = harvestLevelName.isEmpty()
-                        ? ("等级 " + requiredHarvestLevel)
-                        : ("等级 " + requiredHarvestLevel + " (" + harvestLevelName + ")");
+                        ? (RtsI18n.zhEn("等级 ", "Tier ") + requiredHarvestLevel)
+                        : (RtsI18n.zhEn("等级 ", "Tier ") + requiredHarvestLevel + " (" + harvestLevelName + ")");
                 return tool + " [" + lvl + "]";
             }
             return tool;
@@ -151,7 +152,8 @@ public final class GtnhToolMatchLogic {
                                              boolean avoidAoE,
                                              float bareHandRelHardness) {
         if (req == null || req.unbreakable) {
-            return new MatchResult(SLOT_UNBREAKABLE, req, false, false, false, 0.0F, "不可破坏方块");
+            return new MatchResult(SLOT_UNBREAKABLE, req, false, false, false, 0.0F,
+                    RtsI18n.zhEn("不可破坏方块", "Unbreakable block"));
         }
         ToolCandidate bestSafe = null;
         double bestSafeScore = -1e9;
@@ -202,23 +204,30 @@ public final class GtnhToolMatchLogic {
 
         if (bestSafe != null) {
             boolean instantRisk = isInstantBreakRisk(bestSafe.relHardness);
+            String spd = String.format(Locale.ROOT, "%.1f", bestSafe.digSpeed);
             return new MatchResult(bestSafe.slotIndex, req, true, instantRisk, false, bestSafe.relHardness,
-                    "已匹配安全 1x1 工具 (槽位 " + bestSafe.slotIndex + ", speed=" + String.format(Locale.ROOT, "%.1f", bestSafe.digSpeed) + ")");
+                    RtsI18n.zhEn(
+                            "已匹配安全 1x1 工具 (槽位 " + bestSafe.slotIndex + ", speed=" + spd + ")",
+                            "Matched safe 1x1 tool (slot " + bestSafe.slotIndex + ", speed=" + spd + ")"));
         }
         if (bestAoE != null) {
             if (avoidAoE) {
                 return new MatchResult(SLOT_REJECTED_ONLY_AOE, req, false, true, true, bestAoE.relHardness,
-                        "仅持有 3x3 范围工具，已拦截防误拆周围方块（请准备 1x1 " + req.describe() + "）");
+                        RtsI18n.zhEn(
+                                "仅持有 3x3 范围工具，已拦截防误拆周围方块（请准备 1x1 " + req.describe() + "）",
+                                "Only 3x3 AoE tool carried; blocked to protect adjacent blocks (prepare 1x1 " + req.describe() + ")"));
             }
             return new MatchResult(bestAoE.slotIndex, req, true, isInstantBreakRisk(bestAoE.relHardness), false,
-                    bestAoE.relHardness, "已选用范围工具 (槽位 " + bestAoE.slotIndex + ")");
+                    bestAoE.relHardness,
+                    RtsI18n.zhEn("已选用范围工具 (槽位 " + bestAoE.slotIndex + ")",
+                            "Selected AoE tool (slot " + bestAoE.slotIndex + ")"));
         }
         if (!req.requiresToolToDrop && !req.specialGtOrModTool) {
             return new MatchResult(SLOT_NONE, req, true, isInstantBreakRisk(bareHandRelHardness), false,
-                    bareHandRelHardness, "徒手安全拆除");
+                    bareHandRelHardness, RtsI18n.zhEn("徒手安全拆除", "Safe bare-hand demolition"));
         }
         return new MatchResult(SLOT_NONE, req, false, false, false, bareHandRelHardness,
-                "缺少匹配工具: 需要 " + req.describe());
+                RtsI18n.zhEn("缺少匹配工具: 需要 ", "Missing matching tool: requires ") + req.describe());
     }
 
     /** Extracts the head material ID from a Tinkers' Construct {@code #tic=<head>,<handle>...} registry key, or -1. */

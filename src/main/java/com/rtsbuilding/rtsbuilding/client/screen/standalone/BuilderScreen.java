@@ -1,6 +1,7 @@
 package com.rtsbuilding.rtsbuilding.client.screen.standalone;
 
 
+import com.gtnhrts.client.RtsI18n;
 import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
 import com.rtsbuilding.rtsbuilding.client.record.CraftableEntry;
 import com.rtsbuilding.rtsbuilding.client.screen.blueprint.*;
@@ -211,7 +212,7 @@ public void openModeWheelForPreview() {
 
 public void onQueueMutatedFromNei() {
         this.unifiedDock.onQueueMutatedFromNei();
-        this.builder3dHud.showToast("已加入生产队列");
+        this.builder3dHud.showToast(RtsI18n.zhEn("已加入生产队列", "Added to production queue"));
     }
 
 public void onStorageSyncArrived() {
@@ -607,8 +608,11 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
         if (!isSearchFocused() && stopKey != Keyboard.KEY_NONE && keyCode == stopKey) {
             if (net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
                 com.gtnhrts.execution.TaskManager.get().stopAll(true);
-                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已强制停止", "err");
-                this.builder3dHud.showToast("已强制停止全部自动化任务");
+                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                        RtsI18n.zhEn("一键急停", "Emergency Stop"),
+                        RtsI18n.zhEn("全部自动化与建造已强制停止", "All automation and building stopped"),
+                        "err");
+                this.builder3dHud.showToast(RtsI18n.zhEn("已强制停止全部自动化任务", "Force-stopped all automation tasks"));
             } else {
                 String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
                 if (msg != null && !msg.isEmpty()) {
@@ -627,12 +631,20 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
             return;
         }
         boolean keyHandled = keyPressed(keyCode, 0, 0);
-        boolean charHandled = !Character.isISOControl(typedChar) && charTyped(typedChar, 0);
+        int physKey = com.gtnhrts.ui.screen.ImeFocusBridge.normalizePhysicalKeyCode(keyCode);
+        boolean customNonGtfIme = this.blueprintNameWindowPanel.isOpen()
+                && com.gtnhrts.ui.screen.ImeFocusBridge.isLwjgl3ifyTextInputActive();
+        boolean skipDupChar = com.gtnhrts.ui.screen.ImeFocusBridge.shouldSkipDuplicatePhysicalChar(
+                typedChar, physKey, net.minecraft.client.gui.GuiScreen.isCtrlKeyDown(), customNonGtfIme);
+        boolean charHandled = !skipDupChar && !Character.isISOControl(typedChar) && charTyped(typedChar, 0);
+        if (charHandled && customNonGtfIme) {
+            com.gtnhrts.ui.screen.ImeFocusBridge.clearLwjgl3ifyTextBuffer();
+        }
         if (keyHandled || charHandled) return;
         if (keyCode == Keyboard.KEY_ESCAPE) {
             if (hasActiveShapeSession()) {
                 cancelShapeBuildSession();
-                this.builder3dHud.showToast("已取消当前区域选区");
+                this.builder3dHud.showToast(RtsI18n.zhEn("已取消当前区域选区", "Cancelled current area selection"));
                 return;
             }
             this.lifecycleOwner.onClose();

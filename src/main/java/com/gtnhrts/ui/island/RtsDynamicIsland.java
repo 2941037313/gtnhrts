@@ -2,6 +2,7 @@ package com.gtnhrts.ui.island;
 
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.api.ui.RtsUiApi;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
@@ -73,6 +74,7 @@ public final class RtsDynamicIsland {
 
     // 250ms throttled telemetry cache (pre-formatted strings so render passes do zero per-frame formatting)
     private long lastSampleMs;
+    private String lastSampleLang = "";
     private int cachedFps = 60;
     private String cachedFpsStr = "60";
     private int cachedPing = -1;
@@ -82,10 +84,16 @@ public final class RtsDynamicIsland {
     private String cachedKeybindFooter = "";
     private com.gtnhrts.api.ui.ProjectionUiApi.ProjectionStatusSnapshot cachedProjStatus;
     private MuoniumIslandBridge.RtsSummarySnapshot cachedSummary =
-            new MuoniumIslandBridge.RtsSummarySnapshot("GTNH-RTS 就绪", "[G] 3D · [B] 控制台",
-                    "GTNH-RTS 就绪", "[G] 3D · [B] 控制台",
+            new MuoniumIslandBridge.RtsSummarySnapshot(
+                    RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready"),
+                    RtsI18n.zhEn("[G] 3D · [B] 控制台", "[G] 3D · [B] Console"),
+                    RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready"),
+                    RtsI18n.zhEn("[G] 3D · [B] 控制台", "[G] 3D · [B] Console"),
                     MuoniumIslandBridge.RtsSummarySnapshot.MODE_IDLE, false, 0.0);
-    private String[] cachedRts = new String[] { "GTNH-RTS 就绪", "[G] 3D · [B] 控制台" };
+    private String[] cachedRts = new String[] {
+            RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready"),
+            RtsI18n.zhEn("[G] 3D · [B] 控制台", "[G] 3D · [B] Console")
+    };
     private double cachedProgress = 0.0;
     private boolean cachedRunning = false;
     private boolean cachedPaused = false;
@@ -235,7 +243,9 @@ public final class RtsDynamicIsland {
         try {
             double sw = UiScaleFrame.width();
             long now = System.currentTimeMillis();
-            if (now - lastSampleMs >= 250L) {
+            String activeLang = RtsI18n.activeLanguageCode();
+            if (now - lastSampleMs >= 250L || !activeLang.equals(lastSampleLang)) {
+                lastSampleLang = activeLang;
                 sampleTelemetry(mc, now);
                 lastSampleMs = now;
             }
@@ -718,6 +728,7 @@ public final class RtsDynamicIsland {
         sig = 31 * sig + (showPing ? 1 : 0);
         sig = 31 * sig + (showClock ? 1 : 0);
         sig = 31 * sig + sum.modeId;
+        sig = 31 * sig + RtsI18n.activeLanguageCode().hashCode();
         if (sig != lastModeSignature) {
             lastModeSignature = sig;
             latchedTaskWidth = stabilizeTask ? carouselW : 0.0;
@@ -1039,8 +1050,8 @@ public final class RtsDynamicIsland {
             RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
             RtsTrueTypeFont fTiny = RtsTrueTypeFont.regular(10.5f);
 
-            String title = cachedRts[0] != null ? cachedRts[0] : "GTNH-RTS 指挥中枢";
-            String sub = cachedRts[1] != null ? cachedRts[1] : "生产队列待机";
+            String title = cachedRts[0] != null ? cachedRts[0] : RtsI18n.zhEn("GTNH-RTS 指挥中枢", "GTNH-RTS Command Hub");
+            String sub = cachedRts[1] != null ? cachedRts[1] : RtsI18n.zhEn("生产队列待机", "Production Queue Idle");
             int titleCol = trmFlat ? pal.ink : 0xFFFFFFFF;
             int subCol = trmFlat ? pal.muted : 0xE6F2FFFF;
             float headMaxW = (float) Math.max(48.0, w - 128.0);
@@ -1204,13 +1215,14 @@ public final class RtsDynamicIsland {
         }
         if (Math.hypot(mouseX - expandedCtrlX(lastX, lastW, 0), mouseY - cy) <= 18.0) {
             com.gtnhrts.api.ui.UiActionResult res = RtsUiApi.get().resumeInterruptedJob();
-            publishNotice("断点续做", res.message, res.ok ? "ok" : "warn", 2200L);
+            publishNotice(RtsI18n.zhEn("断点续做", "Resume Job"), res.message, res.ok ? "ok" : "warn", 2200L);
             lastSampleMs = 0L;
             return true;
         }
         if (Math.hypot(mouseX - expandedCtrlX(lastX, lastW, 1), mouseY - cy) <= 18.0) {
             boolean on = RtsUiApi.projection().toggleAutoBuild();
-            publishNotice("自动建造", on ? "已开启" : "已暂停", "info", 1800L);
+            publishNotice(RtsI18n.zhEn("自动建造", "Auto-Build"),
+                    on ? RtsI18n.zhEn("已开启", "Enabled") : RtsI18n.zhEn("已暂停", "Paused"), "info", 1800L);
             lastSampleMs = 0L;
             return true;
         }
@@ -1218,14 +1230,15 @@ public final class RtsDynamicIsland {
             String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
             if (msg == null || msg.isEmpty()) {
                 com.gtnhrts.api.ui.UiActionResult res = RtsUiApi.crafting().startQueueAll();
-                publishNotice("队列启动", res.message, res.ok ? "ok" : "warn", 2000L);
+                publishNotice(RtsI18n.zhEn("队列启动", "Start Queue"), res.message, res.ok ? "ok" : "warn", 2000L);
             }
             lastSampleMs = 0L;
             return true;
         }
         if (Math.hypot(mouseX - expandedCtrlX(lastX, lastW, 3), mouseY - cy) <= 18.0) {
             RtsUiApi.get().stopAll(true);
-            publishNotice("一键急停", "全部任务与寻路已终止", "err", 2200L);
+            publishNotice(RtsI18n.zhEn("一键急停", "Emergency Stop"),
+                    RtsI18n.zhEn("全部任务与寻路已终止", "All tasks and pathing stopped"), "err", 2200L);
             lastSampleMs = 0L;
             return true;
         }
@@ -1265,7 +1278,8 @@ public final class RtsDynamicIsland {
             cachedProjStatus = null;
         }
         try {
-            cachedKeybindFooter = "[" + com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel() + "] 控制台 · ["
+            cachedKeybindFooter = "[" + com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel() + "] "
+                    + RtsI18n.zhEn("控制台", "Console") + " · ["
                     + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "] · " + AngelicaHudHook.getBackendName();
         } catch (Throwable ignored) {
             cachedKeybindFooter = AngelicaHudHook.getBackendName();

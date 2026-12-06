@@ -13,6 +13,7 @@ import com.gtnhrts.api.ui.TinkersUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.WorldNavUiApi;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.crops.CropsFarmZone;
 import com.gtnhrts.crops.CropsNhAutoController;
 import com.gtnhrts.lines.ProductionLine;
@@ -94,8 +95,9 @@ final class LiquidCommanderPages {
     private List<CropsFarmZone> cachedCropZones = Collections.emptyList();
     private List<CropsUiApi.CropCatalogEntry> cachedAllCrops = Collections.emptyList();
     private List<CropsUiApi.CropCatalogEntry> cachedCropCatSrc;
+    private String cachedCropCatLang = "";
     private List<String> cachedCropCatKeys = Collections.singletonList("ALL");
-    private String[] cachedCropCatLabels = new String[] { "全部分类 (0)" };
+    private String[] cachedCropCatLabels = new String[] { RtsI18n.zhEn("全部分类 (0)", "All Categories (0)") };
     private int cachedCropMaxTier = 13;
     private List<CropsUiApi.CropCatalogEntry> cachedCropFilterSrc;
     private String cachedCropFilterKey = "";
@@ -110,8 +112,9 @@ final class LiquidCommanderPages {
     private BeesUiApi.BeesStatusSnapshot cachedBeeStatus;
     private List<BeesUiApi.BeeSpeciesEntry> cachedAllBees = Collections.emptyList();
     private List<BeesUiApi.BeeSpeciesEntry> cachedBeeModSrc;
+    private String cachedBeeModLang = "";
     private List<String> cachedBeeModKeys = Collections.singletonList("ALL");
-    private String[] cachedBeeModLabels = new String[] { "全部来源 (0)" };
+    private String[] cachedBeeModLabels = new String[] { RtsI18n.zhEn("全部来源 (0)", "All Mods (0)") };
     private List<BeesUiApi.BeeSpeciesEntry> cachedBeeFilterSrc;
     private String cachedBeeFilterKey = "";
     private List<BeesUiApi.BeeSpeciesEntry> cachedFilteredBees = Collections.emptyList();
@@ -185,22 +188,70 @@ final class LiquidCommanderPages {
     LiquidWidgets.TextInput inWalkCoords;
     LiquidWidgets.TextInput inDemoA;
     LiquidWidgets.TextInput inDemoB;
+    private String lastLangCode = "";
 
     void registerInputs(LiquidWidgets ui) {
-        inLineName = ui.registerInput("line_name", "", "产线名称 (如 聚乙烯产线)", 40);
-        inCropTarget = ui.registerInput("crop_target", "", "搜索全部作物（中文 / 英文 / cropsnh:ID）…", 48);
-        inZoneName = ui.registerInput("zone_name", "", "新农田区名称 (默认脚下 7×7)", 32);
-        inBeeSearch = ui.registerInput("bee_search", "", "检索全部蜂种（中文 / 英文 / 亲本）…", 48);
-        inBeeCustom = ui.registerInput("bee_custom", "", "或直接输入任意蜂种名/UID…", 48);
-        inOreSeed = ui.registerInput("ore_seed", "", "输入 64 位整数 / 48 位 S48 / 字符串种子…", 40);
-        inOreQuery = ui.registerInput("ore_query", "", "过滤矿脉/油田名称 (如 铝土 / 铁 / 重质原油)…", 32);
+        inLineName = ui.registerInput("line_name", "", "", 40);
+        inCropTarget = ui.registerInput("crop_target", "", "", 48);
+        inZoneName = ui.registerInput("zone_name", "", "", 32);
+        inBeeSearch = ui.registerInput("bee_search", "", "", 48);
+        inBeeCustom = ui.registerInput("bee_custom", "", "", 48);
+        inOreSeed = ui.registerInput("ore_seed", "", "", 40);
+        inOreSeed.imeEnabled = false;
+        inOreQuery = ui.registerInput("ore_query", "", "", 32);
         inStructCx = ui.registerInput("struct_cx", "", "cX", 12);
+        inStructCx.imeEnabled = false;
         inStructCz = ui.registerInput("struct_cz", "", "cZ", 12);
-        inTicToolSearch = ui.registerInput("tic_tool_search", "", "搜索全部匠魂工具…", 32);
-        inTicMatSearch = ui.registerInput("tic_mat_search", "", "搜索适用材质名/特性…", 32);
-        inWalkCoords = ui.registerInput("walk_pos", "", "目标坐标 x,y,z (如 120,64,-80)", 32);
-        inDemoA = ui.registerInput("demo_a", "", "角点 A x,y,z (空=脚下)", 24);
-        inDemoB = ui.registerInput("demo_b", "", "角点 B x,y,z (空=脚下+4)", 24);
+        inStructCz.imeEnabled = false;
+        inTicToolSearch = ui.registerInput("tic_tool_search", "", "", 32);
+        inTicMatSearch = ui.registerInput("tic_mat_search", "", "", 32);
+        inWalkCoords = ui.registerInput("walk_pos", "", "", 32);
+        inWalkCoords.imeEnabled = false;
+        inDemoA = ui.registerInput("demo_a", "", "", 24);
+        inDemoA.imeEnabled = false;
+        inDemoB = ui.registerInput("demo_b", "", "", 24);
+        inDemoB.imeEnabled = false;
+        lastLangCode = "";
+        syncLanguageState();
+    }
+
+    private void syncLanguageState() {
+        String lang = RtsI18n.activeLanguageCode();
+        if (lang.equals(lastLangCode)) return;
+        lastLangCode = lang;
+        if (inLineName != null) inLineName.placeholder = RtsI18n.zhEn("产线名称 (如 聚乙烯产线)", "Line name (e.g. Polyethylene Line)");
+        if (inCropTarget != null) inCropTarget.placeholder = RtsI18n.zhEn("搜索全部作物（中文 / 英文 / cropsnh:ID）…", "Search all crops (name / cropsnh:ID)…");
+        if (inZoneName != null) inZoneName.placeholder = RtsI18n.zhEn("新农田区名称 (默认脚下 7×7)", "New farm zone name (default 7×7 at feet)");
+        if (inBeeSearch != null) inBeeSearch.placeholder = RtsI18n.zhEn("检索全部蜂种（中文 / 英文 / 亲本）…", "Search all bee species (name / parents)…");
+        if (inBeeCustom != null) inBeeCustom.placeholder = RtsI18n.zhEn("或直接输入任意蜂种名/UID…", "Or enter any bee species name/UID…");
+        if (inOreSeed != null) inOreSeed.placeholder = RtsI18n.zhEn("输入 64 位整数 / 48 位 S48 / 字符串种子…", "Enter 64-bit integer / 48-bit S48 / text seed…");
+        if (inOreQuery != null) inOreQuery.placeholder = RtsI18n.zhEn("过滤矿脉/油田名称 (如 铝土 / 铁 / 重质原油)…", "Filter vein/oilfield name (e.g. Bauxite / Iron / Heavy Oil)…");
+        if (inTicToolSearch != null) inTicToolSearch.placeholder = RtsI18n.zhEn("搜索全部匠魂工具…", "Search Tinkers' tools…");
+        if (inTicMatSearch != null) inTicMatSearch.placeholder = RtsI18n.zhEn("搜索适用材质名/特性…", "Search compatible materials…");
+        if (inWalkCoords != null) inWalkCoords.placeholder = RtsI18n.zhEn("目标坐标 x,y,z (如 120,64,-80)", "Target coords x,y,z (e.g. 120,64,-80)");
+        if (inDemoA != null) inDemoA.placeholder = RtsI18n.zhEn("角点 A x,y,z (空=脚下)", "Corner A x,y,z (empty=feet)");
+        if (inDemoB != null) inDemoB.placeholder = RtsI18n.zhEn("角点 B x,y,z (空=脚下+4)", "Corner B x,y,z (empty=feet+4)");
+
+        // Invalidate all language-dependent catalog labels & filter keys immediately
+        cachedCropCatSrc = null;
+        cachedCropCatLang = "";
+        cachedBeeModSrc = null;
+        cachedBeeModLang = "";
+        cachedLinesFilterKey = "";
+        cachedCropFilterKey = "";
+        cachedPreviewKey = "";
+        cachedBeeFilterKey = "";
+        cachedVeinsKey = "";
+        cachedOilsKey = "";
+        cachedTicValidatedToolKey = "";
+        cachedTicToolsFilterKey = "";
+        cachedTicCompatKey = "";
+        cachedTicMatFilterKey = "";
+        cachedTicPreviewKey = "";
+        lastCropsCatalogMs = 0L;
+        lastBeesCatalogMs = 0L;
+        lastTicCatalogMs = 0L;
+        cachedTicTools = Collections.emptyList();
     }
 
     // =========================================================================
@@ -209,6 +260,7 @@ final class LiquidCommanderPages {
 
     void renderLines(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
                      int scroll, final Consumer<String> toast, final Runnable onOpen3DRegionDraft) {
+        syncLanguageState();
         final ProductionLineUiApi api = RtsUiApi.lines();
         long now = System.currentTimeMillis();
         if (lastLinesCacheMs == 0L || (now - lastLinesCacheMs) >= 150L) {
@@ -221,12 +273,19 @@ final class LiquidCommanderPages {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        fTitle.draw(fTitle.trim("产线管理与 3D 区域联动", Math.max(120, w)), x, y, pal.ink);
-        fSub.draw(fSub.trim("ProductionLineUiApi · 2D 列表与 3D 建造空间双向实时同步 · 所有产线区域均在 3D 中精准划定", Math.max(120, w)), x, y + 25, pal.muted);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn("产线管理与 3D 区域联动", "Production Lines & 3D Region Sync"), Math.max(120, w)), x, y, pal.ink);
+        fSub.draw(fSub.trim(RtsI18n.zhEn(
+                "ProductionLineUiApi · 2D 列表与 3D 建造空间双向实时同步 · 所有产线区域均在 3D 中精准划定",
+                "ProductionLineUiApi · Live two-way sync between 2D list and 3D Builder regions"), Math.max(120, w)), x, y + 25, pal.muted);
 
         int fy = y + 48;
         final String[] filters = { "ALL", "PASSIVE", "BLACK_BOX", "SINGLE_MACHINE_PROXY" };
-        String[] labels = { "全部产线", "被动保护", "黑箱外包", "单机代理" };
+        String[] labels = {
+                RtsI18n.zhEn("全部产线", "All Lines"),
+                RtsI18n.zhEn("被动保护", "Passive Protection"),
+                RtsI18n.zhEn("黑箱外包", "Black-Box"),
+                RtsI18n.zhEn("单机代理", "Machine Proxy")
+        };
         int activeFilterIdx = 0;
         for (int i = 0; i < filters.length; i++) {
             if (filters[i].equals(lineFilter)) activeFilterIdx = i;
@@ -237,24 +296,32 @@ final class LiquidCommanderPages {
 
         int cy = fy + 42;
         ui.drawCard(x, cy, w, 54, true);
-        int createBtnW = w < 580 ? 156 : 186;
-        int modeDropW = Math.min(144, Math.max(108, (w - createBtnW - 44) / 3));
+        int createBtnW = w < 580 ? 156 : 196;
+        int modeDropW = Math.min(150, Math.max(108, (w - createBtnW - 44) / 3));
         int nameInputW = Math.max(96, w - 28 - modeDropW - 8 - createBtnW - 8);
         int modeDropX = x + 14 + nameInputW + 8;
         int createBtnX = modeDropX + modeDropW + 8;
         ui.drawTextInputWithIcon(inLineName, x + 14, cy + 11, nameInputW, 32, RtsIcons.Icon.LINES);
         final String[] modeKeys = { "PASSIVE", "BLACK_BOX", "SINGLE_MACHINE_PROXY" };
-        String[] modeLabels = { "被动保护区", "黑箱外包产线", "单机代理" };
+        String[] modeLabels = {
+                RtsI18n.zhEn("被动保护区", "Passive Zone"),
+                RtsI18n.zhEn("黑箱外包产线", "Black-Box Line"),
+                RtsI18n.zhEn("单机代理", "Machine Proxy")
+        };
         int modeIdx = "BLACK_BOX".equals(newLineMode) ? 1 : ("SINGLE_MACHINE_PROXY".equals(newLineMode) ? 2 : 0);
         ui.drawDropdown("lines_new_mode", modeDropX, cy + 11, modeDropW, 32, modeLabels[modeIdx], modeLabels, modeIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { newLineMode = modeKeys[idx]; }
         });
         ui.drawIconTextButton(createBtnX, cy + 11, Math.max(120, (x + w - 14) - createBtnX), 32,
-                RtsIcons.Icon.CUBE_3D, w < 580 ? "3D 划定产线区域" : "+ 在 3D 中划定产线区域", "primary", mx, my, new Runnable() {
+                RtsIcons.Icon.CUBE_3D,
+                w < 580
+                        ? RtsI18n.zhEn("3D 划定产线区域", "Draw in 3D")
+                        : RtsI18n.zhEn("+ 在 3D 中划定产线区域", "+ Draw Line Region in 3D"),
+                "primary", mx, my, new Runnable() {
             @Override
             public void run() {
                 String nm = inLineName.value.trim();
-                if (nm.isEmpty()) nm = "新建产线 #" + (cachedAllLines.size() + 1);
+                if (nm.isEmpty()) nm = RtsI18n.zhEn("新建产线 #", "New Line #") + (cachedAllLines.size() + 1);
                 ProductionLine.Mode mode = "BLACK_BOX".equals(newLineMode)
                         ? ProductionLine.Mode.BLACK_BOX
                         : ("SINGLE_MACHINE_PROXY".equals(newLineMode)
@@ -266,13 +333,13 @@ final class LiquidCommanderPages {
                 if (onOpen3DRegionDraft != null) {
                     onOpen3DRegionDraft.run();
                 } else {
-                    toast.accept("已准备好 3D 产线划区草稿：" + nm);
+                    toast.accept(RtsI18n.zhEn("已准备好 3D 产线划区草稿：", "Prepared 3D line draft: ") + nm);
                 }
             }
         }, null);
 
         String gq = activeGlobalFilter != null ? activeGlobalFilter.trim().toLowerCase(Locale.ROOT) : "";
-        String fKey = lineFilter + "|" + gq;
+        String fKey = RtsI18n.activeLanguageCode() + "|" + lineFilter + "|" + gq;
         if (cachedLinesFilterSrc != cachedAllLines || !fKey.equals(cachedLinesFilterKey)) {
             cachedLinesFilterSrc = cachedAllLines;
             cachedLinesFilterKey = fKey;
@@ -302,7 +369,7 @@ final class LiquidCommanderPages {
             ui.drawRow(x, ly, rowW, rowH - 6, false, hov);
 
             int delW = 36;
-            int togW = 54;
+            int togW = 60;
             int redrawW = 98;
             int delX = x + rowW - delW - 10;
             int togX = delX - 6 - togW;
@@ -323,12 +390,12 @@ final class LiquidCommanderPages {
                         + " → " + pl.region.maxX + "," + pl.region.maxY + "," + pl.region.maxZ
                         + "] (" + rw + "×" + rh + "×" + rd + ")";
             } else {
-                regSummary = "未划定 3D 区域";
+                regSummary = RtsI18n.zhEn("未划定 3D 区域", "No 3D region set");
             }
-            String subTxt = (pl.enabled ? "已启用" : "已暂停") + " · " + regSummary;
+            String subTxt = (pl.enabled ? RtsI18n.zhEn("已启用", "Enabled") : RtsI18n.zhEn("已暂停", "Paused")) + " · " + regSummary;
             fSub.draw(fSub.trim(subTxt, textMaxW), x + 16, ly + 29, pal.muted);
 
-            ui.drawIconTextButton(redrawX, ly + 11, redrawW, 28, RtsIcons.Icon.CUBE_3D, "3D 重划", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(redrawX, ly + 11, redrawW, 28, RtsIcons.Icon.CUBE_3D, RtsI18n.zhEn("3D 重划", "3D Redraw"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     RegionDrawDraft.beginProductionLine(pl.id, pl.name, pl.mode);
@@ -338,17 +405,24 @@ final class LiquidCommanderPages {
                     }
                 }
             }, null);
-            ui.drawIconTextButton(togX, ly + 11, togW, 28, null, pl.enabled ? "暂停" : "启用", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(togX, ly + 11, togW, 28, null,
+                    pl.enabled ? RtsI18n.zhEn("暂停", "Pause") : RtsI18n.zhEn("启用", "Enable"), "ghost", mx, my, new Runnable() {
                 @Override public void run() { lastLinesCacheMs = 0L; toast.accept(api.setLineEnabled(pl.id, !pl.enabled).message); }
             }, null);
             ui.drawIconButton(delX, ly + 11, delW, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                @Override public void run() { api.removeLine(pl.id); lastLinesCacheMs = 0L; toast.accept("已删除产线：" + pl.name); }
+                @Override public void run() {
+                    api.removeLine(pl.id);
+                    lastLinesCacheMs = 0L;
+                    toast.accept(RtsI18n.zhEn("已删除产线：", "Deleted line: ") + pl.name);
+                }
             });
             ly += rowH;
         }
         ui.drawThinScrollBar(x + w - 5, listTop, listH, lScroll, vis, filtered.size());
         if (filtered.isEmpty()) {
-            List<String> emptyLines = fReg.wrap("暂无符合条件的产线记录。请在上方输入产线名称、选择模式并点击「+ 在 3D 中划定产线区域」，进入 3D 建造空间点选角点 1/2 并滚轮调高度完成精准划区。",
+            List<String> emptyLines = fReg.wrap(RtsI18n.zhEn(
+                    "暂无符合条件的产线记录。请在上方输入产线名称、选择模式并点击「+ 在 3D 中划定产线区域」，进入 3D 建造空间点选角点 1/2 并滚轮调高度完成精准划区。",
+                    "No matching production lines yet. Enter a name above, pick a mode, and click '+ Draw Line Region in 3D' to select Corner 1/2 and wheel height in 3D."),
                     Math.max(120, w - 36), 3);
             int emptyH = Math.max(68, 24 + emptyLines.size() * 18);
             ui.drawCard(x, ly, w, emptyH, false);
@@ -361,11 +435,11 @@ final class LiquidCommanderPages {
     }
 
     static String formatLineModeLabel(ProductionLine.Mode mode) {
-        if (mode == null) return "未知";
+        if (mode == null) return RtsI18n.zhEn("未知", "Unknown");
         switch (mode) {
-            case PASSIVE: return "被动保护";
-            case BLACK_BOX: return "黑箱外包";
-            case SINGLE_MACHINE_PROXY: return "单机代理";
+            case PASSIVE: return RtsI18n.zhEn("被动保护", "Passive");
+            case BLACK_BOX: return RtsI18n.zhEn("黑箱外包", "Black-Box");
+            case SINGLE_MACHINE_PROXY: return RtsI18n.zhEn("单机代理", "Proxy");
             default: return mode.name();
         }
     }
@@ -376,17 +450,26 @@ final class LiquidCommanderPages {
 
     void renderSpecial(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
                        int scroll, final Consumer<String> toast) {
+        syncLanguageState();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        fTitle.draw(fTitle.trim("特色自动化 · CropsNH 杂交 / 林业养蜂 / 神秘时代 4", Math.max(120, w)), x, y, pal.ink);
-        fSub.draw(fSub.trim("支持检索并选择全部已注册 CropsNH 作物与 Forestry/ExtraBees/MagicBees/GTNH 全部蜂种 · 防杂草 Gr≤23", Math.max(120, w)),
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn(
+                "特色自动化 · CropsNH 杂交 / 林业养蜂 / 神秘时代 4",
+                "Special Automation · CropsNH / Forestry Bees / Thaumcraft 4"), Math.max(120, w)), x, y, pal.ink);
+        fSub.draw(fSub.trim(RtsI18n.zhEn(
+                "支持检索并选择全部已注册 CropsNH 作物与 Forestry/ExtraBees/MagicBees/GTNH 全部蜂种 · 防杂草 Gr≤23",
+                "Full registered CropsNH & Forestry/ExtraBees/MagicBees/GTNH bee catalogs · Weed-safe Gr≤23"), Math.max(120, w)),
                 x, y + 25, pal.muted);
 
         int ty = y + 48;
         final String[] spKeys = { "crops", "bees", "tc4" };
-        String[] spLabels = { "CropsNH 全量杂交", "林业 / GTNH 养蜂", "神秘时代 4 研究" };
+        String[] spLabels = {
+                RtsI18n.zhEn("CropsNH 全量杂交", "CropsNH Crossbreeding"),
+                RtsI18n.zhEn("林业 / GTNH 养蜂", "Forestry / GTNH Bees"),
+                RtsI18n.zhEn("神秘时代 4 研究", "Thaumcraft 4 Research")
+        };
         RtsIcons.Icon[] spIcons = { RtsIcons.Icon.SPECIAL_LEAF, RtsIcons.Icon.AI_SPARK, RtsIcons.Icon.ORESIM };
         int spIdx = "bees".equals(specialTab) ? 1 : ("tc4".equals(specialTab) ? 2 : 0);
         ui.drawSegmentControl("special_tabs", x, ty, w, 36, spLabels, spIcons, spIdx, mx, my, new IntConsumer() {
@@ -443,8 +526,12 @@ final class LiquidCommanderPages {
 
         // ---- Left Card: Scalable Full-Catalog Crop Picker + Preview + Sliders + Actions ----
         ui.drawCard(x, y, leftW, h, false);
-        fBold.draw("全量 CropsNH 作物选择器 (" + cachedAllCrops.size() + " 种)", x + 14, y + 12, pal.ink);
-        String cropBadge = cs.active ? "运行中" : (cs.available ? "就绪" : "待安装");
+        fBold.draw(RtsI18n.zhEn(
+                "全量 CropsNH 作物选择器 (" + cachedAllCrops.size() + " 种)",
+                "CropsNH Crop Catalog (" + cachedAllCrops.size() + " species)"), x + 14, y + 12, pal.ink);
+        String cropBadge = cs.active
+                ? RtsI18n.zhEn("运行中", "Running")
+                : (cs.available ? RtsI18n.zhEn("就绪", "Ready") : RtsI18n.zhEn("待安装", "Missing"));
         int cbW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(cropBadge)) + 16;
         ui.drawChip(fr, x + leftW - 14 - cbW, y + 10, cropBadge, cs.active ? "accent" : (cs.available ? "ok" : "warn"));
 
@@ -456,28 +543,30 @@ final class LiquidCommanderPages {
                 if (!q.isEmpty()) {
                     selectedCropTarget = q;
                     selectedCropDisplay = q;
-                    toast.accept("已指定目标品种：" + q);
+                    toast.accept(RtsI18n.zhEn("已指定目标品种：", "Selected target crop: ") + q);
                 }
             }
         };
         ui.drawTextInputWithIcon(inCropTarget, x + 14, y + 38, leftW - 104, 30, RtsIcons.Icon.SEARCH);
-        ui.drawIconTextButton(x + leftW - 82, y + 38, 68, 30, RtsIcons.Icon.CHECK, "指定", "primary", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + leftW - 82, y + 38, 68, 30, RtsIcons.Icon.CHECK, RtsI18n.zhEn("指定", "Set"), "primary", mx, my, new Runnable() {
             @Override
             public void run() {
                 String q = inCropTarget.value.trim();
                 if (q.isEmpty()) {
-                    toast.accept("请输入作物名/ID 或点击下方列表选择");
+                    toast.accept(RtsI18n.zhEn("请输入作物名/ID 或点击下方列表选择", "Enter a crop name/ID or pick from the list below"));
                     return;
                 }
                 selectedCropTarget = q;
                 selectedCropDisplay = q;
-                toast.accept("已指定杂交品种：" + q);
+                toast.accept(RtsI18n.zhEn("已指定杂交品种：", "Selected target crop: ") + q);
             }
         }, null);
 
-        // Row 2: Category Dropdown + Tier Band Dropdown (cached per catalog snapshot!)
-        if (cachedCropCatSrc != cachedAllCrops) {
+        // Row 2: Category Dropdown + Tier Band Dropdown (invalidated whenever catalog OR active language changes!)
+        String activeLang = RtsI18n.activeLanguageCode();
+        if (cachedCropCatSrc != cachedAllCrops || !activeLang.equals(cachedCropCatLang)) {
             cachedCropCatSrc = cachedAllCrops;
+            cachedCropCatLang = activeLang;
             Set<String> catSet = new LinkedHashSet<>();
             int maxT = 13;
             for (CropsUiApi.CropCatalogEntry e : cachedAllCrops) {
@@ -490,7 +579,9 @@ final class LiquidCommanderPages {
             String[] lbls = new String[keys.size()];
             for (int i = 0; i < keys.size(); i++) {
                 String k = keys.get(i);
-                lbls[i] = "ALL".equals(k) ? ("全部分类 (" + cachedAllCrops.size() + ")") : k;
+                lbls[i] = "ALL".equals(k)
+                        ? RtsI18n.zhEn("全部分类 (" + cachedAllCrops.size() + ")", "All Categories (" + cachedAllCrops.size() + ")")
+                        : k;
             }
             cachedCropCatKeys = keys;
             cachedCropCatLabels = lbls;
@@ -505,6 +596,9 @@ final class LiquidCommanderPages {
                 break;
             }
         }
+        if (catIdx == 0 && !"ALL".equals(cropCategoryFilter)) {
+            cropCategoryFilter = "ALL";
+        }
         int dropW = (leftW - 36) / 2;
         ui.drawDropdown("crops_cat_drop", x + 14, y + 74, dropW, 28, catLabels[catIdx], catLabels, catIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { cropCategoryFilter = catKeys.get(idx); ui.setScrollOffset("crops_catalog", 0); }
@@ -512,7 +606,12 @@ final class LiquidCommanderPages {
 
         int maxTier = cachedCropMaxTier;
         final String[] tierKeys = { "ALL", "1-4", "5-8", "9+" };
-        String[] tierLabels = { "全部等级 (T1–T" + maxTier + ")", "基础 (T1–T4)", "进阶 (T5–T8)", "高阶/矿产 (T9–T" + maxTier + ")" };
+        String[] tierLabels = {
+                RtsI18n.zhEn("全部等级 (T1–T" + maxTier + ")", "All Tiers (T1–T" + maxTier + ")"),
+                RtsI18n.zhEn("基础 (T1–T4)", "Basic (T1–T4)"),
+                RtsI18n.zhEn("进阶 (T5–T8)", "Mid (T5–T8)"),
+                RtsI18n.zhEn("高阶/矿产 (T9–T" + maxTier + ")", "High / Ore (T9–T" + maxTier + ")")
+        };
         int tierIdx = "1-4".equals(cropTierFilter) ? 1 : ("5-8".equals(cropTierFilter) ? 2 : (("9+".equals(cropTierFilter) || "9-13".equals(cropTierFilter)) ? 3 : 0));
         ui.drawDropdown("crops_tier_drop", x + 22 + dropW, y + 74, leftW - 36 - dropW, 28, tierLabels[tierIdx], tierLabels, tierIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { cropTierFilter = tierKeys[idx]; ui.setScrollOffset("crops_catalog", 0); }
@@ -520,7 +619,7 @@ final class LiquidCommanderPages {
 
         // Cached filter over all registered crops
         String query = inCropTarget.value.trim().toLowerCase(Locale.ROOT);
-        String filterKey = cropCategoryFilter + "|" + cropTierFilter + "|" + query;
+        String filterKey = activeLang + "|" + cropCategoryFilter + "|" + cropTierFilter + "|" + query;
         if (cachedCropFilterSrc != cachedAllCrops || !filterKey.equals(cachedCropFilterKey)) {
             cachedCropFilterSrc = cachedAllCrops;
             cachedCropFilterKey = filterKey;
@@ -569,7 +668,7 @@ final class LiquidCommanderPages {
                 public void run() {
                     selectedCropTarget = c.id;
                     selectedCropDisplay = c.displayName;
-                    toast.accept("已选定作物：" + c.displayName);
+                    toast.accept(RtsI18n.zhEn("已选定作物：", "Selected crop: ") + c.displayName);
                 }
             });
             drawY += rowStep;
@@ -578,8 +677,11 @@ final class LiquidCommanderPages {
         if (filtered.isEmpty()) {
             ui.drawRow(x + 14, listY, leftW - 28, 34, false, false);
             String emptyCropMsg = cachedAllCrops.isEmpty()
-                    ? (cs.available ? "正在后台加载 CropsNH 作物注册表，请稍候…" : "未检测到 CropsNH 运行时注册表，仍可在上方直接输入品种 ID。")
-                    : ("无匹配作物（共 " + cachedAllCrops.size() + " 种），请清空筛选或直接点「指定」。");
+                    ? (cs.available
+                            ? RtsI18n.zhEn("正在后台加载 CropsNH 作物注册表，请稍候…", "Loading CropsNH crop registry in background…")
+                            : RtsI18n.zhEn("未检测到 CropsNH 运行时注册表，仍可在上方直接输入品种 ID。", "CropsNH runtime registry not found; enter crop ID directly above."))
+                    : RtsI18n.zhEn("无匹配作物（共 " + cachedAllCrops.size() + " 种），请清空筛选或直接点「指定」。",
+                            "No matching crops (out of " + cachedAllCrops.size() + "). Clear filters or click Set.");
             fSub.draw(fSub.trim(emptyCropMsg, leftW - 44), x + 22, listY + 10, pal.muted);
         }
 
@@ -587,7 +689,7 @@ final class LiquidCommanderPages {
         int prevY = listY + listH + 6;
         String activeTarget = !selectedCropTarget.isEmpty() ? selectedCropTarget : inCropTarget.value.trim();
         String activeLabel = !selectedCropDisplay.isEmpty() ? selectedCropDisplay : activeTarget;
-        String pKey = activeTarget + "|" + selectedCropZoneId;
+        String pKey = activeLang + "|" + activeTarget + "|" + selectedCropZoneId;
         if (!pKey.equals(cachedPreviewKey)) {
             cachedPreviewKey = pKey;
             cachedPreviewPlan = null;
@@ -595,26 +697,31 @@ final class LiquidCommanderPages {
         }
         boolean previewPending = !activeTarget.isEmpty()
                 && (cachedPreviewPlan == null
-                || (cachedPreviewPlan.summaryText != null && cachedPreviewPlan.summaryText.startsWith("正在计算")));
+                || (cachedPreviewPlan.summaryText != null
+                && (cachedPreviewPlan.summaryText.startsWith("正在计算")
+                || cachedPreviewPlan.summaryText.startsWith("Calculating"))));
         if (previewPending && (lastPreviewPollMs == 0L || (now - lastPreviewPollMs) >= 250L)) {
             lastPreviewPollMs = now;
             cachedPreviewPlan = crops.previewMutation(activeTarget, selectedCropZoneId);
         }
         CropsNhAutoController.MutationPlanSummary plan = cachedPreviewPlan;
         ui.drawRow(x + 14, prevY, leftW - 28, 42, !activeTarget.isEmpty(), false);
-        fBold.draw(fBold.trim("当前目标：" + (activeLabel.isEmpty() ? "（未指定）" : activeLabel)
+        fBold.draw(fBold.trim(RtsI18n.zhEn("当前目标：", "Target: ")
+                + (activeLabel.isEmpty() ? RtsI18n.zhEn("（未指定）", "(None)") : activeLabel)
                 + "  (" + filtered.size() + "/" + cachedAllCrops.size() + ")", leftW - 50), x + 22, prevY + 5, pal.trmAccentText());
         String planDesc = plan != null && plan.summaryText != null && !plan.summaryText.isEmpty()
                 ? plan.summaryText
                 : (!activeTarget.isEmpty()
-                ? "正在后台计算突变路径与双层土壤狙击槽…"
-                : (cs.statusText.isEmpty() ? "支持所有注册作物 · 自动计算双亲本与双层土壤狙击槽" : cs.statusText));
+                ? RtsI18n.zhEn("正在后台计算突变路径与双层土壤狙击槽…", "Calculating mutation path and dual-layer soil slots…")
+                : (cs.statusText.isEmpty()
+                        ? RtsI18n.zhEn("支持所有注册作物 · 自动计算双亲本与双层土壤狙击槽", "Supports all registered crops · Auto-plans parent pairs & soil blocks")
+                        : cs.statusText));
         fSub.draw(fSub.trim(planDesc, leftW - 50), x + 22, prevY + 23, pal.muted);
 
         int slY = prevY + 48;
         int slGap = 12;
         int slW = Math.max(60, (leftW - 28 - slGap * 2) / 3);
-        fSub.draw("Gr ≤ " + cropMaxGr + " (防草23)", x + 14, slY, pal.ink);
+        fSub.draw("Gr ≤ " + cropMaxGr + RtsI18n.zhEn(" (防草23)", " (Weed≤23)"), x + 14, slY, pal.ink);
         ui.drawSlider("c_gr", x + 14, slY + 16, slW, 1, 23, cropMaxGr, new DoubleConsumer() {
             @Override public void accept(double v) { cropMaxGr = (int) Math.round(v); }
         });
@@ -628,7 +735,7 @@ final class LiquidCommanderPages {
         });
 
         int swY = slY + 38;
-        fReg.draw("杂交出目标品种后自动提属性", x + 14, swY + 2, pal.ink);
+        fReg.draw(RtsI18n.zhEn("杂交出目标品种后自动提属性", "Auto-level Gr/Ga/Re after breeding target"), x + 14, swY + 2, pal.ink);
         ui.drawSwitch("crop_autostat", x + leftW - 52, swY, cropAutoStat, new Runnable() {
             @Override public void run() { cropAutoStat = !cropAutoStat; }
         });
@@ -639,18 +746,18 @@ final class LiquidCommanderPages {
         int b2w = (int) ((leftW - 28 - gap * 2) * 0.32);
         int b3w = (leftW - 28 - gap * 2) - b1w - b2w;
         final String targetFinal = activeTarget;
-        ui.drawIconTextButton(x + 14, btnY, b1w, 32, RtsIcons.Icon.PLAY, "开始自动杂交", "primary", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + 14, btnY, b1w, 32, RtsIcons.Icon.PLAY, RtsI18n.zhEn("开始自动杂交", "Start Crossbreeding"), "primary", mx, my, new Runnable() {
             @Override
             public void run() {
                 UiActionResult r = !selectedCropZoneId.isEmpty()
                         ? crops.startAutoFarmInZoneId(selectedCropZoneId, targetFinal, cropAutoStat, cropMaxGr, cropMaxGa, cropMaxRe)
                         : crops.startAutoMutation(targetFinal);
-                if (r.ok) MuoniumIslandBridge.publishNotice("CropsNH 杂交启动", targetFinal, "ok");
+                if (r.ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("CropsNH 杂交启动", "CropsNH Started"), targetFinal, "ok");
                 lastCropsCacheMs = 0L;
                 toast.accept(r.message);
             }
         }, null);
-        ui.drawIconTextButton(x + 14 + b1w + gap, btnY, b2w, 32, RtsIcons.Icon.BOLT, "单步提属性", "ghost", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + 14 + b1w + gap, btnY, b2w, 32, RtsIcons.Icon.BOLT, RtsI18n.zhEn("单步提属性", "Stat Level"), "ghost", mx, my, new Runnable() {
             @Override
             public void run() {
                 CropsFarmZone z = crops.getZone(selectedCropZoneId);
@@ -661,18 +768,18 @@ final class LiquidCommanderPages {
                 toast.accept(r.message);
             }
         }, null);
-        ui.drawIconTextButton(x + 14 + b1w + b2w + gap * 2, btnY, b3w, 32, RtsIcons.Icon.STOP, "停止", "danger", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + 14 + b1w + b2w + gap * 2, btnY, b3w, 32, RtsIcons.Icon.STOP, RtsI18n.zhEn("停止", "Stop"), "danger", mx, my, new Runnable() {
             @Override
             public void run() {
                 crops.stop();
                 lastCropsCacheMs = 0L;
-                toast.accept("已停止 CropsNH 农业自动化");
+                toast.accept(RtsI18n.zhEn("已停止 CropsNH 农业自动化", "Stopped CropsNH automation"));
             }
         }, null);
 
         // ---- Right Card: Farm Zones Management (Scrollable) ----
         ui.drawCard(rightX, y, rightW, h, false);
-        fBold.draw("农田区管理 (" + zones.size() + ")", rightX + 14, y + 12, pal.ink);
+        fBold.draw(RtsI18n.zhEn("农田区管理", "Farm Zones") + " (" + zones.size() + ")", rightX + 14, y + 12, pal.ink);
         int zListY = y + 40;
         int zListH = Math.max(60, h - 134);
         int zStep = 48;
@@ -697,7 +804,7 @@ final class LiquidCommanderPages {
                     crops.removeZone(z.id);
                     if (z.id.equals(selectedCropZoneId)) selectedCropZoneId = "";
                     lastCropsCacheMs = 0L;
-                    toast.accept("已移除农田区：" + z.name);
+                    toast.accept(RtsI18n.zhEn("已移除农田区：", "Removed farm zone: ") + z.name);
                 }
             });
             zy += zStep;
@@ -705,17 +812,20 @@ final class LiquidCommanderPages {
         ui.drawThinScrollBar(rightX + rightW - 12, zListY + 2, zListH - 4, zScroll, zVis, zones.size());
         if (zones.isEmpty()) {
             ui.drawRow(rightX + 12, zListY, rightW - 24, 52, false, false);
-            fSub.draw("暂无已登记农田区。", rightX + 20, zListY + 9, pal.ink);
-            fSub.draw(fSub.trim("下方输入名称可按脚下建 7×7 农田。", rightW - 40), rightX + 20, zListY + 28, pal.muted);
+            fSub.draw(RtsI18n.zhEn("暂无已登记农田区。", "No registered farm zones yet."), rightX + 20, zListY + 9, pal.ink);
+            fSub.draw(fSub.trim(RtsI18n.zhEn("下方输入名称可按脚下建 7×7 农田。", "Create a 7×7 farm around your feet below."), rightW - 40), rightX + 20, zListY + 28, pal.muted);
         }
 
         ui.drawTextInputWithIcon(inZoneName, rightX + 12, y + h - 82, rightW - 24, 30, RtsIcons.Icon.SPECIAL_LEAF);
-        ui.drawIconTextButton(rightX + 12, y + h - 42, rightW - 24, 32, RtsIcons.Icon.PLUS, "按脚下坐标建 7×7 农田", "primary", mx, my, new Runnable() {
+        ui.drawIconTextButton(rightX + 12, y + h - 42, rightW - 24, 32, RtsIcons.Icon.PLUS,
+                RtsI18n.zhEn("按脚下坐标建 7×7 农田", "Create 7×7 Farm at Feet"), "primary", mx, my, new Runnable() {
             @Override
             public void run() {
                 BlockPos3 feet = RtsUiApi.world().getPlayerFeet();
-                if (feet == null) { toast.accept("需先进入世界"); return; }
-                String nm = inZoneName.value.trim().isEmpty() ? ("杂交农田 #" + (zones.size() + 1)) : inZoneName.value.trim();
+                if (feet == null) { toast.accept(RtsI18n.zhEn("需先进入世界", "Must enter a world first")); return; }
+                String nm = inZoneName.value.trim().isEmpty()
+                        ? (RtsI18n.zhEn("杂交农田 #", "Farm Zone #") + (zones.size() + 1))
+                        : inZoneName.value.trim();
                 UiActionResult r = crops.createAndSaveZone(null, nm, feet.x - 3, feet.z - 3, feet.x + 3, feet.z + 3, feet.y, null);
                 inZoneName.value = "";
                 lastCropsCacheMs = 0L;
@@ -765,12 +875,16 @@ final class LiquidCommanderPages {
 
         // ---- Left Card: Nearby Apiaries + Pinned Target Bee Control + Custom Fallback ----
         ui.drawCard(x, y, leftW, h, false);
-        fBold.draw("附近蜂箱与育种控制", x + 14, y + 12, pal.ink);
-        String beeStateTxt = bs.active ? ("第 " + bs.generationsCompleted + " 代") : "待机";
+        fBold.draw(RtsI18n.zhEn("附近蜂箱与育种控制", "Nearby Apiaries & Breeding Control"), x + 14, y + 12, pal.ink);
+        String beeStateTxt = bs.active
+                ? RtsI18n.zhEn("第 " + bs.generationsCompleted + " 代", "Gen " + bs.generationsCompleted)
+                : RtsI18n.zhEn("待机", "Idle");
         int bsW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(beeStateTxt)) + 16;
         ui.drawChip(fr, x + leftW - 14 - bsW, y + 10, beeStateTxt, bs.active ? "accent" : "ok");
 
-        fSub.draw("蜂箱扫描半径：" + beeRadius + " 格  ·  已发现蜂箱：" + cachedNearbyApiaries + " 个", x + 14, y + 40, pal.muted);
+        fSub.draw(RtsI18n.zhEn(
+                "蜂箱扫描半径：" + beeRadius + " 格  ·  已发现蜂箱：" + cachedNearbyApiaries + " 个",
+                "Scan Radius: " + beeRadius + "m  ·  Found Apiaries: " + cachedNearbyApiaries), x + 14, y + 40, pal.muted);
         ui.drawSlider("bee_rad", x + 14, y + 58, leftW - 28, 8, 64, beeRadius, new DoubleConsumer() {
             @Override public void accept(double v) { beeRadius = (int) Math.round(v); }
         });
@@ -781,45 +895,49 @@ final class LiquidCommanderPages {
         ui.drawRow(x + 14, selY, leftW - 28, selH, !selectedBeeCanonical.isEmpty(), false);
         String modTag = selectedBeeMod.isEmpty() ? "Forestry" : selectedBeeMod;
         ui.drawChip(fr, x + 22, selY + 8, modTag, "accent");
-        String selTitle = selectedBeeDisplay.isEmpty() ? "（请从右侧选择蜂种）" : (selectedBeeDisplay + " (" + selectedBeeCanonical + ")");
+        String selTitle = selectedBeeDisplay.isEmpty()
+                ? RtsI18n.zhEn("（请从右侧选择蜂种）", "(Select a bee species on the right)")
+                : (selectedBeeDisplay + " (" + selectedBeeCanonical + ")");
         fBold.draw(fBold.trim(selTitle, leftW - 44), x + 22, selY + 36, pal.ink);
-        fSub.draw(fSub.trim("亲本链：" + (selectedBeeParents.isEmpty() ? "自动检索最短育种链" : selectedBeeParents), leftW - 44), x + 22, selY + 56, pal.muted);
-        fSub.draw(fSub.trim("状态：" + (bs.statusText.isEmpty() ? "准备就绪" : bs.statusText), leftW - 44), x + 22, selY + 74, pal.muted);
+        fSub.draw(fSub.trim(RtsI18n.zhEn("亲本链：", "Parents: ")
+                + (selectedBeeParents.isEmpty() ? RtsI18n.zhEn("自动检索最短育种链", "Auto shortest breeding chain") : selectedBeeParents), leftW - 44), x + 22, selY + 56, pal.muted);
+        fSub.draw(fSub.trim(RtsI18n.zhEn("状态：", "Status: ")
+                + (bs.statusText.isEmpty() ? RtsI18n.zhEn("准备就绪", "Ready") : bs.statusText), leftW - 44), x + 22, selY + 74, pal.muted);
 
         int bGap = 8;
         int bwStart = (leftW - 44 - bGap) * 2 / 3;
         int bwStop = (leftW - 44 - bGap) - bwStart;
-        ui.drawIconTextButton(x + 22, selY + selH - 36, bwStart, 28, RtsIcons.Icon.PLAY, "启动自动育种", "primary", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + 22, selY + selH - 36, bwStart, 28, RtsIcons.Icon.PLAY, RtsI18n.zhEn("启动自动育种", "Start Breeding"), "primary", mx, my, new Runnable() {
             @Override
             public void run() {
                 String t = !selectedBeeCanonical.isEmpty() ? selectedBeeCanonical : inBeeCustom.value.trim();
                 UiActionResult r = bees.startBreeding(t);
-                if (r.ok) MuoniumIslandBridge.publishNotice("养蜂育种启动", t, "ok");
+                if (r.ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("养蜂育种启动", "Bee Breeding Started"), t, "ok");
                 lastBeesCacheMs = 0L;
                 toast.accept(r.message);
             }
         }, null);
-        ui.drawIconTextButton(x + 22 + bwStart + bGap, selY + selH - 36, bwStop, 28, RtsIcons.Icon.STOP, "停止", "danger", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + 22 + bwStart + bGap, selY + selH - 36, bwStop, 28, RtsIcons.Icon.STOP, RtsI18n.zhEn("停止", "Stop"), "danger", mx, my, new Runnable() {
             @Override
             public void run() {
                 bees.stop();
                 lastBeesCacheMs = 0L;
-                toast.accept("已停止养蜂自动化");
+                toast.accept(RtsI18n.zhEn("已停止养蜂自动化", "Stopped bee breeding automation"));
             }
         }, null);
 
         // Custom runtime species manual input at bottom of Left Card
-        fSub.draw("自定义指定任意蜂种 ID / 名称：", x + 14, y + h - 78, pal.muted);
+        fSub.draw(RtsI18n.zhEn("自定义指定任意蜂种 ID / 名称：", "Custom bee species ID / name:"), x + 14, y + h - 78, pal.muted);
         ui.drawTextInputWithIcon(inBeeCustom, x + 14, y + h - 60, leftW - 96, 30, RtsIcons.Icon.AI_SPARK);
-        ui.drawIconTextButton(x + leftW - 74, y + h - 60, 60, 30, RtsIcons.Icon.PLAY, "育种", "ghost", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + leftW - 74, y + h - 60, 60, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("育种", "Breed"), "ghost", mx, my, new Runnable() {
             @Override
             public void run() {
                 String q = inBeeCustom.value.trim();
                 if (q.isEmpty()) return;
                 selectedBeeCanonical = q;
                 selectedBeeDisplay = q;
-                selectedBeeMod = "自定义";
-                selectedBeeParents = "运行时自动检索";
+                selectedBeeMod = RtsI18n.zhEn("自定义", "Custom");
+                selectedBeeParents = RtsI18n.zhEn("运行时自动检索", "Auto runtime lookup");
                 UiActionResult r = bees.startBreeding(q);
                 toast.accept(r.message);
             }
@@ -827,11 +945,15 @@ final class LiquidCommanderPages {
 
         // ---- Right Card: Scalable Full-Catalog Bee Species Picker (ALL Forestry/ExtraBees/MagicBees/GTNH!) ----
         ui.drawCard(rightX, y, rightW, h, false);
-        fBold.draw("全量蜂种选择器 (" + cachedAllBees.size() + " 种已注册蜂种)", rightX + 14, y + 12, pal.ink);
+        fBold.draw(RtsI18n.zhEn(
+                "全量蜂种选择器 (" + cachedAllBees.size() + " 种已注册蜂种)",
+                "Bee Species Catalog (" + cachedAllBees.size() + " registered)"), rightX + 14, y + 12, pal.ink);
 
-        // Row 1: Source Mod Dropdown + Live Search (cached per catalog snapshot!)
-        if (cachedBeeModSrc != cachedAllBees) {
+        // Row 1: Source Mod Dropdown + Live Search (invalidated whenever catalog OR active language changes!)
+        String beeLang = RtsI18n.activeLanguageCode();
+        if (cachedBeeModSrc != cachedAllBees || !beeLang.equals(cachedBeeModLang)) {
             cachedBeeModSrc = cachedAllBees;
+            cachedBeeModLang = beeLang;
             Set<String> mods = new LinkedHashSet<>();
             for (BeesUiApi.BeeSpeciesEntry b : cachedAllBees) {
                 if (b.modName != null && !b.modName.isEmpty()) mods.add(b.modName);
@@ -842,7 +964,9 @@ final class LiquidCommanderPages {
             String[] lbls = new String[keys.size()];
             for (int i = 0; i < keys.size(); i++) {
                 String k = keys.get(i);
-                lbls[i] = "ALL".equals(k) ? ("全部来源 (" + cachedAllBees.size() + ")") : k;
+                lbls[i] = "ALL".equals(k)
+                        ? RtsI18n.zhEn("全部来源 (" + cachedAllBees.size() + ")", "All Mods (" + cachedAllBees.size() + ")")
+                        : k;
             }
             cachedBeeModKeys = keys;
             cachedBeeModLabels = lbls;
@@ -856,6 +980,9 @@ final class LiquidCommanderPages {
                 break;
             }
         }
+        if (modIdx == 0 && !"ALL".equals(beeModFilter)) {
+            beeModFilter = "ALL";
+        }
         int modDropW = Math.min(156, rightW / 3);
         ui.drawDropdown("bees_mod_drop", rightX + 14, y + 38, modDropW, 30, modLabels[modIdx], modLabels, modIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { beeModFilter = modKeys.get(idx); ui.setScrollOffset("bees_catalog", 0); }
@@ -863,7 +990,7 @@ final class LiquidCommanderPages {
         ui.drawTextInputWithIcon(inBeeSearch, rightX + 22 + modDropW, y + 38, rightW - 36 - modDropW, 30, RtsIcons.Icon.SEARCH);
 
         String bq = inBeeSearch.value.trim().toLowerCase(Locale.ROOT);
-        String beeFilterKey = beeModFilter + "|" + bq;
+        String beeFilterKey = beeLang + "|" + beeModFilter + "|" + bq;
         if (cachedBeeFilterSrc != cachedAllBees || !beeFilterKey.equals(cachedBeeFilterKey)) {
             cachedBeeFilterSrc = cachedAllBees;
             cachedBeeFilterKey = beeFilterKey;
@@ -883,7 +1010,10 @@ final class LiquidCommanderPages {
         }
         List<BeesUiApi.BeeSpeciesEntry> filtered = cachedFilteredBees;
 
-        fSub.draw("匹配 " + filtered.size() + " / " + cachedAllBees.size() + " 蜂种 · 滚轮浏览或直接搜索，点击选定/启动育种", rightX + 14, y + 74, pal.muted);
+        fSub.draw(fSub.trim(RtsI18n.zhEn(
+                "匹配 " + filtered.size() + " / " + cachedAllBees.size() + " 蜂种 · 滚轮浏览或直接搜索，点击选定/启动育种",
+                "Matched " + filtered.size() + " / " + cachedAllBees.size() + " species · Scroll or search, click to select/breed"),
+                rightW - 28), rightX + 14, y + 74, pal.muted);
 
         int listY = y + 92;
         int listH = Math.max(80, h - 104);
@@ -912,7 +1042,7 @@ final class LiquidCommanderPages {
                     selectedBeeMod = b.modName;
                 }
             });
-            ui.drawIconTextButton(rightX + 12 + rowW - 58, byPos + 4, 52, 25, null, "育种", sel ? "primary" : "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(rightX + 12 + rowW - 58, byPos + 4, 52, 25, null, RtsI18n.zhEn("育种", "Breed"), sel ? "primary" : "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     selectedBeeCanonical = b.canonicalName;
@@ -920,7 +1050,7 @@ final class LiquidCommanderPages {
                     selectedBeeParents = b.parentsSummary;
                     selectedBeeMod = b.modName;
                     UiActionResult r = bees.startBreeding(b.canonicalName);
-                    if (r.ok) MuoniumIslandBridge.publishNotice("养蜂育种启动", b.displayName, "ok");
+                    if (r.ok) MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("养蜂育种启动", "Bee Breeding Started"), b.displayName, "ok");
                     toast.accept(r.message);
                 }
             }, null);
@@ -930,8 +1060,10 @@ final class LiquidCommanderPages {
         if (filtered.isEmpty()) {
             ui.drawRow(rightX + 12, listY, rightW - 24, 38, false, false);
             String emptyBeeMsg = cachedAllBees.isEmpty()
-                    ? (bs.available ? "正在后台加载 Forestry / GTNH 蜂种目录，请稍候…" : "未检测到 Forestry 蜂种注册表，可在左侧直接输入目标蜂种 ID。")
-                    : "无匹配蜂种，请调整来源筛选或关键词。";
+                    ? (bs.available
+                            ? RtsI18n.zhEn("正在后台加载 Forestry / GTNH 蜂种目录，请稍候…", "Loading Forestry / GTNH bee species catalog…")
+                            : RtsI18n.zhEn("未检测到 Forestry 蜂种注册表，可在左侧直接输入目标蜂种 ID。", "Forestry species registry not found; enter species ID on the left."))
+                    : RtsI18n.zhEn("无匹配蜂种，请调整来源筛选或关键词。", "No matching bee species. Adjust mod filter or search query.");
             fSub.draw(fSub.trim(emptyBeeMsg, rightW - 44), rightX + 20, listY + 11, pal.muted);
         }
     }
@@ -950,12 +1082,22 @@ final class LiquidCommanderPages {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
 
         ui.drawCard(x, y, w, 172, true);
-        fBold.draw("神秘时代 4 (Thaumcraft 4) 研究台全自动连线求解", x + 18, y + 18, pal.ink);
-        ui.drawChip(fr, x + w - 96, y + 15, ts.busy ? "求解中" : (ts.available ? "已就绪" : "未安装"), ts.busy ? "accent" : "ok");
-        fReg.draw("打开 TC4 研究台并放入研究笔记后，点击下方按钮自动计算最短六边形要素链路并执行连线。", x + 18, y + 46, pal.muted);
-        fReg.draw("当前状态：" + (ts.lastStatus.isEmpty() ? "等待研究台界面打开" : ts.lastStatus), x + 18, y + 72, pal.ink);
+        fBold.draw(fBold.trim(RtsI18n.zhEn(
+                "神秘时代 4 (Thaumcraft 4) 研究台全自动连线求解",
+                "Thaumcraft 4 Research Table Auto-Solver"), w - 124), x + 18, y + 18, pal.ink);
+        String tcChip = ts.busy
+                ? RtsI18n.zhEn("求解中", "Solving")
+                : (ts.available ? RtsI18n.zhEn("已就绪", "Ready") : RtsI18n.zhEn("未安装", "Missing"));
+        int tcChipW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(tcChip)) + 16;
+        ui.drawChip(fr, x + w - 18 - tcChipW, y + 15, tcChip, ts.busy ? "accent" : "ok");
+        fReg.draw(fReg.trim(RtsI18n.zhEn(
+                "打开 TC4 研究台并放入研究笔记后，点击下方按钮自动计算最短六边形要素链路并执行连线。",
+                "Open a TC4 Research Table with a Research Note inside, then click below to auto-solve the hex aspect chain."), w - 36), x + 18, y + 46, pal.muted);
+        fReg.draw(fReg.trim(RtsI18n.zhEn("当前状态：", "Status: ")
+                + (ts.lastStatus.isEmpty() ? RtsI18n.zhEn("等待研究台界面打开", "Waiting for Research Table GUI") : ts.lastStatus), w - 36), x + 18, y + 72, pal.ink);
 
-        ui.drawIconTextButton(x + 18, y + 112, 168, 36, RtsIcons.Icon.AI_SPARK, "立即求解当前笔记", "primary", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + 18, y + 112, 184, 36, RtsIcons.Icon.AI_SPARK,
+                RtsI18n.zhEn("立即求解当前笔记", "Solve Current Note"), "primary", mx, my, new Runnable() {
             @Override public void run() { lastTc4CacheMs = 0L; toast.accept(tc4.solveOpenResearchTable().message); }
         }, null);
     }
@@ -966,6 +1108,7 @@ final class LiquidCommanderPages {
 
     void renderOreSim(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
                       int scroll, final Consumer<String> toast) {
+        syncLanguageState();
         final OreSimUiApi ore = RtsUiApi.oresim();
         long now = System.currentTimeMillis();
         if (cachedOreSimStatus == null || (now - lastOreStatusMs) >= 150L) {
@@ -986,25 +1129,34 @@ final class LiquidCommanderPages {
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
 
         String srcName = formatSeedSourceLabel(st.seedSource);
-        String seedBadge = st.hasSeed ? (srcName + ": " + st.activeSeed) : "未配置种子 (可反推)";
+        String seedBadge = st.hasSeed
+                ? (srcName + ": " + st.activeSeed)
+                : RtsI18n.zhEn("未配置种子 (可反推)", "No Seed (SeedCracker)");
         String badgeTone = st.seedSource == OreSimManager.SeedSource.CRACKED ? "accent" : (st.hasSeed ? "ok" : "warn");
         int sbW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(seedBadge)) + 16;
-        fTitle.draw(fTitle.trim("矿脉与油田雷达 · OreSim & 种子反推", Math.max(120, w - sbW - 14)), x, y, pal.ink);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn(
+                "矿脉与油田雷达 · OreSim & 种子反推",
+                "Ore Vein & Oilfield Radar · OreSim & SeedCracker"), Math.max(120, w - sbW - 14)), x, y, pal.ink);
         ui.drawChip(fr, x + w - sbW, y + 2, seedBadge, badgeTone);
-        fSub.draw(fSub.trim("搜索半径 " + oreRadiusChunks + "ch · ESP：" + (st.espEnabled ? (st.espStyle.displayLabel() + " (" + st.espRangeBlocks + "格)") : "关闭")
-                + " · 采矿状态：" + (st.minerStatus.isEmpty() ? "待机" : st.minerStatus), Math.max(120, w)), x, y + 25, pal.muted);
+        String espSummary = st.espEnabled
+                ? (st.espStyle.displayLabel() + RtsI18n.zhEn(" (" + st.espRangeBlocks + "格)", " (" + st.espRangeBlocks + "m)"))
+                : RtsI18n.zhEn("关闭", "OFF");
+        String minerSummary = st.minerStatus.isEmpty() ? RtsI18n.zhEn("待机", "Idle") : st.minerStatus;
+        fSub.draw(fSub.trim(RtsI18n.zhEn(
+                "搜索半径 " + oreRadiusChunks + "ch · ESP：" + espSummary + " · 采矿状态：" + minerSummary,
+                "Radius " + oreRadiusChunks + "ch · ESP: " + espSummary + " · Miner: " + minerSummary), Math.max(120, w)), x, y + 25, pal.muted);
 
         // 4 Sliding TRM-UI Tabs (matches approved web preview 1:1!)
         int ty = y + 46;
         final String[] oreKeys = { "veins", "oil", "cracker", "esp" };
         String crackerTabLabel = sc != null
-                ? ("✦ 种子反推 (" + (sc.structures.size() + sc.gtnhVeins.size()) + ")")
-                : "✦ 种子反推";
+                ? (RtsI18n.zhEn("✦ 种子反推", "✦ SeedCracker") + " (" + (sc.structures.size() + sc.gtnhVeins.size()) + ")")
+                : RtsI18n.zhEn("✦ 种子反推", "✦ SeedCracker");
         String[] oreLabels = {
-                "GTNH 矿脉预测",
-                "地下流体油田",
+                RtsI18n.zhEn("GTNH 矿脉预测", "GTNH Ore Veins"),
+                RtsI18n.zhEn("地下流体油田", "Underground Oil"),
                 crackerTabLabel,
-                "ESP 透视配置"
+                RtsI18n.zhEn("ESP 透视配置", "ESP Settings")
         };
         int activeTabIdx = "oil".equals(oreTab) ? 1 : ("cracker".equals(oreTab) ? 2 : ("esp".equals(oreTab) ? 3 : 0));
         ui.drawTabs("oresim_main_tabs", x, ty, w, 34, oreLabels, activeTabIdx, mx, my, new IntConsumer() {
@@ -1018,30 +1170,37 @@ final class LiquidCommanderPages {
             effOreQuery = activeGlobalFilter.trim();
         }
         final String queryFinal = effOreQuery;
+        String activeLang = RtsI18n.activeLanguageCode();
 
         if ("veins".equals(oreTab)) {
             ui.drawTextInputWithIcon(inOreQuery, x, by, Math.max(140, w - 340), 32, RtsIcons.Icon.SEARCH);
-            ui.drawIconTextButton(x + w - 332, by, 102, 32, RtsIcons.Icon.AI_SPARK, "读取单人", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 332, by, 102, 32, RtsIcons.Icon.AI_SPARK, RtsI18n.zhEn("读取单人", "SP Seed"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     boolean ok = ore.tryAutoDetectSingleplayerSeed();
                     lastOreStatusMs = 0L;
                     lastVeinsQueryMs = 0L;
                     lastOilsQueryMs = 0L;
-                    toast.accept(ok ? "已自动读取单人存档 64 位种子" : "联机服无本地单人存档，请前往「种子反推」");
+                    toast.accept(ok
+                            ? RtsI18n.zhEn("已自动读取单人存档 64 位种子", "Loaded 64-bit world seed from singleplayer save")
+                            : RtsI18n.zhEn("联机服无本地单人存档，请前往「种子反推」", "Multiplayer server has no local save · Open SeedCracker"));
                 }
             }, null);
-            ui.drawIconTextButton(x + w - 222, by, 106, 32, RtsIcons.Icon.ORESIM, "✦ 种子反推", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 222, by, 106, 32, RtsIcons.Icon.ORESIM, RtsI18n.zhEn("✦ 种子反推", "✦ SeedCracker"), "primary", mx, my, new Runnable() {
                 @Override public void run() { oreTab = "cracker"; }
             }, null);
-            ui.drawIconTextButton(x + w - 108, by, 108, 32, RtsIcons.Icon.STOP, "停止采矿", "danger", mx, my, new Runnable() {
-                @Override public void run() { ore.stopMiner(); lastOreStatusMs = 0L; toast.accept("已停止 OreSim 自动采矿"); }
+            ui.drawIconTextButton(x + w - 108, by, 108, 32, RtsIcons.Icon.STOP, RtsI18n.zhEn("停止采矿", "Stop Miner"), "danger", mx, my, new Runnable() {
+                @Override public void run() {
+                    ore.stopMiner();
+                    lastOreStatusMs = 0L;
+                    toast.accept(RtsI18n.zhEn("已停止 OreSim 自动采矿", "Stopped OreSim auto-miner"));
+                }
             }, null);
 
             BlockPos3 oreFeet = RtsUiApi.world().getPlayerFeet();
             int pcx = oreFeet != null ? (oreFeet.x >> 4) : 0;
             int pcz = oreFeet != null ? (oreFeet.z >> 4) : 0;
-            String vKey = st.hasSeed + "|" + st.activeSeed + "|" + oreRadiusChunks + "|" + pcx + "," + pcz + "|" + queryFinal;
+            String vKey = activeLang + "|" + st.hasSeed + "|" + st.activeSeed + "|" + oreRadiusChunks + "|" + pcx + "," + pcz + "|" + queryFinal;
             long oreNow = System.currentTimeMillis();
             long vTtl = cachedOreVeins.isEmpty() ? 300L : 1500L;
             if (!vKey.equals(cachedVeinsKey) || (oreNow - lastVeinsQueryMs) >= vTtl) {
@@ -1065,32 +1224,35 @@ final class LiquidCommanderPages {
                 final int cy = vp.roll.veinMinY + 3;
                 ui.drawRow(x, ly, rowW, 38, false, false);
                 fBold.draw(fBold.trim(vp.roll.vein.displayName + "  (" + Math.round(vp.distanceBlocks) + "m)", Math.max(60, rowW - 204)), x + 14, ly + 5, pal.ink);
-                fSub.draw(fSub.trim("坐标 (" + cx + ", Y=" + cy + ", " + cz + ") · " + vp.roll.vein.summaryOres(), Math.max(60, rowW - 204)), x + 14, ly + 21, pal.muted);
-                ui.drawIconTextButton(x + rowW - 182, ly + 5, 84, 28, RtsIcons.Icon.WORLD, "导航前往", "ghost", mx, my, new Runnable() {
+                fSub.draw(fSub.trim(RtsI18n.zhEn("坐标 (", "Pos (") + cx + ", Y=" + cy + ", " + cz + ") · " + vp.roll.vein.summaryOres(), Math.max(60, rowW - 204)), x + 14, ly + 21, pal.muted);
+                ui.drawIconTextButton(x + rowW - 182, ly + 5, 84, 28, RtsIcons.Icon.WORLD, RtsI18n.zhEn("导航前往", "Walk To"), "ghost", mx, my, new Runnable() {
                     @Override public void run() { toast.accept(RtsUiApi.world().walkTo(new BlockPos3(cx, cy, cz), 2).message); }
                 }, null);
-                ui.drawIconTextButton(x + rowW - 90, ly + 5, 84, 28, RtsIcons.Icon.PLAY, "自动挖矿", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(x + rowW - 90, ly + 5, 84, 28, RtsIcons.Icon.PLAY, RtsI18n.zhEn("自动挖矿", "Mine Vein"), "primary", mx, my, new Runnable() {
                     @Override public void run() { lastOreStatusMs = 0L; toast.accept(ore.startMineVein(vp.roll, queryFinal).message); }
                 }, null);
                 ly += rowStep;
             }
             ui.drawThinScrollBar(x + w - 5, listY + 2, listH - 4, vScroll, vis, veins.size());
             if (veins.isEmpty()) {
-                List<String> eLines = fReg.wrap("暂无预测矿脉。单人请点「读取单人」，多人服请点「✦ 种子反推」纯客户端反推 48-bit S48 种子。", Math.max(120, w - 32), 3);
+                List<String> eLines = fReg.wrap(RtsI18n.zhEn(
+                        "暂无预测矿脉。单人请点「读取单人」，多人服请点「✦ 种子反推」纯客户端反推 48-bit S48 种子。",
+                        "No predicted veins yet. Click 'SP Seed' in singleplayer, or '✦ SeedCracker' on multiplayer servers to crack the 48-bit S48 seed client-side."),
+                        Math.max(120, w - 32), 3);
                 ui.drawCard(x, listY, w, Math.max(64, 22 + eLines.size() * 18), false);
                 int ey = listY + 14;
                 for (String ln : eLines) { fReg.draw(ln, x + 16, ey, pal.muted); ey += 18; }
             }
         } else if ("oil".equals(oreTab)) {
             ui.drawTextInputWithIcon(inOreQuery, x, by, Math.max(160, w - 122), 32, RtsIcons.Icon.SEARCH);
-            ui.drawIconTextButton(x + w - 114, by, 114, 32, RtsIcons.Icon.ORESIM, "✦ 种子反推", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 114, by, 114, 32, RtsIcons.Icon.ORESIM, RtsI18n.zhEn("✦ 种子反推", "✦ SeedCracker"), "primary", mx, my, new Runnable() {
                 @Override public void run() { oreTab = "cracker"; }
             }, null);
 
             BlockPos3 oilFeet = RtsUiApi.world().getPlayerFeet();
             int ocx = oilFeet != null ? (oilFeet.x >> 4) : 0;
             int ocz = oilFeet != null ? (oilFeet.z >> 4) : 0;
-            String oKey = st.hasSeed + "|" + st.activeSeed + "|" + ocx + "," + ocz + "|" + queryFinal;
+            String oKey = activeLang + "|" + st.hasSeed + "|" + st.activeSeed + "|" + ocx + "," + ocz + "|" + queryFinal;
             long oilNow = System.currentTimeMillis();
             long oTtl = cachedOreOils.isEmpty() ? 300L : 1500L;
             if (!oKey.equals(cachedOilsKey) || (oilNow - lastOilsQueryMs) >= oTtl) {
@@ -1114,15 +1276,20 @@ final class LiquidCommanderPages {
                 ui.drawRow(x, ly, rowW, 38, false, false);
                 int oilTxtMax = Math.max(60, rowW - 124);
                 fBold.draw(fBold.trim(oil.fluidDisplayName + " · " + oil.litersPerCycle + " L/cycle", oilTxtMax), x + 14, ly + 5, pal.ink);
-                fSub.draw(fSub.trim("区块 (" + oil.chunkX + ", " + oil.chunkZ + ") · 坐标 (" + ox + ", " + oz + ")", oilTxtMax), x + 14, ly + 21, pal.muted);
-                ui.drawIconTextButton(x + rowW - 102, ly + 5, 94, 28, RtsIcons.Icon.WORLD, "导航前往", "ghost", mx, my, new Runnable() {
+                fSub.draw(fSub.trim(RtsI18n.zhEn(
+                        "区块 (" + oil.chunkX + ", " + oil.chunkZ + ") · 坐标 (" + ox + ", " + oz + ")",
+                        "Chunk (" + oil.chunkX + ", " + oil.chunkZ + ") · Pos (" + ox + ", " + oz + ")"), oilTxtMax), x + 14, ly + 21, pal.muted);
+                ui.drawIconTextButton(x + rowW - 102, ly + 5, 94, 28, RtsIcons.Icon.WORLD, RtsI18n.zhEn("导航前往", "Walk To"), "ghost", mx, my, new Runnable() {
                     @Override public void run() { toast.accept(RtsUiApi.world().walkTo(new BlockPos3(ox, 65, oz), 2).message); }
                 }, null);
                 ly += rowStep;
             }
             ui.drawThinScrollBar(x + w - 5, listY + 2, listH - 4, oScroll, vis, oils.size());
             if (oils.isEmpty()) {
-                List<String> eLines = fReg.wrap("暂无匹配油田预测结果（请先配置世界种子或完成 S48 种子反推）。", Math.max(120, w - 32), 2);
+                List<String> eLines = fReg.wrap(RtsI18n.zhEn(
+                        "暂无匹配油田预测结果（请先配置世界种子或完成 S48 种子反推）。",
+                        "No matching oilfields predicted (configure a world seed or run S48 SeedCracker first)."),
+                        Math.max(120, w - 32), 2);
                 ui.drawCard(x, listY, w, Math.max(60, 22 + eLines.size() * 18), false);
                 int ey = listY + 16;
                 for (String ln : eLines) { fReg.draw(ln, x + 16, ey, pal.muted); ey += 18; }
@@ -1147,29 +1314,39 @@ final class LiquidCommanderPages {
         // Top Full-Width Seed Management Card (64-bit / 48-bit S48)
         int topH = 66;
         ui.drawCard(x, y, w, topH, false);
-        fBold.draw("世界种子管理（支持 64-bit / 48-bit S48 · 多人服无需 OP）", x + 14, y + 8, pal.ink);
-        int btnApplyW = 96;
+        fBold.draw(fBold.trim(RtsI18n.zhEn(
+                "世界种子管理（支持 64-bit / 48-bit S48 · 多人服无需 OP）",
+                "World Seed Manager (64-bit / 48-bit S48 · No OP Required)"), w - 28), x + 14, y + 8, pal.ink);
+        int btnApplyW = 102;
         int btnSpW = 116;
         int btnClearW = 68;
         int inputW = Math.max(110, w - 28 - btnApplyW - btnSpW - btnClearW - 18);
         ui.drawTextInputWithIcon(inOreSeed, x + 14, y + 29, inputW, 28, RtsIcons.Icon.ORESIM);
         int bx = x + 20 + inputW;
-        ui.drawIconTextButton(bx, y + 29, btnApplyW, 28, RtsIcons.Icon.CHECK, "应用种子", "primary", mx, my, new Runnable() {
+        ui.drawIconTextButton(bx, y + 29, btnApplyW, 28, RtsIcons.Icon.CHECK, RtsI18n.zhEn("应用种子", "Apply Seed"), "primary", mx, my, new Runnable() {
             @Override public void run() { lastVeinsQueryMs = 0L; lastOilsQueryMs = 0L; toast.accept(ore.parseAndApplySeed(inOreSeed.value, true).message); }
         }, null);
         bx += btnApplyW + 6;
-        ui.drawIconTextButton(bx, y + 29, btnSpW, 28, RtsIcons.Icon.AI_SPARK, "读取单人存档", "ghost", mx, my, new Runnable() {
+        ui.drawIconTextButton(bx, y + 29, btnSpW, 28, RtsIcons.Icon.AI_SPARK, RtsI18n.zhEn("读取单人存档", "Read SP Save"), "ghost", mx, my, new Runnable() {
             @Override
             public void run() {
                 boolean ok = ore.tryAutoDetectSingleplayerSeed();
                 lastVeinsQueryMs = 0L;
                 lastOilsQueryMs = 0L;
-                toast.accept(ok ? "已自动读取单人存档种子" : "非单人存档，请使用下方种子反推");
+                toast.accept(ok
+                        ? RtsI18n.zhEn("已自动读取单人存档种子", "Loaded world seed from singleplayer save")
+                        : RtsI18n.zhEn("非单人存档，请使用下方种子反推", "Not a singleplayer world · Use SeedCracker below"));
             }
         }, null);
         bx += btnSpW + 6;
-        ui.drawIconTextButton(bx, y + 29, Math.max(btnClearW, (x + w - 14) - bx), 28, RtsIcons.Icon.CLOSE, "清空", "danger", mx, my, new Runnable() {
-            @Override public void run() { ore.clearSeed(); inOreSeed.value = ""; lastVeinsQueryMs = 0L; lastOilsQueryMs = 0L; toast.accept("已清空世界种子"); }
+        ui.drawIconTextButton(bx, y + 29, Math.max(btnClearW, (x + w - 14) - bx), 28, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("清空", "Clear"), "danger", mx, my, new Runnable() {
+            @Override public void run() {
+                ore.clearSeed();
+                inOreSeed.value = "";
+                lastVeinsQueryMs = 0L;
+                lastOilsQueryMs = 0L;
+                toast.accept(RtsI18n.zhEn("已清空世界种子", "Cleared world seed"));
+            }
         }, null);
 
         // Lower 2-Column SeedCracker Workspace
@@ -1181,19 +1358,19 @@ final class LiquidCommanderPages {
 
         // ---- Left Card: WorldFeatureScanner + Entropy + 2-Stage Multi-Threaded Solver ----
         ui.drawCard(x, bodyY, leftW, bodyH, false);
-        String stLabel = sc.status == GtnhSeedCracker.Status.CRACKED ? "反推成功"
-                : (sc.status == GtnhSeedCracker.Status.CRACKING_48 ? "求解 S48"
-                : (sc.status == GtnhSeedCracker.Status.LIFTING_64 ? "64-bit 提升"
-                : (sc.canStartCrack ? "可启动" : "观测不足")));
+        String stLabel = sc.status == GtnhSeedCracker.Status.CRACKED ? RtsI18n.zhEn("反推成功", "Cracked")
+                : (sc.status == GtnhSeedCracker.Status.CRACKING_48 ? RtsI18n.zhEn("求解 S48", "Solving S48")
+                : (sc.status == GtnhSeedCracker.Status.LIFTING_64 ? RtsI18n.zhEn("64-bit 提升", "Lifting 64b")
+                : (sc.canStartCrack ? RtsI18n.zhEn("可启动", "Ready") : RtsI18n.zhEn("观测不足", "Need Obs"))));
         String stTone = sc.status == GtnhSeedCracker.Status.CRACKED ? "ok" : (sc.running ? "accent" : (sc.canStartCrack ? "ok" : "warn"));
         int stW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(stLabel)) + 16;
-        fBold.draw(fBold.trim("被动特征扫描与求解 · SeedCracker", Math.max(80, leftW - 36 - stW)), x + 14, bodyY + 10, pal.ink);
+        fBold.draw(fBold.trim(RtsI18n.zhEn("被动特征扫描与求解 · SeedCracker", "Feature Scanner & Solver · SeedCracker"), Math.max(80, leftW - 36 - stW)), x + 14, bodyY + 10, pal.ink);
         ui.drawChip(fr, x + leftW - 14 - stW, bodyY + 8, stLabel, stTone);
 
         // Auto-scan toggle row
         int asY = bodyY + 34;
         ui.drawRow(x + 14, asY, leftW - 28, 30, false, false);
-        fReg.draw(fReg.trim("自动后台扫描周围区块 (≤2ch/tick 零卡顿)", leftW - 84), x + 22, asY + 7, pal.ink);
+        fReg.draw(fReg.trim(RtsI18n.zhEn("自动后台扫描周围区块 (≤2ch/tick 零卡顿)", "Auto-scan nearby chunks (≤2ch/tick lag-free)"), leftW - 84), x + 22, asY + 7, pal.ink);
         ui.drawSwitch("seed_autoscan", x + leftW - 58, asY + 5, sc.autoScan, new Runnable() {
             @Override public void run() { ore.setAutoScanSeedFeatures(!sc.autoScan); }
         });
@@ -1203,16 +1380,16 @@ final class LiquidCommanderPages {
         int statGap = 6;
         int statW = (leftW - 28 - statGap * 4) / 5;
         String[][] stats = {
-                { "已扫区块", String.valueOf(sc.scannedChunks) },
-                { "1.7结构", sc.structures.size() + "/2+" },
-                { "GTNH矿脉", String.valueOf(sc.gtnhVeins.size()) },
-                { "刷怪地牢", String.valueOf(sc.dungeonCount) },
-                { "生物群系", sc.biomes.size() + "/32" }
+                { RtsI18n.zhEn("已扫区块", "Chunks"), String.valueOf(sc.scannedChunks) },
+                { RtsI18n.zhEn("1.7结构", "Structs"), sc.structures.size() + "/2+" },
+                { RtsI18n.zhEn("GTNH矿脉", "Veins"), String.valueOf(sc.gtnhVeins.size()) },
+                { RtsI18n.zhEn("刷怪地牢", "Dungeons"), String.valueOf(sc.dungeonCount) },
+                { RtsI18n.zhEn("生物群系", "Biomes"), sc.biomes.size() + "/32" }
         };
         for (int i = 0; i < 5; i++) {
             int sx = x + 14 + i * (statW + statGap);
             ui.drawRow(sx, statY, statW, 38, false, false);
-            fSub.drawCentered(stats[i][0], sx + statW * 0.5, statY + 4, pal.muted);
+            fSub.drawCentered(fSub.trim(stats[i][0], statW - 4), sx + statW * 0.5, statY + 4, pal.muted);
             int valCol = (i == 1) ? (sc.structures.size() >= 2 ? pal.trmOk() : pal.trmWarn())
                     : (i == 2 ? pal.trmAccentText() : pal.ink);
             fMono.drawCentered(stats[i][1], sx + statW * 0.5, statY + 19, valCol);
@@ -1224,7 +1401,7 @@ final class LiquidCommanderPages {
         String bitsTxt = String.format(Locale.ROOT, "%.1f / 48.0 bits", sc.entropyBits);
         int bitsW = (int) Math.ceil(fMono.width(bitsTxt));
         int bitsCol = sc.entropyBits >= 32.0 ? pal.trmOk() : (sc.entropyBits >= 24.0 ? pal.trmAccentText() : pal.trmWarn());
-        fReg.draw(fReg.trim("约束信息熵 (≥2结构 · ≥24b)", Math.max(72, leftW - 54 - bitsW)), x + 22, entY + 5, pal.ink);
+        fReg.draw(fReg.trim(RtsI18n.zhEn("约束信息熵 (≥2结构 · ≥24b)", "Constraint Entropy (≥2 structs · ≥24b)"), Math.max(72, leftW - 54 - bitsW)), x + 22, entY + 5, pal.ink);
         fMono.draw(bitsTxt, x + leftW - 22 - bitsW, entY + 5, bitsCol);
         ui.drawProgressBar(x + 22, entY + 26, leftW - 44, 7, sc.entropyBits / 48.0, bitsCol);
 
@@ -1234,27 +1411,33 @@ final class LiquidCommanderPages {
         int ab1 = (leftW - 28 - aGap * 2) * 36 / 100;
         int ab2 = (leftW - 28 - aGap * 2) * 42 / 100;
         int ab3 = (leftW - 28 - aGap * 2) - ab1 - ab2;
-        ui.drawIconTextButton(x + 14, actY, ab1, 30, RtsIcons.Icon.SEARCH, "扫 11×11", "ghost", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + 14, actY, ab1, 30, RtsIcons.Icon.SEARCH, RtsI18n.zhEn("扫 11×11", "Scan 11×11"), "ghost", mx, my, new Runnable() {
             @Override public void run() { toast.accept(ore.scanLoadedChunksNow(5).message); }
         }, null);
         if (sc.running) {
-            ui.drawIconTextButton(x + 14 + ab1 + aGap, actY, ab2, 30, RtsIcons.Icon.STOP, "取消反推", "danger", mx, my, new Runnable() {
-                @Override public void run() { ore.cancelSeedCracker(); toast.accept("已取消后台种子反推"); }
+            ui.drawIconTextButton(x + 14 + ab1 + aGap, actY, ab2, 30, RtsIcons.Icon.STOP, RtsI18n.zhEn("取消反推", "Cancel Crack"), "danger", mx, my, new Runnable() {
+                @Override public void run() {
+                    ore.cancelSeedCracker();
+                    toast.accept(RtsI18n.zhEn("已取消后台种子反推", "Cancelled background seed cracking"));
+                }
             }, null);
         } else {
-            ui.drawIconTextButton(x + 14 + ab1 + aGap, actY, ab2, 30, RtsIcons.Icon.PLAY, "开始反推种子", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 14 + ab1 + aGap, actY, ab2, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("开始反推种子", "Start Cracking"), "primary", mx, my, new Runnable() {
                 @Override public void run() { toast.accept(ore.startSeedCracker().message); }
             }, null);
         }
-        ui.drawIconTextButton(x + 14 + ab1 + ab2 + aGap * 2, actY, ab3, 30, RtsIcons.Icon.CLOSE, "重置", "danger", mx, my, new Runnable() {
-            @Override public void run() { ore.resetSeedCracker(); toast.accept("已清空所有反推观测数据"); }
+        ui.drawIconTextButton(x + 14 + ab1 + ab2 + aGap * 2, actY, ab3, 30, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("重置", "Reset"), "danger", mx, my, new Runnable() {
+            @Override public void run() {
+                ore.resetSeedCracker();
+                toast.accept(RtsI18n.zhEn("已清空所有反推观测数据", "Reset all SeedCracker observations"));
+            }
         }, null);
 
         // Solver Progress & Recovered Seed Output Box
         int progY = actY + 36;
         int progH = Math.max(54, (bodyY + bodyH - 12) - progY);
         ui.drawRow(x + 14, progY, leftW - 28, progH, sc.status == GtnhSeedCracker.Status.CRACKED, false);
-        fReg.draw("求解状态：" + formatCrackerStatusLabel(sc.status) + " (" + Math.round(sc.progressFraction * 100.0) + "%)", x + 22, progY + 6, pal.ink);
+        fReg.draw(RtsI18n.zhEn("求解状态：", "Solver: ") + formatCrackerStatusLabel(sc.status) + " (" + Math.round(sc.progressFraction * 100.0) + "%)", x + 22, progY + 6, pal.ink);
         ui.drawProgressBar(x + 22, progY + 24, leftW - 44, 6, sc.progressFraction,
                 sc.status == GtnhSeedCracker.Status.CRACKED ? pal.trmOk() : pal.accent);
         fSub.draw(fSub.trim(sc.statusDetail, leftW - 44), x + 22, progY + 35, pal.muted);
@@ -1268,7 +1451,7 @@ final class LiquidCommanderPages {
 
         // ---- Right Card: Manual 1.7.10 Structure Chunk Entry + Scrollable Observations ----
         ui.drawCard(rightX, bodyY, rightW, bodyH, false);
-        fBold.draw("手动录入 1.7.10 结构区块 & 观测明细", rightX + 14, bodyY + 10, pal.ink);
+        fBold.draw(fBold.trim(RtsI18n.zhEn("手动录入 1.7.10 结构区块 & 观测明细", "Manual 1.7.10 Structure Entry & Observations"), rightW - 28), rightX + 14, bodyY + 10, pal.ink);
 
         final SeedObservations.StructureType[] sTypes = SeedObservations.StructureType.values();
         String[] sLabels = new String[sTypes.length];
@@ -1289,7 +1472,7 @@ final class LiquidCommanderPages {
         ui.drawTextInput(fr, inStructCx, cxX, r1Y, coordW, 28);
         ui.drawTextInput(fr, inStructCz, cxX + coordW + 5, r1Y, coordW, 28);
         int addX = cxX + coordW * 2 + 10;
-        ui.drawIconTextButton(addX, r1Y, Math.max(addW, (rightX + rightW - 14) - addX), 28, RtsIcons.Icon.PLUS, "添加", "primary", mx, my, new Runnable() {
+        ui.drawIconTextButton(addX, r1Y, Math.max(addW, (rightX + rightW - 14) - addX), 28, RtsIcons.Icon.PLUS, RtsI18n.zhEn("添加", "Add"), "primary", mx, my, new Runnable() {
             @Override
             public void run() {
                 try {
@@ -1297,7 +1480,9 @@ final class LiquidCommanderPages {
                     int czVal = Integer.parseInt(inStructCz.value.trim());
                     toast.accept(ore.addStructureObservation(crackerStructType, cxVal, czVal).message);
                 } catch (NumberFormatException ex) {
-                    toast.accept("请输入整数区块坐标 cX 与 cZ（方块坐标 ÷ 16 向下取整）");
+                    toast.accept(RtsI18n.zhEn(
+                            "请输入整数区块坐标 cX 与 cZ（方块坐标 ÷ 16 向下取整）",
+                            "Enter integer chunk coordinates cX and cZ (floor(block / 16))"));
                 }
             }
         }, null);
@@ -1312,10 +1497,10 @@ final class LiquidCommanderPages {
             SeedObservations.StructureObs probe = new SeedObservations.StructureObs(crackerStructType, cxVal, czVal);
             boolean ok = probe.isValidRegionOffset();
             valMsg = "reg(" + probe.regionX + "," + probe.regionZ + ") off(" + probe.offsetX + "," + probe.offsetZ + ") · "
-                    + (ok ? "✓ 有效 (0..23)" : "✕ 越界 (须 0..23)");
+                    + (ok ? RtsI18n.zhEn("✓ 有效 (0..23)", "✓ Valid (0..23)") : RtsI18n.zhEn("✕ 越界 (须 0..23)", "✕ Out of range (0..23)"));
             valCol = ok ? pal.trmOk() : pal.trmDanger();
         } catch (Throwable ignored) {
-            valMsg = "提示：输入区块坐标 cX/cZ，实时校验 1.7.10 偏移 0..23";
+            valMsg = RtsI18n.zhEn("提示：输入区块坐标 cX/cZ，实时校验 1.7.10 偏移 0..23", "Tip: Enter chunk coords cX/cZ to validate 1.7.10 offset 0..23");
             valCol = pal.muted;
         }
         fSub.draw(fSub.trim(valMsg, rightW - 28), rightX + 14, valY, valCol);
@@ -1324,9 +1509,9 @@ final class LiquidCommanderPages {
         int segY = valY + 18;
         final String[] obsKeys = { "structures", "veins", "biomes" };
         String[] obsLabels = {
-                "结构 (" + sc.structures.size() + ")",
-                "矿脉 (" + sc.gtnhVeins.size() + ")",
-                "群系 (" + sc.biomes.size() + ")"
+                RtsI18n.zhEn("结构", "Structs") + " (" + sc.structures.size() + ")",
+                RtsI18n.zhEn("矿脉", "Veins") + " (" + sc.gtnhVeins.size() + ")",
+                RtsI18n.zhEn("群系", "Biomes") + " (" + sc.biomes.size() + ")"
         };
         int obsIdx = "veins".equals(crackerObsTab) ? 1 : ("biomes".equals(crackerObsTab) ? 2 : 0);
         ui.drawSegmentControl("cracker_obs_seg", rightX + 14, segY, rightW - 28, 28, obsLabels, null, obsIdx, mx, my, new IntConsumer() {
@@ -1354,7 +1539,9 @@ final class LiquidCommanderPages {
                 oy += rowStep;
             }
             ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
-            if (total == 0) fSub.draw(fSub.trim("暂无结构观测 · 探索或手动录入 ≥2 处 1.7.10 结构", Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+            if (total == 0) {
+                fSub.draw(fSub.trim(RtsI18n.zhEn("暂无结构观测 · 探索或手动录入 ≥2 处 1.7.10 结构", "No structures yet · Explore or enter ≥2 1.7.10 structures"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+            }
         } else if ("veins".equals(crackerObsTab)) {
             int total = sc.gtnhVeins.size();
             int oScroll = ui.registerScrollRegion("cracker_obs", rightX + 10, listY, rightW - 20, listH, total, vis);
@@ -1363,7 +1550,7 @@ final class LiquidCommanderPages {
             for (int i = oScroll; i < total && oy + rowStep - 3 <= listY + listH; i++) {
                 final SeedObservations.GtnhVeinObs v = sc.gtnhVeins.get(i);
                 ui.drawRow(rightX + 14, oy, rowW, rowStep - 3, false, false);
-                fReg.draw(fReg.trim(v.veinInternalName + " (" + v.matchedOreBlocks + "块)", Math.max(40, rowW - 44)), rightX + 22, oy + 3, pal.ink);
+                fReg.draw(fReg.trim(v.veinInternalName + RtsI18n.zhEn(" (" + v.matchedOreBlocks + "块)", " (" + v.matchedOreBlocks + " ores)"), Math.max(40, rowW - 44)), rightX + 22, oy + 3, pal.ink);
                 fSub.draw(fSub.trim("oreChunk(" + v.oreseedX + "," + v.oreseedZ + ") · Y:" + v.observedMinY + ".." + v.observedMaxY, Math.max(40, rowW - 44)), rightX + 22, oy + 17, pal.muted);
                 ui.drawIconButton(rightX + 14 + rowW - 28, oy + 3, 24, 24, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
                     @Override public void run() { ore.removeVeinObservation(v); }
@@ -1371,7 +1558,9 @@ final class LiquidCommanderPages {
                 oy += rowStep;
             }
             ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
-            if (total == 0) fSub.draw(fSub.trim("暂无 GTNH 矿脉观测 · 开启自动扫描或点「扫 11×11」", Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+            if (total == 0) {
+                fSub.draw(fSub.trim(RtsI18n.zhEn("暂无 GTNH 矿脉观测 · 开启自动扫描或点「扫 11×11」", "No GTNH vein observations · Enable auto-scan or click Scan 11×11"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+            }
         } else {
             int total = sc.biomes.size();
             int oScroll = ui.registerScrollRegion("cracker_obs", rightX + 10, listY, rightW - 20, listH, total, vis);
@@ -1387,30 +1576,32 @@ final class LiquidCommanderPages {
                 oy += rowStep;
             }
             ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
-            if (total == 0) fSub.draw(fSub.trim("暂无生物群系采样（用于 S48 → 64-bit 高 16 位提升）", Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+            if (total == 0) {
+                fSub.draw(fSub.trim(RtsI18n.zhEn("暂无生物群系采样（用于 S48 → 64-bit 高 16 位提升）", "No biome samples yet (used for S48 → 64-bit upper-16 lift)"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+            }
         }
     }
 
     private static String formatSeedSourceLabel(OreSimManager.SeedSource src) {
-        if (src == null) return "未配置";
+        if (src == null) return RtsI18n.zhEn("未配置", "None");
         switch (src) {
-            case NONE: return "未配置";
-            case SINGLEPLAYER: return "单人存档";
-            case SAVED: return "已存配置";
-            case MANUAL: return "手动指定";
-            case CRACKED: return "种子反推";
+            case NONE: return RtsI18n.zhEn("未配置", "None");
+            case SINGLEPLAYER: return RtsI18n.zhEn("单人存档", "Singleplayer");
+            case SAVED: return RtsI18n.zhEn("已存配置", "Saved");
+            case MANUAL: return RtsI18n.zhEn("手动指定", "Manual");
+            case CRACKED: return RtsI18n.zhEn("种子反推", "Cracked");
             default: return src.name();
         }
     }
 
     private static String formatCrackerStatusLabel(GtnhSeedCracker.Status st) {
-        if (st == null) return "待机";
+        if (st == null) return RtsI18n.zhEn("待机", "Idle");
         switch (st) {
-            case IDLE: return "待机";
-            case CRACKING_48: return "求解 S48";
-            case LIFTING_64: return "64-bit 提升";
-            case CRACKED: return "反推成功";
-            case FAILED: return "求解失败";
+            case IDLE: return RtsI18n.zhEn("待机", "Idle");
+            case CRACKING_48: return RtsI18n.zhEn("求解 S48", "Solving S48");
+            case LIFTING_64: return RtsI18n.zhEn("64-bit 提升", "Lifting 64-bit");
+            case CRACKED: return RtsI18n.zhEn("反推成功", "Cracked");
+            case FAILED: return RtsI18n.zhEn("求解失败", "Failed");
             default: return st.name();
         }
     }
@@ -1429,8 +1620,8 @@ final class LiquidCommanderPages {
 
         // Left Card: ESP Style SegmentControl + Batch Vein Toggles
         ui.drawCard(x, y, leftW, Math.min(h, 250), false);
-        fBold.draw("ESP 透视风格与批量开关", x + 16, y + 14, pal.ink);
-        fSub.draw("ESP 渲染风格 (setEspStyle)：", x + 16, y + 42, pal.muted);
+        fBold.draw(RtsI18n.zhEn("ESP 透视风格与批量开关", "ESP Style & Batch Toggles"), x + 16, y + 14, pal.ink);
+        fSub.draw(RtsI18n.zhEn("ESP 渲染风格 (setEspStyle)：", "ESP Render Style:"), x + 16, y + 42, pal.muted);
         final OreSimConfig.EspStyle[] espStyles = OreSimConfig.EspStyle.values();
         String[] espLabels = new String[espStyles.length];
         int espIdx = 0;
@@ -1442,53 +1633,60 @@ final class LiquidCommanderPages {
             @Override
             public void accept(int idx) {
                 ore.setEspStyle(espStyles[idx]);
-                toast.accept("ESP 透视风格：" + espStyles[idx].displayLabel());
+                toast.accept(RtsI18n.zhEn("ESP 透视风格：", "ESP style: ") + espStyles[idx].displayLabel());
             }
         });
 
         int bw = (leftW - 40) / 2;
-        ui.drawIconTextButton(x + 16, y + 110, bw, 32, RtsIcons.Icon.CHECK, "全部矿脉开 ESP", "ghost", mx, my, new Runnable() {
-            @Override public void run() { ore.enableAllVeins(); toast.accept("已为全部矿脉开启 ESP 高亮"); }
+        ui.drawIconTextButton(x + 16, y + 110, bw, 32, RtsIcons.Icon.CHECK, RtsI18n.zhEn("全部矿脉开 ESP", "Enable All Veins"), "ghost", mx, my, new Runnable() {
+            @Override public void run() {
+                ore.enableAllVeins();
+                toast.accept(RtsI18n.zhEn("已为全部矿脉开启 ESP 高亮", "Enabled ESP highlight for all veins"));
+            }
         }, null);
-        ui.drawIconTextButton(x + 24 + bw, y + 110, bw, 32, RtsIcons.Icon.CLOSE, "全部关闭", "ghost", mx, my, new Runnable() {
-            @Override public void run() { ore.disableAllVeins(); toast.accept("已关闭全部单矿脉 ESP 高亮"); }
+        ui.drawIconTextButton(x + 24 + bw, y + 110, bw, 32, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("全部关闭", "Disable All"), "ghost", mx, my, new Runnable() {
+            @Override public void run() {
+                ore.disableAllVeins();
+                toast.accept(RtsI18n.zhEn("已关闭全部单矿脉 ESP 高亮", "Disabled per-vein ESP highlights"));
+            }
         }, null);
 
-        fSub.draw("搜索半径 (区块)：" + oreRadiusChunks + " ch", x + 16, y + 158, pal.ink);
+        fSub.draw(RtsI18n.zhEn("搜索半径 (区块)：", "Search Radius (chunks): ") + oreRadiusChunks + " ch", x + 16, y + 158, pal.ink);
         ui.drawSlider("ore_rad_ch", x + 16, y + 178, leftW - 32, 8, 64, oreRadiusChunks, new DoubleConsumer() {
             @Override public void accept(double v) { oreRadiusChunks = (int) Math.round(v); }
         });
 
-        ui.drawIconTextButton(x + 16, y + 206, leftW - 32, 30, RtsIcons.Icon.ORESIM, "前往种子反推 (SeedCracker) ›", "primary", mx, my, new Runnable() {
+        ui.drawIconTextButton(x + 16, y + 206, leftW - 32, 30, RtsIcons.Icon.ORESIM,
+                RtsI18n.zhEn("前往种子反推 (SeedCracker) ›", "Open SeedCracker ›"), "primary", mx, my, new Runnable() {
             @Override public void run() { oreTab = "cracker"; }
         }, null);
 
         // Right Card: ESP Switches + Range
         ui.drawCard(rightX, y, rightW, Math.min(h, 250), false);
-        fBold.draw("3D 透视渲染开关", rightX + 16, y + 14, pal.ink);
+        fBold.draw(RtsI18n.zhEn("3D 透视渲染开关", "3D ESP Render Switches"), rightX + 16, y + 14, pal.ink);
         int espLblMax = Math.max(60, rightW - 76);
         int sy = y + 46;
-        fReg.draw(fReg.trim("启用矿脉/油田 3D 透视 (ESP)", espLblMax), rightX + 16, sy + 2, pal.ink);
+        fReg.draw(fReg.trim(RtsI18n.zhEn("启用矿脉/油田 3D 透视 (ESP)", "Enable 3D Vein/Oilfield ESP"), espLblMax), rightX + 16, sy + 2, pal.ink);
         ui.drawSwitch("esp_en", rightX + rightW - 52, sy, st.espEnabled, new Runnable() {
             @Override public void run() { ore.setEspEnabled(!st.espEnabled); }
         });
         sy += 34;
-        fReg.draw(fReg.trim("显示所有预测矿脉 (否则仅勾选)", espLblMax), rightX + 16, sy + 2, pal.ink);
+        fReg.draw(fReg.trim(RtsI18n.zhEn("显示所有预测矿脉 (否则仅勾选)", "Show all predicted veins (else checked only)"), espLblMax), rightX + 16, sy + 2, pal.ink);
         ui.drawSwitch("esp_all", rightX + rightW - 52, sy, st.showAllVeinsInEsp, new Runnable() {
             @Override public void run() { ore.setShowAllVeinsInEsp(!st.showAllVeinsInEsp); }
         });
         sy += 34;
-        fReg.draw(fReg.trim("显示矿脉中心光柱", espLblMax), rightX + 16, sy + 2, pal.ink);
+        fReg.draw(fReg.trim(RtsI18n.zhEn("显示矿脉中心光柱", "Show vein center beacons"), espLblMax), rightX + 16, sy + 2, pal.ink);
         ui.drawSwitch("esp_cen", rightX + rightW - 52, sy, st.showVeinCenters, new Runnable() {
             @Override public void run() { ore.setShowVeinCenters(!st.showVeinCenters); }
         });
         sy += 34;
-        fReg.draw(fReg.trim("显示地下流体油田框", espLblMax), rightX + 16, sy + 2, pal.ink);
+        fReg.draw(fReg.trim(RtsI18n.zhEn("显示地下流体油田框", "Show underground oilfield boxes"), espLblMax), rightX + 16, sy + 2, pal.ink);
         ui.drawSwitch("esp_oil", rightX + rightW - 52, sy, st.showFluidFields, new Runnable() {
             @Override public void run() { ore.setShowFluidFields(!st.showFluidFields); }
         });
         sy += 38;
-        fSub.draw("ESP 渲染范围：" + st.espRangeBlocks + " 格", rightX + 16, sy, pal.ink);
+        fSub.draw(RtsI18n.zhEn("ESP 渲染范围：" + st.espRangeBlocks + " 格", "ESP Range: " + st.espRangeBlocks + " blocks"), rightX + 16, sy, pal.ink);
         ui.drawSlider("esp_rng", rightX + 16, sy + 18, rightW - 32, 32, 256, st.espRangeBlocks, new DoubleConsumer() {
             @Override public void accept(double v) { ore.setEspRangeBlocks((int) Math.round(v)); }
         });
@@ -1498,8 +1696,31 @@ final class LiquidCommanderPages {
     //  Route 9: Tinkers' Construct Workshop (All Tools + IguanaTweaks Part-Filtered Materials!)
     // =========================================================================
 
+    private static String normalizeTicCategoryKey(String raw) {
+        if (raw == null || raw.isEmpty() || "ALL".equalsIgnoreCase(raw)
+                || raw.contains("全部") || raw.toLowerCase(Locale.ROOT).contains("all")) {
+            return "ALL";
+        }
+        String lo = raw.toLowerCase(Locale.ROOT);
+        if ("mining".equals(lo) || raw.contains("挖掘") || lo.contains("mining") || lo.contains("harvest")) {
+            return "MINING";
+        }
+        if ("melee".equals(lo) || raw.contains("近战") || lo.contains("melee")) {
+            return "MELEE";
+        }
+        if ("ranged".equals(lo) || raw.contains("远程") || raw.contains("弹药") || lo.contains("ranged") || lo.contains("ammo")) {
+            return "RANGED";
+        }
+        if ("misc".equals(lo) || raw.contains("部件") || raw.contains("通用") || raw.contains("盾")
+                || lo.contains("parts") || lo.contains("misc") || lo.contains("shield") || lo.contains("armor")) {
+            return "MISC";
+        }
+        return raw;
+    }
+
     void renderTinkers(Minecraft mc, FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
                        int scroll, final Consumer<String> toast) {
+        syncLanguageState();
         final TinkersUiApi tic = RtsUiApi.tinkers();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
@@ -1517,14 +1738,17 @@ final class LiquidCommanderPages {
         }
         List<TinkersRecipeBridge.ToolSpec> allTools = cachedTicTools;
         List<TinkersRecipeBridge.MaterialSpec> allMats = cachedTicMats;
-        fTitle.draw(fTitle.trim("匠魂定制工坊 · Tinkers' Construct", Math.max(120, w - 300)), x, y, pal.ink);
-        fSub.draw(fSub.trim("全部 " + allTools.size() + " 种已注册工具 · 按部件槽位自动过滤 IguanaTweaks 适用材质（含弓弦/箭羽专用材质）", Math.max(120, w - 12)), x, y + 25, pal.muted);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn("匠魂定制工坊 · Tinkers' Construct", "Tinkers' Construct Workshop"), Math.max(120, w - 300)), x, y, pal.ink);
+        fSub.draw(fSub.trim(RtsI18n.zhEn(
+                "全部 " + allTools.size() + " 种已注册工具 · 按部件槽位自动过滤 IguanaTweaks 适用材质（含弓弦/箭羽专用材质）",
+                "All " + allTools.size() + " registered tools · Per-slot IguanaTweaks material filtering (incl. bowstrings & fletchings)"),
+                Math.max(120, w - 12)), x, y + 25, pal.muted);
 
         if (allTools.isEmpty()) {
             ui.drawCard(x, y + 52, w, 72, false);
             fReg.draw(tic.isAvailable()
-                    ? "正在后台索引匠魂工具与材质目录，请稍候…"
-                    : "未检测到 Tinkers' Construct 模组。", x + 18, y + 78, pal.muted);
+                    ? RtsI18n.zhEn("正在后台索引匠魂工具与材质目录，请稍候…", "Indexing Tinkers' Construct tools and materials…")
+                    : RtsI18n.zhEn("未检测到 Tinkers' Construct 模组。", "Tinkers' Construct mod not detected."), x + 18, y + 78, pal.muted);
             return;
         }
 
@@ -1551,8 +1775,9 @@ final class LiquidCommanderPages {
             ticMatsByTool.put(tool.registryId, slotMats);
             newlyCreatedSlots = true;
         }
+        String activeLang = RtsI18n.activeLanguageCode();
         // Validate slot compatibility ONLY when tool changes or catalog reloads (not 60 times/sec!)
-        String valKey = tool.registryId + "|" + allMats.size();
+        String valKey = activeLang + "|" + tool.registryId + "|" + allMats.size();
         if (newlyCreatedSlots || !valKey.equals(cachedTicValidatedToolKey)) {
             cachedTicValidatedToolKey = valKey;
             for (int s = 0; s < partCount; s++) {
@@ -1568,11 +1793,11 @@ final class LiquidCommanderPages {
         // Top Actions: Quantity +/- & Queue / Craft Now
         int ax = x + w;
         ax -= 104;
-        ui.drawIconTextButton(ax, y + 2, 104, 30, RtsIcons.Icon.PLAY, "立即合成", "primary", mx, my, new Runnable() {
+        ui.drawIconTextButton(ax, y + 2, 104, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("立即合成", "Craft Now"), "primary", mx, my, new Runnable() {
             @Override public void run() { toast.accept(tic.craftCustomToolNow(tool, activeMats[0], activeMats[1], activeMats[2], activeMats[3], ticCount).message); }
         }, null);
         ax -= 96;
-        ui.drawIconTextButton(ax, y + 2, 90, 30, RtsIcons.Icon.PLUS, "加入队列", "ghost", mx, my, new Runnable() {
+        ui.drawIconTextButton(ax, y + 2, 90, 30, RtsIcons.Icon.PLUS, RtsI18n.zhEn("加入队列", "Enqueue"), "ghost", mx, my, new Runnable() {
             @Override public void run() { toast.accept(tic.queueCustomTool(tool, activeMats[0], activeMats[1], activeMats[2], activeMats[3], ticCount).message); }
         }, null);
         ax -= 88;
@@ -1589,13 +1814,30 @@ final class LiquidCommanderPages {
         int topH = 114;
         ui.drawCard(x, topY, w, topH, false);
 
-        final String[] catKeys = { "ALL", "挖掘工具", "近战武器", "远程与弹药", "盾牌护具" };
-        String[] catLabels = { "全部 (" + allTools.size() + ")", "挖掘", "近战", "远程弹药", "盾牌" };
+        final String[] catKeys = { "ALL", "MINING", "MELEE", "RANGED", "MISC" };
+        String[] catNames = {
+                RtsI18n.zhEn("全部工具", "All Tools"),
+                RtsI18n.zhEn("挖掘采集", "Mining & Harvesting"),
+                RtsI18n.zhEn("近战武器", "Melee Weapons"),
+                RtsI18n.zhEn("远程弹药", "Ranged & Ammo"),
+                RtsI18n.zhEn("部件与通用", "Parts & Misc")
+        };
+        String[] catLabels = {
+                catNames[0] + " (" + allTools.size() + ")",
+                catNames[1],
+                catNames[2],
+                catNames[3],
+                catNames[4]
+        };
+        String normSelectedCat = normalizeTicCategoryKey(ticToolCategory);
         int catIdx = 0;
         for (int i = 0; i < catKeys.length; i++) {
-            if (catKeys[i].equals(ticToolCategory)) catIdx = i;
+            if (catKeys[i].equals(normSelectedCat)) {
+                catIdx = i;
+                break;
+            }
         }
-        int segW = Math.min(410, Math.max(240, w - 210));
+        int segW = Math.min(500, Math.max(240, w - 190));
         ui.drawSegmentControl("tic_tool_cat", x + 12, topY + 10, segW, 28, catLabels, null, catIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { ticToolCategory = catKeys[idx]; ui.setScrollOffset("tic_tools", 0); }
         });
@@ -1603,12 +1845,15 @@ final class LiquidCommanderPages {
         ui.drawTextInputWithIcon(inTicToolSearch, tsX, topY + 10, Math.max(110, (x + w - 12) - tsX), 28, RtsIcons.Icon.SEARCH);
 
         String tq = inTicToolSearch.value.trim().toLowerCase(Locale.ROOT);
-        String toolsFKey = allTools.size() + "|" + ticToolCategory + "|" + tq;
+        String toolsFKey = activeLang + "|" + allTools.size() + "|" + normSelectedCat + "|" + tq;
         if (!toolsFKey.equals(cachedTicToolsFilterKey)) {
             cachedTicToolsFilterKey = toolsFKey;
             List<TinkersRecipeBridge.ToolSpec> built = new ArrayList<>();
             for (TinkersRecipeBridge.ToolSpec ts : allTools) {
-                if (!"ALL".equals(ticToolCategory) && !ticToolCategory.equals(tic.getToolCategory(ts))) continue;
+                if (!"ALL".equals(normSelectedCat)
+                        && !normSelectedCat.equals(normalizeTicCategoryKey(tic.getToolCategory(ts)))) {
+                    continue;
+                }
                 if (!tq.isEmpty() && !ts.displayName.toLowerCase(Locale.ROOT).contains(tq) && !ts.registryId.toLowerCase(Locale.ROOT).contains(tq)) continue;
                 built.add(ts);
             }
@@ -1637,7 +1882,7 @@ final class LiquidCommanderPages {
                 boolean active = ts.registryId.equals(tool.registryId);
                 boolean hov = mx >= cx && mx < cx + cellW && my >= ry && my < ry + cellH - 3;
                 ui.drawRow(cx, ry, cellW, cellH - 3, active, hov);
-                String lbl = ts.displayName + (ts.requiresToolForge() ? " [锻]" : "");
+                String lbl = ts.displayName + (ts.requiresToolForge() ? RtsI18n.zhEn(" [锻]", " [Forge]") : "");
                 fReg.draw(fReg.trim(lbl, cellW - 14), cx + 8, ry + 6, active ? pal.trmAccentText() : pal.ink);
                 ui.addHit(cx, ry, cellW, cellH - 3, new Runnable() {
                     @Override
@@ -1658,10 +1903,10 @@ final class LiquidCommanderPages {
         int rightX = x + leftW + 12;
         int rightW = w - leftW - 12;
 
-        // Strict per-slot compatible materials cached per (tool, slot)
+        // Strict per-slot compatible materials cached per (lang, tool, slot)
         String activeSlotLabel = tic.getSlotLabel(tool, ticActiveSlot);
         String activePartKey = tic.getSlotPartKey(tool, ticActiveSlot);
-        String compatKey = tool.registryId + "|" + ticActiveSlot + "|" + allMats.size();
+        String compatKey = activeLang + "|" + tool.registryId + "|" + ticActiveSlot + "|" + allMats.size();
         if (!compatKey.equals(cachedTicCompatKey)) {
             cachedTicCompatKey = compatKey;
             cachedTicCompatMats = tic.getCompatibleMaterialsForSlot(tool, ticActiveSlot);
@@ -1670,18 +1915,31 @@ final class LiquidCommanderPages {
         int excludedCount = Math.max(0, allMats.size() - compatMats.size());
 
         ui.drawCard(x, bodyY, leftW, bodyH, false);
-        fBold.draw(fBold.trim("为【" + activeSlotLabel + " · " + activePartKey + "】选择适用材质", leftW - 28), x + 14, bodyY + 10, pal.ink);
-        fSub.draw(fSub.trim("当前槽位可用 " + compatMats.size() + " 种材质" + (excludedCount > 0 ? ("（已自动屏蔽 " + excludedCount + " 种不兼容材质）") : "（专用部件材质）"), leftW - 28),
+        fBold.draw(fBold.trim(RtsI18n.zhEn(
+                "为【" + activeSlotLabel + " · " + activePartKey + "】选择适用材质",
+                "Select Material for [" + activeSlotLabel + " · " + activePartKey + "]"), leftW - 28), x + 14, bodyY + 10, pal.ink);
+        fSub.draw(fSub.trim(RtsI18n.zhEn(
+                "当前槽位可用 " + compatMats.size() + " 种材质"
+                        + (excludedCount > 0 ? ("（已自动屏蔽 " + excludedCount + " 种不兼容材质）") : "（专用部件材质）"),
+                compatMats.size() + " compatible materials"
+                        + (excludedCount > 0 ? (" (" + excludedCount + " incompatible hidden)") : " (specialized part materials)")), leftW - 28),
                 x + 14, bodyY + 28, pal.trmAccentText());
 
         // Search + Sort Dropdown
         final String[] sortKeys = { "recommended", "harvest", "durability", "speed", "attack", "handle" };
-        String[] sortLabels = { "默认排序", "挖掘等级 ↓", "基础耐久 ↓", "挖掘速度 ↓", "攻击力 ↓", "柄倍率 ↓" };
+        String[] sortLabels = {
+                RtsI18n.zhEn("默认排序", "Recommended"),
+                RtsI18n.zhEn("挖掘等级 ↓", "Harvest Lv ↓"),
+                RtsI18n.zhEn("基础耐久 ↓", "Durability ↓"),
+                RtsI18n.zhEn("挖掘速度 ↓", "Mining Speed ↓"),
+                RtsI18n.zhEn("攻击力 ↓", "Attack ↓"),
+                RtsI18n.zhEn("柄倍率 ↓", "Handle Mod ↓")
+        };
         int sortIdx = 0;
         for (int i = 0; i < sortKeys.length; i++) {
             if (sortKeys[i].equals(ticMatSort)) sortIdx = i;
         }
-        int sortW = 112;
+        int sortW = 122;
         ui.drawTextInputWithIcon(inTicMatSearch, x + 14, bodyY + 46, leftW - 36 - sortW, 28, RtsIcons.Icon.SEARCH);
         ui.drawDropdown("tic_mat_sort", x + leftW - 14 - sortW, bodyY + 46, sortW, 28, sortLabels[sortIdx], sortLabels, sortIdx, mx, my, new IntConsumer() {
             @Override public void accept(int idx) { ticMatSort = sortKeys[idx]; ui.setScrollOffset("tic_mats", 0); }
@@ -1730,7 +1988,9 @@ final class LiquidCommanderPages {
             LiquidGlassRenderer.drawRoundedRect(x + 21, myPos + 7, 18, 18, 5.0, swCol);
             String title = ms.displayName + (ms.name.equalsIgnoreCase(ms.displayName) ? "" : (" (" + ms.name + ")"));
             fReg.draw(fReg.trim(title, mRowW - 108), x + 46, myPos + 3, sel ? pal.trmAccentText() : pal.ink);
-            String statsLine = String.format(Locale.ROOT, "挖掘Lv%d · 耐久%d · 速%.1f · 柄×%.2f · 攻%d",
+            String statsLine = RtsI18n.zhEnf(
+                    "挖掘Lv%d · 耐久%d · 速%.1f · 柄×%.2f · 攻%d",
+                    "Lv%d · Dur %d · Spd %.1f · Hdl ×%.2f · Atk %d",
                     ms.harvestLevel, ms.durability, ms.miningSpeed / 100.0, ms.handleModifier, ms.attack);
             fSub.draw(fSub.trim(statsLine, mRowW - 56), x + 46, myPos + 18, pal.muted);
 
@@ -1741,12 +2001,12 @@ final class LiquidCommanderPages {
         }
         ui.drawThinScrollBar(x + leftW - 12, mListY + 2, mListH - 4, mScroll, mVis, filteredMats.size());
         if (filteredMats.isEmpty()) {
-            fSub.draw("无匹配的适用材质，请清空搜索词。", x + 18, mListY + 12, pal.muted);
+            fSub.draw(RtsI18n.zhEn("无匹配的适用材质，请清空搜索词。", "No matching compatible materials. Clear search query."), x + 18, mListY + 12, pal.muted);
         }
 
         // ---- Right Card: Live Assembled Tool Preview (cached per material combo!) + Dynamic 2/3/4 Slots + Live Stats ----
         ui.drawCard(rightX, bodyY, rightW, bodyH, true);
-        String prevKey = tool.registryId + "|" + activeMats[0] + "," + activeMats[1] + "," + activeMats[2] + "," + activeMats[3];
+        String prevKey = activeLang + "|" + tool.registryId + "|" + activeMats[0] + "," + activeMats[1] + "," + activeMats[2] + "," + activeMats[3];
         if (!prevKey.equals(cachedTicPreviewKey) || (ticNow - lastTicSlotResolveMs) >= 200L) {
             boolean keyChanged = !prevKey.equals(cachedTicPreviewKey);
             cachedTicPreviewKey = prevKey;
@@ -1773,15 +2033,17 @@ final class LiquidCommanderPages {
         if (preview != null) LiquidWidgets.drawItemStack(mc, fr, preview, rightX + 14, bodyY + 12);
         int ticHeadMax = Math.max(60, rightW - 128);
         fBold.draw(fBold.trim(tool.displayName, ticHeadMax), rightX + 46, bodyY + 12, pal.ink);
-        fSub.draw(fSub.trim(tool.requiresToolForge() ? "工具锻造台 (Tool Forge)" : "工具装配台 (Tool Station)", ticHeadMax), rightX + 46, bodyY + 29, pal.muted);
-        ui.drawIconTextButton(rightX + rightW - 76, bodyY + 12, 64, 26, null, "重置", "ghost", mx, my, new Runnable() {
+        fSub.draw(fSub.trim(tool.requiresToolForge()
+                ? RtsI18n.zhEn("工具锻造台 (Tool Forge)", "Tool Forge")
+                : RtsI18n.zhEn("工具装配台 (Tool Station)", "Tool Station"), ticHeadMax), rightX + 46, bodyY + 29, pal.muted);
+        ui.drawIconTextButton(rightX + rightW - 76, bodyY + 12, 64, 26, null, RtsI18n.zhEn("重置", "Reset"), "ghost", mx, my, new Runnable() {
             @Override
             public void run() {
                 for (int s = 0; s < 4; s++) {
                     activeMats[s] = s < partCount ? tic.getDefaultMaterialIdForSlot(tool, s) : 0;
                 }
                 cachedTicPreviewKey = "";
-                toast.accept("已重置 " + tool.displayName + " 为推荐适用材质");
+                toast.accept(RtsI18n.zhEn("已重置 " + tool.displayName + " 为推荐适用材质", "Reset " + tool.displayName + " to default materials"));
             }
         }, null);
 
@@ -1825,15 +2087,15 @@ final class LiquidCommanderPages {
             int tileGap = 6;
             int tileW = (rightW - 24 - tileGap * 3) / 4;
             String[][] tiles = {
-                    { "挖掘Lv", String.valueOf(headLv) },
-                    { "估算耐久", String.valueOf(estDur) },
-                    { "挖掘速度", String.format(Locale.ROOT, "%.1f", estSpd) },
-                    { "基础攻击", String.valueOf(estAtk) }
+                    { RtsI18n.zhEn("挖掘Lv", "Harvest"), String.valueOf(headLv) },
+                    { RtsI18n.zhEn("估算耐久", "Est. Dur"), String.valueOf(estDur) },
+                    { RtsI18n.zhEn("挖掘速度", "Speed"), String.format(Locale.ROOT, "%.1f", estSpd) },
+                    { RtsI18n.zhEn("基础攻击", "Attack"), String.valueOf(estAtk) }
             };
             for (int i = 0; i < 4; i++) {
                 int tx = rightX + 12 + i * (tileW + tileGap);
                 ui.drawRow(tx, stY, tileW, 40, false, false);
-                fSub.drawCentered(tiles[i][0], tx + tileW * 0.5, stY + 5, pal.muted);
+                fSub.drawCentered(fSub.trim(tiles[i][0], tileW - 4), tx + tileW * 0.5, stY + 5, pal.muted);
                 RtsTrueTypeFont.mono(12.0f, true).drawCentered(tiles[i][1], tx + tileW * 0.5, stY + 20, pal.ink);
             }
         }
@@ -1853,6 +2115,7 @@ final class LiquidCommanderPages {
 
     void renderWorld(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
                      int scroll, final Consumer<String> toast) {
+        syncLanguageState();
         final ProjectionUiApi proj = RtsUiApi.projection();
         final DemolitionUiApi demo = RtsUiApi.demolition();
         final WorldNavUiApi nav = RtsUiApi.world();
@@ -1871,15 +2134,17 @@ final class LiquidCommanderPages {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        fTitle.draw(fTitle.trim("世界导航、投影建造与安全 1×1 拆除", Math.max(120, w)), x, y, pal.ink);
-        fSub.draw(fSub.trim("ProjectionUiApi · DemolitionUiApi (绝不连坐拆除周边管线) · WorldNavUiApi", Math.max(120, w)), x, y + 25, pal.muted);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn("世界导航、投影建造与安全 1×1 拆除", "World Navigation, Ghost Build & Safe 1×1 Demolish"), Math.max(120, w)), x, y, pal.ink);
+        fSub.draw(fSub.trim(RtsI18n.zhEn(
+                "ProjectionUiApi · DemolitionUiApi (绝不连坐拆除周边管线) · WorldNavUiApi",
+                "ProjectionUiApi · DemolitionUiApi (never breaks adjacent GT pipes/machines) · WorldNavUiApi"), Math.max(120, w)), x, y + 25, pal.muted);
 
         int ty = y + 48;
         final String[] wKeys = { "proj", "demo", "nav" };
         String[] wLabels = {
-                "幽灵投影队列 (" + cachedWorldProjStatus.totalCount + ")",
-                "安全 1×1 拆除 (" + cachedWorldDemoStatus.queueSize + ")",
-                "寻路与扳手连接"
+                RtsI18n.zhEn("幽灵投影队列", "Ghost Projections") + " (" + cachedWorldProjStatus.totalCount + ")",
+                RtsI18n.zhEn("安全 1×1 拆除", "Safe 1×1 Demolish") + " (" + cachedWorldDemoStatus.queueSize + ")",
+                RtsI18n.zhEn("寻路与扳手连接", "Pathing & Wrench")
         };
         RtsIcons.Icon[] wIcons = { RtsIcons.Icon.CUBE_3D, RtsIcons.Icon.STOP, RtsIcons.Icon.WORLD };
         int wIdx = "demo".equals(worldSubTab) ? 1 : ("nav".equals(worldSubTab) ? 2 : 0);
@@ -1904,24 +2169,39 @@ final class LiquidCommanderPages {
             int bAe2W = remTb * 35 / 100;
             int bHoloW = remTb - bAutoW - bAe2W;
             int cxBtn = ax;
-            ui.drawIconTextButton(cxBtn, ay, bAutoW, 32, RtsIcons.Icon.BOLT, ps.autoBuildEnabled ? "自建：开" : "自建：关", ps.autoBuildEnabled ? "on" : "ghost", mx, my, new Runnable() {
-                @Override public void run() { lastWorldSnapMs = 0L; toast.accept("自动建造：" + (proj.toggleAutoBuild() ? "已开启" : "已暂停")); }
+            ui.drawIconTextButton(cxBtn, ay, bAutoW, 32, RtsIcons.Icon.BOLT,
+                    ps.autoBuildEnabled ? RtsI18n.zhEn("自建：开", "Auto: ON") : RtsI18n.zhEn("自建：关", "Auto: OFF"),
+                    ps.autoBuildEnabled ? "on" : "ghost", mx, my, new Runnable() {
+                @Override public void run() {
+                    lastWorldSnapMs = 0L;
+                    toast.accept(RtsI18n.zhEn("自动建造：", "Auto-Build: ")
+                            + (proj.toggleAutoBuild() ? RtsI18n.zhEn("已开启", "ON") : RtsI18n.zhEn("已暂停", "Paused")));
+                }
             }, null);
             cxBtn += bAutoW + bGap;
-            ui.drawIconTextButton(cxBtn, ay, bAe2W, 32, null, ps.useAe2DirectPickBlock ? "AE2直拉：开" : "AE2直拉：关", ps.useAe2DirectPickBlock ? "on" : "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(cxBtn, ay, bAe2W, 32, null,
+                    ps.useAe2DirectPickBlock ? RtsI18n.zhEn("AE2直拉：开", "AE2 Pull: ON") : RtsI18n.zhEn("AE2直拉：关", "AE2 Pull: OFF"),
+                    ps.useAe2DirectPickBlock ? "on" : "ghost", mx, my, new Runnable() {
                 @Override public void run() { proj.setUseAe2DirectPickBlock(!ps.useAe2DirectPickBlock); lastWorldSnapMs = 0L; }
             }, null);
             cxBtn += bAe2W + bGap;
-            ui.drawIconTextButton(cxBtn, ay, bHoloW, 32, RtsIcons.Icon.CUBE_3D, "准星全息自建", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(cxBtn, ay, bHoloW, 32, RtsIcons.Icon.CUBE_3D, RtsI18n.zhEn("准星全息自建", "Hologram Build"), "ghost", mx, my, new Runnable() {
                 @Override public void run() { lastWorldSnapMs = 0L; toast.accept(proj.startStructureLibAutoBuildLookedBlock(64).message); }
             }, null);
             cxBtn += bHoloW + bGap;
-            ui.drawIconTextButton(cxBtn, ay, rotW, 32, RtsIcons.Icon.RESUME, "旋转", "ghost", mx, my, new Runnable() {
-                @Override public void run() { lastWorldSnapMs = 0L; toast.accept("朝向：" + proj.rotatePlacementFacing(1)); }
+            ui.drawIconTextButton(cxBtn, ay, rotW, 32, RtsIcons.Icon.RESUME, RtsI18n.zhEn("旋转", "Rotate"), "ghost", mx, my, new Runnable() {
+                @Override public void run() {
+                    lastWorldSnapMs = 0L;
+                    toast.accept(RtsI18n.zhEn("朝向：", "Facing: ") + proj.rotatePlacementFacing(1));
+                }
             }, null);
             cxBtn += rotW + bGap;
-            ui.drawIconTextButton(cxBtn, ay, clrW, 32, RtsIcons.Icon.CLOSE, "清空", "danger", mx, my, new Runnable() {
-                @Override public void run() { proj.clearAll(); lastWorldSnapMs = 0L; toast.accept("已清空投影队列"); }
+            ui.drawIconTextButton(cxBtn, ay, clrW, 32, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("清空", "Clear"), "danger", mx, my, new Runnable() {
+                @Override public void run() {
+                    proj.clearAll();
+                    lastWorldSnapMs = 0L;
+                    toast.accept(RtsI18n.zhEn("已清空投影队列", "Cleared ghost projection queue"));
+                }
             }, null);
 
             List<ProjectionUiApi.ProjectionEntrySnapshot> list = cachedWorldProjList;
@@ -1951,8 +2231,11 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(x + w - 14, listY + 2, listH - 4, pScroll, vis, list.size());
             if (list.isEmpty()) {
-                List<String> eLines = fSub.wrap("投影队列为空。按 [" + com.gtnhrts.client.RtsKeyHandler.builderKeyLabel()
-                        + "] 进入 3D 建造视图或点击上方「准星全息自建」开始布置多方块/单方块投影。", Math.max(120, w - 36), 3);
+                String bKey = com.gtnhrts.client.RtsKeyHandler.builderKeyLabel();
+                List<String> eLines = fSub.wrap(RtsI18n.zhEn(
+                        "投影队列为空。按 [" + bKey + "] 进入 3D 建造视图或点击上方「准星全息自建」开始布置多方块/单方块投影。",
+                        "Projection queue is empty. Press [" + bKey + "] to enter 3D Builder or click 'Hologram Build' above."),
+                        Math.max(120, w - 36), 3);
                 int ey = listY + 10;
                 for (String ln : eLines) { fSub.draw(ln, x + 16, ey, pal.muted); ey += 16; }
             }
@@ -1967,39 +2250,49 @@ final class LiquidCommanderPages {
             int d2W = dRem * 32 / 100;
             int d3W = dRem - d1W - d2W;
             int dxBtn = x + 16;
-            ui.drawIconTextButton(dxBtn, by + 16, d1W, 32, RtsIcons.Icon.PLAY, ds.autoDemolishEnabled ? "自动拆除：开" : "启动自动拆除", "primary", mx, my, new Runnable() {
-                @Override public void run() { lastWorldSnapMs = 0L; toast.accept("自动拆除：" + (demo.toggleAutoDemolish() ? "已开启" : "已暂停")); }
+            ui.drawIconTextButton(dxBtn, by + 16, d1W, 32, RtsIcons.Icon.PLAY,
+                    ds.autoDemolishEnabled ? RtsI18n.zhEn("自动拆除：开", "Auto-Demolish: ON") : RtsI18n.zhEn("启动自动拆除", "Start Demolish"),
+                    "primary", mx, my, new Runnable() {
+                @Override public void run() {
+                    lastWorldSnapMs = 0L;
+                    toast.accept(RtsI18n.zhEn("自动拆除：", "Auto-Demolish: ")
+                            + (demo.toggleAutoDemolish() ? RtsI18n.zhEn("已开启", "ON") : RtsI18n.zhEn("已暂停", "Paused")));
+                }
             }, null);
             dxBtn += d1W + dGap;
-            ui.drawIconTextButton(dxBtn, by + 16, d2W, 32, null, "标记准星方块", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(dxBtn, by + 16, d2W, 32, null, RtsI18n.zhEn("标记准星方块", "Mark Look Block"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     BlockPos3 looked = nav.getLookedBlockPos();
                     lastWorldSnapMs = 0L;
-                    toast.accept(looked != null ? demo.addBlock(looked).message : "准星未指向方块");
+                    toast.accept(looked != null ? demo.addBlock(looked).message : RtsI18n.zhEn("准星未指向方块", "Crosshair is not pointing at a block"));
                 }
             }, null);
             dxBtn += d2W + dGap;
-            ui.drawIconTextButton(dxBtn, by + 16, d3W, 32, RtsIcons.Icon.BOLT, "立即安全单拆", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(dxBtn, by + 16, d3W, 32, RtsIcons.Icon.BOLT, RtsI18n.zhEn("立即安全单拆", "Mine 1×1 Now"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     BlockPos3 looked = nav.getLookedBlockPos();
                     lastWorldSnapMs = 0L;
-                    toast.accept(looked != null ? demo.mineSingleBlockNow(looked).message : "准星未指向方块");
+                    toast.accept(looked != null ? demo.mineSingleBlockNow(looked).message : RtsI18n.zhEn("准星未指向方块", "Crosshair is not pointing at a block"));
                 }
             }, null);
             dxBtn += d3W + dGap;
-            ui.drawIconTextButton(dxBtn, by + 16, dClrW, 32, RtsIcons.Icon.CLOSE, "清空", "danger", mx, my, new Runnable() {
-                @Override public void run() { demo.clearAll(); lastWorldSnapMs = 0L; toast.accept("已清空拆除队列"); }
+            ui.drawIconTextButton(dxBtn, by + 16, dClrW, 32, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("清空", "Clear"), "danger", mx, my, new Runnable() {
+                @Override public void run() {
+                    demo.clearAll();
+                    lastWorldSnapMs = 0L;
+                    toast.accept(RtsI18n.zhEn("已清空拆除队列", "Cleared demolish queue"));
+                }
             }, null);
 
             ui.drawTextInputWithIcon(inDemoA, x + 16, by + 62, (w - 172) / 2, 32, null);
             ui.drawTextInputWithIcon(inDemoB, x + 26 + (w - 172) / 2, by + 62, (w - 172) / 2, 32, null);
-            ui.drawIconTextButton(x + w - 134, by + 62, 118, 32, RtsIcons.Icon.PLUS, "长方体入队", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 134, by + 62, 118, 32, RtsIcons.Icon.PLUS, RtsI18n.zhEn("长方体入队", "Queue Box"), "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     BlockPos3 feet = nav.getPlayerFeet();
-                    if (feet == null) { toast.accept("需先进入世界"); return; }
+                    if (feet == null) { toast.accept(RtsI18n.zhEn("需先进入世界", "Must enter a world first")); return; }
                     BlockPos3 a = parsePos(inDemoA.value, feet);
                     BlockPos3 b = parsePos(inDemoB.value, new BlockPos3(a.x + 3, a.y + 2, a.z + 3));
                     lastWorldSnapMs = 0L;
@@ -2007,26 +2300,34 @@ final class LiquidCommanderPages {
                 }
             }, null);
 
-            fSub.draw(fSub.trim("待拆方块总数：" + ds.queueSize + " · 当前目标：" + (ds.activeTargetPos != null ? ds.activeTargetPos : "无") + " · 安全逐格拆除（绝不误伤邻格 GT 机器）",
+            fSub.draw(fSub.trim(RtsI18n.zhEn(
+                    "待拆方块总数：" + ds.queueSize + " · 当前目标：" + (ds.activeTargetPos != null ? ds.activeTargetPos : "无") + " · 安全逐格拆除（绝不误伤邻格 GT 机器）",
+                    "Queued blocks: " + ds.queueSize + " · Active target: " + (ds.activeTargetPos != null ? ds.activeTargetPos : "None") + " · Surgical 1×1 break (protects adjacent GT machines)"),
                     Math.max(120, w - 32)), x + 16, by + 112, pal.muted);
         } else {
             ui.drawCard(x, by, w, bh, false);
             BlockPos3 feet = nav.getPlayerFeet();
-            fBold.draw("玩家坐标：" + (feet != null ? feet : "未进入世界") + "  ·  维度 DIM " + nav.getCurrentDimensionId(), x + 16, by + 16, pal.ink);
+            fBold.draw(RtsI18n.zhEn("玩家坐标：", "Player Pos: ")
+                    + (feet != null ? feet : RtsI18n.zhEn("未进入世界", "Not in world"))
+                    + RtsI18n.zhEn("  ·  维度 DIM ", "  ·  DIM ") + nav.getCurrentDimensionId(), x + 16, by + 16, pal.ink);
             ui.drawTextInputWithIcon(inWalkCoords, x + 16, by + 48, w - 170, 32, RtsIcons.Icon.WORLD);
-            ui.drawIconTextButton(x + w - 144, by + 48, 128, 32, RtsIcons.Icon.PLAY, "Baritone 寻路", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 144, by + 48, 128, 32, RtsIcons.Icon.PLAY, RtsI18n.zhEn("Baritone 寻路", "Baritone Walk"), "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     BlockPos3 p = parsePos(inWalkCoords.value, null);
-                    if (p == null) { toast.accept("请输入坐标格式 x,y,z"); return; }
+                    if (p == null) { toast.accept(RtsI18n.zhEn("请输入坐标格式 x,y,z", "Enter coordinates as x,y,z")); return; }
                     toast.accept(nav.walkTo(p, 1).message);
                 }
             }, null);
 
             int wy = by + 98;
-            fReg.draw("格雷扳手连接朝向（对准目标线缆/管道方块生效）：", x + 16, wy, pal.muted);
+            fReg.draw(RtsI18n.zhEn("格雷扳手连接朝向（对准目标线缆/管道方块生效）：", "GregTech Wrench Side (aim at target cable/pipe block):"), x + 16, wy, pal.muted);
             final ForgeDirection[] dirs = { ForgeDirection.NORTH, ForgeDirection.SOUTH, ForgeDirection.EAST, ForgeDirection.WEST, ForgeDirection.UP, ForgeDirection.DOWN };
-            String[] dirLabels = { "北", "南", "东", "西", "上", "下" };
+            String[] dirLabels = {
+                    RtsI18n.zhEn("北", "North"), RtsI18n.zhEn("南", "South"),
+                    RtsI18n.zhEn("东", "East"), RtsI18n.zhEn("西", "West"),
+                    RtsI18n.zhEn("上", "Up"), RtsI18n.zhEn("下", "Down")
+            };
             int dirIdx = 0;
             for (int i = 0; i < dirs.length; i++) {
                 if (wrenchSide == dirs[i]) dirIdx = i;
@@ -2034,11 +2335,11 @@ final class LiquidCommanderPages {
             ui.drawSegmentControl("world_wrench_dir", x + 16, wy + 24, Math.min(480, w - 32), 34, dirLabels, null, dirIdx, mx, my, new IntConsumer() {
                 @Override public void accept(int idx) { wrenchSide = dirs[idx]; }
             });
-            ui.drawIconTextButton(x + 16, wy + 68, 194, 34, RtsIcons.Icon.TINKERS, "对准星方块执行扳手连接", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 16, wy + 68, 224, 34, RtsIcons.Icon.TINKERS, RtsI18n.zhEn("对准星方块执行扳手连接", "Wrench Connect Look Block"), "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     BlockPos3 looked = nav.getLookedBlockPos();
-                    if (looked == null) { toast.accept("准星未指向方块"); return; }
+                    if (looked == null) { toast.accept(RtsI18n.zhEn("准星未指向方块", "Crosshair is not pointing at a block")); return; }
                     toast.accept(nav.wrenchConnect(looked, Collections.singletonList(wrenchSide)).message);
                 }
             }, null);
@@ -2047,7 +2348,7 @@ final class LiquidCommanderPages {
 
     static BlockPos3 parsePos(String raw, BlockPos3 fallback) {
         if (raw == null || raw.trim().isEmpty()) return fallback;
-        String[] parts = raw.trim().replace('，', ',').split("[,\\s]+");
+        String[] parts = raw.trim().replace('\uFF0C', ',').split("[,\\s]+");
         if (parts.length < 3) return fallback;
         try {
             return new BlockPos3(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));

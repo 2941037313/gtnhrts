@@ -21,7 +21,11 @@ import net.minecraft.item.crafting.IRecipe;
 import net.minecraft.item.crafting.ShapedRecipes;
 import net.minecraft.item.crafting.ShapelessRecipes;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.FluidContainerRegistry;
+import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fluids.IFluidContainerItem;
 import net.minecraftforge.oredict.OreDictionary;
 import net.minecraftforge.oredict.ShapedOreRecipe;
 import net.minecraftforge.oredict.ShapelessOreRecipe;
@@ -686,6 +690,20 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                 }
             }
+            // 5. Craftable GT / Coke-Oven / Water Fluids so fluid products can be searched directly in Commander UI
+            for (String fname : snap.gtByFluidName.keySet()) {
+                try {
+                    Fluid fl = FluidRegistry.getFluid(fname);
+                    if (fl != null) {
+                        ItemKey fk = ItemKeyAdapter.fromFluid(new FluidStack(fl, 1000));
+                        if (fk != null) unique.putIfAbsent(fk.canonicalKey(), fk);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (FluidRegistry.WATER != null) {
+                ItemKey wk = ItemKeyAdapter.fromFluid(new FluidStack(FluidRegistry.WATER, 1000));
+                if (wk != null) unique.putIfAbsent(wk.canonicalKey(), wk);
+            }
             List<ItemKey> keys = new ArrayList<>(unique.size());
             List<SearchEntry> entries = new ArrayList<>(unique.size());
             for (ItemKey k : unique.values()) {
@@ -997,12 +1015,17 @@ public final class InGameRecipeSource implements IRecipeSource {
             return lineRecipes.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(lineRecipes);
         }
 
+        boolean hasFluidDiscriminator = hashIdx > 0 && target.registryId.indexOf("#fluid=", hashIdx) >= 0;
         boolean wildcard = target.meta == ItemKey.WILDCARD_META;
         long exact = exactKey(targetItem, target.meta);
 
         collectGtFromIndex(wildcard ? snap.gtByItem.get(targetItem) : snap.gtByExact.get(exact), found);
         collectFurnaceFromIndex(wildcard ? snap.furnaceByItem.get(targetItem) : snap.furnaceByExact.get(exact), found);
         collectCraftingFromIndex(wildcard ? snap.craftByItem.get(targetItem) : snap.craftByExact.get(exact), found);
+        if (hasFluidDiscriminator && !found.isEmpty()) {
+            // Drop recipes that produce the empty container instead of the requested #fluid=<name> filled cell!
+            found.removeIf(step -> step == null || !ItemKeyAdapter.MatchLogic.matchesKey(step.primaryOutput, target));
+        }
         // Bug #9: Cross-mod Crowbar unification — whether user clicked GT Crowbar or any Railcraft Crowbar,
         // gather ALL Crowbar recipes so ProductionPlanner automatically crafts the best available material!
         if (ProductionPlanner.isCrowbarKey(target)) {
@@ -1011,8 +1034,11 @@ public final class InGameRecipeSource implements IRecipeSource {
         collectRailcraftCokeOvenRecipes(snap, target, found);
         found.addAll(com.gtnhrts.tinkers.TinkersRecipeBridge.findRecipesProducing(target));
         if (!wildcard) {
-            found.addAll(com.gtnhrts.compat.ChiselRecipeBridge.findRecipesProducing(target));
+            if (!hasFluidDiscriminator) {
+                found.addAll(com.gtnhrts.compat.ChiselRecipeBridge.findRecipesProducing(target));
+            }
             collectWaterFillRecipes(target, found);
+            collectFilledFluidContainerCanningRecipes(target, found);
         }
 
         List<RecipeStep> unmod = Collections.unmodifiableList(found);
@@ -1124,6 +1150,54 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             }
         }
+    }
+
+    /**
+     * One-way Fluid Canner filling synthesis for filled fluid containers (e.g. {@code minecraft:lava_bucket},
+     * {@code IC2:itemFluidCell#fluid=...}, GT/Forestry filled cells) so requesting a filled container directly
+     * can fill an empty bucket/cell from {@code fluid:<name>} without creating empty&harr;full cycles.
+     */
+    private void collectFilledFluidContainerCanningRecipes(ItemKey target, List<RecipeStep> out) {
+        if (target == null || target.isFluid() || target.isSmelteryFluid()) return;
+        try {
+            ItemStack filledStack = ItemKeyAdapter.toStack(target);
+            if (filledStack == null || filledStack.getItem() == null) return;
+            FluidStack contained = ItemKeyAdapter.getContainedFluid(filledStack);
+            if (contained == null || contained.getFluid() == null || contained.amount <= 0) return;
+            ItemKey fluidKey = ItemKeyAdapter.fromFluid(contained);
+            if (fluidKey == null) return;
+
+            ItemKey emptyKey = null;
+            if (filledStack.getItem() instanceof IFluidContainerItem) {
+                int hashIdx = target.registryId.indexOf('#');
+                String baseReg = hashIdx > 0 ? target.registryId.substring(0, hashIdx) : target.registryId;
+                Item baseItem = GameData.getItemRegistry().getObject(baseReg);
+                if (baseItem != null) {
+                    ItemStack emptyStack = new ItemStack(baseItem, 1, target.meta == ItemKey.WILDCARD_META ? 0 : target.meta);
+                    if (ItemKeyAdapter.isEmptyFluidContainer(emptyStack)) {
+                        emptyKey = ItemKeyAdapter.fromStack(emptyStack);
+                    }
+                }
+            } else {
+                ItemStack drained = FluidContainerRegistry.drainFluidContainer(filledStack);
+                if (drained != null && drained.getItem() != null) {
+                    emptyKey = ItemKeyAdapter.fromStack(drained);
+                }
+            }
+            if (emptyKey == null || emptyKey.matches(target)) return;
+
+            List<IngredientSpec> inputs = Arrays.asList(
+                    IngredientSpec.consumed(emptyKey, 1),
+                    IngredientSpec.consumed(fluidKey, contained.amount));
+            out.add(new RecipeStep(
+                    "fluid_can:" + target.canonicalKey(),
+                    RecipeStep.Kind.GT_MACHINE,
+                    "gt.recipe.fluidcanner",
+                    1, -1, 16,
+                    inputs,
+                    null, false,
+                    target, 1, null));
+        } catch (Throwable ignored) {}
     }
 
     private static List<RecipeStep> indexRailcraftCokeOvenRecipes() {
@@ -2669,17 +2743,31 @@ public final class InGameRecipeSource implements IRecipeSource {
         Map<ItemKey, Integer> returnedContainers = new LinkedHashMap<>();
         for (IngredientSpec sp : aggregated) {
             if (sp.nonConsumed || sp.isProgrammedCircuit || sp.alternatives.isEmpty()) continue;
-            ItemStack repStack = ItemKeyAdapter.toStack(sp.alternatives.get(0));
-            if (repStack != null && repStack.getItem() != null && repStack.getItem().hasContainerItem(repStack)) {
+            ItemKey chosenContainer = null;
+            int chosenScale = 1;
+            for (ItemKey alt : sp.alternatives) {
+                ItemStack repStack = ItemKeyAdapter.toStack(alt);
+                if (repStack == null || repStack.getItem() == null || !repStack.getItem().hasContainerItem(repStack)) {
+                    continue;
+                }
                 try {
                     ItemStack cont = repStack.getItem().getContainerItem(repStack);
                     if (cont != null && cont.getItem() != null && cont.stackSize > 0) {
                         ItemKey contKey = ItemKeyAdapter.fromStack(cont);
-                        if (contKey != null && !contKey.matches(sp.alternatives.get(0))) {
-                            returnedContainers.merge(contKey, cont.stackSize * Math.max(1, sp.count), Integer::sum);
+                        if (contKey != null && !contKey.matches(alt)) {
+                            if (chosenContainer == null || "minecraft:bucket".equals(contKey.registryId)) {
+                                chosenContainer = contKey;
+                                chosenScale = cont.stackSize;
+                                if ("minecraft:bucket".equals(contKey.registryId)) {
+                                    break;
+                                }
+                            }
                         }
                     }
                 } catch (Throwable ignored) {}
+            }
+            if (chosenContainer != null) {
+                returnedContainers.merge(chosenContainer, chosenScale * Math.max(1, sp.count), Integer::sum);
             }
         }
         List<RecipeStep.ItemAmount> extraOutputs = Collections.emptyList();

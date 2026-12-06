@@ -1,6 +1,7 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.ai.OpenAiCompatClient;
+import com.gtnhrts.client.RtsI18n;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -89,7 +90,7 @@ public final class AiChatLog {
     }
 
     public synchronized Message appendToolCall(String toolName, String argsJson, String resultJson) {
-        String label = "调用工具: " + (toolName != null ? toolName : "?");
+        String label = RtsI18n.zhEn("调用工具: ", "Tool call: ") + (toolName != null ? toolName : "?");
         return appendInternal(new Message(
                 seq.incrementAndGet(),
                 System.currentTimeMillis(),

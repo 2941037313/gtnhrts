@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.nei.NeiBridge;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
@@ -68,14 +69,17 @@ public final class TrNeiSkinRenderer {
                 int cy = ly + 28;
                 int headCol = theme.trueGlass ? 0xE6F2FAFF : pal.ink;
                 int tipCol = theme.trueGlass ? 0xC8DCEBFF : pal.muted;
+                String bmTitle = RtsI18n.zhEn("NEI 书签栏", "NEI Bookmarks");
+                String bmTip1 = RtsI18n.zhEn("悬停物品按 [A] 收藏", "Hover & press [A] to bookmark");
+                String bmTip2 = RtsI18n.zhEn("左键选择 · 右键配方", "L-Click Select · R-Click Usage");
                 if (theme.trueGlass) {
-                    fHead.drawCenteredShadow("NEI 书签栏", cx, cy, headCol);
-                    fTip.drawCenteredShadow("悬停物品按 [A] 收藏", cx, cy + 20, tipCol);
-                    fTip.drawCenteredShadow("左键选择 · 右键配方", cx, cy + 38, tipCol);
+                    fHead.drawCenteredShadow(bmTitle, cx, cy, headCol);
+                    fTip.drawCenteredShadow(bmTip1, cx, cy + 20, tipCol);
+                    fTip.drawCenteredShadow(bmTip2, cx, cy + 38, tipCol);
                 } else {
-                    fHead.drawCentered("NEI 书签栏", cx, cy, headCol);
-                    fTip.drawCentered("悬停物品按 [A] 收藏", cx, cy + 20, tipCol);
-                    fTip.drawCentered("左键选择 · 右键配方", cx, cy + 38, tipCol);
+                    fHead.drawCentered(bmTitle, cx, cy, headCol);
+                    fTip.drawCentered(bmTip1, cx, cy + 20, tipCol);
+                    fTip.drawCentered(bmTip2, cx, cy + 38, tipCol);
                 }
             }
         }
@@ -179,7 +183,7 @@ public final class TrNeiSkinRenderer {
         double rightReserve = 12.0;
         if (sf.inventorySearchMode && sw >= 170) {
             RtsTrueTypeFont fBadge = RtsTrueTypeFont.bold(10.5f);
-            String tag = "背包高亮";
+            String tag = RtsI18n.zhEn("背包高亮", "Inv Highlight");
             int bw = (int) Math.ceil(fBadge.width(tag)) + 12;
             int bh = Math.min(20, sh - 8);
             int bx = sx + sw - bw - 8;
@@ -197,7 +201,7 @@ public final class TrNeiSkinRenderer {
         boolean empty = sf.text.isEmpty();
 
         if (empty && !sf.focused) {
-            String ph = sf.placeholder.isEmpty() ? "搜索 NEI 物品..." : sf.placeholder;
+            String ph = sf.placeholder.isEmpty() ? RtsI18n.zhEn("搜索 NEI 物品...", "Search NEI items...") : sf.placeholder;
             String trimmed = font.trim(ph, (float) maxW);
             int phCol = theme.trueGlass ? 0xCCE2EFFC : RtsTheme.withAlpha(pal.muted, 0.80f);
             if (theme.trueGlass) {

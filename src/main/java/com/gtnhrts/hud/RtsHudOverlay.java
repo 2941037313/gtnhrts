@@ -60,6 +60,7 @@ public final class RtsHudOverlay {
     private boolean cachedShowNotice;
     private String cachedNoticeText = "";
     private int cachedMaxCardW = -1;
+    private String cachedLangCode = "";
 
     /** Drains pending HUD toast to Dynamic Island ONLY when not already published with an explicit tone! */
     public static void drainGlobalToastToIsland(long nowMs) {
@@ -184,8 +185,10 @@ public final class RtsHudOverlay {
             RtsTrueTypeFont fFoot = RtsTrueTypeFont.regular(10.0f);
             int maxCardW = Math.max(160, Math.min(340, Math.min(vw - 24, Math.max(240, vw / 3))));
 
+            String activeLang = RtsI18n.activeLanguageCode();
             boolean cacheHit = !cachedLines.isEmpty()
                     && (now - lastHudBuildMs) < HUD_CACHE_TTL_MS
+                    && activeLang.equals(cachedLangCode)
                     && cachedJobRef == job
                     && cachedDoneStages == done
                     && cachedRunningStages == running
@@ -232,6 +235,7 @@ public final class RtsHudOverlay {
                 cachedShowNotice = showRecentNotice;
                 cachedNoticeText = showRecentNotice ? notice : "";
                 cachedMaxCardW = maxCardW;
+                cachedLangCode = activeLang;
             }
 
             List<Line> lines = cachedLines;
@@ -306,10 +310,15 @@ public final class RtsHudOverlay {
             ProductionPlan plan = job.getPlan();
             lines.add(new Line(RtsI18n.trf("hud.gtnhrts.target", "Target: %dx %s",
                     plan.targetCount, plan.target.displayName), 0xFFFFD859));
+            String stopKey = RtsKeyHandler.stopAllKeyLabel();
             String stepLabel = job.isFurnaceReadyForResume()
-                    ? ("烧制已完成 · 按 [" + RtsKeyHandler.stopAllKeyLabel() + "] 继续")
-                    : (job.isFurnaceSuspended() ? ("等待烧制中 · " + job.getCurrentStepText())
-                    : (job.isUserPaused() ? ("已暂停 · 按 [" + RtsKeyHandler.stopAllKeyLabel() + "] 继续")
+                    ? RtsI18n.zhEn("烧制已完成 · 按 [" + stopKey + "] 继续",
+                            "Smelting ready · Press [" + stopKey + "] to resume")
+                    : (job.isFurnaceSuspended()
+                    ? (RtsI18n.zhEn("等待烧制中 · ", "Waiting for furnace · ") + job.getCurrentStepText())
+                    : (job.isUserPaused()
+                    ? RtsI18n.zhEn("已暂停 · 按 [" + stopKey + "] 继续",
+                            "Paused · Press [" + stopKey + "] to resume")
                     : job.getCurrentStepText()));
             lines.add(new Line(RtsI18n.trf("hud.gtnhrts.action", "Action: %s",
                     stepLabel), job.isPausedOrSuspended() ? 0xFFFFAA44 : 0xFFFFFFFF));
@@ -450,15 +459,24 @@ public final class RtsHudOverlay {
                 return explicitTone;
             }
             if (message != null) {
+                String lo = message.toLowerCase(java.util.Locale.ROOT);
                 if (message.contains("失败") || message.contains("错误") || message.contains("急停")
-                        || message.contains("Failed") || message.contains("Cannot")) {
+                        || message.contains("超时")
+                        || lo.contains("fail") || lo.contains("error") || lo.contains("cannot")
+                        || lo.contains("timeout") || lo.contains("emergency")) {
                     return "err";
                 }
-                if (message.contains("缺少") || message.contains("暂停") || message.contains("不足")) {
+                if (message.contains("缺少") || message.contains("暂停") || message.contains("不足")
+                        || message.contains("警告") || message.contains("停止") || message.contains("取消")
+                        || lo.contains("missing") || lo.contains("warn") || lo.contains("pause")
+                        || lo.contains("stop") || lo.contains("cancel") || lo.contains("lack")
+                        || lo.contains("insufficient")) {
                     return "warn";
                 }
                 if (message.contains("已完成") || message.contains("成功") || message.contains("已恢复")
-                        || message.contains("已启动")) {
+                        || message.contains("已启动") || message.contains("已加入")
+                        || lo.contains("complete") || lo.contains("done") || lo.contains("success")
+                        || lo.contains("start") || lo.contains("queue") || lo.contains("resumed")) {
                     return "ok";
                 }
             }

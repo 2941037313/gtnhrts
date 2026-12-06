@@ -22,6 +22,14 @@ public final class ProductionQueue {
         private String pinnedRecipeOverride;
         private volatile ProductionPlan lastPlan;
 
+        public static final int MAX_SOLID_COUNT = 9999;
+        public static final int MAX_FLUID_COUNT = 1_000_000;
+
+        public static int maxAllowedCount(ItemKey target) {
+            return (target != null && (target.isFluid() || target.isSmelteryFluid()))
+                    ? MAX_FLUID_COUNT : MAX_SOLID_COUNT;
+        }
+
         public QueueEntry(ItemKey target, ItemStack iconStack, int count) {
             this(target, iconStack, count, null);
         }
@@ -29,7 +37,7 @@ public final class ProductionQueue {
         public QueueEntry(ItemKey target, ItemStack iconStack, int count, String pinnedRecipeOverride) {
             this.target = target;
             this.iconStack = iconStack != null ? iconStack.copy() : null;
-            this.count = Math.max(1, count);
+            this.count = Math.max(1, Math.min(maxAllowedCount(target), count));
             this.pinnedRecipeOverride = normalizePin(pinnedRecipeOverride);
         }
 
@@ -38,7 +46,7 @@ public final class ProductionQueue {
         }
 
         public void setCount(int count) {
-            this.count = Math.max(1, Math.min(9999, count));
+            this.count = Math.max(1, Math.min(maxAllowedCount(this.target), count));
         }
 
         public void adjustCount(int delta) {

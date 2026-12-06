@@ -1,6 +1,7 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.lines.ProductionLine;
 
 /**
@@ -45,17 +46,17 @@ public final class RegionDrawDraft {
     private static String defaultLabelFor(TargetKind kind, ProductionLine.Mode mode) {
         switch (kind) {
             case STORAGE_WHITELIST:
-                return "白名单仓储区";
+                return RtsI18n.zhEn("白名单仓储区", "Whitelist Storage Zone");
             case STORAGE_BLACKLIST:
-                return "黑名单仓储区";
+                return RtsI18n.zhEn("黑名单仓储区", "Blacklist Storage Zone");
             case PASSIVE_PROTECTION:
-                return "被动产线保护区";
+                return RtsI18n.zhEn("被动产线保护区", "Passive Line Protection Zone");
             case PRODUCTION_LINE:
-                if (mode == ProductionLine.Mode.BLACK_BOX) return "黑箱产线";
-                if (mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) return "单机代理产线";
-                return "被动产线";
+                if (mode == ProductionLine.Mode.BLACK_BOX) return RtsI18n.zhEn("黑箱产线", "Black-Box Line");
+                if (mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) return RtsI18n.zhEn("单机代理产线", "Single-Machine Proxy Line");
+                return RtsI18n.zhEn("被动产线", "Passive Line");
             default:
-                return "3D 区域";
+                return RtsI18n.zhEn("3D 区域", "3D Region");
         }
     }
 
@@ -141,10 +142,10 @@ public final class RegionDrawDraft {
     public static synchronized UiActionResult commitActive(BlockPos3 corner1, BlockPos3 corner2) {
         RegionDrawDraft draft = activeDraft;
         if (draft == null) {
-            return UiActionResult.fail("NO_DRAFT", "当前没有待提交的 3D 区域划定草稿。");
+            return UiActionResult.fail("NO_DRAFT", RtsI18n.zhEn("当前没有待提交的 3D 区域划定草稿。", "No active 3D region selection draft to commit."));
         }
         if (corner1 == null || corner2 == null) {
-            return UiActionResult.fail("INVALID_REGION", "请先在 3D 世界中确定两个角点后再确认保存。");
+            return UiActionResult.fail("INVALID_REGION", RtsI18n.zhEn("请先在 3D 世界中确定两个角点后再确认保存。", "Please select both corners in the 3D world before confirming."));
         }
 
         BlockPos3[] norm = normalizeBox(corner1, corner2);
@@ -156,15 +157,18 @@ public final class RegionDrawDraft {
         switch (draft.kind) {
             case STORAGE_WHITELIST:
                 StorageUiApi.get().addWhitelistRegion(draft.label, min, max);
-                res = UiActionResult.ok("已保存白名单仓储区「" + draft.label + "」 " + coords);
+                res = UiActionResult.ok(RtsI18n.zhEn("已保存白名单仓储区「" + draft.label + "」 " + coords,
+                        "Saved whitelist storage zone \"" + draft.label + "\" " + coords));
                 break;
             case STORAGE_BLACKLIST:
                 StorageUiApi.get().addBlacklistRegion(draft.label, min, max);
-                res = UiActionResult.ok("已保存黑名单仓储区「" + draft.label + "」 " + coords);
+                res = UiActionResult.ok(RtsI18n.zhEn("已保存黑名单仓储区「" + draft.label + "」 " + coords,
+                        "Saved blacklist storage zone \"" + draft.label + "\" " + coords));
                 break;
             case PASSIVE_PROTECTION:
                 StorageUiApi.get().addPassiveRegion(draft.label, min, max);
-                res = UiActionResult.ok("已保存被动保护区「" + draft.label + "」 " + coords);
+                res = UiActionResult.ok(RtsI18n.zhEn("已保存被动保护区「" + draft.label + "」 " + coords,
+                        "Saved passive protection zone \"" + draft.label + "\" " + coords));
                 break;
             case PRODUCTION_LINE:
                 if (draft.existingLineId != null && !draft.existingLineId.isEmpty()
@@ -175,7 +179,7 @@ public final class RegionDrawDraft {
                 }
                 break;
             default:
-                res = UiActionResult.fail("UNKNOWN_KIND", "未知的区域划定类型。");
+                res = UiActionResult.fail("UNKNOWN_KIND", RtsI18n.zhEn("未知的区域划定类型。", "Unknown region selection kind."));
                 break;
         }
         activeDraft = null;

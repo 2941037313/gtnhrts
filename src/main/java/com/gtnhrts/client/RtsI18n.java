@@ -1,24 +1,146 @@
 package com.gtnhrts.client;
 
 import com.gtnhrts.baritone.BaritoneEngine;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.resources.LanguageManager;
 import net.minecraft.util.StatCollector;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.IllegalFormatException;
 import java.util.Locale;
+import java.util.Map;
 
 /**
- * Safe client/headless i18n helper backed by MC 1.7.10 {@link StatCollector}.
+ * Safe client/headless i18n helper backed by MC 1.7.10 {@link StatCollector} and dynamic
+ * client language detection ({@code zh_*} &harr; English).
  *
  * <p>Resolves keys from {@code assets/gtnhrts/lang/*.lang} and official GTNH lang files
  * ({@code GregTech[gregtech]}, {@code Tinkers' Construct[tinker]}, {@code gtneioreplugin})
- * while gracefully falling back to English strings during headless JUnit 5 tests.</p>
+ * while gracefully falling back during headless JUnit 5 tests.</p>
  */
 public final class RtsI18n {
+    private static volatile String languageOverrideForTest;
+    private static volatile Map<String, String> headlessLangZh;
+    private static volatile Map<String, String> headlessLangEn;
+
     private RtsI18n() {}
+
+    /** Overrides the active language code in headless unit tests ({@code null} clears override). */
+    public static void setLanguageOverrideForTest(String langCode) {
+        languageOverrideForTest = (langCode == null || langCode.trim().isEmpty())
+                ? null : langCode.trim();
+    }
+
+    public static String getLanguageOverrideForTest() {
+        return languageOverrideForTest;
+    }
+
+    /**
+     * Returns the active Minecraft client language code (e.g. {@code "zh_CN"}, {@code "zh_TW"}, {@code "en_US"}).
+     * Reads {@code LanguageManager.getCurrentLanguage()} live so switching language in Minecraft Options
+     * immediately switches every RTS UI screen without restarting the game.
+     */
+    public static String activeLanguageCode() {
+        String override = languageOverrideForTest;
+        if (override != null) {
+            return override;
+        }
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null) {
+                try {
+                    LanguageManager lm = mc.getLanguageManager();
+                    if (lm != null && lm.getCurrentLanguage() != null) {
+                        String code = lm.getCurrentLanguage().getLanguageCode();
+                        if (code != null && !code.trim().isEmpty()) {
+                            return code.trim();
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                if (mc.gameSettings != null && mc.gameSettings.language != null
+                        && !mc.gameSettings.language.trim().isEmpty()) {
+                    return mc.gameSettings.language.trim();
+                }
+                return "en_US";
+            }
+        } catch (Throwable ignored) {}
+        return "zh_CN";
+    }
+
+    /** True when the active client language is Chinese ({@code zh_*}). */
+    public static boolean isChinese() {
+        String code = activeLanguageCode();
+        return code != null && code.regionMatches(true, 0, "zh", 0, 2);
+    }
+
+    /** Selects {@code zh} when client language is {@code zh_*}, otherwise {@code en}. */
+    public static String zhEn(String zh, String en) {
+        return isChinese() ? (zh != null ? zh : "") : (en != null ? en : "");
+    }
+
+    /** Formatted bilingual helper selecting {@code zhFmt} for {@code zh_*} and {@code enFmt} otherwise. */
+    public static String zhEnf(String zhFmt, String enFmt, Object... args) {
+        String fmt = isChinese() ? zhFmt : enFmt;
+        if (fmt == null) return "";
+        if (args == null || args.length == 0) return fmt;
+        try {
+            return String.format(fmt, args);
+        } catch (IllegalFormatException e) {
+            return fmt;
+        }
+    }
+
+    private static Map<String, String> loadHeadlessLangMap(boolean chinese) {
+        Map<String, String> cached = chinese ? headlessLangZh : headlessLangEn;
+        if (cached != null) return cached;
+        String res = chinese ? "/assets/gtnhrts/lang/zh_CN.lang" : "/assets/gtnhrts/lang/en_US.lang";
+        Map<String, String> map = new HashMap<>(512);
+        try (InputStream in = RtsI18n.class.getResourceAsStream(res)) {
+            if (in != null) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty() || trimmed.charAt(0) == '#') continue;
+                    int eq = line.indexOf('=');
+                    if (eq > 0) {
+                        map.put(line.substring(0, eq).trim(), line.substring(eq + 1));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        Map<String, String> unmod = Collections.unmodifiableMap(map);
+        if (chinese) {
+            headlessLangZh = unmod;
+        } else {
+            headlessLangEn = unmod;
+        }
+        return unmod;
+    }
 
     public static String tr(String key, String fallback) {
         if (key == null || key.isEmpty()) return fallback != null ? fallback : "";
+        String override = languageOverrideForTest;
+        if (override != null) {
+            Map<String, String> map = loadHeadlessLangMap(override.regionMatches(true, 0, "zh", 0, 2));
+            String fromBundle = map.get(key);
+            if (fromBundle != null && !fromBundle.isEmpty()) {
+                return fromBundle;
+            }
+        }
         try {
+            if (Minecraft.getMinecraft() != null) {
+                Map<String, String> liveBundle = loadHeadlessLangMap(isChinese());
+                String fromModBundle = liveBundle.get(key);
+                if (fromModBundle != null && !fromModBundle.isEmpty()) {
+                    return fromModBundle;
+                }
+            }
             if (StatCollector.canTranslate(key)) {
                 String v = StatCollector.translateToLocal(key);
                 if (v != null && !v.isEmpty() && !v.equals(key)) {

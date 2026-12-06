@@ -4,6 +4,7 @@ import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.bees.BeeBreedingAutoController;
 import com.gtnhrts.bees.BeeBreedingPlanner;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.core.ClientWarmupManager;
 import net.minecraft.client.Minecraft;
 
@@ -38,6 +39,7 @@ public final class BeesUiApi {
 
     private final Object speciesLock = new Object();
     private volatile List<BeeSpeciesEntry> cachedSpecies;
+    private volatile String cachedSpeciesLang;
 
     private BeesUiApi() {}
 
@@ -46,7 +48,7 @@ public final class BeesUiApi {
     }
 
     public boolean isCatalogReady() {
-        return cachedSpecies != null;
+        return cachedSpecies != null && RtsI18n.activeLanguageCode().equals(cachedSpeciesLang);
     }
 
     /**
@@ -54,10 +56,11 @@ public final class BeesUiApi {
      * synchronously on the calling thread (invoked by {@link ClientWarmupManager} off the render thread).
      */
     public int warmCatalogSync() {
+        String lang = RtsI18n.activeLanguageCode();
         List<BeeSpeciesEntry> existing = cachedSpecies;
-        if (existing != null) return existing.size();
+        if (existing != null && lang.equals(cachedSpeciesLang)) return existing.size();
         synchronized (speciesLock) {
-            if (cachedSpecies != null) return cachedSpecies.size();
+            if (cachedSpecies != null && lang.equals(cachedSpeciesLang)) return cachedSpecies.size();
             long t0 = System.currentTimeMillis();
             List<BeeBreedingPlanner.BeeMutationEdge> muts = getAllLiveMutations();
             Map<String, BeeBreedingPlanner.BeeMutationEdge> mutByRes = new HashMap<>();
@@ -70,10 +73,12 @@ public final class BeesUiApi {
             }
 
             Map<String, BeeSpeciesEntry> merged = new LinkedHashMap<>();
+            String wildParents = RtsI18n.zhEn("野生蜂巢 / 基础种", "Wild Hive / Base Species");
+            String graphMod = RtsI18n.zhEn("育种图谱", "Breeding Graph");
             for (BeeBreedingAutoController.BeeSpeciesRecord rec : BeeBreedingAutoController.loadAllRegisteredSpecies()) {
                 String key = rec.canonicalName.toLowerCase(Locale.ROOT);
                 BeeBreedingPlanner.BeeMutationEdge e = mutByRes.get(key);
-                String parents = e != null ? (e.parentA + " × " + e.parentB) : "野生蜂巢 / 基础种";
+                String parents = e != null ? (e.parentA + " × " + e.parentB) : wildParents;
                 int chance = e != null ? normalizeChancePercent(e.baseChance) : 100;
                 merged.put(key, new BeeSpeciesEntry(rec.uid, rec.canonicalName, rec.displayName, rec.modName, parents, chance));
             }
@@ -83,7 +88,7 @@ public final class BeesUiApi {
                 String k = e.resultSpecies.toLowerCase(Locale.ROOT);
                 if (!merged.containsKey(k)) {
                     merged.put(k, new BeeSpeciesEntry(
-                            e.resultSpecies, e.resultSpecies, e.resultSpecies, "育种图谱",
+                            e.resultSpecies, e.resultSpecies, e.resultSpecies, graphMod,
                             e.parentA + " × " + e.parentB, normalizeChancePercent(e.baseChance)));
                 }
             }
@@ -92,6 +97,7 @@ public final class BeesUiApi {
                     .thenComparing(b -> b.displayName.toLowerCase(Locale.ROOT)));
             List<BeeSpeciesEntry> unmod = Collections.unmodifiableList(out);
             cachedSpecies = unmod;
+            cachedSpeciesLang = lang;
             ClientWarmupManager.logPerf("bees_catalog", System.currentTimeMillis() - t0, "species=" + unmod.size());
             return unmod.size();
         }
@@ -112,7 +118,9 @@ public final class BeesUiApi {
 
     public UiActionResult startBreeding(String targetSpecies) {
         if (targetSpecies == null || targetSpecies.trim().isEmpty()) {
-            return UiActionResult.fail("INVALID_ARG", "请填写目标蜂种名称（如 Imperial / Industrious）。");
+            return UiActionResult.fail("INVALID_ARG",
+                    RtsI18n.zhEn("请填写目标蜂种名称（如 Imperial / Industrious）。",
+                            "Please enter a target bee species name (e.g. Imperial / Industrious)."));
         }
         boolean ok = BeeBreedingAutoController.get().startBreeding(targetSpecies.trim());
         String status = BeeBreedingAutoController.get().getStatusText();
@@ -161,11 +169,11 @@ public final class BeesUiApi {
      */
     public List<BeeSpeciesEntry> getAllRegisteredSpecies() {
         List<BeeSpeciesEntry> cached = cachedSpecies;
-        if (cached != null) {
+        if (cached != null && RtsI18n.activeLanguageCode().equals(cachedSpeciesLang)) {
             return cached;
         }
-        ClientWarmupManager.runAsync("warmup:bees", this::warmCatalogSync);
-        return Collections.emptyList();
+        ClientWarmupManager.runAsync("warmup:bees:" + RtsI18n.activeLanguageCode(), this::warmCatalogSync);
+        return cached != null ? cached : Collections.emptyList();
     }
 
     /** Forestry IMutation.getBaseChance() returns 0..100 (or 0..1 in normalized graphs); normalize safely to 0..100%. */

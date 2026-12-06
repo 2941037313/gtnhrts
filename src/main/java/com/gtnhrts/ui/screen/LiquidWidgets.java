@@ -98,10 +98,14 @@ public final class LiquidWidgets {
     public static final class TextInput {
         public final String id;
         public String value;
-        public final String placeholder;
-        public final int maxLen;
+        public String placeholder;
+        public int maxLen;
         public boolean password;
         public boolean imeEnabled = true;
+
+        public boolean isEffectiveImeEnabled() {
+            return imeEnabled && !password;
+        }
         public boolean allSelected;
         public int caretPos;
         public int lastX, lastY, lastW, lastH;
@@ -596,7 +600,11 @@ public final class LiquidWidgets {
 
     public TextInput registerInput(String id, String initial, String placeholder, int maxLen) {
         for (TextInput existing : inputs) {
-            if (existing.id.equals(id)) return existing;
+            if (existing.id.equals(id)) {
+                existing.placeholder = placeholder != null ? placeholder : "";
+                existing.maxLen = Math.max(8, maxLen);
+                return existing;
+            }
         }
         TextInput ti = new TextInput(id, initial, placeholder, maxLen);
         inputs.add(ti);
@@ -613,7 +621,7 @@ public final class LiquidWidgets {
 
     private void syncImeFocus() {
         TextInput ti = findInput(focusedInputId);
-        boolean shouldEnable = ti != null && ti.imeEnabled && !ti.blockedByModal;
+        boolean shouldEnable = ti != null && ti.isEffectiveImeEnabled() && !ti.blockedByModal;
         imeBridge.setActive(shouldEnable);
     }
 
@@ -920,8 +928,7 @@ public final class LiquidWidgets {
     }
 
     public boolean handleKeyTyped(char ch, int keyCode, boolean ctrlDown) {
-        boolean sdlImeActive = imeBridge.isActive() && ImeFocusBridge.isLwjgl3ifyTextInputActive();
-        return handleKeyTyped(ch, keyCode, ctrlDown, sdlImeActive);
+        return handleKeyTyped(ch, keyCode, ctrlDown, ImeFocusBridge.isLwjgl3ifyTextInputActive());
     }
 
     public boolean handleKeyTyped(char ch, int keyCode, boolean ctrlDown, boolean sdlTextInputActive) {
@@ -1399,7 +1406,7 @@ public final class LiquidWidgets {
         }
 
         if (ps.options.isEmpty()) {
-            fSub.drawCentered("暂无条目", px + popW * 0.5, cy + 12, pal.muted);
+            fSub.drawCentered(com.gtnhrts.client.RtsI18n.zhEn("暂无条目", "No entries"), px + popW * 0.5, cy + 12, pal.muted);
             return;
         }
 
@@ -1738,8 +1745,9 @@ public final class LiquidWidgets {
         }
 
         if (focused) {
-            imeBridge.setActive(input.imeEnabled);
-            if (input.imeEnabled) {
+            boolean effIme = input.isEffectiveImeEnabled();
+            imeBridge.setActive(effIme);
+            if (effIme) {
                 double caretDrawX = textX + (empty ? 0.0 : caretOffsetPx) + 1.0;
                 imeBridge.updateCandidateRectVirtual(caretDrawX, ty, availW, font.height());
             }

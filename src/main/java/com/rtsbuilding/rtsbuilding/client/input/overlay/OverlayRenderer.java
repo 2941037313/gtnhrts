@@ -53,11 +53,15 @@ public final class OverlayRenderer {
         String display = trimToWidth(font, searchText, Math.max(10, layout.craftSearchW() - 5));
         g.drawString(font, display, layout.craftSearchX() + 2, layout.craftSearchY() + 2,
                 ContainerOverlayStyle.SEARCH_TEXT.toArgb(), false);
-        if (overlayCraftSearchFocused && UiBlink.caretVisible(SystemUiClock.INSTANCE)) {
+        if (overlayCraftSearchFocused) {
             int caretX = layout.craftSearchX() + 2 + font.getStringWidth(display) + 1;
-            g.fill(caretX, layout.craftSearchY() + 2, caretX + 1,
-                    layout.craftSearchY() + CRAFT_SEARCH_H - 2,
-                    ContainerOverlayStyle.SEARCH_TEXT.toArgb());
+            OverlayInputHandler.updateOverlayImeCandidateRect(
+                    caretX, layout.craftSearchY(), layout.craftSearchW(), CRAFT_SEARCH_H, 1.0D);
+            if (UiBlink.caretVisible(SystemUiClock.INSTANCE)) {
+                g.fill(caretX, layout.craftSearchY() + 2, caretX + 1,
+                        layout.craftSearchY() + CRAFT_SEARCH_H - 2,
+                        ContainerOverlayStyle.SEARCH_TEXT.toArgb());
+            }
         }
 
         boolean craftSearchDirty = OverlayInteraction.hasPendingOverlayCraftSearch();

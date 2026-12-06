@@ -1,5 +1,6 @@
 package com.rtsbuilding.rtsbuilding.client.screen.standalone;
 
+import com.gtnhrts.client.RtsI18n;
 import com.rtsbuilding.rtsbuilding.Config;
 import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
 import com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintPanel;
@@ -120,7 +121,9 @@ final class BuilderScreenPrimaryActionRouter {
             if (Config.isKeyboardBatchConfirmEnabled()) {
                 if (net.minecraft.client.Minecraft.getMinecraft().currentScreen instanceof BuilderScreen) {
                     BuilderScreen bs = (BuilderScreen) net.minecraft.client.Minecraft.getMinecraft().currentScreen;
-                    bs.getBuilder3dHud().showToast("选区已锁定：按 Enter 确认批量放置投影，或 Esc 取消");
+                    bs.getBuilder3dHud().showToast(RtsI18n.zhEn(
+                            "选区已锁定：按 Enter 确认批量放置投影，或 Esc 取消",
+                            "Selection locked: Press Enter to confirm batch projection, or Esc to cancel"));
                 }
                 return true;
             }
@@ -129,7 +132,8 @@ final class BuilderScreenPrimaryActionRouter {
         if (BlueprintPanel.hasSelectedBlueprint()) {
             if (BlueprintPanel.hasPinnedPreview()) {
                 if (BlueprintPanel.confirmPinnedPreview()) {
-                    com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast("已将蓝图加入 3D 投影队列");
+                    com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(
+                            RtsI18n.zhEn("已将蓝图加入 3D 投影队列", "Added blueprint to 3D projection queue"));
                 }
                 return true;
             }
@@ -138,8 +142,9 @@ final class BuilderScreenPrimaryActionRouter {
                 BlockPos anchor = BlueprintPanel.anchorForCursorTarget(
                         this.cursorPicker.resolveBlueprintAnchor(blueprintHit));
                 if (anchor != null && BlueprintPanel.pinSelected(anchor)) {
-                    com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(
-                            "蓝图已钉选预览：再次右键或按 Enter 确认放置 · R 旋转 · Esc 取消");
+                    com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(RtsI18n.zhEn(
+                            "蓝图已钉选预览：再次右键或按 Enter 确认放置 · R 旋转 · Esc 取消",
+                            "Blueprint pinned: R-Click again or press Enter to place · R rotate · Esc cancel"));
                 }
             }
             return true;

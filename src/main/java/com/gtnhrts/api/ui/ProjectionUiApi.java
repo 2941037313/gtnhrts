@@ -1,6 +1,7 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.TaskManager;
 import com.gtnhrts.projection.GhostProjection;
 import com.gtnhrts.projection.ProjectionManager;
@@ -180,7 +181,7 @@ public final class ProjectionUiApi {
     }
 
     public UiActionResult addProjection(BlockPos3 pos, ItemKey itemKey, ForgeDirection facing, String groupLabel) {
-        if (itemKey == null) return UiActionResult.fail("INVALID_ARG", "方块 ItemKey 不能为空。");
+        if (itemKey == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("方块 ItemKey 不能为空。", "Block ItemKey cannot be null."));
         ItemStack stack = ItemKeyAdapter.toStack(itemKey);
         return addProjection(pos, stack, facing, groupLabel);
     }
@@ -189,28 +190,28 @@ public final class ProjectionUiApi {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null) return UiActionResult.notInWorld();
         if (pos == null || prototype == null || !(prototype.getItem() instanceof ItemBlock)) {
-            return UiActionResult.fail("INVALID_BLOCK", "提供的物品不是可放置方块。");
+            return UiActionResult.fail("INVALID_BLOCK", RtsI18n.zhEn("提供的物品不是可放置方块。", "Provided item is not a placeable block."));
         }
         ForgeDirection dir = facing != null ? facing : ProjectionManager.get().getPlacementFacing();
         GhostProjection gp = ProjectionManager.get().addProjection(
                 mc.theWorld, pos, prototype, dir, groupLabel != null ? groupLabel : "", false);
         return gp != null
-                ? UiActionResult.ok("已添加幽灵投影: " + gp.itemKey.displayName + " @" + pos)
-                : UiActionResult.fail("SKIPPED", "该位置已存在目标方块或无法创建投影。");
+                ? UiActionResult.ok(RtsI18n.zhEn("已添加幽灵投影: ", "Added ghost projection: ") + gp.itemKey.displayName + " @" + pos)
+                : UiActionResult.fail("SKIPPED", RtsI18n.zhEn("该位置已存在目标方块或无法创建投影。", "Target block already exists at this position or cannot create projection."));
     }
 
     public UiActionResult rotateProjection(BlockPos3 pos, int quarterTurns) {
         GhostProjection gp = ProjectionManager.get().rotateProjection(pos, quarterTurns, false);
         return gp != null
-                ? UiActionResult.ok("已旋转投影朝向为: " + gp.getDesiredFacing())
-                : UiActionResult.fail("NOT_FOUND", "坐标 " + pos + " 处没有投影。");
+                ? UiActionResult.ok(RtsI18n.zhEn("已旋转投影朝向为: ", "Rotated projection facing to: ") + gp.getDesiredFacing())
+                : UiActionResult.fail("NOT_FOUND", RtsI18n.zhEn("坐标 " + pos + " 处没有投影。", "No projection found at " + pos + "."));
     }
 
     public UiActionResult removeProjection(BlockPos3 pos) {
         GhostProjection gp = ProjectionManager.get().removeProjection(pos);
         return gp != null
-                ? UiActionResult.ok("已移除投影 @" + pos)
-                : UiActionResult.fail("NOT_FOUND", "坐标 " + pos + " 处没有投影。");
+                ? UiActionResult.ok(RtsI18n.zhEn("已移除投影 @", "Removed projection @") + pos)
+                : UiActionResult.fail("NOT_FOUND", RtsI18n.zhEn("坐标 " + pos + " 处没有投影。", "No projection found at " + pos + "."));
     }
 
     public int removeProjectionsIn(Collection<BlockPos3> positions) {
@@ -242,17 +243,17 @@ public final class ProjectionUiApi {
     }
 
     public UiActionResult startStructureLibAutoBuild(BlockPos3 controllerPos, int maxClicks) {
-        if (controllerPos == null) return UiActionResult.fail("INVALID_ARG", "控制器坐标不能为空。");
+        if (controllerPos == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("控制器坐标不能为空。", "Controller coordinates cannot be null."));
         int clicks = Math.max(1, Math.min(200, maxClicks));
         boolean ok = TaskManager.get().startStructureLibAutoBuild(controllerPos, clicks);
         return ok
-                ? UiActionResult.ok("已启动全息投影仪多方块自动建造 @" + controllerPos)
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动全息投影仪多方块自动建造 @", "Started StructureLib hologram multiblock auto-build @") + controllerPos)
                 : UiActionResult.fail("AUTOBUILD_FAILED", TaskManager.get().getLastNotice());
     }
 
     public UiActionResult startStructureLibAutoBuildLookedBlock(int maxClicks) {
         BlockPos3 pos = WorldNavUiApi.get().getLookedBlockPos();
-        if (pos == null) return UiActionResult.fail("NO_TARGET", "准星未指向任何多方块控制器。");
+        if (pos == null) return UiActionResult.fail("NO_TARGET", RtsI18n.zhEn("准星未指向任何多方块控制器。", "Crosshair is not pointing at any multiblock controller."));
         return startStructureLibAutoBuild(pos, maxClicks);
     }
 }

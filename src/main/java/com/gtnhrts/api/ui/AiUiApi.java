@@ -7,6 +7,7 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.ai.AiAgentController;
 import com.gtnhrts.ai.AiToolSchema;
 import com.gtnhrts.ai.OpenAiCompatClient;
+import com.gtnhrts.client.RtsI18n;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -23,13 +24,22 @@ import java.util.function.Consumer;
 public final class AiUiApi {
     private static final AiUiApi INSTANCE = new AiUiApi();
 
-    private static final List<String> QUICK_PROMPTS = Collections.unmodifiableList(Arrays.asList(
+    private static final List<String> QUICK_PROMPTS_ZH = Collections.unmodifiableList(Arrays.asList(
             "查询当前基地状态和自动任务进度",
             "帮我合成一个砖高炉",
             "扫描周围机器和箱子并索引存储",
             "查询铁板和青铜板的当前库存",
             "帮我把背包里多余的杂物存入箱子",
             "停止当前所有自动任务"
+    ));
+
+    private static final List<String> QUICK_PROMPTS_EN = Collections.unmodifiableList(Arrays.asList(
+            "Check current base status and automation progress",
+            "Craft a Bricked Blast Furnace for me",
+            "Scan nearby machines and chests and index storage",
+            "Check current stock of Iron Plates and Bronze Plates",
+            "Deposit surplus inventory clutter into chests",
+            "Stop all active automation tasks"
     ));
 
     /** Reactive UI listener; ALL callbacks are dispatched on the Minecraft Client Thread. */
@@ -153,18 +163,18 @@ public final class AiUiApi {
     /** Sends a prompt asynchronously with an optional per-request completion callback on the Client Thread. */
     public UiActionResult sendMessage(String prompt, Consumer<OpenAiCompatClient.ChatOutcome> onFinishedClientThread) {
         if (prompt == null || prompt.trim().isEmpty()) {
-            return UiActionResult.fail("EMPTY_PROMPT", "请输入指令内容。");
+            return UiActionResult.fail("EMPTY_PROMPT", RtsI18n.zhEn("请输入指令内容。", "Please enter a prompt."));
         }
         if (!RtsConfig.aiApiEnabled) {
-            return UiActionResult.fail("DISABLED", "AI API 已在配置中禁用，请先开启。");
+            return UiActionResult.fail("DISABLED", RtsI18n.zhEn("AI API 已在配置中禁用，请先开启。", "AI API is disabled in settings; please enable it first."));
         }
         if (AiAgentController.get().isBusy()) {
-            return UiActionResult.fail("BUSY", "AI 正在处理上一条指令，请稍候或点击取消。");
+            return UiActionResult.fail("BUSY", RtsI18n.zhEn("AI 正在处理上一条指令，请稍候或点击取消。", "AI is busy processing the previous request; please wait or cancel."));
         }
         boolean accepted = AiAgentController.get().askAsync(prompt, onFinishedClientThread);
         return accepted
-                ? UiActionResult.ok("已发送给 AI。")
-                : UiActionResult.fail("REJECTED", "无法发送 AI 请求。");
+                ? UiActionResult.ok(RtsI18n.zhEn("已发送给 AI。", "Sent to AI."))
+                : UiActionResult.fail("REJECTED", RtsI18n.zhEn("无法发送 AI 请求。", "Unable to send AI request."));
     }
 
     public boolean isBusy() {
@@ -179,8 +189,8 @@ public final class AiUiApi {
     public UiActionResult cancelCurrentRequest() {
         boolean ok = AiAgentController.get().cancelCurrentRequest();
         return ok
-                ? UiActionResult.ok("已请求取消当前 AI 任务。")
-                : UiActionResult.fail("NOT_BUSY", "当前没有正在运行的 AI 请求。");
+                ? UiActionResult.ok(RtsI18n.zhEn("已请求取消当前 AI 任务。", "Requested cancellation of current AI task."))
+                : UiActionResult.fail("NOT_BUSY", RtsI18n.zhEn("当前没有正在运行的 AI 请求。", "No AI request is currently running."));
     }
 
     /** Returns an immutable chronological snapshot of the UI chat log (persists across GUI reopen). */
@@ -200,7 +210,7 @@ public final class AiUiApi {
 
     /** Curated quick-prompt suggestions suitable for 1-click UI prompt chips. */
     public List<String> getQuickPromptSuggestions() {
-        return QUICK_PROMPTS;
+        return RtsI18n.isChinese() ? QUICK_PROMPTS_ZH : QUICK_PROMPTS_EN;
     }
 
     public AiStateSnapshot getState() {
@@ -238,10 +248,10 @@ public final class AiUiApi {
     /** Applies a built-in provider preset's base URL &amp; default model (preserves existing API key). */
     public UiActionResult applyProviderPreset(AiProviderPreset preset) {
         if (preset == null) {
-            return UiActionResult.fail("INVALID_ARG", "预设不能为空。");
+            return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("预设不能为空。", "Preset cannot be null."));
         }
         AiAgentController.get().setApiConfig(preset.defaultBaseUrl, null, preset.defaultModel);
-        return UiActionResult.ok("已应用预设: " + preset.displayName + " (" + preset.defaultModel + ")");
+        return UiActionResult.ok(RtsI18n.zhEn("已应用预设: ", "Applied preset: ") + preset.displayName() + " (" + preset.defaultModel + ")");
     }
 
     public AiConfigSnapshot getConfig() {
@@ -302,14 +312,14 @@ public final class AiUiApi {
                                           int maxToolRounds,
                                           String systemPromptExtra) {
         if (baseUrl == null || baseUrl.trim().isEmpty()) {
-            return UiActionResult.fail("INVALID_URL", "API URL 不能为空。");
+            return UiActionResult.fail("INVALID_URL", RtsI18n.zhEn("API URL 不能为空。", "API URL cannot be empty."));
         }
         if (model == null || model.trim().isEmpty()) {
-            return UiActionResult.fail("INVALID_MODEL", "模型名称不能为空。");
+            return UiActionResult.fail("INVALID_MODEL", RtsI18n.zhEn("模型名称不能为空。", "Model name cannot be empty."));
         }
         AiAgentController.get().updateFullLlmConfig(
                 apiEnabled, baseUrl, apiKey, model, maxToolRounds, systemPromptExtra);
-        return UiActionResult.ok("AI 模型配置已保存并立即生效。");
+        return UiActionResult.ok(RtsI18n.zhEn("AI 模型配置已保存并立即生效。", "AI model configuration saved and applied."));
     }
 
     /** Tests connectivity &amp; authentication asynchronously and invokes callback on the Client Thread. */
@@ -323,15 +333,18 @@ public final class AiUiApi {
 
     public UiActionResult setLocalServerConfig(boolean enabled, int port, String bearerToken) {
         if (port < 1024 || port > 65535) {
-            return UiActionResult.fail("INVALID_PORT", "端口范围必须在 1024 ~ 65535 之间。");
+            return UiActionResult.fail("INVALID_PORT", RtsI18n.zhEn("端口范围必须在 1024 ~ 65535 之间。", "Port must be between 1024 and 65535."));
         }
         boolean ok = AiAgentController.get().restartLocalServer(enabled, port, bearerToken);
         if (!enabled) {
-            return UiActionResult.ok("本地 AI HTTP 接口服务已关闭。");
+            return UiActionResult.ok(RtsI18n.zhEn("本地 AI HTTP 接口服务已关闭。", "Local AI HTTP API server stopped."));
         }
         return ok
-                ? UiActionResult.ok("本地 AI HTTP 服务已启动: http://127.0.0.1:" + getLocalServerPort() + "/api/v1")
-                : UiActionResult.fail("PORT_BIND_FAILED", "无法绑定本地端口 127.0.0.1:" + port + "，请更换端口重试。");
+                ? UiActionResult.ok(RtsI18n.zhEn("本地 AI HTTP 服务已启动: ", "Local AI HTTP server started: ")
+                        + "http://127.0.0.1:" + getLocalServerPort() + "/api/v1")
+                : UiActionResult.fail("PORT_BIND_FAILED",
+                        RtsI18n.zhEn("无法绑定本地端口 127.0.0.1:" + port + "，请更换端口重试。",
+                                "Failed to bind local port 127.0.0.1:" + port + "; please try another port."));
     }
 
     public UiActionResult startLocalServer() {
@@ -359,16 +372,18 @@ public final class AiUiApi {
     //  5. Direct AI Tool Discovery & Execution (All 26 Tools)
     // =========================================================================
 
-    private static volatile List<ToolDescriptor> cachedToolDescriptors;
+    private static volatile List<ToolDescriptor> cachedToolDescriptorsZh;
+    private static volatile List<ToolDescriptor> cachedToolDescriptorsEn;
 
     /** Lists all 26 exposed GTNH-RTS AI tools (pure-Java, safe outside a world too). */
     public List<ToolDescriptor> getAvailableTools() {
         return extractToolDescriptors();
     }
 
-    /** Pure-Java helper returning all 26 tool descriptors from {@link AiToolSchema} (cached immutable list). */
+    /** Pure-Java helper returning all 26 tool descriptors from {@link AiToolSchema} (cached immutable list per language). */
     public static List<ToolDescriptor> extractToolDescriptors() {
-        List<ToolDescriptor> cached = cachedToolDescriptors;
+        boolean zh = RtsI18n.isChinese();
+        List<ToolDescriptor> cached = zh ? cachedToolDescriptorsZh : cachedToolDescriptorsEn;
         if (cached != null) return cached;
         JsonArray arr = AiToolSchema.buildOpenAiToolsJson();
         List<ToolDescriptor> list = new ArrayList<>(arr.size());
@@ -383,7 +398,11 @@ public final class AiUiApi {
             list.add(new ToolDescriptor(name, desc, schema));
         }
         List<ToolDescriptor> unmod = Collections.unmodifiableList(list);
-        cachedToolDescriptors = unmod;
+        if (zh) {
+            cachedToolDescriptorsZh = unmod;
+        } else {
+            cachedToolDescriptorsEn = unmod;
+        }
         return unmod;
     }
 

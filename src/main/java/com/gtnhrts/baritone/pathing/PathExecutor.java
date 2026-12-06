@@ -206,7 +206,7 @@ public final class PathExecutor {
             }
             if (ex * ex + ez * ez > 0.16) {
                 float yaw = (float) Math.toDegrees(Math.atan2(-ex, ez));
-                input.setLookTarget(new Rotation(yaw, 0.0F), RtsConfig.freeLook);
+                input.setWalkLookTarget(new Rotation(yaw, 0.0F), new Rotation(yaw, 0.0F), RtsConfig.freeLook);
                 input.setInput(Input.MOVE_FORWARD, true);
             } else {
                 input.setInput(move == MoveType.ELEVATOR_UP ? Input.JUMP : Input.SNEAK, true);
@@ -239,7 +239,7 @@ public final class PathExecutor {
             double cz = (dst.z + 0.5) - player.posZ;
             if (cx * cx + cz * cz > 0.22 * 0.22) {
                 float yaw = (float) Math.toDegrees(Math.atan2(-cx, cz));
-                input.setLookTarget(new Rotation(yaw, 0.0F), RtsConfig.freeLook);
+                input.setWalkLookTarget(new Rotation(yaw, 0.0F), new Rotation(yaw, 0.0F), RtsConfig.freeLook);
                 input.setInput(Input.MOVE_FORWARD, true);
             }
             if (mob.canCreativeFly && player.capabilities != null && player.capabilities.allowFlying && !player.capabilities.isFlying) {
@@ -339,7 +339,17 @@ public final class PathExecutor {
 
         float desiredYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
         float desiredPitch = (move == MoveType.PILLAR_UP) ? -25.0F : 0.0F;
-        input.setLookTarget(new Rotation(desiredYaw, desiredPitch), RtsConfig.freeLook);
+        if (move == MoveType.PILLAR_UP) {
+            input.setLookTarget(new Rotation(desiredYaw, desiredPitch), RtsConfig.freeLook);
+        } else {
+            float[] smoothVis = MobilityMath.computeSmoothVisualLookAhead(
+                    path, index, player.posX, feetY, player.posZ);
+            float visYaw = (Math.abs(smoothVis[0]) < 1e-4F && path.length() <= index + 2) ? desiredYaw : smoothVis[0];
+            input.setWalkLookTarget(
+                    new Rotation(desiredYaw, desiredPitch),
+                    new Rotation(visYaw, smoothVis[1]),
+                    RtsConfig.freeLook);
+        }
         input.setInput(Input.MOVE_FORWARD, true);
 
         // Continuous sprinting on flat corridors & horizontal flight (ONLY release near the very end of the final node,
@@ -543,7 +553,12 @@ public final class PathExecutor {
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p);
                 if (aim != null) {
                     int slot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, mc.theWorld, p.x, p.y, p.z);
-                    mc.thePlayer.inventory.currentItem = slot;
+                    if (mc.thePlayer.inventory.currentItem != slot) {
+                        mc.thePlayer.inventory.currentItem = slot;
+                        if (mc.playerController != null) {
+                            mc.playerController.updateController();
+                        }
+                    }
                     input.setLookTarget(aim.rotation, false);
                     input.setInput(Input.CLICK_LEFT, true);
                     return true;

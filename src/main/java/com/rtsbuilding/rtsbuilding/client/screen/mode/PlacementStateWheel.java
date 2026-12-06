@@ -1,6 +1,7 @@
 package com.rtsbuilding.rtsbuilding.client.screen.mode;
 
 import com.google.common.base.Optional;
+import com.gtnhrts.client.RtsI18n;
 import com.rtsbuilding.rtsbuilding.client.input.overlay.LegacyGuiGraphics;
 import com.rtsbuilding.rtsbuilding.uikit.theme.ModeWheelStyle;
 import net.minecraft.block.Block;
@@ -253,8 +254,7 @@ public final class PlacementStateWheel {
             com.gtnhrts.ui.glass.LiquidGlassRenderer.pushAlpha(alpha);
             try {
                 drawTrmRadialTrack(vcx, vcy, vRingR, scale, hovered != null, pal);
-                String[] shortCn = { "北", "东", "南", "西" };
-                String[] shortEn = { "N", "E", "S", "W" };
+                boolean zh = RtsI18n.isChinese();
                 for (int i = 0; i < 4; i++) {
                     net.minecraftforge.common.util.ForgeDirection dir = COMPASS_DIRECTIONS[i];
                     double angle = optionAngle(i, 4);
@@ -271,16 +271,21 @@ public final class PlacementStateWheel {
                             : (current ? pal.trmAccentText() : pal.muted);
                     com.gtnhrts.ui.glass.RtsTrueTypeFont fMain = com.gtnhrts.ui.glass.RtsTrueTypeFont.bold(13.0f);
                     com.gtnhrts.ui.glass.RtsTrueTypeFont fSub = com.gtnhrts.ui.glass.RtsTrueTypeFont.mono(10.0f, true);
-                    fMain.drawCentered(shortCn[i], vx, vy - fMain.height() * 0.72, fg);
-                    fSub.drawCentered(shortEn[i], vx, vy + 3.0, sub);
+                    String primaryDir = compassDirectionLabel(dir);
+                    if (zh) {
+                        fMain.drawCentered(primaryDir, vx, vy - fMain.height() * 0.72, fg);
+                        fSub.drawCentered(compassEnglishCode(dir), vx, vy + 3.0, sub);
+                    } else {
+                        fMain.drawCentered(primaryDir, vx, vy - fMain.height() * 0.5, fg);
+                    }
                 }
 
                 net.minecraftforge.common.util.ForgeDirection shown = hovered != null ? hovered : this.currentProjectionFacing;
-                String label = com.gtnhrts.client.RtsI18n.trf(
+                String label = RtsI18n.trf(
                         "gtnhrts.projection.facing_status",
-                        "投影朝向：%s",
+                        RtsI18n.zhEn("投影朝向：%s", "Projection Facing: %s"),
                         com.gtnhrts.projection.ProjectionManager.facingLabel(shown));
-                String hint = "左键选择朝向 · 右键取消";
+                String hint = RtsI18n.zhEn("左键选择朝向 · 右键取消", "L-Click select facing · R-Click cancel");
                 drawTrmInfoPill(vcx, vcy, vDist, baseR * 1.12, vw, vh, label, hint, pal);
             } finally {
                 com.gtnhrts.ui.glass.LiquidGlassRenderer.popAlpha();
@@ -357,7 +362,9 @@ public final class PlacementStateWheel {
                         ? placementChoiceLabel(this.placementChoices.get(hoveredIndex))
                         : tr("screen.rtsbuilding.placement_state_wheel.all_properties");
                 if (pageCount > 1) label += "  (" + (this.placementPage + 1) + "/" + pageCount + ")";
-                String hint = pageCount > 1 ? "左键确认状态 · 滚轮翻页 · 右键取消" : "左键确认状态 · 右键取消";
+                String hint = pageCount > 1
+                        ? RtsI18n.zhEn("左键确认状态 · 滚轮翻页 · 右键取消", "L-Click confirm · Wheel page · R-Click cancel")
+                        : RtsI18n.zhEn("左键确认状态 · 右键取消", "L-Click confirm · R-Click cancel");
                 drawTrmInfoPill(vcx, vcy, vDist, baseR * 1.12, vw, vh, label, hint, pal);
             } finally {
                 com.gtnhrts.ui.glass.LiquidGlassRenderer.popAlpha();
@@ -682,6 +689,23 @@ public final class PlacementStateWheel {
             parts.add(tr(propertyLabelKey(property.propertyName())) + " " + optionLabel(property.property(), value));
         }
         return join(parts, " · ");
+    }
+
+    public static String compassDirectionLabel(net.minecraftforge.common.util.ForgeDirection dir) {
+        if (RtsI18n.isChinese()) {
+            if (dir == net.minecraftforge.common.util.ForgeDirection.EAST) return "东";
+            if (dir == net.minecraftforge.common.util.ForgeDirection.SOUTH) return "南";
+            if (dir == net.minecraftforge.common.util.ForgeDirection.WEST) return "西";
+            return "北";
+        }
+        return compassEnglishCode(dir);
+    }
+
+    private static String compassEnglishCode(net.minecraftforge.common.util.ForgeDirection dir) {
+        if (dir == net.minecraftforge.common.util.ForgeDirection.EAST) return "E";
+        if (dir == net.minecraftforge.common.util.ForgeDirection.SOUTH) return "S";
+        if (dir == net.minecraftforge.common.util.ForgeDirection.WEST) return "W";
+        return "N";
     }
 
     static float placementPreviewYaw(float cameraYaw) { return 180.0F - cameraYaw; }

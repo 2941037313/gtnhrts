@@ -1,6 +1,7 @@
 package com.gtnhrts.compat;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionQueue;
@@ -54,6 +55,7 @@ public final class GtnhPlannerCompat {
 
     private static volatile List<String> cachedPlanNames;
     private static volatile long cachedPlanNamesAtMs;
+    private static volatile String cachedLangCode = "";
     private static final Map<Integer, CachedLineEntry> CACHED_LINES = new ConcurrentHashMap<>();
 
     private static final class CachedLineEntry {
@@ -81,6 +83,7 @@ public final class GtnhPlannerCompat {
     public static void invalidateCache() {
         cachedPlanNames = null;
         cachedPlanNamesAtMs = 0L;
+        cachedLangCode = "";
         CACHED_LINES.clear();
     }
 
@@ -201,6 +204,11 @@ public final class GtnhPlannerCompat {
     /** Lists the names of all open graphs/tabs currently in GTNH Planner (short-TTL cached). */
     public static List<String> listPlanNames() {
         if (!isLoaded()) return Collections.emptyList();
+        String lang = RtsI18n.activeLanguageCode();
+        if (!lang.equals(cachedLangCode)) {
+            invalidateCache();
+            cachedLangCode = lang;
+        }
         long now = System.currentTimeMillis();
         if (cachedPlanNames != null && (now - cachedPlanNamesAtMs) < PLAN_NAMES_CACHE_TTL_MS) {
             return cachedPlanNames;
@@ -218,7 +226,8 @@ public final class GtnhPlannerCompat {
             for (int i = 0; i < graphs.size(); i++) {
                 Object g = graphs.get(i);
                 String name = g != null ? (String) invokeNoArg(g, "getName") : null;
-                names.add((name == null || name.trim().isEmpty()) ? ("产线 #" + (i + 1)) : name);
+                names.add((name == null || name.trim().isEmpty())
+                        ? (RtsI18n.zhEn("产线 #", "Line #") + (i + 1)) : name);
             }
             cachedPlanNames = Collections.unmodifiableList(names);
             cachedPlanNamesAtMs = now;

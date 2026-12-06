@@ -82,8 +82,12 @@ public final class WaterFillAction implements IExecutionStep {
     private int settleElapsedTicks;
     private int countBeforeClick;
     private int swapWaitTicks;
+    private int waterRegenWaitTicks;
     private int initialOutputCount = -1;
     private int attempts;
+    private int vantageRewalks;
+    private BlockPos3 activeLiquidPos;
+    private static final int SERVER_CONFIRM_SETTLE_TICKS = 5;
     private String failureReason = "";
 
     public WaterFillAction(ProductionPlan.PlannedStage stage) {
@@ -119,8 +123,9 @@ public final class WaterFillAction implements IExecutionStep {
         }
         int currentCount = countInInv(mc, outputKey);
         int produced = currentCount - initialOutputCount;
-        if (produced >= stage.expectedOutputCount) {
+        if (produced >= stage.expectedOutputCount && (attempts == 0 || settleElapsedTicks >= SERVER_CONFIRM_SETTLE_TICKS)) {
             BaritoneEngine.get().cancel();
+            selectSafeNonFluidHotbarSlot(mc);
             GtnhRtsMod.LOG.info("[WaterFill] Filled {}x {} cleanly from @{}",
                     produced, outputKey.displayName, station.pos);
             return Status.DONE;
@@ -128,19 +133,37 @@ public final class WaterFillAction implements IExecutionStep {
 
         com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
 
-        BlockPos3 pos = station.pos;
+        BlockPos3 pos = activeLiquidPos != null ? activeLiquidPos : station.pos;
         Block targetBlock = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
-        boolean targetIsLiquid = (targetBlock == Blocks.water || targetBlock == Blocks.flowing_water);
+        boolean targetIsLiquid = isLiquidPoolStation(targetBlock) || isLiquidPoolStation(mc.theWorld.getBlock(station.pos.x, station.pos.y, station.pos.z));
         switch (phase) {
             case WALK_TO_WATER: {
-                InputOverrideHandler.AimHit directAim = InputOverrideHandler.findReachableBlockHit(mc, pos, targetIsLiquid);
+                BlockPos3 aimPos = pos;
+                if (targetIsLiquid && (targetBlock != Blocks.water || mc.theWorld.getBlockMetadata(pos.x, pos.y, pos.z) != 0)) {
+                    BlockPos3 still = findNearbyStillWater(mc, station.pos);
+                    if (still != null) {
+                        aimPos = still;
+                        activeLiquidPos = still;
+                    }
+                }
+                InputOverrideHandler.AimHit directAim = targetIsLiquid
+                        ? findVerifiedLiquidSourceAim(mc, aimPos, true)
+                        : InputOverrideHandler.findReachableBlockHit(mc, aimPos, false);
                 if (directAim != null) {
+                    boolean wasMoving = pathStarted || walkTicks > 0
+                            || Math.abs(mc.thePlayer.motionX) > 0.004D
+                            || Math.abs(mc.thePlayer.motionZ) > 0.004D;
                     BaritoneEngine.get().cancel();
                     pathStarted = false;
                     walkTicks = 0;
                     pathAttempts = 0;
                     phase = Phase.FILL_CONTAINER;
-                    return performFillStep(mc, pos, targetBlock, targetIsLiquid);
+                    if (wasMoving) {
+                        // Wait 1 tick after stopping so C04PacketPlayerPosition flushes before sendUseItem!
+                        swapWaitTicks = Math.max(swapWaitTicks, 1);
+                        return Status.RUNNING;
+                    }
+                    return performFillStep(mc, aimPos, mc.theWorld.getBlock(aimPos.x, aimPos.y, aimPos.z), targetIsLiquid);
                 }
                 walkTicks++;
                 if (walkTicks > 600) {
@@ -154,22 +177,26 @@ public final class WaterFillAction implements IExecutionStep {
                         return Status.FAILED;
                     }
                     pathStarted = true;
-                    boolean retry = pathAttempts > 0;
+                    boolean retry = pathAttempts > 0 || vantageRewalks > 0;
                     pathAttempts++;
                     BlockPos3 vantage = targetIsLiquid
-                            ? findWaterStandVantage(mc, pos)
-                            : InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, retry);
+                            ? findWaterStandVantage(mc, aimPos, retry)
+                            : InputOverrideHandler.findBestLineOfSightStandPos(mc, aimPos, retry);
                     if (vantage != null) {
                         BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
                     } else {
-                        BaritoneEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 2));
+                        BaritoneEngine.get().setGoalAndPath(Goals.near(aimPos.x, aimPos.y, aimPos.z, 2));
                     }
                 } else if (!BaritoneEngine.get().isBusy()) {
                     pathStarted = false;
-                    if (InputOverrideHandler.findReachableBlockHit(mc, pos, targetIsLiquid) != null
-                            || mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5) <= 20.25) {
+                    InputOverrideHandler.AimHit arrivedAim = targetIsLiquid
+                            ? findVerifiedLiquidSourceAim(mc, aimPos, true)
+                            : InputOverrideHandler.findReachableBlockHit(mc, aimPos, false);
+                    if (arrivedAim != null
+                            || (!targetIsLiquid && mc.thePlayer.getDistanceSq(aimPos.x + 0.5, aimPos.y + 0.5, aimPos.z + 0.5) <= 20.25)) {
                         walkTicks = 0;
                         pathAttempts = 0;
+                        swapWaitTicks = Math.max(swapWaitTicks, 1);
                         phase = Phase.FILL_CONTAINER;
                         return Status.RUNNING;
                     }
@@ -191,6 +218,10 @@ public final class WaterFillAction implements IExecutionStep {
                 PacingPolicy.StepDecision dec = PacingPolicy.evaluateSettleTick(
                         settleElapsedTicks, countBeforeClick, nowCount, initialOutputCount, stage.expectedOutputCount);
                 if (dec == PacingPolicy.StepDecision.DONE) {
+                    if (settleElapsedTicks < SERVER_CONFIRM_SETTLE_TICKS) {
+                        return Status.RUNNING;
+                    }
+                    selectSafeNonFluidHotbarSlot(mc);
                     GtnhRtsMod.LOG.info("[WaterFill] Filled {}x {} cleanly from @{}",
                             nowCount - initialOutputCount, outputKey.displayName, pos);
                     return Status.DONE;
@@ -244,23 +275,49 @@ public final class WaterFillAction implements IExecutionStep {
         }
         mc.playerController.updateController();
         ItemStack held = mc.thePlayer.inventory.getCurrentItem();
-        if (held == null || !ItemKeyAdapter.stackMatches(held, inputKey)) {
+        if (held == null || held.stackSize <= 0
+                || !ItemKeyAdapter.stackMatches(held, inputKey)
+                || ItemKeyAdapter.getContainedFluid(held) != null) {
+            // Anti-spill guard: never right-click while holding an already-filled bucket!
             swapWaitTicks = 1;
             return Status.RUNNING;
         }
+        if (held.stackSize > 1 && !hasRoomForFilledResult(mc)) {
+            failureReason = "Inventory full: need 1 free slot to fill stacked " + inputKey.displayName;
+            return Status.FAILED;
+        }
 
-        if (targetIsLiquid && mc.theWorld.getBlockMetadata(pos.x, pos.y, pos.z) != 0) {
-            // Bug #7: If this exact water block briefly turned flowing, look for a nearby still source block
-            BlockPos3 nearbyStill = findNearbyStillWater(mc, pos);
-            if (nearbyStill != null) {
-                pos = nearbyStill;
+        if (targetIsLiquid) {
+            if (targetBlock != Blocks.water || mc.theWorld.getBlockMetadata(pos.x, pos.y, pos.z) != 0) {
+                // Wait up to 16 ticks on the SAME coordinate first so a 2x2 infinite water spring
+                // regenerates its source block (takes 5 ticks in MC 1.7.10) without draining a 2nd corner!
+                if (++waterRegenWaitTicks <= 16) {
+                    return Status.RUNNING;
+                }
+                waterRegenWaitTicks = 0;
+                BlockPos3 nearbyStill = findNearbyStillWater(mc, station.pos);
+                if (nearbyStill != null) {
+                    pos = nearbyStill;
+                    activeLiquidPos = nearbyStill;
+                } else {
+                    failureReason = "Water block at " + pos + " is flowing (not a source block)";
+                    return Status.FAILED;
+                }
             } else {
-                failureReason = "Water block at " + pos + " is flowing (not a source block)";
-                return Status.FAILED;
+                waterRegenWaitTicks = 0;
             }
         }
-        InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos, targetIsLiquid);
-        if (aim == null && mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5) > 20.25) {
+        InputOverrideHandler.AimHit aim = targetIsLiquid
+                ? findVerifiedLiquidSourceAim(mc, pos, false)
+                : InputOverrideHandler.findReachableBlockHit(mc, pos, false);
+        if (targetIsLiquid && aim == null) {
+            aim = findVerifiedLiquidSourceAim(mc, pos, true);
+        }
+        if (aim == null && (targetIsLiquid || mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5) > 20.25)) {
+            if (++vantageRewalks > 5) {
+                failureReason = "Cannot obtain unobstructed line-of-sight to Water Source at " + pos;
+                return Status.FAILED;
+            }
             pathStarted = false;
             walkTicks = 0;
             pathAttempts = 0;
@@ -271,9 +328,13 @@ public final class WaterFillAction implements IExecutionStep {
         Rotation rot = aim != null
                 ? aim.rotation
                 : Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
-                        pos.x + 0.5, pos.y + (targetIsLiquid ? 0.85 : 0.5), pos.z + 0.5);
-        mc.thePlayer.rotationYaw = rot.yaw;
+                        pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
+        float unwrappedYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
+                mc.thePlayer.prevRotationYaw, rot.yaw);
+        mc.thePlayer.rotationYaw = unwrappedYaw;
+        mc.thePlayer.prevRotationYaw = unwrappedYaw;
         mc.thePlayer.rotationPitch = rot.pitch;
+        mc.thePlayer.prevRotationPitch = rot.pitch;
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     rot.yaw, rot.pitch, mc.thePlayer.onGround));
@@ -281,7 +342,19 @@ public final class WaterFillAction implements IExecutionStep {
 
         countBeforeClick = countInInv(mc, outputKey);
         if (targetIsLiquid) {
-            mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
+            if (held.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem && aim.hit != null) {
+                // IC2 Universal Fluid Cell scoops world water via onItemUse (onPlayerRightClick)!
+                boolean used = mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
+                        aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ, aim.hit.sideHit, aim.hit.hitVec);
+                ItemStack after = mc.thePlayer.inventory.getCurrentItem();
+                if (!used && after != null && after.stackSize > 0
+                        && ItemKeyAdapter.stackMatches(after, inputKey)
+                        && ItemKeyAdapter.getContainedFluid(after) == null) {
+                    mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, after);
+                }
+            } else {
+                mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
+            }
         } else {
             // Railcraft TileTankWater.canDrain(UP) returns false -> always prefer a horizontal side face!
             int side = (aim != null && aim.hit != null && aim.hit.sideHit >= 2)
@@ -303,33 +376,140 @@ public final class WaterFillAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    private static BlockPos3 findWaterStandVantage(Minecraft mc, BlockPos3 waterPos) {
+    private boolean isLiquidPoolStation(Block targetBlock) {
+        if (targetBlock == Blocks.water || targetBlock == Blocks.flowing_water) return true;
+        if (targetBlock == null || targetBlock == Blocks.air) {
+            return station != null && "gtnhrts:water_source".equals(station.machineId);
+        }
+        String reg = String.valueOf(cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(targetBlock));
+        if ("Railcraft:machine.alpha".equals(reg) || "cookingforblockheads:sink".equals(reg)) {
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * Verifies that BOTH the server-equivalent eye ({@code minY + 1.62}) AND MC 1.7.10 client
+     * {@code Item.getMovingObjectPositionFromPlayer} eye ({@code posY + 0.12 = minY + 1.74})
+     * raytrace cleanly onto a still {@code Blocks.water} source block ({@code meta == 0}).
+     */
+    private static InputOverrideHandler.AimHit findVerifiedLiquidSourceAim(Minecraft mc,
+                                                                           BlockPos3 waterPos,
+                                                                           boolean allowAdjacentFallback) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null || waterPos == null) return null;
+        double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
+        double reach = Math.min(4.0D, Math.max(3.2D, rawReach - 0.4D));
+        Vec3 eyeServer = InputOverrideHandler.getEyePosition(mc.thePlayer);
+        Vec3 eyeClientItem = Vec3.createVectorHelper(
+                mc.thePlayer.posX,
+                mc.thePlayer.posY + (mc.thePlayer.getEyeHeight() - mc.thePlayer.getDefaultEyeHeight()),
+                mc.thePlayer.posZ);
+
+        BlockPos3[] targets = new BlockPos3[5];
+        int tCount = 0;
+        targets[tCount++] = waterPos;
+        if (allowAdjacentFallback) {
+            int[][] adj = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (int[] d : adj) {
+                int nx = waterPos.x + d[0], ny = waterPos.y, nz = waterPos.z + d[1];
+                if (mc.theWorld.getBlock(nx, ny, nz) == Blocks.water
+                        && mc.theWorld.getBlockMetadata(nx, ny, nz) == 0) {
+                    targets[tCount++] = new BlockPos3(nx, ny, nz);
+                }
+            }
+        }
+
+        double[][] offsets = {
+                {0.50, 0.85, 0.50},
+                {0.50, 0.55, 0.50},
+                {0.28, 0.85, 0.28},
+                {0.72, 0.85, 0.28},
+                {0.28, 0.85, 0.72},
+                {0.72, 0.85, 0.72},
+                {0.50, 0.92, 0.50}
+        };
+        for (int ti = 0; ti < tCount; ti++) {
+            BlockPos3 tp = targets[ti];
+            if (mc.theWorld.getBlock(tp.x, tp.y, tp.z) != Blocks.water
+                    || mc.theWorld.getBlockMetadata(tp.x, tp.y, tp.z) != 0) {
+                continue;
+            }
+            for (double[] off : offsets) {
+                double tx = tp.x + off[0];
+                double ty = tp.y + off[1];
+                double tz = tp.z + off[2];
+                double dx = tx - eyeServer.xCoord, dy = ty - eyeServer.yCoord, dz = tz - eyeServer.zCoord;
+                if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+                Rotation rot = Rotation.lookAt(eyeServer.xCoord, eyeServer.yCoord, eyeServer.zCoord, tx, ty, tz);
+                net.minecraft.util.MovingObjectPosition hitSrv =
+                        InputOverrideHandler.rayTraceFromEye(mc.theWorld, eyeServer, rot, reach, true);
+                if (!isStillWaterBlockHit(mc.theWorld, hitSrv)) continue;
+                net.minecraft.util.MovingObjectPosition hitCli =
+                        InputOverrideHandler.rayTraceFromEye(mc.theWorld, eyeClientItem, rot, reach, true);
+                if (!isStillWaterBlockHit(mc.theWorld, hitCli)) continue;
+                return new InputOverrideHandler.AimHit(rot, hitSrv);
+            }
+        }
+        return null;
+    }
+
+    private static boolean isStillWaterBlockHit(net.minecraft.world.World world,
+                                                net.minecraft.util.MovingObjectPosition hit) {
+        return hit != null
+                && hit.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK
+                && world.getBlock(hit.blockX, hit.blockY, hit.blockZ) == Blocks.water
+                && world.getBlockMetadata(hit.blockX, hit.blockY, hit.blockZ) == 0;
+    }
+
+    private boolean hasRoomForFilledResult(Minecraft mc) {
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < scanLen; i++) {
+            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
+            if (st == null || st.stackSize <= 0) {
+                return true;
+            }
+            if (!outputKey.isFluid() && ItemKeyAdapter.stackMatches(st, outputKey)
+                    && st.stackSize < st.getMaxStackSize()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static BlockPos3 findWaterStandVantage(Minecraft mc, BlockPos3 waterPos, boolean excludeCurrentFeet) {
         if (mc == null || mc.theWorld == null || waterPos == null) return null;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         BlockPos3 best = null;
         double bestDist = Double.MAX_VALUE;
-        for (int dx = -3; dx <= 3; dx++) {
-            for (int dz = -3; dz <= 3; dz++) {
+        for (int dx = -4; dx <= 4; dx++) {
+            for (int dz = -4; dz <= 4; dz++) {
                 if (dx == 0 && dz == 0) continue;
-                for (int dy = 0; dy <= 2; dy++) {
+                if (dx * dx + dz * dz > 16) continue;
+                for (int dy = -2; dy <= 4; dy++) {
                     int sx = waterPos.x + dx;
                     int sy = waterPos.y + dy;
                     int sz = waterPos.z + dz;
-                    Block below = mc.theWorld.getBlock(sx, sy - 1, sz);
+                    if (excludeCurrentFeet && feet != null && sx == feet.x && sy == feet.y && sz == feet.z) {
+                        continue;
+                    }
+                    if (!InputOverrideHandler.isStandableTile(mc.theWorld, sx, sy, sz)) continue;
                     Block b0 = mc.theWorld.getBlock(sx, sy, sz);
-                    Block b1 = mc.theWorld.getBlock(sx, sy + 1, sz);
-                    if (below == null || !below.getMaterial().blocksMovement()) continue;
-                    if (b0 != null && b0.getMaterial().blocksMovement()) continue;
-                    if (b1 != null && b1.getMaterial().blocksMovement()) continue;
                     if (b0 == Blocks.water || b0 == Blocks.flowing_water) continue;
-                    Vec3 eye = Vec3.createVectorHelper(sx + 0.5, sy + 1.62, sz + 0.5);
-                    if (InputOverrideHandler.findReachableBlockHitFrom(mc.theWorld, eye, waterPos, 4.2D, true) != null) {
-                        BlockPos3 cand = new BlockPos3(sx, sy, sz);
-                        double d = feet != null ? cand.distSq(feet) : (dx * dx + dz * dz);
-                        if (d < bestDist) {
-                            bestDist = d;
-                            best = cand;
-                        }
+                    double standFeetY = InputOverrideHandler.resolveStandSurfaceY(mc.theWorld, sx, sy, sz);
+                    Vec3 eyeSrv = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
+                    Vec3 eyeCli = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.74, sz + 0.5);
+                    InputOverrideHandler.AimHit hitSrv =
+                            InputOverrideHandler.findReachableBlockHitFrom(mc.theWorld, eyeSrv, waterPos, 4.1D, true);
+                    if (hitSrv == null || !isStillWaterBlockHit(mc.theWorld, hitSrv.hit)) continue;
+                    net.minecraft.util.MovingObjectPosition hitCli =
+                            InputOverrideHandler.rayTraceFromEye(mc.theWorld, eyeCli, hitSrv.rotation, 4.5D, true);
+                    if (!isStillWaterBlockHit(mc.theWorld, hitCli)) continue;
+                    BlockPos3 cand = new BlockPos3(sx, sy, sz);
+                    double d = feet != null ? cand.distSq(feet) : (dx * dx + dz * dz);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        best = cand;
                     }
                 }
             }
@@ -339,17 +519,26 @@ public final class WaterFillAction implements IExecutionStep {
 
     private static BlockPos3 findNearbyStillWater(Minecraft mc, BlockPos3 center) {
         if (mc == null || mc.theWorld == null || center == null) return null;
+        BlockPos3 fallback = null;
         for (int dx = -2; dx <= 2; dx++) {
             for (int dz = -2; dz <= 2; dz++) {
                 int x = center.x + dx;
                 int y = center.y;
                 int z = center.z + dz;
                 if (mc.theWorld.getBlock(x, y, z) == Blocks.water && mc.theWorld.getBlockMetadata(x, y, z) == 0) {
-                    return new BlockPos3(x, y, z);
+                    Block above = mc.theWorld.getBlock(x, y + 1, z);
+                    if (above != null && above != Blocks.air && above.getMaterial().blocksMovement()) continue;
+                    BlockPos3 cand = new BlockPos3(x, y, z);
+                    if (findVerifiedLiquidSourceAim(mc, cand, false) != null) {
+                        return cand;
+                    }
+                    if (fallback == null) {
+                        fallback = cand;
+                    }
                 }
             }
         }
-        return null;
+        return fallback;
     }
 
     private static int chooseHorizontalSide(BlockPos3 pos, Vec3 eye) {
@@ -400,6 +589,27 @@ public final class WaterFillAction implements IExecutionStep {
         return sum;
     }
 
+    private static void selectSafeNonFluidHotbarSlot(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return;
+        int cur = mc.thePlayer.inventory.currentItem;
+        ItemStack held = (cur >= 0 && cur < 9) ? mc.thePlayer.inventory.mainInventory[cur] : null;
+        if (held == null || (!(held.getItem() instanceof net.minecraft.item.ItemBucket)
+                && ItemKeyAdapter.getContainedFluid(held) == null)) {
+            return;
+        }
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
+            if (st == null || (!(st.getItem() instanceof net.minecraft.item.ItemBucket)
+                    && ItemKeyAdapter.getContainedFluid(st) == null)) {
+                mc.thePlayer.inventory.currentItem = i;
+                if (mc.playerController != null) {
+                    mc.playerController.updateController();
+                }
+                return;
+            }
+        }
+    }
+
     @Override
     public void cancel(Minecraft mc) {
         BaritoneEngine.get().cancel();
@@ -407,7 +617,8 @@ public final class WaterFillAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
-        return "集水装填 -> " + (outputKey != null ? outputKey.displayName : "?");
+        return com.gtnhrts.client.RtsI18n.zhEn("集水装填 -> ", "Scooping Water -> ")
+                + (outputKey != null ? outputKey.displayName : "?");
     }
 
     @Override

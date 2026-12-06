@@ -746,13 +746,30 @@ public final class GtMachineInspector {
         try {
             TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
             if (te instanceof IGregTechTileEntity) {
-                IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
+                IGregTechTileEntity gte = (IGregTechTileEntity) te;
+                IMetaTileEntity mte = gte.getMetaTileEntity();
                 if (mte instanceof MTEBasicMachine) {
-                    net.minecraftforge.fluids.FluidStack outFl = ((MTEBasicMachine) mte).mOutputFluid;
+                    MTEBasicMachine bm = (MTEBasicMachine) mte;
+                    int total = 0;
+                    net.minecraftforge.fluids.FluidStack outFl = bm.mOutputFluid;
                     if (outFl != null && outFl.getFluid() != null && outFl.amount > 0
                             && fluidName.equalsIgnoreCase(outFl.getFluid().getName())) {
-                        return outFl.amount;
+                        total += outFl.amount;
                     }
+                    // Also count cell-packaged fluid outputs in item output slots (e.g. Electrolyzer Oxygen/Hydrogen Cell)
+                    int outStart = bm.getOutputSlot();
+                    int outCount = bm.mOutputItems != null ? bm.mOutputItems.length : 1;
+                    for (int i = 0; i < outCount; i++) {
+                        net.minecraft.item.ItemStack st = gte.getStackInSlot(outStart + i);
+                        if (st != null && st.stackSize > 0) {
+                            net.minecraftforge.fluids.FluidStack cfs = com.gtnhrts.recipe.ItemKeyAdapter.getContainedFluid(st);
+                            if (cfs != null && cfs.getFluid() != null && cfs.amount > 0
+                                    && fluidName.equalsIgnoreCase(cfs.getFluid().getName())) {
+                                total += cfs.amount * st.stackSize;
+                            }
+                        }
+                    }
+                    return total;
                 }
             }
         } catch (Throwable ignored) {}

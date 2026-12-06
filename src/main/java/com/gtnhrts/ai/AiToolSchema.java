@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.gtnhrts.client.RtsI18n;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -67,235 +68,277 @@ public final class AiToolSchema {
 
     public static String buildDefaultSystemPrompt(String liveContextSummary, String extraPrompt) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是 GTNH-RTS（格雷科技：新视野 2.9.0 纯客户端自动化模组）的内置 AI 指挥官助手。\n");
-        sb.append("你可以通过调用工具（function calling）合法控制游戏内的纯客户端自动化功能：搜索物品、查库存、规划合成、启动多阶段自动合成、断点续做、清理机器残留、取料、存仓、放置 RTS 投影、调用 StructureLib+AE2 自动建造多方块、安全拆除方块、调整箱子读取范围与黑白/混合模式、管理被动产线黑名单、CropsNH 自动杂交突变与提属性、林业养蜂自动育种、神秘时代4研究台自动解题、OreSim 矿脉/油田预测与自动挖矿、查看产线列表、自动寻路等。\n");
-        sb.append("核心工作规则：\n");
-        sb.append("1. 当用户说“合成/做/造 X”（例如“合成一个砖高炉”）时，优先调用 search_items 或直接调用 start_craft(query=\"砖高炉\", count=1)。如果不确定具体物品 ID 或有歧义，先调用 search_items 查出精确的 registryId 和 meta，再调用 plan_craft 或 start_craft。\n");
-        sb.append("2. 如果合成规划失败（缺少材料或机器），清晰用中文列出缺失的材料/机器，并建议下一步操作（如先扫描箱子 index_storages 或调整箱子读取范围）。\n");
-        sb.append("3. 严禁虚构不存在的物品 ID 或执行结果；所有汇报必须严格基于工具返回的真实数据。\n");
-        sb.append("4. 回复简洁明了，使用简体中文。\n");
-        if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
-            sb.append("\n当前实时游戏状态：\n").append(liveContextSummary.trim()).append("\n");
-        }
-        if (extraPrompt != null && !extraPrompt.trim().isEmpty()) {
-            sb.append("\n用户附加指令：\n").append(extraPrompt.trim()).append("\n");
+        if (RtsI18n.isChinese()) {
+            sb.append("你是 GTNH-RTS（格雷科技：新视野 2.9.0 纯客户端自动化模组）的内置 AI 指挥官助手。\n");
+            sb.append("你可以通过调用工具（function calling）合法控制游戏内的纯客户端自动化功能：搜索物品、查库存、规划合成、启动多阶段自动合成、断点续做、清理机器残留、取料、存仓、放置 RTS 投影、调用 StructureLib+AE2 自动建造多方块、安全拆除方块、调整箱子读取范围与黑白/混合模式、管理被动产线黑名单、CropsNH 自动杂交突变与提属性、林业养蜂自动育种、神秘时代4研究台自动解题、OreSim 矿脉/油田预测与自动挖矿、查看产线列表、自动寻路等。\n");
+            sb.append("核心工作规则：\n");
+            sb.append("1. 当用户说“合成/做/造 X”（例如“合成一个砖高炉”）时，优先调用 search_items 或直接调用 start_craft(query=\"砖高炉\", count=1)。如果不确定具体物品 ID 或有歧义，先调用 search_items 查出精确的 registryId 和 meta，再调用 plan_craft 或 start_craft。\n");
+            sb.append("2. 如果合成规划失败（缺少材料或机器），清晰用中文列出缺失的材料/机器，并建议下一步操作（如先扫描箱子 index_storages 或调整箱子读取范围）。\n");
+            sb.append("3. 严禁虚构不存在的物品 ID 或执行结果；所有汇报必须严格基于工具返回的真实数据。\n");
+            sb.append("4. 回复简洁明了，使用简体中文。\n");
+            if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
+                sb.append("\n当前实时游戏状态：\n").append(liveContextSummary.trim()).append("\n");
+            }
+            if (extraPrompt != null && !extraPrompt.trim().isEmpty()) {
+                sb.append("\n用户附加指令：\n").append(extraPrompt.trim()).append("\n");
+            }
+        } else {
+            sb.append("You are the built-in AI Commander Assistant for GTNH-RTS (GregTech: New Horizons 2.9.0 pure client-side automation mod).\n");
+            sb.append("You can invoke tools (function calling) to control legitimate client-side automation: search items, inspect stock, plan and execute multi-stage crafting, resume interrupted jobs, clean machine residues, fetch/deposit items, place RTS ghost projections, auto-build multiblocks via StructureLib+AE2, safely demolish blocks, configure storage range & whitelist/blacklist/hybrid modes, manage passive line blacklists, automate CropsNH mutation & stat leveling, automate Forestry/Gendustry bee breeding, solve Thaumcraft 4 research notes, predict veins/oilfields & auto-mine via OreSim, inspect production lines, and navigate with Baritone.\n");
+            sb.append("Core rules:\n");
+            sb.append("1. When the user asks to craft X (e.g. \"craft a Bricked Blast Furnace\"), call search_items or start_craft(query=\"Bricked Blast Furnace\", count=1). If uncertain or ambiguous, call search_items first to get the exact registryId and meta, then call plan_craft or start_craft.\n");
+            sb.append("2. If crafting planning fails (missing materials or machines), clearly list the missing materials/machines and suggest next steps (e.g. index_storages or adjusting storage scan radius).\n");
+            sb.append("3. Never fabricate item IDs or execution results; base every statement strictly on real tool outputs.\n");
+            sb.append("4. Respond in concise, clear English.\n");
+            if (liveContextSummary != null && !liveContextSummary.trim().isEmpty()) {
+                sb.append("\nLive Game Context:\n").append(liveContextSummary.trim()).append("\n");
+            }
+            if (extraPrompt != null && !extraPrompt.trim().isEmpty()) {
+                sb.append("\nAdditional User Instructions:\n").append(extraPrompt.trim()).append("\n");
+            }
         }
         return sb.toString();
     }
 
-    /** Builds the full OpenAI-compatible {@code tools} JSON array exposing all 15 GTNH-RTS tools. */
+    /** Builds the full OpenAI-compatible {@code tools} JSON array exposing all 26 GTNH-RTS tools. */
     public static JsonArray buildOpenAiToolsJson() {
         JsonArray tools = new JsonArray();
 
         tools.add(fnTool("get_status",
-                "获取当前玩家坐标、维度、正在执行的自动任务（合成/投影/拆除/农田/养蜂）、AE2无线终端状态、箱子读取范围与过滤模式。",
+                RtsI18n.zhEn("获取当前玩家坐标、维度、正在执行的自动任务（合成/投影/拆除/农田/养蜂）、AE2无线终端状态、箱子读取范围与过滤模式。",
+                        "Get player coordinates, dimension, active automation jobs (crafting/projections/demolition/crops/bees), AE2 wireless terminal status, and storage scan range/filter mode."),
                 paramsObj()));
 
         tools.add(fnTool("search_items",
-                "按中文名、英文名或注册ID模糊搜索 GTNH 可合成物品与库存物品（如“砖高炉”“耐火砖块”“铁板”），返回精确的 registryId、meta、库存数量和是否可合成。",
+                RtsI18n.zhEn("按中文名、英文名或注册ID模糊搜索 GTNH 可合成物品与库存物品（如“砖高炉”“耐火砖块”“铁板”），返回精确的 registryId、meta、库存数量和是否可合成。",
+                        "Fuzzy-search GTNH craftable and stocked items by display name or registry ID (e.g. 'Bricked Blast Furnace', 'Iron Plate'), returning exact registryId, meta, stock count, and craftability."),
                 paramsObj(
-                        prop("query", "string", "物品名称或关键词，如 '砖高炉'、'铁板'、'gt.blockmachines'"),
-                        prop("limit", "integer", "最多返回条数，默认 12，最大 30")
+                        prop("query", "string", RtsI18n.zhEn("物品名称或关键词，如 '砖高炉'、'铁板'、'gt.blockmachines'", "Item name or keyword, e.g. 'Bricked Blast Furnace', 'Iron Plate', 'gt.blockmachines'")),
+                        prop("limit", "integer", RtsI18n.zhEn("最多返回条数，默认 12，最大 30", "Max results to return (default 12, max 30)"))
                 ), "query"));
 
         tools.add(fnTool("get_stock",
-                "查询当前玩家背包、AE2无线终端及可读箱子中的物品库存（自动遵守箱子读取半径与黑/白/混合名单配置）。",
+                RtsI18n.zhEn("查询当前玩家背包、AE2无线终端及可读箱子中的物品库存（自动遵守箱子读取半径与黑/白/混合名单配置）。",
+                        "Query item stock across player inventory, AE2 wireless terminal, and readable chests (respecting storage radius and blacklist/whitelist/hybrid rules)."),
                 paramsObj(
-                        prop("query", "string", "可选筛选关键词，留空返回库存最多的前 N 项"),
-                        prop("limit", "integer", "最多返回条数，默认 20")
+                        prop("query", "string", RtsI18n.zhEn("可选筛选关键词，留空返回库存最多的前 N 项", "Optional filter keyword; leave empty to list top N stocked items")),
+                        prop("limit", "integer", RtsI18n.zhEn("最多返回条数，默认 20", "Max results to return (default 20)"))
                 )));
 
         tools.add(fnTool("scan_stations",
-                "扫描玩家周围已加载区块内的机器、工作台、箱子、抽屉与 AE2 终端，刷新站点列表。",
+                RtsI18n.zhEn("扫描玩家周围已加载区块内的机器、工作台、箱子、抽屉与 AE2 终端，刷新站点列表。",
+                        "Scan loaded chunks around the player for machines, crafting tables, chests, drawers, and AE2 terminals."),
                 paramsObj()));
 
         tools.add(fnTool("index_storages",
-                "让玩家自动走过去索引尚未缓存的附近箱子，并可选刷新 AE2 无线终端缓存。",
+                RtsI18n.zhEn("让玩家自动走过去索引尚未缓存的附近箱子，并可选刷新 AE2 无线终端缓存。",
+                        "Walk to unindexed nearby chests to cache their contents, optionally refreshing AE2 wireless terminal cache."),
                 paramsObj(
-                        prop("refreshWireless", "boolean", "是否同时刷新 AE2 无线终端库存缓存，默认 true")
+                        prop("refreshWireless", "boolean", RtsI18n.zhEn("是否同时刷新 AE2 无线终端库存缓存，默认 true", "Whether to also refresh AE2 wireless terminal stock cache (default true)"))
                 )));
 
         tools.add(fnTool("plan_craft",
-                "预览多阶段自动合成规划（不实际启动执行），检查是否材料/机器充足，以及会用到哪些步骤或缺少什么原料。",
+                RtsI18n.zhEn("预览多阶段自动合成规划（不实际启动执行），检查是否材料/机器充足，以及会用到哪些步骤或缺少什么原料。",
+                        "Preview a multi-stage crafting plan without starting execution, checking required steps and any missing materials/machines."),
                 paramsObj(
-                        prop("query", "string", "物品中文名或关键词（如 '砖高炉'），与 registryId 二选一"),
-                        prop("registryId", "string", "精确注册ID，如 'gregtech:gt.blockmachines'"),
-                        prop("meta", "integer", "物品 metadata/损伤值，默认 0"),
-                        prop("count", "integer", "目标合成数量，默认 1")
+                        prop("query", "string", RtsI18n.zhEn("物品名称或关键词，与 registryId 二选一", "Item name or keyword (alternative to registryId)")),
+                        prop("registryId", "string", RtsI18n.zhEn("精确注册ID，如 'gregtech:gt.blockmachines'", "Exact registry ID, e.g. 'gregtech:gt.blockmachines'")),
+                        prop("meta", "integer", RtsI18n.zhEn("物品 metadata/损伤值，默认 0", "Item metadata/damage value (default 0)")),
+                        prop("count", "integer", RtsI18n.zhEn("目标合成数量，默认 1", "Target craft count (default 1)"))
                 )));
 
         tools.add(fnTool("start_craft",
-                "启动合法的 GTNH-RTS 多阶段自动合成任务！可直接传 query（如 '砖高炉'）或精确 registryId+meta，模组将自动寻路取料、操作工作台/GT机器完成合成。",
+                RtsI18n.zhEn("启动合法的 GTNH-RTS 多阶段自动合成任务！可直接传 query 或精确 registryId+meta，模组将自动寻路取料、操作工作台/GT机器完成合成。",
+                        "Start a multi-stage GTNH-RTS crafting job by query or exact registryId+meta; automatically paths, fetches materials, and operates stations/GT machines."),
                 paramsObj(
-                        prop("query", "string", "物品中文名或关键词（如 '砖高炉'），与 registryId 二选一"),
-                        prop("registryId", "string", "精确注册ID，如 'gregtech:gt.blockmachines'"),
-                        prop("meta", "integer", "物品 metadata/损伤值，默认 0"),
-                        prop("count", "integer", "目标合成数量，默认 1")
+                        prop("query", "string", RtsI18n.zhEn("物品名称或关键词，与 registryId 二选一", "Item name or keyword (alternative to registryId)")),
+                        prop("registryId", "string", RtsI18n.zhEn("精确注册ID，如 'gregtech:gt.blockmachines'", "Exact registry ID, e.g. 'gregtech:gt.blockmachines'")),
+                        prop("meta", "integer", RtsI18n.zhEn("物品 metadata/损伤值，默认 0", "Item metadata/damage value (default 0)")),
+                        prop("count", "integer", RtsI18n.zhEn("目标合成数量，默认 1", "Target craft count (default 1)"))
                 )));
 
         tools.add(fnTool("fetch_item",
-                "从附近可读箱子/抽屉或 AE2 无线终端中取出指定数量的物品到玩家背包。",
+                RtsI18n.zhEn("从附近可读箱子/抽屉或 AE2 无线终端中取出指定数量的物品到玩家背包。",
+                        "Fetch a specified quantity of an item from nearby readable chests/drawers or AE2 wireless terminal into player inventory."),
                 paramsObj(
-                        prop("query", "string", "物品中文名或关键词，与 registryId 二选一"),
-                        prop("registryId", "string", "精确注册ID"),
-                        prop("meta", "integer", "物品 meta，默认 0"),
-                        prop("count", "integer", "取出数量，默认 1")
+                        prop("query", "string", RtsI18n.zhEn("物品名称或关键词，与 registryId 二选一", "Item name or keyword (alternative to registryId)")),
+                        prop("registryId", "string", RtsI18n.zhEn("精确注册ID", "Exact registry ID")),
+                        prop("meta", "integer", RtsI18n.zhEn("物品 meta，默认 0", "Item meta (default 0)")),
+                        prop("count", "integer", RtsI18n.zhEn("取出数量，默认 1", "Quantity to fetch (default 1)"))
                 )));
 
         tools.add(fnTool("deposit_surplus",
-                "将背包中多余物品整理存入有空位的普通箱子或 AE2 无线终端，保留核心工具与终端。",
+                RtsI18n.zhEn("将背包中多余物品整理存入有空位的普通箱子或 AE2 无线终端，保留核心工具与终端。",
+                        "Deposit surplus inventory items into nearby chests or AE2 wireless terminal while keeping essential tools and terminals."),
                 paramsObj(
-                        prop("targetFreeSlots", "integer", "希望腾出的背包空位数（4..34），默认 16")
+                        prop("targetFreeSlots", "integer", RtsI18n.zhEn("希望腾出的背包空位数（4..34），默认 16", "Desired free inventory slots (4..34, default 16)"))
                 )));
 
         tools.add(fnTool("place_projection",
-                "在指定世界坐标放置一个客户端 RTS 幽灵投影方块并自动建造（有 AE2 无线终端时自动零 GUI 直拉放置；若为 GT 多方块控制器还可自动调用全息投影仪从 AE2 建完整个多方块）。",
+                RtsI18n.zhEn("在指定世界坐标放置一个客户端 RTS 幽灵投影方块并自动建造（有 AE2 无线终端时自动零 GUI 直拉放置；若为 GT 多方块控制器还可自动调用全息投影仪从 AE2 建完整个多方块）。",
+                        "Place a client RTS ghost projection block at world coordinates and auto-build it (supports zero-GUI AE2 direct PickBlock and StructureLib hologram multiblock building)."),
                 paramsObj(
-                        prop("x", "integer", "目标 X 坐标"),
-                        prop("y", "integer", "目标 Y 坐标"),
-                        prop("z", "integer", "目标 Z 坐标"),
-                        prop("query", "string", "方块名称（如 '砖高炉'、'铁块'），与 registryId 二选一"),
-                        prop("registryId", "string", "精确注册ID"),
-                        prop("meta", "integer", "方块 meta，默认 0"),
-                        prop("facing", "string", "机器朝向：NORTH / SOUTH / EAST / WEST，默认 NORTH")
+                        prop("x", "integer", RtsI18n.zhEn("目标 X 坐标", "Target X coordinate")),
+                        prop("y", "integer", RtsI18n.zhEn("目标 Y 坐标", "Target Y coordinate")),
+                        prop("z", "integer", RtsI18n.zhEn("目标 Z 坐标", "Target Z coordinate")),
+                        prop("query", "string", RtsI18n.zhEn("方块名称，与 registryId 二选一", "Block name (alternative to registryId)")),
+                        prop("registryId", "string", RtsI18n.zhEn("精确注册ID", "Exact registry ID")),
+                        prop("meta", "integer", RtsI18n.zhEn("方块 meta，默认 0", "Block meta (default 0)")),
+                        prop("facing", "string", RtsI18n.zhEn("机器朝向：NORTH / SOUTH / EAST / WEST，默认 NORTH", "Facing direction: NORTH / SOUTH / EAST / WEST (default NORTH)"))
                 ), "x", "y", "z"));
 
         tools.add(fnTool("structurelib_autobuild",
-                "对已放置在世界中的 GT 多方块控制器自动调用 GTNH 全息投影仪 + AE2 无线终端完成整个多方块自动建造。",
+                RtsI18n.zhEn("对已放置在世界中的 GT 多方块控制器自动调用 GTNH 全息投影仪 + AE2 无线终端完成整个多方块自动建造。",
+                        "Auto-build a placed GT multiblock controller using the GTNH StructureLib Hologram Projector + AE2 wireless terminal."),
                 paramsObj(
-                        prop("x", "integer", "控制器 X 坐标"),
-                        prop("y", "integer", "控制器 Y 坐标"),
-                        prop("z", "integer", "控制器 Z 坐标"),
-                        prop("maxClicks", "integer", "最多自动 Shift+右键轮数，默认 40")
+                        prop("x", "integer", RtsI18n.zhEn("控制器 X 坐标", "Controller X coordinate")),
+                        prop("y", "integer", RtsI18n.zhEn("控制器 Y 坐标", "Controller Y coordinate")),
+                        prop("z", "integer", RtsI18n.zhEn("控制器 Z 坐标", "Controller Z coordinate")),
+                        prop("maxClicks", "integer", RtsI18n.zhEn("最多自动 Shift+右键轮数，默认 40", "Max Shift+Right-Click cycles (default 40)"))
                 ), "x", "y", "z"));
 
         tools.add(fnTool("demolish_blocks",
-                "将单个方块或 3D 区域加入安全拆除队列（自动用 GTNH WailaHarvestability 匹配 1x1 正确工具和等级、防超高速工具误拆周围方块、自上而下拆除）。",
+                RtsI18n.zhEn("将单个方块或 3D 区域加入安全拆除队列（自动用 GTNH WailaHarvestability 匹配 1x1 正确工具和等级、防超高速工具误拆周围方块、自上而下拆除）。",
+                        "Add a single block or 3D box to the surgical 1x1 demolition queue (WailaHarvestability tool/level matching, AoE exclusion, top-down order)."),
                 paramsObj(
-                        prop("x1", "integer", "起点 X"),
-                        prop("y1", "integer", "起点 Y"),
-                        prop("z1", "integer", "起点 Z"),
-                        prop("x2", "integer", "可选终点 X（省略则只拆单个方块）"),
-                        prop("y2", "integer", "可选终点 Y"),
-                        prop("z2", "integer", "可选终点 Z")
+                        prop("x1", "integer", RtsI18n.zhEn("起点 X", "Start X")),
+                        prop("y1", "integer", RtsI18n.zhEn("起点 Y", "Start Y")),
+                        prop("z1", "integer", RtsI18n.zhEn("起点 Z", "Start Z")),
+                        prop("x2", "integer", RtsI18n.zhEn("可选终点 X（省略则只拆单个方块）", "Optional end X (omit for single block)")),
+                        prop("y2", "integer", RtsI18n.zhEn("可选终点 Y", "Optional end Y")),
+                        prop("z2", "integer", RtsI18n.zhEn("可选终点 Z", "Optional end Z"))
                 ), "x1", "y1", "z1"));
 
         tools.add(fnTool("configure_storage",
-                "动态调整可读箱子范围与过滤模式（BLACKLIST 黑名单 / WHITELIST 白名单 / HYBRID 混合模式），支持增删单个箱子坐标或3D区域，立即生效并持久化。",
+                RtsI18n.zhEn("动态调整可读箱子范围与过滤模式（BLACKLIST 黑名单 / WHITELIST 白名单 / HYBRID 混合模式），支持增删单个箱子坐标或3D区域，立即生效并持久化。",
+                        "Configure readable storage scan range and filter mode (BLACKLIST / WHITELIST / HYBRID), adding/clearing positions or 3D regions."),
                 paramsObj(
-                        prop("mode", "string", "可选模式：BLACKLIST / WHITELIST / HYBRID"),
-                        prop("radius", "integer", "可选水平/球形读取半径（4..256）"),
-                        prop("verticalRadius", "integer", "可选垂直高度半径（0=球形，4..128=圆柱限高）"),
-                        prop("whitelistRespectsRange", "boolean", "可选：白名单是否受范围限制"),
-                        prop("hybridIncludeInRange", "boolean", "可选：混合模式策略（false=白名单大区+黑名单抠洞，true=范围内非黑名单+范围外白名单）"),
-                        prop("allowAe2InWhitelist", "boolean", "可选：白名单模式下是否允许 AE2 无线终端"),
-                        prop("addWhitelistPos", "string", "可选：加入白名单的单个箱子坐标 'x,y,z'"),
-                        prop("addBlacklistPos", "string", "可选：加入黑名单的单个箱子坐标 'x,y,z'"),
-                        prop("addWhitelistRegion", "string", "可选：加入白名单的3D区域 'x1,y1,z1,x2,y2,z2'"),
-                        prop("addBlacklistRegion", "string", "可选：加入黑名单的3D区域 'x1,y1,z1,x2,y2,z2'"),
-                        prop("clearWhitelist", "boolean", "可选：是否清空白名单"),
-                        prop("clearBlacklist", "boolean", "可选：是否清空存储黑名单")
+                        prop("mode", "string", RtsI18n.zhEn("可选模式：BLACKLIST / WHITELIST / HYBRID", "Optional mode: BLACKLIST / WHITELIST / HYBRID")),
+                        prop("radius", "integer", RtsI18n.zhEn("可选水平/球形读取半径（4..256）", "Optional horizontal/spherical scan radius (4..256)")),
+                        prop("verticalRadius", "integer", RtsI18n.zhEn("可选垂直高度半径（0=球形，4..128=圆柱限高）", "Optional vertical radius (0=sphere, 4..128=cylinder)")),
+                        prop("whitelistRespectsRange", "boolean", RtsI18n.zhEn("可选：白名单是否受范围限制", "Optional: whether whitelist respects range")),
+                        prop("hybridIncludeInRange", "boolean", RtsI18n.zhEn("可选：混合模式策略（false=白名单大区+黑名单抠洞，true=范围内非黑名单+范围外白名单）", "Optional: hybrid mode policy (false=whitelist minus blacklist, true=in-range non-blacklist plus out-of-range whitelist)")),
+                        prop("allowAe2InWhitelist", "boolean", RtsI18n.zhEn("可选：白名单模式下是否允许 AE2 无线终端", "Optional: allow AE2 wireless terminal in whitelist mode")),
+                        prop("addWhitelistPos", "string", RtsI18n.zhEn("可选：加入白名单的单个箱子坐标 'x,y,z'", "Optional: single chest position 'x,y,z' to whitelist")),
+                        prop("addBlacklistPos", "string", RtsI18n.zhEn("可选：加入黑名单的单个箱子坐标 'x,y,z'", "Optional: single chest position 'x,y,z' to blacklist")),
+                        prop("addWhitelistRegion", "string", RtsI18n.zhEn("可选：加入白名单的3D区域 'x1,y1,z1,x2,y2,z2'", "Optional: 3D region 'x1,y1,z1,x2,y2,z2' to whitelist")),
+                        prop("addBlacklistRegion", "string", RtsI18n.zhEn("可选：加入黑名单的3D区域 'x1,y1,z1,x2,y2,z2'", "Optional: 3D region 'x1,y1,z1,x2,y2,z2' to blacklist")),
+                        prop("clearWhitelist", "boolean", RtsI18n.zhEn("可选：是否清空白名单", "Optional: clear storage whitelist")),
+                        prop("clearBlacklist", "boolean", RtsI18n.zhEn("可选：是否清空存储黑名单", "Optional: clear storage blacklist"))
                 )));
 
         tools.add(fnTool("manage_passive_blacklist",
-                "管理被动产线保护黑名单（防止自动化误碰专用产线机器/仓室/箱子）。",
+                RtsI18n.zhEn("管理被动产线保护黑名单（防止自动化误碰专用产线机器/仓室/箱子）。",
+                        "Manage passive production-line protection blacklist (prevents automation from touching dedicated line machines/hatches/chests)."),
                 paramsObj(
-                        prop("action", "string", "操作：list / add_block / remove_block / add_region / clear_regions"),
-                        prop("x", "integer", "单格坐标 X（或区域起点 X1）"),
-                        prop("y", "integer", "单格坐标 Y（或区域起点 Y1）"),
-                        prop("z", "integer", "单格坐标 Z（或区域起点 Z1）"),
-                        prop("x2", "integer", "区域终点 X2（仅 add_region）"),
-                        prop("y2", "integer", "区域终点 Y2（仅 add_region）"),
-                        prop("z2", "integer", "区域终点 Z2（仅 add_region）"),
-                        prop("label", "string", "可选区域名称")
+                        prop("action", "string", RtsI18n.zhEn("操作：list / add_block / remove_block / add_region / clear_regions", "Action: list / add_block / remove_block / add_region / clear_regions")),
+                        prop("x", "integer", RtsI18n.zhEn("单格坐标 X（或区域起点 X1）", "Block X (or region start X1)")),
+                        prop("y", "integer", RtsI18n.zhEn("单格坐标 Y（或区域起点 Y1）", "Block Y (or region start Y1)")),
+                        prop("z", "integer", RtsI18n.zhEn("单格坐标 Z（或区域起点 Z1）", "Block Z (or region start Z1)")),
+                        prop("x2", "integer", RtsI18n.zhEn("区域终点 X2（仅 add_region）", "Region end X2 (add_region only)")),
+                        prop("y2", "integer", RtsI18n.zhEn("区域终点 Y2（仅 add_region）", "Region end Y2 (add_region only)")),
+                        prop("z2", "integer", RtsI18n.zhEn("区域终点 Z2（仅 add_region）", "Region end Z2 (add_region only)")),
+                        prop("label", "string", RtsI18n.zhEn("可选区域名称", "Optional region label"))
                 ), "action"));
 
         tools.add(fnTool("resume_interrupted_job",
-                "恢复上次中断的自动合成任务（自动先收割运行中机器的产物，重新盘点库存并续作剩余缺口）。",
+                RtsI18n.zhEn("恢复上次中断的自动合成任务（自动先收割运行中机器的产物，重新盘点库存并续作剩余缺口）。",
+                        "Resume the last interrupted crafting job (collects running machine outputs, re-inventories stock, and crafts remaining deficits)."),
                 paramsObj()));
 
         tools.add(fnTool("cleanup_machine",
-                "清理指定坐标机器内的残留物品与流体（保留编程电路）。",
+                RtsI18n.zhEn("清理指定坐标机器内的残留物品与流体（保留编程电路）。",
+                        "Clean residual items and fluids from a machine at the given coordinates (preserving programmed circuits)."),
                 paramsObj(
-                        prop("x", "integer", "机器 X 坐标"),
-                        prop("y", "integer", "机器 Y 坐标"),
-                        prop("z", "integer", "机器 Z 坐标")
+                        prop("x", "integer", RtsI18n.zhEn("机器 X 坐标", "Machine X coordinate")),
+                        prop("y", "integer", RtsI18n.zhEn("机器 Y 坐标", "Machine Y coordinate")),
+                        prop("z", "integer", RtsI18n.zhEn("机器 Z 坐标", "Machine Z coordinate"))
                 ), "x", "y", "z"));
 
         tools.add(fnTool("crops_preview_mutation",
-                "预览 CropsNH 作物多步杂交/突变培育路径、所需亲本、双层土壤/下方方块(y-1/y-2)定向狙击方案。",
+                RtsI18n.zhEn("预览 CropsNH 作物多步杂交/突变培育路径、所需亲本、双层土壤/下方方块(y-1/y-2)定向狙击方案。",
+                        "Preview CropsNH multi-step crop mutation path, required parents, and dual-layer soil/under-block (y-1/y-2) snipe plan."),
                 paramsObj(
-                        prop("targetCrop", "string", "目标作物 ID 或名称，如 'ferrofern'、'malaxia'、'stickreed'、'ferru'"),
-                        prop("zoneId", "string", "可选已保存农田区 ID")
+                        prop("targetCrop", "string", RtsI18n.zhEn("目标作物 ID 或名称，如 'ferrofern'、'malaxia'、'stickreed'", "Target crop ID or name, e.g. 'ferrofern', 'malaxia', 'stickreed'")),
+                        prop("zoneId", "string", RtsI18n.zhEn("可选已保存农田区 ID", "Optional saved farm zone ID"))
                 ), "targetCrop"));
 
         tools.add(fnTool("crops_control",
-                "控制 CropsNH 自动农田建设、确定杂交、杂交池双层定向突变培育与自动提属性（Gr/Ga/Re）。",
+                RtsI18n.zhEn("控制 CropsNH 自动农田建设、确定杂交、杂交池双层定向突变培育与自动提属性（Gr/Ga/Re）。",
+                        "Control CropsNH auto-farm building, targeted dual-layer cross-breeding mutation, and stat leveling (Gr/Ga/Re)."),
                 paramsObj(
-                        prop("action", "string", "操作：status / stop / list_zones / start_mutate / start_stat / start_zone_mutate / start_zone_stat"),
-                        prop("targetCrop", "string", "目标作物 ID 或名称（如 'ferrofern'、'malaxia'）"),
-                        prop("zoneId", "string", "农田区 ID（用于 start_zone_mutate / start_zone_stat，留空自动生成）"),
-                        prop("x1", "integer", "划定农田区起点 X1（>=3x3）"),
-                        prop("z1", "integer", "划定农田区起点 Z1"),
-                        prop("x2", "integer", "划定农田区终点 X2"),
-                        prop("z2", "integer", "划定农田区终点 Z2"),
-                        prop("y", "integer", "作物架所在高度 Y（耕地与水在 y-1，环境块在 y-2）"),
-                        prop("alsoStatLevelAfter", "boolean", "突变出目标作物后是否自动继续提属性，默认 false"),
-                        prop("maxGr", "integer", "提属性目标 Growth 上限（1..23），默认 21"),
-                        prop("maxGa", "integer", "提属性目标 Gain 上限（1..31），默认 31"),
-                        prop("maxRe", "integer", "提属性目标 Resistance 上限（0..31），默认 0")
+                        prop("action", "string", RtsI18n.zhEn("操作：status / stop / list_zones / start_mutate / start_stat / start_zone_mutate / start_zone_stat", "Action: status / stop / list_zones / start_mutate / start_stat / start_zone_mutate / start_zone_stat")),
+                        prop("targetCrop", "string", RtsI18n.zhEn("目标作物 ID 或名称（如 'ferrofern'、'malaxia'）", "Target crop ID or name (e.g. 'ferrofern', 'malaxia')")),
+                        prop("zoneId", "string", RtsI18n.zhEn("农田区 ID（用于 start_zone_mutate / start_zone_stat，留空自动生成）", "Farm zone ID (for start_zone_mutate / start_zone_stat)")),
+                        prop("x1", "integer", RtsI18n.zhEn("划定农田区起点 X1（>=3x3）", "Farm zone start X1 (>=3x3)")),
+                        prop("z1", "integer", RtsI18n.zhEn("划定农田区起点 Z1", "Farm zone start Z1")),
+                        prop("x2", "integer", RtsI18n.zhEn("划定农田区终点 X2", "Farm zone end X2")),
+                        prop("z2", "integer", RtsI18n.zhEn("划定农田区终点 Z2", "Farm zone end Z2")),
+                        prop("y", "integer", RtsI18n.zhEn("作物架所在高度 Y（耕地与水在 y-1，环境块在 y-2）", "Crop stick Y level (farmland/water at y-1, under-block at y-2)")),
+                        prop("alsoStatLevelAfter", "boolean", RtsI18n.zhEn("突变出目标作物后是否自动继续提属性，默认 false", "Automatically stat-level after mutating target crop (default false)")),
+                        prop("maxGr", "integer", RtsI18n.zhEn("提属性目标 Growth 上限（1..23），默认 21", "Target max Growth stat (1..23, default 21)")),
+                        prop("maxGa", "integer", RtsI18n.zhEn("提属性目标 Gain 上限（1..31），默认 31", "Target max Gain stat (1..31, default 31)")),
+                        prop("maxRe", "integer", RtsI18n.zhEn("提属性目标 Resistance 上限（0..31），默认 0", "Target max Resistance stat (0..31, default 0)"))
                 ), "action"));
 
         tools.add(fnTool("bees_control",
-                "控制林业/基因工程（Forestry/Gendustry）自动养蜂育种（自动遍历蜂箱、配对公主蜂与雄蜂并推进多代突变）。",
+                RtsI18n.zhEn("控制林业/基因工程（Forestry/Gendustry）自动养蜂育种（自动遍历蜂箱、配对公主蜂与雄蜂并推进多代突变）。",
+                        "Control Forestry/Gendustry automated bee breeding across nearby apiaries."),
                 paramsObj(
-                        prop("action", "string", "操作：start / status / stop"),
-                        prop("targetSpecies", "string", "目标蜂种名称（仅 start 时必填，如 'Imperial'、'Industrious'）")
+                        prop("action", "string", RtsI18n.zhEn("操作：start / status / stop", "Action: start / status / stop")),
+                        prop("targetSpecies", "string", RtsI18n.zhEn("目标蜂种名称（仅 start 时必填，如 'Imperial'、'Industrious'）", "Target bee species name (required for start, e.g. 'Imperial', 'Industrious')"))
                 ), "action"));
 
         tools.add(fnTool("tc4_solve_research",
-                "自动求解当前已打开的神秘时代4（Thaumcraft 4）研究台笔记并按安全节拍自动合成与摆放要素。",
+                RtsI18n.zhEn("自动求解当前已打开的神秘时代4（Thaumcraft 4）研究台笔记并按安全节拍自动合成与摆放要素。",
+                        "Automatically solve the currently open Thaumcraft 4 Research Table note and place aspects."),
                 paramsObj()));
 
         tools.add(fnTool("oresim_find_veins",
-                "使用当前存档种子预测附近最近的 GTNH 矿脉（支持按矿脉名/矿物名中英文筛选）。",
+                RtsI18n.zhEn("使用当前存档种子预测附近最近的 GTNH 矿脉（支持按矿脉名/矿物名中英文筛选）。",
+                        "Predict nearest GTNH ore veins using the configured world seed (filterable by vein/ore name)."),
                 paramsObj(
-                        prop("query", "string", "矿脉或矿物关键词（如 'iron'、'cassiterite'、'tetrahedrite'、'铁'，留空列出最近矿脉）"),
-                        prop("radiusChunks", "integer", "搜索区块半径（4..64），默认 24"),
-                        prop("maxResults", "integer", "最多返回条数（1..20），默认 10")
+                        prop("query", "string", RtsI18n.zhEn("矿脉或矿物关键词（如 'iron'、'cassiterite'、'tetrahedrite'，留空列出最近矿脉）", "Vein or ore keyword (e.g. 'iron', 'cassiterite', 'tetrahedrite'; empty for all)")),
+                        prop("radiusChunks", "integer", RtsI18n.zhEn("搜索区块半径（4..64），默认 24", "Search radius in chunks (4..64, default 24)")),
+                        prop("maxResults", "integer", RtsI18n.zhEn("最多返回条数（1..20），默认 10", "Max results to return (1..20, default 10)"))
                 )));
 
         tools.add(fnTool("oresim_find_oil",
-                "使用当前存档种子预测附近最近的 GTNH 地下原油/天然气田。",
+                RtsI18n.zhEn("使用当前存档种子预测附近最近的 GTNH 地下原油/天然气田。",
+                        "Predict nearest GTNH underground oil and natural gas fields using the configured world seed."),
                 paramsObj(
-                        prop("query", "string", "可选流体关键词（如 'oil'、'gas'），留空列出全部附近油田"),
-                        prop("radiusRegions", "integer", "搜索区域半径（1..8），默认 3"),
-                        prop("maxResults", "integer", "最多返回条数（1..16），默认 8")
+                        prop("query", "string", RtsI18n.zhEn("可选流体关键词（如 'oil'、'gas'），留空列出全部附近油田", "Optional fluid keyword (e.g. 'oil', 'gas'; empty for all)")),
+                        prop("radiusRegions", "integer", RtsI18n.zhEn("搜索区域半径（1..8），默认 3", "Search radius in regions (1..8, default 3)")),
+                        prop("maxResults", "integer", RtsI18n.zhEn("最多返回条数（1..16），默认 8", "Max results to return (1..16, default 8)"))
                 )));
 
         tools.add(fnTool("oresim_mine_vein",
-                "启动或停止基于种子引导的 Baritone 自动挖矿（自动定位最近匹配矿脉并挖掘回收集矿）。",
+                RtsI18n.zhEn("启动或停止基于种子引导的 Baritone 自动挖矿（自动定位最近匹配矿脉并挖掘回收集矿）。",
+                        "Start or stop seed-guided Baritone auto-mining on the nearest matching ore vein."),
                 paramsObj(
-                        prop("action", "string", "操作：start / status / stop"),
-                        prop("query", "string", "要挖掘的矿脉/矿物关键词（start 时必填）"),
-                        prop("radiusChunks", "integer", "搜索区块半径（4..64），默认 24")
+                        prop("action", "string", RtsI18n.zhEn("操作：start / status / stop", "Action: start / status / stop")),
+                        prop("query", "string", RtsI18n.zhEn("要挖掘的矿脉/矿物关键词（start 时必填）", "Vein or ore keyword to mine (required for start)")),
+                        prop("radiusChunks", "integer", RtsI18n.zhEn("搜索区块半径（4..64），默认 24", "Search radius in chunks (4..64, default 24)"))
                 ), "action"));
 
         tools.add(fnTool("list_production_lines",
-                "列出已配置的黑盒产线、被动产线与单机显式 I/O 代理产线及其启用状态。",
+                RtsI18n.zhEn("列出已配置的黑盒产线、被动产线与单机显式 I/O 代理产线及其启用状态。",
+                        "List configured Black-Box, Passive, and Single-Machine Proxy production lines and their status."),
                 paramsObj()));
 
         tools.add(fnTool("walk_to",
-                "使用 Baritone 自动寻路安全走到指定坐标附近。",
+                RtsI18n.zhEn("使用 Baritone 自动寻路安全走到指定坐标附近。",
+                        "Navigate safely to the given coordinates using Baritone pathfinding."),
                 paramsObj(
-                        prop("x", "integer", "目标 X"),
-                        prop("y", "integer", "目标 Y"),
-                        prop("z", "integer", "目标 Z"),
-                        prop("range", "integer", "到达容差格数（0..4），默认 1")
+                        prop("x", "integer", RtsI18n.zhEn("目标 X", "Target X")),
+                        prop("y", "integer", RtsI18n.zhEn("目标 Y", "Target Y")),
+                        prop("z", "integer", RtsI18n.zhEn("目标 Z", "Target Z")),
+                        prop("range", "integer", RtsI18n.zhEn("到达容差格数（0..4），默认 1", "Arrival tolerance in blocks (0..4, default 1)"))
                 ), "x", "y", "z"));
 
         tools.add(fnTool("stop_all",
-                "立即停止当前所有自动合成、投影建造、拆除、农田与寻路任务。",
+                RtsI18n.zhEn("立即停止当前所有自动合成、投影建造、拆除、农田与寻路任务。",
+                        "Immediately stop all active crafting, projection building, demolition, farm, and pathfinding tasks."),
                 paramsObj()));
 
         return tools;

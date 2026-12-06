@@ -1,6 +1,7 @@
 package com.gtnhrts.lines;
 
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.RecipeStep;
 
@@ -253,11 +254,14 @@ public final class VirtualMachineShadow {
     public String getStatusSummary() {
         QueuedBatch head = inputQueue.peekFirst();
         if (head == null) {
-            return String.format(Locale.ROOT, "空闲 (速度 %.1fx, 预估库存 %d 种)", speedFactor, predictedOutputs.size());
+            return String.format(Locale.ROOT,
+                    RtsI18n.zhEn("空闲 (速度 %.1fx, 预估库存 %d 种)", "Idle (speed %.1fx, est. stock %d type(s))"),
+                    speedFactor, predictedOutputs.size());
         }
         int pct = (int) Math.round(getCurrentBatchProgressRatio() * 100.0D);
-        return String.format(Locale.ROOT, "%s %s %d%% (余%d批, %.1fx)",
-                lastObservedActive ? "运行中" : "暂停",
+        return String.format(Locale.ROOT,
+                RtsI18n.zhEn("%s %s %d%% (余%d批, %.1fx)", "%s %s %d%% (%d batch(es) left, %.1fx)"),
+                lastObservedActive ? RtsI18n.zhEn("运行中", "Running") : RtsI18n.zhEn("暂停", "Paused"),
                 head.primaryOutput.displayName, pct, getQueuedBatchCount(), speedFactor);
     }
 

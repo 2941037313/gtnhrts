@@ -192,7 +192,7 @@ public final class ActiveMachineRun {
             if (neededRem > 0) {
                 int inTank = GtMachineInspector.getSingleblockOutputFluidAmount(
                         mc.theWorld, assignedStation.pos, stage.recipe.primaryOutput.getFluidName());
-                if (inTank >= neededRem) {
+                if (inTank >= neededRem || (stage.recipe.primaryOutputSlotIndex >= 0 && inTank >= 64000)) {
                     return true;
                 }
             }
@@ -237,7 +237,7 @@ public final class ActiveMachineRun {
             if (stage.recipe.primaryOutput.isFluid()) {
                 int inTank = GtMachineInspector.getSingleblockOutputFluidAmount(
                         mc.theWorld, assignedStation.pos, stage.recipe.primaryOutput.getFluidName());
-                return inTank >= neededRem;
+                return inTank >= neededRem || (stage.recipe.primaryOutputSlotIndex >= 0 && inTank >= 64000);
             }
             if (!stage.recipe.primaryOutput.isSmelteryFluid()) {
                 int inOut = GtMachineInspector.getSingleblockOutputItemCount(

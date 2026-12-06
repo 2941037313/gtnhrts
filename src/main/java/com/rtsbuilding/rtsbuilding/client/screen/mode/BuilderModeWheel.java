@@ -1,6 +1,7 @@
 package com.rtsbuilding.rtsbuilding.client.screen.mode;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.nei.NeiBridge;
 import com.gtnhrts.projection.ProjectionManager;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
@@ -153,8 +154,9 @@ public final class BuilderModeWheel {
 
                 // 4. Unified TRM-UI Status + Hint Pill (auto-flips above wheel if near bottom dock!)
                 BuilderMode shownMode = hovered == null ? currentMode : hovered;
-                String title = tr(modeTranslationKey(shownMode));
-                String hint = "松开 Alt 或左键确认 · 右键取消";
+                String title = modeTitle(shownMode);
+                String hint = RtsI18n.zhEn("松开 Alt 或左键确认 · 右键取消",
+                        "Release Alt or L-Click confirm · R-Click cancel");
                 drawUnifiedInfoPill(vcx, vcy, vDist, baseNodeR * 1.12, vw, vh, title, hint, pal);
             } finally {
                 LiquidGlassRenderer.popAlpha();
@@ -279,10 +281,26 @@ public final class BuilderModeWheel {
     }
 
     private static String modeShortTag(BuilderMode mode, boolean autoBuildOn) {
-        if (mode == BuilderMode.LINK_STORAGE) return "框选";
-        if (mode == BuilderMode.FUNNEL) return autoBuildOn ? "自建开" : "自建停";
-        if (mode == BuilderMode.ROTATE) return "旋转";
-        return "放置";
+        if (mode == BuilderMode.LINK_STORAGE) return RtsI18n.zhEn("框选", "Box");
+        if (mode == BuilderMode.FUNNEL) return autoBuildOn ? RtsI18n.zhEn("自建开", "Auto ON") : RtsI18n.zhEn("自建停", "Auto OFF");
+        if (mode == BuilderMode.ROTATE) return RtsI18n.zhEn("旋转", "Rotate");
+        return RtsI18n.zhEn("放置", "Place");
+    }
+
+    private static String modeTitle(BuilderMode mode) {
+        String key = modeTranslationKey(mode);
+        if (mode == BuilderMode.LINK_STORAGE) {
+            return RtsI18n.tr(key, RtsI18n.zhEn("框选区域铺设", "Box Area Build"));
+        }
+        if (mode == BuilderMode.FUNNEL) {
+            return ProjectionManager.get().isAutoBuildEnabled()
+                    ? RtsI18n.tr(key, RtsI18n.zhEn("暂停自动建造", "Pause Auto-Build"))
+                    : RtsI18n.tr(key, RtsI18n.zhEn("开启自动建造", "Resume Auto-Build"));
+        }
+        if (mode == BuilderMode.ROTATE) {
+            return RtsI18n.tr(key, RtsI18n.zhEn("旋转幽灵投影", "Rotate Projections"));
+        }
+        return RtsI18n.tr(key, RtsI18n.zhEn("放置幽灵投影", "Place Projections"));
     }
 
     private static String modeTranslationKey(BuilderMode mode) {

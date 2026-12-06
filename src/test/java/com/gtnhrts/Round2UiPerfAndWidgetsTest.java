@@ -521,10 +521,15 @@ class Round2UiPerfAndWidgetsTest {
         assertFalse(ImeFocusBridge.shouldSkipDuplicatePhysicalChar('a', 30, false, false),
                 "Legacy/headless mode without SDL text input must accept physical printable keys normally");
 
-        // 2. Adapted keyCode normalizer (RtsRawGuiInputAdapter encodes KEY_NONE as char + 256)
+        // 2. Adapted keyCode normalizer & lwjgl3ify 3.0.x (textInputDepth) / 3.1+ (isTextInputActive) sensor
         assertEquals(0, ImeFocusBridge.normalizePhysicalKeyCode(0));
         assertEquals(30, ImeFocusBridge.normalizePhysicalKeyCode(30));
         assertEquals(0, ImeFocusBridge.normalizePhysicalKeyCode('中' + 256));
+        assertTrue(ImeFocusBridge.resolveTextInputActive(Boolean.TRUE, null), "lwjgl3ify 3.1+ active method");
+        assertFalse(ImeFocusBridge.resolveTextInputActive(Boolean.FALSE, 2), "Explicit method result takes precedence");
+        assertTrue(ImeFocusBridge.resolveTextInputActive(null, 1), "GTNH 2.9.0 lwjgl3ify 3.0.x textInputDepth>0 fallback");
+        assertFalse(ImeFocusBridge.resolveTextInputActive(null, 0), "GTNH 2.9.0 lwjgl3ify 3.0.x textInputDepth==0 inactive");
+        assertFalse(ImeFocusBridge.resolveTextInputActive(null, null), "Legacy LWJGL2 / headless fallback inactive");
 
         // 3. End-to-end LiquidWidgets typing simulation under active SDL3 IME:
         //    physical 'a'(30) + SDL 'a'(0) + IME '高'(0) + IME '炉'(0) + physical 'b'(48) + SDL 'b'(0) -> "a高炉b"
@@ -556,12 +561,17 @@ class Round2UiPerfAndWidgetsTest {
         ui.releaseImeFocus();
         assertNull(ui.getFocusedInputId());
 
-        // 4. QuantityPicker input keeps IME disabled (numeric-only) so digits are never blocked by CJK IME
+        // 4. QuantityPicker & password inputs keep effective IME disabled so digits/tokens are never hijacked by CJK IME
         LiquidOverlays overlays = new LiquidOverlays();
         overlays.openQuantityPickerHeadless(ui, new ItemKey("minecraft:iron_ingot", 0), null);
         assertEquals("overlay_qty_input", ui.getFocusedInputId());
         LiquidWidgets.TextInput qty = ui.registerInput("overlay_qty_input", "1", "", 8);
         assertFalse(qty.imeEnabled, "Numeric QuantityPicker input must keep IME disabled");
+        assertFalse(qty.isEffectiveImeEnabled());
+
+        LiquidWidgets.TextInput apiKey = ui.registerInput("ai_key", "", "", 120);
+        apiKey.password = true;
+        assertFalse(apiKey.isEffectiveImeEnabled(), "Password inputs must automatically suppress OS CJK IME");
     }
 
     private static Map<String, String> parseLangFile(String relPath) throws Exception {

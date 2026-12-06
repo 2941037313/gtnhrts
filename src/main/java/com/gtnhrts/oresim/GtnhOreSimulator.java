@@ -145,7 +145,8 @@ public final class GtnhOreSimulator {
     /** Builds or returns the exact GT5u-filtered vein pool for {@code dimName}. */
     public static DimensionVeinPool getDimensionPool(World world, String dimName) {
         String key = dimName != null ? dimName : "Overworld";
-        DimensionVeinPool cached = POOL_CACHE.get(key);
+        String cacheKey = key + "@" + com.gtnhrts.client.RtsI18n.activeLanguageCode();
+        DimensionVeinPool cached = POOL_CACHE.get(cacheKey);
         if (cached != null) return cached;
 
         int chance = 80;
@@ -176,7 +177,7 @@ public final class GtnhOreSimulator {
         }
 
         DimensionVeinPool pool = new DimensionVeinPool(key, chance, respectsHeights, list, totalWeight);
-        DimensionVeinPool existing = POOL_CACHE.putIfAbsent(key, pool);
+        DimensionVeinPool existing = POOL_CACHE.putIfAbsent(cacheKey, pool);
         return existing != null ? existing : pool;
     }
 

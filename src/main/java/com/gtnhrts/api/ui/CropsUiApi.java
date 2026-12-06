@@ -1,6 +1,7 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.core.ClientWarmupManager;
 import com.gtnhrts.crops.CropsFarmZone;
 import com.gtnhrts.crops.CropsFarmZoneStore;
@@ -60,6 +61,7 @@ public final class CropsUiApi {
 
     private final Object catalogLock = new Object();
     private volatile List<CropCatalogEntry> cachedCatalog;
+    private volatile String cachedCatalogLang;
 
     private CropsUiApi() {}
 
@@ -68,7 +70,7 @@ public final class CropsUiApi {
     }
 
     public boolean isCatalogReady() {
-        return cachedCatalog != null;
+        return cachedCatalog != null && RtsI18n.activeLanguageCode().equals(cachedCatalogLang);
     }
 
     /**
@@ -76,10 +78,11 @@ public final class CropsUiApi {
      * (invoked by {@link ClientWarmupManager} on the background warmup worker).
      */
     public int warmCatalogSync() {
+        String lang = RtsI18n.activeLanguageCode();
         List<CropCatalogEntry> existing = cachedCatalog;
-        if (existing != null) return existing.size();
+        if (existing != null && lang.equals(cachedCatalogLang)) return existing.size();
         synchronized (catalogLock) {
-            if (cachedCatalog != null) return cachedCatalog.size();
+            if (cachedCatalog != null && lang.equals(cachedCatalogLang)) return cachedCatalog.size();
             long t0 = System.currentTimeMillis();
             List<CropsNhPlanner.CropMutationEdge> muts = getAllLiveMutations();
             Map<String, String> parentsByCrop = new HashMap<>();
@@ -100,12 +103,15 @@ public final class CropsUiApi {
                 merged.put(rec.id.toLowerCase(Locale.ROOT), new CropCatalogEntry(
                         rec.id, rec.displayName, rec.tier, rec.category, rec.soilHint, rec.subSoilHint, p));
             }
+            String mutCat = RtsI18n.zhEn("突变品种", "Mutation Crop");
+            String wetSoil = RtsI18n.zhEn("湿润耕地", "Hydrated Farmland");
+            String autoSub = RtsI18n.zhEn("按配方自动解析", "Auto-resolved by recipe");
             for (CropsNhPlanner.CropMutationEdge e : muts) {
                 if (e.outputCrop == null || e.outputCrop.isEmpty()) continue;
                 String k = e.outputCrop.toLowerCase(Locale.ROOT);
                 if (!merged.containsKey(k)) {
                     String p = e.parents != null ? String.join(" × ", e.parents) : "";
-                    merged.put(k, new CropCatalogEntry(e.outputCrop, e.outputCrop, 6, "突变品种", "湿润耕地", "按配方自动解析", p));
+                    merged.put(k, new CropCatalogEntry(e.outputCrop, e.outputCrop, 6, mutCat, wetSoil, autoSub, p));
                 }
             }
             List<CropCatalogEntry> out = new ArrayList<>(merged.values());
@@ -113,6 +119,7 @@ public final class CropsUiApi {
                     .thenComparing(c -> c.displayName.toLowerCase(Locale.ROOT)));
             List<CropCatalogEntry> unmod = Collections.unmodifiableList(out);
             cachedCatalog = unmod;
+            cachedCatalogLang = lang;
             ClientWarmupManager.logPerf("crops_catalog", System.currentTimeMillis() - t0, "crops=" + unmod.size());
             return unmod.size();
         }
@@ -158,23 +165,24 @@ public final class CropsUiApi {
      * Non-blocking UI mutation preview: returns cached summary in O(1) when fresh, or captures lightweight
      * client-thread plot/stock snapshots (&lt;0.2ms) and dispatches the pure read-only BFS + soil-snipe
      * computation onto {@link ClientWarmupManager#runWorldAsync(String, Runnable)} while returning a
-     * friendly loading placeholder ({@code "正在计算..."}).
+     * friendly loading placeholder ({@code "正在计算..."} / {@code "Calculating..."}).
      */
     public CropsNhAutoController.MutationPlanSummary previewMutation(String targetCrop, String optionalZoneId) {
         String normCrop = targetCrop != null ? targetCrop.trim() : "";
         if (normCrop.isEmpty()) return null;
         String normZone = optionalZoneId != null ? optionalZoneId.trim() : "";
-        final String key = normCrop.toLowerCase(Locale.ROOT) + "|" + normZone;
+        final String key = RtsI18n.activeLanguageCode() + "|" + normCrop.toLowerCase(Locale.ROOT) + "|" + normZone;
         long now = System.currentTimeMillis();
         CachedPreview cached = previewCache.get(key);
         if (cached != null && (now - cached.computedAtMs) < PREVIEW_CACHE_TTL_MS) {
             return cached.summary;
         }
+        String calcMsg = RtsI18n.zhEn("正在计算突变路径与双层土壤狙击槽…", "Calculating mutation path & dual-layer soil snipe slots...");
         final String taskKey = "crops:preview:" + key;
         if (cached == null && ClientWarmupManager.isTaskRunning(taskKey)) {
             return new CropsNhAutoController.MutationPlanSummary(
                     normCrop, false, false, Collections.emptyList(),
-                    Collections.emptySet(), Collections.emptyList(), "正在计算突变路径与双层土壤狙击槽…");
+                    Collections.emptySet(), Collections.emptyList(), calcMsg);
         }
         CropsFarmZone z = !normZone.isEmpty() ? CropsFarmZoneStore.get().getZone(normZone) : null;
         final CropsNhAutoController ctrl = CropsNhAutoController.get();
@@ -202,12 +210,12 @@ public final class CropsUiApi {
         }
         return new CropsNhAutoController.MutationPlanSummary(
                 inputs.canonicalTarget, false, false, Collections.emptyList(),
-                inputs.owned, Collections.emptyList(), "正在计算突变路径与双层土壤狙击槽…");
+                inputs.owned, Collections.emptyList(), calcMsg);
     }
 
     public UiActionResult startAutoMutation(String targetCrop) {
         if (targetCrop == null || targetCrop.trim().isEmpty()) {
-            return UiActionResult.fail("INVALID_ARG", "请填写目标作物名称或 ID。");
+            return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("请填写目标作物名称或 ID。", "Please enter a target crop name or ID."));
         }
         boolean ok = CropsNhAutoController.get().startAutoMutation(targetCrop.trim());
         String status = CropsNhAutoController.get().getStatusText();
@@ -216,7 +224,7 @@ public final class CropsUiApi {
 
     public UiActionResult startStatLeveling(String cropId, int maxGr, int maxGa, int maxRe) {
         if (cropId == null || cropId.trim().isEmpty()) {
-            return UiActionResult.fail("INVALID_ARG", "请填写目标作物名称或 ID。");
+            return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("请填写目标作物名称或 ID。", "Please enter a target crop name or ID."));
         }
         boolean ok = CropsNhAutoController.get().startStatLeveling(
                 cropId.trim(),
@@ -234,7 +242,7 @@ public final class CropsUiApi {
                                                   int maxGa,
                                                   int maxRe) {
         if (zone == null || !zone.isValid()) {
-            return UiActionResult.fail("INVALID_ZONE", "农田区域无效（至少 3x3 且 Y 在 3..250）。");
+            return UiActionResult.fail("INVALID_ZONE", RtsI18n.zhEn("农田区域无效（至少 3x3 且 Y 在 3..250）。", "Invalid farm zone (must be at least 3x3 with Y in 3..250)."));
         }
         boolean ok = CropsNhAutoController.get().startAutoMutationInZone(
                 zone, targetCrop, alsoStatLevelAfter,
@@ -251,7 +259,7 @@ public final class CropsUiApi {
                                                    int maxGa,
                                                    int maxRe) {
         if (zone == null || !zone.isValid()) {
-            return UiActionResult.fail("INVALID_ZONE", "农田区域无效（至少 3x3 且 Y 在 3..250）。");
+            return UiActionResult.fail("INVALID_ZONE", RtsI18n.zhEn("农田区域无效（至少 3x3 且 Y 在 3..250）。", "Invalid farm zone (must be at least 3x3 with Y in 3..250)."));
         }
         boolean ok = CropsNhAutoController.get().startAutoStatLevelInZone(
                 zone, cropId,
@@ -270,7 +278,7 @@ public final class CropsUiApi {
                                                 int maxRe) {
         CropsFarmZone z = CropsFarmZoneStore.get().getZone(zoneId);
         if (z == null) {
-            return UiActionResult.fail("ZONE_NOT_FOUND", "未找到农田区域: " + zoneId);
+            return UiActionResult.fail("ZONE_NOT_FOUND", RtsI18n.zhEn("未找到农田区域: ", "Farm zone not found: ") + zoneId);
         }
         return startAutoMutationInZone(z, targetCrop, alsoStatLevelAfter, maxGr, maxGa, maxRe);
     }
@@ -308,13 +316,13 @@ public final class CropsUiApi {
                 : id.trim();
         CropsFarmZone zone = new CropsFarmZone(zid, name, x1, z1, x2, z2, cropY, optionalUnderSoilBlock);
         if (!zone.isValid()) {
-            return UiActionResult.fail("INVALID_ZONE", "农田区域必须至少 3x3 且 Y 在 3..250 之间。");
+            return UiActionResult.fail("INVALID_ZONE", RtsI18n.zhEn("农田区域必须至少 3x3 且 Y 在 3..250 之间。", "Farm zone must be at least 3x3 with Y between 3 and 250."));
         }
         boolean ok = CropsFarmZoneStore.get().putZone(zone);
         if (ok) invalidatePreviewCache();
         return ok
-                ? UiActionResult.ok("已保存农田区域: " + zone.name + " (" + zone.widthX() + "x" + zone.lengthZ() + ")")
-                : UiActionResult.fail("SAVE_FAILED", "保存农田区域失败。");
+                ? UiActionResult.ok(RtsI18n.zhEn("已保存农田区域: ", "Saved farm zone: ") + zone.name + " (" + zone.widthX() + "x" + zone.lengthZ() + ")")
+                : UiActionResult.fail("SAVE_FAILED", RtsI18n.zhEn("保存农田区域失败。", "Failed to save farm zone."));
     }
 
     public boolean removeZone(String zoneId) {
@@ -356,10 +364,10 @@ public final class CropsUiApi {
      */
     public List<CropCatalogEntry> getAllRegisteredCrops() {
         List<CropCatalogEntry> cached = cachedCatalog;
-        if (cached != null) {
+        if (cached != null && RtsI18n.activeLanguageCode().equals(cachedCatalogLang)) {
             return cached;
         }
-        ClientWarmupManager.runAsync("warmup:crops", this::warmCatalogSync);
-        return Collections.emptyList();
+        ClientWarmupManager.runAsync("warmup:crops:" + RtsI18n.activeLanguageCode(), this::warmCatalogSync);
+        return cached != null ? cached : Collections.emptyList();
     }
 }

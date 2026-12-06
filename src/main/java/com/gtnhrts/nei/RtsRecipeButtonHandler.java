@@ -33,6 +33,8 @@ public final class RtsRecipeButtonHandler {
     public static final class ButtonPolicy {
         public static final String TOOLTIP_HINT_ZH =
                 "左键: 选数合成 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组";
+        public static final String TOOLTIP_HINT_EN =
+                "L-Click: Pick Qty | Shift+L: Craft 1 (1000L) | Ctrl+L: Craft Stack";
 
         private ButtonPolicy() {}
 
@@ -42,7 +44,12 @@ public final class RtsRecipeButtonHandler {
                     && mouseX < btnX + btnW && mouseY < btnY + btnH;
         }
 
-        public static int quickCraftCount(boolean shiftDown, boolean ctrlDown, int maxStackSize) {
+        public static int quickCraftCount(boolean shiftDown, boolean ctrlDown, int maxStackSize, boolean isFluid) {
+            if (isFluid) {
+                if (ctrlDown) return 16000;
+                if (shiftDown) return 1000;
+                return 0;
+            }
             if (ctrlDown) {
                 return maxStackSize > 1 ? maxStackSize : 64;
             }
@@ -52,8 +59,12 @@ public final class RtsRecipeButtonHandler {
             return 0;
         }
 
+        public static int quickCraftCount(boolean shiftDown, boolean ctrlDown, int maxStackSize) {
+            return quickCraftCount(shiftDown, ctrlDown, maxStackSize, false);
+        }
+
         public static int quickCraftCount(boolean shiftDown, boolean ctrlDown) {
-            return quickCraftCount(shiftDown, ctrlDown, 64);
+            return quickCraftCount(shiftDown, ctrlDown, 64, false);
         }
     }
 

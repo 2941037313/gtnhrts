@@ -653,8 +653,16 @@ public final class ItemKeyAdapter {
                 if (tic != null) return tic;
             }
             String reg = key.registryId;
+            String fluidSuffix = null;
             int hashIdx = reg.indexOf('#');
-            if (hashIdx > 0) reg = reg.substring(0, hashIdx);
+            if (hashIdx > 0) {
+                int flIdx = reg.indexOf("#fluid=", hashIdx);
+                if (flIdx >= 0) {
+                    int nextHash = reg.indexOf('#', flIdx + 7);
+                    fluidSuffix = nextHash > 0 ? reg.substring(flIdx + 7, nextHash) : reg.substring(flIdx + 7);
+                }
+                reg = reg.substring(0, hashIdx);
+            }
             Item item = GameData.getItemRegistry().getObject(reg);
             if (item == null && reg.startsWith("item:")) {
                 int id = Integer.parseInt(reg.substring(5));
@@ -662,7 +670,18 @@ public final class ItemKeyAdapter {
             }
             if (item == null) return null;
             int meta = key.meta == ItemKey.WILDCARD_META ? 0 : key.meta;
-            return new ItemStack(item, 1, meta);
+            ItemStack out = new ItemStack(item, 1, meta);
+            if (fluidSuffix != null && !fluidSuffix.isEmpty() && item instanceof IFluidContainerItem) {
+                try {
+                    IFluidContainerItem fc = (IFluidContainerItem) item;
+                    int cap = Math.max(1000, fc.getCapacity(out));
+                    Fluid fl = FluidRegistry.getFluid(fluidSuffix);
+                    if (fl != null) {
+                        fc.fill(out, new FluidStack(fl, cap), true);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            return out;
         } catch (Throwable ignored) {
             return null;
         }

@@ -1,6 +1,7 @@
 package com.rtsbuilding.rtsbuilding.client.screen.standalone;
 
 
+import com.gtnhrts.client.RtsI18n;
 import com.rtsbuilding.rtsbuilding.client.screen.blueprint.*;
 import com.rtsbuilding.rtsbuilding.uicore.guide.GuideUiContext;
 import com.rtsbuilding.rtsbuilding.client.service.MiningOperationService;
@@ -180,12 +181,14 @@ final class BuilderScreenModeSessionOwner {
             if (mode == BuilderMode.FUNNEL) {
                 // Bottom sector: toggle legit Auto-Build (Auto-Craft + Baritone placement)
                 boolean next = com.gtnhrts.projection.ProjectionManager.get().toggleAutoBuild();
-                screen.getBuilder3dHud().showToast(next ? "自动建造已开启" : "自动建造已暂停");
+                screen.getBuilder3dHud().showToast(
+                        next ? RtsI18n.zhEn("自动建造已开启", "Auto-Build enabled")
+                                : RtsI18n.zhEn("自动建造已暂停", "Auto-Build paused"));
                 return;
             }
             if (mode == BuilderMode.ROTATE) {
                 screen.controller.setMode(BuilderMode.ROTATE);
-                screen.getBuilder3dHud().showToast("当前模式：旋转投影");
+                screen.getBuilder3dHud().showToast(RtsI18n.zhEn("当前模式：旋转投影", "Mode: Rotate Projections"));
             } else {
                 screen.controller.setMode(BuilderMode.INTERACT);
                 screen.getBuilder3dHud().selectTool(com.gtnhrts.ui.screen.Builder3DHud.Tool.SINGLE);

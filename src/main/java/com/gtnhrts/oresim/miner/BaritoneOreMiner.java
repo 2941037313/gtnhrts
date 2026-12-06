@@ -226,6 +226,208 @@ public final class BaritoneOreMiner {
         }
     }
 
+    /**
+     * Pure-Java (Minecraft-import-free) surface-to-vein shaft descent &amp; water/ocean avoidance policy.
+     *
+     * <p>Solves:
+     * <ol>
+     *   <li>Surface wandering when vein Y is 30-60m below surface: steps down in 8-block staircase stages.</li>
+     *   <li>Veins beneath rivers/lakes/oceans: selects the nearest dry 3x3 shore column and descends to at least
+     *       5 blocks below the lowest nearby water block before tunneling horizontally under the seabed.</li>
+     * </ol>
+     */
+    public static final class ShaftEntryPolicy {
+        public static final int DESCENT_STAGE_DROP = 8;
+        public static final int SEABED_SAFETY_MARGIN = 5;
+
+        public interface TerrainProbe {
+            /** Returns true if column {@code (x, z)} is loaded in the client world. */
+            boolean isColumnLoaded(int x, int z);
+            /** Returns true if column {@code (x, z)} has any water or lava at or above {@code minCheckY}. */
+            boolean columnHasSurfaceLiquid(int x, int z, int minCheckY);
+            /** Returns standable dry surface feet Y at {@code (x, z)}, or {@code -1} if submerged/invalid. */
+            int findDrySurfaceFeetY(int x, int z);
+            /** Returns the lowest liquid block Y within {@code [minY..255]} at {@code (x, z)}, or {@code -1} if dry. */
+            int findLowestLiquidY(int x, int z, int minY);
+        }
+
+        private ShaftEntryPolicy() {}
+
+        /**
+         * Finds the nearest dry 3x3 land column around {@code (veinX, veinZ)} (biased toward {@code playerFeet})
+         * so the miner never swims into a lake/river/ocean to start digging downward.
+         */
+        public static BlockPos3 findDryShaftEntry(int veinX, int veinZ, int minCheckY,
+                                                  BlockPos3 playerFeet, TerrainProbe probe) {
+            if (probe == null || playerFeet == null) return null;
+            BlockPos3 best = null;
+            double bestScore = Double.MAX_VALUE;
+            for (int r = 0; r <= 44; r += 2) {
+                for (int dx = -r; dx <= r; dx += 2) {
+                    for (int dz = -r; dz <= r; dz += 2) {
+                        if (r > 0 && Math.abs(dx) != r && Math.abs(dz) != r) continue;
+                        int cx = veinX + dx;
+                        int cz = veinZ + dz;
+                        if (!isDry3x3Patch(cx, cz, minCheckY, probe)) continue;
+                        int surfY = probe.findDrySurfaceFeetY(cx, cz);
+                        if (surfY < 6) continue;
+                        double distVein = Math.hypot(cx - veinX, cz - veinZ);
+                        double distPlayer = Math.hypot(cx - playerFeet.x, cz - playerFeet.z);
+                        double score = distVein * 1.35D + distPlayer * 0.65D;
+                        if (score < bestScore) {
+                            bestScore = score;
+                            best = new BlockPos3(cx, surfY, cz);
+                        }
+                    }
+                }
+                if (best != null && r >= 4) {
+                    break;
+                }
+            }
+            return best;
+        }
+
+        private static boolean isDry3x3Patch(int cx, int cz, int minCheckY, TerrainProbe probe) {
+            for (int ox = -1; ox <= 1; ox++) {
+                for (int oz = -1; oz <= 1; oz++) {
+                    int x = cx + ox;
+                    int z = cz + oz;
+                    if (!probe.isColumnLoaded(x, z)) return false;
+                    if (probe.columnHasSurfaceLiquid(x, z, minCheckY)) return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * Computes safe horizontal approach Y for entering a vein, clamping at least {@link #SEABED_SAFETY_MARGIN}
+         * blocks below any water/lava body above the vein so tunneling never punctures a riverbed/seabed.
+         */
+        public static int computeSafeApproachY(int desiredVeinY, int lowestOverlyingLiquidY) {
+            int clamped = Math.max(6, Math.min(240, desiredVeinY));
+            if (lowestOverlyingLiquidY > 0) {
+                clamped = Math.min(clamped, Math.max(6, lowestOverlyingLiquidY - SEABED_SAFETY_MARGIN));
+            }
+            return clamped;
+        }
+
+        /**
+         * Computes the next intermediate vertical descent Y (at most {@link #DESCENT_STAGE_DROP} blocks below
+         * {@code currentFeetY}) so A* solves each rock staircase stage in milliseconds instead of timing out.
+         */
+        public static int computeNextDescentStepY(int currentFeetY, int targetApproachY) {
+            if (currentFeetY <= targetApproachY + DESCENT_STAGE_DROP) {
+                return targetApproachY;
+            }
+            return Math.max(targetApproachY, currentFeetY - DESCENT_STAGE_DROP);
+        }
+    }
+
+    /**
+     * Direction-agnostic vertical shaft descent goal: satisfied as soon as {@code py <= targetY} within
+     * {@code maxDrift} of {@code (anchorX, anchorZ)}, allowing A* to carve rock staircases in whichever
+     * dry cardinal direction avoids overlying ponds, caves, or gravel!
+     */
+    public static final class GoalDescendShaft implements Goal {
+        public final int targetY;
+        public final int anchorX;
+        public final int anchorZ;
+        public final int maxDrift;
+
+        public GoalDescendShaft(int targetY, int anchorX, int anchorZ, int maxDrift) {
+            this.targetY = targetY;
+            this.anchorX = anchorX;
+            this.anchorZ = anchorZ;
+            this.maxDrift = Math.max(8, maxDrift);
+        }
+
+        @Override
+        public boolean isInGoal(int x, int y, int z) {
+            return y <= targetY
+                    && Math.abs(x - anchorX) <= maxDrift
+                    && Math.abs(z - anchorZ) <= maxDrift;
+        }
+
+        @Override
+        public double heuristic(int x, int y, int z) {
+            int dy = Math.max(0, y - targetY);
+            int dx = Math.max(0, Math.abs(x - anchorX) - maxDrift);
+            int dz = Math.max(0, Math.abs(z - anchorZ) - maxDrift);
+            return dy * 4.8D + (dx + dz) * 3.5D;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof GoalDescendShaft)) return false;
+            GoalDescendShaft that = (GoalDescendShaft) o;
+            return targetY == that.targetY && anchorX == that.anchorX
+                    && anchorZ == that.anchorZ && maxDrift == that.maxDrift;
+        }
+
+        @Override
+        public int hashCode() {
+            return (31 * (31 * (31 * targetY + anchorX) + anchorZ) + maxDrift) ^ 0x51C39E11;
+        }
+
+        @Override
+        public String toString() {
+            return "GoalDescendShaft(y<=" + targetY + ",anchor=" + anchorX + "," + anchorZ + ")";
+        }
+    }
+
+    /**
+     * Direction-agnostic vertical shaft ascent goal: satisfied as soon as {@code py >= targetY} within
+     * {@code maxDrift} of {@code (anchorX, anchorZ)}, allowing A* to carve upward rock staircases when
+     * transitioning from a deep vein (e.g. Y=12) up to a shallower vein (e.g. Y=50).
+     */
+    public static final class GoalAscendShaft implements Goal {
+        public final int targetY;
+        public final int anchorX;
+        public final int anchorZ;
+        public final int maxDrift;
+
+        public GoalAscendShaft(int targetY, int anchorX, int anchorZ, int maxDrift) {
+            this.targetY = targetY;
+            this.anchorX = anchorX;
+            this.anchorZ = anchorZ;
+            this.maxDrift = Math.max(8, maxDrift);
+        }
+
+        @Override
+        public boolean isInGoal(int x, int y, int z) {
+            return y >= targetY
+                    && Math.abs(x - anchorX) <= maxDrift
+                    && Math.abs(z - anchorZ) <= maxDrift;
+        }
+
+        @Override
+        public double heuristic(int x, int y, int z) {
+            int dy = Math.max(0, targetY - y);
+            int dx = Math.max(0, Math.abs(x - anchorX) - maxDrift);
+            int dz = Math.max(0, Math.abs(z - anchorZ) - maxDrift);
+            return dy * 5.2D + (dx + dz) * 3.5D;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof GoalAscendShaft)) return false;
+            GoalAscendShaft that = (GoalAscendShaft) o;
+            return targetY == that.targetY && anchorX == that.anchorX
+                    && anchorZ == that.anchorZ && maxDrift == that.maxDrift;
+        }
+
+        @Override
+        public int hashCode() {
+            return (31 * (31 * (31 * targetY + anchorX) + anchorZ) + maxDrift) ^ 0x29A71B3D;
+        }
+
+        @Override
+        public String toString() {
+            return "GoalAscendShaft(y>=" + targetY + ",anchor=" + anchorX + "," + anchorZ + ")";
+        }
+    }
     private static final int MAX_COMPOSITE_TARGETS = 16;
     private static final int MAX_MINING_TICKS_PER_BLOCK = 240;
     private static final int MAX_DROP_COLLECT_TICKS = 45;
@@ -242,6 +444,12 @@ public final class BaritoneOreMiner {
     private BlockPos3 miningTarget;
     private BlockPos3 lastMinedPos;
     private BlockPos3 dropOriginPos;
+    private BlockPos3 activePrimaryTarget;
+    private BlockPos3 cachedDryShaftEntry;
+    private long cachedDryShaftVeinKey = Long.MIN_VALUE;
+    private BlockPos3 lastStallFeet;
+    private int stallTicks;
+    private int consecutivePathFailsOnTarget;
     private int miningTicks;
     private BlockPos3 dropTarget;
     private int dropCollectTicks;
@@ -296,6 +504,12 @@ public final class BaritoneOreMiner {
         this.miningTarget = null;
         this.lastMinedPos = null;
         this.dropOriginPos = null;
+        this.activePrimaryTarget = null;
+        this.cachedDryShaftEntry = null;
+        this.cachedDryShaftVeinKey = Long.MIN_VALUE;
+        this.lastStallFeet = null;
+        this.stallTicks = 0;
+        this.consecutivePathFailsOnTarget = 0;
         this.miningTicks = 0;
         this.dropTarget = null;
         this.dropCollectTicks = 0;
@@ -365,9 +579,12 @@ public final class BaritoneOreMiner {
 
         // 0. Item 8: Instant Lava Plugging & Anti-Lava-Burn Guard — ALWAYS runs before mining or stepping!
         if (LavaSafetyPlugger.tryInstantPlugNearbyLava(mc, BaritoneEngine.get().input())) {
-            statusText = RtsI18n.tr("gtnhrts.miner.plugging_lava", "秒填岩浆防烫伤中...");
+            statusText = RtsI18n.tr("gtnhrts.miner.plugging_lava", "Plugging exposed lava...");
             return;
         }
+
+        // Ensure a usable pickaxe/drill from main inventory (slots 9..35) is brought into hotbar if hotbar lacks one
+        ensureMiningPickaxeInHotbar(mc, world);
 
         // 1. If actively mining a block in reach, keep holding left click until broken
         if (state == State.MINING_BLOCK && miningTarget != null) {
@@ -396,23 +613,111 @@ public final class BaritoneOreMiner {
 
         // 4. Otherwise check if Baritone needs a goal (or finished/failed)
         BaritoneEngine engine = BaritoneEngine.get();
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
+
+        // Anti-stall watchdog: only count ticks when NOT actively swinging/breaking rock in Baritone!
+        boolean baritoneBreaking = engine.input().isForced(InputOverrideHandler.Input.CLICK_LEFT);
+        if (!baritoneBreaking && feet.equals(lastStallFeet)) {
+            stallTicks++;
+            if (stallTicks >= 110) {
+                stallTicks = 0;
+                if (activePrimaryTarget != null) {
+                    manager.getTracker().markResolved(dimId,
+                            activePrimaryTarget.x, activePrimaryTarget.y, activePrimaryTarget.z);
+                    activePrimaryTarget = null;
+                }
+                engine.cancel();
+                repathCooldown = 0;
+            }
+        } else {
+            lastStallFeet = feet;
+            stallTicks = 0;
+        }
+
+        if (engine.getState() == BaritoneEngine.State.FAILED && activePrimaryTarget != null) {
+            consecutivePathFailsOnTarget++;
+            if (consecutivePathFailsOnTarget >= 2) {
+                manager.getTracker().markResolved(dimId,
+                        activePrimaryTarget.x, activePrimaryTarget.y, activePrimaryTarget.z);
+                activePrimaryTarget = null;
+                consecutivePathFailsOnTarget = 0;
+                repathCooldown = 0;
+            }
+        }
+
         if (engine.isBusy() && repathCooldown > 0) {
             // Still actively tunneling/walking toward goal
             return;
         }
 
-        // Check distance to active vein bounding box
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
+        // Check distance & safe descent to active vein (handling deep Y shafts & surface water/rivers/oceans!)
+        int tx = activeVein.centerBlockX();
+        int tz = activeVein.centerBlockZ();
+        int rawVeinY = Math.max(6, Math.min(240, activeVein.centerBlockY()));
+        int lowestWaterY = findLowestWaterAboveVein(world, tx, tz, rawVeinY, feet);
+        int safeApproachY = ShaftEntryPolicy.computeSafeApproachY(rawVeinY, lowestWaterY);
         int distToVein = distanceToVeinBounds(feet, activeVein);
-        if (distToVein > 22) {
+        boolean needsVerticalShaft = (feet.y - safeApproachY) > ShaftEntryPolicy.DESCENT_STAGE_DROP;
+        boolean needsUpwardShaft = (safeApproachY - feet.y) > ShaftEntryPolicy.DESCENT_STAGE_DROP;
+
+        if (distToVein > 22 || needsVerticalShaft || needsUpwardShaft || player.isInWater()) {
             state = State.APPROACHING_VEIN;
-            int tx = activeVein.centerBlockX();
-            int ty = Math.max(6, Math.min(240, activeVein.centerBlockY()));
-            int tz = activeVein.centerBlockZ();
+            long veinKey = GtnhOreSimMath.packChunkPos(activeVein.oreseedX, activeVein.oreseedZ);
+            if (cachedDryShaftVeinKey != veinKey || cachedDryShaftEntry == null) {
+                cachedDryShaftVeinKey = veinKey;
+                cachedDryShaftEntry = resolveDryShaftEntry(world, tx, tz, safeApproachY, feet);
+            }
+
+            // Step A: Only while still on/near surface (or in water), walk to the dry 3x3 shore entry first!
+            if (cachedDryShaftEntry != null && (player.isInWater()
+                    || (feet.y >= cachedDryShaftEntry.y - 2
+                            && feet.y > safeApproachY + 10
+                            && horizontalBlockDist(feet.x, feet.z, cachedDryShaftEntry.x, cachedDryShaftEntry.z) > 6))) {
+                statusText = RtsI18n.zhEnf("前往矿脉 %s (%dm, Y=%d)", "Traveling to %s (%dm, Y=%d)",
+                        activeVein.vein.displayName, distToVein, safeApproachY);
+                if (!engine.isBusy()) {
+                    // Surface walk to dry shore entry without digging underwater
+                    engine.setGoalAndPath(Goals.near(
+                            cachedDryShaftEntry.x, cachedDryShaftEntry.y, cachedDryShaftEntry.z, 2),
+                            !player.isInWater(), false);
+                    repathCooldown = REPATH_INTERVAL_TICKS;
+                }
+                return;
+            }
+
+            // Step B: Stepwise 8-block staircase descent in any dry direction down to safeApproachY!
+            if (needsVerticalShaft) {
+                int stepY = ShaftEntryPolicy.computeNextDescentStepY(feet.y, safeApproachY);
+                int guideX = cachedDryShaftEntry != null ? cachedDryShaftEntry.x : feet.x;
+                int guideZ = cachedDryShaftEntry != null ? cachedDryShaftEntry.z : feet.z;
+                statusText = RtsI18n.zhEnf("下井掘进 %s (Y=%d -> %d)", "Descending to %s (Y=%d -> %d)",
+                        activeVein.vein.displayName, feet.y, safeApproachY);
+                if (!engine.isBusy()) {
+                    engine.setGoalAndPath(new GoalDescendShaft(stepY, guideX, guideZ, 30), true, false);
+                    repathCooldown = 30;
+                }
+                return;
+            }
+
+            // Step B2: Stepwise 8-block upward staircase ascent when player starts deeper than safeApproachY!
+            if (needsUpwardShaft) {
+                int stepUpY = Math.min(safeApproachY, feet.y + ShaftEntryPolicy.DESCENT_STAGE_DROP);
+                statusText = RtsI18n.zhEnf("上行掘进 %s (Y=%d -> %d)", "Ascending to %s (Y=%d -> %d)",
+                        activeVein.vein.displayName, feet.y, safeApproachY);
+                if (!engine.isBusy()) {
+                    engine.setGoalAndPath(new GoalAscendShaft(stepUpY, feet.x, feet.z, 30), true, true);
+                    repathCooldown = 30;
+                }
+                return;
+            }
+
+            // Step C: At target depth -> tunnel horizontally (strictly below any seabed!) into the vein
             statusText = RtsI18n.trf("gtnhrts.miner.traveling", "Traveling to %s (%dm, Y=%d)",
-                    activeVein.vein.displayName, distToVein, ty);
+                    activeVein.vein.displayName, distToVein, safeApproachY);
             if (!engine.isBusy()) {
-                engine.setGoalAndPath(Goals.near(tx, ty, tz, 4), true, false);
+                int stepHorizX = feet.x + clampStep(tx - feet.x, 16);
+                int stepHorizZ = feet.z + clampStep(tz - feet.z, 16);
+                engine.setGoalAndPath(Goals.near(stepHorizX, safeApproachY, stepHorizZ, 4), true, false);
                 repathCooldown = REPATH_INTERVAL_TICKS;
             }
             return;
@@ -444,6 +749,10 @@ public final class BaritoneOreMiner {
 
         state = State.PATHING_TO_ORE;
         BlockPos3 best = targets.get(0);
+        if (!best.equals(activePrimaryTarget)) {
+            activePrimaryTarget = best;
+            consecutivePathFailsOnTarget = 0;
+        }
         int d = (int) Math.round(Math.sqrt(best.distSq(feet)));
         statusText = RtsI18n.trf("gtnhrts.miner.tunneling", "Tunneling to %s (%dm, mined %d)",
                 activeVein.vein.displayName, d, minedCount);
@@ -718,16 +1027,33 @@ public final class BaritoneOreMiner {
                     long packed = po.packPos();
                     if (seen.contains(packed) || tracker.isResolved(dimId, packed)) continue;
                     boolean exposed = false;
+                    BlockPos3 pos = new BlockPos3(po.x, po.y, po.z);
                     if (world.blockExists(po.x, po.y, po.z)) {
                         Block b = world.getBlock(po.x, po.y, po.z);
                         if (b == null || b == Blocks.air || b.getMaterial().isLiquid() || b == Blocks.bedrock) {
                             tracker.markResolved(dimId, po.x, po.y, po.z);
                             continue;
                         }
+                        // Critical fix: in loaded chunks, 40-70% of OreSim candidate coordinates generated plain
+                        // stone/dirt/gravel/granite instead of ore. Mark non-ore blocks resolved immediately so
+                        // GoalMineOre NEVER arrives adjacent to plain stone and freezes in an infinite loop!
+                        if (!isPotentialOreBlock(b)) {
+                            tracker.markResolved(dimId, po.x, po.y, po.z);
+                            continue;
+                        }
+                        if (!isWantedOreAt(world, po.x, po.y, po.z)) {
+                            // Allow brief S35 TileEntity sync on distant newly-loaded GT ores, but always prune within 12m
+                            if (pos.distSq(feet) <= 144.0D || hasSyncedNonMatchingGtMaterial(world, po.x, po.y, po.z)) {
+                                tracker.markResolved(dimId, po.x, po.y, po.z);
+                                continue;
+                            }
+                        }
                         exposed = hasExposedPassableFace(world, po.x, po.y, po.z);
                     }
-                    BlockPos3 pos = new BlockPos3(po.x, po.y, po.z);
-                    if (hasAdjacentLava(world, pos)) continue;
+                    if (hasAdjacentLava(world, pos)) {
+                        tracker.markResolved(dimId, po.x, po.y, po.z);
+                        continue;
+                    }
                     seen.add(packed);
                     candidates.add(new WeightedTarget(
                             pos, MinerScoringPolicy.scoreOreCandidate(pos, feet, lastMinedPos, exposed)));
@@ -775,7 +1101,7 @@ public final class BaritoneOreMiner {
 
     private boolean isWantedOreAt(World world, int x, int y, int z) {
         Block b = world.getBlock(x, y, z);
-        if (b == null || b == Blocks.air || b == Blocks.stone || b == Blocks.dirt || b == Blocks.gravel) {
+        if (!isPotentialOreBlock(b)) {
             return false;
         }
         try (OreInfo<IOreMaterial> info = OreManager.getOreInfo(world, x, y, z)) {
@@ -784,6 +1110,141 @@ public final class BaritoneOreMiner {
             }
         } catch (Throwable ignored) {}
         return false;
+    }
+
+    private boolean hasSyncedNonMatchingGtMaterial(World world, int x, int y, int z) {
+        try (OreInfo<IOreMaterial> info = OreManager.getOreInfo(world, x, y, z)) {
+            if (info != null && info.material != null) {
+                return !wantedMaterialIds.contains(info.material.getId());
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean isPotentialOreBlock(Block b) {
+        if (b == null || b == Blocks.air || b == Blocks.stone || b == Blocks.dirt
+                || b == Blocks.gravel || b == Blocks.sand || b == Blocks.cobblestone
+                || b == Blocks.grass || b == Blocks.netherrack || b == Blocks.end_stone) {
+            return false;
+        }
+        String cls = b.getClass().getName();
+        if (cls.contains("BlockOres") || cls.contains("BWOre") || cls.contains("BlockOre")) {
+            return true;
+        }
+        String unloc = b.getUnlocalizedName();
+        if (unloc == null) return false;
+        String lower = unloc.toLowerCase(Locale.ROOT);
+        return lower.contains("ore") || lower.contains("mineral");
+    }
+
+    private static void ensureMiningPickaxeInHotbar(Minecraft mc, World world) {
+        if (mc == null || mc.thePlayer == null || world == null) return;
+        if (mc.thePlayer.openContainer != null && mc.thePlayer.openContainer.windowId != 0) return;
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
+            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st)
+                    && ToolSet1710.canStackHarvestBlock(Blocks.stone, 0, st)) {
+                return;
+            }
+        }
+        for (int i = 9; i < 36; i++) {
+            ItemStack st = mc.thePlayer.inventory.mainInventory[i];
+            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st)
+                    && ToolSet1710.canStackHarvestBlock(Blocks.stone, 0, st)) {
+                int dstHotbar = 8;
+                for (int h = 8; h >= 0; h--) {
+                    if (mc.thePlayer.inventory.mainInventory[h] == null) {
+                        dstHotbar = h;
+                        break;
+                    }
+                }
+                com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, dstHotbar);
+                return;
+            }
+        }
+    }
+
+    private static int clampStep(int delta, int maxStep) {
+        return Math.max(-maxStep, Math.min(maxStep, delta));
+    }
+
+    private static int horizontalBlockDist(int x1, int z1, int x2, int z2) {
+        return (int) Math.round(Math.hypot(x1 - x2, z1 - z2));
+    }
+
+    private static int findLowestWaterAboveVein(World world, int tx, int tz, int veinY, BlockPos3 feet) {
+        if (world == null) return -1;
+        int lowest = -1;
+        int[][] samples = {
+                {tx, tz}, {tx + 8, tz}, {tx - 8, tz}, {tx, tz + 8}, {tx, tz - 8},
+                {feet.x, feet.z}
+        };
+        for (int[] s : samples) {
+            int sx = s[0], sz = s[1];
+            if (!world.blockExists(sx, veinY, sz)) continue;
+            for (int y = Math.max(veinY, 32); y <= 140; y++) {
+                Block b = world.getBlock(sx, y, sz);
+                if (b != null && b.getMaterial() != null && b.getMaterial().isLiquid()) {
+                    if (lowest < 0 || y < lowest) {
+                        lowest = y;
+                    }
+                    break;
+                }
+            }
+        }
+        return lowest;
+    }
+
+    private static BlockPos3 resolveDryShaftEntry(World world, int veinX, int veinZ, int minCheckY, BlockPos3 feet) {
+        if (world == null || feet == null) return null;
+        return ShaftEntryPolicy.findDryShaftEntry(veinX, veinZ, minCheckY, feet, new ShaftEntryPolicy.TerrainProbe() {
+            @Override
+            public boolean isColumnLoaded(int x, int z) {
+                return world.blockExists(x, 64, z);
+            }
+
+            @Override
+            public boolean columnHasSurfaceLiquid(int x, int z, int minY) {
+                for (int y = 250; y >= Math.max(30, minY); y--) {
+                    Block b = world.getBlock(x, y, z);
+                    if (b == null || b == Blocks.air) continue;
+                    Material m = b.getMaterial();
+                    if (m != null && m.isLiquid()) return true;
+                    if (m != null && m.blocksMovement() && m != Material.leaves && m != Material.wood) {
+                        // Hit solid ground surface without hitting surface water/lava!
+                        return false;
+                    }
+                }
+                return false;
+            }
+
+            @Override
+            public int findDrySurfaceFeetY(int x, int z) {
+                for (int y = 240; y >= 32; y--) {
+                    Block below = world.getBlock(x, y - 1, z);
+                    if (below == null || below == Blocks.air) continue;
+                    Material m = below.getMaterial();
+                    if (m == null || m.isLiquid()) return -1;
+                    if (m == Material.leaves || m == Material.plants || m == Material.vine) continue;
+                    if (m.blocksMovement()
+                            && InputOverrideHandler.isStandableTile(world, x, y, z)) {
+                        return y;
+                    }
+                }
+                return -1;
+            }
+
+            @Override
+            public int findLowestLiquidY(int x, int z, int minY) {
+                for (int y = Math.max(6, minY); y <= 140; y++) {
+                    Block b = world.getBlock(x, y, z);
+                    if (b != null && b.getMaterial() != null && b.getMaterial().isLiquid()) {
+                        return y;
+                    }
+                }
+                return -1;
+            }
+        });
     }
 
     private static boolean hasAdjacentLava(World world, BlockPos3 pos) {

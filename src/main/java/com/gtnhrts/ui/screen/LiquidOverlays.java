@@ -50,23 +50,56 @@ public final class LiquidOverlays {
     public static final class QuantityMath {
         public static final int MIN_QTY = 1;
         public static final int MAX_QTY = 9999;
+        public static final int DEFAULT_FLUID_QTY = 1000;
+        public static final int MAX_FLUID_QTY = 1_000_000;
         public static final int[] QUICK_PRESETS = { 1, 8, 16, 32, 64, 128, 256 };
+        public static final int[] FLUID_QUICK_PRESETS = { 1000, 2000, 4000, 8000, 16000, 32000, 64000 };
 
         private QuantityMath() {}
+
+        public static boolean isFluidUnit(ItemKey key) {
+            return key != null && (key.isFluid() || key.isSmelteryFluid());
+        }
+
+        public static int defaultQuantity(boolean fluid) {
+            return fluid ? DEFAULT_FLUID_QTY : MIN_QTY;
+        }
+
+        public static int maxQuantity(boolean fluid) {
+            return fluid ? MAX_FLUID_QTY : MAX_QTY;
+        }
+
+        public static String formatPresetChip(int preset, boolean fluid) {
+            if (!fluid) return String.valueOf(preset);
+            if (preset >= 1000 && preset % 1000 == 0) {
+                return (preset / 1000) + "B";
+            }
+            return preset + "L";
+        }
 
         public static int clamp(int value) {
             return Math.max(MIN_QTY, Math.min(MAX_QTY, value));
         }
 
+        public static int clamp(int value, boolean fluid) {
+            return Math.max(MIN_QTY, Math.min(maxQuantity(fluid), value));
+        }
+
         /** Extracts ASCII digits only (max 4 digits); preserves empty string while user is clearing/retyping. */
         public static String sanitizeInput(String raw) {
+            return sanitizeInput(raw, false);
+        }
+
+        /** Extracts ASCII digits only (max 4 digits for items, max 7 digits for fluid mB). */
+        public static String sanitizeInput(String raw, boolean fluid) {
             if (raw == null || raw.isEmpty()) return "";
-            StringBuilder sb = new StringBuilder(4);
+            int maxDigits = fluid ? 7 : 4;
+            StringBuilder sb = new StringBuilder(maxDigits);
             for (int i = 0; i < raw.length(); i++) {
                 char c = raw.charAt(i);
                 if (c >= '0' && c <= '9') {
                     sb.append(c);
-                    if (sb.length() >= 4) break;
+                    if (sb.length() >= maxDigits) break;
                 }
             }
             // Strip redundant leading zeros (e.g. "0064" -> "64", "000" -> "0")
@@ -79,23 +112,35 @@ public final class LiquidOverlays {
 
         /** Parses user input into a valid clamped quantity in {@code [1, 9999]} (defaults to {@code 1}). */
         public static int parseQuantity(String raw) {
-            String digits = sanitizeInput(raw);
-            if (digits.isEmpty()) return MIN_QTY;
+            return parseQuantity(raw, false);
+        }
+
+        /** Parses user input into a valid clamped quantity (defaults to {@code 1} for items, {@code 1000} mB for fluids). */
+        public static int parseQuantity(String raw, boolean fluid) {
+            String digits = sanitizeInput(raw, fluid);
+            int def = defaultQuantity(fluid);
+            int max = maxQuantity(fluid);
+            if (digits.isEmpty()) return def;
             try {
                 long parsed = Long.parseLong(digits);
                 if (parsed < MIN_QTY) return MIN_QTY;
-                if (parsed > MAX_QTY) return MAX_QTY;
+                if (parsed > max) return max;
                 return (int) parsed;
             } catch (NumberFormatException ignored) {
-                return MIN_QTY;
+                return def;
             }
         }
 
         /** Steps current quantity by {@code delta} and clamps to {@code [1, 9999]}. */
         public static int stepQuantity(String raw, int delta) {
-            long next = (long) parseQuantity(raw) + (long) delta;
+            return stepQuantity(raw, delta, false);
+        }
+
+        public static int stepQuantity(String raw, int delta, boolean fluid) {
+            int max = maxQuantity(fluid);
+            long next = (long) parseQuantity(raw, fluid) + (long) delta;
             if (next < MIN_QTY) return MIN_QTY;
-            if (next > MAX_QTY) return MAX_QTY;
+            if (next > max) return max;
             return (int) next;
         }
 
@@ -106,15 +151,25 @@ public final class LiquidOverlays {
 
         /** Mouse wheel delta per notch in Quantity Picker: ±1 normal, ±8 with Shift, ±64 with Ctrl. */
         public static int wheelStepDelta(int wheelDelta, boolean shiftDown, boolean ctrlDown) {
+            return wheelStepDelta(wheelDelta, shiftDown, ctrlDown, false);
+        }
+
+        public static int wheelStepDelta(int wheelDelta, boolean shiftDown, boolean ctrlDown, boolean fluid) {
             if (wheelDelta == 0) return 0;
             int dir = wheelDelta > 0 ? 1 : -1;
             int notches = LiquidWidgets.computeWheelNotches(wheelDelta);
-            int unit = ctrlDown ? 64 : (shiftDown ? 8 : 1);
+            int unit = fluid
+                    ? (ctrlDown ? 64000 : (shiftDown ? 8000 : 1000))
+                    : (ctrlDown ? 64 : (shiftDown ? 8 : 1));
             return dir * notches * unit;
         }
 
         public static int stepQuantityByWheel(String raw, int wheelDelta, boolean shiftDown, boolean ctrlDown) {
-            return stepQuantity(raw, wheelStepDelta(wheelDelta, shiftDown, ctrlDown));
+            return stepQuantityByWheel(raw, wheelDelta, shiftDown, ctrlDown, false);
+        }
+
+        public static int stepQuantityByWheel(String raw, int wheelDelta, boolean shiftDown, boolean ctrlDown, boolean fluid) {
+            return stepQuantity(raw, wheelStepDelta(wheelDelta, shiftDown, ctrlDown, fluid), fluid);
         }
     }
 
@@ -187,11 +242,16 @@ public final class LiquidOverlays {
         this.qtyOnMutated = onQueueMutated;
         this.qtyAvailableStock = queryStockOnce(key);
 
+        boolean fluid = QuantityMath.isFluidUnit(key);
+        String initVal = String.valueOf(QuantityMath.defaultQuantity(fluid));
+        String placeholder = fluid
+                ? RtsI18n.zhEn("输入流体量 mB (1000=1桶)", "Enter fluid mB (1000 = 1B)")
+                : RtsI18n.zhEn("输入数量 (1-9999)", "Enter quantity (1-9999)");
         if (ui != null) {
             ui.closePopup();
-            this.qtyInput = ui.registerInput("overlay_qty_input", "1", "输入数量 (1-9999)", 8);
+            this.qtyInput = ui.registerInput("overlay_qty_input", initVal, placeholder, 10);
             this.qtyInput.imeEnabled = false;
-            this.qtyInput.value = "1";
+            this.qtyInput.value = initVal;
             this.qtyInput.allSelected = true;
             ui.setFocusedInputId(this.qtyInput.id);
         }
@@ -241,11 +301,16 @@ public final class LiquidOverlays {
         this.qtyPinnedMachineId = pinnedMachineId != null ? pinnedMachineId.trim() : "";
         this.qtyOnMutated = null;
         this.qtyAvailableStock = 0;
+        boolean fluid = QuantityMath.isFluidUnit(key);
+        String initVal = String.valueOf(QuantityMath.defaultQuantity(fluid));
+        String placeholder = fluid
+                ? RtsI18n.zhEn("输入流体量 mB (1000=1桶)", "Enter fluid mB (1000 = 1B)")
+                : RtsI18n.zhEn("输入数量 (1-9999)", "Enter quantity (1-9999)");
         if (ui != null) {
             ui.closePopup();
-            this.qtyInput = ui.registerInput("overlay_qty_input", "1", "输入数量 (1-9999)", 8);
+            this.qtyInput = ui.registerInput("overlay_qty_input", initVal, placeholder, 10);
             this.qtyInput.imeEnabled = false;
-            this.qtyInput.value = "1";
+            this.qtyInput.value = initVal;
             this.qtyInput.allSelected = true;
             ui.setFocusedInputId(this.qtyInput.id);
         }
@@ -300,26 +365,31 @@ public final class LiquidOverlays {
             qtyInput.allSelected = !qtyInput.value.isEmpty();
             return true;
         }
+        boolean fluid = QuantityMath.isFluidUnit(qtyKey);
         if ((ctrlDown && keyCode == Keyboard.KEY_V) || typedChar == 22) {
             try {
                 String clip = GuiScreen.getClipboardString();
-                String clean = QuantityMath.sanitizeInput(clip);
+                String clean = QuantityMath.sanitizeInput(clip, fluid);
                 if (!clean.isEmpty()) {
-                    qtyInput.value = String.valueOf(QuantityMath.parseQuantity(clean));
+                    qtyInput.value = String.valueOf(QuantityMath.parseQuantity(clean, fluid));
                     qtyInput.allSelected = false;
                 }
             } catch (Throwable ignored) {}
             return true;
         }
         if (keyCode == Keyboard.KEY_UP || keyCode == Keyboard.KEY_ADD || typedChar == '+') {
-            int step = ctrlDown ? 64 : (shiftDown ? 16 : 1);
-            qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, step));
+            int step = fluid
+                    ? (ctrlDown ? 64000 : (shiftDown ? 8000 : 1000))
+                    : (ctrlDown ? 64 : (shiftDown ? 16 : 1));
+            qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, step, fluid));
             qtyInput.allSelected = false;
             return true;
         }
         if (keyCode == Keyboard.KEY_DOWN || keyCode == Keyboard.KEY_SUBTRACT || typedChar == '-') {
-            int step = ctrlDown ? 64 : (shiftDown ? 16 : 1);
-            qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, -step));
+            int step = fluid
+                    ? (ctrlDown ? 64000 : (shiftDown ? 8000 : 1000))
+                    : (ctrlDown ? 64 : (shiftDown ? 16 : 1));
+            qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, -step, fluid));
             qtyInput.allSelected = false;
             return true;
         }
@@ -327,7 +397,7 @@ public final class LiquidOverlays {
         if (digit != '\0') {
             String base = qtyInput.allSelected ? "" : qtyInput.value;
             qtyInput.allSelected = false;
-            String next = QuantityMath.sanitizeInput(base + digit);
+            String next = QuantityMath.sanitizeInput(base + digit, fluid);
             qtyInput.value = next;
             return true;
         }
@@ -386,19 +456,23 @@ public final class LiquidOverlays {
             close(ui);
             return;
         }
-        int qty = QuantityMath.parseQuantity(qtyInput != null ? qtyInput.value : "1");
+        boolean fluid = QuantityMath.isFluidUnit(qtyKey);
+        int qty = QuantityMath.parseQuantity(qtyInput != null ? qtyInput.value : String.valueOf(QuantityMath.defaultQuantity(fluid)), fluid);
         ItemStack stack = (qtyStackRaw instanceof ItemStack) ? ((ItemStack) qtyStackRaw).copy() : null;
         boolean hasPin = qtyPinnedMachineId != null && !qtyPinnedMachineId.isEmpty();
         String name = qtyDisplayName.isEmpty() ? qtyKey.displayName : qtyDisplayName;
+        String qtyLabel = fluid ? (qty + " mB") : ("×" + qty);
         String msg;
         if (startImmediately) {
             UiActionResult res = RtsUiApi.crafting().enqueueOrStart(qtyKey, stack, qty, qtyPinnedMachineId);
             msg = (res != null && res.message != null && !res.message.isEmpty())
                     ? res.message
-                    : ("已加入并启动：" + name + " ×" + qty);
+                    : RtsI18n.zhEn("已加入并启动：" + name + " " + qtyLabel, "Queued & started: " + name + " " + qtyLabel);
             MuoniumIslandBridge.publishNotice(
-                    com.gtnhrts.execution.TaskManager.get().isAutoControlActive() ? "已追加排队" : "立即合成",
-                    name + " ×" + qty, (res != null && res.ok) ? "ok" : "warn");
+                    com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
+                            ? RtsI18n.zhEn("已追加排队", "Queued")
+                            : RtsI18n.zhEn("立即合成", "Craft Now"),
+                    name + " " + qtyLabel, (res != null && res.ok) ? "ok" : "warn");
         } else {
             int idx = hasPin
                     ? ProductionQueue.get().addWithPinnedRecipe(qtyKey, stack, qty, qtyPinnedMachineId)
@@ -408,8 +482,10 @@ public final class LiquidOverlays {
                     RtsUiApi.crafting().scanAndReplanQueue();
                 }
             } catch (Throwable ignored) {}
-            msg = "已加入生产队列：" + name + " ×" + qty + (hasPin ? "（已锁定配方）" : "");
-            MuoniumIslandBridge.publishNotice("已加入生产队列", name + " ×" + qty, "ok");
+            msg = RtsI18n.zhEn(
+                    "已加入生产队列：" + name + " " + qtyLabel + (hasPin ? "（已锁定配方）" : ""),
+                    "Added to queue: " + name + " " + qtyLabel + (hasPin ? " (Recipe Pinned)" : ""));
+            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已加入生产队列", "Added to Queue"), name + " " + qtyLabel, "ok");
         }
         Runnable cb = this.qtyOnMutated;
         close(ui);
@@ -435,8 +511,9 @@ public final class LiquidOverlays {
         if (wheelDelta == 0) return;
         if (activeSheet == Sheet.QUANTITY_PICKER) {
             if (qtyInput != null) {
+                boolean fluid = QuantityMath.isFluidUnit(qtyKey);
                 qtyInput.value = String.valueOf(
-                        QuantityMath.stepQuantityByWheel(qtyInput.value, wheelDelta, shiftDown, ctrlDown));
+                        QuantityMath.stepQuantityByWheel(qtyInput.value, wheelDelta, shiftDown, ctrlDown, fluid));
                 qtyInput.allSelected = false;
             }
             return;
@@ -533,8 +610,10 @@ public final class LiquidOverlays {
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(16f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
         int headTextMax = Math.max(120, sw - 76);
-        fTitle.draw(fTitle.trim("外观、运行与灵动岛设置", headTextMax), sx + 22, sy + 18, pal.ink);
-        fSub.draw(fSub.trim("TRM-UI 浅色 / 深色 · 纯原生 GL / Angelica Vulkan Hi-DPI · ESC 或点击空白处关闭", headTextMax), sx + 22, sy + 39, pal.muted);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn("外观、运行与灵动岛设置", "Appearance, Runtime & Dynamic Island Settings"), headTextMax), sx + 22, sy + 18, pal.ink);
+        fSub.draw(fSub.trim(RtsI18n.zhEn(
+                "TRM-UI 浅色 / 深色 · 纯原生 GL / Angelica Vulkan Hi-DPI · ESC 或点击空白处关闭",
+                "TRM-UI Light / Dark · Native GL / Angelica Vulkan Hi-DPI · ESC or click outside to close"), headTextMax), sx + 22, sy + 39, pal.muted);
 
         ui.drawIconButton(sx + sw - 42, sy + 18, 30, 30, RtsIcons.Icon.CLOSE, "text", mx, my, new Runnable() {
             @Override public void run() { close(ui); }
@@ -557,12 +636,24 @@ public final class LiquidOverlays {
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(13.0f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
 
+        final boolean fluid = QuantityMath.isFluidUnit(qtyKey);
         boolean hasPin = qtyPinnedMachineId != null && !qtyPinnedMachineId.isEmpty();
         int pad = 20;
         int innerW = sw - pad * 2;
-        String title = hasPin ? "选择生产数量 · 已锁定配方" : "选择生产数量";
+        String title = fluid
+                ? (hasPin
+                        ? RtsI18n.zhEn("选择流体产量 (mB) · 已锁定配方", "Select Fluid Amount (mB) · Pinned")
+                        : RtsI18n.zhEn("选择流体产量 (mB · 1000=1桶)", "Select Fluid Amount (mB · 1000 = 1B)"))
+                : (hasPin
+                        ? RtsI18n.zhEn("选择生产数量 · 已锁定配方", "Select Quantity · Recipe Pinned")
+                        : RtsI18n.zhEn("选择生产数量", "Select Production Quantity"));
         fTitle.draw(fTitle.trim(title, innerW - 36), sx + pad, sy + 16, pal.ink);
-        fSub.draw(fSub.trim("滚轮调数 (±1 / Shift±8 / Ctrl±64) · Enter 立即合成 · Shift+Enter 仅入队", innerW - 36), sx + pad, sy + 37, pal.muted);
+        String subHint = fluid
+                ? RtsI18n.zhEn("滚轮调数 (±1000 / Shift±8000 / Ctrl±64000 mB) · Enter 立即合成 · Shift+Enter 仅入队",
+                        "Wheel (±1k / Shift±8k / Ctrl±64k mB) · Enter Craft Now · Shift+Enter Queue Only")
+                : RtsI18n.zhEn("滚轮调数 (±1 / Shift±8 / Ctrl±64) · Enter 立即合成 · Shift+Enter 仅入队",
+                        "Wheel (±1 / Shift±8 / Ctrl±64) · Enter Craft Now · Shift+Enter Queue Only");
+        fSub.draw(fSub.trim(subHint, innerW - 36), sx + pad, sy + 37, pal.muted);
         ui.drawIconButton(sx + sw - 42, sy + 15, 28, 28, RtsIcons.Icon.CLOSE, "text", mx, my, new Runnable() {
             @Override public void run() { close(ui); }
         });
@@ -585,9 +676,10 @@ public final class LiquidOverlays {
         int textMaxW = Math.max(80, (sx + pad + innerW - 12) - textX);
         String dispName = qtyDisplayName.isEmpty() && qtyKey != null ? qtyKey.displayName : qtyDisplayName;
         fBold.draw(fBold.trim(dispName, textMaxW), textX, itemY + 9, pal.ink);
-        String stockSub = "当前可用库存：" + qtyAvailableStock;
+        String stockVal = fluid ? (qtyAvailableStock + " mB") : String.valueOf(qtyAvailableStock);
+        String stockSub = RtsI18n.zhEn("当前可用库存：" + stockVal, "Available Stock: " + stockVal);
         if (hasPin) {
-            stockSub += " · 锁定：" + RtsI18n.machineName(qtyPinnedMachineId);
+            stockSub += RtsI18n.zhEn(" · 锁定：", " · Pinned: ") + RtsI18n.machineName(qtyPinnedMachineId);
         }
         fSub.draw(fSub.trim(stockSub, textMaxW), textX, itemY + 29, pal.muted);
 
@@ -600,8 +692,10 @@ public final class LiquidOverlays {
             @Override
             public void run() {
                 if (qtyInput == null) return;
-                int delta = GuiScreen.isCtrlKeyDown() ? -64 : (GuiScreen.isShiftKeyDown() ? -8 : -1);
-                qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, delta));
+                int delta = fluid
+                        ? (GuiScreen.isCtrlKeyDown() ? -64000 : (GuiScreen.isShiftKeyDown() ? -8000 : -1000))
+                        : (GuiScreen.isCtrlKeyDown() ? -64 : (GuiScreen.isShiftKeyDown() ? -8 : -1));
+                qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, delta, fluid));
                 qtyInput.allSelected = false;
                 ui.setFocusedInputId(qtyInput.id);
             }
@@ -609,12 +703,15 @@ public final class LiquidOverlays {
             @Override
             public void run() {
                 if (qtyInput == null) return;
-                qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, -16));
+                qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, fluid ? -16000 : -16, fluid));
                 qtyInput.allSelected = false;
                 ui.setFocusedInputId(qtyInput.id);
             }
         });
         if (qtyInput != null) {
+            qtyInput.placeholder = fluid
+                    ? RtsI18n.zhEn("输入流体量 mB (1000=1桶)", "Enter fluid mB (1000 = 1B)")
+                    : RtsI18n.zhEn("输入数量 (1-9999)", "Enter quantity (1-9999)");
             qtyInput.onEnter = new Runnable() {
                 @Override
                 public void run() {
@@ -629,8 +726,10 @@ public final class LiquidOverlays {
             @Override
             public void run() {
                 if (qtyInput == null) return;
-                int delta = GuiScreen.isCtrlKeyDown() ? 64 : (GuiScreen.isShiftKeyDown() ? 8 : 1);
-                qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, delta));
+                int delta = fluid
+                        ? (GuiScreen.isCtrlKeyDown() ? 64000 : (GuiScreen.isShiftKeyDown() ? 8000 : 1000))
+                        : (GuiScreen.isCtrlKeyDown() ? 64 : (GuiScreen.isShiftKeyDown() ? 8 : 1));
+                qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, delta, fluid));
                 qtyInput.allSelected = false;
                 ui.setFocusedInputId(qtyInput.id);
             }
@@ -638,23 +737,26 @@ public final class LiquidOverlays {
             @Override
             public void run() {
                 if (qtyInput == null) return;
-                qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, 16));
+                qtyInput.value = String.valueOf(QuantityMath.stepQuantity(qtyInput.value, fluid ? 16000 : 16, fluid));
                 qtyInput.allSelected = false;
                 ui.setFocusedInputId(qtyInput.id);
             }
         });
 
-        // 3. 7 Quick Quantity Chips (1, 8, 16, 32, 64, 128, 256)
+        // 3. 7 Quick Quantity Chips (1..256 for items, 1B..64B for fluids)
         int chipY = inY + 48;
-        int curQty = QuantityMath.parseQuantity(qtyInput != null ? qtyInput.value : "1");
+        int[] presets = fluid ? QuantityMath.FLUID_QUICK_PRESETS : QuantityMath.QUICK_PRESETS;
+        int curQty = QuantityMath.parseQuantity(
+                qtyInput != null ? qtyInput.value : String.valueOf(QuantityMath.defaultQuantity(fluid)), fluid);
         int chipGap = 6;
-        int nChips = QuantityMath.QUICK_PRESETS.length;
+        int nChips = presets.length;
         int chipW = Math.max(36, (innerW - chipGap * (nChips - 1)) / nChips);
         int cx = sx + pad;
         for (int i = 0; i < nChips; i++) {
-            final int preset = QuantityMath.QUICK_PRESETS[i];
+            final int preset = presets[i];
             int wThis = (i == nChips - 1) ? (sx + pad + innerW - cx) : chipW;
-            ui.drawIconTextButton(cx, chipY, wThis, 30, null, String.valueOf(preset),
+            String chipLbl = QuantityMath.formatPresetChip(preset, fluid);
+            ui.drawIconTextButton(cx, chipY, wThis, 30, null, chipLbl,
                     curQty == preset ? "on" : "ghost", mx, my, new Runnable() {
                         @Override
                         public void run() {
@@ -675,16 +777,18 @@ public final class LiquidOverlays {
         int queueOnlyW = 98;
         int craftNowW = Math.max(124, innerW - cancelW - queueOnlyW - bGap * 2);
         String craftBtnLabel = com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
-                ? "追加排队 (Enter)" : "立即合成 (Enter)";
+                ? RtsI18n.zhEn("追加排队 (Enter)", "Enqueue (Enter)")
+                : RtsI18n.zhEn("立即合成 (Enter)", "Craft Now (Enter)");
         ui.drawIconTextButton(sx + pad, btnY, craftNowW, 34, RtsIcons.Icon.PLAY, craftBtnLabel, "primary", mx, my, new Runnable() {
             @Override public void run() { confirmQuantityPicker(ui, true, toast); }
         }, null);
-        ui.drawIconTextButton(sx + pad + craftNowW + bGap, btnY, queueOnlyW, 34, RtsIcons.Icon.PLUS, "仅入队列", "ghost", mx, my, new Runnable() {
+        ui.drawIconTextButton(sx + pad + craftNowW + bGap, btnY, queueOnlyW, 34, RtsIcons.Icon.PLUS,
+                RtsI18n.zhEn("仅入队列", "Queue Only"), "ghost", mx, my, new Runnable() {
             @Override public void run() { confirmQuantityPicker(ui, false, toast); }
         }, null);
         ui.drawIconTextButton(sx + pad + craftNowW + bGap + queueOnlyW + bGap, btnY,
                 Math.max(70, (sx + pad + innerW) - (sx + pad + craftNowW + bGap + queueOnlyW + bGap)),
-                34, RtsIcons.Icon.CLOSE, "取消 (Esc)", "ghost", mx, my, new Runnable() {
+                34, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消 (Esc)", "Cancel (Esc)"), "ghost", mx, my, new Runnable() {
                     @Override public void run() { close(ui); }
                 }, null);
     }
@@ -696,7 +800,11 @@ public final class LiquidOverlays {
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
         final String[] stKeys = { "appearance", "mod", "island" };
-        String[] stLabels = { "外观与渲染", "模组运行配置", "灵动岛" };
+        String[] stLabels = {
+                RtsI18n.zhEn("外观与渲染", "Appearance"),
+                RtsI18n.zhEn("模组运行配置", "Runtime Config"),
+                RtsI18n.zhEn("灵动岛", "Dynamic Island")
+        };
         RtsIcons.Icon[] stIcons = { RtsIcons.Icon.MOON, RtsIcons.Icon.SETTINGS, RtsIcons.Icon.ISLAND_DOT };
         int stIdx = "mod".equals(settingsTab) ? 1 : ("island".equals(settingsTab) ? 2 : 0);
         ui.drawSegmentControl("settings_tabs", x, y, w, 36, stLabels, stIcons, stIdx, mx, my, new IntConsumer() {
@@ -738,15 +846,17 @@ public final class LiquidOverlays {
                 // Row 1: TRM Light / Dark Segmented Toggle (ONLY TRM 浅色 & TRM 深色!)
                 ui.drawRow(x + 16, curY, cwAvail - 32, 58, false, false);
                 final String[] modeIds = { "trm-light", "trm-dark" };
-                String[] modeLbls = { "TRM 浅色", "TRM 深色" };
+                String[] modeLbls = { RtsI18n.zhEn("TRM 浅色", "TRM Light"), RtsI18n.zhEn("TRM 深色", "TRM Dark") };
                 RtsIcons.Icon[] modeIcons = { RtsIcons.Icon.SUN, RtsIcons.Icon.MOON };
                 int activeMode = RtsTheme.active().base.dark ? 1 : 0;
                 final int segW = Math.min(188, Math.max(148, (cwAvail - 48) / 3));
                 final int segX = x + cwAvail - 28 - segW;
                 final int segY = curY + 13;
                 int r1TextMax = Math.max(80, segX - (x + 30) - 10);
-                fBold.draw(fBold.trim("TRM-UI 主题模式", r1TextMax), x + 30, curY + 11, pal.ink);
-                fSub.draw(fSub.trim("仅保留 TRM 浅色 (#f4f6f8 / #ffffff) 与 TRM 深色 (#171b22 / #1f242d)", r1TextMax), x + 30, curY + 32, pal.muted);
+                fBold.draw(fBold.trim(RtsI18n.zhEn("TRM-UI 主题模式", "TRM-UI Theme Mode"), r1TextMax), x + 30, curY + 11, pal.ink);
+                fSub.draw(fSub.trim(RtsI18n.zhEn(
+                        "仅保留 TRM 浅色 (#f4f6f8 / #ffffff) 与 TRM 深色 (#171b22 / #1f242d)",
+                        "Clean TRM Light (#f4f6f8 / #ffffff) and TRM Dark (#171b22 / #1f242d) palettes"), r1TextMax), x + 30, curY + 32, pal.muted);
                 boolean segInteractive = segY >= clipTop && segY + 32 <= clipBot;
                 ui.drawSegmentControl("settings_trm_mode", segX, segY, segW, 32, modeLbls, modeIcons, activeMode,
                         segInteractive ? mx : -9999, segInteractive ? my : -9999,
@@ -756,7 +866,8 @@ public final class LiquidOverlays {
                                 RtsTheme.select(modeIds[idx]);
                                 RtsTheme.ThemeDef td = RtsTheme.active();
                                 LiquidGlassRenderer.triggerThemeWave(segX + segW / 2, segY + 16, td.base.accent);
-                                toast.accept("已切换主题：" + td.shortName);
+                                toast.accept(RtsI18n.zhEn("已切换主题：" + td.shortName,
+                                        "Theme switched: " + (td.base.dark ? "TRM Dark" : "TRM Light")));
                             }
                         } : null);
                 curY += 68;
@@ -768,15 +879,19 @@ public final class LiquidOverlays {
                 boolean neiHov = neiVisible && mx >= x + 16 && mx < x + cwAvail - 16 && my >= neiHitTop && my < neiHitBot;
                 ui.drawRow(x + 16, curY, cwAvail - 32, 52, false, neiHov);
                 int r2TextMax = Math.max(80, cwAvail - 108);
-                fBold.draw(fBold.trim("NEI 双侧停靠栏兼容", r2TextMax), x + 30, curY + 9, pal.ink);
-                fSub.draw(fSub.trim("在控制台两侧保留 GTNH 2.9.0 NEI 书签、物品栏与底部搜索框", r2TextMax), x + 30, curY + 28, pal.muted);
+                fBold.draw(fBold.trim(RtsI18n.zhEn("NEI 双侧停靠栏兼容", "NEI Dual Sidebars"), r2TextMax), x + 30, curY + 9, pal.ink);
+                fSub.draw(fSub.trim(RtsI18n.zhEn(
+                        "在控制台两侧保留 GTNH 2.9.0 NEI 书签、物品栏与底部搜索框",
+                        "Keep GTNH NEI Bookmarks, Item Grid, and Search Bar docked alongside RTS"), r2TextMax), x + 30, curY + 28, pal.muted);
                 if (neiVisible) {
                     ui.addHit(x + 16, neiHitTop, cwAvail - 32, neiHitBot - neiHitTop, new Runnable() {
                         @Override
                         public void run() {
                             RtsConfig.uiShowNeiSidebars = !RtsConfig.uiShowNeiSidebars;
                             RtsConfig.save();
-                            toast.accept(RtsConfig.uiShowNeiSidebars ? "已开启 NEI 双侧停靠栏" : "已隐藏 NEI 侧栏（宽屏居中）");
+                            toast.accept(RtsConfig.uiShowNeiSidebars
+                                    ? RtsI18n.zhEn("已开启 NEI 双侧停靠栏", "Enabled NEI Dual Sidebars")
+                                    : RtsI18n.zhEn("已隐藏 NEI 侧栏（宽屏居中）", "Hidden NEI Sidebars (Widescreen Center)"));
                         }
                     });
                 }
@@ -784,19 +899,21 @@ public final class LiquidOverlays {
                 curY += 64;
 
                 // Row 3: Pure Native GL / Vulkan Renderer Status Cards
-                String backendChip = "Vulkan & OpenGL 原生";
+                String backendChip = RtsI18n.zhEn("Vulkan & OpenGL 原生", "Vulkan & OpenGL Native");
                 int chipW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(backendChip)) + 16;
-                fBold.draw(fBold.trim("渲染引擎与后端兼容性", Math.max(80, cwAvail - 44 - chipW)), x + 16, curY, pal.ink);
+                fBold.draw(fBold.trim(RtsI18n.zhEn("渲染引擎与后端兼容性", "Renderer & Backend Compatibility"), Math.max(80, cwAvail - 44 - chipW)), x + 16, curY, pal.ink);
                 ui.drawChip(null, x + cwAvail - 16 - chipW, curY - 2, backendChip, "ok");
-                fSub.draw(fSub.trim("零外部原生库依赖 · 2x Hi-DPI 矢量圆角与字形图集 · 全分辨率抗锯齿", Math.max(100, cwAvail - 32)), x + 16, curY + 20, pal.muted);
+                fSub.draw(fSub.trim(RtsI18n.zhEn(
+                        "零外部原生库依赖 · 2x Hi-DPI 矢量圆角与字形图集 · 全分辨率抗锯齿",
+                        "Zero external native DLLs · 2x Hi-DPI SDF rounded vectors & glyph atlas"), Math.max(100, cwAvail - 32)), x + 16, curY + 20, pal.muted);
 
                 int cardY = curY + 42;
                 int gap = 10;
                 int cw = (cwAvail - 32 - gap * 2) / 3;
                 String[][] infos = {
-                        { "当前 GPU 后端", AngelicaHudHook.getBackendName(), AngelicaHudHook.isPostHudHooked() ? "Angelica POST_HUD" : "Forge Overlay" },
-                        { "图形管线", "纯原生 GL / Vulkan", "零外部 DLL 伴生包" },
-                        { "字体与图标", "2x 超采样图集", "CJK + 31 矢量图标" }
+                        { RtsI18n.zhEn("当前 GPU 后端", "GPU Backend"), AngelicaHudHook.getBackendName(), AngelicaHudHook.isPostHudHooked() ? "Angelica POST_HUD" : "Forge Overlay" },
+                        { RtsI18n.zhEn("图形管线", "Graphics Pipeline"), RtsI18n.zhEn("纯原生 GL / Vulkan", "Pure Native GL / Vulkan"), RtsI18n.zhEn("零外部 DLL 伴生包", "Zero external DLLs") },
+                        { RtsI18n.zhEn("字体与图标", "Fonts & Icons"), RtsI18n.zhEn("2x 超采样图集", "2x Supersampled Atlas"), RtsI18n.zhEn("CJK + 31 矢量图标", "CJK + 31 Vector Icons") }
                 };
                 for (int i = 0; i < 3; i++) {
                     int cx = x + 16 + i * (cw + gap);
@@ -811,69 +928,73 @@ public final class LiquidOverlays {
                 int rowY = bodyBaseY + 14;
                 int colW = (cwAvail - 44) / 2;
 
-                drawSwitchRow(ui, x + 16, rowY, colW, "显示顶部灵动岛 / HUD [" + com.gtnhrts.client.RtsKeyHandler.toggleHudKeyLabel() + "]", cs.showHud, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 16, rowY, colW, RtsI18n.zhEn("显示顶部灵动岛 / HUD [", "Show Top Dynamic Island / HUD [") + com.gtnhrts.client.RtsKeyHandler.toggleHudKeyLabel() + "]", cs.showHud, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setShowHud(!cs.showHud); }
                 });
-                drawSwitchRow(ui, x + 28 + colW, rowY, colW, "世界内渲染 Baritone 寻路路径", cs.renderPath, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 28 + colW, rowY, colW, RtsI18n.zhEn("世界内渲染 Baritone 寻路路径", "Render Baritone Path in World"), cs.renderPath, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setRenderPath(!cs.renderPath); }
                 });
                 rowY += 44;
 
-                drawSwitchRow(ui, x + 16, rowY, colW, "AE2 无线终端直连拉取方块", cs.useAe2DirectPickBlock, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 16, rowY, colW, RtsI18n.zhEn("AE2 无线终端直连拉取方块", "AE2 Wireless Direct Block Fetch"), cs.useAe2DirectPickBlock, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setUseAe2DirectPickBlock(!cs.useAe2DirectPickBlock); }
                 });
-                drawSwitchRow(ui, x + 28 + colW, rowY, colW, "StructureLib 多方块全息自建", cs.useStructureLibAutoBuild, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 28 + colW, rowY, colW, RtsI18n.zhEn("StructureLib 多方块全息自建", "StructureLib Multiblock Auto-Build"), cs.useStructureLibAutoBuild, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setUseStructureLibAutoBuild(!cs.useStructureLibAutoBuild); }
                 });
                 rowY += 44;
 
-                drawSwitchRow(ui, x + 16, rowY, colW, "安全拆除避开 3×3 范围工具", cs.avoidAoEToolsForDemolition, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 16, rowY, colW, RtsI18n.zhEn("安全拆除避开 3×3 范围工具", "Avoid 3×3 AoE Tools on Demolish"), cs.avoidAoEToolsForDemolition, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setAvoidAoEToolsForDemolition(!cs.avoidAoEToolsForDemolition); }
                 });
-                drawSwitchRow(ui, x + 28 + colW, rowY, colW, "允许寻路时疾跑加速", cs.allowSprint, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 28 + colW, rowY, colW, RtsI18n.zhEn("允许寻路时疾跑加速", "Allow Sprinting During Pathing"), cs.allowSprint, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setAllowSprint(!cs.allowSprint); }
                 });
                 rowY += 44;
 
-                drawSwitchRow(ui, x + 16, rowY, colW, "允许寻路放置垫脚方块", cs.allowPathPlaceBlocks, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 16, rowY, colW, RtsI18n.zhEn("允许寻路放置垫脚方块", "Allow Pathing Block Placement"), cs.allowPathPlaceBlocks, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setAllowPathPlaceBlocks(!cs.allowPathPlaceBlocks); }
                 });
-                drawSwitchRow(ui, x + 28 + colW, rowY, colW, "允许寻路破坏方块开路", cs.allowPathBreakBlocks, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 28 + colW, rowY, colW, RtsI18n.zhEn("允许寻路破坏方块开路", "Allow Pathing Block Breaking"), cs.allowPathBreakBlocks, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setAllowPathBreakBlocks(!cs.allowPathBreakBlocks); }
                 });
                 rowY += 54;
 
                 boolean sl1In = (rowY + 20 >= clipTop + 8) && (rowY + 36 <= clipBot - 8);
-                fReg.draw(fReg.trim("周围站点扫描半径：" + cs.stationScanRadius + " 格", colW), x + 16, rowY, pal.ink);
+                fReg.draw(fReg.trim(RtsI18n.zhEn("周围站点扫描半径：" + cs.stationScanRadius + " 格", "Station Scan Radius: " + cs.stationScanRadius + "m"), colW), x + 16, rowY, pal.ink);
                 ui.drawSlider("c_scan", x + 16, rowY + 20, colW, 8, 256, cs.stationScanRadius, sl1In ? new DoubleConsumer() {
                     @Override public void accept(double v) { cfg.setStationScanRadius((int) Math.round(v)); }
                 } : null);
-                fReg.draw(fReg.trim("窗口点击节流间隔：" + cs.clickCooldownTicks + " tick", colW), x + 28 + colW, rowY, pal.ink);
+                fReg.draw(fReg.trim(RtsI18n.zhEn("窗口点击节流间隔：" + cs.clickCooldownTicks + " tick", "Container Click Cooldown: " + cs.clickCooldownTicks + "t"), colW), x + 28 + colW, rowY, pal.ink);
                 ui.drawSlider("c_par", x + 28 + colW, rowY + 20, colW, 0, 10, cs.clickCooldownTicks, sl1In ? new DoubleConsumer() {
                     @Override public void accept(double v) { cfg.setClickCooldownTicks((int) Math.round(v)); }
                 } : null);
                 rowY += 56;
 
                 boolean sl2In = (rowY + 20 >= clipTop + 8) && (rowY + 36 <= clipBot - 8);
-                fReg.draw(fReg.trim("GT 工具最低保留耐久：" + cs.toolMinDurability, colW), x + 16, rowY, pal.ink);
+                fReg.draw(fReg.trim(RtsI18n.zhEn("GT 工具最低保留耐久：" + cs.toolMinDurability, "Min Reserved GT Tool Durability: " + cs.toolMinDurability), colW), x + 16, rowY, pal.ink);
                 ui.drawSlider("c_path", x + 16, rowY + 20, colW, 0, 100, cs.toolMinDurability, sl2In ? new DoubleConsumer() {
                     @Override public void accept(double v) { cfg.setToolMinDurability((int) Math.round(v)); }
                 } : null);
-                fReg.draw(fReg.trim("单机等待超时：" + (cs.machineWaitTimeoutTicks / 20) + " 秒", colW), x + 28 + colW, rowY, pal.ink);
+                fReg.draw(fReg.trim(RtsI18n.zhEn("单机等待超时：" + (cs.machineWaitTimeoutTicks / 20) + " 秒", "Machine Wait Timeout: " + (cs.machineWaitTimeoutTicks / 20) + "s"), colW), x + 28 + colW, rowY, pal.ink);
                 ui.drawSlider("c_time", x + 28 + colW, rowY + 20, colW, 200, 24000, cs.machineWaitTimeoutTicks, sl2In ? new DoubleConsumer() {
                     @Override public void accept(double v) { cfg.setMachineWaitTimeoutTicks((int) Math.round(v)); }
                 } : null);
             } else {
                 boolean mu = MuoniumIslandBridge.isMuoniumLoaded();
                 boolean muActive = MuoniumIslandBridge.isMuoniumIslandActive();
-                String muChip = muActive ? "三态已联动" : (mu ? "已检测到联动" : "独立运行");
+                String muChip = muActive
+                        ? RtsI18n.zhEn("三态已联动", "3-Way Linked")
+                        : (mu ? RtsI18n.zhEn("已检测到联动", "Link Detected") : RtsI18n.zhEn("独立运行", "Standalone"));
                 int muChipW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(muChip)) + 16;
-                fBold.draw(fBold.trim("顶部灵动岛控制（纯原生 GL / Vulkan 渲染）", Math.max(100, cwAvail - 48 - muChipW)), x + 18, bodyBaseY + 16, pal.ink);
+                fBold.draw(fBold.trim(RtsI18n.zhEn("顶部灵动岛控制（纯原生 GL / Vulkan 渲染）", "Top Dynamic Island (Native GL / Vulkan)"), Math.max(100, cwAvail - 48 - muChipW)), x + 18, bodyBaseY + 16, pal.ink);
                 ui.drawChip(null, x + cwAvail - 18 - muChipW, bodyBaseY + 13, muChip, muActive ? "ok" : "accent");
 
                 String islandSub = mu
-                        ? "已检测到 MuoniumPlayer：自动并入三态轮播（状态 → 音乐 → RTS队列）。"
-                        : "关闭控制台或 3D 建造台后自动在屏幕顶部居中显示状态胶囊，左键点击展开控制卡。";
+                        ? RtsI18n.zhEn("已检测到 MuoniumPlayer：自动并入三态轮播（状态 → 音乐 → RTS队列）。",
+                                "MuoniumPlayer detected: automatically joined 3-state rotation (Status → Music → RTS Queue).")
+                        : RtsI18n.zhEn("关闭控制台或 3D 建造台后自动在屏幕顶部居中显示状态胶囊，左键点击展开控制卡。",
+                                "Shows a centered top status capsule outside RTS screens; left-click to expand controls.");
                 List<String> subLines = fSub.wrap(islandSub, Math.max(120, cwAvail - 36), 2);
                 int subY = bodyBaseY + 39;
                 for (String ln : subLines) {
@@ -882,7 +1003,7 @@ public final class LiquidOverlays {
                 }
 
                 int iy = Math.max(bodyBaseY + 70, subY + 6);
-                fReg.draw("灵动岛胶囊样式：", x + 18, iy, pal.ink);
+                fReg.draw(RtsI18n.zhEn("灵动岛胶囊样式：", "Capsule Style:"), x + 18, iy, pal.ink);
                 final int[] styles = {
                         RtsDynamicIsland.STYLE_LIQUID_GLASS, RtsDynamicIsland.STYLE_PILL,
                         RtsDynamicIsland.STYLE_COMPACT, RtsDynamicIsland.STYLE_BOUNCE, RtsDynamicIsland.STYLE_MUSIC_CAPSULE
@@ -901,36 +1022,38 @@ public final class LiquidOverlays {
                             public void accept(int idx) {
                                 int sid = styles[idx];
                                 MuoniumIslandBridge.syncIslandStyle(sid);
-                                MuoniumIslandBridge.publishNotice("灵动岛样式", RtsDynamicIsland.styleName(sid), "info");
-                                toast.accept("已切换灵动岛样式：" + RtsDynamicIsland.styleName(sid));
+                                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("灵动岛样式", "Island Style"), RtsDynamicIsland.styleName(sid), "info");
+                                toast.accept(RtsI18n.zhEn("已切换灵动岛样式：", "Switched Island style: ") + RtsDynamicIsland.styleName(sid));
                             }
                         } : null);
 
                 iy += 74;
                 int colW = (cwAvail - 52) / 2;
-                drawSwitchRow(ui, x + 18, iy, colW, "自动轮播状态 / RTS 队列", RtsConfig.uiIslandRotate, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 18, iy, colW, RtsI18n.zhEn("自动轮播状态 / RTS 队列", "Auto-Rotate Status / RTS Queue"), RtsConfig.uiIslandRotate, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { RtsConfig.uiIslandRotate = !RtsConfig.uiIslandRotate; RtsConfig.save(); }
                 });
-                drawSwitchRow(ui, x + 34 + colW, iy, colW, "显示实时 FPS", RtsConfig.uiIslandShowFps, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 34 + colW, iy, colW, RtsI18n.zhEn("显示实时 FPS", "Show Live FPS"), RtsConfig.uiIslandShowFps, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { RtsConfig.uiIslandShowFps = !RtsConfig.uiIslandShowFps; RtsConfig.save(); }
                 });
                 iy += 46;
-                drawSwitchRow(ui, x + 18, iy, colW, "显示服务器延迟 Ping", RtsConfig.uiIslandShowPing, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 18, iy, colW, RtsI18n.zhEn("显示服务器延迟 Ping", "Show Server Ping"), RtsConfig.uiIslandShowPing, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { RtsConfig.uiIslandShowPing = !RtsConfig.uiIslandShowPing; RtsConfig.save(); }
                 });
-                drawSwitchRow(ui, x + 34 + colW, iy, colW, "显示当前时钟", RtsConfig.uiIslandShowClock, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 34 + colW, iy, colW, RtsI18n.zhEn("显示当前时钟", "Show Clock"), RtsConfig.uiIslandShowClock, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { RtsConfig.uiIslandShowClock = !RtsConfig.uiIslandShowClock; RtsConfig.save(); }
                 });
 
                 iy += 54;
                 boolean btnIn = (iy >= clipTop) && (iy + 34 <= clipBot);
-                ui.drawIconTextButton(x + 18, iy, Math.min(196, cwAvail - 36), 34, RtsIcons.Icon.AI_SPARK, "发送灵动岛测试通知", "primary",
+                ui.drawIconTextButton(x + 18, iy, Math.min(196, cwAvail - 36), 34, RtsIcons.Icon.AI_SPARK,
+                        RtsI18n.zhEn("发送灵动岛测试通知", "Send Test Notification"), "primary",
                         btnIn ? mx : -9999, btnIn ? my : -9999,
                         btnIn ? new Runnable() {
                             @Override
                             public void run() {
-                                MuoniumIslandBridge.publishNotice("GTNH-RTS 灵动岛", "测试通知推送成功", "ok");
-                                toast.accept("已推送灵动岛测试通知");
+                                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("GTNH-RTS 灵动岛", "GTNH-RTS Island"),
+                                        RtsI18n.zhEn("测试通知推送成功", "Test notification delivered"), "ok");
+                                toast.accept(RtsI18n.zhEn("已推送灵动岛测试通知", "Sent Dynamic Island test notification"));
                             }
                         } : null, null);
             }

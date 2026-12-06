@@ -1,6 +1,7 @@
 package com.gtnhrts.execution.actions;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.ChiselRecipeBridge;
 import com.gtnhrts.execution.HeadlessContainerHelper;
 import com.gtnhrts.execution.gui.ContainerSlotAdapter;
@@ -372,7 +373,8 @@ public final class ChiselCraftAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
-        return "凿子加工: " + (targetKey != null ? targetKey.displayName : "?") + " [" + phase + "]";
+        return RtsI18n.zhEn("凿子加工: ", "Chisel carving: ")
+                + (targetKey != null ? targetKey.displayName : "?") + " [" + phase + "]";
     }
 
     @Override

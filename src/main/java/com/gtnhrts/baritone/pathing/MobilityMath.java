@@ -450,4 +450,82 @@ public final class MobilityMath {
         }
         return out;
     }
+
+    /**
+     * Unwraps {@code targetWrappedYaw} ({@code [-180, 180]}) onto the nearest continuous branch around
+     * {@code referenceContinuousYaw} so {@code prevRotationYaw + (rotationYaw - prevRotationYaw) * partialTicks}
+     * in Minecraft 1.7.10 {@code EntityRenderer} NEVER spins 360&deg; when crossing North ({@code &plusmn;180&deg;}).
+     */
+    public static float unwrapYawRelativeTo(float referenceContinuousYaw, float targetWrappedYaw) {
+        float delta = (targetWrappedYaw - referenceContinuousYaw) % 360.0F;
+        if (delta <= -180.0F) {
+            delta += 360.0F;
+        } else if (delta > 180.0F) {
+            delta -= 360.0F;
+        }
+        return referenceContinuousYaw + delta;
+    }
+
+    /**
+     * Damped continuous angular step for smooth first-person camera rotation while walking (decoupled from
+     * exact physics {@code overrideMoveYaw}). Eliminates 20Hz snaps and micro-jitter within {@code deadbandDeg}.
+     */
+    public static float smoothWalkAngleStep(float currentContinuousAngle,
+                                            float targetWrappedAngle,
+                                            float blendFactor,
+                                            float maxStepDeg,
+                                            float deadbandDeg) {
+        float unwrappedTarget = unwrapYawRelativeTo(currentContinuousAngle, targetWrappedAngle);
+        float diff = unwrappedTarget - currentContinuousAngle;
+        if (Math.abs(diff) <= deadbandDeg) {
+            return currentContinuousAngle;
+        }
+        float step = diff * blendFactor;
+        if (step > maxStepDeg) step = maxStepDeg;
+        else if (step < -maxStepDeg) step = -maxStepDeg;
+        return currentContinuousAngle + step;
+    }
+
+    /**
+     * Computes a stabilized multi-node look-ahead visual {@code [yaw, pitch]} along {@code path} so the player's
+     * camera looks smoothly down the corridor/diagonal instead of whipping &plusmn;35&deg; across 0.25m underfoot nodes.
+     */
+    public static float[] computeSmoothVisualLookAhead(PathResult path,
+                                                       int index,
+                                                       double playerX,
+                                                       double feetY,
+                                                       double playerZ) {
+        if (path == null || path.positions == null || path.positions.isEmpty()) {
+            return new float[] { 0.0F, 0.0F };
+        }
+        int lastIdx = path.positions.size() - 1;
+        int maxIdx = Math.min(lastIdx, index + 4);
+        double sumX = 0.0D;
+        double sumY = 0.0D;
+        double sumZ = 0.0D;
+        double totalWeight = 0.0D;
+        for (int i = Math.min(lastIdx, index + 1); i <= maxIdx; i++) {
+            BlockPos3 p = path.positions.get(i);
+            double px = p.x + 0.5D;
+            double pz = p.z + 0.5D;
+            double d = Math.hypot(px - playerX, pz - playerZ);
+            // Weight nodes 1.2..4.0m ahead highest so underfoot (<0.4m) nodes cannot whip the camera
+            double w = (i == lastIdx) ? Math.max(0.6D, d) : Math.max(0.15D, Math.min(2.5D, d));
+            sumX += px * w;
+            sumY += p.y * w;
+            sumZ += pz * w;
+            totalWeight += w;
+        }
+        double lookX = sumX / Math.max(1e-4D, totalWeight);
+        double lookY = sumY / Math.max(1e-4D, totalWeight);
+        double lookZ = sumZ / Math.max(1e-4D, totalWeight);
+        double dx = lookX - playerX;
+        double dz = lookZ - playerZ;
+        double dy = lookY - feetY;
+        double horiz = Math.hypot(dx, dz);
+        float yaw = (horiz > 0.05D) ? (float) Math.toDegrees(Math.atan2(-dx, dz)) : 0.0F;
+        float rawPitch = (horiz > 0.2D) ? (float) (-Math.toDegrees(Math.atan2(dy, horiz))) : 0.0F;
+        float gentlePitch = Math.max(-14.0F, Math.min(14.0F, rawPitch * 0.30F));
+        return new float[] { yaw, gentlePitch };
+    }
 }

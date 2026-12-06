@@ -3,6 +3,7 @@ package com.gtnhrts.ui.theme;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.client.RtsI18n;
 
 import java.awt.Color;
 import java.lang.reflect.Type;
@@ -156,8 +157,11 @@ public final class RtsTheme {
     public static final class ThemeDef {
         public final String id;
         public final String name;
+        public final String nameEn;
         public final String shortName;
+        public final String shortNameEn;
         public final String badge;
+        public final String badgeEn;
         public final GlassEngineMode engine;
         public final boolean trueGlass;
         public final float defaultSigma;
@@ -170,10 +174,23 @@ public final class RtsTheme {
                         GlassEngineMode engine, boolean trueGlass,
                         float defaultSigma, float defaultTint, float defaultEdgeGlow, float defaultBloom,
                         Palette base) {
+            this(id, name, name, shortName, shortName, badge, badge,
+                    engine, trueGlass, defaultSigma, defaultTint, defaultEdgeGlow, defaultBloom, base);
+        }
+
+        public ThemeDef(String id, String name, String nameEn,
+                        String shortName, String shortNameEn,
+                        String badge, String badgeEn,
+                        GlassEngineMode engine, boolean trueGlass,
+                        float defaultSigma, float defaultTint, float defaultEdgeGlow, float defaultBloom,
+                        Palette base) {
             this.id = id;
             this.name = name;
+            this.nameEn = nameEn;
             this.shortName = shortName;
+            this.shortNameEn = shortNameEn;
             this.badge = badge;
+            this.badgeEn = badgeEn;
             this.engine = engine;
             this.trueGlass = trueGlass;
             this.defaultSigma = defaultSigma;
@@ -181,6 +198,18 @@ public final class RtsTheme {
             this.defaultEdgeGlow = defaultEdgeGlow;
             this.defaultBloom = defaultBloom;
             this.base = base;
+        }
+
+        public String name() {
+            return RtsI18n.zhEn(name, nameEn);
+        }
+
+        public String shortName() {
+            return RtsI18n.zhEn(shortName, shortNameEn);
+        }
+
+        public String badge() {
+            return RtsI18n.zhEn(badge, badgeEn);
         }
     }
 
@@ -191,6 +220,29 @@ public final class RtsTheme {
     public static final String[] PALETTE_SLOT_LABELS = {
             "内容底色", "卡片底色", "悬停高亮", "侧栏底栏", "输入框底", "边框描边", "主文字", "次文字", "主题强调", "强调悬停"
     };
+
+    public static final String[] PALETTE_SLOT_LABELS_EN = {
+            "Workspace BG", "Card Surface", "Hover Fill", "Shell / Nav", "Input BG",
+            "Border Stroke", "Primary Text", "Muted Text", "Accent", "Accent Hover"
+    };
+
+    public static String paletteSlotLabel(int index) {
+        if (index < 0 || index >= PALETTE_SLOT_LABELS.length) {
+            return "";
+        }
+        return RtsI18n.zhEn(PALETTE_SLOT_LABELS[index], PALETTE_SLOT_LABELS_EN[index]);
+    }
+
+    public static String paletteSlotLabel(String slotKey) {
+        if (slotKey != null) {
+            for (int i = 0; i < PALETTE_SLOTS.length; i++) {
+                if (PALETTE_SLOTS[i].equals(slotKey)) {
+                    return paletteSlotLabel(i);
+                }
+            }
+        }
+        return slotKey != null ? slotKey : "";
+    }
 
     // Official GTNH 15 Voltage Tiers (ULV -> MAX)
     public static final String[] GT_TIER_NAMES = {
@@ -216,12 +268,18 @@ public final class RtsTheme {
     static {
         // Official Turing-Mirror TRM-UI Design Tokens ONLY (Dark & Light — 100% OpenGL & Angelica Vulkan native)
         // --bg/#171b22 (workspace), --surface/#1f242d (shell/popovers), --group/#242a34 (cards), --seg-thumb/#2b323e
-        THEMES.add(new ThemeDef("trm-dark", "TRM UI · 深色", "TRM 深色", "TRM-UI 深色",
+        THEMES.add(new ThemeDef("trm-dark",
+                "TRM UI · 深色", "TRM UI · Dark",
+                "TRM 深色", "TRM Dark",
+                "TRM-UI 深色", "TRM-UI Dark",
                 GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
                 new Palette(0xFF171B22, 0xFF232933, 0xFF2B323E, 0xFFE4E9EF, 0xFF98A3AF,
                         0xFF4AA3F0, 0xFF63B0F4, 0xFF1A1F27, 0xFF1F242D, 0xFF394352, true)));
         // --bg/#f4f6f8 (workspace), --surface/#ffffff (shell/popovers), --group/#fafbfd (cards)
-        THEMES.add(new ThemeDef("trm-light", "TRM UI · 浅色", "TRM 浅色", "TRM-UI 浅色",
+        THEMES.add(new ThemeDef("trm-light",
+                "TRM UI · 浅色", "TRM UI · Light",
+                "TRM 浅色", "TRM Light",
+                "TRM-UI 浅色", "TRM-UI Light",
                 GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
                 new Palette(0xFFF4F6F8, 0xFFFAFBFD, 0xFFE9EEF3, 0xFF1E242B, 0xFF5D6874,
                         0xFF0B6FC7, 0xFF1289F0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFD0D7DF, false)));

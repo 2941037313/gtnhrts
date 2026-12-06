@@ -102,7 +102,10 @@ public final class RtsKeyHandler {
                         || TaskManager.get().hasPausedOrSuspendedJob()
                         || hasQueuedBuildOrDemo) {
                     TaskManager.get().stopAll(true);
-                    MuoniumIslandBridge.publishNotice("一键急停", "全部自动化与建造已强制停止", "err");
+                    MuoniumIslandBridge.publishNotice(
+                            RtsI18n.zhEn("一键急停", "Emergency Stop"),
+                            RtsI18n.zhEn("全部自动化与建造已强制停止", "All automation and building forcefully stopped"),
+                            "err");
                 }
             } else {
                 TaskManager.get().togglePauseOrStopFromHotkey();
@@ -112,7 +115,10 @@ public final class RtsKeyHandler {
             if (!ClientRtsController.get().isEnabled()) {
                 RtsConfig.showHud = !RtsConfig.showHud;
                 RtsConfig.save();
-                MuoniumIslandBridge.publishNotice("HUD 状态", RtsConfig.showHud ? "已开启" : "已隐藏", "info");
+                MuoniumIslandBridge.publishNotice(
+                        RtsI18n.zhEn("HUD 状态", "HUD Status"),
+                        RtsConfig.showHud ? RtsI18n.zhEn("已开启", "Enabled") : RtsI18n.zhEn("已隐藏", "Hidden"),
+                        "info");
                 TaskManager.sendChat(EnumChatFormatting.GRAY + RtsI18n.tr(
                         RtsConfig.showHud ? "chat.gtnhrts.hud_enabled" : "chat.gtnhrts.hud_hidden",
                         RtsConfig.showHud ? "[GTNH-RTS] HUD enabled." : "[GTNH-RTS] HUD hidden."));

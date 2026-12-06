@@ -1,5 +1,6 @@
 package com.gtnhrts.api.ui;
 
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.ProductionQueue;
@@ -87,7 +88,7 @@ public final class TinkersUiApi {
                                           int count) {
         ItemKey key = buildCustomToolKey(tool, headMat, handleMat, accessoryMat, extraMat);
         ItemStack icon = buildCustomToolStack(tool, headMat, handleMat, accessoryMat, extraMat);
-        if (key == null) return UiActionResult.fail("INVALID_TOOL", "无法构建匠魂工具配置。");
+        if (key == null) return UiActionResult.fail("INVALID_TOOL", RtsI18n.zhEn("无法构建匠魂工具配置。", "Unable to build Tinkers' tool configuration."));
         int qty = Math.max(1, Math.min(64, count));
         int idx = ProductionQueue.get().addOrIncrement(key, icon, qty);
         // Plan the newly queued Tinkers tool asynchronously if recipe graph / reachability is cold
@@ -128,7 +129,7 @@ public final class TinkersUiApi {
                 }
             }
         } catch (Throwable ignored) {}
-        return UiActionResult.ok("已加入匠魂工具到队列: " + key.displayName + " x" + qty);
+        return UiActionResult.ok(RtsI18n.zhEn("已加入匠魂工具到队列: ", "Added Tinkers' tool to queue: ") + key.displayName + " x" + qty);
     }
 
     public UiActionResult craftCustomToolNow(TinkersRecipeBridge.ToolSpec tool,
@@ -138,7 +139,7 @@ public final class TinkersUiApi {
                                              int extraMat,
                                              int count) {
         ItemKey key = buildCustomToolKey(tool, headMat, handleMat, accessoryMat, extraMat);
-        if (key == null) return UiActionResult.fail("INVALID_TOOL", "无法构建匠魂工具配置。");
+        if (key == null) return UiActionResult.fail("INVALID_TOOL", RtsI18n.zhEn("无法构建匠魂工具配置。", "Unable to build Tinkers' tool configuration."));
         return CraftingUiApi.get().startCraft(key, Math.max(1, Math.min(64, count)));
     }
 }

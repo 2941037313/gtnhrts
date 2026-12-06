@@ -6,6 +6,7 @@ import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.api.Rotation;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.HeadlessContainerHelper;
 import gregtech.api.interfaces.metatileentity.IConnectable;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
@@ -359,7 +360,7 @@ public final class WrenchConnectAction implements IExecutionStep {
     @Override
     public String getStatusText() {
         ForgeDirection cur = sideIdx < targetSides.size() ? targetSides.get(sideIdx) : ForgeDirection.UNKNOWN;
-        return "正在连接管道 @" + pos + " -> " + cur;
+        return RtsI18n.zhEn("正在连接管道 @", "Connecting pipe @") + pos + " -> " + cur;
     }
 
     @Override

@@ -134,10 +134,14 @@ public final class ToolSet1710 {
         return Math.ceil(1.0 / bestRate) + 1.0;
     }
 
+    public static boolean canStackHarvestBlock(Block block, int meta, ItemStack stack) {
+        return canStackHarvestBlockReadOnly(block, meta, stack);
+    }
+
     private static boolean canStackHarvestBlockReadOnly(Block block, int meta, ItemStack stack) {
         if (block == null) return false;
         if (block.getMaterial().isToolNotRequired()) return true;
-        if (stack == null || stack.getItem() == null) return false;
+        if (stack == null || stack.getItem() == null || isBrokenOrNearBreaking(stack)) return false;
         try {
             if (ForgeHooks.canToolHarvestBlock(block, meta, stack)) {
                 return true;
@@ -159,7 +163,10 @@ public final class ToolSet1710 {
                     return toolLvl >= reqLvl;
                 }
             }
-            return stack.getItem().canHarvestBlock(block, stack);
+            if (stack.getItem().canHarvestBlock(block, stack)) {
+                return true;
+            }
+            return stack.getItem().getDigSpeed(stack, block, meta) > 1.5F && reqTool != null && block.getHarvestLevel(meta) <= 1;
         } catch (Throwable ignored) {
             return false;
         }

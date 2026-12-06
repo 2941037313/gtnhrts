@@ -714,12 +714,15 @@ public final class ProductionJob {
             return RtsI18n.tr("gtnhrts.job.canceled", "Canceled");
         }
         if (userPaused) {
-            return "已暂停 · 按 [" + safeStopKeyLabel() + "] 继续";
+            String keyLbl = safeStopKeyLabel();
+            return RtsI18n.zhEn("已暂停 · 按 [" + keyLbl + "] 继续", "Paused · Press [" + keyLbl + "] to resume");
         }
         if (furnaceSuspended) {
             String keyLbl = safeStopKeyLabel();
             if (furnaceReadyNotified) {
-                return "烧制已完成 · 按 [" + keyLbl + "] 继续收集";
+                return RtsI18n.zhEn(
+                        "烧制已完成 · 按 [" + keyLbl + "] 继续收集",
+                        "Smelting complete · Press [" + keyLbl + "] to collect");
             }
             long maxRemTicks = 0L;
             for (ActiveMachineRun r : runningStages.values()) {
@@ -727,7 +730,9 @@ public final class ProductionJob {
                 if (rem > maxRemTicks) maxRemTicks = rem;
             }
             long secs = Math.max(1L, (maxRemTicks + 19L) / 20L);
-            return "熔炉烧制挂起中（约 " + secs + " 秒）· 按 [" + keyLbl + "] 继续";
+            return RtsI18n.zhEn(
+                    "熔炉烧制挂起中（约 " + secs + " 秒）· 按 [" + keyLbl + "] 继续",
+                    "Furnace smelting suspended (~" + secs + "s) · Press [" + keyLbl + "] to resume");
         }
         if (activeStep != null) {
             return activeStep.getStatusText();
@@ -832,8 +837,14 @@ public final class ProductionJob {
                             closeOpenCraftingStationIfAny(mc);
                             long secs = Math.max(1L, (maxRemainingTicks + 19L) / 20L);
                             String keyLbl = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
-                            String msg = "熔炉烧制中（约 " + secs + " 秒），任务已挂起释放视角 · 烧好后提醒，按 [" + keyLbl + "] 可继续";
-                            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("熔炉挂起", "约 " + secs + " 秒 · 按[" + keyLbl + "]继续", "info");
+                            String msg = RtsI18n.zhEn(
+                                    "熔炉烧制中（约 " + secs + " 秒），任务已挂起释放视角 · 烧好后提醒，按 [" + keyLbl + "] 可继续",
+                                    "Furnace smelting (~" + secs + "s); task suspended & camera released · Press [" + keyLbl + "] to resume");
+                            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                                    RtsI18n.zhEn("熔炉挂起", "Furnace Suspended"),
+                                    RtsI18n.zhEn("约 " + secs + " 秒 · 按[" + keyLbl + "]继续",
+                                            "~" + secs + "s · Press [" + keyLbl + "] to resume"),
+                                    "info");
                             com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(msg);
                             TaskManager.sendChat(net.minecraft.util.EnumChatFormatting.AQUA + "[GTNH-RTS] " + msg);
                             return;
@@ -1160,10 +1171,13 @@ public final class ProductionJob {
                     GtnhRtsMod.LOG.info("[ParallelJob] Chanced local retry #{}: queuing {} extra batches for {} ({}/{})",
                             run.chancedLocalRetries, extraBatches, run.stage.recipe.primaryOutput.displayName,
                             run.collectedOutput, run.stage.expectedOutputCount);
-                    TaskManager.sendChat(net.minecraft.util.EnumChatFormatting.YELLOW + "[GTNH-RTS] 概率产出未凑齐 ("
-                            + run.collectedOutput + "/" + run.stage.expectedOutputCount + " "
-                            + run.stage.recipe.primaryOutput.displayName + ")，自动原地补投 "
-                            + extraBatches + " 批重试 (#" + run.chancedLocalRetries + ")");
+                    TaskManager.sendChat(net.minecraft.util.EnumChatFormatting.YELLOW + RtsI18n.zhEn(
+                            "[GTNH-RTS] 概率产出未凑齐 (" + run.collectedOutput + "/" + run.stage.expectedOutputCount + " "
+                                    + run.stage.recipe.primaryOutput.displayName + ")，自动原地补投 "
+                                    + extraBatches + " 批重试 (#" + run.chancedLocalRetries + ")",
+                            "[GTNH-RTS] Chanced output fell short (" + run.collectedOutput + "/" + run.stage.expectedOutputCount + " "
+                                    + run.stage.recipe.primaryOutput.displayName + "); auto-reloading "
+                                    + extraBatches + " extra batch(es) (#" + run.chancedLocalRetries + ")"));
                     return;
                 }
             }
@@ -1401,8 +1415,11 @@ public final class ProductionJob {
                     return;
                 }
                 if (mc.thePlayer.getHealth() < mc.thePlayer.getMaxHealth() * 0.5F) {
-                    failureReason = "防烫手保护触发：未穿隔热服携带高温物品 " + firstHot.displayName
-                            + " 且无空闲真空冷冻机/安全箱，已紧急停止防止烧死！";
+                    failureReason = RtsI18n.zhEn(
+                            "防烫手保护触发：未穿隔热服携带高温物品 " + firstHot.displayName
+                                    + " 且无空闲真空冷冻机/安全箱，已紧急停止防止烧死！",
+                            "Anti-scald protection triggered: carrying hot item " + firstHot.displayName
+                                    + " without hazmat suit and no free Vacuum Freezer / safe chest — emergency stopped!");
                     GtnhRtsMod.LOG.warn("[AntiScald] {}", failureReason);
                     state = State.FAILED;
                     return;
@@ -2140,13 +2157,18 @@ public final class ProductionJob {
         if (FurnaceSuspendPolicy.isCookingComplete(anyStillWorking)) {
             furnaceReadyNotified = true;
             String keyLbl = safeStopKeyLabel();
-            String msg = "熔炉/机器已烧制完成！按 [" + keyLbl + "] 继续收集并完成任务";
+            String msg = RtsI18n.zhEn(
+                    "熔炉/机器已烧制完成！按 [" + keyLbl + "] 继续收集并完成任务",
+                    "Furnace/machine smelting complete! Press [" + keyLbl + "] to collect & finish");
             try {
                 if (mc != null && mc.thePlayer != null) {
                     mc.thePlayer.playSound("random.orb", 0.55F, 1.25F);
                 }
             } catch (Throwable ignored) {}
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("烧制完成", "按 [" + keyLbl + "] 继续任务", "ok");
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                    RtsI18n.zhEn("烧制完成", "Smelting Complete"),
+                    RtsI18n.zhEn("按 [" + keyLbl + "] 继续任务", "Press [" + keyLbl + "] to resume"),
+                    "ok");
             com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(msg);
             TaskManager.sendChat(net.minecraft.util.EnumChatFormatting.GREEN + "[GTNH-RTS] " + msg);
         }
@@ -3655,27 +3677,34 @@ public final class ProductionJob {
                                                     boolean noFreeStation,
                                                     boolean underpowered) {
         List<String> parts = new ArrayList<>();
+        String itemSep = RtsI18n.zhEn("、", ", ");
         if (missingInputs != null && !missingInputs.isEmpty()) {
-            parts.add("缺少材料 " + String.join("、", missingInputs));
+            parts.add(RtsI18n.zhEn("缺少材料 ", "Missing materials: ") + String.join(itemSep, missingInputs));
         }
         if (missingTools != null && !missingTools.isEmpty()) {
-            parts.add("缺少工具/模具 " + String.join("、", missingTools));
+            parts.add(RtsI18n.zhEn("缺少工具/模具 ", "Missing tools/molds: ") + String.join(itemSep, missingTools));
         }
         if (lockedTools != null && !lockedTools.isEmpty()) {
-            parts.add("工具/模具占用中 " + String.join("、", lockedTools));
+            parts.add(RtsI18n.zhEn("工具/模具占用中 ", "Tools/molds busy: ") + String.join(itemSep, lockedTools));
         }
         if (underpowered) {
-            String st = (stationDisplayName != null && !stationDisplayName.isEmpty()) ? stationDisplayName : "机器";
-            parts.add("蒸汽或电力供应不足（" + st + "）");
+            String st = (stationDisplayName != null && !stationDisplayName.isEmpty())
+                    ? stationDisplayName : RtsI18n.zhEn("机器", "Machine");
+            parts.add(RtsI18n.zhEn("蒸汽或电力供应不足（" + st + "）", "Insufficient steam or power (" + st + ")"));
         } else if (noFreeStation) {
-            String st = (stationDisplayName != null && !stationDisplayName.isEmpty()) ? stationDisplayName : "工作站";
-            parts.add("无可用机器/工作站（" + st + "）");
+            String st = (stationDisplayName != null && !stationDisplayName.isEmpty())
+                    ? stationDisplayName : RtsI18n.zhEn("工作站", "Station");
+            parts.add(RtsI18n.zhEn("无可用机器/工作站（" + st + "）", "No available machine/station (" + st + ")"));
         }
         if (parts.isEmpty()) {
-            return "调度受阻：前置工序尚未就绪或所需机器不可用";
+            return RtsI18n.zhEn("调度受阻：前置工序尚未就绪或所需机器不可用",
+                    "Dispatch stalled: upstream stage not ready or required machine unavailable");
         }
-        String stageName = (targetDisplayName != null && !targetDisplayName.isEmpty()) ? targetDisplayName : "当前工序";
-        return "调度受阻（工序「" + stageName + "」）：" + String.join("；", parts);
+        String stageName = (targetDisplayName != null && !targetDisplayName.isEmpty())
+                ? targetDisplayName : RtsI18n.zhEn("当前工序", "Current Stage");
+        return RtsI18n.zhEn(
+                "调度受阻（工序「" + stageName + "」）：" + String.join("；", parts),
+                "Dispatch stalled (stage '" + stageName + "'): " + String.join("; ", parts));
     }
 
     private void diagnoseAndFailIdleStall(Minecraft mc) {

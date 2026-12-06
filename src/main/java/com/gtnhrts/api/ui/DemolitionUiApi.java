@@ -2,6 +2,7 @@ package com.gtnhrts.api.ui;
 
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.TaskManager;
 import com.gtnhrts.projection.DemolitionManager;
 import net.minecraft.client.Minecraft;
@@ -134,11 +135,11 @@ public final class DemolitionUiApi {
     public UiActionResult addBlock(BlockPos3 pos) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null) return UiActionResult.notInWorld();
-        if (pos == null) return UiActionResult.fail("INVALID_ARG", "坐标不能为空。");
+        if (pos == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("坐标不能为空。", "Coordinates cannot be null."));
         DemolitionManager.DemolitionTarget dt = DemolitionManager.get().addTarget(mc.theWorld, pos, false);
         return dt != null
-                ? UiActionResult.ok("已加入拆除队列: " + dt.label + " @" + pos)
-                : UiActionResult.fail("NOT_DEMOLISHABLE", "该方块不可拆除或已被被动黑名单保护。");
+                ? UiActionResult.ok(RtsI18n.zhEn("已加入拆除队列: ", "Added to demolition queue: ") + dt.label + " @" + pos)
+                : UiActionResult.fail("NOT_DEMOLISHABLE", RtsI18n.zhEn("该方块不可拆除或已被被动黑名单保护。", "Block cannot be demolished or is protected by passive blacklist."));
     }
 
     public UiActionResult addBox(BlockPos3 corner1, BlockPos3 corner2) {
@@ -146,8 +147,9 @@ public final class DemolitionUiApi {
         if (mc == null || mc.theWorld == null) return UiActionResult.notInWorld();
         int added = DemolitionManager.get().addBox(mc.theWorld, corner1, corner2, false);
         return added > 0
-                ? UiActionResult.ok("已批量加入 " + added + " 个方块至安全拆除队列。")
-                : UiActionResult.fail("EMPTY_BOX", "选区内没有可拆除的合法方块。");
+                ? UiActionResult.ok(RtsI18n.zhEn("已批量加入 " + added + " 个方块至安全拆除队列。",
+                        "Added " + added + " blocks to surgical demolition queue."))
+                : UiActionResult.fail("EMPTY_BOX", RtsI18n.zhEn("选区内没有可拆除的合法方块。", "No demolishable blocks found in selection."));
     }
 
     public UiActionResult addConnectedSameBlock(BlockPos3 seed, int maxBlocks) {
@@ -155,15 +157,16 @@ public final class DemolitionUiApi {
         if (mc == null || mc.theWorld == null) return UiActionResult.notInWorld();
         int added = DemolitionManager.get().addConnectedSameBlock(mc.theWorld, seed, maxBlocks, false);
         return added > 0
-                ? UiActionResult.ok("已连锁加入 " + added + " 个同类方块至拆除队列。")
-                : UiActionResult.fail("EMPTY_CHAIN", "起点方块不可拆除。");
+                ? UiActionResult.ok(RtsI18n.zhEn("已连锁加入 " + added + " 个同类方块至拆除队列。",
+                        "Chain-added " + added + " matching blocks to demolition queue."))
+                : UiActionResult.fail("EMPTY_CHAIN", RtsI18n.zhEn("起点方块不可拆除。", "Seed block cannot be demolished."));
     }
 
     public UiActionResult removeTarget(BlockPos3 pos) {
         DemolitionManager.DemolitionTarget removed = DemolitionManager.get().removeTarget(pos);
         return removed != null
-                ? UiActionResult.ok("已移出拆除队列 @" + pos)
-                : UiActionResult.fail("NOT_FOUND", "坐标 " + pos + " 不在拆除队列中。");
+                ? UiActionResult.ok(RtsI18n.zhEn("已移出拆除队列 @", "Removed from demolition queue @") + pos)
+                : UiActionResult.fail("NOT_FOUND", RtsI18n.zhEn("坐标 " + pos + " 不在拆除队列中。", "Position " + pos + " is not in demolition queue."));
     }
 
     public void clearAll() {
@@ -191,10 +194,10 @@ public final class DemolitionUiApi {
     }
 
     public UiActionResult mineSingleBlockNow(BlockPos3 pos) {
-        if (pos == null) return UiActionResult.fail("INVALID_ARG", "坐标不能为空。");
+        if (pos == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("坐标不能为空。", "Coordinates cannot be null."));
         boolean ok = TaskManager.get().startMineBlock(pos);
         return ok
-                ? UiActionResult.ok("已开始精确拆除单个方块 @" + pos)
+                ? UiActionResult.ok(RtsI18n.zhEn("已开始精确拆除单个方块 @", "Started demolishing block @") + pos)
                 : UiActionResult.fail("MINE_FAILED", TaskManager.get().getLastNotice());
     }
 }

@@ -9,17 +9,32 @@ test {
         if (hasNonAscii) {
             def stagingDir = new File(System.getProperty('java.io.tmpdir'), 'gtnhrts-test-cp')
             stagingDir.deleteDir()
-            def mainDest = new File(stagingDir, 'main')
-            def testDest = new File(stagingDir, 'test')
-            project.copy {
-                from sourceSets.main.output
-                into mainDest
+            stagingDir.mkdirs()
+            def remapped = []
+            int idx = 0
+            classpath.files.each { File f ->
+                if (!f.exists()) return
+                if (f.absolutePath.startsWith(projectDir.absolutePath)) {
+                    if (f.isDirectory()) {
+                        def dest = new File(stagingDir, "dir_${idx++}")
+                        project.copy {
+                            from f
+                            into dest
+                        }
+                        remapped.add(dest)
+                    } else {
+                        def dest = new File(stagingDir, "${idx++}_${f.name}")
+                        java.nio.file.Files.copy(
+                                f.toPath(),
+                                dest.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        remapped.add(dest)
+                    }
+                } else {
+                    remapped.add(f)
+                }
             }
-            project.copy {
-                from sourceSets.test.output
-                into testDest
-            }
-            classpath = files(testDest, mainDest) + classpath.filter { f -> !f.absolutePath.startsWith(projectDir.absolutePath) }
+            classpath = files(remapped)
         }
     }
     systemProperty 'java.awt.headless', 'true'

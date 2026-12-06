@@ -51,7 +51,18 @@ public final class StorageCacheStore {
     }
 
     private static String sanitize(String raw) {
+        return sanitizeWorldKeyComponent(raw);
+    }
+
+    /**
+     * Sanitizes a save folder or server address into a safe filename stem while appending a deterministic
+     * 8-hex-digit FNV-1a hash whenever non-ASCII characters (e.g. Chinese save names {@code "测试开始"} vs
+     * {@code "新的世界"}) were replaced by underscores, preventing cross-world cache collisions.
+     */
+    public static String sanitizeWorldKeyComponent(String raw) {
+        if (raw == null || raw.isEmpty()) return "default";
         StringBuilder sb = new StringBuilder(raw.length());
+        boolean hadReplacedChar = false;
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
             if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -59,10 +70,25 @@ public final class StorageCacheStore {
                 sb.append(c);
             } else {
                 sb.append('_');
+                hadReplacedChar = true;
             }
         }
-        String res = sb.toString();
-        return res.length() > 64 ? res.substring(0, 64) : res;
+        if (!hadReplacedChar) {
+            String res = sb.toString();
+            return res.length() > 64 ? res.substring(0, 64) : res;
+        }
+        int hash = 0x811c9dc5;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            hash ^= (c & 0xFF);
+            hash *= 0x01000193;
+            hash ^= ((c >>> 8) & 0xFF);
+            hash *= 0x01000193;
+        }
+        String suffix = String.format("_%08x", hash);
+        int maxStem = Math.max(1, 64 - suffix.length());
+        String stem = sb.length() > maxStem ? sb.substring(0, maxStem) : sb.toString();
+        return stem + suffix;
     }
 
     public static File cacheFile(String worldKey, int dimension) {

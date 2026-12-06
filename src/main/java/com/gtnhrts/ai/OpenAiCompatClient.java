@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.gtnhrts.client.RtsI18n;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -116,7 +117,9 @@ public final class OpenAiCompatClient {
         String effKey = resolveEffectiveApiKey(apiKey);
         if (effKey.isEmpty() && !isLocalEndpoint(endpoint)) {
             return new ConnectionTestResult(false, 0L,
-                    "未配置 AI API Key（本地 Ollama / LM Studio 除外）。", endpoint);
+                    RtsI18n.zhEn("未配置 AI API Key（本地 Ollama / LM Studio 除外）。",
+                            "AI API Key is not configured (except for local Ollama / LM Studio)."),
+                    endpoint);
         }
         List<JsonObject> msgs = new ArrayList<>();
         msgs.add(AiToolSchema.messageObj("user", "Reply with OK"));
@@ -131,9 +134,12 @@ public final class OpenAiCompatClient {
         try {
             AiToolSchema.ParsedAssistantMessage parsed = AiToolSchema.parseAssistantResponse(http.body);
             String reply = parsed.content.trim().isEmpty() ? "OK" : parsed.content.trim();
-            return new ConnectionTestResult(true, elapsed, "连接成功 (" + elapsed + "ms): " + reply, endpoint);
+            return new ConnectionTestResult(true, elapsed,
+                    RtsI18n.zhEn("连接成功 (" + elapsed + "ms): " + reply, "Connected (" + elapsed + "ms): " + reply),
+                    endpoint);
         } catch (Throwable t) {
-            return new ConnectionTestResult(false, elapsed, "响应解析失败: " + t.getMessage(), endpoint);
+            return new ConnectionTestResult(false, elapsed,
+                    RtsI18n.zhEn("响应解析失败: ", "Failed to parse response: ") + t.getMessage(), endpoint);
         }
     }
 
@@ -167,7 +173,8 @@ public final class OpenAiCompatClient {
         String effKey = resolveEffectiveApiKey(apiKey);
         if (effKey.isEmpty() && !isLocalEndpoint(endpoint)) {
             return new ChatOutcome(false, "",
-                    "未配置 AI API Key！请在 UI 的 AI 设置面板（或 config/gtnhrts.cfg）中填写 API Key（本地 Ollama/LM Studio 除外）。",
+                    RtsI18n.zhEn("未配置 AI API Key！请在 UI 的 AI 设置面板（或 config/gtnhrts.cfg）中填写 API Key（本地 Ollama/LM Studio 除外）。",
+                            "AI API Key is not configured! Please set your API Key in the AI settings panel (or config/gtnhrts.cfg), unless using local Ollama/LM Studio."),
                     Collections.emptyList());
         }
 
@@ -182,18 +189,22 @@ public final class OpenAiCompatClient {
 
         List<ExecutedTool> executed = new ArrayList<>();
         int rounds = Math.max(1, Math.min(16, maxToolRounds));
+        String cancelMsg = RtsI18n.zhEn("已取消当前 AI 请求。", "Cancelled current AI request.");
 
         for (int round = 0; round < rounds; round++) {
             if (isCancelled != null && isCancelled.getAsBoolean()) {
-                return new ChatOutcome(false, "", "已取消当前 AI 请求。", executed);
+                return new ChatOutcome(false, "", cancelMsg, executed);
             }
             if (listener != null) {
-                listener.onPhaseChanged(round == 0 ? "思考中..." : ("分析工具结果 (第 " + (round + 1) + " 轮)..."));
+                listener.onPhaseChanged(round == 0
+                        ? RtsI18n.zhEn("思考中...", "Thinking...")
+                        : RtsI18n.zhEn("分析工具结果 (第 " + (round + 1) + " 轮)...",
+                                "Analyzing tool results (round " + (round + 1) + ")..."));
             }
             JsonObject reqBody = AiToolSchema.buildChatCompletionsRequest(model, messages, true);
             HttpResult http = postJson(endpoint, effKey, reqBody.toString());
             if (isCancelled != null && isCancelled.getAsBoolean()) {
-                return new ChatOutcome(false, "", "已取消当前 AI 请求。", executed);
+                return new ChatOutcome(false, "", cancelMsg, executed);
             }
             if (!http.ok) {
                 return new ChatOutcome(false, "", http.errorMessage, executed);
@@ -203,13 +214,16 @@ public final class OpenAiCompatClient {
             try {
                 parsed = AiToolSchema.parseAssistantResponse(http.body);
             } catch (Throwable t) {
-                return new ChatOutcome(false, "", "解析 AI 响应 JSON 失败: " + t.getMessage(), executed);
+                return new ChatOutcome(false, "",
+                        RtsI18n.zhEn("解析 AI 响应 JSON 失败: ", "Failed to parse AI response JSON: ") + t.getMessage(),
+                        executed);
             }
 
             if (!parsed.hasToolCalls()) {
                 String finalText = parsed.content.trim();
                 if (finalText.isEmpty() && !executed.isEmpty()) {
-                    finalText = "已执行 " + executed.size() + " 项模组操作。";
+                    finalText = RtsI18n.zhEn("已执行 " + executed.size() + " 项模组操作。",
+                            "Executed " + executed.size() + " mod actions.");
                 }
                 return new ChatOutcome(true, finalText, "", executed);
             }
@@ -225,10 +239,10 @@ public final class OpenAiCompatClient {
 
             for (AiToolSchema.ParsedToolCall call : parsed.toolCalls) {
                 if (isCancelled != null && isCancelled.getAsBoolean()) {
-                    return new ChatOutcome(false, "", "已取消当前 AI 请求。", executed);
+                    return new ChatOutcome(false, "", cancelMsg, executed);
                 }
                 if (listener != null) {
-                    listener.onPhaseChanged("调用工具: " + call.name);
+                    listener.onPhaseChanged(RtsI18n.zhEn("调用工具: ", "Calling tool: ") + call.name);
                 }
                 String toolResultJson;
                 try {
@@ -254,10 +268,10 @@ public final class OpenAiCompatClient {
         }
 
         if (isCancelled != null && isCancelled.getAsBoolean()) {
-            return new ChatOutcome(false, "", "已取消当前 AI 请求。", executed);
+            return new ChatOutcome(false, "", cancelMsg, executed);
         }
         if (listener != null) {
-            listener.onPhaseChanged("整理最终回复...");
+            listener.onPhaseChanged(RtsI18n.zhEn("整理最终回复...", "Composing final reply..."));
         }
         // Hit maxToolRounds — request one final text summary without tools
         JsonObject finalReq = AiToolSchema.buildChatCompletionsRequest(model, messages, false);
@@ -270,7 +284,9 @@ public final class OpenAiCompatClient {
                 }
             } catch (Throwable ignored) {}
         }
-        return new ChatOutcome(true, "已完成 " + executed.size() + " 项工具调用。", "", executed);
+        return new ChatOutcome(true,
+                RtsI18n.zhEn("已完成 " + executed.size() + " 项工具调用。", "Completed " + executed.size() + " tool calls."),
+                "", executed);
     }
 
     private static JsonObject buildSyntheticAssistantToolMessage(AiToolSchema.ParsedAssistantMessage parsed) {
@@ -332,15 +348,26 @@ public final class OpenAiCompatClient {
             }
             String errDetail = extractApiErrorMessage(body);
             if (code == 401) {
-                return new HttpResult(false, body, "AI API 鉴权失败 (HTTP 401)，请检查 API Key: " + errDetail);
+                return new HttpResult(false, body,
+                        RtsI18n.zhEn("AI API 鉴权失败 (HTTP 401)，请检查 API Key: ",
+                                "AI API authentication failed (HTTP 401), please check API Key: ") + errDetail);
             } else if (code == 429) {
-                return new HttpResult(false, body, "AI API 触发频率/额度限制 (HTTP 429): " + errDetail);
+                return new HttpResult(false, body,
+                        RtsI18n.zhEn("AI API 触发频率/额度限制 (HTTP 429): ",
+                                "AI API rate/quota limit exceeded (HTTP 429): ") + errDetail);
             } else if (code == 404) {
-                return new HttpResult(false, body, "AI API 地址或模型不存在 (HTTP 404): " + endpoint + " | " + errDetail);
+                return new HttpResult(false, body,
+                        RtsI18n.zhEn("AI API 地址或模型不存在 (HTTP 404): ",
+                                "AI API endpoint or model not found (HTTP 404): ") + endpoint + " | " + errDetail);
             }
-            return new HttpResult(false, body, "AI API 请求失败 (HTTP " + code + "): " + errDetail);
+            return new HttpResult(false, body,
+                    RtsI18n.zhEn("AI API 请求失败 (HTTP " + code + "): ",
+                            "AI API request failed (HTTP " + code + "): ") + errDetail);
         } catch (Throwable t) {
-            return new HttpResult(false, "", "无法连接 AI API (" + endpoint + "): " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            return new HttpResult(false, "",
+                    RtsI18n.zhEn("无法连接 AI API (" + endpoint + "): ",
+                            "Unable to connect to AI API (" + endpoint + "): ")
+                            + t.getClass().getSimpleName() + ": " + t.getMessage());
         } finally {
             if (conn != null) conn.disconnect();
         }

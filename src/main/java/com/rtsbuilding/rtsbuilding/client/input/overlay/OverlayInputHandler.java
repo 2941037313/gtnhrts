@@ -29,6 +29,16 @@ public final class OverlayInputHandler {
         return OVERLAY_IME_BRIDGE.isActive();
     }
 
+    public static void updateOverlayImeCandidateRect(int caretX, int inputY, int inputW, int inputH, double renderScale) {
+        if (!OVERLAY_IME_BRIDGE.isActive()) return;
+        double s = renderScale > 0.01D ? renderScale : 1.0D;
+        OVERLAY_IME_BRIDGE.updateCandidateRectMcGui(
+                (int) Math.round(caretX * s),
+                (int) Math.round(inputY * s),
+                Math.max(8, (int) Math.round(inputW * s)),
+                Math.max(10, (int) Math.round(inputH * s)));
+    }
+
     // =========================================================================
     //  Search focus
     // =========================================================================

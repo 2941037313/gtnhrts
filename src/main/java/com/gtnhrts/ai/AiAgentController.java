@@ -8,6 +8,7 @@ import com.gtnhrts.Tags;
 import com.gtnhrts.api.ui.AiChatLog;
 import com.gtnhrts.api.ui.AiUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
+import com.gtnhrts.client.RtsI18n;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import net.minecraft.client.Minecraft;
@@ -256,7 +257,7 @@ public final class AiAgentController {
 
     public String getMaskedApiKey() {
         String key = OpenAiCompatClient.resolveEffectiveApiKey(RtsConfig.aiApiKey);
-        if (key.isEmpty()) return "(未配置)";
+        if (key.isEmpty()) return RtsI18n.zhEn("(未配置)", "(Not set)");
         if (key.length() <= 8) return "****";
         return key.substring(0, 4) + "..." + key.substring(key.length() - 4);
     }
@@ -268,7 +269,7 @@ public final class AiAgentController {
         if (fut != null) {
             fut.cancel(true);
         }
-        setBusyPhase(true, "正在取消...");
+        setBusyPhase(true, RtsI18n.zhEn("正在取消...", "Cancelling..."));
         return true;
     }
 
@@ -296,7 +297,9 @@ public final class AiAgentController {
         if (userPrompt == null || userPrompt.trim().isEmpty()) return false;
         if (!RtsConfig.aiApiEnabled) {
             OpenAiCompatClient.ChatOutcome err = new OpenAiCompatClient.ChatOutcome(
-                    false, "", "AI API 已在设置中禁用 (aiApiEnabled=false)", Collections.emptyList());
+                    false, "",
+                    RtsI18n.zhEn("AI API 已在设置中禁用 (aiApiEnabled=false)", "AI API is disabled in settings (aiApiEnabled=false)"),
+                    Collections.emptyList());
             if (onFinishedClientThread != null) {
                 postToClientThread(() -> onFinishedClientThread.accept(err));
             }
@@ -304,7 +307,9 @@ public final class AiAgentController {
         }
         if (!busy.compareAndSet(false, true)) {
             OpenAiCompatClient.ChatOutcome err = new OpenAiCompatClient.ChatOutcome(
-                    false, "", "AI 正在处理上一条指令，请稍候...", Collections.emptyList());
+                    false, "",
+                    RtsI18n.zhEn("AI 正在处理上一条指令，请稍候...", "AI is busy processing the previous request; please wait..."),
+                    Collections.emptyList());
             if (onFinishedClientThread != null) {
                 postToClientThread(() -> onFinishedClientThread.accept(err));
             }
@@ -314,7 +319,7 @@ public final class AiAgentController {
         final String prompt = userPrompt.trim();
         AiChatLog.Message userMsg = uiChatLog.append(AiChatLog.Role.USER, prompt);
         notifyMessageAdded(userMsg);
-        setBusyPhase(true, "思考中...");
+        setBusyPhase(true, RtsI18n.zhEn("思考中...", "Thinking..."));
 
         activeFuture = aiExecutor.submit(() -> {
             OpenAiCompatClient.ChatOutcome outcome;
@@ -322,7 +327,7 @@ public final class AiAgentController {
                 outcome = runTurnInternal(prompt);
             } catch (Throwable t) {
                 outcome = new OpenAiCompatClient.ChatOutcome(
-                        false, "", "AI 调用异常: " + t.getMessage(), Collections.emptyList());
+                        false, "", RtsI18n.zhEn("AI 调用异常: ", "AI invocation error: ") + t.getMessage(), Collections.emptyList());
             } finally {
                 activeFuture = null;
                 busy.set(false);
@@ -360,7 +365,7 @@ public final class AiAgentController {
         String prompt = userPrompt.trim();
         AiChatLog.Message userMsg = uiChatLog.append(AiChatLog.Role.USER, prompt);
         notifyMessageAdded(userMsg);
-        setBusyPhase(true, "思考中...");
+        setBusyPhase(true, RtsI18n.zhEn("思考中...", "Thinking..."));
         try {
             OpenAiCompatClient.ChatOutcome outcome = runTurnInternal(prompt);
             recordOutcomeToUiLog(outcome);
@@ -381,7 +386,8 @@ public final class AiAgentController {
 
     private OpenAiCompatClient.ChatOutcome runTurnInternal(String prompt) {
         String liveCtx = runOnClientThreadBlocking(() ->
-                AiToolExecutor.buildCompactContextSummary(Minecraft.getMinecraft()), "未在世界中");
+                AiToolExecutor.buildCompactContextSummary(Minecraft.getMinecraft()),
+                RtsI18n.zhEn("未在世界中", "Not in world"));
         String systemPrompt = AiToolSchema.buildDefaultSystemPrompt(liveCtx, RtsConfig.aiSystemPromptExtra);
         List<JsonObject> history = getHistorySnapshot();
 

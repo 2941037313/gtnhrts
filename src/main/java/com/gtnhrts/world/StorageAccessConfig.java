@@ -3,6 +3,7 @@ package com.gtnhrts.world;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import net.minecraft.client.Minecraft;
 
 import java.io.File;
@@ -565,9 +566,11 @@ public final class StorageAccessConfig {
             blacklistPositions.clear();
             parsePositions(p.getProperty("blacklistBlocks", ""), blacklistPositions);
             whitelistRegions.clear();
-            parseRegions(p, "whitelistRegion", whitelistRegions, "白名单仓储区");
+            parseRegions(p, "whitelistRegion", whitelistRegions,
+                    RtsI18n.zhEn("白名单仓储区", "Whitelist Storage Zone"));
             blacklistRegions.clear();
-            parseRegions(p, "blacklistRegion", blacklistRegions, "黑名单仓储区");
+            parseRegions(p, "blacklistRegion", blacklistRegions,
+                    RtsI18n.zhEn("黑名单仓储区", "Blacklist Storage Zone"));
             revision++;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[StorageAccessConfig] Load failed: {}", t.toString());

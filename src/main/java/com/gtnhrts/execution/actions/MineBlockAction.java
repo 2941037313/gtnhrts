@@ -6,6 +6,7 @@ import com.gtnhrts.baritone.BaritoneEngine;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.GtnhToolMatcher;
 import com.gtnhrts.execution.HeadlessContainerHelper;
 import net.minecraft.block.Block;
@@ -397,7 +398,7 @@ public final class MineBlockAction implements IExecutionStep {
         this.lastToolMatch = match;
 
         if (match.slot == GtnhToolMatcher.SLOT_UNBREAKABLE) {
-            failureReason = "目标方块不可破坏 @" + pos;
+            failureReason = RtsI18n.zhEn("目标方块不可破坏 @", "Target block is unbreakable @") + pos;
             return Status.FAILED;
         }
         if (match.slot == GtnhToolMatcher.SLOT_REJECTED_ONLY_AOE) {
@@ -488,7 +489,7 @@ public final class MineBlockAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
-        return "正在精准安全拆除 @" + pos;
+        return RtsI18n.zhEn("正在精准安全拆除 @", "Safely demolishing @") + pos;
     }
 
     @Override

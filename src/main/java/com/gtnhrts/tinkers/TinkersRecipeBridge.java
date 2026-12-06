@@ -2,6 +2,7 @@ package com.gtnhrts.tinkers;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.IngredientSpec;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
@@ -306,6 +307,7 @@ public final class TinkersRecipeBridge {
      * Guarantees zero partial-map visibility and zero lock contention on UI render frames.
      */
     private static final class TinkersIndexSnapshot {
+        final String languageCode;
         final Map<String, List<RecipeStep>> stencilByOutput = new HashMap<>();
         final Map<String, List<RecipeStep>> partBuilderByOutput = new HashMap<>();
         final Map<String, List<RecipeStep>> partBuilderByItem = new HashMap<>();
@@ -339,6 +341,10 @@ public final class TinkersRecipeBridge {
         final ConcurrentHashMap<String, List<MaterialSpec>> compatibleSlotCache = new ConcurrentHashMap<>();
         final ConcurrentHashMap<String, String> slotLabelCache = new ConcurrentHashMap<>();
         final ConcurrentHashMap<String, ItemStack> toolPreviewCache = new ConcurrentHashMap<>();
+
+        TinkersIndexSnapshot(String languageCode) {
+            this.languageCode = languageCode != null ? languageCode : "";
+        }
 
         void freeze() {
             unmodStencil = Collections.unmodifiableList(allStencilRecipes);
@@ -489,8 +495,17 @@ public final class TinkersRecipeBridge {
         return snap != null ? snap.unmodMaterials.size() : 0;
     }
 
+    private static TinkersIndexSnapshot currentValidSnapshot() {
+        TinkersIndexSnapshot snap = indexSnapshot;
+        if (snap != null && !snap.languageCode.equals(RtsI18n.activeLanguageCode())) {
+            clearCache();
+            return null;
+        }
+        return snap;
+    }
+
     public static void triggerAsyncWarmup() {
-        if (indexSnapshot != null) return;
+        if (currentValidSnapshot() != null) return;
         com.gtnhrts.core.ClientWarmupManager.runAsync("warmup:tinkers", new Runnable() {
             @Override
             public void run() {
@@ -521,16 +536,17 @@ public final class TinkersRecipeBridge {
     }
 
     public static void ensureIndexed() {
-        if (indexSnapshot != null || !isAvailable()) return;
+        if (currentValidSnapshot() != null || !isAvailable()) return;
         long now = System.currentTimeMillis();
         if (lastIndexFailMs > 0L && (now - lastIndexFailMs) < 5000L) return;
         synchronized (INDEX_LOCK) {
-            if (indexSnapshot != null || !isAvailable()) return;
+            if (currentValidSnapshot() != null || !isAvailable()) return;
             long nowLocked = System.currentTimeMillis();
             if (lastIndexFailMs > 0L && (nowLocked - lastIndexFailMs) < 5000L) return;
             long t0 = nowLocked;
+            final String lang = RtsI18n.activeLanguageCode();
             TinkersIndexSnapshot built = buildSnapshotOrNullOnError(() -> {
-                TinkersIndexSnapshot snap = new TinkersIndexSnapshot();
+                TinkersIndexSnapshot snap = new TinkersIndexSnapshot(lang);
                 indexToolsAndMaterials(snap);
                 indexStencilAndPartBuilderRecipes(snap);
                 if (smelteryAvailable) {
@@ -558,7 +574,7 @@ public final class TinkersRecipeBridge {
     }
 
     private static TinkersIndexSnapshot requireSnapshot() {
-        TinkersIndexSnapshot snap = indexSnapshot;
+        TinkersIndexSnapshot snap = currentValidSnapshot();
         if (snap != null) return snap;
         ensureIndexed();
         return indexSnapshot;
@@ -1411,7 +1427,7 @@ public final class TinkersRecipeBridge {
 
     /** Non-blocking UI accessor: returns cached tools if warm, otherwise triggers background warmup and returns empty. */
     public static List<ToolSpec> getAvailableToolsNonBlocking() {
-        TinkersIndexSnapshot snap = indexSnapshot;
+        TinkersIndexSnapshot snap = currentValidSnapshot();
         if (snap != null) return snap.unmodTools;
         triggerAsyncWarmup();
         return Collections.emptyList();
@@ -1424,7 +1440,7 @@ public final class TinkersRecipeBridge {
 
     /** Non-blocking UI accessor: returns cached materials if warm, otherwise triggers background warmup and returns empty. */
     public static List<MaterialSpec> getAvailableMaterialsNonBlocking() {
-        TinkersIndexSnapshot snap = indexSnapshot;
+        TinkersIndexSnapshot snap = currentValidSnapshot();
         if (snap != null) return snap.unmodMaterials;
         triggerAsyncWarmup();
         return Collections.emptyList();
@@ -1436,7 +1452,7 @@ public final class TinkersRecipeBridge {
     }
 
     public static MaterialSpec getMaterialSpecNonBlocking(int id) {
-        TinkersIndexSnapshot snap = indexSnapshot;
+        TinkersIndexSnapshot snap = currentValidSnapshot();
         if (snap != null) return snap.materialsById.get(id);
         triggerAsyncWarmup();
         return null;
@@ -1457,9 +1473,15 @@ public final class TinkersRecipeBridge {
     /** Returns a human-readable localized label for slot {@code 0..3} of {@code tool} (cached per tool/slot). */
     public static String getSlotLabel(ToolSpec tool, int slotIdx) {
         Item partItem = getSlotPartItem(tool, slotIdx);
-        String fallback = slotIdx == 0 ? "主刃/头部" : (slotIdx == 1 ? "手柄/主体" : (slotIdx == 2 ? "配件/绑定结" : "额外组件"));
+        String fallback = slotIdx == 0
+                ? RtsI18n.zhEn("主刃/头部", "Head / Blade")
+                : (slotIdx == 1
+                        ? RtsI18n.zhEn("手柄/主体", "Handle / Rod")
+                        : (slotIdx == 2
+                                ? RtsI18n.zhEn("配件/绑定结", "Accessory / Binding")
+                                : RtsI18n.zhEn("额外组件", "Extra Part")));
         if (partItem == null) return fallback;
-        TinkersIndexSnapshot snap = indexSnapshot;
+        TinkersIndexSnapshot snap = currentValidSnapshot();
         String cacheKey = (tool != null ? tool.registryId : "") + "#" + slotIdx;
         if (snap != null) {
             String cached = snap.slotLabelCache.get(cacheKey);
@@ -1499,23 +1521,25 @@ public final class TinkersRecipeBridge {
         return (colon >= 0 ? reg.substring(colon + 1) : reg).toLowerCase(Locale.ROOT);
     }
 
-    /** Classifies any Tinkers' Construct tool into 挖掘工具 / 近战武器 / 远程与弹药 / 盾牌护具. */
+    /** Classifies any Tinkers' Construct tool into localized Mining / Melee / Ranged / Parts &amp; Misc categories. */
     public static String getToolCategory(ToolSpec tool) {
-        if (tool == null) return "挖掘工具";
+        if (tool == null) return RtsI18n.zhEn("挖掘采集", "Mining & Harvesting");
         String s = (tool.registryId + " " + tool.displayName).toLowerCase(Locale.ROOT);
-        if (s.contains("shield") || s.contains("盾")) return "盾牌护具";
+        if (s.contains("shield") || s.contains("盾") || s.contains("chisel") || s.contains("凿")) {
+            return RtsI18n.zhEn("部件与通用", "Parts & Misc");
+        }
         if (s.contains("bow") || s.contains("arrow") || s.contains("bolt") || s.contains("shuriken")
                 || s.contains("javelin") || s.contains("throwing") || s.contains("弓") || s.contains("弩")
                 || s.contains("箭") || s.contains("手里剑") || s.contains("标枪") || s.contains("飞刀")) {
-            return "远程与弹药";
+            return RtsI18n.zhEn("远程弹药", "Ranged & Ammo");
         }
         if (s.contains("sword") || s.contains("rapier") || s.contains("cutlass") || s.contains("cleaver")
                 || s.contains("dagger") || s.contains("frypan") || s.contains("battlesign") || s.contains("battleaxe")
                 || s.contains("剑") || s.contains("劈刀") || s.contains("战斧") || s.contains("匕首")
                 || s.contains("煎锅") || s.contains("牌")) {
-            return "近战武器";
+            return RtsI18n.zhEn("近战武器", "Melee Weapons");
         }
-        return "挖掘工具";
+        return RtsI18n.zhEn("挖掘采集", "Mining & Harvesting");
     }
 
     public static SpecialPartKind classifySpecialPartName(String regId, String classSimpleName) {
@@ -1537,20 +1561,20 @@ public final class TinkersRecipeBridge {
     public static List<MaterialSpec> getFallbackSpecialPartMaterials(SpecialPartKind kind) {
         List<MaterialSpec> out = new ArrayList<>();
         if (kind == SpecialPartKind.BOWSTRING) {
-            out.add(new MaterialSpec(0, "String", "线 (普通弓弦)", 0, 100, 100, 0, 1.0f, 0xE2E8F0));
-            out.add(new MaterialSpec(1, "Enchanted Fabric", "附魔布弓弦", 0, 130, 100, 0, 1.1f, 0xA855F7));
-            out.add(new MaterialSpec(2, "Flamestring", "火焰弓弦", 0, 160, 120, 1, 1.2f, 0xF97316));
+            out.add(new MaterialSpec(0, "String", RtsI18n.zhEn("线 (普通弓弦)", "String (Bowstring)"), 0, 100, 100, 0, 1.0f, 0xE2E8F0));
+            out.add(new MaterialSpec(1, "Enchanted Fabric", RtsI18n.zhEn("附魔布弓弦", "Enchanted Fabric Bowstring"), 0, 130, 100, 0, 1.1f, 0xA855F7));
+            out.add(new MaterialSpec(2, "Flamestring", RtsI18n.zhEn("火焰弓弦", "Flamestring Bowstring"), 0, 160, 120, 1, 1.2f, 0xF97316));
         } else if (kind == SpecialPartKind.FLETCHING) {
-            out.add(new MaterialSpec(0, "Feather", "羽毛箭羽", 0, 100, 100, 0, 1.0f, 0xF8FAFC));
-            out.add(new MaterialSpec(1, "Leaf", "树叶箭羽", 0, 85, 90, 0, 0.9f, 0x22C55E));
-            out.add(new MaterialSpec(2, "Slime", "绿史莱姆箭羽", 0, 135, 100, 0, 1.2f, 0x84CC16));
-            out.add(new MaterialSpec(3, "BlueSlime", "蓝史莱姆箭羽", 0, 145, 100, 0, 1.25f, 0x38BDF8));
-            out.add(new MaterialSpec(4, "SlimeLeaf", "史莱姆树叶箭羽", 0, 160, 110, 0, 1.3f, 0x14B8A6));
+            out.add(new MaterialSpec(0, "Feather", RtsI18n.zhEn("羽毛箭羽", "Feather Fletching"), 0, 100, 100, 0, 1.0f, 0xF8FAFC));
+            out.add(new MaterialSpec(1, "Leaf", RtsI18n.zhEn("树叶箭羽", "Leaf Fletching"), 0, 85, 90, 0, 0.9f, 0x22C55E));
+            out.add(new MaterialSpec(2, "Slime", RtsI18n.zhEn("绿史莱姆箭羽", "Green Slime Fletching"), 0, 135, 100, 0, 1.2f, 0x84CC16));
+            out.add(new MaterialSpec(3, "BlueSlime", RtsI18n.zhEn("蓝史莱姆箭羽", "Blue Slime Fletching"), 0, 145, 100, 0, 1.25f, 0x38BDF8));
+            out.add(new MaterialSpec(4, "SlimeLeaf", RtsI18n.zhEn("史莱姆树叶箭羽", "Slimeleaf Fletching"), 0, 160, 110, 0, 1.3f, 0x14B8A6));
         } else if (kind == SpecialPartKind.ARROW_SHAFT) {
-            out.add(new MaterialSpec(0, "Wood", "木箭杆", 0, 100, 100, 0, 1.0f, 0xA16207));
-            out.add(new MaterialSpec(1, "Bone", "骨质箭杆", 0, 110, 100, 0, 0.95f, 0xF1F5F9));
-            out.add(new MaterialSpec(2, "Reed", "甘蔗箭杆", 0, 80, 100, 0, 1.5f, 0x84CC16));
-            out.add(new MaterialSpec(3, "Blaze", "烈焰箭杆", 0, 120, 100, 0, 0.8f, 0xF59E0B));
+            out.add(new MaterialSpec(0, "Wood", RtsI18n.zhEn("木箭杆", "Wood Arrow Shaft"), 0, 100, 100, 0, 1.0f, 0xA16207));
+            out.add(new MaterialSpec(1, "Bone", RtsI18n.zhEn("骨质箭杆", "Bone Arrow Shaft"), 0, 110, 100, 0, 0.95f, 0xF1F5F9));
+            out.add(new MaterialSpec(2, "Reed", RtsI18n.zhEn("甘蔗箭杆", "Reed Arrow Shaft"), 0, 80, 100, 0, 1.5f, 0x84CC16));
+            out.add(new MaterialSpec(3, "Blaze", RtsI18n.zhEn("烈焰箭杆", "Blaze Rod Arrow Shaft"), 0, 120, 100, 0, 0.8f, 0xF59E0B));
         }
         return out;
     }
@@ -1590,7 +1614,7 @@ public final class TinkersRecipeBridge {
 
     /** Non-blocking UI accessor with per-part caching (eliminates per-frame IguanaTweaks/Bowstring reflection). */
     public static List<MaterialSpec> getCompatibleMaterialsForSlotNonBlocking(ToolSpec tool, int slotIdx) {
-        TinkersIndexSnapshot snap = indexSnapshot;
+        TinkersIndexSnapshot snap = currentValidSnapshot();
         if (snap == null) {
             triggerAsyncWarmup();
             return Collections.emptyList();
@@ -1740,8 +1764,10 @@ public final class TinkersRecipeBridge {
         }
         if (disp == null || disp.trim().isEmpty()) {
             String prefix = kind == SpecialPartKind.BOWSTRING
-                    ? "弓弦 #"
-                    : (kind == SpecialPartKind.FLETCHING ? "箭羽 #" : "箭杆 #");
+                    ? RtsI18n.zhEn("弓弦 #", "Bowstring #")
+                    : (kind == SpecialPartKind.FLETCHING
+                            ? RtsI18n.zhEn("箭羽 #", "Fletching #")
+                            : RtsI18n.zhEn("箭杆 #", "Arrow Shaft #"));
             disp = prefix + val;
         }
         int col;

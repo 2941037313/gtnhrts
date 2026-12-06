@@ -251,11 +251,21 @@ public final class RtsClientInputGate {
         g.drawString(minecraft.fontRenderer, display, layout.searchX() + 2,
                 layout.headerY() + 2,
                 ContainerOverlayStyle.SEARCH_TEXT.toArgb(), false);
-        if (overlaySearchFocused && UiBlink.caretVisible(SystemUiClock.INSTANCE)) {
+        if (overlaySearchFocused) {
             int caretX = layout.searchX() + 2 + minecraft.fontRenderer.getStringWidth(display) + 1;
-            g.fill(caretX, layout.headerY() + 2, caretX + 1,
-                    layout.headerY() + OVERLAY_HEADER_H - 2,
-                    ContainerOverlayStyle.SEARCH_TEXT.toArgb());
+            com.rtsbuilding.rtsbuilding.client.input.overlay.OverlayInputHandler.updateOverlayImeCandidateRect(
+                    caretX, layout.headerY(), layout.searchW(), OVERLAY_HEADER_H, profile.renderScale());
+            if (UiBlink.caretVisible(SystemUiClock.INSTANCE)) {
+                g.fill(caretX, layout.headerY() + 2, caretX + 1,
+                        layout.headerY() + OVERLAY_HEADER_H - 2,
+                        ContainerOverlayStyle.SEARCH_TEXT.toArgb());
+            }
+        } else if (overlayCraftSearchFocused && !layout.overlayCollapsed() && !layout.craftCollapsed()) {
+            String craftText = overlayCraftSearchDraft == null ? "" : overlayCraftSearchDraft;
+            String craftDisplay = trimToWidth(minecraft.fontRenderer, craftText, Math.max(10, layout.craftSearchW() - 5));
+            int craftCaretX = layout.craftSearchX() + 2 + minecraft.fontRenderer.getStringWidth(craftDisplay) + 1;
+            com.rtsbuilding.rtsbuilding.client.input.overlay.OverlayInputHandler.updateOverlayImeCandidateRect(
+                    craftCaretX, layout.craftSearchY(), layout.craftSearchW(), CRAFT_SEARCH_H, profile.renderScale());
         }
         g.fill(layout.clearX(), layout.headerY(),
                 layout.clearX() + OVERLAY_SEARCH_CLEAR_W,

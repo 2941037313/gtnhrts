@@ -10,6 +10,7 @@ import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.WorldNavUiApi;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.lines.ProductionLine;
 import com.gtnhrts.nei.NeiBridge;
@@ -74,23 +75,51 @@ import java.util.function.Consumer;
 public final class Builder3DHud {
 
     public enum Tool {
-        SINGLE(RtsIcons.Icon.CUBE_3D, "智能投影建造", "单方块虚影 / 多方块 StructureLib 全息"),
-        BOX(RtsIcons.Icon.BLUEPRINTS, "框选区域铺设", "方块 / 直线 / 墙面 / 平面 / 圆柱"),
-        BLUEPRINT(RtsIcons.Icon.LINES, "蓝图摆放与收集", "切换蓝图虚影或 3D 框选+滚轮调高收集蓝图"),
-        CULLING(RtsIcons.Icon.ORESIM, "隐藏遮蔽 / 裁剪", "3D 框选+滚轮调高隐藏区域方块"),
-        DEMOLISH(RtsIcons.Icon.STOP, "安全 1×1 / 框选拆除", "逐格精准拆除或 3D 框选批量拆除"),
-        WRENCH(RtsIcons.Icon.TINKERS, "格雷扳手连接", "面向指定方块执行六向管道/线缆连接"),
-        REGION(RtsIcons.Icon.STORAGE, "3D 区域与产线划区", "白名单 / 黑名单 / 被动保护 / 产线区域双向联动"),
-        NAV(RtsIcons.Icon.WORLD, "寻路与右键交互", "Baritone 寻路至准星或交互方块");
+        SINGLE(RtsIcons.Icon.CUBE_3D,
+                "智能投影建造", "Smart Ghost Build",
+                "单方块虚影 / 多方块 StructureLib 全息", "Single-block ghost / Multiblock StructureLib hologram"),
+        BOX(RtsIcons.Icon.BLUEPRINTS,
+                "框选区域铺设", "Box & Shape Fill",
+                "方块 / 直线 / 墙面 / 平面 / 圆柱", "Square / Line / Wall / Circle / Cylinder"),
+        BLUEPRINT(RtsIcons.Icon.LINES,
+                "蓝图摆放与收集", "Blueprint Place & Capture",
+                "切换蓝图虚影或 3D 框选+滚轮调高收集蓝图", "Place blueprint ghost or 3D box + wheel capture"),
+        CULLING(RtsIcons.Icon.ORESIM,
+                "隐藏遮蔽 / 裁剪", "Occlusion Culling",
+                "3D 框选+滚轮调高隐藏区域方块", "3D box + wheel to hide obstructing blocks"),
+        DEMOLISH(RtsIcons.Icon.STOP,
+                "安全 1×1 / 框选拆除", "Safe 1×1 / Box Demolish",
+                "逐格精准拆除或 3D 框选批量拆除", "Surgical 1×1 break or 3D box batch demolish"),
+        WRENCH(RtsIcons.Icon.TINKERS,
+                "格雷扳手连接", "GT Wrench Connect",
+                "面向指定方块执行六向管道/线缆连接", "6-way pipe / cable connection on target block"),
+        REGION(RtsIcons.Icon.STORAGE,
+                "3D 区域与产线划区", "3D Regions & Line Zones",
+                "白名单 / 黑名单 / 被动保护 / 产线区域双向联动", "Whitelist / Blacklist / Passive / Line 3D sync"),
+        NAV(RtsIcons.Icon.WORLD,
+                "寻路与右键交互", "Pathing & Right-Click",
+                "Baritone 寻路至准星或交互方块", "Baritone walk to crosshair or interact");
 
         public final RtsIcons.Icon icon;
         public final String title;
+        public final String titleEn;
         public final String desc;
+        public final String descEn;
 
-        Tool(RtsIcons.Icon icon, String title, String desc) {
+        Tool(RtsIcons.Icon icon, String title, String titleEn, String desc, String descEn) {
             this.icon = icon;
             this.title = title;
+            this.titleEn = titleEn;
             this.desc = desc;
+            this.descEn = descEn;
+        }
+
+        public String title() {
+            return RtsI18n.zhEn(title, titleEn);
+        }
+
+        public String desc() {
+            return RtsI18n.zhEn(desc, descEn);
         }
     }
 
@@ -217,20 +246,31 @@ public final class Builder3DHud {
                                                         String statusName,
                                                         String statusDetail) {
             String safePos = posText != null ? posText : "";
-            String safeFacing = (facingLabel != null && !facingLabel.isEmpty()) ? facingLabel : "自动";
+            String safeFacing = (facingLabel != null && !facingLabel.isEmpty())
+                    ? facingLabel : RtsI18n.zhEn("自动", "Auto");
             String detail = statusDetail != null ? statusDetail.trim() : "";
             String st = statusName != null ? statusName : "PENDING";
             if ("FAILED".equals(st)) {
-                String reason = detail.isEmpty() ? "缺少支撑或原料" : detail;
-                return "失败: " + reason + (safePos.isEmpty() ? "" : (" · " + safePos));
+                String reason = detail.isEmpty() ? RtsI18n.zhEn("缺少支撑或原料", "Missing support or items") : detail;
+                return RtsI18n.zhEn("失败: ", "Failed: ") + reason + (safePos.isEmpty() ? "" : (" · " + safePos));
             }
             String badge;
             switch (st) {
-                case "CRAFTING": badge = detail.isEmpty() ? "合成中" : ("合成: " + detail); break;
-                case "FETCHING": badge = detail.isEmpty() ? "取料中" : ("取料: " + detail); break;
-                case "PLACING":  badge = detail.isEmpty() ? "放置中" : ("放置: " + detail); break;
-                case "DONE":     badge = "已完成"; break;
-                default:         badge = detail.isEmpty() ? "待建" : detail; break;
+                case "CRAFTING":
+                    badge = detail.isEmpty() ? RtsI18n.zhEn("合成中", "Crafting") : (RtsI18n.zhEn("合成: ", "Craft: ") + detail);
+                    break;
+                case "FETCHING":
+                    badge = detail.isEmpty() ? RtsI18n.zhEn("取料中", "Fetching") : (RtsI18n.zhEn("取料: ", "Fetch: ") + detail);
+                    break;
+                case "PLACING":
+                    badge = detail.isEmpty() ? RtsI18n.zhEn("放置中", "Placing") : (RtsI18n.zhEn("放置: ", "Place: ") + detail);
+                    break;
+                case "DONE":
+                    badge = RtsI18n.zhEn("已完成", "Done");
+                    break;
+                default:
+                    badge = detail.isEmpty() ? RtsI18n.zhEn("待建", "Pending") : detail;
+                    break;
             }
             return badge + " · " + safePos + " · " + safeFacing;
         }
@@ -326,6 +366,11 @@ public final class Builder3DHud {
         public static final int GUARD_THRESHOLD = 10;
         public static final long CONFIRM_WINDOW_MS = 3000L;
         public static final String CONFIRM_PROMPT = "再点一次确认清空 (或按住Shift点击)";
+        public static final String CONFIRM_PROMPT_EN = "Click again to confirm clear (or Shift+Click)";
+
+        public static String confirmPrompt() {
+            return RtsI18n.zhEn(CONFIRM_PROMPT, CONFIRM_PROMPT_EN);
+        }
 
         private long armedUntilMs = 0L;
 
@@ -427,6 +472,7 @@ public final class Builder3DHud {
 
     private LiquidWidgets.TextInput inBrowseSearch;
     private LiquidWidgets.TextInput inBpSearch;
+    private String lastPlaceholderLang = "";
 
     private String toastText = "";
     private long toastUntilMs = 0L;
@@ -478,9 +524,14 @@ public final class Builder3DHud {
         UiPrewarmer.startBackgroundPrewarm();
         if (!initialized) {
             initialized = true;
-            inBrowseSearch = ui.registerInput("b3d_browse", "", "搜索方块、机器、管道…", 36);
-            inBpSearch = ui.registerInput("b3d_bp_search", "", "按名称过滤蓝图…", 36);
+            inBrowseSearch = ui.registerInput("b3d_browse", "",
+                    RtsI18n.zhEn("搜索方块、机器、管道…", "Search blocks, machines, pipes…"), 36);
+            inBpSearch = ui.registerInput("b3d_bp_search", "",
+                    RtsI18n.zhEn("按名称过滤蓝图…", "Filter blueprints by name…"), 36);
+            lastPlaceholderLang = RtsI18n.activeLanguageCode();
             seedHotbarFromPlayer();
+        } else {
+            syncInputPlaceholders();
         }
         // Immediately read already-warmed non-blocking blueprint & planner name caches (<0.1ms) so top-right pills never flash 0
         long now = System.currentTimeMillis();
@@ -621,9 +672,13 @@ public final class Builder3DHud {
             int step = AreaBoxSelection.computeWheelStep(wheelDelta / 120.0D, altDown);
             if (step != 0) {
                 areaBox.adjustHeight(step, adjustBottom);
-                showToast((adjustBottom ? ("底面 Y=" + areaBox.getMinY()) : ("顶面 Y=" + areaBox.getMaxY()))
-                        + " · 尺寸 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
-                        + " (" + areaBox.getVolume() + "格)");
+                showToast(RtsI18n.zhEn(
+                        (adjustBottom ? ("底面 Y=" + areaBox.getMinY()) : ("顶面 Y=" + areaBox.getMaxY()))
+                                + " · 尺寸 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                + " (" + areaBox.getVolume() + "格)",
+                        (adjustBottom ? ("Bottom Y=" + areaBox.getMinY()) : ("Top Y=" + areaBox.getMaxY()))
+                                + " · Size " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                + " (" + areaBox.getVolume() + " blocks)"));
             }
             return true;
         }
@@ -723,15 +778,15 @@ public final class Builder3DHud {
         projClearGuard.disarm();
         demoClearGuard.disarm();
         if (undone == UndoRoutingPolicy.UndoDomain.NONE) {
-            showToast("暂无可撤销的投影或拆除记录");
+            showToast(RtsI18n.zhEn("暂无可撤销的投影或拆除记录", "Nothing to undo in projection or demolish history"));
         } else {
             String detailed = pollGlobalToast();
             if (detailed != null && !detailed.isEmpty()) {
                 showToast(detailed);
             } else {
                 showToast(undone == UndoRoutingPolicy.UndoDomain.DEMOLITION
-                        ? "已撤销上一步拆除操作"
-                        : "已撤销上一步幽灵投影");
+                        ? RtsI18n.zhEn("已撤销上一步拆除操作", "Undid last demolish action")
+                        : RtsI18n.zhEn("已撤销上一步幽灵投影", "Undid last ghost projection"));
             }
         }
     }
@@ -766,7 +821,9 @@ public final class Builder3DHud {
         bpCaptureBoxMode = true;
         activeDrawer = null;
         areaBox.reset();
-        showToast("已进入蓝图框选采集：左键点世界角点 1/2 · 右键取消 · 滚轮调高 (Shift 调底) · Enter 保存");
+        showToast(RtsI18n.zhEn(
+                "已进入蓝图框选采集：左键点世界角点 1/2 · 右键取消 · 滚轮调高 (Shift 调底) · Enter 保存",
+                "Blueprint capture: L-Click Corner 1/2 · R-Click cancel · Wheel height (Shift bottom) · Enter save"));
     }
 
     public boolean hasFocusedInput() {
@@ -802,8 +859,11 @@ public final class Builder3DHud {
         if (anchor == null || bp == null) return;
         this.pinnedMultiblockAnchor = anchor;
         this.pinnedMultiblockBp = bp;
-        showToast("已钉选多方块「" + bp.displayName + "」(" + bp.sizeX + "×" + bp.sizeY + "×" + bp.sizeZ
-                + ", " + bp.blocks.size() + "块)：按 Enter 或再次右键确认投放 · R 旋转 · Esc 取消");
+        showToast(RtsI18n.zhEn(
+                "已钉选多方块「" + bp.displayName + "」(" + bp.sizeX + "×" + bp.sizeY + "×" + bp.sizeZ
+                        + ", " + bp.blocks.size() + "块)：按 Enter 或再次右键确认投放 · R 旋转 · Esc 取消",
+                "Pinned multiblock '" + bp.displayName + "' (" + bp.sizeX + "×" + bp.sizeY + "×" + bp.sizeZ
+                        + ", " + bp.blocks.size() + " blocks): Press Enter or R-Click to place · R rotate · Esc cancel"));
     }
 
     public void cancelPinnedMultiblock() {
@@ -813,7 +873,9 @@ public final class Builder3DHud {
 
     public void rotateMultiblock(int step) {
         this.multiblockRotSteps = ((this.multiblockRotSteps + step) % 4 + 4) % 4;
-        showToast("多方块方向已旋转至 " + (this.multiblockRotSteps * 90) + "°");
+        showToast(RtsI18n.zhEn(
+                "多方块方向已旋转至 " + (this.multiblockRotSteps * 90) + "°",
+                "Multiblock rotated to " + (this.multiblockRotSteps * 90) + "°"));
     }
 
     public boolean confirmPinnedMultiblock(Minecraft mc) {
@@ -828,7 +890,7 @@ public final class Builder3DHud {
                 ForgeDirection.NORTH.ordinal(), rot);
         ForgeDirection ctrlFacing = (facingOrd >= 0 && facingOrd < ForgeDirection.VALID_DIRECTIONS.length)
                 ? ForgeDirection.VALID_DIRECTIONS[facingOrd] : ForgeDirection.NORTH;
-        String groupLabel = "多方块:" + bp.displayName + "@" + base.x + "," + (base.y + liftY) + "," + base.z;
+        String groupLabel = RtsI18n.zhEn("多方块:", "Multiblock:") + bp.displayName + "@" + base.x + "," + (base.y + liftY) + "," + base.z;
         int dimId = ProjectionManager.dimensionOf(mc.theWorld);
 
         List<com.gtnhrts.projection.MultiblockStructureExtractor.BlockSpec> sorted = new ArrayList<>(bp.blocks);
@@ -855,12 +917,17 @@ public final class Builder3DHud {
         cancelPinnedMultiblock();
         invalidateHudDataCaches();
         if (added > 0) {
-            showToast("已打包投放整机任务「" + bp.displayName + "」(" + added + " 个方块，自动合成+建造)");
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("整机建造任务",
-                    bp.displayName + " (" + added + "块)", "ok");
+            showToast(RtsI18n.zhEn(
+                    "已打包投放整机任务「" + bp.displayName + "」(" + added + " 个方块，自动合成+建造)",
+                    "Queued multiblock '" + bp.displayName + "' (" + added + " blocks, auto-craft + build)"));
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                    RtsI18n.zhEn("整机建造任务", "Multiblock Build"),
+                    bp.displayName + RtsI18n.zhEn(" (" + added + "块)", " (" + added + " blocks)"), "ok");
             return true;
         }
-        showToast("目标位置已与多方块结构一致，无需新增投影");
+        showToast(RtsI18n.zhEn(
+                "目标位置已与多方块结构一致，无需新增投影",
+                "Target area already matches multiblock structure"));
         return false;
     }
 
@@ -951,14 +1018,32 @@ public final class Builder3DHud {
         if (slot.stack != null && !slot.itemId.isEmpty() && controller != null) {
             controller.selectItemForPlacement(slot.itemId, slot.displayName, slot.stack.copy());
             lastSyncedSelectionId = slot.itemId + "@" + slot.stack.getItemDamage();
-            showToast("热键 [" + (idx + 1) + "] " + slot.displayName + (slot.multiblock ? " · 自动全息" : " · 幽灵投影"));
+            showToast(RtsI18n.zhEn(
+                    "热键 [" + (idx + 1) + "] " + slot.displayName + (slot.multiblock ? " · 自动全息" : " · 幽灵投影"),
+                    "Slot [" + (idx + 1) + "] " + slot.displayName + (slot.multiblock ? " · Auto Hologram" : " · Ghost Projection")));
         } else {
             if (HudLogic.shouldClearControllerOnHotbarSlot(slot.stack != null) && controller != null) {
                 controller.clearSelectedItem();
             }
             lastSyncedSelectionId = "";
-            showToast("热键 [" + (idx + 1) + "] 为空（已清空选中方块），可点右侧 NEI 或「选材与存储」装入");
+            showToast(RtsI18n.zhEn(
+                    "热键 [" + (idx + 1) + "] 为空（已清空选中方块），可点右侧 NEI 或「选材与存储」装入",
+                    "Slot [" + (idx + 1) + "] empty (selection cleared) · Pick from NEI or Blocks & Stock"));
         }
+    }
+
+    private void syncInputPlaceholders() {
+        String lang = RtsI18n.activeLanguageCode();
+        if (lang.equals(lastPlaceholderLang)) return;
+        lastPlaceholderLang = lang;
+        if (inBrowseSearch != null) {
+            inBrowseSearch.placeholder = RtsI18n.zhEn("搜索方块、机器、管道…", "Search blocks, machines, pipes…");
+        }
+        if (inBpSearch != null) {
+            inBpSearch.placeholder = RtsI18n.zhEn("按名称过滤蓝图…", "Filter blueprints by name…");
+        }
+        cachedFacingMenuDir = null;
+        cachedFacingMenuOpts = null;
     }
 
     private static boolean isLikelyMultiblock(String name) {
@@ -966,9 +1051,12 @@ public final class Builder3DHud {
         String lo = name.toLowerCase(Locale.ROOT);
         return lo.contains("高炉") || lo.contains("反应釜") || lo.contains("蒸馏塔")
                 || lo.contains("冷冻机") || lo.contains("裂化") || lo.contains("超净间")
-                || lo.contains("多方块") || lo.contains("控制器") || lo.contains("controller")
+                || lo.contains("多方块") || lo.contains("控制器")
+                || lo.contains("controller") || lo.contains("multiblock")
                 || lo.contains("blast furnace") || lo.contains("distillation") || lo.contains("freezer")
-                || lo.contains("ebf") || lo.contains("lcr");
+                || lo.contains("reactor") || lo.contains("cracker") || lo.contains("cleanroom")
+                || lo.contains("turbine") || lo.contains("implosion") || lo.contains("assembly line")
+                || lo.contains("pyrolyse") || lo.contains("ebf") || lo.contains("lcr");
     }
 
     private void refreshCatalogsIfNeeded(boolean force) {
@@ -1057,7 +1145,9 @@ public final class Builder3DHud {
         }
 
         public static String confirmLabel(int capsuleW) {
-            return capsuleW < 460 ? "确认放置" : "确认放置 (Enter)";
+            return capsuleW < 460
+                    ? RtsI18n.zhEn("确认放置", "Confirm")
+                    : RtsI18n.zhEn("确认放置 (Enter)", "Confirm (Enter)");
         }
     }
 
@@ -1159,6 +1249,7 @@ public final class Builder3DHud {
 
     public void render(Minecraft mc, FontRenderer fr, int mcMouseX, int mcMouseY) {
         if (screen == null || mc == null) return;
+        syncInputPlaceholders();
         boolean trackFirst = !UiPerfTracker.hasLogged("Builder3DHud");
         long t0 = trackFirst ? System.nanoTime() : 0L;
         String globalToast = pollGlobalToast();
@@ -1222,13 +1313,21 @@ public final class Builder3DHud {
             RtsTrueTypeFont fWhisp = RtsTrueTypeFont.regular(10.5f);
             String whisp;
             if (isAreaBoxModeActive()) {
-                whisp = "左键选角点 1/2 · 右键取消 · 滚轮调高 (Shift 调底 · Alt ±4) · Enter 确认 · Ctrl+移动旋转视角";
+                whisp = RtsI18n.zhEn(
+                        "左键选角点 1/2 · 右键取消 · 滚轮调高 (Shift 调底 · Alt ±4) · Enter 确认 · Ctrl+移动旋转视角",
+                        "L-Click Corner 1/2 · R-Click Cancel · Wheel Height (Shift Bottom · Alt ±4) · Enter Confirm · Ctrl+Move Orbit");
             } else if (activeTool == Tool.BLUEPRINT && !selectedBpFile.isEmpty()) {
-                whisp = "左/右键世界：放置蓝图 · R：旋转 90° · 再次点击蓝图或 Esc：取消蓝图 · Ctrl+移动旋转视角";
+                whisp = RtsI18n.zhEn(
+                        "左/右键世界：放置蓝图 · R：旋转 90° · 再次点击蓝图或 Esc：取消蓝图 · Ctrl+移动旋转视角",
+                        "Click World: Place Blueprint · R: Rotate 90° · Click again or Esc: Clear · Ctrl+Move Orbit");
             } else if (activeTool == Tool.DEMOLISH) {
-                whisp = "左键方块：加入安全拆除 · 右键方块：取消标记 · Ctrl+Z：撤销 · Ctrl+移动旋转视角";
+                whisp = RtsI18n.zhEn(
+                        "左键方块：加入安全拆除 · 右键方块：取消标记 · Ctrl+Z：撤销 · Ctrl+移动旋转视角",
+                        "L-Click Block: Queue Safe Demolish · R-Click: Unmark · Ctrl+Z: Undo · Ctrl+Move Orbit");
             } else {
-                whisp = "右键世界：放置投影 · 左键虚影：移除 · Ctrl+移动：旋转视角 · WASD：移动 · 1–6：切热键 · R：旋转 · ESC：回控制台";
+                whisp = RtsI18n.zhEn(
+                        "右键世界：放置投影 · 左键虚影：移除 · Ctrl+移动：旋转视角 · WASD：移动 · 1–6：切热键 · R：旋转 · ESC：回控制台",
+                        "R-Click: Place Ghost · L-Click Ghost: Remove · Ctrl+Move: Orbit · WASD: Pan · 1–6: Slot · R: Rotate · ESC: Console");
             }
             String whispTrim = fWhisp.trim(whisp, centerW - 24);
             int whispW = (int) Math.ceil(fWhisp.width(whispTrim)) + 18;
@@ -1285,7 +1384,9 @@ public final class Builder3DHud {
     private void renderRegionDraftBanner(int centerMidX, int centerW, RegionDrawDraft draft, RtsTheme.Palette pal) {
         RtsTrueTypeFont fB = RtsTrueTypeFont.bold(11.5f);
         String kindLbl = formatDraftKindLabel(draft);
-        String msg = "正在划定「" + draft.label + "」(" + kindLbl + ") · 左键点角1/角2 · 右键取消 · 滚轮调高度 · Enter 保存";
+        String msg = RtsI18n.zhEn(
+                "正在划定「" + draft.label + "」(" + kindLbl + ") · 左键点角1/角2 · 右键取消 · 滚轮调高度 · Enter 保存",
+                "Drawing '" + draft.label + "' (" + kindLbl + ") · L-Click Corner 1/2 · R-Click Cancel · Wheel Height · Enter Save");
         int bw = Math.min(centerW - 32, (int) Math.ceil(fB.width(msg)) + 32);
         int bx = centerMidX - bw / 2;
         int by = 52;
@@ -1299,16 +1400,16 @@ public final class Builder3DHud {
     }
 
     private static String formatDraftKindLabel(RegionDrawDraft draft) {
-        if (draft == null || draft.kind == null) return "区域";
+        if (draft == null || draft.kind == null) return RtsI18n.zhEn("区域", "Region");
         switch (draft.kind) {
-            case STORAGE_WHITELIST: return "白名单大区";
-            case STORAGE_BLACKLIST: return "黑名单屏蔽区";
-            case PASSIVE_PROTECTION: return "被动产线保护";
+            case STORAGE_WHITELIST: return RtsI18n.zhEn("白名单大区", "Whitelist Zone");
+            case STORAGE_BLACKLIST: return RtsI18n.zhEn("黑名单屏蔽区", "Blacklist Zone");
+            case PASSIVE_PROTECTION: return RtsI18n.zhEn("被动产线保护", "Passive Protection");
             case PRODUCTION_LINE:
                 return draft.existingLineId != null && !draft.existingLineId.isEmpty()
-                        ? ("重划产线 · " + LiquidCommanderPages.formatLineModeLabel(draft.lineMode))
-                        : ("新建产线 · " + LiquidCommanderPages.formatLineModeLabel(draft.lineMode));
-            default: return "3D 区域";
+                        ? (RtsI18n.zhEn("重划产线 · ", "Redraw Line · ") + LiquidCommanderPages.formatLineModeLabel(draft.lineMode))
+                        : (RtsI18n.zhEn("新建产线 · ", "New Line · ") + LiquidCommanderPages.formatLineModeLabel(draft.lineMode));
+            default: return RtsI18n.zhEn("3D 区域", "3D Region");
         }
     }
 
@@ -1327,8 +1428,10 @@ public final class Builder3DHud {
         final boolean neiOn = RtsConfig.uiShowNeiSidebars;
         HotbarSlot cur = hotbar[hotbarIdx];
         String modeChip = activeTool == Tool.SINGLE
-                ? (cur.stack == null ? "空槽位" : (cur.multiblock ? "多方块全息" : "单方块投影"))
-                : activeTool.title;
+                ? (cur.stack == null
+                        ? RtsI18n.zhEn("空槽位", "Empty Slot")
+                        : (cur.multiblock ? RtsI18n.zhEn("多方块全息", "Multiblock") : RtsI18n.zhEn("单方块投影", "Single Ghost")))
+                : activeTool.title();
         int chipW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(modeChip)) + 16;
         boolean compact = (rightEdge - leftEdge) < 760;
 
@@ -1351,7 +1454,9 @@ public final class Builder3DHud {
                 pal.dark ? 0.48f : 0.18f, 18.0f, 6.0f, 0f, -1f);
 
         int cx = x + pad;
-        ui.drawIconTextButton(cx, y + 4, backW, 28, RtsIcons.Icon.CHEVRON_LEFT, compact ? "主界面" : "返回控制台", "ghost", mx, my, new Runnable() {
+        ui.drawIconTextButton(cx, y + 4, backW, 28, RtsIcons.Icon.CHEVRON_LEFT,
+                compact ? RtsI18n.zhEn("主界面", "Console") : RtsI18n.zhEn("返回控制台", "Console"),
+                "ghost", mx, my, new Runnable() {
             @Override
             public void run() {
                 RegionDrawDraft d = RegionDrawDraft.getActive();
@@ -1370,7 +1475,7 @@ public final class Builder3DHud {
 
         if (titleW > 0) {
             RtsTrueTypeFont fTit = RtsTrueTypeFont.bold(12.0f);
-            fTit.draw("3D 建造空间", cx, y + (h - fTit.height()) * 0.5, pal.ink);
+            fTit.draw(RtsI18n.zhEn("3D 建造空间", "3D Builder"), cx, y + (h - fTit.height()) * 0.5, pal.ink);
             cx += titleW + 4;
         }
         ui.drawChip(fr, cx, y + 7, modeChip, activeTool == Tool.DEMOLISH ? "err" : (cur.multiblock && activeTool == Tool.SINGLE ? "warn" : "accent"));
@@ -1382,7 +1487,9 @@ public final class Builder3DHud {
                 RtsConfig.uiShowNeiSidebars = !RtsConfig.uiShowNeiSidebars;
                 RtsConfig.save();
                 NeiBridge.refreshLayout(screen);
-                showToast(RtsConfig.uiShowNeiSidebars ? "已开启 NEI 双侧栏" : "已隐藏 NEI 侧栏（全屏 3D 视野）");
+                showToast(RtsConfig.uiShowNeiSidebars
+                        ? RtsI18n.zhEn("已开启 NEI 双侧栏", "Enabled NEI Dual Sidebars")
+                        : RtsI18n.zhEn("已隐藏 NEI 侧栏（全屏 3D 视野）", "Hidden NEI Sidebars (Fullscreen 3D)"));
             }
         }, null);
         cx += neiW + 6;
@@ -1390,13 +1497,13 @@ public final class Builder3DHud {
         final int waveX = cx + themeW / 2;
         final int waveY = y + 18;
         ui.drawIconTextButton(cx, y + 4, themeW, 28, isDark ? RtsIcons.Icon.MOON : RtsIcons.Icon.SUN,
-                isDark ? "深色" : "浅色", "ghost", mx, my, new Runnable() {
+                isDark ? RtsI18n.zhEn("深色", "Dark") : RtsI18n.zhEn("浅色", "Light"), "ghost", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         RtsTheme.select(isDark ? "trm-light" : "trm-dark");
                         RtsTheme.ThemeDef td = RtsTheme.active();
                         LiquidGlassRenderer.triggerThemeWave(waveX, waveY, td.base.accent);
-                        showToast("已切换主题：" + td.shortName);
+                        showToast(RtsI18n.zhEn("已切换主题：", "Theme switched: ") + td.shortName());
                     }
                 }, null);
     }
@@ -1476,13 +1583,15 @@ public final class Builder3DHud {
         if (hoveredTool != null && !overlays.isOpen() && !ui.isPopupOpen()) {
             RtsTrueTypeFont fB = RtsTrueTypeFont.bold(11.5f);
             RtsTrueTypeFont fS = RtsTrueTypeFont.regular(10.5f);
-            int tipW = Math.max((int) Math.ceil(fB.width(hoveredTool.title)), (int) Math.ceil(fS.width(hoveredTool.desc))) + 22;
+            String hTitle = hoveredTool.title();
+            String hDesc = hoveredTool.desc();
+            int tipW = Math.max((int) Math.ceil(fB.width(hTitle)), (int) Math.ceil(fS.width(hDesc))) + 22;
             int tipX = x + railW + 8;
             int tipY = hoveredY - 2;
             LiquidGlassRenderer.drawSdfPanel(tipX, tipY, tipW, 40, 9.0, pal.trmSurface(), pal.trmSurface(), pal.trmLine(), 1.0f,
                     pal.dark ? 0.45f : 0.16f, 14.0f, 4.0f, 0f, -1f);
-            fB.draw(hoveredTool.title, tipX + 11, tipY + 6, pal.ink);
-            fS.draw(hoveredTool.desc, tipX + 11, tipY + 21, pal.muted);
+            fB.draw(hTitle, tipX + 11, tipY + 6, pal.ink);
+            fS.draw(hDesc, tipX + 11, tipY + 21, pal.muted);
         }
     }
 
@@ -1535,7 +1644,9 @@ public final class Builder3DHud {
             activeDrawer = "blueprint";
         } else if (t == Tool.CULLING) {
             activeDrawer = null;
-            showToast("隐藏遮蔽：左键选角点 1/2 · 右键取消 · 滚轮调高度 · Enter 隐藏遮蔽");
+            showToast(RtsI18n.zhEn(
+                    "隐藏遮蔽：左键选角点 1/2 · 右键取消 · 滚轮调高度 · Enter 隐藏遮蔽",
+                    "Occlusion Culling: L-Click Corner 1/2 · R-Click Cancel · Wheel Height · Enter Hide"));
             return;
         } else if (t == Tool.DEMOLISH) {
             activeDrawer = "demo";
@@ -1546,12 +1657,14 @@ public final class Builder3DHud {
                 regionKind = getRegionPreviewColorKind();
                 if (draft.lineMode != null) regionLineMode = draft.lineMode;
                 activeDrawer = null;
-                showToast("正在 3D 划定「" + draft.label + "」：左键选角点 1/2 · 右键取消 · 滚轮调高 · Enter 保存");
+                showToast(RtsI18n.zhEn(
+                        "正在 3D 划定「" + draft.label + "」：左键选角点 1/2 · 右键取消 · 滚轮调高 · Enter 保存",
+                        "Drawing 3D region '" + draft.label + "': L-Click Corner 1/2 · R-Click Cancel · Wheel Height · Enter Save"));
                 return;
             }
             activeDrawer = null;
         }
-        showToast("当前工具：" + t.title);
+        showToast(RtsI18n.zhEn("当前工具：", "Active tool: ") + t.title());
     }
 
     // ======================== 3. Top-Right Collapsible Trigger Pills + Slide-Out Drawer ========================
@@ -1562,10 +1675,10 @@ public final class Builder3DHud {
                                               final DemolitionUiApi demoApi, DemolitionUiApi.DemolitionStatusSnapshot demoSt) {
         final String[] dKeys = { "browse", "planner", "proj", "demo" };
         String[] dLabels = {
-                "选材与存储",
-                "Planner 产线 (" + cachedPlannerNames.size() + ")",
-                "投影队列 (" + projSt.totalCount + ")",
-                "安全拆除 (" + demoSt.queueSize + ")"
+                RtsI18n.zhEn("选材与存储", "Blocks & Stock"),
+                RtsI18n.zhEn("Planner 产线", "Planner") + " (" + cachedPlannerNames.size() + ")",
+                RtsI18n.zhEn("投影队列", "Projections") + " (" + projSt.totalCount + ")",
+                RtsI18n.zhEn("安全拆除", "Demolish") + " (" + demoSt.queueSize + ")"
         };
         RtsIcons.Icon[] dIcons = { RtsIcons.Icon.SEARCH, RtsIcons.Icon.LINES, RtsIcons.Icon.CUBE_3D, RtsIcons.Icon.STOP };
 
@@ -1649,8 +1762,10 @@ public final class Builder3DHud {
         });
 
         if ("browse".equals(kind)) {
-            fBold.draw("选材与关联存储", x + 14, y + 11, pal.ink);
-            fSub.draw("点击装入当前热键槽 [" + (hotbarIdx + 1) + "] 并开始投影", x + 14, y + 27, pal.muted);
+            fBold.draw(RtsI18n.zhEn("选材与关联存储", "Blocks & Linked Storage"), x + 14, y + 11, pal.ink);
+            fSub.draw(RtsI18n.zhEn(
+                    "点击装入当前热键槽 [" + (hotbarIdx + 1) + "] 并开始投影",
+                    "Click to load into Slot [" + (hotbarIdx + 1) + "] for ghost building"), x + 14, y + 27, pal.muted);
             ui.drawTextInputWithIcon(inBrowseSearch, x + 12, y + 44, w - 24, 28, RtsIcons.Icon.SEARCH);
 
             int listY = y + 80;
@@ -1667,7 +1782,7 @@ public final class Builder3DHud {
                 if (it.iconStack != null) LiquidWidgets.drawItemStack(mc, fr, it.iconStack, x + 16, ry + 4);
                 int nameMax = Math.max(50, rowW - 88);
                 fReg.draw(fReg.trim(it.displayName, nameMax), x + 44, ry + 4, pal.ink);
-                fSub.draw("库存 " + it.stock, x + 44, ry + 18, pal.muted);
+                fSub.draw(RtsI18n.zhEn("库存 ", "Stock ") + it.stock, x + 44, ry + 18, pal.muted);
                 ui.addHit(x + 12, ry, Math.max(40, rowW - 48), 32, new Runnable() {
                     @Override
                     public void run() {
@@ -1676,35 +1791,41 @@ public final class Builder3DHud {
                             setSlotStack(hotbarIdx, st);
                             applyHotbarSlot(hotbarIdx);
                         } else {
-                            showToast("无法解析该方块图标：" + it.displayName);
+                            showToast(RtsI18n.zhEn("无法解析该方块图标：", "Cannot resolve block stack: ") + it.displayName);
                         }
                     }
                 });
-                ui.drawIconTextButton(x + 12 + rowW - 44, ry + 4, 40, 24, null, "+队", "ghost", mx, my, new Runnable() {
+                ui.drawIconTextButton(x + 12 + rowW - 44, ry + 4, 40, 24, null, RtsI18n.zhEn("+队", "+Q"), "ghost", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         if (it.key == null) return;
                         int qIdx = RtsUiApi.crafting().addToQueue(it.key, 4);
-                        showToast(qIdx >= 0 ? ("已加入合成队列：" + it.displayName + " ×4") : ("无法加入合成队列：" + it.displayName));
+                        showToast(qIdx >= 0
+                                ? RtsI18n.zhEn("已加入合成队列：" + it.displayName + " ×4", "Queued for crafting: " + it.displayName + " ×4")
+                                : RtsI18n.zhEn("无法加入合成队列：" + it.displayName, "Cannot queue item: " + it.displayName));
                     }
                 }, null);
                 ry += rowStep;
             }
             ui.drawThinScrollBar(x + w - 10, listY + 2, listH - 4, sc, vis, cachedBrowseItems.size());
             if (cachedBrowseItems.isEmpty()) {
-                List<String> eLines = fSub.wrap("暂无可放置方块/机器。请先在主界面扫描仓储，或输入关键词搜索 / 点击右侧 NEI。", Math.max(80, w - 40), 3);
+                List<String> eLines = fSub.wrap(RtsI18n.zhEn(
+                        "暂无可放置方块/机器。请先在主界面扫描仓储，或输入关键词搜索 / 点击右侧 NEI。",
+                        "No placeable blocks/machines yet. Scan storage in Console, search above, or click NEI."),
+                        Math.max(80, w - 40), 3);
                 ui.drawRow(x + 12, listY, w - 24, Math.max(48, 18 + eLines.size() * 15), false, false);
                 int ey = listY + 10;
                 for (String ln : eLines) { fSub.draw(ln, x + 20, ey, pal.muted); ey += 15; }
             }
         } else if ("planner".equals(kind)) {
-            fBold.draw("Planner 产线设计投影", x + 14, y + 11, pal.ink);
-            fSub.draw("点击机器装入热键槽 · 支持缺机加队列", x + 14, y + 27, pal.muted);
+            fBold.draw(RtsI18n.zhEn("Planner 产线设计投影", "GTNH Planner Line Projection"), x + 14, y + 11, pal.ink);
+            fSub.draw(RtsI18n.zhEn("点击机器装入热键槽 · 支持缺机加队列", "Click machine to load slot · Queue missing machines"), x + 14, y + 27, pal.muted);
             if (!GtnhPlannerCompat.isLoaded() || cachedPlannerNames.isEmpty() || cachedPlannerSnap == null) {
                 ui.drawRow(x + 12, y + 50, w - 24, 52, false, false);
                 fSub.draw(fSub.trim(GtnhPlannerCompat.isLoaded()
-                        ? "未读取到打开的 GTNH Planner 产线，请在 Planner 中打开方案。"
-                        : "未安装 gtnhplanner 模组。", w - 40), x + 20, y + 66, pal.muted);
+                        ? RtsI18n.zhEn("未读取到打开的 GTNH Planner 产线，请在 Planner 中打开方案。",
+                                "No open GTNH Planner line detected. Open a plan in Planner first.")
+                        : RtsI18n.zhEn("未安装 gtnhplanner 模组。", "gtnhplanner mod is not installed."), w - 40), x + 20, y + 66, pal.muted);
             } else {
                 String[] pLbls = cachedPlannerNames.toArray(new String[0]);
                 int pIdx = Math.max(0, Math.min(pLbls.length - 1, selectedPlannerIdx));
@@ -1729,7 +1850,8 @@ public final class Builder3DHud {
                     ui.drawRow(x + 12, ry, rowW, 32, false, hov);
                     if (pm.machineStack != null) LiquidWidgets.drawItemStack(mc, fr, pm.machineStack, x + 16, ry + 4);
                     fReg.draw(fReg.trim(pm.displayName, Math.max(40, rowW - 76)), x + 44, ry + 4, pal.ink);
-                    fSub.draw((pm.multiblock ? "多方块 · " : "") + "需 ×" + pm.requiredCount, x + 44, ry + 18, pal.muted);
+                    fSub.draw((pm.multiblock ? RtsI18n.zhEn("多方块 · ", "Multiblock · ") : "")
+                            + RtsI18n.zhEn("需 ×", "Need ×") + pm.requiredCount, x + 44, ry + 18, pal.muted);
                     ui.addHit(x + 12, ry, rowW, 32, new Runnable() {
                         @Override
                         public void run() {
@@ -1742,21 +1864,22 @@ public final class Builder3DHud {
                     ry += rowStep;
                 }
                 ui.drawThinScrollBar(x + w - 10, listY + 2, listH - 4, sc, vis, machines.size());
-                ui.drawIconTextButton(x + 12, y + h - 38, w - 24, 28, RtsIcons.Icon.PLUS, "产线机器全部加入队列", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(x + 12, y + h - 38, w - 24, 28, RtsIcons.Icon.PLUS,
+                        RtsI18n.zhEn("产线机器全部加入队列", "Queue All Planned Machines"), "primary", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         int n = 0;
                         for (GtnhPlannerCompat.PlannedMachine pm : cachedPlannerSnap.aggregatedMachines) {
                             if (pm.itemKey != null) { RtsUiApi.crafting().addToQueue(pm.itemKey, pm.requiredCount); n++; }
                         }
-                        showToast("已入队 " + n + " 类 Planner 产线机器");
+                        showToast(RtsI18n.zhEn("已入队 " + n + " 类 Planner 产线机器", "Queued " + n + " Planner machine types"));
                     }
                 }, null);
             }
         } else if ("proj".equals(kind)) {
             final List<ProjectionUiApi.ProjectionEntrySnapshot> list = getProjEntriesThrottled(projApi, nowMs);
-            fBold.draw("幽灵投影队列 (" + list.size() + ")", x + 14, y + 11, pal.ink);
-            fSub.draw("支持单条旋转、删除与失败项一键重试", x + 14, y + 27, pal.muted);
+            fBold.draw(RtsI18n.zhEn("幽灵投影队列", "Ghost Projections") + " (" + list.size() + ")", x + 14, y + 11, pal.ink);
+            fSub.draw(RtsI18n.zhEn("支持单条旋转、删除与失败项一键重试", "Rotate, remove, or retry failed projections"), x + 14, y + 27, pal.muted);
 
             int listY = y + 46;
             int listH = Math.max(60, h - 90);
@@ -1794,40 +1917,47 @@ public final class Builder3DHud {
                 ry += rowStep;
             }
             ui.drawThinScrollBar(x + w - 10, listY + 2, listH - 4, sc, vis, list.size());
-            if (list.isEmpty()) fSub.draw("当前无幽灵投影。在 3D 世界右键即可放置。", x + 16, listY + 10, pal.muted);
+            if (list.isEmpty()) {
+                fSub.draw(RtsI18n.zhEn("当前无幽灵投影。在 3D 世界右键即可放置。", "No ghost projections. Right-click in 3D world to place."), x + 16, listY + 10, pal.muted);
+            }
 
             int bw = (w - 34) / 3;
             int by = y + h - 38;
-            ui.drawIconTextButton(x + 12, by, bw, 28, null, "重试失败", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 12, by, bw, 28, null, RtsI18n.zhEn("重试失败", "Retry"), "ghost", mx, my, new Runnable() {
                 @Override public void run() {
                     int n = projApi.retryFailed();
                     invalidateHudDataCaches();
-                    showToast("已重试失败投影：" + n + " 项");
+                    showToast(RtsI18n.zhEn("已重试失败投影：" + n + " 项", "Retried failed projections: " + n));
                 }
             }, null);
-            ui.drawIconTextButton(x + 17 + bw, by, bw, 28, null, "清失败", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 17 + bw, by, bw, 28, null, RtsI18n.zhEn("清失败", "Drop Fail"), "ghost", mx, my, new Runnable() {
                 @Override public void run() {
                     int n = projApi.clearFailed();
                     invalidateHudDataCaches();
-                    showToast("已清除失败项：" + n + " 项");
+                    showToast(RtsI18n.zhEn("已清除失败项：" + n + " 项", "Cleared failed projections: " + n));
                 }
             }, null);
-            String projClearLbl = projClearGuard.isArmed(nowMs) ? "确认清空" : "清空";
+            String projClearLbl = projClearGuard.isArmed(nowMs)
+                    ? RtsI18n.zhEn("确认清空", "Confirm")
+                    : RtsI18n.zhEn("清空", "Clear");
             ui.drawIconTextButton(x + 22 + bw * 2, by, bw, 28, null, projClearLbl, "danger", mx, my, new Runnable() {
                 @Override public void run() {
                     if (!projClearGuard.onClick(list.size(), GuiScreen.isShiftKeyDown(), System.currentTimeMillis())) {
-                        showToast(ClearAllConfirmPolicy.CONFIRM_PROMPT);
+                        showToast(ClearAllConfirmPolicy.confirmPrompt());
                         return;
                     }
                     projApi.clearAll();
                     invalidateHudDataCaches();
-                    showToast("已清空幽灵投影队列 (可 Ctrl+Z 恢复)");
+                    showToast(RtsI18n.zhEn("已清空幽灵投影队列 (可 Ctrl+Z 恢复)", "Cleared ghost projections (Ctrl+Z to undo)"));
                 }
             }, null);
         } else if ("demo".equals(kind)) {
             final List<DemolitionUiApi.DemolitionEntrySnapshot> list = getDemoEntriesThrottled(demoApi, nowMs);
-            fBold.draw("安全 1×1 拆除队列 (" + list.size() + ")", x + 14, y + 11, pal.trmDanger());
-            fSub.draw("防 3×3: " + (demoSt.avoidAoETools ? "开" : "关") + " · 破后冷却 " + demoSt.postBreakCooldownTicks + "t", x + 14, y + 27, pal.muted);
+            fBold.draw(RtsI18n.zhEn("安全 1×1 拆除队列", "Safe 1×1 Demolish Queue") + " (" + list.size() + ")", x + 14, y + 11, pal.trmDanger());
+            fSub.draw(RtsI18n.zhEn(
+                    "防 3×3: " + (demoSt.avoidAoETools ? "开" : "关") + " · 破后冷却 " + demoSt.postBreakCooldownTicks + "t",
+                    "Avoid 3×3: " + (demoSt.avoidAoETools ? "ON" : "OFF") + " · Cooldown " + demoSt.postBreakCooldownTicks + "t"),
+                    x + 14, y + 27, pal.muted);
 
             int listY = y + 46;
             int listH = Math.max(60, h - 90);
@@ -1850,41 +1980,45 @@ public final class Builder3DHud {
                 ry += rowStep;
             }
             ui.drawThinScrollBar(x + w - 10, listY + 2, listH - 4, sc, vis, list.size());
-            if (list.isEmpty()) fSub.draw("拆除队列为空。选「安全 1×1 拆除」工具后点击方块。", x + 16, listY + 10, pal.muted);
+            if (list.isEmpty()) {
+                fSub.draw(RtsI18n.zhEn("拆除队列为空。选「安全 1×1 拆除」工具后点击方块。", "Demolish queue empty. Select Demolish tool & click blocks."), x + 16, listY + 10, pal.muted);
+            }
 
             int bw = (w - 34) / 3;
             int by = y + h - 38;
             ui.drawIconTextButton(x + 12, by, bw, 28, demoSt.autoDemolishEnabled ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY,
-                    demoSt.autoDemolishEnabled ? "暂停" : "执行", "primary", mx, my, new Runnable() {
+                    demoSt.autoDemolishEnabled ? RtsI18n.zhEn("暂停", "Pause") : RtsI18n.zhEn("执行", "Run"), "primary", mx, my, new Runnable() {
                         @Override public void run() {
                             boolean on = demoApi.toggleAutoDemolish();
                             invalidateHudDataCaches();
-                            showToast("自动拆除：" + (on ? "已开启" : "已暂停"));
+                            showToast(RtsI18n.zhEn("自动拆除：", "Auto-Demolish: ") + (on ? RtsI18n.zhEn("已开启", "ON") : RtsI18n.zhEn("已暂停", "Paused")));
                         }
                     }, null);
-            ui.drawIconTextButton(x + 17 + bw, by, bw, 28, null, "重试", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 17 + bw, by, bw, 28, null, RtsI18n.zhEn("重试", "Retry"), "ghost", mx, my, new Runnable() {
                 @Override public void run() {
                     int n = demoApi.retryFailed();
                     invalidateHudDataCaches();
-                    showToast("已重试失败拆除：" + n + " 项");
+                    showToast(RtsI18n.zhEn("已重试失败拆除：" + n + " 项", "Retried failed demolish targets: " + n));
                 }
             }, null);
-            String demoClearLbl = demoClearGuard.isArmed(nowMs) ? "确认清空" : "清空";
+            String demoClearLbl = demoClearGuard.isArmed(nowMs)
+                    ? RtsI18n.zhEn("确认清空", "Confirm")
+                    : RtsI18n.zhEn("清空", "Clear");
             ui.drawIconTextButton(x + 22 + bw * 2, by, bw, 28, null, demoClearLbl, "danger", mx, my, new Runnable() {
                 @Override public void run() {
                     if (!demoClearGuard.onClick(list.size(), GuiScreen.isShiftKeyDown(), System.currentTimeMillis())) {
-                        showToast(ClearAllConfirmPolicy.CONFIRM_PROMPT);
+                        showToast(ClearAllConfirmPolicy.confirmPrompt());
                         return;
                     }
                     demoApi.clearAll();
                     invalidateHudDataCaches();
-                    showToast("已清空拆除队列 (可 Ctrl+Z 恢复)");
+                    showToast(RtsI18n.zhEn("已清空拆除队列 (可 Ctrl+Z 恢复)", "Cleared demolish queue (Ctrl+Z to undo)"));
                 }
             }, null);
         } else {
             // Blueprint library drawer
-            fBold.draw("蓝图库切换 (" + cachedBlueprints.size() + ")", x + 14, y + 11, pal.ink);
-            fSub.draw("点击激活 3D 虚影 · 再次点击已选蓝图取消", x + 14, y + 27, pal.muted);
+            fBold.draw(RtsI18n.zhEn("蓝图库切换", "Blueprint Library") + " (" + cachedBlueprints.size() + ")", x + 14, y + 11, pal.ink);
+            fSub.draw(RtsI18n.zhEn("点击激活 3D 虚影 · 再次点击已选蓝图取消", "Click to activate 3D ghost · Click again to deselect"), x + 14, y + 27, pal.muted);
             ui.drawTextInputWithIcon(inBpSearch, x + 12, y + 44, w - 24, 28, RtsIcons.Icon.SEARCH);
 
             String bq = inBpSearch.value.trim().toLowerCase(Locale.ROOT);
@@ -1910,42 +2044,49 @@ public final class Builder3DHud {
                 boolean sel = bp.fileName.equals(selectedBpFile);
                 ui.drawRow(x + 12, ry, rowW, 32, sel, false);
                 fReg.draw(fReg.trim(bp.name, Math.max(40, rowW - (sel ? 56 : 16))), x + 18, ry + 4, sel ? pal.trmAccentText() : pal.ink);
-                fSub.draw((sel ? "已选中 · 再点取消 · " : "") + bp.sizeText + " · " + bp.blockCount + " 格", x + 18, ry + 18, pal.muted);
+                fSub.draw((sel ? RtsI18n.zhEn("已选中 · 再点取消 · ", "Selected · Click to clear · ") : "")
+                        + bp.sizeText + " · " + bp.blockCount + RtsI18n.zhEn(" 格", " blocks"), x + 18, ry + 18, pal.muted);
                 ui.addHit(x + 12, ry, rowW, 32, new Runnable() {
                     @Override
                     public void run() {
                         if (HudLogic.shouldDeselectBlueprintOnClick(bp.fileName, selectedBpFile)) {
                             selectedBpFile = "";
                             BlueprintPanel.clearSelectedBlueprint();
-                            showToast("已取消选中蓝图");
+                            showToast(RtsI18n.zhEn("已取消选中蓝图", "Deselected blueprint"));
                         } else {
                             bpCaptureBoxMode = false;
                             areaBox.reset();
                             selectedBpFile = bp.fileName;
                             BlueprintPanel.selectBlueprintForConsole(bp.fileName);
-                            showToast("已选中蓝图虚影：" + bp.name + "（再次点击或按 Esc 取消）");
+                            showToast(RtsI18n.zhEn(
+                                    "已选中蓝图虚影：" + bp.name + "（再次点击或按 Esc 取消）",
+                                    "Selected blueprint ghost: " + bp.name + " (Click again or Esc to clear)"));
                         }
                     }
                 });
                 ry += rowStep;
             }
             ui.drawThinScrollBar(x + w - 10, listY + 2, listH - 4, sc, vis, filtered.size());
-            if (filtered.isEmpty()) fSub.draw("暂无蓝图，点击下方「收集新蓝图」框选建筑。", x + 16, listY + 10, pal.muted);
+            if (filtered.isEmpty()) {
+                fSub.draw(RtsI18n.zhEn("暂无蓝图，点击下方「收集新蓝图」框选建筑。", "No blueprints yet. Click Capture below to select a build."), x + 16, listY + 10, pal.muted);
+            }
 
             int halfW = (w - 30) / 2;
             int by = y + h - 38;
-            ui.drawIconTextButton(x + 12, by, halfW, 28, RtsIcons.Icon.PLUS, "收集新蓝图", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 12, by, halfW, 28, RtsIcons.Icon.PLUS, RtsI18n.zhEn("收集新蓝图", "Capture New"), "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     startBlueprintBoxCapture();
                 }
             }, null);
-            ui.drawIconTextButton(x + 18 + halfW, by, halfW, 28, RtsIcons.Icon.RESUME, "刷新库", "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 18 + halfW, by, halfW, 28, RtsIcons.Icon.RESUME, RtsI18n.zhEn("刷新库", "Reload"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     BlueprintPanel.reload();
                     refreshCatalogsIfNeeded(true);
-                    showToast("已刷新本地蓝图库：" + cachedBlueprints.size() + " 份");
+                    showToast(RtsI18n.zhEn(
+                            "已刷新本地蓝图库：" + cachedBlueprints.size() + " 份",
+                            "Reloaded blueprint library: " + cachedBlueprints.size() + " files"));
                 }
             }, null);
         }
@@ -1972,7 +2113,9 @@ public final class Builder3DHud {
                             : null;
             if (hasPinnedMultiblock()) {
                 com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint pb = pinnedMultiblockBp;
-                String lbl = "已钉选多方块：" + pb.displayName + " (" + pb.blocks.size() + "块 · " + (multiblockRotSteps * 90) + "°)";
+                String lbl = RtsI18n.zhEn(
+                        "已钉选多方块：" + pb.displayName + " (" + pb.blocks.size() + "块 · " + (multiblockRotSteps * 90) + "°)",
+                        "Pinned MB: " + pb.displayName + " (" + pb.blocks.size() + " blocks · " + (multiblockRotSteps * 90) + "°)");
                 int confirmW = 94, rotW = 62, cancelW = 58;
                 int btnsW = confirmW + 5 + rotW + 5 + cancelW + 14;
                 int w = Math.min(maxW, Math.max(380, (int) Math.ceil(fBold.width(lbl)) + btnsW + 24));
@@ -1980,7 +2123,7 @@ public final class Builder3DHud {
                 drawCapsuleBg(x, y, w, h, pal);
                 fBold.draw(fBold.trim(lbl, Math.max(80, w - btnsW - 14)), x + 12, y + (h - fBold.height()) * 0.5, pal.trmAccentText());
                 int bx = x + w - btnsW + 2;
-                ui.drawIconTextButton(bx, y + 5, confirmW, 26, RtsIcons.Icon.CHECK, "确认投放", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(bx, y + 5, confirmW, 26, RtsIcons.Icon.CHECK, RtsI18n.zhEn("确认投放", "Place"), "primary", mx, my, new Runnable() {
                     @Override public void run() { confirmPinnedMultiblock(Minecraft.getMinecraft()); }
                 }, null);
                 bx += confirmW + 5;
@@ -1988,21 +2131,28 @@ public final class Builder3DHud {
                     @Override public void run() { rotateMultiblock(1); }
                 }, null);
                 bx += rotW + 5;
-                ui.drawIconTextButton(bx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, "取消", "danger", mx, my, new Runnable() {
-                    @Override public void run() { cancelPinnedMultiblock(); showToast("已取消多方块预览"); }
+                ui.drawIconTextButton(bx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消", "Cancel"), "danger", mx, my, new Runnable() {
+                    @Override public void run() { cancelPinnedMultiblock(); showToast(RtsI18n.zhEn("已取消多方块预览", "Cancelled multiblock preview")); }
                 }, null);
             } else {
                 boolean hasMbPreview = mbBp != null;
-                String chipTxt = emptySlot ? "当前空热键槽"
-                        : (hasMbPreview ? ("整机预览：" + mbBp.blocks.size() + "块") : (cur.multiblock ? "自动匹配：多方块控制器" : "自动匹配：单方块投影"));
+                String chipTxt = emptySlot ? RtsI18n.zhEn("当前空热键槽", "Empty Slot")
+                        : (hasMbPreview
+                        ? RtsI18n.zhEn("整机预览：" + mbBp.blocks.size() + "块", "MB Preview: " + mbBp.blocks.size())
+                        : (cur.multiblock ? RtsI18n.zhEn("自动匹配：多方块控制器", "Auto: Multiblock") : RtsI18n.zhEn("自动匹配：单方块投影", "Auto: Single Block")));
                 int cw = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(chipTxt)) + 16;
                 String info = emptySlot
-                        ? "空槽位不显示放置投影 · 点击右侧 NEI 或右上「选材与存储」装入方块"
+                        ? RtsI18n.zhEn("空槽位不显示放置投影 · 点击右侧 NEI 或右上「选材与存储」装入方块",
+                                "Empty slot suppresses preview · Click NEI or Blocks & Stock to load")
                         : (hasMbPreview
-                                ? (mbBp.displayName + " (" + mbBp.sizeX + "×" + mbBp.sizeY + "×" + mbBp.sizeZ + ") · 右键钉选 · R 旋转")
-                                : (cur.displayName + (cur.multiblock ? " → StructureLib 全息自建" : " → 虚拟幽灵投影")));
-                int toggleW = hasMbPreview ? 96 : 0;
-                int extraBtnW = (!emptySlot && cur.multiblock && !hasMbPreview) ? 112 : 0;
+                                ? RtsI18n.zhEn(
+                                        mbBp.displayName + " (" + mbBp.sizeX + "×" + mbBp.sizeY + "×" + mbBp.sizeZ + ") · 右键钉选 · R 旋转",
+                                        mbBp.displayName + " (" + mbBp.sizeX + "×" + mbBp.sizeY + "×" + mbBp.sizeZ + ") · R-Click pin · R rotate")
+                                : (cur.displayName + (cur.multiblock
+                                        ? RtsI18n.zhEn(" → StructureLib 全息自建", " → StructureLib Auto-Build")
+                                        : RtsI18n.zhEn(" → 虚拟幽灵投影", " → Ghost Projection"))));
+                int toggleW = hasMbPreview ? 104 : 0;
+                int extraBtnW = (!emptySlot && cur.multiblock && !hasMbPreview) ? 116 : 0;
                 int rightExtra = (toggleW > 0 ? toggleW + 8 : 0) + (extraBtnW > 0 ? extraBtnW + 8 : 0);
                 int txtW = Math.min(maxW - cw - rightExtra - 38, (int) Math.ceil(fReg.width(info)) + 8);
                 int w = Math.min(maxW, 12 + cw + 8 + txtW + rightExtra + 12);
@@ -2012,16 +2162,21 @@ public final class Builder3DHud {
                 fReg.draw(fReg.trim(info, txtW), x + 18 + cw, y + (h - fReg.height()) * 0.5, emptySlot ? pal.muted : pal.ink);
                 if (toggleW > 0) {
                     ui.drawIconTextButton(x + w - toggleW - 8, y + 5, toggleW, 26, null,
-                            multiblockExpandEnabled ? "整机展开:开" : "整机展开:关",
+                            multiblockExpandEnabled
+                                    ? RtsI18n.zhEn("整机展开:开", "Full MB: ON")
+                                    : RtsI18n.zhEn("整机展开:关", "Full MB: OFF"),
                             multiblockExpandEnabled ? "on" : "ghost", mx, my, new Runnable() {
                                 @Override public void run() {
                                     multiblockExpandEnabled = !multiblockExpandEnabled;
                                     cancelPinnedMultiblock();
-                                    showToast(multiblockExpandEnabled ? "已开启多方块整机展开预览" : "已切回单方块投影模式");
+                                    showToast(multiblockExpandEnabled
+                                            ? RtsI18n.zhEn("已开启多方块整机展开预览", "Enabled full multiblock preview")
+                                            : RtsI18n.zhEn("已切回单方块投影模式", "Switched to single-block ghost mode"));
                                 }
                             }, null);
                 } else if (extraBtnW > 0) {
-                    ui.drawIconTextButton(x + w - extraBtnW - 8, y + 5, extraBtnW, 26, RtsIcons.Icon.AI_SPARK, "准星全息自建", "primary", mx, my, new Runnable() {
+                    ui.drawIconTextButton(x + w - extraBtnW - 8, y + 5, extraBtnW, 26, RtsIcons.Icon.AI_SPARK,
+                            RtsI18n.zhEn("准星全息自建", "Hologram Build"), "primary", mx, my, new Runnable() {
                         @Override public void run() { showToast(projApi.startStructureLibAutoBuildLookedBlock(64).message); }
                     }, null);
                 }
@@ -2040,14 +2195,17 @@ public final class Builder3DHud {
                 drawCapsuleBg(x, y, w, h, pal);
                 int rightBlockW = hollowW + 6 + confirmW + 6 + cancelW + 8;
                 int labelMax = Math.max(60, w - rightBlockW - 18);
-                fBold.draw(fBold.trim("选区已就绪 · 按 Enter 确认放置", labelMax), x + 12, y + (h - fBold.height()) * 0.5, pal.trmAccentText());
+                fBold.draw(fBold.trim(RtsI18n.zhEn("选区已就绪 · 按 Enter 确认放置", "Shape ready · Press Enter to confirm"), labelMax),
+                        x + 12, y + (h - fBold.height()) * 0.5, pal.trmAccentText());
                 int bx = x + w - rightBlockW;
-                ui.drawIconTextButton(bx, y + 5, hollowW, 26, null, isHollow ? "空心" : "实心", "on", mx, my, new Runnable() {
+                ui.drawIconTextButton(bx, y + 5, hollowW, 26, null,
+                        isHollow ? RtsI18n.zhEn("空心", "Hollow") : RtsI18n.zhEn("实心", "Solid"), "on", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         ShapeFillMode next = isHollow ? ShapeFillMode.FILL : ShapeFillMode.HOLLOW;
                         screen.setShapeFillMode(next);
-                        showToast("填充模式：" + (next == ShapeFillMode.HOLLOW ? "空心" : "实心"));
+                        showToast(RtsI18n.zhEn("填充模式：", "Fill mode: ")
+                                + (next == ShapeFillMode.HOLLOW ? RtsI18n.zhEn("空心", "Hollow") : RtsI18n.zhEn("实心", "Solid")));
                     }
                 }, null);
                 bx += hollowW + 6;
@@ -2055,24 +2213,32 @@ public final class Builder3DHud {
                     @Override
                     public void run() {
                         boolean ok = screen.confirmPendingShapeBuild();
-                        showToast(ok ? "已确认放置区域投影" : "请先完成区域选点");
+                        showToast(ok
+                                ? RtsI18n.zhEn("已确认放置区域投影", "Confirmed shape projection batch")
+                                : RtsI18n.zhEn("请先完成区域选点", "Complete shape points first"));
                     }
                 }, null);
                 bx += confirmW + 6;
-                ui.drawIconTextButton(bx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, "取消", "danger", mx, my, new Runnable() {
+                ui.drawIconTextButton(bx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消", "Cancel"), "danger", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         screen.cancelShapeBuildSession();
-                        showToast("已取消当前区域选区");
+                        showToast(RtsI18n.zhEn("已取消当前区域选区", "Cancelled current shape selection"));
                     }
                 }, null);
             } else {
                 final BuildShape[] shapes = { BuildShape.SQUARE, BuildShape.WALL, BuildShape.LINE, BuildShape.CYLINDER, BuildShape.CIRCLE };
-                String[] sLbls = { "平面/方块", "墙面", "直线", "圆柱", "圆环" };
+                String[] sLbls = {
+                        RtsI18n.zhEn("平面/方块", "Square"),
+                        RtsI18n.zhEn("墙面", "Wall"),
+                        RtsI18n.zhEn("直线", "Line"),
+                        RtsI18n.zhEn("圆柱", "Cyl"),
+                        RtsI18n.zhEn("圆环", "Ring")
+                };
                 int w = Math.min(maxW, hasSession ? 520 : 476);
                 int x = centerMidX - w / 2;
                 drawCapsuleBg(x, y, w, h, pal);
-                fBold.draw("区域形状", x + 12, y + (h - fBold.height()) * 0.5, pal.ink);
+                fBold.draw(RtsI18n.zhEn("区域形状", "Shape"), x + 12, y + (h - fBold.height()) * 0.5, pal.ink);
                 int hollowW = w < 430 ? 50 : 62;
                 int cancelW = hasSession ? (w < 430 ? 48 : 56) : 0;
                 int rightReserve = hollowW + (hasSession ? (cancelW + 6) : 0) + 16;
@@ -2088,25 +2254,30 @@ public final class Builder3DHud {
                     final String sLbl = sLbls[i];
                     int bw = i == 0 ? firstW : otherW;
                     ui.drawIconTextButton(cx, y + 5, bw, 26, null, sLbl, curS == bs ? "on" : "ghost", mx, my, new Runnable() {
-                        @Override public void run() { if (controller != null) controller.setBuildShape(bs); showToast("区域形状：" + sLbl); }
+                        @Override public void run() {
+                            if (controller != null) controller.setBuildShape(bs);
+                            showToast(RtsI18n.zhEn("区域形状：", "Shape: ") + sLbl);
+                        }
                     }, null);
                     cx += bw + gapS;
                 }
                 int hollowX = x + w - 8 - cancelW - (hasSession ? 6 : 0) - hollowW;
-                ui.drawIconTextButton(hollowX, y + 5, hollowW, 26, null, isHollow ? "空心" : "实心", "on", mx, my, new Runnable() {
+                ui.drawIconTextButton(hollowX, y + 5, hollowW, 26, null,
+                        isHollow ? RtsI18n.zhEn("空心", "Hollow") : RtsI18n.zhEn("实心", "Solid"), "on", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         ShapeFillMode next = isHollow ? ShapeFillMode.FILL : ShapeFillMode.HOLLOW;
                         screen.setShapeFillMode(next);
-                        showToast("填充模式：" + (next == ShapeFillMode.HOLLOW ? "空心" : "实心"));
+                        showToast(RtsI18n.zhEn("填充模式：", "Fill mode: ")
+                                + (next == ShapeFillMode.HOLLOW ? RtsI18n.zhEn("空心", "Hollow") : RtsI18n.zhEn("实心", "Solid")));
                     }
                 }, null);
                 if (hasSession) {
-                    ui.drawIconTextButton(x + w - 8 - cancelW, y + 5, cancelW, 26, null, "取消", "danger", mx, my, new Runnable() {
+                    ui.drawIconTextButton(x + w - 8 - cancelW, y + 5, cancelW, 26, null, RtsI18n.zhEn("取消", "Cancel"), "danger", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             screen.cancelShapeBuildSession();
-                            showToast("已取消当前区域选区");
+                            showToast(RtsI18n.zhEn("已取消当前区域选区", "Cancelled current shape selection"));
                         }
                     }, null);
                 }
@@ -2121,26 +2292,30 @@ public final class Builder3DHud {
                 int rightBlock = cancelW + (saveW > 0 ? saveW + 6 : 0) + 14;
                 String statusLbl;
                 if (areaBox.isReady()) {
-                    statusLbl = "蓝图采集 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
-                            + " (" + areaBox.getVolume() + "格) · 滚轮调高";
+                    statusLbl = RtsI18n.zhEn(
+                            "蓝图采集 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                    + " (" + areaBox.getVolume() + "格) · 滚轮调高",
+                            "Capture " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                    + " (" + areaBox.getVolume() + " blocks) · Wheel height");
                 } else if (areaBox.hasCornerA()) {
-                    statusLbl = "蓝图采集：已选角点 1 · 点世界选角点 2";
+                    statusLbl = RtsI18n.zhEn("蓝图采集：已选角点 1 · 点世界选角点 2", "Capture: Corner 1 set · Click Corner 2");
                 } else {
-                    statusLbl = "蓝图采集：左键点世界角点 1/2 · 滚轮调高度";
+                    statusLbl = RtsI18n.zhEn("蓝图采集：左键点世界角点 1/2 · 滚轮调高度", "Capture: L-Click Corner 1/2 · Wheel height");
                 }
                 fBold.draw(fBold.trim(statusLbl, Math.max(80, w - rightBlock - 14)), x + 14, y + (h - fBold.height()) * 0.5, pal.trmAccentText());
                 int bx = x + w - 8 - cancelW;
-                ui.drawIconTextButton(bx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, "取消", "danger", mx, my, new Runnable() {
+                ui.drawIconTextButton(bx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消", "Cancel"), "danger", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         bpCaptureBoxMode = false;
                         areaBox.reset();
-                        showToast("已退出蓝图框选采集");
+                        showToast(RtsI18n.zhEn("已退出蓝图框选采集", "Exited blueprint capture"));
                     }
                 }, null);
                 if (saveW > 0) {
                     ui.drawIconTextButton(bx - 6 - saveW, y + 5, saveW, 26, RtsIcons.Icon.CHECK,
-                            w < 440 ? "保存蓝图" : "保存蓝图 (Enter)", "primary", mx, my, new Runnable() {
+                            w < 440 ? RtsI18n.zhEn("保存蓝图", "Save") : RtsI18n.zhEn("保存蓝图 (Enter)", "Save (Enter)"),
+                            "primary", mx, my, new Runnable() {
                                 @Override public void run() { confirmActiveAreaBox(); }
                             }, null);
                 }
@@ -2155,59 +2330,66 @@ public final class Builder3DHud {
                     int confirmW = pinnedBp ? 96 : 0;
                     int rotW = 72;
                     int clearW = 84;
-                    int libW = 70;
+                    int libW = 74;
                     int capW = 84;
                     int btnsW = (pinnedBp ? confirmW + 5 : 0) + rotW + 5 + clearW + 5 + libW + 5 + capW + 10;
                     int lblMax = Math.max(56, w - btnsW - 18);
-                    String prefix = pinnedBp ? "已钉选：" : "蓝图：";
+                    String prefix = pinnedBp ? RtsI18n.zhEn("已钉选：", "Pinned: ") : RtsI18n.zhEn("蓝图：", "BP: ");
                     fBold.draw(fBold.trim(prefix + bpName, lblMax), x + 12, y + (h - fBold.height()) * 0.5, pal.trmAccentText());
                     int cx = x + w - btnsW + 2;
                     if (pinnedBp) {
-                        ui.drawIconTextButton(cx, y + 5, confirmW, 26, RtsIcons.Icon.CHECK, "确认放置", "primary", mx, my, new Runnable() {
+                        ui.drawIconTextButton(cx, y + 5, confirmW, 26, RtsIcons.Icon.CHECK, RtsI18n.zhEn("确认放置", "Confirm"), "primary", mx, my, new Runnable() {
                             @Override public void run() {
                                 if (BlueprintPanel.confirmPinnedPreview()) {
-                                    showToast("已将蓝图加入 3D 投影队列");
+                                    showToast(RtsI18n.zhEn("已将蓝图加入 3D 投影队列", "Added blueprint to 3D projection queue"));
                                 }
                             }
                         }, null);
                         cx += confirmW + 5;
                     }
                     ui.drawIconTextButton(cx, y + 5, rotW, 26, RtsIcons.Icon.RESUME, (BlueprintPanel.getYRotationSteps() * 90) + "°", "ghost", mx, my, new Runnable() {
-                        @Override public void run() { BlueprintPanel.rotateSelectedY90(); showToast("蓝图已旋转至 " + (BlueprintPanel.getYRotationSteps() * 90) + "°"); }
+                        @Override public void run() {
+                            BlueprintPanel.rotateSelectedY90();
+                            showToast(RtsI18n.zhEn("蓝图已旋转至 ", "Blueprint rotated to ") + (BlueprintPanel.getYRotationSteps() * 90) + "°");
+                        }
                     }, null);
                     cx += rotW + 5;
-                    ui.drawIconTextButton(cx, y + 5, clearW, 26, RtsIcons.Icon.CLOSE, "取消蓝图", "danger", mx, my, new Runnable() {
+                    ui.drawIconTextButton(cx, y + 5, clearW, 26, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消蓝图", "Clear BP"), "danger", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             selectedBpFile = "";
                             BlueprintPanel.clearSelectedBlueprint();
-                            showToast("已取消选中蓝图");
+                            showToast(RtsI18n.zhEn("已取消选中蓝图", "Deselected blueprint"));
                         }
                     }, null);
                     cx += clearW + 5;
-                    ui.drawIconTextButton(cx, y + 5, libW, 26, RtsIcons.Icon.BLUEPRINTS, "蓝图库", "blueprint".equals(activeDrawer) ? "on" : "ghost", mx, my, new Runnable() {
+                    ui.drawIconTextButton(cx, y + 5, libW, 26, RtsIcons.Icon.BLUEPRINTS, RtsI18n.zhEn("蓝图库", "Library"), "blueprint".equals(activeDrawer) ? "on" : "ghost", mx, my, new Runnable() {
                         @Override public void run() { activeDrawer = "blueprint".equals(activeDrawer) ? null : "blueprint"; }
                     }, null);
                     cx += libW + 5;
-                    ui.drawIconTextButton(cx, y + 5, Math.max(68, x + w - cx - 8), 26, RtsIcons.Icon.PLUS, "收集蓝图", pinnedBp ? "ghost" : "primary", mx, my, new Runnable() {
+                    ui.drawIconTextButton(cx, y + 5, Math.max(68, x + w - cx - 8), 26, RtsIcons.Icon.PLUS, RtsI18n.zhEn("收集蓝图", "Capture"), pinnedBp ? "ghost" : "primary", mx, my, new Runnable() {
                         @Override public void run() { startBlueprintBoxCapture(); }
                     }, null);
                 } else {
-                    fBold.draw("蓝图工具", x + 12, y + (h - fBold.height()) * 0.5, pal.ink);
-                    int cx = x + 70;
-                    ui.drawIconTextButton(cx, y + 5, 92, 26, RtsIcons.Icon.RESUME, "旋转 " + (BlueprintPanel.getYRotationSteps() * 90) + "°", "ghost", mx, my, new Runnable() {
-                        @Override public void run() { BlueprintPanel.rotateSelectedY90(); showToast("蓝图已旋转至 " + (BlueprintPanel.getYRotationSteps() * 90) + "°"); }
+                    fBold.draw(RtsI18n.zhEn("蓝图工具", "Blueprints"), x + 12, y + (h - fBold.height()) * 0.5, pal.ink);
+                    int cx = x + 76;
+                    ui.drawIconTextButton(cx, y + 5, 92, 26, RtsIcons.Icon.RESUME,
+                            RtsI18n.zhEn("旋转 ", "Rot ") + (BlueprintPanel.getYRotationSteps() * 90) + "°", "ghost", mx, my, new Runnable() {
+                        @Override public void run() {
+                            BlueprintPanel.rotateSelectedY90();
+                            showToast(RtsI18n.zhEn("蓝图已旋转至 ", "Blueprint rotated to ") + (BlueprintPanel.getYRotationSteps() * 90) + "°");
+                        }
                     }, null);
                     cx += 98;
-                    ui.drawIconTextButton(cx, y + 5, 94, 26, RtsIcons.Icon.BLUEPRINTS, "蓝图库", "blueprint".equals(activeDrawer) ? "on" : "ghost", mx, my, new Runnable() {
+                    ui.drawIconTextButton(cx, y + 5, 92, 26, RtsIcons.Icon.BLUEPRINTS, RtsI18n.zhEn("蓝图库", "Library"), "blueprint".equals(activeDrawer) ? "on" : "ghost", mx, my, new Runnable() {
                         @Override public void run() { activeDrawer = "blueprint".equals(activeDrawer) ? null : "blueprint"; }
                     }, null);
-                    cx += 100;
-                    ui.drawIconTextButton(cx, y + 5, 102, 26, RtsIcons.Icon.PLUS, "收集蓝图", "primary", mx, my, new Runnable() {
+                    cx += 98;
+                    ui.drawIconTextButton(cx, y + 5, 100, 26, RtsIcons.Icon.PLUS, RtsI18n.zhEn("收集蓝图", "Capture"), "primary", mx, my, new Runnable() {
                         @Override public void run() { startBlueprintBoxCapture(); }
                     }, null);
-                    cx += 108;
-                    ui.drawIconTextButton(cx, y + 5, Math.max(76, x + w - cx - 8), 26, null, "管理全部", "ghost", mx, my, new Runnable() {
+                    cx += 106;
+                    ui.drawIconTextButton(cx, y + 5, Math.max(76, x + w - cx - 8), 26, null, RtsI18n.zhEn("管理全部", "Manage"), "ghost", mx, my, new Runnable() {
                         @Override public void run() { returnToCommander(LiquidCommanderScreen.Route.BLUEPRINTS); }
                     }, null);
                 }
@@ -2218,26 +2400,31 @@ public final class Builder3DHud {
             int w = Math.min(maxW, 650);
             int x = centerMidX - w / 2;
             drawCapsuleBg(x, y, w, h, pal);
-            String modeLbl = cullSingleRevealMode ? "单格恢复" : "框选隐藏";
-            int modeW = 76;
-            String listLbl = "区域(" + cullCount + ")";
+            String modeLbl = cullSingleRevealMode ? RtsI18n.zhEn("单格恢复", "Reveal 1×1") : RtsI18n.zhEn("框选隐藏", "Box Hide");
+            int modeW = 80;
+            String listLbl = RtsI18n.zhEn("区域(", "Boxes(") + cullCount + ")";
             int listW = Math.max(72, (int) Math.ceil(RtsTrueTypeFont.regular(12.0f).width(listLbl)) + 18);
-            String restoreLbl = "全恢复";
-            int restoreW = 62;
-            int cancelW = (!cullSingleRevealMode && !areaBox.isIdle()) ? 52 : 0;
+            String restoreLbl = RtsI18n.zhEn("全恢复", "Show All");
+            int restoreW = 68;
+            int cancelW = (!cullSingleRevealMode && !areaBox.isIdle()) ? 56 : 0;
             int confirmW = (!cullSingleRevealMode && areaBox.isReady()) ? 88 : 0;
             int rightBlock = modeW + listW + restoreW + 10
                     + (cancelW > 0 ? cancelW + 5 : 0) + (confirmW > 0 ? confirmW + 5 : 0) + 18;
             String info;
             if (cullSingleRevealMode) {
-                info = "单格恢复：左键点已隐藏方块恢复单格可见 · Shift+右键恢复整盒";
+                info = RtsI18n.zhEn(
+                        "单格恢复：左键点已隐藏方块恢复单格可见 · Shift+右键恢复整盒",
+                        "Reveal 1×1: L-Click hidden block to reveal · Shift+R-Click box to restore");
             } else if (areaBox.isReady()) {
-                info = "隐藏遮蔽 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
-                        + " (" + areaBox.getVolume() + "格) · 滚轮调高";
+                info = RtsI18n.zhEn(
+                        "隐藏遮蔽 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                + " (" + areaBox.getVolume() + "格) · 滚轮调高",
+                        "Cull Box " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                + " (" + areaBox.getVolume() + " blocks) · Wheel height");
             } else if (areaBox.hasCornerA()) {
-                info = "隐藏遮蔽：已选角点 1 · 点世界选角点 2";
+                info = RtsI18n.zhEn("隐藏遮蔽：已选角点 1 · 点世界选角点 2", "Culling: Corner 1 set · Click Corner 2");
             } else {
-                info = "隐藏遮蔽：左键框选隐藏 · Shift+右键恢复单个范围";
+                info = RtsI18n.zhEn("隐藏遮蔽：左键框选隐藏 · Shift+右键恢复单个范围", "Culling: L-Click box to hide · Shift+R-Click to restore box");
             }
             fBold.draw(fBold.trim(info, Math.max(60, w - rightBlock - 14)), x + 12, y + (h - fBold.height()) * 0.5,
                     cullSingleRevealMode ? pal.trmOk() : (areaBox.isReady() ? pal.trmWarn() : pal.ink));
@@ -2249,7 +2436,9 @@ public final class Builder3DHud {
                     int cleared = screen.clearAllCullingBoxes();
                     areaBox.reset();
                     cullListOpen = false;
-                    showToast(cleared > 0 ? ("已清除 " + cleared + " 个裁剪盒并恢复全部可见") : "当前无遮蔽裁剪盒，全部方块已可见");
+                    showToast(cleared > 0
+                            ? RtsI18n.zhEn("已清除 " + cleared + " 个裁剪盒并恢复全部可见", "Cleared " + cleared + " culling boxes · All blocks visible")
+                            : RtsI18n.zhEn("当前无遮蔽裁剪盒，全部方块已可见", "No culling boxes active · All blocks visible"));
                 }
             }, null);
             rx -= (listW + 5);
@@ -2265,18 +2454,20 @@ public final class Builder3DHud {
                 public void run() {
                     cullSingleRevealMode = !cullSingleRevealMode;
                     areaBox.reset();
-                    showToast(cullSingleRevealMode ? "已切换为「单格恢复」：点击被隐藏的方块即可恢复单个可见" : "已切换为「框选隐藏」");
+                    showToast(cullSingleRevealMode
+                            ? RtsI18n.zhEn("已切换为「单格恢复」：点击被隐藏的方块即可恢复单个可见", "Switched to Reveal 1×1: Click hidden blocks to reveal")
+                            : RtsI18n.zhEn("已切换为「框选隐藏」", "Switched to Box Hide"));
                 }
             }, null);
             if (cancelW > 0) {
                 rx -= (cancelW + 5);
-                ui.drawIconTextButton(rx, y + 5, cancelW, 26, null, "取消", "ghost", mx, my, new Runnable() {
-                    @Override public void run() { areaBox.reset(); showToast("已取消当前遮蔽框选"); }
+                ui.drawIconTextButton(rx, y + 5, cancelW, 26, null, RtsI18n.zhEn("取消", "Cancel"), "ghost", mx, my, new Runnable() {
+                    @Override public void run() { areaBox.reset(); showToast(RtsI18n.zhEn("已取消当前遮蔽框选", "Cancelled culling selection")); }
                 }, null);
             }
             if (confirmW > 0) {
                 rx -= (confirmW + 5);
-                ui.drawIconTextButton(rx, y + 5, confirmW, 26, RtsIcons.Icon.CHECK, "确认隐藏", "primary", mx, my, new Runnable() {
+                ui.drawIconTextButton(rx, y + 5, confirmW, 26, RtsIcons.Icon.CHECK, RtsI18n.zhEn("确认隐藏", "Hide Box"), "primary", mx, my, new Runnable() {
                     @Override public void run() { confirmActiveAreaBox(); }
                 }, null);
             }
@@ -2292,9 +2483,9 @@ public final class Builder3DHud {
                 recordPanel(popX, popY, popW, popH);
                 LiquidGlassRenderer.drawSheetGlassSurface(popX, popY, popW, popH, 12.0, pal.trmSurface());
                 RtsTrueTypeFont fCullSub = RtsTrueTypeFont.regular(11.0f);
-                fBold.draw("已隐藏范围列表（单个恢复可见）", popX + 12, popY + 9, pal.ink);
+                fBold.draw(RtsI18n.zhEn("已隐藏范围列表（单个恢复可见）", "Hidden Culling Boxes (Restore Individually)"), popX + 12, popY + 9, pal.ink);
                 if (cullBoxes.isEmpty()) {
-                    fCullSub.draw("当前无隐藏范围。", popX + 12, popY + 34, pal.muted);
+                    fCullSub.draw(RtsI18n.zhEn("当前无隐藏范围。", "No hidden regions active."), popX + 12, popY + 34, pal.muted);
                 } else {
                     int listTop = popY + 30;
                     int listH = popH - 36;
@@ -2310,11 +2501,11 @@ public final class Builder3DHud {
                                 + "  (" + b.min().getX() + "," + b.min().getY() + "," + b.min().getZ() + ")";
                         ui.drawRow(popX + 8, ry, popW - 18, 26, false, false);
                         fCullSub.draw(fCullSub.trim(desc, popW - 102), popX + 14, ry + 7, pal.ink);
-                        ui.drawIconTextButton(popX + popW - 84, ry + 2, 70, 22, null, "恢复可见", "primary", mx, my, new Runnable() {
+                        ui.drawIconTextButton(popX + popW - 84, ry + 2, 70, 22, null, RtsI18n.zhEn("恢复可见", "Restore"), "primary", mx, my, new Runnable() {
                             @Override
                             public void run() {
                                 if (screen.removeCullingBox(b.id())) {
-                                    showToast("已恢复隐藏范围 #" + b.id() + " 可见");
+                                    showToast(RtsI18n.zhEn("已恢复隐藏范围 #" + b.id() + " 可见", "Restored hidden region #" + b.id()));
                                 }
                             }
                         }, null);
@@ -2331,18 +2522,22 @@ public final class Builder3DHud {
                 int confirmW = areaBox.isReady() ? (w < 450 ? 96 : 134) : 0;
                 int rightBlock = cancelW + (confirmW > 0 ? confirmW + 6 : 0) + 14;
                 String lbl = areaBox.isReady()
-                        ? ("框选拆除 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
-                        + " (" + areaBox.getVolume() + "格) · 滚轮调高")
-                        : "框选拆除：已选角点 1 · 点世界选角点 2";
+                        ? RtsI18n.zhEn(
+                                "框选拆除 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                        + " (" + areaBox.getVolume() + "格) · 滚轮调高",
+                                "Box Demolish " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                        + " (" + areaBox.getVolume() + " blocks) · Wheel height")
+                        : RtsI18n.zhEn("框选拆除：已选角点 1 · 点世界选角点 2", "Box Demolish: Corner 1 set · Click Corner 2");
                 fBold.draw(fBold.trim(lbl, Math.max(80, w - rightBlock - 14)), x + 12, y + (h - fBold.height()) * 0.5, pal.trmDanger());
                 int rx = x + w - 8 - cancelW;
-                ui.drawIconTextButton(rx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, "取消", "ghost", mx, my, new Runnable() {
-                    @Override public void run() { areaBox.reset(); showToast("已清空拆除框选区域"); }
+                ui.drawIconTextButton(rx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消", "Cancel"), "ghost", mx, my, new Runnable() {
+                    @Override public void run() { areaBox.reset(); showToast(RtsI18n.zhEn("已清空拆除框选区域", "Cleared demolish box selection")); }
                 }, null);
                 if (confirmW > 0) {
                     rx -= (confirmW + 6);
                     ui.drawIconTextButton(rx, y + 5, confirmW, 26, RtsIcons.Icon.CHECK,
-                            w < 450 ? "确认拆除" : "确认拆除 (Enter)", "danger", mx, my, new Runnable() {
+                            w < 450 ? RtsI18n.zhEn("确认拆除", "Demolish") : RtsI18n.zhEn("确认拆除 (Enter)", "Demolish (Enter)"),
+                            "danger", mx, my, new Runnable() {
                                 @Override public void run() { confirmActiveAreaBox(); }
                             }, null);
                 }
@@ -2350,17 +2545,17 @@ public final class Builder3DHud {
                 int w = Math.min(maxW, 560);
                 int x = centerMidX - w / 2;
                 drawCapsuleBg(x, y, w, h, pal);
-                fBold.draw("安全拆除", x + 12, y + (h - fBold.height()) * 0.5, pal.trmDanger());
+                fBold.draw(RtsI18n.zhEn("安全拆除", "Demolish"), x + 12, y + (h - fBold.height()) * 0.5, pal.trmDanger());
                 int cx = x + 70;
                 int availD = Math.max(220, (x + w - 8) - cx);
                 int dGap = 4;
                 int modeCount = 5; // SINGLE | BOX | CONNECTED | INSTANT | 防3×3
                 int modeW = Math.max(48, (availD - dGap * (modeCount - 1)) / modeCount);
                 String[][] dm = {
-                        { "SINGLE", "单格入队" },
-                        { "BOX", "框选批量" },
-                        { "CONNECTED", "同类连锁" },
-                        { "INSTANT", "立即单拆" }
+                        { "SINGLE", RtsI18n.zhEn("单格入队", "1×1 Queue") },
+                        { "BOX", RtsI18n.zhEn("框选批量", "Box Batch") },
+                        { "CONNECTED", RtsI18n.zhEn("同类连锁", "Connected") },
+                        { "INSTANT", RtsI18n.zhEn("立即单拆", "Mine Now") }
                 };
                 for (final String[] m : dm) {
                     ui.drawIconTextButton(cx, y + 5, modeW, 26, null, m[1], m[0].equals(demoMode) ? "on" : "ghost", mx, my, new Runnable() {
@@ -2369,26 +2564,32 @@ public final class Builder3DHud {
                             demoMode = m[0];
                             areaBox.reset();
                             if ("BOX".equals(demoMode)) {
-                                showToast("框选批量拆除：左键选角点 1/2 · 滚轮调高度 · Enter 确认");
+                                showToast(RtsI18n.zhEn(
+                                        "框选批量拆除：左键选角点 1/2 · 滚轮调高度 · Enter 确认",
+                                        "Box Demolish: L-Click Corner 1/2 · Wheel height · Enter confirm"));
                             } else {
-                                showToast("拆除模式：" + m[1]);
+                                showToast(RtsI18n.zhEn("拆除模式：", "Demolish mode: ") + m[1]);
                             }
                         }
                     }, null);
                     cx += modeW + dGap;
                 }
                 ui.drawIconTextButton(cx, y + 5, Math.max(52, (x + w - 8) - cx), 26, null,
-                        "防3×3:" + (demoSt.avoidAoETools ? "开" : "关"), demoSt.avoidAoETools ? "on" : "ghost", mx, my, new Runnable() {
+                        RtsI18n.zhEn("防3×3:", "No3×3:") + (demoSt.avoidAoETools ? RtsI18n.zhEn("开", "ON") : RtsI18n.zhEn("关", "OFF")),
+                        demoSt.avoidAoETools ? "on" : "ghost", mx, my, new Runnable() {
                             @Override public void run() { demoApi.setAvoidAoETools(!demoSt.avoidAoETools); }
                         }, null);
             }
         } else if (activeTool == Tool.WRENCH) {
             final ForgeDirection[] dirs = { ForgeDirection.NORTH, ForgeDirection.EAST, ForgeDirection.SOUTH, ForgeDirection.WEST, ForgeDirection.UP, ForgeDirection.DOWN };
-            String[] dLbls = { "北", "东", "南", "西", "上", "下" };
+            String[] dLbls = {
+                    RtsI18n.zhEn("北", "N"), RtsI18n.zhEn("东", "E"), RtsI18n.zhEn("南", "S"),
+                    RtsI18n.zhEn("西", "W"), RtsI18n.zhEn("上", "U"), RtsI18n.zhEn("下", "D")
+            };
             int w = Math.min(maxW, 466);
             int x = centerMidX - w / 2;
             drawCapsuleBg(x, y, w, h, pal);
-            fBold.draw("格雷扳手面", x + 12, y + (h - fBold.height()) * 0.5, pal.ink);
+            fBold.draw(RtsI18n.zhEn("格雷扳手面", "Wrench Side"), x + 12, y + (h - fBold.height()) * 0.5, pal.ink);
             int actW = Math.min(140, Math.max(108, w - 322));
             int availDirs = Math.max(150, w - 82 - actW - 14);
             int dirGap = 4;
@@ -2401,11 +2602,12 @@ public final class Builder3DHud {
                 }, null);
                 cx += dirW + dirGap;
             }
-            ui.drawIconTextButton(cx + 2, y + 5, Math.max(96, (x + w - 8) - (cx + 2)), 26, RtsIcons.Icon.TINKERS, "连接准星方块", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(cx + 2, y + 5, Math.max(96, (x + w - 8) - (cx + 2)), 26, RtsIcons.Icon.TINKERS,
+                    RtsI18n.zhEn("连接准星方块", "Connect Look"), "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     BlockPos3 lp = RtsUiApi.world().getLookedBlockPos();
-                    if (lp == null) { showToast("准星未指向线缆/管道"); return; }
+                    if (lp == null) { showToast(RtsI18n.zhEn("准星未指向线缆/管道", "Crosshair is not pointing at a pipe/cable")); return; }
                     showToast(RtsUiApi.world().wrenchConnect(lp, Collections.singletonList(wrenchSide)).message);
                 }
             }, null);
@@ -2416,34 +2618,42 @@ public final class Builder3DHud {
                 int x = centerMidX - w / 2;
                 drawCapsuleBg(x, y, w, h, pal);
                 int cancelW = 114;
-                int resetW = !areaBox.isIdle() ? 52 : 0;
+                int resetW = !areaBox.isIdle() ? 56 : 0;
                 int saveW = areaBox.isReady() ? (w < 480 ? 96 : 146) : 0;
                 int rightBlock = cancelW + (resetW > 0 ? resetW + 5 : 0) + (saveW > 0 ? saveW + 5 : 0) + 14;
                 String lbl;
                 if (areaBox.isReady()) {
-                    lbl = "已划定 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
-                            + " (" + areaBox.getVolume() + "格) · 滚轮调高";
+                    lbl = RtsI18n.zhEn(
+                            "已划定 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                    + " (" + areaBox.getVolume() + "格) · 滚轮调高",
+                            "Selected " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                    + " (" + areaBox.getVolume() + " blocks) · Wheel height");
                 } else if (areaBox.hasCornerA()) {
-                    lbl = "划定「" + draft.label + "」· 已选角点 1，请点角点 2";
+                    lbl = RtsI18n.zhEn(
+                            "划定「" + draft.label + "」· 已选角点 1，请点角点 2",
+                            "Drawing '" + draft.label + "' · Corner 1 set, click Corner 2");
                 } else {
-                    lbl = "划定「" + draft.label + "」· 左键选世界角点 1 与角点 2";
+                    lbl = RtsI18n.zhEn(
+                            "划定「" + draft.label + "」· 左键选世界角点 1 与角点 2",
+                            "Drawing '" + draft.label + "' · L-Click Corner 1 & Corner 2");
                 }
                 fBold.draw(fBold.trim(lbl, Math.max(70, w - rightBlock - 14)), x + 12, y + (h - fBold.height()) * 0.5,
                         regionKindColor(getRegionPreviewColorKind(), pal));
                 int rx = x + w - 8 - cancelW;
-                ui.drawIconTextButton(rx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, "取消并返回", "danger", mx, my, new Runnable() {
+                ui.drawIconTextButton(rx, y + 5, cancelW, 26, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消并返回", "Cancel & Back"), "danger", mx, my, new Runnable() {
                     @Override public void run() { cancelActiveRegionDraft(); }
                 }, null);
                 if (resetW > 0) {
                     rx -= (resetW + 5);
-                    ui.drawIconTextButton(rx, y + 5, resetW, 26, null, "重选", "ghost", mx, my, new Runnable() {
-                        @Override public void run() { areaBox.reset(); showToast("已清空选区，请重新点选角点 1/2"); }
+                    ui.drawIconTextButton(rx, y + 5, resetW, 26, null, RtsI18n.zhEn("重选", "Reset"), "ghost", mx, my, new Runnable() {
+                        @Override public void run() { areaBox.reset(); showToast(RtsI18n.zhEn("已清空选区，请重新点选角点 1/2", "Selection cleared · Pick Corner 1/2 again")); }
                     }, null);
                 }
                 if (saveW > 0) {
                     rx -= (saveW + 5);
                     ui.drawIconTextButton(rx, y + 5, saveW, 26, RtsIcons.Icon.CHECK,
-                            w < 480 ? "确认保存" : "确认保存 (Enter)", "primary", mx, my, new Runnable() {
+                            w < 480 ? RtsI18n.zhEn("确认保存", "Save") : RtsI18n.zhEn("确认保存 (Enter)", "Save (Enter)"),
+                            "primary", mx, my, new Runnable() {
                                 @Override public void run() { confirmActiveAreaBox(); }
                             }, null);
                 }
@@ -2457,14 +2667,19 @@ public final class Builder3DHud {
                 int rightBlock = jumpW + 5 + cancelW + (saveW > 0 ? saveW + 5 : 0) + 14;
                 String kName = formatRegionKindShort(regionKind, regionLineMode);
                 String lbl = areaBox.isReady()
-                        ? (kName + " " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
-                        + " (" + areaBox.getVolume() + "格) · 滚轮调高")
-                        : (kName + "：已选角点 1 · 点世界选角点 2");
+                        ? RtsI18n.zhEn(
+                                kName + " " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                        + " (" + areaBox.getVolume() + "格) · 滚轮调高",
+                                kName + " " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                        + " (" + areaBox.getVolume() + " blocks) · Wheel height")
+                        : RtsI18n.zhEn(kName + "：已选角点 1 · 点世界选角点 2", kName + ": Corner 1 set · Click Corner 2");
                 fBold.draw(fBold.trim(lbl, Math.max(70, w - rightBlock - 14)), x + 12, y + (h - fBold.height()) * 0.5,
                         regionKindColor(regionKind, pal));
                 int rx = x + w - 8 - jumpW;
                 final boolean isLineKind = "line".equals(regionKind);
-                ui.drawIconTextButton(rx, y + 5, jumpW, 26, null, isLineKind ? "去产线页" : "去名单页", "ghost", mx, my, new Runnable() {
+                ui.drawIconTextButton(rx, y + 5, jumpW, 26, null,
+                        isLineKind ? RtsI18n.zhEn("去产线页", "Lines Page") : RtsI18n.zhEn("去名单页", "Lists Page"),
+                        "ghost", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         if (isLineKind) returnToCommander(LiquidCommanderScreen.Route.LINES);
@@ -2472,13 +2687,14 @@ public final class Builder3DHud {
                     }
                 }, null);
                 rx -= (cancelW + 5);
-                ui.drawIconTextButton(rx, y + 5, cancelW, 26, null, "取消", "danger", mx, my, new Runnable() {
-                    @Override public void run() { areaBox.reset(); showToast("已清空当前区域框选"); }
+                ui.drawIconTextButton(rx, y + 5, cancelW, 26, null, RtsI18n.zhEn("取消", "Cancel"), "danger", mx, my, new Runnable() {
+                    @Override public void run() { areaBox.reset(); showToast(RtsI18n.zhEn("已清空当前区域框选", "Cleared current region box")); }
                 }, null);
                 if (saveW > 0) {
                     rx -= (saveW + 5);
                     ui.drawIconTextButton(rx, y + 5, saveW, 26, RtsIcons.Icon.CHECK,
-                            w < 480 ? "确认保存" : "确认保存 (Enter)", "primary", mx, my, new Runnable() {
+                            w < 480 ? RtsI18n.zhEn("确认保存", "Save") : RtsI18n.zhEn("确认保存 (Enter)", "Save (Enter)"),
+                            "primary", mx, my, new Runnable() {
                                 @Override public void run() { confirmActiveAreaBox(); }
                             }, null);
                 }
@@ -2495,10 +2711,10 @@ public final class Builder3DHud {
                 int rkW = Math.max(44, (availRks - rkGap * 3) / 4);
                 int cx = x + 8;
                 String[][] rks = {
-                        { "whitelist", "白名单" },
-                        { "blacklist", "黑名单" },
-                        { "passive", "被动保护" },
-                        { "line", "产线区域" }
+                        { "whitelist", RtsI18n.zhEn("白名单", "Whitelist") },
+                        { "blacklist", RtsI18n.zhEn("黑名单", "Blacklist") },
+                        { "passive", RtsI18n.zhEn("被动保护", "Passive") },
+                        { "line", RtsI18n.zhEn("产线区域", "Prod Line") }
                 };
                 for (final String[] rk : rks) {
                     ui.drawIconTextButton(cx, y + 5, rkW, 26, null, rk[1], rk[0].equals(regionKind) ? "on" : "ghost", mx, my, new Runnable() {
@@ -2508,9 +2724,14 @@ public final class Builder3DHud {
                             areaBox.reset();
                             if ("line".equals(regionKind)) {
                                 regionMode = "BOX";
-                                showToast("产线区域 (" + LiquidCommanderPages.formatLineModeLabel(regionLineMode) + ")：左键选角点 1/2 · 滚轮调高");
+                                showToast(RtsI18n.zhEn(
+                                        "产线区域 (" + LiquidCommanderPages.formatLineModeLabel(regionLineMode) + ")：左键选角点 1/2 · 滚轮调高",
+                                        "Line Zone (" + LiquidCommanderPages.formatLineModeLabel(regionLineMode) + "): L-Click Corner 1/2 · Wheel height"));
                             } else {
-                                showToast("3D 区域目标：" + rk[1] + ("BOX".equals(regionMode) ? "（框选区域）" : "（单格切换）"));
+                                showToast(RtsI18n.zhEn("3D 区域目标：", "3D Region Target: ") + rk[1]
+                                        + ("BOX".equals(regionMode)
+                                        ? RtsI18n.zhEn("（框选区域）", " (Box Zone)")
+                                        : RtsI18n.zhEn("（单格切换）", " (Single Block)")));
                             }
                         }
                     }, null);
@@ -2518,31 +2739,40 @@ public final class Builder3DHud {
                 }
                 int modeX = x + w - 8 - jumpW - 4 - modeBtnW;
                 if (isLineKind) {
-                    String lmLbl = regionLineMode == ProductionLine.Mode.BLACK_BOX ? "黑箱外包"
-                            : (regionLineMode == ProductionLine.Mode.SINGLE_MACHINE_PROXY ? "单机代理" : "被动产线");
+                    String lmLbl = regionLineMode == ProductionLine.Mode.BLACK_BOX
+                            ? RtsI18n.zhEn("黑箱外包", "Black-Box")
+                            : (regionLineMode == ProductionLine.Mode.SINGLE_MACHINE_PROXY
+                            ? RtsI18n.zhEn("单机代理", "Proxy")
+                            : RtsI18n.zhEn("被动产线", "Passive"));
                     ui.drawIconTextButton(modeX, y + 5, modeBtnW, 26, null, lmLbl, "primary", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             if (regionLineMode == ProductionLine.Mode.PASSIVE) regionLineMode = ProductionLine.Mode.BLACK_BOX;
                             else if (regionLineMode == ProductionLine.Mode.BLACK_BOX) regionLineMode = ProductionLine.Mode.SINGLE_MACHINE_PROXY;
                             else regionLineMode = ProductionLine.Mode.PASSIVE;
-                            showToast("产线模式已切换：" + LiquidCommanderPages.formatLineModeLabel(regionLineMode));
+                            showToast(RtsI18n.zhEn("产线模式已切换：", "Line mode: ") + LiquidCommanderPages.formatLineModeLabel(regionLineMode));
                         }
                     }, null);
                 } else {
                     boolean isBox = "BOX".equals(regionMode);
-                    ui.drawIconTextButton(modeX, y + 5, modeBtnW, 26, null, isBox ? "框选区域" : "单格切换", isBox ? "primary" : "on", mx, my, new Runnable() {
+                    ui.drawIconTextButton(modeX, y + 5, modeBtnW, 26, null,
+                            isBox ? RtsI18n.zhEn("框选区域", "Box Zone") : RtsI18n.zhEn("单格切换", "1×1 Toggle"),
+                            isBox ? "primary" : "on", mx, my, new Runnable() {
                         @Override
                         public void run() {
                             regionMode = "BOX".equals(regionMode) ? "SINGLE" : "BOX";
                             areaBox.reset();
                             showToast("BOX".equals(regionMode)
-                                    ? "框选区域模式：左键点世界角点 1/2 · 滚轮调高度 · Enter 保存"
-                                    : "单格切换模式：点击世界方块立即切换名单");
+                                    ? RtsI18n.zhEn("框选区域模式：左键点世界角点 1/2 · 滚轮调高度 · Enter 保存",
+                                            "Box Zone Mode: L-Click Corner 1/2 · Wheel height · Enter save")
+                                    : RtsI18n.zhEn("单格切换模式：点击世界方块立即切换名单",
+                                            "1×1 Toggle Mode: Click world blocks to toggle list"));
                         }
                     }, null);
                 }
-                ui.drawIconTextButton(x + w - 8 - jumpW, y + 5, jumpW, 26, null, isLineKind ? "去产线页" : "去名单页", "ghost", mx, my, new Runnable() {
+                ui.drawIconTextButton(x + w - 8 - jumpW, y + 5, jumpW, 26, null,
+                        isLineKind ? RtsI18n.zhEn("去产线页", "Lines Page") : RtsI18n.zhEn("去名单页", "Lists Page"),
+                        "ghost", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         if (isLineKind) returnToCommander(LiquidCommanderScreen.Route.LINES);
@@ -2554,19 +2784,19 @@ public final class Builder3DHud {
             int w = Math.min(maxW, 404);
             int x = centerMidX - w / 2;
             drawCapsuleBg(x, y, w, h, pal);
-            fBold.draw("寻路与交互", x + 14, y + (h - fBold.height()) * 0.5, pal.ink);
-            ui.drawIconTextButton(x + 88, y + 5, 114, 26, RtsIcons.Icon.WORLD, "Baritone 寻路", "walk".equals(navAction) ? "on" : "ghost", mx, my, new Runnable() {
+            fBold.draw(RtsI18n.zhEn("寻路与交互", "Path & Use"), x + 14, y + (h - fBold.height()) * 0.5, pal.ink);
+            ui.drawIconTextButton(x + 88, y + 5, 114, 26, RtsIcons.Icon.WORLD, RtsI18n.zhEn("Baritone 寻路", "Baritone Walk"), "walk".equals(navAction) ? "on" : "ghost", mx, my, new Runnable() {
                 @Override public void run() { navAction = "walk"; }
             }, null);
-            ui.drawIconTextButton(x + 208, y + 5, 86, 26, null, "右键交互", "use".equals(navAction) ? "on" : "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 208, y + 5, 86, 26, null, RtsI18n.zhEn("右键交互", "Right-Click"), "use".equals(navAction) ? "on" : "ghost", mx, my, new Runnable() {
                 @Override public void run() { navAction = "use"; }
             }, null);
-            ui.drawIconTextButton(x + 300, y + 5, Math.max(76, x + w - (x + 300) - 8), 26, RtsIcons.Icon.PLAY, "执行准星", "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 300, y + 5, Math.max(76, x + w - (x + 300) - 8), 26, RtsIcons.Icon.PLAY, RtsI18n.zhEn("执行准星", "Run Look"), "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     WorldNavUiApi wn = RtsUiApi.world();
                     BlockPos3 lp = wn.getLookedBlockPos();
-                    if (lp == null) { showToast("准星未指向方块"); return; }
+                    if (lp == null) { showToast(RtsI18n.zhEn("准星未指向方块", "Crosshair is not pointing at a block")); return; }
                     executeNavToolAction(wn, lp);
                 }
             }, null);
@@ -2583,15 +2813,15 @@ public final class Builder3DHud {
     }
 
     private static String formatRegionKindShort(String kind, ProductionLine.Mode lineMode) {
-        if ("blacklist".equals(kind)) return "黑名单区";
-        if ("passive".equals(kind)) return "被动保护区";
-        if ("line".equals(kind)) return "产线(" + LiquidCommanderPages.formatLineModeLabel(lineMode) + ")";
-        return "白名单区";
+        if ("blacklist".equals(kind)) return RtsI18n.zhEn("黑名单区", "Blacklist");
+        if ("passive".equals(kind)) return RtsI18n.zhEn("被动保护区", "Passive");
+        if ("line".equals(kind)) return RtsI18n.zhEn("产线(", "Line(") + LiquidCommanderPages.formatLineModeLabel(lineMode) + ")";
+        return RtsI18n.zhEn("白名单区", "Whitelist");
     }
 
     private void confirmActiveAreaBox() {
         if (!areaBox.isReady()) {
-            showToast("请先在世界选定角点 1 与角点 2");
+            showToast(RtsI18n.zhEn("请先在世界选定角点 1 与角点 2", "Select Corner 1 and Corner 2 in the world first"));
             return;
         }
         int minX = areaBox.getMinX(), minY = areaBox.getMinY(), minZ = areaBox.getMinZ();
@@ -2612,17 +2842,22 @@ public final class Builder3DHud {
             if (ok) {
                 bpCaptureBoxMode = false;
                 areaBox.reset();
-                showToast("已选定蓝图区域 " + sizeDesc + "，请在弹窗输入名称保存");
+                showToast(RtsI18n.zhEn(
+                        "已选定蓝图区域 " + sizeDesc + "，请在弹窗输入名称保存",
+                        "Selected blueprint area " + sizeDesc + " · Enter a name in the dialog to save"));
             } else {
-                showToast("选区内无可采集方块或正在保存其他蓝图");
+                showToast(RtsI18n.zhEn("选区内无可采集方块或正在保存其他蓝图", "No capturable blocks in box or another save is busy"));
             }
             return;
         }
         if (activeTool == Tool.CULLING) {
             boolean ok = screen != null && screen.addCullingBox(minX, minY, minZ, maxX, maxY, maxZ);
             areaBox.reset();
-            showToast(ok ? ("已隐藏遮蔽区域 " + sizeDesc + "（共 " + screen.getActiveCullingBoxCount() + " 个裁剪盒）")
-                    : "无法添加遮蔽裁剪盒");
+            showToast(ok
+                    ? RtsI18n.zhEn(
+                            "已隐藏遮蔽区域 " + sizeDesc + "（共 " + screen.getActiveCullingBoxCount() + " 个裁剪盒）",
+                            "Hidden culling area " + sizeDesc + " (" + screen.getActiveCullingBoxCount() + " active boxes)")
+                    : RtsI18n.zhEn("无法添加遮蔽裁剪盒", "Failed to add culling box"));
             return;
         }
         if (activeTool == Tool.REGION) {
@@ -2632,32 +2867,32 @@ public final class Builder3DHud {
                 UiActionResult res = RegionDrawDraft.commitActive(pMin, pMax);
                 areaBox.reset();
                 String msg = (res != null && res.message != null && !res.message.isEmpty())
-                        ? res.message : ("已保存 3D 区域 (" + sizeDesc + ")");
+                        ? res.message : RtsI18n.zhEn("已保存 3D 区域 (" + sizeDesc + ")", "Saved 3D region (" + sizeDesc + ")");
                 postGlobalToast(msg);
                 returnFromRegionDraft(retRoute);
                 return;
             }
             if ("line".equals(regionKind)) {
-                String nm = "3D 产线 #" + (RtsUiApi.lines().getAllLines().size() + 1);
+                String nm = RtsI18n.zhEn("3D 产线 #", "3D Line #") + (RtsUiApi.lines().getAllLines().size() + 1);
                 UiActionResult res = RtsUiApi.lines().createLineInRegion(nm, regionLineMode, pMin, pMax);
                 areaBox.reset();
                 showToast((res != null && res.message != null && !res.message.isEmpty())
-                        ? res.message : ("已创建 3D 产线区域：" + nm + " (" + sizeDesc + ")"));
+                        ? res.message : RtsI18n.zhEn("已创建 3D 产线区域：" + nm + " (" + sizeDesc + ")", "Created 3D line region: " + nm + " (" + sizeDesc + ")"));
             } else if ("blacklist".equals(regionKind)) {
-                String nm = "3D 黑名单区 #" + (RtsUiApi.storage().getConfig().blacklistRegions.size() + 1);
+                String nm = RtsI18n.zhEn("3D 黑名单区 #", "3D Blacklist #") + (RtsUiApi.storage().getConfig().blacklistRegions.size() + 1);
                 RtsUiApi.storage().addBlacklistRegion(nm, pMin, pMax);
                 areaBox.reset();
-                showToast("已保存黑名单区域：" + nm + " (" + sizeDesc + ")");
+                showToast(RtsI18n.zhEn("已保存黑名单区域：" + nm + " (" + sizeDesc + ")", "Saved blacklist region: " + nm + " (" + sizeDesc + ")"));
             } else if ("passive".equals(regionKind)) {
-                String nm = "3D 被动保护区 #" + (RtsUiApi.storage().getPassiveBlockedRegions().size() + 1);
+                String nm = RtsI18n.zhEn("3D 被动保护区 #", "3D Passive Zone #") + (RtsUiApi.storage().getPassiveBlockedRegions().size() + 1);
                 RtsUiApi.storage().addPassiveRegion(nm, pMin, pMax);
                 areaBox.reset();
-                showToast("已保存被动保护区域：" + nm + " (" + sizeDesc + ")");
+                showToast(RtsI18n.zhEn("已保存被动保护区域：" + nm + " (" + sizeDesc + ")", "Saved passive protection region: " + nm + " (" + sizeDesc + ")"));
             } else {
-                String nm = "3D 白名单区 #" + (RtsUiApi.storage().getConfig().whitelistRegions.size() + 1);
+                String nm = RtsI18n.zhEn("3D 白名单区 #", "3D Whitelist #") + (RtsUiApi.storage().getConfig().whitelistRegions.size() + 1);
                 RtsUiApi.storage().addWhitelistRegion(nm, pMin, pMax);
                 areaBox.reset();
-                showToast("已保存白名单区域：" + nm + " (" + sizeDesc + ")");
+                showToast(RtsI18n.zhEn("已保存白名单区域：" + nm + " (" + sizeDesc + ")", "Saved whitelist region: " + nm + " (" + sizeDesc + ")"));
             }
         }
     }
@@ -2667,7 +2902,7 @@ public final class Builder3DHud {
         String ret = draft != null ? draft.returnRouteName : "STORAGE";
         areaBox.reset();
         RegionDrawDraft.clear();
-        postGlobalToast("已取消 3D 区域划定");
+        postGlobalToast(RtsI18n.zhEn("已取消 3D 区域划定", "Cancelled 3D region selection"));
         returnFromRegionDraft(ret);
     }
 
@@ -2697,7 +2932,7 @@ public final class Builder3DHud {
             }
             ItemKey key = st != null ? ItemKeyAdapter.fromStack(st) : null;
             if (key == null) {
-                showToast("请先在热键槽或主手选择要交互使用的物品");
+                showToast(RtsI18n.zhEn("请先在热键槽或主手选择要交互使用的物品", "Select an item in hotbar slot or main hand first"));
                 return;
             }
             showToast(wn.useItemOnBlock(pos, key, 1, ForgeDirection.UP).message);
@@ -2733,7 +2968,7 @@ public final class Builder3DHud {
                             ui.closePopup();
                             projApi.setPlacementFacing(fd);
                             invalidateHudDataCaches();
-                            showToast("建筑朝向：" + ProjectionManager.facingLabel(fd));
+                            showToast(RtsI18n.zhEn("建筑朝向：", "Placement facing: ") + ProjectionManager.facingLabel(fd));
                         }
                     }));
         }
@@ -2789,7 +3024,7 @@ public final class Builder3DHud {
                 LiquidWidgets.drawItemStack(mc, fr, slot.stack, sx + itemPad, sy + itemPad + 1);
                 if (slot.multiblock) {
                     LiquidGlassRenderer.drawRoundedRect(sx + slotSz - 20, sy + 2, 18, 10, 3.0, pal.trmWarn());
-                    fTiny.drawCentered("全息", sx + slotSz - 11, sy + 2, pal.dark ? 0xFF14181F : 0xFFFFFFFF);
+                    fTiny.drawCentered(RtsI18n.zhEn("全息", "MB"), sx + slotSz - 11, sy + 2, pal.dark ? 0xFF14181F : 0xFFFFFFFF);
                 }
             } else {
                 RtsTrueTypeFont.regular(11.0f).drawCentered("·", sx + slotSz * 0.5, sy + slotSz * 0.35, pal.muted);
@@ -2805,7 +3040,9 @@ public final class Builder3DHud {
                     if (HudLogic.shouldClearHotbarSlotOnRightClick(1, cursorHasHeldItem)) {
                         boolean hadItem = hotbar[idx].stack != null;
                         setSlotStack(idx, null);
-                        showToast(hadItem ? ("已清空热键槽 [" + (idx + 1) + "]") : ("热键槽 [" + (idx + 1) + "] 已为空"));
+                        showToast(hadItem
+                                ? RtsI18n.zhEn("已清空热键槽 [" + (idx + 1) + "]", "Cleared Slot [" + (idx + 1) + "]")
+                                : RtsI18n.zhEn("热键槽 [" + (idx + 1) + "] 已为空", "Slot [" + (idx + 1) + "] is already empty"));
                     }
                 }
             });
@@ -2826,7 +3063,7 @@ public final class Builder3DHud {
                 ? getOrBuildFacingMenuOptions(projApi, projSt.placementFacing)
                 : Collections.<LiquidWidgets.MenuOption>emptyList();
         ui.drawMenuTrigger("b3d_facing", cx, by, facW, 32, RtsIcons.Icon.WORLD, facLbl,
-                false, true, false, "建筑朝向", "R 旋转", new Runnable() {
+                false, true, false, RtsI18n.zhEn("建筑朝向", "Facing"), RtsI18n.zhEn("R 旋转", "R Rotate"), new Runnable() {
                     @Override public void run() {
                         projApi.rotatePlacementFacing(1);
                         invalidateHudDataCaches();
@@ -2839,46 +3076,51 @@ public final class Builder3DHud {
                 });
         cx += facW + ctlGap;
 
-        ui.drawIconTextButton(cx, by, projW, 32, null, "投影:" + (projSt.projectionModeEnabled ? "开" : "关"),
+        ui.drawIconTextButton(cx, by, projW, 32, null,
+                RtsI18n.zhEn("投影:", "Ghost:") + (projSt.projectionModeEnabled ? RtsI18n.zhEn("开", "ON") : RtsI18n.zhEn("关", "OFF")),
                 projSt.projectionModeEnabled ? "primary" : "ghost", mx, my, new Runnable() {
                     @Override public void run() {
                         boolean on = projApi.toggleProjectionMode();
                         invalidateHudDataCaches();
-                        showToast("幽灵投影：" + (on ? "已开启" : "已隐藏"));
+                        showToast(RtsI18n.zhEn("幽灵投影：", "Ghost Projections: ") + (on ? RtsI18n.zhEn("已开启", "Visible") : RtsI18n.zhEn("已隐藏", "Hidden")));
                     }
                 }, null);
         cx += projW + ctlGap;
 
-        ui.drawIconTextButton(cx, by, autoW, 32, RtsIcons.Icon.BOLT, "自建:" + (projSt.autoBuildEnabled ? "开" : "关"),
+        ui.drawIconTextButton(cx, by, autoW, 32, RtsIcons.Icon.BOLT,
+                RtsI18n.zhEn("自建:", "Auto:") + (projSt.autoBuildEnabled ? RtsI18n.zhEn("开", "ON") : RtsI18n.zhEn("关", "OFF")),
                 projSt.autoBuildEnabled ? "primary" : "ghost", mx, my, new Runnable() {
                     @Override public void run() {
                         boolean on = projApi.toggleAutoBuild();
                         invalidateHudDataCaches();
-                        showToast("自动建造：" + (on ? "已开启" : "已暂停"));
+                        showToast(RtsI18n.zhEn("自动建造：", "Auto-Build: ") + (on ? RtsI18n.zhEn("已开启", "ON") : RtsI18n.zhEn("已暂停", "Paused")));
                     }
                 }, null);
         cx += autoW + ctlGap;
 
-        ui.drawIconTextButton(cx, by, ae2W, 32, null, "AE2直拉", projSt.useAe2DirectPickBlock ? "on" : "ghost", mx, my, new Runnable() {
+        ui.drawIconTextButton(cx, by, ae2W, 32, null, RtsI18n.zhEn("AE2直拉", "AE2 Pull"), projSt.useAe2DirectPickBlock ? "on" : "ghost", mx, my, new Runnable() {
             @Override
             public void run() {
                 boolean next = !projSt.useAe2DirectPickBlock;
                 projApi.setUseAe2DirectPickBlock(next);
                 invalidateHudDataCaches();
-                showToast("AE2 无线直拉：" + (next ? "已开启" : "已关闭"));
+                showToast(RtsI18n.zhEn("AE2 无线直拉：", "AE2 Wireless Direct: ") + (next ? RtsI18n.zhEn("已开启", "ON") : RtsI18n.zhEn("已关闭", "OFF")));
             }
         }, null);
         cx += ae2W + ctlGap;
 
-        ui.drawIconTextButton(cx, by, stopW, 32, RtsIcons.Icon.STOP, "急停", "danger", mx, my, new Runnable() {
+        ui.drawIconTextButton(cx, by, stopW, 32, RtsIcons.Icon.STOP, RtsI18n.zhEn("急停", "Stop"), "danger", mx, my, new Runnable() {
             @Override
             public void run() {
                 RtsUiApi.get().stopAll(true);
                 projApi.setAutoBuildEnabled(false);
                 RtsUiApi.demolition().setAutoDemolishEnabled(false);
                 invalidateHudDataCaches();
-                MuoniumIslandBridge.publishNotice("一键急停", "3D 自动建造与拆除已全部停止", "err");
-                showToast("已紧急停止所有自动建造与拆除");
+                MuoniumIslandBridge.publishNotice(
+                        RtsI18n.zhEn("一键急停", "Emergency Stop"),
+                        RtsI18n.zhEn("3D 自动建造与拆除已全部停止", "Stopped all 3D auto-build and demolish tasks"),
+                        "err");
+                showToast(RtsI18n.zhEn("已紧急停止所有自动建造与拆除", "Emergency stopped all auto-build and demolish tasks"));
             }
         }, null);
     }
@@ -2914,18 +3156,20 @@ public final class Builder3DHud {
                 if (button == 1 && net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
                     com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox picked = screen.pickCullingBoxAtCursor();
                     if (picked != null && screen.removeCullingBox(picked.id())) {
-                        showToast("已恢复隐藏范围 #" + picked.id() + " 可见");
+                        showToast(RtsI18n.zhEn("已恢复隐藏范围 #" + picked.id() + " 可见", "Restored hidden region #" + picked.id()));
                         return true;
                     }
-                    showToast("准星未指向任何隐藏范围");
+                    showToast(RtsI18n.zhEn("准星未指向任何隐藏范围", "Crosshair is not pointing at any hidden region"));
                     return true;
                 }
                 if (cullSingleRevealMode && button == 0) {
                     com.rtsbuilding.rtsbuilding.platform.math.BlockPos revealed = screen.revealCulledBlockAtCursor();
                     if (revealed != null) {
-                        showToast("已恢复单格可见 (" + revealed.getX() + ", " + revealed.getY() + ", " + revealed.getZ() + ")");
+                        showToast(RtsI18n.zhEn(
+                                "已恢复单格可见 (" + revealed.getX() + ", " + revealed.getY() + ", " + revealed.getZ() + ")",
+                                "Revealed block (" + revealed.getX() + ", " + revealed.getY() + ", " + revealed.getZ() + ")"));
                     } else {
-                        showToast("准星位置未被隐藏（请指向已隐藏区域内的方块）");
+                        showToast(RtsI18n.zhEn("准星位置未被隐藏（请指向已隐藏区域内的方块）", "Target block is not hidden (aim inside a culled region)"));
                     }
                     return true;
                 }
@@ -2935,7 +3179,7 @@ public final class Builder3DHud {
             if (isAreaBoxModeActive()) {
                 if (button == 1) {
                     if (areaBox.cancelOnRightClick(button)) {
-                        showToast("已取消当前框选");
+                        showToast(RtsI18n.zhEn("已取消当前框选", "Cancelled current box selection"));
                     }
                     return true;
                 }
@@ -2946,14 +3190,19 @@ public final class Builder3DHud {
                     int bz = hit.getBlockPos().getZ();
                     if (areaBox.isIdle() || areaBox.isReady()) {
                         areaBox.setCornerA(bx, by, bz);
-                        showToast("已选定角点 1 (" + bx + ", " + by + ", " + bz + ") · 再点世界选角点 2 · 右键取消");
+                        showToast(RtsI18n.zhEn(
+                                "已选定角点 1 (" + bx + ", " + by + ", " + bz + ") · 再点世界选角点 2 · 右键取消",
+                                "Corner 1 (" + bx + ", " + by + ", " + bz + ") · Click Corner 2 · R-Click cancel"));
                     } else {
                         areaBox.setCornerB(bx, by, bz);
-                        showToast("选区就绪 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
-                                + " (" + areaBox.getVolume() + "格) · 滚轮调高 (Shift调底 · Alt±4) · Enter确认 · 右键取消");
+                        showToast(RtsI18n.zhEn(
+                                "选区就绪 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                        + " (" + areaBox.getVolume() + "格) · 滚轮调高 (Shift调底 · Alt±4) · Enter确认 · 右键取消",
+                                "Box ready " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                        + " (" + areaBox.getVolume() + " blocks) · Wheel height (Shift bottom · Alt±4) · Enter confirm"));
                     }
                 } else {
-                    showToast("请将准星对准实体方块再点击选定角点");
+                    showToast(RtsI18n.zhEn("请将准星对准实体方块再点击选定角点", "Aim at a solid block to pick a corner"));
                 }
                 return true;
             }
@@ -2980,13 +3229,19 @@ public final class Builder3DHud {
                         StorageUiApi st = RtsUiApi.storage();
                         if ("blacklist".equals(regionKind)) {
                             boolean added = st.toggleBlacklistBlock(pos);
-                            showToast((added ? "已加入存储黑名单：" : "已移出存储黑名单：") + pos);
+                            showToast((added
+                                    ? RtsI18n.zhEn("已加入存储黑名单：", "Added to storage blacklist: ")
+                                    : RtsI18n.zhEn("已移出存储黑名单：", "Removed from storage blacklist: ")) + pos);
                         } else if ("passive".equals(regionKind)) {
                             boolean added = st.togglePassiveBlock(pos);
-                            showToast((added ? "已加入被动保护黑名单：" : "已移出被动保护黑名单：") + pos);
+                            showToast((added
+                                    ? RtsI18n.zhEn("已加入被动保护黑名单：", "Added to passive protection: ")
+                                    : RtsI18n.zhEn("已移出被动保护黑名单：", "Removed from passive protection: ")) + pos);
                         } else {
                             boolean added = st.toggleWhitelistBlock(pos);
-                            showToast((added ? "已加入存储白名单：" : "已移出存储白名单：") + pos);
+                            showToast((added
+                                    ? RtsI18n.zhEn("已加入存储白名单：", "Added to storage whitelist: ")
+                                    : RtsI18n.zhEn("已移出存储白名单：", "Removed from storage whitelist: ")) + pos);
                         }
                     } else if (activeTool == Tool.NAV) {
                         executeNavToolAction(RtsUiApi.world(), pos);
@@ -3040,9 +3295,13 @@ public final class Builder3DHud {
                 altDown = Keyboard.isKeyDown(Keyboard.KEY_LMENU) || Keyboard.isKeyDown(Keyboard.KEY_RMENU);
             } catch (Throwable ignored) {}
             if (areaBox.adjustHeightFromScroll(scrollY, adjustBottom, altDown)) {
-                showToast((adjustBottom ? ("底面 Y=" + areaBox.getMinY()) : ("顶面 Y=" + areaBox.getMaxY()))
-                        + " · 尺寸 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
-                        + " (" + areaBox.getVolume() + "格)");
+                showToast(RtsI18n.zhEn(
+                        (adjustBottom ? ("底面 Y=" + areaBox.getMinY()) : ("顶面 Y=" + areaBox.getMaxY()))
+                                + " · 尺寸 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                + " (" + areaBox.getVolume() + "格)",
+                        (adjustBottom ? ("Bottom Y=" + areaBox.getMinY()) : ("Top Y=" + areaBox.getMaxY()))
+                                + " · Size " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
+                                + " (" + areaBox.getVolume() + " blocks)"));
             }
             return true;
         }
@@ -3069,7 +3328,7 @@ public final class Builder3DHud {
             if (activeTool == Tool.BLUEPRINT && BlueprintPanel.hasSelectedBlueprint() && BlueprintPanel.hasPinnedPreview()) {
                 if (BlueprintPanel.confirmPinnedPreview()) {
                     invalidateHudDataCaches();
-                    showToast("已将蓝图加入 3D 投影队列");
+                    showToast(RtsI18n.zhEn("已将蓝图加入 3D 投影队列", "Added blueprint to 3D projection queue"));
                 }
                 return true;
             }
@@ -3085,25 +3344,25 @@ public final class Builder3DHud {
             }
             if (hasPinnedMultiblock()) {
                 cancelPinnedMultiblock();
-                showToast("已取消多方块整机预览");
+                showToast(RtsI18n.zhEn("已取消多方块整机预览", "Cancelled multiblock preview"));
                 return true;
             }
             if (isAreaBoxModeActive() && !areaBox.isIdle()) {
                 areaBox.reset();
-                showToast("已清空当前 3D 框选区域");
+                showToast(RtsI18n.zhEn("已清空当前 3D 框选区域", "Cleared current 3D box selection"));
                 return true;
             }
             if (bpCaptureBoxMode || BlueprintPanel.isCaptureModeActive()) {
                 bpCaptureBoxMode = false;
                 areaBox.reset();
                 if (BlueprintPanel.isCaptureModeActive()) BlueprintPanel.cancelCaptureFromClick();
-                showToast("已退出蓝图收集模式");
+                showToast(RtsI18n.zhEn("已退出蓝图收集模式", "Exited blueprint capture mode"));
                 return true;
             }
             if (!selectedBpFile.isEmpty() || !getSelectedBlueprintFileSafe().isEmpty()) {
                 selectedBpFile = "";
                 BlueprintPanel.clearSelectedBlueprint();
-                showToast("已取消选中蓝图");
+                showToast(RtsI18n.zhEn("已取消选中蓝图", "Deselected blueprint"));
                 return true;
             }
             if (RegionDrawDraft.getActive() != null) {
@@ -3128,7 +3387,7 @@ public final class Builder3DHud {
         // Ctrl+[ / Ctrl+] toggles TRM Dark / Light (plain [ / ] stays bound to BuilderScreen camera speed!)
         if (HudLogic.shouldCycleThemeOnBracketKey(typedChar, keyCode, GuiScreen.isCtrlKeyDown())) {
             RtsTheme.ThemeDef next = RtsTheme.cycle(HudLogic.themeCycleDirection(typedChar, keyCode));
-            showToast("已切换主题：" + next.shortName);
+            showToast(RtsI18n.zhEn("已切换主题：", "Theme switched: ") + next.shortName());
             return true;
         }
         return false;

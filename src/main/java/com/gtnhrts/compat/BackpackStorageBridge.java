@@ -3,6 +3,7 @@ package com.gtnhrts.compat;
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.world.ToolSet1710;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.HeadlessContainerHelper;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
@@ -299,7 +300,7 @@ public final class BackpackStorageBridge {
                 if (st == null || st.stackSize <= 0 || !isAnyBackpackItem(st)) continue;
                 boolean serverOnly = isServerSyncedCarriedBackpack(st);
                 Map<ItemKey, Integer> live = serverOnly ? null : readItemStackBackpackContents(st);
-                String name = safeDisplayName(st, "背包 #" + i);
+                String name = safeDisplayName(st, RtsI18n.zhEn("背包 #", "Backpack #") + i);
                 out.add(new CarriedBackpack(virtualPos(KIND_MAIN_INV, i), name, KIND_MAIN_INV, i, !serverOnly, live));
             }
         }
@@ -314,7 +315,7 @@ public final class BackpackStorageBridge {
                     Map<ItemKey, Integer> live = readItemStackBackpackContents(worn);
                     out.add(new CarriedBackpack(
                             virtualPos(KIND_WORN_ADVENTURE, 0),
-                            safeDisplayName(worn, "冒险者背包(穿戴)"),
+                            safeDisplayName(worn, RtsI18n.zhEn("冒险者背包(穿戴)", "Adventure Backpack (Worn)")),
                             KIND_WORN_ADVENTURE, 0, true, live));
                 }
             } catch (Throwable ignored) {}
@@ -326,7 +327,7 @@ public final class BackpackStorageBridge {
             if (knapsackItems != null) {
                 out.add(new CarriedBackpack(
                         virtualPos(KIND_WORN_TIC_KNAPSACK, 0),
-                        "匠魂行囊(Knapsack)",
+                        RtsI18n.zhEn("匠魂行囊(Knapsack)", "Tinkers' Knapsack"),
                         KIND_WORN_TIC_KNAPSACK, 0, true, knapsackItems));
             }
         } catch (Throwable ignored) {}
@@ -335,7 +336,7 @@ public final class BackpackStorageBridge {
         if (isEydamosBackpackModLoaded()) {
             out.add(new CarriedBackpack(
                     virtualPos(KIND_WORN_EYDAMOS, 0),
-                    "个人穿戴背包(Backpack)",
+                    RtsI18n.zhEn("个人穿戴背包(Backpack)", "Worn Personal Backpack"),
                     KIND_WORN_EYDAMOS, 0, false, null));
         }
 
@@ -353,7 +354,7 @@ public final class BackpackStorageBridge {
                         Map<ItemKey, Integer> live = serverOnly ? null : readItemStackBackpackContents(st);
                         out.add(new CarriedBackpack(
                                 virtualPos(KIND_BAUBLES, i),
-                                safeDisplayName(st, "饰品栏背包 #" + i),
+                                safeDisplayName(st, RtsI18n.zhEn("饰品栏背包 #", "Baubles Backpack #") + i),
                                 KIND_BAUBLES, i, !serverOnly, live));
                     }
                 }

@@ -9,6 +9,7 @@ import com.gtnhrts.api.ui.DemolitionUiApi;
 import com.gtnhrts.api.ui.OreSimUiApi;
 import com.gtnhrts.api.ui.ProjectionUiApi;
 import com.gtnhrts.api.ui.RtsUiApi;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.TaskManager;
 import cpw.mods.fml.common.Loader;
 import net.minecraft.client.Minecraft;
@@ -290,12 +291,12 @@ public final class MuoniumIslandBridge {
     /** Official MuoniumPlayer v2.7.1-gtnh.3 DynamicIslandStyle display name by persisted ID (0/2/6/7/8). */
     public static String styleName(int styleId) {
         switch (styleId) {
-            case 0: return "经典胶囊";
-            case 2: return "紧凑状态";
-            case 6: return "液态玻璃";
-            case 7: return "回弹胶囊";
-            case 8: return "音乐胶囊";
-            default: return "紧凑状态";
+            case 0: return RtsI18n.zhEn("经典胶囊", "Classic Pill");
+            case 2: return RtsI18n.zhEn("紧凑状态", "Compact Status");
+            case 6: return RtsI18n.zhEn("液态玻璃", "Liquid Glass");
+            case 7: return RtsI18n.zhEn("回弹胶囊", "Bounce Capsule");
+            case 8: return RtsI18n.zhEn("音乐胶囊", "Music Capsule");
+            default: return RtsI18n.zhEn("紧凑状态", "Compact Status");
         }
     }
 
@@ -455,7 +456,7 @@ public final class MuoniumIslandBridge {
                                   int modeId, boolean taskActive, boolean taskPaused, double progress) {
             this.title = title != null ? title : "GTNH-RTS";
             this.sub = sub != null ? sub : "";
-            this.idleTitle = idleTitle != null ? idleTitle : "GTNH-RTS 就绪";
+            this.idleTitle = idleTitle != null ? idleTitle : RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready");
             this.idleSub = idleSub != null ? idleSub : "";
             this.modeId = modeId;
             this.taskActive = taskActive;
@@ -470,14 +471,16 @@ public final class MuoniumIslandBridge {
 
     /** Builds the deterministic idle summary pair {@code [title, subtitle]} using live bound hotkeys. */
     public static String[] buildIdleRtsSummary() {
+        String readyTitle = RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready");
         try {
+            String builderKey = com.gtnhrts.client.RtsKeyHandler.builderKeyLabel();
+            String openKey = com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel();
             return new String[] {
-                    "GTNH-RTS 就绪",
-                    "[" + com.gtnhrts.client.RtsKeyHandler.builderKeyLabel() + "] 3D · ["
-                            + com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel() + "] 控制台"
+                    readyTitle,
+                    "[" + builderKey + "] 3D · [" + openKey + "] " + RtsI18n.zhEn("控制台", "Console")
             };
         } catch (Throwable ignored) {
-            return new String[] { "GTNH-RTS 就绪", "[G] 3D · [B] 控制台" };
+            return new String[] { readyTitle, RtsI18n.zhEn("[G] 3D · [B] 控制台", "[G] 3D · [B] Console") };
         }
     }
 
@@ -493,14 +496,17 @@ public final class MuoniumIslandBridge {
                 String title = "[RTS] " + trim(job.targetName, 16) + " x" + job.targetCount;
                 String sub;
                 if (job.furnaceReadyForResume) {
-                    sub = "烧制完成 · 按[" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]继续";
+                    String stopKey = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
+                    sub = RtsI18n.zhEn("烧制完成 · 按[" + stopKey + "]继续", "Smelting Done · Press [" + stopKey + "]");
                 } else if (job.furnaceSuspended) {
-                    sub = "等待烧制 " + pct + "% " + job.completedStages + "/" + job.totalStages;
+                    sub = RtsI18n.zhEn("等待烧制 ", "Smelting ") + pct + "% " + job.completedStages + "/" + job.totalStages;
                 } else if (job.userPaused) {
-                    sub = "已暂停 " + pct + "% " + job.completedStages + "/" + job.totalStages;
+                    sub = RtsI18n.zhEn("已暂停 ", "Paused ") + pct + "% " + job.completedStages + "/" + job.totalStages;
                 } else {
                     sub = pct + "% " + job.completedStages + "/" + job.totalStages
-                            + (job.runningMachineCount > 0 ? (" · 并行" + job.runningMachineCount + "台") : "");
+                            + (job.runningMachineCount > 0
+                            ? RtsI18n.zhEn(" · 并行" + job.runningMachineCount + "台", " · " + job.runningMachineCount + " parallel")
+                            : "");
                 }
                 return new RtsSummarySnapshot(title, sub, idle[0], idle[1],
                         RtsSummarySnapshot.MODE_CRAFTING, true, paused, progress);
@@ -508,36 +514,42 @@ public final class MuoniumIslandBridge {
 
             AiUiApi.AiStateSnapshot ai = RtsUiApi.ai().getState();
             if (ai != null && ai.busy) {
-                return new RtsSummarySnapshot("[RTS AI] 执行中", trim(ai.activePhase, 22),
+                return new RtsSummarySnapshot(RtsI18n.zhEn("[RTS AI] 执行中", "[RTS AI] Running"), trim(ai.activePhase, 22),
                         idle[0], idle[1], RtsSummarySnapshot.MODE_AI, true, 0.0);
             }
 
             ProjectionUiApi.ProjectionStatusSnapshot ps = RtsUiApi.projection().getStatus();
             DemolitionUiApi.DemolitionStatusSnapshot ds = RtsUiApi.demolition().getStatus();
             if (ps.pendingOrActiveCount > 0 || ds.queueSize > 0) {
-                String title = "[RTS] 投影 " + ps.pendingOrActiveCount + " · 拆除 " + ds.queueSize;
-                String sub = (ps.autoBuildEnabled ? "自建开" : "自建停")
-                        + (ps.useAe2DirectPickBlock ? " · AE2直拉" : "");
+                String title = RtsI18n.zhEn(
+                        "[RTS] 投影 " + ps.pendingOrActiveCount + " · 拆除 " + ds.queueSize,
+                        "[RTS] Build " + ps.pendingOrActiveCount + " · Break " + ds.queueSize);
+                String sub = (ps.autoBuildEnabled ? RtsI18n.zhEn("自建开", "Auto ON") : RtsI18n.zhEn("自建停", "Auto OFF"))
+                        + (ps.useAe2DirectPickBlock ? RtsI18n.zhEn(" · AE2直拉", " · AE2 Direct") : "");
                 return new RtsSummarySnapshot(title, sub, idle[0], idle[1],
                         RtsSummarySnapshot.MODE_PROJECTION, true, 0.0);
             }
 
             OreSimUiApi.OreSimStatusSnapshot ore = RtsUiApi.oresim().getStatus();
             if (ore.minerActive) {
-                return new RtsSummarySnapshot("[RTS 挖矿] 已挖 " + ore.minedCount, trim(ore.minerStatus, 20),
+                return new RtsSummarySnapshot(
+                        RtsI18n.zhEn("[RTS 挖矿] 已挖 " + ore.minedCount, "[RTS Miner] Mined " + ore.minedCount),
+                        trim(ore.minerStatus, 20),
                         idle[0], idle[1], RtsSummarySnapshot.MODE_MINING, true, 0.0);
             }
 
             CropsUiApi.CropsStatusSnapshot crops = RtsUiApi.crops().getStatus();
             if (crops.active) {
-                return new RtsSummarySnapshot("[RTS 农业] 杂交运行中",
+                return new RtsSummarySnapshot(
+                        RtsI18n.zhEn("[RTS 农业] 杂交运行中", "[RTS Crops] Breeding"),
                         trim(crops.stageLabel.isEmpty() ? crops.statusText : crops.stageLabel, 20),
                         idle[0], idle[1], RtsSummarySnapshot.MODE_CROPS, true, 0.0);
             }
 
             BeesUiApi.BeesStatusSnapshot bees = RtsUiApi.bees().getStatus();
             if (bees.active) {
-                return new RtsSummarySnapshot("[RTS 养蜂] 第" + bees.generationsCompleted + "代",
+                return new RtsSummarySnapshot(
+                        RtsI18n.zhEn("[RTS 养蜂] 第" + bees.generationsCompleted + "代", "[RTS Bees] Gen " + bees.generationsCompleted),
                         trim(bees.statusText, 20),
                         idle[0], idle[1], RtsSummarySnapshot.MODE_BEES, true, 0.0);
             }
@@ -545,8 +557,10 @@ public final class MuoniumIslandBridge {
             int qCount = RtsUiApi.crafting().getQueueEntries().size();
             String lastNotice = TaskManager.get().getLastNotice();
             if (qCount > 0) {
-                return new RtsSummarySnapshot("[RTS 队列] 待产 " + qCount + " 项",
-                        "按 [" + com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel() + "] 打开控制台启动",
+                String openKey = com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel();
+                return new RtsSummarySnapshot(
+                        RtsI18n.zhEn("[RTS 队列] 待产 " + qCount + " 项", "[RTS Queue] " + qCount + " pending"),
+                        RtsI18n.zhEn("按 [" + openKey + "] 打开控制台启动", "Press [" + openKey + "] to start in Console"),
                         idle[0], idle[1], RtsSummarySnapshot.MODE_QUEUE, false, 0.0);
             }
             if (lastNotice != null && !lastNotice.isEmpty()

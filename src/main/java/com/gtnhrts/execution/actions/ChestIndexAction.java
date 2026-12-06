@@ -396,6 +396,13 @@ public final class ChestIndexAction {
             tickVirtualBackpackIndex(mc, target.pos);
             return;
         }
+        net.minecraft.tileentity.TileEntity liveTe =
+                mc.theWorld.getTileEntity(target.pos.x, target.pos.y, target.pos.z);
+        if (com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(liveTe)) {
+            StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, target.pos);
+            advanceNext();
+            return;
+        }
 
         if (currentOpen == null) {
             BlockPos3 nextHint = peekNextPhysicalTargetPos(target.pos);

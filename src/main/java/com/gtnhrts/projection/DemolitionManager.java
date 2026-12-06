@@ -2,6 +2,7 @@ package com.gtnhrts.projection;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.GtnhToolMatcher;
 import com.gtnhrts.execution.TaskManager;
 import com.gtnhrts.world.PassiveBlacklistStore;
@@ -356,7 +357,8 @@ public final class DemolitionManager {
         }
         boolean newlyAdded = newlyAddedOut[0];
         if (notifyChat && newlyAdded) {
-            ProjectionManager.postHudToast("已加入拆除队列：" + lbl + " @" + pos);
+            ProjectionManager.postHudToast(
+                    RtsI18n.zhEn("已加入拆除队列：", "Queued for demolition: ") + lbl + " @" + pos);
         }
         if (newlyAdded) {
             GtnhRtsMod.LOG.info("[Demolition] Queued {} @{} dim={}", lbl, pos, dimensionId);
@@ -399,7 +401,9 @@ public final class DemolitionManager {
         }
         if (notifyChat && !added.isEmpty()) {
             String grp = (groupLabel != null && !groupLabel.isEmpty()) ? (" [" + groupLabel + "]") : "";
-            ProjectionManager.postHudToast("已加入 " + added.size() + " 个真实方块至安全拆除队列" + grp);
+            ProjectionManager.postHudToast(RtsI18n.zhEn(
+                    "已加入 " + added.size() + " 个真实方块至安全拆除队列" + grp,
+                    "Queued " + added.size() + " block(s) for safe demolition" + grp));
         }
         return added.size();
     }
@@ -418,7 +422,7 @@ public final class DemolitionManager {
                 }
             }
         }
-        return addTargetsBatch(world, list, "区域拆除", notifyChat);
+        return addTargetsBatch(world, list, RtsI18n.zhEn("区域拆除", "Area Demolition"), notifyChat);
     }
 
     /** Pure-client Ultimine / connected same-block flood-fill queue (respecting {@code maxBlocks} limit). */
@@ -449,7 +453,7 @@ public final class DemolitionManager {
                 }
             }
         }
-        return addTargetsBatch(world, found, "连锁拆除", notifyChat);
+        return addTargetsBatch(world, found, RtsI18n.zhEn("连锁拆除", "Connected Demolition"), notifyChat);
     }
 
     public synchronized DemolitionTarget removeTarget(int dimensionId, BlockPos3 pos) {
@@ -535,7 +539,9 @@ public final class DemolitionManager {
                 if (removed <= 0) {
                     continue;
                 }
-                ProjectionManager.postHudToast("已撤销 " + removed + " 个拆除标记");
+                ProjectionManager.postHudToast(RtsI18n.zhEn(
+                        "已撤销 " + removed + " 个拆除标记",
+                        "Undid " + removed + " demolition mark(s)"));
                 return true;
             } else if (action.kind == UndoKind.RESTORE) {
                 int restored = 0;
@@ -550,7 +556,9 @@ public final class DemolitionManager {
                 if (restored <= 0) {
                     continue;
                 }
-                ProjectionManager.postHudToast("已恢复 " + restored + " 个拆除标记");
+                ProjectionManager.postHudToast(RtsI18n.zhEn(
+                        "已恢复 " + restored + " 个拆除标记",
+                        "Restored " + restored + " demolition mark(s)"));
                 return true;
             }
             return false;

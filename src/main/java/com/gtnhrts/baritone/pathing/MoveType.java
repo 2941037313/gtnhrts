@@ -365,10 +365,15 @@ public enum MoveType {
         if (world.allowBreak() && world.canWalkOn(x, y - 2, z) && !world.isDangerous(x, y - 2, z)) {
             double breakBelow = clearCost(world, x, y - 1, z);
             if (breakBelow >= ActionCosts.COST_INF) return;
+            // Strongly prefer walkable 3-block staircases (DESCEND_*) over 1x1 vertical pits underfoot
+            // so the player can climb back up and keeps comfortable camera pitch unless boxed in horizontally!
+            double straightDownPitPenalty = world.canWalkThrough(x, y - 1, z)
+                    ? 0.0
+                    : Math.max(45.0, breakBelow * 2.5);
             out.x = x;
             out.y = y - 1;
             out.z = z;
-            out.cost = breakBelow + ActionCosts.FALL_ONE_BLOCK_COST + 1.0;
+            out.cost = breakBelow + ActionCosts.FALL_ONE_BLOCK_COST + 1.0 + straightDownPitPenalty;
         }
     }
 

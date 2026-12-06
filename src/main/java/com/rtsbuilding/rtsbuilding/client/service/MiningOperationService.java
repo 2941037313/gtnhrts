@@ -1,5 +1,6 @@
 package com.rtsbuilding.rtsbuilding.client.service;
 
+import com.gtnhrts.client.RtsI18n;
 import com.rtsbuilding.rtsbuilding.client.network.RtsClientPacketGateway;
 import com.rtsbuilding.rtsbuilding.client.plugin.RtsClientPluginCatalog;
 import com.rtsbuilding.rtsbuilding.client.record.AreaMineBounds;
@@ -315,7 +316,8 @@ public final class MiningOperationService {
         pm.removeProjectionsIn(targets, true);
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.theWorld != null && !realBlocks.isEmpty()) {
-            com.gtnhrts.projection.DemolitionManager.get().addTargetsBatch(mc.theWorld, realBlocks, "区域拆除", true);
+            com.gtnhrts.projection.DemolitionManager.get().addTargetsBatch(
+                    mc.theWorld, realBlocks, RtsI18n.zhEn("区域拆除", "Area Demolish"), true);
         }
         clearAreaMineSession();
     }
@@ -341,7 +343,8 @@ public final class MiningOperationService {
         pm.removeProjectionsIn(projPositions, true);
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.theWorld != null && !realBlocks.isEmpty()) {
-            com.gtnhrts.projection.DemolitionManager.get().addTargetsBatch(mc.theWorld, realBlocks, "形状拆除", true);
+            com.gtnhrts.projection.DemolitionManager.get().addTargetsBatch(
+                    mc.theWorld, realBlocks, RtsI18n.zhEn("形状拆除", "Shape Demolish"), true);
         }
         clearAreaMineSession();
     }

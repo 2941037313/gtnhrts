@@ -1,6 +1,7 @@
 package com.gtnhrts.crops;
 
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
 
 import java.util.ArrayList;
@@ -644,7 +645,8 @@ public final class CropsNhPlanner {
         for (CropPlotState p : plots) {
             if (p.weed) {
                 if (playerFeet == null) {
-                    return new FarmAction(ActionType.REMOVE_WEED, p.pos, "", "发现杂草，立即铲除 @" + p.pos);
+                    return new FarmAction(ActionType.REMOVE_WEED, p.pos, "",
+                            RtsI18n.zhEn("发现杂草，立即铲除 @", "Weed detected; removing immediately @") + p.pos);
                 }
                 double dSq = p.pos.distSq(playerFeet);
                 if (bestWeed == null || dSq < bestWeedDistSq) {
@@ -654,7 +656,8 @@ public final class CropsNhPlanner {
             }
         }
         if (bestWeed != null) {
-            return new FarmAction(ActionType.REMOVE_WEED, bestWeed.pos, "", "发现杂草，立即铲除 @" + bestWeed.pos);
+            return new FarmAction(ActionType.REMOVE_WEED, bestWeed.pos, "",
+                    RtsI18n.zhEn("发现杂草，立即铲除 @", "Weed detected; removing immediately @") + bestWeed.pos);
         }
 
         // Index plots by coordinate for O(1) orthogonal neighbor queries
@@ -744,7 +747,7 @@ public final class CropsNhPlanner {
                 emptyParentCount++;
             } else if (!cropIdMatches(p.cropId, targetCropId)) {
                 wrongParents.add(new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, p.cropId,
-                        "清理非目标亲本 " + p.cropId + " @" + p.pos));
+                        RtsI18n.zhEn("清理非目标亲本 ", "Clearing wrong parent ") + p.cropId + " @" + p.pos));
             } else {
                 int sc = statScore(p.growth, p.gain, p.resistance, targetGrowth, targetGain, maxResistance);
                 double dSq = playerFeet != null ? p.pos.distSq(playerFeet) : 0.0D;
@@ -767,7 +770,8 @@ public final class CropsNhPlanner {
             if (!c.isEmpty()) {
                 if (!cropIdMatches(c.cropId, targetCropId) || c.growth > targetGrowth + 1) {
                     FarmAction act = new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
-                            "清除非目标/高杂草风险子代 " + c.cropId + " (Gr=" + c.growth + ")");
+                            RtsI18n.zhEn("清除非目标/高杂草风险子代 ", "Clearing off-target / weed-risk offspring ")
+                                    + c.cropId + " (Gr=" + c.growth + ")");
                     if (playerFeet == null) return act;
                     dangerousClears.add(act);
                     continue;
@@ -776,14 +780,17 @@ public final class CropsNhPlanner {
                 if (offScore > weakestParentScore) {
                     if (c.mature) {
                         FarmAction act = new FarmAction(ActionType.HARVEST_UPGRADE_PARENT, c.pos, targetCropId,
-                                "收获高属性子代 (" + c.growth + "/" + c.gain + "/" + c.resistance + ") 替换最弱亲本 @" + weakestParentPos);
+                                RtsI18n.zhEn(
+                                        "收获高属性子代 (" + c.growth + "/" + c.gain + "/" + c.resistance + ") 替换最弱亲本 @" + weakestParentPos,
+                                        "Harvesting upgraded offspring (" + c.growth + "/" + c.gain + "/" + c.resistance + ") to replace weakest parent @" + weakestParentPos));
                         if (playerFeet == null) return act;
                         harvestUpgrades.add(act);
                     }
                     continue; // Promising offspring still growing -> protect it!
                 } else {
                     FarmAction act = new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
-                            "淘汰低属性子代 (" + c.growth + "/" + c.gain + "/" + c.resistance + ")");
+                            RtsI18n.zhEn("淘汰低属性子代 (", "Culling lower-stat offspring (")
+                                    + c.growth + "/" + c.gain + "/" + c.resistance + ")");
                     if (playerFeet == null) return act;
                     lowStatClears.add(act);
                 }
@@ -800,12 +807,12 @@ public final class CropsNhPlanner {
         for (CropPlotState p : parentSlots) {
             if (p.isEmpty() && p.crossCrop) {
                 FarmAction act = new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, targetCropId,
-                        "拆除亲本位多余双层架 @" + p.pos);
+                        RtsI18n.zhEn("拆除亲本位多余双层架 @", "Removing extra cross-sticks on parent slot @") + p.pos);
                 if (playerFeet == null) return act;
                 extraCrossOnParent.add(act);
             } else if (p.isEmpty() && !p.crossCrop && canPlantTarget) {
                 FarmAction act = new FarmAction(ActionType.PLANT_PARENT_SEED, p.pos, targetCropId,
-                        "补种亲本 " + targetCropId + " @" + p.pos);
+                        RtsI18n.zhEn("补种亲本 ", "Planting parent ") + targetCropId + " @" + p.pos);
                 if (playerFeet == null) return act;
                 plantParentActs.add(act);
             }
@@ -816,7 +823,9 @@ public final class CropsNhPlanner {
         // 3. If player already carries a stronger seed bag in inventory than the weakest planted parent, replace it!
         if (emptyParentCount == 0 && weakestParentPos != null && bestHeldTargetStatScore > weakestParentScore) {
             return new FarmAction(ActionType.REPLACE_WEAKEST_PARENT, weakestParentPos, targetCropId,
-                    "铲除最弱亲本 @" + weakestParentPos + " 以换种背包中的高属性种子");
+                    RtsI18n.zhEn(
+                            "铲除最弱亲本 @" + weakestParentPos + " 以换种背包中的高属性种子",
+                            "Clearing weakest parent @" + weakestParentPos + " to plant upgraded seed from inventory"));
         }
 
         // 4. Place double cross-sticks ONLY on cross slots that have >= 2 breedable/mature adjacent target parents!
@@ -826,7 +835,7 @@ public final class CropsNhPlanner {
                 int breedableAdj = countBreedableNeighborsMatching(byPos, c.pos, targetCropId);
                 if (breedableAdj >= 2) {
                     FarmAction act = new FarmAction(ActionType.PLACE_CROSS_STICKS, c.pos, targetCropId,
-                            "放置双层杂交架 @" + c.pos);
+                            RtsI18n.zhEn("放置双层杂交架 @", "Placing double cross-sticks @") + c.pos);
                     if (playerFeet == null) return act;
                     crossStickActs.add(act);
                 }
@@ -834,7 +843,8 @@ public final class CropsNhPlanner {
         }
         if (!crossStickActs.isEmpty()) return pickNearestAction(crossStickActs, playerFeet);
 
-        return new FarmAction(ActionType.WAIT_GROWTH, null, targetCropId, "等待作物杂交与成熟...");
+        return new FarmAction(ActionType.WAIT_GROWTH, null, targetCropId,
+                RtsI18n.zhEn("等待作物杂交与成熟...", "Waiting for crops to crossbreed & mature..."));
     }
 
     private static FarmAction computeAutoMutateAction(List<CropPlotState> parentSlots,
@@ -849,7 +859,7 @@ public final class CropsNhPlanner {
                                                       BlockPos3 playerFeet) {
         if (targetAlreadyOwnedInInv && (requiredParents == null || requiredParents.isEmpty())) {
             return new FarmAction(ActionType.GOAL_COMPLETED, null, stepTarget,
-                    "突变培育完成！已持有目标作物: " + stepTarget);
+                    RtsI18n.zhEn("突变培育完成！已持有目标作物: ", "Mutation complete! Obtained target crop: ") + stepTarget);
         }
 
         // 1a. ALWAYS prioritize harvesting any MATURE target mutation on cross slots first!
@@ -857,7 +867,8 @@ public final class CropsNhPlanner {
         for (CropPlotState c : crossSlots) {
             if (!c.isEmpty() && cropIdMatches(c.cropId, stepTarget) && c.mature) {
                 matureTargets.add(new FarmAction(ActionType.HARVEST_TARGET_MUTATION, c.pos, stepTarget,
-                        "突变成功！收获目标作物 " + stepTarget + " @" + c.pos));
+                        RtsI18n.zhEn("突变成功！收获目标作物 ", "Mutation succeeded! Harvesting target crop ")
+                                + stepTarget + " @" + c.pos));
             }
         }
         if (!matureTargets.isEmpty()) {
@@ -869,7 +880,7 @@ public final class CropsNhPlanner {
         for (CropPlotState c : crossSlots) {
             if (!c.isEmpty() && !cropIdMatches(c.cropId, stepTarget)) {
                 unwantedCross.add(new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
-                        "清理非目标杂交产物 " + c.cropId + " @" + c.pos));
+                        RtsI18n.zhEn("清理非目标杂交产物 ", "Clearing non-target crossbreed ") + c.cropId + " @" + c.pos));
             }
         }
         if (!unwantedCross.isEmpty()) {
@@ -896,7 +907,9 @@ public final class CropsNhPlanner {
             }
             if (!anyHubPossible) {
                 return new FarmAction(ActionType.WAIT_GROWTH, null, stepTarget,
-                        "当前农田尺寸不足以同时相邻 " + distinctReqNorm.size() + " 种亲本（请划定至少 5x5 区域）");
+                        RtsI18n.zhEn(
+                                "当前农田尺寸不足以同时相邻 " + distinctReqNorm.size() + " 种亲本（请划定至少 5x5 区域）",
+                                "Farm size too small for " + distinctReqNorm.size() + " adjacent parents (designate at least a 5x5 zone)"));
             }
         }
 
@@ -911,11 +924,15 @@ public final class CropsNhPlanner {
                     // Only clear an old parent if we actually have the replacement seed (or at least keep non-blocking)
                     if (haveWantSeed) {
                         clearWrongParents.add(new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, wantParent,
-                                "清理旧亲本 " + p.cropId + " -> 准备换种 " + wantParent + " @" + p.pos));
+                                RtsI18n.zhEn(
+                                        "清理旧亲本 " + p.cropId + " -> 准备换种 " + wantParent + " @" + p.pos,
+                                        "Clearing old parent " + p.cropId + " -> planting " + wantParent + " @" + p.pos)));
                     }
                 } else if (p.isEmpty() && p.crossCrop) {
                     clearWrongParents.add(new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, wantParent,
-                            "拆除亲本位双层架以便种植 " + wantParent + " @" + p.pos));
+                            RtsI18n.zhEn(
+                                    "拆除亲本位双层架以便种植 " + wantParent + " @" + p.pos,
+                                    "Removing cross-sticks on parent slot to plant " + wantParent + " @" + p.pos)));
                 }
             }
             if (!clearWrongParents.isEmpty()) {
@@ -929,7 +946,7 @@ public final class CropsNhPlanner {
                 boolean haveWantSeed = (plantableSeedsAvailable == null) || setContainsNorm(plantableSeedsAvailable, wantParent);
                 if (p.isEmpty() && !p.crossCrop && haveWantSeed) {
                     plantParents.add(new FarmAction(ActionType.PLANT_PARENT_SEED, p.pos, wantParent,
-                            "种植突变亲本 " + wantParent + " @" + p.pos));
+                            RtsI18n.zhEn("种植突变亲本 ", "Planting mutation parent ") + wantParent + " @" + p.pos));
                 }
             }
             if (!plantParents.isEmpty()) {
@@ -944,7 +961,7 @@ public final class CropsNhPlanner {
             if (c.isEmpty() && !c.crossCrop) {
                 if (crossSlotHasReadyParents(byPos, c.pos, requiredParents, distinctReqNorm)) {
                     placeCrossSticks.add(new FarmAction(ActionType.PLACE_CROSS_STICKS, c.pos, stepTarget,
-                            "亲本就绪，放置双层突变杂交架 @" + c.pos));
+                            RtsI18n.zhEn("亲本就绪，放置双层突变杂交架 @", "Parents ready; placing double cross-sticks @") + c.pos));
                 }
             }
         }
@@ -953,7 +970,8 @@ public final class CropsNhPlanner {
         }
 
         return new FarmAction(ActionType.WAIT_GROWTH, null, stepTarget,
-                "等待突变亲本成熟与杂交 (" + String.join(" + ", requiredParents) + " -> " + stepTarget + ")...");
+                RtsI18n.zhEn("等待突变亲本成熟与杂交 (", "Waiting for mutation parents to mature & crossbreed (")
+                        + String.join(" + ", requiredParents) + " -> " + stepTarget + ")...");
     }
 
     private static boolean setContainsNorm(Set<String> set, String cropId) {

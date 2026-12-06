@@ -1,6 +1,7 @@
 package com.gtnhrts.thaumcraft;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.TaskManager;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -185,7 +186,10 @@ public final class Tc4ResearchAutoController {
         if (!tc4Available || event.gui == null || !clsGuiResearchTable.isInstance(event.gui)) return;
         int bx = Math.max(6, event.gui.width / 2 - 128);
         int by = Math.max(6, event.gui.height / 2 - 104);
-        event.buttonList.add(new GuiButton(SOLVE_BUTTON_ID, bx, by, 72, 18, "自动解题"));
+        String btnText = isBusy()
+                ? RtsI18n.zhEn("停止解题", "Stop Solve")
+                : RtsI18n.zhEn("自动解题", "Auto Solve");
+        event.buttonList.add(new GuiButton(SOLVE_BUTTON_ID, bx, by, 72, 18, btnText));
     }
 
     @SubscribeEvent
@@ -193,9 +197,36 @@ public final class Tc4ResearchAutoController {
         initReflection();
         if (!tc4Available || event.gui == null || !clsGuiResearchTable.isInstance(event.gui)) return;
         if (event.button != null && event.button.id == SOLVE_BUTTON_ID) {
-            solveOpenResearchTable(Minecraft.getMinecraft());
+            if (isBusy()) {
+                pendingPackets.clear();
+                lastStatus = RtsI18n.zhEn("已停止 TC4 自动解题", "Stopped TC4 auto-solving");
+                event.button.displayString = RtsI18n.zhEn("自动解题", "Auto Solve");
+                event.setCanceled(true);
+                return;
+            }
+            if (solveOpenResearchTable(Minecraft.getMinecraft()) && isBusy()) {
+                event.button.displayString = RtsI18n.zhEn("停止解题", "Stop Solve");
+            }
             event.setCanceled(true);
         }
+    }
+
+    private static void syncSolveButtonLabel(GuiScreen screen, boolean busy) {
+        if (screen == null) return;
+        try {
+            Field fBtnList = GuiScreen.class.getDeclaredField("buttonList");
+            fBtnList.setAccessible(true);
+            Object listObj = fBtnList.get(screen);
+            if (listObj instanceof List) {
+                for (Object o : (List<?>) listObj) {
+                    if (o instanceof GuiButton && ((GuiButton) o).id == SOLVE_BUTTON_ID) {
+                        ((GuiButton) o).displayString = busy
+                                ? RtsI18n.zhEn("停止解题", "Stop Solve")
+                                : RtsI18n.zhEn("自动解题", "Auto Solve");
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     @SubscribeEvent
@@ -217,7 +248,8 @@ public final class Tc4ResearchAutoController {
             tcPacketHandler.sendToServer((IMessage) pkt);
             packetCooldownTicks = 3;
             if (pendingPackets.isEmpty()) {
-                lastStatus = "TC4 自动解题发包完成！";
+                syncSolveButtonLabel(mc.currentScreen, false);
+                lastStatus = RtsI18n.zhEn("TC4 自动解题发包完成！", "TC4 auto-solving complete!");
                 TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + lastStatus);
             }
         }
@@ -238,29 +270,31 @@ public final class Tc4ResearchAutoController {
         initReflection();
         if (!tc4Available || mc == null || mc.thePlayer == null) return false;
         if (isBusy()) {
-            lastStatus = "TC4 自动解题正在发包执行中，请稍候...";
+            lastStatus = RtsI18n.zhEn("TC4 自动解题正在发包执行中，请稍候...", "TC4 auto-solver is sending packets, please wait...");
             return false;
         }
         GuiScreen gui = mc.currentScreen;
         if (gui == null || !clsGuiResearchTable.isInstance(gui)) {
-            lastStatus = "请先打开神秘时代研究台界面";
+            lastStatus = RtsI18n.zhEn("请先打开神秘时代研究台界面", "Please open a Thaumcraft Research Table GUI first");
             return false;
         }
         try {
             Object note = fGuiNote.get(gui);
             TileEntity te = (TileEntity) fGuiTile.get(gui);
             if (note == null || te == null) {
-                lastStatus = "研究台中未放入研究笔记";
+                lastStatus = RtsI18n.zhEn("研究台中未放入研究笔记", "No Research Note placed in the Research Table");
                 TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + lastStatus);
                 return false;
             }
             if (Boolean.TRUE.equals(fNoteComplete.get(note))) {
-                lastStatus = "当前研究笔记已完成！";
+                lastStatus = RtsI18n.zhEn("当前研究笔记已完成！", "Current Research Note is already complete!");
                 return true;
             }
             // Verify non-depleted IScribeTools in TileResearchTable slot 0 BEFORE consuming any aspects!
             if (!hasUsableScribeTools(te)) {
-                lastStatus = "研究台缺少笔墨或墨水已耗尽，请先补充笔墨后再解题";
+                lastStatus = RtsI18n.zhEn(
+                        "研究台缺少笔墨或墨水已耗尽，请先补充笔墨后再解题",
+                        "Missing or depleted Scribing Tools in Research Table — please refill ink first");
                 TaskManager.sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + lastStatus);
                 return false;
             }
@@ -297,7 +331,7 @@ public final class Tc4ResearchAutoController {
 
             Tc4ResearchPuzzleSolver.SolveResult res = Tc4ResearchPuzzleSolver.solve(board, roots, graph, combinedPool);
             if (!res.solved) {
-                lastStatus = "TC4 自动解题失败: " + res.message;
+                lastStatus = RtsI18n.zhEn("TC4 自动解题失败: ", "TC4 auto-solve failed: ") + res.message;
                 TaskManager.sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + lastStatus);
                 return false;
             }
@@ -324,12 +358,15 @@ public final class Tc4ResearchAutoController {
                 }
             }
             packetCooldownTicks = 0;
-            lastStatus = "TC4 自动解题开始：合成 " + res.combines.size() + " 次，放置 " + res.placements.size() + " 格";
+            syncSolveButtonLabel(gui, !pendingPackets.isEmpty());
+            lastStatus = RtsI18n.zhEn(
+                    "TC4 自动解题开始：合成 " + res.combines.size() + " 次，放置 " + res.placements.size() + " 格",
+                    "TC4 auto-solve started: " + res.combines.size() + " combine(s), " + res.placements.size() + " placement(s)");
             TaskManager.sendChat(EnumChatFormatting.AQUA + "[GTNH-RTS] " + lastStatus);
             return true;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.error("[TC4Solver] Error solving open research table", t);
-            lastStatus = "TC4 解题异常: " + t.getMessage();
+            lastStatus = RtsI18n.zhEn("TC4 解题异常: ", "TC4 solver error: ") + t.getMessage();
             return false;
         }
     }

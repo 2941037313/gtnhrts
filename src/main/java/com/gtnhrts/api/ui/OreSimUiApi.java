@@ -1,5 +1,6 @@
 package com.gtnhrts.api.ui;
 
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.core.ClientWarmupManager;
 import com.gtnhrts.oresim.GtnhOreSimulator;
 import com.gtnhrts.oresim.OreSimConfig;
@@ -78,15 +79,17 @@ public final class OreSimUiApi {
         final int centerCx;
         final int centerCz;
         final int radiusChunks;
+        final String langCode;
         final List<GtnhOreSimMath.VeinRoll> rolls;
 
         CachedVeinSnapshot(long seed, int dimId, int centerCx, int centerCz, int radiusChunks,
-                           List<GtnhOreSimMath.VeinRoll> rolls) {
+                           String langCode, List<GtnhOreSimMath.VeinRoll> rolls) {
             this.seed = seed;
             this.dimId = dimId;
             this.centerCx = centerCx;
             this.centerCz = centerCz;
             this.radiusChunks = radiusChunks;
+            this.langCode = langCode;
             this.rolls = rolls;
         }
     }
@@ -97,15 +100,17 @@ public final class OreSimUiApi {
         final int centerRegX;
         final int centerRegZ;
         final int radiusRegions;
+        final String langCode;
         final List<GtnhOreSimulator.PredictedOilField> fields;
 
         CachedOilSnapshot(long seed, int dimId, int centerRegX, int centerRegZ, int radiusRegions,
-                          List<GtnhOreSimulator.PredictedOilField> fields) {
+                          String langCode, List<GtnhOreSimulator.PredictedOilField> fields) {
             this.seed = seed;
             this.dimId = dimId;
             this.centerRegX = centerRegX;
             this.centerRegZ = centerRegZ;
             this.radiusRegions = radiusRegions;
+            this.langCode = langCode;
             this.fields = fields;
         }
     }
@@ -146,6 +151,7 @@ public final class OreSimUiApi {
     private int computeAndPublishVeins(long seed, int dimId, String dimName,
                                        double playerX, double playerZ, int radiusChunks) {
         // Pure-math prediction (world = null): strictly zero MC World/Chunk access off main thread!
+        String lang = RtsI18n.activeLanguageCode();
         List<GtnhOreSimulator.VeinSearchResult> raw = GtnhOreSimulator.findNearestVeins(
                 seed, dimId, dimName, playerX, playerZ, radiusChunks, "", Integer.MAX_VALUE, null);
         List<GtnhOreSimMath.VeinRoll> rolls = new ArrayList<>(raw.size());
@@ -154,16 +160,17 @@ public final class OreSimUiApi {
         }
         int pcx = ((int) Math.floor(playerX)) >> 4;
         int pcz = ((int) Math.floor(playerZ)) >> 4;
-        veinCache = new CachedVeinSnapshot(seed, dimId, pcx, pcz, radiusChunks, Collections.unmodifiableList(rolls));
+        veinCache = new CachedVeinSnapshot(seed, dimId, pcx, pcz, radiusChunks, lang, Collections.unmodifiableList(rolls));
         return rolls.size();
     }
 
     private int computeAndPublishOils(long seed, int dimId, double playerX, double playerZ, int radiusRegions) {
+        String lang = RtsI18n.activeLanguageCode();
         List<GtnhOreSimulator.PredictedOilField> raw = GtnhOreSimulator.findNearestOilFields(
                 seed, dimId, playerX, playerZ, radiusRegions, "", Integer.MAX_VALUE);
         int regX = (((int) Math.floor(playerX)) >> 4) >> 3;
         int regZ = (((int) Math.floor(playerZ)) >> 4) >> 3;
-        oilCache = new CachedOilSnapshot(seed, dimId, regX, regZ, radiusRegions, Collections.unmodifiableList(raw));
+        oilCache = new CachedOilSnapshot(seed, dimId, regX, regZ, radiusRegions, lang, Collections.unmodifiableList(raw));
         return raw.size();
     }
 
@@ -239,7 +246,8 @@ public final class OreSimUiApi {
         final String qLower = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
 
         CachedVeinSnapshot snap = veinCache;
-        boolean sameWorldSeed = snap != null && snap.seed == seed && snap.dimId == dimId;
+        String lang = RtsI18n.activeLanguageCode();
+        boolean sameWorldSeed = snap != null && snap.seed == seed && snap.dimId == dimId && lang.equals(snap.langCode);
         boolean fresh = sameWorldSeed
                 && snap.radiusChunks >= reqRadius
                 && Math.max(Math.abs(pcx - snap.centerCx), Math.abs(pcz - snap.centerCz)) <= 2;
@@ -294,7 +302,8 @@ public final class OreSimUiApi {
         final String qLower = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
 
         CachedOilSnapshot snap = oilCache;
-        boolean sameWorldSeed = snap != null && snap.seed == seed && snap.dimId == dimId;
+        String lang = RtsI18n.activeLanguageCode();
+        boolean sameWorldSeed = snap != null && snap.seed == seed && snap.dimId == dimId && lang.equals(snap.langCode);
         boolean fresh = sameWorldSeed
                 && snap.radiusRegions >= reqRegions
                 && snap.centerRegX == regX
@@ -346,10 +355,10 @@ public final class OreSimUiApi {
 
     public UiActionResult startMineNearestVein(String query, int radiusChunks) {
         if (!OreSimManager.get().hasSeed()) {
-            return UiActionResult.fail("NO_SEED", "尚未配置世界种子，请先设置种子。");
+            return UiActionResult.fail("NO_SEED", RtsI18n.zhEn("尚未配置世界种子，请先设置种子。", "World seed is not configured yet; please set a seed first."));
         }
         if (query == null || query.trim().isEmpty()) {
-            return UiActionResult.fail("INVALID_ARG", "请提供矿脉或矿物关键词。");
+            return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("请提供矿脉或矿物关键词。", "Please enter a vein or ore keyword."));
         }
         List<GtnhOreSimulator.VeinSearchResult> hits = findNearestVeins(query, radiusChunks, 1);
         if (hits.isEmpty()) {
@@ -370,17 +379,19 @@ public final class OreSimUiApi {
             }
         }
         if (hits.isEmpty()) {
-            return UiActionResult.fail("NO_VEIN_FOUND", "指定半径内未找到匹配“" + query + "”的矿脉。");
+            return UiActionResult.fail("NO_VEIN_FOUND",
+                    RtsI18n.zhEn("指定半径内未找到匹配“" + query + "”的矿脉。",
+                            "No vein matching \"" + query + "\" found within radius."));
         }
         return startMineVein(hits.get(0).roll, query.trim());
     }
 
     public UiActionResult startMineVein(GtnhOreSimMath.VeinRoll roll, String fallbackQuery) {
-        if (roll == null) return UiActionResult.fail("INVALID_ARG", "矿脉目标不能为空。");
+        if (roll == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("矿脉目标不能为空。", "Vein target cannot be null."));
         BaritoneOreMiner miner = OreSimManager.get().getMiner();
         boolean ok = miner.startMiningVein(roll, fallbackQuery);
         return ok
-                ? UiActionResult.ok("已启动自动挖矿: " + roll.vein.displayName)
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动自动挖矿: ", "Started auto-mining: ") + roll.vein.displayName)
                 : UiActionResult.fail("MINER_FAILED", miner.getStatusText());
     }
 
@@ -522,7 +533,9 @@ public final class OreSimUiApi {
 
     public UiActionResult parseAndApplySeed(String raw, boolean persist) {
         if (raw == null || raw.trim().isEmpty()) {
-            return UiActionResult.fail("INVALID_SEED", "请输入 64 位整数 / 48 位 S48 或字符串种子。");
+            return UiActionResult.fail("INVALID_SEED",
+                    RtsI18n.zhEn("请输入 64 位整数 / 48 位 S48 或字符串种子。",
+                            "Please enter a 64-bit integer, 48-bit S48, or string seed."));
         }
         String s = raw.trim();
         long seed;
@@ -536,7 +549,7 @@ public final class OreSimUiApi {
             seed = s.hashCode();
         }
         setWorldSeed(seed, persist);
-        return UiActionResult.ok("已应用世界种子：" + seed);
+        return UiActionResult.ok(RtsI18n.zhEn("已应用世界种子：", "Applied world seed: ") + seed);
     }
 
     public void setAutoScanSeedFeatures(boolean enabled) {
@@ -547,26 +560,29 @@ public final class OreSimUiApi {
     public UiActionResult scanLoadedChunksNow(int radiusChunks) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
-            return UiActionResult.fail("NO_WORLD", "请先进入世界再扫描周围区块。");
+            return UiActionResult.fail("NO_WORLD", RtsI18n.zhEn("请先进入世界再扫描周围区块。", "Please enter a world before scanning nearby chunks."));
         }
         int pcx = ((int) Math.floor(mc.thePlayer.posX)) >> 4;
         int pcz = ((int) Math.floor(mc.thePlayer.posZ)) >> 4;
         int r = Math.max(1, Math.min(8, radiusChunks));
         int scanned = OreSimManager.get().getSeedCracker().getScanner()
                 .scanLoadedChunksNow(mc.theWorld, pcx, pcz, r);
-        return UiActionResult.ok("已扫描 " + scanned + " 个已加载区块（半径 " + r + "ch）。");
+        return UiActionResult.ok(RtsI18n.zhEn("已扫描 " + scanned + " 个已加载区块（半径 " + r + "ch）。",
+                "Scanned " + scanned + " loaded chunks (radius " + r + "ch)."));
     }
 
     public UiActionResult addStructureObservation(SeedObservations.StructureType type, int chunkX, int chunkZ) {
-        if (type == null) return UiActionResult.fail("INVALID_TYPE", "请选择 1.7.10 结构类型。");
+        if (type == null) return UiActionResult.fail("INVALID_TYPE", RtsI18n.zhEn("请选择 1.7.10 结构类型。", "Please select a 1.7.10 structure type."));
         SeedObservations.StructureObs obs = new SeedObservations.StructureObs(type, chunkX, chunkZ);
         if (!obs.isValidRegionOffset()) {
             return UiActionResult.fail("INVALID_OFFSET",
-                    "区块 (" + chunkX + "," + chunkZ + ") 区域偏移 off(" + obs.offsetX + "," + obs.offsetZ
-                            + ") 越界，1.7.10 结构仅能生成于 0..23。");
+                    RtsI18n.zhEn("区块 (" + chunkX + "," + chunkZ + ") 区域偏移 off(" + obs.offsetX + "," + obs.offsetZ
+                                    + ") 越界，1.7.10 结构仅能生成于 0..23。",
+                            "Chunk (" + chunkX + "," + chunkZ + ") region offset off(" + obs.offsetX + "," + obs.offsetZ
+                                    + ") out of bounds; 1.7.10 structures only spawn in 0..23."));
         }
         OreSimManager.get().getSeedCracker().getScanner().addManualStructure(obs);
-        return UiActionResult.ok("已添加结构观测：" + type.displayLabel()
+        return UiActionResult.ok(RtsI18n.zhEn("已添加结构观测：", "Added structure observation: ") + type.displayLabel()
                 + " @ Chunk(" + chunkX + "," + chunkZ + ") reg(" + obs.regionX + "," + obs.regionZ
                 + ") off(" + obs.offsetX + "," + obs.offsetZ + ")");
     }
@@ -586,13 +602,14 @@ public final class OreSimUiApi {
     public UiActionResult startSeedCracker() {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null) {
-            return UiActionResult.fail("NO_WORLD", "请先进入世界再启动种子反推。");
+            return UiActionResult.fail("NO_WORLD", RtsI18n.zhEn("请先进入世界再启动种子反推。", "Please enter a world before starting SeedCracker."));
         }
         GtnhSeedCracker cracker = OreSimManager.get().getSeedCracker();
         boolean started = cracker.startCrack(mc.theWorld, seed ->
                 OreSimManager.get().setWorldSeed(seed, OreSimManager.SeedSource.CRACKED, true));
         return started
-                ? UiActionResult.ok("已启动后台多线程种子反推（48-bit S48 → 64-bit GenLayer）")
+                ? UiActionResult.ok(RtsI18n.zhEn("已启动后台多线程种子反推（48-bit S48 → 64-bit GenLayer）",
+                        "Started background multi-threaded SeedCracker (48-bit S48 -> 64-bit GenLayer)"))
                 : UiActionResult.fail("CRACK_FAILED", cracker.getStatusDetail());
     }
 

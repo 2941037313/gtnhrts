@@ -101,7 +101,7 @@ final class RtsClientInputRouter {
         }
 
         int physicalKeyCode = ImeFocusBridge.normalizePhysicalKeyCode(keyCode);
-        boolean sdlImeActive = isOverlayImeActive() && ImeFocusBridge.isLwjgl3ifyTextInputActive();
+        boolean sdlImeActive = ImeFocusBridge.isLwjgl3ifyTextInputActive();
         if (ImeFocusBridge.shouldSkipDuplicatePhysicalChar(typedChar, physicalKeyCode, ctrl, sdlImeActive)) {
             return true;
         }

@@ -15,6 +15,8 @@ import java.util.Optional;
  */
 public final class AStarPathFinder {
     private static final double[] COEFFICIENTS = {1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 10.0};
+    /** Extended backoff coefficients when {@code allowBreak == true} so high-tick stone staircases still advance downward. */
+    private static final double[] BREAK_COEFFICIENTS = {1.5, 2.0, 3.0, 5.0, 10.0, 25.0, 60.0};
     private static final double MIN_IMPROVEMENT = 0.01;
     private static final int MIN_DIST_PATH = 5;
 
@@ -67,9 +69,10 @@ public final class AStarPathFinder {
         BinaryHeapOpenSet openSet = new BinaryHeapOpenSet();
         openSet.insert(startNode);
 
-        PathNode[] bestSoFar = new PathNode[COEFFICIENTS.length];
-        double[] bestHeuristicSoFar = new double[COEFFICIENTS.length];
-        for (int i = 0; i < COEFFICIENTS.length; i++) {
+        double[] coeffs = world.allowBreak() ? BREAK_COEFFICIENTS : COEFFICIENTS;
+        PathNode[] bestSoFar = new PathNode[coeffs.length];
+        double[] bestHeuristicSoFar = new double[coeffs.length];
+        for (int i = 0; i < coeffs.length; i++) {
             bestSoFar[i] = startNode;
             bestHeuristicSoFar[i] = startNode.estimatedCostToGoal;
         }
@@ -129,8 +132,8 @@ public final class AStarPathFinder {
                         openSet.insert(neighbor);
                     }
 
-                    for (int i = 0; i < COEFFICIENTS.length; i++) {
-                        double metric = neighbor.estimatedCostToGoal + neighbor.cost / COEFFICIENTS[i];
+                    for (int i = 0; i < coeffs.length; i++) {
+                        double metric = neighbor.estimatedCostToGoal + neighbor.cost / coeffs[i];
                         if (bestHeuristicSoFar[i] - metric > MIN_IMPROVEMENT) {
                             bestHeuristicSoFar[i] = metric;
                             bestSoFar[i] = neighbor;
@@ -154,7 +157,7 @@ public final class AStarPathFinder {
         }
 
         // Incremental cost backoff: pick lowest coefficient that advances meaningfully toward goal
-        for (int i = 0; i < COEFFICIENTS.length; i++) {
+        for (int i = 0; i < coeffs.length; i++) {
             PathNode candidate = bestSoFar[i];
             if (candidate != null && candidate != startNode && distSqFromStart(candidate) >= MIN_DIST_PATH * MIN_DIST_PATH) {
                 return Optional.of(buildPath(candidate, false, numNodes, System.currentTimeMillis() - startTime));
@@ -162,7 +165,7 @@ public final class AStarPathFinder {
         }
 
         // Allow short partial advance if goal is close and partially reachable across unloaded chunk boundary / timeout
-        PathNode bestFallback = bestSoFar[0];
+        PathNode bestFallback = bestSoFar[coeffs.length - 1];
         if (bestFallback != null && bestFallback != startNode
                 && bestFallback.estimatedCostToGoal < startNode.estimatedCostToGoal - 0.5) {
             return Optional.of(buildPath(bestFallback, false, numNodes, System.currentTimeMillis() - startTime));

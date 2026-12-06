@@ -293,17 +293,22 @@ public final class TaskManager {
         if (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING) {
             if (activeJob.isPausedOrSuspended()) {
                 activeJob.resumeFromPause();
-                String msg = "已继续任务：" + activeJob.getPlan().target.displayName;
+                String msg = RtsI18n.zhEn("已继续任务：", "Resumed task: ") + activeJob.getPlan().target.displayName;
                 setNotice(msg);
-                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("任务已继续", activeJob.getPlan().target.displayName, "ok");
+                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                        RtsI18n.zhEn("任务已继续", "Task Resumed"), activeJob.getPlan().target.displayName, "ok");
                 com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(msg, "ok", true);
                 GtnhRtsMod.LOG.info("[GTNH-RTS] {}", msg);
                 return msg;
             } else {
                 activeJob.pauseByUser(mc);
-                String msg = "任务已暂停 · 按 [" + keyLbl + "] 继续（Shift+" + keyLbl + " 彻底停止）";
+                String msg = RtsI18n.zhEn(
+                        "任务已暂停 · 按 [" + keyLbl + "] 继续（Shift+" + keyLbl + " 彻底停止）",
+                        "Task paused · Press [" + keyLbl + "] to resume (Shift+" + keyLbl + " to hard stop)");
                 setNotice(msg);
-                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("任务已暂停", "按 [" + keyLbl + "] 继续", "warn");
+                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                        RtsI18n.zhEn("任务已暂停", "Task Paused"),
+                        RtsI18n.zhEn("按 [" + keyLbl + "] 继续", "Press [" + keyLbl + "] to resume"), "warn");
                 com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(msg, "warn", true);
                 GtnhRtsMod.LOG.info("[GTNH-RTS] {}", msg);
                 return msg;
@@ -314,18 +319,27 @@ public final class TaskManager {
                         && !com.gtnhrts.projection.DemolitionManager.get().isEmpty());
         if (isAutoControlActive() || projOrDemoQueued) {
             stopAll(true);
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("一键急停", "自动化已暂停/停止 · 按[" + keyLbl + "]可恢复", "err");
-            return "自动化已停止";
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                    RtsI18n.zhEn("一键急停", "Emergency Stop"),
+                    RtsI18n.zhEn("自动化已暂停/停止 · 按[" + keyLbl + "]可恢复",
+                            "Automation paused/stopped · Press [" + keyLbl + "] to recover"), "err");
+            return RtsI18n.zhEn("自动化已停止", "Automation stopped");
         }
         if (hasRecoverableJob()) {
             boolean ok = resumeInterruptedJob();
-            String msg = ok ? "已恢复中断的生产任务" : "无法恢复中断任务";
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(ok ? "任务已恢复" : "恢复失败", msg, ok ? "ok" : "warn");
+            String msg = ok
+                    ? RtsI18n.zhEn("已恢复中断的生产任务", "Resumed interrupted production job")
+                    : RtsI18n.zhEn("无法恢复中断任务", "Cannot resume interrupted job");
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                    ok ? RtsI18n.zhEn("任务已恢复", "Job Resumed") : RtsI18n.zhEn("恢复失败", "Recovery Failed"),
+                    msg, ok ? "ok" : "warn");
             return msg;
         }
         if (!ProductionQueue.get().isEmpty()) {
             boolean ok = startQueueProduction();
-            return ok ? "已启动生产队列" : "队列无法启动";
+            return ok
+                    ? RtsI18n.zhEn("已启动生产队列", "Started production queue")
+                    : RtsI18n.zhEn("队列无法启动", "Cannot start production queue");
         }
         return "";
     }
@@ -431,12 +445,12 @@ public final class TaskManager {
             bestPos = StationRegistry.get().findBestStorageFor(target, count, feet);
         }
         if (bestPos == null) {
-            setNotice("存储中未找到 " + target.displayName);
+            setNotice(RtsI18n.zhEn("存储中未找到 " + target.displayName, "Not found in storage: " + target.displayName));
             return false;
         }
         stopAll(false);
         activeDirectFetch = new StorageFetchAction(bestPos, Collections.singletonMap(target, count));
-        setNotice("正在从存储取料: " + count + "x " + target.displayName);
+        setNotice(RtsI18n.zhEn("正在从存储取料: ", "Fetching from storage: ") + count + "x " + target.displayName);
         return true;
     }
 
@@ -446,7 +460,7 @@ public final class TaskManager {
         if (pos == null || target == null || count <= 0 || mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
         stopAll(false);
         activeDirectPut = new com.gtnhrts.execution.actions.PutItemAction(pos, target, count);
-        setNotice("正在装填 " + count + "x " + target.displayName + " -> @" + pos);
+        setNotice(RtsI18n.zhEn("正在装填 ", "Loading ") + count + "x " + target.displayName + " -> @" + pos);
         return true;
     }
 
@@ -458,7 +472,7 @@ public final class TaskManager {
         }
         stopAll(false);
         activeDirectConnect = new com.gtnhrts.execution.actions.WrenchConnectAction(pos, sides);
-        setNotice("正在连接管道 @" + pos + " -> " + sides);
+        setNotice(RtsI18n.zhEn("正在连接管道 @", "Connecting pipe @") + pos + " -> " + sides);
         return true;
     }
 
@@ -467,12 +481,13 @@ public final class TaskManager {
         Minecraft mc = Minecraft.getMinecraft();
         if (pos == null || mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
         if (!com.gtnhrts.projection.DemolitionManager.isDemolishableWorldBlock(mc.theWorld, pos)) {
-            setNotice("该方块不可拆除或已被被动黑名单保护 @" + pos);
+            setNotice(RtsI18n.zhEn("该方块不可拆除或已被被动黑名单保护 @",
+                    "Block cannot be demolished or is protected by passive blacklist @") + pos);
             return false;
         }
         stopAll(false);
         activeDirectMine = new com.gtnhrts.execution.actions.MineBlockAction(pos);
-        setNotice("正在合法拆除 @" + pos);
+        setNotice(RtsI18n.zhEn("正在合法拆除 @", "Safely demolishing @") + pos);
         return true;
     }
 
@@ -486,7 +501,8 @@ public final class TaskManager {
         if (controllerPos == null || mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
         stopAll(false);
         activeDirectStructureBuild = new com.gtnhrts.execution.actions.StructureLibAutoBuildAction(controllerPos, maxClicks);
-        setNotice("正在调用 GTNH 全息投影仪从 AE2 自动建造多方块 @" + controllerPos);
+        setNotice(RtsI18n.zhEn("正在调用 GTNH 全息投影仪从 AE2 自动建造多方块 @",
+                "Auto-building multiblock from AE2 via GTNH Hologram Projector @") + controllerPos);
         return true;
     }
 
@@ -496,7 +512,7 @@ public final class TaskManager {
         if (pos == null || itemKey == null || mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
         stopAll(false);
         activeDirectUse = new com.gtnhrts.execution.actions.UseItemOnBlockAction(pos, itemKey, times, side);
-        setNotice("正在使用 " + itemKey.displayName + " @" + pos);
+        setNotice(RtsI18n.zhEn("正在使用 ", "Using ") + itemKey.displayName + " @" + pos);
         return true;
     }
 
@@ -527,7 +543,7 @@ public final class TaskManager {
         BlockPos3 bestChestPos = StationRegistry.StorageSelector.selectBestDeposit(
                 depositCandidates, feet, Math.min(12, Math.max(4, targetFreeSlots)));
         if (bestChestPos == null) {
-            setNotice("附近未找到有空位的普通箱子");
+            setNotice(RtsI18n.zhEn("附近未找到有空位的普通箱子", "No nearby regular chest with free slots found"));
             return false;
         }
         // Keep GregTech crafting tools, Wooden Brick Form, & assembled Tinkers tools (ToolCore)
@@ -547,7 +563,7 @@ public final class TaskManager {
         stopAll(false);
         activeDirectDeposit = new com.gtnhrts.execution.actions.StorageDepositAction(
                 bestChestPos, keep, Math.max(4, Math.min(34, targetFreeSlots)));
-        setNotice("正在整理存入箱子 @" + bestChestPos);
+        setNotice(RtsI18n.zhEn("正在整理存入箱子 @", "Organizing surplus into chest @") + bestChestPos);
         return true;
     }
 
@@ -617,11 +633,18 @@ public final class TaskManager {
         if (QueueDispatchLogic.decideOnAdd(isAutoControlActive()) == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE) {
             runningQueue = true;
             ProductionQueue.QueueEntry queued = ProductionQueue.get().getEntries().get(index);
-            String qmsg = "当前任务运行中，已开启队列自动衔接（排队共 " + ProductionQueue.get().size() + " 项，包含 "
-                    + queued.target.displayName + " ×" + queued.getCount() + "）";
+            String qmsg = RtsI18n.zhEn(
+                    "当前任务运行中，已开启队列自动衔接（排队共 " + ProductionQueue.get().size() + " 项，包含 "
+                            + queued.target.displayName + " ×" + queued.getCount() + "）",
+                    "Task running; enabled queue auto-advance (" + ProductionQueue.get().size() + " queued, incl. "
+                            + queued.target.displayName + " ×" + queued.getCount() + ")");
             setNotice(qmsg);
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("已加入排队",
-                    queued.target.displayName + " ×" + queued.getCount() + "（当前队列 " + ProductionQueue.get().size() + " 项）", "ok");
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                    RtsI18n.zhEn("已加入排队", "Queued"),
+                    RtsI18n.zhEn(
+                            queued.target.displayName + " ×" + queued.getCount() + "（当前队列 " + ProductionQueue.get().size() + " 项）",
+                            queued.target.displayName + " ×" + queued.getCount() + " (" + ProductionQueue.get().size() + " in queue)"),
+                    "ok");
             return true;
         }
         stopAll(false);
@@ -646,11 +669,16 @@ public final class TaskManager {
         if (idx < 0) return false;
         if (QueueDispatchLogic.decideOnAdd(busy) == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE) {
             runningQueue = true;
-            String qmsg = "已追加至排队队列（共 " + ProductionQueue.get().size() + " 项）："
-                    + target.displayName + " ×" + count;
+            String qmsg = RtsI18n.zhEn(
+                    "已追加至排队队列（共 " + ProductionQueue.get().size() + " 项）：" + target.displayName + " ×" + count,
+                    "Appended to queue (" + ProductionQueue.get().size() + " total): " + target.displayName + " ×" + count);
             setNotice(qmsg);
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("已追加排队",
-                    target.displayName + " ×" + count + "（队列 " + ProductionQueue.get().size() + " 项）", "ok");
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                    RtsI18n.zhEn("已追加排队", "Appended to Queue"),
+                    RtsI18n.zhEn(
+                            target.displayName + " ×" + count + "（队列 " + ProductionQueue.get().size() + " 项）",
+                            target.displayName + " ×" + count + " (" + ProductionQueue.get().size() + " queued)"),
+                    "ok");
             com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(qmsg);
             sendChat(EnumChatFormatting.AQUA + "[GTNH-RTS] " + qmsg);
             return true;
@@ -715,8 +743,10 @@ public final class TaskManager {
             activeQueueEntryIndex = -1;
             activeQueueEntryId = null;
             setNotice(plan.summary);
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("缺少原料", plan.summary, "warn");
-            com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast("缺少原料：" + plan.summary);
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                    RtsI18n.zhEn("缺少原料", "Missing Materials"), plan.summary, "warn");
+            com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(
+                    RtsI18n.zhEn("缺少原料：", "Missing materials: ") + plan.summary);
             sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + plan.summary);
             if (maxFailureSkips > 1 && QueueDispatchLogic.shouldAutoAdvanceAfterCompletion(
                     wasRunningQueue, ProductionQueue.get().size())) {
@@ -873,10 +903,16 @@ public final class TaskManager {
             }
             if (pausedBuild || pausedDemo) {
                 String stopToast = pausedBuild && pausedDemo
-                        ? "已急停任务并暂停自动建造与自动拆除"
-                        : (pausedBuild ? "已急停任务并暂停幽灵投影自动建造" : "已急停任务并暂停安全自动拆除");
+                        ? RtsI18n.zhEn("已急停任务并暂停自动建造与自动拆除",
+                                "Emergency stopped task and paused auto-build & auto-demolition")
+                        : (pausedBuild
+                                ? RtsI18n.zhEn("已急停任务并暂停幽灵投影自动建造",
+                                        "Emergency stopped task and paused ghost projection auto-build")
+                                : RtsI18n.zhEn("已急停任务并暂停安全自动拆除",
+                                        "Emergency stopped task and paused safe auto-demolition"));
                 setNotice(stopToast);
-                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("一键急停", stopToast, "err");
+                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                        RtsI18n.zhEn("一键急停", "Emergency Stop"), stopToast, "err");
                 com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(stopToast, "err", true);
                 GtnhRtsMod.LOG.info("[GTNH-RTS] {}", stopToast);
             } else {
@@ -968,7 +1004,9 @@ public final class TaskManager {
             IExecutionStep.Status fst = activeDirectFetch.tick(mc);
             setNotice(activeDirectFetch.getStatusText());
             if (fst == IExecutionStep.Status.DONE || fst == IExecutionStep.Status.FAILED) {
-                setNotice(fst == IExecutionStep.Status.DONE ? "取料完成" : ("取料失败: " + activeDirectFetch.getFailureReason()));
+                setNotice(fst == IExecutionStep.Status.DONE
+                        ? RtsI18n.zhEn("取料完成", "Fetch complete")
+                        : (RtsI18n.zhEn("取料失败: ", "Fetch failed: ") + activeDirectFetch.getFailureReason()));
                 activeDirectFetch = null;
             }
             BaritoneEngine.get().onClientTick();
@@ -978,7 +1016,9 @@ public final class TaskManager {
             IExecutionStep.Status dst = activeDirectDeposit.tick(mc);
             setNotice(activeDirectDeposit.getStatusText());
             if (dst == IExecutionStep.Status.DONE || dst == IExecutionStep.Status.FAILED) {
-                setNotice(dst == IExecutionStep.Status.DONE ? "存仓整理完成" : ("存仓失败: " + activeDirectDeposit.getFailureReason()));
+                setNotice(dst == IExecutionStep.Status.DONE
+                        ? RtsI18n.zhEn("存仓整理完成", "Storage deposit complete")
+                        : (RtsI18n.zhEn("存仓失败: ", "Deposit failed: ") + activeDirectDeposit.getFailureReason()));
                 activeDirectDeposit = null;
             }
             BaritoneEngine.get().onClientTick();
@@ -988,7 +1028,9 @@ public final class TaskManager {
             IExecutionStep.Status pst = activeDirectPut.tick(mc);
             setNotice(activeDirectPut.getStatusText());
             if (pst == IExecutionStep.Status.DONE || pst == IExecutionStep.Status.FAILED) {
-                setNotice(pst == IExecutionStep.Status.DONE ? "装填完成" : ("装填失败: " + activeDirectPut.getFailureReason()));
+                setNotice(pst == IExecutionStep.Status.DONE
+                        ? RtsI18n.zhEn("装填完成", "Loading complete")
+                        : (RtsI18n.zhEn("装填失败: ", "Loading failed: ") + activeDirectPut.getFailureReason()));
                 activeDirectPut = null;
             }
             BaritoneEngine.get().onClientTick();
@@ -998,7 +1040,9 @@ public final class TaskManager {
             IExecutionStep.Status wst = activeDirectConnect.tick(mc);
             setNotice(activeDirectConnect.getStatusText());
             if (wst == IExecutionStep.Status.DONE || wst == IExecutionStep.Status.FAILED) {
-                setNotice(wst == IExecutionStep.Status.DONE ? "管道连接完成" : ("管道连接失败: " + activeDirectConnect.getFailureReason()));
+                setNotice(wst == IExecutionStep.Status.DONE
+                        ? RtsI18n.zhEn("管道连接完成", "Pipe connection complete")
+                        : (RtsI18n.zhEn("管道连接失败: ", "Pipe connection failed: ") + activeDirectConnect.getFailureReason()));
                 activeDirectConnect = null;
             }
             BaritoneEngine.get().onClientTick();
@@ -1008,7 +1052,9 @@ public final class TaskManager {
             IExecutionStep.Status mst = activeDirectMine.tick(mc);
             setNotice(activeDirectMine.getStatusText());
             if (mst == IExecutionStep.Status.DONE || mst == IExecutionStep.Status.FAILED) {
-                setNotice(mst == IExecutionStep.Status.DONE ? "拆除完成" : ("拆除失败: " + activeDirectMine.getFailureReason()));
+                setNotice(mst == IExecutionStep.Status.DONE
+                        ? RtsI18n.zhEn("拆除完成", "Demolition complete")
+                        : (RtsI18n.zhEn("拆除失败: ", "Demolition failed: ") + activeDirectMine.getFailureReason()));
                 activeDirectMine = null;
             }
             BaritoneEngine.get().onClientTick();
@@ -1018,7 +1064,9 @@ public final class TaskManager {
             IExecutionStep.Status ust = activeDirectUse.tick(mc);
             setNotice(activeDirectUse.getStatusText());
             if (ust == IExecutionStep.Status.DONE || ust == IExecutionStep.Status.FAILED) {
-                setNotice(ust == IExecutionStep.Status.DONE ? "物品使用完成" : ("物品使用失败: " + activeDirectUse.getFailureReason()));
+                setNotice(ust == IExecutionStep.Status.DONE
+                        ? RtsI18n.zhEn("物品使用完成", "Item use complete")
+                        : (RtsI18n.zhEn("物品使用失败: ", "Item use failed: ") + activeDirectUse.getFailureReason()));
                 activeDirectUse = null;
             }
             BaritoneEngine.get().onClientTick();
@@ -1104,7 +1152,9 @@ public final class TaskManager {
                                 runningQueue, activeJob.getRunningRunsSnapshot());
                         if (resumeInterruptedJob()) {
                             activeJobGuiClosedReplanCount = nextGuiClosed;
-                            String rmsg = "容器界面意外关闭，正在自动回收运行中机器并重规划 (" + nextGuiClosed + "/1)";
+                            String rmsg = RtsI18n.zhEn(
+                                    "容器界面意外关闭，正在自动回收运行中机器并重规划 (" + nextGuiClosed + "/1)",
+                                    "Container GUI closed unexpectedly; harvesting running machines & replanning (" + nextGuiClosed + "/1)");
                             setNotice(rmsg);
                             sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + rmsg);
                             BaritoneEngine.get().onClientTick();
@@ -1122,7 +1172,8 @@ public final class TaskManager {
                             if (!activeJobIsForProjection) {
                                 JobRecoveryManager.get().clear(mc);
                             }
-                            String doneMsg = "已完成: " + oldPlan.targetCount + "x " + oldPlan.target.displayName;
+                            String doneMsg = RtsI18n.zhEn("已完成: ", "Completed: ")
+                                    + oldPlan.targetCount + "x " + oldPlan.target.displayName;
                             setNotice(doneMsg);
                             sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + doneMsg);
                             int finishedIdx = activeQueueEntryIndex;
@@ -1158,13 +1209,22 @@ public final class TaskManager {
                             String rmsg;
                             if (isChancedShortfall) {
                                 activeJobChancedReplanCount++;
-                                rmsg = "概率产物未凑齐，按剩余缺口自动补批重规划 (" + activeJobChancedReplanCount + "/10): " + replan.summary;
+                                rmsg = RtsI18n.zhEn(
+                                        "概率产物未凑齐，按剩余缺口自动补批重规划 (" + activeJobChancedReplanCount + "/10): ",
+                                        "Chanced output fell short; replanning deficit batch (" + activeJobChancedReplanCount + "/10): ")
+                                        + replan.summary;
                             } else if (isGuiClosedOnce) {
                                 activeJobGuiClosedReplanCount++;
-                                rmsg = "容器界面意外关闭，已自动恢复重规划 (" + activeJobGuiClosedReplanCount + "/1): " + replan.summary;
+                                rmsg = RtsI18n.zhEn(
+                                        "容器界面意外关闭，已自动恢复重规划 (" + activeJobGuiClosedReplanCount + "/1): ",
+                                        "Container GUI closed unexpectedly; auto-recovered & replanned (" + activeJobGuiClosedReplanCount + "/1): ")
+                                        + replan.summary;
                             } else {
                                 activeJobAutoReplanCount++;
-                                rmsg = "工具耗损/缺料自动补货重规划 (" + activeJobAutoReplanCount + "/12): " + replan.summary;
+                                rmsg = RtsI18n.zhEn(
+                                        "工具耗损/缺料自动补货重规划 (" + activeJobAutoReplanCount + "/12): ",
+                                        "Auto-replenishing worn tool / missing input replan (" + activeJobAutoReplanCount + "/12): ")
+                                        + replan.summary;
                             }
                             activeJob = new ProductionJob(replan);
                             setNotice(rmsg);
@@ -1172,7 +1232,9 @@ public final class TaskManager {
                             BaritoneEngine.get().onClientTick();
                             return;
                         } else if (isChancedShortfall) {
-                            failMsg = "概率产物补批重规划失败（原料不足）: " + replan.summary;
+                            failMsg = RtsI18n.zhEn(
+                                    "概率产物补批重规划失败（原料不足）: ",
+                                    "Chanced output deficit replan failed (insufficient materials): ") + replan.summary;
                         }
                     }
                 }
@@ -1209,8 +1271,10 @@ public final class TaskManager {
             setNotice(activeDirectStructureBuild.getStatusText());
             if (sbs == IExecutionStep.Status.DONE || sbs == IExecutionStep.Status.FAILED) {
                 String msg = (sbs == IExecutionStep.Status.DONE)
-                        ? ("全息投影仪 AE2 自动建造完成 @" + activeDirectStructureBuild.getControllerPos())
-                        : ("全息投影仪自动建造结束: " + activeDirectStructureBuild.getFailureReason());
+                        ? (RtsI18n.zhEn("全息投影仪 AE2 自动建造完成 @", "Hologram Projector AE2 auto-build complete @")
+                                + activeDirectStructureBuild.getControllerPos())
+                        : (RtsI18n.zhEn("全息投影仪自动建造结束: ", "Hologram Projector auto-build finished: ")
+                                + activeDirectStructureBuild.getFailureReason());
                 setNotice(msg);
                 sendChat((sbs == IExecutionStep.Status.DONE ? EnumChatFormatting.GREEN : EnumChatFormatting.YELLOW)
                         + "[GTNH-RTS] " + msg);
@@ -1359,7 +1423,7 @@ public final class TaskManager {
                         || finished instanceof com.gtnhrts.execution.actions.Ae2PickBlockFetchAction)
                         && activeDemolition != null) {
                     activeDemolition.setStatus(com.gtnhrts.projection.DemolitionManager.Status.DEMOLISHING,
-                            "精准安全拆除: " + activeDemolition.label);
+                            RtsI18n.zhEn("精准安全拆除: ", "Surgical safe demolition: ") + activeDemolition.label);
                     activeDemolitionStep = new com.gtnhrts.execution.actions.MineBlockAction(
                             activeDemolition.pos, true, com.gtnhrts.RtsConfig.avoidAoEToolsForDemolition);
                 } else if (activeDemolition != null) {
@@ -1368,7 +1432,8 @@ public final class TaskManager {
                     doneDem.setStatus(com.gtnhrts.projection.DemolitionManager.Status.DONE, "");
                     activeDemolition = null;
                     com.gtnhrts.projection.DemolitionManager.get().setActiveTargetPos(null);
-                    String msg = "[GTNH-RTS] 安全拆除完成: " + doneDem.label + " @" + doneDem.pos;
+                    String msg = RtsI18n.zhEn("[GTNH-RTS] 安全拆除完成: ", "[GTNH-RTS] Safe demolition complete: ")
+                            + doneDem.label + " @" + doneDem.pos;
                     setNotice(msg);
                     GtnhRtsMod.LOG.info("[Demolition] Safely demolished {} @{}", doneDem.label, doneDem.pos);
                 }
@@ -1385,7 +1450,8 @@ public final class TaskManager {
                     com.gtnhrts.projection.DemolitionManager.get().setActiveTargetPos(null);
                 } else if (activeDemolition != null) {
                     activeDemolition.recordFailure(reason, 12000L);
-                    sendChat(EnumChatFormatting.RED + "[GTNH-RTS] 拆除失败 @" + activeDemolition.pos + ": " + reason);
+                    sendChat(EnumChatFormatting.RED + RtsI18n.zhEn("[GTNH-RTS] 拆除失败 @", "[GTNH-RTS] Demolition failed @")
+                            + activeDemolition.pos + ": " + reason);
                     activeDemolition = null;
                     com.gtnhrts.projection.DemolitionManager.get().setActiveTargetPos(null);
                 }
@@ -1510,7 +1576,8 @@ public final class TaskManager {
             if (!missCooldownActive && (ae2HasCached || ae2Uncached)) {
                 activeProjection = next;
                 pm.setActiveTargetPos(next.pos);
-                next.setStatus(GhostProjection.Status.FETCHING, "AE2 无线直拉: " + next.itemKey.displayName);
+                next.setStatus(GhostProjection.Status.FETCHING,
+                        RtsI18n.zhEn("AE2 无线直拉: ", "AE2 Wireless Direct Pull: ") + next.itemKey.displayName);
                 activeProjectionStep = new com.gtnhrts.execution.actions.Ae2PickBlockFetchAction(
                         next.itemKey, next.prototype);
                 GtnhRtsMod.LOG.info("[Projection] AE2 Wireless direct pick-block pull for {} @{}",
@@ -1566,7 +1633,8 @@ public final class TaskManager {
         // Case 3: Missing from inventory & chests -> invoke full legit GTNH Multi-Stage Auto-Crafting!
         Map<ItemKey, Integer> totalStock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
         int freeSlotsCraft = countFreeMainInventorySlots(mc);
-        boolean isMultiblockProj = next.groupLabel != null && next.groupLabel.startsWith("多方块:");
+        boolean isMultiblockProj = next.groupLabel != null
+                && (next.groupLabel.startsWith("多方块:") || next.groupLabel.startsWith("Multiblock:"));
         int batchCap = isMultiblockProj
                 ? Math.min(256, Math.max(64, freeSlotsCraft * 32))
                 : Math.min(128, Math.max(32, freeSlotsCraft * 16));
@@ -1594,8 +1662,10 @@ public final class TaskManager {
             }
             next.recordFailure(plan.summary, 15000L);
             setNotice(plan.summary);
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice("缺少原料", plan.summary, "warn");
-            com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast("缺少原料：" + plan.summary);
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                    RtsI18n.zhEn("缺少原料", "Missing Materials"), plan.summary, "warn");
+            com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(
+                    RtsI18n.zhEn("缺少原料：", "Missing materials: ") + plan.summary);
             sendChat(EnumChatFormatting.RED + RtsI18n.trf("chat.gtnhrts.projection.craft_failed",
                     "[GTNH-RTS] Cannot craft %s for projection: %s",
                     next.itemKey.displayName, plan.summary));
@@ -1801,7 +1871,7 @@ public final class TaskManager {
                     activeDemolition = next;
                     dm.setActiveTargetPos(next.pos);
                     next.setStatus(com.gtnhrts.projection.DemolitionManager.Status.FETCHING_TOOL,
-                            "AE2 直拉匹配工具: " + ae2Tool.displayName);
+                            RtsI18n.zhEn("AE2 直拉匹配工具: ", "AE2 Direct Pull matching tool: ") + ae2Tool.displayName);
                     activeDemolitionStep = new com.gtnhrts.execution.actions.Ae2PickBlockFetchAction(
                             ae2Tool, ItemKeyAdapter.toStack(ae2Tool));
                     GtnhRtsMod.LOG.info("[Demolition] Pulling matching 1x1 tool {} from AE2 for @{}", ae2Tool.displayName, next.pos);
@@ -1828,7 +1898,7 @@ public final class TaskManager {
                 activeDemolition = next;
                 dm.setActiveTargetPos(next.pos);
                 next.setStatus(com.gtnhrts.projection.DemolitionManager.Status.FETCHING_TOOL,
-                        "从箱子取匹配工具: " + chestTool.displayName);
+                        RtsI18n.zhEn("从箱子取匹配工具: ", "Fetching matching tool from chest: ") + chestTool.displayName);
                 activeDemolitionStep = new StorageFetchAction(
                         chest.pos, Collections.singletonMap(chestTool, 1), next.pos);
                 GtnhRtsMod.LOG.info("[Demolition] Fetching matching 1x1 tool {} from @{} for @{}",
@@ -1842,14 +1912,16 @@ public final class TaskManager {
                 && !match.requirement.specialGtOrModTool && match.requirement.requiredHarvestLevel <= 0) {
             activeDemolition = next;
             dm.setActiveTargetPos(next.pos);
-            next.setStatus(com.gtnhrts.projection.DemolitionManager.Status.DEMOLISHING, "徒手安全拆除");
+            next.setStatus(com.gtnhrts.projection.DemolitionManager.Status.DEMOLISHING,
+                    RtsI18n.zhEn("徒手安全拆除", "Safe bare-hand demolition"));
             activeDemolitionStep = new com.gtnhrts.execution.actions.MineBlockAction(next.pos, true, avoidAoE);
             return;
         }
 
         next.recordFailure(match.diagnostic, 12000L);
         setNotice(match.diagnostic);
-        sendChat(EnumChatFormatting.RED + "[GTNH-RTS] 拆除暂停 @" + next.pos + ": " + match.diagnostic);
+        sendChat(EnumChatFormatting.RED + RtsI18n.zhEn("[GTNH-RTS] 拆除暂停 @", "[GTNH-RTS] Demolition paused @")
+                + next.pos + ": " + match.diagnostic);
     }
 
     private static int countMatchingStock(Map<ItemKey, Integer> stock, ItemKey target) {
@@ -1899,12 +1971,13 @@ public final class TaskManager {
                 }
             }
             if (!alreadyQueued) {
-                uncached.add(0, WorldStation.storage(StationRegistry.AE2_WIRELESS_POS, "AE2 无线终端"));
+                uncached.add(0, WorldStation.storage(StationRegistry.AE2_WIRELESS_POS,
+                        RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal")));
             }
             refreshWireless = true;
         }
         if (uncached.isEmpty()) {
-            setNotice("All discovered storages are already locally cached");
+            setNotice(RtsI18n.zhEn("所有已发现的存储容器均已缓存", "All discovered storages are already locally cached"));
             return false;
         }
         stopAll(false);
@@ -1953,7 +2026,8 @@ public final class TaskManager {
                 && StationRegistry.get().isStorageCacheOlderThan(StationRegistry.AE2_WIRELESS_POS, 10_000L)) {
             lastAutoIndexAttemptMs.put(attemptKey, now);
             return new ChestIndexAction(
-                    Collections.singletonList(WorldStation.storage(StationRegistry.AE2_WIRELESS_POS, "AE2 无线终端")),
+                    Collections.singletonList(WorldStation.storage(StationRegistry.AE2_WIRELESS_POS,
+                            RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"))),
                     missingHints, true, false);
         }
         if (!AutoIndexPolicy.shouldWalkChestsOnPlanFailure(false, hasMissingItems, onlyMissingStation)) {
@@ -2048,7 +2122,9 @@ public final class TaskManager {
         }
 
         activeDirectStructureBuild = new com.gtnhrts.execution.actions.StructureLibAutoBuildAction(placedPos, 40);
-        String msg = "[GTNH-RTS] 检测到多方块控制器 @" + placedPos + "，自动调用 GTNH 全息投影仪从 AE2 无线直建！";
+        String msg = RtsI18n.zhEn(
+                "[GTNH-RTS] 检测到多方块控制器 @" + placedPos + "，自动调用 GTNH 全息投影仪从 AE2 无线直建！",
+                "[GTNH-RTS] Multiblock controller detected @" + placedPos + " — auto-building from AE2 via GTNH Hologram Projector!");
         setNotice(msg);
         sendChat(EnumChatFormatting.AQUA + msg);
         GtnhRtsMod.LOG.info("[Projection] Auto-triggered StructureLib AE2 multiblock build @{} (projInInv={}, projInAe2={})",

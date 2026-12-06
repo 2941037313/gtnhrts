@@ -86,13 +86,17 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(outStack);
         if (key == null) return;
 
+        boolean isFluid = key.isFluid() || key.isSmelteryFluid();
         int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
-                GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), outStack.getMaxStackSize());
+                GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), outStack.getMaxStackSize(), isFluid);
         if (quickCount > 0) {
             com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, outStack, quickCount, machineId);
+            String qtyLbl = isFluid ? (" " + quickCount + " mB") : (" x" + quickCount);
             MuoniumIslandBridge.publishNotice(
-                    com.gtnhrts.execution.TaskManager.get().isAutoControlActive() ? "已追加排队" : "立即合成",
-                    outStack.getDisplayName() + " x" + quickCount, "ok");
+                    com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
+                            ? com.gtnhrts.client.RtsI18n.zhEn("已追加排队", "Queued")
+                            : com.gtnhrts.client.RtsI18n.zhEn("立即合成", "Craft Now"),
+                    outStack.getDisplayName() + qtyLbl, "ok");
             return;
         }
 
@@ -126,7 +130,10 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             }
         } else {
             currenttip.add("\u00a7b" + tr("gui.gtnhrts.nei_btn.add_title", "Add to RTS Production Queue"));
-            currenttip.add("\u00a77" + tr("gui.gtnhrts.nei_btn.add_desc", RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH));
+            currenttip.add("\u00a77" + tr("gui.gtnhrts.nei_btn.add_desc",
+                    com.gtnhrts.client.RtsI18n.zhEn(
+                            RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH,
+                            RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_EN)));
         }
         return currenttip;
     }
@@ -175,10 +182,13 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             if (chiselFocused != null) {
                 return chiselFocused;
             }
+            GTRecipe gtRecipe = tryExtractGtRecipe(ref);
+            boolean gtHasFluidOut = hasNonEmptyFluidOutput(gtRecipe);
             PositionedStack res = ref.handler.getResultStack(ref.recipeIndex);
             if (res != null && res.items != null) {
                 for (ItemStack st : res.items) {
-                    if (st != null && !isDummyBlockRendererStack(st)) {
+                    if (st != null && !isDummyBlockRendererStack(st)
+                            && !(gtHasFluidOut && ItemKeyAdapter.isEmptyFluidContainer(st))) {
                         return st.copy();
                     }
                 }
@@ -188,18 +198,19 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 for (PositionedStack ps : others) {
                     if (ps != null && ps.items != null) {
                         for (ItemStack st : ps.items) {
-                            if (st != null && !isDummyBlockRendererStack(st)) {
+                            if (st != null && !isDummyBlockRendererStack(st)
+                                    && !(gtHasFluidOut && ItemKeyAdapter.isEmptyFluidContainer(st))) {
                                 return st.copy();
                             }
                         }
                     }
                 }
             }
-            GTRecipe gtRecipe = tryExtractGtRecipe(ref);
             if (gtRecipe != null) {
                 if (gtRecipe.mOutputs != null) {
                     for (ItemStack st : gtRecipe.mOutputs) {
-                        if (st != null && !isDummyBlockRendererStack(st)) {
+                        if (st != null && !isDummyBlockRendererStack(st)
+                                && !(gtHasFluidOut && ItemKeyAdapter.isEmptyFluidContainer(st))) {
                             return st.copy();
                         }
                     }
@@ -215,6 +226,14 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             }
         } catch (Throwable ignored) {}
         return null;
+    }
+
+    private static boolean hasNonEmptyFluidOutput(GTRecipe gtRecipe) {
+        if (gtRecipe == null || gtRecipe.mFluidOutputs == null) return false;
+        for (FluidStack fs : gtRecipe.mFluidOutputs) {
+            if (fs != null && fs.getFluid() != null && fs.amount > 0) return true;
+        }
+        return false;
     }
 
     public static List<ItemStack> extractAllOutputs(RecipeHandlerRef ref) {

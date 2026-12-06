@@ -939,12 +939,12 @@ public final class NeiBridge {
             }
 
             if (gui instanceof LiquidCommanderScreen && ((LiquidCommanderScreen) gui).hasFocusedInput()) {
-                return false;
+                return ((LiquidCommanderScreen) gui).handleFocusedInputKeyTyped(keyChar, keyCode);
             }
             if (gui instanceof BuilderScreen) {
                 Builder3DHud hud = ((BuilderScreen) gui).getBuilder3dHud();
                 if (hud != null && hud.hasFocusedInput()) {
-                    return false;
+                    return hud.keyTyped(keyChar, keyCode);
                 }
             }
 
@@ -963,13 +963,17 @@ public final class NeiBridge {
                 return false;
             }
 
+            boolean isFluid = key.isFluid() || key.isSmelteryFluid();
             int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
-                    GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), hovered.getMaxStackSize());
+                    GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), hovered.getMaxStackSize(), isFluid);
             if (quickCount > 0) {
                 com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, hovered, quickCount, null);
+                String qtyLbl = isFluid ? (" " + quickCount + " mB") : (" x" + quickCount);
                 MuoniumIslandBridge.publishNotice(
-                        com.gtnhrts.execution.TaskManager.get().isAutoControlActive() ? "已追加排队" : "立即合成",
-                        hovered.getDisplayName() + " x" + quickCount, "ok");
+                        com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
+                                ? com.gtnhrts.client.RtsI18n.zhEn("已追加排队", "Queued")
+                                : com.gtnhrts.client.RtsI18n.zhEn("立即合成", "Craft Now"),
+                        hovered.getDisplayName() + qtyLbl, "ok");
                 if (gui instanceof BuilderScreen) {
                     ((BuilderScreen) gui).onQueueMutatedFromNei();
                 } else if (gui instanceof LiquidCommanderScreen) {

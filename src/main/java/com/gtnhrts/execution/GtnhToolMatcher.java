@@ -2,6 +2,7 @@ package com.gtnhrts.execution;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.GtMachineInspector;
@@ -235,10 +236,12 @@ public final class GtnhToolMatcher {
                                                           boolean avoidAoE) {
         BlockRequirement req = inspectBlockRequirement(world, pos);
         if (req.unbreakable) {
-            return new MatchResult(SLOT_UNBREAKABLE, req, false, false, false, 0.0F, "目标方块不可破坏");
+            return new MatchResult(SLOT_UNBREAKABLE, req, false, false, false, 0.0F,
+                    RtsI18n.zhEn("目标方块不可破坏", "Target block is unbreakable"));
         }
         if (player == null || player.inventory == null || world == null) {
-            return new MatchResult(SLOT_NONE, req, false, false, false, 0.0F, "玩家未在世界中");
+            return new MatchResult(SLOT_NONE, req, false, false, false, 0.0F,
+                    RtsI18n.zhEn("玩家未在世界中", "Player is not in world"));
         }
 
         Block blk = world.getBlock(pos.x, pos.y, pos.z);

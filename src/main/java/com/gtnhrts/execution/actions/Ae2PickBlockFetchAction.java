@@ -1,6 +1,7 @@
 package com.gtnhrts.execution.actions;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
 import com.gtnhrts.execution.HeadlessContainerHelper;
 import com.gtnhrts.recipe.ItemKey;
@@ -42,7 +43,8 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
         this.targetKey = targetKey;
         this.prototype = prototype != null ? prototype.copy() : ItemKeyAdapter.toStack(targetKey);
         if (this.prototype != null) this.prototype.stackSize = 1;
-        this.statusText = "AE2 无线直拉: " + (targetKey != null ? targetKey.displayName : "?");
+        this.statusText = RtsI18n.zhEn("AE2 无线直拉: ", "AE2 Wireless Direct Pull: ")
+                + (targetKey != null ? targetKey.displayName : "?");
     }
 
     public ItemKey getTarget() {
@@ -63,7 +65,9 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
         // Guard against stray AE2 GuiCraftAmount / ContainerCraftAmount (visible OR headless) if ME storage hit 0 since last sync
         if (isAe2CraftAmountOpen(mc)) {
             HeadlessContainerHelper.closeServerContainerSafely(mc);
-            failureReason = "AE2 库存不足 (" + targetKey.displayName + ")";
+            failureReason = RtsI18n.zhEn(
+                    "AE2 库存不足 (" + targetKey.displayName + ")",
+                    "Insufficient AE2 stock (" + targetKey.displayName + ")");
             return Status.FAILED;
         }
 
@@ -86,7 +90,9 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
                     keep.add(targetKey);
                     subDeposit = new StorageDepositAction(WorldStation.AE2_WIRELESS_POS, keep, 4);
                     phase = Phase.OFFLOADING;
-                    statusText = "AE2 无线整理背包空位以直拉 " + targetKey.displayName;
+                    statusText = RtsI18n.zhEn(
+                            "AE2 无线整理背包空位以直拉 " + targetKey.displayName,
+                            "Offloading to AE2 to free inventory space for " + targetKey.displayName);
                     return Status.RUNNING;
                 }
 
@@ -142,7 +148,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
         }
         waitTicks = 0;
         phase = Phase.WAITING_PICK;
-        statusText = "AE2 无线直拉: " + targetKey.displayName;
+        statusText = RtsI18n.zhEn("AE2 无线直拉: ", "AE2 Wireless Direct Pull: ") + targetKey.displayName;
         return Status.RUNNING;
     }
 

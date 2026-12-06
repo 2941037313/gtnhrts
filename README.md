@@ -1,7 +1,7 @@
 # GTNH RTS Commander (`gtnhrts`)
 
-> Pure client-side RTS automation, multi-stage crafting, 3D building, Tinkers' Construct & OreSim mod for **Minecraft 1.7.10 / GregTech: New Horizons (GTNH) 2.9.0** (Java 17–26).
-> 面向 **GT: New Horizons 2.9.0**（Java 17–26）的纯客户端 RTS 自动化指挥、多阶段合成、3D 上帝视角建造与种子雷达模组。
+> Pure client-side RTS automation, multi-stage crafting, 3D building, Tinkers' Construct & OreSim mod for **Minecraft 1.7.10 / GregTech: New Horizons (GTNH) 2.9.x** (Java 17–26).
+> 面向 **GT: New Horizons 2.9.x**（Java 17–26）的纯客户端 RTS 自动化指挥、多阶段合成、3D 上帝视角建造与种子雷达模组。
 
 [![Build & Test](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](LICENSE)
@@ -27,7 +27,7 @@
 
 ## 运行环境与安装 / Requirements & Installation
 
-- **游戏版本**：Minecraft 1.7.10 — **GTNH 2.9.0**（LWJGL3ify / Java 17–26）
+- **游戏版本**：Minecraft 1.7.10 — **GTNH 2.9.0 – 2.9.2+**（LWJGL3ify / Java 17–26）
 - **安装方式**：下载构建产物 `gtnhrts-<version>.jar`，放入 `.minecraft/mods/` 目录即可（纯客户端，无需服务端安装）。
 
 ---
@@ -44,7 +44,7 @@
 .\gradlew.bat test build --no-daemon
 ```
 
-- 构建产物输出在 `build/libs/gtnhrts-0.1.2.jar`。
+- 构建产物输出在 `build/libs/gtnhrts-0.1.3.jar`。
 - `src/test/java` 下的 JUnit 5 测试为**无头纯 Java 回归测试**，可在无 Minecraft 客户端环境下毫秒级跑完规划器、队列调度、寻路、燃油数学、多方块模板与 HTTP API 集成测试。
 
 ---

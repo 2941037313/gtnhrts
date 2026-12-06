@@ -2,6 +2,7 @@ package com.gtnhrts.api.ui;
 
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -140,7 +141,8 @@ public final class StorageUiApi {
 
     public void addWhitelistRegion(String label, BlockPos3 corner1, BlockPos3 corner2) {
         if (corner1 == null || corner2 == null) return;
-        String lbl = (label == null || label.trim().isEmpty()) ? "白名单仓储区" : label.trim();
+        String lbl = (label == null || label.trim().isEmpty())
+                ? RtsI18n.zhEn("白名单仓储区", "Whitelist Storage Zone") : label.trim();
         StorageAccessConfig.get().addWhitelistRegion(new PassiveBlacklistStore.Region(
                 lbl, corner1.x, corner1.y, corner1.z, corner2.x, corner2.y, corner2.z));
     }
@@ -171,7 +173,8 @@ public final class StorageUiApi {
 
     public void addBlacklistRegion(String label, BlockPos3 corner1, BlockPos3 corner2) {
         if (corner1 == null || corner2 == null) return;
-        String lbl = (label == null || label.trim().isEmpty()) ? "黑名单仓储区" : label.trim();
+        String lbl = (label == null || label.trim().isEmpty())
+                ? RtsI18n.zhEn("黑名单仓储区", "Blacklist Storage Zone") : label.trim();
         StorageAccessConfig.get().addBlacklistRegion(new PassiveBlacklistStore.Region(
                 lbl, corner1.x, corner1.y, corner1.z, corner2.x, corner2.y, corner2.z));
     }
@@ -205,16 +208,20 @@ public final class StorageUiApi {
 
     public UiActionResult toggleLookedBlockWhitelist() {
         BlockPos3 pos = WorldNavUiApi.get().getLookedBlockPos();
-        if (pos == null) return UiActionResult.fail("NO_TARGET", "准星未指向任何方块。");
+        if (pos == null) return UiActionResult.fail("NO_TARGET", RtsI18n.zhEn("准星未指向任何方块。", "Crosshair is not pointing at any block."));
         boolean added = toggleWhitelistBlock(pos);
-        return UiActionResult.ok((added ? "已加入存储白名单: " : "已移出存储白名单: ") + pos);
+        return UiActionResult.ok((added
+                ? RtsI18n.zhEn("已加入存储白名单: ", "Added to storage whitelist: ")
+                : RtsI18n.zhEn("已移出存储白名单: ", "Removed from storage whitelist: ")) + pos);
     }
 
     public UiActionResult toggleLookedBlockBlacklist() {
         BlockPos3 pos = WorldNavUiApi.get().getLookedBlockPos();
-        if (pos == null) return UiActionResult.fail("NO_TARGET", "准星未指向任何方块。");
+        if (pos == null) return UiActionResult.fail("NO_TARGET", RtsI18n.zhEn("准星未指向任何方块。", "Crosshair is not pointing at any block."));
         boolean added = toggleBlacklistBlock(pos);
-        return UiActionResult.ok((added ? "已加入存储黑名单: " : "已移出存储黑名单: ") + pos);
+        return UiActionResult.ok((added
+                ? RtsI18n.zhEn("已加入存储黑名单: ", "Added to storage blacklist: ")
+                : RtsI18n.zhEn("已移出存储黑名单: ", "Removed from storage blacklist: ")) + pos);
     }
 
     // -------------------------------------------------------------------------
@@ -245,7 +252,8 @@ public final class StorageUiApi {
 
     public void addPassiveRegion(String label, BlockPos3 corner1, BlockPos3 corner2) {
         if (corner1 == null || corner2 == null) return;
-        String lbl = (label == null || label.trim().isEmpty()) ? "被动产线保护区" : label.trim();
+        String lbl = (label == null || label.trim().isEmpty())
+                ? RtsI18n.zhEn("被动产线保护区", "Passive Line Protection Zone") : label.trim();
         PassiveBlacklistStore.get().addRegion(new PassiveBlacklistStore.Region(
                 lbl, corner1.x, corner1.y, corner1.z, corner2.x, corner2.y, corner2.z));
     }
