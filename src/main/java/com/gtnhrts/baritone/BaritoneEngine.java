@@ -217,7 +217,7 @@ public final class BaritoneEngine {
         int chunkRadius = Math.max(8, (RtsConfig.stationScanRadius >> 4) + 2);
         MinecraftWorldView worldView = MinecraftWorldView.capture(
                 mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, !groundMiningRoute);
-        worldView.setPathBreakFloor(com.gtnhrts.oresim.OreSimManager.get().getMiner().pathBreakFloor(start));
+        worldView.setMiningBounds(com.gtnhrts.oresim.OreSimManager.get().getMiner().pathBreakBounds(start));
         AStarPathFinder finder = new AStarPathFinder(start, goal, worldView);
         inProgress = finder;
         state = State.CALCULATING;

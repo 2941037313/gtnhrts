@@ -1,6 +1,7 @@
 package com.gtnhrts.baritone.world;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.execution.GtnhToolMatcher;
 import net.minecraft.block.Block;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.enchantment.Enchantment;
@@ -19,6 +20,10 @@ public final class ToolSet1710 {
     private ToolSet1710() {}
 
     public static int getBestHotbarSlot(EntityPlayerSP player, World world, int x, int y, int z) {
+        return getBestHotbarSlot(player, world, x, y, z, false);
+    }
+
+    public static int getBestHotbarSlot(EntityPlayerSP player, World world, int x, int y, int z, boolean singleBlock) {
         if (player == null || player.inventory == null || world == null) return 0;
         Block block = world.getBlock(x, y, z);
         if (block == null) return player.inventory.currentItem;
@@ -32,7 +37,7 @@ public final class ToolSet1710 {
             onClientMainThread = mc != null && mc.func_152345_ab();
         } catch (Throwable ignored) {}
 
-        int bestSlot = origSlot;
+        int bestSlot = singleBlock ? -1 : origSlot;
         boolean bestCanHarvest = false;
         float bestRate = -1.0F;
 
@@ -43,14 +48,14 @@ public final class ToolSet1710 {
                     if (stack != null && stack.getItem() instanceof ItemSword) {
                         continue;
                     }
-                    if (isBrokenOrNearBreaking(stack)) {
+                    if (isBrokenOrNearBreaking(stack) || (singleBlock && GtnhToolMatcher.isAreaOfEffectTool(stack))) {
                         continue;
                     }
                     player.inventory.currentItem = slot;
                     boolean canHarvest = block.getMaterial().isToolNotRequired()
                             || ForgeHooks.canHarvestBlock(block, player, meta);
                     float rate = computeBreakRatePerTick(player, world, block, meta, x, y, z, stack, canHarvest);
-                    if (rate <= 0.0F) {
+                    if (rate <= 0.0F || (singleBlock && !canHarvest && !player.capabilities.isCreativeMode)) {
                         continue;
                     }
                     if ((canHarvest && !bestCanHarvest) || (canHarvest == bestCanHarvest && rate > bestRate)) {
@@ -68,12 +73,12 @@ public final class ToolSet1710 {
                 if (stack != null && stack.getItem() instanceof ItemSword) {
                     continue;
                 }
-                if (isBrokenOrNearBreaking(stack)) {
+                if (isBrokenOrNearBreaking(stack) || (singleBlock && GtnhToolMatcher.isAreaOfEffectTool(stack))) {
                     continue;
                 }
                 boolean canHarvest = canStackHarvestBlockReadOnly(block, meta, stack);
                 float rate = computeStackBreakRateReadOnly(player, block, meta, hardness, stack, canHarvest);
-                if (rate <= 0.0F) {
+                if (rate <= 0.0F || (singleBlock && !canHarvest && !player.capabilities.isCreativeMode)) {
                     continue;
                 }
                 if ((canHarvest && !bestCanHarvest) || (canHarvest == bestCanHarvest && rate > bestRate)) {

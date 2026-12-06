@@ -20,7 +20,6 @@ final class MiningApproach {
     boolean ready;
     private final TargetProgress progress = new TargetProgress();
     private int shaftEndY;
-    private BlockPos3 oreFace;
     BlockPos3 entry, target;
     Leg leg;
 
@@ -44,11 +43,6 @@ final class MiningApproach {
     }
 
     boolean atEntrance() { return entered; }
-
-    void setOreFace(BlockPos3 ore) {
-        oreFace = ore;
-        shaftEndY = Math.min(shaftEndY, ore.y + 1);
-    }
 
     void onLand(BlockPos3 feet) {
         if (entered && (feet.x < west || feet.x > east || feet.z < north || feet.z > south)) {
@@ -87,8 +81,7 @@ final class MiningApproach {
                 target = entry;
                 if (entry != null) {
                     int surface = terrain.surfaceY(entry.x, entry.z);
-                    int goalY = oreFace == null ? workY : Math.min(workY, oreFace.y + 1);
-                    shaftEndY = surface > 0 ? Math.min(surface, goalY) : goalY;
+                    shaftEndY = surface > 0 ? Math.min(surface, workY) : workY;
                 }
             }
         } else {
@@ -97,8 +90,8 @@ final class MiningApproach {
                 return true;
             }
             int dy = clamp(shaftEndY - feet.y, -8, 8);
-            int aimX = oreFace == null ? (west + east) / 2 : oreFace.x;
-            int aimZ = oreFace == null ? (north + south) / 2 : oreFace.z;
+            int aimX = (west + east) / 2;
+            int aimZ = (north + south) / 2;
             int x = clamp(feet.x + clamp(aimX - feet.x, -Math.abs(dy), Math.abs(dy)), west, east);
             int z = clamp(feet.z + clamp(aimZ - feet.z, -Math.abs(dy), Math.abs(dy)), north, south);
             int y = feet.y + dy;

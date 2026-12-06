@@ -2,6 +2,10 @@ package com.gtnhrts.oresim.miner;
 
 import com.gtnhrts.baritone.api.BlockPos3;
 import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 import java.util.Set;
 
 /** 分批读取矿脉范围。相邻矿在开挖前一次登记，挖掉第一块后最后一块仍属于原矿簇。 */
@@ -51,11 +55,19 @@ final class OrePocketSurvey {
         return z >= south || west >= east || bottom > top;
     }
 
-    BlockPos3 highestNear(BlockPos3 feet) {
-        BlockPos3 best = null;
+    List<MiningArea> miningAreas() {
+        final int size = 4;
+        Map<BlockPos3, MiningArea> tiles = new HashMap<>();
         for (BlockPos3 ore : clustered) {
-            if (best == null || ore.y > best.y || (ore.y == best.y && ore.distSq(feet) < best.distSq(feet))) best = ore;
+            int x0 = west + (ore.x - west) / size * size;
+            int z0 = north + (ore.z - north) / size * size;
+            BlockPos3 key = new BlockPos3(x0, 0, z0);
+            MiningArea area = tiles.get(key);
+            int floor = area == null ? ore.y : Math.min(area.bottom(), ore.y);
+            int roof = area == null ? ore.y + 1 : Math.max(area.top(), ore.y + 1);
+            tiles.put(key, new MiningArea(x0, Math.min(x0 + size, east), z0, Math.min(z0 + size, south),
+                    floor, Math.min(255, roof)));
         }
-        return best;
+        return new ArrayList<>(tiles.values());
     }
 }

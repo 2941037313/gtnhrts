@@ -680,7 +680,7 @@ public final class PathExecutor {
                     : b != null && b != Blocks.air && b.getMaterial().blocksMovement()
                             && !(b instanceof BlockDoor) && !(b instanceof BlockFenceGate);
             if (blocked) {
-                if (worldView != null && !worldView.permitsPathBreakAtHeight(p.y)) {
+                if (worldView != null && !worldView.permitsPathBreak(p.x, p.y, p.z)) {
                     failed = blockedWalkingStep = true;
                     input.clearLookTarget();
                     return true;
@@ -694,7 +694,13 @@ public final class PathExecutor {
                 }
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p);
                 if (aim != null) {
-                    int slot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, mc.theWorld, p.x, p.y, p.z);
+                    boolean miningArea = com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive();
+                    int slot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, mc.theWorld, p.x, p.y, p.z, miningArea);
+                    if (slot < 0) {
+                        failed = blockedWalkingStep = true;
+                        input.clearLookTarget();
+                        return true;
+                    }
                     if (mc.thePlayer.inventory.currentItem != slot) {
                         mc.thePlayer.inventory.currentItem = slot;
                         if (mc.playerController != null) {
@@ -702,8 +708,7 @@ public final class PathExecutor {
                         }
                     }
                     fallingBlocks.beforeBreak(mc.theWorld, p);
-                    input.setLookTarget(aim.rotation, false);
-                    input.setInput(Input.CLICK_LEFT, true);
+                    input.aimToBreak(p, aim);
                     return true;
                 }
                 if (b instanceof net.minecraft.block.BlockFalling

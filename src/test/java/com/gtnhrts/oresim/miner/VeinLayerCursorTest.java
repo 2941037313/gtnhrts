@@ -55,7 +55,7 @@ class VeinLayerCursorTest {
         assertNull(cursor.current());
     }
     @Test
-    void sparseLayersOnlyContainConfirmedOrePairsAndTheirHeadroom() {
+    void onlyProductiveTilesAreExcavatedAndEachLayerIncludesInterveningStone() {
         BlockPos3 first = new BlockPos3(1, 40, 1);
         BlockPos3 second = new BlockPos3(2, 41, 2);
         BlockPos3 isolated = new BlockPos3(7, 41, 1);
@@ -63,8 +63,13 @@ class VeinLayerCursorTest {
         OrePocketSurvey survey = new OrePocketSurvey(0, 9, 0, 4, 39, 42);
         while (!survey.scan(7, (x,y,z) -> regular.contains(new BlockPos3(x,y,z)))) {}
         assertEquals(Set.of(first, second), survey.clustered);
-        assertEquals(second, survey.highestNear(first));
-        VeinLayerCursor cursor = new VeinLayerCursor(0,9,0,4,39,43,first,survey.clustered);
+        assertEquals(1, survey.miningAreas().size());
+        MiningArea area = survey.miningAreas().get(0);
+        assertEquals(new MiningArea(0, 4, 0, 4, 40, 42), area);
+        assertFalse(area.contains(4, 41, 0));
+        assertFalse(area.withHeights(42,42).contains(2, 41, 2));
+        VeinLayerCursor cursor = new VeinLayerCursor(area.west(), area.east(), area.north(), area.south(),
+                area.bottom(), area.top(), first);
         Set<BlockPos3> visited = new HashSet<>();
         int lastY = 43;
         while (cursor.current() != null) {
@@ -74,6 +79,35 @@ class VeinLayerCursorTest {
             assertTrue(visited.add(pos));
             cursor.advance(false, first);
         }
-        assertEquals(Set.of(first, first.up(), second, second.up()), visited);
+        assertEquals(4 * 4 * 3, visited.size());
+        assertTrue(visited.stream().allMatch(pos -> area.contains(pos.x,pos.y,pos.z)));
+        assertTrue(visited.contains(new BlockPos3(0, 41, 3)));
+        assertFalse(visited.contains(isolated));
+    }
+    @Test
+    void separatedPocketsDoNotExcavateTheBarrenSpaceBetweenThem() {
+        OrePocketSurvey survey = new OrePocketSurvey(-5, 5, -3, 1, 37, 42);
+        Set<BlockPos3> ores = Set.of(new BlockPos3(-5,38,-1), new BlockPos3(-4,38,-1),
+                new BlockPos3(3,41,0), new BlockPos3(4,42,0));
+        assertTrue(survey.scan(512, (x,y,z) -> ores.contains(new BlockPos3(x,y,z))));
+        assertEquals(Set.of(new MiningArea(-5,-1,-3,1,38,39), new MiningArea(3,5,-3,1,41,43)),
+                new HashSet<>(survey.miningAreas()));
+    }
+    @Test
+    void finishesEveryTileAtTheHighestYBeforeDescendingEvenWhenTheLowerTileIsCloser() {
+        MiningArea near = new MiningArea(0,4,0,4,50,52);
+        MiningArea far = new MiningArea(8,12,0,4,51,53);
+        BlockPos3 feet = new BlockPos3(0, 52, 0);
+        java.util.List<MiningArea> pending = new java.util.ArrayList<>(java.util.List.of(near, far));
+        for (MiningArea expected : java.util.List.of(far.withHeights(53,53), near.withHeights(52,52),
+                far.withHeights(52,52), near.withHeights(51,51), far.withHeights(51,51), near.withHeights(50,50))) {
+            MiningArea slice = MiningArea.takeNextLayer(pending, feet);
+            assertEquals(expected, slice);
+            assertFalse(slice.breakBounds(80).contains(slice.west(), slice.top()-1, slice.north()));
+            var goal = slice.keepAboveFloor(com.gtnhrts.baritone.api.Goals.block(feet));
+            assertFalse(goal.allowsStep(slice.top(), slice.top()-1));
+            assertTrue(goal.allowsStep(slice.top()+1, slice.top()));
+        }
+        assertTrue(pending.isEmpty());
     }
 }

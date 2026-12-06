@@ -2,16 +2,12 @@ package com.gtnhrts.oresim.miner;
 
 import com.gtnhrts.baritone.api.BlockPos3;
 import java.util.BitSet;
-import java.util.Map;
-import java.util.HashMap;
-import java.util.Set;
 import java.util.function.Predicate;
 
 /** 记录当前层待检查的格子。实际站位决定下一块的位置，复查仍覆盖整个矿脉边界。 */
 final class VeinLayerCursor {
     private final int west, north, width, depth, bottom;
     private final BitSet pending;
-    private final Map<Integer, BitSet> workByLevel;
     private final BitSet deferred = new BitSet();
     private BlockPos3 blocked;
     private int y;
@@ -19,26 +15,14 @@ final class VeinLayerCursor {
     private boolean changed;
 
     VeinLayerCursor(int west, int east, int north, int south, int bottom, int top, BlockPos3 feet) {
-        this(west, east, north, south, bottom, top, feet, null);
-    }
-
-    VeinLayerCursor(int west, int east, int north, int south, int bottom, int top, BlockPos3 feet, Set<BlockPos3> ores) {
         this.west = west;
         this.north = north;
         width = Math.max(0, east - west);
         depth = Math.max(0, south - north);
         this.bottom = Math.max(1, bottom);
-        y = Math.min(254, top);
+        y = Math.min(255, top);
         pending = new BitSet(width * depth);
-        workByLevel = ores == null ? null : new HashMap<>();
-        if (ores != null) {
-            for (BlockPos3 ore : ores) {
-                int cell = index(ore.x, ore.z);
-                workByLevel.computeIfAbsent(ore.y, k -> new BitSet()).set(cell);
-                workByLevel.computeIfAbsent(ore.y + 1, k -> new BitSet()).set(cell);
-            }
-        }
-        loadLevel();
+        pending.set(0, width * depth);
         chooseNearest(feet);
     }
 
@@ -64,18 +48,9 @@ final class VeinLayerCursor {
             if (!changed) y--;
             changed = false;
             deferred.clear();
-            loadLevel();
+            if (y >= bottom) pending.set(0, width * depth);
         }
         chooseNearest(feet);
-    }
-
-    private void loadLevel() {
-        while (y >= bottom) {
-            if (workByLevel == null) pending.set(0, width * depth);
-            else if (workByLevel.containsKey(y)) pending.or(workByLevel.get(y));
-            if (!pending.isEmpty()) return;
-            y--;
-        }
     }
 
     private int index(int x, int z) { return (z - north) * width + x - west; }

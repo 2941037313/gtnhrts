@@ -5,6 +5,7 @@ import com.gtnhrts.baritone.pathing.ActionCosts;
 import com.gtnhrts.baritone.pathing.IWorldView;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockDoor;
+import com.gtnhrts.oresim.miner.MiningArea;
 import net.minecraft.block.BlockFalling;
 import net.minecraft.block.BlockFence;
 import net.minecraft.block.BlockFenceGate;
@@ -32,7 +33,7 @@ public final class MinecraftWorldView implements IWorldView {
     private final EntityPlayerSP player;
     private final Map<Long, Chunk> chunkSnapshot;
     private final boolean allowBreak;
-    private int pathBreakFloor;
+    private MiningArea miningBounds;
     private final boolean allowPlace;
     private final boolean allowSprint;
     private final boolean allowFlight;
@@ -282,18 +283,18 @@ public final class MinecraftWorldView implements IWorldView {
         return getBlock(x, y, z) == Blocks.farmland;
     }
 
-    public void setPathBreakFloor(int floor) {
-        pathBreakFloor = floor;
+    public void setMiningBounds(MiningArea bounds) {
+        miningBounds = bounds;
     }
 
     @Override
-    public boolean permitsPathBreakAtHeight(int y) {
-        return y >= pathBreakFloor;
+    public boolean permitsPathBreak(int x, int y, int z) {
+        return miningBounds == null || miningBounds.contains(x, y, z);
     }
 
     @Override
     public double getBreakCostTicks(int x, int y, int z) {
-        if (!allowBreak || !permitsPathBreakAtHeight(y)) return ActionCosts.COST_INF;
+        if (!allowBreak || !permitsPathBreak(x, y, z)) return ActionCosts.COST_INF;
         Block b = getBlock(x, y, z);
         if (b == Blocks.air || b == null) return 0.0;
         if (b == Blocks.bedrock || b == Blocks.chest || b == Blocks.trapped_chest || b == Blocks.ender_chest) {

@@ -42,6 +42,7 @@ public final class InputOverrideHandler {
     private boolean miningFreeLook;
     private boolean smoothWalkMode;
     private boolean didBreakLastTick;
+    private BlockPos3 expectedBreakTarget;
     private int breakingX = Integer.MIN_VALUE;
     private int breakingY = Integer.MIN_VALUE;
     private int breakingZ = Integer.MIN_VALUE;
@@ -77,8 +78,15 @@ public final class InputOverrideHandler {
     }
 
     public void clearAllKeys() {
+        expectedBreakTarget = null;
         forcedInputs.clear();
         BaritoneHookBridge.clearForcedKeys();
+    }
+
+    public void aimToBreak(BlockPos3 pos, AimHit aim) {
+        expectedBreakTarget = pos;
+        setLookTarget(aim.rotation, false);
+        setInput(Input.CLICK_LEFT, true);
     }
 
     public void setLookTarget(Rotation target, boolean silent) {
@@ -646,6 +654,11 @@ public final class InputOverrideHandler {
         double reach = mc.playerController.getBlockReachDistance();
         MovingObjectPosition trace = rayTraceFromPlayer(mc, rot, reach);
         if (trace == null || trace.typeOfHit != MovingObjectPosition.MovingObjectType.BLOCK) {
+            stopBreaking(mc);
+            return;
+        }
+        if (expectedBreakTarget != null && (trace.blockX != expectedBreakTarget.x
+                || trace.blockY != expectedBreakTarget.y || trace.blockZ != expectedBreakTarget.z)) {
             stopBreaking(mc);
             return;
         }
