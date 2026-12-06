@@ -215,6 +215,15 @@ public final class WaterFillAction implements IExecutionStep {
             case SETTLE: {
                 settleElapsedTicks++;
                 int nowCount = countInInv(mc, outputKey);
+                if (!targetIsLiquid && nowCount <= countBeforeClick
+                        && com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    // Right-clicking a Railcraft Water Tank with < 1000 mB opens GuiTank instead of filling the bucket
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    failureReason = com.gtnhrts.client.RtsI18n.zhEn(
+                            "集水器当前水量不足 1000 mB，无法直接接水: " + pos,
+                            "Water collector currently holds < 1000 mB water at " + pos);
+                    return Status.FAILED;
+                }
                 PacingPolicy.StepDecision dec = PacingPolicy.evaluateSettleTick(
                         settleElapsedTicks, countBeforeClick, nowCount, initialOutputCount, stage.expectedOutputCount);
                 if (dec == PacingPolicy.StepDecision.DONE) {
@@ -382,7 +391,7 @@ public final class WaterFillAction implements IExecutionStep {
             return station != null && "gtnhrts:water_source".equals(station.machineId);
         }
         String reg = String.valueOf(cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(targetBlock));
-        if ("Railcraft:machine.alpha".equals(reg) || "cookingforblockheads:sink".equals(reg)) {
+        if (com.gtnhrts.world.StationRegistry.WaterTankPolicy.isDirectBucketFillTankBlock(reg, -1)) {
             return false;
         }
         return false;

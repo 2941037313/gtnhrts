@@ -1182,7 +1182,8 @@ public final class ProductionPlanner {
 
             String pinned = pinnedRecipes.get(target.canonicalKey());
             boolean bestMaterialToolTarget = isBestMaterialToolTarget(target);
-            // Sort priority (Yield-First when materials are sufficient, and Best-Available-Material for GT tools/Crowbars!):
+            boolean rodTarget = RodPriorityPolicy.isRodTypeTarget(target);
+            // Sort priority (Yield-First when materials are sufficient, Extruder-First for Rods, and Best-Available-Material for GT tools/Crowbars!):
             if (bestMaterialToolTarget) {
                 // Bug #9: Regardless of which tool/crowbar material recipe the user clicked,
                 // pick the highest-durability/tier material directly craftable from current stock!
@@ -1199,6 +1200,7 @@ public final class ProductionPlanner {
                         .comparingInt((CandidateOption o) -> matchesPinned(o.recipe, pinned) ? 0 : 1)
                         .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
                         .thenComparingInt(o -> o.recipe.outputChance >= 10000 ? 0 : (10001 - o.recipe.outputChance))
+                        .thenComparingInt(o -> RodPriorityPolicy.extruderPriorityRank(rodTarget, o.recipe.machineId))
                         .thenComparingInt(o -> effectiveDepth(o) * 100 - o.stockReadiness + yieldPenalty(o))
                         .thenComparingInt(o -> kindPriority(o.recipe.kind))
                         .thenComparingInt(o -> countCellItemInputs(o.recipe))
@@ -2427,16 +2429,23 @@ public final class ProductionPlanner {
                 costPerOut = Math.min(1.5, costPerOut);
                 alloyBonus = 30;
             }
+            int rodBonus = 0;
+            boolean isRodOut = RodPriorityPolicy.isRodTypeTarget(opt.recipe.primaryOutput);
+            if (isRodOut && "gt.recipe.extruder".equals(opt.recipe.machineId)) {
+                rodBonus = 60;
+            }
             int unpackPenalty = 0;
             if (opt.stockReadiness < 200 && isStorageBlockUnpack(opt.recipe)) {
                 costPerOut = Math.max(1.0, costPerOut);
                 unpackPenalty = 240;
             }
-            int byproductBonus = Math.min(24, opt.recipe.extraOutputs.size() * 8);
+            int byproductBonus = (isRodOut && "gt.recipe.lathe".equals(opt.recipe.machineId))
+                    ? 0
+                    : Math.min(24, opt.recipe.extraOutputs.size() * 8);
             // Apply stronger yield-first weighting only for normal-ratio recipes when stock is ready,
             // so higher stockReadiness never makes (-stockReadiness + yieldPenalty) worse!
             double weight = (opt.stockReadiness >= 140 && costPerOut <= 2.5) ? 90.0 : 40.0;
-            return (int) Math.round(costPerOut * weight) - byproductBonus - alloyBonus + unpackPenalty;
+            return (int) Math.round(costPerOut * weight) - byproductBonus - alloyBonus - rodBonus + unpackPenalty;
         }
 
         private static boolean isStorageBlockUnpack(RecipeStep recipe) {
@@ -2818,19 +2827,60 @@ public final class ProductionPlanner {
             return true; // 9x Nuggets -> 1x Ingot / 4x Small Dust -> 1x Dust
         }
         if (step.primaryOutputCount == 1 && consumedSpecs == 9 && totalConsumedItems == 9) {
-            // Shaped 3x3 of 9 identical nuggets/tiny dusts -> 1 ingot/dust
-            ItemKey first = step.inputs.get(0).alternatives.isEmpty() ? null : step.inputs.get(0).alternatives.get(0);
-            if (first != null) {
-                boolean allSame = true;
-                for (IngredientSpec sp : step.inputs) {
-                    if (sp.alternatives.isEmpty() || !sp.alternatives.get(0).matches(first)) {
-                        allSame = false;
-                        break;
+                // Shaped 3x3 of 9 identical nuggets/tiny dusts -> 1 ingot/dust
+                ItemKey first = step.inputs.get(0).alternatives.isEmpty() ? null : step.inputs.get(0).alternatives.get(0);
+                if (first != null) {
+                    boolean allSame = true;
+                    for (IngredientSpec sp : step.inputs) {
+                        if (sp.alternatives.isEmpty() || !sp.alternatives.get(0).matches(first)) {
+                            allSame = false;
+                            break;
+                        }
                     }
+                    if (allSame) return true;
                 }
-                if (allSame) return true;
             }
+            return false;
         }
-        return false;
+
+    /**
+     * Pure headless-testable policy prioritizing Extruder ({@code gt.recipe.extruder}) over Lathe ({@code gt.recipe.lathe}),
+     * Forge Hammer, and Crafting Table (File) for all rod &amp; long-rod items ({@code stick*}, {@code stickLong*}, {@code rod*}, {@code *杆}).
+     */
+    public static final class RodPriorityPolicy {
+        private RodPriorityPolicy() {}
+
+        public static boolean isRodTypeTarget(ItemKey target) {
+            if (target == null || target.isFluid() || target.isSmelteryFluid()) return false;
+            String id = target.registryId != null ? target.registryId.toLowerCase(java.util.Locale.ROOT) : "";
+            if ("minecraft:stick".equals(id) || "minecraft:blaze_rod".equals(id) || "minecraft:fishing_rod".equals(id)) {
+                return false;
+            }
+            // Exclude GT Molds & Extruder Shapes (gregtech:gt.metaitem.01@32300..32399)
+            if (("gregtech:gt.metaitem.01".equals(id) || "gregtech:gt.metaitem.02".equals(id)
+                    || "gregtech:gt.metaitem.03".equals(id)) && target.meta >= 32300 && target.meta < 32400) {
+                return false;
+            }
+            for (String tag : target.oreTags) {
+                if (tag == null || tag.isEmpty()) continue;
+                if ("stickWood".equals(tag) || tag.startsWith("craftingTool")) continue;
+                if (tag.startsWith("stick") || tag.startsWith("rod")) {
+                    return true;
+                }
+            }
+            String dn = target.displayName != null ? target.displayName.trim().toLowerCase(java.util.Locale.ROOT) : "";
+            if (dn.contains("mold") || dn.contains("shape") || dn.contains("模具") || dn.contains("fishing")) {
+                return false;
+            }
+            if (dn.endsWith(" rod") || "rod".equals(dn) || (dn.endsWith("杆") && !dn.contains("活塞") && !dn.contains("拉杆"))) {
+                return true;
+            }
+            return id.endsWith("_rod") || id.contains(":rod_") || id.contains(":stick_");
+        }
+
+        public static int extruderPriorityRank(boolean isRodTarget, String machineId) {
+            if (!isRodTarget) return 0;
+            return "gt.recipe.extruder".equals(machineId) ? 0 : 1;
+        }
     }
 }

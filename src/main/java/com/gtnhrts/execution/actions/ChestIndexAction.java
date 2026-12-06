@@ -439,7 +439,7 @@ public final class ChestIndexAction {
                     }
                     advanceNext();
                 }
-            } else if (holdTicks >= 4) {
+            } else if (holdTicks >= 4 && !HeadlessContainerHelper.isAsyncSlotSyncPending(open, holdTicks)) {
                 if (open != null) {
                     StationRegistry.get().recordOpenStorageContainer(target.pos, open);
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
@@ -592,7 +592,8 @@ public final class ChestIndexAction {
             if (ws == null) continue;
             boolean alreadyCachedWithHint = false;
             for (ItemKey hint : missingHints) {
-                if (hint != null && StationRegistry.get().getStoredCountIn(hp, hint) > 0) {
+                if (hint != null
+                        && StationRegistry.get().getEffectiveStoredCountInOrPairedChest(mc.theWorld, hp, hint) > 0) {
                     alreadyCachedWithHint = true;
                     break;
                 }

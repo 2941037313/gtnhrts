@@ -539,11 +539,44 @@ public final class HeadlessContainerHelper {
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.warn("[HeadlessContainer] MUI1 headless initGui warning: {}", t.toString());
             }
+        } else if (clsName.startsWith("binnie.core.craftgui.")) {
+            try {
+                // Binnie Core GuiCraftGUI (e.g. Compartment / 组合箱) registers all 200-400 tabbed CustomSlots
+                // on the server via MessageCraftGUI(SLOT_REG) inside Window.initGui() -> WindowCompartment.initialiseClient()!
+                incoming.setWorldAndResolution(mc, incoming.width, incoming.height);
+            } catch (Throwable t) {
+                GtnhRtsMod.LOG.warn("[HeadlessContainer] Binnie CraftGUI headless initGui warning: {}", t.toString());
+            }
         }
 
         event.setCanceled(true);
         GtnhRtsMod.LOG.debug("[HeadlessContainer] Silently bound {} (container={}) while staying in {}",
                 incoming.getClass().getSimpleName(), container.getClass().getSimpleName(),
                 mc.currentScreen.getClass().getSimpleName());
+    }
+
+    /**
+     * Pure headless-testable policy detecting containers (such as Binnie Core {@code ContainerCraftGUI})
+     * that register their storage slots asynchronously via client-to-server GUI handshake after {@code S2DPacketOpenWindow}.
+     */
+    public static final class AsyncSlotSyncPolicy {
+        public static final int MAX_BINNIE_SLOT_REG_WAIT_TICKS = 20;
+
+        private AsyncSlotSyncPolicy() {}
+
+        public static boolean shouldWaitForDynamicSlotRegistration(String containerClassName,
+                                                                   int currentSlotCount,
+                                                                   int waitedTicks) {
+            if (containerClassName != null && containerClassName.startsWith("binnie.core.craftgui.")) {
+                return currentSlotCount <= 36 && waitedTicks < MAX_BINNIE_SLOT_REG_WAIT_TICKS;
+            }
+            return false;
+        }
+    }
+
+    public static boolean isAsyncSlotSyncPending(Container open, int waitedTicks) {
+        if (open == null || open.inventorySlots == null) return false;
+        return AsyncSlotSyncPolicy.shouldWaitForDynamicSlotRegistration(
+                open.getClass().getName(), open.inventorySlots.size(), waitedTicks);
     }
 }

@@ -2155,6 +2155,140 @@ public final class RtsCommanderBridge {
                 return "FLOOD_ABOVE_POS queued @(" + fx + "," + fy + "," + fz + ")";
             }
 
+            case "INDEX_STORAGE": {
+                boolean ok = TaskManager.get().startStorageIndex(false);
+                return "INDEX_STORAGE started=" + ok + " notice=" + TaskManager.get().getLastNotice();
+            }
+
+            case "SETUP_V014_VERIFY_ARENA": {
+                final int cx = (int) Math.floor(mc.thePlayer.posX);
+                final int cy = (int) Math.floor(mc.thePlayer.boundingBox.minY);
+                final int cz = (int) Math.floor(mc.thePlayer.posZ);
+                serverTasks.add(() -> {
+                    try {
+                        net.minecraft.server.MinecraftServer srv = net.minecraft.server.MinecraftServer.getServer();
+                        if (srv == null || srv.getConfigurationManager().playerEntityList.isEmpty()) return;
+                        net.minecraft.entity.player.EntityPlayerMP ep =
+                                (net.minecraft.entity.player.EntityPlayerMP) srv.getConfigurationManager().playerEntityList.get(0);
+                        WorldServer ws = srv.worldServerForDimension(ep.dimension);
+                        if (ws == null) return;
+
+                        // 1. Clean 25x25 stone pad (with NO open water pool so ONLY the Railcraft 集水器 provides water!)
+                        for (int x = cx - 12; x <= cx + 12; x++) {
+                            for (int z = cz - 12; z <= cz + 12; z++) {
+                                for (int y = Math.max(2, cy - 6); y <= cy - 1; y++) {
+                                    ws.setBlock(x, y, z, net.minecraft.init.Blocks.stone, 0, 2);
+                                }
+                                for (int y = cy; y <= cy + 10; y++) {
+                                    ws.setBlockToAir(x, y, z);
+                                }
+                            }
+                        }
+                        for (int i = 0; i < ep.inventory.mainInventory.length; i++) {
+                            ep.inventory.mainInventory[i] = null;
+                        }
+
+                        // 2. Place HV Fluid Extractor, HV Fluid Solidifier, HV Extruder, HV Lathe, and Crafting Table
+                        List<BlockPos3> powered = new ArrayList<>();
+                        BlockPos3 pFext = new BlockPos3(cx - 3, cy, cz - 4);
+                        BlockPos3 pSolid = new BlockPos3(cx - 1, cy, cz - 4);
+                        BlockPos3 pExtr = new BlockPos3(cx + 1, cy, cz - 4);
+                        BlockPos3 pLathe = new BlockPos3(cx + 3, cy, cz - 4);
+                        if (GtE2EScenario.placeGtMachineWithFacing(ws, ep, pFext, gregtech.api.enums.ItemList.Machine_HV_FluidExtractor.get(1), (byte) 3)) powered.add(pFext);
+                        if (GtE2EScenario.placeGtMachineWithFacing(ws, ep, pSolid, gregtech.api.enums.ItemList.Machine_HV_FluidSolidifier.get(1), (byte) 3)) powered.add(pSolid);
+                        if (GtE2EScenario.placeGtMachineWithFacing(ws, ep, pExtr, gregtech.api.enums.ItemList.Machine_HV_Extruder.get(1), (byte) 3)) powered.add(pExtr);
+                        if (GtE2EScenario.placeGtMachineWithFacing(ws, ep, pLathe, gregtech.api.enums.ItemList.Machine_HV_Lathe.get(1), (byte) 3)) powered.add(pLathe);
+                        GtE2EScenario.topUpEnergyAndCleanroom(powered, null, false);
+                        ws.setBlock(cx + 5, cy, cz - 4, net.minecraft.init.Blocks.crafting_table, 0, 3);
+
+                        // 3. Build a 3x3x3 formed Railcraft Water Tank (集水器, Railcraft:machine.alpha@14) on a +1 plinth!
+                        try {
+                            int tx0 = cx + 5, ty0 = cy + 1, tz0 = cz + 2;
+                            for (int dx = -1; dx <= 3; dx++) {
+                                for (int dz = -1; dz <= 3; dz++) {
+                                    ws.setBlock(tx0 + dx, cy, tz0 + dz, net.minecraft.init.Blocks.stone, 0, 3);
+                                }
+                            }
+                            Class<?> ttwCls = Class.forName("mods.railcraft.common.blocks.machine.alpha.TileTankWater");
+                            ttwCls.getMethod("placeWaterTank", net.minecraft.world.World.class, int.class, int.class, int.class, int.class)
+                                    .invoke(null, ws, tx0 + 1, ty0 + 1, tz0 + 1, 32000);
+                            // Tick & broadcast Railcraft TilePacket so client receives formed state + renderData fluid!
+                            for (int pass = 0; pass < 65; pass++) {
+                                for (int dy = -1; dy <= 3; dy++) {
+                                    for (int dx = -1; dx <= 3; dx++) {
+                                        for (int dz = -1; dz <= 3; dz++) {
+                                            TileEntity tte = ws.getTileEntity(tx0 + dx, ty0 + dy, tz0 + dz);
+                                            if (tte != null) tte.updateEntity();
+                                        }
+                                    }
+                                }
+                            }
+                            for (int dy = -1; dy <= 3; dy++) {
+                                for (int dx = -1; dx <= 3; dx++) {
+                                    for (int dz = -1; dz <= 3; dz++) {
+                                        TileEntity tte = ws.getTileEntity(tx0 + dx, ty0 + dy, tz0 + dz);
+                                        if (tte != null && tte.getClass().getName().endsWith("TileTankWater")) {
+                                            try {
+                                                tte.getClass().getMethod("sendUpdateToClient").invoke(tte);
+                                            } catch (Throwable ignored) {}
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (Throwable rct) {
+                            GtnhRtsMod.LOG.error("[RTS-CMD] Railcraft Water Tank setup warning", rct);
+                        }
+
+                        // 4. Place Binnie Core Diamond Compartment (钻石组合箱, 8 tabs / 400 slots) AND stock INACTIVE Tab 5 (slots 250..255)!
+                        Item gtMeta1 = GameData.getItemRegistry().getObject("gregtech:gt.metaitem.01");
+                        Item ufc = GameData.getItemRegistry().getObject("IC2:itemFluidCell");
+                        try {
+                            Class<?> bcCls = Class.forName("binnie.core.BinnieCore");
+                            Object pkgGroup = bcCls.getField("packageCompartment").get(null);
+                            Block compBlock = (Block) pkgGroup.getClass().getMethod("getBlock").invoke(pkgGroup);
+                            Item compItem = Item.getItemFromBlock(compBlock);
+                            int bx = cx - 4, by = cy, bz = cz + 3;
+                            compItem.onItemUse(new ItemStack(compItem, 1, 5), ep, ws, bx, by - 1, bz, 1, 0.5F, 1.0F, 0.5F);
+                            TileEntity bte = ws.getTileEntity(bx, by, bz);
+                            if (bte instanceof net.minecraft.inventory.IInventory && gtMeta1 != null && ufc != null) {
+                                net.minecraft.inventory.IInventory binv = (net.minecraft.inventory.IInventory) bte;
+                                // Put items in Tab 5 (slot indices 250..255, NOT Tab 0!) to prove all 400 slots scan & extract!
+                                binv.setInventorySlotContents(250, new ItemStack(gtMeta1, 16, 11880)); // Rubber Bar (橡胶锭)
+                                binv.setInventorySlotContents(251, gregtech.api.enums.ItemList.Shape_Mold_Ring.get(1));   // Mold (Ring)
+                                binv.setInventorySlotContents(252, gregtech.api.enums.ItemList.Shape_Mold_Plate.get(1));  // Mold (Plate)
+                                binv.setInventorySlotContents(253, gregtech.api.enums.ItemList.Shape_Extruder_Rod.get(1));// Shape (Rod)
+                                binv.setInventorySlotContents(254, new ItemStack(ufc, 16, 0));         // Empty Universal Fluid Cells
+                                binv.setInventorySlotContents(255, new ItemStack(net.minecraft.init.Items.bucket, 4, 0)); // Empty Iron Buckets
+                                binv.markDirty();
+                            }
+                        } catch (Throwable bt) {
+                            GtnhRtsMod.LOG.error("[RTS-CMD] Binnie Compartment setup warning", bt);
+                        }
+
+                        // 5. Place a 2-block Vanilla Double Chest at (cx-1, cy, cz+3) & (cx, cy, cz+3) with exact 16x Steel Ingots in Half B!
+                        ws.setBlock(cx - 1, cy, cz + 3, net.minecraft.init.Blocks.chest, 2, 3);
+                        ws.setBlock(cx, cy, cz + 3, net.minecraft.init.Blocks.chest, 2, 3);
+                        TileEntity halfB = ws.getTileEntity(cx, cy, cz + 3);
+                        if (halfB instanceof net.minecraft.tileentity.TileEntityChest && gtMeta1 != null) {
+                            ((net.minecraft.tileentity.TileEntityChest) halfB).setInventorySlotContents(
+                                    10, new ItemStack(gtMeta1, 16, 11305)); // 16x Steel Ingot (钢锭)
+                            halfB.markDirty();
+                        }
+
+                        ep.setGameType(net.minecraft.world.WorldSettings.GameType.SURVIVAL);
+                        ep.setHealth(20.0F);
+                        ep.getFoodStats().addStats(20, 20.0F);
+                        ep.setPositionAndUpdate(cx + 0.5D, cy, cz + 0.5D);
+                        ep.inventory.markDirty();
+                        ep.inventoryContainer.detectAndSendChanges();
+                        GtnhRtsMod.LOG.info("[RTS-CMD] SETUP_V014_VERIFY_ARENA ready at ({},{},{})", cx, cy, cz);
+                    } catch (Throwable t) {
+                        GtnhRtsMod.LOG.error("[RTS-CMD] SETUP_V014_VERIFY_ARENA failed", t);
+                    }
+                });
+                return "SETUP_V014_VERIFY_ARENA queued at (" + cx + "," + cy + "," + cz + ")";
+            }
+
             case "SAVE_AND_QUIT": {
                 StationRegistry.get().onWorldUnloadOrDisconnect();
                 if (mc.theWorld != null) {

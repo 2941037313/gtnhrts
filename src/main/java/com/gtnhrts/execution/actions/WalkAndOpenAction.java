@@ -177,7 +177,14 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
             case WAITING_GUI: {
                 if (com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
-                    // Wait briefly after S2DPacketOpenWindow so S30PacketWindowItems / MUI sync populates slots
+                    net.minecraft.inventory.Container open =
+                            com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (com.gtnhrts.execution.HeadlessContainerHelper.isAsyncSlotSyncPending(open, waitTicks)) {
+                        waitTicks++;
+                        openSettleTicks = 0;
+                        return Status.RUNNING;
+                    }
+                    // Wait briefly after S2DPacketOpenWindow / SLOT_REG so S30PacketWindowItems / MUI sync populates slots
                     openSettleTicks++;
                     if (openSettleTicks >= 3) {
                         return Status.DONE;

@@ -2384,15 +2384,53 @@ public final class InGameRecipeSource implements IRecipeSource {
             if (isUndesirableGtRecycleInput(reg, in.getItemDamage(), combined, isArc || isAlloySmelter)) {
                 return true;
             }
-            // Also skip melting a solid plastic/polymer plate/sheet/bar back into liquid (should synthesize via chemistry!)
+            // Also skip melting fabricated plastic/polymer blocks/sheets/plates back into liquid while keeping
+            // clean polymer/rubber ingots (bars) and pulps (dusts) available for Fluid Extractor -> Fluid Solidifier!
             if (mapName.contains("fluidextractor") && r.mFluidOutputs != null && r.mFluidOutputs.length > 0
                     && r.mFluidOutputs[0] != null && r.mFluidOutputs[0].getFluid() != null) {
-                String outFl = r.mFluidOutputs[0].getFluid().getName().toLowerCase(Locale.ROOT);
-                if (outFl.contains("plastic") || outFl.contains("polyethylene") || outFl.contains("ptfe")
-                        || outFl.contains("polytetrafluoroethylene") || outFl.contains("epoxy")
-                        || outFl.contains("polybenzimidazole") || outFl.contains("silicone") || outFl.contains("rubber")) {
-                    return true;
+                String outFl = r.mFluidOutputs[0].getFluid().getName();
+                if (isPolymerOrRubberFluidName(outFl)) {
+                    String prefixName = null;
+                    try {
+                        ItemData assoc = GTOreDictUnificator.getAssociation(in);
+                        if (assoc != null && assoc.mPrefix != null) {
+                            prefixName = assoc.mPrefix.name();
+                        }
+                    } catch (Throwable ignored) {}
+                    if (!isCleanPolymerMeltFeedstock(prefixName, oreTags.toString())) {
+                        return true;
+                    }
                 }
+            }
+        }
+        return false;
+    }
+
+    /** Pure testable helper identifying molten rubber/polymer fluid names in GT5u. */
+    public static boolean isPolymerOrRubberFluidName(String fluidName) {
+        if (fluidName == null || fluidName.isEmpty()) return false;
+        String low = fluidName.toLowerCase(Locale.ROOT);
+        return low.contains("plastic") || low.contains("polyethylene") || low.contains("ptfe")
+                || low.contains("polytetrafluoroethylene") || low.contains("epoxy")
+                || low.contains("polybenzimidazole") || low.contains("silicone") || low.contains("rubber");
+    }
+
+    /**
+     * Pure testable helper allowing clean polymer/rubber pulps ({@code dust*}) and bars ({@code ingot*}) to melt
+     * in {@code gt.recipe.fluidextractor} (e.g. LV Rubber Bar -> Molten Rubber -> Fluid Solidifier Rubber Ring/Sheet),
+     * while blocking polymer blocks, plates/sheets, rings, pipes, and cables.
+     */
+    public static boolean isCleanPolymerMeltFeedstock(String gtPrefixName, String oreTagsSpaceSeparated) {
+        if (gtPrefixName != null && !gtPrefixName.isEmpty()) {
+            return "dust".equals(gtPrefixName) || "dustSmall".equals(gtPrefixName)
+                    || "dustTiny".equals(gtPrefixName) || "ingot".equals(gtPrefixName);
+        }
+        if (oreTagsSpaceSeparated == null || oreTagsSpaceSeparated.isEmpty()) return false;
+        for (String tok : oreTagsSpaceSeparated.split("\\s+")) {
+            if (tok.isEmpty()) continue;
+            if (tok.startsWith("dust") || (tok.startsWith("ingot") && !tok.startsWith("ingotHot"))
+                    || "itemRawRubber".equalsIgnoreCase(tok)) {
+                return true;
             }
         }
         return false;

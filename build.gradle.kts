@@ -2,8 +2,8 @@ plugins {
     id("com.gtnewhorizons.gtnhconvention")
 }
 
-extra["modVersion"] = "0.1.3"
-version = "0.1.3"
+extra["modVersion"] = "0.1.4"
+version = "0.1.4"
 
 sourceSets {
     named("main") {

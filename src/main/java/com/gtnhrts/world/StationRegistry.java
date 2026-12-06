@@ -1090,21 +1090,79 @@ public final class StationRegistry {
             return WorldStation.storage(pos, RtsI18n.tr("gtnhrts.station.ae2_terminal", "AE2 ME Storage"));
         }
 
+        // 4d. Binnie Core Compartments (组合箱 / Copper / Bronze / Iron / Gold / Diamond Compartment, 200-400 tabbed slots)
+        if (isBinnieCompartmentTile(te)) {
+            return WorldStation.storage(pos, resolveBinnieCompartmentDisplayName(world, pos, te));
+        }
+
         // 5. Generic storage chest/container (excluding machines & Framing Tables) + world-placed backpacks/strongboxes/shulkers (Bug #14)
         if (te instanceof IInventory) {
             if (clsName.contains("FramingTable")) {
                 return null;
             }
-            String lower = clsName.toLowerCase();
-            if (lower.contains("chest") || lower.contains("barrel") || lower.contains("drawer")
-                    || lower.contains("crate") || lower.contains("cabinet") || lower.contains("storage")
-                    || lower.contains("backpack") || lower.contains("shulker") || lower.contains("strongbox")
-                    || lower.contains("locker") || lower.contains("knapsack") || lower.contains("toolbox")) {
+            if (StorageTilePolicy.isGenericStorageClassName(clsName)) {
                 String name = resolveStorageDisplayName(world, pos, (IInventory) te);
                 return WorldStation.storage(pos, name);
             }
         }
         return null;
+    }
+
+    /**
+     * Pure headless-testable storage TileEntity class-name policy.
+     */
+    public static final class StorageTilePolicy {
+        private StorageTilePolicy() {}
+
+        public static boolean isGenericStorageClassName(String clsName) {
+            if (clsName == null || clsName.isEmpty() || clsName.contains("FramingTable")) return false;
+            String lower = clsName.toLowerCase(java.util.Locale.ROOT);
+            return lower.contains("chest") || lower.contains("barrel") || lower.contains("drawer")
+                    || lower.contains("crate") || lower.contains("cabinet") || lower.contains("storage")
+                    || lower.contains("backpack") || lower.contains("shulker") || lower.contains("strongbox")
+                    || lower.contains("locker") || lower.contains("knapsack") || lower.contains("toolbox")
+                    || lower.contains("compartment") || lower.contains("naturalist")
+                    || lower.contains("apiarist") || lower.contains("arborist") || lower.contains("lepidopterist");
+        }
+    }
+
+    private static boolean isBinnieCompartmentTile(TileEntity te) {
+        if (te == null || !"binnie.core.machines.TileEntityMachine".equals(te.getClass().getName())) {
+            return false;
+        }
+        try {
+            Object machine = te.getClass().getMethod("getMachine").invoke(te);
+            if (machine == null) return false;
+            Object pkg = machine.getClass().getMethod("getPackage").invoke(machine);
+            if (pkg == null) return false;
+            String pkgCls = pkg.getClass().getName();
+            if (pkgCls.startsWith("binnie.core.machines.storage.")) {
+                return true;
+            }
+            Object uid = pkg.getClass().getMethod("getUID").invoke(pkg);
+            return uid != null && String.valueOf(uid).toLowerCase(java.util.Locale.ROOT).contains("compartment");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String resolveBinnieCompartmentDisplayName(World world, BlockPos3 pos, TileEntity te) {
+        try {
+            Object machine = te.getClass().getMethod("getMachine").invoke(te);
+            if (machine != null) {
+                Object pkg = machine.getClass().getMethod("getPackage").invoke(machine);
+                if (pkg != null) {
+                    Object guiName = pkg.getClass().getMethod("getGuiDisplayName").invoke(pkg);
+                    if (guiName instanceof String) {
+                        String s = ((String) guiName).trim();
+                        if (!s.isEmpty() && !looksLikeUnlocalizedKey(s)) {
+                            return s;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return resolveStorageDisplayName(world, pos, te instanceof IInventory ? (IInventory) te : null);
     }
 
     /**
@@ -1264,6 +1322,44 @@ public final class StationRegistry {
         }
     }
 
+    /**
+     * Pure headless-testable water collector / tank station eligibility policy.
+     */
+    public static final class WaterTankPolicy {
+        public static final int MIN_TANK_DY = -8;
+        public static final int MAX_TANK_DY = 12;
+
+        private WaterTankPolicy() {}
+
+        /**
+         * Returns true for tank/collector blocks that fill a held bucket/clay-bucket/cell directly on right-click
+         * without opening a blocking GUI:
+         * <ul>
+         *   <li>{@code Railcraft:machine.alpha} meta 14 (Railcraft Water Tank Siding / 集水器)</li>
+         *   <li>{@code EnderIO:blockReservoir} (EnderIO Reservoir / 蓄水池)</li>
+         *   <li>{@code cookingforblockheads:sink} (Sink / 水槽)</li>
+         * </ul>
+         */
+        public static boolean isDirectBucketFillTankBlock(String registryId, int meta) {
+            if (registryId == null || registryId.isEmpty()) return false;
+            if ("Railcraft:machine.alpha".equals(registryId)) {
+                return meta < 0 || meta == 14;
+            }
+            return "EnderIO:blockReservoir".equals(registryId)
+                    || "cookingforblockheads:sink".equals(registryId);
+        }
+
+        public static boolean isWithinVerticalRange(int blockY, int playerFeetY) {
+            int dy = blockY - playerFeetY;
+            return dy >= MIN_TANK_DY && dy <= MAX_TANK_DY;
+        }
+
+        public static boolean requiresFormedFluidTankCheck(String registryId) {
+            return "Railcraft:machine.alpha".equals(registryId)
+                    || "EnderIO:blockReservoir".equals(registryId);
+        }
+    }
+
     private static boolean isAccessibleWaterTankOrSource(World world, Block block, int x, int y, int z, BlockPos3 feet) {
         if (block == null || block == Blocks.air) return false;
         if (block == Blocks.water && world.getBlockMetadata(x, y, z) == 0) {
@@ -1299,28 +1395,41 @@ public final class StationRegistry {
         }
         String reg = String.valueOf(cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(block));
         // Note: bartworks:BWHeatedWaterPumpBlock opens a GUI on right-click rather than filling held buckets
-        boolean isTank = ("Railcraft:machine.alpha".equals(reg) && world.getBlockMetadata(x, y, z) == 14)
-                || "cookingforblockheads:sink".equals(reg);
-        if (!isTank) return false;
-        if (y < feet.y - 3 || y > feet.y + 3) return false;
-        boolean hasHorizontalSpace = InputOverrideHandler.isPassableStandSpace(world, x + 1, y, z)
+        int meta = world.getBlockMetadata(x, y, z);
+        if (!WaterTankPolicy.isDirectBucketFillTankBlock(reg, meta)) return false;
+        if (!WaterTankPolicy.isWithinVerticalRange(y, feet.y)) return false;
+        boolean hasReachableStand = InputOverrideHandler.isPassableStandSpace(world, x + 1, y, z)
                 || InputOverrideHandler.isPassableStandSpace(world, x - 1, y, z)
                 || InputOverrideHandler.isPassableStandSpace(world, x, y, z + 1)
                 || InputOverrideHandler.isPassableStandSpace(world, x, y, z - 1);
-        if (!hasHorizontalSpace) return false;
-        // Bug #52: Verify Railcraft Water Tank multiblock is actually formed AND has >= 1000 mB water
-        // before registering as WATER_SOURCE so partial or boiler-drained (0 mB) tanks don't shadow
-        // fast crafting recipes (e.g. Cactus Juice -> Water Clay Bucket).
-        if ("Railcraft:machine.alpha".equals(reg)) {
+        if (!hasReachableStand) {
+            // Support Railcraft 3x3x3 Water Tanks / EnderIO Reservoirs placed on plinths, walls, or elevated platforms
+            for (int dx = -3; dx <= 3 && !hasReachableStand; dx++) {
+                for (int dz = -3; dz <= 3 && !hasReachableStand; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    if (dx * dx + dz * dz > 13) continue;
+                    for (int dy = -3; dy <= 2; dy++) {
+                        if (InputOverrideHandler.isStandableTile(world, x + dx, y + dy, z + dz)) {
+                            hasReachableStand = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!hasReachableStand) return false;
+        // Bug #52: Verify Railcraft Water Tank / EnderIO Reservoir multiblock is actually formed AND has >= 1000 mB water
+        // before registering as WATER_SOURCE so partial or boiler-drained (0 mB) tanks don't shadow fast crafting recipes.
+        if (WaterTankPolicy.requiresFormedFluidTankCheck(reg)) {
             TileEntity te = world.getTileEntity(x, y, z);
-            if (!isFormedWaterTankWithFluid(te, 1000)) {
+            if (!isFormedWaterTankWithFluid(world, te, 1000)) {
                 return false;
             }
         }
         return true;
     }
 
-    private static boolean isFormedWaterTankWithFluid(TileEntity te, int minMillibuckets) {
+    private static boolean isFormedWaterTankWithFluid(World world, TileEntity te, int minMillibuckets) {
         if (te == null || te.isInvalid()) return false;
         try {
             // Railcraft TileMultiBlock.isStructureValid()
@@ -1329,12 +1438,18 @@ public final class StationRegistry {
             if (valid instanceof Boolean && !((Boolean) valid)) {
                 return false;
             }
-        } catch (Throwable ignored) {
-            // Non-multiblock tank
-        }
+        } catch (Throwable ignored) {}
+        try {
+            // EnderIO TileReservoir.isMultiblock()
+            java.lang.reflect.Method mMb = te.getClass().getMethod("isMultiblock");
+            Object formed = mMb.invoke(te);
+            if (formed instanceof Boolean && !((Boolean) formed)) {
+                return false;
+            }
+        } catch (Throwable ignored) {}
         if (te instanceof net.minecraftforge.fluids.IFluidHandler) {
             net.minecraftforge.fluids.IFluidHandler fh = (net.minecraftforge.fluids.IFluidHandler) te;
-            // Railcraft TileTankWater drains on horizontal faces (ForgeDirection.NORTH..EAST)
+            // 1. Standard Forge IFluidHandler.getTankInfo (works on EnderIO TileReservoir & server-synced tanks)
             for (net.minecraftforge.common.util.ForgeDirection dir : new net.minecraftforge.common.util.ForgeDirection[]{
                     net.minecraftforge.common.util.ForgeDirection.NORTH,
                     net.minecraftforge.common.util.ForgeDirection.SOUTH,
@@ -1354,9 +1469,72 @@ public final class StationRegistry {
                     }
                 }
             }
+            // 2. Railcraft client sync check: TankManager.readPacketData populates StandardTank.renderData
+            //    (NOT FluidTank.fluid, which stays null on pure clients)!
+            try {
+                java.lang.reflect.Method mGetTank = te.getClass().getMethod("getTank");
+                Object stdTank = mGetTank.invoke(te);
+                if (stdTank != null) {
+                    java.lang.reflect.Field fRender = stdTank.getClass().getField("renderData");
+                    Object renderData = fRender.get(stdTank);
+                    if (renderData != null) {
+                        Object rFluid = renderData.getClass().getField("fluid").get(renderData);
+                        int rAmount = renderData.getClass().getField("amount").getInt(renderData);
+                        if (rFluid instanceof net.minecraftforge.fluids.Fluid && rAmount >= minMillibuckets) {
+                            String fn = ((net.minecraftforge.fluids.Fluid) rFluid).getName();
+                            if ("water".equalsIgnoreCase(fn)) {
+                                return true;
+                            }
+                        }
+                        // Newly-formed standalone TileTankWater passively generates water on server without
+                        // calling sendUpdateToClient(); allow if formed & not hooked to an external fluid drain pipe!
+                        if (rAmount == 0 && te.getClass().getName().endsWith("TileTankWater")
+                                && !hasExternalFluidDrainNeighbor(world, te)) {
+                            return true;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
             return false;
         }
         return true;
+    }
+
+    private static boolean hasExternalFluidDrainNeighbor(World world, TileEntity tankTile) {
+        if (world == null || tankTile == null) return false;
+        try {
+            Object masterObj = tankTile.getClass().getMethod("getMasterBlock").invoke(tankTile);
+            if (!(masterObj instanceof TileEntity)) return false;
+            TileEntity m = (TileEntity) masterObj;
+            // Railcraft 3x3x3 Water Tank master sits at bottom-center (mx, my, mz); check adjacent faces around the 3x3x3 box
+            int mx = m.xCoord, my = m.yCoord, mz = m.zCoord;
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    TileEntity below = world.getTileEntity(mx + dx, my - 1, mz + dz);
+                    if (below instanceof net.minecraftforge.fluids.IFluidHandler
+                            && below.getClass() != tankTile.getClass()) {
+                        return true;
+                    }
+                }
+            }
+            for (int dy = 0; dy <= 1; dy++) {
+                for (int i = -1; i <= 1; i++) {
+                    TileEntity[] sides = {
+                            world.getTileEntity(mx - 2, my + dy, mz + i),
+                            world.getTileEntity(mx + 2, my + dy, mz + i),
+                            world.getTileEntity(mx + i, my + dy, mz - 2),
+                            world.getTileEntity(mx + i, my + dy, mz + 2)
+                    };
+                    for (TileEntity s : sides) {
+                        if (s instanceof net.minecraftforge.fluids.IFluidHandler
+                                && s.getClass() != tankTile.getClass()) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     /** Refreshes a single client-synced storage container (e.g. Storage Drawer after withdrawal). */
@@ -1607,6 +1785,40 @@ public final class StationRegistry {
     }
 
     /**
+     * Pure headless-testable Double Chest canonicalization policy preventing HoloInventory from
+     * double-counting 54-slot {@code InventoryLargeChest} snapshots across both adjacent halves.
+     */
+    public static final class DoubleChestPolicy {
+        private DoubleChestPolicy() {}
+
+        public static boolean isCanonicalHalf(BlockPos3 self, BlockPos3 pairedNeighbor) {
+            if (self == null || pairedNeighbor == null) return true;
+            if (self.x != pairedNeighbor.x) {
+                return self.x < pairedNeighbor.x;
+            }
+            if (self.z != pairedNeighbor.z) {
+                return self.z < pairedNeighbor.z;
+            }
+            return self.y <= pairedNeighbor.y;
+        }
+    }
+
+    private static BlockPos3 findPairedDoubleChestPos(World world, BlockPos3 pos) {
+        if (world == null || pos == null) return null;
+        TileEntity selfTe = world.getTileEntity(pos.x, pos.y, pos.z);
+        if (!(selfTe instanceof net.minecraft.tileentity.TileEntityChest)) return null;
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (int[] d : dirs) {
+            BlockPos3 nb = new BlockPos3(pos.x + d[0], pos.y, pos.z + d[1]);
+            TileEntity nbTe = world.getTileEntity(nb.x, nb.y, nb.z);
+            if (nbTe != null && nbTe.getClass() == selfTe.getClass()) {
+                return nb;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Passively imports chests already synced to the client by GTNH's HoloInventory mod (zero chest opening).
      */
     private void importHoloInventoryCache(int dim) {
@@ -1647,9 +1859,34 @@ public final class StationRegistry {
                 if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
                     continue;
                 }
-                storageContents.put(pos, counts);
-                storageFreeSlots.put(pos, freeSlots);
-                storageLastUpdatedMs.put(pos, nowMs);
+                // Deduplicate 54-slot Vanilla/Modded Double Chests: HoloInventory sends all 54 slots under BOTH coordinates!
+                BlockPos3 primaryPos = pos;
+                BlockPos3 secondaryPos = null;
+                if (stacks.length > 27 && world != null) {
+                    BlockPos3 paired = findPairedDoubleChestPos(world, pos);
+                    if (paired != null) {
+                        WorldStation pairedWs = stations.get(paired);
+                        if (pairedWs != null && pairedWs.type == StationType.STORAGE
+                                && !PassiveBlacklistStore.get().isBlacklisted(paired)
+                                && !com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(paired)) {
+                            if (DoubleChestPolicy.isCanonicalHalf(pos, paired)) {
+                                primaryPos = pos;
+                                secondaryPos = paired;
+                            } else {
+                                primaryPos = paired;
+                                secondaryPos = pos;
+                            }
+                        }
+                    }
+                }
+                storageContents.put(primaryPos, counts);
+                storageFreeSlots.put(primaryPos, freeSlots);
+                storageLastUpdatedMs.put(primaryPos, nowMs);
+                if (secondaryPos != null) {
+                    storageContents.put(secondaryPos, new LinkedHashMap<>());
+                    storageFreeSlots.put(secondaryPos, freeSlots);
+                    storageLastUpdatedMs.put(secondaryPos, nowMs);
+                }
                 cacheDirty = true;
             }
         } catch (Throwable ignored) {}
@@ -2379,6 +2616,16 @@ public final class StationRegistry {
             }
         }
         return total;
+    }
+
+    /**
+     * Returns cached count in {@code pos} OR its adjacent paired Double Chest half (when {@code pos} was deduplicated to {@code {}}).
+     */
+    public int getEffectiveStoredCountInOrPairedChest(World world, BlockPos3 pos, ItemKey wanted) {
+        int direct = getStoredCountIn(pos, wanted);
+        if (direct > 0 || world == null || pos == null) return direct;
+        BlockPos3 paired = findPairedDoubleChestPos(world, pos);
+        return paired != null ? getStoredCountIn(paired, wanted) : 0;
     }
 
     public List<WorldStation> getStationsOfType(StationType type) {
