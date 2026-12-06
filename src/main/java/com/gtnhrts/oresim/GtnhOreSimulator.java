@@ -24,6 +24,8 @@ import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.util.StatCollector;
 import net.minecraft.world.World;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 import net.minecraftforge.fluids.Fluid;
 
 import java.util.ArrayList;
@@ -32,6 +34,8 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -293,9 +297,7 @@ public final class GtnhOreSimulator {
         }
 
         int maxPlacementAttempts = Math.max(1, Math.min(4, GTValues.oreveinMaxPlacementAttempts));
-        boolean centerLoaded = world != null
-                && world.getChunkProvider() != null
-                && world.getChunkProvider().chunkExists(oreseedX, oreseedZ);
+        boolean centerLoaded = loadedChunk(world, oreseedX, oreseedZ) != null;
 
         VeinRoll firstRoll = null;
         for (int attempt = 0; attempt < maxPlacementAttempts; attempt++) {
@@ -310,7 +312,35 @@ public final class GtnhOreSimulator {
                 return roll;
             }
         }
-        return firstRoll;
+        // 已加载的整片高度带都是空气时，不能再把失败的首次尝试列为候选。
+        return firstRoll != null && knownEmptyBand(world, firstRoll) ? null : firstRoll;
+    }
+
+    private static Chunk loadedChunk(World world, int cx, int cz) {
+        if (world == null || world.getChunkProvider() == null || !world.getChunkProvider().chunkExists(cx, cz)) return null;
+        Chunk chunk = world.getChunkFromChunkCoords(cx, cz);
+        // 1.7.10 客户端对未到达的区块也返回 chunkExists=true，并提供一个空占位区块。
+        return chunk != null && chunk.isChunkLoaded && !chunk.isEmpty() ? chunk : null;
+    }
+
+    public static boolean isSurveyChunkLoaded(World world, int blockX, int blockZ) {
+        return loadedChunk(world, blockX >> 4, blockZ >> 4) != null;
+    }
+
+    private static boolean knownEmptyBand(World world, VeinRoll roll) {
+        int low = Math.max(0, roll.veinMinY - 1) >> 4;
+        int high = Math.min(255, roll.veinMinY + 7) >> 4;
+        for (int cx = roll.veinWestX >> 4; cx <= (roll.veinEastX - 1) >> 4; cx++) {
+            for (int cz = roll.veinNorthZ >> 4; cz <= (roll.veinSouthZ - 1) >> 4; cz++) {
+                Chunk chunk = loadedChunk(world, cx, cz);
+                if (chunk == null) return false;
+                ExtendedBlockStorage[] sections = chunk.getBlockStorageArray();
+                for (int y = low; y <= high && y < sections.length; y++) {
+                    if (sections[y] != null && !sections[y].isEmpty()) return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -454,11 +484,29 @@ public final class GtnhOreSimulator {
                                                           double playerX, double playerZ,
                                                           int radiusChunks, String query,
                                                           int maxResults, World world) {
+        String qLower = query != null ? query.trim().toLowerCase(java.util.Locale.ROOT) : "";
+        return searchVeins(worldSeed, dimId, dimName, playerX, playerZ, radiusChunks, maxResults, world,
+                roll -> roll.vein.matchesQuery(qLower));
+    }
+
+    public static List<VeinSearchResult> findNextMatchingVein(long worldSeed, int dimId, String dimName,
+            double playerX, double playerZ, int radiusChunks, VeinDef selected, Set<Long> exhausted, World world) {
+        return searchVeins(worldSeed, dimId, dimName, playerX, playerZ, radiusChunks, 1, world,
+                continuationFilter(selected, exhausted));
+    }
+
+    static Predicate<VeinRoll> continuationFilter(VeinDef selected, Set<Long> exhausted) {
+        return roll -> (selected == roll.vein || (!selected.internalName.isEmpty()
+                && selected.internalName.equals(roll.vein.internalName)))
+                && !exhausted.contains(GtnhOreSimMath.packChunkPos(roll.oreseedX, roll.oreseedZ));
+    }
+
+    private static List<VeinSearchResult> searchVeins(long worldSeed, int dimId, String dimName,
+            double playerX, double playerZ, int radiusChunks, int maxResults, World world, Predicate<VeinRoll> accepts) {
         DimensionVeinPool pool = getDimensionPool(world, dimName);
         if (pool.veins.isEmpty() || pool.totalWeight <= 0) {
             return Collections.emptyList();
         }
-        String qLower = query != null ? query.trim().toLowerCase() : "";
         OregenMode mode = getActiveOregenMode();
 
         int centerCx = ((int) Math.floor(playerX)) >> 4;
@@ -470,7 +518,7 @@ public final class GtnhOreSimulator {
                 if (!GtnhOreSimMath.isOreChunk(cx, cz, mode)) continue;
                 VeinRoll roll = predictVeinAtOreChunk(worldSeed, dimId, dimName, cx, cz, world);
                 if (roll == null) continue;
-                if (!roll.vein.matchesQuery(qLower)) continue;
+                if (!accepts.test(roll)) continue;
                 double dx = roll.centerBlockX() - playerX;
                 double dz = roll.centerBlockZ() - playerZ;
                 double dist = Math.sqrt(dx * dx + dz * dz);

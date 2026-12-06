@@ -460,7 +460,7 @@ public final class BaritoneOreMiner {
 
     private volatile State state = State.IDLE;
     private VeinRoll activeVein;
-    private String searchQuery = "";
+    private GtnhOreSimMath.VeinDef selectedVeinType;
     private final Set<Long> exhaustedVeinCenters = new HashSet<>();
 
     private BlockPos3 miningTarget;
@@ -539,7 +539,7 @@ public final class BaritoneOreMiner {
     }
 
     /** 针对指定的预测 GTNH 矿脉启动种子导引式自动挖矿。 */
-    public boolean startMiningVein(VeinRoll vein, String fallbackQuery) {
+    public boolean startMiningVein(VeinRoll vein, String ignoredSearchQuery) {
         if (vein == null || vein.vein == null) return false;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
@@ -550,7 +550,7 @@ public final class BaritoneOreMiner {
         swim = null;
         miningDimension = mc.theWorld.provider.dimensionId;
         layers = null;
-        this.searchQuery = fallbackQuery != null ? fallbackQuery : vein.vein.internalName;
+        selectedVeinType = vein.vein;
         this.exhaustedVeinCenters.clear();
         obscuredStands.clear();
         this.miningTarget = null;
@@ -585,6 +585,7 @@ public final class BaritoneOreMiner {
         remainingAreas.clear();
         survey = null;
         activeVein = null;
+        selectedVeinType = null;
         miningTarget = null;
         dropTarget = null;
         pickupItem = null;
@@ -745,7 +746,7 @@ public final class BaritoneOreMiner {
         }
         statusText = RtsI18n.zhEn("正在确认成片的普通矿石", "Checking for clustered regular ore");
         if (!survey.scan(1024, (x,y,z) -> {
-            if (world.blockExists(x,y,z)) return isRegularVeinOre(world,x,y,z);
+            if (GtnhOreSimulator.isSurveyChunkLoaded(world,x,z)) return isRegularVeinOre(world,x,y,z);
             if (survey.missing == null) survey.missing = new BlockPos3(x,y,z);
             return false;
         })) return;
@@ -1236,17 +1237,15 @@ public final class BaritoneOreMiner {
     }
 
     private boolean advanceToNextVein(Minecraft mc) {
-        if (!manager.hasSeed() || mc.theWorld == null || mc.thePlayer == null) return false;
+        if (selectedVeinType == null || !manager.hasSeed() || mc.theWorld == null || mc.thePlayer == null) return false;
         int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
         String dimName = GtnhOreSimulator.getDimensionName(mc.theWorld);
-        List<VeinSearchResult> results = GtnhOreSimulator.findNearestVeins(
+        List<VeinSearchResult> results = GtnhOreSimulator.findNextMatchingVein(
                 manager.getActiveSeed(), dimId, dimName,
                 mc.thePlayer.posX, mc.thePlayer.posZ,
-                64, searchQuery, 24, mc.theWorld);
+                64, selectedVeinType, exhaustedVeinCenters, mc.theWorld);
 
         for (VeinSearchResult r : results) {
-            long key = GtnhOreSimMath.packChunkPos(r.roll.oreseedX, r.roll.oreseedZ);
-            if (exhaustedVeinCenters.contains(key)) continue;
             activeVein = r.roll;
             resetApproach();
             layers = null;

@@ -620,6 +620,21 @@ public class GtnhOreSimAndCrackerTest {
         assertEquals(com.gtnhrts.recipe.RecipeStep.Kind.TIC_TOOL_ASSEMBLY, plan.stages.get(2).recipe.kind);
     }
 
+    @Test
+    void continuationUsesTheSelectedVeinIdentityEvenWhenTheListWasUnfiltered() {
+        List<VeinDef> types = createSyntheticPool();
+        VeinDef tin = types.get(0);
+        VeinDef iron = types.get(1);
+        VeinRoll unrelated = new VeinRoll(1,1,0,1,1,iron,40,0,16,0,16,1);
+        VeinRoll visited = new VeinRoll(2,1,0,1,1,tin,40,0,16,0,16,1);
+        VeinRoll fresh = new VeinRoll(3,1,0,1,1,createSyntheticPool().get(0),40,0,16,0,16,1);
+        var accepts = GtnhOreSimulator.continuationFilter(tin, java.util.Set.of(GtnhOreSimMath.packChunkPos(2,1)));
+        assertTrue(iron.matchesQuery(""));
+        assertFalse(accepts.test(unrelated));
+        assertFalse(accepts.test(visited));
+        assertTrue(accepts.test(fresh));
+    }
+
     private static List<VeinDef> createSyntheticPool() {
         return Arrays.asList(
                 new VeinDef("ore.mix.tin", "Tin Vein", 40, 120, 50, 5, 24,
