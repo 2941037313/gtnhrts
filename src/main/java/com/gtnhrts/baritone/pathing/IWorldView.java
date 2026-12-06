@@ -7,6 +7,14 @@ package com.gtnhrts.baritone.pathing;
 public interface IWorldView {
     boolean isLoaded(int x, int z);
 
+    default boolean isBottomSlab(int x, int y, int z) {
+        return false;
+    }
+
+    default boolean isSoulSand(int x, int y, int z) { return false; }
+    default boolean isStillWater(int x, int y, int z) { return isWater(x, y, z); }
+    default boolean canPlaceAgainst(int x, int y, int z) { return canWalkOn(x, y, z); }
+
     /** 若玩家可站立在该方块顶部（实心方块、半砖、楼梯等），返回 true。 */
     boolean canWalkOn(int x, int y, int z);
 
@@ -27,6 +35,8 @@ public interface IWorldView {
 
     /** 若该方块是可能砸落到玩家身上的重力方块（沙子、沙砾），返回 true。 */
     boolean isFallingBlock(int x, int y, int z);
+
+    default boolean permitsPathBreakAtHeight(int y) { return true; }
 
     /**
      * 使用最佳可用工具挖掘该方块所需的 tick 数；若不可破坏、禁止挖掘或紧邻液体，则返回 {@link ActionCosts#COST_INF}。

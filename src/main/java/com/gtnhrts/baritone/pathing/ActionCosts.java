@@ -30,7 +30,7 @@ public final class ActionCosts {
         return costs;
     }
 
-    private static double distanceToTicks(double distance) {
+    static double distanceToTicks(double distance) {
         if (distance <= 0) return 0;
         double tmp = distance;
         int tickCount = 0;

@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.RtsConfig;
 import com.gtnhrts.api.ui.BeesUiApi;
 import com.gtnhrts.api.ui.CropsUiApi;
 import com.gtnhrts.api.ui.DemolitionUiApi;
@@ -1210,8 +1211,14 @@ final class LiquidCommanderPages {
                         : Collections.<GtnhOreSimulator.VeinSearchResult>emptyList();
             }
             List<GtnhOreSimulator.VeinSearchResult> veins = cachedOreVeins;
-            int listY = by + 40;
-            int listH = Math.max(60, bh - 42);
+            int switchY = by + 40;
+            fReg.draw(RtsI18n.zhEn("背包满时继续采矿", "Keep mining when inventory is full"), x + 8, switchY + 2, pal.ink);
+            ui.drawSwitch("miner_continue_when_full", x + w - 52, switchY, RtsConfig.continueMiningWhenFull, () -> {
+                RtsConfig.continueMiningWhenFull = !RtsConfig.continueMiningWhenFull;
+                RtsConfig.save();
+            });
+            int listY = switchY + 30;
+            int listH = Math.max(42, bh - 72);
             int rowStep = 42;
             int vis = Math.max(1, listH / rowStep);
             int vScroll = ui.registerScrollRegion("oresim_veins", x, listY, w, listH, veins.size(), vis);

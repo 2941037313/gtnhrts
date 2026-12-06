@@ -13,6 +13,9 @@ public interface MixinPlayerControllerMP {
     @Accessor("isHittingBlock")
     void gtnhrts$setIsHittingBlock(boolean value);
 
+    @Accessor("curBlockDamageMP")
+    float gtnhrts$getBlockDamage();
+
     @Accessor("currentBlockY")
     int gtnhrts$getCurrentBlockY();
 

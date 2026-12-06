@@ -26,6 +26,7 @@ import java.util.List;
  * 以及矿脉中心光柱、地下油气田柱状指示器和当前 Baritone 挖矿目标高亮框。
  */
 public final class OreSimOverlayRenderer {
+    private static final int MINING_RADIUS = 4;
     private static final int MAX_BLOCK_BOXES_PER_FRAME = 2500;
 
     @SubscribeEvent
@@ -53,6 +54,12 @@ public final class OreSimOverlayRenderer {
         int pcx = ((int) Math.floor(view.posX)) >> 4;
         int pcz = ((int) Math.floor(view.posZ)) >> 4;
 
+        BlockPos3 focus = miner.getOverlayFocus();
+        if (focus != null) {
+            pcx = focus.x >> 4;
+            pcz = focus.z >> 4;
+            chunkRadius = 1;
+        }
         String activeMinerVein = (miner.isActive() && miner.getActiveVein() != null)
                 ? miner.getActiveVein().vein.internalName : null;
 
@@ -98,7 +105,7 @@ public final class OreSimOverlayRenderer {
                             }
                             for (int i = 0, n = ores.size(); i < n && fillCount < MAX_BLOCK_BOXES_PER_FRAME; i++) {
                                 PredictedOre po = ores.get(i);
-                                if (!shouldHighlightVein(po.veinName, activeMinerVein)) continue;
+                                if (!shouldDrawOre(po, focus, activeMinerVein)) continue;
                                 if (tracker.isResolved(dimId, po.packPos())) continue;
                                 double dx = po.x + 0.5 - camX;
                                 double dy = po.y + 0.5 - camY;
@@ -135,7 +142,7 @@ public final class OreSimOverlayRenderer {
                         }
                         for (int i = 0, n = ores.size(); i < n && drawn < MAX_BLOCK_BOXES_PER_FRAME; i++) {
                             PredictedOre po = ores.get(i);
-                            if (!shouldHighlightVein(po.veinName, activeMinerVein)) continue;
+                            if (!shouldDrawOre(po, focus, activeMinerVein)) continue;
                             if (tracker.isResolved(dimId, po.packPos())) continue;
                             double dx = po.x + 0.5 - camX;
                             double dy = po.y + 0.5 - camY;
@@ -153,11 +160,11 @@ public final class OreSimOverlayRenderer {
             }
 
             // 2. 矿脉整体包围盒与中心信标光柱（VEINS 模式或开启 showVeinCenters 时）
-            if (style == EspStyle.VEINS || OreSimConfig.showVeinCenters) {
+            if (!miner.isActive() && (style == EspStyle.VEINS || OreSimConfig.showVeinCenters)) {
                 List<VeinRoll> veins = mgr.getNearbyVeinsSnapshot();
                 for (int i = 0, n = veins.size(); i < n; i++) {
                     VeinRoll roll = veins.get(i);
-                    if (!shouldHighlightVein(roll.vein.internalName, activeMinerVein)) continue;
+                    if (!OreSimConfig.isVeinEspEnabled(roll.vein.internalName)) continue;
                     int col = roll.vein.primaryColor;
                     if (style == EspStyle.VEINS
                             && frustum.isBoxInFrustum(roll.veinWestX, roll.veinMinY - 1, roll.veinNorthZ,
@@ -181,7 +188,7 @@ public final class OreSimOverlayRenderer {
             }
 
             // 3. 地下石油/天然气储层峰值柱状标示
-            if (OreSimConfig.showFluidFields) {
+            if (!miner.isActive() && OreSimConfig.showFluidFields) {
                 List<PredictedOilField> oils = mgr.getNearbyOilFieldsSnapshot();
                 double pillarMaxY = Math.min(180.0D, camY + 24.0D);
                 for (int i = 0, n = oils.size(); i < n; i++) {
@@ -200,6 +207,7 @@ public final class OreSimOverlayRenderer {
 
         // 4. 当前活跃 Baritone 挖矿目标高亮框（亮金色描边）
         BlockPos3 mineTarget = miner.getMiningTarget();
+        if (mineTarget == null && miner.getState() == BaritoneOreMiner.State.PATHING_TO_ORE) mineTarget = focus;
         if (mineTarget != null
                 && frustum.isBoxInFrustum(mineTarget.x - 0.02D, mineTarget.y - 0.02D, mineTarget.z - 0.02D,
                         mineTarget.x + 1.02D, mineTarget.y + 1.02D, mineTarget.z + 1.02D)) {
@@ -215,11 +223,10 @@ public final class OreSimOverlayRenderer {
         GL11.glPopAttrib();
     }
 
-    private static boolean shouldHighlightVein(String veinInternalName, String activeMinerVein) {
-        if (activeMinerVein != null && activeMinerVein.equals(veinInternalName)) {
-            return true;
-        }
-        return OreSimConfig.isVeinEspEnabled(veinInternalName);
+    private static boolean shouldDrawOre(PredictedOre ore, BlockPos3 focus, String activeMinerVein) {
+        if (focus == null) return OreSimConfig.isVeinEspEnabled(ore.veinName);
+        int dx = ore.x - focus.x, dy = ore.y - focus.y, dz = ore.z - focus.z;
+        return activeMinerVein != null && activeMinerVein.equals(ore.veinName) && dx * dx + dy * dy + dz * dz <= MINING_RADIUS * MINING_RADIUS;
     }
 
     private static void setColor(Tessellator t, int rgb, float alpha) {

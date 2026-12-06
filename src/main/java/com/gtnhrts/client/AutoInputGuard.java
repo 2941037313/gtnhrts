@@ -35,11 +35,14 @@ public final class AutoInputGuard {
     public static volatile boolean watchLocked = false;
 
     private static final class LockedMouseHelper extends MouseHelper {
-        volatile boolean locked;
+        private boolean locked() {
+            Minecraft mc = Minecraft.getMinecraft();
+            return watchLocked || (mc != null && mc.theWorld != null && mc.currentScreen == null && locksWorldLook());
+        }
 
         @Override
         public void grabMouseCursor() {
-            if (watchLocked || locked) {
+            if (locked()) {
                 if (Mouse.isCreated() && Mouse.isGrabbed()) {
                     Mouse.setGrabbed(false);
                 }
@@ -52,7 +55,7 @@ public final class AutoInputGuard {
 
         @Override
         public void ungrabMouseCursor() {
-            if (watchLocked || locked) {
+            if (locked()) {
                 // 关键：严禁调用 super.ungrabMouseCursor()，因为该方法会调用 Mouse.setCursorPosition(w/2, h/2)，
                 // 导致每次自动打开箱子或机器 GUI 时强行把用户的系统鼠标指针拽回屏幕正中央！
                 if (Mouse.isCreated() && Mouse.isGrabbed()) {
@@ -67,7 +70,7 @@ public final class AutoInputGuard {
 
         @Override
         public void mouseXYChange() {
-            if (watchLocked || locked) {
+            if (locked()) {
                 // 清空 LWJGL 硬件鼠标位移增量，但不触碰系统鼠标指针位置
                 if (Mouse.isCreated()) {
                     Mouse.getDX();
@@ -108,6 +111,11 @@ public final class AutoInputGuard {
         }
     }
 
+    private static boolean locksWorldLook() {
+        return ScreenLockPolicy.locksWorldLook(TaskManager.get().isAutoControlActive(),
+                com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive());
+    }
+
     public static boolean isMouseLocked(Minecraft mc) {
         if (watchLocked) {
             return mc == null || mc.currentScreen == null;
@@ -115,7 +123,7 @@ public final class AutoInputGuard {
         if (!TaskManager.get().isAutoControlActive()) return false;
         if (mc == null) return false;
         GuiScreen screen = mc.currentScreen;
-        return screen == null || !isUserInteractiveGui(mc, screen);
+        return screen == null ? locksWorldLook() : !isUserInteractiveGui(mc, screen);
     }
 
     /** 纯 Java、支持无头单元测试的界面交互性与输入守卫策略（零 Minecraft/LWJGL 类引用）。 */
@@ -158,6 +166,10 @@ public final class AutoInputGuard {
         }
 
         private ScreenLockPolicy() {}
+
+        public static boolean locksWorldLook(boolean automaticControl, boolean mining) {
+            return automaticControl && !mining;
+        }
 
         public static boolean isScreenInteractive(boolean quantityOverlayOpen,
                                                   boolean isContainer,
@@ -352,8 +364,12 @@ public final class AutoInputGuard {
         if (mc.mouseHelper != lockedMouseHelper) {
             mc.mouseHelper = lockedMouseHelper;
         }
-        // 只要处于旁观锁定（watchLocked）或自动化世界内控制激活状态，即锁定视角旋转与鼠标捕获
-        lockedMouseHelper.locked = watchLocked || (TaskManager.get().isAutoControlActive() && mc.currentScreen == null);
+        // GUI 关闭时旧控制器可能已经释放了光标。只在游戏本来拥有焦点时恢复鼠标采样。
+        if (!watchLocked && mc.currentScreen == null && mc.inGameHasFocus && mc.theWorld != null
+                && com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive()
+                && org.lwjgl.opengl.Display.isActive() && Mouse.isCreated() && !Mouse.isGrabbed()) {
+            lockedMouseHelper.grabMouseCursor();
+        }
     }
 
     private static boolean isPhysicalKeyDown(int keyCode) {
@@ -517,7 +533,9 @@ public final class AutoInputGuard {
     public void onWorldMouse(MouseEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
         boolean inWorld = (mc == null || mc.currentScreen == null);
-        if (inWorld && (watchLocked || TaskManager.get().isAutoControlActive())) {
+        boolean guardedClick = mc != null && mc.inGameHasFocus && event.button >= 0
+                && TaskManager.get().isAutoControlActive();
+        if (inWorld && (watchLocked || locksWorldLook() || guardedClick)) {
             event.setCanceled(true);
         }
     }

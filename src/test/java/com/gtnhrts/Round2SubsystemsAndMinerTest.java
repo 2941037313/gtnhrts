@@ -55,6 +55,24 @@ class Round2SubsystemsAndMinerTest {
     // ==================== 1. BaritoneOreMiner：深埋矿石紧邻目标判定与局部性评分 ====================
 
     @Test
+    void miningGoalChangesApproachAfterLineOfSightFailure() {
+        BlockPos3 ore = new BlockPos3(8, 30, 8);
+        BlockPos3 blocked = ore.offset(1, 0, 0);
+        BlockPos3 clear = ore.offset(-1, 0, 0);
+        java.util.Set<BlockPos3> excluded = new java.util.HashSet<>();
+        excluded.add(blocked);
+        Goal firstRetry = new GoalMineOre(ore.x, ore.y, ore.z, true, excluded);
+        assertFalse(firstRetry.isInGoal(blocked));
+        assertTrue(firstRetry.isInGoal(clear));
+        excluded.add(clear);
+        Goal secondRetry = new GoalMineOre(ore.x, ore.y, ore.z, true, excluded);
+        assertTrue(firstRetry.isInGoal(clear));
+        assertFalse(secondRetry.isInGoal(clear));
+        assertNotEquals(firstRetry, secondRetry);
+        assertTrue(secondRetry.isInGoal(ore.offset(0, 0, -1)));
+    }
+
+    @Test
     void buriedOreTightGoalNeverStopsBehindStoneWallAndTunnelsAdjacent() {
         BlockPos3 ore = new BlockPos3(5, 30, 0);
         Goal goal = MinerScoringPolicy.createTightMineGoal(ore);
@@ -68,7 +86,15 @@ class Round2SubsystemsAndMinerTest {
         // 能够直接露出矿石表面的合法正交四邻及上下垂直站位
         assertTrue(goal.isInGoal(4, 30, 0), "Cardinal west at same Y exposes west face");
         assertTrue(goal.isInGoal(4, 29, 0), "Cardinal west at dy=-1 exposes west face to player head");
-        assertTrue(goal.isInGoal(4, 31, 0), "Cardinal west at dy=+1");
+        // 地板侧下方的八格都可能完全埋在石头里，此时必须继续向可挖面寻路。
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx != 0 || dz != 0) assertFalse(goal.isInGoal(ore.x + dx, ore.y + 1, ore.z + dz));
+            }
+        }
+        Goal unsafeBelow = new GoalMineOre(ore.x, ore.y, ore.z, false);
+        assertFalse(unsafeBelow.isInGoal(ore.x, ore.y + 1, ore.z));
+        assertTrue(unsafeBelow.isInGoal(ore.x - 1, ore.y, ore.z));
         assertTrue(goal.isInGoal(5, 28, 0), "Directly beneath (dy=-2) exposes bottom face above player head");
         assertTrue(goal.isInGoal(5, 31, 0), "Directly above (dy=+1) exposes top face underfoot");
 

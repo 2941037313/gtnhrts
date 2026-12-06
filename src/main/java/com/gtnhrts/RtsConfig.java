@@ -17,6 +17,7 @@ public final class RtsConfig {
     public static boolean allowPathBreakBlocks = false;
     public static boolean allowPathPlaceBlocks = false;
     public static boolean allowSprint = true;
+    public static boolean continueMiningWhenFull = false;
     public static boolean freeLook = false;
     public static boolean showHud = true;
     public static boolean renderPath = true;
@@ -93,6 +94,8 @@ public final class RtsConfig {
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
             allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", "baritone", false,
                     "Whether base-navigation pathing may place scaffold blocks.");
+            continueMiningWhenFull = cfg.getBoolean("continueMiningWhenFull", "mining", false,
+                    "Keep mining when the inventory is full and leave items without space on the ground.");
             allowSprint = cfg.getBoolean("allowSprint", "baritone", true,
                     "Whether Baritone may sprint while walking between stations.");
             freeLook = cfg.getBoolean("freeLook", "baritone", false,
@@ -181,6 +184,7 @@ public final class RtsConfig {
             cfg.get("baritone", "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get("baritone", "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
             cfg.get("baritone", "allowSprint", true).set(allowSprint);
+            cfg.get("mining", "continueMiningWhenFull", false).set(continueMiningWhenFull);
             cfg.get("baritone", "freeLook", false).set(freeLook);
             cfg.get("ui", "showHud", true).set(showHud);
             cfg.get("ui", "renderPath", true).set(renderPath);

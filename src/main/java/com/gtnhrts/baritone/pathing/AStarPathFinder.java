@@ -49,6 +49,12 @@ public final class AStarPathFinder {
     }
 
     public Optional<PathResult> calculate(long primaryTimeoutMs, long failureTimeoutMs) {
+        return calculate(primaryTimeoutMs, failureTimeoutMs, Collections.emptyMap());
+    }
+
+    /** 按有方向的路段加价，仅影响本次搜索；同一方块仍可从其他方向进入。 */
+    public Optional<PathResult> calculate(long primaryTimeoutMs, long failureTimeoutMs,
+                                          Map<Long, Map<Long, Double>> blockedStepCosts) {
         long startTime = System.currentTimeMillis();
         if (goal.isInGoal(startX, startY, startZ)) {
             return Optional.of(new PathResult(
@@ -100,6 +106,8 @@ public final class AStarPathFinder {
                 return Optional.of(buildPath(current, true, numNodes, System.currentTimeMillis() - startTime));
             }
 
+            Map<Long, Double> outgoingCosts = blockedStepCosts.isEmpty() ? null
+                    : blockedStepCosts.get(packNodeKey(current.x, current.y, current.z));
             for (MoveType move : allMoves) {
                 int nx = current.x + move.dx;
                 int ny = current.y + move.dy;
@@ -114,11 +122,13 @@ public final class AStarPathFinder {
 
                 move.evaluate(world, current.x, current.y, current.z, res);
                 double actionCost = res.cost;
-                if (actionCost >= ActionCosts.COST_INF || actionCost <= 0.0 || Double.isNaN(actionCost)) {
+                if (actionCost >= ActionCosts.COST_INF || actionCost <= 0.0 || Double.isNaN(actionCost)
+                        || !goal.allowsStep(current.y, res.y)) {
                     continue;
                 }
 
                 long hash = packNodeKey(res.x, res.y, res.z);
+                if (outgoingCosts != null) actionCost += outgoingCosts.getOrDefault(hash, 0.0);
                 PathNode neighbor = getOrCreate(map, res.x, res.y, res.z, hash);
                 double tentativeCost = current.cost + actionCost;
                 if (neighbor.cost - tentativeCost > MIN_IMPROVEMENT) {

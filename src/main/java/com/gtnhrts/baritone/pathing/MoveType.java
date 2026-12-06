@@ -77,13 +77,13 @@ public enum MoveType {
             case ASCEND_SOUTH:
             case ASCEND_EAST:
             case ASCEND_WEST:
-                evalAscend(world, x, y, z, dx, dz, out);
+                StairMovement.ascendCost(world, x, y, z, dx, dz, out);
                 break;
             case DESCEND_NORTH:
             case DESCEND_SOUTH:
             case DESCEND_EAST:
             case DESCEND_WEST:
-                evalDescendOrFall(world, x, y, z, dx, dz, out);
+                StairMovement.descendCost(world, x, y, z, dx, dz, out);
                 break;
             case PILLAR_UP:
                 evalPillarUp(world, x, y, z, out);
@@ -130,9 +130,10 @@ public enum MoveType {
         int nz = z + dz;
         if (!world.isLoaded(nx, nz)) return;
 
-        double breakHead = clearCost(world, nx, y + 1, nz);
+        // 从相邻列先开头部，再开脚部。落到头部的沙砾计入一次开路成本。
+        double breakHead = StairMovement.mining(world, nx, y + 1, nz, true);
         if (breakHead >= ActionCosts.COST_INF) return;
-        double breakFeet = clearCost(world, nx, y, nz);
+        double breakFeet = StairMovement.mining(world, nx, y, nz, false);
         if (breakFeet >= ActionCosts.COST_INF) return;
 
         double speedDiv = Math.max(0.5D, world.movementSpeedMultiplier());
@@ -214,118 +215,6 @@ public enum MoveType {
         out.y = y;
         out.z = nz;
         out.cost = step * ActionCosts.SQRT_2 + farmlandPenalty;
-    }
-
-    private static void evalAscend(IWorldView world, int x, int y, int z, int dx, int dz, MoveResult out) {
-        int nx = x + dx;
-        int ny = y + 1;
-        int nz = z + dz;
-        if (ny >= 255 || !world.isLoaded(nx, nz)) return;
-
-        // 防踩踏保护：绝不从陆地跳上耕地（但允许从水坑中游出爬上岸）
-        if (world.isFarmland(nx, y, nz) && !world.isWater(x, y, z)) return;
-
-        // 当前脚下必须有支撑方块，或正处于游泳/攀爬状态
-        if (!world.canWalkOn(x, y - 1, z) && !world.isWater(x, y, z) && !world.isClimbable(x, y, z)) {
-            return;
-        }
-
-        // 起跳前当前位置头顶必须有足够净空
-        double clearAbove = clearCost(world, x, y + 2, z);
-        if (clearAbove >= ActionCosts.COST_INF) return;
-        double clearDestFeet = clearCost(world, nx, ny, nz);
-        if (clearDestFeet >= ActionCosts.COST_INF) return;
-        double clearDestHead = clearCost(world, nx, ny + 1, nz);
-        if (clearDestHead >= ActionCosts.COST_INF) return;
-
-        double placeCost = 0.0;
-        if (!world.canWalkOn(nx, y, nz)) {
-            if (world.allowPlace() && world.canPlaceAt(nx, y, nz) && !world.isDangerous(nx, y, nz)) {
-                placeCost = world.placeBlockPenalty();
-            } else {
-                return;
-            }
-        } else if (world.isDangerous(nx, y, nz)) {
-            return;
-        }
-
-        double jumpCost = world.hasStepAssist() ? 0.5D : ActionCosts.JUMP_ONE_BLOCK_COST;
-        double walkCost = ActionCosts.WALK_ONE_BLOCK_COST / Math.max(0.5D, world.movementSpeedMultiplier());
-        out.x = nx;
-        out.y = ny;
-        out.z = nz;
-        out.cost = walkCost + jumpCost
-                + clearAbove + clearDestFeet + clearDestHead + placeCost;
-    }
-
-    private static void evalDescendOrFall(IWorldView world, int x, int y, int z, int dx, int dz, MoveResult out) {
-        int nx = x + dx;
-        int nz = z + dz;
-        if (y <= 1 || !world.isLoaded(nx, nz)) return;
-
-        // 当前高度 Y 与 Y+1 必须留有水平迈出的通行空间
-        double clearOutHead = clearCost(world, nx, y + 1, nz);
-        if (clearOutHead >= ActionCosts.COST_INF) return;
-        double clearOutFeet = clearCost(world, nx, y, nz);
-        if (clearOutFeet >= ActionCosts.COST_INF) return;
-
-        // 当允许挖掘且目标格 y-1 为实心石块、y-2 有实心底板时，执行阶梯式向下挖掘 1 格
-        if (world.canWalkOn(nx, y - 1, nz)) {
-            if (world.allowBreak() && y >= 3
-                    && world.canWalkOn(nx, y - 2, nz)
-                    && !world.isDangerous(nx, y - 2, nz)
-                    && !world.isDangerous(nx, y - 1, nz)) {
-                double breakStep = clearCost(world, nx, y - 1, nz);
-                if (breakStep < ActionCosts.COST_INF) {
-                    out.x = nx;
-                    out.y = y - 1;
-                    out.z = nz;
-                    out.cost = ActionCosts.WALK_OFF_BLOCK_COST + ActionCosts.FALL_ONE_BLOCK_COST
-                            + clearOutHead + clearOutFeet + breakStep + 1.5;
-                }
-            }
-            return;
-        }
-        if (!world.canWalkThrough(nx, y - 1, nz) || world.isDangerous(nx, y - 1, nz)) {
-            return;
-        }
-
-        int maxFall = Math.max(1, world.maxFallHeight());
-        for (int drop = 1; drop <= maxFall + 20; drop++) {
-            int landY = y - drop;
-            if (landY < 1) return;
-            if (world.isDangerous(nx, landY, nz)) return;
-
-            // 落入水中可安全缓冲任意高度的跌落
-            if (world.isWater(nx, landY, nz)) {
-                out.x = nx;
-                out.y = landY;
-                out.z = nz;
-                out.cost = ActionCosts.WALK_OFF_BLOCK_COST + ActionCosts.FALL_N_BLOCKS_COST[Math.min(drop, 255)]
-                        + ActionCosts.CENTER_AFTER_FALL_COST + clearOutHead + clearOutFeet;
-                return;
-            }
-
-            if (drop > maxFall) {
-                return;
-            }
-
-            if (world.canWalkOn(nx, landY - 1, nz)) {
-                if (world.isDangerous(nx, landY - 1, nz)) return;
-                // 防踩踏保护：绝不向下跌落到耕地上（哪怕仅跌落 1 格也会把耕地踩回泥土）！
-                if (world.isFarmland(nx, landY - 1, nz)) return;
-                out.x = nx;
-                out.y = landY;
-                out.z = nz;
-                out.cost = ActionCosts.WALK_OFF_BLOCK_COST + ActionCosts.FALL_N_BLOCKS_COST[drop]
-                        + ActionCosts.CENTER_AFTER_FALL_COST + clearOutHead + clearOutFeet;
-                return;
-            }
-
-            if (!world.canWalkThrough(nx, landY - 1, nz)) {
-                return;
-            }
-        }
     }
 
     private static void evalPillarUp(IWorldView world, int x, int y, int z, MoveResult out) {

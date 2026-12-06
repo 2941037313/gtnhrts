@@ -39,6 +39,7 @@ public final class InputOverrideHandler {
     private Rotation visualWalkTarget;
     private Rotation savedRotation;
     private boolean silentLook;
+    private boolean miningFreeLook;
     private boolean smoothWalkMode;
     private boolean didBreakLastTick;
     private int breakingX = Integer.MIN_VALUE;
@@ -50,6 +51,17 @@ public final class InputOverrideHandler {
 
     public InputOverrideHandler() {
         BaritoneHookBridge.setPlayerUpdateCallbacks(this::onPrePlayerUpdate, this::onPostPlayerUpdate);
+    }
+
+    public void setMiningFreeLook(boolean enabled) {
+        this.miningFreeLook = enabled;
+    }
+
+    public void faceInteraction(EntityPlayerSP player, Rotation rotation) {
+        if (miningFreeLook) return;
+        player.rotationYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
+                player.prevRotationYaw, rotation.yaw);
+        player.rotationPitch = rotation.pitch;
     }
 
     public void setInput(Input input, boolean state) {
@@ -354,7 +366,7 @@ public final class InputOverrideHandler {
         return true;
     }
 
-    private static boolean isDangerousStandBlock(net.minecraft.block.Block b) {
+    public static boolean isDangerousStandBlock(net.minecraft.block.Block b) {
         if (b == null) return false;
         net.minecraft.block.material.Material m = b.getMaterial();
         return m == net.minecraft.block.material.Material.lava
@@ -609,10 +621,7 @@ public final class InputOverrideHandler {
     public boolean rightClickBlockNow(Minecraft mc, AimHit aimHit) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null || aimHit == null) return false;
         EntityPlayerSP player = mc.thePlayer;
-        float contYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
-                player.prevRotationYaw, aimHit.rotation.yaw);
-        player.rotationYaw = contYaw;
-        player.rotationPitch = aimHit.rotation.pitch;
+        faceInteraction(player, aimHit.rotation);
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     aimHit.rotation.yaw, aimHit.rotation.pitch, player.onGround));
@@ -687,9 +696,7 @@ public final class InputOverrideHandler {
         if (trace == null || trace.typeOfHit != MovingObjectPosition.MovingObjectType.BLOCK) {
             return;
         }
-        mc.thePlayer.rotationYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
-                mc.thePlayer.prevRotationYaw, rot.yaw);
-        mc.thePlayer.rotationPitch = rot.pitch;
+        faceInteraction(mc.thePlayer, rot);
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     rot.yaw, rot.pitch, mc.thePlayer.onGround));
@@ -718,6 +725,10 @@ public final class InputOverrideHandler {
             return;
         }
         EntityPlayerSP player = mc.thePlayer;
+        if (miningFreeLook) {
+            BaritoneHookBridge.setOverrideMoveYaw(lookTarget.yaw);
+            return;
+        }
         if (silentLook && RtsConfig.freeLook) {
             savedRotation = new Rotation(player.rotationYaw, player.rotationPitch);
             player.rotationYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(

@@ -6,6 +6,7 @@ import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.pathing.AStarPathFinder;
 import com.gtnhrts.baritone.pathing.ActionCosts;
 import com.gtnhrts.baritone.pathing.IWorldView;
+import com.gtnhrts.baritone.pathing.MoveType;
 import com.gtnhrts.baritone.pathing.PathResult;
 import org.junit.jupiter.api.Test;
 
@@ -131,6 +132,45 @@ class AStarPathFinderTest {
     }
 
     @Test
+    void traverseFromSidePricesEveryGravelBlockAndRespectsProtectedBlocks() {
+        MockWorld gravel = new MockWorld(40) {
+            @Override public boolean allowBreak() { return true; }
+            @Override public boolean isFallingBlock(int x, int y, int z) {
+                return x == 1 && z == 0 && y >= 42 && get(x, y, z) == Cell.SOLID;
+            }
+            @Override public double getBreakCostTicks(int x, int y, int z) {
+                return y == 44 ? ActionCosts.COST_INF : 7;
+            }
+        };
+        gravel.fill(1, 41, 0, 1, 43, 0, Cell.SOLID);
+        MoveType.MoveResult step = new MoveType.MoveResult();
+        MoveType.TRAVERSE_EAST.evaluate(gravel, 0, 41, 0, step);
+        assertEquals(ActionCosts.SPRINT_ONE_BLOCK_COST + 3 * 7, step.cost, 0.001);
+        gravel.set(1, 44, 0, Cell.SOLID);
+        MoveType.TRAVERSE_EAST.evaluate(gravel, 0, 41, 0, step);
+        assertEquals(ActionCosts.COST_INF, step.cost);
+    }
+
+    @Test
+    void routeToLowerMiningFaceDoesNotClimbTheShaft() {
+        MockWorld world = new MockWorld(40);
+        world.fill(0, 41, -1, 4, 46, 1, Cell.SOLID);
+        world.set(2, 47, 0, Cell.SOLID);
+        for (int x = 5; x <= 9; x++) world.fill(x, 41, -1, x, 50 - x, 1, Cell.SOLID);
+        com.gtnhrts.oresim.miner.BaritoneOreMiner.GoalMineOre face =
+                new com.gtnhrts.oresim.miner.BaritoneOreMiner.GoalMineOre(11, 41, 0, true,
+                        java.util.Collections.emptySet(), true);
+        assertFalse(face.allowsStep(47, 48));
+        assertTrue(face.allowsStep(41, 42));
+        PathResult path = new AStarPathFinder(new BlockPos3(0, 47, 0), face, world)
+                .calculate(1000, 3000).get();
+        assertTrue(path.reachedGoal);
+        for (int i = 1; i < path.length(); i++) {
+            assertTrue(face.allowsStep(path.positions.get(i - 1).y, path.positions.get(i).y));
+        }
+    }
+
+    @Test
     void findsFlatPathAcrossOpenFloor() {
         MockWorld world = new MockWorld(63);
         BlockPos3 start = new BlockPos3(0, 64, 0);
@@ -142,6 +182,42 @@ class AStarPathFinderTest {
         assertTrue(path.reachedGoal);
         assertEquals(start, path.positions.get(0));
         assertEquals(dest, path.dest());
+    }
+
+    @Test
+    void replansAroundBlockedApproachButKeepsReverseAndSoleRoute() {
+        MockWorld world = new MockWorld(63);
+        BlockPos3 from = new BlockPos3(0, 64, 0);
+        BlockPos3 to = from.offset(1, 0, 0);
+        PathRecovery recovery = new PathRecovery();
+        recovery.rememberBlockedStep(from, to, 1);
+        Map<Long, Map<Long, Double>> costs = recovery.snapshot(2);
+
+        PathResult detour = new AStarPathFinder(from, Goals.block(to), world).calculate(1000, 2000, costs).get();
+        assertTrue(detour.reachedGoal);
+        assertNotEquals(to, detour.positions.get(1));
+        PathResult reverse = new AStarPathFinder(to, Goals.block(from), world).calculate(1000, 2000, costs).get();
+        assertEquals(2, reverse.length());
+
+        world.fill(-1, 64, -1, 2, 66, 1, Cell.SOLID);
+        world.fill(0, 64, 0, 1, 65, 0, Cell.AIR);
+        PathResult onlyRoute = new AStarPathFinder(from, Goals.block(to), world).calculate(1000, 2000, costs).get();
+        assertEquals(to, onlyRoute.positions.get(1));
+        assertTrue(recovery.snapshot(241).isEmpty());
+    }
+
+    @Test
+    void resetsRetryBudgetOnlyAfterWalkingAwayFromTheStall() {
+        PathRecovery recovery = new PathRecovery();
+        BlockPos3 corner = new BlockPos3(10, 64, 10);
+        assertFalse(recovery.exhaustedRetries(corner));
+        assertFalse(recovery.exhaustedRetries(corner));
+        BlockPos3 next = corner.offset(4, 0, 0);
+        recovery.reachedWaypoint(next);
+        assertFalse(recovery.exhaustedRetries(next));
+        recovery.reachedWaypoint(next.offset(1, 0, 1));
+        assertFalse(recovery.exhaustedRetries(next));
+        assertTrue(recovery.exhaustedRetries(next));
     }
 
     @Test

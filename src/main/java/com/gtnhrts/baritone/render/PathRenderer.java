@@ -12,71 +12,70 @@ import net.minecraft.entity.EntityLivingBase;
 import net.minecraftforge.client.event.RenderWorldLastEvent;
 import org.lwjgl.opengl.GL11;
 
-import java.util.List;
-
-/**
- * 兼容 Angelica 的世界叠加层渲染器（不使用显示列表，直接通过 Tessellator 绘制 GL_LINES）。
- * 负责绘制当前生效的 Baritone 寻路路径以及高亮的目标工作站线框。
- */
+/** 在世界中绘制执行器的剩余路线和目标工作站。 */
 public final class PathRenderer {
+    private PathResult renderedPath;
+    private GuideRibbon ribbon;
+
     @SubscribeEvent
     public void onRenderWorldLast(RenderWorldLastEvent event) {
-        if (!RtsConfig.renderPath) return;
         Minecraft mc = Minecraft.getMinecraft();
         EntityLivingBase view = mc.renderViewEntity;
-        if (view == null || mc.theWorld == null) return;
-
-        PathResult path = BaritoneEngine.get().getCurrentPath();
-        BlockPos3 highlightTarget = TaskManager.get().getHighlightedTarget();
-        if (path == null && highlightTarget == null) return;
-
-        boolean hasPathLines = false;
-        List<BlockPos3> pts = null;
-        int startIdx = 0;
-        if (path != null && path.length() >= 2) {
-            pts = path.positions;
-            startIdx = Math.max(0, BaritoneEngine.get().getCurrentPathIndex());
-            hasPathLines = startIdx < pts.size() - 1;
+        EntityLivingBase player = mc.thePlayer;
+        if (!RtsConfig.renderPath || view == null || player == null || mc.theWorld == null) {
+            renderedPath = null;
+            ribbon = null;
+            return;
         }
-        if (!hasPathLines && highlightTarget == null) return;
 
-        double camX = view.lastTickPosX + (view.posX - view.lastTickPosX) * event.partialTicks;
-        double camY = view.lastTickPosY + (view.posY - view.lastTickPosY) * event.partialTicks;
-        double camZ = view.lastTickPosZ + (view.posZ - view.lastTickPosZ) * event.partialTicks;
+        BaritoneEngine engine = BaritoneEngine.get();
+        PathResult path = engine.getCurrentPath();
+        if (path != renderedPath) {
+            renderedPath = path;
+            ribbon = path != null && path.length() >= 2 ? new GuideRibbon(path) : null;
+        }
+        int step = engine.getCurrentPathIndex();
+        boolean drawRoute = ribbon != null && step < path.length() - 1;
+        BlockPos3 target = TaskManager.get().getHighlightedTarget();
+        if (!drawRoute && target == null) return;
 
-        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+        double partial = event.partialTicks;
+        double camX = view.lastTickPosX + (view.posX - view.lastTickPosX) * partial;
+        double camY = view.lastTickPosY + (view.posY - view.lastTickPosY) * partial;
+        double camZ = view.lastTickPosZ + (view.posZ - view.lastTickPosZ) * partial;
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_LINE_BIT
+                | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_CURRENT_BIT);
         GL11.glPushMatrix();
-        GL11.glTranslated(-camX, -camY, -camZ);
-        GL11.glDisable(GL11.GL_TEXTURE_2D);
-        GL11.glDisable(GL11.GL_LIGHTING);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        GL11.glDisable(GL11.GL_DEPTH_TEST);
-        GL11.glDepthMask(false);
-        GL11.glLineWidth(2.5F);
+        try {
+            GL11.glTranslated(-camX, -camY, -camZ);
+            GL11.glDisable(GL11.GL_TEXTURE_2D);
+            GL11.glDisable(GL11.GL_LIGHTING);
+            GL11.glDisable(GL11.GL_DEPTH_TEST);
+            GL11.glDisable(GL11.GL_ALPHA_TEST);
+            GL11.glDepthMask(false);
+            GL11.glEnable(GL11.GL_BLEND);
 
-        Tessellator t = Tessellator.instance;
-        t.startDrawing(GL11.GL_LINES);
-
-        if (hasPathLines) {
-            t.setColorRGBA_F(0.20F, 0.90F, 1.00F, 0.85F);
-            for (int i = startIdx; i < pts.size() - 1; i++) {
-                BlockPos3 a = pts.get(i);
-                BlockPos3 b = pts.get(i + 1);
-                t.addVertex(a.x + 0.5, a.y + 0.15, a.z + 0.5);
-                t.addVertex(b.x + 0.5, b.y + 0.15, b.z + 0.5);
+            Tessellator t = Tessellator.instance;
+            if (drawRoute) {
+                GL11.glDisable(GL11.GL_CULL_FACE);
+                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE);
+                // RTS 俯视时相机可以离开玩家，路线仍从实际走路的玩家脚边开始。
+                double px = player.lastTickPosX + (player.posX - player.lastTickPosX) * partial;
+                double py = player.boundingBox.minY + (player.lastTickPosY - player.posY) * (1 - partial);
+                double pz = player.lastTickPosZ + (player.posZ - player.lastTickPosZ) * partial;
+                ribbon.draw(t, step, px, py, pz, player.ticksExisted + partial);
             }
+            if (target != null) {
+                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                GL11.glLineWidth(2.5F);
+                t.startDrawing(GL11.GL_LINES);
+                addBoxOutlineVertices(t, target.x, target.y, target.z, 1.0F, 0.82F, 0.15F, 0.95F);
+                t.draw();
+            }
+        } finally {
+            GL11.glPopMatrix();
+            GL11.glPopAttrib();
         }
-
-        if (highlightTarget != null) {
-            addBoxOutlineVertices(t, highlightTarget.x, highlightTarget.y, highlightTarget.z, 1.0F, 0.82F, 0.15F, 0.95F);
-        }
-
-        t.draw();
-
-        GL11.glDepthMask(true);
-        GL11.glPopMatrix();
-        GL11.glPopAttrib();
     }
 
     private static void addBoxOutlineVertices(Tessellator t, int x, int y, int z, float r, float g, float b, float a) {

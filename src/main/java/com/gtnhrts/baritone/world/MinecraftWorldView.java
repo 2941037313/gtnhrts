@@ -32,8 +32,10 @@ public final class MinecraftWorldView implements IWorldView {
     private final EntityPlayerSP player;
     private final Map<Long, Chunk> chunkSnapshot;
     private final boolean allowBreak;
+    private int pathBreakFloor;
     private final boolean allowPlace;
     private final boolean allowSprint;
+    private final boolean allowFlight;
     private final int maxFallHeight;
     private final double placePenalty;
     private final GtnhMobilityInspector.MobilityProfile mobility;
@@ -41,7 +43,7 @@ public final class MinecraftWorldView implements IWorldView {
 
     private MinecraftWorldView(World world, EntityPlayerSP player, Map<Long, Chunk> snapshot,
                                boolean allowBreak, boolean allowPlace, boolean allowSprint,
-                               int maxFallHeight, double placePenalty,
+                               int maxFallHeight, double placePenalty, boolean allowFlight,
                                GtnhMobilityInspector.MobilityProfile mobility,
                                java.util.Set<Long> hazardousBlocks) {
         this.world = world;
@@ -51,6 +53,7 @@ public final class MinecraftWorldView implements IWorldView {
         this.allowPlace = allowPlace;
         this.allowSprint = allowSprint;
         this.maxFallHeight = maxFallHeight;
+        this.allowFlight = allowFlight;
         this.placePenalty = placePenalty;
         this.mobility = mobility;
         this.hazardousBlocks = hazardousBlocks != null ? hazardousBlocks : java.util.Collections.emptySet();
@@ -61,6 +64,11 @@ public final class MinecraftWorldView implements IWorldView {
      */
     public static MinecraftWorldView capture(World world, EntityPlayerSP player, int chunkRadius,
                                              boolean allowBreak, boolean allowPlace) {
+        return capture(world, player, chunkRadius, allowBreak, allowPlace, true);
+    }
+
+    public static MinecraftWorldView capture(World world, EntityPlayerSP player, int chunkRadius,
+                                             boolean allowBreak, boolean allowPlace, boolean allowFlight) {
         Map<Long, Chunk> snapshot = new HashMap<>();
         int pcx = ((int) Math.floor(player.posX)) >> 4;
         int pcz = ((int) Math.floor(player.posZ)) >> 4;
@@ -80,7 +88,8 @@ public final class MinecraftWorldView implements IWorldView {
         GtnhMobilityInspector.MobilityProfile mob = GtnhMobilityInspector.inspect(player);
         java.util.Set<Long> hazards = com.gtnhrts.world.GtMachineInspector.collectHazardousTilePositions(world, snapshot.values());
         return new MinecraftWorldView(world, player, snapshot, allowBreak, allowPlace,
-                canSprint, mob.maxSafeFallHeight, 20.0, mob, hazards);
+                canSprint, allowFlight ? mob.maxSafeFallHeight : Math.min(3, mob.maxSafeFallHeight),
+                20.0, allowFlight, mob, hazards);
     }
 
     private Chunk getChunk(int blockX, int blockZ) {
@@ -104,6 +113,26 @@ public final class MinecraftWorldView implements IWorldView {
     @Override
     public boolean isLoaded(int x, int z) {
         return getChunk(x, z) != null;
+    }
+
+    @Override
+    public boolean isSoulSand(int x, int y, int z) { return getBlock(x, y, z) == Blocks.soul_sand; }
+
+    @Override
+    public boolean isStillWater(int x, int y, int z) {
+        return isWater(x, y, z) && getMeta(x, y, z) == 0;
+    }
+
+    @Override
+    public boolean canPlaceAgainst(int x, int y, int z) {
+        Block block = getBlock(x, y, z);
+        return block != null && block.getMaterial().isSolid() && !block.getMaterial().isReplaceable();
+    }
+
+    @Override
+    public boolean isBottomSlab(int x, int y, int z) {
+        Block block = getBlock(x, y, z);
+        return block instanceof BlockSlab && !block.renderAsNormalBlock() && (getMeta(x, y, z) & 8) == 0;
     }
 
     @Override
@@ -253,9 +282,18 @@ public final class MinecraftWorldView implements IWorldView {
         return getBlock(x, y, z) == Blocks.farmland;
     }
 
+    public void setPathBreakFloor(int floor) {
+        pathBreakFloor = floor;
+    }
+
+    @Override
+    public boolean permitsPathBreakAtHeight(int y) {
+        return y >= pathBreakFloor;
+    }
+
     @Override
     public double getBreakCostTicks(int x, int y, int z) {
-        if (!allowBreak) return ActionCosts.COST_INF;
+        if (!allowBreak || !permitsPathBreakAtHeight(y)) return ActionCosts.COST_INF;
         Block b = getBlock(x, y, z);
         if (b == Blocks.air || b == null) return 0.0;
         if (b == Blocks.bedrock || b == Blocks.chest || b == Blocks.trapped_chest || b == Blocks.ender_chest) {
@@ -375,7 +413,7 @@ public final class MinecraftWorldView implements IWorldView {
 
     @Override
     public boolean canFlyOrJetpack() {
-        return mobility != null && mobility.canFlyOrJetpack;
+        return allowFlight && mobility != null && mobility.canFlyOrJetpack;
     }
 
     @Override

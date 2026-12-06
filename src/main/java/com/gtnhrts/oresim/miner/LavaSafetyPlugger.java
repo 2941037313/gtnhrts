@@ -53,7 +53,7 @@ public final class LavaSafetyPlugger {
      * @return 若本 tick 由防岩浆安全守卫接管控制权则返回 {@code true}（调用方应暂停挖矿/行走）。
      */
     public static boolean tryInstantPlugNearbyLava(Minecraft mc, InputOverrideHandler input) {
-        if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null || input == null) return false;
         if (plugCooldownTicks > 0) plugCooldownTicks--;
 
         EntityPlayerSP player = mc.thePlayer;
@@ -78,25 +78,19 @@ public final class LavaSafetyPlugger {
                 if (mc.playerController != null) {
                     mc.playerController.updateController();
                 }
-                if (input != null) {
-                    input.clearAllKeys();
-                    input.setLookTarget(urgentRetreat ? retreatRot : placeAim.rotation, false);
-                    if (urgentRetreat) {
-                        player.rotationYaw = retreatRot.yaw;
-                        player.rotationPitch = retreatRot.pitch;
-                        input.setInput(Input.MOVE_BACK, true);
-                        input.setInput(Input.JUMP, true);
-                    }
-                    input.tick(mc, true);
-                    input.rightClickBlockNow(mc, placeAim);
-                    if (urgentRetreat) {
-                        player.rotationYaw = retreatRot.yaw;
-                        player.rotationPitch = retreatRot.pitch;
-                    }
+                input.clearAllKeys();
+                input.setLookTarget(urgentRetreat ? retreatRot : placeAim.rotation, false);
+                if (urgentRetreat) {
+                    input.faceInteraction(player, retreatRot);
+                    input.setInput(Input.MOVE_BACK, true);
+                    input.setInput(Input.JUMP, true);
                 }
+                input.tick(mc, true);
+                boolean placed = input.rightClickBlockNow(mc, placeAim);
+                if (urgentRetreat) input.faceInteraction(player, retreatRot);
                 plugCooldownTicks = 2;
-                GtnhRtsMod.LOG.info("[LavaGuard] Instant-plugged exposed lava @{} with hotbar slot {}", lavaPos, fillerSlot);
-                return true;
+                if (placed) GtnhRtsMod.LOG.debug("[LavaGuard] Placed filler at {}", lavaPos);
+                return placed || urgentRetreat;
             }
         }
 
@@ -104,8 +98,7 @@ public final class LavaSafetyPlugger {
             // 先将水平视角对准 lavaPos，确保触发 MOVE_BACK 后退按键时角色严格朝【背离岩浆】的方向撤步！
             input.clearAllKeys();
             input.setLookTarget(retreatRot, false);
-            player.rotationYaw = retreatRot.yaw;
-            player.rotationPitch = retreatRot.pitch;
+            input.faceInteraction(player, retreatRot);
             input.setInput(Input.MOVE_BACK, true);
             input.setInput(Input.JUMP, true);
             input.tick(mc, true);

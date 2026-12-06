@@ -244,7 +244,21 @@ class NavEngineOptimizationTest {
 
         // 2. 步进高度容差匹配兼容贴地半砖落脚点（|63.50 - 64| = 0.50 <= 0.56）
         assertTrue(MobilityMath.isYMatchedForStep(63.50D, 64, 64));
-        assertTrue(MobilityMath.isYMatchedForStep(63.50D, 63, 64));
+        assertFalse(MobilityMath.isYMatchedForStep(63.50D, 63, 64));
+        assertFalse(MobilityMath.isYMatchedForStep(63.50D, 64, 63));
+        ConfigurableGridWorld slabWorld = new ConfigurableGridWorld(63) {
+            @Override public boolean isBottomSlab(int x, int y, int z) { return x == 0 && y == 63; }
+        };
+        slabWorld.set(1, 64, 0, Cell.SOLID);
+        MoveType.MoveResult result = new MoveType.MoveResult();
+        MoveType.ASCEND_EAST.evaluate(slabWorld, 0, 64, 0, result);
+        assertEquals(ActionCosts.COST_INF, result.cost);
+
+        assertFalse(MobilityMath.needsGroundJump(0.50, 0.5, false, true, 0.25));
+        assertFalse(MobilityMath.needsGroundJump(1.00, 0.5, true, false, 0.25));
+        assertTrue(MobilityMath.needsGroundJump(1.00, 0.5, true, true, 0.25));
+        assertTrue(MobilityMath.needsGroundJump(1.00, 0.5, false, false, 0.25));
+        assertFalse(MobilityMath.needsGroundJump(1.00, 1.0, false, true, 0.25));
         assertFalse(MobilityMath.isYMatchedForStep(63.00D, 63, 64));
 
         // 3. 90 度拐角处收紧至 <= 0.24m 的精准到点半径并禁用跨角前瞻跳点

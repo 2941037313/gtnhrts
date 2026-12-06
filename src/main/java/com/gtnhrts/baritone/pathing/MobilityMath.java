@@ -338,16 +338,23 @@ public final class MobilityMath {
     }
 
     /**
-     * 垂直台阶到位检查，同时兼容完整方块与落地的下半砖（{@code feetY = dstY - 0.50}）。
+     * 半砖高度已由 computeFeetBlockY 换算；同一脚底位置只能属于一层。
      */
     public static boolean isYMatchedForStep(double feetY, int feetBlockY, int dstY) {
-        return feetBlockY == dstY || Math.abs(feetY - dstY) <= 0.56D;
+        return feetBlockY == dstY;
     }
 
     /**
      * 供 {@code PathExecutor} 使用的纯跳跃判定逻辑：在真正的上行台阶（{@code dstY > srcY}）或深凹陷处起跳，
      * 但在下半砖（{@code feetY = dstY - 0.50, dstY == srcY}）或平地 2 格高墙前绝不乱跳！
      */
+    public static boolean needsGroundJump(double rise, double stepHeight, boolean stairs,
+                                          boolean collided, double horizontalDistanceSq) {
+        // 楼梯迎坡面由原版自动迈步，从高的一侧撞上时才需要主动跳。
+        return rise > stepHeight + 0.02D && (!stairs || collided)
+                && (horizontalDistanceSq < 1.35D * 1.35D || collided);
+    }
+
     public static boolean shouldJumpForStep(int srcY,
                                             int dstY,
                                             double feetY,

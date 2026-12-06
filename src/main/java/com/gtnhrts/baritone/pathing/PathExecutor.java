@@ -7,6 +7,7 @@ import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.baritone.control.InputOverrideHandler.Input;
 import com.gtnhrts.baritone.world.GtnhMobilityInspector;
 import com.gtnhrts.baritone.world.ToolSet1710;
+import com.gtnhrts.baritone.world.FallingBlockWait;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockDoor;
 import net.minecraft.block.BlockFenceGate;
@@ -26,11 +27,21 @@ public final class PathExecutor {
     private static final int FLIGHT_STEP_TIMEOUT_TICKS = 140;
 
     private final PathResult path;
+    private final IWorldView worldView;
     private final boolean allowBreak;
     private final boolean allowPlace;
     private int index; // 当前步进下标（正在从 positions[index] 移向 positions[index+1]）
     private int ticksOnStep;
+    private int stairIndex = -1;
+    private int stairWalkTicks;
+    private int stairPlacementTicks;
+    private int tickNumber;
+    private int nextGroundJumpTick;
+    private final boolean allowFlight;
+    private final WalkProgress walkProgress = new WalkProgress();
+    private boolean blockedWalkingStep;
     private int breakTicksOnStep;
+    private final FallingBlockWait fallingBlocks = new FallingBlockWait();
     private int scaffoldCooldownTicks;
     private int doorClickCooldown;
     private BlockPos3 openedDoorToClose;
@@ -46,6 +57,16 @@ public final class PathExecutor {
     }
 
     public PathExecutor(PathResult path, boolean allowBreak, boolean allowPlace) {
+        this(path, allowBreak, allowPlace, true);
+    }
+
+    public PathExecutor(PathResult path, boolean allowBreak, boolean allowPlace, boolean allowFlight) {
+        this(path, allowBreak, allowPlace, allowFlight, null);
+    }
+
+    public PathExecutor(PathResult path, boolean allowBreak, boolean allowPlace, boolean allowFlight, IWorldView worldView) {
+        this.worldView = worldView;
+        this.allowFlight = allowFlight;
         this.path = path;
         this.allowBreak = allowBreak;
         this.allowPlace = allowPlace;
@@ -95,8 +116,19 @@ public final class PathExecutor {
         return path;
     }
 
+    public boolean isOnStairStep() {
+        if (index >= path.moves.size()) return false;
+        MoveType move = path.moves.get(index);
+        return StairMovement.horizontalRiseOrDrop(move)
+                && Math.abs(path.positions.get(index + 1).y - path.positions.get(index).y) == 1;
+    }
+
     public int getIndex() {
         return index;
+    }
+
+    public boolean hasBlockedWalkingStep() {
+        return blockedWalkingStep;
     }
 
     public boolean isFinished() {
@@ -117,6 +149,7 @@ public final class PathExecutor {
 
     public void tick(Minecraft mc, InputOverrideHandler input) {
         if (finished || failed) return;
+        tickNumber++;
         EntityPlayerSP player = mc.thePlayer;
         if (player == null || mc.theWorld == null) {
             failed = true;
@@ -134,7 +167,8 @@ public final class PathExecutor {
         }
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
-        if (path.goal.isInGoal(feet)) {
+        boolean stableHeight = allowFlight || player.onGround || player.isInWater() || player.isOnLadder();
+        if (stableHeight && !isOnStairStep() && path.goal.isInGoal(feet)) {
             finished = true;
             input.clearLookTarget();
             return;
@@ -150,7 +184,7 @@ public final class PathExecutor {
         for (int lookAhead = maxLookAhead; lookAhead > index; lookAhead--) {
             BlockPos3 node = path.positions.get(lookAhead);
             double rad = MobilityMath.computeLookAheadRadiusForNode(path, index, lookAhead, horizSpeed, highSpeedMode);
-            if (MobilityMath.isYMatchedForStep(feetY, feet.y, node.y)
+            if (stableHeight && MobilityMath.isYMatchedForStep(feetY, feet.y, node.y)
                     && horizontalDistSq(player, node) <= rad * rad) {
                 index = lookAhead;
                 ticksOnStep = 0;
@@ -167,6 +201,27 @@ public final class PathExecutor {
         BlockPos3 src = path.positions.get(index);
         BlockPos3 dst = path.positions.get(index + 1);
         MoveType move = path.moves.get(index);
+
+        boolean stair = isOnStairStep();
+        if (stair && stairIndex != index) {
+            stairIndex = index;
+            stairWalkTicks = 0;
+            stairPlacementTicks = 0;
+        }
+        if (stair && move.dy > 0 && feet.y < src.y) {
+            failed = true;
+            input.clearLookTarget();
+            return;
+        }
+        if (stair && StairMovement.atLanding(feet, dst, move.dx, move.dz)
+                && (move.dy > 0 || player.isInWater() || feetY - dst.y < 0.5)) {
+            index++;
+            ticksOnStep = 0;
+            breakTicksOnStep = 0;
+            if (index >= path.length() - 1) finished = true;
+            input.clearLookTarget();
+            return;
+        }
 
         double distSrcSq = src.distSq(player.posX, feetY, player.posZ);
         double distDstSq = dst.distSq(player.posX, feetY, player.posZ);
@@ -269,6 +324,7 @@ public final class PathExecutor {
 
         ticksOnStep++;
         if (ticksOnStep > STEP_TIMEOUT_TICKS) {
+            blockedWalkingStep = walkProgress.wasWalking(index, tickNumber);
             failed = true;
             input.clearLookTarget();
             return;
@@ -296,7 +352,8 @@ public final class PathExecutor {
 
         // Bug #12：当路径需要垫方块时，执行临时搭脚手架 / 垂直垫高 / 搭桥逻辑
         if (scaffoldCooldownTicks > 0) scaffoldCooldownTicks--;
-        if ((allowPlace || RtsConfig.allowPathPlaceBlocks)
+        boolean mining = com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive();
+        if (!stair && (allowPlace || (!mining && RtsConfig.allowPathPlaceBlocks))
                 && tryExecuteScaffoldPlacement(mc, input, src, dst, move)) {
             return;
         }
@@ -307,7 +364,7 @@ public final class PathExecutor {
         }
 
         // 检查是否需要挖掘阻挡物（仅当当前目标或全局允许挖掘方块时生效）
-        if ((allowBreak || RtsConfig.allowPathBreakBlocks) && tryBreakBlocking(mc, input, src, dst, move)) {
+        if ((stair || allowBreak || (!mining && RtsConfig.allowPathBreakBlocks)) && tryBreakBlocking(mc, input, src, dst, move)) {
             breakTicksOnStep++;
             if (breakTicksOnStep < 320) {
                 ticksOnStep = Math.min(ticksOnStep, 20);
@@ -315,6 +372,30 @@ public final class PathExecutor {
             return;
         }
         breakTicksOnStep = 0;
+
+        if (stair) {
+            if (move.dy > 0) {
+                BlockPos3 floor = dst.down();
+                Block block = mc.theWorld.getBlock(floor.x, floor.y, floor.z);
+                if (worldView != null ? !worldView.canWalkOn(floor.x, floor.y, floor.z)
+                        : block.getMaterial().isReplaceable() || !block.getMaterial().blocksMovement()) {
+                    if (!allowPlace || !tryExecuteScaffoldPlacement(mc, input, src, dst, move)) {
+                        failed = true;
+                    }
+                    return;
+                }
+                if (walkProgress.observe(index, tickNumber, Math.sqrt(horizontalDistSq(player, dst)), player.isCollidedHorizontally)) {
+                    failed = blockedWalkingStep = true;
+                    input.clearLookTarget();
+                    return;
+                }
+                StairMovement.ascend(mc.theWorld, player, input, src, dst, feet);
+            } else {
+                BlockPos3 next = index + 2 < path.length() ? path.positions.get(index + 2) : null;
+                StairMovement.descend(mc.theWorld, player, input, src, dst, next, stairWalkTicks++);
+            }
+            return;
+        }
 
         // 朝目标方块中心转向移动
         double targetX = dst.x + 0.5;
@@ -326,7 +407,7 @@ public final class PathExecutor {
         // 使用速度自适应到达半径检查当前步是否完成（>=90 度转角收紧至 <=0.24m，并兼容下半砖高度）
         boolean isFinalNode = (index + 1 >= path.length() - 1);
         double arrivalRad = MobilityMath.computeSegmentArrivalRadius(path, index, horizSpeed, highSpeedMode);
-        boolean yMatched = MobilityMath.isYMatchedForStep(feetY, feet.y, dst.y);
+        boolean yMatched = stableHeight && MobilityMath.isYMatchedForStep(feetY, feet.y, dst.y);
         if (horizDistSq <= arrivalRad * arrivalRad && yMatched) {
             index++;
             ticksOnStep = 0;
@@ -350,6 +431,13 @@ public final class PathExecutor {
                     new Rotation(visYaw, smoothVis[1]),
                     RtsConfig.freeLook);
         }
+        boolean groundWalk = move.dy == 0 && player.onGround && !player.isInWater() && !player.isOnLadder();
+        if (groundWalk && walkProgress.observe(index, tickNumber, Math.sqrt(horizDistSq), player.isCollidedHorizontally)) {
+            blockedWalkingStep = true;
+            failed = true;
+            input.clearLookTarget();
+            return;
+        }
         input.setInput(Input.MOVE_FORWARD, true);
 
         // 在平直走廊与水平飞行段保持连续疾跑（仅在临近终点节点末尾时松开，
@@ -365,18 +453,23 @@ public final class PathExecutor {
         }
 
         // 仅在上行时起跳（dst.y > src.y 或深凹陷 > 0.58m；在下半砖或平地 2 格高墙前绝不起跳！）
-        boolean hasStep = player.stepHeight >= 1.0F;
-        boolean needAscendJump = ((dst.y > src.y && dst.y > feetY + 0.1D) || (dst.y - feetY > 0.58D)) && !nearFarmland;
+        double landingY = InputOverrideHandler.resolveStandSurfaceY(mc.theWorld, dst.x, dst.y, dst.z);
+        boolean stairs = mc.theWorld.getBlock(dst.x, dst.y - 1, dst.z) instanceof net.minecraft.block.BlockStairs;
+        boolean needAscendJump = dst.y >= src.y && landingY - feetY > 0.1D && !nearFarmland;
         if (needAscendJump) {
             // 穿戴量子靴/高跳靴进行 1 格上行跳跃时绝不疾跑或开启加速（防止撞天花板！）
             if (mob.hasHighJumpBoots) {
                 input.setInput(Input.SPRINT, false);
             }
-            if (MobilityMath.shouldJumpForStep(src.y, dst.y, feetY, player.onGround,
-                    player.isInWater(), player.isOnLadder(), hasStep, nearFarmland,
-                    player.isCollidedHorizontally, horizDistSq)) {
+            if (player.isInWater() || player.isOnLadder()) {
                 input.setInput(Input.JUMP, true);
-            } else if (mob.canJetpackFly && !player.onGround && feetY < dst.y - 0.05 && player.motionY < 0.12) {
+            } else if (player.onGround && tickNumber >= nextGroundJumpTick
+                    && (move.dy != 1 || Math.abs(move.dx * player.motionZ - move.dz * player.motionX) <= 0.1D)
+                    && MobilityMath.needsGroundJump(landingY - feetY, player.stepHeight, stairs,
+                            player.isCollidedHorizontally, horizDistSq)) {
+                input.setInput(Input.JUMP, true);
+                nextGroundJumpTick = tickNumber + 10;
+            } else if (allowFlight && mob.canJetpackFly && !player.onGround && feetY < dst.y - 0.05 && player.motionY < 0.12) {
                 // 非创造喷气背包 / 高级纳米胸甲 / 直升机背包辅助飞上高处平台边缘
                 input.setInput(Input.JUMP, true);
             }
@@ -385,7 +478,7 @@ public final class PathExecutor {
         }
 
         // 跨越空中沟壑时维持高度，并在悬停模式（CopterPack / 高级纳米 / 量子 / 创造飞行）下干净下降落地！
-        if (mob.canFlyOrJetpack && !player.onGround) {
+        if (allowFlight && mob.canFlyOrJetpack && !player.onGround) {
             if (feetY < dst.y - 0.10 || (feetY < dst.y + 0.12 && player.motionY < -0.08)) {
                 input.setInput(Input.JUMP, true);
             } else if (feetY > dst.y + 0.28 && (mob.canCreativeFly || mob.isCopterPack || mob.isHoverMode)) {
@@ -459,14 +552,43 @@ public final class PathExecutor {
                     && fb.getMaterial().blocksMovement();
             if (floorSolid) return false;
 
-            com.gtnhrts.projection.ProjectionManager.SupportAnchor anchor =
-                    com.gtnhrts.projection.ProjectionManager.findSupportFace(mc.theWorld, floorPos, null);
-            if (anchor == null) return false;
+            boolean stair = move.dy == 1;
+            com.gtnhrts.projection.ProjectionManager.SupportAnchor anchor = null;
+            boolean hasAnchor = false;
+            net.minecraft.util.Vec3 eye = InputOverrideHandler.getEyePosition(player);
+            for (com.gtnhrts.projection.ProjectionManager.SupportAnchor candidate :
+                    com.gtnhrts.projection.ProjectionManager.findAllSupportFaces(mc.theWorld, floorPos, null)) {
+                if (stair && (candidate.supportPos.y > floorPos.y || candidate.supportPos.equals(src))) continue;
+                hasAnchor = true;
+                if (stair) {
+                    BlockPos3 pos = candidate.supportPos;
+                    Rotation aim = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
+                            pos.x + 0.5 - candidate.fromTargetToSupport.offsetX * 0.5,
+                            pos.y + 0.5 - candidate.fromTargetToSupport.offsetY * 0.5,
+                            pos.z + 0.5 - candidate.fromTargetToSupport.offsetZ * 0.5);
+                    net.minecraft.util.MovingObjectPosition hit = InputOverrideHandler.rayTraceFromPlayer(mc, aim,
+                            mc.playerController.getBlockReachDistance());
+                    if (hit == null || hit.blockX != pos.x || hit.blockY != pos.y || hit.blockZ != pos.z
+                            || hit.sideHit != candidate.sideHit) continue;
+                }
+                anchor = candidate;
+                break;
+            }
+            if (stair && hasAnchor && ++stairPlacementTicks > 10) {
+                input.setInput(Input.MOVE_BACK, true);
+                input.setInput(Input.SNEAK, true);
+            }
+            if (anchor == null) {
+                if (stair && hasAnchor) {
+                    input.setLookTarget(Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
+                            dst.x + 0.5, dst.y, dst.z + 0.5), false);
+                }
+                return stair && hasAnchor;
+            }
             int slot = findScaffoldSlotInInventory(mc);
             if (slot < 0) return false;
             if (!equipScaffoldSlot(mc, slot)) return true;
 
-            net.minecraft.util.Vec3 eye = InputOverrideHandler.getEyePosition(player);
             net.minecraft.util.Vec3 hitVec = net.minecraft.util.Vec3.createVectorHelper(
                     anchor.supportPos.x + 0.5 - anchor.fromTargetToSupport.offsetX * 0.5,
                     anchor.supportPos.y + 0.5 - anchor.fromTargetToSupport.offsetY * 0.5,
@@ -475,11 +597,10 @@ public final class PathExecutor {
             input.setLookTarget(rot, false);
             input.setInput(Input.SNEAK, true);
             input.setInput(Input.MOVE_FORWARD, false);
-            if (scaffoldCooldownTicks == 0) {
+            if (scaffoldCooldownTicks == 0 && (!stair || player.isSneaking())) {
                 net.minecraft.item.ItemStack held = player.inventory.getCurrentItem();
                 if (held != null && held.getItem() instanceof net.minecraft.item.ItemBlock) {
-                    player.rotationYaw = rot.yaw;
-                    player.rotationPitch = rot.pitch;
+                    input.faceInteraction(player, rot);
                     mc.playerController.onPlayerRightClick(player, mc.theWorld, held,
                             anchor.supportPos.x, anchor.supportPos.y, anchor.supportPos.z, anchor.sideHit, hitVec);
                     player.swingItem();
@@ -536,20 +657,41 @@ public final class PathExecutor {
         BlockPos3[] targets;
         if (move == MoveType.ASCEND_NORTH || move == MoveType.ASCEND_SOUTH
                 || move == MoveType.ASCEND_EAST || move == MoveType.ASCEND_WEST) {
-            targets = new BlockPos3[]{src.up(2), dst.up(), dst};
+            targets = new BlockPos3[]{dst, src.up(2), dst.up()};
         } else if (move == MoveType.DOWNWARD) {
             targets = new BlockPos3[]{dst};
         } else if (move == MoveType.DESCEND_NORTH || move == MoveType.DESCEND_SOUTH
                 || move == MoveType.DESCEND_EAST || move == MoveType.DESCEND_WEST) {
-            targets = new BlockPos3[]{dst.up(2), dst.up(), dst};
+            BlockPos3 lip = new BlockPos3(dst.x, src.y - 1, dst.z);
+            targets = new BlockPos3[]{lip.up(2), lip.up(), lip};
         } else {
             targets = new BlockPos3[]{dst.up(), dst};
         }
 
+        boolean stair = isOnStairStep();
+        boolean obstructed = false;
         for (BlockPos3 p : targets) {
+            if (fallingBlocks.waiting(mc.theWorld, p)) {
+                input.clearLookTarget();
+                return true;
+            }
             Block b = mc.theWorld.getBlock(p.x, p.y, p.z);
-            if (b != null && b != Blocks.air && b.getMaterial().blocksMovement()
-                    && !(b instanceof BlockDoor) && !(b instanceof BlockFenceGate)) {
+            boolean blocked = stair && worldView != null ? !worldView.canWalkThrough(p.x, p.y, p.z)
+                    : b != null && b != Blocks.air && b.getMaterial().blocksMovement()
+                            && !(b instanceof BlockDoor) && !(b instanceof BlockFenceGate);
+            if (blocked) {
+                if (worldView != null && !worldView.permitsPathBreakAtHeight(p.y)) {
+                    failed = blockedWalkingStep = true;
+                    input.clearLookTarget();
+                    return true;
+                }
+                obstructed = true;
+                if ((stair && !allowBreak) || (worldView != null && (worldView.isDangerous(p.x, p.y, p.z)
+                        || worldView.getBreakCostTicks(p.x, p.y, p.z) >= ActionCosts.COST_INF))) {
+                    failed = blockedWalkingStep = true;
+                    input.clearLookTarget();
+                    return true;
+                }
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p);
                 if (aim != null) {
                     int slot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, mc.theWorld, p.x, p.y, p.z);
@@ -559,11 +701,23 @@ public final class PathExecutor {
                             mc.playerController.updateController();
                         }
                     }
+                    fallingBlocks.beforeBreak(mc.theWorld, p);
                     input.setLookTarget(aim.rotation, false);
                     input.setInput(Input.CLICK_LEFT, true);
                     return true;
                 }
+                if (b instanceof net.minecraft.block.BlockFalling
+                        || mc.theWorld.getBlock(p.x, p.y + 1, p.z) instanceof net.minecraft.block.BlockFalling) {
+                    failed = blockedWalkingStep = true;
+                    input.clearLookTarget();
+                    return true;
+                }
             }
+        }
+        if (stair && obstructed) {
+            failed = blockedWalkingStep = true;
+            input.clearLookTarget();
+            return true;
         }
         return false;
     }
