@@ -190,6 +190,7 @@ public final class LiquidOverlays {
         if (ui != null) {
             ui.closePopup();
             this.qtyInput = ui.registerInput("overlay_qty_input", "1", "输入数量 (1-9999)", 8);
+            this.qtyInput.imeEnabled = false;
             this.qtyInput.value = "1";
             this.qtyInput.allSelected = true;
             ui.setFocusedInputId(this.qtyInput.id);
@@ -243,6 +244,7 @@ public final class LiquidOverlays {
         if (ui != null) {
             ui.closePopup();
             this.qtyInput = ui.registerInput("overlay_qty_input", "1", "输入数量 (1-9999)", 8);
+            this.qtyInput.imeEnabled = false;
             this.qtyInput.value = "1";
             this.qtyInput.allSelected = true;
             ui.setFocusedInputId(this.qtyInput.id);

@@ -101,6 +101,7 @@ public final class LiquidWidgets {
         public final String placeholder;
         public final int maxLen;
         public boolean password;
+        public boolean imeEnabled = true;
         public boolean allSelected;
         public int caretPos;
         public int lastX, lastY, lastW, lastH;
@@ -416,7 +417,9 @@ public final class LiquidWidgets {
     private final List<ScrollBarZone> scrollBars = new ArrayList<>(16);
     private final Map<String, Integer> scrollOffsets = new HashMap<>();
     private final List<TextInput> inputs = new ArrayList<>(32);
+    private final ImeFocusBridge imeBridge = new ImeFocusBridge();
     private String focusedInputId;
+    private boolean focusChangedSinceLastFrame;
     private String draggingSliderId;
     private String draggingScrollBarId;
     private double draggingScrollGrabOffsetPx;
@@ -469,6 +472,14 @@ public final class LiquidWidgets {
         popupClampMaxX = Integer.MAX_VALUE;
         deferredTooltipText = null;
         deferredTooltipSub = null;
+        if (focusedInputId != null && !focusChangedSinceLastFrame) {
+            TextInput focused = findInput(focusedInputId);
+            if (focused == null || !focused.visibleThisFrame || focused.blockedByModal) {
+                focusedInputId = null;
+                imeBridge.setActive(false);
+            }
+        }
+        focusChangedSinceLastFrame = false;
         for (TextInput ti : inputs) {
             ti.visibleThisFrame = false;
             ti.blockedByModal = false;
@@ -508,6 +519,7 @@ public final class LiquidWidgets {
         for (TextInput ti : inputs) {
             ti.blockedByModal = true;
         }
+        syncImeFocus();
     }
 
     /** Schedules a top-layer hover tooltip to render at the end of the current frame. */
@@ -591,9 +603,34 @@ public final class LiquidWidgets {
         return ti;
     }
 
+    private TextInput findInput(String id) {
+        if (id == null) return null;
+        for (TextInput ti : inputs) {
+            if (ti.id.equals(id)) return ti;
+        }
+        return null;
+    }
+
+    private void syncImeFocus() {
+        TextInput ti = findInput(focusedInputId);
+        boolean shouldEnable = ti != null && ti.imeEnabled && !ti.blockedByModal;
+        imeBridge.setActive(shouldEnable);
+    }
+
     public String getFocusedInputId() { return focusedInputId; }
-    public void setFocusedInputId(String id) { this.focusedInputId = id; }
+    public void setFocusedInputId(String id) {
+        this.focusedInputId = id;
+        this.focusChangedSinceLastFrame = (id != null);
+        syncImeFocus();
+    }
     public boolean hasFocusedInput() { return focusedInputId != null; }
+
+    /** Releases any active text focus and OS/SDL3 IME session cleanly (call from {@code onGuiClosed()}). */
+    public void releaseImeFocus() {
+        this.focusedInputId = null;
+        this.focusChangedSinceLastFrame = false;
+        this.imeBridge.release();
+    }
 
     public boolean isPopupOpen() {
         return activePopup != null && activePopup.open;
@@ -797,7 +834,7 @@ public final class LiquidWidgets {
         for (TextInput ti : inputs) {
             if (ti.contains(mx, my)) {
                 ti.syncCaret();
-                focusedInputId = ti.id;
+                setFocusedInputId(ti.id);
                 if (button == 1 || (button == 0 && ti.containsClearButton(mx, my))) {
                     ti.commitEdit(TextEditPolicy.clear());
                     return true;
@@ -808,7 +845,7 @@ public final class LiquidWidgets {
             }
         }
         for (TextInput ti : inputs) ti.allSelected = false;
-        focusedInputId = null;
+        setFocusedInputId(null);
 
         if (button == 0) {
             for (int i = scrollBars.size() - 1; i >= modalScrollBarStart; i--) {
@@ -883,16 +920,21 @@ public final class LiquidWidgets {
     }
 
     public boolean handleKeyTyped(char ch, int keyCode, boolean ctrlDown) {
+        boolean sdlImeActive = imeBridge.isActive() && ImeFocusBridge.isLwjgl3ifyTextInputActive();
+        return handleKeyTyped(ch, keyCode, ctrlDown, sdlImeActive);
+    }
+
+    public boolean handleKeyTyped(char ch, int keyCode, boolean ctrlDown, boolean sdlTextInputActive) {
         if (focusedInputId == null) return false;
         TextInput target = null;
         for (TextInput ti : inputs) {
             if (ti.id.equals(focusedInputId) && ti.visibleThisFrame && !ti.blockedByModal) { target = ti; break; }
         }
-        if (target == null) { focusedInputId = null; return false; }
+        if (target == null) { setFocusedInputId(null); return false; }
         target.syncCaret();
         if (keyCode == Keyboard.KEY_ESCAPE) {
             target.allSelected = false;
-            focusedInputId = null;
+            setFocusedInputId(null);
             return true;
         }
         if (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
@@ -925,8 +967,14 @@ public final class LiquidWidgets {
             }
             return true;
         }
+        if (ImeFocusBridge.shouldSkipDuplicatePhysicalChar(ch, keyCode, ctrlDown, sdlTextInputActive)) {
+            return true;
+        }
         TextEditPolicy.EditState cur = new TextEditPolicy.EditState(target.value, target.caretPos, target.allSelected);
         target.commitEdit(TextEditPolicy.applyKey(cur, ch, keyCode, ctrlDown, target.maxLen));
+        if (sdlTextInputActive) {
+            ImeFocusBridge.clearLwjgl3ifyTextBuffer();
+        }
         return true;
     }
 
@@ -1689,10 +1737,17 @@ public final class LiquidWidgets {
             font.draw(shown, textX, ty, col);
         }
 
-        if (focused && ((System.currentTimeMillis() / 520L) % 2L == 0L)) {
-            double cx = textX + (empty ? 0.0 : caretOffsetPx) + 1.0;
-            if (cx < x + w - (showClearBtn ? 22.0 : 6.0)) {
-                LiquidGlassRenderer.drawRoundedRect(cx, y + 7.0, 1.5, h - 14.0, 0.75, pal.accent);
+        if (focused) {
+            imeBridge.setActive(input.imeEnabled);
+            if (input.imeEnabled) {
+                double caretDrawX = textX + (empty ? 0.0 : caretOffsetPx) + 1.0;
+                imeBridge.updateCandidateRectVirtual(caretDrawX, ty, availW, font.height());
+            }
+            if ((System.currentTimeMillis() / 520L) % 2L == 0L) {
+                double cx = textX + (empty ? 0.0 : caretOffsetPx) + 1.0;
+                if (cx < x + w - (showClearBtn ? 22.0 : 6.0)) {
+                    LiquidGlassRenderer.drawRoundedRect(cx, y + 7.0, 1.5, h - 14.0, 0.75, pal.accent);
+                }
             }
         }
     }

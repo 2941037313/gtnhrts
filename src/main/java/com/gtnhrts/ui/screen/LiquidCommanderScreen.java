@@ -483,6 +483,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     @Override
     public void onGuiClosed() {
         super.onGuiClosed();
+        ui.releaseImeFocus();
         Keyboard.enableRepeatEvents(false);
         transitionOpened = false;
         closing = false;
@@ -493,8 +494,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
     public void requestAnimatedClose() {
         if (closing) return;
         ui.closePopup();
+        ui.releaseImeFocus();
         if (overlays.isOpen()) {
-            overlays.close();
+            overlays.close(ui);
         }
         closing = true;
         UiScaleFrame.update(this.mc);

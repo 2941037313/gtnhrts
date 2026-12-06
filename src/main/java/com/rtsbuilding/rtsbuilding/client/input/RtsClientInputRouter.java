@@ -1,5 +1,6 @@
 package com.rtsbuilding.rtsbuilding.client.input;
 
+import com.gtnhrts.ui.screen.ImeFocusBridge;
 import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
 import com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen;
 import com.rtsbuilding.rtsbuilding.client.screen.standalone.RtsCraftTerminalScreen;
@@ -50,10 +51,12 @@ final class RtsClientInputRouter {
             if (craftSearch) {
                 overlayCraftSearchDraft = "";
                 overlayCraftSearchFocused = false;
+                syncOverlayImeFocus();
                 applyOverlayCraftSearch();
             } else {
                 overlaySearchDraft = "";
                 overlaySearchFocused = false;
+                syncOverlayImeFocus();
                 ClientRtsController.get().setStorageSearch("");
             }
             return true;
@@ -61,9 +64,11 @@ final class RtsClientInputRouter {
         if (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
             if (craftSearch) {
                 overlayCraftSearchFocused = false;
+                syncOverlayImeFocus();
                 applyOverlayCraftSearch();
             } else {
                 overlaySearchFocused = false;
+                syncOverlayImeFocus();
             }
             return true;
         }
@@ -95,8 +100,16 @@ final class RtsClientInputRouter {
             return true;
         }
 
+        int physicalKeyCode = ImeFocusBridge.normalizePhysicalKeyCode(keyCode);
+        boolean sdlImeActive = isOverlayImeActive() && ImeFocusBridge.isLwjgl3ifyTextInputActive();
+        if (ImeFocusBridge.shouldSkipDuplicatePhysicalChar(typedChar, physicalKeyCode, ctrl, sdlImeActive)) {
+            return true;
+        }
         if (!Character.isISOControl(typedChar)) {
             appendSearchText(Character.toString(typedChar), craftSearch);
+            if (sdlImeActive) {
+                ImeFocusBridge.clearLwjgl3ifyTextBuffer();
+            }
         }
         return true;
     }
@@ -108,6 +121,7 @@ final class RtsClientInputRouter {
         overlaySearchDraft = "";
         overlayCraftSearchFocused = false;
         overlayCraftSearchDraft = "";
+        releaseOverlayImeFocus();
         overlayInfoOpen = false;
         overlayCraftScroll = 0;
         overlayLastCraftablesStorageRevision = -1;
