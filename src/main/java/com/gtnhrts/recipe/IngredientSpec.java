@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * One input requirement of a recipe (may accept multiple OreDictionary alternatives or be a non-consumed tool/mold).
+ * 配方的单项输入需求（可接受多个 OreDict 矿辞替代项，也可以是不消耗的工具/模具）。
  */
 public final class IngredientSpec {
     public static final int INDEXED_LOOKUP_THRESHOLD = 4;
@@ -82,7 +82,7 @@ public final class IngredientSpec {
         return new IngredientSpec(Collections.emptyList(), 0, true, true, configNumber, "Circuit #" + configNumber);
     }
 
-    /** Returns true when this ingredient uses O(1) hash-indexed lookup ({@code alternatives.size() >= 4}). */
+    /** 当该配料启用 O(1) 哈希索引查找（{@code alternatives.size() >= 4}）时返回 true。 */
     public boolean isIndexedLookup() {
         return indexedRegistryIds != null;
     }

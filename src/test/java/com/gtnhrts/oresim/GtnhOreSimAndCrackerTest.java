@@ -24,18 +24,18 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Headless JUnit 5 verification of GTNH 2.9.0 OreSim PRNG/hash bit-exactness,
- * ore chunk grid math, vein simulation, and 1.7.10 + GTNH SeedCracker lifting.
+ * GTNH 2.9.0 矿脉模拟伪随机数/哈希逐位精确性、矿脉区块网格数学公式、
+ * 矿脉生成模拟以及 1.7.10 + GTNH 世界种子逆向推导器的无头 JUnit 5 验证测试。
  */
 public class GtnhOreSimAndCrackerTest {
 
     @Test
     public void testPureXstrMatchesGt5uXstrSpecBitForBit() {
-        // Seed 0 maps to 42 per gregtech.api.objects.XSTR bytecode
+        // 按照 GT XSTR 字节码规范，种子 0 会被特殊映射为 42
         PureXstr zero = new PureXstr(0L);
         assertEquals(42L, zero.getSeed());
 
-        // Exact reference xorshift64 (<<21, >>>35, <<4) transitions
+        // 精确对齐基准 xorshift64（<<21, >>>35, <<4）位运算状态转移
         long[] seeds = {0L, 1L, 42L, -1234567890123456789L, 0x5DEECE66DL, Long.MAX_VALUE, Long.MIN_VALUE};
         for (long seed : seeds) {
             PureXstr pure = new PureXstr(seed);
@@ -71,14 +71,14 @@ public class GtnhOreSimAndCrackerTest {
         long h = PureFnv1a64.initialState();
         assertEquals(0xcbf29ce484222325L, h);
 
-        // Verify signed byte i2l widening: (byte)0x80 -> -128L (NOT +128L!)
+        // 验证有符号字节转长整型符号位扩展：(byte)0x80 -> -128L（绝非无符号的 +128L！）
         byte neg = (byte) 0x80;
         long expectedSigned = (h ^ (long) neg) * 1099511628211L;
         long wrongUnsigned = (h ^ (neg & 0xFFL)) * 1099511628211L;
         assertEquals(expectedSigned, PureFnv1a64.hashStep(h, neg));
         assertNotEquals(wrongUnsigned, PureFnv1a64.hashStep(h, neg));
 
-        // Verify big-endian int/long stepping matches byte-by-byte signed hashStep
+        // 验证大端序 int/long 批量哈希步进与逐字节有符号 hashStep 结果完全一致
         long testVal = 0x80FF00AA55CC9911L;
         long manual = h;
         for (int shift = 56; shift >= 0; shift -= 8) {
@@ -90,14 +90,14 @@ public class GtnhOreSimAndCrackerTest {
 
     @Test
     public void testGtnhOreChunkGridModes() {
-        // EQUAL_SPACING: floorMod(cx, 3) == 1 && floorMod(cz, 3) == 1
+        // 等间距矿脉网格（EQUAL_SPACING）：满足 floorMod(cx, 3) == 1 && floorMod(cz, 3) == 1
         assertTrue(GtnhOreSimMath.isOreChunk(1, 1, OregenMode.EQUAL_SPACING));
         assertTrue(GtnhOreSimMath.isOreChunk(4, -2, OregenMode.EQUAL_SPACING));
         assertTrue(GtnhOreSimMath.isOreChunk(-2, -5, OregenMode.EQUAL_SPACING));
         assertFalse(GtnhOreSimMath.isOreChunk(-1, -1, OregenMode.EQUAL_SPACING));
         assertFalse(GtnhOreSimMath.isOreChunk(0, 1, OregenMode.EQUAL_SPACING));
 
-        // AXIS_SYMMETRICAL: abs(cx) % 3 == 1 && abs(cz) % 3 == 1
+        // 轴对称矿脉网格（AXIS_SYMMETRICAL）：满足 abs(cx) % 3 == 1 && abs(cz) % 3 == 1
         assertTrue(GtnhOreSimMath.isOreChunk(1, 1, OregenMode.AXIS_SYMMETRICAL));
         assertTrue(GtnhOreSimMath.isOreChunk(-1, -1, OregenMode.AXIS_SYMMETRICAL));
         assertTrue(GtnhOreSimMath.isOreChunk(-4, 4, OregenMode.AXIS_SYMMETRICAL));
@@ -138,7 +138,7 @@ public class GtnhOreSimAndCrackerTest {
             assertEquals(a.y, b.y);
             assertEquals(a.z, b.z);
             assertEquals(a.materialId, b.materialId);
-            // GT5u chunkified bounds: chunkX*16 + 2 .. chunkX*16 + 17
+            // GT5U 区块化矿脉生成坐标边界：chunkX*16 + 2 .. chunkX*16 + 17
             assertTrue(a.x >= 18 && a.x < 34, "X out of chunkified +2..+17 bounds: " + a.x);
             assertTrue(a.z >= 18 && a.z < 34, "Z out of chunkified +2..+17 bounds: " + a.z);
             assertTrue(a.y >= roll.veinMinY - 1 && a.y <= roll.veinMinY + 7);
@@ -153,7 +153,7 @@ public class GtnhOreSimAndCrackerTest {
         int rz = 5;
         long salt = StructureType.DESERT_PYRAMID.salt;
 
-        // Exact vanilla 1.7.10 MapGenScatteredFeature formula
+        // 严格复刻原版 1.7.10 遗迹生成器 MapGenScatteredFeature 的随机坐标公式
         Random r = new Random((long) rx * 341873128712L + (long) rz * 132897987541L + worldSeed + salt);
         int expectedCx = rx * 32 + r.nextInt(24);
         int expectedCz = rz * 32 + r.nextInt(24);
@@ -173,15 +173,15 @@ public class GtnhOreSimAndCrackerTest {
         List<VeinDef> pool = createSyntheticPool();
         int totalWeight = pool.stream().mapToInt(v -> v.weight).sum();
 
-        // Construct a test 64-bit seed whose upper-28 bits fall in a fast-verifiable test window
-        // while keeping full 48-bit LCG math & full 16-bit upper lift completely authentic!
+        // 构造一个高 28 位落在快速可验证测试窗口内的 64 位真实种子，
+        // 同时 100% 保持完整的 48 位 LCG 运算与高 16 位全量提升逻辑不打折扣！
         long upper16True = 0xCAFE;
-        int upper28True = 0x0002_A7B; // inside [0x0002_000 .. 0x0004_000) window
+        int upper28True = 0x0002_A7B; // 限定在 [0x0002_000 .. 0x0004_000) 测试窗口内
         int low20True = 0xB4C93;
         long s48True = (((long) upper28True) << 20) | (low20True & GtnhSeedCrackerMath.MASK_20);
         long seed64True = (upper16True << 48) | s48True;
 
-        // Synthesize 4 vanilla 1.7.10 structures from seed64True
+        // 基于真实种子 seed64True 合成 4 处原版 1.7.10 遗迹观测点
         List<StructureObs> structs = new ArrayList<>();
         int[][] regions = {{0, 0}, {1, -1}, {-2, 1}, {2, 2}};
         StructureType[] types = {
@@ -194,7 +194,7 @@ public class GtnhOreSimAndCrackerTest {
             structs.add(new StructureObs(types[i], chunk[0], chunk[1]));
         }
 
-        // Synthesize 3 GTNH ore vein observations from seed64True
+        // 基于真实种子 seed64True 合成 3 处 GTNH 矿脉观测样本
         List<GtnhVeinObs> veins = new ArrayList<>();
         for (int ox = 1; ox <= 13 && veins.size() < 3; ox += 3) {
             long oreSeed = GtnhOreSimMath.computeOreVeinSeed(seed64True, 0, ox, 1);
@@ -206,7 +206,7 @@ public class GtnhOreSimAndCrackerTest {
         }
         assertFalse(veins.isEmpty());
 
-        // Verify Stage 1 lower-20-bit lift narrows 1,048,576 down sharply and includes low20True
+        // 验证第 1 阶段低 20 位筛选能从 1,048,576 个候选中大幅收窄范围并准确包含真实低 20 位
         int[] lowCandidates = GtnhSeedCrackerMath.findValidLow20(structs);
         assertTrue(lowCandidates.length >= 1 && lowCandidates.length <= 16,
                 "4 structures should prune 2^20 down to <= 16 low20 candidates, got " + lowCandidates.length);
@@ -216,7 +216,7 @@ public class GtnhOreSimAndCrackerTest {
         }
         assertTrue(foundLow, "Stage 1 must contain exact low20 bits");
 
-        // Verify Stage 2 cracks exact S48 using structures + GTNH veins
+        // 验证第 2 阶段结合遗迹坐标与 GTNH 矿脉样本精确破解出唯一的 48 位状态种子 S48
         AtomicBoolean cancelled = new AtomicBoolean(false);
         AtomicLong checked = new AtomicLong();
         AtomicLong total = new AtomicLong();
@@ -226,8 +226,8 @@ public class GtnhOreSimAndCrackerTest {
         assertEquals(1, cracked48.size(), "Expected unique S48 match in window");
         assertEquals(s48True, cracked48.get(0).longValue(), "Cracked S48 must match true lower 48 bits");
 
-        // Verify Stage 3 lifts S48 -> exact 64-bit worldSeed across all 65,536 upper-16 prefixes
-        // (2+ XSTR steps match UndergroundOil's getRandomFluid + getRandomAmount, diffusing all 64 bits!)
+        // 验证第 3 阶段遍历全部 65,536 个高 16 位前缀将 S48 提升还原出完整的 64 位世界种子
+        // （地下油田的 getRandomFluid + getRandomAmount 经过 2 步以上 XSTR 混淆，可充分扩散全部 64 位信息！）
         PureXstr refOilA = new PureXstr(seed64True + 8267L * 3L);
         int oilA1 = refOilA.nextInt(1000), oilA2 = refOilA.next(24);
         PureXstr refOilB = new PureXstr(seed64True + 1L + 8267L * -2L);
@@ -245,9 +245,9 @@ public class GtnhOreSimAndCrackerTest {
 
     @Test
     public void testTinkersConstructMultiStageAutoCraftingPlan() {
-        // Headless test of the complete Tinkers' Construct auto-crafting chain:
-        // Planks + Sticks + Flint -> Blank Pattern (2x2) -> Pickaxe Head / Tool Rod / Binding Patterns (Stencil Table, reusable!)
-        // -> Flint Pickaxe Head + Wood Tool Rod + Wood Binding (Part Builder) -> Flint/Wood Pickaxe (Tool Station)!
+        // 匠魂全链路自动合成的无头端到端测试：
+        // 木板 + 木棍 + 燧石 -> 空白模具(2x2) -> 镐头/手柄/绑定结木模具(模具桌，可重复使用！)
+        // -> 燧石镐头 + 木手柄 + 木绑定结(部件加工台) -> 组装出燧石木柄镐(工具站)！
         com.gtnhrts.recipe.ItemKey planks = com.gtnhrts.recipe.ItemKey.of("minecraft:planks", 0, "Oak Wood Planks");
         com.gtnhrts.recipe.ItemKey stick = com.gtnhrts.recipe.ItemKey.of("minecraft:stick", 0, "Stick");
         com.gtnhrts.recipe.ItemKey flint = com.gtnhrts.recipe.ItemKey.of("minecraft:flint", 0, "Flint");
@@ -308,14 +308,14 @@ public class GtnhOreSimAndCrackerTest {
         List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.ticStencilTable(new com.gtnhrts.baritone.api.BlockPos3(1, 64, 0)),
                 com.gtnhrts.world.WorldStation.ticPartBuilder(new com.gtnhrts.baritone.api.BlockPos3(2, 64, 0)),
-                com.gtnhrts.world.WorldStation.ticToolForge(new com.gtnhrts.baritone.api.BlockPos3(3, 64, 0)) // Tool Forge satisfies Tool Station!
+                com.gtnhrts.world.WorldStation.ticToolForge(new com.gtnhrts.baritone.api.BlockPos3(3, 64, 0)) // 高级工具锻造台（Tool Forge）向下兼容满足普通工具站（Tool Station）需求！
         );
 
         com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
                 flintPick, 2, stock, stations,
                 target -> recipes.getOrDefault(target, java.util.Collections.emptyList()));
         assertTrue(plan.success, "Expected Tinkers multi-stage plan to succeed: " + plan.summary);
-        // Should reuse the 3 Wooden Patterns for crafting 2 Pickaxes (only 3 blank patterns needed, NOT 6!)
+        // 连续打造 2 把镐子时必须循环复用同 3 个木质模具（仅需消耗 3 个空白模具，绝非 6 个！）
         int blankPatternsCrafted = 0;
         for (com.gtnhrts.recipe.ProductionPlan.PlannedStage st : plan.stages) {
             if (st.recipe.primaryOutput.equals(blankPat)) {
@@ -327,11 +327,11 @@ public class GtnhOreSimAndCrackerTest {
 
     @Test
     public void testTinkersSmelteryMetalCastAndMetalPickaxePlan() {
-        // End-to-end planner DAG test:
-        // Raw Paper + Planks + Cobblestone + Aluminum + Copper + Iron (ZERO Metal Casts!)
-        // -> Blank Pattern -> Stencil -> Stone Pickaxe Head -> Smeltery Melt (Al + Cu) -> Alloy (AlBrass)
-        // -> Casting Table (Pickaxe Head Cast) -> Smeltery Melt (Iron) -> Casting Table (Iron Pickaxe Head, reusing Cast!)
-        // -> Tool Station -> 2x Iron/Wood Pickaxe!
+        // 金属铸造端到端规划 DAG 测试：
+        // 纸 + 木板 + 圆石 + 铝矿 + 铜矿 + 铁矿（初始 0 个金属铸模！）
+        // -> 空白模具 -> 刻木模具 -> 石镐头样件 -> 冶炼炉化水(铝 + 铜) -> 合金化生出铝黄铜
+        // -> 浇筑台浇出铝黄铜镐头铸模 -> 冶炼炉化铁水 -> 浇筑台浇出铁镐头(复用铸模！)
+        // -> 工具站组装 -> 产出 2 把铁头木柄镐！
         com.gtnhrts.recipe.ItemKey paper = com.gtnhrts.recipe.ItemKey.of("minecraft:paper", 0, "Paper");
         com.gtnhrts.recipe.ItemKey planks = com.gtnhrts.recipe.ItemKey.of("minecraft:planks", 0, "Oak Planks");
         com.gtnhrts.recipe.ItemKey cobble = com.gtnhrts.recipe.ItemKey.of("minecraft:cobblestone", 0, "Cobblestone");
@@ -436,7 +436,7 @@ public class GtnhOreSimAndCrackerTest {
                         new com.gtnhrts.baritone.api.BlockPos3(0, 65, 2))
         );
 
-        // Pass a dummy UFC key to verify ticfluid: NEVER triggers Universal Fluid Cell crafting!
+        // 故意传入虚拟通用流体单元键，验证匠魂内部流体 ticfluid: 绝不会误触发合成通用流体单元！
         com.gtnhrts.recipe.ItemKey dummyUfc = com.gtnhrts.recipe.ItemKey.of("IC2:itemFluidCell", 0, "Universal Fluid Cell");
         com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
                 ironPick, 2, true, stock, stations, src, java.util.Collections.emptyMap(), dummyUfc);
@@ -458,7 +458,7 @@ public class GtnhOreSimAndCrackerTest {
 
     @Test
     public void testTinkersCastingTableEnderPearlPlan() {
-        // Casting Ender Pearl using Pan Cast (reusable) + 250 mB Molten Ender in Smeltery!
+        // 在冶炼炉中使用可复用的煎锅铸模 + 250 mB 熔融末影直接浇筑出末影珍珠！
         com.gtnhrts.recipe.ItemKey enderDust = com.gtnhrts.recipe.ItemKey.of("gt:dustEnderPearl", 0, "Ender Pearl Dust");
         com.gtnhrts.recipe.ItemKey flEnder = com.gtnhrts.recipe.ItemKey.smelteryFluid("ender", "Liquified Ender");
         com.gtnhrts.recipe.ItemKey panCast = com.gtnhrts.recipe.ItemKey.of("TConstruct:metalPattern", 10, "Pan Cast");
@@ -503,8 +503,8 @@ public class GtnhOreSimAndCrackerTest {
 
     @Test
     public void testGtExtruderPreferredOverTinkersCastingTableWhenAvailable() {
-        // When BOTH a GT Extruder AND a Tinkers' Smeltery + Casting Table are present,
-        // the planner MUST prefer the faster GT Extruder over melting+casting in the Smeltery!
+        // 当基地同时拥有 GT 压模机与“匠魂冶炼炉 + 浇筑台”时，
+        // 规划器必须优先选用更快捷的 GT 压模机，而非去冶炼炉化水浇筑！
         com.gtnhrts.recipe.ItemKey feIngot = com.gtnhrts.recipe.ItemKey.of("minecraft:iron_ingot", 0, "Iron Ingot");
         com.gtnhrts.recipe.ItemKey headCast = com.gtnhrts.recipe.ItemKey.of("TConstruct:metalPattern", 2, "Pickaxe Head Cast");
         com.gtnhrts.recipe.ItemKey ironHead = com.gtnhrts.recipe.ItemKey.of("TConstruct:pickaxeHead", 2, "Iron Pickaxe Head");
@@ -534,7 +534,7 @@ public class GtnhOreSimAndCrackerTest {
         java.util.Map<com.gtnhrts.recipe.ItemKey, Integer> stock = new java.util.LinkedHashMap<>();
         stock.put(feIngot, 4);
         stock.put(headCast, 1);
-        stock.put(flIron, 144); // Even when Molten Iron is ALREADY sitting in the Smeltery, GT Extruder wins!
+        stock.put(flIron, 144); // 即便匠魂冶炼炉里已经存有现成的熔融铁水，GT 压模机路线依然优先胜出！
 
         com.gtnhrts.baritone.api.BlockPos3 smPos = new com.gtnhrts.baritone.api.BlockPos3(0, 64, 0);
         List<com.gtnhrts.world.WorldStation> withExtruder = Arrays.asList(
@@ -551,7 +551,7 @@ public class GtnhOreSimAndCrackerTest {
         assertEquals(com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, planExtruder.stages.get(0).recipe.kind,
                 "GT Extruder MUST be prioritized over Tinkers' Casting Table when present!");
 
-        // Without Extruder, falls back seamlessly to Tinkers' Casting Table
+        // 当没有 GT 压模机时，无缝降级回退使用匠魂浇筑台路线
         List<com.gtnhrts.world.WorldStation> withoutExtruder = Arrays.asList(
                 com.gtnhrts.world.WorldStation.ticSmeltery(smPos),
                 com.gtnhrts.world.WorldStation.ticCastingTable(
@@ -565,7 +565,7 @@ public class GtnhOreSimAndCrackerTest {
 
     @Test
     public void testTinkersCrossbowWithCustomBowstringMaterialMultiStagePlan() {
-        // Verifies 4-part Tool Forge assembly (Crossbow) expanding custom BowstringMaterial (3x String + Bowstring Pattern)
+        // 验证工具锻造台四部件弩（Crossbow）组装，并正确展开自定义弓弦材质（3x 线 + 弓弦模具）
         com.gtnhrts.recipe.ItemKey blankPat = com.gtnhrts.recipe.ItemKey.of("TConstruct:blankPattern", 0, "Blank Pattern");
         com.gtnhrts.recipe.ItemKey stringItem = com.gtnhrts.recipe.ItemKey.of("minecraft:string", 0, "String");
         com.gtnhrts.recipe.ItemKey patBowstring = com.gtnhrts.recipe.ItemKey.of("TConstruct:woodPattern", 23, "Bowstring Pattern");

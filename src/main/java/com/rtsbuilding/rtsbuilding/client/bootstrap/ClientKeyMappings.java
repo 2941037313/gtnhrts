@@ -76,8 +76,8 @@ public final class ClientKeyMappings {
     }
 
     /**
-     * Ensures stale options.txt entries (such as legacy -99 / right-click) never bind
-     * camera rotation to a mouse button; camera rotation uses Hold Ctrl + Mouse Move only.
+     * 确保陈旧的 options.txt 配置项（例如旧版 -99 / 鼠标右键）绝不会将镜头旋转
+     * 绑定到鼠标按键；镜头旋转仅通过按住 Ctrl + 移动鼠标触发。
      */
     public static void ensureNonMouseRotateBinding() {
         boolean changed = false;

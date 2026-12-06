@@ -23,15 +23,15 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Unified soft-reflection storage bridge covering GTNH 2.9.0 high-capacity storage systems:
+ * 覆盖 GTNH 2.9.0 各类大容量存储系统的统一软反射桥接层：
  * <ul>
- *   <li><b>Storage Drawers</b> (plus Controller/Slave deduplication so drawers aren't double-counted);</li>
- *   <li><b>GregTech Super Chests / Quantum Chests</b> ({@code MTEDigitalChestBase}) &amp;
- *       <b>Super/Quantum Tanks</b> ({@code MTEDigitalTankBase});</li>
- *   <li><b>JABBA Better Barrels</b> ({@code TileEntityBarrel} full multi-stack capacity);</li>
- *   <li><b>Applied Energistics 2</b> (ME Drive, ME Chest, ME Interface, ME Terminal / Crafting Terminal
- *       via {@code GuiMEMonitorable} {@code ItemRepo} on client,
- *       and official {@code PacketInventoryAction} extraction).</li>
+ *   <li><b>StorageDrawers 储物抽屉</b>（含抽屉控制器/从机去重，防止对单个抽屉重复计数）；</li>
+ *   <li><b>GregTech 超级箱 / 量子箱</b>（{@code MTEDigitalChestBase}）&amp;
+ *       <b>超级缸 / 量子缸</b>（{@code MTEDigitalTankBase}）；</li>
+ *   <li><b>JABBA 更好的木桶</b>（{@code TileEntityBarrel} 完整多组容量读取）；</li>
+ *   <li><b>Applied Energistics 2 (AE2)</b>（ME 驱动器、ME 箱子、ME 接口、ME 终端 / 合成终端，
+ *       客户端通过 {@code GuiMEMonitorable} 的 {@code ItemRepo} 读取库存，
+ *       并通过官方 {@code PacketInventoryAction} 协议提取物品）。</li>
  * </ul>
  */
 public final class UnifiedStorageBridge {
@@ -112,17 +112,17 @@ public final class UnifiedStorageBridge {
 
     private UnifiedStorageBridge() {}
 
-    // ========================== Storage Drawers Deduplication ==========================
+    // ========================== StorageDrawers 去重逻辑 ==========================
 
-    /** Returns true for Storage Drawers Controller / Slave tiles (prevents double-counting individual drawers!). */
+    /** 若为 StorageDrawers 抽屉控制器 / 从机 TileEntity 则返回 true（防止与单个抽屉重复统计库存！）。 */
     public static boolean isDrawerControllerOrSlave(TileEntity te) {
         if (te == null) return false;
         return StorageDrawerBridge.isControllerOrSlaveClass(te.getClass());
     }
 
     /**
-     * Bug #118: Returns true for restricted / specialized storage tiles (AE2 ME Drive, Security Station,
-     * Pattern Chest, Drawers, Barrels, GT Digital Chest/Tank) that must NEVER be selected for generic item overflow deposits.
+     * Bug #118：对受限或专用型存储方块（AE2 ME 驱动器、安全终端、样板箱、储物抽屉、木桶、GT 数字箱/数字缸）返回 true，
+     * 严禁将它们选作通用背包溢出清仓的目标容器。
      */
     public static boolean isRestrictedNonDepositTile(TileEntity te) {
         if (te == null) return true;
@@ -138,14 +138,14 @@ public final class UnifiedStorageBridge {
             return true;
         }
         if (n.startsWith("appeng.")) {
-            // Only AE2 ME Terminal / Crafting Terminal (TileCableBus with terminal part) can accept generic deposits;
-            // ME Drive (TileDrive), ME Chest, ME Security Station, ME Interface, Inscriber, etc. MUST be skipped!
+            // 仅 AE2 的 ME 终端 / 合成终端（挂载了终端部件的 TileCableBus）可接受通用溢出存入；
+            // ME 驱动器（TileDrive）、ME 箱子、ME 安全终端、ME 接口、压印器等必须一律跳过！
             return !n.contains("TileCableBus");
         }
         return false;
     }
 
-    // ========================== GregTech Super/Quantum Chest & Tank ==========================
+    // ========================== GregTech 超级/量子箱与储罐 ==========================
 
     private static void initGtDigital() {
         if (gtDigitalInit) return;
@@ -204,7 +204,7 @@ public final class UnifiedStorageBridge {
         return isGtDigitalTank(te) ? "GT Super Tank" : "GT Super Chest";
     }
 
-    /** Reads exact multi-million stored item count from a GT Super Chest / Quantum Chest. */
+    /** 从 GT 超级箱 / 量子箱读取高达数百万级的精确物品存储数量。 */
     public static List<StoredEntry> readGtDigitalChest(TileEntity te) {
         if (!isGtDigitalChest(te)) return Collections.emptyList();
         try {
@@ -213,8 +213,8 @@ public final class UnifiedStorageBridge {
             Class<?> mteCls = mte.getClass();
             List<StoredEntry> out = new ArrayList<>();
 
-            // Primary path: exact GT5u MTEQuantumChest / MTEDigitalChestBase internal bulk storage + output slot
-            // (mirrors GT5u's own getWailaNBTData: getItemStack() + getItemCount() + matching getExtraItemStack()!)
+            // 主路径：读取 GT5U MTEQuantumChest / MTEDigitalChestBase 内部海量存储计数 + 输出槽
+            // （与 GT5U 自身的 getWailaNBTData 保持一致：getItemStack() + getItemCount() + 同种 getExtraItemStack()！）
             ItemStack mainProto = null;
             long mainTotal = 0L;
             try {
@@ -234,7 +234,7 @@ public final class UnifiedStorageBridge {
                 }
             } catch (Throwable ignored) {}
 
-            // Also include mInventory[1] (getExtraItemStack / output slot) if present
+            // 若 mInventory[1]（getExtraItemStack / 输出槽）存在物品，也一并计入
             try {
                 Method mGetExtra = GtMachineInspector.ReflectionCache.findMethod(mteCls, "getExtraItemStack");
                 Object extraObj = mGetExtra != null ? mGetExtra.invoke(mte) : null;
@@ -259,7 +259,7 @@ public final class UnifiedStorageBridge {
                 return out;
             }
 
-            // Fallback: getStoredItemData()
+            // 回退路径：调用 getStoredItemData()
             Object raw = mGetStoredItemData.invoke(mte);
             if (raw instanceof ItemStack[]) {
                 for (ItemStack st : (ItemStack[]) raw) {
@@ -280,7 +280,7 @@ public final class UnifiedStorageBridge {
         return c;
     }
 
-    /** Reads exact FluidStack from a GT Super Tank / Quantum Tank. */
+    /** 从 GT 超级缸 / 量子缸读取精确的 FluidStack。 */
     public static FluidStack readGtDigitalTank(TileEntity te) {
         if (!isGtDigitalTank(te)) return null;
         try {
@@ -303,7 +303,7 @@ public final class UnifiedStorageBridge {
         }
     }
 
-    // ========================== JABBA Better Barrels ==========================
+    // ========================== JABBA 更好的木桶 ==========================
 
     private static void initJabba() {
         if (jabbaInit) return;
@@ -325,7 +325,7 @@ public final class UnifiedStorageBridge {
         return clsJabbaBarrel != null && clsJabbaBarrel.isInstance(te);
     }
 
-    /** Reads full multi-stack item &amp; count from a JABBA Better Barrel (not capped at 64). */
+    /** 从 JABBA 木桶读取完整的多组物品与真实数量（不受 64 上限截断）。 */
     public static StoredEntry readJabbaBarrel(TileEntity te) {
         if (!isJabbaBarrel(te)) return null;
         try {
@@ -346,7 +346,7 @@ public final class UnifiedStorageBridge {
         return null;
     }
 
-    // ========================== Applied Energistics 2 (AE2) ==========================
+    // ========================== 应用能源 2 (AE2) ==========================
 
     private static void initAe2() {
         if (ae2Init) return;
@@ -476,7 +476,7 @@ public final class UnifiedStorageBridge {
         return ae2Available;
     }
 
-    /** Returns true if {@code stack} is a permanent carry utility (AE2 Wireless Terminal, Healing Axe, GT/IC2 Toolbox, Hologram Projector, or any Backpack/Bag/Pouch). */
+    /** 若 {@code stack} 属于常驻随身工具（AE2 无线终端、治疗之斧、GT/IC2 工具箱、全息投影仪或任意背包/袋子），则返回 true。 */
     public static boolean isKeepUtilityItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         if (com.gtnhrts.projection.StructureLibBridge.isHologramProjector(stack)) return true;
@@ -495,8 +495,8 @@ public final class UnifiedStorageBridge {
     }
 
     /**
-     * Finds the first linked AE2 Wireless Terminal in the player's main inventory ({@code 0..35}).
-     * Returns {@code -1} if none is carried in main inventory (check {@link #hasLinkedWirelessTerminal} for Baubles!).
+     * 在玩家主物品栏（{@code 0..35}）中查找第一个已绑定的 AE2 无线终端。
+     * 若主物品栏中未携带则返回 {@code -1}（如需检查 Baubles 栏位请调用 {@link #hasLinkedWirelessTerminal}！）。
      */
     public static int findLinkedWirelessTerminalSlot(net.minecraft.entity.player.EntityPlayer player) {
         if (player == null || player.inventory == null || player.inventory.mainInventory == null) return -1;
@@ -509,7 +509,7 @@ public final class UnifiedStorageBridge {
         return -1;
     }
 
-    /** Finds a linked AE2 / WCT / AE2FC Wireless Terminal worn in Baubles slots (matches AE2 PlayerInventoryUtil!). */
+    /** 查找穿戴在 Baubles 饰品槽位中的已绑定 AE2 / WCT / AE2FC 无线终端（对齐 AE2 PlayerInventoryUtil 逻辑！）。 */
     public static ItemStack findLinkedWirelessTerminalInBaubles(net.minecraft.entity.player.EntityPlayer player) {
         if (player == null) return null;
         initAe2();
@@ -530,13 +530,13 @@ public final class UnifiedStorageBridge {
         return null;
     }
 
-    /** Returns true if the player carries a linked AE2 Wireless Terminal in EITHER main inventory OR Baubles! */
+    /** 若玩家在主物品栏或 Baubles 饰品栏中携带了已绑定的 AE2 无线终端，则返回 true！ */
     public static boolean hasLinkedWirelessTerminal(net.minecraft.entity.player.EntityPlayer player) {
         return findLinkedWirelessTerminalSlot(player) >= 0
                 || findLinkedWirelessTerminalInBaubles(player) != null;
     }
 
-    /** Returns the first linked AE2 Wireless Terminal stack (checking Baubles first, matching AE2's own priority). */
+    /** 返回第一个已绑定的 AE2 无线终端物品堆叠（优先检查 Baubles 槽位，与 AE2 原生优先级一致）。 */
     public static ItemStack findLinkedWirelessTerminalStack(net.minecraft.entity.player.EntityPlayer player) {
         ItemStack bauble = findLinkedWirelessTerminalInBaubles(player);
         if (bauble != null) return bauble;
@@ -579,9 +579,8 @@ public final class UnifiedStorageBridge {
     }
 
     /**
-     * Pure-client official GTNH 2.9.0 AE2 {@code PacketPickBlock}: pulls up to a full stack of {@code prototype}
-     * directly from the player's ME network via their linked Wireless Terminal (inventory OR Baubles!) into the
-     * player's hotbar with ZERO GUI open and ZERO walking!
+     * 纯客户端调用 GTNH 2.9.0 官方 AE2 {@code PacketPickBlock}：通过玩家已绑定的无线终端（无论在物品栏还是 Baubles 中！）
+     * 直接从 ME 网络拉取最多整组 {@code prototype} 到玩家快捷栏，全程零开 GUI、零走位！
      */
     public static boolean sendAe2PickBlock(ItemStack prototype) {
         if (prototype == null || prototype.getItem() == null) return false;
@@ -614,15 +613,14 @@ public final class UnifiedStorageBridge {
     }
 
     /**
-     * Opens the player's linked AE2 Wireless Terminal using a 100% legit vanilla {@code sendUseItem} right-click
-     * (or WCT's official {@code PacketOpenGui} when worn in Baubles!).
-     * Returns {@code 1} if open request sent, {@code 0} if swapped to hotbar (wait 2 ticks before use), {@code -1} if missing.
+     * 使用 100% 合规的原版 {@code sendUseItem} 右键（或在穿戴于 Baubles 时调用 WCT 官方 {@code PacketOpenGui}）打开玩家已绑定的 AE2 无线终端。
+     * 若已发送打开请求则返回 {@code 1}；若刚交换到快捷栏（需等待 2 tick 后再使用）则返回 {@code 0}；若未找到终端则返回 {@code -1}。
      */
     public static int tryOpenPlayerWirelessTerminal(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return -1;
         int slot = findLinkedWirelessTerminalSlot(mc.thePlayer);
         if (slot < 0) {
-            // Check Baubles-equipped Wireless Crafting Terminal (official WCT PacketOpenGui(0))
+            // 优先检查装备在 Baubles 中的无线合成终端（使用 WCT 官方 PacketOpenGui(0)）
             ItemStack baubleTerm = findLinkedWirelessTerminalInBaubles(mc.thePlayer);
             if (baubleTerm != null && trySendWctOpenGuiPacket()) {
                 return 1;
@@ -662,7 +660,7 @@ public final class UnifiedStorageBridge {
         }
     }
 
-    /** Returns true if {@code te} is an interactable AE2 storage access point (ME Terminal / Crafting Terminal / ME Chest). */
+    /** 若 {@code te} 是可交互的 AE2 存储访问点（ME 终端 / 合成终端 / ME 箱子），则返回 true。 */
     public static boolean isAe2TerminalOrChest(TileEntity te) {
         if (te == null) return false;
         initAe2();
@@ -674,7 +672,7 @@ public final class UnifiedStorageBridge {
         return false;
     }
 
-    /** Returns the ForgeDirection side of an attached AE2 Terminal / Crafting Terminal on a CableBus, or null. */
+    /** 返回挂载在 AE2 线缆总线（CableBus）上的终端 / 合成终端所在的 ForgeDirection 朝向；若无则返回 null。 */
     public static ForgeDirection findTerminalPartDirection(TileEntity te) {
         if (te == null) return null;
         initAe2();
@@ -734,8 +732,8 @@ public final class UnifiedStorageBridge {
     }
 
     /**
-     * Pure-client ME Network storage reader from the active AE2 {@code GuiMEMonitorable}'s live {@code ItemRepo}
-     * (supports both visible GUI and headless RTS {@code BuilderScreen} mode).
+     * 从当前激活的 AE2 {@code GuiMEMonitorable} 实时 {@code ItemRepo} 中读取 ME 网络库存的纯客户端方法
+     * （同时支持可见 GUI 模式与无头 RTS {@code BuilderScreen} 模式）。
      */
     public static List<StoredEntry> readOpenAe2GuiRepo(Minecraft mc) {
         if (mc == null) return Collections.emptyList();
@@ -748,7 +746,7 @@ public final class UnifiedStorageBridge {
     }
 
     /**
-     * Pure-client ME Network storage reader from an open AE2 {@code GuiMEMonitorable}'s live {@code ItemRepo}.
+     * 从已打开的 AE2 {@code GuiMEMonitorable} 实时 {@code ItemRepo} 中纯客户端读取 ME 网络存储内容。
      */
     public static List<StoredEntry> readOpenAe2GuiRepo(GuiScreen gui) {
         if (gui == null) return Collections.emptyList();
@@ -789,9 +787,8 @@ public final class UnifiedStorageBridge {
     }
 
     /**
-     * Pure-client ME Terminal withdrawal: sets {@code ContainerMEMonitorable}'s target AE stack (or matches
-     * from client repo) and sends AE2's official {@code PacketMonitorableAction} / {@code PacketInventoryAction}
-     * to extract directly into the player's inventory without requiring a visible GUI!
+     * 纯客户端 ME 终端取物：设置 {@code ContainerMEMonitorable} 的目标 AE 物品堆叠（或从客户端缓存库匹配），
+     * 并发送 AE2 官方 {@code PacketMonitorableAction} / {@code PacketInventoryAction} 将物品直接提取到玩家背包，无需保持可见 GUI！
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     public static boolean tryWithdrawFromOpenAe2Terminal(Minecraft mc, Container open, ItemKey wanted, boolean fullStack) {
@@ -810,7 +807,7 @@ public final class UnifiedStorageBridge {
                 mSetTarget.invoke(open, targetAeStack);
             }
 
-            // Bug #79 (GTNH 2.9.0 AE2 rv3-beta-1095-GTNH): ME Terminal withdrawal uses PacketMonitorableAction(MonitorableAction, int)!
+            // Bug #79（GTNH 2.9.0 AE2 rv3-beta-1095-GTNH）：ME 终端取物现使用 PacketMonitorableAction(MonitorableAction, int)！
             if (ctorPacketMonitorableAction != null && clsMonitorableAction != null) {
                 Object actionEnum = Enum.valueOf((Class<Enum>) clsMonitorableAction,
                         fullStack ? "SHIFT_CLICK" : "PICKUP_SINGLE");
@@ -819,7 +816,7 @@ public final class UnifiedStorageBridge {
                 return true;
             }
 
-            // Legacy AE2 fallback (PacketInventoryAction with valid InventoryAction enum constants)
+            // 旧版 AE2 回退路径（使用合法 InventoryAction 枚举常量的 PacketInventoryAction）
             if (ctorPacketInventoryAction == null || clsInventoryAction == null) return false;
             Object actionEnum = Enum.valueOf((Class<Enum>) clsInventoryAction,
                     fullStack ? "SHIFT_CLICK" : "PICKUP_OR_SET_DOWN");
@@ -835,7 +832,7 @@ public final class UnifiedStorageBridge {
     }
 
     private static Object findAeStackInOpenMonitorable(Minecraft mc, Container open, ItemKey wanted) {
-        // 1. Check live GuiMEMonitorable repo (visible screen OR headless RTS BuilderScreen GUI)
+        // 1. 检查活动的 GuiMEMonitorable 缓存库（可见界面或无头 RTS BuilderScreen 界面）
         GuiScreen[] candidates = new GuiScreen[]{
                 com.gtnhrts.execution.HeadlessContainerHelper.getActiveHeadlessGui(),
                 mc.currentScreen
@@ -853,7 +850,7 @@ public final class UnifiedStorageBridge {
                 } catch (Throwable ignored) {}
             }
         }
-        // 2. Fallback: construct AEItemStack directly via AEApi.instance().storage().createItemStack(...)
+        // 2. 回退路径：通过 AEApi.instance().storage().createItemStack(...) 直接构造 AEItemStack
         initAeStorage();
         if (aeStorageRegistry != null && mCreateAeItemStack != null) {
             try {

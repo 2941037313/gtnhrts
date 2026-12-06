@@ -22,9 +22,8 @@ import java.util.Properties;
 import java.util.Set;
 
 /**
- * Persists interrupted {@link ProductionJob} progress per world/dimension so that after manual stop,
- * disconnect/relog, death, or fault, the player can resume cleanly: harvesting in-flight machines,
- * recalculating remaining target quantity from live inventory, and replanning only the unfinished work.
+ * 按世界/维度持久化被中断的 {@link ProductionJob} 生产进度，以便在手动停止、断线重连、死亡或故障后
+ * 玩家能够干净地恢复任务：自动回收运行中机器内的产物、根据实时背包余量重算剩余目标数量，并仅为未完成部分重新规划。
  */
 public final class JobRecoveryManager {
     public static final class RecoverySnapshot {
@@ -47,7 +46,7 @@ public final class JobRecoveryManager {
             this.savedAtMs = savedAtMs;
         }
 
-        /** Computes remaining items still needed given the player's current live inventory count. */
+        /** 根据玩家当前实时背包持有量计算仍需生产的剩余目标物品数量。 */
         public int computeRemaining(int currentInvCount) {
             int produced = Math.max(0, currentInvCount - baselineInvCount);
             return Math.max(0, originalCount - produced);
@@ -65,7 +64,7 @@ public final class JobRecoveryManager {
         return INSTANCE;
     }
 
-    /** Resets in-memory snapshot &amp; negative disk lookup cache on world unload/disconnect. */
+    /** 在世界卸载或断开连接时重置内存快照与磁盘未命中缓存。 */
     public void clearMemoryCache() {
         this.memorySnapshot = null;
         this.checkedWorldDimKey = "";
@@ -160,7 +159,7 @@ public final class JobRecoveryManager {
         }
     }
 
-    /** Counts matching items (or millibuckets for fluid targets) currently in player's main inventory. */
+    /** 统计玩家当前主背包中匹配的物品数量（流体目标则统计毫桶 mB 数）。 */
     public static int countTargetInInventory(Minecraft mc, ItemKey target) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || target == null) return 0;
         if (target.isFluid()) {

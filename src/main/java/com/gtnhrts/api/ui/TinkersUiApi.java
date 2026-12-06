@@ -11,7 +11,7 @@ import net.minecraft.item.ItemStack;
 import java.util.List;
 
 /**
- * Complete UI API for Tinkers' Construct custom multi-part tool &amp; smeltery automation.
+ * Tinkers' Construct 自定义多部件工具与冶炼炉自动化的完整 UI API。
  */
 public final class TinkersUiApi {
     private static final TinkersUiApi INSTANCE = new TinkersUiApi();
@@ -91,8 +91,8 @@ public final class TinkersUiApi {
         if (key == null) return UiActionResult.fail("INVALID_TOOL", RtsI18n.zhEn("无法构建匠魂工具配置。", "Unable to build Tinkers' tool configuration."));
         int qty = Math.max(1, Math.min(64, count));
         int idx = ProductionQueue.get().addOrIncrement(key, icon, qty);
-        // Plan the newly queued Tinkers tool asynchronously if recipe graph / reachability is cold
-        // (eliminating the 1.5s UI click freeze while still expanding the Recipe Tree immediately once warm!).
+        // 若配方图或可达性缓存尚未预热，则异步规划新入队的匠魂工具
+        // （彻底消除点击时的 1.5s UI 卡顿，同时在预热就绪后仍能立即展开配方树！）。
         try {
             Minecraft mc = Minecraft.getMinecraft();
             if (idx >= 0 && idx < ProductionQueue.get().size() && mc != null && mc.thePlayer != null) {

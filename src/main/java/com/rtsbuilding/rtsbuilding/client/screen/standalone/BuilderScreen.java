@@ -112,13 +112,13 @@ public BuilderScreen(ClientRtsController controller) {
                 () -> this.height,
                 value -> this.width = value,
                 value -> this.height = value,
-                // Keep 1:1 native Minecraft GUI scale so GTNH 2.9.0 NEI Bookmarks/ItemGrid align pixel-perfectly.
+                // 保持 1:1 原生 Minecraft GUI 缩放，使 GTNH 2.9.0 的 NEI 书签栏与物品网格实现像素级对齐。
                 () -> 0.0D);
         this.overlayRenderer = new RtsScreenOverlayRenderer(this, this.controller, this.cursorPicker, this.bottomPanel);
         this.playerStatusRenderer = new PlayerStatusRenderer(this);
         this.storageLinkDetailHandler = new StorageLinkDetailHandler(this, this.controller, this.topBarPanel, this.linkedStoragePanel);
-        // Trimmed floating window layer: keep ONLY Blueprint dialogs (B3), Gear (A11), QuickBuild (A5/C1),
-        // and Workflow (C4). Legacy invisible cullingPanel removed so it never swallows world clicks/scrolls!
+        // 精简后的浮动窗口层：仅保留蓝图弹窗（B3）、设置菜单（A11）、快速建造（A5/C1）
+        // 以及工作流面板（C4）。已移除旧版隐形剔除面板，确保绝不误吞世界点击与滚轮事件！
         this.floatingWindowLayer = new RtsFloatingWindowLayer(
                 this.blueprintWindowPanel,
                 this.blueprintMaterialWindowPanel,
@@ -372,7 +372,7 @@ public void setQuickBuildOpen(boolean open) {
     }
 
 public boolean canUseQuickBuild() {
-        // Refactored A5: Pure-client projection QuickBuild shapes & area ghost removal are always unlocked!
+        // 重构 A5：纯客户端投影快速建造形状与区域幽灵移除始终保持解锁可用！
         return true;
     }
 
@@ -414,7 +414,7 @@ public GuiTextField getCraftSearchBox() {
     public void initGui() {
         syncCenterViewportBounds();
         super.initGui();
-        // Restore exact center viewport between left NEI Bookmarks and right NEI Item Grid
+        // 恢复左侧 NEI 书签栏与右侧 NEI 物品网格之间精确的中央视口区域
         syncCenterViewportBounds();
         this.lifecycleOwner.init();
     }
@@ -433,11 +433,10 @@ public GuiTextField getCraftSearchBox() {
     @Override
     public void updateScreen() { super.updateScreen(); this.lifecycleOwner.tick(); }
     /*
-      Handles mouse click input with RTS GUI scale remapping. Routes clicks through
-      dialogs, blueprint capture, home selection, floating windows, area mine,
-      left-click panels, and world click actions.
+      处理带 RTS GUI 缩放重映射的鼠标点击输入。按优先级将点击依次路由至：
+      模态弹窗、蓝图框选、基地点选择、浮动窗口层、区域挖掘、左键面板及世界点击动作。
 
-      @return true if the click was consumed by this screen, false otherwise
+      @return 点击被当前屏幕消费时返回 true，否则返回 false
      */
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         try (RtsGuiScaleCoordinator.InputFrame frame =
@@ -450,12 +449,12 @@ public GuiTextField getCraftSearchBox() {
     }
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int button) {
-        // When BlueprintNameWindowPanel modal is open, let it receive clicks BEFORE Builder3DHud so drawers never swallow Confirm/Cancel!
+        // 当蓝图命名模态窗口（BlueprintNameWindowPanel）打开时，优先于 Builder3DHud 接收点击，防止侧边抽屉吞掉确认/取消按钮！
         if (!this.blueprintNameWindowPanel.isOpen() && this.builder3dHud.mouseClicked(mouseX, mouseY, button)) {
             return;
         }
-        // Forward clicks outside the center 3D world viewport (left NEI Bookmarks, right NEI Item Grid, bottom NEI Search)
-        // directly to GuiContainer.mouseClicked so NEI's GuiContainerManager hooks receive mouseDownSlot & search focus!
+        // 将中央 3D 世界视口以外的点击（左侧 NEI 书签栏、右侧 NEI 物品网格、底部 NEI 搜索框）
+        // 直接转发给 GuiContainer.mouseClicked，确保 NEI 的 GuiContainerManager 钩子正常接收槽位点击与搜索框焦点！
         if (!this.blueprintNameWindowPanel.isOpen()
                 && !this.isRadialWheelOpen()
                 && !this.isMouseOverFloatingWindow(mouseX, mouseY)
@@ -500,8 +499,8 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
             this.legacyDragLastX = Double.NaN;
             this.legacyDragLastY = Double.NaN;
         }
-        // Forward to GuiContainer.mouseMovedOrUp so NEI's overrideMouseUp -> NeiBridge.onMouseUp fires!
-        // Bug #17: Guard against accidental -999 cursor drop when headless background crafting holds a stack.
+        // 转发给 GuiContainer.mouseMovedOrUp，使 NEI 的 overrideMouseUp -> NeiBridge.onMouseUp 正常触发！
+        // 修复 Bug #17：当无头后台合成持有光标物品栈时，防止误触发 -999 槽位丢弃物品。
         boolean headlessCursorBusy = com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(this.mc)
                 && this.mc != null && this.mc.thePlayer != null
                 && this.mc.thePlayer.inventory.getItemStack() != null;
@@ -541,9 +540,8 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
     boolean tryUseMainHandItemInAir() { return this.worldQueryOwner.tryUseMainHandItemInAir(); }
     boolean canUseMainHandItemInAir() { return this.pointerGestureOwner.canUseMainHandItemInAir(); }
     /**
-     * Handles mouse scroll with RTS GUI scale remapping. Routes scroll to open
-     * dialogs, gear menu, wheel panels, guide panel, bottom panel, shape height
-     * previews, rotation mode, and item slot scrolling.
+     * 处理带 RTS GUI 缩放重映射的鼠标滚轮事件。按优先级将滚轮输入路由至
+     * 已打开弹窗、设置菜单、轮盘面板、指南面板、底部面板、形状高度预览、旋转模式与物品栏切换。
      */
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         try (RtsGuiScaleCoordinator.InputFrame frame =
@@ -565,8 +563,8 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
     @Override
     public void handleMouseInput() {
         if (this.controller != null && this.controller.isRotateCaptured()) {
-            // While Ctrl-rotating, raw Mouse.getDX()/getDY() drives rotation at full render FPS;
-            // still allow mouse wheel zoom, ignore stray click/move events during grab.
+            // 按住 Ctrl 旋转镜头期间，由原始 Mouse.getDX()/getDY() 按完整渲染帧率驱动旋转；
+            // 此时仍允许鼠标滚轮缩放，但忽略指针锁定期间杂散的点击与移动事件。
             int wheel = Mouse.getEventDWheel();
             if (wheel != 0) {
                 this.controller.queueScroll(com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(wheel));
@@ -583,15 +581,15 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
     }
 
     /**
-     * Handles key press events. Dispatches to dialogs, blueprint, overlay, world interaction,
-     * search box, tool slot, and sensitivity handlers in priority order.
+     * 处理键盘按键按下事件。按优先级依次分发至弹窗、蓝图面板、覆盖层、
+     * 世界交互、搜索框、工具栏槽位与灵敏度调节处理器。
      */
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         return this.keyPressRouter.keyPressed(keyCode, scanCode, modifiers);
     }
     @Override
     protected void keyTyped(char typedChar, int keyCode) {
-        // When any NEI text field (search or quantity) is focused, Esc unfocuses NEI instead of closing BuilderScreen!
+        // 当任意 NEI 文本输入框（搜索框或数量框）持有焦点时，按 Esc 仅取消输入框焦点，而不关闭 BuilderScreen！
         if (com.gtnhrts.nei.NeiBridge.isAnyTextFieldFocused()) {
             if (keyCode == Keyboard.KEY_ESCAPE) {
                 com.gtnhrts.nei.NeiBridge.clearNeiTextFocus();
@@ -603,7 +601,7 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
         if (!this.blueprintNameWindowPanel.isOpen() && this.builder3dHud.keyTyped(typedChar, keyCode)) {
             return;
         }
-        // Pressing [P] / [Shift+P] inside 3D Builder pauses/resumes or emergency-stops automation!
+        // 在 3D 建造器内按 [P] / [Shift+P] 可暂停/恢复或紧急停止自动化任务！
         int stopKey = com.gtnhrts.client.RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
         if (!isSearchFocused() && stopKey != Keyboard.KEY_NONE && keyCode == stopKey) {
             if (net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
@@ -621,7 +619,7 @@ boolean forwardUnhandledMouseClicked(double mouseX, double mouseY, int button) {
             }
             return;
         }
-        // Pressing [B] inside 3D Builder returns cleanly to the TRM-UI Commander Console!
+        // 在 3D 建造器内按 [B] 可干净返回 TRM-UI 指挥官控制台！
         int commanderKey = com.gtnhrts.client.RtsKeyHandler.getOpenRtsKeyCode();
         if (!isSearchFocused() && commanderKey != Keyboard.KEY_NONE && keyCode == commanderKey) {
             if (this.controller != null && this.controller.isEnabled()) {
@@ -687,8 +685,8 @@ boolean forwardUnhandledKeyPressed(int keyCode, int scanCode, int modifiers) {
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTick) {
         syncCenterViewportBounds();
-        // Delegate to GuiContainer.drawScreen so GTNH 2.9.0 NEI ASM hooks render Bookmarks (left),
-        // Item Grid (right), Search Bar (bottom), and NEI tooltips cleanly alongside our center RTS UI!
+        // 委托给 GuiContainer.drawScreen，使 GTNH 2.9.0 的 NEI ASM 钩子能与中央 RTS UI 并排渲染
+        // 左侧书签栏、右侧物品网格、底部搜索框以及 NEI 悬浮提示！
         super.drawScreen(mouseX, mouseY, partialTick);
     }
 
@@ -750,19 +748,19 @@ static boolean hasRecipeViewerLoaded() {
     public boolean isRangeCullingManagementActive() { return this.modeSessionOwner.isRangeCullingManagementActive(); }
     public void toggleRangeCullingManagement() { this.modeSessionOwner.toggleRangeCullingManagement(); }
 
-    /** Adds a 3D client-side visual culling box and immediately triggers Angelica/Forge chunk rebuild. */
+    /** 添加一个 3D 客户端视觉剔除盒，并立即触发 Angelica/Forge 区块网格重建。 */
     public boolean addCullingBox(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         RtsCullingClientState.syncForCurrentWorld();
         RtsCullingClientState.setActiveManager(this.cullingManager);
         return this.cullingManager.addBoxDirect(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
-    /** Returns all currently active 3D culling boxes (Bug #16: per-region restore). */
+    /** 返回当前所有活跃的 3D 剔除盒（修复 Bug #16：支持按区域单独恢复）。 */
     public java.util.List<com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox> getCullingBoxes() {
         return new java.util.ArrayList<>(this.cullingManager.boxes());
     }
 
-    /** Removes a single culling box by ID and rebuilds only its affected chunks (Bug #16). */
+    /** 按 ID 移除单个剔除盒，并仅重建其受影响的区块（修复 Bug #16）。 */
     public boolean removeCullingBox(int boxId) {
         boolean removed = this.cullingManager.removeBoxById(boxId);
         com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingManager activeMgr =
@@ -773,7 +771,7 @@ static boolean hasRecipeViewerLoaded() {
         return removed;
     }
 
-    /** Reveals a single hidden block inside any culling box under the cursor (Bug #16). */
+    /** 重新显式显示光标下方任意剔除盒内的单个隐藏方块（修复 Bug #16）。 */
     public BlockPos revealCulledBlockAtCursor() {
         RayTraceResult hit = this.cursorPicker.pickBlockHitIgnoringRangeCulling(false);
         if (hit == null || hit.getBlockPos() == null) return null;
@@ -788,7 +786,7 @@ static boolean hasRecipeViewerLoaded() {
         return pos;
     }
 
-    /** Picks the nearest hidden culling box under the current 3D cursor ray (Bug #16). */
+    /** 拾取当前 3D 光标射线命中的最近隐藏剔除盒（修复 Bug #16）。 */
     public com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox pickCullingBoxAtCursor() {
         if (this.mc == null || this.mc.renderViewEntity == null) return null;
         com.rtsbuilding.rtsbuilding.platform.math.Vec3d origin = this.cursorPicker.currentRayOrigin();
@@ -797,12 +795,12 @@ static boolean hasRecipeViewerLoaded() {
         return this.cullingManager.pickBoxAtRay(origin, dir, 128.0D);
     }
 
-    /** Returns the number of currently active 3D culling boxes in this world/dimension. */
+    /** 返回当前世界/维度下活跃的 3D 剔除盒数量。 */
     public int getActiveCullingBoxCount() {
         return this.cullingManager.boxes().size();
     }
 
-    /** Clears all active 3D culling boxes and immediately rebuilds affected chunks so all blocks reappear. */
+    /** 清空所有活跃的 3D 剔除盒并立即重建受影响区块，使全部隐藏方块恢复显示。 */
     public int clearAllCullingBoxes() {
         int cleared = this.cullingManager.clearAllAndRefresh();
         com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingManager activeMgr =

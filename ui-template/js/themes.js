@@ -1,7 +1,7 @@
 window.GTNH_UI = window.GTNH_UI || {};
 
 /**
- * GTNH 15 Official Voltage Tiers (ULV -> MAX)
+ * GTNH 官方 15 档电压等级（ULV -> MAX）
  */
 window.GTNH_UI.GT_TIERS = [
   { id: "ULV", eu: "8 EU/t",       bg: "#525866", fg: "#F8FAFC" },
@@ -22,13 +22,13 @@ window.GTNH_UI.GT_TIERS = [
 ];
 
 /**
- * Official Themes — STRICTLY from:
- *   1. 2941037313/MuoniumPlayer-multiversion (ALL 17 NCMTheme.ThemePreset + GlassMaterialProfile v2)
- *   2. wasd28696-pixel/iosmusic (glass.fsh + Glass.java + Theme.java)
+ * 官方主题预设 —— 严格移植自：
+ *   1. 2941037313/MuoniumPlayer-multiversion（全部 17 套 NCMTheme.ThemePreset + GlassMaterialProfile v2）
+ *   2. wasd28696-pixel/iosmusic（glass.fsh + Glass.java + Theme.java）
  */
 window.GTNH_UI.THEMES = [
   // =========================================================================
-  // 1. TRUE OPTICAL LIQUID GLASS THEMES (MuoniumPlayer + iOSMusic)
+  // 1. 真光学折射液态玻璃主题（MuoniumPlayer + iOSMusic）
   // =========================================================================
   {
     id: "mp-liquid-glass",
@@ -120,7 +120,7 @@ window.GTNH_UI.THEMES = [
   },
 
   // =========================================================================
-  // 2. MUONIUMPLAYER ALL 14 OFFICIAL SOLID & CHINESE GLAZE PRESETS (NCMTheme.java)
+  // 2. MuoniumPlayer 全部 14 套官方纯色与国风瓷釉预设（NCMTheme.java）
   // =========================================================================
   {
     id: "mp-splayer",

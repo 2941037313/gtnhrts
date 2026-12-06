@@ -69,8 +69,8 @@ public final class RtsCullingClientState {
     }
 
     /**
-     * Pure-client world/dimension guard: preserves all active culling boxes when reopening BuilderScreen
-     * in the same world &amp; dimension, and clears stale boxes only when entering a different world or dimension.
+     * 纯客户端世界/维度守卫：在同一世界与维度下重新打开 BuilderScreen 时保留所有活跃剔除盒，
+     * 仅在进入不同世界或维度时清理失效的旧剔除盒。
      */
     public static void syncForCurrentWorld() {
         Minecraft minecraft = Minecraft.getMinecraft();
@@ -86,7 +86,7 @@ public final class RtsCullingClientState {
         lastDimensionId = dimId;
     }
 
-    /** Legacy server-sync entry kept for compatibility; pure-client mode delegates to {@link #syncForCurrentWorld()}. */
+    /** 为兼容性保留的旧版服务端同步入口；纯客户端模式下直接委托给 {@link #syncForCurrentWorld()}。 */
     public static void requestCurrentWorldState() {
         syncForCurrentWorld();
     }
@@ -113,22 +113,22 @@ public final class RtsCullingClientState {
     }
 
     private static void saveCurrentWorldState() {
-        // Pure-client mode: keep culling volumes locally in memory per world/dimension (zero unsolicited server packets).
+        // 纯客户端模式：按世界/维度在本地内存中维护剔除区域（零额外服务端发包）。
     }
 
-    /** Fast single-volatile check for Angelica/Celeritas async chunk meshing threads. */
+    /** 面向 Angelica/Celeritas 异步区块网格构建线程的单次 volatile 快速检查。 */
     public static boolean hasAnyActiveCulling() {
         RtsCullingManager manager = activeManager;
         return manager != null && manager.hasActiveCulling();
     }
 
-    /** Zero-allocation block culling check for Angelica/Celeritas &amp; TESR rendering threads. */
+    /** 面向 Angelica/Celeritas 与 TESR 渲染线程的零分配方块剔除检查。 */
     public static boolean shouldCull(int x, int y, int z) {
         RtsCullingManager manager = activeManager;
         return manager != null && manager.shouldCullWorldBlock(x, y, z);
     }
 
-    /** Zero-allocation neighbor check so blocks bordering a culling box render their exposed cut faces. */
+    /** 零分配邻格检查，使紧邻剔除盒边界的方块能够正常渲染暴露切面。 */
     public static boolean hasCulledNeighbor(int x, int y, int z) {
         RtsCullingManager manager = activeManager;
         return manager != null && manager.hasCulledNeighbor(x, y, z);

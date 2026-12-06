@@ -45,7 +45,7 @@ public final class RtsLinkedHandlerResolutionService {
     }
 
     // ======================================================================
-    //  Item handler resolution
+    //  物品存储处理器解析
     // ======================================================================
 
     /**
@@ -148,7 +148,7 @@ public final class RtsLinkedHandlerResolutionService {
     }
 
     // ======================================================================
-    //  Fluid handler resolution
+    //  流体存储处理器解析
     // ======================================================================
 
     /**
@@ -207,7 +207,7 @@ public final class RtsLinkedHandlerResolutionService {
     }
 
     // ======================================================================
-    //  Ordering helpers
+    //  优先级排序辅助方法
     // ======================================================================
 
     public static List<LinkedHandler> orderHandlersForInsert(List<LinkedHandler> handlers) {
@@ -235,7 +235,7 @@ public final class RtsLinkedHandlerResolutionService {
     }
 
     // ======================================================================
-    //  Private helpers
+    //  私有辅助方法
     // ======================================================================
 
     private static int linkedPriority(RtsStorageSession session, LinkedStorageRef ref) {

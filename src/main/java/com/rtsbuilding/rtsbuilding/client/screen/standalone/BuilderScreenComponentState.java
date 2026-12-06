@@ -105,17 +105,17 @@ abstract class BuilderScreenComponentState extends GuiContainer {
 
     @Override
     public void drawDefaultBackground() {
-        // Keep the 3D RTS world completely clear (no dark vanilla inventory backdrop).
+        // 保持 3D RTS 世界画面完全通透（不绘制原版背包的深色半透明遮罩背景）。
     }
 
     @Override
     protected void handleMouseClick(Slot slotIn, int slotId, int clickedButton, int clickType) {
-        // Purely client-side dummy container: NEVER emit C0EPacketClickWindow to server!
+        // 纯客户端占位虚拟容器：严禁向服务端发送 C0EPacketClickWindow 数据包！
     }
 
     @Override
     protected boolean checkHotbarKeys(int keyCode) {
-        // Never emit hotbar-swap C0EPacketClickWindow packets from RTS BuilderScreen.
+        // 在 RTS BuilderScreen 中绝不发送快捷栏交换类的 C0EPacketClickWindow 数据包。
         return false;
     }
 }

@@ -43,12 +43,11 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Seed-guided Baritone ore miner for GTNH 2.9.0, modeled after {@code oHfok/oresim}'s {@code OreMineProcess}.
+ * 面向 GTNH 2.9.0 的种子导引式 Baritone 自动挖矿机，参考 {@code oHfok/oresim} 的 {@code OreMineProcess} 设计。
  *
- * <p>Combines exact GTNH OreSim predicted ore coordinates with live visible exposed-ore detection,
- * tunneling directly to predicted buried ore veins via {@link BaritoneEngine} ({@code allowBreak = true}),
- * harvesting exposed matching GT ores with the best hotbar tool, picking up dropped items, and
- * automatically chaining to the next nearest matching vein when the current one is exhausted.
+ * <p>将精确的 GTNH OreSim 预测矿石坐标与实时暴露矿石检测相结合，借助 {@link BaritoneEngine}
+ * （{@code allowBreak = true}）直接掘进至地下深埋预测矿脉，自动切换快捷栏最优工具采集匹配的 GT 矿石、
+ * 拾取掉落物，并在当前矿脉采尽后自动无缝衔接至下一个最近的同类矿脉。
  */
 public final class BaritoneOreMiner {
     public enum State {
@@ -60,8 +59,8 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Tight cardinal/vertical mining goal for buried ores so {@code BaritoneEngine} ({@code allowBreak = true})
-     * never declares {@code ARRIVED} 2 blocks away behind an unbroken solid stone wall.
+     * 针对深埋矿石的紧凑正交/垂直挖掘目标点约束，防止 {@code BaritoneEngine}（{@code allowBreak = true}）
+     * 在隔着一整面未挖通实心石墙、距离目标还有 2 格时就提前宣告 {@code ARRIVED}。
      */
     public static final class GoalMineOre implements Goal {
         public final int x;
@@ -108,8 +107,8 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Pure-Java (Minecraft/GregTech-import-free) scoring, pocket-locality, goal, and drop-filter policy
-     * eliminating buried-ore wall deadlocks and cross-vein zig-zagging.
+     * 纯 Java（无 Minecraft/GregTech 类导入）的目标打分、矿窝局部聚集性、目标点判定与掉落物过滤策略，
+     * 用于彻底消除隔墙卡死与跨矿脉折返跑问题。
      */
     public static final class MinerScoringPolicy {
         public static final double POST_BREAK_DROP_RADIUS = 2.5D;
@@ -121,9 +120,9 @@ public final class BaritoneOreMiner {
         private MinerScoringPolicy() {}
 
         /**
-         * Tight mining goal check: requires either cardinal adjacency ({@code |dx| + |dz| == 1 && dy in [-1, 1]})
-         * or direct vertical adjacency ({@code dx == 0 && dz == 0 && (dy == -2 || dy == 1)}), guaranteeing at least
-         * one face of the buried ore block is directly exposed to the player's 2-block cleared body space.
+         * 紧凑挖掘到位检查：要求水平正交相邻（{@code |dx| + |dz| == 1 && dy in [-1, 1]}）
+         * 或垂直正上下方相邻（{@code dx == 0 && dz == 0 && (dy == -2 || dy == 1)}），
+         * 确保深埋矿石方块至少有一个表面直接暴露在玩家 2 格高的已挖空身体空间旁。
          */
         public static boolean isInTightMineGoal(int oreX, int oreY, int oreZ, int px, int py, int pz) {
             int dx = px - oreX;
@@ -139,10 +138,9 @@ public final class BaritoneOreMiner {
         }
 
         /**
-         * Scores a candidate ore block (lower is better): combines Euclidean distance from {@code playerFeet},
-         * Y-slice elevation penalty outside the comfortable {@code [feet.y, feet.y + 1]} tunnel band,
-         * cluster-locality bonus near {@code lastMinedPos}, and a capped exposed-ore bonus so distant cave ores
-         * never pull the miner away from an active {@code < 3m} pocket.
+         * 为候选矿石方块打分（分值越低越优先）：综合玩家脚部 {@code playerFeet} 的欧氏距离、
+         * 超出舒适平巷高度带 {@code [feet.y, feet.y + 1]} 的 Y 轴高度惩罚、{@code lastMinedPos} 周围的矿簇局部性奖励，
+         * 以及带上限的暴露矿石奖励（防止远处洞穴裸露矿石把矿工从当前 {@code < 3m} 的活跃矿窝拉开）。
          */
         public static double scoreOreCandidate(BlockPos3 orePos,
                                                BlockPos3 playerFeet,
@@ -176,8 +174,8 @@ public final class BaritoneOreMiner {
         }
 
         /**
-         * Filters ranked targets for {@code GoalComposite} to stay within {@link #COMPOSITE_POCKET_SCORE_WINDOW}
-         * of the best candidate so A* finishes the active local pocket before jumping to distant cave targets.
+         * 为 {@code GoalComposite} 过滤排序后的候选目标，仅保留分值在最优候选 {@link #COMPOSITE_POCKET_SCORE_WINDOW}
+         * 窗口内的目标，使 A* 寻路先挖完眼前的局部矿窝再跳往远处洞穴目标。
          */
         public static List<BlockPos3> selectActivePocketTargets(List<BlockPos3> sortedPositions,
                                                                 List<Double> sortedScores,
@@ -199,9 +197,9 @@ public final class BaritoneOreMiner {
         }
 
         /**
-         * Returns true for cheap tunnel waste blocks ({@code cobblestone}, {@code stone}, {@code dirt},
-         * {@code gravel}, {@code netherrack}) so post-break drop pickup never backtracks down the tunnel
-         * chasing excavated filler while still picking up crushed ores, dusts, and gems (including Redstone/Glowstone).
+         * 对廉价掘进废石（{@code cobblestone} 圆石、{@code stone} 石头、{@code dirt} 泥土、
+         * {@code gravel} 沙砾、{@code netherrack} 地狱岩）返回 true，使碎块后的掉落物拾取阶段绝不会沿隧道折返去追废石，
+         * 同时照常拾取粉碎矿、矿粉与宝石（包括红石/萤石粉）。
          */
         public static boolean isIgnoredFillerDrop(String itemIdentifier) {
             if (itemIdentifier == null || itemIdentifier.isEmpty()) return false;
@@ -227,13 +225,13 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Pure-Java (Minecraft-import-free) surface-to-vein shaft descent &amp; water/ocean avoidance policy.
+     * 纯 Java（无 Minecraft 类导入）的地表下井阶梯掘进与水体/海洋规避策略。
      *
-     * <p>Solves:
+     * <p>核心解决两大难题：
      * <ol>
-     *   <li>Surface wandering when vein Y is 30-60m below surface: steps down in 8-block staircase stages.</li>
-     *   <li>Veins beneath rivers/lakes/oceans: selects the nearest dry 3x3 shore column and descends to at least
-     *       5 blocks below the lowest nearby water block before tunneling horizontally under the seabed.</li>
+     *   <li>当矿脉高度 Y 位于地表以下 30-60 米深处时的地表徘徊问题：按每级 8 格高差逐级阶梯式下挖。</li>
+     *   <li>位于河流/湖泊/海洋正下方的水底矿脉：先挑选最近的干燥 3x3 岸边陆地柱下井，
+     *       至少下潜至附近最低水体方块以下 5 格深处后，再在海床/河床岩层下方安全水平掘进。</li>
      * </ol>
      */
     public static final class ShaftEntryPolicy {
@@ -241,21 +239,21 @@ public final class BaritoneOreMiner {
         public static final int SEABED_SAFETY_MARGIN = 5;
 
         public interface TerrainProbe {
-            /** Returns true if column {@code (x, z)} is loaded in the client world. */
+            /** 若垂直区块柱 {@code (x, z)} 在客户端世界中已加载，则返回 true。 */
             boolean isColumnLoaded(int x, int z);
-            /** Returns true if column {@code (x, z)} has any water or lava at or above {@code minCheckY}. */
+            /** 若垂直柱 {@code (x, z)} 在 {@code minCheckY} 及以上高度存在水或岩浆，则返回 true。 */
             boolean columnHasSurfaceLiquid(int x, int z, int minCheckY);
-            /** Returns standable dry surface feet Y at {@code (x, z)}, or {@code -1} if submerged/invalid. */
+            /** 返回 {@code (x, z)} 处可站立的干燥地表脚部高度 Y；若被水淹没或无效则返回 {@code -1}。 */
             int findDrySurfaceFeetY(int x, int z);
-            /** Returns the lowest liquid block Y within {@code [minY..255]} at {@code (x, z)}, or {@code -1} if dry. */
+            /** 返回 {@code (x, z)} 处在 {@code [minY..255]} 高度范围内的最低液体方块 Y；若完全干燥则返回 {@code -1}。 */
             int findLowestLiquidY(int x, int z, int minY);
         }
 
         private ShaftEntryPolicy() {}
 
         /**
-         * Finds the nearest dry 3x3 land column around {@code (veinX, veinZ)} (biased toward {@code playerFeet})
-         * so the miner never swims into a lake/river/ocean to start digging downward.
+         * 在 {@code (veinX, veinZ)} 周围查找最近的干燥 3x3 陆地柱（偏向玩家当前位置 {@code playerFeet}），
+         * 确保自动挖矿机绝不会游进湖泊/河流/海洋中心开始往下挖井。
          */
         public static BlockPos3 findDryShaftEntry(int veinX, int veinZ, int minCheckY,
                                                   BlockPos3 playerFeet, TerrainProbe probe) {
@@ -300,8 +298,8 @@ public final class BaritoneOreMiner {
         }
 
         /**
-         * Computes safe horizontal approach Y for entering a vein, clamping at least {@link #SEABED_SAFETY_MARGIN}
-         * blocks below any water/lava body above the vein so tunneling never punctures a riverbed/seabed.
+         * 计算进入矿脉的安全水平掘进高度 Y：将其限制在矿脉上方任何水体/岩浆底部至少以下
+         * {@link #SEABED_SAFETY_MARGIN} 格处，确保水平打洞绝不会挖穿河床或海床导致灌水。
          */
         public static int computeSafeApproachY(int desiredVeinY, int lowestOverlyingLiquidY) {
             int clamped = Math.max(6, Math.min(240, desiredVeinY));
@@ -312,8 +310,8 @@ public final class BaritoneOreMiner {
         }
 
         /**
-         * Computes the next intermediate vertical descent Y (at most {@link #DESCENT_STAGE_DROP} blocks below
-         * {@code currentFeetY}) so A* solves each rock staircase stage in milliseconds instead of timing out.
+         * 计算下一阶段垂直下挖的中间目标高度 Y（每次最多比 {@code currentFeetY} 下降 {@link #DESCENT_STAGE_DROP} 格），
+         * 使 A* 能在数毫秒内解出每一段岩石阶梯，彻底杜绝超深路径搜索超时。
          */
         public static int computeNextDescentStepY(int currentFeetY, int targetApproachY) {
             if (currentFeetY <= targetApproachY + DESCENT_STAGE_DROP) {
@@ -324,9 +322,8 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Direction-agnostic vertical shaft descent goal: satisfied as soon as {@code py <= targetY} within
-     * {@code maxDrift} of {@code (anchorX, anchorZ)}, allowing A* to carve rock staircases in whichever
-     * dry cardinal direction avoids overlying ponds, caves, or gravel!
+     * 不限朝向的垂直竖井阶梯下降目标：只要在距离 {@code (anchorX, anchorZ)} 水平漂移不超过 {@code maxDrift} 的范围内
+     * 达到 {@code py <= targetY} 即视为达成，允许 A* 自由选择能绕开上方水塘、洞穴或沙砾的任意干燥方向开凿阶梯！
      */
     public static final class GoalDescendShaft implements Goal {
         public final int targetY;
@@ -377,9 +374,8 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Direction-agnostic vertical shaft ascent goal: satisfied as soon as {@code py >= targetY} within
-     * {@code maxDrift} of {@code (anchorX, anchorZ)}, allowing A* to carve upward rock staircases when
-     * transitioning from a deep vein (e.g. Y=12) up to a shallower vein (e.g. Y=50).
+     * 不限朝向的垂直竖井阶梯上升目标：只要在距离 {@code (anchorX, anchorZ)} 水平漂移不超过 {@code maxDrift} 的范围内
+     * 达到 {@code py >= targetY} 即视为达成，允许从深层矿脉（如 Y=12）转场至浅层矿脉（如 Y=50）时自由向上开凿岩石阶梯。
      */
     public static final class GoalAscendShaft implements Goal {
         public final int targetY;
@@ -489,7 +485,7 @@ public final class BaritoneOreMiner {
         return (statusText == null || statusText.isEmpty()) ? RtsI18n.tr("gtnhrts.baritone.state.idle", "Idle") : statusText;
     }
 
-    /** Starts seed-guided mining on a specific predicted GTNH ore vein. */
+    /** 针对指定的预测 GTNH 矿脉启动种子导引式自动挖矿。 */
     public boolean startMiningVein(VeinRoll vein, String fallbackQuery) {
         if (vein == null || vein.vein == null) return false;
         Minecraft mc = Minecraft.getMinecraft();
@@ -577,28 +573,28 @@ public final class BaritoneOreMiner {
 
         if (repathCooldown > 0) repathCooldown--;
 
-        // 0. Item 8: Instant Lava Plugging & Anti-Lava-Burn Guard — ALWAYS runs before mining or stepping!
+        // 0. 第 8 项功能：瞬时堵岩浆与防烫伤守卫 —— 每 tick 必须在挖矿或移动之前最优先运行！
         if (LavaSafetyPlugger.tryInstantPlugNearbyLava(mc, BaritoneEngine.get().input())) {
             statusText = RtsI18n.tr("gtnhrts.miner.plugging_lava", "Plugging exposed lava...");
             return;
         }
 
-        // Ensure a usable pickaxe/drill from main inventory (slots 9..35) is brought into hotbar if hotbar lacks one
+        // 若快捷栏中没有可用的镐或电钻，确保自动将主背包（槽位 9..35）中的可用挖掘工具换入快捷栏
         ensureMiningPickaxeInHotbar(mc, world);
 
-        // 1. If actively mining a block in reach, keep holding left click until broken
+        // 1. 若当前正在挖掘触及范围内的目标方块，持续按住左键直至方块破损
         if (state == State.MINING_BLOCK && miningTarget != null) {
             tickMineCurrentBlock(mc, world, dimId);
             return;
         }
 
-        // 2. If collecting nearby ore drops right after breaking
+        // 2. 若刚挖碎矿石，正在就近收集周围掉落的矿石物品
         if (state == State.COLLECTING_DROPS) {
             tickCollectDrops(mc, world);
             return;
         }
 
-        // 3. Opportunistically mine ANY reachable exposed wanted GT ore immediately!
+        // 3. 顺手立即采集触及范围内任何已暴露出来的所需 GT 矿石！
         BlockPos3 reachableOre = findReachableWantedOre(mc, world);
         if (reachableOre != null) {
             BaritoneEngine.get().cancel();
@@ -611,11 +607,11 @@ public final class BaritoneOreMiner {
             return;
         }
 
-        // 4. Otherwise check if Baritone needs a goal (or finished/failed)
+        // 4. 否则检查 Baritone 是否需要分配新目标（或当前目标已完成/失败）
         BaritoneEngine engine = BaritoneEngine.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
 
-        // Anti-stall watchdog: only count ticks when NOT actively swinging/breaking rock in Baritone!
+        // 防卡死看门狗：仅当 Baritone 未处于挥镐破岩状态时才累加停滞 tick 计数！
         boolean baritoneBreaking = engine.input().isForced(InputOverrideHandler.Input.CLICK_LEFT);
         if (!baritoneBreaking && feet.equals(lastStallFeet)) {
             stallTicks++;
@@ -646,11 +642,11 @@ public final class BaritoneOreMiner {
         }
 
         if (engine.isBusy() && repathCooldown > 0) {
-            // Still actively tunneling/walking toward goal
+            // 仍在积极向目标点打洞或行走中
             return;
         }
 
-        // Check distance & safe descent to active vein (handling deep Y shafts & surface water/rivers/oceans!)
+        // 检查与当前矿脉的距离及安全下井路线（妥善处理深层 Y 竖井及地表河流/湖泊/海洋绕行！）
         int tx = activeVein.centerBlockX();
         int tz = activeVein.centerBlockZ();
         int rawVeinY = Math.max(6, Math.min(240, activeVein.centerBlockY()));
@@ -668,7 +664,7 @@ public final class BaritoneOreMiner {
                 cachedDryShaftEntry = resolveDryShaftEntry(world, tx, tz, safeApproachY, feet);
             }
 
-            // Step A: Only while still on/near surface (or in water), walk to the dry 3x3 shore entry first!
+            // 步骤 A：仅当仍在地表/近地表（或水中）时，先步行前往干燥的 3x3 岸边下井入口！
             if (cachedDryShaftEntry != null && (player.isInWater()
                     || (feet.y >= cachedDryShaftEntry.y - 2
                             && feet.y > safeApproachY + 10
@@ -676,7 +672,7 @@ public final class BaritoneOreMiner {
                 statusText = RtsI18n.zhEnf("前往矿脉 %s (%dm, Y=%d)", "Traveling to %s (%dm, Y=%d)",
                         activeVein.vein.displayName, distToVein, safeApproachY);
                 if (!engine.isBusy()) {
-                    // Surface walk to dry shore entry without digging underwater
+                    // 沿地表步行至干燥岸边入口，期间严禁水下挖掘
                     engine.setGoalAndPath(Goals.near(
                             cachedDryShaftEntry.x, cachedDryShaftEntry.y, cachedDryShaftEntry.z, 2),
                             !player.isInWater(), false);
@@ -685,7 +681,7 @@ public final class BaritoneOreMiner {
                 return;
             }
 
-            // Step B: Stepwise 8-block staircase descent in any dry direction down to safeApproachY!
+            // 步骤 B：朝任意干燥方向按每级 8 格分段阶梯式下挖至 safeApproachY！
             if (needsVerticalShaft) {
                 int stepY = ShaftEntryPolicy.computeNextDescentStepY(feet.y, safeApproachY);
                 int guideX = cachedDryShaftEntry != null ? cachedDryShaftEntry.x : feet.x;
@@ -699,7 +695,7 @@ public final class BaritoneOreMiner {
                 return;
             }
 
-            // Step B2: Stepwise 8-block upward staircase ascent when player starts deeper than safeApproachY!
+            // 步骤 B2：当玩家初始深度比 safeApproachY 更深时，按每级 8 格分段阶梯式向上掘进！
             if (needsUpwardShaft) {
                 int stepUpY = Math.min(safeApproachY, feet.y + ShaftEntryPolicy.DESCENT_STAGE_DROP);
                 statusText = RtsI18n.zhEnf("上行掘进 %s (Y=%d -> %d)", "Ascending to %s (Y=%d -> %d)",
@@ -711,7 +707,7 @@ public final class BaritoneOreMiner {
                 return;
             }
 
-            // Step C: At target depth -> tunnel horizontally (strictly below any seabed!) into the vein
+            // 步骤 C：已到达目标安全深度 -> 严格在海床/河床岩层下方水平掘进切入矿脉
             statusText = RtsI18n.trf("gtnhrts.miner.traveling", "Traveling to %s (%dm, Y=%d)",
                     activeVein.vein.displayName, distToVein, safeApproachY);
             if (!engine.isBusy()) {
@@ -723,10 +719,10 @@ public final class BaritoneOreMiner {
             return;
         }
 
-        // 5. Inside/near the vein: gather exposed wanted ores + OreSim predicted blocks via MinerScoringPolicy!
+        // 5. 已进入或靠近矿脉内部：通过 MinerScoringPolicy 汇总暴露矿石与 OreSim 预测矿石坐标！
         List<BlockPos3> targets = collectNearestOreTargets(world, dimId, feet);
         if (targets.isEmpty()) {
-            // Vein exhausted! Advance to next nearest vein of the same type
+            // 当前矿脉已采尽！自动转场前往下一个最近的同类型矿脉
             exhaustedVeinCenters.add(GtnhOreSimMath.packChunkPos(activeVein.oreseedX, activeVein.oreseedZ));
             if (!advanceToNextVein(mc)) {
                 TaskManager.sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.miner.vein_complete",
@@ -736,7 +732,7 @@ public final class BaritoneOreMiner {
             return;
         }
 
-        // Build GoalComposite using tight cardinal/vertical mining goals so Baritone never stops behind a stone wall
+        // 使用紧凑正交/垂直挖掘目标构建 GoalComposite，防止 Baritone 隔着石墙提前停下
         List<Goal> goals = new ArrayList<>(Math.min(MAX_COMPOSITE_TARGETS, targets.size()));
         for (int i = 0; i < Math.min(MAX_COMPOSITE_TARGETS, targets.size()); i++) {
             BlockPos3 p = targets.get(i);
@@ -764,7 +760,7 @@ public final class BaritoneOreMiner {
         BlockPos3 pos = miningTarget;
         Block b = world.getBlock(pos.x, pos.y, pos.z);
         if (b == null || b == Blocks.air || b.getMaterial().isLiquid()) {
-            // Successfully mined!
+            // 成功挖掉矿石方块！
             manager.getTracker().markResolved(dimId, pos.x, pos.y, pos.z);
             minedCount++;
             lastMinedPos = pos;
@@ -774,7 +770,7 @@ public final class BaritoneOreMiner {
             BaritoneEngine.get().input().clearLookTarget();
             BaritoneEngine.get().input().tick(mc, false);
 
-            // Switch briefly to drop collection centered strictly on the just-mined ore (2.5m), ignoring tunnel cobble!
+            // 短暂切换至以刚挖碎矿石为中心（2.5m 半径）的精准掉落物拾取阶段，忽略巷道圆石废料！
             EntityItem nearDrop = findNearestValuableDropAround(world, pos, MinerScoringPolicy.POST_BREAK_DROP_RADIUS);
             if (nearDrop != null) {
                 dropOriginPos = pos;
@@ -810,7 +806,7 @@ public final class BaritoneOreMiner {
 
         AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
         if (aim == null) {
-            // Lost line of sight / reach -> path tightly to expose a cardinal face
+            // 失去视线或超出触及距离 -> 发起紧凑寻路以挖开矿石的正交侧面
             miningTarget = null;
             miningTicks = 0;
             BaritoneEngine.get().input().clearAllKeys();
@@ -913,7 +909,7 @@ public final class BaritoneOreMiner {
         return unloc != null && MinerScoringPolicy.isIgnoredFillerDrop(unloc);
     }
 
-    /** Finds the closest reachable wanted GT ore (preferring active pocket around {@code lastMinedPos}, avoiding caves/lava underfoot). */
+    /** 查找最近的可触及目标 GT 矿石（优先 {@code lastMinedPos} 周围的活跃矿窝，严禁挖穿脚下悬空洞穴或岩浆）。 */
     private BlockPos3 findReachableWantedOre(Minecraft mc, World world) {
         EntityPlayerSP player = mc.thePlayer;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
@@ -930,7 +926,7 @@ public final class BaritoneOreMiner {
                     if (y < 2 || y > 254) continue;
                     if (x == underFeet.x && y == underFeet.y && z == underFeet.z
                             && !isSafeSolidSupport(world, x, y - 1, z)) {
-                        continue; // Never mine under feet above a cave or liquid!
+                        continue; // 严禁挖掘脚下正下方紧邻洞穴悬空或液体的方块！
                     }
                     if (!isWantedOreAt(world, x, y, z)) continue;
 
@@ -973,8 +969,8 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Collects candidate targets scored by {@link MinerScoringPolicy} (cluster locality near {@code lastMinedPos},
-     * Y-slice elevation penalty, and capped exposed-ore bonus) and selects the active pocket window.
+     * 收集经 {@link MinerScoringPolicy} 评分（含 {@code lastMinedPos} 矿簇局部性、Y 高度带惩罚
+     * 与封顶暴露矿石奖励）的候选目标，并筛选出当前活跃矿窝窗口内的目标集。
      */
     private List<BlockPos3> collectNearestOreTargets(World world, int dimId, BlockPos3 feet) {
         final class WeightedTarget {
@@ -991,7 +987,7 @@ public final class BaritoneOreMiner {
         Set<Long> seen = new HashSet<>();
         MinedOreTracker tracker = manager.getTracker();
 
-        // A. Nearby real wanted GT ores within 10m (genuine air-exposed faces get capped EXPOSED_ORE_MAX_BONUS)
+        // A. 周围 10 米内真实可见的目标 GT 矿石（真实暴露于空气的表面可获得封顶 EXPOSED_ORE_MAX_BONUS 加成）
         for (int dx = -10; dx <= 10; dx++) {
             for (int dy = -6; dy <= 6; dy++) {
                 for (int dz = -10; dz <= 10; dz++) {
@@ -1012,7 +1008,7 @@ public final class BaritoneOreMiner {
             }
         }
 
-        // B. OreSim predicted blocks from the active vein across its overlapping 5x5 chunk footprint
+        // B. 当前矿脉跨越其 5x5 重叠区块范围的全部 OreSim 预测矿石坐标
         int minCx = (activeVein.veinWestX - 2) >> 4;
         int maxCx = (activeVein.veinEastX + 2) >> 4;
         int minCz = (activeVein.veinNorthZ - 2) >> 4;
@@ -1034,15 +1030,15 @@ public final class BaritoneOreMiner {
                             tracker.markResolved(dimId, po.x, po.y, po.z);
                             continue;
                         }
-                        // Critical fix: in loaded chunks, 40-70% of OreSim candidate coordinates generated plain
-                        // stone/dirt/gravel/granite instead of ore. Mark non-ore blocks resolved immediately so
-                        // GoalMineOre NEVER arrives adjacent to plain stone and freezes in an infinite loop!
+                        // 关键修复：在已加载区块中，40-70% 的 OreSim 理论候选坐标实际生成的是普通石头/泥土/沙砾/花岗岩
+                        // 而非矿石。必须立即将这些非矿石方块标记为已排除（resolved），
+                        // 确保 GoalMineOre 绝不会走到普通石头旁边陷入死循环卡死！
                         if (!isPotentialOreBlock(b)) {
                             tracker.markResolved(dimId, po.x, po.y, po.z);
                             continue;
                         }
                         if (!isWantedOreAt(world, po.x, po.y, po.z)) {
-                            // Allow brief S35 TileEntity sync on distant newly-loaded GT ores, but always prune within 12m
+                            // 对远处刚加载的 GT 矿石预留短暂的 S35 TileEntity 同步时间，但对 12 米内的非矿石立即果断剔除
                             if (pos.distSq(feet) <= 144.0D || hasSyncedNonMatchingGtMaterial(world, po.x, po.y, po.z)) {
                                 tracker.markResolved(dimId, po.x, po.y, po.z);
                                 continue;
@@ -1211,7 +1207,7 @@ public final class BaritoneOreMiner {
                     Material m = b.getMaterial();
                     if (m != null && m.isLiquid()) return true;
                     if (m != null && m.blocksMovement() && m != Material.leaves && m != Material.wood) {
-                        // Hit solid ground surface without hitting surface water/lava!
+                        // 成功探测到实心地表且未遇到地表水或岩浆！
                         return false;
                     }
                 }

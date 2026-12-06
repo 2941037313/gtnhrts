@@ -1,7 +1,7 @@
 package com.gtnhrts.baritone.control;
 
 /**
- * Bridge invoked from UniMixins hooks without loading client-only classes during early mixin setup.
+ * 供 UniMixins 钩子调用的桥接类，避免在早期 Mixin 初始化阶段提前加载仅限客户端的类。
  */
 public final class BaritoneHookBridge {
     private static volatile boolean active;
@@ -84,8 +84,8 @@ public final class BaritoneHookBridge {
     }
 
     /**
-     * O(1) pointer match against Minecraft's movement {@code KeyBinding}s (plus IC2/GraviSuite {@code boostKey})
-     * without importing client classes here. Returns {@code null} for all other key bindings.
+     * 在不导入客户端类的前提下，对 Minecraft 移动类 {@code KeyBinding}（以及 IC2/GraviSuite 的 {@code boostKey}）
+     * 进行 O(1) 引用匹配；对于其他按键绑定一律返回 {@code null}。
      */
     public static Boolean getForcedKeyBinding(Object keyBinding) {
         if (!active || keyBinding == null) {

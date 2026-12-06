@@ -32,13 +32,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Passive, rate-limited client-side world feature scanner for GTNH 1.7.10 SeedCracker.
+ * 面向 GTNH 1.7.10 SeedCracker 的被动式限流客户端世界特征扫描器。
  *
- * <p>Scans at most 2 loaded chunks per client tick around the player to detect:
+ * <p>每客户端 tick 最多扫描玩家周围 2 个已加载区块，自动识别采集：
  * <ul>
- *   <li>GTNH 2.9.0 Ore Veins at ore-chunk centers (identifying vein type &amp; Y band via {@link OreManager})</li>
- *   <li>1.7.10 Vanilla Desert Pyramids, Jungle Temples, Witch Huts, and Mob Spawner Dungeons</li>
- *   <li>Spread-out 1.7.10 Biome samples for upper-16-bit seed lifting</li>
+ *   <li>矿脉区块中心处的 GTNH 2.9.0 矿脉（通过 {@link OreManager} 识别矿脉类型与 Y 高度带）</li>
+ *   <li>1.7.10 原版沙漠神殿、丛林神庙、女巫小屋以及刷怪笼地牢</li>
+ *   <li>空间分散的 1.7.10 生物群系采样点（用于高 16 位种子提升）</li>
  * </ul>
  */
 public final class WorldFeatureScanner {
@@ -105,7 +105,7 @@ public final class WorldFeatureScanner {
         return GtnhSeedCrackerMath.estimateConstraintBits(structures.size(), gtnhVeins.size());
     }
 
-    /** Called once per client tick when SeedCracker scanning is active. */
+    /** 当 SeedCracker 扫描激活时，每客户端 tick 调用一次。 */
     public void tickScan(Minecraft mc) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) return;
         World world = mc.theWorld;
@@ -148,7 +148,7 @@ public final class WorldFeatureScanner {
         }
     }
 
-    /** Immediately scans loaded chunks within {@code radius} (used by E2E tests or manual Scan button). */
+    /** 立即扫描 {@code radius} 区块半径内的所有已加载区块（供端到端测试或 UI 手动「扫描」按钮使用）。 */
     public int scanLoadedChunksNow(World world, int centerCx, int centerCz, int radius) {
         if (world == null || world.getChunkProvider() == null) return 0;
         int dimId = world.provider != null ? world.provider.dimensionId : 0;
@@ -169,7 +169,7 @@ public final class WorldFeatureScanner {
     }
 
     private void scanSingleChunk(World world, int dimId, Chunk chunk, int cx, int cz) {
-        // 1. Sample 1.7.10 biome (Overworld only for vanilla GenLayer lifting)
+        // 1. 采样 1.7.10 生物群系（仅在主世界采样，用于原版 GenLayer 高位提升）
         if (dimId == 0 && biomes.size() < MAX_BIOME_SAMPLES && ((cx & 1) == 0) && ((cz & 1) == 0)) {
             int bx = cx * 16 + 8;
             int bz = cz * 16 + 8;
@@ -181,7 +181,7 @@ public final class WorldFeatureScanner {
             }
         }
 
-        // 2. Detect Mob Spawner dungeons via loaded chunk tile entities (O(tiles), essentially free!)
+        // 2. 通过已加载区块的 TileEntity 列表检测刷怪笼地牢（复杂度 O(tiles)，开销几乎为零！）
         try {
             @SuppressWarnings("unchecked")
             Map<?, TileEntity> teMap = chunk.chunkTileEntityMap;
@@ -194,17 +194,17 @@ public final class WorldFeatureScanner {
             }
         } catch (Throwable ignored) {}
 
-        // 3. Detect GTNH Ore Vein if this is an ore chunk center!
+        // 3. 若当前区块是矿脉中心区块，则尝试识别其中的 GTNH 矿脉！
         try {
             OregenMode mode = GtnhOreSimulator.getActiveOregenMode();
             if (GtnhOreSimMath.isOreChunk(cx, cz, mode)) {
                 detectGtnhVeinInOreChunk(world, dimId, cx, cz);
             }
         } catch (LinkageError ignored) {
-            // Optional GregTech5u not present in lightweight dev client
+            // 轻量级开发客户端环境下可能未安装可选依赖 GregTech5u
         }
 
-        // 4. Detect 1.7.10 Overworld region structures (Desert Pyramid, Jungle Temple, Witch Hut)
+        // 4. 检测 1.7.10 主世界区域遗迹结构（沙漠神殿、丛林神庙、女巫小屋）
         if (dimId == 0) {
             detectOverworldStructure(world, cx, cz);
         }
@@ -240,7 +240,7 @@ public final class WorldFeatureScanner {
         int minY = 256;
         int maxY = -1;
 
-        // Sample interior of the ore chunk (every 2 blocks in X/Z across Y=5..135)
+        // 在矿脉区块内部抽样扫描（X/Z 每隔 2 格、纵向覆盖 Y=5..135）
         for (int x = baseX + 2; x < baseX + 16; x += 2) {
             for (int z = baseZ + 2; z < baseZ + 16; z += 2) {
                 for (int y = 5; y <= 135; y++) {
@@ -264,7 +264,7 @@ public final class WorldFeatureScanner {
 
         if (matCounts.isEmpty()) return;
 
-        // Score every vein in this dimension's pool against the observed large-ore material set
+        // 将观测到的大型矿石材料集合与当前维度矿脉池中的每种矿脉逐一比对打分
         VeinDef bestVein = null;
         int bestScore = 0;
         int bestMatchedBlocks = 0;
@@ -275,7 +275,7 @@ public final class WorldFeatureScanner {
             int spo = matCounts.getOrDefault(v.sporadicId, 0);
             int distinct = (pri > 0 ? 1 : 0) + (sec > 0 ? 1 : 0) + (bet > 0 ? 1 : 0) + (spo > 0 ? 1 : 0);
             int matched = pri + sec + bet + spo;
-            // Must overlap the vein's allowed Y range and have strong multi-ore or high-count signature
+            // 必须与该矿脉允许生成的 Y 高度带重叠，且具备显著的多矿种组合或高数量特征签名
             if (matched < 6) continue;
             if (maxY < v.minY - 4 || minY > v.maxY + 8) continue;
             int score = matched + distinct * 12 + (pri > 0 && sec > 0 ? 20 : 0);
@@ -302,7 +302,7 @@ public final class WorldFeatureScanner {
         if (biome == null) return;
         String bName = biome.biomeName != null ? biome.biomeName.toLowerCase() : "";
 
-        // Desert Pyramid signature: hardened clay (orange meta=1 / blue meta=11) + sandstone + stone pressure plate
+        // 沙漠神殿特征签名：染色硬化粘土（橙色 meta=1 / 蓝色 meta=11）+ 砂岩 + 石质压力板
         if (bName.contains("desert")) {
             int orangeClay = 0;
             int sandstone = 0;
@@ -332,7 +332,7 @@ public final class WorldFeatureScanner {
             }
         }
 
-        // Witch Hut signature: Swampland + cauldron + spruce planks + crafting table above Y=62
+        // 女巫小屋特征签名：沼泽群系 + 炼药锅 + 云杉木板 + Y=62 以上的工作台
         if (bName.contains("swamp")) {
             boolean hasCauldron = false;
             boolean hasTable = false;
@@ -359,7 +359,7 @@ public final class WorldFeatureScanner {
             }
         }
 
-        // Jungle Temple signature: Jungle + mossy cobblestone + dispenser + tripwire hook / sticky piston
+        // 丛林神庙特征签名：丛林群系 + 苔石 + 发射器 + 绊线钩 / 粘性活塞
         if (bName.contains("jungle")) {
             int mossy = 0;
             boolean hasDispenser = false;

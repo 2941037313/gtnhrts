@@ -13,7 +13,7 @@ import java.util.Properties;
 import java.util.Set;
 
 /**
- * Persistent configuration and per-world/per-server seed store for GTNH OreSim & SeedCracker.
+ * GTNH OreSim 与 SeedCracker 的持久化配置及按世界/按服务器隔离的种子存储库。
  */
 public final class OreSimConfig {
     public enum EspStyle {
@@ -53,7 +53,7 @@ public final class OreSimConfig {
     public static volatile boolean showAllVeinsInEsp = false;
     public static volatile boolean autoScanSeedFeatures = true;
 
-    /** Internal names of veins explicitly enabled for 3D ESP (empty + showAllVeinsInEsp=false shows none until chosen). */
+    /** 显式勾选启用 3D ESP 透视的矿脉内部名称集合（集合为空且 showAllVeinsInEsp=false 时默认不显示，直至玩家勾选）。 */
     private static final Set<String> enabledVeins = new HashSet<>();
     private static volatile Set<String> enabledVeinsSnapshot = Collections.emptySet();
     private static final Map<String, Long> savedSeeds = new HashMap<>();

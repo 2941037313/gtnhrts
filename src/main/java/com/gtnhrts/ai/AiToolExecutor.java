@@ -40,8 +40,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Pure client-side GTNH-RTS tool executor invoked safely on the Minecraft Client Thread
- * by both {@link AiAgentController} (in-game {@code /ai} LLM calls) and {@link AiLocalApiServer}.
+ * 纯客户端 GTNH-RTS 工具执行器，由 {@link AiAgentController}（游戏内 AI 调用）与
+ * {@link AiLocalApiServer} 在 Minecraft 客户端线程上安全调用。
  */
 public final class AiToolExecutor {
 
@@ -61,7 +61,7 @@ public final class AiToolExecutor {
 
     private AiToolExecutor() {}
 
-    /** Executes {@code toolName} on the Minecraft client thread and returns a compact UTF-8 JSON string. */
+    /** 在 Minecraft 客户端线程上执行 {@code toolName}，并返回紧凑的 UTF-8 JSON 字符串。 */
     public static String executeOnClientThread(String toolName, JsonObject rawArgs) {
         JsonObject args = rawArgs != null ? rawArgs : new JsonObject();
         Minecraft mc = Minecraft.getMinecraft();
@@ -133,7 +133,7 @@ public final class AiToolExecutor {
         }
     }
 
-    /** Compact one-paragraph live context injected into the LLM system prompt on every {@code /ai} turn. */
+    /** 每轮 AI 对话时注入到大模型系统提示词中的单段式精简实时上下文。 */
     public static String buildCompactContextSummary(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return RtsI18n.zhEn("未在世界中", "Not in world");
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
@@ -335,7 +335,7 @@ public final class AiToolExecutor {
             }
             out.add("stages", stages);
         } else if (!started) {
-            // Provide exact missing breakdown so the AI can tell the player clearly what's missing!
+            // 提供精确的缺失材料明细，以便 AI 向玩家清晰说明所缺物品！
             StationRegistry.get().scanAroundPlayer();
             BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
             ProductionPlan diag = ProductionPlanner.plan(
@@ -869,7 +869,7 @@ public final class AiToolExecutor {
     }
 
     // -------------------------------------------------------------------------
-    //  Smart Fuzzy Item Search & Resolution
+    // 智能模糊物品搜索与解析
     // -------------------------------------------------------------------------
 
     private static final class ResolvedItem {
@@ -946,7 +946,7 @@ public final class AiToolExecutor {
         Set<String> seen = new HashSet<>();
         List<ScoredItem> results = new ArrayList<>();
 
-        // 1. All craftable GTNH items (machines, multiblocks like Bricked Blast Furnace, plates, wires, circuits, etc.)
+        // 1. 所有可合成的 GTNH 物品（机器、砖高炉等多方块结构、板材、导线、电路等）
         for (ItemKey k : InGameRecipeSource.get().getAllCraftableOutputKeys()) {
             if (k == null || !seen.add(k.canonicalKey())) continue;
             int stk = stockByCanon.getOrDefault(k.canonicalKey(), 0);
@@ -956,7 +956,7 @@ public final class AiToolExecutor {
             }
         }
 
-        // 2. Any non-craftable items currently in inventory / AE2 / chests
+        // 2. 当前玩家背包 / AE2 / 箱子中已有的不可合成物品
         for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
             ItemKey k = e.getKey();
             if (k == null || !seen.add(k.canonicalKey())) continue;

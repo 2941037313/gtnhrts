@@ -15,9 +15,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Multi-stage production chain solver with NEI-RecipeTree-style hierarchical tree output,
- * first-class fluid synthesis chains, multiblock/EBF-heat/Cleanroom validation,
- * automatic GT tool crafting, per-item user recipe pinning, and bounded search guarantees.
+ * 多阶段生产链求解器：支持类似 NEI-RecipeTree 的分层树状输出、一等公民级流体合成链、
+ * 多方块/EBF 炉温/超净间校验、GT 工具自动合成、按物品绑定用户指定配方以及有界搜索开销保证。
  */
 public final class ProductionPlanner {
     private static final int MAX_DEPTH = 32;
@@ -25,27 +24,27 @@ public final class ProductionPlanner {
     private static final long MAX_SEARCH_TIME_MS = 4500L;
     private static final int MAX_CRAFT_ALTS_PER_INGREDIENT = 24;
     private static final int MAX_CANDIDATES_PER_NODE = 300;
-    /** Chunk any multi-batch stage consuming > 16,000L of a single fluid so ~24 Universal Fluid Cells suffice for any scale. */
+    /** 将消耗单一流体超过 16,000L 的多批次阶段拆分为子块，使约 24 个通用流体单元即可胜任任意规模的生产。 */
     private static final int MAX_FLUID_CHUNK_MB = 16000;
-    /** Consolidate duplicate solid stages up to 4 full stacks (256 items) into one bulk machine run. */
+    /** 将重复的固体加工阶段合并为单次批量运行，单阶段最多合并 4 整组（256 个物品）。 */
     private static final int MAX_SOLID_CONSOLIDATED_ITEMS = 256;
     /**
-     * Bug #8: Maximum inventory input slots a single crafting/water-fill/chisel stage may demand simultaneously
-     * (player has 36 slots total; capping single-stage input footprint at 18 slots leaves generous room for
-     * hotbar tools, backpacks, and outputs so 32 unstackable water buckets never lock up chest fetching!).
+     * Bug #8：单个工作台合成/接水/凿子阶段允许同时占用的最大背包输入槽位数
+     * （玩家总共 36 格背包；将单阶段输入占用上限设为 18 格，可为快捷栏工具、随身背包和产物留出充裕空间，
+     * 防止 32 个不可堆叠的水桶把箱子取物流程彻底卡死！）。
      */
     public static final int MAX_INVENTORY_SLOTS_PER_STAGE = 18;
     private static final int MAX_REUSABLE_CONTAINER_CHUNKS = 64;
 
     /**
-     * Pure-Java headless-testable station distance &amp; parallel-peer sharding policy:
+     * 纯 Java、支持无头测试的工作站距离与并行同级分片策略：
      * <ul>
-     *   <li>{@link RecipeStep.Kind#CRAFTING_2X2} defaults to zero-walk {@code station == null} ({@code INV2X2})
-     *       unless a Crafting Station sits within {@code <= 4} blocks of {@code origin}.</li>
-     *   <li>{@link RecipeStep.Kind#CRAFTING_3X3} only prefers {@link WorldStation#isTinkersCraftingStation()}
-     *       over a closer Vanilla Crafting Table within {@code <= 10} blocks distance difference.</li>
-     *   <li>Parallel peer sharding skips peer stations {@code > 36} blocks from {@code primaryPos} unless
-     *       {@code estimatedStageDurationTicks >= 1600L}.</li>
+     *   <li>{@link RecipeStep.Kind#CRAFTING_2X2} 默认采用零走位的 {@code station == null}（{@code INV2X2} 背包合成），
+     *       除非在距离 {@code origin} {@code <= 4} 格范围内就存在工作台站点。</li>
+     *   <li>{@link RecipeStep.Kind#CRAFTING_3X3} 仅当距离差在 {@code <= 10} 格以内时，才会优先选择
+     *       {@link WorldStation#isTinkersCraftingStation()} 而非更近的原版工作台。</li>
+     *   <li>并行同级分片会跳过距离 {@code primaryPos} 超过 {@code > 36} 格的同级工作站，除非
+     *       {@code estimatedStageDurationTicks >= 1600L}。</li>
      * </ul>
      */
     public static final class StationSelectionPolicy {
@@ -119,20 +118,20 @@ public final class ProductionPlanner {
 
     private ProductionPlanner() {}
 
-    /** True if {@code key} is any GT or Railcraft Crowbar (Bug #9 cross-mod tool family). */
+    /** 若 {@code key} 是任意 GT 撬棍或铁路（Railcraft）撬棍，则返回 true（Bug #9 跨模组工具家族）。 */
     public static boolean isCrowbarKey(ItemKey key) {
         if (key == null || key.registryId == null) return false;
         if ("gregtech:gt.metatool.01".equals(key.registryId) && key.meta == 20) return true;
         return key.registryId.startsWith("Railcraft:tool.crowbar");
     }
 
-    /** True if {@code key} is a craftable GT MetaTool or Crowbar that should auto-pick the best owned material. */
+    /** 若 {@code key} 是应当根据现有库存自动挑选最佳材质的可合成 GT 元工具或撬棍，则返回 true。 */
     public static boolean isBestMaterialToolTarget(ItemKey key) {
         if (key == null || key.registryId == null) return false;
         return isCrowbarKey(key) || key.registryId.contains("gt.metatool.");
     }
 
-    /** True if {@code recipeOut} satisfies {@code target} directly or via the unified Crowbar family (Bug #9). */
+    /** 若 {@code recipeOut} 直接满足 {@code target}，或通过统一撬棍家族满足（Bug #9），则返回 true。 */
     static boolean matchesTargetOrToolFamily(ItemKey recipeOut, ItemKey target) {
         if (recipeOut == null || target == null) return false;
         if (recipeOut.matches(target)) return true;
@@ -140,8 +139,8 @@ public final class ProductionPlanner {
     }
 
     /**
-     * Estimates the real Minecraft stack size of an {@link ItemKey} (pure-Java headless safe!).
-     * Filled fluid buckets & tools have maxStackSize=1; empty buckets/pearls=16; normal items=64.
+     * 估算 {@link ItemKey} 在 Minecraft 中的真实最大堆叠数（纯 Java 无头安全！）。
+     * 满流体桶与工具的 maxStackSize=1；空桶/末影珍珠=16；普通物品=64。
      */
     public static int estimateMaxStackSize(ItemKey key) {
         if (key == null || key.isFluid() || key.isSmelteryFluid()) return 64;
@@ -171,7 +170,7 @@ public final class ProductionPlanner {
         return 64;
     }
 
-    /** Computes how many inventory slots a stage needs simultaneously for its consumed inputs + tools (Bug #8). */
+    /** 计算某个阶段同时携带其全部消耗输入与工具所需的背包槽位总数（Bug #8）。 */
     public static int estimateStageInputSlots(RecipeStep recipe, int batches) {
         if (recipe == null) return 0;
         int safeBatches = Math.max(1, batches);
@@ -261,8 +260,8 @@ public final class ProductionPlanner {
 
         RecipeTreeNode solvedTree = state.produce(target, needed, 0, new HashSet<>());
         if (solvedTree != null) {
-            // If the plan actually needs fluid collection/transfer (primary fluid output, fluid input, or >16kL byproduct),
-            // and we have too few empty fluid cells on hand, auto-craft Universal Fluid Cells first!
+            // 若生产计划确实需要流体收集/转运（主产物为流体、包含流体输入，或副产物流体 >16kL），
+            // 且当前手头的空流体单元数量不足，则优先自动合成一批通用流体单元！
             int prependedCellStages = 0;
             if (autoFluidCellKey != null && planRequiresFluidCells(state.stages)) {
                 int existingEmptyCells = countEmptyCellsInStock(initialCopy, autoFluidCellKey);
@@ -362,8 +361,8 @@ public final class ProductionPlanner {
     }
 
     /**
-     * Computes exact producer-consumer stage dependencies ({@code dependsOn}) via FIFO lot accounting
-     * so {@link com.gtnhrts.execution.ProductionJob} can safely run all independent machines in parallel!
+     * 通过 FIFO 批次台账计算精确的“生产者-消费者”阶段依赖关系（{@code dependsOn}），
+     * 使 {@link com.gtnhrts.execution.ProductionJob} 能够安全地让所有互不依赖的机器并行运转！
      */
     private static List<ProductionPlan.PlannedStage> buildPlannedStagesWithDependencies(
             List<RawStage> rawStages, Map<ItemKey, Integer> initialStock, int prependedCellStages) {
@@ -385,7 +384,7 @@ public final class ProductionPlanner {
             RawStage r = rawStages.get(i);
             Set<Integer> deps = new java.util.LinkedHashSet<>();
 
-            // 1. Non-consumed tool/catalyst dependencies
+            // 1. 不消耗工具/催化剂的前置依赖
             for (ItemKey tool : r.requiredTools) {
                 Integer prod = findToolProducer(toolProducer, tool);
                 if (prod != null && prod >= 0 && prod < i) {
@@ -393,21 +392,21 @@ public final class ProductionPlanner {
                 }
             }
 
-            // 1b. Explicit producer dependencies (e.g. dedicated exact <=1000L small fluid batch split for Fluid Solidifier)
+            // 1b. 显式指定的生产者依赖（例如专为流体固化机拆分出的 <=1000L 精确小批量流体阶段）
             for (int explicitProd : r.explicitDeps) {
                 if (explicitProd >= 0 && explicitProd < i) {
                     deps.add(explicitProd);
                 }
             }
 
-            // 2. Consumed item & fluid dependencies using exact plannerReservedInputs (FIFO, prioritizing explicitDeps lots first!)
+            // 2. 基于精确 plannerReservedInputs 的消耗物品与流体依赖（采用 FIFO 核算，优先扣减 explicitDeps 专属批次！）
             Map<ItemKey, Integer> reservationMap = (r.plannerReservedInputs != null && !r.plannerReservedInputs.isEmpty())
                     ? r.plannerReservedInputs : r.consumedInputs;
             for (Map.Entry<ItemKey, Integer> req : reservationMap.entrySet()) {
                 int need = req.getValue();
                 if (need <= 0) continue;
                 ItemKey key = req.getKey();
-                // Deduct from explicit dedicated-batch producers first so bulk initial stock stays untouched
+                // 优先从显式拆分的专属批次生产者中扣减，避免动用大宗初始库存
                 if (!r.explicitDeps.isEmpty()) {
                     for (Map.Entry<ItemKey, List<int[]>> lotEntry : lots.entrySet()) {
                         if (need <= 0) break;
@@ -440,11 +439,11 @@ public final class ProductionPlanner {
                 }
             }
 
-            // 3. Do NOT block fluid-producing stages from STARTING on Universal Fluid Cells —
-            //    machines can immediately begin processing into their internal output tanks in parallel
-            //    while Universal Fluid Cells are being crafted; collection waits until UFCs finish!
+            // 3. 切勿因等待通用流体单元而阻塞产液阶段的【启动】——
+            //    在合成通用流体单元的同时，机器可以立即并行开机并将产出的流体暂存在内部输出储罐中；
+            //    只需在最终用单元收集流体时等待通用流体单元就绪即可！
 
-            // 4. Register this stage's primary & extra outputs as available lots for downstream stages
+            // 4. 将本阶段的主产物与额外副产物注册为可供下游阶段消费的库存批次
             lots.computeIfAbsent(r.recipe.primaryOutput, k -> new ArrayList<>())
                     .add(new int[]{i, Math.max(1, r.expectedOutputCount)});
             toolProducer.putIfAbsent(r.recipe.primaryOutput, i);
@@ -494,11 +493,10 @@ public final class ProductionPlanner {
     }
 
     /**
-     * Exact DAG-preserving stage consolidation (material demand aggregation):
-     * merges identical (recipe, station) stages across independent branches into a single bulk run
-     * (e.g., 8 fragmented Tin Plate stages -> 1x bulk 132x Tin Plate; multiple Electrum Ingot stages -> 1x bulk 56x)
-     * while guaranteeing acyclicity, exact producer-consumer dependencies, exact <=1000L small-fluid-batch isolation,
-     * and fluid-cell capacity limits.
+     * 严格保持 DAG 拓扑结构的阶段合并（物料需求聚合）：
+     * 将互不依赖分支上具有相同（配方, 工作站）的零散阶段合并为单次批量运行
+     * （例如：8 个零散的锡板阶段 -> 1 次批量加工 132 个锡板；多个琥珀金锭阶段 -> 1 次批量加工 56 个），
+     * 同时严格保证无环性、精确的生产者-消费者依赖、<=1000L 小批量流体隔离以及流体单元容量上限。
      */
     private static List<ProductionPlan.PlannedStage> consolidateStages(List<ProductionPlan.PlannedStage> initialStages,
                                                                        int protectedBootstrapCount,
@@ -520,7 +518,7 @@ public final class ProductionPlanner {
             for (int i = 0; i < n; i++) {
                 MutableMergedStage a = nodes[i];
                 if (a.removed || a.keepUnmerged) continue;
-                // Keep fast-track Universal Fluid Cell bootstrap stages tiny so UFCs complete immediately!
+                // 保持快速通道的通用流体单元前置引导阶段足够精简，以便第一时间产出可用单元！
                 if (a.origId < protectedBootstrapCount) continue;
                 String keyA = a.mergeKey();
                 for (int j = i + 1; j < n; j++) {
@@ -529,11 +527,11 @@ public final class ProductionPlanner {
                     if (b.origId < protectedBootstrapCount) continue;
                     if (!keyA.equals(b.mergeKey())) continue;
                     if (!withinConsolidatedCapacity(a, b)) continue;
-                    // Merging incomparable DAG nodes (no path a->b and no path b->a) is mathematically guaranteed acyclic!
+                    // 合并 DAG 中不可比的两个节点（既无 a->b 路径也无 b->a 路径）在数学上严格保证不会引入环路！
                     if (dependsTransitively(nodes, b.origId, a.origId) || dependsTransitively(nodes, a.origId, b.origId)) {
                         continue;
                     }
-                    // Absorb b into a
+                    // 将节点 b 吸收合并进节点 a
                     a.batches += b.batches;
                     a.expectedOutputCount += b.expectedOutputCount;
                     for (Map.Entry<ItemKey, Integer> e : b.consumedInputs.entrySet()) {
@@ -546,7 +544,7 @@ public final class ProductionPlanner {
                     a.deps.remove(a.origId);
                     a.deps.remove(b.origId);
                     b.removed = true;
-                    // Redirect all downstream references from b -> a
+                    // 将所有下游对 b 的依赖引用重定向到 a
                     for (int k = 0; k < n; k++) {
                         if (!nodes[k].removed && nodes[k].deps.remove(b.origId)) {
                             if (k != a.origId) {
@@ -560,7 +558,7 @@ public final class ProductionPlanner {
             }
         }
 
-        // Kahn's topological sort over surviving consolidated nodes (preserving original priority order)
+        // 对合并后存活的节点执行 Kahn 拓扑排序（保留原始优先级顺序）
         Map<Integer, Integer> inDegree = new LinkedHashMap<>();
         Map<Integer, List<Integer>> children = new LinkedHashMap<>();
         for (MutableMergedStage m : nodes) {
@@ -575,11 +573,11 @@ public final class ProductionPlanner {
             }
         }
 
-        // Compute bottom-up critical-path durations across surviving DAG nodes so slow chains
-        // (e.g., Electrolyzer Oxygen, EBF smelting, Chemical Reactor) are ordered FIRST in topological execution!
+        // 在存活的 DAG 节点上自底向上计算关键路径耗时，使慢速长链路
+        // （例如电解水制氧、EBF 高炉烧炼、化学反应器）在拓扑执行序列中优先启动！
         Map<Integer, Long> cpTicks = new LinkedHashMap<>();
         List<Integer> survivingIds = new ArrayList<>(inDegree.keySet());
-        // Topological order via Kahn first, then reverse pass to compute exact critical-path length
+        // 先通过 Kahn 算法求得拓扑序，再逆序遍历计算精确的关键路径长度
         Map<Integer, Integer> tmpInDeg = new LinkedHashMap<>(inDegree);
         java.util.ArrayDeque<Integer> q = new java.util.ArrayDeque<>();
         for (Map.Entry<Integer, Integer> e : tmpInDeg.entrySet()) {
@@ -607,10 +605,10 @@ public final class ProductionPlanner {
             cpTicks.put(id, own + maxChild);
         }
 
-        // Priority Kahn topological sort:
-        // 1. UFC bootstrap stages FIRST (origId < protectedBootstrapCount)
-        // 2. Longest critical-path stages NEXT (so slow Electrolyzer Oxygen / EBF kick off at t=0!)
-        // 3. Original stage order as deterministic tie-breaker
+        // 带优先级的 Kahn 拓扑排序：
+        // 1. 通用流体单元前置引导阶段最优先（origId < protectedBootstrapCount）
+        // 2. 关键路径最长的阶段次优先（确保慢速的电解制氧 / EBF 高炉在 t=0 时刻立即点火！）
+        // 3. 原始阶段顺序作为确定性平局决胜条件
         java.util.PriorityQueue<Integer> ready = new java.util.PriorityQueue<>((aId, bId) -> {
             boolean aBoot = aId < protectedBootstrapCount;
             boolean bBoot = bId < protectedBootstrapCount;
@@ -635,7 +633,7 @@ public final class ProductionPlanner {
             }
         }
         if (ordered.size() != inDegree.size()) {
-            // Safety fallback: should never happen due to acyclicity proof
+            // 安全兜底：由无环性数学证明保证正常情况下绝不会触发
             return initialStages;
         }
 
@@ -666,8 +664,8 @@ public final class ProductionPlanner {
     }
 
     /**
-     * Shards large slow machine/furnace stages across identical peer stations (same type, tier, recipe map, cleanroom/heat)
-     * so {@link com.gtnhrts.execution.ProductionJob} runs all N furnaces/machines in parallel at N× throughput.
+     * 将大批量慢速机器/熔炉阶段分片到多台完全对等的同级工作站（同类型、同电压等级、同配方表、同超净间/炉温），
+     * 使 {@link com.gtnhrts.execution.ProductionJob} 能够让全部 N 台熔炉/机器并行运转，获得 N 倍吞吐量。
      */
     private static List<ProductionPlan.PlannedStage> splitSlowStagesAcrossParallelStations(
             List<ProductionPlan.PlannedStage> stages,
@@ -745,7 +743,7 @@ public final class ProductionPlanner {
         return out;
     }
 
-    /** Threshold of same-rank top-tier machines at which older lower-tier machines are fully retired. */
+    /** 当同级最高等级机器达到该数量阈值时，彻底淘汰停用旧的低等级机器。 */
     public static final int ENOUGH_TOP_TIER_PEERS = 4;
 
     private static int peerRelativeSpeedWeight(WorldStation s, int minTier, int minRank) {
@@ -755,7 +753,7 @@ public final class ProductionPlanner {
         if (s.tier > minTier) {
             return 1 << Math.min(4, s.tier - minTier);
         }
-        if (rank >= 15 && minRank <= 10) return 2; // High Pressure Steam = 2x Bronze Steam
+        if (rank >= 15 && minRank <= 10) return 2; // 高压蒸汽机器速度 = 2 倍青铜蒸汽机器
         return 1;
     }
 
@@ -776,13 +774,13 @@ public final class ProductionPlanner {
         }
         int assigned = 0;
         for (int i = 0; i < k; i++) {
-            // Ensure every included peer gets at least 1 batch when totalBatches >= k, scaled by speed weight
+            // 当 totalBatches >= k 时，按速度权重分配并确保每台参与分片的同级机器至少分到 1 个批次
             int share = (int) Math.floor((double) totalBatches * weights[i] / Math.max(1, weightSum));
             if (share < 1 && totalBatches >= k) share = 1;
             alloc[i] = share;
             assigned += share;
         }
-        // Adjust rounding delta (prioritizing highest-rank peers at lower indices!)
+        // 修正取整误差增量（优先分配给下标靠前的高等级同级机器！）
         while (assigned > totalBatches) {
             boolean reduced = false;
             for (int i = k - 1; i >= 0 && assigned > totalBatches; i--) {
@@ -839,7 +837,7 @@ public final class ProductionPlanner {
                 topPeers.add(cand);
             } else if (candRank >= 10 && candRank < targetRank
                     && (cand.type == StationType.GT_SINGLEBLOCK || cand.type == StationType.GT_MULTIBLOCK)) {
-                // Powered Steam/Electric lower-tier machines can assist during tier upgrades (skip retired Vanilla Furnaces rank=1!)
+                // 在电压升级过渡期允许低等级蒸汽/电力机器协助分担（但跳过已淘汰的原版熔炉 rank=1！）
                 lowerAssistPeers.add(cand);
             }
         }
@@ -849,9 +847,9 @@ public final class ProductionPlanner {
                     .sort(Comparator.comparingDouble(s -> s.pos.distSq(st.station.pos)));
         }
 
-        // Priority rule: always use highest-tier machines first.
-        // Once we have enough top-tier machines (>= 4 peers, or an 8x+ Multiblock rank>=100, or top peers cover all batches),
-        // retire older lower-tier machines completely. While upgrading (e.g. 1x MV + 8x LV), combine them in parallel!
+        // 优先级原则：始终优先启用最高等级的机器。
+        // 一旦高等级机器数量充足（>= 4 台同级机、或是 rank>=100 的 8 倍速多方块、或顶级机器已能覆盖全部批次），
+        // 立即彻底停用旧的低等级机器；而在升级过渡期（例如 1 台 MV + 8 台 LV），则让它们并行协作！
         List<WorldStation> result = new ArrayList<>(Math.min(32, topPeers.size() + lowerAssistPeers.size()));
         for (WorldStation tp : topPeers) {
             result.add(tp);
@@ -910,7 +908,7 @@ public final class ProductionPlanner {
     private static boolean withinConsolidatedCapacity(MutableMergedStage a, MutableMergedStage b) {
         int mergedBatches = a.batches + b.batches;
         int mergedOut = a.expectedOutputCount + b.expectedOutputCount;
-        // Fluid outputs must stay within MAX_FLUID_CHUNK_MB so reusable Universal Fluid Cells never overflow
+        // 流体产出总量必须控制在 MAX_FLUID_CHUNK_MB 以内，防止可复用的通用流体单元溢出
         if (a.recipe.primaryOutput.isFluid() || a.recipe.primaryOutput.isSmelteryFluid()) {
             if (mergedOut > MAX_FLUID_CHUNK_MB) return false;
         } else {
@@ -922,7 +920,7 @@ public final class ProductionPlanner {
                 return false;
             }
         }
-        // Check consumed inputs (both fluid tank/cell cap, solid 4-stack carry cap, and real inventory slot footprint!)
+        // 检查消耗输入上限（同时校验流体储罐/单元上限、固体 4 组携带上限以及背包真实槽位占用！）
         Set<ItemKey> allKeys = new HashSet<>(a.consumedInputs.keySet());
         allKeys.addAll(b.consumedInputs.keySet());
         int totalSolidSlots = a.requiredTools.size();
@@ -1149,7 +1147,7 @@ public final class ProductionPlanner {
                     continue;
                 }
                 int reachDepth = reachability != null ? reachability.getRecipeDepth(step) : 0;
-                // O(1) Horn-SAT pruning: skip recipes whose inputs are mathematically unreachable from current stock!
+                // O(1) Horn-SAT 剪枝：直接跳过从当前库存出发在数学上不可达的候选配方！
                 if (reachability != null && reachDepth < 0) {
                     if (unreachableCandidates == null) unreachableCandidates = new ArrayList<>(4);
                     if (unreachableCandidates.size() < 4) unreachableCandidates.add(step);
@@ -1166,8 +1164,8 @@ public final class ProductionPlanner {
                 uncraftableMemo.add(memoKey);
                 String reason;
                 String detail = describeUnreachableInputs(unreachableCandidates, reachability);
-                // Bug #19: Never discard missingStationHint when unreachable fallback candidates exist
-                // (e.g. Alloy Smelter unavailable while Furnace(dustRedAlloy) has missing dust)!
+                // Bug #19：当存在不可达的回退候选配方时，切勿丢弃 missingStationHint 缺失机器提示
+                // （例如：缺少合金炉，而熔炉烧炼红合金粉的回退路线又缺少红合金粉时，仍应提示缺少合金炉）！
                 if (sawUnavailableMachine && missingStationHint != null) {
                     String missSt = RtsI18n.trf("gtnhrts.plan.missing_station",
                             "Missing station: %s and no crafting fallback", missingStationHint);
@@ -1183,10 +1181,10 @@ public final class ProductionPlanner {
             String pinned = pinnedRecipes.get(target.canonicalKey());
             boolean bestMaterialToolTarget = isBestMaterialToolTarget(target);
             boolean rodTarget = RodPriorityPolicy.isRodTypeTarget(target);
-            // Sort priority (Yield-First when materials are sufficient, Extruder-First for Rods, and Best-Available-Material for GT tools/Crowbars!):
+            // 排序优先级（原料充足时收率优先、杆类物品挤压机优先、GT 工具/撬棍按现有最佳材质优先！）：
             if (bestMaterialToolTarget) {
-                // Bug #9: Regardless of which tool/crowbar material recipe the user clicked,
-                // pick the highest-durability/tier material directly craftable from current stock!
+                // Bug #9：无论用户点击的是哪种材质的工具/撬棍配方，
+                // 自动挑选当前库存可直接合成出的最高耐久/最高等级材质！
                 options.sort(Comparator
                         .comparingInt((CandidateOption o) -> o.recipe.isRecycle ? 1 : 0)
                         .thenComparingInt(o -> o.reachDepth <= 2 ? 0 : 1)
@@ -1209,8 +1207,8 @@ public final class ProductionPlanner {
                         .thenComparingInt(o -> o.recipe.inputs.size()));
             }
 
-            // Build diverse trial list (at most 10 candidates per machineId) so 400 metal variants on one machine
-            // never crowd out another machine (e.g. LCR vs singleblock, or Crafting Table vs Assembler)!
+            // 构建多样化尝试列表（每个 machineId 最多保留 10 个候选），防止同一机器上的 400 种金属变体
+            // 挤占掉其他机器类型的尝试机会（例如 LCR 对比单方块，或工作台对比组装机）！
             List<CandidateOption> diverse = selectDiverseCandidates(options, MAX_CANDIDATES_PER_NODE, 10);
 
             visiting.add(target);
@@ -1282,8 +1280,8 @@ public final class ProductionPlanner {
                     if (have >= reqTotal) {
                         scoreSum += 220;
                     } else if (have >= spec.count) {
-                        // Bug #18: Scale partial-stock readiness proportionally by coverage ratio so
-                        // 10/12 ingots in stock strongly beats 2/12 leftover dust (avoiding unnecessary grinding!).
+                        // Bug #18：按库存覆盖比例线性缩放部分库存就绪度得分，
+                        // 使库存已有 10/12 金属锭的路线显著优于仅剩 2/12 残余矿粉的路线（避免无谓地把锭磨成粉）！
                         scoreSum += 40 + (int) (120L * have / reqTotal);
                     } else if (canSatisfyInOneStepFromStock(spec, reqTotal - have)) {
                         scoreSum += 90;
@@ -1297,8 +1295,8 @@ public final class ProductionPlanner {
         }
 
         /**
-         * Fast O(1) 1-ply lookahead: checks whether an immediate 1-step recipe produces {@code needed} of {@code spec}
-         * using ingredients that are ALL already available in current stock in sufficient quantity.
+         * 快速 O(1) 一层前瞻（1-ply lookahead）：检查是否存在单步直接配方，其所需配料在当前库存中已全部备齐，
+         * 可一步直接产出 {@code needed} 数量的 {@code spec}。
          */
         private boolean canSatisfyInOneStepFromStock(IngredientSpec spec, int needed) {
             if (spec == null || spec.alternatives.isEmpty() || needed <= 0) return false;
@@ -1353,15 +1351,15 @@ public final class ProductionPlanner {
         private RecipeTreeNode tryExecuteCandidate(CandidateOption opt, int neededCount, int depth, Set<ItemKey> visiting) {
             RecipeStep recipe = opt.recipe;
             int minBatches = (neededCount + recipe.primaryOutputCount - 1) / recipe.primaryOutputCount;
-            // Chunking checks for multi-batch stages:
-            // 1. Fluid chunking (> MAX_FLUID_CHUNK_MB of a single fluid)
-            // 2. Inventory slot footprint chunking (Bug #8: e.g. 32 unstackable Water Clay Buckets for 128x Cement > 18 slots!)
-            // 3. Reusable container-return chunking (Bug #7: e.g. crafting 128x Cement with only 1-4 reusable buckets + Water Source!)
+            // 多批次阶段的分块拆分检查：
+            // 1. 流体体积分块（单一流体消耗量 > MAX_FLUID_CHUNK_MB）
+            // 2. 背包槽位占用分块（Bug #8：例如合成 128 个水泥需要 32 个不可堆叠的粘土水桶，超过 18 格上限！）
+            // 3. 可复用返还容器分波次执行（Bug #7：例如仅靠手头 1-4 个可复用空桶 + 水源循环合成 128 个水泥！）
             if (minBatches > 1 && recipe.outputChance >= 10000) {
                 int maxChunkBatches = minBatches;
                 boolean isReusableContainerWave = false;
 
-                // 1) Fluid volume cap
+                // 1) 流体单批体积上限
                 int maxFluidInPerBatch = 0;
                 for (IngredientSpec spec : recipe.inputs) {
                     if (!spec.isProgrammedCircuit && !spec.nonConsumed && !spec.alternatives.isEmpty()
@@ -1375,7 +1373,7 @@ public final class ProductionPlanner {
                     maxChunkBatches = Math.min(maxChunkBatches, Math.max(1, MAX_FLUID_CHUNK_MB / maxFluidInPerBatch));
                 }
 
-                // 2) Inventory slot capacity cap (Bug #8)
+                // 2) 背包槽位容量上限（Bug #8）
                 int totalSlotsNeeded = estimateStageInputSlots(recipe, minBatches);
                 if (totalSlotsNeeded > MAX_INVENTORY_SLOTS_PER_STAGE) {
                     int lo = 1, hi = minBatches;
@@ -1390,10 +1388,10 @@ public final class ProductionPlanner {
                     maxChunkBatches = Math.min(maxChunkBatches, Math.max(1, lo));
                 }
 
-                // 3) Reusable container-return wave cap (Bug #7):
-                // If this recipe returns empty containers in extraOutputs (e.g. clayBucketFired / minecraft:bucket)
-                // and consumes filled containers (e.g. clayBucketWater / water_bucket) which can be refilled via
-                // WATER_FILL, cap each wave to the physical buckets currently owned so 1-4 buckets can loop!
+                // 3) 可复用返还容器单波次上限（Bug #7）：
+                // 若该配方会在 extraOutputs 中返还空容器（如 clayBucketFired / minecraft:bucket），
+                // 且消耗可通过 WATER_FILL 水源重灌的盛水容器（如 clayBucketWater / water_bucket），
+                // 则将每波次大小限制为当前实际拥有的物理桶数量，使 1-4 个桶即可循环跑完全程！
                 if (!recipe.extraOutputs.isEmpty()) {
                     for (RecipeStep.ItemAmount ret : recipe.extraOutputs) {
                         if (ret == null || ret.count <= 0 || ret.item.isFluid()) continue;
@@ -1445,14 +1443,14 @@ public final class ProductionPlanner {
                         if (chunkNode == null) {
                             return null;
                         }
-                        // Mark wave stages keepUnmerged & link sequentially to previous wave so consolidateStages
-                        // never re-merges them past inventory capacity and reusable buckets finish before next wave!
+                        // 将分波次阶段标记为 keepUnmerged 并按序串联到上一波次之后，防止 consolidateStages
+                        // 将它们重新合并到超出背包容量，同时确保上一波返还的空桶完成后才开始下一波接水！
                         int waveMainStageIdx = stages.size() - 1;
                         if (waveMainStageIdx >= stageBefore) {
                             RawStage waveMain = stages.get(waveMainStageIdx);
                             waveMain.keepUnmerged = true;
                             if (prevWaveStageIdx >= 0) {
-                                // Chain the earliest sub-stage of this wave (e.g. WATER_FILL) onto prevWaveStageIdx
+                                // 将当前波次最早的子阶段（例如 WATER_FILL 接水阶段）挂载到 prevWaveStageIdx 之后
                                 RawStage firstInWave = stages.get(stageBefore);
                                 firstInWave.keepUnmerged = true;
                                 if (firstInWave.explicitDeps instanceof java.util.HashSet
@@ -1481,9 +1479,9 @@ public final class ProductionPlanner {
                 }
             }
 
-            // For chanced outputs (e.g. Autoclave 80%, Chemical Bath 70%, Ore Washer 33%, Sifter 15-50%),
-            // over-provision batches for high reliability while keeping expectedOutputCount = neededCount
-            // so execution completes as soon as neededCount is yielded!
+            // 对于概率产出配方（如高压釜 80%、化学浸洗机 70%、洗矿机 33%、筛选机 15-50%），
+            // 适度超额投料以保证高可靠性，同时保持 expectedOutputCount = neededCount，
+            // 使实际执行一旦凑够 neededCount 即可提前完成！
             int batches = minBatches;
             if (recipe.outputChance < 10000) {
                 int effChance = Math.max(1000, recipe.outputChance);
@@ -1503,13 +1501,13 @@ public final class ProductionPlanner {
             Set<Integer> explicitDepsForStage = new java.util.LinkedHashSet<>();
             List<RecipeTreeNode> childNodes = new ArrayList<>();
 
-            // Detect fluid-only + non-consumed catalyst machines (e.g. Fluid Solidifier with Mold Plate/Ingot):
-            // Distinguish 144L molten-ingot single-cell batches vs >1000L bulk-bucket pools:
-            // 1) If totalRequired <= 1000L and no >1000L pool exists -> exact 1:1 with ZERO waste (marked keepUnmerged).
-            // 2) If totalRequired <= 1000L and a >1000L bulk pool exists -> FIRST try splitting a dedicated exact
-            //    <=1000L upstream small batch (e.g. melt 1x Platinum Ingot -> 144L into 1 exact partial cell, 0L waste!).
-            // 3) Only when drawing from a >1000L bulk pool (or totalRequired > 1000L) -> reserve exact solidifiable margin
-            //    (maxPoured / batchFluid) * batchFluid (e.g. 2160L -> 2880L, +720L instead of +840L) with exact FIFO lot tracking!
+            // 识别“纯流体输入 + 不消耗催化剂”的机器配方（例如带板模/锭模的流体固化机）：
+            // 严格区分 144L 熔融金属单单元精确小批次与 >1000L 大宗整桶流体池：
+            // 1) 若 totalRequired <= 1000L 且不存在 >1000L 大宗流体池 -> 按 1:1 精确计量，零浪费（标记为 keepUnmerged）。
+            // 2) 若 totalRequired <= 1000L 但已存在 >1000L 大宗流体池 -> 优先尝试拆分出一个专属的 <=1000L
+            //    上游小批次（例如单独熔化 1 个铂锭 -> 144L 装入 1 个精确非满单元，实现 0L 贵金属浪费！）。
+            // 3) 仅当从 >1000L 大宗流体池取液（或 totalRequired > 1000L）时 -> 按可整除固化的精确余量预留
+            //    (maxPoured / batchFluid) * batchFluid（如 2160L -> 2880L，仅多预留 +720L 而非 +840L），并做精确 FIFO 批次追踪！
             boolean hasConsumedSolidInput = false;
             boolean hasNonConsumedCatalyst = false;
             for (IngredientSpec sp : recipe.inputs) {
@@ -1535,7 +1533,7 @@ public final class ProductionPlanner {
                         reservedTools.add(matchedTool);
                         childNodes.add(RecipeTreeNode.fromStock(matchedTool, 1, true));
                     } else {
-                        // Automatically craft missing GT tools / molds / lenses from base materials!
+                        // 用基础材料自动合成缺失的 GT 工具 / 模具 / 透镜！
                         ProducedAlt craftedTool = tryProduceToolOrCatalyst(spec, depth + 1, visiting);
                         if (craftedTool == null) {
                             recordFailure(depth + 1, new ProductionPlan.MissingRequirement(
@@ -1564,20 +1562,20 @@ public final class ProductionPlanner {
 
                     if (totalRequired <= 1000) {
                         if (existingFluidPool <= 1000) {
-                            // Exact 1:1 small batch (e.g. 144L Platinum or 576L Steel): drains into 1 exact partial cell!
+                            // 精确 1:1 小批次（如 144L 熔融铂或 576L 熔融钢）：直接抽取装入 1 个精确容量的非满单元！
                             int stageStart = stages.size();
                             childNode = satisfyConsumedIngredient(spec, totalRequired, depth + 1, visiting, consumedForStage, reservedForStage);
                             if (childNode != null) {
                                 markExactSmallFluidProducers(stageStart, spec);
                             }
                         } else {
-                            // Bulk pool (>1000L) already exists: first try splitting a dedicated exact <=1000L small batch
-                            // so we don't burn a 1000L cell of precious molten metal on a 144L solidifier run!
+                            // 已存在大宗流体池（>1000L）：优先尝试拆分一个专属的 <=1000L 精确小批次，
+                            // 避免为了 144L 的固化需求而浪费掉整整 1000L 珍贵熔融金属单元！
                             childNode = tryProduceDedicatedSmallFluidBatch(
                                     spec, totalRequired, depth + 1, visiting,
                                     consumedForStage, reservedForStage, explicitDepsForStage);
                             if (childNode == null) {
-                                // No small-batch upstream producer available: draw from bulk pool with exact solidifiable margin
+                                // 无可用的小批次上游生产配方：从大宗流体池取液，并预留可完全固化的整数倍余量
                                 int maxSolidifiable = Math.max(totalRequired, (1000 / batchFluid) * batchFluid);
                                 childNode = satisfyBufferedBulkFluid(
                                         spec, totalRequired, maxSolidifiable, depth + 1, visiting,
@@ -1585,8 +1583,8 @@ public final class ProductionPlanner {
                             }
                         }
                     } else {
-                        // totalRequired > 1000L (will pour ceil(req/1000) * 1000L cells): reserve exact solidifiable multiple
-                        // of batchFluid (e.g. 2160L @ 144L -> 2880L, +720L instead of +840L; final 120L < 144L is reclaimed!).
+                        // totalRequired > 1000L（将倾倒 ceil(req/1000) * 1000L 单元）：按 batchFluid 的整数倍预留可完全固化的余量
+                        // （例如 2160L @ 144L -> 2880L，+720L 而非 +840L；剩余不足 144L 的 120L 会被自动回收！）。
                         int maxPoured = ((totalRequired + 999) / 1000) * 1000;
                         int maxSolidifiable = Math.max(totalRequired, (maxPoured / batchFluid) * batchFluid);
                         childNode = satisfyBufferedBulkFluid(
@@ -1693,9 +1691,8 @@ public final class ProductionPlanner {
         }
 
         /**
-         * Attempts to split a dedicated exact {@code <= 1000L} upstream fluid batch (bypassing any existing {@code > 1000L}
-         * bulk fluid stock) so a Fluid Solidifier needing e.g. 144L of precious molten metal gets its own exact 144L
-         * Universal Fluid Cell with zero waste and zero babysitting.
+         * 尝试绕过现有的 {@code > 1000L} 大宗流体库存，单独拆分出一个精确的 {@code <= 1000L} 上游小批量流体生产阶段，
+         * 使需要例如 144L 珍贵熔融金属的流体固化机能够拿到专属的 144L 通用流体单元，实现零浪费、零人工干预。
          */
         private RecipeTreeNode tryProduceDedicatedSmallFluidBatch(IngredientSpec spec, int totalRequired, int depth,
                                                                   Set<ItemKey> visiting,
@@ -1751,8 +1748,8 @@ public final class ProductionPlanner {
                 Map<ItemKey, Integer> bufReserved = new LinkedHashMap<>();
                 RecipeTreeNode buffered = satisfyConsumedIngredient(spec, roundedFluidReq, depth, visiting, bufConsumed, bufReserved);
                 if (buffered != null) {
-                    // Reserve full solidifiable amount in planner stock & FIFO lot dependencies,
-                    // while machine stage only requires pouring totalRequired!
+                    // 在规划器虚拟库存与 FIFO 批次依赖中预留完整的可固化流体量，
+                    // 而机器执行阶段本身仅要求倾倒 totalRequired 的实际需求量！
                     for (Map.Entry<ItemKey, Integer> ce : bufConsumed.entrySet()) {
                         consumedForStage.merge(ce.getKey(), Math.min(ce.getValue(), totalRequired), Integer::sum);
                     }
@@ -1784,8 +1781,8 @@ public final class ProductionPlanner {
                 if (remaining <= 0) break;
                 List<ItemKey> matchingKeys = new ArrayList<>();
                 for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
-                    // Bug #2: NEVER consume an ancestor target currently in `visiting` from existing stock
-                    // (blocks self-loops like Cobblestone -> Hammer+Stone -> Furnace(Cobblestone from stock)!).
+                    // Bug #2：严禁直接从现有库存中消耗当前正处于递归栈 `visiting` 中的祖先目标物品
+                    // （阻断诸如“圆石 -> 锻造锤敲石头 -> 熔炉烧库存里的圆石”这类库存自循环！）。
                     if (e.getValue() > 0 && e.getKey().matches(alt) && !matchesAnyVisiting(e.getKey(), visiting)) {
                         matchingKeys.add(e.getKey());
                     }
@@ -1841,7 +1838,7 @@ public final class ProductionPlanner {
                 if (searchNodes > MAX_SEARCH_NODES) break;
             }
 
-            // Combine partial batches across multiple valid alternatives (e.g. 1x Oak Log + 1x Birch Log -> Planks)
+            // 跨多种合法替代材料拼凑部分批次（例如：1 个橡木原木 + 1 个白桦原木 -> 合成木板）
             if (remaining > 1 && orderedAlts.size() > 1 && searchNodes <= MAX_SEARCH_NODES) {
                 Snapshot splitOuter = new Snapshot(this);
                 int splitRemaining = remaining;
@@ -1873,7 +1870,7 @@ public final class ProductionPlanner {
                     RecipeTreeNode chosenNode = probeNode;
                     int want = Math.min(splitRemaining, availAfterOne);
                     if (availAfterOne < splitRemaining) {
-                        // Exponentially probe up to splitRemaining, keeping the largest valid Snapshot
+                        // 向上指数倍增探测直至 splitRemaining，保留最大的合法 Snapshot 快照
                         int bestStep = Math.max(availAfterOne, 1);
                         Snapshot bestSnap = new Snapshot(this);
                         int probeAmt = Math.min(splitRemaining, Math.max(bestStep + 1, bestStep * 2));
@@ -1976,9 +1973,9 @@ public final class ProductionPlanner {
                                 : RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", neededCount, have));
             }
 
-            // Stop at canonical base stock materials (e.g. Iron Ingot, Brass Ingot, Bronze Ingot, Redstone, Logs, Cobblestone)
-            // when depth > 0 and NONE of their non-recycle synthesis inputs exist in stock — so plates/wires/casings drill
-            // cleanly down to missing Ingots instead of turning Brass Ingot into 90x Brass Nuggets or 1x Brass Block!
+            // 当 depth > 0 且库存中完全没有任何非回收类的上游合成原料时，在规范化基础材料处停止下钻
+            // （例如铁锭、黄铜锭、青铜锭、红石、原木、圆石）—— 使板材/导线/外壳的诊断树干净地收敛到“缺失某某金属锭”，
+            // 而不是把缺失的黄铜锭进一步拆成“缺失 90 个黄铜粒”或“缺失 1 个黄铜块”！
             if (depth > 0 && !asCatalyst && isCanonicalBaseMaterial(target)) {
                 boolean hasStockBackedSynthesis = false;
                 for (CandidateOption o : all) {
@@ -1997,9 +1994,9 @@ public final class ProductionPlanner {
                 }
             }
 
-            // Bug #19: In diagnostic tree, if a machine recipe's inputs are ALREADY in stock (stockReadiness >= 140)
-            // while another machine exists with 0% inputs in stock, show the ready-input machine (missing station) first!
-            // Also deprioritize 0-stock block/nugget packing/unpacking recipes behind real crafting/machine synthesis.
+            // Bug #19：在诊断树中，若某台机器配方的输入材料已在库存中备齐（stockReadiness >= 140），
+            // 而另一台机器的输入库存为 0%，则优先展示材料已备齐的那台机器（直接提示缺失该机器站点）！
+            // 同时将零库存的块/粒压缩与解包配方的优先级排在真实工作台/机器合成路线之后。
             all.sort(Comparator
                     .comparingInt((CandidateOption o) -> matchesPinned(o.recipe, pinned) ? 0 : 1)
                     .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
@@ -2033,7 +2030,7 @@ public final class ProductionPlanner {
                         if (existing != null) {
                             children.add(RecipeTreeNode.fromStock(existing, 1, true));
                         } else {
-                            // Recursively expand missing patterns/stencils/casts/tools to reveal actual missing materials!
+                            // 递归展开缺失的样板/模具/铸模/工具，以揭示真正缺失的底层基础材料！
                             RecipeTreeNode toolDiag = null;
                             ItemKey bestToolAlt = selectDiagnosticAlternative(spec, 1, visiting, diagStock, true);
                             if (bestToolAlt != null) {
@@ -2075,7 +2072,7 @@ public final class ProductionPlanner {
                 visiting.remove(target);
             }
 
-            // Credit surplus produced by multi-output batches (e.g. 1 Log -> 4 Planks when only 2 needed) into diagStock
+            // 将多产出批次产生的盈余产物（例如只需 2 块木板但 1 原木产 4 木板）记入 diagStock 诊断库存
             int producedTotal = batches * recipe.primaryOutputCount;
             if (!asCatalyst && !stationMissing && !anyChildMissing && producedTotal > toProduce) {
                 diagStock.merge(recipe.primaryOutput, producedTotal - toProduce, Integer::sum);
@@ -2244,8 +2241,8 @@ public final class ProductionPlanner {
         }
 
         /**
-         * Attempts to synthesize a missing non-consumed GT tool, mold, or laser lens from raw stock.
-         * Deduplicates identical ItemKeys and tries GT metatools / cheap items first.
+         * 尝试利用现有基础原料合成缺失的不消耗 GT 工具、模具或激光透镜。
+         * 对相同 ItemKey 去重，并优先尝试 GT 元工具或低成本配方。
          */
         private ProducedAlt tryProduceToolOrCatalyst(IngredientSpec spec, int depth, Set<ItemKey> visiting) {
             List<ItemKey> ordered = new ArrayList<>(spec.alternatives);
@@ -2287,16 +2284,16 @@ public final class ProductionPlanner {
                 if (!s.supportsCircuit(step.requiredCircuit)) {
                     continue;
                 }
-                // Enforce physical fluid/item slot capacity constraints!
+                // 强制执行物理流体储罐与物品槽位容量约束！
                 if (s.type == StationType.GT_SINGLEBLOCK) {
                     if (fluidInCount > 1 || fluidOutCount > 1) {
-                        continue; // Singleblocks only have 1 input fluid tank and 1 output fluid tank
+                        continue; // 单方块机器只有 1 个输入流体储罐和 1 个输出流体储罐
                     }
-                    // Bug #125: Singleblock item input slot cap (e.g. 6-slot HV Mixer cannot run 7-input Energetic Alloy recipe!)
+                    // Bug #125：单方块物品输入槽上限校验（例如 6 槽 HV 搅拌机无法运行 7 种输入的充能合金配方！）
                     if (itemInCount > s.getItemInputSlots()) {
                         continue;
                     }
-                    // Bug #97b: LV/MV 1-slot Macerator can NEVER emit mOutputs[1+] byproducts!
+                    // Bug #97b：LV/MV 单输出槽研磨机绝不可能产出 mOutputs[1+] 副产物槽中的物品！
                     if (!step.primaryOutput.isFluid() && step.primaryOutputSlotIndex >= s.getItemOutputSlots()) {
                         continue;
                     }
@@ -2318,31 +2315,31 @@ public final class ProductionPlanner {
         }
 
         private boolean isBetterStation(WorldStation cand, WorldStation best, RecipeStep step) {
-            // 0. For crafting stations, only let Tinkers' Crafting Station beat a closer Vanilla Crafting Table
-            //    when within <= 10 blocks distance difference!
+            // 0. 对于工作台站点，仅当距离差 <= 10 格以内时，才允许匠魂工作站优先于更近的原版工作台
+            //    避免为了省一点操作而跑远路！
             if (cand.type == StationType.CRAFTING_STATION && best.type == StationType.CRAFTING_STATION) {
                 return StationSelectionPolicy.isBetterCrafting3x3Station(cand, best, origin);
             }
-            // 1. Always prefer newer, faster machine tier/class (Multi-Smelter/Steam Oven > IV > EV > HV > MV > LV
-            //    > High-Pressure Steel Steam > Bronze Steam > Vanilla Furnace) so old slow machines are immediately retired!
+            // 1. 始终优先选用更新、更快的机器等级/类别（多方块冶炼炉/蒸汽烤箱 > IV > EV > HV > MV > LV
+            //    > 高压钢蒸汽 > 青铜蒸汽 > 原版熔炉），让老旧慢速机器立即退居二线！
             int candRank = cand.getMachineSpeedRank();
             int bestRank = best.getMachineSpeedRank();
             if (candRank != bestRank) {
                 return candRank > bestRank;
             }
-            // 2. At equal speed rank, prefer singleblock over multiblock for simple recipes (fewer hatches to walk!)
+            // 2. 在速度等级相同时，简单配方优先选单方块而非多方块（减少走向各个仓室的跑路开销！）
             boolean candSingle = cand.type == StationType.GT_SINGLEBLOCK;
             boolean bestSingle = best.type == StationType.GT_SINGLEBLOCK;
             if (candSingle != bestSingle) {
                 return candSingle;
             }
-            // 3. Prefer configured circuit match
+            // 3. 优先选用已配置好对应编程电路编号的机器
             boolean curCircuitMatch = step.requiredCircuit >= 0 && cand.configuredCircuit == step.requiredCircuit;
             boolean bestCircuitMatch = step.requiredCircuit >= 0 && best.configuredCircuit == step.requiredCircuit;
             if (curCircuitMatch != bestCircuitMatch) {
                 return curCircuitMatch;
             }
-            // 4. Prefer higher voltage tier (faster overclocking!)
+            // 4. 优先选用更高电压等级的机器（超频速度更快！）
             if (cand.tier != best.tier) {
                 return cand.tier > best.tier;
             }
@@ -2354,17 +2351,17 @@ public final class ProductionPlanner {
 
         private static int effectiveDepth(CandidateOption opt) {
             int rd = opt.reachDepth;
-            // Bug #18: ReachabilityMap.getRecipeDepth() returns >= 1 (never 0!).
-            // A tiny partial-stock leftover (e.g. 1x Bronze Dust when needing 32x) gives Horn-SAT depth=1
-            // even though we still must grind/mix the shortfall — bump when stockReadiness < 140 so
-            // direct Alloy Smelter (ready ingots, stockReadiness >= 140) decisively beats Dust->Furnace!
+            // Bug #18：ReachabilityMap.getRecipeDepth() 返回值恒 >= 1（绝不为 0！）。
+            // 哪怕库存里只剩极少量残余（例如需要 32 个青铜粉时手头有 1 个青铜粉），也会使 Horn-SAT 深度变为 1，
+            // 尽管缺口部分仍需磨粉混料 —— 因此当 stockReadiness < 140 时上调惩罚，
+            // 确保原料现成的合金炉直炼路线（stockReadiness >= 140）绝对优先于“磨粉 -> 混粉 -> 熔炉”路线！
             if (rd <= 1 && opt.stockReadiness < 140) {
                 rd = rd + 1;
             }
             if (opt.recipe.isMachineRecipe()) return rd;
-            // Bug #2: Chisel is a direct 1-click conversion; do not penalize it behind Stone->Hammer loops.
+            // Bug #2：凿子雕琢是一键直接转换，不应将其排在“圆石 -> 烧石头 -> 锻造锤”循环之后。
             if (opt.recipe.kind == RecipeStep.Kind.CHISEL) return rd;
-            // Prefer GT machines (e.g. GT Extruder / Fluid Solidifier / Alloy Smelter / LV Centrifuge) over Tinkers' Smeltery/Casting or Cauldron
+            // 优先选用 GT 机器（如 GT 挤压机 / 流体固化机 / 合金炉 / LV 离心机），而非匠魂冶炼炉/浇筑台或炼药锅
             if (opt.recipe.isTinkersSmelteryRecipe()) return rd + 2;
             return rd + 1;
         }
@@ -2374,9 +2371,9 @@ public final class ProductionPlanner {
             for (ItemKey v : visiting) {
                 if (v == null) continue;
                 if (key.equals(v)) return true;
-                // Only block when a concrete key is covered by a visiting wildcard/exact target;
-                // NEVER treat a wildcard ingredient (e.g. TConstruct:pickaxeHead@*) as a cycle just because
-                // a concrete sibling (TConstruct:pickaxeHead@2) is in visiting (stoneHead@1 is still valid!).
+                // 仅当具体的候选物品键被递归栈 visiting 中的通配/精确目标完全覆盖时才判定为成环拦截；
+                // 切勿仅仅因为某个具体子变体（如 TConstruct:pickaxeHead@2）正在 visiting 中，就把通配符原料
+                // （如 TConstruct:pickaxeHead@*）误判为环路（此时用石镐头 stoneHead@1 依然合法可用！）。
                 if (key.meta != ItemKey.WILDCARD_META && key.matches(v)) {
                     return true;
                 }
@@ -2385,9 +2382,9 @@ public final class ProductionPlanner {
         }
 
         /**
-         * Returns true if {@code step} has a consumed ingredient whose alternatives are ALL on the active
-         * recursion stack ({@code visiting}) — pruning BOTH recursive cycles (Iron Plate -> Iron Ingot -> Iron Plate)
-         * AND stock-backed self-loops (Bug #2: Cobblestone -> Hammer+Stone -> Furnace(Cobblestone from stock)).
+         * 若 {@code step} 存在某项消耗性配料，其所有可选替代项全部位于当前活动递归栈（{@code visiting}）上，
+         * 则返回 true —— 同时剪除直接递归死循环（铁板 -> 铁锭 -> 铁板）与依赖库存的自循环
+         * （Bug #2：圆石 -> 锻造锤敲石头 -> 熔炉烧库存圆石）。
          */
         private boolean hasImmediateCycleInput(RecipeStep step, int estBatches, Set<ItemKey> visiting) {
             if (visiting == null || visiting.isEmpty()) return false;
@@ -2406,24 +2403,23 @@ public final class ProductionPlanner {
         }
 
         /**
-         * Yield-first penalty when materials are sufficiently available:
-         * strongly prefers higher material yield (lower consumed inputs per output, plus small byproduct bonus),
-         * e.g. Bender 1:1 (+90) beats Forge Hammer 1.5:1 (+135) and Crafting Table 2:1 (+180), while bounded
-         * so it never prefers an unreachable or deeply convoluted route over an abundant direct route.
-         * Out-of-stock storage-block/chisel unpacking recipes (1x Block -> 9x Ingot) never receive a fake yield bonus
-         * and are penalized behind primary smelting/synthesis routes.
+         * 材料充足时的“收率优先”代价惩罚：
+         * 强烈倾向于更高的材料转化率（单位产物的消耗输入更少，外加少量副产物奖励），
+         * 例如卷板机 1:1（+90）优于锻造锤 1.5:1（+135）及工作台 2:1（+180），同时设有上限，
+         * 绝不会为了省一点点材料而选择不可达或极度繁琐的偏门路线。
+         * 对于无现成库存的压缩块/凿子解包配方（1 块 -> 9 锭），绝不给予虚假的高收率奖励，而是排在正常冶炼/合成路线之后。
          */
         private static int yieldPenalty(CandidateOption opt) {
             if (opt == null || opt.recipe == null) return 0;
             double costPerOut = Math.min(8.0, Math.max(0.0, opt.recipe.consumedInputsPerOutput()));
-            // Tinkers' Smeltery/Casting conversions (e.g. 1000mB molten glass -> 1 Clear Glass) are 1:1 volume casts,
-            // NOT 1000/144=6.94x waste — cap costPerOut so having 5000/5000mB stock never penalizes casting (#66)!
+            // 匠魂冶炼炉/浇筑转换（例如 1000mB 熔融玻璃 -> 1 个澄澈玻璃）属于 1:1 等体积浇筑，
+            // 并非 1000/144=6.94 倍材料浪费 —— 对 costPerOut 封顶，防止库存有 5000mB 时反而惩罚浇筑路线（#66）！
             if (opt.recipe.isTinkersSmelteryRecipe()) {
                 costPerOut = Math.min(1.5, costPerOut);
             }
-            // Bug #18 / #19: Alloy Smelter stoichiometric multi-input recipes (e.g. 1 Copper + 4 Redstone -> 1 Red Alloy)
-            // are direct alloying, NOT material waste — cap costPerOut and give direct Alloy Smelter priority over
-            // grinding ingots to dust + mixing + furnace!
+            // Bug #18 / #19：合金炉的化学计量多输入配方（例如 1 铜 + 4 红石 -> 1 红合金）属于正常直接合金化，
+            // 并非材料浪费 —— 对 costPerOut 封顶，确保合金炉直炼优先于
+            // “把锭磨成粉 + 搅拌混粉 + 熔炉烧制”的繁琐路线！
             int alloyBonus = 0;
             if ("gt.recipe.alloysmelter".equals(opt.recipe.machineId)) {
                 costPerOut = Math.min(1.5, costPerOut);
@@ -2442,8 +2438,8 @@ public final class ProductionPlanner {
             int byproductBonus = (isRodOut && "gt.recipe.lathe".equals(opt.recipe.machineId))
                     ? 0
                     : Math.min(24, opt.recipe.extraOutputs.size() * 8);
-            // Apply stronger yield-first weighting only for normal-ratio recipes when stock is ready,
-            // so higher stockReadiness never makes (-stockReadiness + yieldPenalty) worse!
+            // 仅在库存充足且属于常规比例配方时施加更强的收率优先权重，
+            // 确保更高的 stockReadiness 绝不会导致 (-stockReadiness + yieldPenalty) 综合评分反而变差！
             double weight = (opt.stockReadiness >= 140 && costPerOut <= 2.5) ? 90.0 : 40.0;
             return (int) Math.round(costPerOut * weight) - byproductBonus - alloyBonus - rodBonus + unpackPenalty;
         }
@@ -2476,8 +2472,8 @@ public final class ProductionPlanner {
             if (sorted.size() <= maxTotal) {
                 return sorted;
             }
-            // Round-robin across distinct machine groups so every available machine/crafting station gets fair early trials
-            // while still utilizing the entire maxTotal budget (e.g. Electrolyzer gets all remaining slots after Crafting Table).
+            // 在不同机器组之间按轮询（Round-Robin）方式抽取候选，确保每种可用机器/工作台都能公平获得早期搜索机会，
+            // 同时充分用满整个 maxTotal 预算（例如工作台取完后，电解机可使用全部剩余名额）。
             Map<String, List<CandidateOption>> buckets = new LinkedHashMap<>();
             for (CandidateOption opt : sorted) {
                 String mKey = opt.recipe.machineId + ":" + opt.recipe.kind;
@@ -2646,9 +2642,8 @@ public final class ProductionPlanner {
     }
 
     /**
-     * Collects and aggregates the true leaf bottlenecks (missing base materials, non-craftable tools/catalysts,
-     * and missing required machines) from a diagnostic {@link RecipeTreeNode}, summing identical base-material
-     * shortfalls across all branches so intermediate items like Plates/Wires never mask missing Ingots!
+     * 从诊断 {@link RecipeTreeNode} 中收集并汇总真正的叶节点瓶颈（缺失的基础材料、无法合成的工具/催化剂
+     * 以及缺失的必需机器），跨所有分支累加相同基础材料的总缺口，避免板材/导线等中间产物掩盖真正缺失的金属锭！
      */
     public static List<ProductionPlan.MissingRequirement> collectLeafMissingRequirements(RecipeTreeNode root) {
         if (root == null || !root.missing) {
@@ -2740,9 +2735,8 @@ public final class ProductionPlanner {
     }
 
     /**
-     * Identifies canonical raw/smelted base materials (Ingots, Gems, Ores, Logs, Redstone, Coal, Cobblestone, etc.)
-     * while NEVER matching manufactured intermediates (Plates, Double/Triple/Hot Ingots, Rods, Wires, Bolts, Rings,
-     * Gears, Casings, Circuits, Tools, Nuggets, Storage Blocks).
+     * 识别规范化的原生/冶炼基础材料（金属锭、宝石、矿石、原木、红石、煤炭、圆石等），
+     * 同时绝不匹配加工中间产物（板材、双倍/三倍/炽热锭、杆、导线、螺栓、环、齿轮、外壳、电路、工具、金属粒、存储块）。
      */
     public static boolean isCanonicalBaseMaterial(ItemKey key) {
         if (key == null || key.isFluid()) return false;
@@ -2774,7 +2768,7 @@ public final class ProductionPlanner {
         String disp = key.displayName != null ? key.displayName.toLowerCase(java.util.Locale.ROOT) : "";
         String combined = path + " " + disp;
 
-        // Manufactured shapes / hot or multi-ingots are ALWAYS intermediates, never base materials
+        // 加工成型的零件或炽热锭/多倍锭一律视为中间产物，绝不归为基础材料
         if (combined.contains("plate") || combined.contains("板")
                 || combined.contains("hot") || combined.contains("热")
                 || combined.contains("double") || combined.contains("双重")
@@ -2821,13 +2815,13 @@ public final class ProductionPlanner {
             totalConsumedItems += sp.count;
         }
         if (consumedSpecs == 1 && totalConsumedItems == 1 && step.primaryOutputCount == 9) {
-            return true; // 1x Storage Block -> 9x Ingots / 1x Ingot -> 9x Nuggets
+            return true; // 1 个存储块 -> 9 个锭 / 1 个锭 -> 9 个粒（解包配方）
         }
         if (step.primaryOutputCount == 1 && (totalConsumedItems == 9 || totalConsumedItems == 4) && consumedSpecs == 1) {
-            return true; // 9x Nuggets -> 1x Ingot / 4x Small Dust -> 1x Dust
+            return true; // 9 个粒 -> 1 个锭 / 4 个小撮粉 -> 1 个粉（打包配方）
         }
         if (step.primaryOutputCount == 1 && consumedSpecs == 9 && totalConsumedItems == 9) {
-                // Shaped 3x3 of 9 identical nuggets/tiny dusts -> 1 ingot/dust
+                // 9 个相同金属粒/小撮粉摆满 3x3 合成 1 个锭/粉
                 ItemKey first = step.inputs.get(0).alternatives.isEmpty() ? null : step.inputs.get(0).alternatives.get(0);
                 if (first != null) {
                     boolean allSame = true;
@@ -2844,8 +2838,8 @@ public final class ProductionPlanner {
         }
 
     /**
-     * Pure headless-testable policy prioritizing Extruder ({@code gt.recipe.extruder}) over Lathe ({@code gt.recipe.lathe}),
-     * Forge Hammer, and Crafting Table (File) for all rod &amp; long-rod items ({@code stick*}, {@code stickLong*}, {@code rod*}, {@code *杆}).
+     * 纯无头可测策略：对所有短杆与长杆类物品（{@code stick*}、{@code stickLong*}、{@code rod*}、{@code *杆}），
+     * 优先选择挤压机（{@code gt.recipe.extruder}），排在车床（{@code gt.recipe.lathe}）、锻造锤和工作台锉刀之前。
      */
     public static final class RodPriorityPolicy {
         private RodPriorityPolicy() {}
@@ -2856,7 +2850,7 @@ public final class ProductionPlanner {
             if ("minecraft:stick".equals(id) || "minecraft:blaze_rod".equals(id) || "minecraft:fishing_rod".equals(id)) {
                 return false;
             }
-            // Exclude GT Molds & Extruder Shapes (gregtech:gt.metaitem.01@32300..32399)
+            // 排除 GT 模具与挤压机模具（gregtech:gt.metaitem.01@32300..32399）
             if (("gregtech:gt.metaitem.01".equals(id) || "gregtech:gt.metaitem.02".equals(id)
                     || "gregtech:gt.metaitem.03".equals(id)) && target.meta >= 32300 && target.meta < 32400) {
                 return false;

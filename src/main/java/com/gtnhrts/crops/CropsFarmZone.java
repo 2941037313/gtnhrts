@@ -6,27 +6,27 @@ import com.gtnhrts.recipe.ItemKey;
 import java.util.Objects;
 
 /**
- * Player-designated rectangular 2D+Y CropsNH farm zone ("杂交位置我自己定").
+ * 玩家指定的矩形 2D+Y CropsNH 农田区域（「杂交位置我自己定」）。
  *
- * <p>Coordinate convention:
+ * <p>坐标高度约定：
  * <ul>
- *   <li>{@code y}: Crop-stick &amp; player feet Y level (blocks {@code y..y+1} are cleared to air).</li>
- *   <li>{@code y - 1}: Soil layer ({@code minecraft:farmland} + optimal hydrated water pits).</li>
- *   <li>{@code y - 2}: Optional under-soil environment block layer (e.g. Iron/Ore/Sand required by special CropsNH crops).</li>
+ *   <li>{@code y}：作物架与玩家站立脚部所在的 Y 层（{@code y..y+1} 空间会被清理为空气）。</li>
+ *   <li>{@code y - 1}：土壤层（{@code minecraft:farmland} 耕地 + 最优湿润水坑）。</li>
+ *   <li>{@code y - 2}：可选的底块环境层（如特殊 CropsNH 矿石/魔法作物所需的铁块、矿石或沙子）。</li>
  * </ul>
- * The auto-farm builder and {@link CropsNhAutoController} strictly operate ONLY inside the player's designated bounds
- * and never modify or dig blocks outside this zone.</p>
+ * 自动农田建造器与 {@link CropsNhAutoController} 严格仅在玩家划定的边界内部作业，
+ * 绝不修改或挖掘区域外的任何方块。</p>
  */
 public final class CropsFarmZone {
     public final String id;
     public final String name;
     public final int minX;
     public final int maxX;
-    /** Crop / player feet Y level. Soil / farmland / water sits at {@code y - 1}. */
+    /** 作物架 / 玩家脚部所在的 Y 层；土壤 / 耕地 / 水源位于 {@code y - 1}。 */
     public final int y;
     public final int minZ;
     public final int maxZ;
-    /** Optional block required beneath every farmland tile at {@code y - 2} (null for normal crops). */
+    /** 每格耕地下方 {@code y - 2} 处所需的可选底块（普通作物为 null）。 */
     public final ItemKey underSoilBlock;
 
     public CropsFarmZone(String id, String name, int x1, int z1, int x2, int z2, int cropY, ItemKey underSoilBlock) {
@@ -40,7 +40,7 @@ public final class CropsFarmZone {
         this.underSoilBlock = underSoilBlock;
     }
 
-    /** Convenience factory creating a centered square farm zone of odd size (e.g. 3x3, 5x5, 7x7, 9x9) around {@code center}. */
+    /** 便捷工厂方法：以 {@code center} 为中心创建奇数边长（如 3x3、5x5、7x7、9x9）的正方形农田区域。 */
     public static CropsFarmZone centeredSquare(String id, String name, BlockPos3 center, int halfRadius, ItemKey underSoilBlock) {
         int r = Math.max(1, halfRadius);
         return new CropsFarmZone(id, name,
@@ -69,7 +69,7 @@ public final class CropsFarmZone {
         return y - 2;
     }
 
-    /** Valid CropsNH cross-breeding zone requires at least 3x3 footprint and Y >= 3. */
+    /** 合法的 CropsNH 杂交农田区域要求占地至少 3x3 且高度 Y >= 3。 */
     public boolean isValid() {
         return !id.isEmpty() && widthX() >= 3 && lengthZ() >= 3 && y >= 3 && y <= 250;
     }

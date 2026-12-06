@@ -25,7 +25,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Central client-side coordinator for GTNH OreSim, SeedCracker, and Baritone Seed-Guided Mining.
+ * GTNH OreSim、SeedCracker 种子反推与 Baritone 种子导引自动挖矿的客户端核心协调器。
  */
 public final class OreSimManager {
     public enum SeedSource {
@@ -59,7 +59,7 @@ public final class OreSimManager {
     }
 
     private static final OreSimManager INSTANCE = new OreSimManager();
-    /** Must exceed (2 * maxChunkRadius + 1)^2 = (2 * 8 + 1)^2 = 289 to prevent thrash at range >= 129. */
+    /** 必须大于 (2 * maxChunkRadius + 1)^2 = (2 * 8 + 1)^2 = 289，以防在半径 >= 129 时发生缓存反复抖动淘汰。 */
     private static final int MAX_CACHED_CHUNKS = 512;
     private static final int MAX_CACHED_VEIN_ROLLS = 2048;
     private static final int CHUNKS_COMPUTED_PER_TICK = 4;
@@ -140,8 +140,8 @@ public final class OreSimManager {
     }
 
     /**
-     * Pure client-side local singleplayer seed detection: reads {@code saves/<folder>/level.dat}
-     * directly from disk (zero server-world peeks). Returns false on multiplayer servers.
+     * 纯客户端本地单人存档种子检测：直接从磁盘读取 {@code saves/<folder>/level.dat}
+     * （零服务端世界对象窥探）。在多人联机服务器上返回 false。
      */
     public boolean tryAutoDetectSingleplayerSeed() {
         try {
@@ -236,7 +236,7 @@ public final class OreSimManager {
         int dimId = world.provider != null ? world.provider.dimensionId : 0;
         String worldKey = resolveWorldKey(mc);
 
-        // Detect world/server switch
+        // 检测世界或服务器切换
         if (!worldKey.equals(currentWorldKey)) {
             currentWorldKey = worldKey;
             currentDimId = dimId;
@@ -259,17 +259,17 @@ public final class OreSimManager {
             tryAutoDetectSingleplayerSeed();
         }
 
-        // 1. Passive SeedCracker feature scan (rate-limited to 2 chunks/tick)
+        // 1. 被动式 SeedCracker 世界特征扫描（限流为每 tick 最多 2 个区块）
         if (OreSimConfig.autoScanSeedFeatures) {
             seedCracker.getScanner().tickScan(mc);
         }
 
-        // 2. Incrementally populate OreSim chunk cache around player when ESP or Miner needs it
+        // 2. 当 ESP 透视或自动挖矿机需要时，在玩家周围增量填充 OreSim 区块预测缓存
         if (hasSeed && (OreSimConfig.espEnabled || miner.isActive())) {
             updateLocalSimulationCache(mc, world, dimId);
         }
 
-        // 3. Advance Baritone seed-guided miner if active
+        // 3. 若 Baritone 种子导引挖矿机处于激活状态，则推进其状态机
         if (miner.isActive()) {
             miner.tick(mc);
         }
@@ -280,7 +280,7 @@ public final class OreSimManager {
         int pcz = ((int) Math.floor(mc.thePlayer.posZ)) >> 4;
         String dimName = GtnhOreSimulator.getDimensionName(world);
 
-        // Compute up to CHUNKS_COMPUTED_PER_TICK uncached chunks inside ESP range
+        // 每 tick 在 ESP 半径内最多计算 CHUNKS_COMPUTED_PER_TICK 个未缓存区块
         int chunkRadius = Math.max(2, Math.min(8, (OreSimConfig.espRangeBlocks + 15) >> 4));
         int computed = 0;
         for (int r = 0; r <= chunkRadius && computed < CHUNKS_COMPUTED_PER_TICK; r++) {
@@ -306,7 +306,7 @@ public final class OreSimManager {
             evictDistantChunks(pcx, pcz, chunkRadius + 3);
         }
 
-        // Refresh nearby vein centers & oil fields whenever player changes chunk (or every 60 ticks)
+        // 每当玩家跨越区块边界（或每隔 60 tick）时，刷新附近矿脉中心与地下油田列表
         if (beaconRefreshCooldown > 0) beaconRefreshCooldown--;
         if (pcx != lastCenterCx || pcz != lastCenterCz || beaconRefreshCooldown == 0) {
             lastCenterCx = pcx;

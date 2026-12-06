@@ -24,8 +24,7 @@ import java.util.Collections;
 import static com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintPanelUi.text;
 
 /**
- * Computes the material, unsupported-block, and missing-mod summaries shown by
- * the blueprint panel.
+ * 计算蓝图面板所需的材料清单、不支持方块与缺失模组汇总信息。
  */
 final class BlueprintMaterialInspector {
     private static final int WATER_BUCKET_THRESHOLD = 2;

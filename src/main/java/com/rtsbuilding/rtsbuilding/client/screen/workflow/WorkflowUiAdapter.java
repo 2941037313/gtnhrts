@@ -17,8 +17,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Refactored C4 Workflow Panel adapter: displays live Auto-Crafting ({@link ProductionJob})
- * and Legit Ghost Projection ({@link ProjectionManager}) progress with zero server packets.
+ * 重构后的 C4 工作流面板适配器：实时展示自动合成（{@link ProductionJob}）
+ * 与合法幽灵投影（{@link ProjectionManager}）的建造进度，全程零服务端发包。
  */
 final class WorkflowUiAdapter {
     private static final int ENTRY_AUTO_CRAFT = 1;

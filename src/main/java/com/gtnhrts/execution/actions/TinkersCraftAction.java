@@ -19,11 +19,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Legit Survival execution step for Tinkers' Construct crafting stations:
+ * 匠魂（Tinkers' Construct）系列工作站的合法生存执行步骤：
  * <ul>
- *   <li>{@link RecipeStep.Kind#TIC_STENCIL}: Stencil Table ({@code PatternShaperContainer}, slots 0=blank, 1=output)</li>
- *   <li>{@link RecipeStep.Kind#TIC_PART_BUILDER}: Part Builder ({@code PartCrafterContainer}, slots 0=pattern, 2=mat, 4=output, 5=shard)</li>
- *   <li>{@link RecipeStep.Kind#TIC_TOOL_ASSEMBLY}: Tool Station / Tool Forge ({@code ToolStationContainer}/{@code ToolForgeContainer}, slot 0=output, slots 1..4=parts)</li>
+ *   <li>{@link RecipeStep.Kind#TIC_STENCIL}：模具桌 Stencil Table（{@code PatternShaperContainer}，槽位 0=空白模具，1=成品木模具）</li>
+ *   <li>{@link RecipeStep.Kind#TIC_PART_BUILDER}：部件加工台 Part Builder（{@code PartCrafterContainer}，槽位 0=模具，2=材料，4=成品部件，5=边角料碎片）</li>
+ *   <li>{@link RecipeStep.Kind#TIC_TOOL_ASSEMBLY}：工具站 / 工具锻造台（{@code ToolStationContainer}/{@code ToolForgeContainer}，槽位 0=成品工具，槽位 1..4=各部件）</li>
  * </ul>
  */
 public final class TinkersCraftAction implements IExecutionStep {
@@ -102,8 +102,8 @@ public final class TinkersCraftAction implements IExecutionStep {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
-                // Clear any stale items in input slots before loading
-                // (for Stencil Table & Part Builder, return directly to player inventory instead of PatternChest!)
+                // 装料前先清理输入槽内残留的旧物品
+                // （对于模具桌与部件加工台，直接退回玩家背包，绝不误塞进旁边的模具箱 PatternChest！）
                 for (int slotIdx : getClearableInputSlots(open)) {
                     Slot s = getSlotSafe(open, slotIdx);
                     if (s != null && s.getHasStack()) {
@@ -120,7 +120,7 @@ public final class TinkersCraftAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                 }
-                // For Part Builder, also clear any leftover shard (slot 5) or orphaned output (slot 4) so craftedTop resets!
+                // 对于部件加工台，一并清走残留碎片（5 号槽）或孤立成品（4 号槽），使内部 craftedTop 标志位正常重置！
                 if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
                     Slot shardSlot = getSlotSafe(open, 5);
                     if (shardSlot != null && shardSlot.getHasStack()) {
@@ -186,7 +186,7 @@ public final class TinkersCraftAction implements IExecutionStep {
                 }
                 waitTicks++;
                 if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL && waitTicks == 8) {
-                    // Resend PatternTablePacket once in case server needed a tick after blank pattern arrived
+                    // 若服务端在收到空白模具后延迟了一 tick，补发一次 PatternTablePacket 确保模具选型生效
                     ItemStack wantPat = ItemKeyAdapter.toStack(stage.recipe.primaryOutput);
                     TinkersRecipeBridge.sendStencilSelectionPacket(station.pos.x, station.pos.y, station.pos.z, wantPat);
                 }
@@ -212,9 +212,9 @@ public final class TinkersCraftAction implements IExecutionStep {
                 int outIdx = getOutputSlotIndex();
                 Slot outSlot = getSlotSafe(open, outIdx);
                 if (outSlot != null && outSlot.getHasStack() && matchesExpectedOutput(outSlot.getStack())) {
-                    // For Stencil Table & Part Builder, avoid shift-clicking output:
-                    // - PatternShaperContainer diverts shift-clicks into adjacent Pattern Chest!
-                    // - PartCrafterContainer shift-click crafts all planks in slot 2 at once while we track per-batch!
+                    // 对于模具桌与部件加工台，严禁对输出槽使用 Shift 左键：
+                    // - PatternShaperContainer 会把 Shift 点击取出的模具直接转移进相邻的模具箱（Pattern Chest）！
+                    // - PartCrafterContainer 的 Shift 点击会一口气把 2 号槽里的木板全部做成部件，破坏按单批计数的控制！
                     Slot directDst = (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL
                             || stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER)
                             ? findPlayerSlotForOutput(open, outSlot.getStack()) : null;
@@ -228,7 +228,7 @@ public final class TinkersCraftAction implements IExecutionStep {
                     GtnhRtsMod.LOG.info("[TinkersCraft] Crafted batch {}/{} of {} at {}",
                             batchesDone, stage.batches, stage.recipe.primaryOutput.displayName, station.displayName);
 
-                    // Wait 2 settle ticks after output clicks complete so server syncs any generated shard in slot 5!
+                    // 取走输出产物后等待 2 tick 稳定期，确保服务端同步出 5 号槽可能附带生成的材料碎片！
                     if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
                         partBuilderShardSettleTicks = 2;
                     }
@@ -236,7 +236,7 @@ public final class TinkersCraftAction implements IExecutionStep {
                     if (batchesDone >= stage.batches) {
                         phase = Phase.CLEANUP_AND_CLOSE;
                     } else {
-                        // More batches needed
+                        // 仍需继续制作后续批次
                         waitTicks = 0;
                         missingInputSyncTicks = 0;
                         phase = (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL) ? Phase.WAIT_OUTPUT : Phase.LOAD_INPUTS;
@@ -283,7 +283,7 @@ public final class TinkersCraftAction implements IExecutionStep {
                             return Status.RUNNING;
                         }
                     }
-                    // Always clear leftover Part Builder shard (slot 5) before closing so craftedTop never stays locked!
+                    // 关闭界面前务必清走部件加工台残留的材料碎片（5 号槽），防止 craftedTop 保持锁死状态！
                     if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
                         Slot shardSlot = getSlotSafe(open, 5);
                         if (shardSlot != null && shardSlot.getHasStack()) {
@@ -306,7 +306,7 @@ public final class TinkersCraftAction implements IExecutionStep {
     }
 
     private Status tickLoadStencil(Minecraft mc, Container open) {
-        // PatternShaperContainer: slot 0 = Blank Pattern, slot 1 = Output Wooden Pattern
+        // PatternShaperContainer：0 号槽 = 空白模具，1 号槽 = 输出木模具
         Slot blankSlot = getSlotSafe(open, 0);
         if (blankSlot == null) {
             failureReason = "Invalid Stencil Table container (missing slot 0)";
@@ -344,7 +344,7 @@ public final class TinkersCraftAction implements IExecutionStep {
     }
 
     private Status tickLoadPartBuilder(Minecraft mc, Container open) {
-        // PartCrafterContainer: slot 0 = Top Pattern, slot 2 = Top Material, slot 4 = Output Part, slot 5 = Shard
+        // PartCrafterContainer：0 号槽 = 顶部模具，2 号槽 = 顶部材料，4 号槽 = 输出部件，5 号槽 = 剩余碎片
         if (partBuilderShardSettleTicks > 0) {
             partBuilderShardSettleTicks--;
             return Status.RUNNING;
@@ -387,7 +387,7 @@ public final class TinkersCraftAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // 1. Place reusable Wooden Pattern in slot 0 (return wrong pattern directly to player inv instead of PatternChest!)
+        // 1. 将可复用的木模具放入 0 号槽（若槽内放错了旧模具，直接退回玩家背包而非塞进模具箱！）
         if (!patSlot.getHasStack() || !matchesSpec(patSlot.getStack(), patSpec)) {
             if (patSlot.getHasStack()) {
                 Slot directDst = findPlayerSlotForOutput(open, patSlot.getStack());
@@ -413,7 +413,7 @@ public final class TinkersCraftAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // 2. Place exact single-batch material count in slot 2 so shift-click / pickup stays 1:1 per batch
+        // 2. 向 2 号槽精确放入单批所需的材料数量，确保每次拾取严格对应 1:1 单批次
         int wantMat = Math.min(64, matSpec.count);
         int curMat = (matSlot.getHasStack() && matchesSpec(matSlot.getStack(), matSpec)) ? matSlot.getStack().stackSize : 0;
         if (curMat < matSpec.count) {
@@ -449,8 +449,8 @@ public final class TinkersCraftAction implements IExecutionStep {
     }
 
     private Status tickLoadToolAssembly(Minecraft mc, Container open) {
-        // ToolStationContainer: slot 0 = Output Tool, slots 1..3 = Head/Handle/Accessory
-        // ToolForgeContainer:   slot 0 = Output Tool, slots 1..4 = Head/Handle/Accessory/Extra
+        // ToolStationContainer：0 号槽 = 成品工具，1..3 号槽 = 头部 / 手柄 / 绑定结
+        // ToolForgeContainer：  0 号槽 = 成品工具，1..4 号槽 = 头部 / 手柄 / 附件 / 额外大件
         List<IngredientSpec> parts = stage.recipe.inputs;
         for (int i = 0; i < parts.size(); i++) {
             int slotIdx = i + 1;
@@ -508,7 +508,7 @@ public final class TinkersCraftAction implements IExecutionStep {
                 list.add(3);
                 break;
             case TIC_TOOL_ASSEMBLY: {
-                // Always inspect slots 1..4 so 2/3-part tools on a 4-slot Tool Forge clear stale slot 4 parts!
+                // 始终检查全部 1..4 号槽，确保在 4 槽工具锻造台上组装 2/3 部件工具时清干净 4 号槽遗留的旧部件！
                 Slot firstPartSlot = getSlotSafe(open, 1);
                 for (int i = 1; i <= 4; i++) {
                     Slot s = getSlotSafe(open, i);
@@ -530,7 +530,7 @@ public final class TinkersCraftAction implements IExecutionStep {
     private boolean matchesExpectedOutput(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         if (ItemKeyAdapter.stackMatches(stack, stage.recipe.primaryOutput)) return true;
-        // Also accept base registry match for bare ToolCore targets without #tic=...
+        // 对于不带 #tic=... 材质后缀的裸 ToolCore 目标，同时兼容基础注册名匹配
         ItemKey actual = ItemKeyAdapter.fromStack(stack);
         if (actual == null) return false;
         if (!stage.recipe.primaryOutput.registryId.contains("#tic=") && actual.registryId.contains("#tic=")) {
@@ -573,7 +573,7 @@ public final class TinkersCraftAction implements IExecutionStep {
         return null;
     }
 
-    /** Looks up a reusable pattern/template in player inventory OR an adjacent Tinkers Pattern Chest container. */
+    /** 在玩家背包或相邻的匠魂模具箱（Pattern Chest）容器中查找可复用的木模具/模板。 */
     private static Slot findPlayerOrPatternChestSlotMatching(Container open, IngredientSpec spec) {
         Slot playerHit = findPlayerSlotMatching(open, spec);
         if (playerHit != null) return playerHit;

@@ -47,7 +47,7 @@ final class GearMenuUiAdapter {
         values.put(SettingsId.INVERT_PAN_Y, toggle(controller.isInvertPanDragY()));
         values.put(SettingsId.KEYBOARD_BATCH_CONFIRM, toggle(Config.isKeyboardBatchConfirmEnabled()));
 
-        // Keep ONLY real pure-client settings (removed dead server storage / container overlay / HP bar / RTS virtual scale toggles)
+        // 仅保留真正的纯客户端设置项（已移除废弃的服务端存储/容器覆盖层/血条/RTS 虚拟缩放开关）
         values.put(SettingsId.SHOW_WORKFLOW_PANEL, toggle(RtsClientUiStateStore.isShowWorkflowPanelEnabled()));
 
         values.put(SettingsId.DAMAGE_AUTO_RETURN, toggle(controller.isDamageAutoReturnEnabled()));

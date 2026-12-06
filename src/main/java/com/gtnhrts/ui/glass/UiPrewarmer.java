@@ -13,36 +13,35 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Background CPU pre-warmer &amp; render-thread time-sliced GPU uploader for GTNH-RTS UI assets.
+ * GTNH-RTS UI 资源的后台 CPU 预热器与渲染线程分时切片 GPU 上传器。
  *
- * <p>Eliminates first-open UI stutter across OpenGL and Angelica Vulkan ({@code SDL_GPU}):
+ * <p>彻底消除在 OpenGL 与 Angelica Vulkan（{@code SDL_GPU}）下首次打开 UI 时的卡顿：
  * <ol>
- *   <li><b>Background daemon thread (100% pure CPU / Java2D, ZERO OpenGL calls)</b>:
- *       resolves OS font families once, rasterizes all 31 {@link RtsIcons}, rasterizes common
- *       {@link LiquidGlassRenderer} 9-slice fill/stroke/3-pass Gaussian shadow patches, and
- *       pre-rasterizes high-frequency ASCII + Chinese UI glyphs (collected from {@code zh_CN.lang}
- *       and core console/builder/island UI labels) into CPU {@code BufferedImage} atlas pages.</li>
- *   <li><b>Main render thread ({@code <= 1.5ms/frame} budget during HUD frames)</b>:
- *       quietly drains pre-rasterized icons, patches, and font atlas dirty regions to the GPU
- *       via zero-churn {@code glTexSubImage2D} before the player ever opens the console or 3D Builder.</li>
+ *   <li><b>后台守护线程（100% 纯 CPU / Java2D，零 OpenGL 调用）</b>：
+ *       一次性解析操作系统字体族，光栅化全部 31 个 {@link RtsIcons}，光栅化常用的
+ *       {@link LiquidGlassRenderer} 九宫格填充/描边/三趟高斯阴影贴图块，并将高频 ASCII + 中文 UI 字形
+ *       （收集自 {@code zh_CN.lang} 以及控制台/建造器/灵动岛核心界面文本）预光栅化至 CPU {@code BufferedImage} 图集页。</li>
+ *   <li><b>主渲染线程（HUD 帧期间每帧 {@code <= 1.5ms} 时间预算）</b>：
+ *       在玩家首次打开控制台或 3D 建造器之前，通过零分配抖动的 {@code glTexSubImage2D}
+ *       静默将预光栅化的图标、贴图块与字体图集脏区域分批上传至 GPU。</li>
  * </ol></p>
  */
 public final class UiPrewarmer {
 
     private static final Logger LOG = LogManager.getLogger("gtnhrts");
-    private static final long DEFAULT_GPU_BUDGET_NANOS = 1_500_000L; // 1.5 ms max per HUD frame
+    private static final long DEFAULT_GPU_BUDGET_NANOS = 1_500_000L; // 每个 HUD 帧最多耗时 1.5 ms
 
     private static final AtomicBoolean CPU_STARTED = new AtomicBoolean(false);
     private static volatile boolean cpuDone = false;
     private static volatile boolean gpuDone = false;
 
-    // Render-thread-only GPU prewarm counters
+    // 仅限渲染线程访问的 GPU 预热计数器
     private static long lastGpuTickNs = 0L;
     private static int gpuFrames = 0;
     private static long gpuTotalUploadNanos = 0L;
     private static int gpuTotalUploads = 0;
 
-    // Curated high-frequency UI vocabulary covering Console (Routes 1-10), Builder3D, Settings, NEI Skin, Dynamic Island
+    // 覆盖控制台（路由 1-10）、Builder3D、设置面板、NEI 皮肤及灵动岛的精选高频 UI 词表
     private static final String CORE_UI_VOCABULARY =
             "基地总览与工作流指挥官合成库存队列蓝图库站点箱子名单产线管理农业养蜂神秘时代矿脉油田雷达匠魂定制工坊世界导航交互"
                     + "外观渲染模组运行配置灵动岛浅色深色纯客户端原生超采样图集矢量图标主题模式双侧停靠栏兼容书签栏物品栏底部搜索框"
@@ -67,7 +66,7 @@ public final class UiPrewarmer {
 
     private UiPrewarmer() {}
 
-    /** Starts the low-priority CPU pre-warmer daemon thread at most once per client session. */
+    /** 每个客户端会话最多启动一次低优先级的后台 CPU 预热守护线程。 */
     public static void startBackgroundPrewarm() {
         if (!CPU_STARTED.compareAndSet(false, true)) {
             return;
@@ -83,7 +82,7 @@ public final class UiPrewarmer {
         worker.start();
     }
 
-    /** True once both background CPU rasterization and render-thread GPU upload draining have completed. */
+    /** 当后台 CPU 光栅化与渲染线程 GPU 分批上传均已完成时返回 true。 */
     public static boolean isGpuPrewarmComplete() {
         return gpuDone;
     }
@@ -93,8 +92,8 @@ public final class UiPrewarmer {
     }
 
     /**
-     * Render-thread only: drains pre-rasterized icons, 9-slice patches, and font atlas dirty regions to GPU
-     * within {@code maxBudgetNanos} (default 1.5ms/frame) so opening any UI hits 100% warm GPU textures.
+     * 仅限渲染线程：在 {@code maxBudgetNanos}（默认 1.5ms/帧）预算内将预光栅化的图标、九宫格贴图块
+     * 与字体图集脏区域上传至 GPU，确保打开任意 UI 时 100% 命中已预热的 GPU 纹理。
      */
     public static void tickGpuUploadBudgeted(long maxBudgetNanos) {
         if (gpuDone) return;
@@ -103,7 +102,7 @@ public final class UiPrewarmer {
             return;
         }
         long start = System.nanoTime();
-        // Run at most 1 GPU upload slice per frame (~8ms spacing) even if both Forge & Angelica HUD hooks fire
+        // 即便 Forge 与 Angelica 的 HUD 钩子同时触发，每帧（约 8ms 间隔）也最多执行一次 GPU 上传切片
         if (lastGpuTickNs != 0L && (start - lastGpuTickNs) < 8_000_000L) {
             return;
         }
@@ -139,21 +138,21 @@ public final class UiPrewarmer {
         }
     }
 
-    /** Pure-CPU synchronous prewarm entry point (used by daemon thread and headless JUnit tests; ZERO GL calls). */
+    /** 纯 CPU 同步预热入口（供后台守护线程与无头 JUnit 测试调用；零 GL 调用）。 */
     public static int[] runCpuPrewarmForTest() {
         return runCpuPrewarm();
     }
 
-    /** Collects deduplicated ASCII + core UI + {@code zh_CN.lang} characters (pure CPU, headless-safe). */
+    /** 收集去重后的可打印 ASCII + 核心 UI + {@code zh_CN.lang} 字符集（纯 CPU，支持无头环境）。 */
     public static String collectPrewarmCharSet() {
         Set<Character> chars = new LinkedHashSet<>(1024);
-        // Printable ASCII
+        // 可打印 ASCII 字符
         for (int c = 32; c <= 126; c++) {
             chars.add((char) c);
         }
         appendChars(chars, CORE_UI_VOCABULARY);
         appendChars(chars, TITLE_UI_VOCABULARY);
-        // Load all UI strings from bundled zh_CN.lang so localized labels never stall on first draw
+        // 加载内置 zh_CN.lang 中的全部本地化字符串，确保中文标签首次绘制绝不卡顿
         InputStream in = UiPrewarmer.class.getResourceAsStream("/assets/gtnhrts/lang/zh_CN.lang");
         if (in != null) {
             try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
@@ -213,16 +212,16 @@ public final class UiPrewarmer {
         int fonts = 0;
         int glyphs = 0;
         try {
-            // 1. OS FontManager family discovery (biggest cold-start AWT cost)
+            // 1. 操作系统 FontManager 字体族扫描发现（冷启动时开销最大的 AWT 操作）
             RtsTrueTypeFont.prewarmFontFamilies();
 
-            // 2. All 31 Hi-DPI vector icons (64x64)
+            // 2. 全部 31 个 Hi-DPI 矢量图标（64x64）
             icons = RtsIcons.prewarmAllCpu();
 
-            // 3. Common 9-slice fills, hairline strokes, and 3-pass Gaussian shadows
+            // 3. 常用九宫格填充、细线描边与三趟高斯阴影贴图块
             patches = LiquidGlassRenderer.prewarmCommonPatchesCpu();
 
-            // 4. High-frequency CJK + ASCII glyphs on core UI font sizes
+            // 4. 核心 UI 字号下的高频 CJK + ASCII 字形
             String bodyChars = collectPrewarmCharSet();
             String titleChars = buildTitleCharSet();
             String monoChars = buildMonoCharSet();

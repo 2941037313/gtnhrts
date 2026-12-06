@@ -16,10 +16,10 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * Complete UI API for the GTNH-RTS Pure-Client AI Assistant &amp; Local HTTP+JSON Tool Server.
+ * GTNH-RTS 纯客户端 AI 助手与本地 HTTP+JSON 工具服务的完整 UI API。
  *
- * <p>No chat commands are bound — wire your custom Minecraft GUI / ModularUI / overlay directly
- * to {@link RtsUiApi#ai()} (or {@link #get()}).</p>
+ * <p>未绑定任何聊天指令——请将自定义 Minecraft GUI / ModularUI / 悬浮层直接接入
+ * {@link RtsUiApi#ai()}（或 {@link #get()}）。</p>
  */
 public final class AiUiApi {
     private static final AiUiApi INSTANCE = new AiUiApi();
@@ -42,7 +42,7 @@ public final class AiUiApi {
             "Stop all active automation tasks"
     ));
 
-    /** Reactive UI listener; ALL callbacks are dispatched on the Minecraft Client Thread. */
+    /** 响应式 UI 监听器；所有回调均保证在 Minecraft 客户端线程上派发。 */
     public interface AiUiListener {
         default void onMessageAdded(AiChatLog.Message message) {}
         default void onBusyStateChanged(boolean busy, String activePhase) {}
@@ -52,7 +52,7 @@ public final class AiUiApi {
         default void onConfigChanged(AiConfigSnapshot config) {}
     }
 
-    /** Immutable snapshot of all AI LLM + local HTTP server configuration fields for UI form binding. */
+    /** 供 UI 表单绑定的 AI 大模型与本地 HTTP 服务全量配置不可变快照。 */
     public static final class AiConfigSnapshot {
         public final boolean apiEnabled;
         public final String baseUrl;
@@ -101,7 +101,7 @@ public final class AiUiApi {
         }
     }
 
-    /** Live AI execution status snapshot for HUD badges / status strips. */
+    /** 供 HUD 徽章与状态栏展示的实时 AI 执行状态快照。 */
     public static final class AiStateSnapshot {
         public final boolean busy;
         public final String activePhase;
@@ -128,7 +128,7 @@ public final class AiUiApi {
         }
     }
 
-    /** Metadata descriptor for one exposed AI tool (26 tools total), useful for UI tool lists/debuggers. */
+    /** 单个已暴露 AI 工具的元数据描述符（共 26 个工具），适用于 UI 工具列表与调试面板。 */
     public static final class ToolDescriptor {
         public final String name;
         public final String description;
@@ -148,19 +148,19 @@ public final class AiUiApi {
     }
 
     // =========================================================================
-    //  1. Chat & Conversation Control
+    // 1. 聊天与会话控制
     // =========================================================================
 
     /**
-     * Sends a natural-language prompt to the configured AI model asynchronously.
-     * Automatically appends USER / TOOL_CALL / ASSISTANT / ERROR entries to {@link #getMessages()}
-     * and dispatches live callbacks to all registered {@link AiUiListener}s on the Client Thread.
+     * 将自然语言提示词异步发送给已配置的 AI 模型。
+     * 自动向 {@link #getMessages()} 追加 USER / TOOL_CALL / ASSISTANT / ERROR 消息条目，
+     * 并在客户端线程上向所有已注册的 {@link AiUiListener} 实时派发回调。
      */
     public UiActionResult sendMessage(String prompt) {
         return sendMessage(prompt, null);
     }
 
-    /** Sends a prompt asynchronously with an optional per-request completion callback on the Client Thread. */
+    /** 异步发送提示词，并支持在客户端线程上触发可选的单次请求完成回调。 */
     public UiActionResult sendMessage(String prompt, Consumer<OpenAiCompatClient.ChatOutcome> onFinishedClientThread) {
         if (prompt == null || prompt.trim().isEmpty()) {
             return UiActionResult.fail("EMPTY_PROMPT", RtsI18n.zhEn("请输入指令内容。", "Please enter a prompt."));
@@ -185,7 +185,7 @@ public final class AiUiApi {
         return AiAgentController.get().getActivePhase();
     }
 
-    /** Cancels an in-flight AI request (stops further tool-calling rounds and interrupts worker thread). */
+    /** 取消正在进行的 AI 请求（停止后续工具调用轮次并中断工作线程）。 */
     public UiActionResult cancelCurrentRequest() {
         boolean ok = AiAgentController.get().cancelCurrentRequest();
         return ok
@@ -193,22 +193,22 @@ public final class AiUiApi {
                 : UiActionResult.fail("NOT_BUSY", RtsI18n.zhEn("当前没有正在运行的 AI 请求。", "No AI request is currently running."));
     }
 
-    /** Returns an immutable chronological snapshot of the UI chat log (persists across GUI reopen). */
+    /** 返回按时间顺序排列的 UI 聊天记录不可变快照（跨 GUI 重新打开持久保留）。 */
     public List<AiChatLog.Message> getMessages() {
         return AiAgentController.get().getUiChatLog().snapshot();
     }
 
-    /** Clears both the LLM multi-turn context history and the UI chat log. */
+    /** 同时清空大模型多轮上下文历史与 UI 聊天记录。 */
     public void clearConversation() {
         AiAgentController.get().clearHistory();
     }
 
-    /** Appends a local system notice bubble into the UI chat log. */
+    /** 向 UI 聊天记录追加一条本地系统通知气泡。 */
     public AiChatLog.Message appendSystemNotice(String text) {
         return AiAgentController.get().appendSystemNotice(text);
     }
 
-    /** Curated quick-prompt suggestions suitable for 1-click UI prompt chips. */
+    /** 精选快捷提示词建议列表，适用于 UI 一键提示词胶囊按钮。 */
     public List<String> getQuickPromptSuggestions() {
         return RtsI18n.isChinese() ? QUICK_PROMPTS_ZH : QUICK_PROMPTS_EN;
     }
@@ -226,7 +226,7 @@ public final class AiUiApi {
     }
 
     // =========================================================================
-    //  2. Reactive UI Listeners (Client Thread Guaranteed)
+    // 2. 响应式 UI 监听器（保证在客户端线程执行）
     // =========================================================================
 
     public void addListener(AiUiListener listener) {
@@ -238,14 +238,14 @@ public final class AiUiApi {
     }
 
     // =========================================================================
-    //  3. LLM Provider Presets & Configuration (Auto-Persisted)
+    // 3. 大模型服务商预设与配置（自动持久化）
     // =========================================================================
 
     public List<AiProviderPreset> getProviderPresets() {
         return Collections.unmodifiableList(Arrays.asList(AiProviderPreset.values()));
     }
 
-    /** Applies a built-in provider preset's base URL &amp; default model (preserves existing API key). */
+    /** 应用内置服务商预设的基础 URL 与默认模型（保留现有 API Key）。 */
     public UiActionResult applyProviderPreset(AiProviderPreset preset) {
         if (preset == null) {
             return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("预设不能为空。", "Preset cannot be null."));
@@ -304,7 +304,7 @@ public final class AiUiApi {
         AiAgentController.get().notifyConfigChanged();
     }
 
-    /** Batch-saves all LLM settings from a Settings form in one call and persists to config/gtnhrts.cfg. */
+    /** 一次性批量保存设置表单中的全部大模型配置项，并持久化至 config/gtnhrts.cfg。 */
     public UiActionResult updateLlmConfig(boolean apiEnabled,
                                           String baseUrl,
                                           String apiKey,
@@ -322,13 +322,13 @@ public final class AiUiApi {
         return UiActionResult.ok(RtsI18n.zhEn("AI 模型配置已保存并立即生效。", "AI model configuration saved and applied."));
     }
 
-    /** Tests connectivity &amp; authentication asynchronously and invokes callback on the Client Thread. */
+    /** 异步测试网络连通性与鉴权，并在客户端线程上执行结果回调。 */
     public void testConnectionAsync(Consumer<UiActionResult> onFinishedClientThread) {
         AiAgentController.get().testConnectionAsync(onFinishedClientThread);
     }
 
     // =========================================================================
-    //  4. Localhost HTTP+JSON Server Control (127.0.0.1)
+    // 4. 本地回环 HTTP+JSON 服务控制（127.0.0.1）
     // =========================================================================
 
     public UiActionResult setLocalServerConfig(boolean enabled, int port, String bearerToken) {
@@ -369,18 +369,18 @@ public final class AiUiApi {
     }
 
     // =========================================================================
-    //  5. Direct AI Tool Discovery & Execution (All 26 Tools)
+    // 5. AI 工具直接发现与调用（全部 26 个工具）
     // =========================================================================
 
     private static volatile List<ToolDescriptor> cachedToolDescriptorsZh;
     private static volatile List<ToolDescriptor> cachedToolDescriptorsEn;
 
-    /** Lists all 26 exposed GTNH-RTS AI tools (pure-Java, safe outside a world too). */
+    /** 列出全部 26 个已暴露的 GTNH-RTS AI 工具（纯 Java 实现，未进入世界时亦可安全调用）。 */
     public List<ToolDescriptor> getAvailableTools() {
         return extractToolDescriptors();
     }
 
-    /** Pure-Java helper returning all 26 tool descriptors from {@link AiToolSchema} (cached immutable list per language). */
+    /** 从 {@link AiToolSchema} 返回全部 26 个工具描述符的纯 Java 辅助方法（按语言缓存不可变列表）。 */
     public static List<ToolDescriptor> extractToolDescriptors() {
         boolean zh = RtsI18n.isChinese();
         List<ToolDescriptor> cached = zh ? cachedToolDescriptorsZh : cachedToolDescriptorsEn;
@@ -406,17 +406,17 @@ public final class AiUiApi {
         return unmod;
     }
 
-    /** Returns the raw OpenAI Function Calling {@code tools} JSON array string. */
+    /** 返回原始 OpenAI Function Calling {@code tools} JSON 数组字符串。 */
     public String getOpenAiToolsJsonString() {
         return AiToolSchema.buildOpenAiToolsJson().toString();
     }
 
-    /** Executes any of the 26 AI tools synchronously on the Client Thread and returns compact JSON. */
+    /** 在客户端线程上同步执行任意一个 AI 工具（共 26 个），并返回紧凑 JSON 字符串。 */
     public String executeToolSync(String toolName, JsonObject args) {
         return AiAgentController.get().executeToolOnClientThread(toolName, args);
     }
 
-    /** Executes any of the 26 AI tools on the Client Thread and returns its JSON result via callback. */
+    /** 在客户端线程上执行任意一个 AI 工具（共 26 个），并通过回调返回其 JSON 结果。 */
     public void executeToolAsync(String toolName, JsonObject args, Consumer<String> onResultClientThread) {
         AiAgentController.get().executeToolAsync(toolName, args, onResultClientThread);
     }

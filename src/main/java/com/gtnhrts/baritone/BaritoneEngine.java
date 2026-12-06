@@ -16,7 +16,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Client-side 1.7.10 Baritone pathing engine coordinating background A* search and tick-by-tick movement.
+ * 客户端 1.7.10 Baritone 寻路引擎，负责协调后台 A* 搜索与逐 tick 移动控制。
  */
 public final class BaritoneEngine {
     public enum State {
@@ -163,7 +163,7 @@ public final class BaritoneEngine {
             if (exec.isFinished()) {
                 currentExecutor = null;
                 if (activeGoal != null && !activeGoal.isInGoal(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
-                    // Reached end of segment; calculate next segment
+                    // 已到达当前路径段末尾；计算下一段路径
                     startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), activeGoal);
                 } else {
                     activeGoal = null;
@@ -207,7 +207,7 @@ public final class BaritoneEngine {
             try {
                 Optional<PathResult> res = finder.calculate(primaryMs, failMs);
                 if (inProgress != finder || activeGoal != goal) {
-                    return; // superseded or canceled
+                    return; // 已被新任务取代或已取消
                 }
                 inProgress = null;
                 if (res.isPresent()) {

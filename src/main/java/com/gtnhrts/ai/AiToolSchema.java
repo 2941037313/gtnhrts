@@ -14,8 +14,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Pure-Java (zero Minecraft runtime dependency) OpenAI Function Calling tool schemas,
- * chat payload builders, response parsers, and fuzzy Chinese/English GTNH item search scoring.
+ * 纯 Java（零 Minecraft 运行时依赖）的 OpenAI Function Calling 工具 Schema 定义、
+ * 对话请求体构建器、响应解析器以及中英文 GTNH 物品模糊搜索评分器。
  */
 public final class AiToolSchema {
 
@@ -25,7 +25,7 @@ public final class AiToolSchema {
 
     private AiToolSchema() {}
 
-    /** Fast cached count of exposed OpenAI tools (eliminates rebuilding 26 Gson trees per HUD frame). */
+    /** 已暴露 OpenAI 工具数量的快速缓存（避免每帧 HUD 重建 26 棵 Gson 树）。 */
     public static int getExposedToolCount() {
         int c = cachedToolCount;
         if (c >= 0) return c;
@@ -34,7 +34,7 @@ public final class AiToolSchema {
         return c;
     }
 
-    /** Parsed single tool call emitted by an LLM. */
+    /** 解析后的单次大模型工具调用。 */
     public static final class ParsedToolCall {
         public final String id;
         public final String name;
@@ -49,7 +49,7 @@ public final class AiToolSchema {
         }
     }
 
-    /** Parsed assistant turn from an OpenAI-compatible {@code /chat/completions} response. */
+    /** 从兼容 OpenAI 的 {@code /chat/completions} 响应中解析出的助手回复轮次。 */
     public static final class ParsedAssistantMessage {
         public final String content;
         public final List<ParsedToolCall> toolCalls;
@@ -100,7 +100,7 @@ public final class AiToolSchema {
         return sb.toString();
     }
 
-    /** Builds the full OpenAI-compatible {@code tools} JSON array exposing all 26 GTNH-RTS tools. */
+    /** 构建暴露全部 26 个 GTNH-RTS 工具的兼容 OpenAI {@code tools} JSON 数组。 */
     public static JsonArray buildOpenAiToolsJson() {
         JsonArray tools = new JsonArray();
 
@@ -344,7 +344,7 @@ public final class AiToolSchema {
         return tools;
     }
 
-    /** Builds an OpenAI-compatible {@code /chat/completions} request body JSON object. */
+    /** 构建兼容 OpenAI 的 {@code /chat/completions} 请求体 JSON 对象。 */
     public static JsonObject buildChatCompletionsRequest(String model,
                                                          List<JsonObject> messages,
                                                          boolean includeTools) {
@@ -365,7 +365,7 @@ public final class AiToolSchema {
         return req;
     }
 
-    /** Parses an OpenAI-compatible {@code /chat/completions} JSON response (with fallback fenced-JSON tool support). */
+    /** 解析兼容 OpenAI 的 {@code /chat/completions} JSON 响应（带 Markdown 代码块 JSON 工具调用回退解析）。 */
     public static ParsedAssistantMessage parseAssistantResponse(String responseBody) {
         if (responseBody == null || responseBody.trim().isEmpty()) {
             return new ParsedAssistantMessage("", Collections.emptyList(), null);
@@ -419,7 +419,7 @@ public final class AiToolSchema {
             }
         }
 
-        // Fallback for small local models that emit ```json {"tool":"start_craft","arguments":{...}} ``` in content
+        // 针对在正文中输出 ```json {"tool":"start_craft","arguments":{...}} ``` 的本地小模型的回退解析
         if (calls.isEmpty() && content != null && content.contains("{")) {
             Matcher m = FALLBACK_JSON_BLOCK.matcher(content);
             if (m.find()) {
@@ -443,8 +443,8 @@ public final class AiToolSchema {
     }
 
     /**
-     * Pure-Java fuzzy search relevance scorer supporting Chinese &amp; English display names and registry IDs.
-     * Returns {@code <= 0} if the item does not match {@code query}.
+     * 纯 Java 模糊搜索相关度评分器，同时支持中英文显示名称与注册表 ID。
+     * 若物品与 {@code query} 不匹配则返回 {@code <= 0}。
      */
     public static int scoreItemSearchMatch(String query,
                                            String displayName,
@@ -463,8 +463,8 @@ public final class AiToolSchema {
     }
 
     /**
-     * Allocation-free scorer for pre-normalized catalog entries (used by {@code CraftingUiApi.searchItems}
-     * to scan 50,000+ GTNH craftable outputs in ~2ms without per-entry {@code StringBuilder} GC).
+     * 面向预归一化目录条目的零分配评分器（供 {@code CraftingUiApi.searchItems} 使用，
+     * 可在约 2ms 内扫描 50,000+ 个 GTNH 可合成产物且无逐条目 {@code StringBuilder} GC 开销）。
      */
     public static int scorePreNormalizedItemSearchMatch(String q,
                                                         String[] tokens,
@@ -506,7 +506,7 @@ public final class AiToolSchema {
 
     public static String normalizeSearchText(String s) {
         if (s == null) return "";
-        // Strip Minecraft §x formatting color codes before matching
+        // 匹配前先剥离 Minecraft §x 格式化颜色代码
         StringBuilder out = new StringBuilder(s.length());
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);

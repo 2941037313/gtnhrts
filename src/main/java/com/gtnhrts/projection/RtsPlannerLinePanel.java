@@ -22,14 +22,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Integrated GTNH Planner Production Line & Legit Projection Control Dock inside RTS Builder.
+ * 集成在 RTS 建造界面内的 GTNH Planner 生产线与合规虚影投影控制坞面板。
  *
- * <p>Allows the player to:</p>
+ * <p>支持玩家：</p>
  * <ul>
- *   <li>Browse all machines designed in their active (or any open) GTNH Planner flowchart</li>
- *   <li>Click any machine to select it for immediate Ghost Projection placement (R rotates facing)</li>
- *   <li>Toggle Whole-Line Stamp Mode to preview and drop the entire production line at once</li>
- *   <li>Control the legit Auto-Build queue (toggle auto-craft+build, retry failed, clear ghosts)</li>
+ *   <li>浏览当前激活（或任意已打开）GTNH Planner 流程图中设计的所有机器</li>
+ *   <li>点击任意机器即可选中并进行虚影投影放置（按 R 键旋转朝向）</li>
+ *   <li>切换“整线印章模式”，一键预览并成批放下整条生产线</li>
+ *   <li>控制合规自动建造队列（开关自动合成+建造、重试失败项、清空全部虚影）</li>
  * </ul>
  */
 public final class RtsPlannerLinePanel {
@@ -54,7 +54,7 @@ public final class RtsPlannerLinePanel {
     private int lastCols = 1;
     private int lastVisibleRows = 4;
 
-    // 250ms throttled stock & projection counts per row (eliminates 120,000 ItemKey.matches calls per frame!)
+    // 按 250ms 节流刷新每行的库存数与已投影数量（消除每帧多达 120,000 次的 ItemKey.matches 调用！）
     private long lastStatsRefreshMs;
     private GtnhPlannerCompat.PlannerLineSnapshot cachedStatsSnapshot;
     private int[] rowStock = new int[0];
@@ -62,7 +62,7 @@ public final class RtsPlannerLinePanel {
     private int cachedPending;
     private int cachedFailed;
 
-    /** Pure-Java headless-safe 1-col / 2-col scroll &amp; column width math (zero MC/LWJGL refs). */
+    /** 纯 Java 无头安全的单列/双列滚动与列宽计算逻辑（零 MC/LWJGL 引用）。 */
     public static final class ScrollMath {
         private ScrollMath() {}
 
@@ -83,8 +83,8 @@ public final class RtsPlannerLinePanel {
         }
 
         /**
-         * Computes usable per-column width inside the embedded Planner dock list, subtracting {@code scrollbarW + 4}
-         * from the right side whenever {@code maxRowScroll > 0} so right-column hitboxes match rendered cells 1:1.
+         * 计算内嵌规划器坞站列表中每列的可用宽度：当 {@code maxRowScroll > 0} 出现滚动条时，
+         * 从右侧减去 {@code scrollbarW + 4}，使右列点击热区与实际渲染单元格 1:1 严丝合缝。
          */
         public static int computeEmbeddedColWidth(int listW, int cols, int maxRowScroll, int scrollbarW) {
             int c = Math.max(1, cols);
@@ -177,7 +177,7 @@ public final class RtsPlannerLinePanel {
     }
 
     // =========================================================================
-    //  Geometry helpers
+    //  几何布局辅助方法
     // =========================================================================
 
     private int panelY(int topBarBottomY) {
@@ -198,7 +198,7 @@ public final class RtsPlannerLinePanel {
     }
 
     // =========================================================================
-    //  Render
+    //  渲染逻辑
     // =========================================================================
 
     public void render(LegacyGuiGraphics g, FontRenderer font, ClientRtsController controller,
@@ -211,16 +211,16 @@ public final class RtsPlannerLinePanel {
         int pw = PANEL_W;
         int ph = panelH(topBarBottomY, bottomPanelTopY);
 
-        // Panel shell
+        // 面板外框底板
         g.fill(px, py, px + pw, py + ph, 0xE0141A24);
         drawBorder(g, px, py, pw, ph, 0xFF3A5270);
 
-        // Header bar
+        // 顶部标题栏
         g.fill(px + 1, py + 1, px + pw - 1, py + HEADER_H, 0xFF1D2838);
         String title = RtsI18n.tr("gtnhrts.planner_dock.title", "GTNH Planner Line");
         g.drawString(font, title, px + 6, py + 6, 0xFF55E0FF, false);
 
-        // Refresh & Close buttons in header
+        // 标题栏右侧的刷新与关闭按钮
         int closeX = px + pw - 16;
         int refreshX = closeX - 18;
         drawMiniBtn(g, font, refreshX, py + 3, 15, 14, "R",
@@ -228,7 +228,7 @@ public final class RtsPlannerLinePanel {
         drawMiniBtn(g, font, closeX, py + 3, 14, 14, "x",
                 inRect(mouseX, mouseY, closeX, py + 3, 14, 14), false, 0xFFFF9090);
 
-        // Toolbar: plan selector + Stamp Whole Line + Import Outputs
+        // 工具栏：流程图选择器 + 整线印章摆放 + 导入产出物
         int ty = py + HEADER_H + 3;
         String planLabel;
         if (!GtnhPlannerCompat.isLoaded()) {
@@ -248,7 +248,7 @@ public final class RtsPlannerLinePanel {
         String trimmedPlan = trimText(font, planLabel, nextX - (prevX + 18));
         g.drawString(font, trimmedPlan, prevX + 18, ty + 3, 0xFFFFFFFF, false);
 
-        // Action row 2: [Import to Craft Queue] (full width; single-machine click below selects machine)
+        // 第二操作行：[导入合成队列]（占满整行宽度；点击下方列表机器用于单机投影选择）
         int actY = ty + 18;
         int fullW = pw - 12;
         String queueText = RtsI18n.tr("gtnhrts.planner_dock.import_queue", "Import Outputs");
@@ -256,7 +256,7 @@ public final class RtsPlannerLinePanel {
                 inRect(mouseX, mouseY, px + 6, actY, fullW, 15),
                 false, 0xFFFFD866);
 
-        // Scrollable machine list
+        // 可滚动的机器列表区
         int listY = py + HEADER_H + TOOLBAR_H + 2;
         int listH = Math.max(24, ph - HEADER_H - TOOLBAR_H - FOOTER_H - 4);
         g.fill(px + 4, listY, px + pw - 4, listY + listH, 0xB00C1018);
@@ -317,7 +317,7 @@ public final class RtsPlannerLinePanel {
             }
         }
 
-        // Footer: Projection queue summary + Auto-Build toggle + Retry + Clear
+        // 底部状态栏：投影队列统计摘要 + 自动建造开关 + 重试失败 + 清空虚影
         int fy = py + ph - FOOTER_H;
         g.fill(px + 1, fy, px + pw - 1, py + ph - 1, 0xFF17202E);
         int pending = cachedPending;
@@ -350,7 +350,7 @@ public final class RtsPlannerLinePanel {
     }
 
     // =========================================================================
-    //  Embedded Dock Render & Input (inside UnifiedCommandDock PLANNER tab)
+    //  内嵌式底坞渲染与输入处理（位于 UnifiedCommandDock 的 PLANNER 标签页内）
     // =========================================================================
 
     public void renderEmbedded(LegacyGuiGraphics g, FontRenderer font, ClientRtsController controller,
@@ -358,7 +358,7 @@ public final class RtsPlannerLinePanel {
         refreshIfStale();
         if (pw < 120 || ph < 60) return;
 
-        // Top toolbar row (20px, GTNH Planner NAMEBAR): [<] Plan Name (N) [>]  [Refresh]  [Import Outputs]
+        // 顶部工具栏行（高 20px，GTNH Planner 标题栏风格）：[<] 方案名称 (N) [>]  [刷新]  [导入产出]
         int barH = 20;
         g.fill(px, py, px + pw, py + barH, com.gtnhrts.gui.PlannerTheme.NAMEBAR);
         g.fill(px, py + barH - 1, px + pw, py + barH, com.gtnhrts.gui.PlannerTheme.SHADOW);
@@ -393,7 +393,7 @@ public final class RtsPlannerLinePanel {
         g.drawString(font, trimText(font, planLabel, Math.max(30, nextX - (prevX + 18))),
                 prevX + 18, py + 6, com.gtnhrts.gui.PlannerTheme.INK, false);
 
-        // Middle machine grid (GTNH Planner well + tile cards + beveled item slots + voltage tier chips + 5px scrollbar)
+        // 中部机器网格（GTNH Planner 凹槽背景 + 机器卡片 + 斜角物品槽 + 电压等级标签 + 5px 滚动条）
         int footH = 24;
         int listY = py + barH + 3;
         int listH = Math.max(24, ph - barH - footH - 6);
@@ -465,7 +465,7 @@ public final class RtsPlannerLinePanel {
                     listY + 2, listH - 4, startRow, maxRowScroll, visibleRows, totalRows);
         }
 
-        // Bottom footer row (24px, GTNH Planner NAMEBAR)
+        // 底部控制栏行（高 24px，GTNH Planner 风格底栏）
         int fy = py + ph - footH;
         g.fill(px, fy, px + pw, py + ph, com.gtnhrts.gui.PlannerTheme.NAMEBAR);
         g.fill(px, fy, px + pw, fy + 1, com.gtnhrts.gui.PlannerTheme.SHADOW);
@@ -546,7 +546,7 @@ public final class RtsPlannerLinePanel {
             return true;
         }
 
-        // Machine list grid click
+        // 机器列表网格点击命中处理
         int footH = 24;
         int listY = py + barH + 3;
         int listH = Math.max(24, ph - barH - footH - 6);
@@ -582,7 +582,7 @@ public final class RtsPlannerLinePanel {
             return true;
         }
 
-        // Footer buttons
+        // 底部栏按钮点击处理
         int fy = py + ph - footH;
         int fBtnY = fy + 4;
         String clearTxt = RtsI18n.tr("gtnhrts.planner_dock.clear", "Clear");
@@ -644,7 +644,7 @@ public final class RtsPlannerLinePanel {
     }
 
     // =========================================================================
-    //  Input
+    //  独立面板输入处理
     // =========================================================================
 
     public boolean mouseClicked(double mouseX, double mouseY, int button, ClientRtsController controller,
@@ -661,7 +661,7 @@ public final class RtsPlannerLinePanel {
         int pw = PANEL_W;
         int ph = panelH(topBarBottomY, bottomPanelTopY);
 
-        // Header controls
+        // 顶部标题栏按钮控制
         int closeX = px + pw - 16;
         int refreshX = closeX - 18;
         if (inRect(mouseX, mouseY, closeX, py + 3, 14, 14)) {
@@ -674,7 +674,7 @@ public final class RtsPlannerLinePanel {
             return true;
         }
 
-        // Plan switcher
+        // 流程图方案切换按钮
         int ty = py + HEADER_H + 3;
         int prevX = px + 6;
         int nextX = px + pw - 20;
@@ -691,7 +691,7 @@ public final class RtsPlannerLinePanel {
             return true;
         }
 
-        // Action row 2: Import final outputs into Auto-Crafting queue
+        // 第二操作行：将最终产物导入自动合成队列
         int actY = ty + 18;
         int fullW = pw - 12;
         if (inRect(mouseX, mouseY, px + 6, actY, fullW, 15)) {
@@ -702,7 +702,7 @@ public final class RtsPlannerLinePanel {
             return true;
         }
 
-        // Machine list click -> select exact machine for Ghost Projection placement!
+        // 点击机器列表项 -> 选中对应机器进行虚影投影放置！
         int listY = py + HEADER_H + TOOLBAR_H + 2;
         int listH = Math.max(24, ph - HEADER_H - TOOLBAR_H - FOOTER_H - 4);
         if (snapshot != null && !snapshot.isEmpty()
@@ -719,7 +719,7 @@ public final class RtsPlannerLinePanel {
             }
         }
 
-        // Footer buttons
+        // 底部状态栏按钮点击处理
         int fy = py + ph - FOOTER_H;
         int btnY = fy + 18;
         int b1W = 68;

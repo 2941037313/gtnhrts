@@ -29,13 +29,12 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Live GTNH 2.9.0 Automated Bee Breeding Controller (Item 10).
+ * GTNH 2.9.0 实时自动蜜蜂培育控制器（第 10 项功能）。
  *
- * <p>Supports Forestry Apiaries, Alvearies, Bee Houses, and Gendustry Industrial Apiaries using
- * soft reflection on {@code forestry.api.apiculture.BeeManager.beeRoot}. Automatically walks to
- * non-blacklisted apiaries, harvests finished combs/offspring, pairs optimal Princess + Drone
- * via {@link BeeBreedingPlanner}, and steps through multi-generation mutation trees until a purebred
- * target Princess + Drone is produced.</p>
+ * <p>通过对 {@code forestry.api.apiculture.BeeManager.beeRoot} 的软反射兼容 Forestry 蜂箱、
+ * 大型蜂箱（Alveary）、蜂房（Bee House）以及 Gendustry 工业蜂箱。自动寻路前往未拉黑的蜂箱，
+ * 收集产出的蜂窝与后代，借助 {@link BeeBreedingPlanner} 配对最优公主蜂 + 雄蜂，
+ * 并逐步推进多代突变树直至培育出纯种目标公主蜂 + 雄蜂。</p>
  */
 public final class BeeBreedingAutoController {
     private static final BeeBreedingAutoController INSTANCE = new BeeBreedingAutoController();
@@ -248,7 +247,7 @@ public final class BeeBreedingAutoController {
                     return;
                 }
                 activeApiaryPos = nextPos;
-                // Compute lookahead hint to the next nearest ready apiary for shared-vantage positioning!
+                // 预计算前往下一个最近就绪蜂箱的前瞻提示，以实现共享站位点寻路优化！
                 BlockPos3 nextHint = null;
                 double bestHintDistSq = Double.MAX_VALUE;
                 for (BlockPos3 cand : apiaries) {
@@ -294,9 +293,9 @@ public final class BeeBreedingAutoController {
                     return;
                 }
 
-                // Correctly resolve non-player apiary slots by slotIndex (Forestry puts player slots 0..35 FIRST!):
-                // Forestry Apiary/Alveary/BeeHouse: 0=Queen/Princess, 1=Drone, 2..8=Outputs, 9..11=Frames
-                // Gendustry Industrial Apiary:      0=Queen/Princess, 1=Drone, 2..5=Upgrades (DO NOT TOUCH!), 6..14=Outputs
+                // 按 slotIndex 正确解析非玩家背包的蜂箱槽位（注意 Forestry 会将玩家槽位 0..35 排在最前面！）：
+                // Forestry 蜂箱/大型蜂箱/蜂房：0=蜂后/公主蜂, 1=雄蜂, 2..8=产出槽, 9..11=巢框槽
+                // Gendustry 工业蜂箱：        0=蜂后/公主蜂, 1=雄蜂, 2..5=升级槽（严禁触碰！）, 6..14=产出槽
                 boolean isGendustry = open.getClass().getName().toLowerCase().contains("gendustry");
                 int outMin = isGendustry ? 6 : 2;
                 int outMax = isGendustry ? 14 : 8;
@@ -321,7 +320,7 @@ public final class BeeBreedingAutoController {
                     return;
                 }
 
-                // 1. Collect output items into player inventory once per slot (guarded against full-inventory 20Hz spam!)
+                // 1. 每个槽位仅尝试一次将产物收入玩家背包（防止满背包时以 20Hz 高频狂点刷屏！）
                 for (Slot outSlot : outputSlots) {
                     if (outSlot != null
                             && outSlot.getHasStack()
@@ -335,11 +334,11 @@ public final class BeeBreedingAutoController {
                     }
                 }
 
-                // 2. If apiary is currently empty (no active Queen/Princess), pick optimal Princess + Drone pair!
+                // 2. 若蜂箱当前为空（无在位蜂后/公主蜂），则挑选最优公主蜂 + 雄蜂配对放入！
                 if (!queenSlot.getHasStack()) {
                     List<BeeBreedingPlanner.BeeCandidate> invBees = collectBeesFromOpenContainer(open);
                     Set<String> owned = BeeBreedingPlanner.collectOwnedSpeciesFromPool(invBees);
-                    // Check if we already achieved a purebred target Princess + Drone!
+                    // 检查是否已经成功培育出纯种目标公主蜂 + 雄蜂！
                     boolean hasPureP = false, hasPureD = false;
                     for (BeeBreedingPlanner.BeeCandidate b : invBees) {
                         if (b.isPure(targetSpecies)) {
@@ -380,8 +379,8 @@ public final class BeeBreedingAutoController {
                         }
                     }
                 } else if (!droneSlot.getHasStack()) {
-                    // Princess is already loaded in queenSlot -> filter open container candidates to DRONES ONLY
-                    // with loadedP as the sole princess in pool, and include secondarySpecies in owned!
+                    // 公主蜂已装入 queenSlot -> 将已打开容器中的候选池严格过滤为仅雄蜂，
+                    // 以 loadedP 作为池中唯一公主蜂，并将隐性基因 secondarySpecies 一并纳入已拥有物种集合！
                     BeeBreedingPlanner.BeeCandidate loadedP = inspectBee(queenSlot.getStack(), queenSlot.slotNumber);
                     if (loadedP != null && loadedP.princess && !loadedP.queen) {
                         List<BeeBreedingPlanner.BeeCandidate> pool = BeeBreedingPlanner.buildDroneOnlyPoolForLoadedPrincess(
@@ -553,9 +552,9 @@ public final class BeeBreedingAutoController {
     }
 
     /**
-     * Language-independent canonical species name extracted from Forestry/ExtraBees/MagicBees {@code IAlleleSpecies}:
-     * prefers UID suffix (e.g. {@code "forestry.speciesImperial"} -&gt; {@code "Imperial"}, {@code "extrabees.species.copper"} -&gt; {@code "copper"})
-     * so breeding graphs work identically in zh_CN, en_US, and all other locales!
+     * 从 Forestry/ExtraBees/MagicBees 的 {@code IAlleleSpecies} 提取与语言无关的规范物种名称：
+     * 优先截取 UID 后缀（例如 {@code "forestry.speciesImperial"} -&gt; {@code "Imperial"}、{@code "extrabees.species.copper"} -&gt; {@code "copper"}），
+     * 确保繁育图在 zh_CN、en_US 及其他任意语言环境下表现完全一致！
      */
     public static String canonicalSpeciesName(Object allele) {
         if (allele == null) return "";
@@ -650,7 +649,7 @@ public final class BeeBreedingAutoController {
         return out;
     }
 
-    /** Complete catalog descriptor for any live registered Forestry / ExtraBees / MagicBees / GregTech / Gendustry bee species. */
+    /** 适用于任意已注册 Forestry / ExtraBees / MagicBees / GregTech / Gendustry 蜜蜂物种的完整目录描述符。 */
     public static final class BeeSpeciesRecord {
         public final String uid;
         public final String canonicalName;
@@ -665,7 +664,7 @@ public final class BeeBreedingAutoController {
         }
     }
 
-    /** Lists EVERY live registered bee species from Forestry's {@code AlleleManager.alleleRegistry}. */
+    /** 从 Forestry 的 {@code AlleleManager.alleleRegistry} 列出所有已注册的实时蜜蜂物种。 */
     public static List<BeeSpeciesRecord> loadAllRegisteredSpecies() {
         return getOrBuildCacheSnapshot().registeredSpecies;
     }

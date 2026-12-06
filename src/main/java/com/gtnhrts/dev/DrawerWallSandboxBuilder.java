@@ -33,28 +33,26 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Generates a pure, machine-free GTNH 2.9.0 Survival (Peaceful, no rain) sandbox save featuring ONLY
- * categorized Storage Drawer Walls stocked with ALL Overworld &amp; Nether raw resources:
+ * 生成一个纯净、零机器的 GTNH 2.9.0 生存模式（和平难度、永不下雨）沙盒存档，场内仅布置按类别整理的
+ * 储物抽屉墙（Storage Drawers），装满主世界与下界全部天然原矿及基础自然资源：
  * <ul>
- *   <li><b>North Wall</b>: 100% of GTNH + BartWorks Overworld &amp; Nether Raw Ores ({@link OrePrefixes#rawOre}),
- *       dynamically enumerated from {@link WorldgenGTOreLayer#sList} and {@link WorldgenGTOreSmallPieces#sList}
- *       for full ore processing &amp; byproducts (zero ingots, zero ore dusts);</li>
- *   <li><b>West Wall (North Bay)</b>: Overworld &amp; Nether terrain blocks (Dirt, Grass, Podzol, Mycelium,
- *       Stone, Cobble, Sand, Red Sand, Gravel, Clay, Obsidian, Netherrack, Soul Sand, Glowstone, GT Stones,
- *       AE2 Sky Stone) &amp; raw natural fluid cells (Water, Lava, Oils, Natural Gas);</li>
- *   <li><b>East Wall</b>: Overworld &amp; Nether logs, saplings, crops, seeds, berries, flowers, mushrooms &amp;
- *       mod plants (Vanilla, IC2 Rubber, Thaumcraft 4, Tinkers' Slime, Natura, Pam's HarvestCraft);</li>
- *   <li><b>West Wall (South Bay)</b>: Overworld &amp; Nether mob drops, animal products &amp; magic raw drops
- *       (Leather, Wool, Bone, String, Slimeball, Ender Pearl, Blaze Rod, Ghast Tear, Magma Cream, Wither Skull,
- *       TC4 Primal Shards / Amber / Quicksilver / Zombie Brain, Natura Imp Leather / Flame String,
- *       TConstruct Necrotic Bone / Coagulated Blood, Forestry Honeycombs).</li>
+ *   <li><b>北墙</b>：100% 覆盖 GTNH + BartWorks 主世界与下界全部粗矿（{@link OrePrefixes#rawOre}），
+ *       从 {@link WorldgenGTOreLayer#sList} 与 {@link WorldgenGTOreSmallPieces#sList} 动态枚举，
+ *       供完整选矿与副产物路线测试（零成品锭、零矿粉）；</li>
+ *   <li><b>西墙（北区）</b>：主世界与下界地形方块（泥土、草方块、灰化土、菌丝、石头、圆石、沙子、红沙、沙砾、
+ *       粘土、黑曜石、下界岩、灵魂沙、荧石、GT 花岗岩/大理石/玄武岩、AE2 陨石）及天然流体单元（水、岩浆、原油、天然气）；</li>
+ *   <li><b>东墙</b>：主世界与下界原木、树苗、农作物、种子、浆果、花朵、蘑菇及模组植物
+ *       （原版、IC2 橡胶树、神秘时代 4、匠魂史莱姆岛植物、Natura 自然、潘马斯农场）；</li>
+ *   <li><b>西墙（南区）</b>：主世界与下界生物掉落物、畜牧产物及天然魔法掉落物
+ *       （皮革、羊毛、骨头、线、粘液球、末影珍珠、烈焰棒、恶魂之泪、岩浆膏、凋灵骷髅头、
+ *       神秘 4 蕴魔碎片/琥珀/水银/僵尸脑、Natura 小鬼皮革/烈焰线、匠魂凋灵骨/凝固血、林业野生蜂巢蜜脾）。</li>
  * </ul>
- * Every drawer is initialized to 64-stack base capacity + 5x Tanzanite Storage Upgrades (640x = 2,621,440 max),
- * filled to 31,250 stacks (2,000,000 for 64-stack / 500,000 for 16-stack), locked &amp; quantified, with a flush
- * center-floor Drawer Controller per wall bay so every drawer stays within the 12-block network radius.
+ * 每个抽屉均配置 64 组基础容量 + 5 个坦桑石存储升级（640 倍 = 最大 2,621,440 个），
+ * 初始填充 31,250 组（64 堆叠物品为 2,000,000 个，16 堆叠物品为 500,000 个），全部锁定并开启数量显示；
+ * 每面抽屉墙中央地面嵌有一台齐平的抽屉控制器，确保所有抽屉均处于 12 格网络覆盖半径之内。
  */
 public final class DrawerWallSandboxBuilder {
-    /** 31,250 stacks per drawer = 2,000,000 for 64-stack items, 500,000 for 16-stack items (~76% of 2,621,440 max). */
+    /** 每个抽屉填充 31,250 组：64 堆叠物品为 2,000,000 个，16 堆叠物品为 500,000 个（约占上限 2,621,440 的 76%）。 */
     public static final int DRAWER_FILL_STACKS = 31250;
     public static final int DRAWER_FILL_COUNT = DRAWER_FILL_STACKS * 64; // 2,000,000
 
@@ -163,7 +161,7 @@ public final class DrawerWallSandboxBuilder {
 
     public static SandboxResult buildSandbox(WorldServer ws, EntityPlayerMP owner, int baseX, int baseY, int baseZ) {
         try {
-            // Peaceful eternal noon, permanent clear weather (~1.58 real-time years), keepInventory
+            // 和平难度、永恒正午、永久晴天（约合现实时间 1.58 年）、死亡不掉落（keepInventory）
             ws.difficultySetting = EnumDifficulty.PEACEFUL;
             ws.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
             ws.getGameRules().setOrCreateGameRule("mobGriefing", "false");
@@ -178,7 +176,7 @@ public final class DrawerWallSandboxBuilder {
             ws.setRainStrength(0.0F);
             ws.setSpawnLocation(baseX, baseY, baseZ + 2);
 
-            // 1. Clear generous 76x12x80 completely unobstructed flat building arena
+            // 1. 清空宽敞平坦、毫无遮挡的 76x12x80 建造场地
             for (int dx = -36; dx <= 38; dx++) {
                 for (int dz = -24; dz <= 54; dz++) {
                     boolean inCourtyard = (dx >= -18 && dx <= 18 && dz >= -14 && dz <= 24);
@@ -192,7 +190,7 @@ public final class DrawerWallSandboxBuilder {
                 }
             }
 
-            // 2. Collect deduplicated Overworld + Nether raw resource catalogs by category
+            // 2. 按类别收集并去重主世界 + 下界的全部天然原始资源清单
             Set<String> globalSeen = new HashSet<>();
             List<ItemStack> rawOres = buildOverworldNetherRawOres(globalSeen);
             List<ItemStack> terrainAndFluids = buildTerrainAndFluids(globalSeen);
@@ -204,9 +202,9 @@ public final class DrawerWallSandboxBuilder {
                     ? GTOreDictUnificator.get(OrePrefixes.rawOre, Materials.Iron, 1) : null;
             Tracker tracker = new Tracker(rawIronRef);
 
-            // 3. Build categorized 4-row Storage Drawer Wall Bays (each <= 25 cols wide for 12-block Controller range!)
-            // Bay 1 (North, facing SOUTH): Overworld & Nether Raw Ores (up to 100 in front wall; overflow behind aisle)
-            int maxPerWall = 25 * 4; // 100 drawers (center controller reaches +-12 blocks!)
+            // 3. 建造分类 4 层高储物抽屉墙区（每区宽度 <= 25 列，确保完全处在抽屉控制器 12 格覆盖半径内！）
+            // 1 号区（北侧，面朝南）：主世界与下界粗矿（前排墙最多容纳 100 种；超出部分排在过道后方副墙）
+            int maxPerWall = 25 * 4; // 100 个抽屉（中心控制器恰好可覆盖左右 +-12 格！）
             if (rawOres.size() <= maxPerWall) {
                 buildWallAlongX(ws, h, tracker, rawOres, baseX, baseY, baseZ - 6, 3,
                         new String[]{"主世界+下界粗矿", "100% 粗矿含副产", "每格 200万 库存", "5x 坦桑石升级"});
@@ -217,20 +215,20 @@ public final class DrawerWallSandboxBuilder {
                         new String[]{"主世界+下界粗矿 B", "100% 粗矿含副产", "每格 200万 库存", "5x 坦桑石升级"});
             }
 
-            // Bay 2 (West-North, facing EAST): Terrain Blocks, GT Stones & Natural Fluid Cells
+            // 2 号区（西北侧，面朝东）：地形方块、GT 天然岩石与天然流体单元
             int bay2Cols = Math.max(1, (terrainAndFluids.size() + 3) / 4);
             int bay2CenterZ = baseZ - 2 + (bay2Cols / 2);
             buildWallAlongZ(ws, h, tracker, terrainAndFluids, baseX - 15, baseY, bay2CenterZ, 5,
                     new String[]{"泥土/石头/地形", "黑花岗/玄武岩", "与自然流体单元", "水/岩浆/原油"});
 
-            // Bay 4 (West-South, facing EAST): Overworld & Nether Mob Drops & Magic Raw Drops
+            // 4 号区（西南侧，面朝东）：主世界与下界生物掉落物及魔法天然掉落物
             int bay4StartZ = (baseZ - 2) + bay2Cols + 3;
             int bay4Cols = Math.max(1, (mobAndMagicDrops.size() + 3) / 4);
             int bay4CenterZ = bay4StartZ + (bay4Cols / 2);
             buildWallAlongZ(ws, h, tracker, mobAndMagicDrops, baseX - 15, baseY, bay4CenterZ, 5,
                     new String[]{"主世界+下界", "生物掉落物与", "动物/魔导原料", "珍珠/烈焰棒/碎片"});
 
-            // Bay 3 (East, facing WEST): Logs, Saplings, Crops, Seeds, Flowers, Mushrooms & Mod Plants
+            // 3 号区（东侧，面朝西）：原木、树苗、农作物、种子、花朵、蘑菇与模组植物
             if (plantsAndCrops.size() <= maxPerWall) {
                 int bay3Cols = Math.max(1, (plantsAndCrops.size() + 3) / 4);
                 int bay3CenterZ = baseZ - 2 + (bay3Cols / 2);
@@ -247,7 +245,7 @@ public final class DrawerWallSandboxBuilder {
                         new String[]{"原木/树苗/作物 B", "Natura/潘马斯", "全部自然植物", "每格 200万 库存"});
             }
 
-            // 4. Recessed floor Glowstone lighting across the courtyard (zero machines, zero obstacles!)
+            // 4. 在庭院地面嵌入齐平的荧石照明（零机器、零障碍物！）
             for (int gx = -12; gx <= 12; gx += 6) {
                 for (int gz = -3; gz <= 21; gz += 6) {
                     if (ws.getBlock(baseX + gx, baseY - 1, baseZ + gz) == Blocks.stone) {
@@ -256,7 +254,7 @@ public final class DrawerWallSandboxBuilder {
                 }
             }
 
-            // 5. Position player squarely in the courtyard facing North toward the Raw Ore wall
+            // 5. 将玩家端正置于庭院中央，面朝北侧粗矿抽屉墙
             if (owner != null) {
                 owner.setGameType(WorldSettings.GameType.SURVIVAL);
                 owner.setHealth(owner.getMaxHealth());
@@ -294,7 +292,7 @@ public final class DrawerWallSandboxBuilder {
         }
     }
 
-    /** Places a 4-row wall extending along X centered on {@code centerX}, facing {@code facingSide} (2=N, 3=S). */
+    /** 放置一面以 {@code centerX} 为中心沿 X 轴延展的 4 层抽屉墙，正面朝向 {@code facingSide}（2=北, 3=南）。 */
     private static void buildWallAlongX(WorldServer ws, DrawerHandles h, Tracker tracker,
                                         List<ItemStack> items, int centerX, int baseY, int wallZ,
                                         int facingSide, String[] signLines) throws Exception {
@@ -328,7 +326,7 @@ public final class DrawerWallSandboxBuilder {
         }
     }
 
-    /** Places a 4-row wall extending along Z centered on {@code centerZ}, facing {@code facingSide} (4=W, 5=E). */
+    /** 放置一面以 {@code centerZ} 为中心沿 Z 轴延展的 4 层抽屉墙，正面朝向 {@code facingSide}（4=西, 5=东）。 */
     private static void buildWallAlongZ(WorldServer ws, DrawerHandles h, Tracker tracker,
                                         List<ItemStack> items, int wallX, int baseY, int centerZ,
                                         int facingSide, String[] signLines) throws Exception {
@@ -378,7 +376,7 @@ public final class DrawerWallSandboxBuilder {
 
     private static void placeUpgradedDrawer(WorldServer ws, DrawerHandles h, Tracker tracker,
                                             int x, int y, int z, int facingSide, ItemStack sample) throws Exception {
-        ws.setBlock(x, y, z, h.fullDrawers1, 0, 3); // Oak 1x1 full drawer
+        ws.setBlock(x, y, z, h.fullDrawers1, 0, 3); // 橡木 1x1 完整单格抽屉
         TileEntity te = ws.getTileEntity(x, y, z);
         if (te == null || !h.clsTileDrawers.isInstance(te)) return;
 
@@ -388,8 +386,8 @@ public final class DrawerWallSandboxBuilder {
         h.mSetDrawerCapacity.invoke(te, 64);
         h.mSetDirection.invoke(te, facingSide);
         if (h.upgradeItem != null) {
-            // 5x Tanzanite Storage Upgrade (meta 8, 128x each = 640x multiplier):
-            // 64 stacks * 640x * 64/stack = 2,621,440 max capacity (655,360 for 16-stack items)!
+            // 5 个坦桑石存储升级（meta 8，每个 128 倍 = 总计 640 倍容量倍率）：
+            // 64 组 * 640 倍 * 64 个/组 = 最大容量 2,621,440 个（16 堆叠物品为 655,360 个）！
             for (int u = 0; u < 5; u++) {
                 h.mAddUpgrade.invoke(te, new ItemStack(h.upgradeItem, 1, 8));
             }
@@ -430,7 +428,7 @@ public final class DrawerWallSandboxBuilder {
         ws.markBlockForUpdate(x, y, z);
     }
 
-    /** Restores a single drawer's count cleanly (e.g. after smoke-test consumption). */
+    /** 干净恢复单个抽屉内的物品数量（例如冒烟测试消耗原料后的复原）。 */
     public static void refillDrawer(WorldServer ws, BlockPos3 pos, int count) {
         if (ws == null || pos == null) return;
         try {
@@ -448,10 +446,10 @@ public final class DrawerWallSandboxBuilder {
     }
 
     /**
-     * Dynamically enumerates EVERY SINGLE GTNH 2.9.0 + BartWorks Raw Ore ({@link OrePrefixes#rawOre})
-     * that naturally generates in the Overworld or Nether (both large ore veins and small ores).
+     * 动态枚举 GTNH 2.9.0 + BartWorks 中每一种在主世界或下界自然生成的粗矿（{@link OrePrefixes#rawOre}，
+     * 同时涵盖大型矿脉与散落小矿）。
      */
-    /** Collects the complete deduplicated list of all raw natural sandbox resources across all 4 walls. */
+    /** 汇总四面抽屉墙上所有经过去重的天然沙盒原始资源完整列表。 */
     public static List<ItemStack> collectAllSandboxRawItems() {
         Set<String> seen = new HashSet<>();
         List<ItemStack> all = new ArrayList<>();
@@ -466,7 +464,7 @@ public final class DrawerWallSandboxBuilder {
         List<ItemStack> out = new ArrayList<>();
         if (!GtMachineInspector.isGregTechLoaded()) return out;
 
-        // Place iconic base Overworld ores first so the front-left of the wall is immediately recognizable
+        // 将最具代表性的主世界基础矿石排在最前面，使抽屉墙左前侧一眼可辨
         Materials[] priorityFirst = {
                 Materials.Iron, Materials.Copper, Materials.Tin, Materials.Coal, Materials.Redstone,
                 Materials.Gold, Materials.Silver, Materials.Lead, Materials.Lapis, Materials.Diamond,
@@ -477,7 +475,7 @@ public final class DrawerWallSandboxBuilder {
             addRawOreMaterial(out, seen, mat);
         }
 
-        // Dynamically scan ALL registered GTNH + BartWorks large ore veins in Overworld & Nether
+        // 动态扫描主世界与下界注册的所有 GTNH + BartWorks 大型矿脉
         try {
             for (WorldgenGTOreLayer layer : WorldgenGTOreLayer.sList) {
                 if (layer == null) continue;
@@ -492,7 +490,7 @@ public final class DrawerWallSandboxBuilder {
             GtnhRtsMod.LOG.warn("[DrawerSandbox] WorldgenGTOreLayer scan failed: {}", t.toString());
         }
 
-        // Dynamically scan ALL registered GTNH + BartWorks small ores in Overworld & Nether
+        // 动态扫描主世界与下界注册的所有 GTNH + BartWorks 散落小矿
         try {
             for (WorldgenGTOreSmallPieces small : WorldgenGTOreSmallPieces.sList) {
                 if (small == null) continue;
@@ -518,20 +516,20 @@ public final class DrawerWallSandboxBuilder {
         } catch (Throwable ignored) {}
     }
 
-    /** Overworld &amp; Nether terrain blocks, natural stones, and raw natural fluid cells. */
+    /** 主世界与下界的地形方块、天然岩石以及天然原始流体单元。 */
     private static List<ItemStack> buildTerrainAndFluids(Set<String> seen) {
         List<ItemStack> out = new ArrayList<>();
 
-        // Core Overworld soils & terrain
+        // 主世界核心土壤与地形方块
         addUnique(out, seen, new ItemStack(Blocks.dirt, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.grass, 1, 0));
-        addUnique(out, seen, new ItemStack(Blocks.dirt, 1, 2)); // Podzol
+        addUnique(out, seen, new ItemStack(Blocks.dirt, 1, 2)); // 灰化土
         addUnique(out, seen, new ItemStack(Blocks.mycelium, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.cobblestone, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.stone, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.mossy_cobblestone, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.sand, 1, 0));
-        addUnique(out, seen, new ItemStack(Blocks.sand, 1, 1)); // Red Sand
+        addUnique(out, seen, new ItemStack(Blocks.sand, 1, 1)); // 红沙
         addUnique(out, seen, new ItemStack(Blocks.sandstone, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.gravel, 1, 0));
         addUnique(out, seen, new ItemStack(Items.flint, 1, 0));
@@ -543,27 +541,27 @@ public final class DrawerWallSandboxBuilder {
         addUnique(out, seen, new ItemStack(Blocks.packed_ice, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.obsidian, 1, 0));
 
-        // Core Nether terrain
+        // 下界核心地形方块
         addUnique(out, seen, new ItemStack(Blocks.netherrack, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.soul_sand, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.glowstone, 1, 0));
         addUnique(out, seen, new ItemStack(Items.glowstone_dust, 1, 0));
 
-        // GTNH Natural Overworld/Nether Stones & AE2 Meteorite Sky Stone
+        // GTNH 主世界/下界天然岩石与 AE2 陨石（Sky Stone）
         if (GtMachineInspector.isGregTechLoaded()) {
             if (GregTechAPI.sBlockGranites != null) {
-                addUnique(out, seen, new ItemStack(GregTechAPI.sBlockGranites, 1, 0)); // Black Granite
-                addUnique(out, seen, new ItemStack(GregTechAPI.sBlockGranites, 1, 8)); // Red Granite
+                addUnique(out, seen, new ItemStack(GregTechAPI.sBlockGranites, 1, 0)); // 黑花岗岩
+                addUnique(out, seen, new ItemStack(GregTechAPI.sBlockGranites, 1, 8)); // 红花岗岩
             }
             if (GregTechAPI.sBlockStones != null) {
-                addUnique(out, seen, new ItemStack(GregTechAPI.sBlockStones, 1, 0)); // Marble
-                addUnique(out, seen, new ItemStack(GregTechAPI.sBlockStones, 1, 8)); // Basalt
+                addUnique(out, seen, new ItemStack(GregTechAPI.sBlockStones, 1, 0)); // 大理石
+                addUnique(out, seen, new ItemStack(GregTechAPI.sBlockStones, 1, 8)); // 玄武岩
             }
         }
         addRegisteredBlock(out, seen, "appliedenergistics2:tile.BlockSkyStone", 0);
-        addRegisteredItem(out, seen, "appliedenergistics2:item.ItemMultiMaterial", 1); // Charged Certus Quartz
+        addRegisteredItem(out, seen, "appliedenergistics2:item.ItemMultiMaterial", 1); // 充能赛特斯石英
 
-        // Raw natural Overworld/Nether fluids in Universal Fluid Cells
+        // 装在通用流体单元中的主世界/下界天然原始流体
         if (GtMachineInspector.isGregTechLoaded()) {
             addUnique(out, seen, ItemList.Cell_Universal_Fluid.get(1));
             addUnique(out, seen, GtE2EScenario.makeFilledUniversalCell(FluidRegistry.WATER, 1000, 1));
@@ -580,21 +578,21 @@ public final class DrawerWallSandboxBuilder {
         return out;
     }
 
-    /** Overworld &amp; Nether trees, saplings, crops, seeds, berries, flowers, mushrooms &amp; mod plants. */
+    /** 主世界与下界的树木原木、树苗、农作物、种子、浆果、花朵、蘑菇及模组植物。 */
     private static List<ItemStack> buildLogsSaplingsCropsPlants(Set<String> seen) {
         List<ItemStack> out = new ArrayList<>();
 
-        // 1. All 6 Vanilla Logs & 6 Vanilla Saplings
+        // 1. 全部 6 种原版原木与 6 种原版树苗
         for (int m = 0; m < 4; m++) addUnique(out, seen, new ItemStack(Blocks.log, 1, m));
         for (int m = 0; m < 2; m++) addUnique(out, seen, new ItemStack(Blocks.log2, 1, m));
         for (int m = 0; m < 6; m++) addUnique(out, seen, new ItemStack(Blocks.sapling, 1, m));
 
-        // 2. IC2 Rubber Tree (Log, Sapling, Sticky Resin)
+        // 2. IC2 橡胶树（橡胶木、橡胶树苗、粘性树脂）
         addStaticStackField(out, seen, "ic2.core.Ic2Items", "rubberWood");
         addStaticStackField(out, seen, "ic2.core.Ic2Items", "rubberSapling");
         addStaticStackField(out, seen, "ic2.core.Ic2Items", "resin");
 
-        // 3. Vanilla Crops, Seeds, Plants, Mushrooms & Flowers
+        // 3. 原版农作物、种子、植物、蘑菇与花朵
         addUnique(out, seen, new ItemStack(Items.wheat, 1, 0));
         addUnique(out, seen, new ItemStack(Items.wheat_seeds, 1, 0));
         addUnique(out, seen, new ItemStack(Items.potato, 1, 0));
@@ -608,53 +606,53 @@ public final class DrawerWallSandboxBuilder {
         addUnique(out, seen, new ItemStack(Blocks.vine, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.waterlily, 1, 0));
         addUnique(out, seen, new ItemStack(Items.apple, 1, 0));
-        addUnique(out, seen, new ItemStack(Items.dye, 1, 3)); // Cocoa Beans
+        addUnique(out, seen, new ItemStack(Items.dye, 1, 3)); // 可可豆
         addUnique(out, seen, new ItemStack(Items.nether_wart, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.brown_mushroom, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.red_mushroom, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.yellow_flower, 1, 0));
-        addUnique(out, seen, new ItemStack(Blocks.red_flower, 1, 0)); // Poppy
-        addUnique(out, seen, new ItemStack(Blocks.red_flower, 1, 1)); // Blue Orchid
-        addUnique(out, seen, new ItemStack(Blocks.red_flower, 1, 2)); // Allium
-        addUnique(out, seen, new ItemStack(Blocks.red_flower, 1, 3)); // Azure Bluet
-        addUnique(out, seen, new ItemStack(Blocks.red_flower, 1, 8)); // Oxeye Daisy
-        addUnique(out, seen, new ItemStack(Blocks.double_plant, 1, 0)); // Sunflower
-        addUnique(out, seen, new ItemStack(Blocks.double_plant, 1, 4)); // Rose Bush
+        addUnique(out, seen, new ItemStack(Blocks.red_flower, 1, 0)); // 虞美人
+        addUnique(out, seen, new ItemStack(Blocks.red_flower, 1, 1)); // 兰花
+        addUnique(out, seen, new ItemStack(Blocks.red_flower, 1, 2)); // 绒球葱
+        addUnique(out, seen, new ItemStack(Blocks.red_flower, 1, 3)); // 茜草花
+        addUnique(out, seen, new ItemStack(Blocks.red_flower, 1, 8)); // 滨菊
+        addUnique(out, seen, new ItemStack(Blocks.double_plant, 1, 0)); // 向日葵
+        addUnique(out, seen, new ItemStack(Blocks.double_plant, 1, 4)); // 玫瑰丛
 
-        // 4. Thaumcraft 4 Overworld Magical Trees & Flora
-        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockMagicalLog", 0); // Greatwood
-        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockMagicalLog", 1); // Silverwood
-        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockCustomPlant", 0); // Greatwood Sapling
-        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockCustomPlant", 1); // Silverwood Sapling
-        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockCustomPlant", 2); // Shimmerleaf
-        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockCustomPlant", 3); // Cinderpearl
-        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockCustomPlant", 5); // Vishroom
+        // 4. 神秘时代 4 主世界魔法树木与植物
+        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockMagicalLog", 0); // 宏伟之木
+        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockMagicalLog", 1); // 银树原木
+        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockCustomPlant", 0); // 宏伟之木树苗
+        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockCustomPlant", 1); // 银树树苗
+        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockCustomPlant", 2); // 银叶草
+        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockCustomPlant", 3); // 烈焰珍珠草
+        addStaticBlockField(out, seen, "thaumcraft.common.config.ConfigBlocks", "blockCustomPlant", 5); // 魔力蘑菇
 
-        // 5. Tinkers' Construct Overworld Slime Island Plants & Gel
+        // 5. 匠魂主世界空岛史莱姆植物与凝胶块
         addStaticBlockField(out, seen, "tconstruct.world.TinkerWorld", "slimeSapling", 0);
-        addStaticBlockField(out, seen, "tconstruct.world.TinkerWorld", "slimeGel", 0); // Blue Slime Gel
-        addStaticBlockField(out, seen, "tconstruct.world.TinkerWorld", "slimeGel", 1); // Green Slime Gel
+        addStaticBlockField(out, seen, "tconstruct.world.TinkerWorld", "slimeGel", 0); // 蓝色史莱姆凝胶块
+        addStaticBlockField(out, seen, "tconstruct.world.TinkerWorld", "slimeGel", 1); // 绿色史莱姆凝胶块
 
-        // 6. Natura Overworld & Nether Trees, Saplings, Crops & Berries
-        addStaticItemField(out, seen, "mods.natura.common.NContent", "plantItem", 0); // Barley
-        addStaticItemField(out, seen, "mods.natura.common.NContent", "plantItem", 3); // Cotton
-        addStaticItemField(out, seen, "mods.natura.common.NContent", "seeds", 0); // Barley Seeds
-        addStaticItemField(out, seen, "mods.natura.common.NContent", "seeds", 1); // Cotton Seeds
+        // 6. Natura 主世界与下界树木、树苗、作物及浆果
+        addStaticItemField(out, seen, "mods.natura.common.NContent", "plantItem", 0); // 大麦
+        addStaticItemField(out, seen, "mods.natura.common.NContent", "plantItem", 3); // 棉花
+        addStaticItemField(out, seen, "mods.natura.common.NContent", "seeds", 0); // 大麦种子
+        addStaticItemField(out, seen, "mods.natura.common.NContent", "seeds", 1); // 棉花种子
         for (int m = 0; m < 4; m++) {
-            addStaticItemField(out, seen, "mods.natura.common.NContent", "berryItem", m); // Overworld Berries
-            addStaticItemField(out, seen, "mods.natura.common.NContent", "netherBerryItem", m); // Nether Berries
+            addStaticItemField(out, seen, "mods.natura.common.NContent", "berryItem", m); // 主世界浆果
+            addStaticItemField(out, seen, "mods.natura.common.NContent", "netherBerryItem", m); // 下界浆果
         }
-        // Natura Saplings: Redwood, Eucalyptus, Hopseed, Sakura, Ghostwood, Bloodwood, Darkwood, Fusewood
+        // Natura 树苗：红杉、桉树、酒花树、樱花、幽灵木、血木、暗影木、导火木
         for (int m = 0; m < 8; m++) {
             addStaticBlockField(out, seen, "mods.natura.common.NContent", "floraSapling", m);
         }
-        // Natura Nether Logs (Ghostwood, Bloodwood, Darkwood, Fusewood)
-        addStaticBlockField(out, seen, "mods.natura.common.NContent", "tree", 2); // Ghostwood Log
-        addStaticBlockField(out, seen, "mods.natura.common.NContent", "bloodwood", 0); // Bloodwood Log
-        addStaticBlockField(out, seen, "mods.natura.common.NContent", "darkTree", 0); // Darkwood Log
-        addStaticBlockField(out, seen, "mods.natura.common.NContent", "darkTree", 1); // Fusewood Log
+        // Natura 下界原木（幽灵木、血木、暗影木、导火木）
+        addStaticBlockField(out, seen, "mods.natura.common.NContent", "tree", 2); // 幽灵木原木
+        addStaticBlockField(out, seen, "mods.natura.common.NContent", "bloodwood", 0); // 血木原木
+        addStaticBlockField(out, seen, "mods.natura.common.NContent", "darkTree", 0); // 暗影木原木
+        addStaticBlockField(out, seen, "mods.natura.common.NContent", "darkTree", 1); // 导火木原木
 
-        // 7. Pam's HarvestCraft Key Overworld Crops (used across GTNH food/bio/cotton/oil/glue/spice)
+        // 7. 潘马斯农场核心主世界作物（广泛用于 GTNH 食物/生物质/棉花/植物油/胶水/香料路线）
         String[] hcFields = {
                 "cottonItem", "soybeanItem", "riceItem", "cornItem", "barleyItem", "oatsItem", "ryeItem",
                 "tomatoItem", "chilipepperItem", "garlicItem", "onionItem", "peanutItem", "grapeItem",
@@ -668,11 +666,11 @@ public final class DrawerWallSandboxBuilder {
         return out;
     }
 
-    /** Overworld &amp; Nether mob drops, animal products &amp; natural magic drops. */
+    /** 主世界与下界生物掉落物、畜牧渔业产物及天然魔法掉落物。 */
     private static List<ItemStack> buildMobAndMagicDrops(Set<String> seen) {
         List<ItemStack> out = new ArrayList<>();
 
-        // 1. Vanilla Passive Animal & Fishing Products
+        // 1. 原版被动动物与钓鱼产物
         addUnique(out, seen, new ItemStack(Items.leather, 1, 0));
         addUnique(out, seen, new ItemStack(Blocks.wool, 1, 0));
         addUnique(out, seen, new ItemStack(Items.feather, 1, 0));
@@ -680,12 +678,12 @@ public final class DrawerWallSandboxBuilder {
         addUnique(out, seen, new ItemStack(Items.beef, 1, 0));
         addUnique(out, seen, new ItemStack(Items.porkchop, 1, 0));
         addUnique(out, seen, new ItemStack(Items.chicken, 1, 0));
-        addUnique(out, seen, new ItemStack(Items.fish, 1, 0)); // Raw Fish
-        addUnique(out, seen, new ItemStack(Items.fish, 1, 1)); // Raw Salmon
-        addUnique(out, seen, new ItemStack(Items.fish, 1, 3)); // Pufferfish
-        addUnique(out, seen, new ItemStack(Items.dye, 1, 0)); // Ink Sac
+        addUnique(out, seen, new ItemStack(Items.fish, 1, 0)); // 生鱼
+        addUnique(out, seen, new ItemStack(Items.fish, 1, 1)); // 生鲑鱼
+        addUnique(out, seen, new ItemStack(Items.fish, 1, 3)); // 河豚
+        addUnique(out, seen, new ItemStack(Items.dye, 1, 0)); // 墨囊
 
-        // 2. Vanilla Overworld & Nether Hostile Mob Drops
+        // 2. 原版主世界与下界敌对生物掉落物
         addUnique(out, seen, new ItemStack(Items.bone, 1, 0));
         addUnique(out, seen, new ItemStack(Items.string, 1, 0));
         addUnique(out, seen, new ItemStack(Items.spider_eye, 1, 0));
@@ -697,25 +695,25 @@ public final class DrawerWallSandboxBuilder {
         addUnique(out, seen, new ItemStack(Items.ghast_tear, 1, 0));
         addUnique(out, seen, new ItemStack(Items.magma_cream, 1, 0));
         addUnique(out, seen, new ItemStack(Items.gold_nugget, 1, 0));
-        addUnique(out, seen, new ItemStack(Items.skull, 1, 1)); // Wither Skeleton Skull
+        addUnique(out, seen, new ItemStack(Items.skull, 1, 1)); // 凋灵骷髅头颅
 
-        // 3. Thaumcraft 4 Overworld Infused Shards, Amber, Quicksilver & Zombie Brain
+        // 3. 神秘时代 4 主世界蕴魔碎片、琥珀、水银与僵尸脑
         for (int m = 0; m < 6; m++) {
             addStaticItemField(out, seen, "thaumcraft.common.config.ConfigItems", "itemShard", m);
         }
-        addStaticItemField(out, seen, "thaumcraft.common.config.ConfigItems", "itemResource", 3); // Quicksilver
-        addStaticItemField(out, seen, "thaumcraft.common.config.ConfigItems", "itemResource", 6); // Amber
+        addStaticItemField(out, seen, "thaumcraft.common.config.ConfigItems", "itemResource", 3); // 水银
+        addStaticItemField(out, seen, "thaumcraft.common.config.ConfigItems", "itemResource", 6); // 琥珀
         addStaticItemField(out, seen, "thaumcraft.common.config.ConfigItems", "itemZombieBrain", 0);
 
-        // 4. Tinkers' Construct & Natura Overworld/Nether Mob Drops
-        addStaticItemField(out, seen, "tconstruct.world.TinkerWorld", "strangeFood", 0); // Blue Slimeball
-        addStaticItemField(out, seen, "tconstruct.world.TinkerWorld", "strangeFood", 1); // Coagulated Blood
-        addStaticItemField(out, seen, "tconstruct.tools.TinkerTools", "materials", 8);   // Necrotic Bone
-        addStaticItemField(out, seen, "mods.natura.common.NContent", "plantItem", 6);    // Imp Leather
-        addStaticItemField(out, seen, "mods.natura.common.NContent", "plantItem", 7);    // Flame String
-        addStaticItemField(out, seen, "mods.natura.common.NContent", "impMeat", 0);      // Raw Imphide
+        // 4. 匠魂与 Natura 主世界/下界生物掉落物
+        addStaticItemField(out, seen, "tconstruct.world.TinkerWorld", "strangeFood", 0); // 蓝色粘液球
+        addStaticItemField(out, seen, "tconstruct.world.TinkerWorld", "strangeFood", 1); // 凝固血
+        addStaticItemField(out, seen, "tconstruct.tools.TinkerTools", "materials", 8);   // 凋灵骨（Necrotic Bone）
+        addStaticItemField(out, seen, "mods.natura.common.NContent", "plantItem", 6);    // 小鬼皮革
+        addStaticItemField(out, seen, "mods.natura.common.NContent", "plantItem", 7);    // 烈焰线
+        addStaticItemField(out, seen, "mods.natura.common.NContent", "impMeat", 0);      // 生小鬼皮
 
-        // 5. Forestry Wild Beehive Combs (Honey, Cocoa, Simmering, Stringy, Frozen, Dripping, Silky)
+        // 5. 林业野生蜂巢蜜脾（普通、可可、灼热、丝缕、冰冻、滴水、柔丝蜜脾）
         for (int m = 0; m <= 6; m++) {
             addRegisteredItem(out, seen, "Forestry:beeCombs", m);
         }

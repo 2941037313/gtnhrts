@@ -3,12 +3,11 @@ package com.gtnhrts.oresim.math;
 import java.util.Random;
 
 /**
- * Pure-Java bit-exact implementation of {@code gregtech.api.objects.XSTR} (xorshift64*)
- * verified against GT5-Unofficial 5.09.54.265 bytecode.
+ * 对照 GT5-Unofficial 5.09.54.265 字节码校验实现的纯 Java 逐位精确版 {@code gregtech.api.objects.XSTR}（xorshift64*）。
  *
- * <p>Extends {@link Random} so it can also be passed directly into GT5u methods expecting
- * {@code java.util.Random} (such as {@code GTUODimension.getRandomFluid} and
- * {@code GTUOFluid.getRandomAmount}) while remaining 100% headless-testable in JUnit 5.
+ * <p>继承自 {@link Random}，既可直接传入接收 {@code java.util.Random} 参数的 GT5U 方法
+ * （如 {@code GTUODimension.getRandomFluid} 与 {@code GTUOFluid.getRandomAmount}），
+ * 又能 100% 在无头 JUnit 5 测试中独立运行。
  */
 public final class PureXstr extends Random {
     private static final long serialVersionUID = 1L;

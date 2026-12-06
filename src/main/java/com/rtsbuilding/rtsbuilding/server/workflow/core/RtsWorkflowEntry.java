@@ -343,7 +343,7 @@ public final class RtsWorkflowEntry {
             try {
                 entry.type = RtsWorkflowType.valueOf(tag.getString(NBT_TYPE));
             } catch (IllegalArgumentException ignored) {
-                // Unknown type — leave as null (idle)
+                // 未知任务类型 —— 保持为 null（空闲状态）
             }
         }
 

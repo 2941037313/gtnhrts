@@ -65,7 +65,7 @@ public final class RtsClientOnboardingReminder {
 
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
-        // Silenced upstream beta/Discord/QQ intro chat spam in integrated GTNH RTS edition
+        // 在 GTNH RTS 整合版中屏蔽上游内测/Discord/QQ 引导聊天刷屏提示
     }
 
     private static IChatComponent link(String url) {

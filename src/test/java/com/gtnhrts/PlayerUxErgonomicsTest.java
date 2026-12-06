@@ -24,14 +24,14 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java headless regression suite verifying all player UX &amp; ergonomics fixes
- * (zero {@code net.minecraft.*} or {@code org.lwjgl.*} class loading).
+ * 验证全部玩家交互体验（UX）与人体工学改进的纯 Java 无头回归测试套件
+ * （零 Minecraft 或 LWJGL 运行时类加载）。
  */
 public class PlayerUxErgonomicsTest {
 
     @Test
     void pauseResumeSnapshotEmergencyStopAndChainFetchPolicies() throws Exception {
-        // 1. ActiveJobSnapshot exposes userPaused, furnaceSuspended, furnaceReadyForResume
+        // 1. ActiveJobSnapshot 完整暴露 userPaused、furnaceSuspended 与 furnaceReadyForResume 状态位
         CraftingUiApi.ActiveJobSnapshot idle = CraftingUiApi.ActiveJobSnapshot.idle();
         assertFalse(idle.active);
         assertFalse(idle.isPausedOrSuspended());
@@ -50,7 +50,7 @@ public class PlayerUxErgonomicsTest {
         assertTrue(furnaceReadySnap.furnaceReadyForResume);
         assertTrue(furnaceReadySnap.isPausedOrSuspended());
 
-        // 2. Emergency Stop (notify=true) pauses Auto-Build / Auto-Demolish; internal stopAll(false) never does
+        // 2. 紧急停止（notify=true）同步暂停自动建造/自动拆除；内部静默调用的 stopAll(false) 则不打断建造队列
         assertTrue(TaskManager.StopAndRecoveryPolicy.shouldPauseAutoBuildOnStop(true, true, true, 5));
         assertTrue(TaskManager.StopAndRecoveryPolicy.shouldPauseAutoBuildOnStop(true, false, true, 3),
                 "Emergency stop between two projections must also pause auto-build");
@@ -62,7 +62,7 @@ public class PlayerUxErgonomicsTest {
         assertTrue(TaskManager.StopAndRecoveryPolicy.shouldPauseAutoDemolishOnStop(true, true, true, 4));
         assertFalse(TaskManager.StopAndRecoveryPolicy.shouldPauseAutoDemolishOnStop(false, true, true, 4));
 
-        // 3. GUI-closed unexpected container close triggers once-only auto-replan/recovery
+        // 3. 容器界面被意外关闭时触发单次自动重规划/自愈恢复
         assertTrue(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(
                 "Failed: Crafting station GUI closed during grid fill", 0));
         assertTrue(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(
@@ -73,7 +73,7 @@ public class PlayerUxErgonomicsTest {
         assertFalse(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(
                 "Missing base material", 0));
 
-        // 4. Projection nearby chest chaining widened from 6 stops / 10m to 8 stops / 14m (196.0 sq)
+        // 4. 投影取料顺路开箱范围由“最多 6 站 / 10m”放宽至“最多 8 站 / 14m（距离平方 196.0）”
         assertEquals(8, TaskManager.ProjectionFetchPlanner.MAX_CHAINED_STOPS);
         assertEquals(196.0, TaskManager.ProjectionFetchPlanner.MAX_CHAINED_DIST_SQ, 0.001);
         assertTrue(TaskManager.ProjectionFetchPlanner.canChainNearbyStorageStop(7, 196.0, false),
@@ -85,7 +85,7 @@ public class PlayerUxErgonomicsTest {
         assertTrue(TaskManager.ProjectionFetchPlanner.canChainNearbyStorageStop(7, 9999.0, true),
                 "Virtual carried backpack / AE2 wireless ignores distance up to 8 stops");
 
-        // 5. Source-level guards for non-destructive UI pause/resume & TaskManager bug fixes
+        // 5. 源码级静态守卫：确保非破坏性 UI 暂停/恢复及 TaskManager 修复未被回退
         String tmSrc = readUtf8("src/main/java/com/gtnhrts/execution/TaskManager.java");
         int captureIdx = tmSrc.indexOf("boolean wasRunningQueue = this.runningQueue;");
         int resetIdx = tmSrc.indexOf("this.runningQueue = false;", captureIdx);
@@ -105,7 +105,7 @@ public class PlayerUxErgonomicsTest {
 
     @Test
     void botContainerKeyGuardWatchLockFocusRestoreWasdHintAndMixinLeakGuards() {
-        // 1. Bot-driven container key classification: Esc & P pause safely, Shift+P hard-stops, E is blocked
+        // 1. 机器人接管容器期间的按键分类：Esc 与 P 安全暂停，Shift+P 强制急停，E 键被拦截防误关窗
         int stopCode = 25; // KEY_P
         int invCode = 18;  // KEY_E
         assertEquals(AutoInputGuard.ScreenLockPolicy.BotContainerKeyAction.PAUSE_OR_TOGGLE,
@@ -119,7 +119,7 @@ public class PlayerUxErgonomicsTest {
                 AutoInputGuard.ScreenLockPolicy.classifyBotContainerKey(invCode, stopCode, invCode, false),
                 "Inventory key [E] on bot-owned container must be blocked from closing the container");
 
-        // 2. WatchLockPauseTracker saves and restores original pauseOnLostFocus (both true and false)
+        // 2. WatchLockPauseTracker 精确保存并还原玩家原有的 pauseOnLostFocus 设置（兼容 true 与 false）
         AutoInputGuard.ScreenLockPolicy.WatchLockPauseTracker tracker =
                 new AutoInputGuard.ScreenLockPolicy.WatchLockPauseTracker();
         assertNull(tracker.getSaved());
@@ -134,7 +134,7 @@ public class PlayerUxErgonomicsTest {
         assertEquals(Boolean.FALSE, tracker.getSaved());
         assertFalse(tracker.onToggle(false, false), "Original false setting is also preserved");
 
-        // 3. Throttled WASD hint during auto-walk
+        // 3. 自动寻路行走期间玩家按下 WASD 时的节流提示逻辑
         assertTrue(AutoInputGuard.ScreenLockPolicy.shouldShowWasdAutoWalkHint(true, false, true, 10_000L, 0L));
         assertFalse(AutoInputGuard.ScreenLockPolicy.shouldShowWasdAutoWalkHint(true, false, true, 12_000L, 10_000L),
                 "Hint must throttle within 5s cooldown");
@@ -144,7 +144,7 @@ public class PlayerUxErgonomicsTest {
                 "Never show WASD walk hint when a GUI screen is open");
         assertFalse(AutoInputGuard.ScreenLockPolicy.shouldShowWasdAutoWalkHint(false, false, true, 20_000L, 0L));
 
-        // 4. MixinMinecraft allowUserInput guard: NEVER force true on GuiChat, GuiIngameMenu, GuiInventory, NEI GuiRecipe, or RTS screens
+        // 4. MixinMinecraft 的 allowUserInput 守卫：绝不在聊天栏、暂停菜单、玩家背包、NEI 配方页或 RTS 界面上强行覆写为 true
         String[] blockedScreens = {
                 "net.minecraft.client.gui.GuiChat",
                 "net.minecraft.client.gui.GuiIngameMenu",
@@ -164,7 +164,7 @@ public class PlayerUxErgonomicsTest {
         assertTrue(AutoInputGuard.ScreenLockPolicy.shouldAllowUserInputWhilePathing(false, true, "custom.HudScreen", true),
                 "Screens with native allowUserInput=true retain their native flag");
 
-        // 5. MixinKeyBinding / MixinGameSettings synthetic Sneak guard in interactive GUIs
+        // 5. 交互式 GUI 打开期间 MixinKeyBinding / MixinGameSettings 对模拟潜行键的隔离守卫
         assertTrue(AutoInputGuard.ScreenLockPolicy.shouldSuppressSyntheticKeyInGui(true, true, true, true),
                 "Synthetic Baritone Sneak MUST be suppressed when an interactive GUI (NEI/Inventory) is open");
         assertFalse(AutoInputGuard.ScreenLockPolicy.shouldSuppressSyntheticKeyInGui(true, false, true, true),
@@ -177,7 +177,7 @@ public class PlayerUxErgonomicsTest {
 
     @Test
     void neiRightClickUsageRecipeButtonBoundsAndQuantityPickerEnterAndWheel() throws Exception {
-        // 1. NEI sidebar right-click opens Usage ("usage"), NOT duplicate Left-Click ("item")
+        // 1. NEI 侧边栏右键查询物品用途（"usage"），而非重复触发左键查配方（"item"）
         assertEquals("usage", NeiBridge.SidebarClickPolicy.rightClickRecipeMode());
         assertEquals(NeiBridge.SidebarClickPolicy.Action.OPEN_USAGE,
                 NeiBridge.SidebarClickPolicy.resolveClickAction(1, false, true, false, true));
@@ -194,7 +194,7 @@ public class PlayerUxErgonomicsTest {
         assertTrue(neiSrc.contains("GuiUsageRecipe.openRecipeGui("),
                 "NeiBridge.onMouseUp right-click must call GuiUsageRecipe.openRecipeGui");
 
-        // 2. RtsRecipeButton bounds check, Shift=1 / Ctrl=1 stack quick-craft, and tooltip localization
+        // 2. RtsRecipeButton 点击边界判定、Shift=1 个 / Ctrl=1 组快捷合成，以及悬浮提示本地化
         assertTrue(com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(100, 50, 100, 50, 12, 12));
         assertTrue(com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(111, 61, 100, 50, 12, 12));
         assertFalse(com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(99, 50, 100, 50, 12, 12));
@@ -215,7 +215,7 @@ public class PlayerUxErgonomicsTest {
         String zhLang = readUtf8("src/main/resources/assets/gtnhrts/lang/zh_CN.lang");
         assertTrue(zhLang.contains("gui.gtnhrts.nei_btn.add_desc=" + com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH));
 
-        // 3. Quantity Picker Enter = startNow (enqueueOrStart), Shift+Enter = queue-only, and Mouse Wheel (±1 / ±8 / ±64)
+        // 3. 数量选择器回车立即开始（enqueueOrStart）、Shift+回车仅加入队列，以及滚轮调节（±1 / ±8 / ±64）
         assertTrue(LiquidOverlays.QuantityMath.shouldStartImmediatelyOnEnter(false),
                 "Plain Enter/NumpadEnter must start/enqueue immediately");
         assertFalse(LiquidOverlays.QuantityMath.shouldStartImmediatelyOnEnter(true),
@@ -237,22 +237,22 @@ public class PlayerUxErgonomicsTest {
 
         overlays.scroll(120, false, false);  // +1 -> 2
         assertEquals("2", overlays.getQuantityInputValue());
-        overlays.scroll(120, true, false);   // Shift+Wheel +8 -> 10
+        overlays.scroll(120, true, false);   // Shift+滚轮上滚 +8 -> 10
         assertEquals("10", overlays.getQuantityInputValue());
-        overlays.scroll(120, false, true);   // Ctrl+Wheel +64 -> 74
+        overlays.scroll(120, false, true);   // Ctrl+滚轮上滚 +64 -> 74
         assertEquals("74", overlays.getQuantityInputValue());
-        overlays.scroll(-120, true, false);  // Shift+Wheel -8 -> 66
+        overlays.scroll(-120, true, false);  // Shift+滚轮下滚 -8 -> 66
         assertEquals("66", overlays.getQuantityInputValue());
-        overlays.scroll(-120, false, true);  // Ctrl+Wheel -64 -> 2
+        overlays.scroll(-120, false, true);  // Ctrl+滚轮下滚 -64 -> 2
         assertEquals("2", overlays.getQuantityInputValue());
-        overlays.scroll(-240, false, false); // -2 -> clamps at 1
+        overlays.scroll(-240, false, false); // 再减 2 -> 下限截断在 1
         assertEquals("1", overlays.getQuantityInputValue());
         overlays.close(ui);
     }
 
     @Test
     void islandTonePreservationTaskSlotPinningBuilder3DAndSmoothScrollChecks() {
-        // 1. Dynamic Island tone preservation: RtsHudOverlay never overwrites active "err"/"ok"/"warn" with "info"
+        // 1. 灵动岛提示色调保护：RtsHudOverlay 绝不用普通 "info" 覆盖尚未过期的 "err"/"ok"/"warn" 状态
         assertEquals("err", TaskManager.StopAndRecoveryPolicy.classifyChatTone("\u00a7c[GTNH-RTS] Failed"));
         assertEquals("ok", TaskManager.StopAndRecoveryPolicy.classifyChatTone("\u00a7a[GTNH-RTS] Completed"));
         assertEquals("warn", TaskManager.StopAndRecoveryPolicy.classifyChatTone("\u00a7e[GTNH-RTS] Paused"));
@@ -269,7 +269,7 @@ public class PlayerUxErgonomicsTest {
         assertEquals("err", RtsHudOverlay.LayoutPolicy.resolveToastTone("info", "投影建造失败: 周围无支撑"));
         assertEquals("ok", RtsHudOverlay.LayoutPolicy.resolveToastTone("ok", "任意消息"));
 
-        // 2. MuoniumIslandBridge.resolveSlotOrder keeps SlotKind.TASK pinned continuously while running or paused
+        // 2. MuoniumIslandBridge.resolveSlotOrder 在任务运行或暂停期间将 SlotKind.TASK 持续置顶显示
         boolean prevRotate = RtsConfig.uiIslandRotate;
         try {
             RtsConfig.uiIslandRotate = true;
@@ -282,7 +282,7 @@ public class PlayerUxErgonomicsTest {
             assertEquals(Collections.singletonList(MuoniumIslandBridge.SlotKind.TASK), activeSlotsNoMusic);
             assertEquals(Collections.singletonList(MuoniumIslandBridge.SlotKind.TASK), activeSlotsWithMusic);
 
-            // Across all carousel timestamps, active/paused task never hides behind STATUS (FPS/Clock)
+            // 在任意轮播时间戳下，进行中/已暂停的任务绝不会被 FPS/时钟状态页遮盖
             long[] timestamps = { 0L, 1000L, 4499L, 4500L, 6000L, 9500L, 14000L };
             for (long t : timestamps) {
                 assertEquals(MuoniumIslandBridge.RotationPage.RTS_QUEUE,
@@ -293,7 +293,7 @@ public class PlayerUxErgonomicsTest {
                         "Running/paused task must stay pinned on RTS_QUEUE with music at t=" + t);
             }
 
-            // Idle slot order still rotates STATUS -> (NOW_PLAYING) -> TASK
+            // 空闲状态下仍正常按 STATUS -> (NOW_PLAYING) -> TASK 顺序轮播
             assertEquals(2, MuoniumIslandBridge.resolveSlotOrder(false, false, true).size());
             assertEquals(3, MuoniumIslandBridge.resolveSlotOrder(false, true, true).size());
         } finally {
@@ -301,7 +301,7 @@ public class PlayerUxErgonomicsTest {
             MuoniumIslandBridge.setLockedPage(null);
         }
 
-        // 3. Builder3DHud requires Ctrl+[ / Ctrl+] for theme cycling and formats projection status/failure clearly
+        // 3. Builder3DHud 要求按住 Ctrl+[ / Ctrl+] 才切换主题，并清晰格式化投影进度与失败原因
         assertFalse(Builder3DHud.HudLogic.shouldCycleThemeOnBracketKey('[', 26, false),
                 "Plain '[' must NOT hijack BuilderScreen camera sensitivity");
         assertFalse(Builder3DHud.HudLogic.shouldCycleThemeOnBracketKey(']', 27, false),
@@ -321,7 +321,7 @@ public class PlayerUxErgonomicsTest {
                 "(0, 64, 0)", "东 (E)", "CRAFTING", "组装机加工中");
         assertTrue(craftingLine.contains("合成: 组装机加工中") && craftingLine.contains("东 (E)"));
 
-        // 4. LiquidWidgets wheel scroll steps 4 rows normally and 10 rows with Shift, plus lwjgl3ify ±1 notch support
+        // 4. LiquidWidgets 滚轮默认步进 4 行、按住 Shift 步进 10 行，并兼容 lwjgl3ify 的 ±1 小刻度事件
         assertEquals(4, LiquidWidgets.WHEEL_ROWS_PER_NOTCH);
         assertEquals(10, LiquidWidgets.WHEEL_ROWS_SHIFT_PER_NOTCH);
         LiquidWidgets ui = new LiquidWidgets();
@@ -335,7 +335,7 @@ public class PlayerUxErgonomicsTest {
         assertEquals(10, ui.getScrollOffset("long_list"), "Normal wheel up must scroll -4 rows");
         assertTrue(ui.handleMouseWheel(50, 50, 120, true));
         assertEquals(0, ui.getScrollOffset("long_list"), "Shift+wheel up must scroll -10 rows and clamp at 0");
-        // lwjgl3ify ±1 / ±3 wheel events must NOT be attenuated by 120x!
+        // lwjgl3ify 传入的 ±1 / ±3 滚轮增量绝不能被除以 120 衰减吞掉！
         assertEquals(1.0D, com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(1), 1e-9);
         assertEquals(-1.0D, com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(-1), 1e-9);
         assertEquals(3.0D, com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(3), 1e-9);
@@ -359,7 +359,7 @@ public class PlayerUxErgonomicsTest {
         ItemKey cobble = ItemKey.of("minecraft:cobblestone", 0, "圆石");
 
         java.util.Map<String, java.util.List<com.gtnhrts.recipe.RecipeStep>> db = new java.util.LinkedHashMap<>();
-        // Steam Boiler: 5x ore:plateBrass ([Railcraft uncraftable first, GT craftable second!]) + 2x Iron Plate + 1x Furnace
+        // 蒸汽锅炉配方：5x 黄铜板矿辞（铁路模组不可合成版排第 1，GT 可合成版排第 2！）+ 2x 铁板 + 1x 熔炉
         db.put(steamBoiler.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
                 "craft:boiler", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
                 java.util.Arrays.asList(
@@ -370,7 +370,7 @@ public class PlayerUxErgonomicsTest {
                 ),
                 java.util.Collections.emptyList(), true, steamBoiler, 1, java.util.Collections.emptyList()
         )));
-        // GT Brass Plate: 2x Brass Ingot + Hammer -> 1x Brass Plate
+        // GT 黄铜板：2x 黄铜锭 + 锻造锤 -> 1x 黄铜板
         db.put(gtBrassPlate.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
                 "craft:brass_plate", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
                 java.util.Arrays.asList(
@@ -379,7 +379,7 @@ public class PlayerUxErgonomicsTest {
                 ),
                 java.util.Collections.emptyList(), true, gtBrassPlate, 1, java.util.Collections.emptyList()
         )));
-        // GT Iron Plate: 2x Iron Ingot + Hammer -> 1x Iron Plate
+        // GT 铁板：2x 铁锭 + 锻造锤 -> 1x 铁板
         db.put(gtIronPlate.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
                 "craft:iron_plate", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
                 java.util.Arrays.asList(
@@ -388,13 +388,13 @@ public class PlayerUxErgonomicsTest {
                 ),
                 java.util.Collections.emptyList(), true, gtIronPlate, 1, java.util.Collections.emptyList()
         )));
-        // Furnace: 8x Cobblestone -> 1x Furnace
+        // 熔炉：8x 圆石 -> 1x 熔炉
         db.put(furnace.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
                 "craft:furnace", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
                 java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(cobble, 8)),
                 java.util.Collections.emptyList(), true, furnace, 1, java.util.Collections.emptyList()
         )));
-        // Trap recipes on Ingots (9x Nugget -> 1x Ingot, 1x Block -> 9x Ingot): must NOT expand Brass/Iron Ingot into Nuggets/Blocks!
+        // 金属锭上的拆合陷阱配方（9 粒 -> 1 锭，1 块 -> 9 锭）：绝不能把缺失的黄铜锭/铁锭继续展开成粒或块！
         db.put(brassIngot.canonicalKey(), java.util.Arrays.asList(
                 new com.gtnhrts.recipe.RecipeStep("craft:brass_from_nuggets", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
                         "vanilla:crafting_table", 0, -1, 1,
@@ -415,7 +415,7 @@ public class PlayerUxErgonomicsTest {
         java.util.Map<ItemKey, Integer> stock = new java.util.LinkedHashMap<>();
         stock.put(hammer, 1);
         stock.put(cobble, 16);
-        stock.put(ironIngot, 1); // Player already has 1 Iron Ingot -> needs 4 - 1 = 3 more Iron Ingots!
+        stock.put(ironIngot, 1); // 玩家手头已有 1 个铁锭 -> 还需补充 4 - 1 = 3 个铁锭！
 
         java.util.List<com.gtnhrts.world.WorldStation> stations = java.util.Collections.singletonList(
                 com.gtnhrts.world.WorldStation.craftingStation(new com.gtnhrts.baritone.api.BlockPos3(0, 64, 0), "工作台")
@@ -425,7 +425,7 @@ public class PlayerUxErgonomicsTest {
         com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
                 steamBoiler, 1, stock, stations, src);
         assertFalse(plan.success);
-        // Must report missing 黄铜锭 x10 and 铁锭 x3 — NEVER 黄铜板, 铁板, 黄铜粒, or 黄铜块!
+        // 缺料清单必须精准报告缺少“黄铜锭 x10”与“铁锭 x3” —— 绝不能误报成黄铜板、铁板、黄铜粒或黄铜块！
         java.util.Map<ItemKey, Integer> missingMap = new java.util.LinkedHashMap<>();
         for (com.gtnhrts.recipe.ProductionPlan.MissingRequirement mr : plan.missing) {
             missingMap.put(mr.item, mr.missingCount);

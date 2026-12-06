@@ -21,7 +21,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Converts between MC 1.7.10 {@link ItemStack}s / {@link FluidStack}s and pure {@link ItemKey}s.
+ * 在 MC 1.7.10 的 {@link ItemStack} / {@link FluidStack} 与纯领域对象 {@link ItemKey} 之间双向转换的适配器。
  */
 public final class ItemKeyAdapter {
     private static volatile boolean ae2fcReflectInit;
@@ -58,8 +58,7 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Pure-Java headless-safe matching helpers for solid items, fluids, wildcard metadata,
-     * fluid containers, and OreDictionary recipe outputs (zero Minecraft dependencies).
+     * 面向固体物品、流体、通配符损伤值、流体容器以及 OreDict 配方产物的纯 Java 无头安全匹配辅助类（零 Minecraft 类依赖）。
      */
     public static final class MatchLogic {
         private MatchLogic() {}
@@ -112,8 +111,8 @@ public final class ItemKeyAdapter {
         }
 
         /**
-         * Zero-allocation check whether {@code targetReg} has {@code baseReg} as its exact item registry ID
-         * (either identical, or followed immediately by a {@code '#'} NBT/fluid discriminator suffix).
+         * 零内存分配检查：判断 {@code targetReg} 的基础物品注册名是否精确等于 {@code baseReg}
+         * （完全相等，或紧跟 {@code '#'} NBT/流体区分后缀）。
          */
         public static boolean hasMatchingBaseRegistry(String baseReg, String targetReg) {
             if (baseReg == null || targetReg == null) return false;
@@ -129,8 +128,8 @@ public final class ItemKeyAdapter {
         }
 
         /**
-         * Zero-allocation solid/container fast-path matcher equivalent to {@code matchesKey(actual, target)}
-         * without constructing an {@link ItemKey}, formatting localized display names, or querying OreDictionary.
+         * 零内存分配的固体/容器快速路径匹配器，语义等价于 {@code matchesKey(actual, target)}，
+         * 但无需构造 {@link ItemKey}、格式化本地化显示名或查询 OreDictionary。
          */
         public static boolean matchesSolidFast(String baseReg,
                                                int normalizedMeta,
@@ -190,9 +189,9 @@ public final class ItemKeyAdapter {
         }
 
         /**
-         * Recipe-output match used by NEI {@code [S]} resolution: accepts exact/wildcard key matches,
-         * fluid equivalence (fluid cells, GT {@code ItemFluidDisplay}, {@code ae2fc:fluid_drop}, {@code GTRecipe.mFluidOutputs}),
-         * and specific shared OreDictionary material tags (e.g. unified GT vs vanilla/mod ingots/dusts/blocks).
+         * 供 NEI {@code [S]} 配方解析使用的产物匹配方法：支持精确/通配键匹配、
+         * 流体等价匹配（流体单元、GT {@code ItemFluidDisplay}、{@code ae2fc:fluid_drop}、{@code GTRecipe.mFluidOutputs}），
+         * 以及特定共享 OreDict 材料标签匹配（如 GT 统一产物与原版/模组锭/粉/块之间的等价）。
          */
         public static boolean matchesRecipeOutput(ItemKey output, ItemKey target) {
             if (matchesKey(output, target)) return true;
@@ -219,7 +218,7 @@ public final class ItemKeyAdapter {
 
     private ItemKeyAdapter() {}
 
-    /** Thread-safe O(1) cached lookup of {@code GameData.getItemRegistry().getNameForObject(item)}. */
+    /** 针对 {@code GameData.getItemRegistry().getNameForObject(item)} 的线程安全 O(1) 缓存查找。 */
     public static String getCachedRegistryId(Item item) {
         if (item == null) return "";
         String cached = ITEM_REGISTRY_CACHE.get(item);
@@ -312,8 +311,8 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Extracts the contained FluidStack (per single item in the stack) from any Forge/IC2/GT fluid container,
-     * or null if empty or not a fluid container.
+     * 从任意 Forge/IC2/GT 流体容器中提取单个容器所含的 FluidStack；
+     * 若容器为空或并非流体容器则返回 null。
      */
     public static FluidStack getContainedFluid(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return null;
@@ -343,9 +342,9 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Extracts the represented {@link FluidStack} from virtual fluid display stacks used in GTNH NEI &amp; AE2FC:
-     * GregTech {@code ItemFluidDisplay} and AE2FluidCraft {@code ae2fc:fluid_drop}.
-     * Note: display stacks may legitimately carry {@code amount == 0} (e.g. {@code GTUtility.getFluidDisplayStack(fs, false)}).
+     * 从 GTNH NEI 与 AE2FC 使用的虚拟流体展示物品（GregTech {@code ItemFluidDisplay} 与 AE2FluidCraft {@code ae2fc:fluid_drop}）
+     * 中提取其所代表的 {@link FluidStack}。
+     * 注意：展示物品的流体量可能合法地为 {@code amount == 0}（例如 {@code GTUtility.getFluidDisplayStack(fs, false)}）。
      */
     public static FluidStack getDisplayFluid(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return null;
@@ -389,8 +388,8 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Returns the contained physical fluid (if {@code amount > 0}) OR the virtual display fluid
-     * (GT {@code ItemFluidDisplay} / {@code ae2fc:fluid_drop}).
+     * 返回容器内实际盛装的物理流体（当 {@code amount > 0} 时）或虚拟展示物品所代表的流体
+     * （GT {@code ItemFluidDisplay} / {@code ae2fc:fluid_drop}）。
      */
     public static FluidStack getFluidOrDisplayFluid(ItemStack stack) {
         FluidStack contained = getContainedFluid(stack);
@@ -401,8 +400,8 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Converts an NEI/recipe {@link ItemStack} into a canonical {@link ItemKey}, mapping virtual fluid display stacks
-     * (GT {@code ItemFluidDisplay} &amp; {@code ae2fc:fluid_drop}) directly to {@code fluid:<name>}.
+     * 将 NEI/配方中的 {@link ItemStack} 转换为规范化 {@link ItemKey}，
+     * 并将虚拟流体展示物品（GT {@code ItemFluidDisplay} &amp; {@code ae2fc:fluid_drop}）直接映射为 {@code fluid:<name>}。
      */
     public static ItemKey fromRecipeOrNeiStack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return null;
@@ -414,10 +413,9 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * True if {@code stack} is an EMPTY fluid container capable of accepting fluid (e.g., IC2 Universal Fluid Cell,
-     * GT Empty Cell, GT Large Fluid Cell, or Vanilla Bucket).
-     * Note: GT5u {@code MetaBaseItem} implements {@link IFluidContainerItem} for ALL meta-items (ingots, plates, dusts)
-     * with {@code getCapacity(stack) == 0}, so we MUST require {@code getCapacity(stack) > 0}!
+     * 若 {@code stack} 是能够盛装流体的空流体容器（例如 IC2 通用流体单元、GT 空单元、GT 大型流体单元或原版铁桶），则返回 true。
+     * 注意：GT5U 的 {@code MetaBaseItem} 对所有元物品（锭、板、粉）均实现了 {@link IFluidContainerItem} 且
+     * {@code getCapacity(stack) == 0}，因此必须额外要求 {@code getCapacity(stack) > 0}！
      */
     public static boolean isEmptyFluidContainer(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
@@ -435,7 +433,7 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * True if {@code stack} supports arbitrary partial-mB fluid storage (e.g., IC2 Universal Fluid Cell, GT Large Fluid Cell).
+     * 若 {@code stack} 支持任意非整桶毫桶（partial-mB）流体存储（例如 IC2 通用流体单元、GT 大型流体单元），则返回 true。
      */
     public static boolean isPartialFluidContainer(ItemStack stack) {
         if (stack == null || !(stack.getItem() instanceof IFluidContainerItem)) return false;
@@ -457,7 +455,7 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Returns the canonical {@link ItemKey} for an empty IC2 Universal Fluid Cell (preferred because it holds arbitrary partial mB).
+     * 返回空 IC2 通用流体单元的规范化 {@link ItemKey}（优先选用，因其支持盛装任意零碎 mB 流体）。
      */
     public static ItemKey getUniversalFluidCellKey() {
         ItemKey cached = cachedUniversalFluidCellKey;
@@ -499,9 +497,9 @@ public final class ItemKeyAdapter {
         Item item = stack.getItem();
         String regName = getCachedRegistryId(item);
         int meta = stack.getItemDamage();
-        // Bug #114: Forge OreDictionary.WILDCARD_VALUE (32767), negative wildcard meta, and damageable tools match by wildcard meta
+        // Bug #114：Forge OreDictionary.WILDCARD_VALUE (32767)、负数通配 meta 以及可损耗工具统一按通配 meta 匹配
         meta = MatchLogic.normalizeMeta(meta, item.isDamageable() && !item.getHasSubtypes());
-        // Distinguish Tinkers' Construct tools by their InfiTool material parts (#tic=head,handle[,acc][,extra])!
+        // 按 InfiTool 部件材质（#tic=head,handle[,acc][,extra]）精确区分不同的匠魂工具！
         if (stack.hasTagCompound() && stack.getTagCompound().hasKey("InfiTool")) {
             net.minecraft.nbt.NBTTagCompound infi = stack.getTagCompound().getCompoundTag("InfiTool");
             if (infi.hasKey("Head") && infi.hasKey("Handle")) {
@@ -519,7 +517,7 @@ public final class ItemKeyAdapter {
             }
         }
         boolean hasFluidSuffix = false;
-        // Distinguish filled IFluidContainerItem (e.g., IC2 Universal Fluid Cell with NBT fluid) from empty cells!
+        // 将装有流体的 IFluidContainerItem（例如带流体 NBT 的 IC2 通用流体单元）与空单元严格区分开！
         if (item instanceof IFluidContainerItem) {
             try {
                 FluidStack contained = ((IFluidContainerItem) item).getFluid(stack);
@@ -542,8 +540,8 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Zero-allocation hot-path comparison between an in-world/inventory {@link ItemStack} and a target {@link ItemKey}.
-     * Avoids {@code stack.getDisplayName()}, {@code OreDictionary.getOreIDs()}, and {@link ItemKey} allocation!
+     * 针对世界中/背包内真实 {@link ItemStack} 与目标 {@link ItemKey} 的零内存分配热路径比对方法。
+     * 完全避开 {@code stack.getDisplayName()}、{@code OreDictionary.getOreIDs()} 调用以及 {@link ItemKey} 对象分配！
      */
     public static boolean stackMatches(ItemStack stack, ItemKey key) {
         if (stack == null || key == null) return false;
@@ -599,9 +597,9 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Checks whether an NEI recipe output {@link ItemStack} produces {@code target}, tolerating
-     * fluid containers, {@code ae2fc:fluid_drop}, GT {@code ItemFluidDisplay}, wildcard meta ({@code 32767}),
-     * unrelated display NBT, GT unification, and specific OreDictionary material equivalence.
+     * 检查 NEI 配方输出 {@link ItemStack} 是否能产出 {@code target}，兼容流体容器、
+     * {@code ae2fc:fluid_drop}、GT {@code ItemFluidDisplay}、通配损伤值（{@code 32767}）、
+     * 无关展示类 NBT、GT 矿辞统一以及特定 OreDict 材料等价。
      */
     public static boolean stackMatchesRecipeOutput(ItemStack stack, ItemKey target) {
         if (stack == null || stack.getItem() == null || target == null) return false;
@@ -622,7 +620,7 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Best-effort reconstruction of an ItemStack from an {@link ItemKey} with an explicit stack size.
+     * 根据 {@link ItemKey} 与指定堆叠数量尽力还原构造对应的 ItemStack。
      */
     public static ItemStack toStack(ItemKey key, int count) {
         ItemStack stack = toStack(key);
@@ -633,7 +631,7 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Best-effort reconstruction of an ItemStack from an {@link ItemKey} for GUI icon & NEI lookup rendering.
+     * 根据 {@link ItemKey} 尽力还原构造对应的 ItemStack，供 GUI 图标渲染与 NEI 查询使用。
      */
     public static ItemStack toStack(ItemKey key) {
         if (key == null || key.registryId == null) return null;
@@ -688,15 +686,15 @@ public final class ItemKeyAdapter {
     }
 
     /**
-     * Resolves a user query like "minecraft:piston", "ingotBronze", "bronze plate", or "gregtech:gt.metaitem.01:17300"
-     * to a concrete {@link ItemKey}.
+     * 将形如 "minecraft:piston"、"ingotBronze"、"bronze plate" 或 "gregtech:gt.metaitem.01:17300" 的用户查询字符串
+     * 解析为具体的 {@link ItemKey}。
      */
     public static ItemKey resolveQuery(String query) {
         if (query == null) return null;
         String q = query.trim();
         if (q.isEmpty()) return null;
 
-        // 1. Direct registryId[:meta]
+        // 1. 直接匹配 registryId[:meta] 注册名格式
         String regPart = q;
         int explicitMeta = 0;
         boolean hasMeta = false;
@@ -714,7 +712,7 @@ public final class ItemKeyAdapter {
             return fromStack(sample);
         }
 
-        // 2. Exact OreDictionary name (e.g. "plateBronze", "ingotCopper", "circuitBasic")
+        // 2. 精确匹配 OreDict 矿辞名称（例如 "plateBronze"、"ingotCopper"、"circuitBasic"）
         if (OreDictionary.doesOreNameExist(q)) {
             List<ItemStack> ores = OreDictionary.getOres(q);
             if (ores != null && !ores.isEmpty()) {
@@ -722,7 +720,7 @@ public final class ItemKeyAdapter {
             }
         }
 
-        // 3. Fuzzy match against OreDictionary names and registered item display names
+        // 3. 针对 OreDict 名称与已注册物品显示名进行模糊匹配
         String lower = q.toLowerCase(Locale.ROOT);
         for (String oreName : OreDictionary.getOreNames()) {
             if (oreName.toLowerCase(Locale.ROOT).equals(lower)) {

@@ -1,12 +1,10 @@
 package com.rtsbuilding.rtsbuilding.server.progression;
 
 /**
- * Server-side RTS capability names used by the old progression gates.
+ * 旧版进度门控所使用的服务端 RTS 能力枚举名称。
  *
- * <p>The skill-tree implementation has been removed on this branch. These
- * feature names remain only as a narrow compatibility surface so existing RTS
- * services keep one obvious guard location until the production plugin service
- * replaces it.
+ * <p>当前分支已移除技能树实现；保留这些功能枚举仅作为精简兼容层，使现有 RTS 服务
+ * 在正式插件服务完全接管前仍维持统一的权限守卫入口。
  */
 public enum RtsFeature {
     CAMERA,

@@ -28,12 +28,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Clickable button injected directly onto every GTNH 2.9.0 NEI recipe page (inspired by NEI-RecipeTree):
+ * 直接注入到每个 GTNH 2.9.0 NEI 配方页面上的可点击按钮（受 NEI-RecipeTree 启发）：
  * <ul>
- *   <li>Normal mode ("R"): adds this recipe's output to the RTS Production Queue with this machine pinned,
- *       and opens the RTS Recipe Tree screen.</li>
- *   <li>Resolution mode ("S"): pins this recipe for the pending node clicked in the RTS Recipe Tree
- *       and returns straight back to the RTS Recipe Tree.</li>
+ *   <li>普通模式（"R"）：将该配方的产出加入 RTS 生产队列并锁定当前机器，同时打开 RTS 配方树界面。</li>
+ *   <li>解析模式（"S"）：为 RTS 配方树中待解析的节点锁定该配方，并立即返回 RTS 配方树界面。</li>
  * </ul>
  */
 public final class RtsRecipeButton extends GuiRecipeButton {
@@ -176,8 +174,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     public static ItemStack extractPrimaryOutput(RecipeHandlerRef ref) {
         if (ref == null || ref.handler == null || isBlockRendererMultiblockHandler(ref.handler)) return null;
         try {
-            // Bug #2: Chisel NEI RecipeHandlerChisel displays the whole carving group in getOtherStacks()
-            // and stores the specifically looked-up variant's slot coordinates in CachedChiselRecipe.focus!
+            // Bug #2：凿子（Chisel）的 NEI RecipeHandlerChisel 会在 getOtherStacks() 中展示整个雕琢组，
+            // 而把玩家当前查询的具体变体槽位坐标保存在 CachedChiselRecipe.focus 中！
             ItemStack chiselFocused = tryExtractFocusedChiselOutput(ref);
             if (chiselFocused != null) {
                 return chiselFocused;
@@ -258,7 +256,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     }
                 }
             }
-            // Direct GregTech NEI extraction: pull ALL solid mOutputs + fluid mFluidOutputs from GTRecipe!
+            // 直接提取格雷科技 NEI 配方数据：从 GTRecipe 中完整读取全部固体产出 mOutputs 与流体产出 mFluidOutputs！
             extractGtDefaultOutputs(ref, list, null);
         } catch (Throwable ignored) {}
         return list;

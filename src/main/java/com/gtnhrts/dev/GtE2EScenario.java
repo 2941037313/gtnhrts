@@ -32,17 +32,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Full HV-and-below GTNH 2.9.0 End-to-End benchmark workshop targeting {@link ItemList#Circuit_Elite} (IV Mainframe / IV主机).
+ * 面向 {@link ItemList#Circuit_Elite}（IV 主机）的完整 HV 及以下等级 GTNH 2.9.0 端到端基准测试车间。
  *
- * <p>Strict rules enforced:
+ * <p>严格执行以下规则：
  * <ul>
- *   <li>Only HV-and-below machines &amp; multiblocks are placed (EBF with Kanthal coils + HV energy hatches,
- *       Large Chemical Reactor with HV hatches, Cleanroom housing Cleanroom HV machines, and HV singleblocks).</li>
- *   <li>Starting chests contain ONLY raw base metals, raw minerals/dusts/gems/wood/sand, and raw natural Water/Oil cells.</li>
- *   <li>ZERO pre-made alloys (no Electrum, Red Alloy, Blue Alloy, Soldering Alloy, Annealed Copper, Gallium Arsenide, Steel, Bronze).</li>
- *   <li>ZERO pre-made tools (Hammer, Wrench, File, Wire Cutter, Screwdriver, etc. must be self-crafted).</li>
- *   <li>ZERO pre-made fluids inside machines or hatches (Oxygen, Chlorine, Hydrogen, Sulfuric Acid, Iron III Chloride,
- *       Ethylene, Polyethylene, Molten Soldering Alloy, Distilled Water, etc. must all be synthesized from scratch!).</li>
+ *   <li>仅放置 HV 及以下等级的单方块与多方块机器（配康铜线圈 + HV 能源仓的工业高炉 EBF、
+ *       配 HV 仓室的大型化学反应釜 LCR、内置 HV 超净机器的超净间，以及户外 HV 单方块机器）。</li>
+ *   <li>初始箱子中仅存放基础原生金属、天然矿物/矿粉/宝石/原木/沙子，以及天然水单元和原油单元。</li>
+ *   <li>零预制合金（不提供琥珀金、红合金、蓝合金、焊锡合金、退火铜、砷化镓、钢、青铜）。</li>
+ *   <li>零预制工具（锤子、扳手、锉刀、剪线钳、螺丝刀等必须全部自行合成）。</li>
+ *   <li>机器与流体仓内零预充流体（氧气、氯气、氢气、硫酸、三氯化铁、乙烯、聚乙烯、熔融焊锡、蒸馏水等必须全部从零合成！）。</li>
  * </ul>
  */
 public final class GtE2EScenario {
@@ -75,7 +74,7 @@ public final class GtE2EScenario {
             ItemStack mainframe = ItemList.Circuit_Elite.get(1);
             if (mainframe == null) return null;
 
-            // Keep automated benchmark environment stable (Peaceful, clear noon weather, no random Infernal Mobs or rain explosions)
+            // 保持自动化基准测试环境稳定（和平难度、正午晴天，杜绝精英怪干扰或淋雨机器爆炸）
             ws.difficultySetting = net.minecraft.world.EnumDifficulty.PEACEFUL;
             ws.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
             ws.getGameRules().setOrCreateGameRule("keepInventory", "true");
@@ -90,7 +89,7 @@ public final class GtE2EScenario {
                 }
             }
 
-            // Clear a generous 34x10x30 flat stone workshop pad for parallel multi-bay HV machines & multiblocks
+            // 清出一块宽敞平整的 34x10x30 石质车间平台，用于布置多列并行 HV 单方块与多方块机器
             for (int dx = -17; dx <= 16; dx++) {
                 for (int dz = -15; dz <= 14; dz++) {
                     ws.setBlock(baseX + dx, baseY - 1, baseZ + dz, Blocks.stone);
@@ -104,7 +103,7 @@ public final class GtE2EScenario {
             List<BlockPos3> controllers = new ArrayList<>();
             List<BlockPos3> chests = new ArrayList<>();
 
-            // 1. Place 4 Raw Base Material Chests + 2 Empty Buffer Chests right in front of the player
+            // 1. 在玩家正前方放置 4 个基础原材料箱 + 2 个空缓冲箱
             BlockPos3 chestMetals = new BlockPos3(baseX + 2, baseY, baseZ - 2);
             BlockPos3 chestMinerals = new BlockPos3(baseX + 2, baseY, baseZ);
             BlockPos3 chestRawLiquids = new BlockPos3(baseX + 2, baseY, baseZ + 2);
@@ -130,8 +129,8 @@ public final class GtE2EScenario {
             populateRawLiquidsChest((TileEntityChest) ws.getTileEntity(chestRawLiquids.x, chestRawLiquids.y, chestRawLiquids.z));
             populateExtraRawAndBufferChest((TileEntityChest) ws.getTileEntity(chestExtraRaw.x, chestExtraRaw.y, chestExtraRaw.z));
 
-            // Tinkers' Construct Crafting Station directly adjacent to chestEmptyBuffer (NEI auto-fill + side-chest!),
-            // a Stone-Age Fluid Trash Can (ExtraUtilities:trashcan:1) for byproduct Hydrogen cell recycling, & Furnace
+            // 在空缓冲箱旁紧贴放置匠魂合成站（支持 NEI 自动填充 + 直接读取相邻箱子！）、
+            // 用于回收副产物氢气空单元的流体垃圾桶（ExtraUtilities:trashcan:1）以及原版熔炉
             placeTinkersCraftingStation(ws, baseX + 2, baseY, baseZ - 5);
             Block fluidTrash = cpw.mods.fml.common.registry.GameData.getBlockRegistry().getObject("ExtraUtilities:trashcan");
             if (fluidTrash != null) {
@@ -139,24 +138,24 @@ public final class GtE2EScenario {
             }
             ws.setBlock(baseX + 2, baseY, baseZ + 4, Blocks.furnace);
 
-            // 2. Build 2x Electric Blast Furnaces (Kanthal Coils 2701K + 2x HV Energy Hatch each) for true multiblock parallelism!
+            // 2. 建造 2 座工业高炉 EBF（2701K 康铜线圈 + 每座双 HV 能源仓），实现真正的多方块并行冶炼！
             BlockPos3 ebfCtrl1 = buildEbf(ws, owner, baseX - 6, baseY, baseZ - 6, powered);
             if (ebfCtrl1 != null) controllers.add(ebfCtrl1);
             BlockPos3 ebfCtrl2 = buildEbf(ws, owner, baseX - 12, baseY, baseZ - 6, powered);
             if (ebfCtrl2 != null) controllers.add(ebfCtrl2);
 
-            // 3. Build 2x Large Chemical Reactors (HV Energy Hatch + 3x Input Hatch + 3x Output Hatch each) for parallel chemistry!
+            // 3. 建造 2 座大型化学反应釜 LCR（每座配 HV 能源仓 + 3 输入仓 + 3 输出仓），实现并行化工合成！
             BlockPos3 lcrCtrl1 = buildLcr(ws, owner, baseX - 6, baseY, baseZ + 6, powered);
             if (lcrCtrl1 != null) controllers.add(lcrCtrl1);
             BlockPos3 lcrCtrl2 = buildLcr(ws, owner, baseX - 12, baseY, baseZ + 6, powered);
             if (lcrCtrl2 != null) controllers.add(lcrCtrl2);
 
-            // 4. Build Cleanroom (9x5x9, interior 7x3x7) centered at (baseX + 9, baseY, baseZ)
+            // 4. 在 (baseX + 9, baseY, baseZ) 中心建造 9x5x9 超净间（内部净空 7x3x7）
             BlockPos3 cleanroomCtrl = buildCleanroomWithMachines(ws, owner, baseX + 9, baseY, baseZ, powered);
             if (cleanroomCtrl != null) controllers.add(cleanroomCtrl);
 
-            // 5. Place High-Parallelism Outdoor HV Singleblock Machine Bays (4x Electrolyzer, 3x Distillery, 2x Chemical Bath, 2x Outdoor Assembler, etc.)
-            //    plus flush floor-embedded HV World Accelerators (TE mode) beneath slow machines so tests run rapidly with zero idle waiting!
+            // 5. 布置高并行度户外 HV 单方块机器阵列（4 台电解机、3 台蒸馏室、2 台化学浸洗机、2 台户外组装机等），
+            //    并在慢速机器正下方地板内齐平嵌入 HV 世界加速器（TE 模式），使测试高速运转且零空闲等待！
             ItemList[] northRow = {
                     ItemList.Machine_HV_Bender,
                     ItemList.Machine_HV_Bender,
@@ -230,11 +229,11 @@ public final class GtE2EScenario {
                 }
             }
 
-            // Place flush floor-embedded HV World Accelerators right beneath the EBF controllers (0 obstruction!)
+            // 在工业高炉控制器正下方地板内齐平嵌入 HV 世界加速器（零地面遮挡！）
             if (ebfCtrl1 != null) placeFloorHvAccelerator(ws, owner, new BlockPos3(ebfCtrl1.x, baseY - 1, ebfCtrl1.z), powered);
             if (ebfCtrl2 != null) placeFloorHvAccelerator(ws, owner, new BlockPos3(ebfCtrl2.x, baseY - 1, ebfCtrl2.z), powered);
 
-            // Force immediate structure check & maintenance repair on all multiblocks
+            // 强制所有多方块机器立即执行结构检测并完成维护仓满修
             validateAndRepairMultiblocks(ws, controllers);
             topUpEnergyAndCleanroom(powered, cleanroomCtrl);
 
@@ -248,21 +247,21 @@ public final class GtE2EScenario {
     }
 
     /**
-     * Builds a 3x4x3 Electric Blast Furnace with Kanthal coils (2701K), 2x HV Energy Hatches,
-     * Input/Output Buses, Input/Output Fluid Hatches, Maintenance Hatch, and HV Muffler Hatch.
+     * 建造一座 3x4x3 工业高炉（EBF），配备康铜线圈（2701K）、2 个 HV 能源仓、
+     * 输入/输出总线、输入/输出流体仓、维护仓以及 HV 消声仓。
      */
     static BlockPos3 buildEbf(WorldServer ws, EntityPlayer owner, int cx, int baseY, int cz, List<BlockPos3> powered) {
         ItemStack heatCasing = ItemList.Casing_HeatProof.get(1);
         ItemStack kanthalCoil = ItemList.Casing_Coil_Kanthal.get(1);
 
-        // Layer y=baseY (bottom 3x3) and y=baseY+3 (top 3x3)
+        // 底板层 y=baseY（底部 3x3）与顶板层 y=baseY+3（顶部 3x3）
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 placeSimpleBlock(ws, cx + dx, baseY, cz + dz, heatCasing);
                 placeSimpleBlock(ws, cx + dx, baseY + 3, cz + dz, heatCasing);
             }
         }
-        // Layers y=baseY+1 & baseY+2: Kanthal coils ring with hollow center
+        // 中间两层 y=baseY+1 与 y=baseY+2：中空康铜线圈环
         for (int dy = 1; dy <= 2; dy++) {
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
@@ -275,11 +274,11 @@ public final class GtE2EScenario {
             }
         }
 
-        // Controller on front-east face (cx+1, baseY, cz) facing +X (side 5)
+        // 控制器位于东侧正面 (cx+1, baseY, cz)，朝向 +X（面 5）
         BlockPos3 ctrlPos = new BlockPos3(cx + 1, baseY, cz);
         placeGtMachineWithFacing(ws, owner, ctrlPos, ItemList.Machine_Multi_BlastFurnace.get(1), (byte) 5);
 
-        // Ground-level hatches (all reachable from flat floor around the EBF!)
+        // 底层各类仓室（围绕高炉站在平地上均可直接触及！）
         placeGtMachine(ws, owner, new BlockPos3(cx + 1, baseY, cz - 1), ItemList.Hatch_Input_Bus_HV.get(1));
         placeGtMachine(ws, owner, new BlockPos3(cx + 1, baseY, cz + 1), ItemList.Hatch_Output_Bus_HV.get(1));
         placeGtMachine(ws, owner, new BlockPos3(cx, baseY, cz + 1), ItemList.Hatch_Input_HV.get(1));
@@ -296,8 +295,8 @@ public final class GtE2EScenario {
     }
 
     /**
-     * Builds a 3x3x3 Large Chemical Reactor with 3x HV Input Hatches, 3x HV Output Hatches,
-     * Input/Output Buses, HV Energy Hatch, Maintenance Hatch, PTFE Pipe center, and Cupronickel Coil.
+     * 建造一座 3x3x3 大型化学反应釜（LCR），配备 3 个 HV 输入仓、3 个 HV 输出仓、
+     * 输入/输出总线、HV 能源仓、维护仓、中心聚四氟乙烯管道方块及白铜线圈。
      */
     static BlockPos3 buildLcr(WorldServer ws, EntityPlayer owner, int cx, int baseY, int cz, List<BlockPos3> powered) {
         ItemStack inert = ItemList.Casing_Chemically_Inert.get(1);
@@ -311,15 +310,15 @@ public final class GtE2EScenario {
                 }
             }
         }
-        // Center PTFE pipe at (cx, baseY+1, cz) + adjacent Cupronickel coil at (cx, baseY, cz)
+        // 中心 (cx, baseY+1, cz) 放置 PTFE 管道机壳，紧邻下方 (cx, baseY, cz) 放置白铜线圈
         placeSimpleBlock(ws, cx, baseY + 1, cz, ptfePipe);
         placeSimpleBlock(ws, cx, baseY, cz, coil);
 
-        // Controller on east middle (cx+1, baseY+1, cz) facing +X (side 5)
+        // 控制器位于东侧中层 (cx+1, baseY+1, cz)，朝向 +X（面 5）
         BlockPos3 ctrlPos = new BlockPos3(cx + 1, baseY + 1, cz);
         placeGtMachineWithFacing(ws, owner, ctrlPos, ItemList.Machine_Multi_LargeChemicalReactor.get(1), (byte) 5);
 
-        // Input/Output Buses & 3x Input Hatches & 3x Output Hatches on ground/eye level
+        // 输入/输出总线及 3 个输入仓、3 个输出仓均布置在地面或平视高度
         placeGtMachine(ws, owner, new BlockPos3(cx + 1, baseY, cz - 1), ItemList.Hatch_Input_Bus_HV.get(1));
         placeGtMachine(ws, owner, new BlockPos3(cx + 1, baseY, cz + 1), ItemList.Hatch_Output_Bus_HV.get(1));
         placeGtMachine(ws, owner, new BlockPos3(cx + 1, baseY, cz), ItemList.Hatch_Input_HV.get(1));
@@ -337,27 +336,27 @@ public final class GtE2EScenario {
     }
 
     /**
-     * Builds a 9x5x9 Cleanroom using MTECleanroom's native Plascrete/Filter casing construction,
-     * with a wooden door on the West wall facing the player, HV Energy &amp; Maintenance hatches,
-     * and HV Cleanroom machines (Circuit Assembler, Laser Engraver, Cutter, Assembler) inside.
+     * 使用 MTECleanroom 原生塑料混凝土/过滤器机壳结构建造一座 9x5x9 超净间，
+     * 西侧朝向玩家设置出入口，北墙安装 HV 能源仓与维护仓，
+     * 内部布置 HV 超净间专用机器（电路组装机、激光蚀刻机、切割机、组装机）。
      */
     static BlockPos3 buildCleanroomWithMachines(WorldServer ws, EntityPlayer owner,
                                                         int cx, int baseY, int cz, List<BlockPos3> powered) {
-        // Place Cleanroom controller at ceiling center (cx, baseY + 4, cz) facing WEST (side 4; MTECleanroom requires horizontal facing!)
+        // 将超净间控制器置于天花板正中央 (cx, baseY + 4, cz)，朝西（面 4；MTECleanroom 要求水平朝向！）
         BlockPos3 ctrlPos = new BlockPos3(cx, baseY + 4, cz);
         if (!placeGtMachineWithFacing(ws, owner, ctrlPos, ItemList.Machine_Multi_Cleanroom.get(1), (byte) 4)) {
             return null;
         }
-        // Build 9x5x9 Cleanroom (x: cx-4..cx+4, z: cz-4..cz+4, y: baseY-1..baseY+4)
+        // 搭建 9x5x9 超净间壳体（x: cx-4..cx+4, z: cz-4..cz+4, y: baseY-1..baseY+4）
         ItemStack plascrete = ItemList.Block_Plascrete.get(1);
         Block filterBlock = gregtech.api.GregTechAPI.sBlockCasings3;
         int filterMeta = 11;
 
         for (int dx = -4; dx <= 4; dx++) {
             for (int dz = -4; dz <= 4; dz++) {
-                // Floor at y = baseY - 1: solid Plascrete
+                // 地板层 y = baseY - 1：铺满实心塑料混凝土
                 placeSimpleBlock(ws, cx + dx, baseY - 1, cz + dz, plascrete);
-                // Ceiling at y = baseY + 4: border Plascrete, interior Filter Machine Casings (except controller at 0,0)
+                // 天花板层 y = baseY + 4：外圈边框为塑料混凝土，内部为过滤器机壳（中心 0,0 控制器位置除外）
                 if (dx == 0 && dz == 0) continue;
                 boolean border = Math.abs(dx) == 4 || Math.abs(dz) == 4;
                 if (border) {
@@ -369,7 +368,7 @@ public final class GtE2EScenario {
                 }
             }
         }
-        // Walls at y = baseY..baseY + 3
+        // 四周墙体 y = baseY..baseY + 3
         for (int dy = 0; dy <= 3; dy++) {
             for (int d = -4; d <= 4; d++) {
                 placeSimpleBlock(ws, cx - 4, baseY + dy, cz + d, plascrete);
@@ -379,7 +378,7 @@ public final class GtE2EScenario {
             }
         }
 
-        // Canonical GTNH Cleanroom entrance in West wall (cx - 4, baseY..baseY+1, cz): ExtraUtils Ethereal Glass (valid in Cleanroom allowedBlocks & passable by players!)
+        // 西墙标准 GTNH 超净间出入口 (cx - 4, baseY..baseY+1, cz)：使用 ExtraUtils 虚灵玻璃（属于超净间合法方块且玩家可直接穿过！）
         Block etherealGlass = (Block) Block.blockRegistry.getObject("ExtraUtilities:etherealglass");
         if (etherealGlass != null) {
             ws.setBlock(cx - 4, baseY, cz, etherealGlass, 0, 3);
@@ -391,12 +390,12 @@ public final class GtE2EScenario {
             ItemDoor.placeDoorBlock(ws, cx - 4, baseY, cz, 0, ic2Door != null ? ic2Door : Blocks.wooden_door);
         }
 
-        // Cleanroom HV Energy Hatch & Maintenance Hatch in North wall
+        // 北墙安装超净间 HV 能源仓与维护仓
         BlockPos3 crEnergy = new BlockPos3(cx, baseY, cz - 4);
         if (placeGtMachine(ws, owner, crEnergy, ItemList.Hatch_Energy_HV.get(1))) powered.add(crEnergy);
         placeRepairedMaintenanceHatch(ws, owner, new BlockPos3(cx + 1, baseY, cz - 4));
 
-        // Cleanroom-dependent HV machines inside the Cleanroom (2x Cutter & 2x Assembler for parallel Cleanroom production!)
+        // 在超净间内部放置依赖超净环境的 HV 机器（2 台切割机 + 2 台组装机以支持并行超净生产！）
         ItemList[] cleanEast = {
                 ItemList.Machine_HV_CircuitAssembler,
                 ItemList.Machine_HV_LaserEngraver,
@@ -423,7 +422,7 @@ public final class GtE2EScenario {
         return ctrlPos;
     }
 
-    /** Places Tinkers' Construct Crafting Station (falls back to Vanilla Crafting Table only if TConstruct absent). */
+    /** 放置匠魂合成站（仅在未安装匠魂时回退到原版工作台）。 */
     static void placeTinkersCraftingStation(WorldServer ws, int x, int y, int z) {
         try {
             Class<?> tt = Class.forName("tconstruct.tools.TinkerTools");
@@ -455,7 +454,7 @@ public final class GtE2EScenario {
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.ingot, Materials.Antimony, 32));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.ingot, Materials.Gold, 32));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.ingot, Materials.Silver, 32));
-        // Raw Aluminium Dust (must be smelted in EBF!) & Silicon Dust (must be smelted into Boule in EBF!)
+        // 原始铝粉（必须送进高炉烧炼！）与硅粉（必须送进高炉烧制成单晶硅锭！）
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.dust, Materials.Aluminium, 64));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.dust, Materials.Aluminium, 64));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.dust, Materials.Silicon, 64));
@@ -495,11 +494,11 @@ public final class GtE2EScenario {
         slot = put(chest, slot, new ItemStack(Items.reeds, 64));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.dust, Materials.RubberRaw, 64));
         slot = put(chest, slot, new ItemStack(Items.glowstone_dust, 32));
-        slot = put(chest, slot, new ItemStack(Items.dye, 32, 4)); // Lapis Lazuli
+        slot = put(chest, slot, new ItemStack(Items.dye, 32, 4)); // 青金石
         slot = put(chest, slot, new ItemStack(Items.clay_ball, 32));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.dust, Materials.SiliconDioxide, 64));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.dust, Materials.Carbon, 64));
-        // Raw Sticky Resin from Rubber Trees (needed for Resistors / Glue; ZERO alloys or processed chemicals!)
+        // 来自橡胶树的天然粘性树脂（用于制造电阻与胶水；严禁放入任何预制合金或深加工化学品！）
         Item stickyResin = (Item) Item.itemRegistry.getObject("IC2:itemHarz");
         if (stickyResin != null) {
             slot = put(chest, slot, new ItemStack(stickyResin, 64, 0));
@@ -510,7 +509,7 @@ public final class GtE2EScenario {
     private static void populateExtraRawAndBufferChest(TileEntityChest chest) {
         if (chest == null) return;
         int slot = 0;
-        // Extra raw Salt Dust (needed to electrolyze Chlorine + Sodium for 32x Poly-Si Boule & Iron III Chloride)
+        // 额外补充天然盐粉（用于电解制备氯气 + 钠，供 32 倍多晶硅锭与三氯化铁合成使用）
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.dust, Materials.Salt, 64));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.dust, Materials.Salt, 64));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.dust, Materials.Salt, 64));
@@ -527,14 +526,14 @@ public final class GtE2EScenario {
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.ingot, Materials.Tin, 64));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.ingot, Materials.Tin, 64));
         slot = put(chest, slot, GTOreDictUnificator.get(OrePrefixes.ingot, Materials.Iron, 64));
-        // Leave remaining 12 slots empty as a buffer chest for StorageDepositAction!
+        // 预留最后 12 个空槽位作为 StorageDepositAction 的回存缓冲空间！
         chest.markDirty();
     }
 
     private static void populateRawLiquidsChest(TileEntityChest chest) {
         if (chest == null) return;
         int slot = 0;
-        // ONLY raw natural fluids: Water & Crude Oil (NO processed chemicals, NO Soldering Alloy, NO Polyethylene, NO Oxygen!)
+        // 仅提供天然原始流体：水与原油（严禁预置加工化学品、焊锡合金、聚乙烯或氧气！）
         slot = put(chest, slot, makeFilledUniversalCell(FluidRegistry.WATER, 1000, 64));
         slot = put(chest, slot, makeFilledUniversalCell(FluidRegistry.WATER, 1000, 64));
         slot = put(chest, slot, makeFilledUniversalCell(FluidRegistry.WATER, 1000, 64));
@@ -619,7 +618,7 @@ public final class GtE2EScenario {
         return true;
     }
 
-    /** Places an HV World Accelerator in TileEntity mode (mMode=1) flush in the floor/adjacent to accelerate slow test machines. */
+    /** 在地板内齐平或紧邻机器放置一台 TileEntity 模式（mMode=1）的 HV 世界加速器，用于加速慢速测试机器。 */
     private static void placeFloorHvAccelerator(WorldServer ws, EntityPlayer owner, BlockPos3 pos, List<BlockPos3> powered) {
         try {
             ItemStack acc = ItemList.AcceleratorHV.get(1);
@@ -631,7 +630,7 @@ public final class GtE2EScenario {
                     if (mte != null) {
                         java.lang.reflect.Field fMode = mte.getClass().getDeclaredField("mMode");
                         fMode.setAccessible(true);
-                        fMode.setByte(mte, (byte) 1); // TileEntity mode (accelerates adjacent GT machines!)
+                        fMode.setByte(mte, (byte) 1); // TileEntity 加速模式（加速相邻的 GT 机器！）
                     }
                 }
                 powered.add(pos);
@@ -658,9 +657,9 @@ public final class GtE2EScenario {
     }
 
     /**
-     * Re-discovers an existing workshop saved in a checkpoint world (for fast resume-mode debugging).
-     * Never spawns new items; only recovers chests, powered machines, multiblock controllers, cleanroom,
-     * and returns any items trapped inside mid-flight machines back to buffer chests so resumed jobs start clean.
+     * 重新扫描并接管检查点存档中已建好的车间（供快速断点续跑调试使用）。
+     * 绝不凭空生成新物品；仅恢复箱子、通电机器、多方块控制器与超净间注册，
+     * 并将中断时滞留在机器内部的物品归还至缓冲箱，确保续跑任务干净起步。
      */
     public static SetupResult rediscoverExistingWorkshop(WorldServer ws, int baseX, int baseY, int baseZ) {
         try {

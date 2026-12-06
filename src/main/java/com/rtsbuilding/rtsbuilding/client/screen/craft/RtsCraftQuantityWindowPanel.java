@@ -37,12 +37,10 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Window-layer version of the RTS craft quantity picker.
+ * RTS 合成数量选择器的浮动窗口层实现。
  *
- * <p>The panel owns only the recipe/count UI state and confirmed request. The
- * actual craft execution remains in {@link ClientRtsController}, so migrating
- * this popup into the RTS window layer does not change server-side crafting
- * semantics or linked-storage validation.
+ * <p>本面板仅持有配方/数量 UI 状态及已确认请求；实际的合成执行仍由 {@link ClientRtsController} 负责，
+ * 因此将该弹窗迁移至 RTS 浮动窗口层不会改变服务端合成语义或绑定存储校验逻辑。
  */
 public final class RtsCraftQuantityWindowPanel extends RtsWindowPanel {
     private static final UiControlState ENABLED_CONTROL = UiControlState.enabled();

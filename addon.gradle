@@ -3,7 +3,7 @@ test {
     javaLauncher = javaToolchains.launcherFor {
         languageVersion = JavaLanguageVersion.of(17)
     }
-    // Work around Windows ANSI @argfile decoding mismatch when project directory contains non-ASCII chars (e.g. D:\用户\...)
+    // 绕过项目路径包含非 ASCII 字符（如 D:\用户\...）时 Windows ANSI @argfile 解码不匹配的问题
     doFirst {
         def hasNonAscii = projectDir.absolutePath.chars().anyMatch { it > 127 }
         if (hasNonAscii) {

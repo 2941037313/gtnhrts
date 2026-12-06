@@ -302,7 +302,7 @@ public final class QuickBuildPanel extends RtsWindowPanel {
     protected void computeDefaultPosition() {
         int fullH = QuickBuildWindowLayout.windowHeight(isDestroyModeActive());
         this.windowHeight = Math.min(fullH, Math.max(100, getMaxWindowHeight()));
-        // Dock cleanly inside the center viewport top-left below TopBar (never overlapping NEI or bottom dock!)
+        // 干净停靠在中央视口左上角（TopBar 正下方，绝不遮挡两侧 NEI 或底部指令坞！）
         this.windowX = screen.centerLeftX() + 4;
         this.windowY = TOP_H + 4;
     }
@@ -531,7 +531,7 @@ public final class QuickBuildPanel extends RtsWindowPanel {
     }
 
     boolean canUseRangeDestroy() {
-        // Refactored A5: pure-client ghost projection area/chain removal is always unlocked!
+        // 重构 A5：纯客户端幽灵投影区域/连锁移除始终处于解锁可用状态！
         return true;
     }
 

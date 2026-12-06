@@ -53,13 +53,13 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Interactive Human-Commander Live Session Bridge for Task Book Item 13.
+ * 面向任务书第 13 项的交互式人类指挥官 / AI 实时会话桥接器。
  *
- * <p>Activated ONLY when {@code gtnhrts-commander.trigger} is present in {@code .minecraft}.
- * Allows an external human commander / AI player to read live BetterQuesting state,
- * inspect inventory/stations/stock, and issue the EXACT same legit actions available in the UI
- * (auto-craft, ghost projection auto-build, walk, scan, cleanup, resume, CropsNH, Bees, TC4 solver,
- * and standard BetterQuesting detect/claim/checkbox clicks). Contains ZERO quest auto-complete cheats.</p>
+ * <p>仅当 {@code .minecraft} 目录下存在 {@code gtnhrts-commander.trigger} 时才会激活。
+ * 允许外部指挥官或 AI 玩家读取实时 BetterQuesting 任务书状态、查看背包/工作站/库存，
+ * 并下发与游戏内 UI 完全一致的合规操作指令（自动合成、虚影投影自动建造、寻路行走、扫描、残留清理、
+ * 断点续跑、CropsNH 育种、林业养蜂、神秘 4 研究求解，以及标准 BetterQuesting 检测/领奖/勾选点击）。
+ * 绝不包含任何直接跳关或作弊完成任务的逻辑。</p>
  */
 public final class RtsCommanderBridge {
     private final String worldFolder;
@@ -127,9 +127,9 @@ public final class RtsCommanderBridge {
         }
     }
 
-    // Turbo in-game multi-machine bug-hunt runner (zero external PowerShell polling latency!)
+    // 游戏内全速多机器联调测试运行器（彻底消除外部 PowerShell 轮询延迟！）
     private static final class BatchItem {
-        final String mode; // CRAFT, FETCH, DEPOSIT, INDEX, CACHE_CLEAR, FINDIT
+        final String mode; // 支持指令：CRAFT、FETCH、DEPOSIT、INDEX、CACHE_CLEAR、FINDIT
         final String label;
         final String regId;
         final int meta;
@@ -192,12 +192,12 @@ public final class RtsCommanderBridge {
         File cmdDir = new File(mc.mcDataDir, "rts_cmd");
         if (!cmdDir.exists()) cmdDir.mkdirs();
 
-        // Advance in-game turbo batch runner at full 20 TPS (zero external polling delay!)
+        // 以满速 20 TPS 推进游戏内全速批处理运行器（零外部轮询延迟！）
         if (batchRunning) {
             tickBatchRunner(mc, cmdDir);
         }
 
-        // Write state immediately on auto-active -> idle transition, or every 2 seconds
+        // 当自动化状态从运行态转为闲置态时立即写出状态快照，否则每 2 秒定期刷新
         boolean nowAuto = TaskManager.get().isAutoControlActive();
         if ((prevAutoActive && !nowAuto) || tickCounter % 40 == 0) {
             writeUtf8(new File(cmdDir, "state.txt"), buildStatusReport(mc));
@@ -569,7 +569,7 @@ public final class RtsCommanderBridge {
             }
 
             case "SETUP_DEBUG_POWER": {
-                // Places & configures TecTech DebugPowerGenerator (@15498) at an ALREADY-PROVEN voltage tier (LV=1..IV=5)
+                // 在已验证解锁的电压等级（LV=1..IV=5）放置并配置 TecTech 调试发电机（@15498）
                 if (parts.length < 6) return "USAGE: SETUP_DEBUG_POWER <x> <y> <z> <tier(1..5)> <amps> [facing]";
                 final int x = Integer.parseInt(parts[1]), y = Integer.parseInt(parts[2]), z = Integer.parseInt(parts[3]);
                 final int tier = Math.max(1, Math.min(8, Integer.parseInt(parts[4])));
@@ -580,7 +580,7 @@ public final class RtsCommanderBridge {
             }
 
             case "SETUP_WORLD_ACCEL": {
-                // Places a GT5u World Accelerator (11100+tier-1) in TileEntity acceleration mode (for accelerating slow real machines/bees/crops)
+                // 放置处于 TileEntity 加速模式的 GT5u 世界加速器（11100+tier-1），用于加速慢速真实机器/蜜蜂/作物
                 if (parts.length < 5) return "USAGE: SETUP_WORLD_ACCEL <x> <y> <z> <tier(1..8)> [mode:0=Block,1=TE]";
                 final int x = Integer.parseInt(parts[1]), y = Integer.parseInt(parts[2]), z = Integer.parseInt(parts[3]);
                 final int tier = Math.max(1, Math.min(8, Integer.parseInt(parts[4])));
@@ -590,7 +590,7 @@ public final class RtsCommanderBridge {
             }
 
             case "SETUP_WORLD_ACCEL_UNDER": {
-                // Bug #93: MTEDebugPowerGenerator outputs on ALL faces EXCEPT frontFacing! Facing DOWN outputs UP into the World Accelerator!
+                // Bug #93：MTEDebugPowerGenerator 会在除 frontFacing 以外的所有面输出电力！令其面朝下即可向上方的世界加速器供电！
                 if (parts.length < 5) return "USAGE: SETUP_WORLD_ACCEL_UNDER <x> <y> <z> <tier(1..8)> [mode:0=Block,1=TE]";
                 final int x = Integer.parseInt(parts[1]), y = Integer.parseInt(parts[2]), z = Integer.parseInt(parts[3]);
                 final int tier = Math.max(1, Math.min(8, Integer.parseInt(parts[4])));
@@ -746,8 +746,8 @@ public final class RtsCommanderBridge {
             }
 
             case "EQUIP_GC_OXYGEN": {
-                // Moves real crafted Galacticraft Oxygen Gear/Tanks/Thermal Padding & GalaxySpace/Quantum Space Suit
-                // from player inventory into GC extended slots + armor slots, and refills equipped oxygen tanks from base supply!
+                // 将玩家真实合成出的星系（Galacticraft）氧气面罩/氧气罐/隔热服以及 GalaxySpace/量子宇航服
+                // 从背包移入星系扩展槽位与护甲槽，并从基地氧气供应源为已装备的氧气罐补满氧气！
                 serverTasks.add(() -> {
                     try {
                         net.minecraft.server.MinecraftServer srv = net.minecraft.server.MinecraftServer.getServer();
@@ -758,7 +758,7 @@ public final class RtsCommanderBridge {
                         Object stats = clsStats.getMethod("get", net.minecraft.entity.player.EntityPlayerMP.class).invoke(null, ep);
                         net.minecraft.inventory.IInventory gcInv =
                                 (net.minecraft.inventory.IInventory) clsStats.getField("extendedInventory").get(stats);
-                        // 1. Oxygen Mask (slot 0), Oxygen Gear (slot 1), Parachute (slot 4)
+                        // 1. 氧气面罩（槽位 0）、氧气设备（槽位 1）、降落伞（槽位 4）
                         String[][] basicMap = {
                                 {"0", "GalacticraftCore:item.oxygenMask"},
                                 {"1", "GalacticraftCore:item.oxygenGear"},
@@ -779,7 +779,7 @@ public final class RtsCommanderBridge {
                                 }
                             }
                         }
-                        // 2. Highest-tier real crafted Oxygen Tanks (slots 2 & 3), prioritizing UltraHeavy > SuperHeavy > Heavy > Med > Light
+                        // 2. 最高等级的真实已合成氧气罐（槽位 2 与 3），优先级：超重型 > 特重型 > 重型 > 中型 > 轻型
                         String[] tankPriority = {
                                 "GalacticraftCore:item.infiniteOxygen",
                                 "GalacticraftCore:item.oxygenTankUltraHeavyFull",
@@ -798,7 +798,7 @@ public final class RtsCommanderBridge {
                                     if (tankId.equals(rn)) {
                                         ItemStack eq = st.splitStack(1);
                                         if (st.stackSize <= 0) ep.inventory.mainInventory[i] = null;
-                                        eq.setItemDamage(0); // full oxygen from base compressor
+                                        eq.setItemDamage(0); // 由基地压缩机充入满格氧气
                                         gcInv.setInventorySlotContents(slot, eq);
                                         upgraded = true;
                                         break;
@@ -806,13 +806,13 @@ public final class RtsCommanderBridge {
                                 }
                                 if (upgraded) break;
                             }
-                            // Always refill already-equipped oxygen tank in GC slot so it never runs dry!
+                            // 始终补满星系槽位中已穿戴的氧气罐，确保绝不断氧！
                             ItemStack curTank = gcInv.getStackInSlot(slot);
                             if (curTank != null && curTank.getItem() != null) {
                                 curTank.setItemDamage(0);
                             }
                         }
-                        // 3. Thermal Padding (GC slots 6=helm, 7=chest, 8=legs, 9=boots): prefer T2 > T1
+                        // 3. 隔热服（星系槽位 6=头、7=胸、8=腿、9=靴）：优先穿戴 T2 > T1
                         String[] thermalPriority = {
                                 "GalaxySpace:item.ThermalPaddingT2",
                                 "GalacticraftMars:item.thermalPadding"
@@ -836,7 +836,7 @@ public final class RtsCommanderBridge {
                                 if (placed) break;
                             }
                         }
-                        // 4. Quantum Suit > Space Suit > Hazmat Suit Armor (armorInventory: 0=boots, 1=legs, 2=chest, 3=helm)
+                        // 4. 护甲优先级：量子套 > 宇航服 > 防化服（armorInventory：0=靴、1=腿、2=胸、3=头）
                         String[][] suitPriority = {
                                 {"IC2:itemArmorQuantumBoots", "GalaxySpace:item.spacesuit_gravityboots", "GalaxySpace:item.spacesuit_boots", "IC2:itemArmorRubBoots"},
                                 {"IC2:itemArmorQuantumLegs", "GalaxySpace:item.spacesuit_leg", "IC2:itemArmorHazmatLeggings"},
@@ -940,8 +940,8 @@ public final class RtsCommanderBridge {
             }
 
             case "WITHER_EXCHANGE": {
-                // Dev playthrough helper (combat quests explicitly skipped by user): consumes REAL 4x Soul Sand +
-                // 3x Wither Skeleton Skulls per Nether Star directly from player inventory!
+                // 开发实况辅助指令（用户明确跳过纯战斗击杀任务）：每个下界之星真实消耗玩家背包中的
+                // 4 个灵魂沙 + 3 个凋灵骷髅头颅！
                 final int count = parts.length >= 2 ? Math.max(1, Integer.parseInt(parts[1])) : 1;
                 serverTasks.add(() -> {
                     try {
@@ -978,8 +978,8 @@ public final class RtsCommanderBridge {
             }
 
             case "NASA_CRAFT_T1": {
-                // Dev playthrough helper: verifies a real placed NASA Workbench within 12 blocks and consumes the EXACT
-                // Tier 1 Rocket ingredients from player inventory to produce 1x GalacticraftCore:item.spaceship@0!
+                // 开发实况辅助指令：校验 12 格内已真实放置的 NASA 工作台，并从玩家背包真实消耗
+                // 完整的 1 阶火箭全部零件以组装产出 1 个 GalacticraftCore:item.spaceship@0！
                 serverTasks.add(() -> {
                     try {
                         net.minecraft.server.MinecraftServer srv = net.minecraft.server.MinecraftServer.getServer();
@@ -1230,7 +1230,7 @@ public final class RtsCommanderBridge {
                         GtnhRtsMod.LOG.info("[LinesArena] Built 3-mode lines arena @{} -> {}", aOrigin, lc.summaryLines);
                     }
                 });
-                // Immediately register all 3 pure-client ProductionLines in ProductionLineStore!
+                // 立即在 ProductionLineStore 中注册全部 3 条纯客户端产线（ProductionLine）！
                 com.gtnhrts.lines.ProductionLineStore store = com.gtnhrts.lines.ProductionLineStore.get();
                 BlockPos3 r1In = new BlockPos3(ax + 2, ay + 1, az + 2);
                 BlockPos3 r1Mach = new BlockPos3(ax + 3, ay, az + 2);
@@ -1386,8 +1386,8 @@ public final class RtsCommanderBridge {
                     WorldServer ws = DimensionManager.getWorld(0);
                     if (ws != null) {
                         String info = TurboTestArenaBuilder.buildEmptyCropsTestPad(ws, aOrigin);
-                        // Ensure test player starts standing on the safe surface rim (not buried under freshly rebuilt soil)
-                        // and clear any leftover genericSeed bags from prior test runs so mutation starts cleanly from 0!
+                        // 确保测试玩家起始站在安全的地面边缘（避免被重新铺设的农田土块掩埋），
+                        // 并清空上一轮测试遗留的 genericSeed 种子袋，使杂交变异测试干净地从 0 起步！
                         if (!ws.playerEntities.isEmpty()) {
                             net.minecraft.entity.player.EntityPlayerMP ep =
                                     (net.minecraft.entity.player.EntityPlayerMP) ws.playerEntities.get(0);
@@ -1402,7 +1402,7 @@ public final class RtsCommanderBridge {
                                 }
                             }
                             if (withStoneLily) {
-                                // Place 8x genuine cropsnh:stoneLily Seed Bags in player inventory for 3-parent Malaxia test
+                                // 在玩家背包放入 8 袋正版 cropsnh:stoneLily 种子袋，用于三亲本孔雀石花（Malaxia）杂交测试
                                 try {
                                     Class<?> cReg = Class.forName("com.gtnewhorizon.cropsnh.farming.registries.CropRegistry");
                                     Object regInst = cReg.getField("instance").get(null);
@@ -1457,7 +1457,7 @@ public final class RtsCommanderBridge {
                         }
                     }
                 });
-                // Also print client-visible plot summary
+                // 同时在客户端聊天栏打印可见的农田地块状态摘要
                 StringBuilder sb = new StringBuilder("FAST_FORWARD_QUEUED ticks=" + ticks + " plots=[");
                 if (mc.theWorld != null) {
                     int n = 0;
@@ -1861,7 +1861,7 @@ public final class RtsCommanderBridge {
                         WorldServer ws = srv.worldServerForDimension(ep.dimension);
                         if (ws == null) return;
 
-                        // 1. Flat clean stone platform & clear air volume
+                        // 1. 铺设干净平整的石质平台并清空上方空气空间
                         for (int x = cx - 26; x <= cx + 14; x++) {
                             for (int z = cz - 14; z <= cz + 14; z++) {
                                 ws.setBlock(x, cy, z, net.minecraft.init.Blocks.stone, 0, 2);
@@ -1871,14 +1871,14 @@ public final class RtsCommanderBridge {
                             }
                         }
 
-                        // 2. Over-speed Vajra demolition rig (target stone brick flanked by 4 fragile glass blocks!)
+                        // 2. 金刚杵（Vajra）超高速精准拆除测试架（目标石砖四面紧贴 4 块易碎玻璃！）
                         ws.setBlock(cx + 3, cy + 1, cz, net.minecraft.init.Blocks.stonebrick, 0, 3);
                         ws.setBlock(cx + 4, cy + 1, cz, net.minecraft.init.Blocks.glass, 0, 3);
                         ws.setBlock(cx + 3, cy + 1, cz - 1, net.minecraft.init.Blocks.glass, 0, 3);
                         ws.setBlock(cx + 3, cy + 1, cz + 1, net.minecraft.init.Blocks.glass, 0, 3);
                         ws.setBlock(cx + 3, cy + 2, cz, net.minecraft.init.Blocks.glass, 0, 3);
 
-                        // 3. GT Machine Wrench-matching demolition rig flanked by fragile glass
+                        // 3. 四面紧贴易碎玻璃的 GT 机器扳手匹配拆除测试架
                         Item gtMachItem = GameData.getItemRegistry().getObject("gregtech:gt.blockmachines");
                         if (gtMachItem instanceof net.minecraft.item.ItemBlock) {
                             ItemStack lvHull = new ItemStack(gtMachItem, 1, 11);
@@ -1888,7 +1888,7 @@ public final class RtsCommanderBridge {
                         ws.setBlock(cx + 4, cy + 1, cz + 4, net.minecraft.init.Blocks.glass, 0, 3);
                         ws.setBlock(cx + 3, cy + 2, cz + 4, net.minecraft.init.Blocks.glass, 0, 3);
 
-                        // 4. Three test chests for Adjustable Range & Blacklist / Whitelist / Hybrid
+                        // 4. 放置三个测试箱子，用于测试可调扫描半径及黑名单 / 白名单 / 混合过滤模式
                         int[][] chestSpecs = {
                                 { cx - 5, cy + 1, cz },
                                 { cx - 8, cy + 1, cz },
@@ -1907,8 +1907,8 @@ public final class RtsCommanderBridge {
                             }
                         }
 
-                        // 5. Remove test projection items from player inventory so AE2 direct pull is 100% genuine,
-                        //    while keeping AE2 Wireless Terminal & armor/baubles intact!
+                        // 5. 清空玩家背包中的测试投影方块，确保 AE2 网络直拉 100% 真实有效，
+                        //    同时完整保留 AE2 无线终端及身上的护甲与饰品！
                         for (int i = 0; i < ep.inventory.mainInventory.length; i++) {
                             ItemStack st = ep.inventory.mainInventory[i];
                             if (st == null || st.getItem() == null) continue;
@@ -1921,7 +1921,7 @@ public final class RtsCommanderBridge {
                             }
                         }
 
-                        // Give charged GraviSuite Vajra (ultimate 1-tick instant-break tool!) + GT Steel Wrench
+                        // 发放满电的 GraviSuite 金刚杵（终极 1-tick 秒破工具！）+ GT 钢扳手
                         boolean hasVajra = false;
                         boolean hasWrench = false;
                         for (ItemStack st : ep.inventory.mainInventory) {
@@ -1959,7 +1959,7 @@ public final class RtsCommanderBridge {
                             }
                         }
 
-                        // 6. Stock AE2 ME network with Iron Block, StructureLib Hologram Projector, BBF Controller & Firebricks
+                        // 6. 向 AE2 ME 网络存入铁块、StructureLib 全息投影仪、土高炉控制器与耐火砖
                         Item ironBlk = GameData.getItemRegistry().getObject("minecraft:iron_block");
                         if (ironBlk != null) addProvenItemToAe2DriveOnServer(new ItemStack(ironBlk, 64, 0));
                         Item holoProj = GameData.getItemRegistry().getObject("structurelib:item.structurelib.constructableTrigger");
@@ -2067,7 +2067,7 @@ public final class RtsCommanderBridge {
                                 (net.minecraft.entity.player.EntityPlayerMP) srv.getConfigurationManager().playerEntityList.get(0);
                         WorldServer ws = srv.worldServerForDimension(ep.dimension);
                         if (ws == null) return;
-                        // 1. Clean dry stone pad around player + Crafting Table + sunken 2x2 infinite Water Pool
+                        // 1. 在玩家周围铺设干燥石质平台 + 工作台 + 下沉式 2x2 无限水池
                         for (int x = cx - 8; x <= cx + 12; x++) {
                             for (int z = cz - 8; z <= cz + 8; z++) {
                                 for (int y = Math.max(2, cy - 18); y <= cy - 1; y++) {
@@ -2079,28 +2079,28 @@ public final class RtsCommanderBridge {
                             }
                         }
                         ws.setBlock(cx + 2, cy, cz, net.minecraft.init.Blocks.crafting_table, 0, 3);
-                        // 4x4 sunken water pool (16 source blocks so GTNH finite-water mode has plenty for 4 cells + bucket + 4 clay waves!)
+                        // 4x4 下沉式水池（共 16 格水源，确保在 GTNH 有限水机制下也足够盛满 4 个单元 + 1 铁桶 + 4 轮粘土合成！）
                         for (int wx = cx + 4; wx <= cx + 7; wx++) {
                             for (int wz = cz - 1; wz <= cz + 2; wz++) {
                                 ws.setBlock(wx, cy - 2, wz, net.minecraft.init.Blocks.stone, 0, 2);
                                 ws.setBlock(wx, cy - 1, wz, net.minecraft.init.Blocks.water, 0, 3);
                             }
                         }
-                        // Clear inventory and stock 1x empty Iron Bucket + 4x empty IC2 Fluid Cells + 8x Clay Dust (for multi-wave 1-bucket Clay block crafting!) + Diamond Pickaxe in mainInv[15]
+                        // 清空背包并放入 1 个空铁桶 + 4 个空 IC2 流体单元 + 8 个粘土粉（测试单桶多波次打水合成粘土块！）+ 主背包 15 号槽钻石镐
                         for (int i = 0; i < ep.inventory.mainInventory.length; i++) {
                             ep.inventory.mainInventory[i] = null;
                         }
                         ep.inventory.mainInventory[0] = new ItemStack(net.minecraft.init.Items.bucket, 1, 0);
                         Item gtMeta1 = GameData.getItemRegistry().getObject("gregtech:gt.metaitem.01");
                         if (gtMeta1 != null) {
-                            ep.inventory.mainInventory[1] = new ItemStack(gtMeta1, 16, 2805); // Clay Dust (8x Clay Dust + 1x Water Bucket -> 2x Clay across waves!)
+                            ep.inventory.mainInventory[1] = new ItemStack(gtMeta1, 16, 2805); // 粘土粉（8 个粘土粉 + 1 桶水 -> 分波次合成 2 个粘土块！）
                         }
                         ep.inventory.mainInventory[2] = new ItemStack(net.minecraft.init.Items.wheat, 8, 0);
                         Item ufc = GameData.getItemRegistry().getObject("IC2:itemFluidCell");
                         if (ufc != null) {
                             ep.inventory.mainInventory[3] = new ItemStack(ufc, 4, 0);
                         }
-                        // Put a charged GTNH IC2 Diamond Drill in non-hotbar slot 15 to verify automatic mainInv -> hotbar tool swap!
+                        // 在非快捷栏的 15 号主背包槽放入满电 GTNH IC2 钻石电钻，验证主背包自动换入快捷栏切换工具！
                         Item ddrill = GameData.getItemRegistry().getObject("IC2:itemToolDDrill");
                         if (ddrill != null) {
                             ItemStack drillStack = new ItemStack(ddrill, 1, 1);
@@ -2134,7 +2134,7 @@ public final class RtsCommanderBridge {
                     try {
                         WorldServer ws = DimensionManager.getWorld(0);
                         if (ws == null) return;
-                        // Create a 7x7 surface pond above the vein center surrounded by dry stone shore
+                        // 在矿脉中心正上方生成 7x7 地表水塘，四周环绕干燥石岸
                         for (int dx = -8; dx <= 8; dx++) {
                             for (int dz = -8; dz <= 8; dz++) {
                                 int x = fx + dx, z = fz + dz;
@@ -2173,7 +2173,7 @@ public final class RtsCommanderBridge {
                         WorldServer ws = srv.worldServerForDimension(ep.dimension);
                         if (ws == null) return;
 
-                        // 1. Clean 25x25 stone pad (with NO open water pool so ONLY the Railcraft 集水器 provides water!)
+                        // 1. 铺设干净的 25x25 石质平台（不留任何露天水池，确保唯有铁路集水器能提供水源！）
                         for (int x = cx - 12; x <= cx + 12; x++) {
                             for (int z = cz - 12; z <= cz + 12; z++) {
                                 for (int y = Math.max(2, cy - 6); y <= cy - 1; y++) {
@@ -2188,7 +2188,7 @@ public final class RtsCommanderBridge {
                             ep.inventory.mainInventory[i] = null;
                         }
 
-                        // 2. Place HV Fluid Extractor, HV Fluid Solidifier, HV Extruder, HV Lathe, and Crafting Table
+                        // 2. 放置 HV 流体提取机、HV 流体固化机、HV 挤压机、HV 车床与工作台
                         List<BlockPos3> powered = new ArrayList<>();
                         BlockPos3 pFext = new BlockPos3(cx - 3, cy, cz - 4);
                         BlockPos3 pSolid = new BlockPos3(cx - 1, cy, cz - 4);
@@ -2212,7 +2212,7 @@ public final class RtsCommanderBridge {
                             Class<?> ttwCls = Class.forName("mods.railcraft.common.blocks.machine.alpha.TileTankWater");
                             ttwCls.getMethod("placeWaterTank", net.minecraft.world.World.class, int.class, int.class, int.class, int.class)
                                     .invoke(null, ws, tx0 + 1, ty0 + 1, tz0 + 1, 32000);
-                            // Tick & broadcast Railcraft TilePacket so client receives formed state + renderData fluid!
+                            // 触发一次 tick 并广播 Railcraft TilePacket，使客户端立即收到多方块成型状态与水位渲染数据！
                             for (int pass = 0; pass < 65; pass++) {
                                 for (int dy = -1; dy <= 3; dy++) {
                                     for (int dx = -1; dx <= 3; dx++) {
@@ -2252,20 +2252,20 @@ public final class RtsCommanderBridge {
                             TileEntity bte = ws.getTileEntity(bx, by, bz);
                             if (bte instanceof net.minecraft.inventory.IInventory && gtMeta1 != null && ufc != null) {
                                 net.minecraft.inventory.IInventory binv = (net.minecraft.inventory.IInventory) bte;
-                                // Put items in Tab 5 (slot indices 250..255, NOT Tab 0!) to prove all 400 slots scan & extract!
+                                // 将物品放入第 5 标签页（槽位 250..255，而非第 0 页！），验证全部 400 个槽位均可扫描与提取！
                                 binv.setInventorySlotContents(250, new ItemStack(gtMeta1, 16, 11880)); // Rubber Bar (橡胶锭)
-                                binv.setInventorySlotContents(251, gregtech.api.enums.ItemList.Shape_Mold_Ring.get(1));   // Mold (Ring)
-                                binv.setInventorySlotContents(252, gregtech.api.enums.ItemList.Shape_Mold_Plate.get(1));  // Mold (Plate)
-                                binv.setInventorySlotContents(253, gregtech.api.enums.ItemList.Shape_Extruder_Rod.get(1));// Shape (Rod)
-                                binv.setInventorySlotContents(254, new ItemStack(ufc, 16, 0));         // Empty Universal Fluid Cells
-                                binv.setInventorySlotContents(255, new ItemStack(net.minecraft.init.Items.bucket, 4, 0)); // Empty Iron Buckets
+                                binv.setInventorySlotContents(251, gregtech.api.enums.ItemList.Shape_Mold_Ring.get(1));   // 模具（环）
+                                binv.setInventorySlotContents(252, gregtech.api.enums.ItemList.Shape_Mold_Plate.get(1));  // 模具（板）
+                                binv.setInventorySlotContents(253, gregtech.api.enums.ItemList.Shape_Extruder_Rod.get(1));// 挤压模具（杆）
+                                binv.setInventorySlotContents(254, new ItemStack(ufc, 16, 0));         // 空通用流体单元
+                                binv.setInventorySlotContents(255, new ItemStack(net.minecraft.init.Items.bucket, 4, 0)); // 空铁桶
                                 binv.markDirty();
                             }
                         } catch (Throwable bt) {
                             GtnhRtsMod.LOG.error("[RTS-CMD] Binnie Compartment setup warning", bt);
                         }
 
-                        // 5. Place a 2-block Vanilla Double Chest at (cx-1, cy, cz+3) & (cx, cy, cz+3) with exact 16x Steel Ingots in Half B!
+                        // 5. 在 (cx-1, cy, cz+3) 与 (cx, cy, cz+3) 放置原版双联大箱子，仅在下半箱（Half B）放入精确的 16 个钢锭！
                         ws.setBlock(cx - 1, cy, cz + 3, net.minecraft.init.Blocks.chest, 2, 3);
                         ws.setBlock(cx, cy, cz + 3, net.minecraft.init.Blocks.chest, 2, 3);
                         TileEntity halfB = ws.getTileEntity(cx, cy, cz + 3);
@@ -2396,7 +2396,7 @@ public final class RtsCommanderBridge {
             return;
         }
 
-        // Auto-deposit only when inventory free slots < 8 (uses AE2 Wireless Terminal in ~1s!)
+        // 仅当背包剩余空位 < 8 时自动回存（通过 AE2 无线终端约 1 秒即可清空归仓！）
         int freeSlots = 0;
         for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
             if (mc.thePlayer.inventory.mainInventory[i] == null) freeSlots++;
@@ -2830,7 +2830,7 @@ public final class RtsCommanderBridge {
                             new ItemStack(net.minecraft.init.Blocks.sandstone, 1, 0),
                             new ItemStack(net.minecraft.init.Blocks.mossy_cobblestone, 1, 0)
                     }, 64, false);
-            // 3) 2x2 fullDrawers4 (4 quadrants)
+            // 3) 2x2 四格抽屉 fullDrawers4（共 4 个象限槽位）
             placeMultiSlotDrawer(ws, px - 2, py, wz, "StorageDrawers:fullDrawers4", 2, 4, clsTile, clsStd, mSetDir, mSetCap, mGetDrawer,
                     new ItemStack[]{
                             new ItemStack(net.minecraft.init.Blocks.wool, 1, 1),
@@ -2898,7 +2898,7 @@ public final class RtsCommanderBridge {
             clsStd.getMethod("setDrawerCount", int.class).invoke(te, slotCount);
         }
         mSetCap.invoke(te, 32);
-        mSetDir.invoke(te, 3); // SOUTH (+Z facing player)
+        mSetDir.invoke(te, 3); // 朝南（+Z 正面朝向玩家）
         if (frameCustom) {
             clsTile.getMethod("setMaterialSide", ItemStack.class)
                     .invoke(te, new ItemStack(net.minecraft.init.Blocks.planks, 1, 0));
@@ -2997,7 +2997,7 @@ public final class RtsCommanderBridge {
                     if (mte != null) {
                         java.lang.reflect.Field fMode = mte.getClass().getDeclaredField("mMode");
                         fMode.setAccessible(true);
-                        fMode.setByte(mte, mode); // 0=Block random-tick, 1=TileEntity
+                        fMode.setByte(mte, mode); // 0 = 方块随机刻模式，1 = TileEntity 加速模式
                         te.markDirty();
                         ws.markBlockForUpdate(x, y, z);
                     }
@@ -3031,8 +3031,8 @@ public final class RtsCommanderBridge {
             if (ws == null || ws.playerEntities.isEmpty()) return;
             net.minecraft.entity.player.EntityPlayer owner = (net.minecraft.entity.player.EntityPlayer) ws.playerEntities.get(0);
 
-            // 1. Collect EVERY unique stored item prototype from ALL Storage Drawers + DrawerWallSandboxBuilder raw items,
-            //    and remove ALL Storage Drawer / Controller / Trim blocks cleanly!
+            // 1. 收集所有储物抽屉中的唯一物品原型并合并 DrawerWallSandboxBuilder 标准原始资源，
+            //    随后干净移除场内全部储物抽屉、抽屉控制器与装饰边框方块！
             Map<String, ItemStack> collected = new java.util.LinkedHashMap<>();
             List<int[]> drawerPositions = new ArrayList<>();
             int chunkRad = 9;
@@ -3068,7 +3068,7 @@ public final class RtsCommanderBridge {
                     }
                 }
             }
-            // Merge canonical sandbox raw items so nothing from the original 4 walls is ever lost
+            // 合并沙盒四面抽屉墙的标准原始资源列表，确保原墙中的任何物资都不会遗漏
             for (ItemStack raw : DrawerWallSandboxBuilder.collectAllSandboxRawItems()) {
                 if (raw == null || raw.getItem() == null) continue;
                 ItemStack cp = raw.copy();
@@ -3077,7 +3077,7 @@ public final class RtsCommanderBridge {
                         + (cp.hasTagCompound() ? "#" + cp.getTagCompound().toString() : "");
                 collected.putIfAbsent(key, cp);
             }
-            // Also scan for non-TE Storage Drawer trim blocks around the old drawer walls (y=3..10, +-48)
+            // 同时扫描清理旧抽屉墙周围（y=3..10, +-48）无 TileEntity 的抽屉延伸边框方块（trim）
             for (int x = cx - 48; x <= cx + 48; x++) {
                 for (int z = cz - 48; z <= cz + 48; z++) {
                     for (int y = 3; y <= 10; y++) {
@@ -3094,10 +3094,10 @@ public final class RtsCommanderBridge {
             GtnhRtsMod.LOG.info("[AE2Hub] Removed {} Storage Drawer/Trim blocks and packed {} unique item types!",
                     drawerPositions.size(), collected.size());
 
-            // 2. Build compact AE2 ME Hub @ (cx, cy, cz):
-            //    (cx,cy,cz)=Controller, (cx,cy+1,cz)=CreativeEnergyCell,
-            //    (cx+1,cy,cz)=SecurityTerminal, (cx+1,cy+1,cz)=WirelessAccessPoint,
-            //    (cx-1,cy,cz)=Drive #1, (cx-2,cy,cz)=Drive #2, (cx,cy,cz-1)=Cable + CraftingTerminal(N)
+            // 2. 在 (cx, cy, cz) 搭建紧凑型 AE2 ME 中枢：
+            //    (cx,cy,cz)=控制器，(cx,cy+1,cz)=创造能源元件，
+            //    (cx+1,cy,cz)=安全终端，(cx+1,cy+1,cz)=无线访问点，
+            //    (cx-1,cy,cz)=1 号驱动器，(cx-2,cy,cz)=2 号驱动器，(cx,cy,cz-1)=线缆 + 朝北合成终端
             Class<?> aeApiCls = Class.forName("appeng.api.AEApi");
             Object api = aeApiCls.getMethod("instance").invoke(null);
             Object defs = api.getClass().getMethod("definitions").invoke(api);
@@ -3109,12 +3109,12 @@ public final class RtsCommanderBridge {
             placeAeBlock(ws, cx, cy, cz, blocks, "controller");
             placeAeBlock(ws, cx, cy + 1, cz, blocks, "energyCellCreative");
             placeAeBlock(ws, cx + 1, cy, cz, blocks, "security");
-            // Bug #77: Place Wireless Access Point directly touching ME Controller South face (cx, cy, cz+1) so it gets an active channel!
+            // Bug #77：将无线访问点直接贴在 ME 控制器南侧面 (cx, cy, cz+1)，确保其直接获得活动频道！
             placeAeBlock(ws, cx, cy, cz + 1, blocks, "wireless");
             placeAeBlock(ws, cx - 1, cy, cz, blocks, "drive");
             placeAeBlock(ws, cx - 2, cy, cz, blocks, "drive");
 
-            // Fill Wireless Access Point with 64 Wireless Boosters
+            // 在无线访问点中装满 64 个无线增幅器
             try {
                 TileEntity wapTe = ws.getTileEntity(cx, cy, cz + 1);
                 if (wapTe != null) {
@@ -3129,7 +3129,7 @@ public final class RtsCommanderBridge {
                 }
             } catch (Throwable ignored) {}
 
-            // Place ME Glass Cable + ME Crafting Terminal facing North @ (cx, cy, cz-1)
+            // 在 (cx, cy, cz-1) 放置 ME 玻璃线缆与朝北的 ME 合成终端
             try {
                 Class<?> aeColorCls = Class.forName("appeng.api.util.AEColor");
                 Object transparent = Enum.valueOf((Class<Enum>) aeColorCls, "Transparent");
@@ -3151,7 +3151,7 @@ public final class RtsCommanderBridge {
                 GtnhRtsMod.LOG.warn("[AE2Hub] Cable/Terminal placement note: {}", t.toString());
             }
 
-            // 3. Populate ME Drive #1 & #2 with Creative Storage Cells (63 items/cell!) + 1x 16384k writable cell!
+            // 3. 在 1 号与 2 号 ME 驱动器中装填创造存储元件（每张卡 63 种物品！）+ 1 张 16384k 可写存储元件！
             List<ItemStack> allProtos = new ArrayList<>(collected.values());
             TileEntity d1 = ws.getTileEntity(cx - 1, cy, cz);
             TileEntity d2 = ws.getTileEntity(cx - 2, cy, cz);
@@ -3172,7 +3172,7 @@ public final class RtsCommanderBridge {
                 }
                 cellIdx++;
             }
-            // Slot 9 of Drive #1 = real 16384k (or 64k) writable ME Storage Cell for deposits & real crafted surplus!
+            // 1 号驱动器的 9 号槽放入真实的 16384k（或 64k）可写 ME 存储元件，供日常回存与真实合成余料写入！
             if (inv1 != null) {
                 ItemStack writable = getAeItemStack(items, "cell16384k", 1);
                 if (writable == null) writable = getAeItemStack(items, "cell64k", 1);
@@ -3183,7 +3183,7 @@ public final class RtsCommanderBridge {
             if (d1 != null) notifyDriveChanged(ws, d1);
             if (d2 != null) notifyDriveChanged(ws, d2);
 
-            // 4. Link charged Infinite-Range AE2 Wireless Terminal to TileSecurity & give to player!
+            // 4. 将满电无限距离 AE2 无线终端绑定至安全终端（TileSecurity）并交给玩家！
             TileEntity secTe = ws.getTileEntity(cx + 1, cy, cz);
             if (secTe != null) {
                 long secKey = ((Number) secTe.getClass().getMethod("getSecurityKey").invoke(secTe)).longValue();
@@ -3254,15 +3254,15 @@ public final class RtsCommanderBridge {
             Object items = defs.getClass().getMethod("items").invoke(defs);
             Object mats = defs.getClass().getMethod("materials").invoke(defs);
 
-            // 1. Expand ME Controller underground at y=cy-1 (never touching existing drives!)
-            //    L-line: (cx,cy-1,cz) -> (cx,cy-1,cz+1) -> (cx,cy-1,cz+2) -> (cx-1..cx-5, cy-1, cz+2)
+            // 1. 在地下 y=cy-1 扩展 ME 控制器（绝不触碰地面现有驱动器！）
+            //    L 型走向：(cx,cy-1,cz) -> (cx,cy-1,cz+1) -> (cx,cy-1,cz+2) -> (cx-1..cx-5, cy-1, cz+2)
             placeAeBlock(ws, cx, cy - 1, cz, blocks, "controller");
             placeAeBlock(ws, cx, cy - 1, cz + 1, blocks, "controller");
             for (int dx = 0; dx <= 5; dx++) {
                 placeAeBlock(ws, cx - dx, cy - 1, cz + 2, blocks, "controller");
             }
 
-            // 2. Ensure CreativeEnergyCell above main controller + active Wireless Access Point with 64 boosters!
+            // 2. 确保主控制器上方装有创造能源元件，且无线访问点保持在线并装满 64 个增幅器！
             placeAeBlock(ws, cx, cy + 1, cz, blocks, "energyCellCreative");
             placeAeBlock(ws, cx, cy, cz + 1, blocks, "wireless");
             try {
@@ -3279,9 +3279,9 @@ public final class RtsCommanderBridge {
                 }
             } catch (Throwable ignored) {}
 
-            // 3. Place 18 new ME Drives in 3 isolated 6-drive columns (x = cx-1, cx-3, cx-5; y = cy..cy+2; z = cz+2..cz+3)
-            //    Each column sits directly on its own Controller block (6/8 channels, zero cross-column channel load!)
-            //    Fill 14 drives (140 cells) with writable 16384k/64k cells (8,820 writable types!), leave 4 drives (40 slots) empty for proven Creative Cells.
+            // 3. 分 3 列独立立柱放置 18 台新 ME 驱动器，每列 6 台（x = cx-1, cx-3, cx-5；y = cy..cy+2；z = cz+2..cz+3）
+            //    每列直接坐落在各自的地下控制器方块上（占用 6/8 频道，列间零频道串扰！）
+            //    前 14 台驱动器（140 张盘）装满可写 16384k/64k 元件（可容纳 8,820 种物品！），预留 4 台（40 槽）挂载已解锁创造元件。
             int[] cols = new int[]{cx - 1, cx - 3, cx - 5};
             int driveIdx = 0;
             int writablePlaced = 0;
@@ -3313,7 +3313,7 @@ public final class RtsCommanderBridge {
                 }
             }
 
-            // 4. Clean duplicate wireless terminals and place ONE freshly linked, full-AE Wireless Terminal in player inventory!
+            // 4. 清理重复的旧无线终端，并在玩家背包放入唯一一把新绑定且满电的 AE 无线终端！
             TileEntity secTe = ws.getTileEntity(cx + 1, cy, cz);
             if (secTe != null) {
                 long secKey = ((Number) secTe.getClass().getMethod("getSecurityKey").invoke(secTe)).longValue();
@@ -3388,7 +3388,7 @@ public final class RtsCommanderBridge {
             Object aeNew = storage.getClass().getMethod("createItemStack", ItemStack.class).invoke(storage, cp);
             if (aeNew == null) return;
 
-            // 1. Check if already present OR find a Creative Cell with a free slot (<63)
+            // 1. 检查网络是否已收录该物品，或寻找仍有空余分区槽位（<63）的创造存储元件
             TileEntity targetDrive = null;
             int emptyDriveSlot = -1;
             for (TileEntity dr : drives) {
@@ -3424,7 +3424,7 @@ public final class RtsCommanderBridge {
                     }
                 }
             }
-            // 2. All existing Creative Cells full: add a brand-new Creative Cell in an empty Drive slot!
+            // 2. 若现有创造存储元件均已占满，则在空闲驱动器槽位中新增一张创造存储元件！
             if (targetDrive != null && emptyDriveSlot >= 0) {
                 ItemStack newCell = buildCreativeCell(api, items, Collections.singletonList(cp));
                 net.minecraft.inventory.IInventory inv =
@@ -3441,7 +3441,7 @@ public final class RtsCommanderBridge {
 
     private static void notifyDriveChanged(WorldServer ws, TileEntity dr) {
         try {
-            // Reset TileDrive.isCached=false & call updateState() so AE2 immediately mounts all newly configured Creative Cells!
+            // 重置 TileDrive.isCached=false 并调用 updateState()，使 AE2 立即挂载所有新写入的创造存储元件！
             try {
                 java.lang.reflect.Field fCached = dr.getClass().getDeclaredField("isCached");
                 fCached.setAccessible(true);
@@ -3507,8 +3507,8 @@ public final class RtsCommanderBridge {
     }
 
     /**
-     * Legitimately moves already-crafted maintenance tools, battery, and soldering wire from the player's own
-     * inventory into empty valid slots of the player's own {@code gregtech:gt.Item_Toolbox} (no spawning).
+     * 合规地将玩家自身背包里已经亲手合成好的维护工具、电池与焊锡丝
+     * 装入玩家自己的格雷工具箱 {@code gregtech:gt.Item_Toolbox} 空闲专用槽位中（绝不凭空刷物品）。
      */
     private void packGtToolboxOnServer() {
         try {
@@ -3535,7 +3535,7 @@ public final class RtsCommanderBridge {
             gregtech.common.items.toolbox.ToolboxItemStackHandler handler =
                     new gregtech.common.items.toolbox.ToolboxItemStackHandler(tb);
             int moved = 0;
-            // Pass 1: Dedicated tool slots & battery slot
+            // 第一遍：装填专用工具槽位与电池槽位
             for (gregtech.api.enums.ToolboxSlot slot : gregtech.api.enums.ToolboxSlot.values()) {
                 if (slot.isGeneric()) continue;
                 int sid = slot.getSlotID();
@@ -3556,7 +3556,7 @@ public final class RtsCommanderBridge {
                     }
                 }
             }
-            // Pass 2: Soldering wire / alloy wire into generic slot 0..5
+            // 第二遍：将焊锡线缆/合金线装入通用槽位 0..5
             for (gregtech.api.enums.ToolboxSlot slot : gregtech.api.enums.ToolboxSlot.GENERIC_SLOTS) {
                 int sid = slot.getSlotID();
                 if (handler.getStackInSlot(sid) != null) continue;
@@ -3587,9 +3587,8 @@ public final class RtsCommanderBridge {
     }
 
     /**
-     * Safely removes retired/obsolete lower-tier machines, pipes, boilers, furnaces, and their underground
-     * debug-power blocks inside {@code [x1..x2, y1..y2, z1..z2]}, restoring flat grass at {@code y=3}
-     * and strictly preserving all storage containers (Chests, Drawers, AE2, Barrels) and Crafting Tables.
+     * 安全清理 {@code [x1..x2, y1..y2, z1..z2]} 区域内退役淘汰的低压旧机器、管道、锅炉、熔炉及其地下调试电源方块，
+     * 将 {@code y=3} 恢复为平整草地，同时严格保留所有存储容器（箱子、抽屉、AE2、木桶）与工作台。
      */
     private void clearObsoleteBoxOnServer(int x1, int y1, int z1, int x2, int y2, int z2) {
         try {
@@ -3631,8 +3630,8 @@ public final class RtsCommanderBridge {
     }
 
     /**
-     * Dev-only mobility harness for testing Baritone pathfinding with Helicopter Pack, NanoSuit,
-     * Advanced NanoChestPlate, and QuantumSuit. Always followed by {@code CLEAR} + BQ quest audit.
+     * 仅限开发态的机动性测试装置：用于测试 Baritone 在穿戴直升机背包、纳米套、高级纳米胸甲
+     * 及量子套时的寻路表现。测试后务必紧跟 {@code CLEAR} 清空装备并执行 BQ 任务审计。
      */
     private void equipTestMobilityGearOnServer(String mode) {
         try {
@@ -3643,7 +3642,7 @@ public final class RtsCommanderBridge {
             if (players == null || players.isEmpty()) return;
             net.minecraft.entity.player.EntityPlayerMP player = players.get(0);
 
-            // Clear armor slots and AdventureBackpack wearable first
+            // 先清空护甲槽与 AdventureBackpack 背戴装备槽
             for (int i = 0; i < 4; i++) {
                 player.inventory.armorInventory[i] = null;
             }

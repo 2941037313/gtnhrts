@@ -4,7 +4,7 @@ import com.gtnhrts.thaumcraft.Tc4ResearchAutoController;
 import net.minecraft.client.Minecraft;
 
 /**
- * Complete UI API for Thaumcraft 4 Research Table auto-puzzle solving.
+ * Thaumcraft 4 研究台自动解谜的完整 UI API。
  */
 public final class Tc4UiApi {
     private static final Tc4UiApi INSTANCE = new Tc4UiApi();

@@ -16,17 +16,17 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Pure deterministic CropsNH Auto-Crossbreeding, Stat-Leveling &amp; Multi-Step Auto-Mutation Planner.
+ * 纯确定性的 CropsNH 自动杂交育种、三维属性升级与多步自动突变规划器。
  *
- * <p>Supports:
+ * <p>核心能力：
  * <ul>
- *   <li>Multi-step shortest-hop BFS over BOTH 2/3/4-parent Deterministic Mutations and {@code IMutationPool}s;</li>
- *   <li>Graph-colored parent placement (2-parent {@code x & 1} striping guarantees 100% cross-slot coverage on ANY grid;
- *       3/4-parent {@code +} hub assignment guarantees every active cross-slot sees all 3 or 4 distinct parents);</li>
- *   <li>Anti-weed breeding readiness gating (double cross-sticks are placed ONLY once adjacent parents can breed);</li>
- *   <li>Automatic parent clearing when advancing mutation stages and automatic weakest-parent replacement during stat leveling.</li>
+ *   <li>同时覆盖 2/3/4 亲本确定性突变与 {@code IMutationPool} 突变池的多步最短跳数 BFS 搜索；</li>
+ *   <li>图着色亲本排布（双亲 {@code x & 1} 条纹保证任意网格上 100% 的杂交位覆盖；
+ *       三亲/四亲 {@code +} 十字枢纽分配保证每个活跃杂交位同时邻接全部 3 或 4 种不同亲本）；</li>
+ *   <li>防杂草繁育就绪门控（仅当相邻亲本达到可杂交阶段后才插上双层杂交架）；</li>
+ *   <li>突变阶段推进时自动清理旧亲本，三维属性升级期间自动替换场上最弱亲本。</li>
  * </ul>
- * 100% decoupled from Minecraft runtime for rigorous headless JUnit testing.</p>
+ * 与 Minecraft 运行时 100% 解耦，支持严格的无头 JUnit 单元测试。</p>
  */
 public final class CropsNhPlanner {
     public enum Mode {
@@ -48,7 +48,7 @@ public final class CropsNhPlanner {
         WAIT_GROWTH
     }
 
-    /** A deterministic (2-, 3-, or 4-parent) or pool-based CropsNH mutation step. */
+    /** 单步确定性（2、3 或 4 亲本）或基于突变池的 CropsNH 突变步骤定义。 */
     public static final class CropMutationEdge {
         public final String outputCrop;
         public final List<String> parents;
@@ -84,7 +84,7 @@ public final class CropsNhPlanner {
         }
     }
 
-    /** CropsNH {@code IMutationPool}: crossing any 2 distinct members can mutate into any other member of the pool. */
+    /** CropsNH {@code IMutationPool} 突变池：池内任意 2 种不同成员杂交，均有机会突变为池内任意其他成员。 */
     public static final class MutationPoolDef {
         public final String poolName;
         public final List<String> members;
@@ -97,18 +97,18 @@ public final class CropsNhPlanner {
 
     public static final class CropPlotState {
         public final BlockPos3 pos;
-        public final String cropId; // null if empty crop sticks
+        public final String cropId; // 若为空作物架则为 null
         public final int growth;
         public final int gain;
         public final int resistance;
         public final boolean mature;
         public final boolean crossCrop;
         public final boolean weed;
-        /** True when this planted crop has reached CropsNH's crossing/breeding threshold (or is mature). */
+        /** 当已种植作物达到 CropsNH 杂交繁育生长阈值（或已成熟）时为 true。 */
         public final boolean canBreed;
-        /** Client-synced CropsNH fertilizer storage (0..100) on this Crop Stick TileEntity. */
+        /** 该作物架 TileEntity 上同步到客户端的 CropsNH 肥力储量（0..100）。 */
         public final int fertilizerStorage;
-        /** True when this crop has caught CropsNH disease (growth rate stalled to 0) and needs Plant Cure / reset. */
+        /** 当该植株感染 CropsNH 病害（生长速率归零）且需要喷洒植物治疗剂或拔除重置时为 true。 */
         public final boolean sick;
 
         public CropPlotState(BlockPos3 pos, String cropId, int growth, int gain, int resistance,
@@ -158,7 +158,7 @@ public final class CropsNhPlanner {
 
     private CropsNhPlanner() {}
 
-    /** Backwards-compatible deterministic-only mutation planner. */
+    /** 向后兼容的仅确定性突变规划入口。 */
     public static List<CropMutationEdge> planMutationChain(Set<String> ownedCrops,
                                                            String targetCrop,
                                                            List<CropMutationEdge> allMutations) {
@@ -166,13 +166,13 @@ public final class CropsNhPlanner {
     }
 
     /**
-     * Multi-step layered BFS over BOTH CropsNH deterministic mutations (2-, 3-, and 4-parent) AND
-     * {@link MutationPoolDef}s to find the shortest breeding sequence from {@code ownedCrops} to {@code targetCrop}.
+     * 在 CropsNH 确定性突变（2、3、4 亲本）与 {@link MutationPoolDef} 突变池上执行多步分层 BFS，
+     * 求解从已拥有作物 {@code ownedCrops} 到目标作物 {@code targetCrop} 的最短繁育序列。
      *
-     * <p>Namespace-agnostic: {@code "bonsaioak"} matches {@code "cropsnh:bonsaioak"}. Prefers deterministic
-     * mutations over pool mutations at equal depth because deterministic recipes have far higher success odds.</p>
+     * <p>忽略命名空间前缀差异：{@code "bonsaioak"} 可匹配 {@code "cropsnh:bonsaioak"}。
+     * 同等深度下优先选用确定性突变而非突变池随机抽取，因为确定性配方的成功概率远高于随机池。</p>
      */
-    /** Optional callback for choosing the optimal 2 parent crops inside a {@link MutationPoolDef} (avoiding deterministic collisions & maximizing soil/sub-soil sniping). */
+    /** 用于在 {@link MutationPoolDef} 突变池内挑选最优双亲组合的可选回调（规避确定性配方冲突并最大化土壤/底块狙击效果）。 */
     public interface PoolPairSelector {
         List<String> selectPair(String targetCrop,
                                 MutationPoolDef pool,
@@ -206,11 +206,11 @@ public final class CropsNhPlanner {
     }
 
     /**
-     * Multi-step layered BFS over deterministic &amp; pool mutations.
+     * 横跨确定性突变与突变池的多步分层 BFS 搜索。
      *
-     * <p>During BFS expansion, {@code cropGrowableFilter} (when provided) filters pool parent candidates in O(1)
-     * memoized time, while expensive {@code poolPairSelector} scoring (soil/sub-soil sniping) is deferred strictly
-     * to the final extracted ancestor chain (1..6 steps instead of 150+ unrelated pool members).</p>
+     * <p>在 BFS 扩展期间，{@code cropGrowableFilter}（若提供）以 O(1) 记忆化开销过滤掉缺少生长条件的池成员；
+     * 而开销较高的 {@code poolPairSelector} 环境狙击评分严格推迟到最终提取出的祖先链上执行
+     * （仅评估 1..6 步真实路径，而非 150+ 个无关突变池成员）。</p>
      */
     public static List<CropMutationEdge> planMutationChain(Set<String> ownedCrops,
                                                            String targetCrop,
@@ -232,7 +232,7 @@ public final class CropsNhPlanner {
         String targetNorm = normalizeId(targetCrop);
         if (ownedNorm.contains(targetNorm)) return Collections.emptyList();
 
-        // Layered BFS: each wave unlocks crops reachable in +1 breeding generation
+        // 分层 BFS：每一波扩展解锁多繁殖 1 代即可到达的新作物
         Set<String> known = new LinkedHashSet<>(ownedNorm);
         Map<String, CropMutationEdge> producedBy = new HashMap<>();
         Map<String, PoolDiscoveryContext> poolContexts = new HashMap<>();
@@ -241,7 +241,7 @@ public final class CropsNhPlanner {
         List<CropMutationEdge> detList = deterministicMutations != null ? deterministicMutations : Collections.emptyList();
         List<MutationPoolDef> poolList = mutationPools != null ? mutationPools : Collections.emptyList();
 
-        // Build deterministic 2-parent collision lookup so pool pairs NEVER accidentally trigger a deterministic recipe!
+        // 构建双亲确定性配方冲突查找表，防止突变池配对意外触发某个确定性突变配方！
         Set<String> detPairs = new HashSet<>();
         for (CropMutationEdge de : detList) {
             if (de != null && de.parents.size() == 2) {
@@ -258,7 +258,7 @@ public final class CropsNhPlanner {
             Map<String, CropMutationEdge> waveDiscovered = new LinkedHashMap<>();
             Map<String, PoolDiscoveryContext> wavePoolContexts = new HashMap<>();
 
-            // Pass 1 of this depth wave: deterministic mutations (strictly preferred over random pool rolls!)
+            // 当前深度波次第 1 轮：确定性突变（严格优先于随机突变池抽取！）
             for (CropMutationEdge edge : detList) {
                 if (edge == null || edge.outputCrop.isEmpty() || edge.parents.size() < 2) continue;
                 String outNorm = normalizeId(edge.outputCrop);
@@ -278,7 +278,7 @@ public final class CropsNhPlanner {
                 }
             }
 
-            // Pass 2 of this depth wave: mutation pools (any 2 distinct known growable pool members can roll any other member)
+            // 当前深度波次第 2 轮：突变池（池内任意 2 种已知且可种植的不同成员均可抽取池内其他成员）
             for (MutationPoolDef pool : poolList) {
                 if (pool == null || pool.members.size() < 3) continue;
                 List<String> knownMembers = new ArrayList<>();
@@ -301,7 +301,7 @@ public final class CropsNhPlanner {
                 }
                 if (knownMembers.size() < 2) continue;
 
-                // Default collision-free pair (prefer a pair NOT matching any deterministic 2-parent recipe!)
+                // 默认无冲突配对（优先选择不会撞上任何双亲确定性配方的组合！）
                 List<String> defaultPair = pickCollisionFreePair(knownMembers, detPairs);
                 PoolDiscoveryContext poolCtx = poolPairSelector != null
                         ? new PoolDiscoveryContext(pool, Collections.unmodifiableList(new ArrayList<>(knownMembers)))
@@ -374,7 +374,7 @@ public final class CropsNhPlanner {
             visiting.remove(cropNorm);
             return;
         }
-        // Refine optimal pool parent pair ONLY for pool edges actually on the path to targetCrop!
+        // 仅对最终通往 targetCrop 真实路径上的突变池边精化挑选最优双亲组合！
         if (edge.poolMutation && poolPairSelector != null) {
             PoolDiscoveryContext ctx = poolContexts.get(cropNorm);
             if (ctx != null) {
@@ -395,7 +395,7 @@ public final class CropsNhPlanner {
         out.add(edge);
     }
 
-    /** Namespace-agnostic CropsNH ID matcher (e.g. "cropsnh:wheat" matches both "cropsnh:wheat" and "wheat"). */
+    /** 忽略命名空间的 CropsNH 作物 ID 匹配器（例如 "cropsnh:wheat" 可同时匹配 "cropsnh:wheat" 与 "wheat"）。 */
     public static boolean cropIdMatches(String actualCropId, String targetCropId) {
         if (actualCropId == null || targetCropId == null || actualCropId.isEmpty() || targetCropId.isEmpty()) {
             return false;
@@ -410,12 +410,12 @@ public final class CropsNhPlanner {
         return (colon >= 0 && colon + 1 < s.length()) ? s.substring(colon + 1) : s;
     }
 
-    /** Scores a crop's stats for safe stat-leveling (penalizes Gr > maxSafeGrowth heavily to prevent weeds!). */
+    /** 为安全三维属性升级对植株属性打分（重罚 Gr > maxSafeGrowth 的危险高生长植株以防滋生杂草！）。 */
     public static int statScore(int growth, int gain, int resistance,
                                 int targetGrowth, int targetGain, int maxResistance) {
         int gScore = Math.min(growth, targetGrowth) * 4;
         if (growth > targetGrowth) {
-            gScore -= (growth - targetGrowth) * 80; // Avoid weed-spawning Growth >= 24!
+            gScore -= (growth - targetGrowth) * 80; // 严防会滋生杂草的危险高生长属性（Growth >= 24）！
         }
         int gaScore = Math.min(gain, targetGain) * 5;
         int rPenalty = Math.max(0, resistance - maxResistance) * 6;
@@ -423,16 +423,14 @@ public final class CropsNhPlanner {
     }
 
     /**
-     * Graph-colored parent slot role assignment guaranteeing cross-slot parent coverage:
+     * 图着色亲本位角色分配，保证杂交位拥有完整的邻接亲本覆盖：
      * <ul>
-     *   <li>1 parent {@code [A]}: every parent slot gets {@code A}.</li>
-     *   <li>2 parents {@code [A, B]}: parent slot at {@code (x, z)} gets {@code (x & 1) == 0 ? A : B}.
-     *       On ANY checkerboard grid (3x3, 5x5, 9x9, arbitrary rectangle), every cross-slot's horizontal
-     *       neighbors have opposite {@code x}-parity from its vertical neighbors, so 100% of cross-slots
-     *       see BOTH {@code A} AND {@code B}!</li>
-     *   <li>3 or 4 parents {@code [P0, P1, P2(, P3)]}: locates cross-slots with {@code >= N} orthogonal
-     *       plot neighbors ({@code +} breeding hubs) and assigns their cardinal neighbors strictly to
-     *       cover all {@code N} distinct parents simultaneously!</li>
+     *   <li>单亲 {@code [A]}：所有亲本位均分配 {@code A}。</li>
+     *   <li>双亲 {@code [A, B]}：位于 {@code (x, z)} 的亲本位按 {@code (x & 1) == 0 ? A : B} 分配。
+     *       在任意棋盘格网格（3x3、5x5、9x9 或任意矩形）上，每个杂交位的左右水平邻居与上下垂直邻居
+     *       必然具有相反的 {@code x} 奇偶性，从而保证 100% 的杂交位同时邻接 {@code A} 与 {@code B}！</li>
+     *   <li>三亲或四亲 {@code [P0, P1, P2(, P3)]}：定位拥有 {@code >= N} 个正交亲本邻居的杂交位（{@code +} 十字育种枢纽），
+     *       并将其正交四邻格严格分配为同时覆盖全部 {@code N} 种不同亲本！</li>
      * </ul>
      */
     public static Map<BlockPos3, String> assignParentRoles(List<BlockPos3> parentPositions,
@@ -457,7 +455,7 @@ public final class CropsNhPlanner {
             return roles;
         }
 
-        // 3-parent or 4-parent deterministic mutations: build "+" hubs around cross-slots having >= n parent neighbors!
+        // 三亲或四亲确定性突变：围绕拥有 >= n 个亲本邻居的杂交位构建「+」十字育种枢纽！
         Set<BlockPos3> parentSet = new HashSet<>(parentPositions);
         int[][] dirs = {{0, -1}, {0, 1}, {1, 0}, {-1, 0}}; // N, S, E, W
         if (crossPositions != null) {
@@ -469,7 +467,7 @@ public final class CropsNhPlanner {
                 }
                 if (adjParents.size() < n) continue;
 
-                // Determine which required parents are NOT yet satisfied by already-assigned neighbors of c
+                // 找出当前杂交位 c 周围已分配邻居中尚未覆盖到的必需亲本种类
                 Set<String> alreadyHere = new HashSet<>();
                 List<BlockPos3> unassigned = new ArrayList<>();
                 for (BlockPos3 nb : adjParents) {
@@ -493,7 +491,7 @@ public final class CropsNhPlanner {
                 }
             }
         }
-        // Fill any remaining unassigned parent slots deterministically so the entire farm stays productive
+        // 将剩余未分配的亲本位按确定性顺序填满，使整片农田保持高效运转
         int idx = 0;
         for (BlockPos3 p : parentPositions) {
             if (!roles.containsKey(p)) {
@@ -505,14 +503,14 @@ public final class CropsNhPlanner {
     }
 
     /**
-     * Computes the walkable air block Y above a dropped Seed Bag, snapping items resting on
-     * {@code 15/16}-tall Farmland ({@code y + 0.9375}) up to {@code y + 1} instead of solid Farmland {@code y}.
+     * 计算掉落种子袋上方的可行走空气格高度 Y：将落在 {@code 15/16} 格高耕地表面
+     * （{@code y + 0.9375}）上的掉落物向上对齐至 {@code y + 1}，而非陷进实心耕地 {@code y}。
      */
     public static int computeSeedDropStandY(double dropPosY) {
         return (int) Math.floor(dropPosY + 0.125D);
     }
 
-    /** Backwards-compatible 7-arg overload. */
+    /** 向后兼容的 7 参数重载。 */
     public static FarmAction computeNextAction(Mode mode,
                                                List<CropPlotState> plots,
                                                String targetCropId,
@@ -524,7 +522,7 @@ public final class CropsNhPlanner {
                 targetGrowth, targetGain, maxResistance, Integer.MIN_VALUE, false, null, -1, null, null, null);
     }
 
-    /** 8-arg overload with {@code playerFeet} proximity tie-breaking within the winning {@link ActionType} tier. */
+    /** 支持在最高优先级 {@link ActionType} 层级内按玩家脚部距离 {@code playerFeet} 就近择优的 8 参数重载。 */
     public static FarmAction computeNextAction(Mode mode,
                                                List<CropPlotState> plots,
                                                String targetCropId,
@@ -551,14 +549,12 @@ public final class CropsNhPlanner {
     }
 
     /**
-     * Decides the single highest-priority next action on a CropsNH farm plot grid.
+     * 在 CropsNH 农田地块网格上决策当前最高优先级的下一步单步动作。
      *
-     * @param bestHeldTargetStatScore best {@link #statScore} among matching Seed Bags currently in player inventory
-     *                                (or {@code Integer.MIN_VALUE} if none); triggers {@link ActionType#REPLACE_WEAKEST_PARENT}
-     * @param targetAlreadyOwnedInInv true when {@code targetCropId} is already present in player inventory in {@code AUTO_MUTATE}
-     * @param plantableSeedsAvailable optional set of crop IDs currently available to plant (inventory + storage);
-     *                                when non-null, empty parent slots whose seed is temporarily depleted (e.g. only 1
-     *                                newly-mutated intermediate seed planted so far!) are skipped so ready cross-slots breed!
+     * @param bestHeldTargetStatScore 玩家背包中当前持有的匹配种子袋最高 {@link #statScore}（若无则为 {@code Integer.MIN_VALUE}），用于触发 {@link ActionType#REPLACE_WEAKEST_PARENT}
+     * @param targetAlreadyOwnedInInv 在 {@code AUTO_MUTATE} 模式下，当玩家背包中已拥有 {@code targetCropId} 时为 true
+     * @param plantableSeedsAvailable 当前可种植（背包 + 仓储）的作物 ID 可选集合；非 null 时若某空亲本位所需种子暂时耗尽
+     *                                （例如刚突变出的中间产物目前仅种下了 1 株！），则跳过该空位以便已就绪的杂交位继续杂交扩繁！
      */
     public static FarmAction computeNextAction(Mode mode,
                                                List<CropPlotState> plots,
@@ -575,9 +571,8 @@ public final class CropsNhPlanner {
     }
 
     /**
-     * Full planner entrypoint with optional locked {@code fixedParentParity} ({@code 0} or {@code 1} from
-     * {@link CropsFarmBuilderPlanner.FarmLayout#parentParity}, or {@code -1} to auto-detect). Locking parity
-     * prevents checkerboard flip when multiple cross-slots sprout simultaneously!
+     * 支持可选锁定棋盘格奇偶性 {@code fixedParentParity}（取自 {@link CropsFarmBuilderPlanner.FarmLayout#parentParity}
+     * 的 {@code 0} 或 {@code 1}，传 {@code -1} 则自动检测）的完整规划入口。锁定奇偶性可防止多个杂交位同时发芽时发生棋盘格翻转！
      */
     public static FarmAction computeNextAction(Mode mode,
                                                List<CropPlotState> plots,
@@ -596,7 +591,7 @@ public final class CropsNhPlanner {
     }
 
     /**
-     * Backwards-compatible 13-arg entrypoint delegating with {@code playerFeet = null}.
+     * 向后兼容的 13 参数入口（默认以 {@code playerFeet = null} 委托调用）。
      */
     public static FarmAction computeNextAction(Mode mode,
                                                List<CropPlotState> plots,
@@ -617,9 +612,8 @@ public final class CropsNhPlanner {
     }
 
     /**
-     * Full planner entrypoint with locked {@code fixedParentParity}, optional immutable zone layout coordinates,
-     * and optional {@code playerFeet} tie-breaking (picking minimum {@code pos.distSq(playerFeet)} within the
-     * winning {@link ActionType} priority tier to eliminate cross-farm zig-zag sprints).
+     * 支持锁定 {@code fixedParentParity}、可选不可变区域布局坐标以及 {@code playerFeet} 就近距离决胜
+     * （在同一胜出 {@link ActionType} 优先级内挑选 {@code pos.distSq(playerFeet)} 最小的目标，消除跨农田折返跑）的完整规划入口。
      */
     public static FarmAction computeNextAction(Mode mode,
                                                List<CropPlotState> plots,
@@ -639,7 +633,7 @@ public final class CropsNhPlanner {
             return new FarmAction(ActionType.WAIT_GROWTH, null, "", "Idle");
         }
 
-        // Priority 1: ALWAYS eradicate weeds immediately before they destroy neighboring parent crops!
+        // 优先级 1：一旦发现杂草立即最优先铲除，防止其吞噬摧毁相邻的亲本作物！
         CropPlotState bestWeed = null;
         double bestWeedDistSq = Double.MAX_VALUE;
         for (CropPlotState p : plots) {
@@ -660,13 +654,13 @@ public final class CropsNhPlanner {
                     RtsI18n.zhEn("发现杂草，立即铲除 @", "Weed detected; removing immediately @") + bestWeed.pos);
         }
 
-        // Index plots by coordinate for O(1) orthogonal neighbor queries
+        // 按坐标建立地块索引，支持 O(1) 查询正交四邻格
         Map<BlockPos3, CropPlotState> byPos = new HashMap<>(plots.size() * 2);
         for (CropPlotState p : plots) {
             byPos.put(p.pos, p);
         }
 
-        // Use locked layout parity when operating inside a CropsFarmZone so cross-slot sprouts NEVER flip parity!
+        // 在 CropsFarmZone 内作业时使用锁定的布局奇偶性，确保杂交位发芽绝不会翻转亲本棋盘格！
         int parentParity = (fixedParentParity == 0 || fixedParentParity == 1)
                 ? fixedParentParity
                 : detectBestParentParity(plots, byPos, requiredParents);
@@ -700,7 +694,7 @@ public final class CropsNhPlanner {
                 targetCropId, requiredParents, targetAlreadyOwnedInInv, plantableSeedsAvailable, playerFeet);
     }
 
-    /** Public helper exposing the exact detected checkerboard parent parity for a plot list. */
+    /** 暴露给定地块列表所检测出的精确棋盘格亲本奇偶性的公共辅助方法。 */
     public static int detectParentParity(List<CropPlotState> plots, List<String> requiredParents) {
         if (plots == null || plots.isEmpty()) return 0;
         Map<BlockPos3, CropPlotState> byPos = new HashMap<>(plots.size() * 2);
@@ -762,7 +756,7 @@ public final class CropsNhPlanner {
             return pickNearestAction(wrongParents, playerFeet);
         }
 
-        // 1. Inspect cross-breeding offspring slots first (weed-safe & stat selection!)
+        // 1. 优先检查杂交子代位（兼顾防杂草安全与三维属性筛选！）
         List<FarmAction> dangerousClears = new ArrayList<>();
         List<FarmAction> harvestUpgrades = new ArrayList<>();
         List<FarmAction> lowStatClears = new ArrayList<>();
@@ -786,7 +780,7 @@ public final class CropsNhPlanner {
                         if (playerFeet == null) return act;
                         harvestUpgrades.add(act);
                     }
-                    continue; // Promising offspring still growing -> protect it!
+                    continue; // 有潜力的优质子代仍在生长中 -> 予以保护直至成熟！
                 } else {
                     FarmAction act = new FarmAction(ActionType.CLEAR_UNWANTED_CROP, c.pos, c.cropId,
                             RtsI18n.zhEn("淘汰低属性子代 (", "Culling lower-stat offspring (")
@@ -800,7 +794,7 @@ public final class CropsNhPlanner {
         if (!harvestUpgrades.isEmpty()) return pickNearestAction(harvestUpgrades, playerFeet);
         if (!lowStatClears.isEmpty()) return pickNearestAction(lowStatClears, playerFeet);
 
-        // 2. If any parent slot is empty and we have a seed available to plant, plant our best matching seed!
+        // 2. 若存在空亲本位且手头/库存有可播种的对应种子，则种下当前最优的匹配种子！
         boolean canPlantTarget = (plantableSeedsAvailable == null) || setContainsNorm(plantableSeedsAvailable, targetCropId);
         List<FarmAction> extraCrossOnParent = new ArrayList<>();
         List<FarmAction> plantParentActs = new ArrayList<>();
@@ -820,7 +814,7 @@ public final class CropsNhPlanner {
         if (!extraCrossOnParent.isEmpty()) return pickNearestAction(extraCrossOnParent, playerFeet);
         if (!plantParentActs.isEmpty()) return pickNearestAction(plantParentActs, playerFeet);
 
-        // 3. If player already carries a stronger seed bag in inventory than the weakest planted parent, replace it!
+        // 3. 若玩家背包中已持有比场上最弱亲本属性分更高的种子袋，则拔除最弱亲本并换种升级！
         if (emptyParentCount == 0 && weakestParentPos != null && bestHeldTargetStatScore > weakestParentScore) {
             return new FarmAction(ActionType.REPLACE_WEAKEST_PARENT, weakestParentPos, targetCropId,
                     RtsI18n.zhEn(
@@ -828,7 +822,7 @@ public final class CropsNhPlanner {
                             "Clearing weakest parent @" + weakestParentPos + " to plant upgraded seed from inventory"));
         }
 
-        // 4. Place double cross-sticks ONLY on cross slots that have >= 2 breedable/mature adjacent target parents!
+        // 4. 仅在至少拥有 >= 2 株可繁育/已成熟相邻目标亲本的杂交位上放置双层杂交架！
         List<FarmAction> crossStickActs = new ArrayList<>();
         for (CropPlotState c : crossSlots) {
             if (c.isEmpty() && !c.crossCrop) {
@@ -862,7 +856,7 @@ public final class CropsNhPlanner {
                     RtsI18n.zhEn("突变培育完成！已持有目标作物: ", "Mutation complete! Obtained target crop: ") + stepTarget);
         }
 
-        // 1a. ALWAYS prioritize harvesting any MATURE target mutation on cross slots first!
+        // 1a. 始终最优先收获杂交位上已经【成熟】的目标突变植株！
         List<FarmAction> matureTargets = new ArrayList<>();
         for (CropPlotState c : crossSlots) {
             if (!c.isEmpty() && cropIdMatches(c.cropId, stepTarget) && c.mature) {
@@ -875,7 +869,7 @@ public final class CropsNhPlanner {
             return pickNearestAction(matureTargets, playerFeet);
         }
 
-        // 1b. Clear non-target offspring on cross slots (while protecting growing immature targets!)
+        // 1b. 拔除杂交位上的非目标杂种（同时严格保护正在生长中的未成熟目标突变幼苗！）
         List<FarmAction> unwantedCross = new ArrayList<>();
         for (CropPlotState c : crossSlots) {
             if (!c.isEmpty() && !cropIdMatches(c.cropId, stepTarget)) {
@@ -887,10 +881,10 @@ public final class CropsNhPlanner {
             return pickNearestAction(unwantedCross, playerFeet);
         }
 
-        // 2. Assign exact graph-colored parent roles (2-parent x&1 striping, 3/4-parent '+' hub layout)
+        // 2. 分配精确的图着色亲本角色（双亲 x&1 条纹，三亲/四亲 '+' 十字枢纽布局）
         Map<BlockPos3, String> desiredRoles = assignParentRoles(parentPositions, crossPositions, requiredParents);
 
-        // Verify at least one cross-slot can physically cover all required parents for 3/4-parent mutations
+        // 校验对于三亲/四亲突变，至少存在一个杂交位在物理上能够同时邻接覆盖全部所需亲本
         Set<String> distinctReqNorm = new LinkedHashSet<>();
         if (requiredParents != null) {
             for (String rp : requiredParents) {
@@ -913,7 +907,7 @@ public final class CropsNhPlanner {
             }
         }
 
-        // 3. Ensure every parent slot matches its assigned parent role (clear old/wrong parents when advancing stages!)
+        // 3. 确保每个亲本位与所分配的亲本角色一致（推进突变阶段时自动清理旧阶段或错误的亲本！）
         if (!desiredRoles.isEmpty()) {
             List<FarmAction> clearWrongParents = new ArrayList<>();
             for (CropPlotState p : parentSlots) {
@@ -921,7 +915,7 @@ public final class CropsNhPlanner {
                 if (wantParent == null || wantParent.isEmpty()) continue;
                 boolean haveWantSeed = (plantableSeedsAvailable == null) || setContainsNorm(plantableSeedsAvailable, wantParent);
                 if (!p.isEmpty() && !cropIdMatches(p.cropId, wantParent)) {
-                    // Only clear an old parent if we actually have the replacement seed (or at least keep non-blocking)
+                    // 仅在确实拥有替换种子时才拔除旧亲本（或保持非阻塞继续推进其他就绪位）
                     if (haveWantSeed) {
                         clearWrongParents.add(new FarmAction(ActionType.CLEAR_WRONG_PARENT, p.pos, wantParent,
                                 RtsI18n.zhEn(
@@ -954,8 +948,8 @@ public final class CropsNhPlanner {
             }
         }
 
-        // 4. Anti-weed cross-stick placement: ONLY place double cross-sticks on cross-slots whose adjacent
-        //    breedable/mature parents actually cover ALL required distinct parents (or >= 2 for same-species)!
+        // 4. 防杂草双层杂交架放置：仅在相邻可繁育/成熟亲本已完整覆盖全部所需不同亲本
+        //    （同物种自交时要求 >= 2 株）的杂交位上放置双层作物架！
         List<FarmAction> placeCrossSticks = new ArrayList<>();
         for (CropPlotState c : crossSlots) {
             if (c.isEmpty() && !c.crossCrop) {
@@ -997,7 +991,7 @@ public final class CropsNhPlanner {
         if (evenPlanted != oddPlanted) {
             return (oddPlanted > evenPlanted) ? 1 : 0;
         }
-        // Fresh empty farm: for 3/4-parent mutations, pick whichever parity yields MORE cross-slots with >= 3/4 neighbors!
+        // 全新空农田：对于三亲/四亲突变，挑选能产生更多拥有 >= 3/4 个邻居杂交位的那种奇偶性！
         int reqCount = (requiredParents != null) ? requiredParents.size() : 2;
         int scoreEvenParents = scoreCrossHubsForParentParity(plots, byPos, 0, Math.max(2, reqCount));
         int scoreOddParents = scoreCrossHubsForParentParity(plots, byPos, 1, Math.max(2, reqCount));
@@ -1011,7 +1005,7 @@ public final class CropsNhPlanner {
         int[][] dirs = {{0, -1}, {0, 1}, {1, 0}, {-1, 0}};
         int hubs = 0;
         for (CropPlotState p : plots) {
-            if (((p.pos.x + p.pos.z) & 1) == parentParity) continue; // only score cross-slots
+            if (((p.pos.x + p.pos.z) & 1) == parentParity) continue; // 仅统计杂交位的覆盖得分
             int adj = 0;
             for (int[] d : dirs) {
                 if (byPos.containsKey(new BlockPos3(p.pos.x + d[0], p.pos.y, p.pos.z + d[1]))) adj++;
@@ -1062,7 +1056,7 @@ public final class CropsNhPlanner {
         if (requiredParents == null || requiredParents.isEmpty()) {
             return totalBreedable >= 2;
         }
-        // Count multiplicity needed for each parent (handles both A+B and A+A self-mutations!)
+        // 统计每种亲本所需的重复株数（同时兼容 A+B 异种杂交与 A+A 同种自交突变！）
         Map<String, Integer> neededCounts = new HashMap<>();
         for (String rp : requiredParents) {
             if (rp != null && !rp.trim().isEmpty()) {

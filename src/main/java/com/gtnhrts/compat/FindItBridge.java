@@ -14,11 +14,11 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Pure-client soft-reflection bridge for GTNH 2.9.0's built-in {@code FindIt} mod (default key: {@code Y}).
+ * 针对 GTNH 2.9.0 内置 {@code FindIt} 模组（默认快捷键：{@code Y}）的纯客户端软反射桥接层。
  *
- * <p>Sends standard {@code FindItemRequest} queries (respecting FindIt's server cooldown) and reads the
- * server-returned container coordinates from {@code ClientBlockFindService.blockHighlighter.positions}
- * so {@code ChestIndexAction} can prioritize opening only the exact uncached chests holding a missing material.</p>
+ * <p>发送标准的 {@code FindItemRequest} 查询请求（严格遵守 FindIt 的服务端冷却时间），并从
+ * {@code ClientBlockFindService.blockHighlighter.positions} 读取服务端返回的容器坐标，
+ * 使 {@code ChestIndexAction} 能够优先仅打开确实存放了缺失材料的未缓存箱子。</p>
  */
 public final class FindItBridge {
     public static final long MIN_COOLDOWN_MS = 650L;
@@ -39,14 +39,14 @@ public final class FindItBridge {
     private FindItBridge() {}
 
     /**
-     * Pure-Java metadata sanitizer for FindIt queries: clamps wildcard metadata ({@code 32767} / {@code < 0})
-     * to {@code 0} so OreDictionary/wildcard {@link com.gtnhrts.recipe.ItemKey}s match real chest stacks.
+     * FindIt 查询专用的纯 Java 元数据清洗器：将通配符损伤值（{@code 32767} / {@code < 0}）钳制为 {@code 0}，
+     * 使矿辞（OreDict）/通配符 {@link com.gtnhrts.recipe.ItemKey} 能够正常匹配箱子中的真实物品堆叠。
      */
     public static int normalizeFindItMeta(int rawDamage) {
         return (rawDamage < 0 || rawDamage == Short.MAX_VALUE) ? 0 : rawDamage;
     }
 
-    /** Returns true while within FindIt's client/server request cooldown window. */
+    /** 当处于 FindIt 的客户端/服务端请求冷却窗口期内时返回 true。 */
     public static boolean isOnCooldown() {
         return isOnCooldown(lastRequestMs, System.currentTimeMillis());
     }
@@ -109,7 +109,7 @@ public final class FindItBridge {
     }
 
     /**
-     * Clears any previously highlighted FindIt positions on the client so a new probe never sees stale hits.
+     * 清除客户端上先前高亮显示的 FindIt 坐标，确保新一轮探测不会读到过期的旧命中结果。
      */
     public static void clearHighlightedPositions() {
         if (!isAvailable()) return;
@@ -127,10 +127,10 @@ public final class FindItBridge {
     }
 
     /**
-     * Sends a single legit {@code FindItemRequest} via GTNH FindIt (same packet as pressing {@code Y} in NEI).
-     * Respects FindIt's server-side cooldown so requests are never spammed.
+     * 通过 GTNH FindIt 发送一次合法的 {@code FindItemRequest} 请求（与在 NEI 中按下 {@code Y} 键发送的数据包完全一致）。
+     * 严格遵守 FindIt 服务端冷却限制，绝不刷包。
      *
-     * @return {@code true} if the request packet was sent; {@code false} if unavailable, invalid stack, or on cooldown.
+     * @return 若请求包已成功发送则返回 {@code true}；若模组不可用、物品无效或处于冷却中则返回 {@code false}。
      */
     public static boolean requestFindItem(ItemStack target) {
         if (!isAvailable() || target == null || target.getItem() == null) return false;
@@ -156,9 +156,8 @@ public final class FindItBridge {
     }
 
     /**
-     * Reads the currently active highlighted container coordinates returned by the server's {@code BlockFoundResponse}.
-     * Snapshots {@code positions} via {@link Collection#toArray()} to avoid {@code ConcurrentModificationException}
-     * if Netty updates the highlight list concurrently.
+     * 读取服务端 {@code BlockFoundResponse} 返回的当前高亮容器坐标列表。
+     * 通过 {@link Collection#toArray()} 对 {@code positions} 做快照拷贝，防止 Netty 线程并发更新高亮列表时抛出 {@code ConcurrentModificationException}。
      */
     public static List<BlockPos3> getHighlightedPositions() {
         if (!isAvailable()) return Collections.emptyList();

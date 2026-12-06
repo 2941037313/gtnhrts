@@ -1,7 +1,7 @@
 package com.gtnhrts.baritone.api;
 
 /**
- * Immutable 3D integer block coordinate for MC 1.7.10 (replacing 1.8+ BlockPos) with Baritone's fast long hash.
+ * 面向 MC 1.7.10 的不可变三维整数方块坐标（替代 1.8+ 的 BlockPos），内置 Baritone 高速 long 哈希。
  */
 public final class BlockPos3 {
     public final int x;

@@ -134,7 +134,7 @@ public final class RtsFunnelServiceImpl implements FunnelService {
     }
 
     // ────────────────────────────────────────────────────────────────
-    //  Internal helpers
+    //  内部辅助方法
     // ────────────────────────────────────────────────────────────────
 
     private WorkResult flushBuffer(List<IItemHandler> handlers, EntityPlayerMP player,

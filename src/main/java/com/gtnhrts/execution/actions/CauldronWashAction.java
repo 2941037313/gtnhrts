@@ -22,11 +22,10 @@ import net.minecraftforge.fluids.FluidStack;
 import java.util.Map;
 
 /**
- * 100% legit Survival execution step for GTNH Cauldron Washing ({@code gt.recipe.cauldron}):
- * walks adjacent to a Vanilla Cauldron, refills it from a Water Bucket / Clay Water Bucket
- * (auto-refilling empty buckets from an adjacent Railcraft Water Tank or water source block),
- * then right-clicks the water-filled Cauldron while holding the Impure/Pure Dust or Crushed Ore stack
- * so GT5u's {@code MetaGeneratedItem01.onItemUse} washes the entire stack cleanly in-hand!
+ * GTNH 炼药锅洗矿（{@code gt.recipe.cauldron}）的 100% 合法生存执行步骤：
+ * 走到原版炼药锅旁，使用水桶 / 装水陶桶将锅装满水（空桶会自动从旁边的铁路 Railcraft 蓄水池或无限水源打水补充），
+ * 随后手持含杂粉 / 纯净粉或粉碎矿石整组右键装有水的炼药锅，触发 GT5u 的 {@code MetaGeneratedItem01.onItemUse}
+ * 在手中一次性把整组矿粉清洗干净！
  */
 public final class CauldronWashAction implements IExecutionStep {
     private enum Phase {

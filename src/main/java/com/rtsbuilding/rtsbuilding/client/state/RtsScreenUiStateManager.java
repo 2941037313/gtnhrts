@@ -98,35 +98,35 @@ public final class RtsScreenUiStateManager {
         // ===== 声明式控制器绑定 =====
         this.ctrlBindings = Arrays.asList(
                 // ---- 简单布尔：直接 controller ↔ UiState ----
-                // overlay
+                // 悬浮层
                 CtrlBind.bool(controller::isChunkCurtainVisible, controller::setChunkCurtainVisible,
                         s -> s.overlay.chunkCurtainVisible, (s, v) -> s.overlay.chunkCurtainVisible = v),
-                // camera
+                // 镜头
                 CtrlBind.bool(controller::isStartCameraAtPlayerHead, controller::setStartCameraAtPlayerHead,
                         s -> s.camera.startCameraAtPlayerHead, (s, v) -> s.camera.startCameraAtPlayerHead = v),
-                // debug
+                // 调试
                 CtrlBind.bool(controller::isAllowPlacedBlockRecovery, controller::setAllowPlacedBlockRecovery,
                         s -> s.debug.allowPlacedBlockRecovery, (s, v) -> s.debug.allowPlacedBlockRecovery = v),
-                // combat
+                // 战斗
                 CtrlBind.bool(controller::isToolProtectionEnabled, controller::setToolProtectionEnabled,
                         s -> s.combat.toolProtectionEnabled, (s, v) -> s.combat.toolProtectionEnabled = v),
-                // overlay
+                // 悬浮层
                 CtrlBind.bool(controller::isPlayerStatusOverlayEnabled, controller::setPlayerStatusOverlayEnabled,
                         s -> s.overlay.playerStatusOverlayEnabled, (s, v) -> s.overlay.playerStatusOverlayEnabled = v),
-                // camera
+                // 镜头
                 CtrlBind.bool(controller::isInvertPanDragX, v -> controller.setInvertPanDragX(v),
                         s -> s.camera.invertPanDragX, (s, v) -> s.camera.invertPanDragX = v),
                 CtrlBind.bool(controller::isInvertPanDragY, v -> controller.setInvertPanDragY(v),
                         s -> s.camera.invertPanDragY, (s, v) -> s.camera.invertPanDragY = v),
                 CtrlBind.bool(controller::isSmoothCamera, controller::setSmoothCamera,
                         s -> s.camera.smoothCamera, (s, v) -> s.camera.smoothCamera = v),
-                // combat
+                // 战斗
                 CtrlBind.bool(controller::isDamageSoundEnabled, controller::setDamageSoundEnabled,
                         s -> s.combat.damageSoundEnabled, (s, v) -> s.combat.damageSoundEnabled = v),
                 CtrlBind.bool(controller::isDamageAutoReturnEnabled, controller::setDamageAutoReturnEnabled,
                         s -> s.combat.damageAutoReturnEnabled, (s, v) -> s.combat.damageAutoReturnEnabled = v),
                 // ---- 覆盖层与存储 UI 偏好（本地字段 ↔ UiState） ----
-                // overlay
+                // 悬浮层
                 CtrlBind.bool(() -> this.containerOverlayEnabled, v -> this.containerOverlayEnabled = v,
                         s -> s.overlay.containerOverlayEnabled, (s, v) -> s.overlay.containerOverlayEnabled = v),
                 CtrlBind.bool(() -> this.overlayShiftImportEnabled, v -> this.overlayShiftImportEnabled = v,
@@ -135,7 +135,7 @@ public final class RtsScreenUiStateManager {
                         s -> s.overlay.jadePanelTrackMouse, (s, v) -> s.overlay.jadePanelTrackMouse = v),
                 CtrlBind.bool(() -> this.jadePanelHidden, v -> this.jadePanelHidden = v,
                         s -> s.overlay.jadePanelHidden, (s, v) -> s.overlay.jadePanelHidden = v),
-                // storage
+                // 存储
                 CtrlBind.bool(() -> this.showStorageReadyPopup, v -> this.showStorageReadyPopup = v,
                         s -> s.storage.showStorageReadyPopup, (s, v) -> s.storage.showStorageReadyPopup = v),
                 CtrlBind.bool(() -> this.showWorkflowPanel, v -> this.showWorkflowPanel = v,
@@ -189,13 +189,13 @@ public final class RtsScreenUiStateManager {
                         state -> this.shapeController.setDestroyLineConnected(state.quickBuild.mining.destroyLineConnected)
                 ),
                 // ---- GUI 缩放（带 sanitize 兜底） ----
-                // camera
+                // 镜头
                 new CtrlBind(
                         state -> state.camera.rtsGuiScale = sanitizeRtsGuiScale(this.fixedRtsGuiScale),
                         state -> this.fixedRtsGuiScale = sanitizeRtsGuiScale(state.camera.rtsGuiScale)
                 ),
                 // ---- 输入灵敏度（int → fraction 转换） ----
-                // camera
+                // 镜头
                 new CtrlBind(
                         state -> {
                             state.camera.inputSensitivityIndex = this.controller.getRotateViewSensitivityIndex();

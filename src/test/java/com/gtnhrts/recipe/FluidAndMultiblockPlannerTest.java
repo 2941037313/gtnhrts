@@ -15,8 +15,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Headless JUnit 5 tests covering fluid synthesis chains, GT5u multiblocks (EBF heat, LCR multi-fluid),
- * Cleanroom enforcement, and automatic GT tool crafting from raw base materials.
+ * 覆盖流体合成链、GT5U 多方块机器（EBF 线圈炉温、LCR 多路流体）、
+ * 超净间等级强制校验，以及从基础原材料全自动打造 GT 手工工具的无头 JUnit 5 测试。
  */
 class FluidAndMultiblockPlannerTest {
 
@@ -32,7 +32,7 @@ class FluidAndMultiblockPlannerTest {
         ItemKey glass = ItemKey.of("minecraft:glass", 0, "Glass");
 
         Map<String, List<RecipeStep>> db = new HashMap<>();
-        // Electrolyzer / LCR: 1000L Water -> 1000L Oxygen + 2000L Hydrogen (2 fluid outputs -> requires multiblock!)
+        // 电解机 / 大型化学反应釜 LCR：1000L 水 -> 1000L 氧气 + 2000L 氢气（双路流体产出 -> 必须走多方块！）
         db.put(oxygen.canonicalKey(), Collections.singletonList(new RecipeStep(
                 "lcr:water_elec", RecipeStep.Kind.GT_MACHINE, "gt.recipe.largechemicalreactor",
                 1, -1, 0, false, false, 100,
@@ -41,7 +41,7 @@ class FluidAndMultiblockPlannerTest {
                 oxygen, 1000,
                 Collections.singletonList(new RecipeStep.ItemAmount(hydrogen, 2000))
         )));
-        // EBF: 1x Copper + 1000L Oxygen -> 1x Annealed Copper (requires 1200K EBF)
+        // 工业高炉 EBF：1x 铜锭 + 1000L 氧气 -> 1x 退火铜锭（要求 1200K 以上炉温）
         db.put(annealedCopper.canonicalKey(), Collections.singletonList(new RecipeStep(
                 "ebf:annealed_copper", RecipeStep.Kind.GT_MACHINE, "gt.recipe.blastfurnace",
                 2, -1, 1200, false, false, 200,
@@ -49,7 +49,7 @@ class FluidAndMultiblockPlannerTest {
                 Collections.emptyList(), false,
                 annealedCopper, 1, Collections.emptyList()
         )));
-        // Universal Fluid Cell crafting recipe (auto-prepended when fluid stages exist & empty cells < 4!)
+        // 通用流体单元合成配方（当计划包含流体阶段且库存空单元少于 4 个时自动前置补做！）
         db.put(ufc.canonicalKey(), Collections.singletonList(new RecipeStep(
                 "craft:ufc", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 1,
@@ -88,14 +88,14 @@ class FluidAndMultiblockPlannerTest {
                 annealedCopper, 1, true, stock, Arrays.asList(ebf, lcr, craft), source, Collections.emptyMap(), ufc);
 
         assertTrue(plan.success, "Expected fluid+multiblock plan to succeed: " + plan.summary);
-        // Should prepend Universal Fluid Cell crafting, then LCR Water->Oxygen, then EBF Annealed Copper
+        // 应自动前置合成通用流体单元，随后执行 LCR 电解水制氧，最后执行 EBF 烧制退火铜
         assertEquals(3, plan.stages.size(), "Expected 3 stages (UFC -> Oxygen -> Annealed Copper): " + plan.stages);
         assertEquals(ufc, plan.stages.get(0).recipe.primaryOutput);
         assertEquals(oxygen, plan.stages.get(1).recipe.primaryOutput);
         assertEquals(StationType.GT_MULTIBLOCK, plan.stages.get(1).station.type);
         assertEquals(annealedCopper, plan.stages.get(2).recipe.primaryOutput);
         assertEquals(ebf.pos, plan.stages.get(2).station.pos);
-        // Verify parallel dependency DAG: UFC(0) is tracked as fluidCellBootstrapStageIndex while Oxygen(1) can start immediately in parallel!
+        // 验证并行依赖 DAG：造空单元(阶段 0)登记为流体容器引导阶段，而电解制氧(阶段 1)无需等它可立即并行启动！
         assertEquals(0, plan.fluidCellBootstrapStageIndex, "UFC stage 0 should be tracked as fluid cell bootstrap");
         assertTrue(plan.stages.get(0).dependsOn.isEmpty(), "Base UFC stage should have no dependencies");
         assertTrue(plan.stages.get(1).dependsOn.isEmpty(), "Fluid-producing Oxygen stage can start immediately in parallel before UFC finishes");
@@ -143,7 +143,7 @@ class FluidAndMultiblockPlannerTest {
         ProductionPlan plan = ProductionPlanner.plan(motor, 1, stock, stations, source);
         assertTrue(plan.success, "Expected parallel branch plan to succeed: " + plan.summary);
         assertEquals(3, plan.stages.size());
-        // Both Iron Plate (0) and Copper Wire (1) use raw stock only -> BOTH have empty dependsOn and run in parallel!
+        // 铁板(阶段 0)与铜导线(阶段 1)均只消耗初始库存 -> 二者前置依赖集合均为空，可完全并行执行！
         assertTrue(plan.stages.get(0).dependsOn.isEmpty(), "Branch 0 should have no dependencies");
         assertTrue(plan.stages.get(1).dependsOn.isEmpty(), "Branch 1 should have no dependencies (parallel with branch 0!)");
         assertTrue(plan.stages.get(2).dependsOn.contains(0) && plan.stages.get(2).dependsOn.contains(1),
@@ -192,13 +192,13 @@ class FluidAndMultiblockPlannerTest {
 
         Map<ItemKey, Integer> stock = Collections.singletonMap(siliconDust, 32);
 
-        // Fails with cold EBF + non-cleanroom CA
+        // 炉温不足的低温高炉 + 无超净间的普通电路组装机：规划必须按规拒绝失败
         ProductionPlan fail1 = ProductionPlanner.plan(circuit, 1, stock, Arrays.asList(coldEbf, cleanCA), source);
         assertFalse(fail1.success, "Cold EBF (<1784K) must not be accepted for Silicon Boule");
         ProductionPlan fail2 = ProductionPlanner.plan(circuit, 1, stock, Arrays.asList(hotEbf, dirtyCA), source);
         assertFalse(fail2.success, "Circuit Assembler outside Cleanroom must not be accepted for Cleanroom recipe");
 
-        // Succeeds with Kanthal EBF + Cleanroom CA
+        // 升级为康泰尔线圈高炉 + 超净间内的电路组装机：规划顺利通过
         ProductionPlan ok = ProductionPlanner.plan(circuit, 1, stock, Arrays.asList(hotEbf, cleanCA), source);
         assertTrue(ok.success, "Hot EBF + Cleanroom CA must succeed: " + ok.summary);
         assertEquals(2, ok.stages.size());
@@ -247,8 +247,8 @@ class FluidAndMultiblockPlannerTest {
 
     @Test
     void arcFurnaceAllowsRealSynthesisWhileFilteringRecyclingRecipes() {
-        // 1. Verify token filter permits real Arc Furnace feedstock (ingots, sand, glass, coal)
-        //    and blocks recycling inputs (hulls, gears, armor, tools, pipes, cables, plates) regardless of locale!
+        // 1. 验证词法过滤器放行正统电弧炉合成原料（金属锭、沙子、玻璃、煤炭），
+        //    且无论何种语言环境均严格拦截回炉废料输入（机器外壳、齿轮、护甲、工具、管道、线缆、板材）！
         assertFalse(InGameRecipeSource.isUndesirableRecycleInputToken("minecraft:iron_ingot item.ingotingot 铁锭 ingotiron", true));
         assertFalse(InGameRecipeSource.isUndesirableRecycleInputToken("gregtech:gt.metaitem.01 item.gt.metaitem.01.11035 铜锭 ingotcopper", true));
         assertFalse(InGameRecipeSource.isUndesirableRecycleInputToken("minecraft:sand tile.sand 沙子 sand", true));
@@ -262,8 +262,8 @@ class FluidAndMultiblockPlannerTest {
         assertTrue(InGameRecipeSource.isUndesirableRecycleInputToken("gregtech:gt.metaitem.01 铁板 plateiron", true));
         assertTrue(InGameRecipeSource.isUndesirableRecycleInputToken("minecraft:minecart item.minecart 矿车", true));
 
-        // 2. Verify ProductionPlanner uses non-recycling Arc Furnace synthesis (Iron + Oxygen -> Wrought Iron)
-        //    and NEVER picks a recycling recipe (isRecycle = true) over real synthesis!
+        // 2. 验证 ProductionPlanner 采用非回收类的正统电弧炉合成配方（铁锭 + 氧气 -> 锻铁锭），
+        //    绝不选用逆向回炉拆解配方（isRecycle = true）！
         ItemKey iron = ItemKey.of("minecraft:iron_ingot", 0, "Iron Ingot");
         ItemKey oxygen = ItemKey.fluid("oxygen", "Oxygen");
         ItemKey wroughtIron = ItemKey.of("gregtech:ingot_wrought_iron", 0, "Wrought Iron Ingot");
@@ -271,7 +271,7 @@ class FluidAndMultiblockPlannerTest {
 
         Map<String, List<RecipeStep>> db = new HashMap<>();
         db.put(wroughtIron.canonicalKey(), Arrays.asList(
-                // Recycling recipe listed FIRST -> must NOT be chosen!
+                // 把机器外壳回炉拆解配方故意排在第 1 位 -> 绝不能被选中！
                 new RecipeStep(
                         "gt:arc:recycle_hull", RecipeStep.Kind.GT_MACHINE, "gt.recipe.arcfurnace",
                         1, -1, 0, false, true, 100,
@@ -279,7 +279,7 @@ class FluidAndMultiblockPlannerTest {
                         Collections.emptyList(), false,
                         wroughtIron, 8, Collections.emptyList()
                 ),
-                // Real non-recycling Arc Furnace synthesis: 1 Iron Ingot + 56L Oxygen -> 1 Wrought Iron Ingot
+                // 正统非回炉电弧炉合成配方：1 铁锭 + 56L 氧气 -> 1 锻铁锭
                 new RecipeStep(
                         "gt:arc:wrought_iron", RecipeStep.Kind.GT_MACHINE, "gt.recipe.arcfurnace",
                         1, -1, 0, false, false, 56,
@@ -293,7 +293,7 @@ class FluidAndMultiblockPlannerTest {
         Map<ItemKey, Integer> stock = new HashMap<>();
         stock.put(iron, 4);
         stock.put(oxygen, 1000);
-        stock.put(ironHull, 2); // Even when hull is in stock, must prefer real synthesis over recycling!
+        stock.put(ironHull, 2); // 即使仓库里真有现成的机器外壳库存，也必须优先走铁锭加氧正统合成而非拆毁外壳！
 
         WorldStation arcFurnace = WorldStation.gtMachine(
                 new BlockPos3(3, 64, 0), "gt.recipe.arcfurnace", "LV Arc Furnace", 1, 561, -1);
@@ -308,7 +308,7 @@ class FluidAndMultiblockPlannerTest {
 
     @Test
     void bug103GeneralOrePrefixRecycleClassifierAndWildcardTags() {
-        // Fabricated GT OrePrefixes are ALWAYS blocked from recycling across all mods & languages
+        // 所有模组与语言下的 GT 加工件矿辞前缀（OrePrefixes）一律禁止用于逆向回收拆解
         assertTrue(InGameRecipeSource.isFabricatedGtPrefix("plate"));
         assertTrue(InGameRecipeSource.isFabricatedGtPrefix("plateDouble"));
         assertTrue(InGameRecipeSource.isFabricatedGtPrefix("gearGt"));
@@ -320,7 +320,7 @@ class FluidAndMultiblockPlannerTest {
         assertTrue(InGameRecipeSource.isFabricatedGtPrefix("toolHeadHammer"));
         assertTrue(InGameRecipeSource.isFabricatedGtPrefix("frameGt"));
 
-        // Raw/natural/mineral/building prefixes are ALWAYS allowed for forward crushing (even if GT tagged RECYCLE!)
+        // 原矿、天然矿物与基础建材前缀始终允许正向破碎研磨（即使被 GT 标上 RECYCLE 标签也放行！）
         assertTrue(InGameRecipeSource.isRawOrNaturalPrefix("ore"));
         assertTrue(InGameRecipeSource.isRawOrNaturalPrefix("crushed"));
         assertTrue(InGameRecipeSource.isRawOrNaturalPrefix("dust"));
@@ -335,15 +335,15 @@ class FluidAndMultiblockPlannerTest {
         assertFalse(InGameRecipeSource.isRawOrNaturalPrefix("gearGtSteel"));
         assertFalse(InGameRecipeSource.isRawOrNaturalPrefix("circuitBasic"));
 
-        // Fallback stem classifier covers modded bricks/stone/glass/wood while rejecting machines/casings/meta>=17000
+        // 兜底词干分类器放行模组砖块/石头/玻璃/木材，同时拦截机器/机械方块及 meta>=17000 的精密部件
         assertTrue(InGameRecipeSource.isLegitForwardCrushInput("minecraft:brick", 0));
-        assertTrue(InGameRecipeSource.isLegitForwardCrushInput("TConstruct:materials", 2) == false); // checked via OreDict ingotBrickSeared
+        assertTrue(InGameRecipeSource.isLegitForwardCrushInput("TConstruct:materials", 2) == false); // 通过焦黑砖矿辞 ingotBrickSeared 校验放行
         assertTrue(InGameRecipeSource.isLegitForwardCrushInput("Railcraft:brick.abyssal", 0));
-        assertTrue(InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 11035)); // Copper Ingot
-        assertFalse(InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 17035)); // Copper Plate
+        assertTrue(InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 11035)); // 铜锭
+        assertFalse(InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 17035)); // 铜板
         assertFalse(InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.blockmachines", 321));
-        // Bug #109: Custom crystal meta >= 32000 (e.g. GaAs Crystal 32190) must NOT be blocked by the 17000..31999 part band,
-        // while fabricated meta >= 32000 components (Electric Motor, Piston, Circuit, Mold) stay blocked by tokens!
+        // Bug #109：meta >= 32000 的特殊晶体原料（如砷化镓晶体 32190）不得被 17000..31999 零件号段误杀，
+        // 而同处于 meta >= 32000 号段的电动马达、活塞、电路板、模具等成品配件仍由词法规则精准拦截！
         assertFalse(InGameRecipeSource.isUndesirableGtRecycleInput("gregtech:gt.metaitem.03", 32190,
                 "gregtech:gt.metaitem.03 gt.metaitem.03.32190 砷化镓晶体", false));
         assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput("gregtech:gt.metaitem.01", 32600,
@@ -351,8 +351,8 @@ class FluidAndMultiblockPlannerTest {
         assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput("gregtech:gt.metaitem.01", 17035,
                 "gregtech:gt.metaitem.01 gt.metaitem.01.17035 铜板", false));
 
-        // Bug #113 / #123: Plain GTRecipe OreDict fallback ONLY expands dreamcraft:Circuit* placeholders & craftingLens*,
-        // NEVER concrete circuit items (e.g. Good Integrated Circuit inside Circuit Assembler!) or cross-material unions!
+        // Bug #113 / #123：普通 GT 配方矿辞兜底仅展开 dreamcraft:Circuit* 电路占位符与透镜标签，
+        // 绝不展开具体电路成品（如电路组装机内作为原料的良品集成电路！）或跨材质混用集合！
         assertTrue(InGameRecipeSource.isGtOreExpandableInput("dreamcraft:CircuitLV", Collections.emptyList()));
         assertFalse(InGameRecipeSource.isGtOreExpandableInput("gregtech:gt.metaitem.03", Collections.singletonList("circuitGood")));
         assertTrue(InGameRecipeSource.isGtOreExpandableInput("gregtech:gt.metaitem.01", Collections.singletonList("craftingLensWhite")));
@@ -363,7 +363,7 @@ class FluidAndMultiblockPlannerTest {
 
     @Test
     void bug106And107FreeWaterYieldAndChancedRetryMath() {
-        // Bug #106: Free infinite Water (1000mB) must have lower yield cost than 200mB Distilled Water
+        // Bug #106：免费无限水源（1000mB 普通水）的成本评分必须低于需耗电制备的 200mB 蒸馏水
         ItemKey crushed = ItemKey.of("gregtech:crushed_zinc", 0, "Crushed Zinc");
         ItemKey washed = ItemKey.of("gregtech:washed_zinc", 0, "Purified Zinc");
         ItemKey water = ItemKey.fluid("water", "Water");
@@ -379,7 +379,7 @@ class FluidAndMultiblockPlannerTest {
         assertTrue(washWater.consumedInputsPerOutput() < washDist.consumedInputsPerOutput(),
                 "1000mB free Water must not be penalized more than 200mB Distilled Water");
 
-        // Bug #107: Chanced retry batches scale cleanly with outputChance & missing deficit and cap at 32
+        // Bug #107：概率产物的补做批次数按产出概率 outputChance 与缺口数量动态放大，并安全封顶于 32 批
         int retry10 = ProductionPlan.computeChancedRetryBatches(1, 1, 1000);
         int retry33 = ProductionPlan.computeChancedRetryBatches(1, 1, 3333);
         int retry70 = ProductionPlan.computeChancedRetryBatches(1, 1, 7000);
@@ -388,7 +388,7 @@ class FluidAndMultiblockPlannerTest {
         assertEquals(3, retry70);
         assertEquals(32, ProductionPlan.computeChancedRetryBatches(10, 1, 1000));
 
-        // Bug #107: scaleStageInputsForBatches preserves selected alternative keys & scales proportionally
+        // Bug #107：scaleStageInputsForBatches 在按批次成倍放大原料时完整保留已选定的候选物品键
         Map<ItemKey, Integer> origInputs = new java.util.LinkedHashMap<>();
         origInputs.put(crushed, 16);
         origInputs.put(water, 16000);

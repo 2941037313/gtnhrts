@@ -11,11 +11,11 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Clean 1.7.10 port of Baritone's A* pathfinder with incremental cost backoff and segmented calculation.
+ * Baritone A* 寻路算法的 1.7.10 整洁移植版，支持增量代价回退（backoff）与分段路径计算。
  */
 public final class AStarPathFinder {
     private static final double[] COEFFICIENTS = {1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 10.0};
-    /** Extended backoff coefficients when {@code allowBreak == true} so high-tick stone staircases still advance downward. */
+    /** 当 {@code allowBreak == true} 时使用的扩展回退系数，确保耗时较高的挖石阶梯下行路径依然能向前推进。 */
     private static final double[] BREAK_COEFFICIENTS = {1.5, 2.0, 3.0, 5.0, 10.0, 25.0, 60.0};
     private static final double MIN_IMPROVEMENT = 0.01;
     private static final int MIN_DIST_PATH = 5;
@@ -39,7 +39,7 @@ public final class AStarPathFinder {
         this.world = world;
     }
 
-    /** Bijective 64-bit block coordinate packing (26-bit signed X, 26-bit signed Z, 12-bit Y) with zero hash collisions. */
+    /** 双射 64 位方块坐标打包（26 位有符号 X、26 位有符号 Z、12 位 Y），零哈希冲突。 */
     public static long packNodeKey(int x, int y, int z) {
         return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | ((long) (y & 0xFFF));
     }
@@ -150,13 +150,13 @@ public final class AStarPathFinder {
             return Optional.empty();
         }
 
-        // Complete graph exhaustion within loaded chunks (not timed out and never reached an unloaded chunk edge):
-        // goal is provably unreachable, so never walk a partial path into a dead-end wall!
+        // 已加载区块内的搜索图已完全穷尽（既未超时，也未触及未加载区块边界）：
+        // 说明目标已被证明不可达，因此绝不走出半截路径撞进死胡同！
         if (openSet.isEmpty() && !touchedUnloadedChunk) {
             return Optional.empty();
         }
 
-        // Incremental cost backoff: pick lowest coefficient that advances meaningfully toward goal
+        // 增量代价回退：选取能向目标有效推进的最小系数
         for (int i = 0; i < coeffs.length; i++) {
             PathNode candidate = bestSoFar[i];
             if (candidate != null && candidate != startNode && distSqFromStart(candidate) >= MIN_DIST_PATH * MIN_DIST_PATH) {
@@ -164,7 +164,7 @@ public final class AStarPathFinder {
             }
         }
 
-        // Allow short partial advance if goal is close and partially reachable across unloaded chunk boundary / timeout
+        // 若目标较近且因未加载区块边界或超时仅部分可达，则允许先走一小段局部推进路径
         PathNode bestFallback = bestSoFar[coeffs.length - 1];
         if (bestFallback != null && bestFallback != startNode
                 && bestFallback.estimatedCostToGoal < startNode.estimatedCostToGoal - 0.5) {

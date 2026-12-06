@@ -14,25 +14,24 @@ final class BlueprintPanelUi {
     }
 
     /**
-     * Resolves a translation key to the current language text.
+     * 将翻译键解析为当前语言文本。
      */
     static String text(String key) {
         return I18n.format(key);
     }
 
     /**
-     * Resolves a translation key with arguments to the current language text.
+     * 将带参数的翻译键解析为当前语言文本。
      */
     static String text(String key, Object... args) {
         return I18n.format(key, args);
     }
 
     /**
-     * Trims a string to fit within a pixel width and appends an ellipsis.
+     * 按给定像素宽度裁剪字符串并在末尾追加省略号。
      *
-     * <p>Minecraft's bitmap font is not monospaced across all glyphs and active
-     * languages, so this uses the live {@link Font} measurement instead of a
-     * character count.</p>
+     * <p>Minecraft 的位图字体在不同字形与语言下并非等宽，因此这里直接基于实时
+     * {@link Font} 像素宽度测量，而非简单按字符数截断。</p>
      */
     static String trim(FontRenderer font, String text, int maxWidth) {
         if (font == null || text == null || font.getStringWidth(text) <= maxWidth) {

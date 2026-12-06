@@ -18,18 +18,17 @@ import net.minecraftforge.client.event.GuiOpenEvent;
 import java.util.List;
 
 /**
- * Injects {@link RtsRecipeButton} onto every GTNH 2.9.0 NEI recipe card without overlapping
- * NEI's built-in overlay (+), bookmark star, GTNH Planner's PlanButton, or NEI-RecipeTree buttons.
+ * 将 {@link RtsRecipeButton} 注入到每张 GTNH 2.9.0 NEI 配方卡片上，且绝不与
+ * NEI 内置填充按钮 (+)、书签星标、GTNH Planner 的 PlanButton 或 NEI-RecipeTree 按钮重叠。
  *
- * <p>Also automatically clears stale {@link ProductionQueue#getPendingResolutionKey()} whenever the
- * player leaves {@link GuiRecipe} (Esc / world / non-recipe screen) or navigates inside NEI to a
- * completely unrelated item whose tabs produce zero copies of the pending resolution target.</p>
+ * <p>此外，每当玩家离开 {@link GuiRecipe}（按 Esc、返回世界或切到非配方界面），或在 NEI 内跳转到
+ * 完全无关且所有标签页均不产出待解析目标的物品时，自动清理过期的 {@link ProductionQueue#getPendingResolutionKey()}。</p>
  */
 public final class RtsRecipeButtonHandler {
     private static final int MAX_RECIPES_TO_PROBE = 48;
     private static final int MAX_HANDLERS_TO_PROBE = 12;
 
-    /** Pure-Java headless-testable bounds &amp; quick-craft policy (zero MC/LWJGL/NEI class references). */
+    /** 纯 Java 无头可测试的按钮坐标布局与快捷合成策略（零 MC/LWJGL/NEI 类引用）。 */
     public static final class ButtonPolicy {
         public static final String TOOLTIP_HINT_ZH =
                 "左键: 选数合成 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组";
@@ -79,8 +78,8 @@ public final class RtsRecipeButtonHandler {
     public void onRecipeButtons(UpdateRecipeButtonsEvent.Post event) {
         RecipeHandlerRef ref = resolveHandlerRef(event);
         if (ref == null || ref.handler == null) return;
-        // Never inject [R]/[S] onto BlockRenderer6343 3D multiblock structure preview tabs
-        // (MultiblockHandler.onPostOverlay clears recipe buttons and getResultStack() returns DUMMY_STACK).
+        // 绝不在 BlockRenderer6343 的 3D 多方块结构预览标签页上注入 [R]/[S] 按钮
+        // （MultiblockHandler.onPostOverlay 会清空配方按钮，且其 getResultStack() 返回 DUMMY_STACK）。
         if (RtsRecipeButton.isBlockRendererMultiblockHandler(ref.handler)) {
             return;
         }

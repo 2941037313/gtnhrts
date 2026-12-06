@@ -83,7 +83,7 @@ public final class RtsPlacementService {
             return;
         }
 
-        // Fallback: forceEmptyHand or no session — enqueue without workflow
+        // 回退分支：forceEmptyHand 或无会话 —— 不走工作流直接入队
         RtsPlacementBatch.enqueuePlaceBatch(
                 player,
                 session,
@@ -158,7 +158,7 @@ public final class RtsPlacementService {
             return;
         }
 
-        // Fallback: no session or empty positions — enqueue without workflow
+        // 回退分支：无会话或坐标列表为空 —— 不走工作流直接入队
         RtsPlacementBatch.enqueuePlaceBatch(
                 player,
                 session,
@@ -256,7 +256,7 @@ public final class RtsPlacementService {
     }
 
     // =========================================================================
-    //  Placement Progress Queries
+    //  放置进度查询
     // =========================================================================
 
     /**

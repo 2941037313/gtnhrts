@@ -1,16 +1,16 @@
 window.GTNH_UI = window.GTNH_UI || {};
 
 /**
- * 1:1 Client-Side Mock Implementation of com.gtnhrts.api.ui.RtsUiApi
- * Strictly mirrors every subsystem, snapshot, method name, enum, and UiActionResult
- * documented in UI_API_REFERENCE.md so the UI template maps directly into GTNH Java/Skija.
+ * com.gtnhrts.api.ui.RtsUiApi 的 1:1 纯前端模拟实现
+ * 严格对应 UI_API_REFERENCE.md 中记录的每个子系统、状态快照、方法名、枚举值与 UiActionResult，
+ * 使该 UI 模板可直接映射至 GTNH 的 Java/Skija 客户端实现。
  */
 window.RtsUiApi = (function () {
   const ok = (message, code = "OK") => ({ ok: true, code, message });
   const err = (message, code = "INVALID_ARG") => ({ ok: false, code, message });
 
   // ===========================================================================
-  // Internal Reactive State backing all 13 Subsystems
+  // 驱动全部 13 个子系统的内部响应式状态存储
   // ===========================================================================
   const state = {
     modVersion: "0.9.4-gtnh2.9.0",
@@ -26,7 +26,7 @@ window.RtsUiApi = (function () {
       summary: "纳米处理器 ×16（已完成 3/5 阶段，上次在 HV 化学反应釜 #1 处中断）"
     },
 
-    // --- 2. AI Assistant (AiUiApi) ---
+    // --- 2. AI 指挥官助手 (AiUiApi) ---
     ai: {
       busy: false,
       activePhase: "就绪",
@@ -109,7 +109,7 @@ window.RtsUiApi = (function () {
       ]
     },
 
-    // --- 3. Crafting, Search, Stock, Queue & Stations (CraftingUiApi) ---
+    // --- 3. 合成、物品搜索、库存、生产队列与工作站 (CraftingUiApi) ---
     crafting: {
       runningQueue: true,
       pauseNewDispatches: false,
@@ -176,10 +176,10 @@ window.RtsUiApi = (function () {
       ]
     },
 
-    // --- 4. Storage Filter & Ranges (StorageUiApi) ---
+    // --- 4. 存储过滤名单与读取范围 (StorageUiApi) ---
     storage: {
-      filterMode: "HYBRID", // BLACKLIST | WHITELIST | HYBRID
-      horizontalRadius: 48, // 4..256
+      filterMode: "HYBRID", // 过滤模式：BLACKLIST | WHITELIST | HYBRID
+      horizontalRadius: 48, // 水平半径：4..256 格
       verticalRadius: 16,   // 0=球形, 1..128=圆柱限高
       whitelistRespectsRange: true,
       hybridIncludeInRange: true,
@@ -207,13 +207,13 @@ window.RtsUiApi = (function () {
       ]
     },
 
-    // --- 5. RTS Projection & StructureLib (ProjectionUiApi) ---
+    // --- 5. RTS 幽灵投影与 StructureLib 全息建造 (ProjectionUiApi) ---
     projection: {
       projectionModeEnabled: true,
       autoBuildEnabled: true,
       useAe2DirectPickBlock: true,
       useStructureLibAutoBuild: true,
-      placementFacing: "NORTH", // NORTH | EAST | SOUTH | WEST
+      placementFacing: "NORTH", // 默认朝向：NORTH | EAST | SOUTH | WEST
       projections: [
         { id: "p1", pos: { x: 144, y: 65, z: -24 }, name: "HV 化学反应釜", abbr: "釜", tier: "HV", color: "#38BDF8", facing: "NORTH", group: "环氧产线", status: "BUILDING" },
         { id: "p2", pos: { x: 145, y: 65, z: -24 }, name: "不锈钢流体管", abbr: "管", tier: "HV", color: "#94A3B8", facing: "EAST",  group: "环氧产线", status: "PENDING" },
@@ -223,11 +223,11 @@ window.RtsUiApi = (function () {
       undoStack: []
     },
 
-    // --- 6. Safe 1x1 Demolition Queue (DemolitionUiApi) ---
+    // --- 6. 安全 1x1 拆除队列 (DemolitionUiApi) ---
     demolition: {
       autoDemolishEnabled: false,
       avoidAoETools: true,          // 防 3x3 误拆
-      postBreakCooldownTicks: 3,    // 0..10 tick
+      postBreakCooldownTicks: 3,    // 破坏后冷却：0..10 tick
       targets: [
         { id: "d1", pos: { x: 150, y: 65, z: -20 }, name: "旧 LV 导线管", mode: "SINGLE", status: "QUEUED" },
         { id: "d2", pos: { x: 151, y: 65, z: -20 }, name: "旧 LV 导线管", mode: "CONNECTED", status: "QUEUED" },
@@ -236,7 +236,7 @@ window.RtsUiApi = (function () {
       undoStack: []
     },
 
-    // --- 7A. CropsNH (CropsUiApi) ---
+    // --- 7A. CropsNH 农业杂交与提属性 (CropsUiApi) ---
     crops: {
       available: true,
       busy: false,
@@ -267,7 +267,7 @@ window.RtsUiApi = (function () {
       ]
     },
 
-    // --- 7B. Forestry / Gendustry Bees (BeesUiApi) ---
+    // --- 7B. 林业 / Gendustry 养蜂育种 (BeesUiApi) ---
     bees: {
       available: true,
       busy: false,
@@ -291,7 +291,7 @@ window.RtsUiApi = (function () {
       ]
     },
 
-    // --- 7C. Thaumcraft 4 (Tc4UiApi) ---
+    // --- 7C. 神秘时代 4 研究台 (Tc4UiApi) ---
     tc4: {
       available: true,
       tableOpen: true,
@@ -300,14 +300,14 @@ window.RtsUiApi = (function () {
       lastSolved: "刚刚已自动连线 14 格六边形节点（耗时 0.42s）"
     },
 
-    // --- 7D. OreSim (OreSimUiApi) ---
+    // --- 7D. OreSim 矿脉与油田雷达 (OreSimUiApi) ---
     oresim: {
       seed: "-482910482193847102",
       seedSet: true,
       miningActive: false,
       miningTarget: "",
       espEnabled: true,
-      espStyle: "OUTLINE_BEAM", // BOX | OUTLINE_BEAM | CENTER_ONLY
+      espStyle: "OUTLINE_BEAM", // ESP 渲染样式：BOX | OUTLINE_BEAM | CENTER_ONLY
       espRangeBlocks: 256,
       showVeinCenters: true,
       showFluidFields: true,
@@ -326,7 +326,7 @@ window.RtsUiApi = (function () {
       ]
     },
 
-    // --- 7E. Production Lines (ProductionLineUiApi) ---
+    // --- 7E. 产线配置管理 (ProductionLineUiApi) ---
     lines: [
       { id: "line_poly_01", name: "聚乙烯被动化工线", mode: "PASSIVE",           enabled: true,  tier: "MV", io: "乙醇 + 硫酸 → 熔融聚乙烯 (维持 64B)", machines: 4 },
       { id: "line_epoxy_02", name: "环氧树脂黑盒产线", mode: "BLACK_BOX",        enabled: true,  tier: "HV", io: "苯 + 丙烯 + 氯气 → 液态环氧树脂",    machines: 7 },
@@ -334,7 +334,7 @@ window.RtsUiApi = (function () {
       { id: "line_plat_04",  name: "铂系金属处理线 (待启用)", mode: "BLACK_BOX", enabled: false, tier: "IV", io: "铂金属泥 → 铂/钯/铱/锇",             machines: 14 }
     ],
 
-    // --- 7F. Tinkers' Construct (TinkersUiApi) ---
+    // --- 7F. 匠魂定制工坊 (TinkersUiApi) ---
     tinkers: {
       available: true,
       smelteryAvailable: true,
@@ -354,7 +354,7 @@ window.RtsUiApi = (function () {
       ]
     },
 
-    // --- 9. Blueprint Library & GTNH Planner (BlueprintPanel + RtsPlannerLinePanel) ---
+    // --- 9. 蓝图库与 GTNH Planner 产线链 (BlueprintPanel + RtsPlannerLinePanel) ---
     blueprints: [
       {
         id: "bp_ebf_hv", name: "HV 双路电动高炉群 (2×EBF)", category: "多方块", size: "7×5×4", blocks: 118, tier: "HV", color: "#F59E0B",
@@ -424,7 +424,7 @@ window.RtsUiApi = (function () {
       { id: "angelica", name: "Angelica 2.2+ (SDL_GPU / Vulkan)", ok: true, detail: "隐藏 SDL3 OpenGL 离屏 Skia + 60Hz HUD 复用" }
     ],
 
-    // --- 8. Runtime Config (ConfigUiApi) ---
+    // --- 8. 运行时全局配置 (ConfigUiApi) ---
     config: {
       stationScanRadius: 48,
       clickCooldownTicks: 4,
@@ -456,10 +456,10 @@ window.RtsUiApi = (function () {
   }
 
   // ===========================================================================
-  // Public RtsUiApi Facade (Exact match to UI_API_REFERENCE.md)
+  // 公开 RtsUiApi 门面接口（严格对应 UI_API_REFERENCE.md）
   // ===========================================================================
   const api = {
-    // --- 1. Global ---
+    // --- 1. 全局控制与状态 ---
     get: () => api,
     getModVersion: () => state.modVersion,
     getLastNotice: () => state.lastNotice,
@@ -508,7 +508,7 @@ window.RtsUiApi = (function () {
       };
     },
 
-    // --- 2. AiUiApi ---
+    // --- 2. AI 指挥官接口 (AiUiApi) ---
     ai: () => ({
       isBusy: () => state.ai.busy,
       getActivePhase: () => state.ai.activePhase,
@@ -648,7 +648,7 @@ window.RtsUiApi = (function () {
       }
     }),
 
-    // --- 3. CraftingUiApi ---
+    // --- 3. 合成、库存与队列接口 (CraftingUiApi) ---
     crafting: () => ({
       searchItems(query, limit = 24) {
         const raw = (query || "").trim().toLowerCase();
@@ -788,7 +788,7 @@ window.RtsUiApi = (function () {
       getCachedStorageCount: () => state.crafting.cachedStorageCount
     }),
 
-    // --- 4. StorageUiApi ---
+    // --- 4. 存储过滤与范围接口 (StorageUiApi) ---
     storage: () => ({
       getConfig: () => Object.assign({}, state.storage),
       setFilterMode(mode) {
@@ -866,7 +866,7 @@ window.RtsUiApi = (function () {
       getPassiveBlockedRegions: () => state.storage.passiveBlockedRegions
     }),
 
-    // --- 5. ProjectionUiApi ---
+    // --- 5. 幽灵投影与全息建造接口 (ProjectionUiApi) ---
     projection: () => ({
       getStatus: () => ({
         projectionModeEnabled: state.projection.projectionModeEnabled,
@@ -956,7 +956,7 @@ window.RtsUiApi = (function () {
       }
     }),
 
-    // --- 6. DemolitionUiApi ---
+    // --- 6. 安全拆除队列接口 (DemolitionUiApi) ---
     demolition: () => ({
       getStatus: () => ({
         autoDemolishEnabled: state.demolition.autoDemolishEnabled,
@@ -1020,7 +1020,7 @@ window.RtsUiApi = (function () {
       }
     }),
 
-    // --- 7A. CropsUiApi ---
+    // --- 7A. CropsNH 农业自动化接口 (CropsUiApi) ---
     crops: () => ({
       isAvailable: () => state.crops.available,
       getStatus: () => Object.assign({}, state.crops),
@@ -1105,7 +1105,7 @@ window.RtsUiApi = (function () {
       }
     }),
 
-    // --- 7B. BeesUiApi ---
+    // --- 7B. 养蜂育种自动化接口 (BeesUiApi) ---
     bees: () => ({
       isAvailable: () => state.bees.available,
       getStatus: () => Object.assign({}, state.bees),
@@ -1122,7 +1122,7 @@ window.RtsUiApi = (function () {
       }
     }),
 
-    // --- 7C. Tc4UiApi ---
+    // --- 7C. 神秘时代 4 研究台接口 (Tc4UiApi) ---
     tc4: () => ({
       isAvailable: () => state.tc4.available,
       getStatus: () => Object.assign({}, state.tc4),
@@ -1133,7 +1133,7 @@ window.RtsUiApi = (function () {
       }
     }),
 
-    // --- 7D. OreSimUiApi ---
+    // --- 7D. OreSim 矿脉与油田雷达接口 (OreSimUiApi) ---
     oresim: () => ({
       getStatus: () => Object.assign({}, state.oresim),
       setWorldSeed(seed) {
@@ -1177,7 +1177,7 @@ window.RtsUiApi = (function () {
       disableAllVeins() { state.oresim.veins.forEach(v => { v.esp = false; }); return ok("已关闭全部矿脉 ESP"); }
     }),
 
-    // --- 7E. ProductionLineUiApi ---
+    // --- 7E. 产线配置管理接口 (ProductionLineUiApi) ---
     lines: () => ({
       getAllLines: () => state.lines,
       toggleLineEnabled(id) {
@@ -1197,7 +1197,7 @@ window.RtsUiApi = (function () {
       }
     }),
 
-    // --- 7F. TinkersUiApi ---
+    // --- 7F. 匠魂定制工坊接口 (TinkersUiApi) ---
     tinkers: () => ({
       isAvailable: () => state.tinkers.available,
       isSmelteryAvailable: () => state.tinkers.smelteryAvailable,
@@ -1211,7 +1211,7 @@ window.RtsUiApi = (function () {
       }
     }),
 
-    // --- 7G. WorldNavUiApi ---
+    // --- 7G. 世界导航与交互接口 (WorldNavUiApi) ---
     world: () => ({
       isInWorld: () => state.inWorld,
       getPlayerFeet: () => state.playerFeet,
@@ -1227,7 +1227,7 @@ window.RtsUiApi = (function () {
       useItemOnBlock(pos, item) { return ok(`已手持 ${item} 右键交互 @(${pos.x}, ${pos.y}, ${pos.z})`); }
     }),
 
-    // --- 9. Blueprints, GTNH Planner & Compat Diagnostics ---
+    // --- 9. 蓝图库、GTNH Planner 与模组兼容诊断接口 ---
     blueprints: () => ({
       getAll: () => state.blueprints,
       captureNew(name, category, size, blocks) {
@@ -1321,7 +1321,7 @@ window.RtsUiApi = (function () {
       getModules: () => state.compatModules
     }),
 
-    // --- 8. ConfigUiApi ---
+    // --- 8. 运行时配置接口 (ConfigUiApi) ---
     config: () => ({
       getSnapshot: () => Object.assign({}, state.config),
       set(key, val) {

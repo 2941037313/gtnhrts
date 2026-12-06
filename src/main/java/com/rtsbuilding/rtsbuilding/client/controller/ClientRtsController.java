@@ -349,7 +349,7 @@ public static AreaMineBounds computeAreaMineBounds(BlockPos pointA, BlockPos poi
         this.cameraOrbitService.setBounds(x, y, z, this.maxRadius);
     }
 
-    /** Clears all transient camera, screen, remote-menu, storage, mining, and workflow state on world unload or logout. */
+    /** 在世界卸载或退出登录时，清除所有瞬态镜头、界面、远程容器菜单、存储、挖掘及工作流状态。 */
     public void clearState() {
         this.enabled = false;
         this.anchorX = 0.0D;

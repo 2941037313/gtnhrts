@@ -3,7 +3,7 @@ package com.gtnhrts.execution.actions;
 import net.minecraft.client.Minecraft;
 
 /**
- * Tick-driven client execution action (walking, opening a machine, inserting items, waiting, crafting).
+ * 按 tick 驱动的客户端执行步骤接口（寻路走位、打开机器、放入物料、等待加工、工作台合成等）。
  */
 public interface IExecutionStep {
     enum Status {

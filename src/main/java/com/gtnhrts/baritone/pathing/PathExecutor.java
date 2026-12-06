@@ -15,9 +15,9 @@ import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.init.Blocks;
 
 /**
- * Executes a calculated {@link PathResult} step-by-step via genuine MovementInput and PlayerControllerMP,
- * with speed-adaptive waypoint steering (Quantum Leggings), non-creative jetpack/copter flight thrust,
- * and cleanroom wooden-door auto-closing.
+ * 通过真实的 MovementInput 与 PlayerControllerMP 逐步执行计算出的 {@link PathResult}，
+ * 支持速度自适应路径点转向（兼容量子护腿）、非创造喷气背包/直升机背包推力控制，
+ * 以及超净间木门自动随手关门。
  */
 public final class PathExecutor {
     private static final double BASE_WAYPOINT_ARRIVAL_RADIUS = 0.24;
@@ -28,7 +28,7 @@ public final class PathExecutor {
     private final PathResult path;
     private final boolean allowBreak;
     private final boolean allowPlace;
-    private int index; // current step index (moving from positions[index] to positions[index+1])
+    private int index; // 当前步进下标（正在从 positions[index] 移向 positions[index+1]）
     private int ticksOnStep;
     private int breakTicksOnStep;
     private int scaffoldCooldownTicks;
@@ -52,7 +52,7 @@ public final class PathExecutor {
         this.index = 0;
     }
 
-    /** Pure-Java headless-testable disposable scaffold block classifier (zero Minecraft class references, Bug #12). */
+    /** 纯 Java 无头可测试的一次性垫脚方块分类器（零 Minecraft 类引用，Bug #12）。 */
     public static final class ScaffoldPolicy {
         private ScaffoldPolicy() {}
 
@@ -73,7 +73,7 @@ public final class PathExecutor {
         return ScaffoldPolicy.isDisposableScaffoldBlockId(registryId);
     }
 
-    /** Returns main-inventory slot index (0..35) of a disposable solid scaffold block, or -1 if none carried. */
+    /** 返回主物品栏（0..35）中一次性实心垫脚方块的槽位下标；若未携带则返回 -1。 */
     public static int findScaffoldSlotInInventory(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return -1;
         for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
@@ -126,7 +126,7 @@ public final class PathExecutor {
         if (doorClickCooldown > 0) doorClickCooldown--;
         input.clearAllKeys();
 
-        // Already at final node
+        // 已到达最终节点
         if (index >= path.length() - 1) {
             finished = true;
             input.clearLookTarget();
@@ -145,7 +145,7 @@ public final class PathExecutor {
         boolean highSpeedMode = mob.hasHighSpeed || horizSpeed > 0.36;
         double feetY = player.boundingBox.minY;
 
-        // Advance index if player already reached or skipped ahead along a straight/45-degree flat run (never across >=90-degree corners)
+        // 若玩家已到达或在平坦直线/45 度斜线上提前越过中间点，则推进下标（绝不跨越 >=90 度转角）
         int maxLookAhead = MobilityMath.maxSafeLookAheadIndex(path, index);
         for (int lookAhead = maxLookAhead; lookAhead > index; lookAhead--) {
             BlockPos3 node = path.positions.get(lookAhead);
@@ -163,7 +163,7 @@ public final class PathExecutor {
             }
         }
 
-        // Check if drifted too far from current segment (allow vertical range for OpenBlocks Elevators, flight & safe drops)
+        // 检查是否偏离当前路径段过远（为 OpenBlocks 电梯、飞行及安全跌落放宽垂直容差）
         BlockPos3 src = path.positions.get(index);
         BlockPos3 dst = path.positions.get(index + 1);
         MoveType move = path.moves.get(index);
@@ -182,14 +182,14 @@ public final class PathExecutor {
             return;
         }
 
-        // Item 8: Instant Lava Plugging safety check whenever breaking/tunneling!
+        // 第 8 项：每当挖掘或打通隧道时执行瞬时堵岩浆安全检查！
         if ((allowBreak || RtsConfig.allowPathBreakBlocks)
                 && com.gtnhrts.oresim.miner.LavaSafetyPlugger.tryInstantPlugNearbyLava(mc, input)) {
             ticksOnStep = Math.min(ticksOnStep, 20);
             return;
         }
 
-        // Item 7: OpenBlocks Elevator execution (center on elevator & jump/sneak!)
+        // 第 7 项：执行 OpenBlocks 电梯升降（在电梯方块上居中并触发跳跃/潜行！）
         if (move == MoveType.ELEVATOR_UP || move == MoveType.ELEVATOR_DOWN) {
             ticksOnStep++;
             if (ticksOnStep > STEP_TIMEOUT_TICKS) {
@@ -214,7 +214,7 @@ public final class PathExecutor {
             return;
         }
 
-        // Item 7: Unified Flight vertical step execution (Creative/GraviChest, Jetpack/AdvNano/Quantum, Helicopter Pack!)
+        // 第 7 项：统一执行垂直飞行步进（创造飞行/重力胸甲、喷气背包/高级纳米/量子胸甲、直升机背包！）
         if (move == MoveType.FLIGHT_UP || move == MoveType.FLIGHT_DOWN) {
             ticksOnStep++;
             if (ticksOnStep > FLIGHT_STEP_TIMEOUT_TICKS || !mob.canFlyOrJetpack) {
@@ -234,7 +234,7 @@ public final class PathExecutor {
                 }
                 return;
             }
-            // Gently keep horizontally centered on column while ascending/descending so we don't clip eaves/ceilings
+            // 垂直升降期间温和保持水平居中于当前柱体，避免刮碰屋檐或天花板边缘
             double cx = (dst.x + 0.5) - player.posX;
             double cz = (dst.z + 0.5) - player.posZ;
             if (cx * cx + cz * cz > 0.22 * 0.22) {
@@ -247,17 +247,17 @@ public final class PathExecutor {
                 player.sendPlayerAbilities();
             }
             if (move == MoveType.FLIGHT_UP) {
-                // Avoid skyrocketing far past target Y on high-thrust jetpacks
+                // 避免高推力喷气背包冲过目标高度 Y 太远
                 boolean nearTopAndFast = (dst.y - feetY < 0.75) && (player.motionY > 0.32);
                 if (!nearTopAndFast) {
                     input.setInput(Input.JUMP, true);
                 }
             } else {
-                // FLIGHT_DOWN: Creative flight, CopterPack, AND IC2/GraviSuite Hover Mode ALL require SNEAK to descend!
+                // FLIGHT_DOWN：创造飞行、CopterPack 以及开启悬停模式的 IC2/GraviSuite 均需按住潜行键下降！
                 if (mob.canCreativeFly || mob.isCopterPack || mob.isHoverMode) {
                     input.setInput(Input.SNEAK, true);
                 } else {
-                    // Non-hover jetpack: let gravity descend, pulsing JUMP as soft-landing brake
+                    // 非悬停模式喷气背包：依靠重力自然下落，并间歇点按跳跃键作为软着陆缓冲制动
                     double remY = feetY - dst.y;
                     if (player.motionY < -0.38 || (remY <= 1.4 && player.motionY < -0.22)) {
                         input.setInput(Input.JUMP, true);
@@ -274,7 +274,7 @@ public final class PathExecutor {
             return;
         }
 
-        // Politely close any wooden door we opened once we have walked past it (keeps GTNH Cleanrooms at 100%!)
+        // 走过我们自己打开的木门后礼貌地随手关门（保持 GTNH 超净间洁净度维持 100%！）
         if (openedDoorToClose != null && doorClickCooldown == 0) {
             double doorDistSq = openedDoorToClose.distSq(player.posX, feetY, player.posZ);
             if (doorDistSq >= 1.6 * 1.6 && doorDistSq <= 4.0 * 4.0) {
@@ -294,19 +294,19 @@ public final class PathExecutor {
             }
         }
 
-        // Bug #12: Execute temporary scaffolding / pillaring / bridging when path uses scaffold placement
+        // Bug #12：当路径需要垫方块时，执行临时搭脚手架 / 垂直垫高 / 搭桥逻辑
         if (scaffoldCooldownTicks > 0) scaffoldCooldownTicks--;
         if ((allowPlace || RtsConfig.allowPathPlaceBlocks)
                 && tryExecuteScaffoldPlacement(mc, input, src, dst, move)) {
             return;
         }
 
-        // Check if current or destination feet/head has a closed hand-openable door/fence gate and open it legitimately
+        // 检查当前或目标位置脚部/头部是否存在关闭的可手开木门/栅栏门，并合规右键打开
         if (tryOpenBlockingDoor(mc, input, src, dst)) {
             return;
         }
 
-        // Check if breaking a blocking block is required (only when breaking enabled for this goal or globally)
+        // 检查是否需要挖掘阻挡物（仅当当前目标或全局允许挖掘方块时生效）
         if ((allowBreak || RtsConfig.allowPathBreakBlocks) && tryBreakBlocking(mc, input, src, dst, move)) {
             breakTicksOnStep++;
             if (breakTicksOnStep < 320) {
@@ -316,14 +316,14 @@ public final class PathExecutor {
         }
         breakTicksOnStep = 0;
 
-        // Steer toward destination block center
+        // 朝目标方块中心转向移动
         double targetX = dst.x + 0.5;
         double targetZ = dst.z + 0.5;
         double dx = targetX - player.posX;
         double dz = targetZ - player.posZ;
         double horizDistSq = dx * dx + dz * dz;
 
-        // Check step completion using velocity-adaptive arrival radius (tight <=0.24m on >=90-degree corners, half-slab Y aware)
+        // 使用速度自适应到达半径检查当前步是否完成（>=90 度转角收紧至 <=0.24m，并兼容下半砖高度）
         boolean isFinalNode = (index + 1 >= path.length() - 1);
         double arrivalRad = MobilityMath.computeSegmentArrivalRadius(path, index, horizSpeed, highSpeedMode);
         boolean yMatched = MobilityMath.isYMatchedForStep(feetY, feet.y, dst.y);
@@ -352,8 +352,8 @@ public final class PathExecutor {
         }
         input.setInput(Input.MOVE_FORWARD, true);
 
-        // Continuous sprinting on flat corridors & horizontal flight (ONLY release near the very end of the final node,
-        // NOT on every intermediate 1-block node! Gated on corners for high-speed armor/baubles & disabled on farmland.)
+        // 在平直走廊与水平飞行段保持连续疾跑（仅在临近终点节点末尾时松开，
+        // 绝不在每个 1 格中间节点断疾跑！穿戴高速护甲/饰品过弯或走在耕地上时自动限制疾跑。）
         boolean nearFarmland = mc.theWorld.getBlock(feet.x, feet.y - 1, feet.z) == Blocks.farmland
                 || mc.theWorld.getBlock(dst.x, dst.y - 1, dst.z) == Blocks.farmland;
         boolean flatMove = (dst.y == src.y) && !player.isInWater() && !player.isOnLadder();
@@ -364,11 +364,11 @@ public final class PathExecutor {
             input.setInput(Input.SPRINT, true);
         }
 
-        // Jump ONLY when ascending (dst.y > src.y or deep dip > 0.58m; never jump on bottom slabs or flat 2-block walls!)
+        // 仅在上行时起跳（dst.y > src.y 或深凹陷 > 0.58m；在下半砖或平地 2 格高墙前绝不起跳！）
         boolean hasStep = player.stepHeight >= 1.0F;
         boolean needAscendJump = ((dst.y > src.y && dst.y > feetY + 0.1D) || (dst.y - feetY > 0.58D)) && !nearFarmland;
         if (needAscendJump) {
-            // Never sprint/boost during 1-block ascents with Quantum/High-Jump Boots (avoids ceiling bonks!)
+            // 穿戴量子靴/高跳靴进行 1 格上行跳跃时绝不疾跑或开启加速（防止撞天花板！）
             if (mob.hasHighJumpBoots) {
                 input.setInput(Input.SPRINT, false);
             }
@@ -377,19 +377,19 @@ public final class PathExecutor {
                     player.isCollidedHorizontally, horizDistSq)) {
                 input.setInput(Input.JUMP, true);
             } else if (mob.canJetpackFly && !player.onGround && feetY < dst.y - 0.05 && player.motionY < 0.12) {
-                // Non-creative jetpack / AdvNano / Copter assist onto elevated ledge
+                // 非创造喷气背包 / 高级纳米胸甲 / 直升机背包辅助飞上高处平台边缘
                 input.setInput(Input.JUMP, true);
             }
         } else if (player.isInWater() && feetY < dst.y + 0.2) {
             input.setInput(Input.JUMP, true);
         }
 
-        // Maintain altitude across air gaps AND descend cleanly in Hover Mode (CopterPack / AdvNano / Quantum / Creative)!
+        // 跨越空中沟壑时维持高度，并在悬停模式（CopterPack / 高级纳米 / 量子 / 创造飞行）下干净下降落地！
         if (mob.canFlyOrJetpack && !player.onGround) {
             if (feetY < dst.y - 0.10 || (feetY < dst.y + 0.12 && player.motionY < -0.08)) {
                 input.setInput(Input.JUMP, true);
             } else if (feetY > dst.y + 0.28 && (mob.canCreativeFly || mob.isCopterPack || mob.isHoverMode)) {
-                // Hover mode holds altitude off the ground (e.g. +0.5m) until SNEAK is pressed to touch down!
+                // 悬停模式会使玩家悬停在地面上方（例如 +0.5m），直到按下潜行键才会真正触地！
                 input.setInput(Input.SNEAK, true);
                 input.setInput(Input.SPRINT, false);
             }
@@ -397,27 +397,27 @@ public final class PathExecutor {
     }
 
     /**
-     * Bug #12: Executes legit survival-mode pillaring ({@link MoveType#PILLAR_UP}) and step/bridge scaffolding
-     * ({@link MoveType#TRAVERSE}/{@link MoveType#ASCEND} over air) using disposable blocks (dirt/cobblestone/scaffolding).
+     * Bug #12：使用一次性垫脚方块（泥土/圆石/脚手架）执行合规生存模式垂直垫高（{@link MoveType#PILLAR_UP}）
+     * 以及悬空台阶/搭桥垫块（{@link MoveType#TRAVERSE}/{@link MoveType#ASCEND}）。
      */
     private boolean tryExecuteScaffoldPlacement(Minecraft mc, InputOverrideHandler input,
                                                 BlockPos3 src, BlockPos3 dst, MoveType move) {
         EntityPlayerSP player = mc.thePlayer;
         if (player == null || mc.theWorld == null) return false;
 
-        // Case 1: Pillar straight up (dst == src.up() without ladder/water)
+        // 情况 1：原地垂直垫高（dst == src.up()，且无梯子或水）
         if (move == MoveType.PILLAR_UP && !player.isOnLadder() && !player.isInWater()) {
             Block atSrc = mc.theWorld.getBlock(src.x, src.y, src.z);
             boolean srcAlreadySolid = atSrc != null && !atSrc.isAir(mc.theWorld, src.x, src.y, src.z)
                     && atSrc.getMaterial().blocksMovement();
             if (srcAlreadySolid) {
-                return false; // Already pillared up onto dst!
+                return false; // 已经成功垫高站上 dst！
             }
             int slot = findScaffoldSlotInInventory(mc);
             if (slot < 0) return false;
             if (!equipScaffoldSlot(mc, slot)) return true;
 
-            // Center horizontally over src before jumping & placing under feet
+            // 起跳往脚下垫方块前，先在 src 上方水平居中
             double cx = src.x + 0.5;
             double cz = src.z + 0.5;
             double dx = cx - player.posX;
@@ -429,7 +429,7 @@ public final class PathExecutor {
                 input.setInput(Input.SNEAK, true);
                 return true;
             }
-            // Look straight down at top face of block below src, jump, and right-click when feet clear src.y + 0.92
+            // 垂直低头瞄准 src 下方方块的顶面，起跳并在脚底高于 src.y + 0.92 时右键放置
             input.setLookTarget(new Rotation(player.rotationYaw, 88.0F), false);
             input.setInput(Input.MOVE_FORWARD, false);
             input.setInput(Input.JUMP, true);
@@ -448,7 +448,7 @@ public final class PathExecutor {
             return true;
         }
 
-        // Case 2: Bridge / Ascend step block at dst.down() when floor beneath dst is currently air/replaceable
+        // 情况 2：当 dst 下方地板目前是空气或可替换方块时，在 dst.down() 处搭桥或垫出上行台阶
         if (move != MoveType.PILLAR_UP && move != MoveType.DOWNWARD
                 && move != MoveType.FLIGHT_UP && move != MoveType.FLIGHT_DOWN
                 && move != MoveType.ELEVATOR_UP && move != MoveType.ELEVATOR_DOWN
@@ -510,8 +510,8 @@ public final class PathExecutor {
         for (BlockPos3 p : check) {
             Block b = mc.theWorld.getBlock(p.x, p.y, p.z);
             int meta = mc.theWorld.getBlockMetadata(p.x, p.y, p.z);
-            // Iron-material doors (vanilla Iron Door, IC2 Reinforced Door BlockIC2Door) CANNOT be hand-opened by right-click;
-            // they open automatically via adjacent pressure plates, so never stall right-clicking them!
+            // 铁质门（原版铁门、IC2 强化门 BlockIC2Door）无法通过右键手动打开；
+            // 它们依靠相邻压力板自动开启，因此绝不要停在门前反复空点右键卡死！
             boolean handOpenableDoor = (b instanceof BlockDoor && b != Blocks.iron_door
                     && b.getMaterial() != net.minecraft.block.material.Material.iron
                     && !((BlockDoor) b).func_150015_f(mc.theWorld, p.x, p.y, p.z));

@@ -29,13 +29,11 @@ import java.util.List;
 import java.util.Collections;
 
 /**
- * Windowed control surface for blueprint capture and blueprint preview placement.
+ * 蓝图捕获与蓝图预览放置的窗口化控制面板。
  *
- * <p>This class owns only layout and input routing. Blueprint file scanning,
- * naming, material checks, and server placement stay in {@link BlueprintPanel}.
- * The important product rule is that capture and placement controls must behave
- * like small tools, not like loose debug widgets: stable rows, centered numeric
- * fields, a dedicated status area, and no overlapping text at high RTS UI scale.</p>
+ * <p>本类仅负责布局与输入路由；蓝图文件扫描、命名、材料检查与放置逻辑仍保留在 {@link BlueprintPanel} 中。
+ * 核心设计原则是让捕获和放置控件表现为紧凑可靠的小工具，而非松散的调试部件：
+ * 行高稳定、数值输入框居中、设有独立状态区域，且在高 RTS UI 缩放倍率下绝不出现文字重叠。</p>
  */
 public final class BlueprintWindowPanel extends RtsWindowPanel {
     private static final int LEGACY_DEFAULT_W = 300;

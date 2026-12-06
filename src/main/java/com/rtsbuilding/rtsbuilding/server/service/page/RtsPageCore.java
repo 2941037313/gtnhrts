@@ -13,7 +13,7 @@ public final class RtsPageCore {
   if(hit){counts=cached.counts();namespaceTotals=cached.namespaceTotals();categories=cached.categories();entries=cached.sortedEntries();fluidEntries=cached.sortedFluidEntries();}
   else{
    RtsDeveloperMetrics.recordPageBuild(player);counts=new LinkedHashMap<String,Long>();namespaceTotals=new HashMap<String,Long>();List<Entry>exact=new ArrayList<Entry>();
-   /* Aggregate cache is item-id keyed and cannot represent metadata/NBT variants; page construction scans real handlers. */
+   /* 聚合缓存仅以物品 ID 为键，无法区分 metadata/NBT 变体；因此构建存储页时需扫描真实存储处理器。 */
    for(LinkedHandler linked:handlers){IItemHandler h=linked==null?null:linked.handler();if(h==null)continue;for(int slot=0;slot<h.getSlots();slot++){ItemStack stack=h.getStackInSlot(slot);if(stack==null||com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(stack))continue;ResourceLocation id=RtsRegistries.ITEMS.getKey(stack.getItem());if(id==null)continue;long amount=getHandlerReportedCount(h,slot,stack);mergeCount(counts,id.toString(),amount);mergeCount(namespaceTotals,id.getResourceDomain(),amount);mergeExactEntry(exact,stack,amount);}}
    if(includeInventory){accumulatePlayerMainInventoryCounts(player,counts,namespaceTotals);accumulatePlayerMainInventoryEntries(player,exact);}
    Map<String,Long> fluidAmounts=new HashMap<String,Long>(),fluidCaps=new HashMap<String,Long>();for(Map.Entry<String,Long> e:session.sessionFlags.internalFluidMb.entrySet())if(e.getValue()!=null&&e.getValue()>0)mergeCount(fluidAmounts,e.getKey(),e.getValue());

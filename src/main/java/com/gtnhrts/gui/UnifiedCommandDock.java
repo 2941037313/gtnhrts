@@ -21,13 +21,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Unified collapsible/expandable Command Dock at the bottom of the center RTS viewport
- * (strictly bounded between left NEI Bookmarks and right NEI Item Grid, sitting above
- * NEI's bottom search bar).
+ * 位于中央 RTS 视口底部、可折叠/展开的统一指挥坞栏
+ * （严格限定在左侧 NEI 书签栏与右侧 NEI 物品网格之间，并位于 NEI 底部搜索栏上方）。
  *
- * <p>Merges RTS Projection controls, Auto-Crafting ({@link RtsCommanderGui} Queue / Recipe Tree /
- * Base Stations / Tinkers' Tool Designer), Blueprints ({@link BlueprintPanel}), and GTNH Planner
- * Line ({@link RtsPlannerLinePanel}) into one seamless pure-client interface.</p>
+ * <p>将 RTS 投影控制、自动合成（{@link RtsCommanderGui} 队列 / 配方树 / 基地工作站 /
+ * 匠魂工具设计器）、蓝图（{@link BlueprintPanel}）以及 GTNH Planner 产线
+ * （{@link RtsPlannerLinePanel}）无缝整合进统一的纯客户端界面中。</p>
  */
 public final class UnifiedCommandDock {
 
@@ -157,11 +156,11 @@ public final class UnifiedCommandDock {
     }
 
     public void onQueueMutatedFromNei() {
-        // ProductionQueue is live-read directly by TRM-UI LiquidCommanderScreen
+        // ProductionQueue 由 TRM-UI LiquidCommanderScreen 直接实时读取
     }
 
     public void onStorageSyncArrived() {
-        // Storage snapshots are live-read directly by TRM-UI LiquidCommanderScreen
+        // 仓储快照由 TRM-UI LiquidCommanderScreen 直接实时读取
     }
 
     public void updateGeometry() {
@@ -206,7 +205,7 @@ public final class UnifiedCommandDock {
         return activeTab == DockTab.BLUEPRINTS && BlueprintPanel.isSearchFocused();
     }
 
-    // ======================== Render ========================
+    // ======================== 渲染 ========================
 
     public void render(LegacyGuiGraphics g, int mouseX, int mouseY) {
         if (screen == null) return;
@@ -214,7 +213,7 @@ public final class UnifiedCommandDock {
         FontRenderer font = screen.font();
         if (font == null) return;
 
-        // Sleek TRM-UI rounded dock surface matching active RtsTheme
+        // 贴合当前激活 RtsTheme 的简洁 TRM-UI 圆角坞栏表面
         com.gtnhrts.ui.theme.RtsTheme.Palette pal = com.gtnhrts.ui.theme.RtsTheme.resolvedPalette();
         int dockBg = com.gtnhrts.ui.theme.RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.94f : 0.96f);
         com.gtnhrts.ui.glass.LiquidGlassRenderer.resetFrameState();
@@ -229,7 +228,7 @@ public final class UnifiedCommandDock {
 
         buildTabStrip(font);
 
-        // Draw TRM-UI rounded pill tabs
+        // 绘制 TRM-UI 圆角胶囊标签页
         for (TabChip chip : tabChips) {
             boolean active = chip.tab == activeTab;
             boolean hover = chip.contains(mouseX, mouseY);
@@ -246,10 +245,10 @@ public final class UnifiedCommandDock {
             font.drawString(chip.label, tx, ty, textCol);
         }
 
-        // Right side of tab bar: collapse toggle + facing chip + selected projection preview
+        // 标签栏右侧：折叠切换按钮 + 朝向标签 + 当前选中投影预览
         renderRightStatusControls(g, font, mouseX, mouseY);
 
-        // Expanded drawer body
+        // 展开状态的抽屉主体区域
         if (isExpanded() && bodyH > 16) {
             switch (activeTab) {
                 case BLUEPRINTS:
@@ -268,7 +267,7 @@ public final class UnifiedCommandDock {
     private long lastStationCountMs = 0L;
 
     public void renderTooltips(int drawX, int drawY) {
-        // Legacy embedded commander tooltips removed — TRM-UI LiquidCommanderScreen renders its own crisp tooltips.
+        // 已移除旧版内嵌指挥台悬浮提示——由 TRM-UI LiquidCommanderScreen 自行渲染清晰提示框。
     }
 
     private void buildTabStrip(FontRenderer font) {
@@ -334,7 +333,7 @@ public final class UnifiedCommandDock {
         int y = dockY + 3;
         int h = TAB_BAR_H - 6;
 
-        // 0. Jump to TRM-UI Commander Console button
+        // 0. 跳转至 TRM-UI 指挥台控制台的按钮
         com.gtnhrts.ui.theme.RtsTheme.Palette pal = com.gtnhrts.ui.theme.RtsTheme.resolvedPalette();
         String conLbl = dockW < 340 ? "UI" : RtsI18n.zhEn("控制台", "Console");
         int conW = font.getStringWidth(conLbl) + 10;
@@ -356,7 +355,7 @@ public final class UnifiedCommandDock {
             rx -= 3;
         }
 
-        // 1. Expand/Collapse toggle key at far right
+        // 1. 最右侧的展开/折叠切换按键
         if (isExpanded()) {
             String colLbl = "v";
             int cw = 16;
@@ -378,12 +377,12 @@ public final class UnifiedCommandDock {
             }
         }
 
-        // 2. Clickable Facing indicator key (opens 4-way Compass Wheel C9)
+        // 2. 可点击的朝向指示按键（打开四向罗盘轮盘 C9）
         ForgeDirection facing = ProjectionManager.get().getPlacementFacing();
         String facingLbl = ProjectionManager.facingLabel(facing);
         int fw = font.getStringWidth(facingLbl) + 10;
         if (rx - fw < minLeft) {
-            // Compact 1-char compass badge when tab strip is crowded at GUI scale 4
+            // 在 GUI 缩放为 4 且标签栏拥挤时，缩略为单字符罗盘徽章
             facingLbl = facingLbl.length() > 1 ? facingLbl.substring(facingLbl.length() - 1) : facingLbl;
             fw = font.getStringWidth(facingLbl) + 8;
         }
@@ -405,7 +404,7 @@ public final class UnifiedCommandDock {
             rx -= 4;
         }
 
-        // 3. Active selected projection item chip (with [x] clear key)
+        // 3. 当前选中的投影物品标签（带 [x] 清除按键）
         ItemStack sel = controller != null ? controller.getSelectedItemPreview() : null;
         if (sel != null && sel.getItem() != null) {
             int xw = 14;
@@ -453,14 +452,14 @@ public final class UnifiedCommandDock {
         }
     }
 
-    // ======================== Input ========================
+    // ======================== 输入处理 ========================
 
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         updateGeometry();
         if (!contains(mouseX, mouseY)) {
             return false;
         }
-        // Tab strip clicks
+        // 标签栏点击处理
         if (mouseY < dockY + TAB_BAR_H) {
             if (button == 0) {
                 for (TabChip chip : tabChips) {
@@ -508,7 +507,7 @@ public final class UnifiedCommandDock {
             return true;
         }
 
-        // Expanded body clicks
+        // 展开主体区域点击处理
         if (isExpanded()) {
             switch (activeTab) {
                 case BLUEPRINTS:

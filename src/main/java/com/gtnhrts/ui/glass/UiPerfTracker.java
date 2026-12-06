@@ -8,10 +8,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Lightweight, zero-spam first-open performance telemetry logger for UI screens, modals, and routes.
+ * 面向 UI 界面、模态窗与路由的轻量级、无刷屏首次打开性能遥测日志记录器。
  *
- * <p>Emits strictly ONE {@code INFO} line per target per client session in the standardized format:
- * {@code [GTNH-RTS][Perf] firstOpen target=<name> initMs=<x> frameMs=<y>}.</p>
+ * <p>每个客户端会话内对每个目标严格只输出一行标准格式的 {@code INFO} 日志：
+ * {@code [GTNH-RTS][Perf] firstOpen target=<name> initMs=<x> frameMs=<y>}。</p>
  */
 public final class UiPerfTracker {
 
@@ -20,15 +20,15 @@ public final class UiPerfTracker {
 
     private UiPerfTracker() {}
 
-    /** Fast O(1) check so hot render loops skip nanoTime sampling after a target's first open is recorded. */
+    /** 快速 O(1) 检查，使高频渲染循环在目标首次打开已记录后直接跳过 nanoTime 采样。 */
     public static boolean hasLogged(String target) {
         return target != null && LOGGED.contains(target);
     }
 
     /**
-     * Records and logs the first open/render latency of {@code target} exactly once.
+     * 精确记录并输出一次 {@code target} 的首次打开/渲染耗时。
      *
-     * @return {@code true} if this call emitted the first-open log line; {@code false} if already logged
+     * @return 若本次调用输出了首次打开日志则返回 {@code true}；若此前已记录过则返回 {@code false}
      */
     public static boolean recordFirstOpen(String target, long initNanos, long frameNanos) {
         if (target == null || target.isEmpty() || !LOGGED.add(target)) {
@@ -42,7 +42,7 @@ public final class UiPerfTracker {
         return true;
     }
 
-    /** Clears recorded targets (strictly for headless unit tests). */
+    /** 清空已记录的目标集合（严格仅供无头单元测试使用）。 */
     public static void resetForTest() {
         LOGGED.clear();
     }

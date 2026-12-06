@@ -1,11 +1,10 @@
 package com.rtsbuilding.rtsbuilding.server.plugin;
 
 /**
- * Describes uniqueness groups for installed RTS plugins.
+ * 描述已安装 RTS 插件的互斥唯一性分组。
  *
- * <p>This is a server rule, not a UI slot category. Players never need to see
- * these family names; the service uses them to reject duplicate or mutually
- * exclusive plugins before any inventory mutation happens.
+ * <p>这是服务端校验规则而非 UI 槽位分类。玩家无需看到这些家族名称；
+ * 插件服务会在修改任何背包数据前使用它们拒绝重复或互斥的插件安装请求。
  */
 public enum RtsPluginFamily {
     UNIQUE(false),

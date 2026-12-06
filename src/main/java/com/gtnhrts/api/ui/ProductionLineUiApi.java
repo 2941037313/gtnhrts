@@ -10,7 +10,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Complete UI API for Black-Box, Passive, and Single-Machine Proxy Production Lines.
+ * 涵盖黑盒产线、被动产线与单机代理产线的完整 UI API。
  */
 public final class ProductionLineUiApi {
     private static final ProductionLineUiApi INSTANCE = new ProductionLineUiApi();
@@ -59,8 +59,8 @@ public final class ProductionLineUiApi {
     }
 
     /**
-     * Creates and persists a new {@link ProductionLine} strictly using the user-drawn 3D bounding box
-     * {@code (corner1, corner2)} (never auto-generating a box around player feet).
+     * 严格使用用户绘制的三维包围盒 {@code (corner1, corner2)} 创建并持久化新的 {@link ProductionLine}
+     * （绝不在玩家脚下自动凭空生成包围盒）。
      */
     public UiActionResult createLineInRegion(String name, ProductionLine.Mode mode,
                                              BlockPos3 corner1, BlockPos3 corner2) {
@@ -99,8 +99,8 @@ public final class ProductionLineUiApi {
     }
 
     /**
-     * Updates the 3D bounding box of an existing {@link ProductionLine} while preserving its ID, mode,
-     * ports, recipes, passive outputs, and enabled state.
+     * 更新现有 {@link ProductionLine} 的三维包围盒，同时完整保留其 ID、模式、
+     * 端口、配方、被动产物及启用状态。
      */
     public UiActionResult updateLineRegion(String lineId, BlockPos3 corner1, BlockPos3 corner2) {
         if (lineId == null || lineId.trim().isEmpty()) {

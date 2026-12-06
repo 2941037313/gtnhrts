@@ -46,11 +46,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Pure-client Survival auto-farm construction step for a player-designated {@link CropsFarmZone} ("杂交位置我自己定").
+ * 针对玩家指定 {@link CropsFarmZone}（「杂交位置我自己定」）的纯客户端生存模式自动农田建造步骤。
  *
- * <p>Executes completely autonomously via legitimate Baritone movement, inventory hotbar swaps,
- * storage fetches / auto-crafting for missing materials, mining, placing, water pouring,
- * interior-to-rim anti-trample hoeing, Crop Sticks placement, and checkerboard parent seed planting.</p>
+ * <p>全程通过合法的 Baritone 寻路移动、快捷栏物品切换、仓储提取 / 缺失材料自动合成、
+ * 挖掘、放置方块、倒水、由内向外防踩踏锄地、放置作物架（Crop Sticks）以及棋盘格亲本播种自主完成。</p>
  */
 public final class CropsFarmBuilderAction implements IExecutionStep {
     private enum Phase {
@@ -282,7 +281,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // Build prioritized list of missing physical items to fetch or auto-craft
+        // 按优先级构建需从仓储提取或自动合成的缺失实体物品清单
         StationRegistry.get().scanAroundPlayer();
         Map<BlockPos3, Map<ItemKey, Integer>> storageSnap = StationRegistry.get().getStorageContentsSnapshot();
         List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages = new ArrayList<>(storageSnap.entrySet());
@@ -300,8 +299,8 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             ItemKey existingHoe = findNearestToolInStorage(sortedStorages, "_hoe", ":hoe");
             missing.put(existingHoe != null ? existingHoe : CropsFarmBuilderPlanner.KEY_FALLBACK_HOE, 1);
         }
-        // Speed bonus: if player has no usable non-vanilla pickaxe/drill (GTNH disables vanilla pickaxes via IguanaTweaks!),
-        // grab a nearby Tinkers pickaxe or GT drill if available.
+        // 速度加成：若玩家背包中没有可用的非原版镐/电钻（GTNH 通过 IguanaTweaks 禁用了原版镐！），
+        // 则尝试从附近容器顺手拿取一把匠魂镐或格雷电钻（若有）。
         if (wantsPickaxe) {
             ItemKey existingPick = findNearestModdedPickaxe(sortedStorages);
             if (existingPick != null) missing.put(existingPick, 1);
@@ -312,8 +311,8 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             if (existingSpade != null) {
                 missing.put(existingSpade, 1);
             } else if (!hasAnySpade) {
-                // Auto-craft fallback when neither Reinforced Spade nor ordinary Spade exists in inventory or storage:
-                // prefer crafting Reinforced Spade first, then gracefully fall back to ordinary Spade!
+                // 当背包与仓储中既没有强化园艺铲（Reinforced Spade）也没有普通园艺铲时的自动合成回退：
+                // 优先尝试自动合成强化园艺铲，若不可行再平滑回退到合成普通石质园艺铲！
                 missing.put(ItemKey.of("cropsnh:reinforcedSpade", 0, "Reinforced Spade"), 1);
                 missing.put(ItemKey.of("cropsnh:spade", 0, "Spade"), 1);
             }
@@ -346,14 +345,14 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             if (sk != null) missing.put(sk, se.getValue());
         }
 
-        // Remove items already proven unobtainable so we never spin in a loop
+        // 剔除已证实无法获取的物品，避免陷入死循环重试
         missing.entrySet().removeIf(e -> unobtainableKeys.contains(e.getKey().canonicalKey()));
         if (missing.isEmpty()) {
             phase = Phase.PICK_NEXT_STEP;
             return Status.RUNNING;
         }
 
-        // 0. If player backpack has < 4 free slots before fetching farm supplies, auto-deposit surplus non-farm items!
+        // 0. 若提取农田物资前玩家背包空闲格不足 4 格，则自动先将多余的非农田杂物存入仓储！
         if (!triedDepositThisPrep && countEmptySlots(mc) < 4) {
             BlockPos3 depositTarget = findBestDepositTarget(mc, sortedStorages);
             if (depositTarget != null) {
@@ -366,7 +365,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             }
         }
 
-        // 1. Try fetching from any known public storage / drawer / AE2 — NEAREST TO FARM ZONE FIRST!
+        // 1. 尝试从已知公共容器 / 抽屉 / AE2 中提取物资 —— 优先前往距离农田区域最近的容器！
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> stEntry : sortedStorages) {
             Map<ItemKey, Integer> canTake = new LinkedHashMap<>();
             for (Map.Entry<ItemKey, Integer> need : missing.entrySet()) {
@@ -383,7 +382,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             }
         }
 
-        // 2. Try auto-crafting the first craftable missing item (e.g. Crop Sticks, Stone Hoe, Water Bucket)
+        // 2. 尝试自动合成第一个可合成的缺失物品（如作物架、石锄、水桶）
         Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
         List<WorldStation> stations = StationRegistry.get().getStations();
         for (Map.Entry<ItemKey, Integer> need : missing.entrySet()) {
@@ -399,7 +398,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             unobtainableKeys.add(need.getKey().canonicalKey());
         }
 
-        // Proceed to build whatever steps we have materials for!
+        // 先利用手头已有的材料推进所有可执行的建造步骤！
         phase = Phase.PICK_NEXT_STEP;
         return Status.RUNNING;
     }
@@ -419,7 +418,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         for (CropsFarmBuilderPlanner.BuildStep cand : steps) {
             String key = stepId(cand);
             if (skippedSteps.contains(key)) continue;
-            // Skip planting if we have 0 matching seeds left (still finish all other steps & hand off cleanly!)
+            // 若对应亲本种子已耗尽（剩余 0 个），则跳过该格播种（仍完成其余所有步骤并干净移交控制权！）
             if (cand.type == CropsFarmBuilderPlanner.StepType.PLANT_PARENT_SEED
                     && findSeedSlotInInv(mc, cand.seedCropHint) < 0) {
                 skippedSteps.add(key);
@@ -443,14 +442,14 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             case DIG_UNDER_SOIL:
             case DIG_WATER_PIT:
             case DIG_NON_DIRT_SOIL: {
-                // Never walk down into dug soil/water/sub-soil pits to collect dirt drops (prevents 2-deep pit trapping!)
+                // 绝不跳进已挖开的土壤坑/水坑/底块深坑去捡泥土掉落物（防止掉进 2 格深坑卡死！）
                 subStep = new MineBlockAction(next.pos, false);
                 phase = Phase.RUNNING_SUB_STEP;
                 return Status.RUNNING;
             }
             case CAP_WATER_PIT: {
-                // Zero-flood remodel: prefer scooping the water source with an Empty Bucket (recycles water for Phase 4!);
-                // if no Empty Bucket is held, cap the water source with Dirt so Phase 2/3 excavations never flood!
+                // 零漫水改造：优先用空桶舀走水源（回收至水桶供阶段 4 复用！）；
+                // 若手头没有空桶，则用泥土封堵水源格，确保阶段 2/3 开挖底块时绝不发生漫水淹田！
                 if (findItemKeySlot(mc, CropsFarmBuilderPlanner.KEY_EMPTY_BUCKET) >= 0) {
                     interactWalkTicks = 0;
                     raytraceRetries = 0;
@@ -553,7 +552,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             return Status.RUNNING;
         }
         BaritoneEngine.State st = BaritoneEngine.get().getState();
-        // Sneak-step to the exact safe pit rim edge when adjacent to POUR_WATER / CAP_WATER_PIT so downward raytrace clears the lip!
+        // 当紧邻 POUR_WATER / CAP_WATER_PIT 目标格时，潜行微步走到坑沿安全边缘，使向下射线越过坑口边沿！
         if ((activeStep.type == CropsFarmBuilderPlanner.StepType.POUR_WATER
                 || activeStep.type == CropsFarmBuilderPlanner.StepType.CAP_WATER_PIT)
                 && Math.abs(feet.x - activeStep.pos.x) + Math.abs(feet.z - activeStep.pos.z) == 1
@@ -625,7 +624,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         }
 
         BlockPos3 clickPos;
-        int side = 1; // UP face
+        int side = 1; // 顶面（UP）
         double hx, hy, hz;
         switch (activeStep.type) {
             case CAP_WATER_PIT:
@@ -635,7 +634,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 hz = clickPos.z + 0.5D;
                 break;
             case POUR_WATER:
-                // Click TOP face of the solid floor block beneath the dug water pit!
+                // 点击已挖开水坑正下方实心底板方块的顶面！
                 clickPos = new BlockPos3(activeStep.pos.x, activeStep.pos.y - 1, activeStep.pos.z);
                 hx = clickPos.x + 0.5D;
                 hy = clickPos.y + 1.0D;
@@ -648,14 +647,14 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 hz = clickPos.z + 0.5D;
                 break;
             case PLACE_CROP_STICKS:
-                // Right-click TOP face of the farmland soil directly below cropY
+                // 右键点击 cropY 正下方耕地/土壤方块的顶面
                 clickPos = new BlockPos3(activeStep.pos.x, activeStep.pos.y - 1, activeStep.pos.z);
                 hx = clickPos.x + 0.5D;
                 hy = clickPos.y + 0.94D;
                 hz = clickPos.z + 0.5D;
                 break;
             case PLANT_PARENT_SEED:
-                // Right-click directly on the Crop Stick TileEntity at (x, cropY, z)
+                // 直接右键点击位于 (x, cropY, z) 的作物架 TileEntity
                 clickPos = activeStep.pos;
                 hx = clickPos.x + 0.5D;
                 hy = clickPos.y + 0.35D;
@@ -668,15 +667,15 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
 
         Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
         if (activeStep.type == CropsFarmBuilderPlanner.StepType.POUR_WATER) {
-            // Test all 4 inner walls + pit floor: ANY face whose adjacent block (hit + sideNormal) equals activeStep.pos
-            // places the water source cleanly INSIDE the 1x1 water pit with zero risk of flooding y=zone.y!
+            // 依次检测水坑四壁内侧面与坑底顶面：只要命中面法线相邻格（hit + sideNormal）恰好等于 activeStep.pos，
+            // 即可将水源精准倒在 1x1 水坑内部，零风险避免漫水淹没 y=zone.y 作物层！
             BlockPos3 wp = activeStep.pos;
             double[][] candidates = {
-                    {wp.x + 1.25D, wp.y + 0.50D, wp.z + 0.50D}, // EAST inner wall
-                    {wp.x - 0.25D, wp.y + 0.50D, wp.z + 0.50D}, // WEST inner wall
-                    {wp.x + 0.50D, wp.y + 0.50D, wp.z + 1.25D}, // SOUTH inner wall
-                    {wp.x + 0.50D, wp.y + 0.50D, wp.z - 0.25D}, // NORTH inner wall
-                    {wp.x + 0.50D, wp.y - 0.10D, wp.z + 0.50D}  // PIT FLOOR top face
+                    {wp.x + 1.25D, wp.y + 0.50D, wp.z + 0.50D}, // 东侧内壁（EAST）
+                    {wp.x - 0.25D, wp.y + 0.50D, wp.z + 0.50D}, // 西侧内壁（WEST）
+                    {wp.x + 0.50D, wp.y + 0.50D, wp.z + 1.25D}, // 南侧内壁（SOUTH）
+                    {wp.x + 0.50D, wp.y + 0.50D, wp.z - 0.25D}, // 北侧内壁（NORTH）
+                    {wp.x + 0.50D, wp.y - 0.10D, wp.z + 0.50D}  // 水坑底板顶面
             };
             net.minecraft.util.MovingObjectPosition validMop = null;
             for (double[] cand : candidates) {
@@ -714,7 +713,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                         rot.yaw, rot.pitch, mc.thePlayer.onGround));
             }
-            // Vanilla 1.7.10 ItemBucket pours water inside onItemRightClick (sendUseItem), not onItemUse!
+            // 原版 1.7.10 的 ItemBucket 在 onItemRightClick（sendUseItem）中倒水，而非 onItemUse！
             mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
             sentBucketFallbackUse = true;
             mc.thePlayer.swingItem();
@@ -725,7 +724,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         }
 
         if (activeStep.type == CropsFarmBuilderPlanner.StepType.CAP_WATER_PIT) {
-            // Aim directly at the water source surface with Empty Bucket (useLiquids=true) to scoop water cleanly!
+            // 手持空桶直接瞄准水源表面（useLiquids=true），干净地将水舀起！
             BlockPos3 wp = activeStep.pos;
             net.minecraft.util.MovingObjectPosition mop = mc.theWorld.rayTraceBlocks(
                     Vec3.createVectorHelper(eye.xCoord, eye.yCoord, eye.zCoord),
@@ -838,14 +837,14 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    /** Picks the closest safe solid vantage tile within vanilla reach (preferring non-farmland border tiles!). */
+    /** 在原版触及距离内挑选最近的安全实心站位格（优先选择耕地外围的非耕地边框方块！）。 */
     private BlockPos3 findAntiTrampleVantage(Minecraft mc, CropsFarmBuilderPlanner.BuildStep step) {
         World w = mc.theWorld;
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         BlockPos3 target = step.pos;
 
-        // POUR_WATER / CAP_WATER_PIT geometry: player eye must be on an immediate cardinal neighbor (d = 1.0 < 1.31)
-        // so the downward ray clears the 1-block-deep pit rim and hits the pit floor or water surface cleanly!
+        // POUR_WATER / CAP_WATER_PIT 几何约束：玩家视线必须位于水坑正交四邻格上（水平距离 d = 1.0 < 1.31），
+        // 这样向下射线才能越过 1 格深坑沿，直接命中坑底或水面！
         if (step.type == CropsFarmBuilderPlanner.StepType.POUR_WATER
                 || step.type == CropsFarmBuilderPlanner.StepType.CAP_WATER_PIT) {
             int[][] cardinals = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
@@ -883,11 +882,11 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 if ((step.type == CropsFarmBuilderPlanner.StepType.POUR_WATER
                         || step.type == CropsFarmBuilderPlanner.StepType.CAP_WATER_PIT)
                         && x == target.x && z == target.z) {
-                    continue; // Never stand inside/over the water pit when pouring or scooping!
+                    continue; // 倒水或舀水时绝不站进水坑内部或正上方！
                 }
                 double reachSq = (x + 0.5D - (target.x + 0.5D)) * (x + 0.5D - (target.x + 0.5D))
                         + (z + 0.5D - (target.z + 0.5D)) * (z + 0.5D - (target.z + 0.5D));
-                if (reachSq > 12.25D) continue; // Strictly inside 3.5-block horizontal reach
+                if (reachSq > 12.25D) continue; // 严格限制在 3.5 格水平交互半径以内
                 Block below = w.getBlock(x, y - 1, z);
                 if (below == null || !below.getMaterial().blocksMovement() || below.getMaterial() == Material.water) {
                     continue;
@@ -897,7 +896,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 if (atFeet != null && atFeet.getMaterial().blocksMovement()) continue;
                 if (atHead != null && atHead.getMaterial().blocksMovement()) continue;
 
-                // Strongly prefer standing on solid non-farmland ground outside the tilled soil!
+                // 强烈优先站在已耕土壤外侧的实心非耕地方块上！
                 double penalty = (below == Blocks.farmland) ? 30.0D : 0.0D;
                 if (zone.containsXZ(x, z)) penalty += 5.0D;
                 double distFromPlayer = feet.distSq(new BlockPos3(x, y, z));
@@ -963,7 +962,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             if (!isHoeStack(st)) continue;
             if (st.getItem().isDamageable() && st.getMaxDamage() <= 1) continue;
             String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
-            if (!reg.contains("wooden")) return i; // Prefer Iron/Diamond/GT Hoe over Wooden Hoe
+            if (!reg.contains("wooden")) return i; // 优先选用铁锄/钻石锄/GT 锄，其次才用木锄
             if (fallback < 0) fallback = i;
         }
         return fallback;
@@ -1033,7 +1032,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         if (cropId == null || cropId.isEmpty()) return -1;
         String lower = cropId.toLowerCase(Locale.ROOT);
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
-        // Prefer CropsNH seed bags first, then vanilla seeds
+        // 优先选用 CropsNH 种子袋，其次选用原版/替代种子
         for (int i = 0; i < inv.length; i++) {
             if (inv[i] != null && inv[i].hasTagCompound() && isSeedForCrop(inv[i], lower)) return i;
         }
@@ -1047,7 +1046,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         if (st == null || st.getItem() == null || st.stackSize <= 0 || cropIdLower == null || cropIdLower.isEmpty()) {
             return false;
         }
-        // 1. Live CropsNH CropRegistry match (exact for 100% of CropsNH Seed Bags + ALL Vanilla/Mod alternate seeds!)
+        // 1. 实时 CropsNH CropRegistry 精确匹配（100% 覆盖 CropsNH 种子袋及所有原版/模组替代种子！）
         if (CropsNhRegistryBridge.isAvailable()) {
             String identified = CropsNhRegistryBridge.identifySeedCropId(st);
             if (identified != null && CropsNhPlanner.cropIdMatches(identified, cropIdLower)) {
@@ -1057,12 +1056,12 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         String stripped = cropIdLower.contains(":")
                 ? cropIdLower.substring(cropIdLower.lastIndexOf(':') + 1)
                 : cropIdLower;
-        // 2. Fallback vanilla seed / plantable direct match
+        // 2. 回退：原版种子 / 可种植作物直接名称匹配
         ItemKey vanilla = resolveVanillaSeedKey(stripped);
         if (vanilla != null && ItemKeyAdapter.stackMatches(st, vanilla)) {
             return true;
         }
-        // 3. Fallback CropsNH seed bag NBT match
+        // 3. 回退：CropsNH 种子袋 NBT 字段匹配
         String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
         if (reg.contains("cropsnh") || reg.contains("seed")) {
             String nbt = st.hasTagCompound() ? st.getTagCompound().toString().toLowerCase(Locale.ROOT) : "";
@@ -1074,7 +1073,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         return false;
     }
 
-    /** Picks the best seed ItemKey for {@code cropId} using live CropsNH alternate seeds (preferring keys in storage). */
+    /** 基于实时 CropsNH 替代种子表为 {@code cropId} 挑选最佳种子 ItemKey（优先选择仓储中实际存在的物品键）。 */
     public static ItemKey resolveBestAvailableSeedKey(String cropId,
                                                       List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
         List<ItemKey> candidates = new ArrayList<>();
@@ -1084,7 +1083,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         ItemKey fallback = resolveVanillaSeedKey(cropId);
         if (fallback != null) candidates.add(fallback);
 
-        // Prefer a candidate key actually present in storage (or a stored CropsNH Seed Bag!)
+        // 优先选用仓储中实际有库存的候选物品键（或库存中的 CropsNH 种子袋！）
         if (sortedStorages != null) {
             for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> st : sortedStorages) {
                 Map<ItemKey, Integer> map = st.getValue();
@@ -1181,7 +1180,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             for (Map.Entry<ItemKey, Integer> e : contents.entrySet()) {
                 if (e.getValue() <= 0 || e.getKey() == null) continue;
                 String reg = e.getKey().registryId.toLowerCase(Locale.ROOT);
-                if (reg.startsWith("minecraft:")) continue; // Skip IguanaTweaks-disabled vanilla pickaxes in GTNH
+                if (reg.startsWith("minecraft:")) continue; // 跳过 GTNH 中被 IguanaTweaks 禁用的原版镐
                 String disp = e.getKey().displayName != null ? e.getKey().displayName.toLowerCase(Locale.ROOT) : "";
                 if (reg.contains("pickaxe") || reg.contains("drill") || reg.contains("vajra")) {
                     return e.getKey();
@@ -1229,12 +1228,11 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
     }
 
     /**
-     * Live TWO-LAYER {@code y - 2} sub-soil resolver:
+     * 实时双层架构中的 {@code y - 2} 底块（sub-soil）解析器：
      * <ul>
-     *   <li>Checks live world blocks at {@code (x, y - 2, z)} via CropsNH's real {@code SubSoilRequirement.canGrow},
-     *       so valid player-placed ores/blocks are NEVER dug up unnecessarily;</li>
-     *   <li>Handles BOTH parent-crop {@code y - 2} growth requirements AND cross-slot breeding/pool-sniping
-     *       {@code y - 2} requirements independently per tile!</li>
+     *   <li>通过 CropsNH 真实的 {@code SubSoilRequirement.canGrow} 校验世界中 {@code (x, y - 2, z)} 处的现有方块，
+     *       从而绝不无谓挖掉玩家预先放好的合格矿石/方块；</li>
+     *   <li>逐格独立处理亲本作物自身的 {@code y - 2} 生长底块需求与杂交位突变/突变池狙击所需的 {@code y - 2} 底块需求！</li>
      * </ul>
      */
     private CropsFarmBuilderPlanner.UnderSoilResolver buildLiveUnderSoilResolver(
@@ -1248,7 +1246,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 if (zone.underSoilBlock != null) {
                     LiveBlockInspector insp = new LiveBlockInspector(mc.theWorld);
                     if (insp.matchesBlockKey(x, underY, z, zone.underSoilBlock)) return true;
-                    // Also accept if existing block ALREADY satisfies live CropsNH SubSoilRequirement!
+                    // 若当前世界中的现有方块已经满足实时 CropsNH SubSoilRequirement，同样直接放行保留！
                     if (isCrossSlot && !targetOutputCrop.isEmpty()
                             && CropsNhRegistryBridge.isSubSoilValidForMutation(targetOutputCrop, parentSeedCropIds, blk, meta, te)
                             && CropsNhRegistryBridge.cropRequiresSubSoil(targetOutputCrop)) {
@@ -1336,7 +1334,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 if (pot > bestPotency) {
                     bestPotency = pot;
                     best = e.getKey();
-                    if (pot >= 100) return best; // cropsnh:fertilizer (max potency 100!)
+                    if (pot >= 100) return best; // cropsnh:fertilizer（最高肥效 100！）
                 }
             }
         }
@@ -1401,7 +1399,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
 
     private static BlockPos3 findBestDepositTarget(Minecraft mc,
                                                    List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
-        // Prefer AE2 Wireless Terminal if carried (instant zero-walk deposit!)
+        // 若随身携带 AE2 无线终端则优先使用（零跑路瞬间存入！）
         if (com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
             return WorldStation.AE2_WIRELESS_POS;
         }
@@ -1439,7 +1437,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             ItemKey sk = resolveBestAvailableSeedKey(p, sortedStorages);
             if (sk != null) keep.add(sk);
         }
-        // Also protect any carried Hoe, Spade, or matching Seed Bag currently in inventory
+        // 同时保护背包中当前携带的所有锄头、园艺铲以及匹配的种子袋不被误存
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st == null || st.getItem() == null) continue;
             if (isHoeStack(st) || isPickaxeOrDrillStack(st) || isCropStickStack(st) || CropsNhRegistryBridge.isSpade(st)
@@ -1452,7 +1450,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         return keep;
     }
 
-    /** Live Minecraft 1.7.10 client-world adapter for {@link CropsFarmBuilderPlanner.BlockInspector}. */
+    /** 面向 {@link CropsFarmBuilderPlanner.BlockInspector} 的 Minecraft 1.7.10 实时客户端世界适配器。 */
     private static final class LiveBlockInspector implements CropsFarmBuilderPlanner.BlockInspector {
         private final World world;
 
@@ -1465,7 +1463,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             Block b = world.getBlock(x, y, z);
             if (b == null || b == Blocks.air || b.isAir(world, x, y, z)) return true;
             if (b.getMaterial() == Material.water) {
-                // Flowing water (meta > 0) is safely replaceable by Dirt; source water (meta == 0) is preserved.
+                // 流动水（meta > 0）可安全用泥土替换填平；水源方块（meta == 0）予以保留。
                 return world.getBlockMetadata(x, y, z) > 0;
             }
             return b.getMaterial().isReplaceable();

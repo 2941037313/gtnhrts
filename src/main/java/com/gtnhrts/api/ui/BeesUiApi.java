@@ -18,7 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Complete UI API for Forestry / Gendustry automated bee breeding.
+ * Forestry / Gendustry 自动蜜蜂培育系统的完整 UI API。
  */
 public final class BeesUiApi {
     private static final BeesUiApi INSTANCE = new BeesUiApi();
@@ -52,8 +52,8 @@ public final class BeesUiApi {
     }
 
     /**
-     * Builds and caches the full live Forestry/ExtraBees/MagicBees/GregTech/Gendustry species catalog
-     * synchronously on the calling thread (invoked by {@link ClientWarmupManager} off the render thread).
+     * 在调用线程上同步构建并缓存完整的 Forestry/ExtraBees/MagicBees/GregTech/Gendustry 蜜蜂品种目录
+     * （由 {@link ClientWarmupManager} 在非渲染线程上调用）。
      */
     public int warmCatalogSync() {
         String lang = RtsI18n.activeLanguageCode();
@@ -82,7 +82,7 @@ public final class BeesUiApi {
                 int chance = e != null ? normalizeChancePercent(e.baseChance) : 100;
                 merged.put(key, new BeeSpeciesEntry(rec.uid, rec.canonicalName, rec.displayName, rec.modName, parents, chance));
             }
-            // Fallback union with any species referenced only in live mutations
+            // 兜底合并仅在实时突变关系中被引用到的蜜蜂品种
             for (BeeBreedingPlanner.BeeMutationEdge e : muts) {
                 if (e.resultSpecies == null || e.resultSpecies.isEmpty()) continue;
                 String k = e.resultSpecies.toLowerCase(Locale.ROOT);
@@ -142,7 +142,7 @@ public final class BeesUiApi {
         return BeeBreedingAutoController.loadLiveMutations();
     }
 
-    /** Unified live bee species entry combining AlleleRegistry + live mutation graph for scalable UI pickers. */
+    /** 融合 AlleleRegistry 与实时突变图的统一蜜蜂品种条目，供可扩展 UI 选择器使用。 */
     public static final class BeeSpeciesEntry {
         public final String uid;
         public final String canonicalName;
@@ -163,9 +163,9 @@ public final class BeesUiApi {
     }
 
     /**
-     * Returns EVERY live registered bee species across Forestry, ExtraBees, MagicBees, GregTech &amp; Gendustry.
-     * Non-blocking: serves the pre-warmed immutable catalog in O(1), or triggers background warmup and
-     * returns an empty list while loading so opening Route 7 never blocks the client thread.
+     * 返回横跨 Forestry、ExtraBees、MagicBees、GregTech 与 Gendustry 的所有已注册实时蜜蜂品种。
+     * 非阻塞：以 O(1) 返回预热完成的不可变目录；若尚未就绪则触发后台预热并先返回空列表，
+     * 确保打开路由 7 时绝不阻塞客户端线程。
      */
     public List<BeeSpeciesEntry> getAllRegisteredSpecies() {
         List<BeeSpeciesEntry> cached = cachedSpecies;
@@ -176,7 +176,7 @@ public final class BeesUiApi {
         return cached != null ? cached : Collections.emptyList();
     }
 
-    /** Forestry IMutation.getBaseChance() returns 0..100 (or 0..1 in normalized graphs); normalize safely to 0..100%. */
+    /** Forestry 的 IMutation.getBaseChance() 返回 0..100（归一化图中为 0..1），此处安全统一归一化为 0..100%。 */
     public static int normalizeChancePercent(float rawChance) {
         return BeeBreedingPlanner.normalizeChancePercent(rawChance);
     }

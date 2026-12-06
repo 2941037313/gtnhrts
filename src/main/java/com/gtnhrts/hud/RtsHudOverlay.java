@@ -30,8 +30,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Compact, high-contrast client HUD showing the active multi-stage production chain, Baritone status,
- * and the standalone GTNH-RTS Liquid Glass Dynamic Island (which yields automatically whenever MuoniumPlayer is active).
+ * 紧凑型高对比度客户端 HUD，用于显示当前活跃的多阶段产线链、Baritone 状态，
+ * 以及独立的 GTNH-RTS 液态玻璃灵动岛（当 MuoniumPlayer 激活时会自动让出渲染权）。
  */
 public final class RtsHudOverlay {
     private static final long NOTICE_TTL_MS = 8000L;
@@ -39,7 +39,7 @@ public final class RtsHudOverlay {
     private static final int MAX_VISIBLE_STAGES = 6;
     private static volatile boolean islandRenderedInOverlay = false;
 
-    // 100ms throttled HUD line & width cache (invalidated immediately when job or stage progress changes)
+    // 100ms 节流的 HUD 文本行与宽度缓存（当任务或阶段进度变化时立即失效）
     private long lastHudBuildMs;
     private List<Line> cachedLines = java.util.Collections.emptyList();
     private double cachedContentW = 180.0;
@@ -62,7 +62,7 @@ public final class RtsHudOverlay {
     private int cachedMaxCardW = -1;
     private String cachedLangCode = "";
 
-    /** Drains pending HUD toast to Dynamic Island ONLY when not already published with an explicit tone! */
+    /** 仅当尚未以明确提示音调发布过时，才将待处理的 HUD 提示排入灵动岛！ */
     public static void drainGlobalToastToIsland(long nowMs) {
         Builder3DHud.GlobalToastBus.ToastEntry entry = Builder3DHud.GlobalToastBus.pollEntry();
         if (entry == null) return;
@@ -77,7 +77,7 @@ public final class RtsHudOverlay {
         }
     }
 
-    /** Invoked by Angelica 2.2+ {@code ClientEventType.POST_RENDER_HUD} after HUDCaching composite. */
+    /** 在 HUDCaching 合成完成后由 Angelica 2.2+ 的 {@code ClientEventType.POST_RENDER_HUD} 调用。 */
     public static void onAngelicaPostRenderHud() {
         if (!UiPrewarmer.isGpuPrewarmComplete()) {
             UiPrewarmer.tickGpuUploadBudgeted(1_500_000L);
@@ -94,9 +94,9 @@ public final class RtsHudOverlay {
     }
 
     /**
-     * Suppresses vanilla Minecraft bottom/center HUD clutter (hotbar, hearts, hunger, armor, XP, crosshair)
-     * while {@link LiquidCommanderScreen} is open so it never bleeds through behind NEI's bottom search bar
-     * or our translucent Liquid Glass console.
+     * 当 {@link LiquidCommanderScreen} 打开时，隐藏原版 Minecraft 底部与中心的杂乱 HUD
+     * （快捷栏、生命值、饥饿值、护甲值、经验条、准星），防止其透过 NEI 底部搜索栏
+     * 或半透明液态玻璃控制台透出。
      */
     @SubscribeEvent
     public void onRenderOverlayPre(RenderGameOverlayEvent.Pre event) {
@@ -133,12 +133,12 @@ public final class RtsHudOverlay {
         if (mc == null || mc.thePlayer == null || mc.gameSettings.showDebugInfo) return;
 
         long now = System.currentTimeMillis();
-        // Drain global HUD toasts to Dynamic Island whenever player is in-world (preserving err/ok/warn tones!)
+        // 玩家处于世界中时，将全局 HUD 提示排入灵动岛（保留 err/ok/warn 提示色调！）
         if (mc.currentScreen == null) {
             drainGlobalToastToIsland(now);
         }
 
-        // Render standalone Liquid Glass Dynamic Island (skips when Angelica HUDCaching hook owns the pass, or when MuoniumPlayer is installed)
+        // 渲染独立的液态玻璃灵动岛（当 Angelica HUDCaching 钩子接管渲染通道，或安装了 MuoniumPlayer 时跳过）
         if (!AngelicaHudHook.isHudCacheOverrideActive() && mc.currentScreen == null) {
             islandRenderedInOverlay = true;
             RtsDynamicIsland.get().renderHud(mc, false);
@@ -174,7 +174,7 @@ public final class RtsHudOverlay {
         int pathIdx = pathing ? baritone.getCurrentPathIndex() : -1;
         boolean mouseLocked = com.gtnhrts.client.AutoInputGuard.isMouseLocked(mc);
 
-        // Sleek, compact Hi-DPI TRM-UI task telemetry card docked cleanly in bottom-right
+        // 停靠在右下角的简洁紧凑 Hi-DPI TRM-UI 任务遥测卡片
         UiScaleFrame.begin(mc);
         try {
             int vw = (int) Math.round(UiScaleFrame.width());
@@ -264,7 +264,7 @@ public final class RtsHudOverlay {
                     ty += lineH;
                 }
             } else {
-                // Short viewport safeguard: always keep header + as many body lines as fit + footer
+                // 矮视口保护：始终保留标题行 + 尽可能多可容纳的正文行 + 底栏
                 int bodyBudget = Math.max(0, visibleCount - 2);
                 Line head = lines.get(0);
                 fHead.draw(fHead.trim(head.text, maxTextW), cx + 12.0, ty, mapHudLineColor(head.color, true, false, pal));
@@ -328,7 +328,7 @@ public final class RtsHudOverlay {
                     + (running > 0 ? RtsI18n.trf("hud.gtnhrts.progress_parallel", "  |  %d running in parallel", running) : "");
             lines.add(new Line(progLine, 0xFF66EEFF));
 
-            // Show active parallel machines first, then next upcoming pending stages
+            // 优先展示运行中的并行机器，再展示后续即将执行的待定阶段
             int shown = 0;
             String runTag = RtsI18n.tr("hud.gtnhrts.run_tag", "[RUN]");
             for (com.gtnhrts.execution.ActiveMachineRun run : job.getRunningRunsSnapshot()) {
@@ -399,14 +399,14 @@ public final class RtsHudOverlay {
     }
 
     /**
-     * Pure-Java headless-safe layout &amp; whitelist policy helpers (zero {@code net.minecraft.*} references).
+     * 纯 Java 无头安全（headless-safe）的布局与白名单策略辅助类（零 {@code net.minecraft.*} 引用）。
      */
     public static final class LayoutPolicy {
         private LayoutPolicy() {}
 
         /**
-         * Computes viewport-clamped bottom-right HUD card geometry {@code [cx, cy, cardW, cardH, visibleLineCount]}.
-         * Guarantees the card never overflows left/right/top/bottom edges even on narrow or short windows.
+         * 计算经视口边界钳制后的右下角 HUD 卡片几何参数 {@code [cx, cy, cardW, cardH, visibleLineCount]}。
+         * 确保即使在窄窗口或矮窗口下，卡片也绝不会溢出上/下/左/右边缘。
          */
         public static int[] computeCardBounds(int vw, int vh, int lineCount, double contentW) {
             int safeVw = Math.max(180, vw);
@@ -426,8 +426,8 @@ public final class RtsHudOverlay {
         }
 
         /**
-         * Strict whitelist decision for Dynamic Island display over an open GUI screen:
-         * allowed ONLY over vanilla Chat, vanilla Pause Menu, or vanilla Inventory when NEI is hidden.
+         * 打开 GUI 界面时显示灵动岛的严格白名单判定：
+         * 仅允许在原版聊天栏、原版暂停菜单，或隐藏了 NEI 的原版背包界面上显示。
          */
         public static boolean shouldSuppressForGui(boolean guiIsNull, boolean isChat, boolean isPauseMenu,
                                                    boolean isVanillaInventory, boolean neiVisible) {
@@ -438,9 +438,8 @@ public final class RtsHudOverlay {
         }
 
         /**
-         * Prevents {@link RtsHudOverlay} from re-publishing a toast as {@code "info"} when it was already
-         * published to the Dynamic Island (or when a non-info notice {@code "err"}/{@code "ok"}/{@code "warn"}
-         * was just published within the same tick window).
+         * 防止当某条提示已经发布至灵动岛（或在同一 tick 窗口内刚刚发布过 {@code "err"}/{@code "ok"}/{@code "warn"}
+         * 等非 info 通知）时，被 {@link RtsHudOverlay} 重复以 {@code "info"} 级别再次发布。
          */
         public static boolean shouldPublishGlobalToastToIsland(String message,
                                                                boolean alreadyOnIsland,
@@ -499,10 +498,9 @@ public final class RtsHudOverlay {
     }
 
     /**
-     * Strict whitelist: the floating top-center Dynamic Island is ONLY allowed over vanilla Chat, Pause Menu,
-     * or vanilla Inventory when NEI is hidden. All third-party fullscreen Mod GUIs (GTNH Planner, BetterQuesting,
-     * JourneyMap, Thaumonomicon, AE2/machine containers, NEI recipe views, Commander, Builder3D) automatically
-     * suppress the island so it never overlaps any top toolbar.
+     * 严格白名单：顶部居中的悬浮灵动岛仅允许在原版聊天栏、暂停菜单，或隐藏了 NEI 的原版背包上显示。
+     * 所有第三方全屏 Mod GUI（GTNH Planner、BetterQuesting、JourneyMap、魔导手册、
+     * AE2/机器容器界面、NEI 配方视图、指挥台、Builder3D）均会自动隐藏灵动岛，绝不遮挡顶部工具栏。
      */
     public static boolean shouldSuppressIslandOnGui(GuiScreen gui) {
         if (gui == null) return LayoutPolicy.shouldSuppressForGui(true, false, false, false, true);
@@ -520,7 +518,7 @@ public final class RtsHudOverlay {
         return LayoutPolicy.shouldSuppressForGui(false, isChat, isPause, isInv, neiVis);
     }
 
-    /** Renders the standalone interactive Dynamic Island on in-game GUI screens (Chat, Pause, Inventory, etc.) when MuoniumPlayer is absent. */
+    /** 在未安装 MuoniumPlayer 时，于游戏内合规 GUI 界面（聊天、暂停、背包等）上渲染独立的可交互灵动岛。 */
     @SubscribeEvent
     public void onGuiDrawPost(GuiScreenEvent.DrawScreenEvent.Post event) {
         if (!RtsConfig.showHud || event == null || event.gui == null) return;
@@ -531,12 +529,12 @@ public final class RtsHudOverlay {
         RtsDynamicIsland.get().renderHud(mc, true);
     }
 
-    /** Invoked by {@code MixinGuiScreen} on {@code GuiScreen.handleMouseInput} HEAD to route clicks to the Dynamic Island card. */
+    /** 由 {@code MixinGuiScreen} 在 {@code GuiScreen.handleMouseInput} 头部（HEAD）调用，将鼠标点击路由至灵动岛卡片。 */
     public static boolean handleGuiScreenMouseClick(GuiScreen gui) {
         if (!RtsConfig.showHud || gui == null) return false;
         if (shouldSuppressIslandOnGui(gui)) return false;
         if (MuoniumIslandBridge.isMuoniumIslandActive()) return false;
-        if (!Mouse.getEventButtonState()) return false; // trigger on button press only
+        if (!Mouse.getEventButtonState()) return false; // 仅在鼠标按键按下时触发
         int button = Mouse.getEventButton();
         if (button != 0 && button != 1) return false;
         Minecraft mc = Minecraft.getMinecraft();

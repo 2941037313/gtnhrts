@@ -42,10 +42,10 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java headless JUnit 5 regression suite for Round 2 Recipe Engine, Tinkers' Smeltery/Casts/Arrows,
- * ProductionLine Execution, VirtualMachineShadow, ProductionQueue, ProductionJob, and ChestIndexAction fixes.
+ * 第 2 轮配方引擎、匠魂冶炼炉/铸模/箭矢、产线执行器、虚拟机影子模拟器、
+ * 生产队列、生产任务及箱子索引动作修复的纯 Java 无头 JUnit 5 回归测试套件。
  *
- * <p>Strictly zero {@code net.minecraft.*}, {@code org.lwjgl.*}, or {@code compileOnly} mod imports.</p>
+ * <p>严格零 Minecraft、LWJGL 或可选模组编译期类导入依赖。</p>
  */
 class Round2RecipeAndLineOptTest {
 
@@ -67,7 +67,7 @@ class Round2RecipeAndLineOptTest {
 
     @Test
     void inGameRecipeSourceRecycleSanitizerAndDiffFluidExpansionAndCompiledGraph() {
-        // 1. Namespace stripping & recycle substring sanitizer (never false-positive Railcraft/chestnut/pumpkin/cellulose/oredense!)
+        // 1. 命名空间剥离与回收配方子串清洗（绝不误伤铁路模组、板栗、南瓜、纤维素或致密矿石！）
         assertEquals("brick.abyssal", InGameRecipeSource.stripModNamespace("Railcraft:brick.abyssal"));
         assertFalse(InGameRecipeSource.isUndesirableRecycleInputToken("Railcraft:brick.abyssal Abyssal Stone", false),
                 "Railcraft modid must not trigger 'rail' recycle ban");
@@ -87,7 +87,7 @@ class Round2RecipeAndLineOptTest {
         assertTrue(InGameRecipeSource.isLegitForwardCrushInput("Railcraft:brick.abyssal", 0));
         assertFalse(InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 17032));
 
-        // 2. expandDiffAmountFluidVariants preserves ALL 2nd/3rd fluid inputs in multi-fluid GT recipes!
+        // 2. expandDiffAmountFluidVariants 在展开不同流体量变体时完整保留多流体 GT 配方的第 2、3 路流体输入！
         ItemKey solderLead = ItemKey.fluid("molten.lead", "Molten Lead");
         ItemKey solderTin = ItemKey.fluid("molten.tin", "Molten Tin");
         ItemKey solderAlloy = ItemKey.fluid("molten.solderingalloy", "Molten Soldering Alloy");
@@ -114,7 +114,7 @@ class Round2RecipeAndLineOptTest {
         assertEquals(144, variants.get(0).get(1).count);
         assertEquals(288, variants.get(1).get(1).count);
 
-        // 3. CompiledReachabilityGraph flat Horn-SAT propagation + 0-input passive rules + OreDict equivalence
+        // 3. CompiledReachabilityGraph 扁平 Horn-SAT 可达性传播、零输入被动产线规则与矿辞等价传递
         InGameRecipeSource.GraphBuilder gb = new InGameRecipeSource.GraphBuilder();
         ItemKey gtCopperIngot = new ItemKey("gregtech:gt.metaitem.01", 11035, "Copper Ingot",
                 Collections.singleton("ingotCopper"));
@@ -147,7 +147,7 @@ class Round2RecipeAndLineOptTest {
 
     @Test
     void tinkersSmelteryReactiveAlloyGuardCastTemplateSafetyArrowShaftAndSafeSnapshot() {
-        // 1. Smeltery Reactive Alloy Guard (pure + fallback rules)
+        // 1. 匠魂冶炼炉易反应合金防误熔守卫（纯数据规则 + 兜底规则）
         List<TinkersRecipeBridge.AlloyReactionRule> rules = Arrays.asList(
                 new TinkersRecipeBridge.AlloyReactionRule("molten.bronze", Arrays.asList("molten.copper", "molten.tin")),
                 new TinkersRecipeBridge.AlloyReactionRule("molten.manyullyn", Arrays.asList("molten.cobalt", "molten.ardite")),
@@ -169,7 +169,7 @@ class Round2RecipeAndLineOptTest {
                 rules, Arrays.asList("molten.iron", "molten.obsidian"), "molten.aluminium", null),
                 "All 3 Alumite inputs in tank DO react into Alumite");
 
-        // 2. Never Incinerate Cobalt/Manyullyn Parts Making Casts!
+        // 2. 严禁在浇筑金属铸模时把昂贵的钴/玛玉灵工具部件当成耗材烧毁！
         IngredientSpec castSpec = TinkersRecipeBridge.buildSafeConsumedPartCastSpec(
                 "TConstruct:pickaxeHead", "Pickaxe Head", 1, Arrays.asList(3, 5, 1));
         assertFalse(castSpec.alternatives.isEmpty());
@@ -189,7 +189,7 @@ class Round2RecipeAndLineOptTest {
         assertTrue(castSpec.accepts(ItemKey.of("TConstruct:pickaxeHead", 1, "Stone Pickaxe Head")));
         assertTrue(castSpec.accepts(ItemKey.of("TConstruct:pickaxeHead", 6, "Netherrack Pickaxe Head")));
 
-        // 3. ArrowShaft special material classification + fallback custom materials
+        // 3. 匠魂箭杆特殊材质分类器与自定义附属材质兜底识别
         assertEquals(TinkersRecipeBridge.SpecialPartKind.ARROW_SHAFT,
                 TinkersRecipeBridge.classifySpecialPartName("TConstruct:arrowShaft", "ArrowShaftItem"));
         assertEquals("ArrowShaftMaterial",
@@ -197,12 +197,12 @@ class Round2RecipeAndLineOptTest {
         List<TinkersRecipeBridge.MaterialSpec> shaftMats =
                 TinkersRecipeBridge.getFallbackSpecialPartMaterials(TinkersRecipeBridge.SpecialPartKind.ARROW_SHAFT);
         assertEquals(4, shaftMats.size());
-        assertEquals(0, shaftMats.get(0).id); // Wood
-        assertEquals(1, shaftMats.get(1).id); // Bone
-        assertEquals(2, shaftMats.get(2).id); // Reed
-        assertEquals(3, shaftMats.get(3).id); // Blaze
+        assertEquals(0, shaftMats.get(0).id); // 木质箭杆
+        assertEquals(1, shaftMats.get(1).id); // 骨质箭杆
+        assertEquals(2, shaftMats.get(2).id); // 芦苇/甘蔗箭杆
+        assertEquals(3, shaftMats.get(3).id); // 烈焰棒箭杆
 
-        // 4. Safe non-partial snapshot builder returns null when mid-indexing throws
+        // 4. 安全的非残缺快照构建器：索引中途抛出异常时干净返回 null，绝不暴露半成品缓存
         String failedSnap = TinkersRecipeBridge.buildSnapshotOrNullOnError(() -> {
             throw new IllegalStateException("Simulated mid-indexing failure");
         });
@@ -212,7 +212,7 @@ class Round2RecipeAndLineOptTest {
 
     @Test
     void productionLinePolicyAndVirtualMachineShadowOverclockAndPartialFeedAccounting() {
-        // 1. Wireless AE2 port guard & BLACK_BOX baseline clamping
+        // 1. 无线 AE2 端口守卫与黑盒产线基准库存下限截断
         assertTrue(ProductionLineRecipeBridge.LineExecutionPolicy.isWirelessAe2Port(WorldStation.AE2_WIRELESS_POS));
         assertFalse(ProductionLineRecipeBridge.LineExecutionPolicy.isWirelessAe2Port(new BlockPos3(10, 64, 10)));
         assertEquals(12, ProductionLineRecipeBridge.LineExecutionPolicy.computeClampableHarvest(
@@ -222,26 +222,26 @@ class Round2RecipeAndLineOptTest {
                 ProductionLine.Mode.PASSIVE, 20, 62, 50),
                 "PASSIVE mode may harvest directly from accumulated stock");
 
-        // 2. Partial-feed shadow batch accounting (prevent phantom batches when an input port fills up!)
+        // 2. 部分投料时的影子批次记账（防止某个输入口塞满后虚增幽灵待产批次！）
         ItemKey copper = ItemKey.of("gregtech:gt.metaitem.01", 11035, "Copper Ingot");
         ItemKey tin = ItemKey.of("gregtech:gt.metaitem.01", 11057, "Tin Ingot");
         Map<ItemKey, Integer> totalIn = new LinkedHashMap<>();
-        totalIn.put(copper, 30); // 3 per batch * 10 batches
-        totalIn.put(tin, 10);    // 1 per batch * 10 batches
+        totalIn.put(copper, 30); // 每批 3 个 * 10 批 = 需 30 个铜
+        totalIn.put(tin, 10);    // 每批 1 个 * 10 批 = 需 10 个锡
         Map<ItemKey, Integer> remItems = new LinkedHashMap<>();
-        remItems.put(copper, 6); // 24 fed -> 8 batches of copper
-        remItems.put(tin, 4);    // 6 fed -> 6 batches of tin
+        remItems.put(copper, 6); // 实际塞入 24 个铜 -> 仅够支撑 8 批铜
+        remItems.put(tin, 4);    // 实际塞入 6 个锡 -> 仅够支撑 6 批锡（木桶短板限制有效批次为 6）
         assertEquals(6, ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                 10, totalIn, remItems, Collections.emptyMap()),
                 "Only 6 complete recipe batches have 100% of their inputs fed");
 
-        // 3. extractLineRecipeId with colons in lineId and passive keys
+        // 3. 兼容产线 ID 中含冒号及被动产线键名的 extractLineRecipeId 提取逻辑
         assertEquals("poly_chain", ProductionLineRecipeBridge.extractLineRecipeId(
                 "blackbox:chem:line_1:poly_chain:gregtech:gt.metaitem.01@17874", "chem:line_1"));
         assertEquals("passive:fluid:oxygen", ProductionLineRecipeBridge.extractLineRecipeId(
                 "passive:air_sep:1:fluid:oxygen", "air_sep:1"));
 
-        // 4. VirtualMachineShadow ULV->LV 1x duration & overclock halving above tier 1
+        // 4. VirtualMachineShadow 中 ULV->LV 不折半保持 1 倍耗时、高于 LV（tier > 1）每级耗时折半的超频计算
         assertEquals(32, VirtualMachineShadow.computeOverclockedDuration(32, 0, 1),
                 "ULV (tier 0) recipe on LV (tier 1) machine runs at 1x (32t), NOT halved!");
         assertEquals(16, VirtualMachineShadow.computeOverclockedDuration(32, 0, 2),
@@ -298,7 +298,7 @@ class Round2RecipeAndLineOptTest {
             WorldStation table = new WorldStation(new BlockPos3(12, 64, 10), com.gtnhrts.world.StationType.CRAFTING_STATION,
                     "vanilla:crafting_table", "Crafting Table", 0, -1, -1);
 
-            // 1) With 8 Iron Ingots (4 for Bender + 4 for Hammer): Entry 0 plans Bender AND Entry 1 plans Crafting Table!
+            // 1) 拥有 8 个铁锭时（4 个供卷板机 + 4 个供锻造锤）：任务 0 规划卷板机，任务 1 扣减预留库存后自动改走工作台锤板！
             Map<ItemKey, Integer> stock8 = new LinkedHashMap<>();
             stock8.put(ingot, 8);
             stock8.put(hammer, 1);
@@ -310,7 +310,7 @@ class Round2RecipeAndLineOptTest {
             assertEquals("vanilla:crafting_table", e1.getLastPlan().stages.get(0).recipe.machineId,
                     "Entry 1 must honor its distinct per-entry Crafting Table pin on the same target ItemKey");
 
-            // 2) With 5 Iron Ingots: Entry 0 consumes 4 Ingots -> leaves only 1 Ingot, so Entry 1 (needs >=2) MUST fail!
+            // 2) 仅有 5 个铁锭时：任务 0 预占 4 个铁锭 -> 仅剩 1 个铁锭，任务 1（至少需 2 个）必须如实宣告缺料失败！
             Map<ItemKey, Integer> stock5 = new LinkedHashMap<>();
             stock5.put(ingot, 5);
             stock5.put(hammer, 1);
@@ -327,7 +327,7 @@ class Round2RecipeAndLineOptTest {
 
     @Test
     void productionJobSmelteryGuardSlotMathCollectChainingAndNextTargetHints() {
-        // 1. Incomplete Mode.FULL promotion & minFreeForCollect including catalystsLoaded.size()
+        // 1. 未收齐产物的 Mode.FULL 升级重试，以及将不消耗催化剂槽位数计入 minFreeForCollect 背包预留空间
         WorldStation bender = WorldStation.gtMachine(new BlockPos3(20, 64, 20), "gt.recipe.metalbender", "LV Bender", 1, 200, 1);
         ItemKey plate = ItemKey.of("gregtech:gt.metaitem.01", 17032, "Iron Plate");
         ItemKey ingot = ItemKey.of("minecraft:iron_ingot", 0, "Iron Ingot");
@@ -337,7 +337,7 @@ class Round2RecipeAndLineOptTest {
         ProductionPlan.PlannedStage st = new ProductionPlan.PlannedStage(
                 0, step, bender, 8, 8, Collections.singletonMap(ingot, 8), Collections.emptyList());
         ActiveMachineRun incompleteRun = new ActiveMachineRun(st, bender, 0L);
-        incompleteRun.collectedOutput = 4; // Only 4 of 8 collected!
+        incompleteRun.collectedOutput = 4; // 8 个预期产物中仅收回了 4 个！
         assertTrue(ProductionJob.shouldPromoteIncompleteInlineMachineRun(incompleteRun),
                 "Incomplete Mode.FULL run (4/8) MUST be promoted to runningStages instead of marked complete");
         incompleteRun.collectedOutput = 8;
@@ -348,7 +348,7 @@ class Round2RecipeAndLineOptTest {
                 "Must reserve extra free inventory slots for retrieving 2 loaded non-consumed molds/catalysts");
         assertEquals(7, ProductionJob.computeMinFreeSlotsForCollect(3, 2));
 
-        // 2. Cauldron water level math ((batches + 63) / 64) & unstackable WATER_FILL slot reservation
+        // 2. 炼药锅洗粉水位消耗计算 ((batches + 63) / 64) 及不可堆叠水桶装水动作的空槽预留
         assertEquals(1, ProductionJob.computeNeededCauldronWaterLevels(1));
         assertEquals(1, ProductionJob.computeNeededCauldronWaterLevels(4));
         assertEquals(1, ProductionJob.computeNeededCauldronWaterLevels(64));
@@ -367,7 +367,7 @@ class Round2RecipeAndLineOptTest {
         assertEquals(9, ProductionJob.computeMinFreeSlotsForPendingStage(wfStage, 0),
                 "8x unstackable water_bucket WATER_FILL must reserve 9 free slots (8 outputs + 1 margin)");
 
-        // 3. SmelteryMeltGuardPolicy: Cobalt+Ardite pure casts blocked, Copper+Tin -> Bronze alloy allowed!
+        // 3. 冶炼炉防串味熔炼守卫：拦截钴+阿迪特纯金属铸件混熔，放行铜+锡 -> 青铜的目标合金混熔！
         BlockPos3 smPos = new BlockPos3(30, 64, 30);
         WorldStation smeltery = WorldStation.ticSmeltery(smPos);
         WorldStation castTbl = WorldStation.ticCastingTable(new BlockPos3(31, 64, 30), smPos, new BlockPos3(31, 65, 30));
@@ -410,7 +410,7 @@ class Round2RecipeAndLineOptTest {
                 "molten.tin", snAllowed),
                 "Copper + Tin both feeding TIC_SMELTERY_ALLOY Bronze MUST be co-batched");
 
-        // When Copper feeds a pure Casting Table stage instead, allowedAlloy is null -> MUST NOT co-batch with Tin!
+        // 当铜锭用于纯铜浇筑台阶段时，allowedAlloy 为 null -> 绝不能与锡锭同炉混烧变成青铜！
         ProductionPlan.PlannedStage sPureCast = new ProductionPlan.PlannedStage(
                 2, castHeadRec, castTbl, 1, 1, Collections.emptyMap(), Collections.emptyList(), Collections.singleton(0));
         ProductionPlan purePlan = ProductionPlan.ok(bronzeHead, 1,
@@ -423,7 +423,7 @@ class Round2RecipeAndLineOptTest {
                 "molten.tin", snAllowed),
                 "Pure-cast Copper MUST NOT co-batch with Tin");
 
-        // 4. Collect chaining & ProductionLine output-port collect distance + ActiveMachineRun >64 solid slot check
+        // 4. 顺路连收产物与产线输出口收取距离判定 + ActiveMachineRun 超过 64 个固体产物的满槽检查
         assertTrue(ProductionJob.TravelAwareDispatchPolicy.shouldChainReadyCollectBeforePending(true, 9.5D, 15.0D));
         assertTrue(ProductionJob.TravelAwareDispatchPolicy.shouldChainReadyCollectBeforePending(true, 14.0D, 35.0D));
         assertFalse(ProductionJob.TravelAwareDispatchPolicy.shouldChainReadyCollectBeforePending(true, 14.0D, 22.0D));
@@ -450,8 +450,8 @@ class Round2RecipeAndLineOptTest {
         assertEquals(outPortPos, collectPla.getCurrentHighlightPos());
         assertEquals(new BlockPos3(25, 64, 25), collectPla.getNextTargetHint());
 
-        // 5. withNextTargetHint across StorageFetchAction (+ drawer bias), StorageDepositAction, CraftStationAction,
-        //    MachineProcessAction, TinkersCraftAction, and TinkersSmelteryAction
+        // 5. 验证取料（含抽屉偏好）、存物归仓、工作站合成、机器加工、
+        //    匠魂工具台合成与匠魂冶炼炉动作的下一站坐标提示（withNextTargetHint）传递
         BlockPos3 hint = new BlockPos3(40, 64, 15);
         StorageFetchAction sfa = new StorageFetchAction(new BlockPos3(10, 64, 10), Collections.singletonMap(ingot, 4))
                 .withNextTargetHint(hint);
@@ -490,7 +490,7 @@ class Round2RecipeAndLineOptTest {
                 .withNextTargetHint(hint);
         assertEquals(hint, tsa.getNextTargetHint());
 
-        // 6. ActiveMachineRun >64 solid singleblock output-slot full/early-completion check
+        // 6. ActiveMachineRun 单方块机器在总产量 >64 时的输出槽塞满提前收取判定
         assertFalse(ActiveMachineRun.shouldVisitForSolidOutputSlot(64, 128, 128, 20L), "Must wait >=40 ticks since last visit");
         assertTrue(ActiveMachineRun.shouldVisitForSolidOutputSlot(64, 128, 128, 40L),
                 "100%-chance >64 solid singleblock must visit once 64 items fill the output stack");
@@ -509,23 +509,23 @@ class Round2RecipeAndLineOptTest {
         List<ItemKey> hints = Arrays.asList(fluidOxygen, copper, moltenTin, rubber, redAlloy);
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
 
-        // Pass 1: skips index 0 (fluid) -> picks index 1 (copper)
+        // 第 1 轮扫描：跳过索引 0（流体） -> 选中索引 1（铜锭）触发高亮寻物
         int idx1 = ChestIndexAction.MultiItemFindItPolicy.selectNextMissingHintIndex(hints, 0, stock);
         assertEquals(1, idx1);
 
-        // Suppose Chest A highlighted for copper ALSO happened to contain rubber!
+        // 假设为找铜锭打开的高亮箱子 A 里恰好顺带发现了缺失的橡胶！
         stock.put(copper, 16);
         stock.put(rubber, 32);
 
-        // Pass 2 starting from idx1 + 1 (= 2): skips index 2 (smeltery fluid) AND index 3 (rubber already in stock!) -> picks index 4 (redAlloy)
+        // 第 2 轮从 idx1 + 1 (= 2) 继续：跳过索引 2（冶炼炉流体）及索引 3（橡胶已入库！） -> 选中索引 4（红石合金）
         int idx2 = ChestIndexAction.MultiItemFindItPolicy.selectNextMissingHintIndex(hints, idx1 + 1, stock);
         assertEquals(4, idx2);
 
-        // Pass 3 starting from idx2 + 1 (= 5): all missing non-fluid hints have now been queried -> returns -1
+        // 第 3 轮从 idx2 + 1 (= 5) 继续：所有缺失的非流体物品均已查询完毕 -> 返回 -1 结束
         int idx3 = ChestIndexAction.MultiItemFindItPolicy.selectNextMissingHintIndex(hints, idx2 + 1, stock);
         assertEquals(-1, idx3);
 
-        // FindItBridge metadata clamping & cooldown helpers
+        // FindItBridge 的通配 meta 截断与查询冷却辅助方法校验
         assertEquals(0, FindItBridge.normalizeFindItMeta(Short.MAX_VALUE));
         assertEquals(0, FindItBridge.normalizeFindItMeta(-1));
         assertEquals(14, FindItBridge.normalizeFindItMeta(14));

@@ -10,13 +10,12 @@ import net.minecraft.tileentity.TileEntity;
 import java.lang.reflect.Method;
 
 /**
- * Pure-client soft-reflection bridge to GTNH 2.9.0's built-in {@code structurelib} + {@code structurecompat}.
+ * 对接 GTNH 2.9.0 内置 {@code structurelib} + {@code structurecompat} 的纯客户端软反射桥接层。
  *
- * <p>Detects whether a placed multiblock controller implements {@code ISurvivalConstructable} /
- * {@code IConstructableProvider} / {@code IMultiblockInfoContainer}, finds the StructureLib Hologram Projector
- * ({@code structurelib:item.structurelib.constructableTrigger}), and reads the server's configured auto-place
- * click interval so {@link com.gtnhrts.execution.actions.StructureLibAutoBuildAction} can drive GTNH's native
- * AE2-backed multiblock auto-builder seamlessly.</p>
+ * <p>用于检测已放置的多方块控制器是否实现 {@code ISurvivalConstructable} / {@code IConstructableProvider} /
+ * {@code IMultiblockInfoContainer}，在背包中定位 StructureLib 全息投影仪
+ * （{@code structurelib:item.structurelib.constructableTrigger}），并读取配置允许的自动放置点击间隔，
+ * 使 {@link com.gtnhrts.execution.actions.StructureLibAutoBuildAction} 能无缝驱动 GTNH 原生基于 AE2 的多方块自动建造。</p>
  */
 public final class StructureLibBridge {
     public static final String PROJECTOR_REGISTRY_ID = "structurelib:item.structurelib.constructableTrigger";
@@ -64,7 +63,7 @@ public final class StructureLibBridge {
         return available;
     }
 
-    /** Returns true if {@code te} is a StructureLib-buildable multiblock controller in Survival mode. */
+    /** 若 {@code te} 是支持在生存模式下通过 StructureLib 自动搭建的多方块控制器，返回 true。 */
     public static boolean isSurvivalConstructableController(TileEntity te) {
         if (te == null || te.isInvalid()) return false;
         ensureInit();
@@ -79,7 +78,7 @@ public final class StructureLibBridge {
             if (clsISurvivalConstructable.isInstance(te)) {
                 return true;
             }
-            // GT5u BaseMetaTileEntity / CommonBaseMetaTileEntity exposes its controller via getMetaTileEntity()
+            // GT5u 的 BaseMetaTileEntity / CommonBaseMetaTileEntity 通过 getMetaTileEntity() 暴露内部控制器实例
             try {
                 Method mGetMte = te.getClass().getMethod("getMetaTileEntity");
                 Object mte = mGetMte.invoke(te);
@@ -108,7 +107,7 @@ public final class StructureLibBridge {
                 || reg.toLowerCase().contains("constructabletrigger");
     }
 
-    /** Finds a StructureLib Hologram Projector in player's main inventory ({@code 0..35}), or {@code -1}. */
+    /** 在玩家主物品栏（{@code 0..35}）中查找 StructureLib 全息投影仪，未找到时返回 {@code -1}。 */
     public static int findHologramProjectorSlot(EntityPlayer player) {
         if (player == null || player.inventory == null || player.inventory.mainInventory == null) return -1;
         for (int i = 0; i < player.inventory.mainInventory.length; i++) {
@@ -117,7 +116,7 @@ public final class StructureLibBridge {
         return -1;
     }
 
-    /** Creates an {@link ItemStack} prototype for StructureLib Hologram Projector (for AE2 PacketPickBlock lookup). */
+    /** 创建 StructureLib 全息投影仪的 {@link ItemStack} 物品原型（供 AE2 PacketPickBlock 检索拉取使用）。 */
     public static ItemStack createHologramProjectorPrototype() {
         try {
             Item item = GameData.getItemRegistry().getObject(PROJECTOR_REGISTRY_ID);
@@ -135,7 +134,7 @@ public final class StructureLibBridge {
         return ItemKey.of(PROJECTOR_REGISTRY_ID, 0, "Multiblock Structure Hologram Projector");
     }
 
-    /** Returns safe click interval in ms respecting StructureLib's configured {@code autoPlaceInterval}. */
+    /** 返回遵守 StructureLib 配置项 {@code autoPlaceInterval} 的安全触发点击间隔（毫秒）。 */
     public static long getSafeAutoPlaceIntervalMs() {
         ensureInit();
         if (available && configInstance != null && mGetAutoPlaceInterval != null) {

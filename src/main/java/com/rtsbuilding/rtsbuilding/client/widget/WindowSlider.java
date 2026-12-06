@@ -11,9 +11,9 @@ import com.rtsbuilding.rtsbuilding.platform.math.MathHelper;
 import java.util.function.Consumer;
 
 /**
- * Window-style horizontal slider, suitable for RTS panels.
+ * 适用于 RTS 面板的窗口风格水平滑块组件。
  * <p>
- * Supports click-and-drag value adjustment with track and knob rendering.
+ * 支持点击与拖拽调节数值，并绘制滑轨与滑块旋钮。
  */
 public class WindowSlider {
 
@@ -38,7 +38,7 @@ public class WindowSlider {
         this.value = MathHelper.clamp(value, min, this.max);
     }
 
-    // ======================== Properties ========================
+    // ======================== 属性访问 ========================
 
     public int getValue() {
         return this.value;
@@ -80,7 +80,7 @@ public class WindowSlider {
         return this;
     }
 
-    // ======================== Rendering ========================
+    // ======================== 渲染绘制 ========================
 
     public void render(LegacyGuiGraphics g, int mouseX, int mouseY, float partialTick) {
         if (!visible) return;
@@ -89,7 +89,7 @@ public class WindowSlider {
                 geometry());
     }
 
-    // ======================== Input handling ========================
+    // ======================== 输入处理 ========================
 
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (!visible || button != 0) return false;
@@ -115,7 +115,7 @@ public class WindowSlider {
         return true;
     }
 
-    // ======================== Private helpers ========================
+    // ======================== 私有辅助方法 ========================
 
     private WindowSliderLayout.Geometry geometry() {
         return WindowSliderLayout.geometry(bounds(), min, max, value);

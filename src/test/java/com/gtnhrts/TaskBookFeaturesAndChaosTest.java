@@ -40,11 +40,11 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Comprehensive headless verification &amp; hidden-bug chaos fuzzing for Task Book Items 1–12 &amp; 14.
+ * 任务书第 1–12 项及第 14 项特性的全面无头验证与隐藏缺陷混沌模糊压力测试。
  */
 public class TaskBookFeaturesAndChaosTest {
 
-    // ======================== Item 1: Yield-First & Critical-Path Early-Start ========================
+    // ======================== 第 1 项：高产率优先与关键路径长耗时任务提前启动 ========================
 
     @Test
     void yieldFirstPrefersHigherYieldMachineOverLowYieldShortcutWhenStockSufficient() {
@@ -91,22 +91,22 @@ public class TaskBookFeaturesAndChaosTest {
         ItemKey steel = ItemKey.of("gt:steel", 0, "Steel");
         ItemKey finalUnit = ItemKey.of("gt:hv_unit", 0, "HV Unit");
 
-        // Slow 20,000-tick Water Electrolyzer -> Oxygen
+        // 慢速 20,000 tick 水电解机 -> 制备氧气
         RecipeStep electrolyzeO2 = new RecipeStep(
                 "elec_o2", RecipeStep.Kind.GT_MACHINE, "gt.recipe.electrolyzer", 1, -1, 20000,
                 Collections.singletonList(IngredientSpec.consumed(water, 3000)),
                 Collections.emptyList(), false, oxygen, 1000, Collections.emptyList());
-        // Fast 20-tick Bender -> Iron Plate
+        // 快速 20 tick 卷板机 -> 压制铁板
         RecipeStep bendPlate = new RecipeStep(
                 "bend_plate", RecipeStep.Kind.GT_MACHINE, "gt.recipe.metalbender", 1, 1, 20,
                 Collections.singletonList(IngredientSpec.consumed(iron, 1)),
                 Collections.emptyList(), false, ironPlate, 1, Collections.emptyList());
-        // Medium 400-tick EBF using Iron + Oxygen -> Steel
+        // 中速 400 tick 工业高炉（EBF）：铁 + 氧气 -> 炼钢
         RecipeStep ebfSteel = new RecipeStep(
                 "ebf_steel", RecipeStep.Kind.GT_MACHINE, "gt.recipe.blastfurnace", 1, -1, 400,
                 Arrays.asList(IngredientSpec.consumed(iron, 1), IngredientSpec.consumed(oxygen, 1000)),
                 Collections.emptyList(), false, steel, 1, Collections.emptyList());
-        // Final Assembler combining Plate + Steel + Silicon (note Plate listed FIRST in recipe inputs!)
+        // 最终组装机合并铁板 + 钢 + 硅（注意配方输入列表中铁板排在第 1 位！）
         RecipeStep assembleFinal = new RecipeStep(
                 "asm_final", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler", 1, -1, 100,
                 Arrays.asList(IngredientSpec.consumed(ironPlate, 4), IngredientSpec.consumed(silicon, 1), IngredientSpec.consumed(steel, 1)),
@@ -138,7 +138,7 @@ public class TaskBookFeaturesAndChaosTest {
                 "Critical path should propagate downstream EBF + Assembler duration (got " + plan.getCriticalPathTicks(0) + ")");
     }
 
-    // ======================== Item 2: Anti-Hot-Ingot / Anti-Scald ========================
+    // ======================== 第 2 项：防高温热锭 / 熔融流体防烫伤保护 ========================
 
     @Test
     void hotItemSafetyDetectsGtHotIngotsAndIgnoresNormalItems() {
@@ -161,26 +161,26 @@ public class TaskBookFeaturesAndChaosTest {
         mixed.put(moltenGaAs, 576);
         mixed.put(hotTungsten, 1);
 
-        // Unprotected player: MUST defer hot molten fluid & hot ingot until non-hot Quantum Eye is fetched first!
+        // 无防热装备的玩家：必须推迟提取高温熔融流体与滚烫热锭，优先取齐常温的量子之眼！
         Map<ItemKey, Integer> unprotectedFirst = HotItemSafetyHelper.filterDeferredHotDeficits(mixed, false);
         assertEquals(1, unprotectedFirst.size());
         assertTrue(unprotectedFirst.containsKey(quantumEye));
         assertFalse(unprotectedFirst.containsKey(moltenGaAs));
         assertFalse(unprotectedFirst.containsKey(hotTungsten));
 
-        // Once all non-hot inputs are already in hand, hot-only deficits ARE allowed immediately before loading machine!
+        // 当所有常温原料均已拿在手中、即将装机投料时，才允许立即提取最后的高温缺料！
         Map<ItemKey, Integer> hotOnly = new java.util.LinkedHashMap<>();
         hotOnly.put(moltenGaAs, 576);
         Map<ItemKey, Integer> unprotectedFinal = HotItemSafetyHelper.filterDeferredHotDeficits(hotOnly, false);
         assertEquals(1, unprotectedFinal.size());
         assertTrue(unprotectedFinal.containsKey(moltenGaAs));
 
-        // Heat-protected player (gloves/hazmat/fire resistance): fetches everything in one trip
+        // 穿戴完整防热保护的玩家（隔热手套/防化服/抗火效果）：一趟直接取齐全部冷热原料
         Map<ItemKey, Integer> protectedTrip = HotItemSafetyHelper.filterDeferredHotDeficits(mixed, true);
         assertEquals(3, protectedTrip.size());
     }
 
-    // ======================== Item 4: Interruption Recovery Persistence ========================
+    // ======================== 第 4 项：意外中断恢复与基准库存持久化 ========================
 
     @Test
     void recoverySnapshotRoundTripsAndComputesExactRemaining(@TempDir Path tempDir) {
@@ -199,19 +199,19 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals(2, loaded.baselineInvCount);
         assertTrue(loaded.queueMode);
         assertEquals(2, loaded.inFlightMachines.size());
-        // Baseline was 2; player now holds 5 -> 3 produced so far -> 1 remaining!
+        // 初始基准库存为 2，当前玩家持有 5 -> 说明已完成 3 个 -> 仅需继续补做剩余 1 个！
         assertEquals(1, loaded.computeRemaining(5));
         assertEquals(0, loaded.computeRemaining(6));
     }
 
-    // ======================== Item 7: GTNH Mobility Pathfinding ========================
+    // ======================== 第 7 项：GTNH 机动装备特种寻路 ========================
 
     @Test
     void pathfinderUsesOpenBlocksElevatorBetweenSeparatedFloors() {
         IWorldView world = new MockMobilityWorld(false, false, 3) {
             @Override
             public boolean canWalkOn(int x, int y, int z) {
-                return y == 9 || y == 21; // Two floors separated by solid slab at y=21!
+                return y == 9 || y == 21; // 被 y=21 实心隔板完全隔开的上下两层楼板！
             }
             @Override
             public boolean canWalkThrough(int x, int y, int z) {
@@ -237,7 +237,7 @@ public class TaskBookFeaturesAndChaosTest {
 
     @Test
     void pathfinderUsesJetpackFlightAcrossChasmAndQuantumBootsSafeFall() {
-        // 1. Jetpack flight across a 6-block bottomless chasm + 5-block vertical climb
+        // 1. 喷气背包飞跃 6 格无底深渊并垂直爬升 5 格高差
         IWorldView jetWorld = new MockMobilityWorld(true, false, 40) {
             @Override
             public boolean canWalkOn(int x, int y, int z) {
@@ -252,7 +252,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(jetPath.isPresent() && jetPath.get().reachedGoal, "Jetpack should fly across chasm & ascend!");
         assertTrue(jetPath.get().moves.contains(MoveType.FLIGHT_UP));
 
-        // 2. Quantum Boots fall immunity (15-block drop without water)
+        // 2. 量子靴免疫摔落伤害（无水缓冲直接跳下 15 格深坑）
         IWorldView quantumWorld = new MockMobilityWorld(false, true, 40) {
             @Override
             public boolean canWalkOn(int x, int y, int z) {
@@ -267,7 +267,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(qPath.isPresent() && qPath.get().reachedGoal, "Quantum Boots should allow safe 15-block drop!");
     }
 
-    // ======================== Item 9: CropsNH Auto-Breeding & Stat-Leveling ========================
+    // ======================== 第 9 项：CropsNH 自动杂交育种与属性提纯 ========================
 
     @Test
     void cropsNhPlansMultiStepMutationAndEnforcesWeedAndStatSafety() {
@@ -283,7 +283,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals("ferru", chain.get(1).outputCrop);
         assertEquals("diareed", chain.get(2).outputCrop);
 
-        // Weed ALWAYS takes priority #1
+        // 拔除杂草永远享有最高第 1 优先级
         List<CropsNhPlanner.CropPlotState> withWeed = Arrays.asList(
                 new CropsNhPlanner.CropPlotState(new BlockPos3(0, 64, 0), "ferru", 10, 10, 0, true, false, false),
                 new CropsNhPlanner.CropPlotState(new BlockPos3(1, 64, 0), null, 0, 0, 0, false, false, true)
@@ -292,7 +292,7 @@ public class TaskBookFeaturesAndChaosTest {
                 CropsNhPlanner.Mode.STAT_LEVEL, withWeed, "ferru", Collections.emptyList(), 21, 31, 0);
         assertEquals(CropsNhPlanner.ActionType.REMOVE_WEED, weedAct.type);
 
-        // Dangerous Gr=25 offspring rejected; superior Gr=18/Ga=24 offspring harvested to upgrade parent
+        // 拒绝拔高到危险生长值 Gr=25 的狂暴子代；收获属性优良的 Gr=18/Ga=24 子代用于替换升级亲本
         List<CropsNhPlanner.CropPlotState> statPlots = Arrays.asList(
                 new CropsNhPlanner.CropPlotState(new BlockPos3(0, 64, 0), "ferru", 10, 12, 2, true, false, false),
                 new CropsNhPlanner.CropPlotState(new BlockPos3(2, 64, 0), "ferru", 12, 14, 1, true, false, false),
@@ -302,8 +302,8 @@ public class TaskBookFeaturesAndChaosTest {
                 CropsNhPlanner.Mode.STAT_LEVEL, statPlots, "ferru", Collections.emptyList(), 21, 31, 0);
         assertEquals(CropsNhPlanner.ActionType.HARVEST_UPGRADE_PARENT, upAct.type);
 
-        // Odd-coordinate parent parity auto-detection + namespace-agnostic crop ID ("cropsnh:wheat" vs "wheat"):
-        // Parents at (-23,4,1000) & (-21,4,1000) have (x+z)&1 == 1 and namespaced ID "cropsnh:wheat"!
+        // 奇数坐标亲本棋盘格自动识别 + 忽略命名空间前缀的作物 ID 匹配（兼容 "cropsnh:wheat" 与 "wheat"）：
+        // 位于 (-23,4,1000) 与 (-21,4,1000) 的亲本满足 (x+z)&1 == 1 且携带完整命名空间 "cropsnh:wheat"！
         List<CropsNhPlanner.CropPlotState> oddPlots = Arrays.asList(
                 new CropsNhPlanner.CropPlotState(new BlockPos3(-23, 4, 1000), "cropsnh:wheat", 10, 10, 0, true, false, false),
                 new CropsNhPlanner.CropPlotState(new BlockPos3(-22, 4, 1000), null, 0, 0, 0, false, false, false),
@@ -314,7 +314,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals(CropsNhPlanner.ActionType.PLACE_CROSS_STICKS, oddAct.type);
         assertEquals(new BlockPos3(-22, 4, 1000), oddAct.targetPos);
 
-        // Multi-Input Hatch tank capacity honor (1 Quadruple Input Hatch = 4 distinct fluid input tanks!)
+        // 尊重四重/九重多输入仓的独立储罐槽位数（1 个四重输入仓 = 4 个独立流体输入储罐！）
         WorldStation quadLcr = WorldStation.gtMultiblock(
                 new BlockPos3(0, 4, 0), "gt.recipe.largechemicalreactor", "LCR", 5, 1169, 0, false,
                 Arrays.asList("gt.recipe.chemicalreactor", "gt:fl_in_cap=4"),
@@ -325,7 +325,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals(4, quadLcr.getInputFluidTankCapacity());
     }
 
-    // ======================== Item 10: Automated Bee Breeding ========================
+    // ======================== 第 10 项：林业蜜蜂全自动杂交与基因提纯 ========================
 
     @Test
     void beeBreederPlansImperialChainAndPurifiesHybrids() {
@@ -342,7 +342,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals("Common", path.get(0).resultSpecies);
         assertEquals("Imperial", path.get(4).resultSpecies);
 
-        // When an Imperial hybrid already exists, chooseBestPair must prioritize purifying it!
+        // 当背包中已培育出皇室蜂（Imperial）混血个体时，chooseBestPair 必须优先安排其回交提纯！
         List<BeeBreedingPlanner.BeeCandidate> inv = Arrays.asList(
                 new BeeBreedingPlanner.BeeCandidate(9, true, false, "Noble", "Noble", true, 2),
                 new BeeBreedingPlanner.BeeCandidate(10, true, false, "Imperial", "Majestic", true, 2),
@@ -356,16 +356,16 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals(12, pair.drone.slotIndex);
     }
 
-    // ======================== Item 11: Thaumcraft 4 Auto-Research Solver ========================
+    // ======================== 第 11 项：神秘时代 4（TC4）研究笔记全自动解谜器 ========================
 
     @Test
     void tc4SolverConnectsMultiRootHexGridAndSynthesizesMissingAspects() {
         Tc4ResearchPuzzleSolver.AspectGraph g = new Tc4ResearchPuzzleSolver.AspectGraph();
-        // Primals
+        // 六大原始要素注册
         for (String p : new String[]{"aer", "terra", "ignis", "aqua", "ordo", "perditio"}) {
             g.addAspect(p, null, null);
         }
-        // Standard TC4 compounds
+        // 标准 TC4 复合要素合成树注册
         g.addAspect("lux", "aer", "ignis");
         g.addAspect("motus", "aer", "ordo");
         g.addAspect("potentia", "ordo", "ignis");
@@ -381,7 +381,7 @@ public class TaskBookFeaturesAndChaosTest {
         g.addAspect("praecantatio", "vacuos", "potentia");
         g.addAspect("vacuos", "aer", "perditio");
 
-        // Radius-3 hex grid with 3 disconnected roots: lux@(-2,0), victus@(2,0), praecantatio@(0,2)
+        // 半径为 3 的六边形研究盘，包含 3 个互不相连的根节点：光明@(-2,0)、生命@(2,0)、魔力@(0,2)
         Map<Tc4ResearchPuzzleSolver.HexCoord, String> board = new LinkedHashMap<>();
         for (int q = -3; q <= 3; q++) {
             for (int r = -3; r <= 3; r++) {
@@ -390,7 +390,7 @@ public class TaskBookFeaturesAndChaosTest {
                 }
             }
         }
-        // Punch a blocked hole right at the center (0,0) to test obstacle routing!
+        // 在正中心 (0,0) 挖出不可放置的死格黑洞，专门测试绕障连线寻路能力！
         board.remove(new Tc4ResearchPuzzleSolver.HexCoord(0, 0));
 
         Tc4ResearchPuzzleSolver.HexCoord r1 = new Tc4ResearchPuzzleSolver.HexCoord(-2, 0);
@@ -401,7 +401,7 @@ public class TaskBookFeaturesAndChaosTest {
         board.put(r3, "praecantatio");
         Set<Tc4ResearchPuzzleSolver.HexCoord> roots = new HashSet<>(Arrays.asList(r1, r2, r3));
 
-        // Give ONLY primal aspects (0 compounds!) so solver MUST combine compounds when needed!
+        // 仅提供基础原始要素（复合要素库存为 0！），迫使解谜器按需自动合成所需中间复合要素！
         Map<String, Integer> pool = new HashMap<>();
         pool.put("aer", 20);
         pool.put("terra", 20);
@@ -414,14 +414,14 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(res.solved, res.message);
         assertFalse(res.placements.isEmpty(), "Should place bridging aspects");
 
-        // Replay placements and verify every placed hex is legally linked and ALL 3 roots form 1 connected component!
+        // 回放全部落子步骤，验证每个六边形节点均合法相邻共鸣，且全部 3 个根节点连通为同一连通分量！
         Map<Tc4ResearchPuzzleSolver.HexCoord, String> checkBoard = new LinkedHashMap<>(board);
         for (Tc4ResearchPuzzleSolver.PlaceStep ps : res.placements) {
             assertTrue(checkBoard.containsKey(ps.coord), "Placed on playable hex");
             assertNull(checkBoard.get(ps.coord), "Must not overwrite existing hex");
             checkBoard.put(ps.coord, ps.aspectTag);
         }
-        // BFS from r1 across valid linked aspects must reach both r2 and r3
+        // 从根节点 r1 出发沿合法共鸣边做 BFS 广度优先搜索，必须能同时抵达 r2 与 r3
         Set<Tc4ResearchPuzzleSolver.HexCoord> vis = new HashSet<>();
         java.util.ArrayDeque<Tc4ResearchPuzzleSolver.HexCoord> q = new java.util.ArrayDeque<>();
         vis.add(r1);
@@ -440,7 +440,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(vis.contains(r2) && vis.contains(r3), "All 3 TC4 roots must be legally connected!");
     }
 
-    // ======================== Item 12: Passive Production Line Blacklist ========================
+    // ======================== 第 12 项：被动产线区域机器黑名单隔离 ========================
 
     @Test
     void passiveBlacklistIsolatesSingleBlocksRegionsAndMultiblocks(@TempDir Path tempDir) {
@@ -454,7 +454,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(store.isBlacklisted(new BlockPos3(25, 65, 25)));
         assertFalse(store.isBlacklisted(new BlockPos3(5, 64, 5)));
 
-        // Multiblock whose controller is outside the box, but its Output Hatch is inside -> MUST be blacklisted!
+        // 主机位于选区框外、但输出仓伸入选区框内的多方块机器 -> 同样必须被纳入黑名单锁定保护！
         WorldStation mb = WorldStation.gtMultiblock(
                 new BlockPos3(19, 64, 25), "gt.recipe.largechemicalreactor",
                 "LCR", 3, 100, 0, false, Collections.emptyList(),
@@ -463,7 +463,7 @@ public class TaskBookFeaturesAndChaosTest {
                 Collections.emptyList(), Collections.emptyList());
         assertTrue(store.isStationBlacklisted(mb));
 
-        // Persistence round-trip
+        // 磁盘保存与重载往返一致性验证
         File f = tempDir.resolve("bl.properties").toFile();
         PassiveBlacklistStore.saveToFile(f, store.getBlockedPositions(), store.getBlockedRegions());
         Set<BlockPos3> loadedPos = new HashSet<>();
@@ -477,7 +477,7 @@ public class TaskBookFeaturesAndChaosTest {
 
     @Test
     void faultInjectionBlacklistAndDangerousCropGrowthRejection() {
-        // 1. Dangerous CropsNH Gr=25 offspring MUST be cleared (never promoted!)
+        // 1. 生长值达到危险阈值 Gr=25 的变异杂草化子代必须立即铲除（绝不能当成良种晋升！）
         List<CropsNhPlanner.CropPlotState> dangerousPlots = Arrays.asList(
                 new CropsNhPlanner.CropPlotState(new BlockPos3(0, 64, 0), "ferru", 10, 12, 1, true, false, false),
                 new CropsNhPlanner.CropPlotState(new BlockPos3(2, 64, 0), "ferru", 12, 14, 1, true, false, false),
@@ -488,7 +488,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals(CropsNhPlanner.ActionType.CLEAR_UNWANTED_CROP, rejectAct.type,
                 "Offspring with Gr=25 (> safe cap 21) must be cleared to prevent weed spread!");
 
-        // 2. When a fast Bender is blacklisted, ProductionPlanner given filtered stations falls back to Hammer cleanly!
+        // 2. 当高速卷板机被划入产线黑名单锁定时，传入过滤后工作站列表的规划器能干净降级改用锻造锤！
         PassiveBlacklistStore bl = PassiveBlacklistStore.get();
         bl.clearAllInMemory();
         BlockPos3 benderPos = new BlockPos3(2, 64, 0);
@@ -517,7 +517,7 @@ public class TaskBookFeaturesAndChaosTest {
         bl.clearAllInMemory();
     }
 
-    // ======================== Item 14: Hidden-Bug Chaos / Fuzz Stress Suite ========================
+    // ======================== 第 14 项：隐藏缺陷混沌 / 模糊压力测试套件 ========================
 
     @Test
     void chaosFuzzComplexMultiBranchGtnhRecipeGraphsNeverCyclesOrCorruptsDag() {
@@ -532,7 +532,7 @@ public class TaskBookFeaturesAndChaosTest {
         String[] machines = {"gt.recipe.metalbender", "gt.recipe.electrolyzer", "gt.recipe.assembler", "gt.recipe.chemicalreactor"};
 
         for (int trial = 0; trial < 50; trial++) {
-            // Generate a 16-item layered GTNH-like graph + deliberate recycling & mutual cycles!
+            // 随机生成包含 16 层物品的仿 GTNH 深度配方图，并故意注入回炉拆解环与双向互转死循环！
             ItemKey[] items = new ItemKey[16];
             for (int i = 0; i < 4; i++) items[i] = ItemKey.of("raw:mat_" + i, 0, "Raw" + i);
             for (int i = 4; i < 16; i++) {
@@ -557,7 +557,7 @@ public class TaskBookFeaturesAndChaosTest {
                     list.add(new RecipeStep("r_" + trial + "_" + i + "_" + v, RecipeStep.Kind.GT_MACHINE, mid,
                             1 + rng.nextInt(3), -1, dur, ins, Collections.emptyList(), false, items[i], outQty, Collections.emptyList()));
                 }
-                // Inject deliberate cycle / recycle trap on every 3rd node to stress cycle guards!
+                // 每隔 3 个节点故意注入一条循环回炉陷阱配方，高强度压测防环守卫！
                 if (i < 15 && i % 3 == 0) {
                     list.add(new RecipeStep("trap_cycle_" + i, RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
                             1, -1, 10, Collections.singletonList(IngredientSpec.consumed(items[i + 1], 1)),
@@ -612,7 +612,7 @@ public class TaskBookFeaturesAndChaosTest {
                         : (t.matches(block) ? Collections.singletonList(compress) : Collections.emptyList()));
 
         assertTrue(plan.success);
-        // 18 iron ingots split evenly across 4 furnaces -> 5, 5, 4, 4 + 1 crafting stage = 5 stages total!
+        // 18 个铁锭均匀分片到 4 台熔炉并行烧制 -> 5, 5, 4, 4 + 1 个工作台合成阶段 = 共 5 个阶段！
         assertEquals(5, plan.stages.size(), "18-batch smelting should shard across all 4 peer furnaces + 1 craft stage");
         int totalIngots = 0;
         Set<BlockPos3> distinctFurnaces = new HashSet<>();
@@ -630,7 +630,7 @@ public class TaskBookFeaturesAndChaosTest {
 
     @Test
     void partialIngotStockDoesNotCrowdOutOreSmeltingWithRecyclingOrBlockUnpacking() {
-        // Pure token classifier check for Vanilla Furnace recycling vs clean feedstocks
+        // 原版熔炉回收装备拆解配方与正常矿石原料的纯词法分类器校验
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("minecraft:iron_door item.dooriron iron door"));
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("minecraft:iron_chestplate item.chestplateiron"));
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("gregtech:gt.metaitem.01 plateiron"));
@@ -641,21 +641,21 @@ public class TaskBookFeaturesAndChaosTest {
         assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("dreamcraft:item.claybucketunfired unfired clay bucket"));
         assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("minecraft:log tile.log.oak oak wood"));
 
-        // Planner regression: 4x Iron Ingot in stock + 20 recycling recipes + 25 Chisel/Block unpacking recipes + 1 Crushed Ore smelting
+        // 规划器回归压测：库存 4x 铁锭 + 20 条装备回炉废配方 + 25 条凿子/金属块拆解配方 + 1 条粉碎铁矿烧制正统配方
         ItemKey crushedOre = ItemKey.of("gt:crushed_pyrite", 0, "Crushed Pyrite Ore");
         ItemKey ironIngot = ItemKey.of("minecraft:iron_ingot", 0, "Iron Ingot");
         ItemKey ironPlate = ItemKey.of("gt:plate_iron", 0, "Iron Plate");
         ItemKey ironBlock = ItemKey.of("minecraft:iron_block", 0, "Block of Iron");
 
         List<RecipeStep> ingotRecipes = new ArrayList<>();
-        // 20 circular furnace recycling recipes (e.g. Iron Plate / Armor / Doors -> Iron Ingot)
+        // 20 条熔炉循环回炉配方（如铁板 / 铁甲 / 铁门 -> 烧回铁锭）
         for (int i = 0; i < 20; i++) {
             ingotRecipes.add(new RecipeStep("furnace_recycle_" + i, RecipeStep.Kind.SMELTING, "vanilla:furnace",
                     0, -1, 0, false, true, 200,
                     Collections.singletonList(IngredientSpec.consumed(ironPlate, 1)),
                     Collections.emptyList(), false, ironIngot, 1, Collections.emptyList()));
         }
-        // 25 Chisel/Storage Block 1->9 unpacking recipes (not in stock!)
+        // 25 条库存并不存在的凿子装饰块/存储块 1->9 拆解配方
         Map<ItemKey, List<RecipeStep>> byOut = new HashMap<>();
         for (int i = 0; i < 25; i++) {
             ItemKey chiselBlk = ItemKey.of("chisel:iron_block", i, "Chisel Iron Block #" + i);
@@ -666,14 +666,14 @@ public class TaskBookFeaturesAndChaosTest {
                     "vanilla:crafting_table", 0, -1, 1, Collections.singletonList(IngredientSpec.consumed(ironBlock, 1)),
                     Collections.emptyList(), false, chiselBlk, 1, Collections.emptyList())));
         }
-        // Standard 1x Iron Block -> 9x Iron Ingot & 9x Iron Ingot -> 1x Iron Block
+        // 标准 1x 铁块 -> 9x 铁锭 与 9x 铁锭 -> 1x 铁块 双向互转配方
         ingotRecipes.add(new RecipeStep("unpack_block", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 1, Collections.singletonList(IngredientSpec.consumed(ironBlock, 1)),
                 Collections.emptyList(), false, ironIngot, 9, Collections.emptyList()));
         byOut.put(ironBlock, Collections.singletonList(new RecipeStep("pack_block", RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1, Collections.singletonList(IngredientSpec.consumed(ironIngot, 9)),
                 Collections.emptyList(), false, ironBlock, 1, Collections.emptyList())));
-        // Clean primary smelting recipe LAST in the list!
+        // 把真正应该选用的粉碎矿烧制主配方故意放在列表最后一位！
         ingotRecipes.add(new RecipeStep("smelt_crushed_pyrite", RecipeStep.Kind.SMELTING, "vanilla:furnace",
                 0, -1, 200, Collections.singletonList(IngredientSpec.consumed(crushedOre, 1)),
                 Collections.emptyList(), false, ironIngot, 1, Collections.emptyList()));
@@ -702,7 +702,7 @@ public class TaskBookFeaturesAndChaosTest {
 
     @Test
     void betterMachinePriorityRetiresOlderMachinesAndShardsUpToSixteenPeers() {
-        // 1. Machine speed ranking: Multi-Smelter > IV > EV > HV > MV > LV > High-Pressure Steam > Bronze Steam > Vanilla
+        // 1. 机器速度优先级排序：多段熔炉 > IV > EV > HV > MV > LV > 高压蒸汽 > 青铜蒸汽 > 原版熔炉
         WorldStation vanilla = WorldStation.vanillaFurnace(new BlockPos3(0, 4, 0));
         WorldStation bronzeSteam = WorldStation.gtMachine(new BlockPos3(1, 4, 0), "gt.recipe.furnace", "Steam Furnace", 1, 103, -1);
         WorldStation hpSteam = WorldStation.gtMachine(new BlockPos3(2, 4, 0), "gt.recipe.furnace", "High Pressure Steam Furnace", 1, 104, -1);
@@ -721,8 +721,8 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(hpSteam.getMachineSpeedRank() > bronzeSteam.getMachineSpeedRank());
         assertTrue(bronzeSteam.getMachineSpeedRank() > vanilla.getMachineSpeedRank());
 
-        // 2a. Tier-upgrade assist rule: when 1x MV + 8x LV Bending Machines exist (upgrading to 8x MV),
-        //     priority goes to MV (2x speed-weighted share), while all 8x LV machines assist in parallel!
+        // 2a. 跨时代升级协同规则：当基地同时拥有 1 台 MV + 8 台 LV 卷板机（正在攒 8 台 MV 过渡期）时，
+        //     优先重用 MV（按 2 倍速权重分担），同时动员全部 8 台 LV 机器并行辅助分片！
         ItemKey ironPlate = ItemKey.of("gt:plate_iron", 0, "Iron Plate");
         ItemKey ironIngot = ItemKey.of("minecraft:iron_ingot", 0, "Iron Ingot");
         RecipeStep bendPlate = new RecipeStep("bend_iron_plate", RecipeStep.Kind.GT_MACHINE, "gt.recipe.bender", 1, -1, 100,
@@ -733,14 +733,14 @@ public class TaskBookFeaturesAndChaosTest {
         for (int i = 0; i < 8; i++) {
             upgradingBenders.add(WorldStation.gtMachine(new BlockPos3(i + 1, 4, 0), "gt.recipe.bender", "Basic Bending Machine", 1, 221, -1));
         }
-        // Single batch strictly picks the 1x MV machine first
+        // 单批小任务严格优先指派给唯一的 1 台 MV 高速机器
         ProductionPlan singleMvPlan = ProductionPlanner.plan(ironPlate, 1, Collections.singletonMap(ironIngot, 64), upgradingBenders,
                 t -> t.matches(ironPlate) ? Collections.singletonList(bendPlate) : Collections.emptyList());
         assertTrue(singleMvPlan.success);
         assertEquals(1, singleMvPlan.stages.size());
         assertEquals(2, singleMvPlan.stages.get(0).station.tier, "Single batch must prioritize the higher-tier MV machine!");
 
-        // Large batch (20 plates): 1x MV (weight 2 -> 4 plates) + 8x LV (weight 1 -> 2 plates each) = all 9 finish simultaneously!
+        // 大批量任务（20 张板）：1 台 MV（权重 2 -> 分 4 张） + 8 台 LV（权重 1 -> 各分 2 张） = 9 台机器同一时刻齐头完工！
         ProductionPlan assistPlan = ProductionPlanner.plan(ironPlate, 20, Collections.singletonMap(ironIngot, 64), upgradingBenders,
                 t -> t.matches(ironPlate) ? Collections.singletonList(bendPlate) : Collections.emptyList());
         assertTrue(assistPlan.success);
@@ -748,7 +748,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals(2, assistPlan.stages.get(0).station.tier, "MV machine must be first stage!");
         assertEquals(4, assistPlan.stages.get(0).expectedOutputCount, "2x faster MV machine gets 4 batches while each LV gets 2!");
 
-        // 2b. Once enough top-tier machines exist (4x MV + 8x LV), retire all 8x LV and run strictly across the 4x MV!
+        // 2b. 当高等级主力机器数量已成规模（4 台 MV + 8 台 LV）时，自动淘汰全部 8 台低效 LV，严格只在 4 台 MV 上并行！
         List<WorldStation> upgradedBenders = new ArrayList<>(upgradingBenders);
         for (int i = 1; i <= 3; i++) {
             upgradedBenders.add(WorldStation.gtMachine(new BlockPos3(i, 4, 2), "gt.recipe.bender", "Advanced Bending Machine", 2, 222, -1));
@@ -762,7 +762,7 @@ public class TaskBookFeaturesAndChaosTest {
             assertEquals(4, st.expectedOutputCount);
         }
 
-        // 2c. Obsolete Vanilla Furnaces (rank=1) are ALWAYS retired once powered Steam/HP Furnaces exist!
+        // 2c. 一旦基地建好蒸汽炉或高压蒸汽炉，落后的原版熔炉（rank=1）永远自动退役停用！
         ItemKey ore = ItemKey.of("gt:iron_ore", 0, "Iron Ore");
         ItemKey ingot = ItemKey.of("minecraft:iron_ingot", 0, "Iron Ingot");
         RecipeStep smelt = new RecipeStep("smelt_iron", RecipeStep.Kind.SMELTING, "vanilla:furnace", 0, -1, 200,
@@ -787,7 +787,7 @@ public class TaskBookFeaturesAndChaosTest {
             assertEquals(4, st.expectedOutputCount);
         }
 
-        // 3. 16x Bricked Blast Furnaces shard 32x Steel into 16 parallel stages of 2x Steel each!
+        // 3. 16 座砖高炉将 32 个钢锭自动拆分为 16 个各炼 2 锭的并行阶段！
         ItemKey steel = ItemKey.of("gt:ingot_steel", 0, "Steel Ingot");
         ItemKey coke = ItemKey.of("rc:fuel_coke", 0, "Coal Coke");
         RecipeStep bbfSteel = new RecipeStep("bbf_steel", RecipeStep.Kind.GT_MACHINE, "gt.recipe.primitiveblastfurnace",
@@ -806,7 +806,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(bbfPlan.success);
         assertEquals(16, bbfPlan.stages.size(), "32x Steel must shard across all 16 Bricked Blast Furnaces (2 each)!");
 
-        // 4. 4x Coke Ovens shard 4x Charcoal (despite Creosote Oil byproduct fluid!) across all 4 Coke Ovens!
+        // 4. 4 座焦炉烧制 4 个木炭时（即使带有杂酚油流体副产物！），依然均匀分片到全部 4 座焦炉并行运行！
         ItemKey log = ItemKey.of("minecraft:log", 0, "Oak Log");
         ItemKey charcoal = ItemKey.of("minecraft:coal", 1, "Charcoal");
         ItemKey creosote = ItemKey.fluid("creosote", "Creosote Oil");
@@ -847,7 +847,7 @@ public class TaskBookFeaturesAndChaosTest {
         byOut.put(redstone, Arrays.asList(cauldronWash, lvCentrifuge));
         IRecipeSource src = t -> byOut.getOrDefault(t, Collections.emptyList());
 
-        // Stone/Steam Age (only Cauldron): plans cleanly through Cauldron Washing!
+        // 石器/蒸汽时代（仅有炼药锅）：干净规划出炼药锅洗矿步骤！
         List<WorldStation> steamStations = Arrays.asList(
                 WorldStation.craftingStation(new BlockPos3(0, 4, 0), "Craft"),
                 WorldStation.cauldron(new BlockPos3(1, 4, 0))
@@ -856,7 +856,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(steamPlan.success, steamPlan.summary);
         assertEquals(RecipeStep.Kind.CAULDRON_WASH, steamPlan.stages.get(1).recipe.kind);
 
-        // LV Age (Cauldron + LV Centrifuge): LV Centrifuge automatically retires Cauldron!
+        // LV 电力时代（同时有炼药锅 + LV 离心机）：LV 离心机自动取代淘汰炼药锅！
         List<WorldStation> lvStations = Arrays.asList(
                 WorldStation.craftingStation(new BlockPos3(0, 4, 0), "Craft"),
                 WorldStation.cauldron(new BlockPos3(1, 4, 0)),
@@ -897,7 +897,7 @@ public class TaskBookFeaturesAndChaosTest {
         stock.put(copper, 64);
         stock.put(tin, 32);
 
-        // Underpowered Steam Alloy Smelter (only 1 boiler = 6 L/t < 32 L/t): skipped cleanly -> uses Furnace!
+        // 供汽严重不足的蒸汽合金炉（仅 1 台小锅炉 = 6 L/t < 32 L/t）：干净跳过，降级改走普通熔炉！
         WorldStation underpoweredAlloy = WorldStation.gtMachine(
                 new BlockPos3(2, 4, 0), "gt.recipe.alloysmelter", "Steam Alloy Smelter", 1, 118, -1)
                 .withExtraTag("gt:steam_bronze").withExtraTag("gt:underpowered");
@@ -911,7 +911,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(lowSteamPlan.stages.stream().noneMatch(s -> "gt.recipe.alloysmelter".equals(s.recipe.machineId)),
                 "Underpowered Steam Alloy Smelter must be skipped so it never starves and restarts!");
 
-        // Properly powered Steam Alloy Smelter (8 boilers = 48 L/t >= 32 L/t): selected for 3:4 yield!
+        // 供汽充足的蒸汽合金炉（8 台小锅炉 = 48 L/t >= 32 L/t）：优先选用以享受 3:4 高产率配方！
         WorldStation poweredAlloy = WorldStation.gtMachine(
                 new BlockPos3(2, 4, 0), "gt.recipe.alloysmelter", "Steam Alloy Smelter", 1, 118, -1)
                 .withExtraTag("gt:steam_bronze");
@@ -964,7 +964,7 @@ public class TaskBookFeaturesAndChaosTest {
                         .withExtraTag("gt:steam_bronze")
         );
 
-        // 1. Pre-Mold (Tier 0.5 A Clear View): auto-crafts Iron Chisel, smelts Clear Glass, and chisels into Vanilla Glass!
+        // 1. 模具解锁前（0.5 阶任务“清晰视野”）：自动合成铁凿子、烧制澄澈玻璃，并用凿子凿成原版玻璃！
         Map<ItemKey, Integer> preMoldStock = new HashMap<>();
         preMoldStock.put(glassDust, 16);
         preMoldStock.put(ironIngot, 8);
@@ -976,7 +976,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(chiselPlan.stages.stream().anyMatch(s -> s.recipe.primaryOutput.matches(ironChisel)),
                 "Missing Iron Chisel must be auto-crafted as a reusable tool!");
 
-        // 2. Post-Mold (has Mold Block in stock): Steam Alloy Smelter wins over Chisel automatically!
+        // 2. 模具解锁后（库存已有块模具）：蒸汽合金炉路线自动击败凿子路线胜出！
         Map<ItemKey, Integer> postMoldStock = new HashMap<>(preMoldStock);
         postMoldStock.put(moldBlock, 1);
         ProductionPlan alloyPlan = ProductionPlanner.plan(vanillaGlass, 6, postMoldStock, stations, src);
@@ -1031,10 +1031,10 @@ public class TaskBookFeaturesAndChaosTest {
 
     @Test
     void concurrencyPowerThrottleNeverExceedsBoilerSteamOrGeneratorEuBudget() {
-        // 1. Steam budget = 42 L/t (7 active Small Coal Boilers):
-        //    First machine (Steam Alloy Smelter, 32 L/t) allowed (0 + 32 <= 42);
-        //    Concurrent Steam Furnace (8 L/t) allowed (32 + 8 = 40 <= 42);
-        //    Concurrent Steam Macerator (16 L/t) THROTTLED (32 + 16 = 48 > 42 -> zero restarts!).
+        // 1. 蒸汽总预算 = 42 L/t（7 台运行中的小型燃煤锅炉）：
+        //    第 1 台机器（蒸汽合金炉，32 L/t）允许启动（0 + 32 <= 42）；
+        //    并发蒸汽熔炉（8 L/t）允许同时启动（32 + 8 = 40 <= 42）；
+        //    并发蒸汽研磨机（16 L/t）触发限流排队（32 + 16 = 48 > 42 -> 杜绝蒸汽断供憋停重启！）。
         assertTrue(WorldStation.canDispatchWithinPowerBudget(
                 0, 32, 42, 42, 0, 0, 0, 0));
         assertTrue(WorldStation.canDispatchWithinPowerBudget(
@@ -1043,28 +1043,28 @@ public class TaskBookFeaturesAndChaosTest {
                 32, 16, 42, 42, 0, 0, 0, 0),
                 "Must throttle extra concurrent Steam machine when active draw + demand > active Boiler L/t!");
 
-        // 2. Upgraded Steam budget = 84 L/t (14 active Small Coal Boilers):
-        //    Alloy Smelter (32) + 2x Macerator (32) + 2x Furnace (16) = 80 <= 84 ALLOWED; +16 (96 > 84) THROTTLED!
+        // 2. 扩容后的蒸汽总预算 = 84 L/t（14 台运行中的小型燃煤锅炉）：
+        //    合金炉(32) + 2x 研磨机(32) + 2x 熔炉(16) = 80 <= 84 全部放行；再加 16 (96 > 84) 则精准限流！
         assertTrue(WorldStation.canDispatchWithinPowerBudget(
                 64, 16, 84, 84, 0, 0, 0, 0));
         assertFalse(WorldStation.canDispatchWithinPowerBudget(
                 80, 16, 84, 84, 0, 0, 0, 0));
 
-        // 3. Electric budget = 128 EU/t (4x LV Steam Turbines, no battery):
-        //    3 running (96 EU/t) + 1 more LV machine (32 EU/t) = 128 <= 128 ALLOWED; 5th (160 > 128) THROTTLED!
+        // 3. 电力总预算 = 128 EU/t（4 台 LV 蒸汽涡轮，无电池箱缓冲）：
+        //    已运行 3 台(96 EU/t) + 新增 1 台 LV 机器(32 EU/t) = 128 <= 128 放行；第 5 台(160 > 128) 触发限流防跳电！
         assertTrue(WorldStation.canDispatchWithinPowerBudget(
                 0, 0, 0, 0, 96, 32, 128, 0));
         assertFalse(WorldStation.canDispatchWithinPowerBudget(
                 0, 0, 0, 0, 128, 32, 128, 0),
                 "Must throttle extra concurrent LV/MV/HV/EV/IV machine past live Generator EU/t!");
-        //    With charged >= 32,768 EU battery buffer, brief burst headroom up to 1.5x (192 EU/t) is permitted!
+        //    当配有存电 >= 32,768 EU 的电池箱缓冲时，允许最高 1.5 倍（192 EU/t）的短时峰值并发！
         assertTrue(WorldStation.canDispatchWithinPowerBudget(
                 0, 0, 0, 0, 128, 32, 128, 65536));
     }
 
     @Test
     void smelteryCastingFullStockNeverLosesToChiselAndHotKeysCatchMoltenAndCryoCells() {
-        // Bug #66: 5000/5000 mB molten glass in Tinkers' Smeltery MUST choose Casting Basin over Chisel loop!
+        // Bug #66：匠魂冶炼炉内已有满额 5000/5000 mB 熔融玻璃时，必须直接选浇筑盆成块而非绕去凿子死循环！
         ItemKey moltenGlass = ItemKey.smelteryFluid("glass.molten", "Molten Glass [Smeltery]");
         ItemKey clearGlass = ItemKey.of("TConstruct:GlassBlock", 0, "Clear Glass");
         ItemKey vanillaGlass = ItemKey.of("minecraft:glass", 0, "Glass");
@@ -1097,12 +1097,12 @@ public class TaskBookFeaturesAndChaosTest {
         stock.put(moltenGlass, 5000);
         stock.put(ironChisel, 1);
 
-        // Exactly 5x (full 5000/5000 stock -> stockReadiness=220) MUST succeed via Casting Basin!
+        // 恰好合成 5 块玻璃（5000/5000 现货拉满 -> stockReadiness=220）必须直接走浇筑盆一步到位！
         ProductionPlan p5 = ProductionPlanner.plan(vanillaGlass, 5, stock, stations, src);
         assertTrue(p5.success, "5x Glass with 5000mB molten glass must succeed: " + p5.summary);
         assertEquals(RecipeStep.Kind.TIC_CASTING_BASIN, p5.stages.get(0).recipe.kind);
 
-        // Bug #72 + Batch Fix #37: HotItemSafetyHelper catches molten/steam/cryo fluid cell AND raw fluid keys & BartWorks hot ingots
+        // Bug #72 + 第 37 号修复：防烫安全助手同时识别熔融/蒸汽/超低温流体单元、原始流体键及 BartWorks 高温热锭
         assertTrue(HotItemSafetyHelper.isHotKey(ItemKey.of("IC2:itemFluidCell#fluid=molten.steel", 0, "Molten Steel Cell")));
         assertTrue(HotItemSafetyHelper.isHotKey(ItemKey.of("IC2:itemFluidCell#fluid=liquid_oxygen", 0, "Liquid Oxygen Cell")));
         assertTrue(HotItemSafetyHelper.isHotKey(ItemKey.fluid("molten.redstone", "熔融红石")));
@@ -1114,7 +1114,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(HotItemSafetyHelper.isHotKey(ItemKey.of("bartworks:gt.bwMetaGeneratedingotHot", 42, "Hot Indium Ingot")));
         assertFalse(HotItemSafetyHelper.isHotKey(ItemKey.of("IC2:itemFluidCell#fluid=water", 0, "Water Cell")));
 
-        // Feature #75/#76: AE2 Wireless Terminal virtual station always has distance 0 from any base coordinates!
+        // 特性 #75/#76：AE2 无线终端虚拟工作站距基地任意坐标的距离恒为 0！
         BlockPos3 farBase = new BlockPos3(500, 64, -900);
         assertEquals(0.0, WorldStation.effectiveStorageDistSq(WorldStation.AE2_WIRELESS_POS, farBase));
         assertTrue(WorldStation.effectiveStorageDistSq(new BlockPos3(505, 64, -900), farBase) > 0.0);
@@ -1124,8 +1124,8 @@ public class TaskBookFeaturesAndChaosTest {
 
     @Test
     void smelteryNeverRecyclesGtMoldsUnderChineseLocaleAndAe2TerminalRequiresPanelFaceHit() {
-        // Bug #88: GT Molds (32300..32399), plates, gears, tools, machines MUST NEVER be melted in Tinkers' Smeltery,
-        // even under Chinese localization where displayName lacks English "mold" / "shape"!
+        // Bug #88：GT 模具（32300..32399）、金属板、齿轮、工具与机器严禁投入匠魂冶炼炉回炉化水，
+        // 即使在纯中文环境下（显示名不含英文 "mold" / "shape"）也必须按 ID 与类型精准拦截！
         assertTrue(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 32306, "gt.metaitem.01.32306", "模具（锭）", ""));
         assertTrue(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
@@ -1136,7 +1136,7 @@ public class TaskBookFeaturesAndChaosTest {
                 "gregtech:gt.metaitem.01", 17305, "gt.metaitem.01.17305", "钢板", "plateSteel"));
         assertTrue(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metatool.01", 16, "gt.metatool.01.16", "扳手", ""));
-        // Raw ingots, dusts, nuggets, ores, and slime/glue remain allowed!
+        // 原生金属锭、矿粉、金属粒、粗矿以及史莱姆球/胶水等正统原料仍正常允许熔炼！
         assertFalse(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 11305, "gt.metaitem.01.11305", "钢锭", "ingotSteel"));
         assertFalse(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
@@ -1146,20 +1146,20 @@ public class TaskBookFeaturesAndChaosTest {
         assertFalse(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "minecraft:iron_ingot", 0, "item.ingotIron", "铁锭", "ingotIron"));
 
-        // Bug #90: AE2 ME Crafting Terminal mounted on NORTH face (nx=0, ny=0, nz=-1, ordinal=2) of (-92, 4, 1006):
-        // Clicking the center Glass Cable on the EAST side from (-88.5, 5.62, 1003.5) MUST be rejected!
+        // Bug #90：贴在 (-92, 4, 1006) 北侧面（nx=0, ny=0, nz=-1, ordinal=2）的 AE2 ME 合成终端：
+        // 从东侧 (-88.5, 5.62, 1003.5) 点击方块中心玻璃线缆的交互必须被拒绝！
         assertFalse(com.gtnhrts.projection.ProjectionMath.isValidAe2TerminalPanelHit(
                 -88.5, 5.62, 1003.5, -92, 4, 1006, -91.375, 4.5, 1006.5, 5, 0, 0, -1, 2),
                 "Grazing the center AE2 Glass Cable must NOT count as clicking a NORTH-mounted Terminal!");
-        // Standing behind (SOUTH of) the Terminal MUST be rejected!
+        // 站在终端背面（南侧）隔着线缆点击必须被拒绝！
         assertFalse(com.gtnhrts.projection.ProjectionMath.isValidAe2TerminalPanelHit(
                 -91.5, 5.62, 1008.5, -92, 4, 1006, -91.5, 4.5, 1006.06, 2, 0, 0, -1, 2));
-        // Standing in front (NORTH) at (-91.5, 5.62, 1005.5) hitting the NORTH panel (z=1006.06) MUST succeed!
+        // 站在终端正面（北侧 -91.5, 5.62, 1005.5）对准北侧面板（z=1006.06）点击必须放行成功！
         assertTrue(com.gtnhrts.projection.ProjectionMath.isValidAe2TerminalPanelHit(
                 -91.5, 5.62, 1005.5, -92, 4, 1006, -91.5, 4.5, 1006.06, 2, 0, 0, -1, 2));
 
-        // Bug #94: Hot molten fluid cell carried in inventory MUST match planned fluid:<name> consumer inputs
-        // (e.g. Cupronickel Coil Assembler consuming fluid:molten.tin) so AntiScald hands off instead of offloading in a loop!
+        // Bug #94：背包里携有的高温熔融流体单元必须能匹配计划中的 fluid:<name> 流体消费槽
+        // （例如白铜线圈组装机消费 fluid:molten.tin），让防烫守卫直接放行装机而非陷入存箱死循环！
         ItemKey moltenTinCell = ItemKey.of("IC2:itemFluidCell#fluid=molten.tin", 0, "通用流体单元");
         ItemKey moltenTinFluid = ItemKey.fluid("molten.tin", "熔融锡");
         ItemKey moltenLeadFluid = ItemKey.fluid("molten.lead", "熔融铅");
@@ -1169,8 +1169,8 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(HotItemSafetyHelper.hotItemMatchesInput(moltenTinFluid, moltenTinCell));
         assertFalse(HotItemSafetyHelper.hotItemMatchesInput(moltenTinCell, moltenLeadFluid));
 
-        // Bug #95 / #123: GT machine OreDict wildcard inputs expand dreamcraft:CircuitLV..UV & craftingLens*,
-        // NOT concrete circuit items like gt.metaitem.03@32079 inside Circuit Assembler recipes!
+        // Bug #95 / #123：GT 机器矿辞通配输入只展开 dreamcraft:CircuitLV..UV 与透镜标签，
+        // 绝不能误把电路组装机里具体的电路板成品（如 gt.metaitem.03@32079）泛化成通配电路！
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isGtOreExpandableInput(
                 "dreamcraft:CircuitLV", java.util.Collections.singletonList("circuitBasic")));
         assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isGtOreExpandableInput(
@@ -1178,7 +1178,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isGtOreExpandableInput(
                 "gregtech:gt.metaitem.01", java.util.Collections.singletonList("ingotSteel")));
 
-        // Bug #97a + User Directive: Completely ban ALL disassembly/recycling recipes (plates/gears/rods/pistons/machines/casings!)
+        // Bug #97a + 用户明确指令：全面封禁所有成品逆向拆解/回炉磨粉配方（板材/齿轮/杆/活塞/机器/机械方块！）
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.metaitem.01", 32640, "gregtech:gt.metaitem.01 gt.metaitem.01.32640 电动活塞（lv）", false));
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
@@ -1193,7 +1193,7 @@ public class TaskBookFeaturesAndChaosTest {
                 "gregtech:gt.metaitem.01", 11057, "gregtech:gt.metaitem.01 gt.metaitem.01.11057 锡锭 ingottin", false));
         assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.metaitem.03", 5500, "gregtech:gt.metaitem.03 gt.metaitem.03.5500 粗钻石矿石 raworediamond", false));
-        // Tier-1 Whitelist: Bricks, Nether Bricks, Clay, Glass, Stone, Wood MUST stay allowed for forward maceration!
+        // 一级正向粉碎白名单：红砖、下界砖、粘土、玻璃、石头、原木等基础建材的正向研磨配方必须保持可用！
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:brick", 0));
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:brick_block", 0));
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:netherbrick", 0));
@@ -1203,7 +1203,7 @@ public class TaskBookFeaturesAndChaosTest {
         assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 32640));
         assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 17305));
 
-        // Bug #97b: 1-slot LV Macerator MUST reject mOutputs[1] byproduct recipes while 4-slot HV Macerator accepts them!
+        // Bug #97b：单输出槽 LV 研磨机必须拒绝依赖第 2 副产物槽 mOutputs[1] 的配方，而四槽 HV 研磨机则正常接纳！
         ItemKey tinDust = ItemKey.of("gregtech:gt.metaitem.01", 2057, "Tin Dust");
         ItemKey rawTin = ItemKey.of("gregtech:gt.metaitem.01", 11057, "Tin Ingot");
         ItemKey oreByprod = ItemKey.of("gregtech:gt.metaitem.01", 5032, "Crushed Iron");
@@ -1235,15 +1235,15 @@ public class TaskBookFeaturesAndChaosTest {
 
     @Test
     void guiClickDriverPacesIc2NbtAndDamageablePickupsWithoutSlowingNormalStackables() {
-        // Normal stackable pickup (e.g. wires, plates, chests) keeps full 20 Hz throughput (cooldown = 0)
+        // 普通可堆叠物品拾取（如导线、金属板、箱子）保持 20 Hz 满速吞吐（冷却 = 0）
         assertEquals(0, com.gtnhrts.execution.gui.GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, true, true, false));
-        // Placement click (not picking up from non-empty slot) keeps full 20 Hz throughput
+        // 放下物品的点击（并非从非空槽位拿起）同样保持 20 Hz 满速吞吐
         assertEquals(0, com.gtnhrts.execution.gui.GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, true, false, true));
-        // Final click in queue (no remaining follow-up ops) needs no extra delay
+        // 点击队列中的最后一步操作（后续已无紧跟放置动作）无需额外等待延迟
         assertEquals(0, com.gtnhrts.execution.gui.GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, false, true, true));
-        // IC2 damageable / NBT / unstackable pickup with follow-up placement waits 4 ticks for S32->C0F sync!
+        // 拾取 IC2 可损耗工具 / 带 NBT 物品 / 不可堆叠物品且紧跟放置操作时，强制等待 4 tick 完成 S32->C0F 同步！
         assertEquals(4, com.gtnhrts.execution.gui.GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, true, true, true));
-        // Respects larger user-configured clickCooldownTicks (e.g. 6 -> base=5 > 4)
+        // 当用户手动配置了更大的点击冷却（如 6 -> base=5 > 4）时，尊重用户配置的更大间隔
         assertEquals(5, com.gtnhrts.execution.gui.GuiClickDriver.CooldownPolicy.computePostClickCooldown(6, true, true, true));
     }
 

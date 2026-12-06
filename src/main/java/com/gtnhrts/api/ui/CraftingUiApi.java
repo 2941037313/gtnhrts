@@ -33,8 +33,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Complete UI API for item search, stock queries, multi-stage crafting planning &amp; execution,
- * production queue management, recipe pinning, station discovery, machine cleanup, and storage I/O.
+ * 涵盖物品搜索、库存查询、多阶段合成规划与执行、生产队列管理、
+ * 配方固定、工作站发现、机器清理及仓储读写的完整 UI API。
  */
 public final class CraftingUiApi {
     private static final CraftingUiApi INSTANCE = new CraftingUiApi();
@@ -214,7 +214,7 @@ public final class CraftingUiApi {
     }
 
     // =========================================================================
-    //  1. Fuzzy Chinese/English Item Search & Stock Queries
+    // 1. 中英文模糊物品搜索与库存查询
     // =========================================================================
 
     private static final class SearchCandidate {
@@ -254,8 +254,8 @@ public final class CraftingUiApi {
         Set<String> seen = new HashSet<>();
         List<SearchCandidate> candidates = new ArrayList<>(64);
 
-        // Non-blocking: if background warmup is still building the 50k+ recipe search catalog,
-        // immediately serve matches from stock and let the UI refresh seamlessly when warmup finishes.
+        // 非阻塞：若后台预热仍在构建 50,000+ 配方的搜索目录，
+        // 则先立即返回现有库存中的匹配项，待后台预热完成后让 UI 无缝刷新。
         for (InGameRecipeSource.SearchEntry entry : InGameRecipeSource.get().getSearchEntriesNonBlocking()) {
             if (entry == null || entry.key == null || !seen.add(entry.canonicalKey)) continue;
             int stk = stockByCanon.getOrDefault(entry.canonicalKey, 0);
@@ -333,7 +333,7 @@ public final class CraftingUiApi {
     }
 
     // =========================================================================
-    //  2. Crafting Planning & Direct Execution
+    // 2. 合成规划与直接执行
     // =========================================================================
 
     public ProductionPlan planCraft(ItemKey target, int count) {
@@ -424,7 +424,7 @@ public final class CraftingUiApi {
     }
 
     // =========================================================================
-    //  3. Production Queue & Recipe Pinning
+    // 3. 生产队列与配方固定
     // =========================================================================
 
     public List<QueueEntrySnapshot> getQueueEntries() {
@@ -517,7 +517,7 @@ public final class CraftingUiApi {
     }
 
     // =========================================================================
-    //  4. Stations, Machine Cleanup & Storage Operations
+    // 4. 工作站管理、机器清理与仓储操作
     // =========================================================================
 
     public int scanStationsAroundPlayer() {

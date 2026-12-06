@@ -21,8 +21,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Complete UI API for CropsNH Mutation Planning, Auto-Farm Zone Building,
- * Dual-Layer Soil/Under-Block Targeted Cross-Breeding, and Stat-Leveling (Gr/Ga/Re).
+ * 涵盖 CropsNH 杂交突变规划、自动农田区域建造、双层土壤/底块定向杂交狙击
+ * 以及三维属性育种升级（Gr/Ga/Re）的完整 UI API。
  */
 public final class CropsUiApi {
     private static final CropsUiApi INSTANCE = new CropsUiApi();
@@ -74,8 +74,8 @@ public final class CropsUiApi {
     }
 
     /**
-     * Builds and caches the full CropsNH crop + mutation catalog synchronously on the calling thread
-     * (invoked by {@link ClientWarmupManager} on the background warmup worker).
+     * 在调用线程上同步构建并缓存完整的 CropsNH 作物与突变目录
+     * （由 {@link ClientWarmupManager} 在后台预热工作线程中调用）。
      */
     public int warmCatalogSync() {
         String lang = RtsI18n.activeLanguageCode();
@@ -162,10 +162,9 @@ public final class CropsUiApi {
     }
 
     /**
-     * Non-blocking UI mutation preview: returns cached summary in O(1) when fresh, or captures lightweight
-     * client-thread plot/stock snapshots (&lt;0.2ms) and dispatches the pure read-only BFS + soil-snipe
-     * computation onto {@link ClientWarmupManager#runWorldAsync(String, Runnable)} while returning a
-     * friendly loading placeholder ({@code "正在计算..."} / {@code "Calculating..."}).
+     * 非阻塞式 UI 突变预览：缓存有效时以 O(1) 直接返回摘要；否则在客户端线程快速采集轻量级
+     * 地块与库存快照（&lt;0.2ms），并将纯只读 BFS 与底块狙击计算派发至
+     * {@link ClientWarmupManager#runWorldAsync(String, Runnable)}，同时返回友好的加载占位提示（{@code "正在计算..."} / {@code "Calculating..."}）。
      */
     public CropsNhAutoController.MutationPlanSummary previewMutation(String targetCrop, String optionalZoneId) {
         String normCrop = targetCrop != null ? targetCrop.trim() : "";
@@ -288,7 +287,7 @@ public final class CropsUiApi {
     }
 
     // -------------------------------------------------------------------------
-    //  Farm Zone Management
+    // 农田区域管理
     // -------------------------------------------------------------------------
 
     public List<CropsFarmZone> getAllZones() {
@@ -335,7 +334,7 @@ public final class CropsUiApi {
         return CropsNhAutoController.loadLiveMutations();
     }
 
-    /** Unified live crop catalog entry combining CropRegistry + MutationRegistry for scalable UI pickers. */
+    /** 融合 CropRegistry 与 MutationRegistry 的统一实时作物目录条目，供可扩展 UI 选择器使用。 */
     public static final class CropCatalogEntry {
         public final String id;
         public final String displayName;
@@ -358,9 +357,9 @@ public final class CropsUiApi {
     }
 
     /**
-     * Returns EVERY live registered CropsNH crop (plus any mutation outputs) sorted by Tier desc.
-     * Non-blocking: serves the pre-warmed immutable catalog in O(1), or schedules background warmup and
-     * returns an empty list while loading so opening Route 7 never stalls the render thread.
+     * 按阶级（Tier）降序返回所有已注册的实时 CropsNH 作物（含所有突变产物）。
+     * 非阻塞：以 O(1) 返回预热完成的不可变目录；若尚未就绪则调度后台预热并先返回空列表，
+     * 确保打开路由 7 时绝不卡顿渲染线程。
      */
     public List<CropCatalogEntry> getAllRegisteredCrops() {
         List<CropCatalogEntry> cached = cachedCatalog;

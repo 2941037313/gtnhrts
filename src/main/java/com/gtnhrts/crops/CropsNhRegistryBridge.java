@@ -23,17 +23,17 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Pure-client soft-reflection bridge for GTNH 2.9.0's {@code CropsNH} ({@code cropsnh-2.0.140.jar}).
+ * 面向 GTNH 2.9.0 {@code CropsNH}（{@code cropsnh-2.0.140.jar}）的纯客户端软反射桥接层。
  *
- * <p>Provides live read-only access to:
+ * <p>提供对以下实时数据的只读访问：
  * <ul>
- *   <li>All world-breedable deterministic mutations (2-, 3-, and 4-parent) with their required sub-soils;</li>
- *   <li>All {@code IMutationPool} pool mutations (cross any 2 distinct members of a pool);</li>
- *   <li>{@code CropRegistry} seed identification for BOTH CropsNH Seed Bags and ALL vanilla/mod alternate seeds;</li>
- *   <li>Required soils ({@code getSoilsForNEI}) and under-soil blocks ({@code getSubSoilsForNEI});</li>
- *   <li>Seed Bag stats ({@code Growth/Gain/Resistance}) and CropsNH Spade detection.</li>
+ *   <li>所有可在世界中杂交的确定性突变（2、3、4 亲本）及其所需底块；</li>
+ *   <li>所有 {@code IMutationPool} 突变池（池内任意 2 种不同成员杂交）；</li>
+ *   <li>同时支持 CropsNH 种子袋与所有原版/模组替代种子的 {@code CropRegistry} 作物识别；</li>
+ *   <li>作物所需的土壤（{@code getSoilsForNEI}）与底块（{@code getSubSoilsForNEI}）；</li>
+ *   <li>种子袋三维属性（{@code Growth/Gain/Resistance}）读取与 CropsNH 园艺铲识别。</li>
  * </ul>
- * Uses strictly client-side registries and TileEntity snapshots (zero server world peeks).</p>
+ * 严格仅读取客户端注册表与 TileEntity 同步快照（零服务端世界窥探）。</p>
  */
 public final class CropsNhRegistryBridge {
     private static final Object INIT_LOCK = new Object();
@@ -292,12 +292,12 @@ public final class CropsNhRegistryBridge {
         return unloc.contains("cropsnh") && unloc.contains("reinforcedspade");
     }
 
-    /** Returns true if {@code stack} is a registered CropsNH fertilizer (e.g. CropsNH Fertilizer, Forestry Compost, Bone Meal). */
+    /** 若 {@code stack} 是已注册的 CropsNH 肥料（如 CropsNH 化肥、林业堆肥、骨粉），则返回 true。 */
     public static boolean isFertilizer(ItemStack stack) {
         return getFertilizerPotency(stack) > 0;
     }
 
-    /** Returns CropsNH fertilizer potency per right-click (e.g. cropsnh:fertilizer=100, Forestry=50/25, BoneMeal=5), or 0. */
+    /** 返回单次右键施肥的 CropsNH 肥效值（如 cropsnh:fertilizer=100、林业堆肥=50/25、骨粉=5），非肥料返回 0。 */
     public static int getFertilizerPotency(ItemStack stack) {
         init();
         if (stack == null || stack.getItem() == null || stack.stackSize <= 0) return 0;
@@ -317,7 +317,7 @@ public final class CropsNhRegistryBridge {
         return 0;
     }
 
-    /** Returns CropsNH fertilizer max storage cap (e.g. BoneMeal=30, cropsnh:fertilizer=100). */
+    /** 返回该肥料在 CropsNH 中的肥力储存上限（如骨粉=30、cropsnh:fertilizer=100）。 */
     public static int getFertilizerMaxStorage(ItemStack stack) {
         init();
         if (stack == null || stack.getItem() == null || stack.stackSize <= 0) return 0;
@@ -336,9 +336,9 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Returns true if {@code cropId} can actually be planted and grown using {@code availableStock}:
-     * both its {@code y - 1} soil AND any required {@code y - 2} sub-soil exist in stock (prevents picking
-     * ungrowable parents like Shimmerleaf when the player owns 0 Quicksilver Blocks!).
+     * 判断凭借当前库存 {@code availableStock} 是否足以实际种植并养活 {@code cropId}：
+     * 要求其所需的 {@code y - 1} 土壤与任何必需的 {@code y - 2} 底块在库存中均有货
+     * （防止在玩家拥有 0 个水银块时错误选中根本无法生长的银光叶 Shimmerleaf 作为亲本！）。
      */
     public static boolean canGrowCropWithStock(String cropId, Map<ItemKey, Integer> availableStock) {
         if (!isAvailable() || cropId == null || cropId.trim().isEmpty()) return true;
@@ -368,7 +368,7 @@ public final class CropsNhRegistryBridge {
         return true;
     }
 
-    /** Returns true if {@code stack} is CropsNH's Plant Cure item ({@code cropsnh:plantCure}). */
+    /** 若 {@code stack} 为 CropsNH 植物治疗剂（{@code cropsnh:plantCure}），则返回 true。 */
     public static boolean isPlantCure(ItemStack stack) {
         init();
         if (stack == null || stack.getItem() == null) return false;
@@ -377,7 +377,7 @@ public final class CropsNhRegistryBridge {
         return unloc.contains("cropsnh") && unloc.contains("plantcure");
     }
 
-    /** Returns the CropsNH tier of {@code cropId} (1..16, or 1 if unknown). */
+    /** 返回 {@code cropId} 的 CropsNH 作物阶级（1..16，未知时返回 1）。 */
     public static int getCropTier(String cropId) {
         if (!isAvailable() || cropId == null || cropId.trim().isEmpty() || mCropGetTier == null) return 1;
         Object card = findCropCard(cropId);
@@ -390,8 +390,8 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Picks the best available {@code y - 1} {@link CropsFarmBuilderPlanner.SoilSpec} for {@code cropId},
-     * preferring custom soils the player actually owns {@code >= 4} of (e.g. Cobblestone/Stone over Mossy Cobble).
+     * 为 {@code cropId} 挑选最佳可用 {@code y - 1} {@link CropsFarmBuilderPlanner.SoilSpec}，
+     * 优先选择玩家实际库存 {@code >= 4} 个的自定义土壤方块（例如优先用充足的圆石/石头而非稀缺的苔石）。
      */
     public static CropsFarmBuilderPlanner.SoilSpec getBestAvailableSoilSpecForCrop(
             String cropId, Map<ItemKey, Integer> availableStock) {
@@ -429,7 +429,7 @@ public final class CropsNhRegistryBridge {
         }
     }
 
-    /** Reads full plot state including live {@code canBreed} / {@code canCross} thresholds. */
+    /** 读取包含实时 {@code canBreed} / {@code canCross} 繁育阈值在内的完整地块状态。 */
     public static CropsNhPlanner.CropPlotState readPlotState(com.gtnhrts.baritone.api.BlockPos3 pos, TileEntity te) {
         if (!isCropStickTile(te)) return null;
         try {
@@ -478,8 +478,8 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Resolves a user-entered crop ID (e.g. "wheat", "bonsaioak", "cropsnh:ferru") to its exact canonical
-     * CropsNH {@code ICropCard.getId()}, or returns the original string if not found.
+     * 将用户输入的作物 ID（如 "wheat"、"bonsaioak"、"cropsnh:ferru"）解析为规范的
+     * CropsNH {@code ICropCard.getId()}；若未找到则原样返回输入字符串。
      */
     public static String resolveCanonicalCropId(String query) {
         if (query == null || query.trim().isEmpty()) return "";
@@ -517,7 +517,7 @@ public final class CropsNhRegistryBridge {
         }
     }
 
-    /** Lists all registered CropsNH crop IDs (useful for UI crop selectors). */
+    /** 列出所有已注册的 CropsNH 作物 ID（适用于 UI 作物选择器）。 */
     public static List<String> getAllCropIds() {
         if (!isAvailable()) return Collections.emptyList();
         List<String> out = new ArrayList<>();
@@ -532,7 +532,7 @@ public final class CropsNhRegistryBridge {
         return out;
     }
 
-    /** Lightweight catalog descriptor of any live registered CropsNH crop card. */
+    /** 任意已注册实时 CropsNH 作物卡的轻量级目录描述符。 */
     public static final class CropCatalogRecord {
         public final String id;
         public final String displayName;
@@ -590,7 +590,7 @@ public final class CropsNhRegistryBridge {
                         cardByIdLower.putIfAbsent(idLower, card);
                         cardByBareLower.putIfAbsent(idBare, card);
 
-                        // Cache alternate seeds -> cropId in the same pass
+                        // 在同一遍扫描中顺带缓存「替代种子 -> cropId」映射
                         try {
                             @SuppressWarnings("unchecked")
                             Collection<ItemStack> alts = (Collection<ItemStack>) mCropGetAlternateSeeds.invoke(card);
@@ -691,7 +691,7 @@ public final class CropsNhRegistryBridge {
         }
     }
 
-    /** Returns EVERY live registered CropsNH crop card (localized name, tier, category, soil &amp; subsoil hints). */
+    /** 返回所有已注册的实时 CropsNH 作物卡（含本地化名称、阶级、分类、土壤与底块提示）。 */
     public static List<CropCatalogRecord> getAllRegisteredCropRecords() {
         return getOrBuildCacheSnapshot().catalogRecords;
     }
@@ -721,9 +721,9 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Resolves the exact soil block / tilling requirement for any CropsNH crop (all 19 CropsNH soil types:
-     * {@code farmland}, {@code dirtGrass} for vanilla flowers &amp; bonsai, {@code sand}, {@code soulsand},
-     * {@code mycelium}, {@code netherrack}, {@code stone}, {@code gravel}, {@code end}, etc.).
+     * 解析任意 CropsNH 作物的精确土壤方块与锄地需求（覆盖全部 19 种 CropsNH 土壤类型：
+     * {@code farmland} 耕地、原版花与盆景用的 {@code dirtGrass} 草土、{@code sand} 沙子、{@code soulsand} 灵魂沙、
+     * {@code mycelium} 菌丝、{@code netherrack} 地狱岩、{@code stone} 石头、{@code gravel} 沙砾、{@code end} 末地石等）。
      */
     public static CropsFarmBuilderPlanner.SoilSpec getSoilSpecForCrop(String cropId) {
         if (!isAvailable() || cropId == null || cropId.trim().isEmpty()
@@ -760,7 +760,7 @@ public final class CropsNhRegistryBridge {
         return CropsFarmBuilderPlanner.SoilSpec.FARMLAND;
     }
 
-    /** Returns true if {@code (block, meta)} is registered as a valid soil for {@code cropId} in CropsNH. */
+    /** 若 {@code (block, meta)} 在 CropsNH 中被注册为 {@code cropId} 的合法土壤，则返回 true。 */
     public static boolean isSoilBlockValidForCrop(String cropId, Block block, int meta) {
         if (!isAvailable() || cropId == null || cropId.trim().isEmpty() || block == null
                 || mCropGetSoilTypes == null || mSoilIsRegistered == null) {
@@ -784,8 +784,8 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Identifies the exact CropsNH crop ID represented by ANY {@link ItemStack} — works for BOTH
-     * CropsNH Seed Bags ({@code cropsnh:genericSeed}) AND ALL Vanilla/Mod alternate seeds!
+     * 识别任意 {@link ItemStack} 所代表的精确 CropsNH 作物 ID —— 同时支持
+     * CropsNH 种子袋（{@code cropsnh:genericSeed}）与所有原版/模组替代种子！
      */
     public static String identifySeedCropId(ItemStack stack) {
         if (!isAvailable() || stack == null || stack.getItem() == null || stack.stackSize <= 0) return null;
@@ -799,12 +799,12 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Reads (growth, gain, resistance) from a CropsNH Seed Bag NBT; returns {@code {1, 1, 1}} for alternate/plain seeds.
+     * 从 CropsNH 种子袋 NBT 中读取三维属性 {@code (growth, gain, resistance)}；普通/替代种子返回默认值 {@code {1, 1, 1}}。
      */
     public static int[] readSeedStatsFromStack(ItemStack stack) {
         if (stack != null && stack.hasTagCompound()) {
             net.minecraft.nbt.NBTTagCompound tag = stack.getTagCompound();
-            // CropsNH SeedStats NBT keys: "gr", "ga", "re" (or nested under "stats")
+            // CropsNH 种子属性 NBT 键名："gr"、"ga"、"re"（顶层或嵌套在 "stats" 子标签下）
             net.minecraft.nbt.NBTTagCompound st = tag.hasKey("stats") ? tag.getCompoundTag("stats") : tag;
             if (st.hasKey("gr") || st.hasKey("ga") || st.hasKey("re")) {
                 int gr = st.hasKey("gr") ? st.getByte("gr") : 1;
@@ -822,7 +822,7 @@ public final class CropsNhRegistryBridge {
         return new int[]{1, 1, 1};
     }
 
-    /** Returns all alternate/vanilla seed {@link ItemKey}s that can plant {@code cropId} directly on Crop Sticks. */
+    /** 返回可直接种植在作物架上以长出 {@code cropId} 的全部原版/替代种子 {@link ItemKey}。 */
     public static List<ItemKey> getAlternateSeedKeys(String cropId) {
         if (!isAvailable() || cropId == null || cropId.isEmpty()) return Collections.emptyList();
         String key = CropsNhPlanner.normalizeId(cropId);
@@ -848,8 +848,8 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Scans a stock map (e.g. {@code StationRegistry.collectAvailableStock}) and returns all canonical CropsNH crop IDs
-     * whose alternate seed or Seed Bag is currently available in inventory/storage.
+     * 扫描库存映射表（如 {@code StationRegistry.collectAvailableStock}），返回当前玩家背包或仓储中
+     * 拥有对应替代种子或种子袋的全部规范 CropsNH 作物 ID。
      */
     public static Set<String> findObtainableCropIdsFromStock(Map<ItemKey, Integer> stock) {
         if (!isAvailable() || stock == null || stock.isEmpty()) return Collections.emptySet();
@@ -863,7 +863,7 @@ public final class CropsNhRegistryBridge {
                 out.add(cid);
                 continue;
             }
-            // Also check CropsNH generic seed stacks with NBT
+            // 同时检查带 NBT 的 CropsNH 通用种子袋物品栈
             if (e.getKey().registryId.toLowerCase(Locale.ROOT).contains("cropsnh")) {
                 ItemStack st = ItemKeyAdapter.toStack(e.getKey());
                 String identified = identifySeedCropId(st);
@@ -874,8 +874,8 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Loads all world-breedable deterministic mutations (2-, 3-, and 4-parent) from GTNH 2.9.0's live
-     * {@code MutationRegistry}, skipping machine-only mutations and attaching required sub-soil blocks.
+     * 从 GTNH 2.9.0 实时 {@code MutationRegistry} 加载所有可在世界作物架上杂交的确定性突变（2、3、4 亲本），
+     * 自动跳过仅限机器合成的突变并附带所需的底块列表。
      */
     public static List<CropsNhPlanner.CropMutationEdge> loadDeterministicMutations() {
         return getOrBuildCacheSnapshot().deterministicMutations;
@@ -889,7 +889,7 @@ public final class CropsNhRegistryBridge {
             if (muts == null) return out;
             for (Object mut : muts) {
                 if (mut == null) continue;
-                // Skip machine-only mutations (cannot occur on world crop sticks!)
+                // 跳过仅限机器配方的突变（无法在世界内的作物架上自然杂交产生！）
                 if (isMachineOnlyMutation(mut)) continue;
                 Object outCard = mMutGetOutput.invoke(mut);
                 Collection<?> parents = (Collection<?>) mMutGetParents.invoke(mut);
@@ -910,7 +910,7 @@ public final class CropsNhRegistryBridge {
         return out;
     }
 
-    /** Loads all {@code IMutationPool}s from GTNH 2.9.0's live {@code MutationRegistry}. */
+    /** 从 GTNH 2.9.0 实时 {@code MutationRegistry} 加载全部 {@code IMutationPool} 突变池。 */
     public static List<CropsNhPlanner.MutationPoolDef> loadMutationPools() {
         return getOrBuildCacheSnapshot().mutationPools;
     }
@@ -940,7 +940,7 @@ public final class CropsNhRegistryBridge {
         return out;
     }
 
-    /** Returns valid under-soil block {@link ItemKey}s required at {@code y - 2} for {@code cropId}, or empty if none. */
+    /** 返回 {@code cropId} 在 {@code y - 2} 层所需的合法底块 {@link ItemKey} 列表；若无要求则返回空列表。 */
     public static List<ItemKey> getRequiredSubSoilsForCrop(String cropId) {
         if (!isAvailable() || cropId == null || cropId.trim().isEmpty()) return Collections.emptyList();
         String key = CropsNhPlanner.normalizeId(cropId);
@@ -955,8 +955,8 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Returns valid {@code y - 2} under-soil block {@link ItemKey}s required by BOTH {@code outputCrop}'s
-     * growth requirements AND any matching deterministic {@code ICropMutation}'s breeding requirements.
+     * 返回同时满足产物作物 {@code outputCrop} 自身生长需求与对应确定性突变 {@code ICropMutation}
+     * 杂交需求的合法 {@code y - 2} 底块 {@link ItemKey} 列表。
      */
     public static List<ItemKey> getRequiredSubSoilsForCropAndMutation(String outputCrop, List<String> parents) {
         Object card = findCropCard(outputCrop);
@@ -979,14 +979,14 @@ public final class CropsNhRegistryBridge {
         return reqs;
     }
 
-    /** Returns true if {@code cropId} has at least one {@code SubSoilRequirement} at {@code y - 2}. */
+    /** 若 {@code cropId} 在 {@code y - 2} 层至少有一项 {@code SubSoilRequirement} 底块要求，则返回 true。 */
     public static boolean cropRequiresSubSoil(String cropId) {
         return !getCachedGrowthSubSoilReqs(cropId).isEmpty();
     }
 
     /**
-     * Live GTNH 2.9.0 check: returns true if the block/TE at {@code (x, y - 2, z)} satisfies EVERY
-     * {@code SubSoilRequirement} in {@code cropId}'s growth requirements (returns true if none required).
+     * GTNH 2.9.0 实时校验：若 {@code (x, y - 2, z)} 处的方块/TE 满足 {@code cropId} 生长需求中的
+     * 每一项 {@code SubSoilRequirement}，则返回 true（无底块要求时直接返回 true）。
      */
     public static boolean isSubSoilValidForCrop(String cropId, Block block, int meta, TileEntity te) {
         if (!isAvailable() || cropId == null || cropId.trim().isEmpty()) return true;
@@ -996,8 +996,8 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Live GTNH 2.9.0 check: returns true if the block/TE at {@code (x, y - 2, z)} satisfies EVERY
-     * {@code SubSoilRequirement} on BOTH the matching deterministic mutation AND {@code outputCrop}'s growth requirements.
+     * GTNH 2.9.0 实时校验：若 {@code (x, y - 2, z)} 处的方块/TE 同时满足匹配确定性突变的杂交条件
+     * 与产物作物 {@code outputCrop} 生长需求中的全部 {@code SubSoilRequirement}，则返回 true。
      */
     public static boolean isSubSoilValidForMutation(String outputCrop, List<String> parents,
                                                     Block block, int meta, TileEntity te) {
@@ -1010,7 +1010,7 @@ public final class CropsNhRegistryBridge {
         return checkAllSubSoilReqs(collectSubSoilReqs(mut, card), block, meta, te);
     }
 
-    /** Returns {@code {minLight, maxLight}} growth light constraints for {@code cropId} (defaults to {@code {0, 15}}). */
+    /** 返回 {@code cropId} 的生长光照范围约束 {@code {minLight, maxLight}}（默认为 {@code {0, 15}}）。 */
     public static int[] getLightRangeForCrop(String cropId) {
         if (!isAvailable() || cropId == null || cropId.trim().isEmpty() || mCropGetGrowthReqs == null) {
             return new int[]{0, 15};
@@ -1043,7 +1043,7 @@ public final class CropsNhRegistryBridge {
         return res;
     }
 
-    /** Returns ALL candidate {@code y - 1} {@link CropsFarmBuilderPlanner.SoilSpec}s accepted by {@code cropId}. */
+    /** 返回 {@code cropId} 所接受的全部候选 {@code y - 1} {@link CropsFarmBuilderPlanner.SoilSpec} 列表。 */
     public static List<CropsFarmBuilderPlanner.SoilSpec> getAllCandidateSoilsForCrop(String cropId) {
         if (!isAvailable() || cropId == null || cropId.trim().isEmpty()
                 || mCropGetSoilTypes == null || mSoilIsRegistered == null) {
@@ -1104,14 +1104,13 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Two-layer ({@code y - 1} soil + {@code y - 2} sub-soil) cross-slot environment sniping plan!
+     * 双层（{@code y - 1} 土壤 + {@code y - 2} 底块）杂交位环境精准狙击方案！
      *
-     * <p>In GTNH 2.9.0 CropsNH ({@code TileEntityCropSticks.attemptBreeding}), any mutation roll whose
-     * rolled crop fails {@code isValidSoilForCrop} ({@code y - 1}) OR {@code wouldCropBeAbleToGrow}
-     * ({@code y - 2} {@code SubSoilRequirement} + light) cleanly fails WITHOUT consuming double cross-sticks!
-     * By selecting the exact {@code (y - 1, y - 2)} combination that accepts {@code targetCrop} while
-     * rejecting competing Mutation Pool members AND parent clones, we lock random pool mutations onto
-     * the desired target crop!</p>
+     * <p>在 GTNH 2.9.0 CropsNH（{@code TileEntityCropSticks.attemptBreeding}）机制下，任何随机突变检定
+     * 若抽中的作物不满足 {@code isValidSoilForCrop}（{@code y - 1} 土壤）或 {@code wouldCropBeAbleToGrow}
+     * （{@code y - 2} {@code SubSoilRequirement} 底块 + 光照），本次检定会直接干净失败且【不会消耗双层杂交架】！
+     * 因此通过挑选既能放行 {@code targetCrop}、又能最大限度拒斥竞争突变池成员及亲本克隆的精确 {@code (y - 1, y - 2)}
+     * 组合，即可将随机突变池死死锁定在目标作物上！</p>
      */
     public static final class CrossSlotSnipePlan {
         public final CropsFarmBuilderPlanner.SoilSpec crossSoil;
@@ -1155,9 +1154,8 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Computes the optimal {@code (y - 1 soil, y - 2 sub-soil)} cross-slot configuration for breeding
-     * {@code targetCrop} from {@code parents}, maximizing exclusion of competing Mutation Pool crops
-     * AND parent clones while strictly respecting {@code targetCrop}'s own soil &amp; sub-soil needs.
+     * 计算由 {@code parents} 杂交培育 {@code targetCrop} 时的最优杂交位 {@code (y - 1 土壤, y - 2 底块)} 配置：
+     * 在严格满足 {@code targetCrop} 自身土壤与底块需求的前提下，最大化排除竞争突变池作物与亲本克隆。
      */
     public static CrossSlotSnipePlan computeOptimalCrossSlotPlan(String targetCrop,
                                                                  List<String> parents,
@@ -1170,14 +1168,14 @@ public final class CropsNhRegistryBridge {
         ItemKey chosenSubSoil = null;
         if (requiresSub) {
             if (availableStock != null) {
-                // Pass 1: prefer a sub-soil block with >= 4 in stock (enough for a full 3x3 farm's cross-slots!)
+                // 第 1 轮：优先挑选库存数量 >= 4 的底块（足够铺满整个 3x3 农田的全部杂交位！）
                 for (ItemKey cand : reqSubSoils) {
                     if (countStockForKey(availableStock, cand) >= 4) {
                         chosenSubSoil = cand;
                         break;
                     }
                 }
-                // Pass 2: fallback to any sub-soil block with >= 1 in stock
+                // 第 2 轮：回退挑选库存数量 >= 1 的任意合法底块
                 if (chosenSubSoil == null) {
                     for (ItemKey cand : reqSubSoils) {
                         if (countStockForKey(availableStock, cand) > 0) {
@@ -1191,7 +1189,7 @@ public final class CropsNhRegistryBridge {
                 chosenSubSoil = reqSubSoils.get(0);
             }
         }
-        // Block representation for y - 2 simulation: either chosenSubSoil or plain Blocks.stone (which rejects ore crops!)
+        // 用于 y - 2 模拟判定的代表方块：若有选定底块则用 chosenSubSoil，否则用普通石头 Blocks.stone（可天然屏蔽需要矿石底块的竞争作物！）
         Block simSubBlock = Blocks.stone;
         int simSubMeta = 0;
         if (chosenSubSoil != null) {
@@ -1205,7 +1203,7 @@ public final class CropsNhRegistryBridge {
             }
         }
 
-        // Collect ALL competing crops in any IMutationPool shared by parents (for pool mutations or accidental pool rolls)
+        // 收集双亲共同所属任意 IMutationPool 中的全部竞争作物（应对突变池育种或意外落入突变池检定）
         Set<String> competitors = new LinkedHashSet<>();
         if (parents != null && parents.size() >= 2) {
             List<CropsNhPlanner.MutationPoolDef> pools = loadMutationPools();
@@ -1258,7 +1256,7 @@ public final class CropsNhRegistryBridge {
             if (!cand.needsHoe && !cand.isDirtBased() && cand.soilBlock != null && availCount >= 4) {
                 String reg = cand.soilBlock.registryId;
                 if ("minecraft:cobblestone".equals(reg) || "minecraft:stone".equals(reg)) {
-                    stockPenalty -= 3; // Prefer standard Cobblestone/Stone over Mossy Cobblestone when plentiful!
+                    stockPenalty -= 3; // 库存充足时优先选用普通圆石/石头，而非苔石！
                 }
             }
 
@@ -1284,7 +1282,7 @@ public final class CropsNhRegistryBridge {
                 }
             }
 
-            // Minimize surviving competitors & parent clones; strongly prefer blocks player owns >= 4 of!
+            // 最小化存活的竞争作物数与亲本克隆数；强烈优先玩家库存 >= 4 个的方块！
             int contamination = surviving.size() * 40 + (totalParents - blockedParents) * 60 + stockPenalty;
             if (contamination < bestScore) {
                 bestScore = contamination;
@@ -1324,9 +1322,8 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Smart Mutation Pool parent-pair selector: avoids pairs that trigger deterministic mutations AND prefers
-     * parent pairs whose soils/sub-soils are incompatible with the target's cross-slot environment (so parent
-     * clones fail cleanly and never pollute cross-sticks!).
+     * 智能突变池双亲选择器：避开会触发确定性突变的双亲组合，并优先挑选自身土壤/底块与目标杂交位环境
+     * 不兼容的亲本对（使亲本克隆在杂交位上直接检定失败，绝不长出杂苗污染双层杂交架！）。
      */
     public static List<String> chooseBestPoolParents(String targetCrop,
                                                      CropsNhPlanner.MutationPoolDef pool,
@@ -1344,7 +1341,7 @@ public final class CropsNhRegistryBridge {
                 }
             }
         }
-        // Cap pairwise search to first 12 known members so planning stays < 1ms
+        // 将成对组合搜索上限控制在池内前 12 个已知成员，确保规划耗时 < 1ms
         int lim = Math.min(knownMembers.size(), 12);
         List<String> bestPair = null;
         int bestPenalty = Integer.MAX_VALUE;
@@ -1352,7 +1349,7 @@ public final class CropsNhRegistryBridge {
             for (int j = i + 1; j < lim; j++) {
                 String p1 = knownMembers.get(i);
                 String p2 = knownMembers.get(j);
-                // Strictly reject parents whose required y-1 soil or y-2 sub-soil is missing from stock!
+                // 严格排除库存中缺少所需 y-1 土壤或 y-2 底块的不可生长亲本！
                 if (availableStock != null
                         && (!canGrowCropWithStock(p1, availableStock) || !canGrowCropWithStock(p2, availableStock))) {
                     continue;
@@ -1361,10 +1358,10 @@ public final class CropsNhRegistryBridge {
                 String n2 = CropsNhPlanner.normalizeId(p2);
                 String pk = n1.compareTo(n2) <= 0 ? (n1 + "|" + n2) : (n2 + "|" + n1);
                 int penalty = detPairs.contains(pk) ? 500 : 0;
-                // Prefer parents that do NOT themselves require rare y-2 sub-soils (easy to grow!)
+                // 优先选择自身不需要稀有 y-2 底块的亲本（易于大量种植！）
                 if (cropRequiresSubSoil(p1)) penalty += 20;
                 if (cropRequiresSubSoil(p2)) penalty += 20;
-                // Prefer parents with >= 2 available seeds (fills both checkerboard slots cleanly!)
+                // 优先选择可用种子数 >= 2 的亲本（可直接填满棋盘格双亲位！）
                 if (availableStock != null) {
                     if (countSeedStock(availableStock, p1) < 2) penalty += 15;
                     if (countSeedStock(availableStock, p2) < 2) penalty += 15;
@@ -1374,7 +1371,7 @@ public final class CropsNhRegistryBridge {
                 pair.add(p2);
                 CrossSlotSnipePlan snipe = computeOptimalCrossSlotPlan(
                         targetCrop, pair, true, pool != null ? pool.poolName : "", availableStock);
-                // Fewer surviving competitors + more blocked parents = cleaner sniping!
+                // 存活竞争者越少 + 被环境屏蔽的亲本越多 = 杂交位狙击越干净精准！
                 penalty += snipe.survivingPoolCompetitors.size() * 5 + (2 - snipe.blockedParents) * 8;
                 if (penalty < bestPenalty) {
                     bestPenalty = penalty;
@@ -1509,7 +1506,7 @@ public final class CropsNhRegistryBridge {
         try {
             List<ItemStack> soils = (List<ItemStack>) mCropGetSoilsForNei.invoke(card, false);
             if (soils == null || soils.isEmpty()) return null;
-            // If standard farmland is accepted, return null (use standard hydrated farmland)
+            // 若支持标准耕地则返回 null（直接使用标准湿润耕地）
             for (ItemStack st : soils) {
                 if (st == null || st.getItem() == null) continue;
                 Block b = Block.getBlockFromItem(st.getItem());
@@ -1539,8 +1536,8 @@ public final class CropsNhRegistryBridge {
     }
 
     /**
-     * Converts a block {@link ItemStack} (such as NEI's wildcard {@code minecraft:stone@32767}) into a
-     * concrete placeable/fetchable {@link ItemKey} by normalizing wildcard/negative damage values to {@code 0}.
+     * 通过将通配符/负数损伤值归一化为 {@code 0}，把方块 {@link ItemStack}（如 NEI 的通配符 {@code minecraft:stone@32767}）
+     * 转换为具体可放置、可提取的 {@link ItemKey}。
      */
     private static ItemKey normalizeBlockItemKey(ItemStack st) {
         if (st == null || st.getItem() == null) return null;

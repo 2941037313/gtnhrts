@@ -45,8 +45,8 @@ public final class RtsCursorRay {
     }
 
     /**
-     * Captures the active 3D world OpenGL matrices at the start of {@code RenderWorldLastEvent}
-     * before any overlay modifies {@code GL_MODELVIEW_MATRIX}.
+     * 在 {@code RenderWorldLastEvent} 开始时、任何叠加层修改 {@code GL_MODELVIEW_MATRIX} 之前，
+     * 捕获当前活动的 3D 世界 OpenGL 矩阵。
      */
     public static void captureRenderMatrices(Minecraft minecraft, float partialTicks) {
         if (minecraft == null || minecraft.renderViewEntity == null
@@ -95,9 +95,9 @@ public final class RtsCursorRay {
                 return;
             }
 
-            // Guard against corrupted/non-world modelview stacks in first-person RTS view:
-            // true optical center must lie near (viewerX, viewerY + 1.62 - yOffset, viewerZ)
-            // and center unprojected ray must align with the camera entity's forward direction.
+            // 防御第一人称 RTS 视角下被污染或非世界空间的 modelview 矩阵栈：
+            // 真实光学中心必须位于 (viewerX, viewerY + 1.62 - yOffset, viewerZ) 附近，
+            // 且屏幕中心反投影射线必须与镜头实体的前向朝向对齐。
             if (minecraft.gameSettings != null && minecraft.gameSettings.thirdPersonView == 0) {
                 double expectedY = viewerY + (RtsCursorRayMath.MC_1710_EYE_BASELINE - camera.yOffset);
                 double ex = centerCheck.ox - viewerX;
@@ -132,7 +132,7 @@ public final class RtsCursorRay {
                     effectiveFov,
                     System.nanoTime());
         } catch (Throwable ignored) {
-            // Keep previous snapshot or fall back cleanly to exact analytical MC 1.7.10 camera ray.
+            // 保留上一帧矩阵快照，或干净地回退到精确解析的 MC 1.7.10 镜头射线。
         }
     }
 
@@ -165,8 +165,8 @@ public final class RtsCursorRay {
             }
         }
 
-        // Exact analytical MC 1.7.10 EntityRenderer.orientCamera fallback (zero offset even if
-        // camera moved between RenderWorldLastEvent and mouse input or before first frame capture).
+        // 精确解析的 MC 1.7.10 EntityRenderer.orientCamera 回退方案（即便镜头在
+        // RenderWorldLastEvent 与鼠标输入之间发生了移动，或在首帧捕获前调用，也能保持零偏差）。
         float partialTicks = MinecraftCompat.renderPartialTicks(minecraft);
         double viewerX = camera.lastTickPosX + (camera.posX - camera.lastTickPosX) * partialTicks;
         double viewerY = camera.lastTickPosY + (camera.posY - camera.lastTickPosY) * partialTicks;

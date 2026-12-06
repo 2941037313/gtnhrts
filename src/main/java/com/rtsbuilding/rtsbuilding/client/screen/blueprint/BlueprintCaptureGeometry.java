@@ -5,7 +5,7 @@ import com.rtsbuilding.rtsbuilding.platform.math.BlockPos;
 import static com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintPanelUi.text;
 
 /**
- * Calculates capture-box size, volume, and hit testing for blueprint creation.
+ * 计算蓝图创建时的框选盒尺寸、体积与命中检测。
  */
 final class BlueprintCaptureGeometry {
     private BlueprintCaptureGeometry() {

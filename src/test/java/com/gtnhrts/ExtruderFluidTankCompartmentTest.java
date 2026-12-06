@@ -23,12 +23,12 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Regression suite covering:
- * 1. Extruder ({@code gt.recipe.extruder}) strict priority over Lathe &amp; Crafting Table (File) for Rod &amp; Long Rod items.
- * 2. Fluid Extractor ({@code gt.recipe.fluidextractor}) + Fluid Solidifier ({@code gt.recipe.fluidsolidifier}) auto-crafting
- *    including rubber/polymer bar &amp; pulp feedstock rules while preserving chemical synthesis priority.
- * 3. Direct bucket scooping eligibility for Railcraft Water Tank ({@code 集水器}), EnderIO Reservoir ({@code 蓄水池}), and Sink.
- * 4. Binnie Core Compartment ({@code 组合箱}) async GUI slot-registration wait &amp; Vanilla Double Chest deduplication.
+ * 覆盖以下特性的回归测试套件：
+ * 1. 压模机（{@code gt.recipe.extruder}）在制作金属杆与长杆时严格优先于车床及工作台锉刀配方。
+ * 2. 流体提取机（{@code gt.recipe.fluidextractor}）+ 流体固化机（{@code gt.recipe.fluidsolidifier}）自动合成链路，
+ *    包含橡胶/聚合物锭与矿浆原料准入规则，同时确保化学合成路线优先级高于回炉重熔。
+ * 3. 铁路模组集水器（{@code 集水器}）、EnderIO 蓄水池（{@code 蓄水池}）及水槽的空桶直接舀水判定。
+ * 4. Binnie Core 组合箱（{@code 组合箱}）异步 GUI 槽位注册等待机制与原版大箱子两半去重。
  */
 class ExtruderFluidTankCompartmentTest {
 
@@ -70,7 +70,7 @@ class ExtruderFluidTankCompartmentTest {
                 new ItemKey("minecraft:stick", 0, "木棍", Collections.singleton("stickWood"))),
                 "Wooden sticks must NOT trigger metal Extruder bias");
 
-        // 1. Crafting Table with File: 1x Steel Ingot -> 1x Steel Rod
+        // 1. 工作台配锉刀：1x 钢锭 -> 1x 钢杆
         recipes.add(new RecipeStep(
                 "craft:file_steel_rod", RecipeStep.Kind.CRAFTING_3X3, "minecraft:crafting_table",
                 0, -1, 10,
@@ -78,7 +78,7 @@ class ExtruderFluidTankCompartmentTest {
                         IngredientSpec.consumed(steelIngot, 1)),
                 null, true, steelRod, 1, null));
 
-        // 2. LV Lathe: 1x Steel Ingot -> 1x Steel Rod + 2x Small Steel Dust (no shape required, lower tier!)
+        // 2. LV 车床：1x 钢锭 -> 1x 钢杆 + 2x 小撮钢粉（无需模具，机器等级更低！）
         recipes.add(new RecipeStep(
                 "gt:lathe:steel_rod", RecipeStep.Kind.GT_MACHINE, "gt.recipe.lathe",
                 1, -1, 80,
@@ -86,7 +86,7 @@ class ExtruderFluidTankCompartmentTest {
                 null, false, steelRod, 1,
                 Collections.singletonList(new RecipeStep.ItemAmount(smallSteelDust, 2))));
 
-        // 3. MV Extruder: 1x Steel Ingot + non-consumed Shape (Rod) -> 2x Steel Rod
+        // 3. MV 压模机：1x 钢锭 + 不消耗压模模具(杆) -> 2x 钢杆
         recipes.add(new RecipeStep(
                 "gt:extruder:steel_rod", RecipeStep.Kind.GT_MACHINE, "gt.recipe.extruder",
                 2, -1, 112,
@@ -94,7 +94,7 @@ class ExtruderFluidTankCompartmentTest {
                         IngredientSpec.nonConsumedCatalyst(shapeRod)),
                 null, false, steelRod, 2, null));
 
-        // 4. Long Rod: Forge Hammer (2x Steel Rod -> 1x Long Steel Rod) vs Extruder (1x Steel Ingot + Shape -> 1x Long Steel Rod)
+        // 4. 长金属杆：锻造锤（2x 钢杆 -> 1x 长钢杆）对比压模机（1x 钢锭 + 模具 -> 1x 长钢杆）
         recipes.add(new RecipeStep(
                 "gt:hammer:long_steel_rod", RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer",
                 1, -1, 60,
@@ -133,7 +133,7 @@ class ExtruderFluidTankCompartmentTest {
         assertEquals("gt.recipe.extruder", longRodPlan.stages.get(0).recipe.machineId,
                 "Extruder must win for Long Steel Rod");
 
-        // Fallback check: when no Extruder exists, Lathe still works cleanly!
+        // 降级兜底检查：未放置压模机时，车床路线依然能正常规划完成！
         List<WorldStation> lvOnlyStations = Arrays.asList(
                 WorldStation.craftingStation(new BlockPos3(1, 64, 0), "Crafting Table"),
                 WorldStation.gtMachine(new BlockPos3(2, 64, 0), "gt.recipe.lathe", "LV Lathe", 1, 1, -1)
@@ -146,7 +146,7 @@ class ExtruderFluidTankCompartmentTest {
 
     @Test
     void fluidExtractorAndFluidSolidifierChainRubberBarToRubberRingWhileKeepingChemPriority() {
-        // 1. Verify polymer melt feedstock classifier allows clean ingots/bars & dusts while blocking sheets/rings/blocks
+        // 1. 验证聚合物熔融原料分类器允许使用干净的锭/棒与粉末，同时拦截板材/环/方块成品
         assertTrue(InGameRecipeSource.isPolymerOrRubberFluidName("molten.rubber"));
         assertTrue(InGameRecipeSource.isPolymerOrRubberFluidName("molten.plastic"));
         assertTrue(InGameRecipeSource.isPolymerOrRubberFluidName("molten.silicone"));
@@ -157,7 +157,7 @@ class ExtruderFluidTankCompartmentTest {
         assertFalse(InGameRecipeSource.isCleanPolymerMeltFeedstock("ring", "ringRubber"));
         assertFalse(InGameRecipeSource.isCleanPolymerMeltFeedstock("block", "blockPlastic"));
 
-        // 2. Verify end-to-end Planner chain: Rubber Bar -> Fluid Extractor (144L Molten Rubber) -> Fluid Solidifier (Mold: Ring) -> Rubber Ring
+        // 2. 验证端到端规划链路：橡胶条 -> 流体提取机(144L 熔融橡胶) -> 流体固化机(模具:环) -> 橡胶环
         SimpleRecipeSource recipes = new SimpleRecipeSource();
         ItemKey rubberBar = new ItemKey("gregtech:gt.metaitem.01", 11880, "橡胶锭", Collections.singleton("ingotRubber"));
         ItemKey rawRubber = new ItemKey("gregtech:gt.metaitem.01", 2988, "生橡胶粉", Collections.singleton("dustRawRubber"));
@@ -166,21 +166,21 @@ class ExtruderFluidTankCompartmentTest {
         ItemKey moldRing = ItemKey.of("gregtech:gt.metaitem.01", 32305, "模具（环）");
         ItemKey rubberRing = new ItemKey("gregtech:gt.metaitem.01", 28880, "橡胶环", Collections.singleton("ringRubber"));
 
-        // Fluid Extractor (isRecycle=true): 1x Rubber Bar -> 144L Molten Rubber
+        // 流体提取机（isRecycle=true）：1x 橡胶条 -> 144L 熔融橡胶
         recipes.add(new RecipeStep(
                 "gt:fext:rubber_bar", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor",
                 1, -1, 0, false, true, 10000, 1,
                 32, Collections.singletonList(IngredientSpec.consumed(rubberBar, 1)),
                 Collections.emptyList(), false, moltenRubber, 144, Collections.emptyList()));
 
-        // Chemical Reactor (isRecycle=false): 9x Raw Rubber + 1x Sulfur -> 1296L Molten Rubber
+        // 化学反应釜（isRecycle=false）：9x 生橡胶粉 + 1x 硫粉 -> 1296L 熔融橡胶
         recipes.add(new RecipeStep(
                 "gt:chem:rubber", RecipeStep.Kind.GT_MACHINE, "gt.recipe.chemicalreactor",
                 1, -1, 0, false, false, 10000, 1,
                 160, Arrays.asList(IngredientSpec.consumed(rawRubber, 9), IngredientSpec.consumed(sulfur, 1)),
                 Collections.emptyList(), false, moltenRubber, 1296, Collections.emptyList()));
 
-        // Fluid Solidifier: Mold (Ring) + 144L Molten Rubber -> 4x Rubber Ring
+        // 流体固化机：固化模具(环) + 144L 熔融橡胶 -> 4x 橡胶环
         recipes.add(new RecipeStep(
                 "gt:solid:rubber_ring", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidsolidifier",
                 1, -1, 20,
@@ -194,7 +194,7 @@ class ExtruderFluidTankCompartmentTest {
                 WorldStation.gtMachine(new BlockPos3(3, 64, 0), "gt.recipe.chemicalreactor", "LV Chemical Reactor", 1, 2, -1)
         );
 
-        // Case A: Player only has Rubber Bars + Mold (Ring) -> Fluid Extractor -> Fluid Solidifier succeeds!
+        // 场景 A：玩家仅有橡胶条 + 环模具 -> 走“流体提取机 -> 流体固化机”路线成功合成！
         Map<ItemKey, Integer> barStock = new LinkedHashMap<>();
         barStock.put(rubberBar, 4);
         barStock.put(moldRing, 1);
@@ -206,7 +206,7 @@ class ExtruderFluidTankCompartmentTest {
         assertEquals(288, chainPlan.stages.get(0).expectedOutputCount);
         assertEquals("gt.recipe.fluidsolidifier", chainPlan.stages.get(1).recipe.machineId);
 
-        // Case B: Player has Raw Rubber + Sulfur (and also Rubber Bars) -> Chemical Reactor (isRecycle=false) wins over remelt!
+        // 场景 B：玩家同时拥有生橡胶粉 + 硫粉（以及现成橡胶条） -> 化学反应釜路线（isRecycle=false）优先于回炉重熔！
         Map<ItemKey, Integer> chemStock = new LinkedHashMap<>(barStock);
         chemStock.put(rawRubber, 18);
         chemStock.put(sulfur, 4);
@@ -218,7 +218,7 @@ class ExtruderFluidTankCompartmentTest {
 
     @Test
     void waterTankPolicyAndCompartmentAndDoubleChestPoliciesBehaveCorrectly() {
-        // 1. Water Collector / Reservoir direct bucket scooping policy
+        // 1. 集水器 / 蓄水池的空桶直接交互舀水准入策略
         assertTrue(StationRegistry.WaterTankPolicy.isDirectBucketFillTankBlock("Railcraft:machine.alpha", 14));
         assertFalse(StationRegistry.WaterTankPolicy.isDirectBucketFillTankBlock("Railcraft:machine.alpha", 0),
                 "Non-water-tank Railcraft alpha blocks (e.g. World Anchor / Steam Turbine) must not match");
@@ -229,7 +229,7 @@ class ExtruderFluidTankCompartmentTest {
                 "Elevated rooftop 3x3x3 Railcraft Water Tank (+8 above feet) must be within scan range");
         assertFalse(StationRegistry.WaterTankPolicy.isWithinVerticalRange(90, 64));
 
-        // 2. Binnie Compartment async SLOT_REG wait policy + generic storage tile names
+        // 2. Binnie 组合箱异步槽位注册等待策略及通用存储方块名称识别
         assertTrue(HeadlessContainerHelper.AsyncSlotSyncPolicy.shouldWaitForDynamicSlotRegistration(
                 "binnie.core.craftgui.minecraft.ContainerCraftGUI", 0, 0));
         assertTrue(HeadlessContainerHelper.AsyncSlotSyncPolicy.shouldWaitForDynamicSlotRegistration(
@@ -247,7 +247,7 @@ class ExtruderFluidTankCompartmentTest {
         assertTrue(StationRegistry.StorageTilePolicy.isGenericStorageClassName("forestry.core.tiles.TileNaturalistChest"));
         assertFalse(StationRegistry.StorageTilePolicy.isGenericStorageClassName("com.jaquadro.minecraft.storagedrawers.block.tile.TileEntityFramingTable"));
 
-        // 3. Double Chest canonical half deduplication symmetry
+        // 3. 原版合并大箱子主半格规范化去重的对称性校验
         BlockPos3 halfA = new BlockPos3(10, 64, 10);
         BlockPos3 halfB = new BlockPos3(11, 64, 10);
         assertTrue(StationRegistry.DoubleChestPolicy.isCanonicalHalf(halfA, halfB));

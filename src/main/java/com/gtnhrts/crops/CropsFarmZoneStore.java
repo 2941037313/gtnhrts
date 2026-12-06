@@ -17,10 +17,10 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * Pure-client persistent per-world/dimension store for player-designated {@link CropsFarmZone}s.
+ * 按世界/维度持久化的纯客户端玩家指定 {@link CropsFarmZone} 存储库。
  *
- * <p>Persists atomically to {@code config/gtnhrts/crops_zones/<worldKey>_d<dim>.properties}.
- * Designed with a clean public API for direct invocation by the player's custom RTS UI.</p>
+ * <p>以原子方式持久化至 {@code config/gtnhrts/crops_zones/<worldKey>_d<dim>.properties}，
+ * 并提供清晰的公共 API 供自定义 RTS UI 直接调用。</p>
  */
 public final class CropsFarmZoneStore {
     private static final CropsFarmZoneStore INSTANCE = new CropsFarmZoneStore();
@@ -60,7 +60,7 @@ public final class CropsFarmZoneStore {
         backingFile = null;
     }
 
-    /** Registers or updates a player-designated farm zone and saves atomically to disk. */
+    /** 注册或更新玩家指定的农田区域，并原子化写入磁盘保存。 */
     public synchronized boolean putZone(CropsFarmZone zone) {
         if (zone == null || !zone.isValid()) return false;
         zones.put(zone.id, zone);
@@ -68,7 +68,7 @@ public final class CropsFarmZoneStore {
         return true;
     }
 
-    /** Removes a farm zone by ID and saves atomically to disk. */
+    /** 按 ID 移除农田区域，并原子化写入磁盘保存。 */
     public synchronized boolean removeZone(String zoneId) {
         if (zoneId == null) return false;
         boolean removed = zones.remove(zoneId) != null;

@@ -12,31 +12,25 @@ import net.minecraft.network.play.client.C0DPacketCloseWindow;
 import net.minecraftforge.client.event.GuiOpenEvent;
 
 /**
- * Pure-client silent/headless container coordinator for RTS screens ({@link BuilderScreen} and
- * {@link LiquidCommanderScreen}).
+ * 面向 RTS 界面（{@link BuilderScreen} 与 {@link LiquidCommanderScreen}）的纯客户端静默/无头容器协调器。
  *
- * <p>When the user is inside an RTS dummy-container screen ({@link BuilderScreen} or {@link LiquidCommanderScreen})
- * and automated crafting / projection / CropsNH / storage transfer is running
- * ({@link TaskManager#isAutoControlActive()}), server-initiated {@link GuiContainer} popups
- * (vanilla Chests, Furnaces, Workbenches, Iron Chests, AE2 Terminals / Wireless Terminals, Tinkers' stations,
- * GT5u MUI1/MUI2 machines, Multiblock hatches) are intercepted in {@link GuiOpenEvent}:
+ * <p>当玩家处于 RTS 虚拟容器界面（{@link BuilderScreen} 或 {@link LiquidCommanderScreen}），
+ * 且自动合成 / 投影建造 / CropsNH / 仓储搬运正在运行（{@link TaskManager#isAutoControlActive()}）时，
+ * 服务端下发的 {@link GuiContainer} 弹窗（原版箱子、熔炉、工作台、更多箱子、AE2 终端/无线终端、匠魂工作站、
+ * GT5u MUI1/MUI2 机器、多方块输入输出仓等）会在 {@link GuiOpenEvent} 中被拦截：
  * <ul>
- *   <li>Their {@link Container} is attached silently to {@code mc.thePlayer.openContainer} so the server's
- *       {@code windowId}, {@code S30PacketWindowItems}, {@code S2FPacketSetSlot}, and MUI sync packets
- *       flow identically;</li>
- *   <li>{@link GuiOpenEvent} is canceled so the active RTS screen remains uninterrupted on screen
- *       with ZERO popup flicker;</li>
- *   <li>Closing the container sends a standard {@link C0DPacketCloseWindow} and restores
- *       the RTS screen's dummy container without calling {@code displayGuiScreen(null)};</li>
- *   <li>If automation is canceled/stopped while a server open-container packet (e.g. AE2 Wireless Terminal)
- *       is still in flight, the belated popup is suppressed and its server window is cleanly closed on the next tick.</li>
+ *   <li>将其 {@link Container} 静默挂载到 {@code mc.thePlayer.openContainer}，使服务端的
+ *       {@code windowId}、{@code S30PacketWindowItems}、{@code S2FPacketSetSlot} 及 MUI 同步包照常流转；</li>
+ *   <li>取消 {@link GuiOpenEvent}，使当前活动的 RTS 界面保持无中断显示，实现零弹窗闪烁；</li>
+ *   <li>关闭容器时发送标准 {@link C0DPacketCloseWindow} 并恢复 RTS 界面的虚拟容器，而不调用 {@code displayGuiScreen(null)}；</li>
+ *   <li>若自动化在服务端开窗包（如 AE2 无线终端）仍在途时被取消/停止，迟到的弹窗会被拦截并在下一 tick 干净关闭服务端窗口。</li>
  * </ul>
  */
 public final class HeadlessContainerHelper {
     private static final HeadlessContainerHelper INSTANCE = new HeadlessContainerHelper();
     private static final long AUTO_OPEN_CORRELATION_MS = 2500L;
 
-    /** Pure headless-testable policy for late automated container open suppression after stop/cancel. */
+    /** 可无头测试的纯策略逻辑：用于在停止/取消后拦截迟到的自动化开窗事件。 */
     public static final class LatePopupPolicy {
         private LatePopupPolicy() {}
 
@@ -51,9 +45,9 @@ public final class HeadlessContainerHelper {
         }
     }
 
-    /** Currently active hidden GuiContainer while operating headlessly inside an RTS screen (if any). */
+    /** 在 RTS 界面内以无头模式运行时当前挂载的隐藏 GuiContainer（若有）。 */
     private static GuiContainer activeHeadlessGui;
-    /** Belated server Container suppressed after automation stopped; closed once FML stamps its windowId. */
+    /** 自动化停止后被拦截的迟到服务端 Container；待 FML 写入其 windowId 后立即发包关闭。 */
     private static Container pendingDeferredCloseContainer;
     private static int pendingDeferredCloseTicks;
     private static long lastAutoOpenRequestMs;
@@ -67,15 +61,14 @@ public final class HeadlessContainerHelper {
         return activeHeadlessGui != null || pendingDeferredCloseContainer != null;
     }
 
-    /** Records that an automated action just sent a container-open packet (e.g. AE2 Wireless Terminal use or block right-click). */
+    /** 记录自动化动作刚刚发出了打开容器请求包（如使用 AE2 无线终端或右键方块）。 */
     public static void markAutoContainerOpenRequested() {
         lastAutoOpenRequestMs = System.currentTimeMillis();
     }
 
     /**
-     * Arms a short suppression window when an automated action is canceled/stopped shortly after sending a
-     * container-open packet, so an in-flight server GUI packet (e.g. AE2 Wireless Terminal) cannot pop up and
-     * get stuck open after the task has already become idle. Never arms for manual player interactions.
+     * 当自动化动作在发出开窗请求包后不久即被取消/停止时，开启一个短暂的弹窗抑制窗口，
+     * 防止在途的服务端 GUI 包（如 AE2 无线终端）在任务已归于空闲后突然弹出并卡在屏幕上。绝不对玩家手动交互生效。
      */
     public static void suppressLateAutoContainerOpens(long windowMs) {
         long now = System.currentTimeMillis();
@@ -88,8 +81,8 @@ public final class HeadlessContainerHelper {
     }
 
     /**
-     * Called each client tick to send {@link C0DPacketCloseWindow} for any belated automated server container
-     * suppressed in {@link #onGuiOpen(GuiOpenEvent)} once FML/NetHandlerPlayClient has stamped its {@code windowId}.
+     * 每个客户端 tick 调用：一旦 FML/NetHandlerPlayClient 为 {@link #onGuiOpen(GuiOpenEvent)} 中被拦截的
+     * 迟到自动化服务端容器写入了 {@code windowId}，立即补发 {@link C0DPacketCloseWindow} 将其关闭。
      */
     public static void tickDeferredCleanup(Minecraft mc) {
         if (pendingDeferredCloseContainer == null) return;
@@ -141,11 +134,11 @@ public final class HeadlessContainerHelper {
     }
 
     /**
-     * Temporarily sets BogoSorter's {@code ShortcutHandler.SetCanTakeStack} flag (pure client-side).
-     * BogoSorter initializes {@code SetCanTakeStack = false} at boot and only flips it to {@code true}
-     * on human mouse clicks inside a GuiContainer; without toggling it during programmatic player-inventory
-     * {@code windowClick} calls, BogoSorter's {@code SlotMixin} blocks client-side {@code slotClick} while
-     * still sending {@code C0EPacketClickWindow} to the server, causing severe client/server cursor desync!
+     * 临时设置 BogoSorter 的 {@code ShortcutHandler.SetCanTakeStack} 标志位（纯客户端）。
+     * BogoSorter 启动时将 {@code SetCanTakeStack} 初始化为 {@code false}，仅当真人在 GuiContainer 内点击鼠标时
+     * 才会翻转为 {@code true}；若不在程序化调用玩家背包 {@code windowClick} 期间临时开启它，
+     * BogoSorter 的 {@code SlotMixin} 会拦截客户端本地 {@code slotClick}，却照常向服务端发送
+     * {@code C0EPacketClickWindow}，从而引发严重的客户端/服务端鼠标光标物品失步！
      */
     public static Boolean setBogoCanTakeStack(boolean value) {
         if (!bogoChecked) {
@@ -171,21 +164,20 @@ public final class HeadlessContainerHelper {
         return INSTANCE;
     }
 
-    /** Returns the currently active hidden GuiContainer while operating headlessly inside BuilderScreen, or null. */
+    /** 返回在 BuilderScreen 内以无头模式运行时当前挂载的隐藏 GuiContainer，无则返回 null。 */
     public static GuiContainer getActiveHeadlessGui() {
         return activeHeadlessGui;
     }
 
-    /** True when the player is currently viewing an RTS dummy-container screen (BuilderScreen or LiquidCommanderScreen). */
+    /** 当玩家当前正在查看 RTS 虚拟容器界面（BuilderScreen 或 LiquidCommanderScreen）时返回 true。 */
     public static boolean isInRtsScreen(Minecraft mc) {
         return mc != null && (mc.currentScreen instanceof BuilderScreen
                 || mc.currentScreen instanceof LiquidCommanderScreen);
     }
 
     /**
-     * True when the player is viewing ANY user-interactive screen (RTS screens, NEI/Inventory,
-     * BetterQuesting/quest screens, mod GUIs) that should NOT be forcibly closed or overwritten
-     * when RTS automation opens/closes a server container in the background (Bug #1).
+     * 当玩家正在查看任何用户交互界面（RTS 界面、NEI/背包、BetterQuesting 任务书、模组 GUI 等）时返回 true；
+     * RTS 自动化在后台打开/关闭服务端容器时绝不能强行关闭或覆盖这些界面（Bug #1）。
      */
     public static boolean isHeadlessHostScreen(Minecraft mc) {
         if (mc == null || mc.currentScreen == null) return false;
@@ -194,9 +186,8 @@ public final class HeadlessContainerHelper {
     }
 
     /**
-     * True ONLY when a genuine server-backed container (Chest, Machine, Workbench, Hatch, etc.)
-     * is currently open — strictly excludes both {@code inventoryContainer} and {@link BuilderScreen}'s
-     * local dummy container ({@code windowId == 0}).
+     * 仅当当前确实打开了真实的服务端同步容器（箱子、机器、工作台、仓室等）时返回 true——
+     * 严格排除原版 {@code inventoryContainer} 以及 {@link BuilderScreen} 的本地虚拟容器（{@code windowId == 0}）。
      */
     public static boolean isServerContainerOpen(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return false;
@@ -207,17 +198,17 @@ public final class HeadlessContainerHelper {
     }
 
     /**
-     * Returns the currently open server container if one is open, or {@code null} otherwise.
+     * 返回当前打开的服务端容器；若当前未打开任何服务端容器则返回 {@code null}。
      */
     public static Container getOpenServerContainer(Minecraft mc) {
         return isServerContainerOpen(mc) ? mc.thePlayer.openContainer : null;
     }
 
     /**
-     * Resolves the real {@code ContainerPlayer.inventorySlots} slotNumber for a given
-     * {@code player.inventory.mainInventory[mainInvIdx]} index (0..35).
-     * Never assumes {@code slotNumber == mainInvIdx}, because GTNH mods (Baubles, Backhand,
-     * Traveller's Gear, Galacticraft, etc.) can insert extra slots into {@code ContainerPlayer}.
+     * 为给定的 {@code player.inventory.mainInventory[mainInvIdx]} 索引（0..35）解析真实的
+     * {@code ContainerPlayer.inventorySlots} 槽位号（slotNumber）。
+     * 绝不假定 {@code slotNumber == mainInvIdx}，因为 GTNH 中的各类模组（Baubles、Backhand、
+     * Traveller's Gear、星系 Galacticraft 等）都可能向 {@code ContainerPlayer} 插入额外槽位。
      */
     public static int findPlayerInventoryContainerSlot(Minecraft mc, int mainInvIdx) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventoryContainer == null) return -1;
@@ -233,9 +224,9 @@ public final class HeadlessContainerHelper {
     }
 
     /**
-     * Pure-Java headless-testable hotbar swap target and post-swap verification policy.
-     * Checks {@code chosenHotbar} first and requires full NBT tag equality so filled Universal Fluid Cells
-     * or charged electric tools are never confused with empty cells or uncharged tools in hotbar slot 0.
+     * 可无头测试的纯 Java 快捷栏交换目标选择与交换后校验策略。
+     * 优先检查 {@code chosenHotbar} 并要求完整 NBT 标签严格相等，确保装满流体的通用流体单元（UFC）
+     * 或有电的电动工具绝不会与快捷栏 0 号槽里的空单元或没电工具混淆。
      */
     public static final class HotbarSwapPolicy {
         private HotbarSwapPolicy() {}
@@ -272,8 +263,8 @@ public final class HeadlessContainerHelper {
     }
 
     /**
-     * Legitimately swaps {@code mainInventory[mainInvIdx]} into {@code hotbarSlot} (0..8) using
-     * the exact {@code ContainerPlayer} slotNumber, with optional mode-0 pickup/place fallback.
+     * 使用精确解析的 {@code ContainerPlayer} 槽位号合法地将 {@code mainInventory[mainInvIdx]} 交换至
+     * {@code hotbarSlot}（0..8），并支持可选的 mode-0 拾取/放置回退。
      */
     public static boolean swapMainInventoryToHotbar(Minecraft mc, int mainInvIdx, int hotbarSlot) {
         return swapMainInventoryToHotbar(mc, mainInvIdx, hotbarSlot, false);
@@ -284,8 +275,8 @@ public final class HeadlessContainerHelper {
         if (mainInvIdx < 0 || mainInvIdx >= 36 || hotbarSlot < 0 || hotbarSlot >= 9) return false;
         closeServerContainerSafely(mc);
 
-        // Safety: if a previous interrupted click ever left an item on the player cursor, park it in an
-        // empty inventory slot (1 packet) before performing any swap on the next tick.
+        // 安全保护：若此前被打断的点击在玩家鼠标光标上残留了物品，先将其停放到
+        // 空闲背包槽位（仅发 1 个包），待下一 tick 再执行快捷栏交换。
         if (mc.thePlayer.inventory.getItemStack() != null) {
             for (int i = 0; i < 36; i++) {
                 if (mc.thePlayer.inventory.mainInventory[i] == null) {
@@ -309,13 +300,13 @@ public final class HeadlessContainerHelper {
 
         net.minecraft.item.ItemStack rawExpected = mc.thePlayer.inventory.mainInventory[mainInvIdx];
         net.minecraft.item.ItemStack expected = rawExpected != null ? rawExpected.copy() : null;
-        // ALWAYS send EXACTLY ONE atomic MODE_HOTBAR_SWAP (mode=2) packet per tick!
-        // Vanilla Container.slotClick(mode=2) atomically moves/swaps srcSlot <-> hotbar[chosenHotbar]
-        // whether hotbar[chosenHotbar] is empty OR occupied, with ZERO cursor involvement and ZERO
-        // risk of multi-packet same-tick server rejection leaving stacks trapped on the server cursor!
+        // 每 tick 始终只发送唯一一个原子的 MODE_HOTBAR_SWAP（mode=2）数据包！
+        // 原版 Container.slotClick(mode=2) 会原子化交换/移动 srcSlot <-> hotbar[chosenHotbar]，
+        // 无论 hotbar[chosenHotbar] 为空还是已有物品均不经过鼠标光标，彻底杜绝
+        // 同 tick 多包被服务端拒绝而导致物品卡在服务端光标上的风险！
         playerInventoryWindowClick(mc, srcSlot, chosenHotbar, 2);
 
-        // Select whichever hotbar slot now holds the exact item + NBT tags (checking chosenHotbar first!)
+        // 选中当前持有目标物品且 NBT 完全匹配的快捷栏槽位（优先检查 chosenHotbar！）
         int landedHotbar = chosenHotbar;
         if (expected != null) {
             boolean[] exactMatches = new boolean[9];
@@ -334,9 +325,9 @@ public final class HeadlessContainerHelper {
     }
 
     /**
-     * Safely executes a player-inventory {@code windowClick(0, ...)} (e.g. hotbar swap or 2x2 craft)
-     * even while {@link BuilderScreen} is open (whose dummy container has {@code windowId == 0} and 0 slots),
-     * while temporarily enabling BogoSorter's {@code SetCanTakeStack} guard on the client thread.
+     * 安全执行玩家背包的 {@code windowClick(0, ...)}（如快捷栏交换或 2x2 合成），
+     * 即便当前打开了 {@link BuilderScreen}（其虚拟容器 {@code windowId == 0} 且槽位数为 0）也能正常工作，
+     * 同时在客户端线程临时放行 BogoSorter 的 {@code SetCanTakeStack} 守卫。
      */
     public static void playerInventoryWindowClick(Minecraft mc, int slotId, int mouseButton, int mode) {
         if (mc == null || mc.thePlayer == null || mc.playerController == null) return;
@@ -359,9 +350,9 @@ public final class HeadlessContainerHelper {
     }
 
     /**
-     * Safely closes ONLY a server-backed container (never closes {@link BuilderScreen}!).
-     * When inside {@link BuilderScreen}, sends {@link C0DPacketCloseWindow}, cleans up the hidden
-     * container/MUI state, and restores {@link BuilderScreen}'s dummy container silently.
+     * 仅安全关闭服务端同步容器（绝不关闭 {@link BuilderScreen} 本身！）。
+     * 处于 {@link BuilderScreen} 内时，发送 {@link C0DPacketCloseWindow}，清理隐藏的容器/MUI 状态，
+     * 并静默恢复 {@link BuilderScreen} 的本地虚拟容器。
      */
     public static void closeServerContainerSafely(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) {
@@ -377,8 +368,8 @@ public final class HeadlessContainerHelper {
                 && open.windowId != 0;
 
         if (!hasServerWindow) {
-            // Never close BuilderScreen / LiquidCommanderScreen or inventoryContainer!
-            // If an automated AE2 Wireless Terminal / CraftAmount GUI is somehow still visible without windowId, close it.
+            // 绝不关闭 BuilderScreen / LiquidCommanderScreen 或 inventoryContainer！
+            // 若自动打开的 AE2 无线终端 / CraftAmount 数量界面在无 windowId 的情况下仍停留在前台，将其关闭。
             if (!isInRtsScreen(mc) && mc.currentScreen != null
                     && (mc.currentScreen.getClass().getName().contains("appeng.client.gui.implementations.GuiME")
                     || mc.currentScreen.getClass().getName().contains("wirelesscraftingterminal.client.gui.GuiWireless")
@@ -408,7 +399,7 @@ public final class HeadlessContainerHelper {
             try {
                 mc.thePlayer.inventory.setItemStack(null);
             } catch (Throwable ignored) {}
-            // Restore the host screen's local container (or inventoryContainer) so NEI/Quest/Mod/RTS GUI stays intact
+            // 恢复宿主界面的本地容器（或 inventoryContainer），保持 NEI/任务书/模组/RTS 界面完好无损
             Container hostContainer = (mc.currentScreen instanceof GuiContainer)
                     ? ((GuiContainer) mc.currentScreen).inventorySlots
                     : mc.thePlayer.inventoryContainer;
@@ -421,8 +412,8 @@ public final class HeadlessContainerHelper {
     }
 
     /**
-     * Called when {@link BuilderScreen} itself is closed by the user (e.g. pressing Esc) so any
-     * headless server container opened during RTS automation is cleanly closed on the server.
+     * 当用户主动关闭 {@link BuilderScreen} 本身（例如按下 Esc）时调用，
+     * 确保 RTS 自动化期间在后台打开的任何无头服务端容器都在服务端同步关闭。
      */
     public static void onBuilderScreenClosed(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) {
@@ -460,8 +451,8 @@ public final class HeadlessContainerHelper {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null) return;
 
-        // If the user is leaving a headless-host screen while a hidden server container is attached,
-        // cleanly close the hidden server container when returning to world / switching non-container screens.
+        // 若用户在挂载了隐藏服务端容器的状态下离开无头宿主界面，
+        // 在返回主世界或切换到非容器界面时干净地关闭隐藏服务端容器。
         if (isHeadlessHostScreen(mc) && activeHeadlessGui != null && event.gui != mc.currentScreen
                 && (event.gui == null
                 || !(event.gui instanceof GuiContainer)
@@ -484,8 +475,8 @@ public final class HeadlessContainerHelper {
 
         boolean autoActive = TaskManager.get().isAutoControlActive();
         if (!autoActive) {
-            // Suppress belated server GUI popups (e.g. AE2 Wireless Terminal) whose request packet was still
-            // in flight when automation stopped/canceled, and close the server window on the next client tick.
+            // 拦截自动化停止/取消时请求包仍在途的迟到服务端 GUI 弹窗（如 AE2 无线终端），
+            // 并在下一个客户端 tick 将对应的服务端窗口发包关闭。
             if (LatePopupPolicy.isSuppressionActive(suppressLateAutoContainerUntilMs, System.currentTimeMillis())) {
                 if (activeHeadlessGui != null && activeHeadlessGui != incoming) {
                     try {
@@ -505,7 +496,7 @@ public final class HeadlessContainerHelper {
 
         if (!isHeadlessHostScreen(mc)) return;
 
-        // Close any previous hidden GUI cleanly before binding the new container
+        // 绑定新容器前先干净地关闭前一个隐藏 GUI
         if (activeHeadlessGui != null && activeHeadlessGui != incoming) {
             try {
                 activeHeadlessGui.onGuiClosed();
@@ -514,14 +505,14 @@ public final class HeadlessContainerHelper {
         pendingDeferredCloseContainer = null;
         pendingDeferredCloseTicks = 0;
 
-        // Attach the real server-synced Container to player.openContainer WITHOUT leaving the RTS screen!
-        // Note: NetHandlerPlayClient / FMLNetworkHandler / MUI2 stamp container.windowId immediately
-        // after displayGuiScreen returns (or before it in MUI2), so windowClick works identically.
+        // 在不退出 RTS 界面的前提下，将真实的服务端同步 Container 挂载到 player.openContainer！
+        // 注：NetHandlerPlayClient / FMLNetworkHandler / MUI2 会在 displayGuiScreen 返回后立即
+        // （MUI2 则在其之前）写入 container.windowId，因此后续 windowClick 行为完全一致。
         mc.thePlayer.openContainer = container;
         activeHeadlessGui = incoming;
 
-        // Always populate mc/width/height on silently-bound GuiContainers so NEI DefaultOverlayHandler
-        // (e.g. GuiCrafting / CraftingStationGui) never hits NullPointerException on gui.mc!
+        // 始终为静默绑定的 GuiContainer 填充 mc/width/height，防止 NEI 的 DefaultOverlayHandler
+        // （例如 GuiCrafting / CraftingStationGui）在访问 gui.mc 时触发 NullPointerException！
         String clsName = incoming.getClass().getName();
         try {
             incoming.mc = mc;
@@ -541,8 +532,8 @@ public final class HeadlessContainerHelper {
             }
         } else if (clsName.startsWith("binnie.core.craftgui.")) {
             try {
-                // Binnie Core GuiCraftGUI (e.g. Compartment / 组合箱) registers all 200-400 tabbed CustomSlots
-                // on the server via MessageCraftGUI(SLOT_REG) inside Window.initGui() -> WindowCompartment.initialiseClient()!
+                // Binnie Core 的 GuiCraftGUI（如 Compartment / 组合箱）的全部 200-400 个分页 CustomSlots
+                // 会在 Window.initGui() -> WindowCompartment.initialiseClient() 内通过 MessageCraftGUI(SLOT_REG) 向服务端完成注册！
                 incoming.setWorldAndResolution(mc, incoming.width, incoming.height);
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.warn("[HeadlessContainer] Binnie CraftGUI headless initGui warning: {}", t.toString());
@@ -556,8 +547,8 @@ public final class HeadlessContainerHelper {
     }
 
     /**
-     * Pure headless-testable policy detecting containers (such as Binnie Core {@code ContainerCraftGUI})
-     * that register their storage slots asynchronously via client-to-server GUI handshake after {@code S2DPacketOpenWindow}.
+     * 可无头测试的纯策略逻辑：识别在收到 {@code S2DPacketOpenWindow} 后需通过客户端->服务端 GUI 握手
+     * 异步注册存储槽位的容器（例如 Binnie Core 的 {@code ContainerCraftGUI}）。
      */
     public static final class AsyncSlotSyncPolicy {
         public static final int MAX_BINNIE_SLOT_REG_WAIT_TICKS = 20;

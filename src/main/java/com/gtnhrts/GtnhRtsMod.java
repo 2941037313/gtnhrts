@@ -9,10 +9,10 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Pure client-side GTNH automation mod:
- * - Baritone-style 1.7.10 pathfinding & legit physical interaction
- * - Multi-stage production planner (preferring world machines, falling back to crafting stations)
- * - NEI + GT5u + Vanilla machine & crafting-station execution
+ * 纯客户端 GTNH 自动化模组：
+ * - Baritone 风格的 1.7.10 寻路与合法物理交互
+ * - 多阶段生产规划器（优先使用世界内机器，回退至合成台/工作站）
+ * - NEI + GT5U + 原版机器与合成站自动执行
  */
 @Mod(
         modid = GtnhRtsMod.MODID,

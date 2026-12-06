@@ -8,11 +8,10 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Client-side mirror of the server-authoritative RTS plugin list.
+ * 服务端权威 RTS 插件列表的客户端镜像。
  *
- * <p>This class exists only so screens can render installed plugin state. It
- * deliberately does not decide whether a player may build, mine, store, or use
- * blueprints; those decisions remain in the server plugin service.
+ * <p>此类仅用于供界面渲染已安装的插件状态；它刻意不负责判定玩家是否允许
+ * 建造、挖掘、存储或使用蓝图——这些权限判定仍由服务端插件服务全权负责。
  */
 public final class PluginStateManager {
     private final List<InstalledPluginView> installedPlugins = new ArrayList<>();

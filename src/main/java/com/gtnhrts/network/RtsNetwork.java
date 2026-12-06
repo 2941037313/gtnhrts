@@ -1,16 +1,16 @@
 package com.gtnhrts.network;
 
 /**
- * Pure client-side stub: {@code gtnhrts} is strictly {@code clientSideOnly = true} and registers
- * ZERO custom Forge network channels, ZERO server packets, and performs ZERO server-side world access.
+ * 纯客户端占位桩：{@code gtnhrts} 严格声明 {@code clientSideOnly = true}，
+ * 注册【零】自定义 Forge 网络通道、发送【零】服务端自定义数据包、执行【零】服务端世界访问。
  *
- * <p>All storage discovery runs 100% client-side using:
+ * <p>所有仓储发现均 100% 在客户端本地通过以下合法途径完成：
  * <ol>
- *   <li>Persistent local disk cache ({@code StorageCacheStore}) loaded automatically on join</li>
- *   <li>Client-synced TileEntities (Storage Drawers, JABBA Barrels, GT Super/Quantum Chests &amp; Tanks)</li>
- *   <li>GTNH built-in {@code HoloInventory} client snapshot cache (zero-open)</li>
- *   <li>GTNH built-in {@code FindIt} (Y-key) server search responses for targeted uncached chest lookup</li>
- *   <li>Legit client GUI reads (AE2 Wireless/Wired Terminal {@code GuiMEMonitorable} &amp; {@code ChestIndexAction})</li>
+ *   <li>进入世界时自动加载的本地持久化磁盘缓存（{@code StorageCacheStore}）</li>
+ *   <li>客户端已同步的 TileEntity（储物抽屉 Storage Drawers、JABBA 木桶、GT 超级缸/量子箱与储罐）</li>
+ *   <li>GTNH 内置 {@code HoloInventory} 客户端全息快照缓存（免开箱）</li>
+ *   <li>针对未缓存箱子的 GTNH 内置 {@code FindIt}（Y 键寻找物品）服务端搜索响应</li>
+ *   <li>合法客户端 GUI 读取（AE2 无线/有线终端 {@code GuiMEMonitorable} 与 {@code ChestIndexAction}）</li>
  * </ol>
  */
 public final class RtsNetwork {

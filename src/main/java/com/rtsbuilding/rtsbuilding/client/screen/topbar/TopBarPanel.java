@@ -26,20 +26,18 @@ import java.util.List;
 import static com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreenConstants.*;
 
 /**
- * Orchestrates the top bar panel: builds the button layout, renders all buttons
- * (both icon-only and text-based), handles mouse clicks that dispatch to the
- * appropriate mode/action, and renders the two-line status bar below the buttons.
+ * 编排顶部栏面板：构建按钮布局、渲染全部按钮（含纯图标按钮与文本按钮）、
+ * 处理鼠标点击并分发至对应模式/动作，以及在按钮下方渲染双行状态栏。
  * <p>
- * This panel is owned by {@link BuilderScreen} and is the single point of contact
- * between the screen layer and the top bar UI data. It holds no direct rendering
- * state of its own — the appearance of each button is computed fresh every frame.
+ * 本面板归 {@link BuilderScreen} 持有，是屏幕层与顶部栏 UI 数据之间的唯一交互入口。
+ * 自身不保存直接渲染状态——每个按钮的外观均在每帧实时计算。
  * <p>
- * <b>Key responsibilities:</b>
+ * <b>核心职责：</b>
  * <ul>
- *   <li>Layout construction ({@link #buildTopBarButtonLayouts()})</li>
- *   <li>Button rendering ({@link #render(LegacyGuiGraphics, int, int)})</li>
- *   <li>Click dispatch ({@link #handleClick(double, double)})</li>
- *   <li>Status bar text composition</li>
+ *   <li>构建按钮布局（{@link #buildTopBarButtonLayouts()}）</li>
+ *   <li>渲染按钮（{@link #render(LegacyGuiGraphics, int, int)}）</li>
+ *   <li>分发点击事件（{@link #handleClick(double, double)}）</li>
+ *   <li>组装状态栏文本</li>
  * </ul>
  *
  * @see TopBarTypes.TopBarButtonId
@@ -50,8 +48,8 @@ public final class TopBarPanel {
     private static final int PRIMARY_MOUSE_BUTTON = 0;
 
     /**
-     * Maps the current {@link BuilderMode} to a high-level action category used
-     * for highlighting the corresponding mode button in the top bar.
+     * 将当前 {@link BuilderMode} 映射为高层操作分类，
+     * 用于在顶部栏中高亮显示对应的模式按钮。
      */
     public enum TopAction {
         INTERACT,
@@ -70,26 +68,25 @@ public final class TopBarPanel {
                     90L, UiEasing.EASE_IN_OUT_QUAD);
     private final PointerCapture<TopBarTypes.TopBarButtonId> pointerCapture = new PointerCapture<>();
 
-    // ======================== Lifecycle ========================
+    // ======================== 生命周期 ========================
 
     /**
-     * Initialises this panel with references to the owning screen and controller.
-     * Must be called once before any render or click methods are invoked.
+     * 使用所属屏幕与控制器引用初始化本面板。
+     * 必须在调用任何渲染或点击方法之前完成初始化。
      *
-     * @param screen     the owning {@link BuilderScreen}
-     * @param controller the active {@link ClientRtsController}
+     * @param screen     所属的 {@link BuilderScreen}
+     * @param controller 当前活跃的 {@link ClientRtsController}
      */
     public void init(BuilderScreen screen, ClientRtsController controller) {
         this.screen = screen;
         this.controller = controller;
     }
 
-    // ======================== Render ========================
+    // ======================== 渲染 ========================
 
     /**
-     * Renders the top bar: all mode/action buttons followed by a two-line
-     * status bar showing the current mode, storage link status, and
-     * shape-editing state.
+     * 渲染顶部栏：先绘制全部模式/功能按钮，再绘制其下方显示当前模式、
+     * 存储绑定状态与形状编辑状态的双行状态栏。
      */
     public void render(LegacyGuiGraphics g, int mouseX, int mouseY) {
         screen.ensureFillModeForShape(this.controller.getBuildShape());
@@ -100,7 +97,7 @@ public final class TopBarPanel {
         }
         renderGtnhActionPills(g, topButtons, mouseX, mouseY);
 
-        // ---- Pure-Client Legit Projection Status Bar (centered cleanly between NEI Bookmarks & Item Grid) ----
+        // ---- 纯客户端合法投影状态栏（在左侧 NEI 书签栏与右侧物品网格之间居中对齐） ----
         int statusX = screen.centerLeftX() + 6;
         int statusW = Math.max(120, screen.centerWidth() - 12);
         int btnY = topBarButtonY();
@@ -151,7 +148,7 @@ public final class TopBarPanel {
     }
 
     private int topBarButtonSize() {
-        // Compact 20px buttons at narrow GUI scale 4 so ALL 6 icons + [Auto-Build][Undo][Clear] fit together!
+        // 在紧凑的 GUI 缩放 4 下采用 20px 窄按钮，确保全部 6 个图标与 [自动建造][撤销][清空] 完整并排容纳！
         return screen.centerWidth() < 340 ? 20 : TOP_ICON_BUTTON_W;
     }
 
@@ -194,7 +191,7 @@ public final class TopBarPanel {
         int pad = compact ? 6 : 10;
         int gap = compact ? 2 : 3;
 
-        // Priority right-to-left before GEAR: [Auto-Build:ON/OFF] FIRST (always visible!), then [Undo], then [Clear]
+        // 在设置齿轮（GEAR）左侧按从右到左优先级排列：[自动建造:开/关] 最高优先（始终可见！），其次是 [撤销]，最后是 [清空]
         boolean autoOn = com.gtnhrts.projection.ProjectionManager.get().isAutoBuildEnabled();
         String autoLbl = autoOn
                 ? com.gtnhrts.client.RtsI18n.tr("gtnhrts.rts.pill.auto_on", "Auto-Build: ON")
@@ -347,16 +344,15 @@ public final class TopBarPanel {
         return mode == TopBarUiState.Mode.FUNNEL ? "screen.rtsbuilding.mode_tip.funnel" : "";
     }
 
-    // ======================== Click Handling ========================
+    // ======================== 点击处理 ========================
 
     /**
-     * Checks whether the mouse click falls within any top bar button and dispatches
-     * the corresponding action. Also closes the gear menu if the click lands outside
-     * all buttons.
+     * 检查鼠标点击是否落在任意顶部栏按钮内并分发对应操作；
+     * 若点击落在所有按钮之外，还会顺带关闭设置齿轮菜单。
      *
-     * @param mouseX the X coordinate of the mouse click
-     * @param mouseY the Y coordinate of the mouse click
-     * @return {@code true} if a button was hit (click consumed), {@code false} otherwise
+     * @param mouseX 鼠标点击 X 坐标
+     * @param mouseY 鼠标点击 Y 坐标
+     * @return 命中按钮（消费点击）时返回 {@code true}，否则返回 {@code false}
      */
     public boolean handleClick(double mouseX, double mouseY) {
         int btnY = topBarButtonY();
@@ -402,20 +398,19 @@ public final class TopBarPanel {
         return capturesPointer(mouseX, mouseY);
     }
 
-    // ======================== Layout Builder ========================
+    // ======================== 布局构建 ========================
 
     /**
-     * Builds the ordered list of all top bar button layouts for the current frame.
+     * 构建当前帧所有顶部栏按钮的有序布局列表。
      * <p>
-     * Buttons are arranged left-to-right: mode buttons first (INTERACT, LINK,
-     * FUNNEL, ROTATE — each gated by progression), then a separator, then action
-     * buttons (QUICK_BUILD, QUEST_DETECT, CHUNK_VIEW, GUIDE), then a
-     * right-aligned GEAR button.
+     * 按钮按从左到右排列：首先是模式按钮（INTERACT、LINK、FUNNEL、ROTATE——按阶段解锁控制），
+     * 接着是分隔线，随后是功能按钮（QUICK_BUILD、QUEST_DETECT、CHUNK_VIEW、GUIDE），
+     * 最右侧为右对齐的设置按钮（GEAR）。
      * <p>
-     * Mode buttons track their active state via {@link #topActionForMode()}.
-     * Action buttons track their active state separately (open/visible toggles).
+     * 模式按钮通过 {@link #topActionForMode()} 跟踪激活高亮状态；
+     * 功能按钮则各自独立跟踪打开/可见开关状态。
      *
-     * @return a new list of {@link TopBarTypes.TopBarButtonLayout}s for this frame
+     * @return 当前帧新生成的 {@link TopBarTypes.TopBarButtonLayout} 列表
      */
     public List<TopBarTypes.TopBarButtonLayout> buildTopBarButtonLayouts() {
         return buildTopBarButtonLayouts(TopBarUiAdapter.snapshot(screen, controller));
@@ -454,11 +449,10 @@ public final class TopBarPanel {
         this.pointerCapture.clear();
     }
 
-    // ======================== Button Rendering ========================
+    // ======================== 按钮渲染 ========================
 
     /**
-     * Routes the rendering of a single top bar button to the appropriate
-     * method based on whether it is icon-only or text-based.
+     * 根据按钮是纯图标按钮还是文本按钮，将其渲染分发至对应的绘制方法。
      */
     private void drawTopButton(LegacyGuiGraphics g, int mouseX, int mouseY,
                                TopBarTypes.TopBarButtonLayout button) {
@@ -466,12 +460,11 @@ public final class TopBarPanel {
     }
 
     /**
-     * Renders an icon-only top bar button. Tries a texture icon first via
-     * {@link TopBarIconRenderer#topbarModeTexture(TopBarTypes.TopBarButtonId, boolean, boolean, boolean)};
-     * if no texture is available, draws a pixel-art icon via
-     * {@link TopBarIconRenderer#renderIcon}.
+     * 渲染纯图标顶部栏按钮。优先尝试通过
+     * {@link TopBarIconRenderer#topbarModeTexture(TopBarTypes.TopBarButtonId, boolean, boolean, boolean)} 绘制贴图图标；
+     * 若无可用贴图，则回退调用 {@link TopBarIconRenderer#renderIcon} 绘制像素矢量图标。
      * <p>
-     * The button background colour changes based on active, pressed, and hovered states.
+     * 按钮背景色会根据激活、按下与悬停状态动态切换。
      */
     private void drawTopIconButton(LegacyGuiGraphics g, int mouseX, int mouseY,
                                    TopBarTypes.TopBarButtonLayout button) {
@@ -505,20 +498,20 @@ public final class TopBarPanel {
     }
 
     /**
-     * Delegates guide hint rendering below the top bar to {@link BuilderScreen}.
+     * 将顶部栏下方的指南提示条渲染委托给 {@link BuilderScreen}。
      */
     private void renderTopGuideHint(LegacyGuiGraphics g,
                                     List<TopBarTypes.TopBarButtonLayout> topButtons) {
         screen.renderTopGuideHint(g, topButtons);
     }
 
-    // ======================== Helpers ========================
+    // ======================== 辅助方法 ========================
 
     /**
-     * Maps the current {@link BuilderMode} to a {@link TopAction} category,
-     * used to determine which mode button should appear active/highlighted.
+     * 将当前 {@link BuilderMode} 映射为 {@link TopAction} 分类，
+     * 用于决定哪个模式按钮应处于激活高亮状态。
      *
-     * @return the resolved {@link TopAction} (defaults to {@link TopAction#INTERACT})
+     * @return 解析得到的 {@link TopAction}（默认回退为 {@link TopAction#INTERACT}）
      */
     public TopAction topActionForMode() {
         if (screen.isBlueprintPlacementModeLocked()) {

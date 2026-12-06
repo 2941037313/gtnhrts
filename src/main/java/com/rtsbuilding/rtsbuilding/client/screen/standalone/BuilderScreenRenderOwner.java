@@ -42,11 +42,10 @@ final class BuilderScreenRenderOwner {
     }
 
     /**
-         * Main render entry point. Uses fixed RTS GUI scaling when enabled.
-         * Resets hover states, draws the top bar background, renders all panels and overlays
-         * in priority order: top bar, bottom panel, quick-build, ultimine, funnel buffer,
-         * quest/storage scan popups, blueprint capture/placement HUD,
-         * tooltips, cursor preview, damage flash, and modal layers (wheel, gear, guide, dialogs).
+         * 主渲染入口。在启用时应用固定 RTS GUI 缩放；
+         * 重置悬停状态、绘制顶部栏背景，并按优先级顺序渲染所有面板与覆盖层：
+         * 顶部栏、底部面板、快速建造、连锁提示、漏斗缓冲、任务/存储扫描弹窗、蓝图捕获/放置 HUD、
+         * 悬浮提示、光标预览、受伤红屏闪烁及模态层（轮盘、设置菜单、指南、对话框）。
          */
         public void render(LegacyGuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
             try (RtsGuiRenderState.Scope ignored = RtsGuiRenderState.beginFrame()) {
@@ -67,17 +66,17 @@ final class BuilderScreenRenderOwner {
                             screen.isWorldArea(mouseX, mouseY) ? screen.cursorPicker.computeCursorRayDirection() : null,
                             hit == null ? null : hit.getBlockPos());
                 }
-                // Modern Hi-DPI TRM-UI 3D Spatial Builder HUD (1:1 Builder3DWorkspace, replaces legacy TopBar/Dock!)
+                // 现代高分屏 TRM-UI 3D 空间建造 HUD（1:1 对齐 Builder3DWorkspace，替代旧版 TopBar/Dock！）
                 screen.builder3dHud.render(screen.getMinecraft(), screen.font(), mouseX, mouseY);
 
-                // Keep Blueprint save/name dialogs functional when triggered during 3D Blueprint Capture
+                // 在 3D 蓝图捕获期间触发保存/重命名时，保持蓝图命名弹窗正常可用
                 screen.blueprintNameWindowPanel.syncWithBlueprintState();
                 if (screen.blueprintNameWindowPanel.isOpen()) {
                     screen.blueprintNameWindowPanel.render(guiGraphics, mouseX, mouseY);
                 }
                 screen.overlayRenderer.renderDamageFlash(guiGraphics);
 
-                // Smooth 210ms TRM-UI ease-out entry veil when entering 3D spatial builder mode
+                // 进入 3D 空间建造模式时平滑播放 210ms TRM-UI 缓出（ease-out）过渡遮罩
                 long elapsed = System.currentTimeMillis() - openedAtMs;
                 if (elapsed >= 0L && elapsed < ENTER_ANIM_MS) {
                     float t = elapsed / (float) ENTER_ANIM_MS;
@@ -91,18 +90,17 @@ final class BuilderScreenRenderOwner {
         }
 
         /**
-         * Renders foreground overlays (dock tooltips, floating window overlays, cursor preview, radial wheels)
-         * from {@code GuiContainer.drawGuiContainerForegroundLayer} after NEI panels draw, while keeping
-         * NEI's own hover tooltips on top.
+         * 在 NEI 面板绘制完毕后，通过 {@code GuiContainer.drawGuiContainerForegroundLayer} 渲染前景覆盖层
+         * （停靠栏提示、浮动窗口浮层、光标预览、环形轮盘），同时保持 NEI 自身的物品悬停提示位于最顶层。
          */
         public void renderForegroundOverlays(LegacyGuiGraphics guiGraphics, int mouseX, int mouseY) {
             org.lwjgl.opengl.GL11.glDisable(org.lwjgl.opengl.GL11.GL_LIGHTING);
             org.lwjgl.opengl.GL11.glDisable(org.lwjgl.opengl.GL11.GL_DEPTH_TEST);
             org.lwjgl.opengl.GL11.glColor4f(1.0F, 1.0F, 1.0F, 1.0F);
-            // Embedded dock tooltips expect coordinates relative to (guiLeft, guiTop) because foreground layer is translated
+            // 由于前景层已平移至 (guiLeft, guiTop)，嵌入式停靠栏提示需传入相对该原点的局部坐标
             screen.unifiedDock.renderTooltips(mouseX - screen.centerLeftX(), mouseY - TOP_H);
 
-            // Switch back to screen coordinates for cursor preview and radial wheels (guiTop == 0)
+            // 为光标预览和环形轮盘切回屏幕绝对坐标（此时 guiTop == 0）
             org.lwjgl.opengl.GL11.glPushMatrix();
             org.lwjgl.opengl.GL11.glTranslatef(-screen.centerLeftX(), 0.0F, 0.0F);
             try {

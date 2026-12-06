@@ -1,32 +1,32 @@
 window.GTNH_UI = window.GTNH_UI || {};
 
 /**
- * Verbatim Dual-Engine WebGL2 Liquid Glass Compositor
- * Strictly mirrors ONLY the two requested Minecraft mods — ZERO unrelated code:
+ * 原版复刻双引擎 WebGL2 液态玻璃合成器
+ * 零冗余，严格仅复刻以下两款 Minecraft 模组的光学管线：
  *
  *   1. 2941037313/MuoniumPlayer-multiversion
- *      - GlassLiquidSurface.java : OverShifted curve (0.7, 2.3, 5.2, 6.9), directional angle gain, 0.006 film grain, squircle lens option
- *      - GlassBackdrop.java      : separable Gaussian blur(sigma) + BLOOM_SKSL bright-pass (0.55/0.45 squared) & Gaussian spread (PLUS)
- *      - GlassRefraction.java    : Snell asin(xR^2) -> -tan(thetaT-thetaI)*thickness + RGB dispersion 0.055 + breathing Fresnel 0.34
- *      - GlassEdgeBatch.java     : MAX_EDGES=24 kSoftMin mercury-drop smooth-union fusion field + fieldNormal gradient
- *      - GlassLook.java          : rootFactor(tint) = 0.035 + 0.965*tint^2 & interiorFactor(tint) = root*tint^2
- *      - SkijaEffects.java       : dimmedLiquidBackdrop SHEET_VEIL = 0.46 for popovers/sheets
- *      - ThemeTransitionRenderer : 1180ms easeOutQuint 3-ring liquid wave ripple from theme button
- *      - PlayerIslandMotion.java : 6-channel finite-duration critically damped spring morph + quintic Hermite tail
- *      - BounceIslandMath.java   : Bounce Dynamic Island spring (stiffness=170, damping=20) & SmoothDamp progress
+ *      - GlassLiquidSurface.java : OverShifted 折射曲线 (0.7, 2.3, 5.2, 6.9)、方向角增益、0.006 胶片颗粒与超椭圆透镜选项
+ *      - GlassBackdrop.java      : 可分离高斯模糊 blur(sigma) + BLOOM_SKSL 高亮提取（0.55/0.45 平方阈值）与高斯扩散叠加 (PLUS)
+ *      - GlassRefraction.java    : 斯涅尔折射 asin(xR^2) -> -tan(thetaT-thetaI)*thickness + 0.055 RGB 色散 + 0.34 呼吸菲涅尔
+ *      - GlassEdgeBatch.java     : MAX_EDGES=24 的 kSoftMin 水银液滴平滑并集融合场 + fieldNormal 梯度法线
+ *      - GlassLook.java          : rootFactor(tint) = 0.035 + 0.965*tint^2 与 interiorFactor(tint) = root*tint^2 两档减薄曲线
+ *      - SkijaEffects.java       : 弹层与面板专用的 dimmedLiquidBackdrop SHEET_VEIL = 0.46 暗幕
+ *      - ThemeTransitionRenderer : 自主题按钮扩散的 1180ms easeOutQuint 三环液态波纹过渡
+ *      - PlayerIslandMotion.java : 6 通道有限时长临界阻尼弹簧形变 + 五次 Hermite 尾部收敛
+ *      - BounceIslandMath.java   : 回弹灵动岛弹簧（刚度 170，阻尼 20）与 SmoothDamp 平滑进度
  *
  *   2. wasd28696-pixel/iosmusic
- *      - GlassSnapshot.java      : linear downsample Sampler0 (factor = round(1 + blur*0.45), 1..5) + full-res sharp Sampler1
- *      - glass.fsh               : unrolled 25-tap 5x5 Gaussian kernel (/ 256.0) + outer 14px 90% sharp RGB 1.32/1.0/0.68 refracting rim
- *                                  + 1.15 saturation lift + exact rgb(9,11,17) tint + 6% innerShade (smoothstep(-10,0,d))
- *      - Glass.java              : 6-layer floating ambient drop shadow (grow = i*2.5, y+8, alpha = 19*(1-i/8))
- *                                  + crisp 1px rgba(255,255,255, 72/255) outline (55/255 on HudLayer island)
+ *      - GlassSnapshot.java      : 线性降采样 Sampler0（倍率 = round(1 + blur*0.45)，范围 1..5）+ 全分辨率清晰 Sampler1
+ *      - glass.fsh               : 展开式 25-tap 5x5 高斯核 (/ 256.0) + 外圈 14px 90% 高清 RGB 1.32/1.0/0.68 色散折射边缘
+ *                                  + 1.15 饱和度提升 + rgb(9,11,17) 基底染色 + 6% 内边缘厚度暗角 (smoothstep(-10,0,d))
+ *      - Glass.java              : 6 层悬浮环境投影（外扩 i*2.5，y+8 偏移，alpha = 19*(1-i/8)）
+ *                                  + 1px 锐利 rgba(255,255,255, 72/255) 白色描边（HudLayer 灵动岛为 55/255）
  */
 window.GTNH_UI.GlassEngine = (function () {
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
   // ===========================================================================
-  // Verbatim GlassLook.java Two-Tier Tint Curves (lines 447-461)
+  // 原版复刻 GlassLook.java 两档底色减薄曲线（第 447-461 行）
   // ===========================================================================
   function mpRootFactor(tint) {
     const t = clamp(tint, 0, 1);
@@ -39,7 +39,7 @@ window.GTNH_UI.GlassEngine = (function () {
   }
 
   // ===========================================================================
-  // Verbatim BounceIslandMath.java Spring (lines 39-43, 174-206)
+  // 原版复刻 BounceIslandMath.java 回弹弹簧（第 39-43、174-206 行）
   // ===========================================================================
   class BounceSpring {
     constructor(initial = 0) {
@@ -64,7 +64,7 @@ window.GTNH_UI.GlassEngine = (function () {
   }
 
   // ===========================================================================
-  // Verbatim PlayerIslandMotion.java Channel (lines 293-370)
+  // 原版复刻 PlayerIslandMotion.java 形变通道（第 293-370 行）
   // ===========================================================================
   class MorphChannel {
     constructor(initial = 0) {
@@ -134,7 +134,7 @@ window.GTNH_UI.GlassEngine = (function () {
   }
 
   // ===========================================================================
-  // Verbatim ThemeTransitionRenderer.java State (lines 17-69: 1180ms 3-ring wave)
+  // 原版复刻 ThemeTransitionRenderer.java 波纹状态（第 17-69 行：1180ms 三环波纹）
   // ===========================================================================
   const themeWave = {
     active: false,
@@ -159,7 +159,7 @@ window.GTNH_UI.GlassEngine = (function () {
   }
 
   // ===========================================================================
-  // WebGL2 Context & Resource Management
+  // WebGL2 上下文与渲染资源管理
   // ===========================================================================
   let gl = null;
   let isGL2 = false;
@@ -179,29 +179,29 @@ window.GTNH_UI.GlassEngine = (function () {
   let iosDownTex = null, iosDownFbo = null, iosDownW = 0, iosDownH = 0;
   let programs = {};
 
-  // Live optical configuration (defaults = Verbatim MuoniumPlayer v2.7.1-gtnh.3 GlassLiquidSurface + GlassLook)
+  // 实时光学配置参数（默认值对标原版 MuoniumPlayer v2.7.1-gtnh.3 GlassLiquidSurface + GlassLook）
   const config = {
-    engine: "muonium",         // "muonium" | "iosmusic" | "solid"
+    engine: "muonium",         // 渲染引擎："muonium" | "iosmusic" | "solid"
     enabled: true,
-    // Verbatim MuoniumPlayer v2.7.1-gtnh.3 GlassLiquidSurface.java & GlassLook.java:
-    // "No blue wash, additive Fresnel, animated grain or second refraction pass."
-    mpBlurSigma: 0.75,         // GlassBackdrop default = 0.75 (sub-pixel softness; 0 = pure sharp lens)
-    mpTintStrength: 0.12,      // GlassLook.rootFactor(0.12) = 4.89%, interiorFactor(0.12) = 0.07%
-    mpEdgeGlow: 0.90,          // GlassLiquidSurface directionalGain = 0.30 * clamp(edgeGlow,0,1.5) / 0.90
-    mpFusionRadius: 0.0,       // Optional GlassEdgeBatch fusion (0 = verbatim single-pass lens)
-    mpBloomStrength: 0.0,      // Optional bright-pass bloom (0 = verbatim pure GlassLiquidSurface)
-    mpEdgeRefraction: 0.0,     // 0 = verbatim GlassLiquidSurface (no additive blue Fresnel pass!)
+    // 原版复刻 MuoniumPlayer v2.7.1-gtnh.3 GlassLiquidSurface.java 与 GlassLook.java：
+    // 不额外叠加蓝雾、加法菲涅尔白边、动态噪点或二次折射通道。
+    mpBlurSigma: 0.75,         // GlassBackdrop 默认值 = 0.75（亚像素级柔化；0 表示纯锐利透镜）
+    mpTintStrength: 0.12,      // 底色浓度：GlassLook.rootFactor(0.12) = 4.89%，interiorFactor(0.12) = 0.07%
+    mpEdgeGlow: 0.90,          // GlassLiquidSurface 方向增益 directionalGain = 0.30 * clamp(edgeGlow,0,1.5) / 0.90
+    mpFusionRadius: 0.0,       // 可选 GlassEdgeBatch 水银融合半径（0 表示原版单通道独立透镜）
+    mpBloomStrength: 0.0,      // 可选亮部泛光强度（0 表示原版纯净 GlassLiquidSurface）
+    mpEdgeRefraction: 0.0,     // 0 表示原版 GlassLiquidSurface（不开启额外蓝光菲涅尔折射通道）
     ior: 1.45,
     dispersion: 0.055,
     tintRgb: [0.094, 0.137, 0.192],
-    // iOSMusic exact ModConfig
-    iosBlurLevel: 4,           // 0..10 (factor = round(1 + level*0.45))
-    iosTransparency: 76,       // 0..100 (baseAlpha = 1 - trans/100)
-    iosFrostOnly: false        // FrostOnly uniform
+    // 对应 iOSMusic ModConfig 参数
+    iosBlurLevel: 4,           // 模糊档位 0..10（降采样倍率 = round(1 + level*0.45)）
+    iosTransparency: 76,       // 玻璃透明度 0..100（基底不透明度 baseAlpha = 1 - trans/100）
+    iosFrostOnly: false        // 纯磨砂开关 FrostOnly uniform
   };
 
   // ===========================================================================
-  // Verbatim GLSL 300 es Shaders (with automatic GLSL 100 fallback)
+  // 原版复刻 GLSL 300 es 着色器（带自动 GLSL 100 降级兼容）
   // ===========================================================================
   const VERT_300 = `#version 300 es
   in vec2 aPosition;
@@ -234,7 +234,7 @@ window.GTNH_UI.GlassEngine = (function () {
     outColor = texture(uScene, vPixel / uResolution);
   }`;
 
-  // Verbatim 9-tap separable Gaussian (matches ios_glass_blur.fsh & Skia blur)
+  // 原版复刻 9-tap 可分离高斯模糊着色器（对应 ios_glass_blur.fsh 与 Skia 高斯模糊）
   const BLUR_300 = `#version 300 es
   precision highp float;
   in vec2 vPixel;
@@ -256,7 +256,7 @@ window.GTNH_UI.GlassEngine = (function () {
     outColor = vec4(color.rgb, 1.0);
   }`;
 
-  // Verbatim MuoniumPlayer GlassBackdrop.java BLOOM_SKSL (lines 826-837)
+  // 原版复刻 MuoniumPlayer GlassBackdrop.java BLOOM_SKSL 亮部提取着色器（第 826-837 行）
   const MP_BLOOM_EXTRACT_300 = `#version 300 es
   precision highp float;
   in vec2 vPixel;
@@ -273,8 +273,8 @@ window.GTNH_UI.GlassEngine = (function () {
   }`;
 
   // ---------------------------------------------------------------------------
-  // ENGINE A: Verbatim MuoniumPlayer GlassLiquidSurface + BLOOM + GlassRefraction
-  //           + dimmedLiquidBackdrop + ThemeTransitionRenderer 3-ring ripple wave
+  // 引擎 A：原版复刻 MuoniumPlayer GlassLiquidSurface + BLOOM + GlassRefraction
+  //         + dimmedLiquidBackdrop 暗幕 + ThemeTransitionRenderer 三环液态波纹
   // ---------------------------------------------------------------------------
   const MUONIUM_SURFACE_300 = `#version 300 es
   precision highp float;
@@ -458,7 +458,7 @@ window.GTNH_UI.GlassEngine = (function () {
   }`;
 
   // ---------------------------------------------------------------------------
-  // ENGINE A-2: Verbatim MuoniumPlayer GlassEdgeBatch.SKSL (kSoftMin Mercury Fusion!)
+  // 引擎 A-2：原版复刻 MuoniumPlayer GlassEdgeBatch.SKSL（kSoftMin 水银液滴融合场）
   // ---------------------------------------------------------------------------
   const MUONIUM_FUSION_300 = `#version 300 es
   precision highp float;
@@ -581,7 +581,7 @@ window.GTNH_UI.GlassEngine = (function () {
   }`;
 
   // ---------------------------------------------------------------------------
-  // ENGINE B: Verbatim wasd28696-pixel/iosmusic (glass.fsh + Glass.java + HudLayer.java)
+  // 引擎 B：原版复刻 wasd28696-pixel/iosmusic（glass.fsh + Glass.java + HudLayer.java）
   // ---------------------------------------------------------------------------
   const IOSMUSIC_300 = `#version 300 es
   precision highp float;
@@ -998,7 +998,7 @@ window.GTNH_UI.GlassEngine = (function () {
       if (r.right < 0 || r.left > vw || r.bottom < 0 || r.top > vh) return;
 
       const role = el.getAttribute("data-glass-surface") || "panel";
-      // Exact DownloadDynamicIsland.java: opaque/tinted PILL, COMPACT, BOUNCE styles skip refractive glass pass when collapsed
+      // 对应 DownloadDynamicIsland.java：收起态的不透明/染色 PILL、COMPACT、BOUNCE 样式跳过折射玻璃通道
       if (role === "island" && !el.classList.contains("expanded") &&
           (el.classList.contains("style-pill") || el.classList.contains("style-compact") || el.classList.contains("style-bounce"))) {
         return;
@@ -1041,7 +1041,7 @@ window.GTNH_UI.GlassEngine = (function () {
 
     surfaces.sort((a, b) => a.layer - b.layer);
 
-    // Collect MuoniumPlayer GlassEdgeBatch smooth-union fusion groups!
+    // 收集 MuoniumPlayer GlassEdgeBatch 水银平滑并集融合组
     if (config.engine === "muonium" && config.mpFusionRadius > 0.2) {
       document.querySelectorAll("[data-glass-fusion]").forEach(groupEl => {
         const gAlpha = ancestorOpacity(groupEl);
@@ -1063,7 +1063,7 @@ window.GTNH_UI.GlassEngine = (function () {
           const w = cr.width * dpr;
           const h = cr.height * dpr;
           const rad = Math.min((parseFloat(ccs.borderTopLeftRadius) || 12) * dpr, w * 0.5, h * 0.5);
-          // Exact GlassRefraction.drawElementEdge: clamp(min(w,h)*0.34, 2.5, 9.0)
+          // 对应 GlassRefraction.drawElementEdge：边缘厚度 clamp(min(w,h)*0.34, 2.5, 9.0)
           const thick = clamp(Math.min(cr.width, cr.height) * 0.34, 2.5, 9.0) * dpr;
           boxes.push({ x, y, w, h, rad, thick });
           minX = Math.min(minX, x);
@@ -1103,7 +1103,7 @@ window.GTNH_UI.GlassEngine = (function () {
       return;
     }
 
-    // 1. Upload live 3D world canvas
+    // 1. 上传实时 3D 世界画布纹理
     gl.disable(gl.BLEND);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, rawWorldTex);
@@ -1111,7 +1111,7 @@ window.GTNH_UI.GlassEngine = (function () {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, worldCanvas);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
 
-    // 2. Seed ping-pong source FBO with (worldRGB, alpha=0.0)
+    // 2. 用 (worldRGB, alpha=0.0) 初始化乒乓源 FBO
     let source = targets[0];
     let dest = targets[1];
     gl.bindFramebuffer(gl.FRAMEBUFFER, source.framebuffer);
@@ -1120,7 +1120,7 @@ window.GTNH_UI.GlassEngine = (function () {
     gl.uniform1i(programs.initScene.uniforms.uWorld, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-    // 3. Engine-specific pre-passes
+    // 3. 执行当前引擎专属预处理通道
     let mpBlurTex = source.texture;
     let mpBloomTex = source.texture;
     let iosDown = null;
@@ -1132,10 +1132,10 @@ window.GTNH_UI.GlassEngine = (function () {
       iosDown = runIosDownsample(source.framebuffer, source.texture, config.iosBlurLevel);
     }
 
-    // Exact MuoniumPlayer GlassRefraction breathing phase: (seconds * 0.9) % 2PI
+    // 对应 MuoniumPlayer GlassRefraction 呼吸相位：(seconds * 0.9) % 2PI
     const mpPhase = (((now - startTime) * 0.001) * 0.9) % (Math.PI * 2);
 
-    // Compute ThemeTransitionRenderer.java 3-ring ripple wave state
+    // 计算 ThemeTransitionRenderer.java 三环液态波纹过渡状态
     let waveLinear = 0, waveEnv = 0;
     if (themeWave.active) {
       waveLinear = (now - themeWave.startedAt) / themeWave.durationMs;
@@ -1146,7 +1146,7 @@ window.GTNH_UI.GlassEngine = (function () {
       }
     }
 
-    // 4. Composite every surface into ping-pong FBO
+    // 4. 将每个玻璃表面依次合成至乒乓 FBO
     gl.viewport(0, 0, widthPx, heightPx);
     gl.disable(gl.BLEND);
 
@@ -1183,16 +1183,16 @@ window.GTNH_UI.GlassEngine = (function () {
         gl.uniform4f(u.uClip, 0, 0, widthPx, heightPx);
         gl.uniform1f(u.uScale, dpr);
 
-        // Exact GlassLook.java line 127: expanded MusicCard uses pure Gaussian frost (strength=0),
-        // while collapsed Island / Shell / NEI use verbatim GlassLiquidSurface lens (strength=1.0)!
+        // 对应 GlassLook.java 第 127 行：展开态 MusicCard 使用纯高斯磨砂 (strength=0)，
+        // 而收起态灵动岛 / 主窗口 / NEI 侧栏使用原版 GlassLiquidSurface 透镜 (strength=1.0)
         gl.uniform4f(u.uShape, it.radiusPx, 0.0, it.isExpandedIsland ? 0.0 : 1.0, it.opacity);
-        // Exact OverShifted curve from GlassLiquidSurface.java line 169
+        // 对应 GlassLiquidSurface.java 第 169 行的 OverShifted 曲线参数
         gl.uniform4f(u.uCurve, 0.7, 2.3, 5.2, 6.9);
-        // Exact GlassLiquidSurface.java directionalGain = 0.30 * clamp(edgeGlow,0,1.5) / 0.90, noise = 0.006, edge = 0.06
+        // 对应 GlassLiquidSurface.java：方向增益 directionalGain = 0.30 * clamp(edgeGlow,0,1.5) / 0.90，噪点 = 0.006，边缘带宽 = 0.06
         const dirGain = 0.30 * clamp(config.mpEdgeGlow, 0, 1.5) / 0.90;
         gl.uniform4f(u.uMisc, 1.0, 0.006, dirGain, 0.06);
 
-        // Exact GlassRefraction.java panel vs element edge thickness
+        // 对应 GlassRefraction.java 面板与小型控件的边缘厚度计算
         const minSide = Math.min(it.r.width, it.r.height);
         const thickCss = it.isElement
           ? clamp(minSide * 0.34, 2.5, 9.0)
@@ -1200,32 +1200,32 @@ window.GTNH_UI.GlassEngine = (function () {
         const refractWeight = config.mpEdgeRefraction * clamp(config.mpEdgeGlow, 0, 1);
         gl.uniform4f(u.uRefract, thickCss * dpr, config.ior, config.dispersion, refractWeight);
 
-        // Verbatim GlassLook.java line 190 & 135:
-        // - Collapsed ISLAND uses sigma=0 (100% crystal sharp water-drop lens!)
-        // - Expanded MusicCard uses paintMusicCardFrost (smooth Gaussian blur!)
-        // - Main panels & NEI docks use subtle sub-pixel blurSigma (0.75 -> 0.16 crystal clear!)
+        // 原版复刻 GlassLook.java 第 190 与 135 行：
+        // - 收起态灵动岛使用 sigma=0（100% 锐利清透的水滴透镜）
+        // - 展开态 MusicCard 使用 paintMusicCardFrost（柔和的高斯模糊磨砂）
+        // - 主窗口面板与 NEI 侧栏使用轻柔亚像素 blurSigma（0.75 -> 0.16 保持通透清晰）
         const blurMix = it.isExpandedIsland
           ? (config.mpBlurSigma <= 0.001 ? 0.0 : clamp(config.mpBlurSigma * 1.1, 0.45, 1.0))
           : ((it.isIsland || config.mpBlurSigma <= 0.04) ? 0.0 : clamp(config.mpBlurSigma / 4.2, 0.0, 1.0));
         gl.uniform4f(u.uFx, mpPhase, 0.34 * clamp(config.mpEdgeGlow, 0, 1.5), config.mpBloomStrength, blurMix);
 
-        // Verbatim DownloadDynamicIsland.java line 3692 (if (frosted) return; -> 0% tint on island!)
-        // and GlassLook.java line 448/459 (rootFactor(0.12)=4.89%, interiorFactor(0.12)=0.07%)
+        // 原版复刻 DownloadDynamicIsland.java 第 3692 行（收起态灵动岛 0% 底色染色）
+        // 以及 GlassLook.java 第 448/459 行（rootFactor(0.12)=4.89%，interiorFactor(0.12)=0.07%）
         const tintA = it.isIsland
           ? 0.0
           : (it.isCard
             ? mpInteriorFactor(config.mpTintStrength)
             : mpRootFactor(config.mpTintStrength));
         gl.uniform4f(u.uTint, config.tintRgb[0], config.tintRgb[1], config.tintRgb[2], clamp(tintA, 0.0, 0.92));
-        // Exact SkijaEffects.dimmedLiquidBackdrop SHEET_VEIL = 0.46
+        // 对应 SkijaEffects.dimmedLiquidBackdrop 弹层暗幕系数 SHEET_VEIL = 0.46
         gl.uniform1f(u.uSheetVeil, it.isSheet ? 0.46 : 0.0);
 
-        // Exact ThemeTransitionRenderer.java 3-ring wave on main panel(s) & NEI glass docks
+        // 对应 ThemeTransitionRenderer.java 在主面板与 NEI 玻璃侧栏上的三环波纹扩散
         if (themeWave.active && (it.role === "mp-shell" || it.role === "mp-nei" || it.role === "ios-pane" || it.role === "b3d")) {
           const ox = themeWave.originCssX * dpr;
           const oy = (vh - themeWave.originCssY) * dpr;
           const inv = 1.0 - clamp(waveLinear, 0, 1);
-          const expansion = 1.0 - inv * inv * inv * inv * inv; // easeOutQuint
+          const expansion = 1.0 - inv * inv * inv * inv * inv; // easeOutQuint 五次缓出曲线
           const maxR = Math.max(
             Math.hypot(ox - it.xPx, oy - it.yPx),
             Math.hypot(ox - (it.xPx + it.wPx), oy - it.yPx),
@@ -1260,14 +1260,14 @@ window.GTNH_UI.GlassEngine = (function () {
         gl.uniform1f(u.uScale, dpr);
         gl.uniform2f(u.uBlurTexel, ds.texelX, ds.texelY);
 
-        // Exact Glass.java lines 232-235: baseAlpha = (1 - transparency/100), rgb(9,11,17)
+        // 对应 Glass.java 第 232-235 行：基底不透明度 baseAlpha = (1 - transparency/100)，底色 rgb(9,11,17)
         let baseAlpha = clamp(1.0 - config.iosTransparency / 100.0, 0.04, 0.92);
         if (it.isSheet) baseAlpha = Math.min(0.74, baseAlpha + 0.32);
         else if (it.isCard) baseAlpha *= 0.55;
         gl.uniform4f(u.uTint, 9.0 / 255.0, 11.0 / 255.0, 17.0 / 255.0, baseAlpha);
         gl.uniform1f(u.uOpacity, it.opacity);
         gl.uniform1f(u.uFrostOnly, config.iosFrostOnly ? 1.0 : 0.0);
-        // Exact Glass.java line 257 (72/255) vs HudLayer.java line 113 (55/255)
+        // 对应 Glass.java 第 257 行面板描边 (72/255) 与 HudLayer.java 第 113 行灵动岛描边 (55/255)
         gl.uniform1f(u.uBorderAlpha, it.isIsland ? (55.0 / 255.0) : (72.0 / 255.0));
 
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -1278,7 +1278,7 @@ window.GTNH_UI.GlassEngine = (function () {
       dest = tmp;
     }
 
-    // 5. Dedicated Verbatim MuoniumPlayer GlassEdgeBatch.SKSL Smooth-Union Fusion Pass!
+    // 5. 独立的原版 MuoniumPlayer GlassEdgeBatch.SKSL 水银平滑并集融合渲染通道
     if (fusionGroups.length > 0) {
       const p = programs.mpFusion;
       const u = p.uniforms;
@@ -1347,7 +1347,7 @@ window.GTNH_UI.GlassEngine = (function () {
       }
     }
 
-    // 6. Blit final composite to transparent overlay canvas
+    // 6. 将最终合成纹理绘制到透明叠加画布上
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, widthPx, heightPx);
     gl.clearColor(0, 0, 0, 0);

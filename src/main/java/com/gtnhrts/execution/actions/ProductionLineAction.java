@@ -33,16 +33,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Unified pure-client execution step for all three {@link ProductionLine} modes:
+ * 统一支持全部三种 {@link ProductionLine} 模式的纯客户端执行步骤：
  * <ul>
- *   <li>{@link ProductionLine.Mode#SINGLE_MACHINE_PROXY}: Feeds inputs into explicit INPUT_PORT(s),
- *       registers work in {@link VirtualMachineShadow}, and harvests early from OUTPUT_PORT(s) with
- *       ground-truth overwrite &amp; automatic {@code speedFactor} calibration.</li>
- *   <li>{@link ProductionLine.Mode#BLACK_BOX}: Feeds multi-inputs into dedicated/generic INPUT_PORT(s)
- *       and harvests multi-outputs via 4-tier zero-manual-timer {@link AdaptiveHarvestTracker}, learning
- *       real observed cycle times automatically.</li>
- *   <li>{@link ProductionLine.Mode#PASSIVE}: Zero-input read-only harvest from explicit OUTPUT_PORT(s)
- *       (or AE2) with 4-tier adaptive polling when passive stock is still accumulating.</li>
+ *   <li>{@link ProductionLine.Mode#SINGLE_MACHINE_PROXY}：向显式指定的 INPUT_PORT 投料，
+ *       将加工批次登记至 {@link VirtualMachineShadow}，并从 OUTPUT_PORT 提前收取成品，
+ *       同时执行真实库存覆写校准与 {@code speedFactor} 速率因子自学习。</li>
+ *   <li>{@link ProductionLine.Mode#BLACK_BOX}：向专用/通用 INPUT_PORT 投入多路原料，
+ *       并通过 4 级零手动定时器的 {@link AdaptiveHarvestTracker} 收取多路产物，自动学习真实观测周期耗时。</li>
+ *   <li>{@link ProductionLine.Mode#PASSIVE}：从显式 OUTPUT_PORT（或 AE2）执行零输入只读收取，
+ *       当被动产线库存仍在累积时采用 4 级自适应轮询等待。</li>
  * </ul>
  */
 public final class ProductionLineAction implements IExecutionStep {
@@ -81,7 +80,7 @@ public final class ProductionLineAction implements IExecutionStep {
     private BlockPos3 activePortPos;
     private boolean activePortIsAe2;
 
-    /** Grouped feed queue: target input port pos -> (ItemKey -> remaining amount to deposit). */
+    /** 按目标输入端口分组的投料队列：输入端口坐标 ->（ItemKey -> 剩余待投入数量）。 */
     private final List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> feedQueue = new ArrayList<>();
     private int feedPortIdx;
     private int feedBatchesLoaded;
@@ -91,7 +90,7 @@ public final class ProductionLineAction implements IExecutionStep {
     private boolean didTopUpThisVisit;
     private int feedSettleTicks;
 
-    /** Output port harvest queue. */
+    /** 输出端口收获访问队列。 */
     private final List<ProductionLine.PortBinding> harvestPorts = new ArrayList<>();
     private int harvestPortIdx;
     private int harvestSettleTicks;
@@ -176,7 +175,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
                 if (mode == Mode.LOAD_ONLY) {
                     if (line.mode == ProductionLine.Mode.PASSIVE) {
-                        // Passive lines have zero inputs -> immediately arm adaptive harvest tracker!
+                        // 被动产线（PASSIVE）无需任何输入投料 -> 立即启动自适应收获追踪器！
                         initHarvestTracker(mc);
                         run.loadedOnce = true;
                         GtnhRtsMod.LOG.info("[ProdLine] Armed PASSIVE harvest '{}' for {}x {}",
@@ -194,7 +193,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Mode.COLLECT_OR_TOPUP: order AE2 ports first (0 walk), then physical output ports nearest-neighbor!
+                // Mode.COLLECT_OR_TOPUP：优先排列 AE2 端口（0 走位），再按最近邻排列实体输出端口！
                 harvestPorts.clear();
                 BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 harvestPorts.addAll(orderOutputPortsNearestNeighbor(
@@ -205,8 +204,8 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.FAILED;
                 }
 
-                // Tier 2 FindIt silent probe: if tracker is in FINDIT_PROBE mode and we don't also have pending top-up inputs,
-                // send a single FindIt pulse and ONLY walk/open the chest if our OUTPUT_PORT lights up!
+                // 第 2 级 FindIt 静默探测：若追踪器处于 FINDIT_PROBE 模式且手上没有待补投的输入物料，
+                // 先发送单次 FindIt 脉冲查询，仅当我们的 OUTPUT_PORT 高亮响应时才走过去开箱！
                 if (!run.hasRemainingInputsToLoad()
                         && run.harvestTracker != null
                         && run.harvestTracker.getTier() == AdaptiveHarvestTracker.Tier.FINDIT_PROBE
@@ -227,7 +226,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 return Status.RUNNING;
             }
 
-            // ======================== FEED INPUT PORTS ========================
+            // ======================== 向输入端口投料 ========================
 
             case FEED_NEXT_PORT: {
                 if (feedPortIdx >= feedQueue.size()) {
@@ -349,7 +348,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 return Status.RUNNING;
             }
 
-            // ======================== HARVEST OUTPUT PORTS ========================
+            // ======================== 从输出端口收获 ========================
 
             case HARVEST_FINDIT_WAIT: {
                 findItWaitTicks++;
@@ -365,7 +364,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     }
                 }
                 if (!matchedPort) {
-                    // FindIt confirmed 0 target items in output port -> zero chest opens wasted!
+                    // FindIt 确认输出端口内目标产物为 0 -> 省去一次白跑开箱！
                     if (run.harvestTracker != null) {
                         run.harvestTracker.recordEmptyProbe();
                     }
@@ -396,7 +395,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     activeWalk = null;
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
                     int remNeed = Math.max(1, stage.expectedOutputCount - run.collectedOutput);
-                    // Zero-GUI pick-block fast-path for PASSIVE solid single-stack AE2 wireless pulls when not already in inv
+                    // 当目标物品不在背包中时，PASSIVE 单组固体 AE2 无线拉取走零 GUI 的 PickBlock 极速通道
                     if (line.mode == ProductionLine.Mode.PASSIVE
                             && !stage.recipe.primaryOutput.isFluid()
                             && countTargetInPlayerInv(mc) <= 0
@@ -422,7 +421,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
                 TileEntity te = mc.theWorld.getTileEntity(activePortPos.x, activePortPos.y, activePortPos.z);
                 if (te != null && StorageDrawerBridge.isStorageDrawer(te)) {
-                    // Direct zero-GUI click harvest from Storage Drawer!
+                    // 从储物抽屉（Storage Drawer）执行零 GUI 左键直取收获！
                     Map<ItemKey, Integer> liveContents = StorageDrawerBridge.readContents(te);
                     reconcileShadowIfProxy(liveContents);
                     int liveCount = countMatching(liveContents, stage.recipe.primaryOutput);
@@ -463,7 +462,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     if (run.isComplete()) {
                         return finishHarvestVisit(mc);
                     }
-                    // If partial stack was pulled and more is needed, open wireless terminal for remaining items
+                    // 若单次拉取仅拿到半组且仍需更多数量，继续打开无线终端提取剩余部分
                     wirelessWaitTicks = 0;
                     wirelessRetries = 0;
                     ae2RepoWaitTicks = 0;
@@ -475,7 +474,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
                 if (ps == Status.FAILED) {
                     activeAe2Pick = null;
-                    // Fall back to opening the wireless terminal directly (e.g. if item was already in inv or repo needed check)
+                    // 回退为直接打开 AE2 无线终端界面提取（例如背包已有部分同种物品或需核对终端库存列表时）
                     wirelessWaitTicks = 0;
                     wirelessRetries = 0;
                     ae2RepoWaitTicks = 0;
@@ -522,7 +521,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
             case HARVEST_WALK_AND_OPEN: {
                 if (activeWalk == null) {
-                    // Walking to a Storage Drawer (no GUI open needed!)
+                    // 正在走向储物抽屉（无需打开任何 GUI 窗口！）
                     BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                     if (activePortPos.distSq(feet) <= 16.0D) {
                         com.gtnhrts.baritone.BaritoneEngine.get().cancel();
@@ -618,7 +617,7 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // AE2 Wireless / Wired ME Output Port
+                // AE2 无线终端 / 有线 ME 终端输出端口
                 if (UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
                     if (ae2CooldownTicks > 0) {
                         ae2CooldownTicks--;
@@ -700,13 +699,13 @@ public final class ProductionLineAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Normal Chest / Iron Chest / Barrel / Buffer Output Port
+                // 普通箱子 / 更多箱子 / 木桶 / 缓冲器输出端口
                 TileEntity te = mc.theWorld.getTileEntity(activePortPos.x, activePortPos.y, activePortPos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, null, te);
                 List<Slot> srcSlots = !slots.storageSlots.isEmpty() ? slots.storageSlots : slots.machineOutputSlots;
 
                 Map<ItemKey, Integer> realMap = snapshotSlots(srcSlots);
-                // Ground-truth overwrite & speedFactor auto-calibration BEFORE taking items out!
+                // 取走箱内成品前，先用真实库存覆写影子状态并自动校准 speedFactor 速率因子！
                 if (!shadowReconciledThisOpen) {
                     shadowReconciledThisOpen = true;
                     reconcileShadowIfProxy(realMap);
@@ -912,13 +911,13 @@ public final class ProductionLineAction implements IExecutionStep {
         boolean firstLoad = !run.loadedOnce;
         run.loadedOnce = true;
 
-        // 1. Register ONLY actually-completed fed batches in VirtualMachineShadow for SINGLE_MACHINE_PROXY!
+        // 1. 对于 SINGLE_MACHINE_PROXY，仅将实际完整投完原料的批次登记进 VirtualMachineShadow！
         if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
             VirtualMachineShadow shadow = VirtualMachineShadowManager.get().getOrCreate(line);
             if (shadow != null) {
                 int fullyFedNow = com.gtnhrts.lines.ProductionLineRecipeBridge.LineExecutionPolicy.computeFullyFedBatches(
                         stage.batches, stage.consumedInputs, run.remainingItemsToLoad, run.remainingFluidsToLoad);
-                // Ensure at least 1 batch is tracked if partial multi-item batch started feeding so shadow monitors progress
+                // 若多物品配方已投入部分原料，确保至少登记 1 个批次以便影子模拟器跟踪加工进度
                 if (fullyFedNow == 0 && unitsFedThisVisit > 0 && run.fedShadowBatches == 0 && !run.hasRemainingInputsToLoad()) {
                     fullyFedNow = Math.max(1, stage.batches);
                 }
@@ -936,7 +935,7 @@ public final class ProductionLineAction implements IExecutionStep {
                 }
             }
         }
-        // 2. Initialize 4-tier AdaptiveHarvestTracker & output baselines on initial feed!
+        // 2. 初次投料完成时初始化 4 级 AdaptiveHarvestTracker 与输出端口库存基线！
         if (firstLoad) {
             initHarvestTracker(mc);
         }
@@ -997,7 +996,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
     private Status finishHarvestVisit(Minecraft mc) {
         updateCollectedDelta(mc);
-        // If not yet complete and this line still has remaining top-up inputs in inventory, feed them now!
+        // 若产线尚未收齐目标产量，且玩家背包里还带着该产线剩余的补料输入，立即顺手补投进去！
         if (!run.isComplete() && !didTopUpThisVisit && run.hasRemainingInputsToLoad()
                 && line.mode != ProductionLine.Mode.PASSIVE) {
             buildFeedQueue(mc);
@@ -1069,7 +1068,7 @@ public final class ProductionLineAction implements IExecutionStep {
         if (run.harvestTracker != null) {
             run.harvestTracker.recordEmptyProbe();
         }
-        // Check if single-machine proxy is still active -> never count active ticks as stall!
+        // 检查单机代理机器是否仍在工作 -> 机器运转期间绝不计入停滞超时 tick！
         if (line.mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY && line.machinePos != null) {
             TileEntity mte = mc.theWorld.getTileEntity(line.machinePos.x, line.machinePos.y, line.machinePos.z);
             if (VirtualMachineShadowManager.readClientMachineActive(mte)) {

@@ -24,12 +24,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Multi-purpose machine harvest &amp; cleanup step used by:
+ * 多用途机器产物回收与残留清理执行步骤，服务于以下两大场景：
  * <ul>
- *   <li><b>Interruption Recovery</b>: visits previously in-flight machines/multiblocks, collects any
- *       finished outputs/catalysts and leftover items/fluids so replanning counts real world progress;</li>
- *   <li><b>On-Demand Machine Cleanup</b>: purges all non-circuit residual items &amp; fluids from a
- *       singleblock, multiblock (input/output buses &amp; hatches), or crafting station.</li>
+ *   <li><b>中断任务恢复</b>：依次访问此前在途运行的单方块/多方块机器，收回所有已加工成品、催化剂
+ *       以及剩余原料/流体，确保后续重新规划时准确计入世界中的真实加工进度；</li>
+ *   <li><b>按需机器清理</b>：一键排空单方块机器、多方块（输入/输出总线与流体仓）或工作站中
+ *       除编程电路以外的全部残留物品与流体。</li>
  * </ul>
  */
 public final class MachineRecoveryHarvestAction implements IExecutionStep {
@@ -62,7 +62,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
         expandTargets(machinePositions);
     }
 
-    /** Greedy nearest-neighbor tour ordering starting from {@code origin} (pure, deterministic). */
+    /** 从起点 {@code origin} 出发的贪心最近邻访问路径排序（纯函数、确定性结果）。 */
     public static List<BlockPos3> orderTargetsNearestNeighbor(List<BlockPos3> raw, BlockPos3 origin) {
         if (raw == null || raw.size() <= 1) {
             return raw == null ? new ArrayList<>() : new ArrayList<>(raw);
@@ -156,7 +156,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
             case WALK_AND_OPEN: {
                 Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
-                    // Skip unreachable target during recovery/cleanup rather than aborting entire recovery
+                    // 恢复或清理期间若个别目标无法到达，直接跳过该站点而非中止整轮恢复流程
                     GtnhRtsMod.LOG.warn("[MachineCleanup] Skipping unreachable {}: {}", currentPos, walkAction.getFailureReason());
                     phase = Phase.NEXT_TARGET;
                     return Status.RUNNING;
@@ -185,7 +185,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                 boolean working = isStationWorking(mc, currentPos, currentStation, te);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, currentStation, te);
 
-                // 1. Always collect finished outputs first
+                // 1. 始终优先收取已加工完成的成品输出
                 for (Slot outSlot : slots.machineOutputSlots) {
                     if (outSlot.getHasStack() && MachineCleanupHelper.canPlayerReceive(slots, outSlot.getStack())) {
                         clicker.enqueueShiftClick(open, outSlot.slotNumber);
@@ -194,13 +194,13 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     }
                 }
 
-                // 2. If recovery mode and machine is actively finishing a short cycle, wait up to 5s to harvest its result
+                // 2. 若处于恢复模式且机器正在冲刺完成一个短周期配方，最多等待 5 秒顺手收走成品
                 if (harvestOutputsOnlyIfWorking && working && waitWorkingTicks < 100) {
                     waitWorkingTicks++;
                     return Status.RUNNING;
                 }
 
-                // 3. Extract residual non-circuit input items (and crafting grid items) when machine is idle or in full cleanup mode
+                // 3. 当机器处于空闲状态或全量清理模式时，取出所有非编程电路的残留输入物品（含工作台合成格残留）
                 if (!harvestOutputsOnlyIfWorking || !working) {
                     Slot residualIn = MachineCleanupHelper.findAnyNonCircuitItemSlot(slots.machineInputSlots, slots.circuitSlot);
                     if (residualIn != null && MachineCleanupHelper.canPlayerReceive(slots, residualIn.getStack())) {
@@ -216,7 +216,7 @@ public final class MachineRecoveryHarvestAction implements IExecutionStep {
                     }
                 }
 
-                // 4. Drain any residual fluids into player's empty Universal Fluid Cells
+                // 4. 将残留流体全部抽入玩家随身的空通用流体单元（UFC）中
                 if (drainAttempts < 4) {
                     for (FluidSlotSyncHandler fh : FluidGuiHelper.findFluidHandlers(open)) {
                         FluidStack cur = fh.getValue();

@@ -19,11 +19,10 @@ import java.util.Properties;
 import java.util.Set;
 
 /**
- * Persistent Passive-Production-Line Interaction Blacklist (Item 12).
+ * 被动产线交互黑名单持久化存储（第 12 项功能）。
  *
- * <p>Allows players to mark individual machines/hatches/chests OR entire 3D bounding-box regions
- * (e.g. dedicated passive Ethylene / Oxygen / Ore-Processing / Power lines) as off-limits so
- * GTNH-RTS auto-crafting, storage fetching, overflow depositing, and cleanup NEVER touch them.</p>
+ * <p>允许玩家将单台机器/仓室/箱子或整个三维包围盒区域（例如专属的乙烯 / 氧气 / 矿处 / 发电被动产线）
+ * 标记为禁区，使 GTNH-RTS 的自动合成、仓库取物、背包清仓存入及收尾清理绝不触碰它们。</p>
  */
 public final class PassiveBlacklistStore {
     public static final class Region {
@@ -86,7 +85,7 @@ public final class PassiveBlacklistStore {
         blockedRegions.clear();
     }
 
-    /** Returns true if {@code pos} is directly blacklisted or lies inside any blacklisted passive-line region. */
+    /** 若 {@code pos} 被直接拉黑，或位于任意被拉黑的被动产线区域内，则返回 true。 */
     public boolean isBlacklisted(BlockPos3 pos) {
         if (pos == null) return false;
         if (blockedPositions.contains(pos)) return true;
@@ -96,7 +95,7 @@ public final class PassiveBlacklistStore {
         return false;
     }
 
-    /** Returns true if a {@link WorldStation} (or any hatch/bus belonging to a multiblock) is blacklisted. */
+    /** 若某个 {@link WorldStation}（或多方块结构所属的任意仓室/总线）处于黑名单中，则返回 true。 */
     public boolean isStationBlacklisted(WorldStation st) {
         if (st == null) return false;
         if (isBlacklisted(st.pos)) return true;
@@ -118,7 +117,7 @@ public final class PassiveBlacklistStore {
         } catch (Throwable ignored) {}
     }
 
-    /** Toggles single-block blacklist status and persists immediately. Returns new blacklisted state. */
+    /** 切换单方块黑名单状态并立即持久化落盘；返回切换后的最新黑名单状态。 */
     public boolean toggleBlock(BlockPos3 pos) {
         if (pos == null) return false;
         ensureLoadedCurrent();

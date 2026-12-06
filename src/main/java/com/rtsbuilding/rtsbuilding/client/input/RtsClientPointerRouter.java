@@ -426,7 +426,7 @@ final class RtsClientPointerRouter {
 
         trySendPendingCraftRefill(event.getScreen(), event.getButton());
 
-        // Click-to-pick / click-to-return is handled on mouse press so the carried item does not snap back on release.
+        // 点击拾取 / 点击归还在鼠标按下时处理，防止松开鼠标时手持物品弹回原位。
     }
 
     static void onScreenMouseScrolled(RtsPointerEvent event) {

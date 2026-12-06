@@ -67,7 +67,7 @@ public final class RtsTransferExtractor {
     private RtsTransferExtractor() {
     }
 
-    // ---- single-item extraction --------------------------------------------------
+    // ---- 单种物品提取 --------------------------------------------------
 
     public static ItemStack extractOne(IItemHandler handler, Item targetItem) {
         if (handler == null || targetItem == null) {
@@ -144,7 +144,7 @@ public final class RtsTransferExtractor {
         return out;
     }
 
-    // ---- from linked handlers ---------------------------------------------------
+    // ---- 从已链接存储处理器提取 ---------------------------------------------------
 
     public static ItemStack extractOneFromLinked(List<IItemHandler> handlers, Item targetItem) {
         if (handlers == null || targetItem == null) {
@@ -191,7 +191,7 @@ public final class RtsTransferExtractor {
         return extractOneFromPlayerMainInventory(player, targetItem);
     }
 
-    // ---- multi-item extraction --------------------------------------------------
+    // ---- 多种物品批量提取 --------------------------------------------------
 
     public static ItemStack extractMatchingFromLinked(List<IItemHandler> handlers, Item targetItem, int limit) {
         return extractMatchingFromLinked(handlers, targetItem, null, limit);
@@ -221,7 +221,7 @@ public final class RtsTransferExtractor {
         return out;
     }
 
-    // ---- from player inventory ---------------------------------------------------
+    // ---- 从玩家背包提取 ---------------------------------------------------
 
     public static ItemStack extractMatchingFromPlayerMainInventory(EntityPlayerMP player, Item targetItem, int limit) {
         return extractMatchingFromPlayerMainInventory(player, targetItem, null, limit);
@@ -275,7 +275,7 @@ public final class RtsTransferExtractor {
         return out;
     }
 
-    // ---- from player hotbar -----------------------------------------------------
+    // ---- 从玩家快捷栏提取 -----------------------------------------------------
 
     public static ItemStack extractMatchingFromPlayerHotbarForQuickDrop(
             EntityPlayerMP player, Item targetItem, int limit) {
@@ -338,7 +338,7 @@ public final class RtsTransferExtractor {
         return com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(extracted) ? null : extracted;
     }
 
-    // ---- combined network extraction -------------------------------------------
+    // ---- 跨存储网络组合提取 -------------------------------------------
 
     public static ItemStack extractMatchingFromNetwork(
             List<IItemHandler> handlers, EntityPlayerMP player, Item targetItem, int limit) {
@@ -399,7 +399,7 @@ public final class RtsTransferExtractor {
         return out;
     }
 
-    // ---- prototype-based extraction (used by crafting) -------------------------
+    // ---- 基于原型物品栈的提取（供合成系统使用） -------------------------
 
     public static ItemStack extractOneMatchingPrototypeCombined(
             List<IItemHandler> handlers, EntityPlayerMP player, ItemStack prototype) {
@@ -463,7 +463,7 @@ public final class RtsTransferExtractor {
         return null;
     }
 
-    // ---- cache integration (fast path via aggregate storage) -------------------
+    // ---- 聚合缓存集成（通过聚合存储走快速路径） -------------------
 
     /**
      * 尝试直接从玩家的聚合存储缓存中快速提取单个物品。
@@ -518,7 +518,7 @@ public final class RtsTransferExtractor {
         }
     }
 
-    // ---- helpers ----------------------------------------------------------------
+    // ---- 辅助方法 ----------------------------------------------------------------
 
     public static ItemStack mergeExtractedStacks(ItemStack into, ItemStack addition) {
         if (addition == null || com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(addition)) {

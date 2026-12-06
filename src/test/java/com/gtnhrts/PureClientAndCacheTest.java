@@ -16,8 +16,8 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java architectural guard verifying that gtnhrts &amp; bundled rtsbuilding remain
- * 100% pure client-side (zero custom Forge server channels, zero server-world peeks in gameplay).
+ * 纯 Java 架构守卫测试：验证 gtnhrts 与内置 rtsbuilding 模块保持 100% 纯客户端实现
+ * （零自定义 Forge 服务端网络通道、实战逻辑中零服务端世界越权窥探）。
  */
 class PureClientAndCacheTest {
 
@@ -29,7 +29,7 @@ class PureClientAndCacheTest {
         assertFalse(RtsNetwork.drainClientResponses());
         assertNotNull(WorldStation.AE2_WIRELESS_POS);
 
-        // Pure-client RTSBuilding calls (e.g. BuilderScreen -> RtsCullingClientState) must safely no-op without server channel
+        // 纯客户端的 RTSBuilding 调用（如 BuilderScreen -> RtsCullingClientState）在无服务端网络通道时必须安全空操作返回
         assertFalse(RtsPayloadRegistrar.isInitialized());
         assertDoesNotThrow(() -> RtsPayloadRegistrar.sendToServer(null));
     }

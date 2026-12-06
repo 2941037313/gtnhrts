@@ -16,8 +16,8 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Unit tests for the GTNH-RTS Liquid Glass Theme engine, 10-slot HSB custom palette,
- * optional MuoniumPlayer v2.7.1-gtnh.3 Late Mixin gating, and Dual-Mode Seamless Dynamic Island.
+ * GTNH-RTS 液态玻璃主题引擎、10 槽位 HSB 自定义调色板、
+ * MuoniumPlayer v2.7.1-gtnh.3 可选延迟 Mixin 门控，以及双模无缝灵动岛的单元测试。
  */
 public class LiquidGlassUiTest {
 
@@ -35,7 +35,7 @@ public class LiquidGlassUiTest {
         assertFalse(RtsTheme.byId("trm-light").base.dark);
         assertEquals("trm-dark", RtsConfig.uiThemeId, "Default UI theme should be Vulkan-safe TRM-UI Dark");
 
-        // TRM-UI semantic tokens stay distinct across Light & Dark palettes
+        // TRM-UI 语义化颜色令牌在亮色与暗色主题下均保持清晰区分度
         RtsTheme.Palette darkPal = RtsTheme.byId("trm-dark").base;
         RtsTheme.Palette lightPal = RtsTheme.byId("trm-light").base;
         assertNotEquals(darkPal.trmShellBg(), darkPal.trmWorkspaceBg());
@@ -43,7 +43,7 @@ public class LiquidGlassUiTest {
         assertEquals(0xFFFFFFFF, lightPal.trmSurface());
         assertNotEquals(darkPal.trmOk(), lightPal.trmOk());
 
-        // Theme cycling wraps cleanly between TRM Dark & TRM Light
+        // 主题切换在 TRM 暗色与 TRM 亮色之间循环回绕
         String prevTheme = RtsConfig.uiThemeId;
         try {
             RtsConfig.uiThemeId = "trm-dark";
@@ -56,13 +56,13 @@ public class LiquidGlassUiTest {
             RtsConfig.uiThemeId = prevTheme;
         }
 
-        // All 15 GTNH voltage tiers ULV..MAX
+        // 覆盖 ULV 至 MAX 的全部 15 个 GTNH 电压等级
         assertEquals(15, RtsTheme.GT_TIER_NAMES.length);
         assertEquals("ULV", RtsTheme.GT_TIER_NAMES[0]);
         assertEquals("MAX", RtsTheme.GT_TIER_NAMES[14]);
         assertEquals(4, RtsTheme.tierIndexFromName("EV Assembler"));
 
-        // Pure native GL/Vulkan renderer helpers work cleanly with zero Skija dependency
+        // 纯原生 GL/Vulkan 渲染辅助函数在零 Skija 依赖下正常工作
         assertFalse(LiquidGlassRenderer.isShaderPathActive());
         LiquidGlassRenderer.resetFrameState();
         LiquidGlassRenderer.pushAlpha(0.5f);
@@ -73,7 +73,7 @@ public class LiquidGlassUiTest {
         LiquidGlassRenderer.popAlpha();
         assertEquals(0xFFFFFFFF, LiquidGlassRenderer.modulateAlpha(0xFFFFFFFF));
 
-        // 2x Hi-DPI Java2D font measurement & trimming work cleanly in headless JVM
+        // 2 倍高分屏 Java2D 字体宽度测量与截断在无头 JVM 下正常工作
         RtsTrueTypeFont font = RtsTrueTypeFont.regular(13.0f);
         assertTrue(font.height() > 10.0f);
         assertTrue(font.width("TRM-UI 工业指挥台") > 20.0f);
@@ -97,7 +97,7 @@ public class LiquidGlassUiTest {
         assertTrue(savedJson.contains("accent"));
         assertTrue(savedJson.contains("bg"));
 
-        // Restore defaults cleanly
+        // 测试完毕后恢复默认主题配置
         RtsTheme.resetCustomSlots(tid);
         assertEquals(origAccent, RtsTheme.resolvedPalette(RtsTheme.byId(tid)).accent);
     }
@@ -107,14 +107,14 @@ public class LiquidGlassUiTest {
         GtnhRtsLateMixinLoader loader = new GtnhRtsLateMixinLoader();
         assertEquals("mixins.gtnhrts_late.json", loader.getMixinConfig());
 
-        // Without MuoniumPlayer -> zero mixins loaded, zero crash risk
+        // 未安装 MuoniumPlayer 时 -> 加载 0 个关联 Mixin，零崩溃风险
         Set<String> withoutMuonium = new HashSet<>(Arrays.asList("gregtech", "NotEnoughItems", "angelica"));
         List<String> none = loader.getMixins(withoutMuonium);
         assertTrue(none.isEmpty());
         assertTrue(loader.getMixins(Collections.emptySet()).isEmpty());
         assertTrue(loader.getMixins(null).isEmpty());
 
-        // With MuoniumPlayer (modid = "muonium") -> loads optional ambient capture hook
+        // 安装了 MuoniumPlayer（modid = "muonium"）时 -> 按需加载环境音频捕获钩子
         Set<String> withMuonium = new HashSet<>(Arrays.asList("gregtech", "muonium", "angelica"));
         List<String> mixins = loader.getMixins(withMuonium);
         assertEquals(1, mixins.size());
@@ -128,13 +128,13 @@ public class LiquidGlassUiTest {
             RtsConfig.uiIslandRotate = true;
             MuoniumIslandBridge.setLockedPage(null);
 
-            // 2-way rotation (no music): 4.5s STATUS + 5.0s RTS_QUEUE = 9.5s cycle
+            // 双页轮播（无音乐播放时）：4.5s 状态页 STATUS + 5.0s 队列页 RTS_QUEUE = 9.5s 周期
             assertEquals(MuoniumIslandBridge.RotationPage.STATUS,
                     MuoniumIslandBridge.currentActivePage(1000L, false));
             assertEquals(MuoniumIslandBridge.RotationPage.RTS_QUEUE,
                     MuoniumIslandBridge.currentActivePage(6000L, false));
 
-            // 3-way rotation (MuoniumPlayer music playing): 4.5s STATUS -> 5.5s NOW_PLAYING -> 5.0s RTS_QUEUE
+            // 三页轮播（MuoniumPlayer 正在播歌时）：4.5s STATUS -> 5.5s NOW_PLAYING -> 5.0s RTS_QUEUE
             assertEquals(MuoniumIslandBridge.RotationPage.STATUS,
                     MuoniumIslandBridge.currentActivePage(1000L, true));
             assertEquals(MuoniumIslandBridge.RotationPage.NOW_PLAYING,
@@ -142,14 +142,14 @@ public class LiquidGlassUiTest {
             assertEquals(MuoniumIslandBridge.RotationPage.RTS_QUEUE,
                     MuoniumIslandBridge.currentActivePage(11500L, true));
 
-            // Page lock respected (and falls back from NOW_PLAYING -> RTS_QUEUE when no music)
+            // 遵守页面锁定状态（且当音乐停止时自动从 NOW_PLAYING 回退至 RTS_QUEUE）
             MuoniumIslandBridge.setLockedPage(MuoniumIslandBridge.RotationPage.NOW_PLAYING);
             assertEquals(MuoniumIslandBridge.RotationPage.NOW_PLAYING,
                     MuoniumIslandBridge.currentActivePage(100L, true));
             assertEquals(MuoniumIslandBridge.RotationPage.RTS_QUEUE,
                     MuoniumIslandBridge.currentActivePage(100L, false));
 
-            // Standalone mode safe when MuoniumPlayer is not on test classpath
+            // 测试类路径下不存在 MuoniumPlayer 时，独立模式依然安全运行
             MuoniumIslandBridge.setLockedPage(null);
             assertFalse(MuoniumIslandBridge.isMuoniumIslandActive());
             assertEquals("", MuoniumIslandBridge.getCurrentMusicTitle());
@@ -170,7 +170,7 @@ public class LiquidGlassUiTest {
         com.gtnhrts.ui.screen.LiquidWidgets ui = new com.gtnhrts.ui.screen.LiquidWidgets();
         ui.beginFrame();
 
-        // Underlying page input & hit registered BEFORE modal opens
+        // 模态弹窗打开前，底层页面正常接收键盘输入与鼠标点击命中
         com.gtnhrts.ui.screen.LiquidWidgets.TextInput bgInput = ui.registerInput("bg_in", "hello", "ph", 32);
         bgInput.lastX = 100; bgInput.lastY = 100; bgInput.lastW = 200; bgInput.lastH = 30;
         bgInput.visibleThisFrame = true;
@@ -178,7 +178,7 @@ public class LiquidGlassUiTest {
         final int[] modalClicks = { 0 };
         ui.addHit(100, 100, 200, 30, () -> bgClicks[0]++);
 
-        // Open modal layer -> blocks underlying input & hits at identical coordinates!
+        // 打开模态弹窗层 -> 拦截相同屏幕坐标下的所有底层输入与点击命中！
         ui.beginModalLayer();
         ui.addHit(100, 100, 200, 30, () -> modalClicks[0]++);
 
@@ -187,7 +187,7 @@ public class LiquidGlassUiTest {
         assertEquals(1, modalClicks[0], "Modal layer hit must receive click");
         assertNull(ui.getFocusedInputId(), "Background TextInput must not steal focus through open modal");
 
-        // Next frame without modal -> TextInput accepts Ctrl+A (non-destructive select-all) and Backspace
+        // 下一帧关闭模态弹窗后 -> 输入框恢复接收 Ctrl+A（非破坏性全选）与退格键
         ui.beginFrame();
         bgInput.lastX = 100; bgInput.lastY = 100; bgInput.lastW = 200; bgInput.lastH = 30;
         bgInput.visibleThisFrame = true;
@@ -200,13 +200,13 @@ public class LiquidGlassUiTest {
         assertEquals("x", bgInput.value);
         assertFalse(bgInput.allSelected);
 
-        // Bee mutation percentage normalizer handles both 0..1 and 0..100 inputs (never 1500%!)
+        // 蜜蜂突变率百分比归一化同时兼容 0..1 小数与 0..100 百分数输入（绝不出现 1500%！）
         assertEquals(15, com.gtnhrts.bees.BeeBreedingPlanner.normalizeChancePercent(15.0f));
         assertEquals(15, com.gtnhrts.bees.BeeBreedingPlanner.normalizeChancePercent(0.15f));
         assertEquals(100, com.gtnhrts.bees.BeeBreedingPlanner.normalizeChancePercent(100.0f));
         assertEquals(0, com.gtnhrts.bees.BeeBreedingPlanner.normalizeChancePercent(0.0f));
 
-        // CJK + newline text wrapping produces bounded lines
+        // 中日韩文本与显式换行符混排自动折行后行数受控
         RtsTrueTypeFont font = RtsTrueTypeFont.regular(12.5f);
         List<String> wrapped = font.wrap("第一行测试内容非常长需要自动换行到下一行\n第二段内容继续换行验证", 90.0f, 6);
         assertTrue(wrapped.size() >= 3 && wrapped.size() <= 6, "Expected multi-line wrap, got " + wrapped);
@@ -214,10 +214,10 @@ public class LiquidGlassUiTest {
 
     @Test
     void pass2DeepFunctionalRegressionChecks() {
-        // 1. Dynamic Island GUI suppression avoids null & avoids top-bar conflicts (pure headless policy)
+        // 1. 灵动岛 GUI 避让策略安全处理 null 并避免遮挡顶栏（纯无头策略校验）
         assertTrue(com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.shouldSuppressForGui(true, false, false, false, true));
 
-        // 2. Per-item recipe unpin removes only the requested canonical key
+        // 2. 单物品取消置顶配方仅移除指定的规范化物品键
         com.gtnhrts.recipe.ProductionQueue pq = com.gtnhrts.recipe.ProductionQueue.get();
         pq.clearPinnedRecipes();
         com.gtnhrts.recipe.ItemKey kA = new com.gtnhrts.recipe.ItemKey("minecraft:iron_ingot", 0);
@@ -231,7 +231,7 @@ public class LiquidGlassUiTest {
         assertTrue(pq.getPinnedRecipes().containsKey(kB.canonicalKey()));
         pq.clearPinnedRecipes();
 
-        // 3. RecipeTreeNode stock leaves produce non-empty notes cleanly under headless JVM
+        // 3. RecipeTreeNode 库存叶子节点在无头 JVM 环境下正常生成非空说明备注
         com.gtnhrts.recipe.RecipeTreeNode toolLeaf = com.gtnhrts.recipe.RecipeTreeNode.fromStock(kA, 1, true);
         com.gtnhrts.recipe.RecipeTreeNode stockLeaf = com.gtnhrts.recipe.RecipeTreeNode.fromStock(kB, 4, false);
         assertFalse(toolLeaf.statusNote.isEmpty());
@@ -240,7 +240,7 @@ public class LiquidGlassUiTest {
 
     @Test
     void pass3UiLayoutAndLightModeRegressionChecks() {
-        // 1. Dynamic Island width clamps safely on narrow screens and keeps expanded transport controls symmetric
+        // 1. 灵动岛宽度在窄屏分辨率下安全限幅，并保持展开态媒体控制按钮左右对称
         assertEquals(348.0, com.gtnhrts.ui.island.RtsDynamicIsland.Layout.clampIslandWidth(348.0, 1280.0), 0.01);
         assertEquals(296.0, com.gtnhrts.ui.island.RtsDynamicIsland.Layout.clampIslandWidth(520.0, 320.0), 0.01);
         assertEquals(150.0, com.gtnhrts.ui.island.RtsDynamicIsland.Layout.clampIslandWidth(120.0, 180.0), 0.01);
@@ -252,7 +252,7 @@ public class LiquidGlassUiTest {
         }
         assertEquals(100.0 + 174.0, com.gtnhrts.ui.island.RtsDynamicIsland.Layout.expandedCtrlX(100.0, 348.0, 2), 0.01);
 
-        // 2. Bottom-right TRM task HUD card clamps cleanly on wide, standard, narrow, and short viewports
+        // 2. 右下角 TRM 任务 HUD 卡片在超宽屏、标准屏、窄屏与矮视口下均安全限幅不越界
         int[] wide = com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.computeCardBounds(1920, 1080, 10, 280.0);
         assertTrue(wide[0] >= 12 && wide[0] + wide[2] <= 1920 - 12);
         assertTrue(wide[1] >= 56 && wide[1] + wide[3] <= 1080 - 54);
@@ -263,7 +263,7 @@ public class LiquidGlassUiTest {
         assertTrue(narrow[1] >= 12 && narrow[1] + narrow[3] <= 240, "Short viewport HUD card must stay in-bounds");
         assertTrue(narrow[4] >= 2 && narrow[4] < 12, "Short viewport must cap visible body lines cleanly");
 
-        // 3. Settings modal (LiquidOverlays) clamps wheel scroll to [0, maxScrollPx] and resets on reopen
+        // 3. 设置弹窗（LiquidOverlays）将滚轮偏移限制在 [0, maxScrollPx] 区间，并在重新打开时归零
         com.gtnhrts.ui.screen.LiquidOverlays overlays = new com.gtnhrts.ui.screen.LiquidOverlays();
         overlays.open(com.gtnhrts.ui.screen.LiquidOverlays.Sheet.SETTINGS);
         assertTrue(overlays.isOpen());
@@ -279,7 +279,7 @@ public class LiquidGlassUiTest {
         overlays.open(com.gtnhrts.ui.screen.LiquidOverlays.Sheet.SETTINGS);
         assertEquals(0, overlays.getScrollPx(), "Reopening modal must reset scroll to top");
 
-        // 4. TRM Light & Dark semantic tokens maintain strong foreground/surface distinction
+        // 4. TRM 亮色与暗色语义化令牌均保持前景文字与背景面板的高对比度
         RtsTheme.Palette light = RtsTheme.byId("trm-light").base;
         RtsTheme.Palette dark = RtsTheme.byId("trm-dark").base;
         assertNotEquals(light.trmSurface(), light.ink);
@@ -289,7 +289,7 @@ public class LiquidGlassUiTest {
         assertNotEquals(dark.trmSurface(), dark.ink);
         assertNotEquals(light.trmLine(), light.trmSurface());
 
-        // 5. Enum localization helpers never leak raw uppercase English enum identifiers (pure nested Labels, zero GuiContainer)
+        // 5. 枚举本地化辅助函数绝不泄露原始大写英文枚举名（纯嵌套 Label，零 GuiContainer 依赖）
         assertEquals("黑名单", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStorageFilterMode(
                 com.gtnhrts.world.StorageAccessConfig.StorageFilterMode.BLACKLIST));
         assertEquals("白名单", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStorageFilterMode(
@@ -301,7 +301,7 @@ public class LiquidGlassUiTest {
         assertEquals("存储容器", com.gtnhrts.ui.screen.LiquidCommanderScreen.Labels.formatStationType(
                 com.gtnhrts.world.StationType.STORAGE));
 
-        // 6. Strict whitelist Dynamic Island suppression blocks third-party fullscreen Mod GUIs (e.g. GTNH Planner)
+        // 6. 严格白名单模式的灵动岛避让逻辑自动隐藏于第三方全屏模组界面（如 GTNH Planner）
         assertTrue(com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.shouldSuppressForGui(false, false, false, false, true),
                 "Arbitrary third-party GuiScreen must suppress Dynamic Island");
         assertTrue(com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.shouldSuppressForGui(false, false, false, true, true),
@@ -313,7 +313,7 @@ public class LiquidGlassUiTest {
         assertFalse(com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.shouldSuppressForGui(false, false, true, false, true),
                 "Vanilla Pause menu must allow interactive Dynamic Island");
 
-        // 7. Dynamic Island idle pill width fits full hotkey subtitle with zero ellipsis truncation across all 5 styles
+        // 7. 全部 5 种灵动岛样式在空闲状态下的胶囊宽度均可完整容纳快捷键副标题，零省略号截断
         int[] allStyles = { 6, 0, 2, 7, 8 };
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(12.5f);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(11.5f);
@@ -328,7 +328,7 @@ public class LiquidGlassUiTest {
                     "Idle subtitle must not truncate for island style " + s);
         }
 
-        // 8. 3D Builder material drawer filters out AE2FC fluid drops / non-placeable items while keeping GT machines & blocks
+        // 8. 3D 建造器材料抽屉过滤掉 AE2FC 流体虚拟物品与不可放置物品，同时保留 GT 机器与实体方块
         assertFalse(com.gtnhrts.ui.screen.Builder3DHud.MaterialFilter.isPlaceableKeyOnly(
                 new com.gtnhrts.recipe.ItemKey("ae2fc:fluid_drop", 0)));
         assertFalse(com.gtnhrts.ui.screen.Builder3DHud.MaterialFilter.isPlaceableKeyOnly(
@@ -350,14 +350,14 @@ public class LiquidGlassUiTest {
         assertTrue(com.gtnhrts.ui.screen.Builder3DHud.MaterialFilter.isPlaceableKeyOnly(
                 new com.gtnhrts.recipe.ItemKey("minecraft:stone", 0)));
 
-        // 9. Builder3DHud Tool.REGION / Tool.WRENCH primary action buttons fit full Chinese labels with zero truncation
+        // 9. Builder3DHud 的区域/扳手工具主操作按钮完整容纳中文标题，零截断
         assertEquals("准星箱子加名单", fBold.trim("准星箱子加名单", (float) (156.0 - 11.7 - 20.0)));
         assertEquals("连接准星方块", fBold.trim("连接准星方块", (float) (140.0 - 11.7 - 20.0)));
     }
 
     @Test
     void pass4UiPerfPrewarmDirtyRectAndBoxConfirmChecks() {
-        // 1. Builder3DHud Tool.BOX awaiting-confirm button fits full label with zero truncation at both standard and compact widths
+        // 1. Builder3DHud 的框选待确认按钮在标准宽度与紧凑宽度下均完整显示中文文案，零截断
         RtsTrueTypeFont fBtn = RtsTrueTypeFont.bold(12.5f);
         int[] stdDims = com.gtnhrts.ui.screen.Builder3DHud.BoxConfirmLayout.computeWidths(680);
         String stdLbl = com.gtnhrts.ui.screen.Builder3DHud.BoxConfirmLayout.confirmLabel(stdDims[0]);
@@ -373,7 +373,7 @@ public class LiquidGlassUiTest {
         assertEquals(cmpLbl, fBtn.trim(cmpLbl, cmpMaxText),
                 "Compact BOX confirm button must display full '确认放置' without ellipsis");
 
-        // 2. Incremental dirty-rect tracking in RtsTrueTypeFont tracks tight glyph sub-bounds (NOT full 1024x1024!)
+        // 2. RtsTrueTypeFont 的增量脏矩形追踪仅框住紧凑字形子区域（而非整张 1024x1024 图集！）
         RtsTrueTypeFont testFont = RtsTrueTypeFont.regular(15.5f);
         int added = testFont.prewarmChars("增量脏矩形测试ABC");
         assertTrue(added >= 8, "Expected newly rasterized glyphs, got " + added);
@@ -383,7 +383,7 @@ public class LiquidGlassUiTest {
         assertTrue(dirty[3] > 0 && dirty[3] < 120, "Dirty rect height must stay tight around 1-2 rows, got " + dirty[3]);
         assertTrue(RtsTrueTypeFont.hasPendingGpuUploads(), "Pre-warmed CPU glyphs must be flagged for render-thread upload");
 
-        // 3. Pure-CPU UiPrewarmer collects ASCII + zh_CN.lang + core UI charset and pre-rasterizes fonts/icons/patches with ZERO GL calls
+        // 3. 纯 CPU 预热器 UiPrewarmer 汇总 ASCII + zh_CN.lang + 核心 UI 字符集，在零 GL 调用下预光栅化字形与贴图
         String charset = com.gtnhrts.ui.glass.UiPrewarmer.collectPrewarmCharSet();
         for (char c : "基地总览确认放置匠魂矿脉蓝图".toCharArray()) {
             assertTrue(charset.indexOf(c) >= 0, "Prewarm charset must include UI char '" + c + "'");
@@ -397,7 +397,7 @@ public class LiquidGlassUiTest {
         assertTrue(stats[3] >= 40, "Expected >=40 pre-rasterized 9-slice fill/stroke/shadow patches, got " + stats[3]);
         assertTrue(com.gtnhrts.ui.glass.UiPrewarmer.isCpuPrewarmComplete());
 
-        // 4. UiPerfTracker emits strictly once per target (zero per-frame log spam)
+        // 4. UiPerfTracker 对每个监控目标严格只输出一次日志（杜绝每帧刷屏）
         com.gtnhrts.ui.glass.UiPerfTracker.resetForTest();
         assertFalse(com.gtnhrts.ui.glass.UiPerfTracker.hasLogged("Route:HOME"));
         assertTrue(com.gtnhrts.ui.glass.UiPerfTracker.recordFirstOpen("Route:HOME", 1_200_000L, 850_000L));
@@ -409,8 +409,8 @@ public class LiquidGlassUiTest {
 
     @Test
     void pass5DynamicIslandStableWidthAndZeroTruncationChecks() {
-        // Pure headless regression via RtsDynamicIsland.Layout (zero net.minecraft.* / org.lwjgl.* loading)
-        int[] allStyles = { 6, 0, 2, 7, 8 }; // Liquid Glass, Pill, Compact, Bounce, Music Capsule
+        // 基于 RtsDynamicIsland.Layout 的纯无头回归测试（零 Minecraft / LWJGL 类加载）
+        int[] allStyles = { 6, 0, 2, 7, 8 }; // 覆盖液态玻璃、经典胶囊、紧凑、弹跳、音乐胶囊全部 5 种样式
         RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(com.gtnhrts.ui.island.RtsDynamicIsland.Layout.FONT_BOLD_SIZE);
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(com.gtnhrts.ui.island.RtsDynamicIsland.Layout.FONT_SUB_SIZE);
         RtsTrueTypeFont fTiny = RtsTrueTypeFont.regular(com.gtnhrts.ui.island.RtsDynamicIsland.Layout.FONT_UNIT_SIZE);
@@ -418,7 +418,7 @@ public class LiquidGlassUiTest {
         String idleTitle = "GTNH-RTS 就绪";
         String idleSub = "[G] 3D · [F1] 控制台";
 
-        // 1. Fixed numeric slots strictly cover all 1..3-digit FPS/Ping values and every HH:mm clock string
+        // 1. 固定数字槽位宽度严格容纳全部 1..3 位 FPS/Ping 数值及所有 HH:mm 时间字符串
         double fpsSlotW = com.gtnhrts.ui.island.RtsDynamicIsland.Layout.statusFpsValueSlotWidth();
         double pingSlotW = com.gtnhrts.ui.island.RtsDynamicIsland.Layout.statusPingValueSlotWidth();
         double clockSlotW = com.gtnhrts.ui.island.RtsDynamicIsland.Layout.statusClockSlotWidth();
@@ -440,7 +440,7 @@ public class LiquidGlassUiTest {
                     "Clock slot must fit " + clk + " without jitter");
         }
 
-        // 2. Digit stabilizer preserves hotkeys/identifiers (3D, F1, AE2, x64, [1]) and normalizes live counters
+        // 2. 数字稳定器保留快捷键与技术标识符（3D、F1、AE2、x64、[1]），仅将实时跳动计数归一化
         assertEquals("[G] 3D · [F1] 控制台",
                 com.gtnhrts.ui.island.RtsDynamicIsland.Layout.stabilizeTaskDigitsForWidth("[G] 3D · [F1] 控制台", '8'));
         assertEquals("自建开 · AE2直拉",
@@ -456,8 +456,8 @@ public class LiquidGlassUiTest {
                 com.gtnhrts.ui.island.RtsDynamicIsland.Layout.stabilizeTaskDigitsForWidth("[RTS] 投影 5 · 拆除 0", '8'),
                 com.gtnhrts.ui.island.RtsDynamicIsland.Layout.stabilizeTaskDigitsForWidth("[RTS] 投影 120 · 拆除 15", '8'));
 
-        // 3. Across ALL 5 styles: regular carousel pages (idle page <-> STATUS monitor page, varied timestamps,
-        //    varied FPS/Ping/Clock values) produce strictly IDENTICAL target pill width (delta == 0) with zero truncation!
+        // 3. 在全部 5 种样式下：常规轮播页（空闲页 <-> 状态监控页、不同时间戳、
+        //    不同 FPS/Ping/时钟数值）计算出的目标胶囊宽度严格恒定一致（delta == 0）且零截断！
         boolean prevRotate = RtsConfig.uiIslandRotate;
         try {
             RtsConfig.uiIslandRotate = true;
@@ -478,7 +478,7 @@ public class LiquidGlassUiTest {
                     if (page == MuoniumIslandBridge.RotationPage.STATUS) sawStatusPage = true;
                     if (page == MuoniumIslandBridge.RotationPage.RTS_QUEUE) sawRtsPage = true;
 
-                    // Target width across page switches, right-click page locks, and telemetry ticks must have delta == 0
+                    // 跨页面切换、右键锁定页面以及遥测数据刷新期间，目标宽度差值必须恒为 delta == 0
                     double wAuto = com.gtnhrts.ui.island.RtsDynamicIsland.Layout.resolveCollapsedTargetWidth(
                             style, true, false, false, true, true, true,
                             idleTitle, idleSub, idleTitle, idleSub,
@@ -500,7 +500,7 @@ public class LiquidGlassUiTest {
                 }
                 assertTrue(sawStatusPage && sawRtsPage, "Rotation timestamps must exercise both STATUS and RTS_QUEUE");
 
-                // Verify STATUS-only (rotateEnabled=false) width is ALSO invariant across all FPS/Ping/Clock changes
+                // 验证仅开启 STATUS 状态页（rotateEnabled=false）时，胶囊宽度同样不受 FPS/Ping/时钟变化影响
                 double statusOnlyW = com.gtnhrts.ui.island.RtsDynamicIsland.Layout.resolveCollapsedTargetWidth(
                         style, false, false, false, true, true, true,
                         idleTitle, idleSub, idleTitle, idleSub,
@@ -533,7 +533,7 @@ public class LiquidGlassUiTest {
                     }
                 }
 
-                // Verify idle RTS_QUEUE page fits with zero ellipsis truncation across all 5 styles
+                // 验证全部 5 种样式下的空闲 RTS_QUEUE 页面完整显示无省略号截断
                 double idleContentW = com.gtnhrts.ui.island.RtsDynamicIsland.Layout.computeRtsContentWidth(idleTitle, idleSub);
                 assertTrue(idleContentW <= availIdleW + 0.01,
                         "Idle RTS line must fit inside pill available text width for style=" + style);
@@ -544,14 +544,14 @@ public class LiquidGlassUiTest {
                 assertEquals(idleSub, fReg.trim(idleSub, (float) subAvail),
                         "Idle subtitle must not truncate for style=" + style);
                 if (style == 8) {
-                    // Music Capsule reserves 36px on the right so text stays >=10px clear of the 6-bar equalizer at w-26
+                    // 音乐胶囊右侧预留 36px 安全间距，确保文字与 w-26 处的 6 段频谱柱至少保持 >=10px 间距
                     double textEndX = com.gtnhrts.ui.island.RtsDynamicIsland.Layout.pillTextLeftOffset(style) + availIdleW;
                     assertTrue(textEndX <= expectedIdleCarouselW - 36.0 + 0.01,
                             "Music capsule text area must never encroach on right equalizer bars");
                 }
 
-                // 4. Active long-running task mode: width transitions smoothly once for the task mode,
-                //    then stays strictly IDENTICAL (delta == 0) across progress/counter ticks & page rotations
+                // 4. 活跃长任务模式：进入任务态时平滑过渡一次宽度，
+                //    随后在进度百分比/计数跳变与页面轮播期间保持宽度严格恒定（delta == 0）
                 String jobTitle = "[RTS] 高炉耐热机械方块 x64";
                 String[] jobSubs = {
                         "0% 0/12 · 并行1台",
@@ -577,7 +577,7 @@ public class LiquidGlassUiTest {
                             "Active crafting job text '" + sub + "' must not truncate for style=" + style);
                 }
 
-                // Projection/Demolition & OreSim Miner live counter ticks also stay delta == 0
+                // 投影建造/自动拆除与矿脉模拟挖矿的实时计数刷新同样保持宽度差 delta == 0
                 double projW1 = com.gtnhrts.ui.island.RtsDynamicIsland.Layout.resolveCollapsedTargetWidth(
                         style, true, false, false, true, true, true,
                         "[RTS] 投影 5 · 拆除 0", "自建开 · AE2直拉", idleTitle, idleSub, true, false, "", "");
@@ -594,7 +594,7 @@ public class LiquidGlassUiTest {
                         "[RTS 挖矿] 已挖 256", "挖掘铁矿脉", idleTitle, idleSub, true, false, "", "");
                 assertEquals(mineW1, mineW2, 0.0, "OreSim miner counter updates must keep delta == 0 style=" + style);
 
-                // 5. Priority notice mode switch: short notice holds steady at carouselW; long notice expands smoothly with zero truncation
+                // 5. 高优通知模式切换：短通知保持轮播基准宽度 carouselW 不抖动；长通知平滑加宽且零截断
                 double shortNoticeW = com.gtnhrts.ui.island.RtsDynamicIsland.Layout.resolveCollapsedTargetWidth(
                         style, true, false, false, true, true, true,
                         idleTitle, idleSub, idleTitle, idleSub, false, true, "HUD 状态", "已开启");
@@ -623,7 +623,7 @@ public class LiquidGlassUiTest {
                 }
             }
 
-            // 6. Both TRM Dark & TRM Light themes expose clean distinct pill surface, ink, muted, and divider colors
+            // 6. TRM 暗色与亮色两套主题均提供层次分明的胶囊底色、主文字色、次要文字色与分割线颜色
             RtsTheme.Palette darkPal = RtsTheme.byId("trm-dark").base;
             RtsTheme.Palette lightPal = RtsTheme.byId("trm-light").base;
             assertNotEquals(darkPal.trmSurface(), darkPal.ink);
@@ -640,7 +640,7 @@ public class LiquidGlassUiTest {
 
     @Test
     void pass6QuantityPickerAndBuilder3DHudLogicChecks() {
-        // 1. Quantity Picker pure-Java numeric sanitization, parsing, stepping & clamping (zero MC/LWJGL refs)
+        // 1. 数量选择器纯 Java 数字清洗、解析、步进与上下限截断（零 MC/LWJGL 引用）
         assertArrayEquals(new int[] { 1, 8, 16, 32, 64, 128, 256 },
                 com.gtnhrts.ui.screen.LiquidOverlays.QuantityMath.QUICK_PRESETS);
         assertEquals(1, com.gtnhrts.ui.screen.LiquidOverlays.QuantityMath.clamp(-10));
@@ -667,7 +667,7 @@ public class LiquidGlassUiTest {
         assertEquals(1, com.gtnhrts.ui.screen.LiquidOverlays.QuantityMath.stepQuantity("10", -16));
         assertEquals(9999, com.gtnhrts.ui.screen.LiquidOverlays.QuantityMath.stepQuantity("9990", 64));
 
-        // 2. Global HUD toast bus (thread-safe, consumes once, ignores blank messages)
+        // 2. 全局 HUD 轻提示总线（线程安全、单次消费即焚、自动忽略空白消息）
         com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.clearForTest();
         assertNull(com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.poll());
         com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.post("   ");
@@ -676,7 +676,7 @@ public class LiquidGlassUiTest {
         assertEquals("已撤回 4 个投影", com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.poll());
         assertNull(com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.poll(), "Toast must be consumed once");
 
-        // 3. Empty hotbar slot clearing & placement preview gating
+        // 3. 空手快捷栏槽位清除与放置预览门控
         assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.shouldClearControllerOnHotbarSlot(false));
         assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.shouldClearControllerOnHotbarSlot(true));
 
@@ -692,7 +692,7 @@ public class LiquidGlassUiTest {
         assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isPlacementPreviewAllowed(true, true, false, false, true),
                 "Active region draft must block placement preview");
 
-        // 4. Region preview color mapping (Route 5/6 drafts + autonomous Tool.REGION)
+        // 4. 区域预览配色映射（路线 5/6 草稿框与自主框选工具 Tool.REGION）
         assertEquals("whitelist", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft("STORAGE_WHITELIST", "blacklist"));
         assertEquals("blacklist", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft("STORAGE_BLACKLIST", "whitelist"));
         assertEquals("passive", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft("PASSIVE_PROTECTION", "whitelist"));
@@ -700,7 +700,7 @@ public class LiquidGlassUiTest {
         assertEquals("line", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft(null, "line"));
         assertEquals("whitelist", com.gtnhrts.ui.screen.Builder3DHud.HudLogic.regionColorKindForDraft(null, "invalid"));
 
-        // 5. Unified 4-tool 3D box selection mode routing & blueprint click-again deselect
+        // 5. 统一 4 工具 3D 框选模式路由及再次点击蓝图取消选中
         assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("DEMOLISH", "BOX", false, "BOX", "whitelist", false));
         assertFalse(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("DEMOLISH", "SINGLE", false, "BOX", "whitelist", false));
         assertTrue(com.gtnhrts.ui.screen.Builder3DHud.HudLogic.isAreaBoxMode("BLUEPRINT", "SINGLE", true, "BOX", "whitelist", false));

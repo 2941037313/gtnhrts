@@ -59,12 +59,11 @@ import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 /**
- * GTNH-RTS Commander — High-DPI MuoniumPlayer v2.7.1-gtnh.3 Unified Liquid Glass Console.
+ * GTNH-RTS 指挥台 —— 高 DPI MuoniumPlayer v2.7.1-gtnh.3 统一液态玻璃主控制台。
  *
- * <p>Operates in 1:1 CSS virtual pixels ({@link UiScaleFrame} ~1280x720) with smooth anti-aliased
- * TrueType typography ({@link RtsTrueTypeFont}), crisp vector icons ({@link RtsIcons}), multi-pass
- * FBO Gaussian blur + Bloom + Snell refraction ({@link LiquidGlassRenderer}), and native GTNH 2.9.0
- * NEI side-by-side docking via {@link GuiContainer}.</p>
+ * <p>运行在 1:1 CSS 虚拟像素坐标系（{@link UiScaleFrame} 约 1280x720）下，提供平滑抗锯齿
+ * TrueType 字体排版（{@link RtsTrueTypeFont}）、清晰矢量图标（{@link RtsIcons}）、分层光学玻璃表面渲染
+ * （{@link LiquidGlassRenderer}），并通过 {@link GuiContainer} 实现与 GTNH 2.9.0 NEI 的原生并排停靠。</p>
  */
 public final class LiquidCommanderScreen extends GuiContainer {
 
@@ -141,16 +140,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private LiquidWidgets.TextInput inRegC1;
     private LiquidWidgets.TextInput inRegC2;
 
-    // Virtual CSS-pixel shell bounds (~1280x720 design frame) + smooth NEI sidebar toggle animation
+    // 虚拟 CSS 像素外壳边界（约 1280x720 设计视口）+ 平滑 NEI 侧栏显隐过渡动画
     private int shellX, shellY, shellW, shellH;
-    private double neiLayoutBlend = -1.0; // 1.0 = NEI docks visible, 0.0 = NEI docks hidden
+    private double neiLayoutBlend = -1.0; // 1.0 表示 NEI 侧边坞栏可见，0.0 表示 NEI 侧边坞栏隐藏
     private int lastNeiLayoutHash = 0;
 
-    // Verbatim MuoniumPlayer island-to-window morph lifecycle
+    // 完整复刻自 MuoniumPlayer 的灵动岛至主窗口形态过渡生命周期状态
     private boolean transitionOpened = false;
     private boolean closing = false;
 
-    // 10Hz throttled snapshot cache (zero per-frame API/list garbage!)
+    // 10Hz 节流状态快照缓存（消除每帧调用 API 与创建临时列表产生的 GC 垃圾！）
     public static volatile long lastDrawNs = 0L;
     private long lastInitNanos = 0L;
     private boolean interiorRenderedThisFrame = false;
@@ -159,7 +158,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private long lastSnapshotMs = 0L;
     private long lastSlowSnapshotMs = 0L;
 
-    // Cross-reopen static slow-catalog snapshots so re-opening the console hits warm data on frame 0
+    // 跨界面重开保留的静态慢速目录快照，使重新打开控制台时第 0 帧即命中热数据
     private static List<CraftingUiApi.StationSnapshot> sCachedStationsSorted = Collections.emptyList();
     private static int sCachedStationsVersion = 0;
     private static int sCachedGtSingleCount = 0;
@@ -217,7 +216,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private List<String> cachedPlannerNames = sCachedPlannerNames;
     private GtnhPlannerCompat.PlannerLineSnapshot cachedPlannerSnap = sCachedPlannerSnap;
 
-    // Route-local render caches (eliminate 60 FPS repeated search / filtering / text wrapping)
+    // 路由级局部渲染缓存（消除 60 FPS 下重复的搜索、过滤与文本折行计算）
     private String lastCraftSearchQuery = "\u0000";
     private long lastCraftSearchMs = 0L;
     private List<CraftingUiApi.ItemSearchResult> cachedCraftSearchHits = Collections.emptyList();
@@ -239,7 +238,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private List<Integer> cachedAiBubbleHeights = Collections.emptyList();
     private int cachedAiTotalChatPx = 0;
 
-    // Recipe Tree interactive collapse + missing-only filter + cached ItemStack icons
+    // 配方树交互式分支折叠 + 仅看缺料筛选 + 缓存的 ItemStack 图标
     private boolean treeMissingOnly = false;
     private final java.util.Set<String> collapsedTreePaths = new java.util.HashSet<>();
     private final java.util.Map<ItemKey, ItemStack> treeIconCache = new java.util.HashMap<>();
@@ -247,7 +246,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private String cachedFlatTreeFilterSig = "";
     private List<TreeFilterPolicy.FlatNode> cachedFlatTree = Collections.emptyList();
 
-    // Live cross-console Global Search (routes + stations + veins + recipes)
+    // 跨控制台实时全局搜索状态（覆盖路由页面 + 站点 + 矿脉 + 可合成配方）
     private int globalSearchBoxX, globalSearchBoxY, globalSearchBoxW, globalSearchBoxH;
     private String lastOmniQuery = "\u0000";
     private long lastOmniQueryMs = 0L;
@@ -315,7 +314,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         cachedActiveJob = RtsUiApi.crafting().getActiveJob();
         cachedAutoBuild = RtsUiApi.projection().getStatus().autoBuildEnabled;
 
-        // 120ms route-shared UI snapshots (eliminates per-frame getConfig/getStatus/getPinnedRecipes/AI clones!)
+        // 120ms 路由共享 UI 快照（消除每帧重复调用 getConfig/getStatus/getPinnedRecipes/AI 克隆！）
         if (force || cachedStorageCfg == null || route == Route.HOME || route == Route.STORAGE) {
             cachedStorageCfg = RtsUiApi.storage().getConfig();
             if (route == Route.STORAGE) {
@@ -348,7 +347,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
         }
 
-        // Crosshair target display name (cheap single-block lookup)
+        // 准星指向方块的显示名称（轻量级单方块查询）
         String looked = RtsI18n.zhEn("无", "None");
         try {
             BlockPos3 lp = RtsUiApi.world().getLookedBlockPos();
@@ -367,8 +366,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
         } catch (Throwable ignored) {}
         cachedLookedBlockName = looked;
 
-        // Frame 0 reads already-warmed non-blocking snapshots (<0.3ms total) so HOME never flashes 0 counts;
-        // subsequent updates stagger 1 subsystem every 220ms.
+        // 第 0 帧直接读取已预热的非阻塞快照（总耗时 <0.3ms），确保总览首页绝不闪烁显示 0；
+        // 后续轮询按每 220ms 错峰刷新 1 个子系统。
         if (force) {
             slowRefreshSeeded = true;
             lastSlowSnapshotMs = now;
@@ -540,7 +539,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         CommanderIslandTransition.abort();
     }
 
-    /** Begins MuoniumPlayer-style animated collapse back into the top-center Dynamic Island capsule. */
+    /** 启动 MuoniumPlayer 风格的折叠动画，将窗口平滑收回至顶部居中的灵动岛胶囊。 */
     public void requestAnimatedClose() {
         if (closing) return;
         ui.closePopup();
@@ -553,7 +552,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         CommanderIslandTransition.close(UiScaleFrame.width());
     }
 
-    /** True during the compact capsule portion of open/close morph so NEI 3D stacks don't float detached. */
+    /** 在展开/收起形态过渡处于紧凑胶囊阶段时返回 true，防止 NEI 3D 物品图标悬空脱节。 */
     public boolean shouldHideNeiForTransition() {
         return closing || (CommanderIslandTransition.isRunning()
                 && CommanderIslandTransition.currentSample().contentAlpha < 0.78);
@@ -564,7 +563,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return false;
     }
 
-    /** Used by {@link com.gtnhrts.nei.RtsNeiGuiHandler} in Minecraft GUI coordinates. */
+    /** 供 {@link com.gtnhrts.nei.RtsNeiGuiHandler} 在 Minecraft GUI 缩放坐标系下调用的遮挡判定。 */
     public boolean isPointInRtsPanel(int mcMouseX, int mcMouseY) {
         return mcMouseX >= this.guiLeft && mcMouseX < this.guiLeft + this.xSize
                 && mcMouseY >= this.guiTop && mcMouseY < this.guiTop + this.ySize;
@@ -593,7 +592,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return overlays.isOpen();
     }
 
-    /** Direct modal key routing invoked by {@link NeiBridge} before NEI's LayoutManager can steal R/U/A/O/Backspace. */
+    /** 由 {@link NeiBridge} 在 NEI LayoutManager 抢占 R/U/A/O/Backspace 之前直接分发的模态窗按键路由。 */
     public boolean handleModalKeyTyped(char typedChar, int keyCode) {
         if (!overlays.isOpen()) return false;
         if (overlays.handleKeyTyped(ui, typedChar, keyCode, new Consumer<String>() {
@@ -607,7 +606,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return true;
     }
 
-    /** Direct modal click routing invoked by {@link NeiBridge} (never calls {@code super.mouseClicked}, zero recursion). */
+    /** 由 {@link NeiBridge} 直接分发的模态窗点击路由（绝不回调 {@code super.mouseClicked}，零递归隐患）。 */
     public boolean handleModalMouseClicked(int mouseX, int mouseY, int button) {
         if (!overlays.isOpen()) return false;
         if (closing || CommanderIslandTransition.isRunning()) return true;
@@ -625,8 +624,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     /**
-     * Direct focused-input key routing invoked by {@link NeiBridge} before NEI's LayoutManager / FindIt
-     * can steal R/U/A/T/O/Backspace while the mouse hovers over the NEI item panel.
+     * 当鼠标悬停在右侧 NEI 物品面板上但控制台输入框处于聚焦状态时，由 {@link NeiBridge}
+     * 在 NEI LayoutManager / FindIt 抢占 R/U/A/T/O/Backspace 之前直接分发的聚焦按键路由。
      */
     public boolean handleFocusedInputKeyTyped(char typedChar, int keyCode) {
         if (overlays.isOpen()) {
@@ -674,7 +673,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             neiLayoutBlend = ui.approach(neiLayoutBlend, targetBlend, 15.0);
         }
 
-        // Compute NEI-docked geometry (blend=1) & centered studio geometry (blend=0), then interpolate smoothly!
+        // 同时计算 NEI 停靠几何布局（blend=1）与居中工作室几何布局（blend=0），并在二者间平滑插值！
         int marginLeft = Math.max(182, Math.min(230, (int) Math.round(vw * 0.154)));
         int marginRight = Math.max(198, Math.min(252, (int) Math.round(vw * 0.168)));
         int availW = Math.max(640, vw - marginLeft - marginRight);
@@ -695,7 +694,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         this.shellW = (int) Math.round(fullW + (dockedW - fullW) * b);
         this.shellH = (int) Math.round(fullH + (dockedH - fullH) * b);
 
-        // Sync target bounds back to GuiContainer (in MC GUI units) so NEI docks cleanly with ZERO overlap!
+        // 将目标窗口边界（换算为 MC GUI 单位）同步回写至 GuiContainer，使 NEI 无重叠精准贴靠！
         int targetX = neiActive ? dockedX : fullX;
         int targetY = neiActive ? dockedY : fullY;
         int targetW = neiActive ? dockedW : fullW;
@@ -712,7 +711,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    /** Delegates GTNH 2.9.0 NEI TRM-UI skin rendering to shared {@link TrNeiSkinRenderer}. */
+    /** 将 GTNH 2.9.0 NEI 的 TRM-UI 皮肤绘制委托给共享的 {@link TrNeiSkinRenderer}。 */
     private void renderNeiGlassBackdropsAndWidgets(RtsTheme.Palette pal, RtsTheme.ThemeDef theme,
                                                    NeiBridge.NeiCommanderOverlayData neiOverlay) {
         TrNeiSkinRenderer.render(this, shellX, shellX + shellW, pal, theme, neiOverlay);
@@ -720,17 +719,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     @Override
     public void drawDefaultBackground() {
-        // Keep the live 3D Minecraft world bright behind our optical Liquid Glass shell!
+        // 保持光学液态玻璃外壳背后的实时 3D Minecraft 世界画面明亮通透！
     }
 
     @Override
     protected void drawGuiContainerBackgroundLayer(float partialTicks, int mouseX, int mouseY) {
         computeShellBounds();
 
-        // Sync live NEI layout, hide bottom-left stone buttons, and strip skinned NEI controls from vanilla draw pass
+        // 同步实时 NEI 布局，隐藏左下角原版石头按钮，并从原版绘制通道中剥离已换肤的 NEI 控件
         NeiBridge.NeiCommanderOverlayData neiOverlay = NeiBridge.prepareCommanderRender(this, mouseX, mouseY);
 
-        // Capture live 3D world BEFORE drawing our Liquid Glass shell and NEI glass docks
+        // 在绘制液态玻璃主外壳与 NEI 玻璃侧栏之前，先行捕获纯净的实时 3D 世界背景
         LiquidGlassRenderer.captureBackdropIfNeeded(this.mc, false);
 
         int vmx = UiScaleFrame.fromMcGuiX(mouseX, this.width);
@@ -743,8 +742,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
             boolean animating = CommanderIslandTransition.isRunning();
             PlayerIslandMotion.Sample motion = CommanderIslandTransition.currentSample();
 
-            // 0. Theme-matched TRM-UI docks & skins for NEI search & controls
-            //    During island open/close morph, fade side docks cleanly with the morphing surface.
+            // 0. 与当前主题匹配的 NEI 搜索栏及顶部控件 TRM-UI 皮肤坞栏
+            //    在灵动岛展开/收起过渡期间，让两侧 NEI 坞栏随主窗口形态同步平滑淡入淡出。
             if (!animating) {
                 renderNeiGlassBackdropsAndWidgets(pal, theme, neiOverlay);
             } else {
@@ -759,7 +758,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }
 
-            // 1. Outer Unified TRM-UI Shell Window (.page-shell, morphs cleanly from/to Dynamic Island)
+            // 1. 外层统一 TRM-UI 主窗口外壳（.page-shell，平滑自灵动岛展开或折回灵动岛）
             float rootAlpha = theme.trueGlass ? RtsTheme.mpRootFactor(RtsConfig.uiGlassTintStrength) : 1.0f;
             int outerBg = theme.trueGlass ? pal.bg : pal.trmShellBg();
             double shellRad = theme.trueGlass ? 20.0 : 16.0;
@@ -772,10 +771,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 double sw = motion.width;
                 double sh = motion.height;
                 double sr = motion.radius;
-                // Surface is visible from frame 0 while unfolding from or collapsing back into the Dynamic Island
+                // 从灵动岛展开或收回灵动岛的全程中，从第 0 帧起保持主表面可见
                 LiquidGlassRenderer.drawGlassSurface(sx, sy, sw, sh, sr, outerBg, rootAlpha, true, false);
 
-                // Verbatim PlayerIslandTransition unfolding top-edge highlight
+                // 复刻 PlayerIslandTransition 展开阶段的顶边高光脉冲
                 if (CommanderIslandTransition.isOpening()) {
                     double reveal = Math.sin(Math.PI * Math.max(0.0, Math.min(1.0, motion.contentAlpha)));
                     double inset = sr + 2.0;
@@ -786,7 +785,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     }
                 }
 
-                // Skip interior below 7.5% alpha, clip to morphing surface, scale+fade inside!
+                // 当内容不透明度低于 7.5% 时跳过内部绘制；否则裁剪至变形表面内并同步执行缩放与淡入淡出！
                 if (motion.contentAlpha > 0.075) {
                     float cAlpha = (float) Math.max(0.0, Math.min(1.0, motion.contentAlpha));
                     LiquidGlassRenderer.pushClip(this.mc, sx, sy, sw, sh);
@@ -822,7 +821,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int upperH = shellH - barH;
         int headH = 52;
 
-        // 2. Left Sidebar directly on outer TRM-UI .page-shell (separated cleanly by tonal inset workspace)
+        // 2. 直接承载于外层 TRM-UI .page-shell 上的左侧导航栏（通过内嵌工作区的色调层次自然分隔）
         if (theme.trueGlass) {
             float navAlpha = Math.min(0.45f, RtsTheme.mpInteriorFactor(RtsConfig.uiGlassTintStrength) + 0.03f);
             LiquidGlassRenderer.drawSdfPanel(shellX + 1, shellY + 1, sideW, upperH - 1, 16.0,
@@ -831,12 +830,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         renderSidebar(shellX + 1, shellY + 1, sideW, upperH - 1, vmx, vmy, pal, theme);
 
-        // 3. Top Header Bar (52px, sits on .page-shell)
+        // 3. 顶部标题栏（52px 高，承载于 .page-shell 上）
         int mainX = shellX + sideW;
         int mainW = shellW - sideW;
         renderHeader(mainX, shellY + 1, mainW, headH, vmx, vmy, pal, theme);
 
-        // 4. TRM-UI Inset Rounded Workspace (.page-workspace: r=14px, 8px right/bottom shell gap, --workspace-bg)
+        // 4. TRM-UI 内嵌圆角工作区（.page-workspace：圆角 r=14px，右侧与底部留出 8px 外壳边距，采用 --workspace-bg）
         int wsX = mainX;
         int wsY = shellY + headH;
         int wsW = Math.max(120, mainW - 8);
@@ -848,7 +847,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             LiquidGlassRenderer.drawRoundedRect(mainX + 12, shellY + headH, mainW - 24, 1.0, 0.5, pal.trmHairline());
         }
 
-        // Advance smooth route stage reveal animation (0 -> 1 in ~210ms)
+        // 推进路由切换时的舞台内容平滑显现动画（约 210ms 内从 0 过渡至 1）
         if (stageRevealAnim < 1.0f) {
             stageRevealAnim = Math.min(1.0f, stageRevealAnim + ui.dt() / 0.21f);
         }
@@ -877,7 +876,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             renderStage(stageX, stageY, stageW, stageH, vmx, vmy);
         }
 
-        // 5. Bottom Transport ControlsBar (62px, clean flat TRM-UI footer with 1px hairline top separator)
+        // 5. 底部运行控制栏 ControlsBar（62px 高，带 1px 顶部细分隔线的清爽扁平 TRM-UI 底栏）
         if (theme.trueGlass) {
             float barAlpha = Math.min(0.50f, RtsTheme.mpInteriorFactor(RtsConfig.uiGlassTintStrength) + 0.045f);
             LiquidGlassRenderer.drawSdfPanel(shellX + 1, shellY + upperH, shellW - 2, barH - 1, 16.0,
@@ -895,7 +894,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         interiorRenderedThisFrame = false;
         computeShellBounds();
 
-        // Advance verbatim MuoniumPlayer island-to-window morph clock once per frame before rendering
+        // 每帧渲染前推进一次复刻版 MuoniumPlayer 灵动岛至窗口形态过渡时钟
         CommanderIslandTransition.tick(UiScaleFrame.width(), shellX, shellY, shellW, shellH, 20.0);
         if (closing && CommanderIslandTransition.isFinished()) {
             this.mc.displayGuiScreen(null);
@@ -921,7 +920,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         ui.beginFrame();
         ui.setPopupHorizontalBounds(shellX + 8, shellX + shellW - 8);
 
-        // Let GuiContainer + GTNH 2.9.0 NEI draw our shell (in background layer) + NEI item panel + tooltips
+        // 交由 GuiContainer + GTNH 2.9.0 NEI 绘制主外壳（背景层）+ NEI 物品面板 + 原生悬浮提示
         super.drawScreen(mouseX, mouseY, partialTicks);
 
         if (CommanderIslandTransition.isRunning()) {
@@ -946,13 +945,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int vw = UiScaleFrame.widthInt();
             int vh = UiScaleFrame.heightInt();
 
-            // Modal Sheets (Settings) first (registers modal boundary!)
+            // 优先渲染模态面板（如设置窗，用于注册模态层级遮挡边界！）
             overlays.render(this.fontRendererObj, ui, vw, vh, vmx, vmy, new Consumer<String>() {
                 @Override public void accept(String s) { showToast(s); }
             });
 
-            // Smooth TRM-UI Notice Toast rendered AFTER Settings modal (so modal feedback stays visible)
-            // and BEFORE top-layer Dropdowns/Popovers (auto-hides whenever any dropdown/popover is open!)
+            // 在设置模态窗之后（确保模态窗操作反馈可见）、顶层下拉框/气泡窗之前渲染平滑 TRM-UI Toast 提示
+            // （当任意下拉菜单或气泡窗展开时自动退让隐藏！）
             boolean toastWanted = !toastText.isEmpty() && System.currentTimeMillis() < toastUntilMs && !ui.isPopupOpen();
             toastAnim = ui.approachF(toastAnim, toastWanted ? 1.0f : 0.0f, toastWanted ? 16.0f : 18.0f);
             if (toastAnim > 0.01f && !toastText.isEmpty() && !ui.isPopupOpen()) {
@@ -975,16 +974,16 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }
 
-            // Live Global Search Omni-Jump Popover (routes / stations / veins / recipes)
+            // 实时全局搜索全能跳转气泡窗（覆盖路由 / 站点 / 矿脉 / 配方）
             renderGlobalSearchOverlay(vw, vh, vmx, vmy, pal);
 
-            // Top-layer TRM-UI animated Dropdowns & Popovers (Queue Popover, Selects — clamped inside center shell!)
+            // 顶层 TRM-UI 动画下拉菜单与气泡窗（队列气泡窗、下拉选择器——严格钳制在中央主外壳内部！）
             ui.renderPopups(vw, vh, vmx, vmy);
 
-            // Deferred icon-button hover tooltips (never clipped under panels or sidebars)
+            // 延迟绘制的图标按钮悬停提示框（绝不被面板或侧边栏裁切遮挡）
             ui.renderDeferredTooltip(vw, vh);
 
-            // 3-Ring Theme Wave
+            // 三环扩散主题切换波纹
             LiquidGlassRenderer.renderThemeWave(vw, vh);
         } finally {
             UiScaleFrame.end();
@@ -1066,7 +1065,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         List<OmniHit> out = new ArrayList<>(8);
         String ql = rawQuery.toLowerCase(Locale.ROOT);
 
-        // 1. Matching Routes
+        // 1. 匹配功能路由
         Route[] routes = Route.values();
         for (int i = 0; i < routes.length && out.size() < 2; i++) {
             final Route r = routes[i];
@@ -1078,7 +1077,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
         }
 
-        // 2. Matching Discovered Stations
+        // 2. 匹配已发现的基地工作站
         for (int i = 0; i < cachedStationsSorted.size() && out.size() < 4; i++) {
             final CraftingUiApi.StationSnapshot s = cachedStationsSorted.get(i);
             String stType = formatStationType(s.type);
@@ -1095,7 +1094,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
         }
 
-        // 3. Matching Predicted Ore Veins (when seed is known)
+        // 3. 匹配已预测矿脉（当世界种子已知时）
         if (cachedOreStatus != null && cachedOreStatus.hasSeed && out.size() < 6) {
             List<com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult> veins =
                     RtsUiApi.oresim().findNearestVeins(rawQuery, 16, 2);
@@ -1113,7 +1112,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
         }
 
-        // 4. Matching Craftable Recipes / Stock Items
+        // 4. 匹配可合成配方与库存物品
         if (out.size() < 8) {
             List<CraftingUiApi.ItemSearchResult> items = RtsUiApi.crafting().searchItems(rawQuery, 8 - out.size());
             for (int i = 0; i < items.size() && out.size() < 8; i++) {
@@ -1141,10 +1140,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return out;
     }
 
-    // ======================== Left Navigation Sidebar (TRM-UI Gliding Active Pill) ========================
+    // ======================== 左侧导航侧边栏（TRM-UI 滑动激活胶囊） ========================
 
     private void renderSidebar(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal, RtsTheme.ThemeDef theme) {
-        // Brand Header (52px)
+        // 品牌标识头部（52px 高）
         LiquidGlassRenderer.drawRoundedRect(x + 14, y + 12, 30, 30, 8.0, pal.accent);
         RtsTrueTypeFont fBadge = RtsTrueTypeFont.bold(13f);
         fBadge.drawCentered("GT", x + 29, y + 27 - fBadge.height() * 0.5, pal.onAccent());
@@ -1162,10 +1161,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fNavActive = RtsTrueTypeFont.bold(12.5f);
         RtsTrueTypeFont fCnt = RtsTrueTypeFont.mono(10.5f, true);
 
-        // Split sidebar cleanly into:
-        //   1) Upper Navigation (core + special routes, never squished)
-        //   2) Independent Scrollable Task List (shows ALL queued tasks, wheel-scrollable!)
-        //   3) Bottom HTTP Status Indicator pinned to foot
+        // 将侧边栏清晰划分为三个区域：
+        //   1) 上半部功能路由导航（核心路由 + 专项路由，绝不挤压变形）
+        //   2) 独立可滚轮滚动的任务列表（完整展示全部排队任务！）
+        //   3) 固定在最底部的 HTTP 服务状态指示栏
         int footStatusH = 30;
         int footStatusY = y + h - footStatusH - 4;
         int navTopY = y + 54;
@@ -1183,7 +1182,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int navBottomLimit = footStatusY - taskSectionH - 8;
         int navAreaH = Math.max(96, navBottomLimit - navTopY);
 
-        // Pre-compute route Y coordinates inside upper nav scroll viewport
+        // 在上半部导航滚动视口内预计算各路由项的 Y 坐标
         Route[] routes = Route.values();
         int navVisibleRows = Math.max(1, navAreaH / rowH);
         int navTotalPseudoRows = totalNavContentH <= navAreaH ? navVisibleRows : ((totalNavContentH + rowH - 1) / rowH);
@@ -1213,7 +1212,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ry += rowH;
         }
 
-        // Clip upper navigation cleanly so it never collides with the bottom task list
+        // 对上半部导航区启用裁剪，确保其绝不与下方任务列表重叠碰撞
         LiquidGlassRenderer.pushClip(this.mc, x, navTopY, w, navAreaH);
         try {
             if (labelAlpha > 0.05f) {
@@ -1225,7 +1224,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }
 
-            // Gliding vertical TRM-UI active highlight pill + crisp 3px accent indicator bar
+            // 垂直平滑滑动的 TRM-UI 选中高亮胶囊 + 清晰的 3px 强调色竖条指示器
             if (activeTargetY >= navTopY - rowH && activeTargetY <= navBottomLimit) {
                 if (sidebarPillYAnim < 0.0) sidebarPillYAnim = activeTargetY;
                 else sidebarPillYAnim = ui.approach(sidebarPillYAnim, activeTargetY, 18.0);
@@ -1287,7 +1286,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             LiquidGlassRenderer.popClip();
         }
 
-        // ---- Independent Scrollable Sidebar Task List (matches approved web preview!) ----
+        // ---- 独立可滚动的侧边栏任务列表（对齐定稿 Web 预览设计！） ----
         int taskTopY = navBottomLimit + 4;
         LiquidGlassRenderer.drawRoundedRect(x + 12, taskTopY, w - 24, 1.0, 0.5, pal.trmHairline());
         int taskListTop = taskTopY + 6;
@@ -1385,7 +1384,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             LiquidGlassRenderer.popClip();
         }
 
-        // ---- Bottom Foot Status Row (HTTP API Online/Offline) ----
+        // ---- 底部状态行（HTTP API 在线/离线指示） ----
         LiquidGlassRenderer.drawRoundedRect(x + 12, footStatusY - 2, w - 24, 1.0, 0.5, pal.trmHairline());
         boolean httpOn = cachedGlobalStatus != null && cachedGlobalStatus.aiLocalServerRunning;
         int httpPort = cachedGlobalStatus != null ? cachedGlobalStatus.aiLocalServerPort : 25575;
@@ -1412,7 +1411,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         });
     }
 
-    // ======================== Top Header Bar (52px, TRM-UI Controls & Theme Dropdown) ========================
+    // ======================== 顶部标题栏（52px，TRM-UI 快捷操作与主题切换） ========================
 
     private void renderHeader(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal, RtsTheme.ThemeDef theme) {
         int cy = y + 10;
@@ -1453,7 +1452,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.deferTooltip(RtsI18n.zhEn("前进下一页面", "Forward"), mx, my);
         }
 
-        // Right-aligned TRM-UI action buttons & animated Theme Dropdown
+        // 右对齐的 TRM-UI 操作按钮组与动画主题下拉菜单
         int rx = x + w - 10;
         rx -= 30;
         if (ui.drawIconButton(rx, cy, 30, 32, RtsIcons.Icon.SETTINGS, "text", mx, my, new Runnable() {
@@ -1462,7 +1461,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.deferTooltip(RtsI18n.zhEn("打开外观与运行设置", "Appearance & runtime settings"), mx, my);
         }
 
-        // Single-click TRM Light / Dark toggle button (TRM Light & TRM Dark)
+        // 单击一键切换 TRM 浅色 / 深色主题按钮（TRM Light 与 TRM Dark）
         final boolean isDark = theme.base.dark;
         String themeLbl = compact
                 ? (isDark ? RtsI18n.zhEn("深色", "Dark") : RtsI18n.zhEn("浅色", "Light"))
@@ -1520,7 +1519,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     @Override public void run() { requestAnimatedClose(); }
                 }, null);
 
-        // Global search input fills remaining center width
+        // 全局搜索输入框填满中央剩余水平空间
         int searchX = x + 106;
         int searchW = rx - searchX - 8;
         if (searchW >= 88) {
@@ -1555,7 +1554,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    // ======================== Bottom Transport ControlsBar (62px, with Upward Queue Popover) ========================
+    // ======================== 底部运行控制栏（62px，含向上弹出的任务队列气泡窗） ========================
 
     private void renderControlsBar(int x, int y, int w, int h, int mx, int my, RtsTheme.Palette pal) {
         CraftingUiApi.ActiveJobSnapshot job = cachedActiveJob;
@@ -1565,14 +1564,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 || (!hasJob && com.gtnhrts.execution.TaskManager.get().isAutoControlActive());
         boolean autoBuild = cachedAutoBuild;
 
-        // Top 2px TRM-UI progress bar
+        // 顶部 2px TRM-UI 总进度条
         double prog = (hasJob && job.totalStages > 0) ? Math.min(1.0, (double) job.completedStages / job.totalStages) : 0.0;
         if (prog > 0.005) {
             LiquidGlassRenderer.drawRoundedRect(x + 10, y, (w - 20) * prog, 2.0, 1.0,
                     jobPaused ? pal.trmWarn() : pal.accent);
         }
 
-        // Left active job badge (36x36 r=9)
+        // 左侧当前作业状态徽章（36x36，圆角 r=9）
         int badgeBg = activelyRunning ? pal.accent : (jobPaused ? pal.trmWarn() : pal.trmChipNeutralBg());
         String badgeGlyph = activelyRunning
                 ? RtsI18n.zhEn("产", "GO")
@@ -1608,7 +1607,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         fT1.draw(fT1.trim(t1, maxTxtW), x + 60, y + 13, pal.ink);
         fT2.draw(fT2.trim(t2, maxTxtW), x + 60, y + 33, jobPaused ? pal.trmWarn() : pal.muted);
 
-        // Center 5 transport controls — verbatim Web Preview order: ↺ | ▶/⏸ | ■ | ⚡ | ✦
+        // 中央 5 个播控式运行按钮 —— 严格对齐 Web 预览版顺序：↺ | ▶/⏸ | ■ | ⚡ | ✦
         int cx = x + w / 2;
         int cy = y + 13;
         if (ui.drawIconButton(cx - 102, cy + 2, 34, 34, RtsIcons.Icon.RESUME, "text", mx, my, new Runnable() {
@@ -1667,14 +1666,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.deferTooltip(RtsI18n.zhEn("打开 AI 指挥官", "Open AI Commander"), mx, my);
         }
 
-        // Right: AE2 status chip + Upward Animated Queue Popover + 3D jump
+        // 右侧：AE2 状态胶囊 + 向上展开的动画队列气泡窗 + 3D 空间跳转按钮
         int rightCursor = x + w - 12;
         rightCursor -= 64;
         ui.drawIconTextButton(rightCursor, y + 15, 64, 32, RtsIcons.Icon.CUBE_3D, "3D", "ghost", mx, my, new Runnable() {
             @Override public void run() { openBuilderScreen(UnifiedCommandDock.DockTab.WORLD); }
         }, null);
 
-        // Animated Upward Queue Popover Trigger (☰ N ▴)
+        // 向上展开的动画队列气泡窗触发按钮（☰ N ▴）
         List<LiquidWidgets.MenuOption> queueOpts = new ArrayList<>();
         final CraftingUiApi cr = RtsUiApi.crafting();
         for (final CraftingUiApi.QueueEntrySnapshot qe : cachedQueueEntries) {
@@ -1714,7 +1713,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    // ======================== Stage Router ========================
+    // ======================== 主舞台路由分发器 ========================
 
     private void renderStage(int x, int y, int w, int h, int mx, int my) {
         extraPages.activeGlobalFilter = inGlobalSearch != null ? inGlobalSearch.value : "";
@@ -1743,7 +1742,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    // ======================== Route 1: HOME (1:1 Approved TRM-UI Web Preview Layout) ========================
+    // ======================== 路由 1：总览首页 HOME（1:1 定稿 TRM-UI Web 预览布局） ========================
 
     private void renderHome(int x, int y, int w, int h, int mx, int my) {
         final RtsTheme.Palette pal = RtsTheme.resolvedPalette();
@@ -1762,7 +1761,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.0f);
         RtsTrueTypeFont fMono = RtsTrueTypeFont.mono(11.0f, true);
 
-        // Compute total vertical content height & smooth wheel scrolling when viewport is compact
+        // 计算纵向内容总高度，并在矮视口下提供平滑滚轮滚动
         int headerH = 42;
         int resumeH = gs.hasRecoverableJob ? 54 : 0;
         int resumeGap = gs.hasRecoverableJob ? 8 : 0;
@@ -1784,7 +1783,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         try {
             int curY = y - scrollOffsetPx;
 
-            // ---- Band 1: Header (Title + Live Coords/Dim + 4 Right Action Buttons) ----
+            // ---- 第 1 栏：页眉（主标题 + 实时坐标/维度 + 右侧 4 个快捷操作按钮） ----
             boolean narrowHdr = cwArea < 760;
             String hdrTitle = (narrowHdr && gs.hasRecoverableJob)
                     ? RtsI18n.zhEn("基地总览 · RtsUiApi", "Overview · RtsUiApi")
@@ -1858,7 +1857,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             fSub.draw(fSub.trim(subLine, Math.max(120, rx - x - 12)), x, curY + 24, pal.muted);
             curY += headerH + 8;
 
-            // ---- Band 2: Recoverable Job Banner (RtsWorkflowResume) ----
+            // ---- 第 2 栏：可恢复断点作业横幅（RtsWorkflowResume） ----
             if (gs.hasRecoverableJob) {
                 LiquidGlassRenderer.drawSdfPanel(x, curY, cwArea, resumeH, 12.0,
                         pal.trmAccentSoft(), pal.trmAccentSoft(), RtsTheme.withAlpha(pal.accent, 0.45f), 1.0f,
@@ -1880,13 +1879,13 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 curY += resumeH + resumeGap;
             }
 
-            // ---- Band 3: 2-Column Hero Row (Production Card + 4-Channel Live Workflow Card) ----
+            // ---- 第 3 栏：双列核心概览行（当前合成卡片 + 四通道实时工作流卡片） ----
             int colGap = 12;
             int leftW = (cwArea - colGap) / 2;
             int rightX = x + leftW + colGap;
             int rightW = cwArea - leftW - colGap;
 
-            // Left Hero Card: Current Production Status & Quick Jumps
+            // 左侧核心卡片：当前生产状态与快捷跳转
             ui.drawCard(x, curY, leftW, heroH, false);
             final boolean jobPaused = job.active && job.isPausedOrSuspended();
             final boolean isRunning = (job.active && !jobPaused) || (!job.active && RtsUiApi.crafting().isRunningQueue());
@@ -1992,7 +1991,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 @Override public void run() { navigate(Route.AI); }
             }, null);
 
-            // Right Hero Card: 4-Channel Real-Time Workflow
+            // 右侧核心卡片：四通道实时工作流监控
             ui.drawCard(rightX, curY, rightW, heroH, false);
             ui.drawChip(this.fontRendererObj, rightX + 14, curY + 12,
                     RtsI18n.zhEn("四通道实时工作流 · Workflow", "4-Channel Live Workflow"), "ok");
@@ -2033,7 +2032,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }, null);
             curY += heroH + 8;
 
-            // ---- Band 4: 4 Clickable Stat Cards (1:1 Web Preview) ----
+            // ---- 第 4 栏：4 张可点击统计指标卡片（1:1 Web 预览版） ----
             int sGap = 10;
             int sW = (cwArea - sGap * 3) / 4;
             drawWebStatCard(x, curY, sW, statH,
@@ -2063,7 +2062,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     Route.SPECIAL, pal, mx, my);
             curY += statH + 10;
 
-            // ---- Band 5: Facility Distribution Donut Chart + 3 Live Subsystem Quick Toggles ----
+            // ---- 第 5 栏：设施分布环形图 + 3 项子系统实时快捷开关 ----
             String goLink = RtsI18n.zhEn("进入站点与产线 →", "Stations & Lines →");
             int goW = (int) Math.ceil(fSub.width(goLink)) + 8;
             fSecTitle.draw(fSecTitle.trim(
@@ -2075,7 +2074,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             });
             curY += bottomTitleH + 4;
 
-            // Left Card: Real 2x Hi-DPI Anti-Aliased Donut Ring + 4-Row Legend
+            // 左侧卡片：2x Hi-DPI 抗锯齿多段环形图 + 4 行图例
             ui.drawCard(x, curY, leftW, bottomCardsH, false);
             int storageCnt = gs.readableStorageCount;
             int gtSingle = cachedGtSingleCount;
@@ -2115,12 +2114,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 fMono.draw(legend[i][1], legX + legW - cntW + 4, ly + 5, pal.muted);
             }
 
-            // Right Card: 3 Real Interactive Subsystem Toggle Rows
+            // 右侧卡片：3 行真实可交互子系统快捷开关
             ui.drawCard(rightX, curY, rightW, bottomCardsH, false);
             int rowH = bottomCardsH / 3;
             int txtMax = Math.max(80, rightW - 78);
 
-            // Toggle 1: OreSim 3D Radar ESP
+            // 开关 1：OreSim 3D 地质雷达透视 ESP
             int r0Y = curY;
             fBold.draw(fBold.trim(RtsI18n.zhEn("矿脉 / 油田 3D 雷达透视", "Ore Vein & Oilfield 3D Radar ESP"), txtMax), rightX + 16, r0Y + 9, pal.ink);
             String espSub = RtsI18n.zhEn(
@@ -2143,7 +2142,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             });
             LiquidGlassRenderer.drawRoundedRect(rightX + 14, r0Y + rowH, rightW - 28, 1.0, 0.5, pal.trmHairline());
 
-            // Toggle 2: CropsNH Auto-Breeding
+            // 开关 2：CropsNH 自动育种与杂交
             int r1Y = curY + rowH;
             fBold.draw(fBold.trim(RtsI18n.zhEn("CropsNH 农田自动杂交托管", "CropsNH Auto-Breeding & Harvest"), txtMax), rightX + 16, r1Y + 9, pal.ink);
             List<CropsFarmZone> zones = cachedCropsZones;
@@ -2181,7 +2180,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             });
             LiquidGlassRenderer.drawRoundedRect(rightX + 14, r1Y + rowH, rightW - 28, 1.0, 0.5, pal.trmHairline());
 
-            // Toggle 3: Ghost Projection Auto-Build + AE2 Direct Pull
+            // 开关 3：全息投影自动建造 + AE2 直连拉料
             int r2Y = curY + rowH * 2;
             fBold.draw(fBold.trim(RtsI18n.zhEn("幽灵投影自动建造与 AE2 直拉", "Ghost Projection Auto-Build & AE2 Pull"), txtMax), rightX + 16, r2Y + 9, pal.ink);
             fSub.draw(fSub.trim(RtsI18n.zhEn("幽灵投影就绪时自动补齐单/多方块", "Auto-places singleblocks & multiblocks when projected"), txtMax), rightX + 16, r2Y + 26, pal.muted);
@@ -2230,7 +2229,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         });
     }
 
-    // ======================== Route 2: AI Commander ========================
+    // ======================== 路由 2：AI 指挥官 ========================
 
     private void renderAi(int x, int y, int w, int h, int mx, int my) {
         final AiUiApi ai = RtsUiApi.ai();
@@ -2278,7 +2277,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         int rightX = x + leftW + 12;
         int rightW = w - leftW - 12;
 
-        // Left: Multi-Line Wrapped & Auto-Scrolling Chat Log + Quick Prompts + Prompt Input Box
+        // 左侧：多行自动折行且自动滚底的对话记录 + 快捷指令胶囊 + 提示词输入框
         ui.drawCard(x, by, leftW, bh, false);
         fBold.draw(RtsI18n.zhEn("自然语言指挥对话", "Natural Language Command Chat"), x + 16, by + 12, pal.ink);
         ui.drawChip(this.fontRendererObj, x + leftW - 84, by + 10,
@@ -2370,7 +2369,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             ui.drawThinScrollBar(x + leftW - 12, chatTop + 2, chatH - 4, chatScroll, visSteps, totalSteps);
         }
 
-        // Quick Prompt Pills (concise labels so 1280x720+NEI never truncates with '...')
+        // 快捷指令胶囊行（精炼短标签，确保在 1280x720+NEI 视口下绝不出现 '...' 截断）
         final String[] quickLabels = {
                 RtsI18n.zhEn("扫描站点", "Scan Base"),
                 RtsI18n.zhEn("清点缺料", "Check Missing"),
@@ -2416,7 +2415,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     }
                 }, null);
 
-        // Right: Config / 26 Tools / Local HTTP TRM-UI Horizontal Sliding SegmentControl
+        // 右侧：模型配置 / 26 项工具集 / 本地 HTTP 服务 TRM-UI 水平滑动分段控制器
         ui.drawCard(rightX, by, rightW, bh, false);
         final String[] aiTabs = { "config", "tools", "http" };
         String[] aiTabLabels = {
@@ -2569,7 +2568,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    // ======================== Route 3: Crafting & Queue ========================
+    // ======================== 路由 3：合成与生产队列 ========================
 
     private ItemStack resolveTreeIcon(ItemKey key) {
         if (key == null) return null;
@@ -2764,7 +2763,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 btnCursor += 124;
             }
 
-            // Right-side Recipe Tree Filter & Collapse Controls
+            // 右侧配方树筛选与分支折叠/展开按钮组
             int filterW = 128;
             int expandAllW = 78;
             int filterX = Math.max(btnCursor + 6, x + w - filterW - expandAllW - 6);
@@ -2801,7 +2800,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         }, null);
             }
 
-            // Queue-entry selector pills row so player can switch active Recipe Tree target in 1 click!
+            // 队列条目快速选择胶囊行，支持一键切换当前查看的配方树目标！
             int pillRowY = by + 36;
             int treeY = pillRowY;
             if (!cachedQueueEntries.isEmpty()) {
@@ -2941,7 +2940,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     int chipX = x + 12 + rowW - 8 - estChipW;
                     int chipW = ui.drawChip(this.fontRendererObj, chipX, ny + 9, chipTxt, tone);
 
-                    // Branch collapse/expand toggle [▾] / [▸] + ItemStack icon
+                    // 分支折叠/展开切换箭头 [▾] / [▸] + ItemStack 物品图标
                     int curX = rxRow + 8;
                     if (fn.expandable) {
                         String arrowGlyph = fn.collapsed ? "[▸]" : "[▾]";
@@ -3123,7 +3122,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    // ======================== Route 4: Blueprints & GTNH Planner (1:1 Web Preview) ========================
+    // ======================== 路由 4：蓝图库与 GTNH Planner（1:1 Web 预览版） ========================
 
     private void renderBlueprints(int x, int y, int w, int h, int mx, int my) {
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
@@ -3178,7 +3177,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int rightX = x + leftW + gap;
             int rightW = w - leftW - gap;
 
-            // Left Card: Blueprint Search + Scrollable Library List
+            // 左侧卡片：蓝图搜索框 + 可滚动蓝图库列表
             ui.drawCard(x, by, leftW, bh, false);
             ui.drawTextInputWithIcon(inBpSearch, x + 12, by + 12, leftW - 92, 30, RtsIcons.Icon.SEARCH);
             ui.drawIconTextButton(x + leftW - 74, by + 12, 62, 30, null,
@@ -3266,7 +3265,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }
 
-            // Right Card: Selected Blueprint Controls + Material Inspector (stock vs need)
+            // 右侧卡片：当前选中蓝图控制面板 + 建材清点核对表（库存 vs 需求）
             ui.drawCard(rightX, by, rightW, bh, false);
             if (selected != null) {
                 final BlueprintPanel.BlueprintSummary selBp = selected;
@@ -3395,7 +3394,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }, null);
             }
         } else {
-            // GTNH Planner Production Line Tab
+            // GTNH Planner 产线导入标签页
             if (GtnhPlannerCompat.isLoaded() && !cachedPlannerNames.isEmpty() && cachedPlannerSnap == null) {
                 refreshPlannerSnapshot(true);
             }
@@ -3519,7 +3518,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    // ======================== Route 5: Storage & Stations ========================
+    // ======================== 路由 5：仓储网络与基地工作站 ========================
 
     private void renderStorage(int x, int y, int w, int h, int mx, int my) {
         final StorageUiApi st = RtsUiApi.storage();
@@ -3753,7 +3752,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 }
             }, null);
 
-            // Compact 3-column summary + clear pills (reads 120ms cached snapshots)
+            // 紧凑型三列统计摘要 + 一键清空胶囊按钮（读取 120ms 缓存快照）
             List<PassiveBlacklistStore.Region> pRegs = cachedPassiveRegions;
             int sumY = by + 112;
             int sGap = 8;
@@ -3792,7 +3791,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         }
                     });
 
-            // Unified scrollable list of all saved 3D cuboid regions (synced live with 3D Tool.REGION!)
+            // 已保存 3D 立方体选区的统一滚动列表（与 3D 建造器 Tool.REGION 实时双向同步！）
             int listTop = sumY + 46;
             int listH = Math.max(80, (y + h) - listTop);
             List<Object[]> allRegions = new ArrayList<>(
@@ -3922,7 +3921,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return resolved;
     }
 
-    /** Pure-Java headless-safe enum display formatters (never loads outer GuiContainer). */
+    /** 纯 Java 无头安全的枚举显示文案格式化工具（绝不触发外部 GuiContainer 类加载）。 */
     public static final class Labels {
         private Labels() {}
 
@@ -3973,7 +3972,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    /** Pure-Java headless-safe Recipe Tree flattening, branch collapse, and missing-only branch filter. */
+    /** 纯 Java 无头安全的配方树扁平化展开、分支折叠与仅看缺料子树过滤工具。 */
     public static final class TreeFilterPolicy {
         private static final int MAX_FLAT_NODES = 320;
 
@@ -4047,7 +4046,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    /** Pure-Java headless-safe cross-console route matcher for Global Search (never loads outer GuiContainer). */
+    /** 面向全局搜索的纯 Java 无头安全跨控制台路由匹配器（绝不触发外部 GuiContainer 类加载）。 */
     public static final class GlobalSearchPolicy {
         private GlobalSearchPolicy() {}
 
@@ -4112,7 +4111,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
-    // ======================== Input Routing (Converted cleanly to Hi-DPI CSS pixels!) ========================
+    // ======================== 输入事件路由（统一换算为 Hi-DPI CSS 像素坐标！） ========================
 
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int button) {

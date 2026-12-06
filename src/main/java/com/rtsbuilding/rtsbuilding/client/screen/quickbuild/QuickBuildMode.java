@@ -1,11 +1,10 @@
 package com.rtsbuilding.rtsbuilding.client.screen.quickbuild;
 
 /**
- * Player-facing mode for the quick-build window.
+ * 快速建造窗口面向玩家的模式枚举。
  *
- * <p>BUILD keeps the existing shape placement workflow. DESTROY reuses the same
- * shape and fill controls, but routes world clicks into the area-mine selection
- * and server-side batch-breaking path.</p>
+ * <p>{@code BUILD} 保持原有的形状放置工作流；{@code DESTROY} 复用相同的形状与填充控件，
+ * 但将世界点击路由至区域挖掘选区与批量拆除路径。</p>
  */
 public enum QuickBuildMode {
     BUILD,

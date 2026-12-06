@@ -119,7 +119,7 @@ public final class RtsLinkedItemInteractor {
         if (!creativeSource && !com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(outcome.remainder())) {
             RtsTransferInserter.refundToLinked(insertHandlers, player, outcome.remainder());
         }
-        // Force-refresh slot cache and invalidate page cache after linked-item interaction
+        // 链接物品交互完成后强制刷新槽位缓存并使存储页缓存失效
         ServiceRegistry.getInstance().serviceOp().markDirty(player, session);
         return outcome.result();
     }

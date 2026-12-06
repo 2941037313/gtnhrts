@@ -35,16 +35,16 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Live GTNH 2.9.0 / GT5-Unofficial 5.09.54.265 ore vein and underground oil/gas simulator.
+ * GTNH 2.9.0 / GT5-Unofficial 5.09.54.265 实时矿脉与地下石油/天然气模拟器。
  *
- * <p>Reads the live {@link WorldgenGTOreLayer#sList}, {@link WorldgenQuery}, {@link DimensionDef},
- * {@link GTWorldgenerator#getOregenPattern()}, and {@code GTMod.proxy.mUndergroundOil} registries
- * directly so every planet/dimension, custom modpack vein, and oil fluid matches GTNH 2.9.0 exactly.
+ * <p>直接读取运行中的 {@link WorldgenGTOreLayer#sList}、{@link WorldgenQuery}、{@link DimensionDef}、
+ * {@link GTWorldgenerator#getOregenPattern()} 以及 {@code GTMod.proxy.mUndergroundOil} 注册表，
+ * 确保每个星球/维度、整合包自定义矿脉及地下油气流体与 GTNH 2.9.0 完全一致。
  */
 public final class GtnhOreSimulator {
     private GtnhOreSimulator() {}
 
-    /** Cached dimension vein pool matching {@code WorldgenQuery.veins().inDimension(dimName)} exactly. */
+    /** 与 {@code WorldgenQuery.veins().inDimension(dimName)} 完全一致的维度矿脉池缓存。 */
     public static final class DimensionVeinPool {
         public final String dimName;
         public final int oreVeinChance;
@@ -68,7 +68,7 @@ public final class GtnhOreSimulator {
         }
     }
 
-    /** Search result entry for nearest predicted GTNH Ore Vein. */
+    /** 最近预测 GTNH 矿脉的搜索结果条目。 */
     public static final class VeinSearchResult {
         public final VeinRoll roll;
         public final double distanceBlocks;
@@ -79,7 +79,7 @@ public final class GtnhOreSimulator {
         }
     }
 
-    /** Exact predicted GTNH Underground Oil/Gas field for a chunk (8x8 chunk grid). */
+    /** 单个区块（8x8 区块网格）的精确预测 GTNH 地下石油/天然气储层信息。 */
     public static final class PredictedOilField {
         public final int regionX;
         public final int regionZ;
@@ -142,7 +142,7 @@ public final class GtnhOreSimulator {
         return world.provider != null ? world.provider.getDimensionName() : "Overworld";
     }
 
-    /** Builds or returns the exact GT5u-filtered vein pool for {@code dimName}. */
+    /** 构建或返回经过 GT5U 精确过滤的 {@code dimName} 维度矿脉池。 */
     public static DimensionVeinPool getDimensionPool(World world, String dimName) {
         String key = dimName != null ? dimName : "Overworld";
         String cacheKey = key + "@" + com.gtnhrts.client.RtsI18n.activeLanguageCode();
@@ -263,7 +263,7 @@ public final class GtnhOreSimulator {
                 int r = Math.max(40, Math.min(255, rgba[0] & 0xFF));
                 int g = Math.max(40, Math.min(255, rgba[1] & 0xFF));
                 int b = Math.max(40, Math.min(255, rgba[2] & 0xFF));
-                // Boost very dark ores (coal/obsidian/magnetite) slightly so ESP stays readable underground
+                // 适度提亮极暗色矿石（煤矿/黑曜石/磁铁矿），使地下 ESP 透视轮廓保持清晰易读
                 if (r + g + b < 180) {
                     r = Math.min(255, r + 55);
                     g = Math.min(255, g + 55);
@@ -276,11 +276,11 @@ public final class GtnhOreSimulator {
     }
 
     /**
-     * Predicts the active GTNH ore vein at ore-chunk {@code (oreseedX, oreseedZ)}.
+     * 预测矿脉区块 {@code (oreseedX, oreseedZ)} 处实际生成的 GTNH 矿脉。
      *
-     * <p>When {@code world} is provided and the center ore chunk is loaded, checks whether attempt 0
-     * actually intersects stone/ore (mirroring GT5u's {@code NO_OVERLAP_AIR} retry loop up to
-     * {@code GTValues.oreveinMaxPlacementAttempts}). When unloaded, returns attempt 0 directly.
+     * <p>当传入了 {@code world} 且中心矿脉区块已加载时，会检查第 0 次放置尝试是否确实与石头/矿石相交
+     * （镜像复现 GT5U 最多 {@code GTValues.oreveinMaxPlacementAttempts} 次的 {@code NO_OVERLAP_AIR} 重试循环）；
+     * 区块未加载时直接返回第 0 次尝试结果。
      */
     public static VeinRoll predictVeinAtOreChunk(long worldSeed, int dimId, String dimName,
                                                  int oreseedX, int oreseedZ, World world) {
@@ -314,8 +314,8 @@ public final class GtnhOreSimulator {
     }
 
     /**
-     * Checks whether a vein placement overlaps at least one valid stone/ore voxel in chunk (cx, cz),
-     * mirroring GT5u's dryRun check in {@code WorldgenGTOreLayer.executeWorldgenChunkified}.
+     * 检查某次矿脉放置尝试在区块 (cx, cz) 内是否至少与一个合法石头/矿石体素相交，
+     * 镜像复现 GT5U {@code WorldgenGTOreLayer.executeWorldgenChunkified} 中的 dryRun 预检逻辑。
      */
     private static boolean hasStoneOverlapInChunk(World world, VeinRoll roll, int cx, int cz) {
         int chunkBlockX = cx * 16;
@@ -334,7 +334,7 @@ public final class GtnhOreSimulator {
             }
             return stoneCount >= 5;
         }
-        // Fast check across vein height band in center chunk
+        // 在中心区块的矿脉高度带内执行快速抽样检查
         int sampleX = (lx0 + lx1) >> 1;
         int sampleZ = (lz0 + lz1) >> 1;
         for (int dy = -1; dy <= 7; dy++) {
@@ -343,7 +343,7 @@ public final class GtnhOreSimulator {
                 return true;
             }
         }
-        // Fallback scan of actual predicted positions in this chunk
+        // 回退扫描该区块内的实际预测矿石坐标
         List<PredictedOre> check = new ArrayList<>();
         GtnhOreSimMath.simulateVeinInChunk(roll, cx, cz, check);
         for (int i = 0, n = check.size(); i < n; i++) {
@@ -372,10 +372,10 @@ public final class GtnhOreSimulator {
     }
 
     /**
-     * Simulates every GTNH ore vein block intersecting chunk {@code (chunkX, chunkZ)}.
+     * 模拟与区块 {@code (chunkX, chunkZ)} 相交的所有 GTNH 矿脉矿石方块。
      *
-     * <p>Note: GT5u populates blocks in {@code [chunkX*16 + 2 .. chunkX*16 + 17]}, matching
-     * {@code WorldGenContainer.run()}'s 5x5 ore-chunk neighborhood scan.
+     * <p>注意：GT5U 在 {@code [chunkX*16 + 2 .. chunkX*16 + 17]} 偏移范围内填充方块，
+     * 与 {@code WorldGenContainer.run()} 的 5x5 矿脉区块邻域扫描完全一致。
      */
     public static List<PredictedOre> simulateChunk(long worldSeed, int dimId, String dimName,
                                                    int chunkX, int chunkZ, World world,
@@ -409,7 +409,7 @@ public final class GtnhOreSimulator {
                         || b == Blocks.lava || b == Blocks.flowing_lava || b == Blocks.bedrock) {
                     continue;
                 }
-                // If already exposed to air/cave, verify whether it is actually an ore!
+                // 若该位置已暴露在空气/洞穴旁，则实体验证其是否确实生成为了矿石！
                 if (isExposedToAir(world, po.x, po.y, po.z) && !isActualGtOre(world, po.x, po.y, po.z)) {
                     if (tracker != null) {
                         tracker.markResolved(dimId, po.x, po.y, po.z);
@@ -447,8 +447,8 @@ public final class GtnhOreSimulator {
     }
 
     /**
-     * Scans ore chunks around {@code (playerX, playerZ)} within {@code radiusChunks} and returns
-     * the nearest matching GTNH ore veins sorted by 2D distance.
+     * 扫描 {@code (playerX, playerZ)} 周围 {@code radiusChunks} 区块半径内的矿脉区块，
+     * 并按二维平面距离升序返回最近的匹配 GTNH 矿脉。
      */
     public static List<VeinSearchResult> findNearestVeins(long worldSeed, int dimId, String dimName,
                                                           double playerX, double playerZ,
@@ -486,7 +486,7 @@ public final class GtnhOreSimulator {
     }
 
     /**
-     * Exact client-side predictor matching {@code gregtech.common.UndergroundOil.getPristineAmount(World, int, int)}.
+     * 与 {@code gregtech.common.UndergroundOil.getPristineAmount(World, int, int)} 逐位一致的纯客户端地下油气储量预测器。
      */
     public static PredictedOilField predictOilAtChunk(long worldSeed, int dimId, int chunkX, int chunkZ,
                                                       double playerX, double playerZ) {
@@ -529,11 +529,10 @@ public final class GtnhOreSimulator {
     }
 
     /**
-     * Scans surrounding 8x8-chunk Underground Oil/Gas regions and returns the richest chunk
-     * of each matching oil/gas field sorted by distance.
+     * 扫描周围 8x8 区块地下油气区域，并按距离排序返回每个匹配油气田储量最丰富的峰值区块。
      *
-     * <p>Evaluates each 8x8 region in a single sequential 64-step RNG pass via
-     * {@link GtnhOreSimMath#findRichestOilChunkInRegion(PureXstr, int)} (64x faster and bit-exact).</p>
+     * <p>通过 {@link GtnhOreSimMath#findRichestOilChunkInRegion(PureXstr, int)} 在单次顺序 64 步随机数推演中
+     * 评估整个 8x8 区域（速度提升 64 倍且逐位精确一致）。</p>
      */
     public static List<PredictedOilField> findNearestOilFields(long worldSeed, int dimId,
                                                                double playerX, double playerZ,

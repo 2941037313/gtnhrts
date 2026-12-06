@@ -21,19 +21,18 @@ import java.lang.reflect.Method;
 import java.util.Map;
 
 /**
- * 100% legit Survival execution step for GTNH Chisel 2 carving ({@link com.gtnhrts.recipe.RecipeStep.Kind#CHISEL}).
+ * GTNH 凿子 Chisel 2 雕刻配方（{@link com.gtnhrts.recipe.RecipeStep.Kind#CHISEL}）的 100% 合法生存执行步骤。
  *
- * <p>Holds the player's Chisel tool in the hotbar, right-clicks to open {@code ContainerChisel},
- * loads the source block stack into {@code SlotChiselInput} via {@link GuiClickDriver}, scrolls rows via
- * {@link ScrollPolicy}, clicks the matching {@code SlotChiselSelection} variation (converting the whole stack
- * in one click), places the carved stack into player inventory, and closes the GUI cleanly.</p>
+ * <p>在快捷栏手持玩家的凿子工具，右键打开 {@code ContainerChisel}，通过 {@link GuiClickDriver}
+ * 将原方块整组放入输入槽 {@code SlotChiselInput}，利用 {@link ScrollPolicy} 滚动行偏移，
+ * 点击匹配的变体槽 {@code SlotChiselSelection}（单击即可转换整组方块），将雕好的方块放回背包并干净地关闭 GUI。</p>
  */
 public final class ChiselCraftAction implements IExecutionStep {
 
     /**
-     * Pure-Java headless-testable Chisel 2 row-scroll calculator.
-     * Chisel 2 displays {@value #VISIBLE_ROWS} rows of {@value #COLUMNS} slots (60 slots total) and indexes
-     * {@code MessageScrollUpdate} by <b>row</b> rather than slot index.
+     * 可无头测试的纯 Java Chisel 2 行滚动计算器。
+     * Chisel 2 界面展示 {@value #VISIBLE_ROWS} 行 x {@value #COLUMNS} 列（共 60 个可见槽位），
+     * 且 {@code MessageScrollUpdate} 按<b>行号</b>而非槽位索引进行寻址。
      */
     public static final class ScrollPolicy {
         public static final int COLUMNS = 10;
@@ -201,7 +200,7 @@ public final class ChiselCraftAction implements IExecutionStep {
                         phase = Phase.WAIT_VARIATIONS;
                         return Status.RUNNING;
                     }
-                    // Eject unrelated block in chisel input slot back to player inventory via GuiClickDriver
+                    // 通过 GuiClickDriver 将凿子输入槽内残留的无关方块退回玩家背包
                     clicker.enqueueShiftClick(c, inputSlotIdx);
                     clicker.tick(mc);
                     return Status.RUNNING;
@@ -217,8 +216,8 @@ public final class ChiselCraftAction implements IExecutionStep {
                 ItemStack srcStack = srcSlot.getStack();
                 int want = Math.min(remaining, Math.min(srcStack.stackSize, srcStack.getMaxStackSize()));
 
-                // Guard split-stack free slot: if srcSlot stays occupied (srcStack.stackSize > want), verify
-                // the player has an empty or mergeable slot for the carved output BEFORE splitting!
+                // 拆分堆叠前校验空闲槽位：若拆分后源槽位仍被占用（srcStack.stackSize > want），
+                // 必须在拆分前确认玩家背包中留有空槽或可合并槽位来容纳雕刻产物！
                 if (srcStack.stackSize > want && !hasRoomForCarvedOutput(c, mc, targetKey, want)) {
                     failureReason = "No free inventory slot to split and store chiseled " + targetKey.displayName;
                     HeadlessContainerHelper.closeServerContainerSafely(mc);
@@ -274,7 +273,7 @@ public final class ChiselCraftAction implements IExecutionStep {
                 }
                 int selIdx = findMatchingVariationSlot(c, targetKey);
                 if (selIdx >= 0) {
-                    // Normal left-click on SlotChiselSelection converts the ENTIRE stack in SlotChiselInput onto cursor!
+                    // 普通左键点击 SlotChiselSelection 会把 SlotChiselInput 内的整组方块一次性转换到鼠标光标上！
                     clicker.enqueueLeftClick(c, selIdx);
                     clicker.tick(mc);
                     ticksInPhase = 0;
@@ -520,7 +519,7 @@ public final class ChiselCraftAction implements IExecutionStep {
             if (s.getSlotIndex() == mc.thePlayer.inventory.currentItem) continue;
             if (s.getHasStack() && ItemKeyAdapter.stackMatches(s.getStack(), key)) {
                 if (s.getStack().stackSize <= remaining) {
-                    return i; // Prefer stack <= remaining so picking it up frees its own slot!
+                    return i; // 优先挑选数量 <= remaining 的物品栈，这样整格拿起后能顺便腾出它原本占用的槽位！
                 }
                 if (fallbackIdx < 0) fallbackIdx = i;
             }
@@ -550,7 +549,7 @@ public final class ChiselCraftAction implements IExecutionStep {
         for (int i = 0; i < c.inventorySlots.size(); i++) {
             Slot s = (Slot) c.inventorySlots.get(i);
             if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
-            // Never click the locked held chisel hotbar slot
+            // 绝不点击当前手持凿子所在的锁定快捷栏槽位
             if (s.getSlotIndex() == mc.thePlayer.inventory.currentItem) continue;
             if (!s.isItemValid(cursor)) continue;
             ItemStack existing = s.getStack();

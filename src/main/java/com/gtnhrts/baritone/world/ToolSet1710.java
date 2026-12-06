@@ -11,9 +11,9 @@ import net.minecraft.world.World;
 import net.minecraftforge.common.ForgeHooks;
 
 /**
- * GTNH-aware 1.7.10 tool selector.
- * Uses coordinate-aware block hardness & ForgeHooks.canHarvestBlock so GregTech TileEntity ores
- * and GregTech / Tinkers' Construct tools (which do not extend vanilla ItemTool) are evaluated accurately.
+ * 适配 GTNH 的 1.7.10 工具选择器。
+ * 使用感知坐标的方块硬度与 ForgeHooks.canHarvestBlock，从而准确评估格雷科技 TileEntity 矿石
+ * 以及未继承原版 ItemTool 的格雷科技 / 匠魂工具。
  */
 public final class ToolSet1710 {
     private ToolSet1710() {}
@@ -87,8 +87,8 @@ public final class ToolSet1710 {
     }
 
     /**
-     * Thread-safe break-time estimator safe to invoke from {@code gtnhrts-pathfinder} background A* threads:
-     * NEVER mutates {@code player.inventory.currentItem} or fires client-thread-only Forge events!
+     * 可安全在 {@code gtnhrts-pathfinder} 后台 A* 线程中调用的线程安全挖掘耗时估算器：
+     * 绝不修改 {@code player.inventory.currentItem}，也绝不触发仅限客户端主线程的 Forge 事件！
      */
     public static double estimateBreakTicks(EntityPlayerSP player, World world, int x, int y, int z) {
         if (player == null || player.inventory == null || world == null) return 1_000_000.0;
@@ -221,7 +221,7 @@ public final class ToolSet1710 {
         if (stack == null || stack.getItem() == null) {
             return false;
         }
-        // 1. Tinkers' Construct / IguanaTweaks tools (InfiTool NBT: Broken, Damage, TotalDurability)
+        // 1. 匠魂 / IguanaTweaks 工具（读取 InfiTool NBT：Broken、Damage、TotalDurability）
         if (stack.hasTagCompound() && stack.getTagCompound().hasKey("InfiTool")) {
             net.minecraft.nbt.NBTTagCompound infi = stack.getTagCompound().getCompoundTag("InfiTool");
             if (infi.getBoolean("Broken")) {
@@ -234,9 +234,9 @@ public final class ToolSet1710 {
             }
             return false;
         }
-        // 2. GregTech 5u MetaGeneratedTool NBT durability (GT.ToolStats: Damage / MaxDamage)
-        // Bug #10: GT5u scales Damage/MaxDamage by ~100 per container craft (50-400 per craft!),
-        // so comparing raw remaining <= 5 allowed 50-durability tools to shatter mid-craft!
+        // 2. GregTech 5u MetaGeneratedTool 的 NBT 耐久度（GT.ToolStats：Damage / MaxDamage）
+        // Bug #10：GT5u 每次容器合成会扣除约 100 点放大后的 Damage/MaxDamage（单次合成消耗 50–400 点！），
+        // 因此原先按原始剩余值 <= 5 判定会导致仅剩 50 点内部耐久的工具在合成中途碎裂！
         if (stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")) {
             net.minecraft.nbt.NBTTagCompound stats = stack.getTagCompound().getCompoundTag("GT.ToolStats");
             long maxDmg = stats.getLong("MaxDamage");
@@ -253,7 +253,7 @@ public final class ToolSet1710 {
             return false;
         }
         int max = stack.getMaxDamage();
-        // In GTNH (IguanaTweaks), disabled vanilla pickaxes/tools have maxDamage == 1 -> treat as unusable!
+        // 在 GTNH（IguanaTweaks）中，被禁用的原版镐/工具其 maxDamage == 1，应直接视为不可用！
         if (max <= 1) {
             return stack.getItem() instanceof net.minecraft.item.ItemTool;
         }
@@ -261,7 +261,7 @@ public final class ToolSet1710 {
         return remaining <= RtsConfig.toolMinDurability;
     }
 
-    /** Pure-Java headless-testable GT5u durability guard (zero Minecraft class references, Bug #10). */
+    /** 纯 Java 无头可测试的 GT5u 工具耐久保护逻辑（零 Minecraft 类引用，Bug #10）。 */
     public static final class DurabilityPolicy {
         private DurabilityPolicy() {}
 
@@ -280,7 +280,7 @@ public final class ToolSet1710 {
         return DurabilityPolicy.isGtToolDurabilityLow(dmg, maxDmg, damagePerCraft, minCrafts);
     }
 
-    /** Estimates how many safe crafting-grid uses remain on {@code stack} before reaching near-breaking threshold. */
+    /** 估算 {@code stack} 在触及濒临损坏阈值之前，还能在合成格中安全使用的剩余次数。 */
     public static int estimateSafeCraftUses(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return 64;
         if (isBrokenOrNearBreaking(stack)) return 0;
@@ -325,7 +325,7 @@ public final class ToolSet1710 {
         if (hardness < 0.0F) return 0.0F;
         if (hardness == 0.0F) return 1.0F;
 
-        // Forge 1.7.10 getBreakSpeed invokes Item.getDigSpeed(stack, block, meta) + Efficiency + Haste + IguanaTweaks!
+        // Forge 1.7.10 的 getBreakSpeed 会完整计入 Item.getDigSpeed(stack, block, meta)、效率附魔、急迫效果及 IguanaTweaks 修正！
         float speed;
         try {
             speed = player.getBreakSpeed(block, false, meta, x, y, z);

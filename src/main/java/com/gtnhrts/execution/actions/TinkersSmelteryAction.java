@@ -28,29 +28,26 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Legit Survival execution step for Tinkers' Construct Smeltery, Alloying, Casting Table, and Casting Basin:
+ * 匠魂（Tinkers' Construct）冶炼炉熔化、炉内合金、浇筑台与浇筑盆的合法生存执行步骤：
  * <ul>
- *   <li>{@link RecipeStep.Kind#TIC_SMELTERY_MELT}: Walks to Smeltery Controller, opens {@code SmelteryContainer},
- *       loads solid items (1 per empty slot, chunked in waves if larger than smeltery capacity), closes GUI, and waits
- *       until melted into the Smeltery tank.</li>
- *   <li>{@link RecipeStep.Kind#TIC_SMELTERY_ALLOY}: Verifies/monitors TConstruct's automatic in-tank alloying until
- *       the alloy liquid reaches the planned volume.</li>
- *   <li>{@link RecipeStep.Kind#TIC_CASTING_TABLE} &amp; {@link RecipeStep.Kind#TIC_CASTING_BASIN}:
- *       Selects the exact molten fluid to index 0 via native {@code SmelteryPacket}, equips &amp; right-clicks any required
- *       cast/template onto the Casting Table/Basin, right-clicks the Seared Faucet to pour, waits for cooling
- *       (handling both normal slot-1 outputs AND {@code IPattern} Metal Casts that TConstruct moves to slot 0!),
- *       extracts the finished product, and retrieves reusable Metal Casts when done.</li>
+ *   <li>{@link RecipeStep.Kind#TIC_SMELTERY_MELT}：走向冶炼炉控制器，打开 {@code SmelteryContainer}，
+ *       装入固体金属原料（每个空槽放 1 个，超出冶炼炉总格数时自动分波次装填），关闭 GUI 并等待金属熔入炉缸。</li>
+ *   <li>{@link RecipeStep.Kind#TIC_SMELTERY_ALLOY}：监控并核验匠魂炉缸内的自动合金混合过程，直至目标合金液体达到计划容量。</li>
+ *   <li>{@link RecipeStep.Kind#TIC_CASTING_TABLE} 与 {@link RecipeStep.Kind#TIC_CASTING_BASIN}：
+ *       通过原生 {@code SmelteryPacket} 将目标熔融金属切换至底部 0 号流体位，手持所需铸模/样件右键放上浇筑台/盆，
+ *       右键焦黑浇注口（Seared Faucet）放液浇筑，等待冷却成型（同时兼容常规 1 号槽产物与匠魂移入 0 号槽的 {@code IPattern} 金属铸模！），
+ *       取出成品并在全部批次结束后收回可复用的金属铸模。</li>
  * </ul>
  */
 public final class TinkersSmelteryAction implements IExecutionStep {
     private enum Phase {
-        // Melt phases
+        // 冶炼炉熔化阶段
         MELT_OPEN,
         MELT_LOAD,
         MELT_WAIT,
-        // Alloy phase
+        // 炉内合金阶段
         ALLOY_WAIT,
-        // Casting phases
+        // 浇筑台 / 浇筑盆冷却成型阶段
         CAST_CHECK_FLUID,
         CAST_OPEN_SMELTERY_SELECT,
         CAST_WAIT_FLUID_REORDER,
@@ -84,7 +81,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private BlockPos3 currentWalkTarget = null;
     private String failureReason = "";
 
-    // Melt tracking (supports batching multiple different TIC_SMELTERY_MELT stages into one Smeltery visit!)
+    // 熔化进度追踪（支持一次打开冶炼炉同时混装多道不同的 TIC_SMELTERY_MELT 工序！）
     public static final class MeltLoadSpec {
         public final ProductionPlan.PlannedStage stage;
         public final int alreadyLoaded;
@@ -113,7 +110,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private final List<Integer> waveSmelterySlots = new ArrayList<>();
     private int noFuelTicks = 0;
 
-    // Casting tracking
+    // 浇筑进度追踪
     private final String castFluidName;
     private final int castFluidPerBatch;
     private final IngredientSpec castSpec;
@@ -128,10 +125,9 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     }
 
     /**
-     * Creates an async {@code LOAD_WAVE_ONLY} Smeltery loader that opens the Smeltery ONCE, loads items from
-     * one or more {@link RecipeStep.Kind#TIC_SMELTERY_MELT} stages into separate empty Smeltery slots simultaneously,
-     * closes the GUI, and returns {@link Status#DONE} immediately so all items melt in parallel while the player
-     * continues crafting elsewhere!
+     * 创建异步 {@code LOAD_WAVE_ONLY} 冶炼炉装料器：只需打开一次冶炼炉，即可将一道或多道
+     * {@link RecipeStep.Kind#TIC_SMELTERY_MELT} 工序的原料同时装入各自的空闲炉格，
+     * 随即关窗并立即返回 {@link Status#DONE}，让所有金属在炉内并行熔化、玩家转身继续去干别的活！
      */
     public static TinkersSmelteryAction createParallelMeltLoader(ProductionPlan.PlannedStage primaryStage,
                                                                  List<MeltLoadSpec> specs) {
@@ -273,7 +269,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    // ======================== Smeltery Melting ========================
+    // ======================== 冶炼炉金属熔化 ========================
 
     private String checkResidualReactiveAlloyConflict(java.util.Collection<String> existingTankFluids) {
         if (existingTankFluids == null || existingTankFluids.isEmpty()) return null;
@@ -393,7 +389,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // Find all empty visible smeltery slots (hidden scrolled slots have yDisplayPosition < 0)
+        // 查找所有可见的空闲冶炼炉槽位（被滚动条隐藏的槽位 yDisplayPosition < 0）
         List<Slot> emptySmelterySlots = new ArrayList<>();
         for (Object obj : open.inventorySlots) {
             if (!(obj instanceof Slot)) continue;
@@ -404,7 +400,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
         }
         if (emptySmelterySlots.isEmpty()) {
-            // Fallback: check any non-player empty slot in case of custom GUI layout
+            // 兜底回退：若遇到自定义 GUI 布局，检查所有非玩家区域的空槽位
             for (Object obj : open.inventorySlots) {
                 if (!(obj instanceof Slot)) continue;
                 Slot s = (Slot) obj;
@@ -414,7 +410,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
         }
 
-        // Parallel async multi-item batch loading mode: tick-paced (1 move per tick) so C0E clicks never flood server!
+        // 并行异步多物品批量装炉模式：按 tick 节拍限流（每 tick 移动 1 格），严防 C0E 点击包刷爆服务端！
         if (loadWaveOnly && batchMeltSpecs != null && !batchMeltSpecs.isEmpty()) {
             if (!emptySmelterySlots.isEmpty()) {
                 Slot dst = emptySmelterySlots.get(0);
@@ -441,7 +437,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
             com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
             if (batchLoadedAny <= 0 && emptySmelterySlots.isEmpty()) {
-                // Smeltery currently full; ProductionJob will retry once existing items melt
+                // 冶炼炉当前已塞满；待现有物品熔化腾出格子后由 ProductionJob 自动重试
                 return Status.DONE;
             }
             if (batchLoadedAny <= 0) {
@@ -474,7 +470,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         }
 
         if (emptySmelterySlots.isEmpty()) {
-            // If smeltery is completely full AND has no fuel / isn't heating, fail immediately instead of looping forever!
+            // 若冶炼炉已彻底塞满且既无岩浆燃料又未在加热，立即报错退出，绝不陷入死循环干等！
             if (waveItems <= 0) {
                 TileEntity smTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
                 if (smTe != null && !TinkersRecipeBridge.isSmelteryActive(smTe)
@@ -484,7 +480,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                     return Status.FAILED;
                 }
             }
-            // Smeltery is currently full of melting items — close GUI cleanly and wait for slots to free up
+            // 冶炼炉当前装满了正在熔化的物品——干净地关闭 GUI，在后台等待炉格空出
             if (waveItems > 0) {
                 GtnhRtsMod.LOG.info("[SmelteryMelt] Loaded {}x {} into Smeltery@{} (total {}/{})",
                         waveItems, inputSpec.label, smelteryPos, itemsLoadedTotal, stage.batches);
@@ -512,7 +508,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             failureReason = "Missing meltable item in inventory: " + inputSpec.label;
             return Status.FAILED;
         }
-        // Tick-paced single-item load (GuiClickDriver executes clicks across ticks, cursor stays clean before closeScreen)
+        // 按 tick 节拍逐件装炉（GuiClickDriver 跨 tick 执行点击，确保调用 closeScreen 前鼠标光标干净无残留）
         clicker.enqueueMoveExact(open, src, dst, 1);
         waveItems++;
         itemsLoadedTotal++;
@@ -529,7 +525,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         }
 
         if (waveItems <= 0) {
-            // Was waiting for pre-existing smeltery slots to free up
+            // 此前正等待冶炼炉内原有的旧物品熔化腾出槽位
             if (waitTicks >= 40) {
                 phase = Phase.MELT_OPEN;
             }
@@ -544,7 +540,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         boolean hasUnmelted = TinkersRecipeBridge.hasSmelteryUnmeltedItems(te);
         boolean liquidChanged = (curFluid != fluidBeforeWave) || (curTotal != totalLiquidBeforeWave);
 
-        // Done when target fluid rose by expected mB, OR all loaded items finished melting (handles instant alloying like Al+Cu->AlBrass!)
+        // 当目标流体增量达到预期 mB 数，或本波装入的所有物品均已熔化完毕时即告完成（完美兼容 铝+铜->铝黄铜 等瞬时合金反应！）
         if (waitTicks >= 15 && (fluidReached || (!hasUnmelted && liquidChanged))) {
             GtnhRtsMod.LOG.info("[SmelteryMelt] Wave melted ({}x -> {} mB {}, totalLiquid={} mB) [{}/{}]",
                     waveItems, curFluid, castFluidName, curTotal, itemsLoadedTotal, stage.batches);
@@ -555,7 +551,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // Bug #87: Track per-tick liquid growth plus live fuelAmount so mid-wave lava exhaustion fails fast & cleanly!
+        // Bug #87：逐 tick 追踪液体增长与实时岩浆燃料量 fuelAmount，一旦波次中途燃料耗尽立即快速报错！
         if (curTotal > lastObservedTotalLiquid) {
             lastObservedTotalLiquid = curTotal;
             noFuelTicks = 0;
@@ -579,7 +575,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    // ======================== Smeltery Alloying ========================
+    // ======================== 冶炼炉合金混合 ========================
 
     private Status tickAlloyWait(Minecraft mc) {
         waitTicks++;
@@ -602,7 +598,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    // ======================== Casting Table / Basin ========================
+    // ======================== 浇筑台 / 浇筑盆浇筑 ========================
 
     private Status tickCastCheckFluid(Minecraft mc) {
         if (smelteryPos == null || castingPos == null || faucetPos == null || castFluidName == null) {
@@ -682,7 +678,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
         if (waitTicks == 15) {
-            // Resend once in case first packet raced container open
+            // 补发一次选液包，以防首个包与容器打开事件发生竞态
             Fluid f = FluidRegistry.getFluid(castFluidName);
             if (f != null) {
                 int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
@@ -719,7 +715,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         }
         FluidStack curLiq = TinkersRecipeBridge.getCastingLiquid(te);
         if (curLiq != null && curLiq.amount > 0) {
-            // Wait for any in-progress pour/cool to finish first
+            // 若台面上已有正在注入或冷却中的金属液，先等待其冷却完成
             waitTicks++;
             if (waitTicks > 400) {
                 failureReason = "Casting block @" + castingPos + " stuck with fluid " + curLiq.getFluid().getName();
@@ -732,7 +728,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         ItemStack slot0 = inv.getStackInSlot(0);
         ItemStack slot1 = inv.getStackInSlot(1);
 
-        // 1. Always clear any stale finished output in slot 1 first
+        // 1. 始终优先取走 1 号槽内残留的已成型旧产物
         if (slot1 != null) {
             if (rightClickWorldBlock(mc, castingPos)) {
                 clickCooldown = 5;
@@ -740,7 +736,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // 2. No-cast recipe (e.g. Casting Basin Metal Block): slot 0 must be empty
+        // 2. 无铸模配方（如浇筑盆浇筑金属块）：0 号槽必须保持为空
         if (castSpec == null) {
             if (slot0 != null) {
                 if (rightClickWorldBlock(mc, castingPos)) {
@@ -755,7 +751,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // 3. Cast/template required: check if already on table
+        // 3. 需要铸模/样件的配方：检查目标铸模是否已经放在浇筑台上
         if (slot0 != null && matchesSpec(slot0, castSpec)) {
             resetWalk();
             waitTicks = 0;
@@ -764,7 +760,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // 4. Remove mismatched item from slot 0
+        // 4. 取下 0 号槽上不匹配的错误物品/旧铸模
         if (slot0 != null) {
             if (rightClickWorldBlock(mc, castingPos)) {
                 clickCooldown = 5;
@@ -772,7 +768,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // 5. Equip required cast/template into player's hotbar and right-click onto Casting Table/Basin
+        // 5. 将所需铸模/样件换至玩家快捷栏，并右键放置到浇筑台/浇筑盆上
         if (!equipItemMatching(mc, castSpec)) {
             waitTicks++;
             if (waitTicks > 20) {
@@ -793,7 +789,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     }
 
     private Status tickCastPourFaucet(Minecraft mc) {
-        // Double-check bottom fluid right before pouring
+        // 右键打开浇注口放液前，再次核对冶炼炉最底层流体是否为目标金属
         TileEntity smelteryTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
         String bottom = TinkersRecipeBridge.getSmelteryBottomFluidName(smelteryTe);
         if (!castFluidName.equalsIgnoreCase(bottom)) {
@@ -840,11 +836,11 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             sawLiquidInTable = true;
         }
 
-        // CRITICAL TConstruct CastingBlockLogic.castLiquid() behavior (verified via bytecode):
-        // - Normal casted outputs (metal tool parts, Ender Pearls, ingots, blocks) appear in slot 1.
-        // - Newly cast IPattern Metal Casts (e.g., Pickaxe Head Cast, Pan Cast) are ALWAYS moved into slot 0!
-        //   When consumeCast==false (GTNH 2.9.0 Brass Casts!), TConstruct ALSO swaps the old template (e.g. Stone Head)
-        //   into slot 1, so slot 0 == new Metal Cast AND slot 1 == old Stone template!
+        // 匠魂 CastingBlockLogic.castLiquid() 的关键底层行为（已通过字节码核实）：
+        // - 常规浇筑成品（金属工具部件、末影珍珠、金属锭、金属块）生成在 1 号槽。
+        // - 新浇筑出的 IPattern 金属铸模（如镐头铸模、煎锅铸模）始终会被匠魂移入 0 号槽！
+        //   且当 consumeCast==false（如 GTNH 2.9.0 制作黄铜铸模！）时，匠魂还会把旧样件（如石镐头）
+        //   交换到 1 号槽，即最终 0 号槽 == 新金属铸模，1 号槽 == 旧石头样件！
         boolean outInSlot1 = slot1 != null && matchesExpectedOutput(slot1);
         boolean outInSlot0 = slot0 != null && matchesExpectedOutput(slot0)
                 && (castSpec == null || !matchesSpec(slot0, castSpec));
@@ -858,7 +854,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // Only retry clicking the faucet if liquid NEVER entered the table (don't retry after Smeltery already drained!)
+        // 仅当金属液根本未流入浇筑台时才重试点击水龙头（一旦冶炼炉液体已被放出绝不重复点击！）
         if (!sawLiquidInTable && waitTicks > 25 && (curLiq == null || curLiq.amount <= 0)
                 && !faucetPouring && !outInSlot1 && !outInSlot0) {
             retryCount++;
@@ -903,7 +899,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // For IPattern casts when consumeCast==false: click 1 pops old template from slot 1, click 2 pops new Metal Cast from slot 0!
+        // 对于 consumeCast==false 的 IPattern 铸模制作：第 1 下右键弹出 1 号槽的旧样件，第 2 下右键弹出 0 号槽的新金属铸模！
         if (rightClickWorldBlock(mc, castingPos)) {
             clickCooldown = 5;
             retryCount++;
@@ -917,7 +913,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     private Status tickCastSettlePickup(Minecraft mc) {
         waitTicks++;
-        // Wait for AbilityHelper.spawnItemAtPlayer's EntityItem to enter player.inventory cleanly
+        // 等待 AbilityHelper.spawnItemAtPlayer 生成的掉落物实体干净地飞入 player.inventory
         int nowCount = countOutputInInventory(mc);
         if (nowCount > invOutputCountBeforeExtract || waitTicks >= 12) {
             batchesDone++;
@@ -960,7 +956,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             clickCooldown = 5;
             retryCount++;
             if (retryCount > 8) {
-                return Status.DONE; // Non-fatal if cast stays on table
+                return Status.DONE; // 即便铸模留在浇筑台上未能取回也视为非致命情况
             }
         }
         return Status.RUNNING;
@@ -974,7 +970,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    // ======================== Navigation & Legit Inventory Helpers ========================
+    // ======================== 寻路导航与合法背包辅助方法 ========================
 
     private void resetWalk() {
         walkGoalActive = false;
@@ -1031,19 +1027,19 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     }
 
     /**
-     * Legitimately puts an item matching {@code spec} into the player's active hotbar slot,
-     * using vanilla {@code MODE_HOTBAR_SWAP} windowClick on {@code inventoryContainer} if the item is in the backpack.
+     * 合法地将匹配 {@code spec} 的物品放入玩家当前选中的快捷栏槽位；
+     * 若物品位于主背包中，则在 {@code inventoryContainer} 上调用原版 {@code MODE_HOTBAR_SWAP} 完成交换。
      */
     private boolean equipItemMatching(Minecraft mc, IngredientSpec spec) {
         ItemStack[] main = mc.thePlayer.inventory.mainInventory;
-        // 1. Already in hotbar (0..8)?
+        // 1. 已经在快捷栏（0..8）中了？
         for (int i = 0; i < 9; i++) {
             if (main[i] != null && matchesSpec(main[i], spec)) {
                 mc.thePlayer.inventory.currentItem = i;
                 return true;
             }
         }
-        // 2. In backpack (9..35)? Swap legitimately into an empty hotbar slot (or slot 8) via inventoryContainer!
+        // 2. 在主背包（9..35）中？通过 inventoryContainer 合法交换至空闲快捷栏槽位（或 8 号槽）！
         int targetHotbar = 8;
         for (int i = 0; i < 9; i++) {
             if (main[i] == null) {

@@ -22,17 +22,16 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Seamless dual-mode bridge between GTNH-RTS and MuoniumPlayer v2.7.1-gtnh.3.
+ * GTNH-RTS 与 MuoniumPlayer v2.7.1-gtnh.3 之间的无缝双模桥接层。
  *
  * <ul>
- *   <li><b>Without MuoniumPlayer</b>: {@link #isMuoniumIslandActive()} returns {@code false};
- *       {@link RtsDynamicIsland} renders an identical standalone Dynamic Island rotating 2 pages
- *       ({@code FPS/Ping/Clock <-> GTNH-RTS Queue/Build/AI}).</li>
- *   <li><b>With MuoniumPlayer installed</b>: {@code MixinMuoniumIslandAmbientStatus} hooks
- *       MuoniumPlayer's {@code IslandAmbientStatus.capture(long)} without modifying MuoniumPlayer's JAR,
- *       suppressing GTNH-RTS's standalone island so ONLY MuoniumPlayer's single Skija Dynamic Island
- *       renders and rotates 3 pages seamlessly:
- *       {@code FPS/Ping/Clock -> Now Playing Music -> GTNH-RTS Queue/Build/AI}.</li>
+ *   <li><b>未安装 MuoniumPlayer 时</b>：{@link #isMuoniumIslandActive()} 返回 {@code false}；
+ *       由 {@link RtsDynamicIsland} 渲染外观一致的独立灵动岛，轮播 2 个页面
+ *       （{@code FPS/Ping/时钟 <-> GTNH-RTS 队列/建造/AI}）。</li>
+ *   <li><b>已安装 MuoniumPlayer 时</b>：{@code MixinMuoniumIslandAmbientStatus} 在不修改 MuoniumPlayer JAR 的前提下
+ *       挂钩 {@code IslandAmbientStatus.capture(long)}，并自动隐藏 GTNH-RTS 的独立灵动岛，
+ *       仅由 MuoniumPlayer 自身的单个 Skija 灵动岛无缝轮播 3 个页面：
+ *       {@code FPS/Ping/时钟 -> 正在播放音乐 -> GTNH-RTS 队列/建造/AI}。</li>
  * </ul>
  */
 public final class MuoniumIslandBridge {
@@ -43,7 +42,7 @@ public final class MuoniumIslandBridge {
         RTS_QUEUE
     }
 
-    /** Logical carousel slot kinds resolved by {@link #resolveSlotOrder}. */
+    /** 由 {@link #resolveSlotOrder} 解析出的逻辑轮播槽位类型。 */
     public enum SlotKind {
         TASK,
         NOW_PLAYING,
@@ -56,11 +55,11 @@ public final class MuoniumIslandBridge {
 
     private static volatile Boolean muoniumLoadedCache;
     private static volatile boolean mixinObserved;
-    private static volatile RotationPage lockedPage; // null = auto-rotate
+    private static volatile RotationPage lockedPage; // null 表示自动轮播
     private static volatile String lastPublishedTone = "info";
     private static volatile long lastPublishedAtMs = 0L;
 
-    // Cached reflection handles into MuoniumPlayer (only initialized when MuoniumPlayer is loaded)
+    // 指向 MuoniumPlayer 的缓存反射句柄（仅在加载了 MuoniumPlayer 时初始化）
     private static volatile boolean reflectionInit;
     private static Method mDescribeNowPlaying;
     private static Method mCaptureStatus;
@@ -100,7 +99,7 @@ public final class MuoniumIslandBridge {
         return loaded;
     }
 
-    /** True when MuoniumPlayer owns the single shared Dynamic Island on screen. */
+    /** 当屏幕上的唯一共享灵动岛归 MuoniumPlayer 接管时返回 true。 */
     public static boolean isMuoniumIslandActive() {
         return isMuoniumLoaded() && mixinObserved;
     }
@@ -127,9 +126,9 @@ public final class MuoniumIslandBridge {
     }
 
     /**
-     * Resolves active Dynamic Island slot order:
-     * while any RTS task is running or paused, keeps {@link SlotKind#TASK} pinned first/continuously
-     * instead of hiding task progress behind FPS/Clock 50% of the time!
+     * 解析当前生效的灵动岛槽位顺序：
+     * 只要有任意 RTS 任务正在运行或已暂停，就将 {@link SlotKind#TASK} 持续置顶固定显示，
+     * 避免任务进度有一半时间被隐藏在 FPS/时钟页面后面！
      */
     public static List<SlotKind> resolveSlotOrder(boolean taskRunningOrPaused, boolean musicAvailable) {
         return resolveSlotOrder(taskRunningOrPaused, musicAvailable, RtsConfig.uiIslandRotate);
@@ -150,7 +149,7 @@ public final class MuoniumIslandBridge {
         return Arrays.asList(SlotKind.STATUS, SlotKind.TASK);
     }
 
-    /** Headless-safe check for whether an RTS job/task is currently running or paused/suspended. */
+    /** 无头安全的判定方法：检查当前是否有 RTS 作业/任务正在运行或处于暂停挂起状态。 */
     public static boolean isTaskRunningOrPaused() {
         try {
             TaskManager tm = TaskManager.get();
@@ -189,8 +188,8 @@ public final class MuoniumIslandBridge {
     }
 
     /**
-     * Called at HEAD of {@code com.muoniumplayer.core.rendering.IslandAmbientStatus.capture(long)}
-     * by our optional late mixin {@code MixinMuoniumIslandAmbientStatus}.
+     * 由可选的后置 Mixin {@code MixinMuoniumIslandAmbientStatus} 在
+     * {@code com.muoniumplayer.core.rendering.IslandAmbientStatus.capture(long)} 头部（HEAD）调用。
      */
     public static void onMuoniumAmbientCapture(long now, CallbackInfoReturnable<Object> cir) {
         mixinObserved = true;
@@ -227,7 +226,7 @@ public final class MuoniumIslandBridge {
                         return;
                     }
                 }
-                // Fallback to status if track disappeared mid-frame
+                // 若曲目在帧中途消失，则回退至常规状态页
                 if (mCaptureStatus != null) {
                     Object snap = mCaptureStatus.invoke(null, now, moving);
                     if (snap != null && !isSnapshotEmpty(snap)) {
@@ -237,7 +236,7 @@ public final class MuoniumIslandBridge {
                 return;
             }
 
-            // RotationPage.RTS_QUEUE: inject live GTNH-RTS queue / build / AI telemetry into MuoniumPlayer's island
+            // RotationPage.RTS_QUEUE：将实时 GTNH-RTS 队列 / 建造 / AI 遥测信息注入 MuoniumPlayer 的灵动岛
             if (liveSummary.title == null || liveSummary.title.isEmpty()) {
                 return;
             }
@@ -246,7 +245,7 @@ public final class MuoniumIslandBridge {
                 cir.setReturnValue(snapshot);
             }
         } catch (Throwable ignored) {
-            // Never disrupt MuoniumPlayer if an internal signature changed
+            // 若内部方法签名变动则静默降级，绝不干扰 MuoniumPlayer 正常运行
         }
     }
 
@@ -260,7 +259,7 @@ public final class MuoniumIslandBridge {
         }
     }
 
-    /** Publishes a priority Dynamic Island toast (to MuoniumPlayer if linked, otherwise standalone). */
+    /** 发布高优先级灵动岛通知（若已联动则发往 MuoniumPlayer，否则发往独立灵动岛）。 */
     public static void publishNotice(String title, String value, String tone) {
         String safeTone = (tone != null && !tone.isEmpty()) ? tone : "info";
         lastPublishedTone = safeTone;
@@ -268,7 +267,7 @@ public final class MuoniumIslandBridge {
         try {
             RtsDynamicIsland.get().publishNotice(title, value, safeTone, 2400L);
         } catch (Throwable ignored) {
-            // Headless / dedicated-server safe (no LWJGL/GuiScreen on classpath)
+            // 兼容无头测试与专用服务端环境（类路径无 LWJGL/GuiScreen 时安全跳过）
         }
         if (!isMuoniumLoaded()) return;
         ensureMuoniumHandles();
@@ -288,7 +287,7 @@ public final class MuoniumIslandBridge {
         }
     }
 
-    /** Official MuoniumPlayer v2.7.1-gtnh.3 DynamicIslandStyle display name by persisted ID (0/2/6/7/8). */
+    /** 根据持久化 ID（0/2/6/7/8）获取 MuoniumPlayer v2.7.1-gtnh.3 官方灵动岛样式显示名称。 */
     public static String styleName(int styleId) {
         switch (styleId) {
             case 0: return RtsI18n.zhEn("经典胶囊", "Classic Pill");
@@ -300,7 +299,7 @@ public final class MuoniumIslandBridge {
         }
     }
 
-    /** Syncs island style ID (0/2/6/7/8) with both GTNH-RTS config and MuoniumPlayer HudConfig if loaded. */
+    /** 将灵动岛样式 ID（0/2/6/7/8）同步写入 GTNH-RTS 配置及已加载的 MuoniumPlayer HudConfig。 */
     public static void syncIslandStyle(int styleId) {
         RtsConfig.uiIslandStyle = styleId;
         RtsConfig.save();
@@ -315,40 +314,40 @@ public final class MuoniumIslandBridge {
         }
     }
 
-    /** Hides MuoniumPlayer's real Dynamic Island while LiquidCommanderScreen owns the surface. */
+    /** 在 LiquidCommanderScreen 接管界面期间隐藏 MuoniumPlayer 的原生灵动岛。 */
     public static void notifyPlayerSurfaceBegin() {
         if (!isMuoniumLoaded()) return;
         ensureMuoniumHandles();
         invokeStaticVoid(mIslandBeginTransition);
     }
 
-    /** Prepares MuoniumPlayer's real Dynamic Island to absorb LiquidCommanderScreen on close. */
+    /** 在 LiquidCommanderScreen 开始关闭时，通知 MuoniumPlayer 原生灵动岛准备吸收回弹过渡。 */
     public static void notifyPlayerPrepareAbsorb() {
         if (!isMuoniumLoaded()) return;
         ensureMuoniumHandles();
         invokeStaticVoid(mIslandPrepareAbsorb);
     }
 
-    /** Fires MuoniumPlayer's real Dynamic Island 260ms catch bounce when LiquidCommanderScreen finishes closing. */
+    /** 当 LiquidCommanderScreen 完成关闭落入胶囊时，触发 MuoniumPlayer 原生灵动岛 260ms 接住回弹动效。 */
     public static void notifyPlayerAbsorbImpact() {
         if (!isMuoniumLoaded()) return;
         ensureMuoniumHandles();
         invokeStaticVoid(mIslandAbsorbImpact);
     }
 
-    /** Restores MuoniumPlayer's real Dynamic Island immediately if an external screen interrupts close. */
+    /** 若外部界面中途打断关闭过渡，立即恢复显示 MuoniumPlayer 的原生灵动岛。 */
     public static void notifyPlayerSurfaceCancel() {
         if (!isMuoniumLoaded()) return;
         ensureMuoniumHandles();
         invokeStaticVoid(mIslandCancelTransition);
     }
 
-    /** Queries MuoniumPlayer's live Dynamic Island bounds converted into our UiScaleFrame CSS pixels, or null. */
+    /** 查询 MuoniumPlayer 当前灵动岛边界并换算为 UiScaleFrame CSS 像素坐标；不可用时返回 null。 */
     public static double[] getLiveIslandBounds() {
         return readMuoniumBounds(mIslandLiveBounds);
     }
 
-    /** Queries MuoniumPlayer's compact Dynamic Island bounds converted into our UiScaleFrame CSS pixels, or null. */
+    /** 查询 MuoniumPlayer 紧凑态灵动岛边界并换算为 UiScaleFrame CSS 像素坐标；不可用时返回 null。 */
     public static double[] getCompactIslandBounds() {
         return readMuoniumBounds(mIslandAnchorBounds);
     }
@@ -426,7 +425,7 @@ public final class MuoniumIslandBridge {
         }
     }
 
-    /** Structured live RTS status snapshot used by {@link RtsDynamicIsland} for mode-stable capsule sizing. */
+    /** 供 {@link RtsDynamicIsland} 实现模式稳定胶囊定宽的结构化实时 RTS 状态快照。 */
     public static final class RtsSummarySnapshot {
         public static final int MODE_IDLE = 0;
         public static final int MODE_CRAFTING = 1;
@@ -469,7 +468,7 @@ public final class MuoniumIslandBridge {
         }
     }
 
-    /** Builds the deterministic idle summary pair {@code [title, subtitle]} using live bound hotkeys. */
+    /** 使用当前绑定的快捷键构建确定性的空闲摘要二元组 {@code [title, subtitle]}。 */
     public static String[] buildIdleRtsSummary() {
         String readyTitle = RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready");
         try {
@@ -484,7 +483,7 @@ public final class MuoniumIslandBridge {
         }
     }
 
-    /** Captures live RTS status, operational mode, progress, and idle baseline in a single pass. */
+    /** 单趟采集实时 RTS 状态、运行模式、进度与空闲基线文案。 */
     public static RtsSummarySnapshot captureLiveRtsSummary() {
         String[] idle = buildIdleRtsSummary();
         try {
@@ -577,7 +576,7 @@ public final class MuoniumIslandBridge {
     }
 
     /**
-     * Builds the concise 2-part live status pair {@code [title, subtitle]} from real {@link RtsUiApi}.
+     * 从真实的 {@link RtsUiApi} 构建精炼的两段式实时状态文案 {@code [title, subtitle]}。
      */
     public static String[] buildLiveRtsSummary() {
         RtsSummarySnapshot snap = captureLiveRtsSummary();

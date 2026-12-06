@@ -3,8 +3,8 @@ package com.gtnhrts.baritone.pathing;
 import com.gtnhrts.baritone.api.BlockPos3;
 
 /**
- * Pure-Java (Minecraft-import-free) mobility classification &amp; high-speed steering math shared by
- * {@code GtnhMobilityInspector}, {@code PathExecutor}, and headless JUnit 5 tests.
+ * 纯 Java（无任何 Minecraft 导入）的机动性分类与高速转向数学工具类，由
+ * {@code GtnhMobilityInspector}、{@code PathExecutor} 以及无头 JUnit 5 测试共同复用。
  */
 public final class MobilityMath {
     public static final double BASE_WAYPOINT_ARRIVAL_RADIUS = 0.24;
@@ -36,8 +36,8 @@ public final class MobilityMath {
     private MobilityMath() {}
 
     /**
-     * Pure-Java OpenBlocks Elevator target scan from {@code elevY} vertically ({@code up ? +1 : -1}) up to 20 blocks:
-     * enforces {@code <= 4} intervening solid blocks and passable player headspace at {@code ty + 1} and {@code ty + 2}.
+     * 从 {@code elevY} 沿垂直方向（{@code up ? +1 : -1}）最多扫描 20 格的纯 Java OpenBlocks 电梯目标查找：
+     * 强制要求中间阻隔的实心方块数 {@code <= 4}，且目标上方 {@code ty + 1} 与 {@code ty + 2} 具备玩家站立净空。
      */
     public static int findMatchingElevatorY(int elevY, boolean up, ElevatorColumnView column) {
         if (column == null || elevY < 0 || elevY > 255 || !column.isElevator(elevY)) {
@@ -75,8 +75,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Classifies chestplate / wearable flight items across GTNH 2.9.0 mods (Adventure Backpack CopterPack,
-     * GraviSuite AdvJetpack / AdvNanoChestPlate / GraviChestPlate, IC2 QuantumSuit / NanoSuit / Jetpacks).
+     * 对 GTNH 2.9.0 各模组的胸甲/背戴飞行装备进行分类（Adventure Backpack 直升机背包、
+     * GraviSuite 高级喷气背包/高级纳米胸甲/重力胸甲、IC2 量子套/纳米套/喷气背包）。
      */
     public static ChestFlightState classifyFlightDescriptor(String combinedLower,
                                                             boolean hasNbt,
@@ -94,9 +94,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Overload accepting live {@code allowFlying} capability state so creative-style chest items
-     * ({@code hoverharness}, {@code thaumostatic}, {@code angelring}, {@code wings}) never claim flight or fall
-     * immunity when disabled or out of Vis/Mana/GP.
+     * 接收实时 {@code allowFlying} 能力状态的重载方法，确保类创造飞行胸甲装备
+     * （{@code hoverharness}、{@code thaumostatic}、{@code angelring}、{@code wings}）在关闭或耗尽灵气/魔力/GP 时绝不误报飞行或免摔能力。
      */
     public static ChestFlightState classifyFlightDescriptor(String combinedLower,
                                                             boolean hasNbt,
@@ -130,7 +129,7 @@ public final class MobilityMath {
         if (combinedLower == null || combinedLower.isEmpty()) {
             return new ChestFlightState(false, false, false, false);
         }
-        // Adventure Backpack CopterPack & Coal/Steam Jetpack
+        // Adventure Backpack 直升机背包（CopterPack）与燃煤/蒸汽喷气背包
         if (combinedLower.contains("copter") || combinedLower.contains("helicopter")) {
             boolean active = !inWater && copterStatus != 0 && (copterFuel > 0 || creativeMode);
             return new ChestFlightState(active, false, true, copterStatus == 2);
@@ -139,7 +138,7 @@ public final class MobilityMath {
             boolean active = !inWater && copterStatus != 0 && (copterFuel > 0 || creativeMode);
             return new ChestFlightState(active, false, false, false);
         }
-        // EMT Wings (Feather/Thaumium/Nano/Quantum Wings) are leap/glide ONLY, NOT vertical hover flight!
+        // EMT 翅膀（羽毛/神秘/纳米/量子翅膀）仅支持跳跃滑翔，不具备垂直悬停飞行能力！
         if (combinedLower.contains("emt.item.armor.wings")
                 || combinedLower.contains("featherwing")
                 || combinedLower.contains("thaumiumreinforcedwing")
@@ -147,13 +146,13 @@ public final class MobilityMath {
                 || combinedLower.contains("quantumwing")) {
             return new ChestFlightState(false, false, false, false);
         }
-        // GraviSuite GraviChestPlate (grants creative flight ONLY when isFlyActive && EU >= 500; never trust !hasNbt!)
+        // GraviSuite 重力胸甲（仅当 isFlyActive && EU >= 500 时赋予创造飞行；绝不能轻信 !hasNbt！）
         if (combinedLower.contains("gravichest") || combinedLower.contains("gravi_chest")) {
             boolean charged = creativeMode || electricCharge >= 500.0D;
             boolean active = charged && nbtIsFlyActive;
             return new ChestFlightState(active, true, false, nbtHoverActive);
         }
-        // GraviSuite Advanced Jetpack / Advanced NanoChestPlate (extends ItemAdvancedJetPack, thrust-based flight)
+        // GraviSuite 高级喷气背包 / 高级纳米胸甲（继承自 ItemAdvancedJetPack，基于推力的飞行）
         if (combinedLower.contains("advnano") || combinedLower.contains("nanochest")
                 || combinedLower.contains("advjetpack") || combinedLower.contains("advancedjetpack")
                 || combinedLower.contains("advancednanochestplate")) {
@@ -161,23 +160,23 @@ public final class MobilityMath {
             boolean active = charged && nbtIsFlyActive;
             return new ChestFlightState(active, false, false, nbtHoverActive);
         }
-        // GalaxySpace Spacesuit JetPlate / JetPack (requires real charge >= 100; never trust !hasNbt!)
+        // GalaxySpace 宇航服喷气胸甲/喷气背包（需要真实电量 >= 100；绝不能轻信 !hasNbt！）
         if (combinedLower.contains("spacesuitjetplate") || combinedLower.contains("spacesuit_jetplate")
                 || (combinedLower.contains("galaxyspace") && combinedLower.contains("jetpack"))) {
             boolean charged = creativeMode || electricCharge >= 100.0D;
             return new ChestFlightState(charged, false, false, false);
         }
-        // IC2 QuantumSuit Chestplate (built-in jetpack controlled by NBT "jetpack" && EU charge)
+        // IC2 量子胸甲（内置喷气背包，受 NBT "jetpack" 开关与 EU 电量共同控制）
         if (combinedLower.contains("quantum") && (combinedLower.contains("chest") || combinedLower.contains("body"))) {
             boolean charged = creativeMode || electricCharge >= 500.0D;
             boolean active = charged && nbtIc2Jetpack;
             return new ChestFlightState(active, false, false, nbtIc2Hover);
         }
-        // Base IC2 NanoSuit Chestplate does NOT have flight (only GraviSuite AdvNanoChestPlate above does!)
+        // 基础版 IC2 纳米胸甲没有飞行功能（只有上方的 GraviSuite 高级纳米胸甲才有！）
         if (combinedLower.contains("itemarmornano") && !combinedLower.contains("adv")) {
             return new ChestFlightState(false, false, false, false);
         }
-        // IC2 / SimplyJetpacks / Generic Jetpacks: never claim flight or fall immunity on uncharged 0-EU (!hasNbt) items!
+        // IC2 / SimplyJetpacks / 通用喷气背包：对于 0 EU 未充电（!hasNbt）的物品绝不能宣称具备飞行或免摔能力！
         if (combinedLower.contains("jetpack")) {
             boolean isFluidJetpack = !combinedLower.contains("electric")
                     && (combinedLower.contains("biogas")
@@ -187,7 +186,7 @@ public final class MobilityMath {
             boolean charged = creativeMode || (isFluidJetpack ? copterFuel > 0 : electricCharge >= 200.0D);
             return new ChestFlightState(charged, false, false, nbtIc2Hover || nbtHoverActive);
         }
-        // Creative-like flight items (Thaumostatic Harness, Angel Ring, Wings): gated by live allowFlying when provided!
+        // 类创造飞行物品（神秘悬浮甲、天使指环、翅膀）：提供实时 allowFlying 时受其门控约束！
         if (combinedLower.contains("hoverharness")
                 || combinedLower.contains("thaumostatic")
                 || combinedLower.contains("angelring")
@@ -199,9 +198,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Scales waypoint arrival radius to horizontal velocity so high-speed armor
-     * (Quantum Leggings at 0.65–0.90 blocks/tick) never overshoots and oscillates across intermediate nodes,
-     * while preserving tight alignment on the final destination node.
+     * 根据水平速度动态缩放路径点到达判定半径，防止高速护甲（如 0.65–0.90 格/tick 的量子护腿）
+     * 在中间节点冲过头并来回震荡，同时在最终目标节点保持紧凑精准对准。
      */
     public static double computeArrivalRadius(double horizSpeed, boolean hasSpeedLeggings, boolean isFinalNode) {
         double speedScaled = Math.max(BASE_WAYPOINT_ARRIVAL_RADIUS, horizSpeed * 0.95 + 0.14);
@@ -213,8 +211,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Gates sprinting on sharp (&gt;= 90&deg;) corners and final braking segments when wearing high-speed gear,
-     * while allowing continuous sprinting along straight cardinal runs, diagonal runs, and gentle 45&deg; octile transitions.
+     * 穿戴高速装备时，在急转弯（&gt;= 90&deg;）及终点制动段限制疾跑；
+     * 而在直线正交段、对角线段及平缓的 45&deg; 八方向过渡段保持连续疾跑。
      */
     public static boolean shouldSprintSegment(PathResult path, int index, boolean hasSpeedLeggings) {
         if (path == null || index < 0 || index >= path.length() - 1) return false;
@@ -239,7 +237,7 @@ public final class MobilityMath {
             int stepDx = Integer.compare(b.x, a.x);
             int stepDz = Integer.compare(b.z, a.z);
             if (stepDx == 0 && stepDz == 0) return false;
-            // Allow 0-degree collinear and 45-degree octile transitions (dot > 0); gate sharp >= 90-degree turns (dot <= 0)
+            // 允许 0 度共线与 45 度八方向平缓过渡（dot > 0）；对 >= 90 度的急转弯（dot <= 0）限制疾跑
             if (prevDx * stepDx + prevDz * stepDz <= 0 || dirX * stepDx + dirZ * stepDz <= 0) {
                 return false;
             }
@@ -250,8 +248,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Returns true if {@code vertexIndex} is an interior path vertex where elevation changes or horizontal heading
-     * turns by &gt;= 90&deg; ({@code dirA · dirB <= 0}), requiring tight centering so the 0.30m player shoulder clears pillars.
+     * 若 {@code vertexIndex} 是存在高度变化或水平朝向转折 &gt;= 90&deg;（{@code dirA · dirB <= 0}）的内部路径顶点，则返回 true；
+     * 此类顶点要求严格居中对齐，确保 0.30m 宽的玩家肩部不会刮碰转角柱。
      */
     public static boolean isSharpTurnAtVertex(PathResult path, int vertexIndex) {
         if (path == null || vertexIndex <= 0 || vertexIndex >= path.length() - 1) {
@@ -271,8 +269,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Computes waypoint arrival radius for step {@code index -> index + 1}, clamping sharp &gt;= 90&deg; turn vertices
-     * to {@link #BASE_WAYPOINT_ARRIVAL_RADIUS} ({@code <= 0.24m}) so high-speed paths never clip corner pillars.
+     * 计算步进段 {@code index -> index + 1} 的路径点到达半径，将 &gt;= 90&deg; 急转弯顶点的半径钳制在
+     * {@link #BASE_WAYPOINT_ARRIVAL_RADIUS}（{@code <= 0.24m}）以内，防止高速移动时撞上墙角柱。
      */
     public static double computeSegmentArrivalRadius(PathResult path, int index, double horizSpeed, boolean hasSpeedLeggings) {
         boolean isFinalNode = (path == null) || (index + 1 >= path.length() - 1);
@@ -284,8 +282,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Returns the furthest path index ({@code <= index + 3}) eligible for look-ahead advancement from {@code index}
-     * without crossing vertical steps or skipping across a &gt;= 90&deg; sharp corner vertex.
+     * 返回从 {@code index} 出发允许前瞻跳过的最远路径下标（{@code <= index + 3}），
+     * 且绝不跨越高度台阶或跳过 &gt;= 90&deg; 的急转弯顶点。
      */
     public static int maxSafeLookAheadIndex(PathResult path, int index) {
         if (path == null || index < 0 || index >= path.length() - 1) {
@@ -306,8 +304,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Computes the horizontal radius within which {@code candidateIndex} may be claimed during look-ahead,
-     * preserving tight {@code <= 0.24m} alignment on sharp corners and {@code <= 0.36m} on the final node.
+     * 计算前瞻推进过程中可提前认领 {@code candidateIndex} 的水平判定半径，
+     * 在急转弯处保持 {@code <= 0.24m} 的紧凑对齐，在终点节点保持 {@code <= 0.36m}。
      */
     public static double computeLookAheadRadiusForNode(PathResult path,
                                                        int currentIndex,
@@ -327,9 +325,9 @@ public final class MobilityMath {
     }
 
     /**
-     * Converts raw {@code boundingBox.minY} into the logical walkable air block Y above the supporting surface,
-     * snapping grounded half-slabs / soul-sand / chests ({@code frac >= 0.48}) up via {@code floor(feetY + 0.52)}
-     * so A* never places {@code start} inside a solid bottom slab!
+     * 将原始 {@code boundingBox.minY} 转换为支撑面上方的逻辑可行走空气格 Y 坐标，
+     * 对落地的下半砖/灵魂沙/箱子（{@code frac >= 0.48}）通过 {@code floor(feetY + 0.52)} 向上取整，
+     * 确保 A* 绝不会把起点 {@code start} 放在实心下半砖内部！
      */
     public static int computeFeetBlockY(double feetY, boolean onGround) {
         double frac = feetY - Math.floor(feetY);
@@ -340,15 +338,15 @@ public final class MobilityMath {
     }
 
     /**
-     * Vertical step-completion check accepting both full blocks and grounded bottom half-slabs ({@code feetY = dstY - 0.50}).
+     * 垂直台阶到位检查，同时兼容完整方块与落地的下半砖（{@code feetY = dstY - 0.50}）。
      */
     public static boolean isYMatchedForStep(double feetY, int feetBlockY, int dstY) {
         return feetBlockY == dstY || Math.abs(feetY - dstY) <= 0.56D;
     }
 
     /**
-     * Pure jump decision for {@code PathExecutor}: jumps on genuine ascents ({@code dstY > srcY}) and deep dips,
-     * while NEVER bunny-hopping on bottom slabs ({@code feetY = dstY - 0.50, dstY == srcY}) or flat 2-block walls!
+     * 供 {@code PathExecutor} 使用的纯跳跃判定逻辑：在真正的上行台阶（{@code dstY > srcY}）或深凹陷处起跳，
+     * 但在下半砖（{@code feetY = dstY - 0.50, dstY == srcY}）或平地 2 格高墙前绝不乱跳！
      */
     public static boolean shouldJumpForStep(int srcY,
                                             int dstY,
@@ -371,8 +369,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Pure early-cancel guard for {@code WalkAndOpenAction.WALKING}: prevents canceling Baritone on the outer
-     * {@code 4.49m} razor edge while sprinting (where 1 tick of momentum drifts out of {@code 4.50m} reach).
+     * 供 {@code WalkAndOpenAction.WALKING} 使用的提前取消保护：防止疾跑刚踏入外圈 {@code 4.49m} 临界边缘时过早取消 Baritone
+     * （否则额外 1 tick 的惯性滑行又会滑出 {@code 4.50m} 触及范围）。
      */
     public static boolean canEarlyCancelWalkForOpen(double hitDistSq, double maxReach, double horizSpeed) {
         double safeMarginReach = Math.max(3.0D, maxReach - 0.35D);
@@ -384,9 +382,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Pure-Java vantage tile scorer for {@code InputOverrideHandler.findLineOfSightStandCandidates},
-     * strongly rewarding shared-LOS "sweet-spot" tiles that can reach BOTH {@code target} and {@code nextTargetHint}
-     * without taking another step!
+     * 供 {@code InputOverrideHandler.findLineOfSightStandCandidates} 使用的纯 Java 站位评分器，
+     * 大幅奖励无需再迈步即可同时触及 {@code target} 与 {@code nextTargetHint} 的共享视线“甜点”站位！
      */
     public static double scoreVantageCandidate(BlockPos3 cand,
                                                BlockPos3 target,
@@ -428,9 +425,9 @@ public final class MobilityMath {
     }
 
     /**
-     * Selects top-tier LOS vantage positions within {@code bestScore + 18.0} (up to {@code maxGoals})
-     * for {@code Goals.composite(losGoals)} on Attempt #1 so A* locks onto shared-LOS sweet spots when available
-     * and avoids perched machine tops when clean ground-level vantages exist.
+     * 在 {@code bestScore + 18.0} 分差范围内挑选第一梯队的视线站位（最多 {@code maxGoals} 个），
+     * 供首轮尝试的 {@code Goals.composite(losGoals)} 使用，使 A* 优先锁定共享视线甜点位，
+     * 并在存在平地站位时避开高处孤立的机器顶面。
      */
     public static java.util.List<BlockPos3> selectPrimaryCompositeVantages(java.util.List<BlockPos3> sortedCandidates,
                                                                            java.util.List<Double> sortedScores,
@@ -452,9 +449,9 @@ public final class MobilityMath {
     }
 
     /**
-     * Unwraps {@code targetWrappedYaw} ({@code [-180, 180]}) onto the nearest continuous branch around
-     * {@code referenceContinuousYaw} so {@code prevRotationYaw + (rotationYaw - prevRotationYaw) * partialTicks}
-     * in Minecraft 1.7.10 {@code EntityRenderer} NEVER spins 360&deg; when crossing North ({@code &plusmn;180&deg;}).
+     * 将回绕偏航角 {@code targetWrappedYaw}（{@code [-180, 180]}）展开到围绕 {@code referenceContinuousYaw} 的最近连续分支上，
+     * 使 Minecraft 1.7.10 {@code EntityRenderer} 中的插值 {@code prevRotationYaw + (rotationYaw - prevRotationYaw) * partialTicks}
+     * 在跨越正北（{@code &plusmn;180&deg;}）时绝不会发生 360&deg; 甩头旋转。
      */
     public static float unwrapYawRelativeTo(float referenceContinuousYaw, float targetWrappedYaw) {
         float delta = (targetWrappedYaw - referenceContinuousYaw) % 360.0F;
@@ -467,8 +464,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Damped continuous angular step for smooth first-person camera rotation while walking (decoupled from
-     * exact physics {@code overrideMoveYaw}). Eliminates 20Hz snaps and micro-jitter within {@code deadbandDeg}.
+     * 行走期间用于平滑第一人称镜头旋转的阻尼连续角度步进（与精确物理移动偏航角 {@code overrideMoveYaw} 解耦），
+     * 消除 20Hz 帧间顿挫以及 {@code deadbandDeg} 死区内的微小抖动。
      */
     public static float smoothWalkAngleStep(float currentContinuousAngle,
                                             float targetWrappedAngle,
@@ -487,8 +484,8 @@ public final class MobilityMath {
     }
 
     /**
-     * Computes a stabilized multi-node look-ahead visual {@code [yaw, pitch]} along {@code path} so the player's
-     * camera looks smoothly down the corridor/diagonal instead of whipping &plusmn;35&deg; across 0.25m underfoot nodes.
+     * 沿 {@code path} 计算稳定的多节点前瞻视觉角度 {@code [yaw, pitch]}，使玩家镜头平顺望向走廊或对角线前方，
+     * 而不会因脚下 0.25m 处的近距节点而左右猛甩 &plusmn;35&deg;。
      */
     public static float[] computeSmoothVisualLookAhead(PathResult path,
                                                        int index,
@@ -509,7 +506,7 @@ public final class MobilityMath {
             double px = p.x + 0.5D;
             double pz = p.z + 0.5D;
             double d = Math.hypot(px - playerX, pz - playerZ);
-            // Weight nodes 1.2..4.0m ahead highest so underfoot (<0.4m) nodes cannot whip the camera
+            // 对前方 1.2..4.0m 处的节点赋予最高权重，防止脚下（<0.4m）节点猛拽镜头
             double w = (i == lastIdx) ? Math.max(0.6D, d) : Math.max(0.15D, Math.min(2.5D, d));
             sumX += px * w;
             sumY += p.y * w;

@@ -17,16 +17,16 @@ import com.rtsbuilding.rtsbuilding.platform.math.MathHelper;
 import java.util.*;
 
 /**
- * Manages RTS storage, crafting, funnel, quick-slot, and GUI-binding state on the client side.
- * Extracted from {@link ClientRtsController} to reduce its size.
+ * 在客户端管理 RTS 存储、合成、漏斗、快捷栏槽位及 GUI 绑定状态。
+ * 从 {@link ClientRtsController} 拆分出来以精简控制器体积。
  *
- * <p>Holds all storage-related fields and provides methods for querying and updating
- * storage pages, craftables, feedback, funnel, quick slots, and GUI bindings.
+ * <p>持有所有与存储相关的字段，并提供用于查询和更新存储页、可合成项、
+ * 操作反馈、漏斗、快捷栏槽位及 GUI 绑定的方法。
  */
 public final class StorageStateManager {
 
     // =========================================================================
-    //  Constants
+    //  常量
     // =========================================================================
 
     public static final int QUICK_SLOT_COUNT = StorageBindingState.QUICK_SLOT_COUNT;
@@ -38,7 +38,7 @@ public final class StorageStateManager {
     private static final String CATEGORY_TAB_PREFIX = "tab|";
 
     // =========================================================================
-    //  Storage page fields
+    //  存储页字段
     // =========================================================================
 
     private boolean storageCollapsed;
@@ -66,7 +66,7 @@ public final class StorageStateManager {
     private final StorageCraftState craftState = new StorageCraftState();
 
     // =========================================================================
-    //  Funnel fields
+    //  漏斗字段
     // =========================================================================
 
     private boolean funnelEnabled;
@@ -75,7 +75,7 @@ public final class StorageStateManager {
     private final StorageBindingState bindingState = new StorageBindingState();
 
     // =========================================================================
-    //  Other storage-related fields
+    //  其他存储相关字段
     // =========================================================================
 
     private boolean autoStoreMinedDrops = true;
@@ -85,10 +85,10 @@ public final class StorageStateManager {
     private double storagePanelHeightNormalized;
 
     // =========================================================================
-    //  Initialization
+    //  初始化
     // =========================================================================
 
-    /** Package-private constructor; called by {@link ClientRtsController}. */
+    /** 包级私有构造器；由 {@link ClientRtsController} 调用。 */
     StorageStateManager() {
         this.storagePanelXNormalized = 0.5D;
         this.storagePanelYNormalized = 1.0D;
@@ -98,7 +98,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Public getters — storage page
+    //  公开读取方法 —— 存储页
     // =========================================================================
 
     public boolean isStorageCollapsed() {
@@ -218,7 +218,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Public getters — scan / dirty
+    //  公开读取方法 —— 扫描 / 脏标记
     // =========================================================================
 
     public boolean isStorageScanRunning() {
@@ -249,7 +249,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Public getters — BD network
+    //  公开读取方法 —— BD 网络
     // =========================================================================
 
     public boolean isBdNetworkEnabled() {
@@ -266,7 +266,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Public getters — auto-store / funnel
+    //  公开读取方法 —— 自动入库 / 漏斗
     // =========================================================================
 
     public boolean isAutoStoreMinedDrops() {
@@ -291,7 +291,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Public getters — craft
+    //  公开读取方法 —— 合成
     // =========================================================================
 
     public String getCraftablesSearch() {
@@ -331,7 +331,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Public getters — quick slot / GUI binding
+    //  公开读取方法 —— 快捷栏槽位 / GUI 绑定
     // =========================================================================
 
     public int getQuickSlotCount() {
@@ -376,7 +376,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Public actions — storage page
+    //  公开操作方法 —— 存储页
     // =========================================================================
 
     public void requestStoragePage(int page) {
@@ -445,7 +445,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Public actions — craft
+    //  公开操作方法 —— 合成
     // =========================================================================
 
     public void setCraftablesSearch(String search) {
@@ -477,7 +477,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Public actions — funnel / link / slot
+    //  公开操作方法 —— 漏斗 / 链接 / 槽位
     // =========================================================================
 
     public void linkStorage(BlockPos pos) {
@@ -520,11 +520,11 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Public actions — quick slot / GUI binding (delegated from controller)
+    //  公开操作方法 —— 快捷栏槽位 / GUI 绑定（由控制器委托调用）
     // =========================================================================
 
     /**
-     * Assigns a quick slot. Called from the controller which provides the selected item data.
+     * 分配快捷栏槽位。由控制器调用并提供当前选中的物品数据。
      */
     public void assignQuickSlotFromSelected(int index, String selectedItemId, ItemStack selectedItemPreview) {
         this.bindingState.assignSelected(index, selectedItemId, selectedItemPreview);
@@ -547,13 +547,13 @@ public final class StorageStateManager {
     }
 
     public void openGuiBinding(int index) {
-        // NOTE: beginRemoteMenuOpenGrace() is called by the controller before
-        // delegating to this method.
+        // 注意：控制器在委托调用此方法前，已先行调用
+        // beginRemoteMenuOpenGrace()。
         this.bindingState.openBinding(index);
     }
 
     // =========================================================================
-    //  Payload handlers (public, called from controller)
+    //  网络载荷处理方法（公开，由控制器调用）
     // =========================================================================
 
     public void applyStorageDirty(S2CRtsStorageDirtyPayload payload) {
@@ -561,12 +561,12 @@ public final class StorageStateManager {
     }
 
     /**
-     * Applies a storage page payload received from the server.
+     * 应用从服务端接收到的存储页网络载荷。
      *
-     * @param payload          the storage page payload
-     * @param afterPageApplied called after all state is updated but before
-     *                         {@code refreshSelectedItemPreviewFromStorage}
-     *                         (used by the controller for cross-cutting concerns)
+     * @param payload          存储页载荷数据
+     * @param afterPageApplied 在所有状态更新完毕后、调用
+     *                         {@code refreshSelectedItemPreviewFromStorage} 之前执行的回调
+     *                         （供控制器处理横切关注点逻辑）
      */
     public void applyStoragePage(S2CRtsStoragePagePayload payload, Runnable afterPageApplied) {
         markStorageScanFinished();
@@ -635,7 +635,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Package-private helpers (called from controller for reset/manage)
+    //  包级私有辅助方法（由控制器在重置/管理状态时调用）
     // =========================================================================
 
     void clearStorageState() {
@@ -718,12 +718,12 @@ public final class StorageStateManager {
         this.bindingState.clearGuiBindings();
     }
 
-    /** Returns true if the storage page can be auto-refreshed and a refresh should be scheduled. */
+    /** 若存储页可自动刷新且应当调度一次刷新，则返回 true。 */
     boolean isStorageScanPopupVisible() {
         return this.refreshState.popupVisible();
     }
 
-    /** Returns the stored storage entries for internal use by controller (e.g., selected item preview). */
+    /** 返回当前缓存的存储条目列表，供控制器内部使用（例如刷新选中物品预览）。 */
     List<StorageEntry> getInternalStorageEntries() {
         return this.storageEntries;
     }
@@ -733,7 +733,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Private helpers
+    //  私有辅助方法
     // =========================================================================
 
     private void markStorageScanStarted() {
@@ -765,7 +765,7 @@ public final class StorageStateManager {
     }
 
     // =========================================================================
-    //  Static helpers
+    //  静态辅助方法
     // =========================================================================
 
     private static double clampLayoutNormalized(double value) {

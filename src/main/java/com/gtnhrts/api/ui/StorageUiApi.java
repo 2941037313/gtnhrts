@@ -12,8 +12,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Complete UI API for runtime-adjustable Chest/Storage Read Range,
- * Blacklist / Whitelist / Hybrid storage filtering, and Passive Line Blacklist protection.
+ * 涵盖运行时动态可调箱子/容器读取范围、黑名单 / 白名单 / 混合过滤模式
+ * 以及被动产线黑名单保护的完整 UI API。
  */
 public final class StorageUiApi {
     private static final StorageUiApi INSTANCE = new StorageUiApi();
@@ -124,7 +124,7 @@ public final class StorageUiApi {
     }
 
     // -------------------------------------------------------------------------
-    //  Storage Whitelist & Blacklist Entries
+    // 仓储白名单与黑名单条目
     // -------------------------------------------------------------------------
 
     public boolean toggleWhitelistBlock(BlockPos3 pos) {
@@ -225,7 +225,7 @@ public final class StorageUiApi {
     }
 
     // -------------------------------------------------------------------------
-    //  Passive Line Protection Blacklist
+    // 被动产线保护黑名单
     // -------------------------------------------------------------------------
 
     public Set<BlockPos3> getPassiveBlockedBlocks() {

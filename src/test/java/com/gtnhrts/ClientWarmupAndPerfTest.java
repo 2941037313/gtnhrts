@@ -24,14 +24,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java headless regression tests for Pass-4 backend first-open performance optimizations:
+ * 第 4 轮后端首次打开性能优化的纯 Java 无头回归测试：
  * <ul>
- *   <li>{@link ClientWarmupManager.BudgetedMainThreadQueue} FIFO, dedup, time-slicing &amp; exception isolation</li>
- *   <li>{@link ClientWarmupManager.DeduplicatedAsyncRunner} in-flight key dedup &amp; generation cancellation</li>
- *   <li>{@link AiToolSchema#scorePreNormalizedItemSearchMatch} parity with {@code scoreItemSearchMatch} &amp; tool count cache</li>
- *   <li>{@link GtnhOreSimMath#findRichestOilChunkInRegion} bit-exact parity with 64 independent skip-based oil predictions</li>
+ *   <li>{@link ClientWarmupManager.BudgetedMainThreadQueue} 的 FIFO 顺序、去重、时间片预算控制与异常隔离</li>
+ *   <li>{@link ClientWarmupManager.DeduplicatedAsyncRunner} 的执行中任务键去重与跨世界世代取消机制</li>
+ *   <li>{@link AiToolSchema#scorePreNormalizedItemSearchMatch} 与 {@code scoreItemSearchMatch} 的评分一致性及工具计数缓存</li>
+ *   <li>{@link GtnhOreSimMath#findRichestOilChunkInRegion} 与 64 次独立跳过式油田预测的逐位精确一致性</li>
  * </ul>
- * Strictly zero {@code net.minecraft.*} runtime classloading.
+ * 严格零 Minecraft 运行时类加载依赖。
  */
 class ClientWarmupAndPerfTest {
 
@@ -40,7 +40,7 @@ class ClientWarmupAndPerfTest {
         ClientWarmupManager.BudgetedMainThreadQueue queue = new ClientWarmupManager.BudgetedMainThreadQueue();
         List<String> events = new ArrayList<>();
 
-        // Multi-tick sliced task requiring 3 steps
+        // 需要分 3 步执行完的跨 tick 分片任务
         final AtomicInteger sliceSteps = new AtomicInteger(0);
         ClientWarmupManager.MainThreadSliceTask sliced = new ClientWarmupManager.MainThreadSliceTask() {
             @Override
@@ -56,7 +56,7 @@ class ClientWarmupAndPerfTest {
             }
         };
 
-        // Throwing task must not break subsequent tasks
+        // 抛出异常的任务不得中断后续队列任务的执行
         ClientWarmupManager.MainThreadSliceTask failing = new ClientWarmupManager.MainThreadSliceTask() {
             @Override
             public String name() {
@@ -89,18 +89,18 @@ class ClientWarmupAndPerfTest {
         assertTrue(queue.enqueueIfAbsent(tail));
         assertEquals(3, queue.size());
 
-        // Tick 1 & 2: sliced task returns false -> stops slice immediately, 0 tasks finished
+        // 第 1、2 tick：分片任务返回 false -> 立即结束当前时间片，已完成任务数为 0
         assertEquals(0, queue.runTickSlice(10_000_000L));
         assertEquals(0, queue.runTickSlice(10_000_000L));
         assertEquals(3, queue.size());
 
-        // Tick 3: sliced finishes, failing throws and is isolated, tail runs and finishes
+        // 第 3 tick：分片任务完成，失败任务抛异常但被隔离，尾部任务照常执行完毕
         int doneTick3 = queue.runTickSlice(50_000_000L);
         assertEquals(3, doneTick3);
         assertTrue(queue.isEmpty());
         assertEquals(Arrays.asList("slice:1", "slice:2", "slice:3", "fail", "tail"), events);
 
-        // Once completed, the same task name may be enqueued again (e.g. after world switch)
+        // 任务执行完成后，允许同名任务再次入队（例如切换世界之后重新预热）
         assertTrue(queue.enqueueIfAbsent(tail));
         assertEquals(1, queue.size());
         queue.clear();
@@ -128,10 +128,10 @@ class ClientWarmupAndPerfTest {
 
             assertTrue(task1Started.await(3, TimeUnit.SECONDS));
             assertTrue(runner.isInFlight("key:dup"));
-            // Duplicate submission while in-flight must be ignored
+            // 任务仍在执行中时的重复提交必须被忽略
             assertFalse(runner.submit("key:dup", task1Runs::incrementAndGet));
 
-            // Queue a world-scoped task for the current generation AND a global task behind task1
+            // 在 task1 之后同时排入一个绑定当前世界世代的任务与一个全局任务
             int genBefore = runner.currentGeneration();
             AtomicInteger staleWorldRuns = new AtomicInteger(0);
             AtomicInteger globalRuns = new AtomicInteger(0);
@@ -143,7 +143,7 @@ class ClientWarmupAndPerfTest {
                 globalDone.countDown();
             }));
 
-            // Advance generation BEFORE releasing task1 -> world:stale must be skipped, global:keep must still run!
+            // 在放行 task1 之前推进世界世代 -> 过期的 world:stale 必须跳过，而 global:keep 仍须执行！
             assertEquals(genBefore + 1, runner.advanceGeneration());
             releaseTask1.countDown();
 
@@ -154,7 +154,7 @@ class ClientWarmupAndPerfTest {
             assertEquals(0, staleWorldRuns.get(), "World-scoped task from previous generation must be skipped");
             assertEquals(1, globalRuns.get(), "Global task must still run across generation changes");
 
-            // After completion, key:dup can be submitted again
+            // 任务彻底完成后，key:dup 可以重新提交执行
             CountDownLatch rerunDone = new CountDownLatch(1);
             assertTrue(runner.submit("key:dup", () -> {
                 task1Runs.incrementAndGet();
@@ -240,13 +240,13 @@ class ClientWarmupAndPerfTest {
                     int rz = (int) ((worldSeed >>> 3) & 7L) - 3;
                     long oilSeed = worldSeed + (long) dimId * 2L + (long) rx + 8267L * (long) rz;
 
-                    // Reference: 64 independent skip-based RNG evaluations (exact legacy behavior)
+                    // 基准参照：执行 64 次独立的跳过式 RNG 油田计算（与旧版逻辑完全一致）
                     int refBestIdx = -1;
                     int refBestPristine = 0;
                     for (int dx = 0; dx < 8; dx++) {
                         for (int dz = 0; dz < 8; dz++) {
                             PureXstr rng = new PureXstr(oilSeed);
-                            // Simulate advance past getRandomFluid & getRandomAmount (2 draws)
+                            // 模拟推进消耗掉 getRandomFluid 与 getRandomAmount 两次随机数抽取
                             rng.nextInt(100);
                             rng.nextInt(1000);
                             int skip = (dx << 3) | dz;
@@ -263,7 +263,7 @@ class ClientWarmupAndPerfTest {
                         }
                     }
 
-                    // Optimized: single sequential pass
+                    // 优化路径：单次顺序扫描计算
                     PureXstr fastRng = new PureXstr(oilSeed);
                     fastRng.nextInt(100);
                     fastRng.nextInt(1000);
@@ -286,7 +286,7 @@ class ClientWarmupAndPerfTest {
 
     @Test
     void cropsPlannerDefersPoolPairSelectionToActualChainOnly() {
-        // Construct 20 decoy pools (100+ decoy crops) plus 1 target pool used to breed target_mid -> target_final
+        // 构造 20 个干扰突变池（100+ 干扰作物）以及 1 个用于培育 target_mid -> target_final 的目标池
         List<CropsNhPlanner.MutationPoolDef> pools = new ArrayList<>();
         Set<String> owned = new HashSet<>(Arrays.asList("cropsnh:base1", "cropsnh:base2", "cropsnh:base3", "cropsnh:unusable"));
         for (int p = 0; p < 20; p++) {
@@ -309,7 +309,7 @@ class ClientWarmupAndPerfTest {
         AtomicInteger selectorCalls = new AtomicInteger(0);
         CropsNhPlanner.PoolPairSelector selector = (outCrop, pool, knownMembers, detList) -> {
             selectorCalls.incrementAndGet();
-            // Growable filter must already have excluded cropsnh:unusable!
+            // 可种植过滤器必须已提前剔除不可用的 cropsnh:unusable 作物！
             assertFalse(knownMembers.contains("cropsnh:unusable"));
             return Arrays.asList("cropsnh:base2", "cropsnh:base3");
         };
@@ -329,7 +329,7 @@ class ClientWarmupAndPerfTest {
         assertEquals(1, selectorCalls.get(),
                 "PoolPairSelector must be invoked strictly for the 1 pool edge on the extracted chain, not 120+ decoy pool crops");
 
-        // Unreachable target (like T16 primordialBerry with missing parents) must invoke selector ZERO times!
+        // 不可达的目标作物（如缺少亲本的 T16 原始浆果）对选择器回调的调用次数必须为 0！
         selectorCalls.set(0);
         List<CropsNhPlanner.CropMutationEdge> empty = CropsNhPlanner.planMutationChain(
                 owned,

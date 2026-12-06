@@ -5,7 +5,7 @@ import com.gtnhrts.Tags;
 import codechicken.nei.api.IConfigureNEI;
 
 /**
- * Auto-discovered by GTNH 2.9.0 NotEnoughItems (class name matches NEI*Config).
+ * 由 GTNH 2.9.0 NotEnoughItems 自动扫描发现的配置入口（类名匹配 NEI*Config 规范）。
  */
 public final class NEIGtnhRtsConfig implements IConfigureNEI {
     @Override

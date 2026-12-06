@@ -9,11 +9,10 @@ import java.util.EnumSet;
 import java.util.Set;
 
 /**
- * Immutable catalog entry for one installable RTS plugin item.
+ * 单个可安装 RTS 插件物品的不可变目录定义条目。
  *
- * <p>The definition owns balance-facing metadata: the plugin item id, feature
- * gates it enables, uniqueness family, and numeric radius contribution. It does
- * not own player inventory mutation, persistence, networking, or UI layout.
+ * <p>该定义仅持有面向平衡性的元数据：插件物品 ID、其解锁的功能门控、互斥家族
+ * 以及数值半径加成；不负责玩家背包变更、持久化、网络通信或 UI 布局。
  */
 public final class RtsPluginDefinition {
     private final ResourceLocation id;

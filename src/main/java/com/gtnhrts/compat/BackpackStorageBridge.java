@@ -28,23 +28,23 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Pure-client soft-reflection compatibility bridge for GTNH 2.9.0 backpack &amp; portable storage mods (Bug #14):
+ * 针对 GTNH 2.9.0 各类背包与便携存储模组的纯客户端软反射兼容桥接层（Bug #14）：
  * <ul>
- *   <li>Adventure Backpack (worn via {@code Wearing}, carried in inventory/Baubles, or placed block; includes fluid tanks)</li>
- *   <li>Forestry Backpacks (Miner's / Digger's / Forester's / Hunter's / Adventurer's / Builder's / Apiarist's / Woven)</li>
- *   <li>Extra Utilities Golden Bag of Holding ({@code items_0..items_53})</li>
- *   <li>Tinkers' Construct Knapsack ({@code ArmorProxyClient.knapsack} / {@code TPlayerStats} + {@code AccessoryInventoryPacket(102)})</li>
- *   <li>Eydamos Backpacks! mod (carried in inventory + worn personal slot via {@code GuiHelper.sendOpenPersonalGui})</li>
- *   <li>EnderStorage Ender Pouch (cached on open + right-click open)</li>
- *   <li>Et Futurum Shulker Box ({@code BlockEntityTag.Items}) &amp; GregTech Toolbox ({@code Inventory.Items})</li>
- *   <li>Generic NBT backpacks / satchels / pouches ({@code Items} / {@code Inventory} / {@code inventory} / {@code ItemList})</li>
+ *   <li>冒险背包 AdventureBackpack（通过 {@code Wearing} 穿戴、放在物品栏/Baubles 栏位或放置为方块；包含流体储罐）</li>
+ *   <li>林业背包 Forestry（矿工/挖掘/林务/猎人/冒险/建筑/养蜂/编织背包）</li>
+ *   <li>更多实用设备 ExtraUtilities 金袋子（{@code items_0..items_53}）</li>
+ *   <li>匠魂 TConstruct 背包（{@code ArmorProxyClient.knapsack} / {@code TPlayerStats} + {@code AccessoryInventoryPacket(102)}）</li>
+ *   <li>Eydamos Backpacks! 背包模组（随身携带 + 通过 {@code GuiHelper.sendOpenPersonalGui} 打开穿戴的个人槽位）</li>
+ *   <li>EnderStorage 末影袋（打开时缓存 + 右键打开）</li>
+ *   <li>Et Futurum 潜影盒（{@code BlockEntityTag.Items}）&amp; GregTech 工具箱（{@code Inventory.Items}）</li>
+ *   <li>通用 NBT 背包/挎包/袋子（{@code Items} / {@code Inventory} / {@code inventory} / {@code ItemList}）</li>
  * </ul>
- * Each carried or worn backpack gets a deterministic zero-walk virtual {@link BlockPos3} at {@code y == -1100},
- * allowing {@link com.gtnhrts.world.StationRegistry}, {@link com.gtnhrts.recipe.ProductionPlanner}, and
- * {@link com.gtnhrts.execution.actions.StorageFetchAction} to read AND legitimately withdraw items in-place!
+ * 每个随身携带或穿戴的背包都会获得一个位于 {@code y == -1100} 的确定性零走位虚拟 {@link BlockPos3} 坐标，
+ * 使得 {@link com.gtnhrts.world.StationRegistry}、{@link com.gtnhrts.recipe.ProductionPlanner} 以及
+ * {@link com.gtnhrts.execution.actions.StorageFetchAction} 能够原地读取并合法取出其中的物品！
  */
 public final class BackpackStorageBridge {
-    /** Sentinel Y coordinate for all virtual carried/worn backpack stations (mirrors AE2_WIRELESS_POS y=-1000). */
+    /** 所有虚拟随身/穿戴背包站点使用的哨兵 Y 坐标（对应 AE2_WIRELESS_POS 的 y=-1000）。 */
     public static final int VIRTUAL_BACKPACK_Y = -1100;
 
     public static final int KIND_MAIN_INV = 0;
@@ -206,7 +206,7 @@ public final class BackpackStorageBridge {
         }
     }
 
-    /** Descriptor for a carried or worn backpack on the local player. */
+    /** 本地玩家随身携带或穿戴的背包描述符。 */
     public static final class CarriedBackpack {
         public final BlockPos3 virtualPos;
         public final String displayName;
@@ -234,7 +234,7 @@ public final class BackpackStorageBridge {
         return WorldStation.isVirtualBackpackPos(pos);
     }
 
-    /** Pure-Java headless-testable backpack classifier (zero Minecraft class references, Bug #14). */
+    /** 纯 Java、支持无头测试的背包分类器（零 Minecraft 类引用，Bug #14）。 */
     public static final class Classifier {
         private Classifier() {}
 
@@ -260,7 +260,7 @@ public final class BackpackStorageBridge {
         return Classifier.isBackpackClassOrRegistry(className, registryName);
     }
 
-    /** Returns true if {@code stack} is any supported backpack, portable bag, pouch, knapsack, or shulker box. */
+    /** 若 {@code stack} 属于任意受支持的背包、便携袋、腰包、匠魂背包或潜影盒，则返回 true。 */
     public static boolean isAnyBackpackItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         net.minecraft.item.Item item = stack.getItem();
@@ -273,7 +273,7 @@ public final class BackpackStorageBridge {
         return match;
     }
 
-    /** Returns true if {@code stack} is a server-only backpack (Eydamos / Ender Pouch) whose contents live server-side until opened. */
+    /** 若 {@code stack} 是仅服务端存储的背包（Eydamos 背包 / 末影袋，其内容在打开前仅存于服务端），则返回 true。 */
     public static boolean isServerSyncedCarriedBackpack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         net.minecraft.item.Item item = stack.getItem();
@@ -286,14 +286,14 @@ public final class BackpackStorageBridge {
     }
 
     /**
-     * Scans the player's main inventory, worn Adventure Backpack, Tinkers' Construct Knapsack,
-     * Eydamos worn personal backpack, and Baubles slots to enumerate all active portable storages.
+     * 扫描玩家主物品栏、穿戴的冒险背包、匠魂背包、Eydamos 个人穿戴背包以及 Baubles 饰品槽位，
+     * 枚举所有可用的便携存储容器。
      */
     public static List<CarriedBackpack> scanPlayerBackpacks(EntityPlayer player) {
         List<CarriedBackpack> out = new ArrayList<>();
         if (player == null) return out;
 
-        // 1. Main inventory backpacks (Adventure Backpack, Forestry, Golden Bag, Eydamos, Ender Pouch, Shulker, GT Toolbox, Satchel...)
+        // 1. 主物品栏中的背包（冒险背包、林业背包、金袋子、Eydamos、末影袋、潜影盒、GT 工具箱、挎包等）
         if (player.inventory != null && player.inventory.mainInventory != null) {
             for (int i = 0; i < player.inventory.mainInventory.length; i++) {
                 ItemStack st = player.inventory.mainInventory[i];
@@ -305,7 +305,7 @@ public final class BackpackStorageBridge {
             }
         }
 
-        // 2. Worn Adventure Backpack (com.darkona.adventurebackpack.util.Wearing)
+        // 2. 穿戴的冒险背包（com.darkona.adventurebackpack.util.Wearing）
         initAdvWearing();
         if (mGetWearingBackpack != null) {
             try {
@@ -321,7 +321,7 @@ public final class BackpackStorageBridge {
             } catch (Throwable ignored) {}
         }
 
-        // 3. Tinkers' Construct Worn Knapsack (tconstruct.armor.ArmorProxyClient.knapsack / TPlayerStats)
+        // 3. 匠魂穿戴背包（tconstruct.armor.ArmorProxyClient.knapsack / TPlayerStats）
         try {
             Map<ItemKey, Integer> knapsackItems = readTinkersKnapsackContents(player);
             if (knapsackItems != null) {
@@ -332,7 +332,7 @@ public final class BackpackStorageBridge {
             }
         } catch (Throwable ignored) {}
 
-        // 4. Eydamos Worn Personal Backpack (detectable if mod is loaded; contents cached on open)
+        // 4. Eydamos 穿戴式个人背包（模组已加载时可检测；内容在打开时缓存）
         if (isEydamosBackpackModLoaded()) {
             out.add(new CarriedBackpack(
                     virtualPos(KIND_WORN_EYDAMOS, 0),
@@ -340,7 +340,7 @@ public final class BackpackStorageBridge {
                     KIND_WORN_EYDAMOS, 0, false, null));
         }
 
-        // 5. Baubles slots (in case a Forestry / Adventure / Satchel bag is worn in a BaublesExpanded slot)
+        // 5. Baubles 饰品槽位（兼容将林业背包/冒险背包/挎包穿在 BaublesExpanded 扩展槽中的情况）
         initBaubles();
         if (mGetBaubles != null) {
             try {
@@ -365,9 +365,9 @@ public final class BackpackStorageBridge {
     }
 
     /**
-     * Reads all readable item stacks (and Adventure Backpack fluid tanks) stored inside a carried backpack's NBT.
-     * Supports Adventure Backpack, Forestry Backpacks, ExtraUtils Golden Bag of Holding, Et Futurum Shulker Box,
-     * GT Toolbox, and generic NBT list formats.
+     * 读取随身背包 NBT 中存储的所有可读物品堆叠（以及冒险背包的流体储罐）。
+     * 支持冒险背包、林业背包、ExtraUtils 金袋子、Et Futurum 潜影盒、
+     * GT 工具箱以及通用 NBT 列表格式。
      */
     public static Map<ItemKey, Integer> readItemStackBackpackContents(ItemStack backpack) {
         Map<ItemKey, Integer> counts = new LinkedHashMap<>();
@@ -375,7 +375,7 @@ public final class BackpackStorageBridge {
         NBTTagCompound tag = backpack.getTagCompound();
         if (tag == null) return counts;
 
-        // 1. Adventure Backpack: wearableData.inventory (slots 0..38) + leftTank/rightTank fluids
+        // 1. 冒险背包：wearableData.inventory（槽位 0..38）+ leftTank/rightTank 流体储罐
         if (tag.hasKey("wearableData", 10)) {
             NBTTagCompound wd = tag.getCompoundTag("wearableData");
             if (wd.hasKey("inventory", 9)) {
@@ -383,7 +383,7 @@ public final class BackpackStorageBridge {
                 for (int i = 0; i < list.tagCount(); i++) {
                     NBTTagCompound itemTag = list.getCompoundTagAt(i);
                     int slot = itemTag.hasKey("Slot") ? (itemTag.getByte("Slot") & 0xFF) : i;
-                    // Adventure Backpack: slots 0..38 are main storage; 39..47 are 3x3 crafting grid; 48+ are tank I/O
+                    // 冒险背包：槽位 0..38 为主存储区；39..47 为 3x3 合成格；48+ 为储罐输入/输出槽
                     if (slot >= 39) continue;
                     addStackToCounts(counts, ItemStack.loadItemStackFromNBT(itemTag));
                 }
@@ -393,7 +393,7 @@ public final class BackpackStorageBridge {
             return counts;
         }
 
-        // 2. Forestry Backpacks: Slots compound with base-36 keys ("0".."z", "10"..)
+        // 2. 林业背包：使用 36 进制键名（"0".."z"、"10"..）的 Slots 复合标签
         if (tag.hasKey("Slots", 10)) {
             NBTTagCompound slotsTag = tag.getCompoundTag("Slots");
             for (String k : BASE36_SLOT_KEYS) {
@@ -404,7 +404,7 @@ public final class BackpackStorageBridge {
             return counts;
         }
 
-        // 3. Extra Utilities Golden Bag of Holding: items_0..items_53
+        // 3. 更多实用设备金袋子：items_0..items_53
         boolean sawGoldenBagKeys = false;
         for (String k : GOLDEN_BAG_SLOT_KEYS) {
             if (tag.hasKey(k, 10)) {
@@ -414,7 +414,7 @@ public final class BackpackStorageBridge {
         }
         if (sawGoldenBagKeys) return counts;
 
-        // 4. Et Futurum Shulker Box: BlockEntityTag.Items
+        // 4. Et Futurum 潜影盒：BlockEntityTag.Items
         if (tag.hasKey("BlockEntityTag", 10)) {
             NBTTagCompound bet = tag.getCompoundTag("BlockEntityTag");
             if (bet.hasKey("Items", 9)) {
@@ -423,7 +423,7 @@ public final class BackpackStorageBridge {
             }
         }
 
-        // 5. GregTech Toolbox: Inventory.Items
+        // 5. GregTech 工具箱：Inventory.Items
         if (tag.hasKey("Inventory", 10)) {
             NBTTagCompound invTag = tag.getCompoundTag("Inventory");
             if (invTag.hasKey("Items", 9)) {
@@ -432,7 +432,7 @@ public final class BackpackStorageBridge {
             }
         }
 
-        // 6. Generic NBT tag lists used by Satchels, Iron Backpacks, ProjectRed, BetterStorage, Botania/Thaumcraft pouches
+        // 6. 挎包、钢铁背包、ProjectRed、BetterStorage、植物魔法/神秘时代袋子使用的通用 NBT 列表标签
         for (String lk : GENERIC_LIST_KEYS) {
             if (tag.hasKey(lk, 9)) {
                 readNbtItemList(counts, tag.getTagList(lk, 10));
@@ -446,7 +446,7 @@ public final class BackpackStorageBridge {
         initTicKnapsack();
         if (mTicStatsGet == null && fTicProxyKnapsack == null) return null;
         try {
-            // Check whether the player actually wears a Knapsack in TConstruct ArmorExtended slot 2
+            // 检查玩家是否在匠魂 ArmorExtended 的 2 号槽位实际穿戴了背包
             IInventory armorInv = null;
             IInventory knapsackInv = null;
             if (mTicStatsGet != null && fTicStatsArmor != null && fTicStatsKnapsack != null) {
@@ -480,11 +480,11 @@ public final class BackpackStorageBridge {
     }
 
     /**
-     * Attempts to open a virtual carried/worn backpack GUI legitimately on the server (zero walking!).
+     * 尝试在服务端合法打开虚拟随身/穿戴背包的 GUI（全程零走位！）。
      *
-     * @return {@code 1} if an open packet / right-click was sent (caller should wait for container sync),
-     *         {@code 0} if a hotbar swap was performed (retry in 3 ticks),
-     *         {@code -1} if the backpack is no longer present or cannot be opened.
+     * @return 若已发送打开数据包或执行右键（调用方应等待容器同步）则返回 {@code 1}；
+     *         若执行了快捷栏交换（需等待 3 tick 后重试）则返回 {@code 0}；
+     *         若背包已不存在或无法打开则返回 {@code -1}。
      */
     public static int tryOpenVirtualBackpack(Minecraft mc, BlockPos3 vpos) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null || !isVirtualBackpackPos(vpos)) {
@@ -499,7 +499,7 @@ public final class BackpackStorageBridge {
                 return -1;
             }
             try {
-                // GUIPacket.BACKPACK_GUI = 1, GUIPacket.FROM_WEARING = 0
+                // 背包界面常量：GUIPacket.BACKPACK_GUI = 1，GUIPacket.FROM_WEARING = 0
                 Object msg = ctorAdvGuiMessage.newInstance((byte) 1, (byte) 0);
                 mAdvSendToServer.invoke(advNetworkInstance, msg);
                 return 1;
@@ -545,13 +545,13 @@ public final class BackpackStorageBridge {
             if (slotIdx >= 9) {
                 int hotbarTarget = pickSafeHotbarSlot(mc.thePlayer);
                 HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slotIdx, hotbarTarget);
-                return 0; // wait 3 ticks for server swap sync, then right-click
+                return 0; // 等待 3 tick 让服务端完成槽位交换同步，然后再右键打开
             }
             mc.thePlayer.inventory.currentItem = slotIdx;
             mc.playerController.updateController();
             ItemStack held = mc.thePlayer.inventory.getCurrentItem();
             if (held == null || !isAnyBackpackItem(held)) return 0;
-            // Ensure player is NOT sneaking so right-clicking opens the backpack GUI rather than placing/toggling mode!
+            // 确保玩家未处于潜行状态，使右键能够正常打开背包 GUI 而不是放置方块或切换模式！
             boolean wasSneak = mc.thePlayer.isSneaking();
             if (wasSneak) {
                 mc.thePlayer.setSneaking(false);
@@ -564,8 +564,8 @@ public final class BackpackStorageBridge {
     }
 
     /**
-     * Resolves which virtual backpack {@link BlockPos3} corresponds to a manually opened backpack {@link Container}
-     * so {@link com.gtnhrts.execution.TaskManager#trackManualStorageOpen} caches server-synced backpacks (Eydamos, Ender Pouch)!
+     * 解析手动打开的背包 {@link Container} 对应哪个虚拟背包 {@link BlockPos3}，
+     * 以便 {@link com.gtnhrts.execution.TaskManager#trackManualStorageOpen} 缓存由服务端同步的背包（如 Eydamos、末影袋）！
      */
     public static BlockPos3 identifyOpenBackpackContainer(Minecraft mc, Container open) {
         if (mc == null || mc.thePlayer == null || open == null) return null;

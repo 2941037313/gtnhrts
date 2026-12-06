@@ -18,8 +18,8 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Complete UI API for RTS Ghost Projections, AE2 Zero-GUI Direct PickBlock,
- * and StructureLib Hologram Projector + AE2 Multiblock Auto-Building.
+ * 涵盖 RTS 虚影投影、AE2 零 GUI 直接选取方块（PickBlock）
+ * 以及 StructureLib 全息投影仪 + AE2 多方块自动建造的完整 UI API。
  */
 public final class ProjectionUiApi {
     private static final ProjectionUiApi INSTANCE = new ProjectionUiApi();

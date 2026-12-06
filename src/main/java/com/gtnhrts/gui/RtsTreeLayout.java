@@ -6,8 +6,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Non-overlapping per-depth horizontal tree layout adapted from NEI-RecipeTree's TreeVolume algorithm.
- * Pure geometry class (no OpenGL calls) so it can also be unit-tested headlessly.
+ * 改编自 NEI-RecipeTree TreeVolume 算法的同层无重叠水平树状布局。
+ * 纯几何计算类（无 OpenGL 调用），支持在无头（headless）环境下进行单元测试。
  */
 public final class RtsTreeLayout {
     public static final int NODE_W = 96;
@@ -138,7 +138,7 @@ public final class RtsTreeLayout {
     private static TreeVolume layoutRecursive(RecipeTreeNode node, PositionedNode parentPlaceholder, int depth) {
         int y = depth * V_SPACING;
         if (!node.children.isEmpty()) {
-            // Lay out children first, then create parent centered above them and link parent refs
+            // 先对子节点进行布局，随后在其正上方居中创建父节点并关联父级引用
             List<TreeVolume> childVols = new ArrayList<>(node.children.size());
             TreeVolume combined = null;
             for (RecipeTreeNode child : node.children) {
@@ -153,7 +153,7 @@ public final class RtsTreeLayout {
             if (combined != null) {
                 int headX = (combined.getMinLeft() + combined.getMaxRight()) / 2 - NODE_W / 2;
                 PositionedNode head = new PositionedNode(node, parentPlaceholder, headX, y, NODE_W, NODE_H, depth);
-                // Bind immediate child parent references in-place so grandchild references stay valid
+                // 就地绑定直接子节点的父引用，确保孙节点的引用保持有效
                 for (TreeVolume cv : childVols) {
                     if (!cv.nodes.isEmpty()) {
                         cv.nodes.get(0).parent = head;

@@ -17,20 +17,19 @@ import net.minecraft.tileentity.TileEntity;
 import java.util.Set;
 
 /**
- * Walks to a base storage chest and offloads items not needed by the immediately upcoming stage
- * whenever player inventory free space gets low during long multi-tier production chains.
- * Updates {@link StationRegistry} storage cache on close so downstream stages fetch them back seamlessly.
+ * 在多级长合成链执行期间，每当玩家背包空闲槽位吃紧时，走向基地储物箱并卸下紧邻下一道工序暂不需要的物品。
+ * 关窗时同步更新 {@link StationRegistry} 仓储缓存，以便后续下游工序无缝将其重新取出。
  */
 public final class StorageDepositAction implements IExecutionStep {
     /**
-     * Pure-Java headless-testable slot eviction priority policy (lower score = evicted FIRST):
+     * 可无头测试的纯 Java 背包槽位淘汰优先级策略（分数越低越优先卸入箱子）：
      * <ul>
-     *   <li>Tier 0 (0..5): Non-protected stackable solid clutter ({@code maxStackSize > 1}, non-damageable, non-fluid-container)</li>
-     *   <li>Tier 1 (100..105): Non-protected stackable fluid cells / excess empty fluid containers</li>
-     *   <li>Tier 2 (200..205): Non-protected single-item filled fluid containers (e.g. buckets)</li>
-     *   <li>Tier 3 (300..305): Non-protected single-item tools / damageable / unstackable items (evicted LAST!)</li>
+     *   <li>第 0 档（0..5）：不受保护的可堆叠普通固体杂物（{@code maxStackSize > 1}、无耐久条、非流体容器）</li>
+     *   <li>第 1 档（100..105）：不受保护的可堆叠流体单元 / 多余空流体容器</li>
+     *   <li>第 2 档（200..205）：不受保护的单格满流体容器（如水桶 / 岩浆桶）</li>
+     *   <li>第 3 档（300..305）：不受保护的单件工具 / 带耐久物品 / 不可堆叠物品（最后才淘汰！）</li>
      * </ul>
-     * Main-inventory slots (+0) are evicted ahead of hotbar slots (+5) within each tier.
+     * 同一档位内，主背包槽位（+0）优先于快捷栏槽位（+5）被卸出。
      */
     public static final class EvictionPolicy {
         private EvictionPolicy() {}
@@ -197,14 +196,14 @@ public final class StorageDepositAction implements IExecutionStep {
                     if (ps.getHasStack()) nonEmptyPlayer++;
                     else freePlayer++;
                 }
-                // Wait for S30PacketWindowItems to populate slots before checking freePlayer or overwriting chest cache!
+                // 等待 S30PacketWindowItems 填满容器槽位后，再检查背包空槽数 freePlayer 或覆写箱子缓存！
                 if (nonEmptyPlayer == 0 && depositedCount == 0 && syncWaitTicks < 20) {
                     syncWaitTicks++;
                     return Status.RUNNING;
                 }
                 syncedContainer = true;
-                // Verify previous shift-click actually reduced the source player slot; if rejected (e.g. PatternChest/restricted slot),
-                // blacklist that player slot for this container so we NEVER loop infinitely!
+                // 核验上一次 Shift 点击是否确实减少了源玩家槽位数量；若被拒绝（如模具箱 PatternChest 或受限槽位），
+                // 将该玩家槽位加入当前容器的黑名单，彻底杜绝无限死循环点击！
                 if (lastClickedPlayerSlot >= 0) {
                     if (postClickSyncWaitTicks > 0) {
                         postClickSyncWaitTicks--;
@@ -231,7 +230,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Select best player slot via tiered EvictionPolicy: stackable clutter FIRST -> fluid cells -> single fluid containers -> tools LAST!
+                // 按分层 EvictionPolicy 挑选最佳卸货槽位：可堆叠杂物最优先 -> 流体单元 -> 单件流体桶 -> 工具最后！
                 boolean isAe2Term = com.gtnhrts.compat.UnifiedStorageBridge.isAe2MonitorableContainer(open);
                 boolean keptOneEmptyFluidStack = false;
                 Slot bestSlot = null;

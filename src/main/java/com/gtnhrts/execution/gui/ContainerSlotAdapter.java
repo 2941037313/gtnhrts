@@ -21,9 +21,9 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Maps an open 1.7.10 {@link Container} (Vanilla Furnace, Workbench, Tinkers' Crafting Station,
- * GregTech ModularUI 1 BaseSlot &amp; ModularUI 2 ModularSlot singleblock machines, Player 2x2, or Chest)
- * into semantic slot groups.
+ * 将当前打开的 MC 1.7.10 {@link Container}（原版熔炉、工作台、匠魂工作站、
+ * 格雷科技 ModularUI 1 BaseSlot 与 ModularUI 2 ModularSlot 单方块机器、玩家背包 2x2 或箱子）
+ * 统一映射为语义化的槽位分组。
  */
 public final class ContainerSlotAdapter {
     public final List<Slot> playerSlots = new ArrayList<>();
@@ -39,9 +39,9 @@ public final class ContainerSlotAdapter {
     public Slot specialSlot;
 
     /**
-     * Pure-Java headless-testable slot classification policy excluding Armor, Baubles, and Offhand
-     * equipment slots from both {@code playerSlots} and {@code nonPlayer} machine/storage slots,
-     * and restricting player inventory slots strictly to {@code 0 <= slotIndex < 36}.
+     * 可无头测试的纯 Java 槽位分类策略：将护甲栏、Baubles 饰品栏以及 Backhand 副手装备槽
+     * 同时从 {@code playerSlots} 与 {@code nonPlayer} 机器/容器槽位中严格剔除，
+     * 并将玩家主背包槽位严格限定在 {@code 0 <= slotIndex < 36} 范围内。
      */
     public static final class SlotClassificationPolicy {
         private SlotClassificationPolicy() {}
@@ -114,7 +114,7 @@ public final class ContainerSlotAdapter {
             }
         }
 
-        // 1. Player 2x2 inventory container
+        // 1. 玩家自身背包 2x2 容器
         if (container instanceof ContainerPlayer) {
             for (Slot s : nonPlayer) {
                 if (s instanceof SlotCrafting) {
@@ -127,7 +127,7 @@ public final class ContainerSlotAdapter {
             return adapter;
         }
 
-        // 2. Vanilla Workbench or Tinkers' Construct Crafting Station (including adjacent chest side-inventory slots!)
+        // 2. 原版工作台或匠魂工作站（包含匠魂工作站在 GUI 侧边直接暴露的相邻箱子槽位！）
         if (container instanceof ContainerWorkbench
                 || (station != null && station.type == StationType.CRAFTING_STATION)
                 || hasCraftingResultSlot(nonPlayer)) {
@@ -137,7 +137,7 @@ public final class ContainerSlotAdapter {
                 } else if (s.inventory instanceof InventoryCrafting) {
                     adapter.craftGridSlots.add(s);
                 } else if (!isPhantomOrDisabledSlot(s)) {
-                    // Tinkers' Construct Crafting Station exposes adjacent chest slots right inside the GUI!
+                    // 匠魂工作站会在同一个 GUI 窗口内直接映射出相邻箱子的物品槽位！
                     adapter.storageSlots.add(s);
                 }
             }
@@ -153,7 +153,7 @@ public final class ContainerSlotAdapter {
             return adapter;
         }
 
-        // 3. Vanilla Furnace
+        // 3. 原版熔炉
         if (container instanceof ContainerFurnace
                 || (station != null && station.type == StationType.VANILLA_FURNACE)) {
             for (Slot s : nonPlayer) {
@@ -169,7 +169,7 @@ public final class ContainerSlotAdapter {
             return adapter;
         }
 
-        // 3b. Railcraft Coke Oven (0=input, 1=output, 2=liquid out, 3=liquid in)
+        // 3b. 铁路（Railcraft）焦炉（0=输入槽，1=输出槽，2=液体满桶输出，3=空桶输入）
         if (container.getClass().getName().endsWith("ContainerCokeOven")
                 || (station != null && station.type == StationType.RAILCRAFT_COKE_OVEN)) {
             for (Slot s : nonPlayer) {
@@ -187,7 +187,7 @@ public final class ContainerSlotAdapter {
             return adapter;
         }
 
-        // 4. GregTech 5u Singleblock Machine OR Multiblock Input/Output Bus (ModularUI 1 BaseSlot & ModularUI 2 ModularSlot)
+        // 4. GT5u 单方块机器或多方块输入/输出总线（兼容 ModularUI 1 BaseSlot 与 ModularUI 2 ModularSlot）
         if ((station != null && (station.type == StationType.GT_SINGLEBLOCK || station.type == StationType.GT_MULTIBLOCK))
                 || GtMachineInspector.inspectSlotLayout(te) != null) {
             GtMachineInspector.SlotLayout layout = GtMachineInspector.inspectSlotLayout(te);
@@ -221,7 +221,7 @@ public final class ContainerSlotAdapter {
             }
         }
 
-        // 5. Storage / generic container
+        // 5. 普通储物箱 / 通用容器
         for (Slot s : nonPlayer) {
             if (!isPhantomOrDisabledSlot(s)) {
                 adapter.storageSlots.add(s);
@@ -231,8 +231,8 @@ public final class ContainerSlotAdapter {
     }
 
     /**
-     * Returns true if {@code slot} is an Armor, Bauble, or Offhand equipment slot that must be excluded
-     * from both player main-inventory operations and non-player container slots.
+     * 判断 {@code slot} 是否属于护甲、Baubles 饰品或副手装备槽；此类槽位必须同时排除在
+     * 玩家主背包操作与非玩家机器/容器槽位之外。
      */
     public static boolean isExcludedEquipmentSlot(Slot slot) {
         if (slot == null) return false;
@@ -246,9 +246,9 @@ public final class ContainerSlotAdapter {
     }
 
     /**
-     * Detects player main-inventory slots ({@code 0 <= slotIndex < 36}) across Vanilla, Forge,
-     * ModularUI 1 ({@code PlayerMainInvWrapper} / {@code InvWrapper}), and ModularUI 2 ({@code ModularSlot.isPlayerSlot}),
-     * strictly excluding Armor, Baubles, and Offhand equipment slots.
+     * 跨原版、Forge、ModularUI 1（{@code PlayerMainInvWrapper} / {@code InvWrapper}）
+     * 与 ModularUI 2（{@code ModularSlot.isPlayerSlot}）统一识别玩家主背包槽位（{@code 0 <= slotIndex < 36}），
+     * 严格排除护甲、饰品及副手装备槽。
      */
     public static boolean isPlayerInventorySlot(Slot slot) {
         if (slot == null) return false;

@@ -59,17 +59,17 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
- * 1:1 Hi-DPI TRM-UI 3D Spatial Builder HUD replacing legacy pixelated TopBar / BottomDock inside {@link BuilderScreen}.
+ * 取代 {@link BuilderScreen} 内旧版像素风 TopBar / BottomDock 的 1:1 Hi-DPI TRM-UI 3D 空间建造器 HUD。
  *
- * <p>Implements the complete approved {@code Builder3DWorkspace} chrome in pure OpenGL / Angelica Vulkan
- * Hi-DPI CSS pixels ({@link UiScaleFrame}):
+ * <p>在纯 OpenGL / Angelica Vulkan 的 Hi-DPI CSS 像素坐标系（{@link UiScaleFrame}）下完整实现
+ * 已定稿的 {@code Builder3DWorkspace} 界面外框：
  * <ul>
- *   <li>Top-Center Return &amp; Mode Capsule ({@code ← 返回控制台 | 3D 建造空间 | Chip | NEI | ☾/☀})</li>
- *   <li>Left 48px Floating 8-Tool Vertical Rail + Undo &amp; Settings</li>
- *   <li>Top-Right Collapsible Trigger Pills + Animated Slide-Out Drawer (Browse / Planner / Projections / Demolition / Blueprints)</li>
- *   <li>Bottom-Center Contextual Parameter Capsule adapting to each of the 8 tools</li>
- *   <li>Bottom-Center 6-Slot Real ItemStack Hotbar + Facing / Projection / Auto-Build / AE2 / Camera / Emergency Stop</li>
- *   <li>Clean Keybind Whisper Line strictly above NEI's bottom search bar</li>
+ *   <li>顶部居中返回与模式胶囊（{@code ← 返回控制台 | 3D 建造空间 | Chip | NEI | ☾/☀}）</li>
+ *   <li>左侧 48px 悬浮 8 工具垂直工具栏 + 撤销与设置按钮</li>
+ *   <li>右上角可折叠触发胶囊 + 动画滑出抽屉（方块库 / 规划产线 / 投影队列 / 拆除队列 / 蓝图库）</li>
+ *   <li>底部居中上下文参数胶囊（随 8 种工具动态切换专属参数）</li>
+ *   <li>底部居中 6 槽位真实 ItemStack 快捷栏 + 朝向 / 投影开关 / 自动建造 / AE2 / 相机模式 / 急停</li>
+ *   <li>严格位于 NEI 底部搜索栏上方的清爽快捷键提示行</li>
  * </ul></p>
  */
 public final class Builder3DHud {
@@ -123,7 +123,7 @@ public final class Builder3DHud {
         }
     }
 
-    /** Thread-safe pure-Java HUD toast mailbox (zero {@code net.minecraft.*} / LWJGL refs for headless tests). */
+    /** 线程安全的纯 Java HUD 提示信箱（零 {@code net.minecraft.*} / LWJGL 引用，便于无头测试）。 */
     public static final class GlobalToastBus {
         public static final class ToastEntry {
             public final String message;
@@ -167,7 +167,7 @@ public final class Builder3DHud {
         }
     }
 
-    /** Pure-Java headless-safe state predicates for 3D HUD hotbar, tools, and region color routing. */
+    /** 面向 3D HUD 快捷栏、工具状态与区域颜色路由的纯 Java 无头安全判定方法集。 */
     public static final class HudLogic {
         private HudLogic() {}
 
@@ -229,7 +229,7 @@ public final class Builder3DHud {
                     && clickedFileName.equals(currentSelectedFileName);
         }
 
-        /** Requires Ctrl modifier for '[' / ']' theme cycling so plain '[' / ']' never hijacks BuilderScreen camera speed. */
+        /** 要求按住 Ctrl 修饰键才响应 '[' / ']' 切换主题，防止裸按 '[' / ']' 劫持 BuilderScreen 相机移速调节。 */
         public static boolean shouldCycleThemeOnBracketKey(char typedChar, int keyCode, boolean ctrlDown) {
             if (!ctrlDown) return false;
             // LWJGL KEY_LBRACKET = 26, KEY_RBRACKET = 27
@@ -240,7 +240,7 @@ public final class Builder3DHud {
             return (typedChar == '[' || keyCode == 26) ? -1 : 1;
         }
 
-        /** Formats concise status + failure reason for the 3D Builder projection queue drawer. */
+        /** 为 3D 建造器投影队列抽屉格式化精炼的状态与失败原因文案。 */
         public static String formatProjectionStatusLine(String posText,
                                                         String facingLabel,
                                                         String statusName,
@@ -283,7 +283,7 @@ public final class Builder3DHud {
             return button == 1 && "DEMOLISH".equals(activeToolName) && !areaBoxMode;
         }
 
-        /** Pure-Java scroll-wheel guard verifying areaBox never steals wheel over modals, popovers/drawers, HUD chrome, or NEI. */
+        /** 纯 Java 滚轮守卫：确保当鼠标悬停在模态框、弹出菜单/抽屉、HUD 外框或 NEI 上时，areaBox 绝不抢占滚轮。 */
         public static boolean shouldAdjustAreaBoxWheel(boolean overlaysOpen,
                                                        boolean uiConsumedWheel,
                                                        boolean insideHudPanel,
@@ -299,7 +299,7 @@ public final class Builder3DHud {
         }
     }
 
-    /** Pure-Java headless-testable Ctrl+Z routing policy across ProjectionManager and DemolitionManager. */
+    /** 横跨 ProjectionManager 与 DemolitionManager 的纯 Java 无头可测试 Ctrl+Z 撤销路由策略。 */
     public static final class UndoRoutingPolicy {
         public enum UndoDomain {
             NONE,
@@ -361,7 +361,7 @@ public final class Builder3DHud {
         }
     }
 
-    /** Pure-Java headless-testable 2-click armed confirmation policy for Clear-All when queue > 10 without Shift. */
+    /** 当队列长度 > 10 且未按住 Shift 时，要求二次点击预备确认才执行全部清空的纯 Java 无头可测试策略。 */
     public static final class ClearAllConfirmPolicy {
         public static final int GUARD_THRESHOLD = 10;
         public static final long CONFIRM_WINDOW_MS = 3000L;
@@ -402,12 +402,12 @@ public final class Builder3DHud {
 
     private static volatile boolean pendingBlueprintCapture = false;
 
-    /** Thread-safe global toast bridge so 3D Builder / Projection / Demolition / NEI never spam vanilla chat! */
+    /** 线程安全的全局提示桥接器，使 3D 建造器 / 投影 / 拆除 / NEI 操作不再向原版聊天栏刷屏！ */
     public static void postGlobalToast(String msg) {
         GlobalToastBus.post(msg);
     }
 
-    /** Consumes the latest pending global HUD toast, or returns {@code null} if none is queued. */
+    /** 消费并返回最新一条待显示的全局 HUD 提示；队列为空时返回 {@code null}。 */
     public static String pollGlobalToast() {
         return GlobalToastBus.poll();
     }
@@ -448,21 +448,21 @@ public final class Builder3DHud {
     private boolean initialized = false;
 
     private Tool activeTool = Tool.SINGLE;
-    private String activeDrawer = null; // null | browse | planner | proj | demo | blueprint
+    private String activeDrawer = null; // 当前激活抽屉：null | browse | planner | proj | demo | blueprint
     private String renderedDrawer = null;
     private float drawerAnim = 0.0f;
 
     private int hotbarIdx = 0;
     private String lastSyncedSelectionId = "";
-    private String demoMode = "SINGLE"; // SINGLE | BOX | CONNECTED | INSTANT
+    private String demoMode = "SINGLE"; // 拆除模式：SINGLE | BOX | CONNECTED | INSTANT
     private boolean bpCaptureBoxMode = false;
     private boolean cullSingleRevealMode = false;
     private boolean cullListOpen = false;
     private ForgeDirection wrenchSide = ForgeDirection.NORTH;
-    private String regionMode = "BOX"; // BOX | SINGLE
-    private String regionKind = "whitelist"; // whitelist | blacklist | passive | line
+    private String regionMode = "BOX"; // 区域框选模式：BOX | SINGLE
+    private String regionKind = "whitelist"; // 区域规则类型：whitelist | blacklist | passive | line
     private ProductionLine.Mode regionLineMode = ProductionLine.Mode.PASSIVE;
-    private String navAction = "walk"; // walk | use
+    private String navAction = "walk"; // 导航动作类型：walk | use
     private int selectedPlannerIdx = 0;
     private String selectedBpFile = "";
     private boolean multiblockExpandEnabled = true;
@@ -478,7 +478,7 @@ public final class Builder3DHud {
     private long toastUntilMs = 0L;
     private float toastAnim = 0.0f;
 
-    // Cross-reopen static catalogs + lazy throttled live catalogs (zero frame-0 sync disk/reflection stalls!)
+    // 跨界面重开保留的静态目录缓存 + 按需节流刷新的实时目录（消除第 0 帧同步磁盘/反射卡顿！）
     private static List<BlueprintPanel.BlueprintSummary> sCachedBlueprints = Collections.emptyList();
     private static List<String> sCachedPlannerNames = Collections.emptyList();
     private static GtnhPlannerCompat.PlannerLineSnapshot sCachedPlannerSnap;
@@ -496,7 +496,7 @@ public final class Builder3DHud {
     private String lastBrowseQuery = "\u0000";
     private long lastBrowseMs = 0L;
 
-    // 60fps throttled status & drawer snapshots + cached multiblock & facing menu options
+    // 60fps 节流的状态与抽屉快照 + 缓存的多方块结构及朝向菜单选项
     private ProjectionUiApi.ProjectionStatusSnapshot cachedProjStatus;
     private DemolitionUiApi.DemolitionStatusSnapshot cachedDemoStatus;
     private long lastStatusSnapshotMs = 0L;
@@ -533,7 +533,7 @@ public final class Builder3DHud {
         } else {
             syncInputPlaceholders();
         }
-        // Immediately read already-warmed non-blocking blueprint & planner name caches (<0.1ms) so top-right pills never flash 0
+        // 立即读取已预热的非阻塞蓝图与规划器名称缓存（<0.1ms），避免右上角胶囊首次渲染闪烁显示 0
         long now = System.currentTimeMillis();
         List<BlueprintPanel.BlueprintSummary> bps = BlueprintPanel.listBlueprintSummaries();
         if (bps != null) {
@@ -554,7 +554,7 @@ public final class Builder3DHud {
         lastInitNanos = System.nanoTime() - initT0;
     }
 
-    /** Releases any active text input / OS IME session when {@link BuilderScreen} closes. */
+    /** 当 {@link BuilderScreen} 关闭时释放当前激活的文本输入焦点与操作系统输入法（IME）会话。 */
     public void onClosed() {
         ui.releaseImeFocus();
     }
@@ -604,7 +604,7 @@ public final class Builder3DHud {
         });
     }
 
-    /** True ONLY when active tool is SINGLE/BOX, current hotbar slot is non-empty, and no blueprint/region draft owns the preview. */
+    /** 仅当激活工具为 SINGLE/BOX、当前快捷栏槽位非空，且无蓝图/区域草稿占用预览时返回 true。 */
     public boolean isPlacementPreviewAllowed() {
         boolean placeTool = (activeTool == Tool.SINGLE || activeTool == Tool.BOX);
         boolean hasSlot = hotbarIdx >= 0 && hotbarIdx < hotbar.length
@@ -616,7 +616,7 @@ public final class Builder3DHud {
         return HudLogic.isPlacementPreviewAllowed(placeTool, hasSlot, bpCap, hasBp, hasDraft);
     }
 
-    /** Returns color kind for 3D region highlight: {@code "whitelist"}, {@code "blacklist"}, {@code "passive"}, or {@code "line"}. */
+    /** 返回 3D 区域高亮的颜色类别：{@code "whitelist"}、{@code "blacklist"}、{@code "passive"} 或 {@code "line"}。 */
     public String getRegionPreviewColorKind() {
         RegionDrawDraft draft = RegionDrawDraft.getActive();
         if (draft != null && draft.kind != null) {
@@ -625,7 +625,7 @@ public final class Builder3DHud {
         return HudLogic.normalizeRegionColorKind(regionKind);
     }
 
-    /** Exposes the shared 3D box selection state machine when one of the 4 area-box modes is active (or null otherwise). */
+    /** 当 4 种空间框选模式之一处于激活态时暴露共享的 3D 框选状态机（否则返回 null）。 */
     public AreaBoxSelection getActiveAreaSelection() {
         return isAreaBoxModeActive() ? areaBox : null;
     }
@@ -654,7 +654,7 @@ public final class Builder3DHud {
     }
 
     /**
-     * Legacy wheel handler kept for compatibility; preserves multi-notch and Alt (±4) step scaling.
+     * 为兼容性保留的旧版滚轮处理方法；完整保留多刻度连滚与 Alt（±4）大步长缩放。
      */
     public boolean handleMouseWheel(int wheelDelta) {
         if (wheelDelta == 0) return false;
@@ -739,7 +739,7 @@ public final class Builder3DHud {
         return cur.cachedMbBp;
     }
 
-    /** Cached multiblock structure lookup for both HUD and ProjectionRenderer (zero per-frame extraction!). */
+    /** 供 HUD 与 ProjectionRenderer 共享的多方块结构缓存查询（彻底消除每帧重复解析提取！）。 */
     public com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint getMultiblockBlueprintFor(
             ItemStack proto, net.minecraft.world.World world) {
         if (proto == null || proto.getItem() == null || world == null) return null;
@@ -948,8 +948,8 @@ public final class Builder3DHud {
                 filled++;
             }
         }
-        // Immediately sync slot 0 to ClientRtsController so the very first right-click in 3D places the highlighted block;
-        // if hotbar[0] is empty and controller had no selection, ensure controller stays cleanly empty.
+        // 立即将槽位 0 同步至 ClientRtsController，使进入 3D 视图后的首次右键即可放置当前高亮方块；
+        // 若 hotbar[0] 为空且控制器原本无选中项，则确保控制器维持干净的空选中状态。
         if (controller != null) {
             if (!controller.hasSelectedItem() && hotbar[0].stack != null && !hotbar[0].itemId.isEmpty()) {
                 controller.selectItemForPlacement(hotbar[0].itemId, hotbar[0].displayName, hotbar[0].stack.copy());
@@ -1130,11 +1130,11 @@ public final class Builder3DHud {
         }
     }
 
-    /** Pure-Java headless-safe Tool.BOX awaiting-confirm capsule layout (zero {@code net.minecraft.*} references). */
+    /** 纯 Java 无头安全的 Tool.BOX 待确认胶囊布局计算（零 {@code net.minecraft.*} 引用）。 */
     public static final class BoxConfirmLayout {
         private BoxConfirmLayout() {}
 
-        /** Returns {@code [capsuleW, hollowW, confirmW, cancelW]} guaranteeing zero ellipsis truncation on confirm button. */
+        /** 返回 {@code [capsuleW, hollowW, confirmW, cancelW]}，确保确认按钮绝不发生省略号截断。 */
         public static int[] computeWidths(int maxW) {
             int w = Math.min(Math.max(320, maxW), 516);
             boolean compact = w < 460;
@@ -1151,11 +1151,11 @@ public final class Builder3DHud {
         }
     }
 
-    /** Pure-Java headless-safe 3D material filter helpers (zero {@code net.minecraft.*} references). */
+    /** 纯 Java 无头安全的 3D 建材过滤辅助类（零 {@code net.minecraft.*} 引用）。 */
     public static final class MaterialFilter {
         private MaterialFilter() {}
 
-        /** Fast registry-ID filter rejecting AE2FC fluid drops, fluid packets, encoded patterns, GT dusts/ingots/circuits/tools. */
+        /** 基于注册名 ID 的快速过滤器，剔除 AE2FC 流体滴、流体包、编码样板以及 GT 粉/锭/电路/工具。 */
         public static boolean isBlockedNonPlaceableId(String registryId) {
             if (registryId == null || registryId.isEmpty()) return true;
             String lo = registryId.toLowerCase(Locale.ROOT);
@@ -1175,7 +1175,7 @@ public final class Builder3DHud {
             return false;
         }
 
-        /** Headless key-only fallback predicate for known block/machine/multipart registry IDs. */
+        /** 面向已知方块/机器/多部件注册名 ID 的无头纯键值兜底判定方法。 */
         public static boolean isPlaceableKeyOnly(ItemKey key) {
             if (key == null || isBlockedNonPlaceableId(key.registryId)) return false;
             String loId = key.registryId != null ? key.registryId.toLowerCase(Locale.ROOT) : "";
@@ -1193,14 +1193,14 @@ public final class Builder3DHud {
         }
     }
 
-    /** Fast registry-ID filter rejecting AE2FC fluid drops, fluid packets, encoded patterns, GT dusts/ingots/circuits/tools. */
+    /** 基于注册名 ID 的快速过滤器，剔除 AE2FC 流体滴、流体包、编码样板以及 GT 粉/锭/电路/工具。 */
     public static boolean isBlockedNonPlaceableId(String registryId) {
         return MaterialFilter.isBlockedNonPlaceableId(registryId);
     }
 
     /**
-     * Returns true ONLY for real world-placeable 3D blocks, GregTech machines/multiblocks/cables/pipes/casings,
-     * storage containers, and AE2 multiparts — strictly excluding AE2FC fluid drops &amp; non-block crafting materials.
+     * 仅对真正可在世界中放置的 3D 方块、格雷科技机器/多方块主机/线缆/管道/机械方块、
+     * 存储容器以及 AE2 子部件返回 true——严格排除 AE2FC 流体滴与非方块合成中间材料。
      */
     public static boolean isPlaceableBuilderItem(ItemKey key, ItemStack stack) {
         if (key == null || MaterialFilter.isBlockedNonPlaceableId(key.registryId)) return false;
@@ -1227,7 +1227,7 @@ public final class Builder3DHud {
         panelBounds.add(new int[] { x, y, w, h });
     }
 
-    /** True if the Minecraft GUI coordinate falls over any active floating TRM-UI capsule/drawer/popup. */
+    /** 若给定的 Minecraft GUI 坐标落在任意活动的悬浮 TRM-UI 胶囊/抽屉/弹窗范围内则返回 true。 */
     public boolean containsMc(double mcMouseX, double mcMouseY) {
         if (screen == null) return false;
         if (overlays.isOpen() || ui.isPopupOpen()) return true;
@@ -1245,7 +1245,7 @@ public final class Builder3DHud {
         return false;
     }
 
-    // ======================== Main Render (Hi-DPI CSS Pixels) ========================
+    // ======================== 主渲染流程（Hi-DPI CSS 像素） ========================
 
     public void render(Minecraft mc, FontRenderer fr, int mcMouseX, int mcMouseY) {
         if (screen == null || mc == null) return;
@@ -1264,7 +1264,7 @@ public final class Builder3DHud {
         syncHotbarWithSelectedItem();
         refreshCatalogsIfNeeded(false);
 
-        // Sync live NEI layout, remove bottom-left stone & GTNH Planner 'P' buttons, and strip skinned NEI controls
+        // 同步实时 NEI 布局，移除左下角原版石头按钮与 GTNH Planner 的 'P' 按钮，并剥离已换肤的原生 NEI 控件
         NeiBridge.NeiCommanderOverlayData neiOverlay = NeiBridge.prepareCommanderRender(screen, mcMouseX, mcMouseY);
 
         UiScaleFrame.begin(mc);
@@ -1297,7 +1297,7 @@ public final class Builder3DHud {
             final ProjectionUiApi.ProjectionStatusSnapshot projSt = getProjStatusThrottled(projApi, now);
             final DemolitionUiApi.DemolitionStatusSnapshot demoSt = getDemoStatusThrottled(demoApi, now);
 
-            // 1. Top-Center Return & Mode Capsule (+ Active RegionDrawDraft Guidance Banner)
+            // 1. 顶部居中返回与模式胶囊（+ 活动 RegionDrawDraft 框选引导横幅）
             renderTopCapsule(fr, leftEdge, rightEdge, centerMidX, vmx, vmy, pal);
             RegionDrawDraft activeDraft = RegionDrawDraft.getActive();
             boolean draftBannerVisible = activeDraft != null && activeTool == Tool.REGION;
@@ -1305,7 +1305,7 @@ public final class Builder3DHud {
                 renderRegionDraftBanner(centerMidX, centerW, activeDraft, pal);
             }
 
-            // 2. Bottom-Center 6-Slot Hotbar + Control Dock & Dynamic Keybind Whisper Line
+            // 2. 底部居中 6 槽位快捷栏 + 控制坞栏及动态快捷键提示行
             int bottomDockH = 54;
             int bottomDockY = vh - bottomReserve - bottomDockH - 20;
             renderBottomDock(mc, fr, leftEdge, rightEdge, centerMidX, bottomDockY, bottomDockH, vmx, vmy, pal, projApi, projSt);
@@ -1336,17 +1336,17 @@ public final class Builder3DHud {
                     RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.84f : 0.92f));
             fWhisp.drawCentered(whispTrim, centerMidX, whispY + 1.5, RtsTheme.withAlpha(pal.ink, 0.84f));
 
-            // 3. Bottom-Center Contextual Parameter Capsule (adapts 1:1 to all 8 tools!)
+            // 3. 底部居中上下文参数胶囊（1:1 适配全部 8 种工具！）
             int ctxY = bottomDockY - 44;
             renderContextCapsule(fr, leftEdge, rightEdge, centerMidX, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
 
-            // 4. Left Floating 48px Vertical 8-Tool Rail (+ Undo & Settings)
+            // 4. 左侧悬浮 48px 垂直 8 工具栏（+ 撤销与设置）
             renderLeftToolRail(leftEdge, vh, bottomReserve, vmx, vmy, pal, projApi, projSt, demoSt);
 
-            // 5. Top-Right Collapsible Trigger Pills + Animated Slide-Out Drawer
+            // 5. 右上角可折叠触发胶囊 + 动画滑出抽屉
             renderRightTriggersAndDrawer(mc, fr, rightEdge, centerW, ctxY, vmx, vmy, pal, projApi, projSt, demoApi, demoSt);
 
-            // 6. Modal Sheets (Settings / Quantity Picker) first (registers modal layer boundary), then Toast, then Dropdowns
+            // 6. 先绘制模态面板（设置 / 数量选择器，以注册模态层级遮挡边界），再绘制 Toast 提示，最后绘制下拉菜单
             overlays.render(fr, ui, vw, vh, vmx, vmy, new Consumer<String>() {
                 @Override public void accept(String s) { showToast(s); }
             });
@@ -1420,7 +1420,7 @@ public final class Builder3DHud {
         return pal.trmOk();
     }
 
-    // ======================== 1. Top-Center Return & Mode Capsule ========================
+    // ======================== 1. 顶部居中返回与模式胶囊 ========================
 
     private void renderTopCapsule(FontRenderer fr, int leftEdge, int rightEdge, int centerMidX,
                                   int mx, int my, RtsTheme.Palette pal) {
@@ -1443,7 +1443,7 @@ public final class Builder3DHud {
         int totalW = pad + backW + 8 + (titleW > 0 ? titleW + 8 : 0) + chipW + 8 + neiW + 6 + themeW + pad;
         int h = 36;
         int x = centerMidX - totalW / 2;
-        // Never overlap top-right trigger pills (~164px wide)
+        // 绝不遮挡右上角触发胶囊（约 164px 宽）
         int maxRight = rightEdge - 178;
         if (x + totalW > maxRight) x = Math.max(leftEdge + 8, maxRight - totalW);
         int y = 10;
@@ -1508,7 +1508,7 @@ public final class Builder3DHud {
                 }, null);
     }
 
-    // ======================== 2. Left 48px Floating 8-Tool Vertical Rail ========================
+    // ======================== 2. 左侧 48px 悬浮 8 工具垂直栏 ========================
 
     private void renderLeftToolRail(int leftEdge, int vh, int bottomReserve, int mx, int my,
                                     RtsTheme.Palette pal, final ProjectionUiApi projApi,
@@ -1553,11 +1553,11 @@ public final class Builder3DHud {
             cy += btnSz + gap;
         }
 
-        // Hairline divider
+        // 细线分隔条
         LiquidGlassRenderer.drawRoundedRect(x + 11, cy + 2, railW - 22, 1.0, 0.5, pal.trmHairline());
         cy += 9;
 
-        // Undo button with live combined undo badge (Projection + Demolition)
+        // 带投影与拆除合并可撤销计数角标的撤销按钮
         int undoBx = x + 6;
         ui.drawIconButton(undoBx, cy, btnSz, btnSz, RtsIcons.Icon.RESUME, "text", mx, my, new Runnable() {
             @Override
@@ -1574,12 +1574,12 @@ public final class Builder3DHud {
         }
         cy += btnSz + gap;
 
-        // Settings button
+        // 设置按钮
         ui.drawIconButton(x + 6, cy, btnSz, btnSz, RtsIcons.Icon.SETTINGS, "text", mx, my, new Runnable() {
             @Override public void run() { overlays.open(LiquidOverlays.Sheet.SETTINGS); }
         });
 
-        // Floating crisp hover tooltip right next to hovered tool
+        // 紧贴悬停工具右侧显示的清晰悬浮提示框
         if (hoveredTool != null && !overlays.isOpen() && !ui.isPopupOpen()) {
             RtsTrueTypeFont fB = RtsTrueTypeFont.bold(11.5f);
             RtsTrueTypeFont fS = RtsTrueTypeFont.regular(10.5f);
@@ -1667,7 +1667,7 @@ public final class Builder3DHud {
         showToast(RtsI18n.zhEn("当前工具：", "Active tool: ") + t.title());
     }
 
-    // ======================== 3. Top-Right Collapsible Trigger Pills + Slide-Out Drawer ========================
+    // ======================== 3. 右上角可折叠触发胶囊 + 滑出抽屉 ========================
 
     private void renderRightTriggersAndDrawer(Minecraft mc, FontRenderer fr, int rightEdge, int centerW,
                                               int ctxY, int mx, int my, RtsTheme.Palette pal,
@@ -1715,7 +1715,7 @@ public final class Builder3DHud {
             py += 34;
         }
 
-        // Advance drawer enter/exit animation
+        // 推进抽屉滑入/滑出过渡动画
         if (activeDrawer != null) {
             renderedDrawer = activeDrawer;
             drawerAnim = Math.min(1.0f, drawerAnim + ui.dt() / 0.18f);
@@ -2016,7 +2016,7 @@ public final class Builder3DHud {
                 }
             }, null);
         } else {
-            // Blueprint library drawer
+            // 蓝图库抽屉
             fBold.draw(RtsI18n.zhEn("蓝图库切换", "Blueprint Library") + " (" + cachedBlueprints.size() + ")", x + 14, y + 11, pal.ink);
             fSub.draw(RtsI18n.zhEn("点击激活 3D 虚影 · 再次点击已选蓝图取消", "Click to activate 3D ghost · Click again to deselect"), x + 14, y + 27, pal.muted);
             ui.drawTextInputWithIcon(inBpSearch, x + 12, y + 44, w - 24, 28, RtsIcons.Icon.SEARCH);
@@ -2092,7 +2092,7 @@ public final class Builder3DHud {
         }
     }
 
-    // ======================== 4. Bottom-Center Contextual Parameter Capsule ========================
+    // ======================== 4. 底部居中上下文参数胶囊 ========================
 
     private void renderContextCapsule(FontRenderer fr, int leftEdge, int rightEdge, int centerMidX, int y,
                                       int mx, int my, RtsTheme.Palette pal,
@@ -2472,7 +2472,7 @@ public final class Builder3DHud {
                 }, null);
             }
 
-            // Expandable per-region restore popover right above the CULLING capsule (Bug #16)
+            // 位于透视剔除（CULLING）胶囊正上方的可展开单区域恢复气泡窗（修复 Bug #16）
             if (cullListOpen) {
                 int popW = Math.min(w, 380);
                 int rowH = 30;
@@ -2977,7 +2977,7 @@ public final class Builder3DHud {
         return built;
     }
 
-    // ======================== 5. Bottom-Center 6-Slot Hotbar + Control Dock ========================
+    // ======================== 5. 底部居中 6 槽位快捷栏 + 控制坞栏 ========================
 
     private void renderBottomDock(Minecraft mc, FontRenderer fr, int leftEdge, int rightEdge, int centerMidX,
                                   int y, int h, int mx, int my, RtsTheme.Palette pal,
@@ -3005,7 +3005,7 @@ public final class Builder3DHud {
         LiquidGlassRenderer.drawSdfPanel(x, y, totalW, h, 12.0, bg, bg, pal.trmHairline(), 1.0f,
                 pal.dark ? 0.52f : 0.20f, 20.0f, 7.0f, 0f, -1f);
 
-        // 6 Hotbar Slots (Left-Click selects slot, Right-Click with empty cursor clears slot!)
+        // 6 个快捷栏槽位（左键切换选中槽位，空手右键清空该槽位！）
         int sx = x + 10;
         int sy = y + (h - slotSz) / 2;
         RtsTrueTypeFont fNum = RtsTrueTypeFont.mono(9.5f, true);
@@ -3049,15 +3049,15 @@ public final class Builder3DHud {
             sx += slotSz + slotGap;
         }
 
-        // Hairline divider
+        // 细线分隔条
         int divX = x + 10 + slotsW + divPad;
         LiquidGlassRenderer.drawRoundedRect(divX, y + 12, 1.0, h - 24, 0.5, pal.trmHairline());
 
-        // Control pills
+        // 功能控制胶囊组
         int cx = divX + divPad + 1;
         int by = y + (h - 32) / 2;
 
-        // Facing Selector (opens upward TRM N/E/S/W menu; zero allocation when popup is closed!)
+        // 朝向选择器（向上展开 TRM 北/东/南/西菜单；菜单关闭时零对象分配！）
         String facLbl = ProjectionManager.facingLabel(projSt.placementFacing);
         List<LiquidWidgets.MenuOption> facOpts = ui.isPopupOpen("b3d_facing")
                 ? getOrBuildFacingMenuOptions(projApi, projSt.placementFacing)
@@ -3132,7 +3132,7 @@ public final class Builder3DHud {
         Minecraft.getMinecraft().displayGuiScreen(new LiquidCommanderScreen(targetRoute));
     }
 
-    // ======================== Input Routing (MC GUI -> Hi-DPI CSS) ========================
+    // ======================== 输入路由（MC GUI 坐标 -> Hi-DPI CSS 像素） ========================
 
     public boolean mouseClicked(int mcMouseX, int mcMouseY, int button) {
         if (screen == null) return false;
@@ -3151,7 +3151,7 @@ public final class Builder3DHud {
             return true;
         }
         if ((button == 0 || button == 1) && screen.isWorldArea(mcMouseX, mcMouseY)) {
-            // Bug #16: Single-region restore (Shift+Right-Click on any culling box) & single-block reveal mode
+            // Bug #16：单区域恢复（Shift+右键点击任意透视剔除框）及单方块显形模式
             if (activeTool == Tool.CULLING) {
                 if (button == 1 && net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
                     com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox picked = screen.pickCullingBoxAtCursor();
@@ -3174,8 +3174,8 @@ public final class Builder3DHud {
                     return true;
                 }
             }
-            // Unified 3D Box Selection for DEMOLISH(BOX), BLUEPRINT(capture), CULLING, and REGION(BOX/draft):
-            // Left-Click (button == 0) sets Corner 1 / Corner 2; Right-Click (button == 1) cancels active box!
+            // 统一的 3D 空间框选状态机，覆盖 DEMOLISH(BOX)、BLUEPRINT(采样)、CULLING 以及 REGION(BOX/草稿)：
+            // 左键（button == 0）依次标定对角点 1 / 对角点 2；右键（button == 1）取消当前框选！
             if (isAreaBoxModeActive()) {
                 if (button == 1) {
                     if (areaBox.cancelOnRightClick(button)) {
@@ -3206,7 +3206,7 @@ public final class Builder3DHud {
                 }
                 return true;
             }
-            // Specialized non-placement single-block tools (DEMOLISH / WRENCH / REGION single / NAV)
+            // 非放置类的专用单方块工具交互（DEMOLISH / WRENCH / REGION 单格 / NAV）
             if (activeTool == Tool.DEMOLISH || activeTool == Tool.WRENCH || activeTool == Tool.REGION || activeTool == Tool.NAV) {
                 RayTraceResult hit = screen.pickBlockHit();
                 if (hit != null && hit.getBlockPos() != null) {
@@ -3369,22 +3369,22 @@ public final class Builder3DHud {
                 cancelActiveRegionDraft();
                 return true;
             }
-            return false; // Let BuilderScreen exit cleanly
+            return false; // 交由 BuilderScreen 正常执行退出流程
         }
         if (overlays.isOpen()) return true;
 
-        // 1-6 hotbar quick switching (only when no text input is focused)
+        // 数字键 1-6 快速切换快捷栏槽位（仅在无文本输入框聚焦时生效）
         if (keyCode >= Keyboard.KEY_1 && keyCode <= Keyboard.KEY_6) {
             cancelPinnedMultiblock();
             applyHotbarSlot(keyCode - Keyboard.KEY_1);
             return true;
         }
-        // Ctrl+Z unified undo across Projection & Demolition
+        // Ctrl+Z 跨投影与拆除队列统一撤销
         if (keyCode == Keyboard.KEY_Z && GuiScreen.isCtrlKeyDown()) {
             performUnifiedUndo();
             return true;
         }
-        // Ctrl+[ / Ctrl+] toggles TRM Dark / Light (plain [ / ] stays bound to BuilderScreen camera speed!)
+        // Ctrl+[ / Ctrl+] 切换 TRM 深浅色主题（裸按 [ / ] 保持绑定为 BuilderScreen 相机移速调节！）
         if (HudLogic.shouldCycleThemeOnBracketKey(typedChar, keyCode, GuiScreen.isCtrlKeyDown())) {
             RtsTheme.ThemeDef next = RtsTheme.cycle(HudLogic.themeCycleDirection(typedChar, keyCode));
             showToast(RtsI18n.zhEn("已切换主题：", "Theme switched: ") + next.shortName());

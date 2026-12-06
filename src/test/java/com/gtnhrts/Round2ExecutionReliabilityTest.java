@@ -22,22 +22,22 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java headless JUnit 5 regression suite for Round 2 Execution &amp; GUI Reliability fixes.
+ * 第 2 轮执行引擎与 GUI 可靠性修复的纯 Java 无头 JUnit 5 回归测试套件。
  *
- * <p>Strictly zero {@code net.minecraft.*}, {@code org.lwjgl.*}, or {@code compileOnly} mod imports.</p>
+ * <p>严格零 Minecraft、LWJGL 或可选模组编译期类导入依赖。</p>
  */
 class Round2ExecutionReliabilityTest {
 
     @Test
     void slotClassificationExcludesArmorBaublesAndOffhandFromPlayerAndMachineSlots() {
-        // Valid main inventory indices are strictly 0..35
+        // 合法的玩家主背包槽位索引严格限定在 0..35 范围内
         assertTrue(ContainerSlotAdapter.SlotClassificationPolicy.isPlayerMainInventoryIndex(0));
         assertTrue(ContainerSlotAdapter.SlotClassificationPolicy.isPlayerMainInventoryIndex(35));
         assertFalse(ContainerSlotAdapter.SlotClassificationPolicy.isPlayerMainInventoryIndex(-1));
         assertFalse(ContainerSlotAdapter.SlotClassificationPolicy.isPlayerMainInventoryIndex(36));
         assertFalse(ContainerSlotAdapter.SlotClassificationPolicy.isPlayerMainInventoryIndex(40));
 
-        // Vanilla ContainerPlayer armor slots (InventoryPlayer index 36..39) are excluded from BOTH lists
+        // 原版玩家容器的护甲槽（InventoryPlayer 索引 36..39）必须从玩家可用槽与机器槽两边同时剔除
         assertTrue(ContainerSlotAdapter.SlotClassificationPolicy.isExcludedEquipmentSlot(
                 true, 39, "net.minecraft.inventory.ContainerPlayer$1",
                 "net.minecraft.entity.player.InventoryPlayer", ""));
@@ -45,7 +45,7 @@ class Round2ExecutionReliabilityTest {
                 true, false, 39, "net.minecraft.inventory.ContainerPlayer$1",
                 "net.minecraft.entity.player.InventoryPlayer", ""));
 
-        // ModularUI2 PlayerArmorInvWrapper (slotIndex 0..3, ModularSlot.isPlayerSlot == true) MUST be excluded!
+        // ModularUI2 的护甲包装槽（slotIndex 0..3 且 isPlayerSlot == true）必须被精准排除，严禁误脱护甲！
         assertTrue(ContainerSlotAdapter.SlotClassificationPolicy.isExcludedEquipmentSlot(
                 false, 0, "com.cleanroommc.modularui.widgets.slot.ModularSlot", "",
                 "com.cleanroommc.modularui.utils.item.PlayerArmorInvWrapper"));
@@ -53,7 +53,7 @@ class Round2ExecutionReliabilityTest {
                 false, true, 0, "com.cleanroommc.modularui.widgets.slot.ModularSlot", "",
                 "com.cleanroommc.modularui.utils.item.PlayerArmorInvWrapper"));
 
-        // Baubles & Backhand Offhand slots are excluded
+        // 饰品栏（Baubles）与副手槽（Backhand）同样被排除在普通存取槽之外
         assertTrue(ContainerSlotAdapter.SlotClassificationPolicy.isExcludedEquipmentSlot(
                 false, 1, "baubles.common.container.SlotBauble", "baubles.common.container.InventoryBaubles", ""));
         assertTrue(ContainerSlotAdapter.SlotClassificationPolicy.isExcludedEquipmentSlot(
@@ -62,7 +62,7 @@ class Round2ExecutionReliabilityTest {
                 true, false, 40, "net.minecraft.inventory.Slot",
                 "net.minecraft.entity.player.InventoryPlayer", ""));
 
-        // Real player main/hotbar slots (0..35) are classified as player slots and NOT excluded
+        // 真实的玩家主背包与快捷栏槽位（0..35）归类为玩家槽位且不被排除
         assertFalse(ContainerSlotAdapter.SlotClassificationPolicy.isExcludedEquipmentSlot(
                 true, 8, "net.minecraft.inventory.Slot",
                 "net.minecraft.entity.player.InventoryPlayer", ""));
@@ -73,7 +73,7 @@ class Round2ExecutionReliabilityTest {
                 false, true, 22, "com.cleanroommc.modularui.widgets.slot.ModularSlot", "",
                 "com.cleanroommc.modularui.utils.item.PlayerMainInvWrapper"));
 
-        // Machine / storage slots are neither excluded equipment nor player slots
+        // 机器与箱子容器自身的槽位既不属于被排除的装备槽，也不属于玩家背包槽
         assertFalse(ContainerSlotAdapter.SlotClassificationPolicy.isExcludedEquipmentSlot(
                 false, 0, "com.cleanroommc.modularui.widgets.slot.ModularSlot", "",
                 "com.cleanroommc.modularui.utils.item.ItemStackHandler"));
@@ -84,7 +84,7 @@ class Round2ExecutionReliabilityTest {
 
     @Test
     void inputTopUpLogicAllowsPartialStacksWhenNoEmptySlotsRemain() {
-        // 72 Ingots in 1-slot Compressor: 63 consumed -> 1 Ingot left in slot 0 (0 empty slots, partial space 63)
+        // 单输入槽压缩机处理 72 个金属锭：已消耗 63 个 -> 0 号槽剩 1 个锭（空槽数 0，剩余可叠加空间 63）
         assertTrue(MachineProcessAction.InputTopUpLogic.hasPartialStackSpace(1, 64));
         assertFalse(MachineProcessAction.InputTopUpLogic.hasPartialStackSpace(64, 64));
         assertFalse(MachineProcessAction.InputTopUpLogic.hasPartialStackSpace(1, 1));
@@ -93,18 +93,18 @@ class Round2ExecutionReliabilityTest {
                 8, true, 0, true, 0),
                 "Must allow topping up 8 remaining Ingots onto a 1/64 partial stack even with 0 empty input slots");
 
-        // Full 64/64 stack in slot 0 with 0 empty slots must wait until machine consumes at least 1 batch
+        // 0 号槽已满 64/64 且空槽数为 0 时，必须等待机器至少消耗完 1 批后再补料
         assertFalse(MachineProcessAction.InputTopUpLogic.canInsertSolidInput(
                 8, false, 0, true, 0));
 
-        // 2-slot Alloy Smelter: 64/64 Copper in slot 0, slot 1 empty, Tin still unloaded (reserveEmpty = 1)
+        // 双输入槽合金炉：0 号槽装满 64/64 铜锭、1 号槽为空，且锡锭尚未装入（需预留空槽 reserveEmpty = 1）
         assertFalse(MachineProcessAction.InputTopUpLogic.canUseEmptyInputSlot(1, true, 1),
                 "Must NOT steal the last empty input slot for a 2nd stack of Copper while Tin still needs it");
         assertTrue(MachineProcessAction.InputTopUpLogic.canInsertSolidInput(
                 24, false, 1, false, 0),
                 "Unloaded Tin must be allowed into the reserved empty slot");
 
-        // Zero remaining need never triggers top-up
+        // 剩余待投料需求为 0 时绝不触发多余补料
         assertFalse(MachineProcessAction.InputTopUpLogic.canInsertSolidInput(
                 0, true, 2, false, 0));
     }
@@ -122,29 +122,29 @@ class Round2ExecutionReliabilityTest {
 
     @Test
     void drainRoomPolicyRequiresSameContainerItemAndExactFilledAmountWhenInventoryFull() {
-        // Single empty cell replaces cursor in-place even with 0 free slots
+        // 单个空流体单元即使在背包 0 空槽时也可在光标上原地替换为满单元
         assertTrue(FluidGuiHelper.DrainRoomPolicy.hasRoomForDrainResult(1, 0, false));
-        // Multi-cell stack with >= 1 free player slot has room
+        // 一组多个空单元在玩家背包至少有 >= 1 个空槽时允许装填
         assertTrue(FluidGuiHelper.DrainRoomPolicy.hasRoomForDrainResult(16, 1, false));
         assertFalse(FluidGuiHelper.DrainRoomPolicy.hasRoomForDrainResult(16, 0, false));
 
-        // 0 free slots: different container Item (e.g. Empty UFC vs GT Water Cell) MUST reject!
+        // 背包 0 空槽：不同容器物品（如空通用流体单元对比 GT 水单元）无法合并，必须拒绝！
         assertFalse(FluidGuiHelper.DrainRoomPolicy.canMergeWithExistingFilledSlot(
                 false, 4, 64, "water", 1000, "water", 2000, 1000));
 
-        // 0 free slots: same UFC Item, but tank only has 144L while existing stack holds 1000L UFCs -> unmergeable NBT!
+        // 背包 0 空槽：虽同为通用流体单元，但储罐仅剩 144L，与背包已有的 1000L 满单元 NBT 不一致无法堆叠！
         assertFalse(FluidGuiHelper.DrainRoomPolicy.canMergeWithExistingFilledSlot(
                 true, 4, 64, "molten.tin", 1000, "molten.tin", 144, 1000));
 
-        // 0 free slots: same UFC Item, existing stack is already 64/64 full -> reject!
+        // 背包 0 空槽：虽为同种流体单元，但背包内已有堆叠已达 64/64 上限 -> 必须拒绝！
         assertFalse(FluidGuiHelper.DrainRoomPolicy.canMergeWithExistingFilledSlot(
                 true, 64, 64, "oxygen", 1000, "oxygen", 4000, 1000));
 
-        // 0 free slots: same UFC Item, tank has 4000L, UFC capacity 1000L -> expected 1000L matches existing 1000L stack!
+        // 背包 0 空槽：储罐有 4000L、单元容量 1000L -> 装出 1000L 恰好可与背包未满的 1000L 同类单元堆叠合并！
         assertTrue(FluidGuiHelper.DrainRoomPolicy.canMergeWithExistingFilledSlot(
                 true, 12, 64, "oxygen", 1000, "oxygen", 4000, 1000));
 
-        // 0 free slots: partial 144L UFC merges with existing partial 144L UFC stack
+        // 背包 0 空槽：装出的 144L 非满装单元可与背包内现有的 144L 同量单元合并堆叠
         assertTrue(FluidGuiHelper.DrainRoomPolicy.canMergeWithExistingFilledSlot(
                 true, 3, 64, "molten.tin", 144, "molten.tin", 144, 1000));
     }
@@ -156,32 +156,32 @@ class Round2ExecutionReliabilityTest {
                 "When preferred slot 0 is occupied by Empty UFC, pick highest empty hotbar slot 8");
         assertEquals(1, HeadlessContainerHelper.HotbarSwapPolicy.chooseTargetHotbarSlot(1, occ));
 
-        // Slot 0 has Empty UFC (tag mismatch -> false), Slot 8 received Hydrogen UFC (exact match -> true)
+        // 0 号槽放着空通用单元（NBT 不匹配 -> false），8 号槽收到了氢气通用单元（精确匹配 -> true）
         boolean[] tagMatches = {false, false, false, false, false, false, false, false, true};
         assertEquals(8, HeadlessContainerHelper.HotbarSwapPolicy.resolveLandedHotbarSlot(8, tagMatches),
                 "Must select slot 8 (Hydrogen UFC) and never match Empty UFC at slot 0");
 
-        // Even if both slot 0 and slot 8 hold identical stacks, chosenHotbar (8) wins first
+        // 即使 0 号槽与 8 号槽放着完全相同的流体单元，当前选中的快捷栏槽位 chosenHotbar (8) 也优先命中
         boolean[] bothMatch = {true, false, false, false, false, false, false, false, true};
         assertEquals(8, HeadlessContainerHelper.HotbarSwapPolicy.resolveLandedHotbarSlot(8, bothMatch));
     }
 
     @Test
     void protectionPolicyTrustsNegativeHazmatCheckRejectsNanoSuitAndGuardsCryogenicFluids() {
-        // 1. IC2 NanoSuit must NOT count as heat-protective armor
+        // 1. IC2 纳米护甲绝不能被误判为防高温防化服
         assertFalse(HotItemSafetyHelper.ProtectionPolicy.isArmorPieceFallbackHeatProtective(
                 "ic2.core.item.armor.ItemArmorNanoSuit", "ic2.armorNanoChestplate"));
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isArmorPieceFallbackHeatProtective(
                 "gregtech.common.items.armor.ItemArmorHazmat", "gt.hazmat.chest"));
 
-        // 2. When HazardProtection.isWearingFullHeatHazmat succeeds with Boolean.FALSE, do NOT fall through to 4-piece heuristic!
+        // 2. 当 HazardProtection.isWearingFullHeatHazmat 明确返回 Boolean.FALSE 时，严禁回退到四件套名称启发式误放行！
         assertFalse(HotItemSafetyHelper.ProtectionPolicy.isProtectedAgainstHazard(
                 false, false, false, false, Boolean.FALSE, false, 4),
                 "Boolean.FALSE from HazardProtection.isWearingFullHeatHazmat must not fall through to string heuristic");
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isProtectedAgainstHazard(
                 false, false, false, false, Boolean.TRUE, false, 0));
 
-        // 3. Fire Resistance / fire immunity protects against HEAT, but NEVER against CRYOGENIC (<= 220K) frostbite!
+        // 3. 抗火药水 / 火焰免疫仅能抵御高温烫伤，绝不能抵御超低温（<= 220K）冻伤！
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isCryogenicTemperature(77));
         assertFalse(HotItemSafetyHelper.ProtectionPolicy.isCryogenicTemperature(300));
         assertTrue(HotItemSafetyHelper.ProtectionPolicy.isCryogenicFluidName("liquid_nitrogen"));
@@ -205,13 +205,13 @@ class Round2ExecutionReliabilityTest {
 
     @Test
     void fluidDisposeVerifyPolicySeparatesWalkBudgetAndPollsServerSlotSync() {
-        // Walking 500 ticks (> old 200-tick cap) must NOT time out while walkTicks <= 1200
+        // 远距离寻路行走 500 tick（超过旧版 200 tick 上限）只要仍在 1200 tick 预算内就绝不能误判超时
         assertFalse(FluidDisposeAction.VerifyPolicy.hasTimedOut(500, 0, 0));
         assertTrue(FluidDisposeAction.VerifyPolicy.hasTimedOut(1201, 0, 0));
         assertTrue(FluidDisposeAction.VerifyPolicy.hasTimedOut(10, 241, 0));
         assertTrue(FluidDisposeAction.VerifyPolicy.hasTimedOut(10, 20, 8));
 
-        // Multi-tick S2F slot sync verification (up to 5 ticks)
+        // 跨多 tick（最多等待 5 tick）的服务端 S2F 槽位同步校验
         assertEquals(FluidDisposeAction.VerifyPolicy.Outcome.WAIT_MORE,
                 FluidDisposeAction.VerifyPolicy.evaluatePoll(4, 4, 1, 5));
         assertEquals(FluidDisposeAction.VerifyPolicy.Outcome.WAIT_MORE,
@@ -230,12 +230,12 @@ class Round2ExecutionReliabilityTest {
         assertEquals(0, ChiselCraftAction.ScrollPolicy.computeMaxRowScroll(60));
         assertEquals(-1, ChiselCraftAction.ScrollPolicy.computeNextRowScroll(0, 0));
 
-        // 61 variations = 7 rows -> maxRowScroll = 1; steps 0 -> 1 -> -1
+        // 61 种凿子变体占 7 行 -> 最大滚动行数 maxRowScroll = 1；步进序列为 0 -> 1 -> -1
         assertEquals(1, ChiselCraftAction.ScrollPolicy.computeMaxRowScroll(61));
         assertEquals(1, ChiselCraftAction.ScrollPolicy.computeNextRowScroll(0, 1));
         assertEquals(-1, ChiselCraftAction.ScrollPolicy.computeNextRowScroll(1, 1));
 
-        // 135 variations = 14 rows -> maxRowScroll = 8; steps 0 -> 6 -> 8 -> -1
+        // 135 种凿子变体占 14 行 -> 最大滚动行数 maxRowScroll = 8；步进序列为 0 -> 6 -> 8 -> -1
         int maxRows = ChiselCraftAction.ScrollPolicy.computeMaxRowScroll(135);
         assertEquals(8, maxRows);
         int page1 = ChiselCraftAction.ScrollPolicy.computeNextRowScroll(0, maxRows);
@@ -247,17 +247,17 @@ class Round2ExecutionReliabilityTest {
 
     @Test
     void waterFillPacingPolicyPollsEveryTickAfterOneTickCooldown() {
-        // Tick 1 (1-tick minimum cooldown): waits unless final expected output already reached
+        // 第 1 tick（至少 1 tick 最小冷却）：除非已提前达到最终目标产量，否则继续等待同步
         assertEquals(WaterFillAction.PacingPolicy.StepDecision.WAIT_SETTLE,
                 WaterFillAction.PacingPolicy.evaluateSettleTick(1, 0, 1, 0, 4));
         assertEquals(WaterFillAction.PacingPolicy.StepDecision.DONE,
                 WaterFillAction.PacingPolicy.evaluateSettleTick(1, 3, 4, 0, 4));
 
-        // Tick 2: server S2F arrived (currentCount > countBeforeClick) -> immediately ready for next cell (2-3 ticks/cell!)
+        // 第 2 tick：收到服务端 S2F 更新包（currentCount > countBeforeClick） -> 立即放行装填下一个单元（单格仅需 2~3 tick！）
         assertEquals(WaterFillAction.PacingPolicy.StepDecision.READY_NEXT_CLICK,
                 WaterFillAction.PacingPolicy.evaluateSettleTick(2, 1, 2, 0, 4));
 
-        // Ticks 2..5 with no inventory change yet -> keep waiting up to max 6-tick settle
+        // 第 2..5 tick 背包数量尚未变化 -> 持续等待直至最多 6 tick 同步超时上限
         assertEquals(WaterFillAction.PacingPolicy.StepDecision.WAIT_SETTLE,
                 WaterFillAction.PacingPolicy.evaluateSettleTick(2, 1, 1, 0, 4));
         assertEquals(WaterFillAction.PacingPolicy.StepDecision.WAIT_SETTLE,
@@ -268,7 +268,7 @@ class Round2ExecutionReliabilityTest {
 
     @Test
     void toolMatchLogicUsesBareHandInsteadOfWastingWrenchOnFragileBlocks() {
-        // Fragile block (e.g. Glass / Torch / Dirt): !requiresToolToDrop && !specialGtOrModTool
+        // 易碎免工具方块（如玻璃 / 火把 / 泥土）：满足 !requiresToolToDrop && !specialGtOrModTool
         GtnhToolMatchLogic.BlockRequirement fragile = new GtnhToolMatchLogic.BlockRequirement(
                 "", -1, "", false, false, false);
         GtnhToolMatchLogic.ToolCandidate gtWrench = new GtnhToolMatchLogic.ToolCandidate(
@@ -281,7 +281,7 @@ class Round2ExecutionReliabilityTest {
                 "Non-effective 1.0x GT Wrench must be skipped on fragile blocks so bare hand SLOT_NONE wins");
         assertTrue(resFragile.matchedExactToolAndLevel);
 
-        // Effective 1x1 Shovel (digSpeed 6.0F > 1.05F) on Dirt still wins over bare hand
+        // 挖掘泥土时，对口的 1x1 铲子（挖掘速度 6.0F > 1.05F）依然优先于空手
         GtnhToolMatchLogic.BlockRequirement dirt = new GtnhToolMatchLogic.BlockRequirement(
                 "shovel", 0, "", false, false, false);
         GtnhToolMatchLogic.ToolCandidate shovel = new GtnhToolMatchLogic.ToolCandidate(
@@ -291,7 +291,7 @@ class Round2ExecutionReliabilityTest {
                 dirt, Arrays.asList(gtWrench, shovel), true, 0.03F);
         assertEquals(2, resDirt.slot);
 
-        // Special GT machine requiring wrench still selects GT Wrench even if digSpeed == 1.0F
+        // 需要扳手拆卸的 GT 机器即使面板挖掘速度 digSpeed == 1.0F，也依然准确选中 GT 扳手
         GtnhToolMatchLogic.BlockRequirement gtMachine = new GtnhToolMatchLogic.BlockRequirement(
                 "wrench", 1, "", false, true, true);
         GtnhToolMatchLogic.ToolCandidate gtWrenchLvl2 = new GtnhToolMatchLogic.ToolCandidate(
@@ -301,7 +301,7 @@ class Round2ExecutionReliabilityTest {
                 gtMachine, Collections.singletonList(gtWrenchLvl2), true, 0.0F);
         assertEquals(0, resGt.slot);
 
-        // TiC #tic= head material parser + nearest-neighbor recovery ordering
+        // 匠魂工具 #tic= 顶端材质解析器及取回掉落物时的最近邻路径排序
         assertEquals(10, GtnhToolMatchLogic.parseTicHeadMaterialId("TConstruct:pickaxe#tic=10,0,9"));
         assertEquals(3, GtnhToolMatchLogic.parseTicHeadMaterialId("TConstruct:shovel#tic=3,0"));
         assertEquals(-1, GtnhToolMatchLogic.parseTicHeadMaterialId("gregtech:gt.metatool.01"));

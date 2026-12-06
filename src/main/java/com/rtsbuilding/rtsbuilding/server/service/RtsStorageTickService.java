@@ -53,7 +53,7 @@ public final class RtsStorageTickService {
 
     // ---- 自适应速率常量（见 RtsServiceConstants）---------------------------
 
-    // ---- state ---------------------------------------------------------------
+    // ---- 内部状态 ---------------------------------------------------------------
 
     /** 每玩家的聚合存储实例。 */
     private final Map<UUID, RtsAggregateStorage> playerStorage = new ConcurrentHashMap<>();
@@ -84,13 +84,13 @@ public final class RtsStorageTickService {
         List<IItemHandler> normalizedHandlers = distinctByEndpointIdentity(handlers);
         RtsAggregateStorage storage = this.playerStorage.computeIfAbsent(uuid, k -> new RtsAggregateStorage());
 
-        // Unmount stale handlers
+        // 卸载已失效的存储处理器
         List<HandlerCachePair> existing = this.playerHandlers.getOrDefault(
                 uuid, Collections.<HandlerCachePair>emptyList());
         Set<IItemHandler> newSet = Collections.newSetFromMap(new IdentityHashMap<>());
         for (IItemHandler handler : normalizedHandlers) newSet.add(endpointIdentity(handler));
 
-        // Unmount removed handlers
+        // 卸载已移除的存储处理器
         for (HandlerCachePair p : existing) {
             if (!newSet.contains(p.identity)) {
                 storage.unmount(p.handler);
@@ -116,7 +116,7 @@ public final class RtsStorageTickService {
             if (previous == null) {
                 mountedHandler = requestedHandler;
                 storage.mount(mountPriority, mountedHandler, cache);
-                // Immediately populate the cache so page builds don't skip this handler
+                // 立即填充缓存，确保后续构建存储页时不会跳过该处理器
                 cache.update(mountedHandler);
             } else if (previous.mountPriority != mountPriority
                     || !sameMountSemantics(previous.handler, requestedHandler)) {
@@ -132,7 +132,7 @@ public final class RtsStorageTickService {
         }
 
         this.playerHandlers.put(uuid, newPairs);
-        // Initialize tracker with initial rate based on handler count
+        // 根据处理器数量计算的初始刷新频率初始化跟踪器
         int initialRate = calculateInitialRate(normalizedHandlers);
         this.tickTrackers.computeIfAbsent(uuid, k -> new TickTracker(initialRate));
         return storage;
@@ -154,9 +154,9 @@ public final class RtsStorageTickService {
         if (uuid == null) return;
         this.playerStorage.remove(uuid);
 
-        // Release cache data structures proactively so the GC can
-        // reclaim the large slot/count arrays before the cache objects
-        // themselves become unreachable.
+        // 主动释放缓存内部数据结构，使 GC 能在缓存对象本身彻底不可达前
+        // 提前回收体积较大的槽位与计数数组。
+        // （避免大存储网络下产生长生命周期数组驻留。）
         List<HandlerCachePair> pairs = this.playerHandlers.remove(uuid);
         if (pairs != null) {
             for (HandlerCachePair p : pairs) {
@@ -218,7 +218,7 @@ public final class RtsStorageTickService {
             TickTracker tracker = this.tickTrackers.get(uuid);
             if (tracker == null) continue;
 
-            // Check if it's time for this player's next refresh
+            // 检查是否已到达该玩家的下一次刷新时间点
             tracker.ticksSinceRefresh++;
             if (tracker.ticksSinceRefresh < tracker.currentRate) {
                 continue;
@@ -231,12 +231,12 @@ public final class RtsStorageTickService {
             Set<String> changes = storage.tickUpdate();
 
             if (!changes.isEmpty()) {
-                // ── Changes detected → speed up like AE2's URGENT/FASTER ──
+                // ── 检测到库存变化 → 仿照 AE2 的 URGENT/FASTER 策略加快刷新频率 ──
                 tracker.currentRate = Math.max(RtsServiceConstants.MIN_TICK_RATE, tracker.currentRate / 2);
                 tracker.consecutiveIdle = 0;
                 allChanges.put(uuid, changes);
             } else {
-                // ── No changes → gradually slow down like AE2's IDLE ──
+                // ── 未检测到变化 → 仿照 AE2 的 IDLE 策略逐步放缓刷新频率 ──
                 tracker.consecutiveIdle++;
                 if (tracker.consecutiveIdle > RtsServiceConstants.IDLE_THRESHOLD) {
                     tracker.currentRate = Math.min(RtsServiceConstants.MAX_TICK_RATE, tracker.currentRate + 1);
@@ -261,7 +261,7 @@ public final class RtsStorageTickService {
         TickTracker tracker = this.tickTrackers.get(playerUuid);
         if (tracker != null) {
             tracker.currentRate = RtsServiceConstants.MIN_TICK_RATE;
-            tracker.ticksSinceRefresh = RtsServiceConstants.MIN_TICK_RATE; // Will trigger on next tick
+            tracker.ticksSinceRefresh = RtsServiceConstants.MIN_TICK_RATE; // 将在下一 tick 立即触发刷新
             tracker.consecutiveIdle = 0;
         }
     }
@@ -283,7 +283,7 @@ public final class RtsStorageTickService {
 
         TickTracker tracker = this.tickTrackers.get(uuid);
         if (tracker != null) {
-            tracker.ticksSinceRefresh = tracker.currentRate; // Force immediate on next tick too
+            tracker.ticksSinceRefresh = tracker.currentRate; // 同样强制在下一 tick 立即触发刷新
         }
         return storage.tickUpdate();
     }
@@ -348,8 +348,8 @@ public final class RtsStorageTickService {
             }
         }
         if (totalSlots <= 0) return RtsServiceConstants.MIN_TICK_RATE;
-        // Logarithmic scaling: rate = ceil(log2(slots / 27 + 1))
-        // 27 is one chest's slot count, used as the base unit.
+        // 对数缩放公式：rate = ceil(log2(slots / 27 + 1))
+        // 其中 27 为单个箱子的槽位数，作为基准单位。
         double logValue = Math.log((double) totalSlots / 27.0 + 1.0) / Math.log(2.0);
         int rate = (int) Math.ceil(logValue);
         return Math.max(RtsServiceConstants.MIN_TICK_RATE, Math.min(RtsServiceConstants.MAX_INITIAL_RATE, rate));
@@ -375,11 +375,11 @@ public final class RtsStorageTickService {
      * 每玩家自适应 tick 状态，类似于 AE2 的 {@code TickTracker}。
      */
     private static final class TickTracker {
-        /** Current adaptive rate (ticks between refreshes). */
+        /** 当前自适应刷新间隔（两次刷新之间的 tick 数）。 */
         int currentRate;
-        /** Ticks elapsed since the last refresh. */
+        /** 距离上一次刷新已过去的 tick 数。 */
         int ticksSinceRefresh = 0;
-        /** Consecutive refresh cycles with zero changes. */
+        /** 连续未发生任何库存变化的刷新周期数。 */
         int consecutiveIdle = 0;
 
         TickTracker(int initialRate) {

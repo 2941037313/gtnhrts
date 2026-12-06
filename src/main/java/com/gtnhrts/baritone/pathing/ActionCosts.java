@@ -1,15 +1,15 @@
 package com.gtnhrts.baritone.pathing;
 
 /**
- * Tick-calibrated movement costs matching cabaletta/baritone physics constants.
+ * 与 cabaletta/baritone 物理常量一致的、按 tick 标定的移动动作代价值。
  */
 public final class ActionCosts {
-    public static final double WALK_ONE_BLOCK_COST = 20.0 / 4.317;          // ~4.633 ticks
-    public static final double WALK_ONE_IN_WATER_COST = 20.0 / 2.2;         // ~9.091 ticks
+    public static final double WALK_ONE_BLOCK_COST = 20.0 / 4.317;          // 约 4.633 tick
+    public static final double WALK_ONE_IN_WATER_COST = 20.0 / 2.2;         // 约 9.091 tick
     public static final double WALK_OFF_BLOCK_COST = WALK_ONE_BLOCK_COST * 0.8;
     public static final double CENTER_AFTER_FALL_COST = WALK_ONE_BLOCK_COST - WALK_OFF_BLOCK_COST;
     public static final double SPRINT_MULTIPLIER = 0.7692444761225944;
-    public static final double SPRINT_ONE_BLOCK_COST = WALK_ONE_BLOCK_COST * SPRINT_MULTIPLIER; // ~3.564 ticks
+    public static final double SPRINT_ONE_BLOCK_COST = WALK_ONE_BLOCK_COST * SPRINT_MULTIPLIER; // 约 3.564 tick
     public static final double LADDER_UP_ONE_COST = 20.0 / 2.35;
     public static final double LADDER_DOWN_ONE_COST = 20.0 / 3.0;
     public static final double SNEAK_ONE_BLOCK_COST = 20.0 / 1.3;

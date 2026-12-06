@@ -46,10 +46,10 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Automated live-client End-to-End self-test harness.
- * In GTNH 2.9.0 (GT5u present), builds an HV-and-below workshop (EBF, LCR, Cleanroom, HV singleblocks)
- * stocked STRICTLY with raw base materials &amp; raw natural Water/Oil cells, and executes full production of
- * {@code 1x Mainframe (IV Circuit / IV主机)} with zero alloys, zero pre-made tools, and zero pre-filled fluids!
+ * 自动化客户端实机端到端自测框架。
+ * 在 GTNH 2.9.0（装有 GT5u）环境下，自动搭建 HV 及以下等级测试车间（工业高炉 EBF、大型化反 LCR、超净间、HV 单方块机器），
+ * 严格仅投放基础天然原材料及天然水/原油单元，从零合金、零预制工具、零预充流体的状态完整生产出
+ * {@code 1x Mainframe (IV Circuit / IV主机)}！
  */
 public final class RtsDevE2EHarness {
     private enum Stage {
@@ -266,7 +266,7 @@ public final class RtsDevE2EHarness {
         tickCounter++;
         stageTicks++;
 
-        // Generous global timeout (~40 minutes) for full 250-stage HV IV Mainframe EBF/LCR/Cleanroom production
+        // 为包含 250 个阶段的 HV 产线造 IV 主机（含高炉/大化反/超净间）预留充裕的全局超时（约 40 分钟）
         if (tickCounter > 48000 && stage != Stage.DONE) {
             fail("Global E2E timeout reached in stage " + stage);
             writeReportAndShutdown(mc);
@@ -393,7 +393,7 @@ public final class RtsDevE2EHarness {
                             }
                         }
                         if (rtsBuildTestMode) {
-                            // Clear clean building yard + place two Survival storage chests for Top-Down RTS Building E2E
+                            // 清空干净的建造场地并放置两个生存模式存储箱，供俯视 RTS 建造端到端测试使用
                             for (int dx = -8; dx <= 20; dx++) {
                                 for (int dz = -8; dz <= 16; dz++) {
                                     ws.setBlock(baseX + dx, baseY - 1, baseZ + dz, Blocks.grass);
@@ -517,7 +517,7 @@ public final class RtsDevE2EHarness {
                         assertCheck(cleanCount >= 4, "Discovered Cleanroom HV machines (" + cleanCount + ")");
                     }
                 } else if (stageTicks > 30) {
-                    // Verify instant zero-chest-open server storage sync packet (NO walking or opening chests!)
+                    // 验证免开箱瞬时服务端库存同步数据包（无需走动或打开箱子！）
                     int curRev = StationRegistry.get().getServerScanRevision();
                     if (curRev > chestOpenWait || stageTicks >= 70) {
                         int totalCachedTypes = StationRegistry.get().collectAvailableStock(mc.thePlayer).size();
@@ -643,8 +643,8 @@ public final class RtsDevE2EHarness {
                             job.getCompletedStageCount(), job.getPlan().stages.size(),
                             job.getRunningMachineCount(), job.getCurrentStepText());
                 }
-                // Clean zero-in-flight world checkpoint every 35 stages (disabled on 'final' verification run):
-                // Pause only new dispatches while in-flight machines finish & get collected, then snapshot with 0 trapped items/fluids!
+                // 每完成 35 个阶段保存一次零在途任务的干净世界检查点（在 'final' 终验模式下关闭）：
+                // 仅暂停新工序派发，等待运行中的机器加工完毕并收料归仓，从而在零滞留物品/流体状态下保存快照！
                 if (checkpointsEnabled && job != null && !checkpointSaving) {
                     int done = job.getCompletedStageCount();
                     int total = job.getPlan().stages.size();
@@ -658,7 +658,7 @@ public final class RtsDevE2EHarness {
                                 job.getRunningMachineCount(), done, total);
                     } else if (drainingForCheckpoint) {
                         drainingForCheckpointTicks++;
-                        // Resume & save as soon as all in-flight machines finish (or abort drain after 90s safety limit)
+                        // 一旦所有在途机器收料完毕立即保存并恢复派发（或超过 90 秒安全时限后中止排空等待）
                         if (job.getRunningMachineCount() == 0 && mc.currentScreen == null) {
                             drainingForCheckpoint = false;
                             lastCheckpointSavedAt = Math.max(bucket, (job.getCompletedStageCount() / CHECKPOINT_INTERVAL_STAGES) * CHECKPOINT_INTERVAL_STAGES);
@@ -690,7 +690,7 @@ public final class RtsDevE2EHarness {
                                 }
                             });
                         } else if (drainingForCheckpointTicks > 1800) {
-                            // Safety guard: never stall if a machine needs a fluid consumer to free cells during checkpoint drain
+                            // 安全保护：若检查点排空期间某台机器需要流体消耗工序来腾出空单元，则绝不死锁卡住
                             GtnhRtsMod.LOG.warn("[E2E Checkpoint] Drain timed out after 90s ({} still running); resuming normal parallel execution!",
                                     job.getRunningMachineCount());
                             drainingForCheckpoint = false;
@@ -735,7 +735,7 @@ public final class RtsDevE2EHarness {
                 assertCheck(mc.currentScreen instanceof BuilderScreen,
                         "Authentic Hcrab/RTSbuilding BuilderScreen opened ("
                                 + (mc.currentScreen != null ? mc.currentScreen.getClass().getSimpleName() : "null") + ")");
-                // Link Chest A via Hcrab's real storage-link packet
+                // 通过 Hcrab 原生存储绑定数据包关联箱子 A
                 RtsClientPacketGateway.sendLinkStorage(
                         new com.rtsbuilding.rtsbuilding.platform.math.BlockPos(rtsChestA.x, rtsChestA.y, rtsChestA.z),
                         true);
@@ -758,7 +758,7 @@ public final class RtsDevE2EHarness {
                     rtsCobbleBefore = (int) cobbleBefore;
                     takeShot(mc, "e2e_hcrab_01_main_ui.png");
 
-                    // Open authentic QuickBuildPanel (with all Hcrab PNG icons!)
+                    // 打开原汁原味的 QuickBuildPanel 快速建造面板（带全套 Hcrab PNG 图标！）
                     if (mc.currentScreen instanceof BuilderScreen) {
                         ((BuilderScreen) mc.currentScreen).setQuickBuildOpen(true);
                     }
@@ -772,7 +772,7 @@ public final class RtsDevE2EHarness {
                     ((BuilderScreen) mc.currentScreen).setQuickBuildOpen(false);
                 }
 
-                // Place a real block from above using Hcrab's genuine server placement pipeline!
+                // 从高空俯视视角通过 Hcrab 原生服务端放置管线放置一个真实方块！
                 BlockPos3 ground = rtsBaseOrigin.offset(4, -1, 0);
                 com.rtsbuilding.rtsbuilding.platform.math.RayTraceResult hit =
                         new com.rtsbuilding.rtsbuilding.platform.math.RayTraceResult(
@@ -795,7 +795,7 @@ public final class RtsDevE2EHarness {
                 boolean placed = mc.theWorld.getBlock(placedPos.x, placedPos.y, placedPos.z) == Blocks.cobblestone;
                 assertCheck(placed, "Hcrab/RTSbuilding placed Cobblestone block from above at " + placedPos);
 
-                // Open authentic Gear/Settings menu
+                // 打开原汁原味的齿轮设置菜单
                 if (mc.currentScreen instanceof BuilderScreen) {
                     ((BuilderScreen) mc.currentScreen).toggleGearMenu();
                 }
@@ -842,7 +842,7 @@ public final class RtsDevE2EHarness {
                     assertCheck(gotSeed && mgr.getActiveSeed() == 20261127001L,
                             "OreSim auto-detected Singleplayer seed = " + mgr.getActiveSeed());
 
-                    // Trigger SeedCracker feature scanner on loaded spawn chunks
+                    // 在已加载的出生点区块上触发 SeedCracker 结构特征扫描器
                     int pcx = ((int) Math.floor(mc.thePlayer.posX)) >> 4;
                     int pcz = ((int) Math.floor(mc.thePlayer.posZ)) >> 4;
                     int scanned = mgr.getSeedCracker().getScanner().scanLoadedChunksNow(mc.theWorld, pcx, pcz, 5);
@@ -852,7 +852,7 @@ public final class RtsDevE2EHarness {
                             + " GTNH veins, " + detectedBiomes + " biomes");
                     assertCheck(detectedBiomes >= 4, "SeedCracker collected >= 4 biome samples (" + detectedBiomes + ")");
 
-                    // Verify live server blocks against OreSim predictions + UndergroundOil bit-exactness!
+                    // 将实时服务端世界矿石方块与 OreSim 矿脉预测及 UndergroundOil 地下水/油预测进行逐位精确比对！
                     final long activeSeed = mgr.getActiveSeed();
                     final double px = mc.thePlayer.posX;
                     final double pz = mc.thePlayer.posZ;
@@ -963,7 +963,7 @@ public final class RtsDevE2EHarness {
                     takeShot(mc, "e2e_oresim_06_tinkers_gui.png");
                     mc.displayGuiScreen(null);
 
-                    // Scan Tinkers stations (Crafting Table, Stencil Table, Part Builder, Tool Station, Chest)
+                    // 扫描匠魂工作站群（工作台、模具桌、部件加工台、工具站、箱子）
                     int scanned = StationRegistry.get().scanAroundPlayer();
                     int stencils = StationRegistry.get().getStationsOfType(StationType.TIC_STENCIL_TABLE).size();
                     int partBuilders = StationRegistry.get().getStationsOfType(StationType.TIC_PART_BUILDER).size();
@@ -973,11 +973,11 @@ public final class RtsDevE2EHarness {
                     assertCheck(stencils >= 1 && partBuilders >= 1 && toolStations >= 1,
                             "StationRegistry discovered Stencil Table, Part Builder, and Tool Station");
 
-                    // Wait a couple ticks for zero-open server storage scan to arrive before starting production
+                    // 等待几个 tick，让免开箱服务端存储扫描结果抵达客户端后再启动生产任务
                     oresimSubStep = 3;
                     stageTicks = 0;
                 } else if (oresimSubStep == 3 && stageTicks == 15) {
-                    // Build target key for Flint/Wood Pickaxe (Head=3 Flint, Handle=0 Wood, Accessory=0 Wood)
+                    // 构造燧石/木质镐的目标物品键（镐头=3 燧石，手柄=0 木头，绑定结=0 木头）
                     List<com.gtnhrts.tinkers.TinkersRecipeBridge.ToolSpec> tools =
                             com.gtnhrts.tinkers.TinkersRecipeBridge.getAvailableTools();
                     com.gtnhrts.tinkers.TinkersRecipeBridge.ToolSpec pickSpec = null;
@@ -1030,7 +1030,7 @@ public final class RtsDevE2EHarness {
                     break;
                 }
                 if (smelterySubStep == 2 && stageTicks == 30) {
-                    // Wait 30 ticks so SmelteryLogic finishes validating structure & syncs S35 to client
+                    // 等待 30 tick，让 SmelteryLogic 完成多方块结构校验并将 S35 状态包同步至客户端
                     int scanned = StationRegistry.get().scanAroundPlayer();
                     int smelteries = StationRegistry.get().getStationsOfType(StationType.TIC_SMELTERY).size();
                     int castTables = StationRegistry.get().getStationsOfType(StationType.TIC_CASTING_TABLE).size();
@@ -1048,8 +1048,8 @@ public final class RtsDevE2EHarness {
                     smelterySubStep = 3;
                     stageTicks = 0;
                 } else if (smelterySubStep == 3 && stageTicks == 20) {
-                    // Part 1: Auto-craft 1x Iron/Wood Pickaxe (TConstruct:pickaxe#tic=2,0,0) from ZERO Metal Casts!
-                    // Proves: Blank Pattern -> Stencil -> Stone Pickaxe Head -> Smeltery Melt Al+Cu -> Alloy AlBrass
+                    // 第 1 部分：在零预制金属铸模的条件下，全自动合成 1 把铁首木柄匠魂镐（TConstruct:pickaxe#tic=2,0,0）！
+                    // 完整验证：空白模具 -> 雕刻石镐头木模 -> 加工石镐头 -> 冶炼炉熔融铝+铜合金化铝黄铜浇筑金模 -> 浇筑铁镐头组装
                     // -> Cast Pickaxe Head Cast (模板合成) -> Smeltery Melt Iron -> Cast Iron Pickaxe Head -> Tool Station -> Iron Pickaxe!
                     List<com.gtnhrts.tinkers.TinkersRecipeBridge.ToolSpec> tools =
                             com.gtnhrts.tinkers.TinkersRecipeBridge.getAvailableTools();
@@ -1121,7 +1121,7 @@ public final class RtsDevE2EHarness {
                         assertCheck(pickCount >= 1, "Crafted 1x Iron/Wood Tinkers' Pickaxe via Smeltery + Casting Table (found=" + pickCount + ")");
                         assertCheck(castCount >= 1, "Reusable Pickaxe Head Cast crafted & retained in inventory (found=" + castCount + ")");
                         takeShot(mc, "e2e_smeltery_04_iron_pick_done.png");
-                        // Prepare Part 2: Ensure Molten Ender is available in Smeltery if no dust/ore melts to ender, then craft 1x Ender Pearl!
+                        // 准备第 2 部分：若无末影粉/矿石可熔炼，则确保冶炼炉内备有熔融末影，随后浇筑合成 1 颗末影珍珠！
                         smelterySubStep = 6;
                         stageTicks = 0;
                         serverTasks.add(this::ensureMoltenEnderReadyForTest);
@@ -1287,7 +1287,7 @@ public final class RtsDevE2EHarness {
             reportLines.add(itLine.toString());
             GtnhRtsMod.LOG.info(itLine.toString());
 
-            // Also probe actual ProductionPlanner.plan() on key sub-components so any single broken link is pinpointed!
+            // 同时对各关键子部件实际调用 ProductionPlanner.plan() 逐项探测，精准定位任何单点断链环节！
             java.util.Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
             List<WorldStation> stations = StationRegistry.get().getStations();
             Object[][] subProbes = {
@@ -1395,7 +1395,7 @@ public final class RtsDevE2EHarness {
             int pcx = ((int) Math.floor(playerX)) >> 4;
             int pcz = ((int) Math.floor(playerZ)) >> 4;
 
-            // Force-load 5x5 chunks around spawn so GTWorldgenerator finishes populating nearby ore veins
+            // 强制加载出生点周围 5x5 区块，使 GTWorldgenerator 完成附近格雷矿脉填充生成
             for (int dx = -4; dx <= 4; dx++) {
                 for (int dz = -4; dz <= 4; dz++) {
                     ws.getChunkFromChunkCoords(pcx + dx, pcz + dz);
@@ -1414,7 +1414,7 @@ public final class RtsDevE2EHarness {
 
             for (com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult r : veins) {
                 com.gtnhrts.oresim.math.GtnhOreSimMath.VeinRoll roll = r.roll;
-                // Ensure center chunk is loaded
+                // 确保中心区块已完成加载
                 ws.getChunkFromChunkCoords(roll.oreseedX, roll.oreseedZ);
                 List<com.gtnhrts.oresim.math.GtnhOreSimMath.PredictedOre> sim = new ArrayList<>();
                 com.gtnhrts.oresim.math.GtnhOreSimMath.simulateVeinInChunk(roll, roll.oreseedX, roll.oreseedZ, sim);
@@ -1457,11 +1457,11 @@ public final class RtsDevE2EHarness {
 
             if (bestRoll != null && bestSampleOre != null) {
                 oresimTargetVein = bestRoll;
-                // Place Survival chamber 2 blocks beside the real verified ore block so it's immediately visible & mineable!
+                // 在已核实的真实矿石方块旁 2 格处开辟生存模式测试室，使其一眼可见且可直接挖掘！
                 oresimChamberPos = new BlockPos3(bestSampleOre.x - 2, bestSampleOre.y, bestSampleOre.z);
             }
 
-            // Verify Underground Oil/Gas predictor 100% bit-exact against GT5u UndergroundOil.undergroundOilReadInformation!
+            // 验证地下水/油/气预测器与 GT5u UndergroundOil.undergroundOilReadInformation 达到 100% 逐位一致！
             int oilChecked = 0;
             int oilExact = 0;
             for (int dx = -1; dx <= 1; dx++) {
@@ -1496,7 +1496,7 @@ public final class RtsDevE2EHarness {
         try {
             WorldServer ws = DimensionManager.getWorld(0);
             if (ws == null) return;
-            // Carve a safe 3x3x3 Survival tunnel chamber immediately west of the verified ore block (leaving x+2 intact!)
+            // 在已验证矿石方块正西侧开凿一间安全的 3x3x3 生存地下测试室（保留 x+2 处的矿石完好无损！）
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     ws.setBlock(chamber.x + dx, chamber.y - 1, chamber.z + dz, Blocks.cobblestone);
@@ -1505,22 +1505,22 @@ public final class RtsDevE2EHarness {
                     }
                 }
             }
-            // Place a torch for clear screenshot lighting
+            // 放置一根火把提供清晰的截图照明
             ws.setBlock(chamber.x - 1, chamber.y + 1, chamber.z, Blocks.torch);
 
             for (Object pObj : ws.playerEntities) {
                 if (pObj instanceof EntityPlayerMP) {
                     EntityPlayerMP mp = (EntityPlayerMP) pObj;
                     mp.inventory.clearInventory(null, -1);
-                    // Put nerfed vanilla pickaxe in slot 0 AND a genuine Tinkers' Construct Cobalt Pickaxe in slot 1
-                    // so we prove ToolSet1710 skips disabled vanilla tools and auto-selects Tinkers' Construct!
+                    // 在 0 号槽放入被削弱禁用的原版镐，同时在 1 号槽放入正版匠魂钴镐，
+                    // 以此验证 ToolSet1710 会自动跳过耐久为 1 的禁用原版工具并准确选用匠魂工具！
                     ItemStack ticPick = buildTinkersPickaxe();
                     mp.inventory.setInventorySlotContents(0, new ItemStack(Items.diamond_pickaxe, 1));
                     mp.inventory.setInventorySlotContents(1, ticPick != null ? ticPick : new ItemStack(Items.diamond_pickaxe, 1));
                     mp.inventory.setInventorySlotContents(2, new ItemStack(Blocks.torch, 16));
                     mp.inventory.currentItem = 0;
                     mp.setPositionAndUpdate(chamber.x + 0.5, chamber.y + 0.1, chamber.z + 0.5);
-                    mp.rotationYaw = -90.0F; // face +X toward the exposed GT ore wall!
+                    mp.rotationYaw = -90.0F; // 面朝 +X 方向正对裸露的格雷矿石墙面！
                     mp.rotationPitch = 5.0F;
                     mp.setHealth(mp.getMaxHealth());
                     mp.getFoodStats().addStats(20, 20.0F);
@@ -1534,7 +1534,7 @@ public final class RtsDevE2EHarness {
         }
     }
 
-    /** Builds a genuine Tinkers' Construct Cobalt/Iron Pickaxe (required in GTNH 2.9.0 where vanilla tools are nerfed). */
+    /** 构造一把正版匠魂钴首铁柄镐（GTNH 2.9.0 中原版工具已被禁用，必须使用匠魂或格雷工具）。 */
     private static ItemStack buildTinkersPickaxe() {
         try {
             Class<?> tt = Class.forName("tconstruct.tools.TinkerTools");
@@ -1545,7 +1545,7 @@ public final class RtsDevE2EHarness {
             Object builder = tbClass.getField("instance").get(null);
             java.lang.reflect.Method buildTool = tbClass.getMethod(
                     "buildTool", ItemStack.class, ItemStack.class, ItemStack.class, String.class);
-            // Material ID 10 = Cobalt (Harvest Level 4+, fast mining speed), 2 = Iron rod/binding
+            // 材料 ID 10 = 钴（挖掘等级 4+，高挖掘速度），2 = 铁质手柄/绑定结
             ItemStack pick = (ItemStack) buildTool.invoke(
                     builder,
                     new ItemStack(head, 1, 10),
@@ -1562,12 +1562,12 @@ public final class RtsDevE2EHarness {
         return null;
     }
 
-    /** Places a Survival Tinkers' Construct workshop (Crafting Table, Stencil Table, Part Builder, Tool Station, Chest). */
+    /** 布置一间生存模式匠魂工坊（原版工作台、模具桌、部件加工台、工具站与原材料箱）。 */
     private void prepareTinkersWorkshop(BlockPos3 origin) {
         try {
             WorldServer ws = DimensionManager.getWorld(0);
             if (ws == null) return;
-            // Carve a clean 7x4x7 illuminated workshop room
+            // 开凿一间干净明亮的 7x4x7 工坊房间
             for (int dx = -3; dx <= 3; dx++) {
                 for (int dz = -3; dz <= 3; dz++) {
                     ws.setBlock(origin.x + dx, origin.y - 1, origin.z + dz, Blocks.cobblestone);
@@ -1578,7 +1578,7 @@ public final class RtsDevE2EHarness {
             }
             ws.setBlock(origin.x, origin.y + 2, origin.z - 2, Blocks.torch);
 
-            // Place Vanilla Crafting Table + Chest with raw materials (Oak Planks, Sticks, Flint)
+            // 放置原版工作台 + 装有基础原材料的箱子（橡木木板、木棍、燧石）
             ws.setBlock(origin.x - 2, origin.y, origin.z - 2, Blocks.crafting_table);
             ws.setBlock(origin.x - 1, origin.y, origin.z - 2, Blocks.chest);
             TileEntity cte = ws.getTileEntity(origin.x - 1, origin.y, origin.z - 2);
@@ -1587,17 +1587,17 @@ public final class RtsDevE2EHarness {
                 chest.setInventorySlotContents(0, new ItemStack(Blocks.planks, 32, 0));
                 chest.setInventorySlotContents(1, new ItemStack(Items.stick, 32));
                 chest.setInventorySlotContents(2, new ItemStack(Items.flint, 16));
-                // In GTNH 2.9.0, Blank Pattern is crafted from 4x Paper (platePaper)!
+                // 在 GTNH 2.9.0 中，匠魂空白模具由 4 张纸（platePaper）合成！
                 chest.setInventorySlotContents(3, new ItemStack(Items.paper, 32));
                 chest.markDirty();
             }
 
-            // Place Tinkers' Construct Stencil Table (meta 10), Part Builder (meta 1), Tool Station (meta 0)
+            // 放置匠魂模具桌（meta 10）、部件加工台（meta 1）与工具站（meta 0）
             net.minecraft.block.Block toolStationBlock = (net.minecraft.block.Block)
                     Class.forName("tconstruct.tools.TinkerTools").getField("toolStationWood").get(null);
-            ws.setBlock(origin.x, origin.y, origin.z - 2, toolStationBlock, 10, 3);     // Stencil Table
-            ws.setBlock(origin.x + 1, origin.y, origin.z - 2, toolStationBlock, 1, 3); // Part Builder
-            ws.setBlock(origin.x + 2, origin.y, origin.z - 2, toolStationBlock, 0, 3); // Tool Station
+            ws.setBlock(origin.x, origin.y, origin.z - 2, toolStationBlock, 10, 3);     // 模具桌（Stencil Table）
+            ws.setBlock(origin.x + 1, origin.y, origin.z - 2, toolStationBlock, 1, 3); // 部件加工台（Part Builder）
+            ws.setBlock(origin.x + 2, origin.y, origin.z - 2, toolStationBlock, 0, 3); // 工具站（Tool Station）
 
             for (Object pObj : ws.playerEntities) {
                 if (pObj instanceof EntityPlayerMP) {
@@ -1617,15 +1617,15 @@ public final class RtsDevE2EHarness {
     }
 
     /**
-     * Builds a genuine 3x3x2 Tinkers' Construct Smeltery + Lava Tank (4000mB Lava) + 2 Drains + 2 Faucets
-     * + Casting Table + Casting Basin + Crafting Table + Stencil Table + Part Builder + Tool Station + Chest
-     * stocked strictly with raw base materials (Paper, Planks, Sticks, Cobblestone, Al, Cu, Fe, Ender Dust).
+     * 搭建一座正版 3x3x2 匠魂冶炼炉 + 焦黑储罐（装有 4000mB 岩浆）+ 2 个排液口 + 2 个浇注口
+     * + 浇筑台 + 浇筑盆 + 工作台 + 模具桌 + 部件加工台 + 工具站 + 原材料箱，
+     * 箱内严格仅投放基础原料（纸、木板、木棍、圆石、铝、铜、铁、末影粉）。
      */
     private void prepareSmelteryWorkshop(BlockPos3 origin) {
         try {
             WorldServer ws = DimensionManager.getWorld(0);
             if (ws == null) return;
-            ws.setWorldTime(6000L); // bright noon for crisp screenshots
+            ws.setWorldTime(6000L); // 设为晴朗正午，保证实机截图明亮清晰
             ws.difficultySetting = net.minecraft.world.EnumDifficulty.PEACEFUL;
             ws.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
             ws.getGameRules().setOrCreateGameRule("doDaylightCycle", "false");
@@ -1635,7 +1635,7 @@ public final class RtsDevE2EHarness {
                 }
             }
 
-            // Clear a clean flat stone courtyard
+            // 清出一片干净平整的石质庭院
             for (int dx = -6; dx <= 10; dx++) {
                 for (int dz = -6; dz <= 8; dz++) {
                     ws.setBlock(origin.x + dx, origin.y - 1, origin.z + dz, Blocks.stone);
@@ -1652,29 +1652,29 @@ public final class RtsDevE2EHarness {
 
             int sx = origin.x;
             int sy = origin.y;
-            int sz = origin.z - 2; // Smeltery interior center (dx=-1..1, dz=-1..1 around sx,sz)
+            int sz = origin.z - 2; // 冶炼炉内部 3x3 中心区域（围绕 sx, sz 的 dx=-1..1, dz=-1..1）
 
-            // 1. Smeltery 3x3 floor at y = sy - 1
+            // 1. 铺设 y = sy - 1 处的冶炼炉 3x3 焦黑底板
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     ws.setBlock(sx + dx, sy - 1, sz + dz, blkSmeltery, 2, 3);
                 }
             }
-            // 2. Smeltery 2-layer walls (y = sy and y = sy + 1)
+            // 2. 砌筑两层高的冶炼炉四周墙体（y = sy 与 y = sy + 1）
             for (int dy = 0; dy <= 1; dy++) {
                 for (int d = -1; d <= 1; d++) {
-                    ws.setBlock(sx + d, sy + dy, sz - 2, blkSmeltery, 2, 3); // North wall
-                    ws.setBlock(sx - 2, sy + dy, sz + d, blkSmeltery, 2, 3); // West wall
-                    ws.setBlock(sx + 2, sy + dy, sz + d, blkSmeltery, 2, 3); // East wall
-                    ws.setBlock(sx + d, sy + dy, sz + 2, blkSmeltery, 2, 3); // South wall (front)
+                    ws.setBlock(sx + d, sy + dy, sz - 2, blkSmeltery, 2, 3); // 北墙
+                    ws.setBlock(sx - 2, sy + dy, sz + d, blkSmeltery, 2, 3); // 西墙
+                    ws.setBlock(sx + 2, sy + dy, sz + d, blkSmeltery, 2, 3); // 东墙
+                    ws.setBlock(sx + d, sy + dy, sz + 2, blkSmeltery, 2, 3); // 南墙（正面）
                 }
             }
-            // 3. Smeltery Controller at front center (sx, sy, sz + 2), facing SOUTH (3)
+            // 3. 在正面中央 (sx, sy, sz + 2) 放置冶炼炉控制器，面朝南（3）
             ws.setBlock(sx, sy, sz + 2, blkSmeltery, 0, 3);
             smelteryControllerPos = new BlockPos3(sx, sy, sz + 2);
             TileEntity ctrlTe = ws.getTileEntity(sx, sy, sz + 2);
             setByteField(ctrlTe, "direction", (byte) 3);
-            // 4. Seared Tank (Lava Tank) at front left (sx - 1, sy, sz + 2), filled with 4000mB Lava
+            // 4. 在正面左侧 (sx - 1, sy, sz + 2) 放置焦黑储罐，并注入 4000mB 岩浆燃料
             ws.setBlock(sx - 1, sy, sz + 2, blkLavaTank, 0, 3);
             TileEntity tankTe = ws.getTileEntity(sx - 1, sy, sz + 2);
             if (tankTe instanceof net.minecraftforge.fluids.IFluidHandler) {
@@ -1683,20 +1683,20 @@ public final class RtsDevE2EHarness {
                         new net.minecraftforge.fluids.FluidStack(net.minecraftforge.fluids.FluidRegistry.LAVA, 4000),
                         true);
             }
-            // 5. Two Smeltery Drains on layer 2 front wall (sx + 1, sy + 1, sz + 2) and (sx - 1, sy + 1, sz + 2)
+            // 5. 在正面第二层墙体左右两侧 (sx + 1, sy + 1, sz + 2) 与 (sx - 1, sy + 1, sz + 2) 放置两个排液口
             ws.setBlock(sx + 1, sy + 1, sz + 2, blkSmeltery, 1, 3);
             ws.setBlock(sx - 1, sy + 1, sz + 2, blkSmeltery, 1, 3);
 
-            // 6. Casting Table (right) & Casting Basin (left) directly below Seared Faucets facing SOUTH (3)
-            ws.setBlock(sx + 1, sy, sz + 3, blkSeared, 0, 3);     // Casting Table
-            ws.setBlock(sx + 1, sy + 1, sz + 3, blkSeared, 1, 3); // Faucet above Casting Table
+            // 6. 在面朝南（3）的两个浇注口正下方分别放置浇筑台（右）与浇筑盆（左）
+            ws.setBlock(sx + 1, sy, sz + 3, blkSeared, 0, 3);     // 浇筑台（Casting Table）
+            ws.setBlock(sx + 1, sy + 1, sz + 3, blkSeared, 1, 3); // 浇筑台上方的浇注口（Faucet）
             setByteField(ws.getTileEntity(sx + 1, sy + 1, sz + 3), "direction", (byte) 3);
 
-            ws.setBlock(sx - 1, sy, sz + 3, blkSeared, 2, 3);     // Casting Basin
-            ws.setBlock(sx - 1, sy + 1, sz + 3, blkSeared, 1, 3); // Faucet above Casting Basin
+            ws.setBlock(sx - 1, sy, sz + 3, blkSeared, 2, 3);     // 浇筑盆（Casting Basin）
+            ws.setBlock(sx - 1, sy + 1, sz + 3, blkSeared, 1, 3); // 浇筑盆上方的浇注口（Faucet）
             setByteField(ws.getTileEntity(sx - 1, sy + 1, sz + 3), "direction", (byte) 3);
 
-            // Force SmelteryLogic validation & sync to client immediately
+            // 强制触发 SmelteryLogic 结构校验并立即同步至客户端
             if (ctrlTe != null) {
                 ctrlTe.getClass().getMethod("checkValidPlacement").invoke(ctrlTe);
                 boolean valid = com.gtnhrts.tinkers.TinkersRecipeBridge.isValidSmeltery(ctrlTe);
@@ -1710,7 +1710,7 @@ public final class RtsDevE2EHarness {
                 }
             }
 
-            // 7. Tinkers' Construct tables + Crafting Table + Raw Material Chest on the right side
+            // 7. 在右侧布置匠魂工作台群 + 原版工作台 + 基础原材料箱
             int wx = sx + 4;
             int wz = sz + 2;
             ws.setBlock(wx, sy, wz, Blocks.crafting_table);
@@ -1723,7 +1723,7 @@ public final class RtsDevE2EHarness {
                 chest.setInventorySlotContents(2, new ItemStack(Items.stick, 64));
                 chest.setInventorySlotContents(3, new ItemStack(Blocks.cobblestone, 64));
                 chest.setInventorySlotContents(4, new ItemStack(Items.iron_ingot, 16));
-                // In GTNH 2.9.0, Tinkers' Metal Casts are forged from Molten Brass (3 Copper + 1 Zinc)!
+                // 在 GTNH 2.9.0 中，匠魂金属铸模需由熔融黄铜（3 铜 + 1 锌）或铝黄铜浇筑而成！
                 ItemStack znIngot = firstOreStack("ingotZinc");
                 if (znIngot != null) {
                     znIngot.stackSize = 16;
@@ -1745,9 +1745,9 @@ public final class RtsDevE2EHarness {
 
             net.minecraft.block.Block toolStationBlock = (net.minecraft.block.Block)
                     Class.forName("tconstruct.tools.TinkerTools").getField("toolStationWood").get(null);
-            ws.setBlock(wx + 2, sy, wz, toolStationBlock, 10, 3); // Stencil Table
-            ws.setBlock(wx + 3, sy, wz, toolStationBlock, 1, 3);  // Part Builder
-            ws.setBlock(wx + 4, sy, wz, toolStationBlock, 0, 3);  // Tool Station
+            ws.setBlock(wx + 2, sy, wz, toolStationBlock, 10, 3); // 模具桌（Stencil Table）
+            ws.setBlock(wx + 3, sy, wz, toolStationBlock, 1, 3);  // 部件加工台（Part Builder）
+            ws.setBlock(wx + 4, sy, wz, toolStationBlock, 0, 3);  // 工具站（Tool Station）
 
             for (Object pObj : ws.playerEntities) {
                 if (pObj instanceof EntityPlayerMP) {
@@ -1830,10 +1830,10 @@ public final class RtsDevE2EHarness {
     }
 
     /**
-     * Live GTNH 2.9.0 zh_CN visual & Arc Furnace verification:
-     * verifies non-recycling Arc Furnace recipes (Iron + Oxygen -> Wrought Iron) work while recycling is filtered,
-     * and captures screenshots of ALL mod screens in zh_CN (Commander Queue/Tree/Stations/TiC, OreSim Finder/ESP/SeedCracker,
-     * and authentic upstream Hcrab/RTSbuilding panel).
+     * GTNH 2.9.0 简体中文（zh_CN）界面视觉与电弧炉配方实机验证：
+     * 验证非回收类电弧炉合成配方（铁 + 氧气 -> 锻铁）正常可用而废料回收配方被准确过滤，
+     * 并在 zh_CN 语言环境下抓拍全部模组界面的实机截图（指挥官队列/配方树/工作站/匠魂页、
+     * OreSim 找矿/透视/种子反推页，以及原版上游 Hcrab/RTSbuilding 面板）。
      */
     private void advanceI18nArcE2E(Minecraft mc) {
         switch (i18nSubStep) {
@@ -1853,7 +1853,7 @@ public final class RtsDevE2EHarness {
                     pass("  Station: " + s.displayName + " [" + s.machineId + "]");
                 }
 
-                // Verify Arc Furnace (gt.recipe.arcfurnace) non-recycling synthesis vs recycling filtering LIVE!
+                // 实机验证电弧炉（gt.recipe.arcfurnace）正向合成保留与回收配方过滤逻辑！
                 ItemStack wroughtIron = GtMachineInspector.isGregTechLoaded()
                         ? gregtech.api.util.GTOreDictUnificator.get(gregtech.api.enums.OrePrefixes.ingot, gregtech.api.enums.Materials.WroughtIron, 1)
                         : firstOreStack("ingotWroughtIron");
@@ -1880,7 +1880,7 @@ public final class RtsDevE2EHarness {
                     assertCheck(foundArcNonRecycle, "Arc Furnace non-recycling recipe indexed (Iron Ingot + Oxygen -> Wrought Iron): " + wiKey.displayName);
                     assertCheck(!foundArcRecycle, "Arc Furnace recycling recipes excluded from index");
 
-                    // Plan 4x Wrought Iron Ingot using the real placed LV Arc Furnace + Iron Ingots + Oxygen!
+                    // 利用现场放置的真实 LV 电弧炉 + 铁锭 + 氧气规划 4 个锻铁锭的生产方案！
                     java.util.Map<ItemKey, Integer> stock = new java.util.LinkedHashMap<>();
                     stock.put(ItemKeyAdapter.fromStack(ironIngot), 16);
                     stock.put(ItemKey.fluid("oxygen", "氧气"), 4000);
@@ -1892,12 +1892,12 @@ public final class RtsDevE2EHarness {
                                 "Stage 1 uses gt.recipe.arcfurnace (" + arcPlan.stages.get(0).station.displayName + ")");
                     }
 
-                    // Queue Wrought Iron in RTS Commander GUI so Queue & Recipe Tree screenshots show live Chinese nodes!
+                    // 在 RTS 指挥官界面中将锻铁锭加入队列，使队列与配方树截图展示鲜活的中文节点！
                     ProductionQueue.get().clear();
                     ProductionQueue.get().addOrIncrement(wiKey, wroughtIron, 4);
                 }
 
-                // Verify zh_CN translation loaded for both gtnhrts & rtsbuilding
+                // 校验 gtnhrts 与 rtsbuilding 两个资源域的 zh_CN 中文语言包均已正确加载
                 String gtnhTab = com.gtnhrts.client.RtsI18n.tr("gui.gtnhrts.tab.queue", "Queue");
                 String rtsKey = com.gtnhrts.client.RtsI18n.tr("screen.rtsbuilding.topbar.storage", "UNTRANSLATED");
                 pass("Active locale check: gtnhrts.tab.queue='" + gtnhTab + "', rtsbuilding.topbar.storage='" + rtsKey + "'");
@@ -1962,8 +1962,8 @@ public final class RtsDevE2EHarness {
         if (drawerSandboxSubStep == 0) {
             drawerSandboxSubStep = 1;
             stageTicks = 0;
-            // In MC 1.7.10 singleplayer, difficulty is persisted in options.txt (mc.gameSettings.difficulty),
-            // NOT level.dat! Set PEACEFUL on client GameSettings & save options.txt so reloading stays Peaceful.
+            // 在 MC 1.7.10 单人模式中，游戏难度持久化保存在 options.txt（mc.gameSettings.difficulty）而非 level.dat 中！
+            // 因此同步设置客户端 GameSettings 为和平难度并保存 options.txt，确保重载存档后依然保持和平难度。
             mc.gameSettings.difficulty = net.minecraft.world.EnumDifficulty.PEACEFUL;
             mc.gameSettings.saveOptions();
             drawerSandboxOrigin = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
@@ -2042,7 +2042,7 @@ public final class RtsDevE2EHarness {
                             + ", RawIron=" + rawIronCount + ", OakSapling=" + saplingCount
                             + ", EnderPearl=" + pearlCount + ")");
 
-            // Live machine-free smoke test: withdraw Oak Log directly from Drawer Wall and craft Oak Planks in 2x2 inventory!
+            // 零机器实机冒烟测试：直接从抽屉墙提取橡木原木，并在玩家背包 2x2 合成格中合成橡木木板！
             ItemStack planks = new ItemStack(Blocks.planks, 1, 0);
             ItemKey planksKey = ItemKeyAdapter.fromStack(planks);
             ProductionQueue.get().clear();
@@ -2078,8 +2078,8 @@ public final class RtsDevE2EHarness {
             return;
         }
         if (drawerSandboxSubStep == 4) {
-            // Reset player nicely in front of the Drawer Wall, clear test Planks, restore Oak Log drawer to 2,000,000,
-            // enforce PEACEFUL in options.txt + permanent clear weather, save all chunks cleanly, then exit!
+            // 将玩家端正复位到抽屉墙正前方，清空测试木板，将橡木原木抽屉恢复至 2,000,000 个，
+            // 强制锁定 options.txt 和平难度与永久晴天，完整保存所有区块后干净退出！
             mc.gameSettings.difficulty = net.minecraft.world.EnumDifficulty.PEACEFUL;
             mc.gameSettings.saveOptions();
             drawerSandboxSubStep = 5;
@@ -2180,7 +2180,7 @@ public final class RtsDevE2EHarness {
             }
             if (stageTicks == 25) {
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
-                // Verify pure-client camera (local ClientRtsCameraEntity, no server entity), right-click-hold deleted, sensitivity lowered
+                // 验证纯客户端镜头（本地 ClientRtsCameraEntity，无服务端实体）、已移除右键按住旋转且已调低镜头灵敏度
                 assertCheck(ClientRtsController.get().isEnabled()
                                 && mc.renderViewEntity != null
                                 && mc.renderViewEntity != mc.thePlayer,
@@ -2204,7 +2204,7 @@ public final class RtsDevE2EHarness {
                 assertCheck(Math.abs(yawAfter - yawBefore) > 0.1F,
                         "RTS camera rotation updates immediately (yaw " + yawBefore + " -> " + yawAfter + ")");
 
-                // Test placement facing rotation (N -> E)
+                // 测试放置朝向旋转（北 N -> 东 E）
                 com.gtnhrts.projection.ProjectionManager.get().setPlacementFacing(net.minecraftforge.common.util.ForgeDirection.NORTH);
                 net.minecraftforge.common.util.ForgeDirection rotatedPlace =
                         com.gtnhrts.projection.ProjectionManager.get().rotatePlacementFacing(1);
@@ -2212,7 +2212,7 @@ public final class RtsDevE2EHarness {
                         "Projection placement facing rotates clockwise (NORTH -> " + rotatedPlace + ")");
                 takeShot(mc, "e2e_proj_01_rts_builder_ui.png");
 
-                // Test D3 Client-Side Undo: add temporary projection and undo it!
+                // 测试 D3 客户端撤销功能：添加一个临时虚影投影并执行 Ctrl+Z 撤销！
                 BlockPos3 tempUndoPos = new BlockPos3(projTargetFurnace.x + 1, projTargetFurnace.y, projTargetFurnace.z);
                 com.gtnhrts.projection.ProjectionManager.get().addProjection(
                         mc.theWorld, tempUndoPos, new ItemStack(Blocks.cobblestone, 1, 0),
@@ -2223,8 +2223,8 @@ public final class RtsDevE2EHarness {
                 assertCheck(undone && com.gtnhrts.projection.ProjectionManager.get().size() == 0,
                         "D3 pure-client Ctrl+Z undo cleanly removes last ghost projection");
 
-                // Project 1x Iron Block (0 in inv/chest -> MUST auto-craft from 9x Iron Ingots in LV Compressor!)
-                // + 1x GT LV Chemical Reactor initially facing NORTH, then rotated in-place to EAST!
+                // 投影放置 1 个铁块（背包与箱子中均为 0 -> 必须用 9 个铁锭在 LV 压缩机中自动合成！）
+                // + 1 台初始朝北放置、随后原地旋转为朝东的 GT LV 化学反应釜！
                 com.gtnhrts.projection.ProjectionManager.get().addProjection(
                         mc.theWorld, projTargetFurnace, new ItemStack(Blocks.iron_block, 1, 0),
                         net.minecraftforge.common.util.ForgeDirection.SOUTH, "E2E产线", true);
@@ -2249,12 +2249,12 @@ public final class RtsDevE2EHarness {
                         "ProjectionManager holds 2 active ghost projections");
             } else if (stageTicks == 40) {
                 takeShot(mc, "e2e_proj_02_ghosts_in_rts.png");
-                // Switch UnifiedCommandDock to STATIONS tab (GTNH Planner colored GT voltage tier chips!)
+                // 将底部统一指挥坞切换至 STATIONS 工作站标签页（展示 GTNH Planner 配色的格雷电压等级标签！）
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
                 bs.getUnifiedDock().setActiveTab(com.gtnhrts.gui.UnifiedCommandDock.DockTab.STATIONS);
             } else if (stageTicks == 52) {
                 takeShot(mc, "e2e_proj_02b_unified_dock_stations.png");
-                // Preview Recipe Tree tab with a real Iron Block plan (GTNH Planner dotted obsidian canvas + BoM!)
+                // 使用真实的铁块生产方案预览配方树标签页（GTNH Planner 点阵黑曜石画布 + 物料清单 BoM！）
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
                 ItemStack ironBlockSt = new ItemStack(Blocks.iron_block, 1, 0);
                 ProductionQueue.get().clear();
@@ -2263,19 +2263,19 @@ public final class RtsDevE2EHarness {
                 TaskManager.get().scanAndReplanQueue();
             } else if (stageTicks == 66) {
                 takeShot(mc, "e2e_proj_02c_unified_dock_tree.png");
-                // Preview Blueprints tab at narrow GUI scale 4 (verify zero NEI overlap!)
+                // 在窄窗口 GUI 缩放 4 下预览蓝图标签页（验证与两侧 NEI 面板零重叠！）
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
                 ProductionQueue.get().clear();
                 bs.getUnifiedDock().setActiveTab(com.gtnhrts.gui.UnifiedCommandDock.DockTab.BLUEPRINTS);
             } else if (stageTicks == 78) {
                 takeShot(mc, "e2e_proj_02d_unified_dock_blueprints.png");
-                // Test QuickBuild floating window ALONE (must stay strictly above bottom dock with scrollbar!)
+                // 单独测试 QuickBuild 悬浮窗（必须严格限制在底部指挥坞上方，并带滚动条！）
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
                 bs.getUnifiedDock().collapseToWorld();
                 bs.setQuickBuildOpen(true);
             } else if (stageTicks == 90) {
                 takeShot(mc, "e2e_proj_02e_quickbuild.png");
-                // Test GearMenu Settings window ALONE (must stay strictly above bottom dock!)
+                // 单独测试齿轮设置悬浮窗（必须严格限制在底部指挥坞上方！）
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
                 bs.setQuickBuildOpen(false);
                 bs.toggleGearMenu();
@@ -2291,8 +2291,8 @@ public final class RtsDevE2EHarness {
             return;
         }
         if (projectionSubStep == 3) {
-            // Verify GUI-less / headless container interaction: BuilderScreen MUST stay open on EVERY tick
-            // while fetching from Chest, running GT LV Compressor, and placing BOTH projected blocks!
+            // 验证无界面 / 静默容器交互：在从箱子取料、运行 GT LV 压缩机及放置两个投影方块的全过程中，
+            // BuilderScreen 建造视角必须在每一个 tick 保持常开不闪退！
             if (!(mc.currentScreen instanceof BuilderScreen)) {
                 projectionStayedInRtsGui = false;
             }
@@ -2375,7 +2375,7 @@ public final class RtsDevE2EHarness {
                     for (int dy = 0; dy <= 5; dy++) ws.setBlockToAir(bx + dx, by + dy, bz + dz);
                 }
             }
-            // Place a powered GT LV Compressor + Crafting Table + Chest with raw Iron Ingots + 1x GT LV Chemical Reactor
+            // 放置通电的 GT LV 压缩机 + 工作台 + 装有铁锭与 1 台 GT LV 化学反应釜的箱子
             List<BlockPos3> powered = new ArrayList<>();
             if (GtMachineInspector.isGregTechLoaded()) {
                 try {
@@ -2440,7 +2440,7 @@ public final class RtsDevE2EHarness {
                     for (int dy = 0; dy <= 4; dy++) ws.setBlockToAir(bx + dx, by + dy, bz + dz);
                 }
             }
-            // Place real GT5u LV Arc Furnace & LV Extruder using official ItemList metadata IDs!
+            // 使用官方 ItemList 元数据 ID 放置真实的 GT5u LV 电弧炉与 LV 挤压机！
             if (GtMachineInspector.isGregTechLoaded()) {
                 try {
                     ItemStack arcSt = gregtech.api.enums.ItemList.Machine_LV_ArcFurnace.get(1);
@@ -2451,7 +2451,7 @@ public final class RtsDevE2EHarness {
                     GtnhRtsMod.LOG.warn("[E2E I18N] Could not place GT machines: {}", t.toString());
                 }
             }
-            // Place Tinkers' Construct stations + Crafting Table + Furnace + Chest
+            // 放置匠魂工作台群 + 原版工作台 + 熔炉 + 箱子
             ws.setBlock(bx, by, bz, Blocks.crafting_table);
             ws.setBlock(bx + 1, by, bz, Blocks.furnace);
             ws.setBlock(bx + 2, by, bz, Blocks.chest);
@@ -2475,9 +2475,9 @@ public final class RtsDevE2EHarness {
             try {
                 net.minecraft.block.Block toolStationBlock = (net.minecraft.block.Block)
                         Class.forName("tconstruct.tools.TinkerTools").getField("toolStationWood").get(null);
-                ws.setBlock(bx + 3, by, bz, toolStationBlock, 10, 3); // Stencil Table
-                ws.setBlock(bx + 4, by, bz, toolStationBlock, 1, 3);  // Part Builder
-                ws.setBlock(bx + 5, by, bz, toolStationBlock, 0, 3);  // Tool Station
+                ws.setBlock(bx + 3, by, bz, toolStationBlock, 10, 3); // 模具桌（Stencil Table）
+                ws.setBlock(bx + 4, by, bz, toolStationBlock, 1, 3);  // 部件加工台（Part Builder）
+                ws.setBlock(bx + 5, by, bz, toolStationBlock, 0, 3);  // 工具站（Tool Station）
             } catch (Throwable ignored) {}
 
             for (Object pObj : ws.playerEntities) {

@@ -7,10 +7,10 @@ import net.minecraft.item.ItemStack;
 import org.lwjgl.opengl.GL11;
 
 /**
- * Pure native Minecraft/OpenGL + Angelica Vulkan ({@code SDL_GPU}) Hi-DPI CSS-pixel coordinate frame.
+ * 纯原生 Minecraft/OpenGL + Angelica Vulkan（{@code SDL_GPU}）兼容的 Hi-DPI CSS 像素坐标系。
  *
- * <p>Uses strictly standard {@code GL11} matrix/blend state redirected cleanly through Angelica's
- * {@code GLStateManager} / {@code GLSM*} pipeline — zero Skija, zero JNI, zero native DLL dependencies.</p>
+ * <p>严格使用经 Angelica {@code GLStateManager} / {@code GLSM*} 管线干净转发的标准 {@code GL11}
+ * 矩阵与混合状态——零 Skija、零 JNI、零原生 DLL 依赖。</p>
  */
 public final class UiScaleFrame {
 
@@ -29,14 +29,14 @@ public final class UiScaleFrame {
 
     private UiScaleFrame() {}
 
-    /** Computes current Hi-DPI virtual viewport from the physical framebuffer dimensions. */
+    /** 根据物理帧缓冲分辨率计算当前的 Hi-DPI 虚拟视口尺寸。 */
     public static void update(Minecraft mc) {
         if (mc == null) return;
         int pw = Math.max(320, mc.displayWidth);
         int ph = Math.max(240, mc.displayHeight);
         physicalW = pw;
         physicalH = ph;
-        // Target CSS design viewport ~1280x720 on 720p, smoothly scaling DPR on 1080p/1440p/4K
+        // 在 720p 下对齐约 1280x720 的目标 CSS 设计视口，并在 1080p/1440p/4K 下平滑缩放 DPR
         double scaleW = pw / 1280.0;
         double scaleH = ph / 720.0;
         double dpr = Math.min(scaleW, scaleH);
@@ -48,7 +48,7 @@ public final class UiScaleFrame {
         virtualH = ph / dpr;
     }
 
-    /** Enters the Hi-DPI virtual CSS-pixel orthographic frame (re-entrant; 100% OpenGL &amp; Angelica Vulkan native). */
+    /** 进入 Hi-DPI 虚拟 CSS 像素正交投影帧（支持重入；100% 原生兼容 OpenGL 与 Angelica Vulkan）。 */
     public static void begin(Minecraft mc) {
         if (depth > 0) {
             depth++;
@@ -94,7 +94,7 @@ public final class UiScaleFrame {
         depth = 1;
     }
 
-    /** Restores Minecraft GL matrices and render state cleanly on outermost frame exit. */
+    /** 在最外层帧退出时干净地恢复 Minecraft 的 GL 矩阵与渲染状态。 */
     public static void end() {
         if (depth <= 0) return;
         depth--;
@@ -124,7 +124,7 @@ public final class UiScaleFrame {
         GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    /** Always renders ItemStacks directly in-place inside our pure GL/Vulkan ortho frame. */
+    /** 在纯 GL/Vulkan 正交投影帧内直接就地渲染 ItemStack 图标。 */
     public static boolean deferItemStack(Minecraft mc, FontRenderer fr, ItemStack stack, int x, int y) {
         return false;
     }
@@ -165,25 +165,25 @@ public final class UiScaleFrame {
         return physicalH;
     }
 
-    /** Converts a Minecraft GUI-scaled X coordinate to virtual CSS pixel X. */
+    /** 将 Minecraft GUI 缩放坐标系下的 X 坐标转换为虚拟 CSS 像素 X 坐标。 */
     public static int fromMcGuiX(int mcGuiX, int mcGuiWidth) {
         if (mcGuiWidth <= 0) return mcGuiX;
         return (int) Math.round(mcGuiX * (virtualW / mcGuiWidth));
     }
 
-    /** Converts a Minecraft GUI-scaled Y coordinate to virtual CSS pixel Y. */
+    /** 将 Minecraft GUI 缩放坐标系下的 Y 坐标转换为虚拟 CSS 像素 Y 坐标。 */
     public static int fromMcGuiY(int mcGuiY, int mcGuiHeight) {
         if (mcGuiHeight <= 0) return mcGuiY;
         return (int) Math.round(mcGuiY * (virtualH / mcGuiHeight));
     }
 
-    /** Converts a virtual CSS pixel X/width to Minecraft GUI-scaled units (for GuiContainer/NEI bounds). */
+    /** 将虚拟 CSS 像素的 X/宽度转换为 Minecraft GUI 缩放单位（供 GuiContainer/NEI 边界计算使用）。 */
     public static int toMcGuiX(double vx, int mcGuiWidth) {
         if (virtualW <= 0.0) return (int) Math.round(vx);
         return (int) Math.round(vx * (mcGuiWidth / virtualW));
     }
 
-    /** Converts a virtual CSS pixel Y/height to Minecraft GUI-scaled units (for GuiContainer/NEI bounds). */
+    /** 将虚拟 CSS 像素的 Y/高度转换为 Minecraft GUI 缩放单位（供 GuiContainer/NEI 边界计算使用）。 */
     public static int toMcGuiY(double vy, int mcGuiHeight) {
         if (virtualH <= 0.0) return (int) Math.round(vy);
         return (int) Math.round(vy * (mcGuiHeight / virtualH));

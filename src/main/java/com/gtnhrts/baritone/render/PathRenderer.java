@@ -15,8 +15,8 @@ import org.lwjgl.opengl.GL11;
 import java.util.List;
 
 /**
- * Angelica-compatible world overlay renderer (no display lists; direct Tessellator GL_LINES).
- * Draws active Baritone path and highlighted target station box.
+ * 兼容 Angelica 的世界叠加层渲染器（不使用显示列表，直接通过 Tessellator 绘制 GL_LINES）。
+ * 负责绘制当前生效的 Baritone 寻路路径以及高亮的目标工作站线框。
  */
 public final class PathRenderer {
     @SubscribeEvent
@@ -83,17 +83,17 @@ public final class PathRenderer {
         double x0 = x - 0.01, y0 = y - 0.01, z0 = z - 0.01;
         double x1 = x + 1.01, y1 = y + 1.01, z1 = z + 1.01;
         t.setColorRGBA_F(r, g, b, a);
-        // Bottom loop
+        // 底部矩形环
         t.addVertex(x0, y0, z0); t.addVertex(x1, y0, z0);
         t.addVertex(x1, y0, z0); t.addVertex(x1, y0, z1);
         t.addVertex(x1, y0, z1); t.addVertex(x0, y0, z1);
         t.addVertex(x0, y0, z1); t.addVertex(x0, y0, z0);
-        // Top loop
+        // 顶部矩形环
         t.addVertex(x0, y1, z0); t.addVertex(x1, y1, z0);
         t.addVertex(x1, y1, z0); t.addVertex(x1, y1, z1);
         t.addVertex(x1, y1, z1); t.addVertex(x0, y1, z1);
         t.addVertex(x0, y1, z1); t.addVertex(x0, y1, z0);
-        // Verticals
+        // 四条垂直立柱边
         t.addVertex(x0, y0, z0); t.addVertex(x0, y1, z0);
         t.addVertex(x1, y0, z0); t.addVertex(x1, y1, z0);
         t.addVertex(x1, y0, z1); t.addVertex(x1, y1, z1);

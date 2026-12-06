@@ -18,8 +18,8 @@ import java.util.EnumMap;
 import java.util.Map;
 
 /**
- * Legit 1.7.10 player input, look, block breaking, and block interaction controller.
- * Never teleports or bypasses reach; all actions flow through standard MovementInput & PlayerControllerMP.
+ * 合规的 1.7.10 玩家移动输入、视角转动、挖掘方块与方块交互控制器。
+ * 绝不瞬移或绕过触及距离限制；所有操作均通过标准 MovementInput 与 PlayerControllerMP 执行。
  */
 public final class InputOverrideHandler {
     public enum Input {
@@ -77,9 +77,8 @@ public final class InputOverrideHandler {
     }
 
     /**
-     * Sets an exact physics movement heading ({@code exactMoveTarget}, applied to {@code moveFlying}/{@code jump})
-     * paired with a stabilized look-ahead visual camera target ({@code visualTarget}) that glides smoothly
-     * without 20Hz snaps or &plusmn;180&deg; North wraparound flashes.
+     * 设置精确的物理移动朝向（{@code exactMoveTarget}，作用于 {@code moveFlying}/{@code jump}），
+     * 同时配合平滑前瞻视觉镜头目标（{@code visualTarget}），消除 20Hz 视角顿挫与正北方向 &plusmn;180&deg; 跨越闪烁。
      */
     public void setWalkLookTarget(Rotation exactMoveTarget, Rotation visualTarget, boolean freeLookSilent) {
         this.lookTarget = exactMoveTarget;
@@ -106,9 +105,9 @@ public final class InputOverrideHandler {
     }
 
     /**
-     * Returns the player's integer feet block position in MC 1.7.10.
-     * IMPORTANT: In 1.7.10 client EntityPlayerSP, posY is eye height; boundingBox.minY is feet Y.
-     * Snaps grounded half-slabs / soul-sand / chests (frac >= 0.48) via floor(feetY + 0.52) so start node is never inside a slab!
+     * 返回 MC 1.7.10 中玩家脚部所在的整数方块坐标。
+     * 注意：在 1.7.10 客户端 EntityPlayerSP 中，posY 为眼部高度，boundingBox.minY 才是脚底高度。
+     * 对半砖/灵魂沙/箱子等支撑面（小数部分 >= 0.48）通过 floor(feetY + 0.52) 向上吸附，防止起点落入半砖内部！
      */
     public static BlockPos3 getPlayerFeet(EntityPlayerSP player) {
         double feetY = player.boundingBox != null ? player.boundingBox.minY : (player.posY - player.yOffset);
@@ -120,7 +119,7 @@ public final class InputOverrideHandler {
     }
 
     public static Vec3 getEyePosition(EntityPlayerSP player) {
-        // On 1.7.10 client EntityPlayerSP, posY is already eye level (minY + 1.62)
+        // 在 1.7.10 客户端 EntityPlayerSP 中，posY 已经是眼部高度（minY + 1.62）
         double feetY = player.boundingBox != null ? player.boundingBox.minY : (player.posY - player.yOffset);
         double eyeHeight = player.isSneaking() ? 1.54 : 1.62;
         return Vec3.createVectorHelper(player.posX, feetY + eyeHeight, player.posZ);
@@ -145,8 +144,8 @@ public final class InputOverrideHandler {
         double lookX = -Math.sin(yawRad) * cosPitch;
         double lookY = -Math.sin(pitchRad);
         double lookZ = Math.cos(yawRad) * cosPitch;
-        // CRITICAL MC 1.7.10 fix: World.rayTraceBlocks mutates its first Vec3 argument in place!
-        // Without copying `start`, a blocked first offset overwrites `eye` and poisons every remaining offset!
+        // 关键 MC 1.7.10 修复：World.rayTraceBlocks 会原地修改传入的第一个 Vec3 参数！
+        // 如果不复制 `start`，一旦首个偏移点被阻挡就会覆盖 `eye`，进而污染后续所有偏移点的射线检测！
         Vec3 startCopy = Vec3.createVectorHelper(start.xCoord, start.yCoord, start.zCoord);
         Vec3 end = Vec3.createVectorHelper(
                 start.xCoord + lookX * reach,
@@ -155,7 +154,7 @@ public final class InputOverrideHandler {
         return world.rayTraceBlocks(startCopy, end, stopOnLiquid);
     }
 
-    /** Ranked unobstructed line-of-sight vantage plan for first-try composite pathing + sequential fallbacks. */
+    /** 排好序的无遮挡视线（LOS）站位方案，用于首轮复合目标寻路及按序回退。 */
     public static final class VantagePlan {
         public final java.util.List<BlockPos3> primaryCompositeVantages;
         public final java.util.List<BlockPos3> allRankedVantages;
@@ -168,9 +167,8 @@ public final class InputOverrideHandler {
     }
 
     /**
-     * Finds the nearest walkable standing block within vanilla reach of {@code target} whose eye position
-     * has an unobstructed raytrace line-of-sight to {@code target}. Solves piped/cabled GT factories where
-     * cardinal adjacent tiles have overhead pipes at head height while diagonal/stepped tiles can reach cleanly!
+     * 在 {@code target} 的原版触及范围内寻找最近的、眼部对 {@code target} 拥有无遮挡射线的可行走站位。
+     * 解决布满管道/线缆的 GT 工厂中正交相邻格头顶有管道遮挡、而对角或台阶位却能干净触及机器的问题！
      */
     public static BlockPos3 findBestLineOfSightStandPos(Minecraft mc, BlockPos3 target) {
         return findBestLineOfSightStandPos(mc, target, false);
@@ -193,8 +191,8 @@ public final class InputOverrideHandler {
     }
 
     /**
-     * Computes unobstructed LOS stand candidates within {@code reach - 0.45} around {@code target},
-     * strongly rewarding shared-LOS "sweet-spot" tiles that also reach {@code nextTargetHint} without moving!
+     * 计算 {@code target} 周围 {@code reach - 0.45} 范围内的无遮挡视线候选站位，
+     * 并大幅奖励无需走动即可同时触及 {@code nextTargetHint} 的共享视线“甜点”格！
      */
     public static VantagePlan computeLineOfSightVantagePlan(Minecraft mc,
                                                             BlockPos3 target,
@@ -236,7 +234,7 @@ public final class InputOverrideHandler {
                     Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
                     if (findReachableBlockHitFrom(world, eye, target, reach) == null) continue;
 
-                    // Count accessible same-level exits to avoid isolated perched tops or 1x1 pits
+                    // 统计同高度可通行出口数，避免选到孤立机器顶面或 1x1 深坑
                     int exits = 0;
                     int[][] card = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
                     for (int[] c : card) {
@@ -369,7 +367,7 @@ public final class InputOverrideHandler {
                 || b == net.minecraft.init.Blocks.end_portal;
     }
 
-    /** Pure testable helper (Bug #90): checks whether an eye position & hit point properly target an AE2 CableBus Terminal panel face. */
+    /** 纯逻辑可测试辅助方法（Bug #90）：检查眼部位置与命中点是否准确落在 AE2 CableBus 的终端面板表面上。 */
     public static boolean isValidAe2TerminalPanelHit(double eyeX, double eyeY, double eyeZ,
                                                      int bx, int by, int bz,
                                                      double hitX, double hitY, double hitZ,
@@ -381,7 +379,7 @@ public final class InputOverrideHandler {
     }
 
     /**
-     * Finds a reachable aim rotation and hit result for a target block within genuine player reach.
+     * 在真实玩家触及距离内，为目标方块寻找可达的瞄准旋转角与射线命中结果。
      */
     public static AimHit findReachableBlockHit(Minecraft mc, BlockPos3 target) {
         return findReachableBlockHit(mc, target, false);
@@ -402,8 +400,8 @@ public final class InputOverrideHandler {
                                                    double reach, boolean stopOnLiquid) {
         if (world == null || eye == null || target == null) return null;
 
-        // Bug #90: For an AE2 TileCableBus hosting a Terminal / Crafting Terminal on a specific face,
-        // ONLY aim at & accept hits directly on that Terminal panel face (never click the center Glass Cable!).
+        // Bug #90：对于特定面上装有终端/合成终端的 AE2 TileCableBus，
+        // 仅瞄准并接受直接落在该终端面板面上的命中（绝不点击正中央的玻璃线缆！）。
         ForgeDirection termFace = null;
         try {
             termFace = com.gtnhrts.compat.UnifiedStorageBridge.findTerminalPartDirection(
@@ -417,7 +415,7 @@ public final class InputOverrideHandler {
             if (eyeDot <= 0.25) {
                 return null;
             }
-            // Build aim points right on the thin terminal screen surface (0.06..0.12 inset from face edge)
+            // 直接在薄终端屏幕表面构造瞄准点（距面板边缘向内缩进 0.06..0.12）
             double cx = 0.5 + nx * 0.44;
             double cy = 0.5 + ny * 0.44;
             double cz = 0.5 + nz * 0.44;
@@ -449,7 +447,7 @@ public final class InputOverrideHandler {
             return null;
         }
 
-        // First aim directly at the block's exact dynamic bounding-box center (critical for small blocks like Seared Faucets!)
+        // 首先直接瞄准方块精确的动态碰撞箱中心（对浇注龙头等小型方块至关重要！）
         double cx = 0.5, cy = 0.45, cz = 0.5;
         try {
             net.minecraft.block.Block b = world.getBlock(target.x, target.y, target.z);
@@ -461,9 +459,9 @@ public final class InputOverrideHandler {
             }
         } catch (Throwable ignored) {}
 
-        // Candidate aim points: dynamic bbox center, EXPOSED face-surface points (0.02/0.98 inset so standing right
-        // under an overhead GT Huge Fluid Pipe at y+1 hits the machine's front face cleanly without clipping the pipe!),
-        // then interior/corner fallbacks (chests [0.0625..0.9375, 0..0.875] & partial blocks).
+        // 候选瞄准点顺序：动态碰撞箱中心、暴露的外表面点（向内缩进 0.02/0.98，使得紧贴 y+1 处头顶 GT 巨型流体管道下方站立时
+        // 也能干净命中机器正面而不会蹭到上方管道！），
+        // 最后是内部/边角回退点（兼容箱子 [0.0625..0.9375, 0..0.875] 及非完整方块）。
         double[][] offsets = stopOnLiquid ? new double[][]{
                 {0.5, 0.85, 0.5},
                 {0.5, 0.5, 0.5},
@@ -569,8 +567,8 @@ public final class InputOverrideHandler {
                 mc.thePlayer.movementInput = new BotMovementInput(this);
             }
             boolean sprintForced = isForced(Input.SPRINT);
-            // Enable IC2/GraviSuite boostKey ONLY when sprinting (straight runs / horizontal jetpack flight),
-            // and NEVER while jumping on 1-block ascents (prevents Quantum Boots 9-block ceiling bonks!)
+            // 仅在疾跑时（直线奔跑 / 水平喷气背包飞行）启用 IC2/GraviSuite 的 boostKey，
+            // 而在单格跳跃上行时绝不启用（防止量子靴触发 9 格高跳撞上天花板！）
             boolean boostForced = sprintForced && !isForced(Input.JUMP);
             BaritoneHookBridge.setForcedMovementKeys(
                     isForced(Input.JUMP),
@@ -582,7 +580,7 @@ public final class InputOverrideHandler {
                     sprintForced,
                     boostForced
             );
-            // Engage vanilla sprint immediately on tick 1 instead of waiting for double-tap / edge trigger
+            // 在第 1 tick 立即进入原版疾跑状态，无需等待双击或边沿触发
             if (sprintForced && isForced(Input.MOVE_FORWARD) && !isForced(Input.SNEAK)
                     && !mc.thePlayer.isSprinting() && !mc.thePlayer.isCollidedHorizontally
                     && mc.thePlayer.getFoodStats().getFoodLevel() > 6) {
@@ -595,7 +593,7 @@ public final class InputOverrideHandler {
             }
         }
 
-        // Apply left-click breaking or right-click interaction using player's real aim
+        // 使用玩家的真实瞄准方向执行左键挖掘或右键交互
         if (isForced(Input.CLICK_LEFT)) {
             setInput(Input.CLICK_RIGHT, false);
             tickBreak(mc);
@@ -738,7 +736,7 @@ public final class InputOverrideHandler {
                 float pStep = Math.max(-5.5F, Math.min(5.5F, pitchDiff * 0.20F));
                 player.rotationPitch = Math.max(-90.0F, Math.min(90.0F, player.prevRotationPitch + pStep));
             }
-            // Exact movement & jump physics always follow exact segment heading!
+            // 精确的移动与跳跃物理计算始终严格跟随当前路径段的精确朝向！
             BaritoneHookBridge.setOverrideMoveYaw(lookTarget.yaw);
         } else {
             savedRotation = null;

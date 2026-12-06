@@ -1,7 +1,7 @@
 package com.gtnhrts.baritone.api;
 
 /**
- * Baritone-style pathfinding goal interface.
+ * Baritone 风格的寻路目标接口。
  */
 public interface Goal {
     boolean isInGoal(int x, int y, int z);

@@ -19,23 +19,23 @@ import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.client.Minecraft;
 
 /**
- * Master UI API Entrypoint for GTNH-RTS (100% Pure Client-Side, zero chat command bindings).
+ * GTNH-RTS 主控 UI API 总入口（100% 纯客户端实现，零聊天指令绑定）。
  *
- * <p>Call any subsystem cleanly from your custom Minecraft GUI / ModularUI / overlay:</p>
+ * <p>可从自定义 Minecraft GUI / ModularUI / 悬浮界面直接清晰地调用任意子系统：</p>
  * <ul>
- *   <li>{@link #ai()} — AI chat, reactive listeners, provider presets, API config, connection test, local HTTP server &amp; 26 tools</li>
- *   <li>{@link #crafting()} — Item search, stock query, craft planning/execution, queue, recipe pinning, stations &amp; cleanup</li>
- *   <li>{@link #storage()} — Adjustable chest read radius, BLACKLIST/WHITELIST/HYBRID filter &amp; passive line blacklist</li>
- *   <li>{@link #projection()} — RTS ghost projections, AE2 direct PickBlock &amp; StructureLib hologram multiblock auto-build</li>
- *   <li>{@link #demolition()} — Surgical 1x1 WailaHarvestability tool-matched demolition queue</li>
- *   <li>{@link #crops()} — CropsNH mutation planner, auto-farm builder, dual-layer soil sniper &amp; stat leveling</li>
- *   <li>{@link #bees()} — Forestry/Gendustry automated bee breeding</li>
- *   <li>{@link #tc4()} — Thaumcraft 4 Research Table auto-solver</li>
- *   <li>{@link #oresim()} — Seed management, vein/oil prediction, ESP config &amp; Baritone auto-miner</li>
- *   <li>{@link #lines()} — Black-Box, Passive &amp; Single-Machine Proxy production lines</li>
- *   <li>{@link #tinkers()} — Tinkers' Construct custom tool &amp; smeltery automation</li>
- *   <li>{@link #world()} — Player position, crosshair target, Baritone walk, wrench connect &amp; RTS camera</li>
- *   <li>{@link #config()} — Runtime mod configuration persisted to {@code config/gtnhrts.cfg}</li>
+ *   <li>{@link #ai()} — AI 对话、响应式监听器、服务商预设、API 配置、连通性测试、本地 HTTP 服务与 26 个工具</li>
+ *   <li>{@link #crafting()} — 物品搜索、库存查询、合成规划/执行、队列、配方固定、工作站与机器清理</li>
+ *   <li>{@link #storage()} — 可调箱子读取半径、BLACKLIST/WHITELIST/HYBRID 过滤与被动产线保护黑名单</li>
+ *   <li>{@link #projection()} — RTS 虚影投影、AE2 直接 PickBlock 与 StructureLib 全息多方块自动建造</li>
+ *   <li>{@link #demolition()} — 基于 WailaHarvestability 工具匹配的精准 1x1 拆除队列</li>
+ *   <li>{@link #crops()} — CropsNH 突变规划器、自动农田建造、双层底块狙击与属性育种升级</li>
+ *   <li>{@link #bees()} — Forestry/Gendustry 自动蜜蜂培育</li>
+ *   <li>{@link #tc4()} — Thaumcraft 4 研究台自动解谜器</li>
+ *   <li>{@link #oresim()} — 种子管理、矿脉/石油预测、ESP 透视配置与 Baritone 自动挖矿</li>
+ *   <li>{@link #lines()} — 黑盒产线、被动产线与单机代理生产线</li>
+ *   <li>{@link #tinkers()} — Tinkers' Construct 自定义工具与冶炼炉自动化</li>
+ *   <li>{@link #world()} — 玩家坐标、准星目标、Baritone 寻路行走、扳手连接与 RTS 视角切换</li>
+ *   <li>{@link #config()} — 持久化至 {@code config/gtnhrts.cfg} 的运行时模组配置</li>
  * </ul>
  */
 public final class RtsUiApi {
@@ -131,7 +131,7 @@ public final class RtsUiApi {
     }
 
     // =========================================================================
-    //  Subsystem Entrypoints
+    // 子系统访问入口
     // =========================================================================
 
     public static AiUiApi ai() {
@@ -187,7 +187,7 @@ public final class RtsUiApi {
     }
 
     // =========================================================================
-    //  Global Actions & Overview Snapshot
+    // 全局操作与总览快照
     // =========================================================================
 
     public String getModVersion() {
@@ -203,7 +203,7 @@ public final class RtsUiApi {
         return UiActionResult.ok(RtsI18n.zhEn("已停止所有自动化任务。", "Stopped all automation tasks."));
     }
 
-    /** Non-destructive Pause <-> Resume toggle (matching hotkey [P]), preserving active jobs and running furnaces. */
+    /** 无损切换「暂停 <-> 继续」（对应快捷键 [P]），保留当前任务与运行中的熔炉状态。 */
     public UiActionResult togglePauseOrStop() {
         String msg = TaskManager.get().togglePauseOrStopFromHotkey();
         if (msg == null || msg.isEmpty()) {

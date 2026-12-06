@@ -53,7 +53,7 @@ public final class RtsWorkflowPanel extends RtsWindowPanel {
         if (this.screen == null) return;
         this.windowX = Math.max(this.screen.centerLeftX() + 6,
                 this.screen.centerRightX() - PANEL_W - 6);
-        // Sit cleanly right below the TopBar on the right side of the center viewport
+        // 干净停靠在中央视口右侧、TopBar 正下方位置
         this.windowY = this.screen.topBarBottomY() + 6;
     }
 
