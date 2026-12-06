@@ -8,7 +8,9 @@ import com.gtnhrts.recipe.RecipeTreeNode;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
+import com.gtnhrts.ui.screen.ImeFocusBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import com.gtnhrts.ui.screen.LiquidOverlays;
 import com.gtnhrts.ui.screen.LiquidWidgets;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -497,6 +499,69 @@ class Round2UiPerfAndWidgetsTest {
         assertTrue(commanderSrc.contains("NeiBridge.clearNeiTextFocus()"));
         assertTrue(commanderSrc.contains("requestAnimatedClose()"));
         assertTrue(commanderSrc.contains("RtsUiApi.get().getModVersion()"));
+    }
+
+    @Test
+    void imeFocusBridgeDeduplicatesSdlPhysicalCharsAndSupportsChineseCommit() {
+        // 1. Pure duplicate-physical-char policy under lwjgl3ify 3.x SDL_StartTextInput
+        assertTrue(ImeFocusBridge.shouldSkipDuplicatePhysicalChar('a', 30, false, true),
+                "Physical printable key must be skipped when SDL text input is active");
+        assertTrue(ImeFocusBridge.shouldSkipDuplicatePhysicalChar(' ', 57, false, true),
+                "Physical spacebar must be skipped when SDL text input is active");
+        assertFalse(ImeFocusBridge.shouldSkipDuplicatePhysicalChar('a', 0, false, true),
+                "SDL virtual char event (keyCode==0) must be inserted");
+        assertFalse(ImeFocusBridge.shouldSkipDuplicatePhysicalChar('高', 0, false, true),
+                "CJK IME commit event (keyCode==0) must be inserted");
+        assertFalse(ImeFocusBridge.shouldSkipDuplicatePhysicalChar('\b', LiquidWidgets.TextEditPolicy.KEY_BACK, false, true),
+                "Backspace control key must never be skipped");
+        assertFalse(ImeFocusBridge.shouldSkipDuplicatePhysicalChar((char) 127, LiquidWidgets.TextEditPolicy.KEY_BACK, true, true),
+                "Ctrl+Backspace ASCII 127 must never be skipped");
+        assertFalse(ImeFocusBridge.shouldSkipDuplicatePhysicalChar('a', 30, true, true),
+                "Ctrl+A shortcut must never be skipped");
+        assertFalse(ImeFocusBridge.shouldSkipDuplicatePhysicalChar('a', 30, false, false),
+                "Legacy/headless mode without SDL text input must accept physical printable keys normally");
+
+        // 2. Adapted keyCode normalizer (RtsRawGuiInputAdapter encodes KEY_NONE as char + 256)
+        assertEquals(0, ImeFocusBridge.normalizePhysicalKeyCode(0));
+        assertEquals(30, ImeFocusBridge.normalizePhysicalKeyCode(30));
+        assertEquals(0, ImeFocusBridge.normalizePhysicalKeyCode('中' + 256));
+
+        // 3. End-to-end LiquidWidgets typing simulation under active SDL3 IME:
+        //    physical 'a'(30) + SDL 'a'(0) + IME '高'(0) + IME '炉'(0) + physical 'b'(48) + SDL 'b'(0) -> "a高炉b"
+        LiquidWidgets ui = new LiquidWidgets();
+        ui.beginFrame();
+        LiquidWidgets.TextInput search = ui.registerInput("global_search", "", "搜索...", 48);
+        search.lastX = 20; search.lastY = 20; search.lastW = 240; search.lastH = 30;
+        search.visibleThisFrame = true;
+        assertTrue(ui.handleMouseClicked(40, 35, 0));
+        assertEquals("global_search", ui.getFocusedInputId());
+
+        assertTrue(ui.handleKeyTyped('a', 30, false, true)); // physical key -> consumed & skipped
+        assertTrue(ui.handleKeyTyped('a', 0, false, true));  // SDL text -> inserted once
+        assertTrue(ui.handleKeyTyped('高', 0, false, true)); // CJK IME commit -> inserted
+        assertTrue(ui.handleKeyTyped('炉', 0, false, true)); // CJK IME commit -> inserted
+        assertTrue(ui.handleKeyTyped('b', 48, false, true)); // physical key -> consumed & skipped
+        assertTrue(ui.handleKeyTyped('b', 0, false, true));  // SDL text -> inserted once
+        assertEquals("a高炉b", search.value, "SDL3 IME must insert Chinese cleanly without doubling ASCII");
+
+        // Backspace & Ctrl+A still work while SDL3 IME is active
+        assertTrue(ui.handleKeyTyped('\b', LiquidWidgets.TextEditPolicy.KEY_BACK, false, true));
+        assertEquals("a高炉", search.value);
+        assertTrue(ui.handleKeyTyped((char) 1, LiquidWidgets.TextEditPolicy.KEY_A, true, true));
+        assertTrue(search.allSelected);
+        assertTrue(ui.handleKeyTyped('铁', 0, false, true));
+        assertEquals("铁", search.value);
+
+        // releaseImeFocus clears focus cleanly
+        ui.releaseImeFocus();
+        assertNull(ui.getFocusedInputId());
+
+        // 4. QuantityPicker input keeps IME disabled (numeric-only) so digits are never blocked by CJK IME
+        LiquidOverlays overlays = new LiquidOverlays();
+        overlays.openQuantityPickerHeadless(ui, new ItemKey("minecraft:iron_ingot", 0), null);
+        assertEquals("overlay_qty_input", ui.getFocusedInputId());
+        LiquidWidgets.TextInput qty = ui.registerInput("overlay_qty_input", "1", "", 8);
+        assertFalse(qty.imeEnabled, "Numeric QuantityPicker input must keep IME disabled");
     }
 
     private static Map<String, String> parseLangFile(String relPath) throws Exception {

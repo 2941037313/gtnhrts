@@ -503,6 +503,11 @@ public final class Builder3DHud {
         lastInitNanos = System.nanoTime() - initT0;
     }
 
+    /** Releases any active text input / OS IME session when {@link BuilderScreen} closes. */
+    public void onClosed() {
+        ui.releaseImeFocus();
+    }
+
     public void applyInitialMode(com.gtnhrts.gui.UnifiedCommandDock.DockTab tab) {
         long now = System.currentTimeMillis();
         if (RegionDrawDraft.getActive() != null) {

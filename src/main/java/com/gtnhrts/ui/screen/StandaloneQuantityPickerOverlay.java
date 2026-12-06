@@ -57,6 +57,7 @@ public final class StandaloneQuantityPickerOverlay {
 
     public void close() {
         this.overlays.close(this.ui);
+        this.ui.releaseImeFocus();
         this.ownerScreen = null;
     }
 

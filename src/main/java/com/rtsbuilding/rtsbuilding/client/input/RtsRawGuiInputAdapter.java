@@ -18,15 +18,18 @@ final class RtsRawGuiInputAdapter {
     }
 
     static boolean routeKeyboard(GuiScreen screen, String source) {
-        if (!Keyboard.getEventKeyState()) return false;
-        int key = Keyboard.getEventKey() == Keyboard.KEY_NONE
-                ? Keyboard.getEventCharacter() + 256 : Keyboard.getEventKey();
-        if (!RtsClientInputRouter.onScreenKeyPressed(screen, key, Keyboard.getEventCharacter())) {
+        int rawKey = Keyboard.getEventKey();
+        char rawChar = Keyboard.getEventCharacter();
+        boolean pressed = Keyboard.getEventKeyState()
+                || (rawKey == Keyboard.KEY_NONE && Character.isDefined(rawChar) && rawChar != '\0');
+        if (!pressed) return false;
+        int key = rawKey == Keyboard.KEY_NONE ? rawChar + 256 : rawKey;
+        if (!RtsClientInputRouter.onScreenKeyPressed(screen, key, rawChar)) {
             return false;
         }
         RtsbuildingMod.LOGGER.info(
                 "[RTS-OVERLAY] side=C event=KEY_CONSUMED source={} screen={} key={} char={}",
-                source, screenName(screen), key, (int) Keyboard.getEventCharacter());
+                source, screenName(screen), key, (int) rawChar);
         return true;
     }
 

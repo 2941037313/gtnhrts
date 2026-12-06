@@ -1,5 +1,6 @@
 package com.rtsbuilding.rtsbuilding.client.input.overlay;
 
+import com.gtnhrts.ui.screen.ImeFocusBridge;
 import com.rtsbuilding.rtsbuilding.RtsbuildingMod;
 import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
 import com.rtsbuilding.rtsbuilding.common.persist.RtsClientUiStateStore;
@@ -11,7 +12,21 @@ import static com.rtsbuilding.rtsbuilding.client.input.RtsClientInputGate.*;
 import static com.rtsbuilding.rtsbuilding.client.input.overlay.OverlayLayoutHelper.*;
 
 public final class OverlayInputHandler {
+    private static final ImeFocusBridge OVERLAY_IME_BRIDGE = new ImeFocusBridge();
+
     private OverlayInputHandler() {
+    }
+
+    public static void syncOverlayImeFocus() {
+        OVERLAY_IME_BRIDGE.setActive(overlaySearchFocused || overlayCraftSearchFocused);
+    }
+
+    public static void releaseOverlayImeFocus() {
+        OVERLAY_IME_BRIDGE.release();
+    }
+
+    public static boolean isOverlayImeActive() {
+        return OVERLAY_IME_BRIDGE.isActive();
     }
 
     // =========================================================================
@@ -21,6 +36,7 @@ public final class OverlayInputHandler {
     public static void clearOverlaySearchFocus() {
         overlaySearchFocused = false;
         overlayCraftSearchFocused = false;
+        syncOverlayImeFocus();
     }
 
     public static void setOverlaySearchFocused(boolean focused) {
@@ -29,6 +45,7 @@ public final class OverlayInputHandler {
         if (focused) {
             overlayCraftSearchFocused = false;
         }
+        syncOverlayImeFocus();
         if (changed) {
             RtsbuildingMod.LOGGER.info(
                     "[RTS-OVERLAY] side=C event=SEARCH_FOCUS target=STORAGE focused={}", focused);
@@ -41,6 +58,7 @@ public final class OverlayInputHandler {
         if (focused) {
             overlaySearchFocused = false;
         }
+        syncOverlayImeFocus();
         if (changed) {
             RtsbuildingMod.LOGGER.info(
                     "[RTS-OVERLAY] side=C event=SEARCH_FOCUS target=CRAFT focused={}", focused);
