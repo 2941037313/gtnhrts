@@ -207,7 +207,7 @@ public final class CauldronWashAction implements IExecutionStep {
                 Rotation rot = waterHit.rotation;
                 sendLookPacketAndRotate(mc, rot);
                 if (isWaterLiquid) {
-                    mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
+                    InputOverrideHandler.sendUseItemFacing(mc, held, rot);
                 } else {
                     Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
                     double dx = eye.xCoord - (waterSourcePos.x + 0.5);
@@ -371,8 +371,7 @@ public final class CauldronWashAction implements IExecutionStep {
 
     private static void sendLookPacketAndRotate(Minecraft mc, Rotation rot) {
         if (rot == null) return;
-        mc.thePlayer.rotationYaw = rot.yaw;
-        mc.thePlayer.rotationPitch = rot.pitch;
+        com.gtnhrts.baritone.BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     rot.yaw, rot.pitch, mc.thePlayer.onGround));

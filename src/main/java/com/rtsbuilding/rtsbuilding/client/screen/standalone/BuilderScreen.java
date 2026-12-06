@@ -52,17 +52,17 @@ import static com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen
  */
 public final class BuilderScreen extends BuilderScreenComponentState {
 
-    private static com.gtnhrts.gui.UnifiedCommandDock.DockTab pendingInitialTab =
-            com.gtnhrts.gui.UnifiedCommandDock.DockTab.WORLD;
+    private static com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab pendingInitialTab =
+            com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.WORLD;
     private static com.gtnhrts.ui.screen.Builder3DHud.Tool pendingInitialTool = null;
 
-    public static void setPendingInitialTab(com.gtnhrts.gui.UnifiedCommandDock.DockTab tab) {
-        pendingInitialTab = tab != null ? tab : com.gtnhrts.gui.UnifiedCommandDock.DockTab.WORLD;
+    public static void setPendingInitialTab(com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab tab) {
+        pendingInitialTab = tab != null ? tab : com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.WORLD;
     }
 
-    static com.gtnhrts.gui.UnifiedCommandDock.DockTab consumePendingInitialTab() {
-        com.gtnhrts.gui.UnifiedCommandDock.DockTab tab = pendingInitialTab;
-        pendingInitialTab = com.gtnhrts.gui.UnifiedCommandDock.DockTab.WORLD;
+    static com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab consumePendingInitialTab() {
+        com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab tab = pendingInitialTab;
+        pendingInitialTab = com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.WORLD;
         return tab;
     }
 
@@ -188,7 +188,7 @@ public int centerRightX() {
         return this.guiLeft + centerWidth();
     }
 
-public com.gtnhrts.gui.UnifiedCommandDock getUnifiedDock() {
+public com.gtnhrts.ui.planner.UnifiedCommandDock getUnifiedDock() {
         return this.unifiedDock;
     }
 
@@ -255,7 +255,7 @@ private void syncCenterViewportBounds() {
                 side = Math.max(4, (this.width - centerW) / 2);
             }
             int bottomReserve = neiActive
-                    ? com.gtnhrts.gui.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE : 4;
+                    ? com.gtnhrts.ui.planner.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE : 4;
             this.guiLeft = side;
             this.xSize = centerW;
             this.guiTop = 0;

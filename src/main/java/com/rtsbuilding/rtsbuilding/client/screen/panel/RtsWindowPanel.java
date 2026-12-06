@@ -563,8 +563,8 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
             return this.windowHeight;
         }
         int bottomSafe = this.screen.height
-                - com.gtnhrts.gui.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE
-                - com.gtnhrts.gui.UnifiedCommandDock.TAB_BAR_H
+                - com.gtnhrts.ui.planner.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE
+                - com.gtnhrts.ui.planner.UnifiedCommandDock.TAB_BAR_H
                 - 6;
         return Math.max(getMinWindowHeight(), bottomSafe - this.screen.topBarBottomY() - 4);
     }
@@ -867,8 +867,8 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
         }
         int minY = this.screen.topBarBottomY() + 2;
         int bottomSafe = this.screen.height
-                - com.gtnhrts.gui.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE
-                - com.gtnhrts.gui.UnifiedCommandDock.TAB_BAR_H
+                - com.gtnhrts.ui.planner.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE
+                - com.gtnhrts.ui.planner.UnifiedCommandDock.TAB_BAR_H
                 - 4;
         int availH = Math.max(getTitleBarHeight() + 36, bottomSafe - minY);
         if (this.windowHeight > availH) {

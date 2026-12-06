@@ -119,6 +119,11 @@ public class PlayerUxErgonomicsTest {
                 AutoInputGuard.ScreenLockPolicy.classifyBotContainerKey(invCode, stopCode, invCode, false),
                 "Inventory key [E] on bot-owned container must be blocked from closing the container");
 
+        assertEquals(AutoInputGuard.ScreenLockPolicy.BotContainerKeyAction.PASS_THROUGH,
+                AutoInputGuard.ScreenLockPolicy.classifyBotContainerKey(19, stopCode, invCode, false));
+        assertEquals(AutoInputGuard.ScreenLockPolicy.BotContainerKeyAction.PASS_THROUGH,
+                AutoInputGuard.ScreenLockPolicy.classifyBotContainerKey(0, stopCode, invCode, false));
+
         // 2. WatchLockPauseTracker 精确保存并还原玩家原有的 pauseOnLostFocus 设置（兼容 true 与 false）
         AutoInputGuard.ScreenLockPolicy.WatchLockPauseTracker tracker =
                 new AutoInputGuard.ScreenLockPolicy.WatchLockPauseTracker();

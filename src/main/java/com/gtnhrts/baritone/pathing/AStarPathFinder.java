@@ -55,6 +55,11 @@ public final class AStarPathFinder {
     /** 按有方向的路段加价，仅影响本次搜索；同一方块仍可从其他方向进入。 */
     public Optional<PathResult> calculate(long primaryTimeoutMs, long failureTimeoutMs,
                                           Map<Long, Map<Long, Double>> blockedStepCosts) {
+        return calculate(primaryTimeoutMs, failureTimeoutMs, blockedStepCosts, false);
+    }
+
+    public Optional<PathResult> calculate(long primaryTimeoutMs, long failureTimeoutMs,
+                                          Map<Long, Map<Long, Double>> blockedStepCosts, boolean requireComplete) {
         long startTime = System.currentTimeMillis();
         if (goal.isInGoal(startX, startY, startZ)) {
             return Optional.of(new PathResult(
@@ -94,7 +99,7 @@ public final class AStarPathFinder {
         while (!openSet.isEmpty() && !cancelRequested) {
             if ((numNodes & 63) == 0) {
                 long now = System.currentTimeMillis();
-                if (now >= failureDeadline || (!failing && now >= primaryDeadline)) {
+                if (now >= failureDeadline || (!requireComplete && !failing && now >= primaryDeadline)) {
                     break;
                 }
             }
@@ -156,7 +161,7 @@ public final class AStarPathFinder {
             }
         }
 
-        if (cancelRequested) {
+        if (cancelRequested || requireComplete) {
             return Optional.empty();
         }
 

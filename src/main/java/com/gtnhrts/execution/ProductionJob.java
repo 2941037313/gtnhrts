@@ -357,14 +357,14 @@ public final class ProductionJob {
                                                   String candidateFluid,
                                                   String candidateAllowedAlloy) {
             if (candidateFluid == null || candidateFluid.trim().isEmpty()) return false;
-            if (!com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+            if (!com.gtnhrts.compat.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
                     existingSmelteryAndBatchFluids, candidateFluid, null)) {
                 return true;
             }
             if (candidateAllowedAlloy == null || candidateAllowedAlloy.trim().isEmpty()) {
                 return false;
             }
-            if (com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+            if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
                     existingSmelteryAndBatchFluids, candidateFluid, candidateAllowedAlloy)) {
                 return false;
             }
@@ -381,7 +381,7 @@ public final class ProductionJob {
                             }
                         }
                     }
-                    boolean participates = !com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+                    boolean participates = !com.gtnhrts.compat.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
                             withoutBatchFluid, candidateFluid, null);
                     if (participates) {
                         String batchAllowed = existingBatchAllowedAlloys.get(i);
@@ -900,19 +900,19 @@ public final class ProductionJob {
             ActiveSmelteryMelt melt = entry.getValue();
             if (!melt.waveMelting) continue;
             TileEntity te = mc.theWorld.getTileEntity(melt.smelteryPos.x, melt.smelteryPos.y, melt.smelteryPos.z);
-            if (te == null || !com.gtnhrts.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
+            if (te == null || !com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
                 failureReason = "Smeltery @" + melt.smelteryPos + " is no longer valid during melting";
                 GtnhRtsMod.LOG.error("[ParallelJob] {}", failureReason);
                 state = State.FAILED;
                 return false;
             }
             long elapsed = jobTick - melt.waveStartTick;
-            int curFluid = com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluidAmount(te, melt.fluidName);
-            int curTotal = com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryTotalLiquid(te);
+            int curFluid = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluidAmount(te, melt.fluidName);
+            int curTotal = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryTotalLiquid(te);
             int expectedDelta = melt.currentWaveItems * melt.expectedPerItemMb;
 
             boolean fluidReached = curFluid >= melt.fluidBeforeWave + expectedDelta;
-            boolean hasUnmelted = com.gtnhrts.tinkers.TinkersRecipeBridge.hasSmelteryUnmeltedItems(te);
+            boolean hasUnmelted = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.hasSmelteryUnmeltedItems(te);
             boolean anyFluidChanged = (curFluid != melt.fluidBeforeWave)
                     || (curTotal != melt.totalLiquidBeforeWave)
                     || smelteryFluidMapChanged(te, melt.fluidsSnapshotBefore);
@@ -935,11 +935,11 @@ public final class ProductionJob {
             if (liquidGrewSinceLastTick) {
                 melt.lastObservedTotalLiquid = curTotal;
                 melt.noFuelTicks = 0;
-            } else if (hasUnmelted && (!com.gtnhrts.tinkers.TinkersRecipeBridge.isSmelteryActive(te)
-                    || com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFuelAmount(te) <= 0)) {
+            } else if (hasUnmelted && (!com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isSmelteryActive(te)
+                    || com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFuelAmount(te) <= 0)) {
                 melt.noFuelTicks++;
                 if (melt.noFuelTicks > 200) {
-                    int fuel = com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFuelAmount(te);
+                    int fuel = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFuelAmount(te);
                     failureReason = "Smeltery @" + melt.smelteryPos + " is not heating (fuel=" + fuel
                             + " mB; refill Lava in Seared Tank)";
                     GtnhRtsMod.LOG.error("[ParallelJob] {}", failureReason);
@@ -967,7 +967,7 @@ public final class ProductionJob {
 
     private static boolean smelteryFluidMapChanged(TileEntity te, Map<String, Integer> before) {
         Map<String, Integer> now = new LinkedHashMap<>();
-        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
+        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 now.merge(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT), fs.amount, Integer::sum);
             }
@@ -1580,7 +1580,7 @@ public final class ProductionJob {
         Set<String> claimedFluids = new HashSet<>();
 
         TileEntity smTe = mc.theWorld != null ? mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z) : null;
-        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(smTe)) {
+        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(smTe)) {
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 allSmelteryFluids.add(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT));
             }
@@ -2522,12 +2522,12 @@ public final class ProductionJob {
             }
             if (s.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT && s.station != null) {
                 TileEntity smTe = mc.theWorld.getTileEntity(s.station.pos.x, s.station.pos.y, s.station.pos.z);
-                int cap = com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryBlockCapacity(smTe);
+                int cap = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryBlockCapacity(smTe);
                 if (countCurrentlyMeltingItemsOn(s.station.pos) >= cap) continue;
                 String sFluid = s.recipe.primaryOutput.getSmelteryFluidName();
                 String sAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, s);
                 Set<String> curSmelteryFluids = new HashSet<>();
-                for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(smTe)) {
+                for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(smTe)) {
                     if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                         curSmelteryFluids.add(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT));
                     }
@@ -2537,7 +2537,7 @@ public final class ProductionJob {
                         curSmelteryFluids.add(am.fluidName.toLowerCase(java.util.Locale.ROOT));
                     }
                 }
-                if (com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(curSmelteryFluids, sFluid, sAllowed)
+                if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(curSmelteryFluids, sFluid, sAllowed)
                         && hasOtherPendingSmelteryWorkOn(s.station.pos, s.stageIndex)) {
                     continue;
                 }

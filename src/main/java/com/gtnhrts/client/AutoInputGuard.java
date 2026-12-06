@@ -88,11 +88,8 @@ public final class AutoInputGuard {
             new ScreenLockPolicy.WatchLockPauseTracker();
 
     private LockedMouseHelper lockedMouseHelper;
-    private boolean stopKeyWasDown;
-    private boolean escKeyWasDown;
     private boolean unlockChordWasDown;
     private long lastWasdHintMs;
-    private long lastContainerBlockHintMs;
 
     public static void setWatchLocked(boolean enable) {
         Minecraft mc = Minecraft.getMinecraft();
@@ -113,7 +110,7 @@ public final class AutoInputGuard {
 
     private static boolean locksWorldLook() {
         return ScreenLockPolicy.locksWorldLook(TaskManager.get().isAutoControlActive(),
-                com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive());
+                com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive(), TaskManager.get().isProductionControlActive());
     }
 
     public static boolean isMouseLocked(Minecraft mc) {
@@ -167,8 +164,8 @@ public final class AutoInputGuard {
 
         private ScreenLockPolicy() {}
 
-        public static boolean locksWorldLook(boolean automaticControl, boolean mining) {
-            return automaticControl && !mining;
+        public static boolean locksWorldLook(boolean automaticControl, boolean mining, boolean production) {
+            return automaticControl && !mining && !production;
         }
 
         public static boolean isScreenInteractive(boolean quantityOverlayOpen,
@@ -191,13 +188,13 @@ public final class AutoInputGuard {
         /**
          * 对自动化操作服务端容器 GUI 期间按下的物理按键进行分类：
          * Shift+停止键 -> HARD_STOP（紧急硬停止），停止键或 Esc -> PAUSE_OR_TOGGLE（无损暂停/切换），
-         * E 键或其他按键 -> BLOCK_CONTAINER_CLOSE（拦截关闭容器）。
+         * 背包键保护当前容器，其他按键交还当前界面。
          */
         public static BotContainerKeyAction classifyBotContainerKey(int keyCode,
                                                                     int stopKeyCode,
                                                                     int invKeyCode,
                                                                     boolean shiftDown) {
-            if (keyCode <= 0) return BotContainerKeyAction.BLOCK_CONTAINER_CLOSE;
+            if (keyCode <= 0) return BotContainerKeyAction.PASS_THROUGH;
             if (stopKeyCode > 0 && keyCode == stopKeyCode) {
                 return shiftDown ? BotContainerKeyAction.HARD_STOP : BotContainerKeyAction.PAUSE_OR_TOGGLE;
             }
@@ -208,7 +205,7 @@ public final class AutoInputGuard {
             if (invKeyCode > 0 && keyCode == invKeyCode) {
                 return BotContainerKeyAction.BLOCK_CONTAINER_CLOSE;
             }
-            return BotContainerKeyAction.BLOCK_CONTAINER_CLOSE;
+            return BotContainerKeyAction.PASS_THROUGH;
         }
 
         /**
@@ -329,7 +326,7 @@ public final class AutoInputGuard {
     }
 
     /**
-     * 处理自动化控制服务端容器打开期间的物理按键（同时在 ClientTickEvent 与 {@code NeiBridge.keyTyped} 中调用，
+     * 处理 {@code NeiBridge.keyTyped} 转发的当前按键（
      * 确保 lwjgl3ify / NEI 容器事件循环绝不会因按下 Esc/E 而意外关闭容器）。
      */
     public static boolean handleBotContainerKey(Minecraft mc, int keyCode, boolean shiftDown) {
@@ -366,7 +363,7 @@ public final class AutoInputGuard {
         }
         // GUI 关闭时旧控制器可能已经释放了光标。只在游戏本来拥有焦点时恢复鼠标采样。
         if (!watchLocked && mc.currentScreen == null && mc.inGameHasFocus && mc.theWorld != null
-                && com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive()
+                && (com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive() || TaskManager.get().isProductionControlActive())
                 && org.lwjgl.opengl.Display.isActive() && Mouse.isCreated() && !Mouse.isGrabbed()) {
             lockedMouseHelper.grabMouseCursor();
         }
@@ -382,6 +379,23 @@ public final class AutoInputGuard {
                 || isPhysicalKeyDown(mc.gameSettings.keyBindBack.getKeyCode())
                 || isPhysicalKeyDown(mc.gameSettings.keyBindLeft.getKeyCode())
                 || isPhysicalKeyDown(mc.gameSettings.keyBindRight.getKeyCode());
+    }
+
+    public static boolean manualProductionMovement(Minecraft mc) {
+        if (mc.currentScreen != null || !mc.inGameHasFocus || mc.gameSettings == null || watchLocked
+                || !TaskManager.get().isProductionControlActive()) return false;
+        net.minecraft.client.settings.GameSettings keys = mc.gameSettings;
+        return physicalBindingDown(keys.keyBindForward) || physicalBindingDown(keys.keyBindBack)
+                || physicalBindingDown(keys.keyBindLeft) || physicalBindingDown(keys.keyBindRight)
+                || physicalBindingDown(keys.keyBindJump) || physicalBindingDown(keys.keyBindSneak)
+                || physicalBindingDown(keys.keyBindSprint);
+    }
+
+    private static boolean physicalBindingDown(net.minecraft.client.settings.KeyBinding binding) {
+        int code = binding.getKeyCode();
+        if (code >= 0) return isPhysicalKeyDown(code);
+        int button = code + 100;
+        return Mouse.isCreated() && button >= 0 && button < Mouse.getButtonCount() && Mouse.isButtonDown(button);
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -440,13 +454,12 @@ public final class AutoInputGuard {
 
         boolean autoActive = TaskManager.get().isAutoControlActive();
         if (!autoActive) {
-            stopKeyWasDown = false;
-            escKeyWasDown = false;
             return;
         }
 
         // 当玩家在 Baritone 自动寻路行走期间按住物理 WASD 键时，按节流频率给出人性化操作提示
-        if (mc.currentScreen == null && com.gtnhrts.baritone.BaritoneEngine.get().isBusy()) {
+        if (mc.currentScreen == null && !TaskManager.get().isProductionControlActive()
+                && com.gtnhrts.baritone.BaritoneEngine.get().isBusy()) {
             long now = System.currentTimeMillis();
             if (ScreenLockPolicy.shouldShowWasdAutoWalkHint(
                     true, false, isPhysicalWasdHeld(mc), now, lastWasdHintMs)) {
@@ -463,61 +476,8 @@ public final class AutoInputGuard {
             }
         }
 
-        // 保护由自动化接管的服务端容器（箱子/机器/工作台）：
-        // - Shift+[P] -> 紧急硬停止（Emergency Stop）
-        // - [P] 或 [Esc] -> 无损暂停（绝不中止或删除当前正在执行的合成任务！）
-        // - [E] / 杂散按键及物理鼠标点击 -> 予以吞掉，防止操作中途误关容器或误点槽位
+        // 键盘交给原版与 NEI 的事件循环，守卫只在对应的按键回调中处理任务快捷键。
         if (mc.currentScreen != null && !isUserInteractiveGui(mc, mc.currentScreen)) {
-            boolean shiftHeld = Keyboard.isCreated()
-                    && (Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT));
-            int stopCode = RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
-            int invCode = mc.gameSettings != null ? mc.gameSettings.keyBindInventory.getKeyCode() : Keyboard.KEY_E;
-            boolean handledAction = false;
-
-            if (Keyboard.isCreated()) {
-                while (Keyboard.next()) {
-                    if (!Keyboard.getEventKeyState()) continue;
-                    int evKey = Keyboard.getEventKey();
-                    ScreenLockPolicy.BotContainerKeyAction act =
-                            ScreenLockPolicy.classifyBotContainerKey(evKey, stopCode, invCode, shiftHeld);
-                    if (act == ScreenLockPolicy.BotContainerKeyAction.HARD_STOP
-                            || act == ScreenLockPolicy.BotContainerKeyAction.PAUSE_OR_TOGGLE) {
-                        handleBotContainerKey(mc, evKey, shiftHeld);
-                        stopKeyWasDown = true;
-                        escKeyWasDown = true;
-                        handledAction = true;
-                        break;
-                    } else if (evKey == invCode) {
-                        long now = System.currentTimeMillis();
-                        if (now - lastContainerBlockHintMs >= 3000L) {
-                            lastContainerBlockHintMs = now;
-                            String keyLbl = RtsKeyHandler.stopAllKeyLabel();
-                            String msg = RtsI18n.zhEn(
-                                    "正在自动操作容器 · 按 Esc 或 [" + keyLbl + "] 可安全暂停",
-                                    "Automated container operation active · Press Esc or [" + keyLbl + "] to safely pause");
-                            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
-                                    RtsI18n.zhEn("自动操作保护", "Container Guard"), msg, "info");
-                            com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(msg, "info", true);
-                        }
-                    }
-                }
-            }
-            if (!handledAction) {
-                boolean stopDown = isPhysicalKeyDown(stopCode);
-                boolean escDown = isPhysicalKeyDown(Keyboard.KEY_ESCAPE);
-                if (stopDown && !stopKeyWasDown) {
-                    handleBotContainerKey(mc, stopCode, shiftHeld);
-                    stopKeyWasDown = true;
-                    return;
-                }
-                if (escDown && !escKeyWasDown) {
-                    handleBotContainerKey(mc, Keyboard.KEY_ESCAPE, false);
-                    escKeyWasDown = true;
-                    return;
-                }
-                stopKeyWasDown = stopDown;
-                escKeyWasDown = escDown;
-            }
             if (Mouse.isCreated()) {
                 while (Mouse.next()) {
                     // 吞掉作用在自动化接管的服务端容器上的物理鼠标点击、拖拽与滚轮事件
@@ -525,8 +485,6 @@ public final class AutoInputGuard {
             }
             return;
         }
-        stopKeyWasDown = false;
-        escKeyWasDown = false;
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)

@@ -201,10 +201,10 @@ public class LiquidGlassUiTest {
         assertFalse(bgInput.allSelected);
 
         // 蜜蜂突变率百分比归一化同时兼容 0..1 小数与 0..100 百分数输入（绝不出现 1500%！）
-        assertEquals(15, com.gtnhrts.bees.BeeBreedingPlanner.normalizeChancePercent(15.0f));
-        assertEquals(15, com.gtnhrts.bees.BeeBreedingPlanner.normalizeChancePercent(0.15f));
-        assertEquals(100, com.gtnhrts.bees.BeeBreedingPlanner.normalizeChancePercent(100.0f));
-        assertEquals(0, com.gtnhrts.bees.BeeBreedingPlanner.normalizeChancePercent(0.0f));
+        assertEquals(15, com.gtnhrts.features.bees.BeeBreedingPlanner.normalizeChancePercent(15.0f));
+        assertEquals(15, com.gtnhrts.features.bees.BeeBreedingPlanner.normalizeChancePercent(0.15f));
+        assertEquals(100, com.gtnhrts.features.bees.BeeBreedingPlanner.normalizeChancePercent(100.0f));
+        assertEquals(0, com.gtnhrts.features.bees.BeeBreedingPlanner.normalizeChancePercent(0.0f));
 
         // 中日韩文本与显式换行符混排自动折行后行数受控
         RtsTrueTypeFont font = RtsTrueTypeFont.regular(12.5f);

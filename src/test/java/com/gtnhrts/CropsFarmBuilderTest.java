@@ -6,9 +6,9 @@ import com.gtnhrts.baritone.pathing.AStarPathFinder;
 import com.gtnhrts.baritone.pathing.ActionCosts;
 import com.gtnhrts.baritone.pathing.IWorldView;
 import com.gtnhrts.baritone.pathing.PathResult;
-import com.gtnhrts.crops.CropsFarmBuilderPlanner;
-import com.gtnhrts.crops.CropsFarmZone;
-import com.gtnhrts.crops.CropsFarmZoneStore;
+import com.gtnhrts.features.crops.CropsFarmBuilderPlanner;
+import com.gtnhrts.features.crops.CropsFarmZone;
+import com.gtnhrts.features.crops.CropsFarmZoneStore;
 import com.gtnhrts.recipe.ItemKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -181,18 +181,18 @@ class CropsFarmBuilderTest {
 
     @Test
     void multiStepMutationPlannerBridgesDeterministic234ParentsAndMutationPools() {
-        List<com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge> dets = java.util.Arrays.asList(
-                new com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge(
+        List<com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge> dets = java.util.Arrays.asList(
+                new com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge(
                         "cropsnh:bonsaioak", java.util.Arrays.asList("cropsnh:wheat", "cropsnh:brownmushroom")),
-                new com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge(
+                new com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge(
                         "cropsnh:bonsaibirch", java.util.Arrays.asList("cropsnh:bonsaioak", "cropsnh:sugarcane")),
-                new com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge(
+                new com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge(
                         "cropsnh:bonsaislimy", java.util.Arrays.asList("cropsnh:slimeplant", "cropsnh:bonsaijungle", "cropsnh:bonsairubber")),
-                new com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge(
+                new com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge(
                         "cropsnh:ferru", java.util.Arrays.asList("cropsnh:bonsaibirch", "cropsnh:poppy"))
         );
-        List<com.gtnhrts.crops.CropsNhPlanner.MutationPoolDef> pools = Collections.singletonList(
-                new com.gtnhrts.crops.CropsNhPlanner.MutationPoolDef(
+        List<com.gtnhrts.features.crops.CropsNhPlanner.MutationPoolDef> pools = Collections.singletonList(
+                new com.gtnhrts.features.crops.CropsNhPlanner.MutationPoolDef(
                         "flowers", java.util.Arrays.asList("cropsnh:dandelion", "cropsnh:oxeyedaisy", "cropsnh:poppy"))
         );
 
@@ -203,20 +203,20 @@ class CropsFarmBuilderTest {
         // 第 1 步：小麦 + 棕蘑菇 -> 橡树盆景（确定性配方）
         // 第 2 步：橡树盆景 + 甘蔗 -> 白桦盆景（确定性），同时 蒲公英 + 滨菊 -> 虞美人（突变池）
         // 第 3 步：白桦盆景 + 虞美人 -> 铁叶草 ferru（确定性）
-        List<com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge> chain =
-                com.gtnhrts.crops.CropsNhPlanner.planMutationChain(owned, "ferru", dets, pools);
+        List<com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge> chain =
+                com.gtnhrts.features.crops.CropsNhPlanner.planMutationChain(owned, "ferru", dets, pools);
         assertEquals(4, chain.size());
         assertEquals("cropsnh:ferru", chain.get(chain.size() - 1).outputCrop);
         boolean usedPoolForPoppy = false;
-        for (com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge e : chain) {
+        for (com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge e : chain) {
             if ("cropsnh:poppy".equals(e.outputCrop) && e.poolMutation) usedPoolForPoppy = true;
         }
         assertTrue(usedPoolForPoppy, "Planner must bridge missing poppy via MutationPool!");
 
         // 当玩家集齐全部 3 种亲本时，三亲本确定性杂交可正常规划
         Set<String> owned3 = new HashSet<>(java.util.Arrays.asList("slimeplant", "bonsaijungle", "bonsairubber"));
-        List<com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge> chain3 =
-                com.gtnhrts.crops.CropsNhPlanner.planMutationChain(owned3, "bonsaislimy", dets, pools);
+        List<com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge> chain3 =
+                com.gtnhrts.features.crops.CropsNhPlanner.planMutationChain(owned3, "bonsaislimy", dets, pools);
         assertEquals(1, chain3.size());
         assertEquals(3, chain3.get(0).parents.size());
     }
@@ -227,7 +227,7 @@ class CropsFarmBuilderTest {
         for (int size : new int[]{3, 5, 7}) {
             CropsFarmZone z = new CropsFarmZone("g" + size, "g", 0, 0, size - 1, size - 1, 4, null);
             CropsFarmBuilderPlanner.FarmLayout layout = CropsFarmBuilderPlanner.computeLayout(z);
-            Map<BlockPos3, String> roles = com.gtnhrts.crops.CropsNhPlanner.assignParentRoles(
+            Map<BlockPos3, String> roles = com.gtnhrts.features.crops.CropsNhPlanner.assignParentRoles(
                     layout.parentCropPositions, layout.crossCropPositions,
                     java.util.Arrays.asList("cropsnh:wheat", "cropsnh:brownmushroom"));
             int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
@@ -245,7 +245,7 @@ class CropsFarmBuilderTest {
         // 2. 5x5 上的四亲本杂交：内部至少有 4 个十字中心杂交位能同时相邻全部 4 种不同亲本！
         CropsFarmZone z5 = new CropsFarmZone("g5_4p", "g5", 0, 0, 4, 4, 4, null);
         CropsFarmBuilderPlanner.FarmLayout lay5 = CropsFarmBuilderPlanner.computeLayout(z5);
-        Map<BlockPos3, String> roles4 = com.gtnhrts.crops.CropsNhPlanner.assignParentRoles(
+        Map<BlockPos3, String> roles4 = com.gtnhrts.features.crops.CropsNhPlanner.assignParentRoles(
                 lay5.parentCropPositions, lay5.crossCropPositions,
                 java.util.Arrays.asList("p1", "p2", "p3", "p4"));
         int fullHubs = 0;
@@ -267,29 +267,29 @@ class CropsFarmBuilderTest {
         CropsFarmZone z3 = new CropsFarmZone("m3", "m3", 0, 0, 2, 2, 4, null);
         CropsFarmBuilderPlanner.FarmLayout lay = CropsFarmBuilderPlanner.computeLayout(z3);
         List<String> parents = java.util.Arrays.asList("cropsnh:wheat", "cropsnh:brownmushroom");
-        Map<BlockPos3, String> roles = com.gtnhrts.crops.CropsNhPlanner.assignParentRoles(
+        Map<BlockPos3, String> roles = com.gtnhrts.features.crops.CropsNhPlanner.assignParentRoles(
                 lay.parentCropPositions, lay.crossCropPositions, parents);
 
         // 1. 亲本尚未成熟 -> 必须等待（绝不能提前插上闲置双层作物架招引杂草！）
-        List<com.gtnhrts.crops.CropsNhPlanner.CropPlotState> immaturePlots = new java.util.ArrayList<>();
+        List<com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState> immaturePlots = new java.util.ArrayList<>();
         for (BlockPos3 p : lay.parentCropPositions) {
-            immaturePlots.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+            immaturePlots.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                     p, roles.get(p), 1, 1, 1, false, false, false, false));
         }
         for (BlockPos3 c : lay.crossCropPositions) {
-            immaturePlots.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+            immaturePlots.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                     c, null, 0, 0, 0, false, false, false, false));
         }
-        com.gtnhrts.crops.CropsNhPlanner.FarmAction aWait = com.gtnhrts.crops.CropsNhPlanner.computeNextAction(
-                com.gtnhrts.crops.CropsNhPlanner.Mode.AUTO_MUTATE, immaturePlots, "cropsnh:bonsaioak", parents, 21, 31, 0);
-        assertEquals(com.gtnhrts.crops.CropsNhPlanner.ActionType.WAIT_GROWTH, aWait.type);
+        com.gtnhrts.features.crops.CropsNhPlanner.FarmAction aWait = com.gtnhrts.features.crops.CropsNhPlanner.computeNextAction(
+                com.gtnhrts.features.crops.CropsNhPlanner.Mode.AUTO_MUTATE, immaturePlots, "cropsnh:bonsaioak", parents, 21, 31, 0);
+        assertEquals(com.gtnhrts.features.crops.CropsNhPlanner.ActionType.WAIT_GROWTH, aWait.type);
 
         // 2. 第 2 阶段过渡：仅种下 1 株中间产物橡树盆景且手头有甘蔗可用：
         //    即便第 2 个橡树盆景亲本位仍空置且 plantableSeeds 中不含橡树盆景，
         //    同时紧邻这株成熟橡树盆景与甘蔗的杂交位也必须立即下发 PLACE_CROSS_STICKS 指令！
-        List<com.gtnhrts.crops.CropsNhPlanner.CropPlotState> step2Plots = new java.util.ArrayList<>();
+        List<com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState> step2Plots = new java.util.ArrayList<>();
         List<String> step2Parents = java.util.Arrays.asList("cropsnh:bonsaioak", "cropsnh:sugarcane");
-        Map<BlockPos3, String> roles2 = com.gtnhrts.crops.CropsNhPlanner.assignParentRoles(
+        Map<BlockPos3, String> roles2 = com.gtnhrts.features.crops.CropsNhPlanner.assignParentRoles(
                 lay.parentCropPositions, lay.crossCropPositions, step2Parents);
         boolean plantedOneOak = false;
         for (BlockPos3 p : lay.parentCropPositions) {
@@ -297,42 +297,42 @@ class CropsFarmBuilderTest {
             if ("cropsnh:bonsaioak".equals(want)) {
                 if (!plantedOneOak) {
                     plantedOneOak = true;
-                    step2Plots.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+                    step2Plots.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                             p, want, 1, 1, 1, true, false, false, true));
                 } else {
-                    step2Plots.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+                    step2Plots.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                             p, null, 0, 0, 0, false, false, false, false));
                 }
             } else {
-                step2Plots.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+                step2Plots.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                         p, want, 1, 1, 1, true, false, false, true));
             }
         }
         for (BlockPos3 c : lay.crossCropPositions) {
-            step2Plots.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+            step2Plots.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                     c, null, 0, 0, 0, false, false, false, false));
         }
-        com.gtnhrts.crops.CropsNhPlanner.FarmAction aStep2 = com.gtnhrts.crops.CropsNhPlanner.computeNextAction(
-                com.gtnhrts.crops.CropsNhPlanner.Mode.AUTO_MUTATE, step2Plots, "cropsnh:bonsaibirch", step2Parents,
+        com.gtnhrts.features.crops.CropsNhPlanner.FarmAction aStep2 = com.gtnhrts.features.crops.CropsNhPlanner.computeNextAction(
+                com.gtnhrts.features.crops.CropsNhPlanner.Mode.AUTO_MUTATE, step2Plots, "cropsnh:bonsaibirch", step2Parents,
                 21, 31, 0, Integer.MIN_VALUE, false, Collections.singleton("cropsnh:sugarcane"));
-        assertEquals(com.gtnhrts.crops.CropsNhPlanner.ActionType.PLACE_CROSS_STICKS, aStep2.type);
+        assertEquals(com.gtnhrts.features.crops.CropsNhPlanner.ActionType.PLACE_CROSS_STICKS, aStep2.type);
 
         // 3. STAT_LEVEL 提纯阶段：背包中持有属性更高的种子袋时，触发 REPLACE_WEAKEST_PARENT 淘汰最弱亲本！
-        List<com.gtnhrts.crops.CropsNhPlanner.CropPlotState> statPlots = new java.util.ArrayList<>();
+        List<com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState> statPlots = new java.util.ArrayList<>();
         for (BlockPos3 p : lay.parentCropPositions) {
-            statPlots.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+            statPlots.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                     p, "cropsnh:wheat", 2, 2, 1, true, false, false, true));
         }
         for (BlockPos3 c : lay.crossCropPositions) {
-            statPlots.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+            statPlots.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                     c, null, 0, 0, 0, false, true, false, false));
         }
-        int heldStrongScore = com.gtnhrts.crops.CropsNhPlanner.statScore(10, 12, 0, 21, 31, 0);
-        com.gtnhrts.crops.CropsNhPlanner.FarmAction aRep = com.gtnhrts.crops.CropsNhPlanner.computeNextAction(
-                com.gtnhrts.crops.CropsNhPlanner.Mode.STAT_LEVEL, statPlots, "cropsnh:wheat",
+        int heldStrongScore = com.gtnhrts.features.crops.CropsNhPlanner.statScore(10, 12, 0, 21, 31, 0);
+        com.gtnhrts.features.crops.CropsNhPlanner.FarmAction aRep = com.gtnhrts.features.crops.CropsNhPlanner.computeNextAction(
+                com.gtnhrts.features.crops.CropsNhPlanner.Mode.STAT_LEVEL, statPlots, "cropsnh:wheat",
                 Collections.singletonList("cropsnh:wheat"), 21, 31, 0, heldStrongScore, true,
                 Collections.singleton("cropsnh:wheat"));
-        assertEquals(com.gtnhrts.crops.CropsNhPlanner.ActionType.REPLACE_WEAKEST_PARENT, aRep.type);
+        assertEquals(com.gtnhrts.features.crops.CropsNhPlanner.ActionType.REPLACE_WEAKEST_PARENT, aRep.type);
     }
 
     @Test
@@ -398,26 +398,26 @@ class CropsFarmBuilderTest {
         CropsFarmZone z3 = new CropsFarmZone("lp", "lp", -36, 1060, -34, 1062, 4, null);
         CropsFarmBuilderPlanner.FarmLayout lay = CropsFarmBuilderPlanner.computeLayout(z3);
         int locked = lay.parentParity;
-        List<com.gtnhrts.crops.CropsNhPlanner.CropPlotState> plots = new java.util.ArrayList<>();
+        List<com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState> plots = new java.util.ArrayList<>();
         // 锁定奇偶位上的亲本：2 株小麦 + 2 株茜草花
         List<String> parents = java.util.Arrays.asList("cropsnh:wheat", "cropsnh:azureBluet");
-        Map<BlockPos3, String> roles = com.gtnhrts.crops.CropsNhPlanner.assignParentRoles(
+        Map<BlockPos3, String> roles = com.gtnhrts.features.crops.CropsNhPlanner.assignParentRoles(
                 lay.parentCropPositions, lay.crossCropPositions, parents);
         for (BlockPos3 p : lay.parentCropPositions) {
-            plots.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+            plots.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                     p, roles.get(p), 1, 1, 1, true, false, false, true));
         }
         // 另一奇偶位上的杂交槽：已长出 3 株成熟亚麻 + 1 株小麦！
         int idx = 0;
         for (BlockPos3 c : lay.crossCropPositions) {
             String cid = (idx++ == 0) ? "cropsnh:wheat" : "cropsnh:flax";
-            plots.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+            plots.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                     c, cid, 1, 1, 1, true, false, false, true));
         }
-        com.gtnhrts.crops.CropsNhPlanner.FarmAction act = com.gtnhrts.crops.CropsNhPlanner.computeNextAction(
-                com.gtnhrts.crops.CropsNhPlanner.Mode.AUTO_MUTATE, plots, "cropsnh:flax", parents,
+        com.gtnhrts.features.crops.CropsNhPlanner.FarmAction act = com.gtnhrts.features.crops.CropsNhPlanner.computeNextAction(
+                com.gtnhrts.features.crops.CropsNhPlanner.Mode.AUTO_MUTATE, plots, "cropsnh:flax", parents,
                 21, 31, 0, Integer.MIN_VALUE, false, Collections.emptySet(), locked);
-        assertEquals(com.gtnhrts.crops.CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION, act.type,
+        assertEquals(com.gtnhrts.features.crops.CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION, act.type,
                 "With locked parentParity, mature Flax on cross-slot must be harvested and parents must NEVER be uprooted!");
         assertTrue(lay.crossCropPositions.contains(act.targetPos));
 
@@ -428,7 +428,7 @@ class CropsFarmBuilderTest {
         ItemKey OSMIUM_BLK = ItemKey.of("gregtech:gt.blockmetal5", 8, "Osmium Block");
         ItemKey SAND = ItemKey.of("minecraft:sand", 0, "Sand");
         List<String> stepParents = java.util.Arrays.asList("cropsnh:ferrofern", "cropsnh:wheat");
-        Map<BlockPos3, String> stepRoles = com.gtnhrts.crops.CropsNhPlanner.assignParentRoles(
+        Map<BlockPos3, String> stepRoles = com.gtnhrts.features.crops.CropsNhPlanner.assignParentRoles(
                 lay.parentCropPositions, lay.crossCropPositions, stepParents);
         BlockPos3 alreadyValidIronTile = null;
         for (Map.Entry<BlockPos3, String> e : stepRoles.entrySet()) {
@@ -470,12 +470,12 @@ class CropsFarmBuilderTest {
         assertEquals(4, sandPlacements, "All 4 cross-slots must get Sniped Sand at y-1!");
 
         // 3. 无冲突突变池亲本挑选：当 A+B 存在确定性杂交配方时自动避开 {A, B} 组合！
-        List<com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge> dets = Collections.singletonList(
-                new com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge("cropsnh:junk", java.util.Arrays.asList("cropsnh:a", "cropsnh:b")));
-        List<com.gtnhrts.crops.CropsNhPlanner.MutationPoolDef> pools = Collections.singletonList(
-                new com.gtnhrts.crops.CropsNhPlanner.MutationPoolDef("testPool",
+        List<com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge> dets = Collections.singletonList(
+                new com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge("cropsnh:junk", java.util.Arrays.asList("cropsnh:a", "cropsnh:b")));
+        List<com.gtnhrts.features.crops.CropsNhPlanner.MutationPoolDef> pools = Collections.singletonList(
+                new com.gtnhrts.features.crops.CropsNhPlanner.MutationPoolDef("testPool",
                         java.util.Arrays.asList("cropsnh:a", "cropsnh:b", "cropsnh:c", "cropsnh:target")));
-        List<com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge> chain = com.gtnhrts.crops.CropsNhPlanner.planMutationChain(
+        List<com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge> chain = com.gtnhrts.features.crops.CropsNhPlanner.planMutationChain(
                 new HashSet<>(java.util.Arrays.asList("cropsnh:a", "cropsnh:b", "cropsnh:c")), "cropsnh:target", dets, pools);
         assertEquals(1, chain.size());
         assertFalse(chain.get(0).parents.contains("cropsnh:a") && chain.get(0).parents.contains("cropsnh:b"),
@@ -511,7 +511,7 @@ class CropsFarmBuilderTest {
         assertEquals(6, lay.crossCropPositions.size());
 
         List<String> parents = java.util.Arrays.asList("cropsnh:orangeTulip", "cropsnh:pumpkin", "cropsnh:stoneLily");
-        Map<BlockPos3, String> roles = com.gtnhrts.crops.CropsNhPlanner.assignParentRoles(
+        Map<BlockPos3, String> roles = com.gtnhrts.features.crops.CropsNhPlanner.assignParentRoles(
                 lay.parentCropPositions, lay.crossCropPositions, parents);
         int[][] dirs = {{0, -1}, {0, 1}, {1, 0}, {-1, 0}};
         for (BlockPos3 cp : lay.crossCropPositions) {
@@ -551,7 +551,7 @@ class CropsFarmBuilderTest {
         assertTrue(cobbleUnder >= 2, "All StoneLily parent slots must place Cobblestone at y-2!");
 
         // 验证扩展后的 CropPlotState 能完整携带客户端同步的肥力储备与病害状态
-        com.gtnhrts.crops.CropsNhPlanner.CropPlotState fed = new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+        com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState fed = new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                 new BlockPos3(-36, 4, 1060), "cropsnh:ferrofern", 2, 1, 2, false, false, false, false, 100, false);
         assertEquals(100, fed.fertilizerStorage);
         assertFalse(fed.sick);
@@ -607,24 +607,24 @@ class CropsFarmBuilderTest {
         CropsFarmZone z3x5 = new CropsFarmZone("inv3x5", "Inv3x5", -36, 1059, -34, 1063, 4, null);
         CropsFarmBuilderPlanner.FarmLayout lay = CropsFarmBuilderPlanner.computeLayout(z3x5);
         List<String> parents3 = java.util.Arrays.asList("cropsnh:orangeTulip", "cropsnh:pumpkin", "cropsnh:stoneLily");
-        Map<BlockPos3, String> fullRoles = com.gtnhrts.crops.CropsNhPlanner.assignParentRoles(
+        Map<BlockPos3, String> fullRoles = com.gtnhrts.features.crops.CropsNhPlanner.assignParentRoles(
                 lay.parentCropPositions, lay.crossCropPositions, parents3);
-        List<com.gtnhrts.crops.CropsNhPlanner.CropPlotState> missingOneStick = new java.util.ArrayList<>();
+        List<com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState> missingOneStick = new java.util.ArrayList<>();
         BlockPos3 removed = new BlockPos3(-35, 4, 1062);
         for (BlockPos3 p : lay.parentCropPositions) {
             if (p.equals(removed)) continue; // 模拟缺失 1 个亲本位的作物架！
-            missingOneStick.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+            missingOneStick.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                     p, fullRoles.get(p), 1, 1, 1, true, false, false, true, 0, false));
         }
         for (BlockPos3 c : lay.crossCropPositions) {
-            missingOneStick.add(new com.gtnhrts.crops.CropsNhPlanner.CropPlotState(
+            missingOneStick.add(new com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState(
                     c, "cropsnh:malaxia", 1, 1, 1, false, false, false, false, 80, false));
         }
-        com.gtnhrts.crops.CropsNhPlanner.FarmAction act = com.gtnhrts.crops.CropsNhPlanner.computeNextAction(
-                com.gtnhrts.crops.CropsNhPlanner.Mode.AUTO_MUTATE, missingOneStick, "cropsnh:malaxia", parents3,
+        com.gtnhrts.features.crops.CropsNhPlanner.FarmAction act = com.gtnhrts.features.crops.CropsNhPlanner.computeNextAction(
+                com.gtnhrts.features.crops.CropsNhPlanner.Mode.AUTO_MUTATE, missingOneStick, "cropsnh:malaxia", parents3,
                 21, 31, 0, Integer.MIN_VALUE, false, new HashSet<>(parents3),
                 lay.parentParity, lay.parentCropPositions, lay.crossCropPositions);
-        assertEquals(com.gtnhrts.crops.CropsNhPlanner.ActionType.WAIT_GROWTH, act.type,
+        assertEquals(com.gtnhrts.features.crops.CropsNhPlanner.ActionType.WAIT_GROWTH, act.type,
                 "Missing 1 crop stick must NOT reshuffle remaining 3-parent roles or uproot healthy parents! got=" + act.type + " " + act.detail);
     }
 

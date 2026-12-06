@@ -60,7 +60,7 @@ final class BuilderScreenLifecycleOwner {
             // 保持旧版 QuickBuild 浮动弹窗关闭——现由 TRM-UI Builder3DHud 统一接管形状控件！
             screen.quickBuildPanel.setOpen(false);
             screen.syncQuickBuildActiveState();
-            com.gtnhrts.gui.UnifiedCommandDock.DockTab initialTab = BuilderScreen.consumePendingInitialTab();
+            com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab initialTab = BuilderScreen.consumePendingInitialTab();
             com.gtnhrts.ui.screen.Builder3DHud.Tool initialTool = BuilderScreen.consumePendingInitialTool();
             screen.unifiedDock.init(screen, screen.controller);
             screen.unifiedDock.collapseToWorld();

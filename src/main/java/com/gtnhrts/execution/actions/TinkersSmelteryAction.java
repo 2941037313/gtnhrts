@@ -12,7 +12,7 @@ import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.RecipeStep;
-import com.gtnhrts.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;

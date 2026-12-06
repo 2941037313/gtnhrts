@@ -6,6 +6,7 @@ import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.core.ClientWarmupManager;
 import com.gtnhrts.execution.actions.BlockPlaceAction;
 import com.gtnhrts.execution.actions.ChestIndexAction;
 import com.gtnhrts.execution.actions.IExecutionStep;
@@ -32,6 +33,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 /**
  * 全局客户端任务协调器，负责串联 StationRegistry、ProductionQueue、
@@ -55,7 +58,27 @@ public final class TaskManager {
     private int activeJobAutoReplanCount;
     private int activeJobChancedReplanCount;
     private int activeJobGuiClosedReplanCount;
-    private int pendingLaunchAfterIndex = -1;
+    private String entryIdAfterStorageIndex;
+    private PendingQueuePlan pendingPlan;
+    private long planSerial;
+
+    private static final class PendingQueuePlan {
+        final net.minecraft.world.World world;
+        final ProductionQueue.QueueEntry entry;
+        final boolean allowIndexFallback;
+        final CompletableFuture<ProductionPlan> result = new CompletableFuture<>();
+        int count;
+        Map<String, String> pins;
+        Map<ItemKey, Integer> stock;
+        int stationCount;
+        boolean refreshedStock;
+
+        PendingQueuePlan(Minecraft mc, ProductionQueue.QueueEntry entry, boolean allowIndexFallback) {
+            this.world = mc.theWorld;
+            this.entry = entry;
+            this.allowIndexFallback = allowIndexFallback;
+        }
+    }
     private boolean pendingLaunchQueueMode;
     private boolean runningQueue;
     private int activeQueueEntryIndex = -1;
@@ -251,9 +274,14 @@ public final class TaskManager {
         return runningQueue;
     }
 
+    public boolean isProductionControlActive() {
+        return pendingPlan != null || (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING
+                && !activeJob.isPausedOrSuspended()) || (activeChestIndex != null && !activeChestIndex.isDone());
+    }
+
     /** 当自动生产任务、投影建造、精准拆除、箱子索引扫描、恢复/清理、打草刷种或 Baritone 寻路任一处于运行态时返回 true。 */
     public boolean isAutoControlActive() {
-        return (activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING && !activeJob.isPausedOrSuspended())
+        return isProductionControlActive()
                 || activeProjectionStep != null
                 || activeDemolitionStep != null
                 || pendingStructureCheckPos != null
@@ -265,9 +293,8 @@ public final class TaskManager {
                 || activeDirectMine != null
                 || activeDirectUse != null
                 || activeDirectStructureBuild != null
-                || (activeChestIndex != null && !activeChestIndex.isDone())
-                || com.gtnhrts.crops.CropsNhAutoController.get().isActive()
-                || com.gtnhrts.bees.BeeBreedingAutoController.get().isActive()
+                || com.gtnhrts.features.crops.CropsNhAutoController.get().isActive()
+                || com.gtnhrts.features.bees.BeeBreedingAutoController.get().isActive()
                 || com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive()
                 || BaritoneEngine.get().isBusy();
     }
@@ -657,7 +684,7 @@ public final class TaskManager {
      */
     public boolean enqueueOrStart(ItemKey target, ItemStack iconStack, int count, String pinnedMachineId) {
         if (target == null || count <= 0) return false;
-        boolean busy = isAutoControlActive();
+        boolean busy = isAutoControlActive() || hasPausedOrSuspendedJob();
         int idx;
         if (busy) {
             idx = ProductionQueue.get().addNewEntryWithPinnedRecipe(target, iconStack, count, pinnedMachineId);
@@ -697,10 +724,6 @@ public final class TaskManager {
     }
 
     private boolean launchQueueEntry(int index, boolean allowAutoIndexFallback) {
-        return launchQueueEntry(index, allowAutoIndexFallback, Math.max(1, ProductionQueue.get().size()));
-    }
-
-    private boolean launchQueueEntry(int index, boolean allowAutoIndexFallback, int maxFailureSkips) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
         if (index < 0 || index >= ProductionQueue.get().size()) {
@@ -708,30 +731,92 @@ public final class TaskManager {
             return false;
         }
 
-        ProductionQueue.QueueEntry entry = ProductionQueue.get().getEntries().get(index);
-        int scanned = StationRegistry.get().scanAroundPlayer();
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        List<WorldStation> stations = StationRegistry.get().getStationsSortedByDistance(feet);
-        Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        pendingPlan = new PendingQueuePlan(mc, ProductionQueue.get().getEntries().get(index),
+                allowAutoIndexFallback);
+        ClientWarmupManager.get().requestStationScan(mc);
+        setNotice(RtsI18n.zhEn("正在扫描工作站并规划合成 ", "Scanning stations and planning ") + pendingPlan.entry.target.displayName);
+        return true;
+    }
 
-        ProductionPlan plan = ProductionPlanner.plan(
-                entry.target, entry.getCount(), true, stock, stations,
-                InGameRecipeSource.get(), ProductionQueue.get().getPinnedRecipes(),
-                ItemKeyAdapter.getUniversalFluidCellKey());
+    private void tickQueuePlanning(Minecraft mc) {
+        PendingQueuePlan request = pendingPlan;
+        ProductionQueue queue = ProductionQueue.get();
+        int index = queue.indexOfEntryId(request.entry.entryId);
+        if (mc.theWorld != request.world || index < 0) {
+            pendingPlan = null;
+            request.result.cancel(false);
+            if (mc.theWorld == request.world && runningQueue && !queue.isEmpty()) launchQueueEntry(0, true);
+            else runningQueue = false;
+            return;
+        }
+        if (request.stock == null) {
+            if (ClientWarmupManager.get().isStationScanPending()) return;
+            BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+            List<WorldStation> stations = StationRegistry.get().getStationsSortedByDistance(feet);
+            request.stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+            request.stationCount = stations.size();
+            request.count = request.entry.getCount();
+            request.pins = new LinkedHashMap<>(queue.getEffectivePinnedRecipes(request.entry));
+            ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
+            boolean submitted = ClientWarmupManager.runAsync("production-plan:" + (++planSerial), () -> {
+                if (request.result.isCancelled()) return;
+                try {
+                    request.result.complete(ProductionPlanner.plan(request.entry.target, request.count, true,
+                            request.stock, stations, InGameRecipeSource.get(), request.pins, cell, feet));
+                } catch (Throwable error) {
+                    request.result.completeExceptionally(error);
+                }
+            });
+            if (!submitted) request.result.completeExceptionally(new IllegalStateException("Planner worker unavailable"));
+            return;
+        }
+        if (!request.result.isDone()) return;
+        pendingPlan = null;
+        ProductionPlan plan;
+        try {
+            plan = request.result.join();
+        } catch (CompletionException error) {
+            GtnhRtsMod.LOG.error("Could not plan production for " + request.entry.target, error.getCause());
+            runningQueue = false;
+            setNotice(RtsI18n.zhEn("合成规划异常，订单已保留：", "Planning failed; order retained: ") + request.entry.target.displayName);
+            sendChat(getLastNotice());
+            return;
+        }
+        if (request.count != request.entry.getCount() || !request.pins.equals(queue.getEffectivePinnedRecipes(request.entry))) {
+            launchQueueEntry(index, request.allowIndexFallback);
+            return;
+        }
+        Map<ItemKey, Integer> currentStock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        boolean changed = plan.success ? plan.baseResourcesUsed.entrySet().stream().anyMatch(e ->
+                currentStock.getOrDefault(e.getKey(), 0) < Math.min(request.stock.getOrDefault(e.getKey(), 0), e.getValue()))
+                : !request.stock.equals(currentStock);
+        if (changed && !request.refreshedStock) {
+            launchQueueEntry(index, request.allowIndexFallback);
+            pendingPlan.refreshedStock = true;
+            return;
+        }
+        applyQueuePlan(mc, index, request, plan);
+    }
+
+    private void applyQueuePlan(Minecraft mc, int index, PendingQueuePlan request, ProductionPlan plan) {
+        ProductionQueue.QueueEntry entry = request.entry;
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         entry.setLastPlan(plan);
 
         if (!plan.success) {
-            if (allowAutoIndexFallback) {
+            if (request.allowIndexFallback) {
                 ChestIndexAction fallback = buildAutoIndexFallback(mc, feet, plan);
                 if (fallback != null) {
-                    pendingLaunchAfterIndex = index;
+                    entryIdAfterStorageIndex = entry.entryId;
                     pendingLaunchQueueMode = runningQueue;
                     activeChestIndex = fallback;
                     setNotice(fallback.getStatusText());
                     sendChat(EnumChatFormatting.YELLOW + "[GTNH-RTS] " + fallback.getStatusText());
-                    return true;
+                    return;
                 }
             }
+            GtnhRtsMod.LOG.info("[CraftPlan] Order {} for {} x{} failed with {} stations: {}",
+                    entry.entryId, entry.target.canonicalKey(), request.count, request.stationCount, plan.summary);
             boolean wasRunningQueue = runningQueue;
             String failedId = entry.entryId;
             // Bug #4：在从活动队列移除前，完整保留缺料诊断计划与配方树（rootTree），
@@ -743,20 +828,23 @@ public final class TaskManager {
             activeQueueEntryIndex = -1;
             activeQueueEntryId = null;
             setNotice(plan.summary);
+            String problem = plan.hasUnmatchedStockedOutput() ? RtsI18n.zhEn("未找到配方", "Recipe unavailable")
+                    : RtsI18n.zhEn("缺少原料", "Missing Materials");
             com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
-                    RtsI18n.zhEn("缺少原料", "Missing Materials"), plan.summary, "warn");
+                    problem, plan.summary, "warn");
             com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(
-                    RtsI18n.zhEn("缺少原料：", "Missing materials: ") + plan.summary);
+                    plan.summary);
             sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + plan.summary);
-            if (maxFailureSkips > 1 && QueueDispatchLogic.shouldAutoAdvanceAfterCompletion(
+            if (QueueDispatchLogic.shouldAutoAdvanceAfterCompletion(
                     wasRunningQueue, ProductionQueue.get().size())) {
                 runningQueue = true;
-                return launchQueueEntry(0, allowAutoIndexFallback, maxFailureSkips - 1);
+                launchQueueEntry(0, true);
+                return;
             }
             runningQueue = false;
             // 自动打开展示精确缺失原料与缺失机器站点的配方树界面（Bug #4）
             com.gtnhrts.nei.RtsRecipeButton.openRtsRecipeTreeScreen(mc);
-            return false;
+            return;
         }
 
         activeQueueEntryIndex = index;
@@ -772,11 +860,10 @@ public final class TaskManager {
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.starting_job",
                 "[GTNH-RTS] Starting %dx %s (%d stage(s), %d stations scanned)",
-                entry.getCount(), entry.target.displayName, plan.stages.size(), scanned));
+                entry.getCount(), entry.target.displayName, plan.stages.size(), request.stationCount));
         for (ProductionPlan.PlannedStage s : plan.stages) {
             GtnhRtsMod.LOG.info("[GTNH-RTS]   Stage: {}", s);
         }
-        return true;
     }
 
     public boolean startProduction(ItemKey target, int count) {
@@ -802,9 +889,11 @@ public final class TaskManager {
                 || this.pendingStructureCheckPos != null);
         boolean hadActiveDemolition = (this.activeDemolition != null || this.activeDemolitionStep != null);
         this.runningQueue = false;
+        if (pendingPlan != null) pendingPlan.result.cancel(false);
+        pendingPlan = null;
         activeQueueEntryIndex = -1;
         activeQueueEntryId = null;
-        pendingLaunchAfterIndex = -1;
+        entryIdAfterStorageIndex = null;
         activeJobIsForProjection = false;
         activeJobAutoReplanCount = 0;
         activeJobChancedReplanCount = 0;
@@ -880,8 +969,8 @@ public final class TaskManager {
             activeJob = null;
         }
         activeJobAutoReplanCount = 0;
-        com.gtnhrts.crops.CropsNhAutoController.get().stop();
-        com.gtnhrts.bees.BeeBreedingAutoController.get().stop();
+        com.gtnhrts.features.crops.CropsNhAutoController.get().stop();
+        com.gtnhrts.features.bees.BeeBreedingAutoController.get().stop();
         com.gtnhrts.oresim.OreSimManager.get().getMiner().stop(false);
         BaritoneEngine.get().cancel();
         if (wasAutoActive) {
@@ -963,18 +1052,27 @@ public final class TaskManager {
             com.gtnhrts.projection.DemolitionManager.get().reconcileWithWorld(mc.theWorld);
         }
 
+        if (pendingPlan != null) {
+            tickQueuePlanning(mc);
+            return;
+        }
+
         // 3. 若纯客户端自动箱子索引回退流程处于活动状态，推进其执行
         if (activeChestIndex != null) {
             activeChestIndex.tick(mc);
             setNotice(activeChestIndex.getStatusText());
             if (activeChestIndex.isDone()) {
                 activeChestIndex = null;
-                int launchIdx = pendingLaunchAfterIndex;
+                boolean resumeOrder = entryIdAfterStorageIndex != null;
+                int launchIdx = ProductionQueue.get().indexOfEntryId(entryIdAfterStorageIndex);
                 boolean qMode = pendingLaunchQueueMode;
-                pendingLaunchAfterIndex = -1;
+                entryIdAfterStorageIndex = null;
                 if (launchIdx >= 0) {
                     runningQueue = qMode;
                     launchQueueEntry(launchIdx, false);
+                } else if (resumeOrder) {
+                    runningQueue = qMode && !ProductionQueue.get().isEmpty();
+                    if (runningQueue) launchQueueEntry(0, true);
                 }
             }
             BaritoneEngine.get().onClientTick();
@@ -1477,8 +1575,8 @@ public final class TaskManager {
 
         // 6. 当处于空闲状态且已开启“自动建造投影”或“自动拆除”时，派发下一个目标！
         if (!com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive()
-                && !com.gtnhrts.crops.CropsNhAutoController.get().isActive()
-                && !com.gtnhrts.bees.BeeBreedingAutoController.get().isActive()
+                && !com.gtnhrts.features.crops.CropsNhAutoController.get().isActive()
+                && !com.gtnhrts.features.bees.BeeBreedingAutoController.get().isActive()
                 && projectionTickCounter % 5 == 0) {
             int activeDim = ProjectionManager.dimensionOf(mc.theWorld);
             if (ProjectionManager.get().isAutoBuildEnabled() && !ProjectionManager.get().isEmpty(activeDim)) {
@@ -1507,11 +1605,11 @@ public final class TaskManager {
         }
 
         // 6b. 若 CropsNH 自动杂交育种或林业蜜蜂自动育种处于开启状态，推进其执行
-        if (com.gtnhrts.crops.CropsNhAutoController.get().isActive()) {
-            com.gtnhrts.crops.CropsNhAutoController.get().tick(mc);
+        if (com.gtnhrts.features.crops.CropsNhAutoController.get().isActive()) {
+            com.gtnhrts.features.crops.CropsNhAutoController.get().tick(mc);
         }
-        if (com.gtnhrts.bees.BeeBreedingAutoController.get().isActive()) {
-            com.gtnhrts.bees.BeeBreedingAutoController.get().tick(mc);
+        if (com.gtnhrts.features.bees.BeeBreedingAutoController.get().isActive()) {
+            com.gtnhrts.features.bees.BeeBreedingAutoController.get().tick(mc);
         }
 
         // 7. 每 tick 推进 Baritone 寻路与移动控制
@@ -2002,6 +2100,7 @@ public final class TaskManager {
     }
 
     private ChestIndexAction buildAutoIndexFallback(Minecraft mc, BlockPos3 feet, ProductionPlan failedPlan) {
+        if (failedPlan != null && failedPlan.hasUnmatchedStockedOutput()) return null;
         String attemptKey = (failedPlan != null && failedPlan.target != null)
                 ? failedPlan.target.canonicalKey() : "_any_";
         long now = System.currentTimeMillis();

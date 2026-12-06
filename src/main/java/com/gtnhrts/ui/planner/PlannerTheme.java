@@ -1,4 +1,4 @@
-package com.gtnhrts.gui;
+package com.gtnhrts.ui.planner;
 
 import com.rtsbuilding.rtsbuilding.client.input.overlay.LegacyGuiGraphics;
 import net.minecraft.client.gui.FontRenderer;

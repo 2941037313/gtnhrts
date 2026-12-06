@@ -360,27 +360,27 @@ public final class RtsPlannerLinePanel {
 
         // 顶部工具栏行（高 20px，GTNH Planner 标题栏风格）：[<] 方案名称 (N) [>]  [刷新]  [导入产出]
         int barH = 20;
-        g.fill(px, py, px + pw, py + barH, com.gtnhrts.gui.PlannerTheme.NAMEBAR);
-        g.fill(px, py + barH - 1, px + pw, py + barH, com.gtnhrts.gui.PlannerTheme.SHADOW);
+        g.fill(px, py, px + pw, py + barH, com.gtnhrts.ui.planner.PlannerTheme.NAMEBAR);
+        g.fill(px, py + barH - 1, px + pw, py + barH, com.gtnhrts.ui.planner.PlannerTheme.SHADOW);
 
         int btnY = py + 3;
         int prevX = px + 4;
         drawMiniBtn(g, font, prevX, btnY, 14, 14, "<",
-                inRect(mouseX, mouseY, prevX, btnY, 14, 14), false, com.gtnhrts.gui.PlannerTheme.INK);
+                inRect(mouseX, mouseY, prevX, btnY, 14, 14), false, com.gtnhrts.ui.planner.PlannerTheme.INK);
 
         String importLbl = RtsI18n.tr("gtnhrts.planner_dock.import_queue", "Import Outputs");
         int importW = Math.min(110, font.getStringWidth(importLbl) + 10);
         int importX = px + pw - importW - 4;
         drawMiniBtn(g, font, importX, btnY, importW, 14, importLbl,
-                inRect(mouseX, mouseY, importX, btnY, importW, 14), false, com.gtnhrts.gui.PlannerTheme.GOLD);
+                inRect(mouseX, mouseY, importX, btnY, importW, 14), false, com.gtnhrts.ui.planner.PlannerTheme.GOLD);
 
         int refreshX = importX - 18;
         drawMiniBtn(g, font, refreshX, btnY, 15, 14, "R",
-                inRect(mouseX, mouseY, refreshX, btnY, 15, 14), false, com.gtnhrts.gui.PlannerTheme.SELECTION);
+                inRect(mouseX, mouseY, refreshX, btnY, 15, 14), false, com.gtnhrts.ui.planner.PlannerTheme.SELECTION);
 
         int nextX = refreshX - 18;
         drawMiniBtn(g, font, nextX, btnY, 14, 14, ">",
-                inRect(mouseX, mouseY, nextX, btnY, 14, 14), false, com.gtnhrts.gui.PlannerTheme.INK);
+                inRect(mouseX, mouseY, nextX, btnY, 14, 14), false, com.gtnhrts.ui.planner.PlannerTheme.INK);
 
         String planLabel;
         if (!GtnhPlannerCompat.isLoaded()) {
@@ -391,7 +391,7 @@ public final class RtsPlannerLinePanel {
             planLabel = snapshot.planName + " (" + snapshot.totalMachineCount + ")";
         }
         g.drawString(font, trimText(font, planLabel, Math.max(30, nextX - (prevX + 18))),
-                prevX + 18, py + 6, com.gtnhrts.gui.PlannerTheme.INK, false);
+                prevX + 18, py + 6, com.gtnhrts.ui.planner.PlannerTheme.INK, false);
 
         // 中部机器网格（GTNH Planner 凹槽背景 + 机器卡片 + 斜角物品槽 + 电压等级标签 + 5px 滚动条）
         int footH = 24;
@@ -399,7 +399,7 @@ public final class RtsPlannerLinePanel {
         int listH = Math.max(24, ph - barH - footH - 6);
         int listX = px + 4;
         int listW = pw - 8;
-        com.gtnhrts.gui.PlannerTheme.drawWell(g, listX, listY, listW, listH);
+        com.gtnhrts.ui.planner.PlannerTheme.drawWell(g, listX, listY, listW, listH);
 
         List<GtnhPlannerCompat.PlannedMachine> machines = snapshot != null
                 ? snapshot.aggregatedMachines : Collections.emptyList();
@@ -415,12 +415,12 @@ public final class RtsPlannerLinePanel {
             String emptyMsg = GtnhPlannerCompat.isLoaded()
                     ? RtsI18n.tr("gtnhrts.planner_dock.empty_plan", "Design a line in GTNH Planner first")
                     : RtsI18n.tr("gtnhrts.planner_dock.not_loaded", "GTNH Planner not installed");
-            g.drawString(font, trimText(font, emptyMsg, listW - 12), listX + 8, listY + 10, com.gtnhrts.gui.PlannerTheme.MUTED, false);
+            g.drawString(font, trimText(font, emptyMsg, listW - 12), listX + 8, listY + 10, com.gtnhrts.ui.planner.PlannerTheme.MUTED, false);
         } else {
             ItemStack selectedPreview = controller != null ? controller.getSelectedItemPreview() : null;
             int totalRows = ScrollMath.computeTotalVisualRows(machines.size(), cols);
             int maxRowScroll = ScrollMath.computeMaxScroll(machines.size(), cols, visibleRows);
-            int colW = ScrollMath.computeEmbeddedColWidth(listW, cols, maxRowScroll, com.gtnhrts.gui.PlannerTheme.SCROLLBAR_W);
+            int colW = ScrollMath.computeEmbeddedColWidth(listW, cols, maxRowScroll, com.gtnhrts.ui.planner.PlannerTheme.SCROLLBAR_W);
             int startRow = scrollOffset;
             int endRow = Math.min(totalRows, startRow + visibleRows);
 
@@ -435,9 +435,9 @@ public final class RtsPlannerLinePanel {
                     boolean selected = selectedPreview != null && m.machineStack != null
                             && selectedPreview.getItem() == m.machineStack.getItem()
                             && selectedPreview.getItemDamage() == m.machineStack.getItemDamage();
-                    com.gtnhrts.gui.PlannerTheme.drawTile(cx, ry, colW, ROW_H - 2, selected, hover,
-                            com.gtnhrts.gui.PlannerTheme.GOLD);
-                    com.gtnhrts.gui.PlannerTheme.drawItemSlot(g, cx + 3, ry + 2);
+                    com.gtnhrts.ui.planner.PlannerTheme.drawTile(cx, ry, colW, ROW_H - 2, selected, hover,
+                            com.gtnhrts.ui.planner.PlannerTheme.GOLD);
+                    com.gtnhrts.ui.planner.PlannerTheme.drawItemSlot(g, cx + 3, ry + 2);
                     if (m.machineStack != null) {
                         g.renderItem(m.machineStack, cx + 4, ry + 3);
                     }
@@ -445,31 +445,31 @@ public final class RtsPlannerLinePanel {
                     int stock = idx < rowStock.length ? rowStock[idx] : 0;
                     int tx = cx + 23;
                     if (m.tier != null && !m.tier.isEmpty()) {
-                        tx += com.gtnhrts.gui.PlannerTheme.drawTierChipByName(font, m.tier, tx, ry + 2) + 3;
+                        tx += com.gtnhrts.ui.planner.PlannerTheme.drawTierChipByName(font, m.tier, tx, ry + 2) + 3;
                     }
                     String circuitSuffix = m.circuitNumber > 0 ? (" #" + m.circuitNumber) : "";
                     String nameLine = trimText(font, m.displayName + circuitSuffix, Math.max(20, cx + colW - tx - 3));
                     g.drawString(font, nameLine, tx, ry + 3,
-                            selected ? com.gtnhrts.gui.PlannerTheme.GOLD : com.gtnhrts.gui.PlannerTheme.INK, false);
+                            selected ? com.gtnhrts.ui.planner.PlannerTheme.GOLD : com.gtnhrts.ui.planner.PlannerTheme.INK, false);
 
                     String subLine = RtsI18n.trf("gtnhrts.planner_dock.row_stats",
                             "Need:%d  Proj:%d  Stock:%d", m.requiredCount, queued, stock);
                     int subColor = stock >= m.requiredCount
-                            ? com.gtnhrts.gui.PlannerTheme.OK_INK
-                            : (queued > 0 ? com.gtnhrts.gui.PlannerTheme.SELECTION : com.gtnhrts.gui.PlannerTheme.GOLD);
+                            ? com.gtnhrts.ui.planner.PlannerTheme.OK_INK
+                            : (queued > 0 ? com.gtnhrts.ui.planner.PlannerTheme.SELECTION : com.gtnhrts.ui.planner.PlannerTheme.GOLD);
                     g.drawString(font, trimText(font, subLine, colW - 26), cx + 23, ry + 13, subColor, false);
                 }
             }
-            com.gtnhrts.gui.PlannerTheme.drawScrollBar(
-                    listX + listW - com.gtnhrts.gui.PlannerTheme.SCROLLBAR_W - 1,
+            com.gtnhrts.ui.planner.PlannerTheme.drawScrollBar(
+                    listX + listW - com.gtnhrts.ui.planner.PlannerTheme.SCROLLBAR_W - 1,
                     listY + 2, listH - 4, startRow, maxRowScroll, visibleRows, totalRows);
         }
 
         // 底部控制栏行（高 24px，GTNH Planner 风格底栏）
         int fy = py + ph - footH;
-        g.fill(px, fy, px + pw, py + ph, com.gtnhrts.gui.PlannerTheme.NAMEBAR);
-        g.fill(px, fy, px + pw, fy + 1, com.gtnhrts.gui.PlannerTheme.SHADOW);
-        g.fill(px, fy + 1, px + pw, fy + 2, com.gtnhrts.gui.PlannerTheme.HIGHLIGHT);
+        g.fill(px, fy, px + pw, py + ph, com.gtnhrts.ui.planner.PlannerTheme.NAMEBAR);
+        g.fill(px, fy, px + pw, fy + 1, com.gtnhrts.ui.planner.PlannerTheme.SHADOW);
+        g.fill(px, fy + 1, px + pw, fy + 2, com.gtnhrts.ui.planner.PlannerTheme.HIGHLIGHT);
         int pending = cachedPending;
         int failed = cachedFailed;
         boolean autoOn = ProjectionManager.get().isAutoBuildEnabled();
@@ -479,13 +479,13 @@ public final class RtsPlannerLinePanel {
         int b3W = Math.max(38, font.getStringWidth(clearTxt) + 10);
         int b3X = px + pw - b3W - 4;
         drawMiniBtn(g, font, b3X, fBtnY, b3W, 16, clearTxt,
-                inRect(mouseX, mouseY, b3X, fBtnY, b3W, 16), false, com.gtnhrts.gui.PlannerTheme.RED_INK);
+                inRect(mouseX, mouseY, b3X, fBtnY, b3W, 16), false, com.gtnhrts.ui.planner.PlannerTheme.RED_INK);
 
         String retryTxt = RtsI18n.tr("gtnhrts.planner_dock.retry", "Retry");
         int b2W = Math.max(38, font.getStringWidth(retryTxt) + 10);
         int b2X = b3X - b2W - 4;
         drawMiniBtn(g, font, b2X, fBtnY, b2W, 16, retryTxt,
-                inRect(mouseX, mouseY, b2X, fBtnY, b2W, 16), false, com.gtnhrts.gui.PlannerTheme.GOLD);
+                inRect(mouseX, mouseY, b2X, fBtnY, b2W, 16), false, com.gtnhrts.ui.planner.PlannerTheme.GOLD);
 
         String autoTxt = autoOn
                 ? RtsI18n.tr("gtnhrts.planner_dock.auto_on", "Auto:ON")
@@ -494,13 +494,13 @@ public final class RtsPlannerLinePanel {
         int b1X = b2X - b1W - 4;
         drawMiniBtn(g, font, b1X, fBtnY, b1W, 16, autoTxt,
                 inRect(mouseX, mouseY, b1X, fBtnY, b1W, 16), autoOn,
-                autoOn ? com.gtnhrts.gui.PlannerTheme.OK_INK : com.gtnhrts.gui.PlannerTheme.AMBER_INK);
+                autoOn ? com.gtnhrts.ui.planner.PlannerTheme.OK_INK : com.gtnhrts.ui.planner.PlannerTheme.AMBER_INK);
 
         String summary = RtsI18n.trf("gtnhrts.planner_dock.proj_summary",
                 "Projections: %d active, %d failed", pending, failed);
         g.drawString(font, trimText(font, summary, Math.max(40, b1X - px - 10)),
                 px + 6, fy + 8,
-                failed > 0 ? com.gtnhrts.gui.PlannerTheme.RED_INK : com.gtnhrts.gui.PlannerTheme.SELECTION, false);
+                failed > 0 ? com.gtnhrts.ui.planner.PlannerTheme.RED_INK : com.gtnhrts.ui.planner.PlannerTheme.SELECTION, false);
     }
 
     public boolean mouseClickedEmbedded(double mouseX, double mouseY, int button, ClientRtsController controller,
@@ -561,14 +561,14 @@ public final class RtsPlannerLinePanel {
             clampScroll();
             int maxRowScroll = ScrollMath.computeMaxScroll(count, cols, visibleRows);
             int usableRight = maxRowScroll > 0
-                    ? (listX + listW - (com.gtnhrts.gui.PlannerTheme.SCROLLBAR_W + 4))
+                    ? (listX + listW - (com.gtnhrts.ui.planner.PlannerTheme.SCROLLBAR_W + 4))
                     : (listX + listW - 2);
             if (maxRowScroll > 0 && mouseX >= usableRight) {
                 double frac = Math.max(0.0, Math.min(1.0, (mouseY - (listY + 2)) / Math.max(1.0, listH - 4)));
                 scrollOffset = ScrollMath.clampScrollOffset((int) Math.round(frac * maxRowScroll), count, cols, visibleRows);
                 return true;
             }
-            int colW = ScrollMath.computeEmbeddedColWidth(listW, cols, maxRowScroll, com.gtnhrts.gui.PlannerTheme.SCROLLBAR_W);
+            int colW = ScrollMath.computeEmbeddedColWidth(listW, cols, maxRowScroll, com.gtnhrts.ui.planner.PlannerTheme.SCROLLBAR_W);
             int relRow = (int) Math.floor((mouseY - (listY + 2)) / ROW_H);
             int col = Math.max(0, Math.min(cols - 1, (int) Math.floor((mouseX - (listX + 2)) / Math.max(1.0, colW + 4))));
             int cx = listX + 2 + col * (colW + 4);
@@ -796,13 +796,13 @@ public final class RtsPlannerLinePanel {
 
     private static void drawMiniBtn(LegacyGuiGraphics g, FontRenderer font, int x, int y, int w, int h,
                                     String label, boolean hovered, boolean active, int textColor) {
-        int fill = active ? com.gtnhrts.gui.PlannerTheme.KEY_GREEN
-                : (hovered ? com.gtnhrts.gui.PlannerTheme.KEY_HOVER : com.gtnhrts.gui.PlannerTheme.KEY);
-        int edge = active ? com.gtnhrts.gui.PlannerTheme.OK_INK
-                : (hovered ? com.gtnhrts.gui.PlannerTheme.GOLD : com.gtnhrts.gui.PlannerTheme.KEY_EDGE);
-        com.gtnhrts.gui.PlannerTheme.drawKey(g, x, y, w, h, fill,
-                hovered ? com.gtnhrts.gui.PlannerTheme.HIGHLIGHT : com.gtnhrts.gui.PlannerTheme.KEY_HI,
-                com.gtnhrts.gui.PlannerTheme.KEY_LO, edge, active ? com.gtnhrts.gui.PlannerTheme.OK_INK : 0);
+        int fill = active ? com.gtnhrts.ui.planner.PlannerTheme.KEY_GREEN
+                : (hovered ? com.gtnhrts.ui.planner.PlannerTheme.KEY_HOVER : com.gtnhrts.ui.planner.PlannerTheme.KEY);
+        int edge = active ? com.gtnhrts.ui.planner.PlannerTheme.OK_INK
+                : (hovered ? com.gtnhrts.ui.planner.PlannerTheme.GOLD : com.gtnhrts.ui.planner.PlannerTheme.KEY_EDGE);
+        com.gtnhrts.ui.planner.PlannerTheme.drawKey(g, x, y, w, h, fill,
+                hovered ? com.gtnhrts.ui.planner.PlannerTheme.HIGHLIGHT : com.gtnhrts.ui.planner.PlannerTheme.KEY_HI,
+                com.gtnhrts.ui.planner.PlannerTheme.KEY_LO, edge, active ? com.gtnhrts.ui.planner.PlannerTheme.OK_INK : 0);
         String t = trimText(font, label, w - 4);
         int tx = x + Math.max(2, (w - font.getStringWidth(t)) / 2);
         int ty = y + Math.max(1, (h - font.FONT_HEIGHT) / 2);

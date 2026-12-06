@@ -2,8 +2,8 @@ package com.gtnhrts.api.ui;
 
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
-import com.gtnhrts.bees.BeeBreedingAutoController;
-import com.gtnhrts.bees.BeeBreedingPlanner;
+import com.gtnhrts.features.bees.BeeBreedingAutoController;
+import com.gtnhrts.features.bees.BeeBreedingPlanner;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.core.ClientWarmupManager;
 import net.minecraft.client.Minecraft;

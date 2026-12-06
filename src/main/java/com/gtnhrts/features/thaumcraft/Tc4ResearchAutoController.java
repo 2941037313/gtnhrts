@@ -1,4 +1,4 @@
-package com.gtnhrts.thaumcraft;
+package com.gtnhrts.features.thaumcraft;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;

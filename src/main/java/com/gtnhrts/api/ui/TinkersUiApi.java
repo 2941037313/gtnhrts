@@ -4,7 +4,7 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.ProductionQueue;
-import com.gtnhrts.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;
 

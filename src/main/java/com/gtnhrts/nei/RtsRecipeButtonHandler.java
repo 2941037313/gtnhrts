@@ -3,6 +3,7 @@ package com.gtnhrts.nei;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionQueue;
+import codechicken.nei.Widget;
 import codechicken.nei.recipe.GuiRecipe;
 import codechicken.nei.recipe.GuiRecipeButton;
 import codechicken.nei.recipe.GuiRecipeButton.UpdateRecipeButtonsEvent;
@@ -15,6 +16,8 @@ import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.item.ItemStack;
 import net.minecraftforge.client.event.GuiOpenEvent;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.List;
 
 /**
@@ -76,7 +79,17 @@ public final class RtsRecipeButtonHandler {
 
     @SubscribeEvent(priority = EventPriority.LOW)
     public void onRecipeButtons(UpdateRecipeButtonsEvent.Post event) {
-        RecipeHandlerRef ref = resolveHandlerRef(event);
+        RecipeCard card = CARD_READER.read(event);
+        if (card == null) return;
+        RecipeHandlerRef ref = card.handlerRef;
+        if (ref == null) {
+            for (GuiRecipeButton button : event.buttonList) {
+                if (button != null && button.handlerRef != null) {
+                    ref = button.handlerRef;
+                    break;
+                }
+            }
+        }
         if (ref == null || ref.handler == null) return;
         // 绝不在 BlockRenderer6343 的 3D 多方块结构预览标签页上注入 [R]/[S] 按钮
         // （MultiblockHandler.onPostOverlay 会清空配方按钮，且其 getResultStack() 返回 DUMMY_STACK）。
@@ -84,8 +97,8 @@ public final class RtsRecipeButtonHandler {
             return;
         }
 
-        int x = Math.min(166, event.width) - GuiRecipeButton.BUTTON_WIDTH;
-        int y = event.height - GuiRecipeButton.BUTTON_HEIGHT - 5;
+        int x = Math.min(166, card.width) - GuiRecipeButton.BUTTON_WIDTH;
+        int y = card.height - GuiRecipeButton.BUTTON_HEIGHT - 5;
         if (!event.buttonList.isEmpty()) {
             int minY = Integer.MAX_VALUE;
             for (GuiRecipeButton b : event.buttonList) {
@@ -139,14 +152,37 @@ public final class RtsRecipeButtonHandler {
         }
     }
 
-    private static RecipeHandlerRef resolveHandlerRef(UpdateRecipeButtonsEvent.Post event) {
+    private record RecipeCard(RecipeHandlerRef handlerRef, int width, int height) {}
+
+    private interface CardReader {
+        RecipeCard read(UpdateRecipeButtonsEvent.Post event);
+    }
+
+    private static final CardReader CARD_READER = createCardReader();
+
+    private static CardReader createCardReader() {
+        // NEI 2.8.101 把尺寸和配方引用放在 recipeWidget，2.8.171 直接放在事件上。
+        final Field widgetField;
         try {
-            if (event.handlerRef != null) return event.handlerRef;
-        } catch (Throwable ignored) {}
-        for (GuiRecipeButton b : event.buttonList) {
-            if (b != null && b.handlerRef != null) return b.handlerRef;
+            widgetField = UpdateRecipeButtonsEvent.class.getField("recipeWidget");
+        } catch (NoSuchFieldException newerNei) {
+            return event -> new RecipeCard(event.handlerRef, event.width, event.height);
         }
-        return null;
+
+        try {
+            Method getHandlerRef = widgetField.getType().getMethod("getRecipeHandlerRef");
+            return event -> {
+                try {
+                    Widget widget = (Widget) widgetField.get(event);
+                    if (widget == null) return null;
+                    return new RecipeCard((RecipeHandlerRef) getHandlerRef.invoke(widget), widget.w, widget.h);
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException("Cannot read NEI recipe widget", e);
+                }
+            };
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException("Cannot locate NEI recipe widget handler", e);
+        }
     }
 
     private static boolean handlerProducesTarget(IRecipeHandler handler, ItemKey target) {

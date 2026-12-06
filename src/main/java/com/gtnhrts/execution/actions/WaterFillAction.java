@@ -337,12 +337,6 @@ public final class WaterFillAction implements IExecutionStep {
                 ? aim.rotation
                 : Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                         pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
-        float unwrappedYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
-                mc.thePlayer.prevRotationYaw, rot.yaw);
-        mc.thePlayer.rotationYaw = unwrappedYaw;
-        mc.thePlayer.prevRotationYaw = unwrappedYaw;
-        mc.thePlayer.rotationPitch = rot.pitch;
-        mc.thePlayer.prevRotationPitch = rot.pitch;
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     rot.yaw, rot.pitch, mc.thePlayer.onGround));
@@ -358,10 +352,10 @@ public final class WaterFillAction implements IExecutionStep {
                 if (!used && after != null && after.stackSize > 0
                         && ItemKeyAdapter.stackMatches(after, inputKey)
                         && ItemKeyAdapter.getContainedFluid(after) == null) {
-                    mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, after);
+                    InputOverrideHandler.sendUseItemFacing(mc, after, rot);
                 }
             } else {
-                mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
+                InputOverrideHandler.sendUseItemFacing(mc, held, rot);
             }
         } else {
             // Railcraft 的 TileTankWater.canDrain(UP) 返回 false -> 始终优先点击水平侧面取水！

@@ -7,6 +7,7 @@ import com.gtnhrts.oresim.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.oresim.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.oresim.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.oresim.math.PureXstr;
+import cpw.mods.fml.common.Loader;
 import galacticgreg.api.ModDimensionDef;
 import galacticgreg.api.enums.DimensionDef;
 import gregtech.GTMod;
@@ -164,25 +165,31 @@ public final class GtnhOreSimulator {
         } catch (Throwable ignored) {}
 
         List<VeinDef> list = new ArrayList<>();
-        int totalWeight = 0;
-        try {
-            WorldgenQuery<WorldgenGTOreLayer> query = WorldgenQuery.veins().inDimension(key);
-            for (WorldgenGTOreLayer layer : WorldgenGTOreLayer.sList) {
-                if (layer == null) continue;
-                if (!query.matches(layer)) continue;
-                int w = layer.getWeight();
-                if (w <= 0) continue;
-                VeinDef vd = toVeinDef(layer, key);
-                list.add(vd);
-                totalWeight += w;
-            }
-        } catch (Throwable t) {
-            GtnhRtsMod.LOG.error("Failed to build GTNH vein pool for dimension {}", key, t);
-        }
+        int totalWeight = Loader.isModLoaded("gregtech") ? GregTechVeins.collect(key, list) : 0;
 
         DimensionVeinPool pool = new DimensionVeinPool(key, chance, respectsHeights, list, totalWeight);
         DimensionVeinPool existing = POOL_CACHE.putIfAbsent(cacheKey, pool);
         return existing != null ? existing : pool;
+    }
+
+    // JVM 校验 query.matches(layer) 时会解析 GT 的矿层接口，须等到确认已加载 GT 再加载这个类。
+    private static final class GregTechVeins {
+        static int collect(String key, List<VeinDef> list) {
+            int totalWeight = 0;
+            try {
+                WorldgenQuery<WorldgenGTOreLayer> query = WorldgenQuery.veins().inDimension(key);
+                for (WorldgenGTOreLayer layer : WorldgenGTOreLayer.sList) {
+                    if (layer == null || !query.matches(layer)) continue;
+                    int weight = layer.getWeight();
+                    if (weight <= 0) continue;
+                    list.add(toVeinDef(layer, key));
+                    totalWeight += weight;
+                }
+            } catch (Throwable t) {
+                GtnhRtsMod.LOG.error("Failed to build GTNH vein pool for dimension {}", key, t);
+            }
+            return totalWeight;
+        }
     }
 
     private static VeinDef toVeinDef(WorldgenGTOreLayer layer, String dimName) {

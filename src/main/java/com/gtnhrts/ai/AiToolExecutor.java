@@ -177,11 +177,11 @@ public final class AiToolExecutor {
         if (tm.hasRecoverableJob()) {
             out.addProperty("recoverableSummary", tm.getRecoverySummary());
         }
-        out.addProperty("cropsActive", com.gtnhrts.crops.CropsNhAutoController.get().isActive());
-        out.addProperty("cropsStatus", com.gtnhrts.crops.CropsNhAutoController.get().getStatusText());
-        out.addProperty("beesActive", com.gtnhrts.bees.BeeBreedingAutoController.get().isActive());
-        out.addProperty("beesStatus", com.gtnhrts.bees.BeeBreedingAutoController.get().getStatusText());
-        out.addProperty("tc4Busy", com.gtnhrts.thaumcraft.Tc4ResearchAutoController.get().isBusy());
+        out.addProperty("cropsActive", com.gtnhrts.features.crops.CropsNhAutoController.get().isActive());
+        out.addProperty("cropsStatus", com.gtnhrts.features.crops.CropsNhAutoController.get().getStatusText());
+        out.addProperty("beesActive", com.gtnhrts.features.bees.BeeBreedingAutoController.get().isActive());
+        out.addProperty("beesStatus", com.gtnhrts.features.bees.BeeBreedingAutoController.get().getStatusText());
+        out.addProperty("tc4Busy", com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController.get().isBusy());
         out.addProperty("oreSimHasSeed", com.gtnhrts.oresim.OreSimManager.get().hasSeed());
         out.addProperty("oreMinerActive", com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive());
         out.addProperty("oreMinerStatus", com.gtnhrts.oresim.OreSimManager.get().getMiner().getStatusText());
@@ -553,17 +553,17 @@ public final class AiToolExecutor {
         String target = getString(args, "targetCrop", "").trim();
         if (target.isEmpty()) return errJson(RtsI18n.zhEn("缺少 targetCrop 参数。", "Missing 'targetCrop' parameter."));
         String zoneId = getString(args, "zoneId", "").trim();
-        com.gtnhrts.crops.CropsFarmZone zone = zoneId.isEmpty() ? null
-                : com.gtnhrts.crops.CropsFarmZoneStore.get().getZone(zoneId);
-        com.gtnhrts.crops.CropsNhAutoController.MutationPlanSummary plan =
-                com.gtnhrts.crops.CropsNhAutoController.get().previewMutationPlan(target, zone);
+        com.gtnhrts.features.crops.CropsFarmZone zone = zoneId.isEmpty() ? null
+                : com.gtnhrts.features.crops.CropsFarmZoneStore.get().getZone(zoneId);
+        com.gtnhrts.features.crops.CropsNhAutoController.MutationPlanSummary plan =
+                com.gtnhrts.features.crops.CropsNhAutoController.get().previewMutationPlan(target, zone);
         JsonObject out = okObj();
         out.addProperty("targetCrop", plan.targetCrop);
         out.addProperty("reachable", plan.reachable);
         out.addProperty("alreadyOwned", plan.alreadyOwned);
         out.addProperty("summary", plan.summaryText);
         JsonArray chainArr = new JsonArray();
-        for (com.gtnhrts.crops.CropsNhPlanner.CropMutationEdge edge : plan.chain) {
+        for (com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge edge : plan.chain) {
             chainArr.add(new com.google.gson.JsonPrimitive(edge.toString()));
         }
         out.add("chain", chainArr);
@@ -577,7 +577,7 @@ public final class AiToolExecutor {
 
     private static String toolCropsControl(Minecraft mc, JsonObject args) {
         String action = getString(args, "action", "status").trim().toLowerCase(Locale.ROOT);
-        com.gtnhrts.crops.CropsNhAutoController ctrl = com.gtnhrts.crops.CropsNhAutoController.get();
+        com.gtnhrts.features.crops.CropsNhAutoController ctrl = com.gtnhrts.features.crops.CropsNhAutoController.get();
         if ("stop".equals(action)) {
             ctrl.stop();
             JsonObject out = okObj();
@@ -587,7 +587,7 @@ public final class AiToolExecutor {
         if ("list_zones".equals(action)) {
             JsonObject out = okObj();
             JsonArray arr = new JsonArray();
-            for (com.gtnhrts.crops.CropsFarmZone z : com.gtnhrts.crops.CropsFarmZoneStore.get().getAllZones()) {
+            for (com.gtnhrts.features.crops.CropsFarmZone z : com.gtnhrts.features.crops.CropsFarmZoneStore.get().getAllZones()) {
                 JsonObject zo = new JsonObject();
                 zo.addProperty("id", z.id);
                 zo.addProperty("name", z.name);
@@ -599,7 +599,7 @@ public final class AiToolExecutor {
         }
         if ("status".equals(action)) {
             JsonObject out = okObj();
-            out.addProperty("available", com.gtnhrts.crops.CropsNhAutoController.isAvailable());
+            out.addProperty("available", com.gtnhrts.features.crops.CropsNhAutoController.isAvailable());
             out.addProperty("active", ctrl.isActive());
             out.addProperty("buildingFarm", ctrl.isBuildingFarm());
             out.addProperty("mode", ctrl.getMode().name());
@@ -622,14 +622,14 @@ public final class AiToolExecutor {
             ok = ctrl.startStatLeveling(targetCrop, maxGr, maxGa, maxRe);
         } else if ("start_zone_mutate".equals(action) || "start_zone_stat".equals(action)) {
             String zoneId = getString(args, "zoneId", "").trim();
-            com.gtnhrts.crops.CropsFarmZone zone = !zoneId.isEmpty()
-                    ? com.gtnhrts.crops.CropsFarmZoneStore.get().getZone(zoneId) : null;
+            com.gtnhrts.features.crops.CropsFarmZone zone = !zoneId.isEmpty()
+                    ? com.gtnhrts.features.crops.CropsFarmZoneStore.get().getZone(zoneId) : null;
             if (zone == null) {
                 if (args.has("x1") && args.has("z1") && args.has("x2") && args.has("z2")) {
                     BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                     int cy = getInt(args, "y", feet.y);
                     String zid = zoneId.isEmpty() ? ("ai_farm_" + (System.currentTimeMillis() % 10000)) : zoneId;
-                    zone = new com.gtnhrts.crops.CropsFarmZone(zid, zid,
+                    zone = new com.gtnhrts.features.crops.CropsFarmZone(zid, zid,
                             getInt(args, "x1", feet.x - 1), getInt(args, "z1", feet.z - 1),
                             getInt(args, "x2", feet.x + 1), getInt(args, "z2", feet.z + 1), cy, null);
                 } else {
@@ -655,7 +655,7 @@ public final class AiToolExecutor {
 
     private static String toolBeesControl(JsonObject args) {
         String action = getString(args, "action", "status").trim().toLowerCase(Locale.ROOT);
-        com.gtnhrts.bees.BeeBreedingAutoController bees = com.gtnhrts.bees.BeeBreedingAutoController.get();
+        com.gtnhrts.features.bees.BeeBreedingAutoController bees = com.gtnhrts.features.bees.BeeBreedingAutoController.get();
         if ("stop".equals(action)) {
             bees.stop();
             JsonObject out = okObj();
@@ -672,7 +672,7 @@ public final class AiToolExecutor {
             return out.toString();
         }
         JsonObject out = okObj();
-        out.addProperty("available", com.gtnhrts.bees.BeeBreedingAutoController.isAvailable());
+        out.addProperty("available", com.gtnhrts.features.bees.BeeBreedingAutoController.isAvailable());
         out.addProperty("active", bees.isActive());
         out.addProperty("generationsCompleted", bees.getGenerationsCompleted());
         out.addProperty("status", bees.getStatusText());
@@ -680,7 +680,7 @@ public final class AiToolExecutor {
     }
 
     private static String toolTc4SolveResearch(Minecraft mc) {
-        com.gtnhrts.thaumcraft.Tc4ResearchAutoController tc4 = com.gtnhrts.thaumcraft.Tc4ResearchAutoController.get();
+        com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController tc4 = com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController.get();
         boolean ok = tc4.solveOpenResearchTable(mc);
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);

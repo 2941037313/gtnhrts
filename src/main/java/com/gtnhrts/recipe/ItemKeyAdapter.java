@@ -29,15 +29,15 @@ public final class ItemKeyAdapter {
 
     private static final ConcurrentHashMap<Item, String> ITEM_REGISTRY_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Item, Set<String>> ORE_TAGS_META0_CACHE = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<OreCacheKey, Set<String>> ORE_TAGS_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<ItemMetaKey, Set<String>> ORE_TAGS_CACHE = new ConcurrentHashMap<>();
     private static volatile ItemKey cachedUniversalFluidCellKey;
 
-    private static final class OreCacheKey {
+    static final class ItemMetaKey {
         final Item item;
         final int meta;
         final int hash;
 
-        OreCacheKey(Item item, int meta) {
+        ItemMetaKey(Item item, int meta) {
             this.item = item;
             this.meta = meta;
             this.hash = 31 * System.identityHashCode(item) + meta;
@@ -46,8 +46,8 @@ public final class ItemKeyAdapter {
         @Override
         public boolean equals(Object o) {
             if (this == o) return true;
-            if (!(o instanceof OreCacheKey)) return false;
-            OreCacheKey that = (OreCacheKey) o;
+            if (!(o instanceof ItemMetaKey)) return false;
+            ItemMetaKey that = (ItemMetaKey) o;
             return this.meta == that.meta && this.item == that.item;
         }
 
@@ -243,7 +243,7 @@ public final class ItemKeyAdapter {
             ORE_TAGS_META0_CACHE.putIfAbsent(item, resolved0);
             return resolved0;
         }
-        OreCacheKey key = new OreCacheKey(item, probeMeta);
+        ItemMetaKey key = new ItemMetaKey(item, probeMeta);
         Set<String> cached = ORE_TAGS_CACHE.get(key);
         if (cached != null) return cached;
         Set<String> resolved = resolveOreTagsUncached(item, probeMeta, stack);
@@ -647,7 +647,7 @@ public final class ItemKeyAdapter {
                 return null;
             }
             if (key.registryId.contains("#tic=")) {
-                ItemStack tic = com.gtnhrts.tinkers.TinkersRecipeBridge.buildToolStackFromKey(key);
+                ItemStack tic = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.buildToolStackFromKey(key);
                 if (tic != null) return tic;
             }
             String reg = key.registryId;

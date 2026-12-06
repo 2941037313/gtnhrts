@@ -978,10 +978,10 @@ public final class RtsDevE2EHarness {
                     stageTicks = 0;
                 } else if (oresimSubStep == 3 && stageTicks == 15) {
                     // 构造燧石/木质镐的目标物品键（镐头=3 燧石，手柄=0 木头，绑定结=0 木头）
-                    List<com.gtnhrts.tinkers.TinkersRecipeBridge.ToolSpec> tools =
-                            com.gtnhrts.tinkers.TinkersRecipeBridge.getAvailableTools();
-                    com.gtnhrts.tinkers.TinkersRecipeBridge.ToolSpec pickSpec = null;
-                    for (com.gtnhrts.tinkers.TinkersRecipeBridge.ToolSpec ts : tools) {
+                    List<com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec> tools =
+                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAvailableTools();
+                    com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec pickSpec = null;
+                    for (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec ts : tools) {
                         if (ts.registryId.endsWith(":pickaxe")) {
                             pickSpec = ts;
                             break;
@@ -989,7 +989,7 @@ public final class RtsDevE2EHarness {
                     }
                     assertCheck(pickSpec != null, "TinkersRecipeBridge discovered TConstruct:pickaxe");
                     if (pickSpec != null) {
-                        oresimTinkersTargetKey = com.gtnhrts.tinkers.TinkersRecipeBridge.createCustomToolKey(
+                        oresimTinkersTargetKey = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.createCustomToolKey(
                                 pickSpec, 3, 0, 0, 3);
                         boolean started = TaskManager.get().startProduction(oresimTinkersTargetKey, 1);
                         assertCheck(started, "Started multi-stage Tinkers auto-craft for 1x " + oresimTinkersTargetKey);
@@ -1051,10 +1051,10 @@ public final class RtsDevE2EHarness {
                     // 第 1 部分：在零预制金属铸模的条件下，全自动合成 1 把铁首木柄匠魂镐（TConstruct:pickaxe#tic=2,0,0）！
                     // 完整验证：空白模具 -> 雕刻石镐头木模 -> 加工石镐头 -> 冶炼炉熔融铝+铜合金化铝黄铜浇筑金模 -> 浇筑铁镐头组装
                     // -> Cast Pickaxe Head Cast (模板合成) -> Smeltery Melt Iron -> Cast Iron Pickaxe Head -> Tool Station -> Iron Pickaxe!
-                    List<com.gtnhrts.tinkers.TinkersRecipeBridge.ToolSpec> tools =
-                            com.gtnhrts.tinkers.TinkersRecipeBridge.getAvailableTools();
-                    com.gtnhrts.tinkers.TinkersRecipeBridge.ToolSpec pickSpec = null;
-                    for (com.gtnhrts.tinkers.TinkersRecipeBridge.ToolSpec ts : tools) {
+                    List<com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec> tools =
+                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAvailableTools();
+                    com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec pickSpec = null;
+                    for (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec ts : tools) {
                         if (ts.registryId.endsWith(":pickaxe")) {
                             pickSpec = ts;
                             break;
@@ -1065,15 +1065,15 @@ public final class RtsDevE2EHarness {
                         writeReportAndShutdown(mc);
                         break;
                     }
-                    smelteryIronPickKey = com.gtnhrts.tinkers.TinkersRecipeBridge.createCustomToolKey(pickSpec, 2, 0, 0, 2);
+                    smelteryIronPickKey = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.createCustomToolKey(pickSpec, 2, 0, 0, 2);
                     ItemKey diagCastKey = ItemKey.of("TConstruct:metalPattern", 2, "Pickaxe Head Cast");
                     GtnhRtsMod.LOG.info("[E2E SMELTERY] Recipes for Pickaxe Head Cast: {}",
-                            com.gtnhrts.tinkers.TinkersRecipeBridge.findRecipesProducing(diagCastKey));
+                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(diagCastKey));
                     GtnhRtsMod.LOG.info("[E2E SMELTERY] Recipes for molten.brass: {}",
-                            com.gtnhrts.tinkers.TinkersRecipeBridge.findRecipesProducing(ItemKey.smelteryFluid("molten.brass")));
+                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(ItemKey.smelteryFluid("molten.brass")));
                     GtnhRtsMod.LOG.info("[E2E SMELTERY] Recipes for molten.zinc: {}",
-                            com.gtnhrts.tinkers.TinkersRecipeBridge.findRecipesProducing(ItemKey.smelteryFluid("molten.zinc")));
-                    ItemStack pickIcon = com.gtnhrts.tinkers.TinkersRecipeBridge.buildToolStackFromKey(smelteryIronPickKey);
+                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(ItemKey.smelteryFluid("molten.zinc")));
+                    ItemStack pickIcon = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.buildToolStackFromKey(smelteryIronPickKey);
                     ProductionQueue.get().clear();
                     ProductionQueue.get().addOrIncrement(smelteryIronPickKey, pickIcon, 1);
                     TaskManager.get().scanAndReplanQueue();
@@ -1135,7 +1135,7 @@ public final class RtsDevE2EHarness {
                     // Part 2: Auto-craft 1x Ender Pearl (minecraft:ender_pearl) via Casting Table (模板浇筑末影珍珠!)
                     smelteryEnderPearlKey = ItemKeyAdapter.fromStack(new ItemStack(Items.ender_pearl, 1));
                     List<com.gtnhrts.recipe.RecipeStep> epRecs =
-                            com.gtnhrts.tinkers.TinkersRecipeBridge.findRecipesProducing(smelteryEnderPearlKey);
+                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(smelteryEnderPearlKey);
                     pass("TinkersRecipeBridge found " + epRecs.size() + " casting recipe(s) for Ender Pearl: " + epRecs);
                     StationRegistry.get().scanAroundPlayer();
                     smelterySubStep = 7;
@@ -1699,7 +1699,7 @@ public final class RtsDevE2EHarness {
             // 强制触发 SmelteryLogic 结构校验并立即同步至客户端
             if (ctrlTe != null) {
                 ctrlTe.getClass().getMethod("checkValidPlacement").invoke(ctrlTe);
-                boolean valid = com.gtnhrts.tinkers.TinkersRecipeBridge.isValidSmeltery(ctrlTe);
+                boolean valid = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(ctrlTe);
                 GtnhRtsMod.LOG.info("[E2E SMELTERY] Built Smeltery@{} validStructure={}", smelteryControllerPos, valid);
             }
             for (int dx = -2; dx <= 2; dx++) {
@@ -1794,7 +1794,7 @@ public final class RtsDevE2EHarness {
             TileEntity te = ws.getTileEntity(smelteryControllerPos.x, smelteryControllerPos.y, smelteryControllerPos.z);
             net.minecraftforge.fluids.Fluid enderFluid = net.minecraftforge.fluids.FluidRegistry.getFluid("ender");
             if (te instanceof net.minecraftforge.fluids.IFluidTank && enderFluid != null) {
-                int cur = com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluidAmount(te, "ender");
+                int cur = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluidAmount(te, "ender");
                 if (cur < 500) {
                     ((net.minecraftforge.fluids.IFluidTank) te).fill(
                             new net.minecraftforge.fluids.FluidStack(enderFluid, 500), true);
@@ -2251,7 +2251,7 @@ public final class RtsDevE2EHarness {
                 takeShot(mc, "e2e_proj_02_ghosts_in_rts.png");
                 // 将底部统一指挥坞切换至 STATIONS 工作站标签页（展示 GTNH Planner 配色的格雷电压等级标签！）
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
-                bs.getUnifiedDock().setActiveTab(com.gtnhrts.gui.UnifiedCommandDock.DockTab.STATIONS);
+                bs.getUnifiedDock().setActiveTab(com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.STATIONS);
             } else if (stageTicks == 52) {
                 takeShot(mc, "e2e_proj_02b_unified_dock_stations.png");
                 // 使用真实的铁块生产方案预览配方树标签页（GTNH Planner 点阵黑曜石画布 + 物料清单 BoM！）
@@ -2259,14 +2259,14 @@ public final class RtsDevE2EHarness {
                 ItemStack ironBlockSt = new ItemStack(Blocks.iron_block, 1, 0);
                 ProductionQueue.get().clear();
                 ProductionQueue.get().addOrIncrement(ItemKeyAdapter.fromStack(ironBlockSt), ironBlockSt, 1);
-                bs.getUnifiedDock().setActiveTab(com.gtnhrts.gui.UnifiedCommandDock.DockTab.RECIPE_TREE);
+                bs.getUnifiedDock().setActiveTab(com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.RECIPE_TREE);
                 TaskManager.get().scanAndReplanQueue();
             } else if (stageTicks == 66) {
                 takeShot(mc, "e2e_proj_02c_unified_dock_tree.png");
                 // 在窄窗口 GUI 缩放 4 下预览蓝图标签页（验证与两侧 NEI 面板零重叠！）
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
                 ProductionQueue.get().clear();
-                bs.getUnifiedDock().setActiveTab(com.gtnhrts.gui.UnifiedCommandDock.DockTab.BLUEPRINTS);
+                bs.getUnifiedDock().setActiveTab(com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.BLUEPRINTS);
             } else if (stageTicks == 78) {
                 takeShot(mc, "e2e_proj_02d_unified_dock_blueprints.png");
                 // 单独测试 QuickBuild 悬浮窗（必须严格限制在底部指挥坞上方，并带滚动条！）

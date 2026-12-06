@@ -1,5 +1,7 @@
 package com.gtnhrts.recipe;
 
+import com.gtnhrts.recipe.ItemKeyAdapter.ItemMetaKey;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.ai.AiToolSchema;
 import com.gtnhrts.core.ClientWarmupManager;
@@ -139,9 +141,9 @@ public final class InGameRecipeSource implements IRecipeSource {
      * 发布后不可变的配方索引快照，支持客户端渲染线程与后台预热/规划工作线程无锁并发读取。
      */
     private static final class RecipeIndexSnapshot {
-        final Map<Long, List<IndexedGtRecipe>> gtByExact;
-        final Map<Long, List<IndexedFurnace>> furnaceByExact;
-        final Map<Long, List<IRecipe>> craftByExact;
+        final Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact;
+        final Map<ItemMetaKey, List<IndexedFurnace>> furnaceByExact;
+        final Map<ItemMetaKey, List<IRecipe>> craftByExact;
         final Map<String, List<IndexedGtRecipe>> gtByFluidName;
         final Map<Item, List<IndexedGtRecipe>> gtByItem;
         final Map<Item, List<IndexedFurnace>> furnaceByItem;
@@ -150,9 +152,9 @@ public final class InGameRecipeSource implements IRecipeSource {
         volatile List<ItemKey> craftableOutputs;
         volatile List<SearchEntry> searchEntries;
 
-        RecipeIndexSnapshot(Map<Long, List<IndexedGtRecipe>> gtByExact,
-                            Map<Long, List<IndexedFurnace>> furnaceByExact,
-                            Map<Long, List<IRecipe>> craftByExact,
+        RecipeIndexSnapshot(Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact,
+                            Map<ItemMetaKey, List<IndexedFurnace>> furnaceByExact,
+                            Map<ItemMetaKey, List<IRecipe>> craftByExact,
                             Map<String, List<IndexedGtRecipe>> gtByFluidName,
                             Map<Item, List<IndexedGtRecipe>> gtByItem,
                             Map<Item, List<IndexedFurnace>> furnaceByItem,
@@ -399,9 +401,6 @@ public final class InGameRecipeSource implements IRecipeSource {
          */
         public ReachabilityMap propagate(Map<ItemKey, Integer> initialStock) {
             int numTokens = idToKey.length;
-            if (numTokens == 0) {
-                return new ReachabilityMap(Collections.emptyMap(), Collections.emptyMap());
-            }
             int numRules = ruleOutputs.length;
             int[] tokenDepth = new int[numTokens];
             Arrays.fill(tokenDepth, -1);
@@ -500,6 +499,15 @@ public final class InGameRecipeSource implements IRecipeSource {
                     Integer prev = wildOut.get(reg);
                     if (prev == null || d < prev) wildOut.put(reg, d);
                 }
+            }
+            // 动态配方可能使用静态图未收录的原料。库存本身总是深度 0。
+            if (initialStock != null) {
+                initialStock.forEach((key, amount) -> {
+                    if (key != null && amount != null && amount > 0) {
+                        exactOut.put(key.canonicalKey(), 0);
+                        if (!key.isFluid() && !key.isSmelteryFluid()) wildOut.put(key.registryId, 0);
+                    }
+                });
             }
             return new ReachabilityMap(exactOut, wildOut);
         }
@@ -606,7 +614,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
         invalidateLineCache();
         try {
-            com.gtnhrts.tinkers.TinkersRecipeBridge.clearCache();
+            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.clearCache();
         } catch (Throwable ignored) {}
         try {
             com.gtnhrts.compat.ChiselRecipeBridge.clearCache();
@@ -715,8 +723,9 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    private static long exactKey(Item item, int meta) {
-        return (((long) Item.getIdFromItem(item)) << 32) | (meta & 0xFFFFFFFFL);
+    private static ItemMetaKey exactKey(Item item, int meta) {
+        // Forge 进入存档时会重映射数字 ID，注册的 Item 实例与子类型保持稳定。
+        return new ItemMetaKey(item, meta);
     }
 
     public void ensureIndexed() {
@@ -730,9 +739,9 @@ public final class InGameRecipeSource implements IRecipeSource {
             snap = indexSnapshot;
             if (snap != null) return snap;
             long t0 = System.currentTimeMillis();
-            Map<Long, List<IndexedGtRecipe>> gtByExact = new HashMap<>(16384);
-            Map<Long, List<IndexedFurnace>> furnaceByExact = new HashMap<>(2048);
-            Map<Long, List<IRecipe>> craftByExact = new HashMap<>(16384);
+            Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact = new HashMap<>(16384);
+            Map<ItemMetaKey, List<IndexedFurnace>> furnaceByExact = new HashMap<>(2048);
+            Map<ItemMetaKey, List<IRecipe>> craftByExact = new HashMap<>(16384);
             Map<String, List<IndexedGtRecipe>> gtByFluidName = new HashMap<>(1024);
             Map<Item, List<IndexedGtRecipe>> gtByItem = new IdentityHashMap<>(2048);
             Map<Item, List<IndexedFurnace>> furnaceByItem = new IdentityHashMap<>(1024);
@@ -755,7 +764,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    private int indexGtRecipes(Map<Long, List<IndexedGtRecipe>> gtByExact,
+    private int indexGtRecipes(Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact,
                                Map<String, List<IndexedGtRecipe>> gtByFluidName,
                                Map<Item, List<IndexedGtRecipe>> gtByItem) {
         if (!GtMachineInspector.isGregTechLoaded()) return 0;
@@ -811,7 +820,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                             if (isFluidCannerMap && isFluidCellOnlyCanning(r)) continue;
 
                             Item item = outStack.getItem();
-                            long key = exactKey(item, outStack.getItemDamage());
+                            ItemMetaKey key = exactKey(item, outStack.getItemDamage());
                             IndexedGtRecipe entry = new IndexedGtRecipe(mapName, r, i);
                             gtByExact.computeIfAbsent(key, k -> new ArrayList<>(4)).add(entry);
                             List<IndexedGtRecipe> byItem = gtByItem.computeIfAbsent(item, k -> new ArrayList<>(4));
@@ -866,7 +875,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     @SuppressWarnings("unchecked")
-    private int indexFurnaceRecipes(Map<Long, List<IndexedFurnace>> furnaceByExact,
+    private int indexFurnaceRecipes(Map<ItemMetaKey, List<IndexedFurnace>> furnaceByExact,
                                     Map<Item, List<IndexedFurnace>> furnaceByItem) {
         int total = 0;
         Map<ItemStack, ItemStack> smelting = FurnaceRecipes.smelting().getSmeltingList();
@@ -886,20 +895,20 @@ public final class InGameRecipeSource implements IRecipeSource {
         return total;
     }
 
-    private int indexCraftingRecipes(Map<Long, List<IRecipe>> craftByExact,
+    private int indexCraftingRecipes(Map<ItemMetaKey, List<IRecipe>> craftByExact,
                                      Map<Item, List<IRecipe>> craftByItem) {
         int total = 0;
         @SuppressWarnings("unchecked")
         List<IRecipe> recipes = CraftingManager.getInstance().getRecipeList();
         if (recipes == null) return 0;
-        Map<Long, Integer> primaryEndIdx = new HashMap<>();
-        Map<Long, Integer> preferredEndIdx = new HashMap<>();
+        Map<ItemMetaKey, Integer> primaryEndIdx = new HashMap<>();
+        Map<ItemMetaKey, Integer> preferredEndIdx = new HashMap<>();
         for (IRecipe recipe : recipes) {
             if (recipe == null) continue;
             ItemStack out = recipe.getRecipeOutput();
             if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
             Item item = out.getItem();
-            long key = exactKey(item, out.getItemDamage());
+            ItemMetaKey key = exactKey(item, out.getItemDamage());
             List<IRecipe> bucket = craftByExact.computeIfAbsent(key, k -> new ArrayList<>(2));
             // 对于 GT MetaGeneratedTools（400+ 种材质共用同一 meta），将常见主材质
             // （铁/青铜/钢/锻铁/燧石/木）严格排在次要金属（银/金/铝/铅）之前。
@@ -991,7 +1000,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             return mergeLineRecipes(lineRecipes, unmod);
         }
         if (target.isSmelteryFluid()) {
-            found.addAll(com.gtnhrts.tinkers.TinkersRecipeBridge.findRecipesProducing(target));
+            found.addAll(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(target));
             List<RecipeStep> unmod = Collections.unmodifiableList(found);
             resolvedCache.put(cacheKey, unmod);
             return mergeLineRecipes(lineRecipes, unmod);
@@ -1014,7 +1023,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
         boolean hasFluidDiscriminator = hashIdx > 0 && target.registryId.indexOf("#fluid=", hashIdx) >= 0;
         boolean wildcard = target.meta == ItemKey.WILDCARD_META;
-        long exact = exactKey(targetItem, target.meta);
+        ItemMetaKey exact = exactKey(targetItem, target.meta);
 
         collectGtFromIndex(wildcard ? snap.gtByItem.get(targetItem) : snap.gtByExact.get(exact), found);
         collectFurnaceFromIndex(wildcard ? snap.furnaceByItem.get(targetItem) : snap.furnaceByExact.get(exact), found);
@@ -1029,7 +1038,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             collectCrossModCrowbarRecipes(snap, target, found);
         }
         collectRailcraftCokeOvenRecipes(snap, target, found);
-        found.addAll(com.gtnhrts.tinkers.TinkersRecipeBridge.findRecipesProducing(target));
+        found.addAll(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(target));
         if (!wildcard) {
             if (!hasFluidDiscriminator) {
                 found.addAll(com.gtnhrts.compat.ChiselRecipeBridge.findRecipesProducing(target));
@@ -1404,14 +1413,14 @@ public final class InGameRecipeSource implements IRecipeSource {
                         inputs.add(IngredientSpec.circuit(requiredCircuit));
                     } else if (inStack.stackSize == 0) {
                         List<ItemKey> oreAlts = expandGtRecipeInputKeys(r, inIdx, inStack, inKey);
-                        if (oreAlts != null && oreAlts.size() > 1) {
+                        if (oreAlts != null && !oreAlts.isEmpty()) {
                             inputs.add(IngredientSpec.tool(oreAlts, inKey.displayName));
                         } else {
                             inputs.add(IngredientSpec.nonConsumedCatalyst(inKey));
                         }
                     } else {
                         List<ItemKey> oreAlts = expandGtRecipeInputKeys(r, inIdx, inStack, inKey);
-                        if (oreAlts != null && oreAlts.size() > 1) {
+                        if (oreAlts != null && !oreAlts.isEmpty()) {
                             inputs.add(IngredientSpec.consumedAny(oreAlts, inStack.stackSize, inKey.displayName));
                         } else {
                             inputs.add(IngredientSpec.consumed(inKey, inStack.stackSize));
@@ -3479,33 +3488,33 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
 
         // 3b. 加入匠魂模具加工、部件加工、冶炼炉熔化/合金化以及浇筑台/浇筑盆的可达性规则
-        if (com.gtnhrts.tinkers.TinkersRecipeBridge.isAvailable()) {
+        if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isAvailable()) {
             if (hasTicStencil) {
-                for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllStencilRecipes()) {
+                for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllStencilRecipes()) {
                     addRecipeStepReachRule(rs, builder);
                 }
             }
             if (hasTicPartBuilder) {
-                for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllPartBuilderRecipes()) {
+                for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllPartBuilderRecipes()) {
                     addRecipeStepReachRule(rs, builder);
                 }
             }
-            if (com.gtnhrts.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
+            if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
                 if (hasTicSmeltery) {
-                    for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllSmelteryMeltRecipes()) {
+                    for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllSmelteryMeltRecipes()) {
                         addRecipeStepReachRule(rs, builder);
                     }
-                    for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllSmelteryAlloyRecipes()) {
+                    for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllSmelteryAlloyRecipes()) {
                         addRecipeStepReachRule(rs, builder);
                     }
                 }
                 if (hasTicCastingTable) {
-                    for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllCastingTableRecipes()) {
+                    for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllCastingTableRecipes()) {
                         addRecipeStepReachRule(rs, builder);
                     }
                 }
                 if (hasTicCastingBasin) {
-                    for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllCastingBasinRecipes()) {
+                    for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllCastingBasinRecipes()) {
                         addRecipeStepReachRule(rs, builder);
                     }
                 }

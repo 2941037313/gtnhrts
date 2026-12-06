@@ -5,8 +5,8 @@ import com.gtnhrts.baritone.BaritoneEngine;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
-import com.gtnhrts.bees.BeeBreedingAutoController;
-import com.gtnhrts.crops.CropsNhAutoController;
+import com.gtnhrts.features.bees.BeeBreedingAutoController;
+import com.gtnhrts.features.crops.CropsNhAutoController;
 import com.gtnhrts.execution.ProductionJob;
 import com.gtnhrts.execution.TaskManager;
 import com.gtnhrts.projection.GhostProjection;
@@ -16,8 +16,8 @@ import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.thaumcraft.Tc4ResearchAutoController;
-import com.gtnhrts.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
 import cpw.mods.fml.common.FMLCommonHandler;
@@ -1445,7 +1445,7 @@ public final class RtsCommanderBridge {
                         for (int x = x1; x <= x2; x++) {
                             for (int z = z1; z <= z2; z++) {
                                 TileEntity te = ws.getTileEntity(x, cy, z);
-                                if (te != null && com.gtnhrts.crops.CropsNhAutoController.isCropStickTile(te)) {
+                                if (te != null && com.gtnhrts.features.crops.CropsNhAutoController.isCropStickTile(te)) {
                                     te.updateEntity();
                                 }
                             }
@@ -1464,8 +1464,8 @@ public final class RtsCommanderBridge {
                     for (int x = x1; x <= x2; x++) {
                         for (int z = z1; z <= z2; z++) {
                             TileEntity te = mc.theWorld.getTileEntity(x, cy, z);
-                            com.gtnhrts.crops.CropsNhPlanner.CropPlotState ps =
-                                    com.gtnhrts.crops.CropsNhRegistryBridge.readPlotState(new BlockPos3(x, cy, z), te);
+                            com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState ps =
+                                    com.gtnhrts.features.crops.CropsNhRegistryBridge.readPlotState(new BlockPos3(x, cy, z), te);
                             if (ps != null) {
                                 if (n++ > 0) sb.append(", ");
                                 sb.append("(").append(x).append(",").append(z).append("):");
@@ -1498,8 +1498,8 @@ public final class RtsCommanderBridge {
                             String sName = bSoil != null ? String.valueOf(GameData.getBlockRegistry().getNameForObject(bSoil)) : "null";
                             String uName = bSub != null ? String.valueOf(GameData.getBlockRegistry().getNameForObject(bSub)) : "null";
                             TileEntity te = mc.theWorld.getTileEntity(x, cy, z);
-                            com.gtnhrts.crops.CropsNhPlanner.CropPlotState ps =
-                                    com.gtnhrts.crops.CropsNhRegistryBridge.readPlotState(new BlockPos3(x, cy, z), te);
+                            com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState ps =
+                                    com.gtnhrts.features.crops.CropsNhRegistryBridge.readPlotState(new BlockPos3(x, cy, z), te);
                             String cropDesc = (ps == null) ? "NO_STICK"
                                     : (ps.weed ? "WEED"
                                     : (ps.isEmpty() ? (ps.crossCrop ? "CROSS" : "EMPTY")
@@ -1525,7 +1525,7 @@ public final class RtsCommanderBridge {
                 int cy = Integer.parseInt(parts[6]);
                 String modeStr = parts[7].toUpperCase(Locale.ROOT);
                 String crop = parts[8];
-                com.gtnhrts.crops.CropsFarmZone zone = new com.gtnhrts.crops.CropsFarmZone(
+                com.gtnhrts.features.crops.CropsFarmZone zone = new com.gtnhrts.features.crops.CropsFarmZone(
                         zid, zid, x1, z1, x2, z2, cy, null);
                 boolean ok;
                 if ("MUTATE".equals(modeStr) || "MUTATE_AND_STAT".equals(modeStr)) {
@@ -1539,7 +1539,7 @@ public final class RtsCommanderBridge {
 
             case "CROPS_PREVIEW": {
                 if (parts.length < 2) return "USAGE: CROPS_PREVIEW <cropId>";
-                com.gtnhrts.crops.CropsNhAutoController.MutationPlanSummary sum =
+                com.gtnhrts.features.crops.CropsNhAutoController.MutationPlanSummary sum =
                         CropsNhAutoController.get().previewMutationPlan(parts[1], CropsNhAutoController.get().getActiveZone());
                 return "CROPS_PREVIEW target=" + sum.targetCrop
                         + " reachable=" + sum.reachable
@@ -1550,9 +1550,9 @@ public final class RtsCommanderBridge {
             }
 
             case "CROPS_ZONES": {
-                List<com.gtnhrts.crops.CropsFarmZone> list = com.gtnhrts.crops.CropsFarmZoneStore.get().getAllZones();
+                List<com.gtnhrts.features.crops.CropsFarmZone> list = com.gtnhrts.features.crops.CropsFarmZoneStore.get().getAllZones();
                 StringBuilder sb = new StringBuilder("CROPS_ZONES count=" + list.size() + "\n");
-                for (com.gtnhrts.crops.CropsFarmZone z : list) {
+                for (com.gtnhrts.features.crops.CropsFarmZone z : list) {
                     sb.append("  ").append(z.id).append(": ").append(z).append("\n");
                 }
                 return sb.toString();
@@ -1560,7 +1560,7 @@ public final class RtsCommanderBridge {
 
             case "CROPS_ZONE_REMOVE": {
                 if (parts.length < 2) return "USAGE: CROPS_ZONE_REMOVE <id>";
-                boolean rem = com.gtnhrts.crops.CropsFarmZoneStore.get().removeZone(parts[1]);
+                boolean rem = com.gtnhrts.features.crops.CropsFarmZoneStore.get().removeZone(parts[1]);
                 return "CROPS_ZONE_REMOVED ok=" + rem;
             }
 

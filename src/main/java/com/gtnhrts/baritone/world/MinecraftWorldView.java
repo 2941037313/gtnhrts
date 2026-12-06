@@ -313,7 +313,7 @@ public final class MinecraftWorldView implements IWorldView {
         return ticks >= ActionCosts.COST_INF ? ActionCosts.COST_INF : ticks + 2.0;
     }
 
-    private static boolean isBreakableOreBlock(Block b) {
+    public static boolean isBreakableOreBlock(Block b) {
         if (b == null) return false;
         String cls = b.getClass().getName();
         if (cls.contains("BlockOres") || cls.contains("BWOre") || cls.contains("BlockOre")) {

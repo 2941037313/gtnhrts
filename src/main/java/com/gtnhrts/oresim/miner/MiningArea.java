@@ -2,10 +2,6 @@ package com.gtnhrts.oresim.miner;
 
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goal;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.List;
-
 /** 水平边界左闭右开，高度包含上下两层。区域在后台寻路期间保持不变。 */
 public record MiningArea(int west, int east, int north, int south, int bottom, int top) {
     public boolean contains(int x, int y, int z) {
@@ -19,18 +15,13 @@ public record MiningArea(int west, int east, int north, int south, int bottom, i
         return dx * dx + dy * dy + dz * dz;
     }
 
-    /** 全矿脉先比较剩余最高层，再比较该高度下各采区到玩家的距离。 */
-    static MiningArea takeNextLayer(List<MiningArea> pending, BlockPos3 feet) {
-        MiningArea next = Collections.min(pending, Comparator.comparingInt(MiningArea::top).reversed()
-                .thenComparingDouble(candidate -> candidate.distanceSq(feet))
-                .thenComparingInt(MiningArea::west).thenComparingInt(MiningArea::north));
-        pending.remove(next);
-        if (next.bottom < next.top) pending.add(next.withHeights(next.bottom, next.top - 1));
-        return next.withHeights(next.top, next.top);
-    }
-
     MiningArea breakBounds(int highestAccessY) {
         return withHeights(top, Math.min(255, Math.max(top + 1, highestAccessY)));
+    }
+
+    MiningArea shaftBreakBounds(BlockPos3 feet, BlockPos3 landing) {
+        // 只在进入采面前按本段楼梯放行，破除脚部与头部的岩石。
+        return withHeights(Math.min(feet.y, landing.y), Math.min(255, Math.max(feet.y, landing.y) + 1));
     }
 
     Goal keepAboveFloor(Goal goal) {

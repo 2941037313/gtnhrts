@@ -1,4 +1,4 @@
-package com.gtnhrts.tinkers;
+package com.gtnhrts.compat.tinkers;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;

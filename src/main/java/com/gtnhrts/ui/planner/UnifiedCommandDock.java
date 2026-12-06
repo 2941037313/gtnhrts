@@ -1,11 +1,11 @@
-package com.gtnhrts.gui;
+package com.gtnhrts.ui.planner;
 
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.projection.ProjectionManager;
 import com.gtnhrts.projection.RtsPlannerLinePanel;
 import com.gtnhrts.recipe.ProductionQueue;
-import com.gtnhrts.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.world.StationRegistry;
 import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
 import com.rtsbuilding.rtsbuilding.client.input.overlay.LegacyGuiGraphics;

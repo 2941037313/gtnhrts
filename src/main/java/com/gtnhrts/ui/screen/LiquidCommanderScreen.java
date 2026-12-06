@@ -16,9 +16,9 @@ import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
-import com.gtnhrts.crops.CropsFarmZone;
-import com.gtnhrts.gui.RtsDummyContainer;
-import com.gtnhrts.gui.UnifiedCommandDock;
+import com.gtnhrts.features.crops.CropsFarmZone;
+import com.gtnhrts.ui.planner.RtsDummyContainer;
+import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.lines.ProductionLine;
 import com.gtnhrts.muonium.core.screens.ncm.PlayerIslandMotion;
 import com.gtnhrts.nei.NeiBridge;
@@ -583,7 +583,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
             @Override
             public void run() {
                 lastSnapshotMs = 0L;
-                refreshSnapshotsIfNeeded(true);
             }
         });
     }
@@ -2923,14 +2922,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
                     ui.drawRow(rxRow, ny, rwRow, cardH, isLeafBottleneck, hov);
 
-                    String status = isLeafBottleneck
+                    boolean missingRecipe = node == activeTreePlan.rootTree && activeTreePlan.hasUnmatchedStockedOutput();
+                    String status = missingRecipe ? node.statusNote : isLeafBottleneck
                             ? (RtsI18n.zhEn("缺料 · ", "Missing · ") + node.statusNote)
                             : (isPendingUpstream
                                     ? (RtsI18n.zhEn("待合成 (缺底层原料) · ", "Blocked by upstream · ") + node.statusNote)
                                     : (node.station != null ? node.station.displayName
                                             : (node.statusNote.isEmpty() ? RtsI18n.zhEn("已有库存", "In stock") : node.statusNote)));
                     String tone = isLeafBottleneck ? "err" : (isPendingUpstream ? "warn" : (node.craftedCount > 0 ? "accent" : "ok"));
-                    String chipTxt = isLeafBottleneck
+                    String chipTxt = missingRecipe ? RtsI18n.zhEn("无匹配配方", "No matching recipe") : isLeafBottleneck
                             ? (stationMiss ? RtsI18n.zhEn("缺机器", "No Machine") : RtsI18n.zhEn("缺原料", "Missing"))
                             : (isPendingUpstream ? RtsI18n.zhEn("缺前置", "Upstream")
                             : (fn.collapsed ? RtsI18n.zhEn("已折叠 (" + node.children.size() + ")", "Folded (" + node.children.size() + ")")

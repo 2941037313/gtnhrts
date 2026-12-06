@@ -1,6 +1,6 @@
 package com.gtnhrts.api.ui;
 
-import com.gtnhrts.thaumcraft.Tc4ResearchAutoController;
+import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
 import net.minecraft.client.Minecraft;
 
 /**

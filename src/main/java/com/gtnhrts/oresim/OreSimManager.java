@@ -7,6 +7,7 @@ import com.gtnhrts.oresim.math.GtnhOreSimMath.PredictedOre;
 import com.gtnhrts.oresim.math.GtnhOreSimMath.VeinRoll;
 import com.gtnhrts.oresim.miner.BaritoneOreMiner;
 import com.gtnhrts.oresim.seedcracker.GtnhSeedCracker;
+import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import net.minecraft.client.Minecraft;
@@ -265,7 +266,7 @@ public final class OreSimManager {
         }
 
         // 2. 当 ESP 透视或自动挖矿机需要时，在玩家周围增量填充 OreSim 区块预测缓存
-        if (hasSeed && (OreSimConfig.espEnabled || miner.isActive())) {
+        if (hasSeed && (OreSimConfig.espEnabled || miner.isActive()) && Loader.isModLoaded("gregtech")) {
             updateLocalSimulationCache(mc, world, dimId);
         }
 

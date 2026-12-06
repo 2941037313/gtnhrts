@@ -62,6 +62,18 @@ gtnhrts/
 └── UI_API_REFERENCE.md              # UI & HTTP API 接口参考文档
 ```
 
+从具体功能找代码，可以从这些入口读起。下表中的包都位于 `src/main/java/com/gtnhrts/`。
+
+| 想看什么 | 从哪里开始 |
+| --- | --- |
+| 玩家如何找路、沿路移动 | [BaritoneEngine](src/main/java/com/gtnhrts/baritone/BaritoneEngine.java) 是入口，[AStarPathFinder](src/main/java/com/gtnhrts/baritone/pathing/AStarPathFinder.java) 算路，[PathExecutor](src/main/java/com/gtnhrts/baritone/pathing/PathExecutor.java) 执行每一步。 |
+| 地上的蓝色引路线 | [PathRenderer](src/main/java/com/gtnhrts/baritone/render/PathRenderer.java) 读取当前路线和执行进度，[GuideRibbon](src/main/java/com/gtnhrts/baritone/render/GuideRibbon.java) 负责圆角、线宽、颜色和流光。 |
+| 仓储取料 | [ChestIndexAction](src/main/java/com/gtnhrts/execution/actions/ChestIndexAction.java) 建立箱子索引，[StorageFetchAction](src/main/java/com/gtnhrts/execution/actions/StorageFetchAction.java) 执行取料。 |
+| 生产计划和任务调度 | [ProductionPlanner](src/main/java/com/gtnhrts/recipe/ProductionPlanner.java) 规划生产，[TaskManager](src/main/java/com/gtnhrts/execution/TaskManager.java) 管理执行。 |
+| 矿脉预测 | [oresim](src/main/java/com/gtnhrts/oresim) 包含预测逻辑，从 `OreSimManager` 开始读。 |
+| 蜜蜂、作物、神秘时代和匠魂 | [features](src/main/java/com/gtnhrts/features) 按玩法拆为 `bees`、`crops`、`thaumcraft`；[compat/tinkers](src/main/java/com/gtnhrts/compat/tinkers) 对接匠魂。 |
+| 指挥界面 | [ui/planner](src/main/java/com/gtnhrts/ui/planner) 集中放置指挥面板、规划树布局及主题。 |
+
 ---
 
 ## 反馈 Bug 与参与贡献 / Bug Reports & Contributing

@@ -368,6 +368,15 @@ public final class ContainerSlotAdapter {
         return false;
     }
 
+    /** 只把可实际取走的储物格计入基地库存。 */
+    public static boolean isCountableStorageSlot(Slot slot) {
+        return slot != null && !(slot instanceof SlotCrafting)
+                && !(slot.inventory instanceof InventoryCrafting)
+                && !(slot.inventory instanceof net.minecraft.inventory.InventoryCraftResult)
+                && !isExcludedEquipmentSlot(slot) && !isPlayerInventorySlot(slot)
+                && !isGhostCircuitSlot(slot) && !isPhantomOrDisabledSlot(slot);
+    }
+
     private static boolean hasCraftingResultSlot(List<Slot> slots) {
         for (Slot s : slots) {
             if (s instanceof SlotCrafting) return true;

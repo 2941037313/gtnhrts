@@ -23,7 +23,7 @@ import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.ProductionQueue;
 import com.gtnhrts.recipe.ReachabilityMap;
 import com.gtnhrts.recipe.RecipeStep;
-import com.gtnhrts.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
 
@@ -48,6 +48,16 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>严格零 Minecraft、LWJGL 或可选模组编译期类导入依赖。</p>
  */
 class Round2RecipeAndLineOptTest {
+
+    @Test
+    void actualStockRemainsReachableWhenMissingFromTheCompiledGraph() {
+        ItemKey item = ItemKey.of("test:gem", 3, "Gem");
+        ReachabilityMap result = new InGameRecipeSource.GraphBuilder().build("empty")
+                .propagate(Collections.singletonMap(item, 9));
+        assertEquals(0, result.getDepth(item));
+        assertEquals(0, result.getDepth(ItemKey.of("test:gem", ItemKey.WILDCARD_META, "Any gem")));
+        assertEquals(-1, result.getDepth(ItemKey.of("test:gem", 2, "Other gem")));
+    }
 
     @Test
     void testFileHasZeroMinecraftLwjglOrCompileOnlyModImports() throws Exception {

@@ -486,14 +486,14 @@ public final class CraftingUiApi {
     }
 
     public UiActionResult enqueueOrStart(ItemKey target, net.minecraft.item.ItemStack iconStack, int count, String pinnedMachineId) {
-        boolean wasBusy = TaskManager.get().isAutoControlActive();
+        boolean wasBusy = TaskManager.get().isAutoControlActive() || TaskManager.get().hasPausedOrSuspendedJob();
         boolean ok = TaskManager.get().enqueueOrStart(target, iconStack, count, pinnedMachineId);
         if (!ok) {
             return UiActionResult.fail("QUEUE_ENQUEUE_FAILED", TaskManager.get().getLastNotice());
         }
         return UiActionResult.ok(wasBusy
                 ? RtsI18n.zhEn("已追加至排队队列，当前任务完成后自动继续。", "Appended to production queue; will continue automatically after current job.")
-                : RtsI18n.zhEn("已启动生产。", "Started production."));
+                : TaskManager.get().getLastNotice());
     }
 
     public void pinRecipe(ItemKey item, String machineOrRecipeId) {

@@ -306,6 +306,14 @@ public final class ProductionPlanner {
         }
 
         RecipeTreeNode diagTree = state.buildDiagnosticTree(target, needed, 0, new HashSet<>());
+        if (produceAdditional && diagTree != null && diagTree.missing && diagTree.recipe == null
+                && diagTree.isLeaf() && diagTree.fromStockCount >= needed) {
+            String reason = RtsI18n.zhEnf("未找到匹配的制造配方，库存已有 %d", "No matching production recipe; %d in stock",
+                    diagTree.fromStockCount);
+            RecipeTreeNode root = RecipeTreeNode.missingLeaf(target, needed, diagTree.fromStockCount, false, reason);
+            return ProductionPlan.fail(target, count, initialCopy, Collections.emptyList(), root,
+                    RtsI18n.zhEnf("无法增产 %d × %s（%s）", "Cannot produce %d additional %s (%s)", count, target.displayName, reason));
+        }
         List<ProductionPlan.MissingRequirement> leafMissing = collectLeafMissingRequirements(diagTree);
         List<ProductionPlan.MissingRequirement> missing;
         if (!leafMissing.isEmpty()) {

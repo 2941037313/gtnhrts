@@ -6,8 +6,8 @@ import com.gtnhrts.baritone.pathing.AStarPathFinder;
 import com.gtnhrts.baritone.pathing.IWorldView;
 import com.gtnhrts.baritone.pathing.MoveType;
 import com.gtnhrts.baritone.pathing.PathResult;
-import com.gtnhrts.bees.BeeBreedingPlanner;
-import com.gtnhrts.crops.CropsNhPlanner;
+import com.gtnhrts.features.bees.BeeBreedingPlanner;
+import com.gtnhrts.features.crops.CropsNhPlanner;
 import com.gtnhrts.execution.HotItemSafetyHelper;
 import com.gtnhrts.execution.JobRecoveryManager;
 import com.gtnhrts.recipe.IRecipeSource;
@@ -16,7 +16,7 @@ import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.ProductionPlanner;
 import com.gtnhrts.recipe.RecipeStep;
-import com.gtnhrts.thaumcraft.Tc4ResearchPuzzleSolver;
+import com.gtnhrts.features.thaumcraft.Tc4ResearchPuzzleSolver;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
@@ -1126,24 +1126,24 @@ public class TaskBookFeaturesAndChaosTest {
     void smelteryNeverRecyclesGtMoldsUnderChineseLocaleAndAe2TerminalRequiresPanelFaceHit() {
         // Bug #88：GT 模具（32300..32399）、金属板、齿轮、工具与机器严禁投入匠魂冶炼炉回炉化水，
         // 即使在纯中文环境下（显示名不含英文 "mold" / "shape"）也必须按 ID 与类型精准拦截！
-        assertTrue(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 32306, "gt.metaitem.01.32306", "模具（锭）", ""));
-        assertTrue(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 32302, "gt.metaitem.01.32302", "模具（外壳）", ""));
-        assertTrue(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 32303, "gt.metaitem.01.32303", "模具（齿轮）", ""));
-        assertTrue(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 17305, "gt.metaitem.01.17305", "钢板", "plateSteel"));
-        assertTrue(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metatool.01", 16, "gt.metatool.01.16", "扳手", ""));
         // 原生金属锭、矿粉、金属粒、粗矿以及史莱姆球/胶水等正统原料仍正常允许熔炼！
-        assertFalse(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 11305, "gt.metaitem.01.11305", "钢锭", "ingotSteel"));
-        assertFalse(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 11301, "gt.metaitem.01.11301", "黄铜锭", "ingotBrass"));
-        assertFalse(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 2305, "gt.metaitem.01.2305", "钢粉", "dustSteel"));
-        assertFalse(com.gtnhrts.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "minecraft:iron_ingot", 0, "item.ingotIron", "铁锭", "ingotIron"));
 
         // Bug #90：贴在 (-92, 4, 1006) 北侧面（nx=0, ny=0, nz=-1, ordinal=2）的 AE2 ME 合成终端：

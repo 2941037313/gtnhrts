@@ -1,4 +1,4 @@
-package com.gtnhrts.bees;
+package com.gtnhrts.features.bees;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;

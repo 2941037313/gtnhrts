@@ -1,7 +1,7 @@
 package com.gtnhrts.recipe;
 
 import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.gui.RtsTreeLayout;
+import com.gtnhrts.ui.planner.RtsTreeLayout;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;

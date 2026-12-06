@@ -360,8 +360,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 net.minecraft.util.Vec3 eye = com.gtnhrts.baritone.control.InputOverrideHandler.getEyePosition(mc.thePlayer);
                 com.gtnhrts.baritone.api.Rotation rot = com.gtnhrts.baritone.api.Rotation.lookAt(
                         eye.xCoord, eye.yCoord, eye.zCoord, hitVec.xCoord, hitVec.yCoord, hitVec.zCoord);
-                mc.thePlayer.rotationYaw = rot.yaw;
-                mc.thePlayer.rotationPitch = rot.pitch;
+                com.gtnhrts.baritone.BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
                 if (mc.getNetHandler() != null) {
                     mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, mc.thePlayer.onGround));
@@ -452,8 +451,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 net.minecraft.util.Vec3 eye = com.gtnhrts.baritone.control.InputOverrideHandler.getEyePosition(mc.thePlayer);
                 com.gtnhrts.baritone.api.Rotation rot = com.gtnhrts.baritone.api.Rotation.lookAt(
                         eye.xCoord, eye.yCoord, eye.zCoord, hitVec.xCoord, hitVec.yCoord, hitVec.zCoord);
-                mc.thePlayer.rotationYaw = rot.yaw;
-                mc.thePlayer.rotationPitch = rot.pitch;
+                com.gtnhrts.baritone.BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
                 if (mc.getNetHandler() != null) {
                     mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, mc.thePlayer.onGround));

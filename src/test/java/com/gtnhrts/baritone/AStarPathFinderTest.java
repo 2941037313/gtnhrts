@@ -132,6 +132,26 @@ class AStarPathFinderTest {
     }
 
     @Test
+    void tunnelsThroughSolidRockAndClimbsToTheFaceWithNoPlacing() {
+        BlockPos3 start = new BlockPos3(0,40,0);
+        BlockPos3 face = new BlockPos3(6,43,0);
+        MockWorld rock = new MockWorld(50) {
+            @Override public boolean isLoaded(int x, int z) { return x >= 0 && x <= 6 && z == 0; }
+            @Override public boolean allowBreak() { return true; }
+            @Override public double getBreakCostTicks(int x, int y, int z) {
+                return isLoaded(x,z) && y >= start.y && y <= face.y+1 ? 8 : ActionCosts.COST_INF;
+            }
+        };
+        rock.set(0,40,0,Cell.AIR);
+        rock.set(0,41,0,Cell.AIR);
+        PathResult path = new AStarPathFinder(start, Goals.block(face), rock).calculate(1000,2000).get();
+        assertTrue(path.reachedGoal);
+        assertTrue(path.moves.contains(MoveType.ASCEND_EAST));
+        assertTrue(path.moves.contains(MoveType.TRAVERSE_EAST));
+        assertTrue(path.positions.stream().allMatch(pos -> pos.y >= start.y && pos.z == 0));
+    }
+
+    @Test
     void traverseFromSidePricesEveryGravelBlockAndRespectsProtectedBlocks() {
         MockWorld gravel = new MockWorld(40) {
             @Override public boolean allowBreak() { return true; }

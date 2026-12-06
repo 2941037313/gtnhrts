@@ -535,8 +535,8 @@ public final class GtnhToolMatcher {
                 if (lvl < 0 && k.registryId != null && k.registryId.contains("#tic=")) {
                     int headMat = GtnhToolMatchLogic.parseTicHeadMaterialId(k.registryId);
                     if (headMat >= 0) {
-                        com.gtnhrts.tinkers.TinkersRecipeBridge.MaterialSpec ms =
-                                com.gtnhrts.tinkers.TinkersRecipeBridge.getMaterialSpec(headMat);
+                        com.gtnhrts.compat.tinkers.TinkersRecipeBridge.MaterialSpec ms =
+                                com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getMaterialSpec(headMat);
                         if (ms != null) {
                             lvl = ms.harvestLevel;
                         }

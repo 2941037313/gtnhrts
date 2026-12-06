@@ -1,4 +1,4 @@
-package com.gtnhrts.gui;
+package com.gtnhrts.ui.planner;
 
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.Container;

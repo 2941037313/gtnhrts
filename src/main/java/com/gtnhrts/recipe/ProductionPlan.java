@@ -74,6 +74,11 @@ public final class ProductionPlan {
         }
     }
 
+    public boolean hasUnmatchedStockedOutput() {
+        return !success && missing.isEmpty() && rootTree != null && rootTree.missing
+                && rootTree.recipe == null && rootTree.fromStockCount >= rootTree.requiredCount;
+    }
+
     public static final class MissingRequirement {
         public final ItemKey item;
         public final int missingCount;

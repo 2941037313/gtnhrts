@@ -380,7 +380,7 @@ public final class HeadlessContainerHelper {
             return;
         }
 
-        if (isHeadlessHostScreen(mc)) {
+        if (isHeadlessHostScreen(mc) || (activeHeadlessGui != null && activeHeadlessGui.inventorySlots == open)) {
             int wid = open.windowId;
             try {
                 if (mc.thePlayer.sendQueue != null) {
@@ -462,6 +462,11 @@ public final class HeadlessContainerHelper {
             return;
         }
 
+        if (mc.currentScreen == null && activeHeadlessGui != null && event.gui instanceof GuiContainer
+                && activeHeadlessGui.inventorySlots == mc.thePlayer.openContainer
+                && !LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, System.currentTimeMillis())) {
+            closeServerContainerSafely(mc);
+        }
         if (event.gui == null) return;
         if (!(event.gui instanceof GuiContainer)) return;
         if (event.gui instanceof BuilderScreen
@@ -494,7 +499,10 @@ public final class HeadlessContainerHelper {
             return;
         }
 
-        if (!isHeadlessHostScreen(mc)) return;
+        boolean backgroundProduction = mc.currentScreen == null && TaskManager.get().isProductionControlActive()
+                && LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, System.currentTimeMillis());
+        if (!backgroundProduction && !isHeadlessHostScreen(mc)) return;
+        lastAutoOpenRequestMs = 0L;
 
         // 绑定新容器前先干净地关闭前一个隐藏 GUI
         if (activeHeadlessGui != null && activeHeadlessGui != incoming) {
@@ -520,8 +528,10 @@ public final class HeadlessContainerHelper {
                 incoming.width = Math.max(320, mc.currentScreen.width);
                 incoming.height = Math.max(240, mc.currentScreen.height);
             } else {
-                incoming.width = Math.max(320, incoming.width);
-                incoming.height = Math.max(240, incoming.height);
+                net.minecraft.client.gui.ScaledResolution resolution = new net.minecraft.client.gui.ScaledResolution(
+                        mc, mc.displayWidth, mc.displayHeight);
+                incoming.width = resolution.getScaledWidth();
+                incoming.height = resolution.getScaledHeight();
             }
         } catch (Throwable ignored) {}
         if (clsName.contains("modularui.common.internal.wrapper.ModularGui")) {

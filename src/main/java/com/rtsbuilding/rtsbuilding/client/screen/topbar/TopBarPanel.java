@@ -201,7 +201,7 @@ public final class TopBarPanel {
             rightCursor -= wAuto;
             drawPill(g, rightCursor, y, wAuto, h, autoLbl, autoOn,
                     UiRect.contains(rightCursor, y, wAuto, h, mouseX, mouseY),
-                    com.gtnhrts.gui.PlannerTheme.KEY_GREEN, com.gtnhrts.gui.PlannerTheme.OK_INK);
+                    com.gtnhrts.ui.planner.PlannerTheme.KEY_GREEN, com.gtnhrts.ui.planner.PlannerTheme.OK_INK);
             rightCursor -= gap;
         }
 
@@ -214,7 +214,7 @@ public final class TopBarPanel {
                 rightCursor -= wUndo;
                 drawPill(g, rightCursor, y, wUndo, h, undoLbl, false,
                         UiRect.contains(rightCursor, y, wUndo, h, mouseX, mouseY),
-                        com.gtnhrts.gui.PlannerTheme.KEY_GOLD, com.gtnhrts.gui.PlannerTheme.GOLD);
+                        com.gtnhrts.ui.planner.PlannerTheme.KEY_GOLD, com.gtnhrts.ui.planner.PlannerTheme.GOLD);
                 rightCursor -= gap;
             }
         }
@@ -228,7 +228,7 @@ public final class TopBarPanel {
                 rightCursor -= wClear;
                 drawPill(g, rightCursor, y, wClear, h, clearLbl, false,
                         UiRect.contains(rightCursor, y, wClear, h, mouseX, mouseY),
-                        com.gtnhrts.gui.PlannerTheme.KEY_RED, com.gtnhrts.gui.PlannerTheme.RED_INK);
+                        com.gtnhrts.ui.planner.PlannerTheme.KEY_RED, com.gtnhrts.ui.planner.PlannerTheme.RED_INK);
             }
         }
     }

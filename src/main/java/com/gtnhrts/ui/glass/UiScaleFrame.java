@@ -15,12 +15,6 @@ import org.lwjgl.opengl.GL11;
 public final class UiScaleFrame {
 
     private static int depth;
-    private static boolean prevDepthTest;
-    private static boolean prevDepthMask = true;
-    private static boolean prevAlphaTest;
-    private static boolean prevCullFace;
-    private static boolean prevLighting;
-    private static boolean prevBlend;
     private static double virtualW = 1280.0;
     private static double virtualH = 720.0;
     private static double uiDpr = 1.0;
@@ -64,14 +58,12 @@ public final class UiScaleFrame {
             return;
         }
         update(mc);
+        // HUD 可以嵌入其他模组的渲染阶段，返回时恢复调用方的纹理、混合及矩阵模式。
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT
+                | GL11.GL_TEXTURE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_SCISSOR_BIT
+                | GL11.GL_TRANSFORM_BIT | GL11.GL_LIGHTING_BIT);
+        OpenGlHelper.setActiveTexture(OpenGlHelper.defaultTexUnit);
         LiquidGlassRenderer.resetFrameState();
-
-        prevDepthTest = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
-        prevDepthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
-        prevAlphaTest = GL11.glIsEnabled(GL11.GL_ALPHA_TEST);
-        prevCullFace = GL11.glIsEnabled(GL11.GL_CULL_FACE);
-        prevLighting = GL11.glIsEnabled(GL11.GL_LIGHTING);
-        prevBlend = GL11.glIsEnabled(GL11.GL_BLEND);
 
         GL11.glDisable(GL11.GL_DEPTH_TEST);
         GL11.glDepthMask(false);
@@ -107,21 +99,7 @@ public final class UiScaleFrame {
         GL11.glPopMatrix();
         GL11.glMatrixMode(GL11.GL_PROJECTION);
         GL11.glPopMatrix();
-        GL11.glMatrixMode(GL11.GL_MODELVIEW);
-
-        GL11.glDepthMask(prevDepthMask);
-        if (prevDepthTest) GL11.glEnable(GL11.GL_DEPTH_TEST);
-        else GL11.glDisable(GL11.GL_DEPTH_TEST);
-        if (prevAlphaTest) GL11.glEnable(GL11.GL_ALPHA_TEST);
-        else GL11.glDisable(GL11.GL_ALPHA_TEST);
-        if (prevCullFace) GL11.glEnable(GL11.GL_CULL_FACE);
-        else GL11.glDisable(GL11.GL_CULL_FACE);
-        if (prevLighting) GL11.glEnable(GL11.GL_LIGHTING);
-        else GL11.glDisable(GL11.GL_LIGHTING);
-        if (prevBlend) GL11.glEnable(GL11.GL_BLEND);
-        else GL11.glDisable(GL11.GL_BLEND);
-        GL11.glEnable(GL11.GL_TEXTURE_2D);
-        GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+        GL11.glPopAttrib();
     }
 
     /** 在纯 GL/Vulkan 正交投影帧内直接就地渲染 ItemStack 图标。 */

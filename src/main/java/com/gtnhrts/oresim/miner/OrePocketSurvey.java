@@ -2,10 +2,6 @@ package com.gtnhrts.oresim.miner;
 
 import com.gtnhrts.baritone.api.BlockPos3;
 import java.util.HashSet;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.HashMap;
 import java.util.Set;
 
 /** 分批读取矿脉范围。相邻矿在开挖前一次登记，挖掉第一块后最后一块仍属于原矿簇。 */
@@ -55,19 +51,17 @@ final class OrePocketSurvey {
         return z >= south || west >= east || bottom > top;
     }
 
-    List<MiningArea> miningAreas() {
-        final int size = 4;
-        Map<BlockPos3, MiningArea> tiles = new HashMap<>();
+    VeinLayerCursor planRoute(BlockPos3 feet) {
+        Set<BlockPos3> targets = new HashSet<>();
         for (BlockPos3 ore : clustered) {
-            int x0 = west + (ore.x - west) / size * size;
-            int z0 = north + (ore.z - north) / size * size;
-            BlockPos3 key = new BlockPos3(x0, 0, z0);
-            MiningArea area = tiles.get(key);
-            int floor = area == null ? ore.y : Math.min(area.bottom(), ore.y);
-            int roof = area == null ? ore.y + 1 : Math.max(area.top(), ore.y + 1);
-            tiles.put(key, new MiningArea(x0, Math.min(x0 + size, east), z0, Math.min(z0 + size, south),
-                    floor, Math.min(255, roof)));
+            // 只清矿簇周围一格和头顶一层，不把两簇之间的荒石算成采面。
+            for (int x = Math.max(west, ore.x - 1); x < Math.min(east, ore.x + 2); x++) {
+                for (int z = Math.max(north, ore.z - 1); z < Math.min(south, ore.z + 2); z++) {
+                    targets.add(new BlockPos3(x, ore.y, z));
+                    targets.add(new BlockPos3(x, ore.y + 1, z));
+                }
+            }
         }
-        return new ArrayList<>(tiles.values());
+        return targets.isEmpty() ? null : new VeinLayerCursor(targets, feet);
     }
 }

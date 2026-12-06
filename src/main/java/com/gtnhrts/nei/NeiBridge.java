@@ -900,7 +900,8 @@ public final class NeiBridge {
             // 保护自动化操作中的服务端容器界面，防止在 NEI 事件循环内误按 Esc / E 中途关掉 GUI
             Minecraft mc = Minecraft.getMinecraft();
             if (com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
-                    && gui != null && !com.gtnhrts.client.AutoInputGuard.isUserInteractiveGui(mc, gui)) {
+                    && gui != null && !isAnyTextFieldFocused()
+                    && !com.gtnhrts.client.AutoInputGuard.isUserInteractiveGui(mc, gui)) {
                 return com.gtnhrts.client.AutoInputGuard.handleBotContainerKey(mc, keyCode, GuiScreen.isShiftKeyDown());
             }
             // 模态弹窗隔离：在 NEI LayoutManager 抢占 R/U/A/O/Backspace 之前吞掉所有按键事件！

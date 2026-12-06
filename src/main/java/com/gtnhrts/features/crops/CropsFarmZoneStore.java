@@ -1,4 +1,4 @@
-package com.gtnhrts.crops;
+package com.gtnhrts.features.crops;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;

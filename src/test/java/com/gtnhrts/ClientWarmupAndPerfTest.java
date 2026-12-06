@@ -3,7 +3,7 @@ package com.gtnhrts;
 import com.gtnhrts.ai.AiToolSchema;
 import com.gtnhrts.api.ui.AiUiApi;
 import com.gtnhrts.core.ClientWarmupManager;
-import com.gtnhrts.crops.CropsNhPlanner;
+import com.gtnhrts.features.crops.CropsNhPlanner;
 import com.gtnhrts.oresim.math.GtnhOreSimMath;
 import com.gtnhrts.oresim.math.PureXstr;
 import org.junit.jupiter.api.Test;

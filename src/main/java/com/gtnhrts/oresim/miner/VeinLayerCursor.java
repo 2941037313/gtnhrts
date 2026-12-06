@@ -1,101 +1,91 @@
 package com.gtnhrts.oresim.miner;
 
 import com.gtnhrts.baritone.api.BlockPos3;
-import java.util.BitSet;
-import java.util.function.Predicate;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.List;
+import java.util.Set;
 
-/** 记录当前层待检查的格子。实际站位决定下一块的位置，复查仍覆盖整个矿脉边界。 */
+/** 勘探完成后一次排好整条采矿路线。每层逐行往返，从上层末端接到下层。 */
 final class VeinLayerCursor {
-    private final int west, north, width, depth, bottom;
-    private final BitSet pending;
-    private final BitSet deferred = new BitSet();
-    private BlockPos3 blocked;
-    private int y;
-    private BlockPos3 current;
+    private final List<BlockPos3> route;
+    final MiningArea bounds;
+    private int layerStart;
+    private int nextLayer;
+    private final Deque<BlockPos3> pending = new ArrayDeque<>();
+    private final Deque<BlockPos3> deferred = new ArrayDeque<>();
+    private boolean retrying;
     private boolean changed;
+    private BlockPos3 blocked;
 
-    VeinLayerCursor(int west, int east, int north, int south, int bottom, int top, BlockPos3 feet) {
-        this.west = west;
-        this.north = north;
-        width = Math.max(0, east - west);
-        depth = Math.max(0, south - north);
-        this.bottom = Math.max(1, bottom);
-        y = Math.min(255, top);
-        pending = new BitSet(width * depth);
-        pending.set(0, width * depth);
-        chooseNearest(feet);
+    VeinLayerCursor(Set<BlockPos3> targets, BlockPos3 feet) {
+        route = new ArrayList<>(targets);
+        route.sort(Comparator.comparingInt((BlockPos3 p) -> p.y).reversed()
+                .thenComparingInt(p -> p.z).thenComparingInt(p -> p.x));
+        int west = Integer.MAX_VALUE, east = Integer.MIN_VALUE;
+        int north = Integer.MAX_VALUE, south = Integer.MIN_VALUE;
+        int start = 0;
+        while (start < route.size()) {
+            int end = start;
+            boolean reverseRow = false;
+            while (end < route.size() && route.get(end).y == route.get(start).y) {
+                int row = end;
+                BlockPos3 first = route.get(row);
+                while (end < route.size() && route.get(end).y == first.y && route.get(end).z == first.z) end++;
+                west = Math.min(west, first.x);
+                east = Math.max(east, route.get(end - 1).x + 1);
+                north = Math.min(north, first.z);
+                south = Math.max(south, first.z + 1);
+                if (reverseRow) Collections.reverse(route.subList(row, end));
+                reverseRow = !reverseRow;
+            }
+            if (feet.distSq(route.get(end - 1)) < feet.distSq(route.get(start))) {
+                Collections.reverse(route.subList(start, end));
+            }
+            feet = route.get(end - 1);
+            start = end;
+        }
+        bounds = new MiningArea(west, east, north, south, route.get(route.size()-1).y, route.get(0).y);
+        openNextLayer();
     }
 
-    BlockPos3 current() { return current; }
-
+    BlockPos3 current() { return pending.peekFirst(); }
     BlockPos3 blocked() { return blocked; }
 
-    void defer(BlockPos3 feet) {
-        deferred.set(index(current.x, current.z));
-        advance(false, feet);
+    private void openNextLayer() {
+        if (nextLayer == route.size()) return;
+        layerStart = nextLayer;
+        int y = route.get(nextLayer).y;
+        while (nextLayer < route.size() && route.get(nextLayer).y == y) pending.addLast(route.get(nextLayer++));
+        retrying = false;
     }
 
-    void advance(boolean mined, BlockPos3 feet) {
-        pending.clear(index(current.x, current.z));
+    void defer() {
+        deferred.addLast(current());
+        advance(false);
+    }
+
+    void advance(boolean mined) {
+        pending.removeFirst();
         changed |= mined;
-        if (pending.isEmpty()) {
-            if (!changed && !deferred.isEmpty()) {
-                int cell = deferred.nextSetBit(0);
-                blocked = new BlockPos3(west + cell % width, y, north + cell / width);
-                current = null;
-                return;
-            }
-            if (!changed) y--;
-            changed = false;
+        if (!pending.isEmpty()) return;
+        if (changed) {
+            // 沙砾可能回填已挖过的位置，换层前复查同层所有计划格。
+            for (int i = nextLayer - 1; i >= layerStart; i--) pending.addLast(route.get(i));
             deferred.clear();
-            if (y >= bottom) pending.set(0, width * depth);
+            retrying = true;
+        } else if (deferred.isEmpty()) {
+            openNextLayer();
+        } else if (retrying) {
+            blocked = deferred.getFirst();
+        } else {
+            // 从本层另一端补挖；已经挖通的石头可能给剩余目标打开了新的一面。
+            while (!deferred.isEmpty()) pending.addLast(deferred.removeLast());
+            retrying = true;
         }
-        chooseNearest(feet);
-    }
-
-    private int index(int x, int z) { return (z - north) * width + x - west; }
-
-    private void chooseNearest(BlockPos3 feet) {
-        current = null;
-        if (y < bottom || pending.isEmpty()) return;
-        int x = Math.max(west, Math.min(west + width - 1, feet.x));
-        double best = Double.POSITIVE_INFINITY;
-        for (int z = north; z < north + depth; z++) {
-            int column = index(x, z);
-            int left = pending.previousSetBit(column);
-            int right = pending.nextSetBit(column);
-            int first = index(west, z);
-            int nearest = right;
-            if (left >= first && (right < 0 || right >= first + width || column - left <= right - column)) nearest = left;
-            if (nearest < first || nearest >= first + width) continue;
-            int nx = west + nearest - first;
-            double dx = nx - (double) feet.x, dz = z - (double) feet.z;
-            double distance = dx * dx + dz * dz;
-            if (distance < best || (distance == best && z == feet.z)) {
-                current = new BlockPos3(nx, y, z);
-                best = distance;
-            }
-        }
-    }
-
-    /** 原选点隔墙时，先处理同层能直接命中的方块；被替换的目标仍在 pending 内。 */
-    boolean preferReachable(BlockPos3 feet, int radius, Predicate<BlockPos3> reachable) {
-        if (current == null || Math.abs(feet.y - y) > radius + 1) return false;
-        BlockPos3 best = null;
-        double bestDistance = Double.POSITIVE_INFINITY;
-        for (int z = Math.max(north, feet.z - radius); z < Math.min(north + depth, feet.z + radius + 1); z++) {
-            for (int x = Math.max(west, feet.x - radius); x < Math.min(west + width, feet.x + radius + 1); x++) {
-                if (!pending.get(index(x,z)) || (x == current.x && z == current.z)) continue;
-                BlockPos3 pos = new BlockPos3(x, y, z);
-                double distance = feet.distSq(pos);
-                if (distance < bestDistance && reachable.test(pos)) {
-                    bestDistance = distance;
-                    best = pos;
-                }
-            }
-        }
-        if (best == null) return false;
-        current = best;
-        return true;
+        changed = false;
     }
 }

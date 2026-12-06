@@ -42,7 +42,7 @@ import static com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen
 /** BuilderScreen 的组件与交互会话状态；继承 GuiContainer 以原生承载 GTNH 2.9.0 NEI（左书签 + 右物品搜索）。 */
 abstract class BuilderScreenComponentState extends GuiContainer {
     ClientRtsController controller;
-    final com.gtnhrts.gui.UnifiedCommandDock unifiedDock = new com.gtnhrts.gui.UnifiedCommandDock();
+    final com.gtnhrts.ui.planner.UnifiedCommandDock unifiedDock = new com.gtnhrts.ui.planner.UnifiedCommandDock();
     final com.gtnhrts.ui.screen.Builder3DHud builder3dHud = new com.gtnhrts.ui.screen.Builder3DHud();
     GuiTextField searchBox;
     GuiTextField craftSearchBox;
@@ -100,7 +100,7 @@ abstract class BuilderScreenComponentState extends GuiContainer {
     int rtsFlightToggleCooldownTicks = 0;
 
     BuilderScreenComponentState(IChatComponent title) {
-        super(new com.gtnhrts.gui.RtsDummyContainer());
+        super(new com.gtnhrts.ui.planner.RtsDummyContainer());
     }
 
     @Override

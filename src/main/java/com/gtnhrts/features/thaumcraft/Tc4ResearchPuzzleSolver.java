@@ -1,4 +1,4 @@
-package com.gtnhrts.thaumcraft;
+package com.gtnhrts.features.thaumcraft;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;

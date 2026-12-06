@@ -9,7 +9,6 @@ import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.MovementInput;
-import net.minecraft.util.MovementInputFromOptions;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.util.Vec3;
 import net.minecraftforge.common.util.ForgeDirection;
@@ -58,11 +57,30 @@ public final class InputOverrideHandler {
         this.miningFreeLook = enabled;
     }
 
+    private boolean keepsPlayerView() {
+        return miningFreeLook || com.gtnhrts.execution.TaskManager.get().isProductionControlActive();
+    }
+
     public void faceInteraction(EntityPlayerSP player, Rotation rotation) {
-        if (miningFreeLook) return;
+        if (keepsPlayerView()) return;
         player.rotationYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
                 player.prevRotationYaw, rotation.yaw);
         player.rotationPitch = rotation.pitch;
+    }
+
+    /** 水桶等物品在客户端同步按玩家朝向射线检测，仅在调用期间借用目标朝向。 */
+    public static void sendUseItemFacing(Minecraft mc, ItemStack stack, Rotation rotation) {
+        EntityPlayerSP player = mc.thePlayer;
+        float yaw = player.rotationYaw;
+        float pitch = player.rotationPitch;
+        try {
+            player.rotationYaw = rotation.yaw;
+            player.rotationPitch = rotation.pitch;
+            mc.playerController.sendUseItem(player, mc.theWorld, stack);
+        } finally {
+            player.rotationYaw = yaw;
+            player.rotationPitch = pitch;
+        }
     }
 
     public void setInput(Input input, boolean state) {
@@ -120,7 +138,7 @@ public final class InputOverrideHandler {
         stopBreaking(mc);
         BaritoneHookBridge.setActive(false);
         if (mc != null && mc.thePlayer != null && mc.thePlayer.movementInput instanceof BotMovementInput) {
-            mc.thePlayer.movementInput = new MovementInputFromOptions(mc.gameSettings);
+            mc.thePlayer.movementInput = ((BotMovementInput) mc.thePlayer.movementInput).previous;
         }
     }
 
@@ -584,7 +602,7 @@ public final class InputOverrideHandler {
                 BaritoneHookBridge.registerBoostKeyBinding(cachedBoostKey);
             }
             if (!(mc.thePlayer.movementInput instanceof BotMovementInput)) {
-                mc.thePlayer.movementInput = new BotMovementInput(this);
+                mc.thePlayer.movementInput = new BotMovementInput(this, mc.thePlayer.movementInput);
             }
             boolean sprintForced = isForced(Input.SPRINT);
             // 仅在疾跑时（直线奔跑 / 水平喷气背包飞行）启用 IC2/GraviSuite 的 boostKey，
@@ -609,7 +627,7 @@ public final class InputOverrideHandler {
         } else {
             BaritoneHookBridge.clearForcedKeys();
             if (mc.thePlayer.movementInput instanceof BotMovementInput) {
-                mc.thePlayer.movementInput = new MovementInputFromOptions(mc.gameSettings);
+                mc.thePlayer.movementInput = ((BotMovementInput) mc.thePlayer.movementInput).previous;
             }
         }
 
@@ -738,7 +756,7 @@ public final class InputOverrideHandler {
             return;
         }
         EntityPlayerSP player = mc.thePlayer;
-        if (miningFreeLook) {
+        if (keepsPlayerView()) {
             BaritoneHookBridge.setOverrideMoveYaw(lookTarget.yaw);
             return;
         }
@@ -798,7 +816,10 @@ public final class InputOverrideHandler {
     private static final class BotMovementInput extends MovementInput {
         private final InputOverrideHandler handler;
 
-        BotMovementInput(InputOverrideHandler handler) {
+        private final MovementInput previous;
+
+        BotMovementInput(InputOverrideHandler handler, MovementInput previous) {
+            this.previous = previous;
             this.handler = handler;
         }
 

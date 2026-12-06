@@ -1,4 +1,4 @@
-package com.gtnhrts.gui;
+package com.gtnhrts.ui.planner;
 
 import com.gtnhrts.recipe.RecipeTreeNode;
 

@@ -174,8 +174,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     hitVec = Vec3.createVectorHelper(hx, hy, hz);
                     rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hx, hy, hz);
                 }
-                mc.thePlayer.rotationYaw = rot.yaw;
-                mc.thePlayer.rotationPitch = rot.pitch;
+                com.gtnhrts.baritone.BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
                 if (mc.getNetHandler() != null) {
                     mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, mc.thePlayer.onGround));

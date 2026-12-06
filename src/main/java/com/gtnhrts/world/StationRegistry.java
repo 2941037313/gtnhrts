@@ -76,7 +76,8 @@ public final class StationRegistry {
     private Map<ItemKey, Integer> cachedAvailableStockReadOnly;
     private long cachedAvailableStockAtMs;
     private int cachedStockStorageRev = -1;
-    private int cachedStockInvFingerprint = 0;
+    private ItemStack[] inventorySlotsSnapshot = new ItemStack[0];
+    private Map<ItemKey, Integer> inventoryCounts = Collections.emptyMap();
     private int cachedStockAccessRev = -1;
     private int cachedStockFeetCellX = Integer.MIN_VALUE;
     private int cachedStockFeetCellZ = Integer.MIN_VALUE;
@@ -153,7 +154,7 @@ public final class StationRegistry {
             PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
             com.gtnhrts.lines.ProductionLineStore.get().ensureLoadedFor(worldKey, dim);
-            com.gtnhrts.crops.CropsFarmZoneStore.get().loadForWorld(worldKey, dim);
+            com.gtnhrts.features.crops.CropsFarmZoneStore.get().loadForWorld(worldKey, dim);
             BlockPos3 feet = currentPlayerFeet();
             // 为磁盘缓存中的坐标预先注册虚拟存储站点条目，使缓存库存立即可供规划使用
             for (BlockPos3 cachedPos : new ArrayList<>(storageContents.keySet())) {
@@ -189,7 +190,7 @@ public final class StationRegistry {
     public void onWorldUnloadOrDisconnect() {
         flushStorageCacheIfNeeded(true);
         com.gtnhrts.lines.VirtualMachineShadowManager.get().clearAll();
-        com.gtnhrts.crops.CropsFarmZoneStore.get().clearMemory();
+        com.gtnhrts.features.crops.CropsFarmZoneStore.get().clearMemory();
         StorageAccessConfig.get().clearMemory();
         com.gtnhrts.execution.JobRecoveryManager.get().clearMemoryCache();
         bumpStorageRevision();
@@ -1035,7 +1036,7 @@ public final class StationRegistry {
             return WorldStation.ticToolStation(pos);
         }
         if (clsName.endsWith("SmelteryLogic")) {
-            if (com.gtnhrts.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
+            if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
                 return WorldStation.ticSmeltery(pos);
             }
             return null;
@@ -1238,10 +1239,10 @@ public final class StationRegistry {
             if (nte == null) continue;
             String nCls = nte.getClass().getName();
             if (nCls.endsWith("SmelteryDrainLogic")) {
-                BlockPos3 master = com.gtnhrts.tinkers.TinkersRecipeBridge.getDrainMasterPos(nte);
+                BlockPos3 master = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getDrainMasterPos(nte);
                 if (master != null) {
                     TileEntity mte = world.getTileEntity(master.x, master.y, master.z);
-                    if (com.gtnhrts.tinkers.TinkersRecipeBridge.isValidSmeltery(mte)) {
+                    if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(mte)) {
                         return master;
                     }
                 }
@@ -1259,7 +1260,7 @@ public final class StationRegistry {
                         int ty = drainFallback.y + oy;
                         int tz = drainFallback.z + oz;
                         TileEntity cand = world.getTileEntity(tx, ty, tz);
-                        if (com.gtnhrts.tinkers.TinkersRecipeBridge.isValidSmeltery(cand)) {
+                        if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(cand)) {
                             int dSq = ox * ox + oy * oy + oz * oz;
                             if (dSq < bestDistSq) {
                                 bestDistSq = dSq;
@@ -2016,7 +2017,7 @@ public final class StationRegistry {
         for (Object obj : container.inventorySlots) {
             if (!(obj instanceof Slot)) continue;
             Slot slot = (Slot) obj;
-            if (ContainerSlotAdapter.isPlayerInventorySlot(slot)) {
+            if (!ContainerSlotAdapter.isCountableStorageSlot(slot)) {
                 continue;
             }
             totalStorageSlots++;
@@ -2032,7 +2033,7 @@ public final class StationRegistry {
         if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
         }
-        storageContents.put(pos, counts);
+        boolean stockChanged = !counts.equals(storageContents.put(pos, counts));
         storageFreeSlots.put(pos, freeSlots);
         storageLastUpdatedMs.put(pos, System.currentTimeMillis());
         if (!stations.containsKey(pos)) {
@@ -2051,7 +2052,8 @@ public final class StationRegistry {
                         BlockPos3 nb = new BlockPos3(pos.x + d[0], pos.y, pos.z + d[1]);
                         TileEntity nbTe = mc.theWorld.getTileEntity(nb.x, nb.y, nb.z);
                         if (nbTe != null && nbTe.getClass() == selfTe.getClass()) {
-                            storageContents.put(nb, new LinkedHashMap<>());
+                            Map<ItemKey, Integer> previous = storageContents.put(nb, new LinkedHashMap<>());
+                            stockChanged |= previous != null && !previous.isEmpty();
                             storageFreeSlots.put(nb, freeSlots);
                             storageLastUpdatedMs.put(nb, System.currentTimeMillis());
                         }
@@ -2060,7 +2062,7 @@ public final class StationRegistry {
             }
         }
         cacheDirty = true;
-        bumpStorageRevision();
+        if (stockChanged) bumpStorageRevision();
         flushStorageCacheIfNeeded(false);
     }
 
@@ -2113,7 +2115,7 @@ public final class StationRegistry {
     }
 
     /**
-     * 玩家主物品栏 + 所有可读已缓存存储箱的零克隆只读聚合视图（250ms TTL + 背包指纹校验）。
+     * 玩家主物品栏 + 所有可读已缓存存储箱的零克隆只读聚合视图（250ms TTL + 背包槽位快照校验）。
      * 非常适合绝不修改返回 Map 的 UI / HUD 高频库存查询。
      */
     public Map<ItemKey, Integer> getAvailableStockReadOnly(InventoryPlayer inv, World world) {
@@ -2138,7 +2140,7 @@ public final class StationRegistry {
 
     /**
      * 将玩家主物品栏与所有已缓存存储箱汇总为统一的可用库存映射表（包含固体物品及流体单元内的流体）。
-     * 采用短 TTL（250ms）+ 背包指纹 + {@link StorageAccessConfig#getRevision()} 版本缓存，
+     * 采用短 TTL（250ms）+ 背包槽位快照 + {@link StorageAccessConfig#getRevision()} 版本缓存，
      * 避免高频查询时反复扫描 36 个玩家槽位、格式化状态字符串或遍历数百个容器。
      */
     public Map<ItemKey, Integer> collectAvailableStock(EntityPlayerSP player) {
@@ -2152,7 +2154,7 @@ public final class StationRegistry {
     private void ensureAvailableStockCached(EntityPlayerSP player, InventoryPlayer inv, World world) {
         BlockPos3 feet = player != null ? InputOverrideHandler.getPlayerFeet(player) : currentPlayerFeet();
         long now = System.currentTimeMillis();
-        int invFp = computeInventoryFingerprint(inv);
+        boolean inventoryChanged = updateInventorySnapshot(inv);
         int accessRev = StorageAccessConfig.get().getRevision();
         int cellX = feet != null ? (feet.x >> 2) : 0;
         int cellZ = feet != null ? (feet.z >> 2) : 0;
@@ -2166,7 +2168,7 @@ public final class StationRegistry {
         if (cachedAvailableStock != null
                 && (now - cachedAvailableStockAtMs) < STOCK_CACHE_TTL_MS
                 && cachedStockStorageRev == storageRevision
-                && cachedStockInvFingerprint == invFp
+                && !inventoryChanged
                 && cachedStockAccessRev == accessRev
                 && cachedStockFeetCellX == cellX
                 && cachedStockFeetCellZ == cellZ) {
@@ -2177,15 +2179,7 @@ public final class StationRegistry {
         if (player != null) {
             refreshVirtualCarriedBackpacks(player);
         }
-        Map<ItemKey, Integer> total = new LinkedHashMap<>();
-        if (inv != null && inv.mainInventory != null) {
-            for (int i = 0; i < inv.mainInventory.length; i++) {
-                ItemStack st = inv.mainInventory[i];
-                if (st != null && st.stackSize > 0) {
-                    addStackAndContainedFluid(total, st, st.stackSize);
-                }
-            }
-        }
+        Map<ItemKey, Integer> total = new LinkedHashMap<>(inventoryCounts);
         StorageAccessConfig sac = StorageAccessConfig.get();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> storageEntry : storageContents.entrySet()) {
             if (!sac.isStorageReadable(storageEntry.getKey(), feet)) continue;
@@ -2194,11 +2188,11 @@ public final class StationRegistry {
             }
         }
         // 将已发现的匠魂冶炼炉内部同步到客户端的熔融金属流体一并计入可用库存
-        if (effWorld != null && com.gtnhrts.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
+        if (effWorld != null && com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
             for (WorldStation st : stations.values()) {
                 if (st.type != StationType.TIC_SMELTERY) continue;
                 TileEntity te = effWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
-                for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
+                for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
                     if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                         ItemKey fk = ItemKeyAdapter.fromSmelteryFluid(fs);
                         if (fk != null) {
@@ -2213,29 +2207,30 @@ public final class StationRegistry {
         cachedAvailableStockReadOnly = Collections.unmodifiableMap(total);
         cachedAvailableStockAtMs = now;
         cachedStockStorageRev = storageRevision;
-        cachedStockInvFingerprint = invFp;
         cachedStockAccessRev = accessRev;
         cachedStockFeetCellX = cellX;
         cachedStockFeetCellZ = cellZ;
     }
 
-    private static int computeInventoryFingerprint(InventoryPlayer inventory) {
-        if (inventory == null || inventory.mainInventory == null) {
-            return 0;
-        }
-        int h = 1;
-        ItemStack[] inv = inventory.mainInventory;
-        for (int i = 0; i < inv.length; i++) {
-            ItemStack st = inv[i];
-            if (st == null || st.getItem() == null || st.stackSize <= 0) {
-                h = 31 * h;
-            } else {
-                int itemHash = System.identityHashCode(st.getItem());
-                int tagHash = st.hasTagCompound() ? st.getTagCompound().hashCode() : 0;
-                h = 31 * h + (itemHash ^ (st.getItemDamage() * 17) ^ (st.stackSize * 131) ^ tagHash);
+    private boolean updateInventorySnapshot(InventoryPlayer inventory) {
+        ItemStack[] slots = inventory == null ? null : inventory.mainInventory;
+        int size = slots == null ? 0 : slots.length;
+        boolean changed = inventorySlotsSnapshot.length != size;
+        if (changed) inventorySlotsSnapshot = new ItemStack[size];
+        for (int i = 0; i < size; i++) {
+            if (!ItemStack.areItemStacksEqual(inventorySlotsSnapshot[i], slots[i])) {
+                inventorySlotsSnapshot[i] = ItemStack.copyItemStack(slots[i]);
+                changed = true;
             }
         }
-        return h;
+        if (!changed) return false;
+        Map<ItemKey, Integer> counts = new LinkedHashMap<>();
+        for (ItemStack stack : inventorySlotsSnapshot) {
+            if (stack != null) addStackAndContainedFluid(counts, stack, stack.stackSize);
+        }
+        if (counts.equals(inventoryCounts)) return false;
+        inventoryCounts = counts;
+        return true;
     }
 
     /** 扫描并更新 {@code player} 随身携带或穿戴的所有背包的虚拟站点及实时 NBT 库存内容（Bug #14）。 */

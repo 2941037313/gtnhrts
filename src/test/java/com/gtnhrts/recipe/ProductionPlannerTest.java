@@ -49,6 +49,18 @@ class ProductionPlannerTest {
         }
     }
 
+    @Test
+    void additionalStockedOutputWithoutMatchingRecipeIsNotAMissingIngredient() {
+        Map<ItemKey, Integer> stock = Map.of(IRON_PLATE, 10_000_000);
+        ProductionPlan plan = ProductionPlanner.plan(IRON_PLATE, 1, true, stock, List.of(),
+                new MapRecipeSource(), Map.of());
+        assertFalse(plan.success);
+        assertTrue(plan.hasUnmatchedStockedOutput());
+        assertTrue(plan.missing.isEmpty());
+        assertEquals(10_000_000, plan.rootTree.fromStockCount);
+        assertTrue(ProductionPlanner.plan(IRON_PLATE, 1, false, stock, List.of(),
+                new MapRecipeSource(), Map.of()).success);
+    }
     private static MapRecipeSource createBronzeChainRecipes() {
         MapRecipeSource src = new MapRecipeSource();
 

@@ -12,19 +12,83 @@ class MiningApproachTest {
     };
 
     @Test
-    void distantHighVeinUsesGroundWaypointsAndNeverClimbsIntoAir() {
+    void tightEntranceCanUseItsNeighbourAfterOneColumnFails() {
+        MiningApproach route = new MiningApproach(0,2,0,1,40);
+        BlockPos3 feet = new BlockPos3(-4,70,0);
+        assertTrue(route.select(feet,HILL));
+        assertEquals(new BlockPos3(0,70,0),route.target);
+        assertTrue(route.tryTunnel());
+        assertTrue(route.select(feet,HILL));
+        route.reject();
+        assertTrue(route.select(feet,HILL));
+        assertEquals(new BlockPos3(1,70,0),route.target);
+        route.reject();
+        assertFalse(route.select(feet,HILL));
+    }
+
+    @Test
+    void staircaseDoesNotStartWhenOnlyAnIntermediateFloorIsSafe() {
+        MiningApproach.Terrain cave = new MiningApproach.Terrain() {
+            public int travelY(int x, int z) { return 40; }
+            public int surfaceY(int x, int z) { return 80; }
+            public boolean usableShaftFloor(int x, int y, int z) { return y == 43; }
+        };
+        MiningApproach route = new MiningApproach(0,4,0,4,51);
+        BlockPos3 feet = new BlockPos3(1,40,1);
+        assertTrue(route.select(feet,cave));
+        route.arrived();
+        assertFalse(route.select(feet,cave));
+        assertNull(route.target);
+    }
+
+    @Test
+    void opensAHorizontalTunnelWhenTheVeinHasNoOpenEntrance() {
+        MiningApproach.Terrain stone = new MiningApproach.Terrain() {
+            public int travelY(int x, int z) { return -1; }
+            public int surfaceY(int x, int z) { return 80; }
+            public int tunnelY(int x, int z) { return z == 4 ? 42 : -1; }
+            public boolean usableShaftFloor(int x, int y, int z) { return true; }
+        };
+        MiningApproach route = new MiningApproach(50, 60, 0, 10, 36);
+        BlockPos3 feet = new BlockPos3(0,42,4);
+        assertTrue(route.select(feet, stone));
+        assertEquals(MiningApproach.Leg.ENTRY, route.leg);
+        assertTrue(route.digging());
+        assertTrue(route.tunnelBounds().contains(12,43,4));
+        assertFalse(route.tunnelBounds().contains(12,41,4));
+        assertFalse(route.tunnelBounds().contains(12,42,18));
+        BlockPos3 entry = route.target;
+        route.arrived();
+        assertTrue(route.select(entry, stone));
+        assertEquals(MiningApproach.Leg.DESCEND, route.leg);
+        assertNull(route.tunnelBounds());
+    }
+
+    @Test
+    void unreachableWalkingEntranceGetsOneDiggingAttemptBeforeChangingEntrance() {
+        MiningApproach route = new MiningApproach(0,12,0,12,40);
+        BlockPos3 feet = new BlockPos3(-5,70,3);
+        assertTrue(route.select(feet,HILL));
+        BlockPos3 first = route.target;
+        assertFalse(route.digging());
+        assertTrue(route.tryTunnel());
+        assertTrue(route.select(feet,HILL));
+        assertEquals(first,route.target);
+        assertTrue(route.digging());
+        assertFalse(route.tryTunnel());
+        route.reject();
+        assertTrue(route.select(feet,HILL));
+        assertNotEquals(first,route.target);
+        assertFalse(route.digging());
+    }
+
+    @Test
+    void distantLoadedVeinGetsOneEntranceGoalAndNeverClimbsIntoAir() {
         MiningApproach route = new MiningApproach(595,610,-700,-685,84);
         BlockPos3 feet = new BlockPos3(594,68,-647);
         assertTrue(route.select(feet,HILL));
-        assertEquals(MiningApproach.Leg.TRAVEL,route.leg);
-        assertEquals(70,route.target.y);
-        assertTrue(route.target.z < feet.z);
-        BlockPos3 waypoint = route.target;
-        assertTrue(route.select(feet.offset(-3,6,0),HILL));
-        assertEquals(waypoint,route.target);
-        route.arrived();
-        assertTrue(route.select(waypoint,HILL));
         assertEquals(MiningApproach.Leg.ENTRY,route.leg);
+        assertEquals(70,route.target.y);
         assertTrue(route.entry.x >= 595 && route.entry.z < -685);
         BlockPos3 entry = route.entry;
         route.arrived();
@@ -44,7 +108,7 @@ class MiningApproachTest {
         route.arrived();
         assertTrue(route.select(entry,HILL));
         assertEquals(MiningApproach.Leg.DESCEND,route.leg);
-        assertEquals(62,route.target.y);
+        assertEquals(40,route.target.y);
         route.reject();
         assertTrue(route.select(entry,HILL));
         assertEquals(MiningApproach.Leg.ENTRY,route.leg);
@@ -66,20 +130,20 @@ class MiningApproachTest {
         route.arrived();
         assertTrue(route.select(feet,cave));
         assertEquals(MiningApproach.Leg.ASCEND,route.leg);
-        assertEquals(48,route.target.y);
+        assertEquals(63,route.target.y);
         assertTrue(route.target.x < 5 && route.target.z < 5);
     }
     @Test
-    void usesFarBankWhenIntermediateWaypointIsUnderWater() {
+    void targetsTheDistantEntranceEvenWhenACloserBankIsAvailable() {
         MiningApproach.Terrain river = new MiningApproach.Terrain() {
             public int travelY(int x, int z) { return x >= 42 ? 64 : -1; }
             public int surfaceY(int x, int z) { return 64; }
             public boolean usableShaftFloor(int x, int y, int z) { return true; }
         };
-        MiningApproach route = new MiningApproach(75, 85, 0, 10, 40);
+        MiningApproach route = new MiningApproach(175, 185, 0, 10, 40);
         assertTrue(route.select(new BlockPos3(0, 64, 2), river));
-        assertEquals(MiningApproach.Leg.TRAVEL, route.leg);
-        assertTrue(route.target.x >= 42);
+        assertEquals(MiningApproach.Leg.ENTRY, route.leg);
+        assertEquals(new BlockPos3(175, 64, 2), route.target);
     }
 
     @Test

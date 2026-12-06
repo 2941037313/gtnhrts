@@ -10,9 +10,10 @@ import static org.junit.jupiter.api.Assertions.*;
 class MiningShoreAndInputTest {
     @Test
     void miningKeepsMouseLookEvenWhileNavigationOwnsMovement() {
-        assertFalse(ScreenLockPolicy.locksWorldLook(true, true));
-        assertTrue(ScreenLockPolicy.locksWorldLook(true, false));
-        assertFalse(ScreenLockPolicy.locksWorldLook(false, false));
+        assertFalse(ScreenLockPolicy.locksWorldLook(true, true, false));
+        assertFalse(ScreenLockPolicy.locksWorldLook(true, false, true));
+        assertTrue(ScreenLockPolicy.locksWorldLook(true, false, false));
+        assertFalse(ScreenLockPolicy.locksWorldLook(false, false, false));
     }
 
     @Test

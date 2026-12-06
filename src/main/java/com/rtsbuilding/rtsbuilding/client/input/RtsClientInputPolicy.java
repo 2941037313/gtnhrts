@@ -21,7 +21,7 @@ final class RtsClientInputPolicy {
         if (!(screen instanceof GuiContainer)
                 || screen instanceof BuilderScreen
                 || screen instanceof RtsCraftTerminalScreen
-                || ((GuiContainer) screen).inventorySlots instanceof com.gtnhrts.gui.RtsDummyContainer) {
+                || ((GuiContainer) screen).inventorySlots instanceof com.gtnhrts.ui.planner.RtsDummyContainer) {
             return false;
         }
         String cls = screen.getClass().getName();

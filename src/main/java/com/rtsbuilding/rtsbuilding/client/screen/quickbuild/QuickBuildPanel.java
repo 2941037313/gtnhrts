@@ -206,8 +206,8 @@ public final class QuickBuildPanel extends RtsWindowPanel {
         int fullH = QuickBuildWindowLayout.windowHeight(core.mode == QuickBuildUiMode.DESTROY);
         int maxScroll = Math.max(0, fullH - this.windowHeight);
         if (maxScroll > 0) {
-            com.gtnhrts.gui.PlannerTheme.drawScrollBar(
-                    contentX() + contentWidth() - com.gtnhrts.gui.PlannerTheme.SCROLLBAR_W - 1,
+            com.gtnhrts.ui.planner.PlannerTheme.drawScrollBar(
+                    contentX() + contentWidth() - com.gtnhrts.ui.planner.PlannerTheme.SCROLLBAR_W - 1,
                     contentY() + 2,
                     contentHeight() - 4,
                     this.scrollY, maxScroll, contentHeight(), fullH);

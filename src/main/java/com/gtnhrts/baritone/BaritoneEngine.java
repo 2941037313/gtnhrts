@@ -149,6 +149,11 @@ public final class BaritoneEngine {
             return;
         }
 
+        if (com.gtnhrts.client.AutoInputGuard.manualProductionMovement(mc)) {
+            input.stopAll(mc);
+            return;
+        }
+
         if (activeGoal == null) {
             if (!com.gtnhrts.oresim.OreSimManager.get().getMiner().isActivelyBreakingBlock()) {
                 input.tick(mc, false);
@@ -160,7 +165,7 @@ public final class BaritoneEngine {
         PathExecutor exec = currentExecutor;
         boolean stableHeight = !groundMiningRoute || mc.thePlayer.onGround
                 || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder();
-        if (stableHeight && (exec == null || !exec.isOnStairStep()) && activeGoal.isInGoal(feet)) {
+        if (stableHeight && (exec == null || !exec.isOnStairStep()) && (exec == null ? activeGoal.isInGoal(feet) : exec.hasReachedGoal(feet))) {
             currentExecutor = null;
             AStarPathFinder pf = inProgress;
             if (pf != null) {
@@ -179,7 +184,7 @@ public final class BaritoneEngine {
             if (exec.getIndex() > previousIndex) recovery.reachedWaypoint(feet);
             if (exec.isFinished()) {
                 currentExecutor = null;
-                if (activeGoal != null && !activeGoal.isInGoal(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
+                if (activeGoal != null && !exec.hasReachedGoal(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
                     // 已到达当前路径段末尾；计算下一段路径
                     startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), activeGoal);
                 } else {
@@ -215,6 +220,8 @@ public final class BaritoneEngine {
             prev.cancel();
         }
         int chunkRadius = Math.max(8, (RtsConfig.stationScanRadius >> 4) + 2);
+        boolean requireComplete = com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive();
+        if (requireComplete) chunkRadius = Math.max(chunkRadius, mc.gameSettings.renderDistanceChunks + 1);
         MinecraftWorldView worldView = MinecraftWorldView.capture(
                 mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, !groundMiningRoute);
         worldView.setMiningBounds(com.gtnhrts.oresim.OreSimManager.get().getMiner().pathBreakBounds(start));
@@ -229,7 +236,7 @@ public final class BaritoneEngine {
         executor.execute(() -> {
             Optional<PathResult> result;
             try {
-                result = finder.calculate(primaryMs, failMs, blockedStepCosts);
+                result = finder.calculate(primaryMs, failMs, blockedStepCosts, requireComplete);
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.error("Baritone pathfinding threw exception", t);
                 mc.func_152344_a(() -> {
@@ -246,7 +253,7 @@ public final class BaritoneEngine {
                 }
                 inProgress = null;
                 currentExecutor = new PathExecutor(result.get(), allowBreakForGoal, allowPlaceForGoal,
-                        worldView.canFlyOrJetpack(), worldView);
+                        worldView.canFlyOrJetpack(), worldView, requireComplete);
                 state = State.PATHING;
             });
         });

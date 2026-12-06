@@ -1,5 +1,7 @@
 package com.gtnhrts.core;
 
+import cpw.mods.fml.common.Loader;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.api.ui.BeesUiApi;
 import com.gtnhrts.api.ui.CropsUiApi;
@@ -8,7 +10,7 @@ import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.oresim.GtnhOreSimulator;
 import com.gtnhrts.oresim.OreSimManager;
 import com.gtnhrts.recipe.InGameRecipeSource;
-import com.gtnhrts.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageCacheStore;
 import com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintPanel;
@@ -253,6 +255,14 @@ public final class ClientWarmupManager {
         }
     }
 
+    public boolean isStationScanPending() {
+        return mainQueue.queuedNames.containsKey("station_initial_scan");
+    }
+
+    public void requestStationScan(Minecraft mc) {
+        mainQueue.enqueueIfAbsent(StationRegistry.get().createIncrementalScanTask(mc));
+    }
+
     public void onWorldUnload() {
         inWorld = false;
         activeWorldDimKey = "";
@@ -312,7 +322,7 @@ public final class ClientWarmupManager {
             }
             // 若 OreSim 种子已就绪（或通过 SeedCracker/手动输入发生了变更），则在后台预热 24 区块矿脉与石油数据
             OreSimManager oreMgr = OreSimManager.get();
-            if (oreMgr.hasSeed()) {
+            if (oreMgr.hasSeed() && Loader.isModLoaded("gregtech")) {
                 long seed = oreMgr.getActiveSeed();
                 if (!lastWarmedHasSeed || seed != lastWarmedOreSeed || dim != lastWarmedOreDim) {
                     lastWarmedHasSeed = true;
@@ -425,10 +435,7 @@ public final class ClientWarmupManager {
         });
 
         // 2. 主线程按帧预算（<=1.5ms/tick）增量扫描工作站 -> 完成后自动触发后台 ReachabilityMap 可达性图预热！
-        MainThreadSliceTask stationTask = StationRegistry.get().createIncrementalScanTask(mc);
-        if (stationTask != null) {
-            mainQueue.enqueueIfAbsent(stationTask);
-        }
+        requestStationScan(mc);
     }
 
     private static long elapsedMs(long startNanos) {

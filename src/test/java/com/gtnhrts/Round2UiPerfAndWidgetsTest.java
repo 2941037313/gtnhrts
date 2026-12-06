@@ -487,11 +487,13 @@ class Round2UiPerfAndWidgetsTest {
         assertTrue(stationRegSrc.contains("StorageAccessConfig.get().getRevision()"));
 
         String scaleFrameSrc = readUtf8("src/main/java/com/gtnhrts/ui/glass/UiScaleFrame.java");
-        assertTrue(scaleFrameSrc.contains("GL_DEPTH_WRITEMASK"));
-        assertTrue(scaleFrameSrc.contains("prevBlend"));
+        assertTrue(scaleFrameSrc.contains("GL11.glPushAttrib("));
+        assertTrue(scaleFrameSrc.contains("GL11.GL_DEPTH_BUFFER_BIT"));
+        assertTrue(scaleFrameSrc.contains("GL11.GL_COLOR_BUFFER_BIT"));
+        assertTrue(scaleFrameSrc.contains("GL11.glPopAttrib()"));
         assertTrue(scaleFrameSrc.contains("getDepth()"));
 
-        String dockSrc = readUtf8("src/main/java/com/gtnhrts/gui/UnifiedCommandDock.java");
+        String dockSrc = readUtf8("src/main/java/com/gtnhrts/ui/planner/UnifiedCommandDock.java");
         assertTrue(dockSrc.contains("getEffectiveStationCount()"));
 
         String commanderSrc = readUtf8("src/main/java/com/gtnhrts/ui/screen/LiquidCommanderScreen.java");

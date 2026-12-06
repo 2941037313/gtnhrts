@@ -45,6 +45,7 @@ public final class PathExecutor {
     private int scaffoldCooldownTicks;
     private int doorClickCooldown;
     private BlockPos3 openedDoorToClose;
+    private final boolean exactDestination;
     private boolean finished;
     private boolean failed;
 
@@ -65,6 +66,12 @@ public final class PathExecutor {
     }
 
     public PathExecutor(PathResult path, boolean allowBreak, boolean allowPlace, boolean allowFlight, IWorldView worldView) {
+        this(path, allowBreak, allowPlace, allowFlight, worldView, false);
+    }
+
+    public PathExecutor(PathResult path, boolean allowBreak, boolean allowPlace, boolean allowFlight,
+                        IWorldView worldView, boolean exactDestination) {
+        this.exactDestination = exactDestination;
         this.worldView = worldView;
         this.allowFlight = allowFlight;
         this.path = path;
@@ -131,6 +138,10 @@ public final class PathExecutor {
         return blockedWalkingStep;
     }
 
+    public boolean hasReachedGoal(BlockPos3 feet) {
+        return exactDestination ? path.dest().equals(feet) : path.goal.isInGoal(feet);
+    }
+
     public boolean isFinished() {
         return finished;
     }
@@ -168,7 +179,7 @@ public final class PathExecutor {
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
         boolean stableHeight = allowFlight || player.onGround || player.isInWater() || player.isOnLadder();
-        if (stableHeight && !isOnStairStep() && path.goal.isInGoal(feet)) {
+        if (stableHeight && !isOnStairStep() && hasReachedGoal(feet)) {
             finished = true;
             input.clearLookTarget();
             return;
@@ -184,7 +195,8 @@ public final class PathExecutor {
         for (int lookAhead = maxLookAhead; lookAhead > index; lookAhead--) {
             BlockPos3 node = path.positions.get(lookAhead);
             double rad = MobilityMath.computeLookAheadRadiusForNode(path, index, lookAhead, horizSpeed, highSpeedMode);
-            if (stableHeight && MobilityMath.isYMatchedForStep(feetY, feet.y, node.y)
+            if (stableHeight && (!exactDestination || lookAhead < path.length() - 1 || node.equals(feet))
+                    && MobilityMath.isYMatchedForStep(feetY, feet.y, node.y)
                     && horizontalDistSq(player, node) <= rad * rad) {
                 index = lookAhead;
                 ticksOnStep = 0;
@@ -283,7 +295,7 @@ public final class PathExecutor {
             if (reachedY) {
                 index++;
                 ticksOnStep = 0;
-                if (index >= path.length() - 1 || path.goal.isInGoal(dst)) {
+                if (index >= path.length() - 1 || hasReachedGoal(dst)) {
                     finished = true;
                     input.clearLookTarget();
                 }
@@ -408,10 +420,10 @@ public final class PathExecutor {
         boolean isFinalNode = (index + 1 >= path.length() - 1);
         double arrivalRad = MobilityMath.computeSegmentArrivalRadius(path, index, horizSpeed, highSpeedMode);
         boolean yMatched = stableHeight && MobilityMath.isYMatchedForStep(feetY, feet.y, dst.y);
-        if (horizDistSq <= arrivalRad * arrivalRad && yMatched) {
+        if (horizDistSq <= arrivalRad * arrivalRad && yMatched && (!exactDestination || !isFinalNode || dst.equals(feet))) {
             index++;
             ticksOnStep = 0;
-            if (index >= path.length() - 1 || path.goal.isInGoal(dst)) {
+            if (index >= path.length() - 1 || hasReachedGoal(dst)) {
                 finished = true;
                 input.clearLookTarget();
             }

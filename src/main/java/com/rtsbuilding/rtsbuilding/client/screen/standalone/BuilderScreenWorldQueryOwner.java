@@ -96,7 +96,7 @@ final class BuilderScreenWorldQueryOwner {
 
     boolean isWorldArea(double mouseX, double mouseY) {
             int bottomLimit = (com.gtnhrts.RtsConfig.uiShowNeiSidebars && com.gtnhrts.nei.NeiBridge.isNeiVisible())
-                    ? (screen.height - com.gtnhrts.gui.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE)
+                    ? (screen.height - com.gtnhrts.ui.planner.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE)
                     : screen.height;
             return mouseX >= screen.centerLeftX()
                     && mouseX < screen.centerRightX()
@@ -107,7 +107,7 @@ final class BuilderScreenWorldQueryOwner {
         }
 
     int getBottomY() {
-            return screen.height - com.gtnhrts.gui.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE;
+            return screen.height - com.gtnhrts.ui.planner.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE;
         }
 
     int getFloatingPanelAvailableHeight(int panelY) {

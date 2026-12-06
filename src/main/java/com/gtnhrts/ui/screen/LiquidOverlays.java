@@ -468,11 +468,7 @@ public final class LiquidOverlays {
             msg = (res != null && res.message != null && !res.message.isEmpty())
                     ? res.message
                     : RtsI18n.zhEn("已加入并启动：" + name + " " + qtyLabel, "Queued & started: " + name + " " + qtyLabel);
-            MuoniumIslandBridge.publishNotice(
-                    com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
-                            ? RtsI18n.zhEn("已追加排队", "Queued")
-                            : RtsI18n.zhEn("立即合成", "Craft Now"),
-                    name + " " + qtyLabel, (res != null && res.ok) ? "ok" : "warn");
+            MuoniumIslandBridge.publishNotice(name + " " + qtyLabel, msg, (res != null && res.ok) ? "ok" : "warn");
         } else {
             int idx = hasPin
                     ? ProductionQueue.get().addWithPinnedRecipe(qtyKey, stack, qty, qtyPinnedMachineId)

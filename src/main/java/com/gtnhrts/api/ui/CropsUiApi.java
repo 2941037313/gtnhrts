@@ -3,11 +3,11 @@ package com.gtnhrts.api.ui;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.core.ClientWarmupManager;
-import com.gtnhrts.crops.CropsFarmZone;
-import com.gtnhrts.crops.CropsFarmZoneStore;
-import com.gtnhrts.crops.CropsNhAutoController;
-import com.gtnhrts.crops.CropsNhPlanner;
-import com.gtnhrts.crops.CropsNhRegistryBridge;
+import com.gtnhrts.features.crops.CropsFarmZone;
+import com.gtnhrts.features.crops.CropsFarmZoneStore;
+import com.gtnhrts.features.crops.CropsNhAutoController;
+import com.gtnhrts.features.crops.CropsNhPlanner;
+import com.gtnhrts.features.crops.CropsNhRegistryBridge;
 import com.gtnhrts.recipe.ItemKey;
 
 import java.util.ArrayList;

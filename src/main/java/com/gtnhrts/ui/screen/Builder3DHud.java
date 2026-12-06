@@ -559,7 +559,7 @@ public final class Builder3DHud {
         ui.releaseImeFocus();
     }
 
-    public void applyInitialMode(com.gtnhrts.gui.UnifiedCommandDock.DockTab tab) {
+    public void applyInitialMode(com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab tab) {
         long now = System.currentTimeMillis();
         if (RegionDrawDraft.getActive() != null) {
             selectTool(Tool.REGION);
@@ -569,11 +569,11 @@ public final class Builder3DHud {
             startBlueprintBoxCapture();
             return;
         }
-        if (tab == com.gtnhrts.gui.UnifiedCommandDock.DockTab.BLUEPRINTS) {
+        if (tab == com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.BLUEPRINTS) {
             activeTool = Tool.BLUEPRINT;
             activeDrawer = "blueprint";
             lastCatalogMs = now - 1800L;
-        } else if (tab == com.gtnhrts.gui.UnifiedCommandDock.DockTab.PLANNER) {
+        } else if (tab == com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.PLANNER) {
             activeTool = Tool.SINGLE;
             activeDrawer = "planner";
             lastPlannerCatalogMs = now - 800L;
