@@ -1,4 +1,4 @@
-package com.gtnhrts.thaumcraft;
+package com.gtnhrts.features.thaumcraft;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -14,14 +14,14 @@ import java.util.PriorityQueue;
 import java.util.Set;
 
 /**
- * Pure deterministic Thaumcraft 4 Research Table Hex-Grid Puzzle Solver (Item 11).
+ * 纯确定性的神秘时代 4（Thaumcraft 4）研究台六边形网格自动解谜求解器（第 11 项功能）。
  *
- * <p>Uses an aspect-augmented Steiner-tree shortest-path solver over TC4's exact axial hex coordinate
- * system and aspect compound graph. Respects player's available aspect counts (favoring abundant/primal
- * aspects) and plans primal/compound combinations whenever a bridging aspect has 0 count in the pool.</p>
+ * <p>在 TC4 精确的轴向六边形坐标系与要素合成图上运行要素增强型斯坦纳树（Steiner-tree）最短路算法。
+ * 严格遵守玩家当前拥有的要素储量（优先消耗充裕的基础/常见要素），并在过渡要素库存为 0 时
+ * 自动规划由基础/低阶要素逐步合成所需的复合要素步骤。</p>
  */
 public final class Tc4ResearchPuzzleSolver {
-    /** Exact Thaumcraft 4 HexUtils.Hex.getNeighbour(0..5) axial deltas (q, r). */
+    /** 与 Thaumcraft 4 的 HexUtils.Hex.getNeighbour(0..5) 完全一致的轴向六边形邻格偏移量 (q, r)。 */
     public static final int[][] HEX_DIRS = {
             {0, -1}, {1, -1}, {1, 0}, {0, 1}, {-1, 1}, {-1, 0}
     };
@@ -179,14 +179,14 @@ public final class Tc4ResearchPuzzleSolver {
 
     private Tc4ResearchPuzzleSolver() {}
 
-    /** Packs axial hex {@code (q, r)} and dense {@code aspectId} into a collision-free primitive 64-bit search key. */
+    /** 将轴向六边形坐标 {@code (q, r)} 与稠密整数 {@code aspectId} 打包为无碰撞的 64 位原始类型搜索键。 */
     public static long packStateKey(int q, int r, int aspectId) {
         return (((long) (q & 0xFFFF)) << 48)
                 | (((long) (r & 0xFFFF)) << 32)
                 | (aspectId & 0xFFFFFFFFL);
     }
 
-    /** Merges {@code playerPool} and {@code bonusPool} counts into a combined solver pool without mutating inputs. */
+    /** 在不修改输入映射的前提下，将玩家自身要素池 {@code playerPool} 与研究台额外要素池 {@code bonusPool} 合并为求解器总池。 */
     public static Map<String, Integer> mergeAspectPools(Map<String, Integer> playerPool,
                                                         Map<String, Integer> bonusPool) {
         Map<String, Integer> merged = new HashMap<>();
@@ -208,9 +208,9 @@ public final class Tc4ResearchPuzzleSolver {
     }
 
     /**
-     * Computes exact {@code PacketAspectCombinationToServer} {@code (ab1, ab2)} table-bonus flags across a sequence
-     * of {@link CombineStep}s, consuming {@code playerKnowledge} first and setting {@code ab = true} when an input
-     * aspect must be drawn from {@code TileResearchTable.bonusAspects} (mirroring TC4's server packet handler).
+     * 针对一系列 {@link CombineStep} 要素合成步骤，精确计算 {@code PacketAspectCombinationToServer} 所需的
+     * {@code (ab1, ab2)} 研究台奖励池标志位：优先消耗玩家自身知识库 {@code playerKnowledge}，仅当某输入要素不足、
+     * 必须取自 {@code TileResearchTable.bonusAspects} 时才将 {@code ab} 置为 {@code true}（严格镜像 TC4 服务端包处理逻辑）。
      */
     public static List<CombinePacketPlan> planCombinePacketFlags(List<CombineStep> combines,
                                                                  Map<String, Integer> playerPool,
@@ -228,7 +228,7 @@ public final class Tc4ResearchPuzzleSolver {
             if (cs == null) continue;
             boolean ab1 = consumePlayerOrBonus(cs.aspect1, livePlayer, liveBonus);
             boolean ab2 = consumePlayerOrBonus(cs.aspect2, livePlayer, liveBonus);
-            // TC4 server always credits the newly combined compound aspect into playerKnowledge
+            // TC4 服务端始终会将新合成出来的复合要素记入玩家自身的 playerKnowledge 池中
             livePlayer.put(cs.result, livePlayer.getOrDefault(cs.result, 0) + 1);
             plans.add(new CombinePacketPlan(cs, ab1, ab2));
         }
@@ -252,12 +252,12 @@ public final class Tc4ResearchPuzzleSolver {
     }
 
     /**
-     * Solves a Thaumcraft 4 research note hex puzzle connecting ALL fixed root aspects into one valid graph.
+     * 求解 Thaumcraft 4 研究笔记六边形连线谜题，将所有固定起始根要素连通为一张合法连通图。
      *
-     * @param board     map of EVERY playable hex on the note -> current Aspect tag (null if empty)
-     * @param rootHexes set of fixed root hexes that must all become connected
-     * @param graph     TC4 Aspect compound graph
-     * @param poolIn    available count per aspect tag (player knowledge + table bonus)
+     * @param board     研究笔记上每个可放置六边形格 -> 当前已有要素标签（空格为 null）的映射
+     * @param rootHexes 必须全部相互连通的固定根要素六边形坐标集合
+     * @param graph     TC4 要素复合关系图
+     * @param poolIn    每种要素标签的可用总数量（玩家自身要素 + 研究台奖励要素）
      */
     public static SolveResult solve(Map<HexCoord, String> board,
                                     Set<HexCoord> rootHexes,
@@ -282,7 +282,7 @@ public final class Tc4ResearchPuzzleSolver {
                         "Solved TC4 research in " + allPlacements.size() + " placement(s), " + allCombines.size() + " combine(s)");
             }
 
-            // Connect the main cluster (cluster 0) to the cheapest other cluster via multi-source Dijkstra in (Hex, Aspect) space
+            // 在 (Hex, Aspect) 状态空间上运行多源 Dijkstra，以最低代价将主连通分量（cluster 0）桥接至最近的另一连通分量
             Set<HexCoord> sourceCluster = expandConnectedComponent(liveBoard, rootClusters.get(0), graph);
             Set<HexCoord> targetHexes = new HashSet<>();
             for (int i = 1; i < rootClusters.size(); i++) {
@@ -314,7 +314,7 @@ public final class Tc4ResearchPuzzleSolver {
                                                             Set<HexCoord> targets,
                                                             AspectGraph graph,
                                                             Map<String, Integer> pool) {
-        // Build dense integer aspect table so search uses primitive long keys and int[] pool clones
+        // 构建稠密整数要素映射表，使搜索全程使用原始类型 long 键与轻量 int[] 库存克隆
         List<String> tags = new ArrayList<>(graph.defs.keySet());
         for (HexCoord c : board.keySet()) {
             String t = board.get(c);
@@ -385,21 +385,21 @@ public final class Tc4ResearchPuzzleSolver {
 
             for (int d = 0; d < 6; d++) {
                 HexCoord nextCoord = cur.coord.neighbor(d);
-                if (!board.containsKey(nextCoord)) continue; // Outside playable hex grid
+                if (!board.containsKey(nextCoord)) continue; // 超出笔记可放置六边形网格边界
 
                 String existing = board.get(nextCoord);
                 if (existing != null) {
-                    // Check if we just bridged into ANY target cluster hex with a valid aspect link!
+                    // 检查是否刚刚通过合法要素连接成功桥接到了任意目标连通分量的格子上！
                     if (targets.contains(nextCoord) && graph.areLinked(cur.aspect, existing)) {
                         return reconstructBridge(cur);
                     }
                     continue;
                 }
 
-                // Empty hex: never revisit a hex already placed along this path!
+                // 空六边形格：绝不重复踏入当前路径上已经放置过要素的格子！
                 if (pathContainsCoord(cur, nextCoord)) continue;
 
-                // Try every aspect linked to cur.aspect, deducting from cur.remainingPool so scarce primals cannot double-spend!
+                // 尝试每一个与 cur.aspect 存在合成/分解关系的要素，并从 cur.remainingPool 实时扣减库存，严防稀缺基础要素被重复透支！
                 int[] linkedIds = adjIds[cur.aspectId];
                 for (int i = 0; i < linkedIds.length; i++) {
                     int nextId = linkedIds[i];
@@ -476,10 +476,9 @@ public final class Tc4ResearchPuzzleSolver {
     }
 
     /**
-     * Simulates acquiring {@code tag} from {@code tempPool} (either directly or via recursive compound synthesis),
-     * deducting consumed aspects across BOTH left and right synthesis subtrees so shared primals with {@code count == 1}
-     * can never be double-counted. Commits deductions to {@code tempPool} atomically on success and returns positive
-     * placement cost, or leaves {@code tempPool} unchanged and returns {@code -1.0D} if impossible.
+     * 模拟从临时要素池 {@code tempPool} 中获取一个 {@code tag} 要素（直接扣减现货或通过递归复合合成），
+     * 在左右两棵合成子树之间共享扣减计数，彻底杜绝库存仅剩 {@code count == 1} 的共享基础要素被左右子树重复使用。
+     * 成功时原子化提交扣减至 {@code tempPool} 并返回正数放置代价；若库存不足以获取则保持 {@code tempPool} 原封不动并返回 {@code -1.0D}。
      */
     public static double simulateSynthesisCost(String tag,
                                                AspectGraph graph,

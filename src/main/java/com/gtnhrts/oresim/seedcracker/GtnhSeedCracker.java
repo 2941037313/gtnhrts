@@ -18,10 +18,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongConsumer;
 
 /**
- * Background asynchronous controller for GTNH 1.7.10 client-side seed cracking.
+ * GTNH 1.7.10 纯客户端世界种子异步反推（SeedCracker）后台控制器。
  *
- * <p>Combines {@link WorldFeatureScanner}'s collected 1.7.10 structures, GTNH ore veins, and biomes
- * with {@link GtnhSeedCrackerMath}'s parallel 48-bit LCG lift and 1.7.10 {@link GenLayer} 64-bit lift.
+ * <p>结合 {@link WorldFeatureScanner} 采集到的 1.7.10 遗迹结构、GTNH 矿脉与生物群系观测数据，
+ * 调用 {@link GtnhSeedCrackerMath} 执行多线程 48 位 LCG 低位提升与 1.7.10 {@link GenLayer} 64 位完整种子还原。
  */
 public final class GtnhSeedCracker {
     public enum Status {
@@ -98,10 +98,10 @@ public final class GtnhSeedCracker {
     }
 
     /**
-     * Launches an asynchronous full 1.7.10 + GTNH seed crack on a background daemon thread.
+     * 在后台守护线程上启动异步 1.7.10 + GTNH 完整种子反推任务。
      *
-     * @param world current client world (for Overworld GTNH vein pool and WorldType)
-     * @param onSeedCracked callback invoked when a unique/confirmed 64-bit seed is recovered
+     * @param world 当前客户端世界（用于获取主世界 GTNH 矿脉池与世界类型 WorldType）
+     * @param onSeedCracked 成功反推出唯一确认的 64 位种子时触发的回调
      */
     public synchronized boolean startCrack(World world, LongConsumer onSeedCracked) {
         if (isRunning()) return false;
@@ -179,7 +179,7 @@ public final class GtnhSeedCracker {
                 return;
             }
 
-            // Remember: GTNH Ore Veins ONLY depend on S48! Even before 64-bit lift, we have S48!
+            // 注意：GTNH 矿脉生成【仅依赖低 48 位种子 S48】！哪怕在 64 位群系提升完成前，S48 就已经可以直接预测矿脉！
             if (biomes.isEmpty()) {
                 long s48 = s48List.get(0);
                 crackedSeed64 = s48;
@@ -210,8 +210,8 @@ public final class GtnhSeedCracker {
                 }
             }
 
-            // Fallback: if modded biome gen (e.g. RTG/BOP) prevented vanilla GenLayer match,
-            // S48 still predicts 100% of GTNH Ore Veins!
+            // 回退机制：若整合包/模组群系生成（如 RTG/BOP）导致原版 GenLayer 群系无法匹配，
+            // 低 48 位种子 S48 依然能够 100% 精确预测所有 GTNH 矿脉！
             long fallbackS48 = s48List.get(0);
             crackedSeed64 = fallbackS48;
             status = Status.CRACKED;
@@ -225,12 +225,12 @@ public final class GtnhSeedCracker {
         }
     }
 
-    /** Tests a 64-bit candidate seed against observed 1.7.10 biomes via vanilla {@code GenLayer}. */
+    /** 通过原版 1.7.10 {@code GenLayer} 校验一个 64 位候选种子是否与观测到的真实生物群系一致。 */
     public static boolean matchesBiomes1710(long candidateSeed, WorldType worldType, List<BiomeObs> biomes) {
         try {
             GenLayer[] layers = GenLayer.initializeAllBiomeGenerators(candidateSeed, worldType);
             if (layers == null || layers.length < 2 || layers[1] == null) return false;
-            GenLayer exactBiomeLayer = layers[1]; // 1:1 block resolution Voronoi zoom
+            GenLayer exactBiomeLayer = layers[1]; // 1:1 方块级分辨率的 Voronoi 缩放层
             int matched = 0;
             for (int i = 0, n = biomes.size(); i < n; i++) {
                 BiomeObs b = biomes.get(i);

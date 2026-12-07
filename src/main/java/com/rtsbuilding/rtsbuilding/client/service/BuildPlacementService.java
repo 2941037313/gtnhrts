@@ -27,7 +27,7 @@ import java.util.function.BooleanSupplier;
 public final class BuildPlacementService {
 
     // =========================================================================
-    //  Placement item state
+    //  放置物品状态
     // =========================================================================
 
     private String selectedItemId = "";
@@ -42,13 +42,13 @@ public final class BuildPlacementService {
     private String placementStateItemId = "";
 
     // =========================================================================
-    //  Build shape
+    //  建造形状
     // =========================================================================
 
     private BuildShape buildShape = BuildShape.BLOCK;
 
     // =========================================================================
-    //  Item/fluid selection access
+    //  物品/流体选中状态访问
     // =========================================================================
 
     public String getSelectedItemId() { return this.selectedItemId; }
@@ -64,7 +64,7 @@ public final class BuildPlacementService {
     public String getPlacementStatePreset() { return this.placementStatePreset; }
 
     // =========================================================================
-    //  Build shape access
+    //  建造形状访问
     // =========================================================================
 
     public BuildShape getBuildShape() { return this.buildShape; }
@@ -81,7 +81,7 @@ public final class BuildPlacementService {
     }
 
     // =========================================================================
-    //  Item selection
+    //  物品选择
     // =========================================================================
 
     public void selectStorageEntry(int index, List<StorageEntry> entries,
@@ -187,7 +187,7 @@ public final class BuildPlacementService {
     }
 
     // =========================================================================
-    //  Placement operations
+    //  放置操作
     // =========================================================================
 
     public void placeSelected(RayTraceResult hit, boolean forcePlace, Vec3d rayOrigin, Vec3d rayDir,
@@ -197,8 +197,8 @@ public final class BuildPlacementService {
                               Runnable requestStoragePage,
                               boolean isLocalPlayerCreative, long storageTotalCount, boolean hasStoragePageSnapshot) {
         if (hit == null) return;
-        // Pure-client Legit Projection Mode: always creates a persistent client-side GhostProjection
-        // that the Auto-Crafting + Baritone engine builds legitimately (zero server cheat packets!).
+        // 纯客户端合规投影模式：始终创建持久化的客户端 GhostProjection，
+        // 由自动合成 + Baritone 引擎按原版合规流程建造（零服务端作弊数据包！）。
         ItemStack proto = resolveProjectionPrototype();
         if (proto == null || !(proto.getItem() instanceof ItemBlock)) {
             return;
@@ -222,7 +222,7 @@ public final class BuildPlacementService {
                                    boolean isLocalPlayerCreative, long storageTotalCount,
                                    boolean hasStoragePageSnapshot) {
         if (hits == null || hits.isEmpty()) return;
-        // Pure-client Legit Projection Mode: batch-create GhostProjections with bounce-in animation + undo!
+        // 纯客户端合规投影模式：批量创建带弹入动画与撤销记录的 GhostProjection！
         ItemStack proto = resolveProjectionPrototype();
         if (proto == null || !(proto.getItem() instanceof ItemBlock)) {
             return;
@@ -238,8 +238,8 @@ public final class BuildPlacementService {
             if (h == null || h.getBlockPos() == null) continue;
             BlockPos bp = h.getBlockPos();
             if (bp.getY() < 0 || bp.getY() > 255) continue;
-            // ShapeWorldOperationPlanner.wrapPlacementHits already passes resolved target coordinates (not clicked neighbor faces).
-            // Never double-offset by sideHit here; only filter occupied non-replaceable blocks when skipIfOccupied && !overwriteExisting.
+            // ShapeWorldOperationPlanner.wrapPlacementHits 已传入解析后的最终目标坐标（而非被点击的相邻方块面）。
+            // 此处绝不能再按 sideHit 二次偏移；仅在 skipIfOccupied && !overwriteExisting 时跳过已占用的不可替换方块。
             if (skipIfOccupied && !overwriteExisting) {
                 net.minecraft.block.Block existing = mc.theWorld.getBlock(bp.getX(), bp.getY(), bp.getZ());
                 boolean worldSolid = existing != null
@@ -272,7 +272,7 @@ public final class BuildPlacementService {
                     && !com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(this.selectedItemPreview)) {
                 return this.selectedItemPreview;
             }
-            // Explicitly on an empty RTS hotbar slot: NEVER fall back to player survival held item!
+            // 明确处于空的 RTS 快捷栏槽位时：绝不回退使用玩家生存模式主手持握物品！
             return null;
         }
         if (this.selectedItemPreview != null
@@ -294,8 +294,8 @@ public final class BuildPlacementService {
         if (hit == null || hit.getBlockPos() == null) return null;
         BlockPos bp = hit.getBlockPos();
         com.gtnhrts.baritone.api.BlockPos3 hitPos3 = new com.gtnhrts.baritone.api.BlockPos3(bp.getX(), bp.getY(), bp.getZ());
-        // Bug #17: Placed ghost projections count as solid anchor blocks so the next projection
-        // can snap directly onto their clicked face instead of overwriting the air cell inside them!
+        // Bug #17：已放置的幽灵投影应视为实体锚点方块，使后续投影能够直接吸附在
+        // 其被点击面上，而不会覆盖投影内部的空气格！
         boolean isPlacedGhost = com.gtnhrts.projection.ProjectionManager.get().getProjection(hitPos3) != null;
         if (!isPlacedGhost) {
             net.minecraft.block.Block hitBlock = world.getBlock(bp.getX(), bp.getY(), bp.getZ());
@@ -317,7 +317,7 @@ public final class BuildPlacementService {
     }
 
     // =========================================================================
-    //  Fluid storage
+    //  流体存储
     // =========================================================================
 
     public void storeFluidFromStorageItem(String itemId) {
@@ -335,24 +335,24 @@ public final class BuildPlacementService {
     }
 
     // =========================================================================
-    //  Interaction operations
+    //  交互操作
     // =========================================================================
 
     public void interactEmpty(RayTraceResult hit, Vec3d rayOrigin, Vec3d rayDir,
                               Runnable beginRemoteMenuOpenGrace) {
-        // Pure-client mode: do not send server remote-interact cheat packets.
+        // 纯客户端模式：不发送服务端远程方块交互作弊数据包。
     }
 
     public void interactEntityEmpty(int entityId, Vec3d hitLocation, Vec3d rayOrigin, Vec3d rayDir,
                                     Runnable beginRemoteMenuOpenGrace) {
-        // Pure-client mode: do not send server remote-entity-interact cheat packets.
+        // 纯客户端模式：不发送服务端远程实体交互作弊数据包。
     }
 
     public void interactBlockWithToolSlot(RayTraceResult hit, int toolSlot, Vec3d rayOrigin, Vec3d rayDir,
                                           Runnable beginRemoteMenuOpenGrace) {
         if (hit == null || this.emptyHandSelected) return;
-        // Pure-client Legit Projection Mode: right-clicking with a block in hotbar creates a GhostProjection,
-        // NEVER when BuilderScreen is on an empty RTS hotbar slot or non-placement tool!
+        // 纯客户端合规投影模式：快捷栏选中方块时右键点击将创建 GhostProjection；
+        // 当 BuilderScreen 处于空的 RTS 快捷栏槽位或非放置类工具时绝不触发！
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.currentScreen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen) {
             com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen bs =
@@ -378,7 +378,7 @@ public final class BuildPlacementService {
 
     public void useItemInAirWithToolSlot(RayTraceResult hit, int toolSlot, Vec3d rayOrigin, Vec3d rayDir,
                                          Runnable beginRemoteMenuOpenGrace) {
-        // Pure-client mode: no remote item-use server packets.
+        // 纯客户端模式：不发送远程使用物品的服务端数据包。
     }
 
     public void interactBlockWithPinnedItem(RayTraceResult hit, String itemId, Vec3d rayOrigin, Vec3d rayDir,
@@ -398,20 +398,20 @@ public final class BuildPlacementService {
 
     public void interactEntityWithToolSlot(int entityId, Vec3d hitLocation, int toolSlot, Vec3d rayOrigin, Vec3d rayDir,
                                            Runnable beginRemoteMenuOpenGrace) {
-        // Pure-client mode: no remote entity-interact server packets.
+        // 纯客户端模式：不发送远程实体交互的服务端数据包。
     }
 
     public void interactEntityWithPinnedItem(int entityId, Vec3d hitLocation, String itemId, Vec3d rayOrigin, Vec3d rayDir,
                                              Runnable beginRemoteMenuOpenGrace) {
-        // Pure-client mode: no remote entity-interact server packets.
+        // 纯客户端模式：不发送远程实体交互的服务端数据包。
     }
 
     // =========================================================================
-    //  Break operations
+    //  破坏操作
     // =========================================================================
 
     public void breakPlaced(BlockPos pos, EnumFacing face, boolean allowAdjacentFallback) {
-        // Pure-client Legit Mode: remove GhostProjection first; otherwise queue real world block for surgical demolition.
+        // 纯客户端合规模式：优先移除 GhostProjection；否则将真实世界方块加入精准拆除队列。
         if (pos == null) return;
         com.gtnhrts.baritone.api.BlockPos3 pos3 = new com.gtnhrts.baritone.api.BlockPos3(pos.getX(), pos.getY(), pos.getZ());
         if (com.gtnhrts.projection.ProjectionManager.get().removeProjection(pos3) != null) {
@@ -424,11 +424,11 @@ public final class BuildPlacementService {
     }
 
     // =========================================================================
-    //  Rotation
+    //  旋转操作
     // =========================================================================
 
     public void rotateBlock(BlockPos pos) {
-        // Pure-client mode: rotate client-side GhostProjection at pos (zero server rotate packets).
+        // 纯客户端模式：旋转客户端本地 pos 处的 GhostProjection（零服务端旋转数据包）。
         if (pos == null) return;
         com.gtnhrts.projection.ProjectionManager.get().rotateProjection(
                 new com.gtnhrts.baritone.api.BlockPos3(pos.getX(), pos.getY(), pos.getZ()), 1, true);
@@ -467,7 +467,7 @@ public final class BuildPlacementService {
     }
 
     // =========================================================================
-    //  Internal helpers
+    //  内部辅助方法
     // =========================================================================
 
     private void clearSelectedItemOnly() {
@@ -523,10 +523,10 @@ public final class BuildPlacementService {
     }
 
     // =========================================================================
-    //  Public helpers for controller callbacks
+    //  供控制器回调使用的公开辅助方法
     // =========================================================================
 
-    /** Refreshes the selected item preview from storage entries */
+    /** 根据存储条目刷新当前选中物品的预览状态 */
     public void syncSelectedPreviewFromStorage(List<StorageEntry> entries,
                                                boolean hasStoragePageSnapshot,
                                                long storageTotalCount) {
@@ -547,8 +547,8 @@ public final class BuildPlacementService {
 
     private boolean shouldAutoClearSelectedItemWhenUnavailable(boolean hasStoragePageSnapshot,
                                                                 long storageTotalCount) {
-        // Pure-client Ghost Projection Mode: players can always project any block even when
-        // server-side remote storage snapshot count is 0 (auto-crafting + AE2 fills it automatically).
+        // 纯客户端幽灵投影模式：即便服务端远程存储快照数量为 0，玩家也始终可以投射任意方块
+        // （后续会由自动合成 + AE2 自动补齐所需材料）。
         return false;
     }
 

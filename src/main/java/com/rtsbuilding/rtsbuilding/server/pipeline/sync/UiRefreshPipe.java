@@ -28,7 +28,7 @@ public final class UiRefreshPipe implements PipelinePipe<PipelineContext> {
     public PipelineResult execute(PipelineContext ctx) {
         RtsStorageSession session = ctx.getData(SessionValidatePipe.KEY_SESSION);
         if (session == null) {
-            return PipelineResult.success(); // non-critical, skip gracefully
+            return PipelineResult.success(); // 非关键步骤，安全跳过即可
         }
 
         int page = ctx.hasData(ARG_PAGE_NUMBER)

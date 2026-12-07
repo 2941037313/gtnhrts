@@ -11,9 +11,9 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 
 /**
- * Tick-paced, server-safe GUI windowClick queue for MC 1.7.10.
- * Prevents packet flooding, avoids BogoSorter interference, bursts consecutive single-item right-clicks,
- * and guarantees cursor items are returned cleanly before closing GUIs.
+ * 面向 MC 1.7.10 的按 tick 节拍限流、服务端安全的 GUI windowClick 点击队列驱动器。
+ * 防止数据包洪泛刷屏、规避 BogoSorter 拦截干扰、支持同槽连续单件右键突发连点，
+ * 并保证在关闭任何 GUI 前将鼠标光标上残留的物品干净地放回背包。
  */
 public final class GuiClickDriver {
     public static final int MODE_PICKUP = 0;
@@ -89,16 +89,15 @@ public final class GuiClickDriver {
     }
 
     /**
-     * Batch Fix #45: Pure Minecraft-free pacing policy for post-click cooldowns (directly testable in headless JUnit 5).
+     * Batch Fix #45：零 Minecraft 依赖的点击后冷却节拍策略（可直接由无头 JUnit 5 测试验证）。
      *
-     * <p>Normal stackable items run at full 20 Hz ({@code cooldown = baseCooldownTicks - 1}, i.e. 0 ticks).
-     * However, IC2 damageable / electric / NBT items (e.g. {@code IC2:itemBatLamaCrystal},
-     * {@code IC2:reactorHeatSwitchDiamond}) mutate client-side {@code stackTagCompound} during slot rendering
-     * via {@code StackUtil.getOrCreateNbtData}. When picked up via {@code C0EPacketClickWindow}, the server
-     * executes the pickup onto the server cursor, detects the NBT mismatch, locks the container
-     * ({@code setPlayerIsPresent(ep, false)}), and sends {@code S32(accepted=false) + S30 + S2F}.
-     * Waiting 4 ticks before the follow-up placement click lets the client's {@code C0F} unlock the server
-     * container so the placement click into the crafting grid / machine slot always succeeds on the first try.
+     * <p>普通可堆叠物品以满速 20 Hz 运行（{@code cooldown = baseCooldownTicks - 1}，即 0 tick 间隔）。
+     * 但 IC2 带耐久 / 带电量 / 含动态 NBT 的物品（如 {@code IC2:itemBatLamaCrystal}、
+     * {@code IC2:reactorHeatSwitchDiamond}）在客户端渲染槽位时会通过 {@code StackUtil.getOrCreateNbtData}
+     * 原地修改客户端的 {@code stackTagCompound}。当通过 {@code C0EPacketClickWindow} 拿起该物品时，
+     * 服务端虽然已将其放到服务端光标上，但因检测到 NBT 不一致会锁定容器
+     * （{@code setPlayerIsPresent(ep, false)}）并下发 {@code S32(accepted=false) + S30 + S2F}。
+     * 在后续放置点击前等待 4 tick，可让客户端回传的 {@code C0F} 先解锁服务端容器，确保放入合成格或机器槽一次成功。
      */
     public static final class CooldownPolicy {
         private CooldownPolicy() {}
@@ -156,8 +155,8 @@ public final class GuiClickDriver {
     }
 
     /**
-     * Queues a deterministic click sequence to move {@code amount} items from {@code srcSlot} to {@code dstSlot}.
-     * Caller guarantees cursor is empty before this sequence runs.
+     * 将从 {@code srcSlot} 向 {@code dstSlot} 移动 {@code amount} 个物品的确定性点击序列排入队列。
+     * 调用方需保证该序列开始执行前鼠标光标为空。
      */
     public void enqueueMoveExact(Container container, Slot srcSlot, Slot dstSlot, int amount) {
         if (srcSlot == null || dstSlot == null || amount <= 0) return;
@@ -168,13 +167,13 @@ public final class GuiClickDriver {
         int toMove = Math.min(amount, available);
 
         if (toMove >= available) {
-            // Pick up full stack and place into destination (2 clicks)
+            // 左键整组拿起并左键放入目标槽位（共 2 次点击）
             enqueueLeftClick(container, srcSlot.slotNumber);
             enqueueLeftClick(container, dstSlot.slotNumber);
             return;
         }
 
-        // If moving more than half of the stack, pick up full stack, return (available - toMove) to src, drop rest in dst!
+        // 若需移动的数量超过半组：左键整组拿起，右键/分批将多余的 (available - toMove) 放回源槽，再把剩余部分左键放入目标槽！
         int leave = available - toMove;
         if (leave < toMove) {
             enqueueLeftClick(container, srcSlot.slotNumber);
@@ -185,7 +184,7 @@ public final class GuiClickDriver {
             return;
         }
 
-        // Pick up full stack, right-click destination `toMove` times (1 item each), return rest to source
+        // 左键整组拿起，在目标槽位右键点击 `toMove` 次（每次放下 1 个），最后将剩余物品左键放回源槽
         enqueueLeftClick(container, srcSlot.slotNumber);
         for (int i = 0; i < toMove; i++) {
             enqueueRightClick(container, dstSlot.slotNumber);
@@ -194,8 +193,8 @@ public final class GuiClickDriver {
     }
 
     /**
-     * NEI-style grouped multi-slot distribution: picks up {@code srcSlot} ONCE, distributes
-     * {@code amountPerSlot} items into every slot in {@code dstSlots}, and returns any remainder ONCE.
+     * NEI 风格的多槽位分组派发：仅从 {@code srcSlot} 拿起一次物品，
+     * 向 {@code dstSlots} 中的每个目标槽位各分配 {@code amountPerSlot} 个，最后将剩余部分一次性放回源槽。
      */
     public int enqueueMultiSlotDistribute(Container container, Slot srcSlot, java.util.List<Slot> dstSlots, int amountPerSlot) {
         if (srcSlot == null || dstSlots == null || dstSlots.isEmpty() || amountPerSlot <= 0) return 0;
@@ -228,10 +227,9 @@ public final class GuiClickDriver {
     }
 
     /**
-     * Executes queued windowClicks when cooldown expires.
-     * Consecutive right-click placements (e.g. dropping N single items into the same slot) are bursted
-     * up to {@value #MAX_RIGHT_CLICK_BURST} per tick for snappy transfers.
-     * Returns true if at least one click was executed this tick.
+     * 当冷却归零时执行队列中的 windowClick 操作。
+     * 针对同一槽位连续放置单个物品的右键点击会自动聚合成突发连点（每 tick 最多 {@value #MAX_RIGHT_CLICK_BURST} 次），以加速摆格。
+     * 若当前 tick 至少执行了一次点击则返回 true。
      */
     public boolean tick(Minecraft mc) {
         if (cooldown > 0) {
@@ -250,7 +248,7 @@ public final class GuiClickDriver {
                 && open != mc.thePlayer.inventoryContainer
                 && (open == null || open.windowId == 0));
         if (!swapToPlayerInv && (open == null || open.windowId != op.windowId)) {
-            // Container changed or closed; drop remaining stale clicks
+            // 容器已切换或已关闭；丢弃队列中残留的过期点击指令
             queue.clear();
             return false;
         }
@@ -277,8 +275,8 @@ public final class GuiClickDriver {
         try {
             mc.playerController.windowClick(op.windowId, op.slotNumber, op.mouseButton, op.mode, mc.thePlayer);
             if (fastBurstEnabled && !firstOpTouchedSensitive) {
-                // Fast NEI-like grid fill burst for safe non-NBT/non-damageable stackable items;
-                // NEVER burst into or across an NBT/damageable/unstackable pickup!
+                // 对安全的无 NBT / 无耐久可堆叠普通物品启用类似 NEI 的快速摆格连点；
+                // 严禁将带 NBT / 带耐久 / 不可堆叠物品的拾取操作卷入同 tick 突发连点！
                 int burst = 1;
                 while (burst < MAX_FAST_CRAFT_BURST) {
                     ClickOp next = queue.peekFirst();
@@ -302,7 +300,7 @@ public final class GuiClickDriver {
                     burst++;
                 }
             } else if (!firstOpTouchedSensitive && op.mode == MODE_PICKUP && op.mouseButton == 1) {
-                // Burst consecutive single-item right-clicks on the same slot/container (like MouseTweaks)
+                // 将同一容器同一槽位上的连续单件右键放置聚合成单 tick 突发连点（类似 MouseTweaks 手感）
                 int burst = 1;
                 while (burst < MAX_RIGHT_CLICK_BURST) {
                     ClickOp next = queue.peekFirst();
@@ -324,7 +322,7 @@ public final class GuiClickDriver {
                 setBogoCanTakeStack(false);
             }
         }
-        // clickCooldownTicks=1 -> cooldown=0 for normal stackables (20Hz), 4 ticks after IC2/NBT/unstackable pickup!
+        // clickCooldownTicks=1 -> 普通可堆叠物品冷却为 0（满速 20Hz），拿起 IC2 / NBT / 不可堆叠物品后强制等待 4 tick！
         cooldown = CooldownPolicy.computePostClickCooldown(
                 RtsConfig.clickCooldownTicks,
                 !queue.isEmpty(),
@@ -351,10 +349,10 @@ public final class GuiClickDriver {
     }
 
     /**
-     * If the player is still holding an item on the GUI cursor, queues placing it into an empty player slot.
-     * Bug #117: If the player's inventory is 100% full (no mergeable or empty slot), safely drops the cursor item
-     * outside the GUI (-999) after 4 ticks so no machine action can ever freeze permanently!
-     * Returns true if the cursor is already empty.
+     * 若玩家在 GUI 鼠标光标上仍拿着物品，排入点击指令将其放回玩家背包空槽或可合并槽位。
+     * Bug #117：若玩家背包已 100% 塞满（既无可合并槽位也无空槽），在等待 4 tick 后安全点击窗口外（-999）将其丢出，
+     * 确保任何机器交互动作都绝不会永久死锁卡死！
+     * 若当前鼠标光标本来就为空则返回 true。
      */
     public boolean ensureCursorEmpty(Minecraft mc, Container container) {
         if (mc == null || mc.thePlayer == null) return true;
@@ -365,7 +363,7 @@ public final class GuiClickDriver {
         }
         if (hasQueuedOps()) return false;
 
-        // First look for a partially filled compatible player slot, then any empty player slot
+        // 优先查找未满的可合并同种物品玩家槽位，其次再选任意空闲玩家槽位
         Slot emptySlot = null;
         for (Object obj : container.inventorySlots) {
             if (!(obj instanceof Slot)) continue;

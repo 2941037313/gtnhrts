@@ -7,7 +7,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Immutable calculated path segment returned by {@link AStarPathFinder}.
+ * 由 {@link AStarPathFinder} 返回的不可变已计算路径段。
  */
 public final class PathResult {
     public final List<BlockPos3> positions;

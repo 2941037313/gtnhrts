@@ -23,12 +23,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Legitimate client-side fluid tank inspector and click driver for ModularUI 2 containers
- * (GT5u singleblock machines, Input Hatches, Output Hatches, and Tanks).
+ * 面向 ModularUI 2 容器（GT5u 单方块机器、流体输入仓、流体输出仓与储罐）的合法客户端流体槽检查器与点击驱动器。
  *
- * <p>Transfers fluids strictly by picking up a fluid container (Universal Fluid Cell / GT Cell / Bucket)
- * onto the player's mouse cursor and clicking the {@link FluidSlotSyncHandler} via the standard
- * {@link FluidSlotSyncHandler#SYNC_CLICK} GUI packet.
+ * <p>严格遵循原版交互：将流体容器（通用流体单元 UFC / GT 单元 / 桶）拿到玩家鼠标光标上，
+ * 再通过标准 {@link FluidSlotSyncHandler#SYNC_CLICK} GUI 数据包点击 {@link FluidSlotSyncHandler} 完成流体倾倒与抽取。
  */
 public final class FluidGuiHelper {
     private static Field psmSyncHandlersField;
@@ -69,7 +67,7 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Finds a fillable input tank suitable for {@code fluidName} (prefers tank already holding that fluid, then empty tank).
+     * 查找适合注入 {@code fluidName} 的输入流体槽（优先匹配已装有同种流体的槽位，其次选择空槽位）。
      */
     public static FluidSlotSyncHandler findInputTankFor(Container open, String fluidName) {
         List<FluidSlotSyncHandler> handlers = findFluidHandlers(open);
@@ -87,8 +85,8 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Finds a dedicated output-only fluid tank on a singleblock machine ({@code !canFillSlot() && canDrainSlot()})
-     * currently holding fluid. Never matches input fluid tanks so singleblock processing never drains its own input!
+     * 查找单方块机器上当前装有流体的专用纯输出流体槽（{@code !canFillSlot() && canDrainSlot()}）。
+     * 绝不匹配输入流体槽，确保单方块加工期间绝不会误把刚倒进去的输入原料自己抽出来！
      */
     public static FluidSlotSyncHandler findSingleblockOutputTankWith(Container open, String fluidName) {
         for (FluidSlotSyncHandler h : findFluidHandlers(open)) {
@@ -102,8 +100,8 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Finds an output tank currently holding fluid (if {@code fluidName != null}, matches that fluid; otherwise any non-empty output tank).
-     * Prefers output-only tanks ({@code !canFillSlot()}) before bidirectional tanks (such as on MTEHatchOutput).
+     * 查找当前装有流体的输出流体槽（若 {@code fluidName != null} 则精确匹配流体名，否则匹配任意非空输出槽）。
+     * 优先选择纯输出槽（{@code !canFillSlot()}），其次再匹配双向槽（例如多方块输出仓 MTEHatchOutput 上的槽位）。
      */
     public static FluidSlotSyncHandler findOutputTankWith(Container open, String fluidName) {
         List<FluidSlotSyncHandler> handlers = findFluidHandlers(open);
@@ -114,7 +112,7 @@ public final class FluidGuiHelper {
             if (cur == null || cur.getFluid() == null || cur.amount <= 0) continue;
             if (fluidName != null && !cur.getFluid().getName().equalsIgnoreCase(fluidName)) continue;
             if (!h.canFillSlot()) {
-                return h; // Dedicated output fluid slot on singleblock machine
+                return h; // 单方块机器上的专用输出流体槽
             }
             if (fallback == null) fallback = h;
         }
@@ -122,7 +120,7 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Finds any non-empty drainable tank on an open container (used to reclaim residual fluid from singleblocks after a stage).
+     * 查找当前打开容器中任意非空的可抽取流体槽（用于工序结束后回收单方块机器内的残留流体）。
      */
     public static FluidSlotSyncHandler findAnyNonEmptyDrainableTank(Container open) {
         for (FluidSlotSyncHandler h : findFluidHandlers(open)) {
@@ -136,7 +134,7 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Finds a non-empty INPUT tank ({@code canFillSlot() && canDrainSlot()}) on a singleblock container.
+     * 查找单方块机器容器中非空的输入流体槽（{@code canFillSlot() && canDrainSlot()}）。
      */
     public static FluidSlotSyncHandler findAnyNonEmptyInputTank(Container open) {
         for (FluidSlotSyncHandler h : findFluidHandlers(open)) {
@@ -150,8 +148,8 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Returns true if {@code containerStack} is an empty fluid container that can actually accept {@code targetFluid}.
-     * Prevents infinite drain loops when e.g. GT Empty Cells cannot hold Steam or partial fluids.
+     * 判断 {@code containerStack} 是否为确实能够盛装 {@code targetFluid} 的空流体容器。
+     * 防止因普通 GT 空单元无法盛装蒸汽或非整桶零碎毫桶流体而陷入无限抽液死循环。
      */
     public static boolean canContainerAcceptFluid(ItemStack containerStack, FluidStack targetFluid) {
         if (containerStack == null || containerStack.getItem() == null || containerStack.stackSize <= 0) return false;
@@ -181,7 +179,7 @@ public final class FluidGuiHelper {
         }
     }
 
-    /** Counts empty slots in the player's inventory section of the open container. */
+    /** 统计当前打开容器中玩家主背包区域的空槽位数量。 */
     public static int countFreePlayerSlots(ContainerSlotAdapter slots) {
         int free = 0;
         for (Slot s : slots.playerSlots) {
@@ -191,8 +189,8 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Pure-Java headless-testable drain room policy ensuring ModularUI2 never drops unmergeable
-     * filled fluid cells on the floor when {@code freePlayerSlots == 0}.
+     * 可无头测试的纯 Java 抽液空间校验策略：确保在 {@code freePlayerSlots == 0} 时，
+     * ModularUI 2 绝不会因装满后的流体单元无法合并入包而直接将其丢弃在地上。
      */
     public static final class DrainRoomPolicy {
         private DrainRoomPolicy() {}
@@ -230,9 +228,9 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Returns true if draining {@code targetFluid} into {@code emptyCellSlot} has room in the player's inventory
-     * for the resulting filled container (either stackSize == 1 so it replaces cursor in-place, at least 1 free
-     * player slot, or an existing partial stack with the exact same container {@code Item} and filled fluid mB amount).
+     * 判断使用 {@code emptyCellSlot} 抽取 {@code targetFluid} 后，玩家背包是否有空间容纳生成的满流体容器
+     * （满足以下任一即可：空单元堆叠数为 1 可直接在光标上原地替换、玩家背包至少有 1 个空槽，
+     * 或背包中已有完全相同容器 {@code Item} 且流体毫升数一致的未满堆叠槽位）。
      */
     public static boolean hasInventoryRoomForDrainResult(ContainerSlotAdapter slots, Slot emptyCellSlot, FluidStack targetFluid) {
         if (slots == null || emptyCellSlot == null) return false;
@@ -290,11 +288,10 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Sends a standard client-to-server click packet on a MUI2 {@link FluidSlotSyncHandler} while the player
-     * holds a fluid container on the GUI cursor.
+     * 当玩家在 GUI 鼠标光标上拿着流体容器时，向 MUI2 的 {@link FluidSlotSyncHandler} 发送标准客户端->服务端点击包。
      *
-     * @param batchFullStack {@code true} = Left-Click (mouseButton 0: transfer entire cursor stack);
-     *                       {@code false} = Right-Click (mouseButton 1: transfer exactly 1 container).
+     * @param batchFullStack {@code true} = 左键点击（mouseButton 0：一次性传输光标上的整叠容器）；
+     *                       {@code false} = 右键点击（mouseButton 1：精确传输 1 个容器）。
      */
     public static boolean clickFluidSlot(FluidSlotSyncHandler sh, boolean batchFullStack) {
         if (sh == null) return false;
@@ -310,7 +307,7 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Counts total millibuckets of {@code fluidName} carried inside fluid containers in the player's main inventory.
+     * 统计玩家主背包内所有流体容器中携带的 {@code fluidName} 总毫桶数（mB）。
      */
     public static int countFluidInPlayerInventory(Minecraft mc, String fluidName) {
         if (mc == null || mc.thePlayer == null || fluidName == null) return 0;
@@ -327,8 +324,8 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Counts empty universal/partial fluid containers (IC2 Universal Fluid Cells, GT Large Fluid Cells)
-     * in the player's main inventory. Excludes single-purpose GT Empty Cells that cannot hold gases/steam/partial mB.
+     * 统计玩家主背包中的空通用/支持零碎容量的流体容器数量（IC2 通用流体单元 UFC、GT 大型流体单元）。
+     * 排除无法盛装气体、蒸汽或非整千毫桶流体的普通一次性/定容 GT 空单元。
      */
     public static int countEmptyFluidContainersInInventory(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return 0;
@@ -344,19 +341,19 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Finds a player slot containing a fluid container filled with {@code fluidName}.
+     * 在玩家背包槽位中查找装有 {@code fluidName} 的流体容器槽位。
      */
     public static Slot findPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName) {
         return findPlayerSlotWithFluid(slots, fluidName, Integer.MAX_VALUE);
     }
 
     /**
-     * Finds the best player slot containing {@code fluidName} for a target {@code needMb} amount:
+     * 针对目标需求量 {@code needMb}，在玩家背包中挑选装有 {@code fluidName} 的最佳流体容器槽位：
      * <ol>
-     *   <li>Exact match ({@code fs.amount == needMb}, e.g., a 144L molten cell for 144L or 1000L cell for 1000L) wins immediately.</li>
-     *   <li>When {@code needMb < containerCapacity}, prefers the smallest filled container {@code >= needMb}
-     *       (so 144L/288L/432L partial cells are used before touching a full 1000L cell).</li>
-     *   <li>When {@code needMb >= containerCapacity}, prefers full containers first for fast multi-cell burst pouring.</li>
+     *   <li>精确容量匹配（{@code fs.amount == needMb}，例如需 144L 时正好有 144L 熔融单元，或需 1000L 时有 1000L 满单元）立即胜出。</li>
+     *   <li>当 {@code needMb < containerCapacity} 时，优先挑选容量 {@code >= needMb} 中最小的半满单元
+     *       （优先消耗 144L / 288L / 432L 零头单元，避免拆开全新的 1000L 满单元）。</li>
+     *   <li>当 {@code needMb >= containerCapacity} 时，优先挑选满容量单元以便高速批量连倒。</li>
      * </ol>
      */
     public static Slot findPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName, int needMb) {
@@ -401,8 +398,8 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * Finds an empty fluid container slot in player inventory compatible with {@code targetFluid}
-     * (strongly preferring IC2 Universal Fluid Cells / IFluidContainerItem so partial mB amounts work cleanly).
+     * 在玩家背包中查找兼容 {@code targetFluid} 的空流体容器槽位
+     * （强烈优先选用 IC2 通用流体单元 UFC / IFluidContainerItem，以完美支持非整桶零碎 mB 抽取）。
      */
     public static Slot findPlayerSlotWithEmptyContainer(ContainerSlotAdapter slots, FluidStack targetFluid) {
         if (targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
@@ -422,7 +419,7 @@ public final class FluidGuiHelper {
         return partial != null ? partial : exact1000;
     }
 
-    /** Backwards-compatible overload when only mB amount is known. */
+    /** 仅已知 mB 数量时的向后兼容重载方法。 */
     public static Slot findPlayerSlotWithEmptyContainer(ContainerSlotAdapter slots, int availableMb) {
         Slot partial = null;
         Slot exact1000 = null;

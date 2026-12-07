@@ -37,7 +37,7 @@ public final class RtsMiningDropBufferState {
     }
 
     /**
-     * Accepts a logical item count while keeping every buffered stack within the item's legal stack size.
+     * 接收逻辑物品数量，同时保证缓冲区内每个物品栈都不超过该物品的合法最大堆叠上限。
      */
     public int enqueueMerged(ItemStack prototype, int requestedCount) {
         if (prototype == null || com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(prototype) || requestedCount <= 0 || isFull()) {

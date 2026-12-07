@@ -56,22 +56,17 @@ public final class RtsPlacementBatch {
     }
 
     /**
-     * Queues a batch of positions for remote placement. Sanitises input,
-     * validates progression access, and caps the batch at
-     * {@link C2SRtsPlaceBatchPayload#MAX_POSITIONS} positions.
+     * 将一批坐标加入远程放置队列。会对输入进行清洗、校验进度权限，并将单批数量上限钳制在
+     * {@link C2SRtsPlaceBatchPayload#MAX_POSITIONS} 以内。
      * <p>
-     * Quick-build jobs (shape builds) are limited to
-     * {@link #BUILD_BATCH_MAX_QUEUED_JOBS} queued jobs; when the queue is full,
-     * new quick-build jobs are rejected. Single-block placements
-     * ({@code quickBuild = false}) bypass this limit.
+     * 快速建造作业（形状批量建造）最多允许同时排队 {@link #BUILD_BATCH_MAX_QUEUED_JOBS} 个；
+     * 队列满时新的快速建造请求会被拒绝。单方块放置（{@code quickBuild = false}）不受此队列上限限制。
      */
     /**
-     * Queues a batch of positions for remote placement.
+     * 将一批坐标加入远程放置队列。
      *
-     * @return {@code true} if the job was actually queued; {@code false} if the
-     *         job was silently skipped (progression locked, no valid positions,
-     *         or quick-build queue full).  Callers should use this return value
-     *         to decide whether to complete the associated workflow entry.
+     * @return 若作业实际成功入队则返回 {@code true}；若因进度未解锁、无有效坐标或快速建造队列已满
+     *         而被静默跳过则返回 {@code false}。调用方应根据该返回值决定是否立即结束关联的工作流条目。
      */
     public static boolean enqueuePlaceBatch(EntityPlayerMP player, RtsStorageSession session, List<BlockPos> clickedPositions,
             EnumFacing face, double hitOffsetX, double hitOffsetY, double hitOffsetZ, byte rotateSteps, String statePreset,
@@ -121,8 +116,8 @@ public final class RtsPlacementBatch {
         if (positions.isEmpty()) {
             return false;
         }
-        // Quick-build jobs (shape builds) are limited to BUILD_BATCH_MAX_QUEUED_JOBS;
-        // reject when full. Single-block placements bypass this limit.
+        // 快速建造作业（形状批量建造）排队数量受 BUILD_BATCH_MAX_QUEUED_JOBS 限制；
+        // 队列已满时直接拒绝。单方块放置不受此上限约束。
         PlaceBatchJob job = new PlaceBatchJob(
                 positions,
                 face,
@@ -425,7 +420,7 @@ public final class RtsPlacementBatch {
         private final boolean quickBuild;
         private final boolean forceEmptyHand;
         private final boolean sendRemoteHint;
-        /** The unique entry ID of the workflow entry associated with this job. */
+        /** 与当前批量放置作业关联的工作流条目唯一 ID。 */
         private final int workflowEntryId;
         private int index;
         private boolean statePlanResolved;

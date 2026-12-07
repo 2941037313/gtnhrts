@@ -18,12 +18,10 @@ import java.util.List;
 import java.util.Collections;
 
 /**
- * Window-layer shell for blueprint material details.
+ * 蓝图材料详情的浮动窗口外壳。
  *
- * <p>The selected blueprint and material analysis remain owned by
- * {@link BlueprintPanel}; this panel only makes the detail popup behave like a
- * normal RTS floating window with z-order, persistence, and shared input
- * routing.
+ * <p>当前选中的蓝图与材料统计仍归 {@link BlueprintPanel} 持有；本面板仅负责让详情弹窗具备
+ * 标准 RTS 浮动窗口的层级（Z 序）、位置持久化与统一输入分发行为。
  */
 public final class BlueprintMaterialWindowPanel extends RtsWindowPanel {
     private static final int DEFAULT_W = BlueprintWindowLayout.MATERIAL_W;
@@ -67,8 +65,8 @@ public final class BlueprintMaterialWindowPanel extends RtsWindowPanel {
 
     @Override
     protected void handleContentClick(double mouseX, double mouseY, int button) {
-        // The material window is inspect-only; clicks inside simply keep focus on
-        // this window and prevent the world/camera from receiving the event.
+        // 材料窗口仅供查看；窗口内点击只负责将焦点保持在当前窗口，
+        // 并阻止事件穿透到世界或镜头控制。
     }
 
     @Override

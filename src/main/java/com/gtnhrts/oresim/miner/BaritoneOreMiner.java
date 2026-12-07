@@ -1,5 +1,7 @@
 package com.gtnhrts.oresim.miner;
 
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.execution.GtnhToolMatcher;
 import com.gtnhrts.baritone.BaritoneEngine;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goal;
@@ -8,15 +10,16 @@ import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.baritone.control.InputOverrideHandler.AimHit;
 import com.gtnhrts.baritone.control.InputOverrideHandler.Input;
 import com.gtnhrts.baritone.world.ToolSet1710;
+import com.gtnhrts.baritone.world.MinecraftWorldView;
+import com.gtnhrts.baritone.world.FallingBlockWait;
+import net.minecraft.block.BlockFalling;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.execution.TaskManager;
+import com.gtnhrts.mixins.MixinPlayerControllerMP;
 import com.gtnhrts.oresim.GtnhOreSimulator;
 import com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult;
-import com.gtnhrts.oresim.MinedOreTracker;
 import com.gtnhrts.oresim.OreSimManager;
 import com.gtnhrts.oresim.math.GtnhOreSimMath;
-import com.gtnhrts.oresim.math.GtnhOreSimMath.PredictedOre;
-import com.gtnhrts.oresim.math.GtnhOreSimMath.VeinDef;
 import com.gtnhrts.oresim.math.GtnhOreSimMath.VeinRoll;
 import gregtech.api.interfaces.IOreMaterial;
 import gregtech.common.ores.OreInfo;
@@ -36,19 +39,17 @@ import net.minecraft.world.World;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
 /**
- * Seed-guided Baritone ore miner for GTNH 2.9.0, modeled after {@code oHfok/oresim}'s {@code OreMineProcess}.
+ * 面向 GTNH 2.9.0 的种子导引式 Baritone 自动挖矿机，参考 {@code oHfok/oresim} 的 {@code OreMineProcess} 设计。
  *
- * <p>Combines exact GTNH OreSim predicted ore coordinates with live visible exposed-ore detection,
- * tunneling directly to predicted buried ore veins via {@link BaritoneEngine} ({@code allowBreak = true}),
- * harvesting exposed matching GT ores with the best hotbar tool, picking up dropped items, and
- * automatically chaining to the next nearest matching vein when the current one is exhausted.
+ * <p>接近目标矿脉后，按生成边界从顶层向下逐行清除矿石和天然夹石。
  */
 public final class BaritoneOreMiner {
     public enum State {
@@ -60,27 +61,54 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Tight cardinal/vertical mining goal for buried ores so {@code BaritoneEngine} ({@code allowBreak = true})
-     * never declares {@code ARRIVED} 2 blocks away behind an unbroken solid stone wall.
+     * 针对深埋矿石的紧凑正交/垂直挖掘目标点约束，防止 {@code BaritoneEngine}（{@code allowBreak = true}）
+     * 在隔着一整面未挖通实心石墙、距离目标还有 2 格时就提前宣告 {@code ARRIVED}。
      */
     public static final class GoalMineOre implements Goal {
         public final int x;
         public final int y;
         public final int z;
 
+        private final boolean allowStandingAbove;
+        private final boolean layerGoal;
+        private final Set<BlockPos3> obscuredStands;
+
         public GoalMineOre(BlockPos3 pos) {
             this(pos.x, pos.y, pos.z);
         }
 
         public GoalMineOre(int x, int y, int z) {
+            this(x, y, z, true);
+        }
+
+        public GoalMineOre(int x, int y, int z, boolean allowStandingAbove) {
+            this(x, y, z, allowStandingAbove, Collections.emptySet());
+        }
+
+        public GoalMineOre(int x, int y, int z, boolean allowStandingAbove, Set<BlockPos3> obscuredStands) {
+            this(x, y, z, allowStandingAbove, obscuredStands, false);
+        }
+
+        public GoalMineOre(int x, int y, int z, boolean allowStandingAbove, Set<BlockPos3> obscuredStands, boolean layerGoal) {
+            this.layerGoal = layerGoal;
+            this.allowStandingAbove = allowStandingAbove;
+            // A* 在后台运行。主线程发现另一个被遮挡的站位时，不能修改已提交的目标。
+            this.obscuredStands = obscuredStands.isEmpty() ? Collections.emptySet() : new HashSet<>(obscuredStands);
             this.x = x;
             this.y = y;
             this.z = z;
         }
 
         @Override
+        public boolean allowsStep(int fromY, int toY) {
+            return !layerGoal || toY <= fromY || toY <= y + 1;
+        }
+
+        @Override
         public boolean isInGoal(int px, int py, int pz) {
-            return MinerScoringPolicy.isInTightMineGoal(this.x, this.y, this.z, px, py, pz);
+            if (!allowStandingAbove && px == x && pz == z && py == y + 1) return false;
+            return MinerScoringPolicy.isInTightMineGoal(x, y, z, px, py, pz)
+                    && (obscuredStands.isEmpty() || !obscuredStands.contains(new BlockPos3(px, py, pz)));
         }
 
         @Override
@@ -93,12 +121,13 @@ public final class BaritoneOreMiner {
             if (this == o) return true;
             if (!(o instanceof GoalMineOre)) return false;
             GoalMineOre that = (GoalMineOre) o;
-            return x == that.x && y == that.y && z == that.z;
+            return x == that.x && y == that.y && z == that.z && allowStandingAbove == that.allowStandingAbove
+                    && layerGoal == that.layerGoal && obscuredStands.equals(that.obscuredStands);
         }
 
         @Override
         public int hashCode() {
-            return (31 * (31 * x + y) + z) ^ 0x6B43A917;
+            return 31 * (31 * (31 * (31 * x + y) + z) + (allowStandingAbove ? 1 : 0)) + obscuredStands.hashCode() + (layerGoal ? 1 : 0);
         }
 
         @Override
@@ -108,8 +137,8 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Pure-Java (Minecraft/GregTech-import-free) scoring, pocket-locality, goal, and drop-filter policy
-     * eliminating buried-ore wall deadlocks and cross-vein zig-zagging.
+     * 纯 Java（无 Minecraft/GregTech 类导入）的目标打分、矿窝局部聚集性、目标点判定与掉落物过滤策略，
+     * 用于彻底消除隔墙卡死与跨矿脉折返跑问题。
      */
     public static final class MinerScoringPolicy {
         public static final double POST_BREAK_DROP_RADIUS = 2.5D;
@@ -121,16 +150,16 @@ public final class BaritoneOreMiner {
         private MinerScoringPolicy() {}
 
         /**
-         * Tight mining goal check: requires either cardinal adjacency ({@code |dx| + |dz| == 1 && dy in [-1, 1]})
-         * or direct vertical adjacency ({@code dx == 0 && dz == 0 && (dy == -2 || dy == 1)}), guaranteeing at least
-         * one face of the buried ore block is directly exposed to the player's 2-block cleared body space.
+         * 紧凑挖掘到位检查：要求水平正交相邻（{@code |dx| + |dz| == 1 && dy in [-1, 0]}）
+         * 或垂直正上下方相邻（{@code dx == 0 && dz == 0 && (dy == -2 || dy == 1)}），
+         * 确保深埋矿石方块至少有一个表面直接暴露在玩家 2 格高的已挖空身体空间旁。
          */
         public static boolean isInTightMineGoal(int oreX, int oreY, int oreZ, int px, int py, int pz) {
             int dx = px - oreX;
             int dy = py - oreY;
             int dz = pz - oreZ;
             int card = Math.abs(dx) + Math.abs(dz);
-            return (card == 1 && dy >= -1 && dy <= 1)
+            return (card == 1 && (dy == -1 || dy == 0))
                     || (dx == 0 && dz == 0 && (dy == -2 || dy == 1));
         }
 
@@ -139,10 +168,9 @@ public final class BaritoneOreMiner {
         }
 
         /**
-         * Scores a candidate ore block (lower is better): combines Euclidean distance from {@code playerFeet},
-         * Y-slice elevation penalty outside the comfortable {@code [feet.y, feet.y + 1]} tunnel band,
-         * cluster-locality bonus near {@code lastMinedPos}, and a capped exposed-ore bonus so distant cave ores
-         * never pull the miner away from an active {@code < 3m} pocket.
+         * 为候选矿石方块打分（分值越低越优先）：综合玩家脚部 {@code playerFeet} 的欧氏距离、
+         * 超出舒适平巷高度带 {@code [feet.y, feet.y + 1]} 的 Y 轴高度惩罚、{@code lastMinedPos} 周围的矿簇局部性奖励，
+         * 以及带上限的暴露矿石奖励（防止远处洞穴裸露矿石把矿工从当前 {@code < 3m} 的活跃矿窝拉开）。
          */
         public static double scoreOreCandidate(BlockPos3 orePos,
                                                BlockPos3 playerFeet,
@@ -176,8 +204,8 @@ public final class BaritoneOreMiner {
         }
 
         /**
-         * Filters ranked targets for {@code GoalComposite} to stay within {@link #COMPOSITE_POCKET_SCORE_WINDOW}
-         * of the best candidate so A* finishes the active local pocket before jumping to distant cave targets.
+         * 为 {@code GoalComposite} 过滤排序后的候选目标，仅保留分值在最优候选 {@link #COMPOSITE_POCKET_SCORE_WINDOW}
+         * 窗口内的目标，使 A* 寻路先挖完眼前的局部矿窝再跳往远处洞穴目标。
          */
         public static List<BlockPos3> selectActivePocketTargets(List<BlockPos3> sortedPositions,
                                                                 List<Double> sortedScores,
@@ -199,9 +227,9 @@ public final class BaritoneOreMiner {
         }
 
         /**
-         * Returns true for cheap tunnel waste blocks ({@code cobblestone}, {@code stone}, {@code dirt},
-         * {@code gravel}, {@code netherrack}) so post-break drop pickup never backtracks down the tunnel
-         * chasing excavated filler while still picking up crushed ores, dusts, and gems (including Redstone/Glowstone).
+         * 对廉价掘进废石（{@code cobblestone} 圆石、{@code stone} 石头、{@code dirt} 泥土、
+         * {@code gravel} 沙砾、{@code netherrack} 地狱岩）返回 true，使碎块后的掉落物拾取阶段绝不会沿隧道折返去追废石，
+         * 同时照常拾取粉碎矿、矿粉与宝石（包括红石/萤石粉）。
          */
         public static boolean isIgnoredFillerDrop(String itemIdentifier) {
             if (itemIdentifier == null || itemIdentifier.isEmpty()) return false;
@@ -227,13 +255,13 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Pure-Java (Minecraft-import-free) surface-to-vein shaft descent &amp; water/ocean avoidance policy.
+     * 纯 Java（无 Minecraft 类导入）的地表下井阶梯掘进与水体/海洋规避策略。
      *
-     * <p>Solves:
+     * <p>核心解决两大难题：
      * <ol>
-     *   <li>Surface wandering when vein Y is 30-60m below surface: steps down in 8-block staircase stages.</li>
-     *   <li>Veins beneath rivers/lakes/oceans: selects the nearest dry 3x3 shore column and descends to at least
-     *       5 blocks below the lowest nearby water block before tunneling horizontally under the seabed.</li>
+     *   <li>当矿脉高度 Y 位于地表以下 30-60 米深处时的地表徘徊问题：按每级 8 格高差逐级阶梯式下挖。</li>
+     *   <li>位于河流/湖泊/海洋正下方的水底矿脉：先挑选最近的干燥 3x3 岸边陆地柱下井，
+     *       至少下潜至附近最低水体方块以下 5 格深处后，再在海床/河床岩层下方安全水平掘进。</li>
      * </ol>
      */
     public static final class ShaftEntryPolicy {
@@ -241,21 +269,21 @@ public final class BaritoneOreMiner {
         public static final int SEABED_SAFETY_MARGIN = 5;
 
         public interface TerrainProbe {
-            /** Returns true if column {@code (x, z)} is loaded in the client world. */
+            /** 若垂直区块柱 {@code (x, z)} 在客户端世界中已加载，则返回 true。 */
             boolean isColumnLoaded(int x, int z);
-            /** Returns true if column {@code (x, z)} has any water or lava at or above {@code minCheckY}. */
+            /** 若垂直柱 {@code (x, z)} 在 {@code minCheckY} 及以上高度存在水或岩浆，则返回 true。 */
             boolean columnHasSurfaceLiquid(int x, int z, int minCheckY);
-            /** Returns standable dry surface feet Y at {@code (x, z)}, or {@code -1} if submerged/invalid. */
+            /** 返回 {@code (x, z)} 处可站立的干燥地表脚部高度 Y；若被水淹没或无效则返回 {@code -1}。 */
             int findDrySurfaceFeetY(int x, int z);
-            /** Returns the lowest liquid block Y within {@code [minY..255]} at {@code (x, z)}, or {@code -1} if dry. */
+            /** 返回 {@code (x, z)} 处在 {@code [minY..255]} 高度范围内的最低液体方块 Y；若完全干燥则返回 {@code -1}。 */
             int findLowestLiquidY(int x, int z, int minY);
         }
 
         private ShaftEntryPolicy() {}
 
         /**
-         * Finds the nearest dry 3x3 land column around {@code (veinX, veinZ)} (biased toward {@code playerFeet})
-         * so the miner never swims into a lake/river/ocean to start digging downward.
+         * 在 {@code (veinX, veinZ)} 周围查找最近的干燥 3x3 陆地柱（偏向玩家当前位置 {@code playerFeet}），
+         * 确保自动挖矿机绝不会游进湖泊/河流/海洋中心开始往下挖井。
          */
         public static BlockPos3 findDryShaftEntry(int veinX, int veinZ, int minCheckY,
                                                   BlockPos3 playerFeet, TerrainProbe probe) {
@@ -300,8 +328,8 @@ public final class BaritoneOreMiner {
         }
 
         /**
-         * Computes safe horizontal approach Y for entering a vein, clamping at least {@link #SEABED_SAFETY_MARGIN}
-         * blocks below any water/lava body above the vein so tunneling never punctures a riverbed/seabed.
+         * 计算进入矿脉的安全水平掘进高度 Y：将其限制在矿脉上方任何水体/岩浆底部至少以下
+         * {@link #SEABED_SAFETY_MARGIN} 格处，确保水平打洞绝不会挖穿河床或海床导致灌水。
          */
         public static int computeSafeApproachY(int desiredVeinY, int lowestOverlyingLiquidY) {
             int clamped = Math.max(6, Math.min(240, desiredVeinY));
@@ -312,8 +340,8 @@ public final class BaritoneOreMiner {
         }
 
         /**
-         * Computes the next intermediate vertical descent Y (at most {@link #DESCENT_STAGE_DROP} blocks below
-         * {@code currentFeetY}) so A* solves each rock staircase stage in milliseconds instead of timing out.
+         * 计算下一阶段垂直下挖的中间目标高度 Y（每次最多比 {@code currentFeetY} 下降 {@link #DESCENT_STAGE_DROP} 格），
+         * 使 A* 能在数毫秒内解出每一段岩石阶梯，彻底杜绝超深路径搜索超时。
          */
         public static int computeNextDescentStepY(int currentFeetY, int targetApproachY) {
             if (currentFeetY <= targetApproachY + DESCENT_STAGE_DROP) {
@@ -324,9 +352,8 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Direction-agnostic vertical shaft descent goal: satisfied as soon as {@code py <= targetY} within
-     * {@code maxDrift} of {@code (anchorX, anchorZ)}, allowing A* to carve rock staircases in whichever
-     * dry cardinal direction avoids overlying ponds, caves, or gravel!
+     * 不限朝向的垂直竖井阶梯下降目标：只要在距离 {@code (anchorX, anchorZ)} 水平漂移不超过 {@code maxDrift} 的范围内
+     * 达到 {@code py <= targetY} 即视为达成，允许 A* 自由选择能绕开上方水塘、洞穴或沙砾的任意干燥方向开凿阶梯！
      */
     public static final class GoalDescendShaft implements Goal {
         public final int targetY;
@@ -377,9 +404,8 @@ public final class BaritoneOreMiner {
     }
 
     /**
-     * Direction-agnostic vertical shaft ascent goal: satisfied as soon as {@code py >= targetY} within
-     * {@code maxDrift} of {@code (anchorX, anchorZ)}, allowing A* to carve upward rock staircases when
-     * transitioning from a deep vein (e.g. Y=12) up to a shallower vein (e.g. Y=50).
+     * 不限朝向的垂直竖井阶梯上升目标：只要在距离 {@code (anchorX, anchorZ)} 水平漂移不超过 {@code maxDrift} 的范围内
+     * 达到 {@code py >= targetY} 即视为达成，允许从深层矿脉（如 Y=12）转场至浅层矿脉（如 Y=50）时自由向上开凿岩石阶梯。
      */
     public static final class GoalAscendShaft implements Goal {
         public final int targetY;
@@ -428,32 +454,42 @@ public final class BaritoneOreMiner {
             return "GoalAscendShaft(y>=" + targetY + ",anchor=" + anchorX + "," + anchorZ + ")";
         }
     }
-    private static final int MAX_COMPOSITE_TARGETS = 16;
     private static final int MAX_MINING_TICKS_PER_BLOCK = 240;
-    private static final int MAX_DROP_COLLECT_TICKS = 45;
-    private static final int REPATH_INTERVAL_TICKS = 40;
+    private static final int MAX_DROP_COLLECT_TICKS = 120;
 
     private final OreSimManager manager;
 
     private volatile State state = State.IDLE;
     private VeinRoll activeVein;
-    private String searchQuery = "";
-    private final Set<Integer> wantedMaterialIds = new HashSet<>();
+    private GtnhOreSimMath.VeinDef selectedVeinType;
     private final Set<Long> exhaustedVeinCenters = new HashSet<>();
 
     private BlockPos3 miningTarget;
-    private BlockPos3 lastMinedPos;
-    private BlockPos3 dropOriginPos;
-    private BlockPos3 activePrimaryTarget;
-    private BlockPos3 cachedDryShaftEntry;
-    private long cachedDryShaftVeinKey = Long.MIN_VALUE;
-    private BlockPos3 lastStallFeet;
-    private int stallTicks;
-    private int consecutivePathFailsOnTarget;
-    private int miningTicks;
     private BlockPos3 dropTarget;
+    private final TargetProgress layerProgress = new TargetProgress();
+    private EntityItem pickupItem;
+    private long nextDropScan;
+    private final Map<Integer, Long> skippedDrops = new HashMap<>();
+    private BlockPos3 activePrimaryTarget;
+    private MiningApproach approach;
+    private boolean approachIssued;
+    private int consecutivePathFailsOnTarget;
+    private VeinLayerCursor layers;
+    private OrePocketSurvey survey;
+    private MiningArea area;
+    private VeinLayerCursor plannedRoute;
+    private final Map<BlockPos3, String> deferredReasons = new HashMap<>();
+    private boolean surveyed;
+    private SwimToShore swim;
+    private int miningDimension;
+    private boolean targetIsOre;
+    private Block originalBlock;
+    private final FallingBlockWait fallingBlocks = new FallingBlockWait();
+    private int settlingTicks;
+    private int miningTicks;
+    private float bestBlockDamage;
+    private final Map<BlockPos3, Set<BlockPos3>> obscuredStands = new HashMap<>();
     private int dropCollectTicks;
-    private int repathCooldown;
     private int minedCount;
     private String statusText = "";
 
@@ -481,40 +517,56 @@ public final class BaritoneOreMiner {
         return miningTarget;
     }
 
+    public BlockPos3 getOverlayFocus() {
+        if (!isActive() || activeVein == null) return null;
+        if (swim != null && swim.destination() != null) return swim.destination();
+        if (state == State.APPROACHING_VEIN && approach != null && approach.target != null) return approach.target;
+        if (miningTarget != null) return miningTarget;
+        if (state == State.COLLECTING_DROPS && dropTarget != null) return dropTarget;
+        if (state == State.PATHING_TO_ORE && activePrimaryTarget != null) return activePrimaryTarget;
+        return new BlockPos3(activeVein.centerBlockX(), activeVein.centerBlockY(), activeVein.centerBlockZ());
+    }
+
     public int getMinedCount() {
         return minedCount;
     }
 
     public String getStatusText() {
+        if (isActive() && swim == null && (state == State.APPROACHING_VEIN
+                || state == State.PATHING_TO_ORE || state == State.COLLECTING_DROPS)) {
+            BlockPos3 next = BaritoneEngine.get().getNextWaypoint();
+            if (next != null) return statusText + RtsI18n.zhEn(" · 下一步 ", " · Next step ") + next;
+        }
         return (statusText == null || statusText.isEmpty()) ? RtsI18n.tr("gtnhrts.baritone.state.idle", "Idle") : statusText;
     }
 
-    /** Starts seed-guided mining on a specific predicted GTNH ore vein. */
-    public boolean startMiningVein(VeinRoll vein, String fallbackQuery) {
+    /** 针对指定的预测 GTNH 矿脉启动种子导引式自动挖矿。 */
+    public boolean startMiningVein(VeinRoll vein, String ignoredSearchQuery) {
         if (vein == null || vein.vein == null) return false;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
 
         TaskManager.get().stopAll(false);
+        com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get().setLocalCameraEnabled(false, false);
         this.activeVein = vein;
-        this.searchQuery = fallbackQuery != null ? fallbackQuery : vein.vein.internalName;
-        this.wantedMaterialIds.clear();
-        populateWantedMaterials(vein.vein);
+        swim = null;
+        miningDimension = mc.theWorld.provider.dimensionId;
+        layers = null;
+        selectedVeinType = vein.vein;
         this.exhaustedVeinCenters.clear();
+        obscuredStands.clear();
         this.miningTarget = null;
-        this.lastMinedPos = null;
-        this.dropOriginPos = null;
+        this.dropTarget = null;
+        pickupItem = null;
+        nextDropScan = 0;
+        skippedDrops.clear();
         this.activePrimaryTarget = null;
-        this.cachedDryShaftEntry = null;
-        this.cachedDryShaftVeinKey = Long.MIN_VALUE;
-        this.lastStallFeet = null;
-        this.stallTicks = 0;
+        resetApproach();
         this.consecutivePathFailsOnTarget = 0;
         this.miningTicks = 0;
-        this.dropTarget = null;
         this.dropCollectTicks = 0;
-        this.repathCooldown = 0;
         this.minedCount = 0;
+        BaritoneEngine.get().input().setMiningFreeLook(true);
         this.state = State.APPROACHING_VEIN;
         this.statusText = RtsI18n.trf("gtnhrts.miner.heading", "Heading to %s @(%d,%d,%d)",
                 vein.vein.displayName, vein.centerBlockX(), vein.centerBlockY(), vein.centerBlockZ());
@@ -525,12 +577,22 @@ public final class BaritoneOreMiner {
 
     public void stop(boolean notify) {
         if (state == State.IDLE) return;
+        BaritoneEngine.get().input().setMiningFreeLook(false);
         state = State.IDLE;
+        approach = null;
+        approachIssued = false;
+        swim = null;
+        layers = null;
+        area = null;
+        plannedRoute = null;
+        deferredReasons.clear();
+        survey = null;
         activeVein = null;
+        selectedVeinType = null;
         miningTarget = null;
-        lastMinedPos = null;
-        dropOriginPos = null;
         dropTarget = null;
+        pickupItem = null;
+        skippedDrops.clear();
         miningTicks = 0;
         dropCollectTicks = 0;
         BaritoneEngine.get().cancel();
@@ -539,13 +601,6 @@ public final class BaritoneOreMiner {
             TaskManager.sendChat(EnumChatFormatting.YELLOW + RtsI18n.trf("chat.gtnhrts.miner.stopped",
                     "[OreSim-Baritone] Mining stopped. Total mined: %d", minedCount));
         }
-    }
-
-    private void populateWantedMaterials(VeinDef v) {
-        if (v.primaryId >= 0) wantedMaterialIds.add(v.primaryId);
-        if (v.secondaryId >= 0) wantedMaterialIds.add(v.secondaryId);
-        if (v.betweenId >= 0) wantedMaterialIds.add(v.betweenId);
-        if (v.sporadicId >= 0) wantedMaterialIds.add(v.sporadicId);
     }
 
     public void tick(Minecraft mc) {
@@ -558,14 +613,10 @@ public final class BaritoneOreMiner {
         World world = mc.theWorld;
         int dimId = world.provider != null ? world.provider.dimensionId : 0;
 
-        if (isInventoryFull(player)) {
-            statusText = RtsI18n.trf("gtnhrts.miner.inv_full", "Inventory full (mined %d)", minedCount);
-            TaskManager.sendChat(EnumChatFormatting.GOLD + RtsI18n.trf("chat.gtnhrts.miner.inv_full",
-                    "[OreSim-Baritone] Inventory full! Stopping after %d ore(s).", minedCount));
+        if (dimId != miningDimension) {
             stop(false);
             return;
         }
-
         if (activeVein == null) {
             if (!advanceToNextVein(mc)) {
                 TaskManager.sendChat(EnumChatFormatting.YELLOW + RtsI18n.trf("chat.gtnhrts.miner.no_more_veins",
@@ -575,252 +626,491 @@ public final class BaritoneOreMiner {
             return;
         }
 
-        if (repathCooldown > 0) repathCooldown--;
 
-        // 0. Item 8: Instant Lava Plugging & Anti-Lava-Burn Guard — ALWAYS runs before mining or stepping!
+        // 0. 第 8 项功能：瞬时堵岩浆与防烫伤守卫 —— 每 tick 必须在挖矿或移动之前最优先运行！
         if (LavaSafetyPlugger.tryInstantPlugNearbyLava(mc, BaritoneEngine.get().input())) {
             statusText = RtsI18n.tr("gtnhrts.miner.plugging_lava", "Plugging exposed lava...");
             return;
         }
 
-        // Ensure a usable pickaxe/drill from main inventory (slots 9..35) is brought into hotbar if hotbar lacks one
+        if (swim != null || (player.isInWater() && !player.capabilities.isFlying)) {
+            BaritoneEngine engine = BaritoneEngine.get();
+            if (swim == null) {
+                engine.cancel();
+                approachIssued = false;
+                swim = new SwimToShore();
+                miningTarget = null;
+                pickupItem = null;
+                state = layers == null ? State.APPROACHING_VEIN : State.PATHING_TO_ORE;
+            }
+            BlockPos3 shoreGoal = layers == null ? approach.target : layers.current();
+            int shoreX = shoreGoal == null ? activeVein.centerBlockX() : shoreGoal.x;
+            int shoreZ = shoreGoal == null ? activeVein.centerBlockZ() : shoreGoal.z;
+            SwimToShore.Result result = swim.tick(mc, engine.input(), shoreX, shoreZ);
+            if (result == SwimToShore.Result.BLOCKED) {
+                if (layers == null && approach.target != null) {
+                    swim = null;
+                    rejectApproach();
+                    return;
+                }
+                stop(false);
+                statusText = RtsI18n.zhEn("附近没有可游到的出口，采矿已停止。", "No reachable exit from the water. Mining stopped.");
+                TaskManager.sendChat(statusText);
+            } else if (result == SwimToShore.Result.LANDED) {
+                swim = null;
+                if (layers == null) approach.onLand(InputOverrideHandler.getPlayerFeet(player));
+                engine.input().stopAll(mc);
+            } else {
+                statusText = RtsI18n.zhEn("正在游向岸边 ", "Swimming toward shore ") + (swim.destination() == null ? "" : swim.destination());
+            }
+            return;
+        }
+
+        BaritoneEngine engine = BaritoneEngine.get();
+        boolean noEmptySlot = isInventoryFull(player);
+        boolean stopForInventory = noEmptySlot && !RtsConfig.continueMiningWhenFull;
+        if (layers != null && layers.current() != null && state != State.COLLECTING_DROPS
+                && (stopForInventory || (!engine.isBusy() && state != State.MINING_BLOCK
+                        && !(activePrimaryTarget != null && engine.getState() == BaritoneEngine.State.ARRIVED)))
+                && startNearbyPickup(mc, world, noEmptySlot, stopForInventory)) {
+            tickCollectDrops(mc, world);
+            return;
+        }
+        if (stopForInventory && state != State.COLLECTING_DROPS) {
+            TaskManager.sendChat(EnumChatFormatting.GOLD + RtsI18n.trf("chat.gtnhrts.miner.inv_full",
+                    "[OreSim-Baritone] Inventory full! Stopping after %d ore(s).", minedCount));
+            stop(false);
+            return;
+        }
+
+        // 若快捷栏中没有可用的镐或电钻，确保自动将主背包（槽位 9..35）中的可用挖掘工具换入快捷栏
         ensureMiningPickaxeInHotbar(mc, world);
 
-        // 1. If actively mining a block in reach, keep holding left click until broken
+        // 1. 若当前正在挖掘触及范围内的目标方块，持续按住左键直至方块破损
         if (state == State.MINING_BLOCK && miningTarget != null) {
             tickMineCurrentBlock(mc, world, dimId);
             return;
         }
 
-        // 2. If collecting nearby ore drops right after breaking
+        // 2. 若刚挖碎矿石，正在就近收集周围掉落的矿石物品
         if (state == State.COLLECTING_DROPS) {
             tickCollectDrops(mc, world);
             return;
         }
 
-        // 3. Opportunistically mine ANY reachable exposed wanted GT ore immediately!
-        BlockPos3 reachableOre = findReachableWantedOre(mc, world);
-        if (reachableOre != null) {
-            BaritoneEngine.get().cancel();
-            miningTarget = reachableOre;
-            miningTicks = 0;
-            state = State.MINING_BLOCK;
-            statusText = RtsI18n.trf("gtnhrts.miner.mining_block", "Mining %s ore @%s (mined %d)",
-                    activeVein.vein.displayName, reachableOre, minedCount);
-            tickMineCurrentBlock(mc, world, dimId);
-            return;
-        }
-
-        // 4. Otherwise check if Baritone needs a goal (or finished/failed)
-        BaritoneEngine engine = BaritoneEngine.get();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
+        if (layers != null) {
+            tickLayer(mc, world, feet, dimId);
+            return;
+        }
+        if (approach.atEntrance() && !surveyed) {
+            surveyOrePockets(mc, world, feet);
+            return;
+        }
+        if (approach.target == null && !selectApproach(world, feet)) return;
+        if (approach.ready) {
+            engine.cancel();
+            openRoute();
+            tickLayer(mc, world, feet, dimId);
+            return;
+        }
 
-        // Anti-stall watchdog: only count ticks when NOT actively swinging/breaking rock in Baritone!
-        boolean baritoneBreaking = engine.input().isForced(InputOverrideHandler.Input.CLICK_LEFT);
-        if (!baritoneBreaking && feet.equals(lastStallFeet)) {
-            stallTicks++;
-            if (stallTicks >= 110) {
-                stallTicks = 0;
-                if (activePrimaryTarget != null) {
-                    manager.getTracker().markResolved(dimId,
-                            activePrimaryTarget.x, activePrimaryTarget.y, activePrimaryTarget.z);
-                    activePrimaryTarget = null;
-                }
+        BlockPos3 target = approach.target;
+        if (feet.equals(target) && (player.onGround || player.isOnLadder() || player.capabilities.isFlying)) {
+            engine.cancel();
+            approach.arrived();
+            approachIssued = false;
+            statusText = RtsI18n.zhEn("已到达 ", "Reached ") + target;
+            return;
+        }
+        if ((approachIssued && engine.getState() == BaritoneEngine.State.FAILED)
+                || (!engine.isBusy() && approach.stalled(feet, engine.input().isForced(Input.CLICK_LEFT)
+                        ? ((MixinPlayerControllerMP) mc.playerController).gtnhrts$getBlockDamage() : 0))) {
+            if (approach.tryTunnel()) {
                 engine.cancel();
-                repathCooldown = 0;
-            }
-        } else {
-            lastStallFeet = feet;
-            stallTicks = 0;
-        }
-
-        if (engine.getState() == BaritoneEngine.State.FAILED && activePrimaryTarget != null) {
-            consecutivePathFailsOnTarget++;
-            if (consecutivePathFailsOnTarget >= 2) {
-                manager.getTracker().markResolved(dimId,
-                        activePrimaryTarget.x, activePrimaryTarget.y, activePrimaryTarget.z);
-                activePrimaryTarget = null;
-                consecutivePathFailsOnTarget = 0;
-                repathCooldown = 0;
-            }
-        }
-
-        if (engine.isBusy() && repathCooldown > 0) {
-            // Still actively tunneling/walking toward goal
-            return;
-        }
-
-        // Check distance & safe descent to active vein (handling deep Y shafts & surface water/rivers/oceans!)
-        int tx = activeVein.centerBlockX();
-        int tz = activeVein.centerBlockZ();
-        int rawVeinY = Math.max(6, Math.min(240, activeVein.centerBlockY()));
-        int lowestWaterY = findLowestWaterAboveVein(world, tx, tz, rawVeinY, feet);
-        int safeApproachY = ShaftEntryPolicy.computeSafeApproachY(rawVeinY, lowestWaterY);
-        int distToVein = distanceToVeinBounds(feet, activeVein);
-        boolean needsVerticalShaft = (feet.y - safeApproachY) > ShaftEntryPolicy.DESCENT_STAGE_DROP;
-        boolean needsUpwardShaft = (safeApproachY - feet.y) > ShaftEntryPolicy.DESCENT_STAGE_DROP;
-
-        if (distToVein > 22 || needsVerticalShaft || needsUpwardShaft || player.isInWater()) {
-            state = State.APPROACHING_VEIN;
-            long veinKey = GtnhOreSimMath.packChunkPos(activeVein.oreseedX, activeVein.oreseedZ);
-            if (cachedDryShaftVeinKey != veinKey || cachedDryShaftEntry == null) {
-                cachedDryShaftVeinKey = veinKey;
-                cachedDryShaftEntry = resolveDryShaftEntry(world, tx, tz, safeApproachY, feet);
-            }
-
-            // Step A: Only while still on/near surface (or in water), walk to the dry 3x3 shore entry first!
-            if (cachedDryShaftEntry != null && (player.isInWater()
-                    || (feet.y >= cachedDryShaftEntry.y - 2
-                            && feet.y > safeApproachY + 10
-                            && horizontalBlockDist(feet.x, feet.z, cachedDryShaftEntry.x, cachedDryShaftEntry.z) > 6))) {
-                statusText = RtsI18n.zhEnf("前往矿脉 %s (%dm, Y=%d)", "Traveling to %s (%dm, Y=%d)",
-                        activeVein.vein.displayName, distToVein, safeApproachY);
-                if (!engine.isBusy()) {
-                    // Surface walk to dry shore entry without digging underwater
-                    engine.setGoalAndPath(Goals.near(
-                            cachedDryShaftEntry.x, cachedDryShaftEntry.y, cachedDryShaftEntry.z, 2),
-                            !player.isInWater(), false);
-                    repathCooldown = REPATH_INTERVAL_TICKS;
-                }
+                approachIssued = false;
+                statusText = RtsI18n.zhEn("步行受阻，正在寻找掘进路线", "Walking route blocked; planning a tunnel");
                 return;
             }
-
-            // Step B: Stepwise 8-block staircase descent in any dry direction down to safeApproachY!
-            if (needsVerticalShaft) {
-                int stepY = ShaftEntryPolicy.computeNextDescentStepY(feet.y, safeApproachY);
-                int guideX = cachedDryShaftEntry != null ? cachedDryShaftEntry.x : feet.x;
-                int guideZ = cachedDryShaftEntry != null ? cachedDryShaftEntry.z : feet.z;
-                statusText = RtsI18n.zhEnf("下井掘进 %s (Y=%d -> %d)", "Descending to %s (Y=%d -> %d)",
-                        activeVein.vein.displayName, feet.y, safeApproachY);
-                if (!engine.isBusy()) {
-                    engine.setGoalAndPath(new GoalDescendShaft(stepY, guideX, guideZ, 30), true, false);
-                    repathCooldown = 30;
-                }
-                return;
-            }
-
-            // Step B2: Stepwise 8-block upward staircase ascent when player starts deeper than safeApproachY!
-            if (needsUpwardShaft) {
-                int stepUpY = Math.min(safeApproachY, feet.y + ShaftEntryPolicy.DESCENT_STAGE_DROP);
-                statusText = RtsI18n.zhEnf("上行掘进 %s (Y=%d -> %d)", "Ascending to %s (Y=%d -> %d)",
-                        activeVein.vein.displayName, feet.y, safeApproachY);
-                if (!engine.isBusy()) {
-                    engine.setGoalAndPath(new GoalAscendShaft(stepUpY, feet.x, feet.z, 30), true, true);
-                    repathCooldown = 30;
-                }
-                return;
-            }
-
-            // Step C: At target depth -> tunnel horizontally (strictly below any seabed!) into the vein
-            statusText = RtsI18n.trf("gtnhrts.miner.traveling", "Traveling to %s (%dm, Y=%d)",
-                    activeVein.vein.displayName, distToVein, safeApproachY);
-            if (!engine.isBusy()) {
-                int stepHorizX = feet.x + clampStep(tx - feet.x, 16);
-                int stepHorizZ = feet.z + clampStep(tz - feet.z, 16);
-                engine.setGoalAndPath(Goals.near(stepHorizX, safeApproachY, stepHorizZ, 4), true, false);
-                repathCooldown = REPATH_INTERVAL_TICKS;
-            }
+            rejectApproach();
             return;
         }
+        if (!approachIssued || !engine.isBusy()) {
+            engine.setGoalAndPath(onCurrentFloor(Goals.block(target)), approach.digging(), false);
+            approachIssued = true;
+        }
+        String verb;
+        switch (approach.leg) {
+            case ENTRY: verb = RtsI18n.zhEn("矿脉入口", "Vein entrance"); break;
+            case ASCEND: verb = RtsI18n.zhEn("上掘", "Ascending"); break;
+            default: verb = RtsI18n.zhEn("下掘", "Descending");
+        }
+        if (approach.tunnelBounds() != null) verb = RtsI18n.zhEn("掘进至", "Tunneling to");
+        statusText = RtsI18n.zhEnf("%s %s（距目标 %d 格）", "%s %s (%d blocks)", verb, target, Math.round(feet.dist(target)));
+    }
 
-        // 5. Inside/near the vein: gather exposed wanted ores + OreSim predicted blocks via MinerScoringPolicy!
-        List<BlockPos3> targets = collectNearestOreTargets(world, dimId, feet);
-        if (targets.isEmpty()) {
-            // Vein exhausted! Advance to next nearest vein of the same type
-            exhaustedVeinCenters.add(GtnhOreSimMath.packChunkPos(activeVein.oreseedX, activeVein.oreseedZ));
-            if (!advanceToNextVein(mc)) {
-                TaskManager.sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.miner.vein_complete",
-                        "[OreSim-Baritone] Vein complete! Total mined: %d", minedCount));
-                stop(false);
-            }
+    private void surveyOrePockets(Minecraft mc, World world, BlockPos3 feet) {
+        if (survey == null) {
+            survey = new OrePocketSurvey(activeVein.veinWestX, activeVein.veinEastX, activeVein.veinNorthZ,
+                    activeVein.veinSouthZ, activeVein.veinMinY - 1, activeVein.veinMinY + 7);
+        }
+        statusText = RtsI18n.zhEn("正在确认成片的普通矿石", "Checking for clustered regular ore");
+        if (!survey.scan(1024, (x,y,z) -> {
+            if (GtnhOreSimulator.isSurveyChunkLoaded(world,x,z)) return isRegularVeinOre(world,x,y,z);
+            if (survey.missing == null) survey.missing = new BlockPos3(x,y,z);
+            return false;
+        })) return;
+        surveyed = true;
+        plannedRoute = survey.planRoute(feet);
+        if (plannedRoute == null) {
+            finishPocket(mc, true);
             return;
         }
+        BaritoneEngine.get().cancel();
+        area = plannedRoute.bounds;
+        // 整条路线只进入一次工作层。之后跨行或换层都沿同一计划继续。
+        approachIssued = false;
+        approach = new MiningApproach(area.west(), area.east(), area.north(), area.south(), area.top());
+        if (feet.y >= area.top() && feet.y <= area.top() + 1 && area.contains(feet.x, area.top(), feet.z)) openRoute();
+        else state = State.APPROACHING_VEIN;
+        statusText = RtsI18n.zhEn("矿脉路线起点 ", "Vein route starts at ") + plannedRoute.current();
+    }
 
-        // Build GoalComposite using tight cardinal/vertical mining goals so Baritone never stops behind a stone wall
-        List<Goal> goals = new ArrayList<>(Math.min(MAX_COMPOSITE_TARGETS, targets.size()));
-        for (int i = 0; i < Math.min(MAX_COMPOSITE_TARGETS, targets.size()); i++) {
-            BlockPos3 p = targets.get(i);
-            if (feet.x == p.x && feet.z == p.z && feet.y == p.y + 1 && !isSafeSolidSupport(world, p.x, p.y - 1, p.z)) {
-                goals.add(new Goals.GoalAdjacentBlock(p));
-            } else {
-                goals.add(MinerScoringPolicy.createTightMineGoal(p));
-            }
-        }
+    private MiningArea currentFace() {
+        BlockPos3 target = layers == null ? null : layers.current();
+        return target == null ? area : area.withHeights(target.y, target.y);
+    }
 
+    private Goal onCurrentFloor(Goal goal) {
+        return area == null ? goal : currentFace().keepAboveFloor(goal);
+    }
+
+    private void openRoute() {
+        layers = plannedRoute;
         state = State.PATHING_TO_ORE;
-        BlockPos3 best = targets.get(0);
-        if (!best.equals(activePrimaryTarget)) {
-            activePrimaryTarget = best;
-            consecutivePathFailsOnTarget = 0;
+    }
+
+    private void finishPocket(Minecraft mc, boolean barren) {
+        BaritoneEngine.get().cancel();
+        if (survey.missing != null) {
+            BlockPos3 missing = survey.missing;
+            stop(false);
+            TaskManager.sendChat(RtsI18n.zhEn("已检查加载范围，剩余区块未加载 ", "Remaining vein chunks are unloaded near ") + missing);
+            return;
         }
-        int d = (int) Math.round(Math.sqrt(best.distSq(feet)));
-        statusText = RtsI18n.trf("gtnhrts.miner.tunneling", "Tunneling to %s (%dm, mined %d)",
-                activeVein.vein.displayName, d, minedCount);
-        engine.setGoalAndPath(Goals.composite(goals), true, false);
-        repathCooldown = REPATH_INTERVAL_TICKS;
+        if (barren) TaskManager.sendChat(RtsI18n.zhEn("这处矿脉没有成片的普通矿石，已跳过。", "No clustered regular ore here; skipping vein."));
+        exhaustedVeinCenters.add(GtnhOreSimMath.packChunkPos(activeVein.oreseedX, activeVein.oreseedZ));
+        if (!advanceToNextVein(mc)) {
+            TaskManager.sendChat(RtsI18n.zhEnf("附近的成片矿石已检查完，共采矿 %d 块。", "Finished nearby ore pockets: %d ore mined.", minedCount));
+            stop(false);
+        }
+    }
+
+    private void resetApproach() {
+        area = null;
+        plannedRoute = null;
+        deferredReasons.clear();
+        survey = null;
+        surveyed = false;
+        approachIssued = false;
+        approach = new MiningApproach(activeVein.veinWestX, activeVein.veinEastX,
+                activeVein.veinNorthZ, activeVein.veinSouthZ, activeVein.veinMinY + 8);
+    }
+
+    private void rejectApproach() {
+        BlockPos3 failed = approach.entry != null ? approach.entry : approach.target;
+        BaritoneEngine.get().cancel();
+        approach.reject();
+        approachIssued = false;
+        statusText = RtsI18n.zhEnf("路线 %s 受阻，正在另选入口", "Route %s blocked; selecting another entrance", failed);
+        TaskManager.sendChat(statusText);
+    }
+
+    private boolean selectApproach(World world, BlockPos3 feet) {
+        final boolean underground = world.provider.hasNoSky || feet.y + 2 < world.getTopSolidOrLiquidBlock(feet.x, feet.z);
+        MiningApproach.Terrain terrain = new MiningApproach.Terrain() {
+            public int travelY(int x, int z) {
+                if (!world.blockExists(x, 64, z)) return -1;
+                if (underground) {
+                    for (int dy = 0; dy <= 8; dy++) {
+                        if (dryStand(world, x, feet.y + dy, z)) return feet.y + dy;
+                        if (dy > 0 && dryStand(world, x, feet.y - dy, z)) return feet.y - dy;
+                    }
+                    return -1;
+                }
+                int y = surfaceY(x,z);
+                if (!dryStand(world, x, y, z)) return -1;
+                Material floor = world.getBlock(x, y - 1, z).getMaterial();
+                return floor == Material.wood || floor == Material.leaves ? -1 : y;
+            }
+            public int entranceY(int x, int z) {
+                return dryEntranceY(x,travelY(x,z),z);
+            }
+            public int tunnelY(int x, int z) {
+                if (feet.y > 0 && feet.y < 255 && usableShaftFloor(x,feet.y,z)) {
+                    return dryEntranceY(x,feet.y,z);
+                }
+                return entranceY(x,z);
+            }
+            private int dryEntranceY(int x, int y, int z) {
+                if (y < 1) return -1;
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        if (!world.blockExists(x+dx,y,z+dz)) return -1;
+                        for (int dy=-1; dy<=1; dy++) {
+                            if (world.getBlock(x+dx,y+dy,z+dz).getMaterial().isLiquid()) return -1;
+                        }
+                    }
+                }
+                return y;
+            }
+            public int surfaceY(int x, int z) {
+                if (world.provider.hasNoSky || !world.blockExists(x,64,z)) return -1;
+                return world.getTopSolidOrLiquidBlock(x,z);
+            }
+            public boolean usableShaftFloor(int x, int y, int z) {
+                if (y < 1 || y > 254 || !isSafeSolidSupport(world,x,y-1,z)) return false;
+                for (int level = y - 1; level <= y + 1; level++) {
+                    Block b = world.getBlock(x,level,z);
+                    if (b.getMaterial().isLiquid() || InputOverrideHandler.isDangerousStandBlock(b)
+                            || (b.hasTileEntity(world.getBlockMetadata(x,level,z))
+                                    && !MinecraftWorldView.isBreakableOreBlock(b))
+                            || (level >= y && b.getBlockHardness(world,x,level,z) < 0)) return false;
+                }
+                return true;
+            }
+        };
+        if (approach.select(feet, terrain)) return true;
+        if (approach.entry != null) {
+            rejectApproach();
+        } else {
+            stop(false);
+            statusText = RtsI18n.zhEn("已加载地形中没有可达的矿脉入口，已停止采矿。", "No reachable vein entrance in loaded terrain; mining stopped.");
+            TaskManager.sendChat(statusText);
+        }
+        return false;
+    }
+
+    private static boolean dryStand(World world, int x, int y, int z) {
+        return y > 0 && y < 255 && !world.getBlock(x,y,z).getMaterial().isLiquid()
+                && !world.getBlock(x,y+1,z).getMaterial().isLiquid()
+                && InputOverrideHandler.isStandableTile(world,x,y,z);
+    }
+
+
+    public MiningArea pathBreakBounds(BlockPos3 feet) {
+        if (layers == null && approach != null) {
+            MiningArea tunnel = approach.tunnelBounds();
+            if (tunnel != null) return tunnel;
+            if (area != null && approach.digging() && approach.target != null) {
+                return area.shaftBreakBounds(feet, approach.target);
+            }
+        }
+        if (area == null) return null;
+        MiningArea face = currentFace();
+        int ceiling = Math.max(face.top(), feet.y) + 1;
+        if (layers == null && approach.entry != null) ceiling = Math.max(ceiling, approach.entry.y + 1);
+        return face.breakBounds(ceiling);
+    }
+
+    private void tickLayer(Minecraft mc, World world, BlockPos3 feet, int dimId) {
+        BaritoneEngine engine = BaritoneEngine.get();
+        // 空气和受保护方块有界扫描，避免清空的大平面占满单帧。
+        for (int i = 0; i < 128; i++) {
+            BlockPos3 pos = layers.current();
+            if (pos == null) {
+                if (layers.blocked() != null) {
+                    stopAtLayerBlock(layers.blocked());
+                    return;
+                }
+                finishPocket(mc, false);
+                return;
+            }
+            boolean loaded = world.blockExists(pos.x, pos.y, pos.z);
+            Block block = loaded ? world.getBlock(pos.x, pos.y, pos.z) : null;
+            boolean sameTarget = pos.equals(activePrimaryTarget);
+            if (loaded && hasAdjacentLava(world, pos) && block != null && isLayerMaterial(world, pos, block)) {
+                deferLayerBlock(RtsI18n.zhEn("紧邻岩浆", "adjacent lava"));
+                return;
+            }
+            // 已选定落脚点，沿执行器的完整路线走完。路上够得着目标或已有方块被挖开都不换路。
+            if (sameTarget && engine.isBusy()) return;
+            if (loaded && !isLayerMaterial(world, pos, block)) {
+                if (pos.equals(activePrimaryTarget)) engine.cancel();
+                layers.advance(false);
+                continue;
+            }
+            boolean reachable = loaded && canReachLayerBlock(mc, world, pos, feet);
+            if (!sameTarget) {
+                engine.cancel();
+                activePrimaryTarget = pos;
+                layerProgress.reset();
+                consecutivePathFailsOnTarget = 0;
+                obscuredStands.clear();
+            }
+            if (reachable) {
+                beginMining(world, pos);
+                tickMineCurrentBlock(mc, world, dimId);
+                return;
+            }
+            float damage = engine.input().isForced(Input.CLICK_LEFT)
+                    ? ((MixinPlayerControllerMP) mc.playerController).gtnhrts$getBlockDamage() : 0;
+            if (layerProgress.stalled(feet, pos, damage)) {
+                deferLayerBlock(RtsI18n.zhEn("接近目标时长时间没有进展", "no approach progress"));
+                return;
+            }
+            if (sameTarget && engine.getState() == BaritoneEngine.State.FAILED && ++consecutivePathFailsOnTarget >= 4) {
+                deferLayerBlock(RtsI18n.zhEn("四次寻路失败", "four failed paths"));
+                return;
+            }
+            state = State.PATHING_TO_ORE;
+            statusText = RtsI18n.zhEnf("前往采面 Y=%d %s", "Approaching layer Y=%d %s", pos.y, pos);
+            engine.setGoalAndPath(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
+            return;
+        }
+    }
+
+    private boolean isRegularVeinOre(World world, int x, int y, int z) {
+        Block block = world.getBlock(x,y,z);
+        if (!(block instanceof gregtech.common.blocks.GTBlockOre)
+                && !(block instanceof gregtech.common.blocks.BlockOresAbstractLegacy) && !isPotentialOreBlock(block)) return false;
+        try (OreInfo<IOreMaterial> info = OreManager.getOreInfo(world,x,y,z)) {
+            if (info == null || info.material == null || info.isSmall) return false;
+            int id = info.material.getId();
+            return id == activeVein.vein.primaryId || id == activeVein.vein.secondaryId
+                    || id == activeVein.vein.betweenId || id == activeVein.vein.sporadicId;
+        }
+    }
+
+    private boolean isLayerMaterial(World world, BlockPos3 pos, Block block) {
+        if (block == null || block.isAir(world, pos.x, pos.y, pos.z) || block.getMaterial().isLiquid()
+                || block.getBlockHardness(world, pos.x, pos.y, pos.z) < 0) return false;
+        if (isLayerOreAt(world, pos.x, pos.y, pos.z)) return true;
+        int meta = world.getBlockMetadata(pos.x, pos.y, pos.z);
+        if (block.hasTileEntity(meta)) return false;
+        if ((block instanceof gregtech.common.blocks.BlockGranites || block instanceof gregtech.common.blocks.BlockStones)
+                && (meta == 0 || meta == 8)) return true;
+        return block == Blocks.stone || block == Blocks.cobblestone || block == Blocks.dirt || block == Blocks.grass || block == Blocks.gravel
+                || block == Blocks.sand || block == Blocks.sandstone || block == Blocks.clay
+                || block == Blocks.hardened_clay || block == Blocks.stained_hardened_clay
+                || block == Blocks.netherrack || block == Blocks.end_stone
+                || block.isReplaceableOreGen(world, pos.x, pos.y, pos.z, Blocks.stone);
+    }
+
+    private boolean canReachLayerBlock(Minecraft mc, World world, BlockPos3 pos, BlockPos3 feet) {
+        if (unsafeUnderFallingColumn(world, feet, pos)) return false;
+        if (feet.distSq(pos) > 49 || (feet.down().equals(pos) && !isSafeSolidSupport(world, pos.x, pos.y - 1, pos.z))) return false;
+        return InputOverrideHandler.findReachableBlockHit(mc, pos) != null;
+    }
+
+    private static boolean unsafeUnderFallingColumn(World world, BlockPos3 feet, BlockPos3 pos) {
+        return feet.x == pos.x && feet.z == pos.z && pos.y > feet.y
+                && world.getBlock(pos.x, pos.y + 1, pos.z) instanceof BlockFalling;
+    }
+
+    private void deferLayerBlock(String reason) {
+        BaritoneEngine.get().cancel();
+        BlockPos3 blocked = layers.current();
+        deferredReasons.put(blocked, reason);
+        layers.defer();
+        miningTarget = activePrimaryTarget = null;
+        state = State.PATHING_TO_ORE;
+        statusText = RtsI18n.zhEn("暂缓开采 ", "Deferring block ") + blocked;
+        if (layers.blocked() != null) stopAtLayerBlock(layers.blocked());
+    }
+
+    private void stopAtLayerBlock(BlockPos3 pos) {
+        String reason = deferredReasons.get(pos);
+        stop(false);
+        statusText = RtsI18n.zhEnf("本层补挖后仍受阻 %s（%s），已停止。", "Layer retry blocked at %s (%s); stopped.", pos, reason);
+        TaskManager.sendChat(statusText);
+    }
+
+    private void beginMining(World world, BlockPos3 pos) {
+        BaritoneEngine.get().cancel();
+        miningTarget = pos;
+        originalBlock = world.getBlock(pos.x, pos.y, pos.z);
+        fallingBlocks.reset();
+        settlingTicks = 0;
+        targetIsOre = isLayerOreAt(world, pos.x, pos.y, pos.z);
+        bestBlockDamage = 0;
+        miningTicks = 0;
+        state = State.MINING_BLOCK;
+        statusText = RtsI18n.zhEnf("分层开采 Y=%d %s（已采矿 %d）", "Mining layer Y=%d %s (%d ore)", pos.y, pos, minedCount);
     }
 
     private void tickMineCurrentBlock(Minecraft mc, World world, int dimId) {
         BlockPos3 pos = miningTarget;
+        if (!world.blockExists(pos.x, pos.y, pos.z)) {
+            deferLayerBlock(RtsI18n.zhEn("区块未加载", "chunk unloaded"));
+            return;
+        }
         Block b = world.getBlock(pos.x, pos.y, pos.z);
-        if (b == null || b == Blocks.air || b.getMaterial().isLiquid()) {
-            // Successfully mined!
-            manager.getTracker().markResolved(dimId, pos.x, pos.y, pos.z);
-            minedCount++;
-            lastMinedPos = pos;
+        if (fallingBlocks.waiting(world, pos)) {
+            BaritoneEngine.get().input().stopAll(mc);
+            statusText = RtsI18n.zhEn("等待沙砾或沙子落稳 ", "Waiting for falling blocks at ") + pos;
+            if (++settlingTicks > 100) deferLayerBlock(RtsI18n.zhEn("沙砾或沙子未落稳", "falling blocks did not settle"));
+            return;
+        }
+        if (settlingTicks > 0) {
+            // 同种沙砾连续回填时，新的方块应从零计算挖掘进度。
+            bestBlockDamage = 0;
+            miningTicks = settlingTicks = 0;
+        }
+        boolean refilled = b instanceof BlockFalling && b != originalBlock;
+        if (refilled || b == null || b.isAir(world, pos.x, pos.y, pos.z) || b.getMaterial().isLiquid()) {
+            // 普通夹石与矿石都推进工作面，只有矿石计入采矿统计。
+            if (!refilled) layers.advance(true);
+            if (targetIsOre) {
+                manager.getTracker().markResolved(dimId, pos.x, pos.y, pos.z);
+                minedCount++;
+            }
             miningTarget = null;
             miningTicks = 0;
             BaritoneEngine.get().input().clearAllKeys();
             BaritoneEngine.get().input().clearLookTarget();
             BaritoneEngine.get().input().tick(mc, false);
 
-            // Switch briefly to drop collection centered strictly on the just-mined ore (2.5m), ignoring tunnel cobble!
-            EntityItem nearDrop = findNearestValuableDropAround(world, pos, MinerScoringPolicy.POST_BREAK_DROP_RADIUS);
-            if (nearDrop != null) {
-                dropOriginPos = pos;
-                dropTarget = new BlockPos3(
-                        (int) Math.floor(nearDrop.posX),
-                        (int) Math.floor(nearDrop.posY + 0.125D),
-                        (int) Math.floor(nearDrop.posZ));
-                dropCollectTicks = 0;
-                state = State.COLLECTING_DROPS;
-                Goal dropGoal = Goals.near(dropTarget.x, dropTarget.y, dropTarget.z, 1);
-                BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-                if (!dropGoal.isInGoal(feet.x, feet.y, feet.z)) {
-                    BaritoneEngine.get().setGoalAndPath(dropGoal, false, false);
-                }
-            } else {
-                dropOriginPos = null;
-                state = State.PATHING_TO_ORE;
-                repathCooldown = 0;
-            }
+            state = State.PATHING_TO_ORE;
+            nextDropScan = 0;
             return;
         }
 
-        miningTicks++;
-        if (miningTicks > MAX_MINING_TICKS_PER_BLOCK || hasAdjacentLava(world, pos)) {
-            manager.getTracker().markResolved(dimId, pos.x, pos.y, pos.z);
+        float damage = ((MixinPlayerControllerMP) mc.playerController).gtnhrts$getBlockDamage();
+        if (damage > bestBlockDamage) {
+            bestBlockDamage = damage;
+            miningTicks = 0;
+        } else {
+            miningTicks++;
+        }
+        if (miningTicks > MAX_MINING_TICKS_PER_BLOCK || hasAdjacentLava(world, pos) || !isLayerMaterial(world, pos, b)) {
+            deferLayerBlock(hasAdjacentLava(world, pos) ? RtsI18n.zhEn("紧邻岩浆", "adjacent lava")
+                    : !isLayerMaterial(world, pos, b) ? RtsI18n.zhEn("方块类型已变化", "block type changed")
+                    : RtsI18n.zhEn("挖掘进度超时", "mining progress timed out"));
+            return;
+        }
+
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        boolean unsafeFloor = feet.x == pos.x && feet.z == pos.z && feet.y == pos.y + 1
+                && !isSafeSolidSupport(world, pos.x, pos.y - 1, pos.z);
+        AimHit aim = unsafeFloor || unsafeUnderFallingColumn(world, feet, pos) ? null : InputOverrideHandler.findReachableBlockHit(mc, pos);
+        if (aim == null) {
+            // 失去视线或超出触及距离 -> 发起紧凑寻路以挖开矿石的正交侧面
             miningTarget = null;
             miningTicks = 0;
             BaritoneEngine.get().input().stopAll(mc);
+            activePrimaryTarget = pos;
+            BaritoneEngine.get().setGoalAndPath(onCurrentFloor(miningApproachGoal(world, pos, feet)), true, false);
             state = State.PATHING_TO_ORE;
-            repathCooldown = 0;
             return;
         }
 
-        AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
-        if (aim == null) {
-            // Lost line of sight / reach -> path tightly to expose a cardinal face
-            miningTarget = null;
-            miningTicks = 0;
-            BaritoneEngine.get().input().clearAllKeys();
-            BaritoneEngine.get().setGoalAndPath(MinerScoringPolicy.createTightMineGoal(pos), true, false);
-            state = State.PATHING_TO_ORE;
-            repathCooldown = 15;
+        int bestSlot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, world, pos.x, pos.y, pos.z, true);
+        if (bestSlot < 0) {
+            stop(false);
+            TaskManager.sendChat(RtsI18n.zhEn("采区需要能采收该方块的单格工具 ", "A single-block harvesting tool is needed at ") + pos);
             return;
         }
-
-        int bestSlot = ToolSet1710.getBestHotbarSlot(mc.thePlayer, world, pos.x, pos.y, pos.z);
         if (mc.thePlayer.inventory.currentItem != bestSlot) {
             mc.thePlayer.inventory.currentItem = bestSlot;
             if (mc.playerController != null) {
@@ -828,66 +1118,91 @@ public final class BaritoneOreMiner {
             }
         }
         InputOverrideHandler input = BaritoneEngine.get().input();
+        fallingBlocks.beforeBreak(world, pos);
         input.clearAllKeys();
-        input.setLookTarget(aim.rotation, false);
-        input.setInput(Input.CLICK_LEFT, true);
+        input.aimToBreak(pos, aim);
         input.tick(mc, true);
     }
 
-    private void tickCollectDrops(Minecraft mc, World world) {
-        dropCollectTicks++;
-        BlockPos3 center = dropOriginPos != null ? dropOriginPos : InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        EntityItem item = findNearestValuableDropAround(world, center, MinerScoringPolicy.POST_BREAK_DROP_RADIUS);
-        if (item == null || dropCollectTicks > MAX_DROP_COLLECT_TICKS) {
-            dropTarget = null;
-            dropOriginPos = null;
-            dropCollectTicks = 0;
-            BaritoneEngine.get().cancel();
-            state = State.PATHING_TO_ORE;
-            repathCooldown = 0;
-            return;
-        }
-        statusText = RtsI18n.trf("gtnhrts.miner.collecting_drop", "Collecting ore drop (mined %d)", minedCount);
-        if (!BaritoneEngine.get().isBusy()) {
-            BlockPos3 p = new BlockPos3(
-                    (int) Math.floor(item.posX),
-                    (int) Math.floor(item.posY + 0.125D),
-                    (int) Math.floor(item.posZ));
-            Goal dropGoal = Goals.near(p.x, p.y, p.z, 1);
-            BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-            if (!dropGoal.isInGoal(feet.x, feet.y, feet.z)) {
-                BaritoneEngine.get().setGoalAndPath(dropGoal, false, false);
+    private boolean startNearbyPickup(Minecraft mc, World world, boolean noEmptySlot, boolean scanNow) {
+        long now = world.getTotalWorldTime();
+        if (!scanNow && now < nextDropScan) return false;
+        nextDropScan = now + 10;
+        skippedDrops.values().removeIf(until -> until <= now);
+        EntityPlayerSP player = mc.thePlayer;
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
+        AxisAlignedBB search = player.boundingBox.expand(8, 2, 8);
+        @SuppressWarnings("unchecked")
+        List<EntityItem> items = world.getEntitiesWithinAABB(EntityItem.class, search);
+        EntityItem best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (EntityItem item : items) {
+            if (item.isDead || skippedDrops.containsKey(item.getEntityId())
+                    || !canPickUp(player, item, noEmptySlot)) continue;
+            double dx = item.posX - player.posX, dz = item.posZ - player.posZ;
+            if (item.posY < currentFace().top() || dx * dx + dz * dz > 64 || Math.abs(item.posY - feet.y) > 2.5
+                    || item.posX < area.west() - 1 || item.posX >= area.east() + 1
+                    || item.posZ < area.north() - 1 || item.posZ >= area.south() + 1) continue;
+            double dy = item.posY - feet.y;
+            double score = dx * dx + dz * dz + dy * dy + (isCheapFillerDropStack(item.getEntityItem()) ? 4 : 0);
+            if (score < bestScore) {
+                best = item;
+                bestScore = score;
             }
         }
+        if (best == null) return false;
+        BaritoneEngine.get().cancel();
+        miningTarget = activePrimaryTarget = dropTarget = null;
+        pickupItem = best;
+        dropCollectTicks = 0;
+        state = State.COLLECTING_DROPS;
+        return true;
     }
 
-    private static EntityItem findNearestValuableDropAround(World world, BlockPos3 center, double radius) {
-        if (world == null || center == null) return null;
-        double cx = center.x + 0.5D;
-        double cy = center.y + 0.5D;
-        double cz = center.z + 0.5D;
-        double maxDistSq = radius * radius;
-        AxisAlignedBB box = AxisAlignedBB.getBoundingBox(
-                cx - radius, cy - radius, cz - radius,
-                cx + radius, cy + radius, cz + radius);
-        @SuppressWarnings("unchecked")
-        List<EntityItem> items = world.getEntitiesWithinAABB(EntityItem.class, box);
-        EntityItem best = null;
-        double bestDist = Double.MAX_VALUE;
-        for (EntityItem ei : items) {
-            if (ei == null || ei.isDead) continue;
-            ItemStack st = ei.getEntityItem();
-            if (st == null || st.stackSize <= 0 || isCheapFillerDropStack(st)) continue;
-            double dx = ei.posX - cx;
-            double dy = ei.posY - cy;
-            double dz = ei.posZ - cz;
-            double d = dx * dx + dy * dy + dz * dz;
-            if (d <= maxDistSq && d < bestDist) {
-                bestDist = d;
-                best = ei;
-            }
+    private static boolean canPickUp(EntityPlayerSP player, EntityItem item, boolean noEmptySlot) {
+        ItemStack stack = item.getEntityItem();
+        if (stack == null || stack.stackSize <= 0 || item.delayBeforeCanPickup > 40) return false;
+        String owner = item.func_145798_i();
+        if (owner != null && item.lifespan - item.age > 200 && !owner.equals(player.getCommandSenderName())) return false;
+        if (!noEmptySlot) return true;
+        for (ItemStack slot : player.inventory.mainInventory) {
+            if (slot != null && slot.isStackable() && slot.getItem() == stack.getItem()
+                    && (!slot.getHasSubtypes() || slot.getItemDamage() == stack.getItemDamage())
+                    && slot.stackSize < Math.min(slot.getMaxStackSize(), player.inventory.getInventoryStackLimit())
+                    && ItemStack.areItemStackTagsEqual(slot, stack)) return true;
         }
-        return best;
+        return false;
+    }
+
+    private void tickCollectDrops(Minecraft mc, World world) {
+        EntityItem item = pickupItem;
+        BaritoneEngine engine = BaritoneEngine.get();
+        boolean gone = item == null || item.isDead || world.getEntityByID(item.getEntityId()) != item;
+        boolean belowLayer = !gone && item.posY < currentFace().top();
+        if (gone || belowLayer || !canPickUp(mc.thePlayer, item, isInventoryFull(mc.thePlayer))
+                || ++dropCollectTicks > MAX_DROP_COLLECT_TICKS) {
+            if (!gone && !belowLayer) skippedDrops.put(item.getEntityId(), world.getTotalWorldTime() + 600);
+            pickupItem = null;
+            dropTarget = null;
+            nextDropScan = 0;
+            engine.cancel();
+            state = State.PATHING_TO_ORE;
+            return;
+        }
+        BlockPos3 itemPos = new BlockPos3((int) Math.floor(item.posX), (int) Math.floor(item.posY),
+                (int) Math.floor(item.posZ));
+        boolean moved = !itemPos.equals(dropTarget);
+        dropTarget = itemPos;
+        statusText = RtsI18n.zhEn("拾取 ", "Picking up ") + item.getEntityItem().getDisplayName() + " " + itemPos;
+        if (mc.thePlayer.boundingBox.expand(1, 0.5, 1).intersectsWith(item.boundingBox)) {
+            if (engine.isBusy()) engine.cancel();
+            return;
+        }
+        if (moved || engine.getState() == BaritoneEngine.State.IDLE) {
+            engine.setGoalAndPath(onCurrentFloor(Goals.block(itemPos)), false, false);
+        } else if (engine.getState() == BaritoneEngine.State.FAILED) {
+            dropCollectTicks = MAX_DROP_COLLECT_TICKS;
+        }
     }
 
     private static boolean isCheapFillerDropStack(ItemStack st) {
@@ -913,40 +1228,13 @@ public final class BaritoneOreMiner {
         return unloc != null && MinerScoringPolicy.isIgnoredFillerDrop(unloc);
     }
 
-    /** Finds the closest reachable wanted GT ore (preferring active pocket around {@code lastMinedPos}, avoiding caves/lava underfoot). */
-    private BlockPos3 findReachableWantedOre(Minecraft mc, World world) {
-        EntityPlayerSP player = mc.thePlayer;
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
-        BlockPos3 underFeet = feet.down();
-        double bestScore = Double.MAX_VALUE;
-        BlockPos3 best = null;
-
-        for (int dx = -4; dx <= 4; dx++) {
-            for (int dy = -3; dy <= 4; dy++) {
-                for (int dz = -4; dz <= 4; dz++) {
-                    int x = feet.x + dx;
-                    int y = feet.y + dy;
-                    int z = feet.z + dz;
-                    if (y < 2 || y > 254) continue;
-                    if (x == underFeet.x && y == underFeet.y && z == underFeet.z
-                            && !isSafeSolidSupport(world, x, y - 1, z)) {
-                        continue; // Never mine under feet above a cave or liquid!
-                    }
-                    if (!isWantedOreAt(world, x, y, z)) continue;
-
-                    BlockPos3 candidate = new BlockPos3(x, y, z);
-                    if (hasAdjacentLava(world, candidate)) continue;
-                    if (InputOverrideHandler.findReachableBlockHit(mc, candidate) == null) continue;
-
-                    double sc = MinerScoringPolicy.scoreOreCandidate(candidate, feet, lastMinedPos, true);
-                    if (sc < bestScore) {
-                        bestScore = sc;
-                        best = candidate;
-                    }
-                }
-            }
+    private Goal miningApproachGoal(World world, BlockPos3 ore, BlockPos3 feet) {
+        // 调用前已经尝试直接挥镐。几何上足够近但无法命中时，从别的面靠近这块矿。
+        if (MinerScoringPolicy.isInTightMineGoal(ore.x, ore.y, ore.z, feet.x, feet.y, feet.z)) {
+            obscuredStands.computeIfAbsent(ore, key -> new HashSet<>()).add(feet);
         }
-        return best;
+        return new GoalMineOre(ore.x, ore.y, ore.z, isSafeSolidSupport(world, ore.x, ore.y - 1, ore.z),
+                obscuredStands.getOrDefault(ore, Collections.emptySet()), true);
     }
 
     private static boolean isSafeSolidSupport(World world, int x, int y, int z) {
@@ -957,140 +1245,27 @@ public final class BaritoneOreMiner {
         return m != null && m.blocksMovement() && !m.isLiquid() && m != Material.fire;
     }
 
-    private static boolean hasExposedPassableFace(World world, int x, int y, int z) {
-        int[][] dirs = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-        for (int[] d : dirs) {
-            int nx = x + d[0], ny = y + d[1], nz = z + d[2];
-            if (ny < 0 || ny > 255 || !world.blockExists(nx, ny, nz)) continue;
-            Block nb = world.getBlock(nx, ny, nz);
-            if (nb == null || nb == Blocks.air) return true;
-            Material m = nb.getMaterial();
-            if (m != null && !m.blocksMovement() && m != Material.lava) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Collects candidate targets scored by {@link MinerScoringPolicy} (cluster locality near {@code lastMinedPos},
-     * Y-slice elevation penalty, and capped exposed-ore bonus) and selects the active pocket window.
-     */
-    private List<BlockPos3> collectNearestOreTargets(World world, int dimId, BlockPos3 feet) {
-        final class WeightedTarget {
-            final BlockPos3 pos;
-            final double score;
-
-            WeightedTarget(BlockPos3 pos, double score) {
-                this.pos = pos;
-                this.score = score;
-            }
-        }
-
-        List<WeightedTarget> candidates = new ArrayList<>();
-        Set<Long> seen = new HashSet<>();
-        MinedOreTracker tracker = manager.getTracker();
-
-        // A. Nearby real wanted GT ores within 10m (genuine air-exposed faces get capped EXPOSED_ORE_MAX_BONUS)
-        for (int dx = -10; dx <= 10; dx++) {
-            for (int dy = -6; dy <= 6; dy++) {
-                for (int dz = -10; dz <= 10; dz++) {
-                    int x = feet.x + dx;
-                    int y = feet.y + dy;
-                    int z = feet.z + dz;
-                    if (y < 2 || y > 254 || !world.blockExists(x, y, z)) continue;
-                    if (!isWantedOreAt(world, x, y, z)) continue;
-                    long packed = GtnhOreSimMath.packBlockPos(x, y, z);
-                    if (tracker.isResolved(dimId, packed)) continue;
-                    BlockPos3 pos = new BlockPos3(x, y, z);
-                    if (hasAdjacentLava(world, pos)) continue;
-                    seen.add(packed);
-                    boolean exposed = hasExposedPassableFace(world, x, y, z);
-                    candidates.add(new WeightedTarget(
-                            pos, MinerScoringPolicy.scoreOreCandidate(pos, feet, lastMinedPos, exposed)));
-                }
-            }
-        }
-
-        // B. OreSim predicted blocks from the active vein across its overlapping 5x5 chunk footprint
-        int minCx = (activeVein.veinWestX - 2) >> 4;
-        int maxCx = (activeVein.veinEastX + 2) >> 4;
-        int minCz = (activeVein.veinNorthZ - 2) >> 4;
-        int maxCz = (activeVein.veinSouthZ + 2) >> 4;
-        List<PredictedOre> sim = new ArrayList<>();
-        for (int cx = minCx; cx <= maxCx; cx++) {
-            for (int cz = minCz; cz <= maxCz; cz++) {
-                sim.clear();
-                GtnhOreSimMath.simulateVeinInChunk(activeVein, cx, cz, sim);
-                for (int i = 0, n = sim.size(); i < n; i++) {
-                    PredictedOre po = sim.get(i);
-                    long packed = po.packPos();
-                    if (seen.contains(packed) || tracker.isResolved(dimId, packed)) continue;
-                    boolean exposed = false;
-                    BlockPos3 pos = new BlockPos3(po.x, po.y, po.z);
-                    if (world.blockExists(po.x, po.y, po.z)) {
-                        Block b = world.getBlock(po.x, po.y, po.z);
-                        if (b == null || b == Blocks.air || b.getMaterial().isLiquid() || b == Blocks.bedrock) {
-                            tracker.markResolved(dimId, po.x, po.y, po.z);
-                            continue;
-                        }
-                        // Critical fix: in loaded chunks, 40-70% of OreSim candidate coordinates generated plain
-                        // stone/dirt/gravel/granite instead of ore. Mark non-ore blocks resolved immediately so
-                        // GoalMineOre NEVER arrives adjacent to plain stone and freezes in an infinite loop!
-                        if (!isPotentialOreBlock(b)) {
-                            tracker.markResolved(dimId, po.x, po.y, po.z);
-                            continue;
-                        }
-                        if (!isWantedOreAt(world, po.x, po.y, po.z)) {
-                            // Allow brief S35 TileEntity sync on distant newly-loaded GT ores, but always prune within 12m
-                            if (pos.distSq(feet) <= 144.0D || hasSyncedNonMatchingGtMaterial(world, po.x, po.y, po.z)) {
-                                tracker.markResolved(dimId, po.x, po.y, po.z);
-                                continue;
-                            }
-                        }
-                        exposed = hasExposedPassableFace(world, po.x, po.y, po.z);
-                    }
-                    if (hasAdjacentLava(world, pos)) {
-                        tracker.markResolved(dimId, po.x, po.y, po.z);
-                        continue;
-                    }
-                    seen.add(packed);
-                    candidates.add(new WeightedTarget(
-                            pos, MinerScoringPolicy.scoreOreCandidate(pos, feet, lastMinedPos, exposed)));
-                }
-            }
-        }
-
-        candidates.sort(Comparator.comparingDouble(w -> w.score));
-        List<BlockPos3> sortedPos = new ArrayList<>(candidates.size());
-        List<Double> sortedScores = new ArrayList<>(candidates.size());
-        for (int i = 0; i < candidates.size(); i++) {
-            WeightedTarget wt = candidates.get(i);
-            sortedPos.add(wt.pos);
-            sortedScores.add(wt.score);
-        }
-        return MinerScoringPolicy.selectActivePocketTargets(sortedPos, sortedScores, MAX_COMPOSITE_TARGETS);
-    }
-
     private boolean advanceToNextVein(Minecraft mc) {
-        if (!manager.hasSeed() || mc.theWorld == null || mc.thePlayer == null) return false;
+        if (selectedVeinType == null || !manager.hasSeed() || mc.theWorld == null || mc.thePlayer == null) return false;
         int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
         String dimName = GtnhOreSimulator.getDimensionName(mc.theWorld);
-        List<VeinSearchResult> results = GtnhOreSimulator.findNearestVeins(
+        List<VeinSearchResult> results = GtnhOreSimulator.findNextMatchingVein(
                 manager.getActiveSeed(), dimId, dimName,
                 mc.thePlayer.posX, mc.thePlayer.posZ,
-                64, searchQuery, 24, mc.theWorld);
+                64, selectedVeinType, exhaustedVeinCenters, mc.theWorld);
 
         for (VeinSearchResult r : results) {
-            long key = GtnhOreSimMath.packChunkPos(r.roll.oreseedX, r.roll.oreseedZ);
-            if (exhaustedVeinCenters.contains(key)) continue;
             activeVein = r.roll;
-            lastMinedPos = null;
-            dropOriginPos = null;
-            wantedMaterialIds.clear();
-            populateWantedMaterials(r.roll.vein);
+            resetApproach();
+            layers = null;
+            obscuredStands.clear();
+            activePrimaryTarget = null;
+            consecutivePathFailsOnTarget = 0;
+            dropTarget = null;
+            pickupItem = null;
+            nextDropScan = 0;
+            skippedDrops.clear();
             state = State.APPROACHING_VEIN;
-            repathCooldown = 0;
             statusText = RtsI18n.trf("gtnhrts.miner.next_vein", "Advancing to next %s (%dm)",
                     r.roll.vein.displayName, (int) r.distanceBlocks);
             TaskManager.sendChat(EnumChatFormatting.AQUA + RtsI18n.tr("chat.gtnhrts.oresim_prefix", "[OreSim-Baritone] ") + statusText);
@@ -1099,25 +1274,26 @@ public final class BaritoneOreMiner {
         return false;
     }
 
-    private boolean isWantedOreAt(World world, int x, int y, int z) {
+    private boolean isLayerOreAt(World world, int x, int y, int z) {
         Block b = world.getBlock(x, y, z);
-        if (!isPotentialOreBlock(b)) {
-            return false;
+        if (b instanceof net.minecraft.block.BlockOre || b instanceof net.minecraft.block.BlockRedstoneOre
+                || b instanceof gregtech.common.blocks.GTBlockOre || b instanceof gregtech.common.blocks.BlockOresAbstractLegacy) return true;
+        if (b == null || b == Blocks.air || b == Blocks.stone || b == Blocks.cobblestone
+                || b == Blocks.gravel || b == Blocks.dirt || b == Blocks.sand || b == Blocks.grass
+                || b == Blocks.netherrack || b == Blocks.end_stone) return false;
+        if (isPotentialOreBlock(b)) {
+            try (OreInfo<IOreMaterial> info = OreManager.getOreInfo(world, x, y, z)) {
+                if (info != null && info.material != null) return true;
+            } catch (Throwable ignored) {}
         }
-        try (OreInfo<IOreMaterial> info = OreManager.getOreInfo(world, x, y, z)) {
-            if (info != null && info.material != null) {
-                return wantedMaterialIds.contains(info.material.getId());
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
-    private boolean hasSyncedNonMatchingGtMaterial(World world, int x, int y, int z) {
-        try (OreInfo<IOreMaterial> info = OreManager.getOreInfo(world, x, y, z)) {
-            if (info != null && info.material != null) {
-                return !wantedMaterialIds.contains(info.material.getId());
-            }
-        } catch (Throwable ignored) {}
+        if (b.hasTileEntity(world.getBlockMetadata(x, y, z))) return false;
+        Item item = Item.getItemFromBlock(b);
+        if (item == null) return false;
+        ItemStack stack = new ItemStack(item, 1, world.getBlockMetadata(x, y, z));
+        for (int id : net.minecraftforge.oredict.OreDictionary.getOreIDs(stack)) {
+            String name = net.minecraftforge.oredict.OreDictionary.getOreName(id);
+            if (name.startsWith("ore") && name.length() > 3 && Character.isUpperCase(name.charAt(3))) return true;
+        }
         return false;
     }
 
@@ -1142,14 +1318,14 @@ public final class BaritoneOreMiner {
         if (mc.thePlayer.openContainer != null && mc.thePlayer.openContainer.windowId != 0) return;
         for (int i = 0; i < 9; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
-            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st)
+            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st) && !GtnhToolMatcher.isAreaOfEffectTool(st)
                     && ToolSet1710.canStackHarvestBlock(Blocks.stone, 0, st)) {
                 return;
             }
         }
         for (int i = 9; i < 36; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
-            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st)
+            if (st != null && !ToolSet1710.isBrokenOrNearBreaking(st) && !GtnhToolMatcher.isAreaOfEffectTool(st)
                     && ToolSet1710.canStackHarvestBlock(Blocks.stone, 0, st)) {
                 int dstHotbar = 8;
                 for (int h = 8; h >= 0; h--) {
@@ -1164,105 +1340,8 @@ public final class BaritoneOreMiner {
         }
     }
 
-    private static int clampStep(int delta, int maxStep) {
-        return Math.max(-maxStep, Math.min(maxStep, delta));
-    }
-
-    private static int horizontalBlockDist(int x1, int z1, int x2, int z2) {
-        return (int) Math.round(Math.hypot(x1 - x2, z1 - z2));
-    }
-
-    private static int findLowestWaterAboveVein(World world, int tx, int tz, int veinY, BlockPos3 feet) {
-        if (world == null) return -1;
-        int lowest = -1;
-        int[][] samples = {
-                {tx, tz}, {tx + 8, tz}, {tx - 8, tz}, {tx, tz + 8}, {tx, tz - 8},
-                {feet.x, feet.z}
-        };
-        for (int[] s : samples) {
-            int sx = s[0], sz = s[1];
-            if (!world.blockExists(sx, veinY, sz)) continue;
-            for (int y = Math.max(veinY, 32); y <= 140; y++) {
-                Block b = world.getBlock(sx, y, sz);
-                if (b != null && b.getMaterial() != null && b.getMaterial().isLiquid()) {
-                    if (lowest < 0 || y < lowest) {
-                        lowest = y;
-                    }
-                    break;
-                }
-            }
-        }
-        return lowest;
-    }
-
-    private static BlockPos3 resolveDryShaftEntry(World world, int veinX, int veinZ, int minCheckY, BlockPos3 feet) {
-        if (world == null || feet == null) return null;
-        return ShaftEntryPolicy.findDryShaftEntry(veinX, veinZ, minCheckY, feet, new ShaftEntryPolicy.TerrainProbe() {
-            @Override
-            public boolean isColumnLoaded(int x, int z) {
-                return world.blockExists(x, 64, z);
-            }
-
-            @Override
-            public boolean columnHasSurfaceLiquid(int x, int z, int minY) {
-                for (int y = 250; y >= Math.max(30, minY); y--) {
-                    Block b = world.getBlock(x, y, z);
-                    if (b == null || b == Blocks.air) continue;
-                    Material m = b.getMaterial();
-                    if (m != null && m.isLiquid()) return true;
-                    if (m != null && m.blocksMovement() && m != Material.leaves && m != Material.wood) {
-                        // Hit solid ground surface without hitting surface water/lava!
-                        return false;
-                    }
-                }
-                return false;
-            }
-
-            @Override
-            public int findDrySurfaceFeetY(int x, int z) {
-                for (int y = 240; y >= 32; y--) {
-                    Block below = world.getBlock(x, y - 1, z);
-                    if (below == null || below == Blocks.air) continue;
-                    Material m = below.getMaterial();
-                    if (m == null || m.isLiquid()) return -1;
-                    if (m == Material.leaves || m == Material.plants || m == Material.vine) continue;
-                    if (m.blocksMovement()
-                            && InputOverrideHandler.isStandableTile(world, x, y, z)) {
-                        return y;
-                    }
-                }
-                return -1;
-            }
-
-            @Override
-            public int findLowestLiquidY(int x, int z, int minY) {
-                for (int y = Math.max(6, minY); y <= 140; y++) {
-                    Block b = world.getBlock(x, y, z);
-                    if (b != null && b.getMaterial() != null && b.getMaterial().isLiquid()) {
-                        return y;
-                    }
-                }
-                return -1;
-            }
-        });
-    }
-
     private static boolean hasAdjacentLava(World world, BlockPos3 pos) {
-        int[][] dirs = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-        for (int[] d : dirs) {
-            int x = pos.x + d[0], y = pos.y + d[1], z = pos.z + d[2];
-            if (y < 0 || y > 255 || !world.blockExists(x, y, z)) continue;
-            Block b = world.getBlock(x, y, z);
-            if (b == Blocks.lava || b == Blocks.flowing_lava) return true;
-        }
-        return false;
-    }
-
-    private static int distanceToVeinBounds(BlockPos3 p, VeinRoll v) {
-        int dx = p.x < v.veinWestX ? (v.veinWestX - p.x) : (p.x > v.veinEastX ? (p.x - v.veinEastX) : 0);
-        int dy = p.y < (v.veinMinY - 1) ? ((v.veinMinY - 1) - p.y) : (p.y > (v.veinMinY + 7) ? (p.y - (v.veinMinY + 7)) : 0);
-        int dz = p.z < v.veinNorthZ ? (v.veinNorthZ - p.z) : (p.z > v.veinSouthZ ? (p.z - v.veinSouthZ) : 0);
-        return (int) Math.round(Math.sqrt(dx * dx + dy * dy + dz * dz));
+        return LavaSafetyPlugger.hasAdjacentLava(world, pos);
     }
 
     private static boolean isInventoryFull(EntityPlayerSP player) {

@@ -29,9 +29,9 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Live Minecraft client GPU+CPU performance benchmark harness for the Liquid Glass Commander UI
- * and Dynamic Island. Triggered ONLY when {@code -Dgtnhrts.uiPerfBench=true} or sentinel file
- * {@code <mcDataDir>/gtnhrts-ui-perf.trigger} exists (zero runtime overhead in normal gameplay).
+ * 面向液态玻璃指挥官界面（Liquid Glass Commander UI）与灵动岛（Dynamic Island）的
+ * Minecraft 客户端实机 GPU+CPU 性能基准测试框架。仅当指定 {@code -Dgtnhrts.uiPerfBench=true}
+ * 或存在触发文件 {@code <mcDataDir>/gtnhrts-ui-perf.trigger} 时激活（正常游玩时零运行时开销）。
  */
 public final class UiPerfBenchmarkHarness {
 
@@ -361,7 +361,7 @@ public final class UiPerfBenchmarkHarness {
                 if (stateTicks < 4) return;
                 mc.gameSettings.pauseOnLostFocus = false;
                 mc.gameSettings.enableVsync = false;
-                mc.gameSettings.limitFramerate = 260; // Unlimited in MC 1.7.10
+                mc.gameSettings.limitFramerate = 260; // MC 1.7.10 中代表不限帧率（Unlimited）
                 mc.gameSettings.renderDistanceChunks = 8;
                 mc.gameSettings.difficulty = EnumDifficulty.PEACEFUL;
                 File worldDir = new File(new File(mc.mcDataDir, "saves"), WORLD_NAME);
@@ -409,7 +409,7 @@ public final class UiPerfBenchmarkHarness {
                 break;
 
             case BENCHMARKING:
-                // Safety watchdog: never hang forever
+                // 安全看门狗超时保护：绝不永久卡死
                 if (stateTicks > 2400) {
                     reportLines.add("ABORTED: Watchdog timeout in benchmark.");
                     finishAndExit(mc);
@@ -446,7 +446,7 @@ public final class UiPerfBenchmarkHarness {
         lastFrameStartNs = now;
 
         Scenario sc = scenarios.get(scenarioIdx);
-        // Capture one mid-flight island-to-window morph frame on S4 to visually verify the live transition animation!
+        // 在 S4 阶段抓拍一帧灵动岛展开为窗口的半途形变画面，以直观验证实时过渡动画！
         if (!morphMidShotTaken && "S4_CONSOLE_MP_GLASS".equals(sc.id)
                 && CommanderIslandTransition.isOpening()) {
             double ca = CommanderIslandTransition.currentSample().contentAlpha;
@@ -469,7 +469,7 @@ public final class UiPerfBenchmarkHarness {
             return;
         }
 
-        // Take 1 screenshot cleanly outside measured timing if requested
+        // 若有截图请求，在性能计时区间之外干净地保存 1 张截图
         int targetShotSample = sc.id.startsWith("S13_") || sc.id.startsWith("S14_") || sc.id.startsWith("S15_") ? 140 : 30;
         if (!screenshotTaken && sc.screenshotName != null && sampleCount == targetShotSample) {
             screenshotTaken = true;
@@ -477,7 +477,7 @@ public final class UiPerfBenchmarkHarness {
                 ScreenShotHelper.saveScreenshot(mc.mcDataDir, sc.screenshotName, mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
             } catch (Throwable ignored) {
             }
-            // Reset frame timer so PNG disk encode time NEVER contaminates next frame sample!
+            // 重置帧计时器，确保 PNG 磁盘编码耗时绝不污染下一帧的性能采样！
             lastFrameStartNs = System.nanoTime();
             return;
         }
@@ -562,7 +562,7 @@ public final class UiPerfBenchmarkHarness {
 
     private void finishAndExit(Minecraft mc) {
         state = State.DONE;
-        // Restore default theme & HUD cleanly
+        // 干净恢复默认主题与 HUD 状态
         RtsTheme.select("trm-dark");
         RtsConfig.showHud = true;
         RtsConfig.uiShowNeiSidebars = true;

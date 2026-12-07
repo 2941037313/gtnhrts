@@ -37,8 +37,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Guarded GT5-Unofficial TileEntity inspector supporting Singleblocks, Multiblocks (EBF, LCR, DT, etc.),
- * pure client-side structural hatch discovery, EBF coil heat computation, and Cleanroom detection.
+ * 受保护的 GT5U（GT5-Unofficial）TileEntity 检查器，支持单方块机器、多方块结构（EBF、LCR、蒸馏塔等）、
+ * 纯客户端三维结构仓室/总线自动发现、EBF 线圈炉温计算以及超净间（Cleanroom）检测。
  */
 public final class GtMachineInspector {
     private static final boolean GT_LOADED = Loader.isModLoaded("gregtech");
@@ -47,9 +47,8 @@ public final class GtMachineInspector {
     };
 
     /**
-     * Thread-safe reflection handle cache with negative-lookup sentinels so per-tick machine &amp; boiler
-     * polling never re-walks superclass hierarchies or re-throws {@link NoSuchFieldException} /
-     * {@link NoSuchMethodException} on missing fields/methods. Zero Minecraft class dependencies.
+     * 带负向查找哨兵的线程安全反射句柄缓存，使每 tick 的机器与锅炉轮询无需重复遍历父类继承链，
+     * 也不会在缺失字段/方法时反复抛出 {@link NoSuchFieldException} / {@link NoSuchMethodException}。零 Minecraft 类依赖。
      */
     public static final class ReflectionCache {
         private static final Class<?>[] EMPTY_PARAMS = new Class<?>[0];
@@ -215,7 +214,7 @@ public final class GtMachineInspector {
         return GT_LOADED;
     }
 
-    /** Fast O(1) check whether {@code te} is any GregTech TileEntity (singleblock, multiblock, hatch, pipe). */
+    /** 快速 O(1) 检查 {@code te} 是否属于任意 GregTech TileEntity（单方块、多方块、仓室、管道）。 */
     public static boolean isGregTechTileEntity(TileEntity te) {
         if (!GT_LOADED || te == null) return false;
         try {
@@ -240,8 +239,8 @@ public final class GtMachineInspector {
     }
 
     /**
-     * Detects Cleanroom interior bounding boxes {@code [minX, minY, minZ, maxX, maxY, maxZ]}
-     * around any {@link MTECleanroom} controller (pure client-side compatible!).
+     * 检测任意 {@link MTECleanroom} 超净间控制器周围的内部包围盒 {@code [minX, minY, minZ, maxX, maxY, maxZ]}
+     * （完全兼容纯客户端模式！）。
      */
     public static int[] inspectCleanroomBounds(World world, TileEntity te, BlockPos3 pos) {
         if (!GT_LOADED || world == null || te == null) return null;
@@ -262,7 +261,7 @@ public final class GtMachineInspector {
                         pos.x + dxMax, pos.y, pos.z + dzMax
                 };
             }
-            // Client-side fallback: scan ceiling Plascrete/Filter casings outward from Cleanroom controller
+            // 客户端回退方案：从超净间控制器向外扫描顶部的塑料混凝土（Plascrete）/ 过滤器外壳方块
             int negX = scanCleanroomEdge(world, pos, -1, 0);
             int posX = scanCleanroomEdge(world, pos, 1, 0);
             int negZ = scanCleanroomEdge(world, pos, 0, -1);
@@ -333,7 +332,7 @@ public final class GtMachineInspector {
                 int size = bus.getSizeInventory();
                 return new SlotLayout(-1, 0, 0, size, -1, -1);
             }
-            // Primitive direct-GUI multiblocks: Coke Oven (slot 0 in, slot 1 out) & Bricked Blast Furnace (slots 0..2 in, 3..5 out)
+            // 原始直开 GUI 多方块：焦炉（0 槽进、1 槽出）与砖高炉（0..2 槽进、3..5 槽出）
             String mteCls = mte.getClass().getName();
             if (mteCls.endsWith(".MTECokeOven")) {
                 return new SlotLayout(0, 1, 1, 1, -1, -1);
@@ -363,7 +362,7 @@ public final class GtMachineInspector {
         IGregTechTileEntity gte = (IGregTechTileEntity) te;
         IMetaTileEntity mte = gte.getMetaTileEntity();
 
-        // 1. GT5u Singleblock Machine
+        // 1. GT5U 单方块机器
         if (mte instanceof MTEBasicMachine) {
             MTEBasicMachine basic = (MTEBasicMachine) mte;
             RecipeMap<?> map = basic.getRecipeMap();
@@ -373,7 +372,7 @@ public final class GtMachineInspector {
             int tier = Math.max(1, basic.mTier);
             List<String> singleExtras = new ArrayList<>();
             if (basic instanceof MTEBasicMachineBronze) {
-                tier = 1; // Bronze/Steel steam machines process LV-tier (<= 32 EU/t) recipes
+                tier = 1; // 青铜/钢制蒸汽机器可处理 LV 等级（<= 32 EU/t）配方
                 String clsLower = basic.getClass().getSimpleName().toLowerCase(java.util.Locale.ROOT);
                 String nameLower = basic.getLocalName() != null ? basic.getLocalName().toLowerCase(java.util.Locale.ROOT) : "";
                 boolean isHighPressure = clsLower.contains("steel") || nameLower.contains("high pressure")
@@ -387,8 +386,8 @@ public final class GtMachineInspector {
             if (!canSelectCircuit) {
                 singleExtras.add("gt:no_circuit");
             }
-            // Bug #97b + #125: Record exact physical item input & output slot counts so 6-slot HV Mixers never accept
-            // 7+ input recipes (e.g. 27x Energetic Alloy Dust) and 1-slot LV/MV Macerators never accept slot 1+ byproducts!
+            // Bug #97b + #125：记录精确的物理物品输入与输出槽位数量，防止 6 槽 HV 搅拌机误接
+            // 7+ 种输入的配方（如 27x 充能合金粉），并防止单槽 LV/MV 研磨机误接 1+ 号副产物槽配方！
             int inSlots = Math.max(1, basic.mInputSlotCount);
             singleExtras.add("gt:in_slots=" + inSlots);
             int outSlots = basic.mOutputItems != null ? Math.max(1, basic.mOutputItems.length) : 1;
@@ -422,9 +421,9 @@ public final class GtMachineInspector {
                     java.util.Collections.emptyList());
         }
 
-        // 1b. Primitive direct-GUI multiblocks (Coke Oven & Bricked Blast Furnace):
-        //     No input/output bus hatches — items are loaded directly into the controller GUI like a singleblock!
-        //     Bug #81: Verify multiblock is actually FORMED before registering so half-built controllers never stall!
+        // 1b. 原始直开 GUI 多方块（焦炉与砖高炉）：
+        //     无输入/输出总线仓室 —— 像单方块机器一样直接在控制器 GUI 内装填和收取物品！
+        //     Bug #81：注册前先校验多方块结构确实已成型，防止半成品控制器卡死执行器！
         String mteCls = mte.getClass().getName();
         if (mteCls.endsWith(".MTECokeOven") || mteCls.endsWith(".MTEBrickedBlastFurnace")) {
             if (!isPrimitiveMultiblockFormed(world, gte, mte, pos, mteCls)) {
@@ -441,7 +440,7 @@ public final class GtMachineInspector {
             } catch (Throwable ignored) {}
         }
 
-        // 2. GT5u Multiblock Controller (EBF, LCR, Distillation Tower, Oil Cracker, Pyrolyse Oven, Vacuum Freezer, etc.)
+        // 2. GT5U 多方块控制器（EBF 工业高炉、LCR 大型化学反应器、蒸馏塔、裂化机、热解炉、真空冷冻机等）
         if (mte instanceof MTEMultiBlockBase && !(mte instanceof MTECleanroom)) {
             return inspectMultiblock(world, gte, (MTEMultiBlockBase) mte, pos);
         }
@@ -450,13 +449,12 @@ public final class GtMachineInspector {
     }
 
     /**
-     * Checks whether a primitive direct-GUI GT5u multiblock (BBF or Coke Oven) is genuinely formed (#81)
-     * using pure-client active state and 3D brick-shell verification.
+     * 使用纯客户端工作状态与三维砖壳结构校验，检查原始直开 GUI 的 GT5U 多方块（砖高炉或焦炉）是否确实成型（#81）。
      */
     private static boolean isPrimitiveMultiblockFormed(World world, IGregTechTileEntity gte,
                                                        IMetaTileEntity mte, BlockPos3 pos, String mteCls) {
         if (gte.isActive()) return true;
-        // Pure-client structural check (works identically in singleplayer and remote multiplayer servers)
+        // 纯客户端三维结构检查（在单人游戏与远程多人服务器中行为完全一致）
         if (world == null) return true;
         try {
             net.minecraftforge.common.util.ForgeDirection front = gte.getFrontFacing();
@@ -501,8 +499,8 @@ public final class GtMachineInspector {
         if (primaryMap == null || primaryMap.unlocalizedName == null || primaryMap.unlocalizedName.isEmpty()) {
             return null;
         }
-        // Bug #92: Verify server-side mMachine == true (when integrated server is accessible) so unformed
-        // multiblocks are never dispatched jobs, and detect unpressurized Steam multiblocks (e.g. inward-facing Steam Hatch)!
+        // Bug #92：当内置服务端可访问时校验服务端 mMachine == true，确保未成型的多方块绝不会被派发任务，
+        // 同时检测未通气增压的蒸汽多方块结构（例如蒸汽输入仓朝向结构内部的情况）！
         Boolean serverFormed = readServerMultiblockFormed(world, controllerPos);
         if (Boolean.FALSE.equals(serverFormed) && !gte.isActive()) {
             return null;
@@ -514,10 +512,10 @@ public final class GtMachineInspector {
         if (steamMultiUnpressurized) {
             extraMaps.add("gt:underpowered");
         }
-        // Batch Fix #38: In GTNH 2.9.0, MTELargeChemicalReactor ONLY runs gt.recipe.largechemicalreactor
-        // (RecipeMaps.multiblockChemicalReactorRecipes), which already includes fluid-form equivalents of
-        // singleblock recipes and rejects cell-in-item-bus gt.recipe.chemicalreactor recipes. Do NOT add
-        // gt.recipe.chemicalreactor to LCR!
+        // 批量修复 #38：在 GTNH 2.9.0 中，MTELargeChemicalReactor 仅运行 gt.recipe.largechemicalreactor
+        // （RecipeMaps.multiblockChemicalReactorRecipes），其中已包含单方块配方的纯流体等价版本，
+        // 并拒绝将流体单元放入输入总线的 gt.recipe.chemicalreactor 配方。切勿将
+        // gt.recipe.chemicalreactor 额外挂到 LCR 上！
         if (mapId.contains("multismelter") || multi.getClass().getSimpleName().contains("MultiFurnace")
                 || multi.getClass().getSimpleName().contains("SteamFurnaceMulti")) {
             extraMaps.add("gt.recipe.furnace");
@@ -540,7 +538,7 @@ public final class GtMachineInspector {
             }
         }
 
-        // 1. Read any directly populated hatch lists (e.g., synced/singleplayer)
+        // 1. 读取已直接填充的仓室列表（例如已同步或单人游戏环境）
         collectHatches(multi.mInputBusses, inBuses);
         collectHatches(multi.mOutputBusses, outBuses);
         collectHatches(multi.mInputHatches, inHatches);
@@ -549,7 +547,7 @@ public final class GtMachineInspector {
             energyHatches.addAll(multi.mEnergyHatches);
         }
 
-        // 2. Pure client-side 3D structure BFS over adjacent GT casing/coil/hatch blocks
+        // 2. 沿相邻 GT 外壳/线圈/仓室方块执行纯客户端三维结构 BFS 搜索
         int bestCoilHeat = 0;
         if (world != null) {
             Set<BlockPos3> visited = new HashSet<>();
@@ -573,7 +571,7 @@ public final class GtMachineInspector {
                     visited.add(next);
                     q.add(next);
 
-                    // Check coil heat for EBF
+                    // 检查 EBF 工业高炉的线圈耐热温度
                     if (b instanceof IHeatingCoil) {
                         try {
                             int meta = world.getBlockMetadata(next.x, next.y, next.z);
@@ -582,7 +580,7 @@ public final class GtMachineInspector {
                         } catch (Throwable ignored) {}
                     }
 
-                    // Classify hatches attached to this multiblock structure (skip ME phantom-slot buses/hatches!)
+                    // 对挂载在该多方块结构上的仓室进行分类（跳过带虚拟槽位的 ME 输入/输出总线与仓室！）
                     TileEntity hte = world.getTileEntity(next.x, next.y, next.z);
                     if (hte instanceof IGregTechTileEntity) {
                         IMetaTileEntity hmte = ((IGregTechTileEntity) hte).getMetaTileEntity();
@@ -638,12 +636,12 @@ public final class GtMachineInspector {
             }
         }
 
-        // Require at least one input bus/hatch and one output bus/hatch to treat multiblock as operational
+        // 至少需要一个输入总线/输入仓和一个输出总线/输出仓，才将该多方块视为可正常投产运行
         if ((inBuses.isEmpty() && inHatches.isEmpty()) || (outBuses.isEmpty() && outHatches.isEmpty())) {
             return null;
         }
 
-        // Compute effective voltage tier from attached energy hatches (GT5u: 2x HV hatches -> EV tier!)
+        // 根据挂载的能源仓计算实际有效电压等级（GT5U 规则：2 个 HV 能源仓 -> 等效 EV 等级！）
         int maxSingleTier = 1;
         long totalEuPerTick = 0;
         for (MTEHatchEnergy eh : energyHatches) {
@@ -657,7 +655,7 @@ public final class GtMachineInspector {
                 ? Math.max(maxSingleTier, RecipeStep.euToTier((int) Math.min(Integer.MAX_VALUE, totalEuPerTick)))
                 : maxSingleTier;
 
-        // Compute EBF heat capacity (coils + 100K per tier above MV)
+        // 计算 EBF 工业高炉总炉温上限（基础线圈温度 + 高于 MV 的每级电压额外 +100K）
         int heatCapacity = 0;
         if (multi instanceof MTEElectricBlastFurnace) {
             int mHeat = readIntField(multi, "mHeatingCapacity", 0);
@@ -706,7 +704,7 @@ public final class GtMachineInspector {
         TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
         if (te instanceof IGregTechTileEntity) {
             IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
-            // Traverse hatches/mufflers/maintenance/energy, do NOT bleed into unrelated singleblock machines or other controllers!
+            // 仅遍历仓室/消声仓/维护仓/能源仓，严禁蔓延串入相邻无关的单方块机器或其他多方块控制器！
             if (mte != null && !(mte instanceof MTEBasicMachine) && !(mte instanceof MTEMultiBlockBase)) {
                 return true;
             }
@@ -714,32 +712,32 @@ public final class GtMachineInspector {
         return false;
     }
 
-    /** Pure-client mode: never peeks into server worlds (multiblocks verified via 3D structure BFS). */
+    /** 纯客户端模式：绝不窥探服务端世界对象（多方块成型状态完全通过三维结构 BFS 验证）。 */
     private static Boolean readServerMultiblockFormed(World world, BlockPos3 pos) {
         return null;
     }
 
-    /** Pure-client mode: never peeks into server-side Steam Multiblock internal hatch lists. */
+    /** 纯客户端模式：绝不窥探服务端蒸汽多方块的内部仓室列表。 */
     private static boolean isServerSteamMultiblockUnpressurized(World world, BlockPos3 pos, boolean active) {
         return false;
     }
 
     /**
-     * Pure-client mode: returns false (server-only {@code isAllowedToWork()} is not synced to client TileEntities).
+     * 纯客户端模式：固定返回 false（仅存在于服务端的 {@code isAllowedToWork()} 不会同步到客户端 TileEntity）。
      */
     public static boolean isMultiblockWorkDisabled(World world, BlockPos3 controllerPos) {
         return false;
     }
 
     /**
-     * Pure-client mode: returns false (server-only maintenance flags are not synced to client TileEntities).
+     * 纯客户端模式：固定返回 false（仅存在于服务端的维护故障标志不会同步到客户端 TileEntity）。
      */
     public static boolean doesMultiblockNeedMaintenance(World world, BlockPos3 controllerPos, BlockPos3 maintPos) {
         return false;
     }
 
     /**
-     * Reads live output-tank amount (mB) of {@code fluidName} from the client TileEntity when synced.
+     * 当客户端 TileEntity 已同步时，从中读取输出储罐内 {@code fluidName} 流体的实时毫桶数（mB）。
      */
     public static int getSingleblockOutputFluidAmount(World world, BlockPos3 pos, String fluidName) {
         if (!GT_LOADED || world == null || pos == null || fluidName == null || fluidName.isEmpty()) return 0;
@@ -756,7 +754,7 @@ public final class GtMachineInspector {
                             && fluidName.equalsIgnoreCase(outFl.getFluid().getName())) {
                         total += outFl.amount;
                     }
-                    // Also count cell-packaged fluid outputs in item output slots (e.g. Electrolyzer Oxygen/Hydrogen Cell)
+                    // 同时计入物品输出槽中以流体单元形式封装的流体产物（例如电解机产出的氧气/氢气单元）
                     int outStart = bm.getOutputSlot();
                     int outCount = bm.mOutputItems != null ? bm.mOutputItems.length : 1;
                     for (int i = 0; i < outCount; i++) {
@@ -777,7 +775,7 @@ public final class GtMachineInspector {
     }
 
     /**
-     * Reads the count of {@code target} currently present in a GT5u singleblock's client TileEntity output slots.
+     * 读取 GT5U 单方块机器客户端 TileEntity 输出槽中当前存在的 {@code target} 物品数量。
      */
     public static int getSingleblockOutputItemCount(World world, BlockPos3 pos, com.gtnhrts.recipe.ItemKey target) {
         if (!GT_LOADED || world == null || pos == null || target == null || target.isFluid()) return 0;
@@ -836,7 +834,7 @@ public final class GtMachineInspector {
         }
     }
 
-    /** Real-time Steam (L/t) and EU (EU/t + stored buffer) power budget snapshot around the player. */
+    /** 玩家周围实时的蒸汽产能（L/t）与电力预算（EU/t + 电池缓存）快照。 */
     public static final class PowerBudget {
         public final int boilerCount;
         public final int activeBoilerCount;
@@ -850,7 +848,7 @@ public final class GtMachineInspector {
         public final int electricMachineCount;
         public final long ratedEuDemandPerTick;
         public final List<String> details;
-        /** Positions of Steam singleblock machines whose internal steam buffer is currently 0 L and inactive (unpiped/unpressurized). */
+        /** 内部蒸汽缓存当前为 0 L 且处于未工作状态（未接管道或未增压）的蒸汽单方块机器坐标集合。 */
         public final java.util.Set<BlockPos3> unpressurizedSteamMachines;
 
         public PowerBudget(int boilerCount, int activeBoilerCount, int ratedSteamGenLt, int activeSteamGenLt,
@@ -908,15 +906,15 @@ public final class GtMachineInspector {
         }
     }
 
-    /** Estimates continuous Steam demand (L/t) of a GT Steam singleblock/multiblock station. */
+    /** 估算 GT 蒸汽单方块/多方块工作站的持续蒸汽消耗需求（L/t）。 */
     public static int estimateSteamDemandLt(WorldStation st) {
         return estimateSteamDemandLt(st, 0);
     }
 
     /**
-     * Estimates real continuous Steam demand (L/t) of a GT Steam station running a recipe at {@code recipeEuPerTick}.
-     * Bronze Steam singleblocks consume 2x EU/t as Steam L/t (e.g. Furnace 8 L/t, Macerator/Compressor 16 L/t,
-     * Alloy Smelter/Forge Hammer 32 L/t); High-Pressure Steel Steam consumes 2x Bronze; 8x Steam Multiblocks up to 64-128 L/t.
+     * 估算运行 {@code recipeEuPerTick} 配方时 GT 蒸汽工作站的真实持续蒸汽消耗（L/t）。
+     * 青铜蒸汽单方块按 2 倍 EU/t 消耗蒸汽 L/t（如蒸汽炉 8 L/t、研磨机/压缩机 16 L/t、
+     * 合金炉/锻造锤 32 L/t）；高压钢制蒸汽消耗为青铜的 2 倍；8 倍速蒸汽多方块最高约 64-128 L/t。
      */
     public static int estimateSteamDemandLt(WorldStation st, int recipeEuPerTick) {
         if (st == null) return 0;
@@ -947,7 +945,7 @@ public final class GtMachineInspector {
         return n.contains("steam ") || n.contains("蒸汽");
     }
 
-    /** Estimates continuous EU/t demand of an electric GT station (0 for Steam/Primitive/Vanilla). */
+    /** 估算电力 GT 工作站的持续 EU/t 功率需求（蒸汽/原始时代/原版方块返回 0）。 */
     public static long estimateElectricDemandEuT(WorldStation st, int recipeEuPerTick) {
         if (st == null) return 0L;
         if (st.isBronzeSteam() || st.isHighPressureSteam() || isSteamMultiblockStation(st)) return 0L;
@@ -958,9 +956,8 @@ public final class GtMachineInspector {
     }
 
     /**
-     * Engine-level concurrency budget guard (Bug #58): ensures ProductionJob never dispatches extra
-     * concurrent Steam or Electric machines past live Boiler L/t or Generator EU/t capacity, preventing
-     * brownouts and endless Steam/EU recipe restarts while always permitting at least 1 active machine.
+     * 引擎级并发功率预算守卫（Bug #58）：确保 ProductionJob 并发派发的蒸汽机或电力机器数量
+     * 绝不超出当前活跃锅炉 L/t 或发电机 EU/t 承受上限，防止跳电欠压导致配方无限中断重启，同时始终保证至少允许 1 台机器运行。
      */
     public static boolean canDispatchWithinPowerBudget(
             int runningSteamLt, int candidateSteamLt, int activeSteamGenLt, int ratedSteamGenLt,
@@ -970,7 +967,7 @@ public final class GtMachineInspector {
                 runningEuT, candidateEuT, electricGenEuT, electricStoredEu);
     }
 
-    /** Reads live internal Steam buffer (L) of a GT Steam singleblock from client TE, or -1 if unavailable/unsynced. */
+    /** 从客户端 TileEntity 读取 GT 蒸汽单方块的实时内部蒸汽缓存（L）；若不可用或未同步则返回 -1。 */
     public static int readLiveSteamBufferLt(World clientWorld, BlockPos3 pos) {
         if (!GT_LOADED || clientWorld == null || pos == null) return -1;
         try {
@@ -989,12 +986,10 @@ public final class GtMachineInspector {
     }
 
     /**
-     * Checks whether a GT Steam singleblock is definitively unusable (e.g. paused, exhaust vent blocked,
-     * or verified empty buffer on integrated server).
-     * <p>Bug #18 / #19: NEVER disable a Steam Alloy Smelter or Forge Hammer merely because continuous
-     * rated boiler L/t is below 32/64 L/t — GT Steam machines carry a 16,000 L internal steam tank and
-     * may be fed by Railcraft boilers, steam tanks, or distant boilers connected via pipes. Multi-machine
-     * concurrency is still governed by {@link #canDispatchWithinPowerBudget}.
+     * 检查某台 GT 蒸汽单方块机器是否确定无法使用（例如已暂停、排气口被堵死，或在内置服务端确认内部储罐为空）。
+     * <p>Bug #18 / #19：绝不可仅仅因为锅炉额定持续产气量低于 32/64 L/t 就禁用蒸汽合金炉或蒸汽锻造锤 ——
+     * GT 蒸汽机自带 16,000 L 内部蒸汽储罐，且可能由铁路（Railcraft）锅炉、蒸汽储罐或远处管道供气；
+     * 多机并发数量仍由 {@link #canDispatchWithinPowerBudget} 统一管控。
      */
     public static boolean isSteamMachineUnderpowered(WorldStation st, PowerBudget budget) {
         if (st == null || budget == null) return false;
@@ -1003,7 +998,7 @@ public final class GtMachineInspector {
         return WorldStation.isSteamMachineUnderpoweredPure(st, budget.ratedSteamGenLt, budget.unpressurizedSteamMachines);
     }
 
-    /** Scans loaded client chunks around {@code center} for GT Boilers, Generators, Battery Buffers, and Consumers. */
+    /** 扫描 {@code center} 周围已加载的客户端区块，统计 GT 锅炉、发电机、电池箱及用电器。 */
     public static PowerBudget inspectPowerBudget(World clientWorld, BlockPos3 center, int radius) {
         if (!GT_LOADED || clientWorld == null || center == null) return PowerBudget.empty();
         World world = clientWorld;
@@ -1036,7 +1031,7 @@ public final class GtMachineInspector {
                         BlockPos3 p = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
                         if (p.distSq(center) > rSq) continue;
                         if (!(te instanceof IGregTechTileEntity)) {
-                            // Bug #18/#19: Also recognize Railcraft boilers & Steam storage tanks in power budget!
+                            // Bug #18/#19：在供能预算中一并识别铁路（Railcraft）锅炉与蒸汽储罐！
                             String teCls = te.getClass().getSimpleName();
                             if (teCls.contains("TileBoilerFirebox")) {
                                 boilers++;
@@ -1069,7 +1064,7 @@ public final class GtMachineInspector {
                         String cls = mte.getClass().getSimpleName();
                         int mteId = gte.getMetaTileID();
 
-                        // 1. GT Boilers (singleblock, thermal, GT++, & large multiblock)
+                        // 1. GT 锅炉（单方块锅炉、热力锅炉、GT++ 锅炉以及大型多方块锅炉）
                         if (cls.startsWith("MTEBoiler") || cls.startsWith("MTELargeBoiler")
                                 || cls.startsWith("MTEThermalBoiler") || cls.startsWith("MTEAdvancedBoiler")) {
                             boilers++;
@@ -1078,7 +1073,7 @@ public final class GtMachineInspector {
                             int temp = readIntField(mte, "mTemperature", 20);
                             int steamAmt = readBoilerSteamAmount(mte);
                             int waterAmt = readBoilerWaterAmount(mte);
-                            // On pure client, internal boiler water/temperature is not synced; rely on gte.isActive().
+                            // 在纯客户端下，锅炉内部水量与温度未同步，因此依据 gte.isActive() 判断工作状态。
                             boolean hasWater = pureClient || cls.startsWith("MTELargeBoiler") || waterAmt > 0;
                             boolean active = (temp >= 100 || gte.isActive()) && hasWater;
                             if (active) {
@@ -1095,7 +1090,7 @@ public final class GtMachineInspector {
                             continue;
                         }
 
-                        // 2. GT Steam Machines
+                        // 2. GT 蒸汽机器
                         if (mte instanceof MTEBasicMachineBronze) {
                             steamMachines++;
                             boolean hp = cls.toLowerCase(java.util.Locale.ROOT).contains("steel");
@@ -1123,7 +1118,7 @@ public final class GtMachineInspector {
                                 net.minecraftforge.common.util.ForgeDirection vf = gte.getFrontFacing();
                                 if (vf != null && vf != net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
                                     int vx = p.x + vf.offsetX, vy = p.y + vf.offsetY, vz = p.z + vf.offsetZ;
-                                    // GT5u Steam exhaust vents are blocked by ANY non-air solid/machine block (BlockMachines returns isOpaqueCube=false!) (#69b)
+                                    // GT5U 蒸汽排气口会被任何非空气的实体/机器方块堵死（注意 BlockMachines 的 isOpaqueCube 返回 false！）（#69b）
                                     if (!world.isAirBlock(vx, vy, vz)) {
                                         net.minecraft.block.Block vb = world.getBlock(vx, vy, vz);
                                         if (vb != null && vb.getMaterial().blocksMovement()) {
@@ -1143,7 +1138,7 @@ public final class GtMachineInspector {
                             continue;
                         }
 
-                        // 3. GT Electric Generators / Debug Power Generators / Battery Buffers / Dynamos
+                        // 3. GT 发电机 / 调试电源 / 电池箱 / 动力仓
                         if (cls.contains("Generator") || cls.contains("Turbine") || cls.contains("HatchDynamo")
                                 || cls.contains("BatteryBuffer") || cls.contains("Transformer")
                                 || cls.contains("CreativeEnergy") || cls.contains("DebugPower")
@@ -1180,7 +1175,7 @@ public final class GtMachineInspector {
                             continue;
                         }
 
-                        // 4. GT Electric Singleblock Consumers
+                        // 4. GT 电力单方块用电器
                         if (mte instanceof MTEBasicMachine && gte.getInputVoltage() > 0) {
                             elecMachines++;
                             long inV = gte.getInputVoltage();
@@ -1219,7 +1214,7 @@ public final class GtMachineInspector {
         if (cls.contains("Lava") || metaTileId == 102) return 30;
         if (cls.contains("Steel") || metaTileId == 101) return 15;
         if (cls.contains("Solar") || metaTileId == 105) return 6;
-        return 6; // Small Coal Boiler (120 L/s = 6 L/t)
+        return 6; // 小型燃煤锅炉（120 L/s = 6 L/t）
     }
 
     private static int readBoilerSteamAmount(Object mte) {
@@ -1251,8 +1246,8 @@ public final class GtMachineInspector {
     }
 
     /**
-     * Collects packed (x,y,z) positions of hazardous GT5u blocks inside the given chunks so Baritone never steps
-     * onto hot/cryogenic fluid pipes (Steam/Lava/Molten/Cryo), uninsulated live wires, or active steam vents (#71).
+     * 收集指定区块内危险 GT5U 方块的压缩 (x,y,z) 坐标，确保 Baritone 寻路时绝不会踩上
+     * 高温/深冷流体管道（蒸汽/岩浆/熔融金属/深冷液）、裸露带电导线或正在喷气的蒸汽排气口（#71）。
      */
     public static java.util.Set<Long> collectHazardousTilePositions(World clientWorld,
                                                                     java.util.Collection<net.minecraft.world.chunk.Chunk> chunks) {
@@ -1267,7 +1262,7 @@ public final class GtMachineInspector {
                 java.util.Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
                 for (TileEntity te : tes) {
                     if (te == null || te.isInvalid()) continue;
-                    // 1. Hot/Cryogenic Fluid Pipes & Uninsulated Cables
+                    // 1. 高温/深冷流体管道与无绝缘裸电线
                     if (te instanceof gregtech.api.metatileentity.BaseMetaPipeEntity) {
                         IMetaTileEntity mte = ((gregtech.api.metatileentity.BaseMetaPipeEntity) te).getMetaTileEntity();
                         if (mte instanceof gregtech.api.metatileentity.implementations.MTEFluidPipe) {
@@ -1295,7 +1290,7 @@ public final class GtMachineInspector {
                         }
                         continue;
                     }
-                    // 2. Active GT Steam Machine Exhaust Vent tile (avoids scalding steam puffs!)
+                    // 2. 活跃 GT 蒸汽机器排气口朝向的目标格（避开滚烫的蒸汽喷流！）
                     if (te instanceof IGregTechTileEntity) {
                         IGregTechTileEntity gte = (IGregTechTileEntity) te;
                         IMetaTileEntity mte = gte.getMetaTileEntity();

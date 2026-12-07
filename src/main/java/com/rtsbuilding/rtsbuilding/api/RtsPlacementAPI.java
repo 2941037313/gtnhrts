@@ -56,7 +56,7 @@ public interface RtsPlacementAPI {
                       double rayDirX, double rayDirY, double rayDirZ);
 
     // ======================================================================
-    //  Placement Progress Queries
+    //  放置进度查询
     // ======================================================================
 
     /**

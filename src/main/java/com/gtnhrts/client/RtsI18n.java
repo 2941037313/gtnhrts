@@ -16,12 +16,12 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Safe client/headless i18n helper backed by MC 1.7.10 {@link StatCollector} and dynamic
- * client language detection ({@code zh_*} &harr; English).
+ * 基于 MC 1.7.10 {@link StatCollector} 与动态客户端语言检测（{@code zh_*} &harr; 英文）的
+ * 客户端/无头测试安全国际化（i18n）辅助类。
  *
- * <p>Resolves keys from {@code assets/gtnhrts/lang/*.lang} and official GTNH lang files
- * ({@code GregTech[gregtech]}, {@code Tinkers' Construct[tinker]}, {@code gtneioreplugin})
- * while gracefully falling back during headless JUnit 5 tests.</p>
+ * <p>从 {@code assets/gtnhrts/lang/*.lang} 及 GTNH 官方语言文件
+ * （{@code GregTech[gregtech]}、{@code Tinkers' Construct[tinker]}、{@code gtneioreplugin}）解析翻译键，
+ * 并在无头 JUnit 5 测试环境下平滑回退。</p>
  */
 public final class RtsI18n {
     private static volatile String languageOverrideForTest;
@@ -30,7 +30,7 @@ public final class RtsI18n {
 
     private RtsI18n() {}
 
-    /** Overrides the active language code in headless unit tests ({@code null} clears override). */
+    /** 在无头单元测试中覆写当前活动语言代码（传入 {@code null} 可清除覆写）。 */
     public static void setLanguageOverrideForTest(String langCode) {
         languageOverrideForTest = (langCode == null || langCode.trim().isEmpty())
                 ? null : langCode.trim();
@@ -41,9 +41,9 @@ public final class RtsI18n {
     }
 
     /**
-     * Returns the active Minecraft client language code (e.g. {@code "zh_CN"}, {@code "zh_TW"}, {@code "en_US"}).
-     * Reads {@code LanguageManager.getCurrentLanguage()} live so switching language in Minecraft Options
-     * immediately switches every RTS UI screen without restarting the game.
+     * 返回当前活动的 Minecraft 客户端语言代码（如 {@code "zh_CN"}、{@code "zh_TW"}、{@code "en_US"}）。
+     * 实时读取 {@code LanguageManager.getCurrentLanguage()}，因此在游戏选项中切换语言后无需重启游戏
+     * 即可立即切换所有 RTS UI 界面的显示语言。
      */
     public static String activeLanguageCode() {
         String override = languageOverrideForTest;
@@ -72,18 +72,18 @@ public final class RtsI18n {
         return "zh_CN";
     }
 
-    /** True when the active client language is Chinese ({@code zh_*}). */
+    /** 当客户端当前语言为中文（{@code zh_*}）时返回 true。 */
     public static boolean isChinese() {
         String code = activeLanguageCode();
         return code != null && code.regionMatches(true, 0, "zh", 0, 2);
     }
 
-    /** Selects {@code zh} when client language is {@code zh_*}, otherwise {@code en}. */
+    /** 客户端语言为 {@code zh_*} 时返回 {@code zh}，否则返回 {@code en}。 */
     public static String zhEn(String zh, String en) {
         return isChinese() ? (zh != null ? zh : "") : (en != null ? en : "");
     }
 
-    /** Formatted bilingual helper selecting {@code zhFmt} for {@code zh_*} and {@code enFmt} otherwise. */
+    /** 支持格式化的双语辅助方法：客户端语言为 {@code zh_*} 时选用 {@code zhFmt}，否则选用 {@code enFmt}。 */
     public static String zhEnf(String zhFmt, String enFmt, Object... args) {
         String fmt = isChinese() ? zhFmt : enFmt;
         if (fmt == null) return "";
@@ -166,8 +166,8 @@ public final class RtsI18n {
     }
 
     /**
-     * Resolves a canonical machine/recipe-map ID (e.g. {@code gt.recipe.arcfurnace}, {@code tconstruct:smeltery},
-     * {@code vanilla:crafting_table}) to its GTNH official localized display name.
+     * 将规范机器/配方表 ID（例如 {@code gt.recipe.arcfurnace}、{@code tconstruct:smeltery}、
+     * {@code vanilla:crafting_table}）解析为 GTNH 官方本地化显示名称。
      */
     public static String machineName(String machineId) {
         if (machineId == null || machineId.isEmpty()) return tr("gtnhrts.station.machine", "Machine");
@@ -178,7 +178,7 @@ public final class RtsI18n {
         if (direct != null && !direct.equals(cleanId)) {
             return direct;
         }
-        // 2. Our mod's canonical station/machine map
+        // 2. 本模组内置的规范工作站/机器名称映射
         String key = "gtnhrts.machine." + cleanId;
         String mapped = tr(key, null);
         if (mapped != null && !mapped.equals(key)) {
@@ -187,7 +187,7 @@ public final class RtsI18n {
         return cleanId;
     }
 
-    /** Formats a pinned recipe spec into localized machine name + distinguishing circuit/input hint. */
+    /** 将钉选配方编码格式化为“本地化机器名称 · 电路号/特征输入摘要”。 */
     public static String pinSummary(String rawPin) {
         if (rawPin == null || rawPin.isEmpty()) return "";
         String mName = machineName(rawPin);
@@ -195,7 +195,7 @@ public final class RtsI18n {
         return hint.isEmpty() ? mName : (mName + " · " + hint);
     }
 
-    /** Resolves common GTNH dimension names to their official localized names when available. */
+    /** 将常见 GTNH 维度名称解析为其官方本地化名称（若可用）。 */
     public static String dimensionName(String dimName) {
         if (dimName == null || dimName.isEmpty()) return tr("gtnhrts.dim.overworld", "Overworld");
         String norm = dimName.trim().toLowerCase(Locale.ROOT).replace(" ", "_").replace("-", "_");
@@ -207,7 +207,7 @@ public final class RtsI18n {
         return dimName;
     }
 
-    /** Localizes Baritone engine state names for the HUD. */
+    /** 为 HUD 本地化 Baritone 寻路引擎状态名称。 */
     public static String baritoneState(BaritoneEngine.State state) {
         if (state == null) return tr("gtnhrts.baritone.state.idle", "Idle");
         switch (state) {

@@ -1,12 +1,11 @@
 package com.gtnhrts.oresim.math;
 
 /**
- * Pure-Java bit-exact implementation of {@code com.gtnewhorizon.gtnhlib.hash.Fnv1a64}
- * verified directly against GTNHLib 0.11.54 bytecode.
+ * 直接对照 GTNHLib 0.11.54 字节码逐位校验实现的纯 Java 版 {@code com.gtnewhorizon.gtnhlib.hash.Fnv1a64}。
  *
- * <p>CRITICAL BYTECODE DETAIL: GTNHLib's {@code hashStep(long state, byte b)} performs
- * signed widening {@code i2l} on {@code b} before XORing with {@code state} (NOT {@code b & 0xFFL}).
- * Preserving that exact signed extension is essential for bit-exact GTNH 2.9.0 ore vein seeds.
+ * <p>关键字节码细节：GTNHLib 的 {@code hashStep(long state, byte b)} 在与 {@code state} 异或之前，
+ * 对 {@code b} 执行的是有符号宽化转换 {@code i2l}（而非无符号 {@code b & 0xFFL}）。
+ * 严格保留这一有符号符号位扩展是逐位精确复现 GTNH 2.9.0 矿脉种子的关键前提。
  */
 public final class PureFnv1a64 {
     public static final long INITIAL_STATE = -3750763034362895579L; // 0xcbf29ce484222325L
@@ -19,7 +18,7 @@ public final class PureFnv1a64 {
     }
 
     public static long hashStep(long state, byte b) {
-        // Matches GTNHLib bytecode: iload_2; i2l; lxor; ldc2_w 1099511628211l; lmul
+        // 严格匹配 GTNHLib 字节码指令：iload_2; i2l; lxor; ldc2_w 1099511628211l; lmul
         return (state ^ (long) b) * PRIME64;
     }
 

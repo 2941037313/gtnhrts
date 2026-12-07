@@ -1,85 +1,94 @@
 package com.gtnhrts.baritone.pathing;
 
 /**
- * Pure thread-safe world view abstraction used by the A* pathfinder.
- * Decoupled from Minecraft runtime so pathing can be rigorously verified in headless JUnit tests.
+ * 供 A* 寻路器使用的纯线程安全世界视图抽象接口。
+ * 与 Minecraft 运行时解耦，以便在无头 JUnit 测试中对寻路逻辑进行严格验证。
  */
 public interface IWorldView {
     boolean isLoaded(int x, int z);
 
-    /** True if the player can stand on top of this block (solid floor, slab, stair, etc.). */
+    default boolean isBottomSlab(int x, int y, int z) {
+        return false;
+    }
+
+    default boolean isSoulSand(int x, int y, int z) { return false; }
+    default boolean isStillWater(int x, int y, int z) { return isWater(x, y, z); }
+    default boolean canPlaceAgainst(int x, int y, int z) { return canWalkOn(x, y, z); }
+
+    /** 若玩家可站立在该方块顶部（实心方块、半砖、楼梯等），返回 true。 */
     boolean canWalkOn(int x, int y, int z);
 
-    /** True if the player body can occupy this block without breaking it (air, torch, grass, open door, water, ladder). */
+    /** 若玩家身体无需破坏即可占据该方块空间（空气、火把、草、敞开的门、水、梯子），返回 true。 */
     boolean canWalkThrough(int x, int y, int z);
 
-    /** True if this block is water (safe to swim / break falls). */
+    /** 若该方块是水（可安全游泳或缓冲摔落），返回 true。 */
     boolean isWater(int x, int y, int z);
 
-    /** True if this block is climbable (ladder or vine). */
+    /** 若该方块可攀爬（梯子或藤蔓），返回 true。 */
     boolean isClimbable(int x, int y, int z);
 
-    /** True if this block is a door or fence gate that can be walked through / opened. */
+    /** 若该方块是可穿过或可打开的门/栅栏门，返回 true。 */
     boolean isDoorOrGate(int x, int y, int z);
 
-    /** True if touching or standing in/on this block causes damage or entrapment (lava, fire, cactus, web). */
+    /** 若触碰或站立在该方块内/上会造成伤害或困住玩家（岩浆、火焰、仙人掌、蜘蛛网），返回 true。 */
     boolean isDangerous(int x, int y, int z);
 
-    /** True if this block is a falling block (sand, gravel) that could drop onto the player. */
+    /** 若该方块是可能砸落到玩家身上的重力方块（沙子、沙砾），返回 true。 */
     boolean isFallingBlock(int x, int y, int z);
 
+    default boolean permitsPathBreak(int x, int y, int z) { return true; }
+
     /**
-     * Ticks required to break this block with the best available tool, or {@link ActionCosts#COST_INF}
-     * if unbreakable, forbidden, or adjacent to liquid.
+     * 使用最佳可用工具挖掘该方块所需的 tick 数；若不可破坏、禁止挖掘或紧邻液体，则返回 {@link ActionCosts#COST_INF}。
      */
     double getBreakCostTicks(int x, int y, int z);
 
-    /** Whether placing a throwaway scaffold block at (x, y, z) is allowed. */
+    /** 是否允许在 (x, y, z) 处放置临时垫脚方块。 */
     boolean canPlaceAt(int x, int y, int z);
 
-    /** Whether breaking blocks during pathing is enabled in this context. */
+    /** 当前上下文中是否允许在寻路期间挖掘方块。 */
     boolean allowBreak();
 
-    /** Whether placing blocks during pathing is enabled in this context. */
+    /** 当前上下文中是否允许在寻路期间放置方块。 */
     boolean allowPlace();
 
-    /** Whether sprinting is allowed. */
+    /** 是否允许疾跑。 */
     boolean allowSprint();
 
-    /** Maximum safe fall height without water. */
+    /** 无水缓冲时的最大安全跌落高度。 */
     int maxFallHeight();
 
-    /** Penalty ticks for placing a scaffold block. */
+    /** 放置一个垫脚方块的惩罚 tick 代价。 */
     double placeBlockPenalty();
 
-    // --- GTNH Mobility Extensions (Item 7: Elevators, Jetpacks/Helicopter/Flight, Quantum Suit) ---
+    // --- GTNH 机动性扩展（第 7 项：电梯、喷气背包/直升机背包/创造飞行、量子套） ---
 
-    /** True if the block at (x, y, z) is an OpenBlocks Elevator. */
+    /** 若 (x, y, z) 处的方块是 OpenBlocks 电梯，返回 true。 */
     default boolean isElevatorBlock(int x, int y, int z) {
         return false;
     }
 
-    /** Returns the Y coordinate of the matching-color OpenBlocks Elevator above/below (x, elevY, z), or -1. */
+    /** 返回 (x, elevY, z) 上方或下方同色 OpenBlocks 电梯的 Y 坐标，若不存在则返回 -1。 */
     default int findMatchingElevatorY(int x, int elevY, int z, boolean up) {
         return -1;
     }
 
-    /** True if player wears a powered Jetpack / Helicopter Pack / GraviChestPlate or has Creative flight. */
+    /** 若玩家穿戴有电/有燃料的喷气背包、直升机背包、重力胸甲或拥有创造飞行能力，返回 true。 */
     default boolean canFlyOrJetpack() {
         return false;
     }
 
-    /** True if player has >= 1.0 step-assist (Quantum Boots / Boots of the Traveller). */
+    /** 若玩家拥有 >= 1.0 的自动跨步高度（量子靴 / 旅行者之靴），返回 true。 */
     default boolean hasStepAssist() {
         return false;
     }
 
-    /** Speed multiplier from Quantum Leggings / speed buffs (1.0 = normal). */
+    /** 来自量子护腿或加速效果的移动速度倍率（1.0 为正常速度）。 */
     default double movementSpeedMultiplier() {
         return 1.0D;
     }
 
-    /** True if the block at (x, y, z) is tilled farmland that must never be jumped/dropped onto (anti-trample). */
+    /** 若 (x, y, z) 处是绝不能跳跃或跌落踩踏的耕地（防踩踏保护），返回 true。 */
     default boolean isFarmland(int x, int y, int z) {
         return false;
     }

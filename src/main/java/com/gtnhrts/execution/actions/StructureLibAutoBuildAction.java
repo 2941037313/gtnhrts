@@ -20,20 +20,17 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.World;
 
 /**
- * Pure-client automatic GTNH multiblock builder using GTNH's native StructureLib Hologram Projector
- * ({@code structurelib:item.structurelib.constructableTrigger}) + {@code structurecompat}'s AE2
- * Wireless Terminal extractor!
+ * 基于 GTNH 原生 StructureLib 全息投影仪（{@code structurelib:item.structurelib.constructableTrigger}）
+ * 配合 {@code structurecompat} AE2 无线终端提取器的纯客户端多方块自动搭建步骤！
  *
- * <p>Once a GT multiblock controller is placed in the world via RTS projection, this action:
+ * <p>当 RTS 投影将 GT 多方块控制器放置到世界中后，本动作依次执行：
  * <ol>
- *   <li>Ensures the player holds a StructureLib Hologram Projector (auto-pulling one from AE2 via
- *       {@code PacketPickBlock} if stored in the ME network);</li>
- *   <li>Walks within legitimate interaction reach of the controller;</li>
- *   <li>Holds {@code SNEAK} and Shift+Right-Clicks the controller at StructureLib's server-configured
- *       {@code autoPlaceInterval}, allowing GTNH's native {@code ISurvivalConstructable.survivalConstruct}
- *       + {@code WirelessTerminalStackExtractor} to pull all casings/coils/hatches directly from AE2;</li>
- *   <li>Reconciles {@link ProjectionManager} after every click so matching RTS ghost blocks automatically
- *       confirm and clear with zero duplicate manual placement!</li>
+ *   <li>确保玩家手持 StructureLib 全息投影仪（若存放在 ME 网络中，则通过 {@code PacketPickBlock} 自动拉取）；</li>
+ *   <li>走到控制器的原版合法交互触及距离内；</li>
+ *   <li>按住潜行键（{@code SNEAK}），按 StructureLib 服务端配置的 {@code autoPlaceInterval} 间隔对控制器执行 Shift+右键，
+ *       触发 GTNH 原生 {@code ISurvivalConstructable.survivalConstruct} + {@code WirelessTerminalStackExtractor}
+ *       直接从 AE2 拉取所有机械方块、线圈与仓室完成自动搭建；</li>
+ *   <li>每次点击后与 {@link ProjectionManager} 对账，自动确认并清除已搭好的 RTS 虚影方块，零重复手动放置！</li>
  * </ol>
  * </p>
  */
@@ -173,7 +170,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     waitingAfterClick = false;
-                    // Reconcile RTS ghost projections with blocks StructureLib just placed!
+                    // 将 StructureLib 刚刚自动摆好的方块与 RTS 虚影投影实时对账清除！
                     int clearedGhosts = ProjectionManager.get().reconcileWithWorld(mc.theWorld);
                     int nowBlocks = countNonAirAround(mc.theWorld, controllerPos, 16);
                     int delta = (lastWorldBlockCount >= 0) ? (nowBlocks - lastWorldBlockCount) : 1;
@@ -226,9 +223,9 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                     lastWorldBlockCount = countNonAirAround(mc.theWorld, controllerPos, 16);
                 }
 
-                // Orient cleanly toward the controller and send legit SNEAK + Right-Click!
-                // Also set client movementInput.sneak=true during onPlayerRightClick so MC client skips
-                // Block.onBlockActivated (preventing the controller GUI from opening on client!)
+                // 干净地转向多方块控制器并发送合法的 潜行 + 右键交互！
+                // 同时在调用 onPlayerRightClick 期间置位客户端 movementInput.sneak=true，使 MC 客户端跳过
+                // Block.onBlockActivated（防止在客户端误弹出控制器 GUI 界面！）
                 player.rotationYaw = aim.rotation.yaw;
                 player.rotationPitch = aim.rotation.pitch;
                 boolean prevClientSneak = player.movementInput != null && player.movementInput.sneak;

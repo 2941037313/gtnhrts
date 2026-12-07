@@ -42,7 +42,7 @@ import static com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen
 /** BuilderScreen 的组件与交互会话状态；继承 GuiContainer 以原生承载 GTNH 2.9.0 NEI（左书签 + 右物品搜索）。 */
 abstract class BuilderScreenComponentState extends GuiContainer {
     ClientRtsController controller;
-    final com.gtnhrts.gui.UnifiedCommandDock unifiedDock = new com.gtnhrts.gui.UnifiedCommandDock();
+    final com.gtnhrts.ui.planner.UnifiedCommandDock unifiedDock = new com.gtnhrts.ui.planner.UnifiedCommandDock();
     final com.gtnhrts.ui.screen.Builder3DHud builder3dHud = new com.gtnhrts.ui.screen.Builder3DHud();
     GuiTextField searchBox;
     GuiTextField craftSearchBox;
@@ -100,22 +100,22 @@ abstract class BuilderScreenComponentState extends GuiContainer {
     int rtsFlightToggleCooldownTicks = 0;
 
     BuilderScreenComponentState(IChatComponent title) {
-        super(new com.gtnhrts.gui.RtsDummyContainer());
+        super(new com.gtnhrts.ui.planner.RtsDummyContainer());
     }
 
     @Override
     public void drawDefaultBackground() {
-        // Keep the 3D RTS world completely clear (no dark vanilla inventory backdrop).
+        // 保持 3D RTS 世界画面完全通透（不绘制原版背包的深色半透明遮罩背景）。
     }
 
     @Override
     protected void handleMouseClick(Slot slotIn, int slotId, int clickedButton, int clickType) {
-        // Purely client-side dummy container: NEVER emit C0EPacketClickWindow to server!
+        // 纯客户端占位虚拟容器：严禁向服务端发送 C0EPacketClickWindow 数据包！
     }
 
     @Override
     protected boolean checkHotbarKeys(int keyCode) {
-        // Never emit hotbar-swap C0EPacketClickWindow packets from RTS BuilderScreen.
+        // 在 RTS BuilderScreen 中绝不发送快捷栏交换类的 C0EPacketClickWindow 数据包。
         return false;
     }
 }

@@ -11,9 +11,9 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 @Mixin(Minecraft.class)
 public class MixinMinecraft {
     /**
-     * Keep in-world block breaking alive when non-interactive overlays are up while Baritone is active,
-     * without leaking raw world inputs into GuiChat, GuiIngameMenu, GuiInventory, NEI GuiRecipe, or RTS screens
-     * (entity movement updates already tick cleanly via {@code theWorld.updateEntities()}).
+     * 当 Baritone 处于运行状态且前台仅有非交互式叠加界面时，保持世界内方块挖掘持续不断开；
+     * 同时严防原始世界输入泄漏到 GuiChat、GuiIngameMenu、GuiInventory、NEI GuiRecipe 或 RTS 界面中
+     * （实体移动更新已由 {@code theWorld.updateEntities()} 正常每 tick 驱动）。
      */
     @Redirect(
             method = "runTick",

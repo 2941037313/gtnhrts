@@ -64,7 +64,7 @@ public interface RtsMiningAPI {
                      boolean toolProtectionEnabled);
 
     // ======================================================================
-    //  Area Destroy Progress Queries
+    //  区域破坏进度查询
     // ======================================================================
 
     /**

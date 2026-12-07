@@ -6,9 +6,9 @@ import net.minecraft.item.ItemStack;
 import net.minecraftforge.common.util.ForgeDirection;
 
 /**
- * A single client-side ghost block / machine projection in the world.
- * Never conjures blocks server-side; instead tells the legit automation system
- * what item/machine needs to be crafted (if missing) and physically placed via Baritone.
+ * 世界中的单个客户端虚影方块/机器投影。
+ * 绝不在服务端凭空刷出方块；而是告知合规自动化系统
+ * 需要自动合成（若缺失）并由 Baritone 走过去亲手放置的物品或机器。
  */
 public final class GhostProjection {
     public enum Status {
@@ -88,8 +88,8 @@ public final class GhostProjection {
     }
 
     /**
-     * Rotates this projection's desired horizontal facing by {@code quarterTurns}
-     * (+1 = 90 deg clockwise, -1 = 90 deg counter-clockwise) and returns the new facing.
+     * 将当前投影期望的水平朝向旋转 {@code quarterTurns} 个 90 度
+     * （+1 = 顺时针 90 度，-1 = 逆时针 90 度），并返回新朝向。
      */
     public ForgeDirection rotateFacing(int quarterTurns) {
         this.desiredFacing = rotateClockwise(this.desiredFacing, quarterTurns);
@@ -136,34 +136,34 @@ public final class GhostProjection {
     }
 
     /**
-     * Converts RTS Builder's quarter-turn rotation steps (0..3) relative to camera yaw
-     * into the horizontal facing direction the machine's front should face.
+     * 将 RTS 建造视角下相对于镜头偏航角的 90 度旋转步数（0..3）
+     * 转换为机器正面应当朝向的水平方向。
      */
     public static ForgeDirection facingFromRotateSteps(int rotateSteps, float cameraYawDeg) {
-        // MC yaw: 0=SOUTH, 90=WEST, 180=NORTH, 270=EAST; front toward camera is opposite:
-        // 0 -> NORTH, 1 -> EAST, 2 -> SOUTH, 3 -> WEST
+        // MC 偏航角：0=南(SOUTH)，90=西(WEST)，180=北(NORTH)，270=东(EAST)；机器正面朝向镜头则取反方向：
+        // 0 -> 北(NORTH)，1 -> 东(EAST)，2 -> 南(SOUTH)，3 -> 西(WEST)
         int baseIdx = Math.floorMod(Math.round(cameraYawDeg / 90.0F), 4);
         int idx = Math.floorMod(baseIdx + rotateSteps, 4);
         return CLOCKWISE_HORIZONTALS[idx];
     }
 
     /**
-     * Returns the Minecraft player yaw (degrees) that makes a newly placed directional block
-     * (e.g. a GregTech machine whose front faces the placing player) face {@code desiredFacing}.
+     * 返回放置朝向敏感方块（例如正面默认朝向放置玩家的格雷科技机器）时，
+     * 能使其正面朝向 {@code desiredFacing} 所需的 Minecraft 玩家偏航角（度）。
      */
     public static float playerYawForMachineFacing(ForgeDirection desiredFacing) {
         if (desiredFacing == null) return 0.0F;
         switch (desiredFacing) {
-            case NORTH: return 0.0F;    // player looks SOUTH (+Z) -> front faces NORTH (-Z)
-            case EAST:  return 90.0F;   // player looks WEST (-X)  -> front faces EAST (+X)
-            case SOUTH: return 180.0F;  // player looks NORTH (-Z) -> front faces SOUTH (+Z)
-            case WEST:  return -90.0F;  // player looks EAST (+X)  -> front faces WEST (-X)
+            case NORTH: return 0.0F;    // 玩家朝南看 (+Z) -> 机器正面朝北 (-Z)
+            case EAST:  return 90.0F;   // 玩家朝西看 (-X) -> 机器正面朝东 (+X)
+            case SOUTH: return 180.0F;  // 玩家朝北看 (-Z) -> 机器正面朝南 (+Z)
+            case WEST:  return -90.0F;  // 玩家朝东看 (+X) -> 机器正面朝西 (-X)
             default:    return 0.0F;
         }
     }
 
     public static ForgeDirection rotateClockwise(ForgeDirection dir, int quarterTurns) {
-        int base = 0; // Default to NORTH if UNKNOWN or vertical so rotating always yields a valid horizontal facing
+        int base = 0; // 若当前朝向为 UNKNOWN 或垂直方向，默认回退到 NORTH，确保旋转后始终得到合法的水平朝向
         if (dir != null && dir.offsetY == 0 && dir != ForgeDirection.UNKNOWN) {
             for (int i = 0; i < CLOCKWISE_HORIZONTALS.length; i++) {
                 if (CLOCKWISE_HORIZONTALS[i] == dir) {

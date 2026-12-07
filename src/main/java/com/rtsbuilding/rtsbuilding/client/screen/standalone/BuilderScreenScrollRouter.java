@@ -64,7 +64,7 @@ final class BuilderScreenScrollRouter {
                 mouseX, mouseY, scrollX, scrollY)) {
             return true;
         }
-        // Never hijack mouse wheel over left NEI Bookmarks, right NEI Item Grid, or bottom NEI search bar!
+        // 绝不劫持左侧 NEI 书签栏、右侧 NEI 物品网格或底部 NEI 搜索框上方的鼠标滚轮事件！
         if (!host.isWorldArea(mouseX, mouseY)) {
             return false;
         }

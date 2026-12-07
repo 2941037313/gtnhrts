@@ -29,9 +29,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 
 /**
- * High-DPI 2x oversampled TrueType glyph atlas rendered with JDK Java2D and uploaded incrementally via
- * {@code GL11.glTexSubImage2D} dirty rectangles (100% OpenGL &amp; Angelica Vulkan {@code SDL_GPU} native,
- * zero Skija/JNI dependencies, zero 16MB per-upload heap churn, full CJK + Latin + Monospace support).
+ * 基于 JDK Java2D 渲染并通过 {@code GL11.glTexSubImage2D} 脏矩形增量上传的高 DPI 2x 超采样 TrueType 字形图集
+ * （100% 原生兼容 OpenGL 与 Angelica Vulkan {@code SDL_GPU}，零 Skija/JNI 依赖，
+ * 消除每次上传 16MB 的堆分配抖动，完整支持中日韩 CJK + 拉丁字符 + 等宽字体）。
  */
 public final class RtsTrueTypeFont {
 
@@ -69,7 +69,7 @@ public final class RtsTrueTypeFont {
             Font.DIALOG, Font.SANS_SERIF
     };
 
-    // Lazy-loaded Minecraft built-in unicode_page_XX.png + glyph_sizes.bin 100% tofu-proof fallback
+    // 懒加载的 Minecraft 内置 unicode_page_XX.png + glyph_sizes.bin 兜底字库，100% 杜绝豆腐块乱码
     private static final Object UNICODE_BITMAP_LOCK = new Object();
     private static volatile byte[] unicodeGlyphSizes;
     private static volatile boolean unicodeGlyphSizesLoaded;
@@ -77,12 +77,12 @@ public final class RtsTrueTypeFont {
     private static final boolean[] UNICODE_PAGE_PROBED = new boolean[256];
 
     private static final Object TABLE_LOCK = new Object();
-    // Slots 0..3 = primaryFamily (style 0..3), Slots 4..7 = monoFamily (style 0..3)
+    // 槽位 0..3 = primaryFamily（字形样式 0..3），槽位 4..7 = monoFamily（字形样式 0..3）
     private static final RtsTrueTypeFont[][] FAST_TABLE = new RtsTrueTypeFont[8][MAX_FAST_SIZE_KEY + 1];
     private static final ConcurrentHashMap<String, RtsTrueTypeFont> FALLBACK_CACHE = new ConcurrentHashMap<>(16);
     private static final CopyOnWriteArrayList<RtsTrueTypeFont> ALL_FONTS = new CopyOnWriteArrayList<>();
 
-    // Render-thread-only scratch buffer for single-lookup glyph resolution in drawInternal
+    // 仅限渲染线程使用的暂存数组，供 drawInternal 单次查表解析字形
     private static Glyph[] drawGlyphScratch = new Glyph[256];
 
     public static RtsTrueTypeFont regular(float cssSize) {
@@ -98,12 +98,12 @@ public final class RtsTrueTypeFont {
         return getFast(4 + style, style, cssSize, true);
     }
 
-    /** Pure-CPU background warm-up for system font family discovery (eliminates AWT FontManager stall on frame 0). */
+    /** 系统字体族发现的后台纯 CPU 预热（消除第 0 帧首次触发 AWT FontManager 时的卡顿）。 */
     public static void prewarmFontFamilies() {
         ensureFamiliesResolved();
     }
 
-    /** Returns true if {@code f} can natively display common Simplified Chinese UI characters (not {@code .notdef} tofu). */
+    /** 若字体 {@code f} 能原生渲染常用简体中文 UI 字符（而非回退为 {@code .notdef} 豆腐块）则返回 true。 */
     public static boolean canDisplayCjkSample(Font f) {
         return f != null
                 && f.canDisplay('中')
@@ -113,9 +113,9 @@ public final class RtsTrueTypeFont {
     }
 
     /**
-     * Pure-Java headless-testable CJK family selector across both English and localized AWT family names
-     * (e.g. {@code "微软雅黑"} on Chinese Windows OpenJDK where {@code "Microsoft YaHei"} is absent and
-     * {@code "Segoe UI"} is Latin-only).
+     * 兼容英文名与本地化 AWT 字体族名的纯 Java 无头可测试 CJK 字体选择器
+     * （例如在中文 Windows OpenJDK 环境下只存在 {@code "微软雅黑"} 而无 {@code "Microsoft YaHei"}，
+     * 且 {@code "Segoe UI"} 仅含拉丁字符的场景）。
      */
     public static String selectBestCjkFamily(Set<String> availableNames, Predicate<String> cjkCapable) {
         if (availableNames == null || availableNames.isEmpty() || cjkCapable == null) {
@@ -133,7 +133,7 @@ public final class RtsTrueTypeFont {
                 return exact;
             }
         }
-        // Layer 3: scan any other installed CJK-capable font (e.g. Sarasa UI SC, LXGW WenKai, Droid Sans Fallback)
+        // 第 3 层：扫描系统中安装的其他支持 CJK 的字体（如 Sarasa UI SC、霞鹜文楷、Droid Sans Fallback）
         for (String name : availableNames) {
             if (name != null && cjkCapable.test(name)) {
                 return name;
@@ -157,7 +157,7 @@ public final class RtsTrueTypeFont {
 
             String resolvedCjk = selectBestCjkFamily(avail, canCjk);
             if (resolvedCjk == null) {
-                // Check logical Dialog / SansSerif directly even if absent from getAvailableFontFamilyNames()
+                // 即便未出现在 getAvailableFontFamilyNames() 中，也直接检查逻辑字体 Dialog / SansSerif
                 if (canCjk.test(Font.DIALOG)) {
                     resolvedCjk = Font.DIALOG;
                 } else if (canCjk.test(Font.SANS_SERIF)) {
@@ -165,8 +165,8 @@ public final class RtsTrueTypeFont {
                 }
             }
 
-            // Prefer a CJK-capable UI font as primaryFamily so metrics & baseline stay uniform across mixed Chinese+English UI;
-            // NEVER let Latin-only "Segoe UI" shadow an available CJK font!
+            // 优先选用支持 CJK 的 UI 字体作为 primaryFamily，使中英混排界面的度量与基线保持统一；
+            // 绝不允许仅含拉丁字符的 "Segoe UI" 遮蔽系统中可用的 CJK 字体！
             String chosenPrimary = resolvedCjk;
             if (chosenPrimary == null) {
                 String[] latinFallbacks = { "Segoe UI", Font.DIALOG, Font.SANS_SERIF };
@@ -358,11 +358,11 @@ public final class RtsTrueTypeFont {
         final int size;
         final BufferedImage img;
         final Graphics2D g;
-        int texId = 0; // Render-thread only
+        int texId = 0; // 仅限渲染线程访问
         int cursorX = PAD;
         int cursorY = PAD;
         int rowHeight = 0;
-        // Dirty rect [dirtyMinX..dirtyMaxX) x [dirtyMinY..dirtyMaxY), guarded by parent rasterLock
+        // 脏矩形区域 [dirtyMinX..dirtyMaxX) x [dirtyMinY..dirtyMaxY)，受外部 rasterLock 保护
         volatile boolean dirty = false;
         int dirtyMinX;
         int dirtyMinY;
@@ -383,7 +383,7 @@ public final class RtsTrueTypeFont {
         }
 
         void markDirtyLocked(int gx, int gy, int drawW, int drawH) {
-            // Expand by 1px inside PAD=3 so GL_LINEAR neighbors are always uploaded as transparent white (0x00FFFFFF)
+            // 在 PAD=3 留白内向外扩展 1px，确保 GL_LINEAR 采样到的邻近像素始终为透明白 (0x00FFFFFF)
             int x0 = Math.max(0, gx - 1);
             int y0 = Math.max(0, gy - 1);
             int x1 = Math.min(size, gx + drawW + 1);
@@ -415,11 +415,11 @@ public final class RtsTrueTypeFont {
     private int ascentPx;
     private int cellHeightPx;
     private final CopyOnWriteArrayList<AtlasPage> pages = new CopyOnWriteArrayList<>();
-    // Lock-free 2-level paged glyph table (256 high pages x 256 low entries = full BMP with zero Character auto-boxing!)
+    // 无锁二级分页字形表（256 个高位页 x 256 个低位项 = 完整覆盖 BMP 平面且零 Character 自动装箱！）
     private final Glyph[][] glyphPages = new Glyph[256][];
     private volatile int cachedGlyphCount;
     private volatile char cachedWidestDigit;
-    // 2-generation width cache eliminating the >2048 clear() cliff while keeping hot strings warm
+    // 双代字符串宽度缓存，消除超过 2048 条目时整体 clear() 带来的性能断崖，同时保持高频热词常驻
     private volatile ConcurrentHashMap<String, Float> widthGenCurrent = new ConcurrentHashMap<>(256);
     private volatile ConcurrentHashMap<String, Float> widthGenPrev = new ConcurrentHashMap<>(16);
 
@@ -495,10 +495,10 @@ public final class RtsTrueTypeFont {
     }
 
     /**
-     * Pure-CPU background pre-rasterization of all characters in {@code chars} into this font's CPU atlas pages.
-     * Never touches OpenGL; thread-safe with concurrent render-thread reads/uploads.
+     * 在后台纯 CPU 将 {@code chars} 中的全部字符预光栅化至当前字体的 CPU 图集页中。
+     * 绝不触碰 OpenGL；可与渲染线程的并发读取/上传安全共存。
      *
-     * @return count of newly rasterized glyphs
+     * @return 本次新光栅化的字形数量
      */
     public int prewarmChars(String chars) {
         if (chars == null || chars.isEmpty()) return 0;
@@ -516,7 +516,7 @@ public final class RtsTrueTypeFont {
         return newlyRasterized;
     }
 
-    /** True if any cached font has CPU-rasterized dirty atlas regions waiting for render-thread GL upload. */
+    /** 若任意缓存字体存在已由 CPU 光栅化完毕、正等待渲染线程上传至 GL 的脏图集区域，则返回 true。 */
     public static boolean hasPendingGpuUploads() {
         for (int i = 0, n = ALL_FONTS.size(); i < n; i++) {
             RtsTrueTypeFont f = ALL_FONTS.get(i);
@@ -528,9 +528,9 @@ public final class RtsTrueTypeFont {
     }
 
     /**
-     * Render-thread only: uploads dirty atlas sub-rectangles across cached fonts until {@code deadlineNs} is reached.
+     * 仅限渲染线程：在到达 {@code deadlineNs} 截止时间前，跨各缓存字体增量上传脏图集子矩形。
      *
-     * @return number of dirty atlas pages flushed to GPU during this frame slice
+     * @return 当前帧时间片内刷新至 GPU 的脏图集页数量
      */
     public static int uploadPendingBudgeted(long deadlineNs) {
         int uploaded = 0;
@@ -550,7 +550,7 @@ public final class RtsTrueTypeFont {
         return uploaded;
     }
 
-    /** Headless-safe inspection helper for unit tests: returns {@code [x, y, w, h]} of page 0's pending dirty rect. */
+    /** 面向无头单元测试的检查辅助方法：返回第 0 页待上传脏矩形的 {@code [x, y, w, h]}。 */
     public static int[] getPage0DirtyRectForTest(RtsTrueTypeFont font) {
         if (font == null) return new int[] { 0, 0, 0, 0 };
         synchronized (font.rasterLock) {
@@ -572,9 +572,9 @@ public final class RtsTrueTypeFont {
     }
 
     /**
-     * Headless test helper: creates an isolated {@link RtsTrueTypeFont} where all AWT fonts are forced to
-     * {@code forcedLatinFont} (e.g. a font without CJK glyphs), allowing unit tests to verify the Layer-4
-     * {@code unicode_page_XX.png} bitmap fallback on any OS.
+     * 无头测试辅助方法：创建一个隔离的 {@link RtsTrueTypeFont}，强制所有 AWT 字体使用
+     * {@code forcedLatinFont}（例如不含 CJK 字形的纯拉丁字体），以便在任意操作系统上通过单元测试验证
+     * 第 4 层 {@code unicode_page_XX.png} 位图兜底逻辑。
      */
     public static RtsTrueTypeFont createForcedFallbackFontForTest(Font forcedLatinFont, float cssSize) {
         RtsTrueTypeFont inst = new RtsTrueTypeFont(forcedLatinFont.getFamily(), forcedLatinFont.getStyle(), cssSize, false);
@@ -599,7 +599,7 @@ public final class RtsTrueTypeFont {
         return inst;
     }
 
-    /** Headless test helper: counts non-transparent pixels rasterized on page 0 for {@code ch}. */
+    /** 无头测试辅助方法：统计第 0 页上字符 {@code ch} 已光栅化的非透明像素数量。 */
     public static int countOpaqueAtlasPixelsForTest(RtsTrueTypeFont font, char ch) {
         if (font == null) return 0;
         Glyph gl = font.ensureGlyph(ch);
@@ -622,7 +622,7 @@ public final class RtsTrueTypeFont {
         }
     }
 
-    /** Cached widest ASCII digit ('0'..'9') for zero-allocation Dynamic Island telemetry slot sizing. */
+    /** 缓存最宽的 ASCII 数字（'0'..'9'）宽度，供灵动岛遥测数字槽位进行零分配定宽计算。 */
     public char widestDigitChar() {
         char c = cachedWidestDigit;
         if (c != 0) return c;
@@ -686,7 +686,7 @@ public final class RtsTrueTypeFont {
         cur.put(text, val);
     }
 
-    /** Zero-allocation horizontal advance sum over {@code text[start..end)}. */
+    /** 对子串 {@code text[start..end)} 进行零内存分配的水平步进宽度求和。 */
     public float widthRange(String text, int start, int end) {
         if (text == null || text.isEmpty()) return 0f;
         int len = text.length();
@@ -702,10 +702,10 @@ public final class RtsTrueTypeFont {
     }
 
     /**
-     * Computes a visible {@code [start, end)} slice around {@code caretPos} fitting inside {@code maxWidth}
-     * in a single {@code O(N)} pass over {@code glyphPages} (eliminates per-frame {@code O(N^2)} substring loops!).
+     * 在 {@code glyphPages} 上仅用单趟 {@code O(N)} 扫描，计算围绕光标 {@code caretPos} 且不超过
+     * {@code maxWidth} 的可见文本切片 {@code [start, end)}（彻底消除每帧 {@code O(N^2)} 的子串截取循环！）。
      *
-     * @return packed {@code (((long) start) << 32) | (end & 0xFFFFFFFFL)}
+     * @return 打包后的起止下标 {@code (((long) start) << 32) | (end & 0xFFFFFFFFL)}
      */
     public long computeVisibleSlice(String text, int caretPos, float maxWidth) {
         if (text == null || text.isEmpty()) return 0L;
@@ -779,7 +779,7 @@ public final class RtsTrueTypeFont {
         return lo <= start ? "" : text.substring(start, lo) + "…";
     }
 
-    /** Wraps text across up to {@code maxLines} lines fitting within {@code maxWidth} CSS px (zero regex/split!). */
+    /** 将文本按最大宽度 {@code maxWidth}（CSS px）折行，最多保留 {@code maxLines} 行（零正则/零 split 分配！）。 */
     public List<String> wrap(String text, float maxWidth, int maxLines) {
         List<String> lines = new ArrayList<>();
         if (text == null || text.isEmpty() || maxWidth <= 8f || maxLines <= 0) {
@@ -828,7 +828,7 @@ public final class RtsTrueTypeFont {
                         splitEnd = i + 1;
                     }
                     if (splitEnd <= idx) splitEnd = idx + 1;
-                    // Prefer breaking at ASCII whitespace if splitting inside an ASCII word
+                    // 若折行切点落在 ASCII 单词内部，优先回退到 ASCII 空白字符处断行
                     if (splitEnd < pEnd && text.charAt(splitEnd) < 128 && !Character.isWhitespace(text.charAt(splitEnd))) {
                         int back = splitEnd;
                         while (back > idx + 1 && text.charAt(back - 1) < 128 && !Character.isWhitespace(text.charAt(back - 1))) {
@@ -912,7 +912,7 @@ public final class RtsTrueTypeFont {
             scratch = new Glyph[Math.max(len, scratch.length * 2)];
             drawGlyphScratch = scratch;
         }
-        // Single lock-free glyphPages lookup per char into render-thread scratch array
+        // 每个字符仅做一次无锁 glyphPages 查表并写入渲染线程暂存数组
         for (int i = 0; i < len; i++) {
             char c = text.charAt(i);
             if (c == '\n' || c == '\r') {
@@ -983,7 +983,7 @@ public final class RtsTrueTypeFont {
         if (fallbackDialogFont != null && fallbackDialogFont.canDisplay(ch)) return fallbackDialogFont;
         if (fallbackSymbolFont != null && fallbackSymbolFont.canDisplay(ch)) return fallbackSymbolFont;
         if (fallbackSansFont != null && fallbackSansFont.canDisplay(ch)) return fallbackSansFont;
-        // Lazy-probe direct OS CJK font file on first missing non-ASCII glyph (e.g. rare symbol/CJK extension)
+        // 首次遇到缺失的非 ASCII 字形（如生僻符号或 CJK 扩展区字符）时，懒加载探测操作系统原生 CJK 字体文件
         if (ch >= 0x0080 && fallbackDirectCjkFont == null && !directOsCjkFontProbed) {
             Font baseOsCjk = directOsCjkBaseFont();
             if (baseOsCjk != null) {
@@ -1065,8 +1065,8 @@ public final class RtsTrueTypeFont {
     }
 
     /**
-     * Computes scaled horizontal advance (in 2x oversampled atlas px) from Minecraft's {@code glyph_sizes.bin},
-     * or {@code -1} if {@code ch} has no bitmap entry.
+     * 根据 Minecraft 的 {@code glyph_sizes.bin} 计算缩放后的水平步进宽度（以 2x 超采样图集像素为单位）；
+     * 若字符 {@code ch} 无对应位图条目则返回 {@code -1}。
      */
     public static int measureUnicodeBitmapAdvancePx(int px, char ch) {
         byte[] sizes = getUnicodeGlyphSizes();
@@ -1087,8 +1087,8 @@ public final class RtsTrueTypeFont {
     }
 
     /**
-     * Blits a crisp scaled white glyph from Minecraft's built-in {@code unicode_page_XX.png} into {@code dstImg}
-     * whenever the OS/JRE has zero CJK TrueType fonts installed, guaranteeing zero {@code □} tofu boxes.
+     * 当操作系统或 JRE 未安装任何 CJK TrueType 字体时，从 Minecraft 内置的 {@code unicode_page_XX.png}
+     * 将清晰缩放后的纯白字形绘制到 {@code dstImg} 中，确保 100% 零 {@code □} 豆腐块乱码。
      */
     public static boolean renderUnicodeBitmapGlyph(BufferedImage dstImg, int dstX, int dstY,
                                                    int cellHeightPx, int px, int style, char ch) {
@@ -1224,7 +1224,7 @@ public final class RtsTrueTypeFont {
             page.cursorX += drawW + PAD;
             if (drawH > page.rowHeight) page.rowHeight = drawH;
 
-            // JMM ordering: markDirtyLocked (volatile dirty=true) MUST happen-before putGlyphLocked!
+            // JMM 内存序保证：markDirtyLocked（写入 volatile dirty=true）必须 happen-before putGlyphLocked！
             page.markDirtyLocked(gx, gy, drawW, drawH);
 
             float inv = 1.0f / page.size;
@@ -1238,8 +1238,8 @@ public final class RtsTrueTypeFont {
     }
 
     /**
-     * Render-thread only: uploads ONLY the dirty sub-rectangle of {@code page} via incremental
-     * {@code GL11.glTexSubImage2D}, holding {@code rasterLock} solely for the microsecond CPU copy.
+     * 仅限渲染线程：通过增量式 {@code GL11.glTexSubImage2D} 仅上传 {@code page} 的脏子矩形，
+     * 且仅在微秒级的 CPU 像素拷贝阶段持有 {@code rasterLock}。
      */
     private boolean flushDirtyPage(AtlasPage page) {
         int x, y, w, h;

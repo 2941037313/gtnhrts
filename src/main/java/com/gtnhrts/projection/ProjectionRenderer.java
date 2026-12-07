@@ -30,21 +30,21 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 /**
- * Renders all active {@link GhostProjection} holograms, persistent 3D storage/blacklist/production-line
- * regions, surgical demolition targets, AND strict tool-aware RTS Builder world previews.
+ * 渲染所有活动的 {@link GhostProjection} 全息投影、持久化 3D 仓储/黑名单/产线区域、
+ * 精准拆除目标，以及严格感知当前工具类型的 RTS 建造世界预览。
  *
- * <p>Visual contract:
+ * <p>视觉规范：
  * <ul>
- *   <li>Cyan placement preview + yellow facing-face arrow + translucent block model render
- *       <b>exclusively</b> when {@link Builder3DHud#isPlacementPreviewAllowed()} is {@code true}.</li>
- *   <li>{@link Builder3DHud.Tool#DEMOLISH} highlights the hit solid block (or 3D {@link AreaBoxSelection} cuboid)
- *       in prominent crimson red with zero facing arrow and zero cyan box.</li>
- *   <li>{@link Builder3DHud.Tool#BLUEPRINT} capture renders a bright blue 3D selection cuboid.</li>
- *   <li>{@link Builder3DHud.Tool#CULLING} renders an amber-orange 3D selection cuboid.</li>
- *   <li>{@link Builder3DHud.Tool#REGION} renders emerald (whitelist), crimson (blacklist),
- *       orange-red (passive), or purple-blue (production line) single-block or 3D cuboid previews.</li>
- *   <li>{@link Builder3DHud.Tool#WRENCH} and {@link Builder3DHud.Tool#NAV} render lightweight gold/sky-blue
- *       block outlines on the hit solid block itself (zero cyan box, zero facing arrow).</li>
+ *   <li>青色放置预览框 + 黄色朝向箭头 + 半透明方块模型<b>仅</b>在
+ *       {@link Builder3DHud#isPlacementPreviewAllowed()} 为 {@code true} 时渲染。</li>
+ *   <li>{@link Builder3DHud.Tool#DEMOLISH} 以醒目的深红色高亮命中的实心方块（或 3D {@link AreaBoxSelection} 选区），
+ *       绝不绘制朝向箭头或青色放置框。</li>
+ *   <li>{@link Builder3DHud.Tool#BLUEPRINT} 蓝图采样渲染亮蓝色 3D 选区长方体。</li>
+ *   <li>{@link Builder3DHud.Tool#CULLING} 剖切工具渲染琥珀橙色 3D 选区长方体。</li>
+ *   <li>{@link Builder3DHud.Tool#REGION} 区域工具分别以翠绿色（白名单）、深红色（黑名单）、
+ *       橙红色（被动产线）或蓝紫色（产线区）渲染单格或 3D 选区预览。</li>
+ *   <li>{@link Builder3DHud.Tool#WRENCH} 与 {@link Builder3DHud.Tool#NAV} 在命中的实心方块上渲染轻量化金色/天蓝色线框
+ *       （无青色放置框，无朝向箭头）。</li>
  * </ul></p>
  */
 public final class ProjectionRenderer {
@@ -74,7 +74,7 @@ public final class ProjectionRenderer {
 
     private int lastLoadedLinesWorldId = 0;
 
-    // Reusable single-render-thread scratch buffers & WeakHashMaps eliminating per-frame heap churn
+    // 单渲染线程复用的临时缓冲与 WeakHashMap，彻底消除每帧堆内存分配抖动
     private final List<GhostProjection> frameProjections = new ArrayList<>();
     private final List<DemolitionManager.DemolitionTarget> frameDemolitions = new ArrayList<>();
     private final double[] arrowSegsBuf = new double[18];
@@ -210,7 +210,7 @@ public final class ProjectionRenderer {
                         }
                     }
                 } else if (isAreaPreviewTool(toolPreviewKind) && areaBox != null && !areaBox.isIdle()) {
-                    // Keep active 3D AreaBoxSelection visible even when cursor moves over HUD Confirm/Cancel buttons!
+                    // 即便鼠标移到 HUD 确认/取消按钮上方，也继续保持当前活动的 3D AreaBoxSelection 选区可见！
                     hasAreaBox = true;
                     areaCornerA = areaBox.getCornerA();
                     if (areaBox.isReady()) {
@@ -270,7 +270,7 @@ public final class ProjectionRenderer {
 
         double pulse = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 220.0);
 
-        // Pass 0: Real 3D translucent block models via RTS LegacyGhostBlockRenderer (strictly placement ghosts only!)
+        // 第 0 遍（Pass 0）：通过 RTS LegacyGhostBlockRenderer 渲染真实 3D 半透明方块模型（严格仅限放置类虚影！）
         for (int i = 0, n = projections.size(); i < n; i++) {
             GhostProjection p = projections.get(i);
             boolean isActive = p.pos.equals(activeTarget)
@@ -302,7 +302,7 @@ public final class ProjectionRenderer {
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
         GL11.glDepthMask(false);
 
-        // Pass 1: Translucent fills
+        // 第 1 遍（Pass 1）：渲染半透明色块填充面
         Tessellator tess = Tessellator.instance;
         tess.startDrawingQuads();
         for (int i = 0, n = projections.size(); i < n; i++) {
@@ -325,7 +325,7 @@ public final class ProjectionRenderer {
                         1.00F, 0.94F, 0.45F, isHovered ? 0.56F : 0.40F);
             }
         }
-        // Cyan placement hover preview or full multiblock structure hologram preview
+        // 青色单格放置悬停预览，或完整多方块结构全息预览
         if (toolPreviewKind == ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN
                 && activeMbPreview != null && activeMbAnchor != null) {
             int liftY = activeMbPreview.recommendedLiftY();
@@ -362,7 +362,7 @@ public final class ProjectionRenderer {
                         1.00F, 0.88F, 0.28F, (float) (0.42 + 0.14 * pulse));
             }
         }
-        // Non-placement active tool overlay (Demolish RED / Blueprint BLUE / Culling AMBER / Region / Wrench / Nav)
+        // 非放置类活动工具叠加层（拆除红 / 蓝图蓝 / 剖切琥珀橙 / 区域 / 扳手 / 导航）
         if (hasToolOverlay) {
             float[] rgb = previewColorFor(toolPreviewKind);
             if (hasAreaBox) {
@@ -392,7 +392,7 @@ public final class ProjectionRenderer {
             }
         }
 
-        // Pass 1b: Passive-Production-Line (orange-red) & Storage Blacklist (crimson) blocks/regions
+        // 第 1b 遍：被动产线屏蔽（橙红色）与仓储黑名单（深红色）方块/区域
         for (BlockPos3 bp : blacklistedBlocks) {
             addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
                     bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.98F, 0.42F, 0.14F, 0.18F);
@@ -409,7 +409,7 @@ public final class ProjectionRenderer {
             addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
                     r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.96F, 0.18F, 0.20F, 0.10F);
         }
-        // Pass 1c: Emerald translucent tint for Storage Whitelist blocks/regions
+        // 第 1c 遍：仓储白名单方块/区域的翠绿色半透明着色
         for (BlockPos3 bp : wlBlocks) {
             addFilledBox(tess, bp.x - 0.01, bp.y - 0.01, bp.z - 0.01,
                     bp.x + 1.01, bp.y + 1.01, bp.z + 1.01, 0.15F, 0.92F, 0.45F, 0.16F);
@@ -418,7 +418,7 @@ public final class ProjectionRenderer {
             addFilledBox(tess, r.minX - 0.02, r.minY - 0.02, r.minZ - 0.02,
                     r.maxX + 1.02, r.maxY + 1.02, r.maxZ + 1.02, 0.15F, 0.92F, 0.45F, 0.09F);
         }
-        // Pass 1d: Production Line 3D regions (synchronized live with 2D Route 6 ProductionLineStore!)
+        // 第 1d 遍：产线 3D 锁定区域（与 2D 路由 6 的 ProductionLineStore 实时同步！）
         for (int i = 0, n = productionLines.size(); i < n; i++) {
             ProductionLine line = productionLines.get(i);
             if (line == null || !line.enabled) continue;
@@ -436,7 +436,7 @@ public final class ProjectionRenderer {
                         lrgb[0], lrgb[1], lrgb[2], 0.18F);
             }
         }
-        // Pass 1e: Crimson/Amber tint for queued Surgical Demolition targets
+        // 第 1e 遍：待执行精准拆除目标的深红/琥珀色高亮填充
         for (int i = 0, n = demolitions.size(); i < n; i++) {
             DemolitionManager.DemolitionTarget dt = demolitions.get(i);
             boolean isActiveDem = dt.pos.equals(activeDemolitionTarget);
@@ -449,7 +449,7 @@ public final class ProjectionRenderer {
         }
         tess.draw();
 
-        // Pass 2: Crisp wireframe outlines + single facing-face directional arrow (placement ONLY!)
+        // 第 2 遍（Pass 2）：清晰线框轮廓 + 朝向面唯一方向指示箭头（严格仅限放置模式！）
         GL11.glLineWidth(2.4F);
         tess.startDrawing(GL11.GL_LINES);
         for (BlockPos3 bp : blacklistedBlocks) {
@@ -562,7 +562,7 @@ public final class ProjectionRenderer {
                         areaMinX - 0.015, areaMinY - 0.015, areaMinZ - 0.015,
                         areaMaxX + 1.015, areaMaxY + 1.015, areaMaxZ + 1.015,
                         rgb[0], rgb[1], rgb[2], 0.98F);
-                // Bright inner rim on top plane when READY so scroll-wheel height changes read instantaneously!
+                // 当选区处于 READY 就绪态时在顶面绘制高亮内边框，使滚轮调节高度的视觉反馈一目了然！
                 if (areaIsReady) {
                     double ty = areaMaxY + 1.022;
                     addHorizontalRing(tess, areaMinX - 0.02, areaMinZ - 0.02,
@@ -688,7 +688,7 @@ public final class ProjectionRenderer {
         }
     }
 
-    /** Draws a subtle glowing inset panel on the block's FRONT face so machine front is unmistakable. */
+    /** 在方块的正面（FRONT）绘制柔和发光的内嵌面板，使机器正面朝向一目了然。 */
     private static void addFrontFacePanel(Tessellator tess, int px, int py, int pz, ForgeDirection dir,
                                           float r, float g, float b, float a) {
         double inset = 0.14;
@@ -740,8 +740,8 @@ public final class ProjectionRenderer {
     }
 
     /**
-     * Draws the single outward directional pointer centered on the block's facing face
-     * (never draws a duplicate helper arrow on the top face for horizontal facings).
+     * 在方块的朝向面正中央绘制唯一向外指出的方向指示箭头
+     * （水平朝向时绝不在顶面额外绘制重复的辅助箭头）。
      */
     private void addFrontFacePointer(Tessellator tess, int px, int py, int pz, ForgeDirection dir,
                                      float r, float g, float b, float a) {
@@ -762,17 +762,17 @@ public final class ProjectionRenderer {
                                      double x2, double y2, double z2,
                                      float r, float g, float b, float a) {
         tess.setColorRGBA_F(r, g, b, a);
-        // Bottom
+        // 底面
         tess.addVertex(x1, y1, z1); tess.addVertex(x2, y1, z1); tess.addVertex(x2, y1, z2); tess.addVertex(x1, y1, z2);
         // Top
         tess.addVertex(x1, y2, z1); tess.addVertex(x1, y2, z2); tess.addVertex(x2, y2, z2); tess.addVertex(x2, y2, z1);
-        // North (z1)
+        // 北侧面 (z1)
         tess.addVertex(x1, y1, z1); tess.addVertex(x1, y2, z1); tess.addVertex(x2, y2, z1); tess.addVertex(x2, y1, z1);
-        // South (z2)
+        // 南侧面 (z2)
         tess.addVertex(x1, y1, z2); tess.addVertex(x2, y1, z2); tess.addVertex(x2, y2, z2); tess.addVertex(x1, y2, z2);
-        // West (x1)
+        // 西侧面 (x1)
         tess.addVertex(x1, y1, z1); tess.addVertex(x1, y1, z2); tess.addVertex(x1, y2, z2); tess.addVertex(x1, y2, z1);
-        // East (x2)
+        // 东侧面 (x2)
         tess.addVertex(x2, y1, z1); tess.addVertex(x2, y2, z1); tess.addVertex(x2, y2, z2); tess.addVertex(x2, y1, z2);
     }
 
@@ -791,17 +791,17 @@ public final class ProjectionRenderer {
                                    double x2, double y2, double z2,
                                    float r, float g, float b, float a) {
         tess.setColorRGBA_F(r, g, b, a);
-        // Bottom ring
+        // 底部线框环
         tess.addVertex(x1, y1, z1); tess.addVertex(x2, y1, z1);
         tess.addVertex(x2, y1, z1); tess.addVertex(x2, y1, z2);
         tess.addVertex(x2, y1, z2); tess.addVertex(x1, y1, z2);
         tess.addVertex(x1, y1, z2); tess.addVertex(x1, y1, z1);
-        // Top ring
+        // 顶部线框环
         tess.addVertex(x1, y2, z1); tess.addVertex(x2, y2, z1);
         tess.addVertex(x2, y2, z1); tess.addVertex(x2, y2, z2);
         tess.addVertex(x2, y2, z2); tess.addVertex(x1, y2, z2);
         tess.addVertex(x1, y2, z2); tess.addVertex(x1, y2, z1);
-        // Verticals
+        // 四角垂直棱线
         tess.addVertex(x1, y1, z1); tess.addVertex(x1, y2, z1);
         tess.addVertex(x2, y1, z1); tess.addVertex(x2, y2, z1);
         tess.addVertex(x2, y1, z2); tess.addVertex(x2, y2, z2);

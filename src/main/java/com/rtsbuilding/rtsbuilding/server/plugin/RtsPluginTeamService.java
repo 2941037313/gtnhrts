@@ -12,13 +12,11 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Computes the server-authoritative plugin state for personal and shared teams.
+ * 计算个人与共享队伍的服务端权威插件状态。
  *
- * <p>Without a shared progression key, plugins stay in the player's personal
- * save data. With a shared key, plugins are persisted once on the shared
- * progression record, while each entry still records the player who contributed
- * the item. This keeps team capability shared without letting one teammate
- * uninstall another teammate's plugin item.
+ * <p>在未启用共享进度键时，插件保存在玩家个人存档数据中；启用共享进度键后，
+ * 插件统一持久化在共享进度记录中，同时每条记录仍标记贡献该物品的玩家。
+ * 这样既能实现全队能力共享，又能防止队友卸载他人贡献的插件物品。
  */
 final class RtsPluginTeamService {
     private RtsPluginTeamService() {

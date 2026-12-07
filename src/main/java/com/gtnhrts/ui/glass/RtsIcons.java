@@ -20,11 +20,11 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Crisp 2x Hi-DPI anti-aliased vector icon cache backed by Java2D + Minecraft {@code TextureUtil}
- * and drawn as single {@link Tessellator#startDrawingQuads()} sprites.
+ * 基于 Java2D + Minecraft {@code TextureUtil} 构建、并以单个 {@link Tessellator#startDrawingQuads()} 精灵
+ * 绘制的清晰 2x Hi-DPI 抗锯齿矢量图标缓存。
  *
- * <p>100% native OpenGL &amp; Angelica Vulkan ({@code SDL_GPU}) compatible, zero Skija/JNI dependencies,
- * supporting smooth arbitrary-angle rotation (e.g. TRM-UI {@code 0° <-> 180°} dropdown chevrons).</p>
+ * <p>100% 原生兼容 OpenGL 与 Angelica Vulkan（{@code SDL_GPU}），零 Skija/JNI 依赖，
+ * 支持任意角度平滑旋转（例如 TRM-UI {@code 0° <-> 180°} 下拉箭头过渡）。</p>
  */
 public final class RtsIcons {
 
@@ -46,7 +46,7 @@ public final class RtsIcons {
         drawRotated(icon, cx, cy, size, argb, 0.0f);
     }
 
-    /** Draws a crisp cached vector icon rotated clockwise by {@code degrees} around its center. */
+    /** 围绕中心顺时针旋转 {@code degrees} 度，绘制清晰的缓存矢量图标。 */
     public static void drawRotated(Icon icon, double cx, double cy, double size, int argb, float degrees) {
         if (icon == null || size <= 1.0 || LiquidGlassRenderer.currentAlpha() <= 0.004f) return;
         int col = LiquidGlassRenderer.modulateAlpha(argb);
@@ -71,7 +71,7 @@ public final class RtsIcons {
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
         GL11.glColor4f(r, g, b, a);
 
-        // Sprite canvas has slight padding around the unit icon so strokes & rotation never clip
+        // 精灵画布在单位图标四周留有少量内边距，防止笔触端帽与旋转时发生裁切
         double half = size * 0.56;
         double cos = 1.0;
         double sin = 0.0;
@@ -81,7 +81,7 @@ public final class RtsIcons {
             sin = Math.sin(rad);
         }
 
-        // 4 corners around (cx, cy) in screen space (Y down, clockwise positive degrees)
+        // 屏幕空间（Y 轴向下，顺时针为正角度）下围绕 (cx, cy) 的四个顶点
         double dx0 = -half, dy0 = -half;
         double dx1 = half,  dy1 = -half;
         double dx2 = half,  dy2 = half;
@@ -103,7 +103,7 @@ public final class RtsIcons {
         GL11.glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    /** Pure-CPU background pre-rasterization of all 31 vector icons (zero OpenGL calls; thread-safe &amp; headless-safe). */
+    /** 在后台纯 CPU 预光栅化全部 31 个矢量图标（零 OpenGL 调用；线程安全且支持无头测试）。 */
     public static int prewarmAllCpu() {
         int count = 0;
         for (Icon icon : Icon.values()) {
@@ -115,12 +115,12 @@ public final class RtsIcons {
         return count;
     }
 
-    /** True while pre-rasterized icons are waiting for budgeted render-thread GPU upload. */
+    /** 当仍有预光栅化图标等待渲染线程按预算上传至 GPU 时返回 true。 */
     static boolean hasPendingGpuUploads() {
         return !CPU_IMAGES.isEmpty();
     }
 
-    /** Render-thread only: drains pre-rasterized vector icons to GL within {@code deadlineNs}. */
+    /** 仅限渲染线程：在 {@code deadlineNs} 时间预算内将预光栅化矢量图标上传至 GL。 */
     static int uploadPendingBudgeted(long deadlineNs) {
         int uploaded = 0;
         for (Iterator<Map.Entry<Icon, BufferedImage>> it = CPU_IMAGES.entrySet().iterator(); it.hasNext(); ) {
@@ -150,7 +150,7 @@ public final class RtsIcons {
         return texId;
     }
 
-    /** Rasterizes a crisp white-on-transparent 64×64 anti-aliased icon image (safe in headless tests too). */
+    /** 光栅化清晰的透明底纯白 64×64 抗锯齿图标图像（同样可在无头测试中安全调用）。 */
     static BufferedImage rasterizeIcon(Icon icon) {
         BufferedImage img = new BufferedImage(SPRITE_PX, SPRITE_PX, BufferedImage.TYPE_INT_ARGB);
         Graphics2D g = img.createGraphics();
@@ -161,7 +161,7 @@ public final class RtsIcons {
 
         double cx = SPRITE_PX * 0.5;
         double cy = SPRITE_PX * 0.5;
-        double s = SPRITE_PX * 0.42; // Leaves clean margin so caps/joins never touch sprite edges
+        double s = SPRITE_PX * 0.42; // 留出干净边距，确保线条端帽与转角绝不触碰精灵贴图边缘
         float sw = (float) (s * 0.21);
         g.setStroke(new BasicStroke(sw, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
 

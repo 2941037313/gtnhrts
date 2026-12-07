@@ -67,7 +67,7 @@ public final class RtsTransferInserter {
     private RtsTransferInserter() {
     }
 
-    // ---- handler-level insert ---------------------------------------------------
+    // ---- 单个处理器级插入 ---------------------------------------------------
 
     public static ItemStack insertToHandler(IItemHandler handler, ItemStack stack) {
         return RtsLinkedHandlerViews.insertItemAnywhere(handler, stack, false);
@@ -98,7 +98,7 @@ public final class RtsTransferInserter {
         return remain;
     }
 
-    // ---- multi-handler store ----------------------------------------------------
+    // ---- 多处理器依次存入 ----------------------------------------------------
 
     public static ItemStack storeToLinkedOnly(List<IItemHandler> handlers, ItemStack stack) {
         ItemStack remain = stack.copy();
@@ -122,7 +122,7 @@ public final class RtsTransferInserter {
         return remain;
     }
 
-    // ---- with fallback ----------------------------------------------------------
+    // ---- 带回退策略的存入 ----------------------------------------------------------
 
     public static OverflowOutcome storeToLinkedWithFallback(
             List<IItemHandler> handlers, EntityPlayerMP player, ItemStack stack) {
@@ -146,7 +146,7 @@ public final class RtsTransferInserter {
             dropped = remain.stackSize;
             player.dropPlayerItemWithRandomChoice(remain, false);
         }
-        // Refresh cache so subsequent page builds see the updated state immediately
+        // 立即刷新缓存，使后续构建存储页时能立刻看到更新后的库存状态
         refreshCache(player);
         return new OverflowOutcome(movedToInventory, dropped);
     }
@@ -173,12 +173,12 @@ public final class RtsTransferInserter {
             dropped = remain.stackSize;
             player.dropPlayerItemWithRandomChoice(remain, false);
         }
-        // Refresh cache so subsequent page builds see the updated state immediately
+        // 立即刷新缓存，使后续构建存储页时能立刻看到更新后的库存状态
         refreshCache(player);
         return new OverflowOutcome(movedToInventory, dropped);
     }
 
-    // ---- refund / move helpers --------------------------------------------------
+    // ---- 退回 / 转移辅助方法 --------------------------------------------------
 
     public static void refundToLinked(List<IItemHandler> handlers, EntityPlayerMP player, ItemStack stack) {
         storeToLinkedWithFallback(handlers, player, stack);
@@ -252,7 +252,7 @@ public final class RtsTransferInserter {
         return remain;
     }
 
-    // ---- cache integration -----------------------------------------------------
+    // ---- 聚合缓存集成 -----------------------------------------------------
 
     /**
      * 通知玩家的存储 tick 服务有变更，以便下一次自适应 tick 周期

@@ -32,16 +32,15 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Parallel asynchronous multi-machine RTS job orchestrator.
+ * 并行异步多机器 RTS 生产任务编排调度器。
  *
- * <p>Instead of standing idle at one machine while it processes, this scheduler uses the exact
- * producer-consumer dependency DAG ({@link ProductionPlan.PlannedStage#dependsOn}) to:
+ * <p>不同于站在单台机器旁干等加工完成，本调度器利用精确的生产者-消费者依赖 DAG
+ * （{@link ProductionPlan.PlannedStage#dependsOn}）实现以下流水线调度：
  * <ol>
- *   <li>Load inputs into a machine / multiblock and immediately close its GUI ({@code LOAD_ONLY}),</li>
- *   <li>Walk straight to the next independent ready machine (EBF, LCR, Bender, Lathe, Macerator, Alloy Smelter, etc.)
- *       so up to {@value #MAX_CONCURRENT_MACHINES} machines run simultaneously in parallel,</li>
- *   <li>Monitor every running TileEntity live and swing back to collect outputs ({@code COLLECT_OR_TOPUP})
- *       the moment each machine finishes!</li>
+ *   <li>向单方块机器 / 多方块装填输入原料后立即关闭其 GUI（{@code LOAD_ONLY}），</li>
+ *   <li>直接走向下一台独立就绪的机器（工业高炉 EBF、大型化学反应釜 LCR、卷板机、车床、打粉机、合金炉等），
+ *       使最多 {@value #MAX_CONCURRENT_MACHINES} 台机器同时并行运转，</li>
+ *   <li>实时监控所有运行中 TileEntity 的状态，并在任意机器完成的瞬间折返收取产物（{@code COLLECT_OR_TOPUP}）！</li>
  * </ol>
  */
 public final class ProductionJob {
@@ -53,16 +52,16 @@ public final class ProductionJob {
     }
 
     private static final int MAX_CONCURRENT_MACHINES = 32;
-    /** Machine stages estimated longer than this many ticks are dispatched asynchronously (load-and-leave). */
+    /** 预计运行耗时超过此 tick 数的机器工序将采用异步派发（装填即走）。 */
     private static final int ASYNC_DISPATCH_THRESHOLD_TICKS = 15;
-    /** Always preserve at least this many free inventory slots when batch pre-fetching from chests/AE2. */
+    /** 从箱子 / AE2 批量预取物料时，玩家背包始终至少保留的空闲槽位数。 */
     private static final int MIN_FREE_SLOTS_AFTER_PREFETCH = 6;
 
     private final ProductionPlan plan;
     private final boolean[] completedStages;
     private int completedCount;
     private final Map<Integer, ActiveMachineRun> runningStages = new LinkedHashMap<>();
-    /** Async parallel multi-item Tinkers' Smeltery melts currently melting inside a Smeltery tank. */
+    /** 当前正在匠魂冶炼炉槽内并行熔化中的异步多物品熔炼任务列表。 */
     private final Map<Integer, ActiveSmelteryMelt> activeSmelteryMelts = new LinkedHashMap<>();
     private final Set<BlockPos3> fullDepositChests = new HashSet<>();
 
@@ -88,9 +87,9 @@ public final class ProductionJob {
             this.expectedPerItemMb = Math.max(1, stage.recipe.primaryOutputCount);
         }
     }
-    /** Tracks the last fluid placed into each singleblock station's output tank for fluid-tank affinity scheduling. */
+    /** 记录每台单方块机器输出槽上次产出的流体名称，用于流体槽亲和度调度（避免交叉污染）。 */
     private final Map<BlockPos3, String> stationLastOutputFluid = new java.util.HashMap<>();
-    /** Unneeded fluids that could not be disposed at a trash block (prevents infinite recycle loops). */
+    /** 无法在流体垃圾桶销毁的多余副产物流体集合（防止陷入无限回收死循环）。 */
     private final Set<String> undisposableFluids = new HashSet<>();
     private long lastDepositZeroTick = -1000L;
 
@@ -103,9 +102,9 @@ public final class ProductionJob {
     private int idleZeroRunningTicks;
     private int idleFinishedRunningTicks;
     private boolean pauseNewDispatches;
-    /** Bug #15: User explicitly paused via F6 / KEY_STOP_ALL (keeps running furnaces alive, resumes on next F6). */
+    /** Bug #15：用户已通过 F6 / KEY_STOP_ALL 显式暂停（保持运行中熔炉不中断，再次按 F6 即可恢复）。 */
     private boolean userPaused;
-    /** Bug #15: Auto-suspended while waiting for furnace/machine smelting so player regains full control until ready. */
+    /** Bug #15：纯等待熔炉/机器烧制期间自动挂起后台监控，将完整操作权交还给玩家直至加工就绪。 */
     private boolean furnaceSuspended;
     private boolean furnaceReadyNotified;
     private int furnaceWaitIdleTicks;
@@ -118,7 +117,7 @@ public final class ProductionJob {
     private String failureReason = "";
 
     /**
-     * Pure-Java headless-testable state machine for Bug #15 (furnace suspend & completion reminder + F6 toggle).
+     * 可无头测试的纯 Java 状态机：处理 Bug #15（熔炉后台挂起、烧制完成提醒与 F6 暂停/恢复切换）。
      */
     public static final class FurnaceSuspendPolicy {
         public static final int MIN_SUSPEND_REMAINING_TICKS = 60;
@@ -141,8 +140,8 @@ public final class ProductionJob {
     }
 
     /**
-     * Pure-Java headless-testable multi-chest storage sweep &amp; pre-fetch budget policy.
-     * Eliminates {@code Drawer 1 -> Machine -> Drawer 2 -> Machine -> Drawer 3} cross-base ping-pong!
+     * 可无头测试的纯 Java 多箱连扫与批量预取预算策略。
+     * 彻底消除 {@code 抽屉1 -> 机器 -> 抽屉2 -> 机器 -> 抽屉3} 横跨基地来回折返跑的问题！
      */
     public static final class ShoppingSweepPolicy {
         public static final double SWEEP_CLUSTER_RADIUS = 14.0D;
@@ -193,7 +192,7 @@ public final class ProductionJob {
             }
             if (upcomingOnly.isEmpty()) return null;
 
-            // Among upcoming-only chests in the storage cluster, pick zero-walk virtual first, else nearest (tie-breaking <= 3m by upcomingMatches)
+            // 在仓储区仅含后续工序物料的箱子中，优先选择零走位虚拟存储，否则选最近箱子（<= 3m 内按 upcomingMatches 数量决胜）
             for (StationRegistry.StorageSelector.FetchCandidate c : upcomingOnly) {
                 if (WorldStation.isZeroWalkVirtualStorage(c.pos)) {
                     return c.pos;
@@ -223,8 +222,8 @@ public final class ProductionJob {
         }
 
         /**
-         * Computes total item/fluid quantity to request from the current container, raising solid pre-fetch cap
-         * from {@code 64} to {@code Math.min(256, actualUpcomingDemand)} while clamping strictly within {@code extraSlotBudget}.
+         * 计算需从当前容器提取的物品/流体总量：将固体物料预取上限从 {@code 64} 提升至
+         * {@code Math.min(256, actualUpcomingDemand)}，同时严格限制在 {@code extraSlotBudget} 槽位预算以内。
          */
         public static int computePreFetchQuantity(int alreadyHave, int alreadyPlanned, int totalUpcomingDemand,
                                                   int availInChest, int maxStackSize, boolean isFluid,
@@ -255,8 +254,8 @@ public final class ProductionJob {
     }
 
     /**
-     * Pure-Java headless-testable ROI policy comparing inline wait ({@code Mode.FULL}) against round-trip walk
-     * + second GUI open ({@code Mode.LOAD_ONLY}), plus immediate adjacent collect preemption.
+     * 可无头测试的纯 Java 收益（ROI）决策策略：对比原地等待（{@code Mode.FULL}）与往返跑路
+     * + 二次开 GUI（{@code Mode.LOAD_ONLY}）的耗时，并处理邻近机器就绪时的立即抢占收取。
      */
     public static final class TravelAwareDispatchPolicy {
         public static final int INLINE_STAY_MAX_TICKS = 65;
@@ -314,9 +313,9 @@ public final class ProductionJob {
     }
 
     /**
-     * Pure-Java headless-testable Tinkers' Smeltery parallel melt reactive-alloy guard.
-     * Prevents co-batching reactive pure metals (e.g. Copper + Tin -> Bronze, Cobalt + Ardite -> Manyullyn)
-     * unless ALL participating melt stages exclusively feed a {@code TIC_SMELTERY_ALLOY} stage for that exact alloy.
+     * 可无头测试的纯 Java 匠魂冶炼炉并行熔炼防误合金守卫。
+     * 禁止将容易发生合金反应的纯金属（如 铜+锡->青铜、钴+阿迪特->玛玉灵）同炉混烧，
+     * 除非所有参与并行的熔化子工序全部专供同一道对应的 {@code TIC_SMELTERY_ALLOY} 合金工序。
      */
     public static final class SmelteryMeltGuardPolicy {
         private SmelteryMeltGuardPolicy() {}
@@ -358,14 +357,14 @@ public final class ProductionJob {
                                                   String candidateFluid,
                                                   String candidateAllowedAlloy) {
             if (candidateFluid == null || candidateFluid.trim().isEmpty()) return false;
-            if (!com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+            if (!com.gtnhrts.compat.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
                     existingSmelteryAndBatchFluids, candidateFluid, null)) {
                 return true;
             }
             if (candidateAllowedAlloy == null || candidateAllowedAlloy.trim().isEmpty()) {
                 return false;
             }
-            if (com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+            if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
                     existingSmelteryAndBatchFluids, candidateFluid, candidateAllowedAlloy)) {
                 return false;
             }
@@ -382,7 +381,7 @@ public final class ProductionJob {
                             }
                         }
                     }
-                    boolean participates = !com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
+                    boolean participates = !com.gtnhrts.compat.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(
                             withoutBatchFluid, candidateFluid, null);
                     if (participates) {
                         String batchAllowed = existingBatchAllowedAlloys.get(i);
@@ -430,9 +429,9 @@ public final class ProductionJob {
     }
 
     /**
-     * Resolves the true world coordinates visited when collecting from {@code run}:
-     * for {@code ProductionLine} runs, measures to {@code boundLine.outputPorts} (preferring matching output port,
-     * falling back to {@code boundLine.outputPorts.get(0).pos}) instead of {@code inputPorts.get(0).pos}!
+     * 解析前往收取 {@code run} 时真实访问的世界坐标：
+     * 对于绑定了 {@code ProductionLine} 的运行实例，测距目标取 {@code boundLine.outputPorts}
+     * （优先取匹配产物的输出端口，否则回退至 {@code boundLine.outputPorts.get(0).pos}），绝不误测到 {@code inputPorts.get(0).pos}！
      */
     public static BlockPos3 resolveCollectTargetPos(ActiveMachineRun run) {
         if (run == null) return null;
@@ -458,8 +457,8 @@ public final class ProductionJob {
     }
 
     /**
-     * Pure-Java headless-testable live nearest-station selector for non-machine stages
-     * ({@code CRAFTING_STATION}, {@code CAULDRON}, {@code WATER_SOURCE}, {@code TIC_*}).
+     * 可无头测试的纯 Java 非机器工作站实时就近选择器
+     * （适用于 {@code CRAFTING_STATION}、{@code CAULDRON}、{@code WATER_SOURCE}、{@code TIC_*}）。
      */
     public static final class StationSelectionPolicy {
         public static final double TIC_CRAFTING_STATION_PREF_MARGIN = 8.0D;
@@ -473,7 +472,7 @@ public final class ProductionJob {
                                                                   Set<BlockPos3> occupiedPositions) {
             if (stage == null) return null;
             if (stage.recipe.isCraftingRecipe()) {
-                // 1. If a Crafting Station GUI is ALREADY open on screen, reuse it immediately (0 walk, 0 GUI reopen)!
+                // 1. 若屏幕上已经打开了工作站 GUI，立即就地复用（0 走位、0 重新开窗）！
                 if (openCraftingPos != null
                         && (occupiedPositions == null || !occupiedPositions.contains(openCraftingPos))) {
                     if (candidates != null) {
@@ -490,11 +489,11 @@ public final class ProductionJob {
                         return stage.station;
                     }
                 }
-                // 2. Pure 2x2 inventory craft with no open Crafting Station -> stay null (0-walk hand-craft)
+                // 2. 纯 2x2 背包手搓配方且当前未打开工作站 -> 保持为 null（0 走位随身合成）
                 if (stage.station == null) {
                     return null;
                 }
-                // 3. Pick nearest active Crafting Station to live feet, preferring Tinkers' Crafting Station ONLY within <= 8m of nearest workbench!
+                // 3. 选取距玩家当前脚下最近的可用工作台，仅当匠魂工作站距最近普通工作台 <= 8m 时优先选匠魂工作站！
                 WorldStation bestAny = null;
                 double bestAnyDist = Double.MAX_VALUE;
                 WorldStation bestTic = null;
@@ -533,7 +532,7 @@ public final class ProductionJob {
 
             if (stage.station == null) return null;
             com.gtnhrts.recipe.RecipeStep.Kind kind = stage.recipe.kind;
-            // Smeltery controller fluid state & Production Lines are bound to their specific controller/line
+            // 匠魂冶炼炉控制器的流体状态及自动化产线（ProductionLine）均与各自特定控制器/产线强绑定
             if (kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT
                     || kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY
                     || kind == com.gtnhrts.recipe.RecipeStep.Kind.CHISEL
@@ -578,7 +577,7 @@ public final class ProductionJob {
         return pauseNewDispatches;
     }
 
-    /** True when the player paused via F6 or the job auto-suspended waiting for furnace smelting (Bug #15). */
+    /** 当玩家通过 F6 手动暂停，或任务因等待熔炉烧制而自动挂起时返回 true（Bug #15）。 */
     public boolean isPausedOrSuspended() {
         return state == State.RUNNING && (userPaused || furnaceSuspended);
     }
@@ -595,13 +594,13 @@ public final class ProductionJob {
         return furnaceSuspended && furnaceReadyNotified;
     }
 
-    /** Updates furnace background-suspend flags (headless-safe for state &amp; HUD verification). */
+    /** 更新熔炉后台挂起标志位（支持无头环境下安全验证状态与 HUD 显示）。 */
     public void setFurnaceSuspendedState(boolean suspended, boolean readyNotified) {
         this.furnaceSuspended = suspended;
         this.furnaceReadyNotified = suspended && readyNotified;
     }
 
-    /** Pauses active movement/GUI actions without discarding progress or in-flight furnaces (Bug #15). */
+    /** 暂停当前的走位与 GUI 交互动作，但不丢弃任务进度或正在燃烧的熔炉状态（Bug #15）。 */
     public void pauseByUser(Minecraft mc) {
         if (state != State.RUNNING) return;
         userPaused = true;
@@ -622,7 +621,7 @@ public final class ProductionJob {
         } catch (Throwable ignored) {}
     }
 
-    /** Resumes from either F6 user-pause or furnace-smelting background suspend (Bug #15). */
+    /** 从 F6 用户手动暂停或熔炉烧制后台自动挂起状态恢复运行（Bug #15）。 */
     public void resumeFromPause() {
         userPaused = false;
         furnaceSuspended = false;
@@ -648,7 +647,7 @@ public final class ProductionJob {
         return plan;
     }
 
-    /** Returns count of completed stages (for backwards compatibility with progress indicators). */
+    /** 返回已完成工序数量（用于向后兼容进度指示器显示）。 */
     public int getCurrentStageIndex() {
         return completedCount;
     }
@@ -766,7 +765,7 @@ public final class ProductionJob {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
         jobTick++;
 
-        // Continuously observe live TileEntity active state for every asynchronously running machine & Smeltery melt
+        // 持续实时观测每一台异步运行中机器与匠魂冶炼炉熔化任务的 TileEntity 激活状态
         for (ActiveMachineRun run : runningStages.values()) {
             run.updateActivity(mc);
         }
@@ -781,8 +780,8 @@ public final class ProductionJob {
                 state = State.COMPLETED;
                 return;
             }
-            // Bug #107: If a chanced stage fell short while waiting for sibling parallel stages, and all siblings are now done,
-            // trigger clean deficit replanning now so every already-crafted parallel branch is preserved!
+            // Bug #107：若概率产出工序此前因等待并行兄弟工序而欠产挂起，且如今所有兄弟工序均已完成，
+            // 立即触发干净的差额重规划，完整保留所有已合成完毕的并行分支产物！
             if (runningStages.size() == 1 && activeSmelteryMelts.isEmpty()) {
                 ActiveMachineRun only = runningStages.values().iterator().next();
                 if (only != null && only.chancedShortfall && !only.isComplete()) {
@@ -790,8 +789,8 @@ public final class ProductionJob {
                     return;
                 }
             }
-            // Bug #15: When user-paused (F6) or auto-suspended waiting on a cooking furnace, keep lightweight
-            // background monitoring alive WITHOUT moving, clicking, or locking the player's camera!
+            // Bug #15：处于用户暂停（F6）或等待熔炉烧制自动挂起期间，仅保留轻量级后台状态监控，
+            // 绝不移动玩家、点击容器或锁定玩家视角！
             if (userPaused || furnaceSuspended) {
                 monitorSuspendedFurnaces(mc);
                 return;
@@ -826,8 +825,8 @@ public final class ProductionJob {
                             if (rem > maxRemainingTicks) maxRemainingTicks = rem;
                         }
                     }
-                    // Bug #15: Auto-suspend when waiting purely on slow furnace smelting so player is free to play
-                    // and gets notified to press [F6] once smelting completes!
+                    // Bug #15：当仅剩慢速熔炉烧制需要等待时自动挂起，让玩家自由活动，
+                    // 并在烧制完成时通知玩家按 [F6] 继续！
                     if (anyFurnaceOrSmelter && anyStillWorking && !anyFluidOutputStage) {
                         furnaceWaitIdleTicks++;
                         if (FurnaceSuspendPolicy.shouldAutoSuspendForFurnace(
@@ -869,7 +868,7 @@ public final class ProductionJob {
                     idleFinishedRunningTicks = 0;
                     furnaceWaitIdleTicks = 0;
                 }
-                // All pending stages depend on currently-running machines that are still actively processing
+                // 所有待执行工序均依赖当前仍在积极加工中的运行态机器
                 return;
             }
             idleZeroRunningTicks = 0;
@@ -901,19 +900,19 @@ public final class ProductionJob {
             ActiveSmelteryMelt melt = entry.getValue();
             if (!melt.waveMelting) continue;
             TileEntity te = mc.theWorld.getTileEntity(melt.smelteryPos.x, melt.smelteryPos.y, melt.smelteryPos.z);
-            if (te == null || !com.gtnhrts.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
+            if (te == null || !com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
                 failureReason = "Smeltery @" + melt.smelteryPos + " is no longer valid during melting";
                 GtnhRtsMod.LOG.error("[ParallelJob] {}", failureReason);
                 state = State.FAILED;
                 return false;
             }
             long elapsed = jobTick - melt.waveStartTick;
-            int curFluid = com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluidAmount(te, melt.fluidName);
-            int curTotal = com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryTotalLiquid(te);
+            int curFluid = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluidAmount(te, melt.fluidName);
+            int curTotal = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryTotalLiquid(te);
             int expectedDelta = melt.currentWaveItems * melt.expectedPerItemMb;
 
             boolean fluidReached = curFluid >= melt.fluidBeforeWave + expectedDelta;
-            boolean hasUnmelted = com.gtnhrts.tinkers.TinkersRecipeBridge.hasSmelteryUnmeltedItems(te);
+            boolean hasUnmelted = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.hasSmelteryUnmeltedItems(te);
             boolean anyFluidChanged = (curFluid != melt.fluidBeforeWave)
                     || (curTotal != melt.totalLiquidBeforeWave)
                     || smelteryFluidMapChanged(te, melt.fluidsSnapshotBefore);
@@ -930,17 +929,17 @@ public final class ProductionJob {
                 continue;
             }
 
-            // Bug #87: Track per-tick liquid growth (NOT just totalLiquidBeforeWave!) plus live fuelAmount so
-            // mid-wave lava exhaustion is caught immediately even after the first ingot already melted!
+            // Bug #87：逐 tick 追踪熔融液体增量（而非仅对比 totalLiquidBeforeWave！）以及实时燃料余量 fuelAmount，
+            // 确保即便首块金属锭已熔化，波次中途岩浆耗尽也能被立即捕获！
             boolean liquidGrewSinceLastTick = curTotal > melt.lastObservedTotalLiquid;
             if (liquidGrewSinceLastTick) {
                 melt.lastObservedTotalLiquid = curTotal;
                 melt.noFuelTicks = 0;
-            } else if (hasUnmelted && (!com.gtnhrts.tinkers.TinkersRecipeBridge.isSmelteryActive(te)
-                    || com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFuelAmount(te) <= 0)) {
+            } else if (hasUnmelted && (!com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isSmelteryActive(te)
+                    || com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFuelAmount(te) <= 0)) {
                 melt.noFuelTicks++;
                 if (melt.noFuelTicks > 200) {
-                    int fuel = com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFuelAmount(te);
+                    int fuel = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFuelAmount(te);
                     failureReason = "Smeltery @" + melt.smelteryPos + " is not heating (fuel=" + fuel
                             + " mB; refill Lava in Seared Tank)";
                     GtnhRtsMod.LOG.error("[ParallelJob] {}", failureReason);
@@ -968,7 +967,7 @@ public final class ProductionJob {
 
     private static boolean smelteryFluidMapChanged(TileEntity te, Map<String, Integer> before) {
         Map<String, Integer> now = new LinkedHashMap<>();
-        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
+        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 now.merge(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT), fs.amount, Integer::sum);
             }
@@ -1001,8 +1000,8 @@ public final class ProductionJob {
                     stickyFetchStageIdx = -1;
                 }
             }
-            // Multi-chest storage sweep: immediately chain nearby readable chests/drawers (<= 14m or zero-walk virtual)
-            // holding remaining mandatory or upcoming inputs/tools/UFCs BEFORE walking across the base to machines!
+            // 多箱连扫：在横跨基地跑向机器房之前，立即串联顺路打开附近（<= 14m 或零走位虚拟存储）
+            // 存有剩余必取缺口或后续工序输入/工具/通用流体单元（UFC）的可读箱子与抽屉！
             StorageFetchAction chainedSweep = tryCreateChainedSweepFetch(mc);
             if (chainedSweep != null) {
                 currentSweepStops++;
@@ -1019,13 +1018,13 @@ public final class ProductionJob {
                 undisposableFluids.add(disp.getFluidName().toLowerCase());
                 GtnhRtsMod.LOG.info("[ParallelJob] Marking {} as non-disposable at Fluid Trash Can to avoid retry loops", disp.getFluidName());
             }
-            return; // Recycled unneeded byproduct fluid cells back into empty Universal Fluid Cells!
+            return; // 已将多余副产物流体单元排空回收为空通用流体单元（UFC）！
         }
         if (finished instanceof StorageDepositAction) {
             StorageDepositAction dep = (StorageDepositAction) finished;
             if (dep.getDepositedCount() == 0) {
-                // Bug #8: If deposit moved 0 items because EVERY inventory slot was protected (depositAttempts == 0),
-                // pause deposits immediately instead of opening every single chest in the base in a loop!
+                // Bug #8：若因背包所有槽位均受保护（depositAttempts == 0）导致本次卸货转移了 0 个物品，
+                // 立即暂停卸货流程，防止挨个循环打开基地里的所有箱子！
                 if (dep.getDepositAttempts() == 0) {
                     lastDepositZeroTick = jobTick;
                     GtnhRtsMod.LOG.info("[ParallelJob] Deposit to chest@{} had 0 depositable non-protected items -> pausing deposits",
@@ -1109,7 +1108,7 @@ public final class ProductionJob {
                     return;
                 }
             }
-            // Inline CraftStationAction or Mode.FULL singleblock finished completely
+            // 内联执行的 CraftStationAction 或 Mode.FULL 单方块机器工序已彻底完成
             markStageCompleted(idx);
         }
 
@@ -1134,11 +1133,10 @@ public final class ProductionJob {
     }
 
     /**
-     * Bug #107: Two-tier recovery when a chanced-output stage finishes all loaded batches short of target due to RNG:
-     * Tier 1 (fast local top-up): If inputs for extra retry batches already exist in inventory/storage, immediately queue
-     * them into the SAME running machine without replanning or disturbing parallel stages.
-     * Tier 2 (full deficit replan): If upstream crafting is needed, wait for any parallel sibling stages to finish first,
-     * then emit {@code CHANCED_SHORTFALL[...]} so {@link TaskManager} replans ONLY the remaining deficit.
+     * Bug #107：当概率产出工序因随机数（RNG）跑完全部已装填批次仍未凑够目标产量时的双层恢复机制：
+     * 第 1 层（快速本地补料）：若背包/仓储中已有额外重试批次所需的直接输入，立即向同一台机器补投，无需重规划或打扰并行工序。
+     * 第 2 层（完整差额重规划）：若需补做上游中间产物，先等待所有并行兄弟工序收尾，
+     * 随后发出 {@code CHANCED_SHORTFALL[...]} 交由 {@link TaskManager} 仅针对剩余缺口重新规划。
      */
     private void handleChancedShortfall(Minecraft mc, ActiveMachineRun run) {
         if (run == null || run.isComplete()) return;
@@ -1182,8 +1180,8 @@ public final class ProductionJob {
                 }
             }
         }
-        // Tier 2: Upstream intermediates needed (or local retries exceeded) -> trigger full deficit replan
-        // once any sibling parallel stages finish so their outputs are preserved in inventory!
+        // 第 2 层：需补做上游中间产物（或本地重试次数已达上限）-> 待并行兄弟工序全部完成后触发完整差额重规划，
+        // 从而确保并行分支已产出的物品完好保留在背包中！
         if (runningStages.size() <= 1 && activeSmelteryMelts.isEmpty()) {
             triggerChancedDeficitReplan(run);
         } else {
@@ -1234,7 +1232,7 @@ public final class ProductionJob {
         if (currentCollect == null) return null;
         BlockPos3 fromPos = resolveCollectTargetPos(currentCollect);
         int excludeIdx = currentCollect.stage != null ? currentCollect.stage.stageIndex : -1;
-        // 1. Another finished collectable machine nearby -> chain straight to it!
+        // 1. 附近还有另一台已加工完毕可收取的机器 -> 直接串联过去收取！
         double bestCollectDist = Double.MAX_VALUE;
         BlockPos3 bestCollectPos = null;
         for (ActiveMachineRun other : runningStages.values()) {
@@ -1251,7 +1249,7 @@ public final class ProductionJob {
         if (bestCollectPos != null && bestCollectDist <= TravelAwareDispatchPolicy.CHAIN_COLLECT_RADIUS) {
             return bestCollectPos;
         }
-        // 2. Immediate downstream consumer stage unlocked upon finishing this collect
+        // 2. 本次收取完成后立即解锁的直接下游消费工序
         if (!currentCollect.hasRemainingInputsToLoad() && currentCollect.stage != null) {
             BlockPos3 down = findImmediateDownstreamStationPos(currentCollect.stage);
             if (down != null && !WorldStation.isZeroWalkVirtualStorage(down)) {
@@ -1303,10 +1301,10 @@ public final class ProductionJob {
 
     private void executeReadyCollect(Minecraft mc, ActiveMachineRun readyToCollect) {
         ProductionPlan.PlannedStage s = readyToCollect.stage;
-        // Batch Fix #44 (Zero-Dwell Anti-Scald): Before draining/collecting a hot ingot or hot molten fluid
-        // from a finished machine when the player lacks heat protection, pre-fetch ALL non-hot inputs/tools
-        // needed by its downstream consumer stage FIRST so the hot item stays safely inside the machine
-        // until the exact moment we are ready to load the consumer!
+        // Batch Fix #44（零滞留防烫伤）：当玩家缺乏隔热防护时，在从已完工机器抽出/收取高温热锭或高温熔融流体之前，
+        // 必须预先把下游消费工序所需的全部非高温输入与工具拿齐进背包，让高温物品安全留在机器内部，
+        // 直到万事俱备、可以立刻投向下游消费机器的那一刻再取出！
+        // （紧接上一行防烫伤前置备料守卫）
         if (!readyToCollect.hasRemainingInputsToLoad()
                 && HotItemSafetyHelper.stageProducesHotItem(s)
                 && !HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)) {
@@ -1373,10 +1371,10 @@ public final class ProductionJob {
             }
         }
 
-        // Priority -2 (Anti-Hot-Ingot / Anti-Scald Protection):
-        // If player is NOT heat-protected and currently holds a hot ingot (e.g. Hot Kanthal/Titanium/Tungsten)
-        // or molten/cryogenic fluid cell (e.g. Molten Tin cell), IMMEDIATELY load it into a ready Vacuum Freezer /
-        // active top-up machine / hot-item consumer OR offload it to a safe chest!
+        // 优先级 -2（防热锭 / 防烫伤与防冻伤紧急保护）：
+        // 若玩家缺乏防护且当前背包内持有高温热锭（如热坎塔尔/热钛/热钨锭）
+        // 或熔融/深冷流体单元（如熔融锡单元），立即将其装入就绪的真空冷冻机 /
+        // 待补料运行机器 / 热锭消费机器，或紧急卸入安全箱子！
         if (!HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)) {
             List<ItemKey> carriedHots = HotItemSafetyHelper.findAllHotItemsInInventory(mc);
             if (!carriedHots.isEmpty()) {
@@ -1427,8 +1425,8 @@ public final class ProductionJob {
             }
         }
 
-        // Priority -1.5 (Open Crafting Station Immediate Continuation):
-        // Never let Priority 0 close an ALREADY-OPEN Crafting Station GUI when a ready in-hand crafting stage can use it!
+        // 优先级 -1.5（已打开工作站连续合成）：
+        // 当背包已有现成原料的合成工序可直接复用当前已打开的工作站 GUI 时，绝不让优先级 0 强行关窗打断！
         if (!pauseNewDispatches && openCraftingStationPos != null) {
             if (HeadlessContainerHelper.getOpenServerContainer(mc) == null) {
                 openCraftingStationPos = null;
@@ -1441,8 +1439,8 @@ public final class ProductionJob {
             }
         }
 
-        // Priority -1: If UFC bootstrap is done AND empty Universal Fluid Cells are scarce (< 16) and a Fluid Trash Can exists,
-        // recycle >=4 filled cells holding unneeded byproduct fluids (0 remaining plan demand, e.g. Hydrogen) back into empty UFCs!
+        // 优先级 -1：若 UFC 启动制作已完成，但空通用流体单元紧缺（< 16）且基地内存在流体垃圾桶，
+        // 将 >=4 个装着无用副产物流体（剩余规划需求为 0，如氢气）的满单元排空回收为空 UFC！
         boolean ufcBootstrapDone = plan.fluidCellBootstrapStageIndex < 0
                 || completedStages[plan.fluidCellBootstrapStageIndex];
         if (!pauseNewDispatches && ufcBootstrapDone && countTotalEmptyUniversalCells(mc) < 16) {
@@ -1456,9 +1454,9 @@ public final class ProductionJob {
             }
         }
 
-        // Priority -0.5 (Nearby Zero-Wait Machine Collect Chaining):
-        // Chain finished zero-wait machine collections (<= 5.5m always, or <= 10.0m when not mid-sticky-fetch)
-        // before walking across the base!
+        // 优先级 -0.5（邻近零等待机器串联收取）：
+        // 在横跨基地远距离跑路前，优先顺路收取附近已完工的零等待机器（<= 5.5m 始终触发，非粘性取物期间 <= 10.0m 触发）
+        // 避免舍近求远！
         ActiveMachineRun readyToCollect = pickBestReadyCollect(mc, feet);
         double readyCollectDist = computeCollectDistanceBlocks(readyToCollect, feet);
         boolean readyCollectNow = readyToCollect != null && readyToCollect.isReadyToCollectNow(mc, jobTick);
@@ -1473,9 +1471,9 @@ public final class ProductionJob {
             }
         }
 
-        // Priority -0.25 (Sticky Multi-Chest Fetch Stage):
-        // Keep servicing stickyFetchStageIdx while gathering its mandatory deficits so piggybacked items from Chest 1
-        // never let another stage 35m away hijack the player before Chest 2 is opened!
+        // 优先级 -0.25（粘性多箱连续取物工序）：
+        // 在凑齐 stickyFetchStageIdx 的必取缺口期间持续锁定服务该工序，防止从 1 号箱顺带预取的物料
+        // 意外解锁了 35m 外的其他工序，导致玩家还没开 2 号箱就被半路截胡拉走！
         if (!pauseNewDispatches && stickyFetchStageIdx >= 0 && runningStages.size() < MAX_CONCURRENT_MACHINES) {
             ProductionPlan.PlannedStage stickyStage = plan.stages.get(stickyFetchStageIdx);
             WorldStation stickyFree = stickyStage.station != null ? findFreeCompatibleStation(stickyStage, feet) : null;
@@ -1489,9 +1487,9 @@ public final class ProductionJob {
             stickyFetchStageIdx = -1;
         }
 
-        // Priority 0: ALWAYS kick off slow critical-path machines (e.g. Electrolyzer Oxygen, EBF, LCR, Autoclave),
-        // UFC bootstrap, fluid-recycling consumers, and solid machines from tick 0 — UNLESS a zero-wait finished
-        // machine is much closer (collectDist * 2.0 < pendingStageDist), in which case collect it on the way!
+        // 优先级 0：从第 0 tick 起优先启动慢速关键路径机器（如电解机产氧、工业高炉 EBF、LCR、高压釜）、
+        // UFC 初始制作、可回收空单元的流体消费工序及固体机器——除非有一台零等待的已完工机器
+        // 距离近得多（collectDist * 2.0 < pendingStageDist），此时顺路先收再走！
         if (!pauseNewDispatches && runningStages.size() < MAX_CONCURRENT_MACHINES && freeSlots > 4) {
             int totalEmptyUfc = countTotalEmptyUniversalCells(mc);
             ProductionPlan.PlannedStage readyMachine = pickBestReadyPendingStage(mc, feet, true);
@@ -1523,13 +1521,13 @@ public final class ProductionJob {
             }
         }
 
-        // Priority 1: Collect from any running machine that has completely finished (or needs top-up), freeing the machine & unlocking downstream stages!
+        // 优先级 1：收取任何已彻底完工（或急需补料）的运行中机器，腾出机器槽位并解锁下游工序！
         if (readyToCollect != null) {
             executeReadyCollect(mc, readyToCollect);
             return;
         }
 
-        // Priority 1b: If an async multi-wave Smeltery melt finished its current wave and needs another wave loaded, load it now!
+        // 优先级 1b：若异步多波次匠魂冶炼炉已完成当前波次熔化且仍需装填下一波原料，立即前往补投！
         if (!pauseNewDispatches && !activeSmelteryMelts.isEmpty()) {
             for (ActiveSmelteryMelt melt : activeSmelteryMelts.values()) {
                 if (!melt.waveMelting && melt.itemsLoadedTotal < melt.stage.batches) {
@@ -1539,7 +1537,7 @@ public final class ProductionJob {
             }
         }
 
-        // Priority 2: Dispatch ANY remaining ready pending stage (Crafting Station, extra machines, etc.) — never sit idle while work exists!
+        // 优先级 2：派发任何剩余已就绪的待办工序（工作站手搓、额外机器等）——只要有活可干绝不原地发呆！
         if (!pauseNewDispatches && runningStages.size() < MAX_CONCURRENT_MACHINES) {
             ProductionPlan.PlannedStage readyToStart = pickBestReadyPendingStage(mc, feet, false);
             if (readyToStart != null) {
@@ -1548,7 +1546,7 @@ public final class ProductionJob {
             }
         }
 
-        // Priority 3: All pending stages depend on currently-running machines/Smeltery melts -> highlight nearest active target
+        // 优先级 3：所有待办工序均依赖正在运行中的机器/冶炼炉熔化任务 -> 高亮指示距离最近的运行中目标
         BlockPos3 nearestPos = null;
         double bestDist = Double.MAX_VALUE;
         for (ActiveMachineRun r : runningStages.values()) {
@@ -1571,8 +1569,8 @@ public final class ProductionJob {
     }
 
     private void launchParallelSmelteryMelts(Minecraft mc, ProductionPlan.PlannedStage primary, BlockPos3 smelteryPos) {
-        // Gather ALL ready non-reacting (or co-alloying) TIC_SMELTERY_MELT stages for this same Smeltery so safe
-        // metals load in ONE visit while reactive pure metals (e.g. Copper + Tin, Cobalt + Ardite) NEVER cross-react!
+        // 汇总指向同一座匠魂冶炼炉的所有就绪且互不反应（或本就用于共熔合金）的 TIC_SMELTERY_MELT 工序，
+        // 以便跑一趟就装入所有安全金属，同时严防易反应纯金属（如 铜+锡、钴+阿迪特）串味误合成！
         Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
         Map<ItemKey, Integer> playerInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
         List<ProductionPlan.PlannedStage> batchStages = new ArrayList<>();
@@ -1582,7 +1580,7 @@ public final class ProductionJob {
         Set<String> claimedFluids = new HashSet<>();
 
         TileEntity smTe = mc.theWorld != null ? mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z) : null;
-        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(smTe)) {
+        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(smTe)) {
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 allSmelteryFluids.add(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT));
             }
@@ -1597,7 +1595,7 @@ public final class ProductionJob {
             }
         }
 
-        // Include primary first
+        // 首先加入主熔化工序
         ActiveSmelteryMelt existingPrimary = activeSmelteryMelts.get(primary.stageIndex);
         if (existingPrimary == null || !existingPrimary.waveMelting) {
             batchStages.add(primary);
@@ -1612,7 +1610,7 @@ public final class ProductionJob {
             }
         }
 
-        // Add any other ready melt stages targeting the same Smeltery ONLY if they will not react into an unwanted alloy!
+        // 仅当指向同一冶炼炉的其他就绪熔化工序不会发生意外合金反应时，才将其合并进同波次！
         for (int i = 0; i < plan.stages.size(); i++) {
             if (i == primary.stageIndex || completedStages[i] || runningStages.containsKey(i)) continue;
             ActiveSmelteryMelt existing = activeSmelteryMelts.get(i);
@@ -1637,7 +1635,7 @@ public final class ProductionJob {
             batchAllowedAlloys.add(candAllowed);
         }
 
-        // Fetch combined missing solid items for ALL parallel melt stages in ONE chest trip!
+        // 跑一趟箱子一次性取齐所有并行熔化工序缺失的固体金属原料！
         Map<ItemKey, Integer> combinedNeed = new LinkedHashMap<>();
         for (ProductionPlan.PlannedStage s : batchStages) {
             ActiveSmelteryMelt ex = activeSmelteryMelts.get(s.stageIndex);
@@ -1740,8 +1738,8 @@ public final class ProductionJob {
                     continue;
                 }
                 ProductionPlan.PlannedStage s = plan.stages.get(i);
-                // Pure 2x2 inventory crafts don't run on an external machine timer, so leaving a fast machine
-                // and reopening its GUI later saves 0 parallel machine time!
+                // 纯 2x2 随身合成不依赖外部机器读秒，因此离开一台高速机器
+                // 稍后再回来重开其 GUI 并不能节省任何并行机器时间！
                 if (s.station == null && s.recipe.isCraftingRecipe()) continue;
                 if (!areDependenciesComplete(s) || isAnyToolLocked(s.requiredTools)) continue;
                 if (!hasInputsPhysicallyAvailable(totalAvail, s)) continue;
@@ -1762,7 +1760,7 @@ public final class ProductionJob {
             launchParallelSmelteryMelts(mc, readyToStart, readyToStart.station.pos);
             return;
         }
-        // Dynamically rebind non-machine stages (CRAFTING_STATION, CAULDRON, WATER_SOURCE, TIC_*) to nearest active station!
+        // 将非机器工序（CRAFTING_STATION、CAULDRON、WATER_SOURCE、TIC_*）动态重绑定至离玩家最近的可用站点！
         if (!readyToStart.recipe.isMachineRecipe()) {
             WorldStation liveStation = findFreeCompatibleStation(readyToStart, feet);
             if (readyToStart.station != null && liveStation == null) {
@@ -1792,7 +1790,7 @@ public final class ProductionJob {
         BlockPos3 postStageHint = resolvePostStageTargetHint(mc, readyToStart);
 
         if (readyToStart.recipe.isTinkersRecipe()) {
-            // Bug #9: Never walk to & open Part Builder / Stencil Table if a required material is still missing!
+            // Bug #9：只要仍有必需材料缺失，绝不白跑去打开部件加工台（Part Builder）或模具桌（Stencil Table）！
             Map<ItemKey, Integer> liveInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
             for (Map.Entry<ItemKey, Integer> req : readyToStart.consumedInputs.entrySet()) {
                 if (req.getKey() == null || req.getValue() <= 0 || req.getKey().isSmelteryFluid()) continue;
@@ -1892,8 +1890,8 @@ public final class ProductionJob {
         if (postMachineHint == null) {
             postMachineHint = postStageHint;
         }
-        // Mode 1 (Single-Machine Explicit I/O Proxy): if assigned machine has an explicit proxy line bound,
-        // ALWAYS route through its INPUT_PORT / OUTPUT_PORT + client-side VirtualMachineShadow!
+        // 模式 1（单机显式 I/O 代理产线）：若分配的机器绑定了显式代理产线，
+        // 始终通过其 INPUT_PORT / OUTPUT_PORT 配合客户端 VirtualMachineShadow 进行路由！
         com.gtnhrts.lines.ProductionLine singleProxy = assigned != null
                 ? com.gtnhrts.lines.ProductionLineStore.get().findSingleMachineProxy(assigned.pos)
                 : null;
@@ -2002,8 +2000,8 @@ public final class ProductionJob {
             WorldStation free = s.station != null ? findFreeCompatibleStation(s, feet) : null;
             if (s.station != null && free == null) continue;
             if (!hasInputsPhysicallyAvailable(totalAvail, s)) continue;
-            // Batch Fix #44: When unprotected, NEVER hand off a carried hot item to a consumer that STILL needs
-            // to detour to storage/AE2 for non-hot inputs or tools — offload the hot item safely first!
+            // Batch Fix #44：无隔热防护时，绝不将随身高温物品直接交给仍需绕路去仓储/AE2 补拿普通输入或工具的消费工序——
+            // 必须先把高温物品安全卸入缓冲容器！
             if (!heatProtected && !hasAllNonHotInputsInInventory(playerInv, s)) {
                 continue;
             }
@@ -2033,9 +2031,9 @@ public final class ProductionJob {
     }
 
     /**
-     * Batch Fix #44: Before collecting a hot output from {@code hotProducer}, check if its immediate downstream
-     * consumer stage still needs any non-hot inputs/tools from storage. If so, fetch (or make space for) those
-     * non-hot inputs FIRST so the hot item stays inside the producer machine until craft-time!
+     * Batch Fix #44：在从 {@code hotProducer} 收取高温产物之前，先检查其直接下游消费工序是否仍需从仓储
+     * 提取任何非高温输入或工具。若是，则优先提取这些非高温物料（或为其腾出背包空间），
+     * 让高温物品留在产出机器内部直到真正上机合成的那一刻！
      */
     private IExecutionStep createDownstreamNonHotPrepStep(Minecraft mc, ActiveMachineRun hotProducer) {
         if (hotProducer == null || hotProducer.stage == null) return null;
@@ -2057,7 +2055,7 @@ public final class ProductionJob {
                 }
             }
             if (!consumesHot) continue;
-            // Only prep when all OTHER dependencies (other than hotProducer) are already complete
+            // 仅当除 hotProducer 以外的所有其他前置依赖均已完成时才提前备料
             boolean otherDepsDone = true;
             for (int dep : consumer.dependsOn) {
                 if (dep != prodIdx && dep >= 0 && dep < completedStages.length && !completedStages[dep]) {
@@ -2131,7 +2129,7 @@ public final class ProductionJob {
             }
         }
         if (bestChest == null) return null;
-        // Protect every non-hot item in inventory so StorageDepositAction ONLY deposits the hot ingots!
+        // 保护背包中每一件非高温物品，确保 StorageDepositAction 只把高温热锭卸进箱子！
         Set<ItemKey> keepAllNonHot = new HashSet<>();
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st != null && st.stackSize > 0 && !HotItemSafetyHelper.isHotItem(st)) {
@@ -2144,7 +2142,7 @@ public final class ProductionJob {
 
     private void monitorSuspendedFurnaces(Minecraft mc) {
         if (!furnaceSuspended || furnaceReadyNotified || runningStages.isEmpty()) return;
-        // Poll every 10 ticks (0.5s) to detect when cooking furnaces finish without locking player input
+        // 每 10 tick（0.5 秒）轮询一次燃烧中的熔炉是否完成，全程不锁定玩家输入控制
         if ((jobTick % 10L) != 0L) return;
         boolean anyStillWorking = false;
         for (ActiveMachineRun r : runningStages.values()) {
@@ -2184,7 +2182,7 @@ public final class ProductionJob {
             if (deficit <= 0) continue;
             int unit = e.getKey().isFluid() ? 1000 : 1;
             int items = (deficit + unit - 1) / unit;
-            // Bug #8: Use REAL maxStackSize (e.g. 1 for water clay buckets, 16 for empty buckets, 64 for blocks)!
+            // Bug #8：必须使用物品真实的 maxStackSize（如装水陶桶为 1、空桶为 16、普通方块为 64）！
             int maxStack = e.getKey().isFluid() ? 64 : Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(e.getKey()));
             slots += Math.max(1, (items + maxStack - 1) / maxStack);
         }
@@ -2224,8 +2222,8 @@ public final class ProductionJob {
     }
 
     /**
-     * Pure-Java inventory projection after {@code current} finishes: deducts {@code current.consumedInputs}
-     * BEFORE crediting {@code current}'s produced outputs so shared ingredients are never double-counted!
+     * 纯 Java 推演 {@code current} 工序完成后的预期背包库存：必须先扣除 {@code current.consumedInputs}，
+     * 再计入 {@code current} 产出的成品，严防共用原料被重复计数！
      */
     public static Map<ItemKey, Integer> computeProjectedInventoryAfterStage(
             Map<ItemKey, Integer> currentInv,
@@ -2240,7 +2238,7 @@ public final class ProductionJob {
         }
         if (current == null) return projected;
 
-        // 1. Subtract consumedInputs of current stage FIRST!
+        // 1. 首先扣除当前工序消耗的输入原料 consumedInputs！
         for (Map.Entry<ItemKey, Integer> consumed : current.consumedInputs.entrySet()) {
             ItemKey reqKey = consumed.getKey();
             int remToDeduct = consumed.getValue() != null ? consumed.getValue() : 0;
@@ -2257,7 +2255,7 @@ public final class ProductionJob {
             }
         }
 
-        // 2. Credit primary & extra non-fluid outputs gained upon completing current stage
+        // 2. 再计入当前工序完成后获得的主产物与额外非流体副产物
         if (current.recipe.primaryOutput != null
                 && !current.recipe.primaryOutput.isFluid()
                 && !current.recipe.primaryOutput.isSmelteryFluid()
@@ -2275,8 +2273,8 @@ public final class ProductionJob {
     }
 
     /**
-     * Pure-Java check whether keeping {@code current.station} open allows at least one subsequent
-     * crafting stage in {@code plan} to run immediately from the post-{@code current} player inventory.
+     * 纯 Java 检查：保持 {@code current.station} 窗口不关，是否能让 {@code plan} 中的至少一道后续合成工序
+     * 直接利用 {@code current} 完成后的玩家背包库存立即执行。
      */
     public static boolean canChainNextCraftOnOpenStation(ProductionPlan plan,
                                                          boolean[] completedStages,
@@ -2344,8 +2342,8 @@ public final class ProductionJob {
         for (ActiveMachineRun run : runningStages.values()) {
             if (run.chancedShortfall) continue;
             if (!run.isReadyForVisit(mc, jobTick)) continue;
-            // Anti-scald gate: if this run produces a hot ingot and player lacks heat protection,
-            // only collect when a downstream Vacuum Freezer OR non-drawer chest is free to receive it immediately!
+            // 防烫伤门控：若该运行实例产出高温热锭且玩家缺乏隔热防护，
+            // 仅当下游真空冷冻机或非抽屉普通箱子处于空闲可立即接收状态时才允许前往收取！
             if (HotItemSafetyHelper.stageProducesHotItem(run.stage)
                     && !HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)
                     && !hasImmediateHotDestination(mc, feet, run.stage.recipe.primaryOutput)) {
@@ -2353,8 +2351,8 @@ public final class ProductionJob {
             }
             boolean needsTopUp = run.hasRemainingInputsToLoad();
             boolean producesFluid = run.stage.recipe.producesFluid();
-            // Don't visit to drain fluid outputs if we have zero empty Universal Fluid Cells right now
-            // (still allow top-up visits that pour fluid inputs and FREE cells!)
+            // 若当前手上与仓储中一个空通用流体单元（UFC）都没有，暂不前往抽取流体产物
+            // （但仍允许前往执行倾倒流体输入并释放空单元的补料访问！）
             if (producesFluid && !needsTopUp && (totalEmptyUfc <= 0 || (ufcPending && totalEmptyUfc < 2))) {
                 continue;
             }
@@ -2363,14 +2361,14 @@ public final class ProductionJob {
             if (!Double.isFinite(dist)) dist = 0.0;
             boolean isBoot = isBootstrapStage(run.stage);
 
-            // Banker's Algorithm for Universal Fluid Cells:
-            // 1. UFC bootstrap stages (-1000)
-            // 2. Top-up visits that load remaining inputs/fluids (-500)
-            // 3. Solid-output stages (0 UFCs needed, immediately frees machine!) (-400)
-            // 4. Partially-drained fluid stages that can COMPLETE within totalEmptyUfc (-350)
-            // 5. Complete-able fluid stages that unblock a ready downstream consumer or busy station (-300)
-            // 6. Other complete-able fluid stages (smallest cell requirement first!) (-150 + cells*5)
-            // 7. Fluid stages needing MORE cells than totalEmptyUfc (+600 + cells*10 -> LAST resort so we never starve smaller/unblocking stages!)
+            // 通用流体单元（UFC）银行家算法优先级评分：
+            // 1. UFC 初始制作启动工序（-1000）
+            // 2. 倾倒剩余输入/流体并释放空单元的补料访问（-500）
+            // 3. 固体产出工序（无需消耗 UFC，且能立即腾出机器！）（-400）
+            // 4. 已部分排液、且可在当前 totalEmptyUfc 数量内彻底排完收尾的流体工序（-350）
+            // 5. 可一次性排完、且完成后能立即解锁就绪下游消费工序或释放紧缺站点的流体工序（-300）
+            // 6. 其他可一次性排完的流体工序（所需空单元越少越优先！）（-150 + cells*5）
+            // 7. 所需空单元超过 totalEmptyUfc 的大流体工序（+600 + cells*10 -> 作为最后兜底，绝不饿死小批量或能回笼空单元的工序！）
             double score;
             if (isBoot) {
                 score = -1000.0;
@@ -2416,14 +2414,14 @@ public final class ProductionJob {
     }
 
     /**
-     * Banker's helper: returns true if completing {@code stageIdx} (and freeing {@code freedStation})
-     * immediately unblocks a downstream stage (especially a fluid consumer that will recycle empty UFCs!).
+     * 银行家算法辅助判断：完成 {@code stageIdx}（并释放 {@code freedStation}）后，
+     * 是否能立即解锁某道下游工序（尤其是消费流体后可回笼空 UFC 的下游工序！）。
      */
     private boolean wouldCompletionUnblockReadyConsumer(int stageIdx, WorldStation freedStation) {
         for (int i = 0; i < plan.stages.size(); i++) {
             if (completedStages[i] || runningStages.containsKey(i)) continue;
             ProductionPlan.PlannedStage s = plan.stages.get(i);
-            // Case 1: direct dependent whose OTHER dependencies are already complete
+            // 情形 1：其余前置依赖均已完成的直接下游依赖工序
             if (s.dependsOn.contains(stageIdx)) {
                 boolean allOthersDone = true;
                 for (int dep : s.dependsOn) {
@@ -2436,7 +2434,7 @@ public final class ProductionJob {
                     return true;
                 }
             }
-            // Case 2: a fluid-consuming stage whose deps are ALL done and is waiting for freedStation (e.g. busy LCR / Distillery!)
+            // 情形 2：所有前置依赖均已完成、正排队等待 freedStation 空出的流体消费工序（如忙碌的 LCR / 蒸馏室！）
             if (freedStation != null && stageConsumesFluid(s) && areDependenciesComplete(s)
                     && freedStation.supportsMachine(s.recipe.machineId, s.recipe.minTier, s.recipe.requiredHeat, s.recipe.requiresCleanroom)) {
                 return true;
@@ -2478,8 +2476,8 @@ public final class ProductionJob {
         boolean lowOnEmptyCells = totalEmptyUfc < 24;
         boolean veryLowOnEmptyCells = totalEmptyUfc < 16;
 
-        // Bug #58: Refresh live Steam/EU power budget and sum currently-running machine power draw so
-        // concurrent dispatches NEVER overdraw active Boilers or Generators and cause starvation restarts!
+        // Bug #58：刷新实时蒸汽 / EU 电力预算并累加当前运行中机器的总功耗，
+        // 确保并发派发绝不会透支锅炉或发电机功率而引发断电跳车重启！
         com.gtnhrts.world.GtMachineInspector.PowerBudget powerBudget = StationRegistry.get().getLastPowerBudget();
         if (!runningStages.isEmpty() && mc.theWorld != null) {
             powerBudget = com.gtnhrts.world.GtMachineInspector.inspectPowerBudget(
@@ -2524,12 +2522,12 @@ public final class ProductionJob {
             }
             if (s.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT && s.station != null) {
                 TileEntity smTe = mc.theWorld.getTileEntity(s.station.pos.x, s.station.pos.y, s.station.pos.z);
-                int cap = com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryBlockCapacity(smTe);
+                int cap = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryBlockCapacity(smTe);
                 if (countCurrentlyMeltingItemsOn(s.station.pos) >= cap) continue;
                 String sFluid = s.recipe.primaryOutput.getSmelteryFluidName();
                 String sAllowed = SmelteryMeltGuardPolicy.resolveAllowedAlloyForMelt(plan, completedStages, s);
                 Set<String> curSmelteryFluids = new HashSet<>();
-                for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(smTe)) {
+                for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(smTe)) {
                     if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                         curSmelteryFluids.add(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT));
                     }
@@ -2539,7 +2537,7 @@ public final class ProductionJob {
                         curSmelteryFluids.add(am.fluidName.toLowerCase(java.util.Locale.ROOT));
                     }
                 }
-                if (com.gtnhrts.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(curSmelteryFluids, sFluid, sAllowed)
+                if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.wouldFluidsReactInSmeltery(curSmelteryFluids, sFluid, sAllowed)
                         && hasOtherPendingSmelteryWorkOn(s.station.pos, s.stageIndex)) {
                     continue;
                 }
@@ -2562,7 +2560,7 @@ public final class ProductionJob {
             int cpTicks = plan.getCriticalPathTicks(s.stageIndex);
             double dist = (freeStation != null && !usesOpenCraft) ? Math.sqrt(freeStation.pos.distSq(feet)) : 0.0;
 
-            // Critical-Path-First Scoring + Sticky Multi-Chest Fetch & Open-Station Continuity:
+            // 关键路径优先评分 + 粘性多箱连续取物与已打开工作站连续复用：
             double criticalPathBonus = Math.min(1400.0, cpTicks * 0.25 + estTicks * 0.35);
             double score = (isBoot ? -1600.0 : 0.0)
                     - criticalPathBonus
@@ -2633,9 +2631,9 @@ public final class ProductionJob {
     }
 
     /**
-     * Dynamically finds ANY unoccupied compatible station in {@link StationRegistry} relative to live {@code feet}
-     * across BOTH non-machine stations ({@code CRAFTING_STATION}, {@code CAULDRON}, {@code WATER_SOURCE}, {@code TIC_*})
-     * AND parallel machine banks (EBF, LCR, Bender, Wiremill, Alloy Smelter, Macerator, etc.)!
+     * 相对于玩家实时脚下坐标 {@code feet}，在 {@link StationRegistry} 中动态查找任何空闲的兼容站点，
+     * 同时覆盖非机器站点（{@code CRAFTING_STATION}、{@code CAULDRON}、{@code WATER_SOURCE}、{@code TIC_*}）
+     * 与并行机器阵列（工业高炉 EBF、LCR、卷板机、线材轧机、合金炉、打粉机等）！
      */
     private WorldStation findFreeCompatibleStation(ProductionPlan.PlannedStage s, BlockPos3 feet) {
         if (s == null) return null;
@@ -2695,7 +2693,7 @@ public final class ProductionJob {
                 continue;
             }
             if (!cand.supportsCircuit(s.recipe.requiredCircuit)) continue;
-            // Always retire obsolete Vanilla Furnaces once powered machines exist, and retire lower tiers once >=4 top-tier peers exist!
+            // 一旦基地内已有通电/蒸汽动力机器则淘汰原版熔炉；一旦同型最高等级机器达到 >=4 台则淘汰低等级旧机器！
             if (cand.getMachineSpeedRank() < minAllowedRank) continue;
             if (cand.type == StationType.GT_SINGLEBLOCK) {
                 if (fluidIn > 1 || fluidOut > 1) continue;
@@ -2712,13 +2710,13 @@ public final class ProductionJob {
                 if (prevFluid == null || prevFluid.equalsIgnoreCase(wantTankFluid)) {
                     tankAffinity = -200.0;
                 } else {
-                    // Strongly avoid cross-contaminating a machine holding a different fluid (e.g. Hydrogen vs Chlorine)!
+                    // 强烈规避向装有不同残留流体的机器派发任务（如氢气 vs 氯气），防止流体交叉污染！
                     tankAffinity = 800.0;
                 }
             }
             double dist = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0;
             double downstreamTieBreak = downstreamPos != null ? 0.12 * Math.sqrt(cand.pos.distSq(downstreamPos)) : 0.0;
-            // Strongly prefer higher-tier/faster stations whenever free, while letting idle lower-tier powered stations assist during upgrades!
+            // 只要高等级/高速机器空闲就强烈优先选用，同时在设备升级过渡期允许空闲的低等级动力机器协同分担！
             double score = -cand.getMachineSpeedRank() * 25.0
                     + (sameType ? 0.0 : 50.0)
                     + (circuitMatch ? -20.0 : 0.0)
@@ -2777,8 +2775,8 @@ public final class ProductionJob {
     }
 
     private static boolean hasInputsPhysicallyAvailable(Map<ItemKey, Integer> totalAvail, ProductionPlan.PlannedStage s) {
-        // Tinkers' Smeltery alloys mix automatically the instant both molten metals enter the tank;
-        // once the alloy fluid is already present in the Smeltery, allow the alloy verification stage immediately!
+        // 匠魂冶炼炉内的合金会在两种熔融金属进入炉缸的瞬间自动混合生成；
+        // 一旦目标合金流体已存在于冶炼炉中，立即放行合金校验工序！
         if (s.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY
                 && countMatching(totalAvail, s.recipe.primaryOutput) >= s.expectedOutputCount) {
             return true;
@@ -2833,7 +2831,7 @@ public final class ProductionJob {
             if (isWireless) {
                 if (!snap.containsKey(s.pos)) continue;
             } else {
-                // Skip restricted / single-item / pattern-only / AE2 ME Drive containers for generic overflow offloading!
+                // 常规背包满溢卸货时，跳过受限容器 / 单物品抽屉 / 样板专用容器 / AE2 ME 驱动器！
                 TileEntity te = mc.theWorld.getTileEntity(s.pos.x, s.pos.y, s.pos.z);
                 if (com.gtnhrts.compat.UnifiedStorageBridge.isRestrictedNonDepositTile(te)) {
                     continue;
@@ -2851,8 +2849,8 @@ public final class ProductionJob {
         BlockPos3 bestChest = StationRegistry.StorageSelector.selectBestDeposit(depositCandidates, feet, neededToFree);
         if (bestChest == null) return null;
 
-        // Batch Fix #41 + Final Target Guard: Always protect plan.target + current stage inputs/tools, and protect
-        // ALL upcoming stage inputs whenever offloading junk/byproducts alone frees enough slots!
+        // Batch Fix #41 + 最终目标保护：始终保护 plan.target 与当前工序输入/工具；
+        // 且只要单靠卸载杂物/副产物就足以腾出所需槽位，就一并保护所有后续工序的输入原料！
         Set<ItemKey> immediateKeep = new HashSet<>();
         if (keepInputs != null) immediateKeep.addAll(keepInputs.keySet());
         if (stage != null) immediateKeep.addAll(stage.requiredTools);
@@ -2967,7 +2965,7 @@ public final class ProductionJob {
             }
         }
 
-        // If stage produces or consumes fluid, ensure player carries empty fluid containers (for output draining & residual tank cleaning)
+        // 若工序产出或消耗流体，确保玩家随身携带空流体容器（用于抽取流体产物及清理残留流体槽）
         boolean consumesFluid = false;
         for (ItemKey k : stage.consumedInputs.keySet()) {
             if (k.isFluid()) {
@@ -2988,8 +2986,8 @@ public final class ProductionJob {
             }
         }
 
-        // Bug #96a / User Preference: If dispatching a GT multiblock that needs maintenance, strictly prefer fetching a
-        // reusable GT Maintenance Toolbox / IC2 Toolbox first, and only fall back to Duct Tape if no toolbox is stored!
+        // Bug #96a / 用户偏好：派发需要维护检修的 GT 多方块机器时，严格优先提取可重复使用的
+        // GT 维护工具箱 / IC2 工具箱；仅当仓储中没有工具箱时才回退提取胶带（Duct Tape）！
         if (stage.station != null && stage.station.type == StationType.GT_MULTIBLOCK && mc.theWorld != null) {
             BlockPos3 maintPos = stage.station.getMaintenanceHatchPos();
             if (maintPos != null
@@ -3006,8 +3004,8 @@ public final class ProductionJob {
                     deficits.putIfAbsent(ductTape, 1);
                 }
             }
-            // Bug #122: If multiblock work is disabled (red lamp, e.g. after swapping hatches/coils) and player's
-            // Soft Mallet is packed inside the Toolbox or offloaded in storage, automatically fetch a Soft Mallet!
+            // Bug #122：若多方块机器处于停机状态（红灯，例如更换仓室/线圈后），且玩家的软锤
+            // 被收纳在工具箱内或已卸回仓储，则自动从仓储提取一把软锤（Soft Mallet）！
             if (com.gtnhrts.world.GtMachineInspector.isMultiblockWorkDisabled(mc.theWorld, stage.station.pos)
                     && com.gtnhrts.execution.actions.MultiblockProcessAction.findSoftMalletSlot(mc) < 0) {
                 ItemKey softMallet = ItemKey.of("gregtech:gt.metatool.01", 14, "Soft Mallet");
@@ -3017,7 +3015,7 @@ public final class ProductionJob {
             }
         }
 
-        // Bug #86: Cauldron Washing washes up to 64 items per water level ((stage.batches + 63) / 64)!
+        // Bug #86：炼药锅洗矿每格水位最多可清洗 64 个物品（需水量按 (stage.batches + 63) / 64 计算）！
         if (stage.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.CAULDRON_WASH
                 && stage.station != null && mc.theWorld != null) {
             int waterLvl = mc.theWorld.getBlockMetadata(stage.station.pos.x, stage.station.pos.y, stage.station.pos.z);
@@ -3040,7 +3038,7 @@ public final class ProductionJob {
             }
         }
 
-        // Vanilla Furnace fuel (Coal Coke / Coal / Blaze Rod -> Logs -> Planks with exact GTNH burn math!)
+        // 原版熔炉燃料补充（焦煤 / 煤炭 / 烈焰棒 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算！）
         if (stage.station != null && stage.station.type == StationType.VANILLA_FURNACE) {
             addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches);
         }
@@ -3144,19 +3142,18 @@ public final class ProductionJob {
     }
 
     /**
-     * Smart Single-Trip Chest Batch Pre-Fetcher:
-     * picks the chest covering the most required items for the current stage, then piggybacks raw inputs &amp; tools
-     * needed by other ready/upcoming stages stored in that SAME chest so the player sweeps everything in ONE trip
-     * while keeping at least {@value #MIN_FREE_SLOTS_AFTER_PREFETCH} free inventory slots!
+     * 智能单趟箱子批量预取器：
+     * 挑选能覆盖当前工序最多缺失物料的箱子，并在保证至少留出 {@value #MIN_FREE_SLOTS_AFTER_PREFETCH} 个空闲背包槽位的前提下，
+     * 顺带捎上同一个箱子里存放的其他就绪/后续工序所需的原料与工具，让玩家跑一趟就能一扫而空！
      */
     private StorageFetchAction buildBatchFetchFromDeficits(Minecraft mc, Map<ItemKey, Integer> inv,
                                                            Map<ItemKey, Integer> mandatoryDeficits,
                                                            int primaryStageIdx) {
         if (mandatoryDeficits.isEmpty()) return null;
 
-        // Batch Fix #44 (Zero-Dwell Anti-Scald): When the player lacks heat protection, NEVER fetch hot items or
-        // molten fluid cells in the same trip as non-hot inputs — fetch ALL non-hot inputs FIRST, and ONLY withdraw
-        // hot items on the final step immediately before loading the machine!
+        // Batch Fix #44（零滞留防烫伤）：当玩家缺乏隔热防护时，绝不在同一趟取物中混取高温物品/熔融流体单元与普通物料——
+        // 必须先把所有非高温物料全部拿齐，仅在最后一步紧挨着装机前再去提取高温物品！
+        // （紧接上一行：确保高温物品出箱后零停留直奔机器）
         boolean heatProtected = HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer);
         mandatoryDeficits = HotItemSafetyHelper.filterDeferredHotDeficits(mandatoryDeficits, heatProtected);
         boolean fetchingHotFinalStep = !heatProtected && HotItemSafetyHelper.containsAnyHotKey(mandatoryDeficits);
@@ -3164,8 +3161,8 @@ public final class ProductionJob {
         Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = StationRegistry.get().getStorageContentsSnapshot();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
 
-        // 1. Choose the nearest storage container relative to the player's LIVE feet (AE2 Wireless & Backpacks = dist 0),
-        //    including upcoming stage inputs, requiredTools, and UFCs in tie-breaking!
+        // 1. 相对于玩家实时脚下位置选择最近的存储容器（AE2 无线终端与随身背包视为距离 0），
+        //    并在平局决胜时综合考量后续工序输入、必需工具与通用流体单元（UFC）覆盖数！
         Set<ItemKey> allUpcomingKeys = collectAllUpcomingMissingKeys(mc, inv);
         BlockPos3 chosenChest = StationRegistry.get().findBestStorageForBatch(
                 mandatoryDeficits, allUpcomingKeys, feet, currentSweepVisitedChests);
@@ -3181,7 +3178,7 @@ public final class ProductionJob {
             return new StorageFetchAction(chosenChest, mandatoryDeficits, postFetchHint);
         }
 
-        // 2. Build the single-trip shopping list starting with mandatory deficits present in chosenChest
+        // 2. 以 chosenChest 中现存的当前工序刚需缺口为起点，构建单趟取物清单
         Map<ItemKey, Integer> batchList = new LinkedHashMap<>();
         int freeSlots = countFreeMainInvSlots(mc);
         int estimatedUsedSlots = 0;
@@ -3200,8 +3197,8 @@ public final class ProductionJob {
             return new StorageFetchAction(chosenChest, mandatoryDeficits, postFetchHint);
         }
 
-        // 3. Smart Multi-Item Batch Pre-Fetch from THIS SAME storage/AE2/Backpack (solids up to Math.min(256, demand)):
-        //    (Skip piggyback pre-fetch on a hot-item final withdrawal so the hot item goes straight to the Vacuum Freezer / machine!)
+        // 3. 从同一个箱子 / AE2 / 背包执行多物品智能批量预取（固体上限提升至 Math.min(256, demand)）：
+        //    （若当前是最后一步提取高温危险物品，则跳过顺带预取，确保携带高温物品直奔真空冷冻机/目标机器！）
         if (fetchingHotFinalStep) {
             return new StorageFetchAction(chosenChest, batchList, postFetchHint);
         }
@@ -3272,7 +3269,7 @@ public final class ProductionJob {
         Map<ItemKey, Integer> sameKeyFutureNeed = new LinkedHashMap<>();
         accumulateUpcomingDemandForExistingKeys(sameKeyFutureNeed, batchList.keySet(), chestStock);
 
-        // Pass A: merge extra demand for keys ALREADY being fetched (solids up to Math.min(256, actualUpcomingDemand))
+        // 阶段 A：合并已在取物清单中的物料的后续工序额外需求（固体上限 Math.min(256, actualUpcomingDemand)）
         for (Map.Entry<ItemKey, Integer> up : sameKeyFutureNeed.entrySet()) {
             ItemKey key = up.getKey();
             if (HotItemSafetyHelper.isHotKey(key)) continue;
@@ -3292,7 +3289,7 @@ public final class ProductionJob {
             }
         }
 
-        // Pass B1 + B2: piggyback other upcoming inputs, tools, and empty Universal Fluid Cells from this SAME storage
+        // 阶段 B1 + B2：顺带预取同一存储容器内的其他后续工序输入原料、工具以及空通用流体单元（UFC）
         if (extraSlotBudget > 0) {
             ItemKey ufc = ItemKeyAdapter.getUniversalFluidCellKey();
             if (countMatching(chestStock, ufc) > 0 && anyUpcomingFluidStages()) {
@@ -3331,11 +3328,10 @@ public final class ProductionJob {
     }
 
     /**
-     * Multi-Chest Chained Shopping Sweep:
-     * right after a {@link StorageFetchAction} finishes, before walking 30+ blocks to the machine room,
-     * checks if any other unvisited readable storage container within {@code 14} blocks of live {@code feet}
-     * (or zero-walk virtual storage) holds remaining mandatory deficits OR upcoming stage inputs/tools/UFCs,
-     * chaining up to {@value ShoppingSweepPolicy#MAX_SWEEP_STOPS} stops in one storage-room pass!
+     * 多箱串联扫货（Multi-Chest Chained Shopping Sweep）：
+     * 在一次 {@link StorageFetchAction} 刚结束、尚未跑出 30+ 格前往机器房之前，
+     * 检查玩家实时脚下 {@code feet} 周围 {@code 14} 格内（或零走位虚拟存储）是否还有其他未访问的可读存储容器
+     * 存有剩余刚需缺口或后续工序输入/工具/UFC，在仓储区内一趟最多串联 {@value ShoppingSweepPolicy#MAX_SWEEP_STOPS} 站！
      */
     private StorageFetchAction tryCreateChainedSweepFetch(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return null;
@@ -3352,7 +3348,7 @@ public final class ProductionJob {
         Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = StationRegistry.get().getStorageContentsSnapshot();
         if (chestSnap.isEmpty()) return null;
 
-        // 1. Collect remaining mandatory deficits for stickyFetchStageIdx (or any ready pending stage)
+        // 1. 收集 stickyFetchStageIdx（或任何已就绪待办工序）剩余的刚需物料缺口
         Map<ItemKey, Integer> mandatoryDeficits = new LinkedHashMap<>();
         int refStageIdx = stickyFetchStageIdx;
         if (refStageIdx >= 0 && refStageIdx < plan.stages.size()
@@ -3374,13 +3370,13 @@ public final class ProductionJob {
             }
         }
 
-        // 2. Collect total upcoming missing keys (inputs + tools + UFCs) across all uncompleted stages
+        // 2. 汇总所有未完成工序的后续缺失物料键总量（输入原料 + 工具 + UFC）
         Set<ItemKey> upcomingKeys = collectAllUpcomingMissingKeys(mc, inv);
         if (mandatoryDeficits.isEmpty() && upcomingKeys.isEmpty()) {
             return null;
         }
 
-        // 3. Score all unvisited readable storages within 14m (or zero-walk virtual storage), trying until a non-empty batch fits
+        // 3. 对 14m 内的所有未访问可读存储（及零走位虚拟存储）打分排序，依次尝试直至构建出非空预取批次
         Set<BlockPos3> triedInLoop = new HashSet<>(currentSweepVisitedChests);
         for (int attempt = 0; attempt < 4; attempt++) {
             List<StationRegistry.StorageSelector.FetchCandidate> candidates = new ArrayList<>();
@@ -3579,9 +3575,9 @@ public final class ProductionJob {
     }
 
     /**
-     * When empty Universal Fluid Cells drop below 16 and a Fluid Trash Can exists in the base,
-     * finds filled Universal Fluid Cells holding unneeded byproduct fluids (0 remaining demand in plan, e.g. Hydrogen),
-     * fetches them from chests if needed, and empties them into the Fluid Trash Can to recover empty UFCs!
+     * 当空通用流体单元（UFC）低于 16 个且基地内存在流体垃圾桶时，
+     * 查找装有无用副产物流体（剩余规划需求为 0，如氢气）的满 UFC，
+     * 必要时从箱子取出并倾倒进流体垃圾桶排空，从而回笼空 UFC！
      */
     private IExecutionStep createUnneededFluidRecycleStep(Minecraft mc, BlockPos3 feet) {
         List<WorldStation> trashes = StationRegistry.get().getStationsOfType(StationType.FLUID_TRASH);
@@ -3598,7 +3594,7 @@ public final class ProductionJob {
 
         Map<ItemKey, Integer> protectedMap = computeProtectedIngredients();
 
-        // 1. Check player's own inventory first for >= 4 filled UFCs holding an unneeded byproduct fluid
+        // 1. 优先检查玩家自身背包中是否已有 >= 4 个装有无用副产物流体的满 UFC
         Map<String, Integer> invUnneededCounts = new LinkedHashMap<>();
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st == null || st.stackSize <= 0 || !ItemKeyAdapter.isPartialFluidContainer(st)) continue;
@@ -3615,7 +3611,7 @@ public final class ProductionJob {
             }
         }
 
-        // 2. Otherwise check chests for >= 4 filled UFCs holding unneeded byproduct fluids (strictly nearest to live feet!)
+        // 2. 否则在箱子中查找 >= 4 个装有无用副产物流体的满 UFC（严格优先选取距玩家实时脚下最近的箱子！）
         if (countFreeMainInvSlots(mc) < 2) return null;
         BlockPos3 bestRecyclePos = null;
         ItemKey bestRecycleKey = null;
@@ -3666,8 +3662,8 @@ public final class ProductionJob {
     }
 
     /**
-     * Pure-Java headless-testable friendly diagnostic formatter for stalled stages
-     * (replaces raw {@code NO_FREE_STATION} / {@code MISS_IN} debug tokens with readable localized text).
+     * 可无头测试的纯 Java 停滞工序友好诊断信息格式化器
+     * （将底层的 {@code NO_FREE_STATION} / {@code MISS_IN} 调试标记转换为易读的本地化提示文本）。
      */
     public static String formatFriendlyStallMessage(String targetDisplayName,
                                                     String stationDisplayName,

@@ -7,11 +7,11 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Pure client-side RTSBuilding UI &amp; camera module bundled inside {@code gtnhrts}.
+ * 内置在 {@code gtnhrts} 中的纯客户端 RTSBuilding UI 与镜头模块。
  *
- * <p>Strictly {@code clientSideOnly = true}: registers ZERO blocks, ZERO items, ZERO entities,
- * ZERO server commands, and ZERO custom Forge network channels so players can join any
- * vanilla/modded GTNH 2.9.0 multiplayer server with zero server-side installation.</p>
+ * <p>严格保持 {@code clientSideOnly = true}：注册零方块、零物品、零实体、
+ * 零服务端指令以及零自定义 Forge 网络通道，使玩家无需安装任何服务端模组
+ * 即可直接加入任意原版或含模组的 GTNH 2.9.0 多人服务器。</p>
  */
 @Mod(
         modid = RtsbuildingMod.MODID,
@@ -34,7 +34,7 @@ public final class RtsbuildingMod {
         }
     }
 
-    /** Silently ignores legacy server-side rtsbuilding:* item/block IDs when upgrading existing singleplayer worlds to pure-client mode. */
+    /** 将旧单人存档升级至纯客户端模式时，静默忽略遗留的服务端 rtsbuilding:* 物品/方块 ID。 */
     @Mod.EventHandler
     public void onMissingMappings(FMLMissingMappingsEvent event) {
         for (FMLMissingMappingsEvent.MissingMapping m : event.get()) {

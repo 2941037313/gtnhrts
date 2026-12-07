@@ -1,9 +1,8 @@
 package com.rtsbuilding.rtsbuilding.client.record;
 
 /**
- * 3D bounding box result of an area mine operation.
- * Shared between the client preview and server confirmation to eliminate
- * redundant calculations.
+ * 区域挖掘操作的三维包围盒计算结果。
+ * 在客户端预览与服务端确认之间共享，以消除重复计算。
  */
 public final class AreaMineBounds {
     private final int minX;

@@ -26,8 +26,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Executes a GregTech 5u Multiblock processing stage (EBF, Large Chemical Reactor, etc.) via legit walking and hatch GUIs,
- * supporting asynchronous parallel execution ({@link Mode#LOAD_ONLY} and {@link Mode#COLLECT_OR_TOPUP}).
+ * 通过合法寻路走位与多方块仓室 GUI 执行 GT5u 多方块机器工序（工业高炉 EBF、大型化学反应釜 LCR 等），
+ * 支持异步并行执行模式（{@link Mode#LOAD_ONLY} 与 {@link Mode#COLLECT_OR_TOPUP}）。
  */
 public final class MultiblockProcessAction implements IExecutionStep {
     public enum Mode {
@@ -37,7 +37,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
     }
 
     /**
-     * Pure-Java headless-testable multiblock bus/hatch traversal ordering and Multi-Input Hatch stay-open policy.
+     * 可无头测试的纯 Java 多方块输入/输出总线与流体仓访问排序，以及多流体输入仓（Multi-Input Hatch）免关窗连倒策略。
      */
     public static final class HatchOrderPolicy {
         private HatchOrderPolicy() {}
@@ -246,7 +246,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         mode, station.displayName, stage, countPositive(run.remainingItemsToLoad), fluidLoadQueue.size());
 
                 if (mode == Mode.COLLECT_OR_TOPUP) {
-                    // Top up remaining inputs first if any are still pending and we carry them; otherwise go straight to outputs!
+                    // 若仍有待补投的剩余输入且玩家随身已携带，优先前往补料；否则直接前往输出总线/输出仓收取产物！
                     if (hasCarryableRemainingItems() && !station.inputBuses.isEmpty()) {
                         refreshOrderedInputPaths(mc);
                         inputBusIdx = 0;
@@ -263,8 +263,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Bug #96a: Before loading a multiblock, auto-repair its Maintenance Hatch using Duct Tape or Toolbox
-                // whenever maintenance problems exist! (MTEHatchMaintenance.onRightclick applies Duct Tape in 1 click!)
+                // Bug #96a：在向多方块装料前，只要检测到存在维护故障，先自动使用工具箱或胶带修复维护仓！
+                // （MTEHatchMaintenance.onRightclick 支持手持胶带单击一次瞬间修好全部故障！）
                 BlockPos3 maintPos = station.getMaintenanceHatchPos();
                 if (maintPos != null
                         && GtMachineInspector.doesMultiblockNeedMaintenance(mc.theWorld, station.pos, maintPos)
@@ -279,7 +279,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // LOAD_ONLY or FULL
+                // LOAD_ONLY（仅装填）或 FULL（全程等待）模式
                 return startEnableOrLoading(mc);
             }
 
@@ -360,8 +360,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 net.minecraft.util.Vec3 eye = com.gtnhrts.baritone.control.InputOverrideHandler.getEyePosition(mc.thePlayer);
                 com.gtnhrts.baritone.api.Rotation rot = com.gtnhrts.baritone.api.Rotation.lookAt(
                         eye.xCoord, eye.yCoord, eye.zCoord, hitVec.xCoord, hitVec.yCoord, hitVec.zCoord);
-                mc.thePlayer.rotationYaw = rot.yaw;
-                mc.thePlayer.rotationPitch = rot.pitch;
+                com.gtnhrts.baritone.BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
                 if (mc.getNetHandler() != null) {
                     mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, mc.thePlayer.onGround));
@@ -452,8 +451,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 net.minecraft.util.Vec3 eye = com.gtnhrts.baritone.control.InputOverrideHandler.getEyePosition(mc.thePlayer);
                 com.gtnhrts.baritone.api.Rotation rot = com.gtnhrts.baritone.api.Rotation.lookAt(
                         eye.xCoord, eye.yCoord, eye.zCoord, hitVec.xCoord, hitVec.yCoord, hitVec.zCoord);
-                mc.thePlayer.rotationYaw = rot.yaw;
-                mc.thePlayer.rotationPitch = rot.pitch;
+                com.gtnhrts.baritone.BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
                 if (mc.getNetHandler() != null) {
                     mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, mc.thePlayer.onGround));
@@ -524,7 +522,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot), stage.recipe.requiredCircuit);
                 }
 
-                // 1. Configure Ghost Circuit on Input Bus and wait for server-synced confirmation!
+                // 1. 在输入总线上配置虚拟编程电路，并等待服务端回包确认同步生效！
                 if (GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot)) {
                     int req = stage.recipe.requiredCircuit <= 0 ? -1 : stage.recipe.requiredCircuit;
                     int cur = GtCircuitHelper.readCurrentCircuit(open, te, slots.circuitSlot);
@@ -557,7 +555,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     }
                 }
 
-                // 1b. Clear any leftover conflicting items sitting in this Input Bus before loading our new craft!
+                // 1b. 在装入本轮新配方物料前，先清理该输入总线中残留的任何冲突旧物品！
                 if (mode != Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
                     Slot residualBus = com.gtnhrts.execution.MachineCleanupHelper.findConflictingInputSlot(
                             slots.machineInputSlots, stage.consumedInputs, stage.requiredTools, slots.circuitSlot);
@@ -569,7 +567,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     }
                 }
 
-                // 2. Insert catalysts
+                // 2. 放入非消耗催化剂 / 模具
                 for (ItemKey cat : new ArrayList<>(run.catalystsToLoad)) {
                     Slot src = findMatchingPlayerSlot(slots, cat);
                     Slot dst = findFreeSlot(slots.machineInputSlots, cat);
@@ -583,7 +581,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     }
                 }
 
-                // 3. Insert solid inputs
+                // 3. 放入固体消耗性输入原料
                 for (Map.Entry<ItemKey, Integer> entry : run.remainingItemsToLoad.entrySet()) {
                     int need = entry.getValue();
                     if (need <= 0) continue;
@@ -605,7 +603,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     }
                     Slot dst = findFreeInputBusSlot(slots.machineInputSlots, key, countOtherUnloadedBusTypes(slots.machineInputSlots, key));
                     if (dst == null) {
-                        continue; // Input Bus full for this item; still try loading other distinct inputs!
+                        continue; // 当前输入总线对该物品已装满；继续尝试装入配方所需的其他不同输入原料！
                     }
                     int space = dst.getHasStack()
                             ? (dst.getStack().getMaxStackSize() - dst.getStack().stackSize)
@@ -619,7 +617,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // If this Input Bus filled up and the multiblock has additional Input Buses, try the next bus!
+                // 若当前输入总线已塞满且该多方块机器配有多格输入总线，继续尝试下一个输入总线！
                 if ((countPositive(run.remainingItemsToLoad) > 0 || !run.catalystsToLoad.isEmpty())
                         && inputBusIdx + 1 < activeInputBuses.size()) {
                     inputBusIdx++;
@@ -673,9 +671,9 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 ItemKey fluidKey = req.getKey();
                 int needMb = req.getValue();
 
-                // Drain any conflicting residual fluid ONLY when this hatch has NO matching/empty tank left
-                // (preserves coexisting fluids inside Quadruple / Nonuple MTEHatchMultiInput hatches!)
-                // and NEVER drain a fluid that another entry in fluidLoadQueue needs!
+                // 仅当该流体输入仓内已无任何同种槽位或空闲槽位时，才排空冲突的残留流体
+                // （完整保留四重 / 九重多流体输入仓 MTEHatchMultiInput 内合法共存的其他流体！）
+                // 且严禁排空 fluidLoadQueue 中后续待注入条目正好需要的流体！
                 if (hatchCleanAttempts < 4 && drainZeroAttempts < 3
                         && FluidGuiHelper.findInputTankFor(open, fluidKey.getFluidName()) == null) {
                     boolean blockedByQueuedFluid = false;
@@ -711,7 +709,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             return Status.RUNNING;
                         }
                     } else {
-                        // Only credit pre-existing hatch fluid ONCE before we start pouring our own cells into this hatch!
+                        // 在向该输入仓倾倒我们自己的流体单元前，仅对仓内原本已有的同种流体抵扣一次需求量！
                         String creditKey = activeHatchPos + ":" + fluidKey.getFluidName().toLowerCase();
                         if (!run.loadedOnce && creditedInitialHatchFluids.add(creditKey)) {
                             int alreadyInTank = FluidGuiHelper.getFluidAmountInTank(tank, fluidKey.getFluidName());
@@ -767,8 +765,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 fluidLoadIdx++;
                 fluidHatchOverflowOffset = 0;
                 if (fluidLoadIdx < fluidLoadQueue.size()) {
-                    // Quadruple / Nonuple Multi-Input Hatch optimization: if the next fluid targets the EXACT SAME
-                    // currently-open hatch, stay right in IN_INPUT_HATCH and pour immediately without closing/reopening!
+                    // 四重 / 九重多流体输入仓优化：若下一项待注入流体指向当前正打开的同一个输入仓，
+                    // 直接留在 IN_INPUT_HATCH 状态紧接着继续倾倒，省去关窗再重开的无谓开销！
                     if (HatchOrderPolicy.shouldStayOpenForNextFluid(
                             activeHatchPos, activeInputHatches, fluidLoadIdx, fluidLoadQueue.size(), fluidHatchOverflowOffset)) {
                         hatchCleanAttempts = 0;
@@ -819,14 +817,14 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     ticksSinceProgress++;
                 }
 
-                // In COLLECT_OR_TOPUP mode, we just finished sweeping outputs (or topping up inputs) -> return immediately so player stays parallel!
+                // 在 COLLECT_OR_TOPUP 模式下，刚扫完输出（或补完输入）-> 立即返回，让玩家继续并行跑其他机器！
                 if (mode == Mode.COLLECT_OR_TOPUP) {
                     if (visitCollected > 0 || loadedAnythingThisVisit || active || sawOutputFluidWaitingForCells) {
                         run.emptyCollectVisits = 0;
                         return Status.DONE;
                     }
                     run.emptyCollectVisits++;
-                    // Bug #107: Chanced-output multiblock stage finished all loaded batches without hitting target -> clean retry/replan
+                    // Bug #107：概率产出的多方块工序跑完全部已装填批次仍未达标 -> 触发干净的本地补料或差额重规划
                     if (stage.recipe.outputChance < 10000
                             && run.sawActive
                             && !run.hasRemainingInputsToLoad()
@@ -844,7 +842,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     return Status.DONE;
                 }
 
-                // Legacy Mode.FULL wait loop
+                // 传统 Mode.FULL 原地等待循环
                 totalWaitTicks++;
                 if (pollCooldown > 0) {
                     pollCooldown--;
@@ -979,8 +977,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     boolean isTargetFluid = targetFluidName == null
                             || (curOut.getFluid() != null && curOut.getFluid().getName().equalsIgnoreCase(targetFluidName));
                     if (!isTargetFluid && !byproductUnblockPass) {
-                        // Never burn empty cells draining non-target byproduct fluids before checking all hatches for targetFluid!
-                        // Track the fullest byproduct hatch so we can unblock backpressured Distillation Towers if idle.
+                        // 在尚未检查完所有输出仓是否存有 targetFluid 之前，绝不浪费空流体单元去抽非目标副产物流体！
+                        // 同时记录装得最满的副产物输出仓，以便蒸馏塔因副产物满仓背压停机时精准排堵。
                         if (curOut.amount >= 8000 && curOut.amount > fullByproductHatchMb) {
                             fullByproductHatchIdx = outputHatchIdx;
                             fullByproductHatchMb = curOut.amount;
@@ -994,7 +992,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             int cellCap = Math.max(1, ItemKeyAdapter.getContainerCapacity(emptyCell.getStack()));
                             int remNeedMb;
                             if (byproductUnblockPass) {
-                                // Drain up to 4 buckets of full byproduct fluid to relieve Distillation Tower backpressure
+                                // 最多抽出 4 桶满仓副产物流体，解除蒸馏塔（Distillation Tower）的输出背压死锁
                                 remNeedMb = Math.min(curOut.amount, Math.max(cellCap, 4000));
                                 loadedAnythingThisVisit = true;
                             } else {
@@ -1028,7 +1026,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 }
                 updateCollectedDelta(mc);
                 if (byproductUnblockPass) {
-                    // Unblock pass only visits the single backpressured hatch once, then returns to WAIT_PROCESSING
+                    // 排堵流程仅访问那一个背压满溢的输出仓一次，随后立即返回 WAIT_PROCESSING 继续监控
                     pollCooldown = 50;
                     closeAndThen(Phase.WAIT_PROCESSING);
                     return Status.RUNNING;
@@ -1377,7 +1375,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     pendingFluidBurstClicks = 0;
                     fluidStepDelay = 3;
                 } else {
-                    // Tick-paced: send at most 1 SYNC_CLICK per tick so server syncs cursor & tank cleanly
+                    // 按 tick 节拍限流：每 tick 最多发送 1 个 SYNC_CLICK，确保服务端干净地同步鼠标光标与流体仓状态
                     FluidGuiHelper.clickFluidSlot(pendingFluidTank, false);
                     pendingFluidBurstClicks--;
                     if (pendingFluidBurstClicks <= 0 || cursor.stackSize <= 1) {
@@ -1514,12 +1512,12 @@ public final class MultiblockProcessAction implements IExecutionStep {
     }
 
     /**
-     * Finds a reusable Maintenance Toolbox ({@code ItemGTToolbox} / {@code ItemToolbox}) STRICTLY BEFORE falling back
-     * to consumable Duct Tape, honoring reusable tool maintenance first!
+     * 严格优先查找可重复使用的维护工具箱（{@code ItemGTToolbox} / {@code ItemToolbox}），
+     * 仅在未携带工具箱时才回退使用一次性消耗品胶带（Duct Tape）！
      */
     public static int findDuctTapeOrToolboxSlot(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return -1;
-        // Pass 1: Strictly prefer reusable GT Maintenance Toolbox / IC2 Toolbox (must have NBT tools stored!)
+        // 第一轮：严格优先选用可重复使用的 GT 维护工具箱 / IC2 工具箱（内部必须已装有 NBT 工具！）
         for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
@@ -1530,7 +1528,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 }
             }
         }
-        // Pass 2: Fallback to Duct Tape only if no populated Toolbox is carried
+        // 第二轮：仅当身上没有装好工具的工具箱时，才回退使用胶带（Duct Tape）
         for (int i = 0; i < mc.thePlayer.inventory.mainInventory.length; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
             if (st == null || st.getItem() == null || st.stackSize <= 0) continue;

@@ -14,14 +14,12 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Pure-client instant AE2 Wireless Terminal item pull via GTNH 2.9.0's official {@code PacketPickBlock}.
+ * 基于 GTNH 2.9.0 官方 {@code PacketPickBlock} 的纯客户端 AE2 无线终端瞬时取物动作。
  *
- * <p>Works with a linked AE2 Wireless Terminal in EITHER main inventory OR Baubles slots with ZERO GUI
- * opening and ZERO walking! Pulls up to one full stack of {@code targetKey} directly into the player's
- * hotbar. If the player's inventory is completely full (and lacks a partial matching stack), automatically
- * offloads non-essential items back into AE2 first; if AE2 unexpectedly opens {@code GuiCraftAmount}
- * (meaning stock dropped to 0 since last cache refresh), closes it immediately and fails gracefully so
- * callers fall back to chests or auto-crafting.</p>
+ * <p>兼容放在主背包或 Baubles 饰品栏中的已绑定 AE2 无线终端，全程零 GUI 弹窗、零走位！
+ * 单次最多可将一整组 {@code targetKey} 直接拉入玩家快捷栏。若玩家背包已全满（且没有可合并的同种未满组），
+ * 会先自动将非必需物品存回 AE2；若 AE2 意外弹出了 {@code GuiCraftAmount}（说明上次缓存刷新后 ME 库存已耗尽归零），
+ * 则立即将其关闭并优雅返回失败，以便上层调用无缝回退至实体箱子或自动合成。</p>
  */
 public final class Ae2PickBlockFetchAction implements IExecutionStep {
     private enum Phase {
@@ -62,7 +60,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
             return Status.FAILED;
         }
 
-        // Guard against stray AE2 GuiCraftAmount / ContainerCraftAmount (visible OR headless) if ME storage hit 0 since last sync
+        // 若上次同步后 ME 库存已归零，拦截并关闭意外弹出的 AE2 GuiCraftAmount / ContainerCraftAmount（无论前台或无头模式）
         if (isAe2CraftAmountOpen(mc)) {
             HeadlessContainerHelper.closeServerContainerSafely(mc);
             failureReason = RtsI18n.zhEn(
@@ -84,7 +82,7 @@ public final class Ae2PickBlockFetchAction implements IExecutionStep {
                     return Status.DONE;
                 }
 
-                // PacketPickBlock requires at least 1 empty inventory slot when item isn't partially stacked
+                // 当背包中没有未满的同种物品组时，PacketPickBlock 要求背包至少留有 1 个空槽位
                 if (!hasFreeSlotOrPartialSpace(mc, prototype)) {
                     Set<ItemKey> keep = new HashSet<>();
                     keep.add(targetKey);

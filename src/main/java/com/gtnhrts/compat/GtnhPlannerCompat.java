@@ -26,12 +26,11 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Soft-compatibility bridge with {@code gtnhplanner} (GTNH Planner 0.2.0-beta.3+).
+ * 与 {@code gtnhplanner}（GTNH Planner 0.2.0-beta.3+）的软兼容反射桥接层。
  *
- * <p>Reads the player's designed production lines (graphs, balanced machine counts, exact GregTech
- * tiered {@link ItemStack}s, programmed circuits, and 2D flowchart coordinates) via guarded reflection
- * without any compile-time dependency, exposing them both to RTS Builder's Ghost Projection workflow
- * and to the Auto-Crafting Production Queue.</p>
+ * <p>在零编译期依赖的前提下，通过受保护反射读取玩家设计的产线（流程图、配平后的机器数量、精确的 GregTech
+ * 各电压等级 {@link ItemStack}、编程电路编号以及 2D 流程图节点坐标），同时提供给 RTS 建造器的虚影投影工作流
+ * 与自动合成生产队列使用。</p>
  */
 public final class GtnhPlannerCompat {
     private static final long PLAN_NAMES_CACHE_TTL_MS = 2000L;
@@ -79,7 +78,7 @@ public final class GtnhPlannerCompat {
 
     private GtnhPlannerCompat() {}
 
-    /** Clears cached plan names &amp; balanced line snapshots (called on world switch or manual Refresh). */
+    /** 清除已缓存的方案名称与配平产线快照（在切换世界或手动点击刷新时调用）。 */
     public static void invalidateCache() {
         cachedPlanNames = null;
         cachedPlanNamesAtMs = 0L;
@@ -88,8 +87,8 @@ public final class GtnhPlannerCompat {
     }
 
     /**
-     * Warms reflection handles and reads the active GTNH Planner graph once on the Minecraft client thread.
-     * Never invoke off the client thread because GTNH Planner's in-memory graphs are client-thread owned.
+     * 在 Minecraft 客户端主线程上预热反射句柄并读取一次当前激活的 GTNH Planner 流程图。
+     * 切勿在非客户端线程调用，因为 GTNH Planner 内存中的流程图归客户端主线程所有。
      */
     public static int warmUpOnClientThread() {
         if (!isLoaded()) return 0;
@@ -143,7 +142,7 @@ public final class GtnhPlannerCompat {
         }
     }
 
-    /** Represents a machine entry extracted from a GTNH Planner flowchart node (or aggregated group). */
+    /** 表示从 GTNH Planner 流程图节点（或聚合分组）中提取出的单条机器记录。 */
     public static final class PlannedMachine {
         public final ItemKey itemKey;
         public final ItemStack machineStack;
@@ -176,11 +175,11 @@ public final class GtnhPlannerCompat {
         }
     }
 
-    /** Complete snapshot of one GTNH Planner production line for picking machines in RTS Builder. */
+    /** 单条 GTNH Planner 产线的完整快照，用于在 RTS 建造器中选取机器。 */
     public static final class PlannerLineSnapshot {
         public final int graphIndex;
         public final String planName;
-        /** Deduplicated machines by ItemKey (with summed requiredCount) for picking individual machines. */
+        /** 按 ItemKey 去重（并累加 requiredCount）后的机器列表，用于按单台机器拣选。 */
         public final List<PlannedMachine> aggregatedMachines;
         public final int totalMachineCount;
 
@@ -201,7 +200,7 @@ public final class GtnhPlannerCompat {
         }
     }
 
-    /** Lists the names of all open graphs/tabs currently in GTNH Planner (short-TTL cached). */
+    /** 列出当前在 GTNH Planner 中打开的所有流程图/标签页名称（带短 TTL 缓存）。 */
     public static List<String> listPlanNames() {
         if (!isLoaded()) return Collections.emptyList();
         String lang = RtsI18n.activeLanguageCode();
@@ -237,7 +236,7 @@ public final class GtnhPlannerCompat {
         }
     }
 
-    /** Returns the active plan index inside GTNH Planner, or 0 if unavailable. */
+    /** 返回 GTNH Planner 中当前激活的方案索引；若不可用则返回 0。 */
     public static int getActivePlanIndex() {
         if (!isLoaded()) return 0;
         try {
@@ -249,14 +248,14 @@ public final class GtnhPlannerCompat {
         }
     }
 
-    /** Reads the currently active GTNH Planner graph as a {@link PlannerLineSnapshot}. */
+    /** 将当前激活的 GTNH Planner 流程图读取为 {@link PlannerLineSnapshot} 快照。 */
     public static PlannerLineSnapshot readActiveProductionLine() {
         return readProductionLine(-1);
     }
 
     /**
-     * Reads a specific GTNH Planner graph ({@code graphIndex < 0} means active graph)
-     * and extracts every placeable machine, its voltage tier, exact count, circuit, and flowchart order.
+     * 读取指定的 GTNH Planner 流程图（{@code graphIndex < 0} 表示当前激活的流程图），
+     * 提取其中所有可放置机器及其电压等级、精确数量、编程电路与流程图拓扑顺序。
      */
     @SuppressWarnings("unchecked")
     public static PlannerLineSnapshot readProductionLine(int requestedIndex) {
@@ -311,7 +310,7 @@ public final class GtnhPlannerCompat {
                 rawNodes = Collections.emptyList();
             }
 
-            // Order nodeSequence deterministically by flowchart topology (left-to-right X, then top-to-bottom Y)
+            // 按流程图拓扑位置（先从左到右按 X，再从上到下按 Y）对 nodeSequence 进行确定性排序
             List<PlannedMachine> ordered = new ArrayList<>(rawNodes);
             ordered.sort(Comparator.comparingInt((PlannedMachine m) -> m.layoutX)
                     .thenComparingInt(m -> m.layoutY)
@@ -328,8 +327,8 @@ public final class GtnhPlannerCompat {
     }
 
     /**
-     * Pure aggregation helper: combines identical machines (same ItemKey) summing their required counts.
-     * Exposed as package/public static for headless JUnit 5 tests.
+     * 纯数据聚合辅助方法：合并相同类型的机器（相同 ItemKey）并累加所需数量。
+     * 暴露为包级/公开静态方法，供无头 JUnit 5 单元测试直接调用。
      */
     public static List<PlannedMachine> aggregateMachines(List<PlannedMachine> orderedNodes) {
         if (orderedNodes == null || orderedNodes.isEmpty()) return Collections.emptyList();
@@ -352,7 +351,7 @@ public final class GtnhPlannerCompat {
         return new ArrayList<>(byKey.values());
     }
 
-    /** Fast path: uses GTNH Planner's published {@code PlanSnapshot} if it already matches {@code targetGraph}. */
+    /** 快速路径：若 GTNH Planner 已发布的 {@code PlanSnapshot} 与 {@code targetGraph} 一致，则直接复用。 */
     private static List<PlannedMachine> extractFromPlanSnapshotIfMatching(Object targetGraph) {
         try {
             ensureReflectInit();
@@ -395,7 +394,7 @@ public final class GtnhPlannerCompat {
         }
     }
 
-    /** Direct fallback: runs {@code Graph.balance()} and builds {@code CardModel.of(node, balance, wired)}. */
+    /** 直接回退路径：手动运行 {@code Graph.balance()} 并构建 {@code CardModel.of(node, balance, wired)}。 */
     @SuppressWarnings("unchecked")
     private static List<PlannedMachine> extractFromGraphViaCardModel(Object graph) {
         try {
@@ -467,8 +466,8 @@ public final class GtnhPlannerCompat {
     }
 
     /**
-     * Imports target final products (unwired output ports) from the active GTNH Planner graph
-     * into {@link ProductionQueue}. Updated for GTNH Planner 0.2.0-beta.3 {@code Port} & {@code Edge} API.
+     * 将当前激活的 GTNH Planner 流程图中的目标最终产物（未连线的输出端口）导入到
+     * {@link ProductionQueue} 中。已适配 GTNH Planner 0.2.0-beta.3 的 {@code Port} 与 {@code Edge} API。
      */
     @SuppressWarnings("unchecked")
     public static int importActiveGraphToQueue() {
@@ -521,7 +520,7 @@ public final class GtnhPlannerCompat {
                     portIdx++;
                 }
             }
-            // Fallback: if all ports were wired into Drawers/cycles or targetOutputRates, import nodes with explicit targetOutputRates
+            // 回退逻辑：若所有端口均已连入抽屉/循环回路或设置了目标速率，则导入显式配置了 targetOutputRates 的节点
             if (imported == 0) {
                 for (Object node : nodes) {
                     if (node == null) continue;
@@ -608,8 +607,8 @@ public final class GtnhPlannerCompat {
     }
 
     /**
-     * Pure-Java reflection helper unwrapping a GTNH Planner {@code Node} endpoint (from {@code edge.fromNode} /
-     * {@code edge.source}) to its {@link UUID} {@code id} so {@code wiredOutputs} keys match {@code node.id}.
+     * 纯 Java 反射辅助方法：将 GTNH Planner 的 {@code Node} 端点（来自 {@code edge.fromNode} /
+     * {@code edge.source}）解包为其 {@link UUID} 类型的 {@code id}，确保 {@code wiredOutputs} 的键与 {@code node.id} 一致。
      */
     public static Object unwrapEndpointNodeId(Object rawEndpoint) {
         if (rawEndpoint == null) return null;

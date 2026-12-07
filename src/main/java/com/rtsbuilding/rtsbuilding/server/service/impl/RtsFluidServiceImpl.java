@@ -89,7 +89,7 @@ public final class RtsFluidServiceImpl implements FluidService {
     }
 
     // ────────────────────────────────────────────────────────────────
-    //  Internal helpers
+    //  内部辅助方法
     // ────────────────────────────────────────────────────────────────
 
     private boolean canAccessFluidPlacementTarget(EntityPlayerMP player, BlockPos pos) {

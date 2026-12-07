@@ -103,12 +103,12 @@ public final class RtsAggregateStorage {
         if (stack == null || com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(stack) || this.flatOrdered.isEmpty()) {
             return stack == null ? null : stack;
         }
-        if (!inUse.compareAndSet(false, true)) return stack; // Prevent concurrent/reentrant use
+        if (!inUse.compareAndSet(false, true)) return stack; // 防止并发或重入调用
         try {
             ItemStack remain = stack.copy();
             List<CachedHandlerSlot> remaining = new ArrayList<>();
 
-            // Phase 1: preferred storage (handlers that already have this item)
+            // 第一阶段：优先存入已有同种物品的存储处理器（归类存放）
             for (CachedHandlerSlot cs : this.flatOrdered) {
                 if (com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(remain)) break;
                 if (cs.cache.getCount(stack.getItem()) > 0) {
@@ -119,7 +119,7 @@ public final class RtsAggregateStorage {
                 }
             }
 
-            // Phase 2: remaining handlers in priority order
+            // 第二阶段：按优先级顺序依次尝试其余存储处理器
             for (CachedHandlerSlot cs : remaining) {
                 if (com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(remain)) break;
                 remain = insertToHandler(cs.handler, remain, simulate);
@@ -157,14 +157,14 @@ public final class RtsAggregateStorage {
             int remaining = limit;
             ItemStack out = null;
 
-            // Extract from flatOrdered reversed (ascending priority — drain low-prio first)
+            // 按 flatOrdered 逆序提取（优先级从低到高 —— 优先抽空低优先级容器）
             List<CachedHandlerSlot> reversed = new ArrayList<>(this.flatOrdered);
             Collections.reverse(reversed);
 
             for (CachedHandlerSlot cs : reversed) {
                 if (remaining <= 0) break;
-                // Skip handlers whose cache reports zero for this item —
-                // avoids O(slots) scan on 10000+ AE2 networks.
+                // 跳过缓存计数报告该物品为 0 的处理器 ——
+                // 避免在 10000+ 槽位的大型 AE2 网络上触发 O(slots) 全量扫描。
                 if (cs.cache.getCount(targetItem) <= 0L) continue;
                 ItemStack part = extractOneHandler(cs.handler, targetItem, preferred, remaining);
                 if (com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(part)) continue;
@@ -176,7 +176,7 @@ public final class RtsAggregateStorage {
                 }
                 remaining -= part.stackSize;
 
-                // Mark this handler's cache as dirty
+                // 将该存储处理器的缓存标记为脏
                 cs.cache.invalidate();
                 this.pendingChanges.add(itemId(targetItem));
             }
@@ -214,17 +214,17 @@ public final class RtsAggregateStorage {
             changes.addAll(cs.cache.update(cs.handler));
         }
 
-        // Drain insert/extract pending changes accumulated since last tick,
-        // so the set does not grow unboundedly and the UI gets notified of
-        // changes that happened between cache refresh cycles.
+        // 排空自上次 tick 以来在插入/提取操作中累积的待通知变更，
+        // 防止变更集合无限膨胀，并确保 UI 能及时收到两次缓存刷新周期之间
+        // 发生的库存变动通知。
         if (!this.pendingChanges.isEmpty()) {
             changes.addAll(drainPendingChanges());
         }
 
-        // Safety net: drain pending mount/unmount operations that may have
-        // been queued during an inUse-guarded insert/extract cycle that never
-        // completed (edge case: exception before finally block, or reentrant
-        // guard that returns early). Without this, the mutations pile up.
+        // 安全兜底：排空在受 inUse 保护的插入/提取周期内排队但未能执行完毕的
+        // 待挂载/卸载操作（极端边界情况：进入 finally 前抛出异常，或重入守卫
+        // 提前返回）。若无此兜底清理，待处理变更会持续堆积。
+        // （此处统一排空以保证挂载表最终一致。）
         applyPendingMutations();
 
         return changes;

@@ -6,6 +6,7 @@ import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.pathing.AStarPathFinder;
 import com.gtnhrts.baritone.pathing.ActionCosts;
 import com.gtnhrts.baritone.pathing.IWorldView;
+import com.gtnhrts.baritone.pathing.MoveType;
 import com.gtnhrts.baritone.pathing.PathResult;
 import org.junit.jupiter.api.Test;
 
@@ -16,8 +17,8 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Headless JUnit 5 tests verifying the Baritone 1.7.10 A* pathfinder across flat floors,
- * walls, stairs, safe drops, lava hazards, diagonal corner blocks, ladders, and station adjacency.
+ * 验证 Baritone 1.7.10 A* 寻路器在平地、高墙绕行、台阶攀爬、安全跳落、
+ * 岩浆避险、对角线墙角防卡穿、梯子攀爬以及工作站邻接交互场景下的无头 JUnit 5 单元测试。
  */
 class AStarPathFinderTest {
     private enum Cell {
@@ -131,6 +132,65 @@ class AStarPathFinderTest {
     }
 
     @Test
+    void tunnelsThroughSolidRockAndClimbsToTheFaceWithNoPlacing() {
+        BlockPos3 start = new BlockPos3(0,40,0);
+        BlockPos3 face = new BlockPos3(6,43,0);
+        MockWorld rock = new MockWorld(50) {
+            @Override public boolean isLoaded(int x, int z) { return x >= 0 && x <= 6 && z == 0; }
+            @Override public boolean allowBreak() { return true; }
+            @Override public double getBreakCostTicks(int x, int y, int z) {
+                return isLoaded(x,z) && y >= start.y && y <= face.y+1 ? 8 : ActionCosts.COST_INF;
+            }
+        };
+        rock.set(0,40,0,Cell.AIR);
+        rock.set(0,41,0,Cell.AIR);
+        PathResult path = new AStarPathFinder(start, Goals.block(face), rock).calculate(1000,2000).get();
+        assertTrue(path.reachedGoal);
+        assertTrue(path.moves.contains(MoveType.ASCEND_EAST));
+        assertTrue(path.moves.contains(MoveType.TRAVERSE_EAST));
+        assertTrue(path.positions.stream().allMatch(pos -> pos.y >= start.y && pos.z == 0));
+    }
+
+    @Test
+    void traverseFromSidePricesEveryGravelBlockAndRespectsProtectedBlocks() {
+        MockWorld gravel = new MockWorld(40) {
+            @Override public boolean allowBreak() { return true; }
+            @Override public boolean isFallingBlock(int x, int y, int z) {
+                return x == 1 && z == 0 && y >= 42 && get(x, y, z) == Cell.SOLID;
+            }
+            @Override public double getBreakCostTicks(int x, int y, int z) {
+                return y == 44 ? ActionCosts.COST_INF : 7;
+            }
+        };
+        gravel.fill(1, 41, 0, 1, 43, 0, Cell.SOLID);
+        MoveType.MoveResult step = new MoveType.MoveResult();
+        MoveType.TRAVERSE_EAST.evaluate(gravel, 0, 41, 0, step);
+        assertEquals(ActionCosts.SPRINT_ONE_BLOCK_COST + 3 * 7, step.cost, 0.001);
+        gravel.set(1, 44, 0, Cell.SOLID);
+        MoveType.TRAVERSE_EAST.evaluate(gravel, 0, 41, 0, step);
+        assertEquals(ActionCosts.COST_INF, step.cost);
+    }
+
+    @Test
+    void routeToLowerMiningFaceDoesNotClimbTheShaft() {
+        MockWorld world = new MockWorld(40);
+        world.fill(0, 41, -1, 4, 46, 1, Cell.SOLID);
+        world.set(2, 47, 0, Cell.SOLID);
+        for (int x = 5; x <= 9; x++) world.fill(x, 41, -1, x, 50 - x, 1, Cell.SOLID);
+        com.gtnhrts.oresim.miner.BaritoneOreMiner.GoalMineOre face =
+                new com.gtnhrts.oresim.miner.BaritoneOreMiner.GoalMineOre(11, 41, 0, true,
+                        java.util.Collections.emptySet(), true);
+        assertFalse(face.allowsStep(47, 48));
+        assertTrue(face.allowsStep(41, 42));
+        PathResult path = new AStarPathFinder(new BlockPos3(0, 47, 0), face, world)
+                .calculate(1000, 3000).get();
+        assertTrue(path.reachedGoal);
+        for (int i = 1; i < path.length(); i++) {
+            assertTrue(face.allowsStep(path.positions.get(i - 1).y, path.positions.get(i).y));
+        }
+    }
+
+    @Test
     void findsFlatPathAcrossOpenFloor() {
         MockWorld world = new MockWorld(63);
         BlockPos3 start = new BlockPos3(0, 64, 0);
@@ -145,9 +205,45 @@ class AStarPathFinderTest {
     }
 
     @Test
+    void replansAroundBlockedApproachButKeepsReverseAndSoleRoute() {
+        MockWorld world = new MockWorld(63);
+        BlockPos3 from = new BlockPos3(0, 64, 0);
+        BlockPos3 to = from.offset(1, 0, 0);
+        PathRecovery recovery = new PathRecovery();
+        recovery.rememberBlockedStep(from, to, 1);
+        Map<Long, Map<Long, Double>> costs = recovery.snapshot(2);
+
+        PathResult detour = new AStarPathFinder(from, Goals.block(to), world).calculate(1000, 2000, costs).get();
+        assertTrue(detour.reachedGoal);
+        assertNotEquals(to, detour.positions.get(1));
+        PathResult reverse = new AStarPathFinder(to, Goals.block(from), world).calculate(1000, 2000, costs).get();
+        assertEquals(2, reverse.length());
+
+        world.fill(-1, 64, -1, 2, 66, 1, Cell.SOLID);
+        world.fill(0, 64, 0, 1, 65, 0, Cell.AIR);
+        PathResult onlyRoute = new AStarPathFinder(from, Goals.block(to), world).calculate(1000, 2000, costs).get();
+        assertEquals(to, onlyRoute.positions.get(1));
+        assertTrue(recovery.snapshot(241).isEmpty());
+    }
+
+    @Test
+    void resetsRetryBudgetOnlyAfterWalkingAwayFromTheStall() {
+        PathRecovery recovery = new PathRecovery();
+        BlockPos3 corner = new BlockPos3(10, 64, 10);
+        assertFalse(recovery.exhaustedRetries(corner));
+        assertFalse(recovery.exhaustedRetries(corner));
+        BlockPos3 next = corner.offset(4, 0, 0);
+        recovery.reachedWaypoint(next);
+        assertFalse(recovery.exhaustedRetries(next));
+        recovery.reachedWaypoint(next.offset(1, 0, 1));
+        assertFalse(recovery.exhaustedRetries(next));
+        assertTrue(recovery.exhaustedRetries(next));
+    }
+
+    @Test
     void detoursAroundSolidWall() {
         MockWorld world = new MockWorld(63);
-        // Build a 3-tall wall at x = 3 from z = -3..3
+        // 在 x = 3、z = -3..3 处建造一道 3 格高的挡墙
         world.fill(3, 64, -3, 3, 66, 3, Cell.SOLID);
 
         BlockPos3 start = new BlockPos3(0, 64, 0);
@@ -166,7 +262,7 @@ class AStarPathFinderTest {
     @Test
     void climbsStairsUpAndDescendsSafely() {
         MockWorld world = new MockWorld(63);
-        // 3-step staircase up at x=2 (y=64), x=3 (y=65), x=4 (y=66), landing at x=5 (y=66)
+        // 沿 x=2 (y=64) -> x=3 (y=65) -> x=4 (y=66) 的三级上行台阶，最终落脚于 x=5 (y=66)
         world.set(2, 64, 0, Cell.SOLID);
         world.fill(3, 64, 0, 3, 65, 0, Cell.SOLID);
         world.fill(4, 64, 0, 5, 66, 0, Cell.SOLID);
@@ -179,7 +275,7 @@ class AStarPathFinderTest {
         assertTrue(upOpt.get().reachedGoal);
         assertEquals(top, upOpt.get().dest());
 
-        // Safe 3-block drop off the back of x=5 onto x=6, y=64
+        // 从 x=5 高台背面安全跳落 3 格至 x=6, y=64 地面
         BlockPos3 downDest = new BlockPos3(7, 64, 0);
         Optional<PathResult> downOpt = new AStarPathFinder(top, Goals.block(downDest), world).calculate(1000, 2000);
         assertTrue(downOpt.isPresent());
@@ -190,7 +286,7 @@ class AStarPathFinderTest {
     @Test
     void avoidsLavaHazardAndTakesSafeDetour() {
         MockWorld world = new MockWorld(63);
-        // Lava trench at x = 3, z = -2..2 with a safe bridge at z = 3
+        // 在 x = 3, z = -2..2 挖掘岩浆沟，仅在 z = 3 处留一座安全石桥
         world.fill(3, 63, -2, 3, 63, 2, Cell.LAVA);
 
         BlockPos3 start = new BlockPos3(0, 64, 0);
@@ -209,10 +305,10 @@ class AStarPathFinderTest {
     @Test
     void blocksDiagonalSqueezeBetweenSolidCorners() {
         MockWorld world = new MockWorld(63);
-        // Two walls touching diagonally around (0,64,0) -> (1,64,1): solid at (1,64..65,0) and (0,64..65,1)
+        // 围绕 (0,64,0) -> (1,64,1) 对角线紧贴的两面实心墙：位于 (1,64..65,0) 与 (0,64..65,1)
         world.fill(1, 64, 0, 1, 65, 0, Cell.SOLID);
         world.fill(0, 64, 1, 0, 65, 1, Cell.SOLID);
-        // Seal around (1,64,1) so the only way in would be an illegal diagonal squeeze
+        // 封死 (1,64,1) 四周其余通道，使得唯一入口只剩非法的对角线挤墙缝
         world.fill(2, 64, 1, 2, 65, 1, Cell.SOLID);
         world.fill(1, 64, 2, 1, 65, 2, Cell.SOLID);
 
@@ -228,7 +324,7 @@ class AStarPathFinderTest {
     @Test
     void climbsVerticalLadderShaft() {
         MockWorld world = new MockWorld(63);
-        // Upper platform at y = 67 (feet at y = 68), ladder column at (2, 64..67, 0)
+        // 上层平台位于 y = 67（玩家落脚 y = 68），梯子立柱贴在 (2, 64..67, 0)
         world.fill(3, 67, -1, 5, 67, 1, Cell.SOLID);
         world.fill(2, 64, 0, 2, 67, 0, Cell.LADDER);
 
@@ -244,7 +340,7 @@ class AStarPathFinderTest {
     @Test
     void reachesAdjacentStationViaGoalGetToBlock() {
         MockWorld world = new MockWorld(63);
-        // Place a solid machine block at (5, 64, 0)
+        // 在 (5, 64, 0) 放置一台实心机器方块
         BlockPos3 machinePos = new BlockPos3(5, 64, 0);
         world.set(machinePos.x, machinePos.y, machinePos.z, Cell.SOLID);
 
@@ -261,7 +357,7 @@ class AStarPathFinderTest {
 
     @Test
     void classifiesCopterPackNanoSuitAdvNanoAndQuantumMobilityAccurately() {
-        // 1. Adventure Backpack CopterPack: active ONLY when status != 0, fuel > 0, and not in water
+        // 1. 冒险背包直升机背翼（CopterPack）：仅当 status != 0、燃油 > 0 且不在水中时才启用飞行
         com.gtnhrts.baritone.pathing.MobilityMath.ChestFlightState copterOff =
                 com.gtnhrts.baritone.pathing.MobilityMath.classifyFlightDescriptor(
                         "adventurebackpack:copterpack itemcopterpack", true,
@@ -286,7 +382,7 @@ class AStarPathFinderTest {
                         false, false, false, false, 2, 16000, 0, true, false);
         assertFalse(copterWater.canFly, "CopterPack disables itself in water");
 
-        // 2. Base IC2 NanoSuit Chestplate does NOT fly, while GraviSuite Advanced NanoChestPlate DOES when engine ON + charged
+        // 2. 基础款 IC2 纳米胸甲不可飞行，而重力装甲附属的高级纳米胸甲在引擎开启且有电时可飞行
         com.gtnhrts.baritone.pathing.MobilityMath.ChestFlightState baseNano =
                 com.gtnhrts.baritone.pathing.MobilityMath.classifyFlightDescriptor(
                         "ic2.core.item.armor.itemarmornanosuit ic2:itemarmornanochestplate", true,
@@ -305,7 +401,7 @@ class AStarPathFinderTest {
                         true, true, false, false, 0, 0, 3000000, false, false);
         assertTrue(advNanoOn.canFly && !advNanoOn.creativeLike && advNanoOn.hoverMode);
 
-        // 3. IC2 QuantumSuit Chestplate jetpack requires both NBT jetpack=true AND EU charge
+        // 3. IC2 量子胸甲喷气背包功能要求 NBT 同时满足 jetpack=true 且存有 EU 电量
         com.gtnhrts.baritone.pathing.MobilityMath.ChestFlightState qOff =
                 com.gtnhrts.baritone.pathing.MobilityMath.classifyFlightDescriptor(
                         "ic2.core.item.armor.itemarmorquantumsuit ic2:itemarmorquantumchest", true,
@@ -318,7 +414,7 @@ class AStarPathFinderTest {
                         false, false, true, true, 0, 0, 10000000, false, false);
         assertTrue(qOn.canFly && !qOn.creativeLike && qOn.hoverMode);
 
-        // 4. EMT Wings are glide/leap only (NOT vertical hover flight!), while AB CoalJetpack & GalaxySpace JetPlate fly
+        // 4. 电磁魔法飞翼仅支持滑翔跳跃（不支持垂直悬停飞行！），而冒险背包燃煤喷气背包与星系甲支持飞行
         com.gtnhrts.baritone.pathing.MobilityMath.ChestFlightState emtWing =
                 com.gtnhrts.baritone.pathing.MobilityMath.classifyFlightDescriptor(
                         "emt.item.armor.wings.itemquantumwing emt:quantumwing", false,
@@ -348,7 +444,7 @@ class AStarPathFinderTest {
                 "Quantum Leggings intermediate radius expands to prevent high-speed overshoot");
         assertTrue(quantumFinalRad <= 0.36, "Final destination stays tightly aligned");
 
-        // Straight 5-node corridor: Quantum Leggings sprints at index 0..1, slows down before final 3 nodes
+        // 笔直的 5 节点走廊：穿量子护腿在索引 0..1 开启疾跑，临近末尾 3 个节点前提前减速防冲过头
         java.util.List<BlockPos3> straight = java.util.Arrays.asList(
                 new BlockPos3(0, 64, 0), new BlockPos3(1, 64, 0), new BlockPos3(2, 64, 0),
                 new BlockPos3(3, 64, 0), new BlockPos3(4, 64, 0));
@@ -363,7 +459,7 @@ class AStarPathFinderTest {
         assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.shouldSprintSegment(straightPath, 2, true),
                 "Quantum Leggings slows down approaching end of path");
 
-        // Corner at node 2: Quantum Leggings must NOT sprint into the turn
+        // 节点 2 处存在急转弯：穿量子护腿进入弯道前严禁开启高速疾跑
         java.util.List<BlockPos3> corner = java.util.Arrays.asList(
                 new BlockPos3(0, 64, 0), new BlockPos3(1, 64, 0), new BlockPos3(2, 64, 0),
                 new BlockPos3(2, 64, 1), new BlockPos3(2, 64, 2));
@@ -380,9 +476,9 @@ class AStarPathFinderTest {
                 return true;
             }
         };
-        // Tall wall from z=-10..10 blocking ground route completely
+        // 从 z=-10..10 横贯全场的极高围墙，彻底封死地面绕行路线
         world.fill(3, 64, -10, 3, 68, 10, Cell.SOLID);
-        // Deep pit behind the wall
+        // 围墙背后紧接着一道无底深渊
         world.fill(4, 60, -2, 5, 63, 2, Cell.AIR);
 
         BlockPos3 start = new BlockPos3(0, 64, 0);

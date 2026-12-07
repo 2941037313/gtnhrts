@@ -15,9 +15,8 @@ import net.minecraft.util.Vec3;
 import net.minecraftforge.common.util.ForgeDirection;
 
 /**
- * 100% legit Survival right-click interaction using a specific item from the player's inventory
- * on a target world block face (e.g., filling a Tinkers' Seared Tank with Lava Cells,
- * lighting a Nether Portal with Flint and Steel, or applying Duct Tape to a Maintenance Hatch).
+ * 使用玩家背包中指定物品对世界目标方块表面执行 100% 合法生存右键交互
+ * （例如：手持岩浆单元灌满匠魂焦黑储罐、用打火石点燃下界传送门，或用胶带修复多方块维护仓）。
  */
 public final class UseItemOnBlockAction implements IExecutionStep {
     private enum Phase {
@@ -175,8 +174,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     hitVec = Vec3.createVectorHelper(hx, hy, hz);
                     rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hx, hy, hz);
                 }
-                mc.thePlayer.rotationYaw = rot.yaw;
-                mc.thePlayer.rotationPitch = rot.pitch;
+                com.gtnhrts.baritone.BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
                 if (mc.getNetHandler() != null) {
                     mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, mc.thePlayer.onGround));

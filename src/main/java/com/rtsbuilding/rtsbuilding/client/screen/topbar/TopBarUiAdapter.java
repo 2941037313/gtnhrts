@@ -112,8 +112,8 @@ final class TopBarUiAdapter {
                 return true;
             case RANGE_CULLING:
                 return screen.canUseRangeCulling();
-            // Removed per unified pure-client projection redesign:
-            // LINK (A2), FUNNEL (A3), QUEST_DETECT (A6), GUIDE (A9), DEVELOPER (A10)
+            // 根据统一的纯客户端投影重构方案移除以下旧按钮：
+            // 存储绑定 LINK（A2）、漏斗 FUNNEL（A3）、任务检测 QUEST_DETECT（A6）、指南 GUIDE（A9）、开发者 DEVELOPER（A10）
             default:
                 return false;
         }

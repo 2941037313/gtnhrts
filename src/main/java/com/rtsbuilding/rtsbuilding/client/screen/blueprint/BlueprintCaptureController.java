@@ -26,7 +26,7 @@ import static com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintCaptu
 import static com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintPanelFiles.stripNbtExtension;
 
 /**
- * Owns the mutable state for selecting and saving a blueprint capture region.
+ * 维护蓝图框选区域的选区与保存可变状态。
  */
 final class BlueprintCaptureController {
     private final RtsBoxHandleInteraction handleInteraction = new RtsBoxHandleInteraction();

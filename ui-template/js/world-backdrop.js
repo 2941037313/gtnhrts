@@ -1,9 +1,9 @@
 window.GTNH_UI = window.GTNH_UI || {};
 
 /**
- * High-Contrast Animated 3D GTNH World Backdrop
- * Renders crisp industrial GTNH factory blocks, EBF coils, fluid conduits, holographic build grid,
- * and glowing highlights so real Liquid Glass refraction, RGB dispersion, and BLOOM_SKSL are immediately legible.
+ * 高对比度动态 3D GTNH 世界背景渲染器
+ * 渲染轮廓清晰的 GTNH 工业方块、电动高炉（EBF）线圈、流体导管、全息建造网格与高光光晕，
+ * 使真实液态玻璃折射、RGB 色散以及 BLOOM_SKSL 泛光效果一目了然。
  */
 window.GTNH_UI.WorldBackdrop = (function () {
   let canvas = null;
@@ -40,7 +40,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
 
   function drawMcDaylightScene(w, h) {
     const horizonY = h * 0.34;
-    // 1. Authentic Minecraft 1.7.10 daylight sky
+    // 1. 还原 Minecraft 1.7.10 晴空渐变色
     const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
     sky.addColorStop(0, "#689DF2");
     sky.addColorStop(0.65, "#8EBCF9");
@@ -48,7 +48,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, horizonY + 2);
 
-    // Blocky drifting Minecraft clouds
+    // 漂浮的方块云朵
     ctx.fillStyle = "rgba(255,255,255,0.82)";
     const cloudDrift = (t * 8) % (w + 320);
     for (let i = 0; i < 6; i++) {
@@ -62,7 +62,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
       ctx.fillStyle = "rgba(255,255,255,0.82)";
     }
 
-    // 2. Textured Minecraft grass plain (horizon -> bottom)
+    // 2. 带纹理的 Minecraft 草地平原（地平线至底部）
     const grass = ctx.createLinearGradient(0, horizonY, 0, h);
     grass.addColorStop(0, "#4F7A2E");
     grass.addColorStop(0.45, "#4A722A");
@@ -70,7 +70,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
     ctx.fillStyle = grass;
     ctx.fillRect(0, horizonY, w, h - horizonY);
 
-    // Subtle voxel grass tiles
+    // 柔和的体素草方块网格线
     const cx = w * 0.5 + Math.sin(t * 0.16) * w * 0.012;
     ctx.strokeStyle = "rgba(24,42,16,0.22)";
     ctx.lineWidth = Math.max(1, w / 1280);
@@ -88,7 +88,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
       ctx.stroke();
     }
 
-    // 3. Stone / Cobblestone GTNH industrial pad in center foreground
+    // 3. 中央前景的石头/圆石 GTNH 工业地基平台
     ctx.save();
     ctx.beginPath();
     ctx.moveTo(cx - w * 0.24, horizonY + (h - horizonY) * 0.14);
@@ -105,7 +105,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
     ctx.strokeStyle = "rgba(42,46,52,0.42)";
     ctx.lineWidth = 2;
     ctx.stroke();
-    // Cobblestone tile lines inside pad
+    // 平台内部的圆石砖缝线
     ctx.clip();
     ctx.strokeStyle = "rgba(38,42,48,0.24)";
     ctx.lineWidth = 1;
@@ -124,13 +124,13 @@ window.GTNH_UI.WorldBackdrop = (function () {
     }
     ctx.restore();
 
-    // Helper: isometric voxel block with sharp crisp edges (showcases real water-drop lens bending!)
+    // 辅助函数：带锐利边缘的等轴测体素方块（突出展示真实水滴透镜边缘折射形变）
     const drawVoxelBlock = (bx, by, bw, bh, topCol, frontCol, sideCol, detailFn) => {
       const skew = bh * 0.26;
-      // Ground shadow
+      // 地面阴影
       ctx.fillStyle = "rgba(0,0,0,0.26)";
       ctx.fillRect(bx - bw * 0.52, by - bh * 0.06, bw * 1.12, bh * 0.14);
-      // Top face
+      // 顶面
       ctx.fillStyle = topCol;
       ctx.beginPath();
       ctx.moveTo(bx - bw * 0.5, by - bh);
@@ -142,7 +142,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
       ctx.strokeStyle = "rgba(20,18,14,0.65)";
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      // Right side face
+      // 右侧面
       ctx.fillStyle = sideCol;
       ctx.beginPath();
       ctx.moveTo(bx + bw * 0.5, by - bh);
@@ -152,14 +152,14 @@ window.GTNH_UI.WorldBackdrop = (function () {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      // Front face
+      // 正面
       ctx.fillStyle = frontCol;
       ctx.fillRect(bx - bw * 0.5, by - bh, bw, bh);
       ctx.strokeRect(bx - bw * 0.5, by - bh, bw, bh);
       if (detailFn) detailFn(bx - bw * 0.5, by - bh, bw, bh);
     };
 
-    // 4. GregTech EBF Multiblock (left-back) with glowing Kanthal coils
+    // 4. 格雷科技电动高炉多方块（左后方），带发光坎塔尔线圈
     const ebfX = cx - w * 0.24, ebfY = h * 0.56, ebfW = w * 0.105, ebfH = h * 0.27;
     drawVoxelBlock(ebfX, ebfY, ebfW, ebfH, "#4A586B", "#313B49", "#232B36", (x, y, bw, bh) => {
       const glow = 0.72 + 0.28 * Math.sin(t * 2.2);
@@ -172,7 +172,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
       ctx.fillRect(x + bw * 0.34, y + bh * 0.79, bw * 0.32, bh * 0.08);
     });
 
-    // 5. AE2 ME Controller + Molecular Assemblers (right-back)
+    // 5. AE2 ME 控制器与分子装配室（右后方）
     const aeX = cx + w * 0.25, aeY = h * 0.55, aeW = w * 0.095, aeH = h * 0.24;
     drawVoxelBlock(aeX, aeY, aeW, aeH, "#3B315E", "#241E3D", "#18132B", (x, y, bw, bh) => {
       const pulse = 0.65 + 0.35 * Math.sin(t * 2.8 + 1.2);
@@ -184,7 +184,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
       ctx.fillRect(x + bw * 0.16, y + bh * 0.62, bw * 0.68, bh * 0.12);
     });
 
-    // 6. Center foreground: Crafting Table + Wooden Chest + GT Machine / Furnace (exact MC silhouette!)
+    // 6. 中央前景：工作台 + 木箱 + 格雷单机/熔炉（还原 MC 方块剪影）
     drawVoxelBlock(cx - w * 0.13, h * 0.57, w * 0.09, h * 0.14, "#B8844A", "#9B6A37", "#7A5228", (x, y, bw, bh) => {
       ctx.fillStyle = "#3D2A14";
       ctx.fillRect(x + bw * 0.14, y + bh * 0.20, bw * 0.16, bh * 0.42);
@@ -217,7 +217,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
     }
     const sc = SCENES[currentScene] || SCENES.factory;
 
-    // Sky gradient
+    // 天空渐变
     const sky = ctx.createLinearGradient(0, 0, 0, h);
     sky.addColorStop(0, sc.skyTop);
     sky.addColorStop(0.55, sc.skyMid);
@@ -225,7 +225,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, w, h);
 
-    // High-luminance light orbs (triggers MuoniumPlayer BLOOM_SKSL threshold 0.55 & iOSMusic chromatic rim!)
+    // 高亮度氛围光球（触发 MuoniumPlayer BLOOM_SKSL 0.55 阈值泛光与 iOSMusic 色散边缘）
     const drawOrb = (cx, cy, rad, col, alpha) => {
       const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
       g.addColorStop(0, col);
@@ -242,7 +242,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
     drawOrb(w * (0.78 - drift * 0.05), h * 0.32, w * 0.32, sc.glowB, 0.68);
     drawOrb(w * 0.50, h * (0.76 + Math.cos(t * 0.28) * 0.03), w * 0.28, sc.glowC, 0.55);
 
-    // Perspective GTNH factory floor grid
+    // 透视 GTNH 工厂地面网格
     const horizonY = h * 0.43;
     const cx = w * 0.5 + Math.sin(t * 0.22) * w * 0.025;
     ctx.strokeStyle = sc.grid;
@@ -262,7 +262,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
       ctx.stroke();
     }
 
-    // Crisp 3D machine silhouettes & glowing EBF coils (sharp edges reveal real Snell & RGB dispersion!)
+    // 锐利的 3D 机器轮廓与发光 EBF 线圈（清晰边缘可充分展现斯涅尔折射与 RGB 色散）
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
       const depth = b.gz + Math.sin(t * 0.18 + i * 0.3) * 0.08;
@@ -272,23 +272,23 @@ window.GTNH_UI.WorldBackdrop = (function () {
       const bw = w * 0.048 * persp;
       const bh = h * 0.082 * b.h * persp;
 
-      // Shadow
+      // 投影阴影
       ctx.fillStyle = "rgba(0,0,0,0.22)";
       ctx.fillRect(bx - bw * 0.45, by - bh * 0.06, bw * 1.05, bh * 0.16);
 
-      // Machine casing body
+      // 机器外壳主体
       const bodyGrad = ctx.createLinearGradient(bx - bw * 0.5, by - bh, bx + bw * 0.5, by);
       bodyGrad.addColorStop(0, currentScene === "cleanroom" ? "#F8FAFC" : "#22344D");
       bodyGrad.addColorStop(1, currentScene === "cleanroom" ? "#B8CBE0" : "#0E1726");
       ctx.fillStyle = bodyGrad;
       ctx.fillRect(bx - bw * 0.5, by - bh, bw, bh);
 
-      // Crisp metallic outline
+      // 清晰的金属描边
       ctx.strokeStyle = b.hue + "CC";
       ctx.lineWidth = Math.max(1.2, persp * 1.4);
       ctx.strokeRect(bx - bw * 0.5, by - bh, bw, bh);
 
-      // Glowing coil / machine LED strips
+      // 发光线圈 / 机器指示灯带
       if (b.coil) {
         const pulse = 0.65 + 0.35 * Math.sin(t * 2.4 + i);
         ctx.fillStyle = sc.glowA;
@@ -302,7 +302,7 @@ window.GTNH_UI.WorldBackdrop = (function () {
       }
     }
 
-    // Floating holographic cable lines (strong horizontal/diagonal contrast behind glass!)
+    // 漂浮的全息线缆（在玻璃背后形成强烈的水平/斜向对比线条）
     ctx.save();
     ctx.strokeStyle = sc.glowB + "99";
     ctx.lineWidth = Math.max(2, w / 640);

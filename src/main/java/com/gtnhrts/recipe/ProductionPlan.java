@@ -11,22 +11,22 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Compiled multi-stage production plan in topological execution order (leaf resources -> machines/stations -> final target),
- * along with its hierarchical {@link RecipeTreeNode} and flat Bill of Materials (BoM) for RTS GUI display.
+ * 按拓扑执行顺序排列的已编译多阶段生产计划（叶节点原料 -> 机器/工作站 -> 最终目标产物），
+ * 同时附带供 RTS 界面展示的分层 {@link RecipeTreeNode} 配方树与扁平物料清单（BoM）。
  */
 public final class ProductionPlan {
     public static final class PlannedStage {
         public final int stageIndex;
         public final RecipeStep recipe;
-        /** Assigned world station, or null only for 2x2 hand-crafting. */
+        /** 分配的世界工作站；仅当为 2x2 背包手工合成时为 null。 */
         public final WorldStation station;
         public final int batches;
         public final int expectedOutputCount;
-        /** Concrete consumed inputs chosen for this stage (total across all batches). */
+        /** 本阶段选定的具体消耗输入（所有批次的总和）。 */
         public final Map<ItemKey, Integer> consumedInputs;
-        /** Non-consumed tools/catalysts required in inventory for this stage. */
+        /** 本阶段要求背包中携带的不消耗工具/催化剂。 */
         public final List<ItemKey> requiredTools;
-        /** Indices of earlier stages whose produced outputs or tools must finish before this stage starts (for parallel DAG scheduling). */
+        /** 必须在本阶段开始前完成产出或工具制作的前置阶段下标集合（用于并行 DAG 调度）。 */
         public final Set<Integer> dependsOn;
 
         public PlannedStage(int stageIndex, RecipeStep recipe, WorldStation station, int batches,
@@ -51,8 +51,7 @@ public final class ProductionPlan {
         }
 
         /**
-         * Rough overclock-adjusted runtime estimate in ticks (used by the parallel dispatcher to decide
-         * whether to load-and-leave asynchronously vs wait 1-2s inline).
+         * 计入超频后的粗略运行耗时预估（单位：tick，供并行调度器决定是投料后异步离开，还是原地等待 1-2 秒）。
          */
         public int estimatedDurationTicks() {
             int base = Math.max(1, recipe.durationTicks);
@@ -73,6 +72,11 @@ public final class ProductionPlan {
             return "#" + (stageIndex + 1) + " [" + where + "] "
                     + batches + "x -> " + expectedOutputCount + "x " + recipe.primaryOutput.displayName;
         }
+    }
+
+    public boolean hasUnmatchedStockedOutput() {
+        return !success && missing.isEmpty() && rootTree != null && rootTree.missing
+                && rootTree.recipe == null && rootTree.fromStockCount >= rootTree.requiredCount;
     }
 
     public static final class MissingRequirement {
@@ -101,9 +105,9 @@ public final class ProductionPlan {
     public final List<MissingRequirement> missing;
     public final RecipeTreeNode rootTree;
     public final String summary;
-    /** Stage index that finishes crafting bootstrap Universal Fluid Cells (-1 if none). */
+    /** 完成前置通用流体单元合成的阶段下标（若无需合成则为 -1）。 */
     public final int fluidCellBootstrapStageIndex;
-    /** Bottom-up DAG critical-path duration (ticks) from each stage to the final target. */
+    /** 从每个阶段到最终目标产物的自底向上 DAG 关键路径耗时（单位：tick）。 */
     private final int[] criticalPathTicks;
 
     private ProductionPlan(ItemKey target, int targetCount, boolean success,
@@ -124,13 +128,13 @@ public final class ProductionPlan {
         this.criticalPathTicks = computeCriticalPaths(this.stages);
     }
 
-    /** Returns the critical-path duration (own ticks + longest downstream chain) for {@code stageIdx}. */
+    /** 返回阶段 {@code stageIdx} 的关键路径总耗时（自身耗时 + 最长下游依赖链耗时）。 */
     public int getCriticalPathTicks(int stageIdx) {
         if (stageIdx < 0 || stageIdx >= criticalPathTicks.length) return 0;
         return criticalPathTicks[stageIdx];
     }
 
-    /** Returns the longest critical path across the entire plan in ticks. */
+    /** 返回整份生产计划中的最长关键路径总耗时（单位：tick）。 */
     public int getTotalCriticalPathTicks() {
         int max = 0;
         for (int cp : criticalPathTicks) {
@@ -143,7 +147,7 @@ public final class ProductionPlan {
         int n = stages == null ? 0 : stages.size();
         int[] cp = new int[n];
         if (n == 0) return cp;
-        // Stages are in topological order (deps < idx), so iterating backwards computes exact critical paths in O(V+E)!
+        // 各阶段已按拓扑序排列（deps < idx），因此逆序遍历即可在 O(V+E) 时间内算出精确的关键路径！
         int[] maxChild = new int[n];
         for (int i = n - 1; i >= 0; i--) {
             PlannedStage s = stages.get(i);
@@ -186,8 +190,8 @@ public final class ProductionPlan {
     }
 
     /**
-     * Bug #107: Computes extra retry batches for a chanced-output stage that fell short due to RNG.
-     * Scales by ~1.25x expected batches (+1) and caps each retry wave at 32 batches.
+     * Bug #107：为因随机数（RNG）未出货而欠产的概率产出阶段计算额外重试批次数。
+     * 按约 1.25 倍期望批次（+1）放大，并将单波次最大重试量限制在 32 批以内。
      */
     public static int computeChancedRetryBatches(int missingOutput, int outputPerBatch, int outputChance) {
         int safeMissing = Math.max(1, missingOutput);
@@ -199,8 +203,8 @@ public final class ProductionPlan {
     }
 
     /**
-     * Bug #107: Scales a stage's chosen consumed inputs (preserving selected OreDict alternatives)
-     * from {@code stage.batches} to {@code extraBatches} for an in-place chanced-output retry wave.
+     * Bug #107：保持已选定的 OreDict 替代材料不变，将阶段消耗输入按比例从 {@code stage.batches}
+     * 缩放到 {@code extraBatches}，用于概率产出阶段的原地补跑重试。
      */
     public static Map<ItemKey, Integer> scaleStageInputsForBatches(PlannedStage stage, int extraBatches) {
         Map<ItemKey, Integer> scaled = new LinkedHashMap<>();

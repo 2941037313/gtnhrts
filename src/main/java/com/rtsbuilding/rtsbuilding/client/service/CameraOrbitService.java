@@ -11,16 +11,15 @@ import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.Display;
 
 /**
- * Manages camera orbit, pan, dolly, rotation sensitivity, smoothing, and
- * the local render-mirror camera entity on the client side.
+ * 在客户端管理镜头环绕、平移、推拉缩放、旋转灵敏度、平滑插值以及本地渲染镜像镜头实体。
  * <p>
- * Extracted from {@link com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController}
- * to reduce its size and isolate camera-specific concerns.
+ * 从 {@link com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController} 拆分而来，
+ * 用于缩减控制器体积并隔离镜头专属职责。
  */
 public final class CameraOrbitService {
 
     // =========================================================================
-    //  Constants
+    //  常量
     // =========================================================================
 
     private static final float ROT_INPUT_CLAMP = 20.0F;
@@ -38,7 +37,7 @@ public final class CameraOrbitService {
     private static final float MAX_SMOOTH_FRAME_TICKS = 2.00F;
 
     // =========================================================================
-    //  Fields — rotate capture
+    //  字段 —— 旋转鼠标捕获
     // =========================================================================
 
     private boolean rotateCaptured;
@@ -46,7 +45,7 @@ public final class CameraOrbitService {
     private double restoreCursorY;
 
     // =========================================================================
-    //  Fields — pending input accumulation
+    //  字段 —— 待处理输入累积
     // =========================================================================
 
     private float pendingPanX;
@@ -59,7 +58,7 @@ public final class CameraOrbitService {
     private float pendingSmoothRotateY;
 
     // =========================================================================
-    //  Fields — movement smoothing
+    //  字段 —— 移动平滑插值
     // =========================================================================
 
     private float smoothForward;
@@ -70,13 +69,13 @@ public final class CameraOrbitService {
     private long lastSmoothCameraFrameNanos;
 
     // =========================================================================
-    //  Fields — sensitivity & smoothing preferences
+    //  字段 —— 灵敏度与平滑偏好设置
     // =========================================================================
 
     private final CameraSensitivitySettings settings = new CameraSensitivitySettings();
 
     // =========================================================================
-    //  Fields — local camera pose
+    //  字段 —— 本地镜头姿态
     // =========================================================================
 
     private boolean localStateReady;
@@ -92,7 +91,7 @@ public final class CameraOrbitService {
     private final CameraVisualPoseState visualPose = new CameraVisualPoseState();
 
     // =========================================================================
-    //  Fields — mirror camera & previous view restoration
+    //  字段 —— 镜像镜头与原视角恢复
     // =========================================================================
 
     private RtsCameraEntity localMirrorCamera;
@@ -100,15 +99,15 @@ public final class CameraOrbitService {
     private int serverCameraEntityId = -1;
 
     // =========================================================================
-    //  Lifecycle — enable / disable
+    //  生命周期 —— 启用 / 停用
     // =========================================================================
 
-    /** Called by the controller when receiving an enabled camera state. */
+    /** 由控制器在收到镜头启用状态时调用（保存进入前的原视角）。 */
     public void capturePreviousView(Minecraft minecraft) {
         this.viewRestoration.capture(minecraft);
     }
 
-    /** Called by the controller when receiving an enabled camera state. */
+    /** 由控制器在收到镜头启用状态时调用（应用初始镜头姿态）。 */
     public void applyEnabledPose(double anchorX, double anchorY, double anchorZ,
                                   double heightOffset, float yawDeg, float pitchDeg) {
         this.localHeightOffset = heightOffset;
@@ -136,7 +135,7 @@ public final class CameraOrbitService {
         snapVisualPoseToLocal();
     }
 
-    /** Called by the controller when disabling the camera (normal disable). */
+    /** 由控制器在正常关闭镜头时调用。 */
     public void clearState() {
         endRotateCapture(0.0D, 0.0D);
         try {
@@ -166,7 +165,7 @@ public final class CameraOrbitService {
         this.visualPose.clear();
     }
 
-    /** Called by the controller when disabling on death. */
+    /** 由控制器在玩家死亡导致关闭镜头时调用。 */
     public void clearStateOnDeath() {
         this.localStateReady = false;
         this.cameraMoveHeartbeatTicks = 0;
@@ -184,7 +183,7 @@ public final class CameraOrbitService {
         this.localMirrorCamera = null;
     }
 
-    /** Restores the player's previous camera entity and view settings. */
+    /** 恢复玩家进入 RTS 前的镜头实体与视角设置。 */
     public void restorePreviousView(Minecraft minecraft, Entity fallbackEntity) {
         if (minecraft == null) {
             this.viewRestoration.clear();
@@ -199,14 +198,13 @@ public final class CameraOrbitService {
         this.viewRestoration.clear();
     }
 
-    /** Sets the RTS camera view (FPP, no bobbing, no FOV effect). */
+    /** 设置 RTS 镜头视角（第一人称、关闭视角摇晃、关闭动态 FOV 效果）。 */
     public void applyRtsView(Minecraft minecraft) {
         this.viewRestoration.applyRts(minecraft);
     }
 
     /**
-     * Clears the pending cursor position so that on the next enable the
-     * previous captured state is empty.
+     * 清除待恢复的光标位置，确保下次启用镜头时历史捕获状态为空。
      */
     public void clearRestoreCursor() {
         this.restoreCursorX = 0.0D;
@@ -214,7 +212,7 @@ public final class CameraOrbitService {
     }
 
     /**
-     * Resets input accumulation (pan, scroll, rotate) and smooth-camera timestamp.
+     * 重置输入累积量（平移、滚轮、旋转）以及平滑镜头时间戳。
      */
     public void resetInputAccumulation() {
         this.pendingPanX = 0.0F;
@@ -234,7 +232,7 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Server entity ID
+    //  服务端镜头实体 ID
     // =========================================================================
 
     public void setServerCameraEntityId(int id) {
@@ -248,7 +246,7 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Local state ready
+    //  本地状态就绪标记
     // =========================================================================
 
     public boolean isLocalStateReady() { return this.localStateReady; }
@@ -258,7 +256,7 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Rotate capture
+    //  旋转捕获控制
     // =========================================================================
 
     public static float[] computeCtrlMouseRotationDelta(int rawDx, int rawDy, float sensitivityScale) {
@@ -274,7 +272,7 @@ public final class CameraOrbitService {
         this.restoreCursorY = cursorY;
         if (Mouse.isCreated()) {
             Mouse.setGrabbed(true);
-            // Flush initial grab delta so there is zero angle snap on Ctrl press
+            // 清空首次抓取鼠标时的初始位移增量，避免按下 Ctrl 瞬间发生视角跳变
             Mouse.getDX();
             Mouse.getDY();
         }
@@ -304,8 +302,8 @@ public final class CameraOrbitService {
     }
 
     /**
-     * Samples raw hardware mouse movement every render frame while Ctrl is held in BuilderScreen.
-     * Eliminates the 20Hz GuiScreen tick stutter and integer GUI-scale quantization completely.
+     * 当在 BuilderScreen 中按住 Ctrl 时，在每个渲染帧直接采样硬件原始鼠标移动。
+     * 彻底消除 20Hz GuiScreen tick 卡顿以及整数 GUI 缩放带来的量化阶梯感。
      */
     private void pollCtrlMouseRotation(Minecraft minecraft, boolean rtsEnabled) {
         boolean canRotate = rtsEnabled
@@ -344,11 +342,11 @@ public final class CameraOrbitService {
         float rotX = delta[0];
         float rotY = delta[1];
 
-        // Apply directly at full render frame rate (no 20Hz ROT_INPUT_CLAMP quantization)
+        // 直接以完整渲染帧率应用旋转（不受 20Hz ROT_INPUT_CLAMP 量化限制）
         applyLocalPrediction(0.0F, 0.0F, 0.0F, 0.0F, 0.0F, rotX, rotY, 0.0F, 0, false);
         this.visualPose.snapRotation(this.localYawDeg, this.localPitchDeg, this.localStateReady);
 
-        // Accumulate bounded delta to keep server-side camera yaw/pitch aligned on next tick
+        // 累积有界旋转增量，以便在下一 tick 保持服务端镜头偏航/俯仰角同步
         this.pendingSmoothRotateX = MathHelper.clamp(
                 this.pendingSmoothRotateX + rotX,
                 -MAX_SMOOTH_ROTATE_ACCUMULATION, MAX_SMOOTH_ROTATE_ACCUMULATION);
@@ -358,7 +356,7 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Sensitivity
+    //  灵敏度设置
     // =========================================================================
 
     public float getRotateSensitivity() {
@@ -462,7 +460,7 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Smooth camera
+    //  平滑镜头设置
     // =========================================================================
 
     public boolean isSmoothCamera() {
@@ -495,7 +493,7 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Invert pan drag
+    //  反转平移拖拽
     // =========================================================================
 
     public boolean isInvertPanDragX() {
@@ -523,7 +521,7 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Local camera pose getters
+    //  本地镜头姿态读取方法
     // =========================================================================
 
     public double getLocalX() { return this.localX; }
@@ -541,7 +539,7 @@ public final class CameraOrbitService {
     public RtsCameraEntity getLocalMirrorCamera() { return this.localMirrorCamera; }
 
     // =========================================================================
-    //  Input queueing
+    //  输入入队方法
     // =========================================================================
 
     public void queuePanDrag(double dragX, double dragY) {
@@ -582,7 +580,7 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Immediate camera input (used by smooth camera)
+    //  即时镜头输入（供平滑镜头逐帧使用）
     // =========================================================================
 
     private void applyImmediateRotation(float dragX, float dragY) {
@@ -618,11 +616,11 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Tick
+    //  每 tick 更新
     // =========================================================================
 
     /**
-     * Pure frame-rate-independent per-frame velocity smoothing step for forward/strafe/vertical axes.
+     * 与帧率无关的前后/左右/垂直三轴逐帧速度平滑推进步骤。
      */
     public static float[] stepSmoothAxes(float smoothForward, float smoothStrafe, float smoothVertical,
                                          float targetForward, float targetStrafe, float targetVertical,
@@ -640,19 +638,18 @@ public final class CameraOrbitService {
     }
 
     /**
-     * Processes accumulated camera input for this tick and sends camera-move
-     * packets to the server.
+     * 处理当前 tick 累积的镜头输入，并向服务端发送镜头移动数据包。
      *
-     * @param minecraft Minecraft instance
-     * @param anchorX   current RTS anchor X
-     * @param anchorY   current RTS anchor Y
-     * @param anchorZ   current RTS anchor Z
-     * @param maxRadius current RTS max radius
+     * @param minecraft Minecraft 实例
+     * @param anchorX   当前 RTS 锚点 X
+     * @param anchorY   当前 RTS 锚点 Y
+     * @param anchorZ   当前 RTS 锚点 Z
+     * @param maxRadius 当前 RTS 最大活动半径
      */
     public void tick(Minecraft minecraft, double anchorX, double anchorY, double anchorZ, double maxRadius) {
-        // Keep the service's internal anchor fields in sync with the latest
-        // values from the controller so that applyLocalPrediction and
-        // visual-frame syncing use the correct, up-to-date bounds.
+        // 将服务内部的锚点字段与控制器的最新值保持同步，
+        // 确保 applyLocalPrediction 与视觉帧同步使用正确且最新的
+        // 边界范围。
         this.anchorX = anchorX;
         this.anchorY = anchorY;
         this.anchorZ = anchorZ;
@@ -661,8 +658,8 @@ public final class CameraOrbitService {
         CameraInputSampler.Input cameraInput = CameraInputSampler.read(minecraft);
         float keyboardScale = getKeyboardMoveSensitivityScale();
         if (this.settings.smooth()) {
-            // When render frames are active, applySmoothFrameMovement steps smoothForward/Strafe/Vertical
-            // every render frame using exact frameSeconds; only fall back to tick-step before the first frame.
+            // 当渲染帧处于活动状态时，applySmoothFrameMovement 会在每帧使用精确 frameSeconds
+            // 推进 smoothForward/Strafe/Vertical；仅在首帧渲染前才回退为按 tick 步进。
             if (this.lastSmoothCameraFrameNanos == 0L) {
                 float[] stepped = stepSmoothAxes(
                         this.smoothForward, this.smoothStrafe, this.smoothVertical,
@@ -725,9 +722,9 @@ public final class CameraOrbitService {
                 this.cameraMoveHeartbeatTicks = 0;
             }
         } else if (minecraft != null && minecraft.thePlayer != null) {
-            // Pure client-side camera mode: follow player's anchor smoothly with zero server packets,
-            // EXCEPT when RTS background crafting/building is walking the player while the user is
-            // actively placing projections in BuilderScreen (Bug #17: keep user's 3D viewport steady!).
+            // 纯客户端镜头模式：无需服务端数据包即可平滑跟随玩家锚点，
+            // 但当玩家正在 BuilderScreen 中主动放置投影且后台自动合成/建造正在驱动玩家行走时除外
+            // （Bug #17：保持用户当前 3D 视口稳定不晃动！）。
             boolean freezeAnchorForBuilder =
                     (minecraft.currentScreen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen)
                     && com.gtnhrts.execution.TaskManager.get().isAutoControlActive();
@@ -750,11 +747,11 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Mirror camera & sync visual frame
+    //  镜像镜头与视觉帧同步
     // =========================================================================
 
     /**
-     * Ensures the local mirror camera exists and syncs the visual camera frame.
+     * 确保本地镜像镜头实体存在并同步视觉镜头帧。
      * 由逐帧事件以及服务端初始姿态同步调用；普通客户端 tick 不再推进视觉时间基。
      */
     public void syncVisualCameraFrame(Minecraft minecraft, double anchorX, double anchorY, double anchorZ,
@@ -780,8 +777,8 @@ public final class CameraOrbitService {
             snapVisualPoseToLocal();
         }
 
-        // Sample Hold-Ctrl + Mouse-Move at full render frame rate AFTER exponential update,
-        // snapping visual yaw/pitch immediately for zero-latency 60-144 FPS silk-smooth rotation.
+        // 在指数平滑更新之后，按完整渲染帧率采样按住 Ctrl + 鼠标移动，
+        // 立即对齐视觉偏航角/俯仰角，实现 60-144 FPS 零延迟丝滑旋转。
         pollCtrlMouseRotation(minecraft, rtsEnabled);
 
         snapVisualMirrorCameraPose();
@@ -897,7 +894,7 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Local prediction
+    //  本地移动预测
     // =========================================================================
 
     private void applyLocalPrediction(float forward, float strafe, float vertical,
@@ -915,15 +912,15 @@ public final class CameraOrbitService {
         this.localPitchDeg = pose.pitchDeg();
     }
 
-    // Note: anchorX, anchorY, anchorZ, maxRadius are stored as service fields
-    // and set via a dedicated method.
+    // 注：anchorX、anchorY、anchorZ、maxRadius 作为服务内部字段保存，
+    // 并通过专用方法更新。
     private double anchorX;
     private double anchorY;
     private double anchorZ;
     private double maxRadius;
 
     /**
-     * Updates the bounding anchor used for camera position clamping.
+     * 更新用于限制镜头位置范围的边界锚点。
      */
     public void setBounds(double anchorX, double anchorY, double anchorZ, double maxRadius) {
         this.anchorX = anchorX;
@@ -933,7 +930,7 @@ public final class CameraOrbitService {
     }
 
     // =========================================================================
-    //  Internal helpers
+    //  内部辅助方法
     // =========================================================================
 
 }

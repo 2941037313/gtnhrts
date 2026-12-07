@@ -300,8 +300,8 @@ public final class RtsCullingManager {
     }
 
     /**
-     * Adds a normalized 3D culling cuboid directly from {@code AreaBoxSelection} and
-     * immediately invalidates affected chunks for Angelica/Forge visual hiding.
+     * 直接从 {@code AreaBoxSelection} 添加归一化后的 3D 剔除长方体，
+     * 并立即使受影响区块失效以触发 Angelica/Forge 视觉隐藏更新。
      */
     public boolean addBoxDirect(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
         int x1 = Math.min(minX, maxX);
@@ -327,8 +327,8 @@ public final class RtsCullingManager {
     }
 
     /**
-     * Removes a single hidden culling box by its unique {@code id} and rebuilds only the chunks
-     * intersecting that box (Bug #16: single-region restore without clearing all hidden regions).
+     * 按唯一 {@code id} 移除单个隐藏剔除盒，并仅重建与该盒相交的区块
+     * （修复 Bug #16：单区域恢复，无需清空全部隐藏区域）。
      */
     public boolean removeBoxById(int id) {
         if (id < 0) return false;
@@ -346,7 +346,7 @@ public final class RtsCullingManager {
         return true;
     }
 
-    /** Picks the nearest hidden culling box intersected by the given 3D cursor ray, or {@code null}. */
+    /** 拾取与给定 3D 光标射线相交的最近隐藏剔除盒；若未命中则返回 {@code null}。 */
     public RtsCullingBox pickBoxAtRay(Vec3d origin, Vec3d direction, double maxDistance) {
         if (origin == null || direction == null || boxes.isEmpty()) return null;
         Optional<RtsCullingBox.RayHit> hit = nearestHit(origin, direction);
@@ -427,7 +427,7 @@ public final class RtsCullingManager {
         return shouldCullWorldBlock(pos.getX(), pos.getY(), pos.getZ());
     }
 
-    /** Zero-allocation fast-path culling test safe for Angelica/Celeritas async chunk meshing threads. */
+    /** 零分配快速路径剔除检测，可安全用于 Angelica/Celeritas 异步区块网格构建线程。 */
     public boolean shouldCullWorldBlock(int x, int y, int z) {
         RtsCullingBox preview = activePreviewBox();
         if (boxes.isEmpty() && preview == null) {
@@ -453,8 +453,8 @@ public final class RtsCullingManager {
     }
 
     /**
-     * Zero-allocation check whether any of the 6 cardinal neighbors of {@code (x, y, z)} is culled.
-     * Used by {@code BlockRenderDispatcherMixin} so cut-surface boundary blocks render their exposed faces.
+     * 零分配检查 {@code (x, y, z)} 的 6 个正交相邻方块中是否有被剔除方块。
+     * 供 {@code BlockRenderDispatcherMixin} 使用，使剖切面边界方块正常渲染暴露表面。
      */
     public boolean hasCulledNeighbor(int x, int y, int z) {
         RtsCullingBox preview = activePreviewBox();
@@ -536,7 +536,7 @@ public final class RtsCullingManager {
         cancelDraft();
     }
 
-    /** Clears all active culling volumes &amp; revealed overrides and immediately rebuilds affected chunks. */
+    /** 清空所有活跃剔除区域及显隐覆盖记录，并立即重建受影响区块。 */
     public int clearAllAndRefresh() {
         List<RtsCullingBox> oldBoxes = new ArrayList<RtsCullingBox>(this.boxes);
         List<BlockPos> oldRevealed = new ArrayList<BlockPos>(this.revealedBlocks);

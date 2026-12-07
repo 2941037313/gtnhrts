@@ -106,7 +106,7 @@ final class RtsCraftingAvailability {
         return entries;
     }
 
-    // ---- backtracking assignment --------------------------------------------------
+    // ---- 回溯法槽位材料分配 --------------------------------------------------
 
     private static boolean assignCraftIngredients(
             Ingredient[] required, List<Integer> requiredSlots,
@@ -164,7 +164,7 @@ final class RtsCraftingAvailability {
         return matches;
     }
 
-    // ---- missing-ingredient estimation --------------------------------------------
+    // ---- 缺失材料数量估算 --------------------------------------------
 
     private static RecipeAvailability estimateMissingIngredients(IRecipe recipe, List<AvailableCraftItem> availableStacks) {
         Ingredient[] required = RtsCraftingUtils.mapCraftingIngredients(recipe);

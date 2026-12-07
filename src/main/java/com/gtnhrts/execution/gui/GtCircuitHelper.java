@@ -22,8 +22,8 @@ import java.lang.reflect.Field;
 import java.util.Map;
 
 /**
- * Guarded helper for reading and legitimately configuring GregTech 5u Ghost Programmed Circuits
- * on singleblock machines and multiblock input buses via ModularUI 2's {@link GhostCircuitSyncHandler}.
+ * 通过 ModularUI 2 的 {@link GhostCircuitSyncHandler}，在 GT5u 单方块机器与多方块输入总线上
+ * 安全读取并合法配置虚拟编程电路（Ghost Programmed Circuit）的辅助类。
  */
 public final class GtCircuitHelper {
     private GtCircuitHelper() {}
@@ -34,7 +34,7 @@ public final class GtCircuitHelper {
     }
 
     /**
-     * Reads the current programmed circuit configuration (0..24), or -1 if unset/unknown.
+     * 读取当前配置的编程电路编号（0..24）；若未设置或未知则返回 -1。
      */
     public static int readCurrentCircuit(TileEntity te, Slot circuitSlot) {
         return readCurrentCircuit(null, te, circuitSlot);
@@ -45,8 +45,8 @@ public final class GtCircuitHelper {
             try {
                 GhostCircuitSyncHandler gsh = findGhostCircuitSyncHandler(open, circuitSlot);
                 if (gsh != null) {
-                    // Prefer GhostCircuitItemStackHandler directly because SYNC_CIRCUIT_CONFIG immediately syncs
-                    // the handler's slot stack via syncToClient(0, ...), whereas indexSync can lag or stay -1!
+                    // 优先直接读取 GhostCircuitItemStackHandler，因为 SYNC_CIRCUIT_CONFIG 会立即通过
+                    // syncToClient(0, ...) 同步处理器槽位中的电路物品栈，而 indexSync 可能滞后或一直保持 -1！
                     try {
                         if (gsh.getGhostCircuitHandler() != null) {
                             return gsh.getGhostCircuitHandler().getCircuitConfig();
@@ -54,7 +54,7 @@ public final class GtCircuitHelper {
                     } catch (LinkageError | RuntimeException ignored) {}
                     IntSyncValue idxSync = gsh.getIndexSync();
                     if (idxSync != null) {
-                        // GT5u GhostCircuitSyncHandler stores a 0-based index (damage - 1; Circuit #1 => 0, unset => -1)
+                        // GT5u 的 GhostCircuitSyncHandler 内部存储从 0 开始的索引（damage - 1；即 1 号电路 => 0，未设置 => -1）
                         int idx = idxSync.getIntValue();
                         return idx >= 0 ? (idx + 1) : -1;
                     }
@@ -95,15 +95,15 @@ public final class GtCircuitHelper {
     }
 
     /**
-     * Normalizes a recipe or config circuit number: {@code <= 0} means no programmed circuit ({@code -1});
-     * positive values are clamped to GT5u's valid Ghost Circuit range {@code 1..24}.
+     * 归一化配方或配置中的编程电路编号：{@code <= 0} 统一视为无编程电路（{@code -1}）；
+     * 正数则限制在 GT5u 合法虚拟电路范围 {@code 1..24} 内。
      */
     public static int normalizeRequiredCircuit(int raw) {
         return raw <= 0 ? -1 : Math.min(24, raw);
     }
 
     /**
-     * Returns true if the recipe requires no specific circuit, or the machine already matches it.
+     * 若配方不要求特定编程电路，或当前机器电路配置已与配方要求一致，则返回 true。
      */
     public static boolean isCircuitSatisfied(WorldStation station, TileEntity te, Slot circuitSlot, int requiredCircuit) {
         int req = normalizeRequiredCircuit(requiredCircuit);
@@ -114,8 +114,8 @@ public final class GtCircuitHelper {
     }
 
     /**
-     * Legitimately sets the Ghost Programmed Circuit (0..24, or -1 to clear) on an open MUI2 machine or Input Bus
-     * using the exact {@link GhostCircuitSyncHandler#SYNC_CIRCUIT_CONFIG} client-to-server GUI sync packet.
+     * 通过标准的 {@link GhostCircuitSyncHandler#SYNC_CIRCUIT_CONFIG} 客户端->服务端 GUI 同步数据包，
+     * 在当前打开的 MUI2 机器或输入总线上合法设置虚拟编程电路（0..24，传 -1 则清除电路）。
      */
     public static boolean trySetCircuit(Container open, Slot circuitSlot, int targetCircuit) {
         if (!GtMachineInspector.isGregTechLoaded() || open == null) return false;
@@ -125,8 +125,8 @@ public final class GtCircuitHelper {
             int clamped = normalizeRequiredCircuit(targetCircuit);
             int cur = normalizeRequiredCircuit(readCurrentCircuit(open, null, circuitSlot));
             if (cur == clamped) return true;
-            // Send exact SYNC_CIRCUIT_CONFIG packet to server WITHOUT locally mutating client handler,
-            // so readCurrentCircuit() only reports clamped after the server actually applies & syncs it back!
+            // 仅向服务端发送精确的 SYNC_CIRCUIT_CONFIG 数据包，绝不在客户端本地提前篡改 handler 状态，
+            // 确保只有当服务端真正应用并回传同步包后，readCurrentCircuit() 才会读到新电路号！
             gsh.syncToServer(GhostCircuitSyncHandler.SYNC_CIRCUIT_CONFIG, buf -> buf.writeShort(clamped));
             GtnhRtsMod.LOG.info("[GtCircuitHelper] Sent SYNC_CIRCUIT_CONFIG -> #{} (was #{})", clamped, cur);
             return true;

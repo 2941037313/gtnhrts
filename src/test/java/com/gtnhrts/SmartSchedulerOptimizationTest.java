@@ -29,9 +29,8 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java headless unit tests verifying smart task scheduling, zero-walk virtual backpacks,
- * multi-chest shopping sweeps, live nearest-station rebinding, projected craft-chain accounting,
- * travel-vs-wait inline ROI, friendly stall diagnostics, and storage cache hydration.
+ * 验证智能任务调度、零寻路随身虚拟背包、多箱顺路扫货、实时最近工作站重绑定、
+ * 连续合成链预期余量核算、跑路与原地等待收益权衡（ROI）、友好卡死诊断以及存储缓存预热的纯 Java 无头单元测试。
  */
 class SmartSchedulerOptimizationTest {
 
@@ -54,7 +53,7 @@ class SmartSchedulerOptimizationTest {
         assertEquals(0.0D, ChestIndexAction.Routing.travelScore(feet, backpackMain));
         assertEquals(0.0D, ChestIndexAction.Routing.travelScore(feet, backpackWorn));
 
-        // Tier 0 routing: AE2 Wireless + carried backpacks go FIRST and NEVER shift player position away from feet!
+        // 第 0 级优先路由：AE2 无线终端与随身背包装备永远排在最前，且绝不会让玩家预期坐标偏离当前脚下！
         Set<BlockPos3> findItPriority = new HashSet<>(Collections.singletonList(physicalFar));
         List<BlockPos3> ordered = ChestIndexAction.Routing.sortNearestNeighbor(
                 Arrays.asList(physicalNear, physicalFar, backpackMain, WorldStation.AE2_WIRELESS_POS),
@@ -63,7 +62,7 @@ class SmartSchedulerOptimizationTest {
                 Arrays.asList(WorldStation.AE2_WIRELESS_POS, backpackMain, physicalFar, physicalNear),
                 ordered);
 
-        // StorageSelector: carried backpack (0 footsteps) must beat physical chest 3m away!
+        // 容器选择器：随身背包（0 步移动）必须优先于 3m 外的实体箱子！
         BlockPos3 chosenFetch = StationRegistry.StorageSelector.selectBestFetch(
                 Arrays.asList(
                         new StationRegistry.StorageSelector.FetchCandidate(physicalNear, 2, 3, true, 128),
@@ -72,7 +71,7 @@ class SmartSchedulerOptimizationTest {
         assertEquals(backpackMain, chosenFetch,
                 "Carried virtual backpack must have 0 walk cost instead of a y=-1100 vertical penalty");
 
-        // Deposit selector must skip virtual backpacks (y=-1100) while still honoring physical chests & AE2 Wireless
+        // 存物归仓选择器必须跳过虚拟随身背包（y=-1100），同时正常支持实体箱子与 AE2 无线终端
         BlockPos3 chosenDeposit = StationRegistry.StorageSelector.selectBestDeposit(
                 Arrays.asList(
                         new StationRegistry.StorageSelector.DepositCandidate(backpackMain, 27),
@@ -90,7 +89,7 @@ class SmartSchedulerOptimizationTest {
         BlockPos3 chest8mUpcomingOnly = new BlockPos3(0, 64, 8);
         BlockPos3 chest35mFar = new BlockPos3(35, 64, 0);
 
-        // 8m chest (<= minDist + 8.0 = 10.0) covering 3 mandatory items beats 2m chest covering only 1 mandatory item
+        // 8m 处的箱子（<= 最近距离 + 8.0 = 10.0）能一次拿齐 3 种当前必需品，优先于仅含 1 种必需品的 2m 近箱
         BlockPos3 consolidated = StationRegistry.StorageSelector.selectBestFetch(
                 Arrays.asList(
                         new StationRegistry.StorageSelector.FetchCandidate(chest2m, 1, 0, true, 64),
@@ -99,7 +98,7 @@ class SmartSchedulerOptimizationTest {
         assertEquals(chest8mAllMandatory, consolidated,
                 "Slightly further chest in same storage room covering strictly more mandatory items saves a chest open");
 
-        // 8m chest with SAME mandatory count (1 == 1) and only extra upcoming matches must NOT skip 2m chest
+        // 8m 处的箱子若当前必需品命中数相同（1 == 1）、仅多出后续阶段预取材料，则不得舍近求远跳过 2m 近箱
         BlockPos3 keepNear = StationRegistry.StorageSelector.selectBestFetch(
                 Arrays.asList(
                         new StationRegistry.StorageSelector.FetchCandidate(chest2m, 1, 0, true, 64),
@@ -107,7 +106,7 @@ class SmartSchedulerOptimizationTest {
                 feet);
         assertEquals(chest2m, keepNear);
 
-        // Distant chest (35m > 2m + 8m) must NEVER preempt nearby chest
+        // 35m 外的远端箱子（> 2m + 8m）绝不能抢占近处箱子的取料顺序
         BlockPos3 rejectCrossBase = StationRegistry.StorageSelector.selectBestFetch(
                 Arrays.asList(
                         new StationRegistry.StorageSelector.FetchCandidate(chest35mFar, 4, 6, true, 512),
@@ -130,29 +129,29 @@ class SmartSchedulerOptimizationTest {
                 new StationRegistry.StorageSelector.FetchCandidate(drawer3, 0, 2, false, 128),
                 new StationRegistry.StorageSelector.FetchCandidate(distantChest, 3, 4, true, 256));
 
-        // Stop #2 from drawer1: picks drawer2 (remaining mandatory deficit within 14m)
+        // 从 1 号抽屉出发的第 2 站：顺路挑选 14m 内含剩余必需缺料的 2 号抽屉
         BlockPos3 stop2 = ProductionJob.ShoppingSweepPolicy.selectNextSweepChest(
                 candidates, drawer1, visited, 1, 20, false);
         assertEquals(drawer2, stop2);
         visited.add(stop2);
 
-        // Stop #3 from drawer2: mandatory deficits done -> chains drawer3 for upcoming inputs/tools within 14m!
+        // 从 2 号抽屉出发的第 3 站：当前阶段必需品已齐 -> 顺路串联 14m 内的 3 号抽屉预取后续阶段原料与工具！
         BlockPos3 stop3 = ProductionJob.ShoppingSweepPolicy.selectNextSweepChest(
                 candidates, drawer2, visited, 2, 16, false);
         assertEquals(drawer3, stop3);
         visited.add(stop3);
 
-        // Stop #4 from drawer3: only distantChest (26m > 14m) remains -> sweep ends cleanly!
+        // 从 3 号抽屉出发的第 4 站：只剩 26m（> 14m）外的远箱 -> 本轮顺路扫货干净结束！
         assertNull(ProductionJob.ShoppingSweepPolicy.selectNextSweepChest(
                 candidates, drawer3, visited, 3, 14, false));
 
-        // Guards: stop when carrying unprotected hot item, low free slots (<= 8), or >= 6 stops
+        // 安全中止守卫：身上携有未防护烫手物品、剩余空槽不足（<= 8）或已连逛满 6 站时立即停止顺路扫货
         assertFalse(ProductionJob.ShoppingSweepPolicy.canContinueSweep(1, 20, true));
         assertFalse(ProductionJob.ShoppingSweepPolicy.canContinueSweep(1, 8, false));
         assertFalse(ProductionJob.ShoppingSweepPolicy.canContinueSweep(6, 20, false));
         assertTrue(ProductionJob.ShoppingSweepPolicy.canContinueSweep(5, 9, false));
 
-        // Solid pre-fetch cap raised from 64 to Math.min(256, actualUpcomingDemand) within extraSlotBudget
+        // 在额外空槽预算内，固体物品顺路预取上限由 64 提升至 Math.min(256, 后续实际总需求)
         assertEquals(192, ProductionJob.ShoppingSweepPolicy.computePreFetchQuantity(
                 0, 16, 192, 500, 64, false, 4));
         assertEquals(256, ProductionJob.ShoppingSweepPolicy.computePreFetchQuantity(
@@ -182,25 +181,25 @@ class SmartSchedulerOptimizationTest {
                 0, craft3x3, plannedFarTable, 1, 1,
                 Collections.singletonMap(plank, 8), Collections.emptyList());
 
-        // 1. Far TiC table (30m away) must NOT beat local Vanilla Crafting Table (2m away)
+        // 1. 远在 30m 外的匠魂工作站绝不能抢走身旁 2m 处原版工作台的优先级
         WorldStation picked = ProductionJob.StationSelectionPolicy.selectNearestNonMachineStation(
                 Arrays.asList(plannedFarTable, nearVanillaTable, farTicTable),
                 craftStage, feet, null, Collections.emptySet());
         assertEquals(nearVanillaTable.pos, picked.pos);
 
-        // 2. Local TiC table within <= 8m of nearest workbench (7m vs 2m -> diff 5m <= 8m) is preferred
+        // 2. 距离最近工作台差值 <= 8m 的本地匠魂工作站（7m 对比 2m -> 差 5m <= 8m）优先选用
         WorldStation pickedTic = ProductionJob.StationSelectionPolicy.selectNearestNonMachineStation(
                 Arrays.asList(plannedFarTable, nearVanillaTable, localTicTable),
                 craftStage, feet, null, Collections.emptySet());
         assertEquals(localTicTable.pos, pickedTic.pos);
 
-        // 3. Already-open Crafting Station GUI always wins immediately (0 walk, 0 GUI close!)
+        // 3. 当前已打开的匠魂工作站界面永远原地立即复用（0 跑路、0 关窗开销！）
         WorldStation pickedOpen = ProductionJob.StationSelectionPolicy.selectNearestNonMachineStation(
                 Arrays.asList(plannedFarTable, nearVanillaTable, localTicTable),
                 craftStage, feet, plannedFarTable.pos, Collections.emptySet());
         assertEquals(plannedFarTable.pos, pickedOpen.pos);
 
-        // 4. Cauldron & Water Source dynamically rebind to nearest station to live feet
+        // 4. 炼药锅与水源在执行前根据玩家实时脚下位置动态重绑定到最近可用点
         WorldStation farCauldron = WorldStation.cauldron(new BlockPos3(0, 64, 0));
         WorldStation nearCauldron = WorldStation.cauldron(new BlockPos3(51, 64, 52));
         ItemKey impureDust = ItemKey.of("gregtech:gt.metaitem.01", 3000, "Impure Iron Dust");
@@ -215,7 +214,7 @@ class SmartSchedulerOptimizationTest {
                 Arrays.asList(farCauldron, nearCauldron), washStage, feet, null, Collections.emptySet());
         assertEquals(nearCauldron.pos, pickedCauldron.pos);
 
-        // 5. Casting Table only rebinds to another table on the SAME linked Smeltery
+        // 5. 匠魂浇筑台仅允许重绑定到同一座关联冶炼炉下的其他浇筑台
         BlockPos3 smelteryA = new BlockPos3(10, 65, 10);
         BlockPos3 smelteryB = new BlockPos3(50, 65, 50);
         WorldStation tableA1 = WorldStation.ticCastingTable(new BlockPos3(12, 64, 10), smelteryA, new BlockPos3(12, 65, 10));
@@ -253,7 +252,7 @@ class SmartSchedulerOptimizationTest {
         ProductionPlan plan = ProductionPlan.ok(
                 bronzePipe, 2, Arrays.asList(stage0, stage1), Collections.emptyMap(), Collections.emptyMap(), null);
 
-        // Player only holds 8 Bronze Plates: Stage 0 consumes all 8, leaving 0 (< 6 needed by Stage 1)!
+        // 玩家手头仅有 8 张青铜板：阶段 0 耗尽全部 8 张后剩 0 张（不足阶段 1 所需的 6 张），必须先关窗取料！
         Map<ItemKey, Integer> invOnly8 = new LinkedHashMap<>();
         invOnly8.put(bronzePlate, 8);
         invOnly8.put(wrench, 1);
@@ -261,7 +260,7 @@ class SmartSchedulerOptimizationTest {
                 plan, new boolean[2], Collections.emptySet(), stage0, invOnly8),
                 "Must NOT keep Crafting Table open when Stage 0 consumes the shared Bronze Plates needed by Stage 1");
 
-        // Player holds all 14 Bronze Plates + Wrench -> 14 - 8 = 6 remaining >= 6 -> keep GUI open!
+        // 玩家手头带齐全部 14 张青铜板 + 扳手 -> 14 - 8 = 剩 6 张 >= 6 -> 保持合成台界面常开连做下一阶段！
         Map<ItemKey, Integer> invAll14 = new LinkedHashMap<>();
         invAll14.put(bronzePlate, 14);
         invAll14.put(wrench, 1);
@@ -271,23 +270,23 @@ class SmartSchedulerOptimizationTest {
 
     @Test
     void travelAwareDispatchPolicyUsesInlineFullModeWhenWalkExceedsCraftTime() {
-        // 1.5s (30 ticks) or 3.0s (60 ticks) singleblock craft with nearest other work 30m away -> stay inline (Mode.FULL)!
+        // 耗时 1.5s (30t) 或 3.0s (60t) 的单机加工，若其他待办工作远在 30m 外 -> 原地等待（Mode.FULL）更划算！
         assertFalse(ProductionJob.TravelAwareDispatchPolicy.shouldRunAsync(
                 false, false, false, false, 30, true, 30.0D));
         assertFalse(ProductionJob.TravelAwareDispatchPolicy.shouldRunAsync(
                 false, false, false, false, 60, true, 30.0D));
 
-        // 2.5s (50 ticks) craft with an adjacent parallel machine 2m away (roundTripTicks = 16) -> run async (LOAD_ONLY)!
+        // 耗时 2.5s (50t) 的加工，身旁 2m 就有另一台可并行的机器（往返仅 16t） -> 投料后立即异步脱身（LOAD_ONLY）！
         assertTrue(ProductionJob.TravelAwareDispatchPolicy.shouldRunAsync(
                 false, false, false, false, 50, true, 2.0D));
 
-        // Solo craft with zero other ready work stays inline up to 80 ticks (4s), async above 80 ticks
+        // 无其他可并行任务时的独苗加工：<= 80 tick (4s) 原地守候，超过 80 tick 转为异步挂机
         assertFalse(ProductionJob.TravelAwareDispatchPolicy.shouldRunAsync(
                 false, false, false, false, 75, false, Double.POSITIVE_INFINITY));
         assertTrue(ProductionJob.TravelAwareDispatchPolicy.shouldRunAsync(
                 false, false, false, false, 200, false, Double.POSITIVE_INFINITY));
 
-        // Safety & correctness overrides: multiblock, unprotected hot output, chanced output, multi-stack always async
+        // 安全与正确性强制覆盖：多方块机器、无防护烫手产物、概率副产物及多组大宗产出律强制走异步模式
         assertTrue(ProductionJob.TravelAwareDispatchPolicy.shouldRunAsync(
                 true, false, false, false, 20, false, Double.POSITIVE_INFINITY));
         assertTrue(ProductionJob.TravelAwareDispatchPolicy.shouldRunAsync(
@@ -297,12 +296,12 @@ class SmartSchedulerOptimizationTest {
         assertTrue(ProductionJob.TravelAwareDispatchPolicy.shouldRunAsync(
                 false, false, false, true, 20, false, Double.POSITIVE_INFINITY));
 
-        // Adjacent collect preemption (<= 5.5m finished machine beats walking across base)
+        // 近邻收菜抢占策略（身旁 <= 5.5m 已完工机器优先收取，避免横穿基地跑冤枉路）
         assertTrue(ProductionJob.TravelAwareDispatchPolicy.shouldPreemptWithAdjacentCollect(4.0D, false));
         assertFalse(ProductionJob.TravelAwareDispatchPolicy.shouldPreemptWithAdjacentCollect(4.0D, true));
         assertFalse(ProductionJob.TravelAwareDispatchPolicy.shouldPreemptWithAdjacentCollect(8.0D, false));
 
-        // ActiveMachineRun uses dynamically assigned higher-tier machine overclock for runtime estimation
+        // ActiveMachineRun 按实际分配到的更高等级机器超频倍率动态估算加工剩余耗时
         ItemKey plate = ItemKey.of("gregtech:gt.metaitem.01", 17300, "Bronze Plate");
         WorldStation lvBender = WorldStation.gtMachine(new BlockPos3(0, 64, 0), "gt.recipe.bender", "LV Bender", 1, 221, 1);
         WorldStation hvBender = WorldStation.gtMachine(new BlockPos3(2, 64, 0), "gt.recipe.bender", "HV Bender", 3, 223, 1);

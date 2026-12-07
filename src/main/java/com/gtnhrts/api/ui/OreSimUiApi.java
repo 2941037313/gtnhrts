@@ -20,8 +20,8 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Complete UI API for OreSim world seed management, GTNH vein &amp; underground oil prediction,
- * ESP rendering settings, and seed-guided Baritone auto-mining.
+ * 涵盖 OreSim 世界种子管理、GTNH 矿脉与地下水/石油储层预测、
+ * ESP 透视渲染设置以及种子引导 Baritone 自动挖矿的完整 UI API。
  */
 public final class OreSimUiApi {
     private static final OreSimUiApi INSTANCE = new OreSimUiApi();
@@ -130,8 +130,8 @@ public final class OreSimUiApi {
     }
 
     /**
-     * Pre-computes both 24ch ore veins and 4-region underground oil fields off the client thread using
-     * pure math ({@code world == null}, zero MC world/chunk reads off-thread).
+     * 在非客户端线程上使用纯数学运算（{@code world == null}，严禁跨线程读取 MC 世界/区块）
+     * 预先计算 24 区块半径矿脉与 4 区域地下石油储层。
      */
     public void warmSnapshotsAsync(final long seed, final int dimId, final String dimName,
                                    final double playerX, final double playerZ) {
@@ -150,7 +150,7 @@ public final class OreSimUiApi {
 
     private int computeAndPublishVeins(long seed, int dimId, String dimName,
                                        double playerX, double playerZ, int radiusChunks) {
-        // Pure-math prediction (world = null): strictly zero MC World/Chunk access off main thread!
+        // 纯数学预测（world = null）：严禁在主线程之外访问任何 MC World/Chunk 对象！
         String lang = RtsI18n.activeLanguageCode();
         List<GtnhOreSimulator.VeinSearchResult> raw = GtnhOreSimulator.findNearestVeins(
                 seed, dimId, dimName, playerX, playerZ, radiusChunks, "", Integer.MAX_VALUE, null);
@@ -194,7 +194,7 @@ public final class OreSimUiApi {
     }
 
     // -------------------------------------------------------------------------
-    //  Seed & Prediction
+    // 种子与矿脉预测
     // -------------------------------------------------------------------------
 
     public void setWorldSeed(long seed, boolean persist) {
@@ -350,7 +350,7 @@ public final class OreSimUiApi {
     }
 
     // -------------------------------------------------------------------------
-    //  Seed-Guided Baritone Auto-Miner
+    // 种子引导式 Baritone 自动挖矿机
     // -------------------------------------------------------------------------
 
     public UiActionResult startMineNearestVein(String query, int radiusChunks) {
@@ -362,7 +362,7 @@ public final class OreSimUiApi {
         }
         List<GtnhOreSimulator.VeinSearchResult> hits = findNearestVeins(query, radiusChunks, 1);
         if (hits.isEmpty()) {
-            // Explicit user click: if background warmup hasn't populated cache yet, run synchronously once.
+            // 用户显式点击：若后台预热尚未填充缓存，则同步执行一次计算。
             Minecraft mc = Minecraft.getMinecraft();
             if (mc != null && mc.thePlayer != null && mc.theWorld != null) {
                 int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
@@ -400,7 +400,7 @@ public final class OreSimUiApi {
     }
 
     // -------------------------------------------------------------------------
-    //  ESP Overlay Settings (Auto-Persisted)
+    // ESP 透视叠加层设置（自动持久化）
     // -------------------------------------------------------------------------
 
     public void setEspEnabled(boolean enabled) {
@@ -456,7 +456,7 @@ public final class OreSimUiApi {
     }
 
     // -------------------------------------------------------------------------
-    //  SeedCracker (1.7.10 Structures + GTNH Ore Veins -> S48 -> 64-bit GenLayer)
+    // SeedCracker 种子反推（1.7.10 结构 + GTNH 矿脉 -> S48 -> 64 位 GenLayer）
     // -------------------------------------------------------------------------
 
     public static final class SeedCrackerSnapshot {

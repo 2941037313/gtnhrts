@@ -31,7 +31,7 @@ final class BuilderScreenModeSessionOwner {
     }
 
     boolean canUseRangeCulling() {
-            // Pure-client mode: A8 Range Culling is always unlocked (removed server B7 plugin dependency).
+            // 纯客户端模式：A8 范围透视剔除始终处于解锁状态（已移除服务端 B7 插件依赖）。
             return true;
         }
 
@@ -166,9 +166,9 @@ final class BuilderScreenModeSessionOwner {
             screen.controller.setFunnelEnabled(false);
             screen.rotationHandles.clear();
             screen.closePlacementStateWheel();
-            // Refactored C8 Alt Mode Wheel actions (synced directly with Hi-DPI TRM-UI Builder3DHud!):
+            // 重构 C8 Alt 模式轮盘动作（与高分屏 TRM-UI Builder3DHud 实时双向同步！）：
             if (mode == BuilderMode.LINK_STORAGE) {
-                // Right sector: toggle BOX shape projection tool in Builder3DHud
+                // 右侧扇区：切换 Builder3DHud 中的 BOX 形状投影工具
                 com.gtnhrts.ui.screen.Builder3DHud hud = screen.getBuilder3dHud();
                 if (hud.getActiveTool() == com.gtnhrts.ui.screen.Builder3DHud.Tool.BOX) {
                     hud.selectTool(com.gtnhrts.ui.screen.Builder3DHud.Tool.SINGLE);
@@ -179,7 +179,7 @@ final class BuilderScreenModeSessionOwner {
                 return;
             }
             if (mode == BuilderMode.FUNNEL) {
-                // Bottom sector: toggle legit Auto-Build (Auto-Craft + Baritone placement)
+                // 下方扇区：切换合法自动建造（自动合成 + Baritone 寻路放置）
                 boolean next = com.gtnhrts.projection.ProjectionManager.get().toggleAutoBuild();
                 screen.getBuilder3dHud().showToast(
                         next ? RtsI18n.zhEn("自动建造已开启", "Auto-Build enabled")

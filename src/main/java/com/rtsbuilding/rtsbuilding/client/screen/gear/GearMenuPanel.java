@@ -31,11 +31,10 @@ import java.util.Set;
 import static com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreenConstants.*;
 
 /**
- * Settings window for RTS Builder.
+ * RTS 建造器的设置窗口。
  *
- * <p>The window chrome, close button, drag/resize behavior, and z-order are
- * owned by {@link RtsWindowPanel}. This class owns only the settings rows and
- * their player-facing actions.
+ * <p>窗口外框、关闭按钮、拖拽/缩放行为与 Z 序均由 {@link RtsWindowPanel} 管理；
+ * 本类仅负责设置项行列表及其面向玩家的操作响应。
  */
 public final class GearMenuPanel extends RtsWindowPanel {
     private static final int LEGACY_DEFAULT_WINDOW_W = 300;

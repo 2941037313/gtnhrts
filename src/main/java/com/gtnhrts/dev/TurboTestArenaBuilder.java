@@ -23,18 +23,18 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Dev-only rapid test-arena builder (activated strictly via explicit {@code BUILD_TEST_ARENA} command
- * when {@code gtnhrts-commander.trigger} is armed). Never touches production pure-client gameplay!
+ * 仅限开发态的高速综合测试场构建器（仅当 {@code gtnhrts-commander.trigger} 激活且显式收到
+ * {@code BUILD_TEST_ARENA} 指令时才会运行，绝不触碰正常纯客户端游玩流程！）。
  *
- * <p>Spawns compact, World-Accelerated test zones on an empty flat wing for blazing-fast verification of:
+ * <p>在空旷平坦侧翼生成带世界加速器加持的紧凑测试分区，用于极速实机验证：
  * <ol>
- *   <li>All GT5u Multiblock Input/Output Bus &amp; Hatch variants (ULV–IV Buses, Steam Buses, Quadruple &amp; Nonuple
- *       Multi-Input Hatches, ME Bus/Hatch exclusion, Multi-layer Distillation Tower, LCR, EBF, Steam Grinder);</li>
- *   <li>Forestry Apiary + Gendustry Industrial Apiary + live Bee mutation pairs (World-Accelerated);</li>
- *   <li>CropsNH cross-breeding plot + backpack Crop Sticks (World-Accelerated);</li>
- *   <li>Baritone pathfinding obstacle, door, ladder, hot-steam-pipe &amp; uninsulated-cable hazard gauntlet;</li>
- *   <li>Pure-client Double Chest + FindIt (Y) target + Multiblock Ghost Projection build pad;</li>
- *   <li>IV World Accelerator boost pass across existing workshop machines for ultra-fast ≤IV quest sweeping.</li>
+ *   <li>GT5u 多方块全系列输入/输出总线与流体仓（ULV–IV 总线、蒸汽总线、四格/九格多流体输入仓、
+ *       ME 总线/流体仓自动排除、多层蒸馏塔、大型化反 LCR、工业高炉 EBF、蒸汽研磨机）；</li>
+ *   <li>林业蜂箱 + 基因工业工业蜂箱 + 实机蜜蜂杂交配对（世界加速器加速）；</li>
+ *   <li>CropsNH 杂交农田地块 + 背包内作物架自动换手（世界加速器加速）；</li>
+ *   <li>Baritone 寻路障碍赛（楼梯、半砖、2 格沟壑跳跃、4 格梯子、木门、滚烫蒸汽管道与裸露高压线缆避障）；</li>
+ *   <li>纯客户端双联大箱子 + FindIt (Y) 高亮目标 + 多方块虚影投影建造台；</li>
+ *   <li>对现有车间慢速机器安全加装 IV 世界加速器，实现极速 ≤IV 任务书实机推进。</li>
  * </ol>
  */
 public final class TurboTestArenaBuilder {
@@ -86,7 +86,7 @@ public final class TurboTestArenaBuilder {
         ws.getWorldInfo().setRainTime(1_000_000_000);
         ws.setWorldTime(6000L);
 
-        // 0. Clear flat stone arena pad (x: 0..34, z: 0..48)
+        // 0. 清空平整的石质测试场基座（x: 0..34, z: 0..48）
         for (int dx = -1; dx <= 35; dx++) {
             for (int dz = -1; dz <= 48; dz++) {
                 ws.setBlock(origin.x + dx, origin.y - 1, origin.z + dz, Blocks.stone, 0, 2);
@@ -96,7 +96,7 @@ public final class TurboTestArenaBuilder {
             }
         }
 
-        // 1. Double Chest + Diamond Chest with distinct FindIt target (Emerald + Diamond)
+        // 1. 原版双联大箱子 + 钻石箱，放入明确的 FindIt 检索目标（绿宝石 + 钻石）
         ws.setBlock(c.doubleChestA.x, c.doubleChestA.y, c.doubleChestA.z, Blocks.chest, 2, 2);
         ws.setBlock(c.doubleChestB.x, c.doubleChestB.y, c.doubleChestB.z, Blocks.chest, 2, 2);
         TileEntity cte = ws.getTileEntity(c.doubleChestA.x, c.doubleChestA.y, c.doubleChestA.z);
@@ -108,22 +108,22 @@ public final class TurboTestArenaBuilder {
         }
         c.summaryLines.add("STORAGE_DOUBLE_CHEST@" + c.doubleChestA + "+" + c.doubleChestB);
 
-        // 2. LCR with Quadruple Input Hatch + Nonuple Input Hatch + HV/MV Input Buses + ME Bus (exclusion test!) + IV WA
+        // 2. 配备四格输入仓 + 九格输入仓 + HV/MV 输入总线 + ME 输入总线（测试自动排除！）+ IV 世界加速器的 LCR
         buildMultiHatchLcr(ws, player, c.lcrMultiHatchController, c.summaryLines);
 
-        // 3. 5-layer Distillation Tower with 5 Output Hatches (y+1..y+5) + IV WA
+        // 3. 配备 5 层输出仓（y+1..y+5）+ IV 世界加速器的蒸馏塔
         buildDistillationTower(ws, player, c.dtController, c.summaryLines);
 
-        // 4. Baritone Pathfinding Gauntlet (Stairs, Slabs, 2-block gap, 4-high Ladder, Doors, Hot Pipe & Live Cable!)
+        // 4. Baritone 寻路综合障碍赛道（楼梯、半砖、2 格深沟、4 格高梯子、木门、烫伤管道与带电裸线！）
         buildPathGauntlet(ws, c, c.summaryLines);
 
-        // 5. Bees Pad (Forestry Apiary + Gendustry Industrial Apiary + Flowers + IV WA + starter bees)
+        // 5. 养蜂测试区（林业蜂箱 + 基因工业工业蜂箱 + 鲜花 + IV 世界加速器 + 初始种蜂）
         buildBeesPad(ws, player, c.beesAnchor, c.summaryLines);
 
-        // 6. CropsNH Pad (Hydrated 3x3 farmland + Crop Sticks + Parent Crops + IV WA)
+        // 6. CropsNH 农田测试区（湿润 3x3 耕地 + 作物架 + 亲本作物 + IV 世界加速器）
         buildCropsPad(ws, player, c.cropsAnchor, c.summaryLines);
 
-        // 7. World Accelerator IV boost around existing main workshop (strictly safe IV WA, zero voltage mismatch!)
+        // 7. 为现有主车间周围慢速多方块加装安全的 IV 世界加速器（严格隔离电压，零爆炸风险！）
         int boosted = boostWorkshopWithWorldAccelerators(ws, player);
         c.summaryLines.add("WORKSHOP_WA_BOOSTED=" + boosted);
 
@@ -133,7 +133,7 @@ public final class TurboTestArenaBuilder {
 
     private static void buildMultiHatchLcr(WorldServer ws, EntityPlayer owner, BlockPos3 ctrl, List<String> log) {
         int cx = ctrl.x, cy = ctrl.y, cz = ctrl.z;
-        // 3x3x3 LCR using official GT5u ItemList casings (Chemically Inert + PTFE Pipe center + Cupronickel Coil!)
+        // 使用官方 GT5u ItemList 外壳搭建 3x3x3 大型化学反应釜（化学惰性机壳 + 中心 PTFE 管道 + 白铜线圈！）
         ItemStack inert = gregtech.api.enums.ItemList.Casing_Chemically_Inert.get(1);
         ItemStack ptfePipe = gregtech.api.enums.ItemList.Casing_Pipe_Polytetrafluoroethylene.get(1);
         ItemStack coil = gregtech.api.enums.ItemList.Casing_Coil_Cupronickel.get(1);
@@ -159,20 +159,20 @@ public final class TurboTestArenaBuilder {
         int ivGenId = findGtMetaId("MTEDebugPowerGenerator", "", 15498);
         int ivWaId = gregtech.api.enums.ItemList.AcceleratorIV.get(1).getItemDamage();
 
-        // Controller on front (z+1, facing SOUTH)
+        // 控制器位于正面（z+1，面朝南 SOUTH）
         placeGtMachine(ws, owner, cx, cy, cz + 1, lcrId, ForgeDirection.SOUTH);
-        // Bottom row hatches facing SOUTH (player accessible!):
+        // 底层正面朝南布置各类仓室（玩家站在平地即可直接交互！）：
         placeGtMachine(ws, owner, cx - 1, cy - 1, cz + 1, hvInBusId, ForgeDirection.SOUTH);
         placeGtMachine(ws, owner, cx, cy - 1, cz + 1, quadHatchId, ForgeDirection.SOUTH);
         placeGtMachine(ws, owner, cx + 1, cy - 1, cz + 1, mvOutBusId, ForgeDirection.SOUTH);
-        // Side hatches: Output Hatch + Nonuple Input Hatch
+        // 侧面仓室：输出流体仓 + 九格多流体输入仓
         placeGtMachine(ws, owner, cx - 1, cy, cz + 1, outHatchId, ForgeDirection.SOUTH);
         placeGtMachine(ws, owner, cx + 1, cy, cz + 1, nonupleHatchId, ForgeDirection.SOUTH);
-        // Back row: Auto-Maintenance (always 6/6!), Self-Refilling IV Debug Energy Hatch, and ME Input Bus (exclusion test!)
+        // 背面底层：免维护自动维护仓（恒定 6/6 正常！）、自充能 IV 调试能源仓以及 ME 输入总线（排除测试！）
         placeRepairedMaintenance(ws, owner, cx - 1, cy - 1, cz - 1, maintId, ForgeDirection.NORTH);
         placeDebugEnergyHatch(ws, owner, cx, cy - 1, cz - 1, ivEnergyId, ForgeDirection.NORTH, 5, 4);
         placeGtMachine(ws, owner, cx + 1, cy - 1, cz - 1, meInBusId, ForgeDirection.NORTH);
-        // Power IV World Accelerator safely above controller (MTEDebugPowerGenerator outputs on ALL faces EXCEPT frontFacing -> face UP to power DOWN!)
+        // 在控制器正上方安全供电一台 IV 世界加速器（MTEDebugPowerGenerator 在非正面输出 -> 令其面朝上即可向下供电！）
         placeGtWorldAccelerator(ws, owner, cx, cy + 2, cz + 1, ivWaId);
         placeIvDebugPower(ws, owner, cx, cy + 3, cz + 1, ivGenId, ForgeDirection.UP, 5);
 
@@ -184,7 +184,7 @@ public final class TurboTestArenaBuilder {
     private static void buildDistillationTower(WorldServer ws, EntityPlayer owner, BlockPos3 ctrl, List<String> log) {
         int cx = ctrl.x, cy = ctrl.y, cz = ctrl.z;
         ItemStack casing = gregtech.api.enums.ItemList.Casing_CleanStainlessSteel.get(1);
-        // 3x6x3 Distillation Tower (layers dy=0..5; layers 1..4 hollow inside; top layer solid -> 5 Output Hatch layers for GTNH 2.9.0 Oil!)
+        // 3x6x3 蒸馏塔（高度层 dy=0..5；1..4 层内部中空；顶层封顶 -> 共 5 层输出仓，完整承接 GTNH 2.9.0 原油五组分蒸馏！）
         for (int dy = 0; dy <= 5; dy++) {
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
@@ -206,18 +206,18 @@ public final class TurboTestArenaBuilder {
         int ivGenId = findGtMetaId("MTEDebugPowerGenerator", "", 15498);
         int ivWaId = gregtech.api.enums.ItemList.AcceleratorIV.get(1).getItemDamage();
 
-        // Bottom layer: Controller (front), Input Hatch, Output Bus, Auto-Maint, Self-Refilling IV Debug Energy Hatch, Input Bus (for Circuit #9!)
+        // 底层：控制器（正面）、输入仓、输出总线、自动维护仓、自充能 IV 调试能源仓、输入总线（放 9 号编程电路！）
         placeGtMachine(ws, owner, cx, cy, cz + 1, dtId, ForgeDirection.SOUTH);
         placeGtMachine(ws, owner, cx - 1, cy, cz + 1, inHatchId, ForgeDirection.SOUTH);
         placeGtMachine(ws, owner, cx + 1, cy, cz + 1, outBusId, ForgeDirection.SOUTH);
         placeRepairedMaintenance(ws, owner, cx - 1, cy, cz - 1, maintId, ForgeDirection.NORTH);
         placeDebugEnergyHatch(ws, owner, cx, cy, cz - 1, ivEnergyId, ForgeDirection.NORTH, 5, 4);
         placeGtMachine(ws, owner, cx + 1, cy, cz - 1, inBusId, ForgeDirection.NORTH);
-        // Layers 1..5: 5 Output Hatches stacked on front face (y+1..y+5) for 5-fluid GTNH 2.9.0 Oil distillation!
+        // 第 1..5 层：在正面垂直叠放 5 个输出流体仓（y+1..y+5），对应 GTNH 2.9.0 原油蒸馏的 5 种流体产物！
         for (int dy = 1; dy <= 5; dy++) {
             placeGtMachine(ws, owner, cx, cy + dy, cz + 1, outHatchId, ForgeDirection.SOUTH);
         }
-        // World Accelerator next to DT controller (face UP so MTEDebugPowerGenerator outputs DOWN into WA!)
+        // 在蒸馏塔控制器旁放置世界加速器（调试发电机面朝上，向下对世界加速器供电！）
         placeGtWorldAccelerator(ws, owner, cx + 2, cy, cz, ivWaId);
         placeIvDebugPower(ws, owner, cx + 2, cy + 1, cz, ivGenId, ForgeDirection.UP, 5);
 
@@ -226,47 +226,47 @@ public final class TurboTestArenaBuilder {
 
     private static void buildPathGauntlet(WorldServer ws, ArenaCoords c, List<String> log) {
         int sx = c.pathStart.x, sy = c.pathStart.y, sz = c.pathStart.z;
-        // Segment 1: Stairs -> Slab -> 2-block Gap Jump -> 4-high Ladder up to platform @ pathLadderGoal
+        // 赛段 1：楼梯 -> 半砖 -> 跨越空隙跳 -> 攀爬 4 格高梯子登上 pathLadderGoal 平台
         ws.setBlock(sx + 2, sy, sz, Blocks.stone_stairs, 0, 2);
         ws.setBlock(sx + 3, sy, sz, Blocks.stone, 0, 2);
         ws.setBlock(sx + 4, sy, sz, Blocks.stone_slab, 0, 2);
-        // 1-block pit gap at sx+5 (stone floor removed, 2 deep safe pit)
+        // 在 sx+5 处挖出 1 格宽断口（移除石质地板，下方为 2 格深安全浅坑）
         ws.setBlockToAir(sx + 5, sy - 1, sz);
         ws.setBlock(sx + 5, sy - 2, sz, Blocks.cobblestone, 0, 2);
-        // 4-high ladder column at sx+9 climbing to 3x3 platform at sy+4 (goal = sx+10, sy+4, sz)
+        // 在 sx+9 处竖立 4 格高梯子柱，通往 sy+4 处的 3x3 高台（目标点 = sx+10, sy+4, sz）
         for (int dy = 0; dy <= 3; dy++) {
             ws.setBlock(sx + 10, sy + dy, sz, Blocks.stone, 0, 2);
-            ws.setBlock(sx + 9, sy + dy, sz, Blocks.ladder, 4, 2); // facing west
+            ws.setBlock(sx + 9, sy + dy, sz, Blocks.ladder, 4, 2); // 梯子面朝西
         }
         for (int dx = 0; dx <= 2; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 ws.setBlock(sx + 10 + dx, sy + 3, sz + dz, Blocks.stone, 0, 2);
             }
         }
-        // Steps back down on east side of platform
+        // 高台东侧铺设下行台阶回到地面
         ws.setBlock(sx + 13, sy + 2, sz, Blocks.stone, 0, 2);
         ws.setBlock(sx + 14, sy + 1, sz, Blocks.stone, 0, 2);
         ws.setBlock(sx + 15, sy, sz, Blocks.stone, 0, 2);
 
-        // Segment 2: Walled room with Wooden Door (closed!) leading to pathDoorGoal
+        // 赛段 2：带有一扇关闭木门的封闭房间，通往门内目标点 pathDoorGoal
         for (int dz = -2; dz <= 2; dz++) {
             for (int dy = 0; dy <= 2; dy++) {
                 if (dz == 0 && dy < 2) continue;
                 ws.setBlock(sx + 14, sy + dy, sz + dz, Blocks.stonebrick, 0, 2);
             }
         }
-        // Closed wooden door at (sx+14, sy, sz)
+        // 在 (sx+14, sy, sz) 放置处于关闭状态的木门
         ws.setBlock(sx + 14, sy, sz, Blocks.wooden_door, 0, 2);
         ws.setBlock(sx + 14, sy + 1, sz, Blocks.wooden_door, 8, 2);
 
-        // Segment 3: Live Hazard Lane (Lava + Cactus/Fire barrier on center, safe walkway at sz+2) -> pathHazardGoal
+        // 赛段 3：实时危险障碍通道（中路设有岩浆 + 仙人掌/火焰屏障，sz+2 留有安全绕行步道） -> pathHazardGoal
         for (int dx = 18; dx <= 24; dx++) {
             ws.setBlock(sx + dx, sy - 1, sz, Blocks.lava, 0, 2);
         }
 
-        // Segment 4: FLIGHT PATHFINDING SKY-COURSE (8-block-tall solid wall + 8-block-wide open lava chasm + floating sky platform at y=14!)
-        // Start flight at (sx+2, sy, sz+22), fly over tall wall at z=sz+26 (y=sy..sy+7), cross chasm (z=sz+27..sz+33 lava),
-        // and land on floating 5x5 stone sky-platform at (sx+2, sy+10, sz+36) [y=14]!
+        // 赛段 4：飞行寻路高空赛道（8 格高实心高墙 + 8 格宽露天岩浆深渊 + y=14 高空悬浮平台！）
+        // 从 (sx+2, sy, sz+22) 起飞，飞越 z=sz+26 处高墙（y=sy..sy+7），横跨岩浆深渊（z=sz+27..sz+33），
+        // 最终精准降落在 (sx+2, sy+10, sz+36) [脚高 y=14] 的 5x5 悬浮石质高空平台上！
         int fx = sx + 2, fz = sz + 22;
         for (int dx = -4; dx <= 4; dx++) {
             for (int dy = 0; dy <= 7; dy++) {
@@ -276,17 +276,17 @@ public final class TurboTestArenaBuilder {
                 ws.setBlock(fx + dx, sy - 1, fz + dz, Blocks.lava, 0, 2);
             }
         }
-        // Floating 5x5 sky-platform at y = sy + 9 (stand feet at sy + 10 = 14) with zero ladders/stairs!
+        // 位于 y = sy + 9（站立脚高 sy + 10 = 14）的 5x5 悬浮平台，四周没有任何梯子或楼梯！
         for (int dx = -2; dx <= 2; dx++) {
             for (int dz = 12; dz <= 16; dz++) {
                 ws.setBlock(fx + dx, sy + 9, fz + dz, Blocks.quartz_block, 0, 2);
             }
         }
-        // Place Tinkers' Stencil Table & Part Builder near workshop + refill any empty Workshop Seared Tanks with Lava!
+        // 在车间旁补放匠魂模具桌与部件加工台，并将车间内所有焦黑储罐补满岩浆！
         Block ticToolBlock = GameRegistry.findBlock("TConstruct", "ToolStationBlock");
         if (ticToolBlock != null) {
-            ws.setBlock(-91, 4, 987, ticToolBlock, 1, 2); // Part Builder
-            ws.setBlock(-92, 4, 987, ticToolBlock, 10, 2); // Stencil Table
+            ws.setBlock(-91, 4, 987, ticToolBlock, 1, 2); // 部件加工台（Part Builder）
+            ws.setBlock(-92, 4, 987, ticToolBlock, 10, 2); // 模具桌（Stencil Table）
         }
         int refilledTanks = refillNearbySearedTanksWithLava(ws, -98, 5, 999, 10);
         log.add("PATH_GAUNTLET start=" + c.pathStart + " ladder=" + c.pathLadderGoal
@@ -299,7 +299,7 @@ public final class TurboTestArenaBuilder {
 
     private static void buildBeesPad(WorldServer ws, EntityPlayer player, BlockPos3 anchor, List<String> log) {
         int bx = anchor.x, by = anchor.y, bz = anchor.z;
-        // Grass + Flowers so Forestry bees can work immediately
+        // 铺设草方块与鲜花，确保林业蜜蜂可立即正常工作采蜜
         for (int dx = -3; dx <= 5; dx++) {
             for (int dz = -3; dz <= 3; dz++) {
                 ws.setBlock(bx + dx, by - 1, bz + dz, Blocks.grass, 0, 2);
@@ -310,19 +310,19 @@ public final class TurboTestArenaBuilder {
         ws.setBlock(bx + 3, by, bz - 1, Blocks.red_flower, 0, 2);
         ws.setBlock(bx + 3, by, bz + 1, Blocks.yellow_flower, 0, 2);
 
-        // 1. Forestry Apiary (Forestry:apiculture meta=0)
+        // 1. 林业普通蜂箱（Forestry:apiculture meta=0）
         Block apiculture = GameRegistry.findBlock("Forestry", "apiculture");
         if (apiculture != null) {
             ws.setBlock(bx, by, bz, apiculture, 0, 2);
             ws.setBlock(bx + 2, by, bz, apiculture, 0, 2);
         }
-        // 2. World Accelerator IV right between the two Apiaries (16x bee lifecycle speed! Face UP -> outputs DOWN!)
+        // 2. 在两座蜂箱正中间放置 IV 世界加速器（16 倍蜜蜂世代寿元加速！调试电源面朝上向下供电！）
         int ivWaId = findGtMetaId("MTEWorldAccelerator", "IV", 11104);
         int ivGenId = findGtMetaId("MTEDebugPowerGenerator", "", 15498);
         placeGtWorldAccelerator(ws, player, bx + 1, by, bz, ivWaId);
         placeIvDebugPower(ws, player, bx + 1, by + 1, bz, ivGenId, ForgeDirection.UP, 5);
 
-        // 3. Give starter Forest Princess + Meadows Drones (Forest × Meadows -> Common mutation!)
+        // 3. 发放初始森林公主蜂 + 草原雄蜂（用于森林 × 草原 -> 寻常蜜蜂杂交变异测试！）
         int beesGiven = giveStarterBees(player);
         log.add("BEES_PAD@" + anchor + " forestryApiaries=" + (apiculture != null ? 2 : 0) + " starterBeesGiven=" + beesGiven);
     }
@@ -369,7 +369,7 @@ public final class TurboTestArenaBuilder {
 
     private static void buildCropsPad(WorldServer ws, EntityPlayer player, BlockPos3 anchor, List<String> log) {
         int cx = anchor.x, cy = anchor.y, cz = anchor.z;
-        // 3x3 hydrated farmland with water at (cx, cy-1, cz+2)
+        // 中心 (cx, cy-1, cz+2) 带水源的 3x3 湿润耕地
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 ws.setBlock(cx + dx, cy - 1, cz + dz, Blocks.farmland, 7, 2);
@@ -377,7 +377,7 @@ public final class TurboTestArenaBuilder {
         }
         ws.setBlock(cx, cy - 1, cz + 2, Blocks.water, 0, 2);
 
-        // Place exact CropsNH Crop Sticks block (cropsnh:cropSticks) on (cx-1,cy,cz), (cx,cy,cz), (cx+1,cy,cz)
+        // 在 (cx-1,cy,cz)、(cx,cy,cz)、(cx+1,cy,cz) 放置正版 CropsNH 作物架方块（cropsnh:cropSticks）
         Block cropBlock = GameRegistry.findBlock("cropsnh", "cropSticks");
         if (cropBlock == null) {
             for (Object key : GameData.getBlockRegistry().getKeys()) {
@@ -396,7 +396,7 @@ public final class TurboTestArenaBuilder {
             planted += plantCropsNhSeed(ws, cx - 1, cy, cz, "wheat");
             planted += plantCropsNhSeed(ws, cx + 1, cy, cz, "wheat");
         }
-        // Place Crop Sticks in player backpack slot (NOT hotbar!) to also test backpack->hotbar swap!
+        // 将作物架物品放入玩家主背包槽位（故意不放快捷栏！），顺带验证主背包 -> 快捷栏自动换手逻辑！
         Item stickItem = null;
         for (Object key : GameData.getItemRegistry().getKeys()) {
             String s = String.valueOf(key);
@@ -418,7 +418,7 @@ public final class TurboTestArenaBuilder {
             if (!placedInBackpack) player.inventory.addItemStackToInventory(sticks);
             player.inventoryContainer.detectAndSendChanges();
         }
-        // World Accelerator IV right beside the crop plot (16x crop growth & crossbreeding! Face UP -> outputs DOWN!)
+        // 在农田地块旁紧邻放置 IV 世界加速器（16 倍作物生长与杂交速度！调试电源面朝上向下供电！）
         int ivWaId = findGtMetaId("MTEWorldAccelerator", "IV", 11104);
         int ivGenId = findGtMetaId("MTEDebugPowerGenerator", "", 15498);
         placeGtWorldAccelerator(ws, player, cx, cy, cz - 2, ivWaId);
@@ -479,8 +479,8 @@ public final class TurboTestArenaBuilder {
     }
 
     private static int boostWorkshopWithWorldAccelerators(WorldServer ws, EntityPlayer owner) {
-        // Safely place IV World Accelerators ONLY in air gaps next to slow existing multiblocks (never touching wrong-tier cables!)
-        // Skips any spot touching an existing non-IV GT machine so ZERO voltage explosions can ever occur.
+        // 仅在现有慢速多方块旁的空气空隙中安全加装 IV 世界加速器（绝不触碰不匹配电压的线缆！）
+        // 自动跳过任何紧邻非 IV 单方块 GT 机器的位置，彻底杜绝超压爆炸风险。
         return 0;
     }
 
@@ -542,7 +542,7 @@ public final class TurboTestArenaBuilder {
             if (te instanceof IGregTechTileEntity) {
                 IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
                 if (mte != null) {
-                    // Mode 1 = TileEntity acceleration mode (accelerates GT machines, Apiaries, Crops!)
+                    // 模式 1 = TileEntity 加速模式（可同时加速 GT 机器、蜂箱与农作物！）
                     try {
                         java.lang.reflect.Field fMode = mte.getClass().getDeclaredField("mMode");
                         fMode.setAccessible(true);
@@ -669,10 +669,10 @@ public final class TurboTestArenaBuilder {
     }
 
     /**
-     * Dev-only builder for live verification of all 3 ProductionLine modes:
-     * Rig 1 = SINGLE_MACHINE_PROXY + VirtualMachineShadow (IV Electric Furnace),
-     * Rig 2 = BLACK_BOX + 3D Zone Lock + Tier-2 FindIt probe (HV Electric Furnace, Netherrack -> Nether Brick),
-     * Rig 3 = PASSIVE + 3D Zone Lock + Tier-1 Client-Synced Storage Drawer (Sponge drip).
+     * 仅限开发态的测试台构建器，用于实机验证全部 3 种产线（ProductionLine）工作模式：
+     * 1 号测试台 = SINGLE_MACHINE_PROXY 单机代理 + VirtualMachineShadow（IV 电炉），
+     * 2 号测试台 = BLACK_BOX 黑盒产线 + 3D 区域锁 + 二级 FindIt 探针（HV 电炉，下界岩 -> 下界砖），
+     * 3 号测试台 = PASSIVE 被动产线 + 3D 区域锁 + 一级客户端同步储物抽屉（海绵持续滴落）。
      */
     public static LinesArenaCoords buildProductionLinesArena(WorldServer ws, EntityPlayer owner, BlockPos3 origin) {
         LinesArenaCoords c = new LinesArenaCoords(origin);
@@ -680,7 +680,7 @@ public final class TurboTestArenaBuilder {
         ws.getWorldInfo().setThundering(false);
         ws.setWorldTime(6000L);
 
-        // Flat stone pad (26 x 10)
+        // 平整石质基座（26 x 10）
         for (int dx = -1; dx <= 25; dx++) {
             for (int dz = -1; dz <= 9; dz++) {
                 ws.setBlock(origin.x + dx, origin.y - 1, origin.z + dz, Blocks.stone, 0, 2);
@@ -692,7 +692,7 @@ public final class TurboTestArenaBuilder {
 
         int genId = findGtMetaId("MTEDebugPowerGenerator", "", 15498);
 
-        // Public supply chest outside all locked regions
+        // 位于所有锁定区域之外的公共原料补给箱
         ws.setBlock(c.supplyChest.x, c.supplyChest.y, c.supplyChest.z, Blocks.chest, 2, 2);
         TileEntity supTe = ws.getTileEntity(c.supplyChest.x, c.supplyChest.y, c.supplyChest.z);
         if (supTe instanceof IInventory) {
@@ -703,9 +703,9 @@ public final class TurboTestArenaBuilder {
         }
         c.summaryLines.add("SUPPLY_CHEST@" + c.supplyChest);
 
-        // --- RIG 1: SINGLE_MACHINE_PROXY + VirtualMachineShadow ---
+        // --- 1 号测试台：SINGLE_MACHINE_PROXY 单机代理 + VirtualMachineShadow ---
         int ivFurnaceId = gregtech.api.enums.ItemList.Machine_IV_E_Furnace.get(1).getItemDamage();
-        // MTEDebugPowerGenerator emits EU on all faces EXCEPT frontFacing -> face DOWN so UP powers the furnace!
+        // MTEDebugPowerGenerator 在非正面输出 EU -> 令其面朝下，使顶面向上为电炉供电！
         placeIvDebugPower(ws, owner, c.rig1Machine.x, c.rig1Machine.y - 1, c.rig1Machine.z, genId, ForgeDirection.DOWN, 5);
         placeGtAutoOutputMachine(ws, owner, c.rig1Machine.x, c.rig1Machine.y, c.rig1Machine.z, ivFurnaceId,
                 ForgeDirection.SOUTH, ForgeDirection.EAST);
@@ -714,7 +714,7 @@ public final class TurboTestArenaBuilder {
         ws.setBlock(c.rig1OutputPort.x, c.rig1OutputPort.y, c.rig1OutputPort.z, Blocks.chest, 3, 2);
         c.summaryLines.add("RIG1_SINGLE_PROXY in=" + c.rig1InputPort + " machine=" + c.rig1Machine + " out=" + c.rig1OutputPort);
 
-        // --- RIG 2: BLACK_BOX + 3D Zone Lock + Tier-2 FindIt Probe ---
+        // --- 2 号测试台：BLACK_BOX 黑盒产线 + 3D 区域锁 + 二级 FindIt 探针 ---
         int hvFurnaceId = gregtech.api.enums.ItemList.Machine_HV_E_Furnace.get(1).getItemDamage();
         placeIvDebugPower(ws, owner, c.rig2InternalMachine.x, c.rig2InternalMachine.y - 1, c.rig2InternalMachine.z,
                 genId, ForgeDirection.DOWN, 3);
@@ -723,7 +723,7 @@ public final class TurboTestArenaBuilder {
         ws.setBlock(c.rig2InputPort.x, c.rig2InputPort.y - 1, c.rig2InputPort.z, Blocks.hopper, 5, 2); // EAST
         ws.setBlock(c.rig2InputPort.x, c.rig2InputPort.y, c.rig2InputPort.z, Blocks.chest, 3, 2);
         ws.setBlock(c.rig2OutputPort.x, c.rig2OutputPort.y, c.rig2OutputPort.z, Blocks.chest, 3, 2);
-        // Decoy chest inside locked zone holding Emerald Blocks (must NEVER leak to public STOCK!)
+        // 锁定区域内部的诱饵箱，装有绿宝石块（绝不能泄露进公共可用库存 STOCK！）
         ws.setBlock(c.rig2DecoyChest.x, c.rig2DecoyChest.y, c.rig2DecoyChest.z, Blocks.chest, 2, 2);
         TileEntity d2 = ws.getTileEntity(c.rig2DecoyChest.x, c.rig2DecoyChest.y, c.rig2DecoyChest.z);
         if (d2 instanceof IInventory) {
@@ -732,7 +732,7 @@ public final class TurboTestArenaBuilder {
         c.summaryLines.add("RIG2_BLACKBOX in=" + c.rig2InputPort + " internal=" + c.rig2InternalMachine
                 + " decoy=" + c.rig2DecoyChest + " out=" + c.rig2OutputPort);
 
-        // --- RIG 3: PASSIVE + 3D Zone Lock + Tier-1 Client-Synced Storage Drawer ---
+        // --- 3 号测试台：PASSIVE 被动产线 + 3D 区域锁 + 一级客户端同步储物抽屉 ---
         Block drawerBlk = GameData.getBlockRegistry().getObject("StorageDrawers:fullDrawers1");
         if (drawerBlk != null) {
             ws.setBlock(c.rig3OutputPort.x, c.rig3OutputPort.y, c.rig3OutputPort.z, drawerBlk, 0, 2);
@@ -748,7 +748,7 @@ public final class TurboTestArenaBuilder {
         }
         ws.setBlock(c.rig3OutputPort.x, c.rig3OutputPort.y + 1, c.rig3OutputPort.z, Blocks.hopper, 0, 2); // DOWN
         ws.setBlock(c.rig3InternalDripChest.x, c.rig3InternalDripChest.y, c.rig3InternalDripChest.z, Blocks.chest, 3, 2);
-        // Decoy chest inside locked zone holding Diamond Blocks (must NEVER leak to public STOCK!)
+        // 锁定区域内部的诱饵箱，装有钻石块（绝不能泄露进公共可用库存 STOCK！）
         ws.setBlock(c.rig3DecoyChest.x, c.rig3DecoyChest.y, c.rig3DecoyChest.z, Blocks.chest, 2, 2);
         TileEntity d3 = ws.getTileEntity(c.rig3DecoyChest.x, c.rig3DecoyChest.y, c.rig3DecoyChest.z);
         if (d3 instanceof IInventory) {
@@ -761,7 +761,7 @@ public final class TurboTestArenaBuilder {
         return c;
     }
 
-    /** Drops 12x Sponge into Rig 3's internal locked hopper-chest so it drips live into the Storage Drawer. */
+    /** 向 3 号测试台内部锁定的漏斗箱中投入 12 块海绵，使其按真实漏斗速率逐个流入储物抽屉。 */
     public static boolean triggerPassiveRigDrip(WorldServer ws) {
         LinesArenaCoords c = lastLinesArena;
         if (ws == null || c == null) return false;
@@ -776,8 +776,8 @@ public final class TurboTestArenaBuilder {
 
     private static void placeGtAutoOutputMachine(WorldServer ws, EntityPlayer owner, int x, int y, int z,
                                                  int metaId, ForgeDirection front, ForgeDirection outputSide) {
-        // In GT5u MTEBasicMachine: getFrontFacing() is the OUTPUT port (GTItemTransfer.outOfMachine),
-        // while mMainFacing is the visual front screen!
+        // 在 GT5u MTEBasicMachine 中：getFrontFacing() 实际是自动输出口（GTItemTransfer.outOfMachine），
+        // 而 mMainFacing 才是机器正面的显示屏朝向！
         placeGtMachine(ws, owner, x, y, z, metaId, outputSide);
         try {
             TileEntity te = ws.getTileEntity(x, y, z);
@@ -795,15 +795,15 @@ public final class TurboTestArenaBuilder {
     }
 
     /**
-     * Dev-only empty stone pad + supply chest for live verification of Milestone 2
-     * (player-designated CropsNH auto-farm building from scratch: clear obstruction -> dig water pit ->
-     * pour water -> replace stone with dirt -> anti-trample hoe -> crop sticks -> plant parents -> breed).
+     * 仅限开发态的空石台 + 补给箱构建器，用于实机验证里程碑 2
+     * （玩家划定区域的 CropsNH 全自动从零开荒建田流程：清理地面障碍 -> 挖水源坑 ->
+     * 倒水 -> 挖除非泥土方块换填泥土 -> 防踩踏锄地 -> 架设作物架 -> 种植亲本 -> 自动杂交育种）。
      */
     public static String buildEmptyCropsTestPad(WorldServer ws, BlockPos3 origin) {
-        // 11x11 flat pad at origin (farm zone designated at [ox+2..ox+4, oz+2..oz+4], y=origin.y)
-        // Use stone perimeter (proves outside boundary untouched!) and realistic mixed grass + sand + gravel inside
-        // (proves CLEAR_OBSTRUCTION + DIG_NON_DIRT_SOIL + PLACE_DIRT + DIG_WATER_PIT + POUR_WATER + HOE + STICKS + PLANT!)
-        // Clear any pre-existing container at supplyPos before rebuilding the pad so old items don't litter the floor
+        // 原点处铺设 11x11 平整测试台（农田划定区域为 [ox+2..ox+4, oz+2..oz+4], y=origin.y）
+        // 外围铺设石质边界（证明边界外方块毫发无损！），农田内部混合铺设真实的草方块 + 沙子 + 沙砾
+        // （一次完整验证 CLEAR_OBSTRUCTION + DIG_NON_DIRT_SOIL + PLACE_DIRT + DIG_WATER_PIT + POUR_WATER + HOE + STICKS + PLANT！）
+        // 重建测试台前先清空 supplyPos 处原有的旧容器，防止上次残留物品爆一地
         BlockPos3 supplyPos = new BlockPos3(origin.x - 1, origin.y, origin.z + 3);
         TileEntity prevSupply = ws.getTileEntity(supplyPos.x, supplyPos.y, supplyPos.z);
         if (prevSupply instanceof IInventory) {
@@ -823,7 +823,7 @@ public final class TurboTestArenaBuilder {
                 }
             }
         }
-        // Clear any leftover dropped EntityItems in the test pad area from earlier runs
+        // 清理测试台区域内上一轮测试遗留的地面掉落物实体（EntityItem）
         @SuppressWarnings("unchecked")
         List<net.minecraft.entity.item.EntityItem> oldDrops = ws.getEntitiesWithinAABB(
                 net.minecraft.entity.item.EntityItem.class,
@@ -835,12 +835,12 @@ public final class TurboTestArenaBuilder {
                 d.setDead();
             }
         }
-        // Make 2 soil tiles inside the 3x3 farm non-dirt (sand + gravel) + 1 dirt obstruction on corner!
+        // 将 3x3 农田内的 2 格土壤设为非泥土（沙子 + 沙砾），并在角落地面上放 1 块泥土障碍物！
         ws.setBlock(origin.x + 2, origin.y - 1, origin.z + 2, Blocks.sand, 0, 2);
         ws.setBlock(origin.x + 4, origin.y - 1, origin.z + 4, Blocks.gravel, 0, 2);
         ws.setBlock(origin.x + 2, origin.y, origin.z + 2, Blocks.dirt, 0, 2);
 
-        // Place public supply chest OUTSIDE the farm zone at (ox-1, oy, oz+3) with farm building materials
+        // 在农田区域外侧 (ox-1, oy, oz+3) 放置公共补给箱，备齐建田与育种材料
         ws.setBlock(supplyPos.x, supplyPos.y, supplyPos.z, Blocks.chest, 5, 2);
         TileEntity te = ws.getTileEntity(supplyPos.x, supplyPos.y, supplyPos.z);
         if (te instanceof IInventory) {
@@ -849,31 +849,31 @@ public final class TurboTestArenaBuilder {
             inv.setInventorySlotContents(1, new ItemStack(Items.water_bucket, 1));
             inv.setInventorySlotContents(2, new ItemStack(Items.iron_hoe, 1));
             inv.setInventorySlotContents(3, new ItemStack(Items.wheat_seeds, 8));
-            inv.setInventorySlotContents(5, new ItemStack(Blocks.red_flower, 8, 3)); // Azure Bluet (Wheat + AzureBluet -> Flax!)
+            inv.setInventorySlotContents(5, new ItemStack(Blocks.red_flower, 8, 3)); // 茜草花（小麦 + 茜草花 -> 亚麻！）
             inv.setInventorySlotContents(6, new ItemStack(Items.reeds, 8));
             Item spadeItem = GameData.getItemRegistry().getObject("cropsnh:reinforcedSpade");
             if (spadeItem == null) spadeItem = GameData.getItemRegistry().getObject("cropsnh:spade");
             if (spadeItem != null) {
                 inv.setInventorySlotContents(7, new ItemStack(spadeItem, 1));
             }
-            inv.setInventorySlotContents(8, new ItemStack(Blocks.iron_block, 8)); // For Ferrofern y-2 sub-soil test!
+            inv.setInventorySlotContents(8, new ItemStack(Blocks.iron_block, 8)); // 供铁蕨（Ferrofern）y-2 底层矿块需求测试使用！
             Item nhFert = GameData.getItemRegistry().getObject("cropsnh:fertilizer");
             if (nhFert != null) {
-                inv.setInventorySlotContents(9, new ItemStack(nhFert, 64)); // CropsNH Fertilizer (potency=100, fills to 100 in 1 click!)
+                inv.setInventorySlotContents(9, new ItemStack(nhFert, 64)); // CropsNH 专用肥料（肥效=100，右键一次即可补满 100 点肥力！）
             } else {
                 inv.setInventorySlotContents(9, new ItemStack(Items.dye, 64, 15));
             }
             inv.setInventorySlotContents(10, new ItemStack(Blocks.cobblestone, 64));
-            inv.setInventorySlotContents(11, new ItemStack(Blocks.clay, 16)); // For ClayLily 2-step y-2 sub-soil!
+            inv.setInventorySlotContents(11, new ItemStack(Blocks.clay, 16)); // 供粘土百合（ClayLily）两步杂交的 y-2 底层粘土块需求测试使用！
             inv.setInventorySlotContents(12, new ItemStack(Items.pumpkin_seeds, 16));
             inv.setInventorySlotContents(13, new ItemStack(Blocks.vine, 16));
             inv.setInventorySlotContents(14, new ItemStack(Blocks.waterlily, 16));
-            inv.setInventorySlotContents(15, new ItemStack(Blocks.red_flower, 16, 5)); // Orange Tulip for 3-parent Malaxia!
+            inv.setInventorySlotContents(15, new ItemStack(Blocks.red_flower, 16, 5)); // 供三亲本孔雀石花（Malaxia）杂交使用的橙色郁金香！
             List<ItemStack> copperBlocks = net.minecraftforge.oredict.OreDictionary.getOres("blockCopper");
             if (copperBlocks != null && !copperBlocks.isEmpty()) {
                 ItemStack cb = copperBlocks.get(0).copy();
                 cb.stackSize = 16;
-                inv.setInventorySlotContents(16, cb); // Copper Block for 3-parent Malaxia y-2 sub-soil!
+                inv.setInventorySlotContents(16, cb); // 供三亲本孔雀石花（Malaxia）y-2 底层铜块需求测试使用！
             }
             Item stoneSpade = GameData.getItemRegistry().getObject("cropsnh:spade");
             if (stoneSpade != null) {
@@ -894,7 +894,7 @@ public final class TurboTestArenaBuilder {
             }
             te.markDirty();
         }
-        // Ensure daytime so CropsNH crops have full sky light 15 during live verification
+        // 切换至白天，确保实机验证期间 CropsNH 作物拥有满格 15 级天空光照
         ws.setWorldTime(6000L);
         return "CROPS_EMPTY_PAD origin=" + origin + " farmZone=(" + (origin.x + 2) + "," + (origin.z + 2)
                 + ")..(" + (origin.x + 4) + "," + (origin.z + 4) + ") y=" + origin.y + " supply=" + supplyPos;

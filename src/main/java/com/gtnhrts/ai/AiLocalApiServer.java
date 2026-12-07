@@ -16,14 +16,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Localhost-only ({@code 127.0.0.1}) HTTP + JSON AI Control &amp; Tool API Server.
+ * 仅限本地回环（{@code 127.0.0.1}）的 HTTP + JSON AI 控制与工具 API 服务端。
  *
- * <p>Allows any external AI agent (OpenClaw, Claude/MCP bridge, Python/Node scripts, local web UI)
- * to discover GTNH-RTS tools ({@code GET /api/v1/tools}), inspect live state ({@code GET /api/v1/status}),
- * invoke any legit mod tool ({@code POST /api/v1/tools/call} or {@code POST /api/v1/tool/<name>}),
- * or send natural-language instructions ({@code POST /api/v1/chat}).</p>
+ * <p>允许外部 AI 智能体（OpenClaw、Claude/MCP 桥接、Python/Node 脚本、本地 Web UI）
+ * 发现 GTNH-RTS 工具（{@code GET /api/v1/tools}）、查询实时状态（{@code GET /api/v1/status}）、
+ * 调用模组合法工具（{@code POST /api/v1/tools/call} 或 {@code POST /api/v1/tool/<name>}），
+ * 或发送自然语言指令（{@code POST /api/v1/chat}）。</p>
  *
- * <p>Security: ALWAYS binds strictly to loopback {@code 127.0.0.1} and supports optional Bearer/X-API-Key auth.</p>
+ * <p>安全性：严格仅绑定回环地址 {@code 127.0.0.1}，并支持可选的 Bearer/X-API-Key 鉴权。</p>
  */
 public final class AiLocalApiServer {
 

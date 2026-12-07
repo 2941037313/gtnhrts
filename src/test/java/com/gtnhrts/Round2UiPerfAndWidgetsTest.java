@@ -33,20 +33,20 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java headless JUnit 5 verification suite for Round-2 Slice 4:
- * 2-level paged CJK {@link RtsTrueTypeFont} lookup/width/wrap/slice, {@link LiquidWidgets}
- * {@code TextEditPolicy} &amp; interactive scrollbar drag math, {@link RtsPlannerLinePanel.ScrollMath}
- * 2-column clamping &amp; hitbox width, {@link LiquidGlassRenderer} primitive donut hash &amp;
- * scissor overflow symmetry, {@link StorageAccessConfig#getRevision()}, {@link NeiBridge.KeyRoutingPolicy},
- * {@link LiquidCommanderScreen.TreeFilterPolicy}, and 1-to-1 {@code en_US.lang}/{@code zh_CN.lang} parity.
+ * 第 2 轮切片 4 纯 Java 无头 JUnit 5 验证测试套件：
+ * 二级分页中日韩字体 {@link RtsTrueTypeFont} 查找/测宽/折行/可视切片、{@link LiquidWidgets}
+ * {@code TextEditPolicy} 文本编辑策略与可拖拽滚动条数学计算、{@link RtsPlannerLinePanel.ScrollMath}
+ * 双列滚动限幅与碰撞宽度、{@link LiquidGlassRenderer} 64 位原生圆环哈希与裁剪栈溢出对称性、
+ * {@link StorageAccessConfig#getRevision()}、{@link NeiBridge.KeyRoutingPolicy}、
+ * {@link LiquidCommanderScreen.TreeFilterPolicy}，以及中英文语言文件一对一完整性校验。
  *
- * <p>Strictly zero {@code net.minecraft.*} or {@code org.lwjgl.*} imports.</p>
+ * <p>严格零 Minecraft 或 LWJGL 类导入依赖。</p>
  */
 class Round2UiPerfAndWidgetsTest {
 
     @Test
     void trueTypeFontTwoLevelCjkGlyphPagesAtlasSizingVisibleSliceAndRegexFreeWrap() {
-        // 1. Fast array-backed font table returns identical singleton instances without string key churn
+        // 1. 基于定长数组的字体缓存表直接返回同一单例实例，零字符串拼接分配
         RtsTrueTypeFont regA = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont regB = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont boldHero = RtsTrueTypeFont.bold(19.0f);
@@ -56,13 +56,13 @@ class Round2UiPerfAndWidgetsTest {
         assertSame(boldHero, RtsTrueTypeFont.bold(19.0f));
         assertSame(monoBold, RtsTrueTypeFont.mono(12.0f, true));
 
-        // 2. Atlas memory optimization: 512x512 for mono and >=14.5f heading fonts; 1024x1024 for CJK body fonts
+        // 2. 字形图集内存分级优化：等宽字体与 >=14.5f 大字号标题用 512x512；中日韩正文字体用 1024x1024
         assertEquals(1024, regA.getAtlasSizeForTest(), "Dense CJK body font (<14.5f) should keep 1024x1024 atlas");
         assertEquals(512, boldMid.getAtlasSizeForTest(), "Heading font >=14.5f must use compact 512x512 atlas");
         assertEquals(512, boldHero.getAtlasSizeForTest(), "Hero font 19.0f must use compact 512x512 atlas");
         assertEquals(512, monoBold.getAtlasSizeForTest(), "Monospace font must use compact 512x512 atlas");
 
-        // 3. 2-level BMP glyph page rasterization across ASCII, CJK, and geometric UI symbols
+        // 3. 覆盖 ASCII、中日韩汉字与几何 UI 符号的二级 BMP 字形页按需光栅化
         RtsTrueTypeFont probeFont = RtsTrueTypeFont.regular(13.5f);
         int beforeCount = RtsTrueTypeFont.getCachedGlyphCountForTest(probeFont);
         String sample = "GTNH-RTS 工业高炉多方块与无线终端 [▾][▸] ✓…";
@@ -75,7 +75,7 @@ class Round2UiPerfAndWidgetsTest {
         assertTrue(widestDigit >= '0' && widestDigit <= '9');
         assertEquals(widestDigit, probeFont.widestDigitChar(), "widestDigitChar() must return cached digit");
 
-        // 4. width(s) matches widthRange(s, 0, len) and survives >2048 entries via 2-generation swap
+        // 4. width(s) 与 widthRange(s, 0, len) 结果一致，并通过双代交替缓存平稳承载超过 2048 条记录
         float fullW = probeFont.width(sample);
         assertTrue(fullW > 40.0f);
         assertEquals(fullW, probeFont.widthRange(sample, 0, sample.length()), 1.0E-3f);
@@ -86,10 +86,10 @@ class Round2UiPerfAndWidgetsTest {
         for (int i = 0; i < 2200; i++) {
             assertTrue(probeFont.width("缓存压力测试条目#" + i) > 10.0f);
         }
-        // Hot string measured before generation swap is promoted cleanly from widthGenPrev with identical width
+        // 世代切换前测算过的热点字符串可从上一代缓存 widthGenPrev 无损晋升并保持宽度完全一致
         assertEquals(fullW, probeFont.width(sample), 1.0E-3f);
 
-        // 5. O(N) computeVisibleSlice keeps caret inside viewport without O(N^2) substring loops
+        // 5. O(N) 复杂度的 computeVisibleSlice 将光标保持在可视区内，彻底消除 O(N^2) 子串截取循环
         long fitsAll = probeFont.computeVisibleSlice("短文本ABC", 6, 300.0f);
         assertEquals(0, (int) (fitsAll >>> 32));
         assertEquals(6, (int) fitsAll);
@@ -105,7 +105,7 @@ class Round2UiPerfAndWidgetsTest {
                     "Visible slice width must fit within maxWidth");
         }
 
-        // 6. Regex-free wrap() handles CRLF/LF, empty lines, ASCII word breaks, CJK runs, and maxLines ellipsis
+        // 6. 无正则的 wrap() 正确处理 CRLF/LF 换行、空行、英文单词断行、中日韩连续文本及最大行数省略号
         List<String> lines = probeFont.wrap(
                 "第一段包含很长的中文工业产线描述需要自动折行\r\n\nSecond line wraps cleanly at ASCII spaces without regex split and truncates last line",
                 120.0f, 5);
@@ -121,15 +121,15 @@ class Round2UiPerfAndWidgetsTest {
 
     @Test
     void textEditPolicyAndTextInputErgonomicsSupportCaretDeleteCtrlBackspaceClearAndScrollbarDrag() {
-        // 1. Pure TextEditPolicy: caret navigation, mid-string insert, Backspace vs Delete, Ctrl+Backspace, Paste
+        // 1. 纯文本编辑策略 TextEditPolicy：光标移动、中间插入、退格与向后删除、Ctrl+退格删词、剪贴板粘贴
         LiquidWidgets.TextEditPolicy.EditState st = new LiquidWidgets.TextEditPolicy.EditState("hello world_123", 15, false);
 
-        // Ctrl+Backspace deletes trailing word "world_123" -> leaves "hello "
+        // Ctrl+Backspace 一次性删掉末尾单词 "world_123" -> 留下 "hello "
         st = LiquidWidgets.TextEditPolicy.applyKey(st, '\b', LiquidWidgets.TextEditPolicy.KEY_BACK, true, 64);
         assertEquals("hello ", st.value);
         assertEquals(6, st.caretPos);
 
-        // Home -> caret 0; forward Delete removes 'h'; typing 'H' inserts at 0 -> "Hello "
+        // Home 移至索引 0；Delete 删掉 'h'；输入 'H' 在句首插入 -> 得到 "Hello "
         st = LiquidWidgets.TextEditPolicy.applyKey(st, '\0', LiquidWidgets.TextEditPolicy.KEY_HOME, false, 64);
         assertEquals(0, st.caretPos);
         st = LiquidWidgets.TextEditPolicy.applyKey(st, '\0', LiquidWidgets.TextEditPolicy.KEY_DELETE, false, 64);
@@ -139,14 +139,14 @@ class Round2UiPerfAndWidgetsTest {
         assertEquals("Hello ", st.value);
         assertEquals(1, st.caretPos);
 
-        // End -> caret at 6; paste multiline string -> sanitizes newlines & respects maxLen
+        // End 移至索引 6；粘贴多行文本 -> 自动清洗换行符并遵守最大长度 maxLen 截断
         st = LiquidWidgets.TextEditPolicy.applyKey(st, '\0', LiquidWidgets.TextEditPolicy.KEY_END, false, 64);
         assertEquals(6, st.caretPos);
         st = LiquidWidgets.TextEditPolicy.applyPaste(st, "GTNH\r\n2.9", 14);
         assertEquals("Hello GTNH 2.9", st.value);
         assertEquals(14, st.caretPos);
 
-        // Left x4 -> caret before " 2.9" (index 10); Backspace removes 'H' (index 9), Delete removes ' ' (index 9)
+        // 左移 4 次 -> 光标停在 " 2.9" 前（索引 10）；Backspace 删掉 'H'（索引 9），Delete 删掉空格（索引 9）
         for (int i = 0; i < 4; i++) {
             st = LiquidWidgets.TextEditPolicy.applyKey(st, '\0', LiquidWidgets.TextEditPolicy.KEY_LEFT, false, 64);
         }
@@ -158,17 +158,17 @@ class Round2UiPerfAndWidgetsTest {
         assertEquals("Hello GTN2.9", st.value);
         assertEquals(9, st.caretPos);
 
-        // Ctrl+Left jumps to start of "GTN2", Ctrl+Right jumps past word
+        // Ctrl+Left 跳至单词 "GTN2" 词首，Ctrl+Right 跳过整个单词至词尾
         st = LiquidWidgets.TextEditPolicy.applyKey(st, '\0', LiquidWidgets.TextEditPolicy.KEY_LEFT, true, 64);
         assertEquals(6, st.caretPos);
         st = LiquidWidgets.TextEditPolicy.applyKey(st, '\0', LiquidWidgets.TextEditPolicy.KEY_RIGHT, true, 64);
         assertEquals(10, st.caretPos);
 
-        // Linux/Windows Ctrl+Backspace ASCII 127 DEL char also deletes word
+        // Linux/Windows 下 Ctrl+Backspace 产生的 ASCII 127 DEL 控制字符同样触发整词删除
         st = LiquidWidgets.TextEditPolicy.applyKey(st, (char) 127, 0, false, 64);
         assertEquals("Hello .9", st.value);
 
-        // 2. Live LiquidWidgets TextInput: Right-click clear, clickable 'x' clear button, and mid-caret typing
+        // 2. 实时 LiquidWidgets 输入框交互：右键一键清空、点击末尾 'x' 按钮清空与文本中间插入输入
         LiquidWidgets ui = new LiquidWidgets();
         ui.beginFrame();
         final int[] changeCount = { 0 };
@@ -181,14 +181,14 @@ class Round2UiPerfAndWidgetsTest {
         input.visibleThisFrame = true;
         input.clearButtonVisible = true;
 
-        // Right-click (button == 1) inside TextInput clears immediately and focuses input!
+        // 在输入框内点击鼠标右键（button == 1）立即清空内容并自动获取焦点！
         assertTrue(ui.handleMouseClicked(140, 65, 1));
         assertEquals("search_box", ui.getFocusedInputId());
         assertEquals("", input.value);
         assertEquals(0, input.caretPos);
         assertEquals(1, changeCount[0]);
 
-        // Type "AC", move Left, type "B" -> "ABC"
+        // 先输入 "AC"，左移一格光标，再输入 "B" -> 得到 "ABC"
         assertTrue(ui.handleKeyTyped('A', 0, false));
         assertTrue(ui.handleKeyTyped('C', 0, false));
         assertTrue(ui.handleKeyTyped('\0', LiquidWidgets.TextEditPolicy.KEY_LEFT, false));
@@ -197,19 +197,19 @@ class Round2UiPerfAndWidgetsTest {
         assertEquals("ABC", input.value);
         assertEquals(2, input.caretPos);
 
-        // Left-click (button == 0) on trailing 'x' clear zone [x+w-24 .. x+w) clears text!
+        // 左键点击（button == 0）输入框右侧末尾 'x' 清空热区 [x+w-24 .. x+w) 立即清空文本！
         input.clearButtonVisible = true;
         assertTrue(ui.handleMouseClicked(290, 65, 0));
         assertEquals("", input.value);
         assertEquals(0, input.caretPos);
 
-        // Deferred tooltip lifecycle
+        // 延迟渲染悬浮提示框的生命周期校验
         ui.deferTooltip("打开设置", 120, 40);
         assertEquals("打开设置", ui.getDeferredTooltipText());
         ui.beginModalLayer();
         assertNull(ui.getDeferredTooltipText(), "Opening modal layer must clear underlying deferred tooltips");
 
-        // 3. ScrollBarMath & live interactive scrollbar thumb drag + track click
+        // 3. 滚动条数学模型 ScrollBarMath 与滑块拖拽 + 轨道点击实时跳转
         assertEquals(20.0, LiquidWidgets.ScrollBarMath.computeThumbHeight(200, 10, 100), 1.0E-4);
         assertEquals(18.0, LiquidWidgets.ScrollBarMath.computeThumbHeight(100, 1, 500), 1.0E-4,
                 "Scrollbar thumb height must never shrink below 18px");
@@ -221,7 +221,7 @@ class Round2UiPerfAndWidgetsTest {
         assertEquals(0, curScroll);
         ui.registerScrollBarHeadless("catalog_list", 315, 50, 200, curScroll, 10, 100);
 
-        // Grab thumb near top (y=55, grabOffset=5) and drag halfway down (travel=180 -> y=145 => frac=0.5 => scroll=45)
+        // 按住滑块顶部附近（y=55，抓取偏移 5）向下拖动一半行程（行程 180 -> y=145 => 比例 0.5 => 滚动值 45）
         assertTrue(ui.handleMouseClicked(316, 55, 0));
         assertEquals(0, ui.getScrollOffset("catalog_list"));
         ui.handleMouseDragged(316, 145);
@@ -235,19 +235,19 @@ class Round2UiPerfAndWidgetsTest {
 
     @Test
     void plannerLineTwoColumnScrollMathAndEmbeddedColumnHitboxWidthStayExact() {
-        // 1-column vs 2-column visual row count
+        // 单列与双列布局下的视觉总行数换算
         assertEquals(0, RtsPlannerLinePanel.ScrollMath.computeTotalVisualRows(0, 2));
         assertEquals(10, RtsPlannerLinePanel.ScrollMath.computeTotalVisualRows(10, 1));
         assertEquals(5, RtsPlannerLinePanel.ScrollMath.computeTotalVisualRows(10, 2));
         assertEquals(6, RtsPlannerLinePanel.ScrollMath.computeTotalVisualRows(11, 2));
 
-        // 2-column maxScroll: 10 items in 2 cols = 5 visual rows; with 3 visible rows -> maxScroll = 2 (NOT 7!)
+        // 双列最大滚动行：10 个条目排 2 列 = 5 个视觉行；可视 3 行时 -> maxScroll = 2（绝非 7！）
         assertEquals(2, RtsPlannerLinePanel.ScrollMath.computeMaxScroll(10, 2, 3));
         assertEquals(0, RtsPlannerLinePanel.ScrollMath.computeMaxScroll(6, 2, 3));
         assertEquals(2, RtsPlannerLinePanel.ScrollMath.clampScrollOffset(99, 10, 2, 3));
         assertEquals(0, RtsPlannerLinePanel.ScrollMath.clampScrollOffset(-5, 10, 2, 3));
 
-        // Embedded column width subtracts (scrollbarW + 4) whenever maxRowScroll > 0 so right column never overlaps scrollbar
+        // 当存在垂直滚动（maxRowScroll > 0）时，内嵌列宽自动扣除 (scrollbarW + 4)，防止右列卡片压住滚动条
         int wNoScroll = RtsPlannerLinePanel.ScrollMath.computeEmbeddedColWidth(400, 2, 0, 5);
         int wWithScroll = RtsPlannerLinePanel.ScrollMath.computeEmbeddedColWidth(400, 2, 3, 5);
         assertTrue(wWithScroll < wNoScroll, "Scrollable 2-col grid must reserve right scrollbar gutter");
@@ -257,7 +257,7 @@ class Round2UiPerfAndWidgetsTest {
 
     @Test
     void liquidGlassDonutHashAndScissorClipOverflowSymmetryHold() {
-        // 1. Primitive 64-bit FNV-1a Donut Ring cache key sensitivity & determinism
+        // 1. 基于原生 64 位 FNV-1a 哈希的圆环进度条缓存键敏感度与确定性校验
         int[] valsA = { 12, 8, 4, 2 };
         int[] colsA = { 0xFF38BDF8, 0xFF22C55E, 0xFFF59E0B, 0xFFEF4444 };
         long h1 = LiquidGlassRenderer.computeDonutHash(108, 14, 0x3894A3B8, valsA, colsA);
@@ -269,34 +269,34 @@ class Round2UiPerfAndWidgetsTest {
         assertNotEquals(h1, LiquidGlassRenderer.computeDonutHash(108, 14, 0x3894A3B8, new int[] { 12, 9, 4, 2 }, colsA));
         assertNotEquals(h1, LiquidGlassRenderer.computeDonutHash(108, 14, 0x3894A3B8, valsA,
                 new int[] { 0xFF38BDF8, 0xFF22C55E, 0xFFF59E0B, 0xFFFFFFFF }));
-        // Negative segment counts clamp cleanly to 0
+        // 负数分段数安全截断归零
         assertEquals(
                 LiquidGlassRenderer.computeDonutHash(96, 12, 0x22FFFFFF, new int[] { 0, 5 }, new int[] { 1, 2 }),
                 LiquidGlassRenderer.computeDonutHash(96, 12, 0x22FFFFFF, new int[] { -7, 5 }, new int[] { 1, 2 }));
 
-        // 2. Scissor pushClipRectPure / popClipRectPure intersection & >32 overflow depth symmetry
+        // 2. 裁剪栈 pushClipRectPure / popClipRectPure 的交集计算与超过 32 层溢出时的压栈/弹栈对称性
         LiquidGlassRenderer.resetFrameState();
         assertEquals(0, LiquidGlassRenderer.getClipDepth());
 
-        // Outer clip: [100, 50, 400, 300] at 2x DPR on 1920x1080 -> physical [200, 1080-700=380, 800, 600]
+        // 外层裁剪框：1920x1080 屏幕 2 倍缩放下的 [100, 50, 400, 300] -> 物理像素 [200, 1080-700=380, 800, 600]
         int[] outer = LiquidGlassRenderer.pushClipRectPure(1920, 1080, 2.0, 100, 50, 400, 300);
         assertArrayEquals(new int[] { 200, 380, 800, 600 }, outer);
         assertEquals(1, LiquidGlassRenderer.getClipDepth());
 
-        // Nested child partially outside parent -> strictly intersected to parent bounds
+        // 部分超出父容器的嵌套子裁剪框 -> 严格与父级边界求交集截断
         int[] inner = LiquidGlassRenderer.pushClipRectPure(1920, 1080, 2.0, 50, 100, 200, 100);
-        // Child physical raw: x=[100..500], y=[1080-400=680 .. 1080-200=880]; intersected x=[200..500], y=[680..880]
+        // 子级原始物理区域：x=[100..500], y=[680..880]；求交后限制为 x=[200..500], y=[680..880]
         assertArrayEquals(new int[] { 200, 680, 300, 200 }, inner);
         assertEquals(2, LiquidGlassRenderer.getClipDepth());
 
-        // Push 38 MORE nested clips (total depth = 40 > CLIP_STACK.length 32!)
+        // 继续压入 38 层嵌套裁剪框（总深度 = 40 > 固定栈容量 CLIP_STACK.length 32！）
         for (int i = 0; i < 38; i++) {
             LiquidGlassRenderer.pushClipRectPure(1920, 1080, 2.0, 120, 110, 100, 80);
         }
         assertEquals(40, LiquidGlassRenderer.getClipDepth(),
                 "Overflow pushes beyond 32 must still increment clipDepth so popClip stays 1:1 symmetric");
 
-        // Pop 39 times: scissor MUST remain non-null (active) the entire way down to depth 1!
+        // 连续弹出 39 次：在退回深度 1 的全过程中，裁剪状态必须始终保持非 null 激活状态！
         for (int expectedRem = 39; expectedRem >= 1; expectedRem--) {
             int[] restored = LiquidGlassRenderer.popClipRectPure();
             assertNotNull(restored, "Scissor must remain active at remaining depth=" + expectedRem);
@@ -304,8 +304,8 @@ class Round2UiPerfAndWidgetsTest {
         }
         assertArrayEquals(new int[] { 200, 380, 800, 600 },
                 LiquidGlassRenderer.pushClipRectPure(1920, 1080, 2.0, 0, 0, 960, 540));
-        assertNotNull(LiquidGlassRenderer.popClipRectPure()); // back to depth 1
-        // Final pop empties stack cleanly -> returns null and depth == 0
+        assertNotNull(LiquidGlassRenderer.popClipRectPure()); // 已退回至深度 1
+        // 最后一次弹出彻底清空裁剪栈 -> 返回 null 且深度归零
         assertNull(LiquidGlassRenderer.popClipRectPure());
         assertEquals(0, LiquidGlassRenderer.getClipDepth());
     }
@@ -349,7 +349,7 @@ class Round2UiPerfAndWidgetsTest {
         int r8 = cfg.getRevision();
         assertTrue(r8 > r7);
 
-        // Reloading persisted state into a fresh isolated instance loads from disk and increments revision above initial 1
+        // 将持久化配置重新加载到全新隔离实例后，版本号必须高于初始值 1
         StorageAccessConfig reloaded = StorageAccessConfig.createIsolatedForTest(cfgFile);
         assertTrue(reloaded.getRevision() > 1);
         assertEquals(StorageAccessConfig.StorageFilterMode.WHITELIST, reloaded.getFilterMode());
@@ -362,7 +362,7 @@ class Round2UiPerfAndWidgetsTest {
         int keyE = 18;
         int keyR = 19;
 
-        // 1. Esc on focused NEI search/quantity blurs NEI instead of closing Commander; 'E' while typing in NEI never closes!
+        // 1. NEI 搜索框/数量框聚焦时按 Esc 仅取消 NEI 焦点而不关闭指挥官界面；在 NEI 打字时按 'E' 绝不误关界面！
         assertEquals(NeiBridge.KeyRoutingPolicy.KeyAction.UNFOCUS_NEI_TEXT,
                 NeiBridge.KeyRoutingPolicy.resolveCommanderKey(esc, keyE, true, false, false, false));
         assertEquals(NeiBridge.KeyRoutingPolicy.KeyAction.BLOCK_CLOSE_WHILE_TYPING,
@@ -370,7 +370,7 @@ class Round2UiPerfAndWidgetsTest {
         assertEquals(NeiBridge.KeyRoutingPolicy.KeyAction.DELEGATE,
                 NeiBridge.KeyRoutingPolicy.resolveCommanderKey(keyR, keyE, true, false, false, false));
 
-        // 2. Esc closes open popup/modal first; when idle, both Esc and E trigger smooth animated island close
+        // 2. 按 Esc 优先关闭当前打开的弹窗；无弹窗空闲时按 Esc 或 E 均触发灵动岛平滑收起动画
         assertEquals(NeiBridge.KeyRoutingPolicy.KeyAction.CLOSE_POPUP_OR_MODAL,
                 NeiBridge.KeyRoutingPolicy.resolveCommanderKey(esc, keyE, false, false, true, false));
         assertEquals(NeiBridge.KeyRoutingPolicy.KeyAction.CLOSE_POPUP_OR_MODAL,
@@ -407,14 +407,14 @@ class Round2UiPerfAndWidgetsTest {
         assertEquals("0/0", fullFlat.get(1).path);
         assertTrue(fullFlat.get(1).expandable && !fullFlat.get(1).collapsed);
 
-        // Collapsing "0/0" hides wireStock & missingResin, leaving [root, boardBranch(collapsed), okSibling]
+        // 折叠 "0/0" 分支后隐藏其下属的库存线材与缺失树脂节点，仅保留 [根节点, 电路板分支(已折叠), 正常兄弟节点]
         Set<String> collapsed = new HashSet<>(Collections.singletonList("0/0"));
         List<LiquidCommanderScreen.TreeFilterPolicy.FlatNode> collapsedFlat =
                 LiquidCommanderScreen.TreeFilterPolicy.flattenTree(root, collapsed, false);
         assertEquals(3, collapsedFlat.size());
         assertTrue(collapsedFlat.get(1).collapsed);
 
-        // missingOnly=true prunes okSibling & wireStock, keeping only [root -> boardBranch -> missingResin]
+        // 开启“仅看缺料”（missingOnly=true）后剪除已齐备分支，仅保留缺料路径 [根节点 -> 电路板分支 -> 缺失树脂]
         List<LiquidCommanderScreen.TreeFilterPolicy.FlatNode> missingFlat =
                 LiquidCommanderScreen.TreeFilterPolicy.flattenTree(root, Collections.<String>emptySet(), true);
         assertEquals(3, missingFlat.size());
@@ -422,7 +422,7 @@ class Round2UiPerfAndWidgetsTest {
         assertSame(boardBranch, missingFlat.get(1).node);
         assertSame(missingResin, missingFlat.get(2).node);
 
-        // Tree with zero missing nodes under missingOnly=true collapses cleanly to [root] (size == 1)
+        // 无任何缺料节点的配方树在 missingOnly=true 下干净折叠为仅剩 [根节点]（size == 1）
         RecipeTreeNode allReadyRoot = new RecipeTreeNode(circuit, 1, 0, 1, null, null, 1, false, false, "就绪",
                 Collections.singletonList(okSibling));
         List<LiquidCommanderScreen.TreeFilterPolicy.FlatNode> readyMissingFlat =
@@ -430,13 +430,13 @@ class Round2UiPerfAndWidgetsTest {
         assertEquals(1, readyMissingFlat.size());
         assertFalse(readyMissingFlat.get(0).expandable);
 
-        // 4. GlobalSearchPolicy matches Chinese/English route keywords across console routes
+        // 4. 全局搜索策略 GlobalSearchPolicy 支持跨控制台路由的中英文关键词检索
         assertTrue(LiquidCommanderScreen.GlobalSearchPolicy.matchesRoute("ORESIM", "矿脉与油田雷达", "seed"));
         assertTrue(LiquidCommanderScreen.GlobalSearchPolicy.matchesRoute("STORAGE", "站点与箱子名单", "ae2"));
         assertTrue(LiquidCommanderScreen.GlobalSearchPolicy.matchesRoute("SPECIAL", "农业 · 养蜂 · TC4", "crops"));
         assertFalse(LiquidCommanderScreen.GlobalSearchPolicy.matchesRoute("HOME", "基地总览与工作流", "unrelated_xyz"));
 
-        // 5. Dynamic Island frame-rate-independent exponential lerp & 140ms notice fade-in/out
+        // 5. 灵动岛帧率无关指数平滑插值与 140ms 通知淡入淡出曲线
         double w60 = 200.0;
         for (int i = 0; i < 3; i++) {
             w60 += (320.0 - w60) * RtsDynamicIsland.Layout.computeLerpFactor(0.05 / 3.0);
@@ -455,7 +455,7 @@ class Round2UiPerfAndWidgetsTest {
 
     @Test
     void langKeyParityAndZeroAllocSourceGuardsHold() throws Exception {
-        // 1. Exact 1-to-1 key parity between en_US.lang and zh_CN.lang
+        // 1. en_US.lang 与 zh_CN.lang 语言键严格一对一对齐校验
         Map<String, String> en = parseLangFile("src/main/resources/assets/gtnhrts/lang/en_US.lang");
         Map<String, String> zh = parseLangFile("src/main/resources/assets/gtnhrts/lang/zh_CN.lang");
         assertFalse(en.isEmpty());
@@ -472,14 +472,14 @@ class Round2UiPerfAndWidgetsTest {
         assertTrue(missingInEn.isEmpty(), "Keys present in zh_CN.lang but missing in en_US.lang: " + missingInEn);
         assertEquals(en.keySet(), zh.keySet(), "en_US.lang and zh_CN.lang must have 100% identical key sets");
 
-        // 2. Critical 60fps guard: StorageUiApi calls getReadableStorageCount(), NEVER getStorageContentsSnapshot()
+        // 2. 关键 60fps 帧率守卫：StorageUiApi 仅调用轻量可读容器计数接口，严禁每帧克隆全量库存快照
         String storageUiSrc = readUtf8("src/main/java/com/gtnhrts/api/ui/StorageUiApi.java");
         assertTrue(storageUiSrc.contains("getReadableStorageCount()"),
                 "StorageUiApi must query O(N) getReadableStorageCount()");
         assertFalse(storageUiSrc.contains("getStorageContentsSnapshot()"),
                 "StorageUiApi must NEVER deep-clone getStorageContentsSnapshot() on UI render path");
 
-        // 3. Source guards for StationRegistry 40m initial scan & read-only stock, UiScaleFrame GL restore, and Commander Esc/E
+        // 3. 源码级守卫：覆盖工作站注册表 40m 初始扫描与只读库存、UiScaleFrame GL 状态还原以及指挥官界面 Esc/E 键处理
         String stationRegSrc = readUtf8("src/main/java/com/gtnhrts/world/StationRegistry.java");
         assertTrue(stationRegSrc.contains("Math.min(radius, 40)"),
                 "StationRegistry incremental scan must cover 40m radius for Crafting Tables & Water Sources");
@@ -487,11 +487,13 @@ class Round2UiPerfAndWidgetsTest {
         assertTrue(stationRegSrc.contains("StorageAccessConfig.get().getRevision()"));
 
         String scaleFrameSrc = readUtf8("src/main/java/com/gtnhrts/ui/glass/UiScaleFrame.java");
-        assertTrue(scaleFrameSrc.contains("GL_DEPTH_WRITEMASK"));
-        assertTrue(scaleFrameSrc.contains("prevBlend"));
+        assertTrue(scaleFrameSrc.contains("GL11.glPushAttrib("));
+        assertTrue(scaleFrameSrc.contains("GL11.GL_DEPTH_BUFFER_BIT"));
+        assertTrue(scaleFrameSrc.contains("GL11.GL_COLOR_BUFFER_BIT"));
+        assertTrue(scaleFrameSrc.contains("GL11.glPopAttrib()"));
         assertTrue(scaleFrameSrc.contains("getDepth()"));
 
-        String dockSrc = readUtf8("src/main/java/com/gtnhrts/gui/UnifiedCommandDock.java");
+        String dockSrc = readUtf8("src/main/java/com/gtnhrts/ui/planner/UnifiedCommandDock.java");
         assertTrue(dockSrc.contains("getEffectiveStationCount()"));
 
         String commanderSrc = readUtf8("src/main/java/com/gtnhrts/ui/screen/LiquidCommanderScreen.java");
@@ -503,7 +505,7 @@ class Round2UiPerfAndWidgetsTest {
 
     @Test
     void imeFocusBridgeDeduplicatesSdlPhysicalCharsAndSupportsChineseCommit() {
-        // 1. Pure duplicate-physical-char policy under lwjgl3ify 3.x SDL_StartTextInput
+        // 1. lwjgl3ify 3.x 开启 SDL_StartTextInput 时的物理按键重复字符去重策略
         assertTrue(ImeFocusBridge.shouldSkipDuplicatePhysicalChar('a', 30, false, true),
                 "Physical printable key must be skipped when SDL text input is active");
         assertTrue(ImeFocusBridge.shouldSkipDuplicatePhysicalChar(' ', 57, false, true),
@@ -521,7 +523,7 @@ class Round2UiPerfAndWidgetsTest {
         assertFalse(ImeFocusBridge.shouldSkipDuplicatePhysicalChar('a', 30, false, false),
                 "Legacy/headless mode without SDL text input must accept physical printable keys normally");
 
-        // 2. Adapted keyCode normalizer & lwjgl3ify 3.0.x (textInputDepth) / 3.1+ (isTextInputActive) sensor
+        // 2. 适配键码归一化与 lwjgl3ify 3.0.x (textInputDepth) / 3.1+ (isTextInputActive) 输入法状态探测
         assertEquals(0, ImeFocusBridge.normalizePhysicalKeyCode(0));
         assertEquals(30, ImeFocusBridge.normalizePhysicalKeyCode(30));
         assertEquals(0, ImeFocusBridge.normalizePhysicalKeyCode('中' + 256));
@@ -531,7 +533,7 @@ class Round2UiPerfAndWidgetsTest {
         assertFalse(ImeFocusBridge.resolveTextInputActive(null, 0), "GTNH 2.9.0 lwjgl3ify 3.0.x textInputDepth==0 inactive");
         assertFalse(ImeFocusBridge.resolveTextInputActive(null, null), "Legacy LWJGL2 / headless fallback inactive");
 
-        // 3. End-to-end LiquidWidgets typing simulation under active SDL3 IME:
+        // 3. SDL3 中文输入法激活状态下的 LiquidWidgets 端到端打字模拟：
         //    physical 'a'(30) + SDL 'a'(0) + IME '高'(0) + IME '炉'(0) + physical 'b'(48) + SDL 'b'(0) -> "a高炉b"
         LiquidWidgets ui = new LiquidWidgets();
         ui.beginFrame();
@@ -541,15 +543,15 @@ class Round2UiPerfAndWidgetsTest {
         assertTrue(ui.handleMouseClicked(40, 35, 0));
         assertEquals("global_search", ui.getFocusedInputId());
 
-        assertTrue(ui.handleKeyTyped('a', 30, false, true)); // physical key -> consumed & skipped
-        assertTrue(ui.handleKeyTyped('a', 0, false, true));  // SDL text -> inserted once
-        assertTrue(ui.handleKeyTyped('高', 0, false, true)); // CJK IME commit -> inserted
-        assertTrue(ui.handleKeyTyped('炉', 0, false, true)); // CJK IME commit -> inserted
-        assertTrue(ui.handleKeyTyped('b', 48, false, true)); // physical key -> consumed & skipped
-        assertTrue(ui.handleKeyTyped('b', 0, false, true));  // SDL text -> inserted once
+        assertTrue(ui.handleKeyTyped('a', 30, false, true)); // 物理按键事件 -> 被拦截消费并跳过，防止双倍字母
+        assertTrue(ui.handleKeyTyped('a', 0, false, true));  // SDL 文本事件 -> 精确插入一次
+        assertTrue(ui.handleKeyTyped('高', 0, false, true)); // 中文输入法候选词上屏 -> 正常插入汉字
+        assertTrue(ui.handleKeyTyped('炉', 0, false, true)); // 中文输入法继续上屏 -> 正常插入汉字
+        assertTrue(ui.handleKeyTyped('b', 48, false, true)); // 物理按键事件 -> 被拦截消费并跳过
+        assertTrue(ui.handleKeyTyped('b', 0, false, true));  // SDL 文本事件 -> 精确插入一次
         assertEquals("a高炉b", search.value, "SDL3 IME must insert Chinese cleanly without doubling ASCII");
 
-        // Backspace & Ctrl+A still work while SDL3 IME is active
+        // SDL3 输入法激活期间，退格键 Backspace 与全选 Ctrl+A 依然正常工作
         assertTrue(ui.handleKeyTyped('\b', LiquidWidgets.TextEditPolicy.KEY_BACK, false, true));
         assertEquals("a高炉", search.value);
         assertTrue(ui.handleKeyTyped((char) 1, LiquidWidgets.TextEditPolicy.KEY_A, true, true));
@@ -557,11 +559,11 @@ class Round2UiPerfAndWidgetsTest {
         assertTrue(ui.handleKeyTyped('铁', 0, false, true));
         assertEquals("铁", search.value);
 
-        // releaseImeFocus clears focus cleanly
+        // 调用 releaseImeFocus 干净释放输入焦点并关闭 IME
         ui.releaseImeFocus();
         assertNull(ui.getFocusedInputId());
 
-        // 4. QuantityPicker & password inputs keep effective IME disabled so digits/tokens are never hijacked by CJK IME
+        // 4. 数量选择器与密码输入框强制禁用 IME，防止纯数字或密钥输入被中文输入法劫持
         LiquidOverlays overlays = new LiquidOverlays();
         overlays.openQuantityPickerHeadless(ui, new ItemKey("minecraft:iron_ingot", 0), null);
         assertEquals("overlay_qty_input", ui.getFocusedInputId());

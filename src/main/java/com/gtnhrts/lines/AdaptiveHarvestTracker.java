@@ -1,16 +1,16 @@
 package com.gtnhrts.lines;
 
 /**
- * Pure-Java 4-Tier Zero-Manual-Timer Adaptive Harvest Policy for Black-Box &amp; Passive Production Lines:
+ * 面向黑盒产线与被动产线的纯 Java 四级零手动定时器自适应收割策略：
  * <ol>
- *   <li>{@link Tier#CLIENT_SYNCED_DIRECT}: Storage Drawers / JABBA Barrels / GT Super &amp; Quantum Chests/Tanks —
- *       native client-synced exact delta with <b>0 chest opens</b> until output arrives.</li>
- *   <li>{@link Tier#FINDIT_PROBE}: Normal chest with {@code baseline == 0} and distance &le; 16 blocks when FindIt is installed —
- *       periodic silent {@code FindIt (Y)} highlight probe, opening the chest only upon positive highlight hit.</li>
- *   <li>{@link Tier#BACKOFF_EMA}: Normal chest with non-zero baseline or distance &gt; 16 blocks —
- *       starts probing near the learned sliding-EMA cycle duration with capped exponential backoff.</li>
- *   <li>{@link Tier#AE2_ADAPTIVE}: Output bound to {@code AE2} — in-place Wireless Terminal delta check
- *       using learned cycle / capped exponential backoff.</li>
+ *   <li>{@link Tier#CLIENT_SYNCED_DIRECT}：StorageDrawers / JABBA 木桶 / GT 超级箱与量子箱/储罐 ——
+ *       直接读取客户端原生同步的精确增量，在产物到达前实现 <b>0 次开箱</b>。</li>
+ *   <li>{@link Tier#FINDIT_PROBE}：当安装了 FindIt 且普通箱子满足 {@code baseline == 0}、距离 &le; 16 格时 ——
+ *       定期发送静默 {@code FindIt (Y)} 高亮探测，仅在确认高亮命中后才走过去开箱。</li>
+ *   <li>{@link Tier#BACKOFF_EMA}：非零基线或距离 &gt; 16 格的普通箱子 ——
+ *       在学习到的滑动 EMA 周期时长附近开始探测，并采用带上限的指数退避。</li>
+ *   <li>{@link Tier#AE2_ADAPTIVE}：绑定到 {@code AE2} 的输出端口 ——
+ *       结合学习到的周期与带上限指数退避，在原地通过无线终端检查库存增量。</li>
  * </ol>
  */
 public final class AdaptiveHarvestTracker {
@@ -38,7 +38,7 @@ public final class AdaptiveHarvestTracker {
         this.ticksUntilNextProbe = computeInitialDelayTicks(tier, this.learnedCycleTicks);
     }
 
-    /** Selects the optimal zero-manual-timer harvest tier from live port capabilities. */
+    /** 根据实时输出端口能力选择最优的零手动定时器收割层级。 */
     public static Tier selectTier(boolean isAe2Output, boolean isClientSyncedStorage,
                                   int baselineTargetCount, double distSqToOutput, boolean findItAvailable) {
         if (isAe2Output) {
@@ -56,9 +56,9 @@ public final class AdaptiveHarvestTracker {
     public static int computeInitialDelayTicks(Tier tier, double learnedCycleTicks) {
         switch (tier) {
             case CLIENT_SYNCED_DIRECT:
-                return 5; // Poll client-synced TE memory every 0.25s (zero packets, zero opens!)
+                return 5; // 每 0.25 秒轮询一次客户端同步的 TileEntity 内存（零发包、零开箱！）
             case FINDIT_PROBE:
-                return 25; // First silent FindIt pulse after 1.25s
+                return 25; // 1.25 秒后发出首次静默 FindIt 探测脉冲
             case AE2_ADAPTIVE:
                 return clampInt((int) Math.round(learnedCycleTicks * 0.75D), 60, MAX_BACKOFF_TICKS);
             case BACKOFF_EMA:
@@ -83,7 +83,7 @@ public final class AdaptiveHarvestTracker {
         return ticksUntilNextProbe;
     }
 
-    /** Advances 1 client tick; returns {@code true} on the exact tick a probe/check should fire. */
+    /** 推进 1 个客户端 tick；在应当触发探测/检查的那个精确 tick 返回 {@code true}。 */
     public boolean tickAndShouldProbe() {
         totalElapsedTicks++;
         if (ticksUntilNextProbe > 0) {
@@ -93,7 +93,7 @@ public final class AdaptiveHarvestTracker {
         return true;
     }
 
-    /** Schedules the next probe interval after an empty probe (capped exponential backoff). */
+    /** 在一次空探测后调度下一次探测间隔（带上限的指数退避）。 */
     public void recordEmptyProbe() {
         consecutiveEmptyProbes++;
         switch (tier) {
@@ -119,7 +119,7 @@ public final class AdaptiveHarvestTracker {
         }
     }
 
-    /** Resets backoff immediately after collecting partial output so remaining batches harvest snappily. */
+    /** 在收集到部分产物后立即重置退避间隔，以便迅速收割后续剩余批次。 */
     public void recordPartialProgress() {
         consecutiveEmptyProbes = 0;
         ticksUntilNextProbe = (tier == Tier.CLIENT_SYNCED_DIRECT) ? 5

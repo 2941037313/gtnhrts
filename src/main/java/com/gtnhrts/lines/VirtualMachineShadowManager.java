@@ -15,10 +15,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Pure-client manager for all {@link VirtualMachineShadow} digital twins.
+ * 管理所有 {@link VirtualMachineShadow} 数字孪生实例的纯客户端管理器。
  *
- * <p>O(K) per-tick cost where K is the number of single-machine proxies with active queued work
- * (zero server packets, zero chunk loads, zero allocations on idle ticks).</p>
+ * <p>每 tick 开销为 O(K)，其中 K 为存在待处理队列任务的单机代理数量
+ * （零服务端发包、零区块加载、空闲 tick 零内存分配）。</p>
  */
 public final class VirtualMachineShadowManager {
     private static final VirtualMachineShadowManager INSTANCE = new VirtualMachineShadowManager();
@@ -58,7 +58,7 @@ public final class VirtualMachineShadowManager {
         }
     }
 
-    /** Returns or creates the {@link VirtualMachineShadow} for a {@link ProductionLine.Mode#SINGLE_MACHINE_PROXY}. */
+    /** 获取或创建指定 {@link ProductionLine.Mode#SINGLE_MACHINE_PROXY} 对应的 {@link VirtualMachineShadow}。 */
     public synchronized VirtualMachineShadow getOrCreate(ProductionLine line) {
         if (line == null || !line.enabled || line.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY || line.machinePos == null) {
             return null;
@@ -99,8 +99,8 @@ public final class VirtualMachineShadowManager {
     }
 
     /**
-     * Client tick hook (called once per client tick from {@code TaskManager.onClientTick}).
-     * Checks live client-synced {@code isActive()} on each machine with pending virtual work.
+     * 客户端每 tick 钩子（由 {@code TaskManager.onClientTick} 每 tick 调用一次）。
+     * 检查每台存在待处理虚拟任务的机器在客户端同步的实时 {@code isActive()} 状态。
      */
     public synchronized void tickClient(Minecraft mc) {
         if (mc == null || mc.theWorld == null) return;
@@ -118,7 +118,7 @@ public final class VirtualMachineShadowManager {
             }
             sh.tick(active);
 
-            // Free zero-open reconciliation if this proxy's output port is a client-synced Drawer/Barrel/SuperChest!
+            // 若该代理的输出端口是客户端同步的抽屉/木桶/超级箱，则免费执行零开箱真实值对账！
             if (doDrawerSync) {
                 ProductionLine line = ProductionLineStore.get().getLine(sh.lineId);
                 if (line != null && line.outputPorts.size() == 1 && !line.outputPorts.get(0).isAe2()) {
@@ -141,8 +141,8 @@ public final class VirtualMachineShadowManager {
     }
 
     /**
-     * Called automatically whenever any real chest/container is opened (by bot or manually by player)
-     * so every {@link VirtualMachineShadow} bound to that OUTPUT_PORT stays 100% calibrated to ground truth.
+     * 每当任意真实箱子/容器被打开时（无论是自动执行器还是玩家手动打开）自动调用，
+     * 使绑定到该 OUTPUT_PORT 的所有 {@link VirtualMachineShadow} 始终与真实库存保持 100% 校准同步。
      */
     public synchronized void onRealOutputContainerObserved(BlockPos3 portPos, Map<ItemKey, Integer> realContents,
                                                            ItemKey trackedTarget, int outPerBatch) {
@@ -158,7 +158,7 @@ public final class VirtualMachineShadowManager {
         }
     }
 
-    /** Pure-client machine activity probe supporting both GT5u TileEntities and Vanilla Furnaces. */
+    /** 同时支持 GT5U TileEntity 与原版熔炉的纯客户端机器工作状态探测方法。 */
     public static boolean readClientMachineActive(TileEntity te) {
         if (te == null) return false;
         if (GtMachineInspector.isMachineActive(te)) return true;

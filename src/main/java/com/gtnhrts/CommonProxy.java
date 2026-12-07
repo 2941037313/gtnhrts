@@ -5,7 +5,7 @@ import cpw.mods.fml.common.event.FMLPostInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 
 /**
- * Pure client-side proxy base (zero server network channels, zero server-side registration).
+ * 纯客户端代理基类（零服务端网络通道、零服务端注册）。
  */
 public class CommonProxy {
     public void preInit(FMLPreInitializationEvent event) {}

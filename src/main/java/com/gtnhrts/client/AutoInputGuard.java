@@ -18,30 +18,31 @@ import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 
 /**
- * Locks physical user mouse/keyboard input while automated RTS production or Spectator Watch-Lock mode is active:
+ * 当自动化 RTS 生产或旁观锁定模式（Watch-Lock）激活时接管并保护物理鼠标/键盘输入：
  * <ul>
- *   <li>Prevents Minecraft from ever grabbing ({@code Mouse.setGrabbed(true)}) or warping
- *       ({@code Mouse.setCursorPosition}) the user's OS cursor during automated GUI/world operations;</li>
- *   <li>In Watch-Lock mode ({@link #watchLocked}), makes the game window strictly view-only so clicks/keys
- *       inside the game viewport cannot interfere with automation or capture the user's mouse/keyboard
- *       (press {@code Ctrl+Shift+U} to unlock manually).</li>
+ *   <li>防止 Minecraft 在自动化 GUI/世界交互期间捕获（{@code Mouse.setGrabbed(true)}）或重置跳转
+ *       （{@code Mouse.setCursorPosition}）用户的操作系统鼠标指针；</li>
+ *   <li>在旁观锁定模式（{@link #watchLocked}）下使游戏窗口变为纯只读视图，避免视口内的点击/按键
+ *       干扰自动化流程或抢占用户的鼠标键盘焦点（可按 {@code Ctrl+Shift+U} 手动紧急解锁）。</li>
  * </ul>
  */
 public final class AutoInputGuard {
     /**
-     * When true, the game window is in pure spectator/view-only lock mode:
-     * never grabs or warps the OS mouse cursor, never pauses on lost focus,
-     * and discards all physical mouse/keyboard input inside the game viewport
-     * (except Ctrl+Shift+U emergency unlock).
+     * 为 true 时，游戏窗口处于纯旁观/只读锁定模式：
+     * 绝不捕获或跳转系统鼠标指针，失去窗口焦点时绝不自动暂停游戏，
+     * 并丢弃游戏视口内除 Ctrl+Shift+U 紧急解锁组合键以外的一切物理键鼠输入。
      */
     public static volatile boolean watchLocked = false;
 
     private static final class LockedMouseHelper extends MouseHelper {
-        volatile boolean locked;
+        private boolean locked() {
+            Minecraft mc = Minecraft.getMinecraft();
+            return watchLocked || (mc != null && mc.theWorld != null && mc.currentScreen == null && locksWorldLook());
+        }
 
         @Override
         public void grabMouseCursor() {
-            if (watchLocked || locked) {
+            if (locked()) {
                 if (Mouse.isCreated() && Mouse.isGrabbed()) {
                     Mouse.setGrabbed(false);
                 }
@@ -54,9 +55,9 @@ public final class AutoInputGuard {
 
         @Override
         public void ungrabMouseCursor() {
-            if (watchLocked || locked) {
-                // CRITICAL: Do NOT call super.ungrabMouseCursor(), which calls Mouse.setCursorPosition(w/2, h/2)
-                // and warps the user's OS mouse cursor every time a chest/machine GUI opens!
+            if (locked()) {
+                // 关键：严禁调用 super.ungrabMouseCursor()，因为该方法会调用 Mouse.setCursorPosition(w/2, h/2)，
+                // 导致每次自动打开箱子或机器 GUI 时强行把用户的系统鼠标指针拽回屏幕正中央！
                 if (Mouse.isCreated() && Mouse.isGrabbed()) {
                     Mouse.setGrabbed(false);
                 }
@@ -69,8 +70,8 @@ public final class AutoInputGuard {
 
         @Override
         public void mouseXYChange() {
-            if (watchLocked || locked) {
-                // Drain LWJGL hardware deltas without touching OS cursor position
+            if (locked()) {
+                // 清空 LWJGL 硬件鼠标位移增量，但不触碰系统鼠标指针位置
                 if (Mouse.isCreated()) {
                     Mouse.getDX();
                     Mouse.getDY();
@@ -87,11 +88,8 @@ public final class AutoInputGuard {
             new ScreenLockPolicy.WatchLockPauseTracker();
 
     private LockedMouseHelper lockedMouseHelper;
-    private boolean stopKeyWasDown;
-    private boolean escKeyWasDown;
     private boolean unlockChordWasDown;
     private long lastWasdHintMs;
-    private long lastContainerBlockHintMs;
 
     public static void setWatchLocked(boolean enable) {
         Minecraft mc = Minecraft.getMinecraft();
@@ -110,6 +108,11 @@ public final class AutoInputGuard {
         }
     }
 
+    private static boolean locksWorldLook() {
+        return ScreenLockPolicy.locksWorldLook(TaskManager.get().isAutoControlActive(),
+                com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive(), TaskManager.get().isProductionControlActive());
+    }
+
     public static boolean isMouseLocked(Minecraft mc) {
         if (watchLocked) {
             return mc == null || mc.currentScreen == null;
@@ -117,10 +120,10 @@ public final class AutoInputGuard {
         if (!TaskManager.get().isAutoControlActive()) return false;
         if (mc == null) return false;
         GuiScreen screen = mc.currentScreen;
-        return screen == null || !isUserInteractiveGui(mc, screen);
+        return screen == null ? locksWorldLook() : !isUserInteractiveGui(mc, screen);
     }
 
-    /** Pure-Java headless-testable screen interactivity &amp; input-guard policy (zero Minecraft/LWJGL class references). */
+    /** 纯 Java、支持无头单元测试的界面交互性与输入守卫策略（零 Minecraft/LWJGL 类引用）。 */
     public static final class ScreenLockPolicy {
         public static final long WASD_HINT_COOLDOWN_MS = 5000L;
 
@@ -131,7 +134,7 @@ public final class AutoInputGuard {
             BLOCK_CONTAINER_CLOSE
         }
 
-        /** Pure-Java state tracker preserving the player's original {@code pauseOnLostFocus} across Watch-Lock toggles. */
+        /** 纯 Java 状态追踪器，用于在切换旁观锁定模式（Watch-Lock）前后保存并恢复玩家原有的 {@code pauseOnLostFocus} 设置。 */
         public static final class WatchLockPauseTracker {
             private Boolean savedPauseOnLostFocus;
 
@@ -161,6 +164,10 @@ public final class AutoInputGuard {
 
         private ScreenLockPolicy() {}
 
+        public static boolean locksWorldLook(boolean automaticControl, boolean mining, boolean production) {
+            return automaticControl && !mining && !production;
+        }
+
         public static boolean isScreenInteractive(boolean quantityOverlayOpen,
                                                   boolean isContainer,
                                                   boolean isServerWindow,
@@ -179,31 +186,32 @@ public final class AutoInputGuard {
         }
 
         /**
-         * Classifies physical keystrokes pressed while a bot-driven server container GUI is open:
-         * Shift+Stop -> HARD_STOP, Stop or Esc -> PAUSE_OR_TOGGLE, E / other keys -> BLOCK_CONTAINER_CLOSE.
+         * 对自动化操作服务端容器 GUI 期间按下的物理按键进行分类：
+         * Shift+停止键 -> HARD_STOP（紧急硬停止），停止键或 Esc -> PAUSE_OR_TOGGLE（无损暂停/切换），
+         * 背包键保护当前容器，其他按键交还当前界面。
          */
         public static BotContainerKeyAction classifyBotContainerKey(int keyCode,
                                                                     int stopKeyCode,
                                                                     int invKeyCode,
                                                                     boolean shiftDown) {
-            if (keyCode <= 0) return BotContainerKeyAction.BLOCK_CONTAINER_CLOSE;
+            if (keyCode <= 0) return BotContainerKeyAction.PASS_THROUGH;
             if (stopKeyCode > 0 && keyCode == stopKeyCode) {
                 return shiftDown ? BotContainerKeyAction.HARD_STOP : BotContainerKeyAction.PAUSE_OR_TOGGLE;
             }
-            // LWJGL KEY_ESCAPE == 1: cleanly pause instead of closing container mid-click & failing active job!
+            // LWJGL KEY_ESCAPE == 1：平稳切换为暂停，避免在点击中途关掉容器而导致当前任务失败！
             if (keyCode == 1) {
                 return BotContainerKeyAction.PAUSE_OR_TOGGLE;
             }
             if (invKeyCode > 0 && keyCode == invKeyCode) {
                 return BotContainerKeyAction.BLOCK_CONTAINER_CLOSE;
             }
-            return BotContainerKeyAction.BLOCK_CONTAINER_CLOSE;
+            return BotContainerKeyAction.PASS_THROUGH;
         }
 
         /**
-         * Policy for {@code MixinMinecraft.gtnhrts$allowUserInputWhilePathing}:
-         * never force {@code allowUserInput = true} on GuiChat, GuiIngameMenu, GuiInventory, NEI GuiRecipe,
-         * RTS screens, or any user-interactive GUI!
+         * 供 {@code MixinMinecraft.gtnhrts$allowUserInputWhilePathing} 调用的策略：
+         * 绝不对 GuiChat、GuiIngameMenu、GuiInventory、NEI GuiRecipe、RTS 界面或任何用户交互式 GUI
+         * 强行设置 {@code allowUserInput = true}！
          */
         public static boolean shouldAllowUserInputWhilePathing(boolean baritoneActive,
                                                                boolean nativeAllowUserInput,
@@ -228,8 +236,8 @@ public final class AutoInputGuard {
         }
 
         /**
-         * Policy for {@code MixinKeyBinding} &amp; {@code MixinGameSettings}:
-         * blocks synthetic Baritone Sneak from leaking into slot Shift-clicks in interactive GUIs (NEI/Inventory).
+         * 供 {@code MixinKeyBinding} 与 {@code MixinGameSettings} 调用的策略：
+         * 阻止 Baritone 模拟的潜行键（Sneak）泄漏到交互式 GUI（NEI/背包）中变成槽位 Shift 点击。
          */
         public static boolean shouldSuppressSyntheticKeyInGui(boolean baritoneActive,
                                                               boolean isSneakKey,
@@ -271,7 +279,7 @@ public final class AutoInputGuard {
         return isScreenInteractive(false, isContainer, isServerWindow, gui.getClass().getName());
     }
 
-    /** Guard invoked by {@code MixinMinecraft} so GuiChat / GuiIngameMenu / GuiInventory / NEI GuiRecipe never leak world input. */
+    /** 供 {@code MixinMinecraft} 调用的守卫方法，防止 GuiChat / GuiIngameMenu / GuiInventory / NEI GuiRecipe 泄漏世界输入。 */
     public static boolean shouldAllowUserInputWhilePathing(Minecraft mc, GuiScreen screen) {
         if (screen == null) return true;
         if (screen.allowUserInput) return true;
@@ -301,7 +309,7 @@ public final class AutoInputGuard {
         return false;
     }
 
-    /** Guard invoked by {@code MixinKeyBinding} &amp; {@code MixinGameSettings} to block synthetic Sneak in interactive GUIs. */
+    /** 供 {@code MixinKeyBinding} 与 {@code MixinGameSettings} 调用的守卫方法，用于在交互式 GUI 中屏蔽模拟潜行键。 */
     public static boolean shouldAllowBaritoneKeyOverride(net.minecraft.client.settings.KeyBinding keyBinding) {
         if (keyBinding == null || !com.gtnhrts.baritone.control.BaritoneHookBridge.isActive()) {
             return false;
@@ -318,8 +326,8 @@ public final class AutoInputGuard {
     }
 
     /**
-     * Handles a keystroke while a bot-driven server container is open (called from both ClientTickEvent
-     * and {@code NeiBridge.keyTyped} so lwjgl3ify / NEI container loops can never close the container via Esc/E).
+     * 处理 {@code NeiBridge.keyTyped} 转发的当前按键（
+     * 确保 lwjgl3ify / NEI 容器事件循环绝不会因按下 Esc/E 而意外关闭容器）。
      */
     public static boolean handleBotContainerKey(Minecraft mc, int keyCode, boolean shiftDown) {
         int stopCode = RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
@@ -353,8 +361,12 @@ public final class AutoInputGuard {
         if (mc.mouseHelper != lockedMouseHelper) {
             mc.mouseHelper = lockedMouseHelper;
         }
-        // Lock camera rotation & cursor-grabbing whenever watchLocked or automated in-world control is active
-        lockedMouseHelper.locked = watchLocked || (TaskManager.get().isAutoControlActive() && mc.currentScreen == null);
+        // GUI 关闭时旧控制器可能已经释放了光标。只在游戏本来拥有焦点时恢复鼠标采样。
+        if (!watchLocked && mc.currentScreen == null && mc.inGameHasFocus && mc.theWorld != null
+                && (com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive() || TaskManager.get().isProductionControlActive())
+                && org.lwjgl.opengl.Display.isActive() && Mouse.isCreated() && !Mouse.isGrabbed()) {
+            lockedMouseHelper.grabMouseCursor();
+        }
     }
 
     private static boolean isPhysicalKeyDown(int keyCode) {
@@ -369,13 +381,30 @@ public final class AutoInputGuard {
                 || isPhysicalKeyDown(mc.gameSettings.keyBindRight.getKeyCode());
     }
 
+    public static boolean manualProductionMovement(Minecraft mc) {
+        if (mc.currentScreen != null || !mc.inGameHasFocus || mc.gameSettings == null || watchLocked
+                || !TaskManager.get().isProductionControlActive()) return false;
+        net.minecraft.client.settings.GameSettings keys = mc.gameSettings;
+        return physicalBindingDown(keys.keyBindForward) || physicalBindingDown(keys.keyBindBack)
+                || physicalBindingDown(keys.keyBindLeft) || physicalBindingDown(keys.keyBindRight)
+                || physicalBindingDown(keys.keyBindJump) || physicalBindingDown(keys.keyBindSneak)
+                || physicalBindingDown(keys.keyBindSprint);
+    }
+
+    private static boolean physicalBindingDown(net.minecraft.client.settings.KeyBinding binding) {
+        int code = binding.getKeyCode();
+        if (code >= 0) return isPhysicalKeyDown(code);
+        int button = code + 100;
+        return Mouse.isCreated() && button >= 0 && button < Mouse.getButtonCount() && Mouse.isButtonDown(button);
+    }
+
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onClientTick(TickEvent.ClientTickEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
         syncMouseHelper(mc);
         if (mc == null || event.phase != TickEvent.Phase.START) return;
 
-        // Keep pauseOnLostFocus synchronized with Watch-Lock state (restores original user setting on unlock!)
+        // 使 pauseOnLostFocus 与旁观锁定状态保持同步（解锁时自动恢复用户原始设置！）
         if (watchLocked) {
             if (mc.gameSettings != null) {
                 mc.gameSettings.pauseOnLostFocus =
@@ -389,7 +418,7 @@ public final class AutoInputGuard {
                     Mouse.setGrabbed(false);
                 }
             }
-            // Check Ctrl+Shift+U physical emergency unlock chord
+            // 检测 Ctrl+Shift+U 物理紧急解锁组合键
             boolean ctrl = Keyboard.isCreated()
                     && (Keyboard.isKeyDown(Keyboard.KEY_LCONTROL) || Keyboard.isKeyDown(Keyboard.KEY_RCONTROL));
             boolean shift = Keyboard.isCreated()
@@ -406,12 +435,12 @@ public final class AutoInputGuard {
             }
             unlockChordWasDown = chord;
 
-            // Screen lock ONLY blocks camera rotation & in-world clicks;
-            // allow clicking/interacting with NEI, inventory, BetterQuesting, mod GUIs, and RTS screens!
+            // 屏幕锁定仅拦截视角转动与世界内点击；
+            // 仍允许正常点击和交互 NEI、背包、任务书（BetterQuesting）、其他模组 GUI 以及 RTS 界面！
             if (mc.currentScreen == null) {
                 if (Mouse.isCreated()) {
                     while (Mouse.next()) {
-                        // discard raw in-world mouse movement/clicks while camera is locked
+                        // 视角锁定时丢弃世界内的原始鼠标移动与点击事件
                     }
                 }
             }
@@ -425,13 +454,12 @@ public final class AutoInputGuard {
 
         boolean autoActive = TaskManager.get().isAutoControlActive();
         if (!autoActive) {
-            stopKeyWasDown = false;
-            escKeyWasDown = false;
             return;
         }
 
-        // Throttled ergonomic hint when player physically holds WASD during automated Baritone walking
-        if (mc.currentScreen == null && com.gtnhrts.baritone.BaritoneEngine.get().isBusy()) {
+        // 当玩家在 Baritone 自动寻路行走期间按住物理 WASD 键时，按节流频率给出人性化操作提示
+        if (mc.currentScreen == null && !TaskManager.get().isProductionControlActive()
+                && com.gtnhrts.baritone.BaritoneEngine.get().isBusy()) {
             long now = System.currentTimeMillis();
             if (ScreenLockPolicy.shouldShowWasdAutoWalkHint(
                     true, false, isPhysicalWasdHeld(mc), now, lastWasdHintMs)) {
@@ -448,89 +476,36 @@ public final class AutoInputGuard {
             }
         }
 
-        // Guard bot-driven server containers (chests/machines/workbenches):
-        // - Shift+[P] -> hard Emergency Stop
-        // - [P] or [Esc] -> non-destructive Pause (never aborts/deletes active crafting job!)
-        // - [E] / stray keys & physical mouse -> swallowed so container isn't closed or mis-clicked mid-operation
+        // 键盘交给原版与 NEI 的事件循环，守卫只在对应的按键回调中处理任务快捷键。
         if (mc.currentScreen != null && !isUserInteractiveGui(mc, mc.currentScreen)) {
-            boolean shiftHeld = Keyboard.isCreated()
-                    && (Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT));
-            int stopCode = RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
-            int invCode = mc.gameSettings != null ? mc.gameSettings.keyBindInventory.getKeyCode() : Keyboard.KEY_E;
-            boolean handledAction = false;
-
-            if (Keyboard.isCreated()) {
-                while (Keyboard.next()) {
-                    if (!Keyboard.getEventKeyState()) continue;
-                    int evKey = Keyboard.getEventKey();
-                    ScreenLockPolicy.BotContainerKeyAction act =
-                            ScreenLockPolicy.classifyBotContainerKey(evKey, stopCode, invCode, shiftHeld);
-                    if (act == ScreenLockPolicy.BotContainerKeyAction.HARD_STOP
-                            || act == ScreenLockPolicy.BotContainerKeyAction.PAUSE_OR_TOGGLE) {
-                        handleBotContainerKey(mc, evKey, shiftHeld);
-                        stopKeyWasDown = true;
-                        escKeyWasDown = true;
-                        handledAction = true;
-                        break;
-                    } else if (evKey == invCode) {
-                        long now = System.currentTimeMillis();
-                        if (now - lastContainerBlockHintMs >= 3000L) {
-                            lastContainerBlockHintMs = now;
-                            String keyLbl = RtsKeyHandler.stopAllKeyLabel();
-                            String msg = RtsI18n.zhEn(
-                                    "正在自动操作容器 · 按 Esc 或 [" + keyLbl + "] 可安全暂停",
-                                    "Automated container operation active · Press Esc or [" + keyLbl + "] to safely pause");
-                            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
-                                    RtsI18n.zhEn("自动操作保护", "Container Guard"), msg, "info");
-                            com.gtnhrts.ui.screen.Builder3DHud.GlobalToastBus.postWithMeta(msg, "info", true);
-                        }
-                    }
-                }
-            }
-            if (!handledAction) {
-                boolean stopDown = isPhysicalKeyDown(stopCode);
-                boolean escDown = isPhysicalKeyDown(Keyboard.KEY_ESCAPE);
-                if (stopDown && !stopKeyWasDown) {
-                    handleBotContainerKey(mc, stopCode, shiftHeld);
-                    stopKeyWasDown = true;
-                    return;
-                }
-                if (escDown && !escKeyWasDown) {
-                    handleBotContainerKey(mc, Keyboard.KEY_ESCAPE, false);
-                    escKeyWasDown = true;
-                    return;
-                }
-                stopKeyWasDown = stopDown;
-                escKeyWasDown = escDown;
-            }
             if (Mouse.isCreated()) {
                 while (Mouse.next()) {
-                    // Consume physical mouse clicks, drags, and scroll events on bot-owned server containers
+                    // 吞掉作用在自动化接管的服务端容器上的物理鼠标点击、拖拽与滚轮事件
                 }
             }
             return;
         }
-        stopKeyWasDown = false;
-        escKeyWasDown = false;
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onWorldMouse(MouseEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
         boolean inWorld = (mc == null || mc.currentScreen == null);
-        if (inWorld && (watchLocked || TaskManager.get().isAutoControlActive())) {
+        boolean guardedClick = mc != null && mc.inGameHasFocus && event.button >= 0
+                && TaskManager.get().isAutoControlActive();
+        if (inWorld && (watchLocked || locksWorldLook() || guardedClick)) {
             event.setCanceled(true);
         }
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onGuiOpen(GuiOpenEvent event) {
-        // Keep pauseOnLostFocus=false in watchLocked, but allow user to open NEI / Quest / Mod / Pause GUIs
+        // 在 watchLocked 模式下保持 pauseOnLostFocus=false，但允许用户打开 NEI / 任务书 / 模组 / 暂停菜单 GUI
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onRawKeyInput(InputEvent.KeyInputEvent event) {
-        // Do not swallow keyboard events so user can open Inventory/NEI/Quest/Mod GUIs and type normally
+        // 不吞掉键盘事件，以便用户能正常打开背包/NEI/任务书/模组 GUI 并正常打字输入
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)

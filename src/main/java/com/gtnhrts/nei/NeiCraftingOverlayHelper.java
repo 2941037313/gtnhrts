@@ -17,17 +17,16 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Invokes GTNH 2.9.0 NEI's native crafting overlay transfer (specifically Tinkers' Construct
- * {@code CraftingStationOverlayHandler} or NEI's {@code DefaultOverlayHandler}) directly on an open
- * Crafting Station / Workbench GUI so ingredients are pulled from both player inventory AND any
- * adjacent chest in a single atomic NEI call.
+ * 在已打开的合成站/工作台 GUI 上直接调用 GTNH 2.9.0 NEI 原生配方填充处理器
+ * （特别是匠魂的 {@code CraftingStationOverlayHandler} 或 NEI 默认的 {@code DefaultOverlayHandler}），
+ * 通过单次原子化 NEI 调用同时从玩家背包与相邻箱子中提取合成原料。
  */
 public final class NeiCraftingOverlayHelper {
     private NeiCraftingOverlayHelper() {}
 
     /**
-     * Pure-Java headless-testable NEI PositionedStack 1-to-1 matching + shaped coordinate scoring
-     * and class-hierarchy {@code offsetx}/{@code offsety} snapshot/restore policy (zero Minecraft imports).
+     * 纯 Java 无头可测试的 NEI PositionedStack 一对一匹配、有序坐标加分
+     * 以及类继承链 {@code offsetx}/{@code offsety} 快照恢复策略（零 Minecraft 导入）。
      */
     public static final class OverlayMatchPolicy {
         private OverlayMatchPolicy() {}
@@ -118,9 +117,9 @@ public final class NeiCraftingOverlayHelper {
         }
 
         /**
-         * Scores an NEI recipe's {@code PositionedStack}s against {@code expectedGrid} using strict 1-to-1
-         * {@code boolean[] usedPs} assignment plus shaped {@code (relx - 25) / 18, (rely - 6) / 18} coordinate bonus.
-         * Returns {@code -1} if counts differ or no 1-to-1 matching exists.
+         * 使用严格的一对一 {@code boolean[] usedPs} 分配以及有序网格坐标 {@code (relx - 25) / 18, (rely - 6) / 18} 加分项，
+         * 对 NEI 配方的 {@code PositionedStack} 列表与 {@code expectedGrid} 进行匹配打分。
+         * 若槽位数量不一致或不存在完整的一对一匹配，则返回 {@code -1}。
          */
         public static int scorePositionedIngredients(List<IngredientSpec> expectedGrid,
                                                      List<List<ItemKey>> psAlternatives,
@@ -138,7 +137,7 @@ public final class NeiCraftingOverlayHelper {
             if (psAlternatives.size() != nonNull.size()) {
                 return -1;
             }
-            // Match narrower/exact IngredientSpecs before broad OreDict specs so wildcards never steal a specific slot
+            // 先匹配精确/窄范围的 IngredientSpec，再匹配宽泛的矿辞项，防止通配槽位抢走特定原料
             nonNull.sort(Comparator
                     .comparingInt((IndexedSpec s) -> s.spec.alternatives.size())
                     .thenComparingInt(s -> s.gridIndex));
@@ -191,10 +190,10 @@ public final class NeiCraftingOverlayHelper {
     }
 
     /**
-     * Attempts to fill the currently open crafting GUI grid via NEI's native {@code transferRecipe}.
+     * 尝试通过 NEI 原生 {@code transferRecipe} 填充当前打开的工作台 GUI 合成格。
      *
-     * @return number of recipe batches transferred (&gt; 0 on success), or 0 if NEI overlay is unavailable
-     *         or did not match this recipe (caller should then fall back to verified slot-by-slot fill).
+     * @return 成功转移的配方批次数（成功时 &gt; 0）；若 NEI 填充不可用或未匹配到该配方则返回 0
+     *         （调用方随后应回退到带校验的逐槽位手动填充）。
      */
     public static int tryFillViaNei(Minecraft mc, RecipeStep recipe, int desiredBatches) {
         if (mc == null || recipe == null || desiredBatches <= 0) return 0;
@@ -205,7 +204,7 @@ public final class NeiCraftingOverlayHelper {
             gui = (GuiContainer) mc.currentScreen;
         }
         if (gui == null || gui.inventorySlots == null) return 0;
-        // Never pass dummy RtsGuiDummyContainer (0 slots) into NEI!
+        // 绝不将 0 槽位的虚拟占位容器 RtsGuiDummyContainer 传给 NEI！
         if (gui.inventorySlots.inventorySlots == null || gui.inventorySlots.inventorySlots.size() < 10) {
             return 0;
         }
@@ -216,11 +215,11 @@ public final class NeiCraftingOverlayHelper {
         if (targetStack == null) return 0;
 
         try {
-            // 1. Obtain the best NEI overlay handler for this GUI (TConstruct's CraftingStationOverlayHandler when open!)
+            // 1. 获取适配当前 GUI 的最佳 NEI 覆盖填充处理器（打开匠魂合成站时优先选用 CraftingStationOverlayHandler！）
             Object overlayHandler = resolveOverlayHandler(gui);
             if (overlayHandler == null) return 0;
 
-            // 2. Query NEI's live crafting handlers for this output item
+            // 2. 查询针对该产出物品的 NEI 实时合成处理器列表
             Class<?> guiCraftingCls = Class.forName("codechicken.nei.recipe.GuiCraftingRecipe");
             Method getHandlers = guiCraftingCls.getMethod("getCraftingHandlers", String.class, Object[].class);
             @SuppressWarnings("unchecked")
@@ -242,9 +241,9 @@ public final class NeiCraftingOverlayHelper {
                 canCraftM = overlayHandler.getClass().getMethod("canCraft", GuiContainer.class, iRecipeHandlerCls, int.class);
             } catch (Throwable ignored) {}
 
-            // Bug #11: Resolve dynamic (offsetx, offsety) from the ACTUAL crafting grid slot 0 coordinates
-            // so Tinkers' Crafting Station with an adjacent chest sidebar (+116px) maps slots accurately,
-            // AND always restore original offsets in `finally` so shared RecipeInfo handlers are never left mutated!
+            // Bug #11：根据当前实际合成格 0 号槽位的坐标动态反推 (offsetx, offsety)，
+            // 使带有相邻箱子侧边栏（整体右移 +116px）的匠魂合成站也能精确映射槽位，
+            // 并在 `finally` 块中无条件恢复原始偏移量，绝不污染全局共享的 RecipeInfo 处理器实例！
             OverlayMatchPolicy.OffsetSnapshot savedOffsets = syncOverlayOffsets(overlayHandler, gui);
             Boolean prevBogo = com.gtnhrts.execution.HeadlessContainerHelper.setBogoCanTakeStack(true);
             net.minecraft.client.gui.GuiScreen prevScreen = mc.currentScreen;
@@ -260,7 +259,7 @@ public final class NeiCraftingOverlayHelper {
                 for (Object h : handlers) {
                     if (h == null) continue;
                     String hName = h.getClass().getName();
-                    // Restrict to standard crafting table handlers (shaped / shapeless)
+                    // 仅限标准工作台有序/无序合成处理器
                     if (!hName.contains("Shaped") && !hName.contains("Shapeless") && !hName.contains("Crafting")) {
                         continue;
                     }
@@ -271,7 +270,7 @@ public final class NeiCraftingOverlayHelper {
                         ItemStack resStack = (ItemStack) itemField.get(resPs);
                         if (resStack == null || !ItemKeyAdapter.stackMatches(resStack, recipe.primaryOutput)) continue;
 
-                        // Verify NEI itself sees ALL ingredients for this exact recipe index in player inventory / adjacent Tinkers' chest!
+                        // 确认 NEI 自身能在玩家背包或相邻匠魂箱子中集齐该配方下标所需的全部原料！
                         if (canCraftM != null) {
                             boolean craftable = Boolean.TRUE.equals(canCraftM.invoke(overlayHandler, gui, h, r));
                             if (!craftable) continue;
@@ -338,7 +337,7 @@ public final class NeiCraftingOverlayHelper {
                 }
             }
             if (minX < Integer.MAX_VALUE && minY < Integer.MAX_VALUE) {
-                // NEI crafting PositionedStack top-left slot is at relx=25, rely=6
+                // NEI 工作台配方 PositionedStack 左上角首格的相对坐标为 relx=25, rely=6
                 return OverlayMatchPolicy.applyOffsets(overlayHandler, minX - 25, minY - 6);
             }
         } catch (Throwable ignored) {}
@@ -358,7 +357,7 @@ public final class NeiCraftingOverlayHelper {
     }
 
     private static Object resolveOverlayHandler(GuiContainer gui) {
-        // First ask NEI's RecipeInfo registry for the exact registered handler of this GUI (handles Tinkers, Avaritia, etc.)
+        // 优先向 NEI 的 RecipeInfo 注册表查询当前 GUI 精确注册的专属填充器（兼容匠魂、无尽贪婪等）
         try {
             Class<?> recipeInfoCls = Class.forName("codechicken.nei.recipe.RecipeInfo");
             Method getOverlayM = recipeInfoCls.getMethod("getOverlayHandler", GuiContainer.class, String.class);
@@ -369,7 +368,7 @@ public final class NeiCraftingOverlayHelper {
         } catch (Throwable ignored) {}
 
         try {
-            // Prefer Tinkers' Construct CraftingStationOverlayHandler when CraftingStationContainer is open!
+            // 当打开的是 CraftingStationContainer 时，优先使用匠魂的 CraftingStationOverlayHandler！
             if (gui.inventorySlots != null
                     && gui.inventorySlots.getClass().getName().contains("CraftingStationContainer")) {
                 Class<?> tcOverlayCls = Class.forName("tconstruct.plugins.nei.CraftingStationOverlayHandler");

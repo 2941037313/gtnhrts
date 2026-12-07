@@ -18,12 +18,11 @@ import java.lang.reflect.Method;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Soft-reflection bridge for Storage Drawers (GTNH 2.9.0 / StorageDrawers 2.2.x).
+ * StorageDrawers（储物抽屉，GTNH 2.9.0 / StorageDrawers 2.2.x）软反射桥接层。
  *
- * <p>Provides pure-client, 100% legit drawer inspection and item withdrawal using
- * Storage Drawers' official {@code BlockClickMessage} protocol (which enforces server-side
- * vanilla reach, facing, security, and {@code PlayerInteractEvent} checks on both
- * Singleplayer and unmodded GTNH multiplayer servers).</p>
+ * <p>使用 StorageDrawers 官方的 {@code BlockClickMessage} 协议提供纯客户端、100% 合规的抽屉内容读取与物品取出能力
+ * （无论在单人游戏还是未改动的 GTNH 多人服务器中，服务端都会完整执行原版触及距离、朝向、权限及
+ * {@code PlayerInteractEvent} 校验）。</p>
  */
 public final class StorageDrawerBridge {
     public static final class SlotMatch {
@@ -39,8 +38,8 @@ public final class StorageDrawerBridge {
     }
 
     /**
-     * Pure-Java headless-testable UV &amp; half-depth hit coordinate math for all Storage Drawers variants
-     * ({@code 1x1}, {@code 1x2}, {@code 2x2}, half-depth {@code 小型抽屉}, and 3-slot {@code 压缩抽屉}).
+     * 针对所有 StorageDrawers 变体（{@code 1x1}、{@code 1x2}、{@code 2x2}、半深 {@code 小型抽屉} 以及 3 槽 {@code 压缩抽屉}）
+     * 的纯 Java、支持无头测试的 UV 与半深点击坐标计算工具。
      */
     public static final class HitCoordMath {
         private static final float[][] UV_4SLOT = {
@@ -208,7 +207,7 @@ public final class StorageDrawerBridge {
         return available;
     }
 
-    /** Returns true if {@code te} is a Storage Drawers block (clickable drawer tile, not a generic chest). */
+    /** 若 {@code te} 是 StorageDrawers 抽屉方块（可点击取物的抽屉 TileEntity，而非普通箱子），则返回 true。 */
     public static boolean isDrawerTile(TileEntity te) {
         if (te == null) return false;
         init();
@@ -216,14 +215,14 @@ public final class StorageDrawerBridge {
         return clsTileDrawers.isInstance(te);
     }
 
-    /** Alias for {@link #isDrawerTile(TileEntity)}. */
+    /** {@link #isDrawerTile(TileEntity)} 的别名方法。 */
     public static boolean isStorageDrawer(TileEntity te) {
         return isDrawerTile(te);
     }
 
     /**
-     * Pure-client check: true if {@code te} natively syncs exact stored item/fluid counts to the client
-     * (Storage Drawers, JABBA Better Barrels, or GT Super/Quantum Chests &amp; Tanks -> Tier 1 zero-open harvest!).
+     * 纯客户端检查：若 {@code te} 原生向客户端同步精确的物品/流体存储数量
+     * （包括 StorageDrawers、JABBA 更好的木桶，或 GT 超级箱/量子箱与超级缸/量子缸 -> 支持 Tier 1 零开箱收割！），则返回 true。
      */
     public static boolean isClientSyncedStorage(TileEntity te) {
         if (te == null) return false;
@@ -234,8 +233,8 @@ public final class StorageDrawerBridge {
     }
 
     /**
-     * Pure-client read of exact stored item/fluid counts from any client-synced storage TileEntity
-     * (Storage Drawers, JABBA Barrels, GT Super/Quantum Chests &amp; Tanks). Zero packets, zero GUI opens!
+     * 从任意支持客户端同步的存储 TileEntity（StorageDrawers、JABBA 木桶、GT 超级/量子箱与储罐）中
+     * 纯客户端直接读取精确的物品/流体数量。零发包、零开 GUI！
      */
     public static java.util.Map<ItemKey, Integer> readContents(TileEntity te) {
         java.util.Map<ItemKey, Integer> out = new java.util.LinkedHashMap<>();
@@ -288,7 +287,7 @@ public final class StorageDrawerBridge {
         return out;
     }
 
-    /** Returns true if {@code te} implements {@code IDrawerGroup} (drawers, compacting drawers, controller/slave). */
+    /** 若 {@code te} 实现了 {@code IDrawerGroup}（普通抽屉、压缩抽屉、抽屉控制器/从机），则返回 true。 */
     public static boolean isDrawerGroup(TileEntity te) {
         if (te == null) return false;
         init();
@@ -296,7 +295,7 @@ public final class StorageDrawerBridge {
         return clsIDrawerGroup.isInstance(te);
     }
 
-    /** Returns the front face side index (2=NORTH, 3=SOUTH, 4=WEST, 5=EAST) of a drawer tile. */
+    /** 返回抽屉 TileEntity 正面的朝向索引（2=北 NORTH，3=南 SOUTH，4=西 WEST，5=东 EAST）。 */
     public static int getFrontSide(TileEntity te) {
         if (!isDrawerTile(te)) return 3;
         try {
@@ -315,7 +314,7 @@ public final class StorageDrawerBridge {
         }
     }
 
-    /** Returns a summary label of stored items in this drawer (e.g. {@code "橡木"} or {@code "橡木 +3"} for multi-slot drawers). */
+    /** 返回该抽屉内存储物品的摘要标签（例如单槽显示 {@code "橡木"}，多槽抽屉显示 {@code "橡木 +3"}）。 */
     public static String getPrimaryItemDisplayName(TileEntity te) {
         if (!isDrawerGroup(te)) return "";
         try {
@@ -341,7 +340,7 @@ public final class StorageDrawerBridge {
         return "";
     }
 
-    /** Returns the number of enabled empty sub-slots in an {@code IDrawerGroup} tile. */
+    /** 返回 {@code IDrawerGroup} TileEntity 中已启用且为空的子槽位数量。 */
     public static int countEmptyDrawerSlots(TileEntity te) {
         if (!isDrawerGroup(te)) return 0;
         int free = 0;
@@ -361,7 +360,7 @@ public final class StorageDrawerBridge {
         return free;
     }
 
-    /** Finds the first populated drawer slot inside {@code te} matching {@code wanted}. */
+    /** 在 {@code te} 中查找第一个存有匹配 {@code wanted} 物品的抽屉槽位。 */
     public static SlotMatch findMatchingSlot(TileEntity te, ItemKey wanted) {
         if (wanted == null || !isDrawerTile(te)) return null;
         try {
@@ -421,9 +420,9 @@ public final class StorageDrawerBridge {
     }
 
     /**
-     * Computes exact local {@code (hitX, hitY, hitZ)} coordinates on the drawer's front face that resolve
-     * to {@code targetSlot} via {@code BlockDrawers.getDrawerSlot(...)}, accounting for half-depth
-     * ({@code 小型抽屉}) front-face bounds and multi-slot ({@code 1x2}, {@code 2x2}, {@code 压缩抽屉}) quadrant centers.
+     * 计算抽屉正面上能够通过 {@code BlockDrawers.getDrawerSlot(...)} 精确解析到 {@code targetSlot} 的局部
+     * {@code (hitX, hitY, hitZ)} 点击坐标，同时兼顾半深抽屉（{@code 小型抽屉}）的正面边界与多槽抽屉
+     * （{@code 1x2}、{@code 2x2}、{@code 压缩抽屉}）的象限中心。
      */
     public static float[] computeHitCoordsForSlot(World world, BlockPos3 pos, TileEntity te, int targetSlot) {
         int side = getFrontSide(te);
@@ -453,8 +452,8 @@ public final class StorageDrawerBridge {
     }
 
     /**
-     * Aims the player legitimately at the drawer front face, swings arm, and sends Storage Drawers'
-     * official {@code BlockClickMessage} to withdraw either 1 item or 1 full stack.
+     * 让玩家视角合法对准抽屉正面，挥动手臂，并发送 StorageDrawers 官方的
+     * {@code BlockClickMessage} 以取出 1 个物品或整组物品。
      */
     public static boolean sendTakeClick(Minecraft mc, BlockPos3 pos, int side,
                                         float hx, float hy, float hz, boolean takeFullStack) {
@@ -464,7 +463,7 @@ public final class StorageDrawerBridge {
             return false;
         }
         try {
-            // Aim player look vector directly at the clicked drawer quadrant
+            // 将玩家视线向量直接对准所点击的抽屉子槽象限
             double dx = (pos.x + hx) - mc.thePlayer.posX;
             double dy = (pos.y + hy) - (mc.thePlayer.posY + mc.thePlayer.getEyeHeight());
             double dz = (pos.z + hz) - mc.thePlayer.posZ;
@@ -473,7 +472,7 @@ public final class StorageDrawerBridge {
             mc.thePlayer.rotationPitch = (float) (-Math.toDegrees(Math.atan2(dy, Math.max(1e-4D, horiz))));
             mc.thePlayer.swingItem();
 
-            // StorageDrawers server computes: takeStack = (player.isSneaking() != invertShift)
+            // StorageDrawers 服务端判定逻辑：takeStack = (player.isSneaking() != invertShift)
             boolean invertShift = (takeFullStack != mc.thePlayer.isSneaking());
             Object msg = ctorBlockClickMessage.newInstance(
                     pos.x, pos.y, pos.z, side, hx, hy, hz, invertShift, false);

@@ -12,8 +12,8 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Complete UI API for GTNH Surgical 1x1 Demolition Queue (WailaHarvestability tool/level matching,
- * AoE tool safety exclusion, target-locked breaking, and top-down ordering).
+ * GTNH 精准 1x1 拆除队列完整 UI API（支持 WailaHarvestability 工具与挖掘等级匹配、
+ * AoE 范围工具安全排除、锁定目标防误拆以及自上而下拆除顺序）。
  */
 public final class DemolitionUiApi {
     private static final DemolitionUiApi INSTANCE = new DemolitionUiApi();

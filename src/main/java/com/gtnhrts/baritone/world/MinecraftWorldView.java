@@ -5,6 +5,7 @@ import com.gtnhrts.baritone.pathing.ActionCosts;
 import com.gtnhrts.baritone.pathing.IWorldView;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockDoor;
+import com.gtnhrts.oresim.miner.MiningArea;
 import net.minecraft.block.BlockFalling;
 import net.minecraft.block.BlockFence;
 import net.minecraft.block.BlockFenceGate;
@@ -24,16 +25,18 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Thread-safe snapshot of loaded 1.7.10 chunks for background A* calculation.
- * Uses Chunk.getBlock / getBlockMetadata directly so EndlessIDs extended block IDs are handled natively.
+ * 供后台 A* 寻路计算使用的 1.7.10 已加载区块线程安全快照。
+ * 直接调用 Chunk.getBlock / getBlockMetadata，原生兼容 EndlessIDs 扩展方块 ID。
  */
 public final class MinecraftWorldView implements IWorldView {
     private final World world;
     private final EntityPlayerSP player;
     private final Map<Long, Chunk> chunkSnapshot;
     private final boolean allowBreak;
+    private MiningArea miningBounds;
     private final boolean allowPlace;
     private final boolean allowSprint;
+    private final boolean allowFlight;
     private final int maxFallHeight;
     private final double placePenalty;
     private final GtnhMobilityInspector.MobilityProfile mobility;
@@ -41,7 +44,7 @@ public final class MinecraftWorldView implements IWorldView {
 
     private MinecraftWorldView(World world, EntityPlayerSP player, Map<Long, Chunk> snapshot,
                                boolean allowBreak, boolean allowPlace, boolean allowSprint,
-                               int maxFallHeight, double placePenalty,
+                               int maxFallHeight, double placePenalty, boolean allowFlight,
                                GtnhMobilityInspector.MobilityProfile mobility,
                                java.util.Set<Long> hazardousBlocks) {
         this.world = world;
@@ -51,16 +54,22 @@ public final class MinecraftWorldView implements IWorldView {
         this.allowPlace = allowPlace;
         this.allowSprint = allowSprint;
         this.maxFallHeight = maxFallHeight;
+        this.allowFlight = allowFlight;
         this.placePenalty = placePenalty;
         this.mobility = mobility;
         this.hazardousBlocks = hazardousBlocks != null ? hazardousBlocks : java.util.Collections.emptySet();
     }
 
     /**
-     * Must be called on the Minecraft client thread before dispatching A* to a worker thread.
+     * 在将 A* 任务派发到后台工作线程之前，必须在 Minecraft 客户端主线程上调用此方法完成快照采集。
      */
     public static MinecraftWorldView capture(World world, EntityPlayerSP player, int chunkRadius,
                                              boolean allowBreak, boolean allowPlace) {
+        return capture(world, player, chunkRadius, allowBreak, allowPlace, true);
+    }
+
+    public static MinecraftWorldView capture(World world, EntityPlayerSP player, int chunkRadius,
+                                             boolean allowBreak, boolean allowPlace, boolean allowFlight) {
         Map<Long, Chunk> snapshot = new HashMap<>();
         int pcx = ((int) Math.floor(player.posX)) >> 4;
         int pcz = ((int) Math.floor(player.posZ)) >> 4;
@@ -80,7 +89,8 @@ public final class MinecraftWorldView implements IWorldView {
         GtnhMobilityInspector.MobilityProfile mob = GtnhMobilityInspector.inspect(player);
         java.util.Set<Long> hazards = com.gtnhrts.world.GtMachineInspector.collectHazardousTilePositions(world, snapshot.values());
         return new MinecraftWorldView(world, player, snapshot, allowBreak, allowPlace,
-                canSprint, mob.maxSafeFallHeight, 20.0, mob, hazards);
+                canSprint, allowFlight ? mob.maxSafeFallHeight : Math.min(3, mob.maxSafeFallHeight),
+                20.0, allowFlight, mob, hazards);
     }
 
     private Chunk getChunk(int blockX, int blockZ) {
@@ -107,6 +117,26 @@ public final class MinecraftWorldView implements IWorldView {
     }
 
     @Override
+    public boolean isSoulSand(int x, int y, int z) { return getBlock(x, y, z) == Blocks.soul_sand; }
+
+    @Override
+    public boolean isStillWater(int x, int y, int z) {
+        return isWater(x, y, z) && getMeta(x, y, z) == 0;
+    }
+
+    @Override
+    public boolean canPlaceAgainst(int x, int y, int z) {
+        Block block = getBlock(x, y, z);
+        return block != null && block.getMaterial().isSolid() && !block.getMaterial().isReplaceable();
+    }
+
+    @Override
+    public boolean isBottomSlab(int x, int y, int z) {
+        Block block = getBlock(x, y, z);
+        return block instanceof BlockSlab && !block.renderAsNormalBlock() && (getMeta(x, y, z) & 8) == 0;
+    }
+
+    @Override
     public boolean canWalkOn(int x, int y, int z) {
         Block block = getBlock(x, y, z);
         if (block == Blocks.air || block == null) return false;
@@ -116,7 +146,7 @@ public final class MinecraftWorldView implements IWorldView {
             return false;
         }
         if (block instanceof BlockFence || block instanceof BlockWall || block instanceof BlockFenceGate) {
-            return false; // 1.5-block tall collision causes step-up failure
+            return false; // 1.5 格高的碰撞箱会导致无法跨步上台（栅栏/圆石墙等）
         }
         if (block instanceof BlockSlab || block instanceof BlockStairs) {
             return true;
@@ -124,7 +154,7 @@ public final class MinecraftWorldView implements IWorldView {
         if (block == Blocks.ladder || block == Blocks.vine) {
             return true;
         }
-        // Reject custom tall TileEntity/altar blocks (e.g., TC4 Infusion Matrix/Pedestal, tall GT machines) whose top exceeds 1.05 blocks
+        // 排除顶部高度超过 1.05 格的特殊高大 TileEntity/祭坛方块（如神秘 4 注魔矩阵/基座、高大 GT 机器）
         try {
             if (block.getBlockBoundsMaxY() > 1.05D) {
                 return false;
@@ -143,8 +173,8 @@ public final class MinecraftWorldView implements IWorldView {
             return block.getMaterial() == Material.water;
         }
         if (block instanceof BlockDoor) {
-            // Hand-openable wooden doors are always passable; iron-material doors (Iron Door, IC2 Reinforced Door)
-            // are passable ONLY if currently open or triggered by an adjacent pressure plate!
+            // 可手开的木门始终视为可通行；铁质门（原版铁门、IC2 强化门）
+            // 仅在当前已打开或脚下配有相邻压力板可自动触发时才视为可通行！
             if (block == Blocks.iron_door || block.getMaterial() == Material.iron) {
                 return isIronDoorPassable(x, y, z);
             }
@@ -155,7 +185,7 @@ public final class MinecraftWorldView implements IWorldView {
         }
         String unloc = block.getUnlocalizedName();
         if (unloc != null && unloc.toLowerCase().contains("etherealglass")) {
-            return true; // Players pass directly through ExtraUtils Ethereal Glass (standard GTNH Cleanroom entrance)
+            return true; // 玩家可直接穿过更多实用设备（ExtraUtils）的虚灵玻璃（标准 GTNH 超净间出入口）
         }
         Material mat = block.getMaterial();
         if (!mat.blocksMovement()) {
@@ -164,8 +194,8 @@ public final class MinecraftWorldView implements IWorldView {
         if (mat == Material.carpet || block == Blocks.snow_layer) {
             return getMeta(x, y, z) <= 2;
         }
-        // Any solid-material TileEntity (TC4 Infusion Altar/Pedestal, GT cables/pipes, AE2 cables, chests, machines)
-        // often uses multi-box addCollisionBoxesToList() while returning null from getCollisionBoundingBoxFromPool()!
+        // 任何实心材质的 TileEntity（神秘 4 注魔祭坛/基座、GT 线缆/管道、AE2 线缆、箱子、机器）
+        // 往往通过多碰撞箱方法 addCollisionBoxesToList() 提供碰撞，而 getCollisionBoundingBoxFromPool() 会返回 null！
         try {
             if (block.hasTileEntity(getMeta(x, y, z))) {
                 return false;
@@ -211,9 +241,9 @@ public final class MinecraftWorldView implements IWorldView {
         int baseY = ((meta & 8) != 0) ? (y - 1) : y;
         int lowerMeta = getMeta(x, baseY, z);
         if ((lowerMeta & 4) != 0) {
-            return true; // already open
+            return true; // 当前已处于打开状态
         }
-        // Check for an adjacent pressure plate at door foot level (standard Cleanroom Reinforced Door entrance!)
+        // 检查门脚部高度是否存在相邻压力板（标准超净间 IC2 强化门出入口配置！）
         int[][] adj = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         for (int[] d : adj) {
             Block nb = getBlock(x + d[0], baseY, z + d[1]);
@@ -253,20 +283,29 @@ public final class MinecraftWorldView implements IWorldView {
         return getBlock(x, y, z) == Blocks.farmland;
     }
 
+    public void setMiningBounds(MiningArea bounds) {
+        miningBounds = bounds;
+    }
+
+    @Override
+    public boolean permitsPathBreak(int x, int y, int z) {
+        return miningBounds == null || miningBounds.contains(x, y, z);
+    }
+
     @Override
     public double getBreakCostTicks(int x, int y, int z) {
-        if (!allowBreak) return ActionCosts.COST_INF;
+        if (!allowBreak || !permitsPathBreak(x, y, z)) return ActionCosts.COST_INF;
         Block b = getBlock(x, y, z);
         if (b == Blocks.air || b == null) return 0.0;
         if (b == Blocks.bedrock || b == Blocks.chest || b == Blocks.trapped_chest || b == Blocks.ender_chest) {
             return ActionCosts.COST_INF;
         }
-        // Never break a block touching liquid or lava
+        // 绝不挖掘紧邻液体或岩浆的方块
         if (touchesLiquid(x, y, z)) {
             return ActionCosts.COST_INF;
         }
         int meta = getMeta(x, y, z);
-        // Avoid breaking TileEntity machines/cables/chests during navigation, EXCEPT GTNH/BartWorks ore TileEntities!
+        // 导航期间避免破坏 TileEntity 机器/线缆/箱子，但允许挖掘 GTNH/BartWorks 的矿石 TileEntity！
         if (b.hasTileEntity(meta) && !isBreakableOreBlock(b)) {
             return ActionCosts.COST_INF;
         }
@@ -274,7 +313,7 @@ public final class MinecraftWorldView implements IWorldView {
         return ticks >= ActionCosts.COST_INF ? ActionCosts.COST_INF : ticks + 2.0;
     }
 
-    private static boolean isBreakableOreBlock(Block b) {
+    public static boolean isBreakableOreBlock(Block b) {
         if (b == null) return false;
         String cls = b.getClass().getName();
         if (cls.contains("BlockOres") || cls.contains("BWOre") || cls.contains("BlockOre")) {
@@ -306,7 +345,7 @@ public final class MinecraftWorldView implements IWorldView {
         if (!allowPlace) return false;
         Block b = getBlock(x, y, z);
         if (!(b == Blocks.air || b.getMaterial().isReplaceable())) return false;
-        // Bug #12: Never place temporary scaffolding inside an active GhostProjection coordinate!
+        // Bug #12：绝不在当前生效的虚影投影（GhostProjection）坐标内放置临时垫脚方块！
         try {
             if (com.gtnhrts.projection.ProjectionManager.get().getProjection(
                     new com.gtnhrts.baritone.api.BlockPos3(x, y, z)) != null) {
@@ -375,7 +414,7 @@ public final class MinecraftWorldView implements IWorldView {
 
     @Override
     public boolean canFlyOrJetpack() {
-        return mobility != null && mobility.canFlyOrJetpack;
+        return allowFlight && mobility != null && mobility.canFlyOrJetpack;
     }
 
     @Override

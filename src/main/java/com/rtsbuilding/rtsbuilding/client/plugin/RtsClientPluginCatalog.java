@@ -9,11 +9,10 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Client display helper for recognizing built-in RTS plugin items.
+ * 用于识别内置 RTS 插件物品的客户端显示辅助类。
  *
- * <p>This is not an authority surface. It only lets inventory screens highlight
- * plugin-looking items and send install requests. The server plugin service is
- * still the only place that decides whether the request is valid.
+ * <p>此类并非权限判定入口，仅用于让背包界面高亮显示疑似插件物品并发送安装请求。
+ * 请求是否合法仍完全由服务端插件服务唯一裁决。
  */
 public final class RtsClientPluginCatalog {
     private static final Set<ResourceLocation> PLUGIN_ITEMS = new HashSet<ResourceLocation>(Arrays.asList(

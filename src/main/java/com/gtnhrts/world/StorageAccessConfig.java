@@ -21,25 +21,21 @@ import java.util.Properties;
 import java.util.Set;
 
 /**
- * Runtime-adjustable Storage Read Range &amp; Blacklist / Whitelist / Hybrid Access Filter.
+ * 运行时可动态调整的存储读取范围与黑名单 / 白名单 / 混合访问过滤器。
  *
- * <p>Controls which chests, drawers, barrels, and terminals GTNH-RTS is allowed to scan,
- * aggregate into available stock, fetch from, and deposit into — without requiring restarts.</p>
+ * <p>无需重启游戏即可实时控制允许 GTNH-RTS 扫描、汇总入可用库存、从中取物以及向其存入物品的箱子、抽屉、木桶与终端范围。</p>
  *
  * <ul>
- *   <li><b>{@link StorageFilterMode#BLACKLIST}</b>: Reads all storage containers within
- *       {@code (storageScanRadius, storageScanVerticalRadius)} EXCEPT those in the storage blacklist
- *       or {@link PassiveBlacklistStore}.</li>
- *   <li><b>{@link StorageFilterMode#WHITELIST}</b>: Reads ONLY storage containers matching the
- *       storage whitelist (individual blocks or 3D regions), optionally bounded by scan radius
- *       ({@link #isWhitelistRespectsRange()}).</li>
- *   <li><b>{@link StorageFilterMode#HYBRID}</b>: Combines whitelist and blacklist with blacklist
- *       always winning:
+ *   <li><b>{@link StorageFilterMode#BLACKLIST}（黑名单模式）</b>：读取 {@code (storageScanRadius, storageScanVerticalRadius)}
+ *       范围内的所有存储容器，但排除存储黑名单与 {@link PassiveBlacklistStore} 中的容器。</li>
+ *   <li><b>{@link StorageFilterMode#WHITELIST}（白名单模式）</b>：仅读取匹配存储白名单（单方块或 3D 区域）的存储容器，
+ *       并可通过 {@link #isWhitelistRespectsRange()} 选择是否仍受扫描半径限制。</li>
+ *   <li><b>{@link StorageFilterMode#HYBRID}（混合模式）</b>：结合白名单与黑名单，且黑名单拥有最高否决权：
  *       <ul>
- *         <li>{@code hybridIncludeInRange == false} (default): Whitelist area/blocks MINUS blacklisted
- *             cutouts (gracefully falls back to in-range non-blacklisted when whitelist is empty).</li>
- *         <li>{@code hybridIncludeInRange == true}: In-range non-blacklisted containers PLUS any
- *             out-of-range whitelisted containers (still excluding blacklisted ones).</li>
+ *         <li>{@code hybridIncludeInRange == false}（默认）：白名单区域/方块减去黑名单挖空部分
+ *             （当白名单为空时，优雅回退为范围内的非黑名单容器）。</li>
+ *         <li>{@code hybridIncludeInRange == true}：范围内的非黑名单容器，外加范围外显式加入白名单的容器
+ *             （黑名单容器依然一律排除）。</li>
  *       </ul>
  *   </li>
  * </ul>
@@ -95,12 +91,12 @@ public final class StorageAccessConfig {
         return INSTANCE;
     }
 
-    /** Monotonically increasing revision counter incremented whenever storage access rules mutate. */
+    /** 单调递增修订版本号，每当存储访问规则发生变更时自增。 */
     public int getRevision() {
         return revision;
     }
 
-    /** Creates a standalone file-backed instance for headless unit tests without touching global state or Minecraft. */
+    /** 为无头单元测试创建独立的基于文件的配置实例，不触碰全局单例或 Minecraft 运行时。 */
     public static StorageAccessConfig createIsolatedForTest(File file) {
         return new StorageAccessConfig(file);
     }
@@ -152,7 +148,7 @@ public final class StorageAccessConfig {
     }
 
     // -------------------------------------------------------------------------
-    //  Adjustable Range & Mode API (clean backend API for UI & commands)
+    //  可调范围与模式 API（面向 UI 与命令的整洁后端接口）
     // -------------------------------------------------------------------------
 
     public synchronized int getStorageScanRadius() {
@@ -235,7 +231,7 @@ public final class StorageAccessConfig {
     }
 
     // -------------------------------------------------------------------------
-    //  Whitelist & Blacklist Entry Management
+    //  白名单与黑名单条目管理
     // -------------------------------------------------------------------------
 
     public synchronized boolean toggleWhitelistBlock(BlockPos3 pos) {
@@ -395,10 +391,10 @@ public final class StorageAccessConfig {
     }
 
     // -------------------------------------------------------------------------
-    //  Core Storage Access Predicate (Pure-Java Testable!)
+    //  核心存储访问判定谓词（支持纯 Java 单元测试！）
     // -------------------------------------------------------------------------
 
-    /** Live check combining range, BLACKLIST/WHITELIST/HYBRID mode, PassiveBlacklistStore, and ProductionLineStore. */
+    /** 综合距离范围、黑/白/混合过滤模式、PassiveBlacklistStore 与 ProductionLineStore 的实时准入检查。 */
     public synchronized boolean isStorageReadable(BlockPos3 pos, BlockPos3 playerFeet) {
         if (pos == null) return false;
         boolean isWireless = WorldStation.AE2_WIRELESS_POS.equals(pos)
@@ -426,7 +422,7 @@ public final class StorageAccessConfig {
                 allowAe2WirelessInWhitelistMode);
     }
 
-    /** Pure headless-testable storage access rule evaluator. */
+    /** 纯无头可测的存储访问规则求值器。 */
     public static boolean evaluateStorageAccess(BlockPos3 pos,
                                                 BlockPos3 playerFeet,
                                                 int radius,
@@ -469,7 +465,7 @@ public final class StorageAccessConfig {
         }
     }
 
-    /** Checks horizontal/spherical + optional vertical Y radius around {@code playerFeet}. */
+    /** 检查相对于玩家脚部坐标 {@code playerFeet} 的水平/球形半径及可选垂直 Y 轴半径。 */
     public static boolean isWithinStorageRange(BlockPos3 pos, BlockPos3 playerFeet, int radius, int verticalRadius) {
         if (pos == null) return false;
         if (playerFeet == null) return true;
@@ -498,7 +494,7 @@ public final class StorageAccessConfig {
     }
 
     // -------------------------------------------------------------------------
-    //  Persistence
+    //  持久化读写
     // -------------------------------------------------------------------------
 
     private void saveCurrent() {

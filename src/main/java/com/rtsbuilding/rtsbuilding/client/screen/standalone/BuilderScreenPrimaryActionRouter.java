@@ -94,7 +94,7 @@ final class BuilderScreenPrimaryActionRouter {
             return true;
         }
         if (this.controller.getMode() == BuilderMode.ROTATE) {
-            // Refactored A4 + C9: right-clicking in Rotate Mode opens the 4-way Compass Projection Facing Wheel!
+            // 重构 A4 + C9：在旋转模式下点击右键会打开四向罗盘投影朝向轮盘！
             com.rtsbuilding.rtsbuilding.platform.math.Vec3d origin = this.cursorPicker.currentRayOrigin();
             com.rtsbuilding.rtsbuilding.platform.math.Vec3d dir = this.cursorPicker.computeCursorRayDirection();
             com.gtnhrts.projection.GhostProjection hitProj = (origin != null && dir != null)
@@ -149,7 +149,7 @@ final class BuilderScreenPrimaryActionRouter {
             }
             return true;
         }
-        // Strictly block placement actions when on an empty RTS hotbar slot or non-placement tool!
+        // 当选中空的 RTS 快捷栏槽位或非放置类工具时，严格拦截放置动作！
         if (net.minecraft.client.Minecraft.getMinecraft().currentScreen instanceof BuilderScreen) {
             BuilderScreen bs = (BuilderScreen) net.minecraft.client.Minecraft.getMinecraft().currentScreen;
             com.gtnhrts.ui.screen.Builder3DHud hud = bs.getBuilder3dHud();

@@ -28,13 +28,13 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Pure native OpenGL + Angelica Vulkan ({@code SDL_GPU}) TRM-UI Hi-DPI 2D vector renderer.
+ * 纯原生 OpenGL + Angelica Vulkan（{@code SDL_GPU}）兼容的 TRM-UI Hi-DPI 2D 矢量渲染器。
  *
- * <p>Uses 2x Hi-DPI Java2D anti-aliased 9-slice textures uploaded via Minecraft's own
- * {@link TextureUtil#uploadTextureImageAllocate} and drawn strictly as standard
- * {@link Tessellator#startDrawingQuads()} batches — zero Skija, zero JNI, zero custom shaders,
- * zero {@code GL_TRIANGLE_FAN}/{@code GL_LINE_LOOP} hazards, 100% compatible with both
- * OpenGL and Angelica 2.2+ {@code SDL_GPU} Vulkan.</p>
+ * <p>采用 2x Hi-DPI Java2D 抗锯齿九宫格（9-slice）纹理，通过 Minecraft 自带的
+ * {@link TextureUtil#uploadTextureImageAllocate} 上传，并严格以标准
+ * {@link Tessellator#startDrawingQuads()} 批次绘制——零 Skija、零 JNI、零自定义着色器、
+ * 零 {@code GL_TRIANGLE_FAN}/{@code GL_LINE_LOOP} 兼容性隐患，100% 兼容
+ * OpenGL 与 Angelica 2.2+ {@code SDL_GPU} Vulkan。</p>
  */
 public final class LiquidGlassRenderer {
 
@@ -55,7 +55,7 @@ public final class LiquidGlassRenderer {
     private static final Map<Integer, NinePatch> FILL_PATCHES = new HashMap<>();
     private static final Map<Integer, NinePatch> STROKE_PATCHES = new HashMap<>();
     private static final Map<Integer, NinePatch> SHADOW_PATCHES = new HashMap<>();
-    // Zero-allocation 16-slot primitive FNV-1a 64-bit LRU cache for Donut Ring textures (zero StringBuilder / Long boxing!)
+    // 用于环形图（Donut Ring）纹理的零分配 16 槽位原生类型 FNV-1a 64 位 LRU 缓存（零 StringBuilder / Long 装箱！）
     private static final int DONUT_CACHE_CAP = 16;
     private static final long[] DONUT_KEYS = new long[DONUT_CACHE_CAP];
     private static final int[] DONUT_TEX = new int[DONUT_CACHE_CAP];
@@ -64,22 +64,22 @@ public final class LiquidGlassRenderer {
     private static long donutClock = 0L;
     private static int circleRingTexId = 0;
 
-    // Thread-safe CPU-only pre-rasterized patch image caches (populated by background UiPrewarmer, drained on render thread)
+    // 线程安全的纯 CPU 预光栅化贴图块缓存（由后台 UiPrewarmer 填充，在渲染线程按预算上传）
     private static final ConcurrentHashMap<Integer, BufferedImage> FILL_CPU = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, BufferedImage> STROKE_CPU = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, BufferedImage> SHADOW_CPU = new ConcurrentHashMap<>();
     private static volatile BufferedImage circleRingCpuImg;
 
-    // Render-thread-only reusable pixel/direct buffers (eliminates Minecraft TextureUtil's 16MB int[] allocation per upload!)
+    // 仅限渲染线程复用的像素数组与直接缓冲区（消除 Minecraft TextureUtil 每次上传分配 16MB int[] 的开销！）
     private static int[] uploadPixelScratch;
     private static IntBuffer uploadDirectBuf;
 
-    // Hierarchical opacity stack (for smooth TRM dropdown/popover, modal, stage, and window fades)
+    // 层级不透明度栈（用于 TRM 下拉框/气泡框、模态窗、舞台与窗口的平滑淡入淡出）
     private static final float[] ALPHA_STACK = new float[32];
     private static int alphaDepth = 0;
     private static float activeAlpha = 1.0f;
 
-    // Nested physical-pixel scissor stack (strictly intersected & clamped >= 0 for Vulkan safety)
+    // 嵌套物理像素裁剪栈（严格求交并钳制为 >= 0 以保证 Vulkan 安全）
     private static final int[][] CLIP_STACK = new int[32][4];
     private static int clipDepth = 0;
 
@@ -88,7 +88,7 @@ public final class LiquidGlassRenderer {
     private static int cachedGuiScaleSetting = -1;
     private static int cachedScaleFactor = 2;
 
-    // Lightweight theme-switch ring pulse
+    // 轻量级主题切换圆环脉冲动效状态
     private static float waveOriginX;
     private static float waveOriginY;
     private static int waveColor = 0xFF4AA3F0;
@@ -96,7 +96,7 @@ public final class LiquidGlassRenderer {
 
     private LiquidGlassRenderer() {}
 
-    /** Resets per-frame opacity and scissor stacks safely at frame boundaries. */
+    /** 在帧边界处安全重置每帧的不透明度栈与裁剪栈。 */
     public static void resetFrameState() {
         alphaDepth = 0;
         activeAlpha = 1.0f;
@@ -109,7 +109,7 @@ public final class LiquidGlassRenderer {
     }
 
     // =========================================================================
-    //  Hierarchical Alpha Stack (used by animated Popups, Modals, Stage, Morph)
+    //  层级不透明度栈（供动画弹窗、模态框、舞台及形态过渡使用）
     // =========================================================================
 
     public static void pushAlpha(float multiplier) {
@@ -144,7 +144,7 @@ public final class LiquidGlassRenderer {
     }
 
     // =========================================================================
-    //  Scale & Backend Helpers
+    //  缩放与渲染后端辅助方法
     // =========================================================================
 
     public static int getScaleFactor(Minecraft mc) {
@@ -167,7 +167,7 @@ public final class LiquidGlassRenderer {
         return getScaleFactor(mc);
     }
 
-    /** Always false in pure native GL/Vulkan mode (no Skija/SkSL shaders required). */
+    /** 在纯原生 GL/Vulkan 模式下恒为 false（无需 Skija/SkSL 着色器）。 */
     public static boolean isShaderPathActive() {
         return false;
     }
@@ -179,12 +179,12 @@ public final class LiquidGlassRenderer {
         waveStartMs = System.currentTimeMillis();
     }
 
-    /** No-op in pure TRM-UI layered surface mode (zero framebuffer readback). */
+    /** 在纯 TRM-UI 分层表面模式下为空操作（零帧缓冲回读）。 */
     public static void captureBackdropIfNeeded(Minecraft mc, boolean isHud) {
     }
 
     // =========================================================================
-    //  TRM-UI Layered Surfaces (100% Consistent across OpenGL & Vulkan)
+    //  TRM-UI 分层表面（在 OpenGL 与 Vulkan 下保持 100% 一致）
     // =========================================================================
 
     public static void drawGlassSurface(double x, double y, double w, double h, double radius,
@@ -196,7 +196,7 @@ public final class LiquidGlassRenderer {
 
         int fill;
         if (theme.trueGlass) {
-            // Clean translucent layered panel for legacy glass themes without backdrop blur hazards
+            // 为旧版玻璃主题提供清爽的半透明分层面板，避免背景模糊带来的兼容性风险
             float alpha = isRootShell ? 0.90f : (isIslandSurface ? 0.88f : 0.86f);
             fill = RtsTheme.withAlpha(tintRgb, alpha);
         } else {
@@ -232,7 +232,7 @@ public final class LiquidGlassRenderer {
     }
 
     // =========================================================================
-    //  Hi-DPI 9-Slice Anti-Aliased Vector Primitives (Vulkan-Safe Quads Only)
+    //  Hi-DPI 九宫格抗锯齿矢量图元（仅使用 Vulkan 安全的四边形）
     // =========================================================================
 
     public static void drawSdfPanel(double x, double y, double w, double h, double radius,
@@ -242,12 +242,12 @@ public final class LiquidGlassRenderer {
         if (w <= 0.5 || h <= 0.5 || activeAlpha <= 0.004f) return;
         double r = Math.max(0.0, Math.min(radius, Math.min(w, h) * 0.5));
 
-        // 1. Soft Gaussian drop shadow (cached 9-slice)
+        // 1. 柔和的高斯投影（缓存九宫格）
         if (shadowAlpha > 0.004f && shadowBlur > 0.5f) {
             drawSoftShadow(x, y + shadowOffY * 0.45, w, h, r, shadowBlur, shadowAlpha * 0.66f);
         }
 
-        // 2. Fill (solid or smooth vertical gradient)
+        // 2. 表面填充（纯色或平滑垂直渐变）
         int topM = modulateAlpha(topArgb);
         int botM = modulateAlpha(botArgb);
         boolean hasTop = ((topM >>> 24) & 0xFF) > 1;
@@ -262,7 +262,7 @@ public final class LiquidGlassRenderer {
             }
         }
 
-        // 3. Crisp 2x Hi-DPI anti-aliased hairline border (cached 8-edge 9-slice)
+        // 3. 清晰的 2x Hi-DPI 抗锯齿细线描边（缓存 8 边九宫格）
         int borderM = modulateAlpha(borderArgb);
         if (borderWidth > 0.05f && ((borderM >>> 24) & 0xFF) > 1) {
             if (r <= 0.65) {
@@ -373,7 +373,7 @@ public final class LiquidGlassRenderer {
         return h;
     }
 
-    /** Pure-Java zero-allocation 64-bit FNV-1a cache key for Donut Ring segments. */
+    /** 用于环形图（Donut Ring）分段的纯 Java 零分配 64 位 FNV-1a 缓存键计算。 */
     public static long computeDonutHash(int sz, int th, int trackArgb, int[] values, int[] colors) {
         int n = (values != null && colors != null) ? Math.min(values.length, colors.length) : 0;
         long h = FNV64_INIT;
@@ -390,8 +390,8 @@ public final class LiquidGlassRenderer {
     }
 
     /**
-     * Draws a crisp 2x Hi-DPI anti-aliased multi-segment TRM-UI Donut Ring chart (matching Web Preview's
-     * {@code <Ring>} component) using an LRU-cached ARGB texture rendered as a single Vulkan-safe quad.
+     * 使用 LRU 缓存的 ARGB 纹理并以单个 Vulkan 安全四边形绘制清晰的 2x Hi-DPI 抗锯齿多段
+     * TRM-UI 环形图（与 Web 预览版的 {@code <Ring>} 组件完全对齐）。
      */
     public static void drawDonutRing(double x, double y, double size, double thickness,
                                      int trackArgb, int[] values, int[] colors) {
@@ -425,7 +425,7 @@ public final class LiquidGlassRenderer {
             double pad = th * 0.5 + 1.5;
             double dia = sz - pad * 2.0;
 
-            // Base circular track
+            // 底层圆形轨道背景
             g.setStroke(new BasicStroke((float) th, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND));
             g.setColor(new Color((trackArgb >> 16) & 0xFF, (trackArgb >> 8) & 0xFF, trackArgb & 0xFF, (trackArgb >>> 24) & 0xFF));
             g.draw(new Ellipse2D.Double(pad, pad, dia, dia));
@@ -436,7 +436,7 @@ public final class LiquidGlassRenderer {
                     if (values[i] > 0) nonZero++;
                 }
                 double gapDeg = nonZero > 1 ? 3.5 : 0.0;
-                double cursorDeg = 90.0; // Start at 12 o'clock, sweep clockwise (negative extent in Java2D)
+                double cursorDeg = 90.0; // 从 12 点钟方向起笔，顺时针扫过（在 Java2D 中对应负角度跨度）
                 g.setStroke(new BasicStroke((float) th, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND));
                 for (int i = 0; i < n; i++) {
                     int v = Math.max(0, values[i]);
@@ -487,14 +487,14 @@ public final class LiquidGlassRenderer {
     }
 
     // =========================================================================
-    //  Nested Vulkan-Safe Physical Scissor Clip Stack
+    //  嵌套式 Vulkan 安全物理像素 Scissor 裁剪栈
     // =========================================================================
 
     /**
-     * Pure-Java scissor stack push (100% headless-testable; strictly symmetric with {@link #popClipRectPure()}
-     * even when {@code clipDepth > CLIP_STACK.length}).
+     * 纯 Java 裁剪栈入栈（100% 支持无头测试；即便 {@code clipDepth > CLIP_STACK.length}
+     * 也与 {@link #popClipRectPure()} 严格对称）。
      *
-     * @return active scissor rectangle {@code [sx0, syBottom, sw, sh]}
+     * @return 当前生效的裁剪矩形 {@code [sx0, syBottom, sw, sh]}
      */
     public static int[] pushClipRectPure(int dispW, int dispH, double sf, double x, double y, double w, double h) {
         int safeW = Math.max(1, dispW);
@@ -524,13 +524,13 @@ public final class LiquidGlassRenderer {
             clipDepth++;
             return CLIP_STACK[clipDepth - 1];
         }
-        // Overflow depth: still increment clipDepth so every pushClip matches exactly one popClip!
+        // 栈深度溢出时仍递增 clipDepth，确保每次 pushClip 都精确对应一次 popClip！
         clipDepth++;
         return CLIP_STACK[CLIP_STACK.length - 1];
     }
 
     /**
-     * Pure-Java scissor stack pop returning the restored parent scissor rect, or {@code null} when stack empties.
+     * 纯 Java 裁剪栈出栈，返回恢复后的父级裁剪矩形；栈清空时返回 {@code null}。
      */
     public static int[] popClipRectPure() {
         if (clipDepth > 0) {
@@ -557,8 +557,8 @@ public final class LiquidGlassRenderer {
         int syBottom = rect[1];
         int sw = rect[2];
         int sh = rect[3];
-        // Angelica 2.2 Vulkan SDLGPU logs warnings on 0-width/0-height degenerate scissors;
-        // clamp degenerate clips to a 1x1 off-corner pixel (0,0,1,1) to avoid spam while keeping fragments clipped!
+        // Angelica 2.2 Vulkan SDLGPU 会对宽高为 0 的退化裁剪区输出警告日志；
+        // 将退化裁剪区钳制为角落外的 1x1 像素 (0,0,1,1)，既避免日志刷屏又能裁掉所有片元！
         GL11.glEnable(GL11.GL_SCISSOR_TEST);
         if (sw <= 0 || sh <= 0) {
             GL11.glScissor(0, 0, 1, 1);
@@ -590,7 +590,7 @@ public final class LiquidGlassRenderer {
     }
 
     // =========================================================================
-    //  Internal Quad & 9-Slice Batch Helpers (Pure GL_QUADS, Zero GL_TRIANGLE_FAN)
+    //  内部四边形与九宫格批处理辅助方法（纯 GL_QUADS，零 GL_TRIANGLE_FAN）
     // =========================================================================
 
     private static void beginTexturedState(int texId) {
@@ -733,7 +733,7 @@ public final class LiquidGlassRenderer {
     }
 
     // =========================================================================
-    //  2x Hi-DPI Java2D Texture Patch Generators (Cached Once per Radius)
+    //  2x Hi-DPI Java2D 纹理贴图块生成器（每种圆角半径仅缓存一次）
     // =========================================================================
 
     private static int quantizeRadius(double r) {
@@ -879,8 +879,8 @@ public final class LiquidGlassRenderer {
     }
 
     /**
-     * Pure-CPU background pre-rasterization of common TRM-UI 9-slice fill, hairline stroke, and
-     * 3-pass Gaussian shadow patches (zero OpenGL calls; 100% thread-safe and headless-test safe).
+     * 在后台纯 CPU 预光栅化常用的 TRM-UI 九宫格填充、细线描边与三趟高斯阴影贴图块
+     * （零 OpenGL 调用；100% 线程安全且支持无头测试）。
      */
     static int prewarmCommonPatchesCpu() {
         int count = 0;
@@ -921,13 +921,13 @@ public final class LiquidGlassRenderer {
         return count;
     }
 
-    /** True while pre-rasterized CPU patches are waiting for budgeted render-thread GPU upload. */
+    /** 当仍有预光栅化 CPU 贴图块等待渲染线程按预算上传至 GPU 时返回 true。 */
     static boolean hasPendingPatchUploads() {
         return !FILL_CPU.isEmpty() || !STROKE_CPU.isEmpty() || !SHADOW_CPU.isEmpty()
                 || (circleRingCpuImg != null && circleRingTexId == 0);
     }
 
-    /** Render-thread only: drains pre-rasterized 9-slice patches to GL within {@code deadlineNs}. */
+    /** 仅限渲染线程：在 {@code deadlineNs} 时间预算内将预光栅化九宫格贴图块上传至 GL。 */
     static int uploadPendingPatchesBudgeted(long deadlineNs) {
         int uploaded = 0;
         for (Iterator<Map.Entry<Integer, BufferedImage>> it = FILL_CPU.entrySet().iterator(); it.hasNext(); ) {
@@ -1011,7 +1011,7 @@ public final class LiquidGlassRenderer {
     }
 
     // =========================================================================
-    //  Zero-Churn Incremental GL Texture Uploaders (Render-Thread Only)
+    //  零分配抖动的增量式 GL 纹理上传辅助方法（仅限渲染线程）
     // =========================================================================
 
     private static int[] borrowPixelScratch(int count) {
@@ -1030,7 +1030,7 @@ public final class LiquidGlassRenderer {
         return uploadDirectBuf;
     }
 
-    /** Render-thread only: allocates a 2D RGBA texture once with linear filter &amp; clamp-to-edge. */
+    /** 仅限渲染线程：一次性分配带线性过滤与边缘钳制（clamp-to-edge）的 2D RGBA 纹理。 */
     static int allocateLinearClampTexture(int width, int height) {
         int texId = TextureUtil.glGenTextures();
         TextureUtil.allocateTexture(texId, width, height);
@@ -1043,8 +1043,8 @@ public final class LiquidGlassRenderer {
     }
 
     /**
-     * Render-thread only: copies a sub-rectangle from a {@link BufferedImage} into the reusable scratch buffer,
-     * optionally normalizing RGB to pure white (keeping exact anti-aliased alpha so GL_LINEAR never creates dark halos).
+     * 仅限渲染线程：将 {@link BufferedImage} 的子矩形拷贝至可复用的暂存缓冲区，
+     * 可选将 RGB 归一化为纯白（保留精确抗锯齿 Alpha，使 GL_LINEAR 绝不产生暗边光晕）。
      */
     static int[] extractSubPixels(BufferedImage img, int x, int y, int w, int h, boolean whiteAlphaOnly) {
         int count = w * h;
@@ -1077,8 +1077,8 @@ public final class LiquidGlassRenderer {
     }
 
     /**
-     * Render-thread only: uploads pre-extracted ARGB pixels to a sub-rectangle of an already-allocated texture
-     * via {@code GL11.glTexSubImage2D} (zero 16MB heap churn; 100% OpenGL &amp; Angelica Vulkan native).
+     * 仅限渲染线程：通过 {@code GL11.glTexSubImage2D} 将预提取的 ARGB 像素上传至已分配纹理的子矩形
+     * （消除 16MB 堆内存抖动；100% 原生兼容 OpenGL 与 Angelica Vulkan）。
      */
     static void uploadSubImagePixels(int texId, int x, int y, int w, int h, int[] pixels) {
         if (texId == 0 || pixels == null || w <= 0 || h <= 0) return;
@@ -1096,8 +1096,8 @@ public final class LiquidGlassRenderer {
     }
 
     /**
-     * Normalizes RGB to pure white (keeping exact anti-aliased alpha) so GL_LINEAR never creates
-     * dark halos along Light-theme borders or soft shadows, then uploads without 16MB temporary arrays.
+     * 将 RGB 归一化为纯白（保留精确抗锯齿 Alpha），防止 GL_LINEAR 在浅色主题边框或柔和阴影边缘
+     * 产生暗色黑边光晕，并在不分配 16MB 临时数组的前提下完成上传。
      */
     static int uploadWhiteAlphaTexture(BufferedImage img) {
         int w = img.getWidth();

@@ -3,7 +3,7 @@ package com.gtnhrts.baritone.pathing;
 import java.util.Arrays;
 
 /**
- * 1-indexed binary min-heap open set ported directly from Baritone for fast O(log N) insert/update/pop.
+ * 直接移植自 Baritone 的 1 起始下标二叉最小堆 OpenSet，支持快速的 O(log N) 插入、更新与弹出。
  */
 public final class BinaryHeapOpenSet {
     private static final int INITIAL_CAPACITY = 1024;

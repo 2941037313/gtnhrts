@@ -12,16 +12,15 @@ import net.minecraft.item.ItemStack;
 import net.minecraftforge.fluids.FluidStack;
 
 /**
- * Walks to a Fluid Trash Can ({@code ExtraUtilities:trashcan:1} / fluid void block) and right-clicks
- * unneeded byproduct fluid cells (e.g. excess Hydrogen with 0 remaining plan demand) onto it to recover
- * empty Universal Fluid Cells cleanly without ever locking up the player's cell pool.
+ * 走向流体垃圾桶（{@code ExtraUtilities:trashcan:1} / 流体销毁方块），手持装有无用副产物流体的单元
+ * （如剩余规划需求为 0 的多余氢气单元）对其右键排空，干净地回收空通用流体单元（UFC），防止流体单元池被占满锁死。
  */
 public final class FluidDisposeAction implements IExecutionStep {
 
     /**
-     * Pure-Java headless-testable click verification &amp; timeout policy for {@link FluidDisposeAction}.
-     * Polls up to {@value #MAX_VERIFY_TICKS} ticks for server {@code S2FPacketSetSlot} syncs so emptied cells
-     * are accurately counted and never trigger false {@code ZERO-CELL DEADLOCK}.
+     * 面向 {@link FluidDisposeAction} 的可无头测试纯 Java 点击校验与超时策略。
+     * 最多轮询等待 {@value #MAX_VERIFY_TICKS} tick 以接收服务端 {@code S2FPacketSetSlot} 槽位同步包，
+     * 确保排空回笼的空单元被精确计数，绝不误报 {@code ZERO-CELL DEADLOCK}。
      */
     public static final class VerifyPolicy {
         public static final int MAX_WALK_TICKS = 1200;
@@ -115,8 +114,8 @@ public final class FluidDisposeAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // Poll multi-tick VERIFY_CLICK BEFORE checking findMatchingFluidCellSlot < 0 so the final emptied cell
-        // synced via server S2FPacketSetSlot is always credited to emptiedCount!
+        // 必须先轮询处理跨 tick 的 VERIFY_CLICK 状态，再去检查 findMatchingFluidCellSlot < 0，
+        // 确保最后一个经由服务端 S2FPacketSetSlot 同步回来的空单元必定被计入 emptiedCount！
         if (verifyingClick) {
             disposeClickTicks++;
             verifyTicks++;
@@ -172,14 +171,14 @@ public final class FluidDisposeAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // Move the matching cell stack to hotbar slot 0 if it is in the main backpack (9..35)
+        // 若匹配的流体单元位于主背包（槽位 9..35），先将其交换至快捷栏 0 号槽
         if (slotIdx >= 9) {
             com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slotIdx, 0);
             selectWaitTicks = 2;
             return Status.RUNNING;
         }
 
-        // Sync hotbar selection to server (C09PacketHeldItemChange) BEFORE right-clicking!
+        // 右键交互前必须先向服务端发包同步当前选中的快捷栏槽位（C09PacketHeldItemChange）！
         if (mc.thePlayer.inventory.currentItem != slotIdx) {
             mc.thePlayer.inventory.currentItem = slotIdx;
             mc.playerController.updateController();

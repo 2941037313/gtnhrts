@@ -1,10 +1,10 @@
 /* ==========================================================================
-   GTNH-RTS Commander — Verbatim MuoniumPlayer & iOSMusic Dual-Layout Styles
-   Zero bloat: strictly models:
-     1. MuoniumPlayer (SPlayerStyle 236/64/80 + GlassLook two-tier washAlpha
-        + SPlayerButton v-ripple + DynamicIsland 5 styles + InferenceMarquee)
-     2. iOSMusic (MusicScreen 3-pane floating r=28/30/28 + Glass.java + HudLayer)
-     3. Redesigned 3D Building & Safe 1x1 Demolition Spatial Workspace + NEI clearance
+   GTNH-RTS Commander — 原版复刻 MuoniumPlayer 与 iOSMusic 双布局样式表
+   零冗余，严格对标：
+     1. MuoniumPlayer（SPlayerStyle 236/64/80 尺寸 + GlassLook 两档 washAlpha 透明度
+        + SPlayerButton v-ripple 水波纹 + DynamicIsland 5 款样式 + InferenceMarquee 跑马灯）
+     2. iOSMusic（MusicScreen 三栏悬浮 r=28/30/28 + Glass.java + HudLayer）
+     3. 重构的 3D 建造与安全 1x1 拆除空间工作台 + NEI 留空避让区
    ========================================================================== */
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -21,7 +21,7 @@
   --mp-input: #203044;
   --mp-nav: #111C2A;
   --mp-border: #91A8C2;
-  /* Computed live from GlassLook.java rootFactor(tint) & interiorFactor(tint) */
+  /* 根据 GlassLook.java 的 rootFactor(tint) 与 interiorFactor(tint) 实时计算 */
   --glass-root-pct: 5%;
   --glass-interior-pct: 8%;
   --glass-card-pct: 14%;
@@ -46,7 +46,7 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Fullscreen Live 3D GTNH Backdrop + WebGL2 Optical Glass Overlay */
+/* 全屏实时 3D GTNH 世界背景 + WebGL2 光学玻璃叠加层 */
 #world-canvas {
   position: fixed;
   inset: 0;
@@ -67,7 +67,7 @@ html, body {
 }
 
 /* ==========================================================================
-   TOP-CENTER DYNAMIC ISLAND (Muonium 5 styles + iOSMusic HudLayer spinning pill)
+   顶部居中灵动岛（Muonium 5 款样式 + iOSMusic HudLayer 旋转唱片胶囊）
    ========================================================================== */
 .island-host {
   position: fixed;
@@ -98,9 +98,8 @@ html, body {
   transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 240ms ease, background 200ms ease, border-color 200ms ease;
 }
 
-/* Style 1: LIQUID_GLASS — Verbatim DownloadDynamicIsland.java lines 3689-3696:
-   "The reference lens already supplies the whole surface, directional gain and edge behaviour.
-    Never paint the old opaque island fill on top of it." */
+/* 样式 1：LIQUID_GLASS —— 原版复刻 DownloadDynamicIsland.java 第 3689-3696 行：
+   参考透镜本身已提供完整表面、方向性增益与边缘表现，切勿再叠加旧版不透明填充底色。 */
 body.true-glass.has-webgl-glass .dynamic-island.style-liquid_glass:not(.expanded) {
   height: 38px;
   background: transparent !important;
@@ -112,7 +111,7 @@ body.true-glass.has-webgl-glass .dynamic-island.style-liquid_glass:not(.expanded
   display: none !important;
 }
 
-/* Rotating 4-corner hue gradient border (exact renderLiquidGlassSurface lines 3730-3736) */
+/* 旋转四角渐变流光描边（对应 renderLiquidGlassSurface 第 3730-3736 行） */
 .island-hue-rim {
   position: absolute;
   inset: 0;
@@ -127,7 +126,7 @@ body.true-glass.has-webgl-glass .dynamic-island.style-liquid_glass:not(.expanded
   animation: islandMarqueeSpin 9s linear infinite;
 }
 
-/* Style 2: PILL (exact DownloadDynamicIsland line 2648: h=34px, obsidian 0.985 + top specular hairline) */
+/* 样式 2：PILL（对应 DownloadDynamicIsland 第 2648 行：高度 34px，黑曜石底色 0.985 + 顶部高光细线） */
 .dynamic-island.style-pill:not(.expanded) {
   height: 34px;
   padding: 0 12px 0 8px;
@@ -136,7 +135,7 @@ body.true-glass.has-webgl-glass .dynamic-island.style-liquid_glass:not(.expanded
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 4px 16px rgba(0, 0, 0, 0.42) !important;
 }
 
-/* Style 3: COMPACT (exact DynamicIslandLayoutCalculator line 197: h=30px) */
+/* 样式 3：COMPACT（对应 DynamicIslandLayoutCalculator 第 197 行：高度 30px） */
 .dynamic-island.style-compact:not(.expanded) {
   min-width: 152px;
   height: 30px;
@@ -146,7 +145,7 @@ body.true-glass.has-webgl-glass .dynamic-island.style-liquid_glass:not(.expanded
   border: 0.8px solid rgba(255, 255, 255, 0.10) !important;
 }
 
-/* Style 4: BOUNCE (exact BounceIslandMath.java: h=26px brand-dash pill + semantic tint!) */
+/* 样式 4：BOUNCE（对应 BounceIslandMath.java：高度 26px 品牌破折号胶囊 + 语义染色） */
 .dynamic-island.style-bounce:not(.expanded) {
   min-width: 148px;
   height: 26px;
@@ -161,7 +160,7 @@ body.true-glass.has-webgl-glass .dynamic-island.style-liquid_glass:not(.expanded
 .dynamic-island.style-bounce.notice-warn:not(.expanded) { background: rgba(46, 30, 10, 0.95) !important; border-color: rgba(255, 212, 120, 0.44) !important; }
 .dynamic-island.style-bounce.notice-err:not(.expanded) { background: rgba(48, 14, 22, 0.95) !important; border-color: rgba(255, 135, 140, 0.44) !important; }
 
-/* Style 5: MUSIC_CAPSULE (exact MusicCapsuleCard.ROW_HEIGHT = 26px + 18px cover + 6-bar spectrum!) */
+/* 样式 5：MUSIC_CAPSULE（对应 MusicCapsuleCard.ROW_HEIGHT = 26px + 18px 封面 + 6 柱频谱） */
 .dynamic-island.style-music_capsule:not(.expanded) {
   min-width: 176px;
   height: 26px;
@@ -174,7 +173,7 @@ body.true-glass.has-webgl-glass .dynamic-island.style-music_capsule:not(.expande
   background: rgba(8, 12, 20, 0.42) !important;
 }
 
-/* Verbatim MuoniumPlayer Left Circular Icon Plate (DownloadDynamicIsland.java lines 2678-2723) */
+/* 原版复刻 MuoniumPlayer 左侧圆形图标底盘（DownloadDynamicIsland.java 第 2678-2723 行） */
 .island-plate {
   width: 22px;
   height: 22px;
@@ -208,7 +207,7 @@ body.true-glass.has-webgl-glass .dynamic-island.style-music_capsule:not(.expande
   color: #fff;
 }
 
-/* Verbatim DownloadDynamicIsland 2-line Notice Copy (title 10px muted + value 12px bold white) */
+/* 原版复刻 DownloadDynamicIsland 双行通知文案（10px 次色标题 + 12px 粗体白字内容） */
 .island-notice-stack {
   display: flex;
   flex-direction: column;
@@ -219,7 +218,7 @@ body.true-glass.has-webgl-glass .dynamic-island.style-music_capsule:not(.expande
 .island-notice-title { font-size: 10px; font-weight: 600; color: rgba(158, 171, 194, 0.96); white-space: nowrap; }
 .island-notice-val { font-size: 12px; font-weight: 700; color: #FFFFFF; white-space: nowrap; }
 
-/* Verbatim MusicCardLayout.java Expanded Card (336 x 148px, radius = 28px!) */
+/* 原版复刻 MusicCardLayout.java 展开卡片（336 x 148px，圆角 28px） */
 .dynamic-island.expanded {
   width: 344px;
   min-height: 152px;
@@ -235,9 +234,9 @@ body.true-glass.has-webgl-glass .dynamic-island.style-music_capsule:not(.expande
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.56);
 }
 
-/* Verbatim MusicCardSurface.java lines 27-50:
-   Obsidian top-to-bottom frost (#010204 99.5% -> #080B10 82% @40% -> #171A20 40%)
-   + lower dual-lobe accent diffuse reflection + bottom specular reflected edge! */
+/* 原版复刻 MusicCardSurface.java 第 27-50 行：
+   黑曜石自上而下磨砂渐变（#010204 99.5% -> #080B10 82% @40% -> #171A20 40%）
+   + 底部双瓣强调色漫反射 + 底部镜面反光边缘 */
 body.true-glass.has-webgl-glass .dynamic-island.expanded {
   background:
     radial-gradient(62% 76% at 21% 96%, color-mix(in srgb, var(--mp-accent) 26%, transparent), transparent 72%),
@@ -314,7 +313,7 @@ body.true-glass.has-webgl-glass .dynamic-island.expanded {
   transition: width 220ms ease;
 }
 
-/* Exact MusicCardLayout 5-button transport bar (x = 38 / 104 / 168[44px disc] / 232 / 298) */
+/* 对应 MusicCardLayout 五键播放控制条（x = 38 / 104 / 168[44px 圆盘] / 232 / 298） */
 .mc-controls {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -369,7 +368,7 @@ body.true-glass.has-webgl-glass .dynamic-island.expanded {
   color: rgba(170, 184, 206, 0.88);
 }
 
-/* Verbatim DownloadDynamicIsland CONTENT_CHANGE_SLIDE (4.5px) page transition */
+/* 原版复刻 DownloadDynamicIsland CONTENT_CHANGE_SLIDE (4.5px) 页面切换滑动过渡 */
 .island-page-slot {
   display: flex;
   align-items: center;
@@ -386,7 +385,7 @@ body.true-glass.has-webgl-glass .dynamic-island.expanded {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Verbatim IslandAmbientStatus.java + drawAmbientRow chips & health colors */
+/* 原版复刻 IslandAmbientStatus.java + drawAmbientRow 状态标签与健康度配色 */
 .island-ambient-row {
   display: flex;
   align-items: center;
@@ -404,14 +403,14 @@ body.true-glass.has-webgl-glass .dynamic-island.expanded {
 
 .island-chip-ico { font-size: 11px; margin-right: 1px; opacity: 0.94; }
 .island-chip-ico.fps-ico { color: var(--mp-accent); }
-.island-chip-val.good { color: #99FFBD; }     /* exact rgb(.60, 1, .74) */
-.island-chip-val.neutral { color: #F5F7FF; }  /* exact rgb(.96, .97, 1) */
-.island-chip-val.warn { color: #FFD478; }     /* exact rgb(1, .83, .47) */
-.island-chip-val.bad { color: #FF878C; }      /* exact rgb(1, .53, .55) */
+.island-chip-val.good { color: #99FFBD; }     /* 对应 rgb(.60, 1, .74) 良好 */
+.island-chip-val.neutral { color: #F5F7FF; }  /* 对应 rgb(.96, .97, 1) 正常 */
+.island-chip-val.warn { color: #FFD478; }     /* 对应 rgb(1, .83, .47) 警告 */
+.island-chip-val.bad { color: #FF878C; }      /* 对应 rgb(1, .53, .55) 偏低/异常 */
 .island-chip-unit { font-size: 10px; font-weight: 600; color: rgba(153, 168, 194, 0.92); }
 .island-chip-sep { width: 1px; height: 10px; border-radius: 1px; background: rgba(255, 255, 255, 0.14); }
 
-/* Exact MusicCapsuleCard 6-bar live spectrum (BAR_LEVELS[6], width ~22px) */
+/* 对应 MusicCapsuleCard 6 柱实时音频频谱（BAR_LEVELS[6]，宽约 22px） */
 .island-eq6 {
   display: inline-flex;
   align-items: flex-end;
@@ -439,7 +438,7 @@ body.true-glass.has-webgl-glass .dynamic-island.expanded {
   100% { transform: scaleY(1.0); }
 }
 
-/* Exact BounceIslandMath brand-dash style */
+/* 对应 BounceIslandMath 品牌加破折号排版样式 */
 .bounce-brand {
   font-size: 11.5px;
   font-weight: 750;
@@ -452,7 +451,7 @@ body.true-glass.has-webgl-glass .dynamic-island.expanded {
   margin: 0 1px;
 }
 
-/* Micro progress bar at bottom edge of collapsed island during active RTS/download task */
+/* 有活跃 RTS/下载任务时，收起态灵动岛底部的微型进度条 */
 .island-micro-bar {
   position: absolute;
   left: 14px;
@@ -471,7 +470,7 @@ body.true-glass.has-webgl-glass .dynamic-island.expanded {
   transition: width 260ms ease;
 }
 
-/* Verbatim DownloadDynamicIsland.drawInferenceCapsuleMarquee cool-neutral glass perimeter glow! */
+/* 原版复刻 DownloadDynamicIsland.drawInferenceCapsuleMarquee 冷中性玻璃边缘流光跑马灯 */
 .island-marquee {
   position: absolute;
   inset: 0;
@@ -495,7 +494,7 @@ body.true-glass.has-webgl-glass .dynamic-island.expanded {
   to { --mq-ang: 360deg; }
 }
 
-/* Verbatim DownloadDynamicIsland.renderLiquidGlassSpinner: 18-tick ring + hue comet tail + 3 counter-dots + breathing core */
+/* 原版复刻 DownloadDynamicIsland.renderLiquidGlassSpinner：18 刻度环 + 渐变彗尾 + 3 反向圆点 + 呼吸核心 */
 .mp-glass-spinner {
   width: 18px;
   height: 18px;
@@ -526,7 +525,7 @@ body.true-glass.has-webgl-glass .dynamic-island.expanded {
   animation: mpPulse 1.3s ease-in-out infinite;
 }
 
-/* Verbatim ios_HudLayer.java spinning 32px circular cover badge */
+/* 原版复刻 ios_HudLayer.java 旋转 32px 圆形封面徽章 */
 .ios-spin-cover {
   width: 32px;
   height: 32px;
@@ -564,7 +563,7 @@ body.true-glass.has-webgl-glass .dynamic-island.expanded {
 }
 
 /* ==========================================================================
-   OUTER VIEWPORT & NEI CLEARANCE
+   外层视口与 NEI 留空避让区
    ========================================================================== */
 .viewport-frame {
   position: fixed;
@@ -609,7 +608,7 @@ body.world-mode .viewport-frame {
 
 .viewport-frame.show-nei .nei-mock-pane.right { width: 208px; }
 
-/* True MuoniumPlayer Liquid Glass: NEI left bookmarks & right item grid use verbatim GlassLiquidSurface lens! */
+/* 真 MuoniumPlayer 液态玻璃：NEI 左侧书签与右侧物品栏采用原版 GlassLiquidSurface 透镜 */
 body.true-glass.has-webgl-glass .nei-mock-pane,
 body.true-glass.has-webgl-glass .b3d-nei-pane,
 body.true-glass.has-webgl-glass .b3d-nei-bottom {
@@ -684,7 +683,7 @@ body.true-glass.has-webgl-glass .b3d-nei-bottom {
 .nei-search-clr:hover { background: rgba(255, 255, 255, 0.24); color: var(--mp-ink); }
 
 /* ==========================================================================
-   UNIFIED ARCHITECTURE SHELL: MuoniumPlayer SPlayer-Next Glass Window (r=18px)
+   统一架构外壳：MuoniumPlayer SPlayer-Next 玻璃主窗口 (r=18px)
    ========================================================================== */
 .app-shell {
   position: relative;
@@ -701,7 +700,7 @@ body.true-glass.has-webgl-glass .b3d-nei-bottom {
   transition: border-radius 220ms ease;
 }
 
-/* True Optical Glass: outer shell becomes transparent so WebGL2 refracts live 3D world! */
+/* 真光学玻璃：外层窗口设为透明，交由 WebGL2 对实时 3D 世界进行折射合成 */
 body.true-glass.has-webgl-glass .app-shell {
   background: transparent !important;
   border-color: transparent !important;
@@ -715,7 +714,7 @@ body.true-glass.has-webgl-glass .app-shell {
   overflow: hidden;
 }
 
-/* --- Left Sidebar --- */
+/* --- 左侧导航栏 --- */
 .app-sidebar {
   width: 236px;
   flex-shrink: 0;
@@ -729,7 +728,7 @@ body.true-glass.has-webgl-glass .app-shell {
 
 .app-shell.sidebar-collapsed .app-sidebar { width: 72px; }
 
-/* Exact GlassLook.java interiorFactor thinning so sidebar never turns opaque dark! */
+/* 对应 GlassLook.java interiorFactor 内层减薄算法，防止侧边栏叠成死黑不透明色 */
 body.true-glass.has-webgl-glass .app-sidebar {
   background: color-mix(in srgb, var(--mp-nav) var(--glass-interior-pct), transparent);
   border-right-color: color-mix(in srgb, var(--mp-border) 22%, transparent);
@@ -744,7 +743,7 @@ body.true-glass.has-webgl-glass .app-sidebar {
 }
 
 /* ==========================================================================
-   SIDEBAR BRAND & NAV ROWS (SPlayerStyle.java 64px / 42px / 52px)
+   侧边栏品牌头与导航行（SPlayerStyle.java 64px / 42px / 52px）
    ========================================================================== */
 .mp-brand {
   height: 64px;
@@ -878,7 +877,7 @@ body.true-glass.has-webgl-glass .app-sidebar {
 .mp-pinned-sub { font-size: 10.5px; color: var(--mp-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ==========================================================================
-   TOP HEADER (64px) + BUTTONS WITH VERBATIM SPlayerButton v-ripple & 0.92 press
+   顶部标题栏 (64px) + 原版复刻 SPlayerButton v-ripple 水波纹与 0.92 按压缩放按钮
    ========================================================================== */
 .mp-header {
   height: 62px;
@@ -990,7 +989,7 @@ body.true-glass .mp-btn:not(.primary):not(.danger) {
   border-color: color-mix(in srgb, var(--mp-accent) 55%, transparent);
 }
 
-/* Exact SPlayerButton.java line 186 pressScale = 0.92 */
+/* 对应 SPlayerButton.java 第 186 行 pressScale = 0.92 按压缩放 */
 .mp-btn:active { transform: scale(0.92); }
 .mp-btn.sm { height: 27px; padding: 0 10px; font-size: 11.5px; }
 
@@ -1009,7 +1008,7 @@ body.true-glass .mp-btn:not(.primary):not(.danger) {
 }
 .mp-btn.danger:hover { background: rgba(239, 68, 68, 0.36); }
 
-/* Exact SPlayerButton.java v-ripple (0.8s grow / 0.6s fade, opacity 0.2, cubic-bezier(0.2,0,0,1)) */
+/* 对应 SPlayerButton.java v-ripple 水波纹（0.8s 扩散 / 0.6s 渐隐，不透明度 0.2，cubic-bezier(0.2,0,0,1)） */
 .s-ripple {
   position: absolute;
   border-radius: 50%;
@@ -1027,7 +1026,7 @@ body.true-glass .mp-btn:not(.primary):not(.danger) {
 }
 
 /* ==========================================================================
-   MAIN CONTENT STAGE & CARDS (GlassLook washAlpha two-tier transparency!)
+   主内容舞台与卡片（GlassLook washAlpha 两档透明度）
    ========================================================================== */
 .mp-stage {
   flex: 1;
@@ -1095,7 +1094,7 @@ body.true-glass .mp-sub {
   transition: transform 160ms ease, border-color 160ms ease, background 160ms ease;
 }
 
-/* Exact GlassLook.washAlpha interior thinning so inner cards stay transparent over real glass! */
+/* 对应 GlassLook.washAlpha 内层减薄处理，使内部卡片在真玻璃底上保持通透 */
 body.true-glass .mp-hero-card,
 body.true-glass .mp-card {
   background: color-mix(in srgb, var(--mp-surface) var(--glass-card-pct), transparent);
@@ -1161,7 +1160,7 @@ body.true-glass .mp-track-row {
 .mp-track-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mp-track-sub { font-size: 11.5px; color: var(--mp-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* Chips, Voltage Tiers, Tabs, Progress, Switch */
+/* 徽章标签、电压等级、选项卡、进度条与开关 */
 .mp-chip {
   display: inline-flex;
   align-items: center;
@@ -1253,7 +1252,7 @@ body.true-glass .mp-track-row {
 .mp-switch.on::after { transform: translateX(18px); }
 
 /* ==========================================================================
-   AI CHAT & TOOL CALL CARDS (AiUiApi)
+   AI 对话与工具调用卡片 (AiUiApi)
    ========================================================================== */
 .ai-layout {
   display: grid;
@@ -1326,7 +1325,7 @@ body.true-glass .mp-track-row {
 }
 
 /* ==========================================================================
-   INTERACTIVE RECIPE TREE NODE CANVAS (NodeGraph)
+   交互式配方树节点画布 (NodeGraph)
    ========================================================================== */
 .ng-wrap {
   display: flex;
@@ -1362,7 +1361,7 @@ body.true-glass .mp-track-row {
 .ng-node:hover { border-color: var(--mp-accent); transform: translateY(-2px); }
 
 /* ==========================================================================
-   BOTTOM CONTROLS BAR (MuoniumPlayer 80px exact) + POPOVER + SHEETS
+   底部控制栏（对应 MuoniumPlayer 80px 底栏）+ 气泡弹层 + 模态面板
    ========================================================================== */
 .mp-controls-bar {
   position: relative;
@@ -1443,7 +1442,7 @@ body.true-glass.has-webgl-glass .mp-controls-bar {
 .mp-play-fab:hover { transform: scale(1.06); background: var(--mp-accent-hover); }
 .mp-play-fab:active { transform: scale(0.92); }
 
-/* Floating QueuePopover & Modals (WebGL dimmedLiquidBackdrop SHEET_VEIL = 0.46!) */
+/* 悬浮待产队列弹层 QueuePopover 与模态窗（WebGL dimmedLiquidBackdrop SHEET_VEIL = 0.46 暗幕） */
 .mp-popover {
   position: absolute;
   right: 16px;
@@ -1545,7 +1544,7 @@ body.true-glass.has-webgl-glass .mp-sheet {
 }
 
 /* ==========================================================================
-   REDESIGNED 3D BUILDING & SAFE 1x1 DEMOLITION SPATIAL WORKSPACE
+   重构 3D 建造与安全 1x1 拆除空间工作台
    ========================================================================== */
 .b3d-layer {
   position: fixed;
@@ -1763,7 +1762,7 @@ body.b3d-nei .b3d-context-pill { bottom: 104px; }
 .b3d-cull-banner.active { display: inline-flex; align-items: center; gap: 6px; }
 body.b3d-nei .b3d-cull-banner { left: 284px; }
 
-/* Original rtsbuilding 3D Cuboid Selection + RtsBoxHandleRenderer 6-Axis Handles */
+/* 原版 rtsbuilding 3D 长方体选区 + RtsBoxHandleRenderer 六面轴柄 */
 .b3d-cuboid-anchor {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -1821,7 +1820,7 @@ body.b3d-nei .b3d-cull-banner { left: 284px; }
   pointer-events: none;
 }
 
-/* Exact RtsBoxHandleRenderer 6 face-mounted axis handles: X=#FF5752, Y=#5CFF6B, Z=#61A3FF */
+/* 对应 RtsBoxHandleRenderer 六面挂载轴柄配色：X=#FF5752, Y=#5CFF6B, Z=#61A3FF */
 .b3d-face-handle {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -2000,7 +1999,7 @@ body.b3d-nei .b3d-nei-bottom { opacity: 1; pointer-events: auto; }
 }
 body.b3d-nei .b3d-keybind-whisper { left: 50%; top: 58px; }
 
-/* Toast & Scrollbar */
+/* 轻提示 Toast 与滚动条 */
 .mp-toast-stack {
   position: fixed;
   right: 20px;

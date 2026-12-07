@@ -49,21 +49,20 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Guarded GTNH 2.9.0 NEI integration:
+ * 带安全保护的 GTNH 2.9.0 NEI 集成桥接层：
  * <ul>
- *   <li>Registers {@link RtsNeiGuiHandler} so NEI's left Bookmark Panel and right Item Grid render cleanly
- *       beside unified {@link BuilderScreen} (and standalone {@link RtsCommanderGui}).</li>
- *   <li>Registers {@link RtsRecipeButtonHandler} so every NEI recipe page gets an [R] / [S] RTS button.</li>
- *   <li>Intercepts left-clicks on BOTH NEI's Item Grid and Bookmark Panel inside {@link BuilderScreen} to
- *       select blocks/machines for Ghost Projection or add items to the Auto-Crafting Production Queue
- *       (with ZERO NEI cheat-give packets!).</li>
- *   <li>Supports hover hotkey [K] inside any inventory/NEI GUI to add the hovered item straight to the RTS queue.</li>
+ *   <li>注册 {@link RtsNeiGuiHandler}，使 NEI 左侧书签面板与右侧物品网格能干净地渲染在
+ *       统一建造界面 {@link BuilderScreen}（以及独立界面 {@link RtsCommanderGui}）两侧。</li>
+ *   <li>注册 {@link RtsRecipeButtonHandler}，为每个 NEI 配方页面注入 [R] / [S] RTS 按钮。</li>
+ *   <li>拦截 {@link BuilderScreen} 内对 NEI 物品网格与书签面板的左键点击，将其用于选择虚影投影方块/机器
+ *       或加入自动合成生产队列（绝不发送任何 NEI 作弊刷物品数据包！）。</li>
+ *   <li>支持在任意背包/NEI 界面内对鼠标悬停物品按下快捷键 [K]，直接将其加入 RTS 生产队列。</li>
  * </ul>
  */
 public final class NeiBridge {
     private static boolean initialized;
 
-    /** Pure-Java headless-testable NEI sidebar click routing policy (zero MC/NEI/LWJGL class references). */
+    /** 纯 Java 无头可测试的 NEI 侧边栏点击路由策略（零 MC/NEI/LWJGL 类引用）。 */
     public static final class SidebarClickPolicy {
         public enum Action {
             NONE,
@@ -93,7 +92,7 @@ public final class NeiBridge {
         }
     }
 
-    /** Pure-Java headless-testable keyboard routing policy for Esc &amp; Inventory key in skinned RTS screens. */
+    /** 纯 Java 无头可测试的换肤 RTS 界面 Esc 与背包键键盘路由策略。 */
     public static final class KeyRoutingPolicy {
         public enum KeyAction {
             DELEGATE,
@@ -169,7 +168,7 @@ public final class NeiBridge {
         }
     }
 
-    /** Returns true when NEI's bottom search bar is currently focused (so RTS hotkeys & WASD yield to typing). */
+    /** 当 NEI 底部搜索框正处于输入焦点时返回 true（此时 RTS 快捷键与 WASD 应让位给打字输入）。 */
     public static boolean isSearchFieldFocused() {
         if (!initialized || !Loader.isModLoaded("NotEnoughItems")) return false;
         try {
@@ -179,7 +178,7 @@ public final class NeiBridge {
         }
     }
 
-    /** Returns true when either NEI's search bar OR item quantity text field is focused. */
+    /** 当 NEI 搜索框或物品数量输入框任一处于焦点状态时返回 true。 */
     public static boolean isAnyTextFieldFocused() {
         if (!initialized || !Loader.isModLoaded("NotEnoughItems")) return false;
         try {
@@ -189,7 +188,7 @@ public final class NeiBridge {
         }
     }
 
-    /** Unfocuses NEI's search and quantity inputs when the player focuses an RTS console input. */
+    /** 当玩家聚焦 RTS 控制台输入框时，取消 NEI 搜索框与数量框的焦点。 */
     public static void clearNeiTextFocus() {
         if (!initialized || !Loader.isModLoaded("NotEnoughItems")) return;
         try {
@@ -199,14 +198,14 @@ public final class NeiBridge {
     }
 
     /**
-     * Prepares NEI layout for TRM-UI RTS screens ({@link LiquidCommanderScreen} and {@link BuilderScreen}):
+     * 为 TRM-UI RTS 界面（{@link LiquidCommanderScreen} 与 {@link BuilderScreen}）准备 NEI 布局：
      * <ul>
-     *   <li>Installs {@code CommanderNeiDrawProxy} once so NEI never draws legacy stone buttons or black boxes on our screens.</li>
-     *   <li>Deletes bottom-left {@code options}, {@code bookmarksButton}, and GTNH Planner's {@code OpenFlowchartButton}
-     *       from both draw &amp; control widget sets so zero vanilla/planner buttons protrude.</li>
-     *   <li>Strips skinned NEI controls (search bar, quantity bar, page/group buttons) from {@code drawWidgets} ONLY
-     *       while keeping them 100% active in {@code controlWidgets}, and returns their live geometry &amp; states
-     *       so {@link com.gtnhrts.ui.screen.TrNeiSkinRenderer} renders them natively in Hi-DPI TRM-UI!</li>
+     *   <li>单次安装 {@code CommanderNeiDrawProxy}，防止 NEI 在我们的界面上绘制旧式石头按钮或黑底框。</li>
+     *   <li>从绘制与交互控件集合中同时移除左下角 {@code options}、{@code bookmarksButton} 以及 GTNH Planner 的
+     *       {@code OpenFlowchartButton}，杜绝原版/规划器按钮突兀外露。</li>
+     *   <li>仅从 {@code drawWidgets} 中剥离已换肤的 NEI 控件（搜索框、数量栏、翻页/分组按钮），
+     *       同时在 {@code controlWidgets} 中保留其 100% 交互能力，并返回实时几何坐标与状态，
+     *       交由 {@link com.gtnhrts.ui.screen.TrNeiSkinRenderer} 以高分屏 TRM-UI 原生风格绘制！</li>
      * </ul>
      */
     public static NeiCommanderOverlayData prepareCommanderRender(GuiContainer gui, int mcMouseX, int mcMouseY) {
@@ -302,7 +301,7 @@ public final class NeiBridge {
         }
     }
 
-    /** Returns true when NEI is loaded and not hidden by the player (e.g. via NEI's hide toggle). */
+    /** 当 NEI 已加载且未被玩家手动隐藏（如通过 NEI 隐藏开关）时返回 true。 */
     public static boolean isNeiVisible() {
         if (!Loader.isModLoaded("NotEnoughItems")) return false;
         try {
@@ -312,12 +311,12 @@ public final class NeiBridge {
         }
     }
 
-    /** Returns true when GTNH 2.9.0 NEI sidebars + bottom search are active inside {@link LiquidCommanderScreen}. */
+    /** 当 {@link LiquidCommanderScreen} 内的 GTNH 2.9.0 NEI 左右侧边栏与底部搜索框处于启用状态时返回 true。 */
     public static boolean isCommanderNeiActive() {
         return RtsConfig.uiShowNeiSidebars && isNeiVisible();
     }
 
-    /** Re-runs NEI layout immediately after toggling sidebars or resizing bounds. */
+    /** 在切换侧边栏显隐或调整窗口尺寸后立即重新执行 NEI 布局计算。 */
     public static void refreshLayout(GuiContainer gui) {
         if (gui == null || !Loader.isModLoaded("NotEnoughItems")) return;
         try {
@@ -326,7 +325,7 @@ public final class NeiBridge {
         }
     }
 
-    /** Live NEI Left Bookmark Panel bounds {@code [x, y, w, h]} in MC GUI coords, or {@code null}. */
+    /** 返回 MC GUI 坐标系下 NEI 左侧书签面板的实时边界 {@code [x, y, w, h]}，不可用时返回 {@code null}。 */
     public static int[] getBookmarkPanelBounds() {
         if (!Loader.isModLoaded("NotEnoughItems")) return null;
         try {
@@ -336,7 +335,7 @@ public final class NeiBridge {
         }
     }
 
-    /** Live NEI Right Item Panel bounds {@code [x, y, w, h]} in MC GUI coords, or {@code null}. */
+    /** 返回 MC GUI 坐标系下 NEI 右侧物品面板的实时边界 {@code [x, y, w, h]}，不可用时返回 {@code null}。 */
     public static int[] getItemPanelBounds() {
         if (!Loader.isModLoaded("NotEnoughItems")) return null;
         try {
@@ -346,7 +345,7 @@ public final class NeiBridge {
         }
     }
 
-    /** Live NEI Bottom Search Field bounds {@code [x, y, w, h]} in MC GUI coords, or {@code null}. */
+    /** 返回 MC GUI 坐标系下 NEI 底部搜索框的实时边界 {@code [x, y, w, h]}，不可用时返回 {@code null}。 */
     public static int[] getSearchFieldBounds() {
         if (!Loader.isModLoaded("NotEnoughItems")) return null;
         try {
@@ -356,7 +355,7 @@ public final class NeiBridge {
         }
     }
 
-    /** Number of items currently stored in NEI's Left Bookmark Panel (0 if empty or unavailable). */
+    /** 返回 NEI 左侧书签面板当前收藏的物品数量（为空或不可用时返回 0）。 */
     public static int getBookmarkCount() {
         if (!Loader.isModLoaded("NotEnoughItems")) return 0;
         try {
@@ -366,7 +365,7 @@ public final class NeiBridge {
         }
     }
 
-    /** True if NEI currently has a hovered item stack under the cursor (e.g. showing tooltip / Shift+Z 3D preview). */
+    /** 若当前鼠标光标下存在 NEI 悬停物品（例如正在显示物品提示框或 Shift+Z 3D 预览），返回 true。 */
     public static boolean isItemHovered(GuiContainer gui) {
         if (gui == null || !Loader.isModLoaded("NotEnoughItems")) return false;
         try {
@@ -425,10 +424,9 @@ public final class NeiBridge {
         }
 
         /**
-         * Cold-start fix: because TRM-UI removes {@code LayoutManager.searchField} and {@code quantity} from NEI's
-         * {@code drawWidgets}, NEI's {@code TextField.draw()} never runs before the first click, leaving its inner
-         * vanilla {@link GuiTextField} at {@code (0,0,0,0)} so {@code GuiTextField.mouseClicked()} immediately drops
-         * focus on left-click. Always sync the inner {@link GuiTextField} dimensions right after {@code LayoutManager.layout()}.
+         * 冷启动修复：由于 TRM-UI 从 NEI 的 {@code drawWidgets} 中移除了 {@code LayoutManager.searchField} 与 {@code quantity}，
+         * 首次点击前 NEI 的 {@code TextField.draw()} 从未运行，导致其内部原版 {@link GuiTextField} 尺寸停留在 {@code (0,0,0,0)}，
+         * 左键点击时 {@code GuiTextField.mouseClicked()} 会立即丢掉焦点。因此每次 {@code LayoutManager.layout()} 后必须同步内部 {@link GuiTextField} 尺寸。
          */
         private static void syncSkinnedTextFieldBounds(TextField tf) {
             if (tf == null || tf.w <= 4 || tf.h <= 4) return;
@@ -518,8 +516,8 @@ public final class NeiBridge {
         }
 
         /**
-         * Deleted on RTS TRM-UI screens ({@link LiquidCommanderScreen} &amp; {@link BuilderScreen}):
-         * bottom-left NEI Options &amp; Bookmarks stone buttons AND GTNH Planner's injected OpenFlowchartButton ('P').
+         * 在 RTS TRM-UI 界面（{@link LiquidCommanderScreen} 与 {@link BuilderScreen}）上彻底移除的按钮：
+         * 左下角 NEI 选项与书签石头按钮，以及 GTNH Planner 注入的 OpenFlowchartButton（'P' 按钮）。
          */
         private static boolean isDeletedCommanderWidget(Widget w) {
             if (w == null) return false;
@@ -533,7 +531,7 @@ public final class NeiBridge {
             return false;
         }
 
-        /** Rendered natively in MuoniumPlayer Skija Liquid Glass instead of NEI's legacy stone/black boxes. */
+        /** 由 MuoniumPlayer Skija 液态玻璃原生渲染接管的控件，替代 NEI 原有的旧式石头按钮与黑框。 */
         private static boolean isSkinnedCommanderWidget(Widget w) {
             if (w == null) return false;
             if (w == LayoutManager.searchField
@@ -560,9 +558,9 @@ public final class NeiBridge {
         }
 
         /**
-         * IMPORTANT: NEI's {@code WidgetZOrder.compare(a, b)} returns {@code 1} (never {@code 0}) for equal Z,
-         * so {@code TreeSet.remove(w)} / {@code TreeSet.contains(w)} CANNOT match elements!
-         * Always iterate and match by reference identity ({@code ==}) using {@link Iterator#remove()}.
+         * 重要提示：NEI 的 {@code WidgetZOrder.compare(a, b)} 在 Z 值相等时恒返回 {@code 1}（绝不返回 {@code 0}），
+         * 导致 {@code TreeSet.remove(w)} / {@code TreeSet.contains(w)} 无法匹配到元素！
+         * 必须通过迭代器遍历并按引用相等（{@code ==}）配合 {@link Iterator#remove()} 进行移除。
          */
         private static void stripCommanderWidgets() {
             Set<Widget> drawSet = getWidgetSet(fDrawWidgets);
@@ -608,7 +606,7 @@ public final class NeiBridge {
             List<NeiButtonSnapshot> buttons = new ArrayList<>();
             List<NeiLabelSnapshot> labels = new ArrayList<>();
 
-            // Green box: bottom SearchField
+            // 绿色区域：底部搜索框 SearchField
             NeiFieldSnapshot searchSnap = null;
             if (LayoutManager.searchField != null
                     && LayoutManager.searchField.w > 4 && LayoutManager.searchField.h > 4
@@ -635,7 +633,7 @@ public final class NeiBridge {
                         noRes, false);
             }
 
-            // Bottom-right yellow box: Quantity field + Less (-) + More (+)
+            // 右下角黄色区域：数量输入框 + 减少 (-) + 增加 (+)
             int rightFooterBottomMc = -1;
             NeiFieldSnapshot qtySnap = null;
             if (LayoutManager.quantity != null
@@ -667,7 +665,7 @@ public final class NeiBridge {
                 rightFooterBottomMc = Math.max(rightFooterBottomMc, LayoutManager.more.y + LayoutManager.more.h);
             }
 
-            // Top-right yellow box: ItemPanel < 1/6 G >
+            // 右上角黄色区域：物品面板翻页栏 < 1/6 G >
             ItemPanel ip = ItemPanels.itemPanel;
             if (ip != null) {
                 Button tg = getItemPanelToggleGroups();
@@ -678,7 +676,7 @@ public final class NeiBridge {
                 addLabelCenteredBetween(labels, ctrlSet, ip.pageLabel, hasPrev ? ip.pagePrev : null, rightAnchor);
             }
 
-            // Left bookmark panel controls (only present when bookmarks exist)
+            // 左侧书签面板顶部翻页控件（仅当存在书签项时出现）
             BookmarkPanel bp = ItemPanels.bookmarkPanel;
             if (bp != null) {
                 boolean hasBpPrev = addButtonIfPresent(buttons, ctrlSet, bp.pagePrev, NeiButtonKind.PREV, mcMouseX, mcMouseY);
@@ -881,7 +879,7 @@ public final class NeiBridge {
 
         private static void clearSubpanelMouseDown(codechicken.nei.AbstractSubpanel<?> sub) {
             if (sub == null) return;
-            getSubpanelMouseDown(sub); // ensure field resolved
+            getSubpanelMouseDown(sub); // 确保反射字段已完成解析
             if (fSubpanelMouseDown != null) {
                 try {
                     fSubpanelMouseDown.setInt(sub, -1);
@@ -911,18 +909,19 @@ public final class NeiBridge {
         @Override
         public boolean keyTyped(GuiContainer gui, char keyChar, int keyCode) {
             if (com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.isOpen()) {
-                // Bug #3: GTNH NEI overwrites GuiContainer.handleKeyboardInput() without calling super,
-                // so forward keystrokes directly to StandaloneQuantityPickerOverlay here!
+                // Bug #3：GTNH NEI 重写了 GuiContainer.handleKeyboardInput() 且不调用 super，
+                // 因此需在此处直接将按键事件转发给 StandaloneQuantityPickerOverlay！
                 com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().handleKeyTyped(keyChar, keyCode);
                 return true;
             }
-            // Guard bot-driven server containers against Esc / E closing the GUI mid-click inside NEI's loop
+            // 保护自动化操作中的服务端容器界面，防止在 NEI 事件循环内误按 Esc / E 中途关掉 GUI
             Minecraft mc = Minecraft.getMinecraft();
             if (com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
-                    && gui != null && !com.gtnhrts.client.AutoInputGuard.isUserInteractiveGui(mc, gui)) {
+                    && gui != null && !isAnyTextFieldFocused()
+                    && !com.gtnhrts.client.AutoInputGuard.isUserInteractiveGui(mc, gui)) {
                 return com.gtnhrts.client.AutoInputGuard.handleBotContainerKey(mc, keyCode, GuiScreen.isShiftKeyDown());
             }
-            // Modal overlay isolation: consume ALL keys before NEI LayoutManager can steal R/U/A/O/Backspace!
+            // 模态弹窗隔离：在 NEI LayoutManager 抢占 R/U/A/O/Backspace 之前吞掉所有按键事件！
             if (gui instanceof LiquidCommanderScreen && ((LiquidCommanderScreen) gui).isModalOpen()) {
                 ((LiquidCommanderScreen) gui).handleModalKeyTyped(keyChar, keyCode);
                 return true;
@@ -935,7 +934,7 @@ public final class NeiBridge {
                 }
             }
 
-            // Do not hijack typing keys while in NEI's search bar or quantity field, EXCEPT Esc unfocuses NEI cleanly!
+            // 在 NEI 搜索框或数量框打字时不劫持输入按键，但保留 Esc 键用于干净地退出输入框焦点！
             try {
                 if (isAnyTextFieldFocused()) {
                     if (keyCode == Keyboard.KEY_ESCAPE
@@ -947,7 +946,7 @@ public final class NeiBridge {
                 }
             } catch (Throwable ignored) {}
 
-            // Allow closing standalone TRM-UI LiquidCommanderScreen cleanly with its toggle key [B]
+            // 允许使用开关快捷键 [B] 干净地关闭独立的 TRM-UI LiquidCommanderScreen
             if (keyCode == RtsKeyHandler.getOpenRtsKeyCode() && keyCode != Keyboard.KEY_NONE) {
                 if (gui instanceof LiquidCommanderScreen && !((LiquidCommanderScreen) gui).hasFocusedInput()) {
                     ((LiquidCommanderScreen) gui).requestAnimatedClose();
@@ -1014,7 +1013,7 @@ public final class NeiBridge {
                 clearPanelMouseDownSlots();
                 return true;
             }
-            // Modal overlay isolation: route click directly to the open TRM-UI modal and block NEI LayoutManager!
+            // 模态弹窗隔离：将点击直接路由至当前打开的 TRM-UI 模态窗，并阻断 NEI LayoutManager！
             if (gui instanceof LiquidCommanderScreen && ((LiquidCommanderScreen) gui).isModalOpen()) {
                 clearPanelMouseDownSlots();
                 ((LiquidCommanderScreen) gui).handleModalMouseClicked(mousex, mousey, button);
@@ -1029,10 +1028,10 @@ public final class NeiBridge {
                     return true;
                 }
                 if (bs.isRadialWheelOpen()) {
-                    return false; // Let BuilderScreen's radial wheel consume clicks exclusively
+                    return false; // 让 BuilderScreen 的径向轮盘独占消费鼠标点击
                 }
             }
-            // Swallow clicks on deleted bottom-left NEI Options/Bookmarks/Planner buttons even if NEI is disabled
+            // 即便 NEI 当前处于隐藏状态，也吞掉左下角已移除的 NEI 选项/书签/规划器按钮区域的点击
             if (isSkinnedRtsScreen(gui) && !NEIClientConfig.isEnabled()) {
                 if ((LayoutManager.options != null && LayoutManager.options.contains(mousex, mousey))
                         || (LayoutManager.bookmarksButton != null && LayoutManager.bookmarksButton.contains(mousex, mousey))) {
@@ -1052,7 +1051,7 @@ public final class NeiBridge {
             if (isRtsScreen && button == 2) {
                 if (getHoveredSlot(ItemPanels.itemPanel, mousex, mousey) != null
                         || getHoveredSlot(ItemPanels.bookmarkPanel, mousex, mousey) != null) {
-                    return true; // Block middle-click NEI cheat give packets while in RTS screens
+                    return true; // 在 RTS 界面中拦截鼠标中键触发的 NEI 作弊刷物品数据包
                 }
                 for (codechicken.nei.AbstractSubpanel<?> sub : getItemSubpanels()) {
                     if (sub != null && sub.getSlotMouseOver(mousex, mousey) != null) {
@@ -1101,8 +1100,8 @@ public final class NeiBridge {
                     slot = s;
                 }
             }
-            // Bug #5: Handle GTNH NEI bottom subpanels (historyPanel 2x4 & craftablesPanel)
-            // so left-clicking them selects the block/item in RTS instead of opening NEI GuiCraftingRecipe!
+            // Bug #5：兼容处理 GTNH NEI 底部子面板（historyPanel 2x4 历史记录与 craftablesPanel 可合成面板），
+            // 使左键点击它们时在 RTS 中选中对应方块/物品，而不是打开 NEI 配方界面 GuiCraftingRecipe！
             if (slot == null) {
                 for (codechicken.nei.AbstractSubpanel<?> sub : getItemSubpanels()) {
                     if (sub == null) continue;
@@ -1121,7 +1120,7 @@ public final class NeiBridge {
             ItemStack stack = slot.getItemStack();
             if (stack == null || stack.getItem() == null) return;
 
-            // Consume NEI mouseDownSlot / subpanel mouseDownItemIndex so NEI NEVER opens recipes or cheat-gives!
+            // 清除 NEI 的 mouseDownSlot 与子面板 mouseDownItemIndex 状态，彻底防止松开鼠标时打开配方或作弊刷物品！
             if (activePanel != null) {
                 activePanel.mouseDownSlot = -1;
             }
@@ -1132,13 +1131,13 @@ public final class NeiBridge {
             SidebarClickPolicy.Action action = SidebarClickPolicy.resolveClickAction(
                     button, isBuilder, isLiquid, GuiScreen.isShiftKeyDown(), stack.getItem() instanceof ItemBlock);
             if (action == SidebarClickPolicy.Action.OPEN_USAGE) {
-                // Right-click on NEI sidebar item opens Usage ("usage"), NOT duplicate Left-Click ("item")!
+                // 右键点击 NEI 侧边栏物品时打开用途查询（"usage"），而非重复触发左键配方查询（"item"）！
                 ProductionQueue.get().clearPendingResolution();
                 GuiUsageRecipe.openRecipeGui(SidebarClickPolicy.rightClickRecipeMode(), stack.copy());
                 return;
             }
 
-            // Left-click: open TRM-UI Quantity Picker (or select projection in BuilderScreen)
+            // 左键点击：打开 TRM-UI 数量选择器（或在 BuilderScreen 中选中作为虚影投影方块）
             if (action == SidebarClickPolicy.Action.SELECT_PROJECTION && isBuilder) {
                 RtsNeiGuiHandler.selectForProjection(stack);
             } else if (action == SidebarClickPolicy.Action.OPEN_QUANTITY_PICKER) {
@@ -1181,8 +1180,8 @@ public final class NeiBridge {
             if (com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.isOpen()) {
                 return true;
             }
-            // Block NEI item-grid page scrolling when a TRM-UI modal is open OR 3D AreaBoxSelection is adjusting height
-            // (do not invoke modal/HUD scroll here; handleMouseInput() consumes the wheel event once without double-scroll).
+            // 当 TRM-UI 模态窗打开或 3D AreaBoxSelection 正在调节高度时，拦截 NEI 物品网格滚轮翻页
+            // （此处不再重复调用模态窗/HUD 滚轮逻辑，由 handleMouseInput() 统一消费一次滚轮事件，避免双重滚动）。
             if (gui instanceof LiquidCommanderScreen && ((LiquidCommanderScreen) gui).isModalOpen()) {
                 return true;
             }

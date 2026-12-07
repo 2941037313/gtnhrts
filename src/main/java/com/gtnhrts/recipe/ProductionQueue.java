@@ -10,8 +10,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Client-side RTS production queue and per-item NEI recipe pin registry.
- * Decoupled from GUI rendering so queue mutations and replanning are unit-testable.
+ * 客户端 RTS 生产队列与按物品绑定的 NEI 配方锁定注册表。
+ * 与 GUI 渲染完全解耦，以便对队列增删改与重规划逻辑直接进行单元测试。
  */
 public final class ProductionQueue {
     public static final class QueueEntry {
@@ -83,12 +83,12 @@ public final class ProductionQueue {
     private static final ProductionQueue INSTANCE = new ProductionQueue();
 
     private final List<QueueEntry> entries = new ArrayList<>();
-    /** User-pinned machineId or recipeId per output item canonical key (set from NEI). */
+    /** 按产出物品规范化键记录的用户锁定 machineId 或 recipeId（从 NEI 界面点击指定）。 */
     private final Map<String, String> pinnedRecipes = new LinkedHashMap<>();
     private int selectedIndex = -1;
 
     /**
-     * Pure-Java headless-safe resolution lifecycle rules (zero Minecraft dependencies).
+     * 纯 Java、无头安全的 NEI 配方重选生命周期规则（零 Minecraft 类依赖）。
      */
     public static final class ResolutionPolicy {
         public static final long UNOPENED_STALE_TIMEOUT_MS = 1500L;
@@ -96,9 +96,9 @@ public final class ProductionQueue {
         private ResolutionPolicy() {}
 
         /**
-         * Decides whether a pending NEI recipe resolution should be cleared when a GUI opens.
-         * Leaving {@code GuiRecipe} (Esc to world, opening inventory/console, or stale unopened request)
-         * always clears the pending resolution so future NEI views never get stuck on red {@code S} buttons.
+         * 判断打开某个 GUI 时是否应清除挂起的 NEI 配方选择状态。
+         * 一旦离开 {@code GuiRecipe}（按 Esc 返回世界、打开背包/控制台，或上次请求根本未能打开配方界面），
+         * 一律清除挂起的选择状态，确保后续打开 NEI 时绝不会卡在红色的 {@code S} 按钮模式。
          */
         public static boolean shouldClearOnGuiChange(boolean hasPending,
                                                      boolean isGuiRecipe,
@@ -107,18 +107,18 @@ public final class ProductionQueue {
                                                      long nowMs) {
             if (!hasPending || isGuiRecipe) return false;
             if (recipeGuiWasSeen) return true;
-            // Even if GuiRecipe never opened (e.g. item had 0 recipes or user immediately switched screens),
-            // opening any non-GuiRecipe screen after a resolution request indicates we left the flow.
+            // 即便 GuiRecipe 从未成功打开（例如该物品没有任何配方，或用户立刻切换到了其他界面），
+            // 只要在发起配方选择请求后打开了任何非 GuiRecipe 界面，即表明已退出选择流程。
             return startedAtMs <= 0L || (nowMs - startedAtMs) >= 0L;
         }
 
         /**
-         * Decides the effective button mode on an NEI recipe card while a resolution is pending:
+         * 当存在挂起的配方选择请求时，决定 NEI 配方卡片上按钮的实际显示模式：
          * <ul>
-         *   <li>{@code KEEP_RESOLVE_ENABLED}: card produces target -> show green clickable {@code [S]}</li>
-         *   <li>{@code KEEP_RESOLVE_DISABLED}: card does not produce target, but another recipe in this crafting tab does</li>
-         *   <li>{@code FALLBACK_TO_ADD_KEEP_PENDING}: user opened a Usage GUI or unrelated tab temporarily -> show {@code [R]}</li>
-         *   <li>{@code CLEAR_AND_FALLBACK_TO_ADD}: user navigated to a different item's Crafting GUI -> clear stale pending &amp; show {@code [R]}</li>
+         *   <li>{@code KEEP_RESOLVE_ENABLED}：当前卡片能产出目标物品 -> 显示绿色可点击的 {@code [S]}</li>
+         *   <li>{@code KEEP_RESOLVE_DISABLED}：当前卡片不产出目标物品，但当前合成标签页内的其他配方可以产出</li>
+         *   <li>{@code FALLBACK_TO_ADD_KEEP_PENDING}：用户临时查看了用途界面或无关标签页 -> 暂时显示 {@code [R]} 并保留挂起状态</li>
+         *   <li>{@code CLEAR_AND_FALLBACK_TO_ADD}：用户跳转到了其他物品的合成界面 -> 清除过期挂起状态并恢复显示 {@code [R]}</li>
          * </ul>
          */
         public enum ButtonDecision {
@@ -143,14 +143,13 @@ public final class ProductionQueue {
         }
     }
 
-    /** Set when user clicks a node in the RTS Recipe Tree to pick an alternate recipe in NEI. */
+    /** 当用户在 RTS 配方树中点击某个节点以跳转到 NEI 挑选替代配方时设置。 */
     private ItemKey pendingResolutionKey;
     private ItemStack pendingResolutionStack;
 
     /**
-     * Snapshot of the most recent failed/missing-material production plan so the Recipe Tree tab
-     * can open immediately and show exactly which materials or stations are missing even if the
-     * unplannable entry was removed from the active queue (Bug #4).
+     * 最近一次规划失败/缺料的生产计划快照，即使无法规划的条目已从活动队列中移除，
+     * 配方树标签页也能立即打开并清晰展示具体缺少哪些材料或工作站（Bug #4）。
      */
     private QueueEntry lastDiagnosticEntry;
     private long pendingResolutionStartedAtMs;
@@ -237,7 +236,7 @@ public final class ProductionQueue {
         return idx;
     }
 
-    /** Appends a fresh distinct queue entry with its own per-entry recipe pin (never mutating a live running entry). */
+    /** 追加一条带独立配方锁定的全新队列任务（绝不篡改正在运行中的任务条目）。 */
     public int addNewEntryWithPinnedRecipe(ItemKey key, ItemStack iconStack, int count, String machineOrRecipeId) {
         if (key == null || count <= 0) return -1;
         String norm = normalizePin(machineOrRecipeId);
@@ -534,7 +533,7 @@ public final class ProductionQueue {
         }
     }
 
-    /** Pure-Java stock deduction helper subtracting a successful plan's {@code baseResourcesUsed} for subsequent queue entries. */
+    /** 纯 Java 库存扣减辅助方法：从虚拟库存中减去前序成功计划已占用的 {@code baseResourcesUsed}，供后续队列条目规划使用。 */
     public static void deductBaseResources(Map<ItemKey, Integer> workingStock, Map<ItemKey, Integer> baseUsed) {
         if (workingStock == null || workingStock.isEmpty() || baseUsed == null || baseUsed.isEmpty()) {
             return;

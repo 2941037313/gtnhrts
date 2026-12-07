@@ -5,10 +5,10 @@ import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.lines.ProductionLine;
 
 /**
- * Pure-Java headless-safe cross-package contract bridging 2D Route 5 (Storage Whitelist / Blacklist /
- * Passive Protection) and Route 6 (Production Lines) with 3D Builder Spatial Region Selection ({@code Tool.REGION}).
+ * 纯 Java、无头环境安全的跨包契约，用于桥接 2D 路由 5（仓储白名单 / 黑名单 / 被动保护）
+ * 及路由 6（生产线）与 3D 建造器空间区域框选（{@code Tool.REGION}）。
  *
- * <p>Zero Minecraft rendering or LWJGL dependencies so unit tests can exercise the full lifecycle headlessly.</p>
+ * <p>零 Minecraft 渲染或 LWJGL 依赖，便于单元测试在无头模式下完整验证整个生命周期。</p>
  */
 public final class RegionDrawDraft {
 
@@ -27,7 +27,7 @@ public final class RegionDrawDraft {
     public final TargetKind kind;
     public final String label;
     public final ProductionLine.Mode lineMode;
-    /** Non-empty when redrawing an existing {@link ProductionLine}'s 3D bounding box from Route 6. */
+    /** 当从路由 6 重新框选现有 {@link ProductionLine} 的三维包围盒时非空。 */
     public final String existingLineId;
     public final String returnRouteName;
 
@@ -60,7 +60,7 @@ public final class RegionDrawDraft {
         }
     }
 
-    /** Begins a 3D manual region draw requested by Route 5 (Storage Whitelist / Blacklist / Passive Protection). */
+    /** 开始一次由路由 5（仓储白名单 / 黑名单 / 被动产线保护）发起的 3D 手动区域框选。 */
     public static synchronized RegionDrawDraft beginStorageRegion(TargetKind kind, String label) {
         TargetKind resolved = (kind == null || kind == TargetKind.PRODUCTION_LINE)
                 ? TargetKind.STORAGE_WHITELIST : kind;
@@ -69,14 +69,14 @@ public final class RegionDrawDraft {
         return draft;
     }
 
-    /** Begins a 3D manual region draw to create a new {@link ProductionLine} from Route 6. */
+    /** 开始一次由路由 6 发起、用于新建 {@link ProductionLine} 的 3D 手动区域框选。 */
     public static synchronized RegionDrawDraft beginProductionLine(String name, ProductionLine.Mode mode) {
         return beginProductionLine(null, name, mode);
     }
 
     /**
-     * Begins a 3D manual region draw for a {@link ProductionLine} from Route 6.
-     * When {@code existingLineId} is non-empty, committing updates that line's 3D bounding box in-place.
+     * 开始一次由路由 6 发起的 {@link ProductionLine} 3D 手动区域框选。
+     * 当 {@code existingLineId} 非空时，提交选区将原地更新该产线的三维包围盒。
      */
     public static synchronized RegionDrawDraft beginProductionLine(String existingLineId,
                                                                    String name,
@@ -100,7 +100,7 @@ public final class RegionDrawDraft {
         return kind == TargetKind.PRODUCTION_LINE && existingLineId != null && !existingLineId.isEmpty();
     }
 
-    /** Maps this draft's target kind to the 3D preview color identifier expected by {@code Builder3DHud}. */
+    /** 将当前草稿的目标类型映射为 {@code Builder3DHud} 所需的 3D 预览颜色标识。 */
     public String previewColorKind() {
         switch (kind) {
             case STORAGE_WHITELIST:
@@ -117,8 +117,8 @@ public final class RegionDrawDraft {
     }
 
     /**
-     * Pure-Java bounding-box normalizer returning {@code [minCorner, maxCorner]} with
-     * {@code min.x <= max.x}, {@code min.y <= max.y}, {@code min.z <= max.z}.
+     * 纯 Java 包围盒归一化辅助方法，返回满足 {@code min.x <= max.x}、{@code min.y <= max.y}、
+     * {@code min.z <= max.z} 的 {@code [minCorner, maxCorner]}。
      */
     public static BlockPos3[] normalizeBox(BlockPos3 corner1, BlockPos3 corner2) {
         if (corner1 == null || corner2 == null) {
@@ -136,8 +136,8 @@ public final class RegionDrawDraft {
     }
 
     /**
-     * Normalizes {@code (corner1, corner2)}, persists the active draft to the single authoritative store
-     * ({@link StorageUiApi} or {@link ProductionLineUiApi}), clears the draft, and returns the action result.
+     * 归一化 {@code (corner1, corner2)}，将当前活动草稿持久化至唯一权威存储
+     * （{@link StorageUiApi} 或 {@link ProductionLineUiApi}），清空草稿并返回操作结果。
      */
     public static synchronized UiActionResult commitActive(BlockPos3 corner1, BlockPos3 corner2) {
         RegionDrawDraft draft = activeDraft;

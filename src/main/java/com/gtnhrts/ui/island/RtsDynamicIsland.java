@@ -19,11 +19,11 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * Pixel-faithful standalone MuoniumPlayer v2.7.1-gtnh.3 Dynamic Island rendered in Hi-DPI CSS pixels
- * ({@link UiScaleFrame}) with {@link RtsTrueTypeFont}, {@link RtsIcons}, and verbatim optical Liquid Glass.
+ * 在 Hi-DPI CSS 像素坐标系（{@link UiScaleFrame}）下，结合 {@link RtsTrueTypeFont}、{@link RtsIcons}
+ * 与光学液态玻璃逐像素还原的独立版 MuoniumPlayer v2.7.1-gtnh.3 灵动岛。
  *
- * <p>Active automatically when MuoniumPlayer is NOT installed; yields completely when
- * {@link MuoniumIslandBridge#isMuoniumIslandActive()} is true so there are never duplicate islands.</p>
+ * <p>在未安装 MuoniumPlayer 时自动启用；当 {@link MuoniumIslandBridge#isMuoniumIslandActive()} 为 true 时
+ * 完全让出渲染权，确保屏幕上绝不会同时出现两个灵动岛。</p>
  */
 public final class RtsDynamicIsland {
 
@@ -33,13 +33,13 @@ public final class RtsDynamicIsland {
     public static final int STYLE_BOUNCE = 7;
     public static final int STYLE_MUSIC_CAPSULE = 8;
 
-    // Exact MuoniumPlayer MusicCardLayout dimensions in CSS px
+    // 与 MuoniumPlayer MusicCardLayout 完全一致的 CSS 像素尺寸
     private static final double CARD_W = 348.0;
     private static final double CARD_H = 156.0;
     private static final double CARD_R = 28.0;
     private static final double TOP_MARGIN = 10.0;
 
-    // Exact MuoniumPlayer health colors (DownloadDynamicIsland.java lines 3232-3237)
+    // 与 MuoniumPlayer 完全一致的健康度配色（对应 DownloadDynamicIsland.java 第 3232-3237 行）
     private static final int COL_GOOD = 0xFF99FFBD;
     private static final int COL_NEUTRAL = 0xFFF5F7FF;
     private static final int COL_WARN = 0xFFFFD478;
@@ -49,10 +49,10 @@ public final class RtsDynamicIsland {
     private static final RtsDynamicIsland INSTANCE = new RtsDynamicIsland();
     private static final SimpleDateFormat CLOCK_FMT = new SimpleDateFormat("HH:mm");
 
-    // Exact MuoniumPlayer DownloadDynamicIsland player-transition absorb constants
+    // 与 MuoniumPlayer DownloadDynamicIsland 完全一致的面板过渡吸收常量
     private static final long PLAYER_ABSORB_FEEDBACK_MS = 260L;
 
-    // Smooth critically-damped visual bounds (in CSS virtual pixels)
+    // 平滑临界阻尼视觉边界（以 CSS 虚拟像素为单位）
     private double curW = 248.0;
     private double curH = 38.0;
     private boolean boundsInitialized;
@@ -67,12 +67,12 @@ public final class RtsDynamicIsland {
     private boolean hasLiveBounds;
     private boolean expanded;
 
-    // Verbatim DownloadDynamicIsland player surface handoff + absorb impact state
+    // 完整复刻自 DownloadDynamicIsland 的面板表面交接与吸收回弹冲击状态
     private boolean playerSurfaceTransition;
     private boolean playerAbsorbImpact;
     private long playerAbsorbStartedAt;
 
-    // 250ms throttled telemetry cache (pre-formatted strings so render passes do zero per-frame formatting)
+    // 250ms 节流的遥测缓存（预先格式化字符串，使渲染通道做到每帧零字符串格式化开销）
     private long lastSampleMs;
     private String lastSampleLang = "";
     private int cachedFps = 60;
@@ -98,7 +98,7 @@ public final class RtsDynamicIsland {
     private boolean cachedRunning = false;
     private boolean cachedPaused = false;
 
-    // Priority notice slot with smooth 140ms fade-in/out
+    // 带 140ms 平滑淡入淡出的高优先级通知槽位
     private String noticeTitle = "";
     private String noticeValue = "";
     private String noticeTone = "info";
@@ -127,13 +127,13 @@ public final class RtsDynamicIsland {
         this.expanded = exp;
     }
 
-    /** Verbatim DownloadDynamicIsland.absorbWave(phase): sin(pi*p) * (1 - p). */
+    /** 完整复刻 DownloadDynamicIsland.absorbWave(phase)：sin(pi*p) * (1 - p)。 */
     private static double absorbWave(double phase) {
         double clamped = Math.max(0.0, Math.min(1.0, phase));
         return Math.sin(Math.PI * clamped) * (1.0 - clamped);
     }
 
-    /** Called when LiquidCommanderScreen begins unfolding from the Dynamic Island. */
+    /** 当 LiquidCommanderScreen 开始从灵动岛展开时调用。 */
     public void beginPlayerSurfaceTransition() {
         playerSurfaceTransition = true;
         playerAbsorbImpact = false;
@@ -141,20 +141,20 @@ public final class RtsDynamicIsland {
         expanded = false;
     }
 
-    /** Keeps the real HUD Dynamic Island retracted while LiquidCommanderScreen remains open. */
+    /** 在 LiquidCommanderScreen 保持打开期间，使 HUD 上的真实灵动岛维持收起隐藏状态。 */
     public void keepPlayerSurfaceHidden() {
         playerSurfaceTransition = true;
         expanded = false;
     }
 
-    /** Opening transition settled into OPEN; real island stays hidden while Commander screen is open. */
+    /** 展开过渡落定至 OPEN 状态；在指挥台界面打开期间保持真实灵动岛隐藏。 */
     public void finishPlayerSurfaceTransition() {
         playerAbsorbImpact = false;
         playerAbsorbStartedAt = 0L;
         expanded = false;
     }
 
-    /** Called when LiquidCommanderScreen starts folding back into the compact Dynamic Island capsule. */
+    /** 当 LiquidCommanderScreen 开始折叠收回紧凑态灵动岛胶囊时调用。 */
     public void preparePlayerAbsorb() {
         playerSurfaceTransition = true;
         playerAbsorbImpact = false;
@@ -162,7 +162,7 @@ public final class RtsDynamicIsland {
         expanded = false;
     }
 
-    /** Called on the exact edge the closing window lands on the compact Dynamic Island capsule. */
+    /** 在关闭中的窗口精确落回紧凑态灵动岛胶囊的瞬间调用。 */
     public void beginPlayerAbsorbImpact() {
         playerSurfaceTransition = false;
         playerAbsorbImpact = true;
@@ -170,14 +170,14 @@ public final class RtsDynamicIsland {
         expanded = false;
     }
 
-    /** Called when an external screen switch interrupts the transition without absorbing back. */
+    /** 当外部界面切换打断过渡且不再执行收回吸收动效时调用。 */
     public void cancelPlayerSurfaceTransition() {
         playerSurfaceTransition = false;
         playerAbsorbImpact = false;
         playerAbsorbStartedAt = 0L;
     }
 
-    /** Returns live island (or expanded card) anchor bounds {@code [x, y, w, h, r]} in CSS virtual px. */
+    /** 返回当前灵动岛（或展开态卡片）在 CSS 虚拟像素下的锚点边界 {@code [x, y, w, h, r]}。 */
     public double[] getLiveAnchorBounds(double screenW) {
         if (hasLiveBounds && lastW > 16.0 && lastH > 12.0) {
             return new double[] { lastX, lastY, lastW, lastH, lastR };
@@ -185,7 +185,7 @@ public final class RtsDynamicIsland {
         return getCompactAnchorBounds(screenW);
     }
 
-    /** Returns compact top-center Dynamic Island anchor bounds {@code [x, y, w, h, r]} in CSS virtual px. */
+    /** 返回顶部居中紧凑态灵动岛在 CSS 虚拟像素下的锚点边界 {@code [x, y, w, h, r]}。 */
     public double[] getCompactAnchorBounds(double screenW) {
         int style = RtsConfig.uiIslandStyle;
         double h = collapsedHeightForStyle(style);
@@ -219,7 +219,7 @@ public final class RtsDynamicIsland {
             return;
         }
         if (mc.gameSettings.showDebugInfo) return;
-        // Retract/hide Dynamic Island while main console or 3D Builder owns the surface (zero top-bar overlap!)
+        // 当主控制台或 3D 建造器接管界面时收起并隐藏灵动岛（杜绝顶部栏重叠！）
         if (playerSurfaceTransition
                 || mc.currentScreen instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen
                 || mc.currentScreen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen) {
@@ -256,9 +256,9 @@ public final class RtsDynamicIsland {
                 noticeStartedAt = 0L;
             }
 
-            // CRITICAL: Only capture live 3D world when rendering directly on HUD!
-            // Inside LiquidCommanderScreen (inGuiScreen == true), the screen already captured the pure 3D world
-            // BEFORE drawing its glass shell — recapturing here would sample the dark shell into rawFbo!
+            // 关键注意：仅在直接渲染于 HUD 上时才捕获实时 3D 世界画面！
+            // 在 LiquidCommanderScreen 内部（inGuiScreen == true）时，界面已在绘制玻璃外壳之前提前捕获了纯净 3D 世界——
+            // 若在此处重复捕获，会把深色玻璃外壳一并采样进 rawFbo！
             if (!inGuiScreen) {
                 LiquidGlassRenderer.captureBackdropIfNeeded(mc, true);
             }
@@ -338,7 +338,7 @@ public final class RtsDynamicIsland {
         }
     }
 
-    /** Pure-Java headless-safe Dynamic Island geometry &amp; stable-width helpers (zero {@code net.minecraft.*} references). */
+    /** 纯 Java 无头安全的灵动岛几何布局与定宽稳定计算辅助类（零 {@code net.minecraft.*} 引用）。 */
     public static final class Layout {
         public static final float FONT_BOLD_SIZE = 12.5f;
         public static final float FONT_SUB_SIZE = 11.5f;
@@ -358,13 +358,13 @@ public final class RtsDynamicIsland {
 
         private Layout() {}
 
-        /** Frame-rate-independent exponential smoothing factor {@code 1 - exp(-min(0.1, dtSec) * 16.5)}. */
+        /** 与帧率无关的指数平滑系数 {@code 1 - exp(-min(0.1, dtSec) * 16.5)}。 */
         public static double computeLerpFactor(double dtSec) {
             double clamped = Math.max(0.0, Math.min(0.1, dtSec));
             return 1.0 - Math.exp(-clamped * 16.5);
         }
 
-        /** Smooth 140ms fade-in and fade-out opacity for priority Dynamic Island notices. */
+        /** 高优先级灵动岛通知的 140ms 平滑淡入与淡出不透明度计算。 */
         public static float computeNoticeAlpha(long nowMs, long startedAtMs, long expiresAtMs) {
             if (expiresAtMs <= 0L || nowMs >= expiresAtMs) return 0.0f;
             float fadeIn = startedAtMs <= 0L ? 1.0f : Math.min(1.0f, Math.max(0.0f, (nowMs - startedAtMs) / (float) NOTICE_FADE_MS));
@@ -407,12 +407,12 @@ public final class RtsDynamicIsland {
             return style == STYLE_MUSIC_CAPSULE ? 36.0 : 16.0;
         }
 
-        /** Horizontal text area width inside a collapsed capsule of width {@code pillW} for {@code style}. */
+        /** 计算给定样式 {@code style} 下宽度为 {@code pillW} 的收起态胶囊内部水平文本可用宽度。 */
         public static double pillTextAvailableWidth(int style, double pillW) {
             return Math.max(40.0, pillW - pillTextLeftOffset(style) - pillTextRightMargin(style));
         }
 
-        /** Exact horizontal advance width of an RTS_QUEUE title + optional subtitle line. */
+        /** 计算 RTS_QUEUE 标题 + 可选副标题行的精确水平步进总宽度。 */
         public static double computeRtsContentWidth(String title, String sub) {
             RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(FONT_BOLD_SIZE);
             RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(FONT_SUB_SIZE);
@@ -450,10 +450,9 @@ public final class RtsDynamicIsland {
         }
 
         /**
-         * Replaces live numeric counters in active-task labels (e.g. {@code "8% 1/12"}, {@code "已挖 9"},
-         * {@code "投影 5"}) with stable worst-case digit runs so task-mode capsule width never jitters as
-         * percentages or counts cross digit boundaries, while leaving hotkey/identifier tokens like
-         * {@code "3D"}, {@code "F1"}, {@code "AE2"}, {@code "[1]"} untouched.
+         * 将活跃任务文案中的实时数字计数器（如 {@code "8% 1/12"}、{@code "已挖 9"}、{@code "投影 5"}）
+         * 替换为稳定的最坏情况等长宽数字串，使任务模式下的胶囊宽度在百分比或计数跨越位数边界时绝不抖动，
+         * 同时原样保留 {@code "3D"}、{@code "F1"}、{@code "AE2"}、{@code "[1]"} 等快捷键与标识符词元。
          */
         public static String stabilizeTaskDigitsForWidth(String text, char maxDigit) {
             if (text == null || text.isEmpty()) return "";
@@ -471,7 +470,7 @@ public final class RtsDynamicIsland {
                     boolean nextAsciiLetter = i < n && isAsciiLetter(text.charAt(i));
                     boolean bracketKey = start > 0 && text.charAt(start - 1) == '[' && i < n && text.charAt(i) == ']';
 
-                    // Fraction pattern "a/b" (e.g. "1/12" -> "88/88")
+                    // 分数模式 "a/b"（例如 "1/12" -> "88/88"）
                     if (!prevAsciiLetter && !bracketKey && i < n && text.charAt(i) == '/'
                             && i + 1 < n && text.charAt(i + 1) >= '0' && text.charAt(i + 1) <= '9') {
                         int dStart = i + 1;
@@ -485,7 +484,7 @@ public final class RtsDynamicIsland {
                         continue;
                     }
 
-                    // Percentage pattern "8%" -> "888%"
+                    // 百分比模式 "8%" -> "888%"
                     if (!prevAsciiLetter && !bracketKey && i < n && text.charAt(i) == '%') {
                         appendRepeat(sb, maxDigit, Math.max(3, len));
                         sb.append('%');
@@ -493,7 +492,7 @@ public final class RtsDynamicIsland {
                         continue;
                     }
 
-                    // Keep alphanumeric identifier/hotkey tokens (e.g. "3D", "F1", "AE2", "x64", "[1]") exact
+                    // 原样保留字母数字混合的标识符与快捷键词元（如 "3D"、"F1"、"AE2"、"x64"、"[1]"）
                     if (prevAsciiLetter || nextAsciiLetter || bracketKey) {
                         sb.append(text, start, i);
                         continue;
@@ -509,7 +508,7 @@ public final class RtsDynamicIsland {
             return sb.toString();
         }
 
-        /** Stabilized RTS pill width substituting live task counters with worst-case digit runs. */
+        /** 将实时任务计数器替换为最宽占位数字串后计算出的稳定态 RTS 胶囊宽度。 */
         public static double computeStabilizedRtsPillWidth(int style, String title, String sub) {
             RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(FONT_BOLD_SIZE);
             RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(FONT_SUB_SIZE);
@@ -518,7 +517,7 @@ public final class RtsDynamicIsland {
             return computeRtsPillWidth(style, safeTitle, safeSub);
         }
 
-        /** Fixed slot width reserved for live FPS readout ("999" / widest 3 digits). */
+        /** 为实时 FPS 读数预留的固定槽位宽度（按 "999" / 最宽 3 位数字计）。 */
         public static double statusFpsValueSlotWidth() {
             RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(FONT_BOLD_SIZE);
             char d = widestDigitChar(fBold);
@@ -527,7 +526,7 @@ public final class RtsDynamicIsland {
             return Math.ceil(w);
         }
 
-        /** Fixed slot width reserved for live Ping readout ("999" / widest 3 digits or "--"). */
+        /** 为实时延迟 Ping 读数预留的固定槽位宽度（按 "999" / 最宽 3 位数字或 "--" 计）。 */
         public static double statusPingValueSlotWidth() {
             RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(FONT_BOLD_SIZE);
             char d = widestDigitChar(fBold);
@@ -536,7 +535,7 @@ public final class RtsDynamicIsland {
             return Math.ceil(w);
         }
 
-        /** Fixed slot width reserved for HH:mm clock readout ("23:59" / widest "88:88"). */
+        /** 为 HH:mm 时钟读数预留的固定槽位宽度（按 "23:59" / 最宽 "88:88" 计）。 */
         public static double statusClockSlotWidth() {
             RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(FONT_BOLD_SIZE);
             char d = widestDigitChar(fBold);
@@ -545,7 +544,7 @@ public final class RtsDynamicIsland {
             return Math.ceil(w);
         }
 
-        /** Constant horizontal width of the STATUS telemetry strip independent of live FPS / Ping / Clock values. */
+        /** 不随实时 FPS / Ping / 时钟数值波动而变化的 STATUS 遥测条恒定水平宽度。 */
         public static double computeStableStatusStripWidth(boolean showFps, boolean showPing, boolean showClock) {
             RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(FONT_BOLD_SIZE);
             RtsTrueTypeFont fTiny = RtsTrueTypeFont.regular(FONT_UNIT_SIZE);
@@ -571,7 +570,7 @@ public final class RtsDynamicIsland {
             return Math.ceil(contentW);
         }
 
-        /** Constant collapsed pill width required by the STATUS page for a given style and telemetry toggle set. */
+        /** 给定样式与遥测开关组合下 STATUS 页面所需的恒定收起态胶囊宽度。 */
         public static double computeStableStatusPillWidth(int style, boolean showFps, boolean showPing, boolean showClock) {
             double h = collapsedHeightForStyle(style);
             double leftOff = pillTextLeftOffset(style, h);
@@ -581,7 +580,7 @@ public final class RtsDynamicIsland {
                     Math.ceil(leftOff + stripW + rightPad + PILL_EXTRA_PAD)));
         }
 
-        /** Collapsed pill width required to show a priority notice popup cleanly without truncation. */
+        /** 完整无截断展示高优先级通知弹窗所需的收起态胶囊宽度。 */
         public static double computeNoticePillWidth(int style, String noticeTitle, String noticeValue) {
             RtsTrueTypeFont fBold = RtsTrueTypeFont.bold(FONT_BOLD_SIZE);
             RtsTrueTypeFont fTiny = RtsTrueTypeFont.regular(FONT_UNIT_SIZE);
@@ -602,9 +601,8 @@ public final class RtsDynamicIsland {
         }
 
         /**
-         * Unified constant collapsed-capsule target width across ALL enabled carousel pages
-         * ({@code STATUS} and {@code RTS_QUEUE}). Strictly independent of the currently displayed page
-         * and live FPS / Ping / Clock numeric fluctuations ({@code delta == 0}).
+         * 横跨所有已启用轮播页（{@code STATUS} 与 {@code RTS_QUEUE}）的统一恒定收起态胶囊目标宽度。
+         * 严格独立于当前显示的轮播页以及实时 FPS / Ping / 时钟的数值跳动（{@code delta == 0}）。
          */
         public static double computeStableCarouselWidth(int style,
                                                         boolean includeStatus,
@@ -636,9 +634,9 @@ public final class RtsDynamicIsland {
         }
 
         /**
-         * Resolves the collapsed-capsule target width for both runtime rendering and headless regression tests.
-         * Regular carousel page rotation &amp; live telemetry ticks always produce identical width ({@code delta == 0});
-         * priority notices only expand smoothly when wider than the resting carousel width.
+         * 为运行时渲染与无头回归测试统一解析收起态胶囊的目标宽度。
+         * 常规轮播翻页与实时遥测刷新始终产出完全相同的宽度（{@code delta == 0}）；
+         * 仅当高优先级通知比常驻轮播宽度更宽时才平滑撑开。
          */
         public static double resolveCollapsedTargetWidth(int style,
                                                          boolean rotateEnabled,
@@ -671,12 +669,12 @@ public final class RtsDynamicIsland {
         }
     }
 
-    /** Clamps any Dynamic Island width cleanly inside the active viewport with safe horizontal margins. */
+    /** 在保留安全水平边距的前提下，将任意灵动岛宽度钳制在当前活动视口范围内。 */
     public static double clampIslandWidth(double desiredW, double screenW) {
         return Layout.clampIslandWidth(desiredW, screenW);
     }
 
-    /** Symmetric X center for the 5 expanded-card transport buttons (matches exact 348px layout & scales cleanly). */
+    /** 展开卡片上 5 个播控按钮的对称 X 中心坐标（精确对齐 348px 基准布局并支持自适应缩放）。 */
     public static double expandedCtrlX(double x, double w, int slotIdx) {
         return Layout.expandedCtrlX(x, w, slotIdx);
     }
@@ -697,7 +695,7 @@ public final class RtsDynamicIsland {
         return Layout.pillTextRightMargin(style);
     }
 
-    /** Exact width needed to display an RTS_QUEUE title + subtitle pill with zero truncation. */
+    /** 无截断完整显示 RTS_QUEUE 标题 + 副标题胶囊所需的精确宽度。 */
     public static double computeRtsPillWidth(int style, String title, String sub) {
         return Layout.computeRtsPillWidth(style, title, sub);
     }
@@ -719,7 +717,7 @@ public final class RtsDynamicIsland {
                 sum.title, sum.sub, sum.idleTitle, sum.idleSub,
                 stabilizeTask, false, "", "");
 
-        // Hold a monotonic high-water width within the same active task mode so phase changes never jitter
+        // 在同一活跃任务模式内保持单调高水位宽度，避免子阶段切换时胶囊反复伸缩抖动
         int sig = style;
         sig = 31 * sig + (rotateEnabled ? 1 : 0);
         sig = 31 * sig + (lockedStatus ? 1 : 0);
@@ -749,7 +747,7 @@ public final class RtsDynamicIsland {
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
         boolean trmFlat = !theme.trueGlass;
 
-        // Background surface: distinct TRM-UI pill visuals for all 5 styles (both Dark & Light, Vulkan/OpenGL identical)
+        // 背景表面：为全部 5 种样式提供区分鲜明的 TRM-UI 胶囊视觉效果（深浅色兼顾，Vulkan/OpenGL 完全一致）
         if (trmFlat) {
             int surf = pal.trmSurface();
             int surfBot = surf;
@@ -757,27 +755,27 @@ public final class RtsDynamicIsland {
             float borderW = 1.0f;
             float shadowA = pal.dark ? 0.48f : 0.22f;
             if (style == STYLE_LIQUID_GLASS) {
-                // Translucent frosted glass tint with crisp accent rim
+                // 带清晰强调色细边框的半透明磨砂玻璃着色
                 surf = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.86f : 0.90f);
                 surfBot = RtsTheme.withAlpha(pal.trmGroupBg(), pal.dark ? 0.92f : 0.94f);
                 bd = RtsTheme.withAlpha(pal.accent, pal.dark ? 0.50f : 0.42f);
                 borderW = 1.15f;
             } else if (style == STYLE_BOUNCE) {
-                // High-contrast elevated capsule with crisp semantic border & deeper drop shadow
+                // 带清晰语义边框与更深投影的高对比度悬浮胶囊
                 surf = pal.dark ? pal.trmGroupBg() : pal.trmWorkspaceBg();
                 surfBot = pal.trmSurface();
                 bd = RtsTheme.withAlpha(pal.ink, pal.dark ? 0.24f : 0.22f);
                 borderW = 1.25f;
                 shadowA = pal.dark ? 0.58f : 0.30f;
             } else if (style == STYLE_COMPACT) {
-                // Ultra-clean slim borderless-feel status pill
+                // 极简无边框质感的纤薄状态胶囊
                 surf = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.92f : 0.96f);
                 surfBot = surf;
                 bd = pal.dark ? pal.trmHairline() : pal.trmLine();
                 borderW = 0.85f;
                 shadowA = pal.dark ? 0.34f : 0.16f;
             } else if (style == STYLE_MUSIC_CAPSULE) {
-                // Accent-tinted capsule matching live spectrum bar
+                // 与实时频谱条相呼应的强调色微染胶囊
                 surf = pal.dark ? RtsTheme.blendColor(pal.trmSurface(), pal.accent, 0.12f)
                         : RtsTheme.blendColor(pal.trmSurface(), pal.accent, 0.09f);
                 surfBot = pal.trmSurface();
@@ -793,7 +791,7 @@ public final class RtsDynamicIsland {
             LiquidGlassRenderer.drawSdfPanel(x, y, w, h, r, surf, surfBot, bd, borderW,
                     shadowA, 18.0f, 6.0f, 0f, -1f);
             if (style == STYLE_LIQUID_GLASS) {
-                // Subtle top specular highlight ribbon distinguishing Liquid Glass style in both Dark & Light modes
+                // 顶部柔和镜面高光细条，在深色与浅色模式下凸显液态玻璃样式层次
                 int spec = pal.dark ? 0x2AFFFFFF : RtsTheme.withAlpha(pal.accent, 0.22f);
                 LiquidGlassRenderer.drawRoundedRect(x + r * 0.6, y + 1.0, Math.max(0.0, w - r * 1.2), 1.0, 0.5, spec);
             }
@@ -814,7 +812,7 @@ public final class RtsDynamicIsland {
             LiquidGlassRenderer.drawSdfPanel(x, y, w, h, r, 0xFA05070B, 0xFC030406, 0x22FFFFFF, 1.0f, 0.46f, 18.0f, 6.0f, 0.10f, -1f);
         }
 
-        // Left circular icon plate
+        // 左侧圆形图标底盘
         double plateD = style == STYLE_COMPACT ? 20.0 : 24.0;
         double plateX = x + (h - plateD) * 0.5 + 1.0;
         double plateY = y + (h - plateD) * 0.5;
@@ -860,7 +858,7 @@ public final class RtsDynamicIsland {
                         : ("warn".equals(noticeTone) ? (trmFlat ? pal.trmWarn() : COL_WARN)
                         : ("err".equals(noticeTone) ? (trmFlat ? pal.trmDanger() : COL_BAD) : mainInk));
                 if (h <= 30.5) {
-                    // Slim 28-30px pills: single-line centered notice so text never touches rounded top/bottom edges
+                    // 28-30px 纤薄胶囊：单行垂直居中显示通知，防止文字贴碰上下圆角边缘
                     double cyLine = y + (h - fBold.height()) * 0.5;
                     String inline = noticeValue.isEmpty() ? noticeTitle : (noticeTitle + " · " + noticeValue);
                     String trimmed = fBold.trim(inline, (float) maxTextW);
@@ -883,7 +881,7 @@ public final class RtsDynamicIsland {
             }
         }
 
-        // Right 6-bar live spectrum (verbatim MusicCapsuleCard, Light & Dark contrast-safe)
+        // 右侧 6 柱实时律动频谱（复刻 MusicCapsuleCard，兼顾深浅色模式对比度）
         if (style == STYLE_MUSIC_CAPSULE) {
             double eqX = x + w - 26.0;
             double baseY = y + h * 0.5 + 6.0;
@@ -899,7 +897,7 @@ public final class RtsDynamicIsland {
             }
         }
 
-        // Micro 2px progress bar along bottom edge during active automation (Light & Dark contrast-safe)
+        // 自动化运行期间沿底边绘制的 2px 微型进度条（兼顾深浅色模式对比度）
         if (cachedRunning && cachedProgress > 0.01) {
             double bw = Math.max(0.0, w - 34.0);
             int trackCol = trmFlat ? pal.trmHairline() : 0x22FFFFFF;
@@ -1033,7 +1031,7 @@ public final class RtsDynamicIsland {
             LiquidGlassRenderer.drawMusicCardSurface(x, y, w, h, r, pal.accent, pal.accentHover);
         }
 
-        // Clip interior to animated bounds so controls & footer never overflow or overlap title during expand/collapse!
+        // 将内部内容裁剪至当前动画边界内，防止展开/收起过程中按钮与底栏溢出或与标题重叠！
         boolean clipped = false;
         if (mc != null && h < CARD_H - 1.0) {
             LiquidGlassRenderer.pushClip(mc, x + 1.0, y + 1.0, Math.max(1.0, w - 2.0), Math.max(1.0, h - 2.0));
@@ -1041,7 +1039,7 @@ public final class RtsDynamicIsland {
         }
         float detailAlpha = (float) Math.max(0.0, Math.min(1.0, (h - 54.0) / 56.0));
         try {
-            // Top 48x48 cover badge
+            // 左上角 48x48 封面徽章
             LiquidGlassRenderer.drawRoundedRect(x + 16, y + 16, 48, 48, 12, pal.accent);
             RtsTrueTypeFont fCover = RtsTrueTypeFont.bold(19f);
             fCover.drawCentered("GT", x + 40, y + 40 - fCover.height() * 0.5, pal.onAccent());
@@ -1094,7 +1092,7 @@ public final class RtsDynamicIsland {
                 else fSub.drawShadow(fSub.trim(sub, headMaxW), x + 76, y + 41, subCol);
             }
 
-            // Top-right button to open main console
+            // 右上角打开主控制台按钮
             if (trmFlat) {
                 int homeFill = pal.dark ? pal.trmInkHover() : pal.trmChipNeutralBg();
                 LiquidGlassRenderer.drawSdfPanel(x + w - 44, y + 18, 28, 28, 8,
@@ -1109,14 +1107,14 @@ public final class RtsDynamicIsland {
                 boolean pushedAlpha = detailAlpha < 0.99f;
                 if (pushedAlpha) LiquidGlassRenderer.pushAlpha(detailAlpha);
                 try {
-                    // Progress scrubber
+                    // 进度拖动条
                     double sy = y + 76;
                     LiquidGlassRenderer.drawRoundedRect(x + 16, sy, Math.max(0.0, w - 32), 4.0, 2.0, trmFlat ? pal.trmLine() : 0x36FFFFFF);
                     if (cachedProgress > 0.01) {
                         LiquidGlassRenderer.drawRoundedRect(x + 16, sy, Math.max(0.0, w - 32) * cachedProgress, 4.0, 2.0, trmFlat ? pal.accent : 0xFFFFFFFF);
                     }
 
-                    // 5 transport controls (symmetric across any clamped width, crisp Light Mode contrast!)
+                    // 5 个运行控制按钮（在任意受限宽度下保持对称分布，且保证浅色模式高对比度！）
                     double cy = y + 110;
                     boolean autoOn = cachedProjStatus != null && cachedProjStatus.autoBuildEnabled;
                     boolean activelyRunning = cachedRunning && !cachedPaused;
@@ -1128,7 +1126,7 @@ public final class RtsDynamicIsland {
                     drawCardCtrl(expandedCtrlX(x, w, 3), cy, 32, false, false, trmFlat, pal, RtsIcons.Icon.STOP, trmFlat ? pal.trmDanger() : 0xFFFF8899);
                     drawCardCtrl(expandedCtrlX(x, w, 4), cy, 32, false, false, trmFlat, pal, RtsIcons.Icon.CLOSE, trmFlat ? pal.ink : 0xFFE2EEFF);
 
-                    // Bottom telemetry & live keybind line (pre-formatted at 250ms, trimmed cleanly)
+                    // 底部遥测与实时快捷键提示行（按 250ms 预格式化并自动裁切防溢出）
                     double footDivY = y + CARD_H - 25.0;
                     double footTxtY = y + CARD_H - 20.0;
                     LiquidGlassRenderer.drawRoundedRect(x + 22, footDivY, Math.max(0.0, w - 44), 1.0, 0.5, trmFlat ? pal.trmHairline() : 0x30FFFFFF);
@@ -1176,7 +1174,7 @@ public final class RtsDynamicIsland {
         RtsIcons.draw(icon, cx, cy, diameter * 0.44, iconCol);
     }
 
-    /** Handles clicks using Minecraft GUI-scaled coordinates (auto-converts to Hi-DPI CSS pixels!). */
+    /** 处理基于 Minecraft GUI 缩放坐标系的鼠标点击（内部自动换算为 Hi-DPI CSS 像素！）。 */
     public boolean handleMouseClick(int mcMouseX, int mcMouseY, int button) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.currentScreen == null) return false;
@@ -1186,7 +1184,7 @@ public final class RtsDynamicIsland {
         return handleVirtualMouseClick(vx, vy, button);
     }
 
-    /** Handles clicks directly in Hi-DPI virtual CSS pixel coordinates. */
+    /** 直接在 Hi-DPI 虚拟 CSS 像素坐标系下处理鼠标点击。 */
     public boolean handleVirtualMouseClick(int mouseX, int mouseY, int button) {
         if (!RtsConfig.showHud || MuoniumIslandBridge.isMuoniumIslandActive()) return false;
         if (mouseX < lastX || mouseX > lastX + lastW || mouseY < lastY || mouseY > lastY + lastH) {

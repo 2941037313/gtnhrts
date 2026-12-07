@@ -1,4 +1,4 @@
-package com.gtnhrts.bees;
+package com.gtnhrts.features.bees;
 
 import com.gtnhrts.baritone.api.BlockPos3;
 
@@ -15,10 +15,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Pure deterministic Forestry / ExtraBees / MagicBees / Gendustry Bee Breeding &amp; Genetics Planner (Item 10).
+ * 纯确定性 Forestry / ExtraBees / MagicBees / Gendustry 蜜蜂繁育与遗传规划器（第 10 项功能）。
  *
- * <p>Solves optimal multi-step mutation paths weighted by mutation probability and chooses optimal
- * Princess + Drone pairs to either trigger a target mutation OR purify a hybrid into a 100% purebred pair.</p>
+ * <p>按突变概率加权求解最优多步突变路径，并挑选最优公主蜂 + 雄蜂组合，
+ * 以触发目标物种突变或将杂交个体提纯为 100% 纯种配对。</p>
  */
 public final class BeeBreedingPlanner {
     private static final int[][] DIRS6 = {
@@ -89,8 +89,8 @@ public final class BeeBreedingPlanner {
     private BeeBreedingPlanner() {}
 
     /**
-     * Computes the highest-probability shortest multi-step breeding chain from {@code ownedSpecies}
-     * to {@code targetSpecies} across all registered Forestry / ExtraBees / MagicBees / GTNH mutations.
+     * 在所有已注册的 Forestry / ExtraBees / MagicBees / GTNH 突变关系中，
+     * 计算从已拥有物种 {@code ownedSpecies} 到目标物种 {@code targetSpecies} 概率最高的最短多步繁育链。
      */
     public static List<BeeMutationEdge> planBreedingPath(Set<String> ownedSpecies,
                                                          String targetSpecies,
@@ -111,7 +111,7 @@ public final class BeeBreedingPlanner {
         String targetKey = targetSpecies.toLowerCase();
         if (baseSet.contains(targetKey)) return Collections.emptyList();
 
-        // Bellman-Ford / dynamic relaxation over hypergraph of 2-parent bee mutations
+        // 在双亲蜜蜂突变超图上执行 Bellman-Ford 动态松弛寻优
         for (int iter = 0; iter < 40; iter++) {
             boolean improved = false;
             for (BeeMutationEdge m : mutations) {
@@ -153,8 +153,8 @@ public final class BeeBreedingPlanner {
     }
 
     /**
-     * Picks the mathematically optimal Princess + Drone pair for either purifying an existing target
-     * hybrid into a purebred line OR maximizing mutation probability for {@code parentA + parentB -> targetSpecies}.
+     * 挑选数学期望最优的公主蜂 + 雄蜂配对：若已携带目标基因则优先将杂交种提纯为纯种系，
+     * 否则最大化 {@code parentA + parentB -> targetSpecies} 的跨物种突变概率。
      */
     public static PairChoice chooseBestPair(List<BeeCandidate> available,
                                             String parentA,
@@ -175,32 +175,32 @@ public final class BeeBreedingPlanner {
                 int score = 0;
                 boolean purifying = false;
 
-                // Priority 1: If we ALREADY have targetSpecies genes -> purify into Target/Target purebred!
+                // 优先级 1：若已有个体携带 targetSpecies 基因 -> 优先提纯为 Target/Target 纯种！
                 int targetAlleles = countAlleles(p, targetSpecies) + countAlleles(d, targetSpecies);
                 if (targetSpecies != null && !targetSpecies.isEmpty() && targetAlleles > 0) {
                     purifying = true;
                     score = 1000 + targetAlleles * 250;
                     if (p.isPure(targetSpecies) && d.isPure(targetSpecies)) {
-                        score += 500; // Maintain purebred stock!
+                        score += 500; // 维持纯种种群繁衍！
                     }
                 } else if (parentA != null && parentB != null) {
-                    // Priority 2: Maximize cross-species mutation chance between parentA and parentB
+                    // 优先级 2：最大化 parentA 与 parentB 之间的跨物种突变概率
                     boolean pA_dB = p.carries(parentA) && d.carries(parentB);
                     boolean pB_dA = p.carries(parentB) && d.carries(parentA);
                     if (pA_dB || pB_dA) {
                         score = 400;
                         if ((p.isPure(parentA) && d.isPure(parentB)) || (p.isPure(parentB) && d.isPure(parentA))) {
-                            score += 300; // 4/4 homozygous parent alleles = 100% of base mutation roll!
+                            score += 300; // 4/4 纯合双亲等位基因 = 触发 100% 基础突变检定概率！
                         } else {
                             int matchCount = (pA_dB ? countAlleles(p, parentA) + countAlleles(d, parentB) : 0)
                                     + (pB_dA ? countAlleles(p, parentB) + countAlleles(d, parentA) : 0);
                             score += matchCount * 45;
                         }
                     } else {
-                        continue; // Unrelated bees
+                        continue; // 无关蜜蜂
                     }
                 } else {
-                    continue; // Target species is unreachable and not carried -> never breed random unrelated bees!
+                    continue; // 目标物种不可达且当前未携带相关基因 -> 绝不胡乱杂交无关蜜蜂！
                 }
                 score += Math.min(4, p.fertility) * 15 + Math.min(4, d.fertility) * 15;
                 if (best == null || score > best.score) {
@@ -212,9 +212,9 @@ public final class BeeBreedingPlanner {
     }
 
     /**
-     * Builds the candidate pool when {@code queenSlot} already holds {@code loadedPrincess}:
-     * filters container candidates strictly to drones ({@code !b.princess && !b.queen}) so another
-     * princess in player inventory can never hijack {@link #chooseBestPair}.
+     * 当 {@code queenSlot} 中已放入公主蜂 {@code loadedPrincess} 时构建候选池：
+     * 将容器候选个体严格过滤为仅雄蜂（{@code !b.princess && !b.queen}），防止玩家背包中的其他公主蜂
+     * 劫持 {@link #chooseBestPair} 的配对结果。
      */
     public static List<BeeCandidate> buildDroneOnlyPoolForLoadedPrincess(BeeCandidate loadedPrincess,
                                                                          Collection<BeeCandidate> containerCandidates) {
@@ -233,7 +233,7 @@ public final class BeeBreedingPlanner {
         return pool;
     }
 
-    /** Collects all owned primary AND secondary (recessive) bee species present in {@code pool}. */
+    /** 收集候选池 {@code pool} 中所有已拥有的显性（主）与隐性（副）蜜蜂物种。 */
     public static Set<String> collectOwnedSpeciesFromPool(Collection<BeeCandidate> pool) {
         Set<String> owned = new HashSet<>();
         if (pool == null) return owned;
@@ -246,8 +246,8 @@ public final class BeeBreedingPlanner {
     }
 
     /**
-     * Deduplicates 3x3x3 Forestry Alveary multiblock clusters so all 27 constituent {@code TileAlveary*}
-     * blocks collapse to a single accessible exterior block (never the buried interior block at {@code +1,+1,+1}).
+     * 对 3x3x3 的 Forestry 大型蜂箱（Alveary）多方块簇去重，使全部 27 个组成方块 {@code TileAlveary*}
+     * 折叠为单个可交互的外部表面方块（绝不选中深埋在 {@code +1,+1,+1} 处的内部核心方块）。
      */
     public static List<BlockPos3> deduplicateAlvearyClusters(Collection<BlockPos3> alvearyPositions,
                                                              BlockPos3 referencePos) {
@@ -308,10 +308,10 @@ public final class BeeBreedingPlanner {
                     }
                 }
                 if (adjInCluster >= 6 && cluster.size() > 1) {
-                    continue; // Strictly skip buried 3x3x3 center core!
+                    continue; // 严格跳过深埋在 3x3x3 中心的核心方块！
                 }
                 double distTerm = referencePos != null ? cand.distSq(referencePos) : 0.0D;
-                // Prefer waist/eye-level side wall faces (y == minY or minY + 1, horizExposedFaces > 0)
+                // 优先选择齐腰/平视高度的侧壁方块面（y == minY 或 minY + 1，且水平暴露面数 horizExposedFaces > 0）
                 double heightPenalty = (cand.y > cMinY + 1) ? 25.0D : 0.0D;
                 double sideBonus = (horizExposedFaces > 0) ? 0.0D : 50.0D;
                 double sc = distTerm + heightPenalty + sideBonus;
@@ -326,7 +326,7 @@ public final class BeeBreedingPlanner {
     }
 
     /**
-     * Picks the nearest cooldown-ready apiary to {@code playerFeet}, eliminating {@code HashMap} bucket-order sprints.
+     * 挑选距离玩家脚部 {@code playerFeet} 最近且冷却完毕的蜂箱，消除按 {@code HashMap} 桶顺序来回折返奔跑的问题。
      */
     public static BlockPos3 selectNearestReadyApiary(List<BlockPos3> apiaries,
                                                      Map<BlockPos3, Long> cooldownUntilMs,
@@ -356,7 +356,7 @@ public final class BeeBreedingPlanner {
         return c;
     }
 
-    /** Forestry IMutation.getBaseChance() returns 0..100 (or 0..1 in normalized graphs); normalize safely to 0..100%. */
+    /** Forestry 的 IMutation.getBaseChance() 返回 0..100（归一化图中为 0..1），此处安全统一归一化为 0..100%。 */
     public static int normalizeChancePercent(float rawChance) {
         if (Float.isNaN(rawChance) || rawChance <= 0.0f) return 0;
         if (rawChance <= 1.0f) return Math.max(1, Math.min(100, Math.round(rawChance * 100.0f)));

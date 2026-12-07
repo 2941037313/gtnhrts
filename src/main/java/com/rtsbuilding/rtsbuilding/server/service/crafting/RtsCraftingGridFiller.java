@@ -48,7 +48,7 @@ public final class RtsCraftingGridFiller {
     private RtsCraftingGridFiller() {
     }
 
-    // ---- refill from linked storage (player result click) -----------------------
+    // ---- 从链接存储自动补料（玩家点击合成产物槽触发） -----------------------
 
     /**
      * 使用单物品蓝图从链接存储填充打开的合成网格。
@@ -80,7 +80,7 @@ public final class RtsCraftingGridFiller {
         ServiceRegistry.getInstance().serviceOp().refreshPage(player, session);
     }
 
-    // ---- refill from ids / stacks (network packets) ------------------------------
+    // ---- 按物品 ID / ItemStack 补料（网络数据包触发） ------------------------------
 
     /**
      * 从客户端发送的物品 ID 重新填充当前合成网格。
@@ -150,7 +150,7 @@ public final class RtsCraftingGridFiller {
         refillCraftGridFromLinked(player, session, craftingMenu, blueprint);
     }
 
-    // ---- JEI transfer ------------------------------------------------------------
+    // ---- JEI 配方转移填充 ------------------------------------------------------------
 
     public static void applyJeiTransfer(
             EntityPlayerMP player, RtsStorageSession session,
@@ -275,7 +275,7 @@ public final class RtsCraftingGridFiller {
         }
     }
 
-    // ---- low-level grid refill loop ----------------------------------------------
+    // ---- 底层合成网格循环补料逻辑 ----------------------------------------------
 
     /**
      * 执行从链接存储/玩家回退的低级网格填充循环。
@@ -380,7 +380,7 @@ public final class RtsCraftingGridFiller {
                 : RtsTransferExtractor.extractOneMatchingPrototypeFromLinked(handlers, preferred);
     }
 
-    // ---- JEI helper --------------------------------------------------------------
+    // ---- JEI 辅助方法 --------------------------------------------------------------
 
     private static ItemStack[] sanitizeIngredientPrototypes(Ingredient[] required, List<ItemStack> prototypes) {
         ItemStack[] sanitized = new ItemStack[9];

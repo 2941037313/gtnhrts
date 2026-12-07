@@ -9,12 +9,11 @@ import java.util.List;
 import java.util.function.Predicate;
 
 /**
- * Shared target-locking and queue-draining rules for multi-block mining.
+ * 多方块挖掘共享的目标锁定与队列消费规则。
  *
- * <p>This class owns only deterministic target selection and queue order. It
- * deliberately does not own tool leasing, durability protection, drop pickup,
- * history, networking, or session reset. Those side effects stay in
- * {@link RtsUltimineProcessor}.</p>
+ * <p>此类仅负责确定性的目标筛选与出队顺序；刻意不涉及工具借用租约、耐久保护、
+ * 掉落物拾取、历史记录、网络同步或会话重置——这些副作用均保留在
+ * {@link RtsUltimineProcessor} 中处理。</p>
  */
 public final class RtsMiningTargetQueue {
 
@@ -22,8 +21,7 @@ public final class RtsMiningTargetQueue {
     }
 
     /**
-     * Locks explicit destroy targets in the same order the server receives
-     * them, while applying caller-supplied access and acceptance rules.
+     * 按服务端接收顺序锁定显式传入的待破坏目标，同时应用调用方提供的访问权限与可破坏性过滤规则。
      */
     public static Deque<BlockPos> collectExplicitDestroyTargets(
             List<BlockPos> positions,
@@ -50,14 +48,14 @@ public final class RtsMiningTargetQueue {
         return new ArrayDeque<BlockPos>(unique);
     }
 
-    /** Returns true when the current server tick may process another queued target. */
+    /** 当本服务端 tick 允许继续处理队列中的下一个目标时返回 true。 */
     public static boolean canProcessAnotherTargetThisTick(int processedThisTick, Deque<BlockPos> targets) {
         return processedThisTick < RtsMiningValidator.ultimineBlocksPerTick()
                 && targets != null
                 && !targets.isEmpty();
     }
 
-    /** Removes and returns the next locked target from the queue. */
+    /** 移除并返回队列中的下一个已锁定目标坐标。 */
     public static BlockPos pollNextTarget(Deque<BlockPos> targets) {
         return targets == null || targets.isEmpty() ? null : targets.removeFirst();
     }

@@ -533,7 +533,7 @@ public final class RtsClientUiStateStore {
         UiState sanitized() {
             UiState clean = new UiState();
             clean._storeVersion = CURRENT_STORE_VERSION;
-            // quickBuild — building
+            // 快速建造 —— 建筑配置
             clean.quickBuild.quickBuildOpen = this.quickBuild.quickBuildOpen;
             clean.quickBuild.quickBuildMode = sanitizeEnum(this.quickBuild.quickBuildMode, "BUILD");
             clean.quickBuild.building.buildShape = sanitizeEnum(this.quickBuild.building.buildShape, "BLOCK");
@@ -541,7 +541,7 @@ public final class RtsClientUiStateStore {
             clean.quickBuild.building.buildRotationDegrees = Math.floorMod(this.quickBuild.building.buildRotationDegrees, 360);
             clean.quickBuild.building.buildLineConnected = this.quickBuild.building.buildLineConnected;
             clean.quickBuild.building.creativeOverwrite = this.quickBuild.building.creativeOverwrite;
-            // quickBuild — mining
+            // 快速建造 —— 挖掘配置
             clean.quickBuild.mining.ultimineLimit = Math.max(1, Math.min(256, this.quickBuild.mining.ultimineLimit));
             clean.quickBuild.mining.areaMineShape = sanitizeEnum(this.quickBuild.mining.areaMineShape, "CHAIN");
             clean.quickBuild.mining.destroyFillMode = sanitizeEnum(this.quickBuild.mining.destroyFillMode, "FILL");
@@ -556,7 +556,7 @@ public final class RtsClientUiStateStore {
             clean.quickBuild.mining.cylinderVertical = this.quickBuild.mining.cylinderVertical;
             clean.quickBuild.mining.advancedRangeDestroyBall = this.quickBuild.mining.advancedRangeDestroyBall;
             clean.quickBuild.mining.advancedRangeDestroyBox = this.quickBuild.mining.advancedRangeDestroyBox;
-            // camera
+            // 镜头配置
             clean.camera.rtsGuiScale = sanitizeScale(this.camera.rtsGuiScale);
             clean.camera.inputSensitivityIndex = Math.max(0, Math.min(32, this.camera.inputSensitivityIndex));
             clean.camera.panDragSensitivityIndex = sanitizeSensitivityIndex(
@@ -571,40 +571,40 @@ public final class RtsClientUiStateStore {
             clean.camera.invertPanDragX = this.camera.invertPanDragX;
             clean.camera.invertPanDragY = this.camera.invertPanDragY;
             clean.camera.smoothCamera = this.camera.smoothCamera;
-            // overlay
+            // 悬浮层配置
             clean.overlay.containerOverlayEnabled = this.overlay.containerOverlayEnabled;
             clean.overlay.overlayShiftImportEnabled = this.overlay.overlayShiftImportEnabled;
             clean.overlay.chunkCurtainVisible = this.overlay.chunkCurtainVisible;
             clean.overlay.playerStatusOverlayEnabled = this.overlay.playerStatusOverlayEnabled;
             clean.overlay.jadePanelTrackMouse = this.overlay.jadePanelTrackMouse;
             clean.overlay.jadePanelHidden = this.overlay.jadePanelHidden;
-            // storage
+            // 存储配置
             clean.storage.storageRefreshQuietEnabled = this.storage.storageRefreshQuietEnabled;
             clean.storage.storageAutoRefreshEnabled = this.storage.storageAutoRefreshEnabled;
             clean.storage.showStorageReadyPopup = this.storage.showStorageReadyPopup;
             clean.storage.showWorkflowPanel = this.storage.showWorkflowPanel;
-            // combat
+            // 战斗配置
             clean.combat.toolProtectionEnabled = this.combat.toolProtectionEnabled;
             clean.combat.damageSoundEnabled = this.combat.damageSoundEnabled;
             clean.combat.damageAutoReturnEnabled = this.combat.damageAutoReturnEnabled;
-            // sound
+            // 音效配置
             SoundState sourceSound = this.sound == null ? new SoundState() : this.sound;
             clean.sound.rtsSoundsEnabled = sourceSound.rtsSoundsEnabled;
             clean.sound.placementSoundsEnabled = sourceSound.placementSoundsEnabled;
             clean.sound.breakSoundsEnabled = sourceSound.breakSoundsEnabled;
             clean.sound.blockSoundsPerTick = Math.max(1, Math.min(16, sourceSound.blockSoundsPerTick));
-            // debug
+            // 调试配置
             clean.debug.debugButtonVisible = this.debug.debugButtonVisible;
             clean.debug.lineConnected = this.debug.lineConnected;
             clean.debug.allowPlacedBlockRecovery = this.debug.allowPlacedBlockRecovery;
-            // settings
+            // 通用设置
             clean.settings.controlsExpanded = this.settings.controlsExpanded;
             clean.settings.displayExpanded = this.settings.displayExpanded;
             clean.settings.helpersExpanded = this.settings.helpersExpanded;
             clean.settings.soundExpanded = this.settings.soundExpanded;
             clean.settings.animationExpanded = this.settings.animationExpanded;
             clean.settings.expandedHintKeys = sanitizeKeys(this.settings.expandedHintKeys);
-            // top-level
+            // 顶层配置字段
             clean.dismissedIntroReminderKeys = sanitizeKeys(this.dismissedIntroReminderKeys);
             if (this.windowPanelBounds != null) {
                 clean.windowPanelBounds.putAll(this.windowPanelBounds);

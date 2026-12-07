@@ -19,17 +19,16 @@ import net.minecraft.util.Vec3;
 import java.util.Map;
 
 /**
- * 100% legit Survival execution step for refilling empty buckets / clay buckets / fluid cells
- * from a Railcraft Water Tank, BartWorks Water Pump, or vanilla Water source block
- * ({@link com.gtnhrts.recipe.RecipeStep.Kind#WATER_FILL}).
+ * 从铁路（Railcraft）蓄水池、BartWorks 水泵或原版无限水源合法打水装满空铁桶 / 空陶桶 / 空流体单元的执行步骤
+ * （对应 {@link com.gtnhrts.recipe.RecipeStep.Kind#WATER_FILL}）。
  */
 public final class WaterFillAction implements IExecutionStep {
 
     /**
-     * Pure-Java headless-testable stationary water-fill pacing policy.
-     * Enforces a {@value #MIN_COOLDOWN_TICKS}-tick minimum cooldown per click, then polls live inventory count
-     * every tick up to {@value #MAX_SETTLE_TICKS} ticks so stationary multi-cell fills run at 2-3 ticks/cell
-     * instead of fixed 11 ticks/cell!
+     * 可无头测试的纯 Java 原地连续打水节拍控制策略。
+     * 每次点击强制执行至少 {@value #MIN_COOLDOWN_TICKS} tick 的最短冷却，随后逐 tick 轮询实时背包数量
+     * （上限 {@value #MAX_SETTLE_TICKS} tick），使原地批量灌装多枚水单元达到 2-3 tick/个的高速节拍，
+     * 告别呆板的固定 11 tick/个等待！
      */
     public static final class PacingPolicy {
         public static final int MIN_COOLDOWN_TICKS = 1;
@@ -159,7 +158,7 @@ public final class WaterFillAction implements IExecutionStep {
                     pathAttempts = 0;
                     phase = Phase.FILL_CONTAINER;
                     if (wasMoving) {
-                        // Wait 1 tick after stopping so C04PacketPlayerPosition flushes before sendUseItem!
+                        // 停稳后先等 1 tick，确保 C04PacketPlayerPosition 位置包先于 sendUseItem 发往服务端！
                         swapWaitTicks = Math.max(swapWaitTicks, 1);
                         return Status.RUNNING;
                     }
@@ -217,7 +216,7 @@ public final class WaterFillAction implements IExecutionStep {
                 int nowCount = countInInv(mc, outputKey);
                 if (!targetIsLiquid && nowCount <= countBeforeClick
                         && com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
-                    // Right-clicking a Railcraft Water Tank with < 1000 mB opens GuiTank instead of filling the bucket
+                    // 对水量不足 1000 mB 的 Railcraft 蓄水池右键会打开 GuiTank 界面，而无法装满水桶
                     com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                     failureReason = com.gtnhrts.client.RtsI18n.zhEn(
                             "集水器当前水量不足 1000 mB，无法直接接水: " + pos,
@@ -246,7 +245,7 @@ public final class WaterFillAction implements IExecutionStep {
                 }
                 phase = Phase.FILL_CONTAINER;
                 if (nowCount > countBeforeClick) {
-                    // Server synced the filled container -> immediately fire next click when stationary (2-3 ticks/cell!)
+                    // 服务端已同步装满水的容器 -> 原地站定状态下立即触发下一次打水点击（仅需 2-3 tick/单元！）
                     return performFillStep(mc, pos, targetBlock, targetIsLiquid);
                 }
                 return Status.RUNNING;
@@ -287,7 +286,7 @@ public final class WaterFillAction implements IExecutionStep {
         if (held == null || held.stackSize <= 0
                 || !ItemKeyAdapter.stackMatches(held, inputKey)
                 || ItemKeyAdapter.getContainedFluid(held) != null) {
-            // Anti-spill guard: never right-click while holding an already-filled bucket!
+            // 防泼水守卫：严禁在手持已装满水的水桶时发送右键（否则会把水泼在地上！）
             swapWaitTicks = 1;
             return Status.RUNNING;
         }
@@ -298,8 +297,8 @@ public final class WaterFillAction implements IExecutionStep {
 
         if (targetIsLiquid) {
             if (targetBlock != Blocks.water || mc.theWorld.getBlockMetadata(pos.x, pos.y, pos.z) != 0) {
-                // Wait up to 16 ticks on the SAME coordinate first so a 2x2 infinite water spring
-                // regenerates its source block (takes 5 ticks in MC 1.7.10) without draining a 2nd corner!
+                // 优先在同一个水源坐标上最多等待 16 tick，让 2x2 无限水池自然再生水源方块
+                // （MC 1.7.10 中水源再生仅需 5 tick），避免连续抽干第二个对角破坏无限水！
                 if (++waterRegenWaitTicks <= 16) {
                     return Status.RUNNING;
                 }
@@ -338,12 +337,6 @@ public final class WaterFillAction implements IExecutionStep {
                 ? aim.rotation
                 : Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                         pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
-        float unwrappedYaw = com.gtnhrts.baritone.pathing.MobilityMath.unwrapYawRelativeTo(
-                mc.thePlayer.prevRotationYaw, rot.yaw);
-        mc.thePlayer.rotationYaw = unwrappedYaw;
-        mc.thePlayer.prevRotationYaw = unwrappedYaw;
-        mc.thePlayer.rotationPitch = rot.pitch;
-        mc.thePlayer.prevRotationPitch = rot.pitch;
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     rot.yaw, rot.pitch, mc.thePlayer.onGround));
@@ -352,20 +345,20 @@ public final class WaterFillAction implements IExecutionStep {
         countBeforeClick = countInInv(mc, outputKey);
         if (targetIsLiquid) {
             if (held.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem && aim.hit != null) {
-                // IC2 Universal Fluid Cell scoops world water via onItemUse (onPlayerRightClick)!
+                // IC2 通用流体单元（UFC）通过 onItemUse（即 onPlayerRightClick）直接舀取世界水源方块！
                 boolean used = mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
                         aim.hit.blockX, aim.hit.blockY, aim.hit.blockZ, aim.hit.sideHit, aim.hit.hitVec);
                 ItemStack after = mc.thePlayer.inventory.getCurrentItem();
                 if (!used && after != null && after.stackSize > 0
                         && ItemKeyAdapter.stackMatches(after, inputKey)
                         && ItemKeyAdapter.getContainedFluid(after) == null) {
-                    mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, after);
+                    InputOverrideHandler.sendUseItemFacing(mc, after, rot);
                 }
             } else {
-                mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
+                InputOverrideHandler.sendUseItemFacing(mc, held, rot);
             }
         } else {
-            // Railcraft TileTankWater.canDrain(UP) returns false -> always prefer a horizontal side face!
+            // Railcraft 的 TileTankWater.canDrain(UP) 返回 false -> 始终优先点击水平侧面取水！
             int side = (aim != null && aim.hit != null && aim.hit.sideHit >= 2)
                     ? aim.hit.sideHit : chooseHorizontalSide(pos, eye);
             Vec3 hitVec = (aim != null && aim.hit != null && aim.hit.sideHit >= 2)
@@ -398,9 +391,9 @@ public final class WaterFillAction implements IExecutionStep {
     }
 
     /**
-     * Verifies that BOTH the server-equivalent eye ({@code minY + 1.62}) AND MC 1.7.10 client
-     * {@code Item.getMovingObjectPositionFromPlayer} eye ({@code posY + 0.12 = minY + 1.74})
-     * raytrace cleanly onto a still {@code Blocks.water} source block ({@code meta == 0}).
+     * 同时校验服务端等效眼高（{@code minY + 1.62}）与 MC 1.7.10 客户端
+     * {@code Item.getMovingObjectPositionFromPlayer} 眼高（{@code posY + 0.12 = minY + 1.74}）
+     * 发出的射线均能无遮挡地命中静止的原版水源方块 {@code Blocks.water}（{@code meta == 0}）。
      */
     private static InputOverrideHandler.AimHit findVerifiedLiquidSourceAim(Minecraft mc,
                                                                            BlockPos3 waterPos,
@@ -554,9 +547,9 @@ public final class WaterFillAction implements IExecutionStep {
         double dx = eye.xCoord - (pos.x + 0.5);
         double dz = eye.zCoord - (pos.z + 0.5);
         if (Math.abs(dx) >= Math.abs(dz)) {
-            return dx >= 0 ? 5 : 4; // EAST : WEST
+            return dx >= 0 ? 5 : 4; // 东 (EAST) : 西 (WEST)
         }
-        return dz >= 0 ? 3 : 2; // SOUTH : NORTH
+        return dz >= 0 ? 3 : 2; // 南 (SOUTH) : 北 (NORTH)
     }
 
     private int findInputSlot(Minecraft mc) {

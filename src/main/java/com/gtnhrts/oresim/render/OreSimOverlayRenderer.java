@@ -20,12 +20,13 @@ import org.lwjgl.opengl.GL11;
 import java.util.List;
 
 /**
- * Angelica-compatible 3D world ESP overlay for GTNH OreSim (direct Tessellator, zero display lists).
+ * 兼容 Angelica 渲染器的 GTNH OreSim 3D 世界透视（ESP）叠加渲染器（直接调用 Tessellator，零显示列表）。
  *
- * <p>Supports {@code OUTLINES}, {@code BOXES}, and {@code VEINS} styles, vein center beacons,
- * Underground Oil/Gas field pillars, and active Baritone mining target highlight.
+ * <p>支持 {@code OUTLINES}（线框）、{@code BOXES}（半透明方块）与 {@code VEINS}（矿脉包围盒）三种样式，
+ * 以及矿脉中心光柱、地下油气田柱状指示器和当前 Baritone 挖矿目标高亮框。
  */
 public final class OreSimOverlayRenderer {
+    private static final int MINING_RADIUS = 4;
     private static final int MAX_BLOCK_BOXES_PER_FRAME = 2500;
 
     @SubscribeEvent
@@ -53,6 +54,12 @@ public final class OreSimOverlayRenderer {
         int pcx = ((int) Math.floor(view.posX)) >> 4;
         int pcz = ((int) Math.floor(view.posZ)) >> 4;
 
+        BlockPos3 focus = miner.getOverlayFocus();
+        if (focus != null) {
+            pcx = focus.x >> 4;
+            pcz = focus.z >> 4;
+            chunkRadius = 1;
+        }
         String activeMinerVein = (miner.isActive() && miner.getActiveVein() != null)
                 ? miner.getActiveVein().vein.internalName : null;
 
@@ -72,13 +79,13 @@ public final class OreSimOverlayRenderer {
         MinedOreTracker tracker = mgr.getTracker();
         EspStyle style = OreSimConfig.espStyle;
 
-        // 1. Predicted Ore Blocks (OUTLINES or BOXES, or close-range ores in VEINS mode)
-        // Iterate chunks in concentric rings r = 0 .. chunkRadius outward from (pcx, pcz) with Frustrum culling
-        // so visible ores in front of the player are never starved by -X chunks behind the camera!
+        // 1. 预测矿石方块（OUTLINES 或 BOXES 模式，以及 VEINS 模式下的近距离矿石）
+        // 从玩家所在区块 (pcx, pcz) 由近及远按同心环 r = 0 .. chunkRadius 遍历区块并配合视锥剔除（Frustrum culling），
+        // 确保镜头正前方的可见矿石绝不会被镜头背后的 -X 区块挤占配额！
         if (OreSimConfig.espEnabled) {
             double blockLimitSq = (style == EspStyle.VEINS) ? Math.min(rangeSq, 36.0 * 36.0) : rangeSq;
 
-            // Optional translucent box fills for BOXES mode
+            // BOXES 模式下可选的半透明方块面填充
             if (style == EspStyle.BOXES) {
                 t.startDrawing(GL11.GL_QUADS);
                 float alpha = OreSimConfig.fillAlpha;
@@ -98,7 +105,7 @@ public final class OreSimOverlayRenderer {
                             }
                             for (int i = 0, n = ores.size(); i < n && fillCount < MAX_BLOCK_BOXES_PER_FRAME; i++) {
                                 PredictedOre po = ores.get(i);
-                                if (!shouldHighlightVein(po.veinName, activeMinerVein)) continue;
+                                if (!shouldDrawOre(po, focus, activeMinerVein)) continue;
                                 if (tracker.isResolved(dimId, po.packPos())) continue;
                                 double dx = po.x + 0.5 - camX;
                                 double dy = po.y + 0.5 - camY;
@@ -117,7 +124,7 @@ public final class OreSimOverlayRenderer {
                 t.draw();
             }
 
-            // Crisp wireframe outlines for predicted blocks
+            // 预测矿石方块的清晰线框轮廓
             int drawn = 0;
             t.startDrawing(GL11.GL_LINES);
             for (int r = 0; r <= chunkRadius && drawn < MAX_BLOCK_BOXES_PER_FRAME; r++) {
@@ -135,7 +142,7 @@ public final class OreSimOverlayRenderer {
                         }
                         for (int i = 0, n = ores.size(); i < n && drawn < MAX_BLOCK_BOXES_PER_FRAME; i++) {
                             PredictedOre po = ores.get(i);
-                            if (!shouldHighlightVein(po.veinName, activeMinerVein)) continue;
+                            if (!shouldDrawOre(po, focus, activeMinerVein)) continue;
                             if (tracker.isResolved(dimId, po.packPos())) continue;
                             double dx = po.x + 0.5 - camX;
                             double dy = po.y + 0.5 - camY;
@@ -152,12 +159,12 @@ public final class OreSimOverlayRenderer {
                 }
             }
 
-            // 2. Vein Bounding Boxes & Center Beacons (VEINS mode or showVeinCenters)
-            if (style == EspStyle.VEINS || OreSimConfig.showVeinCenters) {
+            // 2. 矿脉整体包围盒与中心信标光柱（VEINS 模式或开启 showVeinCenters 时）
+            if (!miner.isActive() && (style == EspStyle.VEINS || OreSimConfig.showVeinCenters)) {
                 List<VeinRoll> veins = mgr.getNearbyVeinsSnapshot();
                 for (int i = 0, n = veins.size(); i < n; i++) {
                     VeinRoll roll = veins.get(i);
-                    if (!shouldHighlightVein(roll.vein.internalName, activeMinerVein)) continue;
+                    if (!OreSimConfig.isVeinEspEnabled(roll.vein.internalName)) continue;
                     int col = roll.vein.primaryColor;
                     if (style == EspStyle.VEINS
                             && frustum.isBoxInFrustum(roll.veinWestX, roll.veinMinY - 1, roll.veinNorthZ,
@@ -165,7 +172,7 @@ public final class OreSimOverlayRenderer {
                         addWireBox(t, roll.veinWestX, roll.veinMinY - 1, roll.veinNorthZ,
                                 roll.veinEastX, roll.veinMinY + 8, roll.veinSouthZ, col, 0.72F);
                     }
-                    // Vertical beacon column at exact ore-chunk center (x+8, z+8)
+                    // 位于矿脉区块精确中心 (x+8, z+8) 的垂直信标光柱
                     double bx = roll.centerBlockX() + 0.5;
                     double bz = roll.centerBlockZ() + 0.5;
                     int yLo = Math.max(2, roll.veinMinY - 1);
@@ -180,8 +187,8 @@ public final class OreSimOverlayRenderer {
                 }
             }
 
-            // 3. Underground Oil/Gas Field Pillars
-            if (OreSimConfig.showFluidFields) {
+            // 3. 地下石油/天然气储层峰值柱状标示
+            if (!miner.isActive() && OreSimConfig.showFluidFields) {
                 List<PredictedOilField> oils = mgr.getNearbyOilFieldsSnapshot();
                 double pillarMaxY = Math.min(180.0D, camY + 24.0D);
                 for (int i = 0, n = oils.size(); i < n; i++) {
@@ -198,8 +205,9 @@ public final class OreSimOverlayRenderer {
             t.draw();
         }
 
-        // 4. Active Baritone Mining Target Highlight (bright gold outline)
+        // 4. 当前活跃 Baritone 挖矿目标高亮框（亮金色描边）
         BlockPos3 mineTarget = miner.getMiningTarget();
+        if (mineTarget == null && miner.getState() == BaritoneOreMiner.State.PATHING_TO_ORE) mineTarget = focus;
         if (mineTarget != null
                 && frustum.isBoxInFrustum(mineTarget.x - 0.02D, mineTarget.y - 0.02D, mineTarget.z - 0.02D,
                         mineTarget.x + 1.02D, mineTarget.y + 1.02D, mineTarget.z + 1.02D)) {
@@ -215,11 +223,10 @@ public final class OreSimOverlayRenderer {
         GL11.glPopAttrib();
     }
 
-    private static boolean shouldHighlightVein(String veinInternalName, String activeMinerVein) {
-        if (activeMinerVein != null && activeMinerVein.equals(veinInternalName)) {
-            return true;
-        }
-        return OreSimConfig.isVeinEspEnabled(veinInternalName);
+    private static boolean shouldDrawOre(PredictedOre ore, BlockPos3 focus, String activeMinerVein) {
+        if (focus == null) return OreSimConfig.isVeinEspEnabled(ore.veinName);
+        int dx = ore.x - focus.x, dy = ore.y - focus.y, dz = ore.z - focus.z;
+        return activeMinerVein != null && activeMinerVein.equals(ore.veinName) && dx * dx + dy * dy + dz * dz <= MINING_RADIUS * MINING_RADIUS;
     }
 
     private static void setColor(Tessellator t, int rgb, float alpha) {
@@ -232,7 +239,7 @@ public final class OreSimOverlayRenderer {
     private static void addWireBox(Tessellator t, double x0, double y0, double z0,
                                    double x1, double y1, double z1, int rgb, float alpha) {
         setColor(t, rgb, alpha);
-        // Bottom
+        // 底面框
         t.addVertex(x0, y0, z0); t.addVertex(x1, y0, z0);
         t.addVertex(x1, y0, z0); t.addVertex(x1, y0, z1);
         t.addVertex(x1, y0, z1); t.addVertex(x0, y0, z1);
@@ -242,7 +249,7 @@ public final class OreSimOverlayRenderer {
         t.addVertex(x1, y1, z0); t.addVertex(x1, y1, z1);
         t.addVertex(x1, y1, z1); t.addVertex(x0, y1, z1);
         t.addVertex(x0, y1, z1); t.addVertex(x0, y1, z0);
-        // Verticals
+        // 四条垂直棱线
         t.addVertex(x0, y0, z0); t.addVertex(x0, y1, z0);
         t.addVertex(x1, y0, z0); t.addVertex(x1, y1, z0);
         t.addVertex(x1, y0, z1); t.addVertex(x1, y1, z1);
@@ -252,17 +259,17 @@ public final class OreSimOverlayRenderer {
     private static void addFilledBox(Tessellator t, double x0, double y0, double z0,
                                      double x1, double y1, double z1, int rgb, float alpha) {
         setColor(t, rgb, alpha);
-        // Bottom (y0, outward normal -Y)
+        // 底面（y0，外法线 -Y）
         t.addVertex(x0, y0, z0); t.addVertex(x0, y0, z1); t.addVertex(x1, y0, z1); t.addVertex(x1, y0, z0);
         // Top (y1)
         t.addVertex(x0, y1, z1); t.addVertex(x1, y1, z1); t.addVertex(x1, y1, z0); t.addVertex(x0, y1, z0);
-        // North (z0)
+        // 北面（z0）
         t.addVertex(x0, y0, z0); t.addVertex(x0, y1, z0); t.addVertex(x1, y1, z0); t.addVertex(x1, y0, z0);
-        // South (z1)
+        // 南面（z1）
         t.addVertex(x1, y0, z1); t.addVertex(x1, y1, z1); t.addVertex(x0, y1, z1); t.addVertex(x0, y0, z1);
-        // West (x0)
+        // 西面（x0）
         t.addVertex(x0, y0, z1); t.addVertex(x0, y1, z1); t.addVertex(x0, y1, z0); t.addVertex(x0, y0, z0);
-        // East (x1)
+        // 东面（x1）
         t.addVertex(x1, y0, z0); t.addVertex(x1, y1, z0); t.addVertex(x1, y1, z1); t.addVertex(x1, y0, z1);
     }
 }

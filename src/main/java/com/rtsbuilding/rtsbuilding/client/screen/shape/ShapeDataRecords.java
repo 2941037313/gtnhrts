@@ -7,29 +7,26 @@ import com.rtsbuilding.rtsbuilding.platform.math.EnumFacing;
 import java.util.List;
 
 /**
- * Container for passive shape-related data records.
+ * 被动形状相关数据记录的容器类。
  * <p>
- * Groups immutable data carriers that are passed between components:
+ * 聚合在各组件之间传递的不可变数据载体：
  * <ul>
- *   <li>{@link GhostPreview} — block positions shown as in-world ghost
- *       preview during shape placement</li>
- *   <li>{@link HistoryBatch} — undo record for one shape placement</li>
+ *   <li>{@link GhostPreview} —— 形状放置期间作为世界内半透明预览显示的方块坐标列表</li>
+ *   <li>{@link HistoryBatch} —— 单次形状放置操作的撤销记录</li>
  * </ul>
  * <p>
- * These records carry data only and contain no behaviour logic.
+ * 这些记录仅承载数据，不包含任何行为逻辑。
  */
 public final class ShapeDataRecords {
 
     /**
-     * Ghost preview data for shape building.
+     * 形状建造的幽灵预览数据。
      * <p>
-     * Holds the list of world-block positions to render as a translucent
-     * preview, and a flag indicating whether the player has confirmed the
-     * shape and is ready to place.
+     * 保存需渲染为半透明预览的世界方块坐标列表，以及表示形状是否已定义完毕、
+     * 等待玩家点击确认放置的状态标志。
      *
-     * @param blocks       block positions to highlight
-     * @param readyConfirm true once the shape is fully defined and awaiting
-     *                     a placement click
+     * @param blocks       待高亮预览的方块坐标列表
+     * @param readyConfirm 当形状已完整定义、等待确认点击放置时为 {@code true}
      */
     public static final class GhostPreview {
         private final List<BlockPos> blocks;
@@ -39,7 +36,7 @@ public final class ShapeDataRecords {
         private final boolean chainDestroyPreview;
         private final boolean confirmedWorkArea;
 
-        /** Empty preview sentinel — no blocks, not ready. */
+        /** 空预览哨兵对象——无预览方块且未就绪。 */
         public static final GhostPreview EMPTY = new GhostPreview(java.util.Collections.emptyList(), false, false, java.util.Collections.emptyList(), false, false);
 
         public GhostPreview(List<BlockPos> blocks, boolean readyConfirm) {
@@ -93,21 +90,20 @@ public final class ShapeDataRecords {
     }
 
     /**
-     * History batch for shape undo.
+     * 用于形状撤销的历史记录批次。
      * <p>
-     * Records one shape placement or break batch so it can be reversed with Ctrl+Z.
-     * Stores the operation kind, item/tool identifiers, the target face, and
-     * all affected positions.
+     * 记录单次形状放置或拆除批次，以便通过 Ctrl+Z 逆向回滚；
+     * 保存操作类型、物品/工具标识、目标朝向面以及所有受影响的方块坐标。
      *
-     * @param replayKind    kind of replay (pinned item, tool slot, or break)
-     * @param itemId        item registry name (empty for tool-slot placements/breaks)
-     * @param toolSlot      hotbar slot used (0-8, -1 for pinned items)
-     * @param face          the face all positions were placed/clicked against
-     * @param positions     the affected block positions
-     * @param isDestructive true if this batch records a BREAK operation (undo=re-place);
-     *                      false if this batch records a PLACEMENT operation (undo=break)
-     * @param blockStates   full block state strings (e.g. "minecraft:stone" or "minecraft:oak_log[axis=y]")
-     *                      parallel to {@code positions}; empty string for unknown blocks
+     * @param replayKind    重放类型（置顶物品、工具栏槽位或破坏）
+     * @param itemId        物品注册名（工具槽放置或破坏时为空字符串）
+     * @param toolSlot      使用的快捷栏槽位（0-8，置顶物品时为 -1）
+     * @param face          所有坐标放置或点击时所针对的方块面
+     * @param positions     受影响的方块坐标列表
+     * @param isDestructive 记录破坏操作时为 {@code true}（撤销即重新放置）；
+     *                      记录放置操作时为 {@code false}（撤销即拆除）
+     * @param blockStates   与 {@code positions} 一一对应的完整方块状态字符串（如 "minecraft:stone"），
+     *                      未知方块时为空字符串
      */
     public static final class HistoryBatch {
         private final InteractionTypes.PlacementReplayKind replayKind;

@@ -12,11 +12,10 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Built-in production catalog for survival-balance plugins.
+ * 面向生存模式平衡性的内置正式版 RTS 插件目录。
  *
- * <p>Modpacks are expected to rebalance these entries primarily by changing the
- * real item recipes. The Java catalog stays deliberately small and auditable:
- * it maps items to RTS feature gates and numeric limits.
+ * <p>整合包作者主要通过修改真实物品的合成配方来调整这些插件的平衡性。
+ * Java 侧目录保持精简且易于审计，仅负责将物品映射到 RTS 功能门控与数值上限。
  */
 public final class BuiltInRtsPluginCatalog {
     public static final ResourceLocation RTS_CONTROL_CORE = id("rts_control_core");

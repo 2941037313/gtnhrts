@@ -2,24 +2,21 @@ package com.rtsbuilding.rtsbuilding.client.screen.topbar;
 
 
 /**
- * Container for top-bar data types.
+ * 顶部栏数据类型容器。
  * <p>
- * Groups the button identifier enum and the layout parameter record that are
- * always used together by {@link TopBarPanel}, {@link TopBarIconRenderer},
- * {@link com.rtsbuilding.rtsbuilding.client.screen.BuilderScreen},
- * and the {@link com.rtsbuilding.rtsbuilding.client.screen.guide.GuidePanel guide system}.
+ * 聚合了由 {@link TopBarPanel}、{@link TopBarIconRenderer}、
+ * {@link com.rtsbuilding.rtsbuilding.client.screen.BuilderScreen} 以及
+ * {@link com.rtsbuilding.rtsbuilding.client.screen.guide.GuidePanel 指南系统} 共同使用的按钮标识枚举与布局参数记录。
  * <p>
- * <b>Why combined:</b> {@link TopBarButtonLayout} references {@link TopBarButtonId}
- * directly in its single field, and every call site imports both types from the
- * same package. Keeping them in one file reduces file count without hurting clarity.
+ * <b>合并原因：</b>{@link TopBarButtonLayout} 直接引用了 {@link TopBarButtonId}，
+ * 且每个调用处均需从同一包中同时导入这两个类型；合并在同一文件中可在不影响清晰度的前提下减少文件数量。
  */
 public final class TopBarTypes {
 
     /**
-     * Top-bar button identifier enum.
+     * 顶部栏按钮标识枚举。
      * <p>
-     * Defines every possible button type in the top bar, used for layout construction,
-     * icon rendering dispatch, and click-event routing.
+     * 定义顶部栏中所有可能的按钮类型，用于布局构建、图标渲染分发以及点击事件路由。
      */
     public enum TopBarButtonId {
         INTERACT,
@@ -40,18 +37,17 @@ public final class TopBarTypes {
     }
 
     /**
-     * Top-bar button layout parameters (immutable).
+     * 顶部栏单个按钮的布局参数（不可变）。
      * <p>
-     * Defines the on-screen position, width, label, and visual state of a single
-     * top-bar button. Produced by {@link TopBarPanel#buildTopBarButtonLayouts()}
-     * and consumed by its render and click methods.
+     * 定义单个顶部栏按钮的屏幕位置、宽度、文本标签与视觉激活状态。
+     * 由 {@link TopBarPanel#buildTopBarButtonLayouts()} 生成并供其渲染和点击方法消费。
      *
-     * @param id       the button identifier
-     * @param x        button left-edge X coordinate
-     * @param width    button width in pixels
-     * @param label    display label (empty for icon-only buttons)
-     * @param iconOnly true if this button draws an icon instead of a text label
-     * @param active   true if the button should appear highlighted (toggled on)
+     * @param id       按钮标识
+     * @param x        按钮左边缘 X 坐标
+     * @param width    按钮像素宽度
+     * @param label    显示文本（纯图标按钮为空字符串）
+     * @param iconOnly 绘制图标而非文本标签时为 {@code true}
+     * @param active   按钮处于高亮激活（开启）状态时为 {@code true}
      */
     public static final class TopBarButtonLayout {
         private final TopBarButtonId id;

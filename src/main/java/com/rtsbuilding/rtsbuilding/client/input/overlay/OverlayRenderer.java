@@ -26,7 +26,7 @@ public final class OverlayRenderer {
     }
 
     // =========================================================================
-    //  Craftables panel
+    //  可合成项面板
     // =========================================================================
 
     public static void renderOverlayCraftablesPanel(
@@ -129,7 +129,7 @@ public final class OverlayRenderer {
     }
 
     // =========================================================================
-    //  Info button
+    //  信息按钮
     // =========================================================================
 
     public static void renderOverlayInfoButton(LegacyGuiGraphics g, FontRenderer font, OverlayLayout layout, double mouseX, double mouseY) {
@@ -146,7 +146,7 @@ public final class OverlayRenderer {
     }
 
     // =========================================================================
-    //  Shift import button
+    //  Shift 导入按钮
     // =========================================================================
 
     public static void renderOverlayShiftImportButton(LegacyGuiGraphics g, FontRenderer font, OverlayLayout layout, double mouseX, double mouseY) {
@@ -170,7 +170,7 @@ public final class OverlayRenderer {
     }
 
     // =========================================================================
-    //  Bottom controls (close / collapse)
+    //  底部控制栏（关闭 / 折叠）
     // =========================================================================
 
     public static void renderOverlayBottomControls(
@@ -187,7 +187,7 @@ public final class OverlayRenderer {
     }
 
     // =========================================================================
-    //  Refresh button
+    //  刷新按钮
     // =========================================================================
 
     public static void renderOverlayRefreshButton(
@@ -210,7 +210,7 @@ public final class OverlayRenderer {
     }
 
     // =========================================================================
-    //  Info panel
+    //  信息面板
     // =========================================================================
 
     public static List<String> overlayInfoLines() {
@@ -283,7 +283,7 @@ public final class OverlayRenderer {
     }
 
     // =========================================================================
-    //  Quickbar rendering
+    //  快捷栏渲染
     // =========================================================================
 
     public static void renderQuickbar(LegacyGuiGraphics g, FontRenderer font, int x, int y) {

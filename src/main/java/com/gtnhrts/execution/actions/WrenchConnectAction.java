@@ -26,12 +26,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 100% legit Survival GT6 pipe &amp; cable connection action.
+ * 100% 合法生存模式的 GT6 风格管道与线缆连接动作。
  *
- * <p>Walks within vanilla reach of a GT Fluid/Item Pipe or Cable, equips the player's real GT Wrench
- * (for pipes) or Wire Cutter (for cables), computes an exact 3x3 sub-face click coordinate via
- * {@link GTUtility#determineWrenchingSide}, and sends a genuine {@code playerController.onPlayerRightClick}
- * to connect each requested side.</p>
+ * <p>走到 GT 流体管/物品管或线缆的原版触及距离内，装备玩家真实的 GT 扳手（接管道）或剪线钳（接线缆），
+ * 按照 {@link GTUtility#determineWrenchingSide} 精确计算表面九宫格的点击子区域坐标，
+ * 并发送原版 {@code playerController.onPlayerRightClick} 逐一连通所请求的各个方向面。</p>
  */
 public final class WrenchConnectAction implements IExecutionStep {
     private enum Phase {
@@ -81,7 +80,7 @@ public final class WrenchConnectAction implements IExecutionStep {
             return Status.FAILED;
         }
 
-        // Advance past any sides already connected
+        // 跳过所有已经处于连通状态的目标朝向面
         while (sideIdx < targetSides.size() && conn.isConnectedAtSide(targetSides.get(sideIdx))) {
             GtnhRtsMod.LOG.info("[WrenchConnect] Pipe@{} already connected on {}", pos, targetSides.get(sideIdx));
             sideIdx++;
@@ -317,7 +316,7 @@ public final class WrenchConnectAction implements IExecutionStep {
     }
 
     static ClickTarget findWrenchClickTarget(Minecraft mc, BlockPos3 pos, ForgeDirection desiredSide) {
-        // Order candidate faces: prefer exposed (air/non-opaque) faces first, then any face
+        // 对候选点击表面排序：优先选择暴露在外的面（相邻为空气或非不透明方块），其次再选其余表面
         List<ForgeDirection> faces = new ArrayList<>(6);
         List<ForgeDirection> blocked = new ArrayList<>(6);
         ForgeDirection[] prefOrder = {

@@ -34,13 +34,11 @@ import java.util.Collections;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Base class for movable RTS window panels.
+ * 可移动 RTS 窗口面板的基类。
  *
- * <p>The class owns window chrome, bounds, drag/resize state, close handling,
- * and default input swallowing for the window rectangle. It explicitly does not
- * own gameplay state, networking, storage overlay behavior, or camera controls.
- * That separation lets us migrate visible panels one at a time while the current
- * container overlay and legacy input gate continue to work unchanged.
+ * <p>本类负责窗口外框、边界、拖拽/缩放状态、关闭处理以及窗口矩形区域的默认输入拦截；
+ * 明确不持有游戏状态、网络通信、存储覆盖层逻辑或镜头控制。
+ * 这种职责分离使我们可以逐个迁移可见面板，同时保证现有的容器覆盖层与旧版输入门控机制无缝运行。
  */
 public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEventTarget {
     private static final AtomicLong NEXT_Z_ORDER = new AtomicLong();
@@ -92,18 +90,14 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
     private boolean hoverBorderTarget;
 
     /**
-     * Hysteresis flag: when true, a wider threshold (SNAP_THRESHOLD * 2) is used
-     * to break free from the current snap. Set on mouse click (drag start) and
-     * cleared on mouse release. This prevents small mouse movements from
-     * constantly re-snapping the panel, making separation feel smoother.
+     * 磁滞标志：为 {@code true} 时使用更宽的阈值（{@code SNAP_THRESHOLD * 2}）来脱离当前吸附状态。
+     * 在鼠标按下（开始拖拽）时置位，松开鼠标时清除，防止鼠标微小移动导致面板反复重新吸附，使脱离手感更顺滑。
      */
     private boolean snapEngaged;
 
     /**
-     * When set, the render() method skips hover detection so the
-     * window frame and content do NOT show hover effects. This is
-     * used by {@link RtsFloatingWindowLayer} to suppress hover on
-     * windows that are covered by a higher overlapping window.
+     * 置位后，{@code render()} 方法将跳过悬停检测，使窗口外框与内容不显示悬停高亮。
+     * 由 {@link RtsFloatingWindowLayer} 用于抑制被上层重叠窗口遮挡的下层窗口悬停效果。
      */
     private boolean skipHoverDetection;
 
@@ -128,27 +122,25 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
     }
 
     /**
-     * Draws the panel-specific contents inside the window body. The base class
-     * has already drawn the frame/title bar and applied the content scissor.
+     * 在窗口主体内部绘制面板专属内容。基类在调用此方法前已完成外框/标题栏绘制并启用了内容区裁剪（scissor）。
      */
     protected abstract void renderContent(LegacyGuiGraphics g, int mouseX, int mouseY, float partialTick);
 
     /**
-     * Handles a click inside the content area. Returning true consumes the
-     * click; returning false still keeps the event inside the window boundary.
+     * 处理内容区域内的鼠标点击。返回 {@code true} 表示消费该点击；返回 {@code false} 时事件仍被限制在窗口边界内不会穿透。
      */
     protected abstract void handleContentClick(double mouseX, double mouseY, int button);
 
-    /** Returns the localized title shown in the window title bar. */
+    /** 返回显示在窗口标题栏上的本地化标题。 */
     protected abstract IChatComponent getTitle();
 
-    /** Default size used the first time the window opens or when reset. */
+    /** 窗口首次打开或重置时使用的默认宽度。 */
     protected abstract int getDefaultWidth();
 
-    /** Default size used the first time the window opens or when reset. */
+    /** 窗口首次打开或重置时使用的默认高度。 */
     protected abstract int getDefaultHeight();
 
-    /** Computes the default position after {@link #windowWidth} is known. */
+    /** 在确定 {@link #windowWidth} 之后计算默认窗口坐标。 */
     protected abstract void computeDefaultPosition();
 
     // ======================== 可持久化属性 ========================
@@ -183,24 +175,24 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
         this.mouseHovering = !this.skipHoverDetection && isInsideWindow(mouseX, mouseY);
         updateHoverBorderAnimation(this.mouseHovering);
 
-        // When the window is covered, globally suppress hover effects on all child buttons
-        // Must be set before renderWindowFrame because the close button renders there
+        // 当窗口被上层窗口遮挡时，全局抑制所有子按钮的悬停高亮效果
+        // 必须在 renderWindowFrame 之前设置，因为关闭按钮会在该方法中渲染
         if (this.skipHoverDetection) {
             WindowButton.setGlobalSkipHover(true);
         }
         try {
             renderWindowFrame(g, mouseX, mouseY);
-            // Flush the window frame first (no scissor) so the border is not clipped
-            // by the content scissor that follows.
-            // Must be flushed separately from content because the window border lies
-            // outside the content clipping region.
+            // 先刷新窗口外框批次（不启用 scissor），防止外边框被后续的
+            // 内容区裁剪框截断。
+            // 必须与内容区分开刷新，因为窗口边框位于
+            // 内容裁剪区域之外。
             if (shouldClipContent()) {
                 enableContentScissor(g);
             }
             renderContent(g, mouseX, mouseY, partialTick);
-            // Flush content while scissor is still active, so item icons (renderItem) and
-            // text batched vertices are clipped to the content region at rasterisation time,
-            // preventing visual bleed-through to adjacent panels.
+            // 在 scissor 仍生效时刷新内容批次，使物品图标（renderItem）和
+            // 文本批处理顶点在光栅化阶段被严格裁剪在内容区域内，
+            // 防止画面溢出到相邻面板。
         } finally {
             if (this.skipHoverDetection) {
                 WindowButton.setGlobalSkipHover(false);
@@ -281,9 +273,8 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
     }
 
     /**
-     * Sets the window position and size in one call, then clamps to screen bounds once.
-     * This avoids intermediate clamp side effects from calling {@link #setSize} and
-     * {@link #setPosition} separately.
+     * 在单次调用中同时设置窗口坐标与尺寸，随后统一执行一次屏幕边界夹紧。
+     * 避免分别调用 {@link #setSize} 与 {@link #setPosition} 时产生中间态夹紧副作用。
      */
     public void setBounds(int x, int y, int width, int height) {
         this.windowX = x;
@@ -297,9 +288,8 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
     }
 
     /**
-     * Sets bounds for anchored/transient windows without marking them as a user
-     * preference. Use this for dropdown-style panels whose position follows a
-     * button, not for movable user-arranged windows.
+     * 为锚定/临时窗口设置边界，而不将其标记为用户手动排布偏好。
+     * 适用于位置跟随按钮的下拉式面板，而非用户可自由移动的浮动窗口。
      */
     public void setTransientBounds(int x, int y, int width, int height) {
         this.windowX = x;
@@ -343,9 +333,8 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
     }
 
     /**
-     * Suppresses hover detection so the window frame and buttons
-     * do not show hover effects during the next render call.
-     * Used by {@link RtsFloatingWindowLayer} for covered windows.
+     * 抑制下一次渲染调用中的悬停检测，使窗口外框与按钮不显示悬停状态。
+     * 由 {@link RtsFloatingWindowLayer} 用于被遮挡的下层窗口。
      */
     void setSkipHoverDetection(boolean skip) {
         this.skipHoverDetection = skip;
@@ -574,8 +563,8 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
             return this.windowHeight;
         }
         int bottomSafe = this.screen.height
-                - com.gtnhrts.gui.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE
-                - com.gtnhrts.gui.UnifiedCommandDock.TAB_BAR_H
+                - com.gtnhrts.ui.planner.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE
+                - com.gtnhrts.ui.planner.UnifiedCommandDock.TAB_BAR_H
                 - 6;
         return Math.max(getMinWindowHeight(), bottomSafe - this.screen.topBarBottomY() - 4);
     }
@@ -701,7 +690,7 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
         if (titleH > 0) {
             g.fill(this.windowX + 1, this.windowY + 1, this.windowX + this.windowWidth - 1,
                     this.windowY + titleH, getTitleBarColor());
-            // GTNH Planner signature 1px divider below title bar + subtle gold accent bar at top when hovered
+            // GTNH Planner 标志性的标题栏下方 1px 分割线 + 悬停时顶部的柔和金色强调条
             g.fill(this.windowX + 1, this.windowY + titleH - 1, this.windowX + this.windowWidth - 1,
                     this.windowY + titleH, 0xFF1D1F23);
             if (this.mouseHovering) {
@@ -869,8 +858,8 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
         if (this.screen == null) {
             return;
         }
-        // Strictly clamp every floating window inside the center viewport between left NEI Bookmarks
-        // and right NEI Item Grid, and strictly between TopBar and the collapsed bottom Command Dock!
+        // 将所有浮动窗口严格限制在左侧 NEI 书签栏与右侧 NEI 物品网格之间的中央视口内，
+        // 且垂直方向严格位于顶部栏（TopBar）与折叠态底部指令坞（Command Dock）之间！
         int minX = this.screen.centerLeftX() + 2;
         int availW = Math.max(80, this.screen.centerWidth() - 4);
         if (this.windowWidth > availW) {
@@ -878,8 +867,8 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
         }
         int minY = this.screen.topBarBottomY() + 2;
         int bottomSafe = this.screen.height
-                - com.gtnhrts.gui.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE
-                - com.gtnhrts.gui.UnifiedCommandDock.TAB_BAR_H
+                - com.gtnhrts.ui.planner.UnifiedCommandDock.NEI_SEARCH_BAR_CLEARANCE
+                - com.gtnhrts.ui.planner.UnifiedCommandDock.TAB_BAR_H
                 - 4;
         int availH = Math.max(getTitleBarHeight() + 36, bottomSafe - minY);
         if (this.windowHeight > availH) {
@@ -892,21 +881,20 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
     }
 
     /**
-     * Snaps this panel to any nearby open panel's opposite edges if within threshold,
-     * with actual overlapping range (not just infinite extension lines).
+     * 当处于阈值范围内且存在实际投影重叠区间（而非无限延伸辅助线）时，
+     * 将当前面板吸附到附近已打开面板的相对边缘。
      *
-     * <p>This is a transient drag-time alignment — no permanent relationship is created.
-     * Each drag operation is independent; panels do not follow each other after
-     * the drag ends. This matches real-world window snapping behavior.
+     * <p>这仅是拖拽过程中的临时对齐——不会建立永久绑定关系。
+     * 每次拖拽操作彼此独立；拖拽结束后面板之间不会相互跟随，符合真实桌面窗口的吸附行为。
      *
-     * <p>Rules:
+     * <p>吸附规则：
      * <ul>
-     *   <li>Horizontal snap (left↔right, right↔left) requires vertical overlap</li>
-     *   <li>Vertical snap (top↔bottom, bottom↔top) requires horizontal overlap</li>
-     *   <li>This panel's LEFT edge snaps to another panel's RIGHT edge</li>
-     *   <li>This panel's RIGHT edge snaps to another panel's LEFT edge</li>
-     *   <li>This panel's TOP edge snaps to another panel's BOTTOM edge</li>
-     *   <li>This panel's BOTTOM edge snaps to another panel's TOP edge</li>
+     *   <li>水平吸附（左↔右、右↔左）要求垂直方向存在重叠</li>
+     *   <li>垂直吸附（上↔下、下↔上）要求水平方向存在重叠</li>
+     *   <li>当前面板左边缘吸附到另一面板右边缘</li>
+     *   <li>当前面板右边缘吸附到另一面板左边缘</li>
+     *   <li>当前面板上边缘吸附到另一面板下边缘</li>
+     *   <li>当前面板下边缘吸附到另一面板上边缘</li>
      * </ul>
      */
     private void snapToNearbyPanel() {
@@ -920,8 +908,8 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
         for (RtsWindowPanel other : panels) {
             if (other == this || !other.isOpen()) continue;
 
-            // Hysteresis: once snapped, use a wider threshold to break free.
-            // This prevents small slow mouse movements from constantly re-snapping.
+            // 磁滞机制：一旦进入吸附状态，需超过更宽的阈值才能脱离。
+            // 防止鼠标缓慢微移时频繁触发反复吸附。
             int threshold = SNAP_THRESHOLD;
 
             boolean verticalOverlap = overlapY(this, other) > 0;
@@ -932,7 +920,7 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
             int oT = other.windowY;
             int oB = other.windowY + other.windowHeight;
 
-            // Horizontal: snap opposite edges
+            // 水平方向：吸附相对边缘
             if (verticalOverlap) {
                 int mL = this.windowX;
                 int mR = this.windowX + this.windowWidth;
@@ -943,7 +931,7 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
                 }
             }
 
-            // Vertical: snap opposite edges
+            // 垂直方向：吸附相对边缘
             if (horizontalOverlap) {
                 int mT = this.windowY;
                 int mB = this.windowY + this.windowHeight;
@@ -954,12 +942,12 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
                 }
             }
         }
-        // Update snap engagement: if any snap alignment occurred, enable hysteresis
-        // so the next frame uses a wider threshold before releasing.
+        // 更新吸附状态：若本次发生了任意边缘吸附对齐，则启用磁滞标志，
+        // 使下一帧在脱离吸附前采用更宽的判定阈值。
         this.snapEngaged = this.windowX != preSnapX || this.windowY != preSnapY;
     }
 
-    /** Returns the overlapping pixel count in the Y axis between two panels, or 0 if none. */
+    /** 返回两个面板在 Y 轴上的重叠像素数；无重叠时返回 0。 */
     private static int overlapY(RtsWindowPanel a, RtsWindowPanel b) {
         int aTop = a.windowY;
         int aBot = a.windowY + a.windowHeight;
@@ -968,7 +956,7 @@ public abstract class RtsWindowPanel implements RtsPanel, BoundsProvider, UiEven
         return Math.max(0, Math.min(aBot, bBot) - Math.max(aTop, bTop));
     }
 
-    /** Returns the overlapping pixel count in the X axis between two panels, or 0 if none. */
+    /** 返回两个面板在 X 轴上的重叠像素数；无重叠时返回 0。 */
     private static int overlapX(RtsWindowPanel a, RtsWindowPanel b) {
         int aL = a.windowX;
         int aR = a.windowX + a.windowWidth;

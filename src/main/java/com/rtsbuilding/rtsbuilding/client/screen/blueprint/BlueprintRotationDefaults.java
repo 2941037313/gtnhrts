@@ -14,7 +14,7 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * Stores the per-file default rotation players save from the blueprint preview.
+ * 存储玩家在蓝图预览中按文件保存的默认旋转角度。
  */
 final class BlueprintRotationDefaults {
     private static volatile boolean loaded = false;
@@ -47,7 +47,7 @@ final class BlueprintRotationDefaults {
                 DEFAULT_ROTATIONS.put(fileName, new RotationPreset(y, x, z));
             }
         } catch (IOException ignored) {
-            // Bad local metadata should not stop the blueprint panel from opening.
+            // 损坏的本地元数据不应阻碍蓝图面板正常打开。
         } finally {
             loaded = true;
         }

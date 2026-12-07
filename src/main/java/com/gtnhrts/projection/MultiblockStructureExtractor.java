@@ -25,19 +25,19 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Extracts full 3D multiblock structures from GTNH StructureLib / GT5u {@code IConstructable}
- * controllers and built-in Railcraft multiblock templates so players can preview, rotate, and
- * package-build/craft entire multiblocks before placing a single block.
+ * 从 GTNH StructureLib / GT5u {@code IConstructable} 多方块控制器及内置铁路（Railcraft）多方块模板中
+ * 提取完整的 3D 多方块结构，方便玩家在放置任何方块之前预先浏览、旋转，
+ * 并整套打包合成与自动建造整座多方块机器。
  */
 public final class MultiblockStructureExtractor {
     private MultiblockStructureExtractor() {}
 
-    /** Localized multiblock projection group prefix (`"多方块: "` vs `"Multiblock: "`). */
+    /** 本地化多方块投影分组名称前缀（中文 `"多方块: "` / 英文 `"Multiblock: "`）。 */
     public static String multiblockGroupPrefix() {
         return RtsI18n.zhEn("多方块: ", "Multiblock: ");
     }
 
-    /** Single block requirement relative to controller/origin `(0, 0, 0)` facing NORTH. */
+    /** 相对于朝北（NORTH）控制器原点 `(0, 0, 0)` 的单个结构方块需求。 */
     public static final class BlockSpec {
         public final int dx;
         public final int dy;
@@ -61,7 +61,7 @@ public final class MultiblockStructureExtractor {
         }
     }
 
-    /** Immutable extracted multiblock blueprint in local space (controller facing NORTH = -Z). */
+    /** 局部坐标系下不可变的已提取多方块蓝图（默认控制器朝北 NORTH = -Z）。 */
     public static final class MultiblockBlueprint {
         public final String id;
         public final String displayName;
@@ -103,13 +103,12 @@ public final class MultiblockStructureExtractor {
     }
 
     /**
-     * Pure-Java rotation math (zero Minecraft imports) so unit tests can verify 90-degree Y rotations
-     * and facing mappings headlessly.
+     * 纯 Java 旋转数学工具（零 Minecraft 导入），方便单元测试在无头环境下验证绕 Y 轴 90 度旋转与朝向映射。
      */
     public static final class PureMath {
         private PureMath() {}
 
-        /** Rotates `(dx, dy, dz)` clockwise around +Y by `rotSteps` (0..3) when viewed from above. */
+        /** 从俯视角度将局部偏移 `(dx, dy, dz)` 绕 +Y 轴顺时针旋转 `rotSteps`（0..3）个 90 度。 */
         public static int[] rotateOffset(int dx, int dy, int dz, int rotSteps) {
             int r = ((rotSteps % 4) + 4) % 4;
             switch (r) {
@@ -120,9 +119,9 @@ public final class MultiblockStructureExtractor {
             }
         }
 
-        /** Rotates a horizontal ForgeDirection ordinal (`2=N, 5=E, 3=S, 4=W`) clockwise by `rotSteps`. */
+        /** 将水平 ForgeDirection 序号（`2=北, 5=东, 3=南, 4=西`）顺时针旋转 `rotSteps` 个 90 度。 */
         public static int rotateFacing(int forgeDirOrdinal, int rotSteps) {
-            int[] ring = {2, 5, 3, 4}; // NORTH, EAST, SOUTH, WEST
+            int[] ring = {2, 5, 3, 4}; // 北(NORTH)、东(EAST)、南(SOUTH)、西(WEST)
             int idx = -1;
             for (int i = 0; i < ring.length; i++) {
                 if (ring[i] == forgeDirOrdinal) {
@@ -136,7 +135,7 @@ public final class MultiblockStructureExtractor {
         }
     }
 
-    /** Pure-Java built-in multiblock templates (zero Minecraft imports). */
+    /** 纯 Java 内置多方块结构模板（零 Minecraft 导入）。 */
     public static final class BuiltInTemplates {
         private BuiltInTemplates() {}
 
@@ -230,7 +229,7 @@ public final class MultiblockStructureExtractor {
         return captured;
     }
 
-    /** Runtime StructureLib + GT5u reflection isolated in an inner class so unit tests never load MC classes. */
+    /** 将运行时 StructureLib + GT5u 反射逻辑隔离在静态内部类中，确保单元测试永远不会触发加载 MC 类。 */
     private static final class StructureLibCapture {
         private static final int ORIGIN_Y = 64;
 
@@ -275,7 +274,7 @@ public final class MultiblockStructureExtractor {
             com.gtnewhorizon.structurelib.CommonProxy capProxy = new com.gtnewhorizon.structurelib.CommonProxy() {
                 @Override
                 public void hintParticleTinted(World w, int x, int y, int z, IIcon[] icons, short[] rgb) {
-                    // Icon-only hints lack block/meta identity; ignore
+                    // 仅含贴图提示的占位符缺少实际方块/Meta 信息，直接忽略
                 }
 
                 @Override
@@ -305,13 +304,13 @@ public final class MultiblockStructureExtractor {
             }
 
             Block hintBlock = com.gtnewhorizon.structurelib.StructureLibAPI.getBlockHint();
-            // Deduplicate coordinates and count dominant concrete casing block for generic hatch slots
+            // 对坐标去重，并统计出现最多的实体外壳方块作为通用仓室槽位的默认填充方块
             Map<Long, CapturedCell> byCoord = new LinkedHashMap<>();
             Map<String, Integer> casingFreq = new HashMap<>();
             Map<String, ItemKey> casingKeyMap = new HashMap<>();
             for (CapturedCell c : raw) {
                 if (c.block == null || c.block == Blocks.air) continue;
-                if (c.block == hintBlock && c.meta >= 13) continue; // AIR(13), NOT_AIR(14), ERROR(15)
+                if (c.block == hintBlock && c.meta >= 13) continue; // AIR(13) 空气、NOT_AIR(14) 非空气、ERROR(15) 错误标记
                 long pk = (((long) (c.dx + 1024)) << 40) | (((long) (c.dy + 1024)) << 20) | (long) (c.dz + 1024);
                 byCoord.put(pk, c);
                 if (c.block != hintBlock) {
@@ -334,7 +333,7 @@ public final class MultiblockStructureExtractor {
             }
 
             List<BlockSpec> specs = new ArrayList<>(byCoord.size() + 1);
-            // Controller always sits at (0, 0, 0)
+            // 控制器本体固定位于局部原点 (0, 0, 0)
             specs.add(new BlockSpec(0, 0, 0,
                     controllerKey.registryId, controllerKey.meta, controllerKey.displayName, true, false));
             for (CapturedCell c : byCoord.values()) {

@@ -33,12 +33,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Client-side registry and build-order scheduler for legit Ghost Projections.
+ * 合规虚影投影（Ghost Projection）的客户端注册表与建造顺序调度器。
  *
- * <p>All placements from RTS Builder (single machines, quick-build shapes, blueprints,
- * and GTNH Planner production lines) land here as persistent translucent ghosts instead
- * of conjuring blocks server-side. {@link TaskManager} watches this manager and drives
- * auto-crafting ({@code ProductionJob}) + Baritone physical placement ({@code BlockPlaceAction}).</p>
+ * <p>来自 RTS 建造模式的所有放置操作（单台机器、快速建造几何体、蓝图以及 GTNH Planner 整条产线）
+ * 都会作为持久化半透明虚影保存在此处，而非在服务端凭空生成方块。
+ * {@link TaskManager} 会监听本管理器，驱动自动合成（{@code ProductionJob}）与 Baritone 实体放置（{@code BlockPlaceAction}）。</p>
  */
 public final class ProjectionManager {
     private static final ProjectionManager INSTANCE = new ProjectionManager();
@@ -47,7 +46,7 @@ public final class ProjectionManager {
     private static final java.util.concurrent.atomic.AtomicLong SHARED_UNDO_SEQ =
             new java.util.concurrent.atomic.AtomicLong(0L);
 
-    /** Returns the next process-wide monotonic undo sequence shared across ProjectionManager and DemolitionManager. */
+    /** 返回由 ProjectionManager 与 DemolitionManager 全局共享的下一个单调递增撤销序号。 */
     public static long nextUndoSequence() {
         return SHARED_UNDO_SEQ.incrementAndGet();
     }
@@ -133,7 +132,7 @@ public final class ProjectionManager {
         return INSTANCE;
     }
 
-    /** Clears all transient session projections and undo history when unloading/disconnecting from a world. */
+    /** 卸载世界或断开连接时，清空当前会话的所有临时虚影投影与撤销历史。 */
     public synchronized void resetForWorldUnload() {
         projections.clear();
         undoStack.clear();
@@ -186,7 +185,7 @@ public final class ProjectionManager {
         return this.autoBuildEnabled;
     }
 
-    /** When true and player carries a linked AE2 Wireless Terminal, pull RTS projection items directly via AE2 PacketPickBlock! */
+    /** 当设为 true 且玩家携带已绑定的 AE2 无线终端时，直接通过 AE2 PacketPickBlock 从网络拉取投影所需方块！ */
     public boolean isUseAe2DirectPickBlock() {
         return com.gtnhrts.RtsConfig.useAe2DirectPickBlock;
     }
@@ -196,7 +195,7 @@ public final class ProjectionManager {
         com.gtnhrts.RtsConfig.save();
     }
 
-    /** When true, after placing a GT multiblock controller, auto-trigger GTNH's native StructureLib + AE2 auto-builder! */
+    /** 当设为 true 时，放置完 GT 多方块控制器后自动触发 GTNH 原生 StructureLib + AE2 自动搭建流程！ */
     public boolean isUseStructureLibAutoBuild() {
         return com.gtnhrts.RtsConfig.useStructureLibAutoBuild;
     }
@@ -222,8 +221,8 @@ public final class ProjectionManager {
     }
 
     /**
-     * Rotates an already-placed ghost projection's desired horizontal facing in-place
-     * (+1 = 90 deg clockwise, -1 = 90 deg counter-clockwise).
+     * 原地旋转已放置虚影投影的期望水平朝向
+     * （+1 = 顺时针 90 度，-1 = 逆时针 90 度）。
      */
     public GhostProjection rotateProjection(BlockPos3 pos, int quarterTurns, boolean notifyChat) {
         if (pos == null) return null;
@@ -249,7 +248,7 @@ public final class ProjectionManager {
         return proj;
     }
 
-    /** Directly sets a placed projection's facing (used by the 4-way Compass Facing Wheel). */
+    /** 直接设置已放置虚影投影的朝向（供四向罗盘朝向轮盘使用）。 */
     public GhostProjection setProjectionFacing(BlockPos3 pos, ForgeDirection targetFacing, boolean notifyChat) {
         if (pos == null || targetFacing == null || targetFacing == ForgeDirection.UNKNOWN || targetFacing.offsetY != 0) {
             return null;
@@ -292,9 +291,9 @@ public final class ProjectionManager {
     }
 
     /**
-     * Pure client-side Ctrl+Z undo for projection add / batch-add / remove / rotate operations.
-     * Skips stale/no-op entries (e.g. already-built positions where {@code removed == 0}) and
-     * reports via HUD Toast instead of spamming vanilla chat.
+     * 针对虚影添加、批量添加、移除、旋转操作的纯客户端 Ctrl+Z 撤销逻辑。
+     * 自动跳过已失效或无实际变更的记录（例如对应方块已建好导致 {@code removed == 0} 的项），
+     * 并通过 HUD 轻提示汇报结果，避免刷屏原版聊天栏。
      */
     public boolean undoLastAction() {
         while (true) {
@@ -370,7 +369,7 @@ public final class ProjectionManager {
         }
     }
 
-    /** Batch-removes all projections matching {@code positions} with shrink-out animations and undo support. */
+    /** 批量移除匹配 {@code positions} 的所有虚影投影，附带缩小消失动画与撤销记录支持。 */
     public int removeProjectionsIn(Collection<BlockPos3> positions, boolean notifyChat) {
         if (positions == null || positions.isEmpty()) return 0;
         List<GhostProjection> removedList = new ArrayList<>();
@@ -512,7 +511,7 @@ public final class ProjectionManager {
         return out;
     }
 
-    /** Zero-allocation snapshot helper for {@link ProjectionRenderer} filtered to active dimension. */
+    /** 供 {@link ProjectionRenderer} 使用的零分配快照辅助方法（仅筛选当前活动维度）。 */
     public synchronized void copyProjectionsTo(int dimensionId, List<GhostProjection> out) {
         out.clear();
         if (!projections.isEmpty()) {
@@ -524,7 +523,7 @@ public final class ProjectionManager {
         }
     }
 
-    /** Zero-allocation snapshot helper for {@link ProjectionRenderer}. */
+    /** 供 {@link ProjectionRenderer} 使用的零分配快照辅助方法。 */
     public synchronized void copyProjectionsTo(List<GhostProjection> out) {
         Integer liveDim = activeClientWorldDimensionOrNull();
         if (liveDim != null) {
@@ -604,7 +603,7 @@ public final class ProjectionManager {
     }
 
     /**
-     * Adds or replaces a single ghost projection in the world (with optional chat notification).
+     * 在世界中添加或替换单个虚影投影（可选是否弹出提示通知）。
      */
     public GhostProjection addProjection(World world, BlockPos3 pos, ItemStack prototype,
                                          ForgeDirection facing, String groupLabel, boolean notifyChat) {
@@ -618,7 +617,7 @@ public final class ProjectionManager {
         GhostProjection proj = new GhostProjection(pos, key, prototype, facing, groupLabel, dimId);
         DimPosKey mapKey = new DimPosKey(dimId, pos);
         synchronized (this) {
-            // Bug #17: Do not overwrite an actively placing/crafting projection at the exact same coordinate!
+            // Bug #17：绝不覆盖同一坐标处正在合成或正在放置中的活动虚影投影！
             GhostProjection existing = projections.get(mapKey);
             if (existing != null && (existing.getStatus() == GhostProjection.Status.PLACING
                     || existing.getStatus() == GhostProjection.Status.CRAFTING
@@ -644,13 +643,13 @@ public final class ProjectionManager {
         return proj;
     }
 
-    /** Pure headless-friendly overload (for batch builders and unit tests). */
+    /** 纯无头友好重载方法（供批量构建器与单元测试使用）。 */
     public synchronized void addProjectionDirect(GhostProjection proj) {
         if (proj == null || proj.pos == null) return;
         projections.put(new DimPosKey(proj.dimensionId, proj.pos), proj);
     }
 
-    /** Headless-friendly add that also records an undoable ADD_BATCH entry with a monotonic sequence number. */
+    /** 无头友好的添加方法，同时记录带单调递增序号的可撤销 ADD_BATCH 条目。 */
     public synchronized GhostProjection addProjectionUndoableHeadless(GhostProjection proj) {
         if (proj == null || proj.pos == null) return null;
         projections.put(new DimPosKey(proj.dimensionId, proj.pos), proj);
@@ -660,8 +659,8 @@ public final class ProjectionManager {
     }
 
     /**
-     * Adds a batch of projections (from Quick-Build shape, Blueprint, or GTNH Planner whole-line)
-     * skipping positions that already match the desired block in {@code world}.
+     * 批量添加一组虚影投影（来自快速建造几何体、蓝图或 GTNH Planner 整条产线），
+     * 自动跳过 {@code world} 中已存在匹配目标方块的坐标。
      */
     public int addProjectionsBatch(World world, Collection<GhostProjection> batch, String groupLabel) {
         if (batch == null || batch.isEmpty()) return 0;
@@ -704,7 +703,7 @@ public final class ProjectionManager {
         return added;
     }
 
-    /** Routes 3D projection feedback cleanly to TRM-UI HUD Toast instead of spamming vanilla chat. */
+    /** 将 3D 投影操作反馈干净地路由至 TRM-UI HUD 轻提示，避免刷屏原版聊天栏。 */
     public static void postHudToast(String raw) {
         if (raw == null || raw.isEmpty()) return;
         String clean = EnumChatFormatting.getTextWithoutFormattingCodes(raw);
@@ -815,8 +814,8 @@ public final class ProjectionManager {
     }
 
     /**
-     * Checks every active projection in {@code world}'s dimension against the live world; removes projections
-     * that are now built and wakes auto-retryable failed projections whose backoff timer has elapsed.
+     * 将 {@code world} 所在维度中的所有活动投影与实时世界方块比对：移除已建成的投影，
+     * 并唤醒退避计时器已到期的可自动重试失败投影。
      */
     public synchronized int reconcileWithWorld(World world) {
         if (world == null || projections.isEmpty()) return 0;
@@ -845,7 +844,7 @@ public final class ProjectionManager {
     }
 
     /**
-     * Picks the best next ready projection in {@code dimensionId} using bottom-up support-aware ordering.
+     * 采用自底向上且感知支撑面的排序策略，挑选 {@code dimensionId} 维度内下一个最佳就绪投影。
      */
     public synchronized GhostProjection pickNextReadyProjection(int dimensionId, World world,
                                                                 BlockPos3 playerFeet,
@@ -886,12 +885,12 @@ public final class ProjectionManager {
     }
 
     /**
-     * Picks the best next buildable projection using bottom-up support-aware ordering:
+     * 采用自底向上且感知支撑面的排序策略，挑选下一个最佳可建造投影：
      * <ol>
-     *   <li>Has an adjacent solid support block in {@code world} (prevents floating blocks)</li>
-     *   <li>Item is already present in player inventory (instant zero-craft placement!)</li>
-     *   <li>Lowest Y coordinate (bottom-up construction)</li>
-     *   <li>Nearest 3D distance to {@code playerFeet}</li>
+     *   <li>在 {@code world} 中拥有相邻实心支撑方块（防止悬空无法放置）</li>
+     *   <li>玩家背包内已有现成物品（无需合成即可零等待原地放置！）</li>
+     *   <li>最低 Y 坐标优先（自底向上逐层施工）</li>
+     *   <li>距 {@code playerFeet} 三维距离最近优先</li>
      * </ol>
      */
     public synchronized GhostProjection pickNextBuildable(World world, BlockPos3 playerFeet,
@@ -915,7 +914,7 @@ public final class ProjectionManager {
         return false;
     }
 
-    /** Pure headless-testable candidate record for deterministic build-order selection. */
+    /** 用于确定性建造顺序评选的纯无头可测试候选记录。 */
     public static final class BuildCandidate {
         public final int index;
         public final int y;
@@ -939,7 +938,7 @@ public final class ProjectionManager {
         }
     }
 
-    /** Pure build-order selector (delegates to headless {@link ProjectionMath}). */
+    /** 纯建造顺序选择器（委托给无头工具类 {@link ProjectionMath}）。 */
     public static int selectNextCandidateIndex(List<BuildCandidate> candidates) {
         if (candidates == null || candidates.isEmpty()) return -1;
         List<ProjectionMath.BuildCandidate> pure = new ArrayList<>(candidates.size());
@@ -950,7 +949,7 @@ public final class ProjectionManager {
         return ProjectionMath.selectNextCandidateIndex(pure);
     }
 
-    /** Standard slab-method ray-AABB intersection; returns distance t >= 0 or -1 if no hit. */
+    /** 标准平板法（Slab Method）射线与 AABB 相交检测；命中时返回距离 t >= 0，未命中返回 -1。 */
     public static double intersectAabb(double ox, double oy, double oz,
                                        double dx, double dy, double dz,
                                        double minX, double minY, double minZ,
@@ -963,8 +962,8 @@ public final class ProjectionManager {
     };
 
     /**
-     * Checks whether {@code pos} has at least one adjacent non-DONE/non-FAILED ghost projection
-     * in {@code dimensionId} that will provide solid support once built (Bug #17: chained mid-air projections).
+     * 检查 {@code pos} 在 {@code dimensionId} 维度内是否至少有一个相邻的非 DONE / 非 FAILED 虚影投影，
+     * 该邻居建成后即可为其提供实心支撑（Bug #17：支持链式悬空投影搭建）。
      */
     public synchronized boolean hasAdjacentPendingProjection(int dimensionId, BlockPos3 pos) {
         if (pos == null || projections.isEmpty()) return false;
@@ -985,8 +984,8 @@ public final class ProjectionManager {
     }
 
     /**
-     * Checks whether {@code pos} has at least one solid non-liquid adjacent support block
-     * that a player can legitimately right-click to place a block into {@code pos}.
+     * 检查 {@code pos} 周围是否至少存在一个实心非液体相邻支撑方块，
+     * 使玩家能够合规右键点击该支撑面将方块放置到 {@code pos}。
      */
     public static boolean hasAdjacentSupport(World world, BlockPos3 pos) {
         return findSupportFace(world, pos) != null;
@@ -994,7 +993,7 @@ public final class ProjectionManager {
 
     public static final class SupportAnchor {
         public final BlockPos3 supportPos;
-        /** Vanilla sideHit index on {@code supportPos} facing toward target {@code pos}. */
+        /** 返回支撑方块 {@code supportPos} 上朝向目标位置 {@code pos} 的原版点击面下标（sideHit）。 */
         public final int sideHit;
         public final ForgeDirection fromTargetToSupport;
 
@@ -1019,8 +1018,8 @@ public final class ProjectionManager {
     };
 
     /**
-     * Finds the best adjacent solid support block + click face to place a block into {@code targetPos}.
-     * Prefers {@code DOWN} (floor support) for normal blocks, or an adjacent GT Pipe/Machine for GT6 pipes/cables!
+     * 为向 {@code targetPos} 放置方块寻找最佳相邻实心支撑方块与点击面。
+     * 普通方块优先选用 {@code DOWN}（地面支撑），而 GT6 风格管道/线缆则优先依附相邻 GT 管道或机器！
      */
     public static SupportAnchor findSupportFace(World world, BlockPos3 targetPos) {
         return findSupportFace(world, targetPos, null);
@@ -1036,7 +1035,7 @@ public final class ProjectionManager {
             if ("gregtech:gt.blockmachines".equals(reg) && dmg >= 1200 && dmg <= 6999) {
                 preferGtNeighbor = true;
             } else if ("TConstruct:SearedBlock".equals(reg) && dmg == 1) {
-                // Bug #53: Seared Faucets must attach horizontally to a Smeltery Drain / Tank, never DOWN onto a Casting Basin/Table!
+                // Bug #53：匠魂浇注口必须水平依附在冶炼炉排液口或储罐侧面，绝不能向下依附在浇筑盆/浇筑台上！
                 preferHorizontalFluidNeighbor = true;
             }
         }
@@ -1083,9 +1082,8 @@ public final class ProjectionManager {
     }
 
     /**
-     * Returns all valid adjacent solid {@link SupportAnchor}s around {@code targetPos} in priority order,
-     * allowing {@link com.gtnhrts.execution.actions.BlockPlaceAction} to pick an alternative visible support
-     * face immediately in-place when the primary face's line-of-sight is occluded.
+     * 按优先级顺序返回 {@code targetPos} 周围所有合法的相邻实心支撑锚点 {@link SupportAnchor}，
+     * 当首选支撑面视线被遮挡时，允许 {@link com.gtnhrts.execution.actions.BlockPlaceAction} 原地切换其它可见支撑面。
      */
     public static List<SupportAnchor> findAllSupportFaces(World world, BlockPos3 targetPos, ItemStack prototype) {
         if (world == null || targetPos == null) return Collections.emptyList();
@@ -1126,8 +1124,8 @@ public final class ProjectionManager {
     }
 
     /**
-     * Checks whether the block currently in {@code world} at {@code pos} matches {@code prototype}.
-     * Handles both GregTech MetaTileEntities (by exact MetaTileID) and vanilla/modded blocks.
+     * 检查当前 {@code world} 中 {@code pos} 处的真实方块是否已匹配目标物品原型 {@code prototype}。
+     * 同时兼容格雷科技 MetaTileEntity（按精确 MetaTileID 比对）与原版/模组普通方块。
      */
     public static boolean matchesWorldBlock(World world, BlockPos3 pos, ItemStack prototype) {
         if (world == null || pos == null || prototype == null || prototype.getItem() == null) {
@@ -1138,7 +1136,7 @@ public final class ProjectionManager {
             return false;
         }
 
-        // GregTech machines: ItemBlockMachines damage == MetaTileEntity ID
+        // 格雷科技机器：ItemBlockMachines 的损伤值（damage）即对应 MetaTileEntity ID
         String regName = ItemKeyAdapter.getCachedRegistryId(prototype.getItem());
         if ("gregtech:gt.blockmachines".equals(regName)) {
             if (!GtMachineInspector.isGregTechLoaded()) return false;
@@ -1165,7 +1163,7 @@ public final class ProjectionManager {
             } catch (Throwable ignored) {}
             return false;
         }
-        // Non-ItemBlock placeable items (ItemReed such as Cauldron, Brewing Stand, Doors, Beds, Repeaters, IC2 Reinforced Door)
+        // 非 ItemBlock 类的可放置物品（如炼药锅、酿造台、门、床、中继器、IC2 强化门等 ItemReed 派生类）
         try {
             if (actualBlock.getItem(world, pos.x, pos.y, pos.z) == item) {
                 return true;
@@ -1200,7 +1198,7 @@ public final class ProjectionManager {
         }
     }
 
-    /** Raycasts from camera {@code origin} along {@code dir}, also computing the struck cube face. */
+    /** 从镜头起点 {@code origin} 沿 {@code dir} 发射射线检测方块，并同时计算命中的立方体表面。 */
     public synchronized ProjectionRayHit raycastProjectionWithFace(double ox, double oy, double oz,
                                                                    double dx, double dy, double dz,
                                                                    double maxDist) {
@@ -1235,7 +1233,7 @@ public final class ProjectionManager {
             double tmax = bestT;
             ForgeDirection entryFace = ForgeDirection.UP;
 
-            // X slab
+            // X 轴平板区间
             double bMinX = p.pos.x, bMaxX = p.pos.x + 1.0;
             if (Math.abs(ux) < 1.0E-9) {
                 if (ox < bMinX || ox > bMaxX) continue;
@@ -1254,7 +1252,7 @@ public final class ProjectionManager {
                 if (tmin > tmax) continue;
             }
 
-            // Y slab
+            // Y 轴平板区间
             double bMinY = p.pos.y, bMaxY = p.pos.y + 1.0;
             if (Math.abs(uy) < 1.0E-9) {
                 if (oy < bMinY || oy > bMaxY) continue;
@@ -1273,7 +1271,7 @@ public final class ProjectionManager {
                 if (tmin > tmax) continue;
             }
 
-            // Z slab
+            // Z 轴平板区间
             double bMinZ = p.pos.z, bMaxZ = p.pos.z + 1.0;
             if (Math.abs(uz) < 1.0E-9) {
                 if (oz < bMinZ || oz > bMaxZ) continue;
@@ -1302,8 +1300,8 @@ public final class ProjectionManager {
     }
 
     /**
-     * Raycasts from camera {@code origin} along unit {@code dir} against all active ghost projection AABBs.
-     * Used in RTS Builder so left-clicking a ghost removes it even if it is floating in mid-air.
+     * 从镜头起点 {@code origin} 沿单位方向向量 {@code dir} 对所有活动虚影投影的 AABB 进行射线检测。
+     * 供 RTS 建造模式使用，使左键点击悬空虚影时也能直接将其移除。
      */
     public synchronized GhostProjection raycastProjection(double ox, double oy, double oz,
                                                           double dx, double dy, double dz,

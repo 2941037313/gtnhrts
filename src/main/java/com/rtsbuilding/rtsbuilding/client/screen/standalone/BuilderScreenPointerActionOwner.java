@@ -126,7 +126,7 @@ final class BuilderScreenPointerActionOwner {
                     && screen.controller.getMode() == BuilderMode.ROTATE) {
                 Vec3d origin = screen.cursorPicker.currentRayOrigin();
                 Vec3d direction = screen.cursorPicker.computeCursorRayDirection();
-                // Refactored A4: Rotate Mode operates purely on Ghost Projections (zero server rotate packets!)
+                // 重构 A4：旋转模式纯客户端操作幽灵投影（零服务端旋转发包！）
                 if (origin != null && direction != null) {
                     com.gtnhrts.projection.GhostProjection hitProj =
                             com.gtnhrts.projection.ProjectionManager.get().raycastProjection(
@@ -137,7 +137,7 @@ final class BuilderScreenPointerActionOwner {
                         return true;
                     }
                 }
-                // Clicking empty air in Rotate Mode rotates the next placement facing too!
+                // 在旋转模式下点击空气时，也会一并旋转下一次放置的默认朝向！
                 int step = GuiScreen.isShiftKeyDown() ? -1 : 1;
                 net.minecraftforge.common.util.ForgeDirection next =
                         com.gtnhrts.projection.ProjectionManager.get().rotatePlacementFacing(step);
@@ -174,10 +174,10 @@ final class BuilderScreenPointerActionOwner {
                 screen.beginFunnelMouseHold(button);
             }
             /*
-             * Camera controls:
-             *   Hold Ctrl + Move Mouse -> camera rotation
-             *   Right button -> primary action (place projection / interact)
-             *   Middle button -> camera pan / pick block
+             * 镜头与鼠标控制：
+             *   按住 Ctrl + 移动鼠标 -> 镜头旋转
+             *   鼠标右键 -> 主操作（放置投影 / 交互）
+             *   鼠标中键 -> 镜头平移 / 拾取方块
              */
             if (primaryMouse) {
                 if (screen.isSearchFocused()) {

@@ -5,9 +5,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Result of O(E) forward-reachability closure (Horn-SAT) from current base stock &amp; available stations.
- * Gives instant O(1) pruning of unreachable late-game recipes (e.g. Advanced SMD / PBI / Oganesson)
- * and minimum crafting depth guidance to prevent cycles (e.g. Rod -> Long Rod -> Rod).
+ * 基于当前基础库存与可用工作站计算出的 O(E) 前向可达性闭包（Horn-SAT）结果。
+ * 提供 O(1) 瞬时剪枝能力以排除不可达的后期配方（如高级贴片元件 / PBI / 气奥），
+ * 并给出最小合成深度指引以防止产生循环（如 短杆 -> 长杆 -> 短杆）。
  */
 public final class ReachabilityMap {
     private final Map<String, Integer> exactDepth;
@@ -23,11 +23,10 @@ public final class ReachabilityMap {
     }
 
     /**
-     * Returns minimum synthesis depth (0 = in base stock, >=1 = craftable), or -1 if unreachable.
+     * 返回最小合成深度（0 = 现有库存直接拥有，>=1 = 可通过合成获得），若不可达则返回 -1。
      *
-     * <p>Note: concrete metadata queries never fall back to {@code @32767}; otherwise owning
-     * e.g. Birch Log ({@code log@2}) would falsely mark Oak Log ({@code log@0}) reachable at depth 0,
-     * and owning one Tinkers' pattern/cast meta would falsely mark all missing patterns reachable.</p>
+     * <p>注意：针对具体损伤值（metadata）的查询绝不回退匹配 {@code @32767}；否则一旦拥有白桦原木（{@code log@2}），
+     * 就会把橡木原木（{@code log@0}）误判为深度 0 可达，或者把仅持有某一个匠魂模具误判为拥有全部模具。</p>
      */
     public int getDepth(ItemKey key) {
         if (key == null) return -1;
@@ -46,7 +45,7 @@ public final class ReachabilityMap {
     }
 
     /**
-     * Returns minimum reachable depth among all alternatives of {@code spec}, or -1 if none are reachable.
+     * 返回 {@code spec} 所有替代项中的最小可达深度；若全部不可达则返回 -1。
      */
     public int getIngredientDepth(IngredientSpec spec) {
         if (spec == null || spec.isProgrammedCircuit) return 0;
@@ -61,7 +60,7 @@ public final class ReachabilityMap {
     }
 
     /**
-     * Returns {@code 1 + max(input depths)} if every input of {@code step} is reachable, or -1 if ANY input is unreachable.
+     * 若 {@code step} 的每一项输入均可达，则返回 {@code 1 + max(各项输入深度)}；只要有任意一项输入不可达则返回 -1。
      */
     public int getRecipeDepth(RecipeStep step) {
         if (step == null) return -1;

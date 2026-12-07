@@ -36,12 +36,12 @@ public class ClientProxy extends CommonProxy {
         FMLCommonHandler.instance().bus().register(TaskManager.get());
         FMLCommonHandler.instance().bus().register(OreSimManager.get());
         FMLCommonHandler.instance().bus().register(com.gtnhrts.core.ClientWarmupManager.get());
-        FMLCommonHandler.instance().bus().register(com.gtnhrts.thaumcraft.Tc4ResearchAutoController.get());
+        FMLCommonHandler.instance().bus().register(com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController.get());
         FMLCommonHandler.instance().bus().register(com.gtnhrts.ai.AiAgentController.get());
 
         MinecraftForge.EVENT_BUS.register(inputGuard);
         MinecraftForge.EVENT_BUS.register(com.gtnhrts.execution.HeadlessContainerHelper.get());
-        MinecraftForge.EVENT_BUS.register(com.gtnhrts.thaumcraft.Tc4ResearchAutoController.get());
+        MinecraftForge.EVENT_BUS.register(com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController.get());
         MinecraftForge.EVENT_BUS.register(new PathRenderer());
         MinecraftForge.EVENT_BUS.register(new com.gtnhrts.projection.ProjectionRenderer());
         MinecraftForge.EVENT_BUS.register(new OreSimOverlayRenderer());

@@ -5,25 +5,25 @@ import com.rtsbuilding.rtsbuilding.client.network.RtsClientPacketGateway;
 import com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen;
 
 /**
- * Client-side proxy for server-side history management (refactored from Ultimine-Rewind style).
+ * 服务端历史记录管理的客户端代理（由 Ultimine-Rewind 风格重构而来）。
  * <p>
- * History is now fully managed on the server (see {@link com.rtsbuilding.rtsbuilding.server.history.ServerHistoryManager}).
- * This client proxy is responsible for:
+ * 历史记录现由服务端统一管理（参见 {@link com.rtsbuilding.rtsbuilding.server.history.ServerHistoryManager}），
+ * 本客户端代理负责：
  * <ul>
- *   <li>Sending undo requests to the server</li>
- *   <li>Receiving and caching server-synced history state (undoSize)</li>
- *   <li>Providing getUndoSize for UI button state</li>
+ *   <li>向服务端发送撤销请求</li>
+ *   <li>接收并缓存服务端同步的历史状态（{@code undoSize}）</li>
+ *   <li>为 UI 按钮状态提供 {@code getUndoSize} 查询</li>
  * </ul>
  * <p>
- * Actual history recording is handled server-side during operation execution.
+ * 实际的历史记录采集在服务端执行操作期间完成。
  */
 public final class PlacementHistoryManager {
 
-    /** Current active instance for network handler static callbacks. */
+    /** 当前活跃实例，供网络处理器静态回调使用。 */
     private static PlacementHistoryManager INSTANCE = null;
     private static final PlacementHistoryManager FALLBACK = new PlacementHistoryManager();
 
-    /** Cached undoSize from last server sync (preserved before INSTANCE is available). */
+    /** 最近一次服务端同步缓存的撤销步数（在 {@code INSTANCE} 就绪前保留）。 */
     private static int CACHED_UNDO_SIZE = 0;
 
     private BuilderScreen screen;
@@ -34,43 +34,43 @@ public final class PlacementHistoryManager {
     }
 
     /**
-     * Initialises the manager, binding the owning Screen.
+     * 初始化管理器并绑定所属的 {@code Screen}。
      */
     public void init(BuilderScreen screen, ClientRtsController controller) {
         this.screen = screen;
         INSTANCE = this;
-        // Apply cached sync value (server may send a sync packet before INSTANCE is set when entering RTS mode)
+        // 应用已缓存的同步值（进入 RTS 模式时，服务端可能在 INSTANCE 设置前就已发送同步包）
         this.undoSize = CACHED_UNDO_SIZE;
     }
 
-    // ===== State queries =====
+    // ===== 状态查询 =====
 
-    /** Current number of client-side projection undo steps. */
+    /** 当前客户端投影可撤销步数。 */
     public int getUndoSize() {
         return com.gtnhrts.projection.ProjectionManager.get().getUndoCount();
     }
 
-    // ===== Undo =====
+    // ===== 撤销操作 =====
 
     /**
-     * Undoes the most recent projection add/remove/rotate operation locally (zero server packet).
+     * 在本地撤销最近一次投影添加/移除/旋转操作（零服务端发包）。
      */
     public boolean undo() {
         return com.gtnhrts.projection.ProjectionManager.get().undoLastAction();
     }
 
-    // ===== Server state sync =====
+    // ===== 服务端状态同步 =====
 
     /**
-     * Receives a history state sync from the server.
+     * 接收来自服务端的历史状态同步。
      * <p>
-     * Called by {@link com.rtsbuilding.rtsbuilding.client.network.RtsClientNetworkHandlers#handleHistorySync}
-     * when a {@link com.rtsbuilding.rtsbuilding.network.builder.S2CRtsHistorySyncPayload} is received.
+     * 当收到 {@link com.rtsbuilding.rtsbuilding.network.builder.S2CRtsHistorySyncPayload} 时，
+     * 由 {@link com.rtsbuilding.rtsbuilding.client.network.RtsClientNetworkHandlers#handleHistorySync} 调用。
      *
-     * @param newUndoSize the server's current undoable step count
+     * @param newUndoSize 服务端当前可撤销步数
      */
     public static void syncHistoryState(int newUndoSize) {
-        // Always update cache so no sync is lost before INSTANCE is set
+        // 始终更新缓存，避免在 INSTANCE 初始化前丢失同步包
         CACHED_UNDO_SIZE = newUndoSize;
         PlacementHistoryManager instance = INSTANCE;
         if (instance != null) {
@@ -78,9 +78,9 @@ public final class PlacementHistoryManager {
         }
     }
 
-    // ===== Lifecycle =====
+    // ===== 生命周期 =====
 
-    /** Clears all state and releases the bound BuilderScreen reference. */
+    /** 清空所有状态并释放绑定的 BuilderScreen 引用。 */
     public void clear() {
         this.screen = null;
         this.undoSize = 0;

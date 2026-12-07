@@ -11,8 +11,8 @@ import net.minecraftforge.fluids.FluidContainerRegistry;
 import net.minecraftforge.fluids.IFluidContainerItem;
 
 /**
- * Walks the player legitimately via Baritone until within vanilla reach of {@code targetPos},
- * aims at a visible face of the block, right-clicks it, and waits for its Container GUI to open.
+ * 通过 Baritone 合法引导玩家走到 {@code targetPos} 的原版触及距离内，
+ * 瞄准方块的无遮挡可见表面发送右键点击，并等待其服务端 Container GUI 打开。
  */
 public final class WalkAndOpenAction implements IExecutionStep {
     private enum Phase {
@@ -70,7 +70,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
         switch (phase) {
             case INIT: {
-                // Close any unrelated server container first before walking (never closes RTS BuilderScreen!)
+                // 出发寻路前先关闭任何无关的服务端容器（绝不关闭 RTS 自身的 BuilderScreen！）
                 com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                 InputOverrideHandler.AimHit directHit = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
                 double initHorizSpeed = Math.hypot(mc.thePlayer.motionX, mc.thePlayer.motionZ);
@@ -85,7 +85,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
             }
 
             case WALKING: {
-                // If targetPos was initially in an unloaded chunk and has now loaded nearby, upgrade once to LOS composite goal
+                // 若初始时 targetPos 位于未加载区块，如今走近后区块已加载，则升级一次为带视线（LOS）的复合目标
                 if (startedWithUnloadedTarget
                         && mc.theWorld.blockExists(targetPos.x, targetPos.y, targetPos.z)
                         && InputOverrideHandler.getPlayerFeet(mc.thePlayer).distSq(targetPos) <= 28.0D * 28.0D) {
@@ -103,12 +103,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
                 }
                 BaritoneEngine.State st = BaritoneEngine.get().getState();
                 if (st == BaritoneEngine.State.ARRIVED) {
-                    // Check reach once arrived (speed is now 0 / stopped)
+                    // 到达目标点且移动速度归零站稳后，校验交互触及距离与视线
                     if (InputOverrideHandler.findReachableBlockHit(mc, targetPos) != null) {
                         phase = Phase.OPENING;
                         return Status.RUNNING;
                     }
-                    // Try remaining ranked unobstructed line-of-sight vantage tiles before failing
+                    // 宣告失败前，依次尝试其余按优劣排序的无遮挡视线（LOS）候选站位格
                     BlockPos3 nextVantage = popNextVantage(mc, true);
                     if (nextVantage != null) {
                         BaritoneEngine.get().setGoalAndPath(Goals.block(nextVantage));
@@ -123,7 +123,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (st == BaritoneEngine.State.FAILED) {
-                    // If primary composite only included shared-LOS sweet spots behind a wall, try all remaining LOS vantages next
+                    // 若首轮复合目标仅包含隔墙共享的视线盲区点，接下来尝试全部剩余的精确 LOS 站位格
                     if (!triedSecondaryCompositeFallback && vantageCandidates != null && vantageIndex < vantageCandidates.size()) {
                         triedSecondaryCompositeFallback = true;
                         java.util.List<com.gtnhrts.baritone.api.Goal> remGoals = new java.util.ArrayList<>();
@@ -156,7 +156,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
             case OPENING: {
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
                 if (aim == null) {
-                    // Drifted out of reach; cap retries so momentum oscillation can never loop forever
+                    // 因惯性滑出触及范围；限制最大重试次数，严防动量来回震荡导致死循环
                     driftRetries++;
                     if (driftRetries > MAX_DRIFT_RETRIES) {
                         failureReason = "Repeatedly drifted out of reach of " + label + " @" + targetPos;
@@ -184,7 +184,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                         openSettleTicks = 0;
                         return Status.RUNNING;
                     }
-                    // Wait briefly after S2DPacketOpenWindow / SLOT_REG so S30PacketWindowItems / MUI sync populates slots
+                    // 在收到 S2DPacketOpenWindow / SLOT_REG 后短暂等待，让 S30PacketWindowItems / MUI 同步包填满容器槽位
                     openSettleTicks++;
                     if (openSettleTicks >= 3) {
                         return Status.DONE;
@@ -199,7 +199,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
                         failureReason = "Timed out opening GUI of " + label + " @" + targetPos;
                         return Status.FAILED;
                     }
-                    // Step to a closer unobstructed LOS vantage if clicking from current tile did not open GUI
+                    // 若在当前格子右键未能打开 GUI，进一步贴近到更近的无遮挡视线站位格重试
                     BlockPos3 nextVantage = popNextVantage(mc, true);
                     if (nextVantage != null) {
                         BaritoneEngine.get().setGoalAndPath(Goals.block(nextVantage));
@@ -296,9 +296,9 @@ public final class WalkAndOpenAction implements IExecutionStep {
     }
 
     /**
-     * Avoids right-clicking a GT machine / multiblock hatch while holding a wrench, screwdriver,
-     * soft mallet, fluid container, or placeable block (which could rotate/wrench/place instead of opening GUI).
-     * Syncs hotbar selection via {@code updateController()} (C09PacketHeldItemChange) before clicking.
+     * 避免手持扳手、螺丝刀、软锤、流体容器或可放置方块去右键 GT 机器 / 多方块仓室
+     * （否则可能误旋转机器朝向、切换设置、灌入流体或在机器表面放上方块，而不是打开 GUI）。
+     * 点击前通过 {@code updateController()}（C09PacketHeldItemChange）同步快捷栏选中槽位。
      */
     private static void selectSafeInteractionHotbarSlot(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return;
@@ -325,7 +325,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
             }
             return;
         }
-        // Bug #100: If all 9 hotbar slots hold risky tools/blocks, swap a safe/empty slot from main inventory (9..35) to slot 8!
+        // Bug #100：若快捷栏全部 9 个槽位都拿着高风险工具/方块，从主背包（9..35）把安全物品或空槽交换到 8 号槽！
         if (bestSlot < 0) {
             for (int i = 9; i < 36; i++) {
                 ItemStack st = mc.thePlayer.inventory.mainInventory[i];
@@ -345,8 +345,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
         if (stack == null || stack.getItem() == null) return false;
         if (stack.getItem() instanceof ItemBlock) return true;
         if (com.gtnhrts.compat.BackpackStorageBridge.isAnyBackpackItem(stack)) return true;
-        // Bug #100: GT5u MetaGeneratedItem (gt.metaitem.01/.02/.03) implements IFluidContainerItem globally even for
-        // dusts/ingots/ores/molds! Only treat actual fluid-bearing or empty fluid containers as risky right-click items!
+        // Bug #100：GT5u 的 MetaGeneratedItem（gt.metaitem.01/.02/.03）对矿粉/锭/矿石/模具也全局实现了 IFluidContainerItem！
+        // 因此仅将真正装有流体或真正可装流体的空流体容器视为高风险右键物品！
         if (com.gtnhrts.recipe.ItemKeyAdapter.getContainedFluid(stack) != null
                 || com.gtnhrts.recipe.ItemKeyAdapter.isEmptyFluidContainer(stack)) {
             return true;

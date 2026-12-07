@@ -17,11 +17,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Server-authoritative plugin inventory and capability service.
+ * 服务端权威的插件栏与能力判定服务。
  *
- * <p>All install paths, uninstall paths, feature checks, and numeric plugin
- * limits enter here. UI, packets, and item classes are adapters only. This
- * keeps the survival-balance system from becoming another scattered skill tree.
+ * <p>所有插件安装、卸载、功能门控检查与数值上限计算均统一收敛至此。
+ * UI、网络数据包与物品类仅作为适配层，防止生存平衡系统演变成零散的技能树逻辑。
  */
 public final class RtsPluginService {
     private RtsPluginService() {

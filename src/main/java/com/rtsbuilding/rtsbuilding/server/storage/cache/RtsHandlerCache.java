@@ -65,7 +65,7 @@ public final class RtsHandlerCache {
 
         int slots = numSlots(handler);
 
-        // Grow buffer if needed
+        // 按需扩容内部缓冲数组
         if (slots > this.front.length) {
             this.front = Arrays.copyOf(this.front, slots);
         }

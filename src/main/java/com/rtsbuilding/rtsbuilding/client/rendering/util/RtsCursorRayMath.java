@@ -1,25 +1,24 @@
 package com.rtsbuilding.rtsbuilding.client.rendering.util;
 
 /**
- * Pure zero-Minecraft / zero-LWJGL 3D camera projection and cursor-ray mathematics
- * matching Minecraft 1.7.10 {@code EntityRenderer.setupCameraTransform} and
- * {@code EntityRenderer.orientCamera}.
+ * 零 Minecraft / 零 LWJGL 依赖的纯 3D 镜头投影与光标射线数学工具，
+ * 与 Minecraft 1.7.10 的 {@code EntityRenderer.setupCameraTransform} 及
+ * {@code EntityRenderer.orientCamera} 严格一致。
  *
- * <p>Supports two mathematically identical paths:
+ * <p>支持两条在数学上完全等价的计算路径：
  * <ol>
- *   <li>Direct double-precision unprojection of the live captured OpenGL
- *       {@code GL_MODELVIEW_MATRIX} and {@code GL_PROJECTION_MATRIX} (handles all dynamic
- *       FOV modifiers, flight/speed FOV, underwater distortion, zoom, and custom viewports).</li>
- *   <li>Exact analytical MC 1.7.10 camera ray construction accounting for
- *       {@code f1 = entity.yOffset - 1.62F} (camera world eye Y = {@code viewerY + 1.62 - yOffset})
- *       and the first-person eye-space {@code glTranslatef(0, 0, -0.1F)} shift.</li>
+ *   <li>对实时捕获的 OpenGL {@code GL_MODELVIEW_MATRIX} 与 {@code GL_PROJECTION_MATRIX}
+ *       执行直接双精度反投影（自动兼容所有动态 FOV 修正、飞行/速度 FOV、水下畸变、缩放及自定义视口）。</li>
+ *   <li>精确解析构造 MC 1.7.10 镜头射线，完整计入 {@code f1 = entity.yOffset - 1.62F}
+ *       （镜头世界空间眼部 Y = {@code viewerY + 1.62 - yOffset}）以及第一人称眼空间
+ *       {@code glTranslatef(0, 0, -0.1F)} 平移。</li>
  * </ol>
  * </p>
  */
 public final class RtsCursorRayMath {
-    /** MC 1.7.10 EntityRenderer.orientCamera baseline: {@code f1 = entity.yOffset - 1.62F}. */
+    /** MC 1.7.10 EntityRenderer.orientCamera 基准高度偏移：{@code f1 = entity.yOffset - 1.62F}。 */
     public static final double MC_1710_EYE_BASELINE = 1.62D;
-    /** MC 1.7.10 EntityRenderer.orientCamera first-person Z translation: {@code glTranslatef(0, 0, -0.1F)}. */
+    /** MC 1.7.10 EntityRenderer.orientCamera 第一人称 Z 轴平移：{@code glTranslatef(0, 0, -0.1F)}。 */
     public static final double MC_1710_FIRST_PERSON_Z_SHIFT = 0.1D;
 
     private static final double MATRIX_EPS = 1.0E-12D;
@@ -27,7 +26,7 @@ public final class RtsCursorRayMath {
     private RtsCursorRayMath() {
     }
 
-    /** Immutable 3D world-space ray (world origin + unit direction). */
+    /** 不可变的 3D 世界空间射线（世界空间起点 + 单位方向向量）。 */
     public static final class Ray {
         public final double ox;
         public final double oy;
@@ -47,8 +46,8 @@ public final class RtsCursorRayMath {
     }
 
     /**
-     * Converts a 0-indexed OpenGL framebuffer pixel coordinate (bottom-left origin) to NDC [-1, 1]
-     * using the pixel center {@code pixelCoord + 0.5}.
+     * 使用像素中心 {@code pixelCoord + 0.5}，将以左下角为原点的 0 基 OpenGL 帧缓冲像素坐标
+     * 转换为 NDC [-1, 1] 归一化设备坐标。
      */
     public static double pixelCenterToNdc(double pixelCoord, double viewportOrigin, double viewportSize) {
         double safeSize = Math.max(1.0D, viewportSize);
@@ -56,14 +55,14 @@ public final class RtsCursorRayMath {
     }
 
     /**
-     * Converts an exact continuous framebuffer coordinate (no +0.5 shift) to NDC [-1, 1].
+     * 将精确的连续帧缓冲坐标（不加 +0.5 像素中心偏移）转换为 NDC [-1, 1] 归一化设备坐标。
      */
     public static double continuousPixelToNdc(double pixelCoord, double viewportOrigin, double viewportSize) {
         double safeSize = Math.max(1.0D, viewportSize);
         return ((pixelCoord - viewportOrigin) / safeSize) * 2.0D - 1.0D;
     }
 
-    /** Returns true if {@code p} is a valid finite OpenGL perspective projection matrix (column-major). */
+    /** 若 {@code p} 是合法且数值有限的列主序 OpenGL 透视投影矩阵，则返回 true。 */
     public static boolean isValidPerspectiveProjection(double[] p) {
         if (p == null || p.length < 16) {
             return false;
@@ -80,8 +79,7 @@ public final class RtsCursorRayMath {
     }
 
     /**
-     * Extracts the effective vertical FOV (in degrees, including zoom / flight / speed / underwater
-     * modifiers) directly from a column-major OpenGL perspective projection matrix.
+     * 直接从列主序 OpenGL 透视投影矩阵中提取等效垂直视场角 FOV（单位：度，包含缩放 / 飞行 / 速度 / 水下等修正）。
      */
     public static double extractVerticalFovDegrees(double[] projection, double fallbackFovDeg) {
         if (!isValidPerspectiveProjection(projection)) {
@@ -92,10 +90,10 @@ public final class RtsCursorRayMath {
     }
 
     /**
-     * Unprojects an NDC cursor position {@code (ndcX, ndcY)} through the captured OpenGL
-     * {@code modelview} and {@code projection} matrices (column-major) into a world-space ray.
+     * 通过捕获的列主序 OpenGL {@code modelview} 与 {@code projection} 矩阵，
+     * 将 NDC 光标坐标 {@code (ndcX, ndcY)} 反投影为世界空间射线。
      *
-     * @return the exact world-space ray, or {@code null} if matrices are singular or invalid.
+     * @return 精确的世界空间射线；若矩阵奇异或无效则返回 {@code null}。
      */
     public static Ray unprojectNdcRay(double ndcX, double ndcY,
                                       double[] modelview, double[] projection,
@@ -113,8 +111,8 @@ public final class RtsCursorRayMath {
             return null;
         }
 
-        // Unproject two interior depth slices (works uniformly for standard OpenGL [-1,1],
-        // Vulkan [0,1], and reverse-Z [1,0] depth conventions without hitting far-plane singularity).
+        // 对两个内部深度切片执行反投影（统一兼容标准 OpenGL [-1,1]、
+        // Vulkan [0,1] 以及反向 Z [1,0] 深度约定，且不会触碰远裁剪面奇异点）。
         double[] eyeA = unprojectClipToEye(invP, ndcX, ndcY, 0.25D);
         double[] eyeB = unprojectClipToEye(invP, ndcX, ndcY, 0.75D);
         if (eyeA == null || eyeB == null) {
@@ -124,7 +122,7 @@ public final class RtsCursorRayMath {
         double eyeDirX = eyeB[0] - eyeA[0];
         double eyeDirY = eyeB[1] - eyeA[1];
         double eyeDirZ = eyeB[2] - eyeA[2];
-        // Right-handed OpenGL camera always looks down -Z in eye space.
+        // 右手系 OpenGL 镜头在眼空间中始终朝向 -Z 轴。
         if (eyeDirZ > 0.0D) {
             eyeDirX = -eyeDirX;
             eyeDirY = -eyeDirY;
@@ -141,7 +139,7 @@ public final class RtsCursorRayMath {
         double dy = worldDir4[1] / dirLen;
         double dz = worldDir4[2] / dirLen;
 
-        // Exact pinhole optical center in viewer-relative world space: invM * (0, 0, 0, 1).
+        // 观察者相对世界空间中的精确针孔光学中心：invM * (0, 0, 0, 1)。
         double[] origRel;
         if (Math.abs(projection[12]) < 1.0E-6D && Math.abs(projection[13]) < 1.0E-6D) {
             origRel = transformPoint4(invM, 0.0D, 0.0D, 0.0D, 1.0D);
@@ -157,7 +155,7 @@ public final class RtsCursorRayMath {
         if (!Double.isFinite(rx) || !Double.isFinite(ry) || !Double.isFinite(rz)) {
             return null;
         }
-        // Reject wildly displaced non-world matrices (e.g. stray GUI ortho stack state).
+        // 拒绝偏移异常的非世界空间矩阵（例如残留的 GUI 正交矩阵栈状态）。
         if (rx * rx + ry * ry + rz * rz > 64.0D * 64.0D) {
             return null;
         }
@@ -166,13 +164,13 @@ public final class RtsCursorRayMath {
     }
 
     /**
-     * Exact analytical Minecraft 1.7.10 camera ray matching {@code EntityRenderer.orientCamera}
-     * and {@code Project.gluPerspective}.
+     * 与 {@code EntityRenderer.orientCamera} 及 {@code Project.gluPerspective} 完全一致的
+     * Minecraft 1.7.10 精确解析镜头射线。
      *
-     * <p>In MC 1.7.10, {@code orientCamera} computes {@code f1 = entity.yOffset - 1.62F},
-     * translates {@code (0, 0, -0.1F)} in eye space (first-person), rotates pitch &amp; yaw+180,
-     * and translates {@code (0, f1, 0)} in viewer-relative world space. For {@code RtsCameraEntity}
-     * ({@code yOffset == 0.0F}), the rendered pinhole eye sits at {@code viewerY + 1.62 - 0.1 * fwdY}.</p>
+     * <p>在 MC 1.7.10 中，{@code orientCamera} 计算 {@code f1 = entity.yOffset - 1.62F}，
+     * 在第一人称眼空间平移 {@code (0, 0, -0.1F)}，旋转俯仰角 pitch 与偏航角 yaw+180，
+     * 再在观察者相对世界空间平移 {@code (0, f1, 0)}。对于 {@code RtsCameraEntity}
+     * （{@code yOffset == 0.0F}），实际渲染针孔眼位处于 {@code viewerY + 1.62 - 0.1 * fwdY}。</p>
      */
     public static Ray computeMc1710AnalyticalRay(double viewerX, double viewerY, double viewerZ,
                                                  double entityYOffset,
@@ -195,7 +193,7 @@ public final class RtsCursorRayMath {
         double rightY = 0.0D;
         double rightZ = -sinYaw;
 
-        // screenUp = screenRight x forward
+        // screenUp = screenRight × forward（叉积计算屏幕上方向）
         double upX = -sinYaw * sinPitch;
         double upY = cosPitch;
         double upZ = cosYaw * sinPitch;
@@ -221,9 +219,9 @@ public final class RtsCursorRayMath {
     }
 
     /**
-     * Builds the exact column-major OpenGL {@code GL_MODELVIEW_MATRIX} produced by
-     * MC 1.7.10 {@code EntityRenderer.orientCamera} in first-person mode:
-     * {@code T(0, 0, -zShift) * Rx(pitchDeg) * Ry(yawDeg + 180) * T(0, yOffset - 1.62, 0)}.
+     * 构造与 MC 1.7.10 第一人称模式下 {@code EntityRenderer.orientCamera} 完全一致的
+     * 列主序 OpenGL {@code GL_MODELVIEW_MATRIX}：
+     * {@code T(0, 0, -zShift) * Rx(pitchDeg) * Ry(yawDeg + 180) * T(0, yOffset - 1.62, 0)}。
      */
     public static double[] buildMc1710ModelView(double entityYOffset,
                                                 double yawDeg, double pitchDeg,
@@ -237,8 +235,8 @@ public final class RtsCursorRayMath {
     }
 
     /**
-     * Builds the exact column-major OpenGL {@code GL_PROJECTION_MATRIX} produced by
-     * {@code Project.gluPerspective(fovyDeg, aspect, zNear, zFar)}.
+     * 构造与 {@code Project.gluPerspective(fovyDeg, aspect, zNear, zFar)} 完全一致的
+     * 列主序 OpenGL {@code GL_PROJECTION_MATRIX}。
      */
     public static double[] buildPerspective(double fovyDeg, double aspect, double zNear, double zFar) {
         double f = 1.0D / Math.tan(Math.toRadians(fovyDeg) * 0.5D);
@@ -252,9 +250,9 @@ public final class RtsCursorRayMath {
     }
 
     /**
-     * Projects a world-space point {@code (wx, wy, wz)} through column-major {@code modelview}
-     * and {@code projection} matrices into NDC {@code [ndcX, ndcY, ndcZ]}.
-     * Returns {@code null} if behind or on the camera plane ({@code w <= 0}).
+     * 通过列主序 {@code modelview} 与 {@code projection} 矩阵，将世界空间点 {@code (wx, wy, wz)}
+     * 投影为 NDC 坐标 {@code [ndcX, ndcY, ndcZ]}。
+     * 若点位于镜头平面后方或平面上（{@code w <= 0}），则返回 {@code null}。
      */
     public static double[] projectWorldToNdc(double wx, double wy, double wz,
                                              double[] modelview, double[] projection,
@@ -267,7 +265,7 @@ public final class RtsCursorRayMath {
         return new double[]{ clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3] };
     }
 
-    /** Column-major 4x4 matrix multiplication {@code C = A * B}. */
+    /** 列主序 4x4 矩阵乘法 {@code C = A * B}。 */
     public static double[] multiply4x4(double[] a, double[] b) {
         double[] c = new double[16];
         for (int col = 0; col < 4; col++) {
@@ -282,7 +280,7 @@ public final class RtsCursorRayMath {
         return c;
     }
 
-    /** Multiplies a column-major 4x4 matrix by column vector {@code (x, y, z, w)}. */
+    /** 将列主序 4x4 矩阵乘以列向量 {@code (x, y, z, w)}。 */
     public static double[] transformPoint4(double[] m, double x, double y, double z, double w) {
         return new double[]{
                 m[0] * x + m[4] * y + m[8] * z + m[12] * w,
@@ -293,8 +291,8 @@ public final class RtsCursorRayMath {
     }
 
     /**
-     * Inverts a column-major 4x4 matrix in double precision using Gauss-Jordan elimination
-     * with partial pivoting. Returns {@code null} if singular or non-finite.
+     * 使用带列主元消去法的 Gauss-Jordan 消元法，以双精度求逆列主序 4x4 矩阵。
+     * 若矩阵奇异或包含非有限值，则返回 {@code null}。
      */
     public static double[] invert4x4(double[] m) {
         if (m == null || m.length < 16) {

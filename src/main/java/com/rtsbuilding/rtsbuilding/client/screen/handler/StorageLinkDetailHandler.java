@@ -18,10 +18,9 @@ import net.minecraft.util.ChatComponentText;
 import static com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreenConstants.*;
 
 /**
- * Handles rendering and click interactions for the storage link detail action
- * (the extended action bar that appears when hovering the LINK top-bar button).
+ * 处理存储绑定详情操作栏（悬停顶部栏 LINK 按钮时展开的扩展操作条）的渲染与点击交互。
  * <p>
- * Owned and invoked by the screen's render/click dispatch methods.
+ * 由屏幕的渲染与点击分发方法持有并调用。
  */
 public final class StorageLinkDetailHandler extends RtsWindowPanel {
 
@@ -43,12 +42,11 @@ public final class StorageLinkDetailHandler extends RtsWindowPanel {
         this.closable = false;
     }
 
-    // ===== Render =====
+    // ===== 渲染 =====
 
     /**
-     * Updates the lightweight dropdown window below the LINK top-bar button.
-     * The panel is transient: it follows the button and never records the
-     * position as a user-arranged preference.
+     * 更新顶部栏 LINK 按钮下方的轻量下拉窗口。
+     * 该面板为临时浮层：位置始终跟随按钮，不会将坐标记录为用户自定义布局偏好。
      */
     public void updateVisibility(int mouseX, int mouseY) {
         TopBarTypes.TopBarButtonLayout linkButton = findTopBarButton(TopBarTypes.TopBarButtonId.LINK);
@@ -84,9 +82,9 @@ public final class StorageLinkDetailHandler extends RtsWindowPanel {
                 StorageLinkDetailStyle.TEXT.toArgb());
     }
 
-    // ===== Click =====
+    // ===== 点击处理 =====
 
-    /** Handles click on the storage link detail action button. */
+    /** 处理存储绑定详情操作按钮的点击事件。 */
     @Override
     protected void handleContentClick(double mouseX, double mouseY, int button) {
         this.linkedStoragePanel.openNear(this.windowX, this.windowY + this.windowHeight + 2);
@@ -139,7 +137,7 @@ public final class StorageLinkDetailHandler extends RtsWindowPanel {
         this.windowY = TOP_H + 2;
     }
 
-    // ===== Private helpers =====
+    // ===== 私有辅助方法 =====
 
     private TopBarTypes.TopBarButtonLayout findTopBarButton(TopBarTypes.TopBarButtonId id) {
         for (TopBarTypes.TopBarButtonLayout button : this.topBarPanel.buildTopBarButtonLayouts()) {

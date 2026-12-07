@@ -40,7 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class RtsPendingPlacementService {
 
-    /** Per-player cached scan results, cleared after resume/cancel. */
+    /** 按玩家隔离的扫描结果缓存，在恢复或取消操作后清除。 */
     private static final Map<UUID, PendingPlacementScanTicket> SCAN_CACHE = new ConcurrentHashMap<>();
 
     /** 扫描缓存 TTL：30 秒后自动过期，防止玩家扫描后从未消费导致内存泄漏。 */

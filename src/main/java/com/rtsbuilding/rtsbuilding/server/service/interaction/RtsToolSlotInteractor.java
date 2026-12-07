@@ -90,7 +90,7 @@ public final class RtsToolSlotInteractor {
                 });
     }
 
-    // ---- internals -------------------------------------------------------------
+    // ---- 内部辅助方法 -------------------------------------------------------------
 
     private static int clampHotbarSlot(int slot) {
         return Math.max(0, Math.min(8, slot));

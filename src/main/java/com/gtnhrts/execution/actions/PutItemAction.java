@@ -20,8 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 100% legit Survival container insertion step: walks to any Hopper, Boiler, Generator, Furnace, or Chest,
- * opens its real GUI, and clicks exact item quantities from player inventory into a valid slot.
+ * 100% 合法生存模式的容器投料步骤：走向任意漏斗、锅炉、发电机、熔炉或箱子，
+ * 打开其真实 GUI 窗口，并将精确数量的物品从玩家背包点击放入合法目标槽位。
  */
 public final class PutItemAction implements IExecutionStep {
     private enum Phase {
@@ -76,7 +76,7 @@ public final class PutItemAction implements IExecutionStep {
                 if (open == null) {
                     return movedTotal > 0 ? Status.DONE : Status.FAILED;
                 }
-                // Bug #111: Tick-paced ModularUI fluid-slot pour state machine (pickup -> wait cursor -> click tank -> return empty container)
+                // Bug #111：按 tick 节拍推进的 ModularUI 流体槽倾倒状态机（拿起单元 -> 等待光标同步 -> 点击流体槽 -> 放回空容器）
                 if (pendingFluidTank != null) {
                     if (!clicker.isIdle()) {
                         clicker.tick(mc);
@@ -94,7 +94,7 @@ public final class PutItemAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     if (pendingFluidStep == 1) {
-                        // Wait 2 ticks for server fluid sync, then drop residual/empty container back to player inventory
+                        // 等待 2 tick 让服务端完成流体同步，随后将剩余或已排空的流体容器放回玩家背包
                         pendingFluidStep = 2;
                         return Status.RUNNING;
                     }
@@ -148,7 +148,7 @@ public final class PutItemAction implements IExecutionStep {
                 }
                 ItemStack sample = src.getStack();
                 TileEntity targetTe = mc.theWorld.getTileEntity(targetPos.x, targetPos.y, targetPos.z);
-                // Hard dry-boiler explosion guard (#62): NEVER insert solid fuel into a GT Boiler with water < 500L!
+                // 干烧防爆硬性守卫（#62）：严禁向水量 < 500L 的格雷科技锅炉投入固体燃料！
                 if (ItemKeyAdapter.getContainedFluid(sample) == null && isDryGtBoiler(open, targetTe)) {
                     if (syncTicks < 4) {
                         syncTicks++;
@@ -163,8 +163,8 @@ public final class PutItemAction implements IExecutionStep {
                 }
                 Slot dst = pickBestDestSlot(destSlots, sample, targetTe);
                 if (dst == null) {
-                    // Bug #111: GT5u ModularUI generators/tanks/hatches expose a FluidSlotSyncHandler rather than
-                    // an item Slot! If we hold a fluid container (GT cell / UFC / bucket), pour directly into the fluid slot!
+                    // Bug #111：GT5u ModularUI 的发电机 / 储罐 / 流体仓暴露的是 FluidSlotSyncHandler 而非普通物品 Slot！
+                    // 若玩家手持流体容器（GT 单元 / 通用流体单元 UFC / 桶），直接倾倒进流体同步槽！
                     net.minecraftforge.fluids.FluidStack contained = ItemKeyAdapter.getContainedFluid(sample);
                     if (contained != null && contained.getFluid() != null) {
                         com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler tank =
@@ -257,7 +257,7 @@ public final class PutItemAction implements IExecutionStep {
     }
 
     private static Slot pickBestDestSlot(List<Slot> destSlots, ItemStack sample, TileEntity te) {
-        // For GT Boilers, prefer fuel slot index 2!
+        // 对于格雷科技锅炉，优先投入 2 号燃料槽！
         boolean isGtBoiler = false;
         if (te instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity) {
             Object mte = ((gregtech.api.interfaces.tileentity.IGregTechTileEntity) te).getMetaTileEntity();
@@ -266,7 +266,7 @@ public final class PutItemAction implements IExecutionStep {
             }
         }
         if (isGtBoiler) {
-            // Fluid containers (Water Bucket / Clay Water Bucket / Water Cell) go into water fill slot 0; fuel goes into slot 2!
+            // 流体容器（水桶 / 装水陶桶 / 水单元）放入 0 号加水槽；燃料则放入 2 号槽！
             boolean isFluidContainer = ItemKeyAdapter.getContainedFluid(sample) != null;
             int preferredSlot = isFluidContainer ? 0 : 2;
             for (Slot s : destSlots) {
@@ -279,7 +279,7 @@ public final class PutItemAction implements IExecutionStep {
         for (Slot s : destSlots) {
             if (!canInsertInto(s, sample)) continue;
             if (s.getHasStack()) {
-                return s; // Stack with existing matching items first
+                return s; // 优先与目标容器中已有的同种物品合并堆叠
             }
             if (empty == null) empty = s;
         }

@@ -31,11 +31,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java end-to-end integration tests for the GTNH-RTS AI API layer:
+ * GTNH-RTS AI API 层的纯 Java 端到端集成测试：
  * <ol>
- *   <li>OpenAI Function Calling tool schemas &amp; Chinese/English fuzzy GTNH item matching</li>
- *   <li>Full multi-round {@link OpenAiCompatClient} tool-calling loop ("我想要合成砖高炉" -> search_items -> start_craft)</li>
- *   <li>Localhost-only {@link AiLocalApiServer} REST endpoints + Bearer token authentication</li>
+ *   <li>OpenAI Function Calling 工具 Schema 与中英文 GTNH 物品模糊匹配</li>
+ *   <li>{@link OpenAiCompatClient} 完整多轮工具调用闭环（"我想要合成砖高炉" -> search_items -> start_craft）</li>
+ *   <li>仅限本机访问的 {@link AiLocalApiServer} REST 接口与 Bearer 令牌鉴权</li>
  * </ol>
  */
 class AiApiIntegrationTest {
@@ -70,7 +70,7 @@ class AiApiIntegrationTest {
         assertTrue(hasStartCraft && hasSearchItems && hasConfigureStorage
                 && hasCrops && hasBees && hasTc4 && hasOreSim);
 
-        // Exact Chinese match for 砖高炉 (even with Minecraft § color formatting!) must beat partial matches
+        // “砖高炉”的精确中文匹配（即使带有 Minecraft § 颜色格式符）也必须优先于部分匹配
         int exactScore = AiToolSchema.scoreItemSearchMatch(
                 "砖高炉", "§f砖高炉", "gregtech:gt.blockmachines", 140, true, 0);
         int partialScore = AiToolSchema.scoreItemSearchMatch(
@@ -105,13 +105,13 @@ class AiApiIntegrationTest {
                         + "\"tool_calls\":[{\"id\":\"call_search_1\",\"type\":\"function\","
                         + "\"function\":{\"name\":\"search_items\",\"arguments\":\"{\\\"query\\\":\\\"砖高炉\\\"}\"}}]}}]}";
             } else if (round == 2) {
-                // Verify round 2 received tool result containing gregtech:gt.blockmachines
+                // 验证第 2 轮收到的工具返回结果中包含目标机器注册名 gt.blockmachines
                 assertTrue(reqBody.contains("gregtech:gt.blockmachines"));
                 resp = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,"
                         + "\"tool_calls\":[{\"id\":\"call_craft_2\",\"type\":\"function\","
                         + "\"function\":{\"name\":\"start_craft\",\"arguments\":\"{\\\"registryId\\\":\\\"gregtech:gt.blockmachines\\\",\\\"meta\\\":140,\\\"count\\\":1}\"}}]}}]}";
             } else {
-                // Round 3: Final Chinese confirmation (tool result is JSON-encoded string inside role=tool message)
+                // 第 3 轮：最终中文确认回复（工具返回结果作为 JSON 编码字符串封装在 role=tool 消息内）
                 assertTrue(reqBody.contains("started") && reqBody.contains("砖高炉"));
                 resp = "{\"choices\":[{\"message\":{\"role\":\"assistant\","
                         + "\"content\":\"已为您调用模组启动自动合成 1 个砖高炉！\"}}]}";
@@ -195,35 +195,35 @@ class AiApiIntegrationTest {
             assertTrue(port > 0);
             String base = "http://127.0.0.1:" + port;
 
-            // 1. Health endpoint works without auth
+            // 1. 健康检查接口无需鉴权即可正常访问
             HttpResp health = httpRequest("GET", base + "/api/v1/health", null, null);
             assertEquals(200, health.code);
             assertTrue(health.body.contains("\"inWorld\":true"));
 
-            // 2. Protected endpoint rejects missing token (401)
+            // 2. 受保护接口在缺少令牌时返回 401 拒绝访问
             HttpResp unauth = httpRequest("GET", base + "/api/v1/tools", null, null);
             assertEquals(401, unauth.code);
 
-            // 3. Tools discovery succeeds with Bearer token
+            // 3. 携带有效 Bearer 令牌时可成功获取工具列表
             HttpResp toolsResp = httpRequest("GET", base + "/api/v1/tools", "Bearer secret-token-123", null);
             assertEquals(200, toolsResp.code);
             JsonObject toolsJson = new JsonParser().parse(toolsResp.body).getAsJsonObject();
             assertEquals(26, toolsJson.getAsJsonArray("tools").size());
 
-            // 4. POST /api/v1/tools/call dispatches start_craft cleanly
+            // 4. POST /api/v1/tools/call 可正常分发执行 start_craft
             HttpResp callResp = httpRequest("POST", base + "/api/v1/tools/call", "Bearer secret-token-123",
                     "{\"name\":\"start_craft\",\"arguments\":{\"query\":\"砖高炉\",\"count\":1}}");
             assertEquals(200, callResp.code);
             assertTrue(callResp.body.contains("\"tool\":\"start_craft\""));
             assertTrue(callResp.body.contains("砖高炉"));
 
-            // 5. POST /api/v1/tool/start_craft shorthand works too
+            // 5. POST /api/v1/tool/start_craft 简写路由同样正常工作
             HttpResp shortResp = httpRequest("POST", base + "/api/v1/tool/start_craft", "Bearer secret-token-123",
                     "{\"query\":\"砖高炉\",\"count\":2}");
             assertEquals(200, shortResp.code);
             assertTrue(shortResp.body.contains("\"count\":2"));
 
-            // 6. POST /api/v1/chat forwards natural language
+            // 6. POST /api/v1/chat 可正常转发自然语言对话请求
             HttpResp chatResp = httpRequest("POST", base + "/api/v1/chat", "Bearer secret-token-123",
                     "{\"message\":\"帮我合成砖高炉\"}");
             assertEquals(200, chatResp.code);
@@ -235,7 +235,7 @@ class AiApiIntegrationTest {
 
     @Test
     void aiUiApiModelsPresetsChatLogConnectionTestAndCancellationWorkCleanly() throws Exception {
-        // 1. No chat command binding exists anymore
+        // 1. 确认旧版聊天指令绑定已被彻底移除
         assertFalse(Files.exists(Paths.get("src/main/java/com/gtnhrts/ai/AiChatCommand.java")),
                 "AiChatCommand should be removed so AI is driven strictly via UI API");
         String proxySrc = new String(Files.readAllBytes(
@@ -243,7 +243,7 @@ class AiApiIntegrationTest {
         assertFalse(proxySrc.contains("ClientCommandHandler"),
                 "ClientProxy must not register chat commands");
 
-        // 2. All 26 tool descriptors & provider presets are well-formed
+        // 2. 验证全部 26 个工具描述符与服务商预设格式合法完整
         List<AiUiApi.ToolDescriptor> descs = AiUiApi.extractToolDescriptors();
         assertEquals(26, descs.size());
         for (AiUiApi.ToolDescriptor td : descs) {
@@ -255,7 +255,7 @@ class AiApiIntegrationTest {
         assertFalse(AiProviderPreset.OLLAMA_LOCAL.requiresApiKey);
         assertTrue(AiProviderPreset.DEEPSEEK.requiresApiKey);
 
-        // 3. AiChatLog monotonic IDs + bounded capacity
+        // 3. 验证 AiChatLog 的单调递增 ID 与容量上限淘汰机制
         AiChatLog log = new AiChatLog(20);
         AiChatLog.Message m1 = log.append(AiChatLog.Role.USER, "帮我合成砖高炉");
         AiChatLog.Message m2 = log.appendToolCall("start_craft", "{\"query\":\"砖高炉\"}", "{\"ok\":true}");
@@ -266,12 +266,12 @@ class AiApiIntegrationTest {
         log.clear();
         assertEquals(0, log.size());
 
-        // 4. UiActionResult helper
+        // 4. 验证 UiActionResult 辅助方法
         UiActionResult okRes = UiActionResult.ok("done");
         assertTrue(okRes.ok && "OK".equals(okRes.code));
         assertFalse(UiActionResult.notInWorld().ok);
 
-        // 5. Connection test + live progress listener + cancellation against mock server
+        // 5. 对接模拟服务端验证连通性测试、实时进度监听器与任务取消逻辑
         HttpServer mock = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 8);
         mock.createContext("/v1/chat/completions", ex -> {
             String resp = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"OK\"}}]}";
@@ -291,7 +291,7 @@ class AiApiIntegrationTest {
             assertTrue(conn.ok, "Expected connection probe to pass: " + conn.message);
             assertTrue(conn.message.contains("OK"));
 
-            // Pre-cancelled turn aborts before hitting network
+            // 预先取消的对话轮次应在发起网络请求前直接中止
             AtomicBoolean cancelled = new AtomicBoolean(true);
             List<String> phases = new ArrayList<>();
             OpenAiCompatClient.ChatOutcome aborted = OpenAiCompatClient.runConversation(

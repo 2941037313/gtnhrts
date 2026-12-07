@@ -3,7 +3,7 @@ package com.gtnhrts.api.ui;
 import com.gtnhrts.RtsConfig;
 
 /**
- * Complete UI API for runtime GTNH-RTS settings (automatically persisted to {@code config/gtnhrts.cfg}).
+ * GTNH-RTS 运行时设置完整 UI API（修改后自动持久化至 {@code config/gtnhrts.cfg}）。
  */
 public final class ConfigUiApi {
     private static final ConfigUiApi INSTANCE = new ConfigUiApi();

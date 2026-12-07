@@ -208,7 +208,7 @@ public final class ShapePlacementTargetResolver {
             if (!hasChunkAt(pos) || face == null) {
                 return false;
             }
-            // Bug #17: Placed ghost projections count as solid occupied blocks for shape anchoring
+            // 修复 Bug #17：已放置的幽灵投影在进行形状锚定时同样计为已占用的实体方块
             if (com.gtnhrts.projection.ProjectionManager.get().getProjection(
                     new com.gtnhrts.baritone.api.BlockPos3(pos.getX(), pos.getY(), pos.getZ())) != null) {
                 return false;

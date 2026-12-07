@@ -451,9 +451,8 @@ public final class RtsPlacedRecoveryService {
     }
 
     /**
-     * Returns the list of recovery item handler, excluding the handler whose
-     * linked-storage position matches the recovery target position (avoids
-     * re-storing into the same block that was just broken).
+     * 返回用于回收物品的存储处理器列表，但排除链接存储坐标与当前回收目标方块重合的处理器
+     * （避免把刚刚敲掉的方块及其掉落物又塞回其自身内部）。
      */
     private static List<IItemHandler> recoveryHandlersExcluding(List<LinkedHandler> orderedLinked, BlockPos targetPos) {
         if (orderedLinked == null || orderedLinked.isEmpty()) return Collections.emptyList();

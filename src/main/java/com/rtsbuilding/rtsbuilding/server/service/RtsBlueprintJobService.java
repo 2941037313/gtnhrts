@@ -114,7 +114,7 @@ public final class RtsBlueprintJobService {
                 totalRemaining, alreadyPlacedCount, conflictCount,
                 bottleneckAvailable, neededItems, missingItems, workflowEntryId);
 
-        RtsPendingPlacementService.consumeScanResult(player); // clear old cache
+        RtsPendingPlacementService.consumeScanResult(player); // 清理旧缓存
         return result;
     }
 

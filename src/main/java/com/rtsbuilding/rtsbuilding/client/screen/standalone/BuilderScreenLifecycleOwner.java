@@ -48,7 +48,7 @@ final class BuilderScreenLifecycleOwner {
     void init() {
             ClientKeyMappings.ensureNonMouseRotateBinding();
 
-            // Enter the RTS scale frame so that clamps in applyStoredUiState use the virtual coordinate space (rather than the GUI-scaled width)
+            // 先进入 RTS 缩放坐标系，使 applyStoredUiState 中的边界夹紧基于虚拟坐标空间（而非原生 GUI 缩放宽度）
             RtsUiScaleFrame frame = screen.guiScaleCoordinator.enterLayoutFrame();
             try {
                 screen.uiStateManager.applyStoredUiState();
@@ -57,10 +57,10 @@ final class BuilderScreenLifecycleOwner {
                     frame.close();
                 }
             }
-            // Keep legacy QuickBuild floating popup closed — our TRM-UI Builder3DHud owns shape controls cleanly!
+            // 保持旧版 QuickBuild 浮动弹窗关闭——现由 TRM-UI Builder3DHud 统一接管形状控件！
             screen.quickBuildPanel.setOpen(false);
             screen.syncQuickBuildActiveState();
-            com.gtnhrts.gui.UnifiedCommandDock.DockTab initialTab = BuilderScreen.consumePendingInitialTab();
+            com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab initialTab = BuilderScreen.consumePendingInitialTab();
             com.gtnhrts.ui.screen.Builder3DHud.Tool initialTool = BuilderScreen.consumePendingInitialTool();
             screen.unifiedDock.init(screen, screen.controller);
             screen.unifiedDock.collapseToWorld();
@@ -69,7 +69,7 @@ final class BuilderScreenLifecycleOwner {
             if (initialTool != null) {
                 screen.builder3dHud.selectTool(initialTool);
             }
-            // Keep dummy search fields non-null for legacy references, without requesting server craftables
+            // 保持占位搜索框非空以兼容旧引用，同时不向服务端请求可合成列表
             WindowTextBox storageSearchBox = new WindowTextBox(screen.font(), 8, screen.uiHeight() - 52, 150, 14);
             storageSearchBox.setPlaceholder("Search");
             screen.searchBox = storageSearchBox;

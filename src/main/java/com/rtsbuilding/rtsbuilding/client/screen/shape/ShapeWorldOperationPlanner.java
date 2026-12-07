@@ -94,7 +94,7 @@ public final class ShapeWorldOperationPlanner {
         if (pos == null) {
             return false;
         }
-        // In refactored Projection Mode, QuickBuild Destroy targets Ghost Projections!
+        // 在重构后的投影模式下，快速建造拆除模式直接作用于幽灵投影！
         com.gtnhrts.baritone.api.BlockPos3 p3 =
                 new com.gtnhrts.baritone.api.BlockPos3(pos.getX(), pos.getY(), pos.getZ());
         return com.gtnhrts.projection.ProjectionManager.get().getProjection(p3) != null;

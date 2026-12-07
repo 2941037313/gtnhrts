@@ -25,12 +25,10 @@ import java.io.IOException;
 import java.util.List;
 
 /**
- * Production RTS plugin management screen.
+ * 正式版 RTS 插件管理界面。
  *
- * <p>The screen is a thin client adapter: it renders the server-synced installed
- * list, highlights plugin items in the player's inventory, and sends install or
- * uninstall requests. It does not contain install rules, slot categories, or
- * feature authority.
+ * <p>本界面是一个轻量客户端适配层：负责渲染服务端同步的已安装插件列表、
+ * 高亮玩家背包中的可用插件物品，并发送安装或卸载请求；本身不包含安装规则、槽位分类或功能权限裁决逻辑。
  */
 public final class RtsPluginManagementScreen extends GuiScreen {
     private final GuiScreen parent;

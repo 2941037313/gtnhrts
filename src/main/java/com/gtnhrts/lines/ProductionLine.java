@@ -14,16 +14,14 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Unified pure-client Production Line definition supporting three explicit-port modes with
- * strict Region Lock (zero fragile auto-guessing of adjacent hoppers/pipes):
+ * 支持三种显式端口模式与严格区域锁定（绝不脆弱地自动猜测相邻漏斗/管道）的统一纯客户端产线定义：
  * <ol>
- *   <li>{@link Mode#SINGLE_MACHINE_PROXY}: Binds one GT/vanilla machine + explicit input/output proxy ports (1..N, or AE2).
- *       Automatically inherits all native recipes of that machine and runs a client-side {@link VirtualMachineShadow}.</li>
- *   <li>{@link Mode#BLACK_BOX}: Protects a 3D multi-machine region (100% locked internally), exposes explicit
- *       input/output ports (generic or filtered, including AE2), and maps outer-boundary multi-in -> multi-out recipes
- *       with zero manual timers via 4-tier adaptive harvesting.</li>
- *   <li>{@link Mode#PASSIVE}: Protects a 3D passive production line (100% locked internally), exposes read-only
- *       output ports (or AE2) and produced items/fluids so the planner harvests/waits instead of rebuilding upstream chains.</li>
+ *   <li>{@link Mode#SINGLE_MACHINE_PROXY}：绑定单台 GT/原版机器 + 显式输入/输出代理端口（1..N 个，或 AE2）。
+ *       自动继承该机器的全部原生配方，并在客户端运行 {@link VirtualMachineShadow} 数字孪生模拟器。</li>
+ *   <li>{@link Mode#BLACK_BOX}：保护一个 3D 多机器区域（内部 100% 锁定），暴露显式输入/输出端口
+ *       （通用或带过滤白名单，支持 AE2），并通过四级自适应收割实现零手动定时器的外边界多输入 -> 多输出配方映射。</li>
+ *   <li>{@link Mode#PASSIVE}：保护一个 3D 被动产线区域（内部 100% 锁定），暴露只读输出端口（或 AE2）及所产出的物品/流体，
+ *       使规划器直接收割/等待产物，而不再重复规划整条上游合成链。</li>
  * </ol>
  */
 public final class ProductionLine {
@@ -38,11 +36,11 @@ public final class ProductionLine {
         OUTPUT_PORT
     }
 
-    /** Explicit whitelisted I/O port bound to a {@link ProductionLine}. */
+    /** 绑定到 {@link ProductionLine} 的显式白名单 I/O 端口。 */
     public static final class PortBinding {
         public final BlockPos3 pos;
         public final PortRole role;
-        /** Empty set = generic/wildcard port (accepts any item/fluid); non-empty = filtered to canonical keys. */
+        /** 空集合表示通用/通配端口（接受任意物品/流体）；非空集合表示仅允许指定规范化键通过的过滤端口。 */
         public final Set<String> filterKeys;
         public final String label;
 
@@ -81,7 +79,7 @@ public final class ProductionLine {
             if (key == null) return false;
             if (filterKeys.isEmpty()) return true;
             if (filterKeys.contains(key.canonicalKey())) return true;
-            // Also allow registry-only match for wildcard meta filters (e.g. "minecraft:log:*")
+            // 同时允许针对通配损伤值过滤条件（例如 "minecraft:log:*"）仅按注册名匹配
             String wild = key.registryId + ":*";
             return filterKeys.contains(wild);
         }
@@ -92,7 +90,7 @@ public final class ProductionLine {
         }
     }
 
-    /** Multi-input -> multi-output outer-boundary recipe for a {@link Mode#BLACK_BOX} production line (zero manual timer!). */
+    /** {@link Mode#BLACK_BOX} 黑盒产线的多输入 -> 多输出外边界配方（零手动定时器！）。 */
     public static final class LineRecipe {
         public final String recipeId;
         public final List<RecipeStep.ItemAmount> inputs;
@@ -112,9 +110,9 @@ public final class ProductionLine {
     public final String id;
     public final String name;
     public final Mode mode;
-    /** Optional 3D locked region (for BLACK_BOX/PASSIVE locks all internal machines/pipes/chests; for PROXY locks machinePos). */
+    /** 可选的 3D 锁定保护区域（在 BLACK_BOX/PASSIVE 模式下锁定内部所有机器/管道/箱子；在 PROXY 模式下锁定 machinePos）。 */
     public final PassiveBlacklistStore.Region region;
-    /** Target machine coordinates (non-null strictly for {@link Mode#SINGLE_MACHINE_PROXY}). */
+    /** 目标机器坐标（仅在 {@link Mode#SINGLE_MACHINE_PROXY} 模式下非空）。 */
     public final BlockPos3 machinePos;
     public final List<PortBinding> inputPorts;
     public final List<PortBinding> outputPorts;
@@ -144,7 +142,7 @@ public final class ProductionLine {
         this.enabled = enabled;
     }
 
-    /** Factory for Mode 1: Single-Machine Explicit I/O Proxy (inherits machine's native recipes + VirtualMachineShadow). */
+    /** 模式 1 工厂方法：单机显式 I/O 代理（继承机器原生配方 + VirtualMachineShadow 数字孪生）。 */
     public static ProductionLine singleMachineProxy(String id, String name, BlockPos3 machinePos,
                                                     List<PortBinding> inputPorts, List<PortBinding> outputPorts,
                                                     PassiveBlacklistStore.Region optionalRegion) {
@@ -153,7 +151,7 @@ public final class ProductionLine {
                 inputPorts, outputPorts, Collections.emptyList(), Collections.emptyList(), true);
     }
 
-    /** Factory for Mode 2: Black-Box Multi-Port Production Line (3D region locked, multi-in -> multi-out, zero manual timer). */
+    /** 模式 2 工厂方法：黑盒多端口产线（3D 区域锁定、多输入 -> 多输出、零手动定时器）。 */
     public static ProductionLine blackBox(String id, String name, PassiveBlacklistStore.Region region,
                                           List<PortBinding> inputPorts, List<PortBinding> outputPorts,
                                           List<LineRecipe> recipes) {
@@ -161,21 +159,21 @@ public final class ProductionLine {
                 inputPorts, outputPorts, recipes, Collections.emptyList(), true);
     }
 
-    /** Factory for Mode 3: Passive Production Line (3D region locked, output-only whitelist, zero input ports). */
+    /** 模式 3 工厂方法：被动产线（3D 区域锁定、仅输出白名单、无输入端口）。 */
     public static ProductionLine passive(String id, String name, PassiveBlacklistStore.Region region,
                                          List<PortBinding> outputPorts, List<ItemKey> outputs) {
         return new ProductionLine(id, name, Mode.PASSIVE, region, null,
                 Collections.emptyList(), outputPorts, Collections.emptyList(), outputs, true);
     }
 
-    /** Canonical virtual station machineId used by ProductionPlanner for BLACK_BOX and PASSIVE lines. */
+    /** ProductionPlanner 为 BLACK_BOX 与 PASSIVE 产线使用的规范化虚拟站点 machineId。 */
     public String virtualStationMachineId() {
         if (mode == Mode.BLACK_BOX) return "gtnhrts:blackbox:" + id;
         if (mode == Mode.PASSIVE) return "gtnhrts:passive:" + id;
         return "gtnhrts:proxy:" + id;
     }
 
-    /** Representative anchor coordinate (used for pathfinding distance scoring and highlight display). */
+    /** 代表性锚点坐标（用于寻路距离评分与高亮渲染展示）。 */
     public BlockPos3 getAnchorPos() {
         if (machinePos != null) return machinePos;
         for (PortBinding p : inputPorts) {
@@ -213,43 +211,41 @@ public final class ProductionLine {
     }
 
     /**
-     * Iron Rule #1: Any machine strictly inside a BLACK_BOX or PASSIVE protected region is 100% locked
-     * from public borrowing. For SINGLE_MACHINE_PROXY, any OTHER machine inside its optional region is also locked
-     * (while {@code machinePos} itself remains usable strictly via its bound proxy ports).
+     * 铁律 #1：严格位于 BLACK_BOX 或 PASSIVE 保护区域内的任何机器 100% 锁定，禁止公共任务借用。
+     * 对于 SINGLE_MACHINE_PROXY，其可选保护区域内的任何其他机器同样被锁定（而 {@code machinePos} 本身仅允许通过绑定的代理端口使用）。
      */
     public boolean blocksPublicMachineAt(BlockPos3 pos) {
         if (!enabled || pos == null) return false;
         if (mode == Mode.SINGLE_MACHINE_PROXY) {
-            if (pos.equals(machinePos)) return false; // Usable via proxy routing!
+            if (pos.equals(machinePos)) return false; // 可通过代理路由正常使用！
             return region != null && region.contains(pos);
         }
         return isInsideProtectedRegion(pos);
     }
 
     /**
-     * Iron Rule #2: Public storage fetching may NEVER take from any INPUT_PORT (reserved exclusively for line feeds)
-     * nor from any non-port internal chest/drawer inside a protected region.
-     * OUTPUT_PORTs of PASSIVE lines remain readable; OUTPUT_PORTs of BLACK_BOX/PROXY lines stay isolated unless explicitly harvested.
+     * 铁律 #2：公共存储取物绝不允许从任何 INPUT_PORT（专供产线投料）或保护区域内的非端口内部箱子/抽屉中拿取物品。
+     * PASSIVE 产线的 OUTPUT_PORT 保持公开可读；BLACK_BOX/PROXY 产线的 OUTPUT_PORT 除非显式执行产线收割，否则保持隔离。
      */
     public boolean blocksPublicStorageFetchAt(BlockPos3 pos) {
         if (!enabled || pos == null || WorldStation.AE2_WIRELESS_POS.equals(pos)) return false;
         if (isInputPort(pos)) return true;
         if (isOutputPort(pos)) {
-            // PASSIVE output ports expose public read-only stock of their products; BLACK_BOX/PROXY output ports are harvested by line actions
+            // PASSIVE 输出端口对外公开暴露其产物的只读库存；BLACK_BOX/PROXY 输出端口仅由产线专属动作负责收割
             return mode != Mode.PASSIVE;
         }
         return isInsideProtectedRegion(pos);
     }
 
     /**
-     * Iron Rule #3: Public overflow deposit may NEVER dump junk into any protected region, INPUT_PORT, or OUTPUT_PORT!
+     * 铁律 #3：公共背包溢出清仓绝不允许将杂物倾倒进任何受保护区域、INPUT_PORT 或 OUTPUT_PORT！
      */
     public boolean blocksPublicDepositAt(BlockPos3 pos) {
         if (!enabled || pos == null || WorldStation.AE2_WIRELESS_POS.equals(pos)) return false;
         return isInsideProtectedRegion(pos) || isInputPort(pos) || isOutputPort(pos);
     }
 
-    /** Selects the best INPUT_PORT for {@code item}: prefers explicit filtered port first, then generic port. */
+    /** 为 {@code item} 选择最佳 INPUT_PORT：优先匹配显式过滤端口，其次回退到通用端口。 */
     public PortBinding findBestInputPortFor(ItemKey item) {
         if (item == null) return inputPorts.isEmpty() ? null : inputPorts.get(0);
         PortBinding genericFallback = null;
@@ -264,7 +260,7 @@ public final class ProductionLine {
         return genericFallback;
     }
 
-    /** Returns all OUTPUT_PORTs eligible to hold {@code item} (explicit filtered ports first, then generic ports). */
+    /** 返回所有可存放 {@code item} 的合格 OUTPUT_PORT（显式过滤端口排在前面，通用端口排在后面）。 */
     public List<PortBinding> findOutputPortsFor(ItemKey item) {
         List<PortBinding> dedicated = new ArrayList<>();
         List<PortBinding> generic = new ArrayList<>();

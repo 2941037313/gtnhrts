@@ -18,10 +18,10 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 
 /**
- * Pure-Java OpenAI-compatible {@code /chat/completions} client with multi-round Function Calling loop.
+ * 纯 Java 实现、兼容 OpenAI {@code /chat/completions} 接口且自带多轮 Function Calling 循环的客户端。
  *
- * <p>Works with OpenAI, DeepSeek, Gemini OpenAI-compat, Qwen/DashScope, GLM, OneAPI/NewAPI,
- * Ollama, LM Studio, vLLM, or any endpoint implementing standard OpenAI chat completions + tools.</p>
+ * <p>兼容 OpenAI、DeepSeek、Gemini OpenAI 兼容层、通义千问 Qwen/DashScope、GLM、OneAPI/NewAPI、
+ * Ollama、LM Studio、vLLM 等任意实现标准 OpenAI 对话补全与工具调用的接口端点。</p>
  */
 public final class OpenAiCompatClient {
 
@@ -30,7 +30,7 @@ public final class OpenAiCompatClient {
         String execute(String toolName, JsonObject arguments);
     }
 
-    /** Optional progress listener for UI status indicators &amp; live tool-call badges during a multi-round turn. */
+    /** 多轮对话期间用于驱动 UI 状态指示器与实时工具调用徽章的可选进度监听器。 */
     public interface TurnListener {
         default void onPhaseChanged(String phaseText) {}
         default void onToolExecuted(ExecutedTool executedTool) {}
@@ -78,7 +78,7 @@ public final class OpenAiCompatClient {
 
     private OpenAiCompatClient() {}
 
-    /** Normalizes base URLs such as {@code https://api.openai.com/v1} or {@code http://localhost:11434/v1}. */
+    /** 规范化基础 URL（例如 {@code https://api.openai.com/v1} 或 {@code http://localhost:11434/v1}）。 */
     public static String resolveCompletionsUrl(String baseUrl) {
         String u = (baseUrl == null || baseUrl.trim().isEmpty())
                 ? "https://api.openai.com/v1" : baseUrl.trim();
@@ -91,7 +91,7 @@ public final class OpenAiCompatClient {
         return u + "/chat/completions";
     }
 
-    /** Resolves API key from explicit config or {@code GTNHRTS_AI_API_KEY} / {@code OPENAI_API_KEY} env vars. */
+    /** 从显式配置或环境变量 {@code GTNHRTS_AI_API_KEY} / {@code OPENAI_API_KEY} 中解析 API Key。 */
     public static String resolveEffectiveApiKey(String configuredKey) {
         if (configuredKey != null && !configuredKey.trim().isEmpty()) {
             return configuredKey.trim();
@@ -111,7 +111,7 @@ public final class OpenAiCompatClient {
                 || lower.startsWith("http://[::1]");
     }
 
-    /** Sends a lightweight connectivity &amp; auth probe (without tools) for UI "Test Connection" buttons. */
+    /** 发送不带工具的轻量级连通性与鉴权探测请求，供 UI「测试连接」按钮使用。 */
     public static ConnectionTestResult testConnection(String baseUrl, String apiKey, String model) {
         String endpoint = resolveCompletionsUrl(baseUrl);
         String effKey = resolveEffectiveApiKey(apiKey);
@@ -143,7 +143,7 @@ public final class OpenAiCompatClient {
         }
     }
 
-    /** Executes a complete natural-language turn with automatic multi-round tool calling. */
+    /** 执行包含自动多轮工具调用的完整自然语言对话轮次。 */
     public static ChatOutcome runConversation(String baseUrl,
                                               String apiKey,
                                               String model,
@@ -157,7 +157,7 @@ public final class OpenAiCompatClient {
     }
 
     /**
-     * Executes a complete natural-language turn with optional cancellation flag and live UI progress listener.
+     * 执行完整的自然语言对话轮次，支持可选的取消标志与实时 UI 进度监听器。
      */
     public static ChatOutcome runConversation(String baseUrl,
                                               String apiKey,
@@ -228,7 +228,7 @@ public final class OpenAiCompatClient {
                 return new ChatOutcome(true, finalText, "", executed);
             }
 
-            // Append assistant message with tool_calls (preserving original OpenAI structure!)
+            // 追加带 tool_calls 的 assistant 消息（保留原始 OpenAI 消息结构！）
             JsonObject assistantMsg = parsed.rawAssistantMessage != null
                     ? parsed.rawAssistantMessage
                     : buildSyntheticAssistantToolMessage(parsed);
@@ -273,7 +273,7 @@ public final class OpenAiCompatClient {
         if (listener != null) {
             listener.onPhaseChanged(RtsI18n.zhEn("整理最终回复...", "Composing final reply..."));
         }
-        // Hit maxToolRounds — request one final text summary without tools
+        // 已达最大工具调用轮数 maxToolRounds —— 请求最后一次不带工具的纯文本总结
         JsonObject finalReq = AiToolSchema.buildChatCompletionsRequest(model, messages, false);
         HttpResult finalHttp = postJson(endpoint, effKey, finalReq.toString());
         if (finalHttp.ok) {

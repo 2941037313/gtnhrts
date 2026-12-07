@@ -22,14 +22,13 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Walks to a known storage chest or Storage Drawer, extracts needed items via legit
- * {@code windowClick} (chests) or Storage Drawers' official {@code BlockClickMessage} (drawers),
- * and updates {@link StationRegistry} cache cleanly.
+ * 走向已知的储物箱或储物抽屉（Storage Drawer），通过合法的 {@code windowClick}（箱子）
+ * 或 Storage Drawers 官方 {@code BlockClickMessage}（抽屉）提取所需物料，并干净地更新 {@link StationRegistry} 缓存。
  */
 public final class StorageFetchAction implements IExecutionStep {
     public static final int MAX_WITHDRAW_PACKETS_PER_VISIT = 256;
 
-    /** Pure-Java headless-testable withdraw packet budget policy. */
+    /** 可无头测试的纯 Java 取物发包预算计算策略。 */
     public static final class WithdrawCapPolicy {
         private WithdrawCapPolicy() {}
 
@@ -52,7 +51,9 @@ public final class StorageFetchAction implements IExecutionStep {
     private final BlockPos3 chestPos;
     private final Map<ItemKey, Integer> remainingToTake;
     private BlockPos3 nextTargetHint;
-    private final WalkAndOpenAction walkAction;
+    private WalkAndOpenAction walkAction;
+    private Container fetchWindow;
+    private int reopenAttempts;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private Phase phase = Phase.INIT;
     private int syncWaitTicks;
@@ -71,7 +72,8 @@ public final class StorageFetchAction implements IExecutionStep {
     private int ae2CooldownTicks;
     private int ae2LastInvCount = -1;
     private ItemKey ae2LastKey;
-    private int ae2StallCount;
+    private int ae2ConfirmTicks;
+    private static final int AE2_SYNC_TIMEOUT_TICKS = 40;
     private int ae2PacketsSent;
     private int totalFetchedCount;
     private String failureReason = "";
@@ -154,6 +156,7 @@ public final class StorageFetchAction implements IExecutionStep {
             case WIRELESS_OPEN: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (com.gtnhrts.compat.UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
+                    fetchWindow = open;
                     phase = Phase.FETCHING;
                     syncWaitTicks = 0;
                     ae2CooldownTicks = 2;
@@ -185,6 +188,7 @@ public final class StorageFetchAction implements IExecutionStep {
             case BACKPACK_OPEN: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open != null) {
+                    fetchWindow = open;
                     phase = Phase.FETCHING;
                     syncWaitTicks = 0;
                     return Status.RUNNING;
@@ -255,7 +259,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Measure real inventory delta from the previous click so remaining count stays exact!
+                // 测量上一次点击带来的真实背包增量，确保剩余待取数量始终精确无误！
                 if (drawerLastKey != null && drawerLastInvCount >= 0) {
                     int nowCount = countInPlayerMainInv(mc, drawerLastKey);
                     int gained = Math.max(0, nowCount - drawerLastInvCount);
@@ -271,13 +275,13 @@ public final class StorageFetchAction implements IExecutionStep {
                     } else {
                         drawerPendingSyncTicks++;
                         if (drawerPendingSyncTicks < 8) {
-                            // Wait up to 8 ticks for integrated/remote server S2FPacketSetSlot before re-clicking
+                            // 再次点击前最多等待 8 tick，以接收内置/远程服务端的 S2FPacketSetSlot 槽位同步包
                             return Status.RUNNING;
                         }
                         drawerPendingSyncTicks = 0;
                         drawerStallTicks++;
                         if (drawerStallTicks >= 4) {
-                            // Stop retrying this key if inventory is full or drawer is empty/locked
+                            // 若玩家背包已满，或抽屉已抽空/上锁，停止对该物品键的重试
                             remainingToTake.put(drawerLastKey, 0);
                             drawerStallTicks = 0;
                         }
@@ -291,7 +295,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.DONE;
                 }
 
-                // Find next needed ItemKey present in this Storage Drawer
+                // 查找当前储物抽屉中存在的下一个待提取 ItemKey
                 for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
                     int need = req.getValue();
                     if (need <= 0) continue;
@@ -315,8 +319,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         itemsNeeded = need;
                     }
 
-                    // For solid materials, take a full stack whenever >=16 needed and inventory has space;
-                    // for fluid cells, only take a full stack when a full stack of cells is genuinely needed.
+                    // 对于固体材料，只要需求量 >=16 且背包有空位就整组提取；
+                    // 对于流体单元，仅当确实需要整整一组流体单元时才按整组提取。
                     boolean takeFullStack = key.isFluid()
                             ? (itemsNeeded >= maxStack && freeSpace >= maxStack)
                             : (itemsNeeded >= maxStack || (itemsNeeded >= 16 && freeSpace >= maxStack));
@@ -336,7 +340,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                     drawerClicksDone++;
                     drawerPendingSyncTicks = 0;
-                    drawerCooldownTicks = 2; // Minimum 2 ticks for server inventory sync packet
+                    drawerCooldownTicks = 2; // 至少等待 2 tick 以接收服务端背包同步包
                     if (!loggedOpen || match.slotIndex != lastLoggedDrawerSlot) {
                         loggedOpen = true;
                         lastLoggedDrawerSlot = match.slotIndex;
@@ -346,7 +350,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // All needed items from this drawer satisfied!
+                // 当前抽屉中的所有待取物料均已拿齐！
                 StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                 return Status.DONE;
             }
@@ -358,6 +362,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
+                    fetchWindow = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
                     phase = Phase.FETCHING;
                 }
                 return Status.RUNNING;
@@ -365,7 +370,19 @@ public final class StorageFetchAction implements IExecutionStep {
 
             case FETCHING: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open == null) {
+                if (open == null || open != fetchWindow) {
+                    if (open == null && reopenAttempts < 2 && !clicker.hasQueuedOps()
+                            && mc.thePlayer.inventory.getItemStack() == null) {
+                        reopenAttempts++;
+                        clicker.clear();
+                        syncWaitTicks = 0;
+                        walkAction = new WalkAndOpenAction(chestPos,
+                                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.storage", "Storage"), nextTargetHint);
+                        phase = Phase.INIT;
+                        GtnhRtsMod.LOG.info("[StorageFetch] Reopening storage {} after window loss ({}/2)",
+                                chestPos, reopenAttempts);
+                        return Status.RUNNING;
+                    }
                     failureReason = "Storage GUI closed unexpectedly";
                     return Status.FAILED;
                 }
@@ -378,13 +395,13 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Special path for Applied Energistics 2 ME Terminals & Wireless Terminals (ContainerMEMonitorable) (#74/#75)
+                // 应用能源 2（AE2）ME 终端与无线终端（ContainerMEMonitorable）专用提取路径（#74/#75）
                 if (com.gtnhrts.compat.UnifiedStorageBridge.isAe2MonitorableContainer(open)) {
                     if (ae2CooldownTicks > 0) {
                         ae2CooldownTicks--;
                         return Status.RUNNING;
                     }
-                    // Measure REAL inventory delta after server processed the previous AE2 PacketInventoryAction!
+                    // 在服务端处理完上一个 AE2 PacketInventoryAction 后，测量玩家背包的真实物品增量！
                     if (ae2LastKey != null && ae2LastInvCount >= 0) {
                         int nowCount = countInPlayerMainInv(mc, ae2LastKey);
                         int gained = Math.max(0, nowCount - ae2LastInvCount);
@@ -392,21 +409,14 @@ public final class StorageFetchAction implements IExecutionStep {
                             int prevNeed = remainingToTake.getOrDefault(ae2LastKey, 0);
                             remainingToTake.put(ae2LastKey, Math.max(0, prevNeed - gained));
                             totalFetchedCount += ae2LastKey.isFluid() ? Math.max(1, (gained + 999) / 1000) : gained;
-                            ae2StallCount = 0;
+                            ae2ConfirmTicks = 0;
                             fetchedAnything = true;
                         } else {
-                            ae2StallCount++;
-                            if (ae2StallCount >= 4) {
-                                if (!fetchedAnything) {
-                                    failureReason = "Player inventory full or AE2 withdraw stalled while fetching " + ae2LastKey.displayName;
-                                    ae2LastKey = null;
-                                    ae2LastInvCount = -1;
-                                    phase = Phase.CLOSING;
-                                    return Status.RUNNING;
-                                }
-                                remainingToTake.put(ae2LastKey, 0);
-                                ae2StallCount = 0;
-                            }
+                            // 等待同一笔请求的背包同步，避免高延迟时重复取料。
+                            if (++ae2ConfirmTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
+                            failureReason = "AE2 取料后背包数量未增加：" + ae2LastKey.displayName;
+                            phase = Phase.CLOSING;
+                            return Status.RUNNING;
                         }
                         ae2LastKey = null;
                         ae2LastInvCount = -1;
@@ -429,7 +439,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         }
                         int itemsNeeded = key.isFluid() ? Math.max(1, (need + 999) / 1000) : need;
                         int before = countInPlayerMainInv(mc, key);
-                        // SHIFT_CLICK pulls up to 1 stack directly to inventory; PICKUP_SINGLE pulls 1 item to cursor (then ensureCursorEmpty stores it!)
+                        // SHIFT_CLICK 直接拉取最多 1 组进背包；PICKUP_SINGLE 拿取 1 个到鼠标光标（随后由 ensureCursorEmpty 落袋！）
                         boolean fullStack = itemsNeeded >= 16;
                         if (com.gtnhrts.compat.UnifiedStorageBridge.tryWithdrawFromOpenAe2Terminal(mc, open, key, fullStack)) {
                             if (!loggedOpen) {
@@ -438,11 +448,21 @@ public final class StorageFetchAction implements IExecutionStep {
                                         chestPos, itemsNeeded, key.displayName, fullStack);
                             }
                             ae2LastKey = key;
+                            syncWaitTicks = 0;
+                            ae2ConfirmTicks = 0;
                             ae2LastInvCount = before;
                             ae2PacketsSent++;
                             ae2CooldownTicks = 2;
                             return Status.RUNNING;
                         }
+                    }
+                    for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
+                        if (req.getValue() <= 0) continue;
+                        // ME 列表可能分多包到达；等到同步窗口结束再报告缺少的实物。
+                        if (++syncWaitTicks < AE2_SYNC_TIMEOUT_TICKS) return Status.RUNNING;
+                        failureReason = (req.getKey().isFluid() ? "AE2 中没有可提取的已装液容器：" : "AE2 无法提取：")
+                                + req.getKey().displayName;
+                        break;
                     }
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
@@ -456,13 +476,13 @@ public final class StorageFetchAction implements IExecutionStep {
                 for (Slot s : slots.storageSlots) {
                     if (s.getHasStack()) nonEmptyStorage++;
                 }
-                // Wait for S30PacketWindowItems before concluding a chest is empty and clobbering cache
+                // 必须等待 S30PacketWindowItems 到达后再判定箱子是否为空，防止提前误清空缓存
                 if (nonEmptyStorage == 0 && !fetchedAnything && syncWaitTicks < 20) {
                     syncWaitTicks++;
                     return Status.RUNNING;
                 }
 
-                // Refresh cache with live container contents
+                // 用实时容器内容刷新本地仓储缓存
                 StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                 if (!loggedOpen) {
                     loggedOpen = true;
@@ -471,13 +491,13 @@ public final class StorageFetchAction implements IExecutionStep {
                             slots.playerSlots.size(), remainingToTake);
                 }
 
-                // Find next still-needed item present in this storage
+                // 查找当前存储容器中存在的下一个仍需提取的物料
                 boolean queuedAny = false;
                 for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
                     int need = req.getValue();
                     if (need <= 0) continue;
                     ItemKey key = req.getKey();
-                    // Pick best-matching chest slot: for partial fluid requests (e.g. 144L / 432L), prefer exact/smallest fitting cell!
+                    // 挑选最匹配的箱子槽位：对于零碎流体需求（如 144L / 432L），优先选用容量精确匹配或最小够用的半满单元！
                     Slot chosenSlot = null;
                     int bestSmallFluidMb = Integer.MAX_VALUE;
                     for (Slot s : slots.storageSlots) {
@@ -557,7 +577,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
             case CLOSING: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open != null) {
+                if (open != null && open == fetchWindow) {
                     if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                         clicker.tick(mc);
                         return Status.RUNNING;
@@ -602,7 +622,7 @@ public final class StorageFetchAction implements IExecutionStep {
 
     private boolean isWithinDrawerReach(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return false;
-        // Mirrors TileEntityDrawers.onBlockClicked reach check: player.getDistanceSq(x+0.5, y-1, z+0.5) <= (reach+1)^2 (~30.25)
+        // 严格镜像 TileEntityDrawers.onBlockClicked 的触及距离校验：player.getDistanceSq(x+0.5, y-1, z+0.5) <= (reach+1)^2（约 30.25）
         double dx = mc.thePlayer.posX - (chestPos.x + 0.5D);
         double dy = mc.thePlayer.posY - (chestPos.y - 1.0D);
         double dz = mc.thePlayer.posZ - (chestPos.z + 0.5D);
@@ -614,8 +634,8 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     /**
-     * Pure-Java stand-goal bias for {@code DRAWER_WALK}: shifts the front stand tile up to 1 block laterally/outward
-     * toward {@code nextTargetHint} while staying strictly inside {@code TileEntityDrawers.onBlockClicked} reach.
+     * 面向 {@code DRAWER_WALK} 的纯 Java 落脚点偏移策略：在严格保持处于 {@code TileEntityDrawers.onBlockClicked}
+     * 合法触及半径内的前提下，将抽屉正前方的落脚格向 {@code nextTargetHint} 侧向/外侧微调最多 1 格。
      */
     public static BlockPos3 biasDrawerStandGoal(BlockPos3 frontStandPos,
                                                 BlockPos3 drawerPos,
@@ -652,7 +672,7 @@ public final class StorageFetchAction implements IExecutionStep {
         int offZ = fd.offsetY == 0 ? fd.offsetZ : 0;
         int fx = chestPos.x + offX;
         int fz = chestPos.z + offZ;
-        // Drop Y down to floor level so 3-4 block tall drawer walls always produce a walkable stand goal in front of the wall!
+        // 将 Y 坐标降至地面高度，确保 3-4 格高的抽屉墙始终能在墙前生成可步行的合法落脚点！
         int fy = chestPos.y;
         if (mc != null && mc.theWorld != null) {
             int minDrop = Math.max(1, chestPos.y - 4);
@@ -681,8 +701,7 @@ public final class StorageFetchAction implements IExecutionStep {
             if (!ItemKeyAdapter.stackMatches(st, key)) continue;
             if (key.isFluid()) {
                 net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
-                int perCell = (fs != null && fs.amount > 0) ? fs.amount : 1000;
-                total += perCell * st.stackSize;
+                if (fs != null) total += fs.amount * st.stackSize;
             } else {
                 total += st.stackSize;
             }

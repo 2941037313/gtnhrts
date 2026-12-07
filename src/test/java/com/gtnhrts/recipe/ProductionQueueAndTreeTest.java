@@ -1,7 +1,7 @@
 package com.gtnhrts.recipe;
 
 import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.gui.RtsTreeLayout;
+import com.gtnhrts.ui.planner.RtsTreeLayout;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
@@ -16,8 +16,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Verifies ProductionQueue mutations, NEI pinned-recipe overrides, hierarchical RecipeTreeNode generation
- * (both success and diagnostic failure trees), and non-overlapping RtsTreeLayout geometry.
+ * 验证生产队列增删改状态流转、NEI 置顶配方覆盖机制、层级化配方树节点生成
+ * （涵盖成功规划树与缺料诊断树），以及无重叠的树形几何排版布局 {@code RtsTreeLayout}。
  */
 class ProductionQueueAndTreeTest {
     private static final ItemKey BRONZE_INGOT = ItemKey.of("gregtech:ingot_bronze", 0, "Bronze Ingot");
@@ -70,7 +70,7 @@ class ProductionQueueAndTreeTest {
                 WorldStation.craftingStation(new BlockPos3(4, 64, 0), "Crafting Station")
         );
 
-        // Default: prefers Steam Forge Hammer
+        // 默认策略：优先选用产率更高的蒸汽锻造锤
         queue.replanAll(stock, stations, plateRecipes());
         ProductionPlan defaultPlan = queue.getSelectedEntry().getLastPlan();
         assertTrue(defaultPlan.success);
@@ -78,7 +78,7 @@ class ProductionQueueAndTreeTest {
         assertNotNull(defaultPlan.rootTree);
         assertEquals(1, defaultPlan.rootTree.children.size());
 
-        // User pins Crafting Table directly from NEI recipe screen -> planner respects pin!
+        // 玩家在 NEI 配方界面手动置顶了工作台配方 -> 规划器严格尊重玩家置顶偏好！
         queue.pinRecipe(BRONZE_PLATE, "vanilla:crafting_table");
         queue.replanAll(stock, stations, plateRecipes());
         ProductionPlan pinnedPlan = queue.getSelectedEntry().getLastPlan();
@@ -87,7 +87,7 @@ class ProductionQueueAndTreeTest {
         assertEquals(4, pinnedPlan.stages.get(0).batches);
         assertEquals(2, pinnedPlan.rootTree.children.size(), "Crafting recipe tree has ingot + hammer children");
 
-        // Verify RtsTreeLayout lays out parent + 2 children without horizontal overlap
+        // 验证 RtsTreeLayout 对父节点与 2 个子节点的横向排版互不重叠
         RtsTreeLayout.TreeVolume vol = RtsTreeLayout.layout(pinnedPlan.rootTree);
         assertEquals(3, vol.nodes.size());
         RtsTreeLayout.PositionedNode leftChild = vol.nodes.get(1);

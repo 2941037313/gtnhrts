@@ -1,10 +1,10 @@
 window.GTNH_UI = window.GTNH_UI || {};
 
 /**
- * GTNH-RTS Commander — Dual Architecture Controller (MuoniumPlayer v2.7.1-gtnh.3 + iOSMusic)
- * - 1:1 MuoniumPlayer v2.7.1 Dynamic Island (Left circular icon plate, 5 official styles,
- *   336x148 MusicCardLayout expanded card, seamless 2-way standalone <-> 3-way Muonium Mixin carousel)
- * - Complete UI coverage for ALL 13 RtsUiApi subsystems + Blueprint Library + GTNH Planner + 8-Tool 3D Workspace
+ * GTNH-RTS Commander — 双架构前端控制器（MuoniumPlayer v2.7.1-gtnh.3 + iOSMusic）
+ * - 1:1 复刻 MuoniumPlayer v2.7.1 灵动岛（左侧圆形图标底盘、5 款官方样式、
+ *   336x148 MusicCardLayout 展开卡片，以及独立二态 <-> Muonium Mixin 三态无缝轮播切换）
+ * - 完整覆盖全部 13 个 RtsUiApi 子系统 + 蓝图库 + GTNH Planner + 8 工具 3D 空间建造工作台
  */
 (function () {
   const API = window.RtsUiApi;
@@ -61,25 +61,25 @@ window.GTNH_UI = window.GTNH_UI || {};
   };
 
   const state = {
-    route: "home",               // home | ai | crafting | blueprints | storage | lines | special | oresim | tinkers | world
+    route: "home",               // 当前路由：home | ai | crafting | blueprints | storage | lines | special | oresim | tinkers | world
     history: ["home"],
     histIdx: 0,
     themeId: "mp-liquid-glass",
-    // MuoniumPlayer v2.7.1-gtnh.3 Seamless Dynamic Island
-    muoniumModInstalled: true,   // true = optional Mixin 3-way carousel; false = standalone identical 2-way island
+    // MuoniumPlayer v2.7.1-gtnh.3 无缝灵动岛状态
+    muoniumModInstalled: true,   // true = 可选 Mixin 三态轮播；false = 独立同款二态灵动岛
     backendProfile: "sdl_gpu",
-    islandStyle: "LIQUID_GLASS", // LIQUID_GLASS | PILL | COMPACT | BOUNCE | MUSIC_CAPSULE
+    islandStyle: "LIQUID_GLASS", // 灵动岛样式：LIQUID_GLASS | PILL | COMPACT | BOUNCE | MUSIC_CAPSULE
     islandExpanded: false,
-    islandCardView: "MUSIC",     // "MUSIC" | "RTS" inside exact 336x148 MusicCardLayout expanded card!
+    islandCardView: "MUSIC",     // 336x148 MusicCardLayout 展开卡片视图："MUSIC" | "RTS"
     islandRotate: true,
-    islandLockedPage: null,      // null (auto rotate) | "STATUS" | "NOW_PLAYING" | "RTS_QUEUE"
+    islandLockedPage: null,      // null（自动轮播）| "STATUS" | "NOW_PLAYING" | "RTS_QUEUE"
     islandActivePage: "STATUS",
     islandPageChangedAt: performance.now(),
     islandDurations: { STATUS: 4.5, NOW_PLAYING: 5.5, RTS_QUEUE: 5.0 },
     islandShowFps: true,
     islandShowPing: true,
     islandShowClock: true,
-    islandNotice: null,          // { title, value, tone, expiresAt }
+    islandNotice: null,          // 临时通知：{ title, value, tone, expiresAt }
     musicPlaying: true,
     musicIdx: 0,
     musicPosSec: 112,
@@ -96,28 +96,28 @@ window.GTNH_UI = window.GTNH_UI || {};
       "appliedenergistics2:tile.BlockController"
     ],
     searchQuery: "",
-    // Sub-tabs & interactive page state
-    aiSubTab: "config",          // config | tools | http
+    // 子标签页与交互页面状态
+    aiSubTab: "config",          // AI 子页：config | tools | http
     aiSelectedTool: "plan_craft",
     aiToolArgs: '{"query":"纳米处理器","count":16}',
     aiToolResult: "",
-    craftSubTab: "queue",        // queue | tree | search | pinned
+    craftSubTab: "queue",        // 合成子页：queue | tree | search | pinned
     craftExactInput: "gregtech:gt.metaitem.01@32703",
-    bpSubTab: "library",         // library | planner
+    bpSubTab: "library",         // 蓝图子页：library | planner
     bpSelectedId: "bp_ebf_hv",
     bpSearch: "",
-    storageSubTab: "filter",     // filter | stations | lists | diag
+    storageSubTab: "filter",     // 存储子页：filter | stations | lists | diag
     stationTypeFilter: "ALL",
     diagCoord: { x: 145, y: 65, z: -26 },
-    lineFilter: "ALL",           // ALL | BLACK_BOX | PASSIVE | SINGLE_MACHINE_IO
-    specialTab: "crops",         // crops | bees | tc4
+    lineFilter: "ALL",           // 产线过滤：ALL | BLACK_BOX | PASSIVE | SINGLE_MACHINE_IO
+    specialTab: "crops",         // 特色自动化子页：crops | bees | tc4
     cropZoneId: "farm_north",
     cropAutoStat: true,
     cropSearch: "",
     beeRadius: 32,
     beeSearch: "",
     beeCustomSpecies: "",
-    oreTab: "veins",             // veins | oil | esp
+    oreTab: "veins",             // 矿脉雷达子页：veins | oil | esp
     oreRadiusChunks: 24,
     oreOilQuery: "",
     ticToolId: "pickaxe",
@@ -125,39 +125,39 @@ window.GTNH_UI = window.GTNH_UI || {};
     ticMatSearch: "",
     ticCount: 1,
     ticParts: ["钴 (Cobalt)", "纸 (Paper)", "玛玉灵 (Manyullyn)", "钢 (Steel)"],
-    // Overlays
+    // 模态弹层状态
     queuePopoverOpen: false,
-    overlay: null,               // null | themes | palette | settings
-    settingsCat: "glass",        // glass | runtime | layout | compat
+    overlay: null,               // 当前弹层：null | themes | palette | settings
+    settingsCat: "glass",        // 设置分类：glass | runtime | layout | compat
     paletteSlot: "accent",
     customColors: {},
     scene: "mc_daylight",
-    // 3D Build & Safe Demolition workspace state
-    b3dTool: "single",           // single (auto-match!) | box | blueprint | culling | demolish | wrench | region | nav
+    // 3D 建造与安全拆除空间工作台状态
+    b3dTool: "single",           // 当前工具：single（智能匹配）| box | blueprint | culling | demolish | wrench | region | nav
     b3dHotbarIdx: 0,
-    b3dDrawer: null,             // null | browse | blueprint | planner | proj | demo
+    b3dDrawer: null,             // 右侧抽屉：null | browse | blueprint | planner | proj | demo
     b3dPlannerId: "pl_epoxy",
     b3dBrowseQuery: "",
-    b3dBoxFill: "solid",         // solid | hollow | walls | floor | stairs | cylinder
-    b3dBpCapture: false,         // true when picking 3D cuboid corners A->B to capture blueprint
+    b3dBoxFill: "solid",         // 区域形状：solid | hollow | walls | floor | stairs | cylinder
+    b3dBpCapture: false,         // 是否正在点选 3D 长方体角点 A->B 收集蓝图
     b3dBpCaptureName: "",
     b3dRegionLabel: "",
     b3dCuboid: { tool: null, a: null, b: null, screenA: null, screenB: null },
     b3dCullingEnabled: false,
-    b3dCullMode: "y_slice",      // y_slice | roof | shell | box
+    b3dCullMode: "y_slice",      // 遮蔽模式：y_slice | roof | shell | box
     b3dCullY: 68,
-    b3dDemoMode: "SINGLE",       // SINGLE | BOX | CONNECTED | INSTANT
+    b3dDemoMode: "SINGLE",       // 拆除模式：SINGLE | BOX | CONNECTED | INSTANT
     b3dDemoChainMax: 64,
-    b3dRegionKind: "whitelist",  // whitelist | blacklist | passive
+    b3dRegionKind: "whitelist",  // 名单区域类型：whitelist | blacklist | passive
     b3dWrenchSide: "NORTH",
     b3dStructClicks: 64,
-    b3dNavAction: "walk",        // walk | use
+    b3dNavAction: "walk",        // 导航交互：walk | use
     b3dUseTimes: 1,
     b3dCompassOpen: false,
     b3dPins: []
   };
 
-  // ======================== Helpers ========================
+  // ======================== 辅助工具函数 ========================
   const getTheme = id => THEMES.find(t => t.id === (id || state.themeId)) || THEMES[0];
   const getTier = id => TIERS.find(t => t.id === id) || TIERS[3];
   const tierBadge = id => {
@@ -234,7 +234,7 @@ window.GTNH_UI = window.GTNH_UI || {};
     }, { passive: true });
   }
 
-  // ======================== Theme, GlassLook Two-Tier Thinning & Layout ========================
+  // ======================== 主题切换、GlassLook 两档减薄与布局同步 ========================
   function resolvedPalette(theme) {
     return Object.assign({}, theme.pal, state.customColors[theme.id] || {});
   }
@@ -242,8 +242,8 @@ window.GTNH_UI = window.GTNH_UI || {};
   function syncGlassLookCssVars() {
     const cfg = GLASS.getConfig();
     const root = document.documentElement;
-    // Exact MuoniumPlayer v2.7.1-gtnh.3 GlassLook.java lines 448 & 459:
-    // rootFactor(0.12) = 4.9%, interiorFactor(0.12) = 0.07% (whisper-thin crystal glass!)
+    // 对应 MuoniumPlayer v2.7.1-gtnh.3 GlassLook.java 第 448 与 459 行：
+    // rootFactor(0.12) = 4.9%，interiorFactor(0.12) = 0.07%（蝉翼级清透水晶玻璃质感）
     const rootPct = Math.round(GLASS.mpRootFactor(cfg.mpTintStrength) * 100);
     const interiorPct = Math.max(0, Math.min(44, Math.round(GLASS.mpInteriorFactor(cfg.mpTintStrength) * 100 + 2)));
     const cardPct = Math.max(3, Math.min(50, Math.round(GLASS.mpInteriorFactor(cfg.mpTintStrength) * 100 + 4)));
@@ -295,7 +295,7 @@ window.GTNH_UI = window.GTNH_UI || {};
     if (lbl) lbl.textContent = theme.shortName;
   }
 
-  // ======================== Navigation ========================
+  // ======================== 路由导航管理 ========================
   function navigate(route, pushHistory) {
     state.route = route;
     if (pushHistory !== false && state.history[state.histIdx] !== route) {
@@ -330,7 +330,7 @@ window.GTNH_UI = window.GTNH_UI || {};
     }));
   }
 
-  // ======================== Main Stage Router (All 10 Full-Featured Console Pages) ========================
+  // ======================== 主内容区路由器（全部 10 个全功能控制台页面） ========================
   function renderStage() {
     const stage = document.getElementById("mp-stage");
     stage.innerHTML = "";
@@ -350,7 +350,7 @@ window.GTNH_UI = window.GTNH_UI || {};
     else if (state.route === "world") renderWorld(wrap);
   }
 
-  // --- Route 1: Global Overview & Unified 4-Channel Workflow ---
+  // --- 路由 1：基地总览与四通道工作流 ---
   function renderHome(wrap) {
     const gs = API.getGlobalStatus();
     const job = API.crafting().getActiveJob();
@@ -522,7 +522,7 @@ window.GTNH_UI = window.GTNH_UI || {};
     }));
   }
 
-  // --- Route 2: AI Assistant (Full AiUiApi: Chat, Presets, 26-Tool JSON Debugger, Local HTTP Port/Token) ---
+  // --- 路由 2：AI 指挥官（完整 AiUiApi：对话、厂商预设、26 项工具 JSON 调试器、本地 HTTP 端口与 Token） ---
   function renderAi(wrap) {
     const ai = API.ai();
     const cfg = ai.getConfig();
@@ -697,7 +697,7 @@ POST /api/v1/chat</pre>
     });
   }
 
-  // --- Route 3: Full Crafting, Stock, Queue, Exact Resolve, Recipe Tree & Pinned ---
+  // --- 路由 3：完整合成、库存、生产队列、精确物品解析、配方树与配方钉选 ---
   function renderCrafting(wrap) {
     const cr = API.crafting();
     const queue = cr.getQueueEntries();
@@ -844,7 +844,7 @@ POST /api/v1/chat</pre>
     }));
   }
 
-  // --- Route 4: Blueprint Library & GTNH Planner (BlueprintPanel + RtsPlannerLinePanel!) ---
+  // --- 路由 4：蓝图库与 GTNH Planner（BlueprintPanel + RtsPlannerLinePanel） ---
   function renderBlueprints(wrap) {
     const bpApi = API.blueprints();
     const plApi = API.planner();
@@ -989,7 +989,7 @@ POST /api/v1/chat</pre>
     wrap.querySelectorAll("[data-plqueue]").forEach(b => b.addEventListener("click", () => { toast(plApi.queueMissingMachines(b.dataset.plqueue)); syncGlobalBars(); }));
   }
 
-  // --- Route 5: Full Storage & Stations (3D Region Forms + Single-Coord Diagnostic + StationType Filter) ---
+  // --- 路由 5：完整存储与站点管理（3D 区域表单 + 单坐标权限诊断 + 站点类型筛选） ---
   function renderStorage(wrap) {
     const st = API.storage();
     const cfg = st.getConfig();
@@ -1173,7 +1173,7 @@ POST /api/v1/chat</pre>
     });
   }
 
-  // --- Route 6: Production Lines (Full Create/Edit Form + Filter) ---
+  // --- 路由 6：产线管理（完整新建/编辑表单 + 模式筛选） ---
   function renderLines(wrap) {
     const api = API.lines();
     const list = api.getAllLines().filter(l => state.lineFilter === "ALL" || l.mode === state.lineFilter);
@@ -1238,7 +1238,7 @@ POST /api/v1/chat</pre>
     });
   }
 
-  // --- Route 7: Special Automation — Full CropsNH (Target Species Picker + Custom ID + Zone + Gr≤23), Bees (Target Species + Search), TC4 ---
+  // --- 路由 7：特色自动化 —— CropsNH（目标品种选择 + 自定义 ID + 农田区 + Gr≤23）、养蜂育种与神秘时代 4 ---
   function renderSpecial(wrap) {
     const crops = API.crops(), bees = API.bees(), tc4 = API.tc4();
     const cs = crops.getStatus(), bs = bees.getStatus(), ts = tc4.getStatus();
@@ -1502,7 +1502,7 @@ POST /api/v1/chat</pre>
     if (tcBtn) tcBtn.addEventListener("click", () => { toast(tc4.solveOpenResearchTable()); renderStage(); });
   }
 
-  // --- Route 8: OreSim (Veins + Radius + Oil Search + ESP Style & ShowAll) ---
+  // --- 路由 8：OreSim 矿脉与油田雷达（矿脉预测 + 半径调节 + 油田搜索 + ESP 透视风格） ---
   function renderOreSim(wrap) {
     const ore = API.oresim();
     const st = ore.getStatus();
@@ -1624,7 +1624,7 @@ POST /api/v1/chat</pre>
     if (rng) rng.addEventListener("change", () => { toast(ore.setEspRangeBlocks(Number(rng.value))); renderStage(); });
   }
 
-  // --- Route 9: Full Tinkers' Construct (All 4 Slots Independently Selectable + Search + Quantity!) ---
+  // --- 路由 9：完整匠魂定制工坊（4 个部件槽独立选材 + 材质搜索 + 数量调节） ---
   function renderTinkers(wrap) {
     const tic = API.tinkers();
     const tools = tic.getAvailableTools();
@@ -1709,7 +1709,7 @@ POST /api/v1/chat</pre>
     wrap.querySelector("#tic-now").addEventListener("click", () => toast(tic.craftCustomToolNow(tool.name, head.name, state.ticCount)));
   }
 
-  // --- Route 10: World Navigation, Wrench, UseItem, Manual StructureLib & Instant 1x1 Demolition ---
+  // --- 路由 10：世界导航、格雷扳手、物品右键交互、指定坐标 StructureLib 全息建造与立即 1x1 安全拆除 ---
   function renderWorld(wrap) {
     const w = API.world();
     const feet = w.getPlayerFeet();
@@ -1782,7 +1782,7 @@ POST /api/v1/chat</pre>
     wrap.querySelector("#sl-run-look").addEventListener("click", () => toast(API.projection().startStructureLibAutoBuildLookedBlock(state.b3dStructClicks)));
   }
 
-  // ======================== Bottom ControlsBar + iOSMusic Right Rail ========================
+  // ======================== 底部传输控制栏 + 待产队列弹层同步 ========================
   function syncGlobalBars() {
     const cr = API.crafting();
     const job = cr.getActiveJob();
@@ -1850,7 +1850,7 @@ POST /api/v1/chat</pre>
   }
 
   // ===========================================================================
-  // Verbatim MuoniumPlayer v2.7.1-gtnh.3 Dynamic Island (DownloadDynamicIsland + MusicCardLayout)
+  // 原版复刻 MuoniumPlayer v2.7.1-gtnh.3 灵动岛（DownloadDynamicIsland + MusicCardLayout）
   // ===========================================================================
   const islandScaleSpring = new GLASS.BounceSpring(1.0);
   let islandSpringRaf = 0;
@@ -2007,13 +2007,13 @@ POST /api/v1/chat</pre>
     ` : "";
 
     if (!state.islandExpanded) {
-      // --- COLLAPSED ISLAND: 1:1 VERBATIM MUONIUMPLAYER 5 STYLES ---
+      // --- 收起态灵动岛：1:1 原版复刻 MuoniumPlayer 5 款样式 ---
       let html = "";
       const showHueRim = style === "LIQUID_GLASS";
       const showMarquee = style === "LIQUID_GLASS" && (API.ai().isBusy() || !!notice);
 
       if (style === "BOUNCE") {
-        // Exact BounceIslandMath.java: brand + dash-separated chips or semantic notice!
+        // 对应 BounceIslandMath.java：品牌名 + 破折号分隔状态标签或语义化通知
         const brand = state.muoniumModInstalled ? "Muonium" : "GTNH-RTS";
         if (notice) {
           html = `
@@ -2056,7 +2056,7 @@ POST /api/v1/chat</pre>
           `;
         }
       } else if (style === "MUSIC_CAPSULE") {
-        // Exact MusicCapsuleCard.ROW_HEIGHT = 26px: 18x18 rounded cover + single line + 6-bar spectrum!
+        // 对应 MusicCapsuleCard.ROW_HEIGHT = 26px：18x18 圆角封面 + 单行文案 + 6 柱实时频谱
         const isMusic = !notice && activePage === "NOW_PLAYING" && state.muoniumModInstalled;
         const cA = isMusic ? tr.colorA : (job ? job.color : "#64A8FF");
         const cB = isMusic ? tr.colorB : "#1E3A8A";
@@ -2069,7 +2069,7 @@ POST /api/v1/chat</pre>
           ${worldBtnsHtml}
         `;
       } else {
-        // Exact LIQUID_GLASS (38px) / PILL (34px) / COMPACT (30px): Left circular icon plate + CONTENT_GAP(11px) + centered content!
+        // 对应 LIQUID_GLASS (38px) / PILL (34px) / COMPACT (30px)：左侧圆形图标底盘 + 11px 间距 + 居中内容区
         let plateHtml = "";
         let contentHtml = "";
         let showMicroBar = false;
@@ -2085,7 +2085,7 @@ POST /api/v1/chat</pre>
             </div>
           `;
         } else if (activePage === "STATUS") {
-          // Exact DownloadDynamicIsland.renderAmbientIcon: shows circular album art in left plate when playing (or GT badge standalone)
+          // 对应 DownloadDynamicIsland.renderAmbientIcon：播放时在左侧底盘显示圆形专辑封面（独立模式下显示 GT 徽标）
           plateHtml = state.muoniumModInstalled
             ? `<div class="island-plate has-art"><div class="island-plate-art" style="background:linear-gradient(145deg,${tr.colorA},${tr.colorB});">${tr.abbr}</div></div>`
             : `<div class="island-plate">GT</div>`;
@@ -2099,7 +2099,7 @@ POST /api/v1/chat</pre>
             </div>
           `;
         } else {
-          // Page: RTS_QUEUE — Left plate holds verbatim renderLiquidGlassSpinner when running!
+          // 页面：RTS_QUEUE —— 队列运行中时左侧底盘渲染原版 renderLiquidGlassSpinner 液态玻璃加载环
           showMicroBar = running && !!job && !state.worldMode;
           plateHtml = running
             ? `<div class="island-plate"><div class="mp-glass-spinner" style="width:15px;height:15px;"></div></div>`
@@ -2124,7 +2124,7 @@ POST /api/v1/chat</pre>
       if (nBtn) nBtn.addEventListener("click", e => { e.stopPropagation(); toggleNei(); });
       if (dBtn) dBtn.addEventListener("click", e => { e.stopPropagation(); toggleWorldMode(false); });
     } else {
-      // --- EXPANDED ISLAND: EXACT MusicCardLayout.java (344 x 152px, r=28px, 48px cover, 5-key transport!) ---
+      // --- 展开态灵动岛：严格对应 MusicCardLayout.java（344 x 152px，圆角 28px，48px 封面，五键传输控制） ---
       const isMusicView = state.muoniumModInstalled && state.islandCardView === "MUSIC";
       const trPct = Math.round((state.musicPosSec / Math.max(1, tr.durationSec)) * 100);
       const jobPct = job ? job.progress : 0;
@@ -2269,7 +2269,7 @@ POST /api/v1/chat</pre>
     }, 500);
   }
 
-  // ======================== 3D Building & Safe 1x1 Demolition Spatial Workspace ========================
+  // ======================== 3D 建造与安全 1x1 拆除空间工作台 ========================
   function toggleWorldMode(next) {
     state.worldMode = next != null ? next : !state.worldMode;
     document.body.classList.toggle("world-mode", state.worldMode);
@@ -2296,7 +2296,7 @@ POST /api/v1/chat</pre>
     toast(state.showNei ? "已开启 GTNH 2.9.0 NEI 两侧与底部 26px 留空保护区" : "已隐藏 NEI 侧栏");
   }
 
-  // ======================== Unified Original rtsbuilding 3D Cuboid (Point A -> B + 6-Axis Handles) ========================
+  // ======================== 统一原版 rtsbuilding 3D 长方体选区（角点 A -> B + 六面轴柄） ========================
   function isCuboidModeActive() {
     if (state.b3dTool === "region") return true;
     if (state.b3dTool === "blueprint" && state.b3dBpCapture) return true;
@@ -2371,7 +2371,7 @@ POST /api/v1/chat</pre>
         if (edge === "min") nl = Math.max(96, Math.min(nr - 80, nl + stepPx));
         else nr = Math.min(window.innerWidth - 140, Math.max(nl + 80, nr + stepPx));
       } else if (axis === "y") {
-        // +Y expands upward (smaller top), -Y expands downward (larger bottom)
+        // +Y 向上扩展（屏幕 top 变小），-Y 向下扩展（屏幕 bottom 变大）
         if (edge === "max") nt = Math.max(92, Math.min(nb - 58, nt - stepPx));
         else nb = Math.min(window.innerHeight - 175, Math.max(nt + 58, nb - stepPx));
       }
@@ -2509,7 +2509,7 @@ POST /api/v1/chat</pre>
     pill.classList.remove("multiline");
 
     if (state.b3dTool === "single") {
-      // Auto-Match Projection Pill: Multiblock -> StructureLib Hologram | Single Block -> Virtual Ghost!
+      // 智能匹配投影参数胶囊：多方块控制器 -> StructureLib 全息建造 | 单方块 -> 虚拟幽灵投影
       pill.classList.add("visible");
       if (isMb) {
         pill.innerHTML = `
@@ -2535,7 +2535,7 @@ POST /api/v1/chat</pre>
       `;
       pill.querySelectorAll("[data-bfill]").forEach(b => b.addEventListener("click", () => { state.b3dBoxFill = b.dataset.bfill; renderB3dContextPill(); }));
     } else if (state.b3dTool === "culling") {
-      // Occlusion Culling Capsule (Replaces manual StructureLib slot!)
+      // 隐藏遮蔽与透视切片参数胶囊（替代旧版手动 StructureLib 独立工具位）
       const m = getCuboidMetrics();
       pill.classList.add("visible", "multiline");
       pill.innerHTML = `
@@ -2953,7 +2953,7 @@ POST /api/v1/chat</pre>
         const dy = Math.round(Math.max(22, Math.min(64, 12 + m.d * 3.5)));
         const totW = fw + dx;
         const totH = fh + dy;
-        // 8 vertices of a real 3D rectangular prism (长方体)
+        // 真实 3D 长方体线框的 8 个投影顶点
         const F0 = [0, dy], F1 = [fw, dy], F2 = [fw, fh + dy], F3 = [0, fh + dy];
         const B0 = [dx, 0], B1 = [fw + dx, 0], B2 = [fw + dx, fh], B3 = [dx, fh];
         const pts = list => list.map(p => `${p[0]},${p[1]}`).join(" ");
@@ -3030,7 +3030,7 @@ POST /api/v1/chat</pre>
     }));
   }
 
-  // ======================== Overlays: Theme Picker / 10-Color HSB Palette / Full Settings & Compat ========================
+  // ======================== 模态弹层：主题选择器 / 10 色 HSB 调色板 / 全局设置与兼容诊断 ========================
   function openOverlay(type) {
     state.overlay = type;
     const mask = document.getElementById("mp-overlay-mask");
@@ -3321,7 +3321,7 @@ POST /api/v1/chat</pre>
     document.getElementById("mp-overlay-mask").classList.remove("open");
   }
 
-  // ======================== Interactive NEI Search & Bookmarks ========================
+  // ======================== 交互式 NEI 搜索与书签面板 ========================
   function renderNeiMock() {
     const allItems = API.crafting().searchItems("", 64);
     const items = API.crafting().searchItems(state.neiQuery, 48);
@@ -3400,7 +3400,7 @@ POST /api/v1/chat</pre>
     renderNeiMock();
   }
 
-  // ======================== Bootstrap ========================
+  // ======================== 页面初始化与事件绑定 ========================
   function init() {
     GLASS.init(document.getElementById("glass-canvas"));
     window.GTNH_UI.WorldBackdrop.init(document.getElementById("world-canvas"));
@@ -3435,7 +3435,7 @@ POST /api/v1/chat</pre>
     document.getElementById("header-theme-btn").addEventListener("contextmenu", e => { e.preventDefault(); openOverlay("palette"); });
     document.getElementById("header-settings-btn").addEventListener("click", () => openOverlay("settings"));
 
-    // Bottom ControlsBar
+    // 底部传输控制栏事件
     document.getElementById("bar-cover").addEventListener("click", () => { state.craftSubTab = "tree"; navigate("crafting"); });
     document.getElementById("bar-resume-btn").addEventListener("click", () => { toast(API.resumeInterruptedJob()); syncGlobalBars(); });
     document.getElementById("bar-play-btn").addEventListener("click", () => {
@@ -3463,7 +3463,7 @@ POST /api/v1/chat</pre>
       }
     });
 
-    // Dynamic Island (left click opens exact 336x148 card; right click cycles carousel; outside click collapses!)
+    // 灵动岛交互（左键展开 336x148 卡片；右键手动轮换页面；点击外部自动收起）
     const islandEl = document.getElementById("dynamic-island");
     islandEl.addEventListener("click", e => {
       e.stopPropagation();
@@ -3482,7 +3482,7 @@ POST /api/v1/chat</pre>
       }
     });
 
-    // 3D Workspace events
+    // 3D 建造空间工作台事件
     document.querySelectorAll("[data-btool]").forEach(b => b.addEventListener("click", () => {
       state.b3dTool = b.dataset.btool;
       if (state.b3dTool !== "blueprint") state.b3dBpCapture = false;
@@ -3517,14 +3517,14 @@ POST /api/v1/chat</pre>
     document.getElementById("b3d-rts-cam-btn").addEventListener("click", () => { toast(API.world().toggleRtsCamera()); renderB3dControls(); });
     document.getElementById("b3d-stop-btn").addEventListener("click", () => { toast(API.stopAll()); publishIslandNotice("一键急停", "全部建造与拆除已停止", "err", 2000); renderB3dControls(); syncGlobalBars(); });
 
-    // Click on open 3D viewport
+    // 点击 3D 视口空白画布交互
     document.getElementById("b3d-click-stage").addEventListener("click", e => {
       if (!state.worldMode) return;
       const gx = 135 + Math.round((e.clientX / window.innerWidth) * 24);
       const gz = -40 + Math.round((e.clientY / window.innerHeight) * 24);
       const pos = { x: gx, y: 65, z: gz };
 
-      // Unified Original rtsbuilding Cuboid Selection (Point A -> Point B + 6-Axis Handles)
+      // 统一原版 rtsbuilding 3D 长方体两点框选（角点 A -> 角点 B + 六面轴柄）
       if (isCuboidModeActive()) {
         const c = state.b3dCuboid;
         if (!c.a || (c.a && c.b)) {
@@ -3568,7 +3568,7 @@ POST /api/v1/chat</pre>
         toast(API.projection().addProjection(pos, it, API.projection().getStatus().placementFacing, `框选(${state.b3dBoxFill})`));
         state.b3dPins.push({ id: "pin" + Date.now(), kind: "proj", x: e.clientX, y: e.clientY, abbr: it.abbr, color: it.color, label: `${it.name.slice(0, 6)} @${gx},${gz}` });
       } else {
-        // Unified Auto-Match Projection: Multiblock -> StructureLib Hologram | Single Block -> Virtual Ghost!
+        // 统一智能匹配投影：多方块控制器 -> StructureLib 全息建造 | 单方块 -> 虚拟幽灵投影
         const it = B3D_HOTBAR[state.b3dHotbarIdx];
         if (isMultiblockItem(it)) {
           toast(API.projection().startStructureLibAutoBuild(pos, state.b3dStructClicks));
@@ -3583,7 +3583,7 @@ POST /api/v1/chat</pre>
       renderB3dAll(); renderIsland();
     });
 
-    // Global dismiss & keyboard shortcuts
+    // 全局点击外部关闭弹层与键盘快捷键
     document.getElementById("mp-overlay-mask").addEventListener("click", e => { if (e.target.id === "mp-overlay-mask") closeOverlay(); });
     document.addEventListener("click", e => {
       if (state.islandExpanded && !e.target.closest("#dynamic-island")) {
@@ -3624,7 +3624,7 @@ POST /api/v1/chat</pre>
       }
     });
 
-    // Initial render (default: 1:1 MuoniumPlayer v2.7.1 Liquid Glass + 3-column NEI preset!)
+    // 初始渲染（默认启用 1:1 MuoniumPlayer v2.7.1 液态玻璃主题 + 三栏 NEI 留空布局）
     document.getElementById("viewport-frame").classList.toggle("show-nei", state.showNei);
     document.body.classList.toggle("b3d-nei", state.showNei);
     document.getElementById("header-nei-btn").classList.toggle("active", state.showNei);

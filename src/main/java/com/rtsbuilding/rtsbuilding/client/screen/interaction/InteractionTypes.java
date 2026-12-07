@@ -6,24 +6,23 @@ import com.rtsbuilding.rtsbuilding.platform.math.Vec3d;
 import java.util.Objects;
 
 /**
- * Shared data records for RTS screen interaction flows that are still active.
+ * 当前仍在使用的 RTS 屏幕交互流程共享数据记录。
  *
- * <p>The old circular interaction wheel has been retired, but the screen still
- * needs a compact target record for normal block/entity interactions and a
- * placement replay kind for undo.
+ * <p>旧版环形交互轮盘虽已退役，但屏幕仍需紧凑的目标记录来承载常规方块/实体交互，
+ * 以及用于撤销的放置重放类型定义。
  */
 public final class InteractionTypes {
 
     private InteractionTypes() {}
 
     /**
-     * Target picked from the current RTS cursor ray.
+     * 从当前 RTS 光标射线拾取到的目标。
      *
-     * @param entityId    target entity id, or -1 when the target is a block
-     * @param hitLocation precise hit location
-     * @param blockHit    block hit result, null for entity targets
-     * @param rayOrigin   ray-cast origin
-     * @param rayDir      ray-cast direction
+     * @param entityId    目标实体 ID；目标为方块时为 -1
+     * @param hitLocation 精确命中坐标
+     * @param blockHit    方块命中结果；实体目标时为 {@code null}
+     * @param rayOrigin   射线投射起点
+     * @param rayDir      射线投射方向
      */
     public static final class InteractionTarget {
         private final int entityId;
@@ -75,7 +74,7 @@ public final class InteractionTypes {
         }
     }
 
-    /** Source kind for replaying or undoing shape placement batches. */
+    /** 用于重放或撤销形状放置批次的来源类型。 */
     public enum PlacementReplayKind {
         PIN_ITEM,
         TOOL_SLOT
