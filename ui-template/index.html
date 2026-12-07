@@ -7,20 +7,20 @@
   <link rel="stylesheet" href="styles/app.css" />
 </head>
 <body class="true-glass">
-  <!-- Live 3D GTNH World Backdrop + Verbatim WebGL2 Liquid Glass Compositor -->
+  <!-- 实时 3D GTNH 世界背景 + 原版复刻 WebGL2 液态玻璃合成器 -->
   <canvas id="world-canvas"></canvas>
   <canvas id="glass-canvas"></canvas>
 
-  <!-- ======================== Top-Center Dynamic Island HUD ======================== -->
+  <!-- ======================== 顶部居中灵动岛 HUD ======================== -->
   <div class="island-host">
     <div class="dynamic-island" id="dynamic-island" data-glass-surface="island" title="左键展开控制 · 右键切换轮播页"></div>
   </div>
 
-  <!-- ======================== 3D Building & Safe 1x1 Demolition Workspace ======================== -->
+  <!-- ======================== 3D 建造与安全 1x1 拆除空间工作台 ======================== -->
   <div class="b3d-layer" id="b3d-layer">
     <div class="b3d-click-stage" id="b3d-click-stage"></div>
 
-    <!-- Optional GTNH 2.9.0 NEI Sidebars & 26px Bottom Search Clearance (Verbatim MuoniumPlayer GlassLiquidSurface!) -->
+    <!-- 可选 GTNH 2.9.0 NEI 左右侧栏及底部 26px 搜索框留空区（原版复刻 MuoniumPlayer GlassLiquidSurface 透镜） -->
     <aside class="b3d-nei-pane left" data-glass-surface="mp-nei">
       <div class="nei-head"><span>NEI 左侧书签</span><span class="mono" id="b3d-nei-left-cnt">0</span></div>
       <div class="nei-grid" id="b3d-nei-left"></div>
@@ -37,7 +37,7 @@
       <button class="nei-search-clr" id="b3d-nei-search-clr" title="清空 NEI 搜索">✕</button>
     </div>
 
-    <!-- Left 54px Floating Glass Tool Rail (Auto-Match Projection + CAD Shapes + Occlusion Culling!) -->
+    <!-- 左侧 54px 悬浮玻璃工具条（智能匹配投影 + CAD 区域形状 + 遮蔽裁剪） -->
     <nav class="b3d-surface b3d-left-rail" id="b3d-left-rail" data-glass-surface="b3d" data-glass-fusion="14" data-fusion-items=":scope > .b3d-tool-btn" aria-label="3D 建造与安全拆除工具条">
       <button class="b3d-tool-btn active" data-btool="single" title="智能投影建造 · 自动识别：多方块控制器→StructureLib全息 / 单方块→虚拟幽灵投影">◫</button>
       <button class="b3d-tool-btn" data-btool="box" title="框选区域铺设 · 实心/空心/墙/地板/阶梯/圆柱">⊞</button>
@@ -52,7 +52,7 @@
       <button class="b3d-tool-btn" id="b3d-settings-btn" title="玻璃与模组运行设置">⚙</button>
     </nav>
 
-    <!-- Right Collapsible Floating Triggers (GlassEdgeBatch Fusion Group + Planner Production Line Drawer!) -->
+    <!-- 右侧可折叠悬浮触发胶囊（GlassEdgeBatch 水银融合组 + Planner 产线抽屉） -->
     <div class="b3d-right-triggers" data-glass-fusion="14" data-fusion-items=":scope > .b3d-trigger-pill">
       <button class="b3d-surface b3d-pill b3d-trigger-pill" id="b3d-trig-browse" data-glass-surface="pill">
         <span>⌕</span><span>选材与存储</span>
@@ -68,16 +68,16 @@
       </button>
     </div>
 
-    <!-- Occlusion Culling Active Status Banner -->
+    <!-- 遮蔽裁剪激活状态横幅 -->
     <div class="b3d-cull-banner mono" id="b3d-cull-banner"></div>
 
-    <!-- Right Collapsible Glass Drawer -->
+    <!-- 右侧可折叠玻璃抽屉 -->
     <aside class="b3d-surface b3d-right-drawer" id="b3d-right-drawer" data-glass-surface="b3d"></aside>
 
-    <!-- Contextual Parameter Capsule (Box / StructureLib / Safe Demolition / Wrench) -->
+    <!-- 上下文参数胶囊（区域铺设 / StructureLib / 安全拆除 / 扳手） -->
     <div class="b3d-surface b3d-pill b3d-context-pill" id="b3d-context-pill" data-glass-surface="pill"></div>
 
-    <!-- Radial 4-Way Facing Compass Popover -->
+    <!-- 四向朝向罗盘弹层 -->
     <div class="b3d-surface b3d-compass-pop" id="b3d-compass-pop" data-glass-surface="popover">
       <button class="b3d-compass-btn active" style="grid-area:n;" data-bface="NORTH">N</button>
       <button class="b3d-compass-btn" style="grid-area:w;" data-bface="WEST">W</button>
@@ -86,7 +86,7 @@
       <button class="b3d-compass-btn" style="grid-area:s;" data-bface="SOUTH">S</button>
     </div>
 
-    <!-- Bottom Center 6-Slot Hotbar + Build & Safety Controls Dock -->
+    <!-- 底部居中 6 槽快捷栏 + 建造与安全控制底栏 -->
     <div class="b3d-surface b3d-bottom-dock" data-glass-surface="b3d">
       <div class="b3d-hotbar" id="b3d-hotbar" data-glass-fusion="12" data-fusion-items=":scope > .b3d-slot"></div>
       <div class="b3d-dock-sep"></div>
@@ -103,19 +103,19 @@
     </div>
   </div>
 
-  <!-- ======================== Main Centered Viewport (MuoniumPlayer Unified Liquid Glass Window) ======================== -->
+  <!-- ======================== 主居中视口（MuoniumPlayer 统一液态玻璃主窗口） ======================== -->
   <div class="viewport-frame show-nei" id="viewport-frame">
-    <!-- Optional NEI Left Bookmarks Mock (Verbatim MuoniumPlayer GlassLiquidSurface!) -->
+    <!-- 可选 NEI 左侧书签模拟面板（原版复刻 MuoniumPlayer GlassLiquidSurface 透镜） -->
     <aside class="nei-mock-pane left" data-glass-surface="mp-nei">
       <div class="nei-head"><span>NEI 左侧书签</span><span class="mono" id="nei-left-cnt">0</span></div>
       <div class="nei-grid" id="nei-left-grid"></div>
       <div class="nei-foot">左键下单 · 右键移出书签</div>
     </aside>
 
-    <!-- Main App Shell: Unified MuoniumPlayer SPlayer Glass Window -->
+    <!-- 主应用外壳：统一 MuoniumPlayer SPlayer 玻璃窗口 -->
     <main class="app-shell" id="app-shell" data-glass-surface="mp-shell">
       <div class="app-upper">
-        <!-- Left Navigation Sidebar -->
+        <!-- 左侧导航侧边栏 -->
         <aside class="app-sidebar" id="app-sidebar">
           <div class="mp-brand">
             <div class="mp-brand-badge">GT</div>
@@ -145,7 +145,7 @@
           </div>
         </aside>
 
-        <!-- Main Content Column -->
+        <!-- 主内容栏 -->
         <div class="app-main-col" id="app-main-col">
           <header class="mp-header">
             <div class="mp-header-left">
@@ -171,7 +171,7 @@
         </div>
       </div>
 
-      <!-- Bottom Transport ControlsBar (MuoniumPlayer exact 80px bar, hidden when iOSMusic right rail owns controls) -->
+      <!-- 底部传输控制栏（对应 MuoniumPlayer 80px 底栏，当 iOSMusic 右侧栏接管控制时隐藏） -->
       <footer class="mp-controls-bar" id="mp-controls-bar">
         <div class="mp-bar-scrubber" id="bar-scrubber" title="点击演示进度">
           <div class="mp-bar-scrubber-fill" id="bar-scrubber-fill" style="width:64%"></div>
@@ -200,11 +200,11 @@
         </div>
       </footer>
 
-      <!-- QueuePopover anchored above bottom-right (uses SkijaEffects.dimmedLiquidBackdrop 0.46 veil!) -->
+      <!-- 锚定于右下上方的待产队列弹层 QueuePopover（采用 SkijaEffects.dimmedLiquidBackdrop 0.46 暗幕） -->
       <div class="mp-popover" id="mp-queue-popover" data-glass-surface="popover"></div>
     </main>
 
-    <!-- Optional NEI Right Item Grid Mock with Live Search (Verbatim MuoniumPlayer GlassLiquidSurface!) -->
+    <!-- 可选带实时搜索的 NEI 右侧物品网格模拟面板（原版复刻 MuoniumPlayer GlassLiquidSurface 透镜） -->
     <aside class="nei-mock-pane right" data-glass-surface="mp-nei">
       <div class="nei-head"><span>NEI 右侧物品栏</span><span class="mono" id="nei-right-cnt">24/24</span></div>
       <div class="nei-grid" id="nei-right-grid"></div>
@@ -216,7 +216,7 @@
     </aside>
   </div>
 
-  <!-- Modal Host: Theme Picker / 10-Color HSB Palette / Settings & Glass Tuner (dimmedLiquidBackdrop!) -->
+  <!-- 模态弹层容器：主题选择器 / 10 色 HSB 调色板 / 设置与玻璃微调面板（dimmedLiquidBackdrop 暗幕） -->
   <div class="mp-overlay-mask" id="mp-overlay-mask">
     <div class="mp-sheet" id="mp-overlay-sheet" data-glass-surface="sheet"></div>
   </div>

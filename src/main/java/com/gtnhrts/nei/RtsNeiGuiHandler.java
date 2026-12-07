@@ -21,9 +21,9 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.util.ResourceLocation;
 
 /**
- * Configures GTNH 2.9.0 NEI layout for both unified {@link BuilderScreen} (left NEI Bookmarks +
- * right NEI Item Search Grid + bottom Search Bar) and standalone {@link RtsCommanderGui},
- * and handles Drag &amp; Drop from NEI into the production queue or Ghost Projection selector.
+ * 为统一建造界面 {@link BuilderScreen}（左侧 NEI 书签 + 右侧 NEI 物品搜索网格 + 底部搜索框）
+ * 与独立界面 {@link RtsCommanderGui} 配置 GTNH 2.9.0 NEI 布局，
+ * 并处理从 NEI 拖拽物品到生产队列或虚影投影选择器的操作。
  */
 public final class RtsNeiGuiHandler extends INEIGuiAdapter {
     @Override
@@ -46,7 +46,7 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
             currentVisibility.showWidgets = show;
             currentVisibility.showItemSection = show;
             currentVisibility.showItemPanel = show;
-            // Enable NEI Left Bookmark Panel + Right Item Grid + Bottom Search Bar matching the approved preset!
+            // 按预设方案启用 NEI 左侧书签面板 + 右侧物品网格 + 底部搜索框！
             currentVisibility.showBookmarkPanel = show;
             currentVisibility.showSubsetDropdown = false;
             currentVisibility.showUtilityButtons = false;
@@ -65,7 +65,7 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
             if (mousex < bs.centerLeftX() || mousex >= bs.centerRightX()) {
                 return false;
             }
-            // Dropped into expanded Auto-Craft drawer (or non-block item): add to Production Queue
+            // 拖入展开的自动合成抽屉（或拖入非方块物品）：加入自动合成生产队列
             if (bs.getUnifiedDock().contains(mousex, mousey) && bs.getUnifiedDock().isAutoCraftTabActive()
                     || !(draggedStack.getItem() instanceof ItemBlock)) {
                 ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(draggedStack);
@@ -79,7 +79,7 @@ public final class RtsNeiGuiHandler extends INEIGuiAdapter {
                 draggedStack.stackSize = 0;
                 return true;
             }
-            // Dropped over 3D world or collapsed dock with a placeable block/machine: select for Ghost Projection!
+            // 将可放置方块/机器拖到 3D 世界区域或收起的底栏上：选中作为虚影投影待放置方块！
             selectForProjection(draggedStack);
             draggedStack.stackSize = 0;
             return true;

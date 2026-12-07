@@ -24,13 +24,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Pure client-side RTS Demolition Queue Manager (symmetric to {@link ProjectionManager}).
+ * 纯客户端 RTS 拆除队列管理器（与 {@link ProjectionManager} 对称）。
  *
- * <p>Manages real world blocks queued for legit Survival dismantling from the RTS Builder camera
- * (single-block click, Ultimine connected flood-fill, 3D area-mine box, and shape destroy).
- * Executes top-down (highest Y first, nearest horizontal distance) using {@link GtnhToolMatcher}
- * + {@link com.gtnhrts.execution.actions.MineBlockAction}'s surgical target-locked breaking so
- * ultra-fast tools NEVER break adjacent blocks!</p>
+ * <p>管理从 RTS 建造视角加入队列、等待合规生存模式拆除的真实世界方块
+ * （支持单格点选、连锁同种方块泛洪、3D 框选挖掘以及几何形状清除）。
+ * 按自顶向下顺序（最高 Y 优先、水平距离最近优先）配合 {@link GtnhToolMatcher}
+ * 与 {@link com.gtnhrts.execution.actions.MineBlockAction} 的精准锁定目标挖掘机制执行，
+ * 确保秒破高速工具绝不会误拆相邻方块！</p>
  */
 public final class DemolitionManager {
     private static final DemolitionManager INSTANCE = new DemolitionManager();
@@ -151,7 +151,7 @@ public final class DemolitionManager {
         }
     }
 
-    /** Pure headless-testable deduplication helper for demolition queues (zero Minecraft runtime dependencies). */
+    /** 纯无头可测试的拆除队列去重辅助方法（零 Minecraft 运行时依赖）。 */
     public static final class DedupPolicy {
         private DedupPolicy() {}
 
@@ -193,7 +193,7 @@ public final class DemolitionManager {
         return INSTANCE;
     }
 
-    /** Clears all transient session demolition targets and undo history when unloading/disconnecting from a world. */
+    /** 卸载世界或断开连接时，清空当前会话的所有临时拆除目标与撤销历史。 */
     public synchronized void resetForWorldUnload() {
         targets.clear();
         undoStack.clear();
@@ -307,7 +307,7 @@ public final class DemolitionManager {
         return out;
     }
 
-    /** Zero-allocation snapshot helper for {@link ProjectionRenderer} filtered to active dimension. */
+    /** 供 {@link ProjectionRenderer} 使用的零分配快照辅助方法（仅筛选当前活动维度）。 */
     public synchronized void copyTargetsTo(int dimensionId, List<DemolitionTarget> out) {
         out.clear();
         if (!targets.isEmpty()) {
@@ -319,7 +319,7 @@ public final class DemolitionManager {
         }
     }
 
-    /** Zero-allocation snapshot helper for {@link ProjectionRenderer}. */
+    /** 供 {@link ProjectionRenderer} 使用的零分配快照辅助方法。 */
     public synchronized void copyTargetsTo(List<DemolitionTarget> out) {
         Integer liveDim = activeClientWorldDimensionOrNull();
         if (liveDim != null) {
@@ -332,7 +332,7 @@ public final class DemolitionManager {
         }
     }
 
-    /** Adds a single real world block for legit Survival demolition (skipping Air/liquids/unbreakable/blacklisted). */
+    /** 添加单个真实世界方块至合规生存拆除队列（自动跳过空气、液体、不可破坏方块及黑名单方块）。 */
     public DemolitionTarget addTarget(World world, BlockPos3 pos, boolean notifyChat) {
         if (pos == null) return null;
         if (world != null && !isDemolishableWorldBlock(world, pos)) {
@@ -343,7 +343,7 @@ public final class DemolitionManager {
         return addTargetInDimension(dimId, pos, lbl, notifyChat);
     }
 
-    /** Headless-friendly dimension-explicit single target add with full UndoKind.ADD + monotonic sequence tracking. */
+    /** 面向无头测试的显式维度单目标添加方法，完整记录 UndoKind.ADD 与单调递增序号。 */
     public DemolitionTarget addTargetInDimension(int dimensionId, BlockPos3 pos, String label, boolean notifyChat) {
         if (pos == null) return null;
         String lbl = label != null ? label : ("@" + pos);
@@ -366,14 +366,14 @@ public final class DemolitionManager {
         return dt;
     }
 
-    /** Pure headless-friendly direct add for unit tests. */
+    /** 供单元测试直接使用的纯无头添加方法。 */
     public synchronized void addTargetDirect(DemolitionTarget dt) {
         if (dt != null && dt.pos != null) {
             targets.put(new DimPosKey(dt.dimensionId, dt.pos), dt);
         }
     }
 
-    /** Batch-queues all demolishable real world blocks from {@code positions}. */
+    /** 从 {@code positions} 批量将所有可拆除的真实世界方块加入拆除队列。 */
     public int addTargetsBatch(World world, Collection<BlockPos3> positions, String groupLabel, boolean notifyChat) {
         if (positions == null || positions.isEmpty()) return 0;
         int dimId = dimensionOf(world);
@@ -408,7 +408,7 @@ public final class DemolitionManager {
         return added.size();
     }
 
-    /** Queues a 3D bounding box of real world blocks for demolition. */
+    /** 将三维包围盒内的真实世界方块批量加入拆除队列。 */
     public int addBox(World world, BlockPos3 a, BlockPos3 b, boolean notifyChat) {
         if (a == null || b == null) return 0;
         int minX = Math.min(a.x, b.x), maxX = Math.max(a.x, b.x);
@@ -425,7 +425,7 @@ public final class DemolitionManager {
         return addTargetsBatch(world, list, RtsI18n.zhEn("区域拆除", "Area Demolition"), notifyChat);
     }
 
-    /** Pure-client Ultimine / connected same-block flood-fill queue (respecting {@code maxBlocks} limit). */
+    /** 纯客户端连锁挖掘 / 连通同种方块泛洪入队（受 {@code maxBlocks} 数量上限约束）。 */
     public int addConnectedSameBlock(World world, BlockPos3 seed, int maxBlocks, boolean notifyChat) {
         if (world == null || seed == null || !isDemolishableWorldBlock(world, seed)) return 0;
         Block seedBlk = world.getBlock(seed.x, seed.y, seed.z);
@@ -515,8 +515,8 @@ public final class DemolitionManager {
     }
 
     /**
-     * Undoes the most recent demolition queue mutation ({@link UndoKind#ADD} or {@link UndoKind#RESTORE}
-     * from {@link #clearAll()}), skipping stale/no-op entries.
+     * 撤销最近一次拆除队列变更（{@link UndoKind#ADD} 或来自 {@link #clearAll()} 的 {@link UndoKind#RESTORE}），
+     * 自动跳过已失效或无实际变化的记录。
      */
     public boolean undoLastAction() {
         while (true) {
@@ -569,7 +569,7 @@ public final class DemolitionManager {
         return undoLastAction();
     }
 
-    /** Removes positions in {@code world}'s dimension already turned to Air/replaceable and wakes retryable failed targets. */
+    /** 移除 {@code world} 所在维度中已变为空气/可替换方块的坐标，并唤醒到期的可重试失败目标。 */
     public synchronized int reconcileWithWorld(World world) {
         if (world == null || targets.isEmpty()) return 0;
         int worldDim = dimensionOf(world);
@@ -596,14 +596,13 @@ public final class DemolitionManager {
         return done;
     }
 
-    /** Squared distance threshold (~4.24 blocks) for zero-walk in-place Survival mining reach. */
+    /** 无需走动即可原地生存模式挖掘的距离平方阈值（约 4.24 格）。 */
     public static final double IMMEDIATE_REACH_DIST_SQ = 18.0;
 
     /**
-     * Pure headless-testable demolition scheduler (zero Minecraft runtime dependencies):
-     * prefers safe top-down targets (no queued target higher in the same {@code (x, z)} column, not directly
-     * underneath {@code playerFeet}) already within immediate mining reach ({@code distSq <= 18.0}) ordered
-     * top-down before walking across the room!
+     * 纯无头可测试的拆除调度器（零 Minecraft 运行时依赖）：
+     * 在跨房间走动之前，优先挑选已在当前原地挖掘触及范围内（{@code distSq <= 18.0}）且符合自顶向下安全条件
+     * （同一 {@code (x, z)} 柱体上方没有更高待拆目标，且不在 {@code playerFeet} 正下方）的目标，并按高度从高到低排序！
      */
     public static final class ReachPriorityPolicy {
         private ReachPriorityPolicy() {}
@@ -729,9 +728,8 @@ public final class DemolitionManager {
     }
 
     /**
-     * Picks the best next demolition target in {@code dimensionId}: prefers safe top-down targets already within
-     * immediate mining reach ({@code distSq <= 18.0}) before walking across the room, ordering top-down (highest Y
-     * first, nearest distance) within each tier so upper blocks come down cleanly before supports!
+     * 挑选 {@code dimensionId} 维度内下一个最佳拆除目标：优先处理原地触及范围内（{@code distSq <= 18.0}）
+     * 的安全自顶向下目标，再去远处走动；同一优先级内按高度从高到低、距离从近到远排序，确保先拆上层再拆支撑！
      */
     public synchronized DemolitionTarget pickNextTarget(int dimensionId, BlockPos3 playerFeet) {
         return ReachPriorityPolicy.pickNextTargetFromCollection(
@@ -747,7 +745,7 @@ public final class DemolitionManager {
         return pickNextTarget(liveDim != null ? liveDim.intValue() : 0, playerFeet);
     }
 
-    /** Pure headless-testable immediate-reach + top-down demolition scheduler. */
+    /** 纯无头可测试的原地优先 + 自顶向下拆除调度方法。 */
     public static int selectNextDemolitionIndex(List<DemolitionTarget> candidates, BlockPos3 playerFeet) {
         if (candidates == null || candidates.isEmpty()) return -1;
         List<BlockPos3> positions = new ArrayList<>(candidates.size());

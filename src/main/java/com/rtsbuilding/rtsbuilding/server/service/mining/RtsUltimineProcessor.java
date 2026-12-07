@@ -80,7 +80,7 @@ public final class RtsUltimineProcessor {
                 return false;
             }
             breakCreativeUltimineTargets(player, session, targets, slot);
-            // UiRefresh handled by pipeline
+            // UI 刷新由工作流管道统一处理
             return false;
         }
 
@@ -242,13 +242,13 @@ public final class RtsUltimineProcessor {
 
         int slot = RtsMiningValidator.clampHotbarSlot(toolSlot);
 
-        // Creative mode: break immediately to avoid slow per-tick processing
+        // 创造模式：立即全部破坏，避免逐 tick 缓慢处理
         if (player.capabilities.isCreativeMode) {
             Deque<BlockPos> targets = collectAreaDestroyTargets(player, positions, slot, null, false, true);
             if (targets.isEmpty()) {
                 return 0;
             }
-            // Preserve the current (active job's) tool lease by temporarily clearing it
+            // 临时清空工具租约字段，以保护当前活动作业已持有的工具租约不被覆盖
             RtsToolLease savedLease = session.mining.miningToolLease;
             session.mining.miningToolLease = RtsToolLease.empty();
             try {
@@ -256,7 +256,7 @@ public final class RtsUltimineProcessor {
             } finally {
                 session.mining.miningToolLease = savedLease;
             }
-            // Complete the workflow entry immediately (blocks already broken)
+            // 立即将工作流条目标记为完成（目标方块均已破坏完毕）
             RtsWorkflowEngine.getInstance().from(player, workflowEntryId)
                     .ifPresent(token -> {
                         token.setTotalBlocks(targets.size());
@@ -266,7 +266,7 @@ public final class RtsUltimineProcessor {
             return targets.size();
         }
 
-        // Survival mode: queue for deferred processing
+        // 生存模式：入队等待后续按 tick 分步处理
         boolean selectedToolRequested = session.mining.miningSelectedToolRequested;
         RtsToolLease toolLease = session.mining.miningToolLease;
         if (toolLease == null) {
@@ -287,10 +287,10 @@ public final class RtsUltimineProcessor {
     }
 
     /**
-     * Queues an ultimine (connected-block) operation as a pending {@code MiningJob}.
+     * 将一次连锁挖掘（相连同类方块）操作封装为待执行的 {@code MiningJob} 加入队列。
      *
-     * @param workflowEntryId  the workflow entry created by WorkflowStartPipe
-     * @return number of targets queued, or 0 if no valid targets
+     * @param workflowEntryId 由 WorkflowStartPipe 创建的工作流条目 ID
+     * @return 成功入队的目标方块数量；若无有效目标则返回 0
      */
     public static int queueStartUltimine(EntityPlayerMP player, RtsStorageSession session,
             BlockPos pos, EnumFacing face, byte toolSlot, int requestedLimit,
@@ -302,7 +302,7 @@ public final class RtsUltimineProcessor {
         }
         int limit = Math.max(1, Math.min(Math.min(RtsMiningValidator.ultimineMaxBlocks(), progressionLimit), requestedLimit));
 
-        // Creative mode: break immediately
+        // 创造模式：立即破坏所有目标方块
         if (player.capabilities.isCreativeMode) {
             Deque<BlockPos> targets = RtsMiningValidator.collectUltimineTargets(player, pos, slot, null, false,
                     limit, true, mode);
@@ -347,10 +347,10 @@ public final class RtsUltimineProcessor {
     }
 
     /**
-     * Queues an area-mine operation as a pending {@code MiningJob}.
+     * 将一次区域挖掘操作封装为待执行的 {@code MiningJob} 加入队列。
      *
-     * @param workflowEntryId  the workflow entry created by WorkflowStartPipe
-     * @return number of targets queued, or 0 if no valid targets
+     * @param workflowEntryId 由 WorkflowStartPipe 创建的工作流条目 ID
+     * @return 成功入队的目标方块数量；若无有效目标则返回 0
      */
     public static int queueAreaMine(EntityPlayerMP player, RtsStorageSession session,
             int minX, int maxX, int minY, int maxY, int minZ, int maxZ,
@@ -369,7 +369,7 @@ public final class RtsUltimineProcessor {
         int clampedMinZ = limitBox.minZ();
         int clampedMaxZ = limitBox.maxZ();
 
-        // Creative mode: break immediately
+        // 创造模式：立即破坏所有目标方块
         if (player.capabilities.isCreativeMode) {
             List<BlockPos> candidatePositions = AreaOperationExecutor.scanAreaMineTargets(
                     player.getServerForPlayer(),
@@ -468,8 +468,8 @@ public final class RtsUltimineProcessor {
     }
 
     /**
-     * Filters a list of explicit positions to valid, breakable targets.
-     * Unlike the original, waterlogged blocks are <b>not</b> excluded.
+     * 将显式坐标列表过滤为合法且可破坏的目标列表。
+     * 与旧实现不同，含水方块（waterlogged blocks）<b>不会</b>被错误排除。
      */
     private static Deque<BlockPos> collectAreaDestroyTargets(EntityPlayerMP player, List<BlockPos> positions,
             int toolSlot, ItemStack linkedTool, boolean selectedToolRequested, boolean creative) {
@@ -517,7 +517,7 @@ public final class RtsUltimineProcessor {
                 continue;
             }
             BlockState state = BlockState.fromWorld(level, pos);
-            // FIXED: No longer incorrectly excludes waterlogged blocks
+            // 修复：不再错误排除含水方块
             if (!RtsMiningValidator.isBreakableBlock(state)
                     || !RtsMiningValidator.hasValidDestroySpeed(state, level, pos)) {
                 continue;
@@ -730,7 +730,7 @@ public final class RtsUltimineProcessor {
                 continue;
             }
 
-            // Capture before state for history (including neighbors for multi-block tracking)
+            // 捕获破坏前的方块状态用于历史记录（同时包含相邻方块以跟踪多格结构）
             HistoryBlockRecord preRecord = ServerHistoryManager.captureBlock(player.getServerForPlayer(), target);
             List<HistoryBlockRecord> neighborRecords = MultiBlockTracker.captureNeighborRecords(level, target);
 
@@ -742,7 +742,7 @@ public final class RtsUltimineProcessor {
                     session.mining.ultimineProcessedPositions.add(preRecord);
                 }
                 session.mining.ultimineBrokenTargets++;
-                // Record any collateral multi-block destruction
+                // 记录连带发生的多格结构方块破坏
                 MultiBlockTracker.recordCollateralBlocks(level, session, neighborRecords, target);
             }
             if (result.broken() && autoStoreDrops) {
@@ -800,7 +800,7 @@ public final class RtsUltimineProcessor {
         RtsbuildingMod.LOGGER.debug("[RtsUltimineProcessor] finishUltimineBatch: {} broken / {} processed / {} total for {}",
                 session.mining.ultimineBrokenTargets, session.mining.ultimineProcessedTargets,
                 session.mining.ultimineTotalTargets, player.getGameProfile().getName());
-        // Copy history records before clearing the session list
+        // 在清空会话列表前先复制一份历史记录列表
         List<HistoryBlockRecord> records = new ArrayList<>(session.mining.ultimineProcessedPositions);
         session.mining.ultimineProcessedPositions.clear();
 

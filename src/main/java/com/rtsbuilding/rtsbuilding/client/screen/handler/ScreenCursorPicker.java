@@ -38,7 +38,7 @@ public final class ScreenCursorPicker implements RtsCullingWorldInput.Cursor {
         this.shapeController = shapeController;
     }
 
-    // ===== Public API =====
+    // ===== 公共 API =====
 
     public InteractionTypes.InteractionTarget pickInteractionTarget(boolean includeFluidSource) {
         if (this.screen == null) {
@@ -201,10 +201,10 @@ public final class ScreenCursorPicker implements RtsCullingWorldInput.Cursor {
             return null;
         }
         BlockPos clicked = hit.getBlockPos();
-        // Bug #17: Placed ghost projections count as solid anchor blocks for blueprint placement too.
+        // 修复 Bug #17：已放置的幽灵投影在放置蓝图时同样计为实体锚点方块。
         boolean clickedIsGhost = com.gtnhrts.projection.ProjectionManager.get().getProjection(
                 new com.gtnhrts.baritone.api.BlockPos3(clicked.getX(), clicked.getY(), clicked.getZ())) != null;
-        // Blueprint dragging should keep the building center vertically above the cursor target.
+        // 拖拽蓝图时使建筑中心在垂直方向上保持位于光标目标正上方。
         return (!clickedIsGhost && BlueprintReplaceRules.canBlueprintReplace(BlockState.fromWorld(mc.theWorld, clicked)))
                 ? clicked
                 : clicked.up();
@@ -236,7 +236,7 @@ public final class ScreenCursorPicker implements RtsCullingWorldInput.Cursor {
                 cameraPosition(mc));
     }
 
-    // ===== Private helpers =====
+    // ===== 私有辅助方法 =====
 
     private RayTraceResult clipBlockHit(Minecraft mc, Vec3d camPos, Vec3d dir, boolean includeFluidSource,
             boolean respectRangeCulling) {

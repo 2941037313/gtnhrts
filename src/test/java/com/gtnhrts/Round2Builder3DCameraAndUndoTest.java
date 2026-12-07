@@ -23,12 +23,12 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java headless JUnit 5 verification suite for Round-2 Slice 5:
- * 3D Builder HUD ergonomics, cross-manager {@code Ctrl+Z} undo sequence &amp; {@code clearAll()} recovery,
- * dimension isolation ({@code 0} vs {@code -1} vs {@code 180}), {@link AreaBoxSelection} right-click cancel
- * &amp; multi-notch / {@code Alt+Wheel} math, guarded clear-all confirmation, and per-frame smooth camera motion.
+ * 第 2 轮切片 5 纯 Java 无头 JUnit 5 验证测试套件：
+ * 3D 建造器 HUD 交互体验、跨管理器的 {@code Ctrl+Z} 撤销序列与 {@code clearAll()} 误清空恢复、
+ * 跨维度坐标隔离（主世界 {@code 0} / 下界 {@code -1} / 个人维度 {@code 180}）、{@link AreaBoxSelection} 右键取消
+ * 与多刻度/{@code Alt+滚轮} 高度调节数学逻辑、清空二次确认保护，以及每帧平滑相机插值运动。
  *
- * <p>Strictly zero {@code net.minecraft.*} or {@code org.lwjgl.*} imports.</p>
+ * <p>严格零 Minecraft 或 LWJGL 类导入依赖。</p>
  */
 class Round2Builder3DCameraAndUndoTest {
 
@@ -51,12 +51,12 @@ class Round2Builder3DCameraAndUndoTest {
         assertEquals(0, dm.getUndoCount());
         assertEquals(0L, dm.getLastUndoableSeq());
 
-        // Clearing an already-empty queue must NOT push a phantom undo entry
+        // 清空本就为空的队列绝不能压入幽灵撤销记录
         dm.clearAll();
         assertEquals(0, dm.getUndoCount());
         assertFalse(dm.undoLastAction());
 
-        // Step 1: Add single target, then batch of 2 targets
+        // 第 1 步：先添加单个目标，再批量添加 2 个目标
         BlockPos3 p1 = new BlockPos3(10, 64, 10);
         BlockPos3 p2 = new BlockPos3(11, 64, 10);
         BlockPos3 p3 = new BlockPos3(12, 65, 10);
@@ -71,32 +71,32 @@ class Round2Builder3DCameraAndUndoTest {
         assertEquals(2, dm.getUndoCount());
         assertTrue(dm.getLastUndoableSeq() > seqAfterSingle);
 
-        // Step 2: Accidental clearAll() snapshots all 3 targets into a RESTORE undo entry!
+        // 第 2 步：误触 clearAll() 时将全部 3 个目标快照保存为一条 RESTORE 恢复记录！
         dm.clearAll();
         assertEquals(0, dm.size(), "clearAll() must empty active demolition targets");
         assertEquals(3, dm.getUndoCount(), "clearAll() on non-empty queue must push RESTORE undo action");
 
-        // Step 3: Ctrl+Z (undoLastAction) restores all 3 cleared targets!
+        // 第 3 步：按下 Ctrl+Z（undoLastAction）一次性完整恢复刚才清空的 3 个目标！
         assertTrue(dm.undoLastAction(), "undoLastAction must recover clearAll() via UndoKind.RESTORE");
         assertEquals(3, dm.size());
         assertNotNull(dm.getTarget(0, p1));
         assertNotNull(dm.getTarget(0, p2));
         assertNotNull(dm.getTarget(0, p3));
 
-        // Step 4: Next undo (via undoLastAdd alias) pops the 2-block batch ADD, leaving p1
+        // 第 4 步：再次撤销（通过 undoLastAdd 别名）弹出刚才批量添加的 2 个方块，仅保留 p1
         assertTrue(dm.undoLastAdd());
         assertEquals(1, dm.size());
         assertNotNull(dm.getTarget(0, p1));
         assertNull(dm.getTarget(0, p2));
         assertNull(dm.getTarget(0, p3));
 
-        // Step 5: Next undo pops the initial single ADD, leaving queue completely empty
+        // 第 5 步：继续撤销弹出最初添加的单个方块，队列彻底归空
         assertTrue(dm.undoLastAction());
         assertEquals(0, dm.size());
         assertEquals(0, dm.getUndoCount());
         assertEquals(0L, dm.getLastUndoableSeq());
 
-        // Step 6: resetForWorldUnload wipes both targets and undo history cleanly
+        // 第 6 步：卸载世界时调用 resetForWorldUnload 彻底清空目标队列与撤销历史栈
         dm.addTargetInDimension(0, p1, "Stone", false);
         assertEquals(1, dm.size());
         assertEquals(1, dm.getUndoCount());
@@ -112,7 +112,7 @@ class Round2Builder3DCameraAndUndoTest {
         DemolitionManager dm = DemolitionManager.get();
         ItemKey casingKey = ItemKey.of("gregtech:gt.blockcasings", 0, "ULV Machine Casing");
 
-        // Interleave actions: Proj #1 -> Demo #2 -> Demo #3 -> Proj #4
+        // 交错执行操作：投影 #1 -> 拆除 #2 -> 拆除 #3 -> 投影 #4
         GhostProjection gp1 = new GhostProjection(new BlockPos3(0, 64, 0), casingKey, "Base", 0);
         pm.addProjectionUndoableHeadless(gp1);
         long s1 = pm.getLastUndoableSeq();
@@ -130,14 +130,14 @@ class Round2Builder3DCameraAndUndoTest {
         assertTrue(s1 < s2 && s2 < s3 && s3 < s4,
                 "Shared monotonic undo sequence must strictly increase across managers");
 
-        // Tool=DEMOLISH or Drawer=demo forces Demolition priority even though Projection s4 > s3
+        // 当前选中拆除工具或打开拆除抽屉时，即便投影序号 s4 > s3 也强制优先撤销拆除操作
         assertTrue(Builder3DHud.UndoRoutingPolicy.preferDemolitionFirst("DEMOLISH", null, s4, s3));
         assertTrue(Builder3DHud.UndoRoutingPolicy.preferDemolitionFirst("SINGLE", "demo", s4, s3));
         assertEquals(Builder3DHud.UndoRoutingPolicy.UndoDomain.DEMOLITION,
                 Builder3DHud.UndoRoutingPolicy.selectTarget("DEMOLISH", null, pm.getUndoCount(), s4, dm.getUndoCount(), s3));
 
-        // In neutral mode (Tool=SINGLE, Drawer=null), Ctrl+Z unwinds in exact reverse chronological order:
-        // 1st Ctrl+Z: s4 > s3 -> undoes Proj #4 (gp2)
+        // 在中性模式下（Tool=SINGLE，Drawer=null），Ctrl+Z 严格按全局时间逆序回退：
+        // 第 1 次 Ctrl+Z：s4 > s3 -> 撤销投影 #4 (gp2)
         boolean pref1 = Builder3DHud.UndoRoutingPolicy.preferDemolitionFirst(
                 "SINGLE", null, pm.getLastUndoableSeq(), dm.getLastUndoableSeq());
         assertFalse(pref1);
@@ -146,7 +146,7 @@ class Round2Builder3DCameraAndUndoTest {
         assertEquals(1, pm.size());
         assertEquals(s1, pm.getLastUndoableSeq(), "Projection top sequence must reveal gp1's s1 after popping gp2");
 
-        // 2nd Ctrl+Z: now dm (s3) > pm (s1) -> undoes Demo #3!
+        // 第 2 次 Ctrl+Z：此时拆除栈顶 dm (s3) > 投影栈顶 pm (s1) -> 撤销拆除 #3！
         boolean pref2 = Builder3DHud.UndoRoutingPolicy.preferDemolitionFirst(
                 "SINGLE", null, pm.getLastUndoableSeq(), dm.getLastUndoableSeq());
         assertTrue(pref2);
@@ -155,7 +155,7 @@ class Round2Builder3DCameraAndUndoTest {
         assertEquals(1, dm.size());
         assertEquals(s2, dm.getLastUndoableSeq(), "Demolition top sequence must reveal s2 after popping s3");
 
-        // 3rd Ctrl+Z: dm (s2) > pm (s1) -> undoes Demo #2!
+        // 第 3 次 Ctrl+Z：dm (s2) > pm (s1) -> 撤销拆除 #2！
         boolean pref3 = Builder3DHud.UndoRoutingPolicy.preferDemolitionFirst(
                 "SINGLE", null, pm.getLastUndoableSeq(), dm.getLastUndoableSeq());
         assertTrue(pref3);
@@ -164,7 +164,7 @@ class Round2Builder3DCameraAndUndoTest {
         assertEquals(0, dm.size());
         assertEquals(0L, dm.getLastUndoableSeq());
 
-        // Even if activeTool == DEMOLISH when Demolition undo stack is empty, Ctrl+Z falls back to Projection #1!
+        // 即便当前手持拆除工具，当拆除撤销栈已空时，Ctrl+Z 也会自动回退去撤销投影 #1！
         assertEquals(Builder3DHud.UndoRoutingPolicy.UndoDomain.PROJECTION,
                 Builder3DHud.UndoRoutingPolicy.selectTarget(
                         "DEMOLISH", "demo", pm.getUndoCount(), pm.getLastUndoableSeq(), dm.getUndoCount(), dm.getLastUndoableSeq()));
@@ -172,7 +172,7 @@ class Round2Builder3DCameraAndUndoTest {
                 Builder3DHud.UndoRoutingPolicy.executeWithFallback(true, pm::undoLastAction, dm::undoLastAction));
         assertEquals(0, pm.size());
 
-        // Both stacks empty -> NONE
+        // 两个撤销栈均为空 -> 返回 NONE
         assertEquals(Builder3DHud.UndoRoutingPolicy.UndoDomain.NONE,
                 Builder3DHud.UndoRoutingPolicy.executeWithFallback(true, pm::undoLastAction, dm::undoLastAction));
     }
@@ -187,14 +187,14 @@ class Round2Builder3DCameraAndUndoTest {
         ItemKey overworldBrick = ItemKey.of("gregtech:gt.blockcasings", 1, "Bronze Plated Bricks");
         ItemKey netherBrick = ItemKey.of("minecraft:nether_brick", 0, "Nether Brick");
 
-        // Legacy constructors default to Overworld (0)
+        // 旧版无维度参数构造器默认归属主世界（维度 0）
         DemolitionManager.DemolitionTarget legacyDt = new DemolitionManager.DemolitionTarget(sharedPos, "Legacy");
         assertEquals(0, legacyDt.dimensionId);
         GhostProjection legacyGp = new GhostProjection(sharedPos, overworldBrick, null, null, "Legacy");
         assertEquals(0, legacyGp.dimensionId);
         assertEquals(-1, legacyGp.withDimension(-1).dimensionId);
 
-        // Place projections at the EXACT SAME (24, 70, -16) in Overworld (0), Nether (-1), and Personal Dim (180)
+        // 在主世界 (0)、下界 (-1) 与个人维度 (180) 的完全相同坐标 (24, 70, -16) 处分别放置虚影投影
         GhostProjection owProj = new GhostProjection(sharedPos, overworldBrick, "OW", 0);
         GhostProjection netherProj = new GhostProjection(sharedPos, netherBrick, "Nether", -1);
         GhostProjection pdimProj = new GhostProjection(new BlockPos3(30, 70, -16), overworldBrick, "PDim", 180);
@@ -225,7 +225,7 @@ class Round2Builder3DCameraAndUndoTest {
         assertEquals(0, pm.countQueuedFor(-1, overworldBrick));
         assertEquals(1, pm.countQueuedFor(-1, netherBrick));
 
-        // Queue demolition targets at the EXACT SAME (24, 70, -16) in Overworld (0) and Nether (-1)
+        // 在主世界 (0) 与下界 (-1) 的完全相同坐标 (24, 70, -16) 处分别排入待拆除目标
         DemolitionManager.DemolitionTarget owDem = dm.addTargetInDimension(0, sharedPos, "OverworldStone", false);
         DemolitionManager.DemolitionTarget netherDem = dm.addTargetInDimension(-1, sharedPos, "Netherrack", false);
         assertEquals(2, dm.size());
@@ -240,7 +240,7 @@ class Round2Builder3DCameraAndUndoTest {
         dm.copyTargetsTo(-1, demNetherList);
         assertEquals(Collections.singletonList(netherDem), demNetherList);
 
-        // Removing Nether target leaves Overworld target at identical (x,y,z) 100% intact!
+        // 移除下界的拆除目标后，主世界相同 (x,y,z) 坐标处的拆除目标必须 100% 完好保留！
         dm.removeTarget(-1, sharedPos);
         assertNull(dm.getTarget(-1, sharedPos));
         assertSame(owDem, dm.getTarget(0, sharedPos));
@@ -248,7 +248,7 @@ class Round2Builder3DCameraAndUndoTest {
 
     @Test
     void areaBoxSelectionSupportsRightClickCancelMultiNotchAndAltWheelFourBlockSteps() {
-        // Pure step math: multi-notch preservation & Alt ±4 multiplier
+        // 纯步进数学验证：保留多刻度连滚增量与按住 Alt 时的 ±4 倍速乘数
         assertEquals(0, AreaBoxSelection.computeWheelStep(0.0D, false));
         assertEquals(1, AreaBoxSelection.computeWheelStep(1.0D, false));
         assertEquals(-1, AreaBoxSelection.computeWheelStep(-1.0D, false));
@@ -261,7 +261,7 @@ class Round2Builder3DCameraAndUndoTest {
         AreaBoxSelection box = new AreaBoxSelection();
         assertFalse(box.cancelOnRightClick(1), "Right-click while IDLE is a no-op");
 
-        // Corner 1 set -> Right-click cancels back to IDLE; Left-click (button 0) never cancels
+        // 已定下第 1 个角点 -> 右键点击立即取消回到 IDLE 状态；左键点击（button 0）绝不误触发取消
         box.setCornerA(10, 64, 10);
         assertTrue(box.hasCornerA());
         assertFalse(box.cancelOnRightClick(0), "Left-click must NOT cancel active selection");
@@ -269,7 +269,7 @@ class Round2Builder3DCameraAndUndoTest {
         assertTrue(box.cancelOnRightClick(1), "Right-click must cancel CORNER_A_SET back to IDLE");
         assertTrue(box.isIdle());
 
-        // Ready box -> Alt+Wheel top/bottom adjustment, then Right-Click cancel
+        // 选区框就绪后 -> 先用 Alt+滚轮调整顶底高度，再右键点击取消整个选区
         box.setCornerA(10, 64, 10);
         box.setCornerB(15, 66, 15);
         assertTrue(box.isReady());
@@ -291,7 +291,7 @@ class Round2Builder3DCameraAndUndoTest {
 
     @Test
     void clearAllConfirmationScrollRoutingAndRightClickHudPoliciesBehaveSafely() {
-        // 1. ClearAllConfirmPolicy: <= 10 or Shift clears immediately; > 10 without Shift requires 2nd click within 3000ms
+        // 1. 清空二次确认策略：数量 <= 10 或按住 Shift 时立即清空；数量 > 10 且未按 Shift 时需在 3000ms 内二次点击确认
         Builder3DHud.ClearAllConfirmPolicy guard = new Builder3DHud.ClearAllConfirmPolicy();
         assertEquals("再点一次确认清空 (或按住Shift点击)", Builder3DHud.ClearAllConfirmPolicy.CONFIRM_PROMPT);
 
@@ -300,21 +300,21 @@ class Round2Builder3DCameraAndUndoTest {
         assertTrue(guard.onClick(25, true, 1000L), "Shift+Click bypasses confirmation even for >10 items");
         assertFalse(guard.isArmed(1000L));
 
-        // 11 items without Shift at t=1000ms -> arms until t=4000ms
+        // t=1000ms 时未按 Shift 点击清空 11 项 -> 进入待确认预备状态，有效期至 t=4000ms
         assertFalse(guard.onClick(11, false, 1000L), "First click on 11 items without Shift must arm, not clear");
         assertTrue(guard.isArmed(1000L));
         assertTrue(guard.isArmed(4000L));
         assertFalse(guard.isArmed(4001L), "Confirmation window must expire after 3000ms");
 
-        // Clicking after expiry (t=4500ms) re-arms instead of clearing!
+        // 超时后（t=4500ms）再次点击不会直接清空，而是重新进入预备确认状态！
         assertFalse(guard.onClick(11, false, 4500L));
         assertTrue(guard.isArmed(6000L));
 
-        // Second click within 3000ms (t=6000ms) confirms and disarms!
+        // 在 3000ms 有效期内（t=6000ms）完成二次点击，确认执行清空并解除预备状态！
         assertTrue(guard.onClick(11, false, 6000L));
         assertFalse(guard.isArmed(6000L));
 
-        // 2. Scroll wheel routing order: areaBox NEVER steals wheel from modals, drawers/popovers, HUD chrome, or NEI!
+        // 2. 滚轮事件路由优先级：框选器 areaBox 绝不能抢夺模态弹窗、抽屉/气泡框、HUD 边框或 NEI 的滚轮事件！
         assertFalse(Builder3DHud.HudLogic.shouldAdjustAreaBoxWheel(true, false, false, true, true, true),
                 "Modal overlay open must block areaBox wheel");
         assertFalse(Builder3DHud.HudLogic.shouldAdjustAreaBoxWheel(false, true, false, true, true, true),
@@ -326,7 +326,7 @@ class Round2Builder3DCameraAndUndoTest {
         assertTrue(Builder3DHud.HudLogic.shouldAdjustAreaBoxWheel(false, false, false, true, true, true),
                 "Cursor inside 3D world area with READY box adjusts areaBox height");
 
-        // 3. Hotbar right-click slot clear & Demolish single-block right-click unmark predicates
+        // 3. 快捷栏右键清空槽位与拆除模式下右键取消单格标记的判定谓词
         assertTrue(Builder3DHud.HudLogic.shouldClearHotbarSlotOnRightClick(1, false));
         assertFalse(Builder3DHud.HudLogic.shouldClearHotbarSlotOnRightClick(1, true),
                 "Holding an item on cursor must not clear hotbar slot");
@@ -340,13 +340,13 @@ class Round2Builder3DCameraAndUndoTest {
 
     @Test
     void perFrameCameraSmoothingEliminates20HzStairSteppingAndSourceGuardsHold() throws Exception {
-        // Immediate 240fps frame (1/240s) responds on frame 1 instead of staying at 0 until next 20Hz tick!
+        // 240fps 高刷首帧（1/240 秒）在第 1 帧立即产生平滑位移响应，而非卡在 0 等下一个 20Hz 游戏刻！
         float[] first240Frame = CameraOrbitService.stepSmoothAxes(0.0F, 0.0F, 0.0F, 1.0F, -1.0F, 1.0F, 1.0F / 240.0F);
         assertTrue(first240Frame[0] > 0.02F, "240fps frame 1 must immediately accelerate forward > 0");
         assertTrue(first240Frame[1] < -0.02F, "240fps frame 1 must immediately accelerate strafe < 0");
         assertTrue(first240Frame[2] > 0.02F, "240fps frame 1 must immediately accelerate vertical > 0");
 
-        // Frame-rate independence: 1x 50ms (20Hz) vs 3x 16.67ms (60Hz) vs 6x 8.33ms (120Hz) vs 12x 4.17ms (240Hz)
+        // 帧率无关性验证：对比 1x 50ms (20Hz)、3x 16.67ms (60Hz)、6x 8.33ms (120Hz) 与 12x 4.17ms (240Hz)
         float v20 = CameraOrbitService.stepSmoothAxes(0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.05F)[0];
         float v60 = 0.0F;
         for (int i = 0; i < 3; i++) {
@@ -364,7 +364,7 @@ class Round2Builder3DCameraAndUndoTest {
         assertEquals(v20, v120, 1.0E-4F);
         assertEquals(v20, v240, 1.0E-4F);
 
-        // Source-level regression guards for lifecycle, NEI Esc, scroll router, duplicate ghost removal & anchor sync
+        // 针对生命周期清理、NEI Esc 键关闭、滚轮路由、重复虚影剔除与锚点同步的源码级回归守卫
         String builderScreenSrc = readUtf8(
                 "src/main/java/com/rtsbuilding/rtsbuilding/client/screen/standalone/BuilderScreen.java");
         assertTrue(builderScreenSrc.contains("NeiBridge.isAnyTextFieldFocused()"));

@@ -42,7 +42,7 @@ public final class OverlayInteraction {
     }
 
     // =========================================================================
-    //  Slot index resolution
+    //  槽位索引解析
     // =========================================================================
 
     public static int resolveOverlaySlotIndex(double mouseX, double mouseY, int gridX, int gridY) {
@@ -113,7 +113,7 @@ public final class OverlayInteraction {
     }
 
     // =========================================================================
-    //  Pickup & deposit
+    //  拾取与存入
     // =========================================================================
 
     public static void selectOverlayQuickbarSlot(int index) {
@@ -216,7 +216,7 @@ public final class OverlayInteraction {
     }
 
     // =========================================================================
-    //  Menu slot import & shift drag
+    //  容器槽位导入与 Shift 拖拽
     // =========================================================================
 
     public static int resolveHoveredMenuSlot(GuiContainer screen, double mouseX, double mouseY) {
@@ -334,7 +334,7 @@ public final class OverlayInteraction {
     }
 
     // =========================================================================
-    //  Quick-move overlay entry
+    //  悬浮层条目快速移动
     // =========================================================================
 
     public static boolean tryQuickMoveOverlayEntry(GuiContainer screen, double mouseX, double mouseY) {
@@ -363,7 +363,7 @@ public final class OverlayInteraction {
     }
 
     // =========================================================================
-    //  Craft refill
+    //  合成网格补料
     // =========================================================================
 
     public static void capturePendingCraftRefill(GuiContainer screen, double mouseX, double mouseY, int button) {
@@ -421,7 +421,7 @@ public final class OverlayInteraction {
     }
 
     // =========================================================================
-    //  Return queue
+    //  归还队列
     // =========================================================================
 
     public static void enqueueReturnPreview(ItemStack stack) {
@@ -468,7 +468,7 @@ public final class OverlayInteraction {
     }
 
     // =========================================================================
-    //  Inventory RTS buttons
+    //  背包 RTS 按钮
     // =========================================================================
 
     public static void renderInventoryRtsButtons(FontRenderer font, GuiScreen screen,
@@ -505,7 +505,7 @@ public final class OverlayInteraction {
     }
 
     // =========================================================================
-    //  Craft search
+    //  合成搜索
     // =========================================================================
 
     public static void submitOverlayCraftDialogIfReady() {
@@ -583,7 +583,7 @@ public final class OverlayInteraction {
     }
 
     // =========================================================================
-    //  Utility
+    //  通用工具方法
     // =========================================================================
 
     public static long resolvePinnedItemCount(String itemId) {

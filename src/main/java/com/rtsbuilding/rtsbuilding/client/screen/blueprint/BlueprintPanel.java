@@ -572,7 +572,7 @@ public final class BlueprintPanel {
         return pos == null ? "-" : pos.getX() + ", " + pos.getY() + ", " + pos.getZ();
     }
 
-    // ======================== Public Console Facade for TRM-UI LiquidCommanderScreen ========================
+    // ======================== 面向 TRM-UI LiquidCommanderScreen 的公共控制台门面 ========================
 
     public static final class BlueprintSummary {
         public final String fileName;

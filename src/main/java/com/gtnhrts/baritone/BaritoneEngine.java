@@ -11,12 +11,13 @@ import com.gtnhrts.baritone.pathing.PathResult;
 import com.gtnhrts.baritone.world.MinecraftWorldView;
 import net.minecraft.client.Minecraft;
 
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Client-side 1.7.10 Baritone pathing engine coordinating background A* search and tick-by-tick movement.
+ * 客户端 1.7.10 Baritone 寻路引擎，负责协调后台 A* 搜索与逐 tick 移动控制。
  */
 public final class BaritoneEngine {
     public enum State {
@@ -42,9 +43,11 @@ public final class BaritoneEngine {
     private volatile PathExecutor currentExecutor;
     private volatile State state = State.IDLE;
     private volatile String lastFailureReason = "";
-    private int consecutiveFailures;
+    private final PathRecovery recovery = new PathRecovery();
+    private long clientTick;
     private boolean allowBreakForGoal;
     private boolean allowPlaceForGoal;
+    private boolean groundMiningRoute;
 
     private BaritoneEngine() {}
 
@@ -67,6 +70,13 @@ public final class BaritoneEngine {
     public PathResult getCurrentPath() {
         PathExecutor exec = currentExecutor;
         return exec != null ? exec.getPath() : null;
+    }
+
+    public BlockPos3 getNextWaypoint() {
+        PathExecutor exec = currentExecutor;
+        if (exec == null) return null;
+        int next = exec.getIndex() + 1;
+        return next < exec.getPath().length() ? exec.getPath().positions.get(next) : null;
     }
 
     public int getCurrentPathIndex() {
@@ -110,12 +120,14 @@ public final class BaritoneEngine {
         this.activeGoal = goal;
         this.allowBreakForGoal = allowBreak;
         this.allowPlaceForGoal = allowPlace;
-        this.consecutiveFailures = 0;
+        groundMiningRoute = com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive()
+                && mc.thePlayer.onGround && !mc.thePlayer.capabilities.isFlying;
         this.lastFailureReason = "";
         startPathCalculation(mc, feet, goal);
     }
 
     public void cancel() {
+        recovery.clear();
         activeGoal = null;
         AStarPathFinder pf = inProgress;
         if (pf != null) {
@@ -128,11 +140,17 @@ public final class BaritoneEngine {
     }
 
     public void onClientTick() {
+        clientTick++;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.thePlayer == null || mc.theWorld == null) {
             if (state != State.IDLE) {
                 cancel();
             }
+            return;
+        }
+
+        if (com.gtnhrts.client.AutoInputGuard.manualProductionMovement(mc)) {
+            input.stopAll(mc);
             return;
         }
 
@@ -144,7 +162,10 @@ public final class BaritoneEngine {
         }
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        if (activeGoal.isInGoal(feet)) {
+        PathExecutor exec = currentExecutor;
+        boolean stableHeight = !groundMiningRoute || mc.thePlayer.onGround
+                || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder();
+        if (stableHeight && (exec == null || !exec.isOnStairStep()) && (exec == null ? activeGoal.isInGoal(feet) : exec.hasReachedGoal(feet))) {
             currentExecutor = null;
             AStarPathFinder pf = inProgress;
             if (pf != null) {
@@ -157,13 +178,14 @@ public final class BaritoneEngine {
             return;
         }
 
-        PathExecutor exec = currentExecutor;
         if (exec != null) {
+            int previousIndex = exec.getIndex();
             exec.tick(mc, input);
+            if (exec.getIndex() > previousIndex) recovery.reachedWaypoint(feet);
             if (exec.isFinished()) {
                 currentExecutor = null;
-                if (activeGoal != null && !activeGoal.isInGoal(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
-                    // Reached end of segment; calculate next segment
+                if (activeGoal != null && !exec.hasReachedGoal(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
+                    // 已到达当前路径段末尾；计算下一段路径
                     startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), activeGoal);
                 } else {
                     activeGoal = null;
@@ -173,12 +195,16 @@ public final class BaritoneEngine {
                 }
             } else if (exec.isFailed()) {
                 currentExecutor = null;
-                consecutiveFailures++;
-                if (consecutiveFailures >= 3) {
+                input.stopAll(mc);
+                if (exec.hasBlockedWalkingStep()) {
+                    int index = exec.getIndex();
+                    recovery.rememberBlockedStep(exec.getPath().positions.get(index),
+                            exec.getPath().positions.get(index + 1), clientTick);
+                }
+                if (recovery.exhaustedRetries(feet)) {
                     activeGoal = null;
-                    lastFailureReason = "Path execution stalled or deviated 3 times";
+                    lastFailureReason = "Path execution stalled or deviated 3 times near " + feet;
                     state = State.FAILED;
-                    input.stopAll(mc);
                     return;
                 }
                 startPathCalculation(mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer), activeGoal);
@@ -194,8 +220,11 @@ public final class BaritoneEngine {
             prev.cancel();
         }
         int chunkRadius = Math.max(8, (RtsConfig.stationScanRadius >> 4) + 2);
+        boolean requireComplete = com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive();
+        if (requireComplete) chunkRadius = Math.max(chunkRadius, mc.gameSettings.renderDistanceChunks + 1);
         MinecraftWorldView worldView = MinecraftWorldView.capture(
-                mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal);
+                mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, !groundMiningRoute);
+        worldView.setMiningBounds(com.gtnhrts.oresim.OreSimManager.get().getMiner().pathBreakBounds(start));
         AStarPathFinder finder = new AStarPathFinder(start, goal, worldView);
         inProgress = finder;
         state = State.CALCULATING;
@@ -203,30 +232,40 @@ public final class BaritoneEngine {
         long primaryMs = RtsConfig.pathPrimaryTimeoutMs;
         long failMs = RtsConfig.pathFailureTimeoutMs;
 
+        Map<Long, Map<Long, Double>> blockedStepCosts = recovery.snapshot(clientTick);
         executor.execute(() -> {
+            Optional<PathResult> result;
             try {
-                Optional<PathResult> res = finder.calculate(primaryMs, failMs);
-                if (inProgress != finder || activeGoal != goal) {
-                    return; // superseded or canceled
-                }
-                inProgress = null;
-                if (res.isPresent()) {
-                    currentExecutor = new PathExecutor(res.get(), allowBreakForGoal, allowPlaceForGoal);
-                    state = State.PATHING;
-                } else {
-                    activeGoal = null;
-                    lastFailureReason = "No valid path found to " + goal;
-                    state = State.FAILED;
-                }
+                result = finder.calculate(primaryMs, failMs, blockedStepCosts, requireComplete);
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.error("Baritone pathfinding threw exception", t);
-                if (inProgress == finder) {
-                    inProgress = null;
-                    activeGoal = null;
-                    lastFailureReason = "Pathfinder error: " + t.getMessage();
-                    state = State.FAILED;
-                }
+                mc.func_152344_a(() -> {
+                    if (inProgress == finder && activeGoal == goal) failSearch("Pathfinder error: " + t.getMessage());
+                });
+                return;
             }
+            mc.func_152344_a(() -> {
+                // 与取消、换目标和逐 tick 执行在同一线程交接，迟到的结果不能重启旧路线。
+                if (inProgress != finder || activeGoal != goal) return;
+                if (!result.isPresent()) {
+                    failSearch("No valid path found to " + goal);
+                    return;
+                }
+                inProgress = null;
+                currentExecutor = new PathExecutor(result.get(), allowBreakForGoal, allowPlaceForGoal,
+                        worldView.canFlyOrJetpack(), worldView, requireComplete);
+                state = State.PATHING;
+            });
         });
     }
+
+    private void failSearch(String reason) {
+        inProgress = null;
+        activeGoal = null;
+        currentExecutor = null;
+        input.stopAll(Minecraft.getMinecraft());
+        lastFailureReason = reason;
+        state = State.FAILED;
+    }
+
 }

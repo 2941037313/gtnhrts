@@ -5,7 +5,7 @@ import com.gtnhrts.baritone.pathing.ActionCosts;
 import java.util.List;
 
 /**
- * Standard Baritone goal implementations (GoalBlock, GoalNear, GoalGetToBlock, GoalXZ, GoalComposite).
+ * 标准 Baritone 寻路目标实现（GoalBlock、GoalNear、GoalGetToBlock、GoalXZ、GoalComposite）。
  */
 public final class Goals {
     private Goals() {}
@@ -39,8 +39,8 @@ public final class Goals {
     }
 
     /**
-     * Pure idempotence check: true when BaritoneEngine is already calculating/pathing for an equal goal
-     * with identical break/place permissions, so redundant {@code setGoalAndPath} calls do not cancel &amp; restart A*.
+     * 纯幂等性检查：当 BaritoneEngine 已在以相同的破坏/放置权限计算或执行等价目标时返回 true，
+     * 避免重复调用 {@code setGoalAndPath} 导致正在运行的 A* 被取消并重新启动。
      */
     public static boolean shouldKeepActiveSearch(Goal activeGoal,
                                                  boolean activeBreak,
@@ -58,10 +58,9 @@ public final class Goals {
     }
 
     /**
-     * Stand within vanilla block-placement reach (<= 3.5 blocks) of {@code targetPos} while
-     * strictly OUTSIDE {@code targetPos}'s column/hitbox so the player body never blocks placement.
-     * When {@code preferredSide} is a horizontal facing, gently guides pathfinding toward that side
-     * so looking at {@code targetPos} naturally orients GT machines toward {@code preferredSide}.
+     * 站在原版方块放置触及范围内（距 {@code targetPos} <= 3.5 格），同时严格处于 {@code targetPos} 所在柱体/碰撞箱之外，
+     * 确保玩家自身不会阻挡方块放置。当 {@code preferredSide} 为水平朝向时，还会温和引导寻路偏向该侧，
+     * 使玩家看向 {@code targetPos} 放置时能自然让 GT 机器朝向 {@code preferredSide}。
      */
     public static final class GoalPlaceBlock implements Goal {
         public final int x, y, z;
@@ -210,8 +209,7 @@ public final class Goals {
     }
 
     /**
-     * Stand within legitimate interaction reach of a target block (adjacent, diagonal-adjacent, or slightly below/above,
-     * never inside the block itself).
+     * 站在目标方块的合法交互距离内（正交相邻、对角相邻或略微偏上/偏下，绝不站在目标方块内部）。
      */
     public static final class GoalGetToBlock implements Goal {
         public final int x, y, z;
@@ -228,11 +226,11 @@ public final class Goals {
             int dy = y - this.y;
             int dz = z - this.z;
             if (dx == 0 && dz == 0 && (dy == 0 || dy == -1)) {
-                return false; // cannot stand inside target block
+                return false; // 不能站在目标方块内部
             }
             int horizSq = dx * dx + dz * dz;
-            // Stand within vanilla 1.7.10 eye reach (<= ~4.2 blocks to block center):
-            // supports ground-level reach up to 5 blocks overhead (e.g. 6-layer Distillation Tower Output Hatch #5 at y=9 from y=4!)
+            // 站在原版 1.7.10 视线触及距离内（距方块中心 <= 约 4.2 格）：
+            // 支持站在地面触及头顶上方最高 5 格处（例如站在 y=4 触及 y=9 的 6 层蒸馏塔 5 号输出仓！）
             if (horizSq > 9 || dy < -5 || dy > 2) {
                 return false;
             }
@@ -266,8 +264,8 @@ public final class Goals {
     }
 
     /**
-     * Stand directly cardinally adjacent to {@code pos} (Manhattan distance 1 horizontally)
-     * so line-of-sight to the target block face cannot be obstructed by neighboring blocks or walls.
+     * 直接站在与 {@code pos} 水平正交相邻的位置（水平曼哈顿距离为 1），
+     * 确保通向目标方块表面的视线不会被相邻方块或墙壁遮挡。
      */
     public static final class GoalAdjacentBlock implements Goal {
         public final int x, y, z;

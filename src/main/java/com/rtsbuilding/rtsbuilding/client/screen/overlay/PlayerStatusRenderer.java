@@ -14,12 +14,10 @@ import com.rtsbuilding.rtsbuilding.platform.math.MathHelper;
 import static com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreenConstants.TOP_H;
 
 /**
- * Renders the player's health, food, armor and absorption status bars at the
- * top-right of the RTS builder screen using a compact RTS-style design.
+ * 采用紧凑的 RTS 风格设计，在 RTS 建造屏幕右上角渲染玩家的生命值、饥饿值、护甲值与伤害吸收状态条。
  *
- * <p>This class is intentionally stateless — every frame reads fresh data from
- * the local player and draws directly. It holds no animation state or cached
- * values, so it can be safely shared or recreated as needed.
+ * <p>本类特意保持无状态——每帧直接从本地玩家读取最新数据并立即绘制，
+ * 不保存任何动画状态或缓存数值，因此可按需安全共享或重建。
  */
 public final class PlayerStatusRenderer {
 
@@ -30,8 +28,8 @@ public final class PlayerStatusRenderer {
     }
 
     /**
-     * Renders all player status bars (HP, food, armor, absorption) at the
-     * top-right corner of the screen. Absorption is only drawn when active.
+     * 在屏幕右上角渲染所有玩家状态条（生命、饥饿、护甲、伤害吸收）。
+     * 伤害吸收条仅在处于激活状态时绘制。
      */
     public void render(LegacyGuiGraphics g) {
         Minecraft mc = Minecraft.getMinecraft();
@@ -48,7 +46,7 @@ public final class PlayerStatusRenderer {
         int rightEdge = this.screen.centerRightX();
         int row = 0;
 
-        // ---- Health Bar (red) ----
+        // ---- 生命值条（红色） ----
         float healthRatio = MathHelper.clamp(health / maxHealth, 0.0F, 1.0F);
         UiRect bounds = PlayerStatusLayout.bar(rightEdge, TOP_H, row++);
         PlayerStatusChromeRenderer.renderBar(
@@ -57,7 +55,7 @@ public final class PlayerStatusRenderer {
                 (int) bounds.getX() + 4, (int) bounds.getY() + 1,
                 PlayerStatusStyle.TEXT.toArgb(), false);
 
-        // ---- Food Bar (gold) ----
+        // ---- 饥饿值条（金色） ----
         float foodRatio = MathHelper.clamp(food / 20.0F, 0.0F, 1.0F);
         bounds = PlayerStatusLayout.bar(rightEdge, TOP_H, row++);
         PlayerStatusChromeRenderer.renderBar(
@@ -66,7 +64,7 @@ public final class PlayerStatusRenderer {
                 (int) bounds.getX() + 4, (int) bounds.getY() + 1,
                 PlayerStatusStyle.TEXT.toArgb(), false);
 
-        // ---- Armor Bar (steel blue) ----
+        // ---- 护甲值条（钢蓝色） ----
         float armorMax = Math.max(20, armor);
         float armorRatio = MathHelper.clamp(armor / armorMax, 0.0F, 1.0F);
         bounds = PlayerStatusLayout.bar(rightEdge, TOP_H, row++);
@@ -76,7 +74,7 @@ public final class PlayerStatusRenderer {
                 (int) bounds.getX() + 4, (int) bounds.getY() + 1,
                 PlayerStatusStyle.TEXT.toArgb(), false);
 
-        // ---- Absorption Bar (golden yellow, only when active) ----
+        // ---- 伤害吸收条（金黄色，仅在生效时绘制） ----
         if (absorption > 0.0F) {
             float absMax = Math.max(maxHealth, absorption);
             float absorptionRatio = MathHelper.clamp(absorption / absMax, 0.0F, 1.0F);

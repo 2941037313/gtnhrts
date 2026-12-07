@@ -14,13 +14,12 @@ import java.lang.reflect.Method;
 import java.util.Locale;
 
 /**
- * Anti-scald / anti-hot-ingot protection for GTNH 2.9.0.
+ * GTNH 2.9.0 防烫伤 / 高温热锭与深冷防冻伤保护工具类。
  *
- * <p>Detects GregTech hot ingots ({@code ingotHot*}, {@code gt.metaitem.01} meta 12000..12999) and
- * checks whether the player has heat protection (full Hazmat / Nano / Quantum suit, Fire Resistance,
- * or GT5u {@code GTUtility.isWearingFullHeatHazmat}). When unprotected, {@link ProductionJob}
- * coordinates zero-dwell hot-ingot transfers directly into a Vacuum Freezer or safe buffer storage
- * and refuses to prefetch or leave hot ingots sitting idle in the player's inventory.</p>
+ * <p>识别格雷科技高温热锭（{@code ingotHot*}、{@code gt.metaitem.01} meta 12000..12999）并检查玩家是否具备
+ * 隔热防护（全套防化服 Hazmat / 量子套 Quantum、抗火药水效果，或 GT5u {@code GTUtility.isWearingFullHeatHazmat}）。
+ * 当玩家缺乏防护时，{@link ProductionJob} 会协调零滞留的热锭直传流程（直接送入真空冷冻机或安全缓冲容器），
+ * 并拒绝预取热锭或让热锭滞留在玩家背包中。</p>
  */
 public final class HotItemSafetyHelper {
     private static boolean gtHazmatReflectInit;
@@ -33,14 +32,14 @@ public final class HotItemSafetyHelper {
     private static Method mBaublesGetBaubles;
 
     /**
-     * Pure-Java headless-testable heat and cryogenic frostbite protection policy.
+     * 可无头测试的纯 Java 高温隔热与深冷防冻伤保护策略。
      * <ul>
-     *   <li>Trusts {@code HazardProtection.isWearingFullHeatHazmat == false} when reflection succeeds
-     *       (never falling through to armor string heuristics on {@code Boolean.FALSE});</li>
-     *   <li>Excludes IC2 NanoSuit ({@code "nano"}) from fallback heat-protective armor heuristics;</li>
-     *   <li>Never lets {@code Potion.fireResistance} or {@code isImmuneToFire()} suppress cryogenic
-     *       ({@code <= 220K}, e.g. {@code liquid_nitrogen}, {@code liquid_oxygen}, {@code liquid_helium},
-     *       {@code cryotheum}) frostbite hazard protection.</li>
+     *   <li>当反射调用成功时严格采信 {@code HazardProtection.isWearingFullHeatHazmat == false}
+     *       （在返回 {@code Boolean.FALSE} 时绝不回退到护甲名称字符串启发式判断）；</li>
+     *   <li>从回退隔热护甲启发式规则中排除 IC2 纳米套（{@code "nano"}）；</li>
+     *   <li>绝不允许 {@code Potion.fireResistance} 或 {@code isImmuneToFire()} 屏蔽深冷流体/物品
+     *       （{@code <= 220K}，如 {@code liquid_nitrogen}、{@code liquid_oxygen}、{@code liquid_helium}、
+     *       {@code cryotheum}）的冻伤危险防护检查。</li>
      * </ul>
      */
     public static final class ProtectionPolicy {
@@ -65,7 +64,7 @@ public final class HotItemSafetyHelper {
         public static boolean isArmorPieceFallbackHeatProtective(String armorClassName, String armorUnlocName) {
             String cls = armorClassName != null ? armorClassName.toLowerCase(Locale.ROOT) : "";
             String unloc = armorUnlocName != null ? armorUnlocName.toLowerCase(Locale.ROOT) : "";
-            // IC2 NanoSuit ("nano") does NOT protect against GTNH EBF hot ingots!
+            // IC2 纳米套（"nano"）在 GTNH 中无法抵御工业高炉（EBF）产出的高温热锭烫伤！
             return cls.contains("hazmat") || cls.contains("quantum") || cls.contains("gravichest")
                     || unloc.contains("hazmat") || unloc.contains("quantum")
                     || unloc.contains("scuba") || unloc.contains("rubberboots");
@@ -90,7 +89,7 @@ public final class HotItemSafetyHelper {
                                                        int fallbackProtectedArmorPieces) {
             if (creativeMode) return true;
             if (isCryogenic) {
-                // Fire Resistance / fire immunity NEVER protects against cryogenic (<= 220K) frostbite!
+                // 抗火药水 / 火焰免疫绝不能抵御深冷（<= 220K）冻伤！
                 if (hazmatReflectResult != null) {
                     return hazmatReflectResult;
                 }
@@ -100,7 +99,7 @@ public final class HotItemSafetyHelper {
                 return true;
             }
             if (hazmatReflectResult != null) {
-                // Trust HazardProtection.isWearingFullHeatHazmat == false without falling through to armor string heuristic!
+                // 严格采信 HazardProtection.isWearingFullHeatHazmat == false，绝不回退到护甲字符串启发式判断！
                 return hazmatReflectResult || hasBaubleGloveProtection;
             }
             return hasBaubleGloveProtection || fallbackProtectedArmorPieces >= 4;
@@ -109,10 +108,10 @@ public final class HotItemSafetyHelper {
 
     private HotItemSafetyHelper() {}
 
-    /** Returns true if {@code stack} deals heat/scald or cryogenic frostbite damage when carried unprotected in GTNH. */
+    /** 判断在 GTNH 中无防护携带 {@code stack} 时是否会造成高温烫伤或深冷冻伤伤害。 */
     public static boolean isHotItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
-        // 0. Exact GTNH 2.9.0 GTUtility.getHeatDamageFromItem(stack) != 0 (positive = heat, negative = frost!)
+        // 0. 精确调用 GTNH 2.9.0 的 GTUtility.getHeatDamageFromItem(stack) != 0（正数为高温烫伤，负数为深冷冻伤！）
         initGtHazmatReflect();
         if (mGetHeatDamageFromItem != null) {
             try {
@@ -134,14 +133,14 @@ public final class HotItemSafetyHelper {
 
         String reg = String.valueOf(Item.itemRegistry.getNameForObject(stack.getItem())).toLowerCase(Locale.ROOT);
         int meta = stack.getItemDamage();
-        // GT5u MetaGenerated_Item_01: 12000..12999 is OrePrefixes.ingotHot; also check BartWorks/GT++ hot ingots
+        // GT5u MetaGenerated_Item_01：12000..12999 为 OrePrefixes.ingotHot；同时检查 BartWorks / GT++ 热锭
         if (reg.contains("gt.metaitem.01") && meta >= 12000 && meta < 13000) {
             return true;
         }
         if (reg.contains("ingothot") || reg.contains("hot_ingot") || reg.contains("hotingot")) {
             return true;
         }
-        // Hot or cryogenic fluid containers (molten metals, steam, lava, liquid O2/N2/He, cryotheum -> scald/frostbite!)
+        // 高温或深冷流体容器（熔融金属、蒸汽、岩浆、液氧/液氮/液氦、极寒之凛冰 -> 烫伤/冻伤！）
         try {
             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(stack);
             if (fs != null && fs.amount > 0 && fs.getFluid() != null) {
@@ -163,7 +162,7 @@ public final class HotItemSafetyHelper {
         return isHotDisplayName(disp);
     }
 
-    /** Returns true if {@code key} represents a hot ingot, molten/hot fluid, molten/hot fluid cell, or frostbite-hazard item. */
+    /** 判断 {@code key} 是否代表热锭、熔融/高温流体、高温流体单元或深冷冻伤危险物品。 */
     public static boolean isHotKey(ItemKey key) {
         if (key == null || key.isSmelteryFluid()) return false;
         if (key.isFluid()) {
@@ -191,7 +190,7 @@ public final class HotItemSafetyHelper {
         return isHotDisplayName(key.displayName);
     }
 
-    /** Returns true if {@code key} is specifically a cryogenic ({@code <= 220K}) frostbite hazard rather than heat. */
+    /** 判断 {@code key} 是否特指深冷（{@code <= 220K}）冻伤危险源而非高温危险源。 */
     public static boolean isCryogenicKey(ItemKey key) {
         if (key == null || key.isSmelteryFluid()) return false;
         if (key.isFluid()) {
@@ -219,7 +218,7 @@ public final class HotItemSafetyHelper {
         return false;
     }
 
-    /** Returns true if {@code stack} is specifically a cryogenic ({@code <= 220K}) frostbite hazard item/container. */
+    /** 判断 {@code stack} 是否特指深冷（{@code <= 220K}）冻伤危险物品或容器。 */
     public static boolean isCryogenicStack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         initGtHazmatReflect();
@@ -244,7 +243,7 @@ public final class HotItemSafetyHelper {
         return false;
     }
 
-    /** Returns true if the given fluid registry name is cryogenic ({@code <= 220K}). */
+    /** 判断给定的流体注册名是否属于深冷流体（{@code <= 220K}）。 */
     public static boolean isCryogenicFluidName(String fluidName) {
         if (fluidName == null || fluidName.isEmpty()) return false;
         if (ProtectionPolicy.isCryogenicFluidName(fluidName)) return true;
@@ -258,7 +257,7 @@ public final class HotItemSafetyHelper {
         return false;
     }
 
-    /** Returns true if the given fluid registry name is scalding (>= 373K) or cryogenic (<= 220K). */
+    /** 判断给定的流体注册名是否属于高温烫伤（>= 373K）或深冷冻伤（<= 220K）流体。 */
     public static boolean isHotFluidName(String fluidName) {
         if (fluidName == null || fluidName.isEmpty()) return false;
         String fl = fluidName.trim().toLowerCase(Locale.ROOT);
@@ -288,9 +287,9 @@ public final class HotItemSafetyHelper {
     }
 
     /**
-     * Hazard-aware player protection check: routes cryogenic ({@code <= 220K}) items/fluids to frost-hazmat
-     * protection (so {@code Potion.fireResistance} / {@code isImmuneToFire()} never suppresses frostbite protection!)
-     * and heat hazards to {@link #isPlayerHeatProtected(EntityPlayer)}.
+     * 区分危险源类型的玩家防护检查：将深冷（{@code <= 220K}）物品/流体路由至防冻保护检查
+     * （确保 {@code Potion.fireResistance} / {@code isImmuneToFire()} 绝不会误判为免疫冻伤！），
+     * 并将高温危险源路由至 {@link #isPlayerHeatProtected(EntityPlayer)}。
      */
     public static boolean isPlayerProtectedAgainst(EntityPlayer player, ItemKey key) {
         if (player == null) return false;
@@ -301,7 +300,7 @@ public final class HotItemSafetyHelper {
         return isPlayerHeatProtected(player);
     }
 
-    /** Overload checking exact {@link ItemStack} hazard type (cryogenic vs heat). */
+    /** 检查精确 {@link ItemStack} 危险类型（深冷 vs 高温）的重载方法。 */
     public static boolean isPlayerProtectedAgainst(EntityPlayer player, ItemStack stack) {
         if (player == null) return false;
         if (stack == null || !isHotItem(stack)) return true;
@@ -311,7 +310,7 @@ public final class HotItemSafetyHelper {
         return isPlayerHeatProtected(player);
     }
 
-    /** Returns true if {@code player} is currently immune to GTNH cryogenic frostbite damage. */
+    /** 判断 {@code player} 当前是否免疫 GTNH 深冷冻伤伤害。 */
     public static boolean isPlayerFrostProtected(EntityPlayer player) {
         if (player == null) return false;
         boolean creative = player.capabilities != null && player.capabilities.isCreativeMode;
@@ -334,7 +333,7 @@ public final class HotItemSafetyHelper {
         return ProtectionPolicy.isProtectedAgainstHazard(false, true, false, false, null, protectedPieces);
     }
 
-    /** Returns true if {@code player} is currently immune to GTNH hot-ingot scald damage. */
+    /** 判断 {@code player} 当前是否免疫 GTNH 热锭高温烫伤伤害。 */
     public static boolean isPlayerHeatProtected(EntityPlayer player) {
         if (player == null) return false;
         boolean creative = player.capabilities != null && player.capabilities.isCreativeMode;
@@ -360,7 +359,7 @@ public final class HotItemSafetyHelper {
         }
         boolean baubleGloves = isWearingHeatProofGlovesInBaubles(player);
         if (heatHazmat != null) {
-            // Trust HazardProtection.isWearingFullHeatHazmat (both TRUE and FALSE) without falling through to armor string heuristic!
+            // 严格采信 HazardProtection.isWearingFullHeatHazmat（无论 TRUE 或 FALSE），绝不回退到护甲字符串启发式判断！
             return ProtectionPolicy.isProtectedAgainstHazard(
                     false, false, false, false, heatHazmat, baubleGloves, 0);
         }
@@ -391,7 +390,7 @@ public final class HotItemSafetyHelper {
 
     private static boolean isWearingHeatProofGlovesInBaubles(EntityPlayer player) {
         if (player == null) return false;
-        // 1. Baubles / Baubles Expanded slots (GTNH 2.9.0 Heat-Proof Gloves / Insulated Gloves / Rings)
+        // 1. Baubles / Baubles Expanded 饰品栏槽位（GTNH 2.9.0 隔热手套 / 绝缘手套 / 戒指）
         if (mBaublesGetBaubles != null) {
             try {
                 Object invObj = mBaublesGetBaubles.invoke(null, player);
@@ -407,7 +406,7 @@ public final class HotItemSafetyHelper {
                 }
             } catch (Throwable ignored) {}
         }
-        // 2. Tinkers' Construct Glove accessory slot (TPlayerStats.armor slot 1)
+        // 2. 匠魂（Tinkers' Construct）手套饰品槽（TPlayerStats.armor 槽位 1）
         try {
             Class<?> clsStats = Class.forName("tconstruct.armor.player.TPlayerStats");
             Method mGet = clsStats.getMethod("get", EntityPlayer.class);
@@ -448,7 +447,7 @@ public final class HotItemSafetyHelper {
         String disp = stack.getDisplayName() != null ? stack.getDisplayName().toLowerCase(Locale.ROOT) : "";
         boolean isGlove = reg.contains("glove") || lu.contains("glove") || disp.contains("glove") || disp.contains("手套");
         if (!isGlove) return false;
-        // GTNH Insulated / Asbestos / Hazmat / Heat / Thermal / Rubber / Leather-insulated Gloves
+        // GTNH 绝缘 / 石棉 / 防化 / 隔热 / 热力 / 橡胶 / 皮革内衬手套
         return reg.contains("heat") || reg.contains("hazmat") || reg.contains("asbestos") || reg.contains("insulat")
                 || reg.contains("thermal") || reg.contains("fire") || reg.contains("gtnh") || reg.contains("dreamcraft")
                 || lu.contains("heat") || lu.contains("hazmat") || lu.contains("asbestos") || lu.contains("insulat")
@@ -457,13 +456,13 @@ public final class HotItemSafetyHelper {
                 || disp.contains("防烫") || disp.contains("隔热") || disp.contains("石棉") || disp.contains("耐热") || disp.contains("绝缘");
     }
 
-    /** Returns the first hot ItemKey currently sitting in the player's main inventory, or null if none. */
+    /** 返回当前滞留在玩家主背包中的第一个高温危险 ItemKey，若无则返回 null。 */
     public static ItemKey findHotItemInInventory(Minecraft mc) {
         java.util.List<ItemKey> all = findAllHotItemsInInventory(mc);
         return all.isEmpty() ? null : all.get(0);
     }
 
-    /** Returns all distinct hot ItemKeys currently sitting in the player's main inventory. */
+    /** 返回当前滞留在玩家主背包中的所有不同高温危险 ItemKey 集合。 */
     public static java.util.List<ItemKey> findAllHotItemsInInventory(Minecraft mc) {
         java.util.List<ItemKey> out = new java.util.ArrayList<>();
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return out;
@@ -479,7 +478,7 @@ public final class HotItemSafetyHelper {
         return out;
     }
 
-    /** Returns true if the given planned stage is a Vacuum Freezer cooling step. */
+    /** 判断给定的规划工序是否为真空冷冻机（Vacuum Freezer）冷却步骤。 */
     public static boolean isVacuumFreezerStage(ProductionPlan.PlannedStage stage) {
         if (stage == null || stage.recipe == null || stage.recipe.machineId == null) return false;
         String mid = stage.recipe.machineId.toLowerCase(Locale.ROOT);
@@ -487,8 +486,8 @@ public final class HotItemSafetyHelper {
     }
 
     /**
-     * Extracts the lowercase contained fluid name from a fluid-bearing cell/bucket {@link ItemKey}
-     * (e.g. {@code "IC2:itemFluidCell#fluid=molten.tin"} -&gt; {@code "molten.tin"}), or {@code null} if none.
+     * 从装有流体的单元/桶 {@link ItemKey} 中提取小写流体名
+     * （例如 {@code "IC2:itemFluidCell#fluid=molten.tin"} -&gt; {@code "molten.tin"}），不含流体则返回 {@code null}。
      */
     public static String extractContainedFluidName(ItemKey key) {
         if (key == null || key.registryId == null) return null;
@@ -499,9 +498,9 @@ public final class HotItemSafetyHelper {
     }
 
     /**
-     * Bug #94: Checks whether a carried hot item or hot fluid cell (e.g. {@code IC2:itemFluidCell#fluid=molten.tin})
-     * directly satisfies a planned stage input (either solid {@code ingotHot*} or fluid {@code fluid:molten.tin}),
-     * preventing fetch-then-offload infinite loops when delivering molten metals to an Assembler / Solidifier!
+     * Bug #94：检查随身携带的高温物品或高温流体单元（如 {@code IC2:itemFluidCell#fluid=molten.tin}）
+     * 是否直接满足当前规划工序的输入需求（无论是固体 {@code ingotHot*} 还是流体 {@code fluid:molten.tin}），
+     * 防止向组装机 / 流体固化机运送熔融金属时陷入“取出->紧急卸货”的死循环！
      */
     public static boolean hotItemMatchesInput(ItemKey carriedHot, ItemKey stageInput) {
         if (carriedHot == null || stageInput == null) return false;
@@ -521,7 +520,7 @@ public final class HotItemSafetyHelper {
         return false;
     }
 
-    /** Returns true if any input of {@code stage} is a hot item. */
+    /** 判断 {@code stage} 的任意输入是否包含高温危险物品。 */
     public static boolean stageConsumesHotItem(ProductionPlan.PlannedStage stage) {
         if (stage == null) return false;
         for (ItemKey k : stage.consumedInputs.keySet()) {
@@ -530,16 +529,16 @@ public final class HotItemSafetyHelper {
         return false;
     }
 
-    /** Returns true if the primary output of {@code stage} is a hot item. */
+    /** 判断 {@code stage} 的主产物是否为高温危险物品。 */
     public static boolean stageProducesHotItem(ProductionPlan.PlannedStage stage) {
         return stage != null && stage.recipe != null && isHotKey(stage.recipe.primaryOutput);
     }
 
     /**
-     * Batch Fix #44 (Zero-Dwell Anti-Scald): When the player lacks heat protection and a fetch list
-     * mixes non-hot inputs (e.g. Quantum Eyes, empty UFCs, tools) with hot items / molten fluid cells,
-     * strictly defer ALL hot items until every non-hot input is already in inventory!
-     * Returns only the non-hot entries when both exist; returns the original map when protected or homogeneous.
+     * Batch Fix #44（零滞留防烫伤）：当玩家缺乏隔热保护，且待取物料清单中同时混有普通物品
+     * （如量子之眼、空通用流体单元、工具）与高温物品/熔融流体单元时，
+     * 严格推迟所有高温物品的提取，直到全部非高温输入均已拿齐进背包为止！
+     * 当两类物品并存时仅返回非高温条目；若玩家有防护或清单全为同类物品则返回原映射表。
      */
     public static java.util.Map<ItemKey, Integer> filterDeferredHotDeficits(
             java.util.Map<ItemKey, Integer> mandatoryDeficits, boolean playerHeatProtected) {
@@ -559,7 +558,7 @@ public final class HotItemSafetyHelper {
         return (hasHot && !nonHot.isEmpty()) ? nonHot : mandatoryDeficits;
     }
 
-    /** Per-item hazard-aware overload honoring cryogenic vs heat protection separately. */
+    /** 按物品逐项区分深冷与高温防护状态的重载方法。 */
     public static java.util.Map<ItemKey, Integer> filterDeferredHotDeficits(
             java.util.Map<ItemKey, Integer> mandatoryDeficits, EntityPlayer player) {
         if (mandatoryDeficits == null || mandatoryDeficits.isEmpty()) {
@@ -579,7 +578,7 @@ public final class HotItemSafetyHelper {
         return (hasUnprotectedHazard && !safeNow.isEmpty()) ? safeNow : mandatoryDeficits;
     }
 
-    /** Returns true if {@code map} contains any hot item or hot/cryogenic fluid key. */
+    /** 判断 {@code map} 中是否包含任何高温物品或高温/深冷流体键。 */
     public static boolean containsAnyHotKey(java.util.Map<ItemKey, Integer> map) {
         if (map == null || map.isEmpty()) return false;
         for (java.util.Map.Entry<ItemKey, Integer> e : map.entrySet()) {
@@ -593,7 +592,7 @@ public final class HotItemSafetyHelper {
     private static void initGtHazmatReflect() {
         if (gtHazmatReflectInit) return;
         gtHazmatReflectInit = true;
-        // GTNH 2.9.0 moved full hazard protection to gregtech.api.hazards.HazardProtection!
+        // GTNH 2.9.0 已将完整环境危害防护逻辑迁移至 gregtech.api.hazards.HazardProtection！
         try {
             Class<?> clsHp = Class.forName("gregtech.api.hazards.HazardProtection");
             for (Method m : clsHp.getMethods()) {

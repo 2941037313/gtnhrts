@@ -5,33 +5,27 @@ import com.rtsbuilding.rtsbuilding.platform.math.BlockPos;
 import com.rtsbuilding.rtsbuilding.platform.math.EnumFacing;
 
 /**
- * Container for shape-building data types used in the multi-click shape
- * build pipeline (line, square, wall, circle, box).
+ * 多步点击形状建造管线（直线、矩形、墙体、圆形、长方体）所用的数据类型容器。
  * <p>
- * Groups three closely coupled types that are always used together in the
- * shape build flow:
+ * 聚合了形状建造流程中紧密协作的三个类型：
  * <ul>
- *   <li>{@link Phase} — enum for the current interaction stage</li>
- *   <li>{@link Input} — immutable input parameters for geometry computation</li>
- *   <li>{@link Session} — full session state including phase and height drag ref</li>
+ *   <li>{@link Phase} —— 当前交互阶段枚举</li>
+ *   <li>{@link Input} —— 用于几何计算的不可变输入参数</li>
+ *   <li>{@link Session} —— 包含阶段与高度拖拽基准的完整会话状态</li>
  * </ul>
  * <p>
- * All types here are tightly coupled to {@link ShapeGeometryUtil} and
+ * 此处所有类型均与 {@link ShapeGeometryUtil} 紧密配合使用。
  */
 public final class ShapeBuildTypes {
 
     /**
-     * Shape build phase.
+     * 形状建造交互阶段。
      * <p>
-     * Represents the current interaction stage when the player is defining
-     * a shape through successive clicks:
+     * 表示玩家通过连续点击定义几何形状时所处的当前阶段：
      * <ul>
-     *   <li>{@link #NEED_SECOND_POINT} — first anchor placed, waiting for
-     *       the second anchor click</li>
-     *   <li>{@link #NEED_THIRD_POINT} — second anchor placed, waiting for
-     *       height drag input (cube only)</li>
-     *   <li>{@link #READY_CONFIRM} — all anchors determined, waiting for
-     *       placement confirmation</li>
+     *   <li>{@link #NEED_SECOND_POINT} —— 已放置第一个锚点，等待点击第二个锚点</li>
+     *   <li>{@link #NEED_THIRD_POINT} —— 已放置第二个锚点，等待鼠标拖拽高度输入（仅立方体模式）</li>
+     *   <li>{@link #READY_CONFIRM} —— 所有锚点均已确定，等待最终确认放置</li>
      * </ul>
      */
     public enum Phase {
@@ -41,19 +35,17 @@ public final class ShapeBuildTypes {
     }
 
     /**
-     * Shape build input (immutable).
+     * 形状建造输入参数（不可变）。
      * <p>
-     * Contains all parameters needed to compute the block positions for a
-     * shape, including the shape kind, reference plane orientation,
-     * placement face, two anchor positions, and an optional height offset
-     * used only for the BOX shape.
+     * 包含计算一个形状全部方块坐标所需的参数：形状类型、参考平面朝向、
+     * 放置朝向、两个锚点坐标，以及仅用于 {@code BOX} 形状的可选高度偏移量。
      *
-     * @param shape          the shape kind (LINE, SQUARE, WALL, CIRCLE, BOX)
-     * @param planeFace      the reference-plane direction the shape lives on
-     * @param placementFace  the face toward which blocks are placed
-     * @param pointA         first anchor point (origin corner)
-     * @param pointB         second anchor point (opposite corner / end)
-     * @param boxHeightOffset height offset in blocks (BOX only, 0 otherwise)
+     * @param shape           形状类型（LINE、SQUARE、WALL、CIRCLE、BOX）
+     * @param planeFace       形状所在的参考平面法向
+     * @param placementFace   方块放置所朝向的面
+     * @param pointA          第一锚点（起始角点）
+     * @param pointB          第二锚点（对角点 / 终点）
+     * @param boxHeightOffset 以方块为单位的高度偏移量（仅 BOX 使用，其余形状为 0）
      */
     public static final class Input {
         private final BuildShape shape;
@@ -102,20 +94,19 @@ public final class ShapeBuildTypes {
     }
 
     /**
-     * Shape build session (immutable, extends the Input concept).
+     * 形状建造会话状态（不可变，在 Input 概念基础上扩展）。
      * <p>
-     * Tracks the complete interactive state of an ongoing shape build.
-     * Adds the current {@link Phase}, a height-offset value, and a
-     * Y-coordinate reference for mouse-based height dragging.
+     * 跟踪一次正在进行的交互式形状建造完整状态，
+     * 额外维护当前 {@link Phase}、高度偏移值以及用于鼠标拖拽调节高度的屏幕 Y 基准坐标。
      *
-     * @param shape               the shape kind
-     * @param planeFace           the reference-plane direction
-     * @param placementFace       the placement face
-     * @param pointA              first anchor point
-     * @param pointB              second anchor point (null until placed)
-     * @param phase               current interaction stage
-     * @param boxHeightOffset     height offset in blocks (BOX only)
-     * @param boxHeightMouseBaseY screen Y at which height-drag started
+     * @param shape               形状类型
+     * @param planeFace           参考平面朝向
+     * @param placementFace       放置朝向
+     * @param pointA              第一锚点
+     * @param pointB              第二锚点（未放置前为 {@code null}）
+     * @param phase               当前交互阶段
+     * @param boxHeightOffset     以方块为单位的高度偏移量（仅 BOX 使用）
+     * @param boxHeightMouseBaseY 开始拖拽高度时的屏幕 Y 坐标基准
      */
     public static final class Session {
         private final BuildShape shape;

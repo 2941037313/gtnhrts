@@ -24,16 +24,16 @@ import java.util.function.DoubleConsumer;
 import java.util.function.IntConsumer;
 
 /**
- * High-DPI TRM-UI &amp; Skija widget library rendered in 1:1 CSS virtual pixels.
+ * 在 1:1 CSS 虚拟像素坐标系下渲染的高 DPI TRM-UI 交互组件库。
  *
- * <p>Implements Turing-Mirror TRM-UI's signature visual grammar and smooth frame-independent motion:
+ * <p>完整实现 Turing-Mirror TRM-UI 标志性的视觉语法与帧率无关的平滑动画：
  * <ul>
- *   <li>Layered flat surfaces ({@code --shell-bg}, {@code --workspace-bg}, {@code --group}, {@code --surface})
- *       with 2-tier radii ({@code --r = 14px}, {@code --rs = 8px}) — 100% identical on Vulkan and OpenGL;</li>
- *   <li>Horizontal {@link #drawSegmentControl} and {@link #drawTabs} with smoothly gliding active indicator thumbs;</li>
- *   <li>Top-layer portal {@link #drawDropdown} and {@link #openCustomPopover} with rotating chevron icons,
- *       auto above/below flipping, and smooth enter/exit scale + slide + fade animations;</li>
- *   <li>Smoothly sliding toggle switches ({@link #drawSwitch}) and crisp accessible Light/Dark tones.</li>
+ *   <li>双层圆角体系（{@code --r = 14px}、{@code --rs = 8px}）的分层扁平表面
+ *       （{@code --shell-bg}、{@code --workspace-bg}、{@code --group}、{@code --surface}）——在 Vulkan 与 OpenGL 下 100% 一致；</li>
+ *   <li>带平滑滑动选中指示块的水平分段控制器 {@link #drawSegmentControl} 与标签栏 {@link #drawTabs}；</li>
+ *   <li>带箭头旋转过渡、上下空间自动翻转及缩放+位移+淡入淡出动效的顶层传送门下拉框 {@link #drawDropdown}
+ *       与自定义气泡菜单 {@link #openCustomPopover}；</li>
+ *   <li>平滑滑动的拨动开关（{@link #drawSwitch}）以及兼顾深浅色高对比度可读性的语义配色。</li>
  * </ul></p>
  */
 public final class LiquidWidgets {
@@ -75,7 +75,7 @@ public final class LiquidWidgets {
         }
     }
 
-    /** Independent wheel-scrollable rectangular region registered each frame (zero cross-panel collisions!). */
+    /** 每帧注册的独立滚轮可滚动矩形区域（彻底杜绝跨面板滚动串扰！）。 */
     public static final class ScrollZone {
         public final String id;
         public final int x, y, w, h;
@@ -171,7 +171,7 @@ public final class LiquidWidgets {
     }
 
     /**
-     * Pure-Java headless-safe text editing &amp; word-boundary policy (zero {@code net.minecraft.*} / {@code org.lwjgl.*} refs).
+     * 纯 Java 无头安全的文本编辑与词边界跳转策略（零 {@code net.minecraft.*} / {@code org.lwjgl.*} 引用）。
      */
     public static final class TextEditPolicy {
         public static final int KEY_BACK = 14;
@@ -269,7 +269,7 @@ public final class LiquidWidgets {
             if (keyCode == KEY_END) {
                 return new EditState(val, val.length(), false);
             }
-            // Backspace (or ASCII 127 from Ctrl+Backspace on Linux/Windows)
+            // 退格删除（Backspace，或 Linux/Windows 下 Ctrl+Backspace 产生的 ASCII 127）
             if (keyCode == KEY_BACK || ch == 127) {
                 if (allSel) return clear();
                 if (caret <= 0) return new EditState(val, 0, false);
@@ -277,7 +277,7 @@ public final class LiquidWidgets {
                 String next = val.substring(0, cutStart) + val.substring(caret);
                 return new EditState(next, cutStart, false);
             }
-            // Forward Delete
+            // 向后删除（Delete）
             if (keyCode == KEY_DELETE) {
                 if (allSel) return clear();
                 if (caret >= val.length()) return new EditState(val, caret, false);
@@ -285,11 +285,11 @@ public final class LiquidWidgets {
                 String next = val.substring(0, caret) + val.substring(cutEnd);
                 return new EditState(next, caret, false);
             }
-            // Select All (Ctrl+A or SOH ch==1)
+            // 全选（Ctrl+A 或控制字符 SOH ch==1）
             if ((ctrlDown && keyCode == KEY_A) || ch == 1) {
                 return new EditState(val, val.length(), !val.isEmpty());
             }
-            // Printable character insertion at caretPos
+            // 在光标位置 caretPos 处插入可打印字符
             if (ch >= 32) {
                 String base = allSel ? "" : val;
                 int insPos = allSel ? 0 : caret;
@@ -303,7 +303,7 @@ public final class LiquidWidgets {
         }
     }
 
-    /** Pure-Java headless-safe thin scrollbar thumb geometry &amp; drag/track-click math. */
+    /** 纯 Java 无头安全的细滚动条滑块几何计算与拖拽/轨道点击换算工具。 */
     public static final class ScrollBarMath {
         private ScrollBarMath() {}
 
@@ -331,7 +331,7 @@ public final class LiquidWidgets {
     }
 
     private static final class ScrollBarZone {
-        final String regionId; // "__popup__" for activePopup
+        final String regionId; // 当前顶层弹出窗使用固定标识 "__popup__"
         final int x, y, h;
         final double thumbY, thumbH;
         final int maxScroll;
@@ -357,7 +357,7 @@ public final class LiquidWidgets {
         }
     }
 
-    /** Custom action item for rich TRM-UI Popover / Dropdown menus (supporting dividers and tones). */
+    /** 富交互 TRM-UI 气泡菜单 / 下拉菜单的自定义操作项（支持分隔线与语义色调）。 */
     public static final class MenuOption {
         public final String label;
         public final String subLabel;
@@ -387,14 +387,14 @@ public final class LiquidWidgets {
         }
     }
 
-    /** Sliding indicator geometry state for horizontal SegmentControl / Tabs. */
+    /** 水平分段控制器 SegmentControl 与标签栏 Tabs 的滑动指示器几何状态。 */
     private static final class SliderAnimState {
         double curX;
         double curW;
         boolean initialized;
     }
 
-    /** Active or closing top-layer TRM-UI Dropdown / Popover state. */
+    /** 处于展开或收起动画中的顶层 TRM-UI 下拉菜单 / 气泡窗状态。 */
     private static final class PopupState {
         String id;
         int anchorX, anchorY, anchorW, anchorH;
@@ -405,8 +405,8 @@ public final class LiquidWidgets {
         Runnable onHeaderAction;
         List<MenuOption> options = new ArrayList<>();
         boolean open;
-        float progress; // 0 = closed, 1 = fully open
-        // Computed panel bounds & scroll state on last rendered frame
+        float progress; // 展开进度：0 表示完全收起，1 表示完全展开
+        // 上一渲染帧计算出的弹出面板边界与内部滚动状态
         int popX, popY, popW, popH;
         int scrollPx;
         int maxScrollPx;
@@ -430,22 +430,22 @@ public final class LiquidWidgets {
     private int lastKnownMouseX = -1000;
     private int lastKnownMouseY = -1000;
 
-    // Deferred hover tooltip state (rendered in top overlay pass so it never clips under panels)
+    // 延迟渲染的悬停提示文本状态（在最顶层叠加通道绘制，绝不被面板裁切遮挡）
     private String deferredTooltipText;
     private String deferredTooltipSub;
     private int deferredTooltipX;
     private int deferredTooltipY;
 
-    // Modal click/scroll/input isolation watermarks (prevents clicking through Settings modal into underlying page!)
+    // 模态层点击/滚轮/输入隔离水位线（防止点击设置模态窗时穿透触发底层页面控件！）
     private int modalHitStart = 0;
     private int modalSliderStart = 0;
     private int modalScrollStart = 0;
     private int modalScrollBarStart = 0;
-    // Horizontal clamping bounds for top-layer Popups/Dropdowns (keeps popups inside center shell, never over NEI!)
+    // 顶层弹窗/下拉菜单的水平钳制边界（确保弹窗严格留在中央主外壳内，绝不遮挡两侧 NEI！）
     private int popupClampMinX = 8;
     private int popupClampMaxX = Integer.MAX_VALUE;
 
-    // TRM-UI Frame-independent Motion States
+    // TRM-UI 帧率无关动画状态集合
     private long lastFrameNs = 0L;
     private float frameDt = 0.016f;
     private final Map<String, SliderAnimState> sliderAnims = new HashMap<>();
@@ -490,7 +490,7 @@ public final class LiquidWidgets {
             ti.clearButtonVisible = false;
         }
 
-        // Advance active popup enter/exit animation smoothly (enter ~180ms, exit ~220ms)
+        // 平滑推进当前弹窗的展开/收起动画（展开约 180ms，收起约 220ms）
         if (activePopup != null) {
             if (activePopup.open) {
                 activePopup.progress = Math.min(1.0f, activePopup.progress + frameDt / 0.175f);
@@ -503,15 +503,15 @@ public final class LiquidWidgets {
         }
     }
 
-    /** Restricts top-layer popups/dropdowns horizontally (e.g. inside center shell so they never overlap NEI docks). */
+    /** 限制顶层弹窗/下拉框的水平活动范围（例如限制在中央主外壳内，避免遮挡 NEI 侧边栏）。 */
     public void setPopupHorizontalBounds(int minX, int maxX) {
         this.popupClampMinX = Math.max(8, minX);
         this.popupClampMaxX = Math.max(this.popupClampMinX + 180, maxX);
     }
 
     /**
-     * Marks the start of an interactive modal overlay layer for this frame: suppresses all previously
-     * registered underlying hits, sliders, scroll zones, and text inputs so clicks can never pass through a modal.
+     * 标记当前帧交互式模态遮罩层的起点：自动屏蔽此前已注册的所有底层点击热区、滑块、
+     * 滚动区域与文本输入框，确保鼠标点击绝不会穿透模态窗。
      */
     public void beginModalLayer() {
         modalHitStart = hits.size();
@@ -526,7 +526,7 @@ public final class LiquidWidgets {
         syncImeFocus();
     }
 
-    /** Schedules a top-layer hover tooltip to render at the end of the current frame. */
+    /** 排入一条顶层悬停提示，留待当前帧末尾统一绘制。 */
     public void deferTooltip(String text, int mx, int my) {
         deferTooltip(text, "", mx, my);
     }
@@ -543,7 +543,7 @@ public final class LiquidWidgets {
         return deferredTooltipText;
     }
 
-    /** Renders any deferred hover tooltip cleanly inside viewport bounds {@code (vw, vh)}. */
+    /** 在视口边界 {@code (vw, vh)} 内干净地绘制延迟排入的悬停提示框。 */
     public void renderDeferredTooltip(int vw, int vh) {
         if (deferredTooltipText == null || deferredTooltipText.isEmpty() || isPopupOpen()) return;
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
@@ -579,7 +579,7 @@ public final class LiquidWidgets {
         return frameDt;
     }
 
-    /** Critically damped exponential approach matching TRM-UI --ease-nav feel (zero overshoot). */
+    /** 贴合 TRM-UI {@code --ease-nav} 手感的临界阻尼指数逼近插值（零过冲回弹）。 */
     public double approach(double cur, double target, double speed) {
         double alpha = 1.0 - Math.exp(-speed * frameDt);
         double next = cur + (target - cur) * alpha;
@@ -633,7 +633,7 @@ public final class LiquidWidgets {
     }
     public boolean hasFocusedInput() { return focusedInputId != null; }
 
-    /** Releases any active text focus and OS/SDL3 IME session cleanly (call from {@code onGuiClosed()}). */
+    /** 干净释放当前激活的文本输入焦点及操作系统/SDL3 输入法会话（供 {@code onGuiClosed()} 调用）。 */
     public void releaseImeFocus() {
         this.focusedInputId = null;
         this.focusChangedSinceLastFrame = false;
@@ -670,7 +670,7 @@ public final class LiquidWidgets {
         hits.add(new HitZone(x, y, w, h, onLeft, onRight));
     }
 
-    /** Registers a region-aware scrollable area for this frame and returns its clamped scroll offset. */
+    /** 为当前帧注册一个区域感知的可滚动视口，并返回钳制后的合法滚动偏移量。 */
     public int registerScrollRegion(String id, int x, int y, int w, int h, int totalItems, int visibleItems) {
         int maxSc = Math.max(0, totalItems - Math.max(1, visibleItems));
         int cur = scrollOffsets.getOrDefault(id, 0);
@@ -711,7 +711,7 @@ public final class LiquidWidgets {
         return scrollOffsets.getOrDefault(id, 0);
     }
 
-    /** Routes a mouse wheel delta to active popup first, then whichever registered scroll region contains {@code (mx, my)}. */
+    /** 将鼠标滚轮增量优先路由至顶层活动弹窗，其次路由至包含坐标 {@code (mx, my)} 的已注册滚动区域。 */
     public boolean handleMouseWheel(int mx, int my, int wheelDelta) {
         boolean shiftDown = false;
         try {
@@ -746,8 +746,8 @@ public final class LiquidWidgets {
     }
 
     /**
-     * Draws a crisp TRM-UI rounded scrollbar track &amp; interactive thumb when {@code totalItems > visibleItems},
-     * automatically binding mouse-drag and track-click to the matching registered {@link ScrollZone}.
+     * 当 {@code totalItems > visibleItems} 时绘制清晰的 TRM-UI 圆角滚动条轨道与可交互滑块，
+     * 并自动将鼠标拖拽与轨道点击绑定至对应已注册的 {@link ScrollZone}。
      */
     public void drawThinScrollBar(int x, int y, int h, int scroll, int visibleItems, int totalItems) {
         if (totalItems <= visibleItems || h < 18 || visibleItems <= 0) return;
@@ -789,7 +789,7 @@ public final class LiquidWidgets {
         }
     }
 
-    /** Headless-safe registration of a scrollbar track &amp; thumb hitbox (zero OpenGL calls) for unit tests. */
+    /** 面向无头单元测试的滚动条轨道与滑块热区注册辅助方法（零 OpenGL 调用）。 */
     public void registerScrollBarHeadless(String regionId, int x, int y, int h, int scroll, int visibleItems, int totalItems) {
         if (regionId == null || totalItems <= visibleItems || h < 18 || visibleItems <= 0) return;
         double thumbH = ScrollBarMath.computeThumbHeight(h, visibleItems, totalItems);
@@ -801,7 +801,7 @@ public final class LiquidWidgets {
     public boolean handleMouseClicked(int mx, int my, int button) {
         lastKnownMouseX = mx;
         lastKnownMouseY = my;
-        // 1. Active floating TRM-UI Dropdown/Popover always receives priority!
+        // 1. 当前展开的顶层悬浮 TRM-UI 下拉框/气泡窗始终享有最高点击优先级！
         if (activePopup != null && activePopup.open) {
             boolean inPop = mx >= activePopup.popX && mx < activePopup.popX + activePopup.popW
                     && my >= activePopup.popY && my < activePopup.popY + activePopup.popH;
@@ -829,14 +829,14 @@ public final class LiquidWidgets {
                 }
                 return true;
             }
-            // Clicking on the trigger itself closes smoothly without immediately reopening
+            // 点击触发按钮自身时平滑收起菜单，避免当帧关闭后又立即重新展开
             boolean onTrigger = mx >= activePopup.anchorX && mx < activePopup.anchorX + activePopup.anchorW
                     && my >= activePopup.anchorY && my < activePopup.anchorY + activePopup.anchorH;
             activePopup.open = false;
             if (onTrigger && button == 0) {
                 return true;
             }
-            // Fall through if clicked outside so the user can directly interact with the page
+            // 点击弹窗外部时收起菜单并向下透传事件，让用户能直接一步操作页面控件
         }
 
         for (TextInput ti : inputs) {
@@ -949,14 +949,14 @@ public final class LiquidWidgets {
             if (target.onEnter != null) target.onEnter.run();
             return true;
         }
-        // Ctrl+C (Copy: keyCode KEY_C with Ctrl, OR ASCII ETX ch==3)
+        // Ctrl+C（复制：按住 Ctrl 触发 KEY_C，或收到控制字符 ASCII ETX ch==3）
         if ((ctrlDown && keyCode == TextEditPolicy.KEY_C) || ch == 3) {
             if (!target.password && !target.value.isEmpty()) {
                 try { GuiScreen.setClipboardString(target.value); } catch (Throwable ignored) {}
             }
             return true;
         }
-        // Ctrl+X (Cut: keyCode KEY_X with Ctrl, OR ASCII CAN ch==24)
+        // Ctrl+X（剪切：按住 Ctrl 触发 KEY_X，或收到控制字符 ASCII CAN ch==24）
         if ((ctrlDown && keyCode == TextEditPolicy.KEY_X) || ch == 24) {
             if (!target.password && !target.value.isEmpty()) {
                 try { GuiScreen.setClipboardString(target.value); } catch (Throwable ignored) {}
@@ -964,7 +964,7 @@ public final class LiquidWidgets {
             target.commitEdit(TextEditPolicy.clear());
             return true;
         }
-        // Ctrl+V (Paste: keyCode KEY_V with Ctrl, OR ASCII SYN ch==22 matching vanilla GuiTextField + lwjgl3ify!)
+        // Ctrl+V（粘贴：按住 Ctrl 触发 KEY_V，或收到与原版 GuiTextField + lwjgl3ify 一致的 ASCII SYN ch==22！）
         if ((ctrlDown && keyCode == TextEditPolicy.KEY_V) || ch == 22) {
             String clip = null;
             try { clip = GuiScreen.getClipboardString(); } catch (Throwable ignored) {}
@@ -986,11 +986,11 @@ public final class LiquidWidgets {
     }
 
     // =========================================================================
-    //  Signature TRM-UI Interactive Controls (Horizontal Sliding & Dropdowns)
+    //  标志性 TRM-UI 交互控件（水平滑动指示与动画下拉菜单）
     // =========================================================================
 
     /**
-     * TRM-UI Horizontal {@code SegmentControl} with a smoothly gliding elevated pill thumb.
+     * 带平滑滑动凸起胶囊滑块的 TRM-UI 水平分段控制器 {@code SegmentControl}。
      */
     public void drawSegmentControl(String id, int x, int y, int w, int h,
                                    String[] labels, RtsIcons.Icon[] icons, int selectedIdx,
@@ -1001,7 +1001,7 @@ public final class LiquidWidgets {
         int n = labels.length;
         int safeIdx = Math.max(0, Math.min(n - 1, selectedIdx));
 
-        // Recessed pill track (--rail / subtle translucent track on trueGlass)
+        // 内凹胶囊底槽轨道（常规模式使用 --rail，玻璃模式使用柔和半透明底槽）
         double trackRad = 10.0;
         int trackBg = theme.trueGlass
                 ? RtsTheme.withAlpha(pal.bg, 0.34f)
@@ -1029,7 +1029,7 @@ public final class LiquidWidgets {
             anim.curW = approach(anim.curW, targetW, 18.0);
         }
 
-        // Hover preview tint for hovered unselected segments
+        // 鼠标悬停在未选中分段上时的轻柔预览底色
         double thumbH = Math.max(12.0, h - pad * 2.0);
         double thumbY = y + pad;
         for (int i = 0; i < n; i++) {
@@ -1040,7 +1040,7 @@ public final class LiquidWidgets {
             }
         }
 
-        // Gliding elevated TRM-UI thumb (--seg-thumb + subtle glass top inner rim)
+        // 平滑滑动的凸起 TRM-UI 选中滑块（--seg-thumb + 玻璃模式微光顶边内缘）
         int thumbBg = theme.trueGlass
                 ? RtsTheme.withAlpha(pal.accent, 0.28f)
                 : pal.trmSegThumb();
@@ -1054,7 +1054,7 @@ public final class LiquidWidgets {
             LiquidGlassRenderer.drawRoundedRect(anim.curX + 6.0, thumbY + 0.6, Math.max(0.0, anim.curW - 12.0), 0.7, 0.35, 0x90FFFFFF);
         }
 
-        // Segment labels & icons
+        // 绘制各分段的文本标签与前置图标
         RtsTrueTypeFont fActive = RtsTrueTypeFont.bold(12.0f);
         RtsTrueTypeFont fIdle = RtsTrueTypeFont.regular(12.0f);
         for (int i = 0; i < n; i++) {
@@ -1093,7 +1093,7 @@ public final class LiquidWidgets {
     }
 
     /**
-     * TRM-UI Horizontal {@code Tabs} bar with baseline hairline and smoothly gliding {@code --accent} underline.
+     * 带底边细基线与平滑滑动 {@code --accent} 强调色下划线的 TRM-UI 水平标签栏 {@code Tabs}。
      */
     public void drawTabs(String id, int x, int y, int w, int h,
                          String[] labels, int selectedIdx, int mx, int my, final IntConsumer onSelect) {
@@ -1102,7 +1102,7 @@ public final class LiquidWidgets {
         int n = labels.length;
         int safeIdx = Math.max(0, Math.min(n - 1, selectedIdx));
 
-        // Subtle baseline across full width
+        // 贯穿全宽的柔和底边细基线
         LiquidGlassRenderer.drawRoundedRect(x, y + h - 1.0, w, 1.0, 0.5, pal.trmHairline());
 
         RtsTrueTypeFont fActive = RtsTrueTypeFont.bold(13.0f);
@@ -1117,7 +1117,7 @@ public final class LiquidWidgets {
             tabW[i] = tw;
             cursor += tw + 6.0;
         }
-        // Shrink proportionally if wider than available container
+        // 当总宽度超出容器可用宽度时按比例均匀压缩各标签间距
         double totalNeeded = cursor - 6.0 - x;
         if (totalNeeded > w && totalNeeded > 1.0) {
             double scale = w / totalNeeded;
@@ -1129,7 +1129,7 @@ public final class LiquidWidgets {
             }
         }
 
-        // Gliding accent bar animation
+        // 推进底部强调色滑条平滑位移动画
         SliderAnimState anim = sliderAnims.get("tab:" + id);
         if (anim == null) {
             anim = new SliderAnimState();
@@ -1168,12 +1168,12 @@ public final class LiquidWidgets {
             });
         }
 
-        // Crisp sliding accent bar at bottom edge
+        // 贴合底边的清晰滑动强调色指示条
         LiquidGlassRenderer.drawRoundedRect(anim.curX, y + h - 2.5, anim.curW, 2.5, 1.25, pal.accent);
     }
 
     /**
-     * TRM-UI Animated {@code Dropdown} select control with smoothly rotating chevron &amp; portal popup list.
+     * 带平滑旋转箭头与顶层传送门弹出列表的 TRM-UI 动画下拉选择器 {@code Dropdown}。
      */
     public void drawDropdown(final String id, final int x, final int y, final int w, final int h,
                              String currentLabel, final String[] optionLabels, final int selectedIdx,
@@ -1195,8 +1195,8 @@ public final class LiquidWidgets {
     }
 
     /**
-     * TRM-UI Menu / Popover trigger button (used by Header Theme Dropdown, AI Provider Preset Dropdown,
-     * Bottom Queue Popover, etc.) with smoothly rotating chevron and animated enter/exit popup.
+     * TRM-UI 菜单 / 气泡窗触发按钮（供顶栏主题菜单、AI 服务商预设菜单、底栏任务队列气泡窗等复用），
+     * 自带箭头平滑旋转与弹出层进出场过渡动画。
      */
     public void drawMenuTrigger(final String id, final int x, final int y, final int w, final int h,
                                 RtsIcons.Icon leadingIcon, String label, boolean primaryStyle,
@@ -1208,13 +1208,13 @@ public final class LiquidWidgets {
         boolean open = isPopupOpen(id);
         boolean hover = mx >= x && mx < x + w && my >= y && my < y + h;
 
-        // Smooth chevron rotation 0..180 deg
+        // 0..180 度箭头平滑旋转插值
         float targetRot = open ? 1.0f : 0.0f;
         float curRot = chevronAnims.getOrDefault(id, targetRot);
         curRot = approachF(curRot, targetRot, 18.0f);
         chevronAnims.put(id, curRot);
 
-        // Keep anchor & options fresh while popup is open
+        // 在气泡窗保持展开期间实时同步最新锚点位置与菜单项列表
         if (activePopup != null && id.equals(activePopup.id) && activePopup.open) {
             activePopup.anchorX = x;
             activePopup.anchorY = y;
@@ -1259,7 +1259,7 @@ public final class LiquidWidgets {
         String trimmed = font.trim(safe, (float) maxTextW);
         font.draw(trimmed, x + leftPad, y + (h - font.height()) * 0.5, fg);
 
-        // Smoothly rotating TRM-UI chevron (points up when preferAbove & closed, rotates 180° when open!)
+        // 平滑旋转的 TRM-UI 展开箭头（preferAbove 且未展开时朝上，展开后顺时针旋转 180°！）
         float baseDeg = preferAbove ? 180.0f : 0.0f;
         float deg = baseDeg + curRot * 180.0f;
         int chevCol = primaryStyle ? pal.onAccent() : (open ? pal.trmAccentText() : pal.muted);
@@ -1292,8 +1292,8 @@ public final class LiquidWidgets {
     }
 
     /**
-     * Renders the active/closing TRM-UI floating Dropdown or Popover above all window surfaces with
-     * smooth scale, vertical slide, and fade animations. Must be invoked at the end of {@code drawScreen}.
+     * 在所有窗口表面最上方渲染处于展开或收起过渡中的 TRM-UI 悬浮下拉框或气泡窗，
+     * 带平滑缩放、纵向微移与淡入淡出动效。必须在 {@code drawScreen} 末尾调用。
      */
     public void renderPopups(int vw, int vh, int mx, int my) {
         lastKnownMouseX = mx;
@@ -1310,7 +1310,7 @@ public final class LiquidWidgets {
         int pad = 6;
         int headerH = hasHeader ? 34 : 0;
 
-        // Compute natural popup width & height
+        // 计算弹出面板的自然内容宽度与高度
         int contentW = Math.max(ps.minWidth, ps.anchorW);
         int listH = 0;
         for (MenuOption opt : ps.options) {
@@ -1480,10 +1480,10 @@ public final class LiquidWidgets {
     }
 
     // =========================================================================
-    //  Core TRM-UI Primitives (Flat Layered Surfaces, Crisp Hairlines)
+    //  核心 TRM-UI 基础图元（分层扁平表面与清晰 1px 细线描边）
     // =========================================================================
 
-    /** TRM-UI Card / Group surface (r=14px --r, --group fill + 1px --hairline). */
+    /** TRM-UI 卡片 / 分组容器表面（圆角 r=14px --r，填充 --group + 1px --hairline 细边框）。 */
     public void drawCard(int x, int y, int w, int h, boolean accentHero) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
@@ -1507,7 +1507,7 @@ public final class LiquidWidgets {
                 fill, fill, border, 1.0f, 0f, 0f, 0f, 0f, -1f);
     }
 
-    /** TRM-UI Row item inside a card or list (r=8px --rs, subtle inset surface). */
+    /** 卡片或列表内部的 TRM-UI 行容器（圆角 r=8px --rs，柔和内嵌表面）。 */
     public void drawRow(int x, int y, int w, int h, boolean selected, boolean hovered) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
@@ -1544,7 +1544,7 @@ public final class LiquidWidgets {
         return drawIconTextButton(x, y, w, h, icon, "", variant, mx, my, onLeft, null);
     }
 
-    /** TRM-UI Button (r=8px --rs; clean flat fills & hairline outlines, zero glossy gradients). */
+    /** TRM-UI 按钮（圆角 r=8px --rs；清爽扁平填充与细线轮廓，零高光油腻渐变）。 */
     public boolean drawIconTextButton(int x, int y, int w, int h, RtsIcons.Icon icon, String label, String variant,
                                       int mx, int my, Runnable onLeft, Runnable onRight) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
@@ -1578,7 +1578,7 @@ public final class LiquidWidgets {
             bw = 0f;
             textCol = hover ? pal.ink : pal.muted;
         } else {
-            // TRM-UI default ghost/outline button
+            // TRM-UI 默认幽灵/描边按钮样式
             bgCol = hover
                     ? (theme.trueGlass ? RtsTheme.withAlpha(pal.hover, 0.34f) : pal.trmInkHover())
                     : (theme.trueGlass ? RtsTheme.withAlpha(pal.surface, 0.22f) : 0);
@@ -1621,7 +1621,7 @@ public final class LiquidWidgets {
         return hover;
     }
 
-    /** Animated TRM-UI Switch (36×20px, smoothly gliding thumb &amp; blended track color). */
+    /** 带平滑滑动圆点与轨道颜色过渡的 TRM-UI 拨动开关（36×20px）。 */
     public void drawSwitch(int x, int y, boolean on, Runnable onToggle) {
         drawSwitch("sw@" + x + ":" + y, x, y, on, onToggle);
     }
@@ -1650,7 +1650,7 @@ public final class LiquidWidgets {
         }
     }
 
-    /** Crisp TRM-UI Slider. */
+    /** 清晰的 TRM-UI 连续/步进滑块控件。 */
     public void drawSlider(String id, int x, int y, int w, double min, double max, double value, DoubleConsumer onChange) {
         int h = 16;
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
@@ -1677,7 +1677,7 @@ public final class LiquidWidgets {
         drawTextInputWithIcon(input, x, y, w, h, null);
     }
 
-    /** Crisp TRM-UI TextInput (r=8px --rs, O(N) caret-windowing, right-click clear, and clickable × clear icon). */
+    /** 清晰的 TRM-UI 单行文本输入框（圆角 r=8px --rs，O(N) 光标视窗裁剪，支持右键清空与点击 × 图标清空）。 */
     public void drawTextInputWithIcon(TextInput input, int x, int y, int w, int h, RtsIcons.Icon leadingIcon) {
         RtsTheme.ThemeDef theme = RtsTheme.active();
         RtsTheme.Palette pal = RtsTheme.resolvedPalette(theme);
@@ -1760,7 +1760,7 @@ public final class LiquidWidgets {
         }
     }
 
-    /** Crisp TRM-UI Chip (r=8px --rs, 100% legible contrast in both Light and Dark themes). */
+    /** 清晰的 TRM-UI 状态胶囊标签（圆角 r=8px --rs，在深色与浅色主题下均保证 100% 清晰对比度）。 */
     public int drawChip(FontRenderer ignoredFr, int x, int y, String label, String tone) {
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         int bg, fg;
@@ -1809,7 +1809,7 @@ public final class LiquidWidgets {
         }
     }
 
-    /** Renders a real Minecraft ItemStack scaled cleanly into Hi-DPI virtual space (24x24). */
+    /** 将真实的 Minecraft ItemStack 干净缩放并渲染至 Hi-DPI 虚拟像素空间（24x24）。 */
     public static void drawItemStack(Minecraft mc, FontRenderer fr, ItemStack stack, int x, int y) {
         if (mc == null || stack == null || stack.getItem() == null) return;
         if (UiScaleFrame.deferItemStack(mc, fr, stack, x, y)) {

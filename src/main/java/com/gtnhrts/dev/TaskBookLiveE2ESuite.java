@@ -7,12 +7,12 @@ import com.gtnhrts.baritone.pathing.AStarPathFinder;
 import com.gtnhrts.baritone.pathing.MoveType;
 import com.gtnhrts.baritone.pathing.PathResult;
 import com.gtnhrts.baritone.world.MinecraftWorldView;
-import com.gtnhrts.bees.BeeBreedingAutoController;
-import com.gtnhrts.bees.BeeBreedingPlanner;
+import com.gtnhrts.features.bees.BeeBreedingAutoController;
+import com.gtnhrts.features.bees.BeeBreedingPlanner;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
-import com.gtnhrts.crops.CropsNhAutoController;
-import com.gtnhrts.crops.CropsNhPlanner;
+import com.gtnhrts.features.crops.CropsNhAutoController;
+import com.gtnhrts.features.crops.CropsNhPlanner;
 import com.gtnhrts.execution.HotItemSafetyHelper;
 import com.gtnhrts.execution.JobRecoveryManager;
 import com.gtnhrts.execution.ProductionJob;
@@ -24,8 +24,8 @@ import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.thaumcraft.Tc4ResearchAutoController;
-import com.gtnhrts.thaumcraft.Tc4ResearchPuzzleSolver;
+import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
+import com.gtnhrts.features.thaumcraft.Tc4ResearchPuzzleSolver;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationRegistry;
@@ -59,8 +59,8 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Combined Single-Launch Live GTNH 2.9.0 Verification Suite covering Task Book Items 1–12 &amp; 14
- * (honoring Workflow Rule 0: verify everything together in ONE game launch!).
+ * 单次启动全覆盖的 GTNH 2.9.0 实机端到端验证套件，涵盖任务书第 1–12 项与第 14 项
+ * （严格遵循工作流规则 0：在同一次游戏启动内一次性完成全部实机验证！）。
  */
 public final class TaskBookLiveE2ESuite {
     public interface Reporter {
@@ -122,7 +122,7 @@ public final class TaskBookLiveE2ESuite {
                 }
             }
 
-            // 1. Storage Drawers (1000 Iron Ingots) + Controller right beside it (deduplication test!)
+            // 1. 储物抽屉（1000 个铁锭）+ 紧邻的抽屉控制器（用于测试库存去重！）
             drawerPos = new BlockPos3(bx - 3, by, bz - 3);
             controllerPos = new BlockPos3(bx - 2, by, bz - 3);
             Block drawerBlk = GameRegistry.findBlock("StorageDrawers", "fullDrawers1");
@@ -150,7 +150,7 @@ public final class TaskBookLiveE2ESuite {
                 ws.setBlock(controllerPos.x, controllerPos.y, controllerPos.z, ctrlBlk, 0, 3);
             }
 
-            // 2. GT5u Super Chest I (5000 Copper Ingots) & Super Tank I (10,000 mB Oxygen)
+            // 2. GT5u 超级箱 I（5000 个铜锭）与超级缸 I（10,000 mB 氧气）
             superChestPos = new BlockPos3(bx - 1, by, bz - 3);
             superTankPos = new BlockPos3(bx, by, bz - 3);
             if (GtMachineInspector.isGregTechLoaded()) {
@@ -193,7 +193,7 @@ public final class TaskBookLiveE2ESuite {
                 }
             }
 
-            // 3. JABBA Barrel (256 Cobblestone)
+            // 3. JABBA 木桶（256 个圆石）
             jabbaPos = new BlockPos3(bx + 1, by, bz - 3);
             Block jabbaBlk = GameRegistry.findBlock("JABBA", "barrel");
             if (jabbaBlk != null) {
@@ -215,7 +215,7 @@ public final class TaskBookLiveE2ESuite {
                 }
             }
 
-            // 4. Crafting Table + Active LV Bender (with stray residual Diamond!) + Blacklisted LV Bender + LV Hammer
+            // 4. 工作台 + 可用 LV 卷板机（内含故意塞入的残留钻石！）+ 黑名单屏蔽的 LV 卷板机 + LV 锻造锤
             ws.setBlock(bx + 2, by, bz - 3, Blocks.crafting_table);
             benderActivePos = new BlockPos3(bx + 3, by, bz - 3);
             benderMutedPos = new BlockPos3(bx + 4, by, bz - 3);
@@ -229,7 +229,7 @@ public final class TaskBookLiveE2ESuite {
                 if (bender != null) {
                     placeGtMetaMachine(ws, benderActivePos.x, benderActivePos.y, benderActivePos.z, bender.getItemDamage());
                     placeGtMetaMachine(ws, benderMutedPos.x, benderMutedPos.y, benderMutedPos.z, bender.getItemDamage());
-                    // Inject stray residual Diamond into Active Bender input slot 0 to verify Item 5 cleanup!
+                    // 往可用卷板机的 0 号输入槽塞入一颗无关残留钻石，用于验证第 5 项残留自动清理！
                     TileEntity bte = ws.getTileEntity(benderActivePos.x, benderActivePos.y, benderActivePos.z);
                     if (bte instanceof IInventory) {
                         IInventory inv = (IInventory) bte;
@@ -253,7 +253,7 @@ public final class TaskBookLiveE2ESuite {
                 GtE2EScenario.topUpEnergyAndCleanroom(poweredMachines, null, true);
             }
 
-            // 5. OpenBlocks 2-floor Elevator Shaft (Item 7)
+            // 5. OpenBlocks 双层电梯井（第 7 项测试）
             elevBottomPos = new BlockPos3(bx - 6, by - 1, bz + 2);
             elevTopPos = new BlockPos3(bx - 6, by + 5, bz + 2);
             Block elevBlk = GameRegistry.findBlock("OpenBlocks", "elevator");
@@ -267,7 +267,7 @@ public final class TaskBookLiveE2ESuite {
                 ws.setBlock(elevTopPos.x, elevTopPos.y, elevTopPos.z, elevBlk, 0, 3);
             }
 
-            // 6. Exposed Lava Pocket 2 blocks south of player (Item 8 instant plug test)
+            // 6. 玩家南侧 2 格处的裸露岩浆坑（第 8 项瞬时堵岩浆测试）
             lavaPos = new BlockPos3(bx, by, bz + 2);
             ws.setBlock(lavaPos.x - 1, lavaPos.y, lavaPos.z, Blocks.stone);
             ws.setBlock(lavaPos.x + 1, lavaPos.y, lavaPos.z, Blocks.stone);
@@ -275,7 +275,7 @@ public final class TaskBookLiveE2ESuite {
             ws.setBlock(lavaPos.x, lavaPos.y, lavaPos.z - 1, Blocks.stone);
             ws.setBlock(lavaPos.x, lavaPos.y, lavaPos.z, Blocks.lava, 0, 3);
 
-            // Position player with 16 Cobblestone in slot 0 (for Lava plug) and Programmed Circuit #1 in slot 1 (for Bender)
+            // 就位玩家：0 号槽放 16 个圆石（用于堵岩浆），1 号槽放 1 号编程电路（供卷板机使用）
             for (Object pObj : ws.playerEntities) {
                 if (pObj instanceof EntityPlayerMP) {
                     EntityPlayerMP mp = (EntityPlayerMP) pObj;
@@ -315,11 +315,11 @@ public final class TaskBookLiveE2ESuite {
             return;
         }
 
-        // Substep 1: Test Item 8 (Lava Plugger), Item 7 (OpenBlocks Elevator), Item 12 (Blacklist),
-        // Item 3 (Multi-mod Storage + Deduplication), Item 2 (Hot Ingot), Item 1 (Yield-First),
-        // Items 9, 10, 11 (Live GTNH 2.9.0 CropsNH / Bees / TC4 APIs)
+        // 子步骤 1：依次测试第 8 项（自动堵岩浆）、第 7 项（OpenBlocks 电梯）、第 12 项（黑名单屏蔽）、
+        // 第 3 项（跨模组存储读取与去重）、第 2 项（滚烫锭保护）、第 1 项（高产率优先选方），
+        // 以及第 9、10、11 项（GTNH 2.9.0 实时 CropsNH / 林业蜜蜂 / 神秘 4 接口）
         if (subStep == 1 && waitTicks == 25) {
-            // Item 8: Instant lava plugging
+            // 第 8 项：瞬时自动封堵岩浆
             boolean plugged = LavaSafetyPlugger.tryInstantPlugNearbyLava(
                     mc, com.gtnhrts.baritone.BaritoneEngine.get().input());
             rep.assertCheck(plugged, "Item 8: LavaSafetyPlugger triggered on adjacent exposed lava");
@@ -333,7 +333,7 @@ public final class TaskBookLiveE2ESuite {
             rep.assertCheck(bAtLava != Blocks.lava && bAtLava != Blocks.flowing_lava,
                     "Item 8: Exposed lava plugged into solid block (" + bAtLava.getUnlocalizedName() + ")");
 
-            // Item 7: Live OpenBlocks Elevator A* pathing over MinecraftWorldView
+            // 第 7 项：基于 MinecraftWorldView 的实机 OpenBlocks 电梯 A* 寻路
             Block bElev = mc.theWorld.getBlock(elevBottomPos.x, elevBottomPos.y, elevBottomPos.z);
             if (bElev != Blocks.air) {
                 MinecraftWorldView wv = MinecraftWorldView.capture(mc.theWorld, mc.thePlayer, 4, false, false);
@@ -348,7 +348,7 @@ public final class TaskBookLiveE2ESuite {
                 rep.fail("Item 7: OpenBlocks:elevator block not found");
             }
 
-            // Item 12: Configure Passive Production Line Blacklist (single machine + 3D region)
+            // 第 12 项：配置被动产线黑名单（屏蔽单台机器 + 3D 空间区域）
             PassiveBlacklistStore bl = PassiveBlacklistStore.get();
             bl.clearAllInMemory();
             bl.addBlock(benderMutedPos);
@@ -356,7 +356,7 @@ public final class TaskBookLiveE2ESuite {
                     mutedZoneChestPos.x - 1, mutedZoneChestPos.y - 1, mutedZoneChestPos.z - 1,
                     mutedZoneChestPos.x + 1, mutedZoneChestPos.y + 2, mutedZoneChestPos.z + 1));
 
-            // Item 3: Scan stations & request zero-open server storage sync
+            // 第 3 项：扫描工作站并请求免开箱服务端存储同步
             StationRegistry.get().scanAroundPlayer();
             boolean mutedExcluded = true;
             for (WorldStation st : StationRegistry.get().getStations()) {
@@ -366,7 +366,7 @@ public final class TaskBookLiveE2ESuite {
             }
             rep.assertCheck(mutedExcluded, "Item 12: Passive Blacklist excluded muted Bender & 3D Region chest from active stations");
 
-            // Check direct TileEntity reads for Super Chest, Super Tank, JABBA, Drawer Controller dedup
+            // 验证对超级箱、超级缸、JABBA 木桶以及抽屉控制器去重的直接 TileEntity 读取
             WorldServer ws = DimensionManager.getWorld(0);
             if (ws != null) {
                 TileEntity dCtrl = ws.getTileEntity(controllerPos.x, controllerPos.y, controllerPos.z);
@@ -393,7 +393,7 @@ public final class TaskBookLiveE2ESuite {
             return;
         }
 
-        // Wait 20 ticks for RtsNetwork server storage sync packet to arrive on client!
+        // 等待 20 tick，确保 RtsNetwork 服务端存储同步数据包抵达客户端！
         if (subStep == 3 && waitTicks == 20) {
             Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
             int ironTotal = 0;
@@ -403,7 +403,7 @@ public final class TaskBookLiveE2ESuite {
             rep.assertCheck(ironTotal == 1000,
                     "Item 3: Storage Drawer + Controller synced exact 1000 Iron Ingots with ZERO double-count (got " + ironTotal + ")");
 
-            // Item 2: Live GT5u Hot Ingot safety detection
+            // 第 2 项：实机 GT5u 滚烫锭烫伤安全检测
             if (GtMachineInspector.isGregTechLoaded()) {
                 ItemStack hotKanthal = gregtech.api.util.GTOreDictUnificator.get(
                         gregtech.api.enums.OrePrefixes.ingotHot, gregtech.api.enums.Materials.Kanthal, 1);
@@ -415,7 +415,7 @@ public final class TaskBookLiveE2ESuite {
                         "Item 2: HotItemSafetyHelper detects live GT5u Hot Kanthal Ingot & bare-hands hazard");
             }
 
-            // Item 1: Live GT5u Yield-First recipe choice (Iron Plate: 1:1 Bender vs 1.5:1 Hammer vs 2:1 Craft)
+            // 第 1 项：实机 GT5u 产率优先配方选择（铁板：卷板机 1:1 vs 锻造锤 1.5:1 vs 手工锤制 2:1）
             if (GtMachineInspector.isGregTechLoaded()) {
                 ItemStack ironPlateSt = gregtech.api.util.GTOreDictUnificator.get(
                         gregtech.api.enums.OrePrefixes.plate, gregtech.api.enums.Materials.Iron, 1);
@@ -429,7 +429,7 @@ public final class TaskBookLiveE2ESuite {
                                 + (yieldPlan.success && !yieldPlan.stages.isEmpty() ? yieldPlan.stages.get(0).recipe.machineId : yieldPlan.summary) + ")");
             }
 
-            // Items 9, 10, 11: Live GTNH 2.9.0 CropsNH, Forestry Bees, and Thaumcraft 4 APIs
+            // 第 9、10、11 项：实机 GTNH 2.9.0 CropsNH 作物、林业蜜蜂与神秘时代 4 接口验证
             rep.assertCheck(CropsNhAutoController.isAvailable(), "Item 9: CropsNH live API loaded");
             List<CropsNhPlanner.CropMutationEdge> cropMuts = CropsNhAutoController.loadLiveMutations();
             rep.assertCheck(cropMuts.size() >= 10, "Item 9: CropsNH loaded " + cropMuts.size() + " live crop mutations");
@@ -461,7 +461,7 @@ public final class TaskBookLiveE2ESuite {
             rep.assertCheck(liveAspects >= 40 && tcRes.solved,
                     "Item 11: TC4 live aspect graph (" + liveAspects + " aspects) solved puzzle in " + tcRes.placements.size() + " steps");
 
-            // Item 5: Start on-demand residual cleanup of Active Bender (stray Diamond inside!)
+            // 第 5 项：对内部滞留了无关钻石的可用卷板机启动按需残留物清理！
             WorldStation activeBender = null;
             for (WorldStation s : StationRegistry.get().getStations()) {
                 if (s.pos.equals(benderActivePos)) {
@@ -482,7 +482,7 @@ public final class TaskBookLiveE2ESuite {
             return;
         }
 
-        // Substep 4: Wait for Item 5 residual cleanup to finish & recover stray Diamond
+        // 子步骤 4：等待第 5 项残留清理完成并成功取回滞留钻石
         if (subStep == 4) {
             if (!TaskManager.get().isAutoControlActive()) {
                 int diamonds = 0;
@@ -491,7 +491,7 @@ public final class TaskBookLiveE2ESuite {
                 }
                 rep.assertCheck(diamonds >= 1, "Item 5: Residual Diamond cleaned out of LV Bending Machine into inventory (found=" + diamonds + ")");
 
-                // Item 4: Save interrupted job snapshot for 2x Iron Plate and trigger resumeInterruptedJob()!
+                // 第 4 项：保存 2 张铁板的中断任务快照，并触发 resumeInterruptedJob() 断点续跑！
                 if (ironPlateKey != null) {
                     JobRecoveryManager.get().saveSnapshotDirect(mc, new JobRecoveryManager.RecoverySnapshot(
                             ironPlateKey, 2, 0, false, Collections.singletonList(benderActivePos), System.currentTimeMillis()));
@@ -513,7 +513,7 @@ public final class TaskBookLiveE2ESuite {
             return;
         }
 
-        // Substep 5: Wait for Item 4 resumed job to craft 2x Iron Plate
+        // 子步骤 5：等待第 4 项恢复的任务完成 2 张铁板合成
         if (subStep == 5) {
             ProductionJob job = TaskManager.get().getActiveJob();
             if (!TaskManager.get().isAutoControlActive() && job == null) {
@@ -535,7 +535,7 @@ public final class TaskBookLiveE2ESuite {
             return;
         }
 
-        // Substep 6: Item 6 Tinkers' Construct TRM-UI Workshop screenshot & verification
+        // 子步骤 6：第 6 项匠魂 TRM-UI 工作站界面截图与实机验证
         if (subStep == 6 && waitTicks == 10) {
             mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.TINKERS));
             subStep = 7;

@@ -1,19 +1,18 @@
-package com.gtnhrts.gui;
+package com.gtnhrts.ui.planner;
 
 import com.rtsbuilding.rtsbuilding.client.input.overlay.LegacyGuiGraphics;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 
 /**
- * Exact visual design tokens and drawing primitives cloned from GTNH Planner's {@code Hyb} theme
- * ({@code com.gtnhplanner.ui.theme.Hyb}): warm dark graphite-charcoal surfaces, crisp 1px outer
- * edges with raised top-left highlight / bottom-right shadow bevels, dark mechanical keys,
- * classic GT item slot wells, dotted obsidian canvas, warm gold active accents, cyan selection
- * highlights, slim 5px scrollbars, and official GT voltage tier chips.
+ * 完整复刻自 GTNH Planner {@code Hyb} 主题（{@code com.gtnhplanner.ui.theme.Hyb}）的视觉设计变量与绘制图元：
+ * 暖黑石墨炭灰底色、带左上高光与右下暗部斜角的清晰 1px 外边框、深色机械按键、
+ * 经典 GT 物品槽凹槽、黑曜石点阵画布、暖金激活强调色、青色选中高亮、
+ * 纤细 5px 滚动条以及官方 GT 电压等级标签。
  */
 public final class PlannerTheme {
 
-    // ======================== Exact GTNH Planner (Hyb) Palette ========================
+    // ======================== GTNH Planner (Hyb) 精确调色板 ========================
 
     public static final int INK          = 0xFFE8E9EE;
     public static final int MUTED        = 0xFF9A9CA4;
@@ -55,12 +54,12 @@ public final class PlannerTheme {
     public static final int SLOT_FLUID_TL = 0xFF151515;
     public static final int SLOT_FLUID_BR = 0xFF5A5A5A;
 
-    // Translucent variants for 3D RTS overlays
+    // 用于 3D RTS 叠加层的半透明颜色变体
     public static final int SHELL_BG     = 0xF02B2D33;
     public static final int TOPBAR_BG    = 0xE824262B;
     public static final int HUD_BG       = 0xDC222429;
 
-    // Semantic button fills (muted industrial tints that match Hyb's charcoal aesthetic)
+    // 语义化按钮填充色（契合 Hyb 炭灰工业风的低饱和色调）
     public static final int KEY_GREEN    = 0xFF1F3C30;
     public static final int KEY_GREEN_HV = 0xFF295040;
     public static final int KEY_RED      = 0xFF422226;
@@ -93,9 +92,9 @@ public final class PlannerTheme {
 
     private PlannerTheme() {}
 
-    // ======================== Core GTNH Planner Drawing Primitives ========================
+    // ======================== GTNH Planner 核心绘制图元 ========================
 
-    /** Draws GTNH Planner's signature raised graphite card frame (1px dark edge + RING/HIGHLIGHT/SHADOW bevel). */
+    /** 绘制 GTNH Planner 标志性的凸起石墨卡片外框（1px 深色边缘 + RING/HIGHLIGHT/SHADOW 斜角）。 */
     public static void drawCardFrame(int x, int y, int w, int h) {
         drawCardFrame(x, y, w, h, FRAME, RING, HIGHLIGHT, SHADOW);
     }
@@ -104,14 +103,14 @@ public final class PlannerTheme {
         if (w <= 2 || h <= 2) return;
         Gui.drawRect(x, y, x + w, y + h, outerRim);
         Gui.drawRect(x + 1, y + 1, x + w - 1, y + h - 1, fill);
-        // Inner 1px bevel: top & left highlight, bottom & right shadow
+        // 内部 1px 斜角：上方与左侧高光，下方与右侧暗部
         Gui.drawRect(x + 1, y + 1, x + w - 1, y + 2, topLeft);
         Gui.drawRect(x + 1, y + 1, x + 2, y + h - 1, topLeft);
         Gui.drawRect(x + 1, y + h - 2, x + w - 1, y + h - 1, bottomRight);
         Gui.drawRect(x + w - 2, y + 1, x + w - 1, y + h - 1, bottomRight);
     }
 
-    /** Draws a recessed dark container well ({@code Hyb.well}: PICTURE interior, dark top-left, lighter bottom-right). */
+    /** 绘制内凹深色容器槽（{@code Hyb.well}：PICTURE 内底、左上深色、右下浅色）。 */
     public static void drawWell(int x, int y, int w, int h) {
         drawWell(x, y, w, h, PICTURE, KEY_EDGE, WELL);
     }
@@ -125,7 +124,7 @@ public final class PlannerTheme {
         Gui.drawRect(x + w - 1, y, x + w, y + h, bottomRight);
     }
 
-    /** Draws a GTNH Planner inner tile row/card with crisp edge and optional selection accent bar. */
+    /** 绘制边缘清晰且带可选选中强调条的 GTNH Planner 内部行/卡片。 */
     public static void drawTile(int x, int y, int w, int h, boolean selected, boolean hovered, int accentBar) {
         if (w <= 2 || h <= 2) return;
         int fill = selected ? 0xFF3E424C : (hovered ? 0xFF3B3E47 : TILE);
@@ -140,7 +139,7 @@ public final class PlannerTheme {
         }
     }
 
-    /** Draws a GTNH Planner mechanical key button ({@code Hyb.KEY} bevel with optional active bottom accent). */
+    /** 绘制 GTNH Planner 机械按键（{@code Hyb.KEY} 斜角，带可选底部激活强调条）。 */
     public static void drawKey(int x, int y, int w, int h, int fill, int hi, int lo, int edge, int activeBar) {
         if (w <= 2 || h <= 2) return;
         Gui.drawRect(x, y, x + w, y + h, edge);
@@ -161,7 +160,7 @@ public final class PlannerTheme {
         drawKey(x, y, w, h, fill, hi, KEY_LO, edge, active ? GOLD : 0);
     }
 
-    /** Draws classic 18x18 GT / GTNH Planner beveled item slot well. */
+    /** 绘制经典的 18x18 GT / GTNH Planner 斜角物品槽凹槽。 */
     public static void drawItemSlot(int x, int y) {
         drawWell(x, y, 18, 18, SLOT_ITEM, SLOT_ITEM_TL, SLOT_ITEM_BR);
     }
@@ -174,7 +173,7 @@ public final class PlannerTheme {
         g.fill(x + 17, y, x + 18, y + 18, SLOT_ITEM_BR);
     }
 
-    /** Draws GTNH Planner's iconic matte obsidian dotted flowchart canvas (pans with panX/panY/zoom). */
+    /** 绘制 GTNH Planner 标志性的哑光黑曜石点阵流程图画布（随 panX/panY/zoom 平移缩放）。 */
     public static void drawDottedCanvas(int x, int y, int w, int h, double panX, double panY, float zoom) {
         Gui.drawRect(x, y, x + w, y + h, CANVAS);
         int step = Math.max(8, Math.round(14.0F * Math.max(0.55F, Math.min(1.8F, zoom))));
@@ -185,14 +184,14 @@ public final class PlannerTheme {
                 Gui.drawRect(gx, gy, gx + 1, gy + 1, CANVAS_DOT);
             }
         }
-        // Subtle recessed inner border
+        // 柔和的内凹内边框
         Gui.drawRect(x, y, x + w, y + 1, KEY_EDGE);
         Gui.drawRect(x, y, x + 1, y + h, KEY_EDGE);
         Gui.drawRect(x, y + h - 1, x + w, y + h, WELL);
         Gui.drawRect(x + w - 1, y, x + w, y + h, WELL);
     }
 
-    /** Draws GTNH Planner's slim 5px scrollbar along the right edge of a list area. */
+    /** 沿列表区域右侧边缘绘制 GTNH Planner 的 5px 细滚动条。 */
     public static void drawScrollBar(int x, int y, int h, int scroll, int maxScroll, int visible, int total) {
         if (maxScroll <= 0 || h < 16 || total <= 0) return;
         Gui.drawRect(x, y, x + SCROLLBAR_W, y + h, KEY_EDGE);
@@ -205,7 +204,7 @@ public final class PlannerTheme {
         Gui.drawRect(x + 1, thumbY, x + SCROLLBAR_W - 1, thumbY + 1, HIGHLIGHT);
     }
 
-    /** Draws an official GTNH Planner colored voltage tier chip (e.g. LV/MV/HV/EV/IV) and returns its width. */
+    /** 绘制官方 GTNH Planner 彩色电压等级标签（如 LV/MV/HV/EV/IV）并返回其像素宽度。 */
     public static int drawTierChip(FontRenderer font, int tierIdx, int x, int y) {
         int idx = Math.max(0, Math.min(TIER_NAMES.length - 1, tierIdx));
         return drawChip(font, TIER_NAMES[idx], TIER_BG[idx], TIER_BORDER[idx], TIER_TEXT[idx], x, y);
@@ -221,7 +220,7 @@ public final class PlannerTheme {
         return drawChip(font, tierName, KEY, RING, INK, x, y);
     }
 
-    /** Draws a compact 11px tall colored badge chip and returns its total pixel width. */
+    /** 绘制紧凑的 11px 高彩色徽章标签并返回其总像素宽度。 */
     public static int drawChip(FontRenderer font, String text, int bg, int border, int textCol, int x, int y) {
         if (font == null || text == null || text.isEmpty()) return 0;
         int w = font.getStringWidth(text) + 6;
@@ -237,7 +236,7 @@ public final class PlannerTheme {
         return TIER_NAMES[tierIdx];
     }
 
-    // LegacyGuiGraphics overloads (for panels using LegacyGuiGraphics)
+    // LegacyGuiGraphics 重载方法（供使用 LegacyGuiGraphics 的面板调用）
     public static void drawWell(LegacyGuiGraphics g, int x, int y, int w, int h) {
         g.fill(x, y, x + w, y + h, PICTURE);
         g.fill(x, y, x + w, y + 1, KEY_EDGE);

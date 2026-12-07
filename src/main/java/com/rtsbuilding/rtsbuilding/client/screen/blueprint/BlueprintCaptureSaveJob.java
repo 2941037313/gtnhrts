@@ -29,14 +29,11 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Frame-sliced blueprint capture scanner plus asynchronous file writer.
+ * 分帧执行的蓝图捕获扫描器与异步文件写入任务。
  *
- * <p>The old implementation lived inside {@link BlueprintPanel}, which made the
- * UI state machine carry scanning budgets, cursor state, and write-future
- * handling. This class keeps that long-running save workflow isolated while
- * preserving the same visible behavior: scanning happens in small chunks, status
- * text is throttled, the bottom Y plane is skipped to match player selection
- * intuition, and the final vanilla NBT file is written off the render thread.</p>
+ * <p>旧实现直接放在 {@link BlueprintPanel} 内部，导致 UI 状态机不得不承载扫描配额、
+ * 游标状态以及异步写入句柄。本类将该耗时保存流程独立封装，同时保持一致的外部表现：
+ * 按小块分批扫描、节流刷新状态文本、按玩家直觉跳过最底层 Y 平面，并在渲染线程之外写入最终的原版 NBT 文件。</p>
  */
 final class BlueprintCaptureSaveJob {
     private static final int CAPTURE_SCAN_BUDGET_PER_STEP = 64;
@@ -71,11 +68,10 @@ final class BlueprintCaptureSaveJob {
     private CompletableFuture<Result> writeFuture;
 
     /**
-     * Creates a save job from the two selected capture corners.
+     * 根据选定的两个捕获角点创建保存任务。
      *
-     * <p>The constructor normalizes the selected cuboid once. The live
-     * {@link BlueprintPanel} can then keep ticking this object without repeating
-     * coordinate math every frame.</p>
+     * <p>构造器会一次性归一化所选长方体区域，使运行中的 {@link BlueprintPanel}
+     * 可以持续驱动该对象，无需每帧重复进行坐标换算。</p>
      */
     BlueprintCaptureSaveJob(World level, BlockPos first, BlockPos second, Set<BlockPos> excludedBlocks,
             String name, String fileName, Path dest, StatusSink statusSink) {
@@ -101,10 +97,9 @@ final class BlueprintCaptureSaveJob {
     }
 
     /**
-     * Advances the save job by one render/client tick budget.
+     * 按单帧/单客户端 tick 的预算推进一次保存任务。
      *
-     * @return {@code null} while work is still pending, or a {@link Result} when
-     *         the scan/write has either succeeded or failed.
+     * @return 任务仍在进行时返回 {@code null}；扫描或写入成功/失败后返回 {@link Result}。
      */
     Result tick() {
         if (this.writeFuture != null) {
@@ -160,7 +155,7 @@ final class BlueprintCaptureSaveJob {
     }
 
     /**
-     * Returns the current localized status line for the capture overlay.
+     * 返回当前用于捕获覆盖层显示的本地化状态文本。
      */
     String statusLine() {
         return this.writeFuture == null
@@ -169,15 +164,15 @@ final class BlueprintCaptureSaveJob {
     }
 
     /**
-     * Returns a raw scanned/volume counter used by status text.
+     * 返回供状态文本使用的原始“已扫描数/总体积”计数字符串。
      */
     String progressLine() {
         return this.scanned + "/" + this.volume;
     }
 
     /**
-     * Reads the current world block and appends it to the pending blueprint when
-     * it is a supported non-air block inside a loaded chunk.
+     * 读取当前世界方块；若其位于已加载区块内且为受支持的非空气方块，
+     * 则将其追加到待生成的蓝图中。
      */
     private Result scanCurrentBlock() {
         this.cursor.setPos(this.x, this.y, this.z);
@@ -243,7 +238,7 @@ final class BlueprintCaptureSaveJob {
     }
 
     /**
-     * Writes the finished blueprint to disk on the async worker.
+     * 在异步工作线程中将构建完成的蓝图写入磁盘。
      */
     private Result writeBlueprint(RtsBlueprint blueprint) {
         try {
@@ -267,7 +262,7 @@ final class BlueprintCaptureSaveJob {
     }
 
     /**
-     * Pushes status updates through the panel's existing status rendering path.
+     * 通过面板现有的状态渲染通道推送状态更新。
      */
     private void updateStatus(String key, String detail) {
         long now = Minecraft.getSystemTime();
@@ -279,7 +274,7 @@ final class BlueprintCaptureSaveJob {
     }
 
     /**
-     * Moves the scan cursor in X/Z/Y order, matching the original implementation.
+     * 按与原实现一致的 X/Z/Y 顺序推进扫描游标。
      */
     private void advance() {
         if (++this.x > this.maxX) {
@@ -294,7 +289,7 @@ final class BlueprintCaptureSaveJob {
     }
 
     /**
-     * Converts exceptions to short status text without swallowing serious Errors.
+     * 将异常转换为简短的状态文本，同时不吞掉严重的虚拟机 {@code Error}。
      */
     private static String failureDetail(Throwable throwable) {
         if (throwable == null) {
@@ -306,7 +301,7 @@ final class BlueprintCaptureSaveJob {
     }
 
     /**
-     * Small bridge back into {@link BlueprintPanel#setStatus(byte, String, String)}.
+     * 回调至 {@link BlueprintPanel#setStatus(byte, String, String)} 的轻量桥接接口。
      */
     @FunctionalInterface
     interface StatusSink {
@@ -314,7 +309,7 @@ final class BlueprintCaptureSaveJob {
     }
 
     /**
-     * Completion object returned once a capture job is no longer pending.
+     * 捕获任务结束挂起状态后返回的完成结果对象。
      */
     static final class Result {
         private final boolean success;

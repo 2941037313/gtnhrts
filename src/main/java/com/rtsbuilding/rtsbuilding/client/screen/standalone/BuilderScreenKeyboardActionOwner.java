@@ -71,7 +71,7 @@ final class BuilderScreenKeyboardActionOwner {
             if (screen.cullingManager.isManagementMode()) {
                 return true;
             }
-            // While area mine selection is active, block all world interaction keys except the break key
+            // 区域挖掘选区激活期间，除挖掘键外屏蔽其余所有世界交互按键
             if (!BlueprintPanel.isCaptureModeActive()
                     && screen.controller.getAreaMinePhase() != MiningOperationService.AREA_MINE_PHASE_NONE) {
             if (!matches(ClientKeyMappings.ACTION_BREAK, keyCode)) {
@@ -85,7 +85,7 @@ final class BuilderScreenKeyboardActionOwner {
         if (GuiScreen.isCtrlKeyDown() && keyCode == Keyboard.KEY_Z) {
                 return screen.shapeController.undoLastPlacementBatch();
             }
-            // Alt+Space: toggle creative flight for the player entity in RTS mode
+            // Alt+Space：在 RTS 模式下切换玩家实体的创造飞行状态
         if (!screen.isSearchFocused() && screen.isAltDownForInput() && keyCode == Keyboard.KEY_SPACE) {
                 if (screen.rtsFlightToggleCooldownTicks <= 0) {
                     screen.rtsFlightToggleCooldownTicks = 10;
@@ -121,7 +121,7 @@ final class BuilderScreenKeyboardActionOwner {
             }
             if (!screen.isSearchFocused() && matches(ClientKeyMappings.ROTATE_SHAPE, keyCode)
                     && !GuiScreen.isCtrlKeyDown()) {
-                // Alt+R opens the 4-way Compass Projection Facing Wheel (C9)!
+                // Alt+R：打开四向罗盘投影朝向轮盘（C9）！
                 if (screen.isAltDownForInput()) {
                     com.gtnhrts.projection.GhostProjection hovered = null;
                     if (screen.isWorldArea(screen.currentMouseX(), screen.currentMouseY())) {
@@ -147,7 +147,7 @@ final class BuilderScreenKeyboardActionOwner {
                         return true;
                     }
                 }
-                // 1. Hovering an already-placed Ghost Projection? Rotate THAT projection's facing in-place!
+                // 1. 若当前悬停在已放置的幽灵投影上，则直接原地旋转该投影的朝向！
                 if (screen.isWorldArea(screen.currentMouseX(), screen.currentMouseY())) {
                     com.rtsbuilding.rtsbuilding.platform.math.Vec3d origin = screen.currentRayOrigin();
                     com.rtsbuilding.rtsbuilding.platform.math.Vec3d dir = screen.computeCursorRayDirection();
@@ -161,7 +161,7 @@ final class BuilderScreenKeyboardActionOwner {
                         }
                     }
                 }
-                // 2. Rotate live placement facing (N/E/S/W) immediately before placing!
+                // 2. 否则立即旋转待放置方块的实时预览朝向（N/E/S/W）！
                 net.minecraftforge.common.util.ForgeDirection nextFacing =
                         com.gtnhrts.projection.ProjectionManager.get().rotatePlacementFacing(step);
                 if (step < 0) {
@@ -285,7 +285,7 @@ final class BuilderScreenKeyboardActionOwner {
         }
 
     boolean handleToolSlotKeys(int keyCode, int scanCode, int modifiers) {
-        // Removed B4/B5 RTS hotbar & pin-slot hotkeys (replaced by NEI Bookmarks & NEI Item Grid!)
+        // 已移除 B4/B5 RTS 快捷栏与置顶槽位快捷键（现由 NEI 书签栏与 NEI 物品网格替代！）
         return false;
     }
 

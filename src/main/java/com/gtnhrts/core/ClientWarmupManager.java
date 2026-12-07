@@ -1,5 +1,7 @@
 package com.gtnhrts.core;
 
+import cpw.mods.fml.common.Loader;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.api.ui.BeesUiApi;
 import com.gtnhrts.api.ui.CropsUiApi;
@@ -8,7 +10,7 @@ import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.oresim.GtnhOreSimulator;
 import com.gtnhrts.oresim.OreSimManager;
 import com.gtnhrts.recipe.InGameRecipeSource;
-import com.gtnhrts.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageCacheStore;
 import com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintPanel;
@@ -27,44 +29,44 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Unified pure-client silent warmup &amp; budgeted tick-slice coordinator.
+ * 统一的纯客户端静默预热与按帧预算分片（tick-slice）协调器。
  *
- * <p>Eliminates first-open UI stalls across all 10 routes and 3D Builder by:
+ * <p>通过以下机制彻底消除全部 10 个路由页面及 3D 建造器首次打开时的界面卡顿：
  * <ul>
- *   <li>Pre-warming read-only registries, disk indexes, and pure-math OreSim/Oil snapshots on a single
- *       low-priority daemon worker ({@code gtnhrts-warmup-worker}) starting ~1s after world join;</li>
- *   <li>Running world/chunk-dependent tasks (Planner reflection handle warmup, initial station chunk scan)
- *       exclusively on the Minecraft client thread inside a strict {@code <= 1.5ms/tick} time budget;</li>
- *   <li>Exposing deduplicated {@link #runAsync(String, Runnable)} so any early on-demand UI query returns
- *       non-blockingly while scheduling background population immediately.</li>
+ *   <li>在进入世界约 1 秒后，使用单一低优先级守护工作线程（{@code gtnhrts-warmup-worker}）
+ *       后台预热只读注册表、磁盘索引以及纯数学计算的 OreSim/石油快照；</li>
+ *   <li>将依赖世界/区块的任务（规划器反射句柄预热、初始工作站区块扫描）严格限制在
+ *       Minecraft 客户端主线程上、以每 tick {@code <= 1.5ms} 的时间预算增量执行；</li>
+ *   <li>提供带键值去重的 {@link #runAsync(String, Runnable)}，使任何早期按需 UI 查询均可非阻塞立即返回，
+ *       同时立即调度后台填充。</li>
  * </ul>
- * Never calls OpenGL or mutates Minecraft World/Chunk state from background threads.</p>
+ * 严禁在后台线程调用 OpenGL 或修改 Minecraft 世界/区块状态。</p>
  */
 public final class ClientWarmupManager {
     private static final ClientWarmupManager INSTANCE = new ClientWarmupManager();
 
-    /** Wait ~1.0s (20 client ticks) after joining a world so chunk rendering &amp; login packets settle first. */
+    /** 进入世界后等待约 1.0 秒（20 个客户端 tick），让区块渲染与登录数据包先稳定下来。 */
     static final int INITIAL_DELAY_TICKS = 20;
-    /** Strict per-tick wall-clock budget for main-thread incremental warmup work (1.5 ms). */
+    /** 主线程增量预热任务的单 tick 严格挂钟时间预算（1.5 ms）。 */
     public static final long MAIN_THREAD_TICK_BUDGET_NANOS = 1_500_000L;
 
     /**
-     * Pure-Java incremental main-thread task unit (zero Minecraft runtime dependency for headless JUnit tests).
+     * 纯 Java 主线程增量任务单元（零 Minecraft 运行时依赖，支持无头 JUnit 单元测试）。
      */
     public interface MainThreadSliceTask {
-        /** Diagnostic task name printed in {@code [GTNH-RTS][Perf]} logs. */
+        /** 输出到 {@code [GTNH-RTS][Perf]} 日志中的诊断任务名称。 */
         String name();
 
         /**
-         * Advances work until either finished or {@code System.nanoTime() >= deadlineNanos}.
+         * 推进任务执行，直至任务完成或到达截止时间 {@code System.nanoTime() >= deadlineNanos}。
          *
-         * @return {@code true} when completely finished, {@code false} to resume on the next client tick.
+         * @return 任务彻底完成时返回 {@code true}；需在下一客户端 tick 继续执行时返回 {@code false}。
          */
         boolean step(long deadlineNanos);
     }
 
     /**
-     * Pure-Java FIFO time-sliced task queue enforcing a strict per-tick nanosecond budget.
+     * 纯 Java 实现的 FIFO 时间分片任务队列，严格执行每 tick 纳秒级时间预算。
      */
     public static final class BudgetedMainThreadQueue {
         private final Deque<MainThreadSliceTask> queue = new ArrayDeque<>();
@@ -93,7 +95,7 @@ public final class ClientWarmupManager {
         }
 
         /**
-         * Executes queued tasks within {@code budgetNanos}. Returns the number of tasks completed in this tick.
+         * 在给定的 {@code budgetNanos} 时间预算内执行队列任务，返回本 tick 内完成的任务数量。
          */
         public int runTickSlice(long budgetNanos) {
             long effectiveBudget = Math.max(100_000L, budgetNanos);
@@ -133,7 +135,7 @@ public final class ClientWarmupManager {
     }
 
     /**
-     * Pure-Java single-thread daemon runner with key deduplication and session-generation cancellation.
+     * 支持按键去重与会话代次（generation）取消机制的纯 Java 单线程守护执行器。
      */
     public static final class DeduplicatedAsyncRunner {
         private final ExecutorService executor;
@@ -164,14 +166,14 @@ public final class ClientWarmupManager {
             return key != null && activeKeys.containsKey(key);
         }
 
-        /** Submits a global task deduplicated by {@code key}. Returns {@code true} if newly submitted. */
+        /** 提交按 {@code key} 去重的全局后台任务；若为新提交则返回 {@code true}。 */
         public boolean submit(final String key, final Runnable work) {
             return submitForGeneration(key, -1, work);
         }
 
         /**
-         * Submits a task tied to {@code expectedGeneration} ({@code < 0} means global/never stale).
-         * Returns {@code true} if newly submitted, {@code false} if an identical key is already in-flight.
+         * 提交绑定到指定会话代次 {@code expectedGeneration}（{@code < 0} 表示全局任务、永不过期）的后台任务。
+         * 若为新提交则返回 {@code true}；若相同 key 的任务已在排队或执行中则返回 {@code false}。
          */
         public boolean submitForGeneration(final String key, final int expectedGeneration, final Runnable work) {
             if (key == null || key.isEmpty() || work == null) return false;
@@ -224,12 +226,12 @@ public final class ClientWarmupManager {
         return INSTANCE;
     }
 
-    /** Submits a deduplicated global background task on {@code gtnhrts-warmup-worker}. */
+    /** 向 {@code gtnhrts-warmup-worker} 提交去重后的全局后台预热任务。 */
     public static boolean runAsync(String key, Runnable work) {
         return INSTANCE.asyncRunner.submit(key, work);
     }
 
-    /** Submits a deduplicated world-scoped background task that aborts cleanly if the world changes. */
+    /** 提交去重后的世界级后台任务；若世界发生切换则自动干净中止。 */
     public static boolean runWorldAsync(String key, Runnable work) {
         int gen = INSTANCE.asyncRunner.currentGeneration();
         return INSTANCE.asyncRunner.submitForGeneration(key, gen, work);
@@ -243,7 +245,7 @@ public final class ClientWarmupManager {
         return INSTANCE.asyncRunner.isInFlight(key);
     }
 
-    /** Logs a standardized {@code [GTNH-RTS][Perf]} timing line with thread name and elapsed milliseconds. */
+    /** 打印带线程名与耗时毫秒数的标准化 {@code [GTNH-RTS][Perf]} 性能日志。 */
     public static void logPerf(String task, long elapsedMs, String detail) {
         String thread = Thread.currentThread().getName();
         if (detail == null || detail.isEmpty()) {
@@ -251,6 +253,14 @@ public final class ClientWarmupManager {
         } else {
             GtnhRtsMod.LOG.info("[GTNH-RTS][Perf] warmup task={} thread={} elapsedMs={} {}", task, thread, elapsedMs, detail);
         }
+    }
+
+    public boolean isStationScanPending() {
+        return mainQueue.queuedNames.containsKey("station_initial_scan");
+    }
+
+    public void requestStationScan(Minecraft mc) {
+        mainQueue.enqueueIfAbsent(StationRegistry.get().createIncrementalScanTask(mc));
     }
 
     public void onWorldUnload() {
@@ -310,9 +320,9 @@ public final class ClientWarmupManager {
                 worldWarmupQueued = true;
                 enqueueWorldWarmups(mc);
             }
-            // If OreSim seed became available (or changed via SeedCracker/manual input), warm 24ch veins + oil in background
+            // 若 OreSim 种子已就绪（或通过 SeedCracker/手动输入发生了变更），则在后台预热 24 区块矿脉与石油数据
             OreSimManager oreMgr = OreSimManager.get();
-            if (oreMgr.hasSeed()) {
+            if (oreMgr.hasSeed() && Loader.isModLoaded("gregtech")) {
                 long seed = oreMgr.getActiveSeed();
                 if (!lastWarmedHasSeed || seed != lastWarmedOreSeed || dim != lastWarmedOreDim) {
                     lastWarmedHasSeed = true;
@@ -330,7 +340,7 @@ public final class ClientWarmupManager {
     }
 
     private void enqueueGlobalBackgroundWarmups() {
-        // 1. 3D Builder binary UI state (.rtsd)
+        // 1. 3D 建造器二进制 UI 状态（.rtsd）
         asyncRunner.submit("warmup:rts_ui_state", new Runnable() {
             @Override
             public void run() {
@@ -344,7 +354,7 @@ public final class ClientWarmupManager {
             }
         });
 
-        // 2. Local Blueprint Library (disk traversal + NBT/schematic parse + rotation defaults)
+        // 2. 本地蓝图库（磁盘目录遍历 + NBT/schematic 解析 + 默认旋转朝向）
         asyncRunner.submit("warmup:blueprints", new Runnable() {
             @Override
             public void run() {
@@ -358,7 +368,7 @@ public final class ClientWarmupManager {
             }
         });
 
-        // 3. Tinkers' Construct tools, materials, stencils, part-builder & smeltery/casting recipes
+        // 3. Tinkers' Construct 工具、材料、模具、部件加工台及冶炼炉/浇铸配方
         asyncRunner.submit("warmup:tinkers", new Runnable() {
             @Override
             public void run() {
@@ -370,7 +380,7 @@ public final class ClientWarmupManager {
             }
         });
 
-        // 4. CropsNH 179+ crops & mutation graph
+        // 4. CropsNH 179+ 种作物与杂交突变图
         asyncRunner.submit("warmup:crops", new Runnable() {
             @Override
             public void run() {
@@ -382,7 +392,7 @@ public final class ClientWarmupManager {
             }
         });
 
-        // 5. Forestry/ExtraBees/MagicBees/GTNH 439+ bee species & mutation graph
+        // 5. Forestry/ExtraBees/MagicBees/GTNH 439+ 种蜜蜂与基因突变图
         asyncRunner.submit("warmup:bees", new Runnable() {
             @Override
             public void run() {
@@ -394,7 +404,7 @@ public final class ClientWarmupManager {
             }
         });
 
-        // 6. Full GTNH Recipe Graph + pre-normalized search index + Chisel carving groups
+        // 6. 完整 GTNH 配方图 + 预归一化搜索索引 + Chisel 凿子雕琢分组
         asyncRunner.submit("warmup:recipes", new Runnable() {
             @Override
             public void run() {
@@ -408,7 +418,7 @@ public final class ClientWarmupManager {
     }
 
     private void enqueueWorldWarmups(final Minecraft mc) {
-        // 1. Main-thread 1-step Planner reflection handle & initial snapshot warmup (never touch Planner graphs off-thread)
+        // 1. 主线程单步预热规划器反射句柄与初始快照（严禁在非主线程触碰规划器图结构）
         mainQueue.enqueueIfAbsent(new MainThreadSliceTask() {
             @Override
             public String name() {
@@ -424,11 +434,8 @@ public final class ClientWarmupManager {
             }
         });
 
-        // 2. Main-thread budgeted (<=1.5ms/tick) incremental station scan -> triggers background ReachabilityMap warmup!
-        MainThreadSliceTask stationTask = StationRegistry.get().createIncrementalScanTask(mc);
-        if (stationTask != null) {
-            mainQueue.enqueueIfAbsent(stationTask);
-        }
+        // 2. 主线程按帧预算（<=1.5ms/tick）增量扫描工作站 -> 完成后自动触发后台 ReachabilityMap 可达性图预热！
+        requestStationScan(mc);
     }
 
     private static long elapsedMs(long startNanos) {

@@ -8,8 +8,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Tracks mined or disproven predicted ore positions per dimension (equivalent to oHfok/oresim's MinedBlockTracker).
- * Prevents ESP and BaritoneOreMiner from re-targeting blocks already mined or proven absent (e.g. cave air / dirt).
+ * 按维度追踪已挖掘或已证伪的预测矿石坐标（等价于 oHfok/oresim 的 MinedBlockTracker），
+ * 防止 ESP 透视与 BaritoneOreMiner 重复锁定已挖空或证实不存在矿石（如洞穴空气/泥土）的位置。
  */
 public final class MinedOreTracker {
     private final Map<Integer, Set<Long>> resolvedByDim = new HashMap<>();

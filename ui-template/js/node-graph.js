@@ -1,8 +1,8 @@
 window.GTNH_UI = window.GTNH_UI || {};
 
 /**
- * Interactive Multi-Stage ProductionPlan Recipe Tree Canvas
- * Visualizes RtsUiApi.crafting().planCraft(target, count) stages, parallel machines, and missing materials.
+ * 交互式多阶段生产规划（ProductionPlan）配方树画布
+ * 可视化展示 RtsUiApi.crafting().planCraft(target, count) 的合成阶段、并行机器与缺料明细。
  */
 window.GTNH_UI.NodeGraph = (function () {
   const NODES = [

@@ -3,7 +3,7 @@ package com.gtnhrts.baritone.pathing;
 import com.gtnhrts.baritone.api.Goal;
 
 /**
- * Node in Baritone's A* search graph, carrying heap index for O(log N) decrease-key updates.
+ * Baritone A* 搜索图中的路径节点，记录二叉堆下标以支持 O(log N) 的键值减小（decrease-key）更新。
  */
 public final class PathNode {
     public final int x;

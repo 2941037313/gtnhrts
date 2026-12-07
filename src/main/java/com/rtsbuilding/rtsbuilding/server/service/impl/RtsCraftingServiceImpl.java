@@ -146,7 +146,7 @@ public final class RtsCraftingServiceImpl implements CraftingService {
     }
 
     // ────────────────────────────────────────────────────────────────
-    //  Internal helpers
+    //  内部辅助方法
     // ────────────────────────────────────────────────────────────────
 
     private boolean currentCraftPinyinSearchEnabled(EntityPlayerMP player) {

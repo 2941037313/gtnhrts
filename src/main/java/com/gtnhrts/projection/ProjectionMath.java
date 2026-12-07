@@ -7,16 +7,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Pure zero-Minecraft-dependency geometry, scheduling, camera-rotation, and layout math
- * shared across RTS Builder Ctrl+Mouse rotation, Ghost Projection scheduling, Baritone
- * GoalPlaceBlock reach rules, and GTNH Planner whole-line layout generation.
+ * 零 Minecraft 依赖的纯几何、调度、镜头旋转与布局数学工具类，
+ * 由 RTS 建造模式 Ctrl+鼠标旋转、虚影投影建造调度、Baritone GoalPlaceBlock 触及判定
+ * 以及 GTNH Planner 整条产线阵列排布共同复用。
  */
 public final class ProjectionMath {
     /**
-     * Raw hardware mouse delta scale for Hold Ctrl + Mouse Move camera rotation.
-     * Calibrated with CameraSensitivitySettings default rotate=5.0 and CameraMotionSolver
-     * ROTATE_GAIN_X=0.24 so default speed is ~0.12 deg/raw-count (slightly calmer than
-     * vanilla Minecraft's 0.15 deg/count, comfortable on 800-1600+ DPI mice).
+     * 按住 Ctrl + 移动鼠标旋转镜头时的原始硬件鼠标增量缩放系数。
+     * 与 CameraSensitivitySettings 默认旋转灵敏度 5.0 及 CameraMotionSolver 的 ROTATE_GAIN_X=0.24 协同标定，
+     * 使默认转速约为 0.12 度/原始计数（比原版 Minecraft 的 0.15 度/计数略柔和，适配 800–1600+ DPI 鼠标）。
      */
     public static final float CTRL_MOUSE_RAW_SCALE = 0.10F;
 
@@ -41,8 +40,8 @@ public final class ProjectionMath {
     private ProjectionMath() {}
 
     /**
-     * Pure frame-rate-independent raw mouse delta -> camera rotation input math for Hold Ctrl + Mouse Move.
-     * LWJGL {@code Mouse.getDY()} is positive upward; screen pitch is positive downward, so Y is inverted.
+     * 按住 Ctrl + 移动鼠标时与帧率无关的原始鼠标增量转镜头旋转输入计算。
+     * LWJGL 的 {@code Mouse.getDY()} 向上为正，而屏幕俯仰角向下为正，因此对 Y 分量取反。
      */
     public static float[] computeCtrlMouseRotationDelta(int rawDx, int rawDy, float sensitivityScale) {
         float scale = sensitivityScale * CTRL_MOUSE_RAW_SCALE;
@@ -50,8 +49,8 @@ public final class ProjectionMath {
     }
 
     /**
-     * Converts RTS Builder's quarter-turn rotation steps (0..3) relative to camera yaw
-     * into the horizontal facing direction a machine's front should face.
+     * 将 RTS 建造模式下相对于镜头偏航角的 90 度旋转步数（0..3）
+     * 转换为机器正面应当朝向的水平方向。
      */
     public static Facing facingFromRotateSteps(int rotateSteps, float cameraYawDeg) {
         int baseIdx = Math.floorMod(Math.round(cameraYawDeg / 90.0F), 4);
@@ -60,8 +59,8 @@ public final class ProjectionMath {
     }
 
     /**
-     * Returns the Minecraft player yaw (degrees) that makes a newly placed directional block
-     * (e.g. a GregTech machine whose front faces the placing player) face {@code desiredFacing}.
+     * 返回放置朝向敏感方块（例如正面默认朝向放置玩家的格雷科技机器）时，
+     * 能使其正面朝向 {@code desiredFacing} 所需的 Minecraft 玩家偏航角（度）。
      */
     public static float playerYawForMachineFacing(Facing desiredFacing) {
         if (desiredFacing == null) return 0.0F;
@@ -75,7 +74,7 @@ public final class ProjectionMath {
     }
 
     public static Facing rotateClockwise(Facing dir, int quarterTurns) {
-        int base = 0; // NORTH default if dir is null or UNKNOWN
+        int base = 0; // 若 dir 为 null 或 UNKNOWN，默认朝北（NORTH）
         if (dir != null && dir != Facing.UNKNOWN) {
             for (int i = 0; i < CLOCKWISE.length; i++) {
                 if (CLOCKWISE[i] == dir) {
@@ -87,7 +86,7 @@ public final class ProjectionMath {
         return CLOCKWISE[Math.floorMod(base + quarterTurns, 4)];
     }
 
-    /** Zero-MC-dependency geometric guard (Bug #90): validates that an eye & hit point strike an AE2 Terminal panel face, not the center Glass Cable. */
+    /** 零 MC 依赖的几何保护判定（Bug #90）：校验眼部与命中点是否准确击中 AE2 终端面板表面，而非正中央的玻璃线缆。 */
     public static boolean isValidAe2TerminalPanelHit(double eyeX, double eyeY, double eyeZ,
                                                      int bx, int by, int bz,
                                                      double hitX, double hitY, double hitZ,
@@ -101,21 +100,21 @@ public final class ProjectionMath {
         return hitDot >= 0.25 || (sideHit == faceOrdinal && hitDot >= 0.20);
     }
 
-    /** Pure reach & non-overlap predicate for Baritone {@code GoalPlaceBlock} (Bug #12: allow dy=-4..2 from ground reach). */
+    /** 供 Baritone {@code GoalPlaceBlock} 使用的纯触及距离与防重叠判定（Bug #12：允许站在地面触及 dy=-4..2 范围）。 */
     public static boolean isInPlaceGoal(int targetX, int targetY, int targetZ,
                                         int prefDx, int prefDz,
                                         int px, int py, int pz) {
         int dx = px - targetX;
         int dy = py - targetY;
         int dz = pz - targetZ;
-        // Strictly outside target block hitbox (feet or head)
+        // 玩家脚部或头部必须严格处于目标方块碰撞箱之外
         if (dx == 0 && dz == 0 && (dy == 0 || dy == -1)) {
             return false;
         }
         if (dy < -4 || dy > 2) {
             return false;
         }
-        // Eye-to-target distance check (player eye is at py + 1.62; vanilla reach is ~4.5, keep 4.0 margin -> 16.0)
+        // 眼部到目标中心的距离检查（玩家眼高 py + 1.62；原版触及约 4.5 格，留出余量取 4.0 格 -> 平方 16.0）
         double eyeDy = (py + 1.62) - (targetY + 0.5);
         double eyeDistSq = dx * dx + eyeDy * eyeDy + dz * dz;
         if (eyeDistSq < 0.75 || eyeDistSq > 16.0) {
@@ -131,8 +130,8 @@ public final class ProjectionMath {
     }
 
     /**
-     * Pure headless check whether a target block is immediately placeable in-place from the player's
-     * current pose (no player 0.6x1.8 AABB overlap with {@code target}, unobstructed LOS, and within reach).
+     * 纯无头检查：在玩家当前站姿下能否直接原地放置目标方块
+     * （要求玩家 0.6x1.8 AABB 不与 {@code target} 重叠、视线无遮挡且在触及距离内）。
      */
     public static boolean canPlaceImmediatelyInPlace(double playerX, double playerFeetY, double playerZ,
                                                      double eyeHeight,
@@ -143,7 +142,7 @@ public final class ProjectionMath {
         if (!hasUnobstructedLos || maxReach <= 0.0) {
             return false;
         }
-        // Player 0.6 x 1.8 AABB must not intersect [target, target + 1]
+        // 玩家 0.6 x 1.8 的 AABB 碰撞箱绝不能与目标格 [target, target + 1] 相交
         boolean overlapsX = (playerX + 0.3D > targetX) && (playerX - 0.3D < targetX + 1.0D);
         boolean overlapsY = (playerFeetY + 1.8D > targetY) && (playerFeetY < targetY + 1.0D);
         boolean overlapsZ = (playerZ + 0.3D > targetZ) && (playerZ - 0.3D < targetZ + 1.0D);
@@ -157,7 +156,7 @@ public final class ProjectionMath {
         return (dx * dx + dy * dy + dz * dz) <= maxReach * maxReach;
     }
 
-    /** Candidate record for deterministic bottom-up support-aware projection build ordering. */
+    /** 用于确定性自底向上且感知支撑面建造排序的投影候选记录。 */
     public static final class BuildCandidate {
         public final int index;
         public final int y;
@@ -200,7 +199,7 @@ public final class ProjectionMath {
         return a.distSq < b.distSq;
     }
 
-    /** Standard slab-method ray-AABB intersection; returns distance t >= 0 or -1 if no hit. */
+    /** 标准平板法（Slab Method）射线与 AABB 相交检测；命中时返回距离 t >= 0，未命中返回 -1。 */
     public static double intersectAabb(double ox, double oy, double oz,
                                        double dx, double dy, double dz,
                                        double minX, double minY, double minZ,
@@ -247,7 +246,7 @@ public final class ProjectionMath {
         return tmin >= 0.0 ? tmin : -1.0;
     }
 
-    /** Zero-allocation clockwise Y-rotation X component matching {@code MultiblockStructureExtractor.PureMath.rotateOffset}. */
+    /** 与 {@code MultiblockStructureExtractor.PureMath.rotateOffset} 一致的零分配绕 Y 轴顺时针旋转 X 分量计算。 */
     public static int rotateOffsetX(int dx, int dz, int rotSteps) {
         switch (Math.floorMod(rotSteps, 4)) {
             case 1: return -dz;
@@ -257,7 +256,7 @@ public final class ProjectionMath {
         }
     }
 
-    /** Zero-allocation clockwise Y-rotation Z component matching {@code MultiblockStructureExtractor.PureMath.rotateOffset}. */
+    /** 与 {@code MultiblockStructureExtractor.PureMath.rotateOffset} 一致的零分配绕 Y 轴顺时针旋转 Z 分量计算。 */
     public static int rotateOffsetZ(int dx, int dz, int rotSteps) {
         switch (Math.floorMod(rotSteps, 4)) {
             case 1: return dx;
@@ -267,7 +266,7 @@ public final class ProjectionMath {
         }
     }
 
-    /** Pure node count entry for headless line-layout & aggregation calculation. */
+    /** 供无头产线排布与机器汇总计算使用的纯节点数量条目。 */
     public static final class GridSlotOffset {
         public final int sourceIndex;
         public final int dx;
@@ -282,7 +281,7 @@ public final class ProjectionMath {
         }
     }
 
-    /** Pure rotatable grid layout for whole-line production-line stamping. */
+    /** 用于整条产线一键印章式放置的纯可旋转网格布局。 */
     public static List<GridSlotOffset> computeRotatedGridOffsets(int[] countsPerNode,
                                                                  int spacing,
                                                                  int maxColumns,
@@ -310,7 +309,7 @@ public final class ProjectionMath {
         return result;
     }
 
-    /** Pure key-sum aggregation helper for merging identical machines across flowchart nodes. */
+    /** 用于跨流程图节点合并相同机器数量的纯按键累加聚合辅助方法。 */
     public static Map<String, Integer> aggregateCountsByKey(List<String> keys, int[] counts) {
         Map<String, Integer> map = new LinkedHashMap<>();
         if (keys == null || counts == null) return map;
@@ -326,9 +325,9 @@ public final class ProjectionMath {
     private static final double[] EMPTY_SEGMENTS = new double[0];
 
     /**
-     * Zero-allocation overload writing the 18 coordinates of the single facing-face arrow directly into {@code out18}.
+     * 零分配重载方法：将单个朝向面指示箭头的 18 个顶点坐标直接写入 {@code out18}。
      *
-     * @return {@code 18} when {@code (nx, ny, nz)} is a valid cardinal normal, or {@code 0} otherwise.
+     * @return 当 {@code (nx, ny, nz)} 为合法正交法线时返回 {@code 18}，否则返回 {@code 0}。
      */
     public static int computeFacingFaceArrowSegments(int bx, int by, int bz,
                                                      int nx, int ny, int nz,
@@ -362,21 +361,21 @@ public final class ProjectionMath {
         double wing2Y = baseY + ny * 0.11D - ry * 0.13D;
         double wing2Z = baseZ + nz * 0.11D - rz * 0.13D;
 
-        // Shaft
+        // 箭杆主轴
         out18[0] = baseX; out18[1] = baseY; out18[2] = baseZ;
         out18[3] = tipX;  out18[4] = tipY;  out18[5] = tipZ;
-        // Wing 1
+        // 左侧箭翼
         out18[6] = tipX;   out18[7] = tipY;   out18[8] = tipZ;
         out18[9] = wing1X; out18[10] = wing1Y; out18[11] = wing1Z;
-        // Wing 2
+        // 右侧箭翼
         out18[12] = tipX;   out18[13] = tipY;   out18[14] = tipZ;
         out18[15] = wing2X; out18[16] = wing2Y; out18[17] = wing2Z;
         return 18;
     }
 
     /**
-     * Pure geometry for the SINGLE directional arrow rendered exclusively on a ghost block's
-     * {@code facing} face (no duplicate top-face helper arrow).
+     * 仅在虚影方块的 {@code facing} 朝向面上绘制的唯一方向指示箭头纯几何坐标
+     * （不再在顶面重复绘制辅助箭头）。
      */
     public static double[] computeFacingFaceArrowSegments(int bx, int by, int bz, int nx, int ny, int nz) {
         if (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) != 1) {
@@ -387,7 +386,7 @@ public final class ProjectionMath {
         return out;
     }
 
-    /** Pure headless-testable 3D world-hover / selection preview mode for each Builder3D tool. */
+    /** 各 Builder3D 工具对应的纯无头可测试 3D 世界悬停/框选预览视觉模式。 */
     public enum ToolPreviewKind {
         NONE,
         PLACEMENT_CYAN,
@@ -403,12 +402,12 @@ public final class ProjectionMath {
     }
 
     /**
-     * Resolves the exact 3D preview visual mode for the active 3D Builder tool.
-     * Guarantees:
+     * 解析当前活动 3D 建造工具对应的精确 3D 预览视觉模式。
+     * 严格保证：
      * <ul>
-     *   <li>Empty hotbar slot ({@code placementPreviewAllowed == false}) under {@code SINGLE}/{@code BOX} -&gt; {@link ToolPreviewKind#NONE}</li>
-     *   <li>{@code DEMOLISH} -&gt; {@link ToolPreviewKind#DEMOLISH_RED} (never cyan, never facing arrow)</li>
-     *   <li>Non-placement tools ({@code BLUEPRINT}/{@code CULLING}/{@code REGION}/{@code WRENCH}/{@code NAV}) -&gt; never {@link ToolPreviewKind#PLACEMENT_CYAN}</li>
+     *   <li>在 {@code SINGLE}/{@code BOX} 模式下若快捷栏为空（{@code placementPreviewAllowed == false}） -&gt; {@link ToolPreviewKind#NONE}</li>
+     *   <li>{@code DEMOLISH} 拆除工具 -&gt; {@link ToolPreviewKind#DEMOLISH_RED}（绝不显示青色框或朝向箭头）</li>
+     *   <li>非放置类工具（{@code BLUEPRINT}/{@code CULLING}/{@code REGION}/{@code WRENCH}/{@code NAV}） -&gt; 绝不返回 {@link ToolPreviewKind#PLACEMENT_CYAN}</li>
      * </ul>
      */
     public static ToolPreviewKind resolveToolPreviewKind(String toolName,
@@ -443,17 +442,17 @@ public final class ProjectionMath {
         }
     }
 
-    /** True only when the yellow directional facing-face arrow should be drawn. */
+    /** 仅当应当绘制黄色朝向面指示箭头时返回 true。 */
     public static boolean shouldRenderFacingArrow(ToolPreviewKind kind) {
         return kind == ToolPreviewKind.PLACEMENT_CYAN;
     }
 
-    /** True only when the cursor-adjacent 3D floating block icon should be drawn. */
+    /** 仅当应当在光标旁绘制 3D 悬浮方块图标时返回 true。 */
     public static boolean shouldRenderCursorBlockPreview(boolean placementPreviewAllowed, boolean hasSelectedBlock) {
         return placementPreviewAllowed && hasSelectedBlock;
     }
 
-    /** Returns normalized {@code [r, g, b]} color for a {@link ToolPreviewKind}. */
+    /** 返回指定 {@link ToolPreviewKind} 对应的归一化 {@code [r, g, b]} 颜色数组。 */
     public static float[] previewRgb(ToolPreviewKind kind) {
         if (kind == null) return new float[]{ 0.35F, 0.92F, 1.00F };
         switch (kind) {

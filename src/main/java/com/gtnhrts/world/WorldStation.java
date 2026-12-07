@@ -9,18 +9,18 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Discovered world station (GT singleblock, GT multiblock with hatches, furnace, crafting station, or storage).
+ * 已发现的世界工作站描述符（涵盖 GT 单方块、带仓室的 GT 多方块、熔炉、工作台站点或存储容器）。
  */
 public final class WorldStation {
-    /** Virtual station coordinates for the player's carried linked AE2 Wireless Terminal (zero walk distance!). */
+    /** 玩家随身携带并已绑定的 AE2 无线终端虚拟工作站坐标（零寻路距离！）。 */
     public static final BlockPos3 AE2_WIRELESS_POS = new BlockPos3(0, -1000, 0);
-    /** Sentinel Y coordinate for virtual carried/worn backpacks (zero walk distance, Bug #14). */
+    /** 虚拟随身/穿戴背包所使用的哨兵 Y 坐标（零寻路距离，Bug #14）。 */
     public static final int VIRTUAL_BACKPACK_Y = -1100;
 
     /**
-     * Pure-Java headless-testable Steam machine usability rule (Bugs #18 &amp; #19):
-     * a placed Bronze/Steel Steam Alloy Smelter or Forge Hammer is ONLY disabled when explicitly confirmed
-     * unpressurized/paused/vent-blocked — NEVER merely because continuous boiler L/t &lt; 32/64 L/t!
+     * 纯 Java、支持无头测试的蒸汽机器可用性判定规则（Bug #18 &amp; #19）：
+     * 已放置的青铜/钢制蒸汽合金炉或锻造锤仅在明确证实未增压/已暂停/排气口堵塞时才会被禁用 ——
+     * 绝不会仅仅因为锅炉持续产气率 &lt; 32/64 L/t 就将其禁用！
      */
     public static boolean isSteamMachineUnderpoweredPure(WorldStation st, int ratedSteamGenLt,
                                                          java.util.Set<BlockPos3> unpressurizedSteamMachines) {
@@ -34,8 +34,8 @@ public final class WorldStation {
     }
 
     /**
-     * True for carried/worn zero-walk virtual storage coordinates: linked AE2 Wireless Terminal ({@code y = -1000})
-     * and carried/worn Backpacks ({@code y = -1100}). Pure-Java safe (zero Minecraft class references).
+     * 若为随身/穿戴的零走位虚拟存储坐标，则返回 true：涵盖已绑定的 AE2 无线终端（{@code y = -1000}）
+     * 与随身/穿戴背包（{@code y = -1100}）。纯 Java 安全（零 Minecraft 类引用）。
      */
     public static boolean isZeroWalkVirtualStorage(BlockPos3 pos) {
         return AE2_WIRELESS_POS.equals(pos) || (pos != null && pos.y == VIRTUAL_BACKPACK_Y);
@@ -48,7 +48,7 @@ public final class WorldStation {
         return pos.distSq(origin);
     }
 
-    /** Computes overclock-adjusted processing duration in ticks when running on {@code station}. */
+    /** 计算在指定工作站 {@code station} 上运行配方时经超频折算后的加工耗时（单位：tick）。 */
     public static int estimateDurationTicksOn(WorldStation station, int recipeDurationTicks, int recipeMinTier, int batches) {
         int base = Math.max(1, recipeDurationTicks);
         int stationTier = (station != null && station.tier > 0) ? station.tier : recipeMinTier;
@@ -60,25 +60,25 @@ public final class WorldStation {
     }
 
     public final BlockPos3 pos;
-    /** Optional master TileEntity position when {@link #pos} is an exposed exterior brick (e.g. Railcraft Coke Oven). */
+    /** 当 {@link #pos} 是暴露在外壁的砖块（例如铁路焦炉）时，可选记录主控制器 TileEntity 的真实坐标。 */
     public final BlockPos3 telemetryPos;
     public final StationType type;
-    /** Canonical primary machine/recipe-map key: e.g. "vanilla:crafting_table", "gt.recipe.alloysmelter", "gt.recipe.blastfurnace". */
+    /** 规范化的主机器/配方表键名：例如 "vanilla:crafting_table"、"gt.recipe.alloysmelter"、"gt.recipe.blastfurnace"。 */
     public final String machineId;
     public final String displayName;
-    /** Voltage tier for GT machines (0=ULV, 1=LV/Steam, 2=MV, 3=HV, 4=EV, ...); 0 for vanilla blocks. */
+    /** GT 机器的电压等级（0=ULV，1=LV/蒸汽，2=MV，3=HV，4=EV，...）；原版方块为 0。 */
     public final int tier;
-    /** GT MetaTileEntity ID, or -1 for non-GT blocks. */
+    /** GT MetaTileEntity ID；非 GT 方块为 -1。 */
     public final int metaTileId;
-    /** Currently configured GT ghost circuit (-1 if none/unknown). */
+    /** 当前配置的 GT 编程电路编号（无电路或未知时为 -1）。 */
     public final int configuredCircuit;
-    /** EBF coil heat capacity in Kelvin (0 for non-heat machines). */
+    /** EBF 工业高炉线圈炉温上限（单位：开尔文 K；非加热类机器为 0）。 */
     public final int heatCapacity;
-    /** True if this station is located inside a valid Cleanroom. */
+    /** 若该工作站位于合法成型的超净间（Cleanroom）内部，则返回 true。 */
     public final boolean insideCleanroom;
-    /** Additional recipe maps supported by this station (e.g., LCR also runs gt.recipe.chemicalreactor). */
+    /** 该工作站额外兼容的配方表集合（例如历史版本兼容或复合机器）。 */
     public final List<String> extraMachineIds;
-    /** Attached multiblock hatches (empty for singleblocks). */
+    /** 挂载的多方块仓室/总线列表（单方块机器为空列表）。 */
     public final List<BlockPos3> inputBuses;
     public final List<BlockPos3> outputBuses;
     public final List<BlockPos3> inputHatches;
@@ -146,14 +146,14 @@ public final class WorldStation {
     }
 
     /**
-     * Strict machine performance / progression rank so newer, faster machines automatically retire slower older ones:
+     * 严格的机器性能/时代进阶等级评分，使更新、更快的机器自动取代老旧慢速机器：
      * <ul>
-     *   <li>100+ : Bulk-parallel multiblocks (Multi-Smelter, Steam Oven, Steam Grinder, Steam Foundry, Processing Array)</li>
-     *   <li>30..100 : Electric GT singleblocks &amp; standard multiblocks scaled by voltage tier (LV=30, MV=40, HV=50, EV=60, IV=70...)</li>
-     *   <li>15 : High-Pressure Steel Steam singleblocks</li>
-     *   <li>10 : Bronze Steam singleblocks</li>
-     *   <li>5 : Primitive direct-GUI multiblocks (Coke Oven, Bricked Blast Furnace)</li>
-     *   <li>1 : Vanilla Furnace</li>
+     *   <li>100+ ：大批量并行多方块（多方块冶炼炉、蒸汽烤箱、蒸汽研磨机、蒸汽铸造厂、处理阵列）</li>
+     *   <li>30..100 ：按电压等级缩放的电力 GT 单方块与标准多方块（LV=30, MV=40, HV=50, EV=60, IV=70...）</li>
+     *   <li>15 ：高压钢制蒸汽单方块</li>
+     *   <li>10 ：青铜蒸汽单方块</li>
+     *   <li>5 ：原始直开 GUI 多方块（焦炉、砖高炉）</li>
+     *   <li>1 ：原版熔炉</li>
      * </ul>
      */
     public int getMachineSpeedRank() {
@@ -187,7 +187,7 @@ public final class WorldStation {
             }
             if (extraMachineIds.contains("gt:steam_hp")) return 15;
             if (extraMachineIds.contains("gt:steam_bronze")) return 10;
-            // Fallback heuristic for unit tests or legacy stations without explicit steam tags
+            // 面向未携带显式蒸汽标签的单元测试桩或旧版工作站的回退启发式判定
             if (tier <= 1) {
                 String dl = displayName.toLowerCase(java.util.Locale.ROOT);
                 if (dl.contains("high pressure") || dl.contains("高压")
@@ -296,12 +296,12 @@ public final class WorldStation {
                 Collections.emptyList(), Collections.emptyList(), linked, Collections.emptyList());
     }
 
-    /** For TIC_CASTING_TABLE / TIC_CASTING_BASIN: linked SmelteryLogic controller position. */
+    /** 针对匠魂浇筑台 / 浇筑盆（TIC_CASTING_TABLE / TIC_CASTING_BASIN）：关联的冶炼炉控制器坐标。 */
     public BlockPos3 getLinkedSmelteryPos() {
         return inputHatches.size() >= 1 ? inputHatches.get(0) : null;
     }
 
-    /** For TIC_CASTING_TABLE / TIC_CASTING_BASIN: linked Seared Faucet position directly above the casting block. */
+    /** 针对匠魂浇筑台 / 浇筑盆（TIC_CASTING_TABLE / TIC_CASTING_BASIN）：浇筑方块正上方关联的焦黑浇注口坐标。 */
     public BlockPos3 getLinkedFaucetPos() {
         return inputHatches.size() >= 2 ? inputHatches.get(1) : null;
     }
@@ -332,7 +332,7 @@ public final class WorldStation {
         return extraMachineIds.contains("gt:steam_hp");
     }
 
-    /** Bug #125: Number of physical item input slots on a GT singleblock (default 99 when unrestricted/multiblock). */
+    /** Bug #125：GT 单方块机器的物理物品输入槽位数（无限制或多方块时默认为 99）。 */
     public int getItemInputSlots() {
         for (String tag : extraMachineIds) {
             if (tag != null && tag.startsWith("gt:in_slots=")) {
@@ -344,7 +344,7 @@ public final class WorldStation {
         return 99;
     }
 
-    /** Bug #97b: Number of physical item output slots on a GT singleblock (default 99 when unrestricted/multiblock). */
+    /** Bug #97b：GT 单方块机器的物理物品输出槽位数（无限制或多方块时默认为 99）。 */
     public int getItemOutputSlots() {
         for (String tag : extraMachineIds) {
             if (tag != null && tag.startsWith("gt:out_slots=")) {
@@ -356,7 +356,7 @@ public final class WorldStation {
         return 99;
     }
 
-    /** Bug #96a: Attached GT5u Maintenance Hatch coordinates for a multiblock, or null if none discovered. */
+    /** Bug #96a：多方块结构所挂载的 GT5U 维护仓坐标；若未发现则为 null。 */
     public BlockPos3 getMaintenanceHatchPos() {
         for (String tag : extraMachineIds) {
             if (tag != null && tag.startsWith("gt:maint=")) {
@@ -372,8 +372,8 @@ public final class WorldStation {
     }
 
     /**
-     * Effective distinct fluid input tank slots on a multiblock (honors GT5u Quadruple 4-slot and Nonuple 9-slot
-     * {@code MTEHatchMultiInput} hatches via {@code gt:fl_in_cap=<n>}, falling back to {@code inputHatches.size()}).
+     * 多方块结构实际可用的独立流体输入储罐总槽位数（通过 {@code gt:fl_in_cap=<n>} 识别 GT5U 四仓 4 槽与九仓 9 槽
+     * {@code MTEHatchMultiInput} 多重输入仓，否则回退为 {@code inputHatches.size()}）。
      */
     public int getInputFluidTankCapacity() {
         for (String tag : extraMachineIds) {
@@ -387,9 +387,8 @@ public final class WorldStation {
     }
 
     /**
-     * Pure-Java concurrency budget guard (Bug #58): ensures ProductionJob never dispatches extra
-     * concurrent Steam or Electric machines past live Boiler L/t or Generator EU/t capacity, preventing
-     * brownouts and endless Steam/EU recipe restarts while always permitting at least 1 active machine.
+     * 纯 Java 并发功率预算守卫（Bug #58）：确保 ProductionJob 并发派发的蒸汽或电力机器数量
+     * 绝不超出当前活跃锅炉 L/t 或发电机 EU/t 上限，防止欠压断电与配方无限重启，同时始终允许至少 1 台机器运行。
      */
     public static boolean canDispatchWithinPowerBudget(
             int runningSteamLt, int candidateSteamLt, int activeSteamGenLt, int ratedSteamGenLt,
@@ -409,7 +408,7 @@ public final class WorldStation {
         return true;
     }
 
-    /** True if this station can execute recipes requiring {@code requiredCircuit} (<= 0 means no circuit needed). */
+    /** 若该工作站可执行要求 {@code requiredCircuit} 编程电路的配方（<= 0 表示无需编程电路），则返回 true。 */
     public boolean supportsCircuit(int requiredCircuit) {
         if (requiredCircuit <= 0) return true;
         if (extraMachineIds.contains("gt:no_circuit")) return false;

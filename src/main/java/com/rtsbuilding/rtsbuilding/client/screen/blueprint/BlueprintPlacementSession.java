@@ -120,7 +120,7 @@ final class BlueprintPlacementSession {
                     "screen.rtsbuilding.blueprints.status.no_selection", "");
             return false;
         }
-        // Always convert blueprint blocks into legit client-side GhostProjections (zero server-side conjure!)
+        // 始终将蓝图方块转换为纯客户端合法幽灵投影（GhostProjections，零服务端凭空生成！）
         BlueprintGhostPreview preview = BlueprintPlacementPreviewFactory.create(
                 entry, anchor, yRotation, xRotation, zRotation,
                 Config.maxBlueprintBlocks(), true);

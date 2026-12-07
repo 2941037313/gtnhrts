@@ -26,13 +26,11 @@ import net.minecraftforge.common.util.ForgeDirection;
 import java.util.List;
 
 /**
- * 100% legit Survival physical block/machine placement action driven by Baritone.
+ * 由 Baritone 驱动的 100% 合法生存模式实体方块/机器放置动作。
  *
- * <p>Never teleports or conjures blocks server-side. Walks the player within vanilla reach
- * (strictly outside the target block's bounding box), equips the item from inventory to hotbar
- * via standard {@code windowClick(MODE_HOTBAR_SWAP)}, orients the player yaw for the desired
- * machine facing, holds sneak when placing against interactive containers/machines, and executes
- * a genuine vanilla {@code playerController.onPlayerRightClick}.</p>
+ * <p>绝不在服务端瞬移玩家或凭空刷出方块。引导玩家走到原版合法触及距离内（严格站立在目标方块碰撞箱之外），
+ * 通过标准 {@code windowClick(MODE_HOTBAR_SWAP)} 将方块从背包换至快捷栏，根据期望的机器朝向旋转玩家水平视角（yaw），
+ * 对着可交互容器/机器依附面放置时自动按住潜行键，并执行原汁原味的 {@code playerController.onPlayerRightClick}。</p>
  */
 public final class BlockPlaceAction implements IExecutionStep {
     private enum Phase {
@@ -43,7 +41,7 @@ public final class BlockPlaceAction implements IExecutionStep {
         ORIENTING
     }
 
-    private static final int TARGET_HOTBAR_SLOT = 8; // last hotbar slot avoids clobbering player's pickaxe in slot 0
+    private static final int TARGET_HOTBAR_SLOT = 8; // 默认选用最后一个快捷栏槽位（8 号槽），避免顶掉玩家放在 0 号槽的稿子
     private static final int MAX_PLACE_RETRIES = 4;
 
     private final GhostProjection projection;
@@ -79,12 +77,12 @@ public final class BlockPlaceAction implements IExecutionStep {
         }
 
         BlockPos3 pos = projection.pos;
-        // Already built? Done!
+        // 目标位置已经建好了？直接完成！
         if (projection.prototype != null && ProjectionManager.matchesWorldBlock(mc.theWorld, pos, projection.prototype)) {
             return Status.DONE;
         }
 
-        // Obstructed by another non-replaceable block?
+        // 被其他不可替换方块挡住了？
         Block existing = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
         if (existing != null && !existing.isAir(mc.theWorld, pos.x, pos.y, pos.z)
                 && !existing.isReplaceable(mc.theWorld, pos.x, pos.y, pos.z)) {
@@ -109,8 +107,8 @@ public final class BlockPlaceAction implements IExecutionStep {
                 }
                 ProjectionManager.SupportAnchor inPlaceSupport = resolveImmediateInPlaceSupport(mc, pos, support);
                 if (inPlaceSupport != null) {
-                    // Already within valid placement reach + unobstructed LOS + non-overlapping hitbox:
-                    // place IMMEDIATELY on tick 1 without calling BaritoneEngine.setGoalAndPath!
+                    // 当前已处于合法放置距离内 + 视线无遮挡 + 玩家碰撞箱不与目标重叠：
+                    // 在第 1 tick 直接原地放置，无需调用 BaritoneEngine.setGoalAndPath！
                     phase = Phase.PLACING;
                     return tickPlacing(mc, pos, inPlaceSupport);
                 }
@@ -148,8 +146,8 @@ public final class BlockPlaceAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     if (!triedTightVantage && primary != null) {
-                        // Bug #54: Goals.placeBlock can stop at dist ~4.2 on elevated floor (just outside 4.15 reach).
-                        // Step to an exact walkable tile strictly inside reach and outside targetPos AABB!
+                        // Bug #54：在高差地面上 Goals.placeBlock 可能停在约 ~4.2 格处（刚好超出 4.15 放置触及半径）。
+                        // 精确微调走到严格位于触及距离以内且在 targetPos 碰撞箱（AABB）以外的可站立方块！
                         triedTightVantage = true;
                         BlockPos3 vantage = findClosePlaceVantage(mc, pos, primary);
                         if (vantage != null) {
@@ -158,7 +156,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                         }
                     }
                     if (!triedScaffoldPath && com.gtnhrts.baritone.pathing.PathExecutor.hasScaffoldBlock(mc)) {
-                        // Bug #12: Target is elevated or unreachable on foot -> retry with automatic pillaring/scaffolding!
+                        // Bug #12：目标位于高处或徒步无法到达 -> 开启自动垫脚搭架模式重试！
                         triedScaffoldPath = true;
                         BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN), false, true);
                         return Status.RUNNING;
@@ -174,7 +172,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     if (!triedScaffoldPath && com.gtnhrts.baritone.pathing.PathExecutor.hasScaffoldBlock(mc)) {
-                        // Bug #12: Normal walking path failed -> automatically pillar/scaffold up to reach target!
+                        // Bug #12：常规步行寻路失败 -> 自动垫脚搭架向上接近目标位置！
                         triedScaffoldPath = true;
                         BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN), false, true);
                         return Status.RUNNING;
@@ -202,8 +200,8 @@ public final class BlockPlaceAction implements IExecutionStep {
                         GtnhRtsMod.LOG.info("[BlockPlace] Verified legit placement of {} @{}", projection.itemKey.displayName, pos);
                     }
                     ProjectionManager.triggerConfirmAnim(pos, projection.prototype);
-                    // Bug #92b + #98: Wait 4 ticks for GT5u's server-to-client mFacing packet to sync BEFORE reading
-                    // getFrontFacing() (otherwise freshly spawned client TE defaults to DOWN(0) and tricks desired=DOWN!).
+                    // Bug #92b + #98：等待 4 tick 让 GT5u 服务端->客户端的 mFacing 同步包到达后再读取
+                    // getFrontFacing()（否则刚生成的客户端 TileEntity 默认朝向 DOWN(0)，会误导 desired=DOWN 的校验！）。
                     if (projection.getDesiredFacing() != ForgeDirection.UNKNOWN
                             && isGtOrientableHatchOrController(mc, pos)) {
                         orientAttempts = 0;
@@ -222,7 +220,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                                 projection.itemKey.displayName, pos.x, pos.y, pos.z);
                         return Status.FAILED;
                     }
-                    // Step slightly away if overlapping hitbox, otherwise retry
+                    // 若玩家碰撞箱与目标格重叠则先退开半步，否则直接重试放置
                     phase = Phase.PLACING;
                 }
                 return Status.RUNNING;
@@ -296,7 +294,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                         "Failed to swap %s into hotbar", projection.itemKey.displayName);
                 return Status.FAILED;
             }
-            // Wait 2 ticks after hotbar-swap windowClick so integrated/remote server syncs the newly equipped block!
+            // 快捷栏交换 windowClick 后等待 2 tick，确保内置/远程服务端已完成新装备方块的同步！
             swapWaitTicks = 2;
             return Status.RUNNING;
         }
@@ -323,7 +321,7 @@ public final class BlockPlaceAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
-    /** Pure-Java headless-testable vantage tile filter avoiding player AABB self-overlap deadlocks. */
+    /** 可无头测试的纯 Java 站位点过滤器：防止玩家碰撞箱（AABB）自重叠引发死锁。 */
     public static final class VantageLogic {
         private VantageLogic() {}
 
@@ -332,9 +330,9 @@ public final class BlockPlaceAction implements IExecutionStep {
         }
 
         /**
-         * When the player's 0.6-wide AABB currently intersects {@code targetPos} while standing near the edge
-         * of an adjacent block, never re-select the player's current integer feet tile (which causes Baritone's
-         * {@code GoalBlock(feet)} to report instant {@code ARRIVED} without moving the player clear).
+         * 当玩家站在相邻方块边缘、其 0.6 宽的碰撞箱（AABB）正与 {@code targetPos} 相交时，
+         * 绝不能再次选中玩家当前脚下的整数坐标格（否则 Baritone 的 {@code GoalBlock(feet)}
+         * 会瞬间判定 {@code ARRIVED} 到达，导致玩家寸步不移卡死在碰撞箱内）。
          */
         public static boolean shouldExcludeFeetTile(boolean playerCurrentlyOverlapsTarget,
                                                     int sx, int sy, int sz,
@@ -343,8 +341,8 @@ public final class BlockPlaceAction implements IExecutionStep {
         }
 
         /**
-         * Pure headless check whether tick-1 in-place placement may fire immediately without invoking
-         * {@code BaritoneEngine.setGoalAndPath}.
+         * 可无头测试的纯逻辑判断：检查第 1 tick 是否满足原地直接放置条件而无需调用
+         * {@code BaritoneEngine.setGoalAndPath}。
          */
         public static boolean shouldPlaceImmediatelyOnTick1(boolean canPlaceInPlace, int inventorySlot) {
             return canPlaceInPlace && inventorySlot >= 0 && inventorySlot < 9;
@@ -385,7 +383,7 @@ public final class BlockPlaceAction implements IExecutionStep {
         }
         ForgeDirection faceDir = ForgeDirection.getOrientation(support.sideHit);
         Vec3 hitVec = computeFaceHitVec(support);
-        // World.rayTraceBlocks mutates its start Vec3 in MC 1.7.10 — always pass a defensive copy!
+        // MC 1.7.10 中 World.rayTraceBlocks 会原地修改传入的起点 Vec3——务必传入防御性副本！
         Vec3 start1 = Vec3.createVectorHelper(eye.xCoord, eye.yCoord, eye.zCoord);
         Vec3 faceProbe = Vec3.createVectorHelper(
                 hitVec.xCoord + faceDir.offsetX * 0.03D,
@@ -406,7 +404,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                 return true;
             }
         }
-        // Fallback for elevated ledges where targetPos interior itself is directly visible over the support lip
+        // 针对高台边缘的回退射线检测：允许越过支撑方块上沿直接看到 targetPos 内部空间
         Vec3 start2 = Vec3.createVectorHelper(eye.xCoord, eye.yCoord, eye.zCoord);
         Vec3 targetCenter = Vec3.createVectorHelper(targetPos.x + 0.5D, targetPos.y + 0.5D, targetPos.z + 0.5D);
         MovingObjectPosition mop2 = mc.theWorld.rayTraceBlocks(start2, targetCenter, false);
@@ -418,12 +416,12 @@ public final class BlockPlaceAction implements IExecutionStep {
         EntityPlayerSP player = mc.thePlayer;
         if (player == null || support == null) return false;
 
-        // 1. Player bounding box must NOT intersect target block AABB (MC blocks placing solid inside player!)
+        // 1. 玩家碰撞箱绝不能与目标方块 AABB 相交（MC 原版禁止把实体方块塞进玩家身体里！）
         if (playerOverlapsTarget(mc, targetPos)) {
             return false;
         }
 
-        // 2. Support click point must be within legitimate vanilla block reach + unobstructed LOS
+        // 2. 依附面点击点必须位于原版合法方块触及距离内且视线（LOS）无遮挡
         double reach = Math.max(3.5, (mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5) - 0.35);
         Vec3 eye = InputOverrideHandler.getEyePosition(player);
         Vec3 hitVec = computeFaceHitVec(support);
@@ -458,11 +456,11 @@ public final class BlockPlaceAction implements IExecutionStep {
                     int sy = targetPos.y + dy;
                     int sz = targetPos.z + dz;
                     if (sy < 1 || sy > 253) continue;
-                    // Never stand overlapping targetPos (feet or head)
+                    // 绝不站在与 targetPos 重叠的格子上（无论脚部还是头部）
                     if (VantageLogic.candidateOverlapsTarget(sx, sy, sz, targetPos.x, targetPos.y, targetPos.z)) continue;
-                    // Never re-select current feet tile when player AABB currently intersects targetPos!
+                    // 当玩家当前 AABB 正与 targetPos 相交时，绝不重新选中当前脚下所在的整数格！
                     if (VantageLogic.shouldExcludeFeetTile(currentlyOverlapping, sx, sy, sz, feet.x, feet.y, feet.z)) continue;
-                    // Must be walkable: solid floor at sy-1, passable at sy & sy+1
+                    // 站位点必须可落脚：sy-1 为实体地板，且 sy 与 sy+1 均可通行
                     Block below = mc.theWorld.getBlock(sx, sy - 1, sz);
                     if (below == null || below.isAir(mc.theWorld, sx, sy - 1, sz) || below.getMaterial().isLiquid()) continue;
                     Block b0 = mc.theWorld.getBlock(sx, sy, sz);
@@ -494,9 +492,9 @@ public final class BlockPlaceAction implements IExecutionStep {
         Rotation lookAtFace = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                 hitVec.xCoord, hitVec.yCoord, hitVec.zCoord);
 
-        // If a specific horizontal machine facing was requested, orient player yaw so GT/vanilla
-        // directional blocks face the exact requested side when placed, and keep pitch moderate
-        // so 6-way directional blocks do not accidentally face UP/DOWN.
+        // 若指定了明确的机器水平朝向，旋转玩家水平视角（yaw）使 GT/原版方向性方块
+        // 放置后正好朝向目标侧面，同时保持适中的俯仰角（pitch），
+        // 防止 6 向方向性方块（如活塞/投掷器/多方块仓室）意外朝上或朝下。
         float placeYaw = lookAtFace.yaw;
         float placePitch = lookAtFace.pitch;
         ForgeDirection desired = projection.getDesiredFacing();
@@ -513,14 +511,14 @@ public final class BlockPlaceAction implements IExecutionStep {
         player.rotationYaw = placeYaw;
         player.rotationPitch = placePitch;
 
-        // Sync look rotation to server right before right-click so server reads exact facing yaw
+        // 右键放置前立即向服务端发包同步视角朝向，确保服务端读取到精确的放置 yaw 角
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                     placeYaw, placePitch, player.onGround));
         }
 
-        // If support block has a TileEntity or is interactive (chest, workbench, GT machine),
-        // legitimately crouch-click so we place against it instead of opening its GUI!
+        // 若依附方块带有 TileEntity 或属于可交互方块（箱子、工作台、GT 机器），
+        // 合法按住潜行键再右键放置，确保方块贴面放上而不是打开依附方块的 GUI！
         boolean needSneak = shouldSneakForSupport(mc, support.supportPos);
         if (needSneak && !player.isSneaking() && mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new C0BPacketEntityAction(player, 1));
@@ -565,7 +563,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                     (gregtech.api.interfaces.tileentity.IGregTechTileEntity) te;
             gregtech.api.interfaces.metatileentity.IMetaTileEntity mte = gte.getMetaTileEntity();
             if (mte == null) return false;
-            // Only wrench-orient hatches & multiblock controllers (NOT singleblocks where non-sneak wrench changes output face, and NOT pipes/cables!)
+            // 仅对多方块仓室与控制器执行扳手调向（绝不对单方块机器调向以免误改输出面，也绝不对管道/线缆调向！）
             if (mte instanceof gregtech.api.metatileentity.implementations.MTEBasicMachine) return false;
             if (mte instanceof gregtech.api.interfaces.metatileentity.IConnectable) return false;
             return gte.getFrontFacing() != desired && gte.isValidFacing(desired);
@@ -597,7 +595,7 @@ public final class BlockPlaceAction implements IExecutionStep {
 
     private int findItemSlotInInventory(EntityPlayerSP player) {
         if (player == null || player.inventory == null) return -1;
-        // Prefer hotbar first
+        // 优先在快捷栏中查找
         for (int i = 0; i < 9; i++) {
             ItemStack st = player.inventory.mainInventory[i];
             if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, projection.itemKey)) {
@@ -613,7 +611,7 @@ public final class BlockPlaceAction implements IExecutionStep {
         return -1;
     }
 
-    /** Returns -1 if missing, 0 if already in hotbar and selected, 1 if swapped from main inventory (needs sync wait). */
+    /** 缺失返回 -1；已在快捷栏并选中返回 0；刚从主背包交换至快捷栏返回 1（需等待同步）。 */
     private int equipItemToHotbar(Minecraft mc) {
         EntityPlayerSP player = mc.thePlayer;
         int invIdx = findItemSlotInInventory(player);
@@ -623,7 +621,7 @@ public final class BlockPlaceAction implements IExecutionStep {
             mc.playerController.updateController();
             return 0;
         }
-        // Pick an empty hotbar slot if available, otherwise slot 8
+        // 若有空快捷栏槽位则优先选用，否则固定使用 8 号槽
         int hotbarSlot = TARGET_HOTBAR_SLOT;
         for (int i = 8; i >= 0; i--) {
             if (player.inventory.mainInventory[i] == null) {
@@ -631,7 +629,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                 break;
             }
         }
-        // Bug #55: Resolve actual ContainerPlayer slotNumber (handles modded extra slots + mode-0 pickup fallback!)
+        // Bug #55：解析真实的 ContainerPlayer 槽位号（兼容模组额外槽位及 mode-0 拾取放置回退！）
         com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, invIdx, hotbarSlot, swapRetries >= 2);
         return 1;
     }

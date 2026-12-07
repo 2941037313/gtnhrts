@@ -20,11 +20,11 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java headless unit tests for all 3 requirements in Task Book 2:
+ * 任务书 2 全部三项核心需求的纯 Java 无头单元测试：
  * <ol>
- *   <li>Post-IV AE2 Wireless Terminal direct pull &amp; StructureLib integration guards</li>
- *   <li>GTNH built-in tool/harvest-level matching, 3x3 AoE rejection, instant-break safety guard, and top-down demolition ordering</li>
- *   <li>Adjustable storage read range (horizontal + vertical) and BLACKLIST / WHITELIST / HYBRID modes + persistence</li>
+ *   <li>IV 阶段后 AE2 无线终端随身直取与 StructureLib 集成守卫</li>
+ *   <li>GTNH 内置工具/挖掘等级精准匹配、3x3 范围工具防误拆拦截、秒破防连拆保护以及自顶向下拆除顺序</li>
+ *   <li>可调式存储读取范围（水平半径 + 垂直高度）及黑名单 / 白名单 / 混合模式与磁盘持久化</li>
  * </ol>
  */
 class TaskBook2FeaturesTest {
@@ -34,7 +34,7 @@ class TaskBook2FeaturesTest {
     }
 
     // =========================================================================
-    //  Requirement 2: GTNH Tool & Harvest-Level Matching + AoE / Speed Safety
+    //  需求 2：GTNH 工具与挖掘等级匹配 + 范围工具拦截 / 秒破安全保护
     // =========================================================================
 
     @Test
@@ -55,7 +55,7 @@ class TaskBook2FeaturesTest {
         assertEquals(1, res.slot, "Must pick level-3 pickaxe and skip level-2 iron pickaxe & axe");
         assertFalse(res.instantBreakRisk);
 
-        // When only too-low iron pickaxe is carried, must fail with diagnostic (never silently destroy block with no drop!)
+        // 身上仅带挖掘等级不足的铁镐时，必须报错并给出缺工具诊断（严禁强行空挖打碎方块导致无掉落！）
         GtnhToolMatchLogic.MatchResult missing = GtnhToolMatchLogic.selectBestTool(
                 obsidianReq, Collections.singletonList(ironPick), true, 0.001F);
         assertFalse(missing.matchedExactToolAndLevel);
@@ -73,13 +73,13 @@ class TaskBook2FeaturesTest {
         GtnhToolMatchLogic.ToolCandidate gtWrench = new GtnhToolMatchLogic.ToolCandidate(
                 4, setOf("wrench"), 2, true, true, 10.0F, 0.08F, false, true);
 
-        // Even though cobalt pickaxe is faster, GT machine strictly requires GT Wrench!
+        // 尽管钴镐面板挖掘速度更快，拆卸 GT 机器时仍必须严格选用 GT 扳手！
         GtnhToolMatchLogic.MatchResult res = GtnhToolMatchLogic.selectBestTool(
                 gtMachine, Arrays.asList(cobaltPick, gtWrench), true, 0.01F);
         assertTrue(res.matchedExactToolAndLevel);
         assertEquals(4, res.slot, "GT machine must strictly select wrench over faster pickaxe");
 
-        // Without wrench in inventory -> must refuse to use pickaxe so machine isn't destroyed!
+        // 背包中没有扳手时 -> 必须拒绝拿镐子硬敲，防止机器被打碎报废！
         GtnhToolMatchLogic.MatchResult noWrench = GtnhToolMatchLogic.selectBestTool(
                 gtMachine, Collections.singletonList(cobaltPick), true, 0.01F);
         assertFalse(noWrench.matchedExactToolAndLevel);
@@ -96,14 +96,14 @@ class TaskBook2FeaturesTest {
         GtnhToolMatchLogic.ToolCandidate vajra = new GtnhToolMatchLogic.ToolCandidate(
                 1, setOf("pickaxe", "shovel", "axe"), 6, true, true, 999.0F, 1.00F, false, true);
 
-        // Carrying ONLY a 3x3 TiC Hammer with avoidAoE=true -> MUST intercept!
+        // 开启防误拆（avoidAoE=true）且身上只有 3x3 匠魂大锤时 -> 必须强制拦截拒绝开挖！
         GtnhToolMatchLogic.MatchResult onlyHammer = GtnhToolMatchLogic.selectBestTool(
                 stoneReq, Collections.singletonList(ticHammer), true, 0.02F);
         assertFalse(onlyHammer.matchedExactToolAndLevel);
         assertTrue(onlyHammer.onlyAoEAvailable);
         assertEquals(GtnhToolMatchLogic.SLOT_REJECTED_ONLY_AOE, onlyHammer.slot);
 
-        // Carrying 3x3 Hammer + 1x1 Vajra -> picks 1x1 Vajra AND flags instantBreakRisk=true so MineBlockAction uses single-tap protection!
+        // 同时携带 3x3 大锤与 1x1 金刚杵时 -> 精准挑出 1x1 金刚杵，并标记 instantBreakRisk=true 启用单点防连穿保护！
         GtnhToolMatchLogic.MatchResult withVajra = GtnhToolMatchLogic.selectBestTool(
                 stoneReq, Arrays.asList(ticHammer, vajra), true, 0.02F);
         assertTrue(withVajra.matchedExactToolAndLevel);
@@ -113,7 +113,7 @@ class TaskBook2FeaturesTest {
 
     @Test
     void aoeClassifierDistinguishes3x3From1x1DrillsAndTools() {
-        // 3x3 AoE tools -> TRUE
+        // 3x3 范围破坏类工具 -> 判定为 TRUE
         assertTrue(GtnhToolMatchLogic.isAoEToolDescriptor("TConstruct:hammer", "tconstruct.items.tools.Hammer", "Cobalt Hammer", 0, "", false, 0));
         assertTrue(GtnhToolMatchLogic.isAoEToolDescriptor("TConstruct:excavator", "tconstruct.items.tools.Excavator", "Excavator", 0, "", false, 0));
         assertTrue(GtnhToolMatchLogic.isAoEToolDescriptor("TConstruct:lumberaxe", "tconstruct.items.tools.LumberAxe", "Lumber Axe", 0, "", false, 0));
@@ -121,7 +121,7 @@ class TaskBook2FeaturesTest {
         assertTrue(GtnhToolMatchLogic.isAoEToolDescriptor("gregtech:gt.metatool.01", "gregtech.common.items.GT_MetaGenerated_Tool_01", "Mining Drill (HV)", 104, "", false, 0));
         assertTrue(GtnhToolMatchLogic.isAoEToolDescriptor("DraconicEvolution:draconicPickaxe", "com.brandon3055.draconicevolution.common.items.tools.DraconicPickaxe", "Draconic Pickaxe", 0, "", false, 1));
 
-        // Safe 1x1 surgical tools -> FALSE
+        // 安全的 1x1 单格精准工具 -> 判定为 FALSE
         assertFalse(GtnhToolMatchLogic.isAoEToolDescriptor("TConstruct:pickaxe", "tconstruct.items.tools.Pickaxe", "Cobalt Pickaxe", 0, "", false, 0));
         assertFalse(GtnhToolMatchLogic.isAoEToolDescriptor("gregtech:gt.metatool.01", "gregtech.common.items.GT_MetaGenerated_Tool_01", "Mining Drill (LV)", 100, "1x1 Mining", false, 0));
         assertFalse(GtnhToolMatchLogic.isAoEToolDescriptor("gregtech:gt.metatool.01", "gregtech.common.items.GT_MetaGenerated_Tool_01", "Mining Drill (HV)", 104, "1x1 Mining", false, 0));
@@ -144,16 +144,16 @@ class TaskBook2FeaturesTest {
 
     @Test
     void specialToolResolverPrioritizesGtCableWireCutterOverGenericWrench() {
-        // GT cable whose Forge harvest tool is "wrench" or empty MUST resolve to "cutter" (not dead-coded behind wrench!)
+        // Forge 工具类标为 "wrench" 或留空的 GT 线缆，必须优先解析为剪线钳 "cutter"（绝不能被扳手分支提前吞掉！）
         assertEquals("cutter", GtnhToolMatchLogic.resolveSpecialToolClass("wrench", true, true, "gregtech:gt.blockmachines"));
         assertEquals("cutter", GtnhToolMatchLogic.resolveSpecialToolClass("", true, true, "gregtech:gt.blockmachines"));
         assertEquals("cutter", GtnhToolMatchLogic.resolveSpecialToolClass(null, true, true, "gregtech:gt.blockmachines"));
 
-        // Non-cable GT machine resolves to "wrench"
+        // 非线缆类的普通 GT 机器正常解析为扳手 "wrench"
         assertEquals("wrench", GtnhToolMatchLogic.resolveSpecialToolClass("", true, false, "gregtech:gt.blockmachines"));
         assertEquals("wrench", GtnhToolMatchLogic.resolveSpecialToolClass("wrench", true, false, "gregtech:gt.blockmachines"));
 
-        // Railcraft track -> "crowbar"; IC2 machine -> "wrench"; normal stone pickaxe -> ""
+        // 铁路模组铁轨 -> 撬棍 "crowbar"；IC2 机器 -> 扳手 "wrench"；普通石头 -> ""
         assertEquals("crowbar", GtnhToolMatchLogic.resolveSpecialToolClass("", false, false, "railcraft:track.elevator"));
         assertEquals("wrench", GtnhToolMatchLogic.resolveSpecialToolClass("", false, false, "ic2:blockMachine"));
         assertEquals("", GtnhToolMatchLogic.resolveSpecialToolClass("pickaxe", false, false, "minecraft:stone"));
@@ -170,14 +170,14 @@ class TaskBook2FeaturesTest {
         assertTrue(newlyAdded[0]);
         first.setStatus(com.gtnhrts.projection.DemolitionManager.Status.DEMOLISHING, "in-flight");
 
-        // Re-adding the same pos must keep the exact active instance untouched
+        // 重复添加同一坐标的活跃拆除任务时，必须保持原任务实例状态不受干扰
         com.gtnhrts.projection.DemolitionManager.DemolitionTarget second =
                 com.gtnhrts.projection.DemolitionManager.DedupPolicy.putOrReuseTarget(targets, p, "Stone", newlyAdded);
         assertFalse(newlyAdded[0]);
         assertSame(first, second, "Re-adding an active demolition coordinate must not replace its target reference");
         assertEquals(com.gtnhrts.projection.DemolitionManager.Status.DEMOLISHING, second.getStatus());
 
-        // Re-adding a FAILED target resets it back to PENDING cleanly
+        // 重新添加已失败（FAILED）的拆除坐标时，自动将其干净重置回待执行（PENDING）状态
         first.recordFailure("no tool", 5000L);
         assertEquals(com.gtnhrts.projection.DemolitionManager.Status.FAILED, first.getStatus());
         com.gtnhrts.projection.DemolitionManager.DemolitionTarget retried =
@@ -188,22 +188,22 @@ class TaskBook2FeaturesTest {
     }
 
     // =========================================================================
-    //  Requirement 3: Adjustable Storage Range & BLACKLIST / WHITELIST / HYBRID
+    //  需求 3：可调节存储扫描范围与黑名单 / 白名单 / 混合访问模式
     // =========================================================================
 
     @Test
     void storageRangeChecksSphericalAndOptionalVerticalBounds() {
         BlockPos3 feet = new BlockPos3(0, 64, 0);
         BlockPos3 nearChest = new BlockPos3(10, 64, 0);
-        BlockPos3 highChest = new BlockPos3(5, 80, 0);   // dx=5, dy=16
+        BlockPos3 highChest = new BlockPos3(5, 80, 0);   // 水平偏移 dx=5，垂直高差 dy=16
         BlockPos3 farChest = new BlockPos3(30, 64, 0);
 
-        // Spherical radius = 20
+        // 球形扫描半径 = 20
         assertTrue(StorageAccessConfig.isWithinStorageRange(nearChest, feet, 20, 0));
-        assertTrue(StorageAccessConfig.isWithinStorageRange(highChest, feet, 20, 0)); // sqrt(25+256) = 16.7 <= 20
+        assertTrue(StorageAccessConfig.isWithinStorageRange(highChest, feet, 20, 0)); // 欧氏距离 sqrt(25+256) = 16.7 <= 20，球形模式下包含该高处箱子
         assertFalse(StorageAccessConfig.isWithinStorageRange(farChest, feet, 20, 0));
 
-        // Cylindrical horizontal=20, vertical=8 -> highChest (dy=16) now excluded!
+        // 柱形模式（水平半径=20，垂直高差上限=8） -> dy=16 的跨楼层箱子被精准排除！
         assertTrue(StorageAccessConfig.isWithinStorageRange(nearChest, feet, 20, 8));
         assertFalse(StorageAccessConfig.isWithinStorageRange(highChest, feet, 20, 8));
     }
@@ -214,7 +214,7 @@ class TaskBook2FeaturesTest {
         BlockPos3 inRange = new BlockPos3(8, 64, 0);
         BlockPos3 outRange = new BlockPos3(40, 64, 0);
 
-        // 1. BLACKLIST mode
+        // 1. 黑名单模式（BLACKLIST）
         assertTrue(StorageAccessConfig.evaluateStorageAccess(
                 inRange, feet, 16, 0, StorageFilterMode.BLACKLIST, false, false, false, true, false, true));
         assertFalse(StorageAccessConfig.evaluateStorageAccess(
@@ -222,7 +222,7 @@ class TaskBook2FeaturesTest {
         assertFalse(StorageAccessConfig.evaluateStorageAccess(
                 outRange, feet, 16, 0, StorageFilterMode.BLACKLIST, true, false, true, true, false, true));
 
-        // 2. WHITELIST mode (with range limit vs without range limit)
+        // 2. 白名单模式（WHITELIST，对比开启距离限制与不限距离两种情形）
         assertFalse(StorageAccessConfig.evaluateStorageAccess(
                 inRange, feet, 16, 0, StorageFilterMode.WHITELIST, false, false, true, true, false, true));
         assertTrue(StorageAccessConfig.evaluateStorageAccess(
@@ -234,7 +234,7 @@ class TaskBook2FeaturesTest {
                 outRange, feet, 16, 0, StorageFilterMode.WHITELIST, true, false, true, false, false, true),
                 "WHITELIST with whitelistRespectsRange=false allows distant whitelisted warehouse chest");
 
-        // 3. HYBRID mode A (hybridIncludeInRange=false: Whitelist area + Blacklist cutout)
+        // 3. 混合模式 A（hybridIncludeInRange=false：仅允许白名单区域内且不在黑名单中的容器）
         assertTrue(StorageAccessConfig.evaluateStorageAccess(
                 inRange, feet, 16, 0, StorageFilterMode.HYBRID, true, false, true, true, false, true));
         assertFalse(StorageAccessConfig.evaluateStorageAccess(
@@ -242,11 +242,11 @@ class TaskBook2FeaturesTest {
                 "HYBRID mode must let blacklist carve out holes inside a whitelisted region!");
         assertFalse(StorageAccessConfig.evaluateStorageAccess(
                 inRange, feet, 16, 0, StorageFilterMode.HYBRID, false, false, true, true, false, true));
-        // Graceful fallback when whitelist is still empty: behaves like in-range blacklist
+        // 白名单尚未配置为空时的平滑兜底：退化为常规范围内黑名单行为
         assertTrue(StorageAccessConfig.evaluateStorageAccess(
                 inRange, feet, 16, 0, StorageFilterMode.HYBRID, false, false, false, true, false, true));
 
-        // 4. HYBRID mode B (hybridIncludeInRange=true: In-range non-blacklisted + out-of-range whitelisted)
+        // 4. 混合模式 B（hybridIncludeInRange=true：范围内非黑名单容器 + 范围外白名单特批容器）
         assertTrue(StorageAccessConfig.evaluateStorageAccess(
                 inRange, feet, 16, 0, StorageFilterMode.HYBRID, false, false, true, true, true, true));
         assertTrue(StorageAccessConfig.evaluateStorageAccess(
@@ -256,7 +256,7 @@ class TaskBook2FeaturesTest {
         assertFalse(StorageAccessConfig.evaluateStorageAccess(
                 outRange, feet, 16, 0, StorageFilterMode.HYBRID, false, false, true, true, true, true));
 
-        // 5. AE2 Wireless Terminal virtual position
+        // 5. AE2 无线终端虚拟坐标始终放行校验
         assertTrue(StorageAccessConfig.evaluateStorageAccess(
                 WorldStation.AE2_WIRELESS_POS, feet, 16, 0, StorageFilterMode.WHITELIST, false, false, true, true, false, true));
         assertFalse(StorageAccessConfig.evaluateStorageAccess(
@@ -279,7 +279,7 @@ class TaskBook2FeaturesTest {
         cfg.addWhitelistBlock(new BlockPos3(50, 64, 50));
         cfg.addBlacklistBlock(new BlockPos3(5, 64, 5));
 
-        // Reload fresh instance from disk
+        // 从磁盘重新加载全新配置实例验证持久化完整性
         StorageAccessConfig reloaded = StorageAccessConfig.createIsolatedForTest(cfgFile);
         assertEquals(32, reloaded.getStorageScanRadius());
         assertEquals(10, reloaded.getStorageScanVerticalRadius());
@@ -328,7 +328,7 @@ class TaskBook2FeaturesTest {
     }
 
     // =========================================================================
-    //  Pass-6: Dynamic Greedy Nearest-Neighbor Chest Routing (#9)
+    //  第 6 轮优化：动态贪心最近邻开箱取料路由（#9）
     // =========================================================================
 
     @Test
@@ -345,15 +345,15 @@ class TaskBook2FeaturesTest {
         List<BlockPos3> ordered = com.gtnhrts.execution.actions.ChestIndexAction.Routing
                 .sortNearestNeighbor(raw, origin);
 
-        // Must sweep entire East wing (+5 -> +7 -> +9) BEFORE crossing to West wing (-6 -> -8 -> -10)!
+        // 必须先顺路扫完整个东侧走廊（+5 -> +7 -> +9），再折返前往西侧走廊（-6 -> -8 -> -10）！
         assertEquals(Arrays.asList(east5, east7, east9, west6, west8, west10), ordered,
                 "Dynamic nearest-neighbor must sweep near cluster without ping-ponging across origin");
 
-        // Dynamic live-position check: after walking to east5, next nearest from remaining must be east7 (dist 2), not west6 (dist 11)
+        // 实时位置动态重算校验：走到 east5 后，下一个最近剩余目标必须是 east7（距离 2），而非 west6（距离 11）
         List<BlockPos3> afterEast5 = Arrays.asList(west6, east7, west8);
         assertEquals(1, com.gtnhrts.execution.actions.ChestIndexAction.Routing.pickNearestIndex(afterEast5, east5));
 
-        // Same-floor preference: stacked chest (dy=+1) beats another floor (dy=+6), and same-floor nearby beats upper floor
+        // 同楼层优先策略：叠放高一格的箱子（dy=+1）优先于跨楼层箱子（dy=+6），同层近箱优先于楼上箱子
         BlockPos3 stackedAbove = new BlockPos3(5, 65, 0);
         BlockPos3 sameFloor = new BlockPos3(10, 64, 0);
         BlockPos3 upperFloor = new BlockPos3(5, 70, 0);
@@ -361,7 +361,7 @@ class TaskBook2FeaturesTest {
                 .sortNearestNeighbor(Arrays.asList(upperFloor, sameFloor, stackedAbove), east5);
         assertEquals(Arrays.asList(stackedAbove, sameFloor, upperFloor), verticalOrder);
 
-        // Tiering: AE2_WIRELESS_POS first (without moving player from origin!) -> FindIt priority group (nearest-neighbor!) -> remaining (nearest-neighbor!)
+        // 分层路由顺序：AE2 无线终端最先（不改变玩家脚下基准坐标！） -> FindIt 高亮优先组（最近邻！） -> 其余箱子（最近邻！）
         BlockPos3 findItWestA = new BlockPos3(-12, 64, 0);
         BlockPos3 findItWestB = new BlockPos3(-14, 64, 0);
         BlockPos3 findItEastFar = new BlockPos3(20, 64, 0);
@@ -380,7 +380,7 @@ class TaskBook2FeaturesTest {
     void storageSelectorPrefersNearestContainerAndLocalRackBatching() {
         BlockPos3 feet = new BlockPos3(0, 64, 0);
 
-        // Near chest (3m, 1 match) vs Far chest (35m, 3 matches + 5 upcoming) -> NEVER skip near chest for far chest!
+        // 近箱（3m，含 1 项所需）对比远箱（35m，含 3 项所需 + 5 项预取） -> 绝不舍近求远跳过身旁近箱！
         BlockPos3 nearChest = new BlockPos3(3, 64, 0);
         BlockPos3 farChest = new BlockPos3(35, 64, 0);
         BlockPos3 chosen = com.gtnhrts.world.StationRegistry.StorageSelector.selectBestFetch(
@@ -390,7 +390,7 @@ class TaskBook2FeaturesTest {
                 feet);
         assertEquals(nearChest, chosen, "Must strictly prefer near chest over distant chest");
 
-        // Adjacent chests in the same storage rack (within <= 3 blocks of nearest): prefer grabbing multiple needed items in ONE open!
+        // 同一排货架紧邻的箱子（距最近箱 <= 3 格以内）：优先挑能一次开箱拿齐多项急需材料的箱子！
         BlockPos3 rackA = new BlockPos3(3, 64, 0);
         BlockPos3 rackB = new BlockPos3(4, 64, 0);
         BlockPos3 rackChoice = com.gtnhrts.world.StationRegistry.StorageSelector.selectBestFetch(
@@ -400,7 +400,7 @@ class TaskBook2FeaturesTest {
                 feet);
         assertEquals(rackB, rackChoice, "Within the same local rack (<= 3m), prefer container covering more needed items in one trip");
 
-        // AE2 Wireless Terminal (dist 0) always wins immediately
+        // AE2 无线终端（距离为 0）永远第一时间胜出
         BlockPos3 ae2Choice = com.gtnhrts.world.StationRegistry.StorageSelector.selectBestFetch(
                 Arrays.asList(
                         new com.gtnhrts.world.StationRegistry.StorageSelector.FetchCandidate(nearChest, 2, 2, true, 128),
@@ -408,7 +408,7 @@ class TaskBook2FeaturesTest {
                 feet);
         assertEquals(WorldStation.AE2_WIRELESS_POS, ae2Choice);
 
-        // Deposit selection: near spacious chest (4m, 18 free slots) must beat far double chest (40m, 54 free slots)!
+        // 存物归仓选箱：身旁宽敞的单箱（4m，18 个空槽）必须优先于远在 40m 外的大箱子（54 个空槽）！
         BlockPos3 nearDeposit = new BlockPos3(4, 64, 0);
         BlockPos3 farDoubleDeposit = new BlockPos3(40, 64, 0);
         BlockPos3 depChoice = com.gtnhrts.world.StationRegistry.StorageSelector.selectBestDeposit(
@@ -420,7 +420,7 @@ class TaskBook2FeaturesTest {
     }
 
     // =========================================================================
-    //  Pass-6: RegionDrawDraft Lifecycle & Box Normalization (#10a / #11a)
+    //  第 6 轮优化：区域框选草稿 RegionDrawDraft 生命周期与包围盒归一化（#10a / #11a）
     // =========================================================================
 
     @Test
@@ -433,7 +433,7 @@ class TaskBook2FeaturesTest {
         assertFalse(noDraft.ok);
         assertEquals("NO_DRAFT", noDraft.code);
 
-        // Route 5 storage whitelist draft
+        // 路由 5 存储白名单区域框选草稿
         com.gtnhrts.api.ui.RegionDrawDraft wl = com.gtnhrts.api.ui.RegionDrawDraft.beginStorageRegion(
                 com.gtnhrts.api.ui.RegionDrawDraft.TargetKind.STORAGE_WHITELIST, "中央仓库");
         assertSame(wl, com.gtnhrts.api.ui.RegionDrawDraft.getActive());
@@ -443,7 +443,7 @@ class TaskBook2FeaturesTest {
         assertEquals("whitelist", wl.previewColorKind());
         assertFalse(wl.isRedraw());
 
-        // Route 6 new production line draft
+        // 路由 6 新建产线区域框选草稿
         com.gtnhrts.api.ui.RegionDrawDraft lineNew = com.gtnhrts.api.ui.RegionDrawDraft.beginProductionLine(
                 "乙烯被动线", com.gtnhrts.lines.ProductionLine.Mode.PASSIVE);
         assertSame(lineNew, com.gtnhrts.api.ui.RegionDrawDraft.getActive());
@@ -454,13 +454,13 @@ class TaskBook2FeaturesTest {
         assertFalse(lineNew.isRedraw());
         assertNull(lineNew.existingLineId);
 
-        // Route 6 redraw existing production line draft
+        // 路由 6 重绘已有产线区域框选草稿
         com.gtnhrts.api.ui.RegionDrawDraft lineRedraw = com.gtnhrts.api.ui.RegionDrawDraft.beginProductionLine(
                 "passive_1", "乙烯被动线", com.gtnhrts.lines.ProductionLine.Mode.PASSIVE);
         assertTrue(lineRedraw.isRedraw());
         assertEquals("passive_1", lineRedraw.existingLineId);
 
-        // Reverse-corner normalization
+        // 反向对角坐标自动归一化为 min..max 标准包围盒
         BlockPos3[] norm = com.gtnhrts.api.ui.RegionDrawDraft.normalizeBox(
                 new BlockPos3(12, 70, -4), new BlockPos3(-3, 62, 9));
         assertEquals(new BlockPos3(-3, 62, -4), norm[0]);
@@ -471,12 +471,12 @@ class TaskBook2FeaturesTest {
     }
 
     // =========================================================================
-    //  Pass-6: NEI Recipe Matching & Stale Resolution Cleanup (#13)
+    //  第 6 轮优化：NEI 配方精准匹配与过期解析缓存清理（#13）
     // =========================================================================
 
     @Test
     void neiRecipeMatchingHandlesFluidsWildcardsOreDictAndStaleResolutionCleanup() {
-        // 1. Fluid matching across canonical fluid keys, fluid cells (#fluid=), case differences, and smeltery fluids
+        // 1. 跨规范化流体键、流体单元（#fluid=）、大小写差异与匠魂冶炼炉流体的统一流体匹配
         com.gtnhrts.recipe.ItemKey moltenSteel = com.gtnhrts.recipe.ItemKey.fluid("molten.steel", "Molten Steel");
         com.gtnhrts.recipe.ItemKey moltenSteelUpper = com.gtnhrts.recipe.ItemKey.fluid("Molten.Steel", "Molten Steel");
         com.gtnhrts.recipe.ItemKey steelCell = com.gtnhrts.recipe.ItemKey.of("IC2:itemFluidCell#fluid=molten.steel", 0, "Cell");
@@ -485,7 +485,7 @@ class TaskBook2FeaturesTest {
         assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesKey(steelCell, moltenSteel));
         assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesKey(waterCell, moltenSteel));
 
-        // 2. Wildcard meta (32767 and negative -1)
+        // 2. 通配附加值匹配（兼容 32767 与负数 -1）
         com.gtnhrts.recipe.ItemKey anyLog = com.gtnhrts.recipe.ItemKey.of("minecraft:log", com.gtnhrts.recipe.ItemKey.WILDCARD_META, "Log");
         com.gtnhrts.recipe.ItemKey birchLog = com.gtnhrts.recipe.ItemKey.of("minecraft:log", 2, "Birch Log");
         com.gtnhrts.recipe.ItemKey negMetaLog = com.gtnhrts.recipe.ItemKey.of("minecraft:log", -1, "Log");
@@ -496,7 +496,7 @@ class TaskBook2FeaturesTest {
         assertEquals(com.gtnhrts.recipe.ItemKey.WILDCARD_META,
                 com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.normalizeMeta(32767, false));
 
-        // 3. Specific OreDictionary material equivalence in recipe outputs (without cross-matching tool tags)
+        // 3. 配方产物的特定矿辞材料等价匹配（同时严防不同工具标签互相串匹配）
         com.gtnhrts.recipe.ItemKey gtCopper = new com.gtnhrts.recipe.ItemKey(
                 "gregtech:gt.metaitem.01", 11035, "Copper Ingot", setOf("ingotCopper"));
         com.gtnhrts.recipe.ItemKey ic2Copper = new com.gtnhrts.recipe.ItemKey(
@@ -509,7 +509,7 @@ class TaskBook2FeaturesTest {
                 "gregtech:gt.metatool.01", 13, "Steel Hammer", setOf("craftingToolHardHammer"));
         assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesRecipeOutput(hammerA, hammerB));
 
-        // 4. Stale NEI resolution cleanup policy
+        // 4. 过期的 NEI 待解析请求自动清理策略
         assertFalse(com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.shouldClearOnGuiChange(
                 true, true, false, 1000L, 1010L), "Opening GuiRecipe must preserve pending resolution");
         assertTrue(com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.shouldClearOnGuiChange(
@@ -531,13 +531,13 @@ class TaskBook2FeaturesTest {
 
     @Test
     void surgicalDemolitionExcludesBackhandSlot36AndBreaksDirectlyIn3DBuilder() {
-        // GTNH 2.9.0 Backhand extends player.inventory.mainInventory to 37 (index 36 = offhand, not swappable by swapMainInventoryToHotbar)
+        // GTNH 2.9.0 的 Backhand 副手模组将 mainInventory 扩容至 37（索引 36 为副手槽，不可用于主背包至快捷栏交换）
         assertEquals(36, com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(37));
         assertEquals(36, com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(36));
         assertEquals(9, com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(9));
         assertEquals(0, com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(-1));
 
-        // Direct playerController breaking must activate whenever 3D Builder/GUI is open, RTS camera is active, or unfocused
+        // 当打开 3D 建造器/GUI、启用 RTS 自由相机或窗口失焦时，必须启用 playerController 直接发包挖掘
         assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(true, true, true));
         assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(true, false, true));
         assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(false, true, true));
@@ -547,13 +547,13 @@ class TaskBook2FeaturesTest {
 
     @Test
     void blockPlaceVantageExcludesSelfOverlappingFeetTile() {
-        // Standing on target block itself (feet or head) is always invalid
+        // 玩家直接站在目标方块自身位置（脚部或头部重合）永远判定为非法站位
         assertTrue(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.candidateOverlapsTarget(-92, 4, 972, -92, 4, 972));
         assertTrue(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.candidateOverlapsTarget(-92, 3, 972, -92, 4, 972));
         assertFalse(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.candidateOverlapsTarget(-92, 4, 973, -92, 4, 972));
 
-        // When player's 0.6-wide AABB currently overlaps target from adjacent edge, current feet tile MUST be excluded
-        // so Baritone never reports instant ARRIVED without stepping clear of targetBox!
+        // 当玩家 0.6 宽碰撞箱从相邻格子边缘探入目标方块时，当前脚下格子必须被排除，
+        // 确保 Baritone 必须先往外退开让出目标方块空间，绝不原地误报 ARRIVED！
         assertTrue(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.shouldExcludeFeetTile(true, -92, 4, 973, -92, 4, 973));
         assertFalse(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.shouldExcludeFeetTile(true, -92, 4, 974, -92, 4, 973));
         assertFalse(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.shouldExcludeFeetTile(false, -92, 4, 973, -92, 4, 973));

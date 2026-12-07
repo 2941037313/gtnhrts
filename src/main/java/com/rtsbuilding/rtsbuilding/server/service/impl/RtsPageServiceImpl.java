@@ -135,7 +135,7 @@ public final class RtsPageServiceImpl implements PageService {
     }
 
     // ────────────────────────────────────────────────────────────────
-    //  Internal helpers
+    //  内部辅助方法
     // ────────────────────────────────────────────────────────────────
 
     private void refreshMissingGuiBindingIcons(EntityPlayerMP player, RtsStorageSession session) {

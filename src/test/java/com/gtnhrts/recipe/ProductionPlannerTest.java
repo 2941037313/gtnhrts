@@ -15,8 +15,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Headless JUnit 5 tests verifying multi-stage machine-first production planning
- * and automatic Crafting Station fallback.
+ * 验证多阶段“机器优先”生产规划与工作台手工合成自动兜底回退的无头 JUnit 5 单元测试。
  */
 class ProductionPlannerTest {
     private static final ItemKey COPPER_INGOT = ItemKey.of("gregtech:ingot_copper", 0, "Copper Ingot");
@@ -50,10 +49,47 @@ class ProductionPlannerTest {
         }
     }
 
+    @Test
+    void additionalStockedOutputWithoutMatchingRecipeIsNotAMissingIngredient() {
+        Map<ItemKey, Integer> stock = Map.of(IRON_PLATE, 10_000_000);
+        ProductionPlan plan = ProductionPlanner.plan(IRON_PLATE, 1, true, stock, List.of(),
+                new MapRecipeSource(), Map.of());
+        assertFalse(plan.success);
+        assertTrue(plan.hasUnmatchedStockedOutput());
+        assertTrue(plan.missing.isEmpty());
+        assertEquals(10_000_000, plan.rootTree.fromStockCount);
+        assertTrue(ProductionPlanner.plan(IRON_PLATE, 1, false, stock, List.of(),
+                new MapRecipeSource(), Map.of()).success);
+    }
+    @Test
+    void gridOrderUsesHigherYieldForSticksUnlessWorkbenchRecipeIsPinned() {
+        ItemKey pick = ItemKey.of("minecraft:wooden_pickaxe");
+        MapRecipeSource recipes = new MapRecipeSource();
+        recipes.add(new RecipeStep("lathe:sticks", RecipeStep.Kind.GT_MACHINE, "gt.recipe.lathe", 1, -1, 20,
+                List.of(IngredientSpec.consumed(OAK_PLANK, 1)), List.of(), false, STICK, 2, List.of()));
+        recipes.add(new RecipeStep("grid:sticks", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table", 0, -1, 1,
+                List.of(IngredientSpec.consumed(OAK_PLANK, 2)), List.of(), true, STICK, 2, List.of()));
+        recipes.add(new RecipeStep("grid:pick", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+                List.of(IngredientSpec.consumed(OAK_PLANK, 3), IngredientSpec.consumed(STICK, 2)),
+                List.of(), true, pick, 1, List.of()));
+        List<WorldStation> stations = List.of(WorldStation.craftingStation(new BlockPos3(0, 64, 0), "Workbench"),
+                WorldStation.gtMachine(new BlockPos3(6, 64, 0), "gt.recipe.lathe", "Lathe", 2, 101, -1));
+        ProductionPlan enough = ProductionPlanner.plan(pick, 3, Map.of(OAK_PLANK, 15, STICK, 1), stations, recipes);
+        assertTrue(enough.success, enough.summary);
+        assertEquals("lathe:sticks", enough.stages.get(0).recipe.recipeId);
+        ProductionPlan scarce = ProductionPlanner.plan(pick, 3, Map.of(OAK_PLANK, 12, STICK, 1), stations, recipes);
+        assertTrue(scarce.success, scarce.summary);
+        assertEquals("lathe:sticks", scarce.stages.get(0).recipe.recipeId);
+        ProductionPlan pinned = ProductionPlanner.plan(pick, 3, true, Map.of(OAK_PLANK, 15), stations, recipes,
+                Map.of(STICK.canonicalKey(), "grid:sticks"));
+        assertTrue(pinned.success, pinned.summary);
+        assertEquals("grid:sticks", pinned.stages.get(0).recipe.recipeId);
+    }
+
     private static MapRecipeSource createBronzeChainRecipes() {
         MapRecipeSource src = new MapRecipeSource();
 
-        // 1. Alloy Smelter: 3 Copper + 1 Tin -> 4 Bronze Ingots (GT Steam/LV machine)
+        // 1. 合金炉：3 铜 + 1 锡 -> 4 青铜锭（GT 蒸汽/LV 机器）
         src.add(new RecipeStep(
                 "gt:alloy:bronze",
                 RecipeStep.Kind.GT_MACHINE,
@@ -64,7 +100,7 @@ class ProductionPlannerTest {
                 BRONZE_INGOT, 4, Collections.emptyList()
         ));
 
-        // 2a. LV Bending Machine: 1 Bronze Ingot + Circuit #1 -> 1 Bronze Plate
+        // 2a. LV 卷板机：1 青铜锭 + 1 号编程电路 -> 1 青铜板
         src.add(new RecipeStep(
                 "gt:bender:bronze_plate",
                 RecipeStep.Kind.GT_MACHINE,
@@ -75,7 +111,7 @@ class ProductionPlannerTest {
                 BRONZE_PLATE, 1, Collections.emptyList()
         ));
 
-        // 2b. Steam Forge Hammer: 3 Bronze Ingots -> 2 Bronze Plates
+        // 2b. 蒸汽锻造锤：3 青铜锭 -> 2 青铜板
         src.add(new RecipeStep(
                 "gt:hammer:bronze_plate",
                 RecipeStep.Kind.GT_MACHINE,
@@ -86,7 +122,7 @@ class ProductionPlannerTest {
                 BRONZE_PLATE, 2, Collections.emptyList()
         ));
 
-        // 2c. Crafting Station fallback: 2 Bronze Ingots + Hard Hammer -> 1 Bronze Plate
+        // 2c. 工作台手工兜底：2 青铜锭 + 锻造锤工具 -> 1 青铜板
         src.add(new RecipeStep(
                 "craft:bronze_plate",
                 RecipeStep.Kind.CRAFTING_3X3,
@@ -100,7 +136,7 @@ class ProductionPlannerTest {
                 BRONZE_PLATE, 1, Collections.emptyList()
         ));
 
-        // 3. Crafting Station: 8 Bronze Plates + Wrench -> 1 Bronze Machine Hull
+        // 3. 工作台组装：8 青铜板 + 扳手 -> 1 青铜机器外壳
         src.add(new RecipeStep(
                 "craft:bronze_hull",
                 RecipeStep.Kind.CRAFTING_3X3,
@@ -136,19 +172,19 @@ class ProductionPlannerTest {
         assertTrue(plan.success, "Expected successful multi-stage plan: " + plan.summary);
         assertEquals(3, plan.stages.size(), "Expected Alloy Smelter -> Forge Hammer -> Crafting Station");
 
-        // Stage 1: 3x Copper + 1x Tin -> 4x Bronze Ingot (3 batches = 12 ingots)
+        // 阶段 1：3x 铜 + 1x 锡 -> 4x 青铜锭（执行 3 批 = 产出 12 锭）
         ProductionPlan.PlannedStage s1 = plan.stages.get(0);
         assertEquals("gt.recipe.alloysmelter", s1.station.machineId);
         assertEquals(3, s1.batches);
         assertEquals(12, s1.expectedOutputCount);
 
-        // Stage 2: 3x Bronze Ingot -> 2x Bronze Plate (4 batches = 8 plates)
+        // 阶段 2：3x 青铜锭 -> 2x 青铜板（执行 4 批 = 产出 8 板）
         ProductionPlan.PlannedStage s2 = plan.stages.get(1);
         assertEquals("gt.recipe.hammer", s2.station.machineId);
         assertEquals(4, s2.batches);
         assertEquals(8, s2.expectedOutputCount);
 
-        // Stage 3: 8x Bronze Plate + Wrench -> 1x Bronze Machine Hull
+        // 阶段 3：8x 青铜板 + 扳手 -> 1x 青铜机器外壳
         ProductionPlan.PlannedStage s3 = plan.stages.get(2);
         assertEquals(StationType.CRAFTING_STATION, s3.station.type);
         assertEquals(1, s3.batches);
@@ -160,8 +196,8 @@ class ProductionPlannerTest {
     void fallsBackToCraftingStationWhenMachineAbsent() {
         MapRecipeSource recipes = createBronzeChainRecipes();
 
-        // No Forge Hammer and no Bending Machine -> must fall back to Crafting Station + Hard Hammer (2:1 ratio)
-        // Needs 16 Bronze Ingots -> 4 Alloy Smelter batches -> 12 Copper + 4 Tin
+        // 既无蒸汽锻造锤也无卷板机 -> 必须自动降级回退至“工作台 + 手工锤”（2:1 耗材比）
+        // 共需 16 个青铜锭 -> 合金炉运行 4 批 -> 消耗 12 铜 + 4 锡
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
         stock.put(COPPER_INGOT, 12);
         stock.put(TIN_INGOT, 4);
@@ -177,18 +213,18 @@ class ProductionPlannerTest {
         assertTrue(plan.success, "Expected fallback plan to succeed: " + plan.summary);
         assertEquals(3, plan.stages.size());
 
-        // Stage 1 still uses Alloy Smelter (4 batches = 16 Bronze Ingots)
+        // 阶段 1 依然使用合金炉冶炼（4 批 = 16 个青铜锭）
         assertEquals("gt.recipe.alloysmelter", plan.stages.get(0).station.machineId);
         assertEquals(4, plan.stages.get(0).batches);
 
-        // Stage 2 automatically fell back to Crafting Station (8 batches of 2 ingots + Hammer -> 8 plates)
+        // 阶段 2 自动回退至工作台手工锤板（8 批 * 2 锭 + 锤子 -> 8 张青铜板）
         ProductionPlan.PlannedStage plateStage = plan.stages.get(1);
         assertEquals(StationType.CRAFTING_STATION, plateStage.station.type);
         assertEquals(8, plateStage.batches);
         assertEquals(8, plateStage.expectedOutputCount);
         assertTrue(plateStage.requiredTools.contains(GT_HAMMER));
 
-        // Stage 3 crafts the hull on Crafting Station
+        // 阶段 3 在工作台上组装机器外壳
         assertEquals(StationType.CRAFTING_STATION, plan.stages.get(2).station.type);
     }
 
@@ -196,7 +232,7 @@ class ProductionPlannerTest {
     void prefersMoreEfficientMachineWhenMultipleExist() {
         MapRecipeSource recipes = createBronzeChainRecipes();
 
-        // Only 8 Bronze Ingots available -> only Bending Machine (1:1) can yield 8 plates!
+        // 库存仅够造出 8 个青铜锭 -> 唯有 1:1 产率的卷板机能凑齐 8 张青铜板！
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
         stock.put(BRONZE_INGOT, 8);
         stock.put(GT_HAMMER, 1);
@@ -218,7 +254,7 @@ class ProductionPlannerTest {
     void respectsVoltageTierAndFallsBackWhenMachineTierTooLow() {
         MapRecipeSource recipes = new MapRecipeSource();
 
-        // MV Assembler recipe (minTier = 2)
+        // MV 组装机高阶配方（最低电压等级 minTier = 2）
         recipes.add(new RecipeStep(
                 "gt:assembler:mv_circuit",
                 RecipeStep.Kind.GT_MACHINE,
@@ -228,7 +264,7 @@ class ProductionPlannerTest {
                 Collections.emptyList(), false,
                 ADVANCED_CIRCUIT, 1, Collections.emptyList()
         ));
-        // Crafting Station fallback (needs 4 bronze plates)
+        // 工作台低阶兜底配方（需消耗 4 张青铜板）
         recipes.add(new RecipeStep(
                 "craft:mv_circuit",
                 RecipeStep.Kind.CRAFTING_3X3,
@@ -299,7 +335,7 @@ class ProductionPlannerTest {
     @Test
     void reusesSurplusFromIntermediateStage() {
         MapRecipeSource recipes = new MapRecipeSource();
-        // 2 Planks -> 4 Sticks (2x2 craft)
+        // 2 木板 -> 4 木棍（2x2 随身合成）
         recipes.add(new RecipeStep(
                 "craft:sticks",
                 RecipeStep.Kind.CRAFTING_2X2,
@@ -309,7 +345,7 @@ class ProductionPlannerTest {
                 Collections.emptyList(), true,
                 STICK, 4, Collections.emptyList()
         ));
-        // 1 Stick + 1 Coal -> 4 Torches
+        // 1 木棍 + 1 煤炭 -> 4 火把
         recipes.add(new RecipeStep(
                 "craft:torches",
                 RecipeStep.Kind.CRAFTING_2X2,
@@ -324,7 +360,7 @@ class ProductionPlannerTest {
         stock.put(OAK_PLANK, 2);
         stock.put(COAL, 4);
 
-        // Make 16 Torches -> needs 4 Sticks -> only 1 Stick batch (2 Planks) needed!
+        // 制作 16 根火把 -> 需 4 根木棍 -> 只需合成 1 批木棍（消耗 2 块木板）！
         ProductionPlan plan = ProductionPlanner.plan(TORCH, 16, stock, Collections.emptyList(), recipes);
         assertTrue(plan.success);
         assertEquals(2, plan.stages.size());
@@ -373,28 +409,28 @@ class ProductionPlannerTest {
         ItemKey electrumWire = ItemKey.of("gt:electrum_wire", 0, "Electrum Wire");
         ItemKey ivBoard = ItemKey.of("gt:iv_board", 0, "IV Circuit Board");
 
-        // 1 Gold + 1 Silver -> 2 Electrum Ingot (Alloy Smelter)
+        // 1 金 + 1 银 -> 2 琥珀金锭（合金炉）
         recipes.add(new RecipeStep(
                 "gt:alloy:electrum", RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
                 1, -1, 100,
                 Arrays.asList(IngredientSpec.consumed(gold, 1), IngredientSpec.consumed(silver, 1)),
                 Collections.emptyList(), false, electrum, 2, Collections.emptyList()
         ));
-        // 1 Electrum -> 1 Electrum Plate (Bender)
+        // 1 琥珀金锭 -> 1 琥珀金板（卷板机）
         recipes.add(new RecipeStep(
                 "gt:bender:electrum_plate", RecipeStep.Kind.GT_MACHINE, "gt.recipe.metalbender",
                 1, 1, 40,
                 Collections.singletonList(IngredientSpec.consumed(electrum, 1)),
                 Collections.emptyList(), false, electrumPlate, 1, Collections.emptyList()
         ));
-        // 1 Electrum -> 2 Electrum Wire (Wiremill)
+        // 1 琥珀金锭 -> 2 琥珀金导线（线材轧机）
         recipes.add(new RecipeStep(
                 "gt:wiremill:electrum_wire", RecipeStep.Kind.GT_MACHINE, "gt.recipe.wiremill",
                 1, 1, 40,
                 Collections.singletonList(IngredientSpec.consumed(electrum, 1)),
                 Collections.emptyList(), false, electrumWire, 2, Collections.emptyList()
         ));
-        // 20 Electrum Plate + 72 Electrum Wire (needs 36 Electrum) -> 1 IV Circuit Board (total = 56 Electrum Ingots!)
+        // 20 琥珀金板 + 72 琥珀金导线（需 36 锭） -> 1 块 IV 电路基板（总计需 56 个琥珀金锭！）
         recipes.add(new RecipeStep(
                 "gt:assembler:iv_board", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
                 2, -1, 200,
@@ -415,7 +451,7 @@ class ProductionPlannerTest {
 
         ProductionPlan plan = ProductionPlanner.plan(ivBoard, 1, stock, stations, recipes);
         assertTrue(plan.success, "Expected consolidated plan to succeed: " + plan.summary);
-        // Should be EXACTLY 4 stages (1 bulk Electrum 56x + 1 Plate 20x + 1 Wire 72x + 1 IV Board), NOT 5 fragmented stages!
+        // 全图应精确合并为 4 个阶段（1 次集中冶炼 56 锭 + 1 次压板 20 张 + 1 次轧线 72 根 + 1 次组装基板），绝不能拆碎成 5 个阶段！
         assertEquals(4, plan.stages.size(), "Duplicate Electrum Ingot stages must consolidate into 1 bulk stage: " + plan.stages);
         ProductionPlan.PlannedStage electrumStage = plan.stages.get(0);
         assertEquals(electrum, electrumStage.recipe.primaryOutput);
@@ -423,7 +459,7 @@ class ProductionPlannerTest {
         assertEquals(56, electrumStage.expectedOutputCount);
         assertEquals(28, electrumStage.consumedInputs.get(gold));
         assertEquals(28, electrumStage.consumedInputs.get(silver));
-        // Both Bender (plate) and Wiremill (wire) must depend ONLY on stage 0 (Electrum), so they run in parallel!
+        // 卷板机（压板）与线材轧机（拉线）必须仅依赖阶段 0（琥珀金锭），从而实现双机并行加工！
         assertEquals(Collections.singleton(0), plan.stages.get(1).dependsOn);
         assertEquals(Collections.singleton(0), plan.stages.get(2).dependsOn);
         assertTrue(plan.stages.get(3).dependsOn.contains(1) && plan.stages.get(3).dependsOn.contains(2));
@@ -442,42 +478,42 @@ class ProductionPlannerTest {
         ItemKey moltenPoly = ItemKey.fluid("molten.plastic", "Molten Polyethylene");
         ItemKey finalCircuit = ItemKey.of("gt:final_circuit", 0, "Final Circuit");
 
-        // Melting trap: 1 Mold (Plate) -> 576L Molten Steel (smaller consumedInputsPerOutput than 4x Steel Ingot!)
+        // 化模陷阱配方：1 个板模具 -> 576L 熔融钢（单次输入物品数甚至比 4 个钢锭还少！）
         recipes.add(new RecipeStep(
                 "gt:fext:melt_mold_trap", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor",
                 1, -1, 40,
                 Collections.singletonList(IngredientSpec.consumed(moldPlate, 1)),
                 Collections.emptyList(), false, moltenSteel, 576, Collections.emptyList()
         ));
-        // Legitimate ingot melt: 1 Steel Ingot -> 144L Molten Steel
+        // 正统钢锭熔融配方：1 钢锭 -> 144L 熔融钢
         recipes.add(new RecipeStep(
                 "gt:fext:steel_ingot", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor",
                 1, -1, 40,
                 Collections.singletonList(IngredientSpec.consumed(steelIngot, 1)),
                 Collections.emptyList(), false, moltenSteel, 144, Collections.emptyList()
         ));
-        // Mold (Ingot) = 1 Blank Cast + 576L Molten Steel
+        // 制作锭模具 = 1 空白模具 + 576L 熔融钢
         recipes.add(new RecipeStep(
                 "gt:solid:mold_ingot", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidsolidifier",
                 1, -1, 40,
                 Arrays.asList(IngredientSpec.consumed(blankCast, 1), IngredientSpec.consumed(moltenSteel, 576)),
                 Collections.emptyList(), false, moldIngot, 1, Collections.emptyList()
         ));
-        // Polyethylene Sheet = non-consumed Mold (Plate) + 144L Molten Polyethylene
+        // 聚乙烯片 = 不消耗模具(板) + 144L 熔融聚乙烯
         recipes.add(new RecipeStep(
                 "gt:solid:poly_plate", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidsolidifier",
                 1, -1, 40,
                 Arrays.asList(IngredientSpec.nonConsumedCatalyst(moldPlate), IngredientSpec.consumed(moltenPoly, 144)),
                 Collections.emptyList(), false, polyPlate, 1, Collections.emptyList()
         ));
-        // Polyethylene Bar = non-consumed Mold (Ingot) + 144L Molten Polyethylene
+        // 聚乙烯棒 = 不消耗模具(锭) + 144L 熔融聚乙烯
         recipes.add(new RecipeStep(
                 "gt:solid:poly_bar", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidsolidifier",
                 1, -1, 40,
                 Arrays.asList(IngredientSpec.nonConsumedCatalyst(moldIngot), IngredientSpec.consumed(moltenPoly, 144)),
                 Collections.emptyList(), false, polyBar, 1, Collections.emptyList()
         ));
-        // Final Circuit = 1 Polyethylene Sheet + 1 Polyethylene Bar
+        // 最终电路 = 1 聚乙烯片 + 1 聚乙烯棒
         recipes.add(new RecipeStep(
                 "gt:asm:final", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
                 1, -1, 40,
@@ -486,7 +522,7 @@ class ProductionPlannerTest {
         ));
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
-        stock.put(moldPlate, 1); // ONLY 1 Mold (Plate) in stock — MUST NEVER be melted!
+        stock.put(moldPlate, 1); // 仓库里仅有唯一 1 个板模具 —— 绝不能为了凑钢水把它熔掉毁模！
         stock.put(steelIngot, 8);
         stock.put(blankCast, 1);
         stock.put(moltenPoly, 288);
@@ -516,28 +552,28 @@ class ProductionPlannerTest {
         ItemKey wire = ItemKey.of("gt:wire", 0, "Wire");
         ItemKey board = ItemKey.of("gt:board", 0, "Final Board");
 
-        // LCR: 144L Ethylene -> 144L Molten Polyethylene
+        // 大型化学反应釜 LCR：144L 乙烯 -> 144L 熔融聚乙烯
         recipes.add(new RecipeStep(
                 "gt:lcr:molten_poly", RecipeStep.Kind.GT_MACHINE, "gt.recipe.largechemicalreactor",
                 2, -1, 40,
                 Collections.singletonList(IngredientSpec.consumed(ethylene, 144)),
                 Collections.emptyList(), false, moltenPoly, 144, Collections.emptyList()
         ));
-        // Fluid Solidifier (fluid-only + non-consumed Mold): 144L Molten Poly -> 1 Polyethylene Sheet
+        // 流体固化机（纯流体输入 + 不消耗模具）：144L 熔融聚乙烯 -> 1 聚乙烯片
         recipes.add(new RecipeStep(
                 "gt:solid:poly_sheet", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidsolidifier",
                 1, -1, 20,
                 Arrays.asList(IngredientSpec.nonConsumedCatalyst(moldPlate), IngredientSpec.consumed(moltenPoly, 144)),
                 Collections.emptyList(), false, polySheet, 1, Collections.emptyList()
         ));
-        // Assembler (has solid input Wire -> NOT fluid-only): 1 Wire + 144L Molten Poly -> 1 Capacitor
+        // 组装机（含固体导线输入 -> 非纯流体固化）：1 导线 + 144L 熔融聚乙烯 -> 1 电容
         recipes.add(new RecipeStep(
                 "gt:asm:capacitor", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
                 1, -1, 20,
                 Arrays.asList(IngredientSpec.consumed(wire, 1), IngredientSpec.consumed(moltenPoly, 144)),
                 Collections.emptyList(), false, capacitor, 1, Collections.emptyList()
         ));
-        // Final Board = 15 Polyethylene Sheets (2160L) + 3 Capacitors (432L)
+        // 最终电路板 = 15 张聚乙烯片(2160L) + 3 个电容(432L)
         recipes.add(new RecipeStep(
                 "gt:asm:board", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
                 2, -1, 40,
@@ -559,8 +595,8 @@ class ProductionPlannerTest {
         ProductionPlan plan = ProductionPlanner.plan(board, 1, stock, stations, recipes);
         assertTrue(plan.success, "Plan should succeed: " + plan.summary);
 
-        // 15 sheets = 2160L (>1000L) -> ceil to 3000L -> exact solidifiable multiple = (3000/144)*144 = 2880L (+720L, NOT +840L!)
-        // + 3 capacitors = 432L -> total Molten Polyethylene produced across plan must be 2880 + 432 = 3312L!
+        // 15 张片 = 2160L (>1000L) -> 向上取整至 3000L 桶 -> 折算最大可整除固化倍数 = (3000/144)*144 = 2880L（仅多备 720L 而非 840L！）
+        // 加上 3 个电容所需的 432L -> 整个计划制备的熔融聚乙烯总量必须精确等于 2880 + 432 = 3312L！
         int totalMoltenPolyProduced = 0;
         for (ProductionPlan.PlannedStage s : plan.stages) {
             if (moltenPoly.equals(s.recipe.primaryOutput)) {
@@ -582,28 +618,28 @@ class ProductionPlannerTest {
         ItemKey frame = ItemKey.of("gt:frame", 0, "Frame");
         ItemKey machine = ItemKey.of("gt:machine", 0, "Machine");
 
-        // 1 Steel Ingot -> 144L Molten Steel
+        // 1 钢锭 -> 144L 熔融钢
         recipes.add(new RecipeStep(
                 "gt:fext:steel", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor",
                 1, -1, 20,
                 Collections.singletonList(IngredientSpec.consumed(steelIngot, 1)),
                 Collections.emptyList(), false, moltenSteel, 144, Collections.emptyList()
         ));
-        // Fluid Solidifier (fluid-only + Mold): 144L Molten Steel -> 1 Steel Sheet (4x = 576L <= 1000L -> exact 1:1!)
+        // 流体固化机（纯流体 + 模具）：144L 熔融钢 -> 1 钢片（4 张 = 576L <= 1000L -> 精确 1:1 定量熔融！）
         recipes.add(new RecipeStep(
                 "gt:solid:steel_sheet", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidsolidifier",
                 1, -1, 20,
                 Arrays.asList(IngredientSpec.nonConsumedCatalyst(moldPlate), IngredientSpec.consumed(moltenSteel, 144)),
                 Collections.emptyList(), false, steelSheet, 1, Collections.emptyList()
         ));
-        // Bulk Assembler consumer: 1 Frame + 2880L Molten Steel -> 1 Steel Hull
+        // 大宗流体组装消费端：1 框架 + 2880L 熔融钢 -> 1 钢制机身
         recipes.add(new RecipeStep(
                 "gt:asm:hull", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
                 1, -1, 20,
                 Arrays.asList(IngredientSpec.consumed(frame, 1), IngredientSpec.consumed(moltenSteel, 2880)),
                 Collections.emptyList(), false, hull, 1, Collections.emptyList()
         ));
-        // Machine = 4 Steel Sheets (576L exact!) + 1 Steel Hull (2880L bulk)
+        // 目标机器 = 4 张钢片（精确 576L！） + 1 个钢制机身（大宗 2880L）
         recipes.add(new RecipeStep(
                 "gt:asm:machine", RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
                 1, -1, 20,
@@ -648,14 +684,14 @@ class ProductionPlannerTest {
         ItemKey moldPlate = ItemKey.of("gt:mold_plate", 32301, "Mold (Plate)");
         ItemKey ptPlate = ItemKey.of("gt:platinum_plate", 0, "Platinum Plate");
 
-        // 1 Platinum Ingot -> 144L Molten Platinum
+        // 1 铂锭 -> 144L 熔融铂
         recipes.add(new RecipeStep(
                 "gt:fext:platinum", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor",
                 1, -1, 20,
                 Collections.singletonList(IngredientSpec.consumed(ptIngot, 1)),
                 Collections.emptyList(), false, moltenPt, 144, Collections.emptyList()
         ));
-        // Fluid Solidifier (fluid-only + Mold): 144L Molten Platinum -> 1 Platinum Plate
+        // 流体固化机（纯流体 + 模具）：144L 熔融铂 -> 1 铂板
         recipes.add(new RecipeStep(
                 "gt:solid:pt_plate", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidsolidifier",
                 1, -1, 20,
@@ -664,8 +700,8 @@ class ProductionPlannerTest {
         ));
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
-        stock.put(moltenPt, 3000); // Bulk 3000L pool already exists in chests (3x 1000L cells)!
-        stock.put(ptIngot, 2);     // Also have raw Platinum Ingot to split a dedicated 144L batch!
+        stock.put(moltenPt, 3000); // 箱子里已有 3000L 现成熔融铂大宗库存（3 个 1000L 满单元）！
+        stock.put(ptIngot, 2);     // 同时仓库里还有原生铂锭可用于单独精确熔出 144L 小批次！
         stock.put(moldPlate, 1);
 
         List<WorldStation> stations = Arrays.asList(
@@ -676,7 +712,7 @@ class ProductionPlannerTest {
         ProductionPlan plan = ProductionPlanner.plan(ptPlate, 1, stock, stations, recipes);
         assertTrue(plan.success, "Plan should succeed: " + plan.summary);
 
-        // Must split a dedicated 144L Fluid Extractor stage and make Fluid Solidifier depend on it (0L bulk waste!)
+        // 必须单独拆分出一个 144L 流体提取阶段供固化机使用，严禁把 1000L 满单元倒进固化机造成余液滞留浪费！
         assertEquals(2, plan.stages.size(), "Expected dedicated 144L melt + 1x solidifier stages: " + plan.stages);
         assertEquals(moltenPt, plan.stages.get(0).recipe.primaryOutput);
         assertEquals(144, plan.stages.get(0).expectedOutputCount);
@@ -707,12 +743,12 @@ class ProductionPlannerTest {
         WorldStation lvSmelter = WorldStation.gtMachine(
                 new BlockPos3(2, 64, 0), "gt.recipe.alloysmelter", "Basic Alloy Smelter", 1, 311, -1);
 
-        // Bronze Steam Alloy Smelter has no circuit slot -> MUST reject Circuit #1 recipe!
+        // 青铜蒸汽合金炉没有编程电路槽 -> 必须拒绝需要 1 号电路的配方！
         ProductionPlan steamPlan = ProductionPlanner.plan(quietClearGlass, 1, stock,
                 Collections.singletonList(bronzeSmelter), recipes);
         assertFalse(steamPlan.success, "Bronze Steam singleblock must not accept Circuit #1 recipes!");
 
-        // Electric LV Alloy Smelter supports circuits -> MUST accept!
+        // 电动 LV 合金炉支持编程电路槽 -> 正常接纳该配方！
         ProductionPlan lvPlan = ProductionPlanner.plan(quietClearGlass, 1, stock,
                 Collections.singletonList(lvSmelter), recipes);
         assertTrue(lvPlan.success, "LV Electric Alloy Smelter should accept Circuit #1 recipe: " + lvPlan.summary);
@@ -750,7 +786,7 @@ class ProductionPlannerTest {
         ItemKey d4 = ItemKey.of("gregtech:gt.metaitem.01", 2032, "Iron Dust");
         ItemKey d5 = ItemKey.of("gregtech:gt.metaitem.01", 2054, "Silver Dust");
 
-        // 7-input recipe (requires multiblock/9-slot mixer)
+        // 7 种固体输入的复杂搅拌配方（必须走多方块或 9 槽搅拌机）
         recipes.add(new RecipeStep(
                 "gt:mixer:energetic_7in",
                 RecipeStep.Kind.GT_MACHINE,
@@ -768,7 +804,7 @@ class ProductionPlannerTest {
                 Collections.emptyList(), false,
                 energeticDust, 27, Collections.emptyList()
         ));
-        // 3-input recipe (fits 6-slot singleblock HV Mixer)
+        // 3 种固体输入的常规搅拌配方（6 槽单方块 HV 搅拌机即可容纳）
         recipes.add(new RecipeStep(
                 "gt:mixer:energetic_3in",
                 RecipeStep.Kind.GT_MACHINE,

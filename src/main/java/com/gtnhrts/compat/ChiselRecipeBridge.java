@@ -22,12 +22,11 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Zero-compile-dependency reflection bridge to GTNH Chisel 2 ({@code chisel-2.x-GTNH.jar}).
+ * 针对 GTNH Chisel 2（凿子模组，{@code chisel-2.x-GTNH.jar}）的零编译期依赖反射桥接层。
  *
- * <p>Exposes Chisel carving groups (e.g. {@code TConstruct:GlassBlock -> minecraft:glass} for
- * <i>A Clear View</i>, decorative stone/metal/factory/laboratory blocks, etc.) to
- * {@link com.gtnhrts.recipe.InGameRecipeSource} and Horn-SAT reachability so the planner can
- * automatically craft an Iron Chisel and carve equivalent blocks in 100% legit Survival.</p>
+ * <p>将凿子雕琢分组（例如用于任务 <i>A Clear View</i> 的 {@code TConstruct:GlassBlock -> minecraft:glass}、
+ * 各类装饰性石头/金属/工厂/实验室方块等）暴露给 {@link com.gtnhrts.recipe.InGameRecipeSource} 与 Horn-SAT 可达性分析，
+ * 使规划器能够在 100% 合规的生存模式下自动合成铁凿子并雕琢等价方块。</p>
  */
 public final class ChiselRecipeBridge {
     private static final int MAX_SOURCES_PER_TARGET = 32;
@@ -139,8 +138,8 @@ public final class ChiselRecipeBridge {
     }
 
     /**
-     * Finds Chisel carving conversions producing {@code target} from other blocks in its carving group.
-     * Non-chisel-mod source blocks (e.g. {@code TConstruct:GlassBlock}, {@code minecraft:*}) are ranked first.
+     * 查找可由同一雕琢组内其他方块凿出 {@code target} 的凿子转换配方。
+     * 非凿子模组本体的源方块（例如 {@code TConstruct:GlassBlock}、{@code minecraft:*}）将优先排序。
      */
     public static List<RecipeStep> findRecipesProducing(ItemKey target) {
         ensureInit();
@@ -215,7 +214,7 @@ public final class ChiselRecipeBridge {
     }
 
     /**
-     * Returns all carving groups (each with >= 2 distinct block ItemKeys) for O(N) hub-token Horn-SAT propagation.
+     * 返回所有雕琢分组（每组包含 >= 2 个不同方块 ItemKey），供 O(N) 枢纽节点 Horn-SAT 可达性传播使用。
      */
     public static List<List<ItemKey>> getAllCarvingGroups() {
         ensureInit();

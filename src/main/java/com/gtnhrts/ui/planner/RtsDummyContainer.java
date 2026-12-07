@@ -1,12 +1,12 @@
-package com.gtnhrts.gui;
+package com.gtnhrts.ui.planner;
 
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.item.ItemStack;
 
 /**
- * Lightweight client-side dummy Container allowing {@link RtsCommanderGui} to extend GuiContainer
- * so GTNH 2.9.0 NEI natively renders its searchable item list beside the RTS panel.
+ * 轻量级客户端虚拟 Container，使 {@link RtsCommanderGui} 能够继承 GuiContainer，
+ * 从而让 GTNH 2.9.0 的 NEI 原生在 RTS 面板旁渲染可搜索的物品列表。
  */
 public final class RtsDummyContainer extends Container {
     public RtsDummyContainer() {

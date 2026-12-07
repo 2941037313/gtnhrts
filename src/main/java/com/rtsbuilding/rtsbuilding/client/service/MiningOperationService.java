@@ -22,69 +22,69 @@ import java.util.List;
 public final class MiningOperationService {
 
     // =========================================================================
-    //  Constants
+    //  常量
     // =========================================================================
 
     private static final int RTS_MINE_RENDER_ID = 0x525453;
 
-    /** Area mine phase: inactive */
+    /** 区域挖掘阶段：未激活 */
     public static final int AREA_MINE_PHASE_NONE = 0;
-    /** Area mine phase: waiting for second click to define the base rectangle */
+    /** 区域挖掘阶段：等待第二次点击以确定底面矩形 */
     public static final int AREA_MINE_PHASE_NEED_SECOND = 1;
-    /** Area mine phase: waiting for scroll-wheel height adjustment then confirm */
+    /** 区域挖掘阶段：等待滚轮调整高度并确认执行 */
     public static final int AREA_MINE_PHASE_NEED_HEIGHT = 2;
     /** 兼容旧配置的默认单轴上限。实际范围会优先读取服务端配置同步值。 */
     public static final int AREA_MINE_MAX_SIZE = 36;
 
     // =========================================================================
-    //  Mining state fields
+    //  挖掘状态字段
     // =========================================================================
 
-    /** Currently active mining block position */
+    /** 当前正在挖掘的方块坐标 */
     private BlockPos activeMinePos;
-    /** Face of the block currently being mined */
+    /** 当前正在挖掘的方块朝向面 */
     private int activeMineFace = -1;
-    /** Tool hotbar slot used for the current mining operation */
+    /** 当前挖掘操作使用的快捷栏工具槽位 */
     private int activeMineToolSlot;
 
-    /** Block break render progress position */
+    /** 方块破坏裂纹渲染进度所在坐标 */
     private BlockPos mineRenderPos;
-    /** Block break render progress stage */
+    /** 方块破坏裂纹渲染进度阶段（0-9） */
     private int mineRenderStage = -1;
 
-    /** Most recently completed mine progress position (for completion animation) */
+    /** 最近一次完成挖掘进度的坐标（用于完成动画） */
     private BlockPos mineProgressCompletedPos;
-    /** System timestamp of the most recent mine progress completion */
+    /** 最近一次完成挖掘进度的系统时间戳 */
     private long mineProgressCompletedAtMs;
 
-    /** Ultimine progress: how many targets have been processed */
+    /** 连锁挖掘进度：已处理的目标方块数 */
     private int ultimineProgressProcessed = -1;
-    /** Ultimine progress: total number of targets */
+    /** 连锁挖掘进度：目标方块总数 */
     private int ultimineProgressTotal;
 
     // =========================================================================
-    //  Area mine state
+    //  区域挖掘状态
     // =========================================================================
 
-    /** Current area mine phase */
+    /** 当前区域挖掘阶段 */
     private int areaMinePhase = AREA_MINE_PHASE_NONE;
-    /** Anchor point A: first click position (also the Y reference plane) */
+    /** 锚点 A：第一次点击坐标（同时作为 Y 轴基准平面） */
     private BlockPos areaMinePointA;
-    /** Anchor point B: second click position, together with A defines the base rectangle */
+    /** 锚点 B：第二次点击坐标，与点 A 共同定义底面矩形 */
     private BlockPos areaMinePointB;
-    /** Height offset: extends up/down from point A Y (scroll wheel, positive=up, negative=down) */
+    /** 高度偏移量：从点 A 的 Y 坐标向上/向下延伸（滚轮调节，正数向上，负数向下） */
     private int areaMineHeightOffset;
 
-    /** Current area mine shape */
+    /** 当前区域挖掘形状 */
     private AreaMineShape areaMineShape = AreaMineShape.CHAIN;
 
     // =========================================================================
-    //  Network callbacks
+    //  网络回调
     // =========================================================================
 
     /**
-     * Applies a block mine progress update from the server.
-     * Updates the render destroy progress; a negative stage clears rendering.
+     * 应用来自服务端的方块挖掘进度更新。
+     * 更新方块破坏裂纹渲染进度；负数阶段表示清除渲染效果。
      */
     public void applyMineProgress(BlockPos pos, int stage) {
         Minecraft minecraft = Minecraft.getMinecraft();
@@ -112,13 +112,13 @@ public final class MiningOperationService {
     }
 
     // =========================================================================
-    //  Mining operation methods
+    //  挖掘操作方法
     // =========================================================================
 
     /**
-     * Starts mining a single block.
-     * Pure-client Legit Demolition Mode: removes any GhostProjection first, otherwise queues the real
-     * world block in {@link com.gtnhrts.projection.DemolitionManager} for GTNH tool-matched surgical breaking.
+     * 开始挖掘单个方块。
+     * 纯客户端合规拆除模式：优先移除该处的 GhostProjection；否则将真实世界方块加入
+     * {@link com.gtnhrts.projection.DemolitionManager}，使用匹配的 GTNH 工具精准拆除。
      */
     public void startMining(BlockPos pos, int face, int toolSlot,
                             String selectedItemId, ItemStack selectedItemPreview,
@@ -140,9 +140,9 @@ public final class MiningOperationService {
     }
 
     /**
-     * Starts a chain (ultimine) mining operation.
-     * Pure-client Legit Demolition Mode: flood-fills connected same-block positions and queues them
-     * top-down in {@link com.gtnhrts.projection.DemolitionManager}.
+     * 启动连锁（Ultimine）挖掘操作。
+     * 纯客户端合规拆除模式：洪水填充搜索相连的同类方块坐标，并按从上到下顺序加入
+     * {@link com.gtnhrts.projection.DemolitionManager} 队列。
      */
     public void startUltimine(BlockPos pos, int face, int toolSlot, int limit, byte mode,
                               String selectedItemId, ItemStack selectedItemPreview,
@@ -160,13 +160,13 @@ public final class MiningOperationService {
         }
     }
 
-    /** Mining progress is maintained server-side; the client does not need to send packets every tick. */
+    /** 挖掘进度由服务端维护；客户端无需每 tick 发送进度数据包。 */
     public void continueMining(int toolSlot) {
-        // no-op
+        // 空操作
     }
 
     /**
-     * Aborts the current mining operation.
+     * 中止当前正在进行的挖掘操作。
      */
     public void abortMining(int toolSlot) {
         BlockPos abortPos = this.activeMinePos;
@@ -180,10 +180,10 @@ public final class MiningOperationService {
     }
 
     // =========================================================================
-    //  Area mine operation methods
+    //  区域挖掘操作方法
     // =========================================================================
 
-    // ---------- State queries ----------
+    // ---------- 状态查询 ----------
 
     public int getAreaMinePhase() {
         return this.areaMinePhase;
@@ -201,20 +201,20 @@ public final class MiningOperationService {
         return this.areaMineHeightOffset;
     }
 
-    // ---------- Bounds computation ----------
+    // ---------- 包围盒计算 ----------
 
     /**
-     * Computes the full 3D bounding box for an area mine based on two diagonal points and height offset.
-     * <p>Uses pointA as the anchor:
+     * 根据两个对角点与高度偏移量计算区域挖掘的完整三维包围盒。
+     * <p>以 pointA 作为基准锚点：
      * <ul>
-     *   <li>X/Z direction: determined by pointB, clamped to [0, AREA_MINE_MAX_SIZE-1]</li>
-     *   <li>Y direction: baseY + heightOffset, then clamped to [baseY-(MAX-1), baseY+(MAX-1)]</li>
+     *   <li>X/Z 方向：由 pointB 决定，跨度限制在 [0, AREA_MINE_MAX_SIZE-1] 内</li>
+     *   <li>Y 方向：baseY + heightOffset，并限制在 [baseY-(MAX-1), baseY+(MAX-1)] 内</li>
      * </ul>
      *
-     * @param pointA       anchor point A
-     * @param pointB       diagonal point B
-     * @param heightOffset height offset (positive=upward, negative=downward, 0=single base layer)
-     * @return the clamped boundary result
+     * @param pointA       基准锚点 A
+     * @param pointB       对角点 B
+     * @param heightOffset 高度偏移量（正数=向上延伸，负数=向下延伸，0=仅单层底面）
+     * @return 钳制后的三维边界结果
      */
     public static AreaMineBounds computeAreaMineBounds(BlockPos pointA, BlockPos pointB, int heightOffset) {
         int maxWidth = configInt(Config::areaMineMaxWidth, AREA_MINE_MAX_SIZE);
@@ -237,7 +237,7 @@ public final class MiningOperationService {
         return clampAreaMineBounds(new AreaMineBounds(minX, maxX, minY, maxY, minZ, maxZ), maxVolume);
     }
 
-    // ---------- Height setting ----------
+    // ---------- 高度设置 ----------
 
     public void setAreaMineHeightOffset(int offset) {
         int maxHeight = configInt(Config::areaMineMaxHeight, AREA_MINE_MAX_SIZE);
@@ -248,7 +248,7 @@ public final class MiningOperationService {
         setAreaMineHeightOffset(this.areaMineHeightOffset + delta);
     }
 
-    // ---------- Selection management ----------
+    // ---------- 选区管理 ----------
 
     public void setAreaMinePointA(BlockPos pos, double anchorX, double anchorZ, double maxRadius, boolean hasBounds) {
         this.areaMinePointA = pos == null ? null : clampToBounds(pos.toImmutable(), anchorX, anchorZ, maxRadius, hasBounds);
@@ -297,8 +297,8 @@ public final class MiningOperationService {
         }
         AreaMineBounds bounds = computeAreaMineBounds(
                 this.areaMinePointA, this.areaMinePointB, this.areaMineHeightOffset);
-        // Pure client-side Legit Mode: remove any GhostProjections first, then queue all real world blocks
-        // inside bounds into DemolitionManager for GTNH tool-matched surgical top-down breaking!
+        // 纯客户端合规模式：优先移除选区内的所有 GhostProjection，再将包围盒内的真实世界方块
+        // 加入 DemolitionManager，按从上到下顺序使用匹配的 GTNH 工具精准拆除！
         java.util.List<com.gtnhrts.baritone.api.BlockPos3> targets = new java.util.ArrayList<>();
         java.util.List<com.gtnhrts.baritone.api.BlockPos3> realBlocks = new java.util.ArrayList<>();
         com.gtnhrts.projection.ProjectionManager pm = com.gtnhrts.projection.ProjectionManager.get();
@@ -350,7 +350,7 @@ public final class MiningOperationService {
     }
 
     // =========================================================================
-    //  Utility methods
+    //  工具方法
     // =========================================================================
 
     private String selectedMiningToolItemId(String selectedItemId, ItemStack selectedItemPreview) {
@@ -426,7 +426,7 @@ public final class MiningOperationService {
     }
 
     // =========================================================================
-    //  Progress queries
+    //  进度查询
     // =========================================================================
 
     public int getMineProgressStage() {
@@ -454,8 +454,8 @@ public final class MiningOperationService {
     }
 
     /**
-     * Applies an ultimine progress update from the server.
-     * See {@link com.rtsbuilding.rtsbuilding.network.builder.S2CRtsUltimineProgressPayload}.
+     * 应用来自服务端的连锁挖掘进度更新。
+     * 参见 {@link com.rtsbuilding.rtsbuilding.network.builder.S2CRtsUltimineProgressPayload}。
      */
     public void applyUltimineProgress(int processed, int total) {
         this.ultimineProgressProcessed = processed;
@@ -463,7 +463,7 @@ public final class MiningOperationService {
     }
 
     // =========================================================================
-    //  Shape access
+    //  形状访问
     // =========================================================================
 
     public AreaMineShape getAreaMineShape() {
@@ -475,10 +475,10 @@ public final class MiningOperationService {
     }
 
     // =========================================================================
-    //  State reset (called by Controller on enable/disable/death)
+    //  状态重置（由控制器在启用/停用/死亡时调用）
     // =========================================================================
 
-    /** Clears all mining state (does not handle render cleanup). */
+    /** 清除所有挖掘状态字段（不处理渲染效果清理）。 */
     public void clearMiningState() {
         this.activeMinePos = null;
         this.activeMineFace = -1;
@@ -488,7 +488,7 @@ public final class MiningOperationService {
         this.ultimineProgressTotal = 0;
     }
 
-    /** Clears mining render (including destroyBlockProgress) and resets all mining state. */
+    /** 清除挖掘破坏渲染效果（包括 destroyBlockProgress）并重置所有挖掘状态。 */
     public void clearMiningRenderState() {
         clearMineProgressRender(this.mineRenderPos);
         clearMiningState();

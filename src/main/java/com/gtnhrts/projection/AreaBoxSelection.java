@@ -3,13 +3,12 @@ package com.gtnhrts.projection;
 import com.gtnhrts.baritone.api.BlockPos3;
 
 /**
- * Pure Java (zero Minecraft / LWJGL runtime dependencies) 3D cuboid selection
- * and mouse-wheel height-adjustment state machine shared across all 3D area tools
- * ({@code DEMOLISH}, {@code BLUEPRINT} capture, {@code CULLING}, and {@code REGION} / Production Line drawing).
+ * 纯 Java（零 Minecraft / LWJGL 运行时依赖）的三维长方体框选
+ * 与鼠标滚轮高度调节状态机，由所有 3D 区域工具共同复用
+ * （包括 {@code DEMOLISH} 拆除、{@code BLUEPRINT} 蓝图采样、{@code CULLING} 剖切以及 {@code REGION} / 产线框选）。
  *
- * <p>Lifecycle: {@link State#IDLE} -&gt; {@link State#CORNER_A_SET} (first corner clicked)
- * -&gt; {@link State#READY} (second corner clicked; supports scroll-wheel height adjustment
- * with optional Shift for bottom layer and Enter to confirm).</p>
+ * <p>生命周期：{@link State#IDLE} -&gt; {@link State#CORNER_A_SET}（点击第一个角点）
+ * -&gt; {@link State#READY}（点击第二个角点；支持滚轮调节高度、按住 Shift 调节底面高度、按 Enter 确认）。</p>
  */
 public final class AreaBoxSelection {
     public static final int MIN_WORLD_Y = 0;
@@ -77,15 +76,15 @@ public final class AreaBoxSelection {
     }
 
     /**
-     * Adjusts the cuboid's vertical span when {@link #isReady()} is true.
+     * 当 {@link #isReady()} 为 true 时调节长方体的垂直高度范围。
      * <ul>
-     *   <li>Default ({@code adjustBottom == false}): moves {@code maxY} by {@code deltaY},
-     *       clamped to {@code [minY, 255]}.</li>
-     *   <li>Shift held ({@code adjustBottom == true}): moves {@code minY} by {@code deltaY},
-     *       clamped to {@code [0, maxY]}.</li>
+     *   <li>默认（{@code adjustBottom == false}）：将 {@code maxY} 偏移 {@code deltaY}，
+     *       并钳制在 {@code [minY, 255]} 内。</li>
+     *   <li>按住 Shift（{@code adjustBottom == true}）：将 {@code minY} 偏移 {@code deltaY}，
+     *       并钳制在 {@code [0, maxY]} 内。</li>
      * </ul>
      *
-     * @return {@code true} if the selection is ready and consumed the height scroll event
+     * @return 若选区已就绪并成功消费本次高度滚轮事件，返回 {@code true}
      */
     public boolean adjustHeight(int deltaY, boolean adjustBottom) {
         if (this.state != State.READY) {
@@ -113,9 +112,9 @@ public final class AreaBoxSelection {
     public static final int ALT_WHEEL_STEP = 4;
 
     /**
-     * Converts raw {@code Mouse.getEventDWheel()} values into signed wheel-notch units across both
-     * legacy Win32 LWJGL2 ({@code ±120} per notch) and GTNH 2.9.0 {@code lwjgl3ify}/GLFW/X11
-     * ({@code ±1} per notch), never attenuating {@code ±1} into {@code 1/120 = 0.0083}!
+     * 将原始 {@code Mouse.getEventDWheel()} 数值统一转换为带符号的滚轮刻度数，
+     * 同时兼容旧版 Win32 LWJGL2（每格 {@code ±120}）与 GTNH 2.9.0 {@code lwjgl3ify}/GLFW/X11
+     * （每格 {@code ±1}），绝不会把 {@code ±1} 衰减成 {@code 1/120 = 0.0083}！
      */
     public static double normalizeWheelScrollNotches(int rawWheel) {
         if (rawWheel == 0) {
@@ -134,8 +133,8 @@ public final class AreaBoxSelection {
     }
 
     /**
-     * Computes signed vertical block delta from a mouse wheel scroll amount, preserving multi-notch bursts
-     * and scaling by {@link #ALT_WHEEL_STEP} ({@code ±4} blocks per notch) when {@code altDown} is held.
+     * 根据鼠标滚轮滚动量计算带符号的垂直方块高度增量，保留连续多格滚动突发量，
+     * 并在按住 {@code altDown} 时按 {@link #ALT_WHEEL_STEP}（每格滚轮 {@code ±4} 格方块）放大步长。
      */
     public static int computeWheelStep(double scrollY, boolean altDown) {
         if (!Double.isFinite(scrollY) || scrollY == 0.0D) {
@@ -148,8 +147,8 @@ public final class AreaBoxSelection {
     }
 
     /**
-     * Adjusts height directly from raw wheel {@code scrollY}, preserving multi-notch deltas
-     * and supporting {@code Shift} (bottom plane) + {@code Alt} ({@code ±4} blocks per notch).
+     * 直接根据原始滚轮值 {@code scrollY} 调节选区高度，保留多格连续滚动增量，
+     * 并支持 {@code Shift}（调节底面）+ {@code Alt}（每格 {@code ±4} 格方块）。
      */
     public boolean adjustHeightFromScroll(double scrollY, boolean adjustBottom, boolean altDown) {
         if (this.state != State.READY) {
@@ -162,7 +161,7 @@ public final class AreaBoxSelection {
         return adjustHeight(step, adjustBottom);
     }
 
-    /** Cancels and resets the selection if it is currently non-idle ({@code CORNER_A_SET} or {@code READY}). */
+    /** 若当前选区处于非空闲状态（{@code CORNER_A_SET} 或 {@code READY}），则取消并重置选区。 */
     public boolean cancelIfActive() {
         if (isIdle()) {
             return false;
@@ -171,7 +170,7 @@ public final class AreaBoxSelection {
         return true;
     }
 
-    /** Right-click ({@code button == 1}) cancels/resets an active selection; returns {@code true} if canceled. */
+    /** 右键点击（{@code button == 1}）取消并重置当前活动选区；若成功取消则返回 {@code true}。 */
     public boolean cancelOnRightClick(int button) {
         return button == 1 && cancelIfActive();
     }

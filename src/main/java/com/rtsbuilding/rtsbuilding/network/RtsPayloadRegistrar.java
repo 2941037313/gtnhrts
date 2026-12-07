@@ -93,7 +93,7 @@ public final class RtsPayloadRegistrar {
     }
 
     public static void sendToServer(IMessage message) {
-        // Pure client-side mode (RtsbuildingMod registers zero custom server channels): safely no-op.
+        // 纯客户端模式（RtsbuildingMod 注册零自定义服务端通道）：安全执行空操作。
         if (!initialized || channel == null || message == null) {
             return;
         }

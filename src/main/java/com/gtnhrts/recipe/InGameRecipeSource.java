@@ -1,5 +1,7 @@
 package com.gtnhrts.recipe;
 
+import com.gtnhrts.recipe.ItemKeyAdapter.ItemMetaKey;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.ai.AiToolSchema;
 import com.gtnhrts.core.ClientWarmupManager;
@@ -46,11 +48,11 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * High-performance live 1.7.10 / GTNH 2.9.0 recipe source supporting items, fluids, multiblocks,
- * EBF heat/Cleanroom metadata, GT crafting tools, and IC2 AdvRecipe/AdvShapelessRecipe.
+ * 高性能 1.7.10 / GTNH 2.9.0 实时游戏内配方源，全面支持物品、流体、多方块机器、
+ * EBF 炉温/超净间元数据、GT 合成工具以及 IC2 AdvRecipe/AdvShapelessRecipe。
  *
- * <p>Builds a one-time O(1) output-keyed index across all GregTech 5u RecipeMap entries (items &amp; fluids),
- * Vanilla FurnaceRecipes, and Forge/Vanilla/GT/IC2 CraftingManager recipes.
+ * <p>在全部 GT5U RecipeMap 配方条目（物品 &amp; 流体）、原版熔炉 FurnaceRecipes
+ * 以及 Forge/原版/GT/IC2 CraftingManager 合成配方之上构建一次性 O(1) 产物键索引。
  */
 public final class InGameRecipeSource implements IRecipeSource {
     private static final InGameRecipeSource INSTANCE = new InGameRecipeSource();
@@ -96,7 +98,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     private static final class IndexedGtRecipe {
         final String recipeMapName;
         final GTRecipe recipe;
-        /** >= 0 means index in recipe.mOutputs; < 0 means fluid index (-1 - outputIdx) in recipe.mFluidOutputs. */
+        /** >= 0 表示在 recipe.mOutputs 中的下标；< 0 表示在 recipe.mFluidOutputs 中的流体下标（-1 - outputIdx）。 */
         final int outputIdx;
 
         IndexedGtRecipe(String recipeMapName, GTRecipe recipe, int outputIdx) {
@@ -117,8 +119,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Pre-normalized craftable item entry used by UI search so typing in the crafting screen never
-     * re-normalizes 50,000+ localized names or registry IDs per keystroke.
+     * 供 UI 搜索使用的预归一化可合成物品条目，避免在合成界面每次按键时重复对 50,000+ 条本地化名称或注册名做归一化。
      */
     public static final class SearchEntry {
         public final ItemKey key;
@@ -137,13 +138,12 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Immutable-after-publish recipe index snapshot safe for lock-free concurrent reads from the
-     * client render thread and background warmup/planning workers.
+     * 发布后不可变的配方索引快照，支持客户端渲染线程与后台预热/规划工作线程无锁并发读取。
      */
     private static final class RecipeIndexSnapshot {
-        final Map<Long, List<IndexedGtRecipe>> gtByExact;
-        final Map<Long, List<IndexedFurnace>> furnaceByExact;
-        final Map<Long, List<IRecipe>> craftByExact;
+        final Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact;
+        final Map<ItemMetaKey, List<IndexedFurnace>> furnaceByExact;
+        final Map<ItemMetaKey, List<IRecipe>> craftByExact;
         final Map<String, List<IndexedGtRecipe>> gtByFluidName;
         final Map<Item, List<IndexedGtRecipe>> gtByItem;
         final Map<Item, List<IndexedFurnace>> furnaceByItem;
@@ -152,9 +152,9 @@ public final class InGameRecipeSource implements IRecipeSource {
         volatile List<ItemKey> craftableOutputs;
         volatile List<SearchEntry> searchEntries;
 
-        RecipeIndexSnapshot(Map<Long, List<IndexedGtRecipe>> gtByExact,
-                            Map<Long, List<IndexedFurnace>> furnaceByExact,
-                            Map<Long, List<IRecipe>> craftByExact,
+        RecipeIndexSnapshot(Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact,
+                            Map<ItemMetaKey, List<IndexedFurnace>> furnaceByExact,
+                            Map<ItemMetaKey, List<IRecipe>> craftByExact,
                             Map<String, List<IndexedGtRecipe>> gtByFluidName,
                             Map<Item, List<IndexedGtRecipe>> gtByItem,
                             Map<Item, List<IndexedFurnace>> furnaceByItem,
@@ -175,8 +175,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     private static final int MAX_REACH_CACHE_ENTRIES = 4;
 
     /**
-     * Primitive packed-long array avoiding 500k+ single-element {@code long[1]} heap allocations
-     * during Horn-SAT reachability closure.
+     * 原生打包长整型数组，避免在 Horn-SAT 可达性闭包计算期间产生 500k+ 次单元素 {@code long[1]} 堆内存分配。
      */
     static final class LongWaiterList {
         long[] data = new long[4];
@@ -199,9 +198,9 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Pure-Java headless-testable builder &amp; immutable compiled Horn-SAT rule graph.
-     * Separates the expensive 45,000-recipe graph compilation (Steps 1–3e) from the &lt;1.5ms
-     * flat {@code int[]} queue BFS executed whenever player/chest stock changes!
+     * 纯 Java、支持无头测试的构建器与不可变编译态 Horn-SAT 规则图。
+     * 将开销较大的 45,000 条配方规则图编译阶段（步骤 1–3e）与每次玩家/箱子库存变动时执行的
+     * &lt;1.5ms 扁平 {@code int[]} 队列 BFS 阶段彻底解耦！
      */
     public static final class GraphBuilder {
         private final Map<String, Integer> keyToId = new HashMap<>(8192);
@@ -346,7 +345,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             return ruleOutputs.length;
         }
 
-        /** Prebakes or registers explicit {@code oreTag -> canonical member keys} (headless-test friendly). */
+        /** 预烘焙或注册显式的 {@code oreTag -> 规范化成员键} 映射（对无头单元测试友好）。 */
         public void registerOreTagMembers(String oreTag, java.util.Collection<String> memberCanonicalKeys) {
             if (oreTag == null || oreTag.isEmpty() || memberCanonicalKeys == null || memberCanonicalKeys.isEmpty()) {
                 return;
@@ -397,14 +396,11 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
 
         /**
-         * Executes the pure O(E) flat {@code int[]} Horn-SAT BFS propagation for {@code initialStock}
-         * in &lt;1.5ms without rebuilding any station/recipe rules.
+         * 针对 {@code initialStock} 执行纯 O(E) 扁平 {@code int[]} Horn-SAT BFS 传播，
+         * 无需重建任何工作站/配方规则即可在 &lt;1.5ms 内完成计算。
          */
         public ReachabilityMap propagate(Map<ItemKey, Integer> initialStock) {
             int numTokens = idToKey.length;
-            if (numTokens == 0) {
-                return new ReachabilityMap(Collections.emptyMap(), Collections.emptyMap());
-            }
             int numRules = ruleOutputs.length;
             int[] tokenDepth = new int[numTokens];
             Arrays.fill(tokenDepth, -1);
@@ -448,7 +444,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             }
 
-            // Seed 0-input rules (e.g. enabled PASSIVE production lines) at depth 1
+            // 将零输入规则（例如已启用的 PASSIVE 被动产线）作为深度 1 种子入队
             for (int zOutTok : zeroInputOutputTokens) {
                 if (tokenDepth[zOutTok] < 0) {
                     tokenDepth[zOutTok] = 1;
@@ -503,6 +499,15 @@ public final class InGameRecipeSource implements IRecipeSource {
                     Integer prev = wildOut.get(reg);
                     if (prev == null || d < prev) wildOut.put(reg, d);
                 }
+            }
+            // 动态配方可能使用静态图未收录的原料。库存本身总是深度 0。
+            if (initialStock != null) {
+                initialStock.forEach((key, amount) -> {
+                    if (key != null && amount != null && amount > 0) {
+                        exactOut.put(key.canonicalKey(), 0);
+                        if (!key.isFluid() && !key.isSmelteryFluid()) wildOut.put(key.registryId, 0);
+                    }
+                });
             }
             return new ReachabilityMap(exactOut, wildOut);
         }
@@ -564,8 +569,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Builds the full recipe index, pre-normalized UI search catalog, and Chisel carving cache
-     * off the client render thread. Safe to invoke multiple times (subsequent calls are O(1)).
+     * 在客户端渲染线程之外构建完整配方索引、预归一化 UI 搜索目录以及凿子雕琢缓存。
+     * 支持幂等多次调用（后续重复调用均为 O(1)）。
      */
     public int warmIndexAndSearchSync() {
         RecipeIndexSnapshot snap = ensureIndexedSnapshot();
@@ -579,8 +584,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Non-blocking UI search catalog accessor. Returns pre-normalized entries immediately when warm,
-     * or schedules background warmup and returns an empty list without stalling the render thread.
+     * 非阻塞式 UI 搜索目录访问方法：预热完成后立即返回预归一化条目；
+     * 若尚未预热则调度后台构建并立即返回空列表，绝不卡顿渲染线程。
      */
     public List<SearchEntry> getSearchEntriesNonBlocking() {
         RecipeIndexSnapshot snap = indexSnapshot;
@@ -591,7 +596,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         return Collections.emptyList();
     }
 
-    /** Invalidates compiled Horn-SAT reachability rules &amp; cached reachability results when Production Lines change. */
+    /** 当产线配置发生变更时，使已编译的 Horn-SAT 可达性规则与缓存的可达性结果失效。 */
     public void invalidateLineCache() {
         synchronized (reachGraphLock) {
             compiledGraph = null;
@@ -609,7 +614,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
         invalidateLineCache();
         try {
-            com.gtnhrts.tinkers.TinkersRecipeBridge.clearCache();
+            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.clearCache();
         } catch (Throwable ignored) {}
         try {
             com.gtnhrts.compat.ChiselRecipeBridge.clearCache();
@@ -617,8 +622,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Returns all distinct craftable item output keys (including GT5u sub-meta machines, multiblock controllers,
-     * plates, wires, circuits, and vanilla/mod crafting recipes) with live localized display names for AI search!
+     * 返回所有不重复的可合成物品输出键（涵盖 GT5U 子元数据机器、多方块控制器、
+     * 板材、导线、电路以及原版/模组合成配方），并附带实时本地化显示名称以供 AI 搜索！
      */
     public List<ItemKey> getAllCraftableOutputKeys() {
         RecipeIndexSnapshot snap = ensureIndexedSnapshot();
@@ -641,7 +646,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
             long t0 = System.currentTimeMillis();
             Map<String, ItemKey> unique = new LinkedHashMap<>(16384);
-            // 1. Crafting Table outputs first (includes GT machines, multiblock controllers like Bricked Blast Furnace, casings!)
+            // 1. 优先索引工作台合成产物（包含 GT 机器、砖高炉等多方块控制器以及各类机械方块外壳！）
             for (List<IRecipe> list : snap.craftByExact.values()) {
                 if (list == null || list.isEmpty()) continue;
                 for (IRecipe rec : list) {
@@ -656,7 +661,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     } catch (Throwable ignored) {}
                 }
             }
-            // 2. Furnace outputs
+            // 2. 熔炉烧炼产物
             for (List<IndexedFurnace> list : snap.furnaceByExact.values()) {
                 if (list == null || list.isEmpty()) continue;
                 try {
@@ -667,7 +672,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                 } catch (Throwable ignored) {}
             }
-            // 3. GT5u RecipeMap outputs
+            // 3. GT5U RecipeMap 机器配方产物
             for (List<IndexedGtRecipe> list : snap.gtByExact.values()) {
                 if (list == null || list.isEmpty()) continue;
                 IndexedGtRecipe ig = list.get(0);
@@ -682,7 +687,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                 } catch (Throwable ignored) {}
             }
-            // 4. Chisel 2 carving outputs (Bug #2: so Chisel variants appear in search instead of only vanilla cobblestone)
+            // 4. Chisel 2 凿子雕琢产物（Bug #2：使凿子装饰变体也能出现在搜索结果中，而非只有原版圆石）
             if (com.gtnhrts.compat.ChiselRecipeBridge.isAvailable()) {
                 for (List<ItemKey> grp : com.gtnhrts.compat.ChiselRecipeBridge.getAllCarvingGroups()) {
                     for (ItemKey k : grp) {
@@ -690,7 +695,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                 }
             }
-            // 5. Craftable GT / Coke-Oven / Water Fluids so fluid products can be searched directly in Commander UI
+            // 5. 可生产的 GT / 焦炉 / 水源流体，以便在指挥官界面中直接搜索流体产物
             for (String fname : snap.gtByFluidName.keySet()) {
                 try {
                     Fluid fl = FluidRegistry.getFluid(fname);
@@ -718,8 +723,9 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    private static long exactKey(Item item, int meta) {
-        return (((long) Item.getIdFromItem(item)) << 32) | (meta & 0xFFFFFFFFL);
+    private static ItemMetaKey exactKey(Item item, int meta) {
+        // Forge 进入存档时会重映射数字 ID，注册的 Item 实例与子类型保持稳定。
+        return new ItemMetaKey(item, meta);
     }
 
     public void ensureIndexed() {
@@ -733,9 +739,9 @@ public final class InGameRecipeSource implements IRecipeSource {
             snap = indexSnapshot;
             if (snap != null) return snap;
             long t0 = System.currentTimeMillis();
-            Map<Long, List<IndexedGtRecipe>> gtByExact = new HashMap<>(16384);
-            Map<Long, List<IndexedFurnace>> furnaceByExact = new HashMap<>(2048);
-            Map<Long, List<IRecipe>> craftByExact = new HashMap<>(16384);
+            Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact = new HashMap<>(16384);
+            Map<ItemMetaKey, List<IndexedFurnace>> furnaceByExact = new HashMap<>(2048);
+            Map<ItemMetaKey, List<IRecipe>> craftByExact = new HashMap<>(16384);
             Map<String, List<IndexedGtRecipe>> gtByFluidName = new HashMap<>(1024);
             Map<Item, List<IndexedGtRecipe>> gtByItem = new IdentityHashMap<>(2048);
             Map<Item, List<IndexedFurnace>> furnaceByItem = new IdentityHashMap<>(1024);
@@ -758,7 +764,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    private int indexGtRecipes(Map<Long, List<IndexedGtRecipe>> gtByExact,
+    private int indexGtRecipes(Map<ItemMetaKey, List<IndexedGtRecipe>> gtByExact,
                                Map<String, List<IndexedGtRecipe>> gtByFluidName,
                                Map<Item, List<IndexedGtRecipe>> gtByItem) {
         if (!GtMachineInspector.isGregTechLoaded()) return 0;
@@ -775,16 +781,16 @@ public final class InGameRecipeSource implements IRecipeSource {
 
                 for (GTRecipe r : map.getAllRecipes()) {
                     if (r == null || r.mHidden || (!isCauldronMap && r.mFakeRecipe)) continue;
-                    // Skip space-only low-gravity recipes
+                    // 跳过仅限太空低重力环境运行的配方
                     if (Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.LOW_GRAVITY, Boolean.FALSE))) {
                         continue;
                     }
-                    // User Directive / Bug #97a: Classify recycling precisely in 3 tiers:
-                    //   Tier 1 (Explicit Whitelist): Brick/NetherBrick/Glass/Clay/Wood/Stone/Sandstone/Quartz/Obsidian
-                    //          -> ALWAYS ALLOWED even if GT5u tagged RECYCLE (e.g. Brick -> Brick Dust)!
-                    //   Tier 2 (Explicit Blacklist): Machines/Casings/Frames/Tools/Armor/GT fabricated parts (meta>=17000)
-                    //          -> ALWAYS BLOCKED in crushing/remelting/smelting maps!
-                    //   Tier 3 (Default): Skip other recipes tagged GTRecipeConstants.RECYCLE.
+                    // 用户指令 / Bug #97a：按三级分类精确过滤回收配方：
+                    //   第一级（显式白名单）：红砖/地狱砖/玻璃/粘土/木头/石头/砂岩/石英/黑曜石
+                    //          -> 即使被 GT5U 标记为 RECYCLE 也始终放行（例如：红砖 -> 砖粉）！
+                    //   第二级（显式黑名单）：机器/外壳/框架/工具/护甲/GT 加工零件（meta >= 17000）
+                    //          -> 在粉碎/重熔/烧炼配方表中一律拦截屏蔽！
+                    //   第三级（默认策略）：跳过其余带有 GTRecipeConstants.RECYCLE 标记的配方。
                     boolean gtTaggedRecycle = Boolean.TRUE.equals(r.getMetadataOrDefault(GTRecipeConstants.RECYCLE, Boolean.FALSE));
                     if (gtTaggedRecycle && !isLegitForwardCrushingRecipe(mapName, r)) {
                         continue;
@@ -800,29 +806,29 @@ public final class InGameRecipeSource implements IRecipeSource {
                     boolean hasSpecialIn = hasValidSpecialItem(r.mSpecialItems);
                     if (!hasItemIn && !hasFluidIn && !hasSpecialIn) continue;
 
-                    // 1. Index item outputs (Bug #104: allow >= 10% chance across all slots so Ore Washer / Chemical Bath /
-                    //    Thermal Centrifuge / Sifter / HV+ Macerator ore byproducts like Gallium, Platinum, Indium, Gems work
-                    //    automatically; Bug #97b ensures 1-slot machines never accept slot 1+, and ProductionPlanner always
-                    //    ranks 100% deterministic recipes strictly ahead of chanced recipes!)
+                    // 1. 索引物品产出（Bug #104：允许所有槽位中概率 >= 10% 的产物入库，使洗矿机 / 化学浸洗机 /
+                    //    热力离心机 / 筛选机 / HV+ 研磨机产出的镓、铂、铟、宝石等矿石副产物能够自动参与规划；
+                    //    Bug #97b 确保单槽机器绝不接纳 1 号及后续副产物槽，且 ProductionPlanner 始终将
+                    //    100% 确定性配方的优先级严格排在概率配方之前！）
                     if (r.mOutputs != null) {
                         for (int i = 0; i < r.mOutputs.length; i++) {
                             ItemStack outStack = r.mOutputs[i];
                             if (outStack == null || outStack.getItem() == null || outStack.stackSize <= 0) continue;
                             int chance = (r.mOutputChances != null && i < r.mOutputChances.length) ? r.mOutputChances[i] : 10000;
                             if (chance < 1000) continue;
-                            // Skip fluid-canner empty-cell/filled-cell packaging loops (we fill/drain cells directly in machine GUIs)
+                            // 跳过流体装罐机中“空单元 <-> 满单元”的灌装/排空循环配方（执行器会在机器 GUI 内直接灌装或倾倒单元）
                             if (isFluidCannerMap && isFluidCellOnlyCanning(r)) continue;
 
                             Item item = outStack.getItem();
-                            long key = exactKey(item, outStack.getItemDamage());
+                            ItemMetaKey key = exactKey(item, outStack.getItemDamage());
                             IndexedGtRecipe entry = new IndexedGtRecipe(mapName, r, i);
                             gtByExact.computeIfAbsent(key, k -> new ArrayList<>(4)).add(entry);
                             List<IndexedGtRecipe> byItem = gtByItem.computeIfAbsent(item, k -> new ArrayList<>(4));
                             if (byItem.size() < 256) {
                                 byItem.add(entry);
                             }
-                            // If a machine outputs a filled fluid cell (e.g., singleblock Electrolyzer -> Oxygen/Hydrogen Cell),
-                            // also index it under that fluid name so downstream fluid stages can pour it directly!
+                            // 若机器产出装满流体的单元（例如单方块电解机 -> 氧气单元/氢气单元），
+                            // 同时将其索引到对应流体名称名下，以便下游流体工序可直接倾倒使用！
                             if (!isFluidCannerMap) {
                                 FluidStack cellFluid = ItemKeyAdapter.getContainedFluid(outStack);
                                 if (cellFluid != null && cellFluid.getFluid() != null && cellFluid.amount > 0) {
@@ -835,7 +841,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                         }
                     }
 
-                    // 2. Index fluid outputs
+                    // 2. 索引流体产出
                     if (r.mFluidOutputs != null && !isFluidCannerMap) {
                         for (int i = 0; i < r.mFluidOutputs.length; i++) {
                             FluidStack fs = r.mFluidOutputs[i];
@@ -869,7 +875,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     @SuppressWarnings("unchecked")
-    private int indexFurnaceRecipes(Map<Long, List<IndexedFurnace>> furnaceByExact,
+    private int indexFurnaceRecipes(Map<ItemMetaKey, List<IndexedFurnace>> furnaceByExact,
                                     Map<Item, List<IndexedFurnace>> furnaceByItem) {
         int total = 0;
         Map<ItemStack, ItemStack> smelting = FurnaceRecipes.smelting().getSmeltingList();
@@ -878,7 +884,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             ItemStack in = e.getKey();
             ItemStack out = e.getValue();
             if (in == null || in.getItem() == null || out == null || out.getItem() == null || out.stackSize <= 0) continue;
-            // Completely drop all smelting recycling/disassembly recipes (plates/gears/tools/armor/machines -> ingots)
+            // 彻底剔除所有熔炉回收/拆解配方（如板/齿轮/工具/护甲/机器 -> 金属锭）
             if (isFurnaceRecycleInput(in)) continue;
             Item item = out.getItem();
             IndexedFurnace entry = new IndexedFurnace(in, out);
@@ -889,23 +895,23 @@ public final class InGameRecipeSource implements IRecipeSource {
         return total;
     }
 
-    private int indexCraftingRecipes(Map<Long, List<IRecipe>> craftByExact,
+    private int indexCraftingRecipes(Map<ItemMetaKey, List<IRecipe>> craftByExact,
                                      Map<Item, List<IRecipe>> craftByItem) {
         int total = 0;
         @SuppressWarnings("unchecked")
         List<IRecipe> recipes = CraftingManager.getInstance().getRecipeList();
         if (recipes == null) return 0;
-        Map<Long, Integer> primaryEndIdx = new HashMap<>();
-        Map<Long, Integer> preferredEndIdx = new HashMap<>();
+        Map<ItemMetaKey, Integer> primaryEndIdx = new HashMap<>();
+        Map<ItemMetaKey, Integer> preferredEndIdx = new HashMap<>();
         for (IRecipe recipe : recipes) {
             if (recipe == null) continue;
             ItemStack out = recipe.getRecipeOutput();
             if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
             Item item = out.getItem();
-            long key = exactKey(item, out.getItemDamage());
+            ItemMetaKey key = exactKey(item, out.getItemDamage());
             List<IRecipe> bucket = craftByExact.computeIfAbsent(key, k -> new ArrayList<>(2));
-            // For GT MetaGeneratedTools (400+ material variants sharing one meta), rank common primary materials
-            // (Iron/Bronze/Steel/WroughtIron/Flint/Wood) strictly ahead of secondary metals (Silver/Gold/Aluminium/Lead).
+            // 对于 GT MetaGeneratedTools（400+ 种材质共用同一 meta），将常见主材质
+            // （铁/青铜/钢/锻铁/燧石/木）严格排在次要金属（银/金/铝/铅）之前。
             if (isGtMetaTool(item) && hasPrimaryToolMaterial(out)) {
                 int insertAt = primaryEndIdx.getOrDefault(key, 0);
                 bucket.add(insertAt, recipe);
@@ -957,7 +963,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private static boolean isPreferredToolMaterial(ItemStack toolStack) {
         if (toolStack == null) return false;
-        if (!toolStack.hasTagCompound()) return true; // Keep dynamic NBT tool recipes (don't drop all GT tools!)
+        if (!toolStack.hasTagCompound()) return true; // 保留动态 NBT 工具合成配方（切勿误删全部 GT 工具！）
         NBTTagCompound tag = toolStack.getTagCompound();
         if (tag.hasKey("GT.ToolStats")) {
             NBTTagCompound stats = tag.getCompoundTag("GT.ToolStats");
@@ -994,7 +1000,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             return mergeLineRecipes(lineRecipes, unmod);
         }
         if (target.isSmelteryFluid()) {
-            found.addAll(com.gtnhrts.tinkers.TinkersRecipeBridge.findRecipesProducing(target));
+            found.addAll(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(target));
             List<RecipeStep> unmod = Collections.unmodifiableList(found);
             resolvedCache.put(cacheKey, unmod);
             return mergeLineRecipes(lineRecipes, unmod);
@@ -1017,22 +1023,22 @@ public final class InGameRecipeSource implements IRecipeSource {
 
         boolean hasFluidDiscriminator = hashIdx > 0 && target.registryId.indexOf("#fluid=", hashIdx) >= 0;
         boolean wildcard = target.meta == ItemKey.WILDCARD_META;
-        long exact = exactKey(targetItem, target.meta);
+        ItemMetaKey exact = exactKey(targetItem, target.meta);
 
         collectGtFromIndex(wildcard ? snap.gtByItem.get(targetItem) : snap.gtByExact.get(exact), found);
         collectFurnaceFromIndex(wildcard ? snap.furnaceByItem.get(targetItem) : snap.furnaceByExact.get(exact), found);
         collectCraftingFromIndex(wildcard ? snap.craftByItem.get(targetItem) : snap.craftByExact.get(exact), found);
         if (hasFluidDiscriminator && !found.isEmpty()) {
-            // Drop recipes that produce the empty container instead of the requested #fluid=<name> filled cell!
+            // 剔除那些只产出空容器而非所请求的 #fluid=<name> 满流体单元的配方！
             found.removeIf(step -> step == null || !ItemKeyAdapter.MatchLogic.matchesKey(step.primaryOutput, target));
         }
-        // Bug #9: Cross-mod Crowbar unification — whether user clicked GT Crowbar or any Railcraft Crowbar,
-        // gather ALL Crowbar recipes so ProductionPlanner automatically crafts the best available material!
+        // Bug #9：跨模组撬棍统一 —— 无论用户点击的是 GT 撬棍还是任意铁路（Railcraft）撬棍，
+        // 统一收集全部撬棍配方，以便 ProductionPlanner 根据现有库存自动选择最优材质合成！
         if (ProductionPlanner.isCrowbarKey(target)) {
             collectCrossModCrowbarRecipes(snap, target, found);
         }
         collectRailcraftCokeOvenRecipes(snap, target, found);
-        found.addAll(com.gtnhrts.tinkers.TinkersRecipeBridge.findRecipesProducing(target));
+        found.addAll(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(target));
         if (!wildcard) {
             if (!hasFluidDiscriminator) {
                 found.addAll(com.gtnhrts.compat.ChiselRecipeBridge.findRecipesProducing(target));
@@ -1153,9 +1159,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * One-way Fluid Canner filling synthesis for filled fluid containers (e.g. {@code minecraft:lava_bucket},
-     * {@code IC2:itemFluidCell#fluid=...}, GT/Forestry filled cells) so requesting a filled container directly
-     * can fill an empty bucket/cell from {@code fluid:<name>} without creating empty&harr;full cycles.
+     * 为满流体容器（例如 {@code minecraft:lava_bucket}、{@code IC2:itemFluidCell#fluid=...}、GT/林业满单元）
+     * 生成单向流体装罐机灌装配方，使直接请求满容器时可通过 {@code fluid:<name>} 灌装空桶/空单元，同时避免产生空&harr;满死循环。
      */
     private void collectFilledFluidContainerCanningRecipes(ItemKey target, List<RecipeStep> out) {
         if (target == null || target.isFluid() || target.isSmelteryFluid()) return;
@@ -1275,9 +1280,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Pure-Java helper expanding different-amount fluid alternatives ({@code :flalt}) AFTER the full
-     * {@code completeInputs} list (all item inputs + special items + ALL fluid inputs) has been assembled,
-     * so 2nd/3rd fluid inputs are never dropped!
+     * 纯 Java 辅助方法：在完整的 {@code completeInputs} 列表（全部物品输入 + 特殊槽物品 + 全部流体输入）组装完毕之后，
+     * 再展开不同流体用量的替代方案（{@code :flalt}），确保第 2、第 3 个流体输入槽绝不会丢失！
      */
     public static List<List<IngredientSpec>> expandDiffAmountFluidVariants(
             List<IngredientSpec> completeInputs,
@@ -1289,7 +1293,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
         List<List<IngredientSpec>> current = new ArrayList<>(4);
         current.add(completeInputs);
-        int maxTotalVariants = 13; // primary + up to 12 :flalt variants
+        int maxTotalVariants = 13; // 主配方 + 最多 12 个 :flalt 流体替代变体
         for (int s = 0; s < fluidSpecIndices.size(); s++) {
             int specIndex = fluidSpecIndices.get(s);
             List<IngredientSpec> alts = perSlotAltSpecs.get(s);
@@ -1356,7 +1360,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private void collectGtFromIndex(List<IndexedGtRecipe> indexedList, List<RecipeStep> out) {
         if (indexedList == null || indexedList.isEmpty()) return;
-        // Sort by voltage (mEUt) ascending first so LV/MV/HV recipes are NEVER crowded out by late-game UV/MAX recipes!
+        // 先按电压（mEUt）升序排列，防止 LV/MV/HV 早期配方被后期 UV/MAX 高压配方挤出候选列表！
         List<IndexedGtRecipe> sorted = new ArrayList<>(indexedList);
         sorted.sort((a, b) -> Integer.compare(a.recipe.mEUt, b.recipe.mEUt));
 
@@ -1371,7 +1375,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             ItemKey matchedOutKey;
             int primaryOutCount;
             if (entry.outputIdx >= 10000) {
-                // Cell-contained fluid output (e.g. Electrolyzer producing Oxygen Cell -> satisfies fluid:oxygen!)
+                // 流体单元形式的流体产出（例如电解机产出氧气单元 -> 可直接满足 fluid:oxygen 需求！）
                 int itemIdx = entry.outputIdx - 10000;
                 ItemStack cellStack = r.mOutputs[itemIdx];
                 FluidStack cfs = ItemKeyAdapter.getContainedFluid(cellStack);
@@ -1393,8 +1397,8 @@ public final class InGameRecipeSource implements IRecipeSource {
             int requiredCircuit = -1;
             boolean validInputs = true;
 
-            // Item inputs (Bug #95 / #103: Universal GT5u wildcard expansion via GTRecipe_WithAlt.mOreDictAlt/mOreDictIds,
-            // GTOreDictUnificator.getAssociation, and Forge OreDictionary wildcard families)
+            // 物品输入（Bug #95 / #103：通过 GTRecipe_WithAlt.mOreDictAlt/mOreDictIds、
+            // GTOreDictUnificator.getAssociation 以及 Forge OreDict 通配符家族进行通用 GT5U 通配符展开）
             if (r.mInputs != null) {
                 for (int inIdx = 0; inIdx < r.mInputs.length; inIdx++) {
                     ItemStack inStack = r.mInputs[inIdx];
@@ -1409,14 +1413,14 @@ public final class InGameRecipeSource implements IRecipeSource {
                         inputs.add(IngredientSpec.circuit(requiredCircuit));
                     } else if (inStack.stackSize == 0) {
                         List<ItemKey> oreAlts = expandGtRecipeInputKeys(r, inIdx, inStack, inKey);
-                        if (oreAlts != null && oreAlts.size() > 1) {
+                        if (oreAlts != null && !oreAlts.isEmpty()) {
                             inputs.add(IngredientSpec.tool(oreAlts, inKey.displayName));
                         } else {
                             inputs.add(IngredientSpec.nonConsumedCatalyst(inKey));
                         }
                     } else {
                         List<ItemKey> oreAlts = expandGtRecipeInputKeys(r, inIdx, inStack, inKey);
-                        if (oreAlts != null && oreAlts.size() > 1) {
+                        if (oreAlts != null && !oreAlts.isEmpty()) {
                             inputs.add(IngredientSpec.consumedAny(oreAlts, inStack.stackSize, inKey.displayName));
                         } else {
                             inputs.add(IngredientSpec.consumed(inKey, inStack.stackSize));
@@ -1425,7 +1429,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             }
 
-            // Special slot catalyst/tool inputs (r.mSpecialItems: ItemStack or ItemStack[])
+            // 特殊槽位催化剂/工具输入（r.mSpecialItems：支持单个 ItemStack 或 ItemStack[]）
             if (validInputs && r.mSpecialItems != null) {
                 List<ItemStack> specialStacks = extractSpecialItemStacks(r.mSpecialItems);
                 if (!specialStacks.isEmpty()) {
@@ -1464,7 +1468,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             }
 
-            // Fluid inputs (Bug #103: also expand GTRecipe.mAltFluidInputs wildcard fluid alternatives AFTER all fluid slots!)
+            // 流体输入（Bug #103：在收集完全部流体槽位后，一并展开 GTRecipe.mAltFluidInputs 通配流体替代项！）
             boolean isCauldronMap = "gt.recipe.cauldron".equals(entry.recipeMapName);
             List<Integer> diffAltSpecIndices = null;
             List<List<IngredientSpec>> diffAltSpecLists = null;
@@ -1517,9 +1521,9 @@ public final class InGameRecipeSource implements IRecipeSource {
                     ? expandDiffAmountFluidVariants(inputs, diffAltSpecIndices, diffAltSpecLists)
                     : Collections.emptyList();
 
-            // Extra item & fluid outputs (guaranteed 100% outputs only)
-            // Note: do NOT append BOTH a filled fluid-cell ItemKey (#fluid=...) AND a separate fluid:... mB entry —
-            // the filled cell ItemKey already satisfies both item-cell and fluid:... consumers without 2x matter creation!
+            // 额外物品与流体副产物（仅记录 100% 必掉产出）
+            // 注意：切勿同时追加满流体单元 ItemKey（#fluid=...）和独立的 fluid:... mB 条目 ——
+            // 满流体单元 ItemKey 本身已能同时满足单元物品需求与 fluid:... 流体需求，重复添加会导致凭空双倍造物！
             List<RecipeStep.ItemAmount> extras = new ArrayList<>();
             int skipItemIdx = entry.outputIdx >= 10000 ? (entry.outputIdx - 10000) : entry.outputIdx;
             if (r.mOutputs != null) {
@@ -1638,7 +1642,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private void collectFurnaceFromIndex(List<IndexedFurnace> list, List<RecipeStep> out) {
         if (list == null || list.isEmpty()) return;
-        // Recycle furnace inputs are already filtered out during indexFurnaceRecipes!
+        // 熔炉回收类输入已在 indexFurnaceRecipes 阶段提前过滤剔除！
         int limit = Math.min(256, list.size());
         emitFurnaceSteps(list.subList(0, limit), false, out);
     }
@@ -1709,9 +1713,9 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Pure token classifier (unit-testable without Minecraft runtime) distinguishing fabricated metal-recycling
-     * furnace inputs (iron armor/tools/doors/bars/plates/gears) from clean primary smelting feedstocks
-     * (ores, crushed/purified/centrifuged ores, dusts, unfired clay/bricks, logs, sand, cobblestone, food).
+     * 纯词元分类器（无需 Minecraft 运行时即可进行单元测试）：区分加工金属回收类熔炉输入
+     * （铁护甲/工具/铁门/铁栏杆/板/齿轮）与干净的原生烧炼原料
+     * （原矿、粉碎/纯净/离心矿、矿粉、未烧制粘土/砖坯、原木、沙子、圆石、食物）。
      */
     public static boolean isFurnaceRecycleInputToken(String combinedLower) {
         if (combinedLower == null || combinedLower.isEmpty()) return false;
@@ -1739,7 +1743,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     private void collectCrossModCrowbarRecipes(RecipeIndexSnapshot snap, ItemKey target, List<RecipeStep> found) {
         Set<String> seenIds = new HashSet<>();
         for (RecipeStep r : found) seenIds.add(r.recipeId);
-        // Include gregtech:gt.metatool.01@20 (all GT material crowbars) if target was a Railcraft crowbar
+        // 若目标为铁路（Railcraft）撬棍，同时纳入 gregtech:gt.metatool.01@20（全部 GT 材质撬棍）
         if (!"gregtech:gt.metatool.01".equals(target.registryId) || target.meta != 20) {
             Item gtTool = GameData.getItemRegistry().getObject("gregtech:gt.metatool.01");
             if (gtTool != null) {
@@ -1750,7 +1754,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             }
         }
-        // Include Railcraft crowbars (Iron/Steel/Thaumium/Void) too
+        // 同时纳入铁路（Railcraft）撬棍（铁/钢/神秘金属/虚空金属）
         for (String rcId : CROWBAR_FAMILY_REG_IDS) {
             if (rcId.equals(target.registryId)) continue;
             Item rcItem = GameData.getItemRegistry().getObject(rcId);
@@ -1766,9 +1770,9 @@ public final class InGameRecipeSource implements IRecipeSource {
 
     private void collectCraftingFromIndex(List<IRecipe> list, List<RecipeStep> out) {
         if (list == null || list.isEmpty()) return;
-        // Bug #9: Keep all preferred GT MetaGeneratedTool materials (Wood/Flint/Bronze/Iron/WroughtIron/Steel/
-        // DamascusSteel/StainlessSteel/CobaltBrass/VanadiumSteel/Titanium/TungstenSteel/etc.) so the planner
-        // can automatically select the BEST tool material from the player's available stock (saws, files, crowbars, etc.)!
+        // Bug #9：保留所有优选 GT MetaGeneratedTool 工具材质（木/燧石/青铜/铁/锻铁/钢/
+        // 大马士革钢/不锈钢/钴黄铜/钒钢/钛/钨钢等），使规划器能够从玩家现有库存中
+        // 自动挑选最优的工具材质来制作锯子、锉刀、撬棍等工具！
         boolean hasAnyPreferredGtTool = false;
         for (IRecipe r : list) {
             if (r == null) continue;
@@ -1798,7 +1802,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    /** Computes a durability/tier quality score for GT MetaGeneratedTools and Railcraft Crowbars (Bug #9). */
+    /** 为 GT MetaGeneratedTools 与铁路撬棍计算耐久/等级品质评分（Bug #9）。 */
     private static int computeToolQualityScore(ItemStack output) {
         if (output == null || output.getItem() == null) return 0;
         if (isGtMetaTool(output.getItem()) && output.hasTagCompound() && output.getTagCompound().hasKey("GT.ToolStats")) {
@@ -1831,14 +1835,13 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Bug #95 / #113 / #123: Pure classifier identifying plain-GTRecipe inputs that belong to strictly-equivalent
-     * functional families ({@code dreamcraft:CircuitLV..UV} placeholder items and {@code craftingLens*}) whose
-     * members are always interchangeable in GT5u machine recipes.
+     * Bug #95 / #113 / #123：纯分类器，用于识别普通 GTRecipe 输入中属于严格等价功能家族的物品
+     * （{@code dreamcraft:CircuitLV..UV} 电路占位物品与 {@code craftingLens*} 透镜），其成员在 GT5U 机器配方中始终可互换。
      *
-     * <p>Concrete GT circuit items (e.g. {@code Good Integrated Circuit} {@code gt.metaitem.03@32079} inside
-     * Circuit Assembler recipes) are intentionally NOT expanded across the whole {@code circuit*} voltage tier
-     * on plain {@link GTRecipe} slots — GT5u only accepts arbitrary same-tier circuits when the recipe uses
-     * {@code dreamcraft:Circuit*} or {@link GTRecipe.GTRecipe_WithAlt} ({@code mOreDictAlt}/{@code mOreDictIds})!</p>
+     * <p>对于具体的 GT 电路物品（例如电路组装机配方中的良品集成电路 {@code gt.metaitem.03@32079}），
+     * 在普通 {@link GTRecipe} 槽位上有意不将其扩展到整个 {@code circuit*} 同等级矿辞 ——
+     * 因为 GT5U 仅当配方使用 {@code dreamcraft:Circuit*} 占位符或 {@link GTRecipe.GTRecipe_WithAlt}
+     * （{@code mOreDictAlt}/{@code mOreDictIds}）时才接受任意同级电路！</p>
      */
     public static boolean isGtOreExpandableInput(String regId, java.util.Collection<String> oreTags) {
         if (regId != null && regId.startsWith("dreamcraft:Circuit")) {
@@ -1859,17 +1862,17 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Bug #95 / #103 / #113 / #114: Universal GT5u wildcard input expansion.
-     * Queries GT5u's own {@link GTRecipe.GTRecipe_WithAlt#mOreDictAlt} / {@code mOreDictIds},
-     * {@link GTOreDictUnificator#getAssociation(ItemStack)}, Forge {@link OreDictionary#WILDCARD_VALUE} (32767)
-     * concrete sub-items, and strictly-equivalent circuit/lens OreDict families — without falsely cross-expanding
-     * material-specific plain {@link GTRecipe} slots (e.g. Silicone Rubber Ingot vs Rubber Ingot).
+     * Bug #95 / #103 / #113 / #114：通用 GT5U 通配符输入展开器。
+     * 综合查询 GT5U 原生的 {@link GTRecipe.GTRecipe_WithAlt#mOreDictAlt} / {@code mOreDictIds}、
+     * {@link GTOreDictUnificator#getAssociation(ItemStack)}、Forge {@link OreDictionary#WILDCARD_VALUE}（32767）
+     * 具体子物品以及严格等价的电路/透镜 OreDict 家族 —— 同时绝不错误地跨材质展开普通 {@link GTRecipe} 的特定材料槽位
+     * （例如严禁混淆硅橡胶锭与普通橡胶锭）。
      */
     private static List<ItemKey> expandGtRecipeInputKeys(GTRecipe recipe, int inputIdx, ItemStack inStack, ItemKey primaryKey) {
         if (inStack == null || inStack.getItem() == null || primaryKey == null) return null;
         List<ItemKey> alts = new ArrayList<>();
 
-        // 1. GT5u GTRecipe_WithAlt explicit per-slot alternative stacks & OreDict IDs
+        // 1. GT5U GTRecipe_WithAlt 显式声明的单槽替代物品堆叠与 OreDict ID
         if (recipe instanceof GTRecipe.GTRecipe_WithAlt) {
             GTRecipe.GTRecipe_WithAlt altRec = (GTRecipe.GTRecipe_WithAlt) recipe;
             if (altRec.mOreDictAlt != null && inputIdx >= 0 && inputIdx < altRec.mOreDictAlt.length
@@ -1897,7 +1900,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // 2. Bug #114: Forge OreDictionary.WILDCARD_VALUE (32767) -> expand to concrete meta 0 & sub-items
+        // 2. Bug #114：Forge OreDictionary.WILDCARD_VALUE (32767) -> 展开为具体的 meta 0 及各子物品
         if (alts.size() < MAX_ORE_ALTERNATIVES && inStack.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
             Item item = inStack.getItem();
             addAltItemKey(new ItemStack(item, 1, 0), alts);
@@ -1913,9 +1916,9 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // 3. GT5u GTOreDictUnificator authoritative prefix+material unification (matches GT5u isInputStackEqual)
-        // Bug #123: Never unify concrete circuit items (e.g. Good Integrated Circuit in Circuit Assembler) across
-        // the entire OrePrefixes.circuit tier unless the input is a dreamcraft:Circuit* tier placeholder!
+        // 3. GT5U GTOreDictUnificator 权威的“前缀+材料”统一关联（对齐 GT5U isInputStackEqual 判定）
+        // Bug #123：除非输入本身是 dreamcraft:Circuit* 等级占位符，否则绝不可将具体电路物品
+        // （如电路组装机中的良品集成电路）跨整个 OrePrefixes.circuit 电压等级强行统一！
         if (alts.size() < MAX_ORE_ALTERNATIVES && inStack.getItemDamage() != OreDictionary.WILDCARD_VALUE) {
             try {
                 ItemData assoc = GTOreDictUnificator.getAssociation(inStack);
@@ -1934,7 +1937,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             } catch (Throwable ignored) {}
         }
 
-        // 4. Strictly-equivalent Forge OreDictionary families (dreamcraft:Circuit* placeholders, crafting lenses)
+        // 4. 严格等价的 Forge OreDict 家族（dreamcraft:Circuit* 占位符、加工透镜）
         if (alts.size() < MAX_ORE_ALTERNATIVES && inStack.getItemDamage() != OreDictionary.WILDCARD_VALUE) {
             List<String> tags = new ArrayList<>();
             try {
@@ -2091,8 +2094,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Pure-Java helper stripping mod namespace up to and including {@code ':'}
-     * (e.g. {@code "Railcraft:brick.abyssal"} -&gt; {@code "brick.abyssal"}).
+     * 纯 Java 辅助方法：剥离直至首个 {@code ':'}（含冒号）的模组命名空间前缀
+     * （例如 {@code "Railcraft:brick.abyssal"} -&gt; {@code "brick.abyssal"}）。
      */
     public static String stripModNamespace(String reg) {
         if (reg == null || reg.isEmpty()) return "";
@@ -2101,11 +2104,11 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Pure-Java sanitizer for recycle substring checks:
-     * strips leading {@code <modid>:} namespaces on tokens (so {@code "railcraft:*"} is never banned by {@code "rail"}),
-     * and masks safe raw/natural stems that contain fabricated substrings ({@code "chestnut"} vs {@code "chest"},
-     * {@code "pumpkin"} vs {@code "pump"}, {@code "cellulose"} vs {@code "cell"}, and
-     * {@code "oredense"}/{@code "denseore"} vs {@code "dense"}).
+     * 面向回收配方子串检查的纯 Java 清洗器：
+     * 剥离词元开头的 {@code <modid>:} 命名空间（避免 {@code "railcraft:*"} 被 {@code "rail"} 误杀），
+     * 并遮罩包含加工件子串的安全原生词干（如区分 {@code "chestnut"} 板栗与 {@code "chest"} 箱子、
+     * {@code "pumpkin"} 南瓜与 {@code "pump"} 泵、{@code "cellulose"} 纤维素与 {@code "cell"} 单元、
+     * 以及 {@code "oredense"}/{@code "denseore"} 致密矿与 {@code "dense"} 致密板）。
      */
     public static String sanitizeForRecycleCheck(String raw) {
         if (raw == null || raw.isEmpty()) return "";
@@ -2143,8 +2146,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Bug #103: Pure general classifier for GT5u {@link OrePrefixes} that represent fabricated parts/machines/tools
-     * (never valid as raw crushing/remelting recycling feedstock).
+     * Bug #103：针对代表加工零件/机器/工具的 GT5U {@link OrePrefixes} 的纯通用分类器
+     * （此类物品绝不可作为粉碎/重熔回收的原生原料）。
      */
     public static boolean isFabricatedGtPrefix(String prefixName) {
         if (prefixName == null || prefixName.isEmpty()) return false;
@@ -2166,8 +2169,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Bug #103: Pure general classifier for GT5u {@link OrePrefixes} &amp; Forge OreDict prefixes that represent
-     * raw/natural/mineral/building feedstocks (legitimate forward crushing even when GT5u tags RECYCLE=true).
+     * Bug #103：针对代表原生/自然/矿物/建材原料的 GT5U {@link OrePrefixes} 与 Forge OreDict 前缀的纯通用分类器
+     * （即使被 GT5U 标记为 RECYCLE=true，仍属于合法的正向粉碎加工）。
      */
     public static boolean isRawOrNaturalPrefix(String prefixOrTag) {
         if (prefixOrTag == null || prefixOrTag.isEmpty()) return false;
@@ -2197,16 +2200,15 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Tier-1 General Forward-Processing Classifier: Legitimate raw/natural/building/mineral crushing feedstocks
-     * across ALL mods (Bricks, Clay, Glass, Stone, Wood, Coal, Crops, Ores, Gems, Ingots, Dusts) determined via
-     * GT5u {@link OrePrefixes}, Forge {@link OreDictionary}, and general material stems — NEVER blocked even if
-     * GT5u tagged RECYCLE=true, while NEVER whitelisting any fabricated machine/part/tool/armor!
+     * 第一级通用正向加工分类器：结合 GT5U {@link OrePrefixes}、Forge {@link OreDictionary} 及通用材料词干，
+     * 识别所有模组中合法的原生/自然/建材/矿物粉碎原料（砖块、粘土、玻璃、石头、木材、煤炭、农作物、矿石、宝石、金属锭、粉末）——
+     * 即使被 GT5U 标记为 RECYCLE=true 也绝不拦截，同时绝不误放行任何加工机器/零件/工具/护甲！
      */
     private static boolean isLegitForwardCrushingRecipe(String mapName, GTRecipe r) {
         if (mapName == null || r == null || r.mInputs == null || r.mInputs.length == 0) return false;
-        // Bug #110: Also include fluidextractor so clean raw feedstocks like minecraft:glass -> 144L molten.glass (24t)
-        // and clean ingots/dusts -> molten metal are NOT dropped by GT5u's RECYCLE tag (fabricated parts & polymer remelts
-        // remain strictly blocked by isLegitForwardCrushStack & isUndesirableDecompressionRecipe!).
+        // Bug #110：同时纳入流体提取机（fluidextractor），使 minecraft:glass -> 144L molten.glass (24t) 等干净原生原料
+        // 以及干净的金属锭/粉 -> 熔融金属不会被 GT5U 的 RECYCLE 标记误删（加工零件与聚合物重熔依然由
+        // isLegitForwardCrushStack 和 isUndesirableDecompressionRecipe 严格拦截！）。
         if (!mapName.contains("macerator") && !mapName.contains("hammer") && !mapName.contains("fluidextractor")) {
             return false;
         }
@@ -2242,7 +2244,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             if (u != null) unloc = u;
         } catch (Throwable ignored) {}
 
-        // 1. Check GT5u authoritative OrePrefixes first
+        // 1. 优先检查 GT5U 权威的 OrePrefixes
         try {
             ItemData assoc = GTOreDictUnificator.getAssociation(in);
             if (assoc != null && assoc.mPrefix != null) {
@@ -2252,7 +2254,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         } catch (Throwable ignored) {}
 
-        // 2. Reject any fabricated GT machine/casing/frame/part (meta >= 17000) or blacklisted component token
+        // 2. 拒绝任何 GT 加工机器/外壳/框架/零件（meta >= 17000）或黑名单组件词元
         StringBuilder oreTags = new StringBuilder();
         List<String> tagList = new ArrayList<>();
         try {
@@ -2272,14 +2274,14 @@ public final class InGameRecipeSource implements IRecipeSource {
             return false;
         }
 
-        // 3. General OreDictionary raw/natural/building tag check (works across ALL mods!)
+        // 3. 通用 OreDict 原生/自然/建材标签检查（跨所有模组生效！）
         for (String tag : tagList) {
             if (isRawOrNaturalPrefix(tag)) return true;
         }
         return isLegitForwardCrushInput(reg, in.getItemDamage());
     }
 
-    /** Pure testable fallback classifier for raw/natural/building stems without OreDict metadata. */
+    /** 无 OreDict 元数据时的原生/自然/建材词干纯可测回退分类器。 */
     public static boolean isLegitForwardCrushInput(String reg, int meta) {
         if (reg == null || reg.isEmpty()) return false;
         if ("gregtech:gt.blockmachines".equals(reg) || "gregtech:gt.metatool.01".equals(reg)
@@ -2316,7 +2318,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         boolean isMeltOrCrush = mapName.contains("fluidextractor") || mapName.contains("extractor")
                 || mapName.contains("macerator") || mapName.contains("hammer");
         if ((!isMeltOrCrush && !isArc && !isAlloySmelter) || r.mInputs == null || r.mInputs.length == 0) return false;
-        // For Alloy Smelter, filter any remelt-recycling recipe using Mold (Ingot/Nugget/Block/Plate) on fabricated parts!
+        // 对于合金炉，过滤掉所有使用模具（锭/粒/块/板）重熔加工零件的回收配方！
         if (isAlloySmelter) {
             boolean hasRemeltMold = false;
             for (ItemStack in : r.mInputs) {
@@ -2369,7 +2371,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             } catch (Throwable ignored) {}
 
-            // Also check GT5u authoritative OrePrefixes for fabricated parts across ALL mods (plate/gear/wire/pipe/circuit/toolHead/etc.)
+            // 同时检查跨所有模组的 GT5U 权威加工零件 OrePrefixes（板/齿轮/导线/管道/电路/工具头等）
             if (!(isAlloySmelter && in.stackSize == 0)) {
                 try {
                     ItemData assoc = GTOreDictUnificator.getAssociation(in);
@@ -2378,14 +2380,14 @@ public final class InGameRecipeSource implements IRecipeSource {
                     }
                 } catch (Throwable ignored) {}
             }
-            // Skip remelting non-raw inputs when Alloy Smelter has an ingot/nugget/block mold (keep legit ingot+mold / dust+mold / sand+mold!)
+            // 当合金炉带有锭/粒/块模具时，跳过重熔非原生输入的配方（保留合法的 锭+模具 / 粉+模具 / 沙子+模具 配方！）
             if (isAlloySmelter && in.stackSize == 0) continue;
             String combined = (stripModNamespace(reg) + " " + unloc + " " + disp + oreTags).toLowerCase(Locale.ROOT);
             if (isUndesirableGtRecycleInput(reg, in.getItemDamage(), combined, isArc || isAlloySmelter)) {
                 return true;
             }
-            // Also skip melting fabricated plastic/polymer blocks/sheets/plates back into liquid while keeping
-            // clean polymer/rubber ingots (bars) and pulps (dusts) available for Fluid Extractor -> Fluid Solidifier!
+            // 同时跳过将加工后的塑料/聚合物方块/薄片/板材回熔为液体的配方，
+            // 仅保留干净的聚合物/橡胶锭（棒）和胶浆（粉）供“流体提取机 -> 流体固化机”正向链路使用！
             if (mapName.contains("fluidextractor") && r.mFluidOutputs != null && r.mFluidOutputs.length > 0
                     && r.mFluidOutputs[0] != null && r.mFluidOutputs[0].getFluid() != null) {
                 String outFl = r.mFluidOutputs[0].getFluid().getName();
@@ -2406,7 +2408,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         return false;
     }
 
-    /** Pure testable helper identifying molten rubber/polymer fluid names in GT5u. */
+    /** 识别 GT5U 中熔融橡胶/聚合物流体名称的纯可测辅助方法。 */
     public static boolean isPolymerOrRubberFluidName(String fluidName) {
         if (fluidName == null || fluidName.isEmpty()) return false;
         String low = fluidName.toLowerCase(Locale.ROOT);
@@ -2416,9 +2418,9 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Pure testable helper allowing clean polymer/rubber pulps ({@code dust*}) and bars ({@code ingot*}) to melt
-     * in {@code gt.recipe.fluidextractor} (e.g. LV Rubber Bar -> Molten Rubber -> Fluid Solidifier Rubber Ring/Sheet),
-     * while blocking polymer blocks, plates/sheets, rings, pipes, and cables.
+     * 纯可测辅助方法：允许干净的聚合物/橡胶浆（{@code dust*}）与橡胶锭/棒（{@code ingot*}）
+     * 在 {@code gt.recipe.fluidextractor} 中熔化（例如 LV 橡胶棒 -> 熔融橡胶 -> 流体固化机制作橡胶环/橡胶片），
+     * 同时拦截聚合物方块、板材/薄片、环、管道和线缆的回熔。
      */
     public static boolean isCleanPolymerMeltFeedstock(String gtPrefixName, String oreTagsSpaceSeparated) {
         if (gtPrefixName != null && !gtPrefixName.isEmpty()) {
@@ -2437,11 +2439,10 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Bug #97a / User Directive: Completely eliminate ALL disassembly/recycling recipes across Macerator, Forge Hammer,
-     * Fluid Extractor, Extractor, Arc Furnace, Alloy Smelter remelts, and Furnaces!
-     * Any GT machine, casing, frame, tool, or fabricated meta-item (meta >= 17000: plates, casings, fine wires, gears,
-     * rotors, rods, springs, bolts, screws, rings, foils, cells, motors, pistons, pumps, circuits, molds, etc.) is
-     * strictly forbidden as raw recycling feedstock — only clean ores/dusts/ingots/nuggets/gems/blocks pass!
+     * Bug #97a / 用户指令：在研磨机、锻造锤、流体提取机、提取机、电弧炉、合金炉重熔以及熔炉中，
+     * 彻底剔除所有拆解/回收配方！
+     * 任何 GT 机器、外壳、框架、工具或加工类元物品（meta >= 17000：板、外壳、细导线、齿轮、转子、杆、弹簧、
+     * 螺栓、螺丝、环、箔、单元、马达、活塞、泵、电路、模具等）严禁作为回收原料 —— 仅放行干净的矿石/粉/锭/粒/宝石/材料块！
      */
     public static boolean isUndesirableGtRecycleInput(String reg, int meta, String combinedLower, boolean isArcOrRemelt) {
         if (reg != null) {
@@ -2451,11 +2452,11 @@ public final class InGameRecipeSource implements IRecipeSource {
                     || reg.startsWith("gregtech:gt.blockframes")) {
                 return true;
             }
-            // GT5u MetaItem 01/02/03 meta 17000..31999 = ALL fabricated OrePrefix parts (plates, casings, wires, gears,
-            // rotors, rods, springs, blades, bolts, screws, rings, foils, cells).
-            // Bug #109: Do NOT blanket-block meta >= 32000 (custom items) — meta >= 32000 includes raw forward-processing
-            // crystals/boules like Gallium Arsenide Crystal (gt.metaitem.03@32190), while fabricated meta >= 32000 parts
-            // (motors, pistons, pumps, conveyors, circuits, molds, batteries) are caught by keywords/tokens/RECYCLE below!
+            // GT5U MetaItem 01/02/03 的 meta 17000..31999 对应全部 OrePrefix 加工零件（板、外壳、导线、齿轮、
+            // 转子、杆、弹簧、扇叶、螺栓、螺丝、环、箔、单元）。
+            // Bug #109：切勿一刀切屏蔽 meta >= 32000（自定义物品）—— meta >= 32000 中包含砷化镓晶体（gt.metaitem.03@32190）
+            // 等正向加工晶体/晶圆原料；而其中属于加工零件的物品（马达、活塞、泵、传送带、电路、模具、电池）
+            // 会由下方的关键词/词元/RECYCLE 规则精准拦截！
             if (("gregtech:gt.metaitem.01".equals(reg) || "gregtech:gt.metaitem.02".equals(reg)
                     || "gregtech:gt.metaitem.03".equals(reg)) && meta >= 17000 && meta < 32000) {
                 return true;
@@ -2480,8 +2481,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Pure token classifier (unit-testable without Minecraft runtime) distinguishing fabricated/recyclable parts
-     * from clean raw feedstock (ingots, dusts, blocks, sand, glass, wood, coal) for Fluid Extractor / Macerator / Arc Furnace.
+     * 纯词元分类器（无需 Minecraft 运行时即可进行单元测试）：为流体提取机 / 研磨机 / 电弧炉
+     * 区分加工/回收类零件与干净的原生原料（锭、粉、块、沙子、玻璃、木头、煤炭）。
      */
     public static boolean isUndesirableRecycleInputToken(String combinedLower, boolean isArcFurnace) {
         if (combinedLower == null || combinedLower.isEmpty()) return false;
@@ -2532,8 +2533,8 @@ public final class InGameRecipeSource implements IRecipeSource {
             return true;
         }
         if (isArcFurnace) {
-            // Arc Furnace & Plasma Arc Furnace also never recycle fabricated plates/rods/sticks/pipes.
-            // Clean feedstock (ingotIron, ingotCopper, blockIron, blockCopper, sand, glass, coal, logWood, plankWood, dust*) passes!
+            // 电弧炉与等离子电弧炉同样绝不回收加工过的板材/长杆/木棍/管道。
+            // 干净的原料（铁锭、铜锭、铁块、铜块、沙子、玻璃、煤炭、原木、木板、各类矿粉 dust*）正常放行！
             return combinedLower.contains("plate") || combinedLower.contains("stick")
                     || combinedLower.contains("rod") || combinedLower.contains("pipe");
         }
@@ -2611,7 +2612,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             width = slot <= 4 ? 2 : 3;
             height = slot <= 4 ? 2 : 3;
         } else {
-            // Optional reflection support for IC2 AdvRecipe & AdvShapelessRecipe (e.g., Universal Fluid Cell!)
+            // 针对 IC2 AdvRecipe 与 AdvShapelessRecipe 的可选反射支持（例如：通用流体单元！）
             String clsName = recipe.getClass().getName();
             if ("ic2.core.AdvRecipe".equals(clsName)) {
                 shaped = true;
@@ -2645,7 +2646,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 width = slot <= 4 ? 2 : 3;
                 height = slot <= 4 ? 2 : 3;
             } else if ("minetweaker.mc1710.recipes.ShapedRecipeAdvanced".equals(clsName)) {
-                // CraftTweaker/MineTweaker advanced shaped recipe (used heavily in GTNH 2.9.0!)
+                // CraftTweaker/MineTweaker 高级有序合成配方（在 GTNH 2.9.0 中大量使用！）
                 Object mtRec = readObjectField(recipe, "recipe");
                 if (mtRec == null) return null;
                 shaped = true;
@@ -2694,7 +2695,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     return null;
                 }
             } else if ("appeng.recipes.game.ShapedRecipe".equals(clsName)) {
-                // Applied Energistics 2 ShapedRecipe (ME Drive, Terminals, Controllers, Interfaces, Cables!)
+                // AE2 ShapedRecipe 有序合成配方（ME 驱动器、终端、控制器、接口、线缆！）
                 try {
                     ensureAe2RecipeReflectInit(recipe.getClass().getClassLoader());
                     if (ae2ShapedIsEnabled == null || Boolean.FALSE.equals(ae2ShapedIsEnabled.invoke(recipe))) return null;
@@ -2742,9 +2743,9 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // Never shift shaped recipes up/left: MC ShapedRecipes, ShapedOreRecipe, GTNH ShapedUniversalRecipe, and
-        // CraftTweaker ShapedRecipe all evaluate only non-negative (dx, dy) offsets from the recipe's own coordinates!
-        // A recipe with an empty top row (e.g., clayBucketUnfired at rows 1..2) MUST keep its original row/col slots.
+        // 绝不可将有序配方整体向上或向左平移：原版 ShapedRecipes、ShapedOreRecipe、GTNH ShapedUniversalRecipe
+        // 以及 CraftTweaker ShapedRecipe 在匹配时仅允许相对于配方自身坐标的非负偏移（dx, dy >= 0）！
+        // 顶部有空行的配方（例如位于第 1..2 行的未烧制粘土桶 clayBucketUnfired）必须保留其原始行列槽位。
         int maxR = -1, maxC = -1;
         int nonEmptyCount = 0;
         for (int r = 0; r < 3; r++) {
@@ -2761,23 +2762,23 @@ public final class InGameRecipeSource implements IRecipeSource {
         List<IngredientSpec> aggregated = aggregateGridIngredients(grid);
         if (aggregated.isEmpty()) return null;
 
-        // Filter self-identity / re-skin crafting recipes (e.g., Oak Stencil Table -> Spruce Stencil Table, same ItemKey!)
+        // 过滤掉产物与原料相同 ItemKey 的自恒等/换皮合成配方（例如：橡木模具桌 -> 云杉木模具桌）！
         for (IngredientSpec sp : aggregated) {
             if (!sp.nonConsumed && !sp.isProgrammedCircuit && sp.count >= outCount && sp.accepts(outKey)) {
                 return null;
             }
         }
 
-        // Only allow 2x2 inventory crafting if ALL ingredients actually sit within the top-left 2x2 AND the recipe's
-        // declared width/height fits 2x2 (or it's a ShapedUniversalRecipe whose items all sit in top-left 2x2).
+        // 仅当所有配料实际都落在左上角 2x2 区域内，且配方声明的宽高不超过 2x2
+        // （或属于配料全部位于左上角 2x2 的 ShapedUniversalRecipe）时，才允许使用背包 2x2 手工合成。
         boolean isUniversal = "com.dreammaster.recipes.ShapedUniversalRecipe".equals(recipe.getClass().getName());
         boolean fits2x2 = shaped
                 ? (maxR <= 1 && maxC <= 1 && (isUniversal || (width <= 2 && height <= 2)))
                 : (nonEmptyCount <= 4);
         RecipeStep.Kind kind = fits2x2 ? RecipeStep.Kind.CRAFTING_2X2 : RecipeStep.Kind.CRAFTING_3X3;
 
-        // Bug #7: Record container-return items (e.g. clayBucketWater -> clayBucketFired, water_bucket -> bucket)
-        // in extraOutputs so ProductionPlanner can recycle and refill buckets across multi-wave crafts!
+        // Bug #7：在 extraOutputs 中记录合成返还容器（如 clayBucketWater -> clayBucketFired、water_bucket -> bucket），
+        // 使 ProductionPlanner 能够在多波次合成中循环回收并重新接水复用桶容器！
         Map<ItemKey, Integer> returnedContainers = new LinkedHashMap<>();
         for (IngredientSpec sp : aggregated) {
             if (sp.nonConsumed || sp.isProgrammedCircuit || sp.alternatives.isEmpty()) continue;
@@ -2924,7 +2925,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
     }
 
-    /** Expands a CraftTweaker/MineTweaker {@code minetweaker.api.item.IIngredient} into MC 1.7.10 ItemStacks. */
+    /** 将 CraftTweaker/MineTweaker 的 {@code minetweaker.api.item.IIngredient} 展开为 MC 1.7.10 的 ItemStack 列表。 */
     private static List<ItemStack> expandMineTweakerStacks(Object mtIng) {
         if (mtIng == null) return Collections.emptyList();
         try {
@@ -2957,7 +2958,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         return toOreCraftingIngredient(stacks);
     }
 
-    /** Expands an AE2 {@code appeng.api.recipes.IIngredient} (or raw ItemStack) into MC 1.7.10 ItemStacks. */
+    /** 将 AE2 的 {@code appeng.api.recipes.IIngredient}（或原始 ItemStack）展开为 MC 1.7.10 的 ItemStack 列表。 */
     private static List<ItemStack> expandAe2Stacks(Object aeIng) {
         if (aeIng == null) return Collections.emptyList();
         if (aeIng instanceof ItemStack) {
@@ -3091,15 +3092,15 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             }
         } catch (Throwable ignored) {}
-        // Filled fluid containers (Water Bucket, Water Clay Bucket, Milk Bucket, Fluid Cells) drain on craft!
+        // 装满流体的容器（水桶、粘土水桶、牛奶桶、流体单元）在参与合成后会被排空！
         if (ItemKeyAdapter.getContainedFluid(stack) != null) {
             return false;
         }
         if (item.hasContainerItem(stack)) {
             try {
-                // Recipe ingredients often carry OreDictionary.WILDCARD_VALUE (32767) damage;
-                // damageable crafting forms like WoodenBrickForm return null for damage >= maxDamage (32767 >= 300),
-                // so always probe with damage=0 when the recipe stack has wildcard damage!
+                // 配方原料常带有 OreDictionary.WILDCARD_VALUE (32767) 通配损伤值；
+                // 像木砖模（WoodenBrickForm）这类可损耗合成模具在 damage >= maxDamage（32767 >= 300）时会返回 null，
+                // 因此当配方物品带有通配损伤值时，必须统一使用 damage=0 进行容器返还探测！
                 ItemStack probe = stack;
                 if (stack.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
                     probe = stack.copy();
@@ -3140,7 +3141,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Pure-Java collision-free signature across ALL alternatives in {@code spec} (not truncated to the first 4!).
+     * 覆盖 {@code spec} 中全部替代项的纯 Java 无碰撞签名（绝不只截断取前 4 项！）。
      */
     public static String ingredientSignature(IngredientSpec spec) {
         if (spec == null || spec.alternatives.isEmpty()) return "";
@@ -3169,8 +3170,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Pure-Java check whether a shaped grid's non-null entries all fit inside the top-left 2x2 inventory grid
-     * ({@code row <= 1 && col <= 1}), allowing early-game {@code ShapedUniversalRecipe} 2x2 crafts without a 3x3 table!
+     * 纯 Java 检查：判断有序合成格中的所有非空项是否均落在左上角 2x2 背包合成区（{@code row <= 1 && col <= 1}）内，
+     * 使前期 {@code ShapedUniversalRecipe} 2x2 配方无需 3x3 工作台即可徒手合成！
      */
     public static boolean fitsTopLeft2x2Grid(int width, int height, Object[] rawInputs) {
         if (width <= 0 || height <= 0) return false;
@@ -3196,8 +3197,8 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
-     * Triggers background pre-computation of the Horn-SAT reachability closure for the supplied immutable
-     * stock &amp; station snapshots so subsequent planning calls (Crafting / Tinkers / AI) hit warm cache in 0ms.
+     * 针对给定的不可变库存与工作站快照触发 Horn-SAT 可达性闭包的后台预计算，
+     * 使后续规划请求（合成 / 匠魂 / AI）能够以 0ms 直接命中热缓存。
      */
     public void warmReachabilityAsync(Map<ItemKey, Integer> stockSnapshot, List<WorldStation> stationsSnapshot) {
         if (stockSnapshot == null || stockSnapshot.isEmpty()) return;
@@ -3296,7 +3297,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // 1. Add GT5u recipes matching at least one installed station
+        // 1. 加入至少匹配一台已放置工作站的 GT5U 机器配方规则
         if (GtMachineInspector.isGregTechLoaded() && availableStations != null && !availableStations.isEmpty()) {
             try {
                 for (RecipeMap<?> map : RecipeMap.ALL_RECIPE_MAPS.values()) {
@@ -3453,7 +3454,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // 2. Add Vanilla Furnace rules (recycle inputs already filtered during indexFurnaceRecipes!)
+        // 2. 加入原版熔炉规则（回收类输入已在 indexFurnaceRecipes 阶段提前剔除！）
         if (hasFurnace) {
             for (List<IndexedFurnace> list : snap.furnaceByExact.values()) {
                 for (IndexedFurnace f : list) {
@@ -3467,7 +3468,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // 3. Add CraftingManager rules (2x2 always available, 3x3 if Crafting Station available)
+        // 3. 加入 CraftingManager 工作台规则（2x2 始终可用；存在工作台站点时启用 3x3）
         @SuppressWarnings("unchecked")
         List<IRecipe> craftList = CraftingManager.getInstance().getRecipeList();
         if (craftList != null) {
@@ -3486,41 +3487,41 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // 3b. Add Tinkers' Construct Stencil, Part Builder, Smeltery Melt/Alloy, and Casting Table/Basin reachability rules
-        if (com.gtnhrts.tinkers.TinkersRecipeBridge.isAvailable()) {
+        // 3b. 加入匠魂模具加工、部件加工、冶炼炉熔化/合金化以及浇筑台/浇筑盆的可达性规则
+        if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isAvailable()) {
             if (hasTicStencil) {
-                for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllStencilRecipes()) {
+                for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllStencilRecipes()) {
                     addRecipeStepReachRule(rs, builder);
                 }
             }
             if (hasTicPartBuilder) {
-                for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllPartBuilderRecipes()) {
+                for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllPartBuilderRecipes()) {
                     addRecipeStepReachRule(rs, builder);
                 }
             }
-            if (com.gtnhrts.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
+            if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
                 if (hasTicSmeltery) {
-                    for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllSmelteryMeltRecipes()) {
+                    for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllSmelteryMeltRecipes()) {
                         addRecipeStepReachRule(rs, builder);
                     }
-                    for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllSmelteryAlloyRecipes()) {
+                    for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllSmelteryAlloyRecipes()) {
                         addRecipeStepReachRule(rs, builder);
                     }
                 }
                 if (hasTicCastingTable) {
-                    for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllCastingTableRecipes()) {
+                    for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllCastingTableRecipes()) {
                         addRecipeStepReachRule(rs, builder);
                     }
                 }
                 if (hasTicCastingBasin) {
-                    for (RecipeStep rs : com.gtnhrts.tinkers.TinkersRecipeBridge.getAllCastingBasinRecipes()) {
+                    for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllCastingBasinRecipes()) {
                         addRecipeStepReachRule(rs, builder);
                     }
                 }
             }
         }
 
-        // 3c. Add Chisel 2 carving equivalence groups via O(N) synthetic hub tokens (requires any Chisel tool)
+        // 3c. 通过 O(N) 虚拟枢纽节点加入 Chisel 2 凿子雕琢等价组规则（需持有任意凿子工具）
         if (com.gtnhrts.compat.ChiselRecipeBridge.isAvailable()) {
             List<ItemKey> chiselTools = com.gtnhrts.compat.ChiselRecipeBridge.getChiselToolKeys();
             if (!chiselTools.isEmpty()) {
@@ -3543,7 +3544,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // 3d. Add Water Source refill rules (empty bucket / fired clay bucket / fluid cell -> water-filled)
+        // 3d. 加入水源接水补充规则（空桶 / 烧制粘土桶 / 空流体单元 -> 盛水容器）
         boolean hasWaterSource = false;
         if (availableStations != null) {
             for (WorldStation s : availableStations) {
@@ -3563,7 +3564,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     Arrays.asList(builder.intern("IC2:itemFluidCell#fluid=water@0"), waterFluidTok));
         }
 
-        // 3d-rc. Add Railcraft Coke Oven rules when present
+        // 3d-rc. 当存在铁路（Railcraft）焦炉时加入焦炉配方规则
         boolean hasRailcraftCokeOven = false;
         if (availableStations != null) {
             for (WorldStation s : availableStations) {
@@ -3582,7 +3583,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
         }
 
-        // 3e. Add enabled BLACK_BOX and PASSIVE Production Lines to reachability closure
+        // 3e. 将已启用的 BLACK_BOX 黑盒产线与 PASSIVE 被动产线加入可达性闭包
         for (com.gtnhrts.lines.ProductionLine pl : com.gtnhrts.lines.ProductionLineStore.get().getAllLines()) {
             if (pl == null || !pl.enabled || pl.outputPorts.isEmpty()) continue;
             if (pl.mode == com.gtnhrts.lines.ProductionLine.Mode.BLACK_BOX && !pl.inputPorts.isEmpty()) {
@@ -3620,7 +3621,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         return builder.build(graphSig);
     }
 
-    /** Pure-Java station capability signature used as the cache key for {@link CompiledReachabilityGraph}. */
+    /** 用作 {@link CompiledReachabilityGraph} 缓存键的纯 Java 工作站能力特征签名。 */
     public static String stationCapabilitySignature(List<WorldStation> availableStations) {
         List<String> stKeys = new ArrayList<>();
         if (availableStations != null) {

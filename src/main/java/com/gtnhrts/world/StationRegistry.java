@@ -35,32 +35,31 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Discovers and caches world machines, crafting stations, and storage chests around the player
- * in 100% pure client-side mode (no server-side mod or custom network channels required).
+ * 在 100% 纯客户端模式下（无需服务端安装模组或自定义网络通道），自动发现并缓存玩家周围的世界机器、工作台站点与存储箱子。
  *
- * <p>Storage contents are resolved with minimal/zero chest opening:
+ * <p>通过以下四层机制以最少甚至零次开箱解析存储内容：
  * <ol>
- *   <li>Persistent per-world/per-server local client disk cache ({@link StorageCacheStore}) — loaded automatically on join</li>
- *   <li>Direct client-synced containers (Storage Drawers, JABBA Barrels, GT Quantum/Super Chests &amp; Tanks)</li>
- *   <li>Passive import of GTNH {@code HoloInventory} client snapshots &amp; manual container opens</li>
- *   <li>On-demand pure-client {@code ChestIndexAction} (AE2 Wireless Terminal in-place sync + GTNH {@code FindIt} targeted lookup)</li>
+ *   <li>按存档/服务器隔离的本地客户端磁盘持久化缓存（{@link StorageCacheStore}）—— 进入世界时自动加载</li>
+ *   <li>客户端原生同步容器直读（StorageDrawers、JABBA 木桶、GT 量子箱/超级箱与储罐）</li>
+ *   <li>被动导入 GTNH {@code HoloInventory} 全息物品栏客户端快照与玩家手动开箱记录</li>
+ *   <li>按需触发纯客户端 {@code ChestIndexAction}（AE2 无线终端原地同步 + GTNH {@code FindIt} 定向寻物开箱）</li>
  * </ol>
  */
 public final class StationRegistry {
     private static final StationRegistry INSTANCE = new StationRegistry();
-    /** Virtual station coordinates for the player's carried linked AE2 Wireless Terminal (zero walk distance!). */
+    /** 玩家随身携带并已绑定的 AE2 无线终端虚拟工作站坐标（零寻路走位距离！）。 */
     public static final BlockPos3 AE2_WIRELESS_POS = WorldStation.AE2_WIRELESS_POS;
 
     private final Map<BlockPos3, WorldStation> stations = new LinkedHashMap<>();
-    /** All discovered stations INCLUDING passive-line blacklisted ones (for UI toggle management only). */
+    /** 所有已发现的工作站（包含被列入被动产线黑名单的站点，仅供 UI 开关管理展示使用）。 */
     private final Map<BlockPos3, WorldStation> allDiscoveredStations = new LinkedHashMap<>();
-    /** Known chest/storage contents keyed by storage BlockPos3. */
+    /** 按存储容器 BlockPos3 索引的已知箱子/存储内容映射表。 */
     private final Map<BlockPos3, Map<ItemKey, Integer>> storageContents = new LinkedHashMap<>();
-    /** Exact free slot counts observed per storage container. */
+    /** 各存储容器最近一次观测到的精确空闲槽位数量。 */
     private final Map<BlockPos3, Integer> storageFreeSlots = new HashMap<>();
-    /** Last local client timestamp (ms) when each storage container's contents were freshly observed. */
+    /** 各存储容器内容最近一次刷新观测到的本地客户端时间戳（毫秒）。 */
     private final Map<BlockPos3, Long> storageLastUpdatedMs = new HashMap<>();
-    /** Bug #115: Storages (e.g. read-only Creative-Cell AE2 Terminals) that rejected every shift-deposit attempt. */
+    /** Bug #115：拒绝了所有 Shift 快速存入尝试的只读存储（例如仅插有创造模式存储元件的 AE2 终端）。 */
     private final java.util.Set<BlockPos3> readOnlyDepositStorages = new java.util.HashSet<>();
     private int lastDimension = Integer.MIN_VALUE;
     private String lastWorldKey = "";
@@ -68,7 +67,7 @@ public final class StationRegistry {
     private long lastCacheSaveMs;
     private GtMachineInspector.PowerBudget lastPowerBudget = GtMachineInspector.PowerBudget.empty();
 
-    // Short-TTL (250ms) stock aggregation cache eliminating repeated O(36 + storages) rebuilds during UI rendering
+    // 短 TTL（250ms）总库存聚合缓存，消除 UI 渲染期间重复执行的 O(36 + 容器数) 全量重建开销
     private static final long STOCK_CACHE_TTL_MS = 250L;
     private static final long CLIENT_SYNCED_REFRESH_TTL_MS = 500L;
     private int storageRevision = 0;
@@ -77,7 +76,8 @@ public final class StationRegistry {
     private Map<ItemKey, Integer> cachedAvailableStockReadOnly;
     private long cachedAvailableStockAtMs;
     private int cachedStockStorageRev = -1;
-    private int cachedStockInvFingerprint = 0;
+    private ItemStack[] inventorySlotsSnapshot = new ItemStack[0];
+    private Map<ItemKey, Integer> inventoryCounts = Collections.emptyMap();
     private int cachedStockAccessRev = -1;
     private int cachedStockFeetCellX = Integer.MIN_VALUE;
     private int cachedStockFeetCellZ = Integer.MIN_VALUE;
@@ -92,7 +92,7 @@ public final class StationRegistry {
         return lastPowerBudget;
     }
 
-    // Soft reflection caches for client-synced Storage Drawers & HoloInventory
+    // 面向客户端同步 StorageDrawers 与 HoloInventory 的软反射句柄缓存
     private static boolean clientCompatReflectInit;
     private static Class<?> iDrawerGroupClass;
     private static Method mGetDrawerCount;
@@ -124,7 +124,7 @@ public final class StationRegistry {
         bumpStorageRevision();
     }
 
-    /** Clears ONLY cached storage contents (retaining discovered stations) and persists the empty cache if requested. */
+    /** 仅清空已缓存的存储内容（保留已发现的工作站列表），并按需将空缓存持久化落盘。 */
     public void clearStorageCache(boolean deleteDiskFile) {
         storageContents.clear();
         storageFreeSlots.clear();
@@ -140,7 +140,7 @@ public final class StationRegistry {
         }
     }
 
-    /** Ensures the persistent per-world/per-server disk cache is loaded immediately on world join / dimension change. */
+    /** 确保在进入世界或切换维度时立即加载对应存档/服务器的本地磁盘持久化缓存。 */
     public void ensureDiskCacheLoaded(Minecraft mc) {
         if (mc == null || mc.theWorld == null) return;
         int dim = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
@@ -154,12 +154,12 @@ public final class StationRegistry {
             PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
             com.gtnhrts.lines.ProductionLineStore.get().ensureLoadedFor(worldKey, dim);
-            com.gtnhrts.crops.CropsFarmZoneStore.get().loadForWorld(worldKey, dim);
+            com.gtnhrts.features.crops.CropsFarmZoneStore.get().loadForWorld(worldKey, dim);
             BlockPos3 feet = currentPlayerFeet();
-            // Register virtual station entries for cached positions so stock is immediately usable
+            // 为磁盘缓存中的坐标预先注册虚拟存储站点条目，使缓存库存立即可供规划使用
             for (BlockPos3 cachedPos : new ArrayList<>(storageContents.keySet())) {
                 if (WorldStation.isVirtualBackpackPos(cachedPos)) {
-                    // Live carried/worn backpacks are refreshed directly from player slots below
+                    // 实时随身携带/穿戴的背包会在下方直接从玩家槽位动态刷新
                     continue;
                 }
                 if (AE2_WIRELESS_POS.equals(cachedPos)) {
@@ -186,11 +186,11 @@ public final class StationRegistry {
         }
     }
 
-    /** Flushes pending storage cache edits immediately when leaving a world or disconnecting from a server. */
+    /** 在退出存档或断开服务器连接时，立即将待写入的存储缓存变更刷入磁盘。 */
     public void onWorldUnloadOrDisconnect() {
         flushStorageCacheIfNeeded(true);
         com.gtnhrts.lines.VirtualMachineShadowManager.get().clearAll();
-        com.gtnhrts.crops.CropsFarmZoneStore.get().clearMemory();
+        com.gtnhrts.features.crops.CropsFarmZoneStore.get().clearMemory();
         StorageAccessConfig.get().clearMemory();
         com.gtnhrts.execution.JobRecoveryManager.get().clearMemoryCache();
         bumpStorageRevision();
@@ -226,7 +226,7 @@ public final class StationRegistry {
         return lastDimension;
     }
 
-    /** Returns all stations INCLUDING blacklisted passive-line machines so the UI can un-blacklist them. */
+    /** 返回全部工作站（包含被拉黑的被动产线机器），以便玩家在 UI 中解除黑名单。 */
     public List<WorldStation> getAllDiscoveredSortedByDistance(BlockPos3 origin) {
         List<WorldStation> list = new ArrayList<>(allDiscoveredStations.values());
         list.sort(Comparator.comparingDouble(s -> effectiveStorageDistSq(s.pos, origin)));
@@ -269,8 +269,8 @@ public final class StationRegistry {
     }
 
     /**
-     * Collects active non-storage stations PLUS all storage stations currently permitted by
-     * {@link StorageAccessConfig} so runtime range/mode/whitelist/blacklist edits take effect immediately!
+     * 汇总所有活跃的非存储类工作站，外加当前获 {@link StorageAccessConfig} 准入的全部存储站点，
+     * 使运行时对扫描范围/过滤模式/白名单/黑名单的修改能够立即生效！
      */
     private List<WorldStation> collectEffectiveStations(BlockPos3 feet) {
         Map<BlockPos3, WorldStation> merged = new LinkedHashMap<>();
@@ -316,7 +316,7 @@ public final class StationRegistry {
         return ws;
     }
 
-    /** O(N) count of effective active stations matching {@code getStations().size()} with zero map/list copy. */
+    /** O(N) 统计有效活跃工作站数量，结果与 {@code getStations().size()} 一致且零集合拷贝分配。 */
     public int getEffectiveStationCount() {
         BlockPos3 feet = currentPlayerFeet();
         StorageAccessConfig sac = StorageAccessConfig.get();
@@ -342,7 +342,7 @@ public final class StationRegistry {
         return count;
     }
 
-    /** O(N) count of readable cached storages matching {@code getStorageContentsSnapshot().size()} with zero deep copy. */
+    /** O(N) 统计可读已缓存存储容器数量，结果与 {@code getStorageContentsSnapshot().size()} 一致且零深拷贝。 */
     public int getReadableStorageCount() {
         BlockPos3 feet = currentPlayerFeet();
         StorageAccessConfig sac = StorageAccessConfig.get();
@@ -366,8 +366,8 @@ public final class StationRegistry {
     }
 
     /**
-     * Scans loaded chunks around the player for machines, crafting tables, and storage containers.
-     * Automatically requests zero-open server storage sync when supported, and imports any client-synced containers.
+     * 扫描玩家周围已加载区块中的机器、工作台与存储容器。
+     * 在受支持时自动请求零开箱服务端存储同步，并导入所有客户端已同步容器的数据。
      */
     public int scanAroundPlayer() {
         Minecraft mc = Minecraft.getMinecraft();
@@ -397,9 +397,9 @@ public final class StationRegistry {
             PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
         } else {
-            // Bug #91: Preserve non-TileEntity stations (Crafting Table, Cauldron, Water Source) that sit
-            // between the small block-scan radius (24) and stationScanRadius (96) by O(1) verifying their
-            // world block instead of blindly deleting them whenever the player walks 25+ blocks away!
+            // Bug #91：保留位于小范围方块扫描半径（24 格）与工作站扫描半径（96 格）之间的无 TileEntity 站点
+            // （工作台、炼药锅、水源）—— 通过 O(1) 校验原坐标方块是否仍在，
+            // 避免玩家一旦走开超过 25 格就把已知工作台和水源盲目删光！
             List<WorldStation> preservedNonTe = new ArrayList<>();
             for (WorldStation existing : allDiscoveredStations.values()) {
                 if (existing == null || WorldStation.isZeroWalkVirtualStorage(existing.pos)) continue;
@@ -420,9 +420,9 @@ public final class StationRegistry {
                     }
                 }
             }
-            // Large-base / multiplayer server persistence (#76):
-            // Only prune stations inside currently loaded chunks within scan radius, keeping distant remembered
-            // stations across a 200+ block base intact until the player returns to that chunk!
+            // 大型基地 / 多人服务器记忆持久化（#76）：
+            // 仅清理扫描半径内且当前已加载区块中消失的工作站，完整保留 200+ 格大基地另一端已卸载区块中的历史工作站，
+            // 直到玩家下次走回对应区块再刷新校验！
             stations.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p) && p.distSq(feet) <= scanRadiusSq
                     && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4));
             allDiscoveredStations.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p) && p.distSq(feet) <= scanRadiusSq
@@ -437,7 +437,7 @@ public final class StationRegistry {
             }
         }
 
-        // Virtual AE2 Wireless Terminal station (distance 0, works anywhere on a multiplayer server!) (#75)
+        // 虚拟 AE2 无线终端站点（寻路距离为 0，在多人服务器任意位置均可原地访问！）（#75）
         if (com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(player)) {
             WorldStation wirelessSt = WorldStation.storage(AE2_WIRELESS_POS,
                     RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
@@ -453,10 +453,10 @@ public final class StationRegistry {
             storageContents.remove(AE2_WIRELESS_POS);
         }
 
-        // Virtual carried & worn backpacks (Adventure Backpack, Forestry, Golden Bag, TConstruct Knapsack, Eydamos, Ender Pouch, Shulker, etc.) (Bug #14)
+        // 虚拟随身携带与穿戴背包（冒险背包、林业背包、金袋子、匠魂背包、Eydamos、末影袋、潜影盒等）（Bug #14）
         refreshVirtualCarriedBackpacks(player);
 
-        // 1. Fast TileEntity scan across loaded chunks (GT machines/multiblocks/cleanrooms, Furnaces, TiC Crafting Stations, Chests)
+        // 1. 快速遍历已加载区块中的 TileEntity（GT 单方块/多方块/超净间、熔炉、匠魂工作站、各类箱子）
         List<int[]> cleanroomBoxes = new ArrayList<>();
         for (int dx = -chunkRad; dx <= chunkRad; dx++) {
             for (int dz = -chunkRad; dz <= chunkRad; dz++) {
@@ -509,7 +509,7 @@ public final class StationRegistry {
             }
         }
 
-        // Tag machines inside discovered Cleanroom bounding boxes
+        // 为位于已发现超净间包围盒内部的机器打上超净间标记
         if (!cleanroomBoxes.isEmpty()) {
             for (Map.Entry<BlockPos3, WorldStation> entry : new ArrayList<>(stations.entrySet())) {
                 WorldStation st = entry.getValue();
@@ -527,8 +527,8 @@ public final class StationRegistry {
             }
         }
 
-        // Power & Steam budget guard: tag Steam machines whose continuous L/t demand exceeds installed boiler capacity
-        // so ProductionPlanner never dispatches work to an underpowered machine that would starve & restart!
+        // 电力与蒸汽功率预算守卫：标记那些持续蒸汽需求（L/t）超出当前已安装锅炉总产能的蒸汽机器，
+        // 防止 ProductionPlanner 将任务派发给供气不足的机器而导致断气死循环重启！
         lastPowerBudget = GtMachineInspector.inspectPowerBudget(world, feet, radius);
         for (Map.Entry<BlockPos3, WorldStation> entry : new ArrayList<>(stations.entrySet())) {
             WorldStation st = entry.getValue();
@@ -541,7 +541,7 @@ public final class StationRegistry {
             }
         }
 
-        // 2. Block scan for non-TE Crafting Tables, Cauldrons & accessible Water sources/tanks
+        // 2. 方块扫描：发现无 TileEntity 的原版工作台、炼药锅以及可交互的无限水源/蓄水池
         int blockRadXZ = Math.min(radius, 40);
         int blockRadY = 10;
         int minY = Math.max(1, feet.y - blockRadY);
@@ -580,18 +580,18 @@ public final class StationRegistry {
             }
         }
 
-        // 3. Import any already-synced HoloInventory client snapshots (zero chest opening!)
+        // 3. 导入客户端已由 HoloInventory 同步好的箱子快照（全程零开箱！）
         importHoloInventoryCache(dim);
 
-        // 3b. Deduplicate wired AE2 terminals sharing the same ME network as AE2_WIRELESS_POS
+        // 3b. 对与 AE2_WIRELESS_POS 共享同一 ME 网络的有线 AE2 终端进行去重
         if (storageContents.containsKey(AE2_WIRELESS_POS)) {
             deduplicateWiredAe2TerminalsAgainstWireless(mc, storageContents.get(AE2_WIRELESS_POS), System.currentTimeMillis());
         }
 
-        // 3c. Inject virtual stations for enabled BLACK_BOX and PASSIVE production lines
+        // 3c. 为所有已启用的 BLACK_BOX 黑盒产线与 PASSIVE 被动产线注入虚拟工作站
         for (WorldStation vLine : com.gtnhrts.lines.ProductionLineRecipeBridge.buildVirtualLineStations(
                 com.gtnhrts.lines.ProductionLineStore.get().getAllLines())) {
-            // Use a dedicated negative-Y virtual slot key if anchor collides with a physical block
+            // 若产线锚点坐标恰好与真实物理方块重合，则改用专用的负数 Y 虚拟槽位键
             BlockPos3 vKey = vLine.pos;
             int salt = 0;
             while (stations.containsKey(vKey) && salt < 1000) {
@@ -601,8 +601,8 @@ public final class StationRegistry {
             stations.put(vKey, vLine);
         }
 
-        // Prune stale storage cache entries ONLY inside currently loaded chunks whose blocks are confirmed gone
-        // (keep chests merely outside current radius/whitelist/blacklist so toggling modes is instant!)
+        // 仅在当前已加载区块中确认原方块确实已被破坏移除时，才清理过期的存储缓存条目
+        // （保留仅仅超出当前半径或暂被白/黑名单排除的箱子缓存，使来回切换过滤模式瞬间生效！）
         storageContents.keySet().removeIf(p -> !WorldStation.isZeroWalkVirtualStorage(p)
                 && p.distSq(feet) <= scanRadiusSq
                 && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4)
@@ -614,9 +614,8 @@ public final class StationRegistry {
     }
 
     /**
-     * Creates a client-thread time-sliced initial station scan task ({@code <=1.5ms/tick}) driven by
-     * {@link com.gtnhrts.core.ClientWarmupManager}, avoiding frame hitches when discovering 200+ stations
-     * right after joining a world. Once complete, triggers background Horn-SAT reachability warmup.
+     * 创建由 {@link com.gtnhrts.core.ClientWarmupManager} 驱动的客户端主线程时间片初始站点扫描任务（{@code <=1.5ms/tick}），
+     * 避免刚进入存档发现 200+ 台机器时产生掉帧卡顿；扫描完成后自动触发后台 Horn-SAT 可达性预热。
      */
     public com.gtnhrts.core.ClientWarmupManager.MainThreadSliceTask createIncrementalScanTask(final Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
@@ -632,9 +631,9 @@ public final class StationRegistry {
             private int radius;
             private int radiusSq;
             private int scanRadiusSq;
-            private int[] chunkCoords; // interleaved cx, cz
+            private int[] chunkCoords; // 交错打包的区块坐标 cx, cz
             private int chunkCursor;
-            private int[] blockCols; // interleaved x, z
+            private int[] blockCols; // 交错打包的方块坐标 x, z
             private int colCursor;
             private int minY;
             private int maxY;
@@ -764,7 +763,7 @@ public final class StationRegistry {
                     }
                 }
 
-                // Verify dimension didn't change mid-scan
+                // 校验分片扫描中途玩家是否切换了维度
                 int curDim = world.provider != null ? world.provider.dimensionId : 0;
                 if (curDim != dim) {
                     return true;
@@ -874,7 +873,7 @@ public final class StationRegistry {
                     }
                 }
 
-                // Stage 3: Finalize cleanrooms, power budget, HoloInventory, virtual lines, and warm reachability async
+                // 第 3 阶段：收尾汇总超净间、供能预算、HoloInventory 快照与虚拟产线，并异步预热可达性图
                 if (!cleanroomBoxes.isEmpty()) {
                     for (Map.Entry<BlockPos3, WorldStation> entry : new ArrayList<>(stations.entrySet())) {
                         WorldStation st = entry.getValue();
@@ -931,7 +930,7 @@ public final class StationRegistry {
                 com.gtnhrts.core.ClientWarmupManager.logPerf("station_initial_scan", elapsedMs,
                         "stations=" + stations.size() + " storages=" + storageContents.size() + " ticks=" + ticksSpent);
 
-                // Kick off background Horn-SAT reachability pre-computation on immutable snapshots
+                // 基于不可变快照在后台启动 Horn-SAT 可达性闭包预计算
                 Map<ItemKey, Integer> stockSnap = collectAvailableStock(player);
                 List<WorldStation> stationSnap = getStationsSortedByDistance(feet);
                 if (!stockSnap.isEmpty()) {
@@ -943,8 +942,8 @@ public final class StationRegistry {
     }
 
     /**
-     * Checks whether a world block's TileEntity is a cacheable storage container (even if {@link #scanAroundPlayer()}
-     * has not yet run), registering it as a {@link StationType#STORAGE} station if absent.
+     * 检查世界中指定方块的 TileEntity 是否属于可缓存的存储容器（即使 {@link #scanAroundPlayer()} 尚未运行），
+     * 若尚未注册则立即将其注册为 {@link StationType#STORAGE} 存储站点。
      */
     public boolean ensureStorageRegisteredAt(World world, BlockPos3 pos) {
         if (world == null || pos == null) return false;
@@ -1002,24 +1001,24 @@ public final class StationRegistry {
     }
 
     private WorldStation classifyTileEntity(World world, TileEntity te, BlockPos3 pos) {
-        // 1. GregTech Super/Quantum Chests & Tanks (Item 3: high-capacity GT digital storage!)
+        // 1. GregTech 超级箱/量子箱与超级缸/量子缸（第 3 项：大容量 GT 数字存储！）
         if (com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalChest(te)
                 || com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalTank(te)) {
             return WorldStation.storage(pos, com.gtnhrts.compat.UnifiedStorageBridge.getGtDigitalStorageName(te));
         }
 
-        // 1b. GregTech singleblock & multiblock machines
+        // 1b. GregTech 单方块与多方块机器
         WorldStation gt = GtMachineInspector.inspectTileEntity(world, te, pos);
         if (gt != null) {
             return gt;
         }
 
-        // 2. Vanilla furnace
+        // 2. 原版熔炉
         if (te instanceof TileEntityFurnace) {
             return WorldStation.vanillaFurnace(pos);
         }
 
-        // 3. Tinkers' Construct stations (Crafting Station, Stencil Table, Part Builder, Tool Forge, Tool Station)
+        // 3. 匠魂工作站点（合成站、模具桌、部件加工台、工具锻造台、工具站）
         String clsName = te.getClass().getName();
         if (clsName.endsWith("CraftingStationLogic") || clsName.contains("CraftingStation")) {
             return WorldStation.tinkersCraftingStation(pos);
@@ -1037,7 +1036,7 @@ public final class StationRegistry {
             return WorldStation.ticToolStation(pos);
         }
         if (clsName.endsWith("SmelteryLogic")) {
-            if (com.gtnhrts.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
+            if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
                 return WorldStation.ticSmeltery(pos);
             }
             return null;
@@ -1056,17 +1055,17 @@ public final class StationRegistry {
             return null;
         }
 
-        // 3b. Fluid Trash Can (ExtraUtilities TileEntityTrashCanFluids) for safe byproduct cell recycling
+        // 3b. 流体垃圾桶（ExtraUtilities TileEntityTrashCanFluids），用于安全倾倒副产物流体单元以回收空单元
         if (clsName.contains("TrashCanFluids")) {
             return WorldStation.fluidTrash(pos, RtsI18n.tr("gtnhrts.station.fluid_trash", "Fluid Trash Can"));
         }
 
-        // 3c. Railcraft Coke Oven (3x3x3 multiblock; master sits at bottom-center underground, so pick exposed masterY+1 brick!)
+        // 3c. 铁路（Railcraft）焦炉（3x3x3 多方块；主控制器位于底部中心埋在地下，因此选取裸露在外的 masterY+1 砖块作为交互点！）
         if (clsName.endsWith("TileCokeOven")) {
             return inspectRailcraftCokeOven(world, te, pos);
         }
 
-        // 4. Storage Drawers (skip Controller/Slave to prevent double-counting individual drawers!)
+        // 4. StorageDrawers 储物抽屉（跳过抽屉控制器/从机，防止与单个抽屉重复统计库存！）
         initClientCompatReflection();
         if (iDrawerGroupClass != null && iDrawerGroupClass.isInstance(te)) {
             if (com.gtnhrts.compat.UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
@@ -1077,7 +1076,7 @@ public final class StationRegistry {
             return WorldStation.storage(pos, itemLbl.isEmpty() ? base : (base + " [" + itemLbl + "]"));
         }
 
-        // 4b. JABBA Better Barrels
+        // 4b. JABBA 更好的木桶
         if (com.gtnhrts.compat.UnifiedStorageBridge.isJabbaBarrel(te)) {
             com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry se =
                     com.gtnhrts.compat.UnifiedStorageBridge.readJabbaBarrel(te);
@@ -1085,7 +1084,7 @@ public final class StationRegistry {
             return WorldStation.storage(pos, se != null ? (base + " [" + se.template.getDisplayName() + "]") : base);
         }
 
-        // 4c. Applied Energistics 2 (ME Terminal / Crafting Terminal / ME Chest)
+        // 4c. 应用能源 2 AE2（ME 终端 / 合成终端 / ME 箱子）
         if (com.gtnhrts.compat.UnifiedStorageBridge.isAe2TerminalOrChest(te)) {
             return WorldStation.storage(pos, RtsI18n.tr("gtnhrts.station.ae2_terminal", "AE2 ME Storage"));
         }
@@ -1095,7 +1094,7 @@ public final class StationRegistry {
             return WorldStation.storage(pos, resolveBinnieCompartmentDisplayName(world, pos, te));
         }
 
-        // 5. Generic storage chest/container (excluding machines & Framing Tables) + world-placed backpacks/strongboxes/shulkers (Bug #14)
+        // 5. 通用存储箱/容器（排除机器与镶框台）+ 放置在世界中的背包/保险箱/潜影盒（Bug #14）
         if (te instanceof IInventory) {
             if (clsName.contains("FramingTable")) {
                 return null;
@@ -1109,7 +1108,7 @@ public final class StationRegistry {
     }
 
     /**
-     * Pure headless-testable storage TileEntity class-name policy.
+     * 纯无头可测的存储类 TileEntity 类名白/黑名单判定策略。
      */
     public static final class StorageTilePolicy {
         private StorageTilePolicy() {}
@@ -1166,14 +1165,14 @@ public final class StationRegistry {
     }
 
     /**
-     * Pure headless-testable storage name utilities (zero Minecraft runtime dependencies).
+     * 纯无头可测的存储容器名称清洗工具（零 Minecraft 运行时依赖）。
      */
     public static final class NamePolicy {
         private NamePolicy() {}
 
         /**
-         * Detects raw dot-separated unlocalized keys such as
-         * {@code toolstation.patternholder}, {@code container.chest}, or {@code tile.chest.name}.
+         * 识别未翻译的原始点分本地化键名，例如
+         * {@code toolstation.patternholder}、{@code container.chest} 或 {@code tile.chest.name}。
          */
         public static boolean looksLikeUnlocalizedKey(String name) {
             if (name == null) return false;
@@ -1207,7 +1206,7 @@ public final class StationRegistry {
                 return net.minecraft.util.StatCollector.translateToLocal(invKey);
             }
         }
-        // Fallback to the actual world block's localized ItemStack display name (e.g. TConstruct Pattern Chest -> 模具箱)
+        // 回退采用世界中该方块对应的本地化 ItemStack 显示名称（例如 TConstruct Pattern Chest -> 模具箱）
         if (world != null && pos != null) {
             try {
                 Block blk = world.getBlock(pos.x, pos.y, pos.z);
@@ -1240,17 +1239,17 @@ public final class StationRegistry {
             if (nte == null) continue;
             String nCls = nte.getClass().getName();
             if (nCls.endsWith("SmelteryDrainLogic")) {
-                BlockPos3 master = com.gtnhrts.tinkers.TinkersRecipeBridge.getDrainMasterPos(nte);
+                BlockPos3 master = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getDrainMasterPos(nte);
                 if (master != null) {
                     TileEntity mte = world.getTileEntity(master.x, master.y, master.z);
-                    if (com.gtnhrts.tinkers.TinkersRecipeBridge.isValidSmeltery(mte)) {
+                    if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(mte)) {
                         return master;
                     }
                 }
                 drainFallback = new BlockPos3(dx, faucetPos.y, dz);
             }
         }
-        // Fallback if client-side SmelteryDrainLogic hasn't synced its master CoordTuple yet
+        // 当客户端 SmelteryDrainLogic 尚未同步主控制器 CoordTuple 时的回退查找
         if (drainFallback != null) {
             BlockPos3 best = null;
             int bestDistSq = Integer.MAX_VALUE;
@@ -1261,7 +1260,7 @@ public final class StationRegistry {
                         int ty = drainFallback.y + oy;
                         int tz = drainFallback.z + oz;
                         TileEntity cand = world.getTileEntity(tx, ty, tz);
-                        if (com.gtnhrts.tinkers.TinkersRecipeBridge.isValidSmeltery(cand)) {
+                        if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(cand)) {
                             int dSq = ox * ox + oy * oy + oz * oz;
                             if (dSq < bestDistSq) {
                                 bestDistSq = dSq;
@@ -1323,7 +1322,7 @@ public final class StationRegistry {
     }
 
     /**
-     * Pure headless-testable water collector / tank station eligibility policy.
+     * 纯无头可测的集水器 / 蓄水池工作站准入判定策略。
      */
     public static final class WaterTankPolicy {
         public static final int MIN_TANK_DY = -8;
@@ -1332,12 +1331,11 @@ public final class StationRegistry {
         private WaterTankPolicy() {}
 
         /**
-         * Returns true for tank/collector blocks that fill a held bucket/clay-bucket/cell directly on right-click
-         * without opening a blocking GUI:
+         * 对手持空桶/粘土桶/流体单元右键即可直接装满水、且不会弹出阻塞式 GUI 的蓄水方块返回 true：
          * <ul>
-         *   <li>{@code Railcraft:machine.alpha} meta 14 (Railcraft Water Tank Siding / 集水器)</li>
-         *   <li>{@code EnderIO:blockReservoir} (EnderIO Reservoir / 蓄水池)</li>
-         *   <li>{@code cookingforblockheads:sink} (Sink / 水槽)</li>
+         *   <li>{@code Railcraft:machine.alpha} meta 14（铁路水箱外壁 / 集水器）</li>
+         *   <li>{@code EnderIO:blockReservoir}（EnderIO 蓄水池）</li>
+         *   <li>{@code cookingforblockheads:sink}（懒人厨房水槽）</li>
          * </ul>
          */
         public static boolean isDirectBucketFillTankBlock(String registryId, int meta) {
@@ -1369,8 +1367,8 @@ public final class StationRegistry {
             if (!(y >= feet.y - 4 && y <= feet.y + 2 && topClear)) {
                 return false;
             }
-            // Bug #7: Require at least 2 adjacent horizontal still water source blocks (2x2 or 1x3 infinite pool)
-            // so scooping reusable buckets never drains a 1x1 finite puddle and breaks mid-job!
+            // Bug #7：要求水平方向至少相邻 2 个静态水源方块（构成 2x2 或 1x3 无限水池），
+            // 确保循环舀水复用水桶时绝不会把 1x1 有限水坑舀干而导致任务中途卡死！
             int adjSources = 0;
             if (world.getBlock(x + 1, y, z) == Blocks.water && world.getBlockMetadata(x + 1, y, z) == 0) adjSources++;
             if (world.getBlock(x - 1, y, z) == Blocks.water && world.getBlockMetadata(x - 1, y, z) == 0) adjSources++;
@@ -1379,8 +1377,8 @@ public final class StationRegistry {
             if (adjSources < 2) {
                 return false;
             }
-            // Require at least one dry standable shoreline tile within 2 blocks horizontally so deep lake centers
-            // and sealed underground pockets are never selected ahead of reachable bank water!
+            // 要求水平 2 格范围内至少存在一格干燥可站立的岸边方块，
+            // 避免将深湖中央或封闭的地下水袋选在岸边浅水之前！
             for (int dx = -2; dx <= 2; dx++) {
                 for (int dz = -2; dz <= 2; dz++) {
                     if (dx == 0 && dz == 0) continue;
@@ -1394,7 +1392,7 @@ public final class StationRegistry {
             return false;
         }
         String reg = String.valueOf(cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(block));
-        // Note: bartworks:BWHeatedWaterPumpBlock opens a GUI on right-click rather than filling held buckets
+        // 注意：bartworks:BWHeatedWaterPumpBlock 右键会打开 GUI 界面，无法直接给手持空桶接水
         int meta = world.getBlockMetadata(x, y, z);
         if (!WaterTankPolicy.isDirectBucketFillTankBlock(reg, meta)) return false;
         if (!WaterTankPolicy.isWithinVerticalRange(y, feet.y)) return false;
@@ -1403,7 +1401,7 @@ public final class StationRegistry {
                 || InputOverrideHandler.isPassableStandSpace(world, x, y, z + 1)
                 || InputOverrideHandler.isPassableStandSpace(world, x, y, z - 1);
         if (!hasReachableStand) {
-            // Support Railcraft 3x3x3 Water Tanks / EnderIO Reservoirs placed on plinths, walls, or elevated platforms
+            // 支持放置在底座、墙面或高架平台上的铁路 3x3x3 水箱 / EnderIO 蓄水池
             for (int dx = -3; dx <= 3 && !hasReachableStand; dx++) {
                 for (int dz = -3; dz <= 3 && !hasReachableStand; dz++) {
                     if (dx == 0 && dz == 0) continue;
@@ -1418,8 +1416,8 @@ public final class StationRegistry {
             }
         }
         if (!hasReachableStand) return false;
-        // Bug #52: Verify Railcraft Water Tank / EnderIO Reservoir multiblock is actually formed AND has >= 1000 mB water
-        // before registering as WATER_SOURCE so partial or boiler-drained (0 mB) tanks don't shadow fast crafting recipes.
+        // Bug #52：注册为 WATER_SOURCE 前先校验铁路水箱 / EnderIO 蓄水池多方块确实已成型且存水量 >= 1000 mB，
+        // 防止半成品或已被锅炉抽干（0 mB）的水箱遮蔽掉快速接水合成路线。
         if (WaterTankPolicy.requiresFormedFluidTankCheck(reg)) {
             TileEntity te = world.getTileEntity(x, y, z);
             if (!isFormedWaterTankWithFluid(world, te, 1000)) {
@@ -1432,7 +1430,7 @@ public final class StationRegistry {
     private static boolean isFormedWaterTankWithFluid(World world, TileEntity te, int minMillibuckets) {
         if (te == null || te.isInvalid()) return false;
         try {
-            // Railcraft TileMultiBlock.isStructureValid()
+            // 检查铁路多方块结构成型状态：Railcraft TileMultiBlock.isStructureValid()
             java.lang.reflect.Method mValid = te.getClass().getMethod("isStructureValid");
             Object valid = mValid.invoke(te);
             if (valid instanceof Boolean && !((Boolean) valid)) {
@@ -1440,7 +1438,7 @@ public final class StationRegistry {
             }
         } catch (Throwable ignored) {}
         try {
-            // EnderIO TileReservoir.isMultiblock()
+            // 检查末影接口蓄水池多方块成型状态：EnderIO TileReservoir.isMultiblock()
             java.lang.reflect.Method mMb = te.getClass().getMethod("isMultiblock");
             Object formed = mMb.invoke(te);
             if (formed instanceof Boolean && !((Boolean) formed)) {
@@ -1449,7 +1447,7 @@ public final class StationRegistry {
         } catch (Throwable ignored) {}
         if (te instanceof net.minecraftforge.fluids.IFluidHandler) {
             net.minecraftforge.fluids.IFluidHandler fh = (net.minecraftforge.fluids.IFluidHandler) te;
-            // 1. Standard Forge IFluidHandler.getTankInfo (works on EnderIO TileReservoir & server-synced tanks)
+            // 1. 标准 Forge IFluidHandler.getTankInfo 检查（适用于 EnderIO 蓄水池及服务端同步储罐）
             for (net.minecraftforge.common.util.ForgeDirection dir : new net.minecraftforge.common.util.ForgeDirection[]{
                     net.minecraftforge.common.util.ForgeDirection.NORTH,
                     net.minecraftforge.common.util.ForgeDirection.SOUTH,
@@ -1469,8 +1467,8 @@ public final class StationRegistry {
                     }
                 }
             }
-            // 2. Railcraft client sync check: TankManager.readPacketData populates StandardTank.renderData
-            //    (NOT FluidTank.fluid, which stays null on pure clients)!
+            // 2. 铁路（Railcraft）客户端同步检查：TankManager.readPacketData 会填充 StandardTank.renderData
+            //    （注意纯客户端下 FluidTank.fluid 恒为 null）！
             try {
                 java.lang.reflect.Method mGetTank = te.getClass().getMethod("getTank");
                 Object stdTank = mGetTank.invoke(te);
@@ -1486,8 +1484,8 @@ public final class StationRegistry {
                                 return true;
                             }
                         }
-                        // Newly-formed standalone TileTankWater passively generates water on server without
-                        // calling sendUpdateToClient(); allow if formed & not hooked to an external fluid drain pipe!
+                        // 刚成型且独立放置的 TileTankWater 会在服务端被动产水，但不会主动调用 sendUpdateToClient()；
+                        // 只要结构已成型且四周未连接外部抽液管道，即可视为可用水源放行！
                         if (rAmount == 0 && te.getClass().getName().endsWith("TileTankWater")
                                 && !hasExternalFluidDrainNeighbor(world, te)) {
                             return true;
@@ -1506,7 +1504,7 @@ public final class StationRegistry {
             Object masterObj = tankTile.getClass().getMethod("getMasterBlock").invoke(tankTile);
             if (!(masterObj instanceof TileEntity)) return false;
             TileEntity m = (TileEntity) masterObj;
-            // Railcraft 3x3x3 Water Tank master sits at bottom-center (mx, my, mz); check adjacent faces around the 3x3x3 box
+            // 铁路 3x3x3 水箱主控制器位于底部中心 (mx, my, mz)；检查整个 3x3x3 外表面相邻方块是否接有抽水管道
             int mx = m.xCoord, my = m.yCoord, mz = m.zCoord;
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
@@ -1537,7 +1535,7 @@ public final class StationRegistry {
         return false;
     }
 
-    /** Refreshes a single client-synced storage container (e.g. Storage Drawer after withdrawal). */
+    /** 刷新单个客户端同步存储容器的库存缓存（例如从储物抽屉取物后立即刷新）。 */
     public void refreshClientSyncedStorageAt(World world, BlockPos3 pos) {
         if (world == null || pos == null) return;
         TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
@@ -1557,10 +1555,9 @@ public final class StationRegistry {
     }
 
     /**
-     * Lightweight {@code chunkTileEntityMap} pass over loaded chunks around {@code origin} that discovers
-     * newly placed client-synced storages (all Storage Drawers variants: {@code 1x1}, {@code 1x2}, {@code 2x2},
-     * {@code 小型抽屉}, {@code 压缩抽屉}, custom/pack drawers, JABBA Barrels, GT Quantum/Super Chests &amp; Tanks)
-     * and live-refreshes their exact stored item counts with zero GUI opens.
+     * 遍历 {@code origin} 周围已加载区块的轻量级 {@code chunkTileEntityMap} 通道，自动发现新放置的客户端同步存储
+     * （涵盖全部 StorageDrawers 变体：{@code 1x1}、{@code 1x2}、{@code 2x2}、{@code 小型抽屉}、{@code 压缩抽屉}、
+     * 自定义抽屉、JABBA 木桶、GT 量子箱/超级箱与储罐），并在零开 GUI 的情况下实时刷新其精确库存数量。
      */
     public boolean refreshNearbyClientSyncedStorages(World world, BlockPos3 origin) {
         if (world == null || world.getChunkProvider() == null) return false;
@@ -1575,7 +1572,7 @@ public final class StationRegistry {
         int pcx = feet.x >> 4;
         int pcz = feet.z >> 4;
 
-        // Prune broken air blocks at previously cached non-virtual storage positions inside loaded chunks
+        // 清理已加载区块中已被敲掉变成空气的非虚拟存储坐标残留缓存
         for (BlockPos3 cachedPos : new ArrayList<>(storageContents.keySet())) {
             if (cachedPos == null || WorldStation.isZeroWalkVirtualStorage(cachedPos)) continue;
             int cx = cachedPos.x >> 4;
@@ -1647,11 +1644,10 @@ public final class StationRegistry {
     }
 
     /**
-     * Reads containers whose client-side TileEntity already synchronizes items (e.g., Storage Drawers,
-     * JABBA Barrels, synced chests) with zero GUI opening.
+     * 在零开 GUI 的前提下，直接读取客户端 TileEntity 已原生同步物品数据的容器（如 StorageDrawers、JABBA 木桶、同步箱子）。
      */
     private void tryImportClientSyncedStorageTile(BlockPos3 pos, TileEntity te) {
-        // 0. GT Super Chest / Quantum Chest & Super Tank / Quantum Tank
+        // 0. GT 超级箱 / 量子箱 & 超级缸 / 量子缸
         if (com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalChest(te)) {
             List<com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry> entries =
                     com.gtnhrts.compat.UnifiedStorageBridge.readGtDigitalChest(te);
@@ -1659,7 +1655,7 @@ public final class StationRegistry {
             for (com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry se : entries) {
                 addStackAndContainedFluid(counts, se.template, se.count);
             }
-            // Always reconcile any VirtualMachineShadow bound to this OUTPUT_PORT (even when opened manually by player!)
+            // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
         com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
@@ -1677,7 +1673,7 @@ public final class StationRegistry {
                 ItemKey fk = ItemKeyAdapter.fromFluid(fs);
                 if (fk != null) counts.put(fk, Math.min(com.gtnhrts.compat.UnifiedStorageBridge.MAX_SAFE_READ_COUNT, fs.amount));
             }
-            // Always reconcile any VirtualMachineShadow bound to this OUTPUT_PORT (even when opened manually by player!)
+            // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
         com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
@@ -1688,7 +1684,7 @@ public final class StationRegistry {
             cacheDirty = true;
             return;
         }
-        // 0b. JABBA Better Barrel full capacity read
+        // 0b. 读取 JABBA 更好的木桶完整多组容量
         if (com.gtnhrts.compat.UnifiedStorageBridge.isJabbaBarrel(te)) {
             com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry se =
                     com.gtnhrts.compat.UnifiedStorageBridge.readJabbaBarrel(te);
@@ -1696,7 +1692,7 @@ public final class StationRegistry {
             if (se != null) {
                 addStackAndContainedFluid(counts, se.template, se.count);
             }
-            // Always reconcile any VirtualMachineShadow bound to this OUTPUT_PORT (even when opened manually by player!)
+            // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
         com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
@@ -1730,7 +1726,7 @@ public final class StationRegistry {
                             addStackAndContainedFluid(counts, proto, stored);
                         }
                     }
-                    // Always reconcile any VirtualMachineShadow bound to this OUTPUT_PORT (even when opened manually by player!)
+                    // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
         com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
@@ -1744,7 +1740,7 @@ public final class StationRegistry {
             } catch (Throwable ignored) {}
         }
 
-        // If client IInventory already has synced non-null stacks (e.g., barrels/synced crates), import them
+        // 若客户端 IInventory 已经带有同步好的非空物品堆叠（如部分木桶/同步板条箱），则直接导入
         if (te instanceof IInventory) {
             try {
                 IInventory inv = (IInventory) te;
@@ -1769,7 +1765,7 @@ public final class StationRegistry {
                                 addStackAndContainedFluid(counts, st, st.stackSize);
                             }
                         }
-                        // Always reconcile any VirtualMachineShadow bound to this OUTPUT_PORT (even when opened manually by player!)
+                        // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
         com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
@@ -1785,8 +1781,8 @@ public final class StationRegistry {
     }
 
     /**
-     * Pure headless-testable Double Chest canonicalization policy preventing HoloInventory from
-     * double-counting 54-slot {@code InventoryLargeChest} snapshots across both adjacent halves.
+     * 纯无头可测的大箱子（Double Chest）坐标规范化策略，防止 HoloInventory 在相邻两半方块坐标下
+     * 将同一个 54 格 {@code InventoryLargeChest} 快照重复统计两遍。
      */
     public static final class DoubleChestPolicy {
         private DoubleChestPolicy() {}
@@ -1819,7 +1815,7 @@ public final class StationRegistry {
     }
 
     /**
-     * Passively imports chests already synced to the client by GTNH's HoloInventory mod (zero chest opening).
+     * 被动导入已由 GTNH 的 HoloInventory 全息物品栏模组同步到客户端的箱子内容（全程零开箱）。
      */
     private void importHoloInventoryCache(int dim) {
         initClientCompatReflection();
@@ -1838,7 +1834,7 @@ public final class StationRegistry {
                 if (ws == null || ws.type != StationType.STORAGE) continue;
                 if (world != null) {
                     TileEntity liveTe = world.getTileEntity(pos.x, pos.y, pos.z);
-                    // Never overwrite live client-synced drawers/barrels/digital-chests with HoloInventory's byte-packed snapshot!
+                    // 严禁用 HoloInventory 按字节截断压缩的快照覆盖客户端原生精确同步的抽屉/木桶/数字箱！
                     if (com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(liveTe)) {
                         continue;
                     }
@@ -1859,7 +1855,7 @@ public final class StationRegistry {
                 if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
                     continue;
                 }
-                // Deduplicate 54-slot Vanilla/Modded Double Chests: HoloInventory sends all 54 slots under BOTH coordinates!
+                // 对 54 格原版/模组大箱子去重：HoloInventory 会在左右两半坐标下各发送一份完整的 54 格物品列表！
                 BlockPos3 primaryPos = pos;
                 BlockPos3 secondaryPos = null;
                 if (stacks.length > 27 && world != null) {
@@ -1932,8 +1928,8 @@ public final class StationRegistry {
     }
 
     /**
-     * Records live contents of a storage container currently open on the client (including fluids inside cells!)
-     * and persists them into the local client disk cache ({@link StorageCacheStore}).
+     * 记录客户端当前打开的存储容器的实时内容（包含流体单元内的流体！），
+     * 并将其持久化写入本地客户端磁盘缓存（{@link StorageCacheStore}）。
      */
     public void recordOpenStorageContainer(BlockPos3 pos, Container container) {
         recordOpenStorageContainer(pos, container, false);
@@ -1946,7 +1942,7 @@ public final class StationRegistry {
         if (mc != null && mc.theWorld != null) {
             ensureDiskCacheLoaded(mc);
         }
-        // Pure-client AE2 ME Terminal / Wireless Terminal sync via live GuiMEMonitorable ItemRepo (#74c)
+        // 通过实时 GuiMEMonitorable ItemRepo 执行纯客户端 AE2 ME 终端 / 无线终端库存同步（#74c）
         if (com.gtnhrts.compat.UnifiedStorageBridge.isAe2MonitorableContainer(container)) {
             List<com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry> aeEntries =
                     com.gtnhrts.compat.UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
@@ -1956,10 +1952,10 @@ public final class StationRegistry {
                     addStackAndContainedFluid(counts, se.template, se.count);
                 }
                 long nowMs = System.currentTimeMillis();
-                // Pure-client AE2 same-network deduplication:
-                // When the player carries a linked AE2 Wireless Terminal, keep AE2_WIRELESS_POS as the single
-                // authoritative ME network stock entry and store an empty cached placeholder on same-network
-                // wired terminals so ME items are NEVER double-counted into ghost fetches!
+                // 纯客户端 AE2 同网络去重：
+                // 当玩家随身携带已绑定的 AE2 无线终端时，保留 AE2_WIRELESS_POS 作为唯一的权威 ME 网络库存入口，
+                // 并在同一网络的有线终端坐标下存入空占位缓存，
+                // 确保 ME 网络中的物品绝不会被翻倍统计而触发幽灵取物！
                 boolean hasWireless = mc != null && mc.thePlayer != null
                         && com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer);
                 if (AE2_WIRELESS_POS.equals(pos)) {
@@ -1972,7 +1968,7 @@ public final class StationRegistry {
                     allDiscoveredStations.putIfAbsent(AE2_WIRELESS_POS, ws);
                     deduplicateWiredAe2TerminalsAgainstWireless(mc, counts, nowMs);
                 } else if (hasWireless && isSameAe2NetworkSnapshot(storageContents.get(AE2_WIRELESS_POS), counts)) {
-                    // Same ME network as Wireless Terminal -> refresh Wireless Terminal and deduplicate this wired terminal
+                    // 与无线终端属于同一 ME 网络 -> 刷新无线终端库存，并将此有线终端去重为空占位
                     storageContents.put(AE2_WIRELESS_POS, counts);
                     storageFreeSlots.put(AE2_WIRELESS_POS, 9999);
                     storageLastUpdatedMs.put(AE2_WIRELESS_POS, nowMs);
@@ -1983,7 +1979,7 @@ public final class StationRegistry {
                     stations.putIfAbsent(pos, ws);
                     allDiscoveredStations.putIfAbsent(pos, ws);
                 } else {
-                    // Always reconcile any VirtualMachineShadow bound to this OUTPUT_PORT (even when opened manually by player!)
+                    // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
         com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
@@ -1999,11 +1995,11 @@ public final class StationRegistry {
                 bumpStorageRevision();
                 flushStorageCacheIfNeeded(false);
             }
-            // NEVER fall through to vanilla slot scan on an AE2 container (would overwrite ME stock with empty!)
+            // 严禁对 AE2 容器继续向下跌落到原版槽位扫描（否则会用空槽位把刚才读到的 ME 库存冲掉！）
             return;
         }
-        // Never overwrite client-synced Storage Drawers / Barrels / GT Digital Chests with GUI container slots
-        // (e.g. Shift+Right-Click ContainerDrawers has SlotUpgrade + S30 signed-byte truncated SlotStorage!)
+        // 严禁用 GUI 容器槽位覆盖客户端原生同步的 StorageDrawers / 木桶 / GT 数字箱
+        // （例如 Shift+右键打开的 ContainerDrawers 含有升级槽，且 SlotStorage 数量会被 S30 数据包有符号字节截断！）
         TileEntity liveStorageTe = (mc != null && mc.theWorld != null)
                 ? mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) : null;
         if (com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(liveStorageTe)
@@ -2021,7 +2017,7 @@ public final class StationRegistry {
         for (Object obj : container.inventorySlots) {
             if (!(obj instanceof Slot)) continue;
             Slot slot = (Slot) obj;
-            if (ContainerSlotAdapter.isPlayerInventorySlot(slot)) {
+            if (!ContainerSlotAdapter.isCountableStorageSlot(slot)) {
                 continue;
             }
             totalStorageSlots++;
@@ -2032,12 +2028,12 @@ public final class StationRegistry {
                 addStackAndContainedFluid(counts, st, st.stackSize);
             }
         }
-        // Always reconcile any VirtualMachineShadow bound to this OUTPUT_PORT (even when opened manually by player!)
+        // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
         com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
         if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
         }
-        storageContents.put(pos, counts);
+        boolean stockChanged = !counts.equals(storageContents.put(pos, counts));
         storageFreeSlots.put(pos, freeSlots);
         storageLastUpdatedMs.put(pos, System.currentTimeMillis());
         if (!stations.containsKey(pos)) {
@@ -2045,8 +2041,8 @@ public final class StationRegistry {
             stations.put(pos, ws);
             allDiscoveredStations.putIfAbsent(pos, ws);
         }
-        // Prevent Double Chest double-counting WITHOUT leaving the adjacent half "uncached" (which would force re-opening!):
-        // store an empty map on the neighbor half so it contributes 0 duplicate items AND counts as already cached!
+        // 在不让相邻另一半大箱子沦为“未缓存状态”（否则会迫使执行器反复去开箱！）的前提下防止大箱子双倍计数：
+        // 在相邻半边箱子名下存入空映射表，使其既贡献 0 个重复物品，又被视为“已缓存”！
         if (totalStorageSlots > 27) {
             if (mc != null && mc.theWorld != null) {
                 TileEntity selfTe = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
@@ -2056,7 +2052,8 @@ public final class StationRegistry {
                         BlockPos3 nb = new BlockPos3(pos.x + d[0], pos.y, pos.z + d[1]);
                         TileEntity nbTe = mc.theWorld.getTileEntity(nb.x, nb.y, nb.z);
                         if (nbTe != null && nbTe.getClass() == selfTe.getClass()) {
-                            storageContents.put(nb, new LinkedHashMap<>());
+                            Map<ItemKey, Integer> previous = storageContents.put(nb, new LinkedHashMap<>());
+                            stockChanged |= previous != null && !previous.isEmpty();
                             storageFreeSlots.put(nb, freeSlots);
                             storageLastUpdatedMs.put(nb, System.currentTimeMillis());
                         }
@@ -2065,11 +2062,11 @@ public final class StationRegistry {
             }
         }
         cacheDirty = true;
-        bumpStorageRevision();
+        if (stockChanged) bumpStorageRevision();
         flushStorageCacheIfNeeded(false);
     }
 
-    /** Deduplicates cached wired AE2 terminals that mirror the player's Wireless Terminal ME network. */
+    /** 对与玩家无线终端镜像同一 ME 网络的已缓存有线 AE2 终端进行去重。 */
     private void deduplicateWiredAe2TerminalsAgainstWireless(Minecraft mc, Map<ItemKey, Integer> wirelessCounts, long nowMs) {
         if (mc == null || mc.theWorld == null) return;
         for (Map.Entry<BlockPos3, WorldStation> e : new ArrayList<>(stations.entrySet())) {
@@ -2088,7 +2085,7 @@ public final class StationRegistry {
         }
     }
 
-    /** Returns true when two ME snapshots share >= 50% of their item keys (same ME network in pure-client mode). */
+    /** 当两份 ME 快照共享 >= 50% 的物品键时返回 true（在纯客户端模式下判定属于同一 ME 网络）。 */
     public static boolean isSameAe2NetworkSnapshot(Map<ItemKey, Integer> a, Map<ItemKey, Integer> b) {
         if (a == null || a.isEmpty() || b == null || b.isEmpty()) return true;
         Map<ItemKey, Integer> smaller = a.size() <= b.size() ? a : b;
@@ -2103,14 +2100,14 @@ public final class StationRegistry {
         return checked > 0 && (matched * 2 >= checked);
     }
 
-    /** Bug #115: Marks a storage (e.g. read-only Creative-Cell AE2 Terminal) as refusing deposits until reset. */
+    /** Bug #115：将某个存储容器（例如插有只读创造元件的 AE2 终端）标记为拒绝存入，直至重置。 */
     public void markStorageReadOnlyForDeposit(BlockPos3 pos) {
         if (pos != null) {
             readOnlyDepositStorages.add(pos);
         }
     }
 
-    /** Returns exact empty slot count observed last time this chest was scanned/opened, or -1 if unknown. */
+    /** 返回上次扫描/打开该箱子时观测到的精确空槽位数量；若未知则返回 -1。 */
     public int getKnownFreeSlots(BlockPos3 pos) {
         if (pos != null && readOnlyDepositStorages.contains(pos)) return 0;
         Integer v = storageFreeSlots.get(pos);
@@ -2118,8 +2115,8 @@ public final class StationRegistry {
     }
 
     /**
-     * Zero-clone read-only view of player main inventory + all readable cached storage chests (250ms TTL + fingerprint).
-     * Ideal for UI/HUD stock queries that never mutate the returned map.
+     * 玩家主物品栏 + 所有可读已缓存存储箱的零克隆只读聚合视图（250ms TTL + 背包槽位快照校验）。
+     * 非常适合绝不修改返回 Map 的 UI / HUD 高频库存查询。
      */
     public Map<ItemKey, Integer> getAvailableStockReadOnly(InventoryPlayer inv, World world) {
         EntityPlayerSP player = (inv != null && inv.player instanceof EntityPlayerSP) ? (EntityPlayerSP) inv.player : null;
@@ -2142,9 +2139,9 @@ public final class StationRegistry {
     }
 
     /**
-     * Aggregates player main inventory + all cached storage chests into one available stock map (items + fluids in cells).
-     * Uses a short-TTL (250ms) + inventory-fingerprint + {@link StorageAccessConfig#getRevision()} cache so repeated
-     * queries avoid re-scanning 36 player slots, formatting status strings, or iterating hundreds of containers.
+     * 将玩家主物品栏与所有已缓存存储箱汇总为统一的可用库存映射表（包含固体物品及流体单元内的流体）。
+     * 采用短 TTL（250ms）+ 背包槽位快照 + {@link StorageAccessConfig#getRevision()} 版本缓存，
+     * 避免高频查询时反复扫描 36 个玩家槽位、格式化状态字符串或遍历数百个容器。
      */
     public Map<ItemKey, Integer> collectAvailableStock(EntityPlayerSP player) {
         ensureAvailableStockCached(
@@ -2157,7 +2154,7 @@ public final class StationRegistry {
     private void ensureAvailableStockCached(EntityPlayerSP player, InventoryPlayer inv, World world) {
         BlockPos3 feet = player != null ? InputOverrideHandler.getPlayerFeet(player) : currentPlayerFeet();
         long now = System.currentTimeMillis();
-        int invFp = computeInventoryFingerprint(inv);
+        boolean inventoryChanged = updateInventorySnapshot(inv);
         int accessRev = StorageAccessConfig.get().getRevision();
         int cellX = feet != null ? (feet.x >> 2) : 0;
         int cellZ = feet != null ? (feet.z >> 2) : 0;
@@ -2171,26 +2168,18 @@ public final class StationRegistry {
         if (cachedAvailableStock != null
                 && (now - cachedAvailableStockAtMs) < STOCK_CACHE_TTL_MS
                 && cachedStockStorageRev == storageRevision
-                && cachedStockInvFingerprint == invFp
+                && !inventoryChanged
                 && cachedStockAccessRev == accessRev
                 && cachedStockFeetCellX == cellX
                 && cachedStockFeetCellZ == cellZ) {
             return;
         }
 
-        // Refresh live client-readable carried/worn backpack contents so stock counts are always current (Bug #14)
+        // 实时刷新客户端可直接读取的随身/穿戴背包 NBT 内容，确保库存计数始终最新（Bug #14）
         if (player != null) {
             refreshVirtualCarriedBackpacks(player);
         }
-        Map<ItemKey, Integer> total = new LinkedHashMap<>();
-        if (inv != null && inv.mainInventory != null) {
-            for (int i = 0; i < inv.mainInventory.length; i++) {
-                ItemStack st = inv.mainInventory[i];
-                if (st != null && st.stackSize > 0) {
-                    addStackAndContainedFluid(total, st, st.stackSize);
-                }
-            }
-        }
+        Map<ItemKey, Integer> total = new LinkedHashMap<>(inventoryCounts);
         StorageAccessConfig sac = StorageAccessConfig.get();
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> storageEntry : storageContents.entrySet()) {
             if (!sac.isStorageReadable(storageEntry.getKey(), feet)) continue;
@@ -2198,12 +2187,12 @@ public final class StationRegistry {
                 total.merge(e.getKey(), e.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
             }
         }
-        // Include live client-synced molten fluids inside discovered Tinkers' Construct Smelteries
-        if (effWorld != null && com.gtnhrts.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
+        // 将已发现的匠魂冶炼炉内部同步到客户端的熔融金属流体一并计入可用库存
+        if (effWorld != null && com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
             for (WorldStation st : stations.values()) {
                 if (st.type != StationType.TIC_SMELTERY) continue;
                 TileEntity te = effWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
-                for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
+                for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
                     if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                         ItemKey fk = ItemKeyAdapter.fromSmelteryFluid(fs);
                         if (fk != null) {
@@ -2218,32 +2207,33 @@ public final class StationRegistry {
         cachedAvailableStockReadOnly = Collections.unmodifiableMap(total);
         cachedAvailableStockAtMs = now;
         cachedStockStorageRev = storageRevision;
-        cachedStockInvFingerprint = invFp;
         cachedStockAccessRev = accessRev;
         cachedStockFeetCellX = cellX;
         cachedStockFeetCellZ = cellZ;
     }
 
-    private static int computeInventoryFingerprint(InventoryPlayer inventory) {
-        if (inventory == null || inventory.mainInventory == null) {
-            return 0;
-        }
-        int h = 1;
-        ItemStack[] inv = inventory.mainInventory;
-        for (int i = 0; i < inv.length; i++) {
-            ItemStack st = inv[i];
-            if (st == null || st.getItem() == null || st.stackSize <= 0) {
-                h = 31 * h;
-            } else {
-                int itemHash = System.identityHashCode(st.getItem());
-                int tagHash = st.hasTagCompound() ? st.getTagCompound().hashCode() : 0;
-                h = 31 * h + (itemHash ^ (st.getItemDamage() * 17) ^ (st.stackSize * 131) ^ tagHash);
+    private boolean updateInventorySnapshot(InventoryPlayer inventory) {
+        ItemStack[] slots = inventory == null ? null : inventory.mainInventory;
+        int size = slots == null ? 0 : slots.length;
+        boolean changed = inventorySlotsSnapshot.length != size;
+        if (changed) inventorySlotsSnapshot = new ItemStack[size];
+        for (int i = 0; i < size; i++) {
+            if (!ItemStack.areItemStacksEqual(inventorySlotsSnapshot[i], slots[i])) {
+                inventorySlotsSnapshot[i] = ItemStack.copyItemStack(slots[i]);
+                changed = true;
             }
         }
-        return h;
+        if (!changed) return false;
+        Map<ItemKey, Integer> counts = new LinkedHashMap<>();
+        for (ItemStack stack : inventorySlotsSnapshot) {
+            if (stack != null) addStackAndContainedFluid(counts, stack, stack.stackSize);
+        }
+        if (counts.equals(inventoryCounts)) return false;
+        inventoryCounts = counts;
+        return true;
     }
 
-    /** Scans and updates virtual stations & live NBT contents for all backpacks carried or worn by {@code player} (Bug #14). */
+    /** 扫描并更新 {@code player} 随身携带或穿戴的所有背包的虚拟站点及实时 NBT 库存内容（Bug #14）。 */
     public synchronized void refreshVirtualCarriedBackpacks(EntityPlayerSP player) {
         if (player == null) return;
         java.util.Set<BlockPos3> activeVirtual = new java.util.HashSet<>();
@@ -2261,7 +2251,7 @@ public final class StationRegistry {
                 storageRevision++;
             }
         }
-        // Remove stale virtual backpack slots that were moved/dropped
+        // 移除已被移走或丢弃的过期虚拟背包槽位条目
         java.util.Iterator<BlockPos3> it = stations.keySet().iterator();
         while (it.hasNext()) {
             BlockPos3 p = it.next();
@@ -2288,8 +2278,8 @@ public final class StationRegistry {
 
     private static void addStackAndContainedFluid(Map<ItemKey, Integer> counts, ItemStack stack, int totalCount) {
         if (stack == null || totalCount <= 0) return;
-        // Bug #10: Never count broken or near-breaking tools as usable stock so ProductionPlanner and
-        // StorageFetchAction automatically fetch a spare or craft a brand-new replacement tool!
+        // Bug #10：绝不将已损坏或濒临损坏的工具计入可用库存，促使 ProductionPlanner 与
+        // StorageFetchAction 自动从箱子取用备用工具或直接合成一把崭新的替代工具！
         if (com.gtnhrts.baritone.world.ToolSet1710.isBrokenOrNearBreaking(stack)) {
             return;
         }
@@ -2308,12 +2298,11 @@ public final class StationRegistry {
     }
 
     /**
-     * Pure-Java headless-safe storage container selector (zero Minecraft dependencies).
-     * Strictly honors player live coordinates (never skipping a near chest to run across the base),
-     * treats carried AE2 Wireless Terminal AND carried/worn Backpacks ({@code y = -1100}) as 0-walk Tier 0,
-     * breaks local-rack ties ({@value #LOCAL_CLUSTER_TOLERANCE} blocks) by multi-item batching, and widens
-     * up to {@value #MULTI_MANDATORY_CLUSTER_TOLERANCE} blocks when a nearby chest satisfies strictly more
-     * mandatory items so 1 container open beats 2 container opens!
+     * 纯 Java、无头安全的存储容器择优选择器（零 Minecraft 类依赖）。
+     * 严格尊重玩家实时坐标（绝不舍近求远穿过整个基地去开远箱子），
+     * 将随身 AE2 无线终端与随身/穿戴背包（{@code y = -1100}）视为零走位的 Tier 0 最高优存储，
+     * 在局部箱阵容差范围（{@value #LOCAL_CLUSTER_TOLERANCE} 格）内按单次开箱可凑齐的多物品种数择优，
+     * 并在附近箱子能严格满足更多必需物品时将容差放宽至 {@value #MULTI_MANDATORY_CLUSTER_TOLERANCE} 格，实现“开 1 个箱子胜过开 2 个箱子”！
      */
     public static final class StorageSelector {
         public static final double LOCAL_CLUSTER_TOLERANCE = 3.0D;
@@ -2351,7 +2340,7 @@ public final class StationRegistry {
         public static BlockPos3 selectBestFetch(List<FetchCandidate> candidates, BlockPos3 playerFeet) {
             if (candidates == null || candidates.isEmpty()) return null;
 
-            // Tier 0: Zero-walk carried virtual storages (AE2 Wireless Terminal + carried/worn Backpacks at y=-1100)
+            // Tier 0：零走位随身虚拟存储（AE2 无线终端 + 位于 y=-1100 的随身/穿戴背包）
             FetchCandidate bestZeroWalk = null;
             for (FetchCandidate c : candidates) {
                 if (c == null || c.pos == null || !WorldStation.isZeroWalkVirtualStorage(c.pos)) continue;
@@ -2408,8 +2397,8 @@ public final class StationRegistry {
                 }
             }
 
-            // Smart wider storage-room tolerance (<= minDist + 8.0m): if a slightly further chest in the same
-            // storage room satisfies STRICTLY MORE mandatory items than the tight-cluster winner, 1 chest open beats 2!
+            // 智能同仓房宽容度（<= minDist + 8.0m）：若同一储物间内稍远几步的箱子能够比最近箱子
+            // 严格满足更多种类的必需材料，则优先走几步一次拿齐（开 1 次箱子远快于开 2 次箱子）！
             int tightMandatory = best != null ? best.mandatoryMatches : 0;
             for (FetchCandidate c : candidates) {
                 if (c == null || c.pos == null) continue;
@@ -2453,7 +2442,7 @@ public final class StationRegistry {
                 if (c == null || c.pos == null || c.freeSlots <= 0) continue;
                 if (WorldStation.isVirtualBackpackPos(c.pos)) continue;
                 if (WorldStation.AE2_WIRELESS_POS.equals(c.pos)) {
-                    return c.pos; // Zero walking distance!
+                    return c.pos; // 零步行寻路距离！
                 }
                 if (c.freeSlots >= minAmple) {
                     ample.add(c);
@@ -2477,12 +2466,12 @@ public final class StationRegistry {
                 if (d > clusterCutoff + 1.0E-6D) continue;
                 boolean better;
                 if (!ample.isEmpty()) {
-                    // All chests in pool already have ample free space -> strictly pick nearest!
+                    // 候选池中的所有箱子均有充裕空位 -> 严格就近选择最近的一个！
                     better = (best == null)
                             || (d < bestDist - 1.0E-6D)
                             || (Math.abs(d - bestDist) <= 1.0E-6D && c.freeSlots > best.freeSlots);
                 } else {
-                    // Only tight chests left -> within 2 blocks prefer more free slots, otherwise nearest
+                    // 仅剩空间紧张的箱子 -> 在 2 格范围内优先选空槽位更多的箱子，否则仍选最近的
                     better = (best == null)
                             || (c.freeSlots > best.freeSlots)
                             || (c.freeSlots == best.freeSlots && d < bestDist - 1.0E-6D);
@@ -2516,9 +2505,8 @@ public final class StationRegistry {
     }
 
     /**
-     * Picks the nearest readable storage container holding {@code wanted} relative to {@code origin}
-     * (live player feet when {@code origin == null}), breaking local rack ties (&lt;= 3 blocks) by
-     * full-count availability and quantity.
+     * 相对于 {@code origin}（{@code origin == null} 时取玩家实时脚部坐标）挑选存有 {@code wanted} 的最近可读存储容器；
+     * 在局部箱架距离容差（&lt;= 3 格）内优先选择能一次性拿够数量或存量更多的箱子。
      */
     public BlockPos3 findBestStorageFor(ItemKey wanted, int neededCount, BlockPos3 origin) {
         if (wanted == null) return null;
@@ -2536,8 +2524,8 @@ public final class StationRegistry {
     }
 
     /**
-     * Picks the nearest readable storage container for a multi-item batch fetch relative to {@code origin},
-     * breaking local rack ties in favor of containers holding more required/upcoming items in one open.
+     * 相对于 {@code origin} 为多物品批量取物挑选最近的可读存储容器；
+     * 在局部箱架距离容差内优先选择开一次箱就能同时拿到更多当前/后续所需物品的容器。
      */
     public BlockPos3 findBestStorageForBatch(Map<ItemKey, Integer> mandatoryDeficits,
                                              java.util.Set<ItemKey> upcomingKeys,
@@ -2603,7 +2591,7 @@ public final class StationRegistry {
         return sum;
     }
 
-    /** Returns how many items matching {@code wanted} are currently cached inside storage container {@code pos}. */
+    /** 返回存储容器 {@code pos} 当前缓存中匹配 {@code wanted} 的物品总数量。 */
     public int getStoredCountIn(BlockPos3 pos, ItemKey wanted) {
         if (pos == null || wanted == null) return 0;
         if (!StorageAccessConfig.get().isStorageReadable(pos, currentPlayerFeet())) return 0;
@@ -2619,7 +2607,7 @@ public final class StationRegistry {
     }
 
     /**
-     * Returns cached count in {@code pos} OR its adjacent paired Double Chest half (when {@code pos} was deduplicated to {@code {}}).
+     * 返回 {@code pos} 或其配对的相邻大箱子另一半（当 {@code pos} 被去重为空表 {@code {}} 时）中的缓存物品数量。
      */
     public int getEffectiveStoredCountInOrPairedChest(World world, BlockPos3 pos, ItemKey wanted) {
         int direct = getStoredCountIn(pos, wanted);

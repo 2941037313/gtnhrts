@@ -35,7 +35,7 @@ public final class RtsLinkedStorageBlockEventHandler {
     }
 
     // ======================================================================
-    //  Public API
+    //  公开 API
     // ======================================================================
 
     /**
@@ -91,7 +91,7 @@ public final class RtsLinkedStorageBlockEventHandler {
     }
 
     // ======================================================================
-    //  Private helpers
+    //  私有辅助方法
     // ======================================================================
 
     private static boolean markOrRemoveBrokenLinkedStorageRef(RtsStorageSession session, WorldServer level,

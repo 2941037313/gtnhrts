@@ -30,8 +30,8 @@ final class BuilderScreenPointerGestureOwner {
     }
 
     /**
-         * Handles mouse release with RTS GUI scale remapping. Routes release events to
-         * open dialogs, dragging state, floating windows, and camera input handlers.
+         * 处理带 RTS GUI 缩放重映射的鼠标松开事件。依次将松开事件路由至
+         * 已打开弹窗、拖拽状态、浮动窗口层与镜头输入处理器。
          */
         public boolean mouseReleased(double mouseX, double mouseY, int button) {
             try (RtsGuiScaleCoordinator.InputFrame frame =
@@ -93,9 +93,8 @@ final class BuilderScreenPointerGestureOwner {
         }
 
     /**
-         * Handles mouse drag with RTS GUI scale remapping. Routes drag events to
-         * open dialogs, sensitivity slider dragging, floating windows, camera drag handlers,
-         * and search box focus logic.
+         * 处理带 RTS GUI 缩放重映射的鼠标拖拽事件。依次将拖拽事件路由至
+         * 已打开弹窗、灵敏度滑块拖拽、浮动窗口层、镜头拖拽处理器及搜索框焦点逻辑。
          */
         public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
             try (RtsGuiScaleCoordinator.InputFrame frame =
@@ -123,7 +122,7 @@ final class BuilderScreenPointerGestureOwner {
                 return true;
             }
 
-            // Block all mouse drag operations while area mine selection is active
+            // 区域挖掘选区激活期间，屏蔽所有鼠标拖拽操作
             if (!BlueprintPanel.isCaptureModeActive()
                     && screen.controller.getAreaMinePhase() != MiningOperationService.AREA_MINE_PHASE_NONE) {
                 return true;
@@ -144,7 +143,7 @@ final class BuilderScreenPointerGestureOwner {
             return screen.forwardUnhandledMouseDragged(mouseX, mouseY, button, dragX, dragY);
         }
 
-    /** Handles mouse movement with RTS GUI scale remapping. Updates keyboard-pan drag state. */
+    /** 处理带 RTS GUI 缩放重映射的鼠标移动事件，更新键盘平移拖拽状态。 */
         public void mouseMoved(double mouseX, double mouseY) {
             try (RtsGuiScaleCoordinator.InputFrame frame =
                          screen.guiScaleCoordinator.beginInput()) {
@@ -187,7 +186,7 @@ final class BuilderScreenPointerGestureOwner {
                     ? target.getDesiredFacing()
                     : com.gtnhrts.projection.ProjectionManager.get().getPlacementFacing();
             com.gtnhrts.baritone.api.BlockPos3 targetPos = target != null ? target.pos : null;
-            // Clamp wheel center cleanly inside the center RTS viewport so it NEVER overlaps NEI Bookmarks or Item Grid!
+            // 将轮盘中心严格夹紧在中央 RTS 视口内，确保绝不与两侧 NEI 书签栏或物品网格重叠！
             double safeX = Math.max(screen.centerLeftX() + 72, Math.min(screen.centerRightX() - 72, mouseX));
             double safeY = Math.max(TOP_H + 64, Math.min(screen.height - 118, mouseY));
             if (!screen.placementStateWheel.openProjectionFacing(

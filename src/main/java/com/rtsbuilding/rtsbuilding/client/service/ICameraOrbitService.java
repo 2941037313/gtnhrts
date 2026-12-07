@@ -4,48 +4,44 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.entity.Entity;
 
 /**
- * Interface for camera orbit, pan, dolly, rotation sensitivity, smoothing,
- * and the local render-mirror camera entity on the client side.
+ * 客户端镜头环绕、平移、推拉缩放、旋转灵敏度、平滑插值及本地渲染镜像镜头实体的服务接口。
  *
- * <p>Provides full camera lifecycle management for the RTS mode, including
- * view capture/restore, local prediction, input accumulation, and server sync.
+ * <p>提供 RTS 模式的完整镜头生命周期管理，包括视角捕获与恢复、本地预测、输入累积及服务端同步。
  */
 public interface ICameraOrbitService {
 
-    // ======================== Lifecycle — enable / disable ========================
+    // ======================== 生命周期 —— 启用 / 停用 ========================
 
     /**
-     * Captures the player's current camera entity and view settings before RTS mode
-     * takes over, so they can be restored on disable.
+     * 在 RTS 模式接管前捕获玩家当前的镜头实体与视角设置，以便退出时恢复。
      */
     void capturePreviousView(Minecraft minecraft);
 
     /**
-     * Applies the server-sent camera pose (anchor, height offset, yaw, pitch)
-     * and resets all input accumulation.
+     * 应用服务端下发的镜头姿态（锚点、高度偏移、偏航角、俯仰角）并重置所有输入累积量。
      */
     void applyEnabledPose(double anchorX, double anchorY, double anchorZ,
                           double heightOffset, float yawDeg, float pitchDeg);
 
-    /** Clears all camera state (normal disable). */
+    /** 清除全部镜头状态（正常停用）。 */
     void clearState();
 
-    /** Clears camera state on death (partial cleanup). */
+    /** 在玩家死亡时清除镜头状态（部分清理）。 */
     void clearStateOnDeath();
 
-    /** Restores the player's previous camera entity and view settings. */
+    /** 恢复玩家之前的镜头实体与视角设置。 */
     void restorePreviousView(Minecraft minecraft, Entity fallbackEntity);
 
-    /** Sets the RTS camera view (FPP, no bobbing, no FOV effect). */
+    /** 设置 RTS 镜头视角（第一人称、关闭视角摇晃、关闭动态 FOV 效果）。 */
     void applyRtsView(Minecraft minecraft);
 
-    /** Clears the stored restore cursor position. */
+    /** 清除已保存的待恢复光标位置。 */
     void clearRestoreCursor();
 
-    /** Resets all input accumulation (pan, scroll, rotate, EMA, timestamps). */
+    /** 重置所有输入累积量（平移、滚轮、旋转、指数平滑状态及时间戳）。 */
     void resetInputAccumulation();
 
-    // ======================== Server entity ID ========================
+    // ======================== 服务端实体 ID ========================
 
     void setServerCameraEntityId(int id);
 
@@ -53,13 +49,13 @@ public interface ICameraOrbitService {
 
     void resetServerCameraEntityId();
 
-    // ======================== Local state ========================
+    // ======================== 本地状态 ========================
 
     boolean isLocalStateReady();
 
     void setLocalStateReady(boolean ready);
 
-    // ======================== Rotate capture ========================
+    // ======================== 旋转捕获 ========================
 
     void beginRotateCapture(double cursorX, double cursorY);
 
@@ -67,7 +63,7 @@ public interface ICameraOrbitService {
 
     boolean isRotateCaptured();
 
-    // ======================== Sensitivity ========================
+    // ======================== 灵敏度 ========================
 
     float getRotateSensitivity();
 
@@ -85,7 +81,7 @@ public interface ICameraOrbitService {
 
     void cycleInputSensitivity();
 
-    // ======================== Smooth camera ========================
+    // ======================== 平滑镜头 ========================
 
     boolean isSmoothCamera();
 
@@ -93,7 +89,7 @@ public interface ICameraOrbitService {
 
     void toggleSmoothCamera();
 
-    // ======================== Invert pan drag ========================
+    // ======================== 反转平移拖拽 ========================
 
     boolean isInvertPanDragX();
 
@@ -107,7 +103,7 @@ public interface ICameraOrbitService {
 
     void toggleInvertPanDragY();
 
-    // ======================== Local pose getters ========================
+    // ======================== 本地姿态读取方法 ========================
 
     double getLocalX();
 
@@ -123,7 +119,7 @@ public interface ICameraOrbitService {
 
     net.minecraft.entity.Entity getLocalMirrorCamera();
 
-    // ======================== Input queueing ========================
+    // ======================== 输入入队 ========================
 
     void queuePanDrag(double dragX, double dragY);
 
@@ -133,25 +129,25 @@ public interface ICameraOrbitService {
 
     void queueRotateQuarter(int direction);
 
-    // ======================== Tick ========================
+    // ======================== 每 tick 更新 ========================
 
     /**
-     * Processes accumulated camera input for this tick and sends camera-move packets.
+     * 处理当前 tick 累积的镜头输入并发送镜头移动数据包。
      */
     void tick(Minecraft minecraft, double anchorX, double anchorY, double anchorZ, double maxRadius);
 
-    // ======================== Mirror camera & visual frame ========================
+    // ======================== 镜像镜头与视觉帧 ========================
 
     /**
-     * Ensures the local mirror camera exists and syncs the visual camera frame.
+     * 确保本地镜像镜头实体存在并同步视觉镜头帧。
      */
     void syncVisualCameraFrame(Minecraft minecraft, double anchorX, double anchorY, double anchorZ,
                                double maxRadius, boolean rtsEnabled);
 
-    // ======================== Bounds ========================
+    // ======================== 边界限制 ========================
 
     /**
-     * Updates the bounding anchor used for camera position clamping.
+     * 更新用于限制镜头位置范围的边界锚点。
      */
     void setBounds(double anchorX, double anchorY, double anchorZ, double maxRadius);
 }

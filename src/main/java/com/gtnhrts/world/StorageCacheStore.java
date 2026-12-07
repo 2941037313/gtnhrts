@@ -20,11 +20,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Persistent per-world / per-server pure-client disk cache for read storage containers &amp; AE2 terminals.
+ * 按存档/服务器隔离的已读存储容器与 AE2 终端纯客户端本地磁盘持久化缓存。
  *
- * <p>Stored under {@code config/gtnhrts/storage_cache/<worldKey>_d<dim>.dat}. Every chest, drawer, barrel,
- * or AE2 terminal read by the player or by automation is persisted atomically so starting new tasks or
- * relogging never forces re-opening already-read containers.</p>
+ * <p>保存在 {@code config/gtnhrts/storage_cache/<worldKey>_d<dim>.dat}。无论是玩家手动打开还是自动化读取过的
+ * 每个箱子、抽屉、木桶或 AE2 终端都会以原子方式落盘保存，确保新建任务或重新进服时无需把已读容器重新开一遍。</p>
  */
 public final class StorageCacheStore {
     private StorageCacheStore() {}
@@ -55,9 +54,8 @@ public final class StorageCacheStore {
     }
 
     /**
-     * Sanitizes a save folder or server address into a safe filename stem while appending a deterministic
-     * 8-hex-digit FNV-1a hash whenever non-ASCII characters (e.g. Chinese save names {@code "测试开始"} vs
-     * {@code "新的世界"}) were replaced by underscores, preventing cross-world cache collisions.
+     * 将存档目录名或服务器地址清洗为安全的文件名主干；每当存在非 ASCII 字符（例如中文存档名 {@code "测试开始"}
+     * 与 {@code "新的世界"}）被替换为下划线时，额外追加确定性的 8 位十六进制 FNV-1a 哈希后缀，防止跨存档缓存撞车。
      */
     public static String sanitizeWorldKeyComponent(String raw) {
         if (raw == null || raw.isEmpty()) return "default";
@@ -116,14 +114,14 @@ public final class StorageCacheStore {
         saveToFile(file, contents, freeSlots, lastUpdatedMs);
     }
 
-    /** Atomic NBT serialization to a specific file (package-visible / testable outside Minecraft). */
+    /** 向指定文件执行原子化 NBT 序列化写入（包级可见，支持在 Minecraft 之外进行单元测试）。 */
     public static void saveToFile(File file,
                                   Map<BlockPos3, Map<ItemKey, Integer>> contents,
                                   Map<BlockPos3, Integer> freeSlots) {
         saveToFile(file, contents, freeSlots, null);
     }
 
-    /** Atomic NBT serialization to a specific file with per-container timestamps and OreDict tags. */
+    /** 向指定文件执行带逐容器时间戳与 OreDict 标签的原子化 NBT 序列化写入。 */
     public static void saveToFile(File file,
                                   Map<BlockPos3, Map<ItemKey, Integer>> contents,
                                   Map<BlockPos3, Integer> freeSlots,
@@ -216,14 +214,14 @@ public final class StorageCacheStore {
         return loaded;
     }
 
-    /** Deserializes cached storage containers from a specific file (testable outside Minecraft). */
+    /** 从指定文件反序列化已缓存的存储容器内容（支持在 Minecraft 之外进行单元测试）。 */
     public static int loadFromFile(File file,
                                    Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
                                    Map<BlockPos3, Integer> freeSlotsOut) {
         return loadFromFile(file, contentsOut, freeSlotsOut, null);
     }
 
-    /** Deserializes cached storage containers, hydrating OreDictionary tags in-world and populating timestamps. */
+    /** 反序列化已缓存的存储容器内容，在游戏世界中自动回填实时 OreDict 标签并恢复时间戳。 */
     public static int loadFromFile(File file,
                                    Map<BlockPos3, Map<ItemKey, Integer>> contentsOut,
                                    Map<BlockPos3, Integer> freeSlotsOut,
@@ -283,8 +281,8 @@ public final class StorageCacheStore {
     }
 
     /**
-     * Safely hydrates {@code oreTags} (and localized display name if blank) when running inside a live
-     * Minecraft client, while falling back cleanly to {@code persistedOreTags} in headless JUnit tests.
+     * 在实时 Minecraft 客户端环境中安全补全 {@code oreTags}（以及为空时的本地化显示名），
+     * 而在无头 JUnit 单元测试中则干净回退到已持久化的 {@code persistedOreTags}。
      */
     public static ItemKey hydrateItemKeyWithFallback(String id, int meta, String disp,
                                                      java.util.Set<String> persistedOreTags) {
@@ -315,7 +313,7 @@ public final class StorageCacheStore {
                     }
                 }
             } catch (Throwable ignored) {
-                // Headless test environment without initialized FML GameData / OreDictionary
+                // 未初始化 FML GameData / OreDictionary 的无头单元测试环境
             }
         }
         return new ItemKey(id, meta, resolvedDisp,

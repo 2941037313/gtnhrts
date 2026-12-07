@@ -6,13 +6,10 @@ import com.rtsbuilding.rtsbuilding.platform.math.BlockPos;
 import java.util.Objects;
 
 /**
- * Client display row for one linked storage block.
+ * 单个已链接存储方块的客户端显示行数据。
  *
- * <p>The row is decoded from the server storage-page payload and is used by
- * the detail window only. It deliberately carries enough data to
- * render icon/name/position/mode, but it does not decide whether a block is
- * still valid storage or whether unlink is allowed; those rules stay on the
- * server.
+ * <p>该行数据解码自服务端存储页网络载荷，仅供详情窗口渲染图标、名称、坐标与模式。
+ * 它刻意不判定目标方块是否仍为有效存储或是否允许解除链接——这些规则均保留在服务端。
  */
 public final class LinkedStorageEntry {
     private final BlockPos pos;

@@ -23,7 +23,7 @@ final class BuilderScreenKeyboardSessionOwner {
         this.screen = screen;
     }
 
-    /** Handles key release for funnel hotkey and camera vertical movement states. */
+    /** 处理漏斗热键与镜头垂直升降按键的松开事件。 */
         public boolean keyReleased(int keyCode, int scanCode, int modifiers) {
             if (screen.placementStateWheel.isOpen()) {
                 return true;
@@ -57,8 +57,8 @@ final class BuilderScreenKeyboardSessionOwner {
             boolean wasFlying = screen.getMinecraft().thePlayer.capabilities.isFlying;
             screen.getMinecraft().thePlayer.capabilities.isFlying = !wasFlying;
 
-            // When enabling flight while on ground, apply a jump impulse to lift off.
-            // Vanilla MC won't actually start flying if the player stays on ground.
+            // 在地面上开启飞行时，额外施加一次跳跃冲量使其离地起飞。
+            // 若玩家始终贴地，原版 MC 不会真正进入飞行状态。
             if (!wasFlying && screen.getMinecraft().thePlayer.onGround) {
                 screen.getMinecraft().thePlayer.jump();
             }
@@ -98,7 +98,7 @@ final class BuilderScreenKeyboardSessionOwner {
             return true;
         }
 
-    /** Handles character-typed input, routing to quantity dialog, blueprint name dialog, search boxes, and ultimine limit input. */
+    /** 处理字符输入事件，依次路由至数量输入弹窗、蓝图命名弹窗、搜索框及连锁上限输入框。 */
         public boolean charTyped(char codePoint, int modifiers) {
             if (screen.floatingWindowLayer.charTyped(codePoint, modifiers)) {
                 return true;

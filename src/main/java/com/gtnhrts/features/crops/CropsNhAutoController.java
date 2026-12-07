@@ -1,4 +1,4 @@
-package com.gtnhrts.crops;
+package com.gtnhrts.features.crops;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.BaritoneEngine;
@@ -34,28 +34,28 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Live GTNH 2.9.0 CropsNH Auto-Farm-Building, Multi-Step Auto-Mutation, Auto-Crossbreeding &amp; Stat-Leveling Controller.
+ * GTNH 2.9.0 实时 CropsNH 自动建田、多步自动杂交突变、自动育种与三维属性升级总控制器。
  *
- * <p>100% pure-client: reads live {@code ICropStickTile}, {@code CropRegistry}, and {@code MutationRegistry}
- * (both 2/3/4-parent deterministic mutations AND {@code IMutationPool}s) via {@link CropsNhRegistryBridge}.
- * Handles the entire lifecycle automatically inside the player's designated {@link CropsFarmZone}:
+ * <p>100% 纯客户端实现：通过 {@link CropsNhRegistryBridge} 实时读取客户端 {@code ICropStickTile}、
+ * {@code CropRegistry} 与 {@code MutationRegistry}（同时涵盖 2/3/4 亲本确定性突变与 {@code IMutationPool} 突变池）。
+ * 在玩家指定的 {@link CropsFarmZone} 内全自动托管完整生命周期：
  * <ol>
- *   <li>Computes the shortest multi-step mutation chain from owned/obtainable seeds to {@code targetCrop};</li>
- *   <li>Builds the farm inside the designated zone (auto-fetching/crafting materials &amp; Step-0 parents,
- *       auto-placing required under-soil blocks, anti-trample hoeing, graph-colored parent planting);</li>
- *   <li>Monitors breeding, eradicates weeds safely, gates double cross-sticks on breedable parents,
- *       harvests target mutations &amp; walks over to collect dropped Seed Bags;</li>
- *   <li>Automatically advances multi-step mutation stages (fetching next-stage seeds from base storage,
- *       clearing old parents, replanting next-stage graph-colored parents) until {@code targetCrop} is obtained;</li>
- *   <li>Optionally transitions automatically into safe stat-leveling (up to Gr21/Ga31/Re0) replacing weakest parents
- *       with harvested higher-stat Seed Bags.</li>
+ *   <li>计算从现有/可获取种子到目标作物 {@code targetCrop} 的最短多步突变链；</li>
+ *   <li>在指定区域内自动建造农田（自动提取/合成建材与第 0 阶段亲本、自动铺设所需底块、
+ *       由内向外防踩踏锄地、按图着色规则播种亲本）；</li>
+ *   <li>实时监控育种状态、安全除草、仅在相邻亲本可繁育时插上双层杂交架、
+ *       无损收获目标突变作物并上前拾取掉落的种子袋；</li>
+ *   <li>自动推进多步突变阶段（从基地仓储提取下一阶段亲本种子、清理旧亲本、
+ *       换种下一阶段图着色亲本），直至成功获得 {@code targetCrop}；</li>
+ *   <li>可选无缝衔接到安全三维属性升级阶段（最高至 Gr21/Ga31/Re0），用收获的高属性种子袋
+ *       持续替换场上的最弱亲本。</li>
  * </ol>
  * </p>
  */
 public final class CropsNhAutoController {
     private static final CropsNhAutoController INSTANCE = new CropsNhAutoController();
 
-    /** UI-friendly preview summary of a planned multi-step mutation route + two-layer cross-slot sniping plan. */
+    /** 供 UI 展示的多步突变路线 + 双层杂交位环境狙击方案预览摘要。 */
     public static final class MutationPlanSummary {
         public final String targetCrop;
         public final boolean reachable;
@@ -174,7 +174,7 @@ public final class CropsNhAutoController {
         return statusText;
     }
 
-    /** Immutable client-thread snapshot of world plots + owned crops + available stock for off-thread preview planning. */
+    /** 供后台线程规划预览使用的世界地块 + 已拥有作物 + 可用库存的客户端线程不可变快照。 */
     public static final class PreviewInputs {
         public final String canonicalTarget;
         public final boolean available;
@@ -193,8 +193,8 @@ public final class CropsNhAutoController {
     }
 
     /**
-     * Captures the live client-world plot &amp; inventory snapshot strictly on the Minecraft client thread (&lt;0.2ms)
-     * so the heavy BFS/soil-snipe planning in {@link #computePreviewFromSnapshot(PreviewInputs)} can safely run off-thread.
+     * 严格在 Minecraft 客户端线程上快速采集实时地块与库存快照（耗时 &lt;0.2ms），
+     * 以便 {@link #computePreviewFromSnapshot(PreviewInputs)} 中的重度 BFS 与底块狙击计算可安全放到后台线程执行。
      */
     public PreviewInputs capturePreviewInputsOnClientThread(String targetCrop, CropsFarmZone optionalZone) {
         Minecraft mc = Minecraft.getMinecraft();
@@ -214,8 +214,8 @@ public final class CropsNhAutoController {
     }
 
     /**
-     * Pure read-only mutation-chain + dual-layer cross-slot snipe planner operating solely on immutable
-     * {@link PreviewInputs} and cached read-only {@link CropsNhRegistryBridge} registries (zero MC World/GL access).
+     * 纯只读的突变链 + 双层杂交位环境狙击规划器，仅操作不可变的 {@link PreviewInputs}
+     * 与已缓存的只读 {@link CropsNhRegistryBridge} 注册表数据（零 MC World / OpenGL 访问）。
      */
     public MutationPlanSummary computePreviewFromSnapshot(PreviewInputs inputs) {
         if (inputs == null || !inputs.available) {
@@ -234,7 +234,7 @@ public final class CropsNhAutoController {
         List<CropsNhPlanner.CropMutationEdge> dets = CropsNhRegistryBridge.loadDeterministicMutations();
         List<CropsNhPlanner.MutationPoolDef> pools = CropsNhRegistryBridge.loadMutationPools();
         Map<ItemKey, Integer> availStock = inputs.availStock;
-        // Filter out owned crops whose required y-1 soil or y-2 sub-soil is missing from stock (e.g. Shimmerleaf without Quicksilver Block!)
+        // 过滤掉库存中缺少所需 y-1 土壤或 y-2 底块的已拥有作物（例如没有水银块时排除银光叶 Shimmerleaf！）
         Set<String> growableOwned = new LinkedHashSet<>();
         for (String c : owned) {
             if (CropsNhRegistryBridge.canGrowCropWithStock(c, availStock)) {
@@ -277,8 +277,8 @@ public final class CropsNhAutoController {
     }
 
     /**
-     * Pure-client preview of the multi-step mutation chain for {@code targetCrop} given currently owned
-     * seeds (planted in {@code optionalZone} + player inventory + base storage/AE2). Ideal for custom UI display!
+     * 基于当前已拥有种子（{@code optionalZone} 内已种作物 + 玩家背包 + 基地容器/AE2）
+     * 生成通往 {@code targetCrop} 的纯客户端多步突变链预览，非常适合自定义 UI 展示！
      */
     public MutationPlanSummary previewMutationPlan(String targetCrop, CropsFarmZone optionalZone) {
         return computePreviewFromSnapshot(capturePreviewInputsOnClientThread(targetCrop, optionalZone));
@@ -314,8 +314,8 @@ public final class CropsNhAutoController {
     }
 
     /**
-     * Public API: Auto-build farm inside player-designated {@code zone}, run full multi-step mutation chain
-     * to obtain {@code targetCrop}, and optionally transition seamlessly into stat-leveling!
+     * 公共 API：在玩家指定的 {@code zone} 内自动建田，执行完整多步突变链以培育出 {@code targetCrop}，
+     * 并可按需无缝衔接到三维属性升级模式！
      */
     public boolean startAutoMutationInZone(CropsFarmZone zone,
                                            String targetCrop,
@@ -327,7 +327,7 @@ public final class CropsNhAutoController {
         return startAutoFarmInZone(zone, CropsNhPlanner.Mode.AUTO_MUTATE, targetCrop, null, maxGr, maxGa, maxRe);
     }
 
-    /** Public API: Auto-build farm inside player-designated {@code zone} and run stat-leveling for {@code cropId}. */
+    /** 公共 API：在玩家指定的 {@code zone} 内自动建田，并对 {@code cropId} 执行三维属性提纯升级。 */
     public boolean startAutoStatLevelInZone(CropsFarmZone zone, String cropId, int maxGr, int maxGa, int maxRe) {
         this.alsoStatLevelAfter = false;
         return startAutoFarmInZone(zone, CropsNhPlanner.Mode.STAT_LEVEL, cropId,
@@ -335,11 +335,11 @@ public final class CropsNhAutoController {
     }
 
     /**
-     * Unified public API for player-designated CropsNH auto-farm building + breeding/mutation handoff ("杂交位置我自己定").
+     * 面向玩家指定区域（「杂交位置我自己定」）的 CropsNH 自动建田 + 育种/突变交接统一公共 API。
      *
-     * <p>When {@code targetMode == AUTO_MUTATE} and {@code parentSeedCropIds} is null/empty, automatically runs
-     * multi-step BFS across CropsNH's live deterministic mutations &amp; mutation pools, selects Step-0 parents,
-     * and auto-detects required under-soil blocks (e.g. Iron Block for Ferru) if {@code zone.underSoilBlock == null}.</p>
+     * <p>当 {@code targetMode == AUTO_MUTATE} 且 {@code parentSeedCropIds} 为空时，自动在 CropsNH
+     * 实时确定性突变与突变池上运行多步 BFS，选出第 0 阶段亲本，并在 {@code zone.underSoilBlock == null} 时
+     * 自动推导所需的底块（例如铁蕨自动匹配铁块）。</p>
      */
     public boolean startAutoFarmInZone(CropsFarmZone zone,
                                        CropsNhPlanner.Mode targetMode,
@@ -504,7 +504,7 @@ public final class CropsNhAutoController {
         if ((mode == CropsNhPlanner.Mode.IDLE && activeBuilder == null && activeRestockFetch == null && activeDeposit == null)
                 || mc == null || mc.thePlayer == null || mc.theWorld == null) return;
 
-        // Phase A: Full 20-TPS auto-farm construction inside player-designated CropsFarmZone
+        // 阶段 A：在玩家指定的 CropsFarmZone 内以满速 20 TPS 执行自动农田建造
         if (activeBuilder != null) {
             IExecutionStep.Status bst = activeBuilder.tick(mc);
             statusText = activeBuilder.getStatusText();
@@ -531,7 +531,7 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // Phase B0: Full 20-TPS automatic inventory offloading when backpack is full before harvesting/restocking
+        // 阶段 B0：收获或补货前若玩家背包已满，以 20 TPS 自动将杂物存入仓储
         if (activeDeposit != null) {
             statusText = RtsI18n.zhEn("杂交整理背包: ", "Breeding inventory offload: ") + activeDeposit.getStatusText();
             IExecutionStep.Status dst = activeDeposit.tick(mc);
@@ -545,7 +545,7 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // Phase B: Full 20-TPS automatic restocking (next-stage mutation parent seeds or spare Crop Sticks)
+        // 阶段 B：以 20 TPS 自动补货（提取下一阶段突变亲本种子或备用作物架）
         if (activeRestockFetch != null) {
             statusText = RtsI18n.zhEn("杂交补料: ", "Breeding restock: ") + activeRestockFetch.getStatusText();
             IExecutionStep.Status fst = activeRestockFetch.tick(mc);
@@ -559,7 +559,7 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // Phase C: Anti-trample dropped Seed Bag pickup after harvesting a mutation or parent!
+        // 阶段 C：收获突变作物或亲本后，按防踩踏路径上前拾取掉落的种子袋！
         if (pickupTicks > 0 && pickupOrigin != null) {
             pickupTicks--;
             AxisAlignedBB box = AxisAlignedBB.getBoundingBox(
@@ -586,7 +586,7 @@ public final class CropsNhAutoController {
                 double bestSeedDist = Double.MAX_VALUE;
                 double bestAnyDist = Double.MAX_VALUE;
                 EntityItem fallbackDrop = null;
-                // Prefer walking directly to the closest live CropsNH seed bag drop first!
+                // 优先直接走向距离最近的实时 CropsNH 种子袋掉落物实体！
                 for (EntityItem d : drops) {
                     double distSq = d.getDistanceSqToEntity(mc.thePlayer);
                     if (CropsNhRegistryBridge.identifySeedCropId(d.getEntityItem()) != null) {
@@ -657,7 +657,7 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // Check player's live inventory for owned seed crops & best stat score
+        // 扫描玩家实时背包中持有的作物种子种类及其最高三维属性评分
         Set<String> invCrops = collectPlayerInventoryCrops(mc);
         boolean targetInInventory = containsNormalized(invCrops, targetCropId);
         int bestHeldStatScore = findBestHeldStatScore(mc, targetCropId);
@@ -681,7 +681,7 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // Compute stockNow + plantableSeedsNow ONCE per 6-tick evaluation cycle!
+        // 每 6 tick 评估周期仅统一计算一次当前可用总库存 stockNow 与可种植种子集合 plantableSeedsNow！
         Map<ItemKey, Integer> stockNow = StationRegistry.get().collectAvailableStock(mc.thePlayer);
         Set<String> plantableSeedsNow = new LinkedHashSet<>(invCrops);
         plantableSeedsNow.addAll(CropsNhRegistryBridge.findObtainableCropIdsFromStock(stockNow));
@@ -694,10 +694,10 @@ public final class CropsNhAutoController {
                 : null;
         int lockedParity = (zoneLayout != null) ? zoneLayout.parentParity : -1;
         if (mode == CropsNhPlanner.Mode.AUTO_MUTATE) {
-            // Compute live multi-step mutation chain across BOTH deterministic mutations & mutation pools!
-            // CRITICAL: Only count crops in player inventory, base storage, and PARENT slots as "owned" —
-            // NEVER count an immature offspring still growing on a CROSS-SLOT as owned, so we protect it until
-            // mature, harvest its Seed Bag, and pick it up BEFORE advancing to the next mutation stage!
+            // 在确定性突变与突变池上实时计算多步突变链！
+            // 关键：仅将玩家背包、基地仓储以及【亲本位】上的作物计为「已拥有」——
+            // 严禁将【杂交位】上尚未成熟的幼苗计为已拥有，从而保护其顺利长熟、
+            // 收获其种子袋并成功捡起后，才允许推进到下一突变阶段！
             int parentParity = (lockedParity >= 0) ? lockedParity : CropsNhPlanner.detectParentParity(plots, null);
             Set<String> ownedForChain = new LinkedHashSet<>(plantableSeedsNow);
             for (CropsNhPlanner.CropPlotState p : plots) {
@@ -729,7 +729,7 @@ public final class CropsNhAutoController {
                         "当前阶段: " + activeEdgeNow + " (余" + chain.size() + "步)",
                         "Current stage: " + activeEdgeNow + " (" + chain.size() + " left)");
             } else {
-                // Target might already be growing on a cross-slot or planted on a parent slot awaiting harvest!
+                // 目标作物可能已经长在杂交位上或已种在亲本位上等待成熟收获！
                 boolean growingOnPlot = false;
                 for (CropsNhPlanner.CropPlotState p : plots) {
                     if (!p.isEmpty() && CropsNhPlanner.cropIdMatches(p.cropId, targetCropId)) {
@@ -764,10 +764,10 @@ public final class CropsNhAutoController {
             TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
             return;
         }
-        // High-tier (Tier >= 4) CropsNH auto-fertilization & sick-crop recovery:
-        // In CropsNH 2.0.140, Tier 6+ crops (e.g. Ferrofern, Malaxia) get calcGrowthRate()==0 and catch isSick=true
-        // on Tick 1 in plain biomes unless fertilizerStorage > 0! Pre-fertilizing empty cross-slots BEFORE placing
-        // double cross-sticks & clearing sick parents/offspring keeps envScore >= 85 and prevents disease spread!
+        // 高阶（Tier >= 4）CropsNH 自动施肥与病株救治机制：
+        // 在 CropsNH 2.0.140 中，6 阶及以上作物（如铁蕨 Ferrofern、玛玉灵花 Malaxia）在普通群系若 fertilizerStorage == 0，
+        // 会在第 1 tick 出现 calcGrowthRate()==0 并感染生病（isSick=true）！因此在插双层杂交架前预先给空杂交位施肥，
+        // 并及时清理生病亲本/子代，可维持环境分 envScore >= 85 并阻断病害传染！
         if (act.type == CropsNhPlanner.ActionType.WAIT_GROWTH
                 || act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS) {
             if (tryMaintainHighTierNutrientsOrCureSick(mc, plots, stepTarget, lockedParity, plantableSeedsNow, act)) {
@@ -781,8 +781,8 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // TWO-LAYER (y - 1 Soil AND y - 2 Sub-Soil) live verification before planting a parent OR placing cross-sticks!
-        // Automatically converts mismatched tiles when advancing mutation stages or transitioning into STAT_LEVEL!
+        // 在播种亲本或放置双层杂交架前，实时双重校验 y - 1 土壤层与 y - 2 底块层！
+        // 当推进突变阶段或切换至 STAT_LEVEL 属性升级时，自动改造土壤/底块不匹配的地块！
         if (activeZone != null && act.type == CropsNhPlanner.ActionType.PLANT_PARENT_SEED
                 && act.cropHint != null && !act.cropHint.isEmpty()) {
             net.minecraft.block.Block soilBlk = mc.theWorld.getBlock(act.targetPos.x, act.targetPos.y - 1, act.targetPos.z);
@@ -837,7 +837,7 @@ public final class CropsNhAutoController {
                 return;
             }
         }
-        // Check if we need to restock from base storage!
+        // 检查是否需要前往基地仓储补充物资！
         if (act.type == CropsNhPlanner.ActionType.PLANT_PARENT_SEED
                 && findBestSeedHotbarOrBackpackSlot(mc, act.cropHint, false) < 0) {
             if (tryStartSeedRestock(mc, act.cropHint)) {
@@ -859,7 +859,7 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // Check genuine line-of-sight reach FIRST; only cancel Baritone when aim != null (eliminating distSq <= 14.0 freeze!)
+        // 优先检查真实视线可达性；仅当 aim != null 时才取消 Baritone 移动（彻底消除 distSq <= 14.0 时的原地僵直！）
         InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, act.targetPos);
         if (aim == null) {
             pathToReachablePlotStand(mc, act.targetPos, feet);
@@ -876,8 +876,8 @@ public final class CropsNhAutoController {
                     actionCooldown = 6;
                     break;
                 }
-                // In CropsNH 2.0.140: holding a Spade clears weeds in 1 click keeping sticks;
-                // otherwise breaking the stick removes the weed and we place a fresh stick back.
+                // 在 CropsNH 2.0.140 中：手持园艺铲点击一次即可在不拆架的情况下除草；
+                // 若无铲子，则打掉带杂草的作物架并在原位重新插上一根新作物架。
                 int spadeSlot = findSpadeHotbarSlot(mc, true);
                 if (spadeSlot == -2) {
                     actionCooldown = 3;
@@ -909,15 +909,15 @@ public final class CropsNhAutoController {
                 }
                 boolean isTargetSeedHarvest = (act.type == CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION
                         || act.type == CropsNhPlanner.ActionType.HARVEST_UPGRADE_PARENT);
-                // Ensure backpack has >= 2 free slots before harvesting valuable Seed Bags!
+                // 在收获珍贵的种子袋前，确保背包至少留有 2 个空闲槽位！
                 if (isTargetSeedHarvest && countEmptyMainSlots(mc) < 2 && tryStartOverflowDeposit(mc)) {
                     break;
                 }
                 if (isTargetSeedHarvest) {
-                    // CRITICAL CropsNH 2.0.140 mechanic: RIGHT-CLICK with ItemSpadeNH (Reinforced/Stone Spade)
-                    // rolls addSeedDrop() WITHOUT destroying the precious newly mutated crop (resets growth to 0
-                    // so it regrows and keeps rolling Seed Bags until we pick one up!), whereas left-clicking
-                    // destroys the crop with ~96.8% chance of 0 seeds at Re=1!
+                    // CropsNH 2.0.140 关键机制：手持 ItemSpadeNH（强化园艺铲/石质园艺铲）【右键点击】作物
+                    // 会在【不摧毁珍贵新突变植株】的前提下触发 addSeedDrop() 种子掉落检定（仅将生长阶段重置为 0，
+                    // 使其继续重新长熟并反复产出种子袋直至成功拾取！）；而【左键敲碎】植株
+                    // 在 Re=1 时有高达约 96.8% 的概率颗粒无收（0 种子掉落）且直接毁掉独苗！
                     int spadeSlot = findSpadeHotbarSlot(mc, true);
                     if (spadeSlot == -2) {
                         actionCooldown = 3;
@@ -929,12 +929,12 @@ public final class CropsNhAutoController {
                         input.setLookTarget(aim.rotation, false);
                         input.rightClickBlockNow(mc, aim);
                     } else {
-                        // 4-Tier Safe Harvest Guard: if player has NO Spade at all, first try restocking one from storage!
+                        // 四级安全收获守卫：若玩家身上完全没有园艺铲，优先尝试去基地仓储补一把！
                         if (tryStartSpadeRestock(mc)) {
                             actionCooldown = 4;
                             break;
                         }
-                        // Never destroy a lone low-Re newly mutated target crop with bare-hand left-click (~96.8% loss at Re=1)!
+                        // 绝不允许空手左键敲碎唯一的低抗性（Re）新突变目标独苗（Re=1 时约 96.8% 概率直接绝种）！
                         int livingTargetCopies = 0;
                         int targetRe = 1;
                         for (CropsNhPlanner.CropPlotState p : plots) {
@@ -957,15 +957,15 @@ public final class CropsNhAutoController {
                         syncLookAndClickBlock(mc, input, aim, false);
                     }
                 } else {
-                    // CRITICAL CropsNH 2.0.140 mechanic: ItemSpadeNH has BlockCropSticks in BLOCKS_AFFECTED!
-                    // Left-clicking while holding a Spade or Axe instant-breaks the Crop Stick block itself!
-                    // Switch to a bare-hand / non-tool slot so left-click uproots ONLY the crop and keeps the stick!
+                    // CropsNH 2.0.140 关键机制：ItemSpadeNH 的 BLOCKS_AFFECTED 列表包含 BlockCropSticks！
+                    // 手持园艺铲或斧头时执行【左键点击】会瞬间连同作物架方块本体一起敲碎！
+                    // 因此必须先切到空手或非工具槽位再左键，使 onLeftClick 仅拔除杂交劣种而完好保留作物架！
                     selectSafeCropClearHotbarSlot(mc);
                     syncLookAndClickBlock(mc, input, aim, false);
                 }
                 recentTileActionMs.put(act.targetPos, nowMs);
                 GtnhRtsMod.LOG.info("[CropsNH] Executed {} @{} ({})", act.type, act.targetPos, act.detail);
-                // Always sweep nearby dropped Seed Bags after harvesting a target mutation or upgraded parent!
+                // 每次收获目标突变植株或高属性升级亲本后，务必横扫拾取附近掉落的种子袋！
                 if (isTargetSeedHarvest || act.type == CropsNhPlanner.ActionType.CLEAR_WRONG_PARENT) {
                     pickupOrigin = act.targetPos;
                     pickupTicks = 36;
@@ -975,8 +975,8 @@ public final class CropsNhAutoController {
                 break;
             }
             case PLACE_CROSS_STICKS: {
-                // CropsNH TileEntityCropSticks.setCrossCrop() only sets isDirty=true (flushed every ~20 ticks = 1s).
-                // Clicking again before the TE sync packet arrives toggles isCrossCrop back to FALSE and drops the stick!
+                // CropsNH 的 TileEntityCropSticks.setCrossCrop() 仅标记 isDirty=true（约每 20 tick = 1 秒才同步一次）。
+                // 若在服务端 TE 同步包到达前重复点击，会把 isCrossCrop 重新切回 FALSE 并把第二根作物架弹出来！
                 long nowMs = System.currentTimeMillis();
                 Long lastMs = recentCrossStickClickMs.get(act.targetPos);
                 if (lastMs != null && (nowMs - lastMs) < 2500L) {
@@ -1012,7 +1012,7 @@ public final class CropsNhAutoController {
         }
     }
 
-    /** Scans live CropsNH crop stick TileEntities strictly inside a player-designated {@link CropsFarmZone}. */
+    /** 严格在玩家指定的 {@link CropsFarmZone} 边界内扫描实时 CropsNH 作物架 TileEntity。 */
     public static List<CropsNhPlanner.CropPlotState> scanFarmPlotsInZone(World world, CropsFarmZone zone) {
         if (!isAvailable() || world == null || zone == null || !zone.isValid()) return Collections.emptyList();
         List<CropsNhPlanner.CropPlotState> out = new ArrayList<>();
@@ -1028,7 +1028,7 @@ public final class CropsNhAutoController {
         return out;
     }
 
-    /** Scans live CropsNH crop stick TileEntities within radius around {@code center} via loaded chunk TE maps. */
+    /** 通过已加载区块的 TE 映射表，在 {@code center} 周围指定半径内扫描实时 CropsNH 作物架 TileEntity。 */
     public static List<CropsNhPlanner.CropPlotState> scanFarmPlots(World world, BlockPos3 center, int radius) {
         if (!isAvailable() || world == null || center == null || world.getChunkProvider() == null) {
             return Collections.emptyList();
@@ -1214,9 +1214,8 @@ public final class CropsNhAutoController {
     }
 
     /**
-     * Maintains nutrients on Tier >= 4 crops and their double cross-slots so high-tier ore crops
-     * (like Ferrofern / Malaxia) never stall at {@code calcGrowthRate == 0} or catch disease, and
-     * cures or resets any sick cross-slot crop.
+     * 维持 Tier >= 4 高阶作物及其双层杂交位的养分充足，防止高阶矿石作物（如铁蕨 / 玛玉灵花）
+     * 卡在 {@code calcGrowthRate == 0} 或感染生病，并治愈或清理重置已生病的杂交位植株。
      */
     private boolean tryMaintainHighTierNutrientsOrCureSick(Minecraft mc,
                                                            List<CropsNhPlanner.CropPlotState> plots,
@@ -1230,8 +1229,8 @@ public final class CropsNhAutoController {
                 ? lockedParity
                 : CropsNhPlanner.detectParentParity(plots, null);
 
-        // 1. Check sick crops first (cure with Plant Cure if held; otherwise clear sick cross-slot crop OR
-        //    sick parent when a replacement seed is available so spreadDisease() NEVER keeps re-infecting offspring!)
+        // 1. 优先检查生病植株（若持有植物治疗剂 Plant Cure 则直接治愈；否则拔除生病的杂交位子代，
+        //    或在备有替换种子时拔除生病亲本，防止 spreadDisease() 反复交叉感染新长出的子代！）
         for (CropsNhPlanner.CropPlotState p : plots) {
             if (!p.sick || p.isEmpty() || p.weed) continue;
             Long lastAct = recentTileActionMs.get(p.pos);
@@ -1269,8 +1268,8 @@ public final class CropsNhAutoController {
             }
         }
 
-        // 2. Check best fertilizer currently carried; if only low-cap Bone Meal (max=30) is carried on a Tier>=5 farm,
-        //    fetch real CropsNH Fertilizer / Forestry Compost (max=100) from storage so Tier 6+ never catches disease!
+        // 2. 检查当前随身携带的最高效肥料；若在 Tier>=5 农田中只带了低上限骨粉（上限=30），
+        //    则从仓储提取真正的 CropsNH 化肥或林业堆肥（上限=100），确保 6 阶以上作物绝不缺肥生病！
         int fertSlot = findFertilizerHotbarSlot(mc, false);
         int heldMaxCap = (fertSlot >= 0)
                 ? CropsNhRegistryBridge.getFertilizerMaxStorage(mc.thePlayer.inventory.mainInventory[fertSlot])
@@ -1286,8 +1285,8 @@ public final class CropsNhAutoController {
             Long lastF = recentFertilizeMs.get(p.pos);
             if (lastF != null && (nowMs - lastF) < 2000L) continue;
             boolean highTierGrowing = !p.isEmpty() && !p.mature && CropsNhRegistryBridge.getCropTier(p.cropId) >= 4;
-            // Pre-fertilize active double cross-slots AND the exact single empty cross-slot about to receive
-            // PLACE_CROSS_STICKS (never wasting fertilizer on idle empty corners before parents even mature!)
+            // 预先为活跃的双层杂交位以及即将执行 PLACE_CROSS_STICKS 的那唯一一个空杂交位精准施肥
+            // （在亲本尚未成熟前绝不在闲置空角落浪费化肥！）
             boolean aboutToCross = plannedAct != null
                     && plannedAct.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS
                     && p.pos.equals(plannedAct.targetPos);
@@ -1360,7 +1359,7 @@ public final class CropsNhAutoController {
         mc.thePlayer.swingItem();
     }
 
-    /** Finds the HIGHEST-POTENCY CropsNH fertilizer in inventory (cropsnh:fertilizer 100 > Forestry 50/25 > BoneMeal 5). */
+    /** 在玩家背包中查找肥效最高的 CropsNH 肥料（cropsnh:fertilizer 100 > 林业堆肥 50/25 > 骨粉 5）。 */
     private static int findFertilizerHotbarSlot(Minecraft mc, boolean swapToHotbar) {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
         int bestSlot = -1;
@@ -1416,7 +1415,7 @@ public final class CropsNhAutoController {
         for (ItemKey cand : candidates) {
             if (countMatchingInMap(stock, cand) > 0) return cand;
         }
-        return null; // Only auto-assign sub-soil if player actually has one of the valid sub-soil blocks!
+        return null; // 仅当玩家实际拥有至少一种合法底块方块时，才自动为区域分配底块！
     }
 
     private int findBestHeldStatScore(Minecraft mc, String cropId) {
@@ -1431,7 +1430,7 @@ public final class CropsNhAutoController {
         return best;
     }
 
-    /** Finds the matching seed with the HIGHEST statScore in player inventory (optionally swapping to hotbar). */
+    /** 在玩家背包中查找三维属性分（statScore）最高的匹配种子（可按需交换至快捷栏）。 */
     private int findBestSeedHotbarOrBackpackSlot(Minecraft mc, String cropId, boolean swapToHotbar) {
         if (cropId == null || cropId.isEmpty()) return -1;
         String lower = cropId.toLowerCase(Locale.ROOT);
@@ -1443,7 +1442,7 @@ public final class CropsNhAutoController {
             if (!CropsFarmBuilderAction.isSeedForCrop(st, lower)) continue;
             int[] stats = CropsNhRegistryBridge.readSeedStatsFromStack(st);
             int sc = CropsNhPlanner.statScore(stats[0], stats[1], stats[2], targetGrowth, targetGain, maxResistance);
-            // Prefer CropsNH seed bags slightly over alternate seeds at equal stats, and hotbar over backpack
+            // 属性相同时微幅优先 CropsNH 种子袋而非替代种子，且优先已在快捷栏中的物品
             if (st.hasTagCompound()) sc += 2;
             if (i < 9) sc += 1;
             if (sc > bestScore) {
@@ -1455,7 +1454,7 @@ public final class CropsNhAutoController {
         if (bestSlot >= 9) {
             if (swapToHotbar) {
                 HeadlessContainerHelper.swapMainInventoryToHotbar(mc, bestSlot, 6);
-                return -1; // Wait next tick for swapped stack to settle in hotbar
+                return -1; // 等待下一 tick 让交换进快捷栏的物品栈稳定同步
             }
             return bestSlot;
         }
@@ -1479,10 +1478,10 @@ public final class CropsNhAutoController {
         return -1;
     }
 
-    /** Returns 0..8 if Spade is in hotbar (strictly preferring Reinforced Spade!), -2 if swapped, or -1 if absent. */
+    /** 若园艺铲已在快捷栏则返回槽位 0..8（严格优先强化园艺铲！）；若刚完成背包交换则返回 -2；若无铲则返回 -1。 */
     private static int findSpadeHotbarSlot(Minecraft mc, boolean swapToHotbar) {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
-        // Pass 1: Reinforced Spade (100% deterministic seed drop at Re>=10, 3x higher seed drop rate at low Re!)
+        // 第 1 轮扫描：强化园艺铲（Re>=10 时 100% 必掉种子，低 Re 时种子掉率提升至 3 倍！）
         for (int i = 0; i < 9; i++) {
             if (CropsNhRegistryBridge.isReinforcedSpade(inv[i])) return i;
         }
@@ -1494,7 +1493,7 @@ public final class CropsNhAutoController {
                 }
             }
         }
-        // Pass 2: Standard CropsNH Stone Spade
+        // 第 2 轮扫描：普通 CropsNH 石质园艺铲
         for (int i = 0; i < 9; i++) {
             if (CropsNhRegistryBridge.isSpade(inv[i])) return i;
         }
@@ -1510,8 +1509,8 @@ public final class CropsNhAutoController {
     }
 
     /**
-     * Switches hotbar away from any Spade or Axe/wood-breaker before left-clicking a CropsNH Crop Stick
-     * so {@code TileEntityCropSticks.onLeftClick} uproots ONLY the unwanted crop while preserving the stick!
+     * 在左键拔除 CropsNH 作物架上的杂种前，将快捷栏切换至非园艺铲且非斧头/破木工具的槽位，
+     * 确保 {@code TileEntityCropSticks.onLeftClick} 仅拔掉不需要的植株而完好保留作物架！
      */
     private static void selectSafeCropClearHotbarSlot(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return;
@@ -1520,7 +1519,7 @@ public final class CropsNhAutoController {
         if (cur >= 0 && cur < 9 && !isCropStickBreaker(inv[cur])) {
             return;
         }
-        // Prefer empty slot first, then any non-breaker item (e.g. seed bag or crop sticks)
+        // 优先切换到空快捷栏槽位，其次选择任意非破坏类物品（如种子袋或作物架）
         for (int i = 0; i < 9; i++) {
             if (inv[i] == null || inv[i].stackSize <= 0) {
                 mc.thePlayer.inventory.currentItem = i;

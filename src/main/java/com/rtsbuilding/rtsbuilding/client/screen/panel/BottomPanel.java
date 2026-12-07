@@ -41,13 +41,13 @@ import java.util.*;
 import static com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreenConstants.*;
 
 /**
- * Bottom panel — centralised UI for storage grids, categories, crafting, fluids, and blueprints.
+ * 底部面板——统一承载存储网格、分类列表、合成、流体与蓝图的集中式 UI。
  * <p>
- * Lifecycle is orchestrated by {@link BuilderScreen}.
+ * 生命周期由 {@link BuilderScreen} 统一编排。
  */
 public final class BottomPanel {
 
-    // ── State ──
+    // ── 状态 ──
     BuilderScreen screen;
     ClientRtsController controller;
 
@@ -85,7 +85,7 @@ public final class BottomPanel {
         this.controller = controller;
     }
 
-    // ── Rendering ──
+    // ── 渲染 ──
 
     public void render(LegacyGuiGraphics g, int mouseX, int mouseY, float partialTick) {
         BottomPanelLayoutTypes.BottomPanelLayout layout = resolveBottomPanelLayout();
@@ -206,7 +206,7 @@ public final class BottomPanel {
                 RtsMainlineLayout.TOP_H + 6, this.controller);
     }
 
-    // ── Tab rendering ──
+    // ── 标签页渲染 ──
 
     String selectedPlacementStatusText() {
         if (this.controller.hasSelectedFluid()) {
@@ -241,8 +241,8 @@ public final class BottomPanel {
     }
 
     boolean isCreativePlayer() {
-        // In Projection Mode the block/machine catalog tab is available in Survival (creates client ghosts only);
-        // in Server Mode it matches vanilla Creative mode while keeping Storage & Blueprints tabs available.
+        // 投影模式下，生存模式同样开放方块/机器目录标签页（仅生成客户端幽灵投影）；
+        // 服务端模式下则与原版创造模式规则一致，同时保留存储与蓝图标签页。
         if (com.gtnhrts.projection.ProjectionManager.get().isProjectionModeEnabled()) {
             return true;
         }
@@ -250,7 +250,7 @@ public final class BottomPanel {
         return mc != null && mc.thePlayer != null && mc.thePlayer.capabilities.isCreativeMode;
     }
 
-    // ── Toolbar ── hotbar / pinned slots ──
+    // ── 工具栏 ── 快捷栏 / 置顶槽位 ──
 
     private void renderToolArea(LegacyGuiGraphics g, BottomBarUiState core,
             int mouseX, int mouseY, int storageX, int rowY, int storageW) {
@@ -272,14 +272,14 @@ public final class BottomPanel {
         this.hoveredPinPageButton = hover.pinPager;
     }
 
-    // ── Category panel ──
+    // ── 分类面板 ──
 
     static BottomPanelGridLayout.GridView gridView(
             BottomPanelGridLayout.GridArea area, int entryCount, int page) {
         return BottomPanelGridLayout.resolve(area, SLOT, SLOT - 2, entryCount, page);
     }
 
-    // ── Crafting panel ──
+    // ── 合成面板 ──
 
     private void renderCraftablesPanel(LegacyGuiGraphics g, BottomBarUiState core,
             int mouseX, int mouseY, int x, int y, int width, int height, float partialTick) {
@@ -317,9 +317,9 @@ public final class BottomPanel {
         screen.submitCraftQuantityWindowIfReady();
     }
 
-    // ── Craft dock ──
+    // ── 合成停靠栏 ──
 
-    // ── Click handling ──
+    // ── 点击处理 ──
 
     public boolean handleClick(double mouseX, double mouseY) {
         return inputRouter.mousePressed(mouseX, mouseY, 0);
@@ -367,7 +367,7 @@ public final class BottomPanel {
     }
 
     /** 分类滚动共享 Core 的边界钳制，滚轮与上下箭头因此完全同义。 */
-    // ── Internal click handling ──
+    // ── 内部点击处理 ──
 
     public void handleStorageSearchChanged(String value) {
         dispatchCore(BottomBarUiAction.value(BottomBarUiAction.Type.SET_SEARCH,
@@ -409,7 +409,7 @@ public final class BottomPanel {
         dispatchCore(BottomBarUiAction.simple(BottomBarUiAction.Type.APPLY_CRAFT_SEARCH));
     }
 
-    // ── Layout & resolution ──
+    // ── 布局与尺寸计算 ──
 
     public BottomPanelLayoutTypes.BottomPanelLayout resolveBottomPanelLayout() {
         RtsMainlineLayout.BottomPanel layout = RtsMainlineLayout.bottomPanel(
@@ -486,7 +486,7 @@ public final class BottomPanel {
                 layout.panelW(), layout.panelH());
     }
 
-    // ── Category building ──
+    // ── 分类构建 ──
 
     List<CategoryTypes.CategoryRow> buildCategoryRows() {
         String allLabel = translated("screen.rtsbuilding.creative.all");
@@ -537,7 +537,7 @@ public final class BottomPanel {
         }
     }
 
-    // ── Pin / toolbar helpers ──
+    // ── 置顶 / 工具栏辅助方法 ──
 
     void setSelectedToolSlot(int slot) {
         if (Minecraft.getMinecraft() == null || Minecraft.getMinecraft().thePlayer == null) {
@@ -554,9 +554,9 @@ public final class BottomPanel {
         return wanted;
     }
 
-    // ── Sort label ──
+    // ── 排序标签 ──
 
-    // ── Utilities ──
+    // ── 工具方法 ──
 
     public void syncCraftablesPanelState() {
         if (this.lastCraftablesStorageRevision != this.controller.getStorageRevision()) {

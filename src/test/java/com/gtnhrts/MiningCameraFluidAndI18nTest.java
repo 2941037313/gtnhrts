@@ -38,22 +38,22 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java headless JUnit 5 regression suite covering:
+ * 覆盖以下核心机制的纯 Java 无头 JUnit 5 回归测试套件：
  * <ul>
- *   <li>Deep-vein rock staircase descent &amp; dry shore shaft entry around surface water ({@link BaritoneOreMiner.ShaftEntryPolicy}, {@link AStarPathFinder});</li>
- *   <li>North (&plusmn;180&deg;) continuous yaw unwrapping &amp; underfoot look-ahead camera stabilization ({@link MobilityMath});</li>
- *   <li>Fluid 1000 mB units, 1M mB queue caps, and single-bucket multi-wave container recycling ({@link LiquidOverlays.QuantityMath}, {@link ProductionPlanner});</li>
- *   <li>Live client language switching between Chinese ({@code zh_*}) and English ({@code en_US}) ({@link RtsI18n}).</li>
+ *   <li>深层矿脉岩石阶梯下行挖掘与避开地表水域的干岸竖井入口选址（{@link BaritoneOreMiner.ShaftEntryPolicy}、{@link AStarPathFinder}）；</li>
+ *   <li>正北方向（&plusmn;180&deg;）连续偏航角解缠绕与脚下前瞻视角防抖稳定器（{@link MobilityMath}）；</li>
+ *   <li>流体 1000 mB 计量单位、百万 mB 队列上限以及单桶跨波次循环打水复用（{@link LiquidOverlays.QuantityMath}、{@link ProductionPlanner}）；</li>
+ *   <li>客户端中文（{@code zh_*}）与英文（{@code en_US}）实时无感热切换（{@link RtsI18n}）。</li>
  * </ul>
  *
- * <p>Strictly zero {@code net.minecraft.*} or {@code org.lwjgl.*} imports.</p>
+ * <p>严格零 Minecraft 或 LWJGL 类导入依赖。</p>
  */
 class MiningCameraFluidAndI18nTest {
 
     @Test
     void shaftEntryPolicyAndAStarRockStaircaseDescendCleanlyAroundWater() {
-        // 1. Lake over vein center (0, 0) covering |x| <= 5 && |z| <= 5; dry shore starts at |x| >= 6 || |z| >= 6.
-        //    A dry 3x3 patch requires center >= 7 from water edge at 5.
+        // 1. 矿脉中心 (0, 0) 上方覆盖着 |x| <= 5 && |z| <= 5 的湖泊；干燥河岸从 |x| >= 6 || |z| >= 6 处开始。
+        //    3x3 干燥竖井井口中心距水岸边界 5 至少需要达到坐标 >= 7。
         BaritoneOreMiner.ShaftEntryPolicy.TerrainProbe lakeProbe = new BaritoneOreMiner.ShaftEntryPolicy.TerrainProbe() {
             @Override
             public boolean isColumnLoaded(int x, int z) {
@@ -84,7 +84,7 @@ class MiningCameraFluidAndI18nTest {
         assertTrue(dryEntry.x > 0, "Dry shaft entry should bias toward player's shore side (+X): got " + dryEntry);
         assertEquals(64, dryEntry.y);
 
-        // 2. Seabed safety margin (at least 5 blocks below lowest overlying liquid) & 8-block descent stepping
+        // 2. 海床安全厚度裕量（至少位于最底层上覆水体下方 5 格）与每次 8 格分段阶梯下探
         assertEquals(54, BaritoneOreMiner.ShaftEntryPolicy.computeSafeApproachY(58, 59),
                 "Shallow underwater vein (y=58 under riverbed y=59) must descend safely to y=54 before tunneling under water");
         assertEquals(26, BaritoneOreMiner.ShaftEntryPolicy.computeSafeApproachY(26, 59),
@@ -97,7 +97,7 @@ class MiningCameraFluidAndI18nTest {
         assertFalse(shaftGoal.isInGoal(10, 60, 0));
         assertTrue(shaftGoal.isInGoal(18, 56, -6), "Direction-agnostic shaft goal accepts any dry staircase reaching targetY");
 
-        // 3. Real A* rock-staircase descent with allowBreak=true through solid stone (break cost = 14 ticks/block)
+        // 3. 开启 allowBreak=true 穿透实心岩石的真实 A* 阶梯式下行寻路（破石代价 = 14 tick/格）
         IWorldView solidStoneWorld = new IWorldView() {
             @Override public boolean isLoaded(int x, int z) { return Math.abs(x) <= 48 && Math.abs(z) <= 48; }
             @Override public boolean canWalkOn(int x, int y, int z) { return y >= 1 && y <= 62; }
@@ -138,7 +138,7 @@ class MiningCameraFluidAndI18nTest {
 
     @Test
     void cameraSmoothingUnwrapsNorthBoundaryAndStabilizesUnderfootNodes() {
-        // 1. Crossing North (+179.6 -> -179.6) unwraps to +180.4 (+0.8 deg delta instead of -359.2 deg 360-spin!)
+        // 1. 跨越正北方向（+179.6 -> -179.6）时平滑解缠绕为 +180.4（仅偏转 +0.8 度，杜绝 -359.2 度原地大甩头！）
         float unwrapped = MobilityMath.unwrapYawRelativeTo(179.6F, -179.6F);
         assertEquals(180.4F, unwrapped, 1.0E-3F);
         assertTrue(Math.abs(unwrapped - 179.6F) < 1.0F);
@@ -146,16 +146,16 @@ class MiningCameraFluidAndI18nTest {
         float unwrappedReverse = MobilityMath.unwrapYawRelativeTo(-179.5F, 179.5F);
         assertEquals(-180.5F, unwrappedReverse, 1.0E-3F);
 
-        // Multi-revolution continuity
+        // 多圈连续旋转下的角度连续性校验
         float multiRev = MobilityMath.unwrapYawRelativeTo(539.5F, -179.5F);
         assertEquals(540.5F, multiRev, 1.0E-3F);
 
-        // 2. Deadband suppresses sub-degree micro-jitter; maxStep caps sudden 90-degree snaps
+        // 2. 死区滤波抑制亚度级微小抖动；maxStep 限制突发性 90 度猛甩视角
         assertEquals(10.0F, MobilityMath.smoothWalkAngleStep(10.0F, 10.4F, 0.24F, 13.5F, 0.65F), 1.0E-5F);
         float stepped = MobilityMath.smoothWalkAngleStep(0.0F, 90.0F, 0.24F, 13.5F, 0.65F);
         assertTrue(stepped > 0.0F && stepped <= 13.5F + 1.0E-4F, "Single-tick visual turn must be capped at 13.5 deg: " + stepped);
 
-        // 3. Multi-node visual look-ahead along a staircase/diagonal corridor stays steady near -45 deg (SE)
+        // 3. 沿阶梯/对角走廊的多节点前瞻平滑使视角稳定保持在东南方向 -45 度附近
         PathResult diagPath = new PathResult(
                 Arrays.asList(
                         new BlockPos3(0, 64, 0),
@@ -182,7 +182,7 @@ class MiningCameraFluidAndI18nTest {
         ItemKey oxygenFluid = ItemKey.fluid("oxygen", "Oxygen");
         ItemKey pistonItem = ItemKey.of("minecraft:piston", 0, "Piston");
 
-        // 1. QuantityMath preserves solid item behavior while scaling fluid items to mB (default 1000, cap 1,000,000)
+        // 1. QuantityMath 保持固体物品原有步进逻辑，同时将流体物品单位扩展至 mB（默认 1000，上限 1,000,000）
         assertFalse(LiquidOverlays.QuantityMath.isFluidUnit(pistonItem));
         assertTrue(LiquidOverlays.QuantityMath.isFluidUnit(oxygenFluid));
         assertEquals(1, LiquidOverlays.QuantityMath.parseQuantity(""));
@@ -195,7 +195,7 @@ class MiningCameraFluidAndI18nTest {
         assertEquals(64000, LiquidOverlays.QuantityMath.wheelStepDelta(120, false, true, true));
         assertEquals("16B", LiquidOverlays.QuantityMath.formatPresetChip(16000, true));
 
-        // 2. Headless QuantityPicker initializes 1000 for fluid and 1 for solid
+        // 2. 无头数量选择器对流体默认初始化为 1000 mB，对固体物品初始化为 1
         LiquidWidgets ui = new LiquidWidgets();
         LiquidOverlays overlays = new LiquidOverlays();
         overlays.openQuantityPickerHeadless(ui, oxygenFluid, null);
@@ -203,7 +203,7 @@ class MiningCameraFluidAndI18nTest {
         overlays.openQuantityPickerHeadless(ui, pistonItem, null);
         assertEquals("1", overlays.getQuantityInputValue());
 
-        // 3. ProductionQueue allows >9999 mB for fluids while clamping solid items at 9999
+        // 3. ProductionQueue 允许流体排入超过 9999 mB 的任务，同时将固体物品上限维持在 9999
         ProductionQueue.QueueEntry fluidEntry = new ProductionQueue.QueueEntry(oxygenFluid, null, 64000);
         assertEquals(64000, fluidEntry.getCount());
         fluidEntry.adjustCount(16000);
@@ -212,8 +212,8 @@ class MiningCameraFluidAndI18nTest {
         ProductionQueue.QueueEntry solidEntry = new ProductionQueue.QueueEntry(pistonItem, null, 50000);
         assertEquals(9999, solidEntry.getCount());
 
-        // 4. Single-bucket wave recycling when starting with 0 buckets (only 3x Iron Ingot + 8x Clay Dust):
-        //    Planner must craft 1 Bucket in Wave 1 and reuse it across 8 waves instead of demanding 24 Iron Ingots!
+        // 4. 初始 0 个铁桶（仅有 3x 铁锭 + 8x 粘土粉）时的单桶多波次循环复用测试：
+        //    规划器必须在第 1 波先造出 1 个铁桶并在全部 8 波次中循环打水复用，而非索要 24 个铁锭造 8 个桶！
         ItemKey ironIngot = ItemKey.of("minecraft:iron_ingot", 0, "Iron Ingot");
         ItemKey emptyBucket = ItemKey.of("minecraft:bucket", 0, "Bucket");
         ItemKey waterBucket = ItemKey.of("minecraft:water_bucket", 0, "Water Bucket");
@@ -248,7 +248,7 @@ class MiningCameraFluidAndI18nTest {
         };
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
-        stock.put(ironIngot, 3); // Enough for ONLY ONE iron bucket!
+        stock.put(ironIngot, 3); // 铁锭数量恰好仅够合成 1 个铁桶！
         stock.put(dryMix, 8);
 
         List<WorldStation> stations = Arrays.asList(
@@ -289,7 +289,7 @@ class MiningCameraFluidAndI18nTest {
             assertFalse(containsCjk(AiProviderPreset.SILICONFLOW.displayName()));
             assertFalse(containsCjk(UiActionResult.notInWorld().message));
 
-            // Switch live to zh_CN with zero restart
+            // 免重启实时热切换至简体中文 zh_CN
             RtsI18n.setLanguageOverrideForTest("zh_CN");
             assertTrue(RtsI18n.isChinese());
             assertTrue(containsCjk(LiquidCommanderScreen.Route.HOME.label()));

@@ -8,9 +8,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Prevents vanilla {@code Minecraft.func_147115_a(false)} from resetting block-breaking progress
- * every tick while Baritone is legitimately mining a block (especially when the window is unfocused
- * or physical LMB is not held down).
+ * 防止在 Baritone 合法挖掘方块期间（尤其是游戏窗口失去焦点或物理鼠标左键未按住时），
+ * 原版 {@code Minecraft.func_147115_a(false)} 每 tick 重置方块挖掘进度。
  */
 @Mixin(PlayerControllerMP.class)
 public class MixinPlayerControllerMPGuard {

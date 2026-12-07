@@ -79,7 +79,7 @@ public final class RtsPlacementExtractor {
      */
     public static ItemStack extractSelectedFromNetworkCached(EntityPlayerMP player, List<IItemHandler> handlers, Item item,
                                                               ItemStack preferredStack) {
-        // Try aggregate storage cache first (linked handlers only)
+        // 优先尝试从聚合存储缓存提取（仅覆盖已链接的存储处理器）
         RtsAggregateStorage aggregate = RtsStorageTickService.INSTANCE.getStorage(player);
         if (aggregate != null && !aggregate.isEmpty()) {
             ItemStack extracted;
@@ -93,7 +93,7 @@ public final class RtsPlacementExtractor {
                 return extracted;
             }
         }
-        // Fallback: direct linked extraction, then player inventory
+        // 回退方案：先直接从链接存储提取，再尝试从玩家背包提取
         if (preferredStack != null && !com.rtsbuilding.rtsbuilding.platform.storage.StackCompat.isEmpty(preferredStack)) {
             return RtsTransferExtractor.extractMatchingFromNetwork(handlers, player, item, preferredStack, 1);
         }
@@ -130,7 +130,7 @@ public final class RtsPlacementExtractor {
                 return extracted;
             }
         }
-        // Fallback: direct extraction
+        // 回退方案：直接遍历提取
         return extractSelectedFromLinked(handlers, item, preferredStack);
     }
 }

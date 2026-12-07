@@ -29,29 +29,29 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Headless regression suite covering all 19 user-reported bugs from Bug Batch #2.
+ * 覆盖第 2 批全部 19 项用户反馈问题的无头回归测试套件。
  */
 public class BugBatch2FixesTest {
 
-    // ---- Bug #1: Screen lock blocks camera/world only, while NEI/Quest/Mod GUIs stay interactive ----
+    // ---- Bug #1：屏幕锁定仅拦截视角与世界交互，NEI / 任务书 / 模组 GUI 保持可交互 ----
     @Test
     void bug1ScreenLockAllowsNeiInventoryQuestAndModGuisWhileBlockingServerContainers() {
-        // Non-container mod/quest/pause GUIs are always clickable
+        // 非容器类的模组 / 任务书 / 暂停菜单 GUI 始终允许点击
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, false, false, "betterquesting.client.gui2.GuiQuestLines"));
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, false, false, "journeymap.client.ui.fullscreen.Fullscreen"));
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, false, false, "net.minecraft.client.gui.GuiIngameMenu"));
-        // NEI recipe GUI & player inventory (hosting NEI sidebar) are clickable
+        // NEI 配方界面与承载 NEI 侧边栏的玩家背包界面允许点击
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, true, false, "net.minecraft.client.gui.inventory.GuiInventory"));
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, true, true, "codechicken.nei.recipe.GuiCraftingRecipe"));
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, true, false, "com.gtnhrts.ui.screen.LiquidCommanderScreen"));
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, true, false, "com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen"));
-        // Standalone quantity picker overlay is always interactive
+        // 独立数量选择悬浮层始终保持可交互
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(true, true, true, "net.minecraft.client.gui.inventory.GuiChest"));
-        // Visibly open bot-owned server container (windowId != 0) remains protected
+        // 机器人当前打开的服务端容器界面（windowId != 0）仍受防误触保护
         assertFalse(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, true, true, "net.minecraft.client.gui.inventory.GuiChest"));
     }
 
-    // ---- Bug #2: No Cobblestone -> Stone -> Hammer -> Cobblestone stock-backed self-loop; Chisel works cleanly ----
+    // ---- Bug #2：禁止“圆石 -> 烧成石头 -> 锻造锤砸回圆石”的库存自循环；凿子变体转换正常工作 ----
     @Test
     void bug2BlocksStockBackedCobblestoneSelfLoopAndUsesChiselForVariant() {
         ItemKey cobble = ItemKey.of("minecraft:cobblestone", 0, "圆石");
@@ -92,19 +92,19 @@ public class BugBatch2FixesTest {
                 WorldStation.craftingStation(new BlockPos3(0, 64, 0), "工作台"),
                 WorldStation.vanillaFurnace(new BlockPos3(1, 64, 0)));
 
-        // 1. Asking to produce 32x vanilla Cobblestone MUST NOT smelt existing Cobblestone into Stone to hammer back!
+        // 1. 请求合成 32 个原版圆石时，绝不能把库存圆石烧成石头再用锤子砸回圆石！
         ProductionPlan selfLoopAttempt = ProductionPlanner.plan(cobble, 32, true, stock, stations, src);
         assertFalse(selfLoopAttempt.success,
                 "Must NOT satisfy 32x Cobblestone via Cobblestone -> Furnace(Stone) -> Hammer(Cobblestone) self-loop!");
 
-        // 2. Asking to chisel 32x Chiseled Cobblestone variant succeeds in 1 clean CHISEL stage!
+        // 2. 请求凿制 32 个雕纹圆石变体时，仅通过 1 个干净的 CHISEL 阶段即可完成！
         ProductionPlan chiselPlan = ProductionPlanner.plan(chiseledCobble, 32, true, stock, stations, src);
         assertTrue(chiselPlan.success, "Chiseling cobblestone variant should succeed cleanly: " + chiselPlan.summary);
         assertEquals(1, chiselPlan.stages.size());
         assertEquals(RecipeStep.Kind.CHISEL, chiselPlan.stages.get(0).recipe.kind);
     }
 
-    // ---- Bug #3: Manual quantity input supports ASCII, full-width Chinese IME digits, and keyCode fallback ----
+    // ---- Bug #3：手动输入数量同时支持半角数字、中文输入法全角数字以及键码兜底识别 ----
     @Test
     void bug3QuantityInputResolvesAsciiFullWidthAndKeyCodeDigits() {
         assertEquals('5', LiquidOverlays.DigitKeyPolicy.resolveDigitChar('5', 0, false));
@@ -112,10 +112,10 @@ public class BugBatch2FixesTest {
         assertEquals('0', LiquidOverlays.DigitKeyPolicy.resolveDigitChar('\uFF10', 0, false));
         assertEquals('3', LiquidOverlays.DigitKeyPolicy.resolveDigitChar('\0', 4, false));  // KEY_3 = 4
         assertEquals('9', LiquidOverlays.DigitKeyPolicy.resolveDigitChar('\0', 73, false)); // KEY_NUMPAD9 = 73
-        assertEquals('\0', LiquidOverlays.DigitKeyPolicy.resolveDigitChar('5', 6, true));   // Ctrl held -> shortcut, not digit
+        assertEquals('\0', LiquidOverlays.DigitKeyPolicy.resolveDigitChar('5', 6, true));   // 按住 Ctrl 时视为快捷键组合，不作为数字输入
     }
 
-    // ---- Bug #4: Missing material plan diagnostic entry persists in ProductionQueue even after queue removal ----
+    // ---- Bug #4：缺料规划的诊断记录在任务移出队列后仍保留在 ProductionQueue 中供排查 ----
     @Test
     void bug4ProductionQueuePreservesLastDiagnosticPlanForTreeDisplay() {
         ProductionQueue q = ProductionQueue.get();
@@ -135,7 +135,7 @@ public class BugBatch2FixesTest {
         q.clearLastDiagnosticPlan();
     }
 
-    // ---- Bugs #6 & #13: Multi-stack (>64) & multi-item multiblock fetching uses full free inventory slots ----
+    // ---- Bug #6 & #13：多组（>64）及多物品多方块取料充分利用背包全部空闲槽位 ----
     @Test
     void bugs6And13ProjectionFetchPlannerFetchesOver64AndPiggybacksMultiblockParts() {
         ItemKey casing = ItemKey.of("gregtech:gt.blockcasings", 0, "青铜机械方块");
@@ -153,7 +153,7 @@ public class BugBatch2FixesTest {
         assertEquals(4, batch.get(hatch), "Must piggyback multiblock hatches in the same trip");
     }
 
-    // ---- Bugs #7 & #8: 128x Cement splits into <=18-slot waves AND recycles 2 empty clay buckets via Water Source ----
+    // ---- Bug #7 & #8：128 个水泥自动拆分为 <=18 槽位的多波次合成，并通过水源循环复用空粘土桶 ----
     @Test
     void bugs7And8Cement128ChunksForInventorySlotsAndRecyclesSmallBucketPool() {
         ItemKey cement = ItemKey.of("gtnh:cement", 0, "水泥");
@@ -163,7 +163,7 @@ public class BugBatch2FixesTest {
         ItemKey waterClayBucket = ItemKey.of("IguanaTweaksTConstruct:clayBucketWater", 0, "水黏土桶");
         ItemKey emptyClayBucket = ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "烧制黏土桶");
 
-        // 1 batch = 3 Sand + 2 Clay Dust + 3 Gravel + 1 Water Clay Bucket -> 4 Cement + 1 returned Empty Clay Bucket
+        // 单批配方：3 沙子 + 2 粘土粉 + 3 砂砾 + 1 粘土水桶 -> 4 水泥 + 返还 1 空粘土桶
         RecipeStep cementCraft = new RecipeStep("craft:cement", RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
@@ -192,7 +192,7 @@ public class BugBatch2FixesTest {
                 WorldStation.craftingStation(new BlockPos3(0, 64, 0), "工作台"),
                 WorldStation.waterSource(new BlockPos3(2, 64, 0)));
 
-        // Case A (Bug #8): 32 filled Water Clay Buckets already in chests -> must split into <=18-slot waves!
+        // 场景 A（Bug #8）：箱子内已有 32 桶装满水的粘土桶 -> 必须按背包容量拆分为 <=18 槽位的多波次执行！
         Map<ItemKey, Integer> stockFull = new LinkedHashMap<>();
         stockFull.put(sand, 96);
         stockFull.put(clayDust, 64);
@@ -208,7 +208,7 @@ public class BugBatch2FixesTest {
                     "Each wave must fit within 18 inventory slots, got " + slots + " for " + st);
         }
 
-        // Case B (Bug #7): ONLY 4 empty clay buckets + Water Source -> recycles those 4 buckets across 8 waves for 128x Cement!
+        // 场景 B（Bug #7）：仅有 4 个空粘土桶 + 无限水源 -> 分 8 波次循环打水复用这 4 个桶完成 128 个水泥合成！
         Map<ItemKey, Integer> stockReusable = new LinkedHashMap<>();
         stockReusable.put(sand, 96);
         stockReusable.put(clayDust, 64);
@@ -225,7 +225,7 @@ public class BugBatch2FixesTest {
         assertEquals(8, craftWaves, "4 buckets for 32 batches should execute 8 cement crafting waves");
     }
 
-    // ---- Bug #9: Crowbar picks best available material regardless of which crowbar recipe was requested ----
+    // ---- Bug #9：合成撬棍时无论请求哪条配方，均自动挑选当前拥有的最优材料 ----
     @Test
     void bug9CrowbarAutomaticallySelectsBestOwnedMaterialAcrossModVariants() {
         ItemKey railcraftCrowbar = ItemKey.of("Railcraft:tool.crowbar", 0, "铁撬棍");
@@ -255,7 +255,7 @@ public class BugBatch2FixesTest {
         List<RecipeStep> recipes = Arrays.asList(rcIron, gtSteel, gtDamascus, gtTitanium);
         IRecipeSource src = target -> recipes;
 
-        // Player owns Iron, Steel, Damascus Steel (no Titanium) -> must pick Damascus Steel even when requesting Railcraft Crowbar!
+        // 玩家拥有铁、钢、大马士革钢（无钛） -> 即使请求合成铁路模组撬棍，也必须优选大马士革钢！
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
         stock.put(ironStick, 16);
         stock.put(steelStick, 16);
@@ -270,24 +270,24 @@ public class BugBatch2FixesTest {
                 "Should automatically craft Damascus Steel Crowbar (best owned material!)");
     }
 
-    // ---- Bug #10: GT5u 100x durability scale flags worn tools before shattering ----
+    // ---- Bug #10：适配 GT5U 100 倍耐久刻度，在工具濒临碎裂前及时预警 ----
     @Test
     void bug10GtToolDurabilityScaleFlagsWornToolsBeforeShatter() {
-        // 50 remaining durability on a 6400-max GT tool (damagePerCraft=100) MUST be flagged near-breaking!
+        // 最大耐久 6400、单次消耗 100 的 GT 工具仅剩 50 耐久时，必须标记为濒临损坏！
         assertTrue(ToolSet1710.DurabilityPolicy.isGtToolDurabilityLow(6350L, 6400L, 100, 5));
         assertTrue(ToolSet1710.DurabilityPolicy.isGtToolDurabilityLow(6000L, 6400L, 100, 5)); // 400 < 500
         assertFalse(ToolSet1710.DurabilityPolicy.isGtToolDurabilityLow(1000L, 6400L, 100, 5)); // 5400 >> 500
-        // Low-durability flint tool (max=600): threshold capped at max/5 (120) >= perCraft(100)
+        // 低耐久燧石工具（最大 600）：预警阈值按 max/5 截断为 120 >= 单次消耗(100)
         assertFalse(ToolSet1710.DurabilityPolicy.isGtToolDurabilityLow(100L, 600L, 100, 5));
         assertTrue(ToolSet1710.DurabilityPolicy.isGtToolDurabilityLow(550L, 600L, 100, 5));
     }
 
-    // ---- Bug #12: Wider GoalPlaceBlock reach (dy=-4..2) + disposable scaffold classifier ----
+    // ---- Bug #12：放宽 GoalPlaceBlock 放置高度范围（dy=-4..2）并校验一次性脚手架方块 ----
     @Test
     void bug12GoalPlaceReachAndDisposableScaffoldClassifier() {
-        // 3 blocks above feet (dy=-3, eye at py+1.62 -> eyeDy=-1.88, horiz=1 -> distSq=4.53 <= 16.0) is reachable!
+        // 脚下上方 3 格（dy=-3，视线高度 py+1.62 -> eyeDy=-1.88，水平距离 1 -> distSq=4.53 <= 16.0）处于可放置范围内！
         assertTrue(ProjectionMath.isInPlaceGoal(0, 67, 0, 0, 0, 1, 64, 0));
-        // Disposable blocks accepted; rare machines/gravity blocks rejected
+        // 允许使用廉价临时方块垫脚；拒绝使用贵重机器或受重力影响的方块
         assertTrue(PathExecutor.ScaffoldPolicy.isDisposableScaffoldBlockId("minecraft:dirt"));
         assertTrue(PathExecutor.ScaffoldPolicy.isDisposableScaffoldBlockId("minecraft:cobblestone"));
         assertTrue(PathExecutor.ScaffoldPolicy.isDisposableScaffoldBlockId("IC2:blockScaffold"));
@@ -295,7 +295,7 @@ public class BugBatch2FixesTest {
         assertFalse(PathExecutor.ScaffoldPolicy.isDisposableScaffoldBlockId("gregtech:gt.blockmachines"));
     }
 
-    // ---- Bug #14: Backpack detection & virtual zero-walk storage rules ----
+    // ---- Bug #14：随身背包识别与零寻路虚拟存储规则 ----
     @Test
     void bug14BackpackClassifierAndVirtualStorageAccessRules() {
         assertTrue(BackpackStorageBridge.Classifier.isBackpackClassOrRegistry(
@@ -319,7 +319,7 @@ public class BugBatch2FixesTest {
                 StorageAccessConfig.StorageFilterMode.WHITELIST, false, false, true, true, true, false));
     }
 
-    // ---- Bug #15: Furnace auto-suspend policy ----
+    // ---- Bug #15：熔炉自动挂起策略 ----
     @Test
     void bug15FurnaceSuspendPolicyTriggersAndCompletesCleanly() {
         assertFalse(ProductionJob.FurnaceSuspendPolicy.shouldAutoSuspendForFurnace(true, true, 200, 10));
@@ -329,10 +329,10 @@ public class BugBatch2FixesTest {
         assertFalse(ProductionJob.FurnaceSuspendPolicy.isCookingComplete(true));
     }
 
-    // ---- Bugs #18 & #19: Steam Alloy Smelter NOT disabled under low boiler L/t & wins for Bronze + Red Alloy ----
+    // ---- Bug #18 & #19：锅炉蒸汽产率偏低时不禁用蒸汽合金炉，且合成青铜与红石合金时优先走合金炉 ----
     @Test
     void bugs18And19AlloySmelterPreferredOverGrindingAndSmeltsRedAlloy() {
-        // 1. Steam Alloy Smelter MUST remain usable even with 2 Small Coal Boilers (12 L/t < 32 L/t)
+        // 1. 即使仅有 2 台小型燃煤锅炉（12 L/t < 32 L/t），蒸汽合金炉也必须保持可用状态
         WorldStation steamAlloy = new WorldStation(
                 new BlockPos3(0, 64, 0), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
                 "gt.recipe.alloysmelter", "Bronze Alloy Smelter", 1, 104, -1)
@@ -342,7 +342,7 @@ public class BugBatch2FixesTest {
         assertTrue(WorldStation.isSteamMachineUnderpoweredPure(steamAlloy, 12, Collections.singleton(steamAlloy.pos)),
                 "Explicitly unpressurized/paused/vent-blocked machine must still be flagged");
 
-        // 2. Bronze Ingot: having 1 leftover Bronze Dust + plenty of Copper/Tin Ingots MUST pick Alloy Smelter over grinding!
+        // 2. 青铜锭：库存仅有 1 个剩余青铜粉但有充足铜锭/锡锭时，必须优先选合金炉而非把锭磨粉混合！
         ItemKey copperIngot = ItemKey.of("gt:ingotCopper", 0, "铜锭");
         ItemKey tinIngot = ItemKey.of("gt:ingotTin", 0, "锡锭");
         ItemKey copperDust = ItemKey.of("gt:dustCopper", 0, "铜粉");
@@ -354,7 +354,7 @@ public class BugBatch2FixesTest {
         ItemKey redAlloyDust = ItemKey.of("gregtech:gt.metaitem.01", 2308, "红石合金粉");
 
         List<RecipeStep> recipes = Arrays.asList(
-                // Macerator + Crafting Dust + Furnace path for Bronze
+                // 青铜的“研磨机磨粉 + 工作台混粉 + 熔炉烧制”路径
                 new RecipeStep("gt:mac_cu", RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator", 1, -1, 100,
                         Collections.singletonList(IngredientSpec.consumed(copperIngot, 1)),
                         Collections.emptyList(), false, copperDust, 1, Collections.emptyList()),
@@ -367,11 +367,11 @@ public class BugBatch2FixesTest {
                 new RecipeStep("furnace:bronze", RecipeStep.Kind.SMELTING, "vanilla:furnace", 0, -1, 200,
                         Collections.singletonList(IngredientSpec.consumed(bronzeDust, 1)),
                         Collections.emptyList(), false, bronzeIngot, 1, Collections.emptyList()),
-                // Direct Alloy Smelter path for Bronze
+                // 青铜的“蒸汽合金炉直接冶炼”路径
                 new RecipeStep("gt:alloy_bronze", RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter", 1, -1, 200,
                         Arrays.asList(IngredientSpec.consumed(copperIngot, 3), IngredientSpec.consumed(tinIngot, 1)),
                         Collections.emptyList(), false, bronzeIngot, 4, Collections.emptyList()),
-                // Red Alloy: Alloy Smelter (1 Copper + 4 Redstone -> 1 Red Alloy) vs Furnace (Red Alloy Dust -> Red Alloy)
+                // 红石合金：对比合金炉直接冶炼（1 铜 + 4 红石 -> 1 红石合金）与熔炉烧制红石合金粉路径
                 new RecipeStep("furnace:red_alloy", RecipeStep.Kind.SMELTING, "vanilla:furnace", 0, -1, 200,
                         Collections.singletonList(IngredientSpec.consumed(redAlloyDust, 1)),
                         Collections.emptyList(), false, redAlloyIngot, 1, Collections.emptyList()),
@@ -390,7 +390,7 @@ public class BugBatch2FixesTest {
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
         stock.put(copperIngot, 64);
         stock.put(tinIngot, 32);
-        stock.put(bronzeDust, 1); // 1 leftover dust must NOT pull planner into macerating ingots!
+        stock.put(bronzeDust, 1); // 库存残留的 1 个粉末绝不能误导规划器去把金属锭磨成粉！
         stock.put(redstone, 64);
 
         List<WorldStation> stations = Arrays.asList(

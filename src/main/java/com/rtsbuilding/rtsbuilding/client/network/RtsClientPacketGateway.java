@@ -46,8 +46,8 @@ public final class RtsClientPacketGateway {
     }
 
     private static void send(Object message) {
-        // Pure client-side mode: never transmit custom server-side RTSBuilding packets.
-        // Local RTS camera, BuilderScreen UI, and GTNH-RTS ghost projections operate 100% client-side.
+        // 纯客户端模式：绝不向服务端发送自定义 RTSBuilding 网络包。
+        // 本地 RTS 镜头、BuilderScreen 界面与 GTNH-RTS 幽灵投影均 100% 在客户端本地运行。
     }
 
     public static void sendSetMode(BuilderMode mode) {
@@ -83,7 +83,7 @@ public final class RtsClientPacketGateway {
     }
 
     public static void sendToggleCamera(boolean startAtPlayerHead) {
-        // Pure client-side RTS camera — works on both singleplayer and any server without server mod!
+        // 纯客户端 RTS 镜头——在单人模式及任何无服务端模组的服务器上均可正常工作！
         com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get()
                 .toggleLocalCamera(startAtPlayerHead);
     }

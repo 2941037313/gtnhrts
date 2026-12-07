@@ -203,7 +203,7 @@ public final class RtsBindingServiceImpl implements BindingService {
     }
 
     // ────────────────────────────────────────────────────────────────
-    //  Internal helpers
+    //  内部辅助方法
     // ────────────────────────────────────────────────────────────────
 
     private void applyUpdate(EntityPlayerMP player, RtsStorageSession session, RtsStorageBindings.UpdateResult update) {

@@ -6,21 +6,20 @@ import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
 
 /**
- * Verbatim MuoniumPlayer v2.7.1-gtnh.3 island-to-window morph transition controller
- * ({@code PlayerIslandTransition} semantics powered directly by vendored {@link PlayerIslandMotion}
- * and {@link TransitionCurveCache#MOTION}).
+ * 完整复刻自 MuoniumPlayer v2.7.1-gtnh.3 的灵动岛至主窗口形态过渡控制器
+ * （直接由内置的 {@link PlayerIslandMotion} 与 {@link TransitionCurveCache#MOTION} 驱动
+ * {@code PlayerIslandTransition} 语义）。
  *
- * <p>Lifecycle:
+ * <p>生命周期：
  * <ul>
- *   <li>{@code IDLE -> OPENING}: Captures the live Dynamic Island (or expanded card) anchor bounds,
- *       retracts/hides the real HUD Dynamic Island, and unfolds smoothly into the full-height
- *       {@link LiquidCommanderScreen} window using MuoniumPlayer's exact 6-channel critically damped
- *       analytic spring ({@code 880ms / 3.0 = 293ms}).</li>
- *   <li>{@code OPEN}: Dynamic Island stays completely hidden while the taller console occupies its top space.</li>
- *   <li>{@code OPEN/OPENING -> CLOSING}: Preserves current bounds &amp; velocity and folds smoothly back
- *       into the top-center compact Dynamic Island capsule ({@code 650ms / 3.0 = 217ms}).</li>
- *   <li>{@code CLOSING -> IDLE}: Hands off cleanly to the HUD Dynamic Island and fires MuoniumPlayer's
- *       exact 260ms {@code beginPlayerAbsorbImpact()} squash-and-stretch catch wave.</li>
+ *   <li>{@code IDLE -> OPENING}：捕获当前灵动岛（或展开态卡片）的锚点边界，收起并隐藏 HUD 上的真实灵动岛，
+ *       并使用 MuoniumPlayer 原汁原味的六通道临界阻尼解析弹簧（{@code 880ms / 3.0 = 293ms}）
+ *       平滑展开为全高 {@link LiquidCommanderScreen} 窗口。</li>
+ *   <li>{@code OPEN}：在更高的控制台窗口占据顶部区域期间，保持灵动岛完全隐藏。</li>
+ *   <li>{@code OPEN/OPENING -> CLOSING}：保留当前边界与瞬时速度，平滑折叠收回至顶部居中的紧凑态灵动岛胶囊
+ *       （{@code 650ms / 3.0 = 217ms}）。</li>
+ *   <li>{@code CLOSING -> IDLE}：干净地交接回 HUD 灵动岛，并触发 MuoniumPlayer 原版的
+ *       260ms {@code beginPlayerAbsorbImpact()} 挤压拉伸接住回弹波。</li>
  * </ul>
  */
 public final class CommanderIslandTransition {
@@ -30,7 +29,7 @@ public final class CommanderIslandTransition {
     private static final int OPEN = 2;
     private static final int CLOSING = 3;
 
-    /** Verbatim MuoniumPlayer HudConfig.playerFadeSpeed default (3.0x -> ~293ms open, ~217ms close). */
+    /** 复刻 MuoniumPlayer HudConfig.playerFadeSpeed 默认倍率（3.0x -> 约 293ms 展开，约 217ms 关闭）。 */
     public static final float DEFAULT_SPEED = 3.0f;
 
     private static final PlayerIslandMotion MOVEMENT = new PlayerIslandMotion();
@@ -45,7 +44,7 @@ public final class CommanderIslandTransition {
 
     private CommanderIslandTransition() {}
 
-    /** Begins (or reverses) opening from the live Dynamic Island bounds into the full-height console window. */
+    /** 从当前灵动岛边界开始展开（或反向恢复展开）为全高控制台窗口。 */
     public static void open(double screenW, double tx, double ty, double tw, double th, double tr, float speedMultiplier) {
         float prevSpeed = speed;
         speed = clampSpeed(speedMultiplier);
@@ -93,7 +92,7 @@ public final class CommanderIslandTransition {
         MOVEMENT.sample(0.0, FRAME);
     }
 
-    /** Smoothly folds the console window back into the top-center compact Dynamic Island capsule. */
+    /** 将控制台窗口平滑折叠收回至顶部居中的紧凑态灵动岛胶囊。 */
     public static void close(double screenW) {
         if (state == OPENING || state == OPEN) {
             double[] compact = captureCompactIslandBounds(screenW);
@@ -111,7 +110,7 @@ public final class CommanderIslandTransition {
         }
     }
 
-    /** External screen switch abort (preserves absorb impact if normal animated close already reached IDLE). */
+    /** 外部界面切换导致的中断退出（若常规关闭动画已落定至 IDLE，则保留吸收回弹动效）。 */
     public static void abort() {
         if (state == IDLE) {
             return;
@@ -124,7 +123,7 @@ public final class CommanderIslandTransition {
         MOVEMENT.sample(0.0, FRAME);
     }
 
-    /** Advances the verbatim analytic motion clock once per rendered frame. */
+    /** 每个渲染帧推进一次解析运动时钟。 */
     public static void tick(double screenW, double tx, double ty, double tw, double th, double tr) {
         boolean layoutChanged = (tx != targetX || ty != targetY || tw != targetW || th != targetH || tr != targetR);
         targetX = tx;
@@ -138,7 +137,7 @@ public final class CommanderIslandTransition {
             if (layoutChanged) {
                 MOVEMENT.snap(targetX, targetY, targetW, targetH, targetR, 1.0);
             }
-            // Keep HUD Dynamic Island cleanly retracted while Commander screen remains open
+            // 在指挥台界面保持打开期间，使 HUD 灵动岛维持收起隐藏状态
             RtsDynamicIsland.get().keepPlayerSurfaceHidden();
             MuoniumIslandBridge.notifyPlayerSurfaceBegin();
         } else if (state == OPENING && !MOVEMENT.targets(targetX, targetY, targetW, targetH, targetR)) {
@@ -195,7 +194,7 @@ public final class CommanderIslandTransition {
         return FRAME;
     }
 
-    /** Emphasized M3 curve sample matching PlayerIslandTransition surface/edge accent pulse. */
+    /** 与 PlayerIslandTransition 表面/边缘强调脉冲对齐的 M3 强调曲线采样。 */
     public static double motionCurve(double t) {
         return TransitionCurveCache.MOTION.at(t);
     }

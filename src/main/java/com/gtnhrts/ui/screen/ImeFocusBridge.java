@@ -10,15 +10,14 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /**
- * Bridges custom non-{@link GuiTextField} text inputs (such as {@link LiquidWidgets.TextInput} and
- * RTS container overlay search bars) to GTNH 2.9.0's {@code lwjgl3ify 3.x} SDL3 text-input lifecycle
- * ({@code SDL_StartTextInput} / {@code SDL_StopTextInput} / {@code SDL_SetTextInputArea}) and
- * {@code IMBlocker} focus hooks.
+ * 将自定义的非 {@link GuiTextField} 文本输入框（如 {@link LiquidWidgets.TextInput} 及 RTS 容器叠加层搜索栏）
+ * 桥接至 GTNH 2.9.0 的 {@code lwjgl3ify 3.x} SDL3 文本输入生命周期
+ * （{@code SDL_StartTextInput} / {@code SDL_StopTextInput} / {@code SDL_SetTextInputArea}）与
+ * {@code IMBlocker} 焦点钩子。
  *
- * <p>Uses a hidden vanilla {@link GuiTextField} proxy (zero compile-time dependency on {@code lwjgl3ify})
- * so {@code lwjgl3ify}'s {@code MixinGuiTextField} automatically activates OS IME input and aligns
- * the native IME candidate popup right at our Hi-DPI caret, while also remaining 100% safe under
- * headless JUnit tests and legacy LWJGL2 environments.</p>
+ * <p>借助隐藏的原版 {@link GuiTextField} 代理对象（对 {@code lwjgl3ify} 零编译期依赖），
+ * 让 {@code lwjgl3ify} 的 {@code MixinGuiTextField} 自动激活操作系统输入法（IME），并将原生候选词弹窗
+ * 精准对齐到 Hi-DPI 光标正下方，同时在无头 JUnit 测试与旧版 LWJGL2 环境下保持 100% 安全。</p>
  */
 public final class ImeFocusBridge {
 
@@ -39,15 +38,14 @@ public final class ImeFocusBridge {
     private int cachedScaledH = 1;
 
     /**
-     * Pure-Java headless-testable policy deciding whether a printable character event should be skipped
-     * to avoid double-typing when {@code lwjgl3ify 3.x} SDL3 text input is active.
+     * 纯 Java 无头可测试判定策略：决定当 {@code lwjgl3ify 3.x} SDL3 文本输入处于激活态时，
+     * 是否跳过某个可打印字符事件以避免双倍重复输入。
      *
-     * <p>When {@code SDL_StartTextInput} is enabled, pressing a printable physical key produces BOTH
-     * a physical key event ({@code keyCode != 0}) AND a translated {@code SDL_EVENT_TEXT_INPUT} virtual
-     * character event ({@code keyCode == 0}), whereas CJK IME commits arrive strictly with
-     * {@code keyCode == 0}. Skipping printable non-Ctrl physical events prevents doubled ASCII input
-     * while preserving all control keys (Backspace, Delete, Enter, arrows, Ctrl+A/C/V/X) and all CJK
-     * IME commits.</p>
+     * <p>启用 {@code SDL_StartTextInput} 后，按下可打印物理按键会同时产生一个物理按键事件（{@code keyCode != 0}）
+     * 和一个翻译后的 {@code SDL_EVENT_TEXT_INPUT} 虚拟字符事件（{@code keyCode == 0}），
+     * 而中日韩 IME 上屏文本严格以 {@code keyCode == 0} 到达。跳过未按住 Ctrl 的可打印物理按键事件
+     * 即可消除 ASCII 双重输入，同时完整保留所有控制键（Backspace、Delete、Enter、方向键、Ctrl+A/C/V/X）
+     * 与全部 CJK 输入法上屏内容。</p>
      */
     public static boolean shouldSkipDuplicatePhysicalChar(
             char ch, int keyCode, boolean ctrlDown, boolean sdlTextInputActive) {
@@ -55,16 +53,16 @@ public final class ImeFocusBridge {
     }
 
     /**
-     * Normalizes an adapted key code (such as {@code rawKey == KEY_NONE ? rawChar + 256 : rawKey})
-     * back to the physical LWJGL key code ({@code 0} for virtual/IME character events).
+     * 将适配转换后的键码（如 {@code rawKey == KEY_NONE ? rawChar + 256 : rawKey}）
+     * 还原为底层物理 LWJGL 键码（虚拟字符与 IME 上屏事件还原为 {@code 0}）。
      */
     public static int normalizePhysicalKeyCode(int keyCode) {
         return (keyCode <= 0 || keyCode >= 256) ? 0 : keyCode;
     }
 
     /**
-     * Pure-Java helper resolving whether SDL3 text input is active across both {@code lwjgl3ify 3.1+}
-     * ({@code isTextInputActive()}) and GTNH 2.9.0's {@code lwjgl3ify 3.0.x} ({@code textInputDepth > 0}).
+     * 纯 Java 辅助方法：兼容判定 {@code lwjgl3ify 3.1+}（{@code isTextInputActive()}）与
+     * GTNH 2.9.0 所用的 {@code lwjgl3ify 3.0.x}（{@code textInputDepth > 0}）下 SDL3 文本输入是否处于激活态。
      */
     public static boolean resolveTextInputActive(Boolean methodResult, Number depthFieldValue) {
         if (methodResult != null) {
@@ -73,7 +71,7 @@ public final class ImeFocusBridge {
         return depthFieldValue != null && depthFieldValue.intValue() > 0;
     }
 
-    /** Returns {@code true} if {@code lwjgl3ify 3.x} SDL3 text input is currently active (supports both 3.0.x and 3.1+). */
+    /** 若当前 {@code lwjgl3ify 3.x} 的 SDL3 文本输入处于激活态则返回 {@code true}（兼容 3.0.x 与 3.1+）。 */
     public static boolean isLwjgl3ifyTextInputActive() {
         ensureLwjgl3ifyProbed();
         Boolean methodRes = null;
@@ -98,9 +96,8 @@ public final class ImeFocusBridge {
     }
 
     /**
-     * Drains {@code lwjgl3ify}'s shared {@code TextFieldHandler.textBuffer} after our custom input
-     * consumes text events, preventing unconsumed characters from leaking into a vanilla
-     * {@link GuiTextField} (such as NEI's search bar) if focus switches directly.
+     * 在自定义输入框消费完文本事件后清空 {@code lwjgl3ify} 共享的 {@code TextFieldHandler.textBuffer}，
+     * 防止直接切换焦点时残留字符泄漏进原版 {@link GuiTextField}（如 NEI 搜索栏）。
      */
     public static void clearLwjgl3ifyTextBuffer() {
         ensureLwjgl3ifyProbed();
@@ -137,7 +134,7 @@ public final class ImeFocusBridge {
                     fTextBuffer = cls.getField("textBuffer");
                 } catch (Throwable ignored) {}
             } catch (Throwable ignored) {
-                // Not running under lwjgl3ify 3.x (e.g. headless JUnit test or legacy LWJGL2)
+                // 未运行在 lwjgl3ify 3.x 环境下（例如无头 JUnit 测试或旧版 LWJGL2）
             }
             lwjgl3ifyProbed = true;
         }
@@ -147,10 +144,10 @@ public final class ImeFocusBridge {
         return active;
     }
 
-    /** Activates or deactivates OS IME text input symmetrically (strictly idempotent). */
+    /** 对称地激活或停用操作系统 IME 文本输入（严格幂等）。 */
     public void setActive(boolean shouldBeActive) {
         if (shouldBeActive == active) {
-            // Re-assert proxy focus if another GuiTextField (e.g. NEI) cleared TextFieldHandler.focusedTextInput
+            // 若其他 GuiTextField（如 NEI）清空了 TextFieldHandler.focusedTextInput，则重新声明代理焦点
             if (active) {
                 reassertProxyFocusIfNeeded();
             }
@@ -164,7 +161,7 @@ public final class ImeFocusBridge {
         }
     }
 
-    /** Releases IME focus unconditionally (safe to invoke from {@code onGuiClosed()} / headless tests). */
+    /** 无条件释放 IME 焦点（可在 {@code onGuiClosed()} 或无头测试中安全调用）。 */
     public void release() {
         if (!active && !directBeginFallback && (proxyField == null || !proxyField.isFocused())) {
             return;
@@ -174,9 +171,8 @@ public final class ImeFocusBridge {
     }
 
     /**
-     * Synchronizes the hidden {@link GuiTextField} proxy's screen rectangle in virtual CSS pixels
-     * ({@link UiScaleFrame}) so {@code lwjgl3ify}'s {@code SDL_SetTextInputArea} places the native
-     * IME candidate popup directly below the active caret.
+     * 以虚拟 CSS 像素（{@link UiScaleFrame}）同步隐藏 {@link GuiTextField} 代理的屏幕矩形，
+     * 使 {@code lwjgl3ify} 的 {@code SDL_SetTextInputArea} 将原生输入法候选窗精准定位在当前光标正下方。
      */
     public void updateCandidateRectVirtual(double caretVirtualX, double inputVirtualY,
                                            double inputVirtualW, double inputVirtualH) {
@@ -203,7 +199,7 @@ public final class ImeFocusBridge {
         } catch (Throwable ignored) {}
     }
 
-    /** Synchronizes the hidden {@link GuiTextField} proxy rectangle directly in Minecraft GUI coordinates. */
+    /** 直接以 Minecraft GUI 缩放坐标同步隐藏 {@link GuiTextField} 代理的屏幕矩形。 */
     public void updateCandidateRectMcGui(int mcX, int mcY, int mcW, int mcH) {
         if (!active) return;
         GuiTextField proxy = ensureProxyField();
@@ -263,7 +259,7 @@ public final class ImeFocusBridge {
                 proxy.setFocused(true);
             } catch (Throwable ignored) {}
         }
-        // Fallback if lwjgl3ify's MixinGuiTextField did not activate text input (or proxy unavailable)
+        // 若 lwjgl3ify 的 MixinGuiTextField 未能激活文本输入（或代理对象不可用）时的兜底回退处理
         ensureLwjgl3ifyProbed();
         if (mBeginTextInput != null && !isLwjgl3ifyTextInputActive()) {
             try {

@@ -42,7 +42,7 @@ public class RtsStorageSession {
     // §3  会话开关与虚拟流体模块（SessionFlags）
     // ======================================================================
 
-    /** useBdNetwork, autoStoreMinedDrops, internalFluidMb */
+    /** 会话开关及内部虚拟流体状态（useBdNetwork, autoStoreMinedDrops, internalFluidMb） */
     public final SessionFlags sessionFlags = new SessionFlags();
 
     // ======================================================================

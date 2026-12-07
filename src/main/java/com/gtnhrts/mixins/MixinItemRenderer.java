@@ -8,8 +8,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Hides first-person held item / offhand / vignette overlays in 3D RTS camera mode across
- * vanilla rendering, Backhand offhand hooks, and Angelica Iris HandRenderer.
+ * 在 3D RTS 自由视角模式下隐藏第一人称手持物品、副手物品与暗角叠加层，
+ * 同时兼容原版渲染、Backhand 副手钩子以及 Angelica Iris HandRenderer。
  */
 @Mixin(ItemRenderer.class)
 public abstract class MixinItemRenderer {

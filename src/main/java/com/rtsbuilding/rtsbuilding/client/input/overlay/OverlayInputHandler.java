@@ -40,7 +40,7 @@ public final class OverlayInputHandler {
     }
 
     // =========================================================================
-    //  Search focus
+    //  搜索框焦点
     // =========================================================================
 
     public static void clearOverlaySearchFocus() {
@@ -76,7 +76,7 @@ public final class OverlayInputHandler {
     }
 
     // =========================================================================
-    //  Sync helpers
+    //  同步辅助方法
     // =========================================================================
 
     public static void syncOverlaySearchDrafts(ClientRtsController controller) {
@@ -174,7 +174,7 @@ public final class OverlayInputHandler {
     }
 
     // =========================================================================
-    //  Overlay drag
+    //  悬浮层拖拽
     // =========================================================================
 
     public static void beginOverlayDrag(double mouseX, double mouseY, OverlayLayout layout) {
@@ -206,7 +206,7 @@ public final class OverlayInputHandler {
     }
 
     // =========================================================================
-    //  State toggles
+    //  状态切换
     // =========================================================================
 
     public static void disableContainerOverlay() {

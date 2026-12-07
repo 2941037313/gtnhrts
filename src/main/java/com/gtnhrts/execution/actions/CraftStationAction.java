@@ -18,16 +18,15 @@ import net.minecraft.tileentity.TileEntity;
 import java.util.List;
 
 /**
- * Executes a Crafting Station (3x3 Crafting Table / Tinkers' Crafting Station) or 2x2 inventory crafting stage.
- * Automatically handles OreDictionary matches and preserves GT non-consumed crafting tools (hammer/file/wrench/etc.)
- * by returning them safely to the player's inventory before closing the GUI.
+ * 执行工作台（3x3 原版工作台 / 匠魂工作站）或玩家背包 2x2 随身合成工序。
+ * 自动处理矿辞（OreDictionary）匹配，并在关闭 GUI 前将格雷科技非消耗合成工具（锤 / 锉刀 / 扳手等）
+ * 安全收回玩家背包，防止工具遗留在合成格中。
  */
 public final class CraftStationAction implements IExecutionStep {
     /**
-     * Pure-Java headless-testable batch-cap and result-collection safety rules (zero Minecraft imports).
-     * Ensures NEI / direct grid fills never shatter low-durability GT tools, never overflow player inventory
-     * on unstackable/small-stack outputs, and never falsely increment {@code batchesCompleted} when
-     * {@code craftResultSlot} still holds an uncollected output stack.
+     * 可无头测试的纯 Java 合成批量上限与产物收取安全规则（零 Minecraft 导入）。
+     * 确保 NEI 自动填格或手动填格绝不会敲碎低耐久的 GT 工具、绝不会在合成不可堆叠/小堆叠产物时撑爆玩家背包，
+     * 也绝不会在输出槽 {@code craftResultSlot} 仍残留未取走产物时误增 {@code batchesCompleted}。
      */
     public static final class BatchSafetyPolicy {
         private BatchSafetyPolicy() {}
@@ -84,7 +83,7 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     private final ProductionPlan.PlannedStage stage;
-    private final WorldStation station; // null means 2x2 player inventory
+    private final WorldStation station; // null 表示使用玩家背包自带的 2x2 合成格
     private com.gtnhrts.baritone.api.BlockPos3 nextTargetHint;
     private final WalkAndOpenAction walkAction;
     private final GuiClickDriver clicker = new GuiClickDriver();
@@ -216,16 +215,16 @@ public final class CraftStationAction implements IExecutionStep {
                 }
                 ContainerSlotAdapter slots = inspectActive(mc, open);
                 List<IngredientSpec> pattern = stage.recipe.craftingGrid;
-                int gridSize = slots.craftGridSlots.size(); // 4 for 2x2, 9 for 3x3
+                int gridSize = slots.craftGridSlots.size(); // 2x2 合成格为 4 格，3x3 工作台为 9 格
                 if (gridSize == 0 || slots.craftResultSlot == null) {
                     failureReason = "Could not detect crafting grid slots";
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
 
-                // Compute BOTH safe tool durability cap AND player inventory output capacity BEFORE calling NEI
-                // or filling the grid, so shift-clicking craftResultSlot NEVER shatters a worn GT tool or overflows
-                // unstackable/small-stack outputs (maxStackSize == 1 or 16)!
+                // 在调用 NEI 自动填格或手动摆放原料之前，同时计算 GT 工具安全耐久上限与玩家背包输出容纳上限，
+                // 确保 Shift 点击输出槽 craftResultSlot 时绝不会敲爆残血 GT 工具，也绝不会导致不可堆叠/小堆叠产物
+                // （maxStackSize == 1 或 16）因放不下而溢出卡死！
                 int remainingBatches = Math.max(1, stage.batches - batchesCompleted);
                 int maxSafeToolBatches = computeMaxSafeToolBatches(slots, pattern, remainingBatches);
                 int maxOutputBatchesFit = computeMaxOutputBatchesFit(
@@ -235,7 +234,7 @@ public final class CraftStationAction implements IExecutionStep {
                 int safeBatchCap = BatchSafetyPolicy.computeSafeBatchCap(
                         remainingBatches, maxSafeToolBatches, maxOutputBatchesFit, freesSlotOnFill);
 
-                // If NEI already filled the grid (or items from an earlier tick already yield the output) -> take result!
+                // 若 NEI 已填好合成格（或上一 tick 摆放的原料已产出目标物品）-> 直接取走合成结果！
                 ItemStack existingOut = slots.craftResultSlot.getStack();
                 if (existingOut != null && matchesCraftOutput(existingOut, stage.recipe.primaryOutput)) {
                     if (maxOutputBatchesFit <= 0) {
@@ -255,9 +254,9 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Fast path: invoke GTNH NEI's native CraftingStationOverlayHandler / DefaultOverlayHandler!
-                // Bug #11: Allow NEI transfer even on subsequent batches when a non-consumed GT tool remains in the grid,
-                // strictly bounded by safeBatchCap (tool durability & player output slot space!).
+                // 极速通道：直接调用 GTNH NEI 原生的 CraftingStationOverlayHandler / DefaultOverlayHandler 自动填格！
+                // Bug #11：即便后续批次中非消耗的 GT 工具仍留在合成格内，也允许继续调用 NEI 自动补齐原料，
+                // 并将单轮批量严格限制在 safeBatchCap（受工具剩余耐久与背包可用输出空间双重约束！）以内。
                 if (!triedNeiFillThisBatch && station != null) {
                     triedNeiFillThisBatch = true;
                     boolean hasNearBreakingToolInGrid = false;
@@ -295,7 +294,7 @@ public final class CraftStationAction implements IExecutionStep {
                         }
                         continue;
                     }
-                    // Already populated with matching item (or non-consumed GT tool from previous batch)
+                    // 当前格子已放有匹配原料（或上一批留下的非消耗 GT 合成工具）
                     if (gridSlot.getHasStack() && matchesSpec(gridSlot.getStack(), spec)) {
                         if (!spec.nonConsumed || !ToolSet1710.isNearBreaking(gridSlot.getStack())) {
                             continue;
@@ -315,7 +314,7 @@ public final class CraftStationAction implements IExecutionStep {
                     Slot playerSrc = findPlayerSlotForSpec(slots, spec);
                     if (playerSrc == null) {
                         if (movedThisTick > 0) {
-                            return Status.RUNNING; // Let queued burst finish updating slot counts first
+                            return Status.RUNNING; // 等待已排队的点击序列先同步更新各槽位的物品数量
                         }
                         GtnhRtsMod.LOG.error("[CraftStation] Missing {} for grid[{}] (recipe={}, gridFilledSoFar={})",
                                 spec.label, targetGridIndex, stage.recipe.recipeId, dumpGrid(slots));
@@ -325,12 +324,12 @@ public final class CraftStationAction implements IExecutionStep {
                     }
                     ItemStack srcStack = playerSrc.getStack();
                     if (usedPlayerSlots.contains(playerSrc.slotNumber)) {
-                        return Status.RUNNING; // Let queued clicks sync updated stack size on this slot first
+                        return Status.RUNNING; // 等待已排队的点击操作先同步完该槽位更新后的堆叠数量
                     }
                     boolean isNbtOrTool = spec.nonConsumed || srcStack.isItemStackDamageable()
                             || srcStack.hasTagCompound() || srcStack.getMaxStackSize() <= 1;
                     if (!isNbtOrTool) {
-                        // Collect ALL empty grid slots that accept this exact stack so we pick up ONCE & distribute!
+                        // 收集所有需要放入同一种原料栈的空闲合成槽，实现一次拿起、多格分摊摆放！
                         java.util.List<Slot> matchingGridSlots = new java.util.ArrayList<>();
                         for (int j = i; j < pattern.size(); j++) {
                             IngredientSpec sp2 = pattern.get(j);
@@ -398,7 +397,7 @@ public final class CraftStationAction implements IExecutionStep {
                     pendingCraftSettleTicks--;
                     int afterCount = countOutputInPlayerInv(mc, stage.recipe.primaryOutput);
                     int gainedItems = pendingCraftBeforeCount >= 0 ? Math.max(0, afterCount - pendingCraftBeforeCount) : 0;
-                    // Early-exit settle as soon as gainedItems > 0; wait full settle budget before fallback!
+                    // 一旦检测到背包新增产物 gainedItems > 0 立即提前结束等待；回退前则跑满完整同步等待预算！
                     if (gainedItems > 0 || pendingCraftSettleTicks == 0) {
                         ContainerSlotAdapter curSlots = inspectActive(mc, open);
                         boolean outStillPresent = curSlots.craftResultSlot != null
@@ -409,7 +408,7 @@ public final class CraftStationAction implements IExecutionStep {
                         pendingCraftBeforeCount = -1;
                         pendingCraftSettleTicks = 0;
                         if (craftedBatches <= 0) {
-                            // Never falsely increment batchesCompleted while result stack sits uncollected in craftResultSlot!
+                            // 只要合成结果仍滞留在输出槽 craftResultSlot 未被取走，绝不误累加 batchesCompleted！
                             int fitNow = computeMaxOutputBatchesFit(
                                     curSlots, stage.recipe.primaryOutput, stage.recipe.primaryOutputCount);
                             if (fitNow <= 0) {
@@ -473,8 +472,8 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Shift-click takes ALL craftable batches in the grid in ONE atomic click;
-                // on retry #2 fall back to direct cursor pickup + player slot placement!
+                // Shift 左键点击可通过单次原子点击一次性取走合成格中所有可合成批次；
+                // 第 2 次重试时则回退为普通左键拿起至光标 + 手动放入玩家背包空槽！
                 pendingCraftBeforeCount = countOutputInPlayerInv(mc, stage.recipe.primaryOutput);
                 Slot directDst = (takeResultRetries >= 2) ? findPlayerDestinationSlotForOutput(slots, out) : null;
                 if (directDst != null) {
@@ -542,9 +541,9 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     /**
-     * Bug #120: Matches expected crafting output while also accepting GT5u electric tool uncharged variants
-     * ({@code gregtech:gt.metatool.01}, where even meta = charged and {@code meta + 1} = uncharged empty tool
-     * produced when crafted from an uncharged battery, e.g. 160 -> 161 Electric Soldering Iron).
+     * Bug #120：匹配预期合成产物的同时兼容 GT5u 电动工具的无电变体
+     * （在 {@code gregtech:gt.metatool.01} 中，偶数 meta 代表有电状态，而用空电池合成出的无电新工具
+     * 其 meta 为 {@code meta + 1}，例如 160 -> 161 电动烙铁）。
      */
     private static boolean matchesCraftOutput(ItemStack stack, ItemKey expected) {
         if (ItemKeyAdapter.stackMatches(stack, expected)) return true;
@@ -586,7 +585,7 @@ public final class CraftStationAction implements IExecutionStep {
 
     private static int mapPatternIndexToGrid(int patternIdx, int gridSize) {
         if (gridSize >= 9) return patternIdx;
-        // 3x3 pattern (0,1 / 3,4) mapped onto 2x2 inventory grid (0,1 / 2,3)
+        // 将 3x3 配方格左上角（0,1 / 3,4）映射至玩家背包 2x2 合成格（0,1 / 2,3）
         int row = patternIdx / 3;
         int col = patternIdx % 3;
         if (row >= 2 || col >= 2) return -1;
@@ -704,7 +703,7 @@ public final class CraftStationAction implements IExecutionStep {
     }
 
     private static Slot findPlayerSlotForSpec(ContainerSlotAdapter slots, IngredientSpec spec) {
-        // Search player inventory first, then any adjacent chest slots exposed by Tinkers' Construct Crafting Station!
+        // 优先搜索玩家自身背包，随后再搜索匠魂工作站（Crafting Station）暴露的相邻箱子扩展槽位！
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;

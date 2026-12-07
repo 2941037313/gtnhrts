@@ -3,9 +3,9 @@ package com.rtsbuilding.rtsbuilding.util;
 import java.util.Map;
 
 /**
- * Shared count normalization for storage summaries, recent entries, and UI
- * payload totals. A count only becomes {@code Long.MAX_VALUE} when arithmetic
- * really saturates there; normal large storage networks should remain finite.
+ * 供存储汇总、最近使用条目与 UI 载荷总数共享的物品数量归一化工具。
+ * 仅当算术运算真正发生上溢饱和时，数量才会变为 {@code Long.MAX_VALUE}；
+ * 正常的大型存储网络均应保持精确的有限数值。
  */
 public final class RtsCountUtil {
     private RtsCountUtil() {

@@ -13,12 +13,11 @@ import cpw.mods.fml.common.ModContainer;
 import java.util.*;
 
 /**
- * Client-side cache for the lightweight RTS creative picker.
+ * 轻量级 RTS 创造模式物品选择器的客户端缓存。
  * <p>
- * This class only reads creative tabs when the RTS creative tab is rendered.
- * It deliberately treats modded creative tabs as optional data: if a tab throws
- * while exposing its icon, label, or items, that tab is skipped so a broken
- * modded creative tab cannot take down the RTS screen.
+ * 此类仅在渲染 RTS 创造物品页签时按需读取创造模式物品栏。
+ * 它刻意将其他模组的创造页签视为可选数据：若某个模组页签在读取图标、标题
+ * 或物品列表时抛出异常，将自动跳过该页签，防止损坏的模组创造页签导致 RTS 界面崩溃。
  */
 public final class RtsCreativeItemCatalog {
     private static final String ALL_TOKEN = "all";

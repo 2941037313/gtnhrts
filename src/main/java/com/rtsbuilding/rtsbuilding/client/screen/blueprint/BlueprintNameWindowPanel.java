@@ -17,11 +17,10 @@ import java.util.List;
 import java.util.Collections;
 
 /**
- * Window-layer shell for blueprint save/rename naming.
+ * 蓝图保存/重命名输入弹窗的浮动窗口外壳。
  *
- * <p>The blueprint file operation state remains in {@link BlueprintPanel}; this
- * class only exposes that state through the shared RTS floating-window chrome so
- * it can stack with settings, guide, storage, and blueprint control windows.
+ * <p>蓝图文件操作状态仍保留在 {@link BlueprintPanel} 中；本类仅通过共享的 RTS 浮动窗口框架
+ * 暴露该状态，使其能够与设置、指南、存储及蓝图控制窗口正常叠放管理。
  */
 public final class BlueprintNameWindowPanel extends RtsWindowPanel {
     private static final int DEFAULT_W = BlueprintWindowLayout.NAME_W;

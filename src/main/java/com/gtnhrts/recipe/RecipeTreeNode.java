@@ -7,10 +7,9 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Hierarchical production tree node inspired by NEI-RecipeTree's MaterialNode.
- * Built alongside the flat execution stages so the RTS GUI can display the entire
- * multi-stage machine/crafting tree, highlight missing leaves in red, and allow
- * clicking any node to pick an alternative recipe directly in NEI.
+ * 受 NEI-RecipeTree 的 MaterialNode 启发的分层生产配方树节点。
+ * 与扁平执行阶段同步构建，使 RTS 界面能够直观展示完整的多阶段机器/合成树、
+ * 用红色高亮标出缺失的底层叶节点原料，并支持点击任意节点直接跳转到 NEI 切换替代配方。
  */
 public final class RecipeTreeNode {
     public final ItemKey item;

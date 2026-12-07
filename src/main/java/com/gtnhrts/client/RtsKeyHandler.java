@@ -15,16 +15,16 @@ import net.minecraft.util.EnumChatFormatting;
 import org.lwjgl.input.Keyboard;
 
 /**
- * Registers GTNH RTS Auto-Crafting keybindings with zero conflict against Hcrab/RTSbuilding
- * (which owns [G] for Top-Down RTS Building mode and [P] for Pin Quick Slot inside RTS mode).
+ * 注册 GTNH RTS 自动合成快捷键，并与 Hcrab/RTSbuilding 保持零冲突
+ * （后者占用 [G] 键开启俯视角 RTS 建造模式，并在 RTS 模式内使用 [P] 键固定快捷栏槽位）。
  */
 public final class RtsKeyHandler {
     private static final String CATEGORY = "key.categories.gtnhrts";
 
-    /** Opens GTNH Multi-Stage Auto-Crafting Commander ([B], leaving [G] natively for RTS Building!). */
+    /** 打开 GTNH 多阶段自动合成指挥官界面（默认 [B] 键，将 [G] 键原封不动留给 RTS 建造模式！）。 */
     public static final KeyBinding KEY_OPEN_RTS =
             new KeyBinding("key.gtnhrts.open_rts", Keyboard.KEY_B, CATEGORY);
-    /** Opens GTNH OreSim + SeedCracker + Seed-Mining panel ([O], matching oHfok/oresim). */
+    /** 打开 GTNH OreSim + SeedCracker + 种子导引挖矿面板（默认 [O] 键，与 oHfok/oresim 保持一致）。 */
     public static final KeyBinding KEY_OPEN_ORESIM =
             new KeyBinding("key.gtnhrts.open_oresim", Keyboard.KEY_O, CATEGORY);
     public static final KeyBinding KEY_PRODUCE_HOVER =
@@ -50,7 +50,7 @@ public final class RtsKeyHandler {
         return KEY_PRODUCE_HOVER.getKeyCode();
     }
 
-    /** Formats a live user KeyBinding name safely (works in headless tests and with custom options.txt binds). */
+    /** 安全格式化用户当前绑定的快捷键名称（兼容无头测试与自定义 options.txt 按键绑定）。 */
     public static String keyLabel(KeyBinding kb, String fallback) {
         if (kb == null) return fallback;
         try {
@@ -75,11 +75,11 @@ public final class RtsKeyHandler {
         Minecraft mc = Minecraft.getMinecraft();
         if (KEY_OPEN_RTS.isPressed()) {
             if (mc.currentScreen == null && mc.thePlayer != null) {
-                // If the user rebound open_rts to F1, vanilla Minecraft also toggles hideGUI — restore HUD cleanly!
+                // 若用户将 open_rts 改绑到了 F1，原版 Minecraft 会同时切换 hideGUI —— 此处干净地恢复 HUD 显示！
                 if (KEY_OPEN_RTS.getKeyCode() == Keyboard.KEY_F1 && mc.gameSettings != null) {
                     mc.gameSettings.hideGUI = false;
                 }
-                // Opens the unified Liquid Glass GTNH-RTS Commander Console
+                // 打开统一的液态玻璃风格 GTNH-RTS 指挥官控制台
                 mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME));
             }
         }
@@ -92,7 +92,7 @@ public final class RtsKeyHandler {
             }
         }
         if (KEY_STOP_ALL.isPressed()) {
-            // Bug #15: F6 / KEY_STOP_ALL toggles Pause <-> Resume (Shift+F6 performs hard stop/cancel!)
+            // 修复 Bug #15：F6 / KEY_STOP_ALL 切换「暂停 <-> 继续」（按 Shift+F6 执行紧急硬停止/取消！）
             if (net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
                 boolean hasQueuedBuildOrDemo = (com.gtnhrts.projection.ProjectionManager.get().isAutoBuildEnabled()
                         && !com.gtnhrts.projection.ProjectionManager.get().isEmpty())

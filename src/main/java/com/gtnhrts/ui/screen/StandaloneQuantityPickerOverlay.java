@@ -15,8 +15,8 @@ import org.lwjgl.input.Mouse;
 import java.util.function.Consumer;
 
 /**
- * Lightweight standalone modal Quantity Picker rendered directly on top of NEI ({@code GuiRecipe})
- * or any open GUI without opening the full {@link LiquidCommanderScreen} or closing the underlying container.
+ * 直接叠加渲染在 NEI（{@code GuiRecipe}）或任意已打开容器界面最上方的轻量级独立数量选择模态窗，
+ * 无需打开完整的 {@link LiquidCommanderScreen}，也不会关闭底层容器界面。
  */
 public final class StandaloneQuantityPickerOverlay {
     private static final StandaloneQuantityPickerOverlay INSTANCE = new StandaloneQuantityPickerOverlay();
@@ -139,10 +139,9 @@ public final class StandaloneQuantityPickerOverlay {
     }
 
     /**
-     * Direct keyboard entrypoint used by {@link com.gtnhrts.nei.NeiBridge} because GTNH NEI's
-     * {@code GuiContainer.handleKeyboardInput()} does not call {@code super.handleKeyboardInput()}.
-     * Deduplicates against {@link Keyboard#getEventNanoseconds()} so a single physical keystroke
-     * is never processed twice even on non-NEI containers.
+     * 供 {@link com.gtnhrts.nei.NeiBridge} 直接调用的键盘输入入口（因为 GTNH NEI 的
+     * {@code GuiContainer.handleKeyboardInput()} 不会回调 {@code super.handleKeyboardInput()}）。
+     * 内部基于 {@link Keyboard#getEventNanoseconds()} 去重，确保即便在非 NEI 容器中单次物理按键也绝不会被重复处理两次。
      */
     public boolean handleKeyTyped(char ch, int code) {
         if (!overlays.isOpen()) return false;

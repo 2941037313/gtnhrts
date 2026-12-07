@@ -3,7 +3,7 @@ package com.gtnhrts.api.ui;
 import com.gtnhrts.client.RtsI18n;
 
 /**
- * Built-in OpenAI-compatible AI provider presets for quick 1-click UI configuration.
+ * 内置的 OpenAI 兼容 AI 服务商预设，便于在 UI 中一键快速配置。
  */
 public enum AiProviderPreset {
     OPENAI(
@@ -65,7 +65,7 @@ public enum AiProviderPreset {
         this.requiresApiKey = requiresApiKey;
     }
 
-    /** Dynamically localized preset display name matching the active client language. */
+    /** 匹配当前客户端语言的动态本地化预设显示名称。 */
     public String displayName() {
         return RtsI18n.zhEn(displayNameZh, displayNameEn);
     }

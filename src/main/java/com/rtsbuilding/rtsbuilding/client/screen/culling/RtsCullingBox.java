@@ -41,14 +41,14 @@ public final class RtsCullingBox {
         return pos != null && contains(pos.getX(), pos.getY(), pos.getZ());
     }
 
-    /** Zero-allocation coordinate check safe for Angelica/Celeritas async chunk meshing threads. */
+    /** 零对象分配的坐标检查，可安全用于 Angelica/Celeritas 异步区块网格构建线程。 */
     public boolean contains(int x, int y, int z) {
         return x >= min.getX() && x <= max.getX()
                 && y >= min.getY() && y <= max.getY()
                 && z >= min.getZ() && z <= max.getZ();
     }
 
-    /** Zero-allocation expanded AABB check for fast boundary-neighbor rejection during chunk meshing. */
+    /** 零对象分配的扩展 AABB 检查，用于区块网格构建期间快速排除边界邻格。 */
     public boolean containsExpanded(int x, int y, int z, int margin) {
         return x >= min.getX() - margin && x <= max.getX() + margin
                 && y >= min.getY() - margin && y <= max.getY() + margin

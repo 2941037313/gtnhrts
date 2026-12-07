@@ -1,35 +1,35 @@
 package com.gtnhrts.muonium.core.screens.ncm;
 
 /**
- * Pure, finite-duration critically damped motion in layout coordinates.
- * Retargets inherit the displayed position and velocity, not just an easing phase.
- * All times are milliseconds; velocities exposed by {@link Sample} are per second.
- * The owner advances this object once per visible frame on its render thread.
+ * 布局坐标系下的纯数学、有限时长临界阻尼运动模型。
+ * 重新设定目标（retarget）时会继承当前显示的位置与速度，而不仅仅是缓动相位。
+ * 所有时间单位均为毫秒；{@link Sample} 暴露的速度单位为每秒。
+ * 持有者需在渲染线程上于每个可见帧推进一次该对象。
  */
 public final class PlayerIslandMotion {
     public static final double OPEN_MILLIS = 880.0;
     public static final double CLOSE_MILLIS = 650.0;
     public static final double NEIGHBOR_MILLIS = 1000.0 / 30.0;
 
-    /** Caller-owned scratch data. Allocate once and reuse; sampling allocates nothing. */
+    /** 由调用方持有的复用暂存数据。分配一次即可重复使用，采样过程零内存分配。 */
     public static final class Sample {
         public double x, y, width, height, radius;
         public double velocityX, velocityY, velocityWidth, velocityHeight, velocityRadius;
         public double surfaceCenterX, surfaceCenterY, velocityCenterX, velocityCenterY;
         public double contentAlpha, contentAlphaVelocity, contentScale, contentScaleVelocity;
-        /** Affine mapping of panel layout coordinates: screen = scale * panel + translate. */
+        /** 面板布局坐标的仿射映射：screen = scale * panel + translate。 */
         public double contentTranslateX, contentTranslateY;
         public double contentTranslateVelocityX, contentTranslateVelocityY;
         public double targetCenterX, targetCenterY, targetWidth, targetHeight;
-        /** Actual offset after clipping to +/- NEIGHBOR_MILLIS and this retarget segment. */
+        /** 经裁剪至 +/- NEIGHBOR_MILLIS 及当前重定向片段边界后的实际时间偏移量。 */
         public double offsetMillis, timeMillis;
         public long segment;
     }
 
     /**
-     * First visible frame consumes zero time, including when nanoTime happens to be zero.
-     * Ordinary intervals up to 80ms are real time, independent of the speed setting.
-     * Longer interruptions discard excess time rather than building a catch-up debt.
+     * 首个可见帧消耗零时间（包括 nanoTime 恰好为零的极端情况）。
+     * 不超过 80ms 的常规帧间隔按真实时间推进，不受速度倍率设置影响。
+     * 更长的卡顿间隔会直接丢弃超出的时间，而不会累积追帧债务。
      */
     public static class FrameClock {
         private long previousNanos;
@@ -50,8 +50,8 @@ public final class PlayerIslandMotion {
             previousNanos = now;
             double elapsed = nanos / 1_000_000.0;
             if (elapsed <= 80.0) return elapsed;
-            // Even the fastest configured close (217ms) retains several visible steps.
-            // Tiny remaining tails may finish; a stall cannot consume a whole fresh segment.
+            // 即便是最快的配置关闭时长（217ms）也能保留若干可见步进帧。
+            // 微小的剩余尾段可以直接收尾；单次卡顿不会一口气吞掉整个新运动片段。
             return Math.min(NEIGHBOR_MILLIS, durationMillis * .25);
         }
     }
@@ -72,7 +72,7 @@ public final class PlayerIslandMotion {
         snap(0.0, 0.0, 1.0, 1.0, .5, 0.0);
     }
 
-    /** Content transform reference; changing layout is separate from changing motion. */
+    /** 内容变换基准；更新布局基准与触发运动过渡相互独立。 */
     public void setPanel(double px, double py, double pw, double ph) {
         panelX = finite(px);
         panelY = finite(py);
@@ -80,7 +80,7 @@ public final class PlayerIslandMotion {
         panelHeight = Math.max(1.0, finite(ph));
     }
 
-    /** Immediate lifecycle reset or already-open layout update, with zero velocity. */
+    /** 立即重置生命周期，或在已展开状态下直接更新布局（速度归零）。 */
     public void snap(double px, double py, double pw, double ph, double pr, double pa) {
         pw = Math.max(1.0, finite(pw));
         ph = Math.max(1.0, finite(ph));
@@ -102,17 +102,17 @@ public final class PlayerIslandMotion {
     }
 
     /**
-     * Begin/reverse a gesture, preserving all six channels' current velocities.
-     * Resize retargets use resetClock=false so continuously moving targets cannot freeze time.
+     * 启动或反转手势过渡，同时保留全部六个通道的当前速度。
+     * 尺寸调整类的重设目标使用 resetClock=false，避免连续移动的目标导致时钟冻结。
      */
     public void retarget(double px, double py, double pw, double ph, double pr, double pa,
                          double millis, boolean closing, boolean resetClock) {
         double nextDuration = Math.max(1.0, finite(millis));
         pw = Math.max(1.0, finite(pw));
         ph = Math.max(1.0, finite(ph));
-        // A fresh opening starts from rest, unlike an interrupted close. Ease the onset
-        // before the damped response and let width lead height slightly; the container
-        // unfolds instead of immediately scaling every edge at the same speed.
+        // 全新展开从静止起步，与中断关闭不同。先缓和起步阶段再进入阻尼响应，
+        // 并让宽度略微领先于高度推进；使容器呈现舒展打开的质感，
+        // 而不是所有边缘立刻以相同速率机械缩放。
         boolean unfolding = !closing && alpha.position == 0.0 && alpha.velocity == 0.0
                 && x.velocity == 0.0 && y.velocity == 0.0
                 && width.velocity == 0.0 && height.velocity == 0.0 && radius.velocity == 0.0;
@@ -122,7 +122,7 @@ public final class PlayerIslandMotion {
         height.retarget(ph, nextDuration, unfolding ? 6.8 : 8.0, unfolding);
         radius.retarget(Math.max(0.0, Math.min(finite(pr), Math.min(pw, ph) * .5)),
                 nextDuration, unfolding ? 6.8 : 8.0, unfolding);
-        // Content rises after the surface; on close it vacates that surface earlier.
+        // 内容在表面展开之后浮现；关闭时则提前一步从表面隐退。
         alpha.retarget(unit(finite(pa)), nextDuration, closing ? 9.0 : 5.5, unfolding);
         elapsedMillis = 0.0;
         durationMillis = nextDuration;
@@ -131,7 +131,7 @@ public final class PlayerIslandMotion {
         if (resetClock) resetClock();
     }
 
-    /** Current geometry target equality, not current position equality. */
+    /** 判断当前几何目标是否相等，而非判断当前瞬时位置是否相等。 */
     public boolean targets(double px, double py, double pw, double ph, double pr) {
         pw = Math.max(1.0, pw);
         ph = Math.max(1.0, ph);
@@ -140,12 +140,12 @@ public final class PlayerIslandMotion {
                 && height.target == ph && radius.target == pr;
     }
 
-    /** Returns the same bounded delta used for motion and material handoff. */
+    /** 返回与运动推进及材质交接一致的有界帧时间增量。 */
     public double tick(long now) {
         lastFrameMillis = clock.step(now, running ? durationMillis : Double.POSITIVE_INFINITY);
         if (!running || lastFrameMillis == 0.0) return lastFrameMillis;
         elapsedMillis = Math.min(durationMillis, elapsedMillis + lastFrameMillis);
-        // nanoTime is integer nanoseconds, while configured durations may be fractional.
+        // nanoTime 为整数纳秒，而配置的过渡时长可能带有小数。
         if (durationMillis - elapsedMillis <= .000001) elapsedMillis = durationMillis;
         x.advance(elapsedMillis);
         y.advance(elapsedMillis);
@@ -171,9 +171,9 @@ public final class PlayerIslandMotion {
     }
 
     /**
-     * Read current or nearby motion, without advancing the clock, changing the lifecycle,
-     * or crossing a retarget boundary. Zero offset reads the exact displayed state.
-     * Panel references are those of the current layout, not a prediction of future resize.
+     * 读取当前或邻近时刻的运动状态，不推进内部时钟、不改变生命周期，
+     * 也不跨越重设目标边界。零偏移将精确读取当前显示状态。
+     * 面板参考尺寸取自当前布局，而非对未来尺寸变化的预测。
      */
     public void sample(double offsetMillis, Sample out) {
         double offset = Double.isFinite(offsetMillis)
@@ -340,8 +340,8 @@ public final class PlayerIslandMotion {
             if (softStart) {
                 double phase = time / seconds;
                 double rest = 1.0 - phase;
-                // Slow only the onset, not the whole animation. This warp is monotonic,
-                // rejoins the original clock at the end, and has an analytic derivative.
+                // 仅放慢起步阶段而非整段动画。该时间扭曲函数单调递增，
+                // 在终点处重新汇入原始时钟，且具有解析导数。
                 time = seconds * (phase - .75 * phase * rest * rest * rest);
                 rate = 1.0 - .75 * rest * rest * (1.0 - 4.0 * phase);
             }
@@ -350,8 +350,8 @@ public final class PlayerIslandMotion {
             double decay = Math.exp(-omega * time);
             evaluatedPosition = target + (a + b * time) * decay;
             evaluatedVelocity = (startVelocity - omega * b * time) * decay;
-            // Only correct the small damped tail. Quintic Hermite bases have zero
-            // initial value/slope/acceleration and exact end position/slope/acceleration.
+            // 仅修正末尾微小的阻尼余尾。五次 Hermite 基函数具有零初始值/斜率/加速度，
+            // 以及精确匹配的终点位置/斜率/加速度。
             double tail = seconds * .35;
             double u = (time - seconds * .65) / tail;
             if (u > 0.0) {

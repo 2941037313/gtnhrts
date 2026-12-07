@@ -11,10 +11,10 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Pure-Java thread-safe UI chat message log for AI conversations.
+ * 纯 Java、线程安全的 AI 对话 UI 聊天消息记录器。
  *
- * <p>Persists in memory across GUI open/close cycles and assigns monotonic {@link Message#id}
- * values so custom UIs can render incremental scroll lists cleanly.</p>
+ * <p>在 GUI 打开/关闭周期之间常驻内存，并分配单调递增的 {@link Message#id}，
+ * 以便自定义 UI 干净地渲染增量滚动列表。</p>
  */
 public final class AiChatLog {
 

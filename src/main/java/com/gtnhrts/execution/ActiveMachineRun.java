@@ -15,12 +15,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Live state for a machine or multiblock stage currently running asynchronously in the world
- * after the player loaded its inputs and walked away to service other stations in parallel.
+ * 玩家装填输入后离开去并行处理其他站点时，正在世界中异步运行的单方块机器或多方块工序的实时运行状态。
  */
 public final class ActiveMachineRun {
     public final ProductionPlan.PlannedStage stage;
-    /** Dynamically assigned compatible world station (may be a free 2nd/3rd copy of the machine for parallel load-balancing!). */
+    /** 动态分配的兼容世界工作站（可能是第 2/3 台空闲的同类型机器，用于并行负载均衡！）。 */
     public final WorldStation assignedStation;
     public final Map<ItemKey, Integer> remainingItemsToLoad = new LinkedHashMap<>();
     public final Map<ItemKey, Integer> remainingFluidsToLoad = new LinkedHashMap<>();
@@ -33,22 +32,22 @@ public final class ActiveMachineRun {
     public boolean sawActive;
     public boolean loadedOnce;
     public int emptyCollectVisits;
-    /** Bug #107: Set when a chanced-output stage finishes all loaded batches without hitting expectedOutputCount. */
+    /** Bug #107：当概率产出工序已完成全部已装填批次，但总产出仍未达到 expectedOutputCount 时置位。 */
     public boolean chancedShortfall;
     public int chancedLocalRetries;
-    /** Optional bound ProductionLine (SINGLE_MACHINE_PROXY, BLACK_BOX, or PASSIVE) for explicit-port routing. */
+    /** 可选绑定的 ProductionLine（SINGLE_MACHINE_PROXY、BLACK_BOX 或 PASSIVE），用于显式端口路由。 */
     public com.gtnhrts.lines.ProductionLine boundLine;
-    /** Number of complete recipe batches already enqueued into VirtualMachineShadow across feed/top-up visits. */
+    /** 在历次投料/补料访问中已排入 VirtualMachineShadow 的完整配方批次数。 */
     public int fedShadowBatches;
-    /** 4-tier adaptive zero-timer harvest tracker (used by BLACK_BOX and PASSIVE production lines). */
+    /** 4 级自适应零手动定时器收获追踪器（供 BLACK_BOX 与 PASSIVE 产线使用）。 */
     public com.gtnhrts.lines.AdaptiveHarvestTracker harvestTracker;
-    /** Baseline output port counts captured prior to feeding a BLACK_BOX/PASSIVE line. */
+    /** 向 BLACK_BOX / PASSIVE 产线投料前采集的输出端口基准数量。 */
     public final Map<com.gtnhrts.baritone.api.BlockPos3, Integer> baselineOutputSnapshot = new LinkedHashMap<>();
 
     /**
-     * Pure-Java solid singleblock early-completion &amp; stack-full check:
-     * visits immediately when output slots hold {@code >= neededRem} OR when a multi-stack stage
-     * ({@code expectedOutputCount > 64}) has filled a full stack ({@code >= 64}) in output slots.
+     * 纯 Java 单方块固体产物提前完成与满组检测：
+     * 当输出槽已有 {@code >= neededRem} 个产物，或多组工序（{@code expectedOutputCount > 64}）
+     * 在输出槽中已攒满一整组（{@code >= 64}）时，立即前往收取。
      */
     public static boolean shouldVisitForSolidOutputSlot(int inOut, int neededRem, int expectedOutputCount, long sinceVisit) {
         return sinceVisit >= 40L
@@ -123,7 +122,7 @@ public final class ActiveMachineRun {
         }
     }
 
-    /** Overclock-adjusted runtime estimate on the dynamically assigned station (honors higher-tier parallel peers). */
+    /** 基于动态分配工作站计算的超频后预计运行耗时（支持更高电压等级的并行同型机器）。 */
     public int estimatedAssignedDurationTicks() {
         if (stage == null) return 20;
         if (assignedStation != null && assignedStation.tier > 0) {
@@ -133,7 +132,7 @@ public final class ActiveMachineRun {
         return stage.estimatedDurationTicks();
     }
 
-    /** Estimates remaining processing ticks for furnace/machine suspend countdowns (Bug #15). */
+    /** 估算熔炉/机器挂起倒计时所需的剩余加工 tick 数（Bug #15）。 */
     public long estimateRemainingTicks(long nowTick) {
         if (stage == null) return 0L;
         long totalEst = Math.max(20L, estimatedAssignedDurationTicks());
@@ -142,12 +141,10 @@ public final class ActiveMachineRun {
     }
 
     /**
-     * Returns true when this asynchronously running station should be visited to collect finished outputs
-     * or top up partial inputs.
+     * 判断当前异步运行的工作站是否应当前往访问，以收取已完成产物或补充剩余输入。
      *
-     * <p>Waits until the machine completely finishes its current craft instead of interrupting mid-work
-     * for partial collects, except when inputs genuinely need a top-up or a huge batch (&gt;1 stack / &gt;16kL)
-     * would otherwise overflow the machine's output slot/tank.
+     * <p>默认等待机器彻底完成当前批次加工，避免中途打断进行零碎收取；
+     * 仅当确实需要补充剩余输入，或超大批量（&gt;1 组 / &gt;16kL）否则会导致机器输出槽/输出仓溢出时例外。
      */
     public boolean isReadyForVisit(Minecraft mc, long nowTick) {
         if (isComplete()) return true;
@@ -158,11 +155,11 @@ public final class ActiveMachineRun {
         if (active) sawActive = true;
         long sinceVisit = nowTick - lastVisitTick;
 
-        // 1. Machine was active and just finished completely -> collect immediately!
+        // 1. 机器此前处于运行态且刚刚彻底加工完毕 -> 立即收取！
         if (sawActive && !active && sinceVisit >= 5) {
             return true;
         }
-        // 2. Machine isn't active (either finished very quickly before first observation, or idle/needs check)
+        // 2. 机器当前未激活（可能在首次观测前就已极速完成，或处于空闲/待检查状态）
         if (!active) {
             int expected = stage != null ? estimatedAssignedDurationTicks() : 30;
             int waitIdle = Math.max(25, Math.min(80, expected + 10));
@@ -170,9 +167,9 @@ public final class ActiveMachineRun {
                 return true;
             }
         }
-        // 3. Machine still needs more inputs (multi-stack or multi-tank batch):
-        //    - Solid inputs: wait until machine finishes current stack (!active) AND server had >=25 ticks to start ticking!
-        //    - Fluid inputs: allow refilling tank every 15s (300 ticks) if tank is smaller than total fluid needed.
+        // 3. 机器仍需补充更多输入原料（多组固体或多槽流体批次）：
+        //    - 固体输入：等待机器处理完当前组（!active）且服务端已运行至少 >=25 tick 启动加工！
+        //    - 流体输入：若机器流体槽容量小于所需总流体量，允许每 15 秒（300 tick）补液一次。
         if (hasRemainingInputsToLoad()) {
             if (!active && sinceVisit >= (sawActive ? 5 : 25)) return true;
             boolean hasFluidRem = false;
@@ -183,8 +180,8 @@ public final class ActiveMachineRun {
                 return true;
             }
         }
-        // 4. Bug #96b: Early fluid collection once singleblock output tank already holds enough target fluid
-        //    to finish this stage (e.g. poured 5000L Oil for 2004L Lubricant — don't stall waiting for surplus 992L Oil!).
+        // 4. Bug #96b：单方块输出流体槽内的目标流体已足以完成当前工序时提前取液
+        //    （例如倒入 5000L 石油生产 2004L 润滑油——无需卡住干等剩余 992L 多余石油处理完！）。
         if (stage != null && stage.recipe.primaryOutput.isFluid()
                 && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK
                 && sinceVisit >= 40) {
@@ -197,8 +194,8 @@ public final class ActiveMachineRun {
                 }
             }
         }
-        // 4b. Early solid collection & >64 output-slot full guard across ALL solid GT_SINGLEBLOCK stages:
-        //     collect immediately once output slots hold >= neededRem OR when a >64 batch fills a 64-stack!
+        // 4b. 所有固体 GT_SINGLEBLOCK 工序通用的提前取货与 >64 输出槽满组防堵保护：
+        //     一旦输出槽数量 >= neededRem，或 >64 的大批量在输出槽攒满 64 个一整组，立即收取！
         if (stage != null && !stage.recipe.primaryOutput.isFluid()
                 && !stage.recipe.primaryOutput.isSmelteryFluid()
                 && assignedStation != null && assignedStation.type == StationType.GT_SINGLEBLOCK
@@ -212,7 +209,7 @@ public final class ActiveMachineRun {
                 }
             }
         }
-        // 5. Overflow guard ONLY for huge fluid batches (>16kL) where output tank can overflow without pausing
+        // 5. 仅针对超大流体批次（>16kL）启用溢出保护，防止输出流体槽满溢却不暂停
         if (stage != null && stage.recipe.primaryOutput.isFluid()
                 && stage.expectedOutputCount > 16000 && sinceVisit >= 600) {
             return true;
@@ -221,9 +218,9 @@ public final class ActiveMachineRun {
     }
 
     /**
-     * Returns true when this running stage can be collected immediately with zero inline wait
-     * (zero remaining inputs to load, ready for visit, and either finished working, ready on a
-     * {@code ProductionLine}, or a {@code GT_SINGLEBLOCK} whose output already satisfies remaining demand / full stack).
+     * 判断该运行中工序是否可以零现场等待地立即收取
+     * （无剩余待装填输入、已满足访问条件，且满足以下任一：已停止工作、在 {@code ProductionLine} 上就绪，
+     * 或属于输出已满足剩余需求/已满整组的 {@code GT_SINGLEBLOCK}）。
      */
     public boolean isReadyToCollectNow(Minecraft mc, long nowTick) {
         if (hasRemainingInputsToLoad()) return false;
@@ -274,7 +271,7 @@ public final class ActiveMachineRun {
             com.gtnhrts.lines.VirtualMachineShadow sh =
                     com.gtnhrts.lines.VirtualMachineShadowManager.get().getByLineId(boundLine.id);
             int neededRem = Math.max(1, stage.expectedOutputCount - collectedOutput);
-            // Early harvest the exact tick our Digital Twin predicts enough finished output in the output port!
+            // 数字孪生（Digital Twin）预测输出端口内成品数量达标的当个 tick 立即提前收取！
             if (sh != null && sh.getPredictedOutputCount(stage.recipe.primaryOutput) >= neededRem && sinceVisit >= 15) {
                 return true;
             }
@@ -290,14 +287,14 @@ public final class ActiveMachineRun {
             return false;
         }
 
-        // BLACK_BOX & PASSIVE: driven by 4-tier zero-manual-timer AdaptiveHarvestTracker!
+        // BLACK_BOX 与 PASSIVE 产线：由 4 级零手动定时器的 AdaptiveHarvestTracker 驱动！
         if (harvestTracker == null) {
             return sinceVisit >= 40;
         }
         if (!harvestTracker.tickAndShouldProbe()) {
             return false;
         }
-        // Tier 1 (Client-Synced Storage Drawer / Barrel / GT Super Chest): 0 chest opens until exact delta > 0!
+        // 第 1 级（客户端同步的抽屉 Storage Drawer / 木桶 Barrel / GT 超级箱 Super Chest）：精确增量 delta > 0 前零开箱！
         if (harvestTracker.getTier() == com.gtnhrts.lines.AdaptiveHarvestTracker.Tier.CLIENT_SYNCED_DIRECT
                 && mc != null && mc.theWorld != null) {
             boolean anyDelta = false;

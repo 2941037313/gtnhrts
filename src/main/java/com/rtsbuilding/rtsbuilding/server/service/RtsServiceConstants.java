@@ -45,7 +45,7 @@ public final class RtsServiceConstants {
     }
 
     // ======================================================================
-    //  Funnel service
+    //  漏斗服务常量
     // ======================================================================
 
     /** 漏斗拾取物品实体的半径（方块）。 */
@@ -64,7 +64,7 @@ public final class RtsServiceConstants {
     public static final int FUNNEL_TICK_INTERVAL = 2;
 
     // ======================================================================
-    //  Placed-block recovery service
+    //  已放置方块回收服务常量
     // ======================================================================
 
     /** 每 tick 处理的最大恢复作业数。 */
@@ -83,7 +83,7 @@ public final class RtsServiceConstants {
     public static final int PLACED_RECOVERY_MAX_TOTAL_ENTITY_CLAIMS = 1024;
 
     // ======================================================================
-    //  Storage tick service (adaptive cache refresh)
+    //  存储定时刷新服务常量（自适应缓存刷新）
     // ======================================================================
 
     /** 最快刷新率：每个 tick（20 TPS 时为 50ms）。 */

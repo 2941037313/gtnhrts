@@ -11,26 +11,24 @@ import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.gui.inventory.GuiContainer;
 
 /**
- * Shared Hi-DPI TRM-UI skin renderer for GTNH 2.9.0 NEI's Left Bookmark Panel, Right Item Grid,
- * Bottom Search Bar, Top/Bottom Pagination, and Quantity controls.
+ * 面向 GTNH 2.9.0 NEI 左侧书签面板、右侧物品网格、底部搜索栏、上下翻页栏及数量控件的共享 Hi-DPI TRM-UI 皮肤渲染器。
  *
- * <p>Used identically by BOTH {@link LiquidCommanderScreen} (Main Console) and
- * {@link Builder3DHud} (3D Spatial Builder) with zero modification to the NEI JAR and
- * 100% live NEI hitboxes/tooltips.</p>
+ * <p>由 {@link LiquidCommanderScreen}（主控制台）与 {@link Builder3DHud}（3D 空间建造器）完全一致地共用，
+ * 零修改 NEI JAR 文件，并 100% 保留原生 NEI 点击热区与物品悬浮提示。</p>
  */
 public final class TrNeiSkinRenderer {
 
     private TrNeiSkinRenderer() {}
 
     /**
-     * Renders TRM-UI dock frames and skinned NEI controls inside an active {@link UiScaleFrame} pass.
+     * 在活动的 {@link UiScaleFrame} 渲染通道内绘制 TRM-UI 侧栏外框与换肤后的 NEI 控件。
      *
-     * @param screen         active {@link GuiContainer} ({@link LiquidCommanderScreen} or {@code BuilderScreen})
-     * @param centerLeftCss  left boundary of center workspace in Hi-DPI CSS pixels
-     * @param centerRightCss right boundary of center workspace in Hi-DPI CSS pixels
-     * @param pal            resolved TRM Dark/Light palette
-     * @param theme          active theme definition
-     * @param neiOverlay     snapshot returned by {@link NeiBridge#prepareCommanderRender(GuiContainer, int, int)}
+     * @param screen         当前活动的 {@link GuiContainer}（{@link LiquidCommanderScreen} 或 {@code BuilderScreen}）
+     * @param centerLeftCss  中央工作区在 Hi-DPI CSS 像素下的左边界
+     * @param centerRightCss 中央工作区在 Hi-DPI CSS 像素下的右边界
+     * @param pal            当前解析后的 TRM 深色/浅色调色板
+     * @param theme          当前生效的主题定义
+     * @param neiOverlay     由 {@link NeiBridge#prepareCommanderRender(GuiContainer, int, int)} 返回的控件快照
      */
     public static void render(GuiContainer screen, int centerLeftCss, int centerRightCss,
                               RtsTheme.Palette pal, RtsTheme.ThemeDef theme,
@@ -41,7 +39,7 @@ public final class TrNeiSkinRenderer {
         int vh = UiScaleFrame.heightInt();
         float dockAlpha = theme.trueGlass ? RtsTheme.mpRootFactor(RtsConfig.uiGlassTintStrength) : 0.88f;
 
-        // 1. Left NEI Bookmark Panel TRM-UI Dock (full symmetrical height, zero stone/planner buttons)
+        // 1. 左侧 NEI 书签面板 TRM-UI 坞栏（上下完全对称等高，隐藏原版石头按钮与规划器按钮）
         int[] bm = NeiBridge.getBookmarkPanelBounds();
         int lx, ly, lw, lh;
         if (bm != null) {
@@ -84,7 +82,7 @@ public final class TrNeiSkinRenderer {
             }
         }
 
-        // 2. Right NEI Item Grid Dock — TRM-UI shell + inset workspace well
+        // 2. 右侧 NEI 物品网格坞栏 —— TRM-UI 外壳 + 内嵌工作区凹槽
         int[] ip = NeiBridge.getItemPanelBounds();
         if (ip != null) {
             int rx = Math.max(centerRightCss + 8, UiScaleFrame.fromMcGuiX(ip[0], screen.width) - 5);
@@ -117,7 +115,7 @@ public final class TrNeiSkinRenderer {
 
         if (neiOverlay == null) return;
 
-        // 3. Bottom-Center NEI Search Bar rendered as a clean TRM-UI rounded pill
+        // 3. 底部居中 NEI 搜索栏 —— 渲染为清爽的 TRM-UI 圆角胶囊
         if (neiOverlay.searchField != null) {
             renderSkinnedNeiSearchField(screen, neiOverlay.searchField, pal, theme, dockAlpha, vh);
         }
@@ -330,7 +328,7 @@ public final class TrNeiSkinRenderer {
                 break;
             default: {
                 String lbl = btn.label.isEmpty() ? (btn.kind == NeiBridge.NeiButtonKind.GROUPS ? "G" : "·") : btn.label;
-                // Snap to pre-warmed font buckets (11.5f / 12.0f) so dynamic NEI button heights never spawn extra font atlases
+                // 对齐至已预热的字号分桶（11.5f / 12.0f），避免动态变化的 NEI 按钮高度额外派生新的字体图集
                 RtsTrueTypeFont f = RtsTrueTypeFont.bold(bh >= 25.0 ? 12.0f : 11.5f);
                 String trimmed = f.trim(lbl, (float) Math.max(8.0, bw - 4.0));
                 double ty = by + (bh - f.height()) * 0.5;

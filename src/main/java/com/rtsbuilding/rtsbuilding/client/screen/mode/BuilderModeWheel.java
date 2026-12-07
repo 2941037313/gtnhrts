@@ -68,10 +68,10 @@ public final class BuilderModeWheel {
         if (radiusSquared < INNER_RADIUS * INNER_RADIUS || radiusSquared > OUTER_RADIUS * OUTER_RADIUS) {
             return null;
         }
-        // Top = INTERACT (Place Projections)
-        // Left = ROTATE (Rotate Projections)
-        // Right = QUICK_BUILD toggle (represented via LINK_STORAGE enum slot for router compatibility)
-        // Bottom = AUTO_BUILD toggle (represented via FUNNEL enum slot for router compatibility)
+        // 上方 = INTERACT（放置投影）
+        // 左侧 = ROTATE（旋转投影）
+        // 右侧 = QUICK_BUILD 开关（为兼容路由器复用 LINK_STORAGE 枚举槽位）
+        // 下方 = AUTO_BUILD 开关（为兼容路由器复用 FUNNEL 枚举槽位）
         if (Math.abs(dx) > Math.abs(dy)) return dx > 0.0D ? BuilderMode.LINK_STORAGE : BuilderMode.ROTATE;
         return dy > 0.0D ? BuilderMode.FUNNEL : BuilderMode.INTERACT;
     }
@@ -115,7 +115,7 @@ public final class BuilderModeWheel {
 
             LiquidGlassRenderer.pushAlpha(alpha);
             try {
-                // 1. Anti-aliased frosted TRM-UI radial track ring + hairline rim
+                // 1. 抗锯齿毛玻璃 TRM-UI 环形轨道与极细外边缘线
                 int trackCol = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.62f : 0.78f);
                 int rimCol = RtsTheme.withAlpha(pal.trmLine(), pal.dark ? 0.85f : 0.90f);
                 double trackThick = Math.max(8.0, 10.0 * (scale / 2.0));
@@ -123,7 +123,7 @@ public final class BuilderModeWheel {
                 LiquidGlassRenderer.drawDonutRing(vcx - ringDia * 0.5, vcy - ringDia * 0.5, ringDia, trackThick, trackCol, null, null);
                 LiquidGlassRenderer.drawDonutRing(vcx - (ringDia + 1.5) * 0.5, vcy - (ringDia + 1.5) * 0.5, ringDia + 1.5, 1.3, rimCol, null, null);
 
-                // 2. Center TRM-UI hub disc + directional pointer indicator
+                // 2. 中心 TRM-UI 轮毂圆盘与方向指针指示器
                 double hubR = 13.0 + progress * 3.0;
                 int hubBg = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.94f : 0.98f);
                 int hubEdge = hovered != null ? RtsTheme.withAlpha(pal.accent, 0.75f) : pal.trmHairline();
@@ -142,7 +142,7 @@ public final class BuilderModeWheel {
                     LiquidGlassRenderer.drawRoundedRect(px - 2.5, py - 2.5, 5.0, 5.0, 2.5, pal.accent);
                 }
 
-                // 3. Four Hi-DPI circular TRM-UI option nodes
+                // 3. 四个 Hi-DPI 圆形 TRM-UI 选项节点
                 drawOption(BuilderMode.INTERACT, 0, -1, 0, vcx, vcy, vDist, baseNodeR,
                         currentMode, hovered, progress, pal, autoBuildOn);
                 drawOption(BuilderMode.LINK_STORAGE, 1, 0, 1, vcx, vcy, vDist, baseNodeR,
@@ -152,7 +152,7 @@ public final class BuilderModeWheel {
                 drawOption(BuilderMode.ROTATE, -1, 0, 3, vcx, vcy, vDist, baseNodeR,
                         currentMode, hovered, progress, pal, autoBuildOn);
 
-                // 4. Unified TRM-UI Status + Hint Pill (auto-flips above wheel if near bottom dock!)
+                // 4. 统一 TRM-UI 状态与提示胶囊（靠近底部停靠栏时自动翻转到轮盘上方！）
                 BuilderMode shownMode = hovered == null ? currentMode : hovered;
                 String title = modeTitle(shownMode);
                 String hint = RtsI18n.zhEn("松开 Alt 或左键确认 · 右键取消",
@@ -178,7 +178,7 @@ public final class BuilderModeWheel {
         double nodeScale = (0.76 + openingProgress * 0.24) * (1.0 + hover * 0.11);
         double r = baseNodeR * nodeScale;
 
-        // Soft accent outer glow ring when hovered
+        // 悬停时的柔和强调色外发光环
         if (hover > 0.04f) {
             double glowR = r + 4.0 * hover;
             int glowCol = RtsTheme.withAlpha(pal.accent, 0.24f * hover);
@@ -215,7 +215,7 @@ public final class BuilderModeWheel {
             LiquidGlassRenderer.drawRoundedRect(cx - innerR, cy - innerR, innerR * 2.0, innerR * 2.0, innerR, pal.trmAccentSoft());
         }
 
-        // Crisp 2x Hi-DPI vector icon + short Chinese caption inside the circular node
+        // 圆形节点内清晰的 2x Hi-DPI 矢量图标与简短中文标签
         double icoSz = Math.max(15.0, Math.min(20.0, r * 0.62));
         RtsIcons.draw(modeIcon(mode), cx, cy - r * 0.18, icoSz, fgCol);
 
@@ -223,7 +223,7 @@ public final class BuilderModeWheel {
         String shortTag = modeShortTag(mode, autoBuildOn);
         fTag.drawCentered(shortTag, cx, cy + r * 0.22, subCol);
 
-        // Live status indicator dot on Auto-Build toggle node
+        // 自动建造开关节点上的实时状态指示圆点
         if (mode == BuilderMode.FUNNEL) {
             int stCol = autoBuildOn ? pal.trmOk() : pal.trmWarn();
             if (hovered) stCol = pal.onAccent();

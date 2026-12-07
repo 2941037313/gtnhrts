@@ -1,17 +1,30 @@
 dependencies {
     compileOnly("com.github.GTNewHorizons:jabel-javac-plugin:1.0.2-GTNH") { transitive = false }
 
-    // Exact GTNH 2.9.0 mod versions
-    compileOnly("com.github.GTNewHorizons:NotEnoughItems:2.8.171-GTNH:dev") { transitive = false }
-    compileOnly("com.github.GTNewHorizons:CodeChickenCore:1.4.22:dev") { transitive = false }
-    compileOnly("com.github.GTNewHorizons:GT5-Unofficial:5.09.54.265:dev") { transitive = false }
-    compileOnly("com.github.GTNewHorizons:ModularUI:1.3.4:dev") { transitive = false }
-    compileOnly("com.github.GTNewHorizons:ModularUI2:2.3.94-1.7.10:dev") { transitive = false }
-    compileOnly("com.github.GTNewHorizons:GTNHLib:0.11.54:dev") { transitive = false }
-    compileOnly("com.github.GTNewHorizons:StructureLib:1.4.47:dev") { transitive = false }
-    compileOnly("com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-1095-GTNH:dev") { transitive = false }
+    // 编译和开发客户端共用同一组 GTNH 版本，以便在普通 runClient25 中测试矿脉预测。
+    devOnlyNonPublishable("com.github.GTNewHorizons:NotEnoughItems:2.8.171-GTNH:dev") { transitive = false }
+    devOnlyNonPublishable("com.github.GTNewHorizons:CodeChickenCore:1.4.22:dev") { transitive = false }
+    devOnlyNonPublishable("com.github.GTNewHorizons:GT5-Unofficial:5.09.54.265:dev") { transitive = false }
+    devOnlyNonPublishable("com.github.GTNewHorizons:ModularUI:1.3.4:dev") { transitive = false }
+    devOnlyNonPublishable("com.github.GTNewHorizons:ModularUI2:2.3.94-1.7.10:dev") { transitive = false }
+    devOnlyNonPublishable("com.github.GTNewHorizons:GTNHLib:0.11.54:dev") { transitive = false }
+    devOnlyNonPublishable("com.github.GTNewHorizons:StructureLib:1.4.47:dev") { transitive = false }
+    devOnlyNonPublishable("com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:rv3-beta-1095-GTNH:dev") { transitive = false }
 
-    // Live dev client runtime for self-testing (-Pe2eClient)
+    runtimeOnlyNonPublishable("net.industrial-craft:industrialcraft-2:2.2.828-experimental:dev") { transitive = false }
+    // GT++ 仅在 CoFHCore 存在时绑定 GoodGenerator 和工业冷冻机所需的 cryotheum。
+    runtimeOnlyNonPublishable(rfg.deobf("curse.maven:cofh-core-69162:2388751"))
+    // GT 初始化时注册区块元数据和 Postea 转换器，矿脉生成也会用到扩展方块 ID。
+    runtimeOnlyNonPublishable("com.falsepattern:chunkapi-mc1.7.10:0.8.3:dev") { transitive = false }
+    runtimeOnlyNonPublishable("com.falsepattern:endlessids-mc1.7.10:1.7.3:dev") { transitive = false }
+    runtimeOnlyNonPublishable("com.falsepattern:falsepatternlib-mc1.7.10:1.12.0:dev") { transitive = false }
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:Postea:1.2.7:dev") { transitive = false }
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:AE2FluidCraft-Rework:1.5.113-gtnh:dev") { transitive = false }
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:waila:1.19.34:dev") { transitive = false }
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:Baubles-Expanded:2.2.25-GTNH:dev") { transitive = false }
+    runtimeOnlyNonPublishable("org.antlr:antlr4:4.13.2")
+
+    // 用于本地自测的开发客户端运行时依赖 (-Pe2eClient)
     if (project.hasProperty("e2eClient")) {
         runtimeOnlyNonPublishable("com.github.GTNewHorizons:NotEnoughItems:2.8.171-GTNH:dev")
         runtimeOnlyNonPublishable("com.github.GTNewHorizons:GTNHLib:0.11.54:dev")

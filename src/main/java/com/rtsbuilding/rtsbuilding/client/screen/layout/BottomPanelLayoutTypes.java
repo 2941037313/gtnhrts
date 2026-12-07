@@ -3,44 +3,42 @@ package com.rtsbuilding.rtsbuilding.client.screen.layout;
 import java.util.Objects;
 
 /**
- * Container for bottom-panel layout data types.
+ * 底部面板布局数据类型容器。
  * <p>
- * Groups the panel layout parameters and the tab enum that together define
- * the bottom panel's geometry and mode selection. Both types are always
+ * 聚合了共同定义底部面板几何尺寸与模式选择的面板布局参数和标签页枚举。
  */
 public final class BottomPanelLayoutTypes {
 
     /**
-     * Bottom-panel layout parameters (immutable).
+     * 底部面板布局参数（不可变）。
      * <p>
-     * Stores pre-computed coordinates and dimensions for every sub-region
-     * of the bottom panel: sort button, category panel, storage grid, craft
-     * panel, search box, pager, tool row, and grid-scroll area.
+     * 存储底部面板所有子区域预先计算的坐标与尺寸：排序按钮、分类面板、存储网格、
+     * 合成面板、搜索框、翻页器、工具栏行及网格滚动区域。
      *
-     * @param panelX        panel left edge
-     * @param panelY        panel top edge
-     * @param panelW        panel width
-     * @param panelH        panel height
-     * @param sortX         sort-button X
-     * @param sortY         sort-button Y
-     * @param craftDockX    craft-dock ring left edge
-     * @param craftDockY    craft-dock ring top edge
-     * @param categoryX     category-panel X
-     * @param categoryY     category-panel Y
-     * @param categoryH     category-panel height
-     * @param storageX      storage-block X
-     * @param storageY      storage-block Y
-     * @param storageW      storage-block width
-     * @param craftPanelX   craft panel X
-     * @param mainStorageW  main-storage width
-     * @param searchW       search-box width
-     * @param pagerX        pager X
-     * @param toolY         tool-row Y
-     * @param gridY         storage-grid Y
-     * @param gridH         storage-grid height
-     * @param storageRows   number of visible storage rows
-     * @param craftPanelY   craft panel Y
-     * @param craftPanelH   craft panel height
+     * @param panelX        面板左边界 X
+     * @param panelY        面板上边界 Y
+     * @param panelW        面板宽度
+     * @param panelH        面板高度
+     * @param sortX         排序按钮 X
+     * @param sortY         排序按钮 Y
+     * @param craftDockX    合成停靠环左边界 X
+     * @param craftDockY    合成停靠环上边界 Y
+     * @param categoryX     分类面板 X
+     * @param categoryY     分类面板 Y
+     * @param categoryH     分类面板高度
+     * @param storageX      存储区 X
+     * @param storageY      存储区 Y
+     * @param storageW      存储区宽度
+     * @param craftPanelX   合成面板 X
+     * @param mainStorageW  主存储区宽度
+     * @param searchW       搜索框宽度
+     * @param pagerX        翻页器 X
+     * @param toolY         工具栏行 Y
+     * @param gridY         存储网格 Y
+     * @param gridH         存储网格高度
+     * @param storageRows   可见存储行数
+     * @param craftPanelY   合成面板 Y
+     * @param craftPanelH   合成面板高度
      */
     public static final class BottomPanelLayout {
         private final int panelX, panelY, panelW, panelH;
@@ -94,11 +92,11 @@ public final class BottomPanelLayoutTypes {
         public int craftPanelH() { return craftPanelH; }
 
         /**
-         * Returns whether the given mouse coordinates are inside the panel bounding box.
+         * 判断给定鼠标坐标是否落在面板包围盒内。
          *
-         * @param mouseX current mouse X
-         * @param mouseY current mouse Y
-         * @return true if inside the panel
+         * @param mouseX 当前鼠标 X 坐标
+         * @param mouseY 当前鼠标 Y 坐标
+         * @return 位于面板内部时返回 {@code true}
          */
         public boolean contains(double mouseX, double mouseY) {
             return mouseX >= this.panelX && mouseX < this.panelX + this.panelW
@@ -149,11 +147,10 @@ public final class BottomPanelLayoutTypes {
     }
 
     /**
-     * Bottom-panel tab selection.
+     * 底部面板标签页选择枚举。
      * <p>
-     * Determines which sub-panel is displayed: the creative picker
-     * ({@link #CREATIVE}), item-storage browser ({@link #STORAGE}), or the
-     * blueprint library ({@link #BLUEPRINTS}).
+     * 决定显示哪个子面板：创造物品选择器（{@link #CREATIVE}）、
+     * 物品存储浏览器（{@link #STORAGE}）或蓝图库（{@link #BLUEPRINTS}）。
      */
     public enum BottomPanelTab {
         CREATIVE,

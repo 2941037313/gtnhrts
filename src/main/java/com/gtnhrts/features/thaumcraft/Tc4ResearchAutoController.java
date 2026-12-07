@@ -1,4 +1,4 @@
-package com.gtnhrts.thaumcraft;
+package com.gtnhrts.features.thaumcraft;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
@@ -30,12 +30,12 @@ import java.util.Queue;
 import java.util.Set;
 
 /**
- * Live Thaumcraft 4 Research Table Auto-Solver Controller (Item 11).
+ * 神秘时代 4（Thaumcraft 4）研究台实时自动解谜控制器（第 11 项功能）。
  *
- * <p>Injects a crisp {@code [自动解题]} button onto {@code GuiResearchTable} and also exposes
- * {@link #solveOpenResearchTable(Minecraft)} for RTS automation. Sends official TC4
- * {@code PacketAspectCombinationToServer} and {@code PacketAspectPlaceToServer} packets at a
- * safe 3-tick cadence so both Singleplayer and Multiplayer servers validate every move cleanly.</p>
+ * <p>在 {@code GuiResearchTable} 界面上注入清晰的 {@code [自动解题]} 按钮，同时向 RTS 自动化暴露
+ * {@link #solveOpenResearchTable(Minecraft)}。以安全的每 3 tick 一包节奏发送 TC4 官方
+ * {@code PacketAspectCombinationToServer} 与 {@code PacketAspectPlaceToServer} 数据包，
+ * 确保单人与多人联机服务端均能无误校验每一步操作。</p>
  */
 public final class Tc4ResearchAutoController {
     private static final Tc4ResearchAutoController INSTANCE = new Tc4ResearchAutoController();
@@ -157,7 +157,7 @@ public final class Tc4ResearchAutoController {
         return tc4Available;
     }
 
-    /** Builds the live Thaumcraft 4 + GTNH addon Aspect synthesis graph from {@code Aspect.aspects}. */
+    /** 从运行时的 {@code Aspect.aspects} 构建 Thaumcraft 4 及全部 GTNH 附属模组的实时要素合成图。 */
     @SuppressWarnings("unchecked")
     public static Tc4ResearchPuzzleSolver.AspectGraph buildLiveAspectGraph() {
         initReflection();
@@ -264,7 +264,7 @@ public final class Tc4ResearchAutoController {
         return maxDamage <= 0 || scribe.getItemDamage() < maxDamage;
     }
 
-    /** Solves the currently open Thaumcraft 4 Research Table note and queues official placement packets. */
+    /** 求解当前打开的 Thaumcraft 4 研究台笔记谜题，并将官方放置/合成数据包排入发送队列。 */
     @SuppressWarnings("unchecked")
     public boolean solveOpenResearchTable(Minecraft mc) {
         initReflection();
@@ -290,7 +290,7 @@ public final class Tc4ResearchAutoController {
                 lastStatus = RtsI18n.zhEn("当前研究笔记已完成！", "Current Research Note is already complete!");
                 return true;
             }
-            // Verify non-depleted IScribeTools in TileResearchTable slot 0 BEFORE consuming any aspects!
+            // 在消耗任何要素前，先校验研究台 TileResearchTable 槽位 0 中是否装有墨水未耗尽的纸笔工具（IScribeTools）！
             if (!hasUsableScribeTools(te)) {
                 lastStatus = RtsI18n.zhEn(
                         "研究台缺少笔墨或墨水已耗尽，请先补充笔墨后再解题",

@@ -5,9 +5,8 @@ import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
 import com.rtsbuilding.rtsbuilding.client.popup.RtsCraftQuantityDialog;
 import com.rtsbuilding.rtsbuilding.client.record.CraftableEntry;
 /**
- * UI-only helper for the extracted craftables panel. It prepares dialog state
- * and forwards confirmed requests back to {@link ClientRtsController}, but does
- * not own recipe execution or server synchronization.
+ * 独立可合成项面板的纯 UI 辅助类。负责准备弹窗状态并将确认后的请求转发回
+ * {@link ClientRtsController}，自身不持有配方执行或服务端同步逻辑。
  */
 public final class RtsCraftablesUiHelper {
     private RtsCraftablesUiHelper() {

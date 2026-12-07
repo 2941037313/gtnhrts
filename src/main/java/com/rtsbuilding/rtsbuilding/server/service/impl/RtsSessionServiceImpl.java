@@ -156,7 +156,7 @@ public final class RtsSessionServiceImpl implements SessionService {
     }
 
     // ────────────────────────────────────────────────────────────────
-    //  Internal helpers
+    //  内部辅助方法
     // ────────────────────────────────────────────────────────────────
 
     /**

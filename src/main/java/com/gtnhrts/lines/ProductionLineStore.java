@@ -25,16 +25,16 @@ import java.util.Properties;
 import java.util.Set;
 
 /**
- * Pure-client persistent store for all {@link ProductionLine} definitions (Single-Machine Explicit I/O Proxies,
- * Multi-Port Black-Box Production Lines, and Output-Only Passive Production Lines), plus learned EMA cycle durations.
+ * 存放所有 {@link ProductionLine} 产线定义（单机显式 I/O 代理、多端口黑盒产线、纯输出被动产线）
+ * 以及已学习的 EMA 周期时长的纯客户端持久化仓库。
  *
- * <p>Persists atomically per world/server + dimension under {@code config/gtnhrts/production_lines/}.</p>
+ * <p>按存档/服务器 + 维度隔离，在 {@code config/gtnhrts/production_lines/} 下以原子写入方式持久化。</p>
  */
 public final class ProductionLineStore {
     private static final ProductionLineStore INSTANCE = new ProductionLineStore();
 
     private final Map<String, ProductionLine> linesById = new LinkedHashMap<>();
-    /** Learned per-recipe observed cycle durations in ticks (key = lineId + ":" + recipeId). */
+    /** 按配方学习到的实测周期时长（单位：tick，键格式为 lineId + ":" + recipeId）。 */
     private final Map<String, Double> learnedCycleTicks = new LinkedHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong revision = new java.util.concurrent.atomic.AtomicLong(1L);
     private String loadedWorldKey = "";
@@ -46,7 +46,7 @@ public final class ProductionLineStore {
         return INSTANCE;
     }
 
-    /** Monotonic revision counter bumped whenever production lines are added, updated, removed, or reloaded. */
+    /** 单调递增修订版本号，每当新增、更新、删除或重载产线时递增。 */
     public long getRevision() {
         return revision.get();
     }
@@ -146,7 +146,7 @@ public final class ProductionLineStore {
         return p + "_" + System.currentTimeMillis();
     }
 
-    /** Finds an enabled {@link ProductionLine.Mode#SINGLE_MACHINE_PROXY} bound to {@code machinePos}, or null. */
+    /** 查找绑定到 {@code machinePos} 且已启用的 {@link ProductionLine.Mode#SINGLE_MACHINE_PROXY}；若不存在则返回 null。 */
     public synchronized ProductionLine findSingleMachineProxy(BlockPos3 machinePos) {
         if (machinePos == null) return null;
         for (ProductionLine l : linesById.values()) {
@@ -157,7 +157,7 @@ public final class ProductionLineStore {
         return null;
     }
 
-    /** Finds a line owning {@code portPos} as an OUTPUT_PORT (for live cache sync / shadow reconciliation). */
+    /** 查找将 {@code portPos} 作为 OUTPUT_PORT 持有的产线（用于实时缓存同步与数字孪生校准）。 */
     public synchronized List<ProductionLine> findLinesWithOutputPort(BlockPos3 portPos) {
         if (portPos == null) return Collections.emptyList();
         List<ProductionLine> out = new ArrayList<>();
@@ -167,9 +167,9 @@ public final class ProductionLineStore {
         return out;
     }
 
-    // ======================== Strict Zone-Lock & Port Isolation Guards ========================
+    // ======================== 严格区域锁定与端口隔离守卫 ========================
 
-    /** True if {@code pos} is a machine locked inside any BLACK_BOX / PASSIVE / PROXY protected region. */
+    /** 若 {@code pos} 是被锁定在任意 BLACK_BOX / PASSIVE / PROXY 保护区域内的机器，则返回 true。 */
     public synchronized boolean isBlockedFromPublicMachine(BlockPos3 pos) {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
@@ -178,7 +178,7 @@ public final class ProductionLineStore {
         return false;
     }
 
-    /** True if a {@link WorldStation} (or any hatch/bus of a multiblock) is blocked from public machine borrowing. */
+    /** 若某个 {@link WorldStation}（或多方块结构的任意仓室/总线）被禁止公共机器借用，则返回 true。 */
     public synchronized boolean isStationBlockedFromPublicMachine(WorldStation st) {
         if (st == null) return false;
         if (isBlockedFromPublicMachine(st.pos)) return true;
@@ -189,7 +189,7 @@ public final class ProductionLineStore {
         return false;
     }
 
-    /** True if {@code pos} is blocked from public storage fetching (INPUT_PORTs + non-port internal storages + non-passive OUTPUT_PORTs). */
+    /** 若 {@code pos} 被禁止公共存储取物（包括 INPUT_PORT、区域内非端口存储以及非被动产线的 OUTPUT_PORT），则返回 true。 */
     public synchronized boolean isBlockedFromPublicStorageFetch(BlockPos3 pos) {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
@@ -198,7 +198,7 @@ public final class ProductionLineStore {
         return false;
     }
 
-    /** True if {@code pos} is blocked from public overflow deposit (all protected regions, INPUT_PORTs, and OUTPUT_PORTs). */
+    /** 若 {@code pos} 被禁止公共溢出清仓存入（包括所有保护区域、INPUT_PORT 与 OUTPUT_PORT），则返回 true。 */
     public synchronized boolean isBlockedFromPublicDeposit(BlockPos3 pos) {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
@@ -207,7 +207,7 @@ public final class ProductionLineStore {
         return false;
     }
 
-    /** True if {@code pos} lies inside any enabled line's protected region (used for Crops/Baritone safety). */
+    /** 若 {@code pos} 位于任意已启用产线的保护区域内部，则返回 true（用于农作物收割与 Baritone 寻路安全避让）。 */
     public synchronized boolean isInsideAnyProtectedRegion(BlockPos3 pos) {
         if (pos == null) return false;
         for (ProductionLine l : linesById.values()) {
@@ -216,7 +216,7 @@ public final class ProductionLineStore {
         return false;
     }
 
-    // ======================== Learned Adaptive Cycle Time EMA ========================
+    // ======================== 自适应周期时长 EMA 学习 ========================
 
     public synchronized double getLearnedCycleTicks(String lineId, String recipeId, double defaultTicks) {
         String key = (lineId == null ? "" : lineId) + ":" + (recipeId == null ? "" : recipeId);
@@ -233,7 +233,7 @@ public final class ProductionLineStore {
         saveCurrent();
     }
 
-    // ======================== Atomic Persistence ========================
+    // ======================== 原子化持久化读写 ========================
 
     private void saveCurrent() {
         if (loadedWorldKey == null || loadedWorldKey.isEmpty() || loadedDim == Integer.MIN_VALUE) return;

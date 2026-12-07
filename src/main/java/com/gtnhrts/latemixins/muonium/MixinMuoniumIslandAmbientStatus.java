@@ -8,10 +8,10 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Optional non-invasive hook into MuoniumPlayer v2.7.1-gtnh.3's {@code IslandAmbientStatus.capture(long)}.
+ * 针对 MuoniumPlayer v2.7.1-gtnh.3 {@code IslandAmbientStatus.capture(long)} 的可选非侵入式钩子。
  *
- * <p>Lives in dedicated late-mixin package {@code com.gtnhrts.latemixins.muonium} (distinct from
- * {@code com.gtnhrts.mixins.*}) so there is zero Mixin package ownership conflict.</p>
+ * <p>位于独立的延迟 Mixin 包 {@code com.gtnhrts.latemixins.muonium}（与 {@code com.gtnhrts.mixins.*} 分离），
+ * 避免任何 Mixin 包归属冲突。</p>
  */
 @Pseudo
 @Mixin(targets = "com.muoniumplayer.core.rendering.IslandAmbientStatus", remap = false)

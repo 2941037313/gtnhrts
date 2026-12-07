@@ -8,8 +8,8 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Routes mouse clicks on the top-center standalone Dynamic Island pill &amp; expanded 348x156 control card
- * while in-game GUIs (Chat, Pause Menu, Inventory, etc.) are open, canceling click-through cleanly.
+ * 当游戏内 GUI（聊天栏、暂停菜单、背包等）打开时，路由顶部居中的独立灵动岛胶囊
+ * 及展开态 348x156 控制卡片上的鼠标点击，并干净拦截点击穿透。
  */
 @Mixin(GuiScreen.class)
 public class MixinGuiScreen {

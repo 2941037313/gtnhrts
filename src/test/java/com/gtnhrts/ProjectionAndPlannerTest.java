@@ -21,12 +21,12 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure headless JUnit 5 tests for:
- * 1. Smooth Ctrl+Mouse camera rotation math
- * 2. Legit Ghost Projection facing, bottom-up support-aware scheduling, and AABB raycast
- * 3. Baritone GoalPlaceBlock reach & hitbox non-overlap rules
- * 4. GTNH Planner machine aggregation & rotatable whole-line layout geometry
- * 5. zh_CN.lang / en_US.lang key parity & MC 1.7.10 StringTranslate safety
+ * 覆盖以下核心模块的纯无头 JUnit 5 测试：
+ * 1. Ctrl+鼠标平滑自由视角旋转数学计算
+ * 2. 合规虚影投影朝向、自底向上承重感知建造调度与 AABB 射线拾取
+ * 3. Baritone GoalPlaceBlock 触及范围与玩家碰撞箱防卡人规则
+ * 4. GTNH Planner 产线机器汇总与可旋转整线自动排布几何学
+ * 5. zh_CN.lang / en_US.lang 语言键完整性对齐与 MC 1.7.10 格式化占位符安全校验
  */
 public class ProjectionAndPlannerTest {
 
@@ -38,7 +38,7 @@ public class ProjectionAndPlannerTest {
 
         float[] rightUp = ProjectionMath.computeCtrlMouseRotationDelta(100, 50, 1.0F);
         assertEquals(100 * ProjectionMath.CTRL_MOUSE_RAW_SCALE, rightUp[0], 1e-4F);
-        // LWJGL +DY is mouse UP -> negative pitch delta (look UP)
+        // LWJGL 中 +DY 表示鼠标上移 -> 对应负俯仰角增量（抬头向上看）
         assertEquals(-50 * ProjectionMath.CTRL_MOUSE_RAW_SCALE, rightUp[1], 1e-4F);
 
         float[] leftDown = ProjectionMath.computeCtrlMouseRotationDelta(-40, -20, 1.5F);
@@ -80,11 +80,11 @@ public class ProjectionAndPlannerTest {
     @Test
     void projectionSchedulerPrefersSupportedBottomUpInInventoryNearest() {
         List<ProjectionMath.BuildCandidate> candidates = Arrays.asList(
-                new ProjectionMath.BuildCandidate(0, 64, false, true,  1.0),  // floating -> lowest priority
-                new ProjectionMath.BuildCandidate(1, 65, true,  true,  2.0),  // upper layer
-                new ProjectionMath.BuildCandidate(2, 64, true,  false, 1.0),  // ground layer, not in inv
-                new ProjectionMath.BuildCandidate(3, 64, true,  true,  16.0), // ground layer, in inv, farther
-                new ProjectionMath.BuildCandidate(4, 64, true,  true,  4.0)   // ground layer, in inv, closer -> WINNER
+                new ProjectionMath.BuildCandidate(0, 64, false, true,  1.0),  // 悬空无支撑方块 -> 优先级最低
+                new ProjectionMath.BuildCandidate(1, 65, true,  true,  2.0),  // 上层方块
+                new ProjectionMath.BuildCandidate(2, 64, true,  false, 1.0),  // 底层贴地方块，但背包中暂无现成材料
+                new ProjectionMath.BuildCandidate(3, 64, true,  true,  16.0), // 底层贴地方块，背包有材料，但距离较远
+                new ProjectionMath.BuildCandidate(4, 64, true,  true,  4.0)   // 底层贴地方块，背包有材料，且距离最近 -> 优先胜出
         );
         assertEquals(4, ProjectionMath.selectNextCandidateIndex(candidates));
 
@@ -113,18 +113,18 @@ public class ProjectionAndPlannerTest {
 
     @Test
     void goalPlaceBlockRejectsStandingInsideTargetAndHonorsPreferredFacingSide() {
-        // Must NEVER stand inside target block (feet or head)
+        // 玩家绝不能站在目标放置方块内部（无论脚部还是头部重叠）
         assertFalse(ProjectionMath.isInPlaceGoal(10, 64, 10, 0, -1, 10, 64, 10));
         assertFalse(ProjectionMath.isInPlaceGoal(10, 64, 10, 0, -1, 10, 63, 10));
 
-        // Standing 2 blocks to the NORTH (-Z) is valid & in reach
+        // 站在北侧（-Z）2 格处合法且在触及范围内
         assertTrue(ProjectionMath.isInPlaceGoal(10, 64, 10, 0, -1, 10, 64, 8));
-        // Standing to the SOUTH (+Z) fails preferred NORTH side check
+        // 站在南侧（+Z）不满足北向优先朝向约束
         assertFalse(ProjectionMath.isInPlaceGoal(10, 64, 10, 0, -1, 10, 64, 12));
-        // Standing too far away (6 blocks north) fails reach check
+        // 站得过远（北侧 6 格处）超出放置触及半径
         assertFalse(ProjectionMath.isInPlaceGoal(10, 64, 10, 0, -1, 10, 64, 4));
 
-        // Relaxed (0,0) goal accepts any nearby side outside the block
+        // 无朝向偏好的宽松目标 (0,0) 接受方块外部任意可达邻边站位
         assertTrue(ProjectionMath.isInPlaceGoal(10, 64, 10, 0, 0, 10, 64, 12));
         assertTrue(ProjectionMath.isInPlaceGoal(10, 64, 10, 0, 0, 11, 64, 10));
         assertFalse(ProjectionMath.isInPlaceGoal(10, 64, 10, 0, 0, 10, 64, 10));
@@ -146,7 +146,7 @@ public class ProjectionAndPlannerTest {
         assertEquals(1, agg.get("gregtech:gt.blockmachines@211"));
         assertEquals(1, agg.get("gregtech:gt.blockmachines@422"));
 
-        // Total machines = 2 + 1 + 3 + 1 = 7 machines across rows of maxColumns=4, spacing=2
+        // 机器总数 = 2 + 1 + 3 + 1 = 7 台，按每行最多 maxColumns=4 台、间距 spacing=2 自动排布
         for (int rot = 0; rot < 4; rot++) {
             List<ProjectionMath.GridSlotOffset> offsets =
                     ProjectionMath.computeRotatedGridOffsets(counts, 2, 4, rot);
@@ -245,7 +245,7 @@ public class ProjectionAndPlannerTest {
                 { 1024, 768 }
         };
         double[] fovs = { 50.0D, 70.0D, 77.0D, 90.0D, 105.0D };
-        double[] yOffsets = { 0.0D, 1.62D }; // RtsCameraEntity (0.0) & EntityPlayer (1.62)
+        double[] yOffsets = { 0.0D, 1.62D }; // 覆盖自由视角相机实体 RtsCameraEntity (0.0) 与普通玩家实体 (1.62) 两种眼高偏移
         double[][] poses = {
                 { 12.5D, 74.0D, -18.25D,   0.0D,  45.0D },
                 { -120.4D, 92.5D, 64.8D,  37.5D,  62.0D },
@@ -283,7 +283,7 @@ public class ProjectionAndPlannerTest {
                             assertNotNull(glRay);
                             assertNotNull(analyticalRay);
 
-                            // Both paths must agree identically (< 1e-9) in origin and direction
+                            // 两条射线反解路径在起点与方向向量上必须高度一致（误差 < 1e-9）
                             assertEquals(analyticalRay.ox, glRay.ox, 1.0E-9D);
                             assertEquals(analyticalRay.oy, glRay.oy, 1.0E-9D);
                             assertEquals(analyticalRay.oz, glRay.oz, 1.0E-9D);
@@ -291,8 +291,8 @@ public class ProjectionAndPlannerTest {
                             assertEquals(analyticalRay.dy, glRay.dy, 1.0E-9D);
                             assertEquals(analyticalRay.dz, glRay.dz, 1.0E-9D);
 
-                            // Pick a world target 14 blocks along this ray and project it back to NDC:
-                            // round-trip world -> screen -> ray must have ZERO error!
+                            // 沿该射线在 14 格远处取一个世界目标点并重投影回标准化设备坐标 NDC：
+                            // “世界坐标 -> 屏幕像素 -> 反解射线”往返变换必须实现零误差！
                             double dist = 14.0D;
                             double wx = glRay.ox + glRay.dx * dist;
                             double wy = glRay.oy + glRay.dy * dist;
@@ -303,7 +303,7 @@ public class ProjectionAndPlannerTest {
                             assertEquals(ndc[0], projected[0], 1.0E-9D, "NDC X round-trip must be exact");
                             assertEquals(ndc[1], projected[1], 1.0E-9D, "NDC Y round-trip must be exact");
 
-                            // Ray must pass within < 1e-9 of (wx, wy, wz) and intersect a 1x1x1 block centered at it
+                            // 反解射线与目标点 (wx, wy, wz) 的垂直距离必须 < 1e-9，并准确命中以该点为中心的 1x1x1 方块
                             double hitT = ProjectionMath.intersectAabb(
                                     glRay.ox, glRay.oy, glRay.oz,
                                     glRay.dx, glRay.dy, glRay.dz,
@@ -326,9 +326,9 @@ public class ProjectionAndPlannerTest {
 
     @Test
     void cursorRayEliminatesMc1710RtsCamera162BlockVerticalAimOffset() {
-        // Exact reproduction of the user screenshot geometry:
-        // RtsCameraEntity (yOffset == 0.0) positioned 10 blocks above flat grass (Y=64),
-        // pitching down 45 deg looking South (yaw=0), aiming at ground block (0, 63, 12) top center.
+        // 精确复现用户截图中的几何场景：
+        // RtsCameraEntity（yOffset == 0.0）悬停在平坦草地（Y=64）上方 10 格处，
+        // 朝正南方向（yaw=0）俯视 45 度，准星对准地面方块 (0, 63, 12) 的顶面中心。
         double vx = 0.5D, vy = 74.0D, vz = 0.5D;
         double yaw = 0.0D, pitch = 45.0D, fov = 70.0D, aspect = 1280.0D / 720.0D;
         double[] mv = RtsCursorRayMath.buildMc1710ModelView(
@@ -340,7 +340,7 @@ public class ProjectionAndPlannerTest {
                 targetX, targetY, targetZ, mv, proj, vx, vy, vz);
         assertNotNull(screenNdc);
 
-        // Fixed ray (GL unproject + analytical) hits EXACTLY (0.5, 64.0, 12.5) on ground plane Y=64.0
+        // 修复后的射线（GL 矩阵反投影 + 解析解）精准命中 Y=64.0 地面上的 (0.5, 64.0, 12.5)
         RtsCursorRayMath.Ray fixedGl = RtsCursorRayMath.unprojectNdcRay(
                 screenNdc[0], screenNdc[1], mv, proj, vx, vy, vz);
         RtsCursorRayMath.Ray fixedAnalytical = RtsCursorRayMath.computeMc1710AnalyticalRay(
@@ -356,8 +356,8 @@ public class ProjectionAndPlannerTest {
         assertEquals(targetX, fixedAnalytical.ox + fixedAnalytical.dx * tAn, 1.0E-9D);
         assertEquals(targetZ, fixedAnalytical.oz + fixedAnalytical.dz * tAn, 1.0E-9D);
 
-        // Contrast with legacy buggy origin (missing +1.62 yOffset baseline):
-        // it landed ~1.6 blocks closer (Z ~ 10.9 instead of 12.5), matching the 1-1.5 block downward error in screenshot!
+        // 对比旧版漏算 +1.62 眼高基准的错误射线起点：
+        // 旧射线落点偏近约 1.6 格（落在 Z ~ 10.9 而非 12.5），与截图中向下偏移 1~1.5 格的现象完全吻合！
         double legacyT = (targetY - vy) / fixedAnalytical.dy;
         double legacyHitZ = vz + fixedAnalytical.dz * legacyT;
         assertTrue(targetZ - legacyHitZ > 1.4D && targetZ - legacyHitZ < 2.0D,
@@ -366,12 +366,12 @@ public class ProjectionAndPlannerTest {
 
     @Test
     void cursorRayHandlesDynamicZoomFovPixelSymmetryAndRejectsInvalidMatrices() {
-        // Pixel-center NDC symmetry
+        // 屏幕中心像素的 NDC 对称性校验
         double leftNdc = RtsCursorRayMath.pixelCenterToNdc(0.0D, 0.0D, 1280.0D);
         double rightNdc = RtsCursorRayMath.pixelCenterToNdc(1279.0D, 0.0D, 1280.0D);
         assertEquals(-rightNdc, leftNdc, 1.0E-12D);
 
-        // Dynamic zoomed + flying FOV projection: Scale(1.25, 1.25, 1) * Perspective(77 deg)
+        // 动态放大 + 飞行疾跑 FOV 组合投影矩阵：Scale(1.25, 1.25, 1) * Perspective(77 度)
         double[] baseProj = RtsCursorRayMath.buildPerspective(77.0D, 16.0D / 9.0D, 0.05D, 512.0D);
         double[] zoomScale = {
                 1.25D, 0.0D, 0.0D, 0.0D,
@@ -396,7 +396,7 @@ public class ProjectionAndPlannerTest {
         assertEquals(wx, ray.ox + ray.dx * t, 1.0E-9D);
         assertEquals(wz, ray.oz + ray.dz * t, 1.0E-9D);
 
-        // Reject orthographic / identity / singular projection matrices cleanly
+        // 安全拒绝正交投影矩阵、单位矩阵及奇异不可逆投影矩阵
         double[] identity = {
                 1, 0, 0, 0,
                 0, 1, 0, 0,
@@ -419,15 +419,15 @@ public class ProjectionAndPlannerTest {
         };
         for (int[] n : horizontals) {
             double[] segs = ProjectionMath.computeFacingFaceArrowSegments(bx, by, bz, n[0], n[1], n[2]);
-            // Exactly 1 arrow = 3 segments (shaft + 2 wings) = 18 doubles
+            // 严格只绘制 1 个朝向箭头 = 3 条线段（箭杆 + 左右两翼） = 18 个 double 坐标值
             assertEquals(18, segs.length, "Must emit exactly 1 single facing-face arrow (3 segments)");
-            // Every vertex must lie at block vertical mid-plane (y == by + 0.5) — ZERO top-face arrow!
+            // 所有顶点必须位于方块垂直中截面（y == by + 0.5） —— 彻底移除多余的顶面箭头！
             for (int i = 0; i < segs.length; i += 3) {
                 assertEquals(by + 0.5D, segs[i + 1], 1.0E-9D,
                         "Horizontal facing arrow must sit exclusively on side face (y=by+0.5), never on top face");
                 assertTrue(segs[i + 1] < by + 1.0D, "No vertex may appear on or above top face");
             }
-            // Shaft starts strictly on the facing face (+0.51 outward) and points outward along normal
+            // 箭杆严格从朝向面外侧（外推 +0.51）起笔，并沿法线向外指向正前方
             double baseX = segs[0], baseZ = segs[2];
             double tipX = segs[3], tipZ = segs[5];
             assertEquals(bx + 0.5D + n[0] * 0.51D, baseX, 1.0E-9D);
@@ -436,7 +436,7 @@ public class ProjectionAndPlannerTest {
             assertTrue(dotOut > 0.2D, "Shaft must point outward from the facing face");
         }
 
-        // Vertical facings: UP draws single arrow on UP face; DOWN draws single arrow on DOWN face
+        // 垂直朝向：朝上（UP）仅在顶面绘单箭头；朝下（DOWN）仅在底面绘单箭头
         double[] upSegs = ProjectionMath.computeFacingFaceArrowSegments(bx, by, bz, 0, 1, 0);
         assertEquals(18, upSegs.length);
         assertTrue(upSegs[1] > by + 1.0D && upSegs[4] > upSegs[1], "UP facing arrow must sit on UP face pointing +Y");
@@ -445,10 +445,10 @@ public class ProjectionAndPlannerTest {
         assertEquals(18, downSegs.length);
         assertTrue(downSegs[1] < by && downSegs[4] < downSegs[1], "DOWN facing arrow must sit on DOWN face pointing -Y");
 
-        // UNKNOWN / invalid normal emits 0 segments
+        // 未知朝向（UNKNOWN）或非法法线输出 0 条线段
         assertEquals(0, ProjectionMath.computeFacingFaceArrowSegments(bx, by, bz, 0, 0, 0).length);
 
-        // Source-level regression guard: ProjectionRenderer must NOT contain the removed top-face addFacingArrow
+        // 源码级回归守卫：确保已废弃的顶面箭头绘制方法不会在渲染器中死灰复燃
         String rendererSrc = new String(
                 Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/projection/ProjectionRenderer.java")),
                 StandardCharsets.UTF_8);
@@ -479,7 +479,7 @@ public class ProjectionAndPlannerTest {
         assertEquals(1, sel.getDepth());
         assertEquals(1L, sel.getVolume());
 
-        // Second corner with smaller X and larger Y/Z normalizes cleanly
+        // 第 2 个对角点即使 X 更小而 Y/Z 更大，也能正确归一化为标准包围盒
         sel.setCornerB(5, 66, 25);
         assertTrue(sel.isReady());
         assertEquals(5, sel.getMinX());
@@ -495,20 +495,20 @@ public class ProjectionAndPlannerTest {
         assertEquals(new BlockPos3(5, 64, 20), sel.getMinPos());
         assertEquals(new BlockPos3(10, 66, 25), sel.getMaxPos());
 
-        // Scroll wheel UP raises maxY by 1
+        // 滚轮向上滚动使顶面高度 maxY 加 1
         assertTrue(sel.adjustHeight(1, false));
         assertEquals(67, sel.getMaxY());
         assertEquals(64, sel.getMinY());
         assertEquals(4, sel.getHeight());
         assertEquals(144L, sel.getVolume());
 
-        // Scroll wheel DOWN lowers maxY but never below minY
+        // 滚轮向下滚动使 maxY 减小，但绝不会低于底面 minY
         assertTrue(sel.adjustHeight(-10, false));
         assertEquals(64, sel.getMaxY());
         assertEquals(64, sel.getMinY());
         assertEquals(1, sel.getHeight());
 
-        // Shift + scroll wheel DOWN lowers minY; Shift + UP raises minY but never above maxY
+        // Shift + 滚轮向下调低底面 minY；Shift + 滚轮向上调高 minY 但绝不超过 maxY
         assertTrue(sel.adjustHeight(-3, true));
         assertEquals(61, sel.getMinY());
         assertEquals(64, sel.getMaxY());
@@ -518,7 +518,7 @@ public class ProjectionAndPlannerTest {
         assertEquals(64, sel.getMinY());
         assertEquals(64, sel.getMaxY());
 
-        // World [0, 255] vertical clamping on corners and wheel
+        // 对角点选与滚轮调节均严格受世界高度 [0, 255] 上下限约束
         sel.setCornerA(0, -12, 0);
         assertEquals(0, sel.getMinY());
         sel.setCornerB(2, 310, 2);
@@ -538,7 +538,7 @@ public class ProjectionAndPlannerTest {
 
     @Test
     void toolPreviewMatrixEnforcesEmptySlotNoneRedDemolishAndNonCyanNonPlacementTools() throws Exception {
-        // Empty hotbar slot under SINGLE/BOX -> NONE (no cyan box, no arrow, no cursor floating block)
+        // 单放/框选模式下快捷栏为空手时 -> 返回 NONE（不画青色框、不画箭头、不画悬浮方块）
         assertEquals(ProjectionMath.ToolPreviewKind.NONE,
                 ProjectionMath.resolveToolPreviewKind("SINGLE", false, false, "whitelist"));
         assertEquals(ProjectionMath.ToolPreviewKind.NONE,
@@ -546,7 +546,7 @@ public class ProjectionAndPlannerTest {
         assertFalse(ProjectionMath.shouldRenderCursorBlockPreview(false, true));
         assertFalse(ProjectionMath.shouldRenderFacingArrow(ProjectionMath.ToolPreviewKind.NONE));
 
-        // Valid block under SINGLE/BOX -> PLACEMENT_CYAN + arrow + cursor block
+        // 单放/框选模式下手持有效方块时 -> 返回 PLACEMENT_CYAN 青色预览框 + 朝向箭头 + 悬浮方块
         assertEquals(ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN,
                 ProjectionMath.resolveToolPreviewKind("SINGLE", true, false, "whitelist"));
         assertEquals(ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN,
@@ -554,7 +554,7 @@ public class ProjectionAndPlannerTest {
         assertTrue(ProjectionMath.shouldRenderCursorBlockPreview(true, true));
         assertTrue(ProjectionMath.shouldRenderFacingArrow(ProjectionMath.ToolPreviewKind.PLACEMENT_CYAN));
 
-        // DEMOLISH -> DEMOLISH_RED (dominant red, never cyan, never facing arrow)
+        // 拆除模式 DEMOLISH -> 返回醒目红色框 DEMOLISH_RED（绝不混显青色框或朝向箭头）
         ProjectionMath.ToolPreviewKind demKind =
                 ProjectionMath.resolveToolPreviewKind("DEMOLISH", true, false, "whitelist");
         assertEquals(ProjectionMath.ToolPreviewKind.DEMOLISH_RED, demKind);
@@ -563,7 +563,7 @@ public class ProjectionAndPlannerTest {
         assertTrue(demRgb[0] > 0.9F && demRgb[1] < 0.3F && demRgb[2] < 0.3F,
                 "Demolish preview color must be clearly red");
 
-        // All non-placement tools must NEVER produce PLACEMENT_CYAN or facing arrows
+        // 所有非放置类工具绝不能产生青色放置框或朝向箭头
         ProjectionMath.ToolPreviewKind bpCap =
                 ProjectionMath.resolveToolPreviewKind("BLUEPRINT", false, true, "whitelist");
         ProjectionMath.ToolPreviewKind bpPlace =
@@ -599,7 +599,7 @@ public class ProjectionAndPlannerTest {
             assertFalse(ProjectionMath.shouldRenderFacingArrow(k));
         }
 
-        // Source-level regression guard: ProjectionManager & DemolitionManager must NOT spam TaskManager.sendChat
+        // 源码级回归守卫：投影管理器与拆除管理器不得直接调用聊天栏刷屏方法
         String projMgrSrc = new String(
                 Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/projection/ProjectionManager.java")),
                 StandardCharsets.UTF_8);
@@ -611,7 +611,7 @@ public class ProjectionAndPlannerTest {
         assertFalse(demMgrSrc.contains("TaskManager.sendChat("),
                 "DemolitionManager must route notifications to HUD Toast, never TaskManager.sendChat");
 
-        // Regression guard: BuilderScreen must forward non-world clicks/releases/drags to GuiContainer super for NEI hooks
+        // 回归守卫：BuilderScreen 必须将非世界区域的鼠标点击/释放/拖拽转发给父类 GuiContainer 以兼容 NEI 钩子
         String builderScreenSrc = new String(
                 Files.readAllBytes(Paths.get("src/main/java/com/rtsbuilding/rtsbuilding/client/screen/standalone/BuilderScreen.java")),
                 StandardCharsets.UTF_8);

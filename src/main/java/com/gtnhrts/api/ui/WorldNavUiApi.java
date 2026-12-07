@@ -15,8 +15,8 @@ import net.minecraftforge.common.util.ForgeDirection;
 import java.util.List;
 
 /**
- * Complete UI API for player coordinates, raycasted target block, Baritone navigation,
- * wrench pipe/machine connections, item-on-block interactions, and RTS camera toggle.
+ * 涵盖玩家坐标查询、射线检测目标方块、Baritone 寻路导航、
+ * 扳手管道/机器连接、手持物品对方块交互以及 RTS 视角切换的完整 UI API。
  */
 public final class WorldNavUiApi {
     private static final WorldNavUiApi INSTANCE = new WorldNavUiApi();
@@ -38,7 +38,7 @@ public final class WorldNavUiApi {
         return InputOverrideHandler.getPlayerFeet(mc.thePlayer);
     }
 
-    /** Returns the block coordinate currently targeted by the player's crosshair, or {@code null}. */
+    /** 返回玩家准星当前指向的方块坐标；若未指向方块则返回 {@code null}。 */
     public BlockPos3 getLookedBlockPos() {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.objectMouseOver == null) return null;

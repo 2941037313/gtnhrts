@@ -9,15 +9,15 @@ import com.gtnhrts.baritone.pathing.IWorldView;
 import com.gtnhrts.baritone.pathing.MobilityMath;
 import com.gtnhrts.baritone.pathing.PathNode;
 import com.gtnhrts.baritone.pathing.PathResult;
-import com.gtnhrts.bees.BeeBreedingPlanner;
-import com.gtnhrts.crops.CropsFarmBuilderPlanner;
-import com.gtnhrts.crops.CropsFarmZone;
-import com.gtnhrts.crops.CropsNhPlanner;
+import com.gtnhrts.features.bees.BeeBreedingPlanner;
+import com.gtnhrts.features.crops.CropsFarmBuilderPlanner;
+import com.gtnhrts.features.crops.CropsFarmZone;
+import com.gtnhrts.features.crops.CropsNhPlanner;
 import com.gtnhrts.oresim.OreSimConfig;
 import com.gtnhrts.oresim.miner.BaritoneOreMiner.GoalMineOre;
 import com.gtnhrts.oresim.miner.BaritoneOreMiner.MinerScoringPolicy;
 import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.thaumcraft.Tc4ResearchPuzzleSolver;
+import com.gtnhrts.features.thaumcraft.Tc4ResearchPuzzleSolver;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -35,24 +35,42 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Pure-Java headless regression &amp; performance verification suite for Round 2 Subsystems &amp; Miner:
+ * 第 2 轮各子系统与自动挖矿机的纯 Java 无头回归及性能验证套件：
  * <ul>
- *   <li>{@code BaritoneOreMiner}: tight buried-ore cardinal/vertical goal, pocket locality &amp; Y-slice scoring,
- *       post-break filler drop filter;</li>
- *   <li>{@code OreSimConfig}: lock-free immutable {@code enabledVeins} volatile snapshot;</li>
- *   <li>{@code CropsFarmBuilderPlanner} &amp; {@code CropsNhPlanner}: concentric clockwise {@code sortInteriorToRim},
- *       boustrophedon (snake) build steps, {@code playerFeet} proximity tie-breaking, {@code 0.9375} farmland Y snap;</li>
- *   <li>{@code BeeBreedingPlanner}: unreachable-pair {@code null} guard, fractional chance normalization,
- *       loaded-princess drone-only pool, 3x3x3 Alveary multiblock cluster dedup, nearest ready apiary selection;</li>
- *   <li>{@code Tc4ResearchPuzzleSolver}: shared-subtree synthesis pool depletion, multi-hex scarce-primal bridge guard,
- *       packed {@code long} state keys, and {@code playerPool} vs {@code bonusPool} combine packet flag planning;</li>
- *   <li>{@code MobilityMath} &amp; {@code BinaryHeapOpenSet}: 0-EU jetpack safety, {@code allowFlying} harness gating,
- *       OpenBlocks Elevator {@code <= 4} solid-block &amp; headspace rules, and {@code initialCapacity=1} half-swap heap.</li>
+ *   <li>{@code BaritoneOreMiner}：深埋矿石正交/垂直紧邻目标判定、矿袋局部性与同层 Y 切片评分、
+ *       破石后废石掉落物过滤；</li>
+ *   <li>{@code OreSimConfig}：无锁不可变 {@code enabledVeins} volatile 快照读取；</li>
+ *   <li>{@code CropsFarmBuilderPlanner} 与 {@code CropsNhPlanner}：由内向外同心顺时针 {@code sortInteriorToRim}、
+ *       蛇形（牛耕式）建造步序、基于玩家脚下距离的平局优选、{@code 0.9375} 耕地高度向上取整对齐；</li>
+ *   <li>{@code BeeBreedingPlanner}：不可达亲本对 {@code null} 守卫、小数/百分比突变率统一归一化、
+ *       蜂后槽已有公主蜂时的纯雄蜂候选池、3x3x3 蜂箱组多方块聚类去重、最近就绪蜂箱挑选；</li>
+ *   <li>{@code Tc4ResearchPuzzleSolver}：共享子树合成池扣减耗尽校验、多格稀缺原始要素连桥守卫、
+ *       压缩 {@code long} 状态键，以及区分 {@code playerPool} 与 {@code bonusPool} 的合成发包标志位规划；</li>
+ *   <li>{@code MobilityMath} 与 {@code BinaryHeapOpenSet}：0 电喷气背包禁飞保护、{@code allowFlying} 奥术悬浮甲门控、
+ *       OpenBlocks 电梯最多穿透 4 格实心方块及头顶空间校验，以及 {@code initialCapacity=1} 半交换二叉堆。</li>
  * </ul>
  */
 class Round2SubsystemsAndMinerTest {
 
-    // ==================== 1. BaritoneOreMiner: Buried-Ore Tight Goal & Locality Scoring ====================
+    // ==================== 1. BaritoneOreMiner：深埋矿石紧邻目标判定与局部性评分 ====================
+
+    @Test
+    void miningGoalChangesApproachAfterLineOfSightFailure() {
+        BlockPos3 ore = new BlockPos3(8, 30, 8);
+        BlockPos3 blocked = ore.offset(1, 0, 0);
+        BlockPos3 clear = ore.offset(-1, 0, 0);
+        java.util.Set<BlockPos3> excluded = new java.util.HashSet<>();
+        excluded.add(blocked);
+        Goal firstRetry = new GoalMineOre(ore.x, ore.y, ore.z, true, excluded);
+        assertFalse(firstRetry.isInGoal(blocked));
+        assertTrue(firstRetry.isInGoal(clear));
+        excluded.add(clear);
+        Goal secondRetry = new GoalMineOre(ore.x, ore.y, ore.z, true, excluded);
+        assertTrue(firstRetry.isInGoal(clear));
+        assertFalse(secondRetry.isInGoal(clear));
+        assertNotEquals(firstRetry, secondRetry);
+        assertTrue(secondRetry.isInGoal(ore.offset(0, 0, -1)));
+    }
 
     @Test
     void buriedOreTightGoalNeverStopsBehindStoneWallAndTunnelsAdjacent() {
@@ -60,25 +78,33 @@ class Round2SubsystemsAndMinerTest {
         Goal goal = MinerScoringPolicy.createTightMineGoal(ore);
         assertTrue(goal instanceof GoalMineOre);
 
-        // Old GoalNear(2) satisfied (3, 30, 0) behind a stone wall at (4, 30, 0) -> GoalMineOre MUST reject it!
+        // 旧版 GoalNear(2) 会误接受隔着 (4, 30, 0) 石墙站在 (3, 30, 0) 的死胡同位置 -> GoalMineOre 必须拒绝！
         assertFalse(goal.isInGoal(3, 30, 0), "2 blocks away behind a stone wall must NOT satisfy GoalMineOre");
         assertFalse(goal.isInGoal(4, 30, 1), "Diagonal (|dx|+|dz|==2) behind corner stone must NOT satisfy GoalMineOre");
         assertFalse(goal.isInGoal(5, 30, 0), "Standing inside the ore itself must NOT satisfy GoalMineOre");
 
-        // Valid cardinal & vertical positions that expose a face of the ore
+        // 能够直接露出矿石表面的合法正交四邻及上下垂直站位
         assertTrue(goal.isInGoal(4, 30, 0), "Cardinal west at same Y exposes west face");
         assertTrue(goal.isInGoal(4, 29, 0), "Cardinal west at dy=-1 exposes west face to player head");
-        assertTrue(goal.isInGoal(4, 31, 0), "Cardinal west at dy=+1");
+        // 地板侧下方的八格都可能完全埋在石头里，此时必须继续向可挖面寻路。
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx != 0 || dz != 0) assertFalse(goal.isInGoal(ore.x + dx, ore.y + 1, ore.z + dz));
+            }
+        }
+        Goal unsafeBelow = new GoalMineOre(ore.x, ore.y, ore.z, false);
+        assertFalse(unsafeBelow.isInGoal(ore.x, ore.y + 1, ore.z));
+        assertTrue(unsafeBelow.isInGoal(ore.x - 1, ore.y, ore.z));
         assertTrue(goal.isInGoal(5, 28, 0), "Directly beneath (dy=-2) exposes bottom face above player head");
         assertTrue(goal.isInGoal(5, 31, 0), "Directly above (dy=+1) exposes top face underfoot");
 
-        // Verify A* with allowBreak=true actually breaks through solid wall x=4 to reach cardinal x=4!
+        // 验证开启 allowBreak=true 的 A* 寻路确实会凿穿 x=4 处的实心石墙抵达正交紧邻点！
         IWorldView tunnelWorld = new IWorldView() {
             @Override public boolean isLoaded(int x, int z) { return Math.abs(x) <= 16 && Math.abs(z) <= 16; }
             @Override public boolean canWalkOn(int x, int y, int z) { return y == 29 || (x >= 4 && (y == 30 || y == 31) && z == 0); }
             @Override public boolean canWalkThrough(int x, int y, int z) {
                 if (y == 29) return false;
-                if (x >= 4 && (y == 30 || y == 31) && Math.abs(z) <= 2) return false; // solid stone wall & buried vein
+                if (x >= 4 && (y == 30 || y == 31) && Math.abs(z) <= 2) return false; // 布置实心石墙与深埋矿脉方块
                 return true;
             }
             @Override public boolean isWater(int x, int y, int z) { return false; }
@@ -110,9 +136,9 @@ class Round2SubsystemsAndMinerTest {
         BlockPos3 feet = new BlockPos3(10, 40, 10);
         BlockPos3 lastMined = new BlockPos3(11, 40, 10);
 
-        BlockPos3 pocketBuried = new BlockPos3(12, 40, 10);       // 2m away, 1m from lastMined, same Y-slice, buried
-        BlockPos3 pocketOffSlice = new BlockPos3(12, 37, 10);     // 3 layers below Y-slice
-        BlockPos3 distantCaveExposed = new BlockPos3(18, 40, 10); // 8m away down a cave, exposed to air!
+        BlockPos3 pocketBuried = new BlockPos3(12, 40, 10);       // 距玩家 2m、距上个挖掉的矿 1m、处于同一 Y 水平切片的掩埋矿石
+        BlockPos3 pocketOffSlice = new BlockPos3(12, 37, 10);     // 位于当前 Y 切片下方 3 层的矿石
+        BlockPos3 distantCaveExposed = new BlockPos3(18, 40, 10); // 8m 外洞穴深处暴露在空气中的矿石！
 
         double scPocket = MinerScoringPolicy.scoreOreCandidate(pocketBuried, feet, lastMined, false);
         double scOffSlice = MinerScoringPolicy.scoreOreCandidate(pocketOffSlice, feet, lastMined, false);
@@ -123,19 +149,19 @@ class Round2SubsystemsAndMinerTest {
         assertTrue(scPocket < scOffSlice,
                 "Same Y-slice ore (" + scPocket + ") must beat -3Y off-slice ore (" + scOffSlice + ")");
 
-        // Even with lastMined == null, a 2.2m buried ore beats a 6m exposed cave ore because exposed bonus is capped!
+        // 即使 lastMined == null，2.2m 处的近处掩埋矿也优先于 6m 外的裸露洞穴矿，因为裸露加分设有封顶上限！
         double scNearNoHistory = MinerScoringPolicy.scoreOreCandidate(new BlockPos3(12, 40, 11), feet, null, false);
         double scFarExposedNoHistory = MinerScoringPolicy.scoreOreCandidate(new BlockPos3(16, 40, 10), feet, null, true);
         assertTrue(scNearNoHistory < scFarExposedNoHistory,
                 "Capped exposed bonus must not let 6m cave ore beat 2.2m nearby pocket ore");
 
-        // Composite pocket window excludes distant cave ore while active pocket still has ores
+        // 当前活跃矿袋内仍有余矿时，复合矿袋窗口会自动排除远处的零散洞穴矿
         List<BlockPos3> activeTargets = MinerScoringPolicy.selectActivePocketTargets(
                 Arrays.asList(pocketBuried, distantCaveExposed),
                 Arrays.asList(scPocket, scDistantCave), 16);
         assertEquals(Collections.singletonList(pocketBuried), activeTargets);
 
-        // Post-break filler filter ignores tunnel waste but keeps Redstone, Glowstone, and GT crushed ores
+        // 挖掘后废石过滤器忽略圆石等掘进废料，但完整保留红石、萤石粉与 GT 粉碎矿石掉落
         assertTrue(MinerScoringPolicy.isIgnoredFillerDrop("minecraft:cobblestone"));
         assertTrue(MinerScoringPolicy.isIgnoredFillerDrop("tile.stonebrick"));
         assertTrue(MinerScoringPolicy.isIgnoredFillerDrop("minecraft:stone"));
@@ -147,7 +173,7 @@ class Round2SubsystemsAndMinerTest {
         assertFalse(MinerScoringPolicy.isIgnoredFillerDrop("gregtech:gt.blockores"));
         assertFalse(MinerScoringPolicy.isIgnoredFillerDrop("gregtech:gt.metaitem.01"));
 
-        // Lock-free OreSimConfig snapshot toggle verification
+        // 无锁 OreSimConfig 快照开关切换验证
         OreSimConfig.disableAllVeins();
         assertFalse(OreSimConfig.isVeinEspEnabled("ore.mix.diamond"));
         OreSimConfig.setVeinEspEnabled("ore.mix.diamond", true);
@@ -156,14 +182,14 @@ class Round2SubsystemsAndMinerTest {
         OreSimConfig.disableAllVeins();
     }
 
-    // ==================== 2. CropsNH: Clockwise Rim, Snake Steps, Proximity Tie-Break & 0.9375 Snap ====================
+    // ==================== 2. CropsNH：顺时针外圈、蛇形施工步序、就近打破平局与 0.9375 高度对齐 ====================
 
     @Test
     void concentricClockwiseSortInteriorToRimAndSnakeBuildEliminateCrossFarmSprints() {
         CropsFarmZone zone9 = new CropsFarmZone("z9", "9x9", 0, 0, 8, 8, 65, null);
-        int perimeter = 2 * (zone9.widthX() - 1) + 2 * (zone9.lengthZ() - 1); // 32 blocks
+        int perimeter = 2 * (zone9.widthX() - 1) + 2 * (zone9.lengthZ() - 1); // 外圈共 32 格农田
 
-        // 1. Collect outer rim (32 tiles) and verify clockwise perimeter walk is < 2x perimeter with ZERO >2m jumps!
+        // 1. 提取最外圈（32 格）并验证顺时针沿边行走总路程 < 2 倍周长，且全程零 >2m 跨场乱跳！
         List<BlockPos3> outerRim = new ArrayList<>();
         for (int x = 0; x <= 8; x++) {
             for (int z = 0; z <= 8; z++) {
@@ -179,8 +205,8 @@ class Round2SubsystemsAndMinerTest {
         assertEquals(0, countLongSprints(outerRim, 2.5D),
                 "Concentric clockwise outer rim must walk adjacent tiles with 0 cross-farm sprints!");
 
-        // 2. Full 9x9 farm build (Dirt + Hoe + Crop Sticks + 2-parent Snake Planting) preserves interior-first
-        //    anti-trample order AND eliminates the old 72 cross-farm sprints!
+        // 2. 完整 9x9 农场建造（铺土 + 锄地 + 插作物架 + 双亲本蛇形交替种植）严格保持由内向外防踩踏顺序，
+        //    并彻底消除旧版多达 72 次的横穿农田折返跑！
         CropsFarmBuilderPlanner.BlockInspector emptyStoneWorld = new CropsFarmBuilderPlanner.BlockInspector() {
             @Override public boolean isAirOrReplaceable(int x, int y, int z) { return y >= 65; }
             @Override public boolean isProtectedContainer(int x, int y, int z) { return false; }
@@ -204,7 +230,7 @@ class Round2SubsystemsAndMinerTest {
             }
         }
         assertEquals(80, hoePositions.size());
-        // First hoed tile is interior (edgeDistance == 3 around center water), last hoed tile is outer rim (edgeDistance == 0)
+        // 第 1 个锄地格位于最内圈（围绕中心水坑 edgeDistance == 3），最后 1 个锄地格位于最外圈边缘（edgeDistance == 0）
         BlockPos3 firstHoe = hoePositions.get(0);
         BlockPos3 lastHoe = hoePositions.get(hoePositions.size() - 1);
         assertEquals(3, Math.min(Math.min(firstHoe.x, 8 - firstHoe.x), Math.min(firstHoe.z, 8 - firstHoe.z)));
@@ -217,12 +243,12 @@ class Round2SubsystemsAndMinerTest {
 
     @Test
     void cropsNhPlannerTieBreaksByPlayerFeetWithinTierAndSnapsFarmlandSeedDropY() {
-        // 15/16-tall Farmland at y=64 drops Seed Bags at posY = 64.9375 -> must snap to walkable air y=65!
+        // y=64 处 15/16 格高的耕地使种子袋掉落在 posY = 64.9375 -> 必须向上对齐至可行走空气层 y=65！
         assertEquals(65, CropsNhPlanner.computeSeedDropStandY(64.9375D));
         assertEquals(65, CropsNhPlanner.computeSeedDropStandY(65.0D));
         assertEquals(65, CropsNhPlanner.computeSeedDropStandY(65.125D));
 
-        // Build 4 ready cross-slots with mature wheat/reed parents; player stands near (6, 65, 6)
+        // 布置 4 个两侧亲本小麦/甘蔗均已成熟的就绪杂交位；玩家站在 (6, 65, 6) 附近
         List<CropsNhPlanner.CropPlotState> plots = Arrays.asList(
                 new CropsNhPlanner.CropPlotState(new BlockPos3(0, 65, 0), "wheat", 10, 10, 0, true, false, false),
                 new CropsNhPlanner.CropPlotState(new BlockPos3(1, 65, 1), "reed", 10, 10, 0, true, false, false),
@@ -233,19 +259,19 @@ class Round2SubsystemsAndMinerTest {
         );
         List<String> parents = Arrays.asList("wheat", "reed");
 
-        // Without playerFeet (null): preserves legacy first-in-list behavior -> (1, 65, 0)
+        // 未传入 playerFeet（null）时：保持旧版列表首项行为 -> 选中 (1, 65, 0)
         CropsNhPlanner.FarmAction legacyAct = CropsNhPlanner.computeNextAction(
                 CropsNhPlanner.Mode.AUTO_MUTATE, plots, "stickreed", parents, 21, 31, 0);
         assertEquals(CropsNhPlanner.ActionType.PLACE_CROSS_STICKS, legacyAct.type);
         assertEquals(new BlockPos3(1, 65, 0), legacyAct.targetPos);
 
-        // With playerFeet at (7, 65, 5): picks nearest ready cross-slot (7, 65, 6) instead of sprinting to (1, 65, 0)!
+        // 传入玩家脚下坐标 (7, 65, 5) 时：就近挑选身旁的就绪杂交位 (7, 65, 6)，避免横跨全场跑到 (1, 65, 0)！
         CropsNhPlanner.FarmAction nearAct = CropsNhPlanner.computeNextAction(
                 CropsNhPlanner.Mode.AUTO_MUTATE, plots, "stickreed", parents, 21, 31, 0, new BlockPos3(7, 65, 5));
         assertEquals(CropsNhPlanner.ActionType.PLACE_CROSS_STICKS, nearAct.type);
         assertEquals(new BlockPos3(7, 65, 6), nearAct.targetPos);
 
-        // Higher-priority REMOVE_WEED at (0, 65, 1) still strictly beats closer lower-priority PLACE_CROSS_STICKS!
+        // 高优先级的除草动作 REMOVE_WEED (0, 65, 1) 依然严格优先于距离更近的低优先级插双层架动作！
         List<CropsNhPlanner.CropPlotState> plotsWithDistantWeed = new ArrayList<>(plots);
         plotsWithDistantWeed.add(new CropsNhPlanner.CropPlotState(
                 new BlockPos3(0, 65, 1), null, 0, 0, 0, false, false, true));
@@ -256,7 +282,7 @@ class Round2SubsystemsAndMinerTest {
         assertEquals(new BlockPos3(0, 65, 1), weedAct.targetPos);
     }
 
-    // ==================== 3. BeeBreedingPlanner: Unreachable Guard, Drone Pool & Alveary Dedup ====================
+    // ==================== 3. BeeBreedingPlanner：不可达守卫、纯雄蜂池与大蜂箱多方块去重 ====================
 
     @Test
     void beePlannerRejectsUnreachablePairsFiltersLoadedPrincessPoolAndDeduplicatesAlvearies() {
@@ -267,11 +293,11 @@ class Round2SubsystemsAndMinerTest {
                 new BeeBreedingPlanner.BeeCandidate(4, false, false, "Majestic", "Cultivated", true, 2)
         );
 
-        // 1. Unreachable target (parentA=null, parentB=null, targetAlleles=0) MUST return null instead of breeding random bees!
+        // 1. 不可达目标蜂种（parentA=null, parentB=null, targetAlleles=0）必须安全返回 null，绝不能胡乱杂交随机蜜蜂！
         assertNull(BeeBreedingPlanner.chooseBestPair(inv, null, null, "Infinity"),
                 "Unreachable bee species with 0 target alleles must return null instead of pairing random bees");
 
-        // 2. Fractional 0..1 baseChance and 0..100 baseChance produce identical normalized path cost
+        // 2. 0..1 小数制与 0..100 百分制的基础突变率计算出的归一化路径代价完全一致
         List<BeeBreedingPlanner.BeeMutationEdge> fracMuts = Arrays.asList(
                 new BeeBreedingPlanner.BeeMutationEdge("Forest", "Meadows", "Common", 0.15F, Collections.emptyList()),
                 new BeeBreedingPlanner.BeeMutationEdge("Forest", "Meadows", " CommonSlow", 0.02F, Collections.emptyList())
@@ -281,7 +307,7 @@ class Round2SubsystemsAndMinerTest {
         assertEquals(1, BeeBreedingPlanner.planBreedingPath(
                 new HashSet<>(Arrays.asList("Forest", "Meadows")), "Common", fracMuts).size());
 
-        // 3. When Forest princess (slot 1) is already in queenSlot, Noble princess (slot 2) in inventory MUST be excluded!
+        // 3. 当女王槽内已放入森林公主蜂（槽位 1）时，背包里的贵族公主蜂（槽位 2）必须从雄蜂配种候选池中排除！
         BeeBreedingPlanner.BeeCandidate loadedForestP = inv.get(0);
         List<BeeBreedingPlanner.BeeCandidate> droneOnlyPool =
                 BeeBreedingPlanner.buildDroneOnlyPoolForLoadedPrincess(loadedForestP, inv);
@@ -294,7 +320,7 @@ class Round2SubsystemsAndMinerTest {
         Set<String> owned = BeeBreedingPlanner.collectOwnedSpeciesFromPool(droneOnlyPool);
         assertTrue(owned.contains("Cultivated"), "Recessive secondarySpecies must be included in owned set");
 
-        // 4. Two 3x3x3 Alveary multiblocks (27 + 27 = 54 TileAlveary blocks) collapse to exactly 2 exterior blocks!
+        // 4. 两座 3x3x3 大蜂箱多方块结构（27 + 27 = 54 个 TileAlveary 方块）聚类去重后精确折叠为 2 个外表面交互点！
         List<BlockPos3> alvearyBlocks = new ArrayList<>();
         for (int dx = 0; dx < 3; dx++) {
             for (int dy = 0; dy < 3; dy++) {
@@ -310,14 +336,14 @@ class Round2SubsystemsAndMinerTest {
         assertNotEquals(new BlockPos3(11, 65, 21), deduped.get(0), "Buried 3x3x3 center block must never be selected");
         assertNotEquals(new BlockPos3(21, 65, 21), deduped.get(1), "Buried 3x3x3 center block must never be selected");
 
-        // Nearest ready apiary skips cooldown-locked apiary and selects the closest ready one to playerFeet
+        // 最近就绪蜂箱选择器自动跳过冷却锁定的蜂箱，挑选距玩家脚下最近的可用蜂箱
         Map<BlockPos3, Long> cooldowns = new HashMap<>();
         cooldowns.put(deduped.get(0), 5000L);
         assertEquals(deduped.get(1), BeeBreedingPlanner.selectNearestReadyApiary(deduped, cooldowns, 3000L, feet));
         assertEquals(deduped.get(0), BeeBreedingPlanner.selectNearestReadyApiary(deduped, cooldowns, 6000L, feet));
     }
 
-    // ==================== 4. TC4 Solver: Shared-Subtree Depletion, Multi-Hex Pool & Bonus Flags ====================
+    // ==================== 4. TC4 研究解谜器：共享子树要素耗尽、多格稀缺原始要素连桥与桌面奖励池标志 ====================
 
     @Test
     void tc4SolverPreventsSharedSubtreeAndMultiHexDoubleSpendAndPlansBonusFlags() {
@@ -328,10 +354,10 @@ class Round2SubsystemsAndMinerTest {
         g.addAspect("motus", "aer", "ordo");
         g.addAspect("potentia", "ordo", "ignis");
         g.addAspect("vacuos", "aer", "perditio");
-        // Compound whose left & right subtrees BOTH require "ordo" (needs 2x ordo total when motus=0 & potentia=0!)
+        // 左右两棵合成子树同时依赖 "ordo" 秩序要素的复合要素（当 motus=0 且 potentia=0 时共需消耗 2 点 ordo！）
         g.addAspect("dualordo", "motus", "potentia");
 
-        // 1. Shared-subtree pool depletion: with only 1 "ordo", dualordo CANNOT be synthesized!
+        // 1. 共享子树要素池耗尽校验：仅剩 1 点 "ordo" 时，绝不能虚空透支合成出 dualordo！
         Map<String, Integer> oneOrdoPool = new HashMap<>();
         oneOrdoPool.put("aer", 10);
         oneOrdoPool.put("ignis", 10);
@@ -340,7 +366,7 @@ class Round2SubsystemsAndMinerTest {
         assertTrue(impossibleCost < 0.0D, "dualordo needing 2x ordo across subtrees must fail when ordo==1");
         assertEquals(1, oneOrdoPool.get("ordo").intValue(), "Failed synthesis simulation must leave pool intact");
 
-        // With 2 "ordo", dualordo succeeds and atomically deducts 1 aer, 1 ignis, and 2 ordo!
+        // 拥有 2 点 "ordo" 时，dualordo 合成成功，并原子扣减 1 点风、1 点火与 2 点秩序！
         oneOrdoPool.put("ordo", 2);
         double okCost = Tc4ResearchPuzzleSolver.simulateSynthesisCost("dualordo", g, oneOrdoPool);
         assertTrue(okCost > 0.0D);
@@ -348,8 +374,8 @@ class Round2SubsystemsAndMinerTest {
         assertEquals(9, oneOrdoPool.get("aer").intValue());
         assertEquals(9, oneOrdoPool.get("ignis").intValue());
 
-        // 2. Multi-hex bridge: aer@(0,0) -> (1,0) -> (2,0) -> (3,0) -> aer@(4,0) with ordo=1 and perditio=10!
-        //    Path motus->ordo->motus needs 3x ordo (must be rejected mid-bridge!), routing via vacuos->perditio->vacuos!
+        // 2. 多格六边形连桥：从 (0,0) 的风连向 (4,0) 的风，手头仅有 1 点稀缺秩序与 10 点充裕混沌！
+        //    motus->ordo->motus 路径需消耗 3 点秩序（必须在连桥中途被拒绝！），从而自动改走 vacuos->perditio->vacuos 路线！
         Map<Tc4ResearchPuzzleSolver.HexCoord, String> board = new LinkedHashMap<>();
         for (int q = 0; q <= 4; q++) {
             board.put(new Tc4ResearchPuzzleSolver.HexCoord(q, 0), null);
@@ -362,25 +388,25 @@ class Round2SubsystemsAndMinerTest {
 
         Map<String, Integer> scarceOrdoPool = new HashMap<>();
         scarceOrdoPool.put("aer", 10);
-        scarceOrdoPool.put("ordo", 1);      // Scarce: only 1!
-        scarceOrdoPool.put("perditio", 10); // Abundant!
+        scarceOrdoPool.put("ordo", 1);      // 稀缺要素：仅剩 1 点！
+        scarceOrdoPool.put("perditio", 10); // 充裕要素！
 
         Tc4ResearchPuzzleSolver.SolveResult res = Tc4ResearchPuzzleSolver.solve(board, roots, g, scarceOrdoPool);
         assertTrue(res.solved, "Solver must avoid double-spending count==1 ordo mid-bridge: " + res.message);
         assertEquals(3, res.placements.size());
 
-        // 3. Bonus-pool flag selection (ab1/ab2) for PacketAspectCombinationToServer
+        // 3. 发往服务端的要素合成包（PacketAspectCombinationToServer）奖励池标志位（ab1/ab2）精准规划
         Map<String, Integer> playerPool = new HashMap<>();
         playerPool.put("ignis", 2);
-        playerPool.put("ordo", 1); // 1 in playerKnowledge
+        playerPool.put("ordo", 1); // 玩家自身知识池中有 1 点
         Map<String, Integer> bonusPool = new HashMap<>();
-        bonusPool.put("aer", 1);   // Only on table bonusAspects!
-        bonusPool.put("ordo", 1);  // 1 backup on table bonusAspects!
+        bonusPool.put("aer", 1);   // 仅研究台附加奖励池（bonusAspects）中有！
+        bonusPool.put("ordo", 1);  // 研究台附加奖励池中另有 1 点备用！
 
         List<Tc4ResearchPuzzleSolver.CombineStep> combines = Arrays.asList(
-                new Tc4ResearchPuzzleSolver.CombineStep("aer", "ordo", "motus"),      // aer from bonus (true), ordo from player (false)
-                new Tc4ResearchPuzzleSolver.CombineStep("ordo", "ignis", "potentia"), // 2nd ordo from bonus (true), ignis from player (false)
-                new Tc4ResearchPuzzleSolver.CombineStep("motus", "potentia", "dualordo") // both newly combined into playerKnowledge (false, false)
+                new Tc4ResearchPuzzleSolver.CombineStep("aer", "ordo", "motus"),      // 风取自桌面奖励池（true），第 1 点秩序取自玩家知识池（false）
+                new Tc4ResearchPuzzleSolver.CombineStep("ordo", "ignis", "potentia"), // 第 2 点秩序取自桌面奖励池（true），火取自玩家知识池（false）
+                new Tc4ResearchPuzzleSolver.CombineStep("motus", "potentia", "dualordo") // 新合成出的两个中间要素均已进入玩家知识池，最后一步合并均为（false, false）
         );
         List<Tc4ResearchPuzzleSolver.CombinePacketPlan> flags =
                 Tc4ResearchPuzzleSolver.planCombinePacketFlags(combines, playerPool, bonusPool);
@@ -390,11 +416,11 @@ class Round2SubsystemsAndMinerTest {
         assertFalse(flags.get(2).bonusAspect1 || flags.get(2).bonusAspect2);
     }
 
-    // ==================== 5. MobilityMath: 0-EU Jetpack Safety, allowFlying & OpenBlocks Elevator ====================
+    // ==================== 5. MobilityMath：0 电喷气背包禁飞保护、allowFlying 门控与 OpenBlocks 电梯 ====================
 
     @Test
     void zeroEuJetpacksAndDisabledHarnessesNeverClaimFlightOrFallImmunity() {
-        // Freshly crafted !hasNbt (0 EU) electric jetpacks MUST return canFly == false in Survival!
+        // 生存模式下刚合成出来无 NBT（0 EU 电量）的电动喷气背包必须返回 canFly == false，严禁高空摔死！
         assertFalse(MobilityMath.classifyFlightDescriptor(
                 "gravisuite:gravichestplate", false, true, false, false, false, 0, 0, 0.0D, false, false).canFly,
                 "0-EU !hasNbt GraviChestPlate must not claim flight");
@@ -408,13 +434,13 @@ class Round2SubsystemsAndMinerTest {
                 "simplyjetpacks:jetpacks", true, false, false, false, false, 0, 0, 0.0D, false, false).canFly,
                 "0-RF SimplyJetpack must not claim flight");
 
-        // Charged electric jetpacks STILL fly properly
+        // 充有电量的电动喷气背包仍正常启用飞行寻路
         assertTrue(MobilityMath.classifyFlightDescriptor(
                 "ic2:itemarmorjetpackelectric", true, false, false, false, true, 0, 0, 15000.0D, false, false).canFly);
         assertTrue(MobilityMath.classifyFlightDescriptor(
                 "simplyjetpacks:jetpacks", true, false, true, false, false, 0, 0, 50000.0D, false, false).canFly);
 
-        // Thaumostatic Harness / Wings gated by live allowFlying when provided (12-arg overload)
+        // 奥术悬浮甲 / 飞翼在提供实时 allowFlying 参数时（12 参数重载）严格受其飞行状态门控
         assertFalse(MobilityMath.classifyFlightDescriptor(
                 "thaumcraft:hoverharness", true, false, false, false, false, 0, 0, 0.0D, false, false, false).canFly,
                 "Disabled/vis-empty Thaumostatic Harness (allowFlying=false) must not claim flight");
@@ -426,7 +452,7 @@ class Round2SubsystemsAndMinerTest {
     @Test
     void openBlocksElevatorEnforcesMaxFourSolidBlocksAndHeadspaceClearance() {
         Set<Integer> elevators = new HashSet<>(Arrays.asList(10, 22));
-        Set<Integer> solids = new HashSet<>(Arrays.asList(14, 15, 16, 17)); // Exactly 4 intervening solid blocks
+        Set<Integer> solids = new HashSet<>(Arrays.asList(14, 15, 16, 17)); // 上下两部电梯之间恰好隔着 4 格实心方块
 
         MobilityMath.ElevatorColumnView col4Solids = new MobilityMath.ElevatorColumnView() {
             @Override public boolean isElevator(int y) { return elevators.contains(y); }
@@ -439,24 +465,24 @@ class Round2SubsystemsAndMinerTest {
         assertEquals(10, MobilityMath.findMatchingElevatorY(22, false, col4Solids),
                 "Downward scan across the same 4 solid blocks with clear y=11..12 headspace must teleport to y=10");
 
-        // Adding a 5th intervening solid block blocks OpenBlocks teleportation!
+        // 插入第 5 格实心阻挡方块后，超出 OpenBlocks 电梯穿透上限，必须阻断电梯传送边！
         solids.add(18);
         assertEquals(-1, MobilityMath.findMatchingElevatorY(10, true, col4Solids),
                 "5 intervening solid blocks (> 4 limit) must reject elevator teleportation");
 
-        // Restore <= 4 solids, but block head-height (ty + 2 = 24) above top elevator -> must reject!
+        // 恢复 <= 4 格实心阻挡，但堵住顶层电梯上方玩家头部位置（ty + 2 = 24） -> 必须防窒息拒绝传送！
         solids.remove(18);
         solids.add(24);
         assertEquals(-1, MobilityMath.findMatchingElevatorY(10, true, col4Solids),
                 "Blocked headspace at ty + 2 (y=24) must reject elevator destination y=22");
     }
 
-    // ==================== 6. BinaryHeapOpenSet: initialCapacity=1 Guard & Half-Swap Sift ====================
+    // ==================== 6. BinaryHeapOpenSet：initialCapacity=1 边界守卫与半交换上下滤 ====================
 
     @Test
     void binaryHeapOpenSetHandlesTinyInitialCapacityAndHalfSwapDecreaseKeyExactOrder() {
         Goal dummyGoal = Goals.block(new BlockPos3(0, 0, 0));
-        BinaryHeapOpenSet heap = new BinaryHeapOpenSet(1); // Previously risked capacity < 2 edge failure!
+        BinaryHeapOpenSet heap = new BinaryHeapOpenSet(1); // 旧版在初始容量为 1 时曾存在 capacity < 2 越界隐患，此处专项验证！
         BinaryHeapOpenSet zeroCapHeap = new BinaryHeapOpenSet(0);
         assertTrue(heap.isEmpty() && zeroCapHeap.isEmpty());
 
@@ -471,7 +497,7 @@ class Round2SubsystemsAndMinerTest {
         }
         assertEquals(200, heap.size());
 
-        // Apply 80 random decrease-key updates exercising half-swap sift-up
+        // 随机执行 80 次键值减小（decrease-key）更新，充分覆盖半交换上滤（sift-up）逻辑
         for (int k = 0; k < 80; k++) {
             PathNode n = nodes.get(rng.nextInt(nodes.size()));
             n.combinedCost -= rng.nextDouble() * 40.0D;
@@ -479,7 +505,7 @@ class Round2SubsystemsAndMinerTest {
             assertTrue(n.heapPosition >= 1 && n.heapPosition <= heap.size());
         }
 
-        // Pop all 200 elements exercising half-swap sift-down and verify monotonic non-decreasing order
+        // 依次弹出全部 200 个节点覆盖半交换下滤（sift-down），并验证出堆序列严格单调非递减
         double prev = Double.NEGATIVE_INFINITY;
         int popped = 0;
         while (!heap.isEmpty()) {

@@ -24,14 +24,14 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Inspects GTNH 2.9.0 player equipment &amp; world mobility blocks for Baritone pathfinding (Item 7):
+ * 检测 GTNH 2.9.0 玩家穿戴装备与世界机动性方块以供 Baritone 寻路使用（第 7 项）：
  * <ul>
- *   <li>OpenBlocks Elevators ({@code BlockElevator} / {@code BlockElevatorRotating});</li>
- *   <li>Adventure Backpack Helicopter Pack (worn in {@code Wearing.getWearingCopter}, checking status &amp; fuel);</li>
- *   <li>GraviSuite Advanced Jetpack / Advanced NanoChestPlate / GraviChestPlate (checking {@code isFlyActive} &amp; EU);</li>
- *   <li>IC2 QuantumSuit (Chestplate jetpack, Leggings high-speed sprint, Boots fall-immunity &amp; jump boost);</li>
- *   <li>IC2 NanoSuit (accurate non-flight &amp; non-step-assist profile);</li>
- *   <li>Boots of the Traveller / Long Fall Boots / Draconic / Thaumostatic Harness / Angel Ring.</li>
+ *   <li>OpenBlocks 电梯（{@code BlockElevator} / {@code BlockElevatorRotating}）；</li>
+ *   <li>Adventure Backpack 直升机背包（穿戴于 {@code Wearing.getWearingCopter}，检查开关状态与燃料）；</li>
+ *   <li>GraviSuite 高级喷气背包 / 高级纳米胸甲 / 重力胸甲（检查 {@code isFlyActive} 与 EU 电量）；</li>
+ *   <li>IC2 量子套（胸甲喷气背包、护腿高速疾跑、靴子免摔与跳跃加成）；</li>
+ *   <li>IC2 纳米套（准确区分无飞行与无自动跨步属性）；</li>
+ *   <li>旅行者之靴 / 长落靴 / 龙之研究护甲 / 神秘悬浮甲 / 天使指环。</li>
  * </ul>
  */
 public final class GtnhMobilityInspector {
@@ -171,8 +171,8 @@ public final class GtnhMobilityInspector {
         if (player.capabilities != null && player.capabilities.getWalkSpeed() > 0.105F) {
             speedMult = Math.max(speedMult, player.capabilities.getWalkSpeed() / 0.1F);
         }
-        // Universal attribute speed check: captures EnderIO DarkSteel, Botania TravelBelt, Draconic/Infinity,
-        // ThaumicBoots, Tinkers' Traveller's Gear, KAMI, and Speed potions automatically!
+        // 通用属性移速检查：自动涵盖末影接口暗钢甲、植物魔法旅行腰带、龙研/无尽套、
+        // 神秘靴子、匠魂旅行者装备、KAMI 觉醒神秘装备以及速度药水效果！
         try {
             net.minecraft.entity.ai.attributes.IAttributeInstance moveAttr =
                     player.getEntityAttribute(net.minecraft.entity.SharedMonsterAttributes.movementSpeed);
@@ -181,8 +181,8 @@ public final class GtnhMobilityInspector {
             }
         } catch (Throwable ignored) {}
 
-        // 1. Adventure Backpack wearables (stored in ExtendedPlayer wearable slot, NOT armorInventory[2]!):
-        //    both Helicopter Pack (CopterPack) and Coal/Steam Jetpack (CoalJetpack)
+        // 1. Adventure Backpack 背戴装备（存储在 ExtendedPlayer 专属背戴槽，而非 armorInventory[2]！）：
+        //    同时涵盖直升机背包（CopterPack）与燃煤/蒸汽喷气背包（CoalJetpack）
         ItemStack wearingCopter = getAdventureBackpackWearable(player, true);
         if (wearingCopter != null && !inWater) {
             CopterState cs = inspectCopterStack(wearingCopter);
@@ -202,7 +202,7 @@ public final class GtnhMobilityInspector {
             }
         }
 
-        // 2. Standard Armor Slots (Chestplate, Leggings, Boots)
+        // 2. 标准护甲槽位（胸甲、护腿、靴子）
         boolean isCreativeMode = player.capabilities != null && player.capabilities.isCreativeMode;
         if (player.inventory != null && player.inventory.armorInventory != null) {
             ItemStack chest = player.inventory.armorInventory[2];
@@ -220,14 +220,14 @@ public final class GtnhMobilityInspector {
                 }
             }
 
-            // Leggings (slot 1): Quantum Leggings sprint boost (requires EU charge!)
+            // 护腿（槽位 1）：量子护腿疾跑加速（需要有 EU 电量！）
             ItemStack legs = player.inventory.armorInventory[1];
             if (isSpeedLeggings(legs) && hasUsableElectricChargeOrNonElectric(legs, isCreativeMode)) {
                 speedLeggings = true;
                 speedMult = Math.max(speedMult, 2.2D);
             }
 
-            // Boots (slot 0): Quantum Boots, Boots of the Traveller, Long Fall Boots, Slime Boots
+            // 靴子（槽位 0）：量子靴、旅行者之靴、长落靴、史莱姆靴
             ItemStack boots = player.inventory.armorInventory[0];
             if (boots != null && boots.getItem() != null) {
                 boolean powered = hasUsableElectricChargeOrNonElectric(boots, isCreativeMode);
@@ -341,8 +341,8 @@ public final class GtnhMobilityInspector {
         NBTTagCompound tag = stack.getTagCompound();
         double d = tag.getDouble("charge");
         double i = tag.getInteger("charge");
-        double e = tag.getFloat("electricity"); // GalaxySpace / Galacticraft electric armor
-        double rf = tag.getInteger("Energy");   // Draconic / EnderIO / SimplyJetpacks RF armor
+        double e = tag.getFloat("electricity"); // GalaxySpace / 星系（Galacticraft）电力护甲
+        double rf = tag.getInteger("Energy");   // 龙之研究 / 末影接口 / SimplyJetpacks 的 RF 能量护甲
         return Math.max(Math.max(d, i), Math.max(e, rf));
     }
 
@@ -405,8 +405,8 @@ public final class GtnhMobilityInspector {
     public static boolean isStepAssistBoots(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
         String combined = describeItem(stack);
-        // NOTE: Base IC2 NanoBoots & QuantumBoots do NOT grant vanilla stepHeight >= 1.0F by default!
-        // Runtime player.stepHeight >= 1.0F is already checked directly in inspect().
+        // 注意：基础版 IC2 纳米靴与量子靴默认并不会赋予原版 stepHeight >= 1.0F！
+        // 运行时实际的 player.stepHeight >= 1.0F 已在 inspect() 中直接检测。
         return combined.contains("traveller")
                 || combined.contains("traveler")
                 || combined.contains("pistonboots")
@@ -440,7 +440,7 @@ public final class GtnhMobilityInspector {
         }
     }
 
-    /** Returns true if {@code block} is an OpenBlocks Elevator (standard or rotating). */
+    /** 若 {@code block} 是 OpenBlocks 电梯（普通款或旋转款），返回 true。 */
     public static boolean isElevatorBlock(Block block) {
         if (block == null) return false;
         String cls = block.getClass().getName().toLowerCase(Locale.ROOT);
@@ -452,8 +452,8 @@ public final class GtnhMobilityInspector {
     }
 
     /**
-     * Scans vertically from an elevator at {@code (x, elevY, z)} for a matching-color elevator within OpenBlocks'
-     * 20-block range, enforcing {@code <= 4} intervening solid blocks and passable headspace at {@code ty + 1} &amp; {@code ty + 2}.
+     * 从 {@code (x, elevY, z)} 处的电梯沿垂直方向在 OpenBlocks 的 20 格范围内扫描同色电梯，
+     * 要求中间阻隔的实心方块数 {@code <= 4}，且目标上方 {@code ty + 1} 与 {@code ty + 2} 留有可通行净空。
      */
     public static int findMatchingElevatorY(World world, int x, int elevY, int z, boolean up) {
         if (world == null) return -1;

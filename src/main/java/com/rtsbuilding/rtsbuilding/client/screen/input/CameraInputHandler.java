@@ -26,36 +26,34 @@ import static com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen
 import static com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreenConstants.RIGHT_CLICK_DRAG_THRESHOLD;
 
 /**
- * Handles RTS camera and input interaction state management.
+ * 管理 RTS 镜头与输入交互状态。
  * <p>
- * Manages mouse dragging (right-click rotation, middle-click pan),
- * mining actions, keyboard camera control, and keyboard pan-drag states.
- * All state is used in BuilderScreen event methods; this class stores and
- * manages these states and provides helper methods for input detection
- * and action execution.
+ * 负责鼠标拖拽（右键旋转、中键平移）、挖掘操作、键盘镜头控制以及键盘平移拖拽状态。
+ * 所有状态均供 BuilderScreen 事件方法使用；本类负责存储与维护这些状态，
+ * 并提供输入检测与动作执行的辅助方法。
  * <p>
- * Default mouse bindings:
+ * 默认鼠标绑定：
  * <ul>
- *   <li>Right-click drag -> camera rotation</li>
- *   <li>Middle-click drag -> camera pan (movement)</li>
- *   <li>Middle-click without drag -> pick block for placement</li>
+ *   <li>右键拖拽 -> 镜头旋转</li>
+ *   <li>中键拖拽 -> 镜头平移（移动）</li>
+ *   <li>中键单击（不拖拽） -> 拾取方块用于放置</li>
  * </ul>
  */
 public final class CameraInputHandler {
     private BuilderScreen screen;
     private ClientRtsController controller;
 
-    // ======================== Mouse/Camera state ========================
+    // ======================== 鼠标 / 镜头状态 ========================
 
-    /** Whether right-click drag is active */
+    /** 右键拖拽是否处于激活状态 */
     private boolean rightPressActive = false;
-    /** Mouse button that triggered right-click drag */
+    /** 触发右键拖拽的鼠标按键 */
     private int rightPressButton = -1;
-    /** Whether current right press can trigger primary action */
+    /** 当前右键按压是否可触发主操作 */
     private boolean rightPressCanPrimary = false;
-    /** Whether pan drag has occurred (distinguishes click vs drag) */
+    /** 是否已发生平移拖拽（用于区分单击与拖拽） */
     private boolean rightDragRotated = false;
-    /** Accumulated right-click drag distance */
+    /** 右键累计拖拽距离 */
     private double rightDragDistance = 0.0D;
     /** 本次右键按下的起点；点击/拖动必须按总位移判断，不能累加鼠标抖动。 */
     private double rightPressStartX = Double.NaN;
@@ -65,32 +63,32 @@ public final class CameraInputHandler {
     /** 跨过拖动阈值前暂存的垂直位移。 */
     private double pendingRightDragY = 0.0D;
 
-    /** Whether middle-click drag is active */
+    /** 中键拖拽是否处于激活状态 */
     private boolean middlePressActive = false;
-    /** Mouse button that triggered middle-click drag */
+    /** 触发中键拖拽的鼠标按键 */
     private int middlePressButton = -1;
-    /** Whether current middle press can pan */
+    /** 当前中键按压是否允许平移 */
     private boolean middlePressCanPan = false;
-    /** Whether current middle press can pick blocks */
+    /** 当前中键按压是否允许拾取方块 */
     private boolean middlePressCanPick = false;
-    /** Accumulated middle-click drag distance */
+    /** 中键累计拖拽距离 */
     private double middleDragDistance = 0.0D;
 
-    /** Keyboard pan-drag - last mouse X (for delta calculation) */
+    /** 键盘平移拖拽 - 上一次鼠标 X 坐标（用于计算位移增量） */
     private double keyboardPanLastMouseX = Double.NaN;
-    /** Keyboard pan-drag - last mouse Y */
+    /** 键盘平移拖拽 - 上一次鼠标 Y 坐标 */
     private double keyboardPanLastMouseY = Double.NaN;
 
-    /** Whether left-click mining is active */
+    /** 左键挖掘是否处于激活状态 */
     private boolean leftMiningActive = false;
-    /** Mouse button that activated mining (-1 for keyboard-triggered) */
+    /** 激活挖掘的鼠标按键（键盘触发时为 -1） */
     private int activeMiningMouseButton = -1;
-    /** Whether mining was triggered by keyboard */
+    /** 挖掘是否由键盘触发 */
     private boolean activeMiningKeyboard = false;
 
-    /** Camera up action held state */
+    /** 镜头上升动作按住状态 */
     private boolean cameraUpActionHeld = false;
-    /** Camera down action held state */
+    /** 镜头下降动作按住状态 */
     private boolean cameraDownActionHeld = false;
 
     public void init(BuilderScreen screen, ClientRtsController controller) {
@@ -109,8 +107,8 @@ public final class CameraInputHandler {
     }
 
     public static boolean isRotateDragActionMouse(int button) {
-        // Right-click-hold / mouse-button camera rotation has been completely removed.
-        // Camera rotation is exclusively Hold Ctrl + Mouse Move.
+        // 按住右键/鼠标按键旋转镜头的机制已彻底移除。
+        // 镜头旋转现在仅通过“按住 Ctrl + 移动鼠标”触发。
         return false;
     }
 
@@ -222,16 +220,15 @@ public final class CameraInputHandler {
     }
 
     /**
-     * Handles pan drag if the pressed button is bound to pan.
-     * Right-click-hold camera rotation has been completely removed so right-click
-     * stays crisp for primary actions (placing projections / interacting).
+     * 若按下的按键绑定了平移操作，则处理平移拖拽。
+     * 按住右键旋转镜头已彻底移除，以确保右键能干脆利落地触发主操作（放置投影 / 交互）。
      */
     public boolean handleRightDrag(double mouseX, double mouseY, int button, double dragX, double dragY) {
         if (this.rightPressActive
                 && button == this.rightPressButton
                 && screen.isWorldArea(mouseX, mouseY)
                 && !isAltDown()) {
-            // Only pan-bound buttons can enter drag mode; right-click never rotates or cancels clicks.
+            // 仅绑定平移的按键可进入拖拽模式；右键绝不旋转镜头或取消点击。
             if (!CameraInputHandler.isPanDragActionMouse(button)) {
                 return false;
             }
@@ -254,11 +251,11 @@ public final class CameraInputHandler {
     }
 
     /**
-     * Ends right/middle-click press.
+     * 结束右键/中键按压状态。
      * <ul>
-     *   <li>If pan occurred during drag, returns false (no primary action).</li>
-     *   <li>If middle-click (pick block) without drag, triggers {@link #tryPickHoveredBlockForPlacement()}.</li>
-     *   <li>Otherwise returns true iff a primary action should be triggered at the release position.</li>
+     *   <li>若拖拽期间发生了平移，返回 {@code false}（不触发主操作）。</li>
+     *   <li>若为中键（拾取方块）且未发生拖拽，触发 {@link #tryPickHoveredBlockForPlacement()}。</li>
+     *   <li>其余情况下，当且仅当应在松开位置触发主操作时返回 {@code true}。</li>
      * </ul>
      */
     public boolean endRightPress(double mouseX, double mouseY, int button) {
@@ -278,7 +275,7 @@ public final class CameraInputHandler {
             this.rightDragDistance = 0.0D;
             return false;
         }
-        // Middle-click without drag → try pick block for placement (no primary action)
+        // 中键单击且未拖拽 → 尝试拾取悬停方块用于放置（不触发主操作）
         if (CameraInputHandler.isPickBlockActionMouse(button) && screen.isWorldArea(mouseX, mouseY)) {
             this.rightDragDistance = 0.0D;
             tryPickHoveredBlockForPlacement();
@@ -399,12 +396,12 @@ public final class CameraInputHandler {
                 || !screen.isWorldArea(mouseX, mouseY)) {
             return false;
         }
-        // Refactored A5 QuickBuild Destroy Mode: area-select to batch-remove Ghost Projections (zero server mining packets!)
+        // 重构 A5 快速建造拆除模式：框选批量移除幽灵投影（零服务端挖掘发包！）
         if (screen.isQuickBuildRangeDestroyMode()) {
             if (!screen.isQuickBuildRangeDestroyChainMode()) {
                 return screen.handleQuickBuildRangeDestroyClick(mouseX, mouseY);
             }
-            // Chain mode on a GhostProjection removes all connected identical GhostProjections!
+            // 对幽灵投影使用连锁模式时，一并移除所有相连的同种幽灵投影！
             com.rtsbuilding.rtsbuilding.platform.math.Vec3d origin = screen.currentRayOrigin();
             com.rtsbuilding.rtsbuilding.platform.math.Vec3d dir = screen.computeCursorRayDirection();
             if (origin != null && dir != null) {
@@ -420,7 +417,7 @@ public final class CameraInputHandler {
             }
             return false;
         }
-        // Normal mode: left-clicking an active Ghost Projection removes it cleanly (unless in ROTATE mode)
+        // 普通模式：左键点击活跃幽灵投影可直接将其干净移除（处于 ROTATE 模式时除外）
         if (this.controller.getMode() != BuilderMode.ROTATE) {
             com.rtsbuilding.rtsbuilding.platform.math.Vec3d origin = screen.currentRayOrigin();
             com.rtsbuilding.rtsbuilding.platform.math.Vec3d dir = screen.computeCursorRayDirection();

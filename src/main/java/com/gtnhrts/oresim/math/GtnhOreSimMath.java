@@ -3,10 +3,10 @@ package com.gtnhrts.oresim.math;
 import java.util.List;
 
 /**
- * Pure headless implementation of GTNH 2.9.0 / GT5-Unofficial 5.09.54.265 ore vein generation math.
+ * GTNH 2.9.0 / GT5-Unofficial 5.09.54.265 矿脉生成数学逻辑的纯无头（Headless）实现。
  *
- * <p>Zero Minecraft or GregTech runtime imports — executes identically both inside live GTNH 2.9.0
- * and inside standalone JUnit 5 tests (and inside SeedCracker worker threads).
+ * <p>零 Minecraft 或 GregTech 运行时类导入——在实时 GTNH 2.9.0 客户端、独立 JUnit 5 单元测试
+ * 以及 SeedCracker 多线程工作池中执行结果完全一致。
  */
 public final class GtnhOreSimMath {
     private GtnhOreSimMath() {}
@@ -23,7 +23,7 @@ public final class GtnhOreSimMath {
         SPORADIC
     }
 
-    /** Immutable vein definition extracted from {@code WorldgenGTOreLayer} for a specific dimension. */
+    /** 从 {@code WorldgenGTOreLayer} 提取出的特定维度不可变矿脉定义。 */
     public static final class VeinDef {
         public final String internalName;
         public final String displayName;
@@ -102,7 +102,7 @@ public final class GtnhOreSimMath {
         }
     }
 
-    /** Exact result of selecting and placing a GTNH ore vein at ore-chunk center (oreseedX, oreseedZ). */
+    /** 在矿脉区块中心 (oreseedX, oreseedZ) 抽取并放置 GTNH 矿脉的精确计算结果。 */
     public static final class VeinRoll {
         public final int oreseedX;
         public final int oreseedZ;
@@ -147,7 +147,7 @@ public final class GtnhOreSimMath {
         }
     }
 
-    /** Exact predicted ore block inside a chunk. */
+    /** 区块内单个预测矿石方块的精确数据。 */
     public static final class PredictedOre {
         public final int x;
         public final int y;
@@ -175,19 +175,19 @@ public final class GtnhOreSimMath {
         }
     }
 
-    /** Packs integer block coordinates into a collision-free 64-bit key (26 bits X, 12 bits Y, 26 bits Z). */
+    /** 将整数方块坐标打包为无碰撞的 64 位键值（X 占 26 位，Y 占 12 位，Z 占 26 位）。 */
     public static long packBlockPos(int x, int y, int z) {
         return (((long) x & 0x3FFFFFFL) << 38)
                 | (((long) y & 0xFFFL) << 26)
                 | ((long) z & 0x3FFFFFFL);
     }
 
-    /** Packs chunk coordinates into a 64-bit key. */
+    /** 将区块坐标打包为 64 位键值。 */
     public static long packChunkPos(int cx, int cz) {
         return (((long) cx) << 32) | (cz & 0xFFFFFFFFL);
     }
 
-    /** Matches {@code GTWorldgenerator.isOreChunk(int, int)}. */
+    /** 与 {@code GTWorldgenerator.isOreChunk(int, int)} 判定逻辑一致。 */
     public static boolean isOreChunk(int cx, int cz, OregenMode mode) {
         if (mode == OregenMode.EQUAL_SPACING) {
             return Math.floorMod(cx, 3) == 1 && Math.floorMod(cz, 3) == 1;
@@ -195,7 +195,7 @@ public final class GtnhOreSimMath {
         return Math.abs(cx) % 3 == 1 && Math.abs(cz) % 3 == 1;
     }
 
-    /** Matches {@code GTWorldgenerator$WorldGenContainer.generateVein} seed formula bit-for-bit. */
+    /** 与 {@code GTWorldgenerator$WorldGenContainer.generateVein} 的种子公式逐位一致。 */
     public static long computeOreVeinSeed(long worldSeed, int dimId, int oreseedX, int oreseedZ) {
         return (worldSeed << 16)
                 ^ ((((long) dimId & 255L) << 56)
@@ -203,16 +203,16 @@ public final class GtnhOreSimMath {
                 | ((long) oreseedZ & 268435455L));
     }
 
-    /** Returns true if this ore chunk passes the dimension's {@code getOreVeinChance()} roll (default 80%). */
+    /** 若该矿脉区块通过当前维度的 {@code getOreVeinChance()} 生成概率检定（默认 80%），则返回 true。 */
     public static boolean rollChancePasses(long oreveinSeed, int oreVeinChance) {
         PureXstr seedRng = new PureXstr(oreveinSeed);
         return seedRng.nextInt(100) < oreVeinChance;
     }
 
     /**
-     * Rolls vein selection and bounding-box placement for a given {@code attempt} (0-based),
-     * matching GT5-Unofficial 5.09.54.265 {@code WorldGenContainer.generateVein} +
-     * {@code WorldgenGTOreLayer.resolveVeinPlacement} bit-for-bit.
+     * 对给定的第 {@code attempt} 次尝试（从 0 开始）执行矿脉抽取与包围盒放置推演，
+     * 与 GT5-Unofficial 5.09.54.265 的 {@code WorldGenContainer.generateVein} +
+     * {@code WorldgenGTOreLayer.resolveVeinPlacement} 逐位精确一致。
      */
     public static VeinRoll rollVeinAttempt(long oreveinSeed, int attempt, List<VeinDef> dimVeins,
                                            int totalWeight, int oreseedX, int oreseedZ) {
@@ -246,7 +246,7 @@ public final class GtnhOreSimMath {
                 layer, veinMinY, veinWestX, veinEastX, veinNorthZ, veinSouthZ, generationSeed);
     }
 
-    /** Matches {@code WorldgenQuery.findRandomWithWeight(Random)} bit-for-bit. */
+    /** 与 {@code WorldgenQuery.findRandomWithWeight(Random)} 加权随机抽取逐位一致。 */
     public static VeinDef pickWeightedVein(List<VeinDef> dimVeins, int totalWeight, PureXstr rng) {
         if (totalWeight <= 0 || dimVeins.isEmpty()) return null;
         int r = rng.nextInt(totalWeight);
@@ -261,12 +261,12 @@ public final class GtnhOreSimMath {
     }
 
     /**
-     * Replays {@code WorldgenGTOreLayer$LayerGenerator} for a single chunk {@code (chunkX, chunkZ)}
-     * against a resolved {@link VeinRoll}, appending every predicted ore block into {@code out}.
+     * 针对已解析的 {@link VeinRoll}，在单个区块 {@code (chunkX, chunkZ)} 上重放
+     * {@code WorldgenGTOreLayer$LayerGenerator}，将每个预测矿石方块追加至 {@code out}。
      *
-     * <p>Because GT5u's {@code LayerGenerator} short-circuits to {@code z++} whenever an RNG check
-     * passes regardless of whether the target voxel was stone or cave air, the emitted coordinates
-     * are 100% deterministic purely from {@code roll.generationSeed} and chunk offsets!
+     * <p>由于 GT5U 的 {@code LayerGenerator} 只要随机数检定通过就会直接短路执行 {@code z++}
+     * （无论目标体素实际是石头还是洞穴空气），因此生成的矿石坐标仅由 {@code roll.generationSeed}
+     * 与区块偏移量 100% 确定性决定！
      */
     public static void simulateVeinInChunk(VeinRoll roll, int chunkX, int chunkZ, List<PredictedOre> out) {
         if (roll == null || roll.vein == null) return;
@@ -290,8 +290,8 @@ public final class GtnhOreSimMath {
         VeinDef v = roll.vein;
         int level = roll.veinMinY - 1;
 
-        // Exact 9-layer sequence from WorldgenGTOreLayer.generateWithPlacement (lines 877-921)
-        // generateLayer(secondary, between, primary)
+        // 严格对应 WorldgenGTOreLayer.generateWithPlacement（第 877-921 行）的 9 层生成序列
+        // 层级顺序：generateLayer(副矿 secondary, 夹层矿 between, 主矿 primary)
         replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, true, false, false, out);
         replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, true, false, false, out);
         replayLayer(rng, v, roll, limitWestX, limitEastX, limitNorthZ, limitSouthZ, localDensity, level++, true, false, false, out);
@@ -309,7 +309,7 @@ public final class GtnhOreSimMath {
                                     boolean secondary, boolean between, boolean primary,
                                     List<PredictedOre> out) {
         if (level < 1 || level > 254) {
-            // Still advance RNG identically even if y is out of bounds!
+            // 即使高度 y 越界，也必须照常推进随机数状态以保持后续序列逐位一致！
         }
         for (int x = limitWestX; x < limitEastX; x++) {
             int placeX = Math.max(1, Math.max(Math.abs(roll.veinWestX - x), Math.abs(roll.veinEastX - x)) / localDensity);
@@ -348,13 +348,13 @@ public final class GtnhOreSimMath {
     }
 
     /**
-     * Evaluates all 64 chunks {@code (dx=0..7, dz=0..7)} inside one GTNH 8x8 underground oil region in
-     * a single sequential RNG pass, returning packed {@code ((long) bestChunkIdx << 32) | (bestPristine & 0xFFFFFFFFL)}
-     * (where {@code dx = bestChunkIdx >> 3, dz = bestChunkIdx & 7}) or {@code -1L} if no chunk exceeds
-     * GT5u's 5000-pristine threshold ({@code litersPerCycle > 0}).
+     * 在单次顺序随机数遍历中评估一个 GTNH 8x8 地下石油区域内的全部 64 个区块 {@code (dx=0..7, dz=0..7)}，
+     * 返回打包后的峰值结果 {@code ((long) bestChunkIdx << 32) | (bestPristine & 0xFFFFFFFFL)}
+     * （其中 {@code dx = bestChunkIdx >> 3, dz = bestChunkIdx & 7}）；若无任何区块超过 GT5U 的
+     * 5000 原始储量阈值（{@code litersPerCycle > 0}），则返回 {@code -1L}。
      *
-     * <p>Bit-for-bit identical to running 64 independent {@code skip}-based predictions because
-     * {@link PureXstr#nextFloat()} advances {@code next(24)} exactly once per chunk.</p>
+     * <p>由于 {@link PureXstr#nextFloat()} 在每个区块恰好调用一次 {@code next(24)}，因此与运行 64 次独立的
+     * {@code skip} 预测逐位完全等价。</p>
      */
     public static long findRichestOilChunkInRegion(PureXstr rngAfterBaseAmount, int baseAmount) {
         if (rngAfterBaseAmount == null || baseAmount <= 0) return -1L;

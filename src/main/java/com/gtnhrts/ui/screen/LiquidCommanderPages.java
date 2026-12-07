@@ -1,5 +1,6 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.RtsConfig;
 import com.gtnhrts.api.ui.BeesUiApi;
 import com.gtnhrts.api.ui.CropsUiApi;
 import com.gtnhrts.api.ui.DemolitionUiApi;
@@ -14,15 +15,15 @@ import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.WorldNavUiApi;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.crops.CropsFarmZone;
-import com.gtnhrts.crops.CropsNhAutoController;
+import com.gtnhrts.features.crops.CropsFarmZone;
+import com.gtnhrts.features.crops.CropsNhAutoController;
 import com.gtnhrts.lines.ProductionLine;
 import com.gtnhrts.oresim.GtnhOreSimulator;
 import com.gtnhrts.oresim.OreSimConfig;
 import com.gtnhrts.oresim.OreSimManager;
 import com.gtnhrts.oresim.seedcracker.GtnhSeedCracker;
 import com.gtnhrts.oresim.seedcracker.SeedObservations;
-import com.gtnhrts.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -48,18 +49,18 @@ import java.util.function.DoubleConsumer;
 import java.util.function.IntConsumer;
 
 /**
- * High-DPI CSS-pixel TRM-UI page renderers for routes 6-10 of {@link LiquidCommanderScreen}:
+ * {@link LiquidCommanderScreen} 路由 6-10 的高 DPI CSS 像素 TRM-UI 页面渲染器：
  * <ul>
- *   <li>Route 6: Production Lines</li>
- *   <li>Route 7: Special Automation (Scalable Full-Catalog CropsNH / Forestry+GTNH Bees / TC4)</li>
- *   <li>Route 8: OreSim &amp; Oilfields &amp; Complete SeedCracker (1.7.10 Structures + GTNH Veins + GenLayer 64-bit Lift)</li>
- *   <li>Route 9: Tinkers' Construct Workshop (Scalable All-Tools + IguanaTweaks Part-Filtered Materials)</li>
- *   <li>Route 10: World Navigation, Ghost Projections &amp; Safe 1x1 Demolition</li>
+ *   <li>路由 6：自动化产线管理</li>
+ *   <li>路由 7：专项自动化（可扩展全图鉴 CropsNH 作物 / 林业+GTNH 养蜂 / 神秘时代 TC4）</li>
+ *   <li>路由 8：矿脉模拟 OreSim、油田勘探与完整种子反推器 SeedCracker（1.7.10 结构 + GTNH 矿脉 + GenLayer 64 位升维）</li>
+ *   <li>路由 9：匠魂工坊（可扩展全工具图鉴 + 兼容 IguanaTweaks 部件过滤的材质选择）</li>
+ *   <li>路由 10：世界寻路导航、全息投影与安全 1x1 拆除</li>
  * </ul>
  */
 final class LiquidCommanderPages {
 
-    // Route 6: Lines
+    // 路由 6：自动化产线
     String lineFilter = "ALL";
     String newLineMode = "PASSIVE";
     String activeGlobalFilter = "";
@@ -69,7 +70,7 @@ final class LiquidCommanderPages {
     private String cachedLinesFilterKey = "";
     private List<ProductionLine> cachedFilteredLines = Collections.emptyList();
 
-    // Route 7: Special (CropsNH + Bees + TC4)
+    // 路由 7：专项自动化（CropsNH 作物 + 养蜂 + 神秘时代 TC4）
     String specialTab = "crops";
     String selectedCropTarget = "";
     String selectedCropDisplay = "";
@@ -88,7 +89,7 @@ final class LiquidCommanderPages {
     String selectedBeeParents = "";
     String selectedBeeMod = "";
 
-    // Throttled live catalog & filter caches (zero per-frame reflection, scanning, or sorting!)
+    // 节流刷新的实时图鉴与过滤缓存（消除每帧反射、全表扫描与重复排序开销！）
     private long lastCropsCacheMs = 0L;
     private long lastCropsCatalogMs = 0L;
     private CropsUiApi.CropsStatusSnapshot cachedCropStatus;
@@ -123,11 +124,11 @@ final class LiquidCommanderPages {
     private long lastTc4CacheMs = 0L;
     private Tc4UiApi.Tc4StatusSnapshot cachedTc4Status;
 
-    // Route 8: OreSim + SeedCracker
-    String oreTab = "veins"; // veins | oil | cracker | esp
+    // 路由 8：OreSim 矿脉模拟 + SeedCracker 种子反推
+    String oreTab = "veins"; // 勘探子页签：veins | oil | cracker | esp
     int oreRadiusChunks = 24;
     SeedObservations.StructureType crackerStructType = SeedObservations.StructureType.DESERT_PYRAMID;
-    String crackerObsTab = "structures"; // structures | veins | biomes
+    String crackerObsTab = "structures"; // 观测记录子页签：structures | veins | biomes
     private long lastOreStatusMs = 0L;
     private OreSimUiApi.OreSimStatusSnapshot cachedOreSimStatus;
     private long lastSeedCrackerMs = 0L;
@@ -139,11 +140,11 @@ final class LiquidCommanderPages {
     private long lastOilsQueryMs = 0L;
     private List<GtnhOreSimulator.PredictedOilField> cachedOreOils = Collections.emptyList();
 
-    // Route 9: Tinkers' Construct (Scalable All-Tools & Slot-Compatible Materials)
+    // 路由 9：匠魂工坊（可扩展全工具图鉴与按部件槽位兼容过滤的材质列表）
     String ticToolCategory = "ALL";
     String ticSelectedToolId = "";
     int ticActiveSlot = 0;
-    String ticMatSort = "recommended"; // recommended | harvest | durability | speed | attack | handle
+    String ticMatSort = "recommended"; // 材质排序模式：recommended | harvest | durability | speed | attack | handle
     final Map<String, int[]> ticMatsByTool = new HashMap<>();
     int ticCount = 1;
     private long lastTicCatalogMs = 0L;
@@ -165,7 +166,7 @@ final class LiquidCommanderPages {
     private TinkersRecipeBridge.MaterialSpec cachedTicHeadMat;
     private TinkersRecipeBridge.MaterialSpec cachedTicHandleMat;
 
-    // Route 10: World
+    // 路由 10：世界导航与投影拆除
     String worldSubTab = "proj";
     ForgeDirection wrenchSide = ForgeDirection.NORTH;
     private long lastWorldSnapMs = 0L;
@@ -173,7 +174,7 @@ final class LiquidCommanderPages {
     private DemolitionUiApi.DemolitionStatusSnapshot cachedWorldDemoStatus;
     private List<ProjectionUiApi.ProjectionEntrySnapshot> cachedWorldProjList = Collections.emptyList();
 
-    // Registered inputs
+    // 已注册的文本输入框实例
     LiquidWidgets.TextInput inLineName;
     LiquidWidgets.TextInput inCropTarget;
     LiquidWidgets.TextInput inZoneName;
@@ -232,7 +233,7 @@ final class LiquidCommanderPages {
         if (inDemoA != null) inDemoA.placeholder = RtsI18n.zhEn("角点 A x,y,z (空=脚下)", "Corner A x,y,z (empty=feet)");
         if (inDemoB != null) inDemoB.placeholder = RtsI18n.zhEn("角点 B x,y,z (空=脚下+4)", "Corner B x,y,z (empty=feet+4)");
 
-        // Invalidate all language-dependent catalog labels & filter keys immediately
+        // 立即使所有依赖当前语言环境的图鉴标签与过滤缓存键失效
         cachedCropCatSrc = null;
         cachedCropCatLang = "";
         cachedBeeModSrc = null;
@@ -255,7 +256,7 @@ final class LiquidCommanderPages {
     }
 
     // =========================================================================
-    //  Route 6: Production Lines
+    //  路由 6：自动化产线
     // =========================================================================
 
     void renderLines(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
@@ -445,7 +446,7 @@ final class LiquidCommanderPages {
     }
 
     // =========================================================================
-    //  Route 7: Special Automation (Scalable Full-Catalog CropsNH / Bees / TC4)
+    //  路由 7：专项自动化（可扩展全图鉴 CropsNH / 养蜂 / TC4）
     // =========================================================================
 
     void renderSpecial(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
@@ -524,7 +525,7 @@ final class LiquidCommanderPages {
         int rightX = x + leftW + 12;
         int rightW = w - leftW - 12;
 
-        // ---- Left Card: Scalable Full-Catalog Crop Picker + Preview + Sliders + Actions ----
+        // ---- 左侧卡片：可扩展全图鉴作物选择器 + 预览 + 三维属性滑块 + 操作按钮 ----
         ui.drawCard(x, y, leftW, h, false);
         fBold.draw(RtsI18n.zhEn(
                 "全量 CropsNH 作物选择器 (" + cachedAllCrops.size() + " 种)",
@@ -535,7 +536,7 @@ final class LiquidCommanderPages {
         int cbW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(cropBadge)) + 16;
         ui.drawChip(fr, x + leftW - 14 - cbW, y + 10, cropBadge, cs.active ? "accent" : (cs.available ? "ok" : "warn"));
 
-        // Row 1: Search + Direct custom species override
+        // 第 1 行：搜索框 + 直接输入自定义作物种类覆盖
         inCropTarget.onEnter = new Runnable() {
             @Override
             public void run() {
@@ -562,7 +563,7 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        // Row 2: Category Dropdown + Tier Band Dropdown (invalidated whenever catalog OR active language changes!)
+        // 第 2 行：分类下拉框 + 阶级区间下拉框（当图鉴更新或界面语言切换时自动失效重建！）
         String activeLang = RtsI18n.activeLanguageCode();
         if (cachedCropCatSrc != cachedAllCrops || !activeLang.equals(cachedCropCatLang)) {
             cachedCropCatSrc = cachedAllCrops;
@@ -617,7 +618,7 @@ final class LiquidCommanderPages {
             @Override public void accept(int idx) { cropTierFilter = tierKeys[idx]; ui.setScrollOffset("crops_catalog", 0); }
         });
 
-        // Cached filter over all registered crops
+        // 基于全部已注册作物的缓存过滤结果
         String query = inCropTarget.value.trim().toLowerCase(Locale.ROOT);
         String filterKey = activeLang + "|" + cropCategoryFilter + "|" + cropTierFilter + "|" + query;
         if (cachedCropFilterSrc != cachedAllCrops || !filterKey.equals(cachedCropFilterKey)) {
@@ -642,7 +643,7 @@ final class LiquidCommanderPages {
         }
         List<CropsUiApi.CropCatalogEntry> filtered = cachedFilteredCrops;
 
-        // Fixed-height Region-Aware Scrollable Crop Catalog List
+        // 固定高度且支持局部滚轮的作物图鉴滚动列表
         int footerReserve = 178;
         int listY = y + 108;
         int listH = Math.max(66, h - (listY - y) - footerReserve);
@@ -685,7 +686,7 @@ final class LiquidCommanderPages {
             fSub.draw(fSub.trim(emptyCropMsg, leftW - 44), x + 22, listY + 10, pal.muted);
         }
 
-        // Pinned Selected Target Preview + Gr/Ga/Re Sliders + Auto-Stat + Action Buttons
+        // 底部固定选中目标预览 + 生长/产量/抗性（Gr/Ga/Re）滑块 + 自动提纯开关 + 操作按钮
         int prevY = listY + listH + 6;
         String activeTarget = !selectedCropTarget.isEmpty() ? selectedCropTarget : inCropTarget.value.trim();
         String activeLabel = !selectedCropDisplay.isEmpty() ? selectedCropDisplay : activeTarget;
@@ -777,7 +778,7 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        // ---- Right Card: Farm Zones Management (Scrollable) ----
+        // ---- 右侧卡片：农田区域管理（支持滚动） ----
         ui.drawCard(rightX, y, rightW, h, false);
         fBold.draw(RtsI18n.zhEn("农田区管理", "Farm Zones") + " (" + zones.size() + ")", rightX + 14, y + 12, pal.ink);
         int zListY = y + 40;
@@ -873,7 +874,7 @@ final class LiquidCommanderPages {
         int rightX = x + leftW + 12;
         int rightW = w - leftW - 12;
 
-        // ---- Left Card: Nearby Apiaries + Pinned Target Bee Control + Custom Fallback ----
+        // ---- 左侧卡片：附近蜂箱概况 + 固定目标蜂种控制 + 自定义手动兜底输入 ----
         ui.drawCard(x, y, leftW, h, false);
         fBold.draw(RtsI18n.zhEn("附近蜂箱与育种控制", "Nearby Apiaries & Breeding Control"), x + 14, y + 12, pal.ink);
         String beeStateTxt = bs.active
@@ -889,7 +890,7 @@ final class LiquidCommanderPages {
             @Override public void accept(double v) { beeRadius = (int) Math.round(v); }
         });
 
-        // Pinned Selected Target Species Card
+        // 固定的当前选中目标蜂种卡片
         int selY = y + 88;
         int selH = 128;
         ui.drawRow(x + 14, selY, leftW - 28, selH, !selectedBeeCanonical.isEmpty(), false);
@@ -926,7 +927,7 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        // Custom runtime species manual input at bottom of Left Card
+        // 左侧卡片底部的自定义运行时蜂种手动输入框
         fSub.draw(RtsI18n.zhEn("自定义指定任意蜂种 ID / 名称：", "Custom bee species ID / name:"), x + 14, y + h - 78, pal.muted);
         ui.drawTextInputWithIcon(inBeeCustom, x + 14, y + h - 60, leftW - 96, 30, RtsIcons.Icon.AI_SPARK);
         ui.drawIconTextButton(x + leftW - 74, y + h - 60, 60, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("育种", "Breed"), "ghost", mx, my, new Runnable() {
@@ -943,13 +944,13 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        // ---- Right Card: Scalable Full-Catalog Bee Species Picker (ALL Forestry/ExtraBees/MagicBees/GTNH!) ----
+        // ---- 右侧卡片：可扩展全图鉴蜂种选择器（覆盖 Forestry/ExtraBees/MagicBees/GTNH 全部蜂种！） ----
         ui.drawCard(rightX, y, rightW, h, false);
         fBold.draw(RtsI18n.zhEn(
                 "全量蜂种选择器 (" + cachedAllBees.size() + " 种已注册蜂种)",
                 "Bee Species Catalog (" + cachedAllBees.size() + " registered)"), rightX + 14, y + 12, pal.ink);
 
-        // Row 1: Source Mod Dropdown + Live Search (invalidated whenever catalog OR active language changes!)
+        // 第 1 行：来源模组下拉框 + 实时搜索框（当图鉴更新或界面语言切换时自动失效重建！）
         String beeLang = RtsI18n.activeLanguageCode();
         if (cachedBeeModSrc != cachedAllBees || !beeLang.equals(cachedBeeModLang)) {
             cachedBeeModSrc = cachedAllBees;
@@ -1103,7 +1104,7 @@ final class LiquidCommanderPages {
     }
 
     // =========================================================================
-    //  Route 8: OreSim + Oilfields + Complete SeedCracker + ESP Config
+    //  路由 8：OreSim 矿脉 + 油田勘探 + 完整 SeedCracker 种子反推 + ESP 透视配置
     // =========================================================================
 
     void renderOreSim(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,
@@ -1115,7 +1116,7 @@ final class LiquidCommanderPages {
             lastOreStatusMs = now;
             cachedOreSimStatus = ore.getStatus();
         }
-        // Only poll heavy SeedCracker observation/entropy snapshot on the "cracker" sub-tab!
+        // 仅在切换到 "cracker" 子标签页时才轮询开销较大的 SeedCracker 观测与信息熵快照！
         if ("cracker".equals(oreTab) && (cachedSeedCrackerSnap == null || (now - lastSeedCrackerMs) >= 150L)) {
             lastSeedCrackerMs = now;
             cachedSeedCrackerSnap = ore.getSeedCrackerStatus();
@@ -1146,7 +1147,7 @@ final class LiquidCommanderPages {
                 "搜索半径 " + oreRadiusChunks + "ch · ESP：" + espSummary + " · 采矿状态：" + minerSummary,
                 "Radius " + oreRadiusChunks + "ch · ESP: " + espSummary + " · Miner: " + minerSummary), Math.max(120, w)), x, y + 25, pal.muted);
 
-        // 4 Sliding TRM-UI Tabs (matches approved web preview 1:1!)
+        // 4 个带滑动指示的 TRM-UI 标签页（与定稿 Web 预览版 1:1 对齐！）
         int ty = y + 46;
         final String[] oreKeys = { "veins", "oil", "cracker", "esp" };
         String crackerTabLabel = sc != null
@@ -1210,8 +1211,14 @@ final class LiquidCommanderPages {
                         : Collections.<GtnhOreSimulator.VeinSearchResult>emptyList();
             }
             List<GtnhOreSimulator.VeinSearchResult> veins = cachedOreVeins;
-            int listY = by + 40;
-            int listH = Math.max(60, bh - 42);
+            int switchY = by + 40;
+            fReg.draw(RtsI18n.zhEn("背包满时继续采矿", "Keep mining when inventory is full"), x + 8, switchY + 2, pal.ink);
+            ui.drawSwitch("miner_continue_when_full", x + w - 52, switchY, RtsConfig.continueMiningWhenFull, () -> {
+                RtsConfig.continueMiningWhenFull = !RtsConfig.continueMiningWhenFull;
+                RtsConfig.save();
+            });
+            int listY = switchY + 30;
+            int listH = Math.max(42, bh - 72);
             int rowStep = 42;
             int vis = Math.max(1, listH / rowStep);
             int vScroll = ui.registerScrollRegion("oresim_veins", x, listY, w, listH, veins.size(), vis);
@@ -1311,7 +1318,7 @@ final class LiquidCommanderPages {
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(10.5f);
         RtsTrueTypeFont fMono = RtsTrueTypeFont.mono(11.5f, true);
 
-        // Top Full-Width Seed Management Card (64-bit / 48-bit S48)
+        // 顶部通栏世界种子管理卡片（64 位完整种子 / 48 位底层状态 S48）
         int topH = 66;
         ui.drawCard(x, y, w, topH, false);
         fBold.draw(fBold.trim(RtsI18n.zhEn(
@@ -1349,14 +1356,14 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        // Lower 2-Column SeedCracker Workspace
+        // 下方双栏 SeedCracker 工作区
         int bodyY = y + topH + 10;
         int bodyH = Math.max(180, h - topH - 10);
         int leftW = (int) (w * 0.52);
         int rightX = x + leftW + 12;
         int rightW = w - leftW - 12;
 
-        // ---- Left Card: WorldFeatureScanner + Entropy + 2-Stage Multi-Threaded Solver ----
+        // ---- 左侧卡片：WorldFeatureScanner 特征扫描 + 信息熵进度 + 两阶段多线程求解器 ----
         ui.drawCard(x, bodyY, leftW, bodyH, false);
         String stLabel = sc.status == GtnhSeedCracker.Status.CRACKED ? RtsI18n.zhEn("反推成功", "Cracked")
                 : (sc.status == GtnhSeedCracker.Status.CRACKING_48 ? RtsI18n.zhEn("求解 S48", "Solving S48")
@@ -1367,7 +1374,7 @@ final class LiquidCommanderPages {
         fBold.draw(fBold.trim(RtsI18n.zhEn("被动特征扫描与求解 · SeedCracker", "Feature Scanner & Solver · SeedCracker"), Math.max(80, leftW - 36 - stW)), x + 14, bodyY + 10, pal.ink);
         ui.drawChip(fr, x + leftW - 14 - stW, bodyY + 8, stLabel, stTone);
 
-        // Auto-scan toggle row
+        // 自动扫描开关行
         int asY = bodyY + 34;
         ui.drawRow(x + 14, asY, leftW - 28, 30, false, false);
         fReg.draw(fReg.trim(RtsI18n.zhEn("自动后台扫描周围区块 (≤2ch/tick 零卡顿)", "Auto-scan nearby chunks (≤2ch/tick lag-free)"), leftW - 84), x + 22, asY + 7, pal.ink);
@@ -1375,7 +1382,7 @@ final class LiquidCommanderPages {
             @Override public void run() { ore.setAutoScanSeedFeatures(!sc.autoScan); }
         });
 
-        // 5 Live Observation Counters
+        // 5 项实时特征观测计数器
         int statY = asY + 36;
         int statGap = 6;
         int statW = (leftW - 28 - statGap * 4) / 5;
@@ -1395,7 +1402,7 @@ final class LiquidCommanderPages {
             fMono.drawCentered(stats[i][1], sx + statW * 0.5, statY + 19, valCol);
         }
 
-        // Constraint Entropy Bar (out of 48.0 bits)
+        // 约束信息熵进度条（满分 48.0 bits）
         int entY = statY + 44;
         ui.drawRow(x + 14, entY, leftW - 28, 42, false, false);
         String bitsTxt = String.format(Locale.ROOT, "%.1f / 48.0 bits", sc.entropyBits);
@@ -1405,7 +1412,7 @@ final class LiquidCommanderPages {
         fMono.draw(bitsTxt, x + leftW - 22 - bitsW, entY + 5, bitsCol);
         ui.drawProgressBar(x + 22, entY + 26, leftW - 44, 7, sc.entropyBits / 48.0, bitsCol);
 
-        // 3 Solver Action Buttons
+        // 3 个求解器控制按钮
         int actY = entY + 48;
         int aGap = 6;
         int ab1 = (leftW - 28 - aGap * 2) * 36 / 100;
@@ -1433,7 +1440,7 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        // Solver Progress & Recovered Seed Output Box
+        // 求解进度与反推还原出的种子输出框
         int progY = actY + 36;
         int progH = Math.max(54, (bodyY + bodyH - 12) - progY);
         ui.drawRow(x + 14, progY, leftW - 28, progH, sc.status == GtnhSeedCracker.Status.CRACKED, false);
@@ -1449,7 +1456,7 @@ final class LiquidCommanderPages {
                     x + 22, progY + 50, pal.trmAccentText());
         }
 
-        // ---- Right Card: Manual 1.7.10 Structure Chunk Entry + Scrollable Observations ----
+        // ---- 右侧卡片：1.7.10 结构区块手动录入 + 可滚动观测记录列表 ----
         ui.drawCard(rightX, bodyY, rightW, bodyH, false);
         fBold.draw(fBold.trim(RtsI18n.zhEn("手动录入 1.7.10 结构区块 & 观测明细", "Manual 1.7.10 Structure Entry & Observations"), rightW - 28), rightX + 14, bodyY + 10, pal.ink);
 
@@ -1487,7 +1494,7 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        // Live 1.7.10 32x32 Region Offset Validator
+        // 1.7.10 32x32 区域网格偏移量实时校验提示
         int valY = r1Y + 33;
         String valMsg;
         int valCol;
@@ -1505,7 +1512,7 @@ final class LiquidCommanderPages {
         }
         fSub.draw(fSub.trim(valMsg, rightW - 28), rightX + 14, valY, valCol);
 
-        // SegmentControl: Structures | GTNH Veins | Biomes
+        // 分段控制器（SegmentControl）：结构 | GTNH 矿脉 | 生物群系
         int segY = valY + 18;
         final String[] obsKeys = { "structures", "veins", "biomes" };
         String[] obsLabels = {
@@ -1618,7 +1625,7 @@ final class LiquidCommanderPages {
         int rightX = x + leftW + 14;
         int rightW = w - leftW - 14;
 
-        // Left Card: ESP Style SegmentControl + Batch Vein Toggles
+        // 左侧卡片：ESP 线框样式分段控制器 + 矿脉批量开关按钮
         ui.drawCard(x, y, leftW, Math.min(h, 250), false);
         fBold.draw(RtsI18n.zhEn("ESP 透视风格与批量开关", "ESP Style & Batch Toggles"), x + 16, y + 14, pal.ink);
         fSub.draw(RtsI18n.zhEn("ESP 渲染风格 (setEspStyle)：", "ESP Render Style:"), x + 16, y + 42, pal.muted);
@@ -1661,7 +1668,7 @@ final class LiquidCommanderPages {
             @Override public void run() { oreTab = "cracker"; }
         }, null);
 
-        // Right Card: ESP Switches + Range
+        // 右侧卡片：ESP 透视开关项 + 渲染距离滑块
         ui.drawCard(rightX, y, rightW, Math.min(h, 250), false);
         fBold.draw(RtsI18n.zhEn("3D 透视渲染开关", "3D ESP Render Switches"), rightX + 16, y + 14, pal.ink);
         int espLblMax = Math.max(60, rightW - 76);
@@ -1693,7 +1700,7 @@ final class LiquidCommanderPages {
     }
 
     // =========================================================================
-    //  Route 9: Tinkers' Construct Workshop (All Tools + IguanaTweaks Part-Filtered Materials!)
+    //  路由 9：匠魂工坊（全工具图鉴 + 兼容 IguanaTweaks 部件过滤的材质选择！）
     // =========================================================================
 
     private static String normalizeTicCategoryKey(String raw) {
@@ -1752,7 +1759,7 @@ final class LiquidCommanderPages {
             return;
         }
 
-        // Resolve active tool + per-tool guaranteed-compatible slot materials
+        // 解析当前选中的工具类型及各部件槽位保证兼容的材质集合
         TinkersRecipeBridge.ToolSpec pickedTool = null;
         for (TinkersRecipeBridge.ToolSpec t : allTools) {
             if (t.registryId.equals(ticSelectedToolId)) { pickedTool = t; break; }
@@ -1776,7 +1783,7 @@ final class LiquidCommanderPages {
             newlyCreatedSlots = true;
         }
         String activeLang = RtsI18n.activeLanguageCode();
-        // Validate slot compatibility ONLY when tool changes or catalog reloads (not 60 times/sec!)
+        // 仅在切换工具或图鉴重载时校验部件材质兼容性（绝不每秒重复执行 60 次！）
         String valKey = activeLang + "|" + tool.registryId + "|" + allMats.size();
         if (newlyCreatedSlots || !valKey.equals(cachedTicValidatedToolKey)) {
             cachedTicValidatedToolKey = valKey;
@@ -1790,7 +1797,7 @@ final class LiquidCommanderPages {
         }
         final int[] activeMats = slotMats;
 
-        // Top Actions: Quantity +/- & Queue / Craft Now
+        // 顶部操作栏：数量增减与加入队列 / 立即制作
         int ax = x + w;
         ax -= 104;
         ui.drawIconTextButton(ax, y + 2, 104, 30, RtsIcons.Icon.PLAY, RtsI18n.zhEn("立即合成", "Craft Now"), "primary", mx, my, new Runnable() {
@@ -1809,7 +1816,7 @@ final class LiquidCommanderPages {
             @Override public void run() { ticCount = Math.min(16, ticCount + 1); }
         });
 
-        // ---- Top Card: Scalable All-Tools Category Filter + Search + Scrollable Multi-Column Grid ----
+        // ---- 顶部卡片：可扩展全工具分类筛选 + 搜索框 + 多列可滚动工具网格 ----
         int topY = y + 44;
         int topH = 114;
         ui.drawCard(x, topY, w, topH, false);
@@ -1896,14 +1903,14 @@ final class LiquidCommanderPages {
         }
         ui.drawThinScrollBar(x + w - 12, gridY + 2, gridH - 4, tScroll, visRows, totalRows);
 
-        // ---- Lower 2-Column Area: Left = Slot-Compatible Material Picker, Right = Dynamic Tool Slots & Stats ----
+        // ---- 下方双栏区域：左侧 = 槽位兼容材质选择器，右侧 = 动态工具部件槽位与属性面板 ----
         int bodyY = topY + topH + 10;
         int bodyH = Math.max(180, (y + h) - bodyY);
         int leftW = (int) (w * 0.56);
         int rightX = x + leftW + 12;
         int rightW = w - leftW - 12;
 
-        // Strict per-slot compatible materials cached per (lang, tool, slot)
+        // 按 (语言, 工具, 槽位) 缓存的严格槽位兼容材质列表
         String activeSlotLabel = tic.getSlotLabel(tool, ticActiveSlot);
         String activePartKey = tic.getSlotPartKey(tool, ticActiveSlot);
         String compatKey = activeLang + "|" + tool.registryId + "|" + ticActiveSlot + "|" + allMats.size();
@@ -1925,7 +1932,7 @@ final class LiquidCommanderPages {
                         + (excludedCount > 0 ? (" (" + excludedCount + " incompatible hidden)") : " (specialized part materials)")), leftW - 28),
                 x + 14, bodyY + 28, pal.trmAccentText());
 
-        // Search + Sort Dropdown
+        // 材质搜索框 + 排序方式下拉菜单
         final String[] sortKeys = { "recommended", "harvest", "durability", "speed", "attack", "handle" };
         String[] sortLabels = {
                 RtsI18n.zhEn("默认排序", "Recommended"),
@@ -2004,7 +2011,7 @@ final class LiquidCommanderPages {
             fSub.draw(RtsI18n.zhEn("无匹配的适用材质，请清空搜索词。", "No matching compatible materials. Clear search query."), x + 18, mListY + 12, pal.muted);
         }
 
-        // ---- Right Card: Live Assembled Tool Preview (cached per material combo!) + Dynamic 2/3/4 Slots + Live Stats ----
+        // ---- 右侧卡片：实时组装成品工具预览（按材质组合缓存！）+ 动态 2/3/4 部件槽卡片 + 实时属性块 ----
         ui.drawCard(rightX, bodyY, rightW, bodyH, true);
         String prevKey = activeLang + "|" + tool.registryId + "|" + activeMats[0] + "," + activeMats[1] + "," + activeMats[2] + "," + activeMats[3];
         if (!prevKey.equals(cachedTicPreviewKey) || (ticNow - lastTicSlotResolveMs) >= 200L) {
@@ -2047,7 +2054,7 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        // Dynamic Slot Cards (strictly renders actual 2 / 3 / 4 parts using cached slot materials!)
+        // 动态部件槽卡片（使用缓存槽位材质严格渲染实际的 2 / 3 / 4 个工具部件！）
         int sy = bodyY + 52;
         for (int s = 0; s < partCount && s < 4; s++) {
             final int si = s;
@@ -2073,7 +2080,7 @@ final class LiquidCommanderPages {
             sy += 41;
         }
 
-        // Live Stats Tiles below slots (from cached head/handle MaterialSpecs)
+        // 部件槽下方的实时工具属性磁贴（读取自缓存的顶端/手柄 MaterialSpec）
         TinkersRecipeBridge.MaterialSpec headMat = cachedTicHeadMat;
         TinkersRecipeBridge.MaterialSpec handleMat = cachedTicHandleMat;
         int headLv = headMat != null ? headMat.harvestLevel : 0;
@@ -2110,7 +2117,7 @@ final class LiquidCommanderPages {
     }
 
     // =========================================================================
-    //  Route 10: World, Projections & Safe 1x1 Demolition
+    //  路由 10：世界寻路、全息投影与安全 1x1 拆除
     // =========================================================================
 
     void renderWorld(FontRenderer fr, LiquidWidgets ui, int x, int y, int w, int h, int mx, int my,

@@ -14,14 +14,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Complete Theme Registry &amp; 10-Slot HSB Custom Palette System.
+ * 完整主题注册表与 10 槽位 HSB 自定义调色板系统。
  *
- * <p>Strictly ported from the two approved references:
+ * <p>严格移植自两份参考视觉规范：
  * <ul>
- *   <li>MuoniumPlayer v2.7.1-gtnh.3 (3 true optical Liquid Glass profiles + 14 NCMTheme solid/glaze presets)</li>
- *   <li>iOSMusic (glass.fsh 5x5 + 14px RGB dispersion rim optical profile)</li>
+ *   <li>MuoniumPlayer v2.7.1-gtnh.3（3 套光学液态玻璃配置 + 14 套 NCMTheme 纯色/釉面预设）</li>
+ *   <li>iOSMusic（glass.fsh 5x5 采样 + 14px RGB 色散边缘光学配置）</li>
  * </ul>
- * Also provides exact {@code GlassLook.java} two-tier wash alpha math and GTNH's 15 official voltage tier colors.</p>
+ * 同时提供精确的 {@code GlassLook.java} 双层玻璃染色不透明度计算公式，以及 GTNH 官方 15 级电压配色。</p>
  */
 public final class RtsTheme {
 
@@ -81,69 +81,69 @@ public final class RtsTheme {
             return (0.299 * r + 0.587 * g + 0.114 * b) > 158.0 ? 0xFF0F1319 : 0xFFFFFFFF;
         }
 
-        // ---- TRM-UI Semantic Design Tokens (100% consistent across Light/Dark & Vulkan/OpenGL) ----
+        // ---- TRM-UI 语义化设计变量（在深浅色模式及 Vulkan/OpenGL 后端下保持 100% 一致） ----
 
-        /** Outer shell background (--shell-bg: sidebar, header, footer, popovers). */
+        /** 外层主窗口外壳背景色（--shell-bg：侧边栏、顶栏、底栏与气泡窗）。 */
         public int trmShellBg() {
             return nav;
         }
 
-        /** Inset rounded workspace background (--workspace-bg / --bg). */
+        /** 内嵌圆角工作区背景色（--workspace-bg / --bg）。 */
         public int trmWorkspaceBg() {
             return bg;
         }
 
-        /** Elevated card / group fill (--group) inside the inset workspace. */
+        /** 内嵌工作区中凸起的卡片与分组容器填充色（--group）。 */
         public int trmGroupBg() {
             return surface;
         }
 
-        /** Floating menu / popover / modal surface (--surface). */
+        /** 悬浮菜单、气泡窗与模态面板表面色（--surface）。 */
         public int trmSurface() {
             return dark ? nav : 0xFFFFFFFF;
         }
 
-        /** Recessed horizontal SegmentControl track (--rail). */
+        /** 水平分段控制器 SegmentControl 的内凹轨道底色（--rail）。 */
         public int trmSegTrack() {
             return dark ? blendColor(bg, ink, 0.055f) : blendColor(bg, ink, 0.06f);
         }
 
-        /** Active gliding thumb inside SegmentControl (--seg-thumb). */
+        /** 分段控制器 SegmentControl 内部平滑滑动的激活滑块色（--seg-thumb）。 */
         public int trmSegThumb() {
             return dark ? hover : 0xFFFFFFFF;
         }
 
-        /** Hairline stroke (--hairline: subtle 1px card/divider outline). */
+        /** 1px 柔和细线描边色（--hairline：用于卡片外框与内部分隔线）。 */
         public int trmHairline() {
             return withAlpha(ink, dark ? 0.14f : 0.10f);
         }
 
-        /** Control stroke (--line: inputs, ghost buttons, dropdown triggers). */
+        /** 常规交互控件描边色（--line：输入框、幽灵按钮、下拉触发器）。 */
         public int trmLine() {
             return withAlpha(ink, dark ? 0.22f : 0.15f);
         }
 
-        /** Hover / focus control stroke (--focus-line). */
+        /** 悬停或聚焦状态下的交互控件描边色（--focus-line）。 */
         public int trmFocusLine() {
             return withAlpha(ink, dark ? 0.34f : 0.28f);
         }
 
-        /** Subtle hover tint on neutral rows/items (6% ink). */
+        /** 中性列表行或条目在鼠标悬停时的轻柔底色（6% 墨色透明度）。 */
         public int trmInkHover() {
             return withAlpha(ink, dark ? 0.08f : 0.06f);
         }
 
-        /** Soft accent selection fill (--accent-soft). */
+        /** 柔和的强调色选中态背景填充（--accent-soft）。 */
         public int trmAccentSoft() {
             return withAlpha(accent, dark ? 0.16f : 0.11f);
         }
 
-        /** High-contrast accent text (--accent-text). */
+        /** 高对比度可读的强调色文本颜色（--accent-text）。 */
         public int trmAccentText() {
             return dark ? accentHover : accent;
         }
 
-        /** Semantic status colors matching TRM-UI tokens.css. */
+        /** 与 TRM-UI tokens.css 对齐的语义化状态颜色。 */
         public int trmOk() { return dark ? 0xFF3FD08B : 0xFF1F7D51; }
         public int trmOkSoft() { return withAlpha(0xFF2F9E6A, dark ? 0.18f : 0.12f); }
         public int trmWarn() { return dark ? 0xFFFFB240 : 0xFF9A6200; }
@@ -244,7 +244,7 @@ public final class RtsTheme {
         return slotKey != null ? slotKey : "";
     }
 
-    // Official GTNH 15 Voltage Tiers (ULV -> MAX)
+    // GTNH 官方 15 级电压等级（ULV -> MAX）
     public static final String[] GT_TIER_NAMES = {
             "ULV", "LV", "MV", "HV", "EV", "IV", "LuV", "ZPM", "UV", "UHV", "UEV", "UIV", "UMV", "UXV", "MAX"
     };
@@ -266,8 +266,8 @@ public final class RtsTheme {
     private static boolean overridesLoaded;
 
     static {
-        // Official Turing-Mirror TRM-UI Design Tokens ONLY (Dark & Light — 100% OpenGL & Angelica Vulkan native)
-        // --bg/#171b22 (workspace), --surface/#1f242d (shell/popovers), --group/#242a34 (cards), --seg-thumb/#2b323e
+        // 官方 Turing-Mirror TRM-UI 设计变量（深色与浅色双主题 —— 100% 原生兼容 OpenGL 与 Angelica Vulkan）
+        // --bg/#171b22（工作区）、--surface/#1f242d（外壳/气泡窗）、--group/#242a34（卡片）、--seg-thumb/#2b323e（分段滑块）
         THEMES.add(new ThemeDef("trm-dark",
                 "TRM UI · 深色", "TRM UI · Dark",
                 "TRM 深色", "TRM Dark",
@@ -275,7 +275,7 @@ public final class RtsTheme {
                 GlassEngineMode.TRM, false, 0f, 1f, 0f, 0f,
                 new Palette(0xFF171B22, 0xFF232933, 0xFF2B323E, 0xFFE4E9EF, 0xFF98A3AF,
                         0xFF4AA3F0, 0xFF63B0F4, 0xFF1A1F27, 0xFF1F242D, 0xFF394352, true)));
-        // --bg/#f4f6f8 (workspace), --surface/#ffffff (shell/popovers), --group/#fafbfd (cards)
+        // --bg/#f4f6f8（工作区）、--surface/#ffffff（外壳/气泡窗）、--group/#fafbfd（卡片）
         THEMES.add(new ThemeDef("trm-light",
                 "TRM UI · 浅色", "TRM UI · Light",
                 "TRM 浅色", "TRM Light",
@@ -399,15 +399,15 @@ public final class RtsTheme {
         }
     }
 
-    // ======================== Exact MuoniumPlayer GlassLook.java Math (lines 447-461) ========================
+    // ======================== 精确复刻 MuoniumPlayer GlassLook.java 数学公式（第 447-461 行） ========================
 
-    /** Verbatim GlassLook.rootFactor(tint): 0.035 + 0.965 * tint^2 (0.12 -> 0.0489 = 4.9% crystal glass!). */
+    /** 完整复刻 GlassLook.rootFactor(tint)：0.035 + 0.965 * tint^2（如 0.12 -> 0.0489 = 4.9% 晶透玻璃底色！）。 */
     public static float mpRootFactor(float tintStrength) {
         float t = clamp01(tintStrength);
         return 0.035f + 0.965f * t * t;
     }
 
-    /** Verbatim GlassLook.interiorFactor(tint): rootFactor(tint) * tint^2 (0.12 -> 0.0007 = 0.07%!). */
+    /** 完整复刻 GlassLook.interiorFactor(tint)：rootFactor(tint) * tint^2（如 0.12 -> 0.0007 = 0.07% 内层叠色！）。 */
     public static float mpInteriorFactor(float tintStrength) {
         float t = clamp01(tintStrength);
         return mpRootFactor(t) * t * t;

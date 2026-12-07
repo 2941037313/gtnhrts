@@ -7,16 +7,17 @@ import java.io.File;
 public final class RtsConfig {
     public static int stationScanRadius = 96;
     public static int storageScanRadius = 96;
-    public static int storageScanVerticalRadius = 0; // 0 = use storageScanRadius (spherical)
+    public static int storageScanVerticalRadius = 0; // 0 = 使用球形半径 storageScanRadius
     public static String defaultStorageFilterMode = "BLACKLIST";
     public static int clickCooldownTicks = 1;
-    public static int machineWaitTimeoutTicks = 2400; // 120 seconds
-    public static int machineStallTimeoutTicks = 400; // 20 seconds without output change
+    public static int machineWaitTimeoutTicks = 2400; // 120 秒
+    public static int machineStallTimeoutTicks = 400; // 20 秒内产物无变化
     public static int pathPrimaryTimeoutMs = 1500;
     public static int pathFailureTimeoutMs = 4000;
     public static boolean allowPathBreakBlocks = false;
     public static boolean allowPathPlaceBlocks = false;
     public static boolean allowSprint = true;
+    public static boolean continueMiningWhenFull = false;
     public static boolean freeLook = false;
     public static boolean showHud = true;
     public static boolean renderPath = true;
@@ -26,7 +27,7 @@ public final class RtsConfig {
     public static boolean avoidAoEToolsForDemolition = true;
     public static int demolitionPostBreakCooldownTicks = 2;
 
-    // AI API settings (OpenAI-compatible LLM client + local localhost HTTP/JSON tool server)
+    // AI API 配置（兼容 OpenAI 的大模型客户端 + 本地 localhost HTTP/JSON 工具服务）
     public static boolean aiApiEnabled = true;
     public static String aiApiBaseUrl = "https://api.openai.com/v1";
     public static String aiApiKey = "";
@@ -37,7 +38,7 @@ public final class RtsConfig {
     public static int aiLocalServerPort = 25575;
     public static String aiLocalServerToken = "";
 
-    // TRM-UI / Liquid Glass UI & Seamless Dynamic Island settings
+    // TRM-UI / 液态玻璃 UI 与无缝灵动岛配置
     public static String uiThemeId = "trm-dark";
     public static float uiGlassBlurSigma = 0.75f;
     public static float uiGlassTintStrength = 0.12f;
@@ -46,7 +47,7 @@ public final class RtsConfig {
     public static int uiIosBlurLevel = 4;
     public static int uiIosTransparency = 76;
     public static boolean uiIosFrostOnly = false;
-    public static int uiIslandStyle = 6; // 0=PILL, 2=COMPACT, 6=LIQUID_GLASS, 7=BOUNCE, 8=MUSIC_CAPSULE
+    public static int uiIslandStyle = 6; // 样式：0=PILL（胶囊）, 2=COMPACT（紧凑）, 6=LIQUID_GLASS（液态玻璃）, 7=BOUNCE（弹动）, 8=MUSIC_CAPSULE（音乐胶囊）
     public static boolean uiIslandRotate = true;
     public static boolean uiIslandShowFps = true;
     public static boolean uiIslandShowPing = true;
@@ -93,6 +94,8 @@ public final class RtsConfig {
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
             allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", "baritone", false,
                     "Whether base-navigation pathing may place scaffold blocks.");
+            continueMiningWhenFull = cfg.getBoolean("continueMiningWhenFull", "mining", false,
+                    "Keep mining when the inventory is full and leave items without space on the ground.");
             allowSprint = cfg.getBoolean("allowSprint", "baritone", true,
                     "Whether Baritone may sprint while walking between stations.");
             freeLook = cfg.getBoolean("freeLook", "baritone", false,
@@ -159,7 +162,7 @@ public final class RtsConfig {
         }
     }
 
-    /** Persists live runtime config adjustments changed from the UI API. */
+    /** 持久化通过 UI API 动态修改的运行时配置。 */
     public static void save() {
         if (configFile == null) return;
         try {
@@ -181,6 +184,7 @@ public final class RtsConfig {
             cfg.get("baritone", "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get("baritone", "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
             cfg.get("baritone", "allowSprint", true).set(allowSprint);
+            cfg.get("mining", "continueMiningWhenFull", false).set(continueMiningWhenFull);
             cfg.get("baritone", "freeLook", false).set(freeLook);
             cfg.get("ui", "showHud", true).set(showHud);
             cfg.get("ui", "renderPath", true).set(renderPath);

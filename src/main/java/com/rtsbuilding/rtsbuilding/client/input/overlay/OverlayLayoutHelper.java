@@ -29,7 +29,7 @@ public final class OverlayLayoutHelper {
     }
 
     // =========================================================================
-    //  Exported constants
+    //  导出常量
     // =========================================================================
 
     public static final int OVERLAY_MARGIN = 6;
@@ -80,7 +80,7 @@ public final class OverlayLayoutHelper {
     public static final int INVENTORY_RTS_BUTTON_GAP = 4;
 
     // =========================================================================
-    //  Records
+    //  数据记录类
     // =========================================================================
 
     /** JEI 4 查询覆盖层物品时使用的不可变值对象。 */
@@ -397,7 +397,7 @@ public final class OverlayLayoutHelper {
     }
 
     // =========================================================================
-    //  Layout resolution
+    //  布局计算
     // =========================================================================
 
     public static OverlayProfile overlayProfile() {
@@ -535,7 +535,7 @@ public final class OverlayLayoutHelper {
     }
 
     // =========================================================================
-    //  Dimension helpers
+    //  尺寸辅助方法
     // =========================================================================
 
     public static int currentOverlayWidth() {
@@ -597,7 +597,7 @@ public final class OverlayLayoutHelper {
     }
 
     // =========================================================================
-    //  Drawing helpers
+    //  绘制辅助方法
     // =========================================================================
 
     public static void drawPanelFrame(LegacyGuiGraphics g, FontRenderer font, int x, int y, int w, int h,

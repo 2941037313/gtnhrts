@@ -3,8 +3,8 @@ package com.gtnhrts.api.ui;
 import com.gtnhrts.client.RtsI18n;
 
 /**
- * Uniform immutable action result returned by GTNH-RTS UI API operations,
- * suitable for displaying toasts, status banners, or form validation feedback.
+ * GTNH-RTS 各 UI API 操作返回的统一不可变结果对象，
+ * 适用于展示悬浮提示（Toast）、状态横幅或表单校验反馈。
  */
 public final class UiActionResult {
     public final boolean ok;

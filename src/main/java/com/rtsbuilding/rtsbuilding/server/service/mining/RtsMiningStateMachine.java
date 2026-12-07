@@ -39,20 +39,17 @@ import java.util.Collections;
 import java.util.Optional;
 
 /**
- * State machine for single-block remote mining progress.
+ * 单方块远程挖掘进度的服务端状态机。
  *
- * <p>This class owns the per-tick accumulation loop
- * ({@link #tickActiveMining}) and the low-level block-destruction helpers
- * ({@link #destroyMinedBlock}, {@link #computeRemoteDestroyStep}).  Every
- * method is stateless — all mutable state lives in
- * {@link RtsStorageSession}.</p>
+ * <p>此类负责每 tick 的挖掘进度累积循环（{@link #tickActiveMining}）以及底层方块破坏辅助方法
+ * （{@link #destroyMinedBlock}、{@link #computeRemoteDestroyStep}）。所有方法均为无状态实现——
+ * 全部可变状态均保存在 {@link RtsStorageSession} 中。</p>
  *
- * <p><b>Improvements over the monolithic original:</b>
+ * <p><b>相比早期单体实现的改进：</b>
  * <ul>
- *   <li>Waterlogged blocks are no longer incorrectly excluded.</li>
- *   <li>Multi-block structures (doors, beds, double-plants) that are
- *       collateral-destroyed by vanilla are now tracked for history.</li>
- *   <li>Temporary context-switching helpers are kept package-private.</li>
+ *   <li>不再错误排除含水方块（waterlogged blocks）。</li>
+ *   <li>原版连带破坏的多格结构（门、床、双格植物等）现在也会被纳入历史记录跟踪。</li>
+ *   <li>临时切换玩家上下文的辅助方法保持为包级私有。</li>
  * </ul>
  */
 public final class RtsMiningStateMachine {
@@ -67,21 +64,19 @@ public final class RtsMiningStateMachine {
     }
 
     // =========================================================================
-    //  Mining Job Queue
+    //  挖掘作业队列
     // =========================================================================
 
     /**
-     * A single queued mining operation (independent thread) waiting to be
-     * activated when the current operation finishes.
+     * 单个排队等待中的挖掘作业，在当前挖掘操作完成后激活执行。
      *
-     * <p>Analogous to {@link com.rtsbuilding.rtsbuilding.server.service.placement.RtsPlacementBatch.PlaceBatchJob}
-     * but for mining operations.  Each job carries its own workflow entry ID
-     * and target positions so multiple range-mining tasks can coexist in a
-     * FIFO queue.</p>
+     * <p>类似于 {@link com.rtsbuilding.rtsbuilding.server.service.placement.RtsPlacementBatch.PlaceBatchJob}，
+     * 但专门面向挖掘操作。每个作业都携带独立的工作流条目 ID 与目标坐标列表，
+     * 使多个范围挖掘任务可以在先进先出（FIFO）队列中共存。</p>
      *
-     * @param workflowEntryId  the workflow entry tracking this job's progress
-     * @param targets          the block positions to destroy
-     * @param totalTargets     total number of targets before validation losses
+     * @param workflowEntryId 跟踪该作业进度的工作流条目 ID
+     * @param targets         待破坏的目标方块坐标列表
+     * @param totalTargets    校验损耗前的初始目标方块总数
      */
     public static final class MiningJob {
         private final int workflowEntryId; private final Deque<BlockPos> targets; private final int totalTargets;
@@ -126,9 +121,8 @@ public final class RtsMiningStateMachine {
     }
 
     /**
-     * Activates the next queued mining job by loading its data into the
-     * session's active mining state fields and updating the workflow entry
-     * ID tracking map.
+     * 激活队列中的下一个挖掘作业：将其数据加载至会话的活动挖掘状态字段中，
+     * 并更新工作流条目 ID 跟踪映射。
      */
     public static void tickActiveMining(EntityPlayerMP player, RtsStorageSession session) {
         tickActiveMining(player, session, RtsMiningValidator.ultimineBlocksPerTick(), Long.MAX_VALUE);
@@ -170,7 +164,7 @@ public final class RtsMiningStateMachine {
         WorldServer level = player.getServerForPlayer();
         BlockPos pos = session.mining.miningPos;
         BlockState state = BlockState.fromWorld(level, pos);
-        // FIXED: No longer incorrectly excludes waterlogged blocks
+        // 修复：不再错误排除含水方块
         if (!RtsMiningValidator.isBreakableBlock(state)
                 || !RtsMiningValidator.hasValidDestroySpeed(state, level, pos)) {
             stopCurrentMiningTask(player, session);
@@ -198,25 +192,25 @@ public final class RtsMiningStateMachine {
             return MiningAdvance.idle();
         }
 
-        // --- Progress complete: break the block ---
+        // --- 挖掘进度已满：执行方块破坏 ---
 
-        // Capture before-state for history (must be done before destroy)
+        // 捕获破坏前的方块状态以记录撤销历史（必须在真正破坏前执行）
         HistoryBlockRecord preRecord = ServerHistoryManager.captureBlock(player.getServerForPlayer(), pos);
-        // Also capture neighbor states for multi-block tracking
+        // 同时捕获相邻六方向方块状态，用于跟踪多格结构连带破坏
         List<HistoryBlockRecord> neighborRecords = MultiBlockTracker.captureNeighborRecords(player.getServerForPlayer(), pos);
 
         MiningBreakResult result = destroyMinedBlock(player, session, pos, session.mining.miningToolSlot);
         com.rtsbuilding.rtsbuilding.platform.world.WorldCompat.sendBlockBreakProgress(level, player.getEntityId(), pos, -1);
 
         if (result.broken() && !session.mining.ultimineTargets.isEmpty()) {
-            // Part of an ultimine batch — advance to next target
+            // 属于连锁挖掘批次的一部分 —— 推进至下一个目标方块
             removeUltimineTarget(session, pos);
             session.mining.ultimineProcessedTargets = Math.max(session.mining.ultimineProcessedTargets, 1);
             session.mining.ultimineBrokenTargets++;
             if (preRecord != null) {
                 session.mining.ultimineProcessedPositions.add(preRecord);
             }
-            // Record any collateral blocks (multi-block structures)
+            // 记录连带破坏的多格结构附属方块
             MultiBlockTracker.recordCollateralBlocks(player.getServerForPlayer(), session, neighborRecords, pos);
             reportWorkflowResult(player, session, 1, 0);
             // 连锁挖掘中途进度：只延迟标脏，避免每方块一次同步刷新储存页。
@@ -229,14 +223,14 @@ public final class RtsMiningStateMachine {
             return new MiningAdvance(1, 1, 0, false, false).plus(tail);
         }
 
-        // Single-block mode — finish
+        // 单方块挖掘模式 —— 完成并收尾
         RtsMiningNetworkHelper.clearMineProgress(player, pos);
         List<HistoryBlockRecord> miningRecords = new ArrayList<HistoryBlockRecord>();
         if (result.broken()) {
             if (preRecord != null) {
                 miningRecords.add(preRecord);
             }
-            // Add any collateral blocks
+            // 追加连带破坏的附属方块记录
             for (HistoryBlockRecord nr : neighborRecords) {
                 BlockState currentState = BlockState.fromWorld(player.getServerForPlayer(), nr.pos());
                 if (currentState.getBlock() == Blocks.air && nr.state().getBlock() != Blocks.air) {
@@ -542,19 +536,15 @@ public final class RtsMiningStateMachine {
     }
 
     // =========================================================================
-    //  Stop
+    //  停止挖掘
     // =========================================================================
 
     /**
-     * Stops all active mining/ultimine activity for the given session,
-     * clears break-stage particles on the client, returns the borrowed tool,
-     * and resets the session's mining state.
+     * 停止指定会话中所有正在进行的挖掘/连锁挖掘活动，清除客户端破坏裂纹粒子，
+     * 归还借用的工具，并重置会话的挖掘状态。
      *
-     * @param preserveEntry if {@code true}, the workflow entry is <b>not</b>
-     *                       cancelled — only the runtime mining state is
-     *                       cleared. Use when the entry was already paused
-     *                       (e.g. RTS mode disabled) and should remain
-     *                       visible in the UI.
+     * @param preserveEntry 若为 {@code true}，则<b>不</b>取消关联的工作流条目——仅清除运行时挖掘状态。
+     *                      适用于工作流条目已被提前暂停（例如退出 RTS 模式时）且仍需保留在 UI 列表中的场景。
      */
     public static void stopActiveMining(EntityPlayerMP player, RtsStorageSession session, boolean preserveEntry) {
         RtsbuildingMod.LOGGER.info("[RtsMiningStateMachine] stopActiveMining: player={}, miningPos={}, ultimineTargets={}, preserveEntry={}",
@@ -568,7 +558,7 @@ public final class RtsMiningStateMachine {
                 || !session.mining.miningToolLease.isEmpty();
         boolean hadUltimine = session.mining.ultimineProgressPos != null || !session.mining.ultimineTargets.isEmpty();
 
-        // Complete workflow tracking via entry ID if single-block mining was active
+        // 若当前处于单方块挖掘模式，通过条目 ID 将工作流标记为完成
         BlockPos progressPos = session.mining.miningPos != null ? session.mining.miningPos : session.mining.ultimineProgressPos;
         if (progressPos != null) {
             com.rtsbuilding.rtsbuilding.platform.world.WorldCompat.sendBlockBreakProgress(player.getServerForPlayer(), player.getEntityId(), progressPos, -1);
@@ -579,7 +569,7 @@ public final class RtsMiningStateMachine {
         }
 
         if (!preserveEntry) {
-            // Cancel the workflow entry (if any) before returning tool
+            // 在归还工具前先取消关联的工作流条目（若存在）
             int entryId = session.mining.workflowEntryId;
             session.mining.workflowEntryId = -1;
             if (entryId >= 0) {
@@ -597,8 +587,8 @@ public final class RtsMiningStateMachine {
     }
 
     /**
-     * Stops all active mining/ultimine activity, cancelling the workflow
-     * entries. Equivalent to {@code stopActiveMining(player, session, false)}.
+     * 停止所有正在进行的挖掘/连锁挖掘活动并取消关联的工作流条目。
+     * 等价于调用 {@code stopActiveMining(player, session, false)}。
      *
      * @see #stopActiveMining(ServerPlayer, RtsStorageSession, boolean)
      */
@@ -651,22 +641,18 @@ public final class RtsMiningStateMachine {
     }
 
     /**
-     * Releases mining resources (borrowed tool, break-stage particles) without
-     * cancelling the workflow entry or clearing the runtime mining state.
+     * 仅释放挖掘占用的临时资源（借用的工具、破坏裂纹粒子），而不取消工作流条目，
+     * 也不清除运行时挖掘状态。
      *
-     * <p>Use this when RTS mode is disabled — the workflow entries are paused
-     * separately via {@code pauseAllActive()}, and when the player re-enables
-     * RTS mode and unpauses, the mining operation can continue from where it
-     * left off because the mining state ({@code miningPos},
-     * {@code ultimineTargets}, etc.) is preserved.</p>
+     * <p>当关闭 RTS 模式时调用此方法——工作流条目会由外部通过 {@code pauseAllActive()}
+     * 单独暂停；当玩家重新开启 RTS 模式并取消暂停时，由于挖掘状态（{@code miningPos}、
+     * {@code ultimineTargets} 等）完整保留，挖掘操作能够从中断处无缝继续。</p>
      *
-     * <p>This is intentionally <b>not</b> equivalent to
-     * {@code stopActiveMining(player, session, true)} — that method still
-     * clears the runtime mining state via {@code resetMiningState()} and
-     * making resumption impossible.</p>
+     * <p>注意此方法刻意<b>不等价于</b> {@code stopActiveMining(player, session, true)}——
+     * 后者仍会调用 {@code resetMiningState()} 清空运行时状态，导致无法断点续挖。</p>
      */
     public static void releaseMiningResources(EntityPlayerMP player, RtsStorageSession session) {
-        // Clear break-stage particles on the client
+        // 清除客户端的方块破坏阶段裂纹粒子
         BlockPos progressPos = session.mining.miningPos != null
                 ? session.mining.miningPos
                 : session.mining.ultimineProgressPos;
@@ -680,25 +666,24 @@ public final class RtsMiningStateMachine {
             RtsMiningNetworkHelper.sendUltimineProgress(player, -1, 0);
         }
 
-        // Return the borrowed tool (if any) — player gets their item back
+        // 归还借用的工具（若有）—— 确保物品回到玩家手中/存储中
         RtsToolLeaseManager.returnMiningTool(player, session, session.mining.miningToolLease);
 
-        // Keep the mining state intact — do NOT reset miningPos, ultimineTargets,
-        // or workflow entry IDs. The workflow entry is paused
-        // by the caller (pauseAllActive), and tickActiveMining() will skip
-        // paused entries. When unpaused, mining resumes from where it stopped.
-        // We only reset the tool lease since we already returned it.
+        // 完整保留挖掘进度状态 —— 不要重置 miningPos、ultimineTargets
+        // 或工作流条目 ID。工作流条目已由调用方（pauseAllActive）暂停，
+        // tickActiveMining() 会自动跳过已暂停的条目；恢复后即可从原处继续挖掘。
+        // （因此此处保留全部目标队列与进度字段。）
+        // 仅重置工具借用租约，因为工具已在上方归还。
         session.mining.miningToolLease = RtsToolLease.empty();
         session.mining.miningSelectedToolRequested = false;
     }
 
     // =========================================================================
-    //  Mining Init
+    //  挖掘状态初始化
     // =========================================================================
 
     /**
-     * Initialises remote mining state for the given block position, clearing
-     * any previous break-stage particles from a different target.
+     * 为指定方块坐标初始化远程挖掘状态，并清除之前不同目标残留的破坏阶段裂纹效果。
      */
     public static void beginRemoteMining(EntityPlayerMP player, RtsStorageSession session, BlockPos pos, EnumFacing face,
             int toolSlot) {
@@ -713,14 +698,14 @@ public final class RtsMiningStateMachine {
     }
 
     // =========================================================================
-    //  Block Destruction
+    //  方块破坏执行
     // =========================================================================
 
     /**
-     * Result of a {@link #destroyMinedBlock} call.
+     * {@link #destroyMinedBlock} 调用的执行结果。
      *
-     * @param broken  whether the target block was successfully broken
-     * @param remainder  the tool stack remainder after breaking
+     * @param broken    目标方块是否成功破坏
+     * @param remainder 破坏方块后剩余的工具物品栈（可能损耗耐久或损坏为空）
      */
     public static final class MiningBreakResult {
         private final boolean broken; private final ItemStack remainder;
@@ -729,9 +714,8 @@ public final class RtsMiningStateMachine {
     }
 
     /**
-     * Destroys the block at {@code pos}, either via a borrowed tool lease
-     * (which tracks the mutated remainder) or by temporarily switching the
-     * player's selected hotbar slot.
+     * 破坏 {@code pos} 处的方块：优先使用借用的工具租约（跟踪损耗后的剩余工具栈），
+     * 否则临时切换玩家选中的快捷栏槽位执行破坏。
      */
     public static MiningBreakResult destroyMinedBlock(EntityPlayerMP player, RtsStorageSession session, BlockPos pos, int toolSlot) {
         EnumFacing face = session != null && session.mining.miningFace != null ? session.mining.miningFace : EnumFacing.DOWN;
@@ -785,13 +769,12 @@ public final class RtsMiningStateMachine {
     }
 
     // =========================================================================
-    //  MiningDestroyOutcome (temporary swapper)
+    //  MiningDestroyOutcome（主手工具临时交换器）
     // =========================================================================
 
     /**
-     * Swaps the player's main hand to the given tool stack, destroys the
-     * block, reads back the (possibly damaged) remainder, and restores the
-     * original main-hand item.
+     * 将玩家主手物品临时替换为指定工具栈，执行方块破坏，读回（可能消耗了耐久的）
+     * 剩余工具栈，并恢复玩家原本的主手物品。
      */
     static MiningBreakResult destroyBlockWithTemporaryMainHand(EntityPlayerMP player, BlockPos pos, ItemStack tool) {
         ItemStack previousMainHand = player.getHeldItem();
@@ -810,36 +793,32 @@ public final class RtsMiningStateMachine {
     }
 
     // =========================================================================
-    //  Mining Completion (shared cleanup)
+    //  挖掘完成收尾（共享清理流程）
     // =========================================================================
 
     /**
-     * Finalises a completed mining operation by delegating to the three
-     * cleanup pipes ({@link ToolReturnPipe},
-     * {@link HistoryRecordPipe}), then refreshing the storage page and
-     * resetting the mining state.
+     * 完成一次挖掘操作的收尾处理：依次委托给清理管道（{@link ToolReturnPipe}、
+     * {@link HistoryRecordPipe}），随后刷新存储页并重置挖掘状态。
      *
-     * <p>This method builds a {@link PipelineContext} from the current
-     * session state so that the three pipes can execute with the same
-     * data contract as the sync-phase pipeline.  Cleanup is best-effort:
-     * failures are logged via {@link WorkflowPipeline#runCleanupSequence}
-     * but do not prevent subsequent cleanup steps.</p>
+     * <p>此方法根据当前会话状态构造 {@link PipelineContext}，使清理管道能够按照与
+     * 同步阶段管道一致的数据契约运行。清理过程采用尽力而为策略：异常会通过
+     * {@link WorkflowPipeline#runCleanupSequence} 记录日志，但不会阻断后续清理步骤。</p>
      *
-     * @param player     the server-side player
-     * @param session    the player's storage session
-     * @param records    history records captured before block break (may be empty)
-     * @param face       the mining face used (may be null)
+     * @param player  服务端玩家实体
+     * @param session 玩家的存储会话
+     * @param records 方块破坏前捕获的历史记录列表（可为空）
+     * @param face    挖掘使用的方块朝向面（可为 null）
      */
     static void finalizeMiningOperation(EntityPlayerMP player, RtsStorageSession session,
             List<HistoryBlockRecord> records, @Nullable EnumFacing face) {
 
-        // ── Build pipeline context from session state ────────────────
+        // ── 根据会话状态构造管道上下文 ────────────────
         PipelineContext ctx = new PipelineContext(player, Collections.<String, Object>emptyMap());
 
-        // Session (required by ToolReturnPipe and HistoryRecordPipe)
+        // 会话引用（ToolReturnPipe 与 HistoryRecordPipe 必需）
         ctx.setData(SessionValidatePipe.KEY_SESSION, session);
 
-        // Workflow entry ID (from session.mining)
+        // 工作流条目 ID（取自 session.mining）
         int wfEntryId = session.mining.workflowEntryId;
         session.mining.workflowEntryId = -1;
         if (wfEntryId >= 0) {
@@ -848,19 +827,19 @@ public final class RtsMiningStateMachine {
 
         RtsbuildingMod.LOGGER.info("[RtsMiningStateMachine] finalizeMiningOperation: entryId={}, records={} for {}", wfEntryId, records.size(), player.getGameProfile().getName());
 
-        // Borrowed tool lease — only return if this is the LAST job
+        // 借用的工具租约 —— 仅在当前是队列中最后一个作业时才归还
         if (session.mining.miningToolLease != null
                 && !session.mining.miningToolLease.isEmpty()) {
             ctx.setData(ToolReturnPipe.KEY_TOOL_LEASE, session.mining.miningToolLease);
         }
 
-        // History records (pre-captured before-state)
+        // 历史记录列表（破坏前预先捕获的方块快照）
         if (!records.isEmpty()) {
             ctx.setData(HistoryRecordPipe.ARG_HISTORY_RECORDS, records);
             ctx.setData(HistoryRecordPipe.ARG_HISTORY_FACE, face != null ? face : EnumFacing.DOWN);
         }
 
-        // ── Execute cleanup sequence via WorkflowPipeline ───────────
+        // ── 通过 WorkflowPipeline 执行清理序列 ───────────
         // 当队列中还有排队作业时，跳过 ToolReturnPipe（工具由下一个作业继续使用）
         List<PipelinePipe<? super PipelineContext>> cleanupPipes = new ArrayList<PipelinePipe<? super PipelineContext>>();
         cleanupPipes.add(new ToolReturnPipe());
@@ -873,7 +852,7 @@ public final class RtsMiningStateMachine {
     }
 
     // =========================================================================
-    //  State Reset
+    //  状态重置
     // =========================================================================
 
     public static void resetMiningState(RtsStorageSession session) {
@@ -897,7 +876,7 @@ public final class RtsMiningStateMachine {
 
 
     /**
-     * Removes a specific position from the ultimine target queue.
+     * 从连锁挖掘目标队列中移除指定坐标。
      */
     private static void removeUltimineTarget(RtsStorageSession session, BlockPos pos) {
         session.mining.ultimineTargets.removeIf(target -> target.equals(pos));

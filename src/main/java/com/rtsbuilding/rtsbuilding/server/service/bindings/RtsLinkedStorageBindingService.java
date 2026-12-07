@@ -42,7 +42,7 @@ public final class RtsLinkedStorageBindingService {
     }
 
     // ======================================================================
-    //  Link / unlink
+    //  建立链接 / 解除链接
     // ======================================================================
 
     /**
@@ -94,9 +94,9 @@ public final class RtsLinkedStorageBindingService {
                 session.linkedStorageInfo.setName(ref, RtsLinkedStorageResolver.resolveDisplayName(player.getServerForPlayer(), ref.pos()));
             }
         }
-        // Mark BD network caches as stale so the resolver re-resolves them
-        // instead of using the old cached handler (which may reference blocks
-        // that were unlinked or changed).
+        // 将 BD 网络缓存标记为过期，促使解析器重新解析，
+        // 避免继续使用旧的缓存处理器（其中可能仍引用已解除链接或
+        // 已发生变更的方块）。
         session.bdCache.handlerStale = true;
         session.bdCache.fluidHandlerStale = true;
         // 包括 identity=null 的远程背包租约：绑定关系变化是其明确失效来源。
@@ -133,7 +133,7 @@ public final class RtsLinkedStorageBindingService {
     }
 
     // ======================================================================
-    //  Internal helpers
+    //  内部辅助方法
     // ======================================================================
 
     private static void removeLinkedRef(RtsStorageSession session, LinkedStorageRef ref) {

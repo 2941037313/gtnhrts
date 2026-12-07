@@ -58,8 +58,8 @@ final class ClientRtsLifecycleOwner {
     }
 
     /**
-     * Pure client-side RTS camera toggle — works identically in Singleplayer AND on any
-     * multiplayer server without needing server-side RTS entities or packets.
+     * 纯客户端 RTS 镜头切换——在单人游戏与任意多人服务器上行为一致，
+     * 无需服务端 RTS 实体或自定义网络包。
      */
     void toggleLocalCamera(boolean startAtPlayerHead) {
         setLocalCameraEnabled(!controller.enabled, startAtPlayerHead);
@@ -108,7 +108,7 @@ final class ClientRtsLifecycleOwner {
 
                 if (freshEnable) {
                     controller.cameraOrbitService.capturePreviousView(minecraft);
-                    // Clear stale player input to prevent WASD presses from before entering RTS mode from affecting movement
+                    // 清除残留的玩家输入，防止进入 RTS 模式前按下的 WASD 键继续影响移动
                     EntityPlayerSP localPlayer = minecraft.thePlayer;
                     if (localPlayer != null) {
                         localPlayer.movementInput.moveForward = 0.0F;
@@ -298,8 +298,8 @@ final class ClientRtsLifecycleOwner {
                         controller.relaxedRemoteMenu = activeRemoteMenu;
                     }
                     if (minecraft.currentScreen instanceof BuilderScreen) {
-                        // First-open GUI construction can leave a brief null-screen handoff. Once a real
-                        // container menu exists, let it take over instead of keeping BuilderScreen active.
+                        // 首次打开 GUI 构造期间可能出现短暂的空界面交接窗口。一旦真实容器菜单
+                        // 创建完成，即由其接管界面，不再强行保持 BuilderScreen 处于活动状态。
                         RtsClientTraceTracker.builderHandoff(
                                 activeRemoteMenu.windowId,
                                 activeRemoteMenu.getClass().getName());
@@ -345,15 +345,15 @@ final class ClientRtsLifecycleOwner {
                     && ((BuilderScreen) minecraft.currentScreen).isStorageViewVisible();
             controller.storageStateManager.tickStorageAutoRefresh(storageViewVisible);
 
-            // Don't override player.input in RTS mode so the player entity can
-            // properly respond to knockback and physics effects.
-            // BuilderScreen intercepts input events preventing KeyMapping updates, but
-            // the entity's own physics (knockback, gravity) are unaffected since
-            // ServerPlayer's input is always null.
-            // In RTS mode, prevent keyboard from controlling the player entity
-            // (including jumping and sneaking).
+            // RTS 模式下不要覆盖 player.input，以便玩家实体仍能
+            // 正常响应击退与物理效果。
+            // BuilderScreen 会拦截输入事件从而阻止 KeyMapping 更新，但由于
+            // ServerPlayer 的 input 始终为 null，实体自身的物理效果（击退、重力）
+            // 不受影响。
+            // 在 RTS 模式下阻止键盘直接控制玩家实体
+            // （包括跳跃与潜行）。
             // 1.12 的 isCurrentViewEntity() 由 LocalPlayerMixin 在 RTS 模式下返回 true，
-            // so Minecraft's native sync mechanism handles position/rotation packets automatically.
+            // 因此 Minecraft 原生同步机制会自动处理位置与朝向数据包。
             EntityPlayerSP localPlayer = minecraft.thePlayer;
             if (localPlayer != null && !autoControlActive) {
                 localPlayer.movementInput.jump = false;
@@ -361,8 +361,8 @@ final class ClientRtsLifecycleOwner {
                 localPlayer.movementInput.moveForward = 0.0F;
                 localPlayer.movementInput.moveStrafe = 0.0F;
 
-                // RTS flight vertical control: when player is flying in RTS mode,
-                // Ctrl+Space = ascend, Shift = descend (direct GLFW key state queries)
+                // RTS 飞行垂直控制：当玩家在 RTS 模式下处于飞行状态时，
+                // Ctrl+Space = 上升，Shift = 下降（直接查询底层键盘按键状态）
                 if (localPlayer.capabilities.isFlying) {
                     boolean ctrlHeld = Keyboard.isKeyDown(Keyboard.KEY_LCONTROL)
                             || Keyboard.isKeyDown(Keyboard.KEY_RCONTROL);

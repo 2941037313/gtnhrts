@@ -3,12 +3,12 @@ package com.gtnhrts.oresim.seedcracker;
 import java.util.Objects;
 
 /**
- * Immutable world-feature observations collected client-side for 1.7.10 GTNH seed cracking.
+ * 客户端本地采集的不可变世界特征观测数据结构，用于 1.7.10 GTNH 种子反推。
  */
 public final class SeedObservations {
     private SeedObservations() {}
 
-    /** Vanilla 1.7.10 region structures with exact MapGen salts and 32-chunk region grid. */
+    /** 带有精确 MapGen 随机盐值与 32 区块网格参数的原版 1.7.10 区域结构类型。 */
     public enum StructureType {
         DESERT_PYRAMID("Desert Pyramid", "gui.gtnhrts.oresim.struct.desert_pyramid", 14357617L, 32, 24),
         JUNGLE_TEMPLE("Jungle Temple", "gui.gtnhrts.oresim.struct.jungle_temple", 14357617L, 32, 24),
@@ -34,7 +34,7 @@ public final class SeedObservations {
         }
     }
 
-    /** Detected 1.7.10 structure chunk coordinates (maps directly to LCG region offset). */
+    /** 已检测到的 1.7.10 遗迹结构区块坐标（直接对应 LCG 区域内偏移量）。 */
     public static final class StructureObs {
         public final StructureType type;
         public final int chunkX;
@@ -80,10 +80,10 @@ public final class SeedObservations {
     }
 
     /**
-     * Detected GTNH ore vein at an ore chunk center.
+     * 在矿脉区块中心检测到的真实 GTNH 矿脉观测记录。
      *
-     * <p>Because GTNH's {@code oreveinSeed = (worldSeed << 16) ^ ...} depends strictly on the
-     * lower 48 bits of {@code worldSeed}, every observed GTNH ore vein directly constrains {@code S48}!
+     * <p>由于 GTNH 的 {@code oreveinSeed = (worldSeed << 16) ^ ...} 严格仅依赖 {@code worldSeed} 的低 48 位，
+     * 因此每一处观测到的 GTNH 矿脉都能直接强力约束 {@code S48}！
      */
     public static final class GtnhVeinObs {
         public final int dimId;
@@ -127,7 +127,7 @@ public final class SeedObservations {
         }
     }
 
-    /** Sampled 1.7.10 biome point used during upper-16-bit lifting (S48 -> 64-bit world seed). */
+    /** 用于高 16 位种子提升（S48 -> 64 位世界种子）的 1.7.10 生物群系采样点。 */
     public static final class BiomeObs {
         public final int blockX;
         public final int blockZ;
@@ -153,7 +153,7 @@ public final class SeedObservations {
         }
     }
 
-    /** Detected 1.7.10 Mob Spawner dungeon floor observation. */
+    /** 检测到的 1.7.10 刷怪笼地牢地板观测数据。 */
     public static final class DungeonObs {
         public final int x;
         public final int y;

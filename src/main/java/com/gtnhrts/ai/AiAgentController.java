@@ -29,10 +29,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * Central pure-client AI coordinator backing {@link AiUiApi} and {@link AiLocalApiServer}.
+ * 支撑 {@link AiUiApi} 与 {@link AiLocalApiServer} 的纯客户端核心 AI 协调器。
  *
- * <p>No chat commands are registered — all player interaction is driven cleanly through
- * {@link com.gtnhrts.api.ui.RtsUiApi#ai()} or the localhost HTTP+JSON API.</p>
+ * <p>不注册任何聊天指令——所有玩家交互均通过 {@link com.gtnhrts.api.ui.RtsUiApi#ai()}
+ * 或本地 localhost HTTP+JSON API 完成。</p>
  */
 public final class AiAgentController {
     private static final AiAgentController INSTANCE = new AiAgentController();
@@ -205,7 +205,7 @@ public final class AiAgentController {
     }
 
     // -------------------------------------------------------------------------
-    //  Runtime Config Setters (persisted cleanly to config/gtnhrts.cfg for UI)
+    // 运行时配置 Setter（供 UI 调用并自动持久化至 config/gtnhrts.cfg）
     // -------------------------------------------------------------------------
 
     public void setApiConfig(String baseUrl, String apiKey, String model) {
@@ -289,10 +289,10 @@ public final class AiAgentController {
     }
 
     // -------------------------------------------------------------------------
-    //  Async & Blocking AI Conversation Entrypoints
+    // 异步与阻塞式 AI 对话入口
     // -------------------------------------------------------------------------
 
-    /** Sends {@code userPrompt} asynchronously to the configured OpenAI-compatible AI model. */
+    /** 将 {@code userPrompt} 异步发送至已配置的 OpenAI 兼容 AI 模型。 */
     public boolean askAsync(String userPrompt, Consumer<OpenAiCompatClient.ChatOutcome> onFinishedClientThread) {
         if (userPrompt == null || userPrompt.trim().isEmpty()) return false;
         if (!RtsConfig.aiApiEnabled) {
@@ -350,7 +350,7 @@ public final class AiAgentController {
         return true;
     }
 
-    /** Blocking natural-language turn (used by local HTTP {@code POST /api/v1/chat}). */
+    /** 阻塞式自然语言对话轮次（供本地 HTTP {@code POST /api/v1/chat} 使用）。 */
     public OpenAiCompatClient.ChatOutcome askBlocking(String userPrompt) {
         if (userPrompt == null || userPrompt.trim().isEmpty()) {
             return new OpenAiCompatClient.ChatOutcome(false, "", "Empty prompt", Collections.emptyList());
@@ -469,7 +469,7 @@ public final class AiAgentController {
         });
     }
 
-    /** Executes {@code task} immediately if already on the Minecraft Client Thread, else queues it for next tick. */
+    /** 若当前已在 Minecraft 客户端线程则立即执行 {@code task}，否则排入下一 tick 队列。 */
     public void postToClientThread(Runnable task) {
         if (task == null) return;
         if (Thread.currentThread() == clientThreadRef) {
@@ -483,7 +483,7 @@ public final class AiAgentController {
         }
     }
 
-    /** Thread-safe tool execution hopping onto the Minecraft Client Thread and waiting up to 10s. */
+    /** 线程安全的工具调用：切换至 Minecraft 客户端线程执行，最多等待 10 秒。 */
     public String executeToolOnClientThread(String toolName, JsonObject args) {
         if (Thread.currentThread() == clientThreadRef) {
             return AiToolExecutor.executeOnClientThread(toolName, args);

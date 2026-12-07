@@ -16,20 +16,19 @@ import java.util.function.LongPredicate;
 import java.util.stream.IntStream;
 
 /**
- * Pure headless Minecraft 1.7.10 + GTNH 2.9.0 SeedCracker solver.
+ * 纯无头（Headless）Minecraft 1.7.10 + GTNH 2.9.0 种子反推（SeedCracker）数学求解器。
  *
- * <p>Implements SeedcrackerX-style lower-bit structure lifting on Java's 48-bit LCG:
+ * <p>在 Java 48 位线性同余生成器（LCG）上实现 SeedcrackerX 风格的低位结构提升算法：
  * <ol>
- *   <li>Stage 1 (Lower-20-bit Lift): For 1.7.10 {@code MapGenScatteredFeature} / {@code MapGenVillage}
- *       ({@code bound = 24 = 8 * 3}), both {@code offX % 8} and {@code offZ % 8} depend strictly on the
- *       lower 20 bits of {@code S48 = worldSeed & 0xFFFFFFFFFFFFL}. Sweeping {@code 2^20} takes &lt;5ms
- *       and eliminates 64x candidates per structure (e.g. 4 structures reduce 1,048,576 down to ~1-2).</li>
- *   <li>Stage 2 (Upper-28-bit Parallel Search): Sweeps the remaining 28 bits of {@code S48} across CPU
- *       threads, verifying exact {@code nextInt(24)} on all structures AND exact GTNH 2.9.0 ore vein
- *       constraints ({@code Fnv1a64 + XSTR}, which depend exclusively on {@code S48}!).</li>
- *   <li>Stage 3 (Upper-16-bit Biome/Oil Lift): Tests all 65,536 upper-16-bit extensions of each
- *       surviving {@code S48} against a 64-bit verifier (1.7.10 {@code GenLayer} biomes / UndergroundOil)
- *       to recover the exact 64-bit world seed.</li>
+ *   <li>阶段 1（低 20 位提升）：对于 1.7.10 的 {@code MapGenScatteredFeature} / {@code MapGenVillage}
+ *       （{@code bound = 24 = 8 * 3}），{@code offX % 8} 与 {@code offZ % 8} 严格仅取决于
+ *       {@code S48 = worldSeed & 0xFFFFFFFFFFFFL} 的低 20 位。遍历全部 {@code 2^20} 仅需 &lt;5ms，
+ *       每个遗迹结构可直接筛掉 63/64 的候选值（例如 4 个结构即可将 1,048,576 压缩至约 1~2 个）。</li>
+ *   <li>阶段 2（高 28 位多线程并行搜索）：在 CPU 多核线程间并行扫描 {@code S48} 剩余的高 28 位，
+ *       同时校验全部遗迹结构的精确 {@code nextInt(24)} 偏移与 GTNH 2.9.0 矿脉观测约束
+ *       （{@code Fnv1a64 + XSTR} 同样严格仅依赖 {@code S48}！）。</li>
+ *   <li>阶段 3（高 16 位群系/油田提升）：对每个幸存的 {@code S48} 遍历全部 65,536 种高 16 位扩展，
+ *       结合 64 位验证器（1.7.10 {@code GenLayer} 生物群系 / 地下石油）还原出精确的完整 64 位世界种子。</li>
  * </ol>
  */
 public final class GtnhSeedCrackerMath {
@@ -38,15 +37,15 @@ public final class GtnhSeedCrackerMath {
     public static final long MASK_48 = (1L << 48) - 1L;
     public static final long MASK_20 = (1L << 20) - 1L;
 
-    /** Vanilla 1.7.10 MapGenStructure region coordinate multipliers. */
+    /** 原版 1.7.10 MapGenStructure 区域坐标随机盐乘数常量。 */
     public static final long REGION_X_MULT = 341873128712L;
     public static final long REGION_Z_MULT = 132897987541L;
 
     private GtnhSeedCrackerMath() {}
 
     /**
-     * Exact 1.7.10 {@code MapGenScatteredFeature} / {@code MapGenVillage} chunk position inside
-     * region {@code (regionX, regionZ)} for a given 48-bit structure seed.
+     * 给定 48 位结构种子，计算原版 1.7.10 {@code MapGenScatteredFeature} / {@code MapGenVillage}
+     * 在区域 {@code (regionX, regionZ)} 内生成的精确区块坐标。
      */
     public static int[] predictStructureChunk(long structureSeed48, int regionX, int regionZ,
                                               long salt, int spacing, int offsetRange) {
@@ -64,7 +63,7 @@ public final class GtnhSeedCrackerMath {
         return res;
     }
 
-    /** Matches {@code java.util.Random.nextInt(int bound)} for non-power-of-two bounds (e.g. 24). */
+    /** 精确复现非 2 的幂上限（如 24）下的 {@code java.util.Random.nextInt(int bound)}。 */
     private static long nextIntState(long state, int bound, int[] outVal, int idx) {
         while (true) {
             state = (state * LCG_MULT + LCG_ADD) & MASK_48;
@@ -77,7 +76,7 @@ public final class GtnhSeedCrackerMath {
         }
     }
 
-    /** Fast check of a full 48-bit structure seed against one 1.7.10 structure observation. */
+    /** 快速校验一个完整 48 位结构种子是否匹配单条 1.7.10 遗迹结构观测记录。 */
     public static boolean matchesStructureFull(long s48, StructureObs obs) {
         long seed = (long) obs.regionX * REGION_X_MULT
                 + (long) obs.regionZ * REGION_Z_MULT
@@ -106,13 +105,13 @@ public final class GtnhSeedCrackerMath {
     }
 
     /**
-     * Lower-20-bit congruence check for {@code bound = 24} (divisible by 8).
-     * Because {@code bits = (state >>> 17)} and {@code (bits % 24) % 8 == (bits & 7) == ((state >>> 17) & 7)},
-     * this check depends ONLY on {@code low20 = s48 & 0xFFFFFL}!
+     * 针对 {@code bound = 24}（可被 8 整除）的低 20 位同余快速校验。
+     * 由于 {@code bits = (state >>> 17)} 且 {@code (bits % 24) % 8 == (bits & 7) == ((state >>> 17) & 7)}，
+     * 该同余条件严格仅取决于低 20 位 {@code low20 = s48 & 0xFFFFFL}！
      */
     public static boolean matchesStructureLow20(long low20, StructureObs obs) {
         if ((obs.type.offsetRange & 7) != 0) {
-            return true; // Only divisible-by-8 bounds lift cleanly to 20 bits
+            return true; // 仅可被 8 整除的随机上限 bound 才能无损下沉为低 20 位同余约束
         }
         long seedLow = (((long) obs.regionX * REGION_X_MULT
                 + (long) obs.regionZ * REGION_Z_MULT
@@ -128,8 +127,8 @@ public final class GtnhSeedCrackerMath {
     }
 
     /**
-     * Checks whether a candidate 48-bit seed {@code s48} can produce an observed GTNH ore vein
-     * within {@code maxAttempts} (usually 1 or 2) with matching vein name and overlapping Y range.
+     * 检查候选 48 位种子 {@code s48} 能否在 {@code maxAttempts} 次尝试内（通常为 1 或 2 次）
+     * 生成与观测矿脉名称一致且高度区间重叠的 GTNH 矿脉。
      */
     public static boolean matchesGtnhVein(long s48, GtnhVeinObs obs, List<VeinDef> dimVeins,
                                           int totalWeight, int oreVeinChance, int maxAttempts) {
@@ -145,7 +144,7 @@ public final class GtnhSeedCrackerMath {
             if (!roll.vein.internalName.equals(obs.veinInternalName)) {
                 continue;
             }
-            // Vein occupies Y in [veinMinY - 1 .. veinMinY + 7]
+            // 矿脉实际占据的高度区间为 [veinMinY - 1 .. veinMinY + 7]
             int rollMinY = roll.veinMinY - 1;
             int rollMaxY = roll.veinMinY + 7;
             if (obs.observedMaxY >= rollMinY && obs.observedMinY <= rollMaxY) {
@@ -155,7 +154,7 @@ public final class GtnhSeedCrackerMath {
         return false;
     }
 
-    /** Stage 1: Finds all lower-20-bit values consistent with every provided 1.7.10 structure. */
+    /** 阶段 1：找出与所有给定 1.7.10 遗迹结构观测均相容的全部低 20 位候选值。 */
     public static int[] findValidLow20(List<StructureObs> structures) {
         if (structures == null || structures.isEmpty()) {
             return new int[0];
@@ -181,11 +180,10 @@ public final class GtnhSeedCrackerMath {
     }
 
     /**
-     * Stage 1 + Stage 2: Full parallel 48-bit structure seed search combining vanilla 1.7.10 structures
-     * and GTNH 2.9.0 ore veins.
+     * 阶段 1 + 阶段 2：综合原版 1.7.10 遗迹结构与 GTNH 2.9.0 矿脉观测的完整并行 48 位结构种子搜索。
      *
-     * @param upperStart inclusive start of the 28-bit upper sweep (0 for full search)
-     * @param upperEndExclusive exclusive end of the 28-bit upper sweep (1 << 28 for full search)
+     * @param upperStart 28 位高位扫描的包含起始值（全量搜索传 0）
+     * @param upperEndExclusive 28 位高位扫描的不包含结束值（全量搜索传 1 << 28）
      */
     public static List<Long> crackStructureSeeds48(List<StructureObs> structures,
                                                    List<GtnhVeinObs> gtnhVeins,
@@ -216,7 +214,7 @@ public final class GtnhSeedCrackerMath {
         }
 
         CopyOnWriteArrayList<Long> found = new CopyOnWriteArrayList<>();
-        final int chunkSize = 1 << 16; // 65,536 steps per parallel slice
+        final int chunkSize = 1 << 16; // 每个并行分片扫描 65,536 步
         int numSlices = (int) ((workPerLow + chunkSize - 1) / chunkSize);
 
         for (int low20 : validLow20) {
@@ -249,7 +247,7 @@ public final class GtnhSeedCrackerMath {
                     if (gtnhVeins != null && !gtnhVeins.isEmpty() && overworldVeins != null && !overworldVeins.isEmpty()) {
                         for (int i = 0, n = gtnhVeins.size(); i < n; i++) {
                             GtnhVeinObs vo = gtnhVeins.get(i);
-                            if (vo.dimId != 0) continue; // Overworld pool filter
+                            if (vo.dimId != 0) continue; // 主世界矿脉池过滤
                             if (!matchesGtnhVein(s48, vo, overworldVeins, overworldTotalWeight, overworldChance, 2)) {
                                 veinOk = false;
                                 break;
@@ -273,8 +271,8 @@ public final class GtnhSeedCrackerMath {
     }
 
     /**
-     * Stage 3: Lifts a 48-bit structure seed to full 64-bit world seed(s) by sweeping all
-     * 65,536 upper-16-bit prefixes against a caller-supplied 64-bit predicate (biomes / underground oil).
+     * 阶段 3：遍历全部 65,536 个高 16 位前缀并调用调用方提供的 64 位断言（生物群系 / 地下油田），
+     * 将 48 位结构种子提升还原为完整的 64 位世界种子。
      */
     public static List<Long> lift48To64(long structureSeed48, LongPredicate verifier64,
                                         AtomicBoolean cancelled, int maxResults) {
@@ -294,8 +292,8 @@ public final class GtnhSeedCrackerMath {
     }
 
     /**
-     * Estimates total constraint entropy bits collected so far.
-     * Each 1.7.10 32-chunk structure gives ~9.17 bits (log2(24*24)); each observed GTNH ore vein gives ~6.5 bits.
+     * 估算当前已采集观测数据的总信息熵比特数。
+     * 每个 1.7.10 的 32 区块遗迹结构约提供 ~9.17 bit（log2(24*24)），每条观测到的 GTNH 矿脉约提供 ~6.5 bit。
      */
     public static double estimateConstraintBits(int structureCount, int gtnhVeinCount) {
         return structureCount * 9.169925 + gtnhVeinCount * 6.5;

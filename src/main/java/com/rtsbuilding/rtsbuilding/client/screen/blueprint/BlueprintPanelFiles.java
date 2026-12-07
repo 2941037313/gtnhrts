@@ -11,19 +11,17 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * File-system helper layer for the client blueprint panel.
+ * 客户端蓝图面板的文件系统辅助层。
  *
- * <p>Blueprint UI code needs names, extensions, and instance-local folders, but
- * the panel itself should not know loader-specific path APIs. This class is the
- * small NeoForge edge: the Forge branch keeps the same helper shape with its own
- * {@code FMLPaths} import.</p>
+ * <p>蓝图 UI 需要处理文件名、扩展名以及实例本地目录，但面板本身不应感知加载器特定的路径 API。
+ * 本类作为加载器路径边界封装，使不同加载器分支只需替换各自的路径导入（如 {@code FMLPaths}）即可保持相同接口。</p>
  */
 final class BlueprintPanelFiles {
     private BlueprintPanelFiles() {
     }
 
     /**
-     * Returns the RTSBuilding-owned blueprint folder inside the current instance.
+     * 返回当前游戏实例下归属 RTSBuilding 的蓝图目录。
      */
     static Path blueprintFolder() {
         Path config = Loader.instance().getConfigDir().toPath().toAbsolutePath().normalize();
@@ -33,8 +31,7 @@ final class BlueprintPanelFiles {
     }
 
     /**
-     * Returns common mod-owned blueprint folders for one-way sync/copy into
-     * RTSBuilding's own blueprint folder.
+     * 返回常见第三方模组的蓝图目录，用于单向同步/复制到 RTSBuilding 自身的蓝图目录中。
      */
     static List<Path> otherModBlueprintFolders() {
         Path gameDir = blueprintFolder().getParent();
@@ -56,14 +53,14 @@ final class BlueprintPanelFiles {
     }
 
     /**
-     * Returns the local rotation-default metadata file stored beside blueprints.
+     * 返回与蓝图同目录存储的本地默认旋转角度元数据文件。
      */
     static Path defaultsPath() {
         return blueprintFolder().resolve(".rtsbuilding-rotation-defaults.properties");
     }
 
     /**
-     * Adds an extension to a selected path when the user omitted one.
+     * 当用户省略扩展名时，为所选路径补全扩展名。
      */
     static Path ensureExtension(Path path, String extension) {
         if (path == null || extension == null || extension.trim().isEmpty()) {
@@ -79,7 +76,7 @@ final class BlueprintPanelFiles {
     }
 
     /**
-     * Removes any supported blueprint extension while preserving the base label.
+     * 移除任意受支持的蓝图文件扩展名，保留基础显示名称。
      */
     static String stripBlueprintExtension(String fileName) {
         String clean = fileName == null || fileName.trim().isEmpty() ? "blueprint" : fileName;
@@ -103,7 +100,7 @@ final class BlueprintPanelFiles {
     }
 
     /**
-     * Reads the supported blueprint extension from a file name, or uses a fallback.
+     * 从文件名中提取受支持的蓝图扩展名；若无匹配则使用回退扩展名。
      */
     static String blueprintExtension(String fileName, String fallback) {
         String lower = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
@@ -126,7 +123,7 @@ final class BlueprintPanelFiles {
     }
 
     /**
-     * Creates a unique vanilla-structure file name inside the blueprint folder.
+     * 在蓝图目录内生成不重名的原版结构文件名。
      */
     static String uniqueNbtFileName(String base) {
         String clean = sanitizeFileBase(base);
@@ -140,8 +137,7 @@ final class BlueprintPanelFiles {
     }
 
     /**
-     * Creates a unique destination path while allowing an existing file to keep
-     * its own name during rename/save-as operations.
+     * 生成不重名的目标路径，同时允许已有文件在重命名/另存为操作中保留原名。
      */
     static Path uniqueBlueprintPath(String base, String extension, Path currentPath) {
         String clean = sanitizeFileBase(base);
@@ -159,7 +155,7 @@ final class BlueprintPanelFiles {
     }
 
     /**
-     * Removes only the vanilla NBT extension used by newly captured blueprints.
+     * 仅移除新捕获蓝图所使用的原版 NBT 扩展名。
      */
     static String stripNbtExtension(String fileName) {
         String name = fileName == null ? "blueprint" : fileName;
@@ -169,11 +165,10 @@ final class BlueprintPanelFiles {
     }
 
     /**
-     * Converts a user-facing blueprint name into a safe file-name base.
+     * 将面向用户的蓝图名称转换为安全的文件名主体。
      *
-     * <p>Chinese characters are intentionally kept because the project has a
-     * large Chinese-speaking audience. Characters that are unsafe or awkward on
-     * Windows/macOS/Linux file systems are replaced with underscores.</p>
+     * <p>由于本项目拥有大量中文玩家群体，此处特意保留中文字符；
+     * 在 Windows/macOS/Linux 文件系统下不安全或不便处理的字符会被替换为下划线。</p>
      */
     static String sanitizeFileBase(String raw) {
         String clean = raw == null ? "blueprint" : raw.trim();
@@ -195,7 +190,7 @@ final class BlueprintPanelFiles {
     }
 
     /**
-     * Returns whether the file has a blueprint format that RTSBuilding can read.
+     * 判断文件是否属于 RTSBuilding 可读取的蓝图格式。
      */
     static boolean isBlueprintFile(Path path) {
         String lower = path.getFileName().toString().toLowerCase(Locale.ROOT);
@@ -204,9 +199,8 @@ final class BlueprintPanelFiles {
     }
 
     /**
-     * Filters files discovered from other mods. JSON is accepted only when it
-     * looks like a Building Gadgets template, so config files are not copied
-     * into the player's RTS blueprint list by accident.
+     * 过滤从其他模组目录扫描到的文件。JSON 文件仅在符合 Building Gadgets 模板特征时才会被接受，
+     * 防止普通配置文件被误复制到玩家的 RTS 蓝图列表中。
      */
     static boolean isSyncBlueprintFile(Path path) {
         if (!isBlueprintFile(path)) {

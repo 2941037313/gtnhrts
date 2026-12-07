@@ -60,7 +60,7 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
         this.ghostPreviews.init(screen, controller, this.confirmedDestroyWorkArea.state(), this);
     }
 
-    // ===== Public state accessors =====
+    // ===== 公共状态访问器 =====
 
     public ShapeFillMode getShapeFillMode() {
         return this.modeState.activeFillMode();
@@ -132,7 +132,7 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
         return this.placementHistory.getUndoSize();
     }
 
-    // ===== Shape session management =====
+    // ===== 形状会话管理 =====
 
     public void clearShapeBuildSession() {
         this.selectionSession.clear();
@@ -275,7 +275,7 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
         this.modeState.applyDestroyState();
     }
 
-    // ===== Shape building flow =====
+    // ===== 形状构建流程 =====
 
     public void placeWithShape(RayTraceResult hit, boolean forcePlace, Vec3d rayOrigin, Vec3d rayDir, double mouseY,
             boolean fluidPlacement, InteractionTypes.PlacementReplayKind replayKind, String replayItemId, int replayToolSlot) {
@@ -458,7 +458,7 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
                 this::clearShapeBuildSession);
     }
 
-    // ===== Ghost preview =====
+    // ===== 幽灵预览 =====
 
     public ShapeDataRecords.GhostPreview getShapeGhostPreview() {
         return this.ghostPreviews.snapshot();
@@ -517,7 +517,7 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
     }
 
 
-    // ===== Undo =====
+    // ===== 撤销操作 =====
 
     public boolean undoLastPlacementBatch() {
         return this.placementHistory.undo();
@@ -532,7 +532,7 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
     public void recordPendingBreakForUndo(List<BlockPos> positions, EnumFacing face, int toolSlot) {
     }
 
-    // ===== Dimension / Nudge adjustments =====
+    // ===== 尺寸 / 微调偏移调整 =====
 
     public boolean adjustShapeDimensionNudge(int delta, boolean adjustSecondaryAxis, boolean adjustHeight) {
         return this.selectionSession.adjustDimension(delta, adjustSecondaryAxis, adjustHeight);
@@ -555,7 +555,7 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
     }
 
 
-    // ===== Label / status helpers =====
+    // ===== 标签 / 状态辅助方法 =====
 
     public String fillModeLabel(ShapeFillMode mode) {
         return ShapeSelectionTextPresenter.fillModeLabel(mode, this.screen::text);
@@ -628,7 +628,7 @@ public final class ScreenShapeController implements ShapeGhostPreviewProvider.Ru
         return ShapeSelectionTextPresenter.shapeLabel(shape, this.screen::text);
     }
 
-    // ===== Internal helpers =====
+    // ===== 内部辅助方法 =====
 
     private BlockState resolvePendingGhostBlockState(BlockPos targetPos) {
         return this.worldOperations.pendingGhostState(targetPos);

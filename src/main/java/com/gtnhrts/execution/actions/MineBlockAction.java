@@ -15,21 +15,20 @@ import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.network.play.client.C03PacketPlayer;
 
 /**
- * 100% legit Survival surgical block &amp; GT machine harvesting step.
+ * 100% 合法生存模式的精准方块与 GT 机器拆卸挖掘步骤。
  *
- * <p>Upgraded with:
+ * <p>核心安全增强特性：
  * <ol>
- *   <li><b>GTNH Tool &amp; Harvest-Level Matching ({@link GtnhToolMatcher})</b>: queries GTNH's built-in
- *       {@code WailaHarvestability}, Forge harvest levels, GT5u Wrench / Wire Cutter / Crowbar, IC2 Wrench,
- *       and Tinkers'/IguanaTweaks rules; rejects 3x3 AoE tools when {@code avoidAoEToolsForDemolition} is enabled!</li>
- *   <li><b>Ultra-Fast / Instant-Break Protection</b>: NEVER blindly latches raw {@code CLICK_LEFT} across ticks
- *       (which would break through into adjacent/behind blocks via {@code mc.objectMouseOver} when using a Vajra,
- *       HV/IV Electric Drill, or Haste-maxed Cobalt Pickaxe!). Instead, drives {@code playerController.clickBlock}
- *       / {@code onPlayerDamageBlock} strictly locked to {@code (pos.x, pos.y, pos.z)}, uses single-tap packets
- *       when {@code relHardness >= 0.35F}, immediately calls {@code resetBlockRemoving()} on break, and enforces
- *       a post-break cooldown!</li>
- *   <li><b>2-Deep Pit Rim Sneak-Nudge</b>: safely sneaks toward the rim edge when Baritone's {@code GoalBlock}
- *       tolerance leaves the player 0.2 blocks back from a 2-deep hole lip.</li>
+ *   <li><b>GTNH 工具与挖掘等级匹配（{@link GtnhToolMatcher}）</b>：综合查询 GTNH 内置的
+ *       {@code WailaHarvestability}、Forge 挖掘等级、GT5u 扳手 / 剪线钳 / 撬棍、IC2 扳手，
+ *       以及匠魂 / IguanaTweaks 工具规则；开启 {@code avoidAoEToolsForDemolition} 时严格拒绝 3x3 AoE 工具！</li>
+ *   <li><b>超高速 / 秒破防误拆保护</b>：绝不跨 tick 盲目死按原始 {@code CLICK_LEFT}
+ *       （否则使用金刚杵 Vajra、HV/IV 电钻或满急迫钴镐时，一旦目标破损就会顺着 {@code mc.objectMouseOver}
+ *       瞬间打穿误拆相邻或后方方块！）。改为直接驱动严格锁定坐标 {@code (pos.x, pos.y, pos.z)} 的
+ *       {@code playerController.clickBlock} / {@code onPlayerDamageBlock}，在 {@code relHardness >= 0.35F}
+ *       时改用单点脉冲发包，方块破损瞬间立即调用 {@code resetBlockRemoving()} 并强制执行破损后冷却！</li>
+ *   <li><b>2 格深坑边缘潜行微调</b>：当 Baritone 的 {@code GoalBlock} 容差使玩家停在距 2 格深坑沿
+ *       差 0.2 格处够不着坑底时，安全按住潜行键探身至坑边。</li>
  * </ol>
  * </p>
  */
@@ -87,7 +86,7 @@ public final class MineBlockAction implements IExecutionStep {
         return lastToolMatch;
     }
 
-    /** Pure-Java headless-testable policy for zero-pathfind tick-1 in-place mining. */
+    /** 可无头测试的纯 Java 策略：判定第 1 tick 是否满足零寻路原地直接开挖条件。 */
     public static final class InPlacePolicy {
         private InPlacePolicy() {}
 
@@ -128,8 +127,8 @@ public final class MineBlockAction implements IExecutionStep {
                     }
                     Status prep = prepareToolAndStartMining(mc);
                     if (prep == Status.RUNNING && phase == Phase.MINING) {
-                        // Already within valid mining reach + unobstructed LOS + tool equipped in hotbar:
-                        // start breaking IMMEDIATELY on tick 1 without calling BaritoneEngine.setGoalAndPath!
+                        // 当前已处于合法挖掘距离内 + 视线无遮挡 + 对应工具已装备在快捷栏：
+                        // 在第 1 tick 直接开始挖掘，无需调用 BaritoneEngine.setGoalAndPath！
                         return executeMiningTick(mc, blk, hit);
                     }
                     return prep;
@@ -274,7 +273,7 @@ public final class MineBlockAction implements IExecutionStep {
     }
 
     private Status executeMiningTick(Minecraft mc, Block blk, InputOverrideHandler.AimHit precomputedAim) {
-        // Bug #10: Detect mid-mine tool breakage / near-breaking immediately instead of punching bare-handed for 400 ticks!
+        // Bug #10：挖掘中途一旦检测到工具损坏或濒临碎裂立即中断重配，绝不傻傻空手硬撸 400 tick！
         if (lastToolMatch != null && lastToolMatch.slot >= 0) {
             net.minecraft.item.ItemStack curHeld = mc.thePlayer.inventory.getCurrentItem();
             if (curHeld == null || com.gtnhrts.baritone.world.ToolSet1710.isBrokenOrNearBreaking(curHeld)) {
@@ -306,10 +305,10 @@ public final class MineBlockAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // Live over-speed / instant-break check:
-        // 1) True 1-tick instant break (liveRel >= 1.0F, e.g. Vajra, Eff-V + Haste II on soft blocks):
-        //    NEVER press CLICK_LEFT! Send ONE coordinate-locked clickBlock(pos) and enter WAIT_INSTANT_SETTLE
-        //    so zero packets can ever bleed into adjacent or behind blocks!
+        // 实时超速 / 秒破风险分级处理：
+        // 1) 真正的 1-tick 瞬间秒破（liveRel >= 1.0F，例如金刚杵、效率 V + 急迫 II 挖软方块）：
+        //    严禁按下 CLICK_LEFT！仅发送唯一一个锁定目标坐标的 clickBlock(pos) 并转入 WAIT_INSTANT_SETTLE，
+        //    确保绝无任何多余数据包泄露误伤到相邻或后方方块！
         EntityPlayerSP player = mc.thePlayer;
         float liveRel = blk.getPlayerRelativeBlockHardness(player, mc.theWorld, pos.x, pos.y, pos.z);
         if (liveRel >= 1.0F) {
@@ -327,13 +326,13 @@ public final class MineBlockAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // 2) Multi-tick breaking (0 < liveRel < 1.0F, e.g. GT Wrench, Drills, Pickaxes, Wood):
-        //    - When 3D Builder / Commander GUI is open, RTS external camera is active, or window is unfocused,
-        //      MC 1.7.10 skips func_147115_a() and entityRenderer.getMouseOver() raycasts from the sky camera!
-        //      Drive legit Survival playerController.clickBlock / onPlayerDamageBlock directly with strict
-        //      coordinate lock on (pos.x, pos.y, pos.z) and synced C05PacketPlayerLook.
-        //    - Otherwise in normal first-person focus, lock rotation, verify mc.objectMouseOver == pos, and
-        //      hold CLICK_LEFT (released immediately on Phase.START when isAir==true -> 0 collateral damage).
+        // 2) 多 tick 持续挖掘（0 < liveRel < 1.0F，例如 GT 扳手、电钻、普通镐、木头）：
+        //    - 当打开了 3D 建造/指挥官 GUI、启用了 RTS 外部视角相机或游戏窗口未获焦点时，
+        //      MC 1.7.10 会跳过 func_147115_a()，且 entityRenderer.getMouseOver() 会从高空相机发出错误射线！
+        //      此时直接驱动合法生存模式的 playerController.clickBlock / onPlayerDamageBlock，
+        //      严格锁定目标坐标 (pos.x, pos.y, pos.z) 并同步发送 C05PacketPlayerLook。
+        //    - 否则在常规第一人称聚焦状态下，锁定视角朝向、核验 mc.objectMouseOver == pos，
+        //      并按住 CLICK_LEFT（一旦在 Phase.START 检测到 isAir==true 立即松开 -> 零附带误伤）。
         InputOverrideHandler in = BaritoneEngine.get().input();
         in.setLookTarget(aim.rotation, false);
         player.rotationYaw = aim.rotation.yaw;
@@ -411,14 +410,14 @@ public final class MineBlockAction implements IExecutionStep {
                 failureReason = match.diagnostic;
                 return Status.FAILED;
             }
-            // Soft fallback (e.g. dirt/wood/crop-stick when player has no shovel/axe): switch away from any AoE tool!
+            // 软方块无对口工具回退（如无铲/斧挖泥土、木头、作物架）：主动切走任何 AoE 范围工具！
             selectNonAoEHandSlot(mc);
             startedDamagePacket = false;
             phase = Phase.MINING;
             return Status.RUNNING;
         }
         if (match.slot == GtnhToolMatcher.SLOT_NONE) {
-            // Bare-hand safe block: ensure we don't accidentally hold an AoE tool!
+            // 徒手即可安全挖掘的方块：确保手中没有误握任何 AoE 范围工具！
             selectNonAoEHandSlot(mc);
             startedDamagePacket = false;
             phase = Phase.MINING;

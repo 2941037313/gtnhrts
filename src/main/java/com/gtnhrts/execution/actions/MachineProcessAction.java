@@ -28,11 +28,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Executes a singleblock machine stage (GT5u Singleblock or Vanilla Furnace) in one of three modes:
+ * 按以下三种模式之一执行单方块机器工序（GT5u 单方块机器或原版熔炉）：
  * <ul>
- *   <li>{@link Mode#LOAD_ONLY}: Walk -> open -> configure Ghost Circuit -> load catalysts/items/fluids/fuel -> close immediately so the player can service other machines in parallel!</li>
- *   <li>{@link Mode#COLLECT_OR_TOPUP}: Walk back -> open -> collect finished outputs -> top up remaining inputs if needed -> retrieve catalysts &amp; clean tanks once complete -> close!</li>
- *   <li>{@link Mode#FULL}: Inline single-visit mode for very fast recipes (&lt;= 40 ticks).</li>
+ *   <li>{@link Mode#LOAD_ONLY}：走过去 -> 打开界面 -> 配置虚拟编程电路 -> 装入模具/催化剂/物品/流体/燃料 -> 立即关窗离开，以便玩家并行操作其他机器！</li>
+ *   <li>{@link Mode#COLLECT_OR_TOPUP}：折返走回 -> 打开界面 -> 收取已加工产物 -> 必要时补投剩余输入 -> 工序彻底完成后收回模具并清理残留流体槽 -> 关窗！</li>
+ *   <li>{@link Mode#FULL}：面向极快配方（&lt;= 40 tick）的单次原地等待直通模式。</li>
  * </ul>
  */
 public final class MachineProcessAction implements IExecutionStep {
@@ -43,9 +43,9 @@ public final class MachineProcessAction implements IExecutionStep {
     }
 
     /**
-     * Pure-Java headless-safe vanilla furnace fuel math (zero Minecraft imports).
-     * Handles GTNH nerfed plank/wood burn times (e.g. 75 ticks instead of clamping >= 100)
-     * and accounts for live burn ticks remaining + already-loaded fuel slot count.
+     * 可无头测试的纯 Java 原版熔炉燃料热值计算器（零 Minecraft 导入）。
+     * 精确适配 GTNH 削弱后的木板/木制品燃烧时间（例如木板仅烧 75 tick，绝不强行按 >= 100 截断），
+     * 并综合扣除炉内当前剩余燃烧 tick 数与燃料槽中已有燃料量。
      */
     public static final class FurnaceFuelLogic {
         private FurnaceFuelLogic() {}
@@ -77,9 +77,9 @@ public final class MachineProcessAction implements IExecutionStep {
     }
 
     /**
-     * Pure-Java headless-safe solid input top-up helper (zero Minecraft imports).
-     * Allows topping up matching partial stacks ({@code stackSize < maxStackSize}, e.g. 72 Ingots in a
-     * Compressor or Alloy Smelter leaving a 1-Ingot partial stack) even when zero machine input slots are empty!
+     * 可无头测试的纯 Java 固体输入补料计算辅助类（零 Minecraft 导入）。
+     * 即便机器已无空闲输入槽，也允许向未满的同种物品组（{@code stackSize < maxStackSize}）补齐堆叠
+     * （例如向压缩机或合金炉装填 72 个金属锭时，可在剩余 1 个锭的半满槽上继续补满）！
      */
     public static final class InputTopUpLogic {
         private InputTopUpLogic() {}
@@ -129,6 +129,9 @@ public final class MachineProcessAction implements IExecutionStep {
     private final GuiClickDriver clicker = new GuiClickDriver();
 
     private Phase phase = Phase.WALK_AND_OPEN;
+    private Container machineWindow;
+    private Phase resumePhase;
+    private int reopenAttempts;
     private int initialTargetCount = -1;
     private int visitCollected;
     private boolean loadedAnythingThisVisit;
@@ -146,7 +149,7 @@ public final class MachineProcessAction implements IExecutionStep {
     private int cleanupDrainAttempts;
     private int missingInputSyncTicks;
 
-    // Pending fluid-slot click transaction with exact verified delta accounting (both pour & drain)
+    // 带精确增量核验的挂起流体槽点击事务（同时覆盖倾倒输入与抽取输出）
     private FluidSlotSyncHandler pendingFluidTank;
     private boolean pendingFluidBatch;
     private int pendingFluidBurstClicks = 1;
@@ -214,6 +217,25 @@ public final class MachineProcessAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        if (phase != Phase.WALK_AND_OPEN && phase != Phase.CLOSING) {
+            Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
+            if (open != machineWindow || open == null) {
+                // 正在搬槽或倒液时交给上层重新规划，避免重放已经部分执行的操作。
+                if (open != null || reopenAttempts >= 2 || clicker.hasQueuedOps()
+                        || pendingFluidTank != null || pendingDrainTank != null || pendingFluidInputEntry != null
+                        || mc.thePlayer.inventory.getItemStack() != null) {
+                    failureReason = station.displayName + " GUI closed during " + phase;
+                    return Status.FAILED;
+                }
+                reopenAttempts++;
+                resumePhase = phase;
+                walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
+                phase = Phase.WALK_AND_OPEN;
+                GtnhRtsMod.LOG.info("[MachineProcess] Reopening {} to resume {} ({}/2)",
+                        station.displayName, resumePhase, reopenAttempts);
+                return Status.RUNNING;
+            }
+        }
         switch (phase) {
             case WALK_AND_OPEN: {
                 Status st = walkAction.tick(mc);
@@ -222,6 +244,12 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (st == Status.DONE) {
+                    machineWindow = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
+                    if (resumePhase != null) {
+                        phase = resumePhase;
+                        resumePhase = null;
+                        return Status.RUNNING;
+                    }
                     initialTargetCount = countTargetInPlayerInv(mc);
                     visitCollected = 0;
                     phase = (mode == Mode.COLLECT_OR_TOPUP) ? Phase.WAIT_AND_COLLECT : Phase.CONFIGURE_CIRCUIT;
@@ -263,8 +291,8 @@ public final class MachineProcessAction implements IExecutionStep {
                                 return Status.RUNNING;
                             }
                         }
-                        // If a server dimension-unload invalidated the open MUI2 container,
-                        // close and re-open the machine cleanly to get a fresh live ModularContainer!
+                        // 若服务端维度卸载导致当前打开的 MUI2 容器失效，
+                        // 干净地关闭并重新打开机器界面，以获取全新的有效 ModularContainer！
                         if (circuitReopenRetries < 2) {
                             circuitReopenRetries++;
                             circuitAttempts = 0;
@@ -319,7 +347,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // 0. Clear any residual solid outputs AND conflicting leftover input items before loading our first input!
+                // 0. 在装填首个新输入原料前，先清空机器内残留的固体产物以及冲突的旧配方输入物品！
                 if (mode != Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
                     for (Slot outSlot : slots.machineOutputSlots) {
                         if (outSlot.getHasStack() && com.gtnhrts.execution.MachineCleanupHelper.canPlayerReceive(slots, outSlot.getStack())) {
@@ -337,7 +365,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
 
-                // 1. Clear any conflicting residual fluid in the input tank before loading (even when new recipe takes no fluid!)
+                // 1. 装料前先排空输入流体槽中任何冲突的残留流体（即便新配方完全不需要流体输入也要清理！）
                 ItemKey firstWantFluid = firstRemainingFluid();
                 if (mode != Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit && drainZeroAttempts < 3) {
                     String wantInName = firstWantFluid != null ? firstWantFluid.getFluidName() : null;
@@ -366,8 +394,8 @@ public final class MachineProcessAction implements IExecutionStep {
                         }
                     }
                 }
-                // 1b. Clear any conflicting residual fluid in the output tank ONLY before starting a NEW fluid-producing stage
-                //     (accurately detecting byproduct tank fluids like Hydrogen in Water + Empty Cell -> Oxygen Cell + Hydrogen!)
+                // 1b. 仅在启动新的产流体工序前清理输出流体槽中冲突的残留流体
+                //     （能够准确识别如 水 + 空单元 -> 氧气单元 + 氢气 这类副产物进入输出流体槽的配方！）
                 if (mode != Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit && drainZeroAttempts < 3) {
                     String wantTankFluid = getActualOutputTankFluid(stage.recipe);
                     int expectedTankFluidMb = getExpectedOutputTankFluidMb(stage.recipe, stage.batches);
@@ -401,7 +429,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
 
-                // 2. Insert any required non-consumed mold/catalyst/lens/data-stick not already inside machine inputs or specialSlot
+                // 2. 放入尚未存在于机器输入槽或专用槽（specialSlot）中的非消耗模具 / 催化剂 / 透镜 / 数据棒
                 for (ItemKey cat : new ArrayList<>(run.catalystsToLoad)) {
                     if (findLoadedCatalystSlot(slots, cat) != null) {
                         run.catalystsToLoad.remove(cat);
@@ -419,7 +447,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
 
-                // 3. Insert exact consumed item inputs
+                // 3. 精确放入需要消耗的固体输入物品
                 for (Map.Entry<ItemKey, Integer> entry : run.remainingItemsToLoad.entrySet()) {
                     int need = entry.getValue();
                     if (need <= 0) continue;
@@ -431,7 +459,7 @@ public final class MachineProcessAction implements IExecutionStep {
                             return Status.RUNNING;
                         }
                         if (mode == Mode.COLLECT_OR_TOPUP || (mode == Mode.LOAD_ONLY && loadedAnythingThisVisit)) {
-                            // Top-up item will be fetched/loaded on next visit while machine runs
+                            // 装不下的剩余补料物品将在机器运行期间于下次折返访问时提取并补投
                             missingInputSyncTicks = 0;
                             break;
                         }
@@ -442,7 +470,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     missingInputSyncTicks = 0;
                     Slot dst = findFreeMachineInputSlot(slots, key, countOtherUnloadedItemTypes(slots, key));
                     if (dst == null) {
-                        continue; // Input slot full for this item; still try loading other distinct inputs!
+                        continue; // 当前物品对应的输入槽已满；继续尝试装填配方所需的其他不同输入原料！
                     }
                     int dstSpace = dst.getHasStack()
                             ? (dst.getStack().getMaxStackSize() - dst.getStack().stackSize)
@@ -456,7 +484,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // 4. Insert consumed fluid inputs via MUI2 FluidSlotSyncHandler with verified delta
+                // 4. 通过 MUI2 的 FluidSlotSyncHandler 倒入消耗性流体输入，并严格核验流体槽增量
                 if (!fluidTankFullThisPass) {
                     for (Map.Entry<ItemKey, Integer> entry : run.remainingFluidsToLoad.entrySet()) {
                         int needMb = entry.getValue();
@@ -468,7 +496,7 @@ public final class MachineProcessAction implements IExecutionStep {
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
                         }
-                        // Only credit pre-existing tank fluid ONCE before we start pouring our own cells!
+                        // 在开始倾倒我们自己的流体单元之前，仅对槽内原本已有的同种流体抵扣一次需求量！
                         String fnLower = fluidKey.getFluidName().toLowerCase();
                         if (!run.loadedOnce && creditedInitialTankFluids.add(fnLower)) {
                             int alreadyInTank = FluidGuiHelper.getFluidAmountInTank(tank, fluidKey.getFluidName());
@@ -508,8 +536,8 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
                 fluidTankFullThisPass = false;
 
-                // 5. For Vanilla Furnace: load enough burn ticks using ACTUAL GTNH burn times (zero >=100 clamp!)
-                //    and stack across multiple fuel slots if deficit remains.
+                // 5. 原版熔炉补燃：严格采用 GTNH 真实燃烧时间计算所需燃烧 tick（绝不按 >=100 虚增截断！），
+                //    若单个燃料槽仍不足以覆盖缺口则支持跨燃料槽叠加装填。
                 if (station.type == StationType.VANILLA_FURNACE && slots.fuelSlot != null) {
                     int remainingItems = Math.max(1, stage.expectedOutputCount - run.collectedOutput);
                     int activeBurnTicks = (te instanceof TileEntityFurnace) ? ((TileEntityFurnace) te).furnaceBurnTime : 0;
@@ -540,7 +568,7 @@ public final class MachineProcessAction implements IExecutionStep {
 
                 run.loadedOnce = true;
 
-                // PARALLEL LOAD-AND-LEAVE: close GUI immediately and let machine run asynchronously!
+                // 并行装填即走模式（LOAD-AND-LEAVE）：立即关闭 GUI，让机器在后台异步运转！
                 if (mode == Mode.LOAD_ONLY) {
                     GtnhRtsMod.LOG.info("[MachineProcess] Loaded {} -> leaving to run asynchronously ({})",
                             station.displayName, stage);
@@ -576,9 +604,9 @@ public final class MachineProcessAction implements IExecutionStep {
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
 
-                // 0b. Precision mold-pull guard for fluid-only catalyst machines (e.g. Fluid Solidifier):
-                //     The exact tick (collected + outputs sitting in machine) >= expectedOutputCount, pull the Mold FIRST
-                //     so the machine cannot start an extra unwanted batch on excess fluid in the input tank!
+                // 0b. 纯流体催化机器（如流体固化机 Fluid Solidifier）的精准拔模具守卫：
+                //     在（已收取数量 + 机器输出槽现存产物）>= expectedOutputCount 的当个 tick，第一时间先拔出模具，
+                //     防止机器利用输入槽里多余的残留流体擅自多跑一轮不需要的批次！
                 if (mode == Mode.FULL && !run.catalystsLoaded.isEmpty() && !stage.recipe.primaryOutput.isFluid()) {
                     int outInMachine = 0;
                     for (Slot os : slots.machineOutputSlots) {
@@ -604,7 +632,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
 
-                // 1. Collect finished item outputs (if player inventory is completely full, close cleanly to offload!)
+                // 1. 收取已完工的固体产物（若玩家背包已彻底塞满，则干净地关窗先去卸货腾空间！）
                 for (Slot outSlot : slots.machineOutputSlots) {
                     if (outSlot.getHasStack()) {
                         ItemStack outSt = outSlot.getStack();
@@ -630,7 +658,7 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
                 outputShiftAttempts = 0;
 
-                // 2. Update cumulative collected count BEFORE draining fluids so we never over-drain once stage is complete
+                // 2. 在抽取流体产物前先更新累计已收取数量，防止工序已达标后继续多抽流体
                 int preInv = countTargetInPlayerInv(mc);
                 int preDelta = Math.max(0, preInv - initialTargetCount);
                 if (preDelta > visitCollected) {
@@ -647,7 +675,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // 2b. Collect finished fluid outputs ONLY from dedicated output-only fluid tanks (never over-draining excess!)
+                // 2b. 仅从专用的纯输出流体槽抽取已完工的流体产物（严禁超额多抽多余流体！）
                 if (stage.recipe.producesFluid() && station.type == StationType.RAILCRAFT_COKE_OVEN) {
                     if (slots.fluidContainerOutSlot != null && slots.fluidContainerOutSlot.getHasStack()) {
                         clicker.enqueueShiftClick(open, slots.fluidContainerOutSlot.slotNumber);
@@ -689,7 +717,7 @@ public final class MachineProcessAction implements IExecutionStep {
                                 int remNeedMb = stage.recipe.primaryOutput.isFluid()
                                         ? Math.max(0, stage.expectedOutputCount - run.collectedOutput)
                                         : curOut.amount;
-                                // Only batch-drain full cursor stack if draining won't overshoot our needed fluid (fixes Fluid Heater 63kL Steam!)
+                                // 仅当整叠批量抽取不会超出剩余流体需求时才一次灌满光标上的整叠空单元（修复流体加热器一次抽空 63kL 蒸汽的问题！）
                                 boolean batchAll = (drainZeroAttempts == 0)
                                         && emptyStackSize > 1
                                         && Math.min(curOut.amount, (long) emptyStackSize * cellCap) <= (long) remNeedMb + cellCap;
@@ -705,20 +733,20 @@ public final class MachineProcessAction implements IExecutionStep {
                                 idleGraceTicks = 0;
                                 return Status.RUNNING;
                             } else {
-                                // Machine already produced fluid in output tank, just waiting for empty Universal Fluid Cells!
+                                // 机器输出流体槽内已产出目标流体，当前仅在等待空通用流体单元（UFC）到位！
                                 sawOutputFluidWaitingForCells = true;
                             }
                         }
                     }
                 }
 
-                // Wait briefly after last extraction so player inventory counts sync
+                // 最后一次提取动作后短暂等待，确保玩家背包物品数量完成同步
                 if (collectSettleTicks > 0) {
                     collectSettleTicks--;
                     return Status.RUNNING;
                 }
 
-                // 3. Update exact cumulative collected count
+                // 3. 更新精确的累计已收取总数量
                 int currentInv = countTargetInPlayerInv(mc);
                 int visitDelta = Math.max(0, currentInv - initialTargetCount);
                 if (visitDelta > visitCollected) {
@@ -735,7 +763,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // 4. Top up remaining inputs if space freed up (including partial stack space < maxStackSize!)
+                // 4. 若机器腾出了输入空间（包括 < maxStackSize 的半满同种堆叠槽位！），顺手补投剩余输入原料
                 if (run.hasRemainingInputsToLoad() && !triedTopUpThisVisit
                         && (canInsertAnyRemainingSolid(slots) || hasRemainingFluids())) {
                     triedTopUpThisVisit = true;
@@ -751,7 +779,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     ticksSinceProgress = 0;
                 } else {
                     ticksSinceProgress++;
-                    // Bug #5: Mid-smelt furnace refuel if input slot 0 still holds unsmelted items but fuel burned out!
+                    // Bug #5：若熔炉 0 号输入槽仍有未烧完的物品但燃料已烧光，中途自动补添燃料！
                     if (station.type == StationType.VANILLA_FURNACE && te instanceof TileEntityFurnace
                             && slots.fuelSlot != null) {
                         TileEntityFurnace fur = (TileEntityFurnace) te;
@@ -766,8 +794,8 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
 
-                // Self-heal Ghost Circuit if a machine was opened idle with mismatched or stale circuit
-                // (normalizes raw 0 -> -1 so 0 never misfires AND stale #24 is cleared when requiredCircuit == -1!)
+                // 若打开空闲机器时发现虚拟编程电路不匹配或残留旧电路，自动自愈重设电路号
+                // （将原始 0 归一化为 -1 以防误触 0 号电路，并在 requiredCircuit == -1 时清除残留的 #24 电路！）
                 int reqCirc = GtCircuitHelper.normalizeRequiredCircuit(stage.recipe.requiredCircuit);
                 if (!active && station.type == StationType.GT_SINGLEBLOCK
                         && GtCircuitHelper.hasGhostCircuit(open, slots.circuitSlot)) {
@@ -787,7 +815,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
 
-                // Async COLLECT_OR_TOPUP exit logic: don't block the player while the machine is still busy or when other work is ready!
+                // 异步 COLLECT_OR_TOPUP 退出策略：机器仍在忙碌加工或其他站点有活可干时，绝不把玩家拴在原地干等！
                 if (mode == Mode.COLLECT_OR_TOPUP) {
                     boolean slowMachine = station.isBronzeSteam()
                             || station.type == StationType.RAILCRAFT_COKE_OVEN
@@ -807,13 +835,13 @@ public final class MachineProcessAction implements IExecutionStep {
                         }
                         return Status.RUNNING;
                     }
-                    // If we already collected a full stack or topped up inputs and other machines need us -> leave immediately!
+                    // 若本次已收满一整组产物或已完成补料，且基地内有其他机器急需处理 -> 立即关窗离开！
                     if (allowLeaveEarly && (visitCollected > 0 || loadedAnythingThisVisit)) {
                         run.emptyCollectVisits = 0;
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
-                    // Machine is not active right now: give 20 ticks grace in case it's between batches
+                    // 机器当前未处于激活状态：留出 20 tick 宽限期，以防恰好卡在两批次切换间隙
                     idleGraceTicks++;
                     if (idleGraceTicks < 20) {
                         return Status.RUNNING;
@@ -828,8 +856,8 @@ public final class MachineProcessAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     run.emptyCollectVisits++;
-                    // Bug #107: If a chanced-output recipe (<100%) has finished all loaded batches (input slots empty)
-                    // and still fell short due to RNG, signal clean chancedShortfall instead of failing with 'stalled'!
+                    // Bug #107：若概率产出配方（<100%）已跑完全部装填批次（输入槽已空），
+                    // 但因随机数（RNG）仍未凑齐目标数量，干净地上报 chancedShortfall 而不是当作卡机故障报错！
                     if (stage.recipe.outputChance < 10000
                             && run.sawActive
                             && !run.hasRemainingInputsToLoad()
@@ -852,7 +880,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                // Legacy Mode.FULL wait loop
+                // 传统 Mode.FULL 原地等待循环
                 if (run.hasRemainingInputsToLoad() && (canInsertAnyRemainingSolid(slots)
                         || (hasRemainingFluids() && totalWaitTicks % 20 == 0))) {
                     triedTopUpThisVisit = true;
@@ -907,8 +935,8 @@ public final class MachineProcessAction implements IExecutionStep {
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
 
-                // Retrieve inserted non-consumed molds/lenses/catalysts (from machineInputSlots OR specialSlot),
-                // strictly verifying MachineCleanupHelper.canPlayerReceive BEFORE removing from run.catalystsLoaded!
+                // 工序结束收回此前放入的非消耗模具 / 透镜 / 催化剂（来自 machineInputSlots 或 specialSlot），
+                // 且必须在移出 run.catalystsLoaded 之前严格通过 MachineCleanupHelper.canPlayerReceive 校验背包可接收！
                 if (!run.catalystsLoaded.isEmpty()) {
                     for (int i = 0; i < run.catalystsLoaded.size(); i++) {
                         ItemKey cat = run.catalystsLoaded.get(i);
@@ -927,8 +955,8 @@ public final class MachineProcessAction implements IExecutionStep {
                             run.catalystsLoaded, station.displayName);
                 }
 
-                // Reclaim residual INPUT fluid, guaranteed extra OUTPUT fluids (Bug #119: e.g. 6000L Hydrogen from
-                // Water -> Oxygen Cell + Hydrogen electrolysis!), and small <=4000L residual output fluids:
+                // 回收输入槽残留流体、必得副产物流体（Bug #119：如 水 -> 氧气单元 + 氢气 电解产出的 6000L 氢气！），
+                // 以及 <=4000L 的小额残留输出流体：
                 if (cleanupDrainAttempts < 8 && drainZeroAttempts < 3) {
                     int invEmptyCells = FluidGuiHelper.countEmptyFluidContainersInInventory(mc);
                     FluidSlotSyncHandler leftover = FluidGuiHelper.findAnyNonEmptyInputTank(open);
@@ -958,7 +986,7 @@ public final class MachineProcessAction implements IExecutionStep {
                                 || "oil_heavy".equalsIgnoreCase(fName));
                         if (invEmptyCells >= 12 || (invEmptyCells >= 1 && !isRawAbundant)) {
                             Slot emptyCell = findSafeEmptyContainer(slots, lf);
-                            // Bug #117: Never split a multi-cell stack when player inventory has 0 free slots!
+                            // Bug #117：当玩家背包空闲槽位为 0 时，绝不拆分多个叠放的流体单元栈！
                             boolean hasFreeInv = false;
                             for (Slot ps : slots.playerSlots) {
                                 if (!ps.getHasStack()) { hasFreeInv = true; break; }
@@ -998,7 +1026,7 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
                 if (mode == Mode.COLLECT_OR_TOPUP && !run.isComplete()
                         && (visitCollected > 0 || loadedAnythingThisVisit)) {
-                    // Reset sawActive after partial collect / top-up so ActiveMachineRun doesn't rubberband-reopen 5 ticks later
+                    // 部分收取或补料后重置 sawActive，防止 ActiveMachineRun 在 5 tick 后误判完工而反复重开窗口
                     run.sawActive = false;
                 }
                 if (mode == Mode.COLLECT_OR_TOPUP && visitCollected > 0 && !run.isComplete()) {
@@ -1091,7 +1119,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     pendingFluidBurstClicks = 0;
                     fluidStepDelay = 3;
                 } else {
-                    // Tick-paced: send at most 1 SYNC_CLICK per tick so server syncs cursor & tank cleanly
+                    // 按 tick 节拍限流：每 tick 最多发送 1 个 SYNC_CLICK，确保服务端干净地同步鼠标光标与流体槽状态
                     FluidGuiHelper.clickFluidSlot(pendingFluidTank, false);
                     pendingFluidBurstClicks--;
                     if (pendingFluidBurstClicks <= 0 || cursor.stackSize <= 1) {
@@ -1415,8 +1443,8 @@ public final class MachineProcessAction implements IExecutionStep {
             }
         }
         if (firstEmpty == null) return null;
-        // Never steal the last empty input slot(s) for a 2nd stack of an item already in the machine
-        // when other distinct recipe inputs still need an empty slot!
+        // 当配方中还有其他不同种类的输入原料尚未分到空槽时，
+        // 绝不允许机器内已有的同种物品抢占最后仅剩的空输入槽去放第 2 组！
         if (!InputTopUpLogic.canUseEmptyInputSlot(emptyCount, alreadyPresent, reserveEmptyForOtherTypes)) {
             return null;
         }
@@ -1431,7 +1459,7 @@ public final class MachineProcessAction implements IExecutionStep {
         if (existingFuel != null && existingFuel.stackSize >= existingFuel.getMaxStackSize()) {
             return null;
         }
-        // Priority 1: Dedicated fuels (Coal, Charcoal, Coal Coke, Blaze Rod, Lava Bucket)
+        // 优先级 1：专用高效燃料（煤炭、木炭、焦煤、烈焰棒、岩浆桶）
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || !TileEntityFurnace.isItemFuel(st)) continue;
@@ -1440,7 +1468,7 @@ public final class MachineProcessAction implements IExecutionStep {
                 return s;
             }
         }
-        // Priority 2: Plain bulk logs/planks ONLY (never burn ladders, tools, stairs, saplings, doors, shields, chests!)
+        // 优先级 2：仅限普通大宗原木/木板（严禁烧掉梯子、工具、木楼梯、树苗、木门、盾牌、箱子！）
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || !TileEntityFurnace.isItemFuel(st)) continue;
@@ -1525,9 +1553,9 @@ public final class MachineProcessAction implements IExecutionStep {
     }
 
     /**
-     * Returns the actual fluid name that enters a singleblock machine's fluid output tank for {@code recipe}.
-     * Distinguishes cell-output recipes (e.g. Water + Empty Cell -> Oxygen Cell [item slot] + 2000L Hydrogen [fluid tank])
-     * from direct fluid-output recipes (e.g. Salt -> Sodium + Chlorine [fluid tank]).
+     * 返回给定 {@code recipe} 在单方块机器中实际进入流体输出槽的流体注册名。
+     * 准确区分单元装流体配方（如 水 + 空单元 -> 氧气单元 [物品槽] + 2000L 氢气 [流体槽]）
+     * 与直接流体输出配方（如 盐 -> 钠 + 氯气 [流体槽]）。
      */
     public static String getActualOutputTankFluid(com.gtnhrts.recipe.RecipeStep recipe) {
         if (recipe == null) return null;
@@ -1565,7 +1593,7 @@ public final class MachineProcessAction implements IExecutionStep {
         return null;
     }
 
-    /** Returns the total millibuckets entering a singleblock's output fluid tank across {@code batches}. */
+    /** 返回运行 {@code batches} 批后进入单方块机器输出流体槽的总毫桶数（mB）。 */
     public static int getExpectedOutputTankFluidMb(com.gtnhrts.recipe.RecipeStep recipe, int batches) {
         if (recipe == null || batches <= 0) return 0;
         String tankFluid = getActualOutputTankFluid(recipe);

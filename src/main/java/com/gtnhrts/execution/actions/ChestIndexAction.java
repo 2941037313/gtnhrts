@@ -24,38 +24,36 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Pure-client on-demand storage indexer with persistent local disk caching:
+ * 带本地持久化磁盘缓存的纯客户端按需仓储索引器：
  * <ul>
- *   <li>Only opens storage containers that are NOT already in {@link StationRegistry}'s local cache
- *       (or explicitly flagged stale via {@link FindItBridge} / AE2 Wireless Terminal refresh);</li>
- *   <li>Supports zero-walk in-place indexing of the player's linked {@code AE2_WIRELESS_POS} terminal
- *       by sending a legit right-click and waiting for {@code GuiMEMonitorable}'s live {@code ItemRepo};</li>
- *   <li>When missing item hints are provided, calls GTNH's built-in {@code FindIt} ({@code Y}-key search)
- *       to pinpoint which nearby chest(s) hold the missing material, prioritizes those exact coordinates,
- *       and exits early once the missing material is cached;</li>
- *   <li>Flushes every read container immediately to {@code config/gtnhrts/storage_cache/} so subsequent
- *       tasks and future sessions never re-open already-read chests.</li>
+ *   <li>仅打开尚未收录进 {@link StationRegistry} 本地缓存的存储容器
+ *       （或通过 {@link FindItBridge} / AE2 无线终端刷新被显式标记为缓存过期的容器）；</li>
+ *   <li>支持零走位原地索引玩家已绑定的 {@code AE2_WIRELESS_POS} 无线终端：
+ *       发送合法右键点击并等待 {@code GuiMEMonitorable} 的实时 {@code ItemRepo} 同步完毕；</li>
+ *   <li>当提供了缺失物品提示列表时，调用 GTNH 内置的 {@code FindIt}（按 {@code Y} 键搜索）
+ *       精准定位存有缺失材料的附近箱子，优先前往这些精确坐标，并在找齐缺失材料后立即提前结束；</li>
+ *   <li>每读取完一个容器立即刷盘保存至 {@code config/gtnhrts/storage_cache/}，
+ *       确保后续任务与下次启动游戏都无需重复翻箱倒柜。</li>
  * </ul>
  */
 public final class ChestIndexAction {
 
     /**
-     * Pure-Java headless-safe dynamic greedy nearest-neighbor routing helpers (zero Minecraft dependencies).
+     * 可无头测试的纯 Java 动态贪心最近邻寻路辅助类（零 Minecraft 运行时依赖）。
      *
-     * <p>Priority tiers:
+     * <p>优先级分层：
      * <ol>
-     *   <li>{@link WorldStation#AE2_WIRELESS_POS} (zero walking!)</li>
-     *   <li>FindIt-highlighted priority containers (nearest-neighbor within tier)</li>
-     *   <li>Remaining uncached containers (nearest-neighbor within tier)</li>
+     *   <li>{@link WorldStation#AE2_WIRELESS_POS}（零走位原地读取！）</li>
+     *   <li>FindIt 高亮命中的优先容器（同层内按最近邻排序）</li>
+     *   <li>其余尚未缓存的容器（同层内按最近邻排序）</li>
      * </ol>
      */
     public static final class Routing {
         private Routing() {}
 
         /**
-         * Squared Euclidean travel cost with mild floor-change penalty when {@code |dy| > 2}
-         * so stacked chests/drawers on the same floor ({@code |dy| <= 2}) are visited immediately
-         * before climbing stairs to another floor.
+         * 带温和跨层惩罚的欧氏距离平方代价函数：当高差 {@code |dy| > 2} 时施加额外惩罚，
+         * 确保先顺手开完同一楼层（{@code |dy| <= 2}）叠放的所有箱子/抽屉，再爬楼梯去其他楼层。
          */
         public static double travelScore(BlockPos3 from, BlockPos3 to) {
             if (to == null) return Double.MAX_VALUE;
@@ -220,9 +218,8 @@ public final class ChestIndexAction {
     private boolean done;
 
     /**
-     * Pure-Java headless-testable multi-item FindIt progression policy:
-     * sequentially selects every still-missing non-fluid item in {@code missingHints} before falling back
-     * to a blind base-wide chest sweep.
+     * 可无头测试的纯 Java 多物品 FindIt 顺序推进策略：
+     * 在回退到全基地盲扫未缓存箱子之前，依次针对 {@code missingHints} 中每一个仍缺失的非流体物品执行精准查询。
      */
     public static final class MultiItemFindItPolicy {
         private MultiItemFindItPolicy() {}
@@ -252,7 +249,7 @@ public final class ChestIndexAction {
         }
     }
 
-    // GTNH FindIt (Y-key) targeted search phase across ALL missing non-fluid hints
+    // 针对所有缺失非流体提示物品的 GTNH FindIt（Y 键）定向搜索阶段
     private boolean findItPhaseDone;
     private boolean findItRequestSent;
     private int findItWaitTicks;
@@ -285,7 +282,7 @@ public final class ChestIndexAction {
         if (refreshWirelessEvenIfCached) {
             this.forceRefreshPositions.add(StationRegistry.AE2_WIRELESS_POS);
         }
-        // Only run FindIt if we have at least one non-fluid missing hint and FindIt mod is present
+        // 仅当至少存在一个非流体缺失提示项且已安装 FindIt 模组时才运行 FindIt 搜索
         this.findItPhaseDone = !shouldRunFindItPhase();
     }
 
@@ -350,16 +347,16 @@ public final class ChestIndexAction {
             return;
         }
 
-        // Phase 0: Optional GTNH FindIt (Y-key) pinpoint query across ALL still-missing non-fluid items
+        // 阶段 0：针对所有仍缺失的非流体物品执行可选的 GTNH FindIt（Y 键）精准定位查询
         if (!findItPhaseDone) {
             tickFindItPhase(mc);
             return;
         }
 
-        // Dynamically pick the nearest unvisited container from the player's LIVE current feet!
+        // 根据玩家实时脚下坐标动态挑选距离最近的未访问容器！
         if (activeTarget == null) {
             pruneAlreadyCachedFromRemaining();
-            // Before falling back to any blind non-priority chest, query FindIt for the next still-missing hint!
+            // 在回退去盲开任何非优先箱子之前，先对下一个仍缺失的提示物品发起 FindIt 查询！
             if (findItPriorityPositions.isEmpty() && !hasZeroWalkInRemainingQueue() && hasRemainingFindItHints(mc)) {
                 findItPhaseDone = false;
                 tickFindItPhase(mc);
@@ -387,7 +384,7 @@ public final class ChestIndexAction {
             return;
         }
 
-        // Special fast path: in-place pure-client AE2 Wireless Terminal or carried/worn Backpack sync (ZERO walking!)
+        // 特殊极速通道：原地纯客户端同步 AE2 无线终端或随身/穿戴背包（零走位！）
         if (StationRegistry.AE2_WIRELESS_POS.equals(target.pos)) {
             tickWirelessTerminalIndex(mc);
             return;
@@ -424,7 +421,7 @@ public final class ChestIndexAction {
                     ae2LastRepoSize = repoSize;
                     ae2RepoStableTicks = 0;
                 }
-                // Wait until AE2 PacketMEInventoryUpdate stabilizes (or max 25 ticks if empty)
+                // 等待 AE2 的 PacketMEInventoryUpdate 物品列表传输稳定（若为空网络则最多等待 25 tick）
                 if ((repoSize > 0 && ae2RepoStableTicks >= 3) || holdTicks >= 25) {
                     if (open != null) {
                         StationRegistry.get().recordOpenStorageContainer(target.pos, open, holdTicks >= 25);
@@ -454,7 +451,7 @@ public final class ChestIndexAction {
                 advanceNext();
             }
         } else if (st == IExecutionStep.Status.FAILED) {
-            // Skip unreachable chest and dynamically pick the next nearest chest from live feet
+            // 跳过无法到达的箱子，并从玩家实时脚下位置动态改选下一个最近的箱子
             forceRefreshPositions.remove(target.pos);
             findItPriorityPositions.remove(target.pos);
             advanceNext();
@@ -485,7 +482,7 @@ public final class ChestIndexAction {
 
     private void tickFindItPhase(Minecraft mc) {
         if (!findItRequestSent) {
-            // Check whether any physical chest exists nearby or we are doing stale-cache lookup
+            // 检查附近是否存在实体箱子，或当前是否处于过期缓存定向刷新模式
             BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
             int rad = FindItBridge.getSearchRadius();
             double radSq = (double) (rad + 2) * (rad + 2);
@@ -516,7 +513,7 @@ public final class ChestIndexAction {
             }
             nextFindItHintIdx = hintIdx;
 
-            // Respect FindIt's 650ms request cooldown cleanly before sending the next sequential item query
+            // 严格遵守 FindIt 650ms 的请求冷却间隔，再依次发送下一个物品查询包
             if (FindItBridge.isOnCooldown()) {
                 return;
             }
@@ -546,16 +543,16 @@ public final class ChestIndexAction {
         if (!hits.isEmpty()) {
             anyFindItHitFound = true;
             applyFindItPrioritization(mc, hits);
-            // Visit newly highlighted priority chest(s) now; if later hints are still missing after priority chests
-            // are read, tick() automatically resumes FindIt for nextFindItHintIdx before any blind chest sweep!
+            // 立即前往访问新近高亮命中的优先箱子；若读完这些优先箱子后仍有后续提示物品缺失，
+            // tick() 会在盲扫普通箱子前自动恢复 FindIt 阶段继续查询 nextFindItHintIdx！
             findItPhaseDone = true;
             return;
         }
 
-        // Zero hits for this hint -> stay in FindIt phase to query the next missing hint sequentially!
+        // 当前提示物品零命中 -> 保持在 FindIt 阶段，继续顺序查询下一个缺失提示物品！
         if (!hasRemainingFindItHints(mc)) {
             if (findItStaleLookupOnly && !anyFindItHitFound && findItPriorityPositions.isEmpty()) {
-                // Targeted FindIt lookup across ALL missing hints returned zero hits -> do NOT wander to uncached chests!
+                // 所有缺失提示物品经 FindIt 定向查询均返回零命中 -> 绝不盲目乱逛去翻未缓存箱子！
                 remainingQueue.clear();
             }
             findItPhaseDone = true;
@@ -567,7 +564,7 @@ public final class ChestIndexAction {
         List<WorldStation> prioritized = new ArrayList<>();
         List<WorldStation> remaining = new ArrayList<>();
 
-        // Keep zero-walk virtual storages + previously found priority chests + new FindIt hits prioritized!
+        // 始终保持零走位虚拟存储 + 此前命中的优先箱子 + 新一轮 FindIt 命中箱子的高优先级！
         for (WorldStation ws : remainingQueue) {
             if (WorldStation.isZeroWalkVirtualStorage(ws.pos)) {
                 prioritized.add(ws);
@@ -583,7 +580,7 @@ public final class ChestIndexAction {
             }
         }
 
-        // Also include any already-cached chest that FindIt says NOW contains our missing item (stale cache refresh!)
+        // 同时纳入 FindIt 指示如今已存入缺失物品的已缓存旧箱子（精准刷新过期缓存！）
         int staleAdded = 0;
         for (BlockPos3 hp : hitSet) {
             if (mc.theWorld == null) continue;

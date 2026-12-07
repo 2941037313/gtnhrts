@@ -9,12 +9,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Lookup table for built-in RTS plugin definitions.
+ * 内置 RTS 插件定义的查询注册表。
  *
- * <p>The registry is intentionally read-only at runtime in this production
- * pass. Recipes and item availability are the modpack extension point; a data
- * driven plugin-definition layer can be added later without changing service
- * callers.
+ * <p>在当前正式版阶段，该注册表在运行时刻意保持只读。整合包的扩展切入点在于配方与
+ * 物品获取途径；未来可在不改动服务调用方的前提下再叠加数据驱动的插件定义层。
  */
 public final class RtsPluginRegistry {
     private static final Map<ResourceLocation, RtsPluginDefinition> BY_ID = new LinkedHashMap<>();

@@ -5,26 +5,26 @@ import com.rtsbuilding.rtsbuilding.client.input.overlay.LegacyGuiGraphics;
 import com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen;
 
 /**
- * Unified RTS panel interface.
+ * 统一的 RTS 面板接口。
  * <p>
- * All RTS UI panels implement this interface, which is orchestrated
- * by {@link BuilderScreen} through the init / tick / render / event dispatch lifecycle.
+ * 所有 RTS UI 面板均实现本接口，并由 {@link BuilderScreen} 通过
+ * init / tick / render / 事件分发生命周期统一调度。
  */
 public interface RtsPanel {
 
-    /** Initialises the panel, called each time the screen is initted */
+    /** 初始化面板，每次屏幕初始化时调用 */
     default void init(BuilderScreen screen, ClientRtsController controller) {}
 
-    /** Ticks the panel state each tick */
+    /** 每游戏刻推进一次面板状态 */
     default void tick() {}
 
-    /** Renders the panel content */
+    /** 渲染面板内容 */
     default void render(LegacyGuiGraphics g, int mouseX, int mouseY, float partialTick) {}
 
-    /** Renders tooltips (after hover detection) */
+    /** 渲染悬浮提示（在悬停检测之后调用） */
     default void renderOverlays(LegacyGuiGraphics g, int mouseX, int mouseY) {}
 
-    // --- Input events ---
+    // --- 输入事件 ---
 
     default boolean mouseClicked(double mouseX, double mouseY, int button) { return false; }
 
@@ -42,6 +42,6 @@ public interface RtsPanel {
 
     default boolean charTyped(char codePoint, int modifiers) { return false; }
 
-    /** Called when the panel / screen is closed */
+    /** 当面板或屏幕关闭时调用 */
     default void close() {}
 }

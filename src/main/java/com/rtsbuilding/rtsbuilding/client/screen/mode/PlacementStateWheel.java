@@ -76,7 +76,7 @@ public final class PlacementStateWheel {
 
     public boolean isOpen() { return this.open; }
 
-    /** Refactored C9: opens a clean 4-way N/E/S/W compass wheel for Projection Facing! */
+    /** 重构 C9：打开简洁的四向（N/E/S/W）罗盘轮盘以选择投影朝向！ */
     public boolean openProjectionFacing(net.minecraftforge.common.util.ForgeDirection current,
             com.gtnhrts.baritone.api.BlockPos3 targetPos, double mouseX, double mouseY,
             int screenWidth, int screenHeight) {
@@ -373,7 +373,7 @@ public final class PlacementStateWheel {
             com.gtnhrts.ui.glass.UiScaleFrame.end();
         }
 
-        // Render crisp 3D block item icons centered inside each Hi-DPI TRM-UI circle
+        // 在每个 Hi-DPI TRM-UI 圆圈中心渲染清晰的 3D 方块物品图标
         for (int localIndex = 0; localIndex < optionCount; localIndex++) {
             int choiceIndex = pageStart + localIndex;
             renderOptionItemStack(graphics, this.placementChoices.get(choiceIndex),

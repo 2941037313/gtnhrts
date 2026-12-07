@@ -32,10 +32,10 @@ import java.util.function.DoubleConsumer;
 import java.util.function.IntConsumer;
 
 /**
- * Clean TRM-UI modal sheets shared by {@link LiquidCommanderScreen} and {@link Builder3DHud}:
+ * 供 {@link LiquidCommanderScreen} 与 {@link Builder3DHud} 共享的清爽 TRM-UI 模态面板：
  * <ul>
- *   <li>{@link Sheet#SETTINGS}: Appearance &amp; Rendering, Mod Runtime Config, and Dynamic Island;</li>
- *   <li>{@link Sheet#QUANTITY_PICKER}: NEI left-click &amp; recipe-button production quantity picker modal.</li>
+ *   <li>{@link Sheet#SETTINGS}：外观与渲染后端、模组运行时配置以及灵动岛设置；</li>
+ *   <li>{@link Sheet#QUANTITY_PICKER}：NEI 左键选物及配方按钮触发的生产数量选择模态窗。</li>
  * </ul>
  */
 public final class LiquidOverlays {
@@ -46,7 +46,7 @@ public final class LiquidOverlays {
         QUANTITY_PICKER
     }
 
-    /** Pure-Java headless-safe numeric quantity parsing &amp; clamping helpers (zero {@code net.minecraft.*} / LWJGL refs). */
+    /** 纯 Java 无头安全的数值数量解析与边界钳制辅助类（零 {@code net.minecraft.*} / LWJGL 引用）。 */
     public static final class QuantityMath {
         public static final int MIN_QTY = 1;
         public static final int MAX_QTY = 9999;
@@ -85,12 +85,12 @@ public final class LiquidOverlays {
             return Math.max(MIN_QTY, Math.min(maxQuantity(fluid), value));
         }
 
-        /** Extracts ASCII digits only (max 4 digits); preserves empty string while user is clearing/retyping. */
+        /** 仅提取 ASCII 数字（最多 4 位）；在用户清空重输期间保留空字符串状态。 */
         public static String sanitizeInput(String raw) {
             return sanitizeInput(raw, false);
         }
 
-        /** Extracts ASCII digits only (max 4 digits for items, max 7 digits for fluid mB). */
+        /** 仅提取 ASCII 数字（普通物品最多 4 位，流体 mB 数量最多 7 位）。 */
         public static String sanitizeInput(String raw, boolean fluid) {
             if (raw == null || raw.isEmpty()) return "";
             int maxDigits = fluid ? 7 : 4;
@@ -102,7 +102,7 @@ public final class LiquidOverlays {
                     if (sb.length() >= maxDigits) break;
                 }
             }
-            // Strip redundant leading zeros (e.g. "0064" -> "64", "000" -> "0")
+            // 去除多余的前导零（例如 "0064" -> "64"，"000" -> "0"）
             int start = 0;
             while (start < sb.length() - 1 && sb.charAt(start) == '0') {
                 start++;
@@ -110,12 +110,12 @@ public final class LiquidOverlays {
             return sb.substring(start);
         }
 
-        /** Parses user input into a valid clamped quantity in {@code [1, 9999]} (defaults to {@code 1}). */
+        /** 将用户输入解析并钳制为 {@code [1, 9999]} 范围内的有效数量（默认回退为 {@code 1}）。 */
         public static int parseQuantity(String raw) {
             return parseQuantity(raw, false);
         }
 
-        /** Parses user input into a valid clamped quantity (defaults to {@code 1} for items, {@code 1000} mB for fluids). */
+        /** 将用户输入解析为合法钳制数量（普通物品默认 {@code 1}，流体默认 {@code 1000} mB）。 */
         public static int parseQuantity(String raw, boolean fluid) {
             String digits = sanitizeInput(raw, fluid);
             int def = defaultQuantity(fluid);
@@ -131,7 +131,7 @@ public final class LiquidOverlays {
             }
         }
 
-        /** Steps current quantity by {@code delta} and clamps to {@code [1, 9999]}. */
+        /** 将当前数量按 {@code delta} 增减并钳制在 {@code [1, 9999]} 范围内。 */
         public static int stepQuantity(String raw, int delta) {
             return stepQuantity(raw, delta, false);
         }
@@ -144,12 +144,12 @@ public final class LiquidOverlays {
             return (int) next;
         }
 
-        /** Plain Enter/NumpadEnter starts or enqueues immediately; Shift+Enter adds to queue without starting. */
+        /** 普通回车/小键盘回车立即启动或入队；Shift+回车仅加入队列而不立即启动。 */
         public static boolean shouldStartImmediatelyOnEnter(boolean shiftDown) {
             return !shiftDown;
         }
 
-        /** Mouse wheel delta per notch in Quantity Picker: ±1 normal, ±8 with Shift, ±64 with Ctrl. */
+        /** 数量选择器中每格鼠标滚轮的步进量：默认 ±1，按住 Shift 为 ±8，按住 Ctrl 为 ±64。 */
         public static int wheelStepDelta(int wheelDelta, boolean shiftDown, boolean ctrlDown) {
             return wheelStepDelta(wheelDelta, shiftDown, ctrlDown, false);
         }
@@ -176,12 +176,12 @@ public final class LiquidOverlays {
     private Sheet activeSheet = Sheet.NONE;
     private Sheet renderedSheet = Sheet.NONE;
     private float sheetAnim = 0.0f;
-    private String settingsTab = "appearance"; // appearance | mod | island
+    private String settingsTab = "appearance"; // 设置标签页：appearance | mod | island
     private int scrollPx = 0;
     private int maxScrollPx = 0;
     private long lastOpenInitNanos = 0L;
 
-    // Quantity Picker modal state (zero net.minecraft.* field types so headless unit tests instantiate cleanly)
+    // 数量选择器模态状态（字段类型零 net.minecraft.* 引用，以便无头单元测试直接实例化）
     private ItemKey qtyKey;
     private Object qtyStackRaw;
     private String qtyDisplayName = "";
@@ -212,7 +212,7 @@ public final class LiquidOverlays {
         }
     }
 
-    /** Opens the TRM-UI Liquid Glass Quantity Picker modal for a NEI item/recipe selection. */
+    /** 为选中的 NEI 物品或配方打开 TRM-UI 液态玻璃数量选择模态窗。 */
     public void openQuantityPicker(LiquidWidgets ui, ItemKey key, ItemStack stack,
                                    String pinnedMachineId, Runnable onQueueMutated) {
         if (key == null && stack != null) {
@@ -292,7 +292,7 @@ public final class LiquidOverlays {
         this.activeSheet = Sheet.NONE;
     }
 
-    /** Headless-safe opener for unit tests (zero ItemStack / Minecraft / LWJGL class loading). */
+    /** 面向无头单元测试的安全打开入口（零 ItemStack / Minecraft / LWJGL 类加载）。 */
     public void openQuantityPickerHeadless(LiquidWidgets ui, ItemKey key, String pinnedMachineId) {
         if (key == null) return;
         this.qtyKey = key;
@@ -322,8 +322,8 @@ public final class LiquidOverlays {
     }
 
     /**
-     * Handles all keyboard input exclusively while the Quantity Picker modal is open so NEI shortcuts,
-     * camera keys, and hotbar slots never conflict. Returns {@code true} whenever consumed.
+     * 在数量选择模态窗打开期间独占处理全部键盘输入，防止与 NEI 快捷键、相机移动键
+     * 及快捷栏数字键发生冲突。事件被消费时返回 {@code true}。
      */
     public boolean handleKeyTyped(LiquidWidgets ui, char typedChar, int keyCode, Consumer<String> toast) {
         boolean shiftDown = false;
@@ -401,13 +401,13 @@ public final class LiquidOverlays {
             qtyInput.value = next;
             return true;
         }
-        // Swallow all other keys while Quantity Picker is open (blocks NEI R/U/K/O, WASD, 1-6, B/G!)
+        // 在数量选择器打开期间吞掉其余所有按键（屏蔽 NEI 的 R/U/K/O、WASD、1-6 以及 B/G！）
         return true;
     }
 
     /**
-     * Pure-Java headless-testable digit resolver (zero LWJGL/Minecraft class references, Bug #3):
-     * resolves ASCII digits ('0'..'9'), full-width Chinese IME digits ('０'..'９'), and LWJGL keycodes.
+     * 纯 Java 无头可测试的数字键解析器（零 LWJGL/Minecraft 类引用，修复 Bug #3）：
+     * 统一解析 ASCII 数字（'0'..'9'）、中文输入法全角数字（'０'..'９'）以及 LWJGL 主键盘/小键盘键码。
      */
     public static final class DigitKeyPolicy {
         private DigitKeyPolicy() {}
@@ -420,7 +420,7 @@ public final class LiquidOverlays {
             if (typedChar >= '\uFF10' && typedChar <= '\uFF19') {
                 return (char) ('0' + (typedChar - '\uFF10'));
             }
-            // LWJGL 2/3 standard scan/key codes (KEY_1=2 .. KEY_9=10, KEY_0=11; NUMPAD 71..82)
+            // LWJGL 2/3 标准扫描键码（主键盘 KEY_1=2 .. KEY_9=10, KEY_0=11；小键盘 NUMPAD 71..82）
             switch (keyCode) {
                 case 11:
                 case 82: return '0';
@@ -468,11 +468,7 @@ public final class LiquidOverlays {
             msg = (res != null && res.message != null && !res.message.isEmpty())
                     ? res.message
                     : RtsI18n.zhEn("已加入并启动：" + name + " " + qtyLabel, "Queued & started: " + name + " " + qtyLabel);
-            MuoniumIslandBridge.publishNotice(
-                    com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
-                            ? RtsI18n.zhEn("已追加排队", "Queued")
-                            : RtsI18n.zhEn("立即合成", "Craft Now"),
-                    name + " " + qtyLabel, (res != null && res.ok) ? "ok" : "warn");
+            MuoniumIslandBridge.publishNotice(name + " " + qtyLabel, msg, (res != null && res.ok) ? "ok" : "warn");
         } else {
             int idx = hasPin
                     ? ProductionQueue.get().addWithPinnedRecipe(qtyKey, stack, qty, qtyPinnedMachineId)
@@ -522,7 +518,7 @@ public final class LiquidOverlays {
         scrollPx = Math.max(0, Math.min(maxScrollPx, scrollPx + step));
     }
 
-    /** Exposed for headless unit tests verifying modal scroll clamping across viewport heights. */
+    /** 暴露给无头单元测试的方法，用于校验不同视口高度下的模态窗滚动偏移钳制逻辑。 */
     public int getScrollPx() {
         return scrollPx;
     }
@@ -659,7 +655,7 @@ public final class LiquidOverlays {
         });
         LiquidGlassRenderer.drawRoundedRect(sx + pad, sy + 56, innerW, 1, 0.5, pal.trmHairline());
 
-        // 1. Real 3D Item Icon + Name + Live Stock
+        // 1. 真实 3D 物品图标 + 物品名称 + 实时仓储库存
         int itemY = sy + 66;
         ui.drawRow(sx + pad, itemY, innerW, 54, false, false);
         int iconBoxX = sx + pad + 10;
@@ -683,7 +679,7 @@ public final class LiquidOverlays {
         }
         fSub.draw(fSub.trim(stockSub, textMaxW), textX, itemY + 29, pal.muted);
 
-        // 2. Stepper (−) + Auto-Focused Numeric Input + Stepper (+)
+        // 2. 减号步进按钮 (−) + 自动聚焦数值输入框 + 加号步进按钮 (+)
         int inY = itemY + 66;
         int stepBtnW = 38;
         int inGap = 8;
@@ -743,7 +739,7 @@ public final class LiquidOverlays {
             }
         });
 
-        // 3. 7 Quick Quantity Chips (1..256 for items, 1B..64B for fluids)
+        // 3. 7 个快捷数量预设胶囊（物品为 1..256，流体为 1B..64B）
         int chipY = inY + 48;
         int[] presets = fluid ? QuantityMath.FLUID_QUICK_PRESETS : QuantityMath.QUICK_PRESETS;
         int curQty = QuantityMath.parseQuantity(
@@ -872,7 +868,7 @@ public final class LiquidOverlays {
                         } : null);
                 curY += 68;
 
-                // Row 2: NEI Dual Sidebars Toggle
+                // 第 2 行：NEI 双侧栏联动显隐开关
                 int neiHitTop = Math.max(clipTop, curY);
                 int neiHitBot = Math.min(clipBot, curY + 52);
                 boolean neiVisible = neiHitBot > neiHitTop;
@@ -898,7 +894,7 @@ public final class LiquidOverlays {
                 ui.drawSwitch("settings_nei_sidebars", x + cwAvail - 70, curY + 16, RtsConfig.uiShowNeiSidebars, null);
                 curY += 64;
 
-                // Row 3: Pure Native GL / Vulkan Renderer Status Cards
+                // 第 3 行：纯原生 GL / Vulkan 渲染后端状态信息卡片
                 String backendChip = RtsI18n.zhEn("Vulkan & OpenGL 原生", "Vulkan & OpenGL Native");
                 int chipW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(backendChip)) + 16;
                 fBold.draw(fBold.trim(RtsI18n.zhEn("渲染引擎与后端兼容性", "Renderer & Backend Compatibility"), Math.max(80, cwAvail - 44 - chipW)), x + 16, curY, pal.ink);

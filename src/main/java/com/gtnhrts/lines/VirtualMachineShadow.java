@@ -14,20 +14,17 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Ultra-lightweight client-side Virtual Machine Shadow Simulator (Digital Twin) for a
- * {@link ProductionLine.Mode#SINGLE_MACHINE_PROXY} machine.
+ * 面向 {@link ProductionLine.Mode#SINGLE_MACHINE_PROXY} 代理机器的超轻量客户端虚拟机影子模拟器（数字孪生）。
  *
- * <p>Core design guarantees:
+ * <p>核心设计保证：
  * <ul>
- *   <li><b>Zero server dependency &amp; O(1) per-tick cost</b> (~200ns per active machine; 100+ simultaneous machines cost &lt;0.03ms/tick).</li>
- *   <li><b>No blind wall-clock guessing</b>: {@link #tick(boolean)} ONLY advances {@code virtualProgress} when the real
- *       client-side TileEntity reports {@code isActive() == true}. Power drops, missing catalysts, or clogged outputs
- *       instantly freeze the virtual progress bar.</li>
- *   <li><b>Early downstream harvest</b>: Even if 5 stacks were fed into the input chest, as soon as {@code predictedOutputs}
- *       reaches the downstream batch requirement, execution can swing over and harvest without waiting for the whole machine to go idle.</li>
- *   <li><b>Ground-truth drift prevention &amp; auto-calibration</b>: Every real open of the output chest (or read of a
- *       client-synced Drawer/Barrel/SuperChest) forcefully overwrites predicted counts with actual slot contents and
- *       auto-calibrates {@code speedFactor} (automatically adapting to World Accelerators, overclocking, or manual intervention).</li>
+ *   <li><b>零服务端依赖 &amp; O(1) 每 tick 开销</b>（每台活跃机器仅需约 200ns；100+ 台机器同时运行每 tick 开销 &lt;0.03ms）。</li>
+ *   <li><b>绝不盲目按挂钟时间猜测</b>：{@link #tick(boolean)} 仅当视距内真实的客户端 TileEntity 报告 {@code isActive() == true}
+ *       时才推进 {@code virtualProgress}。一旦断电、缺少催化剂或输出堵塞，虚拟进度条会立即冻结。</li>
+ *   <li><b>下游提前收割</b>：即便向输入箱投入了 5 组原料，只要 {@code predictedOutputs} 达到下游工序所需的批次量，
+ *       执行器便可立即前往收割，而无需傻等整台机器完全停机。</li>
+ *   <li><b>真实值防漂移与自动校准</b>：每次实际打开输出箱（或读取客户端同步的抽屉/木桶/超级箱）时，
+ *       都会用真实槽位内容强制覆盖预测计数，并自动校准 {@code speedFactor}（自适应世界加速器、超频或玩家手动干预）。</li>
  * </ul>
  */
 public final class VirtualMachineShadow {
@@ -54,7 +51,7 @@ public final class VirtualMachineShadow {
 
     private final Deque<QueuedBatch> inputQueue = new ArrayDeque<>();
     private final Map<ItemKey, Integer> predictedOutputs = new LinkedHashMap<>();
-    /** Baseline output port counts observed at the last real container open (for exact delta & speed calibration). */
+    /** 上次实际打开容器时观测到的输出端口基线数量（用于计算精确增量与校准速度倍率）。 */
     private final Map<ItemKey, Integer> lastRealOutputCounts = new LinkedHashMap<>();
 
     private double virtualProgress;
@@ -70,7 +67,7 @@ public final class VirtualMachineShadow {
         this.machinePos = machinePos;
     }
 
-    /** Records that ingredients for {@code batches} runs of a recipe have been deposited into this machine's INPUT_PORT. */
+    /** 记录已将该配方 {@code batches} 个批次所需的原料投入此机器的 INPUT_PORT。 */
     public void enqueueFedWork(ItemKey primaryOut, int primaryOutPerBatch,
                                List<RecipeStep.ItemAmount> extraOutputs,
                                int overclockedDurationTicks, int batches) {
@@ -88,13 +85,13 @@ public final class VirtualMachineShadow {
     }
 
     /**
-     * Advances this digital twin by exactly 1 client tick (50ms).
-     * Strictly gated on {@code isMachineActive} read remotely from the client TileEntity within view distance.
+     * 将该数字孪生模拟器精确推进 1 个客户端 tick（50ms）。
+     * 严格受控于视距内从客户端 TileEntity 远程读取到的 {@code isMachineActive} 工作状态。
      */
     public void tick(boolean isMachineActive) {
         this.lastObservedActive = isMachineActive;
         if (!isMachineActive) {
-            // Machine light is OFF (out of EU/steam/input or output full) -> freeze virtual progress!
+            // 机器工作指示灯熄灭（缺电/缺蒸汽/缺输入或输出已满）-> 立即冻结虚拟进度！
             return;
         }
         QueuedBatch head = inputQueue.peekFirst();
@@ -105,7 +102,7 @@ public final class VirtualMachineShadow {
         lastActiveRecipeDurationTicks = head.durationTicks;
         virtualProgress += speedFactor;
 
-        // Guard loop iterations per tick (handles very fast World-Accelerated recipes cleanly in O(1))
+        // 限制单 tick 最大循环迭代次数（以 O(1) 方式干净处理世界加速器下的极高速配方）
         int safety = 0;
         while (head != null && virtualProgress >= head.durationTicks && safety < 64) {
             safety++;
@@ -134,17 +131,17 @@ public final class VirtualMachineShadow {
     }
 
     /**
-     * Force-overwrites predicted output counts with exact ground truth observed from the real OUTPUT_PORT container
-     * (or client-synced Drawer/Barrel/SuperChest) and smoothly calibrates {@code speedFactor}.
+     * 使用从真实 OUTPUT_PORT 容器（或客户端同步的抽屉/木桶/超级箱）观测到的精确真实库存强制覆盖预测输出数量，
+     * 并平滑校准 {@code speedFactor}。
      *
-     * @param realContents current exact contents of the output port(s) BEFORE the player takes anything out
-     * @param trackedTarget optional primary output item currently being produced (used for speed calibration)
-     * @param outPerBatch output count per single recipe cycle for {@code trackedTarget}
+     * @param realContents 玩家取出任何物品前，输出端口当前的精确内容快照
+     * @param trackedTarget 当前正在生产的可选主产物（用于速度倍率校准）
+     * @param outPerBatch {@code trackedTarget} 单次配方循环的标准产出数量
      */
     public void reconcileWithRealOutput(Map<ItemKey, Integer> realContents, ItemKey trackedTarget, int outPerBatch) {
         if (realContents == null) return;
 
-        // 1. Calibrate speedFactor from real elapsed active ticks vs real output delta
+        // 1. 根据实际经过的活跃 tick 数与真实产出增量校准 speedFactor
         if (trackedTarget != null && outPerBatch > 0 && activeTicksSinceSync >= 20 && lastActiveRecipeDurationTicks > 0) {
             int realNow = countMatching(realContents, trackedTarget);
             int realPrev = countMatching(lastRealOutputCounts, trackedTarget);
@@ -155,7 +152,7 @@ public final class VirtualMachineShadow {
                 if (observedSpeed >= 0.1D && observedSpeed <= 64.0D) {
                     speedFactor = clamp(speedFactor * 0.65D + observedSpeed * 0.35D, 0.1D, 64.0D);
                 }
-                // Trim already-produced batches if real world ran faster than predicted!
+                // 若真实世界的机器运行速度比预测更快，则裁剪掉已提前产出的队列批次！
                 int predictedNow = getPredictedOutputCount(trackedTarget);
                 if (realNow > predictedNow) {
                     int extraBatchesDone = (realNow - predictedNow) / Math.max(1, outPerBatch);
@@ -165,7 +162,7 @@ public final class VirtualMachineShadow {
             }
         }
 
-        // 2. Force-overwrite predicted cache with exact real container truth (eliminates 100% of drift!)
+        // 2. 用真实容器的精确数据强制覆盖预测缓存（100% 消除累积漂移！）
         predictedOutputs.clear();
         predictedOutputs.putAll(realContents);
         lastRealOutputCounts.clear();
@@ -173,14 +170,14 @@ public final class VirtualMachineShadow {
         lastSyncTimeMs = System.currentTimeMillis();
     }
 
-    /** Records that the player actually withdrew {@code takenCount} items from the OUTPUT_PORT so shadow cache stays exact. */
+    /** 记录玩家已实际从 OUTPUT_PORT 取走 {@code takenCount} 个物品，以保持影子缓存精确同步。 */
     public void recordHarvested(ItemKey key, int takenCount) {
         if (key == null || takenCount <= 0) return;
         subtractMatching(predictedOutputs, key, takenCount);
         subtractMatching(lastRealOutputCounts, key, takenCount);
     }
 
-    /** Clears queued virtual input batches (e.g. when the job is cancelled or completed cleanly). */
+    /** 清空排队中的虚拟输入批次（例如在任务取消或干净收尾完成时调用）。 */
     public void clearQueuedWork() {
         inputQueue.clear();
         virtualProgress = 0.0D;
@@ -206,7 +203,7 @@ public final class VirtualMachineShadow {
         return !inputQueue.isEmpty();
     }
 
-    /** Returns the currently executing head batch without removing it, or {@code null} when idle. */
+    /** 返回当前正在执行的队首批次（不移除）；空闲时返回 {@code null}。 */
     public QueuedBatch peekHeadBatch() {
         return inputQueue.peekFirst();
     }
@@ -266,8 +263,8 @@ public final class VirtualMachineShadow {
     }
 
     /**
-     * Exact GT5u singleblock/multiblock overclocked recipe duration (pure formula):
-     * ULV (tier 0, &lt;= 8 EU/t) recipes run at 1x on LV (tier 1); each tier above {@code Math.max(1, recipeTier)} halves duration.
+     * 精确的 GT5U 单方块/多方块超频配方耗时计算（纯数学公式）：
+     * ULV（等级 0，&lt;= 8 EU/t）配方在 LV（等级 1）机器上按 1 倍速运行；高于 {@code Math.max(1, recipeTier)} 的每级电压使耗时减半。
      */
     public static int computeOverclockedDuration(int baseDurationTicks, int recipeTier, int machineTier) {
         int dur = Math.max(1, baseDurationTicks);

@@ -27,8 +27,8 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Headless JUnit 5 regression tests covering Bugs #1, #5, #7, #8, #11, #12, #13
- * without any Minecraft / LWJGL dependencies.
+ * 覆盖第 1 批 Bug（#1、#5、#7、#8、#11、#12、#13）的无头 JUnit 5 回归测试，
+ * 不依赖任何 Minecraft 或 LWJGL 运行时环境。
  */
 public class BugBatch1FixesTest {
 
@@ -112,8 +112,8 @@ public class BugBatch1FixesTest {
                 null, true, woodenPick, 1, Collections.emptyList()));
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
-        stock.put(oakLog, 1);    // gives 2 oak planks (not enough alone for 3!)
-        stock.put(birchLog, 1);  // gives 2 birch planks -> combined 4 planks >= 3!
+        stock.put(oakLog, 1);    // 产出 2 个橡木木板（单独不足以满足 3 个的需求！）
+        stock.put(birchLog, 1);  // 产出 2 个白桦木板 -> 合计 4 个木板 >= 3，满足矿辞混用需求！
         stock.put(stick, 2);
 
         List<WorldStation> stations = Collections.singletonList(
@@ -123,7 +123,7 @@ public class BugBatch1FixesTest {
                 woodenPick, 1, true, stock, stations, src, Collections.emptyMap(), null);
         assertTrue(plan.success, "Mixed Oak + Birch logs should satisfy 3 planks for Wooden Pickaxe: " + plan.summary);
 
-        // Diagnostic tree test: non-consumed pattern missing -> should expand pattern -> blank pattern!
+        // 诊断树测试：缺失不消耗模具时，应继续向下展开模具合成链直至空白模具！
         ItemKey blankPattern = ItemKey.of("TConstruct:blankPattern", 0, "Blank Pattern");
         ItemKey rodPattern = ItemKey.of("TConstruct:woodPattern", 2, "Tool Rod Pattern");
         ItemKey toolRod = ItemKey.of("TConstruct:toolRod", 0, "Wooden Tool Rod");
@@ -149,8 +149,8 @@ public class BugBatch1FixesTest {
 
     @Test
     void furnaceFuelLogicComputesAccurateGtnhNerfedBurnMath() {
-        // 25 Stone = 5000 ticks needed.
-        // GTNH nerfed Oak Planks = 75 ticks each -> ceil(5000 / 75) = 67 planks (capped to maxFit 64 per load, then mid-smelt topup!)
+        // 烧制 25 个石头共需 5000 tick。
+        // GTNH 削弱后的橡木木板每个仅燃烧 75 tick -> ceil(5000 / 75) = 67 个（单次装填受限于上限 64，烧制中途再自动补料！）
         int needed = MachineProcessAction.FurnaceFuelLogic.computeNeededBurnTicks(25);
         assertEquals(5000, needed);
 
@@ -160,13 +160,13 @@ public class BugBatch1FixesTest {
         int firstLoadPlanks = MachineProcessAction.FurnaceFuelLogic.computeFuelItemsToLoad(deficitEmpty, 75, 64, 64);
         assertEquals(64, firstLoadPlanks);
 
-        // Suppose furnace is halfway through 25 items (10 remaining = 2000 ticks), 35 ticks left burning, 0 in slot 1:
+        // 假设熔炉已完成 25 个物品中的一多半（剩余 10 个 = 2000 tick），当前余火 35 tick，燃料槽为空：
         int midDeficit = MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(10, 35, 0, 0);
         assertEquals(1965, midDeficit);
         int coalNeed = MachineProcessAction.FurnaceFuelLogic.computeFuelItemsToLoad(midDeficit, 1600, 10, 64);
         assertEquals(2, coalNeed);
 
-        // If slot 1 already holds 4 coal (6400 ticks), zero extra fuel needed:
+        // 若燃料槽内已有 4 个煤炭（可燃烧 6400 tick），则无需补充任何额外燃料：
         assertEquals(0, MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(25, 0, 4, 1600));
     }
 
@@ -212,7 +212,7 @@ public class BugBatch1FixesTest {
             assertFalse(sp.dx == 0 && sp.dy == 1 && sp.dz == 0, "Center interior (0,1,0) must be hollow air");
         }
 
-        // 4 clockwise 90-degree rotations must return to exact starting coordinates & facing
+        // 连续 4 次顺时针旋转 90 度后，必须精确回到初始坐标与朝向
         int dx = 1, dy = 2, dz = -3;
         int curFacing = 2; // NORTH
         for (int i = 0; i < 4; i++) {
@@ -225,7 +225,7 @@ public class BugBatch1FixesTest {
         assertArrayEquals(new int[]{1, 2, -3}, new int[]{dx, dy, dz});
         assertEquals(2, curFacing);
 
-        // Single 90-deg CW rotation from NORTH(2) faces EAST(5), (0, 1, -1) -> (1, 1, 0)
+        // 从北向 NORTH(2) 顺时针旋转 90 度后变为东向 EAST(5)，坐标由 (0, 1, -1) 变为 (1, 1, 0)
         assertEquals(5, MultiblockStructureExtractor.PureMath.rotateFacing(2, 1));
         assertArrayEquals(new int[]{1, 1, 0},
                 MultiblockStructureExtractor.PureMath.rotateOffset(0, 1, -1, 1));

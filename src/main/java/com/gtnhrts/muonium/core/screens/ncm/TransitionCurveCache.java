@@ -20,7 +20,7 @@ public final class TransitionCurveCache {
     /** Material 3 emphasized。承担绝大多数位移与不透明度通道。 */
     public static final CachedBezier MOTION = new CachedBezier(0.2, 0.0, 0.0, 1.0);
 
-    /** ColorOS media-card layout curve: quick lift with a long, quiet settle. */
+    /** ColorOS 媒体卡片布局曲线：快速抬升并伴随悠长平缓的落定收尾。 */
     public static final CachedBezier MUSIC_CARD = new CachedBezier(0.26, 0.26, 0.0, 1.0);
 
     /** Material 2 standard。只承担水平轴的滞后通道。 */

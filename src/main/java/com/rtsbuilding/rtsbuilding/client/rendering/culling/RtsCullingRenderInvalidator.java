@@ -36,7 +36,7 @@ public final class RtsCullingRenderInvalidator {
             return;
         }
 
-        // Expand by +/-1 so boundary blocks adjacent to the culling box also remesh with exposed faces!
+        // 向外扩展 +/-1 格，使紧邻剔除包围盒边界的外侧方块也能重建网格并露出相邻切面！
         int minX = Math.min(min.getX(), max.getX()) - 1;
         int minY = Math.max(0, Math.min(min.getY(), max.getY()) - 1);
         int minZ = Math.min(min.getZ(), max.getZ()) - 1;

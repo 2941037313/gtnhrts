@@ -7,14 +7,14 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Pure, immutable item or fluid identity decoupled from Minecraft's ItemStack/FluidStack so the production planner
- * can run deterministically both in-game and in headless JUnit tests.
- * Fluids use {@code registryId = "fluid:<fluidName>"} with quantities measured in millibuckets (mB / L).
+ * 与 Minecraft 原生 ItemStack/FluidStack 解耦的纯不可变物品或流体标识，
+ * 使生产规划器无论在游戏内还是在无头 JUnit 单元测试中都能确定性运行。
+ * 流体统一采用 {@code registryId = "fluid:<fluidName>"}，数量单位为毫桶（mB / L）。
  */
 public final class ItemKey {
     public static final int WILDCARD_META = 32767;
     public static final String FLUID_PREFIX = "fluid:";
-    /** Virtual fluid key for molten metals/liquids inside a Tinkers' Construct Smeltery (never bottled in GT cells). */
+    /** 匠魂冶炼炉内部熔融金属/液体的虚拟流体键前缀（绝不会灌装进 GT 流体单元）。 */
     public static final String SMELTERY_FLUID_PREFIX = "ticfluid:";
 
     private static final byte KIND_SOLID = 0;
@@ -45,7 +45,7 @@ public final class ItemKey {
                 true);
     }
 
-    /** Package-private constructor accepting an already-unmodifiable {@code oreTags} set from {@link ItemKeyAdapter}. */
+    /** 包级私有构造器：直接接收来自 {@link ItemKeyAdapter} 的不可变 {@code oreTags} 集合。 */
     ItemKey(String registryId, int meta, String displayName, Set<String> trustedImmutableOreTags, boolean trusted) {
         this.registryId = Objects.requireNonNull(registryId, "registryId");
         this.meta = meta;
@@ -116,7 +116,7 @@ public final class ItemKey {
     }
 
     /**
-     * Checks whether this concrete item satisfies {@code pattern} (supporting wildcard metadata).
+     * 检查当前具体物品是否满足模式键 {@code pattern}（支持通配符损伤值匹配）。
      */
     public boolean matches(ItemKey pattern) {
         if (pattern == null) return false;

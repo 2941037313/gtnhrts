@@ -32,8 +32,8 @@ final class BlueprintLibraryRepository {
     }
 
     /**
-     * Non-blocking ensure: returns immediately when already warm, or triggers background disk traversal
-     * on {@link com.gtnhrts.core.ClientWarmupManager} so opening the Blueprint UI never blocks the render thread.
+     * 非阻塞预热检查：若已预热则立即返回，否则通过 {@link com.gtnhrts.core.ClientWarmupManager}
+     * 触发后台磁盘扫描，确保打开蓝图 UI 时绝不阻塞渲染线程。
      */
     void ensureLoaded(StatusSink status) {
         if (loaded) {

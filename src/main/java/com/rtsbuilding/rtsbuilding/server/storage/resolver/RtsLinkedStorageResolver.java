@@ -114,7 +114,7 @@ public final class RtsLinkedStorageResolver {
         if (!com.rtsbuilding.rtsbuilding.platform.world.WorldCompat.isBlockLoaded(level, pos)) {
             return false;
         }
-        // ── Bedrock-layer boundary: reject positions below the world floor ──
+        // ── 基岩层下界校验：拒绝低于世界底部的坐标 ──
         if (pos.getY() < 0 || pos.getY() >= level.getHeight()) {
             return false;
         }

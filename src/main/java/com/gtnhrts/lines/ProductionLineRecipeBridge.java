@@ -12,33 +12,30 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Pure-Java recipe &amp; virtual station bridge converting {@link ProductionLine} entries
- * ({@link ProductionLine.Mode#BLACK_BOX} and {@link ProductionLine.Mode#PASSIVE}) into
- * standard {@link RecipeStep}s and {@link WorldStation}s for {@code ProductionPlanner}.
+ * 将 {@link ProductionLine} 条目（{@link ProductionLine.Mode#BLACK_BOX} 与 {@link ProductionLine.Mode#PASSIVE}）
+ * 转换为标准 {@link RecipeStep} 与 {@link WorldStation} 供 {@code ProductionPlanner} 使用的纯 Java 配方与虚拟站点桥接器。
  *
- * <p>Note: {@link ProductionLine.Mode#SINGLE_MACHINE_PROXY} does NOT need custom recipes here —
- * its bound machine station remains discovered normally and automatically inherits 100% of its native
- * GT/vanilla recipes, while {@code ProductionJob} routes execution through {@code ProductionLineAction}
- * + {@link VirtualMachineShadow}.</p>
+ * <p>注意：{@link ProductionLine.Mode#SINGLE_MACHINE_PROXY} 无需在此生成自定义配方 ——
+ * 其绑定的机器站点照常被扫描发现并自动继承 100% 原生 GT/原版配方，而 {@code ProductionJob} 在执行阶段会将其路由至
+ * {@code ProductionLineAction} + {@link VirtualMachineShadow}。</p>
  */
 public final class ProductionLineRecipeBridge {
     private ProductionLineRecipeBridge() {}
 
     /**
-     * Pure-Java headless-testable policies for ProductionLine port routing, AE2 wireless output ports,
-     * BLACK_BOX baseline withdrawal clamping, and partial-feed shadow batch accounting.
+     * 面向产线端口路由、AE2 无线输出端口、BLACK_BOX 基线取物钳制以及部分投料影子批次核算的纯 Java 无头可测策略集。
      */
     public static final class LineExecutionPolicy {
         private LineExecutionPolicy() {}
 
-        /** True when {@code portPos} is the zero-walk {@link WorldStation#AE2_WIRELESS_POS} virtual port (never walk to y=-1000!). */
+        /** 当 {@code portPos} 是零走位虚拟端口 {@link WorldStation#AE2_WIRELESS_POS} 时返回 true（切勿寻路走到 y=-1000！）。 */
         public static boolean isWirelessAe2Port(BlockPos3 portPos) {
             return WorldStation.AE2_WIRELESS_POS.equals(portPos);
         }
 
         /**
-         * Clamps output withdrawal quantity so {@link ProductionLine.Mode#BLACK_BOX} never withdraws below
-         * pre-existing {@code baseline} stock across AE2, Storage Drawers, or Chests.
+         * 钳制输出端口的取物数量，确保 {@link ProductionLine.Mode#BLACK_BOX} 在 AE2、StorageDrawers 或箱子中
+         * 绝不会取走低于投料前原有 {@code baseline} 基线库存的物品。
          */
         public static int computeClampableHarvest(ProductionLine.Mode mode, int remainingNeed, int liveCount, int baseline) {
             if (remainingNeed <= 0 || liveCount <= 0) return 0;
@@ -49,8 +46,8 @@ public final class ProductionLineRecipeBridge {
         }
 
         /**
-         * Computes how many complete recipe batches have had 100% of their required inputs fed into
-         * {@code INPUT_PORT}(s) so far, preventing phantom {@link VirtualMachineShadow} batches when a port fills up.
+         * 计算目前已有多少个完整配方批次所需的 100% 原料被成功投入到 {@code INPUT_PORT} 中，
+         * 防止输入端口满载阻塞时向 {@link VirtualMachineShadow} 注入虚幻批次。
          */
         public static int computeFullyFedBatches(int totalBatches,
                                                  Map<ItemKey, Integer> totalConsumedInputs,
@@ -89,8 +86,8 @@ public final class ProductionLineRecipeBridge {
     }
 
     /**
-     * Extracts the underlying learned-cycle key ({@link ProductionLine.LineRecipe#recipeId} for BLACK_BOX,
-     * or {@code "passive:" + pout.canonicalKey()} for PASSIVE) from a bridge {@code RecipeStep.recipeId}.
+     * 从桥接生成的 {@code RecipeStep.recipeId} 中提取底层学习周期键（BLACK_BOX 模式为 {@link ProductionLine.LineRecipe#recipeId}，
+     * PASSIVE 模式为 {@code "passive:" + pout.canonicalKey()}）。
      */
     public static String extractLineRecipeId(String stepRecipeId) {
         return extractLineRecipeId(stepRecipeId, null);
@@ -99,7 +96,7 @@ public final class ProductionLineRecipeBridge {
     public static String extractLineRecipeId(String stepRecipeId, String lineId) {
         if (stepRecipeId == null || stepRecipeId.isEmpty()) return "";
         if (stepRecipeId.startsWith("blackbox:")) {
-            // Format: "blackbox:<lineId>:<lineRecipeId>:<primaryCanonicalKey>"
+            // 格式："blackbox:<lineId>:<lineRecipeId>:<primaryCanonicalKey>"
             int afterPrefix;
             if (lineId != null && !lineId.isEmpty() && stepRecipeId.startsWith("blackbox:" + lineId + ":")) {
                 afterPrefix = ("blackbox:" + lineId + ":").length();
@@ -115,14 +112,14 @@ public final class ProductionLineRecipeBridge {
             if (lastColon < afterPrefix) {
                 return stepRecipeId.substring(afterPrefix);
             }
-            // <primaryCanonicalKey> is typically "<namespace>:<path>@<meta>" (1 internal colon);
-            // if there is an earlier colon at >= afterPrefix, that earlier colon separates <lineRecipeId> from <namespace>.
+            // <primaryCanonicalKey> 通常形如 "<namespace>:<path>@<meta>"（内部含 1 个冒号）；
+            // 若在 >= afterPrefix 处存在更早的冒号，则该冒号用于分隔 <lineRecipeId> 与 <namespace>。
             int prevColon = stepRecipeId.lastIndexOf(':', lastColon - 1);
             int cutAt = prevColon >= afterPrefix ? prevColon : lastColon;
             return stepRecipeId.substring(afterPrefix, cutAt);
         }
         if (stepRecipeId.startsWith("passive:")) {
-            // Format from bridge: "passive:<lineId>:<pout.canonicalKey()>" -> unify to "passive:<pout.canonicalKey()>"
+            // 桥接器生成的格式："passive:<lineId>:<pout.canonicalKey()>" -> 统一归一化为 "passive:<pout.canonicalKey()>"
             if (lineId != null && !lineId.isEmpty() && stepRecipeId.startsWith("passive:" + lineId + ":")) {
                 return "passive:" + stepRecipeId.substring(("passive:" + lineId + ":").length());
             }
@@ -139,7 +136,7 @@ public final class ProductionLineRecipeBridge {
         return stepRecipeId;
     }
 
-    /** Builds virtual {@link WorldStation} entries for all enabled BLACK_BOX and PASSIVE production lines. */
+    /** 为所有已启用的 BLACK_BOX 与 PASSIVE 产线构建虚拟 {@link WorldStation} 站点条目。 */
     public static List<WorldStation> buildVirtualLineStations(List<ProductionLine> lines) {
         if (lines == null || lines.isEmpty()) return Collections.emptyList();
         List<WorldStation> out = new ArrayList<>();
@@ -155,8 +152,8 @@ public final class ProductionLineRecipeBridge {
     }
 
     /**
-     * Finds all {@link RecipeStep}s produced by enabled {@link ProductionLine.Mode#BLACK_BOX}
-     * and {@link ProductionLine.Mode#PASSIVE} lines matching {@code target}.
+     * 查找所有已启用的 {@link ProductionLine.Mode#BLACK_BOX} 与 {@link ProductionLine.Mode#PASSIVE} 产线中
+     * 能够产出目标物品 {@code target} 的全部 {@link RecipeStep}。
      */
     public static List<RecipeStep> findRecipesProducing(ItemKey target) {
         return findRecipesProducing(target, ProductionLineStore.get().getAllLines(), ProductionLineStore.get());

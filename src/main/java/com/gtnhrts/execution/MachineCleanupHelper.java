@@ -15,18 +15,17 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Container residual item &amp; fluid cleanup helper.
+ * 容器残留物品与冲突流体清理辅助类。
  *
- * <p>Prevents cross-recipe contamination on singleblock machines, multiblock input/output buses &amp; hatches,
- * and persistent crafting grids (Tinkers' Crafting Station) by detecting and clearing any leftover
- * items or conflicting fluids BEFORE loading the next craft's inputs.</p>
+ * <p>在装填下一批配方的输入原料之前，通过检测并清空单方块机器、多方块输入/输出总线与仓室、
+ * 以及持久化合成格（如匠魂工作站）中遗留的非配方物品或冲突流体，防止跨配方污染卡机。</p>
  */
 public final class MachineCleanupHelper {
     private MachineCleanupHelper() {}
 
     /**
-     * Finds the first slot in {@code inputSlots} containing a leftover item that does NOT belong to
-     * {@code allowedItems} or {@code allowedTools} (ignoring Ghost/Programmed Circuits).
+     * 在 {@code inputSlots} 中查找第一个装有不属于 {@code allowedItems} 或 {@code allowedTools}
+     * 的残留物品槽位（自动忽略虚拟电路 / 编程电路）。
      */
     public static Slot findConflictingInputSlot(List<Slot> inputSlots,
                                                 Map<ItemKey, Integer> allowedItems,
@@ -46,7 +45,7 @@ public final class MachineCleanupHelper {
     }
 
     /**
-     * Finds any residual item in {@code slots} regardless of recipe (for full container purge).
+     * 无视配方限制查找 {@code slots} 中的任意残留物品（用于完整清空容器）。
      */
     public static Slot findAnyNonCircuitItemSlot(List<Slot> slots, Slot circuitSlot) {
         if (slots == null) return null;
@@ -61,8 +60,8 @@ public final class MachineCleanupHelper {
     }
 
     /**
-     * Finds a fluid tank in {@code open} whose current fluid conflicts with {@code expectedFluidName}
-     * (or any non-empty tank when {@code expectedFluidName} is null and {@code inputTanksOnly} is true).
+     * 在 {@code open} 容器中查找当前所装流体与 {@code expectedFluidName} 冲突的流体槽
+     * （当 {@code expectedFluidName} 为 null 且 {@code inputTanksOnly} 为 true 时，匹配任意非空输入流体槽）。
      */
     public static FluidSlotSyncHandler findConflictingInputFluidTank(Container open, String expectedFluidName) {
         if (open == null) return null;
@@ -77,7 +76,7 @@ public final class MachineCleanupHelper {
         return null;
     }
 
-    /** Returns true if player inventory has at least one slot able to receive {@code stack}. */
+    /** 判断玩家背包是否至少有一个槽位能够容纳给定的 {@code stack}。 */
     public static boolean canPlayerReceive(ContainerSlotAdapter slots, ItemStack stack) {
         if (slots == null || stack == null) return false;
         for (Slot ps : slots.playerSlots) {

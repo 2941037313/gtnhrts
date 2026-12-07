@@ -9,37 +9,37 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Pure-Java (zero Minecraft runtime dependency) tool-matching, AoE-filtering, over-speed detection,
- * and top-down surgical demolition ordering logic.
+ * 纯 Java（零 Minecraft 运行时依赖）的工具匹配、AoE 范围过滤、超速秒破检测，
+ * 以及自顶向下的精准拆除排序逻辑。
  *
- * <p>Used at runtime by {@link GtnhToolMatcher} and {@link com.gtnhrts.projection.DemolitionManager},
- * and verified directly by headless JUnit tests.</p>
+ * <p>运行时供 {@link GtnhToolMatcher} 与 {@link com.gtnhrts.projection.DemolitionManager} 调用，
+ * 并由无头（headless）JUnit 测试直接验证。</p>
  */
 public final class GtnhToolMatchLogic {
     public static final int SLOT_NONE = -1;
     public static final int SLOT_REJECTED_ONLY_AOE = -2;
     public static final int SLOT_UNBREAKABLE = -3;
 
-    /** Threshold above which a block breaks in <= 3 ticks and MUST use strict single-packet targeted breaking. */
+    /** 相对硬度阈值：高于该值时方块会在 <= 3 tick 内破损，必须启用严格的单包定向挖掘保护。 */
     public static final float INSTANT_BREAK_GUARD_THRESHOLD = 0.35F;
 
-    /** Standard vanilla player mainInventory count (0..8 hotbar + 9..35 backpack), excluding Backhand offhand slot 36+. */
+    /** 原版玩家标准 mainInventory 槽位数（0..8 快捷栏 + 9..35 背包），不含 Backhand 副手槽位 36+。 */
     public static final int STANDARD_MAIN_INVENTORY_SIZE = 36;
 
     private GtnhToolMatchLogic() {}
 
     /**
-     * Clamps {@code player.inventory.mainInventory.length} to standard 0..35 swappable slots so GTNH Backhand's
-     * offhand slot (index 36) is never matched and silently rejected by {@code swapMainInventoryToHotbar}.
+     * 将 {@code player.inventory.mainInventory.length} 限制在标准可交换槽位 0..35 范围内，
+     * 防止匹配到 GTNH Backhand 的副手槽（索引 36）而后被 {@code swapMainInventoryToHotbar} 静默拒绝。
      */
     public static int sanitizeMainInventoryScanLength(int rawLength) {
         return Math.max(0, Math.min(STANDARD_MAIN_INVENTORY_SIZE, rawLength));
     }
 
     /**
-     * Returns true when multi-tick surgical mining must drive {@code playerController.clickBlock / onPlayerDamageBlock}
-     * directly instead of relying on {@code keyBindAttack} + {@code entityRenderer.getMouseOver} (which MC 1.7.10 skips
-     * whenever a GUI like 3D Builder is open, an external RTS camera entity is active, or the game window lacks focus).
+     * 判断多 tick 精准挖掘何时必须直接驱动 {@code playerController.clickBlock / onPlayerDamageBlock}，
+     * 而不能依赖 {@code keyBindAttack} + {@code entityRenderer.getMouseOver}（在 MC 1.7.10 中，只要打开了
+     * 3D 建造界面等 GUI、启用了外部 RTS 视角实体或游戏窗口失去焦点，原版按键射线逻辑就会被跳过）。
      */
     public static boolean shouldUseDirectControllerBreaking(boolean hasOpenScreen,
                                                             boolean usingExternalCamera,
@@ -47,7 +47,7 @@ public final class GtnhToolMatchLogic {
         return hasOpenScreen || usingExternalCamera || !windowFocused;
     }
 
-    /** Pure headless-testable block harvest requirement descriptor. */
+    /** 可无头测试的纯数据方块挖掘需求描述符。 */
     public static final class BlockRequirement {
         public final String requiredToolClass;
         public final int requiredHarvestLevel;
@@ -83,7 +83,7 @@ public final class GtnhToolMatchLogic {
         }
     }
 
-    /** Pure headless-testable candidate tool descriptor for deterministic tool selection. */
+    /** 用于确定性工具选择的可无头测试候选工具描述符。 */
     public static final class ToolCandidate {
         public final int slotIndex;
         public final Set<String> toolClasses;
@@ -116,7 +116,7 @@ public final class GtnhToolMatchLogic {
         }
     }
 
-    /** Selection outcome including exact slot, safety flags, and human-readable diagnostic reason. */
+    /** 工具选择结果，包含精确槽位、安全标志位以及可读诊断原因。 */
     public static final class MatchResult {
         public final int slot;
         public final BlockRequirement requirement;
@@ -144,8 +144,8 @@ public final class GtnhToolMatchLogic {
     }
 
     /**
-     * Strictly matches required tool class &amp; harvest level, rejects AoE 3x3 tools when {@code avoidAoE == true},
-     * and flags {@code instantBreakRisk} whenever {@code relHardness >= INSTANT_BREAK_GUARD_THRESHOLD}.
+     * 严格匹配所需工具类别与挖掘等级，在 {@code avoidAoE == true} 时排除 3x3 AoE 工具，
+     * 并在 {@code relHardness >= INSTANT_BREAK_GUARD_THRESHOLD} 时标记 {@code instantBreakRisk}。
      */
     public static MatchResult selectBestTool(BlockRequirement req,
                                              List<ToolCandidate> candidates,
@@ -175,8 +175,8 @@ public final class GtnhToolMatchLogic {
                 if (req.requiresToolToDrop && (!levelMatch || (!req.requiredToolClass.isEmpty() && !classMatch))) {
                     continue;
                 }
-                // On fragile blocks that drop by bare hand (!requiresToolToDrop && !specialGtOrModTool),
-                // skip non-effective tools with digSpeed <= 1.05F so bare hand SLOT_NONE wins instead of wasting GT Wrench durability!
+                // 对于徒手即可掉落的脆弱方块（!requiresToolToDrop && !specialGtOrModTool），
+                // 跳过挖掘速度 digSpeed <= 1.05F 的非对口工具，优先空手（SLOT_NONE）挖掘以免白白消耗 GT 扳手耐久！
                 if (!req.requiresToolToDrop && !req.specialGtOrModTool && !c.effective && c.digSpeed <= 1.05F) {
                     continue;
                 }
@@ -230,7 +230,7 @@ public final class GtnhToolMatchLogic {
                 RtsI18n.zhEn("缺少匹配工具: 需要 ", "Missing matching tool: requires ") + req.describe());
     }
 
-    /** Extracts the head material ID from a Tinkers' Construct {@code #tic=<head>,<handle>...} registry key, or -1. */
+    /** 从匠魂（TiC）{@code #tic=<head>,<handle>...} 注册键中提取镐头材料 ID，失败返回 -1。 */
     public static int parseTicHeadMaterialId(String registryId) {
         if (registryId == null) return -1;
         int idx = registryId.indexOf("#tic=");
@@ -255,11 +255,11 @@ public final class GtnhToolMatchLogic {
     }
 
     /**
-     * Pure headless-testable special GT/mod tool-class override resolver.
-     * Ensures GT5u cables always resolve to {@code "cutter"} before falling back to generic GT {@code "wrench"}.
+     * 可无头测试的 GT/模组特殊工具类别覆盖解析器。
+     * 确保 GT5u 线缆始终优先解析为剪线钳 {@code "cutter"}，而不会回退成通用的 GT 扳手 {@code "wrench"}。
      *
-     * @return non-empty override tool class ({@code "cutter"}, {@code "wrench"}, {@code "crowbar"}) if a special
-     *         mod tool is required, or {@code ""} for standard Forge/Waila tool matching.
+     * @return 若需要特殊模组工具则返回非空覆盖工具类别（{@code "cutter"}、{@code "wrench"}、{@code "crowbar"}），
+     *         否则返回 {@code ""} 以走标准 Forge/Waila 工具匹配。
      */
     public static String resolveSpecialToolClass(String rawToolClass,
                                                  boolean isGtTile,
@@ -283,7 +283,7 @@ public final class GtnhToolMatchLogic {
         return "";
     }
 
-    /** Pure headless-testable AoE tool classifier. */
+    /** 可无头测试的纯逻辑 AoE 范围工具分类器。 */
     public static boolean isAoEToolDescriptor(String registryId,
                                               String className,
                                               String displayName,
@@ -322,7 +322,7 @@ public final class GtnhToolMatchLogic {
         return false;
     }
 
-    /** Pure headless-testable top-down + nearest demolition target selector (highest Y first, then nearest to player). */
+    /** 可无头测试的自顶向下 + 就近拆除目标选择器（最高 Y 坐标优先，同层取离玩家最近者）。 */
     public static int selectNextDemolitionPositionIndex(List<BlockPos3> positions, BlockPos3 playerFeet) {
         if (positions == null || positions.isEmpty()) return -1;
         int bestIdx = -1;

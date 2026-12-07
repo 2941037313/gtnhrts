@@ -58,7 +58,7 @@ public final class RtsVisualOverlayRenderer {
         Minecraft minecraft = Minecraft.getMinecraft();
         if (minecraft == null || minecraft.theWorld == null || minecraft.thePlayer == null) return;
 
-        // Always render RTS block placement/destroy animations (visible in BOTH RTS view & first-person!)
+        // 始终渲染 RTS 方块放置/破坏动画（在 RTS 视角与第一人称视角下均可见！）
         PlacementAnimationRenderer.render(minecraft);
 
         ClientRtsController controller = ClientRtsController.get();
