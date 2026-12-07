@@ -144,9 +144,29 @@ public final class LiquidOverlays {
             return (int) next;
         }
 
-        /** Plain Enter/NumpadEnter starts or enqueues immediately; Shift+Enter adds to queue without starting. */
+        /**
+         * Confirmation action for the Quantity Picker modal:
+         * <ul>
+         *   <li>{@link #OPEN_RECIPE_TREE}: Plain Enter / Primary button — adds item to queue, plans tree, and opens the Recipe Tree tab to choose/inspect recipes before crafting;</li>
+         *   <li>{@link #START_IMMEDIATELY}: Shift+Enter / Secondary button — starts or enqueues auto-crafting immediately;</li>
+         *   <li>{@link #QUEUE_ONLY}: Ctrl+Enter / Tertiary button — adds item to queue without leaving the current screen.</li>
+         * </ul>
+         */
+        public enum ConfirmAction {
+            OPEN_RECIPE_TREE,
+            START_IMMEDIATELY,
+            QUEUE_ONLY
+        }
+
+        public static ConfirmAction resolveEnterAction(boolean shiftDown, boolean ctrlDown) {
+            if (ctrlDown) return ConfirmAction.QUEUE_ONLY;
+            if (shiftDown) return ConfirmAction.START_IMMEDIATELY;
+            return ConfirmAction.OPEN_RECIPE_TREE;
+        }
+
+        /** Plain Enter/NumpadEnter opens the Recipe Tree first; Shift+Enter starts or enqueues immediately. */
         public static boolean shouldStartImmediatelyOnEnter(boolean shiftDown) {
-            return !shiftDown;
+            return resolveEnterAction(shiftDown, false) == ConfirmAction.START_IMMEDIATELY;
         }
 
         /** Mouse wheel delta per notch in Quantity Picker: ±1 normal, ±8 with Shift, ±64 with Ctrl. */
@@ -343,7 +363,7 @@ public final class LiquidOverlays {
             return true;
         }
         if (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
-            confirmQuantityPicker(ui, QuantityMath.shouldStartImmediatelyOnEnter(shiftDown), toast);
+            confirmQuantityPicker(ui, QuantityMath.resolveEnterAction(shiftDown, ctrlDown), toast);
             return true;
         }
         if (qtyInput == null) {
@@ -451,46 +471,80 @@ public final class LiquidOverlays {
         return DigitKeyPolicy.resolveDigitChar(typedChar, keyCode, ctrlDown);
     }
 
-    private void confirmQuantityPicker(LiquidWidgets ui, boolean startImmediately, Consumer<String> toast) {
+    private void confirmQuantityPicker(LiquidWidgets ui, QuantityMath.ConfirmAction action, Consumer<String> toast) {
         if (qtyKey == null) {
             close(ui);
             return;
         }
+        QuantityMath.ConfirmAction effectiveAction = action != null ? action : QuantityMath.ConfirmAction.OPEN_RECIPE_TREE;
         boolean fluid = QuantityMath.isFluidUnit(qtyKey);
         int qty = QuantityMath.parseQuantity(qtyInput != null ? qtyInput.value : String.valueOf(QuantityMath.defaultQuantity(fluid)), fluid);
         ItemStack stack = (qtyStackRaw instanceof ItemStack) ? ((ItemStack) qtyStackRaw).copy() : null;
         boolean hasPin = qtyPinnedMachineId != null && !qtyPinnedMachineId.isEmpty();
-        String name = qtyDisplayName.isEmpty() ? qtyKey.displayName : qtyDisplayName;
+        String name = (qtyDisplayName == null || qtyDisplayName.isEmpty()) ? qtyKey.displayName : qtyDisplayName;
         String qtyLabel = fluid ? (qty + " mB") : ("×" + qty);
+        ProductionQueue.get().clearLastDiagnosticPlan();
+
         String msg;
-        if (startImmediately) {
+        boolean openTree = (effectiveAction == QuantityMath.ConfirmAction.OPEN_RECIPE_TREE);
+        if (effectiveAction == QuantityMath.ConfirmAction.START_IMMEDIATELY) {
             UiActionResult res = RtsUiApi.crafting().enqueueOrStart(qtyKey, stack, qty, qtyPinnedMachineId);
             msg = (res != null && res.message != null && !res.message.isEmpty())
                     ? res.message
                     : RtsI18n.zhEn("已加入并启动：" + name + " " + qtyLabel, "Queued & started: " + name + " " + qtyLabel);
-            MuoniumIslandBridge.publishNotice(
-                    com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
-                            ? RtsI18n.zhEn("已追加排队", "Queued")
-                            : RtsI18n.zhEn("立即合成", "Craft Now"),
-                    name + " " + qtyLabel, (res != null && res.ok) ? "ok" : "warn");
-        } else {
-            int idx = hasPin
-                    ? ProductionQueue.get().addWithPinnedRecipe(qtyKey, stack, qty, qtyPinnedMachineId)
-                    : ProductionQueue.get().addOrIncrement(qtyKey, stack, qty);
             try {
-                if (!com.gtnhrts.execution.TaskManager.get().isAutoControlActive()) {
-                    RtsUiApi.crafting().scanAndReplanQueue();
-                }
+                MuoniumIslandBridge.publishNotice(
+                        com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
+                                ? RtsI18n.zhEn("已追加排队", "Queued")
+                                : RtsI18n.zhEn("立即合成", "Craft Now"),
+                        name + " " + qtyLabel, (res != null && res.ok) ? "ok" : "warn");
             } catch (Throwable ignored) {}
-            msg = RtsI18n.zhEn(
-                    "已加入生产队列：" + name + " " + qtyLabel + (hasPin ? "（已锁定配方）" : ""),
-                    "Added to queue: " + name + " " + qtyLabel + (hasPin ? " (Recipe Pinned)" : ""));
-            MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("已加入生产队列", "Added to Queue"), name + " " + qtyLabel, "ok");
+        } else {
+            boolean busy = false;
+            try { busy = com.gtnhrts.execution.TaskManager.get().isAutoControlActive(); } catch (Throwable ignored) {}
+            int idx;
+            if (busy) {
+                idx = ProductionQueue.get().addNewEntryWithPinnedRecipe(qtyKey, stack, qty, qtyPinnedMachineId);
+            } else {
+                idx = hasPin
+                        ? ProductionQueue.get().addWithPinnedRecipe(qtyKey, stack, qty, qtyPinnedMachineId)
+                        : ProductionQueue.get().addOrIncrement(qtyKey, stack, qty);
+            }
+            if (idx >= 0) {
+                ProductionQueue.get().setSelectedIndex(idx);
+            }
+            try {
+                RtsUiApi.crafting().scanAndReplanQueue();
+            } catch (Throwable ignored) {}
+            if (openTree) {
+                msg = RtsI18n.zhEn(
+                        "已展开配方树：" + name + " " + qtyLabel + "（点击节点可切换配方）",
+                        "Recipe Tree ready: " + name + " " + qtyLabel + " (click nodes to pick recipes)");
+                try {
+                    MuoniumIslandBridge.publishNotice(
+                            RtsI18n.zhEn("选择配方", "Pick Recipes"),
+                            name + " " + qtyLabel, "ok");
+                } catch (Throwable ignored) {}
+            } else {
+                msg = RtsI18n.zhEn(
+                        "已加入生产队列：" + name + " " + qtyLabel + (hasPin ? "（已锁定配方）" : ""),
+                        "Added to queue: " + name + " " + qtyLabel + (hasPin ? " (Recipe Pinned)" : ""));
+                try {
+                    MuoniumIslandBridge.publishNotice(
+                            RtsI18n.zhEn("已加入生产队列", "Added to Queue"),
+                            name + " " + qtyLabel, "ok");
+                } catch (Throwable ignored) {}
+            }
         }
         Runnable cb = this.qtyOnMutated;
         close(ui);
         if (cb != null) {
             cb.run();
+        }
+        if (openTree) {
+            try {
+                com.gtnhrts.nei.RtsRecipeButton.openRtsRecipeTreeScreen(Minecraft.getMinecraft());
+            } catch (Throwable ignored) {}
         }
         if (toast != null) {
             toast.accept(msg);
@@ -554,7 +608,7 @@ public final class LiquidOverlays {
 
         int sw, sh, sx, sy;
         if (renderedSheet == Sheet.QUANTITY_PICKER) {
-            sw = Math.min(472, Math.max(340, vw - 48));
+            sw = Math.min(504, Math.max(360, vw - 40));
             sh = 302;
             sx = (vw - sw) / 2;
             sy = Math.max(48, (vh - sh) / 2);
@@ -649,10 +703,10 @@ public final class LiquidOverlays {
                         : RtsI18n.zhEn("选择生产数量", "Select Production Quantity"));
         fTitle.draw(fTitle.trim(title, innerW - 36), sx + pad, sy + 16, pal.ink);
         String subHint = fluid
-                ? RtsI18n.zhEn("滚轮调数 (±1000 / Shift±8000 / Ctrl±64000 mB) · Enter 立即合成 · Shift+Enter 仅入队",
-                        "Wheel (±1k / Shift±8k / Ctrl±64k mB) · Enter Craft Now · Shift+Enter Queue Only")
-                : RtsI18n.zhEn("滚轮调数 (±1 / Shift±8 / Ctrl±64) · Enter 立即合成 · Shift+Enter 仅入队",
-                        "Wheel (±1 / Shift±8 / Ctrl±64) · Enter Craft Now · Shift+Enter Queue Only");
+                ? RtsI18n.zhEn("滚轮调数 (±1000 / Shift±8000 / Ctrl±64000 mB) · Enter 进配方树 · Shift+Enter 直接合成",
+                        "Wheel (±1k / Shift±8k / Ctrl±64k mB) · Enter Recipe Tree · Shift+Enter Craft Now")
+                : RtsI18n.zhEn("滚轮调数 (±1 / Shift±8 / Ctrl±64) · Enter 进配方树选配方 · Shift+Enter 直接合成",
+                        "Wheel (±1 / Shift±8 / Ctrl±64) · Enter Recipe Tree · Shift+Enter Craft Now");
         fSub.draw(fSub.trim(subHint, innerW - 36), sx + pad, sy + 37, pal.muted);
         ui.drawIconButton(sx + sw - 42, sy + 15, 28, 28, RtsIcons.Icon.CLOSE, "text", mx, my, new Runnable() {
             @Override public void run() { close(ui); }
@@ -679,7 +733,7 @@ public final class LiquidOverlays {
         String stockVal = fluid ? (qtyAvailableStock + " mB") : String.valueOf(qtyAvailableStock);
         String stockSub = RtsI18n.zhEn("当前可用库存：" + stockVal, "Available Stock: " + stockVal);
         if (hasPin) {
-            stockSub += RtsI18n.zhEn(" · 锁定：", " · Pinned: ") + RtsI18n.machineName(qtyPinnedMachineId);
+            stockSub += RtsI18n.zhEn(" · 锁定：", " · Pinned: ") + RtsI18n.pinSummary(qtyPinnedMachineId);
         }
         fSub.draw(fSub.trim(stockSub, textMaxW), textX, itemY + 29, pal.muted);
 
@@ -716,8 +770,12 @@ public final class LiquidOverlays {
                 @Override
                 public void run() {
                     boolean shift = false;
-                    try { shift = GuiScreen.isShiftKeyDown(); } catch (Throwable ignored) {}
-                    confirmQuantityPicker(ui, QuantityMath.shouldStartImmediatelyOnEnter(shift), toast);
+                    boolean ctrl = false;
+                    try {
+                        shift = GuiScreen.isShiftKeyDown();
+                        ctrl = GuiScreen.isCtrlKeyDown();
+                    } catch (Throwable ignored) {}
+                    confirmQuantityPicker(ui, QuantityMath.resolveEnterAction(shift, ctrl), toast);
                 }
             };
             ui.drawTextInputWithIcon(qtyInput, sx + pad + stepBtnW + inGap, inY, inW, 36, RtsIcons.Icon.CRAFTING);
@@ -770,25 +828,33 @@ public final class LiquidOverlays {
             cx += wThis + chipGap;
         }
 
-        // 4. Footer Actions: 立即合成 / 追加排队 (Enter) | 仅入队列 (Shift+Enter) | 取消 (Esc)
+        // 4. Footer Actions: 进配方树选配方 (Enter) | 直接合成 (Shift+Enter) | 仅入队 (Ctrl+Enter) | 取消 (Esc)
         int btnY = sy + sh - 52;
-        int bGap = 8;
-        int cancelW = 88;
-        int queueOnlyW = 98;
-        int craftNowW = Math.max(124, innerW - cancelW - queueOnlyW - bGap * 2);
+        int bGap = 6;
+        int cancelW = Math.max(66, Math.min(82, innerW * 17 / 100));
+        int queueOnlyW = Math.max(68, Math.min(84, innerW * 18 / 100));
+        int craftNowW = Math.max(88, Math.min(110, innerW * 24 / 100));
+        int openTreeW = Math.max(112, innerW - cancelW - queueOnlyW - craftNowW - bGap * 3);
+        String treeBtnLabel = RtsI18n.zhEn("进配方树 (Enter)", "Recipe Tree (Enter)");
         String craftBtnLabel = com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
-                ? RtsI18n.zhEn("追加排队 (Enter)", "Enqueue (Enter)")
-                : RtsI18n.zhEn("立即合成 (Enter)", "Craft Now (Enter)");
-        ui.drawIconTextButton(sx + pad, btnY, craftNowW, 34, RtsIcons.Icon.PLAY, craftBtnLabel, "primary", mx, my, new Runnable() {
-            @Override public void run() { confirmQuantityPicker(ui, true, toast); }
+                ? RtsI18n.zhEn("追加排队", "Enqueue")
+                : RtsI18n.zhEn("直接合成", "Craft Now");
+        int bx = sx + pad;
+        ui.drawIconTextButton(bx, btnY, openTreeW, 34, RtsIcons.Icon.CRAFTING, treeBtnLabel, "primary", mx, my, new Runnable() {
+            @Override public void run() { confirmQuantityPicker(ui, QuantityMath.ConfirmAction.OPEN_RECIPE_TREE, toast); }
         }, null);
-        ui.drawIconTextButton(sx + pad + craftNowW + bGap, btnY, queueOnlyW, 34, RtsIcons.Icon.PLUS,
-                RtsI18n.zhEn("仅入队列", "Queue Only"), "ghost", mx, my, new Runnable() {
-            @Override public void run() { confirmQuantityPicker(ui, false, toast); }
+        bx += openTreeW + bGap;
+        ui.drawIconTextButton(bx, btnY, craftNowW, 34, RtsIcons.Icon.PLAY, craftBtnLabel, "on", mx, my, new Runnable() {
+            @Override public void run() { confirmQuantityPicker(ui, QuantityMath.ConfirmAction.START_IMMEDIATELY, toast); }
         }, null);
-        ui.drawIconTextButton(sx + pad + craftNowW + bGap + queueOnlyW + bGap, btnY,
-                Math.max(70, (sx + pad + innerW) - (sx + pad + craftNowW + bGap + queueOnlyW + bGap)),
-                34, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消 (Esc)", "Cancel (Esc)"), "ghost", mx, my, new Runnable() {
+        bx += craftNowW + bGap;
+        ui.drawIconTextButton(bx, btnY, queueOnlyW, 34, RtsIcons.Icon.PLUS,
+                RtsI18n.zhEn("仅入队", "Queue"), "ghost", mx, my, new Runnable() {
+            @Override public void run() { confirmQuantityPicker(ui, QuantityMath.ConfirmAction.QUEUE_ONLY, toast); }
+        }, null);
+        bx += queueOnlyW + bGap;
+        ui.drawIconTextButton(bx, btnY, Math.max(60, (sx + pad + innerW) - bx),
+                34, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("取消", "Cancel"), "ghost", mx, my, new Runnable() {
                     @Override public void run() { close(ui); }
                 }, null);
     }

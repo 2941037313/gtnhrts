@@ -8,6 +8,7 @@ import com.gtnhrts.hud.RtsHudOverlay;
 import com.gtnhrts.nei.NeiBridge;
 import com.gtnhrts.nei.RtsRecipeButtonHandler;
 import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.recipe.ProductionQueue;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.ui.screen.LiquidOverlays;
@@ -209,17 +210,26 @@ public class PlayerUxErgonomicsTest {
                 "Ctrl+Left-Click must craft 1 stack (64) immediately");
         assertEquals(16, com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 16),
                 "Ctrl+Left-Click on 16-stack item crafts 1 stack (16)");
-        assertEquals("左键: 选数合成 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组",
+        assertEquals("左键: 选数进配方树 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组",
                 com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH);
 
         String zhLang = readUtf8("src/main/resources/assets/gtnhrts/lang/zh_CN.lang");
         assertTrue(zhLang.contains("gui.gtnhrts.nei_btn.add_desc=" + com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH));
 
-        // 3. Quantity Picker Enter = startNow (enqueueOrStart), Shift+Enter = queue-only, and Mouse Wheel (±1 / ±8 / ±64)
-        assertTrue(LiquidOverlays.QuantityMath.shouldStartImmediatelyOnEnter(false),
-                "Plain Enter/NumpadEnter must start/enqueue immediately");
-        assertFalse(LiquidOverlays.QuantityMath.shouldStartImmediatelyOnEnter(true),
-                "Shift+Enter must queue-only without immediate start");
+        // 3. Quantity Picker: Plain Enter -> OPEN_RECIPE_TREE, Shift+Enter -> START_IMMEDIATELY, Ctrl+Enter -> QUEUE_ONLY, and Mouse Wheel (±1 / ±8 / ±64)
+        assertEquals(LiquidOverlays.QuantityMath.ConfirmAction.OPEN_RECIPE_TREE,
+                LiquidOverlays.QuantityMath.resolveEnterAction(false, false),
+                "Plain Enter/NumpadEnter must enter the Recipe Tree first so player can review/pick recipes");
+        assertEquals(LiquidOverlays.QuantityMath.ConfirmAction.START_IMMEDIATELY,
+                LiquidOverlays.QuantityMath.resolveEnterAction(true, false),
+                "Shift+Enter must start/enqueue immediately");
+        assertEquals(LiquidOverlays.QuantityMath.ConfirmAction.QUEUE_ONLY,
+                LiquidOverlays.QuantityMath.resolveEnterAction(false, true),
+                "Ctrl+Enter must queue-only without leaving current screen");
+        assertFalse(LiquidOverlays.QuantityMath.shouldStartImmediatelyOnEnter(false),
+                "Plain Enter must NOT skip the Recipe Tree");
+        assertTrue(LiquidOverlays.QuantityMath.shouldStartImmediatelyOnEnter(true),
+                "Shift+Enter must trigger immediate start/enqueue");
 
         assertEquals(1, LiquidOverlays.QuantityMath.wheelStepDelta(120, false, false));
         assertEquals(-1, LiquidOverlays.QuantityMath.wheelStepDelta(-120, false, false));
@@ -248,6 +258,26 @@ public class PlayerUxErgonomicsTest {
         overlays.scroll(-240, false, false); // -2 -> clamps at 1
         assertEquals("1", overlays.getQuantityInputValue());
         overlays.close(ui);
+
+        // 4. End-to-end headless check: typing quantity + pressing plain Enter queues item, selects it, pins machine, & closes modal
+        ProductionQueue.get().clear();
+        ProductionQueue.get().clearPinnedRecipes();
+        ItemKey rodKey = ItemKey.of("gregtech:gt.metaitem.01", 23305, "钢杆");
+        overlays.openQuantityPickerHeadless(ui, rodKey, "gt.recipe.extruder");
+        overlays.handleKeyTyped(ui, '1', 2, false, false, null);
+        overlays.handleKeyTyped(ui, '6', 7, false, false, null);
+        assertEquals("16", overlays.getQuantityInputValue());
+        String[] toastCapture = { "" };
+        overlays.handleKeyTyped(ui, '\r', 28, false, false, s -> toastCapture[0] = s);
+        assertFalse(overlays.isQuantityPickerOpen(), "Quantity Picker must close on Enter");
+        assertEquals(1, ProductionQueue.get().size());
+        assertEquals(0, ProductionQueue.get().getSelectedIndex());
+        assertEquals(16, ProductionQueue.get().getSelectedEntry().getCount());
+        assertEquals("gt.recipe.extruder", ProductionQueue.get().getSelectedEntry().getPinnedRecipeOverride());
+        assertTrue(toastCapture[0].contains("配方树") || toastCapture[0].contains("Recipe Tree"),
+                "Plain Enter toast must indicate opening Recipe Tree, got: " + toastCapture[0]);
+        ProductionQueue.get().clear();
+        ProductionQueue.get().clearPinnedRecipes();
     }
 
     @Test

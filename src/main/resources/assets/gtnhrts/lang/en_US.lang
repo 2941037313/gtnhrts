@@ -92,7 +92,7 @@ gui.gtnhrts.notice.planner_imported=Imported %d target(s) from GTNH Planner
 gui.gtnhrts.notice.planner_empty=No final outputs found in active GTNH Planner tab
 
 gui.gtnhrts.nei_btn.add_title=Add to RTS Production Queue
-gui.gtnhrts.nei_btn.add_desc=Left-Click: Pick Qty | Shift+Click: Craft 1 Now | Ctrl+Click: Craft 1 Stack Now
+gui.gtnhrts.nei_btn.add_desc=Left-Click: Pick Qty & Tree | Shift+Click: Craft 1 Now | Ctrl+Click: Craft 1 Stack Now
 gui.gtnhrts.nei_btn.select_title=Select Recipe for RTS Tree
 gui.gtnhrts.nei_btn.select_desc=Click to use this recipe & return to RTS
 gui.gtnhrts.nei_btn.select_mismatch=Does not produce target item

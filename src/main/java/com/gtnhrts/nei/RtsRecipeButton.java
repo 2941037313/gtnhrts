@@ -1,8 +1,11 @@
 package com.gtnhrts.nei;
 
+import com.gtnhrts.recipe.InGameRecipeSource;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.recipe.PinnedRecipeSpec;
 import com.gtnhrts.recipe.ProductionQueue;
+import com.gtnhrts.recipe.RecipeStep;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import codechicken.nei.PositionedStack;
@@ -72,35 +75,55 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         String machineId = resolveMachineId(handlerRef.handler);
         Minecraft mc = Minecraft.getMinecraft();
 
+        ItemStack outStack = extractPrimaryOutput(handlerRef);
+        ItemKey cardOutKey = outStack != null ? ItemKeyAdapter.fromRecipeOrNeiStack(outStack) : null;
+        if (cardOutKey == null) {
+            List<ItemKey> flOuts = extractAllOutputFluidKeys(handlerRef);
+            if (!flOuts.isEmpty()) {
+                cardOutKey = flOuts.get(0);
+            }
+        }
+        if ("tconstruct:smeltery".equals(machineId) && cardOutKey != null && cardOutKey.isFluid()) {
+            cardOutKey = ItemKey.smelteryFluid(cardOutKey.getFluidName(), cardOutKey.displayName);
+        }
+
         if (resolveMode && ProductionQueue.get().isResolvingRecipe()) {
             ItemKey pending = ProductionQueue.get().getPendingResolutionKey();
-            ProductionQueue.get().pinRecipe(pending, machineId);
+            String pinForPending = resolvePinSpec(handlerRef, machineId, pending, cardOutKey);
+            String pinForCard = (cardOutKey != null && !cardOutKey.equals(pending))
+                    ? resolvePinSpec(handlerRef, machineId, cardOutKey, pending)
+                    : pinForPending;
+            ProductionQueue.get().pinRecipeResolution(pending, cardOutKey, pinForPending, pinForCard);
             ProductionQueue.get().clearPendingResolution();
             try { com.gtnhrts.api.ui.RtsUiApi.crafting().scanAndReplanQueue(); } catch (Throwable ignored) {}
             openRtsRecipeTreeScreen(mc);
             return;
         }
 
-        ItemStack outStack = extractPrimaryOutput(handlerRef);
-        if (outStack == null) return;
-        ItemKey key = ItemKeyAdapter.fromRecipeOrNeiStack(outStack);
-        if (key == null) return;
+        if (cardOutKey == null) return;
+        if (outStack == null) {
+            outStack = ItemKeyAdapter.toStack(cardOutKey);
+        }
+        ItemKey key = cardOutKey;
+        String pinSpec = resolvePinSpec(handlerRef, machineId, key, key);
 
         boolean isFluid = key.isFluid() || key.isSmelteryFluid();
+        int maxStack = outStack != null ? outStack.getMaxStackSize() : 64;
+        String dispName = outStack != null ? outStack.getDisplayName() : key.displayName;
         int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
-                GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), outStack.getMaxStackSize(), isFluid);
+                GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), maxStack, isFluid);
         if (quickCount > 0) {
-            com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, outStack, quickCount, machineId);
+            com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, outStack, quickCount, pinSpec);
             String qtyLbl = isFluid ? (" " + quickCount + " mB") : (" x" + quickCount);
             MuoniumIslandBridge.publishNotice(
                     com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
                             ? com.gtnhrts.client.RtsI18n.zhEn("已追加排队", "Queued")
                             : com.gtnhrts.client.RtsI18n.zhEn("立即合成", "Craft Now"),
-                    outStack.getDisplayName() + qtyLbl, "ok");
+                    dispName + qtyLbl, "ok");
             return;
         }
 
-        com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().open(key, outStack, machineId);
+        com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().open(key, outStack, pinSpec);
     }
 
     public static LiquidCommanderScreen openRtsRecipeTreeScreen(Minecraft mc) {
@@ -159,13 +182,24 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             }
             c = c.getSuperclass();
         }
+        String overlay = null;
         try {
-            String overlay = handler.getOverlayIdentifier();
+            overlay = handler.getOverlayIdentifier();
             if (overlay != null && overlay.contains("blockrenderer6343")) {
                 return true;
             }
         } catch (Throwable ignored) {}
-        return false;
+        String mapName = null;
+        try {
+            if (handler instanceof GTNEIDefaultHandler) {
+                RecipeMap<?> map = ((GTNEIDefaultHandler) handler).getRecipeMap();
+                if (map != null) mapName = map.unlocalizedName;
+            }
+        } catch (LinkageError | RuntimeException ignored) {}
+        String handlerId = null;
+        try { handlerId = handler.getHandlerId(); } catch (Throwable ignored) {}
+        String effMid = (mapName != null && !mapName.isEmpty()) ? mapName : handlerId;
+        return PinnedRecipeSpec.isUnsupportedNonCraftingHandler(handler.getClass().getName(), overlay, effMid);
     }
 
     private static boolean isDummyBlockRendererStack(ItemStack stack) {
@@ -185,6 +219,13 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             GTRecipe gtRecipe = tryExtractGtRecipe(ref);
             boolean gtHasFluidOut = hasNonEmptyFluidOutput(gtRecipe);
             PositionedStack res = ref.handler.getResultStack(ref.recipeIndex);
+            FluidStack tankRes = extractFluidFromPositionedStack(res);
+            if (tankRes != null && tankRes.getFluid() != null) {
+                try {
+                    ItemStack disp = GTUtility.getFluidDisplayStack(tankRes, false);
+                    if (disp != null) return disp.copy();
+                } catch (Throwable ignored) {}
+            }
             if (res != null && res.items != null) {
                 for (ItemStack st : res.items) {
                     if (st != null && !isDummyBlockRendererStack(st)
@@ -241,6 +282,13 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if (ref == null || ref.handler == null || isBlockRendererMultiblockHandler(ref.handler)) return list;
         try {
             PositionedStack res = ref.handler.getResultStack(ref.recipeIndex);
+            FluidStack tankRes = extractFluidFromPositionedStack(res);
+            if (tankRes != null && tankRes.getFluid() != null) {
+                try {
+                    ItemStack disp = GTUtility.getFluidDisplayStack(tankRes, false);
+                    if (disp != null) list.add(disp.copy());
+                } catch (Throwable ignored) {}
+            }
             if (res != null && res.items != null) {
                 for (ItemStack st : res.items) {
                     if (st != null && !isDummyBlockRendererStack(st)) list.add(st);
@@ -269,8 +317,312 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         if (ref == null || ref.handler == null || isBlockRendererMultiblockHandler(ref.handler)) return fluids;
         try {
             extractGtDefaultOutputs(ref, null, fluids);
+            PositionedStack res = ref.handler.getResultStack(ref.recipeIndex);
+            appendFluidKeysFromPositionedStack(res, fluids);
+            if (!(ref.handler instanceof GTNEIDefaultHandler)) {
+                List<PositionedStack> others = ref.handler.getOtherStacks(ref.recipeIndex);
+                if (others != null) {
+                    for (PositionedStack ps : others) {
+                        appendFluidKeysFromPositionedStack(ps, fluids);
+                    }
+                }
+            }
         } catch (Throwable ignored) {}
         return fluids;
+    }
+
+    private static java.lang.reflect.Method mPositionedTankGetFluid;
+    private static java.lang.reflect.Field fPositionedTankCachedFluid;
+    private static boolean positionedTankReflectInit;
+
+    private static FluidStack extractFluidFromPositionedStack(PositionedStack ps) {
+        if (ps == null) return null;
+        String clsName = ps.getClass().getName();
+        if (clsName.contains("PositionedStack$Tank") || clsName.endsWith("$Tank")) {
+            if (!positionedTankReflectInit) {
+                positionedTankReflectInit = true;
+                try {
+                    Class<?> tankCls = Class.forName("codechicken.nei.PositionedStack$Tank");
+                    mPositionedTankGetFluid = tankCls.getDeclaredMethod("getFluidStack");
+                    mPositionedTankGetFluid.setAccessible(true);
+                } catch (Throwable ignored) {}
+                try {
+                    Class<?> tankCls = Class.forName("codechicken.nei.PositionedStack$Tank");
+                    fPositionedTankCachedFluid = tankCls.getDeclaredField("cachedFluidStack");
+                    fPositionedTankCachedFluid.setAccessible(true);
+                } catch (Throwable ignored) {}
+            }
+            try {
+                if (mPositionedTankGetFluid != null) {
+                    Object fs = mPositionedTankGetFluid.invoke(ps);
+                    if (fs instanceof FluidStack && ((FluidStack) fs).getFluid() != null) {
+                        return (FluidStack) fs;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            try {
+                if (fPositionedTankCachedFluid != null) {
+                    Object fs = fPositionedTankCachedFluid.get(ps);
+                    if (fs instanceof FluidStack && ((FluidStack) fs).getFluid() != null) {
+                        return (FluidStack) fs;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private static void appendFluidKeysFromPositionedStack(PositionedStack ps, List<ItemKey> outFluids) {
+        if (ps == null || outFluids == null) return;
+        FluidStack tankFs = extractFluidFromPositionedStack(ps);
+        if (tankFs != null && tankFs.getFluid() != null) {
+            ItemKey fk = ItemKeyAdapter.fromFluid(tankFs);
+            if (fk != null && !outFluids.contains(fk)) {
+                outFluids.add(fk);
+            }
+        }
+        if (ps.items != null) {
+            for (ItemStack st : ps.items) {
+                if (st == null || isDummyBlockRendererStack(st)) continue;
+                FluidStack disp = ItemKeyAdapter.getDisplayFluid(st);
+                if (disp != null && disp.getFluid() != null) {
+                    ItemKey fk = ItemKeyAdapter.fromFluid(disp);
+                    if (fk != null && !outFluids.contains(fk)) {
+                        outFluids.add(fk);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolves an exact {@link PinnedRecipeSpec} (machineId + recipeId + summaryHint + inputSignature)
+     * for the specific NEI recipe card clicked by the player, disambiguating multiple recipes on the same machine.
+     */
+    public static String resolvePinSpec(RecipeHandlerRef ref,
+                                        String machineId,
+                                        ItemKey primaryTarget,
+                                        ItemKey fallbackTarget) {
+        if (ref == null || ref.handler == null || machineId == null || machineId.isEmpty()) {
+            return machineId != null ? machineId : "";
+        }
+        try {
+            int[] circuitHolder = new int[] { -1 };
+            List<PinnedRecipeSpec.SlotInput> slotInputs = extractCardSlotInputs(ref, machineId, circuitHolder);
+            List<RecipeStep> candidates = collectCandidatesForPin(primaryTarget, fallbackTarget, machineId);
+            if (!candidates.isEmpty()) {
+                RecipeStep best = PinnedRecipeSpec.findBestMatchingStep(
+                        candidates, machineId, circuitHolder[0], slotInputs);
+                if (best != null) {
+                    return PinnedRecipeSpec.encode(best);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return machineId;
+    }
+
+    private static List<RecipeStep> collectCandidatesForPin(ItemKey primaryTarget,
+                                                            ItemKey fallbackTarget,
+                                                            String machineId) {
+        List<RecipeStep> combined = new ArrayList<>();
+        java.util.Set<String> seenIds = new java.util.HashSet<>();
+        ItemKey[] probes = new ItemKey[4];
+        probes[0] = primaryTarget;
+        probes[1] = fallbackTarget;
+        if (primaryTarget != null && primaryTarget.isFluid()) {
+            probes[2] = ItemKey.smelteryFluid(primaryTarget.getFluidName(), primaryTarget.displayName);
+        } else if (primaryTarget != null && primaryTarget.isSmelteryFluid()) {
+            probes[2] = ItemKey.fluid(primaryTarget.getSmelteryFluidName(), primaryTarget.displayName);
+        }
+        if (fallbackTarget != null && fallbackTarget.isFluid()) {
+            probes[3] = ItemKey.smelteryFluid(fallbackTarget.getFluidName(), fallbackTarget.displayName);
+        } else if (fallbackTarget != null && fallbackTarget.isSmelteryFluid()) {
+            probes[3] = ItemKey.fluid(fallbackTarget.getSmelteryFluidName(), fallbackTarget.displayName);
+        }
+        for (ItemKey probe : probes) {
+            if (probe == null) continue;
+            List<RecipeStep> found = InGameRecipeSource.get().findRecipesProducing(probe);
+            if (found == null || found.isEmpty()) continue;
+            boolean anyMachineMatch = false;
+            for (RecipeStep s : found) {
+                if (s != null && machineId.equals(s.machineId)) {
+                    anyMachineMatch = true;
+                    if (seenIds.add(s.recipeId)) {
+                        combined.add(s);
+                    }
+                }
+            }
+            if (anyMachineMatch) {
+                return combined;
+            }
+        }
+        return combined;
+    }
+
+    private static boolean isIntegratedCircuitStack(ItemStack st) {
+        if (st == null || st.getItem() == null) return false;
+        try {
+            if (GTUtility.isAnyIntegratedCircuit(st)) return true;
+        } catch (LinkageError | RuntimeException ignored) {}
+        String reg = ItemKeyAdapter.getCachedRegistryId(st.getItem());
+        return reg != null && reg.contains("integrated_circuit");
+    }
+
+    private static List<PinnedRecipeSpec.SlotInput> extractCardSlotInputs(RecipeHandlerRef ref,
+                                                                          String machineId,
+                                                                          int[] circuitOut) {
+        List<PinnedRecipeSpec.SlotInput> slots = new ArrayList<>();
+        GTRecipe gtRecipe = tryExtractGtRecipe(ref);
+        boolean isTinkers = machineId != null && machineId.startsWith("tconstruct:");
+
+        if (gtRecipe != null) {
+            if (gtRecipe.mInputs != null) {
+                for (ItemStack st : gtRecipe.mInputs) {
+                    if (st != null && isIntegratedCircuitStack(st)) {
+                        circuitOut[0] = st.getItemDamage();
+                    }
+                }
+            }
+            for (ItemStack sp : extractGtSpecialStacks(gtRecipe.mSpecialItems)) {
+                if (isIntegratedCircuitStack(sp)) {
+                    circuitOut[0] = sp.getItemDamage();
+                }
+            }
+        }
+
+        List<PositionedStack> ingStacks = ref.handler.getIngredientStacks(ref.recipeIndex);
+        if (ingStacks != null) {
+            for (PositionedStack ps : ingStacks) {
+                if (ps == null) continue;
+                FluidStack tankFs = extractFluidFromPositionedStack(ps);
+                if (tankFs != null && tankFs.getFluid() != null && gtRecipe == null) {
+                    ItemKey fk = isTinkers
+                            ? ItemKeyAdapter.fromSmelteryFluid(tankFs)
+                            : ItemKeyAdapter.fromFluid(tankFs);
+                    if (fk != null) {
+                        slots.add(PinnedRecipeSpec.SlotInput.single(fk, Math.max(1, tankFs.amount)));
+                        continue;
+                    }
+                }
+                if (ps.items == null || ps.items.length == 0) continue;
+                List<ItemKey> alts = new ArrayList<>(ps.items.length);
+                int slotCount = 1;
+                boolean sawCount = false;
+                for (ItemStack st : ps.items) {
+                    if (st == null || st.getItem() == null || isDummyBlockRendererStack(st)) continue;
+                    if (isIntegratedCircuitStack(st)) {
+                        if (circuitOut[0] < 0) circuitOut[0] = st.getItemDamage();
+                        continue;
+                    }
+                    FluidStack dispFl = ItemKeyAdapter.getDisplayFluid(st);
+                    if (dispFl != null && dispFl.getFluid() != null) {
+                        if (gtRecipe != null && gtRecipe.mFluidInputs != null && gtRecipe.mFluidInputs.length > 0) {
+                            // GT fluid inputs are added below with exact mFluidInputs amounts
+                            continue;
+                        }
+                        ItemKey fk = isTinkers
+                                ? ItemKeyAdapter.fromSmelteryFluid(dispFl)
+                                : ItemKeyAdapter.fromFluid(dispFl);
+                        if (fk != null && !alts.contains(fk)) {
+                            alts.add(fk);
+                            if (!sawCount && dispFl.amount > 0) {
+                                slotCount = dispFl.amount;
+                                sawCount = true;
+                            }
+                        }
+                        continue;
+                    }
+                    ItemKey ik = ItemKeyAdapter.fromStack(st);
+                    if (ik != null && !alts.contains(ik)) {
+                        alts.add(ik);
+                        if (!sawCount && st.stackSize > 0) {
+                            slotCount = st.stackSize;
+                            sawCount = true;
+                        }
+                    }
+                }
+                if (!alts.isEmpty()) {
+                    slots.add(new PinnedRecipeSpec.SlotInput(alts, slotCount));
+                }
+            }
+        }
+
+        if (gtRecipe != null) {
+            if (slots.isEmpty() && gtRecipe.mInputs != null) {
+                for (ItemStack st : gtRecipe.mInputs) {
+                    if (st == null || st.getItem() == null || isIntegratedCircuitStack(st)) continue;
+                    ItemKey ik = ItemKeyAdapter.fromRecipeOrNeiStack(st);
+                    if (ik != null) {
+                        slots.add(PinnedRecipeSpec.SlotInput.single(ik, Math.max(1, st.stackSize)));
+                    }
+                }
+            }
+            for (ItemStack sp : extractGtSpecialStacks(gtRecipe.mSpecialItems)) {
+                if (isIntegratedCircuitStack(sp)) continue;
+                ItemKey ik = ItemKeyAdapter.fromRecipeOrNeiStack(sp);
+                if (ik == null) continue;
+                boolean already = false;
+                for (PinnedRecipeSpec.SlotInput existing : slots) {
+                    if (existing.alternatives.contains(ik)) {
+                        already = true;
+                        break;
+                    }
+                }
+                if (!already) {
+                    slots.add(PinnedRecipeSpec.SlotInput.single(ik, 1));
+                }
+            }
+            if (gtRecipe.mFluidInputs != null) {
+                for (FluidStack fs : gtRecipe.mFluidInputs) {
+                    if (fs == null || fs.getFluid() == null || fs.amount <= 0) continue;
+                    ItemKey fk = ItemKeyAdapter.fromFluid(fs);
+                    if (fk != null) {
+                        slots.add(PinnedRecipeSpec.SlotInput.single(fk, fs.amount));
+                    }
+                }
+            }
+        } else if (circuitOut[0] < 0) {
+            List<PositionedStack> others = ref.handler.getOtherStacks(ref.recipeIndex);
+            if (others != null) {
+                for (PositionedStack ps : others) {
+                    if (ps == null || ps.items == null) continue;
+                    for (ItemStack st : ps.items) {
+                        if (st != null && isIntegratedCircuitStack(st)) {
+                            circuitOut[0] = st.getItemDamage();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return slots;
+    }
+
+    private static List<ItemStack> extractGtSpecialStacks(Object special) {
+        if (special == null) return java.util.Collections.emptyList();
+        if (special instanceof ItemStack) {
+            ItemStack st = (ItemStack) special;
+            return st.getItem() != null
+                    ? java.util.Collections.singletonList(st)
+                    : java.util.Collections.emptyList();
+        }
+        if (special instanceof ItemStack[]) {
+            List<ItemStack> out = new ArrayList<>();
+            for (ItemStack st : (ItemStack[]) special) {
+                if (st != null && st.getItem() != null) out.add(st);
+            }
+            return out;
+        }
+        if (special instanceof Iterable) {
+            List<ItemStack> out = new ArrayList<>();
+            for (Object o : (Iterable<?>) special) {
+                if (o instanceof ItemStack && ((ItemStack) o).getItem() != null) {
+                    out.add((ItemStack) o);
+                }
+            }
+            return out;
+        }
+        return java.util.Collections.emptyList();
     }
 
     private static GTRecipe tryExtractGtRecipe(RecipeHandlerRef ref) {
@@ -369,11 +721,6 @@ public final class RtsRecipeButton extends GuiRecipeButton {
 
     public static String resolveMachineId(IRecipeHandler handler) {
         if (handler == null || isBlockRendererMultiblockHandler(handler)) return "";
-        String handlerCls = handler.getClass().getName();
-        if (handlerCls.contains("RecipeHandlerChisel")
-                || handlerCls.toLowerCase(java.util.Locale.ROOT).contains(".chisel.")) {
-            return "chisel:chisel";
-        }
         if (handler instanceof FurnaceRecipeHandler) {
             return "vanilla:furnace";
         }
@@ -388,14 +735,11 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 }
             }
         } catch (LinkageError | RuntimeException ignored) {}
-        String overlay = handler.getOverlayIdentifier();
-        if ("crafting".equals(overlay)) return "vanilla:crafting_table";
-        if ("smelting".equals(overlay)) return "vanilla:furnace";
-        if ("cokeoven".equalsIgnoreCase(overlay)
-                || handler.getClass().getName().toLowerCase(java.util.Locale.ROOT).contains("cokeoven")) {
-            return "railcraft:coke_oven";
-        }
-        return handler.getHandlerId();
+        String overlay = null;
+        try { overlay = handler.getOverlayIdentifier(); } catch (Throwable ignored) {}
+        String handlerId = null;
+        try { handlerId = handler.getHandlerId(); } catch (Throwable ignored) {}
+        return PinnedRecipeSpec.resolveMachineIdFromNames(handler.getClass().getName(), overlay, handlerId);
     }
 
     private static String tr(String key, String fallback) {

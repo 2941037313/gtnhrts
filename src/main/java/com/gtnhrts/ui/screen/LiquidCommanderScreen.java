@@ -285,8 +285,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     public void openCraftingSubTab(String subTab) {
         if (subTab != null && !subTab.isEmpty()) {
+            if (this.route != Route.CRAFTING) {
+                navigate(Route.CRAFTING);
+            }
             this.craftSubTab = subTab;
             this.stageScroll = 0;
+            if ("tree".equals(subTab)) {
+                this.collapsedTreePaths.clear();
+                this.cachedFlatTreeRoot = null;
+                this.ui.setScrollOffset("craft_tree_nodes", 0);
+            }
+            this.lastSnapshotMs = 0L;
         }
     }
 
@@ -2739,7 +2748,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     @Override
                     public void run() {
                         com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
-                        UiActionResult r = cr.enqueueOrStart(diagEntry.target, diagEntry.getIconStack(), diagEntry.getCount(), null);
+                        UiActionResult r = cr.enqueueOrStart(
+                                diagEntry.target, diagEntry.getIconStack(), diagEntry.getCount(), diagEntry.getPinnedRecipeOverride());
                         showToast(r != null ? r.message : RtsI18n.zhEn("已重试规划", "Retried planning"));
                         cachedFlatTreeRoot = null;
                         lastSnapshotMs = 0L;
@@ -2885,9 +2895,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             @Override
                             public void run() {
                                 ItemStack st = resolveTreeIcon(mr.item);
-                                if (st != null) {
-                                    NeiBridge.openRecipesFor(st);
-                                }
+                                NeiBridge.openRecipesFor(mr.item, st);
                             }
                         });
                         px += pillW + 6;
@@ -2900,6 +2908,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 int vis = Math.max(1, listH / rowH);
                 int tScroll = ui.registerScrollRegion("craft_tree_nodes", x + 10, listTop, w - 20, listH, flat.size(), vis);
                 int rowW = flat.size() > vis ? (w - 34) : (w - 24);
+                final com.gtnhrts.recipe.ProductionQueue.QueueEntry effEntryObj = useDiagnostic
+                        ? diagEntry
+                        : (sel != null && sel.index >= 0 && sel.index < com.gtnhrts.recipe.ProductionQueue.get().size()
+                                ? com.gtnhrts.recipe.ProductionQueue.get().getEntries().get(sel.index) : null);
+                final Map<String, String> activePinsMap = com.gtnhrts.recipe.ProductionQueue.get().getEffectivePinnedRecipes(effEntryObj);
                 int ny = listTop;
                 for (int i = tScroll; i < flat.size() && ny + cardH <= treeY + treeH - 6; i++) {
                     final TreeFilterPolicy.FlatNode fn = flat.get(i);
@@ -2967,9 +2980,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         curX += 28;
                     }
 
+                    String nodePinSpec = com.gtnhrts.recipe.ProductionQueue.lookupPinnedValue(activePinsMap, node.item);
+                    boolean nodeIsPinned = nodePinSpec != null && !nodePinSpec.isEmpty();
+                    String pinHint = nodeIsPinned ? com.gtnhrts.recipe.PinnedRecipeSpec.summaryHintOf(nodePinSpec) : "";
+                    if (nodeIsPinned && !pinHint.isEmpty() && !status.contains(pinHint)) {
+                        status = status + " · " + pinHint;
+                    }
                     int availTxt = Math.max(52, (chipX - 8) - curX);
-                    String label = (node.item != null ? node.item.displayName : "?") + " ×" + node.requiredCount;
-                    fBold.draw(fBold.trim(label, availTxt), curX, ny + 5, isLeafBottleneck ? pal.trmDanger() : pal.ink);
+                    String pinBadge = nodeIsPinned ? RtsI18n.zhEn(" [已钉选]", " [Pinned]") : "";
+                    String label = (node.item != null ? node.item.displayName : "?") + " ×" + node.requiredCount + pinBadge;
+                    fBold.draw(fBold.trim(label, availTxt), curX, ny + 5,
+                            isLeafBottleneck ? pal.trmDanger() : (nodeIsPinned ? pal.trmAccentText() : pal.ink));
                     fSub.draw(fSub.trim(status, availTxt), curX, ny + 22, pal.muted);
 
                     int bodyHitX = fn.expandable ? (rxRow + 30) : rxRow;
@@ -2979,10 +3000,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         public void run() {
                             if (node.item != null) {
                                 ItemStack st = resolveTreeIcon(node.item);
-                                if (st != null) {
-                                    com.gtnhrts.recipe.ProductionQueue.get().beginRecipeResolution(node.item, st);
-                                    NeiBridge.openRecipesFor(st);
-                                }
+                                com.gtnhrts.recipe.ProductionQueue.get().beginRecipeResolution(node.item, st);
+                                NeiBridge.openRecipesFor(node.item, st);
                             }
                         }
                     }, fn.expandable ? new Runnable() {
@@ -3092,23 +3111,43 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }, null);
             int listTop = by + 44;
             int listH = Math.max(60, (y + h) - listTop);
-            int rowStep = 40;
+            int rowStep = 46;
             int vis = Math.max(1, listH / rowStep);
             int pScroll = ui.registerScrollRegion("craft_pinned_list", x, listTop, w, listH, pinnedList.size(), vis);
             int rowW = pinnedList.size() > vis ? (w - 8) : w;
             int ry = listTop;
-            for (int i = pScroll; i < pinnedList.size() && ry + 36 <= listTop + listH; i++) {
+            for (int i = pScroll; i < pinnedList.size() && ry + 42 <= listTop + listH; i++) {
                 final Map.Entry<String, String> e = pinnedList.get(i);
-                ui.drawRow(x, ry, rowW, 36, false, false);
-                String machineDisp = com.gtnhrts.client.RtsI18n.machineName(e.getValue());
-                fReg.draw(fReg.trim(e.getKey() + "  →  " + machineDisp, Math.max(80, rowW - 56)), x + 14, ry + 10, pal.ink);
-                ui.drawIconButton(x + rowW - 36, ry + 4, 28, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
+                ui.drawRow(x, ry, rowW, 42, false, false);
+                ItemKey parsedKey = ItemKey.fromCanonicalKey(e.getKey());
+                ItemStack pinIcon = resolveTreeIcon(parsedKey);
+                int tx = x + 14;
+                if (pinIcon != null) {
+                    LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, pinIcon, x + 10, ry + 9);
+                    tx = x + 42;
+                }
+                String itemDisp = e.getKey();
+                if (pinIcon != null) {
+                    try {
+                        String dn = pinIcon.getDisplayName();
+                        if (dn != null && !dn.trim().isEmpty()) itemDisp = dn;
+                    } catch (Throwable ignored) {}
+                } else if (parsedKey != null && parsedKey.displayName != null && !parsedKey.displayName.isEmpty()) {
+                    itemDisp = parsedKey.displayName;
+                }
+                final String finalItemDisp = itemDisp;
+                String pinDisp = com.gtnhrts.client.RtsI18n.pinSummary(e.getValue());
+                int maxTxtW = Math.max(80, (x + rowW - 44) - tx);
+                fBold.draw(fBold.trim(finalItemDisp, maxTxtW), tx, ry + 6, pal.ink);
+                fSub.draw(fSub.trim("→ " + pinDisp, maxTxtW), tx, ry + 23, pal.trmAccentText());
+                ui.drawIconButton(x + rowW - 36, ry + 7, 28, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
                     @Override
                     public void run() {
                         cr.unpinRecipe(e.getKey());
+                        cachedFlatTreeRoot = null;
                         lastSnapshotMs = 0L;
                         refreshSnapshotsIfNeeded(true);
-                        showToast(RtsI18n.zhEn("已取消钉选并重规划：" + e.getKey(), "Unpinned & replanned: " + e.getKey()));
+                        showToast(RtsI18n.zhEn("已取消钉选并重规划：" + finalItemDisp, "Unpinned & replanned: " + finalItemDisp));
                     }
                 });
                 ry += rowStep;

@@ -171,18 +171,28 @@ public final class RtsI18n {
      */
     public static String machineName(String machineId) {
         if (machineId == null || machineId.isEmpty()) return tr("gtnhrts.station.machine", "Machine");
+        String cleanId = com.gtnhrts.recipe.PinnedRecipeSpec.machineIdOf(machineId);
+        if (cleanId.isEmpty()) return tr("gtnhrts.station.machine", "Machine");
         // 1. Official GTNH / GregTech / Mod lang key directly (e.g. gt.recipe.arcfurnace -> 电弧炉)
-        String direct = tr(machineId, null);
-        if (direct != null && !direct.equals(machineId)) {
+        String direct = tr(cleanId, null);
+        if (direct != null && !direct.equals(cleanId)) {
             return direct;
         }
         // 2. Our mod's canonical station/machine map
-        String key = "gtnhrts.machine." + machineId;
+        String key = "gtnhrts.machine." + cleanId;
         String mapped = tr(key, null);
         if (mapped != null && !mapped.equals(key)) {
             return mapped;
         }
-        return machineId;
+        return cleanId;
+    }
+
+    /** Formats a pinned recipe spec into localized machine name + distinguishing circuit/input hint. */
+    public static String pinSummary(String rawPin) {
+        if (rawPin == null || rawPin.isEmpty()) return "";
+        String mName = machineName(rawPin);
+        String hint = com.gtnhrts.recipe.PinnedRecipeSpec.summaryHintOf(rawPin);
+        return hint.isEmpty() ? mName : (mName + " · " + hint);
     }
 
     /** Resolves common GTNH dimension names to their official localized names when available. */

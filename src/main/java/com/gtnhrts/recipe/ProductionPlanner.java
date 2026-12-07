@@ -1129,13 +1129,39 @@ public final class ProductionPlanner {
                 return null;
             }
 
+            String pinned = lookupPinned(target);
+            List<RecipeStep> targetCandidates = new ArrayList<>(rawCandidates.size());
+            for (RecipeStep step : rawCandidates) {
+                if (matchesTargetOrToolFamily(step.primaryOutput, target)) {
+                    targetCandidates.add(step);
+                }
+            }
+            // Strict Pin Enforcement: when the user explicitly pinned a recipe or machine for this item,
+            // restrict candidate selection strictly to matching recipe(s) so we NEVER silently fall back
+            // to an unpinned recipe (e.g. Crafting Table) when the pinned machine/input is missing!
+            if (pinned != null && !pinned.isEmpty()) {
+                List<RecipeStep> exactMatches = new ArrayList<>();
+                List<RecipeStep> machineMatches = new ArrayList<>();
+                for (RecipeStep step : targetCandidates) {
+                    if (PinnedRecipeSpec.matchesExactRecipe(step, pinned)) {
+                        exactMatches.add(step);
+                    } else if (PinnedRecipeSpec.matchesMachine(step, pinned)) {
+                        machineMatches.add(step);
+                    }
+                }
+                if (!exactMatches.isEmpty()) {
+                    targetCandidates = exactMatches;
+                } else if (!machineMatches.isEmpty()) {
+                    targetCandidates = machineMatches;
+                }
+            }
+
             List<CandidateOption> options = new ArrayList<>();
             boolean sawUnavailableMachine = false;
             String missingStationHint = null;
             List<RecipeStep> unreachableCandidates = null;
 
-            for (RecipeStep step : rawCandidates) {
-                if (!matchesTargetOrToolFamily(step.primaryOutput, target)) continue;
+            for (RecipeStep step : targetCandidates) {
                 WorldStation assigned = findBestStationFor(step);
                 if (assigned == null && step.kind != RecipeStep.Kind.CRAFTING_2X2 && step.kind != RecipeStep.Kind.CHISEL) {
                     sawUnavailableMachine = true;
@@ -1180,13 +1206,11 @@ public final class ProductionPlanner {
                 return null;
             }
 
-            String pinned = pinnedRecipes.get(target.canonicalKey());
             boolean bestMaterialToolTarget = isBestMaterialToolTarget(target);
             boolean rodTarget = RodPriorityPolicy.isRodTypeTarget(target);
-            // Sort priority (Yield-First when materials are sufficient, Extruder-First for Rods, and Best-Available-Material for GT tools/Crowbars!):
-            if (bestMaterialToolTarget) {
-                // Bug #9: Regardless of which tool/crowbar material recipe the user clicked,
-                // pick the highest-durability/tier material directly craftable from current stock!
+            // Sort priority (User Pin ALWAYS first — even on GT tools/Crowbars! Then Yield-First, Extruder-First for Rods, Best-Material for unpinned tools):
+            if (bestMaterialToolTarget && (pinned == null || pinned.isEmpty())) {
+                // Bug #9: When NOT explicitly pinned, pick the highest-durability/tier tool material directly craftable from current stock!
                 options.sort(Comparator
                         .comparingInt((CandidateOption o) -> o.recipe.isRecycle ? 1 : 0)
                         .thenComparingInt(o -> o.reachDepth <= 2 ? 0 : 1)
@@ -1197,7 +1221,7 @@ public final class ProductionPlanner {
                         .thenComparingInt(o -> o.recipe.inputs.size()));
             } else {
                 options.sort(Comparator
-                        .comparingInt((CandidateOption o) -> matchesPinned(o.recipe, pinned) ? 0 : 1)
+                        .comparingInt((CandidateOption o) -> PinnedRecipeSpec.matchRank(o.recipe, pinned))
                         .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
                         .thenComparingInt(o -> o.recipe.outputChance >= 10000 ? 0 : (10001 - o.recipe.outputChance))
                         .thenComparingInt(o -> RodPriorityPolicy.extruderPriorityRank(rodTarget, o.recipe.machineId))
@@ -1705,7 +1729,11 @@ public final class ProductionPlanner {
             List<ItemKey> orderedAlts = new ArrayList<>(spec.alternatives);
             if (reachability != null) {
                 orderedAlts.removeIf(alt -> !reachability.isReachable(alt));
-                orderedAlts.sort(Comparator.comparingInt(reachability::getDepth));
+                orderedAlts.sort(Comparator
+                        .comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
+                        .thenComparingInt(reachability::getDepth));
+            } else if (orderedAlts.size() > 1 && !pinnedRecipes.isEmpty()) {
+                orderedAlts.sort(Comparator.comparingInt(alt -> hasDirectPin(alt) ? 0 : 1));
             }
             int triedAlts = 0;
             for (ItemKey alt : orderedAlts) {
@@ -1780,7 +1808,12 @@ public final class ProductionPlanner {
             int remaining = totalRequired;
             ItemKey lastUsedKey = null;
 
-            for (ItemKey alt : spec.alternatives) {
+            List<ItemKey> stockOrder = spec.alternatives;
+            if (spec.alternatives.size() > 1 && !pinnedRecipes.isEmpty()) {
+                stockOrder = new ArrayList<>(spec.alternatives);
+                stockOrder.sort(Comparator.comparingInt(alt -> hasDirectPin(alt) ? 0 : 1));
+            }
+            for (ItemKey alt : stockOrder) {
                 if (remaining <= 0) break;
                 List<ItemKey> matchingKeys = new ArrayList<>();
                 for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
@@ -1814,7 +1847,11 @@ public final class ProductionPlanner {
             List<ItemKey> orderedAlts = new ArrayList<>(spec.alternatives);
             if (reachability != null) {
                 orderedAlts.removeIf(alt -> !reachability.isReachable(alt));
-                orderedAlts.sort(Comparator.comparingInt(reachability::getDepth));
+                orderedAlts.sort(Comparator
+                        .comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
+                        .thenComparingInt(reachability::getDepth));
+            } else if (orderedAlts.size() > 1 && !pinnedRecipes.isEmpty()) {
+                orderedAlts.sort(Comparator.comparingInt(alt -> hasDirectPin(alt) ? 0 : 1));
             }
             int triedAlts = 0;
             for (ItemKey alt : orderedAlts) {
@@ -1951,7 +1988,7 @@ public final class ProductionPlanner {
             }
 
             int toProduce = depth == 0 ? neededCount : Math.max(1, neededCount - have);
-            String pinned = pinnedRecipes.get(target.canonicalKey());
+            String pinned = lookupPinned(target);
             List<CandidateOption> nonCycle = new ArrayList<>();
             List<CandidateOption> cycleFallback = new ArrayList<>();
             for (RecipeStep s : candidates) {
@@ -1977,9 +2014,9 @@ public final class ProductionPlanner {
             }
 
             // Stop at canonical base stock materials (e.g. Iron Ingot, Brass Ingot, Bronze Ingot, Redstone, Logs, Cobblestone)
-            // when depth > 0 and NONE of their non-recycle synthesis inputs exist in stock — so plates/wires/casings drill
-            // cleanly down to missing Ingots instead of turning Brass Ingot into 90x Brass Nuggets or 1x Brass Block!
-            if (depth > 0 && !asCatalyst && isCanonicalBaseMaterial(target)) {
+            // when depth > 0, NOT explicitly pinned, and NONE of their non-recycle synthesis inputs exist in stock — so plates/wires/casings
+            // drill cleanly down to missing Ingots instead of turning Brass Ingot into 90x Brass Nuggets or 1x Brass Block!
+            if (depth > 0 && !asCatalyst && (pinned == null || pinned.isEmpty()) && isCanonicalBaseMaterial(target)) {
                 boolean hasStockBackedSynthesis = false;
                 for (CandidateOption o : all) {
                     if (o.recipe.isRecycle || isTrivialStorageUnpackOrNuggetRecipe(o.recipe)) continue;
@@ -1997,11 +2034,10 @@ public final class ProductionPlanner {
                 }
             }
 
-            // Bug #19: In diagnostic tree, if a machine recipe's inputs are ALREADY in stock (stockReadiness >= 140)
-            // while another machine exists with 0% inputs in stock, show the ready-input machine (missing station) first!
-            // Also deprioritize 0-stock block/nugget packing/unpacking recipes behind real crafting/machine synthesis.
+            // Bug #19: In diagnostic tree, user-pinned recipe ALWAYS ranks first (even if its station or inputs are missing!),
+            // followed by ready-input machine recipes (missing station) and real crafting/machine synthesis.
             all.sort(Comparator
-                    .comparingInt((CandidateOption o) -> matchesPinned(o.recipe, pinned) ? 0 : 1)
+                    .comparingInt((CandidateOption o) -> PinnedRecipeSpec.matchRank(o.recipe, pinned))
                     .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
                     .thenComparingInt(o -> (o.reachDepth >= 999 && o.stockReadiness == 0
                             && isTrivialStorageUnpackOrNuggetRecipe(o.recipe)) ? 1 : 0)
@@ -2163,7 +2199,7 @@ public final class ProductionPlanner {
             int bestScore = Integer.MIN_VALUE;
             for (ItemKey alt : spec.alternatives) {
                 if (alt == null || matchesAnyVisiting(alt, visiting)) continue;
-                int score = 0;
+                int score = hasDirectPin(alt) ? 50000 : 0;
                 if (reachability != null && reachability.isReachable(alt)) {
                     score += 10000 - Math.min(500, reachability.getDepth(alt) * 10);
                 }
@@ -2253,7 +2289,8 @@ public final class ProductionPlanner {
                 ordered.removeIf(alt -> !reachability.isReachable(alt));
             }
             ordered.sort(Comparator
-                    .comparingInt((ItemKey k) -> k.registryId.contains("metatool") ? 0 : 1)
+                    .comparingInt((ItemKey k) -> hasDirectPin(k) ? 0 : 1)
+                    .thenComparingInt(k -> k.registryId.contains("metatool") ? 0 : 1)
                     .thenComparingInt(k -> reachability != null ? reachability.getDepth(k) : 0));
             int tried = 0;
             for (ItemKey alt : ordered) {
@@ -2585,9 +2622,16 @@ public final class ProductionPlanner {
             }
         }
 
+        private String lookupPinned(ItemKey target) {
+            return ProductionQueue.lookupPinnedValue(pinnedRecipes, target);
+        }
+
+        private boolean hasDirectPin(ItemKey alt) {
+            return ProductionQueue.hasDirectPinForAlternative(pinnedRecipes, alt);
+        }
+
         private static boolean matchesPinned(RecipeStep step, String pinned) {
-            if (pinned == null || pinned.isEmpty() || step == null) return false;
-            return pinned.equals(step.recipeId) || pinned.equals(step.machineId);
+            return PinnedRecipeSpec.matchesPinned(step, pinned);
         }
 
         private static int kindPriority(RecipeStep.Kind kind) {

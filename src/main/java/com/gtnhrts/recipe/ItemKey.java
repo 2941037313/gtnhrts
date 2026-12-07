@@ -135,6 +135,18 @@ public final class ItemKey {
         return canonicalKey;
     }
 
+    public static ItemKey fromCanonicalKey(String canonical) {
+        if (canonical == null || canonical.isEmpty()) return null;
+        int at = canonical.lastIndexOf('@');
+        if (at <= 0) return of(canonical, 0);
+        String reg = canonical.substring(0, at);
+        int m = 0;
+        try {
+            m = Integer.parseInt(canonical.substring(at + 1));
+        } catch (NumberFormatException ignored) {}
+        return of(reg, m);
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;

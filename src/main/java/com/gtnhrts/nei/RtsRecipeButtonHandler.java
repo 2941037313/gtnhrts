@@ -26,15 +26,15 @@ import java.util.List;
  * completely unrelated item whose tabs produce zero copies of the pending resolution target.</p>
  */
 public final class RtsRecipeButtonHandler {
-    private static final int MAX_RECIPES_TO_PROBE = 48;
-    private static final int MAX_HANDLERS_TO_PROBE = 12;
+    private static final int MAX_RECIPES_TO_PROBE = 128;
+    private static final int MAX_HANDLERS_TO_PROBE = 24;
 
     /** Pure-Java headless-testable bounds &amp; quick-craft policy (zero MC/LWJGL/NEI class references). */
     public static final class ButtonPolicy {
         public static final String TOOLTIP_HINT_ZH =
-                "左键: 选数合成 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组";
+                "左键: 选数进配方树 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组";
         public static final String TOOLTIP_HINT_EN =
-                "L-Click: Pick Qty | Shift+L: Craft 1 (1000L) | Ctrl+L: Craft Stack";
+                "L-Click: Pick Qty & Tree | Shift+L: Craft 1 (1000L) | Ctrl+L: Craft Stack";
 
         private ButtonPolicy() {}
 
