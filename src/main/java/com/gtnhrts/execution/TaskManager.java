@@ -1299,9 +1299,13 @@ public final class TaskManager {
                         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                         List<WorldStation> stations = StationRegistry.get().getStationsSortedByDistance(feet);
                         Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+                        ProductionQueue.QueueEntry activeEntry = ProductionQueue.get().findByEntryId(activeQueueEntryId);
+                        if (activeEntry == null && activeQueueEntryIndex >= 0 && activeQueueEntryIndex < ProductionQueue.get().size()) {
+                            activeEntry = ProductionQueue.get().getEntries().get(activeQueueEntryIndex);
+                        }
                         ProductionPlan replan = ProductionPlanner.plan(
                                 oldPlan.target, remaining, true, stock, stations,
-                                InGameRecipeSource.get(), ProductionQueue.get().getPinnedRecipes(),
+                                InGameRecipeSource.get(), ProductionQueue.get().getEffectivePinnedRecipes(activeEntry),
                                 ItemKeyAdapter.getUniversalFluidCellKey());
                         if (replan.success && !replan.stages.isEmpty()) {
                             String rmsg;

@@ -28,15 +28,15 @@ import java.util.List;
  * 完全无关且所有标签页均不产出待解析目标的物品时，自动清理过期的 {@link ProductionQueue#getPendingResolutionKey()}。</p>
  */
 public final class RtsRecipeButtonHandler {
-    private static final int MAX_RECIPES_TO_PROBE = 48;
-    private static final int MAX_HANDLERS_TO_PROBE = 12;
+    private static final int MAX_RECIPES_TO_PROBE = 128;
+    private static final int MAX_HANDLERS_TO_PROBE = 24;
 
     /** 纯 Java 无头可测试的按钮坐标布局与快捷合成策略（零 MC/LWJGL/NEI 类引用）。 */
     public static final class ButtonPolicy {
         public static final String TOOLTIP_HINT_ZH =
-                "左键: 选数合成 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组";
+                "左键: 选数进配方树 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组";
         public static final String TOOLTIP_HINT_EN =
-                "L-Click: Pick Qty | Shift+L: Craft 1 (1000L) | Ctrl+L: Craft Stack";
+                "L-Click: Pick Qty & Tree | Shift+L: Craft 1 (1000L) | Ctrl+L: Craft Stack";
 
         private ButtonPolicy() {}
 

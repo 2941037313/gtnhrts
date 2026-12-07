@@ -171,18 +171,28 @@ public final class RtsI18n {
      */
     public static String machineName(String machineId) {
         if (machineId == null || machineId.isEmpty()) return tr("gtnhrts.station.machine", "Machine");
+        String cleanId = com.gtnhrts.recipe.PinnedRecipeSpec.machineIdOf(machineId);
+        if (cleanId.isEmpty()) return tr("gtnhrts.station.machine", "Machine");
         // 1. Official GTNH / GregTech / Mod lang key directly (e.g. gt.recipe.arcfurnace -> 电弧炉)
-        String direct = tr(machineId, null);
-        if (direct != null && !direct.equals(machineId)) {
+        String direct = tr(cleanId, null);
+        if (direct != null && !direct.equals(cleanId)) {
             return direct;
         }
         // 2. 本模组内置的规范工作站/机器名称映射
-        String key = "gtnhrts.machine." + machineId;
+        String key = "gtnhrts.machine." + cleanId;
         String mapped = tr(key, null);
         if (mapped != null && !mapped.equals(key)) {
             return mapped;
         }
-        return machineId;
+        return cleanId;
+    }
+
+    /** 将钉选配方编码格式化为“本地化机器名称 · 电路号/特征输入摘要”。 */
+    public static String pinSummary(String rawPin) {
+        if (rawPin == null || rawPin.isEmpty()) return "";
+        String mName = machineName(rawPin);
+        String hint = com.gtnhrts.recipe.PinnedRecipeSpec.summaryHintOf(rawPin);
+        return hint.isEmpty() ? mName : (mName + " · " + hint);
     }
 
     /** 将常见 GTNH 维度名称解析为其官方本地化名称（若可用）。 */

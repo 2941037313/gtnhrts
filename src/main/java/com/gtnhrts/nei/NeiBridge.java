@@ -156,9 +156,13 @@ public final class NeiBridge {
     }
 
     public static void openRecipesFor(ItemStack stack) {
-        if (stack == null || !Loader.isModLoaded("NotEnoughItems")) return;
+        openRecipesFor(null, stack);
+    }
+
+    public static void openRecipesFor(ItemKey key, ItemStack stack) {
+        if ((key == null && stack == null) || !Loader.isModLoaded("NotEnoughItems")) return;
         try {
-            NeiImpl.openRecipes(stack);
+            NeiImpl.openRecipes(key, stack);
         } catch (LinkageError | RuntimeException e) {
             GtnhRtsMod.LOG.warn("Failed to open NEI recipe view: {}", e.getMessage());
         }
@@ -783,8 +787,21 @@ public final class NeiBridge {
             }
         }
 
-        static void openRecipes(ItemStack stack) {
-            if (!GuiCraftingRecipe.openRecipeGui("item", stack)) {
+        static void openRecipes(ItemKey key, ItemStack stack) {
+            boolean opened = false;
+            net.minecraftforge.fluids.FluidStack fs = key != null
+                    ? ItemKeyAdapter.toFluidStack(key, 1000)
+                    : ItemKeyAdapter.getFluidOrDisplayFluid(stack);
+            if (key != null && key.isSmelteryFluid() && fs != null) {
+                opened = GuiCraftingRecipe.openRecipeGui("liquid", fs);
+            }
+            if (!opened && stack != null) {
+                opened = GuiCraftingRecipe.openRecipeGui("item", stack);
+            }
+            if (!opened && fs != null) {
+                opened = GuiCraftingRecipe.openRecipeGui("liquid", fs);
+            }
+            if (!opened) {
                 ProductionQueue.get().clearPendingResolution();
             }
         }

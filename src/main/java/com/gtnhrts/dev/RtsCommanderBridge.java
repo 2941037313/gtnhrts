@@ -157,6 +157,8 @@ public final class RtsCommanderBridge {
     private String batchPlannedSummary = "";
     private final StringBuilder batchLog = new StringBuilder();
 
+    private volatile List<BlockPos3> pinningPoweredPositions = Collections.emptyList();
+
     @SubscribeEvent
     public void onServerTick(TickEvent.ServerTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
@@ -168,6 +170,10 @@ public final class RtsCommanderBridge {
             } catch (Throwable t) {
                 GtnhRtsMod.LOG.error("[CommanderBridge] Server task failed", t);
             }
+        }
+        List<BlockPos3> pList = pinningPoweredPositions;
+        if (pList != null && !pList.isEmpty() && (serverTickCounter % 20 == 0)) {
+            GtE2EScenario.topUpEnergyAndCleanroom(pList, null, false);
         }
     }
 
@@ -2287,6 +2293,278 @@ public final class RtsCommanderBridge {
                     }
                 });
                 return "SETUP_V014_VERIFY_ARENA queued at (" + cx + "," + cy + "," + cz + ")";
+            }
+
+            case "SETUP_PINNING_VERIFY_ARENA": {
+                final int cx = (int) Math.floor(mc.thePlayer.posX);
+                final int cy = (int) Math.floor(mc.thePlayer.boundingBox.minY);
+                final int cz = (int) Math.floor(mc.thePlayer.posZ);
+                serverTasks.add(() -> {
+                    try {
+                        net.minecraft.server.MinecraftServer srv = net.minecraft.server.MinecraftServer.getServer();
+                        if (srv == null || srv.getConfigurationManager().playerEntityList.isEmpty()) return;
+                        net.minecraft.entity.player.EntityPlayerMP ep =
+                                (net.minecraft.entity.player.EntityPlayerMP) srv.getConfigurationManager().playerEntityList.get(0);
+                        WorldServer ws = srv.worldServerForDimension(ep.dimension);
+                        if (ws == null) return;
+
+                        ws.setWorldTime(6000L);
+                        ws.getWorldInfo().setRaining(false);
+                        ws.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
+
+                        for (int x = cx - 10; x <= cx + 10; x++) {
+                            for (int z = cz - 10; z <= cz + 10; z++) {
+                                for (int y = Math.max(2, cy - 4); y <= cy - 1; y++) {
+                                    ws.setBlock(x, y, z, net.minecraft.init.Blocks.stone, 0, 2);
+                                }
+                                for (int y = cy; y <= cy + 8; y++) {
+                                    ws.setBlockToAir(x, y, z);
+                                }
+                            }
+                        }
+                        for (int i = 0; i < ep.inventory.mainInventory.length; i++) {
+                            ep.inventory.mainInventory[i] = null;
+                        }
+
+                        List<BlockPos3> powered = new ArrayList<>();
+                        BlockPos3 pAsm = new BlockPos3(cx - 3, cy, cz - 3);
+                        BlockPos3 pExtr = new BlockPos3(cx - 1, cy, cz - 3);
+                        BlockPos3 pLathe = new BlockPos3(cx + 1, cy, cz - 3);
+                        BlockPos3 pBend = new BlockPos3(cx + 3, cy, cz - 3);
+                        if (GtE2EScenario.placeGtMachineWithFacing(ws, ep, pAsm, gregtech.api.enums.ItemList.Machine_HV_Assembler.get(1), (byte) 3)) powered.add(pAsm);
+                        if (GtE2EScenario.placeGtMachineWithFacing(ws, ep, pExtr, gregtech.api.enums.ItemList.Machine_HV_Extruder.get(1), (byte) 3)) powered.add(pExtr);
+                        if (GtE2EScenario.placeGtMachineWithFacing(ws, ep, pLathe, gregtech.api.enums.ItemList.Machine_HV_Lathe.get(1), (byte) 3)) powered.add(pLathe);
+                        if (GtE2EScenario.placeGtMachineWithFacing(ws, ep, pBend, gregtech.api.enums.ItemList.Machine_HV_Bender.get(1), (byte) 3)) powered.add(pBend);
+                        pinningPoweredPositions = powered;
+                        GtE2EScenario.topUpEnergyAndCleanroom(powered, null, false);
+                        ws.setBlock(cx + 5, cy, cz - 3, net.minecraft.init.Blocks.crafting_table, 0, 3);
+
+                        // Double chest stocked with materials for multiple sibling recipes on BOTH Crafting Table & GT Machines
+                        ws.setBlock(cx - 1, cy, cz + 3, net.minecraft.init.Blocks.chest, 2, 3);
+                        ws.setBlock(cx, cy, cz + 3, net.minecraft.init.Blocks.chest, 2, 3);
+                        TileEntity teA = ws.getTileEntity(cx - 1, cy, cz + 3);
+                        if (teA instanceof net.minecraft.tileentity.TileEntityChest) {
+                            net.minecraft.tileentity.TileEntityChest ch = (net.minecraft.tileentity.TileEntityChest) teA;
+                            int s = 0;
+                            ch.setInventorySlotContents(s++, new ItemStack(net.minecraft.init.Items.iron_ingot, 32, 0));
+                            ItemStack steelIng = gregtech.api.util.GTOreDictUnificator.get(gregtech.api.enums.OrePrefixes.ingot, gregtech.api.enums.Materials.Steel, 32L);
+                            if (steelIng != null) ch.setInventorySlotContents(s++, steelIng);
+                            ItemStack shapeRod = gregtech.api.enums.ItemList.Shape_Extruder_Rod.get(1);
+                            if (shapeRod != null) ch.setInventorySlotContents(s++, shapeRod);
+                            Item resinItem = GameData.getItemRegistry().getObject("IC2:itemHarz");
+                            if (resinItem != null) ch.setInventorySlotContents(s++, new ItemStack(resinItem, 32, 0));
+                            ItemStack fineCopper = gregtech.api.util.GTOreDictUnificator.get(gregtech.api.enums.OrePrefixes.wireFine, gregtech.api.enums.Materials.Copper, 64L);
+                            if (fineCopper != null) ch.setInventorySlotContents(s++, fineCopper);
+                            ItemStack coalDust = gregtech.api.util.GTOreDictUnificator.get(gregtech.api.enums.OrePrefixes.dust, gregtech.api.enums.Materials.Coal, 32L);
+                            if (coalDust != null) ch.setInventorySlotContents(s++, coalDust);
+                            ItemStack charcoalDust = gregtech.api.util.GTOreDictUnificator.get(gregtech.api.enums.OrePrefixes.dust, gregtech.api.enums.Materials.Charcoal, 32L);
+                            if (charcoalDust != null) ch.setInventorySlotContents(s++, charcoalDust);
+                            ItemStack carbonDust = gregtech.api.util.GTOreDictUnificator.get(gregtech.api.enums.OrePrefixes.dust, gregtech.api.enums.Materials.Carbon, 32L);
+                            if (carbonDust != null) ch.setInventorySlotContents(s++, carbonDust);
+                            ch.setInventorySlotContents(s++, new ItemStack(net.minecraft.init.Blocks.planks, 32, 0));
+                            ch.setInventorySlotContents(s++, new ItemStack(net.minecraft.init.Blocks.planks, 32, 1));
+                            ch.setInventorySlotContents(s++, new ItemStack(net.minecraft.init.Blocks.cobblestone, 32, 0));
+                            ch.setInventorySlotContents(s++, new ItemStack(net.minecraft.init.Items.redstone, 32, 0));
+                            if (gregtech.api.GregTechAPI.sBlockMachines != null) {
+                                // 1x Copper Cable (gregtech:gt.blockmachines@1360) for GTNH Resistor Crafting Table recipes
+                                ch.setInventorySlotContents(s++, new ItemStack(gregtech.api.GregTechAPI.sBlockMachines, 32, 1360));
+                            }
+                            try {
+                                Class<?> toolCls = Class.forName("gregtech.common.items.MetaGeneratedTool01");
+                                Object toolInst = toolCls.getField("INSTANCE").get(null);
+                                Method getTool = toolCls.getMethod("getToolWithStats",
+                                        int.class, int.class, gregtech.api.enums.Materials.class,
+                                        gregtech.api.enums.Materials.class, long[].class);
+                                // GT5u IDMetaTool01: HARDHAMMER = 12, FILE = 18
+                                ItemStack gtFile = (ItemStack) getTool.invoke(toolInst, 18, 1,
+                                        gregtech.api.enums.Materials.Steel, gregtech.api.enums.Materials.Steel, null);
+                                if (gtFile != null) ch.setInventorySlotContents(s++, gtFile);
+                                ItemStack gtHammer = (ItemStack) getTool.invoke(toolInst, 12, 1,
+                                        gregtech.api.enums.Materials.Steel, gregtech.api.enums.Materials.Steel, null);
+                                if (gtHammer != null) ch.setInventorySlotContents(s++, gtHammer);
+                            } catch (Throwable t) {
+                                GtnhRtsMod.LOG.warn("[RTS-CMD] Tool spawn warning", t);
+                            }
+                            ch.markDirty();
+                        }
+
+                        ep.setGameType(net.minecraft.world.WorldSettings.GameType.SURVIVAL);
+                        ep.setHealth(20.0F);
+                        ep.getFoodStats().addStats(20, 20.0F);
+                        ep.setPositionAndUpdate(cx + 0.5D, cy, cz + 0.5D);
+                        ep.inventory.markDirty();
+                        ep.inventoryContainer.detectAndSendChanges();
+                        try {
+                            ItemStack resSt = gregtech.api.enums.ItemList.Circuit_Parts_Resistor.get(1);
+                            ItemKey resKey = resSt != null ? ItemKeyAdapter.fromStack(resSt) : null;
+                            ItemStack rodSt = gregtech.api.util.GTOreDictUnificator.get(
+                                    gregtech.api.enums.OrePrefixes.stick, gregtech.api.enums.Materials.Steel, 1L);
+                            ItemKey rodKey = rodSt != null ? ItemKeyAdapter.fromStack(rodSt) : null;
+                            String info = "RESISTOR=" + (resKey != null ? (resKey.registryId + " " + resKey.meta) : "none") + "\n"
+                                    + "STEEL_ROD=" + (rodKey != null ? (rodKey.registryId + " " + rodKey.meta) : "none") + "\n";
+                            writeUtf8(new File(Minecraft.getMinecraft().mcDataDir, "rts_cmd/pinning_keys.txt"), info);
+                        } catch (Throwable ignored) {}
+                        GtnhRtsMod.LOG.info("[RTS-CMD] SETUP_PINNING_VERIFY_ARENA ready at ({},{},{})", cx, cy, cz);
+                    } catch (Throwable t) {
+                        GtnhRtsMod.LOG.error("[RTS-CMD] SETUP_PINNING_VERIFY_ARENA failed", t);
+                    }
+                });
+                return "SETUP_PINNING_VERIFY_ARENA queued at (" + cx + "," + cy + "," + cz + ")";
+            }
+
+            case "CLEAR_PINS": {
+                com.gtnhrts.recipe.ProductionQueue.get().clear();
+                com.gtnhrts.recipe.ProductionQueue.get().clearPinnedRecipes();
+                com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
+                com.gtnhrts.recipe.ProductionQueue.get().clearPendingResolution();
+                return "CLEAR_PINS ok";
+            }
+
+            case "OPEN_CRAFT_SUBTAB": {
+                String sub = parts.length >= 2 ? parts[1].trim() : "tree";
+                com.gtnhrts.ui.screen.LiquidCommanderScreen scr;
+                if (mc.currentScreen instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen) {
+                    scr = (com.gtnhrts.ui.screen.LiquidCommanderScreen) mc.currentScreen;
+                } else {
+                    scr = new com.gtnhrts.ui.screen.LiquidCommanderScreen(com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.CRAFTING);
+                    mc.displayGuiScreen(scr);
+                }
+                scr.openCraftingSubTab(sub);
+                return "OPEN_CRAFT_SUBTAB sub=" + sub + " screen=" + mc.currentScreen.getClass().getSimpleName();
+            }
+
+            case "TEST_QTY_ENTER": {
+                if (parts.length < 4) return "USAGE: TEST_QTY_ENTER <regId> <meta> <qtyText>";
+                ItemKey key = parseItemKey(parts[1], Integer.parseInt(parts[2]));
+                if (key == null) return "ERR unknown key";
+                ItemStack st = ItemKeyAdapter.toStack(key);
+                String qtyTxt = parts[3].trim();
+                com.gtnhrts.ui.screen.LiquidCommanderScreen scr =
+                        new com.gtnhrts.ui.screen.LiquidCommanderScreen(com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.HOME);
+                mc.displayGuiScreen(scr);
+                scr.openQuantityPicker(key, st, null);
+                for (int i = 0; i < qtyTxt.length(); i++) {
+                    char ch = qtyTxt.charAt(i);
+                    scr.handleModalKeyTyped(ch, org.lwjgl.input.Keyboard.KEY_1);
+                }
+                scr.handleModalKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN);
+                com.gtnhrts.recipe.ProductionQueue.QueueEntry sel = com.gtnhrts.recipe.ProductionQueue.get().getSelectedEntry();
+                ProductionPlan plan = sel != null ? sel.getLastPlan() : null;
+                StringBuilder stagesSb = new StringBuilder();
+                if (plan != null && plan.stages != null) {
+                    for (ProductionPlan.PlannedStage ps : plan.stages) {
+                        if (stagesSb.length() > 0) stagesSb.append(" -> ");
+                        stagesSb.append(ps.recipe.machineId).append("(").append(ps.recipe.recipeId).append(")");
+                    }
+                }
+                return "QTY_ENTER screen=" + (mc.currentScreen != null ? mc.currentScreen.getClass().getSimpleName() : "null")
+                        + " modalOpen=" + scr.isModalOpen()
+                        + " activeJob=" + (TaskManager.get().getActiveJob() != null)
+                        + " queueSize=" + com.gtnhrts.recipe.ProductionQueue.get().size()
+                        + " selCount=" + (sel != null ? sel.getCount() : -1)
+                        + " planOk=" + (plan != null && plan.success)
+                        + " stages=[" + stagesSb + "]";
+            }
+
+            case "OPEN_TREE_RESOLVE": {
+                if (parts.length < 3) return "USAGE: OPEN_TREE_RESOLVE <regId> <meta>";
+                ItemKey key = parseItemKey(parts[1], Integer.parseInt(parts[2]));
+                if (key == null) return "ERR unknown key";
+                ItemStack st = ItemKeyAdapter.toStack(key);
+                com.gtnhrts.recipe.ProductionQueue.get().beginRecipeResolution(key, st);
+                com.gtnhrts.nei.NeiBridge.openRecipesFor(key, st);
+                if (!(mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe)) {
+                    return "ERR screen=" + (mc.currentScreen != null ? mc.currentScreen.getClass().getName() : "null");
+                }
+                codechicken.nei.recipe.GuiRecipe<?> guiRec = (codechicken.nei.recipe.GuiRecipe<?>) mc.currentScreen;
+                StringBuilder sb = new StringBuilder();
+                sb.append("OPEN_TREE_RESOLVE handlers=").append(guiRec.currenthandlers.size()).append("\n");
+                for (int hIdx = 0; hIdx < guiRec.currenthandlers.size(); hIdx++) {
+                    codechicken.nei.recipe.IRecipeHandler h =
+                            (codechicken.nei.recipe.IRecipeHandler) guiRec.currenthandlers.get(hIdx);
+                    String mid = com.gtnhrts.nei.RtsRecipeButton.resolveMachineId(h);
+                    int num = Math.min(h.numRecipes(), 24);
+                    for (int rIdx = 0; rIdx < num; rIdx++) {
+                        codechicken.nei.recipe.RecipeHandlerRef ref = codechicken.nei.recipe.RecipeHandlerRef.of(h, rIdx);
+                        boolean prod = com.gtnhrts.nei.RtsRecipeButtonHandler.recipeProduces(ref, key);
+                        if (prod) {
+                            ItemStack outSt = com.gtnhrts.nei.RtsRecipeButton.extractPrimaryOutput(ref);
+                            ItemKey outK = outSt != null ? ItemKeyAdapter.fromRecipeOrNeiStack(outSt) : key;
+                            String spec = com.gtnhrts.nei.RtsRecipeButton.resolvePinSpec(ref, mid, key, outK);
+                            sb.append("  CARD h=").append(hIdx).append(" r=").append(rIdx)
+                                    .append(" machine=").append(mid)
+                                    .append(" summary=[").append(com.gtnhrts.client.RtsI18n.pinSummary(spec)).append("]")
+                                    .append(" spec=").append(spec).append("\n");
+                        }
+                    }
+                }
+                return sb.toString().trim();
+            }
+
+            case "CLICK_NEI_S": {
+                if (parts.length < 3) return "USAGE: CLICK_NEI_S <handlerIdx> <recipeIdx>";
+                if (!(mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe)) {
+                    return "ERR not in GuiRecipe: " + (mc.currentScreen != null ? mc.currentScreen.getClass().getName() : "null");
+                }
+                int hIdx = Integer.parseInt(parts[1]);
+                int rIdx = Integer.parseInt(parts[2]);
+                codechicken.nei.recipe.GuiRecipe<?> guiRec = (codechicken.nei.recipe.GuiRecipe<?>) mc.currentScreen;
+                codechicken.nei.recipe.IRecipeHandler h =
+                        (codechicken.nei.recipe.IRecipeHandler) guiRec.currenthandlers.get(hIdx);
+                codechicken.nei.recipe.RecipeHandlerRef ref = codechicken.nei.recipe.RecipeHandlerRef.of(h, rIdx);
+                com.gtnhrts.nei.RtsRecipeButton btn = new com.gtnhrts.nei.RtsRecipeButton(ref, 20, 20, true);
+                btn.mouseReleased(22, 22);
+
+                com.gtnhrts.recipe.ProductionQueue q = com.gtnhrts.recipe.ProductionQueue.get();
+                com.gtnhrts.recipe.ProductionQueue.QueueEntry sel = q.getSelectedEntry();
+                com.gtnhrts.recipe.ProductionQueue.QueueEntry diag = q.getLastDiagnosticEntry();
+                ProductionPlan plan = sel != null ? sel.getLastPlan() : (diag != null ? diag.getLastPlan() : null);
+                StringBuilder stagesSb = new StringBuilder();
+                if (plan != null && plan.stages != null) {
+                    for (ProductionPlan.PlannedStage ps : plan.stages) {
+                        if (stagesSb.length() > 0) stagesSb.append(" -> ");
+                        stagesSb.append(ps.recipe.machineId).append("(").append(ps.recipe.recipeId).append(")");
+                    }
+                }
+                String diagRootMachine = (plan != null && plan.rootTree != null && plan.rootTree.recipe != null)
+                        ? plan.rootTree.recipe.machineId : "none";
+                return "CLICK_NEI_S screen=" + (mc.currentScreen != null ? mc.currentScreen.getClass().getSimpleName() : "null")
+                        + " queueSize=" + q.size()
+                        + " hasDiag=" + (diag != null)
+                        + " planOk=" + (plan != null && plan.success)
+                        + " rootMachine=" + diagRootMachine
+                        + " stages=[" + stagesSb + "]"
+                        + " pins=" + q.getPinnedRecipes();
+            }
+
+            case "ENQUEUE_PINNED": {
+                String[] p5 = line.trim().split("\\s+", 5);
+                if (p5.length < 5) return "USAGE: ENQUEUE_PINNED <regId> <meta> <count> <pinSpec>";
+                ItemKey key = parseItemKey(p5[1], Integer.parseInt(p5[2]));
+                int cnt = Integer.parseInt(p5[3]);
+                String pinSpec = p5[4].trim();
+                ItemStack st = ItemKeyAdapter.toStack(key);
+                int idx = com.gtnhrts.recipe.ProductionQueue.get().addWithPinnedRecipe(key, st, cnt, pinSpec);
+                com.gtnhrts.recipe.ProductionQueue.get().setSelectedIndex(idx);
+                com.gtnhrts.api.ui.RtsUiApi.crafting().scanAndReplanQueue();
+                ProductionPlan p = com.gtnhrts.recipe.ProductionQueue.get().getSelectedEntry().getLastPlan();
+                return "ENQUEUE_PINNED idx=" + idx + " planOk=" + (p != null && p.success)
+                        + " summary=[" + (p != null ? p.summary : "null") + "]"
+                        + " rootMachine=" + (p != null && p.rootTree != null && p.rootTree.recipe != null ? p.rootTree.recipe.machineId : "none");
+            }
+
+            case "START_QUEUE": {
+                boolean started = TaskManager.get().startQueueProduction();
+                com.gtnhrts.recipe.ProductionQueue.QueueEntry diag = com.gtnhrts.recipe.ProductionQueue.get().getLastDiagnosticEntry();
+                String diagMach = (diag != null && diag.getLastPlan() != null
+                        && diag.getLastPlan().rootTree != null && diag.getLastPlan().rootTree.recipe != null)
+                        ? diag.getLastPlan().rootTree.recipe.machineId : "none";
+                return "START_QUEUE started=" + started
+                        + " activeJob=" + (TaskManager.get().getActiveJob() != null)
+                        + " queueSize=" + com.gtnhrts.recipe.ProductionQueue.get().size()
+                        + " hasDiag=" + (diag != null)
+                        + " diagMachine=" + diagMach
+                        + " notice=[" + TaskManager.get().getLastNotice() + "]";
             }
 
             case "SAVE_AND_QUIT": {

@@ -302,6 +302,58 @@ public final class ProductionQueue {
         selectedIndex = -1;
     }
 
+    /**
+     * Resolves a user-pinned recipe spec for {@code target} from {@code pins}, supporting exact canonical keys,
+     * Tinkers' Smeltery fluid ({@code ticfluid:*}) &harr; standard fluid ({@code fluid:*}) equivalence, and
+     * wildcard metadata ({@code reg@32767}) &harr; concrete metadata ({@code reg@meta}) lookups.
+     */
+    public static String lookupPinnedValue(Map<String, String> pins, ItemKey target) {
+        if (pins == null || pins.isEmpty() || target == null) return null;
+        String exact = pins.get(target.canonicalKey());
+        if (exact != null && !exact.isEmpty()) return exact;
+
+        if (target.isSmelteryFluid()) {
+            String alt = pins.get(ItemKey.FLUID_PREFIX + target.getSmelteryFluidName() + "@0");
+            if (alt != null && !alt.isEmpty()) return alt;
+        } else if (target.isFluid()) {
+            String alt = pins.get(ItemKey.SMELTERY_FLUID_PREFIX + target.getFluidName() + "@0");
+            if (alt != null && !alt.isEmpty()) return alt;
+        } else {
+            if (target.meta != ItemKey.WILDCARD_META) {
+                String wild = pins.get(target.registryId + "@" + ItemKey.WILDCARD_META);
+                if (wild != null && !wild.isEmpty()) return wild;
+            } else {
+                String prefix = target.registryId + "@";
+                for (Map.Entry<String, String> e : pins.entrySet()) {
+                    if (e.getKey() != null && e.getKey().startsWith(prefix)
+                            && e.getValue() != null && !e.getValue().isEmpty()) {
+                        return e.getValue();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * True if {@code alt} has a direct non-wildcard pin in {@code pins} (used to prioritize a user-pinned
+     * OreDictionary alternative such as Spruce Planks over Oak Planks or an alternate circuit).
+     */
+    public static boolean hasDirectPinForAlternative(Map<String, String> pins, ItemKey alt) {
+        if (pins == null || pins.isEmpty() || alt == null) return false;
+        String exact = pins.get(alt.canonicalKey());
+        if (exact != null && !exact.isEmpty()) return true;
+        if (alt.isSmelteryFluid()) {
+            String fl = pins.get(ItemKey.FLUID_PREFIX + alt.getSmelteryFluidName() + "@0");
+            return fl != null && !fl.isEmpty();
+        }
+        if (alt.isFluid()) {
+            String fl = pins.get(ItemKey.SMELTERY_FLUID_PREFIX + alt.getFluidName() + "@0");
+            return fl != null && !fl.isEmpty();
+        }
+        return false;
+    }
+
     public void pinRecipe(ItemKey item, String machineOrRecipeId) {
         if (item == null) return;
         String norm = normalizePin(machineOrRecipeId);
@@ -310,9 +362,33 @@ public final class ProductionQueue {
         } else {
             pinnedRecipes.put(item.canonicalKey(), norm);
         }
-        QueueEntry sel = getSelectedEntry();
-        if (sel != null && item.equals(sel.target)) {
-            sel.setPinnedRecipeOverride(norm);
+        for (QueueEntry e : entries) {
+            if (e.target != null && ItemKeyAdapter.MatchLogic.matchesKey(e.target, item)) {
+                e.setPinnedRecipeOverride(norm);
+            }
+        }
+        if (lastDiagnosticEntry != null && lastDiagnosticEntry.target != null
+                && ItemKeyAdapter.MatchLogic.matchesKey(lastDiagnosticEntry.target, item)) {
+            lastDiagnosticEntry.setPinnedRecipeOverride(norm);
+        }
+    }
+
+    /**
+     * Records an NEI {@code [S]} recipe resolution for {@code pending} (and {@code actualOutput} when the
+     * selected card produces a concrete subtype or smeltery fluid variant of {@code pending}).
+     */
+    public void pinRecipeResolution(ItemKey pending,
+                                    ItemKey actualOutput,
+                                    String pinForPending,
+                                    String pinForActual) {
+        if (pending != null) {
+            pinRecipe(pending, pinForPending);
+        }
+        if (actualOutput != null && !actualOutput.equals(pending)) {
+            String effActual = normalizePin(pinForActual) != null ? pinForActual : pinForPending;
+            if (normalizePin(effActual) != null) {
+                pinRecipe(actualOutput, effActual);
+            }
         }
     }
 
@@ -320,6 +396,9 @@ public final class ProductionQueue {
         pinnedRecipes.clear();
         for (QueueEntry e : entries) {
             e.setPinnedRecipeOverride(null);
+        }
+        if (lastDiagnosticEntry != null) {
+            lastDiagnosticEntry.setPinnedRecipeOverride(null);
         }
     }
 
@@ -331,6 +410,12 @@ public final class ProductionQueue {
                 e.setPinnedRecipeOverride(null);
                 removed = true;
             }
+        }
+        if (lastDiagnosticEntry != null && lastDiagnosticEntry.target != null
+                && canonicalItemKey.equals(lastDiagnosticEntry.target.canonicalKey())
+                && lastDiagnosticEntry.pinnedRecipeOverride != null) {
+            lastDiagnosticEntry.setPinnedRecipeOverride(null);
+            removed = true;
         }
         return removed;
     }
@@ -423,6 +508,27 @@ public final class ProductionQueue {
             e.setLastPlan(plan);
             if (plan != null && plan.success && !plan.baseResourcesUsed.isEmpty()) {
                 deductBaseResources(workingStock, plan.baseResourcesUsed);
+            }
+        }
+        if (lastDiagnosticEntry != null && lastDiagnosticEntry.target != null) {
+            Map<String, String> diagPins = getEffectivePinnedRecipes(lastDiagnosticEntry);
+            ProductionPlan diagPlan = ProductionPlanner.plan(
+                    lastDiagnosticEntry.target, lastDiagnosticEntry.getCount(), true,
+                    workingStock, stations, source, diagPins, fluidCellKey);
+            lastDiagnosticEntry.setLastPlan(diagPlan);
+            if (diagPlan != null && diagPlan.success) {
+                boolean alreadyQueued = false;
+                for (QueueEntry existing : entries) {
+                    if (lastDiagnosticEntry.target.equals(existing.target)) {
+                        alreadyQueued = true;
+                        break;
+                    }
+                }
+                if (!alreadyQueued) {
+                    entries.add(lastDiagnosticEntry);
+                    selectedIndex = entries.size() - 1;
+                }
+                lastDiagnosticEntry = null;
             }
         }
     }
