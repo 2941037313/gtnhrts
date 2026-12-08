@@ -1,4 +1,5 @@
 dependencies {
+    compileOnly("com.github.GTNewHorizons:BetterQuesting:3.8.92-GTNH:dev") { transitive = false }
     compileOnly("com.github.GTNewHorizons:jabel-javac-plugin:1.0.2-GTNH") { transitive = false }
 
     // 编译和开发客户端共用同一组 GTNH 版本，以便在普通 runClient25 中测试矿脉预测。

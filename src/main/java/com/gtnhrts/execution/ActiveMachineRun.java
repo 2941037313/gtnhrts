@@ -109,7 +109,14 @@ public final class ActiveMachineRun {
             return com.gtnhrts.execution.actions.MachineProcessAction.isRailcraftCokeOvenCooking(te);
         }
         if (te instanceof TileEntityFurnace) {
-            if (((TileEntityFurnace) te).isBurning()) return true;
+            TileEntityFurnace furnace = (TileEntityFurnace) te;
+            net.minecraft.item.ItemStack output = furnace.getStackInSlot(2);
+            if (output != null && com.gtnhrts.recipe.ItemKeyAdapter.stackMatches(output, stage.recipe.primaryOutput)
+                    && (output.stackSize >= stage.expectedOutputCount - collectedOutput
+                    || output.stackSize >= output.getMaxStackSize())) {
+                return false;
+            }
+            if (furnace.isBurning()) return true;
             return mc.theWorld.getBlock(tpos.x, tpos.y, tpos.z)
                     == net.minecraft.init.Blocks.lit_furnace;
         }
@@ -135,7 +142,7 @@ public final class ActiveMachineRun {
     /** 估算熔炉/机器挂起倒计时所需的剩余加工 tick 数（Bug #15）。 */
     public long estimateRemainingTicks(long nowTick) {
         if (stage == null) return 0L;
-        long totalEst = Math.max(20L, estimatedAssignedDurationTicks());
+        long totalEst = estimatedAssignedDurationTicks();
         long elapsed = Math.max(0L, nowTick - loadedAtTick);
         return Math.max(0L, totalEst - elapsed);
     }
@@ -155,6 +162,11 @@ public final class ActiveMachineRun {
         if (active) sawActive = true;
         long sinceVisit = nowTick - lastVisitTick;
 
+        // 关闭容器后槽位可能未同步，到预计时间后重新开窗核对产物。
+        if (loadedOnce && assignedStation != null && assignedStation.type == StationType.VANILLA_FURNACE
+                && estimateRemainingTicks(nowTick) == 0 && sinceVisit >= 10) {
+            return true;
+        }
         // 1. 机器此前处于运行态且刚刚彻底加工完毕 -> 立即收取！
         if (sawActive && !active && sinceVisit >= 5) {
             return true;

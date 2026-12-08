@@ -72,6 +72,14 @@ public final class AiToolExecutor {
         String name = toolName != null ? toolName.trim().toLowerCase(Locale.ROOT) : "";
         try {
             switch (name) {
+                case "quest_status":
+                case "quest_detect":
+                case "quest_submit":
+                case "quest_checkbox":
+                    if (!cpw.mods.fml.common.Loader.isModLoaded("betterquesting")) {
+                        return errJson("BetterQuesting 未加载");
+                    }
+                    return BetterQuestingTools.execute(mc.thePlayer, name, args).toString();
                 case "get_status":
                     return toolGetStatus(mc);
                 case "search_items":
@@ -294,11 +302,7 @@ public final class AiToolExecutor {
         out.addProperty("meta", res.key.meta);
         out.addProperty("count", count);
         out.addProperty("summary", plan.summary);
-        JsonArray stages = new JsonArray();
-        for (ProductionPlan.PlannedStage st : plan.stages) {
-            stages.add(new com.google.gson.JsonPrimitive(st.toString()));
-        }
-        out.add("stages", stages);
+        addPlanStages(out, plan);
         JsonArray missing = new JsonArray();
         for (ProductionPlan.MissingRequirement mr : plan.missing) {
             JsonObject mo = new JsonObject();
@@ -311,6 +315,22 @@ public final class AiToolExecutor {
         }
         out.add("missing", missing);
         return out.toString();
+    }
+
+    private static void addPlanStages(JsonObject out, ProductionPlan plan) {
+        JsonArray stages = new JsonArray();
+        JsonArray timings = new JsonArray();
+        for (ProductionPlan.PlannedStage stage : plan.stages) {
+            stages.add(new com.google.gson.JsonPrimitive(stage.toString()));
+            JsonObject timing = new JsonObject();
+            timing.addProperty("stage", stage.stageIndex + 1);
+            timing.addProperty("recipeTicksPerBatch", stage.recipe.durationTicks);
+            timing.addProperty("batches", stage.batches);
+            timing.addProperty("estimatedProcessingTicks", stage.estimatedDurationTicks());
+            timings.add(timing);
+        }
+        out.add("stages", stages);
+        out.add("stageTimings", timings);
     }
 
     private static String toolStartCraft(Minecraft mc, JsonObject args) {
@@ -329,11 +349,7 @@ public final class AiToolExecutor {
         out.addProperty("notice", TaskManager.get().getLastNotice());
         ProductionJob job = TaskManager.get().getActiveJob();
         if (job != null && job.getPlan() != null) {
-            JsonArray stages = new JsonArray();
-            for (ProductionPlan.PlannedStage st : job.getPlan().stages) {
-                stages.add(new com.google.gson.JsonPrimitive(st.toString()));
-            }
-            out.add("stages", stages);
+            addPlanStages(out, job.getPlan());
         } else if (!started) {
             // 提供精确的缺失材料明细，以便 AI 向玩家清晰说明所缺物品！
             StationRegistry.get().scanAroundPlayer();

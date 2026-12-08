@@ -336,6 +336,16 @@ public final class AiToolSchema {
                         prop("range", "integer", RtsI18n.zhEn("到达容差格数（0..4），默认 1", "Arrival tolerance in blocks (0..4, default 1)"))
                 ), "x", "y", "z"));
 
+        PropDef questId = prop("questId", "string", "quest_status 返回的任务 UUID");
+        tools.add(fnTool("quest_status", "读取 BetterQuesting。无参数列章节，chapterId 列该章任务，questId 查任务进度。",
+                paramsObj(prop("chapterId", "string", "章节 UUID"), questId)));
+        tools.add(fnTool("quest_detect", "对一个任务执行原生检测。有待交材料时请改用 quest_submit。",
+                paramsObj(questId), "questId"));
+        tools.add(fnTool("quest_submit", "请求按任务书规则提交当前任务所需的背包材料。之后用 quest_status 核对。",
+                paramsObj(questId), "questId"));
+        tools.add(fnTool("quest_checkbox", "勾选一个已解锁任务中的指定复选框。之后用 quest_status 核对。",
+                paramsObj(questId, prop("taskId", "integer", "quest_status 中的复选框任务编号")), "questId", "taskId"));
+
         tools.add(fnTool("stop_all",
                 RtsI18n.zhEn("立即停止当前所有自动合成、投影建造、拆除、农田与寻路任务。",
                         "Immediately stop all active crafting, projection building, demolition, farm, and pathfinding tasks."),

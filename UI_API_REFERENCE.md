@@ -14,7 +14,7 @@ import com.gtnhrts.api.ui.*;
 
 | 子系统入口方法 | 返回类 | 负责能力 |
 |---|---|---|
-| `RtsUiApi.ai()` | `AiUiApi` | AI 对话、事件监听、厂商预设、API 参数、连接测试、本地 HTTP 服务、26 项工具直调 |
+| `RtsUiApi.ai()` | `AiUiApi` | AI 对话、事件监听、厂商预设、API 参数、连接测试、本地 HTTP 服务、30 项工具直调 |
 | `RtsUiApi.crafting()` | `CraftingUiApi` | 物品模糊搜索、库存查询、多阶段合成规划/启动、队列、NEI 配方钉选、站点、清机、存取料 |
 | `RtsUiApi.storage()` | `StorageUiApi` | 箱子读取半径/限高、黑/白/混合名单、准星箱子一键加白/黑、被动产线黑名单 |
 | `RtsUiApi.projection()` | `ProjectionUiApi` | RTS 幽灵投影、AE2 零 GUI 直拉开关、StructureLib 全息多方块自动建造 |
@@ -170,16 +170,29 @@ String url = ai.getLocalServerBaseUrl(); // "http://127.0.0.1:25575/api/v1"
 
 外部 HTTP 端点一览（`127.0.0.1:<port>`）：
 - `GET /api/v1/health` — 健康检查与版本
-- `GET /api/v1/tools` — 获取全部 26 项 OpenAI Function Calling 工具定义
+- `GET /api/v1/tools` — 获取全部 30 项 OpenAI Function Calling 工具定义
 - `GET /api/v1/status` — 获取实时游戏状态 JSON
 - `POST /api/v1/tools/call` — Body `{"name":"start_craft","arguments":{"query":"砖高炉","count":1}}`
 - `POST /api/v1/tool/<toolName>` — 快捷路径直调指定工具
 - `POST /api/v1/chat` — Body `{"message":"帮我合成砖高炉"}`（触发内置 LLM 多轮思考与调用）
 
-### 5. 全部 26 项模组工具发现与直调（可供 UI 工具面板/调试器/快捷宏使用）
+#### BetterQuesting 任务书
+
+通过 `POST /api/v1/tool/<工具名>` 传入 JSON。所有操作针对当前玩家与当前世界。
+
+| 工具 | 参数 | 用途 |
+|---|---|---|
+| `quest_status` | `{}`、`{"chapterId":"章节 UUID"}` 或 `{"questId":"任务 UUID"}` | 依次查询章节、任务列表、子任务进度与物品需求 |
+| `quest_detect` | `{"questId":"任务 UUID"}` | 请求原生任务检测。有未完成的标准消耗项时提示使用提交接口 |
+| `quest_submit` | `{"questId":"任务 UUID"}` | 对整个任务执行任务书的手动检测与提交，服务端按规则扣除对应材料 |
+| `quest_checkbox` | `{"questId":"任务 UUID","taskId":0}` | 勾选指定复选框，编号取自任务详情 |
+
+操作返回 `sent: true` 后，等服务器同步，再用 `quest_status` 查看 `complete` 和物品进度。只读查询不会触发提交。
+
+### 5. 全部 30 项模组工具发现与直调（可供 UI 工具面板/调试器/快捷宏使用）
 
 ```java
-List<AiUiApi.ToolDescriptor> tools = ai.getAvailableTools(); // 26 项：name, description, parametersSchemaJson
+List<AiUiApi.ToolDescriptor> tools = ai.getAvailableTools(); // 30 项：name, description, parametersSchemaJson
 String rawOpenAiSchema = ai.getOpenAiToolsJsonString();
 String jsonResult = ai.executeToolSync("get_status", new JsonObject());
 ai.executeToolAsync("start_craft", argsJson, resJson -> { /* client thread */ });

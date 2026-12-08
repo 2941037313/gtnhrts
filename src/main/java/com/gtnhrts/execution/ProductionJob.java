@@ -2935,8 +2935,9 @@ public final class ProductionJob {
         }
         if (run.stage.station != null && run.stage.station.type == StationType.VANILLA_FURNACE
                 && !run.isWorkingInWorld(mc)) {
-            int remItems = Math.max(1, run.stage.expectedOutputCount - run.collectedOutput);
-            addVanillaFurnaceFuelDeficits(mc, deficits, run.stage.station, remItems);
+            int remItems = run.stage.expectedOutputCount - run.collectedOutput;
+            int remBatches = remItems <= 0 ? 0 : 1 + (remItems - 1) / run.stage.recipe.primaryOutputCount;
+            addVanillaFurnaceFuelDeficits(mc, deficits, run.assignedStation, remBatches, run.stage.recipe.durationTicks);
         }
         StorageFetchAction fetch = buildBatchFetchFromDeficits(mc, inv, deficits, run.stage.stageIndex);
         if (fetch != null) {
@@ -3040,14 +3041,14 @@ public final class ProductionJob {
 
         // 原版熔炉燃料补充（焦煤 / 煤炭 / 烈焰棒 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算！）
         if (stage.station != null && stage.station.type == StationType.VANILLA_FURNACE) {
-            addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches);
+            addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage.recipe.durationTicks);
         }
 
         return buildBatchFetchFromDeficits(mc, inv, deficits, stage.stageIndex);
     }
 
     private void addVanillaFurnaceFuelDeficits(Minecraft mc, Map<ItemKey, Integer> deficits,
-                                               WorldStation furnaceStation, int remainingSmelts) {
+                                               WorldStation furnaceStation, int remainingSmelts, int ticksPerBatch) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null || furnaceStation == null || remainingSmelts <= 0) {
             return;
         }
@@ -3065,7 +3066,7 @@ public final class ProductionJob {
             }
         }
         int deficitBurn = MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(
-                remainingSmelts, activeBurnTicks, loadedCount, loadedBurnPerItem);
+                remainingSmelts, ticksPerBatch, activeBurnTicks, loadedCount, loadedBurnPerItem);
         if (deficitBurn <= 0) {
             return;
         }

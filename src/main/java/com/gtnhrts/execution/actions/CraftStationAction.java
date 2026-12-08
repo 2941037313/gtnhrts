@@ -15,6 +15,8 @@ import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -214,7 +216,6 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 ContainerSlotAdapter slots = inspectActive(mc, open);
-                List<IngredientSpec> pattern = stage.recipe.craftingGrid;
                 int gridSize = slots.craftGridSlots.size(); // 2x2 合成格为 4 格，3x3 工作台为 9 格
                 if (gridSize == 0 || slots.craftResultSlot == null) {
                     failureReason = "Could not detect crafting grid slots";
@@ -222,6 +223,12 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
+                List<IngredientSpec> pattern = layoutForGrid(stage.recipe.craftingGrid, stage.recipe.shaped, gridSize);
+                if (pattern == null) {
+                    failureReason = "Recipe does not fit the active crafting grid";
+                    phase = Phase.CLEANUP_GRID;
+                    return Status.RUNNING;
+                }
                 // 在调用 NEI 自动填格或手动摆放原料之前，同时计算 GT 工具安全耐久上限与玩家背包输出容纳上限，
                 // 确保 Shift 点击输出槽 craftResultSlot 时绝不会敲爆残血 GT 工具，也绝不会导致不可堆叠/小堆叠产物
                 // （maxStackSize == 1 或 16）因放不下而溢出卡死！
@@ -282,11 +289,10 @@ public final class CraftStationAction implements IExecutionStep {
                 java.util.Set<Integer> usedPlayerSlots = new java.util.HashSet<>();
                 for (int i = 0; i < pattern.size(); i++) {
                     IngredientSpec spec = pattern.get(i);
-                    int targetGridIndex = mapPatternIndexToGrid(i, gridSize);
-                    if (targetGridIndex < 0 || targetGridIndex >= gridSize || scheduledGridSlots.contains(targetGridIndex)) {
+                    if (scheduledGridSlots.contains(i)) {
                         continue;
                     }
-                    Slot gridSlot = slots.craftGridSlots.get(targetGridIndex);
+                    Slot gridSlot = slots.craftGridSlots.get(i);
                     if (spec == null) {
                         if (gridSlot.getHasStack()) {
                             clicker.enqueueShiftClick(open, gridSlot.slotNumber);
@@ -302,7 +308,7 @@ public final class CraftStationAction implements IExecutionStep {
                     }
                     if (gridSlot.getHasStack()) {
                         GtnhRtsMod.LOG.info("[CraftStation] Clearing mismatched item {} from grid[{}] (expected {})",
-                                gridSlot.getStack().getDisplayName(), targetGridIndex, spec.label);
+                                gridSlot.getStack().getDisplayName(), i, spec.label);
                         clicker.enqueueShiftClick(open, gridSlot.slotNumber);
                         return Status.RUNNING;
                     }
@@ -317,7 +323,7 @@ public final class CraftStationAction implements IExecutionStep {
                             return Status.RUNNING; // 等待已排队的点击序列先同步更新各槽位的物品数量
                         }
                         GtnhRtsMod.LOG.error("[CraftStation] Missing {} for grid[{}] (recipe={}, gridFilledSoFar={})",
-                                spec.label, targetGridIndex, stage.recipe.recipeId, dumpGrid(slots));
+                                spec.label, i, stage.recipe.recipeId, dumpGrid(slots));
                         failureReason = "Missing crafting ingredient in inventory: " + spec.label;
                         phase = Phase.CLEANUP_GRID;
                         return Status.RUNNING;
@@ -334,9 +340,8 @@ public final class CraftStationAction implements IExecutionStep {
                         for (int j = i; j < pattern.size(); j++) {
                             IngredientSpec sp2 = pattern.get(j);
                             if (sp2 == null || sp2.nonConsumed) continue;
-                            int gi2 = mapPatternIndexToGrid(j, gridSize);
-                            if (gi2 < 0 || gi2 >= gridSize || scheduledGridSlots.contains(gi2)) continue;
-                            Slot gs2 = slots.craftGridSlots.get(gi2);
+                            if (scheduledGridSlots.contains(j)) continue;
+                            Slot gs2 = slots.craftGridSlots.get(j);
                             if (!gs2.getHasStack() && matchesSpec(srcStack, sp2)) {
                                 matchingGridSlots.add(gs2);
                             }
@@ -359,10 +364,10 @@ public final class CraftStationAction implements IExecutionStep {
                     int wantInSlot = 1;
                     fillAttempts++;
                     GtnhRtsMod.LOG.info("[CraftStation] Placing {}x into grid[{}] (slot {}) from player slot {} ({}x {})",
-                            wantInSlot, targetGridIndex, gridSlot.slotNumber, playerSrc.slotNumber,
+                            wantInSlot, i, gridSlot.slotNumber, playerSrc.slotNumber,
                             srcStack.stackSize, srcStack.getDisplayName());
                     clicker.enqueueMoveExact(open, playerSrc, gridSlot, wantInSlot);
-                    scheduledGridSlots.add(targetGridIndex);
+                    scheduledGridSlots.add(i);
                     usedPlayerSlots.add(playerSrc.slotNumber);
                     movedThisTick++;
                     if (fillAttempts >= 16) {
@@ -376,7 +381,7 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                pendingCraftExpectedBatches = Math.max(1, Math.min(safeBatchCap, countMaxCraftableInGrid(slots, pattern, gridSize)));
+                pendingCraftExpectedBatches = Math.max(1, Math.min(safeBatchCap, countMaxCraftableInGrid(slots, pattern)));
                 resultWaitTicks = 0;
                 takeResultRetries = 0;
                 phase = Phase.TAKE_RESULT;
@@ -555,14 +560,12 @@ public final class CraftStationAction implements IExecutionStep {
         return false;
     }
 
-    private static int countMaxCraftableInGrid(ContainerSlotAdapter slots, List<IngredientSpec> pattern, int gridSize) {
+    private static int countMaxCraftableInGrid(ContainerSlotAdapter slots, List<IngredientSpec> pattern) {
         int minStack = Integer.MAX_VALUE;
         for (int i = 0; i < pattern.size(); i++) {
             IngredientSpec sp = pattern.get(i);
             if (sp == null || sp.nonConsumed) continue;
-            int idx = mapPatternIndexToGrid(i, gridSize);
-            if (idx < 0 || idx >= slots.craftGridSlots.size()) continue;
-            ItemStack st = slots.craftGridSlots.get(idx).getStack();
+            ItemStack st = slots.craftGridSlots.get(i).getStack();
             if (st == null || st.stackSize <= 0) return 1;
             if (st.stackSize < minStack) minStack = st.stackSize;
         }
@@ -583,13 +586,27 @@ public final class CraftStationAction implements IExecutionStep {
         return ContainerSlotAdapter.inspect(open, station, te);
     }
 
-    private static int mapPatternIndexToGrid(int patternIdx, int gridSize) {
-        if (gridSize >= 9) return patternIdx;
-        // 将 3x3 配方格左上角（0,1 / 3,4）映射至玩家背包 2x2 合成格（0,1 / 2,3）
-        int row = patternIdx / 3;
-        int col = patternIdx % 3;
-        if (row >= 2 || col >= 2) return -1;
-        return row * 2 + col;
+    /** 根据当前容器排料。无序配方的每份原料各占一格，有序配方保留原有行列。 */
+    static List<IngredientSpec> layoutForGrid(List<IngredientSpec> recipeGrid, boolean shaped, int gridSize) {
+        if (gridSize >= 9 && recipeGrid.size() <= gridSize) return recipeGrid;
+        if (gridSize != 4) return null;
+
+        List<IngredientSpec> slots = new ArrayList<>(Collections.nCopies(4, null));
+        int nextSlot = 0;
+        for (int i = 0; i < recipeGrid.size(); i++) {
+            IngredientSpec ingredient = recipeGrid.get(i);
+            if (ingredient == null) continue;
+            if (shaped) {
+                int row = i / 3;
+                int col = i % 3;
+                if (row >= 2 || col >= 2) return null;
+                slots.set(row * 2 + col, ingredient);
+            } else {
+                if (nextSlot >= slots.size()) return null;
+                slots.set(nextSlot++, ingredient);
+            }
+        }
+        return slots;
     }
 
     private static boolean matchesSpec(ItemStack stack, IngredientSpec spec) {

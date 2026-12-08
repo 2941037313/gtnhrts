@@ -51,17 +51,23 @@ public final class MachineProcessAction implements IExecutionStep {
         private FurnaceFuelLogic() {}
 
         public static int computeNeededBurnTicks(int remainingItems) {
-            return Math.max(0, remainingItems) * 200;
+            return computeDeficitBurnTicks(remainingItems, 0, 0, 0);
         }
 
         public static int computeDeficitBurnTicks(int remainingItems,
                                                   int activeBurnTicks,
                                                   int loadedFuelCount,
                                                   int loadedFuelBurnPerItem) {
-            int needed = computeNeededBurnTicks(remainingItems);
+            return computeDeficitBurnTicks(remainingItems, com.gtnhrts.compat.CutCornersFurnaceTiming.VANILLA_TICKS,
+                    activeBurnTicks, loadedFuelCount, loadedFuelBurnPerItem);
+        }
+
+        public static int computeDeficitBurnTicks(int batches, int ticksPerBatch, int activeBurnTicks,
+                                                  int loadedFuelCount, int loadedFuelBurnPerItem) {
+            long needed = (long) Math.max(0, batches) * Math.max(1, ticksPerBatch);
             long covered = Math.max(0L, activeBurnTicks)
                     + (long) Math.max(0, loadedFuelCount) * Math.max(0, loadedFuelBurnPerItem);
-            return (int) Math.max(0L, needed - covered);
+            return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, needed - covered));
         }
 
         public static int computeFuelItemsToLoad(int deficitBurnTicks,
@@ -71,7 +77,7 @@ public final class MachineProcessAction implements IExecutionStep {
             if (deficitBurnTicks <= 0 || burnPerItem <= 0 || maxAvailableInSlot <= 0 || maxFitInFuelSlot <= 0) {
                 return 0;
             }
-            int itemsNeeded = (deficitBurnTicks + burnPerItem - 1) / burnPerItem;
+            int itemsNeeded = 1 + (deficitBurnTicks - 1) / burnPerItem;
             return Math.min(itemsNeeded, Math.min(maxAvailableInSlot, maxFitInFuelSlot));
         }
     }
@@ -539,13 +545,19 @@ public final class MachineProcessAction implements IExecutionStep {
                 // 5. 原版熔炉补燃：严格采用 GTNH 真实燃烧时间计算所需燃烧 tick（绝不按 >=100 虚增截断！），
                 //    若单个燃料槽仍不足以覆盖缺口则支持跨燃料槽叠加装填。
                 if (station.type == StationType.VANILLA_FURNACE && slots.fuelSlot != null) {
-                    int remainingItems = Math.max(1, stage.expectedOutputCount - run.collectedOutput);
+                    int remainingItems = stage.expectedOutputCount - run.collectedOutput;
+                    for (Slot output : slots.machineOutputSlots) {
+                        if (output.getHasStack() && ItemKeyAdapter.stackMatches(output.getStack(), stage.recipe.primaryOutput)) {
+                            remainingItems -= output.getStack().stackSize;
+                        }
+                    }
+                    int remainingBatches = remainingItems <= 0 ? 0 : 1 + (remainingItems - 1) / stage.recipe.primaryOutputCount;
                     int activeBurnTicks = (te instanceof TileEntityFurnace) ? ((TileEntityFurnace) te).furnaceBurnTime : 0;
                     ItemStack curFuel = slots.fuelSlot.getStack();
                     int loadedCount = (curFuel != null && curFuel.stackSize > 0) ? curFuel.stackSize : 0;
                     int loadedBurnPerItem = loadedCount > 0 ? TileEntityFurnace.getItemBurnTime(curFuel) : 0;
                     int deficitBurn = FurnaceFuelLogic.computeDeficitBurnTicks(
-                            remainingItems, activeBurnTicks, loadedCount, loadedBurnPerItem);
+                            remainingBatches, stage.recipe.durationTicks, activeBurnTicks, loadedCount, loadedBurnPerItem);
                     if (deficitBurn > 0) {
                         Slot fuelSrc = findSafeFuelInPlayerSlots(mc, slots, curFuel);
                         if (fuelSrc != null) {

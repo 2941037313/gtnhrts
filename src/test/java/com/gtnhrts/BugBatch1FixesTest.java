@@ -148,6 +148,13 @@ public class BugBatch1FixesTest {
     }
 
     @Test
+    void fastFurnaceUsesEffectiveDurationForFuelAndCreditsRemainingBurn() {
+        assertEquals(5, MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(5, 1, 0, 0, 0));
+        assertEquals(0, MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(5, 1, 5, 0, 0));
+        assertEquals(5, MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(3, 10, 5, 1, 20));
+    }
+
+    @Test
     void furnaceFuelLogicComputesAccurateGtnhNerfedBurnMath() {
         // 烧制 25 个石头共需 5000 tick。
         // GTNH 削弱后的橡木木板每个仅燃烧 75 tick -> ceil(5000 / 75) = 67 个（单次装填受限于上限 64，烧制中途再自动补料！）

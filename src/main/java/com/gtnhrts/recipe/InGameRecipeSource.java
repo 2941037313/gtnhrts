@@ -1221,7 +1221,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     ItemStack outStack = (ItemStack) rec.getClass().getMethod("getOutput").invoke(rec);
                     net.minecraftforge.fluids.FluidStack fluidOut =
                             (net.minecraftforge.fluids.FluidStack) rec.getClass().getMethod("getFluidOutput").invoke(rec);
-                    int cookTime = Math.max(20, ((Number) rec.getClass().getMethod("getCookTime").invoke(rec)).intValue());
+                    int cookTime = Math.max(1, ((Number) rec.getClass().getMethod("getCookTime").invoke(rec)).intValue());
                     if (inStack == null || inStack.getItem() == null) continue;
                     ItemKey inKey = ItemKeyAdapter.fromStack(inStack);
                     if (inKey == null) continue;
@@ -1648,6 +1648,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     private static void emitFurnaceSteps(List<IndexedFurnace> list, boolean isRecycle, List<RecipeStep> out) {
+        int cookTicks = com.gtnhrts.compat.CutCornersFurnaceTiming.currentTicks();
         for (IndexedFurnace f : list) {
             ItemKey inKey = ItemKeyAdapter.fromStack(f.input);
             ItemKey outKey = ItemKeyAdapter.fromStack(f.output);
@@ -1662,7 +1663,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     0,
                     false,
                     isRecycle,
-                    200,
+                    cookTicks,
                     Collections.singletonList(IngredientSpec.consumed(inKey, 1)),
                     Collections.emptyList(),
                     false,
