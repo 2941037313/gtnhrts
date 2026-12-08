@@ -210,6 +210,8 @@ public final class StorageFetchAction implements IExecutionStep {
     private static final int AE2_SYNC_TIMEOUT_TICKS = 40;
     private int ae2PacketsSent;
     private int totalFetchedCount;
+    /** [FIX-040]：周边存储箱中已被本作业后续阶段或最终目标作为「实体物品」锁定的定额（禁止在提取通用流体时误搬走）。 */
+    private Map<ItemKey, Integer> reservedSolidItems = java.util.Collections.emptyMap();
     private String failureReason = "";
 
     public StorageFetchAction(BlockPos3 chestPos, Map<ItemKey, Integer> neededItems) {
@@ -231,6 +233,14 @@ public final class StorageFetchAction implements IExecutionStep {
 
     public BlockPos3 getNextTargetHint() {
         return nextTargetHint;
+    }
+
+    /**
+     * 注入周边箱子仍需保留的实体固体物品定额（FIX-040），使箱子取通用流体时优先抽取可变容量通用流体单元（UFC）并跳过受保护的实体满单元。
+     */
+    public StorageFetchAction withReservedSolidItems(Map<ItemKey, Integer> reservedSolidItems) {
+        this.reservedSolidItems = reservedSolidItems != null ? reservedSolidItems : java.util.Collections.emptyMap();
+        return this;
     }
 
     public void setNextTargetHint(BlockPos3 nextTargetHint) {
@@ -655,25 +665,59 @@ public final class StorageFetchAction implements IExecutionStep {
                     // 1) 零碎流体需求（如 144L / 432L）优先选用容量精确匹配或最小够用的半满单元；
                     // 2) FIX-010：严格跳过彻底无法合成的残损工具，并在箱内存在多把同类工具时一次性挑出剩余耐久最高的那把！
                     Slot chosenSlot = null;
+                    int chosenMaxFluidContainers = Integer.MAX_VALUE;
+                    boolean chosenIsPartialUfc = false;
                     int bestSmallFluidMb = Integer.MAX_VALUE;
                     long bestToolRetentionScore = -1L;
+                    Map<ItemKey, Integer> storageSolidTotals = null;
+                    if (key.isFluid() && reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
+                        storageSolidTotals = new LinkedHashMap<>();
+                        for (Slot ss : slots.storageSlots) {
+                            ItemStack sst = ss.getStack();
+                            if (sst == null || sst.stackSize <= 0) continue;
+                            ItemKey sk = ItemKeyAdapter.fromStack(sst);
+                            if (sk != null) {
+                                storageSolidTotals.merge(sk, sst.stackSize, Integer::sum);
+                            }
+                        }
+                    }
                     for (Slot s : slots.storageSlots) {
                         ItemStack st = s.getStack();
                         if (st == null || st.stackSize <= 0) continue;
                         if (com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(st)) continue;
                         if (!ItemKeyAdapter.stackMatches(st, key)) continue;
                         if (key.isFluid()) {
+                            int maxAllowFromSlot = st.stackSize;
+                            if (storageSolidTotals != null && !storageSolidTotals.isEmpty()) {
+                                ItemKey stKey = ItemKeyAdapter.fromStack(st);
+                                int totalMatching = countMatchingKeysInMap(storageSolidTotals, stKey);
+                                int reservedCnt = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                                        .countMatchingSolidReservation(reservedSolidItems, stKey);
+                                maxAllowFromSlot = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                                        .computeMaxPourableFromSlot(st.stackSize, totalMatching, reservedCnt);
+                            }
+                            if (maxAllowFromSlot <= 0) {
+                                continue; // FIX-040：该满流体单元已作为实体固体原料被其他工序锁定，禁止作为通用流体搬走
+                            }
+                            boolean isPartialUfc = ItemKeyAdapter.isPartialFluidContainer(st);
                             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
                             int perCellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
-                            if (perCellMb == need) {
+                            if (isPartialUfc && perCellMb == need) {
                                 chosenSlot = s;
+                                chosenMaxFluidContainers = maxAllowFromSlot;
+                                chosenIsPartialUfc = true;
                                 break;
                             }
-                            if (need < 1000 && perCellMb >= need && perCellMb < bestSmallFluidMb) {
+                            if (need < 1000 && perCellMb >= need && perCellMb < bestSmallFluidMb
+                                    && (isPartialUfc || !chosenIsPartialUfc)) {
                                 bestSmallFluidMb = perCellMb;
                                 chosenSlot = s;
-                            } else if (chosenSlot == null) {
+                                chosenMaxFluidContainers = maxAllowFromSlot;
+                                chosenIsPartialUfc = isPartialUfc;
+                            } else if (chosenSlot == null || (isPartialUfc && !chosenIsPartialUfc)) {
                                 chosenSlot = s;
+                                chosenMaxFluidContainers = maxAllowFromSlot;
+                                chosenIsPartialUfc = isPartialUfc;
                             }
                         } else if (st.getMaxStackSize() <= 1 || st.isItemStackDamageable() || st.hasTagCompound()) {
                             // 对单件/带耐久/带 NBT 的工具或特殊组件按保留分择优挑选最佳状态的一件
@@ -712,7 +756,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
                             int perCellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
                             int cellsNeeded = Math.max(1, (need + perCellMb - 1) / perCellMb);
-                            takeItems = Math.min(maxFit, cellsNeeded);
+                            takeItems = Math.min(Math.min(maxFit, chosenMaxFluidContainers), cellsNeeded);
                             satisfiedAmount = takeItems * perCellMb;
                         } else {
                             takeItems = Math.min(need, maxFit);
@@ -952,6 +996,20 @@ public final class StorageFetchAction implements IExecutionStep {
             }
         }
         return total;
+    }
+
+    /** 统计箱内固体物品映射中与 {@code target} 匹配的总数量（FIX-040）。 */
+    private static int countMatchingKeysInMap(Map<ItemKey, Integer> map, ItemKey target) {
+        if (map == null || map.isEmpty() || target == null) return 0;
+        int sum = 0;
+        for (Map.Entry<ItemKey, Integer> e : map.entrySet()) {
+            ItemKey k = e.getKey();
+            int v = e.getValue() != null ? e.getValue() : 0;
+            if (k != null && v > 0 && (k.matches(target) || target.matches(k))) {
+                sum += v;
+            }
+        }
+        return sum;
     }
 
     private static boolean hasPlayerMainInvSpaceForKey(Minecraft mc, ItemKey key) {

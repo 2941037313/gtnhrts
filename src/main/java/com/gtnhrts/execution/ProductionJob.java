@@ -1570,7 +1570,7 @@ public final class ProductionJob {
         if (run.chancedLocalRetries < 8) {
             Map<ItemKey, Integer> extraInputs = ProductionPlan.scaleStageInputsForBatches(run.stage, extraBatches);
             if (!extraInputs.isEmpty()) {
-                Map<ItemKey, Integer> avail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+                Map<ItemKey, Integer> avail = collectUnreservedAvailableStock(mc);
                 boolean allAvailable = true;
                 for (Map.Entry<ItemKey, Integer> req : extraInputs.entrySet()) {
                     if (countMatching(avail, req.getKey()) < req.getValue()) {
@@ -1630,7 +1630,7 @@ public final class ProductionJob {
             return null;
         }
         WorldStation openStation = StationRegistry.get().getStationAt(openCraftingStationPos);
-        Map<ItemKey, Integer> playerInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> playerInv = collectUnreservedPlayerInventoryStock(mc);
         for (int i = 0; i < plan.stages.size(); i++) {
             if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
             ProductionPlan.PlannedStage s = plan.stages.get(i);
@@ -1700,7 +1700,7 @@ public final class ProductionJob {
     private BlockPos3 peekNextReadyPendingStationPos(Minecraft mc, BlockPos3 fromPos, int excludeStageIdx) {
         if (mc == null || mc.thePlayer == null) return null;
         BlockPos3 refFeet = fromPos != null ? fromPos : InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        Map<ItemKey, Integer> totalAvail = collectUnreservedAvailableStock(mc);
         BlockPos3 bestPos = null;
         double bestDist = Double.MAX_VALUE;
         for (int i = 0; i < plan.stages.size(); i++) {
@@ -1761,7 +1761,7 @@ public final class ProductionJob {
             minFreeForCollect = Math.max(minFreeForCollect, 6);
         }
         // FIX-034：若玩家随身已携带可立即装填的流式补料波次且无需再取物，跳过前置卸货直接前往机器倾倒补料
-        Map<ItemKey, Integer> collectLiveInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> collectLiveInv = collectUnreservedPlayerInventoryStock(mc);
         int collectFreeSlots = countFreeMainInvSlots(mc);
         boolean carryingReadyTopUpWave = collectFreeSlots >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
                 && readyToCollect.waitingForCellsVisits <= 0
@@ -1796,10 +1796,11 @@ public final class ProductionJob {
                             .withNextTargetHint(postCollectHint);
             startStep(pla, s.stageIndex, false, true, pla.getCurrentHighlightPos());
         } else if (readyToCollect.isMultiblock()) {
-            MultiblockProcessAction mb = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP);
+            Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(s.stageIndex);
+            MultiblockProcessAction mb = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, prot);
             startStep(mb, s.stageIndex, false, true, mb.getCurrentHighlightPos());
         } else {
-            Map<ItemKey, Integer> prot = computeProtectedIngredients();
+            Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(s.stageIndex);
             MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.COLLECT_OR_TOPUP, hasOtherWork, prot)
                     .withNextTargetHint(postCollectHint);
             startStep(mp, s.stageIndex, false, true, mp.getStation().pos);
@@ -1827,7 +1828,7 @@ public final class ProductionJob {
         // 严禁将其卸回箱子引发 StorageFetch <-> [AntiScald] 乒乓死循环！
         List<ItemKey> carriedHots = HotItemSafetyHelper.findAllUnprotectedHotItemsInInventory(mc);
         if (!carriedHots.isEmpty()) {
-            Map<ItemKey, Integer> hotCheckInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+            Map<ItemKey, Integer> hotCheckInv = collectUnreservedPlayerInventoryStock(mc);
             boolean criticalHealth = mc.thePlayer.getHealth() <= 6.0F;
             WorldStation nearestFluidTrash = findNearestFluidTrash(feet);
             Map<ItemKey, Integer> protectedForTrash = nearestFluidTrash != null ? computeProtectedIngredients() : Collections.emptyMap();
@@ -1869,10 +1870,11 @@ public final class ProductionJob {
                     GtnhRtsMod.LOG.info("[AntiScald] Immediately topping up hot {} into running {}",
                             carriedHot.displayName, hotTopUp.stage);
                     if (hotTopUp.isMultiblock()) {
-                        MultiblockProcessAction mb = new MultiblockProcessAction(hotTopUp, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP);
+                        Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(hotTopUp.stage.stageIndex);
+                        MultiblockProcessAction mb = new MultiblockProcessAction(hotTopUp, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, prot);
                         startStep(mb, hotTopUp.stage.stageIndex, false, true, mb.getCurrentHighlightPos());
                     } else {
-                        Map<ItemKey, Integer> prot = computeProtectedIngredients();
+                        Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(hotTopUp.stage.stageIndex);
                         MachineProcessAction mp = new MachineProcessAction(hotTopUp, MachineProcessAction.Mode.COLLECT_OR_TOPUP, false, prot)
                                 .withNextTargetHint(resolvePostCollectTargetHint(mc, hotTopUp));
                         startStep(mp, hotTopUp.stage.stageIndex, false, true, mp.getStation().pos);
@@ -1971,7 +1973,7 @@ public final class ProductionJob {
         if (!pauseNewDispatches && stickyFetchStageIdx >= 0 && runningStages.size() < MAX_CONCURRENT_MACHINES) {
             ProductionPlan.PlannedStage stickyStage = plan.stages.get(stickyFetchStageIdx);
             WorldStation stickyFree = stickyStage.station != null ? findFreeCompatibleStation(stickyStage, feet) : null;
-            Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+            Map<ItemKey, Integer> totalAvail = collectUnreservedAvailableStock(mc);
             if ((stickyStage.station == null || stickyFree != null)
                     && !isAnyToolLocked(stickyStage.requiredTools)
                     && hasInputsPhysicallyAvailable(totalAvail, stickyStage)) {
@@ -2065,8 +2067,8 @@ public final class ProductionJob {
     private void launchParallelSmelteryMelts(Minecraft mc, ProductionPlan.PlannedStage primary, BlockPos3 smelteryPos) {
         // 汇总指向同一座匠魂冶炼炉的所有就绪且互不反应（或本就用于共熔合金）的 TIC_SMELTERY_MELT 工序，
         // 以便跑一趟就装入所有安全金属，同时严防易反应纯金属（如 铜+锡、钴+阿迪特）串味误合成！
-        Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
-        Map<ItemKey, Integer> playerInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> totalAvail = collectUnreservedAvailableStock(mc);
+        Map<ItemKey, Integer> playerInv = collectUnreservedPlayerInventoryStock(mc);
         List<ProductionPlan.PlannedStage> batchStages = new ArrayList<>();
         List<String> batchStageFluids = new ArrayList<>();
         List<String> batchAllowedAlloys = new ArrayList<>();
@@ -2419,7 +2421,7 @@ public final class ProductionJob {
 
         int invEmptyUfc = FluidGuiHelper.countEmptyFluidContainersInInventory(mc);
         if (invEmptyUfc <= 0) {
-            Map<ItemKey, Integer> playerInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+            Map<ItemKey, Integer> playerInv = collectUnreservedPlayerInventoryStock(mc);
             StorageFetchAction fetchUfc = buildBatchFetchFromDeficits(
                     mc, playerInv, Collections.singletonMap(ufcKey, cellsNeeded),
                     primary != null ? primary.stageIndex : -1);
@@ -2500,7 +2502,7 @@ public final class ProductionJob {
             }
         }
         if (runningStages.size() + 1 < MAX_CONCURRENT_MACHINES) {
-            Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+            Map<ItemKey, Integer> totalAvail = collectUnreservedAvailableStock(mc);
             for (int i = 0; i < plan.stages.size(); i++) {
                 if (i == excludeStageIdx || completedStages[i]
                         || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) {
@@ -2545,7 +2547,7 @@ public final class ProductionJob {
                 mc, readyToStart.consumedInputs, readyToStart.recipe.isMachineRecipe());
         int minFree = computeMinFreeSlotsForPendingStage(readyToStart, neededFetchSlots);
         // FIX-034：若玩家随身已集齐首波可流式启动的机器输入且本轮无需再取物，跳过多余卸货直接前往机器装填
-        Map<ItemKey, Integer> pendingLiveInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> pendingLiveInv = collectUnreservedPlayerInventoryStock(mc);
         int pendingFreeSlots = countFreeMainInvSlots(mc);
         boolean carryingReadyInitialWave = pendingFreeSlots >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
                 && canStreamCarriedWaveNow(mc, pendingLiveInv, readyToStart, null);
@@ -2570,7 +2572,7 @@ public final class ProductionJob {
         // [FIX-035 / BUG-035]：当 deposit == null 且 fetch == null 时，严格核验玩家背包内是否已真实持有启动当前工序所需的物料
         // （机器工序至少持有 >=1 批完整输入与全部工具，非机器工序持有完整输入与工具）；严禁在背包与箱子双满（freeSlots == 0）时
         // 穿过 fetch == null 空手跑去打开机器误报 "Missing input in inventory"！
-        Map<ItemKey, Integer> postFetchLiveInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> postFetchLiveInv = collectUnreservedPlayerInventoryStock(mc);
         int postFetchFreeSlots = countFreeMainInvSlots(mc);
         boolean readyWithCarriedInputs = readyToStart.recipe.isMachineRecipe()
                 ? canStreamCarriedWaveNow(mc, postFetchLiveInv, readyToStart, null)
@@ -2597,7 +2599,7 @@ public final class ProductionJob {
 
         if (readyToStart.recipe.isTinkersRecipe()) {
             // Bug #9：只要仍有必需材料缺失，绝不白跑去打开部件加工台（Part Builder）或模具桌（Stencil Table）！
-            Map<ItemKey, Integer> liveInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+            Map<ItemKey, Integer> liveInv = collectUnreservedPlayerInventoryStock(mc);
             for (Map.Entry<ItemKey, Integer> req : readyToStart.consumedInputs.entrySet()) {
                 if (req.getKey() == null || req.getValue() <= 0 || req.getKey().isSmelteryFluid()) continue;
                 int have = countMatching(liveInv, req.getKey());
@@ -2746,7 +2748,7 @@ public final class ProductionJob {
         boolean isChanced = readyToStart.recipe.outputChance < 10000;
         // FIX-034：若因不可堆叠流体桶槽位封顶导致当前随身仅携带部分波次原料，强制视同超出单次装填容量（走 LOAD_ONLY 立即返程续取下一波）
         boolean partialStreamingWave = !hasAllRequiredInputsInInventory(
-                StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer), readyToStart);
+                collectUnreservedPlayerInventoryStock(mc), readyToStart);
         boolean exceedsSingleLoad = exceedsSingleblockLoadCapacity(readyToStart, assigned) || partialStreamingWave;
         double nearestAltDist = findNearestParallelizableWorkDist(
                 mc, assigned != null ? assigned.pos : feet, readyToStart.stageIndex);
@@ -2768,18 +2770,18 @@ public final class ProductionJob {
             GtnhRtsMod.LOG.info("[ParallelJob] Dispatching ASYNC ({} concurrent) on {}@{}: {}",
                     runningStages.size(), assigned != null ? assigned.displayName : "?",
                     assigned != null ? assigned.pos : "?", readyToStart);
+            Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(readyToStart.stageIndex);
             if (isMultiblock) {
-                MultiblockProcessAction mb = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY);
+                MultiblockProcessAction mb = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY, prot);
                 startStep(mb, readyToStart.stageIndex, true, false, mb.getCurrentHighlightPos());
             } else {
-                Map<ItemKey, Integer> prot = computeProtectedIngredients();
                 MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.LOAD_ONLY, true, prot)
                         .withNextTargetHint(postMachineHint);
                 startStep(mp, readyToStart.stageIndex, true, false, mp.getStation().pos);
             }
         } else {
             ActiveMachineRun run = new ActiveMachineRun(readyToStart, assigned, jobTick);
-            Map<ItemKey, Integer> prot = computeProtectedIngredients();
+            Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(readyToStart.stageIndex);
             MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.FULL, false, prot)
                     .withNextTargetHint(postStageHint);
             startStep(mp, readyToStart.stageIndex, false, false, mp.getStation().pos);
@@ -2812,8 +2814,8 @@ public final class ProductionJob {
 
     private ProductionPlan.PlannedStage findReadyHotConsumerStage(Minecraft mc, BlockPos3 feet, ItemKey hotKey) {
         if (hotKey == null) return null;
-        Map<ItemKey, Integer> playerInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
-        Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        Map<ItemKey, Integer> playerInv = collectUnreservedPlayerInventoryStock(mc);
+        Map<ItemKey, Integer> totalAvail = collectUnreservedAvailableStock(mc);
         boolean heatProtected = HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer);
         ProductionPlan.PlannedStage best = null;
         for (int i = 0; i < plan.stages.size(); i++) {
@@ -2866,24 +2868,42 @@ public final class ProductionJob {
         return true;
     }
 
-    /** 统计玩家背包快照中等效持有的目标流体总毫桶数（同时汇总虚拟流体键与装有该流体的实体桶/单元容器）。 */
+    /**
+     * 统计玩家背包快照中等效持有的目标流体总毫桶数：
+     * 当快照已由库存采集器生成显式虚拟流体键（{@code fluid:<name>}，已扣除实体预留单元）时直接汇总虚拟流体键，避免对实体容器重复双计；
+     * 仅在未含任何虚拟流体键的纯合成测试映射表下回退按实体容器名称折算（FIX-040）。
+     */
     private static int countFluidEquivalentInInventory(Map<ItemKey, Integer> playerInv, String fluidName) {
         if (playerInv == null || fluidName == null || fluidName.isEmpty()) return 0;
-        int total = 0;
+        int explicitFluidTotal = 0;
+        boolean sawAnyExplicitFluidKey = false;
         for (Map.Entry<ItemKey, Integer> e : playerInv.entrySet()) {
             ItemKey k = e.getKey();
             int cnt = e.getValue() != null ? e.getValue() : 0;
-            if (k == null || cnt <= 0) continue;
-            if (k.isFluid() && fluidName.equalsIgnoreCase(k.getFluidName())) {
-                total += cnt;
-            } else {
-                String contained = HotItemSafetyHelper.extractContainedFluidName(k);
-                if (contained != null && fluidName.equalsIgnoreCase(contained)) {
-                    total += cnt * 1000;
+            if (k == null) continue;
+            if (k.isFluid()) {
+                sawAnyExplicitFluidKey = true;
+                if (cnt > 0 && fluidName.equalsIgnoreCase(k.getFluidName())) {
+                    explicitFluidTotal += cnt;
                 }
             }
         }
-        return total;
+        if (sawAnyExplicitFluidKey) {
+            return explicitFluidTotal;
+        }
+        // 若输入快照是由 collectUnreservedPlayerInventoryStock 生成，可能因所有容器均被实体预留而移除了 fluid:<name> 键；
+        // 仅当快照中完全不存在受管理流体标记时才作为纯物品映射做容器折算。
+        int containerFallback = 0;
+        for (Map.Entry<ItemKey, Integer> e : playerInv.entrySet()) {
+            ItemKey k = e.getKey();
+            int cnt = e.getValue() != null ? e.getValue() : 0;
+            if (k == null || cnt <= 0 || k.isFluid()) continue;
+            String contained = FluidContainerReservationPolicy.resolveHeadlessContainedFluidName(k);
+            if (contained != null && fluidName.equalsIgnoreCase(contained)) {
+                containerFallback += cnt * 1000;
+            }
+        }
+        return containerFallback;
     }
 
     /**
@@ -2940,8 +2960,8 @@ public final class ProductionJob {
         int prodIdx = hotProducer.stage.stageIndex;
         ItemKey hotOut = hotProducer.stage.recipe.primaryOutput;
         BlockPos3 hotCollectHint = resolveCollectTargetPos(hotProducer);
-        Map<ItemKey, Integer> playerInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
-        Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        Map<ItemKey, Integer> playerInv = collectUnreservedPlayerInventoryStock(mc);
+        Map<ItemKey, Integer> totalAvail = collectUnreservedAvailableStock(mc);
         for (int i = 0; i < plan.stages.size(); i++) {
             if (completedStages[i] || runningStages.containsKey(i)) continue;
             ProductionPlan.PlannedStage consumer = plan.stages.get(i);
@@ -3123,7 +3143,7 @@ public final class ProductionJob {
      */
     private int estimateInputSlotsNeeded(Minecraft mc, Map<ItemKey, Integer> reqs, boolean streamableMachineOrCollect) {
         if (reqs == null || reqs.isEmpty()) return 0;
-        Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> inv = collectUnreservedPlayerInventoryStock(mc);
         int slots = 0;
         for (Map.Entry<ItemKey, Integer> e : reqs.entrySet()) {
             if (e.getKey().isSmelteryFluid()) continue;
@@ -3279,7 +3299,7 @@ public final class ProductionJob {
 
     private boolean hasImmediateNextCraftAtSameStation(Minecraft mc, ProductionPlan.PlannedStage current) {
         if (current == null || current.station == null) return false;
-        Map<ItemKey, Integer> liveInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> liveInv = collectUnreservedPlayerInventoryStock(mc);
         return canChainNextCraftOnOpenStation(plan, completedStages, runningStages.keySet(), current, liveInv);
     }
 
@@ -3319,6 +3339,174 @@ public final class ProductionJob {
                 return true;
             }
             return !ufcBootstrapPending;
+        }
+    }
+
+    /**
+     * 纯可测策略（FIX-040 / BUG-040）：实体物品预留满流体单元与通用流体需求（{@code fluid:<name>}）隔离守卫。
+     * <p>当生产计划中的未完成工序或最终目标将某种满流体容器（例如 {@code IC2:itemCellEmpty@1} 水单元、{@code 30xxx} 格雷化学单元或水桶）
+     * 作为<b>实体固体物品</b>显式预留时，严禁将其内部包含的流体虚报进通用 {@code fluid:<name>} 可用库存，
+     * 并严禁单方块/多方块机器或箱子取料将其当作普通通用流体容器倾倒排空，彻底根除前道产出的实体水单元被旁路电解工序偷倒耗尽的问题。</p>
+     */
+    public static final class FluidContainerReservationPolicy {
+        private FluidContainerReservationPolicy() {}
+
+        /**
+         * 计算最终产物 {@code plan.target} 在当前时刻需从现存背包/箱子实体库存中额外锁定的数量：
+         * 扣除尚未完工的计划内生产阶段即将产出的目标余量，严格满足质量守恒而绝不重复双重预留。
+         */
+        public static int computeEffectiveTargetSolidReservation(int targetCount, int remainingPlannedTargetOutput) {
+            return Math.max(0, Math.max(0, targetCount) - Math.max(0, remainingPlannedTargetOutput));
+        }
+
+        /** 统计实体预留表 {@code reservedSolidItems} 中与候选容器键 {@code candidateSolidKey} 匹配的预留总件数。 */
+        public static int countMatchingSolidReservation(Map<ItemKey, Integer> reservedSolidItems,
+                                                        ItemKey candidateSolidKey) {
+            if (reservedSolidItems == null || reservedSolidItems.isEmpty()
+                    || candidateSolidKey == null || candidateSolidKey.isFluid() || candidateSolidKey.isSmelteryFluid()) {
+                return 0;
+            }
+            int sum = 0;
+            for (Map.Entry<ItemKey, Integer> e : reservedSolidItems.entrySet()) {
+                ItemKey rk = e.getKey();
+                int cnt = e.getValue() != null ? e.getValue() : 0;
+                if (rk == null || cnt <= 0 || rk.isFluid() || rk.isSmelteryFluid()) continue;
+                if (candidateSolidKey.matches(rk) || rk.matches(candidateSolidKey)) {
+                    sum += cnt;
+                }
+            }
+            return sum;
+        }
+
+        /**
+         * 从剩余待抵扣的实体预留账本 {@code remainingReservations} 中核销最多 {@code stackCount} 件匹配容器，
+         * 返回本次实际被实体预留锁定（禁止折算或倾倒为通用流体）的件数。
+         */
+        public static int consumeMatchingReservation(Map<ItemKey, Integer> remainingReservations,
+                                                     ItemKey candidateSolidKey,
+                                                     int stackCount) {
+            if (remainingReservations == null || remainingReservations.isEmpty()
+                    || candidateSolidKey == null || candidateSolidKey.isFluid() || candidateSolidKey.isSmelteryFluid()
+                    || stackCount <= 0) {
+                return 0;
+            }
+            int remToMatch = stackCount;
+            int consumed = 0;
+            for (Map.Entry<ItemKey, Integer> e : remainingReservations.entrySet()) {
+                if (remToMatch <= 0) break;
+                ItemKey rk = e.getKey();
+                int availRes = e.getValue() != null ? e.getValue() : 0;
+                if (rk == null || availRes <= 0 || rk.isFluid() || rk.isSmelteryFluid()) continue;
+                if (candidateSolidKey.matches(rk) || rk.matches(candidateSolidKey)) {
+                    int take = Math.min(availRes, remToMatch);
+                    e.setValue(availRes - take);
+                    remToMatch -= take;
+                    consumed += take;
+                }
+            }
+            return consumed;
+        }
+
+        /**
+         * 计算单个槽位（堆叠数 {@code slotStackSize}）在扣除全局实体预留定额 {@code reservedSolidCount} 后，
+         * 最多允许作为通用流体容器倾倒或提取的自由件数。
+         */
+        public static int computeMaxPourableFromSlot(int slotStackSize,
+                                                     int totalMatchingInInventory,
+                                                     int reservedSolidCount) {
+            if (slotStackSize <= 0 || totalMatchingInInventory <= 0) return 0;
+            int unreservedGlobal = Math.max(0, totalMatchingInInventory - Math.max(0, reservedSolidCount));
+            return Math.max(0, Math.min(slotStackSize, unreservedGlobal));
+        }
+
+        /**
+         * 根据槽位实际堆叠数与允许倾倒上限 {@code maxPourableInSlot} 计算安全点击方案 {@code [batchAllFlag, burstClicks]}：
+         * 一旦该叠物品中混有受实体预留保护的份额（{@code maxPourableInSlot < slotStackSize}），强制禁用整叠 {@code batchAll}，
+         * 并将连续点击次数严格封顶在自由余量以内，确保受保护的实体水单元/化学单元分毫不损。
+         */
+        public static int[] computePourClickPlan(int slotStackSize,
+                                                 int maxPourableInSlot,
+                                                 int perContainerMb,
+                                                 int needMb) {
+            int safeAllowed = Math.max(0, Math.min(Math.max(0, slotStackSize), Math.max(0, maxPourableInSlot)));
+            if (safeAllowed <= 0 || needMb <= 0) {
+                return new int[]{0, 0};
+            }
+            int unitMb = Math.max(1, perContainerMb);
+            boolean canBatchAll = (safeAllowed == slotStackSize)
+                    && (slotStackSize == 1 || (long) needMb >= (long) unitMb * (long) slotStackSize);
+            int burstClicks = canBatchAll
+                    ? 1
+                    : Math.min(16, Math.min(safeAllowed, Math.max(1, (needMb + unitMb - 1) / unitMb)));
+            return new int[]{canBatchAll ? 1 : 0, burstClicks};
+        }
+
+        /**
+         * 无头环境下根据常见流体容器 {@link ItemKey} 推断其内部流体名称（兼容 {@code #fluid=} 后缀、IC2 水/岩浆单元与原版/陶制水桶）。
+         */
+        public static String resolveHeadlessContainedFluidName(ItemKey key) {
+            if (key == null || key.isFluid() || key.isSmelteryFluid()) return null;
+            String fromTag = ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(key);
+            if (fromTag != null && !fromTag.isEmpty()) return fromTag;
+            String reg = key.registryId;
+            if (reg == null) return null;
+            if ("IC2:itemCellEmpty".equals(reg)) {
+                if (key.meta == 1) return "water";
+                if (key.meta == 2) return "lava";
+            } else if ("minecraft:water_bucket".equals(reg) || "IguanaTweaksTConstruct:clayBucketWater".equals(reg)) {
+                return "water";
+            } else if ("minecraft:lava_bucket".equals(reg) || "IguanaTweaksTConstruct:clayBucketLava".equals(reg)) {
+                return "lava";
+            }
+            return HotItemSafetyHelper.extractContainedFluidName(key);
+        }
+
+        /**
+         * 纯无头库存修正：保留所有实体物品数量不变，仅从虚拟 {@code fluid:<name>} 条目中扣除已被 {@code reservedSolidItems}
+         * 锁定的实体满容器对应的流体毫桶数（默认每件标准单元/水桶按 1000 mB 折算）。
+         */
+        public static Map<ItemKey, Integer> adjustStockFluidForReservedContainers(
+                Map<ItemKey, Integer> rawStock,
+                Map<ItemKey, Integer> reservedSolidItems) {
+            Map<ItemKey, Integer> out = new LinkedHashMap<>();
+            if (rawStock == null || rawStock.isEmpty()) return out;
+            out.putAll(rawStock);
+            if (reservedSolidItems == null || reservedSolidItems.isEmpty()) return out;
+
+            Map<ItemKey, Integer> remReserve = new LinkedHashMap<>(reservedSolidItems);
+            for (Map.Entry<ItemKey, Integer> e : rawStock.entrySet()) {
+                ItemKey k = e.getKey();
+                int cnt = e.getValue() != null ? e.getValue() : 0;
+                if (k == null || cnt <= 0 || k.isFluid() || k.isSmelteryFluid()) continue;
+                int locked = consumeMatchingReservation(remReserve, k, cnt);
+                if (locked <= 0) continue;
+                String fn = resolveHeadlessContainedFluidName(k);
+                if (fn == null || fn.isEmpty()) continue;
+                deductVirtualFluidMb(out, fn, (long) locked * 1000L);
+            }
+            return out;
+        }
+
+        /** 从库存映射表的虚拟流体键 {@code fluid:<fluidName>} 中安全扣减 {@code deductMb} 毫桶。 */
+        public static void deductVirtualFluidMb(Map<ItemKey, Integer> stockMap, String fluidName, long deductMb) {
+            if (stockMap == null || fluidName == null || fluidName.isEmpty() || deductMb <= 0L) return;
+            long rem = deductMb;
+            java.util.Iterator<Map.Entry<ItemKey, Integer>> it = stockMap.entrySet().iterator();
+            while (it.hasNext() && rem > 0L) {
+                Map.Entry<ItemKey, Integer> entry = it.next();
+                ItemKey k = entry.getKey();
+                int cur = entry.getValue() != null ? entry.getValue() : 0;
+                if (k != null && k.isFluid() && cur > 0 && fluidName.equalsIgnoreCase(k.getFluidName())) {
+                    int sub = (int) Math.min(cur, rem);
+                    int next = cur - sub;
+                    rem -= sub;
+                    if (next <= 0) {
+                        it.remove();
+                    } else {
+                        entry.setValue(next);
+                    }
+                }
+            }
         }
     }
 
@@ -3483,8 +3671,8 @@ public final class ProductionJob {
     }
 
     private ProductionPlan.PlannedStage pickBestReadyPendingStage(Minecraft mc, BlockPos3 feet, boolean machinesOnly) {
-        Map<ItemKey, Integer> playerInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
-        Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        Map<ItemKey, Integer> playerInv = collectUnreservedPlayerInventoryStock(mc);
+        Map<ItemKey, Integer> totalAvail = collectUnreservedAvailableStock(mc);
         int totalEmptyUfc = countTotalEmptyUniversalCells(mc);
         boolean lowOnEmptyCells = totalEmptyUfc < 24;
         boolean veryLowOnEmptyCells = totalEmptyUfc < 16;
@@ -4022,7 +4210,7 @@ public final class ProductionJob {
     }
 
     private StorageFetchAction createStorageFetchForCollect(Minecraft mc, ActiveMachineRun run) {
-        Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> inv = collectUnreservedPlayerInventoryStock(mc);
         Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
         for (Map.Entry<ItemKey, Integer> req : run.getRemainingTopUpDeficits().entrySet()) {
             int have = countMatching(inv, req.getKey());
@@ -4093,7 +4281,7 @@ public final class ProductionJob {
     }
 
     private StorageFetchAction createStorageFetchIfNeeded(Minecraft mc, ProductionPlan.PlannedStage stage) {
-        Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> inv = collectUnreservedPlayerInventoryStock(mc);
         Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
 
         for (Map.Entry<ItemKey, Integer> req : stage.consumedInputs.entrySet()) {
@@ -4252,7 +4440,7 @@ public final class ProductionJob {
                 ItemKey.of("minecraft:planks", ItemKey.WILDCARD_META, "Planks")
         };
         int[] fallbackBurn = new int[]{3200, 3200, 1600, 2400, 300, 300, 75};
-        Map<ItemKey, Integer> invStock = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> invStock = collectUnreservedPlayerInventoryStock(mc);
         Map<ItemKey, Integer> storageStock = new LinkedHashMap<>();
         for (Map<ItemKey, Integer> chestMap : StationRegistry.get().getStorageContentsSnapshot().values()) {
             if (chestMap == null) continue;
@@ -4398,8 +4586,10 @@ public final class ProductionJob {
 
         // 3. 从同一个箱子 / AE2 / 背包执行多物品智能批量预取（固体上限提升至 Math.min(256, demand)）：
         //    （若当前是最后一步提取高温危险物品，则跳过顺带预取，确保携带高温物品直奔真空冷冻机/目标机器！）
+        Map<ItemKey, Integer> remChestSolidReserve = computeRemainingChestSolidReservations(mc);
         if (fetchingHotFinalStep) {
-            return new StorageFetchAction(chosenChest, batchList, postFetchHint);
+            return new StorageFetchAction(chosenChest, batchList, postFetchHint)
+                    .withReservedSolidItems(remChestSolidReserve);
         }
         int minFreeAfterFetch = Math.max(
                 MIN_FREE_SLOTS_AFTER_PREFETCH,
@@ -4413,7 +4603,8 @@ public final class ProductionJob {
             GtnhRtsMod.LOG.info("[ParallelJob] Single-trip chest batch pre-fetch @{} (freeSlots={}, items={}): {}",
                     chosenChest, freeSlots, batchList.size(), batchList);
         }
-        return new StorageFetchAction(chosenChest, batchList, postFetchHint);
+        return new StorageFetchAction(chosenChest, batchList, postFetchHint)
+                .withReservedSolidItems(remChestSolidReserve);
     }
 
     private BlockPos3 resolvePostFetchTargetHint(int stageIdx, BlockPos3 currentChest) {
@@ -4825,7 +5016,7 @@ public final class ProductionJob {
         }
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> inv = collectUnreservedPlayerInventoryStock(mc);
         Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = StationRegistry.get().getStorageContentsSnapshot();
         if (chestSnap.isEmpty()) return null;
 
@@ -5243,21 +5434,163 @@ public final class ProductionJob {
     }
 
     private Map<ItemKey, Integer> computeProtectedIngredients() {
+        return computeProtectedIngredientsExcludingStage(-1);
+    }
+
+    /**
+     * 汇总除指定执行中阶段 {@code excludeStageIdx} 外所有未完成阶段及最终目标仍需保留的原料与工具定额（FIX-040）：
+     * 对已启动的运行中机器仅计入尚未装入机器的剩余待投固体/流体/催化剂，对最终固体目标扣除未完工阶段即将产出的份额。
+     */
+    private Map<ItemKey, Integer> computeProtectedIngredientsExcludingStage(int excludeStageIdx) {
         Map<ItemKey, Integer> reserved = new LinkedHashMap<>();
         if (plan.target != null && plan.targetCount > 0) {
-            reserved.merge(plan.target, plan.targetCount, Integer::sum);
+            if (!plan.target.isFluid() && !plan.target.isSmelteryFluid()) {
+                int remPlannedOut = 0;
+                for (int i = 0; i < plan.stages.size(); i++) {
+                    if (completedStages[i]) continue;
+                    ProductionPlan.PlannedStage s = plan.stages.get(i);
+                    ItemKey out = s.recipe.primaryOutput;
+                    if (out != null && (out.matches(plan.target) || plan.target.matches(out))) {
+                        ActiveMachineRun run = runningStages.get(i);
+                        int alreadyCollected = run != null ? Math.max(0, run.collectedOutput) : 0;
+                        remPlannedOut += Math.max(0, s.expectedOutputCount - alreadyCollected);
+                    }
+                }
+                int targetHold = FluidContainerReservationPolicy.computeEffectiveTargetSolidReservation(
+                        plan.targetCount, remPlannedOut);
+                if (targetHold > 0) {
+                    reserved.merge(plan.target, targetHold, Integer::sum);
+                }
+            } else {
+                reserved.merge(plan.target, plan.targetCount, Integer::sum);
+            }
         }
         for (int i = 0; i < plan.stages.size(); i++) {
-            if (completedStages[i]) continue;
-            ProductionPlan.PlannedStage s = plan.stages.get(i);
-            for (Map.Entry<ItemKey, Integer> e : s.consumedInputs.entrySet()) {
-                reserved.merge(e.getKey(), e.getValue(), Integer::sum);
-            }
-            for (ItemKey tool : s.requiredTools) {
-                reserved.merge(tool, 1, Integer::sum);
+            if (i == excludeStageIdx || completedStages[i]) continue;
+            ActiveMachineRun run = runningStages.get(i);
+            if (run != null) {
+                for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                        reserved.merge(e.getKey(), e.getValue(), Integer::sum);
+                    }
+                }
+                for (Map.Entry<ItemKey, Integer> e : run.remainingFluidsToLoad.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                        reserved.merge(e.getKey(), e.getValue(), Integer::sum);
+                    }
+                }
+                for (ItemKey cat : run.catalystsToLoad) {
+                    if (cat != null) {
+                        reserved.merge(cat, 1, Integer::sum);
+                    }
+                }
+            } else {
+                ProductionPlan.PlannedStage s = plan.stages.get(i);
+                for (Map.Entry<ItemKey, Integer> e : s.consumedInputs.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                        reserved.merge(e.getKey(), e.getValue(), Integer::sum);
+                    }
+                }
+                for (ItemKey tool : s.requiredTools) {
+                    if (tool != null) {
+                        reserved.merge(tool, 1, Integer::sum);
+                    }
+                }
             }
         }
         return reserved;
+    }
+
+    /** 提取当前全作业范围内所有作为「实体固体物品」预留的物品定额映射表（不含虚拟流体键，FIX-040）。 */
+    private Map<ItemKey, Integer> computeReservedSolidItemCounts() {
+        Map<ItemKey, Integer> all = computeProtectedIngredientsExcludingStage(-1);
+        Map<ItemKey, Integer> solids = new LinkedHashMap<>();
+        for (Map.Entry<ItemKey, Integer> e : all.entrySet()) {
+            ItemKey k = e.getKey();
+            int cnt = e.getValue() != null ? e.getValue() : 0;
+            if (k != null && cnt > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
+                solids.put(k, cnt);
+            }
+        }
+        return solids;
+    }
+
+    /** 计算扣除玩家随身已持有的实体份额后，仍需在周边存储箱中受实体预留保护（禁作通用流体取用）的剩余定额（FIX-040）。 */
+    private Map<ItemKey, Integer> computeRemainingChestSolidReservations(Minecraft mc) {
+        Map<ItemKey, Integer> rem = computeReservedSolidItemCounts();
+        if (rem.isEmpty() || mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) {
+            return rem;
+        }
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st == null || st.stackSize <= 0) continue;
+            if (com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(st)) continue;
+            ItemKey k = ItemKeyAdapter.fromStack(st);
+            if (k != null) {
+                FluidContainerReservationPolicy.consumeMatchingReservation(rem, k, st.stackSize);
+            }
+        }
+        rem.entrySet().removeIf(e -> e.getValue() == null || e.getValue() <= 0);
+        return rem;
+    }
+
+    /**
+     * 采集玩家背包实时库存快照，并从虚拟 {@code fluid:<name>} 总量中精确剔除已被后续工序作为实体物品锁定的满流体单元/水桶（FIX-040），
+     * 确保缺水/缺酸的流体工序真实识别流体缺口并前往抽屉/储罐补取，绝不把实体预留水单元误算为自由流体。
+     */
+    private Map<ItemKey, Integer> collectUnreservedPlayerInventoryStock(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) return new LinkedHashMap<>();
+        Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        Map<ItemKey, Integer> remSolidReserve = computeReservedSolidItemCounts();
+        if (!remSolidReserve.isEmpty() && mc.thePlayer.inventory != null) {
+            for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+                if (st == null || st.stackSize <= 0) continue;
+                if (com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(st)) continue;
+                net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
+                if (fs == null || fs.getFluid() == null || fs.amount <= 0) continue;
+                ItemKey key = ItemKeyAdapter.fromStack(st);
+                int locked = FluidContainerReservationPolicy.consumeMatchingReservation(remSolidReserve, key, st.stackSize);
+                if (locked > 0) {
+                    FluidContainerReservationPolicy.deductVirtualFluidMb(
+                            inv, fs.getFluid().getName(), (long) locked * (long) fs.amount);
+                }
+            }
+        }
+        return inv;
+    }
+
+    /**
+     * 采集「玩家背包 + 周边存储容器」全局可用库存快照，并从虚拟 {@code fluid:<name>} 中扣除实体预留满流体容器对应的毫桶数（FIX-040）。
+     */
+    private Map<ItemKey, Integer> collectUnreservedAvailableStock(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) return new LinkedHashMap<>();
+        Map<ItemKey, Integer> rawTotal = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        Map<ItemKey, Integer> remSolidReserve = computeReservedSolidItemCounts();
+        if (remSolidReserve.isEmpty()) return rawTotal;
+        Map<ItemKey, Integer> out = new LinkedHashMap<>(rawTotal);
+        for (Map.Entry<ItemKey, Integer> e : rawTotal.entrySet()) {
+            ItemKey k = e.getKey();
+            int cnt = e.getValue() != null ? e.getValue() : 0;
+            if (k == null || cnt <= 0 || k.isFluid() || k.isSmelteryFluid()) continue;
+            int locked = FluidContainerReservationPolicy.consumeMatchingReservation(remSolidReserve, k, cnt);
+            if (locked <= 0) continue;
+            String fn = null;
+            int perMb = 1000;
+            ItemStack probe = ItemKeyAdapter.toStack(k);
+            if (probe != null) {
+                net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(probe);
+                if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                    fn = fs.getFluid().getName();
+                    perMb = fs.amount;
+                }
+            }
+            if (fn == null || fn.isEmpty()) {
+                fn = FluidContainerReservationPolicy.resolveHeadlessContainedFluidName(k);
+            }
+            if (fn != null && !fn.isEmpty()) {
+                FluidContainerReservationPolicy.deductVirtualFluidMb(out, fn, (long) locked * (long) perMb);
+            }
+        }
+        return out;
     }
 
     /** 查找基地已注册工作站中距离玩家脚下 {@code feet} 最近的流体垃圾桶站点。 */
@@ -5421,7 +5754,7 @@ public final class ProductionJob {
     }
 
     private void diagnoseAndFailIdleStall(Minecraft mc) {
-        Map<ItemKey, Integer> totalAvail = StationRegistry.get().collectAvailableStock(mc.thePlayer);
+        Map<ItemKey, Integer> totalAvail = collectUnreservedAvailableStock(mc);
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         com.gtnhrts.world.GtMachineInspector.PowerBudget powerBudget = StationRegistry.get().getLastPowerBudget();
         String friendlyFirst = null;

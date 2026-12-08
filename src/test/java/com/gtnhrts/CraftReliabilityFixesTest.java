@@ -4289,4 +4289,176 @@ class CraftReliabilityFixesTest {
                 .computeUnblockDrainTargetMb(5000),
                 "Unblock pass must drain all 5000L down to 0L (never cap at 4000L leaving 1000L blocking the hatch)");
     }
+
+    /** [FIX-039] 验证单阶段机器工序对矿辞替代项强制按单批整倍数对齐、自动归并单变体且绝不超出 6 槽进阶电路组装机的物理输入槽上限。 */
+    @Test
+    void fix039SingleStageOreDictVariantQuantizationAndSixSlotCircuitAssemblerBudget() {
+        // 1. 策略层契约核验：工作台/流体输入保持粒度 1，机器固体矿辞按单批需求量（如 4x 电阻）向下整批对齐
+        assertEquals(1, com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+                .computeBatchQuantumUnit(false, false, 4));
+        assertEquals(1, com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+                .computeBatchQuantumUnit(true, true, 144));
+        assertEquals(4, com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+                .computeBatchQuantumUnit(true, false, 4));
+        assertEquals(0, com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+                .quantizeTakeToWholeBatches(2, 16, 4));
+        assertEquals(4, com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+                .quantizeTakeToWholeBatches(6, 16, 4));
+        assertFalse(com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+                .canFitAdditionalSolidVariantInStage(3, 3, 0, 6));
+        assertTrue(com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+                .canFitAdditionalSolidVariantInStage(2, 2, 0, 6));
+        assertTrue(com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+                .shouldCoalesceStockIntoCraftedVariant(4, 16, 16, false));
+
+        // 2. [BUG-039 实机同构复现]：6 槽进阶电路组装机（gt:in_slots=6）合成 4x 优质集成电路板（6 项固体输入 + 1152L 熔融铅）：
+        //    箱内残存 2x 旧电阻（32716），同时进阶组装机 II 可 1 批合成 16x 贴片电阻（32011）。
+        //    修复前规划器混取 {电阻=2, 贴片电阻=14} 产生 7 种固体输入塞死 6 槽电路组装机（银螺栓无法入机，0/4 永久停机）；
+        //    修复后必须跳过不足 1 批（4x）的 2x 旧电阻，纯净选用 16x 贴片电阻，固体输入严格保持 6 种以内！
+        ItemKey goodBoard = ItemKey.of("gregtech:gt.metaitem.01", 32711, "进阶电路基板");
+        ItemKey logicCircuit = ItemKey.of("gregtech:gt.metaitem.01", 32701, "集成逻辑电路板");
+        ItemKey legacyResistor = ItemKey.of("gregtech:gt.metaitem.01", 32716, "电阻");
+        ItemKey smdResistor = ItemKey.of("gregtech:gt.metaitem.01", 32011, "贴片电阻");
+        ItemKey smdDiode = ItemKey.of("gregtech:gt.metaitem.01", 32016, "贴片二极管");
+        ItemKey fineGoldWire = ItemKey.of("gregtech:gt.metaitem.01", 19086, "细金导线");
+        ItemKey silverBolt = ItemKey.of("gregtech:gt.metaitem.01", 26054, "银螺栓");
+        ItemKey carbonDust = ItemKey.of("gregtech:gt.metaitem.01", 2010, "碳粉");
+        ItemKey electrumWire = ItemKey.of("gregtech:gt.metaitem.01", 19303, "细琥珀金导线");
+        ItemKey moltenPe = ItemKey.fluid("molten.polyethylene", "熔融聚乙烯");
+        ItemKey moltenLead = ItemKey.fluid("molten.lead", "熔融铅");
+        ItemKey goodCircuit = ItemKey.of("gregtech:gt.metaitem.01", 32702, "优质集成电路板");
+
+        com.gtnhrts.recipe.RecipeStep craftSmdResistor = new com.gtnhrts.recipe.RecipeStep(
+                "gt:gt.recipe.assembler:smd_resistor", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.assembler", 2, 3, 160,
+                java.util.Arrays.asList(
+                        com.gtnhrts.recipe.IngredientSpec.circuit(3),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(carbonDust, 1),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(electrumWire, 4),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenPe, 288)),
+                java.util.Collections.emptyList(), false, smdResistor, 16, java.util.Collections.emptyList());
+
+        com.gtnhrts.recipe.RecipeStep craftGoodCircuit = new com.gtnhrts.recipe.RecipeStep(
+                "gt:gt.recipe.cassembler:good_circuit", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.cassembler", 2, -1, 400,
+                java.util.Arrays.asList(
+                        com.gtnhrts.recipe.IngredientSpec.consumed(goodBoard, 1),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(logicCircuit, 2),
+                        com.gtnhrts.recipe.IngredientSpec.consumedAny(
+                                java.util.Arrays.asList(legacyResistor, smdResistor), 4, "电阻"),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(smdDiode, 4),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(fineGoldWire, 4),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(silverBolt, 4),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenLead, 288)),
+                java.util.Collections.emptyList(), false, goodCircuit, 1, java.util.Collections.emptyList());
+
+        com.gtnhrts.recipe.IRecipeSource src = target -> {
+            if (smdResistor.matches(target)) return java.util.Collections.singletonList(craftSmdResistor);
+            if (goodCircuit.matches(target)) return java.util.Collections.singletonList(craftGoodCircuit);
+            return java.util.Collections.emptyList();
+        };
+
+        WorldStation mvAssembler = new WorldStation(new BlockPos3(344, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                "gt.recipe.assembler", "进阶组装机 II", 2, 212, -1).withExtraTag("gt:in_slots=9");
+        WorldStation mvCircuitAssembler = new WorldStation(new BlockPos3(352, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                "gt.recipe.cassembler", "进阶电路组装机", 2, 1181, -1).withExtraTag("gt:in_slots=6");
+        java.util.List<WorldStation> stations = java.util.Arrays.asList(mvAssembler, mvCircuitAssembler);
+
+        // 场景 A：库存残存 2x 旧电阻（不足单批 4x）
+        java.util.Map<ItemKey, Integer> stockWith2Legacy = new java.util.LinkedHashMap<>();
+        stockWith2Legacy.put(goodBoard, 4);
+        stockWith2Legacy.put(logicCircuit, 8);
+        stockWith2Legacy.put(legacyResistor, 2);
+        stockWith2Legacy.put(smdDiode, 16);
+        stockWith2Legacy.put(fineGoldWire, 16);
+        stockWith2Legacy.put(silverBolt, 16);
+        stockWith2Legacy.put(moltenLead, 1152);
+        stockWith2Legacy.put(carbonDust, 4);
+        stockWith2Legacy.put(electrumWire, 16);
+        stockWith2Legacy.put(moltenPe, 1000);
+
+        com.gtnhrts.recipe.ProductionPlan planA = com.gtnhrts.recipe.ProductionPlanner.plan(
+                goodCircuit, 4, false, stockWith2Legacy, stations, src, java.util.Collections.emptyMap());
+        assertTrue(planA.success, "4x 优质集成电路板必须规划成功: " + planA.summary);
+        com.gtnhrts.recipe.ProductionPlan.PlannedStage finalStageA = planA.stages.get(planA.stages.size() - 1);
+        assertEquals(goodCircuit, finalStageA.recipe.primaryOutput);
+        assertFalse(finalStageA.consumedInputs.containsKey(legacyResistor),
+                "不足单批需求量（4x）的 2x 旧电阻严禁混入机器工序输入表");
+        assertEquals(Integer.valueOf(16), finalStageA.consumedInputs.get(smdResistor),
+                "机器工序必须完整采用单一变体 16x 贴片电阻");
+        long solidTypesA = finalStageA.consumedInputs.keySet().stream().filter(k -> !k.isFluid()).count();
+        assertEquals(6L, solidTypesA, "6 槽电路组装机单阶段固体物品种类数必须严格 <= 6，为银螺栓保留输入槽");
+
+        // 场景 B：即便箱内有整 1 批（4x）旧电阻，由于 6 槽电路组装机无第 7 个空槽且 1 批贴片电阻直接产出 16x，也必须自动归并为单一 16x 贴片电阻
+        java.util.Map<ItemKey, Integer> stockWith4Legacy = new java.util.LinkedHashMap<>(stockWith2Legacy);
+        stockWith4Legacy.put(legacyResistor, 4);
+        com.gtnhrts.recipe.ProductionPlan planB = com.gtnhrts.recipe.ProductionPlanner.plan(
+                goodCircuit, 4, false, stockWith4Legacy, stations, src, java.util.Collections.emptyMap());
+        assertTrue(planB.success);
+        com.gtnhrts.recipe.ProductionPlan.PlannedStage finalStageB = planB.stages.get(planB.stages.size() - 1);
+        assertFalse(finalStageB.consumedInputs.containsKey(legacyResistor),
+                "6 槽满配料机器无第 7 槽余量时必须回退旧电阻并归并为单一 16x 贴片电阻");
+        assertEquals(Integer.valueOf(16), finalStageB.consumedInputs.get(smdResistor));
+        long solidTypesB = finalStageB.consumedInputs.keySet().stream().filter(k -> !k.isFluid()).count();
+        assertEquals(6L, solidTypesB);
+    }
+
+    /** [FIX-040] 验证后道工序预留的实体满流体单元（如 3x 水单元 IC2:itemCellEmpty@1）绝不被旁路通用流体工序折算或倾倒耗尽。 */
+    @Test
+    void fix040FluidContainerReservationProtectsSolidWaterCellsFromElectrolyzerDrain() {
+        // [BUG-040 实机同构复现]：#6 [基础装罐机] 已为 #8 [进阶化学反应釜 II -> 9x 聚二甲基硅氧烷末] 产出 3x 水单元 (IC2:itemCellEmpty@1)，
+        // 同时背包内剩有 1 只装有 893L 水的通用流体单元（原始快照汇总 fluid:water = 3893L, IC2:itemCellEmpty@1 = 3）。
+        // #3 [进阶电解机 -> 6000L 氢] 需要 3000L fluid:water！
+        ItemKey waterCell = ItemKey.of("IC2:itemCellEmpty", 1, "水单元");
+        ItemKey waterUfc = ItemKey.of("gregtech:gt.metaitem.01#fluid=water", 32405, "通用流体单元 (水)");
+        ItemKey fluidWater = ItemKey.fluid("water", "水");
+
+        java.util.Map<ItemKey, Integer> rawInv = new java.util.LinkedHashMap<>();
+        rawInv.put(waterCell, 3);
+        rawInv.put(waterUfc, 1);
+        rawInv.put(fluidWater, 3893);
+
+        java.util.Map<ItemKey, Integer> reservedSolidItems = new java.util.LinkedHashMap<>();
+        reservedSolidItems.put(waterCell, 3);
+
+        // 1. 库存扣减验证：保留实体水单元 3 个不变，但将虚拟 fluid:water 从 3893L 精确压回 893L（迫使 #3 去储物抽屉补取 2107L 水）
+        java.util.Map<ItemKey, Integer> effectiveInv = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .adjustStockFluidForReservedContainers(rawInv, reservedSolidItems);
+        assertEquals(Integer.valueOf(3), effectiveInv.get(waterCell),
+                "后道工序 #8 需要该实体水单元，其实体计数必须保持 3 不变");
+        assertEquals(Integer.valueOf(893), effectiveInv.get(fluidWater),
+                "虚拟 fluid:water 必须剔除被 #8 锁定的 3000L 实体水单元，真实暴露 2107L 缺口");
+
+        // 2. 机器倾倒槽位隔离验证：3x 受保护水单元的允许倾倒上限必须为 0，点击方案为 [0, 0]；未受实体预留的 UFC 则完全放行
+        int reservedForWaterCell = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .countMatchingSolidReservation(reservedSolidItems, waterCell);
+        assertEquals(3, reservedForWaterCell);
+        assertEquals(0, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computeMaxPourableFromSlot(3, 3, reservedForWaterCell));
+        assertArrayEquals(new int[]{0, 0}, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computePourClickPlan(3, 0, 1000, 2107));
+
+        int reservedForUfc = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .countMatchingSolidReservation(reservedSolidItems, waterUfc);
+        assertEquals(0, reservedForUfc);
+        assertEquals(1, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computeMaxPourableFromSlot(1, 1, reservedForUfc));
+        assertArrayEquals(new int[]{1, 1}, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computePourClickPlan(1, 1, 893, 3000));
+
+        // 3. 同叠混合盈余场景：若玩家同一槽位叠有 5x 水单元而 #8 仅预留 3x，则最多仅允许点击倾倒 2x 且强制禁用 batchAll 整叠连倒
+        int maxPourableMixed = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computeMaxPourableFromSlot(5, 5, 3);
+        assertEquals(2, maxPourableMixed);
+        int[] mixedPlan = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computePourClickPlan(5, maxPourableMixed, 1000, 3000);
+        assertEquals(0, mixedPlan[0], "槽位内混有受保护实体单元时严禁开启 batchAll 整叠倾倒");
+        assertEquals(2, mixedPlan[1], "连续点击次数必须严格封顶在自由余量 2 次以内，确保保留 3x 水单元");
+
+        // 4. 最终固体产物预留质量守恒核验
+        assertEquals(1, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computeEffectiveTargetSolidReservation(4, 3));
+        assertEquals(4, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computeEffectiveTargetSolidReservation(4, 0));
+    }
 }

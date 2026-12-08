@@ -783,10 +783,11 @@ public final class MachineProcessAction implements IExecutionStep {
                             break;
                         }
                     }
-                    // [FIX-028]：高速运转机器优先挑选富余空输入槽，并对半满运行槽施加反溢出安全余量与最小补投批量门控
+                    // [FIX-028 / FIX-039]：高速运转机器优先挑选富余空输入槽，同时若同一矿辞配料槽已有另一变体进机，禁止挤占其余未进机配料的保底空槽
                     boolean workingNow = isStationWorking(te);
+                    boolean specAlreadyLoaded = isSameRecipeSpecAlreadyPresent(slots.machineInputSlots, key);
                     Slot dst = findFreeMachineInputSlot(
-                            slots, key, countOtherUnloadedItemTypes(slots, key), workingNow, loadLimit);
+                            slots, key, countOtherUnloadedItemTypes(slots, key), workingNow, loadLimit, specAlreadyLoaded);
                     if (dst == null) {
                         continue; // 当前物品对应的输入槽已满；继续尝试装填配方所需的其他不同输入原料！
                     }
@@ -836,7 +837,9 @@ public final class MachineProcessAction implements IExecutionStep {
                                 entry.setValue(needMb);
                             }
                         }
-                        Slot cellSlot = FluidGuiHelper.findPlayerSlotWithFluid(slots, fluidKey.getFluidName(), needMb);
+                        FluidGuiHelper.SelectedFluidSlot selectedCell = FluidGuiHelper.selectPlayerSlotWithFluid(
+                                slots, fluidKey.getFluidName(), needMb, buildLiveReservedSolidItems());
+                        Slot cellSlot = selectedCell != null ? selectedCell.slot : null;
                         if (cellSlot == null || cellSlot.getStack() == null) {
                             // [FIX-034]：多波次流式补液模式下，只要本轮已有装填进展或该流体已至少倒入 1 批，即放行继续尝试其余流体并于下波续取
                             int initialFluidNeed = stage.consumedInputs.getOrDefault(fluidKey, needMb);
@@ -856,8 +859,11 @@ public final class MachineProcessAction implements IExecutionStep {
                         FluidStack fs = ItemKeyAdapter.getContainedFluid(cellSlot.getStack());
                         int cellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
                         int stackCount = cellSlot.getStack().stackSize;
-                        boolean batchAll = stackCount == 1 || (needMb >= cellMb * stackCount);
-                        int burstClicks = batchAll ? 1 : Math.min(16, Math.min(stackCount, Math.max(1, (needMb + cellMb - 1) / cellMb)));
+                        // FIX-040：当槽位混有受实体预留保护的满流体单元时，禁用整叠 batchAll 并截断连续点击上限，严防偷倒下游实体水单元
+                        int[] clickPlan = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy.computePourClickPlan(
+                                stackCount, selectedCell.maxPourableCount, cellMb, needMb);
+                        boolean batchAll = clickPlan[0] != 0;
+                        int burstClicks = Math.max(1, clickPlan[1]);
                         int estMb = batchAll ? cellMb * stackCount : cellMb * burstClicks;
                         GtnhRtsMod.LOG.info("[MachineProcess] Pouring up to {}L {} into {} (need {}L, batch={}, burst={})",
                                 estMb, fluidKey.displayName, station.displayName, needMb, batchAll, burstClicks);
@@ -1930,12 +1936,26 @@ public final class MachineProcessAction implements IExecutionStep {
         return empty;
     }
 
+    /**
+     * 统计除当前待投物品所属配方配料槽位外，尚有多少种不同的必需固体配料与催化剂完全未进入机器输入槽（FIX-039）：
+     * 按配方 {@code IngredientSpec} 槽位去重计数，防止同槽位第 2 种矿辞变体挤占其余未进机配料（如银螺栓）的最后空槽。
+     */
     private int countOtherUnloadedItemTypes(ContainerSlotAdapter slots, ItemKey currentKey) {
+        int currentSpecIdx = findConsumedSolidSpecIndex(currentKey);
+        java.util.Set<Integer> countedSpecIdxs = new java.util.HashSet<>();
         int other = 0;
         for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
             if (e.getValue() <= 0) continue;
             if (e.getKey().equals(currentKey)) continue;
-            if (!containsInSlots(slots.machineInputSlots, e.getKey())) {
+            int specIdx = findConsumedSolidSpecIndex(e.getKey());
+            if (specIdx >= 0) {
+                if (specIdx == currentSpecIdx || !countedSpecIdxs.add(specIdx)) {
+                    continue;
+                }
+                if (!isRecipeSpecPresentInSlots(slots.machineInputSlots, stage.recipe.inputs.get(specIdx))) {
+                    other++;
+                }
+            } else if (!containsInSlots(slots.machineInputSlots, e.getKey())) {
                 other++;
             }
         }
@@ -1946,6 +1966,40 @@ public final class MachineProcessAction implements IExecutionStep {
             }
         }
         return other + inputCatalysts;
+    }
+
+    /** 查找固体物品 {@code key} 在当前工序配方 {@code inputs} 中归属的消耗性固体配料下标（未命中返回 {@code -1}，FIX-039）。 */
+    private int findConsumedSolidSpecIndex(ItemKey key) {
+        if (key == null || stage == null || stage.recipe == null || stage.recipe.inputs == null) return -1;
+        java.util.List<com.gtnhrts.recipe.IngredientSpec> ins = stage.recipe.inputs;
+        for (int i = 0; i < ins.size(); i++) {
+            com.gtnhrts.recipe.IngredientSpec sp = ins.get(i);
+            if (sp == null || sp.isProgrammedCircuit || sp.nonConsumed || sp.alternatives.isEmpty()) continue;
+            if (sp.alternatives.get(0).isFluid()) continue;
+            if (sp.accepts(key)) return i;
+        }
+        return -1;
+    }
+
+    /** 判断机器输入槽内是否已装有满足指定消耗性固体配料 {@code spec} 的任意矿辞变体（FIX-039）。 */
+    private static boolean isRecipeSpecPresentInSlots(java.util.List<Slot> machineInputSlots,
+                                                      com.gtnhrts.recipe.IngredientSpec spec) {
+        if (machineInputSlots == null || spec == null) return false;
+        for (Slot s : machineInputSlots) {
+            if (s == null || !s.getHasStack()) continue;
+            ItemKey sk = ItemKeyAdapter.fromStack(s.getStack());
+            if (sk != null && spec.accepts(sk)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 判断机器输入槽内是否已装有 {@code key} 本身或与 {@code key} 归属同一配方配料槽的其他矿辞变体（FIX-039）。 */
+    private boolean isSameRecipeSpecAlreadyPresent(java.util.List<Slot> machineInputSlots, ItemKey key) {
+        if (containsInSlots(machineInputSlots, key)) return true;
+        int specIdx = findConsumedSolidSpecIndex(key);
+        return specIdx >= 0 && isRecipeSpecPresentInSlots(machineInputSlots, stage.recipe.inputs.get(specIdx));
     }
 
     /**
@@ -2019,23 +2073,22 @@ public final class MachineProcessAction implements IExecutionStep {
      * 优先投向空闲输入槽以避免部分堆叠槽同步竞态漏计；同时保留其他异种原料所需的保底空槽。
      */
     private static Slot findFreeMachineInputSlot(ContainerSlotAdapter slots, ItemKey key, int reserveEmptyForOtherTypes) {
-        return findFreeMachineInputSlot(slots, key, reserveEmptyForOtherTypes, false, 1);
+        return findFreeMachineInputSlot(slots, key, reserveEmptyForOtherTypes, false, 1,
+                containsInSlots(slots.machineInputSlots, key));
     }
 
     /**
-     * 查找可装填 {@code key} 的机器固体输入槽（[FIX-028]）：
-     * 当机器正高速运转且半满槽已接近满组时，若存在无需预留给其他原料种类的富余空输入槽，则优先返回全新空槽以规避满叠同步回退。
-     */
-    /**
-     * 为待装填固体原料查找目标机器输入槽：当机器正在运行吞料且剩余空闲输入槽充足（{@code FIX-028}）时，
-     * 优先投向空闲输入槽以避免部分堆叠槽同步竞态漏计；同时保留其他异种原料所需的保底空槽。
+     * 查找可装填 {@code key} 的机器固体输入槽（[FIX-028 / FIX-039]）：
+     * 当机器正高速运转且半满槽已接近满组时，若存在无需预留给其他原料种类的富余空输入槽，则优先返回全新空槽以规避满叠同步回退；
+     * 若同一配方配料槽的其他矿辞变体已进机（{@code sameSpecAlreadyPresent}），在空槽紧缺时严禁抢占其余未进机配料的保底空槽。
      */
     private static Slot findFreeMachineInputSlot(ContainerSlotAdapter slots,
                                                  ItemKey key,
                                                  int reserveEmptyForOtherTypes,
                                                  boolean machineActivelyWorking,
-                                                 int neededCount) {
-        boolean alreadyPresent = containsInSlots(slots.machineInputSlots, key);
+                                                 int neededCount,
+                                                 boolean sameSpecAlreadyPresent) {
+        boolean alreadyPresent = sameSpecAlreadyPresent || containsInSlots(slots.machineInputSlots, key);
         int emptyCount = 0;
         Slot firstEmpty = null;
         for (Slot s : slots.machineInputSlots) {
@@ -2116,6 +2169,28 @@ public final class MachineProcessAction implements IExecutionStep {
         return "minecraft:log".equals(reg) || "minecraft:log2".equals(reg) || "minecraft:planks".equals(reg);
     }
 
+    /**
+     * 汇总其余未完成阶段的实体原料预留表与当前机器阶段尚未装入固体输入槽的待投余量，生成实时受保护实体物品映射（FIX-040）。
+     */
+    private Map<ItemKey, Integer> buildLiveReservedSolidItems() {
+        Map<ItemKey, Integer> live = new java.util.LinkedHashMap<>();
+        for (Map.Entry<ItemKey, Integer> e : protectedIngredients.entrySet()) {
+            ItemKey k = e.getKey();
+            int v = e.getValue() != null ? e.getValue() : 0;
+            if (k != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
+                live.merge(k, v, Integer::sum);
+            }
+        }
+        for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
+            ItemKey k = e.getKey();
+            int v = e.getValue() != null ? e.getValue() : 0;
+            if (k != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
+                live.merge(k, v, Integer::sum);
+            }
+        }
+        return live;
+    }
+
     private int availableUnprotectedCount(Minecraft mc, ItemStack sample) {
         ItemKey key = ItemKeyAdapter.fromStack(sample);
         if (key == null) return 0;
@@ -2126,7 +2201,7 @@ public final class MachineProcessAction implements IExecutionStep {
             }
         }
         int reserved = 0;
-        for (Map.Entry<ItemKey, Integer> e : protectedIngredients.entrySet()) {
+        for (Map.Entry<ItemKey, Integer> e : buildLiveReservedSolidItems().entrySet()) {
             if (key.matches(e.getKey()) || e.getKey().matches(key)) {
                 reserved += e.getValue();
             }

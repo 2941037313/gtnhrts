@@ -240,17 +240,28 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private boolean maintPathStarted;
     /** [FIX-034]：本次多方块装填访问中手头已投完的固体原料键集合（避免中断同次访问内其余固体输入的装填）。 */
     private final java.util.Set<ItemKey> exhaustedSolidInputsThisVisit = new java.util.HashSet<>();
+    /** [FIX-040]：除当前多方块阶段外，其余未完成工序及最终目标预留的受保护原料与工具映射表（防倾倒误吞实体水单元/化学单元）。 */
+    private final Map<ItemKey, Integer> protectedIngredients;
     private String failureReason = "";
 
     public MultiblockProcessAction(ProductionPlan.PlannedStage stage) {
-        this(new ActiveMachineRun(stage, 0L), Mode.FULL);
+        this(new ActiveMachineRun(stage, 0L), Mode.FULL, java.util.Collections.emptyMap());
     }
 
     public MultiblockProcessAction(ActiveMachineRun run, Mode mode) {
+        this(run, mode, java.util.Collections.emptyMap());
+    }
+
+    /**
+     * 构造带外部受保护原料定额表 {@code protectedIngredients} 的多方块执行动作（FIX-040），
+     * 确保向输入仓倾倒通用流体时绝不侵占其他工序预留的实体满流体单元。
+     */
+    public MultiblockProcessAction(ActiveMachineRun run, Mode mode, Map<ItemKey, Integer> protectedIngredients) {
         this.run = run;
         this.stage = run.stage;
         this.station = run.assignedStation;
         this.mode = mode;
+        this.protectedIngredients = protectedIngredients != null ? protectedIngredients : java.util.Collections.emptyMap();
         this.activeInputBuses = station.inputBuses;
         this.activeInputHatches = station.inputHatches;
         this.activeOutputBuses = station.outputBuses;
@@ -276,6 +287,28 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
     public BlockPos3 getCurrentHighlightPos() {
         return activeHatchPos != null ? activeHatchPos : station.pos;
+    }
+
+    /**
+     * 组合其余未完成阶段的实体原料预留表与当前多方块阶段尚未装入输入总线的固体待投余量，生成实时受保护实体物品映射（FIX-040）。
+     */
+    private Map<ItemKey, Integer> buildLiveReservedSolidItems() {
+        Map<ItemKey, Integer> live = new java.util.LinkedHashMap<>();
+        for (Map.Entry<ItemKey, Integer> e : protectedIngredients.entrySet()) {
+            ItemKey k = e.getKey();
+            int v = e.getValue() != null ? e.getValue() : 0;
+            if (k != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
+                live.merge(k, v, Integer::sum);
+            }
+        }
+        for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
+            ItemKey k = e.getKey();
+            int v = e.getValue() != null ? e.getValue() : 0;
+            if (k != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
+                live.merge(k, v, Integer::sum);
+            }
+        }
+        return live;
     }
 
     @Override
@@ -788,7 +821,9 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 }
                 if (needMb > 0 && !hatchFullThisPass) {
                     FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, fluidKey.getFluidName());
-                    Slot cellSlot = FluidGuiHelper.findPlayerSlotWithFluid(slots, fluidKey.getFluidName(), needMb);
+                    FluidGuiHelper.SelectedFluidSlot selectedCell = FluidGuiHelper.selectPlayerSlotWithFluid(
+                            slots, fluidKey.getFluidName(), needMb, buildLiveReservedSolidItems());
+                    Slot cellSlot = selectedCell != null ? selectedCell.slot : null;
                     if (cellSlot == null || cellSlot.getStack() == null) {
                         // [FIX-034]：支持不可堆叠流体桶的多波次流式补液；若补料访问零装填则标记流体仓已满以便拉长下次重访间隔
                         int initialFluidNeed = stage.consumedInputs.getOrDefault(fluidKey, needMb);
@@ -808,8 +843,11 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         FluidStack fs = ItemKeyAdapter.getContainedFluid(cellSlot.getStack());
                         int cellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
                         int stackCount = cellSlot.getStack().stackSize;
-                        boolean batchAll = stackCount == 1 || (needMb >= cellMb * stackCount);
-                        int burstClicks = batchAll ? 1 : Math.min(16, Math.min(stackCount, Math.max(1, (needMb + cellMb - 1) / cellMb)));
+                        // FIX-040：若该槽位内混有受实体预留保护的满单元份额，严格禁用整叠 batchAll 并截断连续点击上限
+                        int[] clickPlan = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy.computePourClickPlan(
+                                stackCount, selectedCell.maxPourableCount, cellMb, needMb);
+                        boolean batchAll = clickPlan[0] != 0;
+                        int burstClicks = Math.max(1, clickPlan[1]);
                         int estMb = batchAll ? cellMb * stackCount : cellMb * burstClicks;
                         GtnhRtsMod.LOG.info("[Multiblock] Pouring up to {}L {} into Input Hatch@{} (need {}L, batch={}, burst={})",
                                 estMb, fluidKey.displayName, activeHatchPos, needMb, batchAll, burstClicks);

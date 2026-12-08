@@ -233,6 +233,74 @@ public final class ProductionPlanner {
             return Math.min(fallbackShare, maxAssignable);
         }
     }
+
+    /**
+     * 纯可测策略（FIX-039 / BUG-039）：机器工序矿辞替代项整批粒度量化与输入槽位预算守卫。
+     * <p>防止同一台 GT 机器工序将同一种矿辞原料拆成多个不足单次加工批量的异种变体
+     * （例如单次需 {@code 4x} 电阻的优质集成电路板混装 {@code 2x 电阻 (32716) + 14x 贴片电阻 (32011)}），
+     * 并防止跨变体拆分突破单方块机器的物理固体输入槽上限（如 6 槽电路组装机挤占第 6 项原料 {@code 银螺栓} 的输入槽引发 {@code 0/4} 永久停机）。</p>
+     */
+    public static final class OreDictVariantQuantizationPolicy {
+        private OreDictVariantQuantizationPolicy() {}
+
+        /**
+         * 计算单个实体替代变体允许取用/合成的最小整批粒度单位：
+         * 工作台网格或流体储罐输入可按 {@code 1} 自由组合；机器与匠魂工序的固体输入必须按单批消耗量 {@code specPerCraftCount} 的整数倍对齐。
+         */
+        public static int computeBatchQuantumUnit(boolean isMachineOrTinkersRecipe,
+                                                  boolean isFluidInput,
+                                                  int specPerCraftCount) {
+            if (!isMachineOrTinkersRecipe || isFluidInput) {
+                return 1;
+            }
+            return Math.max(1, specPerCraftCount);
+        }
+
+        /**
+         * 将候选替代项的可取用数量向下取整为 {@code quantumUnit} 的整数倍，杜绝塞入不足 1 次配方消耗的残余零头。
+         */
+        public static int quantizeTakeToWholeBatches(int availableCount, int remainingNeeded, int quantumUnit) {
+            int capped = Math.min(Math.max(0, availableCount), Math.max(0, remainingNeeded));
+            int unit = Math.max(1, quantumUnit);
+            if (unit <= 1) {
+                return capped;
+            }
+            return (capped / unit) * unit;
+        }
+
+        /**
+         * 判断当前机器阶段在已占用 {@code currentDistinctSolidKeys} 种固体物品（含本槽位首个变体）、
+         * 尚余 {@code remainingOtherSolidSpecs} 项其他未解析固体配料及 {@code requiredToolsCount} 件非消耗工具/模具的前提下，
+         * 是否仍有富余物理输入槽位接纳当前配料的第 2 种矿辞变体。
+         */
+        public static boolean canFitAdditionalSolidVariantInStage(int currentDistinctSolidKeys,
+                                                                  int remainingOtherSolidSpecs,
+                                                                  int requiredToolsCount,
+                                                                  int stationSolidSlotCap) {
+            if (stationSolidSlotCap <= 0 || stationSolidSlotCap >= Integer.MAX_VALUE / 2) {
+                return true;
+            }
+            long projectedDistinctSolids = (long) Math.max(0, currentDistinctSolidKeys)
+                    + 1L
+                    + Math.max(0, remainingOtherSolidSpecs)
+                    + Math.max(0, requiredToolsCount);
+            return projectedDistinctSolids <= stationSolidSlotCap;
+        }
+
+        /**
+         * 当新合成出的替代变体产出量 {@code availableOfCraftedVariant} 本身已足以覆盖整个工序的完整需求 {@code totalRequired}
+         * （例如 1 批贴片电阻直接产出 {@code 16x >= 16}）时，退回先前从库存暂扣的异种变体零散批次，合并为单一纯净物品键以节省输入槽位。
+         */
+        public static boolean shouldCoalesceStockIntoCraftedVariant(int takenFromStock,
+                                                                    int totalRequired,
+                                                                    int availableOfCraftedVariant,
+                                                                    boolean sameVariantKey) {
+            return !sameVariantKey
+                    && takenFromStock > 0
+                    && totalRequired > 0
+                    && availableOfCraftedVariant >= totalRequired;
+        }
+    }
     /** 将消耗单一流体超过 16,000L 的多批次阶段拆分为子块，使约 24 个通用流体单元即可胜任任意规模的生产。 */
     private static final int MAX_FLUID_CHUNK_MB = 16000;
     /** 将重复的固体加工阶段合并为单次批量运行，单阶段最多合并 4 整组（256 个物品）。 */
@@ -1495,24 +1563,48 @@ public final class ProductionPlanner {
                 return false;
             }
         }
-        // 检查消耗输入上限（同时校验流体储罐/单元上限、固体 4 组携带上限以及背包真实槽位占用！）
+        // 检查消耗输入上限（同时校验流体储罐/单元上限、固体 4 组携带上限、单方块物理输入槽上限以及背包真实槽位占用！）
         Set<ItemKey> allKeys = new HashSet<>(a.consumedInputs.keySet());
         allKeys.addAll(b.consumedInputs.keySet());
         int totalSolidSlots = a.requiredTools.size();
+        int mergedDistinctSolidTypes = a.requiredTools.size();
         for (ItemKey k : allKeys) {
             int sum = a.consumedInputs.getOrDefault(k, 0) + b.consumedInputs.getOrDefault(k, 0);
             if (k.isFluid() || k.isSmelteryFluid()) {
                 if (sum > MAX_FLUID_CHUNK_MB) return false;
             } else {
+                mergedDistinctSolidTypes++;
                 if (sum > MAX_SOLID_CONSOLIDATED_ITEMS) return false;
                 int maxStack = Math.max(1, estimateMaxStackSize(k));
                 totalSolidSlots += Math.max(1, (sum + maxStack - 1) / maxStack);
+            }
+        }
+        // FIX-039：禁止将使用不同矿辞变体的两个同配方阶段合并成超出单方块机器物理输入槽数（如 6 槽电路组装机）的超载阶段
+        if (a.station != null && a.station.type == StationType.GT_SINGLEBLOCK) {
+            int slotCap = Math.max(1, a.station.getItemInputSlots());
+            int distinctA = a.requiredTools.size() + countDistinctSolidKeys(a.consumedInputs);
+            int distinctB = b.requiredTools.size() + countDistinctSolidKeys(b.consumedInputs);
+            if (mergedDistinctSolidTypes > slotCap && distinctA <= slotCap && distinctB <= slotCap) {
+                return false;
             }
         }
         if (totalSolidSlots > MAX_INVENTORY_SLOTS_PER_STAGE) {
             return false;
         }
         return true;
+    }
+
+    /** 统计映射表中数值大于 0 的非流体实体物品键种类数（FIX-039）。 */
+    private static int countDistinctSolidKeys(Map<ItemKey, Integer> map) {
+        if (map == null || map.isEmpty()) return 0;
+        int cnt = 0;
+        for (Map.Entry<ItemKey, Integer> e : map.entrySet()) {
+            ItemKey k = e.getKey();
+            if (k != null && e.getValue() != null && e.getValue() > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
+                cnt++;
+            }
+        }
+        return cnt;
     }
 
     private static boolean dependsTransitively(MutableMergedStage[] nodes, int startId, int targetId) {
@@ -2500,15 +2592,23 @@ public final class ProductionPlanner {
             //    (maxPoured / batchFluid) * batchFluid（如 2160L -> 2880L，仅多预留 +720L 而非 +840L），并做精确 FIFO 批次追踪！
             boolean hasConsumedSolidInput = false;
             boolean hasNonConsumedCatalyst = false;
+            int totalConsumedSolidSpecs = 0;
             for (IngredientSpec sp : recipe.inputs) {
                 if (sp.isProgrammedCircuit) continue;
                 if (sp.nonConsumed) {
                     hasNonConsumedCatalyst = true;
                 } else if (!sp.alternatives.isEmpty() && !sp.alternatives.get(0).isFluid()) {
                     hasConsumedSolidInput = true;
+                    totalConsumedSolidSpecs++;
                 }
             }
             boolean fluidOnlyWithCatalyst = recipe.isMachineRecipe() && hasNonConsumedCatalyst && !hasConsumedSolidInput;
+            // FIX-039：记录目标站点的物理固体输入槽容量与机器/匠魂整批粒度标志，严控单阶段跨矿辞变体混装
+            boolean isMachineOrTicRecipe = recipe.isMachineRecipe() || recipe.isTinkersRecipe() || recipe.isTinkersSmelteryRecipe();
+            int stationSolidSlotCap = (opt.station != null && opt.station.type == StationType.GT_SINGLEBLOCK)
+                    ? Math.max(1, opt.station.getItemInputSlots())
+                    : Integer.MAX_VALUE;
+            int seenConsumedSolidSpecs = 0;
 
             // FIX-018：当下游工序为匠魂浇铸台/浇铸盆（携带 linkedSmelteryPos）或炉内合金（携带特定 TIC_SMELTERY 坐标）时，
             // 将其上游所有熔融金属（TIC_SMELTERY_ALLOY / TIC_SMELTERY_MELT）强绑定至同一座物理冶炼炉控制器！
@@ -2561,6 +2661,15 @@ public final class ProductionPlanner {
                 if (totalRequired <= 0) continue;
 
                 boolean isFluidInput = !spec.alternatives.isEmpty() && spec.alternatives.get(0).isFluid();
+                // FIX-039：递减剩余未解析固体配料数并计算当前配料的单批整倍数粒度单位
+                if (!isFluidInput) {
+                    seenConsumedSolidSpecs++;
+                }
+                int remainingOtherSolidSpecs = isFluidInput
+                        ? 0
+                        : Math.max(0, totalConsumedSolidSpecs - seenConsumedSolidSpecs);
+                int quantumUnit = OreDictVariantQuantizationPolicy.computeBatchQuantumUnit(
+                        isMachineOrTicRecipe, isFluidInput, spec.count);
                 RecipeTreeNode childNode = null;
 
                 if (fluidOnlyWithCatalyst && isFluidInput && (totalRequired % 1000 != 0)) {
@@ -2605,9 +2714,11 @@ public final class ProductionPlanner {
                                 consumedForStage, reservedForStage);
                     }
                 } else {
-                    // 若当前步骤为 Chisel 雕琢，向子配料传递 forbidChiselChild=true 禁止连续二跳凿子雕琢（FIX-016）
+                    // 若当前步骤为 Chisel 雕琢，向子配料传递 forbidChiselChild=true 禁止连续二跳凿子雕琢（FIX-016）；
+                    // 同时传入 FIX-039 整批粒度单位与剩余机器输入槽预算约束
                     childNode = satisfyConsumedIngredient(spec, totalRequired, depth + 1, visiting,
-                            consumedForStage, reservedForStage, recipe.kind == RecipeStep.Kind.CHISEL);
+                            consumedForStage, reservedForStage, recipe.kind == RecipeStep.Kind.CHISEL,
+                            quantumUnit, remainingOtherSolidSpecs, toolsForStage.size(), stationSolidSlotCap);
                 }
 
                 if (childNode == null) {
@@ -2891,21 +3002,63 @@ public final class ProductionPlanner {
                                                          Set<ItemKey> visiting,
                                                          Map<ItemKey, Integer> consumedForStage,
                                                          Map<ItemKey, Integer> reservedForStage) {
-            return satisfyConsumedIngredient(spec, totalRequired, depth, visiting, consumedForStage, reservedForStage, false);
+            return satisfyConsumedIngredient(spec, totalRequired, depth, visiting, consumedForStage, reservedForStage,
+                    false, 1, 0, 0, Integer.MAX_VALUE);
         }
 
-        /**
-         * 满足消耗性配料需求（支持通过 {@code forbidChiselChild} 禁止子层使用 Chisel 雕琢，并遵循当前物理冶炼炉库存锁）。
-         */
         private RecipeTreeNode satisfyConsumedIngredient(IngredientSpec spec, int totalRequired, int depth,
                                                          Set<ItemKey> visiting,
                                                          Map<ItemKey, Integer> consumedForStage,
                                                          Map<ItemKey, Integer> reservedForStage,
                                                          boolean forbidChiselChild) {
+            return satisfyConsumedIngredient(spec, totalRequired, depth, visiting, consumedForStage, reservedForStage,
+                    forbidChiselChild, 1, 0, 0, Integer.MAX_VALUE);
+        }
+
+        /**
+         * 满足消耗性配料需求：支持 {@code forbidChiselChild} 禁止二跳凿子、遵循当前物理冶炼炉库存锁，
+         * 并通过 {@link OreDictVariantQuantizationPolicy} 强制机器固体配料按整批消耗量对齐且绝不撑爆单方块物理输入槽（FIX-039）。
+         */
+        private RecipeTreeNode satisfyConsumedIngredient(IngredientSpec spec, int totalRequired, int depth,
+                                                         Set<ItemKey> visiting,
+                                                         Map<ItemKey, Integer> consumedForStage,
+                                                         Map<ItemKey, Integer> reservedForStage,
+                                                         boolean forbidChiselChild,
+                                                         int quantumUnit,
+                                                         int remainingOtherSolidSpecs,
+                                                         int requiredToolsCount,
+                                                         int stationSolidSlotCap) {
+            boolean isFluidSpec = !spec.alternatives.isEmpty() && spec.alternatives.get(0).isFluid();
+            Snapshot preStockSnap = new Snapshot(this);
+            Map<ItemKey, Integer> preConsumedCopy = new LinkedHashMap<>(consumedForStage);
+            Map<ItemKey, Integer> preReservedCopy = new LinkedHashMap<>(reservedForStage);
+
             int remaining = totalRequired;
             ItemKey lastUsedKey = null;
+            ItemKey singleStockKey = null;
+            int stockVariantsUsedForSpec = 0;
 
             List<ItemKey> stockOrder = orderStockAlternatives(spec.alternatives, totalRequired, visiting);
+            // FIX-039 优先快速路径：在机器配料场景下，若库存中已存在任一单一具体物品变体可独立覆盖完整 totalRequired，直接一次性锁定该变体
+            if (!isFluidSpec && (quantumUnit > 1 || stationSolidSlotCap < Integer.MAX_VALUE)) {
+                for (ItemKey alt : stockOrder) {
+                    for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
+                        ItemKey concrete = e.getKey();
+                        if (e.getValue() <= 0 || !concrete.matches(alt) || matchesAnyVisiting(concrete, visiting)) {
+                            continue;
+                        }
+                        int avail = getAvailableStockForCurrentLock(concrete) - (isReservedTool(concrete) ? 1 : 0);
+                        if (avail >= totalRequired) {
+                            consumeStockForCurrentLock(concrete, totalRequired);
+                            baseUsed.merge(concrete, totalRequired, Integer::sum);
+                            consumedForStage.merge(concrete, totalRequired, Integer::sum);
+                            reservedForStage.merge(concrete, totalRequired, Integer::sum);
+                            return RecipeTreeNode.fromStock(concrete, totalRequired, false);
+                        }
+                    }
+                }
+            }
+
             for (ItemKey alt : stockOrder) {
                 if (remaining <= 0) break;
                 List<ItemKey> matchingKeys = new ArrayList<>();
@@ -2922,11 +3075,24 @@ public final class ProductionPlanner {
                     int reserve = isReservedTool(concrete) ? 1 : 0;
                     int avail = have - reserve;
                     if (avail <= 0) continue;
-                    int take = Math.min(avail, remaining);
+                    // FIX-039：按单次配方整批粒度向下取整，严禁混入不足 1 批的残余零头（如单批需 4x 电阻时跳过库存仅剩的 2x 电阻）
+                    int take = OreDictVariantQuantizationPolicy.quantizeTakeToWholeBatches(avail, remaining, quantumUnit);
+                    if (take <= 0) continue;
+                    boolean alreadyInStageMap = consumedForStage.getOrDefault(concrete, 0) > 0;
+                    if (!isFluidSpec && stockVariantsUsedForSpec >= 1 && !alreadyInStageMap
+                            && !OreDictVariantQuantizationPolicy.canFitAdditionalSolidVariantInStage(
+                                    countDistinctSolidKeys(consumedForStage), remainingOtherSolidSpecs,
+                                    requiredToolsCount, stationSolidSlotCap)) {
+                        continue;
+                    }
                     consumeStockForCurrentLock(concrete, take);
                     baseUsed.merge(concrete, take, Integer::sum);
                     consumedForStage.merge(concrete, take, Integer::sum);
                     reservedForStage.merge(concrete, take, Integer::sum);
+                    if (!alreadyInStageMap) {
+                        stockVariantsUsedForSpec++;
+                        singleStockKey = (stockVariantsUsedForSpec == 1) ? concrete : null;
+                    }
                     lastUsedKey = concrete;
                     remaining -= take;
                     if (remaining <= 0) break;
@@ -2945,11 +3111,75 @@ public final class ProductionPlanner {
             for (ItemKey alt : orderedAlts) {
                 if (triedAlts++ >= MAX_CRAFT_ALTS_PER_INGREDIENT) break;
                 Snapshot snap = new Snapshot(this);
+                // FIX-039：若已从库存暂扣了部分旧变体（如 4x 电阻），但当前机器已无多余物理输入槽容纳第 2 种变体（如 6 槽电路组装机），
+                // 则在尝试合成异种变体（如贴片电阻）前先回退库存暂扣，改为直接完整合成 totalRequired 的单一变体！
+                boolean differentFromSingleStock = takenFromStock > 0
+                        && (singleStockKey == null || !alt.equals(singleStockKey));
+                boolean noRoomForSecondVariant = !isFluidSpec
+                        && differentFromSingleStock
+                        && consumedForStage.getOrDefault(alt, 0) <= 0
+                        && !OreDictVariantQuantizationPolicy.canFitAdditionalSolidVariantInStage(
+                                countDistinctSolidKeys(consumedForStage), remainingOtherSolidSpecs,
+                                requiredToolsCount, stationSolidSlotCap);
+                if (noRoomForSecondVariant) {
+                    preStockSnap.restore(this);
+                    consumedForStage.clear();
+                    consumedForStage.putAll(preConsumedCopy);
+                    reservedForStage.clear();
+                    reservedForStage.putAll(preReservedCopy);
+                    RecipeTreeNode fullSub = produce(alt, totalRequired, depth, visiting, forbidChiselChild);
+                    if (fullSub != null) {
+                        ItemKey producedKey = fullSub.item;
+                        int have = getAvailableStockForCurrentLock(producedKey);
+                        if (have >= totalRequired) {
+                            consumeStockForCurrentLock(producedKey, totalRequired);
+                            consumedForStage.merge(producedKey, totalRequired, Integer::sum);
+                            reservedForStage.merge(producedKey, totalRequired, Integer::sum);
+                            return fullSub;
+                        }
+                    }
+                    snap.restore(this);
+                    consumedForStage.clear();
+                    consumedForStage.putAll(preConsumedCopy);
+                    if (singleStockKey != null && takenFromStock > 0) {
+                        consumedForStage.merge(singleStockKey, takenFromStock, Integer::sum);
+                    }
+                    reservedForStage.clear();
+                    reservedForStage.putAll(preReservedCopy);
+                    if (singleStockKey != null && takenFromStock > 0) {
+                        reservedForStage.merge(singleStockKey, takenFromStock, Integer::sum);
+                    }
+                    if (searchNodes > MAX_SEARCH_NODES) break;
+                    continue;
+                }
+
                 RecipeTreeNode sub = produce(alt, remaining, depth, visiting, forbidChiselChild);
                 if (sub != null) {
                     ItemKey producedKey = sub.item;
                     int have = getAvailableStockForCurrentLock(producedKey);
-                    if (have >= remaining) {
+                    // FIX-039：若新合成批次产出的变体数量本身已 >= totalRequired（如 1 批贴片电阻直接产出 16x），
+                    // 自动退回先前从库存暂扣的异种旧变体，统一采用新合成的单一纯净变体以避免无谓占用第 2 个输入槽
+                    if (!isFluidSpec
+                            && singleStockKey != null
+                            && OreDictVariantQuantizationPolicy.shouldCoalesceStockIntoCraftedVariant(
+                                    takenFromStock, totalRequired, have, producedKey.equals(singleStockKey))) {
+                        stock.merge(singleStockKey, takenFromStock, Integer::sum);
+                        subtractOrRemoveKey(baseUsed, singleStockKey, takenFromStock);
+                        subtractOrRemoveKey(consumedForStage, singleStockKey, takenFromStock);
+                        subtractOrRemoveKey(reservedForStage, singleStockKey, takenFromStock);
+                        consumeStockForCurrentLock(producedKey, totalRequired);
+                        consumedForStage.merge(producedKey, totalRequired, Integer::sum);
+                        reservedForStage.merge(producedKey, totalRequired, Integer::sum);
+                        return sub;
+                    }
+                    boolean addsExtraSolidSlot = !isFluidSpec
+                            && takenFromStock > 0
+                            && consumedForStage.getOrDefault(producedKey, 0) <= 0;
+                    boolean fitsMachineSlots = !addsExtraSolidSlot
+                            || OreDictVariantQuantizationPolicy.canFitAdditionalSolidVariantInStage(
+                                    countDistinctSolidKeys(consumedForStage), remainingOtherSolidSpecs,
+                                    requiredToolsCount, stationSolidSlotCap);
+                    if (have >= remaining && fitsMachineSlots) {
                         consumeStockForCurrentLock(producedKey, remaining);
                         consumedForStage.merge(producedKey, remaining, Integer::sum);
                         reservedForStage.merge(producedKey, remaining, Integer::sum);
@@ -2966,33 +3196,45 @@ public final class ProductionPlanner {
                 if (searchNodes > MAX_SEARCH_NODES) break;
             }
 
-            // 跨多种合法替代材料拼凑部分批次（例如：1 个橡木原木 + 1 个白桦原木 -> 合成木板）
-            if (remaining > 1 && orderedAlts.size() > 1 && searchNodes <= MAX_SEARCH_NODES) {
+            // 跨多种合法替代材料拼凑部分批次（例如：1 个橡木原木 + 1 个白桦原木 -> 合成木板；机器配料按整批 quantumUnit 对齐并受输入槽容量约束）
+            if (remaining >= Math.max(1, quantumUnit) && remaining > 1 && orderedAlts.size() > 1 && searchNodes <= MAX_SEARCH_NODES) {
                 Snapshot splitOuter = new Snapshot(this);
+                Map<ItemKey, Integer> splitConsumedBackup = new LinkedHashMap<>(consumedForStage);
+                Map<ItemKey, Integer> splitReservedBackup = new LinkedHashMap<>(reservedForStage);
                 int splitRemaining = remaining;
+                int splitVariantsUsed = stockVariantsUsedForSpec;
                 List<RecipeTreeNode> splitNodes = new ArrayList<>();
                 ItemKey firstSplitKey = null;
                 int splitTried = 0;
+                int minProbeUnit = Math.max(1, quantumUnit);
                 for (ItemKey alt : orderedAlts) {
                     if (splitRemaining <= 0 || splitTried++ >= MAX_CRAFT_ALTS_PER_INGREDIENT || searchNodes > MAX_SEARCH_NODES) {
                         break;
                     }
-                    // 分批拼凑多替代项时同样遵循当前物理冶炼炉库存锁与禁止二跳凿子约束
+                    // 分批拼凑多替代项时同样遵循当前物理冶炼炉库存锁、禁止二跳凿子约束以及机器物理输入槽容量上限
                     int priorHave = getAvailableStockForCurrentLock(alt);
                     Snapshot minSnap = new Snapshot(this);
-                    RecipeTreeNode probeNode = produce(alt, 1, depth, visiting, forbidChiselChild);
+                    RecipeTreeNode probeNode = produce(alt, minProbeUnit, depth, visiting, forbidChiselChild);
                     if (probeNode == null) {
                         minSnap.restore(this);
                         continue;
                     }
                     ItemKey producedKey = probeNode.item;
+                    boolean alreadyInMap = consumedForStage.getOrDefault(producedKey, 0) > 0;
+                    if (!isFluidSpec && splitVariantsUsed >= 1 && !alreadyInMap
+                            && !OreDictVariantQuantizationPolicy.canFitAdditionalSolidVariantInStage(
+                                    countDistinctSolidKeys(consumedForStage), remainingOtherSolidSpecs,
+                                    requiredToolsCount, stationSolidSlotCap)) {
+                        minSnap.restore(this);
+                        continue;
+                    }
                     int availAfterOne = getAvailableStockForCurrentLock(producedKey)
                             - (producedKey.equals(alt) ? priorHave : 0)
                             - (isReservedTool(producedKey) ? 1 : 0);
                     if (availAfterOne <= 0) {
                         availAfterOne = getAvailableStockForCurrentLock(producedKey);
                     }
-                    if (availAfterOne <= 0) {
+                    if (availAfterOne < minProbeUnit) {
                         minSnap.restore(this);
                         continue;
                     }
@@ -3000,9 +3242,9 @@ public final class ProductionPlanner {
                     int want = Math.min(splitRemaining, availAfterOne);
                     if (availAfterOne < splitRemaining) {
                         // 向上指数倍增探测直至 splitRemaining，保留最大的合法 Snapshot 快照
-                        int bestStep = Math.max(availAfterOne, 1);
+                        int bestStep = Math.max(availAfterOne, minProbeUnit);
                         Snapshot bestSnap = new Snapshot(this);
-                        int probeAmt = Math.min(splitRemaining, Math.max(bestStep + 1, bestStep * 2));
+                        int probeAmt = Math.min(splitRemaining, Math.max(bestStep + minProbeUnit, bestStep * 2));
                         for (int p = 0; p < 5 && probeAmt <= splitRemaining; p++) {
                             minSnap.restore(this);
                             // 指数倍增试探当前替代项在冶炼炉锁与凿子禁令约束下的最大可产出数量
@@ -3024,7 +3266,8 @@ public final class ProductionPlanner {
                         want = Math.min(splitRemaining, getAvailableStockForCurrentLock(producedKey));
                     }
                     int curHave = getAvailableStockForCurrentLock(producedKey);
-                    int take = Math.min(want, curHave);
+                    int take = OreDictVariantQuantizationPolicy.quantizeTakeToWholeBatches(
+                            Math.min(want, curHave), splitRemaining, quantumUnit);
                     if (take <= 0) {
                         minSnap.restore(this);
                         continue;
@@ -3032,6 +3275,9 @@ public final class ProductionPlanner {
                     consumeStockForCurrentLock(producedKey, take);
                     consumedForStage.merge(producedKey, take, Integer::sum);
                     reservedForStage.merge(producedKey, take, Integer::sum);
+                    if (!alreadyInMap) {
+                        splitVariantsUsed++;
+                    }
                     splitNodes.add(chosenNode);
                     if (firstSplitKey == null) firstSplitKey = producedKey;
                     splitRemaining -= take;
@@ -3045,13 +3291,31 @@ public final class ProductionPlanner {
                             false, false,
                             splitNodes.get(0).statusNote, splitNodes);
                 }
+                // 多替代项分批拼凑未能凑满总需求时，一并无损回滚本阶段输入与预留快照（FIX-039）
                 splitOuter.restore(this);
+                consumedForStage.clear();
+                consumedForStage.putAll(splitConsumedBackup);
+                reservedForStage.clear();
+                reservedForStage.putAll(splitReservedBackup);
             }
 
             recordFailure(depth, new ProductionPlan.MissingRequirement(
                     firstOrPlaceholder(spec), remaining,
                     RtsI18n.tr("gtnhrts.plan.insufficient_material", "Insufficient base material or missing intermediate machine")));
             return null;
+        }
+
+        /** 从数量映射表中安全扣减 {@code amount}，若扣减后不大于 0 则直接移除该键以免残留零计数占位（FIX-039）。 */
+        private static void subtractOrRemoveKey(Map<ItemKey, Integer> map, ItemKey key, int amount) {
+            if (map == null || key == null || amount <= 0) return;
+            Integer cur = map.get(key);
+            if (cur == null) return;
+            int next = cur - amount;
+            if (next <= 0) {
+                map.remove(key);
+            } else {
+                map.put(key, next);
+            }
         }
 
         RecipeTreeNode buildDiagnosticTree(ItemKey target, int neededCount, int depth, Set<ItemKey> visiting) {
