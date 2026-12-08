@@ -602,6 +602,20 @@ public final class GtMachineInspector {
         if (steamMultiUnpressurized) {
             extraMaps.add("gt:underpowered");
         }
+        // FIX-042：检测覆写了 getItemOutputLimit() 的受限输出多方块（如蒸汽研磨机多方块 MTESteamMacerator 仅产出第 1 槽主产物，绝不产出副产物！），
+        // 写入 gt:out_slots=<N> 标签以阻断可达性分析、规划器与运行期调度将副产物配方误派发至无副产物能力的多方块。
+        try {
+            Method mOutLimit = ReflectionCache.findMethod(multi.getClass(), "getItemOutputLimit");
+            if (mOutLimit != null) {
+                Object rawLim = mOutLimit.invoke(multi);
+                if (rawLim instanceof Number) {
+                    int itemOutLimit = ((Number) rawLim).intValue();
+                    if (itemOutLimit > 0 && itemOutLimit < 99) {
+                        extraMaps.add("gt:out_slots=" + itemOutLimit);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
         // 批量修复 #38：在 GTNH 2.9.0 中，MTELargeChemicalReactor 仅运行 gt.recipe.largechemicalreactor
         // （RecipeMaps.multiblockChemicalReactorRecipes），其中已包含单方块配方的纯流体等价版本，
         // 并拒绝将流体单元放入输入总线的 gt.recipe.chemicalreactor 配方。切勿将

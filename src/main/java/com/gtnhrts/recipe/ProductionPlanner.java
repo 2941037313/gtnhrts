@@ -1865,6 +1865,16 @@ public final class ProductionPlanner {
         }
         long estDurationTicks = estimateStageDurationTicks(st);
         int targetRank = st.station.getMachineSpeedRank();
+        int fluidInCount = PlannerState.countDistinctFluidInputs(st.recipe);
+        int fluidOutCount = PlannerState.countDistinctFluidOutputs(st.recipe);
+        int stageSolidIn = countDistinctSolidKeys(st.consumedInputs);
+        if (stageSolidIn > 0 && InGameRecipeSource.CokeOvenBucketPolicy.hasAppendedInventoryOnlyEmptyContainer(st.recipe.recipeId)) {
+            stageSolidIn--;
+        }
+        int itemInCount = Math.max(PlannerState.countDistinctItemInputs(st.recipe), stageSolidIn + st.requiredTools.size());
+        int itemOutCount = PlannerState.countDistinctItemOutputs(st.recipe);
+        boolean primaryIsFluid = st.recipe.primaryOutput != null && st.recipe.primaryOutput.isFluid();
+
         List<WorldStation> topPeers = new ArrayList<>();
         topPeers.add(st.station);
         List<WorldStation> lowerAssistPeers = new ArrayList<>();
@@ -1878,6 +1888,12 @@ public final class ProductionPlanner {
                 continue;
             }
             if (!cand.supportsCircuit(st.recipe.requiredCircuit)) continue;
+            // FIX-042：强制并行协同机器通过统一的物理输入槽、副产物输出槽位（primaryOutputSlotIndex < getItemOutputSlots）与流体储罐容量校验，
+            // 严禁将黄石榴石/荧石等副产物研磨阶段分片到单输出槽 LV/MV 研磨机或蒸汽研磨机多方块！
+            if (!cand.supportsPhysicalCapacity(fluidInCount, fluidOutCount, itemInCount, itemOutCount,
+                    st.recipe.requiredCircuit, primaryIsFluid, st.recipe.primaryOutputSlotIndex)) {
+                continue;
+            }
             if (st.recipe.requiredHeat > 0 && cand.heatCapacity < st.station.heatCapacity) continue;
 
             int candRank = cand.getMachineSpeedRank();
@@ -5248,25 +5264,10 @@ public final class ProductionPlanner {
                         && !activeSmelteryLock.equals(s.getLinkedSmelteryPos())) {
                     continue;
                 }
-                // 强制执行物理流体储罐与物品槽位容量约束！
-                if (s.type == StationType.GT_SINGLEBLOCK) {
-                    if (fluidInCount > 1 || fluidOutCount > 1) {
-                        continue; // 单方块机器只有 1 个输入流体储罐和 1 个输出流体储罐
-                    }
-                    // Bug #125：单方块物品输入槽上限校验（例如 6 槽 HV 搅拌机无法运行 7 种输入的充能合金配方！）
-                    if (itemInCount > s.getItemInputSlots()) {
-                        continue;
-                    }
-                    // Bug #97b：LV/MV 单输出槽研磨机绝不可能产出 mOutputs[1+] 副产物槽中的物品！
-                    if (!step.primaryOutput.isFluid() && step.primaryOutputSlotIndex >= s.getItemOutputSlots()) {
-                        continue;
-                    }
-                } else if (s.type == StationType.GT_MULTIBLOCK) {
-                    if (fluidInCount > s.getInputFluidTankCapacity() || fluidOutCount > s.outputHatches.size()) {
-                        continue;
-                    }
-                    if ((itemInCount > 0 || step.requiredCircuit >= 0) && s.inputBuses.isEmpty()) continue;
-                    if (itemOutCount > 0 && s.outputBuses.isEmpty()) continue;
+                // 统一执行物理流体储罐、固体输入槽与副产物输出槽位（如单输出槽 LV/MV/蒸汽研磨机拦截 primaryOutputSlotIndex >= 1）校验（FIX-042）
+                if (!s.supportsPhysicalCapacity(fluidInCount, fluidOutCount, itemInCount, itemOutCount,
+                        step.requiredCircuit, step.primaryOutput.isFluid(), step.primaryOutputSlotIndex)) {
+                    continue;
                 }
 
                 if (best == null) {
@@ -5629,7 +5630,7 @@ public final class ProductionPlanner {
             return c;
         }
 
-        private static int countDistinctFluidInputs(RecipeStep step) {
+        static int countDistinctFluidInputs(RecipeStep step) {
             int c = 0;
             for (IngredientSpec in : step.inputs) {
                 if (!in.isProgrammedCircuit && !in.alternatives.isEmpty() && in.alternatives.get(0).isFluid()) {
@@ -5639,7 +5640,7 @@ public final class ProductionPlanner {
             return c;
         }
 
-        private static int countDistinctFluidOutputs(RecipeStep step) {
+        static int countDistinctFluidOutputs(RecipeStep step) {
             if (step.actualFluidOutputSlots >= 0) {
                 return step.actualFluidOutputSlots;
             }
@@ -5650,7 +5651,7 @@ public final class ProductionPlanner {
             return c;
         }
 
-        private static int countDistinctItemInputs(RecipeStep step) {
+        static int countDistinctItemInputs(RecipeStep step) {
             int c = 0;
             for (IngredientSpec in : step.inputs) {
                 if (!in.isProgrammedCircuit && !in.alternatives.isEmpty() && !in.alternatives.get(0).isFluid()) {
@@ -5664,7 +5665,7 @@ public final class ProductionPlanner {
             return c;
         }
 
-        private static int countDistinctItemOutputs(RecipeStep step) {
+        static int countDistinctItemOutputs(RecipeStep step) {
             int c = step.primaryOutput.isFluid() ? 0 : 1;
             for (RecipeStep.ItemAmount ex : step.extraOutputs) {
                 if (!ex.item.isFluid()) c++;

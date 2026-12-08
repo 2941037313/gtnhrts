@@ -918,6 +918,57 @@ public final class ProductionJob {
             if (best != null) return best;
             return (occupiedPositions != null && occupiedPositions.contains(stage.station.pos)) ? null : stage.station;
         }
+
+        /**
+         * 校验候选并行机器站点 {@code candidate} 在机器类型、电压/炉温/超净间、编程电路、固体输入槽、副产物输出槽位下标
+         * （{@code primaryOutputSlotIndex < getItemOutputSlots()}）及多方块输入/输出仓室上是否完全具备运行 {@code stage} 的物理资格（零 Minecraft 类依赖，FIX-042）。
+         */
+        public static boolean canPeerStationExecuteStage(WorldStation candidate, ProductionPlan.PlannedStage stage) {
+            if (candidate == null || stage == null || stage.recipe == null) {
+                return false;
+            }
+            com.gtnhrts.recipe.RecipeStep recipe = stage.recipe;
+            if (!candidate.supportsMachine(recipe.machineId, recipe.minTier, recipe.requiredHeat, recipe.requiresCleanroom)) {
+                return false;
+            }
+            if (!candidate.supportsCircuit(recipe.requiredCircuit)) {
+                return false;
+            }
+            int fluidIn = 0;
+            int solidIn = 0;
+            for (Map.Entry<ItemKey, Integer> e : stage.consumedInputs.entrySet()) {
+                ItemKey k = e.getKey();
+                int qty = e.getValue() != null ? e.getValue() : 0;
+                if (k == null || qty <= 0 || k.isSmelteryFluid()) continue;
+                if (k.isFluid()) {
+                    fluidIn++;
+                } else {
+                    solidIn++;
+                }
+            }
+            if (solidIn > 0 && com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy
+                    .hasAppendedInventoryOnlyEmptyContainer(recipe.recipeId)) {
+                solidIn--;
+            }
+            int itemIn = solidIn + stage.requiredTools.size();
+            int fluidOut;
+            if (recipe.actualFluidOutputSlots >= 0) {
+                fluidOut = recipe.actualFluidOutputSlots;
+            } else {
+                fluidOut = (recipe.primaryOutput != null && recipe.primaryOutput.isFluid()) ? 1 : 0;
+                for (com.gtnhrts.recipe.RecipeStep.ItemAmount ex : recipe.extraOutputs) {
+                    if (ex != null && ex.item != null && ex.item.isFluid()) fluidOut++;
+                }
+            }
+            boolean primaryIsFluid = recipe.primaryOutput != null && recipe.primaryOutput.isFluid();
+            int itemOut = primaryIsFluid ? 0 : 1;
+            for (com.gtnhrts.recipe.RecipeStep.ItemAmount ex : recipe.extraOutputs) {
+                if (ex != null && ex.item != null && !ex.item.isFluid()) itemOut++;
+            }
+            return candidate.supportsPhysicalCapacity(
+                    fluidIn, fluidOut, itemIn, itemOut,
+                    recipe.requiredCircuit, primaryIsFluid, recipe.primaryOutputSlotIndex);
+        }
     }
 
     public void setPauseNewDispatches(boolean pause) {
@@ -2714,7 +2765,13 @@ public final class ProductionJob {
         }
 
         WorldStation assigned = findFreeCompatibleStation(readyToStart, feet);
-        if (assigned == null) assigned = readyToStart.station;
+        if (assigned == null) {
+            // 若原绑定机器当前正被其他并行阶段占用且基地无其他物理兼容空闲机器，安全放弃本轮派发等待机器释放，绝不强行抢占（FIX-042）
+            if (readyToStart.station != null && isStationOccupied(readyToStart.station.pos)) {
+                return;
+            }
+            assigned = readyToStart.station;
+        }
         BlockPos3 postMachineHint = peekNextReadyPendingStationPos(
                 mc, assigned != null ? assigned.pos : feet, readyToStart.stageIndex);
         if (postMachineHint == null) {
@@ -3662,7 +3719,7 @@ public final class ProductionJob {
             }
             // 情形 2：所有前置依赖均已完成、正排队等待 freedStation 空出的流体消费工序（如忙碌的 LCR / 蒸馏室！）
             if (freedStation != null && stageConsumesFluid(s) && areDependenciesComplete(s)
-                    && freedStation.supportsMachine(s.recipe.machineId, s.recipe.minTier, s.recipe.requiredHeat, s.recipe.requiresCleanroom)) {
+                    && StationSelectionPolicy.canPeerStationExecuteStage(freedStation, s)) {
                 return true;
             }
         }
@@ -3899,32 +3956,13 @@ public final class ProductionJob {
                     StationRegistry.get().getStations(), s, feet, activeOpenCraft, collectOccupiedStationPositions());
         }
         if (s.station == null) return null;
-        int fluidIn = 0;
-        for (ItemKey k : s.consumedInputs.keySet()) {
-            if (k.isFluid()) fluidIn++;
-        }
-        int fluidOut;
-        if (s.recipe.actualFluidOutputSlots >= 0) {
-            fluidOut = s.recipe.actualFluidOutputSlots;
-        } else {
-            fluidOut = s.recipe.primaryOutput.isFluid() ? 1 : 0;
-            for (com.gtnhrts.recipe.RecipeStep.ItemAmount ex : s.recipe.extraOutputs) {
-                if (ex.item.isFluid()) fluidOut++;
-            }
-        }
-        int itemIn = s.consumedInputs.size() - fluidIn + s.requiredTools.size();
-        int itemOut = (!s.recipe.primaryOutput.isFluid() ? 1 : 0);
-        for (com.gtnhrts.recipe.RecipeStep.ItemAmount ex : s.recipe.extraOutputs) {
-            if (!ex.item.isFluid()) itemOut++;
-        }
 
         String wantTankFluid = MachineProcessAction.getActualOutputTankFluid(s.recipe);
         int maxCompatibleRank = s.station.getMachineSpeedRank();
         int topRankTotalCount = 0;
         List<WorldStation> allStations = StationRegistry.get().getStations();
         for (WorldStation stAll : allStations) {
-            if (!stAll.supportsMachine(s.recipe.machineId, s.recipe.minTier, s.recipe.requiredHeat, s.recipe.requiresCleanroom)) continue;
-            if (!stAll.supportsCircuit(s.recipe.requiredCircuit)) continue;
+            if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
             int r = stAll.getMachineSpeedRank();
             if (r > maxCompatibleRank) {
                 maxCompatibleRank = r;
@@ -3942,19 +3980,13 @@ public final class ProductionJob {
         double bestScore = Double.MAX_VALUE;
         for (WorldStation cand : allStations) {
             if (isStationOccupied(cand.pos)) continue;
-            if (!cand.supportsMachine(s.recipe.machineId, s.recipe.minTier, s.recipe.requiredHeat, s.recipe.requiresCleanroom)) {
+            // FIX-042：运行期动态挑选空闲并行机器时，严格执行包含 primaryOutputSlotIndex < getItemOutputSlots() 在内的全量物理容量校验，
+            // 严禁在 HV 通用研磨机忙碌时将黄石榴石/荧石等副产物研磨阶段转派给单输出槽 LV/MV 研磨机或蒸汽研磨机多方块！
+            if (!StationSelectionPolicy.canPeerStationExecuteStage(cand, s)) {
                 continue;
             }
-            if (!cand.supportsCircuit(s.recipe.requiredCircuit)) continue;
             // 一旦基地内已有通电/蒸汽动力机器则淘汰原版熔炉；一旦同型最高等级机器达到 >=4 台则淘汰低等级旧机器！
             if (cand.getMachineSpeedRank() < minAllowedRank) continue;
-            if (cand.type == StationType.GT_SINGLEBLOCK) {
-                if (fluidIn > 1 || fluidOut > 1) continue;
-            } else if (cand.type == StationType.GT_MULTIBLOCK) {
-                if (fluidIn > cand.inputHatches.size() || fluidOut > cand.outputHatches.size()) continue;
-                if (itemIn > 0 && cand.inputBuses.isEmpty()) continue;
-                if (itemOut > 0 && cand.outputBuses.isEmpty()) continue;
-            }
             boolean sameType = cand.type == s.station.type;
             boolean circuitMatch = s.recipe.requiredCircuit >= 0 && cand.configuredCircuit == s.recipe.requiredCircuit;
             double tankAffinity = 0.0;

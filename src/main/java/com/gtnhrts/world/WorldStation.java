@@ -399,7 +399,10 @@ public final class WorldStation {
         return 99;
     }
 
-    /** Bug #97b：GT 单方块机器的物理物品输出槽位数（无限制或多方块时默认为 99）。 */
+    /**
+     * Bug #97b + FIX-042：工作站可产出的最大物理物品输出槽位数（优先读取显式 {@code gt:out_slots=<N>} 标签，
+     * 同时覆盖单方块机器与覆写了 {@code getItemOutputLimit() == 1} 的蒸汽研磨机多方块；未带标签的单元测试单方块研磨机按 GT5u 等级回退）。
+     */
     public int getItemOutputSlots() {
         for (String tag : extraMachineIds) {
             if (tag != null && tag.startsWith("gt:out_slots=")) {
@@ -408,7 +411,52 @@ public final class WorldStation {
                 } catch (NumberFormatException ignored) {}
             }
         }
+        if (type == StationType.GT_SINGLEBLOCK && "gt.recipe.macerator".equals(machineId)) {
+            if (tier <= 2) return 1;
+            if (tier == 3) return 2;
+            if (tier == 4) return 3;
+            return 4;
+        }
         return 99;
+    }
+
+    /**
+     * 校验当前工作站的物理固体输入槽数、固体副产物输出槽位上限（如单输出槽 LV/MV 研磨机与蒸汽研磨机多方块禁止承接
+     * {@code primaryOutputSlotIndex >= 1} 的石榴石/荧石等副产物配方）、流体输入/输出储罐数及多方块输入/输出总线配置
+     * 是否足以完整执行指定配方的物理 I/O 需求（零 Minecraft 类依赖，FIX-042）。
+     */
+    public boolean supportsPhysicalCapacity(int fluidInCount,
+                                            int fluidOutCount,
+                                            int itemInCount,
+                                            int itemOutCount,
+                                            int requiredCircuit,
+                                            boolean primaryOutputIsFluid,
+                                            int primaryOutputSlotIndex) {
+        if (!primaryOutputIsFluid && primaryOutputSlotIndex >= getItemOutputSlots()) {
+            return false;
+        }
+        if (type == StationType.GT_SINGLEBLOCK) {
+            if (fluidInCount > 1 || fluidOutCount > 1) {
+                return false;
+            }
+            if (itemInCount > getItemInputSlots()) {
+                return false;
+            }
+            return true;
+        }
+        if (type == StationType.GT_MULTIBLOCK) {
+            if (fluidInCount > getInputFluidTankCapacity() || fluidOutCount > outputHatches.size()) {
+                return false;
+            }
+            if ((itemInCount > 0 || requiredCircuit >= 0) && inputBuses.isEmpty()) {
+                return false;
+            }
+            if (itemOutCount > 0 && outputBuses.isEmpty()) {
+                return false;
+            }
+            return true;
+        }
+        return true;
     }
 
     /** Bug #96a：多方块结构所挂载的 GT5U 维护仓坐标；若未发现则为 null。 */

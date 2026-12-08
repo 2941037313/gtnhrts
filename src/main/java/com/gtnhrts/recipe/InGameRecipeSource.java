@@ -4684,7 +4684,11 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (flIn <= s.getInputFluidTankCapacity() && flOut <= s.outputHatches.size()
                         && ((itIn == 0 && requiredCircuit < 0) || !s.inputBuses.isEmpty())
                         && (itOut == 0 || !s.outputBuses.isEmpty())) {
-                    return 99;
+                    // FIX-042：尊重蒸汽研磨机多方块（MTESteamMacerator, gt:out_slots=1）的真实产物槽上限，常规电力多方块仍返回 99
+                    best = Math.max(best, s.getItemOutputSlots());
+                    if (best >= 99) {
+                        return 99;
+                    }
                 }
             }
         }

@@ -4678,4 +4678,109 @@ class CraftReliabilityFixesTest {
         assertEquals(16, netAfterCan.getOrDefault(chlorineCell, 0).intValue(),
                 "装罐阶段一旦完工（futurePlanned=0），刚产出的 16x 氯单元必须立即全额受实体锁定保护");
     }
+
+    /**
+     * [FIX-042 / BUG-042] 验证单输出槽低阶研磨机（LV/MV 单方块研磨机与覆写 getItemOutputLimit()==1 的蒸汽研磨机多方块）
+     * 在规划期慢工序并行分片与运行期空闲机器动态转派中均严格拒绝承接 mOutputs[1..3] 概率副产物配方（如黄石榴石粉），
+     * 同时完整保留常规主产物槽（mOutputs[0]）的跨级并行协同加速能力。
+     */
+    @Test
+    void fix042SingleSlotLowTierMaceratorNeverStealsByproductStageInPlannerShardingOrRuntimeDispatch() {
+        com.gtnhrts.world.WorldStation lvMacerator = com.gtnhrts.world.WorldStation.gtMachine(
+                new BlockPos3(333, 4, -281), "gt.recipe.macerator", "基础研磨机", 1, 301, -1);
+        com.gtnhrts.world.WorldStation mvMacerator = com.gtnhrts.world.WorldStation.gtMachine(
+                new BlockPos3(334, 4, -281), "gt.recipe.macerator", "进阶研磨机", 2, 302, -1);
+        com.gtnhrts.world.WorldStation steamGrinderMulti = new com.gtnhrts.world.WorldStation(
+                new BlockPos3(320, 5, -275), com.gtnhrts.world.StationType.GT_MULTIBLOCK,
+                "gt.recipe.macerator", "蒸汽研磨机", 1, 31041, -1,
+                0, false, java.util.Collections.singletonList("gt:out_slots=1"),
+                java.util.Collections.singletonList(new BlockPos3(319, 4, -275)),
+                java.util.Collections.singletonList(new BlockPos3(321, 4, -275)),
+                java.util.Collections.singletonList(new BlockPos3(320, 4, -274)),
+                java.util.Collections.emptyList());
+        com.gtnhrts.world.WorldStation hvMacerator = new com.gtnhrts.world.WorldStation(
+                new BlockPos3(341, 4, -278), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                "gt.recipe.macerator", "通用研磨机", 3, 303, -1,
+                0, false, java.util.Arrays.asList("gt:in_slots=1", "gt:out_slots=2"),
+                java.util.Collections.emptyList(), java.util.Collections.emptyList(),
+                java.util.Collections.emptyList(), java.util.Collections.emptyList());
+        com.gtnhrts.world.WorldStation evMacerator = com.gtnhrts.world.WorldStation.gtMachine(
+                new BlockPos3(342, 4, -278), "gt.recipe.macerator", "通用研磨机 II", 4, 304, -1);
+        com.gtnhrts.world.WorldStation ivMacerator = com.gtnhrts.world.WorldStation.gtMachine(
+                new BlockPos3(343, 4, -278), "gt.recipe.macerator", "通用研磨机 III", 5, 305, -1);
+
+        // 1. 输出槽容量解析契约：LV/MV 与蒸汽研磨机多方块均为 1 槽，HV=2 槽，EV=3 槽，IV=4 槽
+        assertEquals(1, lvMacerator.getItemOutputSlots());
+        assertEquals(1, mvMacerator.getItemOutputSlots());
+        assertEquals(1, steamGrinderMulti.getItemOutputSlots());
+        assertEquals(2, hvMacerator.getItemOutputSlots());
+        assertEquals(3, evMacerator.getItemOutputSlots());
+        assertEquals(4, ivMacerator.getItemOutputSlots());
+
+        // 2. [BUG-042 实机同构复现]：下界闪锌矿矿石研磨副产黄石榴石（mOutputs[1]，primaryOutputSlotIndex = 1，概率 20% = 2000）：
+        //    即使总耗时 >= 400t 触发 splitSlowStagesAcrossParallelStations，也严禁分片到 LV/MV 单方块或蒸汽研磨机多方块！
+        ItemKey netherSphalerite = ItemKey.of("gregtech:gt.blockores", 1109, "下界闪锌矿矿石");
+        ItemKey crushedSphalerite = ItemKey.of("gregtech:gt.metaitem.01", 5109, "粉碎的闪锌矿矿石");
+        ItemKey yellowGarnet = ItemKey.of("gregtech:gt.metaitem.01", 8528, "黄石榴石");
+
+        com.gtnhrts.recipe.RecipeStep yellowGarnetByproductStep = new com.gtnhrts.recipe.RecipeStep(
+                "gt:macerate_sphalerite_garnet", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.macerator", 1, -1,
+                0, false, false, 2000, -1, 1,
+                400,
+                java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(netherSphalerite, 1)),
+                java.util.Collections.emptyList(), false,
+                yellowGarnet, 1,
+                java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(crushedSphalerite, 4)));
+        com.gtnhrts.recipe.RecipeStep crushedMainSlotStep = new com.gtnhrts.recipe.RecipeStep(
+                "gt:macerate_sphalerite_main", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.macerator", 1, -1,
+                0, false, false, 10000, -1, 0,
+                400,
+                java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(netherSphalerite, 1)),
+                java.util.Collections.emptyList(), false,
+                crushedSphalerite, 4,
+                java.util.Collections.emptyList());
+
+        java.util.Map<String, java.util.List<com.gtnhrts.recipe.RecipeStep>> map = new java.util.LinkedHashMap<>();
+        map.put(yellowGarnet.canonicalKey(), java.util.Collections.singletonList(yellowGarnetByproductStep));
+        map.put(crushedSphalerite.canonicalKey(), java.util.Collections.singletonList(crushedMainSlotStep));
+        com.gtnhrts.recipe.IRecipeSource src = target ->
+                target == null ? java.util.Collections.emptyList()
+                        : map.getOrDefault(target.canonicalKey(), java.util.Collections.emptyList());
+
+        java.util.List<com.gtnhrts.world.WorldStation> baseMacerators = java.util.Arrays.asList(
+                lvMacerator, mvMacerator, steamGrinderMulti, hvMacerator);
+        java.util.Map<ItemKey, Integer> stock = java.util.Collections.singletonMap(netherSphalerite, 256);
+
+        com.gtnhrts.recipe.ProductionPlan garnetPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+                yellowGarnet, 9, true, stock, baseMacerators, src);
+        assertTrue(garnetPlan.success, "拥有 HV 通用研磨机时 9x 黄石榴石副产物规划必须成功: " + garnetPlan.summary);
+        assertEquals(1, garnetPlan.stages.size(), "副产物研磨阶段严禁分片到单输出槽 LV/MV/蒸汽研磨机");
+        com.gtnhrts.recipe.ProductionPlan.PlannedStage garnetStage = garnetPlan.stages.get(0);
+        assertEquals(hvMacerator.pos, garnetStage.station.pos, "副产物研磨阶段必须 100% 绑定在 HV 通用研磨机上");
+
+        // 3. 运行期动态空闲机器转派校验（复现 HV 通用研磨机正忙于研磨荧石粉时，#4 黄石榴石寻找空闲并行机的场景）：
+        assertTrue(com.gtnhrts.execution.ProductionJob.StationSelectionPolicy
+                .canPeerStationExecuteStage(hvMacerator, garnetStage),
+                "HV 通用研磨机（2 输出槽）必须允许执行 slotIndex=1 的黄石榴石副产物工序");
+        assertFalse(com.gtnhrts.execution.ProductionJob.StationSelectionPolicy
+                .canPeerStationExecuteStage(lvMacerator, garnetStage),
+                "单输出槽 LV 基础研磨机在运行期严禁截胡承接 slotIndex=1 的黄石榴石副产物工序");
+        assertFalse(com.gtnhrts.execution.ProductionJob.StationSelectionPolicy
+                .canPeerStationExecuteStage(mvMacerator, garnetStage),
+                "单输出槽 MV 进阶研磨机在运行期严禁截胡承接 slotIndex=1 的黄石榴石副产物工序");
+        assertFalse(com.gtnhrts.execution.ProductionJob.StationSelectionPolicy
+                .canPeerStationExecuteStage(steamGrinderMulti, garnetStage),
+                "getItemOutputLimit()==1 的蒸汽研磨机多方块在运行期同样严禁承接副产物工序");
+
+        // 4. 常规主产物槽（primaryOutputSlotIndex = 0，如粉碎闪锌矿石 / 锡粉）依然允许单输出槽低阶研磨机合法并行协助！
+        com.gtnhrts.recipe.ProductionPlan mainSlotPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+                crushedSphalerite, 64, true, stock, java.util.Arrays.asList(lvMacerator, mvMacerator, hvMacerator), src);
+        assertTrue(mainSlotPlan.success);
+        com.gtnhrts.recipe.ProductionPlan.PlannedStage mainStage = mainSlotPlan.stages.get(0);
+        assertTrue(com.gtnhrts.execution.ProductionJob.StationSelectionPolicy
+                .canPeerStationExecuteStage(lvMacerator, mainStage),
+                "primaryOutputSlotIndex=0 的主产物研磨工序仍可由空闲 LV 基础研磨机合法分担");
+    }
 }
