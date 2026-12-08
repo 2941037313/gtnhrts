@@ -4927,4 +4927,69 @@ class CraftReliabilityFixesTest {
         assertEquals(31, afterExh.get(chestA).getOrDefault(oxygenCell, 0).intValue(),
                 "屏蔽 fluid:oxygen 不得影响同箱内实体氧单元 30013 的固体库存");
     }
+
+    /**
+     * [FIX-047 / BUG-047] 验证大容量多方块工序（如工业高炉 61x -> 244x 铝锭，610x 氧化铝粉 + 183x 碳粉 > 4 槽 LV 输入总线 256 上限）
+     * 在 COLLECT_OR_TOPUP 下的全链路边补边收与尾批二氧化碳排空策略：
+     * 1) 补料（或检查已满输入总线）后绝不提前短路至 WAIT_PROCESSING，必须进入 BEGIN_OUTPUT_COLLECTION 收取 Output Bus 铝锭并排空 Output Hatch 二氧化碳；
+     * 2) 随身未携带剩余待补固体时跳过无谓的输入总线空跑，直奔 Output Bus + Output Hatch；
+     * 3) 固体主产物（如 60/60 或 244/244 铝锭）刚在 Output Bus 收齐使 stageComplete=true 后，紧随其后的 Output Hatch 访问仍继续抽空残余 15,000L 二氧化碳，
+     *    但若此时空单元耗尽则直接放行完结而非卡在 waitingForEmptyCells；无产液配方若发生停滞（emptyCollectVisits>=1 且未激活）亦自动巡检 Output Hatch 排空历史残液；
+     * 4) 并发排液下综合液位下降与背包净增益计算真实抽液量，且多方块单趟固体补料预取限流在每座输入总线 128 件（2 组）以内。
+     */
+    @Test
+    void fix047MultiblockCollectOrTopUpAlwaysVisitsOutputBusAndDrainsByproductOutputHatch() {
+        // 1. 仅当随身真实携带有待补固体/催化剂时才先访问 Input Bus，且补料后必串联进入 Output Collection
+        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldVisitInputBusOnCollectOrTopUp(true, true, true));
+        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldVisitInputBusOnCollectOrTopUp(true, false, true),
+                "随身未携带待补固体时应跳过空跑 Input Bus，直奔 Output Bus 收货");
+        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldProceedToOutputCollectionAfterTopUp(
+                        com.gtnhrts.execution.actions.MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, false),
+                "COLLECT_OR_TOPUP 补完或扫完已满 Input Bus 后必须继续进入 Output Bus / Output Hatch 收货！");
+        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldProceedToOutputCollectionAfterTopUp(
+                        com.gtnhrts.execution.actions.MultiblockProcessAction.Mode.LOAD_ONLY, false));
+        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldProceedToOutputCollectionAfterTopUp(
+                        com.gtnhrts.execution.actions.MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, true));
+
+        // 2. Output Bus 之后的 Output Hatch 巡检触发条件（产液配方必查；纯固体配方遇停机无产出时亦自动排查残液堵仓）
+        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldCheckOutputHatchesAfterOutputBus(true, 0, 20, true, true));
+        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldCheckOutputHatchesAfterOutputBus(false, 0, 20, true, true));
+        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldCheckOutputHatchesAfterOutputBus(false, 1, 0, false, true),
+                "纯固体配方若发生无进展停机，应顺带检查 Output Hatch 清理前序遗留的 15,000L 二氧化碳残液");
+
+        // 3. 固体主产物收齐（stageComplete=true）后的尾批二氧化碳排空与空单元耗尽放行
+        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldDrainOutputHatchTank(false, true, false, 0, 15000),
+                "固体主产物（如 60/60 铝锭）刚收齐后，仍必须抽空 Output Hatch 内残留的 15,000L 二氧化碳副产物");
+        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldDrainOutputHatchTank(true, true, false, 0, 4000),
+                "流体主产物已达标且非排堵模式时无需超额抽取");
+        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldFlagWaitingForEmptyCellsOnOutputHatch(false, true, false));
+        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .shouldFlagWaitingForEmptyCellsOnOutputHatch(true, true, false),
+                "固体主产物已收齐（stageComplete=true）后若空单元刚好用尽，应直接完工而非挂起等待空单元");
+
+        // 4. 并发排液真实抽液量核验（仓内 4000L 边抽 1000L 边被高炉新排入至 15000L 时，按背包净增 1000L 识别成功！）
+        assertEquals(1000, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .computeVerifiedOutputDrainMb(4000, 15000, 12000, 13000));
+        assertEquals(12000, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .computeVerifiedOutputDrainMb(16000, 4000, 0, 12000));
+
+        // 5. 多方块单轮固体补料携带上限（418x 氧化铝粉在单输入总线高炉上限流为 128x = 2 组，留足背包槽位收铝锭与排二氧化碳）
+        assertEquals(128, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .computeMultiblockTopUpTargetCarryPerSolidKey(418, 1, 10));
+        assertEquals(256, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .computeMultiblockTopUpTargetCarryPerSolidKey(418, 2, 10));
+        assertEquals(62, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                .computeMultiblockTopUpTargetCarryPerSolidKey(62, 1, 3));
+    }
 }

@@ -234,6 +234,15 @@ public final class ActiveMachineRun {
                 && stage.expectedOutputCount > 16000 && sinceVisit >= 600) {
             return true;
         }
+        // 6. [FIX-047 / BUG-047]：多方块长耗时大批量流式工序（仍有待补投输入、总产量 > 64 件或持续产出副产流体）每 300 tick（15 秒）
+        //    主动巡检一次，在机器持续运转期间提前补满输入总线、收走 Output Bus 已成型的金属锭并排空 Output Hatch 二氧化碳/副产流体！
+        if (stage != null && assignedStation != null && assignedStation.type == StationType.GT_MULTIBLOCK
+                && sinceVisit >= 300
+                && (hasRemainingInputsToLoad()
+                        || stage.expectedOutputCount > 64
+                        || (stage.recipe.producesFluid() && !stage.recipe.primaryOutput.isFluid()))) {
+            return true;
+        }
         return false;
     }
 

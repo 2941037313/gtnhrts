@@ -1828,8 +1828,9 @@ public final class ProductionJob {
                 return;
             }
         }
+        Map<ItemKey, Integer> cappedTopUpDeficits = buildCappedTopUpDeficitsForRun(readyToCollect);
         int minFreeForCollect = computeMinFreeSlotsForCollect(
-                estimateInputSlotsNeeded(mc, readyToCollect.getRemainingTopUpDeficits(), true),
+                estimateInputSlotsNeeded(mc, cappedTopUpDeficits, true),
                 readyToCollect.catalystsLoaded.size());
         if (readyToCollect.waitingForCellsVisits > 0) {
             minFreeForCollect = Math.max(minFreeForCollect, 6);
@@ -4488,10 +4489,44 @@ public final class ProductionJob {
         return freeSlots;
     }
 
+    /**
+     * 为运行中工序构建单趟流式补料的目标携带量清单（FIX-047）：
+     * 对多方块大批量固体输入按输入总线数量限流为每轮 2 组/总线（128 件），避免一次性拉取 7~10 组矿粉挤占收锭与装排液空单元的背包空位。
+     */
+    private static Map<ItemKey, Integer> buildCappedTopUpDeficitsForRun(ActiveMachineRun run) {
+        if (run == null) return Collections.emptyMap();
+        Map<ItemKey, Integer> raw = run.getRemainingTopUpDeficits();
+        if (raw.isEmpty() || !run.isMultiblock()) {
+            return raw;
+        }
+        int inputBusCount = (run.assignedStation != null && run.assignedStation.inputBuses != null)
+                ? Math.max(1, run.assignedStation.inputBuses.size()) : 1;
+        int batches = (run.stage != null) ? Math.max(1, run.stage.batches) : 1;
+        Map<ItemKey, Integer> out = new LinkedHashMap<>();
+        for (Map.Entry<ItemKey, Integer> e : raw.entrySet()) {
+            ItemKey k = e.getKey();
+            int rem = e.getValue() != null ? e.getValue() : 0;
+            if (k == null || rem <= 0) continue;
+            if (k.isFluid() || k.isSmelteryFluid()) {
+                out.put(k, rem);
+            } else {
+                int totalForStage = (run.stage != null && run.stage.consumedInputs != null)
+                        ? run.stage.consumedInputs.getOrDefault(k, rem) : rem;
+                int singleBatchMin = Math.max(1, (totalForStage + batches - 1) / batches);
+                int capped = MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                        .computeMultiblockTopUpTargetCarryPerSolidKey(rem, inputBusCount, singleBatchMin);
+                if (capped > 0) {
+                    out.put(k, capped);
+                }
+            }
+        }
+        return out;
+    }
+
     private StorageFetchAction createStorageFetchForCollect(Minecraft mc, ActiveMachineRun run) {
         Map<ItemKey, Integer> inv = collectUnreservedPlayerInventoryStock(mc);
         Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
-        for (Map.Entry<ItemKey, Integer> req : run.getRemainingTopUpDeficits().entrySet()) {
+        for (Map.Entry<ItemKey, Integer> req : buildCappedTopUpDeficitsForRun(run).entrySet()) {
             int have = countMatching(inv, req.getKey());
             if (have < req.getValue()) {
                 deficits.put(req.getKey(), req.getValue() - have);
@@ -4507,6 +4542,10 @@ public final class ProductionJob {
                 }
             }
         }
+        boolean stalledMultiblockWithOutputHatches = run.isMultiblock()
+                && run.emptyCollectVisits >= 1
+                && run.assignedStation != null
+                && !run.assignedStation.outputHatches.isEmpty();
         // 若为焦炉桶装杂酚油配方，在前往收取焦炭/杂酚油前自动按剩余桶数补取空铁桶或粘土桶
         if (com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(run.stage.recipe.recipeId)) {
             int remBuckets = Math.max(0, run.stage.expectedOutputCount - run.collectedOutput);
@@ -4523,7 +4562,7 @@ public final class ProductionJob {
                 }
             }
         }
-        if (run.stage.recipe.producesFluid() || needsResidualReclaimCell) {
+        if (run.stage.recipe.producesFluid() || needsResidualReclaimCell || stalledMultiblockWithOutputHatches) {
             // FIX-030：综合主流体与副产物流体剩余总量计算所需排液容器数，并按 UFC -> 标准空单元 -> 安全限额空桶分层补齐缺口
             int byproductPerBatchMb = computeStageByproductFluidPerBatchMb(run.stage.recipe);
             long remFluidMb = MachineProcessAction.OutputFluidWaitPolicy.computeRemainingStageOutputFluidMb(
