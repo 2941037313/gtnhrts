@@ -124,12 +124,14 @@ public final class MultiblockProcessAction implements IExecutionStep {
     public static final class OutputHatchUnblockPolicy {
         private OutputHatchUnblockPolicy() {}
 
+        /** 判断当前扫描到的非目标流体输出仓（只要液量 {@code > 0} 且大于已记录值）是否应记为候选占仓排堵目标。 */
         public static boolean shouldRecordCandidateBlockingHatch(boolean isTargetFluid,
                                                                  int curOutAmountMb,
                                                                  int bestRecordedAmountMb) {
             return !isTargetFluid && curOutAmountMb > 0 && curOutAmountMb > bestRecordedAmountMb;
         }
 
+        /** 判断在扫完所有输出仓且未收到目标产物、同时多方块控制器已停机时，是否应立即启动异种流体/副产物排空流程。 */
         public static boolean shouldStartByproductUnblockPass(int outputHatchIdx,
                                                               int totalOutputHatches,
                                                               int visitCollected,
@@ -144,6 +146,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     && !controllerActive;
         }
 
+        /** 计算排堵模式下需从占仓输出仓抽出的目标毫桶数（完整排空至 {@code 0L} 以彻底释放单流体输出仓）。 */
         public static int computeUnblockDrainTargetMb(int curOutAmountMb) {
             return Math.max(0, curOutAmountMb);
         }
@@ -202,6 +205,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private int busSyncWait;
     private int collectSettleTicks;
     private int initialTargetCount = -1;
+    /** [FIX-035]：本次访问中作为多方块输入投入总线/输入仓的、与主产物等价的目标单位数（修正净产出基准）。 */
     private int targetUnitsLoadedAsInputThisVisit;
     private int visitCollected;
     private boolean loadedAnythingThisVisit;
@@ -222,6 +226,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private int pendingDrainBeforeMb;
     private int drainZeroAttempts;
     private boolean sawOutputFluidWaitingForCells;
+    /** [FIX-029]：本次多方块访问期间是否成功从任意输出仓抽出过流体。 */
     private boolean drainedAnyFluidThisVisit;
     private int outputShiftAttempts;
     private boolean loggedOutputBus;
@@ -233,6 +238,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private int maintAttempts;
     private int maintWaitTicks;
     private boolean maintPathStarted;
+    /** [FIX-034]：本次多方块装填访问中手头已投完的固体原料键集合（避免中断同次访问内其余固体输入的装填）。 */
     private final java.util.Set<ItemKey> exhaustedSolidInputsThisVisit = new java.util.HashSet<>();
     private String failureReason = "";
 
@@ -282,6 +288,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
         switch (phase) {
             case INIT: {
                 initialTargetCount = countTargetInPlayerInv(mc);
+                // 初始化多方块本次访问的同目标输入消耗偏移基准（FIX-035）
                 targetUnitsLoadedAsInputThisVisit = 0;
                 visitCollected = 0;
                 GtnhRtsMod.LOG.info("[Multiblock] {} {} for {} (remItems={}, remFluids={})",
@@ -628,6 +635,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     int need = entry.getValue();
                     if (need <= 0) continue;
                     ItemKey key = entry.getKey();
+                    // 跳过本趟流式装填中手头已耗尽的原料键，继续装填其余可用固体输入（FIX-034）
                     if (exhaustedSolidInputsThisVisit.contains(key)) continue;
                     Slot src = findMatchingPlayerSlot(slots, key);
                     if (src == null || src.getStack() == null) {
@@ -636,6 +644,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             busSyncWait++;
                             return Status.RUNNING;
                         }
+                        // [FIX-034]：流式多波次投料下，若该固体已至少装入 1 批或本次已有装填进展，先跳过该项继续装填其余固体并在下波补投
                         int initialSolidNeed = stage.consumedInputs.getOrDefault(key, need);
                         int singleBatchSolid = Math.max(1, initialSolidNeed / Math.max(1, stage.batches));
                         boolean loadedAtLeastOneBatch = (initialSolidNeed - need) >= singleBatchSolid;
@@ -660,6 +669,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     int move = Math.min(need, Math.min(src.getStack().stackSize, Math.max(1, space)));
                     GtnhRtsMod.LOG.info("[Multiblock] Loading {}x {} into Input Bus@{} (slot {} -> {})",
                             move, key.displayName, activeHatchPos, src.slotNumber, dst.slotNumber);
+                    // FIX-035：累加投入输入总线的固体栈中所含的与主产物等价的目标单位数
                     targetUnitsLoadedAsInputThisVisit += MachineProcessAction.computeTargetUnitsContainedInInputStack(
                             src.getStack(), stage.recipe.primaryOutput, move);
                     clicker.enqueueMoveExact(open, src, dst, move);
@@ -780,6 +790,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, fluidKey.getFluidName());
                     Slot cellSlot = FluidGuiHelper.findPlayerSlotWithFluid(slots, fluidKey.getFluidName(), needMb);
                     if (cellSlot == null || cellSlot.getStack() == null) {
+                        // [FIX-034]：支持不可堆叠流体桶的多波次流式补液；若补料访问零装填则标记流体仓已满以便拉长下次重访间隔
                         int initialFluidNeed = stage.consumedInputs.getOrDefault(fluidKey, needMb);
                         int singleBatchFluid = Math.max(1, initialFluidNeed / Math.max(1, stage.batches));
                         boolean pouredAtLeastOneBatch = (initialFluidNeed - needMb) >= singleBatchFluid;
@@ -878,6 +889,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
                 // 在 COLLECT_OR_TOPUP 模式下，刚扫完输出（或补完输入）-> 立即返回，让玩家继续并行跑其他机器！
                 if (mode == Mode.COLLECT_OR_TOPUP) {
+                    // [FIX-029]：多方块已停机且输出仓有流体待排但连续缺乏空单元时，受限重试超限后快速报错触发自动重规划补做空单元
                     if (sawOutputFluidWaitingForCells && !active && visitCollected == 0
                             && !loadedAnythingThisVisit && !drainedAnyFluidThisVisit) {
                         run.waitingForCellsVisits++;
@@ -1079,6 +1091,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                                         ? Math.max(0, stage.expectedOutputCount - run.collectedOutput)
                                         : curOut.amount;
                             }
+                            // 排堵模式同样允许整叠空单元一次性完整抽空占仓异种流体（[FIX-038]）
                             boolean batchAll = (drainZeroAttempts == 0)
                                     && emptyStackSize > 1
                                     && Math.min(curOut.amount, (long) emptyStackSize * cellCap) <= (long) remNeedMb + cellCap;
@@ -1092,6 +1105,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             ticksSinceProgress = 0;
                             return Status.RUNNING;
                         } else if (isTargetFluid || byproductUnblockPass) {
+                            // 无论抽目标流体还是排空异种占仓流体，一旦缺少空单元均记录待排流体名以便触发回收或自动补做空单元
                             sawOutputFluidWaitingForCells = true;
                             run.waitingOutputFluidName = (curOut.getFluid() != null && curOut.getFluid().getName() != null)
                                     ? curOut.getFluid().getName() : "fluid";
@@ -1280,6 +1294,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private void updateCollectedDelta(Minecraft mc) {
         if (initialTargetCount < 0) return;
         int cur = countTargetInPlayerInv(mc);
+        // [FIX-035]：扣除本次访问作为输入装入多方块的同目标单位，确保输入与输出同种流体/物品时净收集增量准确
         int delta = MachineProcessAction.TargetDeltaPolicy.computeVisitCollectedDelta(
                 cur, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
         if (delta > visitCollected) {
@@ -1500,6 +1515,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                                 actualPoured, pendingFluidInputName, rem);
                     } else {
                         hatchFullThisPass = true;
+                        // [FIX-034]：仅当所有活动输入仓均已尝试且满仓无法再倒时，才标记因仓满停倒（等待 300 tick 消耗后再访）
                         if (fluidHatchOverflowOffset + 1 >= activeInputHatches.size()) {
                             run.lastFluidLoadStoppedByTankFull = true;
                         }
@@ -1514,6 +1530,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     int actualDrained = Math.max(0, pendingDrainBeforeMb - afterMb);
                     if (actualDrained > 0) {
                         drainZeroAttempts = 0;
+                        // 实测多方块输出仓流体减少，标记本次排液有效并重置空单元等待计数（FIX-029）
                         drainedAnyFluidThisVisit = true;
                         run.waitingForCellsVisits = 0;
                         GtnhRtsMod.LOG.info("[Multiblock] Verified drained {}L {} from Hatch@{} ({} -> {})",

@@ -277,10 +277,12 @@ public final class ToolSet1710 {
             return false;
         }
         net.minecraft.nbt.NBTTagCompound tag = stack.getTagCompound();
+        // 匠魂工具（InfiTool）必须严格保留濒临碎裂保护以供修理，绝不可用尽碎裂；仅对 GT5u MetaGeneratedTool 放行
         if (tag.hasKey("InfiTool") || !tag.hasKey("GT.ToolStats")) {
             return false;
         }
         net.minecraft.nbt.NBTTagCompound stats = tag.getCompoundTag("GT.ToolStats");
+        // 兼容 GT5u 不同版本 NBT 中 Long 或 Integer 编码的 MaxDamage / Damage 字段
         long maxDmg = stats.getLong("MaxDamage");
         if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
         long dmg = stats.getLong("Damage");
@@ -338,6 +340,9 @@ public final class ToolSet1710 {
             return remaining < required;
         }
 
+        /**
+         * 判断 GT5u 工具剩余内部耐久是否足以支撑至少 1 次容器合成（GT5u 最小单次损耗按 100 内部单位兜底）。
+         */
         public static boolean canCompleteSingleGtCraft(long dmg, long maxDmg, int damagePerCraft) {
             if (maxDmg <= 0) return false;
             long remaining = maxDmg - dmg;
@@ -345,6 +350,14 @@ public final class ToolSet1710 {
             return remaining >= perCraft;
         }
 
+        /**
+         * 计算工具留存与提取优先级评分：
+         * <ul>
+         *   <li>彻底无法用于合成（{@code unusableForCrafting}）返回 {@code -1L}；</li>
+         *   <li>健康工具附加 {@code 1_000_000_000L} 基础分，严格优先于濒临损坏但仍可单次收尾的残血工具（{@code 0L} 基础分）；</li>
+         *   <li>同一健康档位内按钳制后的剩余耐久 {@code [0, 900_000_000]} 择优。</li>
+         * </ul>
+         */
         public static long computeToolRetentionScore(boolean unusableForCrafting,
                                                      boolean nearBreaking,
                                                      long remainingDurability) {

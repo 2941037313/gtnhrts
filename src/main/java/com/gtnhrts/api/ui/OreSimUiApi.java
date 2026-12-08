@@ -513,6 +513,8 @@ public final class OreSimUiApi {
         List<SeedObservations.GtnhVeinObs> veins = scanner.getGtnhVeins();
         List<SeedObservations.BiomeObs> biomes = scanner.getBiomes();
         double bits = scanner.getEstimatedBits();
+        // 统一委托 GtnhSeedCrackerMath.isReadyToCrack 判定是否满足反推条件：
+        // 支持 GTNH 三大原生结构反推器（单处精确结构或结构联合矿脉约束即可启动，无需强制凑齐 2 处 1.7 原版神殿）
         boolean canStart = com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.isReadyToCrack(structs, veins);
         return new SeedCrackerSnapshot(
                 cracker.getStatus(),
@@ -571,8 +573,13 @@ public final class OreSimUiApi {
                 "Scanned " + scanned + " loaded chunks (radius " + r + "ch)."));
     }
 
+    /**
+     * 手动录入一处 GTNH 结构区块观测：按当前已加载模组配置（如 RWWG 村庄、LootGames 地牢、AE2 陨石网格参数）
+     * 构造观测对象，并按该结构实际的 {@code offsetRange} 动态校验有效区域偏移范围 {@code 0..maxOff}。
+     */
     public UiActionResult addStructureObservation(SeedObservations.StructureType type, int chunkX, int chunkZ) {
         if (type == null) return UiActionResult.fail("INVALID_TYPE", RtsI18n.zhEn("请选择 GTNH 结构类型。", "Please select a GTNH structure type."));
+        // 按 GTNH 实际模组配置网格参数（spacing / separation / offsetRange）构造结构观测，而非固定 32/24 硬编码
         SeedObservations.StructureObs obs = WorldFeatureScanner.createConfiguredStructureObs(type, chunkX, chunkZ);
         if (!obs.isValidRegionOffset()) {
             int maxOff = Math.max(0, obs.offsetRange - 1);

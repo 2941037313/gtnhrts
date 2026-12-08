@@ -134,6 +134,7 @@ public final class GtnhSeedCrackerMath {
         };
     }
 
+    /** 无对象分配复现 {@code java.util.Random.nextLong()} 的两步 48 位 LCG 状态推进与有符号高低 32 位拼接。 */
     private static long nextLongState(long[] stBox) {
         long s1 = (stBox[0] * LCG_MULT + LCG_ADD) & MASK_48;
         int hi = (int) (s1 >>> 16);
@@ -161,6 +162,7 @@ public final class GtnhSeedCrackerMath {
         }
     }
 
+    /** 基于单元素状态槽 {@code stBox[0]} 的原地无堆分配 {@code Random.nextInt(bound)} 快速实现。 */
     private static int nextIntFast(long[] stBox, int bound) {
         long state = stBox[0];
         if ((bound & -bound) == bound) {
@@ -450,6 +452,10 @@ public final class GtnhSeedCrackerMath {
                 cancelled, checkedCounter, totalWorkOut);
     }
 
+    /**
+     * 判断给定结构观测是否支持作为全量 48 位空间的 CRT 线性步进主锚点：
+     * 非 2 的幂均匀网格结构、奇数上限 {@code LootGames} 菱形地牢，或位于原点 {@code (0,0)} 网格且带精确方块坐标的 {@code AE2} 陨石。
+     */
     private static boolean canUseCrtStepper(StructureObs s) {
         if (s == null) return false;
         int b = s.offsetRange;
@@ -548,6 +554,10 @@ public final class GtnhSeedCrackerMath {
             }
         }
 
+        /**
+         * 利用 32 位无符号 Granlund-Montgomery 乘法逆元（{@code INV5_32} / {@code INV3_32} / {@code INV37_32}）
+         * 执行零硬件除法的快速结构偏移校验；仅当 31 位随机数落入极罕见的拒绝采样尾部（{@code >= 2147483600}）时回退完整校验。
+         */
         boolean matches(long s48) {
             switch (mode) {
                 case MODE_UNIFORM_MOD5: {
@@ -601,6 +611,7 @@ public final class GtnhSeedCrackerMath {
         }
     }
 
+    /** 欧几里得最大公约数计算（用于求解 CRT 同余步长 {@code lcm(bound, 8)}）。 */
     private static int gcd(int a, int b) {
         while (b != 0) {
             int t = a % b;
@@ -860,6 +871,7 @@ public final class GtnhSeedCrackerMath {
         }
     }
 
+    /** 零对象分配复现 GT5u {@code XSTR} 异或移位伪随机数发生器的首步 {@code nextInt(n)}（种子为 0 时按 XSTR 规范替换默认种子 42L）。 */
     private static int xstrFirstInt(long rawSeed, int n) {
         long x = (rawSeed == 0L) ? 42L : rawSeed;
         x ^= (x << 21);
@@ -869,6 +881,7 @@ public final class GtnhSeedCrackerMath {
         return r < 0 ? -r : r;
     }
 
+    /** 将主世界矿脉观测列表预编译为累计权重命中区间 {@code [wStart, wEnd)} 与坐标异或常量数组，实现热路径 {@code O(1)} 无锁矿脉匹配。 */
     private static CompiledVeinObs[] compileOverworldVeins(List<GtnhVeinObs> obsList, List<VeinDef> dimVeins) {
         if (obsList == null || obsList.isEmpty() || dimVeins == null || dimVeins.isEmpty()) {
             return new CompiledVeinObs[0];
@@ -987,6 +1000,7 @@ public final class GtnhSeedCrackerMath {
         }
     }
 
+    /** 根据参与共识校验的高置信主世界矿脉条数 {@code m}，计算候选种子入围所需的初始最低矿脉共识得分下界。 */
     private static int baseConsensusScoreFloor(int m) {
         if (m <= 0) return 0;
         if (m == 1) return 8;
@@ -994,6 +1008,7 @@ public final class GtnhSeedCrackerMath {
         return Math.max(16, (int) Math.ceil(m * 6.2));
     }
 
+    /** 在 {@code [0 .. lcm0 - 1]} 范围内求解同时满足 {@code r % bound0 == offX0} 且 {@code (r & 7) == b3} 的唯一 CRT 起始余数。 */
     private static int findCrtResidue(int offX0, int b3, int bound0, int gcd0, int lcm0) {
         if ((offX0 % gcd0) != (b3 % gcd0)) return -1;
         for (int cand = offX0; cand < lcm0; cand += bound0) {
@@ -1004,6 +1019,10 @@ public final class GtnhSeedCrackerMath {
         return -1;
     }
 
+    /**
+     * 针对单个低 20 位候选 {@code low20}，按 CRT 步长 {@code step1 = lcm0 << 17} 线性步进 {@code state1}，
+     * 并利用左移 16 位的 64 位无掩码溢出加法同步推进 {@code state2Shifted}，在寄存器内完成零除法 {@code offZ0} 过滤。
+     */
     private static void scanSingleLow20Crt(int low20,
                                            CrtSearchContext ctx,
                                            long anchorMult,
@@ -1116,6 +1135,7 @@ public final class GtnhSeedCrackerMath {
         }
     }
 
+    /** 从通过主锚点初筛的 {@code curState1} 乘逆元一步反推候选 {@code s48}，依次执行其余结构快速过滤、边界重验与分支定界矿脉打分入池。 */
     private static void verifyAndCollectCandidate(long curState1, int bits2, CrtSearchContext ctx) {
         long state0 = ((curState1 - ctx.anchorAdd) * ctx.anchorInvMult) & MASK_48;
         long s48 = ((state0 ^ LCG_MULT) - ctx.c0) & MASK_48;
@@ -1153,6 +1173,7 @@ public final class GtnhSeedCrackerMath {
         ctx.collector.offer(s48, topScore, fullScore);
     }
 
+    /** 带剩余满分上界剪枝（Branch-and-Bound）的高置信矿脉共识快速打分：一旦乐观剩余得分无法达到 {@code requiredScore} 立即返回 {@code -1}。 */
     private static int scoreCompiledVeinsBranchAndBound(long s48,
                                                         CompiledVeinObs[] topVeins,
                                                         int totalWeight,
@@ -1173,6 +1194,7 @@ public final class GtnhSeedCrackerMath {
         return score >= requiredScore ? score : -1;
     }
 
+    /** 对通过 Top-M 分支定界初筛的幸存候选种子，在全量已观测主世界矿脉上计算完整共识总分以支持唯一真种子早停判定。 */
     private static int scoreCompiledVeinsAll(long s48,
                                              CompiledVeinObs[] allVeins,
                                              int totalWeight,
@@ -1187,6 +1209,7 @@ public final class GtnhSeedCrackerMath {
         return score;
     }
 
+    /** 面向局部高位窗口区间 {@code [uStart, uEnd)} 或非 CRT 锚点场景的多线程分片扫描回退求解器。 */
     private static List<Long> crackWithUpperWindowScan(List<StructureObs> ordered,
                                                        int[] validLow20,
                                                        List<GtnhVeinObs> gtnhVeins,
@@ -1229,6 +1252,7 @@ public final class GtnhSeedCrackerMath {
                     long s48 = (((long) hi) << 20) | lowBits;
 
                     boolean structOk = true;
+                    // 按排序后的结构列表逐一精确校验，随后对高置信主世界矿脉执行 >=70% 共识校验
                     for (int i = 0, n = ordered.size(); i < n; i++) {
                         if (!matchesStructureFull(s48, ordered.get(i))) {
                             structOk = false;
@@ -1297,6 +1321,7 @@ public final class GtnhSeedCrackerMath {
         return top;
     }
 
+    /** 返回候选 {@code s48} 在 {@code [0 .. maxAttempts - 1]} 内首次匹配观测矿脉名称与高度带的尝试序号（未匹配返回 {@code -1}）。 */
     private static int matchingGtnhVeinAttempt(long s48, GtnhVeinObs obs, List<VeinDef> dimVeins,
                                                int totalWeight, int oreVeinChance, int maxAttempts) {
         if (dimVeins == null || dimVeins.isEmpty() || totalWeight <= 0) return 0;
@@ -1320,6 +1345,7 @@ public final class GtnhSeedCrackerMath {
         return -1;
     }
 
+    /** 校验候选 {@code s48} 在高置信主世界矿脉集上是否同时满足总体命中率（{@code >=70%}）与首轮/次轮高优命中率（{@code >=40%}）共识门槛。 */
     private static boolean matchesConsensusOverworldVeins(long s48,
                                                           List<GtnhVeinObs> topVeins,
                                                           List<VeinDef> overworldVeins,
@@ -1351,6 +1377,7 @@ public final class GtnhSeedCrackerMath {
         return matchedTotal >= minRequiredTotal && matchedPrimary >= minRequiredPrimary;
     }
 
+    /** 按全量主世界矿脉共识得分对多个幸存 {@code S48} 候选值降序排列，确保真实世界种子排在首位。 */
     private static List<Long> rankCandidatesByVeinConsensus(List<Long> candidates,
                                                             List<GtnhVeinObs> allVeins,
                                                             List<VeinDef> overworldVeins,
@@ -1366,6 +1393,7 @@ public final class GtnhSeedCrackerMath {
         return candidates;
     }
 
+    /** 计算候选 {@code s48} 在全量主世界矿脉观测上的加权共识分（首掷命中 +10，次掷 +7，后续重掷 +3）。 */
     private static int scoreOverworldVeins(long s48,
                                            List<GtnhVeinObs> allVeins,
                                            List<VeinDef> overworldVeins,

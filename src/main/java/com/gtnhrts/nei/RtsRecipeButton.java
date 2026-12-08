@@ -85,6 +85,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             cardOutKey = ItemKey.smelteryFluid(cardOutKey.getFluidName(), cardOutKey.displayName);
         }
 
+        // 仅当玩家通过合成配方树节点 [S] 进入配方选择模式且队列存在待解析目标时，才将所点击的 NEI 配方钉选到目标物品
         if (RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(
                 resolveMode, ProductionQueue.get().isResolvingRecipe())) {
             ItemKey pending = ProductionQueue.get().getPendingResolutionKey();
@@ -112,6 +113,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
                 GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), maxStack, isFluid);
         if (quickCount > 0) {
+            // 快捷键直接下单：pinSpec 传 null，交由规划器按基地现有工作站与库存全局自动择优
             com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, outStack, quickCount, null);
             String qtyLbl = isFluid ? (" " + quickCount + " mB") : (" x" + quickCount);
             MuoniumIslandBridge.publishNotice(
@@ -122,6 +124,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             return;
         }
 
+        // 打开独立数量选择浮层：同样保持无配方钉选（pinSpec = null），避免锁死当前浏览的 NEI 页面机器
         com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().open(key, outStack, null);
     }
 

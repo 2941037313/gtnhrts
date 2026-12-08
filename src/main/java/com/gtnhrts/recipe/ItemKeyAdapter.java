@@ -171,10 +171,11 @@ public final class ItemKeyAdapter {
             if (rawFluidSuffix != null && !rawFluidSuffix.isEmpty()) {
                 fullReg = fullReg + "#fluid=" + rawFluidSuffix.toLowerCase(Locale.ROOT);
             }
+            // 完整注册名（含 #tic= 工具签名或 #fluid= 流体后缀）精确相等时直接匹配
             if (fullReg.equals(targetReg)) {
                 return true;
             }
-            // FIX-012：带 #tic= 签名的真实匠魂工具 ItemStack 满足不含 '#' 的裸 ToolCore 通配模式（如 TConstruct:chisel@32767）
+            // FIX-012：带 #tic= 签名的真实匠魂工具 ItemStack（且不含 #fluid= 流体后缀）可满足不含 '#' 的裸 ToolCore 通配/零损模式（如 TConstruct:chisel@32767）
             return (rawFluidSuffix == null || rawFluidSuffix.isEmpty())
                     && targetReg.length() == baseLen
                     && (target.meta == ItemKey.WILDCARD_META || target.meta == 0);
@@ -351,6 +352,7 @@ public final class ItemKeyAdapter {
      * 无头安全辅助方法：解析实体流体容器 {@link ItemKey} 单件所盛装的流体毫桶数（无头 JUnit 环境下未初始化 MC ItemRegistry 时安全回退至 {@code fallbackMb}）。
      */
     public static int getContainedFluidAmountSafe(ItemKey key, int fallbackMb) {
+        // 虚拟流体键或冶炼炉熔融流体键并非实体容器物品，直接返回兜底毫桶数
         if (key == null || key.isFluid() || key.isSmelteryFluid()) {
             return fallbackMb;
         }
@@ -363,7 +365,7 @@ public final class ItemKeyAdapter {
                 }
             }
         } catch (Throwable ignored) {
-            // Headless unit test fallback
+            // 无头单元测试环境下未初始化 Minecraft 物品注册表或流体容器表，安全回退至默认毫桶数
         }
         return fallbackMb;
     }

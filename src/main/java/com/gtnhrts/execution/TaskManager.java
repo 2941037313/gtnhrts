@@ -97,10 +97,12 @@ public final class TaskManager {
             return hasActiveWork ? EnqueueDecision.APPEND_TO_RUNNING_QUEUE : EnqueueDecision.START_IMMEDIATELY;
         }
 
+        /** FIX-009：当已有活动任务处于用户暂停（F6）或熔炉自动挂起态时，恢复指令应原地解除挂起而非销毁重规划。 */
         public static boolean shouldUnpauseInPlaceOnResume(boolean hasActiveRunningJob, boolean isPausedOrSuspended) {
             return hasActiveRunningJob && isPausedOrSuspended;
         }
 
+        /** FIX-009：新任务入队启动前，若当前活动任务正处于熔炉自动挂起态（非用户手动暂停），先自动唤醒其完成收尾并顺延队列。 */
         public static boolean shouldAutoWakeFurnaceSuspendedBeforeEnqueue(boolean hasActiveRunningJob,
                                                                           boolean isFurnaceSuspended,
                                                                           boolean isUserPaused) {
@@ -167,6 +169,10 @@ public final class TaskManager {
                     && alreadyReplannedCount < MAX_GUI_CLOSED_REPLANS;
         }
 
+        /**
+         * FIX-029 / FIX-031：当任务因空流体单元耗尽或涉液停机零进展收料死锁而失败时，允许最多 12 次自动重规划，
+         * 以便规划器自动插入预防性通用流体单元（UFC）补做工序打破死锁。
+         */
         public static boolean shouldAutoReplanEmptyFluidCells(String failureText, int alreadyReplannedCount) {
             if (failureText == null || alreadyReplannedCount >= 12) return false;
             return failureText.contains("out of empty Fluid Cells")
@@ -717,6 +723,7 @@ public final class TaskManager {
                 activeJob != null && activeJob.isUserPaused())) {
             activeJob.resumeFromPause();
         }
+        // FIX-030：若当前有活动控制或已有备妥材料的待放置投影/待拆除方块，则将生产订单排入运行队列等待其收尾后自动接续
         if (QueueDispatchLogic.decideOnAdd(isAutoControlActive() || hasPendingReadyProjectionOrDemolition())
                 == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE) {
             runningQueue = true;
@@ -745,6 +752,7 @@ public final class TaskManager {
      */
     public boolean enqueueOrStart(ItemKey target, ItemStack iconStack, int count, String pinnedMachineId) {
         if (target == null || count <= 0) return false;
+        // FIX-030：存在待执行的就绪投影建造或自动拆除目标时同样视为繁忙态，避免生产规划抢断即将落地的机器放置
         boolean busy = isAutoControlActive() || hasPausedOrSuspendedJob() || hasPendingReadyProjectionOrDemolition();
         int idx;
         if (busy) {
@@ -1307,6 +1315,7 @@ public final class TaskManager {
                                 || failMsg.contains("Missing Chisel tool")
                                 || failMsg.contains("MISS_TOOL[")
                                 || failMsg.contains("MISS[")))
+                        // FIX-029：将空流体单元耗尽导致的排液死锁纳入自动重规划恢复通道
                         || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(failMsg, activeJobAutoReplanCount)
                         || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount);
                 // Bug #10：允许最多 12 次工具/材料自动重规划，确保磨损报废的工具能够全程自动补做替换！
@@ -1702,6 +1711,9 @@ public final class TaskManager {
         BaritoneEngine.get().onClientTick();
     }
 
+    /**
+     * FIX-030：检查当前维度内是否存在开启了自动建造且材料已备齐的待放置虚影投影，或开启了自动拆除且存在待挖掘目标的拆除队列。
+     */
     private boolean hasPendingReadyProjectionOrDemolition() {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) return false;

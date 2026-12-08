@@ -127,6 +127,7 @@ final class LiquidCommanderPages {
     // 路由 8：OreSim 矿脉模拟 + SeedCracker 种子反推
     String oreTab = "veins"; // 勘探子页签：veins | oil | cracker | esp
     int oreRadiusChunks = 24;
+    // 默认选中 GTNH 2.9.0 地表最易遇到的原生村庄结构（替代被 RWWG/模组接管的原版沙漠神殿）
     SeedObservations.StructureType crackerStructType = SeedObservations.StructureType.GTNH_VILLAGE;
     String crackerObsTab = "structures"; // 观测记录子页签：structures | veins | biomes
     private long lastOreStatusMs = 0L;
@@ -1388,6 +1389,7 @@ final class LiquidCommanderPages {
         int statW = (leftW - 28 - statGap * 4) / 5;
         String[][] stats = {
                 { RtsI18n.zhEn("已扫区块", "Chunks"), String.valueOf(sc.scannedChunks) },
+                // GTNH 原生结构反推器最低仅需 1 处低位锚点结构即可结合周边矿脉启动求解
                 { RtsI18n.zhEn("GTNH结构", "GTNH Structs"), sc.structures.size() + "/1+" },
                 { RtsI18n.zhEn("GTNH矿脉", "Veins"), String.valueOf(sc.gtnhVeins.size()) },
                 { RtsI18n.zhEn("刷怪地牢", "Dungeons"), String.valueOf(sc.dungeonCount) },
@@ -1397,12 +1399,13 @@ final class LiquidCommanderPages {
             int sx = x + 14 + i * (statW + statGap);
             ui.drawRow(sx, statY, statW, 38, false, false);
             fSub.drawCentered(fSub.trim(stats[i][0], statW - 4), sx + statW * 0.5, statY + 4, pal.muted);
+            // GTNH 三大原生结构反推器只需 >=1 处有效结构观测即可点亮结构计数绿灯
             int valCol = (i == 1) ? (!sc.structures.isEmpty() ? pal.trmOk() : pal.trmWarn())
                     : (i == 2 ? pal.trmAccentText() : pal.ink);
             fMono.drawCentered(stats[i][1], sx + statW * 0.5, statY + 19, valCol);
         }
 
-        // 约束信息熵进度条（满分 48.0 bits）
+        // 约束信息熵进度条（满分 48.0 bits；就绪态颜色与 GtnhSeedCrackerMath.isReadyToCrack 严格同步）
         int entY = statY + 44;
         ui.drawRow(x + 14, entY, leftW - 28, 42, false, false);
         String bitsTxt = String.format(Locale.ROOT, "%.1f / 48.0 bits", sc.entropyBits);
@@ -1494,7 +1497,7 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        // GTNH 区域网格偏移量实时校验提示
+        // GTNH 区域网格偏移量实时校验提示（按所选结构类型的实际配置步长与 offsetRange 动态计算上限 maxOff）
         int valY = r1Y + 33;
         String valMsg;
         int valCol;
@@ -1542,10 +1545,12 @@ final class LiquidCommanderPages {
             for (int i = oScroll; i < total && oy + rowStep - 3 <= listY + listH; i++) {
                 final SeedObservations.StructureObs s = sc.structures.get(i);
                 ui.drawRow(rightX + 14, oy, rowW, rowStep - 3, false, false);
+                // 若自动扫描捕获了精确方块锚点（如 AE2 陨石核心 / LootGames 中心 / 村庄水井），同时展示精确方块坐标与区块坐标
                 String posInfo = s.hasExactBlockPos
                         ? ("Block(" + s.blockX + "," + s.blockZ + ") · Chunk(" + s.chunkX + "," + s.chunkZ + ")")
                         : ("Chunk(" + s.chunkX + "," + s.chunkZ + ")");
                 fReg.draw(fReg.trim(s.type.displayLabel() + " @ " + posInfo, Math.max(40, rowW - 44)), rightX + 22, oy + 3, pal.ink);
+                // 副标题展示该结构所属区域网格坐标、区域内偏移量及单条观测贡献的信息熵比特数
                 fSub.draw(fSub.trim("reg(" + s.regionX + "," + s.regionZ + ") off(" + s.offsetX + "," + s.offsetZ + ") · "
                         + String.format(Locale.ROOT, "%.1fb", s.entropyBits()), Math.max(40, rowW - 44)), rightX + 22, oy + 17, pal.muted);
                 ui.drawIconButton(rightX + 14 + rowW - 28, oy + 3, 24, 24, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
@@ -1555,6 +1560,7 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
             if (total == 0) {
+                // 空列表引导文案：提示玩家靠近 GTNH 原生高频地表/地下结构即可自动无感采集
                 fSub.draw(fSub.trim(RtsI18n.zhEn("暂无结构 · 靠近任意 GTNH 村庄/雪屋/柳条人/LootGames/陨石自动采集",
                         "No structures yet · Walk near any GTNH Village/Igloo/WickerMan/LootGames/Meteorite"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
             }

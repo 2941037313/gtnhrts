@@ -309,6 +309,7 @@ public final class GtnhToolMatcher {
                                                    ItemStack st,
                                                    int prevSlot,
                                                    ItemStack prevHeld) {
+        // 同时校验基础工具可用性与剩余耐久安全下限，避免把濒临报废或已损坏的工具选作挖掘工具
         boolean usable = isToolStackUsable(st)
                 && !com.gtnhrts.baritone.world.ToolSet1710.isBrokenOrNearBreaking(st);
         if (!usable) return null;
@@ -331,6 +332,7 @@ public final class GtnhToolMatcher {
 
         boolean effective = false;
         boolean canHarvest = false;
+        // 仅在候选工具未携带冲突显式类别时才采信 WAILA 反射判定，规避 GT5u ToolCrowbar.isMinableBlock 上游误判
         boolean trustWailaEff = GtnhToolMatchLogic.shouldTrustWailaToolEffectiveness(req.requiredToolClass, classes);
         if (wailaAvailable) {
             try {
@@ -388,9 +390,10 @@ public final class GtnhToolMatcher {
         return new ToolCandidate(slotIdx, classes, lvl, canHarvest, effective, digSpeed, relHard, aoe, true);
     }
 
-    /** 判断 {@code st} 是否未损坏、未被 IguanaTweaks 禁用，且（若为电动工具）仍有剩余电量。 */
+    /** 判断 {@code st} 是否未损坏、未被 IguanaTweaks 禁用，且（若为电动工具）仍有剩余电量（FIX-014）。 */
     public static boolean isToolStackUsable(ItemStack st) {
         if (st == null || st.getItem() == null || st.stackSize <= 0) return false;
+        // FIX-014：仅原版 ItemTool 子类受 IguanaTweaks 的 maxDamage <= 1 禁用规则约束；匠魂 ToolCore 与 GT5u MetaGeneratedTool 不受此限
         boolean isVanillaItemTool = st.getItem() instanceof net.minecraft.item.ItemTool;
         boolean hasInfiTool = false;
         boolean infiBroken = false;

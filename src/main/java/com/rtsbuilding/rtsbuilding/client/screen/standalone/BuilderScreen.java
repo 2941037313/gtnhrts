@@ -429,6 +429,7 @@ public GuiTextField getCraftSearchBox() {
         // 否则随后按 Esc 关闭箱子就已经收到了错误的相机关闭状态。
         this.lifecycleOwner.removed();
         super.onGuiClosed();
+        // 关闭 3D 建造界面时，若玩家仍挂载着虚拟 RtsDummyContainer（未被真实远程箱子容器替换），安全恢复为原版 inventoryContainer
         com.gtnhrts.execution.HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
     }
     @Override

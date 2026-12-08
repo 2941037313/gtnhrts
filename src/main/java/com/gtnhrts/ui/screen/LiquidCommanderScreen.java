@@ -541,6 +541,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     @Override
     public void onGuiClosed() {
         super.onGuiClosed();
+        // 关闭 RTS 指挥台界面时，若当前 openContainer 仍为虚拟 RtsDummyContainer，则安全恢复为原版 inventoryContainer，防止槽位错位
         com.gtnhrts.execution.HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
         ui.releaseImeFocus();
         Keyboard.enableRepeatEvents(false);

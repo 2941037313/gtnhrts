@@ -121,6 +121,7 @@ public final class ItemKey {
     public boolean matches(ItemKey pattern) {
         if (pattern == null) return false;
         if (this == pattern) return true;
+        // 注册名完全一致时，任一方为通配损伤值 WILDCARD_META 或双方损伤值相等即匹配（避免通配键与具体键因预缓存哈希不同而被误拒）
         if (this.registryId.equals(pattern.registryId)) {
             return pattern.meta == WILDCARD_META || this.meta == WILDCARD_META || this.meta == pattern.meta;
         }

@@ -19,6 +19,7 @@ import java.util.Set;
  * 多方块/EBF 炉温/超净间校验、GT 工具自动合成、按物品绑定用户指定配方以及有界搜索开销保证。
  */
 public final class ProductionPlanner {
+    // 面向 LV->IV 多组件深层机器合成树与多矿辞替代分支扩容的递归深度、节点预算与耗时上界（FIX-026）
     private static final int MAX_DEPTH = 48;
     private static final int MAX_SEARCH_NODES = 120000;
     private static final long MAX_SEARCH_TIME_MS = 6000L;
@@ -30,6 +31,7 @@ public final class ProductionPlanner {
      * EV/IV 机器与火箭展开可达 500..1,800 个原始节点）绝不可受旧版 160 原始阶段硬上限截断！
      */
     public static final int MAX_RAW_STAGES = 2048;
+    /** 缺料诊断树最大递归展开层数上限，兼顾深层机器组件缺口下钻定位与主线程栈安全。 */
     public static final int MAX_DIAGNOSTIC_DEPTH = 32;
 
     /**
@@ -38,19 +40,27 @@ public final class ProductionPlanner {
      * 彻底杜绝深层合成树含不可造叶节点（如超平坦无神秘时代下的 {@code minecraft:brewing_stand}）时发生指数级卡顿。
      */
     public static final class DiagnosticBudgetPolicy {
+        /** 单次诊断树构建允许展开的最大节点总数。 */
         public static final int MAX_DIAGNOSTIC_NODES = 1024;
+        /** 单次诊断树构建在客户端主线程上的最大允许耗时（毫秒）。 */
         public static final long MAX_DIAGNOSTIC_TIME_MS = 120L;
+        /** 诊断树单个节点排序后最多执行二阶祖先环路校验的前列候选配方数。 */
         public static final int MAX_DIAGNOSTIC_CYCLE_CHECKS_PER_NODE = 8;
+        /** 单次诊断过程中允许执行的二阶环路探测累计操作步数上限。 */
         public static final int MAX_DIAGNOSTIC_CYCLE_OPS = 8192;
+        /** 诊断环路校验在单个矿辞槽位最多抽样检查的替代物品数。 */
         public static final int MAX_DIAGNOSTIC_ALTS_CHECKED = 24;
+        /** 诊断环路校验对单个替代物品最多检查的上游子配方数。 */
         public static final int MAX_DIAGNOSTIC_SUBRECIPES_CHECKED = 16;
 
         private DiagnosticBudgetPolicy() {}
 
+        /** 判断诊断树总展开节点数或累计耗时是否已超出主线程安全预算。 */
         public static boolean isDiagnosticBudgetExceeded(int diagNodes, long elapsedMs) {
             return diagNodes > MAX_DIAGNOSTIC_NODES || elapsedMs >= MAX_DIAGNOSTIC_TIME_MS;
         }
 
+        /** 判断诊断模式下的二阶祖先环路探测步数或整体诊断预算是否已耗尽。 */
         public static boolean isDiagnosticCycleBudgetExceeded(int cycleOps, int diagNodes, long elapsedMs) {
             return cycleOps > MAX_DIAGNOSTIC_CYCLE_OPS || isDiagnosticBudgetExceeded(diagNodes, elapsedMs);
         }
@@ -63,6 +73,7 @@ public final class ProductionPlanner {
     public static final class FluidCellBootstrapPolicy {
         private FluidCellBootstrapPolicy() {}
 
+        /** 根据单阶段最大流体单元占用数与涉液阶段总数，计算常规涉液计划所需的空流体单元基准目标（12..64 个）。 */
         public static int computeTargetEmptyFluidCells(int maxStageCells, int fluidStageCount) {
             int safeMax = Math.max(1, maxStageCells);
             int safeStages = Math.max(1, fluidStageCount);
@@ -86,6 +97,9 @@ public final class ProductionPlanner {
             return baseTarget;
         }
 
+        /**
+         * 计算单个非多方块机器阶段在无流体垃圾桶时需要用空流体单元从机器内部输出储罐抽出的单元数（上限 320）。
+         */
         public static int computeSingleblockStageDrainCells(long stageOutputFluidMb,
                                                             int singleblockTankCapacityMb,
                                                             boolean primaryOutputIsFluid) {
@@ -114,6 +128,7 @@ public final class ProductionPlanner {
          */
         public static final int SINGLEBLOCK_RESIDUAL_TANK_BUFFER_CELLS = 16;
 
+        /** 计算不计入单方块历史残留储罐缓冲时的刚性通用流体单元（UFC）最低储备底线。 */
         public static int computeMandatoryUfcBaseline(int maxNonThousandCells,
                                                       int nonThousandStageCount,
                                                       int unrecycledSubCapByproductCells,
@@ -122,6 +137,10 @@ public final class ProductionPlanner {
                     maxNonThousandCells, nonThousandStageCount, unrecycledSubCapByproductCells, 0, hasFluidTrash);
         }
 
+        /**
+         * 计算必须由真正通用流体单元（UFC）满足的刚性储备底线：
+         * 包含非整千流体工序自身周转需求，以及无流体垃圾桶时会被先行单方块副产物与历史残留储罐占用的 UFC 缓冲量。
+         */
         public static int computeMandatoryUfcBaseline(int maxNonThousandCells,
                                                       int nonThousandStageCount,
                                                       int unrecycledSubCapByproductCells,
@@ -138,6 +157,10 @@ public final class ProductionPlanner {
             return Math.min(320, baseUfc + tieUp);
         }
 
+        /**
+         * 计算当前库存中可有效抵扣目标流体单元数的等价空单元总量：
+         * 刚性 {@code mandatoryUfcBaseline} 部分仅能由 UFC 抵扣，超出底线的整千溢流额度才允许计入普通空单元。
+         */
         public static int computeEffectiveExistingCells(int existingUfcCount,
                                                         int existingStdEmptyCellCount,
                                                         int totalTargetCells,
@@ -185,10 +208,15 @@ public final class ProductionPlanner {
     public static final class DeepTreeBudgetPolicy {
         private DeepTreeBudgetPolicy() {}
 
+        /** 判断当前未合并的原始展开阶段数是否已达到全局安全硬上限 {@link #MAX_RAW_STAGES}。 */
         public static boolean isRawStageLimitExceeded(int currentRawStages) {
             return currentRawStages >= MAX_RAW_STAGES;
         }
 
+        /**
+         * 为当前节点存在后续备选配方时的子分支分配搜索节点预算：
+         * 正向首选分支分配剩余预算的 7/8（既满足深层多组件树展开，又为回退兄弟分支保底预留至少 1/8 预算）。
+         */
         public static int computeSubBranchNodeShare(int remGlobal, int candidateIndex, boolean isForwardPrimary) {
             if (remGlobal <= 48) {
                 return remGlobal;
@@ -307,6 +335,7 @@ public final class ProductionPlanner {
     public static final class ToolMaterialSelectionPolicy {
         private ToolMaterialSelectionPolicy() {}
 
+        /** 判断物品是否属于尚未冶炼成型的原矿、粉碎矿或矿粉（禁止将其误判为现成可机械冷加工的金属基材）。 */
         public static boolean isRawOreOrDustKey(ItemKey key) {
             if (key == null) return false;
             String reg = key.registryId != null ? key.registryId.toLowerCase(java.util.Locale.ROOT) : "";
@@ -322,6 +351,10 @@ public final class ProductionPlanner {
                     || disp.contains("crushed");
         }
 
+        /**
+         * 判断子配方是否属于单一固体成材的纯机械冷加工工序（如卷板、车床、切螺栓/螺丝、挤压、锻造、工作台合成），
+         * 排除一切熔炼、高炉、冶炼炉合金、粉碎、洗矿或化学反应工序。
+         */
         public static boolean isSingleMaterialMechanicalShapingStep(RecipeStep sub) {
             if (sub == null || sub.isRecycle || sub.primaryOutputCount <= 0) return false;
             switch (sub.kind) {
@@ -367,6 +400,10 @@ public final class ProductionPlanner {
             return consumedCount >= 1;
         }
 
+        /**
+         * 比较两条未钉选材质的 GT 元工具候选配方：
+         * 非回收优先 -> 库存现成基材可纯机械直造优先（组内按最高工具品质降序）-> 否则按最短有效合成深度优先。
+         */
         public static int compareToolCandidates(boolean recycleA, boolean stockedReadyA, int qualityA,
                                                 int effDepthA, int stockReadinessA, int yieldPenA,
                                                 boolean recycleB, boolean stockedReadyB, int qualityB,
@@ -485,6 +522,10 @@ public final class ProductionPlanner {
     public static final class ChiselPriorityPolicy {
         private ChiselPriorityPolicy() {}
 
+        /**
+         * 判断候选 Chisel 雕琢步骤能否在不发生 {@code CHISEL -> CHISEL} 二跳串联的前提下成立：
+         * 父节点禁止凿子时直接拒绝；否则要求源方块现成库存充足或拥有可达的非凿子合成来源。
+         */
         public static boolean canChiselCandidateSucceedWithoutChiselChain(boolean parentForbidsChisel,
                                                                           int srcInStock,
                                                                           int requiredSrcCount,
@@ -498,6 +539,11 @@ public final class ProductionPlanner {
             return srcHasNonChiselProducer;
         }
 
+        /**
+         * 计算凿子配方与常规合成配方的相对排序等级：
+         * 源方块库存充足的直接雕琢排第 0 位，常规非凿子合成（或目标本身无非凿子路线时的绕道雕琢）排第 1 位，
+         * 目标已有常规合成路线时的零库存绕道雕琢排第 2 位。
+         */
         public static int computeChiselOrderingRank(boolean isChiselRecipe,
                                                     int srcInStock,
                                                     int requiredSrcCount,
@@ -527,6 +573,7 @@ public final class ProductionPlanner {
      * </ul>
      */
     public static final class ForwardWavePolicy {
+        /** 即使存在机器副产/转化配方，在自然世界中仍属于波次 0 底层采集起点的原生资源规范键集合。 */
         private static final Set<String> INTRINSIC_RAW_WORLD_KEYS = new HashSet<>(java.util.Arrays.asList(
                 "minecraft:cobblestone@0", "minecraft:stone@0", "minecraft:gravel@0",
                 "minecraft:sand@0", "minecraft:sand@1", "minecraft:dirt@0",
@@ -541,6 +588,7 @@ public final class ProductionPlanner {
 
         private ForwardWavePolicy() {}
 
+        /** 判断规范键是否属于固定锚定在固有波次 0 的世界原生采集物（原石、沙砾、原木、矿石、水、岩浆、树脂等）。 */
         public static boolean isIntrinsicRawBaseCanonicalKey(String canonicalKey) {
             if (canonicalKey == null || canonicalKey.isEmpty()) return false;
             String lower = canonicalKey.toLowerCase(java.util.Locale.ROOT);
@@ -551,6 +599,10 @@ public final class ProductionPlanner {
                     || lower.contains(":ore_") || lower.contains("_ore@");
         }
 
+        /**
+         * 根据产物固有波次与缺库存待合成输入的最大固有波次计算逆向惩罚等级：
+         * 正向加工（输入波次 &lt; 产物波次）返回 0，同波次平级转化返回 1，高阶成品逆向回磨/拆解返回 {@code >= 2}。
+         */
         public static int computeBackwardWaveRank(int targetIntrinsicWave,
                                                   int maxUnsatisfiedInputIntrinsicWave) {
             if (targetIntrinsicWave <= 0 || maxUnsatisfiedInputIntrinsicWave < 0) {
@@ -627,6 +679,8 @@ public final class ProductionPlanner {
         RecipeTreeNode solvedTree = state.produce(target, needed, 0, new HashSet<>());
         RecipeTreeNode precomputedDiagTree = null;
         if (solvedTree == null) {
+            // 诊断引导二次救援求解：若主搜索因局部配额或启发式顺序未能一次命中，先构建诊断树；
+            // 一旦诊断树确认全链路原料与机器实际上完备无缺口（!missing），则以诊断树选中的配方为引导钉选重新精确求解
             precomputedDiagTree = state.buildDiagnosticTree(target, needed, 0, new HashSet<>());
             if (precomputedDiagTree != null && !precomputedDiagTree.missing) {
                 Map<String, String> guidedPins = new LinkedHashMap<>();
@@ -648,6 +702,8 @@ public final class ProductionPlanner {
             // 且当前手头的空流体单元数量不足，则优先自动合成一批通用流体单元！
             int prependedCellStages = 0;
             if (autoFluidCellKey != null && planRequiresFluidCells(state.stages)) {
+                // FIX-028 / FIX-029 / FIX-030：综合非整千流体工序的刚性 UFC 底线与无流体垃圾桶时单方块大宗排液需求计算目标空单元数，
+                // 并严格限制普通空单元（IC2:itemCellEmpty）只能抵扣超出刚性 UFC 底线的整千排液部分
                 boolean hasFluidTrash = hasStationOfType(availableStations, StationType.FLUID_TRASH);
                 int maxStageCells = maxFluidOutputCells(state.stages);
                 int fluidStageCount = countFluidBearingStages(state.stages);
@@ -684,6 +740,7 @@ public final class ProductionPlanner {
                     for (int wantCells : attempts) {
                         if (wantCells <= 0) break;
                         PlannerState.Snapshot snap = new PlannerState.Snapshot(state);
+                        // FIX-028：前置插入到 t=0 的 UFC 合成工序仅允许动用尚未被主计划消耗的真实初始库存，暂时剥离主计划后续在途盈余并屏蔽主目标防自环
                         Map<ItemKey, Integer> inFlightSurplus = FluidCellBootstrapPolicy.isolateRemainingInitialStock(
                                 state.stock, initialCopy, state.baseUsed);
                         int beforeStages = state.stages.size();
@@ -693,6 +750,7 @@ public final class ProductionPlanner {
                         }
                         RecipeTreeNode cellNode = state.produce(autoFluidCellKey, wantCells, 0, bootstrapVisiting);
                         if (cellNode != null && state.stages.size() > beforeStages) {
+                            // UFC 前置引导阶段求解成功后，原样归还先前剥离的主计划在途盈余
                             for (Map.Entry<ItemKey, Integer> se : inFlightSurplus.entrySet()) {
                                 state.stock.merge(se.getKey(), se.getValue(), Integer::sum);
                             }
@@ -707,6 +765,7 @@ public final class ProductionPlanner {
                 }
             }
 
+            // 传入按物理冶炼炉坐标隔离的初始熔融金属台账，确保多冶炼炉并行工序的 dependsOn 依赖精确归属（FIX-018）
             List<ProductionPlan.PlannedStage> rawPlanned = buildPlannedStagesWithDependencies(
                     state.stages, initialCopy, prependedCellStages,
                     state.initialSmelteryFluidStocks, state.strictPerSmelteryFluidStock);
@@ -721,6 +780,7 @@ public final class ProductionPlanner {
             return ProductionPlan.ok(target, count, stages, state.baseUsed, initialCopy, solvedTree, remappedUfcIdx[0]);
         }
 
+        // 复用上方已预计算的诊断树（避免重复遍历），并在无叶节点缺口时过滤掉不属于当前诊断树的回溯分支残留缺料项
         RecipeTreeNode diagTree = precomputedDiagTree != null
                 ? precomputedDiagTree
                 : state.buildDiagnosticTree(target, needed, 0, new HashSet<>());
@@ -737,6 +797,7 @@ public final class ProductionPlanner {
         if (!leafMissing.isEmpty()) {
             missing = leafMissing;
         } else {
+            // 仅保留确实出现在当前诊断树中的缺料记录，防止无关回溯死分支的残留失败项污染顶部提示
             missing = filterMissingAgainstDiagnosticTree(diagTree, state, target, needed);
         }
         StringBuilder sb = new StringBuilder(RtsI18n.trf("gtnhrts.plan.cannot_produce_final",
@@ -780,6 +841,7 @@ public final class ProductionPlanner {
         return totalByproductFluidMb > 16000L;
     }
 
+    /** 统计计划中涉及流体输入、流体主产物或流体副产物的原始阶段数（最少返回 1）。 */
     private static int countFluidBearingStages(List<RawStage> stages) {
         int count = 0;
         for (RawStage s : stages) {
@@ -797,6 +859,10 @@ public final class ProductionPlanner {
         return Math.max(1, count);
     }
 
+    /**
+     * FIFO 生产者-消费者台账中的单笔批次记录：除生产者阶段索引与剩余可用量外，
+     * 额外记录匠魂熔融流体所属的物理冶炼炉控制器坐标 {@code smelteryOwner}（非冶炼炉物品为 {@code null}，FIX-018）。
+     */
     private static final class LotEntry {
         final int producerStageIdx;
         int remaining;
@@ -825,6 +891,7 @@ public final class ProductionPlanner {
             if (e.getValue() <= 0) continue;
             ItemKey k = e.getKey();
             if (k.isSmelteryFluid() && strictPerSmelteryFluidStock && initialSmelteryFluidStocks != null) {
+                // 严格单炉隔离模式下，按各座物理冶炼炉控制器的真实初始炉缸存量分别登记带 smelteryOwner 归属的初始批次
                 List<LotEntry> list = new ArrayList<>();
                 for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> se : initialSmelteryFluidStocks.entrySet()) {
                     int amt = se.getValue() != null ? se.getValue().getOrDefault(k, 0) : 0;
@@ -916,6 +983,7 @@ public final class ProductionPlanner {
                     for (LotEntry lot : lotEntry.getValue()) {
                         if (need <= 0) break;
                         if (lot.remaining <= 0) continue;
+                        // 严禁跨不同物理冶炼炉扣减归属于其他炉缸的熔融金属批次
                         if (consumerSmeltery != null && lot.smelteryOwner != null
                                 && !consumerSmeltery.equals(lot.smelteryOwner)) {
                             continue;
@@ -934,7 +1002,7 @@ public final class ProductionPlanner {
             //    在合成通用流体单元的同时，机器可以立即并行开机并将产出的流体暂存在内部输出储罐中；
             //    只需在最终用单元收集流体时等待通用流体单元就绪即可！
 
-            // 4. 将本阶段的主产物与额外副产物注册为可供下游阶段消费的库存批次
+            // 4. 将本阶段的主产物与额外副产物注册为可供下游阶段消费的库存批次（匠魂熔融金属同步绑定所属冶炼炉坐标）
             BlockPos3 outSmeltery = r.recipe.primaryOutput.isSmelteryFluid() ? resolveRawStageSmelteryPos(r) : null;
             lots.computeIfAbsent(r.recipe.primaryOutput, k -> new ArrayList<>())
                     .add(new LotEntry(i, Math.max(1, r.expectedOutputCount), outSmeltery));
@@ -956,6 +1024,7 @@ public final class ProductionPlanner {
         return stages;
     }
 
+    /** 解析原始阶段所归属的物理匠魂冶炼炉控制器坐标（熔化/炉内合金取站点自身坐标，浇铸台/浇铸盆取关联冶炼炉坐标）。 */
     private static BlockPos3 resolveRawStageSmelteryPos(RawStage r) {
         if (r == null || r.station == null || r.recipe == null) return null;
         RecipeStep.Kind k = r.recipe.kind;
@@ -1017,6 +1086,7 @@ public final class ProductionPlanner {
             nodes[i] = new MutableMergedStage(initialStages.get(i), keep);
         }
 
+        // 单轮扫描内连续吸收所有互不依赖的同配方同站点阶段，避免每次仅合并一对就从头重启外层循环造成深层树 O(N^3) 卡顿
         boolean changed = true;
         while (changed) {
             changed = false;
@@ -1058,6 +1128,7 @@ public final class ProductionPlanner {
                         }
                     }
                     changed = true;
+                    // 不提前跳出外层循环，继续在本轮扫描中合并后续无依赖冲突的同类阶段以消除 O(N^3) 重启开销
                 }
             }
         }
@@ -1474,6 +1545,9 @@ public final class ProductionPlanner {
         return null;
     }
 
+    /**
+     * 统计计划中单个阶段产出流体（含超出单方块 16,000 mB 储罐容量的流体副产物）所需的峰值流体单元数（下限为 1，FIX-028）。
+     */
     private static int maxFluidOutputCells(List<RawStage> stages) {
         int max = 1;
         for (RawStage s : stages) {
@@ -1496,6 +1570,7 @@ public final class ProductionPlanner {
         return max;
     }
 
+    /** 检查可用工作站列表中是否存在指定类型的站点（例如流体垃圾桶 {@link StationType#FLUID_TRASH}）。 */
     private static boolean hasStationOfType(List<WorldStation> stations, StationType type) {
         if (stations == null || type == null) return false;
         for (WorldStation ws : stations) {
@@ -1504,6 +1579,9 @@ public final class ProductionPlanner {
         return false;
     }
 
+    /**
+     * 累计所有非多方块单机阶段在基地无流体垃圾桶时为排空超容流体/副产物流体所需的空流体单元总数（上限 320，FIX-029）。
+     */
     private static int computeTotalSingleblockNonTrashDrainCells(List<RawStage> stages) {
         int totalCells = 0;
         for (RawStage s : stages) {
@@ -1574,6 +1652,10 @@ public final class ProductionPlanner {
         return new int[]{maxNonThousandCells, nonThousandStages, Math.min(192, subCapByproductCells)};
     }
 
+    /**
+     * 判断计划中全部流体输入与流体产出是否均为 1000 mB 的整数倍且存在超 16,000 mB 的溢流排液，
+     * 以决定普通 IC2 空单元（{@code IC2:itemCellEmpty}）能否安全参与排液单元库存抵扣（FIX-030）。
+     */
     private static boolean areOverflowOutputFluidsThousandMultiple(List<RawStage> stages) {
         boolean sawOverflow = false;
         for (RawStage s : stages) {
@@ -1598,6 +1680,9 @@ public final class ProductionPlanner {
         return sawOverflow;
     }
 
+    /**
+     * 统计库存中的空流体单元数量；当 {@code includeStandardEmptyCells == true} 时同步计入普通空单元 {@code IC2:itemCellEmpty}。
+     */
     private static int countEmptyCellsInStock(Map<ItemKey, Integer> stock, ItemKey cellKey, boolean includeStandardEmptyCells) {
         ItemKey stdCell = includeStandardEmptyCells ? ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell") : null;
         int sum = 0;
@@ -1649,6 +1734,7 @@ public final class ProductionPlanner {
     }
 
     private static final class PlannerState {
+        /** 规划启动时刻（t=0）的只读初始库存快照，用于前置 UFC 隔离在途盈余与固化器绕路判定。 */
         final Map<ItemKey, Integer> initialStock;
         final Map<ItemKey, Integer> stock;
         final Map<ItemKey, Integer> baseUsed;
@@ -1660,18 +1746,23 @@ public final class ProductionPlanner {
         final List<RawStage> stages;
         final Set<ItemKey> reservedTools = new HashSet<>();
         final Set<String> uncraftableMemo = new HashSet<>();
+        /** 按物理冶炼炉控制器坐标隔离的初始与实时炉缸熔融流体库存（FIX-018）。 */
         final Map<BlockPos3, Map<ItemKey, Integer>> initialSmelteryFluidStocks = new LinkedHashMap<>();
         final Map<BlockPos3, Map<ItemKey, Integer>> smelteryFluidStocks = new LinkedHashMap<>();
         final boolean strictPerSmelteryFluidStock;
+        /** 当前递归子树强绑定锁定的目标冶炼炉控制器坐标及其允许产出的目标合金流体名。 */
         BlockPos3 activeSmelteryLock = null;
         String activeAllowedSmelteryAlloy = null;
+        /** 当外部 ReachabilityMap 未附带全局固有波次时按需惰性构建的局部固有正向波次缓存（FIX-023）。 */
         boolean localIntrinsicInitialized = false;
         Map<String, Integer> localIntrinsicExact = Collections.emptyMap();
         Map<String, Integer> localIntrinsicWild = Collections.emptyMap();
         final long deadlineMs;
         int searchNodes;
+        /** 当前子分支被分配的局部节点上限，以及是否发生过预算截断的标记（防止截断误写入 uncraftableMemo）。 */
         int activeBranchNodeLimit = MAX_SEARCH_NODES;
         boolean sawBudgetAbort = false;
+        /** 缺料诊断树的节点计数、环路探测计数、起始纳秒时间戳与已验证无缺口可达子树记忆集（FIX-027）。 */
         int diagNodes = 0;
         int diagCycleOps = 0;
         long diagStartNs = 0L;
@@ -1683,6 +1774,7 @@ public final class ProductionPlanner {
         PlannerState(Map<ItemKey, Integer> initialStock, List<WorldStation> stations,
                      IRecipeSource recipeSource, Map<String, String> pinnedRecipes,
                      ReachabilityMap reachability, BlockPos3 origin) {
+            // 固化 t=0 只读初始库存快照，防止后续生产盈余混淆初始可用库存核算
             this.initialStock = initialStock == null
                     ? Collections.emptyMap()
                     : Collections.unmodifiableMap(new LinkedHashMap<>(initialStock));
@@ -1696,6 +1788,9 @@ public final class ProductionPlanner {
             this.stages = new ArrayList<>();
             this.deadlineMs = System.currentTimeMillis() + MAX_SEARCH_TIME_MS;
 
+            // FIX-018：构建按物理匠魂冶炼炉控制器隔离的炉缸流体台账：
+            // 1) 若任一冶炼炉站点已携带精确炉缸流体快照，则启用严格单炉隔离并用各在线炉缸实有流体之和校准全局熔融流体库存；
+            // 2) 若仅有唯一一座冶炼炉且无独立快照，则将全局熔融流体全部归入该炉缸；否则回退为非严格共享模式
             List<WorldStation> smelteries = new ArrayList<>();
             boolean anyExplicitTankSnapshot = false;
             for (WorldStation st : this.stations) {
@@ -1744,11 +1839,13 @@ public final class ProductionPlanner {
                     || DeepTreeBudgetPolicy.isRawStageLimitExceeded(stages.size())
                     || ((searchNodes & 15) == 0 && System.currentTimeMillis() > deadlineMs);
             if (exceeded) {
+                // 标记本轮曾因预算或阶段上限中止，禁止外层将当前未穷尽的物品误缓存进 uncraftableMemo
                 sawBudgetAbort = true;
             }
             return exceeded;
         }
 
+        /** 深拷贝各座物理冶炼炉的炉缸流体库存映射，供搜索回溯快照安全保存与还原。 */
         private static Map<BlockPos3, Map<ItemKey, Integer>> deepCopySmelteryFluidStocks(
                 Map<BlockPos3, Map<ItemKey, Integer>> src) {
             Map<BlockPos3, Map<ItemKey, Integer>> copy = new LinkedHashMap<>(src.size());
@@ -1794,6 +1891,10 @@ public final class ProductionPlanner {
             }
         }
 
+        /**
+         * 查询在当前激活的物理冶炼炉绑定锁（{@code activeSmelteryLock}）约束下，物品 {@code concrete} 的真实可用库存量：
+         * 非冶炼炉流体或未锁定冶炼炉时返回全局库存；锁定特定冶炼炉时严禁借用其他物理炉缸内的熔融金属（FIX-018）。
+         */
         int getAvailableStockForCurrentLock(ItemKey concrete) {
             if (concrete == null) return 0;
             int globalHave = stock.getOrDefault(concrete, 0);
@@ -1814,6 +1915,7 @@ public final class ProductionPlanner {
             return Math.max(0, globalHave - ownedElsewhere);
         }
 
+        /** 将新产出的物品或冶炼炉熔融金属记入全局库存，并同步累加至对应产出冶炼炉控制器的专属炉缸台账。 */
         void creditProducedStock(ItemKey key, int amount, WorldStation producerStation) {
             if (key == null || amount <= 0) return;
             stock.merge(key, amount, Integer::sum);
@@ -1823,6 +1925,7 @@ public final class ProductionPlanner {
             }
         }
 
+        /** 从全局库存中扣减指定数量的物品或熔融金属，并在锁定冶炼炉时精准扣减对应物理炉缸的流体存量。 */
         void consumeStockForCurrentLock(ItemKey key, int amount) {
             if (key == null || amount <= 0) return;
             int globalHave = stock.getOrDefault(key, 0);
@@ -1871,6 +1974,7 @@ public final class ProductionPlanner {
                                boolean forbidChiselRecipes) {
             if (neededCount <= 0) return RecipeTreeNode.fromStock(target, 0, false);
             if (depth == 0) {
+                // 根节点入口：若外部未提供全局固有波次表（如无头单测），惰性构建局部固有正向合成波次表
                 ensureLocalIntrinsicWaves(target);
             }
             if (budgetExceeded()) {
@@ -1912,9 +2016,11 @@ public final class ProductionPlanner {
             List<RecipeStep> unreachableCandidates = null;
 
             for (RecipeStep step : targetCandidates) {
+                // FIX-016：父节点本身已是 Chisel 雕琢时，严禁子层继续走 Chisel（阻断 CHISEL -> CHISEL 二跳团爆炸）
                 if (forbidChiselRecipes && step.kind == RecipeStep.Kind.CHISEL) {
                     continue;
                 }
+                // FIX-033a：非用户显式精确钉选时，严禁选用会粉碎或回炉熔毁受保护模具、模头或工具的破坏性配方
                 if ((pinned == null || !PinnedRecipeSpec.matchesExactRecipe(step, pinned))
                         && consumesOnlyProtectedMoldShapeOrToolInDestructiveStep(step)) {
                     continue;
@@ -1942,10 +2048,12 @@ public final class ProductionPlanner {
                 if (hasImmediateCycleInput(step, estBatches, visiting)) {
                     continue;
                 }
+                // FIX-019：二阶祖先环路预过滤（阻断因箱内少量成品使下游配方在 Horn-SAT 变可达后诱发的「书 -> 书架 -> 书」两跳死循环）
                 if ((pinned == null || !PinnedRecipeSpec.matchesExactRecipe(step, pinned))
                         && !canSatisfyStepWithoutAncestorCycle(step, estBatches, target, visiting, stock, false)) {
                     continue;
                 }
+                // FIX-016：Chisel 雕琢候选必须拥有足量现成源方块库存，或源方块本身存在可达的非 Chisel 合成来源
                 if (step.kind == RecipeStep.Kind.CHISEL
                         && (pinned == null || !PinnedRecipeSpec.matchesExactRecipe(step, pinned))) {
                     int reqSrc = requiredChiselSourceCount(step, estBatches);
@@ -1960,6 +2068,7 @@ public final class ProductionPlanner {
             }
 
             if (options.isEmpty()) {
+                // 仅在无祖先访问栈、无凿子禁令且未锁定特定冶炼炉的纯粹上下文中才允许写入全局不可合成记忆集
                 if (visiting.isEmpty() && !forbidChiselRecipes && activeSmelteryLock == null) {
                     uncraftableMemo.add(memoKey);
                 }
@@ -2023,6 +2132,7 @@ public final class ProductionPlanner {
                     return Integer.compare(a.recipe.inputs.size(), b.recipe.inputs.size());
                 });
             } else {
+                // FIX-023 + FIX-016 + FIX-032：常规产物按「用户钉选 -> 非回收 -> 固有正向波次（逆向回磨沉底） -> 凿子源库存优先级 -> 确定性产出 -> 杆类挤压优先 -> 深度/库存/收率/冶炼炉反应与固化器铸锭绕路惩罚」排序
                 final int targetIntrinsicWave = getIntrinsicWave(target);
                 for (CandidateOption o : options) {
                     int estB = (neededCount + o.recipe.primaryOutputCount - 1) / o.recipe.primaryOutputCount;
@@ -2065,6 +2175,7 @@ public final class ProductionPlanner {
                     CandidateOption opt = diverse.get(i);
                     Snapshot snap = new Snapshot(this);
                     int prevBranchLimit = this.activeBranchNodeLimit;
+                    // FIX-026：当后面仍有备选路线时，按 DeepTreeBudgetPolicy 为当前子分支划分受控预算，防止首条深层死分支耗光全局配额导致无法回退到次选路线
                     boolean cappedSubBranch = (i + 1 < diverse.size());
                     if (cappedSubBranch) {
                         int remGlobal = Math.max(0, prevBranchLimit - this.searchNodes);
@@ -2100,6 +2211,7 @@ public final class ProductionPlanner {
                 visiting.remove(target);
             }
 
+            // 仅当未受祖先栈、凿子禁令、特定冶炼炉锁、局部子分支配额或全局预算截断影响时，才可安全缓存全局不可合成结论
             if (depth > 0 && visiting.isEmpty() && !forbidChiselRecipes
                     && activeSmelteryLock == null && !hitBranchQuota && !sawBudgetAbort
                     && searchNodes <= MAX_SEARCH_NODES) {
@@ -2299,6 +2411,7 @@ public final class ProductionPlanner {
 
                 if (maxChunkBatches < minBatches) {
                     int numChunks = (minBatches + maxChunkBatches - 1) / maxChunkBatches;
+                    // FIX-026：放宽大宗流体/背包分块数与原始阶段上限至 MAX_RAW_STAGES，交由后续 consolidateStages 归并
                     int maxAllowedChunks = isReusableContainerWave ? MAX_REUSABLE_CONTAINER_CHUNKS : 64;
                     int maxStageCap = MAX_RAW_STAGES;
                     if (numChunks > maxAllowedChunks || stages.size() + numChunks > maxStageCap) {
@@ -2492,6 +2605,7 @@ public final class ProductionPlanner {
                                 consumedForStage, reservedForStage);
                     }
                 } else {
+                    // 若当前步骤为 Chisel 雕琢，向子配料传递 forbidChiselChild=true 禁止连续二跳凿子雕琢（FIX-016）
                     childNode = satisfyConsumedIngredient(spec, totalRequired, depth + 1, visiting,
                             consumedForStage, reservedForStage, recipe.kind == RecipeStep.Kind.CHISEL);
                 }
@@ -2502,6 +2616,7 @@ public final class ProductionPlanner {
                 childNodes.add(childNode);
             }
             } finally {
+                // 退出当前候选步骤时无条件还原外层冶炼炉绑定锁与允许合金上下文
                 this.activeSmelteryLock = prevSmelteryLock;
                 this.activeAllowedSmelteryAlloy = prevAllowedAlloy;
             }
@@ -2581,6 +2696,7 @@ public final class ProductionPlanner {
             return declaredReturn;
         }
 
+        /** 检查当前已生成的计划内阶段列表中是否已存在产出匹配 {@code spec} 流体的上游产液阶段（FIX-033b）。 */
         private boolean hasInPlanFluidProducer(IngredientSpec spec) {
             if (spec == null || stages.isEmpty()) return false;
             for (RawStage st : stages) {
@@ -2595,6 +2711,10 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /**
+         * [FIX-033b]：当新建的 {@code <= 1000 mB} 单单元产液阶段存在配方最小粒度超产（如熔化 1 锭产 144 mB，或产 576 mB 而固化仅需 144 mB）时，
+         * 按流体固化机整只 UFC 一次性倾倒会被连续固化的最大整数倍吞吐量预先从虚拟库存锁定超产余液，防止后续工序误将其当作独立可用流体双花。
+         */
         private void reserveSingleCellOverproductionForSolidifier(int stageStart,
                                                                   IngredientSpec spec,
                                                                   int totalRequired,
@@ -2677,6 +2797,7 @@ public final class ProductionPlanner {
                         consumeStockForCurrentLock(producedKey, totalRequired);
                         consumedForStage.merge(producedKey, totalRequired, Integer::sum);
                         reservedForStage.merge(producedKey, totalRequired, Integer::sum);
+                        // FIX-033b：同步预留单只专属 UFC 中会被高速流体固化机一并吞掉的整数倍超产余液
                         if (batchFluid > 0 && dedicated.expectedOutputCount > totalRequired) {
                             int maxSwallowed = Math.min(dedicated.expectedOutputCount, (1000 / batchFluid) * batchFluid);
                             int extraToReserve = Math.min(getAvailableStockForCurrentLock(producedKey),
@@ -2721,6 +2842,7 @@ public final class ProductionPlanner {
         }
 
         private boolean isReservedTool(ItemKey concrete) {
+            // FIX-033a：一切可复用模具、压模机模头、匠魂金属铸模与 AE2 压印模板均强制保底留存 1 件，禁止被消耗性工序吞掉
             if (isProtectedReusableMoldShapeOrTool(concrete)) {
                 return true;
             }
@@ -2730,6 +2852,10 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /**
+         * 对常规非聚合物金属锭通过流体固化器铸锭（当 t=0 初始库存并无现成熔融金属时）施加 +320 绕路惩罚，
+         * 确保常规金属优先走熔炉/高炉/合金炉直炼，同时完整保留橡胶/聚乙烯/硅橡胶棒的正统流体固化路线。
+         */
         private int fluidSolidifierIngotDetourPenalty(CandidateOption opt, int neededCount) {
             if (opt == null || opt.recipe == null || !"gt.recipe.fluidsolidifier".equals(opt.recipe.machineId)) {
                 return 0;
@@ -2768,6 +2894,9 @@ public final class ProductionPlanner {
             return satisfyConsumedIngredient(spec, totalRequired, depth, visiting, consumedForStage, reservedForStage, false);
         }
 
+        /**
+         * 满足消耗性配料需求（支持通过 {@code forbidChiselChild} 禁止子层使用 Chisel 雕琢，并遵循当前物理冶炼炉库存锁）。
+         */
         private RecipeTreeNode satisfyConsumedIngredient(IngredientSpec spec, int totalRequired, int depth,
                                                          Set<ItemKey> visiting,
                                                          Map<ItemKey, Integer> consumedForStage,
@@ -2788,6 +2917,7 @@ public final class ProductionPlanner {
                     }
                 }
                 for (ItemKey concrete : matchingKeys) {
+                    // 按当前激活的物理冶炼炉锁查询与扣减库存，严防跨炉借用其他炉缸的熔融金属（FIX-018）
                     int have = getAvailableStockForCurrentLock(concrete);
                     int reserve = isReservedTool(concrete) ? 1 : 0;
                     int avail = have - reserve;
@@ -2808,6 +2938,7 @@ public final class ProductionPlanner {
                 return RecipeTreeNode.fromStock(lastUsedKey != null ? lastUsedKey : firstOrPlaceholder(spec), totalRequired, false);
             }
 
+            // 综合钉选、同阶段兄弟配料子材质亲和度与一步前瞻库存就绪度对可合成矿辞替代项排序，并向下传递凿子禁令
             List<ItemKey> orderedAlts = orderCraftableAlternatives(
                     spec.alternatives, remaining, consumedForStage, visiting);
             int triedAlts = 0;
@@ -2846,6 +2977,7 @@ public final class ProductionPlanner {
                     if (splitRemaining <= 0 || splitTried++ >= MAX_CRAFT_ALTS_PER_INGREDIENT || searchNodes > MAX_SEARCH_NODES) {
                         break;
                     }
+                    // 分批拼凑多替代项时同样遵循当前物理冶炼炉库存锁与禁止二跳凿子约束
                     int priorHave = getAvailableStockForCurrentLock(alt);
                     Snapshot minSnap = new Snapshot(this);
                     RecipeTreeNode probeNode = produce(alt, 1, depth, visiting, forbidChiselChild);
@@ -2873,6 +3005,7 @@ public final class ProductionPlanner {
                         int probeAmt = Math.min(splitRemaining, Math.max(bestStep + 1, bestStep * 2));
                         for (int p = 0; p < 5 && probeAmt <= splitRemaining; p++) {
                             minSnap.restore(this);
+                            // 指数倍增试探当前替代项在冶炼炉锁与凿子禁令约束下的最大可产出数量
                             RecipeTreeNode cand = produce(alt, probeAmt, depth, visiting, forbidChiselChild);
                             int candHave = cand != null ? getAvailableStockForCurrentLock(cand.item) : 0;
                             if (cand != null && candHave >= probeAmt) {
@@ -2887,6 +3020,7 @@ public final class ProductionPlanner {
                             }
                         }
                         bestSnap.restore(this);
+                        // 按最优倍增快照还原后，在当前冶炼炉锁下核算并扣减实际可取用的产出量
                         want = Math.min(splitRemaining, getAvailableStockForCurrentLock(producedKey));
                     }
                     int curHave = getAvailableStockForCurrentLock(producedKey);
@@ -2933,6 +3067,7 @@ public final class ProductionPlanner {
                                            boolean asCatalyst, Map<ItemKey, Integer> diagStock,
                                            boolean forbidChiselRecipes) {
             if (depth == 0) {
+                // 诊断树根节点初始化：确保局部固有波次就绪，并重置本次诊断的节点/环路预算计数器与可达无缺口记忆集（FIX-027）
                 ensureLocalIntrinsicWaves(target);
                 this.diagNodes = 0;
                 this.diagCycleOps = 0;
@@ -2946,6 +3081,7 @@ public final class ProductionPlanner {
             }
             long diagElapsedMs = (System.nanoTime() - this.diagStartNs) / 1_000_000L;
             if (depth > 0 && DiagnosticBudgetPolicy.isDiagnosticBudgetExceeded(this.diagNodes, diagElapsedMs)) {
+                // 主线程诊断预算耗尽保护：对已知可达的非催化剂节点直接折叠为可满足叶节点，防止卡顿且避免误报正常分支缺料
                 if (!asCatalyst && reachability != null && reachability.isReachable(target)) {
                     return RecipeTreeNode.fromStock(target, neededCount, false);
                 }
@@ -2954,6 +3090,7 @@ public final class ProductionPlanner {
                                 ? RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst")
                                 : RtsI18n.trf("gtnhrts.plan.missing_amt", "Missing %d", Math.max(0, neededCount - have)));
             }
+            // 对先前已在本次诊断中验证过零库存亦可完整无缺口合成的可达中间组件做记忆化剪枝，避免多分支共享子件重复展开
             if (depth >= 2 && !asCatalyst && have == 0
                     && reachability != null && reachability.isReachable(target)
                     && diagCleanReachableMemo.contains(target.canonicalKey())) {
@@ -2975,6 +3112,7 @@ public final class ProductionPlanner {
 
             int toProduce = depth == 0 ? neededCount : Math.max(1, neededCount - have);
             String pinned = lookupPinned(target);
+            // 诊断树先过滤二跳凿子配方与不匹配产物，再严格执行用户钉选过滤，最后做 O(1) 直接自环粗筛（二阶环路延迟到排序后按 Top-K 校验）
             List<RecipeStep> targetCandidates = new ArrayList<>(candidates.size());
             for (RecipeStep s : candidates) {
                 if (forbidChiselRecipes && s.kind == RecipeStep.Kind.CHISEL) continue;
@@ -2994,6 +3132,7 @@ public final class ProductionPlanner {
                         scoreDiagnosticStockReadiness(s, estBatches, diagStock),
                         rd >= 0 ? rd : 999);
                 if (hasImmediateCycleInput(s, estBatches, visiting)) {
+                    // 仅将一阶直接自环放入兜底列表，避免在此处过早对全量候选跑深层二阶环路探测（FIX-027）
                     preImmediateCycle.add(opt);
                 } else {
                     preNonCycle.add(opt);
@@ -3078,6 +3217,7 @@ public final class ProductionPlanner {
 
             CandidateOption best = all.get(0);
             if (!preNonCycle.isEmpty()) {
+                // 仅对排序最靠前的至多 MAX_DIAGNOSTIC_CYCLE_CHECKS_PER_NODE 条候选执行惰性二阶祖先环路验证（FIX-027）
                 int checkLimit = Math.min(all.size(), DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_CYCLE_CHECKS_PER_NODE);
                 CandidateOption verified = null;
                 for (int ci = 0; ci < checkLimit; ci++) {
@@ -3097,8 +3237,10 @@ public final class ProductionPlanner {
             int batches = (toProduce + recipe.primaryOutputCount - 1) / recipe.primaryOutputCount;
 
             List<RecipeTreeNode> children = new ArrayList<>();
+            // 记录同一父配方内前序槽位已选用的具体子类型物品键，供兄弟矿辞槽位保持同木种/同材质亲和一致
             Set<ItemKey> siblingUsedKeys = new HashSet<>();
             boolean anyChildMissing = false;
+            // 诊断树下钻浇铸或炉内合金时同步绑定关联物理冶炼炉锁，防止跨炉误算初始熔融流体存量（FIX-018）
             BlockPos3 prevDiagSmelteryLock = this.activeSmelteryLock;
             if (best.station != null) {
                 if ((recipe.kind == RecipeStep.Kind.TIC_CASTING_TABLE
@@ -3139,6 +3281,7 @@ public final class ProductionPlanner {
                     } else {
                         int req = spec.count * batches;
                         ConsumedStockMatch matched = consumeAnySpecFromDiagnosticStock(spec, req, visiting, diagStock);
+                        // 记录当前槽位已消费或下钻选定的具体子材质，供后续兄弟矿辞槽位保持同材质亲和并阻断二跳凿子
                         if (matched.lastKey != null) {
                             siblingUsedKeys.add(matched.lastKey);
                         }
@@ -3176,6 +3319,7 @@ public final class ProductionPlanner {
             if (!asCatalyst && !stationMissing && !anyChildMissing && producedTotal > toProduce) {
                 diagStock.merge(recipe.primaryOutput, producedTotal - toProduce, Integer::sum);
             }
+            // 若零库存子分支经全局可达性确认完整可合成且无任何缺失节点，将其记入诊断无缺缓存以剪除重复展开（FIX-027）
             if (depth > 0 && !asCatalyst && !stationMissing && !anyChildMissing && have == 0
                     && reachability != null && reachability.isReachable(target)) {
                 diagCleanReachableMemo.add(target.canonicalKey());
@@ -3203,6 +3347,7 @@ public final class ProductionPlanner {
             }
         }
 
+        /** 在严格单炉隔离模式下，将诊断库存中的匠魂熔融金属可用量上限截断至当前锁定冶炼炉的初始炉缸实存量（FIX-018）。 */
         private int capDiagnosticStockBySmelteryLock(ItemKey key, int rawDiagAvail) {
             if (rawDiagAvail <= 0 || key == null || !key.isSmelteryFluid()
                     || activeSmelteryLock == null || !strictPerSmelteryFluidStock) {
@@ -3227,6 +3372,7 @@ public final class ProductionPlanner {
                 totalAvail += avail;
                 if (deduct && rem > 0) {
                     int take = Math.min(avail, rem);
+                    // 从原始未截断的全局诊断库存值中扣减，避免把其他未锁定冶炼炉中的存量一并抹零
                     int curRaw = e.getValue() != null ? e.getValue() : 0;
                     e.setValue(Math.max(0, curRaw - take));
                     rem -= take;
@@ -3240,6 +3386,7 @@ public final class ProductionPlanner {
                                                                      Map<ItemKey, Integer> diagStock) {
             int rem = needed;
             ItemKey lastKey = null;
+            // 按诊断库存充足度排序替代项，并在单炉锁约束下优先从单一足量材质扣减
             List<ItemKey> ordered = orderDiagnosticStockAlternatives(spec.alternatives, needed, visiting, diagStock);
             for (ItemKey alt : ordered) {
                 if (rem <= 0) break;
@@ -3260,6 +3407,9 @@ public final class ProductionPlanner {
             return new ConsumedStockMatch(needed - rem, lastKey);
         }
 
+        /**
+         * 为配料替代项按实时库存充足度排序：用户显式钉选优先 -> 单一子类型库存足以覆盖全额需求优先 -> 有部分库存次之。
+         */
         private List<ItemKey> orderStockAlternatives(List<ItemKey> alternatives, int totalRequired, Set<ItemKey> visiting) {
             if (alternatives == null || alternatives.size() <= 1) return alternatives;
             List<ItemKey> ordered = new ArrayList<>(alternatives);
@@ -3274,6 +3424,7 @@ public final class ProductionPlanner {
             return ordered;
         }
 
+        /** 为诊断树配料替代项按诊断库存充足度排序，优先消费已有完整存货的具体子材质（避免多木种零散混扣）。 */
         private List<ItemKey> orderDiagnosticStockAlternatives(List<ItemKey> alternatives, int totalRequired,
                                                                Set<ItemKey> visiting, Map<ItemKey, Integer> diagStock) {
             if (alternatives == null || alternatives.size() <= 1) return alternatives;
@@ -3289,6 +3440,7 @@ public final class ProductionPlanner {
             return ordered;
         }
 
+        /** 统计指定库存表中匹配 {@code alt}、不在当前访问栈 {@code visiting} 中且扣除受保护工具保留额后的可用数量。 */
         private int countAvailableInMap(Map<ItemKey, Integer> map, ItemKey alt, Set<ItemKey> visiting) {
             if (map == null || alt == null) return 0;
             int sum = 0;
@@ -3330,6 +3482,10 @@ public final class ProductionPlanner {
             return orderedAlts;
         }
 
+        /**
+         * 评估某个可合成矿辞替代子类型（如特定树种的木栅栏）的综合制造优先级得分：
+         * 综合考量同阶段已用子材质亲和度、特定子材质原料现成库存/一步可造就绪度以及最短可达深度惩罚。
+         */
         private int scoreAlternativeCraftPriority(ItemKey alt,
                                                   int needed,
                                                   Map<ItemKey, Integer> siblingConsumed,
@@ -3389,6 +3545,7 @@ public final class ProductionPlanner {
             return bestRecScore;
         }
 
+        /** 统计 Chisel 雕琢配方所需的消耗源方块在指定库存映射中的非祖先可用数量（FIX-016）。 */
         private int countChiselSourceInStock(RecipeStep step, Set<ItemKey> visiting, Map<ItemKey, Integer> stockMap) {
             if (step == null || stockMap == null || stockMap.isEmpty()) return 0;
             for (IngredientSpec sp : step.inputs) {
@@ -3402,6 +3559,7 @@ public final class ProductionPlanner {
             return 0;
         }
 
+        /** 计算执行 {@code estBatches} 批 Chisel 雕琢所需的源方块总件数。 */
         private static int requiredChiselSourceCount(RecipeStep step, int estBatches) {
             if (step == null) return 1;
             int safeB = Math.max(1, estBatches);
@@ -3412,6 +3570,9 @@ public final class ProductionPlanner {
             return safeB;
         }
 
+        /**
+         * 检查 Chisel 雕琢配方的每项消耗源方块是否至少拥有一条当前机器可用且可达的非 Chisel 生产路线（FIX-016）。
+         */
         private boolean hasReachableNonChiselProducer(RecipeStep chiselStep, Set<ItemKey> visiting) {
             if (chiselStep == null) return false;
             for (IngredientSpec sp : chiselStep.inputs) {
@@ -3436,6 +3597,7 @@ public final class ProductionPlanner {
             return true;
         }
 
+        /** 诊断树专用：检查 Chisel 源方块是否存在非回收、非 Chisel 且非平凡拆包/压粒的正向生产配方。 */
         private boolean hasAnyNonChiselProducerForDiagnostic(RecipeStep chiselStep, ItemKey currentTarget) {
             if (chiselStep == null) return false;
             for (IngredientSpec sp : chiselStep.inputs) {
@@ -3459,6 +3621,10 @@ public final class ProductionPlanner {
             return true;
         }
 
+        /**
+         * 识别诊断树中既无现成输入库存、上游又无任何有效正向合成来源的死胡同凿子雕琢或块/粒拆包重压配方，
+         * 将其沉底以避免误导缺料诊断输出。
+         */
         private boolean isDeadEndDiagnosticConversion(CandidateOption opt, Map<ItemKey, Integer> diagStock, ItemKey currentTarget) {
             if (opt == null || opt.recipe == null) return false;
             boolean isChisel = opt.recipe.kind == RecipeStep.Kind.CHISEL;
@@ -3492,6 +3658,7 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /** 检查配方是否有任一消耗性输入在给定库存映射中拥有正数存货。 */
         private static boolean hasAnyConsumedInputInMap(RecipeStep step, Map<ItemKey, Integer> stockMap) {
             if (step == null || stockMap == null || stockMap.isEmpty()) return false;
             for (IngredientSpec sp : step.inputs) {
@@ -3503,6 +3670,7 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /** 检查配料规格的任一替代项是否匹配给定数量映射中数值大于 0 的物品键。 */
         private static boolean matchesAnyUsedKey(IngredientSpec sp, Map<ItemKey, Integer> usedMap) {
             if (sp == null || usedMap == null || usedMap.isEmpty()) return false;
             for (ItemKey alt : sp.alternatives) {
@@ -3515,6 +3683,7 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /** 检查配料规格的任一替代项是否匹配给定物品键集合中的任意元素。 */
         private static boolean matchesAnyKeyInSet(IngredientSpec sp, Set<ItemKey> keySet) {
             if (sp == null || keySet == null || keySet.isEmpty()) return false;
             for (ItemKey alt : sp.alternatives) {
@@ -3527,6 +3696,10 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /**
+         * 执行严格配方钉选过滤：当存在精确配方匹配或指定机器匹配时，将候选列表收敛至匹配子集，
+         * 确保求解器与诊断树绝不在已钉选机器/原料缺失时静默漂移至未钉选路线。
+         */
         private static List<RecipeStep> applyStrictPinFilter(List<RecipeStep> candidates, String pinned) {
             if (candidates == null || candidates.isEmpty() || pinned == null || pinned.isEmpty()) {
                 return candidates;
@@ -3549,6 +3722,7 @@ public final class ProductionPlanner {
             return candidates;
         }
 
+        /** 检查配方消耗输入中是否包含去皮原木/去皮木材（在零库存不可达诊断时将其排在常规原木配方之后）。 */
         private static boolean hasStrippedWoodInput(RecipeStep step) {
             if (step == null || step.inputs.isEmpty()) return false;
             for (IngredientSpec sp : step.inputs) {
@@ -3573,6 +3747,10 @@ public final class ProductionPlanner {
             return null;
         }
 
+        /**
+         * 为诊断树多替代项配料槽挑选最具代表性的下钻目标子类型：
+         * 综合考量显式钉选、可达性、可用机器、诊断库存就绪度以及同配方兄弟槽位/初始库存的具体子材质亲和度。
+         */
         private ItemKey selectDiagnosticAlternative(IngredientSpec spec, int needed, Set<ItemKey> visiting,
                                                     Map<ItemKey, Integer> diagStock,
                                                     Set<ItemKey> siblingUsedKeys,
@@ -3592,6 +3770,7 @@ public final class ProductionPlanner {
                     score += 500;
                     boolean hasAvailableStation = false;
                     int maxReadiness = 0;
+                    // 记录该替代子类型在所有可用正向配方中的最高同材质亲和得分
                     int maxAffinity = 0;
                     for (RecipeStep r : recs) {
                         if (r.isRecycle || !matchesTargetOrToolFamily(r.primaryOutput, alt)) continue;
@@ -3605,6 +3784,7 @@ public final class ProductionPlanner {
                         int sr = scoreDiagnosticStockReadiness(r, estB, diagStock);
                         if (sr > maxReadiness) maxReadiness = sr;
 
+                        // 同材质亲和加分：若候选子配方的专有输入与同级槽位已选材质或现有库存同源（如已用樱花木板则选樱花木栅栏），大幅提高优先级
                         int aff = 0;
                         for (IngredientSpec sp : r.inputs) {
                             if (sp.isProgrammedCircuit || sp.nonConsumed || sp.alternatives.isEmpty()) continue;
@@ -3704,6 +3884,10 @@ public final class ProductionPlanner {
             return null;
         }
 
+        /**
+         * 当外部 {@link ReachabilityMap} 未携带全局预计算的固有正向波次表时（例如自定义单元测试配方源），
+         * 从根目标出发有界收集局部可用配方子图，并通过有界松弛迭代构建局部固有正向合成波次表（FIX-023）。
+         */
         private void ensureLocalIntrinsicWaves(ItemKey rootTarget) {
             if (localIntrinsicInitialized || rootTarget == null) return;
             localIntrinsicInitialized = true;
@@ -3813,6 +3997,7 @@ public final class ProductionPlanner {
             this.localIntrinsicWild = wild;
         }
 
+        /** 查询指定物品的固有正向合成波次（优先读取全局 {@link ReachabilityMap}，缺失时回退局部波次缓存；未收录返回 -1）。 */
         private int getIntrinsicWave(ItemKey key) {
             if (key == null) return -1;
             if (reachability != null && reachability.hasIntrinsicDepth()) {
@@ -3829,6 +4014,9 @@ public final class ProductionPlanner {
             return d != null ? d : -1;
         }
 
+        /**
+         * 计算候选配方中所有现成库存尚不足的待合成输入的最大固有波次，并由 {@link ForwardWavePolicy} 给出逆向回磨/拆解惩罚等级（FIX-023）。
+         */
         private int computeCandidateBackwardWaveRank(RecipeStep step,
                                                      int estBatches,
                                                      int targetIntrinsicWave,
@@ -3864,6 +4052,9 @@ public final class ProductionPlanner {
             return ForwardWavePolicy.computeBackwardWaveRank(targetIntrinsicWave, maxUnsatisfiedInWave);
         }
 
+        /**
+         * 模拟验证未钉选的 GT 元工具候选配方能否完全依靠当前现成库存零件或现成金属成材经至多 3 层纯机械冷加工（如锭->杆->螺栓->螺丝）直接制成（FIX-024）。
+         */
         private boolean canMachineToolFromStockedMaterial(RecipeStep toolStep,
                                                           int estBatches,
                                                           Set<ItemKey> visiting) {
@@ -3885,6 +4076,7 @@ public final class ProductionPlanner {
             return true;
         }
 
+        /** 在模拟库存副本上尝试直接扣减配料，或递归展开至多 {@code maxShapingDepth} 层单一材质纯机械冷加工工序（失败时无损回滚）。 */
         private boolean consumeFromSimStockOrMechanicalShaping(IngredientSpec spec,
                                                                int needed,
                                                                int maxShapingDepth,
@@ -3970,6 +4162,7 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /** 检查指定世界坐标处是否存在当前在线注册的匠魂冶炼炉控制器站点。 */
         private boolean hasActiveSmelteryAt(BlockPos3 pos) {
             if (pos == null) return false;
             for (WorldStation s : stations) {
@@ -3980,6 +4173,7 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /** 统计指定物理冶炼炉当前炉缸内已存有的、匹配步骤消耗配料的熔融金属毫桶总数。 */
         private int countStepSmelteryFluidInTank(RecipeStep step, BlockPos3 smelteryPos) {
             if (step == null || smelteryPos == null) return 0;
             Map<ItemKey, Integer> tank = smelteryFluidStocks.get(smelteryPos);
@@ -3996,6 +4190,9 @@ public final class ProductionPlanner {
             return sum;
         }
 
+        /**
+         * 预判在指定冶炼炉控制器上执行熔化、炉内合金或浇铸补液时，新入炉金属液是否会与炉缸现有残留流体发生非预期的意外合金反应（FIX-032）。
+         */
         private boolean wouldSmelteryStepReactWithTank(RecipeStep step, BlockPos3 smelteryPos, int estBatches) {
             if (step == null || smelteryPos == null) return false;
             Map<ItemKey, Integer> tank = smelteryFluidStocks.get(smelteryPos);
@@ -4060,6 +4257,7 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /** 对会与绑定冶炼炉现有炉缸残液触发非预期合金反应的匠魂候选路线施加 +450 排序惩罚（优先走干净炉缸或非冲突机器，FIX-032）。 */
         private int smelteryReactionPenalty(CandidateOption opt, int neededCount) {
             if (opt == null || opt.recipe == null || opt.station == null || !opt.recipe.isTinkersSmelteryRecipe()) {
                 return 0;
@@ -4178,6 +4376,9 @@ public final class ProductionPlanner {
             return true;
         }
 
+        /**
+         * 校验二阶子配方 {@code sub} 的所有缺库存消耗输入均存在至少一种不回退依赖祖先集合 {@code ancestorsWithAlt} 的合法可达来源（FIX-019）。
+         */
         private boolean isSubRecipeInputsFreeOfAncestorTrap(RecipeStep sub,
                                                             Set<ItemKey> ancestorsWithAlt,
                                                             Map<ItemKey, Integer> stockMap,
@@ -4224,6 +4425,9 @@ public final class ProductionPlanner {
             return true;
         }
 
+        /**
+         * 统计给定库存表中匹配配料规格 {@code spec}、不在排除祖先集合 {@code excluded} 中且扣除受保护工具保留额后的总可用数量。
+         */
         private int countAvailableSpecInMap(Map<ItemKey, Integer> stockMap, IngredientSpec spec, Set<ItemKey> excluded) {
             if (stockMap == null || stockMap.isEmpty() || spec == null || spec.alternatives.isEmpty()) return 0;
             // O(1) 快速路径（[FIX-027 / BUG-026]）：当替代项全部为精确具体 meta（不含 WILDCARD_META，也不含裸 meta=0 无 '#' 的匠魂工具通配）
@@ -4279,6 +4483,7 @@ public final class ProductionPlanner {
             int fluidOutCount = countDistinctFluidOutputs(step);
             int itemInCount = countDistinctItemInputs(step);
             int itemOutCount = countDistinctItemOutputs(step);
+            // 区分冶炼炉本体工序（熔化/合金）与外接浇铸工序（浇铸台/浇铸盆），供下方 activeSmelteryLock 精确匹配对应坐标（FIX-018）
             boolean isSmelteryCore = (step.kind == RecipeStep.Kind.TIC_SMELTERY_MELT
                     || step.kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY);
             boolean isSmelteryCast = (step.kind == RecipeStep.Kind.TIC_CASTING_TABLE
@@ -4336,6 +4541,7 @@ public final class ProductionPlanner {
             if (cand.type == StationType.CRAFTING_STATION && best.type == StationType.CRAFTING_STATION) {
                 return StationSelectionPolicy.isBetterCrafting3x3Station(cand, best, origin);
             }
+            // 0a. 多座匠魂冶炼炉并存时，优先选用当前炉缸残液不会与本步熔化/合金流体发生非预期副反应的冶炼炉（FIX-032）
             if (cand.type == StationType.TIC_SMELTERY && best.type == StationType.TIC_SMELTERY) {
                 boolean candReacts = wouldSmelteryStepReactWithTank(step, cand.pos, 1);
                 boolean bestReacts = wouldSmelteryStepReactWithTank(step, best.pos, 1);
@@ -4489,6 +4695,7 @@ public final class ProductionPlanner {
             return (int) Math.round(costPerOut * weight) - byproductBonus - alloyBonus - rodBonus + unpackPenalty;
         }
 
+        /** 判断配方是否属于回收、冶炼炉熔化、流体提取、研磨粉碎、电弧炉或锻造锤等会销毁输入物原有工装形态的破坏性工序（FIX-033a）。 */
         static boolean isDestructiveRemeltOrCrushStep(RecipeStep step) {
             if (step == null) return false;
             if (step.isRecycle || step.kind == RecipeStep.Kind.TIC_SMELTERY_MELT) return true;
@@ -4497,6 +4704,10 @@ public final class ProductionPlanner {
                     || m.contains("extractor") || m.contains("hammer") || m.contains("pulverizer");
         }
 
+        /**
+         * 判断破坏性重熔/粉碎工序是否存在某一消耗性输入槽完全由受保护的可复用模具、模头或工具构成（FIX-033a）：
+         * 若是，则严禁规划器自动选用该毁模配方。
+         */
         static boolean consumesOnlyProtectedMoldShapeOrToolInDestructiveStep(RecipeStep step) {
             if (!isDestructiveRemeltOrCrushStep(step) || step.inputs == null) return false;
             for (IngredientSpec sp : step.inputs) {
@@ -4515,6 +4726,10 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /**
+         * 语言无关地判定物品是否为受保护的非消耗可复用工装（GT 元工具、匠魂金属铸模、GT 成品模具与压模机模头 {@code 32301..32399}、
+         * AE2 压印模板及 GTNH/GT++ 模具/模头；显式排除一次性空模板与粘土模具，FIX-033a）。
+         */
         static boolean isProtectedReusableMoldShapeOrTool(ItemKey key) {
             if (key == null || key.isFluid() || key.isSmelteryFluid()) return false;
             String reg = key.registryId != null ? key.registryId.toLowerCase(java.util.Locale.ROOT) : "";
@@ -4546,6 +4761,7 @@ public final class ProductionPlanner {
                     || dn.startsWith("mold (") || dn.startsWith("shape (");
         }
 
+        /** 判断物品是否属于非聚合物、非高炉热锭的标准常规金属锭（供流体固化器铸锭绕路惩罚判定使用）。 */
         private static boolean isStandardMetalIngotKey(ItemKey key) {
             if (key == null || key.isFluid() || key.isSmelteryFluid()) return false;
             String reg = key.registryId != null ? key.registryId.toLowerCase(java.util.Locale.ROOT) : "";
@@ -4575,6 +4791,7 @@ public final class ProductionPlanner {
             return false;
         }
 
+        /** 识别当前缺乏现成金属粒库存却企图消耗 9 颗同种金属粒在合金炉压制 1 锭的反向拼锭配方（禁止误享直接合金化奖励，FIX-032）。 */
         private static boolean isUnstockedNuggetRepackAlloySmelterStep(RecipeStep recipe, int stockReadiness) {
             if (recipe == null || stockReadiness >= 180 || recipe.consumedInputsPerOutput() < 8.0) {
                 return false;
@@ -4697,6 +4914,7 @@ public final class ProductionPlanner {
                     c++;
                 }
             }
+            // FIX-007 / FIX-027：焦炉满桶与单流体槽机器直灌配方在末尾额外追加的空桶/空单元仅留存于玩家背包用于点击输出流体槽取液，不占用机器物理固体输入槽位
             if (c > 0 && InGameRecipeSource.CokeOvenBucketPolicy.hasAppendedInventoryOnlyEmptyContainer(step.recipeId)) {
                 c--;
             }
@@ -4794,6 +5012,7 @@ public final class ProductionPlanner {
         }
     }
 
+    /** 递归提取无缺口诊断树中各节点选定的配方编码作为引导钉选表，辅助二次救援求解沿完备路径收敛。 */
     private static void collectDiagnosticGuidedPins(RecipeTreeNode node, Map<String, String> outPins) {
         if (node == null || outPins == null) return;
         if (node.item != null && node.recipe != null) {
@@ -4806,6 +5025,7 @@ public final class ProductionPlanner {
         }
     }
 
+    /** 递归收集诊断树中实际出现过的所有物品规范键集合，用于过滤无关回溯分支的残留失败记录。 */
     private static void collectTreeCanonicalKeys(RecipeTreeNode node, Set<String> outKeys) {
         if (node == null || outKeys == null) return;
         if (node.item != null) {
@@ -5010,6 +5230,7 @@ public final class ProductionPlanner {
                 || "ic2:itemharz".equals(reg)) {
             return true;
         }
+        // 同时兼容原版/模组矿石路径命名以及 GT 矿石方块与粗矿前缀
         return path.startsWith("ore_") || path.endsWith("_ore")
                 || path.startsWith("gt.blockores") || path.startsWith("rawore");
     }

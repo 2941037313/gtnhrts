@@ -34,6 +34,7 @@ public final class StorageDepositAction implements IExecutionStep {
     public static final class EvictionPolicy {
         private EvictionPolicy() {}
 
+        /** 玩家背包内参与同类工具去重评选的单件可复用工具槽位描述符（FIX-010）。 */
         public static final class ToolSlotCandidate {
             public final int slotNumber;
             public final String canonicalToolKey;
@@ -54,6 +55,9 @@ public final class StorageDepositAction implements IExecutionStep {
             }
         }
 
+        /**
+         * 判断给定物品是否属于不可堆叠的可复用单件工具（涵盖带耐久工具、GT 元工具、撬棍、木砖模、凿子及匠魂工具，排除流体容器）。
+         */
         public static boolean isReusableSingleToolId(String registryId,
                                                      int maxStackSize,
                                                      boolean isDamageable,
@@ -107,6 +111,10 @@ public final class StorageDepositAction implements IExecutionStep {
                     maxStackSize, isDamageable, isFluidContainer, isHotbarSlot, false);
         }
 
+        /**
+         * 为候选玩家槽位计算卸载优先级评分（分值越低越优先卸入箱子；{@link Integer#MAX_VALUE} 表示受保护不可卸载）：
+         * 可堆叠普通杂物（0） -> 重复或残损不可用工具（50，FIX-010） -> 可堆叠流体单元（100） -> 单件流体桶/其他单件工具（叠加快捷栏保护惩罚）。
+         */
         public static int scoreCandidate(boolean isProtectedOrUtility,
                                          boolean isRejectedSlot,
                                          boolean hasStorageSpace,
@@ -122,6 +130,7 @@ public final class StorageDepositAction implements IExecutionStep {
             if (maxStackSize > 1 && !isDamageable && !isFluidContainer) {
                 return hotbarPenalty;
             }
+            // FIX-010：重复的第 2..N 把同类可复用工具或残损报废工具紧随普通杂物之后优先卸入箱子
             if (isDuplicateOrWornTool) {
                 return 50 + hotbarPenalty;
             }
@@ -160,6 +169,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private int lastClickedSlotStackBefore = -1;
     private int postClickSyncWaitTicks;
     private final java.util.Set<Integer> rejectedPlayerSlots = new java.util.HashSet<>();
+    /** 是否对 {@code keepForNextStage} 保护集中的同类单件工具去重（默认开启，仅保留耐久最高的 1 把；紧急防烫伤卸载时关闭）。 */
     private boolean deduplicateKeptTools = true;
     private String failureReason = "";
 
@@ -183,6 +193,7 @@ public final class StorageDepositAction implements IExecutionStep {
         return this;
     }
 
+    /** 配置在本次卸货期间是否启用保留工具的同类去重清理（FIX-010）。 */
     public StorageDepositAction withDeduplicateKeptTools(boolean enabled) {
         this.deduplicateKeptTools = enabled;
         return this;
@@ -364,6 +375,7 @@ public final class StorageDepositAction implements IExecutionStep {
                             && EvictionPolicy.isReusableSingleToolId(
                                     itemKey.registryId, st.getMaxStackSize(), st.isItemStackDamageable(), isFluidCont);
 
+                    // FIX-010：除常驻实用工具外，对重复的第 2..N 把同类可复用工具以及已无法用于合成的残损工具解除保护并优先卸载
                     boolean duplicateOrWornTool = false;
                     boolean protectedItem;
                     if (utilityItem) {
@@ -409,6 +421,7 @@ public final class StorageDepositAction implements IExecutionStep {
                         bestSlot = ps;
                     }
                 }
+                // 即便空闲槽位已达 targetFreeSlots，只要箱子仍可收纳多余的重复/残损工具，就顺手在同一趟开箱内一并清理干净
                 if (freePlayer >= targetFreeSlots && !hasDepositableDuplicateOrWornTool) {
                     phase = Phase.CLOSING;
                     return Status.RUNNING;

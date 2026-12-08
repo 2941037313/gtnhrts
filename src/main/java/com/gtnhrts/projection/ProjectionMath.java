@@ -171,7 +171,9 @@ public final class ProjectionMath {
      * </ol>
      */
     public static final class EnclosureSafetyPolicy {
+        /** 逃生可行走 BFS 最大展开节点上限：达到该阈值说明已连通开阔外部空间，必非封闭空腔。 */
         private static final int MAX_ESCAPE_BFS_NODES = 512;
+        /** 四个水平正交方向偏移（北、南、西、东）。 */
         private static final int[][] CARDINAL_XZ = {
                 {0, -1}, {0, 1}, {-1, 0}, {1, 0}
         };
@@ -185,16 +187,19 @@ public final class ProjectionMath {
                     | ((long) y & 0xFFFL);
         }
 
+        /** 从 64 位打包值还原带符号扩展的 26 位整数 X 坐标。 */
         public static int unpackX(long packed) {
             int raw = (int) (packed >>> 38);
             return (raw << 6) >> 6;
         }
 
+        /** 从 64 位打包值还原带符号扩展的 26 位整数 Z 坐标。 */
         public static int unpackZ(long packed) {
             int raw = (int) ((packed >>> 12) & 0x3FFFFFFL);
             return (raw << 6) >> 6;
         }
 
+        /** 从 64 位打包值还原带符号扩展的 12 位整数 Y 坐标。 */
         public static int unpackY(long packed) {
             int raw = (int) (packed & 0xFFFL);
             return (raw << 20) >> 20;
@@ -358,6 +363,7 @@ public final class ProjectionMath {
                         || (currentWorld != null && currentWorld.isCurrentlySolid(rx, ry - 1, rz))) {
                     continue;
                 }
+                // 顶盖层自身及下方空腔层在四个水平正交方向必须全部被待建投影或实心块包围，确认为真正的封闭内部顶盖
                 if (countOccupiedHorizontalNeighbors(rx, ry, rz, pendingPacked, currentWorld) < 4) {
                     continue;
                 }
@@ -428,6 +434,7 @@ public final class ProjectionMath {
                 }
 
                 if (bestDirIdx >= 0) {
+                    // 将距玩家最近一侧的下层外墙块（及同列待建上层檐口块）标记为暂缓封口观察窗
                     int wx = rx + CARDINAL_XZ[bestDirIdx][0];
                     int wz = rz + CARDINAL_XZ[bestDirIdx][1];
                     long lowK = packPos(wx, ry - 1, wz);
@@ -450,7 +457,9 @@ public final class ProjectionMath {
         public final boolean inInventory;
         public final double distSq;
         public final boolean inPlaceReady;
+        /** 是否为保留空心多方块内部顶盖放置视线而暂缓封口的外墙窗口投影。 */
         public final boolean deferredForInteriorAccess;
+        /** 同层四向正交被包围度（0..4），驱动同高度由内向外施工。 */
         public final int interiorPriority;
 
         public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory, double distSq) {
@@ -489,9 +498,11 @@ public final class ProjectionMath {
 
     private static boolean isBetter(BuildCandidate a, BuildCandidate b) {
         if (a.hasSupport != b.hasSupport) return a.hasSupport;
+        // 暂缓封口的观察窗立柱严格排在所有非暂缓投影之后，确保空心腔体上方的内部顶盖先从窗口外部放置完毕
         if (a.deferredForInteriorAccess != b.deferredForInteriorAccess) return !a.deferredForInteriorAccess;
         if (a.y != b.y) return a.y < b.y;
         if (a.inInventory != b.inInventory) return a.inInventory;
+        // 同一水平层且背包均就绪时，优先放置四向邻居包围数更高的内部核心块（由内向外施工）
         if (a.interiorPriority != b.interiorPriority) return a.interiorPriority > b.interiorPriority;
         if (a.inPlaceReady != b.inPlaceReady) return a.inPlaceReady;
         return a.distSq < b.distSq;

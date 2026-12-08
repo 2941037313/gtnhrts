@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class GtnhNativeStructuresSeedCrackerTest {
 
+    /** 构造模拟 GTNH 主世界 6 种代表性大型矿脉池（黄铜矿、锡石、磁铁矿、红石、铝土矿、青金石），供无头种子反推验证使用。 */
     private static List<VeinDef> createGtnhSyntheticVeinPool() {
         return Arrays.asList(
                 new VeinDef("ore.mix.chalcopyrite", "Chalcopyrite", 10, 40, 80, 5, 32,
@@ -44,6 +45,7 @@ public class GtnhNativeStructuresSeedCrackerTest {
         );
     }
 
+    /** 验证 GTNH 2.9.x {@code VillageNames} 50 区块网格（偏移 0..19）坐标预测与低 20 位精确模 4 过滤器（绝无模 8 折叠漏判）。 */
     @Test
     public void testGtnhVillageMapGenVn50ChunkGridAndMod4Low20() {
         // GTNH 2.9.x VillageNames 配置: Median=40, Range=10 -> spacing=50, minSep=30, offsetRange=20
@@ -77,6 +79,7 @@ public class GtnhNativeStructuresSeedCrackerTest {
         }
     }
 
+    /** 验证 {@code VillageNames} 村庄中心欢迎告示牌文本识别，并严格剔除 {@code Market} 集市摊位牌与玩家普通告示牌防误报。 */
     @Test
     public void testVillageNamesTownSignRecognitionAndMarketRejection() {
         assertTrue(SeedObservations.isVillageNamesTownSignText(
@@ -101,6 +104,7 @@ public class GtnhNativeStructuresSeedCrackerTest {
                 new String[]{"", "", "", ""}));
     }
 
+    /** 验证 {@code LootGames} 菱形晶格地下解谜地牢与 {@code AE2} 707 格网格陨石天石箱坐标公式与字节码级 RNG 完全一致。 */
     @Test
     public void testLootGamesDungeonAndAe2MeteoriteMatchExactBytecodeFormulas() {
         long worldSeed = 618273645918273645L;
@@ -153,6 +157,7 @@ public class GtnhNativeStructuresSeedCrackerTest {
         assertFalse(GtnhSeedCrackerMath.matchesStructureFull((s48 ^ 0x10L) & GtnhSeedCrackerMath.MASK_48, aeObs));
     }
 
+    /** 验证在零原版结构、纯 GTNH 原生结构（村庄 + 雪屋 + 柳条人 + AE2 陨石）与 GTNH 矿脉组合下，5 秒内完成全量 2^48 空间唯一低 48 位种子求解。 */
     @Test
     public void testFull48BitSpaceCrackUsingPureGtnhStructuresZeroVanilla() {
         // 真实全量 48 位空间（upperStart=0, upperEnd=1<<28，不截取任何小测试窗口！）端到端破解验证：
@@ -216,6 +221,7 @@ public class GtnhNativeStructuresSeedCrackerTest {
         assertTrue(elapsedMs < 5000L, "CRT linear stepper should crack full 48-bit space in well under 5s, took " + elapsedMs + "ms");
     }
 
+    /** 验证仅凭 1 座 GTNH 村庄低位锚点配合周边 4 条 GTNH 矿脉（总信息熵 >= 34 bits）即可直接解锁反推，且无低位锚点时安全拦截。 */
     @Test
     public void testSingleGtnhVillageWithNearbyGtnhVeinsIsReadyWithoutSecondStructure() {
         StructureObs oneGtnhVillage = new StructureObs(StructureType.GTNH_VILLAGE, 7, 12);
@@ -241,6 +247,7 @@ public class GtnhNativeStructuresSeedCrackerTest {
         assertFalse(GtnhSeedCrackerMath.isReadyToCrack(noAnchor, fourVeins));
     }
 
+    /** 验证矿脉多数派共识校验器兼容海洋/峡谷空气重掷（{@code attempt > 0}）以及邻格巨型矿脉跨格渗入（25% 离群噪点）而不误杀真种子。 */
     @Test
     public void testConsensusVeinMatchingToleratesOutlierBleedAndAttemptRetries() {
         List<VeinDef> pool = createGtnhSyntheticVeinPool();
@@ -284,6 +291,7 @@ public class GtnhNativeStructuresSeedCrackerTest {
         assertEquals(s48True, cracked.get(0).longValue(), "True S48 must be ranked #1 by vein consensus");
     }
 
+    /** 验证仅 3 个 GTNH 结构（2 座村庄 + 1 座 LootGames 地牢，{@code lcm=296} 高步长 CRT 加速）下的全量 2^48 极速反推性能。 */
     @Test
     public void testThreeStructuresCrackSpeedWithLootGamesAndAe2Anchors() {
         List<VeinDef> pool = createGtnhSyntheticVeinPool();

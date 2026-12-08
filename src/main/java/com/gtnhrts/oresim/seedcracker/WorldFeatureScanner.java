@@ -51,6 +51,7 @@ public final class WorldFeatureScanner {
     private static final int MAX_CHUNKS_PER_TICK = 2;
     private static final int MAX_BIOME_SAMPLES = 32;
 
+    /** 懒加载缓存的客户端模组结构网格参数（VillageNames / Witchery / LootGames / AE2），避免重复反射。 */
     private static volatile int[] cachedVnVillageGrid;
     private static volatile int[] cachedWitcheryGrid;
     private static volatile int[] cachedLootGamesGrid;
@@ -105,6 +106,7 @@ public final class WorldFeatureScanner {
     public synchronized void addManualStructure(StructureObs obs) {
         if (obs != null && obs.isValidRegionOffset()) {
             structures.add(obs);
+            // 手动录入的村庄观测视为高置信度锚点，防止被邻近自动扫描到的低置信度水井覆盖
             if (obs.type == StructureType.GTNH_VILLAGE || obs.type == StructureType.VILLAGE) {
                 highConfidenceVillages.add(GtnhOreSimMath.packChunkPos(obs.chunkX, obs.chunkZ));
             }
@@ -113,6 +115,7 @@ public final class WorldFeatureScanner {
 
     public synchronized boolean removeStructure(StructureObs obs) {
         if (obs == null) return false;
+        // 删除结构观测时同步移除对应的高置信度村庄区块标记
         highConfidenceVillages.remove(GtnhOreSimMath.packChunkPos(obs.chunkX, obs.chunkZ));
         return structures.remove(obs);
     }
@@ -146,6 +149,7 @@ public final class WorldFeatureScanner {
     }
 
     public synchronized double getEstimatedBits() {
+        // 按每条已采集结构观测的实际类型熵值（如 AE2 精确陨石 18.3b、村庄 8.6b）与 GTNH 矿脉样本精确汇总总信息熵
         return GtnhSeedCrackerMath.estimateConstraintBits(new ArrayList<>(structures), new ArrayList<>(gtnhVeins));
     }
 
@@ -244,6 +248,12 @@ public final class WorldFeatureScanner {
         }
     }
 
+    /**
+     * 扫描单个已加载区块的 {@code chunkTileEntityMap}（复杂度 {@code O(tiles)}，无需遍历 65,536 个方块）：
+     * 一次性提取刷怪笼地牢、{@code VillageNames} 城镇中心木牌/旗帜、{@code LootGames} 地下解谜主控方块与 {@code AE2} 陨石天石箱。
+     *
+     * @return 若通过城镇中心木牌或旗帜确认当前区块为村庄起始区块则返回 {@code true}
+     */
     private boolean inspectChunkTileEntities(World world, int dimId, Chunk chunk, int cx, int cz) {
         boolean detectedVillage = false;
         try {
@@ -343,10 +353,12 @@ public final class WorldFeatureScanner {
         return detectedVillage;
     }
 
+    /** 委托 {@link SeedObservations#isVillageNamesTownSignText(String[])} 判定木牌文本是否为 GTNH 城镇中心欢迎牌。 */
     public static boolean isVillageNamesTownSignText(String[] signText) {
         return SeedObservations.isVillageNamesTownSignText(signText);
     }
 
+    /** 在城镇木牌周围指定半径内搜索是否存在旗帜方块（部分模组旗帜可能不带常规 Banner 类名 TileEntity）。 */
     private boolean hasBannerBlockNear(World world, int x, int y, int z, int radius) {
         for (int dx = -radius; dx <= radius; dx++) {
             for (int dz = -radius; dz <= radius; dz++) {
@@ -366,6 +378,7 @@ public final class WorldFeatureScanner {
         return false;
     }
 
+    /** 校验旗帜周围是否存在 {@code VillageNames} 城镇中心标志性的染色粘土/混凝土/彩釉陶瓦与石砖道路地基。 */
     private boolean hasTownCenterDecorNear(World world, int bx, int by, int bz) {
         int coloredBlocks = 0;
         int masonryOrPath = 0;
@@ -442,6 +455,7 @@ public final class WorldFeatureScanner {
         return true;
     }
 
+    /** 校验 {@code PuzzleMasterBlock} 周围确实存在至少 4 块天然 {@code lootgames:*} 地牢结构砖块，排除玩家手放方块。 */
     private boolean verifyNaturalLootGamesDungeon(World world, int x, int y, int z) {
         if (y < 5 || y > 120) return false;
         int dungeonBlocks = 0;
@@ -460,6 +474,7 @@ public final class WorldFeatureScanner {
         return dungeonBlocks >= 4;
     }
 
+    /** 校验 {@code TileSkyChest} 为 {@code meta=0} 原始天石箱且周围 7x7x7 内包裹有 >=8 块天然原始陨石天石，彻底排除玩家搬回基地的天石箱。 */
     private boolean verifyNaturalAe2MeteoriteChest(World world, int x, int y, int z) {
         Block chestBlock = world.getBlock(x, y, z);
         if (chestBlock == null) return false;
@@ -511,6 +526,7 @@ public final class WorldFeatureScanner {
         int baseX = oreseedX * 16;
         int baseZ = oreseedZ * 16;
         Map<Integer, Integer> matCounts = new HashMap<>();
+        // 按每种大型矿石材料独立跟踪其观测最低/最高 Y 值，防止邻格渗入的无关矿石污染目标矿脉的真实高度带
         Map<Integer, Integer> matMinY = new HashMap<>();
         Map<Integer, Integer> matMaxY = new HashMap<>();
 
@@ -527,6 +543,7 @@ public final class WorldFeatureScanner {
                         if (info != null && info.material != null && !info.isSmall) {
                             int id = info.material.getId();
                             matCounts.put(id, matCounts.getOrDefault(id, 0) + 1);
+                            // 仅在该种矿石材料自身的观测集合内更新最小/最大 Y 坐标，隔绝异种渗入矿石干扰
                             Integer curMin = matMinY.get(id);
                             if (curMin == null || y < curMin) matMinY.put(id, y);
                             Integer curMax = matMaxY.get(id);
@@ -573,6 +590,7 @@ public final class WorldFeatureScanner {
                 }
             }
 
+            // 多矿种复合矿脉要求至少命中 2 种定义矿石且总样本 >= 24 块；单矿种纯矿脉要求总样本 >= 40 块，过滤边缘渗入噪声
             int minRequiredBlocks = uniqueDefMats >= 2 ? 24 : 40;
             if (matched < minRequiredBlocks) continue;
             if (uniqueDefMats >= 2 && distinctPresent < 2) continue;
@@ -728,6 +746,7 @@ public final class WorldFeatureScanner {
         }
     }
 
+    /** 检测 {@code Witchery} 20x20 区块高频网格内的 8 格高站立柳条人（{@code ComponentWickerMan}）干草巨像。 */
     private void detectWitcheryWickerMan(World world, int cx, int cz, int bx, int bz) {
         int[] wg = resolveWitcheryGrid();
         StructureObs probe = new StructureObs(StructureType.WITCHERY_WICKER_MAN, cx, cz, wg[0], wg[1]);
@@ -772,6 +791,7 @@ public final class WorldFeatureScanner {
         }
     }
 
+    /** 检测 {@code VillageNames} 冰雪群系雪屋（雪块穹顶 + 地毯 + 工作台 + 熔炉 + 红石火把/冰窗组合签名）。 */
     private void detectGtnhIgloo(World world, int cx, int cz, int bx, int bz) {
         StructureObs probe = new StructureObs(StructureType.GTNH_IGLOO, cx, cz);
         if (!probe.isValidRegionOffset()) return;
@@ -804,6 +824,7 @@ public final class WorldFeatureScanner {
         }
     }
 
+    /** 检测 {@code VillageNames} 海洋群系海底神殿中心区块（Y=46..59 海晶石/海晶灯包裹的 2x2x2 共 8 块金块核心）。 */
     private void detectGtnhOceanMonument(World world, int cx, int cz, int bx, int bz) {
         StructureObs probe = new StructureObs(StructureType.GTNH_OCEAN_MONUMENT, cx, cz);
         if (!probe.isValidRegionOffset()) return;
@@ -833,6 +854,7 @@ public final class WorldFeatureScanner {
         }
     }
 
+    /** 当城镇木牌与旗帜缺失时，通过检测村庄起始组件 {@code ComponentVillageStartPiece} 标志性的 2x2x3 封闭水井竖井与井顶盖兜底识别村庄。 */
     private void detectFallbackVillageWell(World world, int cx, int cz, int bx, int bz) {
         int[] vg = resolveGtnhVillageGrid();
         StructureObs probe = (vg[0] == 1)
@@ -858,6 +880,7 @@ public final class WorldFeatureScanner {
         }
     }
 
+    /** 判断指定水平起点 {@code (x, z)} 在高度 {@code y} 处是否为完整的 2x2 水面。 */
     private static boolean isWater2x2(World world, int x, int y, int z) {
         return isWaterBlock(world.getBlock(x, y, z))
                 && isWaterBlock(world.getBlock(x + 1, y, z))
@@ -869,6 +892,7 @@ public final class WorldFeatureScanner {
         return b == Blocks.water || b == Blocks.flowing_water;
     }
 
+    /** 校验 2x2 水柱四周由至少 7 块人工井壁方块围合且上方 3..5 格存在非树叶井亭顶盖（彻底区分天然池塘）。 */
     private static boolean hasWellWallRingAndRoof(World world, int x, int waterY, int z) {
         int wallCount = 0;
         int[][] ring = {
@@ -898,6 +922,7 @@ public final class WorldFeatureScanner {
         return roofCount >= 3;
     }
 
+    /** 安全读取方块的注册表小写名称（异常时回退空串，避免未知模组方块中断区块扫描）。 */
     private static String safeBlockName(Block b) {
         try {
             Object name = Block.blockRegistry.getNameForObject(b);

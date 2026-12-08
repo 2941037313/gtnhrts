@@ -12,13 +12,19 @@ import java.util.Map;
 public final class ReachabilityMap {
     private final Map<String, Integer> exactDepth;
     private final Map<String, Integer> wildcardDepth;
+    /** 精确规范键（{@code registryId@meta}）对应的固有正向合成波次（与箱内现有库存无关，0 = 世界原生基础资源）。 */
     private final Map<String, Integer> intrinsicExactDepth;
+    /** 物品注册名（忽略损伤值）对应的最小固有正向合成波次，供 {@link ItemKey#WILDCARD_META} 通配模式查询。 */
     private final Map<String, Integer> intrinsicWildcardDepth;
 
+    /** 构建不含预计算固有正向波次表的基础可达性图（兼容旧调用与简易测试桩）。 */
     public ReachabilityMap(Map<String, Integer> exactDepth, Map<String, Integer> wildcardDepth) {
         this(exactDepth, wildcardDepth, null, null);
     }
 
+    /**
+     * 构建同时携带当前库存可达深度与无库存固有正向合成波次（FIX-023）的可达性图。
+     */
     public ReachabilityMap(Map<String, Integer> exactDepth,
                            Map<String, Integer> wildcardDepth,
                            Map<String, Integer> intrinsicExactDepth,
@@ -35,6 +41,7 @@ public final class ReachabilityMap {
         return exactDepth.size();
     }
 
+    /** 判断当前可达性图是否包含预计算的固有正向合成波次表（FIX-023）。 */
     public boolean hasIntrinsicDepth() {
         return !intrinsicExactDepth.isEmpty();
     }
@@ -46,6 +53,7 @@ public final class ReachabilityMap {
     public int getIntrinsicDepth(ItemKey key) {
         if (key == null || intrinsicExactDepth.isEmpty()) return -1;
         if (key.meta == ItemKey.WILDCARD_META) {
+            // 通配损伤值优先查注册名最小固有波次，缺失时再回退查显式通配规范键
             Integer w = intrinsicWildcardDepth.get(key.registryId);
             if (w != null) return w;
             Integer ew = intrinsicExactDepth.get(key.registryId + "@" + ItemKey.WILDCARD_META);
@@ -55,6 +63,10 @@ public final class ReachabilityMap {
         return d != null ? d : -1;
     }
 
+    /**
+     * 返回配料规格所有替代项中的最小固有正向合成波次；
+     * 编程电路不消耗实物，恒视为波次 0；若未启用固有波次表或所有替代项均未收录则返回 -1。
+     */
     public int getIntrinsicIngredientDepth(IngredientSpec spec) {
         if (spec == null || spec.isProgrammedCircuit) return 0;
         if (intrinsicExactDepth.isEmpty()) return -1;

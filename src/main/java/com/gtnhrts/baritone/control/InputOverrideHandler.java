@@ -76,10 +76,12 @@ public final class InputOverrideHandler {
         if (mc == null || mc.thePlayer == null || mc.getNetHandler() == null || rotation == null) return;
         EntityPlayerSP player = mc.thePlayer;
         if (player.ridingEntity == null && player.boundingBox != null) {
+            // 未骑乘时发送 C06PacketPlayerPosLook，确保服务端眼部坐标与目标视线完全一致
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C06PacketPlayerPosLook(
                     player.posX, player.boundingBox.minY, player.posY, player.posZ,
                     rotation.yaw, rotation.pitch, player.onGround));
         } else {
+            // 骑乘载具或无碰撞箱时仅发 C05PacketPlayerLook 同步朝向，避免违反服务端骑乘移动包校验
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     rotation.yaw, rotation.pitch, player.onGround));
         }
@@ -93,6 +95,7 @@ public final class InputOverrideHandler {
         try {
             player.rotationYaw = rotation.yaw;
             player.rotationPitch = rotation.pitch;
+            // 在发送 C08 右键使用包前先行落包同步精确位置与朝向，消除双端射线命中偏差
             syncPlayerPosAndLookPacket(mc, rotation);
             mc.playerController.sendUseItem(player, mc.theWorld, stack);
         } finally {
@@ -167,6 +170,7 @@ public final class InputOverrideHandler {
      */
     public static BlockPos3 getPlayerFeet(EntityPlayerSP player) {
         if (player == null) {
+            // 空指针保护：无头测试或跨维度切世界瞬间安全返回原点，防止 NPE
             return new BlockPos3(0, 0, 0);
         }
         double feetY = player.boundingBox != null ? player.boundingBox.minY : (player.posY - player.yOffset);
@@ -248,6 +252,7 @@ public final class InputOverrideHandler {
                                                                boolean stopOnLiquid,
                                                                boolean excludeCurrentFeet) {
         if (requiredSide == null || requiredSide == ForgeDirection.UNKNOWN) {
+            // 未限定目标朝向面且无需在液面停止射线时，直接复用通用最优视线站位搜索
             if (!stopOnLiquid) {
                 return findBestLineOfSightStandPos(mc, target, excludeCurrentFeet);
             }
@@ -256,6 +261,7 @@ public final class InputOverrideHandler {
         net.minecraft.world.World world = mc.theWorld;
         if (!world.blockExists(target.x, target.y, target.z)) return null;
         double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
+        // 预留 0.35 格走位停靠容差，防止角色停在方块非中心点时刚好超出服务端触及半径
         double reach = Math.max(3.3D, rawReach - 0.35D);
         BlockPos3 playerFeet = getPlayerFeet(mc.thePlayer);
 
@@ -270,15 +276,18 @@ public final class InputOverrideHandler {
                     int sz = target.z + dz;
                     if (sy < 1 || sy > 253) continue;
                     if (excludeCurrentFeet && sx == playerFeet.x && sy == playerFeet.y && sz == playerFeet.z) continue;
+                    // 排除目标方块自身所在柱体（脚部或头部与目标重合的非法站位）
                     if (sx == target.x && sz == target.z && (sy == target.y || sy + 1 == target.y)) continue;
                     if (!isStandableTile(world, sx, sy, sz)) continue;
 
                     double standFeetY = resolveStandSurfaceY(world, sx, sy, sz);
                     Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
+                    // 验证从该候选站位眼部出发能否无遮挡且不误碰途经液体地直接命中 requiredSide
                     if (findReachableBlockSideHitFrom(world, eye, target, reach, requiredSide, stopOnLiquid) == null) {
                         continue;
                     }
 
+                    // 统计四向可通行出口数，惩罚死胡同或 1x1 坑底站位
                     int exits = 0;
                     int[][] card = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
                     for (int[] c : card) {
@@ -290,6 +299,7 @@ public final class InputOverrideHandler {
                         }
                     }
                     BlockPos3 candPos = new BlockPos3(sx, sy, sz);
+                    // 将目标朝向面的水平法向量作为正面偏好传入评分器，优先选择正对目标面的站位
                     int prefX = (requiredSide != null && requiredSide != ForgeDirection.UNKNOWN) ? requiredSide.offsetX : 0;
                     int prefZ = (requiredSide != null && requiredSide != ForgeDirection.UNKNOWN) ? requiredSide.offsetZ : 0;
                     boolean hasHorizFace = prefX != 0 || prefZ != 0;
@@ -532,6 +542,11 @@ public final class InputOverrideHandler {
                 mc.theWorld, getEyePosition(mc.thePlayer), target, reach, requiredSide, stopOnLiquid);
     }
 
+    /**
+     * 从给定眼部坐标 {@code eye} 出发，在目标方块 {@code target} 的指定朝向面 {@code requiredSide} 上
+     * 按 13 点 UV 采样网格（中心 + 十字轴 + 四角，法向向内缩进 0.02 避免浮点跨面越界）执行真实射线检测，
+     * 仅接受严格落在该目标方块且 {@code sideHit == requiredSide.ordinal()} 的命中结果。
+     */
     public static AimHit findReachableBlockSideHitFrom(net.minecraft.world.World world,
                                                        Vec3 eye,
                                                        BlockPos3 target,
@@ -680,6 +695,8 @@ public final class InputOverrideHandler {
                 {0.5, 0.85, 0.75}
         } : new double[][]{
                 {cx, cy, cz},
+                // 在北/南/西/东四个水平侧面除中轴点外补充四角采样点（0.15/0.85），
+                // 确保正面中央被管道、线缆或紧邻方块局部遮挡时仍能从可见边角命中目标方块
                 {0.5, 0.35, 0.02},
                 {0.5, 0.65, 0.02},
                 {0.15, 0.85, 0.02},
@@ -768,6 +785,8 @@ public final class InputOverrideHandler {
         boolean hasMoveKey = isForced(Input.MOVE_FORWARD) || isForced(Input.MOVE_BACK)
                 || isForced(Input.MOVE_LEFT) || isForced(Input.MOVE_RIGHT)
                 || isForced(Input.JUMP) || isForced(Input.SNEAK);
+        // 统一委托 shouldStayActive 判定：当 MineBlockAction 在后台/锁视角直控挖掘模式下置位 breakingBlock 时，
+        // 即使未强制按住 CLICK_LEFT 也必须维持激活态，防止原版 func_147115_a(false) 每 tick 清零挖掘进度
         boolean active = BaritoneHookBridge.shouldStayActive(
                 keepControl,
                 hasMoveKey,

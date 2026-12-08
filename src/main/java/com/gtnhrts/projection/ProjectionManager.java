@@ -845,6 +845,7 @@ public final class ProjectionManager {
 
     /** 当前维度所有待建（非 DONE / 非 FAILED）虚影投影的不可变空间快照（[FIX-006]）。 */
     public static final class PendingClusterSnapshot {
+        /** 无任何待建虚影投影时的单例空快照（反向包围盒 min > max 确保范围判定恒为 false）。 */
         public static final PendingClusterSnapshot EMPTY = new PendingClusterSnapshot(
                 Collections.emptySet(), 1, 1, 1, -1, -1, -1);
 
@@ -868,11 +869,13 @@ public final class ProjectionManager {
             return packedPositions.isEmpty();
         }
 
+        /** O(1) 查询指定世界坐标是否存在尚未落成的待建虚影投影。 */
         public boolean contains(int x, int y, int z) {
             return !packedPositions.isEmpty()
                     && packedPositions.contains(ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z));
         }
 
+        /** 判断水平坐标 {@code (x, z)} 是否落入当前待建投影簇的水平轴对齐包围盒内。 */
         public boolean isInsideHorizontalBounds(int x, int z) {
             return !packedPositions.isEmpty()
                     && x >= minX && x <= maxX
@@ -904,10 +907,12 @@ public final class ProjectionManager {
         return new PendingClusterSnapshot(Collections.unmodifiableSet(set), minX, minY, minZ, maxX, maxY, maxZ);
     }
 
+    /** 采集指定 {@code world} 所属维度内所有待建虚影投影的空间快照。 */
     public PendingClusterSnapshot snapshotPendingCluster(World world) {
         return snapshotPendingCluster(dimensionOf(world));
     }
 
+    /** 判断当前真实世界坐标是否已存在不可替换、非液体的实心阻挡方块（可作为未来支撑地面或墙壁）。 */
     private static boolean isWorldBlockCurrentlySolid(World world, int x, int y, int z) {
         if (world == null || y < 0 || y > 255) return false;
         Block b = world.getBlock(x, y, z);
@@ -917,6 +922,11 @@ public final class ProjectionManager {
         return mat.blocksMovement();
     }
 
+    /**
+     * 判断当前世界方块在空腔防自封逃生 BFS 中是否构成不可徒步穿越障碍：
+     * 岩浆与火焰视为致命阻断；梯子、藤蔓、栅栏门、非铁制木门、ExtraUtilities 虚空玻璃（Ethereal Glass）
+     * 以及厚度 <= 2 层的薄地毯/薄雪层允许玩家徒步穿过。
+     */
     private static boolean isWorldBlockBlockingEscape(World world, int x, int y, int z) {
         if (world == null || y < 0 || y > 255) return false;
         Block b = world.getBlock(x, y, z);
@@ -1008,10 +1018,12 @@ public final class ProjectionManager {
                 (x, y, z) -> isWorldBlockCurrentlySolid(wRef, x, y, z);
         int fx = playerFeet != null ? playerFeet.x : minX - 2;
         int fz = playerFeet != null ? playerFeet.z : minZ - 2;
+        // 识别悬于空心腔体上方的内部顶盖块，并为其暂缓朝向玩家最近一侧的正交外墙立柱作为地面视线观察窗
         java.util.Set<Long> deferredWindowSet =
                 ProjectionMath.EnclosureSafetyPolicy.computeDeferredAccessWindowPositions(
                         pendingPacked, curSolid, fx, fz);
 
+        // 校验玩家当前站位在所有待建投影全部落成后是否仍保有徒步逃离出口；若处于空腔陷阱内则禁止触发原地连续放置
         boolean feetSafe = true;
         if (playerFeet != null && world != null) {
             PendingClusterSnapshot cluster = new PendingClusterSnapshot(
@@ -1033,6 +1045,7 @@ public final class ProjectionManager {
                     && (p.pos.y == playerFeet.y || p.pos.y == playerFeet.y + 1));
             boolean inPlaceReady = feetSafe && supported && inInv && nonOverlapping && distSq <= 16.0;
             long pk = ProjectionMath.EnclosureSafetyPolicy.packPos(p.pos.x, p.pos.y, p.pos.z);
+            // 标记该投影是否属于需要留到内部顶盖完工后再封口的外墙观察窗，以及同层四周包围度（由内向外优先级）
             boolean deferred = deferredWindowSet.contains(pk);
             int interiorPriority = ProjectionMath.EnclosureSafetyPolicy.countOccupiedHorizontalNeighbors(
                     p.pos.x, p.pos.y, p.pos.z, pendingPacked, curSolid);
@@ -1091,7 +1104,9 @@ public final class ProjectionManager {
         public final boolean inInventory;
         public final double distSq;
         public final boolean inPlaceReady;
+        /** 是否为保障空心多方块内部顶盖视线而暂缓封口的外墙立柱块。 */
         public final boolean deferredForInteriorAccess;
+        /** 同层已被实心方块或待建投影占据的正交水平邻居数（0..4，越大越优先由内向外放置）。 */
         public final int interiorPriority;
 
         public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory, double distSq) {
@@ -1122,6 +1137,7 @@ public final class ProjectionManager {
         if (candidates == null || candidates.isEmpty()) return -1;
         List<ProjectionMath.BuildCandidate> pure = new ArrayList<>(candidates.size());
         for (BuildCandidate c : candidates) {
+            // 透传内部顶盖观察窗暂缓标志与同层由内向外包围优先级至纯数学选择器
             pure.add(new ProjectionMath.BuildCandidate(
                     c.index, c.y, c.hasSupport, c.inInventory, c.distSq, c.inPlaceReady,
                     c.deferredForInteriorAccess, c.interiorPriority));

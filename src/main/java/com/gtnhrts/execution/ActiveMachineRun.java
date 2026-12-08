@@ -36,6 +36,7 @@ public final class ActiveMachineRun {
     public int emptyCollectVisits;
     /** [FIX-029 / BUG-029]：输出流体槽已满但玩家与仓储无可用空单元时的连续零进展访问次数（防无限开关窗死循环）。 */
     public int waitingForCellsVisits;
+    /** [FIX-029]：当前卡在机器输出流体槽内等待空流体容器抽取的流体注册名（用于日志诊断与定向回收空单元）。 */
     public String waitingOutputFluidName = "";
     /** Bug #107：当概率产出工序已完成全部已装填批次，但总产出仍未达到 expectedOutputCount 时置位。 */
     public boolean chancedShortfall;
@@ -193,6 +194,8 @@ public final class ActiveMachineRun {
             for (int v : remainingFluidsToLoad.values()) {
                 if (v > 0) { hasFluidRem = true; break; }
             }
+            // [FIX-034]：若上次因机器流体槽已满而停倒，则等待 300 tick（15 秒）供机器消耗；
+            // 若仅因单波次随身携带的不可堆叠流体桶倒空（lastFluidLoadStoppedByTankFull == false），则仅隔 10 tick 立即触发下一波提取续倒！
             if (hasFluidRem && sinceVisit >= (lastFluidLoadStoppedByTankFull ? 300 : 10)) {
                 return true;
             }

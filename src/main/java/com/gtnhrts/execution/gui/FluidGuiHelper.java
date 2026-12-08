@@ -421,6 +421,7 @@ public final class FluidGuiHelper {
      */
     public static Slot findPlayerSlotWithEmptyContainer(ContainerSlotAdapter slots, FluidStack targetFluid) {
         if (targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
+        // 整千毫桶流体（>= 1000 mB 且为 1000 的整数倍）优先使用可 64 堆叠的普通空单元，避免挤占非整千熔融金属急需的通用流体单元（UFC）
         boolean exactThousandMultiple = targetFluid.amount >= 1000 && (targetFluid.amount % 1000 == 0);
         Slot partial = null;
         Slot stackableExact1000 = null;
@@ -433,8 +434,10 @@ public final class FluidGuiHelper {
             if (ItemKeyAdapter.isPartialFluidContainer(st)) {
                 if (partial == null) partial = s;
             } else if (st.getMaxStackSize() >= 64) {
+                // 可 64 堆叠的标准整桶容器（如 IC2:itemCellEmpty）
                 if (stackableExact1000 == null) stackableExact1000 = s;
             } else {
+                // 灌满后不可堆叠的铁桶/烧制粘土桶，仅作最后兜底选项
                 if (bucketExact1000 == null) bucketExact1000 = s;
             }
         }

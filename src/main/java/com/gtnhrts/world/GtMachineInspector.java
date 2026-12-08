@@ -463,15 +463,22 @@ public final class GtMachineInspector {
      * </ul>
      */
     public static final class PrimitiveMultiblockPolicy {
+        /** GT5u 焦炉控制器（{@code MTECokeOven}）标准 MetaTileEntity ID。 */
         public static final int COKE_OVEN_META_ID = 236;
+        /** GT5u 焦炉专用砖仓（{@code MTEHatchCokeOven}，可替代普通焦炉砖嵌入外壳）标准 MetaTileEntity ID。 */
         public static final int COKE_OVEN_BRICK_HATCH_META_ID = 237;
 
         private PrimitiveMultiblockPolicy() {}
 
+        /** 返回除控制器自身外必须满足的外壳方块总数：砖高炉 32 块，焦炉 25 块（含封闭顶盖中心）。 */
         public static int expectedShellBlockCount(boolean isBbf) {
             return isBbf ? 32 : 25;
         }
 
+        /**
+         * 判断相对控制器的偏移坐标是否属于必须留空的内部空腔格：
+         * 砖高炉中心柱 {@code yOffset >= 0} 共 3 格均为空心烟囱，而焦炉仅正中心 {@code yOffset == 0} 1 格为空腔（顶盖中心必须封顶）。
+         */
         public static boolean isInteriorHollowCell(boolean isBbf, int dx, int yOffsetFromController, int dz) {
             if (dx != 0 || dz != 0) {
                 return false;
@@ -479,6 +486,7 @@ public final class GtMachineInspector {
             return isBbf ? (yOffsetFromController >= 0) : (yOffsetFromController == 0);
         }
 
+        /** 校验内部空腔格填充物是否合法：两者均允许空气，砖高炉运行期额外兼容内部生成的装饰性静止/流动岩浆。 */
         public static boolean isValidInteriorOccupant(boolean isBbf, boolean isAir, String blockRegistryName) {
             if (isAir) {
                 return true;
@@ -490,6 +498,7 @@ public final class GtMachineInspector {
                     || "minecraft:flowing_lava".equals(blockRegistryName);
         }
 
+        /** 校验非控制器、非空腔位置是否为合法多方块外壳（砖高炉仅认耐火砖块；焦炉同时支持焦炉砖块与焦炉砖仓 MTEHatchCokeOven）。 */
         public static boolean isValidShellBlock(boolean isBbf,
                                                 String blockRegistryName,
                                                 int blockMeta,
@@ -539,6 +548,7 @@ public final class GtMachineInspector {
                         if (bx == pos.x && y == pos.y && bz == pos.z) continue;
                         net.minecraft.block.Block b = world.getBlock(bx, y, bz);
                         String rn = b != null ? cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(b) : "";
+                        // 校验中心空腔格（砖高炉 3 格竖井 vs 焦炉单格中心腔体），若被非法方块堵塞则判定未成型
                         if (PrimitiveMultiblockPolicy.isInteriorHollowCell(isBbf, dx, yOffset, dz)) {
                             boolean isAir = world.isAirBlock(bx, y, bz);
                             if (!PrimitiveMultiblockPolicy.isValidInteriorOccupant(isBbf, isAir, rn)) {
@@ -549,6 +559,7 @@ public final class GtMachineInspector {
                         int meta = world.getBlockMetadata(bx, y, bz);
                         int hatchMetaId = -1;
                         String hatchCls = null;
+                        // 焦炉外壳允许混装 GT5u 焦炉砖仓（gregtech:gt.blockmachines@237 / MTEHatchCokeOven），提取其 MTE 元信息参与校验
                         if (!isBbf && "gregtech:gt.blockmachines".equals(rn)) {
                             TileEntity cellTe = world.getTileEntity(bx, y, bz);
                             if (cellTe instanceof IGregTechTileEntity) {
@@ -1240,6 +1251,7 @@ public final class GtMachineInspector {
                             }
                             boolean ventBlocked = false;
                             try {
+                                // 解析真实蒸汽排气口朝向（gte.getFrontFacing()，而非装饰性正面 mMainFacing）
                                 net.minecraftforge.common.util.ForgeDirection mainF = ((MTEBasicMachine) mte).mMainFacing;
                                 net.minecraftforge.common.util.ForgeDirection frontF = gte.getFrontFacing();
                                 int ventOrd = SteamMachinePolicy.resolveExhaustVentOrdinal(
@@ -1251,6 +1263,7 @@ public final class GtMachineInspector {
                                 boolean hasCover = false;
                                 boolean hasHitBox = false;
                                 if (vf != null && vf != net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
+                                    // 排气面贴有 GT 覆盖板同样会阻断蒸汽排放
                                     try {
                                         hasCover = gte.hasCoverAtSide(vf);
                                     } catch (Throwable ignored) {}
@@ -1265,12 +1278,14 @@ public final class GtMachineInspector {
                                         }
                                     }
                                 }
+                                // 结合服务端同步的错误位掩码（bit 64 = mNeedsSteamVenting）综合判定排气口是否堵塞
                                 int errId = 0;
                                 try {
                                     errId = ((MTEBasicMachine) mte).getErrorDisplayID();
                                 } catch (Throwable ignored) {}
                                 ventBlocked = SteamMachinePolicy.isExhaustVentBlocked(hasCover, hasHitBox, errId);
                             } catch (Throwable ignored) {}
+                            // 客户端世界（world.isRemote）下空闲蒸汽机内部储罐不同步恒为 0，委托策略类屏蔽客户端空罐假阳性误报
                             if (SteamMachinePolicy.isSteamMachineUnpressurized(
                                     pureClient || world.isRemote, buf, gte.isActive(), paused, ventBlocked)) {
                                 unpressurizedSteam.add(p);

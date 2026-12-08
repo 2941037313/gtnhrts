@@ -11,6 +11,7 @@ import java.util.Objects;
  * 无需依赖原版神殿即可在 RWG / BOP / 默认世界类型下完成纯客户端种子反推。
  */
 public final class SeedObservations {
+    /** GTNH {@code VillageNames} 22 种城镇中心与水井欢迎木牌的标准英文标题前缀集合（小写匹配）。 */
     private static final String[] VN_TOWN_SIGN_PREFIXES = {
             "welcome to",
             "village of",
@@ -59,6 +60,7 @@ public final class SeedObservations {
         return false;
     }
 
+    /** 剥离木牌文本中的 Minecraft {@code §x} 颜色与样式格式符。 */
     private static String stripMcFormatting(String s) {
         if (s == null || s.isEmpty()) return "";
         StringBuilder sb = new StringBuilder(s.length());
@@ -87,16 +89,22 @@ public final class SeedObservations {
 
     /** 带有精确随机盐值与网格参数的 GTNH 及 1.7.10 区域结构类型（GTNH 原生结构优先排列）。 */
     public enum StructureType {
+        /** GTNH {@code VillageNames MapGenVillageVN} 50 区块现代村庄网格（{@code offsetRange=20}）。 */
         GTNH_VILLAGE("GTNH Village", "gui.gtnhrts.oresim.struct.gtnh_village",
                 GeneratorKind.MAPGEN_UNIFORM, 10387312L, 50, 20, 8.643856),
+        /** GTNH {@code LootGames} 地下解谜地牢菱形网格（{@code rhombus=20, bound=37}）。 */
         LOOTGAMES_DUNGEON("LootGames Dungeon", "gui.gtnhrts.oresim.struct.lootgames_dungeon",
                 GeneratorKind.LOOTGAMES_RHOMBUS, 0L, 20, 37, 8.833902),
+        /** GTNH {@code AE2 MeteoriteWorldGen} 707 格方块级天石箱陨石网格（{@code bound=567}，单颗贡献 18.3 bits）。 */
         AE2_METEORITE("AE2 Meteorite", "gui.gtnhrts.oresim.struct.ae2_meteorite",
                 GeneratorKind.AE2_METEORITE_GRID, 0L, 707, 567, 18.294373),
+        /** GTNH {@code VillageNames VNMapGenIgloo} 32 区块雪屋网格（{@code offsetRange=24}）。 */
         GTNH_IGLOO("GTNH Igloo", "gui.gtnhrts.oresim.struct.gtnh_igloo",
                 GeneratorKind.MAPGEN_UNIFORM, 14357617L, 32, 24, 9.169925),
+        /** GTNH {@code Witchery} 20 区块高频柳条人干草巨像网格（{@code offsetRange=12}）。 */
         WITCHERY_WICKER_MAN("Witchery Wicker Man", "gui.gtnhrts.oresim.struct.witchery_wickerman",
                 GeneratorKind.MAPGEN_UNIFORM, 10387312L, 20, 12, 7.169925),
+        /** GTNH {@code VillageNames StructureOceanMonument} 32 区块三角分布海底神殿网格（{@code offsetRange=27}）。 */
         GTNH_OCEAN_MONUMENT("GTNH Ocean Monument", "gui.gtnhrts.oresim.struct.gtnh_monument",
                 GeneratorKind.MAPGEN_TRIANGULAR, 10387313L, 32, 27, 8.900000),
         DESERT_PYRAMID("Desert Pyramid", "gui.gtnhrts.oresim.struct.desert_pyramid",
@@ -182,6 +190,7 @@ public final class SeedObservations {
                 this.offsetX = modU;
                 this.offsetZ = modV;
             } else if (type.kind == GeneratorKind.AE2_METEORITE_GRID) {
+                // AE2 陨石按方块级网格边长 gridSize（默认 707 格）执行向下取整 floorDiv 划分网格单元
                 int gridSize = this.spacing;
                 this.regionX = Math.floorDiv(chunkX << 4, gridSize);
                 this.regionZ = Math.floorDiv(chunkZ << 4, gridSize);
@@ -190,6 +199,7 @@ public final class SeedObservations {
                 this.offsetX = baseBlockX - this.regionX * gridSize;
                 this.offsetZ = baseBlockZ - this.regionZ * gridSize;
             } else {
+                // 标准 MapGen 区块网格结构按区块步长 spacing 执行 floorDiv 分解区域坐标与正偏移量
                 this.regionX = Math.floorDiv(chunkX, this.spacing);
                 this.regionZ = Math.floorDiv(chunkZ, this.spacing);
                 this.offsetX = chunkX - this.regionX * this.spacing;
@@ -206,12 +216,16 @@ public final class SeedObservations {
                     gridSize, bound, true, skyChestX, skyChestZ);
         }
 
+        /** 校验当前观测点的区域内偏移量是否落在该结构生成器数学上可能生成的合法边界区间内。 */
         public boolean isValidRegionOffset() {
             if (type.kind == GeneratorKind.LOOTGAMES_RHOMBUS) {
+                // LootGames 菱形晶格固定带 +3 起始安全边距，合法余数区间为 [3 .. 2*spacing - 1]
                 int span = spacing * 2;
                 return offsetX >= 3 && offsetX < span && offsetZ >= 3 && offsetZ < span;
             }
             if (type.kind == GeneratorKind.AE2_METEORITE_GRID) {
+                // AE2 陨石距网格四边各保留 gridSize/10 边距，精确天石箱须落在 [margin .. margin + offsetRange) 内；
+                // 手动按区块录入时只需该 16x16 区块包围盒与合法生成区存在交集即可
                 int margin = Math.max(1, spacing / 10);
                 if (hasExactBlockPos) {
                     return offsetX >= margin && offsetX < margin + offsetRange
@@ -233,6 +247,7 @@ public final class SeedObservations {
             if (type.kind == GeneratorKind.MAPGEN_UNIFORM && ((offsetRange & 1) == 0)) {
                 return true;
             }
+            // 原点 (0,0) 网格内具备天石箱精确方块坐标的 AE2 陨石支持 3 步合并逆元 CRT 步进（lcm=4536），同样可作独立锚点
             return type.kind == GeneratorKind.AE2_METEORITE_GRID
                     && hasExactBlockPos && regionX == 0 && regionZ == 0
                     && offsetRange > 1 && ((offsetRange & 1) == 1);
@@ -244,6 +259,7 @@ public final class SeedObservations {
             return Math.min(8, Integer.lowestOneBit(offsetRange));
         }
 
+        /** 计算该条结构观测对 48 位结构种子空间提供的理论信息熵比特数（{@code log2} 状态压缩比）。 */
         public double entropyBits() {
             if (type.kind == GeneratorKind.AE2_METEORITE_GRID) {
                 if (hasExactBlockPos) {
@@ -273,6 +289,7 @@ public final class SeedObservations {
 
         @Override
         public String toString() {
+            // 具备精确天石箱方块坐标的 AE2 陨石优先输出方块级与区块级双坐标，便于调试核验
             if (type.kind == GeneratorKind.AE2_METEORITE_GRID && hasExactBlockPos) {
                 return type.label + " @block(" + blockX + "," + blockZ + ") chunk(" + chunkX + "," + chunkZ + ")";
             }

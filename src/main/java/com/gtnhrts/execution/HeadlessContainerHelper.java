@@ -486,6 +486,7 @@ public final class HeadlessContainerHelper {
             } catch (Throwable ignored) {}
             mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
         } else if (open instanceof com.gtnhrts.ui.planner.RtsDummyContainer && mc.thePlayer.inventoryContainer != null) {
+            // FIX-017：若当前挂载的是纯客户端占位容器 RtsDummyContainer（windowId == 0），无需向服务端发关窗包，直接复位为玩家背包容器
             mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
         }
         activeHeadlessGui = null;

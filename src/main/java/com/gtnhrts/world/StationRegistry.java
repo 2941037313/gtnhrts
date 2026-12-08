@@ -1037,6 +1037,7 @@ public final class StationRegistry {
         }
         if (clsName.endsWith("SmelteryLogic")) {
             if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
+                // 首次发现有效匠魂冶炼炉时即同步读取该炉缸独立的实时熔融金属余量快照（FIX-018b）
                 return WorldStation.ticSmeltery(pos, readLiveSmelteryFluidStock(te));
             }
             return null;
@@ -2194,12 +2195,14 @@ public final class StationRegistry {
                 WorldStation st = entry.getValue();
                 if (st == null || st.type != StationType.TIC_SMELTERY) continue;
                 TileEntity te = effWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
+                // 实时刷新每座冶炼炉各自绑定的独立流体余量快照，供规划器与浇筑调度按炉缸精准选站
                 Map<ItemKey, Integer> tankFluids = readLiveSmelteryFluidStock(te);
                 WorldStation refreshed = WorldStation.ticSmeltery(st.pos, tankFluids);
                 stations.put(st.pos, refreshed);
                 if (allDiscoveredStations.containsKey(st.pos)) {
                     allDiscoveredStations.put(st.pos, refreshed);
                 }
+                // 已被动拉黑的故障冶炼炉不将其炉内流体计入全局可用库存，避免规划器扣减无法取用的金属
                 if (blacklist.isBlacklisted(st.pos)) continue;
                 for (Map.Entry<ItemKey, Integer> fe : tankFluids.entrySet()) {
                     total.merge(fe.getKey(), fe.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
@@ -2216,6 +2219,10 @@ public final class StationRegistry {
         cachedStockFeetCellZ = cellZ;
     }
 
+    /**
+     * 读取指定匠魂冶炼炉控制器当前同步到客户端的炉缸熔融金属列表，
+     * 映射为统一的冶炼炉流体 {@link ItemKey} -> 毫桶（mB）余量表（带 10 亿上界防溢出保护）。
+     */
     private static Map<ItemKey, Integer> readLiveSmelteryFluidStock(TileEntity te) {
         if (te == null) return Collections.emptyMap();
         Map<ItemKey, Integer> tankFluids = new LinkedHashMap<>();

@@ -639,6 +639,8 @@ public final class BackpackStorageBridge {
 
     private static void addStackToCounts(Map<ItemKey, Integer> counts, ItemStack st) {
         if (st == null || st.stackSize <= 0) return;
+        // 仅忽略彻底无法用于合成的工具（已碎裂或濒临损坏的匠魂工具、不足 1 次合成耐久的 GT 工具）；
+        // 仍可完成最后 1..4 次单次合成的残血 GT5u 工具正常计入可用库存，防止规划器误判缺工具而重复合成多把
         if (ToolSet1710.isUnusableForCrafting(st)) return;
         ItemKey key = ItemKeyAdapter.fromStack(st);
         if (key != null) {

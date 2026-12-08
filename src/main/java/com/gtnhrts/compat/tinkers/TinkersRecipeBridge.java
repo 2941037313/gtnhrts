@@ -119,6 +119,7 @@ public final class TinkersRecipeBridge {
     // 冶炼炉与浇铸台反射句柄
     private static Class<?> clsSmeltery;
     private static Class<?> clsSmelteryLogic;
+    /** 冶炼炉排液口（{@code SmelteryDrainLogic}）反射类型句柄，用于定位并抽空炉内冲突残留金属液（FIX-032）。 */
     private static Class<?> clsSmelteryDrainLogic;
     private static Class<?> clsCastingBlockLogic;
     private static Class<?> clsFaucetLogic;
@@ -149,7 +150,9 @@ public final class TinkersRecipeBridge {
     private static Field fClientRenderRuns;
     private static Method mSmelteryGetActive;
     private static Field fCastingLiquid;
+    /** 浇铸台/浇铸盆当前剩余冷却凝固倒计时字段（{@code castingDelay}）反射句柄。 */
     private static Field fCastingDelay;
+    /** 浇铸台/浇铸盆查询当前模具流体容量上限方法（{@code getCapacity}）反射句柄。 */
     private static Method mCastingGetCapacity;
     private static Field fFaucetLiquid;
     private static Field fCoordX;
@@ -209,6 +212,11 @@ public final class TinkersRecipeBridge {
     public static final class SlotMaterialPolicy {
         private SlotMaterialPolicy() {}
 
+        /**
+         * 识别部件所属的自定义特殊材料类别（弓弦 / 箭羽 / 箭杆）：
+         * 优先匹配反射提取的 {@code customMaterialClass} 类名（解决未注册占位部件 {@code DynamicToolPart("Shaft", ArrowShaftMaterial.class)} 无注册名的问题），
+         * 其次结合注册名、类名与非本地化名称作多源兜底匹配。
+         */
         public static SpecialPartKind classifySpecialPart(String regId,
                                                           String classSimpleName,
                                                           String unlocalizedName,
@@ -231,6 +239,10 @@ public final class TinkersRecipeBridge {
             return SpecialPartKind.NONE;
         }
 
+        /**
+         * 清洗单个工具部件槽位的请求材料 ID：
+         * 若该工具不使用此槽位则统一返回 {@code -1}；若传入负数占位值则回退至非负默认材料 ID。
+         */
         public static int sanitizeSlotMaterial(boolean slotUsed, int requestedMat, int fallbackDefaultMat) {
             if (!slotUsed) {
                 return -1;
@@ -241,6 +253,9 @@ public final class TinkersRecipeBridge {
             return requestedMat;
         }
 
+        /**
+         * 生成经槽位材料清洗后的标准 {@code <baseRegId>#tic=head,handle[,acc[,extra]]} 匠魂工具签名。
+         */
         public static String formatTicSignature(String baseRegId,
                                                 boolean hasAccessory,
                                                 boolean hasExtra,
@@ -265,6 +280,10 @@ public final class TinkersRecipeBridge {
             return sb.toString();
         }
 
+        /**
+         * 将外部请求的手柄/箭杆材料 ID 解析为合法的 {@code ArrowShaftMaterial} 材料 ID，
+         * 自动兼容标准匠魂工具杆元数据（如骨头 {@code ToolMaterial=5} 映射为骨质箭杆 {@code 1}）。
+         */
         public static int resolveArrowShaftMaterialId(int requestedMat,
                                                       Collection<Integer> registeredShaftIds,
                                                       Map<Integer, Integer> toolRodMetaToShaftId) {
@@ -280,13 +299,14 @@ public final class TinkersRecipeBridge {
                     return mapped;
                 }
             }
-            // 标准 TiC 默认映射兜底：木头 ToolRod(0)->0，骨头 ToolRod(5)->1
+            // 标准匠魂默认映射兜底：木质工具杆（0）对应木箭杆（0），骨质工具杆（5）对应骨质箭杆（1）
             if (requestedMat == 5 && (registeredShaftIds == null || registeredShaftIds.isEmpty() || registeredShaftIds.contains(1))) {
                 return 1;
             }
             return requestedMat;
         }
 
+        /** 判断物品注册名是否为空或形如 {@code item:-1} 的未注册动态占位符 ID。 */
         public static boolean isUnregisteredPlaceholderRegistryId(String registryId) {
             return registryId == null || registryId.isEmpty() || registryId.startsWith("item:-");
         }
@@ -308,6 +328,7 @@ public final class TinkersRecipeBridge {
                     && materialId == STONE_MATERIAL_ID;
         }
 
+        /** 默认按启用石质工具禁令（GTNH 默认配置）筛选并排序裸匠魂工具部件的合法可制造材料 ID。 */
         public static List<Integer> orderBareToolPartMaterialIds(Collection<Integer> partBuilderMetas,
                                                                  Collection<Integer> castingTableMetas,
                                                                  boolean isHandleOrAccessory) {
@@ -327,6 +348,7 @@ public final class TinkersRecipeBridge {
                                                                  Collection<Integer> castingTableMetas,
                                                                  boolean isHandleOrAccessory,
                                                                  boolean stoneToolsDisabled) {
+            // 手柄/配件优先廉价非金属（木、骨、纸、仙人掌），头部优先燧石/非金属再到常见基础金属（铁、青铜、钢）
             int[] preferred = isHandleOrAccessory
                     ? new int[]{0, 5, 9, 4, 3, 2, 14, 16, 1}
                     : new int[]{3, 0, 5, 4, 6, 2, 14, 16, 9, 1};
@@ -334,6 +356,7 @@ public final class TinkersRecipeBridge {
                     || (castingTableMetas != null && !castingTableMetas.isEmpty());
             List<Integer> out = new ArrayList<>();
             if (hasAnyKnown) {
+                // 优先收录部件加工台可直接加工的合法材质，其次收录冶炼炉浇铸台可浇铸的金属材质
                 if (partBuilderMetas != null) {
                     for (int p : preferred) {
                         if (isForbiddenToolAssemblyMaterial(p, SpecialPartKind.NONE, stoneToolsDisabled)) continue;
@@ -382,6 +405,10 @@ public final class TinkersRecipeBridge {
     /** 浇铸制作金属模具/粘土模具时可安全消耗的廉价非金属部件模板材料 ID（石头、木头、燧石、仙人掌、骨头、地狱岩、纸）。 */
     public static final int[] SAFE_CAST_TEMPLATE_MATERIAL_IDS = new int[]{1, 0, 3, 4, 5, 6, 9};
 
+    /**
+     * 内置冶炼炉合金反应兜底规则表：同时覆盖纯 {@code molten.*}、纯 {@code *.molten}
+     * 以及匠魂原生与 GT5U 跨模组混用流体命名（如 {@code copper.molten + molten.zinc}，FIX-032）。
+     */
     private static final List<AlloyReactionRule> FALLBACK_ALLOY_RULES = Collections.unmodifiableList(java.util.Arrays.asList(
             new AlloyReactionRule("molten.bronze", java.util.Arrays.asList("molten.copper", "molten.tin")),
             new AlloyReactionRule("bronze.molten", java.util.Arrays.asList("copper.molten", "tin.molten")),
@@ -508,6 +535,7 @@ public final class TinkersRecipeBridge {
         String cand = normalizeSmelteryFluidName(candidateFluid);
         String allowed = normalizeSmelteryFluidName(allowedAlloyOutput);
 
+        // 1. 构建当前操作必须保留的合法流体集合（候选流体本身，以及预期目标合金及其合法配方组分）
         java.util.Set<String> preserved = new java.util.HashSet<>();
         preserved.add(cand);
         if (!allowed.isEmpty()) {
@@ -530,6 +558,7 @@ public final class TinkersRecipeBridge {
         java.util.Set<String> tankSet = new java.util.HashSet<>(normalizedExisting);
         tankSet.add(cand);
 
+        // 2. 扫描直接意外反应及生成预期合金后继续触发的二次链式反应，精准揪出首个非保留冲突残液
         for (AlloyReactionRule rule : rules) {
             if (rule == null || rule.inputFluids.size() < 2) continue;
             if (!rule.inputFluids.contains(cand)) continue;
@@ -564,6 +593,7 @@ public final class TinkersRecipeBridge {
         return normalizedExisting.isEmpty() ? null : normalizedExisting.get(0);
     }
 
+    /** 基于当前已加载的匠魂索引快照（无快照时回退静态内置规则表）定位冶炼炉中需优先抽空的冲突残留流体名称（FIX-032）。 */
     public static String findConflictingResidualFluidInSmeltery(Collection<String> existingFluids,
                                                                 String candidateFluid,
                                                                 String allowedAlloyOutput) {
@@ -574,6 +604,7 @@ public final class TinkersRecipeBridge {
         return findConflictingResidualFluid(rules, existingFluids, candidateFluid, allowedAlloyOutput);
     }
 
+    /** 获取当前生效的匠魂冶炼炉合金反应规则集；无头环境或快照未就绪时安全回退至静态内置规则表。 */
     public static Collection<AlloyReactionRule> getActiveOrFallbackAlloyRules() {
         TinkersIndexSnapshot snap = isSmelteryAvailable() ? requireSnapshot() : indexSnapshot;
         return (snap != null && !snap.unmodAlloyReactions.isEmpty())
@@ -720,6 +751,7 @@ public final class TinkersRecipeBridge {
                     int.class, int.class, int.class, int.class, boolean.class, int.class);
 
             clsSmelteryLogic = Class.forName("tconstruct.smeltery.logic.SmelteryLogic");
+            // 软反射加载冶炼炉排液口逻辑类，用于定位炉体排液口抽空冲突残液（缺失时不阻断冶炼炉主反射初始化）
             try {
                 clsSmelteryDrainLogic = Class.forName("tconstruct.smeltery.logic.SmelteryDrainLogic");
             } catch (Throwable ignored) {
@@ -742,6 +774,7 @@ public final class TinkersRecipeBridge {
 
             clsCastingBlockLogic = Class.forName("tconstruct.smeltery.logic.CastingBlockLogic");
             fCastingLiquid = clsCastingBlockLogic.getField("liquid");
+            // 软反射获取浇铸冷却倒计时字段与模具容量查询方法，供执行器监控浇铸凝固进度与容量匹配
             try {
                 fCastingDelay = clsCastingBlockLogic.getDeclaredField("castingDelay");
                 fCastingDelay.setAccessible(true);
@@ -1548,8 +1581,8 @@ public final class TinkersRecipeBridge {
      */
     public static boolean isUndesirableSmelteryMeltDescriptor(String reg, int meta, String unloc, String disp, String oreTags) {
         String r = reg != null ? reg.toLowerCase(Locale.ROOT) : "";
-        // GT5U 元数据硬性守卫（完全与语言无关！）：
-        // 严禁熔化 GT MetaTools 工具或 GT MetaMachines/线缆/管道方块
+        // GT5U 与匠魂注册名硬性守卫（完全与语言无关，FIX-033a）：
+        // 严禁熔化 GT MetaTools 工具、GT 机器/线缆/管道方块、匠魂金属/粘土/空白模具，以及 GTNH/GT++ 模具与挤压模头
         if (r.contains("gt.metatool") || r.contains("gt.blockmachines")
                 || r.equals("tconstruct:metalpattern") || r.equals("tconstruct:claypattern")
                 || r.equals("tconstruct:blankpattern") || r.equals("tconstruct:pattern")
@@ -1578,7 +1611,7 @@ public final class TinkersRecipeBridge {
                         + " " + (disp != null ? disp : "")
                         + " " + (oreTags != null ? oreTags : ""));
 
-        // 在进入原材料白名单判定前，先硬性拦截包含中英文深加工件/模具/工具关键词的物品
+        // 在进入原材料白名单判定前，先硬性拦截包含中英文深加工件/模具/压模机模头/铸形/工具关键词的物品
         boolean isMoldOrFabricated = combined.contains("cast") || combined.contains("pattern")
                 || combined.contains("mold") || combined.contains("shape")
                 || combined.contains("模具") || combined.contains("模头") || combined.contains("铸模")
@@ -1722,6 +1755,7 @@ public final class TinkersRecipeBridge {
         List<RecipeStep> out = new ArrayList<>(snap.unmodTools.size());
         for (ToolSpec tool : snap.unmodTools) {
             if (tool == null) continue;
+            // 4 部件高阶重型工具必须存在工具锻造台才允许加入可达性图；普通 2..3 部件工具只需工具站或工具锻造台之一
             if (tool.requiresToolForge() ? !hasToolForge : (!hasToolStation && !hasToolForge)) {
                 continue;
             }
@@ -1856,10 +1890,15 @@ public final class TinkersRecipeBridge {
         return RtsI18n.zhEn("挖掘采集", "Mining & Harvesting");
     }
 
+    /** 仅凭注册名与简单类名快速判定匠魂特殊部件类别（委托至 {@link SlotMaterialPolicy#classifySpecialPart}）。 */
     public static SpecialPartKind classifySpecialPartName(String regId, String classSimpleName) {
         return SlotMaterialPolicy.classifySpecialPart(regId, classSimpleName, null, null);
     }
 
+    /**
+     * 对实时 {@link Item} 实例做完整特殊部件识别：除注册名与类名外，同时反射读取非本地化名与 {@code customMaterialClass}，
+     * 确保未注册占位箭杆 {@code DynamicToolPart("Shaft", ArrowShaftMaterial.class)} 能被精准识别（Bug-Backlog-03）。
+     */
     private static SpecialPartKind classifySpecialPartItem(Item partItem) {
         if (partItem == null) return SpecialPartKind.NONE;
         String reg = GameData.getItemRegistry().getNameForObject(partItem);
@@ -1904,14 +1943,17 @@ public final class TinkersRecipeBridge {
         return out;
     }
 
+    /** 判断给定部件物品是否为匠魂弓弦部件（{@code BowstringMaterial}）。 */
     public static boolean isBowstringPart(Item partItem) {
         return classifySpecialPartItem(partItem) == SpecialPartKind.BOWSTRING;
     }
 
+    /** 判断给定部件物品是否为匠魂箭羽部件（{@code FletchingMaterial}）。 */
     public static boolean isFletchingPart(Item partItem) {
         return classifySpecialPartItem(partItem) == SpecialPartKind.FLETCHING;
     }
 
+    /** 判断给定部件物品是否为匠魂箭杆部件（{@code ArrowShaftMaterial}，含未注册动态占位箭杆）。 */
     public static boolean isArrowShaftPart(Item partItem) {
         return classifySpecialPartItem(partItem) == SpecialPartKind.ARROW_SHAFT;
     }
@@ -1959,6 +2001,7 @@ public final class TinkersRecipeBridge {
         } else if (isArrowShaftPart(partItem)) {
             resolved = Collections.unmodifiableList(loadSpecialPartMaterials(partItem, SpecialPartKind.ARROW_SHAFT));
         } else {
+            // FIX-013：当 IguanaTweaks 禁用石质工具时，彻底剔除仅用于浇铸模具牺牲模板的石材（ID=1），防止选出无法组装的石质部件
             boolean stoneDisabled = isStoneToolsDisabled();
             java.util.Set<Integer> validIds = new java.util.HashSet<>();
             if (regId != null) {
@@ -1975,6 +2018,7 @@ public final class TinkersRecipeBridge {
                     }
                 }
             }
+            // 从部件加工台与浇铸台候选并集中彻底移除被禁用的石材 ID=1，且空集回退时同样不再泄露石质部件（FIX-013）
             if (stoneDisabled) {
                 validIds.remove(SlotMaterialPolicy.STONE_MATERIAL_ID);
             }
@@ -2128,6 +2172,7 @@ public final class TinkersRecipeBridge {
     /** 为指定的自定义匠魂工具部件材料配置构建具体的 {@link ItemKey}。 */
     public static ItemKey createCustomToolKey(ToolSpec tool, int headMat, int handleMat, int accMat, int extraMat) {
         if (tool == null || !isAvailable()) return null;
+        // 清洗负数的可选槽位材料 ID，并将箭矢手柄槽材料统一映射为合法的 ArrowShaftMaterial ID
         int effHead = SlotMaterialPolicy.sanitizeSlotMaterial(true, headMat, 3);
         int effHandle = isArrowShaftPart(tool.handleItem)
                 ? resolveEffectiveArrowShaftId(handleMat)
@@ -2139,6 +2184,7 @@ public final class TinkersRecipeBridge {
         if (built != null) {
             return ItemKeyAdapter.fromStack(built);
         }
+        // 当 ToolBuilder 因环境受限未能构建实物栈时，使用清洗后的材料 ID 生成规范化 #tic= 签名键兜底
         String sig = SlotMaterialPolicy.formatTicSignature(
                 tool.registryId, tool.accessoryItem != null, tool.extraItem != null,
                 effHead, effHandle, effAcc, effExtra, 3, 0, 0, effHead);
@@ -2189,6 +2235,7 @@ public final class TinkersRecipeBridge {
         try {
             Object builder = clsToolBuilder.getField("instance").get(null);
             if (builder == null) return null;
+            // 先清洗各槽位材料 ID，杜绝负数元数据生成非法部件 ItemStack
             int effHead = SlotMaterialPolicy.sanitizeSlotMaterial(true, headMat, 3);
             int effHandle = SlotMaterialPolicy.sanitizeSlotMaterial(true, handleMat, 0);
             int effAcc = SlotMaterialPolicy.sanitizeSlotMaterial(tool.accessoryItem != null, accMat, 0);
@@ -2199,6 +2246,7 @@ public final class TinkersRecipeBridge {
             ItemStack extra = tool.extraItem != null ? new ItemStack(tool.extraItem, 1, effExtra) : null;
 
             if (isArrowShaftPart(tool.handleItem)) {
+                // 匠魂箭矢组装在 ToolBuilder.buildTool 中要求传入真实箭杆原材料物品栈（如木棍、骨头、芦苇、烈焰棒），而非未注册占位部件
                 int effShaftId = resolveEffectiveArrowShaftId(effHandle);
                 List<ItemStack> shaftInputs = resolveArrowShaftInputStacks(effShaftId);
                 for (ItemStack shaftSt : shaftInputs) {
@@ -2218,6 +2266,10 @@ public final class TinkersRecipeBridge {
         }
     }
 
+    /**
+     * 扫描 {@code TConstructRegistry.customMaterials} 中的全部 {@code ArrowShaftMaterial} 注册项，
+     * 建立工具杆损伤值到箭杆材料 ID 的映射并将请求材质解析为有效箭杆材料 ID。
+     */
     private static int resolveEffectiveArrowShaftId(int requestedMat) {
         java.util.Set<Integer> shaftIds = new java.util.LinkedHashSet<>();
         Map<Integer, Integer> toolRodToShaft = new HashMap<>();
@@ -2251,6 +2303,7 @@ public final class TinkersRecipeBridge {
         return SlotMaterialPolicy.resolveArrowShaftMaterialId(requestedMat, shaftIds, toolRodToShaft);
     }
 
+    /** 沿类继承层级检查匠魂自定义材料对象是否属于指定的特殊部件材料类型（弓弦 / 箭羽 / 箭杆）。 */
     private static boolean isCustomMaterialOfKind(Object cm, SpecialPartKind kind) {
         if (cm == null) return false;
         String want = customMaterialClassToken(kind);
@@ -2263,6 +2316,10 @@ public final class TinkersRecipeBridge {
         return false;
     }
 
+    /**
+     * 解析指定箭杆材料 ID 对应的真实已注册输入物品栈列表（支持直接 {@code input} 物品与 {@code oredict} 矿辞展开，
+     * 并在注册表未命中时按原版骨头 / 甘蔗 / 烈焰棒 / 木棍兜底）。
+     */
     private static List<ItemStack> resolveArrowShaftInputStacks(int effectiveShaftId) {
         List<ItemStack> out = new ArrayList<>(4);
         try {
@@ -2311,6 +2368,10 @@ public final class TinkersRecipeBridge {
         return out;
     }
 
+    /**
+     * 为箭矢组装配方构建箭杆槽位的真实可合成配料规格 {@link IngredientSpec}，
+     * 彻底过滤未注册动态占位符（{@code item:-1}），防止规划器报出幽灵缺料（Bug-Backlog-03）。
+     */
     private static IngredientSpec resolveArrowShaftIngredientSpec(int requestedHandleMat) {
         int effShaftId = resolveEffectiveArrowShaftId(requestedHandleMat);
         List<ItemStack> stacks = resolveArrowShaftInputStacks(effShaftId);
@@ -2356,6 +2417,7 @@ public final class TinkersRecipeBridge {
         int[] actMats = parseTicMats(actualKey.registryId.substring(actHash + 5));
         if (expMats == null || actMats == null || expMats.length < 2 || actMats.length < 2) return false;
         if (expMats[0] != actMats[0]) return false;
+        // 将期望与实际手柄槽材质统一归一化为有效 ArrowShaftMaterial ID 后再比对（例如骨头 ToolMaterial=5 与骨箭杆=1 视为等价）
         if (resolveEffectiveArrowShaftId(expMats[1]) != resolveEffectiveArrowShaftId(actMats[1])) return false;
         if (tool.accessoryItem != null && expMats.length >= 3 && actMats.length >= 3 && expMats[2] != actMats[2]) {
             return false;
@@ -2378,6 +2440,7 @@ public final class TinkersRecipeBridge {
         if (hashIdx > 0) {
             int[] mats = parseTicMats(reg.substring(hashIdx + 5));
             if (mats == null || mats.length < 2) return null;
+            // 清洗 #tic= 签名中传入的各槽位材料 ID，避免负数可选槽位材料落入部件物品构造
             headMat = SlotMaterialPolicy.sanitizeSlotMaterial(true, mats[0], 3);
             handleMat = SlotMaterialPolicy.sanitizeSlotMaterial(true, mats[1], 0);
             accMat = SlotMaterialPolicy.sanitizeSlotMaterial(
@@ -2415,6 +2478,7 @@ public final class TinkersRecipeBridge {
                 partInputs.add(extraSpec);
             }
         } else {
+            // 显式带 #tic= 材料签名的具体匠魂工具：逐槽位拦截被 disableStoneTools 禁用的石材及未注册占位符，箭杆槽替换为真实原料
             if (SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
                     headMat, classifySpecialPartItem(tool.headItem), stoneDisabled)) {
                 return null;
@@ -2479,6 +2543,7 @@ public final class TinkersRecipeBridge {
         );
     }
 
+    /** 缓存 {@code IguanaTweaksTConstruct} 石质工具禁用开关的反射检测结果，避免高频规划时重复反射。 */
     private static volatile Boolean cachedStoneToolsDisabled;
 
     /** 软反射读取 {@code IguanaTweaksTConstruct} 的 {@code Config.disableStoneTools}（GTNH 2.9.0 默认为 {@code true}）。 */
@@ -2491,6 +2556,7 @@ public final class TinkersRecipeBridge {
             Field f = cfgCls.getField("disableStoneTools");
             disabled = f.getBoolean(null);
         } catch (Throwable ignored) {
+            // 若配置类路径变更，只要已加载 IguanaTweaksTConstruct 模组则按其默认启用石质工具禁令处理
             try {
                 disabled = cpw.mods.fml.common.Loader.isModLoaded("IguanaTweaksTConstruct");
             } catch (Throwable ignored2) {}
@@ -2499,6 +2565,10 @@ public final class TinkersRecipeBridge {
         return disabled;
     }
 
+    /**
+     * 为不含 {@code #tic=} 材料签名的裸匠魂工具构建单个部件槽位的多材质替代配料规格（FIX-012 & FIX-013）：
+     * 仅纳入在部件加工台或冶炼炉浇铸台真实存在生产配方、且未被石质工具禁令封禁的合法部件材质。
+     */
     private static IngredientSpec buildBareToolPartSpec(TinkersIndexSnapshot snap,
                                                         Item partItem,
                                                         boolean isHandleOrAccessory,
@@ -2613,6 +2683,7 @@ public final class TinkersRecipeBridge {
         }
     }
 
+    /** 判断给定方块实体是否为匠魂冶炼炉排液口（{@code SmelteryDrainLogic}）。 */
     public static boolean isSmelteryDrain(TileEntity te) {
         if (te == null) return false;
         if (clsSmelteryDrainLogic != null) {
@@ -2630,6 +2701,7 @@ public final class TinkersRecipeBridge {
                                                        Collection<com.gtnhrts.world.WorldStation> knownStations) {
         if (world == null || smelteryPos == null) return null;
         int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        // 1. 优先沿已知浇铸站点绑定的浇铸龙头水平四邻格快速定位归属同一冶炼炉控制器的排液口
         if (knownStations != null) {
             for (com.gtnhrts.world.WorldStation st : knownStations) {
                 if (st == null || !smelteryPos.equals(st.getLinkedSmelteryPos())) continue;
@@ -2648,6 +2720,7 @@ public final class TinkersRecipeBridge {
                 }
             }
         }
+        // 2. 回退在冶炼炉控制器周围多方块结构半径内扫描最近的主控制器精确匹配（或尚未绑定主点）的排液口
         BlockPos3 bestExact = null;
         int bestExactDistSq = Integer.MAX_VALUE;
         BlockPos3 bestUnbound = null;
@@ -2733,6 +2806,7 @@ public final class TinkersRecipeBridge {
                 ? bottom.getFluid().getName() : null;
     }
 
+    /** 读取冶炼炉最底层（第 0 层当前可经排液口流出的）流体毫桶数；炉空或不可用时返回 0。 */
     public static int getSmelteryBottomFluidAmount(TileEntity smelteryTe) {
         List<FluidStack> list = getSmelteryFluids(smelteryTe);
         if (list.isEmpty()) return 0;
@@ -2750,6 +2824,7 @@ public final class TinkersRecipeBridge {
         }
     }
 
+    /** 读取冶炼炉总流体容量上限（mB）；反射读取失败或尚未同步时按有效炉腔方块数 * 1440 mB 兜底。 */
     public static int getSmelteryMaxLiquid(TileEntity smelteryTe) {
         if (smelteryTe == null || !isSmelteryAvailable() || !clsSmelteryLogic.isInstance(smelteryTe)) {
             return 9 * 1440;
@@ -2801,6 +2876,7 @@ public final class TinkersRecipeBridge {
         }
     }
 
+    /** 读取浇铸台或浇铸盆当前剩余冷却凝固刻数（{@code castingDelay}）；空闲或不可用时返回 0。 */
     public static int getCastingDelay(TileEntity castingTe) {
         if (castingTe == null || !isSmelteryAvailable() || fCastingDelay == null
                 || !clsCastingBlockLogic.isInstance(castingTe)) {
@@ -2813,6 +2889,7 @@ public final class TinkersRecipeBridge {
         }
     }
 
+    /** 读取浇铸台或浇铸盆当前模具对应的满液容量上限（mB）；不可用时返回 0。 */
     public static int getCastingCapacity(TileEntity castingTe) {
         if (castingTe == null || !isSmelteryAvailable() || mCastingGetCapacity == null
                 || !clsCastingBlockLogic.isInstance(castingTe)) {

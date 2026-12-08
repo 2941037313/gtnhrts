@@ -31,6 +31,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
     public static final class UseItemPolicy {
         private UseItemPolicy() {}
 
+        /** 判断当前手持容器右键射线追踪是否应在命中液体源方块表面时停止（空铁桶、烧制空粘土桶、空单元舀水时必须为 {@code true}，满桶倒水时为 {@code false}）。 */
         public static boolean shouldStopRayTraceOnLiquid(String registryId,
                                                          String unlocalizedName,
                                                          boolean hasContainedFluid) {
@@ -55,6 +56,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
             return false;
         }
 
+        /** 校验射线命中结果是否精确落在目标方块坐标上，且（若指定了交互朝向面）命中面与要求面一致。 */
         public static boolean isAcceptableAimHit(boolean hasHit,
                                                  int hitX, int hitY, int hitZ, int sideHit,
                                                  int targetX, int targetY, int targetZ,
@@ -68,6 +70,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
             return true;
         }
 
+        /** 判断寻路阶段是否满足转入右键使用阶段的条件（已取得指定面无遮挡视线，或重试耗尽但已处于 4.5 格交互距离内）。 */
         public static boolean shouldTransitionWalkToUse(boolean hasVerifiedSideLos,
                                                         double distSqToTargetCenter,
                                                         int completedPathAttempts,
@@ -78,6 +81,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
             return completedPathAttempts >= maxPathAttempts && distSqToTargetCenter <= 20.25D;
         }
 
+        /** 判断在 {@code onPlayerRightClick} 返回 {@code false} 未被方块消费且手中物品仍存在时，是否应继续补发 {@code sendUseItem} 以触发桶类自身的倒液/舀液逻辑。 */
         public static boolean shouldFallbackToSendUseItem(boolean rightClickBlockAccepted,
                                                           boolean hasRemainingHeldStack) {
             return !rightClickBlockAccepted && hasRemainingHeldStack;
@@ -99,6 +103,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
     private boolean pathStarted;
     private int walkTicks;
     private int pathAttempts;
+    /** 到达目标附近后因目标交互面视线被遮挡而重新换站位寻路的次数。 */
     private int vantageRewalks;
     private int swapWaitTicks;
     private int swapRetries;
@@ -131,6 +136,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
         switch (phase) {
             case WALK: {
                 com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                // 按当前待用容器的液体射线拦截规则（空桶拦截水面、满桶穿透水面）校验是否已具备指定面无遮挡视线（FIX-025）
                 boolean stopOnLiquid = resolveStopOnLiquid(mc, null);
                 if (resolveVerifiedAim(mc, stopOnLiquid, null) != null) {
                     BaritoneEngine.get().cancel();
@@ -154,6 +160,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     pathStarted = true;
                     boolean retry = pathAttempts > 0;
                     pathAttempts++;
+                    // FIX-025：优先寻路至能直接无遮挡瞄准目标指定交互面（preferredSide）且符合液体射线规则的站位点
                     BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPosForSide(
                             mc, pos, preferredSide, stopOnLiquid, retry);
                     if (vantage == null) {
@@ -219,6 +226,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
+                // 若当前站位无法无遮挡命中指定面且附近存在更优侧向视线站位（限最多重走 3 次），先退回 WALK 微调站位
                 boolean stopOnLiquid = resolveStopOnLiquid(mc, held);
                 InputOverrideHandler.AimHit aim = resolveVerifiedAim(mc, stopOnLiquid, held);
                 double distSq = mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
@@ -233,6 +241,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+                // 使用经校验的实际射线命中方块坐标（兼容深井倒水时借用相邻内壁面命中的等效落点坐标，FIX-025）
                 int hitX = pos.x;
                 int hitY = pos.y;
                 int hitZ = pos.z;
@@ -255,6 +264,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hx, hy, hz);
                 }
                 com.gtnhrts.baritone.BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
+                // 同步服务端玩家坐标与精确朝向角（供 ItemBucket 服务端射线追踪计算与客户端完全一致的落点），并严格复现原版两段式右键契约
                 InputOverrideHandler.syncPlayerPosAndLookPacket(mc, rot);
 
                 boolean accepted = mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
@@ -280,6 +290,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    /** 根据当前手持或背包内待装备物品栈的实际流体盛装状态，解析射线追踪是否需要拦截液体方块表面（FIX-025）。 */
     private boolean resolveStopOnLiquid(Minecraft mc, ItemStack explicitHeld) {
         ItemStack st = explicitHeld;
         if (st == null && mc != null && mc.thePlayer != null) {
@@ -300,6 +311,10 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                 itemKey != null ? itemKey.registryId : "", unloc, hasFluid);
     }
 
+    /**
+     * 解析经过真实射线遮挡校验的目标点击瞄准点（FIX-025）：
+     * 优先直瞄 {@code (pos, preferredSide)}；若为满流体桶向凹陷水坑格倒水且底面视线被井壁遮挡，则自动借用同一落点相邻内壁面完成等效倒水。
+     */
     private InputOverrideHandler.AimHit resolveVerifiedAim(Minecraft mc, boolean stopOnLiquid, ItemStack explicitHeld) {
         InputOverrideHandler.AimHit direct = InputOverrideHandler.findReachableBlockSideHit(
                 mc, pos, preferredSide, stopOnLiquid);

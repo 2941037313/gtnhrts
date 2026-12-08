@@ -339,6 +339,7 @@ class CraftReliabilityFixesTest {
         assertEquals(Integer.MAX_VALUE, protectedSlot);
     }
 
+    /** [FIX-001] 验证背包 2x2 无序合成紧凑排布策略绝不丢失第 3/4 个槽位的无序原料（如 3x 沙砾合燧石）。 */
     @Test
     void inv2x2ShapelessPackingNeverDropsThirdOrFourthIngredient() {
         IngredientSpec gravel = IngredientSpec.consumed(ItemKey.of("minecraft:gravel", 0, "沙砾"), 1);
@@ -410,6 +411,7 @@ class CraftReliabilityFixesTest {
         assertNull(expandedFallback[3]);
     }
 
+    /** [FIX-001] 验证背包 2x2 有序配方包围盒校验拒绝 3x1/1x3 超界配方、支持偏移 2x2 平移，并确保 windowId=0 前先关闭残留服务端容器。 */
     @Test
     void inv2x2ShapedBoundingBoxRejects3x1And1x3AndShiftsOffset2x2AndGuardsWindowZero() {
         IngredientSpec a = IngredientSpec.consumed(ItemKey.of("minecraft:planks", 0, "木板A"), 1);
@@ -465,6 +467,7 @@ class CraftReliabilityFixesTest {
         assertFalse(CraftStationAction.BatchSafetyPolicy.requiresClosingOpenServerContainerForInv2x2(false, true));
     }
 
+    /** [FIX-002] 验证储物抽屉 1.35m 贴面拾取半径门控：距离过远时先贴近正面，连续停滞超阈值时显式报错而非无限空点死循环。 */
     @Test
     void drawerPickupReachRejectsDistantClickAndFailsOnStallInsteadOfInfiniteLoop() throws Exception {
         // 1. 复现 Blocking Bug #2：玩家在 (310.5, 4.0, -287.5)，朝南 (+Z) 沙子抽屉在 (313, 4, -290)，正面掉落格 (313.5, 4, -288.5)
@@ -505,6 +508,7 @@ class CraftReliabilityFixesTest {
                 "RtsDummyContainer must forward windowId=0 S30PacketWindowItems updates to player inventoryContainer");
     }
 
+    /** [FIX-003] 验证右下角 RTS HUD 悬浮面板自动避让底部停靠的 WAILA 提示框与右上角 JourneyMap 小地图。 */
     @Test
     void wailaBottomRightHudAvoidanceLiftsCardClearOfWailaAndJourneyMap() {
         assertTrue(com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(true, true, 10000, 10000));
@@ -530,6 +534,7 @@ class CraftReliabilityFixesTest {
                 "When WAILA is not in bottom-right, HUD uses normal 54px bottom dock");
     }
 
+    /** [FIX-004] 验证投影放置站位优选无遮挡正交邻格，剔除视线被已放邻块挡死的对角站位并保证叠放箱子按住潜行。 */
     @Test
     void projectionPlaceVantageExcludesOccludedDiagonalFeetAndPrefersOrthogonalUnobstructedFace() {
         // 复现 [Bug-Backlog-02]：目标熔炉 (313, 4, -287) 期望朝南 (prefDx=0, prefDz=+1)，玩家当前站在受阻对角 (311, 4, -285)
@@ -565,6 +570,7 @@ class CraftReliabilityFixesTest {
         assertTrue(Double.isInfinite(retriedScore));
     }
 
+    /** [FIX-005] 验证匠魂箭矢动态箭杆（芦苇/烈焰棒/骨头等 DynamicToolPart）槽位材质编码映射及负数可选材质槽安全清洗。 */
     @Test
     void tinkersSlotMaterialPolicyHandlesDynamicArrowShaftAndIgnoresNegativeOptionalIds() {
         // 1. 复现 [Bug-Backlog-03]：TinkerWeaponry.partArrowShaft 为无注册名的 DynamicToolPart("Shaft", ArrowShaftMaterial.class)
@@ -606,6 +612,7 @@ class CraftReliabilityFixesTest {
         assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.isUnregisteredPlaceholderRegistryId("minecraft:bone"));
     }
 
+    /** [FIX-006] 验证 3x3x3/3x4x3 中空多方块围困安全策略：拒绝将玩家封死在腔体内部的站位，并为封顶层预留侧面逃生施工窗口。 */
     @Test
     void hollowMultiblockEnclosureSafetyRejectsInteriorTrapAndDefersAccessWindowForRoofCap() {
         // 复现 [Bug-Backlog-04 / FIX-006]：在 y=3 超平坦地面上建造 3x3x3 空心焦炉 (311..313, 4..6, -280..-278)，
@@ -708,6 +715,7 @@ class CraftReliabilityFixesTest {
                 "Supported interior roof cap (prio=4) must be placed before outer corners and before closing deferred y=5 window");
     }
 
+    /** [FIX-007] 验证 GT5u 焦炉多方块识别实心耐火砖顶盖与焦炉砖仓口（@237），并按批次线性放大杂酚油木桶/铁桶需求量。 */
     @Test
     void gt5uCokeOvenPrimitiveMultiblockRecognizesSolidRoofBrickHatchAndScalesCreosoteBuckets() {
         // 1. 复现 [FIX-007]：GT5u 焦炉 (MTECokeOven, metaID=236) 仅有正中心 (0, 0, 0) 1 格为空气，
@@ -749,6 +757,7 @@ class CraftReliabilityFixesTest {
                 "fluid_can:IguanaTweaksTConstruct:clayBucketCreosote@0"));
     }
 
+    /** [FIX-008] 验证 BetterQuesting 零到 IV 主线拓扑闭包审计器准确区分主线/前置/支线并严格阻断 IV 之后时代任务泄漏。 */
     @Test
     void betterQuestingMainlineClosureClassifiesMainPrereqSideAndBlocksPostIvLeakage() {
         java.util.UUID qRoot = new java.util.UUID(0L, 1L);
@@ -842,6 +851,7 @@ class CraftReliabilityFixesTest {
                 "NOR anti-prerequisite must never be marked as a required mainline completion");
     }
 
+    /** [FIX-009] 验证长耗时熔炉/焦炉自动挂起在机器完工时自动唤醒收料、绕过盯梢视角锁，且 RESUME 原地解冻不丢运行进度。 */
     @Test
     void furnaceSuspendAutoResumesBypassesWatchLockAndResumeUnpausesInPlace() {
         // 1. AutoInputGuard watch-lock 自动化会话与恢复后 200 tick 宽限期内绝不允许进入 F6 熔炉挂起态
@@ -880,6 +890,7 @@ class CraftReliabilityFixesTest {
                 true, true, true));
     }
 
+    /** [FIX-010] 验证濒临损坏 GT 工具允许完成最后 1 次单批合成、箱内优先提取高耐久健康工具，以及归仓去重仅保留最优单把工具。 */
     @Test
     void gtMetaToolSingleCraftDrainBestChestSlotAndDepositSingleToolDeduplication() {
         // 1. GT 元工具濒临损坏区间（剩余 1..4 次合成）仍允许单批 (safeBatchCap=1) 用尽直至自然碎裂，不足 1 次合成则彻底禁用
@@ -934,6 +945,7 @@ class CraftReliabilityFixesTest {
         assertEquals(Integer.MAX_VALUE, keptBestMortar);
     }
 
+    /** [FIX-011] 验证 GT 蒸汽单方块排气口朝向识别兼容正面朝向，且绝不因客户端未同步的 0 蒸汽缓存值误拒可用蒸汽机器。 */
     @Test
     void steamMachinePolicyUsesFrontFacingExhaustVentAndIgnoresUnsyncedClientZeroBuffer() {
         // 1. GT5U MTEBasicMachineBronze.allowToCheckRecipe() 真实蒸汽排气口是 gte.getFrontFacing() (outputFacingSingleBlock, 如 NORTH=2)，
@@ -967,6 +979,7 @@ class CraftReliabilityFixesTest {
                 false, 8000, false, false, false));
     }
 
+    /** [FIX-012] 验证 IguanaTweaks 下匠魂裸凿子禁用石质部件、优先选用可浇筑金属凿头，并正确匹配 #tic=* 通配成品。 */
     @Test
     void tinkersBareChiselPrefersCraftableMetalHeadForbidsStoneUnderIguanaTweaksAndMatchesTicWildcard() {
         // 1. FIX-012 & FIX-013：在 GTNH IguanaTweaks (B:disableStoneTools=true) 下，Stone(@1) 仅可做制模牺牲模板，严禁用于任何 ToolCore 组装！
@@ -1028,6 +1041,7 @@ class CraftReliabilityFixesTest {
                 "TConstruct:chisel", 0, null, "#tic=2,0", steelChisel));
     }
 
+    /** [FIX-013] 验证焦黑石头缺失浇筑盆时，诊断配方树优先指向缺失的匠魂浇筑盆正统路线，而非零库存凿子变体或半砖拼合环路。 */
     @Test
     void diagnosticTreePrefersMissingCastingBasinForSearedStoneOverZeroStockChiselAndSlabRepack() {
         // FIX-013：在尚未摆放冶炼炉与浇铸盆 (TConstruct:SearedBlock@2) 时规划浇铸台 (SearedBlock@0 -> Smeltery@4)，
@@ -1097,6 +1111,7 @@ class CraftReliabilityFixesTest {
                 "Diagnostic tree must point to missing Casting Basin synthesis instead of dead Chisel/Slab loop");
     }
 
+    /** [FIX-014] 验证匠魂 ToolCore 损坏态判定、GT5u 铁轨/机器撬棍与镐子 Waila 可挖掘性消歧，以及直控挖掘期间的保护锁。 */
     @Test
     void tinkersToolCoreUsabilityCrowbarPickaxeDisambiguationAndDirectBreakGuard() {
         // 1. FIX-014 (BUG-014)：匠魂 ToolCore / GT MetaGeneratedTool 等非原版 ItemTool 的自定义 NBT 工具，
@@ -1155,6 +1170,7 @@ class CraftReliabilityFixesTest {
         assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.requiresBreakingBlockGuard(false, false));
     }
 
+    /** [FIX-015] 验证小容量匠魂冶炼炉按真实 maxLiquid 限制单波熔炼投入量，并支持熔炼与浇筑交错流式分片执行。 */
     @Test
     void smallSmelteryMaxLiquidCapsMeltWaveAndStreamsInterleavedCastingSlices() {
         // 1. FIX-015：单层 3x3（内部 1x1x1）冶炼炉 maxLiquid=1440 mB，熔化 6x 玻璃粉（每份 1000 mB）：
@@ -1187,6 +1203,7 @@ class CraftReliabilityFixesTest {
                 0, 0, 1000, 38880, 6));
     }
 
+    /** [FIX-016] 验证凿子等价团禁止多跳凿子自循环链，优先采用原生合成配方，同时保留单跳已有异色玻璃变体凿回原版玻璃的合法能力。 */
     @Test
     void chiselCliqueForbidsChiselToChiselChainsAndPreservesNativeSynthesisAndOneHopGlassFallback() {
         // FIX-016 (BUG-016)：当库存中已有 chisel:chisel 时，Chisel 2 的双向完全图雕琢团（12+ 种装饰变体两两互凿）
@@ -1357,6 +1374,7 @@ class CraftReliabilityFixesTest {
                 "Diagnostic tree must expand native 4x Brick -> Brick Block synthesis instead of Chisel clique");
     }
 
+    /** [FIX-017] 验证 RtsDummyContainer 挂载 45 槽镜像以通过 Hodgepodge 越界检查，将抽屉取物 S2FPacketSetSlot 实时同步回玩家主背包。 */
     @Test
     void dummyContainerSlotMirrorPassesHodgepodgeBoundsCheckForMainInvDrawerSync() {
         // FIX-017 (BUG-017)：GTNH 2.9.0 Hodgepodge MixinNetHandlerPlayClient_FixHandleSetSlot 在调用
@@ -1376,6 +1394,7 @@ class CraftReliabilityFixesTest {
         assertFalse(com.gtnhrts.ui.planner.RtsDummyContainer.SlotSyncPolicy.canForwardSlotUpdate(45, 45));
     }
 
+    /** [FIX-018] 验证多座匠魂冶炼炉并存时，上游熔炼与合金化阶段严格绑定至下游浇筑台/浇筑盆物理连通的同一冶炼炉控制器。 */
     @Test
     void multiSmelteryBindsMeltAndAlloyToDownstreamCastingLinkedSmelteryController() {
         // FIX-018 (BUG-018)：复现双冶炼炉基地布局：
@@ -1486,6 +1505,7 @@ class CraftReliabilityFixesTest {
         }
     }
 
+    /** [FIX-019] 验证库存仅有 1 本书时，“书 <-> 书架”提取机拆解环路能正确释放孤儿占用并回退至纸+皮革合成路线且保留清晰缺失诊断。 */
     @Test
     void bookAndBookshelfExtractorCycleWithOneBookInStockBacktracksToCraftingAndPreservesDiagnostics() {
         // FIX-019 (BUG-019)：复现库存持有 1x minecraft:book + chisel:chisel 且已放置蒸汽提取机 (gt.recipe.extractor) 时的真实场景：
@@ -1687,6 +1707,7 @@ class CraftReliabilityFixesTest {
         assertFalse(cycle3Plan.baseResourcesUsed.containsKey(catalystSide));
     }
 
+    /** [FIX-020] 验证后台直控挖掘（MineBlockAction）在 BaritoneEngine 空闲 tick 中不被误清 breakingBlock 锁，杜绝挖掘进度每 tick 归零。 */
     @Test
     void directControllerMiningRetainsBreakingGuardAcrossIdleBaritoneTickAndPreservesActiveBlockDamage() {
         try {
@@ -1739,6 +1760,7 @@ class CraftReliabilityFixesTest {
         }
     }
 
+    /** [FIX-020b] 验证 1 号冶炼炉已存流体绝不会跨炉虚抵 2 号空冶炼炉关联浇筑台的熔炼需求，杜绝下游浇筑台因空炉而卡死。 */
     @Test
     void multiSmelteryPreExistingTankFluidInSmelteryOneNeverSkipsMeltForCastingTableLinkedToEmptySmelteryTwo() {
         BlockPos3 smeltery1Pos = new BlockPos3(317, 5, -276);
@@ -1842,6 +1864,7 @@ class CraftReliabilityFixesTest {
                 "Diagnostic tree must report missing Copper/Zinc for Smeltery #2");
     }
 
+    /** [FIX-021] 验证胶水桶等零烫伤流体容器不误触发防烫伤丢弃，且下一工序即将取用的高炉热锭在无防具时免疫归仓-取料死循环乒乓。 */
     @Test
     void glueBucketAndZeroHeatDamageContainersNeverTriggerAntiScaldWhileHotIngotsPreventFetchPingPong() {
         // 1. FIX-020 Side 1：黏性凝胶桶 (TConstruct:buckets@25, glue ~473K)、杂酚油粘土桶、原版铁桶绝不误判为背包烫伤危险源！
@@ -1892,6 +1915,7 @@ class CraftReliabilityFixesTest {
                         false, false, false, false, false, false));
     }
 
+    /** [FIX-022] 验证匠魂浇筑等待浇注口断流后再取件、校验炉底首层流体余量达标才浇筑，并能检测浇筑台/盆半满异种残液堵塞。 */
     @Test
     void tinkersCastingWaitsForFaucetShutoffBeforeExtractVerifiesBottomFluidAmountAndDetectsPartialClog() {
         // 1. FIX-021 Part A：黏性凝胶桶 (Glue Bucket, 1000 mB) 在第 12 tick 极速冷却进 1 号槽时，
@@ -1951,6 +1975,7 @@ class CraftReliabilityFixesTest {
                 "16/144 mB glue with idle faucet and castingDelay=0 for 20 ticks is deadlocked and must self-heal");
     }
 
+    /** [FIX-022b] 验证 HUNT_MOB 桥接策略支持忽略大小写与模组前缀解析实体注册名，并将单次狩猎上限安全钳制在 1..64。 */
     @Test
     void huntMobPolicyResolvesCaseInsensitiveAndModPrefixedEntityNamesAndClampsBatchSize() {
         List<String> registered = Arrays.asList(
@@ -1971,9 +1996,10 @@ class CraftReliabilityFixesTest {
         assertEquals(64, com.gtnhrts.dev.RtsCommanderBridge.HuntMobPolicy.clampHuntCount(500));
     }
 
+    /** [FIX-023] 验证含多枚电子电路的 LV 机器在混有残留玻璃与 24 条玻璃粉回磨环路干扰下，仍能端到端一次规划成功。 */
     @Test
     void multiCircuitLvMachinePlansEndToEndFromRawStockDespiteLeftoverGlassAnd32RecipeGlassDustCycles() {
-        // FIX-023 (#106/#107/#108/#109):
+        // [FIX-023]（问题单 #106/#107/#108/#109）实机复现场景：
         // 完整复刻 GTNH 2.9.0 Era 2 (LV) 多电路机器（基础卷板机 @221 = LV机械方块 + 4x LV电动机 + 2x LV电动活塞
         // + 2x 双重钢板 + 2x 电路板 + 2x 1x锡线缆）从零电路库存一键全链规划，
         // 同时在箱内故意放入 1x 残留原版玻璃 (minecraft:glass) 并为玻璃粉 (@2890) 注入 24 条研磨通透玻璃/凿子玻璃/小撮玻璃粉的
@@ -2415,6 +2441,7 @@ class CraftReliabilityFixesTest {
         assertTrue(mockPlan.success, "Lambda IRecipeSource without precompiled graph must also plan full LV Bender cleanly");
     }
 
+    /** [FIX-024] 验证普通 GT 机器配方严格跳过带 mGuiParameter 忽略标记的匠魂铝黄铜锭等伪非消耗槽，杜绝缺料漏判。 */
     @Test
     void fix024GtUnifiedInputPolicyRejectsIgnoredTConstructSmelteryIngotForPlainGtMachineRecipe() {
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.GtUnifiedInputPolicy.isUnifiedCandidateAccepted(
@@ -2431,6 +2458,7 @@ class CraftReliabilityFixesTest {
                 "Any candidate rejected by GTOreDictUnificator.isInputStackEqual must not be added to plain GTRecipe alternatives");
     }
 
+    /** [FIX-024] 验证自动补造 GT 元工具（剪线钳等）优先选用库存现成钢板/铁板，而非需要多步冶炼的未备料铝铁合金。 */
     @Test
     void fix024MetaToolWireCuttersPrefersStockedSteelAndIronOverUnstockedMultiStepAlumite() {
         ItemKey wireCutter = ItemKey.of("gregtech:gt.metatool.01", 100, "剪线钳");
@@ -2648,6 +2676,7 @@ class CraftReliabilityFixesTest {
                 "Must NOT fire up Bricked Blast Furnace for 1x leftover Steel Ingot when 32x Iron Ingots sit in stock");
     }
 
+    /** [FIX-025] 验证手持水桶/流体容器交互强制走“走近对准 -> 右键使用”两步节奏，并按空桶/满桶动态切换液面射线命中模式。 */
     @Test
     void fix025UseItemPolicyEnforcesTwoStepBucketRightClickSideRaytraceAndLiquidStop() {
         // 1. 原版两段式右键回退：水桶/粘土水桶在普通方块上 onPlayerRightClick=false -> 必须继续调用 sendUseItemFacing！
@@ -2689,6 +2718,7 @@ class CraftReliabilityFixesTest {
                 "Must transition immediately once unobstructed side LOS is verified");
     }
 
+    /** [FIX-026] 验证多组件深层机器（基础组装机等）在 2048 RawStage 预算与 7/8 正向主干配额下可从基础原材料一键全链规划。 */
     @Test
     void fix026MultiComponentAssemblerPlansEndToEndInOneClickExceedingLegacy160RawStageCap() {
         // 1. 验证 DeepTreeBudgetPolicy 与粘性树脂基础材料终止边界（杜绝诊断树钻入橡胶蜂窝）
@@ -3152,6 +3182,7 @@ class CraftReliabilityFixesTest {
                 "Consolidation must merge 300+ raw DFS stages into a compact DAG (<90 stages), got " + planThree.stages.size());
     }
 
+    /** [FIX-027] 验证不可合成的深分支图（酿造台药水环路等）在诊断树节点与耗时预算保护下于 150ms 内快速收敛返回。 */
     @Test
     void fix027DiagnosticTreeCapsNodeAndTimeBudgetUnder150msForUncraftableBrewingStandDeepBranchingGraph() {
         // [BUG-026]：PLAN gregtech:gt.blockmachines 491 1（基础酿造室 = 1x 酿造台 [0 配方] + 28 层高分支兄弟子树 + 250 格库存）
@@ -3269,6 +3300,7 @@ class CraftReliabilityFixesTest {
                 "Reachable sibling branches must not pollute Final missing on diagnostic budget cutoff: " + failedPlan.summary);
     }
 
+    /** [FIX-027] 验证 LV 早期无流体装罐机时，可直接通过基础压缩机与基础离心机输出槽装填（gt_tank_fill:*）一步规划合成氮气单元。 */
     @Test
     void fix027LvNitrogenCellsPlanDirectlyViaBasicCompressorAndBasicCentrifugeOutputTankWithoutFluidCanner() {
         // [BUG-027]：验证 CokeOvenBucketPolicy.computeGtTankContainerScale 对 5x 压缩空气单元 -> 3900L 氮气
@@ -3385,6 +3417,7 @@ class CraftReliabilityFixesTest {
                 "Expected 4 batches (12 Nitrogen Cells >= 10, NOT 10 batches = 39 cells)");
     }
 
+    /** [FIX-028] 验证跨多组堆叠投料（>64）优先装入空闲输入槽并在机器仍在吞料运行时保护部分槽位，且严格按 Netty 同步后实装增量扣减账本。 */
     @Test
     void fix028MultiStackInputAccountingPrefersEmptySlotOverRunningPartialAndVerifiesActualLoadedDelta() {
         // 1. 复现 10:22:48..10:23:50 基础卷板机 78x 锡锭 -> 77/78 锡板停滞根因：
@@ -3444,6 +3477,7 @@ class CraftReliabilityFixesTest {
                 .canCompleteJobDespiteAuxiliaryBootstrapFailure(1, 1, mainStillPending));
     }
 
+    /** [FIX-028] 验证流体装罐机剔除“满单元 -> 空单元”自排空退化环路，并在空单元自举子规划中隔离 t=0 初始库存以杜绝氯气单元自锁。 */
     @Test
     void fix028CannerFilledToEmptyDrainFilterAndBootstrapTimeZeroStockIsolationPreventChlorineCellSelfDrainCycle() {
         // [BUG-028]：验证装罐机「氯单元 -> 空单元」排空配方被过滤，而「空单元 + 氯 -> 氯单元」正向灌装与「锡板 -> 空单元」保持畅通；
@@ -3520,6 +3554,7 @@ class CraftReliabilityFixesTest {
                 "Must never drain Chlorine Cell -> Empty Cell to supply Empty Cell for Chlorine Cell");
     }
 
+    /** [FIX-029] 验证副产流体满槽但无空单元时限制零进展重试次数并自动触发空单元重规划，同时为单方块超容流体产出预算充足空单元。 */
     @Test
     void fix029ByproductOutputFluidWaitPolicyCapsZeroCellRetriesAndBudgetsSingleblockOverflowCells() {
         // 1. 复现 [BUG-029]（960x 红石 -> 96x 红宝石粉 + 288,000L 水银）：
@@ -3606,6 +3641,7 @@ class CraftReliabilityFixesTest {
                 "With 43 UFC + 35 Empty Cell = 78 existing cells, planner must prepend 278 - 78 = 200 UFCs for 288kL Mercury");
     }
 
+    /** [FIX-030] 验证排液空容器预留与放行判定严格对称、铁桶/粘土桶不虚报 64 堆叠上限、UFC 不侵占一次性合成单元，且队列入队支持自动启动。 */
     @Test
     void fix030DrainContainerReservationSymmetryBucketCapUfcIsolationAndQueueAutoStart() {
         // 1. [BUG-030] 铁桶排液兜底安全上限与取存保护对称性（Reservation Symmetry）：
@@ -3715,6 +3751,7 @@ class CraftReliabilityFixesTest {
                 "As soon as projection placement finishes and control becomes idle, auto-launch queued CRAFT");
     }
 
+    /** [FIX-031] 验证常温气体单元不误触发低温防冻伤丢弃、流体垃圾桶直倒回收空单元，以及 EBF 与 UFC 循环互等时的主动收料破锁。 */
     @Test
     void fix031FluidTrashAntiScaldHarmonyCircularEbfUfcCollectUnblockAndResidualTankBuffer() {
         // 1. [BUG-031a] 常温化工气体单元（fluorine 沸点 53K、nitrogen 77K、oxygen 90K，GTUtility.getHeatDamageFromItem == 0.0f）
@@ -3776,6 +3813,7 @@ class CraftReliabilityFixesTest {
                 "基础流体提取机 output tank full of molten.glass (0/576); out of empty Fluid Cells", 0));
     }
 
+    /** [FIX-032] 验证匠魂冶炼炉活泼残留金属（铜+铝 -> 铝黄铜等）精准定位冲突、通过焦黑排液口 UFC 自动排空残液及青铜纯净合金路由。 */
     @Test
     void fix032SmelteryResidualConflictPinpointingDownstreamUnblockAndCleanBronzeRouting() {
         // 1. [BUG-032] 冲突残液精准定位：炉内同时含 tin.molten(1152) + molten.zinc(48) + molten.brass(144) + bronze.molten(144) 时，
@@ -3949,6 +3987,7 @@ class CraftReliabilityFixesTest {
                 "Planner must not route through contaminated molten.zinc Smeltery or 2:1 Bronze Ball Bearing loss: " + bronzePlan.stages);
     }
 
+    /** [FIX-033] 验证 GT 可复用模具/挤压机形状（32300..32399）与匠魂铸模绝不被回炉熔毁，且流体固化机 <1000L 精确浇筑阶段隔离 UFC 混装。 */
     @Test
     void fix033ReusableExtruderShapeNeverMeltedAndFluidSolidifierIsolatesSubThousandUfc() {
         // 1. [BUG-033a] 语言无关 + 中文 zh_CN 下严禁将 GT 压模机模头（32351 模头（杆））、流体固化模具（32306 模具（锭））、
@@ -4092,6 +4131,7 @@ class CraftReliabilityFixesTest {
                         + moltenSteelStageOutputs + " in " + plan.stages);
     }
 
+    /** [FIX-034] 验证不可堆叠流体桶（粘土水桶 maxStack=1）在抽屉与普通箱子中的单趟安全取料上限、部分成功放行及多波次流式补液。 */
     @Test
     void fix034UnstackableFluidBucketFetchCapPartialSuccessAndMultiWaveStreaming() {
         // 1. [BUG-034 实机同构复现]：12 格空闲槽位从储物抽屉/箱子提取 clayBucketWater@0（maxStackSize=1, 1000 mB/桶）满足 16,000L 水需求
@@ -4169,6 +4209,7 @@ class CraftReliabilityFixesTest {
         assertTrue(waves >= 5 && waves <= 10, "64,000L water with 12 initial free slots should complete in 5..10 waves, took " + waves);
     }
 
+    /** [FIX-035 / FIX-036] 验证流体装罐机退罐倒液（满单元 -> 流体）净目标增量守恒基线平移，以及 54/54 满箱同物品半组槽位合并与满仓精确报错。 */
     @Test
     void fix035FluidCannerUncanningTargetDeltaConservationAndFullStorageGuard() {
         // 1. [BUG-036 实机同构复现]：基础装罐机退罐 3x 氢氯酸单元 (30683) -> 3000L hydrochloricacid_gt5u
@@ -4221,6 +4262,7 @@ class CraftReliabilityFixesTest {
                 "Must NOT abort when player already carries >=1 ready streaming wave (readyToLaunchWithCarriedInputs=true)");
     }
 
+    /** [FIX-038] 验证多方块输出仓残留 <8000L（如 5000L 二氧化碳）异种流体阻碍停机时，自动触发排空模式将其 100% 彻底抽至 0L 解锁后续配方。 */
     @Test
     void fix038MultiblockSub8kOutputHatchMismatchedFluidUnblockToZero() {
         // [BUG-038 实机同构复现]：工业高炉 LV 单流体输出仓（metaID=61, 8000L）残留 5000L carbondioxide（< 8000L），

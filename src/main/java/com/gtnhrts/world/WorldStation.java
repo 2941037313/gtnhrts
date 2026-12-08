@@ -86,8 +86,9 @@ public final class WorldStation {
     public final List<BlockPos3> outputBuses;
     public final List<BlockPos3> inputHatches;
     public final List<BlockPos3> outputHatches;
-    /** FIX-018b：针对匠魂冶炼炉（{@link StationType#TIC_SMELTERY}），是否已采集该炉缸独立的实时熔融金属快照及其流体余量映射。 */
+    /** FIX-018b：针对匠魂冶炼炉（{@link StationType#TIC_SMELTERY}），是否已采集该炉缸独立的实时熔融金属快照。 */
     private final boolean smelteryFluidInventoryKnown;
+    /** 该座匠魂冶炼炉独立持有的不可变熔融流体余量映射（{@link ItemKey} -> mB），防止多炉并存时跨炉混算库存。 */
     private final Map<ItemKey, Integer> smelteryFluids;
 
     public WorldStation(BlockPos3 pos, StationType type, String machineId, String displayName,
@@ -112,6 +113,7 @@ public final class WorldStation {
                         int heatCapacity, boolean insideCleanroom, List<String> extraMachineIds,
                         List<BlockPos3> inputBuses, List<BlockPos3> outputBuses,
                         List<BlockPos3> inputHatches, List<BlockPos3> outputHatches) {
+        // 非匠魂冶炼炉或尚未读取炉缸流体的常规站点默认置 smelteryFluidInventoryKnown = false
         this(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, insideCleanroom, extraMachineIds,
                 inputBuses, outputBuses, inputHatches, outputHatches, false, Collections.emptyMap());
@@ -139,6 +141,7 @@ public final class WorldStation {
         this.inputHatches = inputHatches == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(inputHatches));
         this.outputHatches = outputHatches == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(outputHatches));
         this.smelteryFluidInventoryKnown = smelteryFluidInventoryKnown;
+        // 防御性深拷贝且仅保留正数毫桶的有效流体条目，确保 WorldStation 实例完全不可变
         if (smelteryFluids == null || smelteryFluids.isEmpty()) {
             this.smelteryFluids = Collections.emptyMap();
         } else {
@@ -305,6 +308,7 @@ public final class WorldStation {
                 RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"), 0, -1, -1);
     }
 
+    /** 构造携带当前炉缸独立熔融金属快照的匠魂冶炼炉站点实例（FIX-018b）。 */
     public static WorldStation ticSmeltery(BlockPos3 pos, Map<ItemKey, Integer> tankFluids) {
         return new WorldStation(pos, pos, StationType.TIC_SMELTERY, "tconstruct:smeltery",
                 RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"), 0, -1, -1,
@@ -313,10 +317,12 @@ public final class WorldStation {
                 true, tankFluids);
     }
 
+    /** 返回该匠魂冶炼炉是否已采集过实时炉缸流体快照。 */
     public boolean isSmelteryFluidInventoryKnown() {
         return smelteryFluidInventoryKnown;
     }
 
+    /** 返回该匠魂冶炼炉当前缓存的不可变炉缸熔融流体余量表（mB）。 */
     public Map<ItemKey, Integer> getSmelteryFluids() {
         return smelteryFluids;
     }
@@ -353,6 +359,7 @@ public final class WorldStation {
 
     public WorldStation withCleanroom(boolean cleanroom) {
         if (this.insideCleanroom == cleanroom) return this;
+        // 派生带超净间状态的新不可变实例时无损保留冶炼炉独立流体快照
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, cleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
                 smelteryFluidInventoryKnown, smelteryFluids);
@@ -362,6 +369,7 @@ public final class WorldStation {
         if (tag == null || tag.isEmpty() || extraMachineIds.contains(tag)) return this;
         List<String> next = new ArrayList<>(extraMachineIds);
         next.add(tag);
+        // 派生带附加标签的新不可变实例时无损保留冶炼炉独立流体快照
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
                 heatCapacity, insideCleanroom, next, inputBuses, outputBuses, inputHatches, outputHatches,
                 smelteryFluidInventoryKnown, smelteryFluids);

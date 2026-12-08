@@ -41,6 +41,7 @@ public final class StorageFetchAction implements IExecutionStep {
     public static final class ToolSlotPolicy {
         private ToolSlotPolicy() {}
 
+        /** 在候选工具槽保留分数组中选出得分最高（且 {@code >= 0}）的最佳可用工具槽索引；若无可用槽位则返回 {@code -1}。 */
         public static int selectBestToolSlotIndex(long[] slotRetentionScores) {
             if (slotRetentionScores == null || slotRetentionScores.length == 0) return -1;
             int bestIdx = -1;
@@ -65,18 +66,26 @@ public final class StorageFetchAction implements IExecutionStep {
      * </ul>
      */
     public static final class DrawerReachPolicy {
+        /** 抽屉正面无阻挡时允许的最大水平拾取半径（1.35 格，确保溢出掉落物被玩家自动吸附拾取）。 */
         public static final double MAX_PICKUP_HORIZ_DIST = 1.35D;
+        /** 抽屉正前方一格被方块阻挡时的最大回退水平交互半径。 */
         public static final double MAX_BLOCKED_FALLBACK_HORIZ_DIST = 2.35D;
+        /** StorageDrawers 服务端 {@code onBlockClicked} 允许的最大点击距离平方上限。 */
         public static final double MAX_SERVER_CLICK_DIST_SQ = 18.0D;
 
+        /** 抽屉点击连续未产生背包增量（零进展）时的恢复与终止裁决枚举。 */
         public enum StallDecision {
+            /** 继续重试点击当前抽屉槽位。 */
             RETRY_CLICK,
+            /** 精准微调走到抽屉正前方紧邻落脚格后再试。 */
             STEP_TO_EXACT_FRONT,
+            /** 确认无法取出物品，显式返回提取失败以避免外层死循环重派。 */
             FAIL_WITHDRAWAL
         }
 
         private DrawerReachPolicy() {}
 
+        /** 校验玩家当前位置是否同时满足服务端抽屉点击距离、垂直落脚层高对齐及正面掉落物自动拾取半径。 */
         public static boolean isWithinDrawerPickupReach(double playerX,
                                                         double playerFeetY,
                                                         double playerZ,
@@ -107,6 +116,7 @@ public final class StorageFetchAction implements IExecutionStep {
             return (hdx * hdx + hdz * hdz) <= (maxHoriz * maxHoriz);
         }
 
+        /** 根据连续零增量停滞次数与是否已执行过正前方贴近微调，裁决下一步重试、贴近或报错终止。 */
         public static StallDecision resolveStallDecision(int stallCount, boolean alreadyRepositionedToExactFront) {
             if (stallCount >= 4) {
                 return StallDecision.FAIL_WITHDRAWAL;
@@ -117,6 +127,7 @@ public final class StorageFetchAction implements IExecutionStep {
             return StallDecision.RETRY_CLICK;
         }
 
+        /** 判断本次点击储物抽屉是否应采用潜行整组提取（流体容器需凑满整组且放得下，固体材料满 16 件且放得下整组即整组提取）。 */
         public static boolean shouldTakeFullStack(boolean isFluid, int itemsNeeded, int maxStack, int freeSpace) {
             int safeMax = Math.max(1, maxStack);
             if (freeSpace < safeMax) {
@@ -137,10 +148,12 @@ public final class StorageFetchAction implements IExecutionStep {
      * </ul>
      */
     public static final class PartialFetchPolicy {
+        /** 提取不可堆叠物品（如满水陶桶/铁桶）时必须保留在玩家主背包中的最低周转空闲槽位数。 */
         public static final int MIN_SPARE_SLOTS_FOR_UNSTACKABLE = 2;
 
         private PartialFetchPolicy() {}
 
+        /** 判断在已成功取出至少 1 件物料后，当前背包空间是否已触及单波次安全上限而应作为流式部分提取成功（{@code DONE}）先行收尾。 */
         public static boolean shouldFinishAsPartialSuccess(int spaceForPrototype,
                                                            int emptyPlayerSlots,
                                                            int itemMaxStackSize,
@@ -182,6 +195,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private int drawerCooldownTicks;
     private int drawerClicksDone;
     private int drawerStallTicks;
+    /** 是否已执行过向储物抽屉正前方紧邻格的精准贴近重寻路。 */
     private boolean drawerRepositionedToExactFront;
     private int drawerPendingSyncTicks;
     private int drawerLastInvCount = -1;
@@ -259,6 +273,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
                 if (StorageDrawerBridge.isDrawerTile(te)) {
                     com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    // 严格按抽屉正面掉落拾取半径判定是否已到位；未到位则直接导航至抽屉正前方落脚格
                     if (isWithinDrawerReach(mc, te)) {
                         phase = Phase.DRAWER_FETCHING;
                     } else {
@@ -347,6 +362,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         phase = Phase.DRAWER_FETCHING;
                         return Status.RUNNING;
                     }
+                    // 首次寻路到达后若仍超出抽屉正面拾取半径，执行一次向抽屉正前方落脚格的精准微调；仍不可达则报错终止
                     if (!drawerRepositionedToExactFront) {
                         drawerRepositionedToExactFront = true;
                         BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
@@ -375,6 +391,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                     return Status.DONE;
                 }
+                // 取物中途若玩家发生位移偏离了抽屉正面拾取范围，立即切回寻路贴近抽屉正前方
                 if (!isWithinDrawerReach(mc, te)) {
                     dispatchWalkToDrawerFront(mc, te);
                     phase = Phase.DRAWER_WALK;
@@ -405,6 +422,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         ItemKey stalledKey = drawerLastKey;
                         drawerLastKey = null;
                         drawerLastInvCount = -1;
+                        // 连续点击抽屉无增量时：满 2 次先贴近抽屉正前方重试，满 4 次直接报错而非清零缺口伪造完成
                         DrawerReachPolicy.StallDecision decision = DrawerReachPolicy.resolveStallDecision(
                                 drawerStallTicks, drawerRepositionedToExactFront);
                         if (decision == DrawerReachPolicy.StallDecision.STEP_TO_EXACT_FRONT) {
@@ -440,6 +458,7 @@ public final class StorageFetchAction implements IExecutionStep {
                     int freeSpace = countPlayerMainInvSpaceFor(mc, match.prototype);
                     int maxStack = Math.max(1, match.prototype.getMaxStackSize());
                     int emptySlots = countEmptyPlayerMainInvSlots(mc);
+                    // [FIX-034]：不可堆叠陶桶/流体桶或大容量分波次提取触及背包预留空槽底线时，干净收尾先行装机倾倒
                     if (PartialFetchPolicy.shouldFinishAsPartialSuccess(freeSpace, emptySlots, maxStack, fetchedAnything)) {
                         StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                         GtnhRtsMod.LOG.info("[StorageFetch] Partial wave complete from Drawer@{} (fetched={}, emptySlots={}, maxStack={}) -> streaming to machine",
@@ -459,6 +478,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         itemsNeeded = need;
                     }
 
+                    // 由纯逻辑策略统一裁决本次点击是否使用潜行整组提取（确保背包剩余容量足以吃下整组）
                     boolean takeFullStack = DrawerReachPolicy.shouldTakeFullStack(
                             key.isFluid(), itemsNeeded, maxStack, freeSpace);
 
@@ -656,6 +676,7 @@ public final class StorageFetchAction implements IExecutionStep {
                                 chosenSlot = s;
                             }
                         } else if (st.getMaxStackSize() <= 1 || st.isItemStackDamageable() || st.hasTagCompound()) {
+                            // 对单件/带耐久/带 NBT 的工具或特殊组件按保留分择优挑选最佳状态的一件
                             long score = com.gtnhrts.baritone.world.ToolSet1710.getToolRetentionScore(st);
                             if (score > bestToolRetentionScore) {
                                 bestToolRetentionScore = score;
@@ -672,6 +693,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         Slot dest = findPlayerDestinationSlot(slots, st);
                         int stMaxStack = Math.max(1, st.getMaxStackSize());
                         int emptyPlayerSlots = countEmptyPlayerSlots(slots);
+                        // [FIX-034]：箱子/AE2 取物期间若已取出部分波次物料且背包触及安全余量底线，立即关窗作为部分波次成功返回
                         if (dest == null || PartialFetchPolicy.shouldFinishAsPartialSuccess(
                                 countPlayerSpaceFor(slots, st), emptyPlayerSlots, stMaxStack, fetchedAnything)) {
                             if (dest == null && !fetchedAnything) {
@@ -697,6 +719,7 @@ public final class StorageFetchAction implements IExecutionStep {
                             satisfiedAmount = takeItems;
                         }
                         int totalSpaceForStack = countPlayerSpaceFor(slots, st);
+                        // 提取不可堆叠物品且空闲槽位紧俏时禁用整格 Shift，改走精确移动以确保严格留足预留周转空槽
                         boolean allowFullSlotShift = stMaxStack > 1
                                 || emptyPlayerSlots > PartialFetchPolicy.MIN_SPARE_SLOTS_FOR_UNSTACKABLE + 1;
                         if (allowFullSlotShift && takeItems >= st.stackSize && totalSpaceForStack >= st.stackSize) {
@@ -771,6 +794,7 @@ public final class StorageFetchAction implements IExecutionStep {
         return space;
     }
 
+    /** 统计当前打开容器视图中玩家背包区域的空白槽位数量。 */
     private static int countEmptyPlayerSlots(ContainerSlotAdapter slots) {
         if (slots == null || slots.playerSlots == null) return 0;
         int empty = 0;
@@ -780,6 +804,7 @@ public final class StorageFetchAction implements IExecutionStep {
         return empty;
     }
 
+    /** 统计玩家主背包（36 格标准范围）中的空白槽位数量。 */
     private static int countEmptyPlayerMainInvSlots(Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
         ItemStack[] main = mc.thePlayer.inventory.mainInventory;
@@ -791,6 +816,7 @@ public final class StorageFetchAction implements IExecutionStep {
         return empty;
     }
 
+    /** 判断玩家当前位置是否处于储物抽屉正面合法点击与掉落物自动吸附拾取范围内。 */
     private boolean isWithinDrawerReach(Minecraft mc, TileEntity te) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
         int side = StorageDrawerBridge.getFrontSide(te);
@@ -808,6 +834,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 offX, offZ, exactFront.y, blocked);
     }
 
+    /** 向储物抽屉正前方地面落脚格派发 Baritone 寻路目标（若正前方被挡则退化为半径 1 近邻目标）。 */
     private void dispatchWalkToDrawerFront(Minecraft mc, TileEntity te) {
         BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
         if (isStandTileBlocked(mc, exactFront)) {
@@ -817,6 +844,7 @@ public final class StorageFetchAction implements IExecutionStep {
         }
     }
 
+    /** 检查候选站位格脚部或头部两格空间是否被阻挡移动的实体方块占据。 */
     private static boolean isStandTileBlocked(Minecraft mc, BlockPos3 stand) {
         if (mc == null || mc.theWorld == null || stand == null) return false;
         net.minecraft.block.Block b0 = mc.theWorld.getBlock(stand.x, stand.y, stand.z);
@@ -826,6 +854,7 @@ public final class StorageFetchAction implements IExecutionStep {
         return block0 || block1;
     }
 
+    /** 计算储物抽屉正前方一格对应的地面落脚坐标（兼容架设在墙面高处的多层抽屉墙，自动向下寻找实心落脚地板）。 */
     private BlockPos3 computeExactDrawerFrontStandPos(Minecraft mc, TileEntity te) {
         int side = StorageDrawerBridge.getFrontSide(te);
         ForgeDirection fd = ForgeDirection.getOrientation(side);
@@ -912,6 +941,7 @@ public final class StorageFetchAction implements IExecutionStep {
         int total = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st == null || st.stackSize <= 0) continue;
+            // FIX-010：统计背包已获取数量时忽略已无法用于合成的残损工具，确保真正取出健康的可用工具
             if (com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(st)) continue;
             if (!ItemKeyAdapter.stackMatches(st, key)) continue;
             if (key.isFluid()) {

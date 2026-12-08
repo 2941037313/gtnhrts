@@ -70,8 +70,9 @@ public final class RtsRecipeButtonHandler {
         }
 
         /**
-         * 仅当玩家从 RTS「合成配方树」点击节点进入配方选择模式（{@code [S]} 按钮）时才钉选所点 NEI 配方；
-         * 普通浏览 NEI 点击 {@code [R]} 一律以产物优先（绝不自动钉选配方或机器）。
+         * 判断点击 NEI 配方按钮时是否应当钉选当前页面配方：
+         * 仅当玩家从 RTS「合成配方树」点击节点进入配方选择模式（{@code [S]} 按钮）且队列正处于待解析状态时才执行钉选；
+         * 普通浏览 NEI 点击 {@code [R]} 下单一律以目标产物为准（绝不自动锁死当前页面配方或机器，保证规划器可全局择优）。
          */
         public static boolean shouldPinClickedNeiRecipe(boolean resolveMode, boolean resolvingInQueue) {
             return resolveMode && resolvingInQueue;

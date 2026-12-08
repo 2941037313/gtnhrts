@@ -239,6 +239,7 @@ public final class RtsHudOverlay {
             }
 
             List<Line> lines = cachedLines;
+            // 动态反射探测 WAILA 是否加载并停靠于右下角（GTNH 2.9.0 默认布局），按需抬高 HUD 卡片底部边距避免遮挡
             boolean avoidWailaBottomRight = detectWailaDockedBottomRight();
             int[] bounds = LayoutPolicy.computeCardBounds(vw, vh, lines.size(), cachedContentW, avoidWailaBottomRight);
             int cx = bounds[0];
@@ -414,6 +415,7 @@ public final class RtsHudOverlay {
                                                        int wailaPosX,
                                                        int wailaPosY) {
             if (!wailaDetected || !wailaVisible) return false;
+            // WAILA 归一化坐标范围 0..10000，X/Y 同时 >= 5500 表示停靠在屏幕右下象限
             return wailaPosX >= 5500 && wailaPosY >= 5500;
         }
 
@@ -440,12 +442,15 @@ public final class RtsHudOverlay {
             int bottomMargin;
             int topSafe;
             if (avoidBottomRightWaila && safeVh >= 480) {
+                // 标准视口且需避让右下角 WAILA：将卡片锚定至右侧中腰带（底部预留 >=34%，顶部预留 >=29.5% 避让右上角 JourneyMap 小地图）
                 bottomMargin = Math.max(180, (int) Math.round(safeVh * 0.34));
                 topSafe = Math.max(56, (int) Math.round(safeVh * 0.295));
             } else if (avoidBottomRightWaila && safeVh >= 320) {
+                // 中等高度视口且需避让右下角 WAILA：适度抬高底边距并保留基础顶边距
                 bottomMargin = Math.max(110, (int) Math.round(safeVh * 0.30));
                 topSafe = 56;
             } else {
+                // 未开启/无需避让 WAILA 或超矮窗口：采用紧凑上下安全边距
                 bottomMargin = safeVh >= 280 ? 54 : 12;
                 topSafe = safeVh >= 240 ? 56 : 12;
             }
@@ -516,12 +521,17 @@ public final class RtsHudOverlay {
         }
     }
 
+    /** WAILA 反射句柄懒加载状态与字段/方法缓存（软依赖，无硬编译期耦合）。 */
     private static volatile boolean wailaReflectChecked;
     private static volatile boolean wailaPresent;
     private static java.lang.reflect.Field fWailaPosX;
     private static java.lang.reflect.Field fWailaPosY;
     private static java.lang.reflect.Method mWailaIsOverlayVisible;
 
+    /**
+     * 通过双重检查锁反射读取 WAILA 的 {@code OverlayConfig.posX/posY} 与 {@code OverlayRenderer.isOverlayVisible()}，
+     * 实时判断当前客户端右下角是否正显示 WAILA 浮窗；反射读取异常时保守返回 {@code true} 以优先避免遮挡。
+     */
     private static boolean detectWailaDockedBottomRight() {
         if (!wailaReflectChecked) {
             synchronized (RtsHudOverlay.class) {

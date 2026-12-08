@@ -47,6 +47,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
     private final int maxClicks;
     private Phase phase = Phase.INIT;
     private Ae2PickBlockFetchAction fetchProjector;
+    /** 已尝试过的多方块控制器视线站位集合，防止自动建造放出的外壳挡住视线后在同一死角反复寻路。 */
     private final java.util.Set<BlockPos3> triedControllerVantages = new java.util.HashSet<>();
     private int swapWaitTicks;
     private int clicksSent;
@@ -146,6 +147,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                     if (InputOverrideHandler.findReachableBlockHit(mc, controllerPos) != null) {
                         return equipProjectorOrClick(mc);
                     }
+                    // 到达后若控制器被新建造的方块遮挡，最多轮换 4 个未尝试过的有视线候选站位继续触发构建
                     if (triedControllerVantages.size() < 4) {
                         BlockPos3 nextVantage = selectNextUntriedControllerVantage(mc);
                         if (nextVantage != null) {
@@ -279,6 +281,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
             BaritoneEngine.get().cancel();
             return equipProjectorOrClick(mc);
         }
+        // 优先挑选尚未尝试过的无遮挡控制器视线站位并登记，避免重复走向被外壳挡住的死角
         BlockPos3 vantage = selectNextUntriedControllerVantage(mc);
         if (vantage != null) {
             triedControllerVantages.add(vantage);
@@ -291,6 +294,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    /** 按距离与视线质量依次挑选尚未尝试过的控制器无遮挡交互站位。 */
     private BlockPos3 selectNextUntriedControllerVantage(Minecraft mc) {
         java.util.List<BlockPos3> cands = InputOverrideHandler.findLineOfSightStandCandidates(mc, controllerPos, true);
         if (cands != null) {

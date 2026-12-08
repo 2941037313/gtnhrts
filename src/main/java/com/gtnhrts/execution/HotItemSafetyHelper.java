@@ -124,6 +124,11 @@ public final class HotItemSafetyHelper {
                     || ("magicbees:capsule.magic".equals(reg) && meta == 2);
         }
 
+        /**
+         * 判断给定注册名是否属于 GTNH 2.9.0 中不会触发 GT5u 背包热伤的常规桶类容器（FIX-020）：
+         * 涵盖匠魂流体桶（如 {@code TConstruct:buckets@25} 黏性凝胶桶）、原版水/奶/熔岩桶（熔岩在含流体名校验处单独拦截）、
+         * Forge 通用满桶及非岩浆类的烧制粘土桶（排除 {@code clayBucketLava}）。
+         */
         public static boolean isSafeNonScaldingBucketRegistry(String registryId) {
             if (registryId == null || registryId.isEmpty()) return false;
             String reg = registryId.trim().toLowerCase(Locale.ROOT);
@@ -157,6 +162,11 @@ public final class HotItemSafetyHelper {
                     || fl.equals("deuterium") || fl.equals("tritium") || fl.equals("ammonia");
         }
 
+        /**
+         * 无头回退模式下的流体危险性判定（FIX-020 / FIX-031a）：
+         * 显式豁免胶水、杂酚油、水、牛奶、生物质等无害温热液体以及常温元素/化工气体；
+         * 仅将熔融金属（{@code molten.*}）、等离子体、岩浆、蒸汽、过热流体、烈焰炽焱、深冷流体或 {@code >= 1300K} 的超高温流体判为危险源。
+         */
         public static boolean isHazardousFluidDescriptor(String fluidName, int temperatureKelvin) {
             if (fluidName == null || fluidName.isEmpty()) return false;
             String fl = fluidName.trim().toLowerCase(Locale.ROOT);
@@ -180,6 +190,11 @@ public final class HotItemSafetyHelper {
             return temperatureKelvin >= 1300;
         }
 
+        /**
+         * 统一判定实时物品栈在 GTNH 2.9.0 中是否构成真实背包烫伤或深冷冻伤威胁（FIX-020 / FIX-031a）：
+         * 优先放行非岩浆安全桶类，并在存在 {@code GTUtility.getHeatDamageFromItem} 反射结果时严格以其非零热伤值、
+         * {@code HazardousItems.xml} 显式灼烧表及真实深冷流体（排除常温气体）为准；无反射环境（单测）时回退至矿辞、Meta 区间与流体描述符启发式规则。
+         */
         public static boolean isLiveStackScaldOrFrostHazard(Float gtHeatDamageReflectResult,
                                                             String registryId,
                                                             int meta,
@@ -233,16 +248,23 @@ public final class HotItemSafetyHelper {
      * 同时确保 HV / EV / IV 工业高炉产出的热坎塔尔 / 热钛 / 热钨钢锭零滞留直传真空冷冻机！
      */
     public static final class AntiScaldDispatchPolicy {
+        /** 检测到背包内存在无防护烫伤/冻伤危险物品时的处置动作枚举。 */
         public enum Action {
+            /** 立即补充装填入正在运行且尚缺该输入的机器工序。 */
             TOP_UP_RUNNING_STAGE,
+            /** 立即启动已就绪的下游消费工序（如将热锭送入真空冷冻机）。 */
             LAUNCH_READY_CONSUMER,
+            /** 血量安全且该物品正被当前分批取料工序占用时，暂留在背包继续取齐剩余输入，防止取存乒乓死循环。 */
             HOLD_FOR_ACTIVE_STAGE_FETCH,
+            /** 血量安全且属于无用危险副产物流体单元时，直接送往附近流体垃圾桶排空回收空单元。 */
             RECYCLE_AT_FLUID_TRASH,
+            /** 无可直传去向或血量危急（{@code <= 6.0F}）时，紧急卸入附近安全箱子。 */
             OFFLOAD_TO_SAFE_CHEST
         }
 
         private AntiScaldDispatchPolicy() {}
 
+        /** 向后兼容的防烫伤调度决策重载（默认不可通过流体垃圾桶排空回收）。 */
         public static Action decideAction(boolean hasRunningTopUpTarget,
                                           boolean hasReadyConsumerStage,
                                           boolean consumerIsMultiblock,
@@ -253,6 +275,9 @@ public final class HotItemSafetyHelper {
                     allConsumerInputsInInv, reservedByActiveStepStage, false, emergencyCriticalHealth);
         }
 
+        /**
+         * 按优先级裁决无防护危险物品的处置去向：运行中补料 -> 就绪下游直传 -> 分批取料暂留 -> 流体垃圾桶排空 -> 安全箱紧急卸载。
+         */
         public static Action decideAction(boolean hasRunningTopUpTarget,
                                           boolean hasReadyConsumerStage,
                                           boolean consumerIsMultiblock,
@@ -283,6 +308,7 @@ public final class HotItemSafetyHelper {
         if (stack == null || stack.getItem() == null) return false;
         String reg = String.valueOf(Item.itemRegistry.getNameForObject(stack.getItem())).toLowerCase(Locale.ROOT);
         int meta = stack.getItemDamage();
+        // FIX-020：非岩浆安全桶类（如匠魂黏性凝胶桶、杂酚油粘土桶等）在 GTNH 中无背包热伤，直接快速放行
         if (ProtectionPolicy.isSafeNonScaldingBucketRegistry(reg)) {
             return false;
         }
@@ -307,6 +333,7 @@ public final class HotItemSafetyHelper {
             }
         } catch (Throwable ignored) {}
 
+        // 若成功获取 GT5u 原生热伤反射值，直接交由精确规则裁决；否则走矿辞与注册名无头回退路径
         if (gtDmg != null) {
             return ProtectionPolicy.isLiveStackScaldOrFrostHazard(
                     gtDmg, reg, meta, containedFluidName, containedFluidTemp, false, null, null);
@@ -336,6 +363,7 @@ public final class HotItemSafetyHelper {
             return isHotFluidName(key.getFluidName());
         }
         String reg = key.registryId != null ? key.registryId.toLowerCase(Locale.ROOT) : "";
+        // FIX-020：豁免无背包热伤的常规流体桶，同时显式拦截 HazardousItems.xml 中的岩浆粘土桶等灼烧物
         if (ProtectionPolicy.isSafeNonScaldingBucketRegistry(reg)) {
             return false;
         }
@@ -350,6 +378,7 @@ public final class HotItemSafetyHelper {
                 return true;
             }
         }
+        // GT5u MetaGenerated_Item_01 中 12000..12999 对应 OrePrefixes.ingotHot 高温热锭区间
         if (reg.contains("gt.metaitem.01") && key.meta >= 12000 && key.meta < 13000) {
             return true;
         }
@@ -408,6 +437,7 @@ public final class HotItemSafetyHelper {
             if (fs != null && fs.amount > 0 && fs.getFluid() != null) {
                 String fname = fs.getFluid().getName();
                 int temp = fs.getFluid().getTemperature(fs);
+                // FIX-031a：剔除沸点 <= 220K 但常温装在单元内无冻伤的气体（如氟气、氧气、氮气、氢气）
                 if (ProtectionPolicy.isCryogenicFluidName(fname)
                         || (!ProtectionPolicy.isNonCryogenicRoomTempGasName(fname)
                                 && temp > 0
@@ -424,6 +454,7 @@ public final class HotItemSafetyHelper {
         if (fluidName == null || fluidName.isEmpty()) return false;
         if (ProtectionPolicy.isCryogenicFluidName(fluidName)) return true;
         String fl = fluidName.trim().toLowerCase(Locale.ROOT);
+        // FIX-031a：常温气体虽在 FluidRegistry 中记录了低温沸点，但不属于深冷冻伤流体
         if (ProtectionPolicy.isNonCryogenicRoomTempGasName(fl)) return false;
         try {
             net.minecraftforge.fluids.Fluid f = net.minecraftforge.fluids.FluidRegistry.getFluid(fl);

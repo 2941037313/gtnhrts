@@ -556,6 +556,7 @@ public final class RtsCommanderBridge {
             case "ALL_QUESTS":
             case "MAIN_QUESTS":
             case "ALL_MAIN_QUESTS": {
+                // 导出 BetterQuesting 任务快照：MAIN_QUESTS / ALL_MAIN_QUESTS 仅过滤输出 0 -> IV 主线及其必经前置闭包
                 String filter = parts.length >= 2 ? line.substring(parts[0].length()).trim() : "";
                 boolean includeAll = "ALL_QUESTS".equals(cmd) || "ALL_MAIN_QUESTS".equals(cmd);
                 boolean mainOnly = "MAIN_QUESTS".equals(cmd) || "ALL_MAIN_QUESTS".equals(cmd);
@@ -734,6 +735,7 @@ public final class RtsCommanderBridge {
             }
 
             case "HUNT_MOB": {
+                // 解析原版或模组标准 EntityList 注册名，并在内置服务端调度生物生成与玩家归因击杀（推进 BetterQuesting TaskHunt 狩猎任务）
                 if (parts.length < 2) return "USAGE: HUNT_MOB <entityName> [count]";
                 final String rawEntityName = parts[1];
                 final int count = HuntMobPolicy.clampHuntCount(parts.length >= 3 ? Integer.parseInt(parts[2]) : 1);
@@ -2594,6 +2596,7 @@ public final class RtsCommanderBridge {
             }
 
             case "OPEN_ORESIM_SUBTAB": {
+                // 打开或复用 LiquidCommanderScreen 的 ORESIM 勘探路由，并反射切入指定子页签（如 cracker）同时清零快照缓存时间戳
                 String sub = parts.length >= 2 ? parts[1].trim() : "cracker";
                 com.gtnhrts.ui.screen.LiquidCommanderScreen scr;
                 if (mc.currentScreen instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen) {
@@ -2619,26 +2622,31 @@ public final class RtsCommanderBridge {
             }
 
             case "CRACKER_RESET": {
+                // 清空 SeedCracker 已采集的结构、矿脉与生物群系观测记录并重置求解器状态
                 com.gtnhrts.api.ui.OreSimUiApi.get().resetSeedCracker();
                 return "CRACKER_RESET ok";
             }
 
             case "CRACKER_SCAN": {
+                // 立即以玩家为中心扫描指定区块半径内的 GTNH 结构、矿脉与群系特征，并返回最新观测快照
                 int r = parts.length >= 2 ? Integer.parseInt(parts[1]) : 8;
                 com.gtnhrts.api.ui.UiActionResult res = com.gtnhrts.api.ui.OreSimUiApi.get().scanLoadedChunksNow(r);
                 return "CRACKER_SCAN ok=" + res.ok + " msg=[" + res.message + "]\n" + formatCrackerSnapshot();
             }
 
             case "CRACKER_START": {
+                // 启动后台异步 GTNH 48 位 / 64 位世界种子反推任务
                 com.gtnhrts.api.ui.UiActionResult res = com.gtnhrts.api.ui.OreSimUiApi.get().startSeedCracker();
                 return "CRACKER_START ok=" + res.ok + " msg=[" + res.message + "]";
             }
 
             case "CRACKER_STATUS": {
+                // 查询后台 SeedCracker 实时进度、信息熵与候选种子快照
                 return formatCrackerSnapshot();
             }
 
             case "PREDICT_GTNH_CANDIDATES": {
+                // 从内置服务端主世界真实种子正推原点周边的 GTNH 现代村庄、LootGames 解谜地牢、AE2 陨石与 Witchery 柳条人理论候选点（供实机反推验证）
                 net.minecraft.server.MinecraftServer srv = net.minecraft.server.MinecraftServer.getServer();
                 WorldServer ws = srv != null ? srv.worldServerForDimension(0) : null;
                 if (ws == null) return "ERR: Overworld not loaded";
@@ -2694,6 +2702,7 @@ public final class RtsCommanderBridge {
 
             case "SAVE_AND_QUIT": {
                 StationRegistry.get().onWorldUnloadOrDisconnect();
+                // 卸载世界前先显式关闭活动 GUI，触发虚拟容器恢复钩子并释放输入焦点
                 if (mc.currentScreen != null) {
                     try {
                         mc.displayGuiScreen(null);
@@ -2707,6 +2716,7 @@ public final class RtsCommanderBridge {
                         mc.loadWorld(null);
                     } catch (Throwable ignored) {}
                 }
+                // 先切回原版主菜单再请求安全退出，防止停留在半卸载场景引发渲染线程竞争
                 try {
                     mc.displayGuiScreen(new net.minecraft.client.gui.GuiMainMenu());
                 } catch (Throwable ignored) {}
@@ -2990,6 +3000,7 @@ public final class RtsCommanderBridge {
 
     private String buildStatusReport(Minecraft mc) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
+            // 客户端尚处于主菜单或跨世界加载过渡期时返回明确占位状态，避免读取 thePlayer 触发 NPE
             return "STATE=NOT_IN_WORLD\n";
         }
         StringBuilder sb = new StringBuilder();
@@ -3026,28 +3037,23 @@ public final class RtsCommanderBridge {
     }
 
     /**
-     * 零 Minecraft / BetterQuesting 依赖的「0 &rarr; IV 全主线」任务图拓扑分类策略（[FIX-008]）。
-     *
-     * <p>结合 BetterQuesting {@code NativeProps.MAIN} 标记、{@code NativeProps.LOGIC_QUEST} 布尔门语义与
-     * {@code getRequirements()} 前置依赖有向图：</p>
-     * <ol>
-     *   <li>先从 {@code Tier 6 - LuV .. Tier 12 - UMV / Endgame Goals} 正向传播识别所有跨入后 IV 时代的封锁节点
-     *       （例如 {@code Tier 5 - IV} 页签内依赖 {@code LuV Energy Hatch} 的 {@code Getting Samarium in LuV}），防止污染 IV 收官审计；</li>
-     *   <li>以 {@code And So, It Begins} 至 {@code Tier 5 - IV} 八大主线章节全部非后 IV {@code MAIN} 任务及
-     *       {@code Space Race} 一/二阶火箭主线里程碑为种子，沿正向前置条件（排除 {@code NAND/NOR} 互斥锁）求反向传递闭包；</li>
-     *   <li>将闭包内自带 {@code MAIN} 标记的任务归为 {@link QuestRole#MAIN}，闭包内非 {@code MAIN} 但解锁主线必经的前置任务归为
-     *       {@link QuestRole#MAIN_PREREQ}，其余可选支线与后 IV 任务归为 {@link QuestRole#SIDE}。</li>
-     * </ol>
+     * 零 Minecraft 依赖的 {@code HUNT_MOB} 狩猎调试指令批量钳制与标准实体注册名解析策略。
      */
     public static final class HuntMobPolicy {
+        /** 单次狩猎指令允许生成的最大生物数量上限，防止误传超大数值拖垮服务端。 */
         public static final int MAX_HUNT_BATCH = 64;
 
         private HuntMobPolicy() {}
 
+        /** 将请求击杀数量钳制在安全区间 {@code [1..MAX_HUNT_BATCH]} 内。 */
         public static int clampHuntCount(int requestedCount) {
             return Math.max(1, Math.min(MAX_HUNT_BATCH, requestedCount));
         }
 
+        /**
+         * 将用户输入的目标生物名（支持携带 {@code minecraft:} 前缀、大小写混写或省略模组前缀的短名）
+         * 解析为 1.7.10 {@code EntityList.stringToClassMapping} 中的精确注册名。
+         */
         public static String resolveCanonicalEntityName(String requestedName, Collection<String> registeredNames) {
             if (requestedName == null) return null;
             String trimmed = requestedName.trim();
@@ -3059,16 +3065,19 @@ public final class RtsCommanderBridge {
             if (registeredNames == null || registeredNames.isEmpty()) {
                 return stripped;
             }
+            // 1. 精确大小写匹配
             for (String reg : registeredNames) {
                 if (stripped.equals(reg) || trimmed.equals(reg)) {
                     return reg;
                 }
             }
+            // 2. 忽略大小写全名匹配
             for (String reg : registeredNames) {
                 if (reg != null && (reg.equalsIgnoreCase(stripped) || reg.equalsIgnoreCase(trimmed))) {
                     return reg;
                 }
             }
+            // 3. 模组点分后缀匹配（例如输入 "FireBat" 匹配 "Thaumcraft.FireBat"）
             String dotSuffix = "." + stripped.toLowerCase(Locale.ROOT);
             for (String reg : registeredNames) {
                 if (reg != null && reg.toLowerCase(Locale.ROOT).endsWith(dotSuffix)) {
@@ -3079,6 +3088,10 @@ public final class RtsCommanderBridge {
         }
     }
 
+    /**
+     * 在内置服务端玩家身旁生成指定数量的生物并以玩家伤害源（{@code DamageSource.causePlayerDamage}）瞬杀，
+     * 用于在端到端主线验证中真实触发 BetterQuesting {@code TaskHunt} 击杀事件监听，同时无损保护玩家血量。
+     */
     private void huntMobsOnServer(String canonicalEntityName, int count) {
         try {
             net.minecraft.server.MinecraftServer srv = net.minecraft.server.MinecraftServer.getServer();
@@ -3110,12 +3123,14 @@ public final class RtsCommanderBridge {
                 net.minecraft.util.DamageSource playerDmg =
                         net.minecraft.util.DamageSource.causePlayerDamage(ep);
                 living.attackEntityFrom(playerDmg, 1000.0F);
+                // 若特殊精英/免疫怪在单次高额玩家伤害下仍未死亡，强制补发 onDeath(playerDmg) 确保掉落与 BQ 击杀钩子完整触发
                 if (!living.isDead && living.getHealth() > 0.0F) {
                     living.onDeath(playerDmg);
                     living.setDead();
                 }
                 killed++;
             }
+            // 恢复因反伤词缀（如巫术/精英怪荆棘）可能损耗的玩家生命值
             if (ep.getHealth() < savedHealth) {
                 ep.setHealth(savedHealth);
             }
@@ -3126,10 +3141,28 @@ public final class RtsCommanderBridge {
         }
     }
 
+    /**
+     * 零 Minecraft / BetterQuesting 依赖的「0 &rarr; IV 全主线」任务图拓扑分类策略（[FIX-008]）。
+     *
+     * <p>结合 BetterQuesting {@code NativeProps.MAIN} 标记、{@code NativeProps.LOGIC_QUEST} 布尔门语义与
+     * {@code getRequirements()} 前置依赖有向图：</p>
+     * <ol>
+     *   <li>先从 {@code Tier 6 - LuV .. Tier 12 - UMV / Endgame Goals} 正向传播识别所有跨入后 IV 时代的封锁节点
+     *       （例如 {@code Tier 5 - IV} 页签内依赖 {@code LuV Energy Hatch} 的 {@code Getting Samarium in LuV}），防止污染 IV 收官审计；</li>
+     *   <li>以 {@code And So, It Begins} 至 {@code Tier 5 - IV} 八大主线章节全部非后 IV {@code MAIN} 任务及
+     *       {@code Space Race} 一/二阶火箭主线里程碑为种子，沿正向前置条件（排除 {@code NAND/NOR} 互斥锁）求反向传递闭包；</li>
+     *   <li>将闭包内自带 {@code MAIN} 标记的任务归为 {@link QuestRole#MAIN}，闭包内非 {@code MAIN} 但解锁主线必经的前置任务归为
+     *       {@link QuestRole#MAIN_PREREQ}，其余可选支线与后 IV 任务归为 {@link QuestRole#SIDE}。</li>
+     * </ol>
+     */
     public static final class MainlineQuestPolicy {
+        /** 任务在 0 -> IV 主线拓扑图中的三态角色分类。 */
         public enum QuestRole {
+            /** 带 BetterQuesting 原生 MAIN 齿轮/主线标记且位于 0 -> IV 主线闭包内的核心任务。 */
             MAIN("MAIN"),
+            /** 虽未标 MAIN，但位于解锁某个 0 -> IV 主线任务必经前置路径上的硬性前置任务。 */
             MAIN_PREREQ("MAIN-PREREQ"),
+            /** 非必经支线任务或跨入 LuV 及更高时代的后 IV 任务。 */
             SIDE("SIDE");
 
             public final String tag;
@@ -3138,11 +3171,13 @@ public final class RtsCommanderBridge {
                 this.tag = tag;
             }
 
+            /** 判断该任务是否属于 0 -> IV 主线或必经前置任务。 */
             public boolean isMainlineOrPrereq() {
                 return this == MAIN || this == MAIN_PREREQ;
             }
         }
 
+        /** 剥离 BetterQuesting 反射对象后的纯内存不可变任务有向图节点。 */
         public static final class QuestGraphNode {
             public final UUID id;
             public final String cleanName;
@@ -3189,6 +3224,7 @@ public final class RtsCommanderBridge {
             }
         }
 
+        /** 0 -> IV 八大核心时代主线章节名称（小写归一化）。 */
         private static final Set<String> ZERO_TO_IV_CORE_LINES = new LinkedHashSet<>(Arrays.asList(
                 "and so, it begins",
                 "tier 0 - stone age",
@@ -3200,6 +3236,7 @@ public final class RtsCommanderBridge {
                 "tier 5 - iv"
         ));
 
+        /** LuV..UMV 及终局章节名称集合，用于正向识别并屏蔽超出 IV 时代的后置节点。 */
         private static final Set<String> POST_IV_LINES = new LinkedHashSet<>(Arrays.asList(
                 "tier 6 - luv",
                 "tier 7 - zpm",
@@ -3211,6 +3248,7 @@ public final class RtsCommanderBridge {
                 "endgame goals"
         ));
 
+        /** 与核心时代强耦合的辅助科技章节（多方块、太空竞赛、发电、配电、石化、基地建设、批量处理）。 */
         private static final Set<String> SUPPORT_TECH_LINES = new LinkedHashSet<>(Arrays.asList(
                 "multiblock goals",
                 "space race",
@@ -3221,6 +3259,7 @@ public final class RtsCommanderBridge {
                 "mass processing"
         ));
 
+        /** IV 时代及之前必经的太空竞赛核心里程碑（一阶月球火箭与二阶火星火箭链路）。 */
         private static final Set<String> SPACE_RACE_TIER12_SEEDS = new LinkedHashSet<>(Arrays.asList(
                 "rocket tier 1",
                 "rocket tier 2",
@@ -3230,6 +3269,7 @@ public final class RtsCommanderBridge {
 
         private MainlineQuestPolicy() {}
 
+        /** 剥离 Minecraft {@code §x} 颜色与格式控制符。 */
         public static String stripMcFormatting(String s) {
             if (s == null || s.isEmpty()) return "";
             StringBuilder out = new StringBuilder(s.length());
@@ -3348,6 +3388,7 @@ public final class RtsCommanderBridge {
                 if (validReqs.isEmpty()) continue;
 
                 List<UUID> toTraverse = validReqs;
+                // 对于 OR 任选其一前置门，优先沿带 MAIN 标记的核心/辅助科技分支回溯，避免把魔法/娱乐替代路线误纳入硬性前置闭包
                 if ("OR".equals(cur.questLogic) && validReqs.size() > 1) {
                     List<UUID> mainTech = new ArrayList<>();
                     List<UUID> supportTech = new ArrayList<>();
@@ -3513,6 +3554,7 @@ public final class RtsCommanderBridge {
                     if (done) completed++;
                     else if (unl) unlocked++;
 
+                    // 查询该任务在 0 -> IV 主线图中的拓扑角色（MAIN / MAIN-PREREQ / SIDE），在 mainOnly 模式下剔除纯支线
                     MainlineQuestPolicy.QuestRole role = roleMap.getOrDefault(qId, MainlineQuestPolicy.QuestRole.SIDE);
                     if (role.isMainlineOrPrereq()) {
                         mainTotal++;
@@ -3555,6 +3597,7 @@ public final class RtsCommanderBridge {
                                 }
                             } catch (Throwable ignored) {}
                             try {
+                                // 兼容 BetterQuesting TaskHunt 狩猎子任务：反射输出目标实体名与当前击杀进度 (curKills/reqKills)
                                 Field fTarget = task.getClass().getField("idName");
                                 Field fHuntReq = task.getClass().getField("required");
                                 Object targetName = fTarget.get(task);
@@ -3569,6 +3612,7 @@ public final class RtsCommanderBridge {
                         detailLines.add(qsb.toString());
                     }
                 }
+                // 在 MAIN_QUESTS / ALL_MAIN_QUESTS 模式下跳过不含任何 0 -> IV 主线或必经前置的纯支线/后 IV 章节
                 if (mainOnly && mainTotal == 0
                         && (flt.isEmpty() || wildcardFilter || !lineName.toLowerCase(Locale.ROOT).contains(flt))) {
                     continue;
@@ -3655,6 +3699,7 @@ public final class RtsCommanderBridge {
         }
     }
 
+    /** 格式化输出当前客户端 SeedCracker 求解状态、约束信息熵、已采集结构/矿脉明细与 OreSim 激活种子来源。 */
     private static String formatCrackerSnapshot() {
         com.gtnhrts.api.ui.OreSimUiApi.SeedCrackerSnapshot sc = com.gtnhrts.api.ui.OreSimUiApi.get().getSeedCrackerStatus();
         com.gtnhrts.oresim.OreSimManager mgr = com.gtnhrts.oresim.OreSimManager.get();
@@ -3683,6 +3728,8 @@ public final class RtsCommanderBridge {
         File saveDir = new File(new File(mc.mcDataDir, "saves"), folder);
         net.minecraft.world.WorldSettings settings = null;
         if (!new File(saveDir, "level.dat").isFile()) {
+            // 根据存档目录名约定自动匹配测试世界类型：含 "rwg" 时启用 GTNH 默认 RWG 真实地形与固定 64 位非零测试种子（创造模式便于长距飞行勘探）；
+            // 含 "natural" 时启用原版 DEFAULT 地形；其余走超平坦生存测试存档
             String lower = folder != null ? folder.toLowerCase(Locale.ROOT) : "";
             boolean rwg = lower.contains("rwg");
             boolean natural = rwg || lower.contains("natural");

@@ -110,7 +110,9 @@ public final class ProductionJob {
     private boolean furnaceSuspended;
     private boolean furnaceReadyNotified;
     private int furnaceWaitIdleTicks;
+    /** FIX-009：从暂停或熔炉挂起恢复后的宽限倒计时 tick（宽限期内禁止再次自动挂起，确保立刻完成开箱验货与收取）。 */
     private int postResumeGraceTicks;
+    /** FIX-009：处于熔炉自动挂起态且预估剩余烧制时间已归零后的累计超时 tick（达阈值后强制自动唤醒开窗核验）。 */
     private int furnaceOvertimeSuspendedTicks;
     private int consecutiveZeroFetchTicks;
     private int stickyFetchStageIdx = -1;
@@ -126,7 +128,9 @@ public final class ProductionJob {
     public static final class FurnaceSuspendPolicy {
         public static final int MIN_SUSPEND_REMAINING_TICKS = 60;
         public static final int IDLE_WAIT_CONFIRM_TICKS = 5;
+        /** 解除挂起后的保护宽限期（200 tick = 10 秒），在此期间禁止重复触发熔炉自动挂起。 */
         public static final int POST_RESUME_GRACE_TICKS = 200;
+        /** 预估烧制剩余时间归零后允许继续维持挂起态的最大核验等待 tick（60 tick = 3 秒）。 */
         public static final int MAX_OVERTIME_VERIFY_TICKS = 60;
 
         private FurnaceSuspendPolicy() {}
@@ -140,6 +144,10 @@ public final class ProductionJob {
                     && idleWaitTicks >= IDLE_WAIT_CONFIRM_TICKS;
         }
 
+        /**
+         * 会话级自动挂起门控（FIX-009）：当自动化看门狗锁定（{@code watchLockedAutomation}）或刚恢复尚处于宽限期时，
+         * 一律禁止进入熔炉挂起，确保无人值守测试与刚唤醒后的收料流程连续推进。
+         */
         public static boolean shouldAutoSuspendSession(boolean hasActiveStep,
                                                        boolean hasRunningFurnaceOrSmelter,
                                                        long maxRemainingTicks,
@@ -156,6 +164,10 @@ public final class ProductionJob {
             return !hasAnyStillWorking;
         }
 
+        /**
+         * 判断处于熔炉自动挂起态（非用户 F6 手动暂停）的任务是否应当立即自动唤醒（FIX-009）：
+         * 所有机器均已停止工作，或预估烧制时间已归零且超时满 {@link #MAX_OVERTIME_VERIFY_TICKS} 时立即自动恢复以开窗核验产物。
+         */
         public static boolean shouldAutoResumeSuspendedFurnace(boolean userPaused,
                                                                boolean furnaceSuspended,
                                                                boolean anyStillWorking,
@@ -264,6 +276,10 @@ public final class ProductionJob {
                     availInChest, maxStackSize, isFluid, isFluid ? 1000 : 1, extraSlotBudget);
         }
 
+        /**
+         * 支持真实流体容器单件容量 {@code perContainerAmount} 与真实堆叠上限 {@code maxStackSize} 的顺路预取预算计算（FIX-034），
+         * 防止将不可堆叠的水陶桶/铁桶（{@code maxStackSize == 1}）误按 64 堆叠流体单元估算而撑爆玩家背包。
+         */
         public static int computePreFetchQuantity(int alreadyHave, int alreadyPlanned, int totalUpcomingDemand,
                                                   int availInChest, int maxStackSize, boolean isFluid,
                                                   int perContainerAmount, int extraSlotBudget) {
@@ -275,6 +291,7 @@ public final class ProductionJob {
             int desired = Math.min(Math.max(0, availInChest), Math.max(safePlanned, demandCap));
             if (desired <= safePlanned) return safePlanned;
 
+            // 按容器真实单件毫桶数与真实堆叠上限折算所需背包格数
             int unit = isFluid ? Math.max(1, perContainerAmount) : 1;
             int safeStack = Math.max(1, maxStackSize);
             int itemsBefore = safePlanned > 0 ? (safePlanned + unit - 1) / unit : 0;
@@ -304,11 +321,14 @@ public final class ProductionJob {
      * </ul>
      */
     public static final class FetchCapacityPolicy {
+        /** 单趟取物后必须保留的最低空闲主背包槽位数（供机器退回空桶/副产物周转）。 */
         public static final int MIN_SPARE_INV_SLOTS_AFTER_FETCH = 2;
+        /** 可分波次流式投料的机器/补料工序单波次输入槽位估算上限。 */
         public static final int MAX_SINGLE_WAVE_INPUT_SLOTS = 12;
 
         private FetchCapacityPolicy() {}
 
+        /** 根据当前有效空闲槽位、可合并半组余量、真实容器堆叠上限与首波最低批量门槛，裁算本趟允许提取的最大物料/流体量。 */
         public static int computeMaxFetchAmountForTrip(int requestedAmount,
                                                        int effectiveFreeInvSlots,
                                                        int containerMaxStackSize,
@@ -326,12 +346,14 @@ public final class ProductionJob {
             int usableEmptySlots = Math.max(0, effectiveFreeInvSlots - MIN_SPARE_INV_SLOTS_AFTER_FETCH);
             long maxItems = (long) usableEmptySlots * (long) safeStack + (long) safeMerge;
             if (maxItems <= 0L) {
+                // 若随身已够至少 1 批机器输入，本轮不再强挤最后 2 格安全余量，立即放行去机器倾倒首波
                 if (alreadyCarriedAmount >= safeMinBatch) {
                     return 0;
                 }
                 if (effectiveFreeInvSlots <= 0) {
                     return 0;
                 }
+                // 尚未凑够首波最低 1 批且仍有空槽时，紧急借用至仅留 1 格兜底以打破启动饥饿
                 int emergencySlots = Math.max(1, effectiveFreeInvSlots - 1);
                 maxItems = (long) emergencySlots * (long) safeStack;
             }
@@ -339,6 +361,7 @@ public final class ProductionJob {
             return (int) Math.min((long) requestedAmount, maxAmount);
         }
 
+        /** 对支持多波次流式装填的机器/收取补料工序，将单次前置腾槽需求封顶在 {@link #MAX_SINGLE_WAVE_INPUT_SLOTS} 格。 */
         public static int clampSingleWaveSlotEstimate(int rawEstimatedSlots, boolean streamableMachineOrCollect) {
             int safeRaw = Math.max(0, rawEstimatedSlots);
             if (!streamableMachineOrCollect) {
@@ -347,6 +370,7 @@ public final class ProductionJob {
             return Math.min(MAX_SINGLE_WAVE_INPUT_SLOTS, safeRaw);
         }
 
+        /** 判断当前随身携带的部分输入波次是否已满足机器流式先行启动条件（工具齐全且每种原料均已集齐至少 1 批）。 */
         public static boolean canStreamPartialWaveToMachine(boolean isMachineRecipe,
                                                             boolean allToolsCarried,
                                                             boolean atLeastOneBatchCarried,
@@ -367,6 +391,7 @@ public final class ProductionJob {
     public static final class StorageFullGuardPolicy {
         private StorageFullGuardPolicy() {}
 
+        /** 计算满槽位箱子中某类可堆叠物品现有的未满组槽位还能额外合并容纳多少件同类物品。 */
         public static int computePartialStackMergeRoom(int chestTotalCount, int maxStackSize) {
             if (chestTotalCount <= 0 || maxStackSize <= 1) {
                 return 0;
@@ -375,6 +400,7 @@ public final class ProductionJob {
             return partialRem > 0 ? (maxStackSize - partialRem) : 0;
         }
 
+        /** 判断是否处于“无箱可卸、无物可取、随身物料不足且空闲背包槽已触底”的背包+仓储双满死锁态。 */
         public static boolean shouldAbortForFullInventoryAndStorage(boolean depositActionAvailable,
                                                                     boolean fetchActionAvailable,
                                                                     boolean readyToLaunchWithCarriedInputs,
@@ -553,6 +579,9 @@ public final class ProductionJob {
             return Math.min(remainingCastBatches, curTargetFluidMb / castFluidPerBatchMb);
         }
 
+        /**
+         * 判断冶炼炉液体容量是否已处于彻底无法继续熔化下一件原料且下游无流式浇铸可泄放的容量死锁态（FIX-015）。
+         */
         public static boolean isTankCapacityDeadlocked(int curTotalLiquidMb,
                                                        int nextItemMb,
                                                        int maxLiquidMb,
@@ -699,6 +728,7 @@ public final class ProductionJob {
     public static final class BootstrapCompletionPolicy {
         private BootstrapCompletionPolicy() {}
 
+        /** 校验失败工序是否仅属于前置预防性 UFC 补充阶段，且其后所有主目标生产阶段均已 100% 完成。 */
         public static boolean canCompleteJobDespiteAuxiliaryBootstrapFailure(int failedStageIdx,
                                                                              int fluidCellBootstrapStageIndex,
                                                                              boolean[] completedStages) {
@@ -953,6 +983,7 @@ public final class ProductionJob {
         consecutiveZeroFetchTicks = 0;
         currentSweepVisitedChests.clear();
         currentSweepStops = 0;
+        // FIX-009：将所有运行中机器的 lastVisitTick 回拨至少 80 tick，使刚解除熔炉挂起的机器立即满足访问冷却门槛并前往验货收取
         long nudgeVisitTick = Math.max(0L, jobTick - 80L);
         for (ActiveMachineRun r : runningStages.values()) {
             if (r != null && r.lastVisitTick > nudgeVisitTick) {
@@ -1127,6 +1158,7 @@ public final class ProductionJob {
                 }
             }
             if (postResumeGraceTicks > 0) {
+                // 递减恢复后防重挂起宽限期计数器
                 postResumeGraceTicks--;
             }
             dispatchNextAction(mc);
@@ -1187,6 +1219,8 @@ public final class ProductionJob {
                     } else {
                         furnaceWaitIdleTicks = 0;
                     }
+                    // FIX-029 / FIX-031：所有在途机器与冶炼炉均已停机但连续 200 tick 无法派发任何收料进展时，
+                    // 立即识别空流体单元耗尽或零进展收料死锁并快速失败，交由 TaskManager 自动触发重规划补做空单元！
                     if (!anyStillWorking && activeSmelteryMelts.isEmpty()) {
                         idleFinishedRunningTicks++;
                         if (idleFinishedRunningTicks >= 200) {
@@ -1220,6 +1254,7 @@ public final class ProductionJob {
         if (st == IExecutionStep.Status.DONE) {
             onActiveStepDone(mc);
         } else if (st == IExecutionStep.Status.FAILED) {
+            // 先暂存失败原因与工序索引并在清理现场后交由 BootstrapCompletionPolicy 判定是否可忽略辅助启动阶段错误
             String stepErr = activeStep.getFailureReason();
             int failedIdx = activeStepStageIdx;
             activeStep.cancel(mc);
@@ -1229,6 +1264,7 @@ public final class ProductionJob {
             activeStepIsLoad = false;
             activeStepIsCollect = false;
             highlightedTarget = null;
+            // FIX-028：若所有主目标生产工序均已完工，仅辅助性的预防性 UFC 制作工序在尾声失败，则直接安全结项
             if (BootstrapCompletionPolicy.canCompleteJobDespiteAuxiliaryBootstrapFailure(
                     failedIdx, plan.fluidCellBootstrapStageIndex, completedStages)) {
                 GtnhRtsMod.LOG.warn("[ParallelJob] Auxiliary UFC bootstrap stage #{} failed ({}) after all main target stages completed — completing job cleanly",
@@ -1305,6 +1341,7 @@ public final class ProductionJob {
             } else {
                 melt.noFuelTicks = 0;
             }
+            // FIX-015：若炉内固体持续 >100 tick 未熔化且下一件熔出量将超出炉缸上限，优先派发流式分批浇铸泄放炉液；若无路可泄则快速报错
             int maxLiq = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryMaxLiquid(te);
             if (elapsed > 100 && hasUnmelted
                     && SmelteryMeltGuardPolicy.isTankCapacityDeadlocked(curTotal, melt.expectedPerItemMb, maxLiq, 0)) {
@@ -1416,6 +1453,7 @@ public final class ProductionJob {
         if (finished instanceof com.gtnhrts.execution.actions.TinkersSmelteryAction) {
             com.gtnhrts.execution.actions.TinkersSmelteryAction sm =
                     (com.gtnhrts.execution.actions.TinkersSmelteryAction) finished;
+            // FIX-015：累加小型冶炼炉流式分批浇铸进度；仅当累计浇铸批次数达到该工序总批次数时才正式标记工序完成
             if (sm.isStreamingCastSlice() && idx >= 0 && idx < plan.stages.size()) {
                 int totalPoured = streamingCastBatchesDone.merge(idx, sm.getBatchesDone(), Integer::sum);
                 ProductionPlan.PlannedStage cs = plan.stages.get(idx);
@@ -1704,6 +1742,7 @@ public final class ProductionJob {
             }
         }
         BlockPos3 collectPos = resolveCollectTargetPos(readyToCollect);
+        // FIX-029：若目标机器此前因缺少空流体单元导致输出流体槽卡满，优先通过流体垃圾桶排空无用副产物单元以回笼空 UFC
         if (readyToCollect.waitingForCellsVisits > 0) {
             IExecutionStep recycle = createUnneededFluidRecycleStep(
                     mc, InputOverrideHandler.getPlayerFeet(mc.thePlayer));
@@ -1721,6 +1760,7 @@ public final class ProductionJob {
         if (readyToCollect.waitingForCellsVisits > 0) {
             minFreeForCollect = Math.max(minFreeForCollect, 6);
         }
+        // FIX-034：若玩家随身已携带可立即装填的流式补料波次且无需再取物，跳过前置卸货直接前往机器倾倒补料
         Map<ItemKey, Integer> collectLiveInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
         int collectFreeSlots = countFreeMainInvSlots(mc);
         boolean carryingReadyTopUpWave = collectFreeSlots >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
@@ -1803,6 +1843,7 @@ public final class ProductionJob {
                 boolean allConsumerInputsInInv = hotConsumer != null
                         && hasAllRequiredInputsInInventory(hotCheckInv, hotConsumer);
                 boolean reservedByActive = isHotItemReservedByActiveFetchStage(carriedHot);
+                // 若附近配有流体垃圾桶，检查该危险物是否为剩余规划不再需要的无用危险副产物流体单元（可直接排空回收）
                 String disposableHotFluid = null;
                 if (nearestFluidTrash != null) {
                     String cf = HotItemSafetyHelper.extractContainedFluidName(carriedHot);
@@ -2048,7 +2089,7 @@ public final class ProductionJob {
             }
         }
 
-        // 首先加入主熔化工序
+        // 首先加入主熔化工序，并统计当前冶炼炉已有液量、最大容量及在途熔化波次预计新增液量（FIX-015）
         int curTotalLiquid = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryTotalLiquid(smTe);
         int maxLiquid = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryMaxLiquid(smTe);
         int inFlightMb = 0;
@@ -2085,6 +2126,7 @@ public final class ProductionJob {
                 if (tryDispatchStreamingCastDrain(mc, primary, smelteryPos, smTe)) {
                     return;
                 }
+                // 若无可流式浇铸的下游，但在途无熔化且炉内存在非后续所需的无用溢出流体，则尝试通过排液口自动抽空腾容
                 if (inFlightMb <= 0) {
                     String unneededOverflow = findUnneededSmelteryOverflowFluid(smelteryPos, smTe, pf, pAllowed);
                     if (unneededOverflow != null) {
@@ -2094,6 +2136,7 @@ public final class ProductionJob {
                         if (state == State.FAILED) return;
                     }
                 }
+                // 炉缸彻底满死且既无流式浇铸又无冗余流体可排时，立即报错终止而非装入炉格空等超时
                 if (inFlightMb <= 0 && SmelteryMeltGuardPolicy.isTankCapacityDeadlocked(
                         curTotalLiquid, perItemPrimaryMb, maxLiquid, 0)) {
                     failureReason = "Smeltery @" + smelteryPos + " tank capacity full ("
@@ -2121,6 +2164,7 @@ public final class ProductionJob {
             if (existing != null && existing.waveMelting) continue;
             ProductionPlan.PlannedStage cand = plan.stages.get(i);
             if (cand.recipe.kind != com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT) continue;
+            // FIX-018：按候选熔化工序下游浇铸台实际绑定的冶炼炉地址校验同炉亲和度，避免多冶炼炉基地跨炉混投
             BlockPos3 candSmeltery = SmelteryMeltGuardPolicy.resolveDownstreamLinkedSmelteryPos(plan, cand);
             if (cand.station == null || !smelteryPos.equals(candSmeltery != null ? candSmeltery : cand.station.pos)) continue;
             if (!areDependenciesComplete(cand)) continue;
@@ -2152,6 +2196,7 @@ public final class ProductionJob {
                 combinedNeed.merge(req.getKey(), perBatch * remainingBatches, Integer::sum);
             }
         }
+        // 按流式多波次模式（streamableMachineOrCollect = true）估算本轮合并投炉所需的输入槽位上限
         int neededFetchSlots = estimateInputSlotsNeeded(mc, combinedNeed, true);
         int minFree = Math.max(4, neededFetchSlots + 2);
         StorageDepositAction deposit = createStorageDepositIfNeeded(mc, primary, combinedNeed, minFree);
@@ -2179,6 +2224,7 @@ public final class ProductionJob {
         }
 
         List<com.gtnhrts.execution.actions.TinkersSmelteryAction.MeltLoadSpec> specs = new ArrayList<>();
+        // 逐个工序扣减本波次预留炉缸容量（reservedWaveMb），确保合并装填总熔出量绝不超过 maxLiquid
         int reservedWaveMb = inFlightMb;
         for (ProductionPlan.PlannedStage s : batchStages) {
             ActiveSmelteryMelt ex = activeSmelteryMelts.get(s.stageIndex);
@@ -2203,6 +2249,10 @@ public final class ProductionJob {
         startStep(loader, primary.stageIndex, true, false, smelteryPos);
     }
 
+    /**
+     * FIX-015：当小型匠魂冶炼炉炉缸余量不足以继续熔化下一件原料时，
+     * 查找消费当前熔融金属且模具等非熔化前置均已就绪的下游浇铸台/浇铸盆工序，先行流式分批放出部分成品以腾出炉缸空间。
+     */
     private boolean tryDispatchStreamingCastDrain(Minecraft mc,
                                                   ProductionPlan.PlannedStage meltStage,
                                                   BlockPos3 smelteryPos,
@@ -2294,6 +2344,9 @@ public final class ProductionJob {
         return false;
     }
 
+    /**
+     * 查找当前冶炼炉内既不属于主熔化/目标合金流体、也不被后续任何未完成工序需要的冗余溢出流体名。
+     */
     private String findUnneededSmelteryOverflowFluid(BlockPos3 smelteryPos,
                                                      TileEntity smTe,
                                                      String primaryFluid,
@@ -2326,6 +2379,10 @@ public final class ProductionJob {
         return null;
     }
 
+    /**
+     * [FIX-032]：当冶炼炉内残留会引发意外合金反应的冲突液体或占满容量的无用流体时，
+     * 自动定位关联排液口（{@code Seared Drain}）并准备空通用流体单元（UFC）派发定向排液动作。
+     */
     private boolean tryDispatchSmelteryResidualDrain(Minecraft mc,
                                                      ProductionPlan.PlannedStage primary,
                                                      BlockPos3 smelteryPos,
@@ -2469,6 +2526,7 @@ public final class ProductionJob {
     private void launchPendingStage(Minecraft mc, ProductionPlan.PlannedStage readyToStart, BlockPos3 feet) {
         if (readyToStart.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT
                 && readyToStart.station != null) {
+            // FIX-018：将熔化工序精准路由至其下游浇铸站点所绑定的同一座冶炼炉
             BlockPos3 targetSmeltery = SmelteryMeltGuardPolicy.resolveDownstreamLinkedSmelteryPos(plan, readyToStart);
             launchParallelSmelteryMelts(mc, readyToStart, targetSmeltery != null ? targetSmeltery : readyToStart.station.pos);
             return;
@@ -2486,6 +2544,7 @@ public final class ProductionJob {
         int neededFetchSlots = estimateInputSlotsNeeded(
                 mc, readyToStart.consumedInputs, readyToStart.recipe.isMachineRecipe());
         int minFree = computeMinFreeSlotsForPendingStage(readyToStart, neededFetchSlots);
+        // FIX-034：若玩家随身已集齐首波可流式启动的机器输入且本轮无需再取物，跳过多余卸货直接前往机器装填
         Map<ItemKey, Integer> pendingLiveInv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
         int pendingFreeSlots = countFreeMainInvSlots(mc);
         boolean carryingReadyInitialWave = pendingFreeSlots >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
@@ -2559,6 +2618,7 @@ public final class ProductionJob {
             return;
         }
         if (readyToStart.recipe.isTinkersSmelteryRecipe()) {
+            // FIX-015：若该浇铸工序此前已通过流式泄放提前浇铸了部分或全部批次，则直接结项或仅补浇剩余尾批（并在尾批结束时取回模具）
             if (readyToStart.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_TABLE
                     || readyToStart.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_BASIN) {
                 int alreadyPoured = streamingCastBatchesDone.getOrDefault(readyToStart.stageIndex, 0);
@@ -2684,6 +2744,7 @@ public final class ProductionJob {
                         assigned, readyToStart.recipe.durationTicks, readyToStart.recipe.minTier, readyToStart.batches)
                 : readyToStart.estimatedDurationTicks();
         boolean isChanced = readyToStart.recipe.outputChance < 10000;
+        // FIX-034：若因不可堆叠流体桶槽位封顶导致当前随身仅携带部分波次原料，强制视同超出单次装填容量（走 LOAD_ONLY 立即返程续取下一波）
         boolean partialStreamingWave = !hasAllRequiredInputsInInventory(
                 StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer), readyToStart);
         boolean exceedsSingleLoad = exceedsSingleblockLoadCapacity(readyToStart, assigned) || partialStreamingWave;
@@ -2783,6 +2844,7 @@ public final class ProductionJob {
         return best;
     }
 
+    /** 校验玩家背包快照 {@code playerInv} 是否已备齐工序 {@code s} 的全部固体/流体消耗输入（不含炉内流体）及必需工具。 */
     private boolean hasAllRequiredInputsInInventory(Map<ItemKey, Integer> playerInv, ProductionPlan.PlannedStage s) {
         if (s == null) return true;
         for (Map.Entry<ItemKey, Integer> e : s.consumedInputs.entrySet()) {
@@ -2804,6 +2866,7 @@ public final class ProductionJob {
         return true;
     }
 
+    /** 统计玩家背包快照中等效持有的目标流体总毫桶数（同时汇总虚拟流体键与装有该流体的实体桶/单元容器）。 */
     private static int countFluidEquivalentInInventory(Map<ItemKey, Integer> playerInv, String fluidName) {
         if (playerInv == null || fluidName == null || fluidName.isEmpty()) return 0;
         int total = 0;
@@ -2823,6 +2886,10 @@ public final class ProductionJob {
         return total;
     }
 
+    /**
+     * FIX-020：判断背包中的高温/深冷危险物品 {@code hotKey} 是否正由当前粘滞分批取物工序或活动步骤作为刚需输入/工具占用，
+     * 防止跨箱取齐热锭途中被防烫伤逻辑反复卸回箱子造成死循环。
+     */
     private boolean isHotItemReservedByActiveFetchStage(ItemKey hotKey) {
         if (hotKey == null) return false;
         int[] candidateIdxs = new int[]{stickyFetchStageIdx, activeStepStageIdx};
@@ -2965,12 +3032,14 @@ public final class ProductionJob {
         return createHotItemOffloadStepAtChest(mc, bestChest, Collections.emptySet());
     }
 
+    /** 创建紧急防烫伤卸货步骤，同时显式豁免当前分批取物工序正在凑齐的保留危险物品集 {@code heldForActiveStage}（FIX-020）。 */
     private StorageDepositAction createHotItemOffloadStep(Minecraft mc, Set<ItemKey> heldForActiveStage) {
         StorageDepositAction base = createHotItemOffloadStep(mc);
         if (base == null) return null;
         return createHotItemOffloadStepAtChest(mc, base.getChestPos(), heldForActiveStage);
     }
 
+    /** 在指定安全箱处构建仅卸载无防护且未被活动工序占用的危险源的卸货动作（关闭工具去重以免顺带卸掉在用工具）。 */
     private StorageDepositAction createHotItemOffloadStepAtChest(Minecraft mc, BlockPos3 bestChest, Set<ItemKey> heldForActiveStage) {
         // 保护背包中每一件非高温物品、已受玩家护甲/药水保护的物品、以及当前就绪工序正在分批凑齐的刚需物品！
         Set<ItemKey> keepProtected = new HashSet<>();
@@ -3021,6 +3090,7 @@ public final class ProductionJob {
         } else {
             furnaceOvertimeSuspendedTicks = 0;
         }
+        // FIX-009：一旦所有熔炉均已停火完工，或预估烧制耗时归零后超时满阈值，无需等待人工按键即自动唤醒继续收集产物
         if (FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
                 userPaused, furnaceSuspended, anyStillWorking, maxRemTicks, furnaceOvertimeSuspendedTicks)) {
             resumeFromPause();
@@ -3047,6 +3117,10 @@ public final class ProductionJob {
         return estimateInputSlotsNeeded(mc, reqs, false);
     }
 
+    /**
+     * 结合存储容器内真实容器规格（如不可堆叠水陶桶 vs 64 堆叠流体单元）估算本轮缺口所需的背包输入槽位数（FIX-034），
+     * 并对可流式分波次装填的机器工序施加单波次槽位上限封顶。
+     */
     private int estimateInputSlotsNeeded(Minecraft mc, Map<ItemKey, Integer> reqs, boolean streamableMachineOrCollect) {
         if (reqs == null || reqs.isEmpty()) return 0;
         Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
@@ -3055,6 +3129,7 @@ public final class ProductionJob {
             if (e.getKey().isSmelteryFluid()) continue;
             int deficit = e.getValue() - countMatching(inv, e.getKey());
             if (deficit <= 0) continue;
+            // FIX-034：按仓储内真实流体容器堆叠上限（如水陶桶为 1、单元为 64）与单件毫桶容量计算槽位数并做单波次封顶
             int[] spec = resolveStoredContainerSpec(mc, null, null, e.getKey());
             int maxStack = Math.max(1, spec[0]);
             int unit = e.getKey().isFluid() ? Math.max(1, spec[1]) : 1;
@@ -3221,6 +3296,7 @@ public final class ProductionJob {
     public static final class CollectEligibilityPolicy {
         private CollectEligibilityPolicy() {}
 
+        /** 判断涉液运行态机器当前是否具备前往访问（补料、收取固体或按现有空单元排液）的资格。 */
         public static boolean canVisitForCollect(boolean needsTopUp,
                                                  boolean isBootstrapStage,
                                                  boolean primaryOutputIsFluid,
@@ -3270,6 +3346,7 @@ public final class ProductionJob {
             boolean primaryIsFluid = run.stage.recipe.primaryOutput != null && run.stage.recipe.primaryOutput.isFluid();
             int remPrimaryFluidMb = primaryIsFluid ? Math.max(1, run.stage.expectedOutputCount - run.collectedOutput) : 0;
             boolean outThousandMult = isStageOutputFluidThousandMultiple(run.stage.recipe);
+            // FIX-031b：由 CollectEligibilityPolicy 统一裁决涉液工序收取资格，破除 EBF 造钢与 UFC 启动制作之间的环形等待死锁
             if (producesFluid && !CollectEligibilityPolicy.canVisitForCollect(
                     needsTopUp, isBoot, primaryIsFluid, remPrimaryFluidMb,
                     totalEmptyUfc, totalEmptyStdCells, outThousandMult, ufcPending, forceUnblockIdle)) {
@@ -3387,6 +3464,7 @@ public final class ProductionJob {
         return inInv + inChests;
     }
 
+    /** 统计玩家主背包与所有可读仓储快照中的标准空单元（{@code IC2:itemCellEmpty}）总数，供整千毫桶流体产物排液评估使用。 */
     private static int countTotalEmptyStandardCells(Minecraft mc) {
         ItemKey std = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
         int inInv = 0;
@@ -3456,6 +3534,8 @@ public final class ProductionJob {
                 }
             }
             if (s.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT && s.station != null) {
+                // FIX-018 & FIX-032：解析下游浇铸站点绑定的目标冶炼炉，且仅当存在独立（非自身下游）工序即将消耗冲突液体时才暂缓投炉；
+                // 若属无人认领的历史冲突残液则直接放行，交由 launchParallelSmelteryMelts 自动派发排液口抽空
                 BlockPos3 targetSmeltery = SmelteryMeltGuardPolicy.resolveDownstreamLinkedSmelteryPos(plan, s);
                 BlockPos3 smPos = targetSmeltery != null ? targetSmeltery : s.station.pos;
                 TileEntity smTe = mc.theWorld.getTileEntity(smPos.x, smPos.y, smPos.z);
@@ -3469,6 +3549,7 @@ public final class ProductionJob {
                         curSmelteryFluids.add(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT));
                     }
                 }
+                // 收集同一冶炼炉上仍在加热熔化中的波次流体，仅在存在独立（非当前工序自身下游）冲突工作时才暂缓派发（FIX-032）
                 Set<String> activeWaveFluids = new HashSet<>();
                 for (ActiveSmelteryMelt am : activeSmelteryMelts.values()) {
                     if (am.waveMelting && smPos.equals(am.smelteryPos) && am.fluidName != null) {
@@ -3764,10 +3845,12 @@ public final class ProductionJob {
      * </ol>
      */
     public static final class EmptyDrainContainerPolicy {
+        /** 缺少流体单元而回退使用满桶不可堆叠的铁桶/粘土桶排液时的单次安全数量上限。 */
         public static final int MAX_SAFE_BUCKET_DRAIN_FALLBACK = 2;
 
         private EmptyDrainContainerPolicy() {}
 
+        /** 计算在保证背包留有周转余量且目标流体确实支持桶装的前提下，单趟允许兜底提取的空铁桶/粘土桶上限。 */
         public static int computeSafeBucketDrainCap(int remainingCellNeed,
                                                     int freeMainInvSlots,
                                                     boolean bucketCanAcceptStageFluid) {
@@ -3778,6 +3861,7 @@ public final class ProductionJob {
             return Math.min(MAX_SAFE_BUCKET_DRAIN_FALLBACK, Math.min(remainingCellNeed, safeByFreeSlots));
         }
 
+        /** 生成与当前及并行涉液工序提取策略严格对称的空排液容器保护键集合，防止刚取出的空单元/空桶被下一 tick 误当杂物卸回箱子。 */
         public static Set<ItemKey> computeProtectedDrainContainerKeys(boolean hasFluidWork,
                                                                       ItemKey ufcKey,
                                                                       boolean allowStandardCells,
@@ -3838,6 +3922,7 @@ public final class ProductionJob {
             }
             int knownFree = isWireless ? 9999 : StationRegistry.get().getKnownFreeSlots(s.pos);
             if (knownFree == 0) {
+                // FIX-035：即便箱子空槽为 0（如 54/54 满箱），只要箱内已有同类未满组堆叠能完整吞并玩家背包杂物格，即纳入半组合并候选箱
                 int mergeSlots = countMergeablePlayerSlotsIntoFullChest(mc, snap.get(s.pos), immediateKeep);
                 if (mergeSlots > 0) {
                     partialMergeCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(s.pos, mergeSlots));
@@ -3849,6 +3934,7 @@ public final class ProductionJob {
         }
         int neededToFree = Math.max(4, minFreeSlots - freeSlots + 2);
         BlockPos3 bestChest = StationRegistry.StorageSelector.selectBestDeposit(depositCandidates, feet, neededToFree);
+        // FIX-035：当所有箱子均无完整空槽时，回退选用可通过未满组同类堆叠吞并玩家杂物槽的满箱候选
         if (bestChest == null && !partialMergeCandidates.isEmpty()) {
             bestChest = StationRegistry.StorageSelector.selectBestDeposit(partialMergeCandidates, feet, 1);
         }
@@ -3866,6 +3952,7 @@ public final class ProductionJob {
         }
 
         int junkSlots = 0;
+        // 同步追踪仅保留首组空通用流体单元及去重后单件工具时的可立即驱逐槽位数（FIX-010 / FIX-030）
         int immediateEvictableSlots = 0;
         boolean keptOneEmptyPartialCell = false;
         Set<String> seenSingleTools = new HashSet<>();
@@ -3885,6 +3972,7 @@ public final class ProductionJob {
             }
             if (!needed && !emptyPartialCell) junkSlots++;
 
+            // 统计即便在仅保护当前工序刚需（immediateKeep）时仍可被卸载腾槽的格数（含报废工具与多余同类单件工具）
             boolean neededImmediate = false;
             for (ItemKey k : immediateKeep) {
                 if (ItemKeyAdapter.stackMatches(st, k)) {
@@ -3952,6 +4040,7 @@ public final class ProductionJob {
                 }
             }
         }
+        // 若为焦炉桶装杂酚油配方，在前往收取焦炭/杂酚油前自动按剩余桶数补取空铁桶或粘土桶
         if (com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(run.stage.recipe.recipeId)) {
             int remBuckets = Math.max(0, run.stage.expectedOutputCount - run.collectedOutput);
             if (remBuckets > 0) {
@@ -3968,6 +4057,7 @@ public final class ProductionJob {
             }
         }
         if (run.stage.recipe.producesFluid() || needsResidualReclaimCell) {
+            // FIX-030：综合主流体与副产物流体剩余总量计算所需排液容器数，并按 UFC -> 标准空单元 -> 安全限额空桶分层补齐缺口
             int byproductPerBatchMb = computeStageByproductFluidPerBatchMb(run.stage.recipe);
             long remFluidMb = MachineProcessAction.OutputFluidWaitPolicy.computeRemainingStageOutputFluidMb(
                     run.stage.recipe.primaryOutput.isFluid(),
@@ -4028,6 +4118,7 @@ public final class ProductionJob {
             }
         }
         if (stage.recipe.producesFluid() || consumesFluid) {
+            // FIX-030：启动涉液工序前综合主产物与副产物流体总量预备空排液容器（整千毫桶纯产出允许使用标准空单元或安全限额空桶）
             int byproductPerBatchMb = computeStageByproductFluidPerBatchMb(stage.recipe);
             long totalFluidMb = MachineProcessAction.OutputFluidWaitPolicy.computeRemainingStageOutputFluidMb(
                     stage.recipe.primaryOutput.isFluid(),
@@ -4243,6 +4334,7 @@ public final class ProductionJob {
         Map<ItemKey, Integer> batchList = new LinkedHashMap<>();
         int freeSlots = countFreeMainInvSlots(mc);
         int estimatedUsedSlots = 0;
+        // 预先统计当前背包尚未凑齐首波最低 1 批用量的刚需项数量，为其预留保底槽位（otherUnmetReserve），防止单一大量原料独占全部空槽
         int unmetFirstBatchCount = 0;
         Set<ItemKey> unmetFirstBatchKeys = new HashSet<>();
         for (Map.Entry<ItemKey, Integer> e : mandatoryDeficits.entrySet()) {
@@ -4293,6 +4385,7 @@ public final class ProductionJob {
             estimatedUsedSlots += newSlots;
         }
         if (batchList.isEmpty()) {
+            // 若因槽位封顶导致本轮取量为 0，但玩家随身已满足首波流式投料条件，直接返回 null 放行去机器装填当前波次
             if (slotCappedZeroCount > 0 && unmetFirstBatchCount == 0
                     && canStreamCarriedWaveNow(mc, inv, primaryStage, activeRun)) {
                 return null;
@@ -4312,6 +4405,7 @@ public final class ProductionJob {
                 MIN_FREE_SLOTS_AFTER_PREFETCH,
                 computeMinFreeSlotsForPendingStage(primaryStage, 0));
         int extraSlotBudget = Math.max(0, freeSlots - minFreeAfterFetch - estimatedUsedSlots);
+        // 传入当前选定容器坐标 chosenChest，以便顺路预取精确识别储物抽屉或箱内真实流体容器堆叠上限（FIX-034）
         populatePiggybackPreFetch(mc, chosenChest, inv, chestStock, primaryStageIdx, batchList, extraSlotBudget);
 
         if (batchList.size() > mandatoryDeficits.size()
@@ -4357,6 +4451,10 @@ public final class ProductionJob {
         return allUpcomingKeys;
     }
 
+    /**
+     * 解析目标存储位置中实际存放的 {@code key} 对应物品或流体容器的 {@code [maxStackSize, perContainerAmount]} 规格（FIX-034）：
+     * 优先读取储物抽屉原型或箱子快照中库存总量最大的真实流体容器（如堆叠上限为 1 的水陶桶 vs 64 的流体单元）。
+     */
     private int[] resolveStoredContainerSpec(Minecraft mc,
                                              BlockPos3 storagePos,
                                              Map<ItemKey, Integer> chestStock,
@@ -4433,6 +4531,7 @@ public final class ProductionJob {
         return new int[]{Math.max(1, com.gtnhrts.recipe.ProductionPlanner.estimateMaxStackSize(key)), 1};
     }
 
+    /** 解析目标存储容器内与 {@code key} 匹配的实际物品/流体容器原型栈，供玩家背包半组合并空间精确比对 NBT 与 Meta 使用。 */
     private ItemStack resolveStoredContainerPrototype(Minecraft mc,
                                                       BlockPos3 storagePos,
                                                       Map<ItemKey, Integer> chestStock,
@@ -4476,6 +4575,7 @@ public final class ProductionJob {
         return ItemKeyAdapter.toStack(key);
     }
 
+    /** 统计玩家主背包内现有同类未满组堆叠在不新占空槽的前提下还能合并容纳多少件 {@code key}。 */
     private static int countMergeableContainerSpaceInPlayerInv(Minecraft mc,
                                                                ItemKey key,
                                                                ItemStack exactPrototype,
@@ -4497,6 +4597,7 @@ public final class ProductionJob {
         return mergeSpace;
     }
 
+    /** 计算启动单批工序（或补料波次）针对输入项 {@code key} 所需的最低单批物料/毫桶门槛。 */
     private static int computeSingleBatchMinForKey(ProductionPlan.PlannedStage stage,
                                                    ActiveMachineRun activeRun,
                                                    ItemKey key,
@@ -4516,6 +4617,7 @@ public final class ProductionJob {
         return safeUnit;
     }
 
+    /** 判断玩家背包快照中是否已携带有运行中机器 {@code run} 尚待补充装填的任意剩余输入物料。 */
     private static boolean hasCarriedTopUpPayloadForRun(Map<ItemKey, Integer> inv, ActiveMachineRun run) {
         if (inv == null || run == null) return false;
         for (Map.Entry<ItemKey, Integer> req : run.getRemainingTopUpDeficits().entrySet()) {
@@ -4527,6 +4629,7 @@ public final class ProductionJob {
         return false;
     }
 
+    /** 判断当前随身背包物料是否足以对运行中机器或待启动机器/冶炼炉工序立刻发起一轮流式装填或收料访问（FIX-034）。 */
     private boolean canStreamCarriedWaveNow(Minecraft mc,
                                             Map<ItemKey, Integer> inv,
                                             ProductionPlan.PlannedStage primaryStage,
@@ -4567,6 +4670,7 @@ public final class ProductionJob {
         return FetchCapacityPolicy.canStreamPartialWaveToMachine(true, allToolsCarried, atLeastOneBatchCarried, true);
     }
 
+    /** 严格校验玩家背包快照是否同时备齐待启动非流式工序 {@code stage} 的全部消耗原料与必需工具（FIX-035）。 */
     private boolean hasAllRequiredInputsAndToolsInInventory(Map<ItemKey, Integer> playerInv,
                                                             ProductionPlan.PlannedStage stage) {
         if (stage == null) return true;
@@ -4581,6 +4685,10 @@ public final class ProductionJob {
         return true;
     }
 
+    /**
+     * FIX-035：统计当目标箱子已无空槽（{@code knownFree == 0}）时，玩家背包中有多少格非保护可堆叠杂物
+     * 能够完整合并进该箱子现有的未满组同类堆叠槽位，从而真实腾出玩家背包空槽。
+     */
     private static int countMergeablePlayerSlotsIntoFullChest(Minecraft mc,
                                                               Map<ItemKey, Integer> chestStock,
                                                               Set<ItemKey> immediateKeep) {
@@ -4645,6 +4753,7 @@ public final class ProductionJob {
             int availInChest = countMatching(chestStock, key);
             int alreadyHave = countMatching(inv, key);
             int alreadyPlanned = batchList.getOrDefault(key, 0);
+            // FIX-034：顺路预取同样按箱内真实流体容器堆叠上限与单件容量计算槽位占用
             int[] spec = resolveStoredContainerSpec(mc, storagePos, chestStock, key);
             int maxStack = Math.max(1, spec[0]);
             int unit = key.isFluid() ? Math.max(1, spec[1]) : 1;
@@ -4678,6 +4787,7 @@ public final class ProductionJob {
                     if (availInChest <= 0) continue;
                     int alreadyHave = countMatching(inv, key);
                     int alreadyPlanned = batchList.getOrDefault(key, 0);
+                    // FIX-034：远期顺路预取按真实容器堆叠上限与单件容量折算槽位预算
                     int[] spec = resolveStoredContainerSpec(mc, storagePos, chestStock, key);
                     int maxStack = Math.max(1, spec[0]);
                     int unit = key.isFluid() ? Math.max(1, spec[1]) : 1;
@@ -4799,6 +4909,7 @@ public final class ProductionJob {
                 int availInChest = countMatching(chestStock, reqKey);
                 if (availInChest <= 0) continue;
                 int rawTake = Math.min(e.getValue(), availInChest);
+                // FIX-034：多箱连扫时按该箱真实容器堆叠上限与单件容量限制提取数量，确保不突破预留空槽底线
                 int[] spec = resolveStoredContainerSpec(mc, nextChest, chestStock, reqKey);
                 int maxStack = Math.max(1, spec[0]);
                 int unit = reqKey.isFluid() ? Math.max(1, spec[1]) : 1;
@@ -4851,6 +4962,7 @@ public final class ProductionJob {
             }
         }
         if (stage.recipe.producesFluid() || stageConsumesFluid(stage)) {
+            // FIX-030：多箱连扫汇总涉液工序缺口时同步计入副产物流体排液容器需求
             int byproductPerBatchMb = computeStageByproductFluidPerBatchMb(stage.recipe);
             long totalFluidMb = MachineProcessAction.OutputFluidWaitPolicy.computeRemainingStageOutputFluidMb(
                     stage.recipe.primaryOutput.isFluid(),
@@ -4869,6 +4981,7 @@ public final class ProductionJob {
         }
     }
 
+    /** 计算配方单批次产出的所有副产物流体（{@code extraOutputs}）总毫桶数。 */
     private static int computeStageByproductFluidPerBatchMb(com.gtnhrts.recipe.RecipeStep recipe) {
         if (recipe == null || recipe.extraOutputs == null) return 0;
         int sum = 0;
@@ -4880,6 +4993,7 @@ public final class ProductionJob {
         return sum;
     }
 
+    /** 判断配方产出的主流体与全部副产物流体单批产量是否均为 {@code 1000 mB} 的整数倍（决定能否使用标准空单元或空桶排液）。 */
     private static boolean isStageOutputFluidThousandMultiple(com.gtnhrts.recipe.RecipeStep recipe) {
         if (recipe == null) return false;
         if (recipe.primaryOutput != null && recipe.primaryOutput.isFluid()) {
@@ -4899,6 +5013,7 @@ public final class ProductionJob {
         return recipe.producesFluid();
     }
 
+    /** 统计所有可读仓储站点中当前已记录的指定物品 {@code wanted} 库存总数。 */
     private static int countTotalStoredInReadableStorages(ItemKey wanted) {
         if (wanted == null) return 0;
         int total = 0;
@@ -4908,6 +5023,9 @@ public final class ProductionJob {
         return total;
     }
 
+    /**
+     * 按“通用流体单元（UFC） -> 标准空单元（{@code IC2:itemCellEmpty}） -> 安全封顶限额内的铁桶/粘土桶”优先级分层补充空排液容器缺口（FIX-030）。
+     */
     private static void addEmptyFluidContainerDeficits(Minecraft mc, Map<ItemKey, Integer> deficits,
                                                        int wantCells, boolean allowStandardCells,
                                                        boolean allowStandardBuckets) {
@@ -4972,6 +5090,9 @@ public final class ProductionJob {
         }
     }
 
+    /**
+     * 汇总目标工序、所有并行运行中机器以及（可选）全部未完成工序所需的空排液容器保护键集合，保证取存保护严格对称（FIX-030）。
+     */
     private Set<ItemKey> collectProtectedEmptyDrainContainerKeys(ProductionPlan.PlannedStage targetStage,
                                                                  boolean includeAllUpcomingStages) {
         boolean hasFluidWork = false;
@@ -5017,6 +5138,7 @@ public final class ProductionJob {
                 hasFluidWork, ItemKeyAdapter.getUniversalFluidCellKey(), allowStdCells, allowBuckets);
     }
 
+    /** 校验原版空铁桶或烧制粘土桶是否至少能合法盛装该配方产出的某一种整桶流体（排除水银、氟气等无桶装形态的 GT 化工流体）。 */
     private static boolean canAnyBucketAcceptStageOutputFluids(com.gtnhrts.recipe.RecipeStep recipe) {
         if (recipe == null) return false;
         ItemStack ironProbe = ItemKeyAdapter.toStack(ItemKey.of("minecraft:bucket", 0, "Bucket"));
@@ -5041,6 +5163,7 @@ public final class ProductionJob {
         return false;
     }
 
+    /** 检测原版空铁桶或烧制粘土桶原型是否支持装填 {@code 1000 mB} 的指定注册名流体。 */
     private static boolean canEitherBucketFillFluidName(ItemStack ironProbe, ItemStack clayProbe, String fluidName) {
         if (fluidName == null || fluidName.isEmpty()) return false;
         net.minecraftforge.fluids.Fluid fl = net.minecraftforge.fluids.FluidRegistry.getFluid(fluidName);
@@ -5137,11 +5260,7 @@ public final class ProductionJob {
         return reserved;
     }
 
-    /**
-     * 当空通用流体单元（UFC）低于 16 个且基地内存在流体垃圾桶时，
-     * 查找装有无用副产物流体（剩余规划需求为 0，如氢气）的满 UFC，
-     * 必要时从箱子取出并倾倒进流体垃圾桶排空，从而回笼空 UFC！
-     */
+    /** 查找基地已注册工作站中距离玩家脚下 {@code feet} 最近的流体垃圾桶站点。 */
     private static WorldStation findNearestFluidTrash(BlockPos3 feet) {
         List<WorldStation> trashes = StationRegistry.get().getStationsOfType(StationType.FLUID_TRASH);
         if (trashes.isEmpty()) return null;
@@ -5157,6 +5276,7 @@ public final class ProductionJob {
         return trash;
     }
 
+    /** 检查玩家主背包中是否持有装有指定流体（{@code fluidNameLower}）的可部分装填流体单元（如 UFC）。 */
     private static boolean hasPartialFluidCellInInvFor(Minecraft mc, String fluidNameLower) {
         if (mc == null || mc.thePlayer == null || fluidNameLower == null) return false;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
@@ -5170,6 +5290,11 @@ public final class ProductionJob {
         return false;
     }
 
+    /**
+     * 当空通用流体单元（UFC）低于 16 个且基地内存在流体垃圾桶时，
+     * 查找装有无用副产物流体（剩余规划需求为 0，如氢气/水银/氟气）的满 UFC，
+     * 必要时从箱子取出（空单元紧缺 {@code < 8} 时单件即触发，低血量自动跳过无防护伤害源）并倾倒进流体垃圾桶排空回笼空 UFC！
+     */
     private IExecutionStep createUnneededFluidRecycleStep(Minecraft mc, BlockPos3 feet) {
         WorldStation trash = findNearestFluidTrash(feet);
         if (trash == null) return null;
@@ -5209,6 +5334,7 @@ public final class ProductionJob {
             double score = com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(feet, ce.getKey());
             if (score >= bestRecycleScore) continue;
             for (Map.Entry<ItemKey, Integer> ie : ce.getValue().entrySet()) {
+                // 空 UFC 紧缺时放宽单次回收起步门槛，并在玩家低血量且缺乏对应隔热/防冻保护时跳过危险流体单元（FIX-020）
                 if (ie.getValue() < minRecycleBatch) continue;
                 ItemKey k = ie.getKey();
                 int idx = k.registryId.indexOf("#fluid=");
@@ -5314,6 +5440,7 @@ public final class ProductionJob {
             boolean noFree = false;
             boolean underpowered = false;
 
+            // FIX-018 & FIX-032：专项诊断匠魂冶炼炉固体炉格满载与残留反应性冲突流体导致的投炉阻塞原因
             if (s.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT && s.station != null && mc.theWorld != null) {
                 BlockPos3 targetSm = SmelteryMeltGuardPolicy.resolveDownstreamLinkedSmelteryPos(plan, s);
                 BlockPos3 smPos = targetSm != null ? targetSm : s.station.pos;
@@ -5388,6 +5515,7 @@ public final class ProductionJob {
             GtnhRtsMod.LOG.error("[ParallelJob] IDLE STALL blocked stage: {}", diag);
             if (friendlyFirst == null) {
                 String stName = s.station != null ? s.station.displayName : RtsI18n.machineName(s.recipe.machineId);
+                // 若原料与工具均齐备而仅因冶炼炉炉格满载或残留反应性流体受阻，直接向玩家展示精确的冶炼炉冲突提示
                 if (smelteryConflictDetail != null && missingIn.isEmpty() && missingTools.isEmpty()
                         && lockedTools.isEmpty() && !noFree && !underpowered) {
                     friendlyFirst = RtsI18n.zhEn(

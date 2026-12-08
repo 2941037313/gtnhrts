@@ -844,6 +844,7 @@ public final class UnifiedStorageBridge {
                     Object repo = fGuiRepo.get(screen);
                     Iterable<?> list = readAeRepoList(repo);
                     if (list != null) {
+                        // 遍历 AE 终端缓存仓库按工具健康度与耐久择优选择（避免盲取首个濒临损坏的残血工具）
                         Object bestAe = null;
                         long bestScore = -1L;
                         for (Object aeStack : list) {
@@ -851,6 +852,7 @@ public final class UnifiedStorageBridge {
                             if (score > bestScore) {
                                 bestScore = score;
                                 bestAe = aeStack;
+                                // 普通可堆叠无 NBT 材料命中满分 2_000_000_000L 时无需继续扫描，立即短路退出
                                 if (!wanted.isFluid() && bestScore >= 2_000_000_000L) break;
                             }
                         }
@@ -874,6 +876,14 @@ public final class UnifiedStorageBridge {
         return null;
     }
 
+    /**
+     * 对 AE 终端仓库中的单个候选 {@code IAEItemStack} 进行匹配校验与优先级打分：
+     * <ul>
+     *   <li>数量为 0、已彻底无法用于合成的工具、物品/流体不匹配时一律返回 {@code -1L}；</li>
+     *   <li>普通可堆叠无损伤无 NBT 的常规材料返回最高分 {@code 2_000_000_000L} 以支持快速短路；</li>
+     *   <li>工具或带 NBT 物品返回 {@link ToolSet1710#getToolRetentionScore(ItemStack)}，确保优先提取健康高耐久工具。</li>
+     * </ul>
+     */
     private static long scoreMatchingAeStack(Object aeStack, ItemKey wanted) {
         if (aeStack == null) return -1L;
         try {
@@ -884,6 +894,7 @@ public final class UnifiedStorageBridge {
             long qty = ((Number) mGetStackSize.invoke(aeStack)).longValue();
             if (qty <= 0L) return -1L;
             ItemStack mcStack = (ItemStack) mGetItemStack.invoke(aeStack);
+            // 剔除空堆及彻底无法完成哪怕 1 次合成的报废/濒碎工具，防止从 AE 抽出不可用废品占格
             if (mcStack == null || com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(mcStack)) {
                 return -1L;
             }
@@ -891,6 +902,7 @@ public final class UnifiedStorageBridge {
                     || (wanted.isFluid() && ItemKeyAdapter.getContainedFluid(mcStack) == null)) {
                 return -1L;
             }
+            // 可堆叠、不可损耗且无 NBT 的普通物资之间完全等价，直接赋予满分以短路后续遍历
             if (mcStack.getMaxStackSize() > 1 && !mcStack.isItemStackDamageable() && !mcStack.hasTagCompound()) {
                 return 2_000_000_000L;
             }

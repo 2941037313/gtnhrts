@@ -39,14 +39,19 @@ public final class RecipeStep {
      * </ul>
      */
     public static final class GridLayoutPolicy {
+        /** 2x2 合成格四个槽位在 3x3 网格（行优先索引 0..8）中对应的左上角槽位下标映射。 */
         private static final int[] TOP_LEFT_2X2_IN_3X3 = {0, 1, 3, 4};
 
         private GridLayoutPolicy() {}
 
+        /**
+         * 判断给定网格配料布局的几何包围盒（有序）或非空槽位数（无序）是否可放入 2x2 合成格。
+         */
         public static boolean canBoundingBoxFit2x2(List<IngredientSpec> pattern, boolean shaped) {
             if (pattern == null || pattern.isEmpty()) return false;
             int nonEmpty = 0;
             int minR = 3, maxR = -1, minC = 3, maxC = -1;
+            // 输入长度 <= 4 时按 2x2 行宽 2 解算行列，否则按 3x3 行宽 3 解算行列
             boolean is2x2Array = pattern.size() <= 4;
             int limit = Math.min(pattern.size(), 9);
             for (int i = 0; i < limit; i++) {
@@ -119,6 +124,7 @@ public final class RecipeStep {
             return out;
         }
 
+        /** 不使用聚合输入回退，直接将配方网格映射至指定容量的目标容器合成槽数组。 */
         public static IngredientSpec[] resolveTargetPattern(List<IngredientSpec> pattern,
                                                             boolean shaped,
                                                             int targetGridSize) {
@@ -136,6 +142,7 @@ public final class RecipeStep {
             if (targetGridSize <= 0) return null;
             IngredientSpec[] out = new IngredientSpec[targetGridSize];
 
+            // 无显式网格布局时，仅允许无序配方从聚合配料列表按单格 1 件展开填入目标槽位
             if (pattern == null || pattern.isEmpty()) {
                 if (!shaped && fallbackInputs != null && !fallbackInputs.isEmpty()) {
                     int idx = 0;
@@ -154,8 +161,10 @@ public final class RecipeStep {
                 return out;
             }
 
+            // 目标合成格为玩家背包 2x2（4 格）
             if (targetGridSize == 4) {
                 if (!shaped) {
+                    // 无序配方：跳过空槽按顺序紧凑填入 0..3，超过 4 项则无法在 2x2 合成
                     int idx = 0;
                     for (IngredientSpec sp : pattern) {
                         if (sp == null) continue;
@@ -172,6 +181,7 @@ public final class RecipeStep {
                     return out;
                 }
 
+                // 3x3 有序配方装入 2x2：校验非空包围盒不超过 2x2，并在位于第 2 行/列时按最小偏移平移回 0..1
                 int nonEmpty = 0;
                 int minR = 3, maxR = -1, minC = 3, maxC = -1;
                 int limit = Math.min(pattern.size(), 9);
@@ -206,9 +216,10 @@ public final class RecipeStep {
                 return out;
             }
 
-            // targetGridSize >= 9（3x3 工作台 / 匠魂工作站）
+            // 目标合成格为 3x3 及以上（9 格普通工作台或匠魂工作站）
             if (!shaped) {
                 if (pattern.size() <= 4) {
+                    // 2x2 形态的无序配方映射至 3x3 左上角 2x2 槽位 {0, 1, 3, 4}
                     for (int i = 0; i < pattern.size(); i++) {
                         IngredientSpec sp = pattern.get(i);
                         if (sp != null) {
@@ -232,6 +243,7 @@ public final class RecipeStep {
                 return out;
             }
 
+            // 2x2 形态的有序配方保持原有行列结构映射至 3x3 左上角 2x2
             if (pattern.size() <= 4) {
                 for (int i = 0; i < pattern.size(); i++) {
                     int r = i / 2;
@@ -241,6 +253,7 @@ public final class RecipeStep {
                 return out;
             }
 
+            // 超出目标容量的尾部槽位若仍包含非空配料则拒绝映射
             if (pattern.size() > targetGridSize) {
                 for (int i = targetGridSize; i < pattern.size(); i++) {
                     if (pattern.get(i) != null) return null;

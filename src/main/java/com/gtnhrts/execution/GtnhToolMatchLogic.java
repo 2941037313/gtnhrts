@@ -47,6 +47,12 @@ public final class GtnhToolMatchLogic {
         return shouldUseDirectControllerBreaking(hasOpenScreen, usingExternalCamera, windowFocused, false);
     }
 
+    /**
+     * 判断多 tick 精准挖掘何时必须直接驱动 {@code playerController.clickBlock / onPlayerDamageBlock}，
+     * 而不能依赖 {@code keyBindAttack} + {@code entityRenderer.getMouseOver}：
+     * 除打开 GUI、使用外部 RTS 视角实体或窗口失焦外，当启用 {@code keepsPlayerView}（如 {@code AutoInputGuard} 保持玩家自由视角不强制锁头）
+     * 时，准星未必对准目标方块，同样必须走底层控制器直驱挖掘。
+     */
     public static boolean shouldUseDirectControllerBreaking(boolean hasOpenScreen,
                                                             boolean usingExternalCamera,
                                                             boolean windowFocused,
@@ -238,6 +244,8 @@ public final class GtnhToolMatchLogic {
         if (candidates != null) {
             for (ToolCandidate c : candidates) {
                 if (c == null || !c.usable) continue;
+                // 显式工具类别匹配与冲突检测：若候选工具声明了非空类别但与目标所需类别不一致（如 crowbar 面对 pickaxe 方块），
+                // 则视为显式类别冲突，禁止仅凭 WAILA/GT5u 误报的 c.effective 冒充对口工具！
                 boolean explicitClassMatch = !req.requiredToolClass.isEmpty()
                         && c.toolClasses.contains(req.requiredToolClass);
                 boolean hasConflictingExplicitClass = !req.requiredToolClass.isEmpty()
@@ -263,6 +271,7 @@ public final class GtnhToolMatchLogic {
 
                 double score = 0.0;
                 if (classMatch && !req.requiredToolClass.isEmpty()) score += 500.0;
+                // 优先奖励显式声明匹配目标工具类别的对口工具，并屏蔽类别冲突工具的 effective 虚高加分
                 if (explicitClassMatch) score += 100.0;
                 if (!hasConflictingExplicitClass && c.effective) score += 200.0;
                 if (levelMatch) score += 100.0;

@@ -188,6 +188,7 @@ public final class CraftStationAction implements IExecutionStep {
             }
 
             case CLEAR_GRID: {
+                // 执行玩家自身背包 2x2 合成（windowId == 0）前，先清空光标并安全关闭残留的外部服务端容器，防止点击包被服务端拒收
                 if (BatchSafetyPolicy.requiresClosingOpenServerContainerForInv2x2(
                         station == null,
                         com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc))) {
@@ -243,6 +244,7 @@ public final class CraftStationAction implements IExecutionStep {
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
+                // 将配方输入（2x2 或 3x3 有序/无序）严格按当前打开容器的实际网格尺寸（4 格或 9 格）对齐映射，消除 2x2 配方在 3x3 工作站内的行跨度错位
                 IngredientSpec[] targetPattern = com.gtnhrts.recipe.RecipeStep.GridLayoutPolicy.resolveTargetPattern(
                         stage.recipe.craftingGrid, stage.recipe.inputs, stage.recipe.shaped, gridSize);
                 if (targetPattern == null) {
@@ -310,6 +312,7 @@ public final class CraftStationAction implements IExecutionStep {
                 int movedThisTick = 0;
                 java.util.Set<Integer> scheduledGridSlots = new java.util.HashSet<>();
                 java.util.Set<Integer> usedPlayerSlots = new java.util.HashSet<>();
+                // 按对齐到当前网格宽度后的 targetPattern 逐格校验、清理残留错位物品或填放所需原料
                 for (int targetGridIndex = 0; targetGridIndex < gridSize; targetGridIndex++) {
                     if (scheduledGridSlots.contains(targetGridIndex)) {
                         continue;
@@ -323,7 +326,8 @@ public final class CraftStationAction implements IExecutionStep {
                         }
                         continue;
                     }
-                    // 当前格子已放有匹配原料（或上一批留下的非消耗 GT 合成工具）
+                    // 当前格子已放有匹配原料（或上一批留下的非消耗 GT 合成工具）：
+                    // 若工具已接近报废阈值，但背包/箱内已无更健康的替换工具且其耐久仍足以完成单次合成，则允许保留在格内做完最后 1 批
                     if (gridSlot.getHasStack() && matchesSpec(gridSlot.getStack(), spec)) {
                         if (!spec.nonConsumed
                                 || !ToolSet1710.isNearBreaking(gridSlot.getStack())
@@ -388,6 +392,7 @@ public final class CraftStationAction implements IExecutionStep {
                     }
                     int wantInSlot = 1;
                     fillAttempts++;
+                    // 按映射后的目标合成槽位索引 targetGridIndex 执行单件精确移入并登记已调度槽位
                     GtnhRtsMod.LOG.info("[CraftStation] Placing {}x into grid[{}] (slot {}) from player slot {} ({}x {})",
                             wantInSlot, targetGridIndex, gridSlot.slotNumber, playerSrc.slotNumber,
                             srcStack.stackSize, srcStack.getDisplayName());
@@ -406,6 +411,7 @@ public final class CraftStationAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
+                // 基于对齐后的 targetPattern 核算当前网格内一次 Shift 最多可产出的安全批次数
                 pendingCraftExpectedBatches = Math.max(1, Math.min(safeBatchCap, countMaxCraftableInGrid(slots, targetPattern)));
                 resultWaitTicks = 0;
                 takeResultRetries = 0;
@@ -585,6 +591,7 @@ public final class CraftStationAction implements IExecutionStep {
         return false;
     }
 
+    /** 根据当前合成格内各消耗槽位的最小堆叠数，计算单次 Shift 点击最多可连续合成的批次数。 */
     private static int countMaxCraftableInGrid(ContainerSlotAdapter slots, IngredientSpec[] targetPattern) {
         if (targetPattern == null) return 1;
         int minStack = Integer.MAX_VALUE;
@@ -651,6 +658,7 @@ public final class CraftStationAction implements IExecutionStep {
         return sb.append("]").toString();
     }
 
+    /** 根据网格或背包中非消耗合成工具的剩余安全耐久，限制单次 Shift 批量合成的最大批次数以免敲碎工具。 */
     private static int computeMaxSafeToolBatches(ContainerSlotAdapter slots, IngredientSpec[] targetPattern, int remainingBatches) {
         int maxSafeToolBatches = Math.max(1, remainingBatches);
         if (targetPattern == null) return maxSafeToolBatches;
@@ -735,6 +743,7 @@ public final class CraftStationAction implements IExecutionStep {
         return empty;
     }
 
+    /** 检查玩家背包或匠魂合成站关联箱子槽位中是否存在未濒临损坏的健康替换工具。 */
     private static boolean hasHealthyToolInPlayerOrStorage(ContainerSlotAdapter slots, IngredientSpec spec) {
         if (slots == null || spec == null) return false;
         for (Slot s : slots.playerSlots) {
@@ -756,6 +765,7 @@ public final class CraftStationAction implements IExecutionStep {
         if (slots == null || spec == null) return null;
         for (Slot gs : slots.craftGridSlots) {
             ItemStack st = gs.getStack();
+            // 只要合成格内的工具尚未彻底丧失合成能力（!isUnusableForCrafting），均纳入批次耐久上限核算
             if (st != null && st.stackSize > 0 && matchesSpec(st, spec) && !ToolSet1710.isUnusableForCrafting(st)) {
                 return gs;
             }
@@ -782,6 +792,7 @@ public final class CraftStationAction implements IExecutionStep {
                 return s;
             }
         }
+        // 非消耗合成工具已在上方专用择优分支处理，此处仅针对普通消耗原料检索关联箱子扩展槽位
         for (Slot s : slots.storageSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
@@ -792,6 +803,7 @@ public final class CraftStationAction implements IExecutionStep {
         return null;
     }
 
+    /** 在候选槽位列表中按工具保留评分（剩余耐久最高优先）挑选最匹配 {@code spec} 的工具槽位。 */
     private static Slot findBestToolSlotInList(List<Slot> slotList, IngredientSpec spec, boolean requireHealthy) {
         if (slotList == null) return null;
         Slot best = null;

@@ -31,24 +31,27 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Comprehensive headless regression suite covering all recipe pinning ({@code [R]} / {@code [S]}) workflows:
- * same-machine recipe card disambiguation, strict no-silent-fallback enforcement, diagnostic recipe tree
- * live replanning, GT tool/crowbar pin override, OreDict alternative pinning, and Tinkers/fluid key parity.
+ * 覆盖全部配方钉选（{@code [R]} 产出优先入队 / {@code [S]} 配方树精确钉选）与同种类矿辞优先工作流的纯无头回归测试套件：
+ * 包括同机器多卡位配方（网格原料与编程电路号）消歧、严格禁止静默回退至未钉选配方、缺失诊断配方树实时重规划与回队列恢复、
+ * GT 工具材质钉选覆盖、矿辞备选优先、匠魂/流体键名对称查询，以及普通 NEI {@code [R]} 产出优先与同木种栅栏/床合成一致性校验。
  */
 public class RecipePinningRegressionTest {
 
     private static final class MapRecipeSource implements IRecipeSource {
         private final Map<String, List<RecipeStep>> byReg = new HashMap<>();
+        /** 可选挂载的预编译可达性传播图，用于无头复现多态矿辞（80+ 木种）的真实深度传播。 */
         private InGameRecipeSource.CompiledReachabilityGraph reachGraph;
 
         void add(RecipeStep step) {
             byReg.computeIfAbsent(step.primaryOutput.registryId, k -> new ArrayList<>()).add(step);
         }
 
+        /** 绑定预编译可达性图以便测试与游戏内完全一致的固有合成深度计算。 */
         void setReachGraph(InGameRecipeSource.CompiledReachabilityGraph reachGraph) {
             this.reachGraph = reachGraph;
         }
 
+        /** 若挂载了预编译可达性图则按真实库存执行前向传播，否则退回接口默认实现。 */
         @Override
         public ReachabilityMap computeReachability(Map<ItemKey, Integer> initialStock, List<WorldStation> availableStations) {
             if (reachGraph != null) {
@@ -437,9 +440,14 @@ public class RecipePinningRegressionTest {
         assertEquals("Crafting Table · 钢锭 ×1 + 圆石 ×4", RtsI18n.pinSummary(encoded));
     }
 
+    /**
+     * 验证普通 NEI {@code [R]} 按钮严格遵循“目标产出优先（不自动钉选当前浏览配方卡）”契约：
+     * 唯有从缺失诊断配方树进入 {@code [S]} 精确解析模式时才写入配方钉选；普通浏览雨林橡木切橡木木板配方页点击 {@code [R]} 时，
+     * 队列仅记录未钉选的目标产出橡木木板，使规划器直接利用库存中的普通橡木原木完成合成，而不会傻等缺失的雨林橡木。
+     */
     @Test
     void normalNeiRButtonIsOutputFirstNeverAutoPinningRainforestOakForOakPlanks() throws Exception {
-        // 1. Policy contract: ONLY Recipe Tree resolve mode ([S]) pins recipes; normal NEI [R] never auto-pins
+        // 1. 按钮策略契约：仅配方树解析模式（[S]）才钉选具体配方卡；普通 NEI [R] 即使存在残留解析态也绝不自动钉选
         assertFalse(RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(false, false));
         assertFalse(RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(false, true),
                 "Normal [R] button must never auto-pin even if a stale resolution state exists");
@@ -447,7 +455,7 @@ public class RecipePinningRegressionTest {
         assertTrue(RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(true, true),
                 "Recipe Tree [S] button must pin the explicitly selected NEI recipe card");
 
-        // 2. Source guard: normal [R] path in RtsRecipeButton passes null pin to enqueueOrStart & QuantityPicker
+        // 2. 源码级防回退守卫：确保 RtsRecipeButton 普通 [R] 快捷入队与数量选择器均显式传入 null 钉选参数（产出优先）
         String btnSrc = new String(
                 java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
                         "src/main/java/com/gtnhrts/nei/RtsRecipeButton.java")),
@@ -457,8 +465,8 @@ public class RecipePinningRegressionTest {
         assertTrue(btnSrc.contains("StandaloneQuantityPickerOverlay.get().open(key, outStack, null)"),
                 "Normal NEI [R] quantity picker must pass null pin (output-first)");
 
-        // 3. Clicking [R] while viewing Rainforest Oak -> Oak Planks queues Oak Planks unpinned,
-        //    so ProductionPlanner crafts Oak Planks directly from stocked Oak Log instead of waiting for Rainforest Oak!
+        // 3. 在浏览“雨林橡木 -> 橡木木板”页面点击 [R] 时，按未钉选模式将橡木木板加入队列，
+        //    使 ProductionPlanner 直接用库存已有的普通橡木原木合成橡木木板，而不会卡在缺失雨林橡木上！
         ItemKey rainforestOakLog = ItemKey.of("gregtech:gt.blocklogs", 7, "雨林橡木");
         ItemKey vanillaOakLog = ItemKey.of("minecraft:log", 0, "橡木原木");
         ItemKey oakPlanks = ItemKey.of("minecraft:planks", 0, "橡木木板");
@@ -489,9 +497,15 @@ public class RecipePinningRegressionTest {
         assertEquals("craft:1:oak_planks_vanilla", plan.stages.get(0).recipe.recipeId);
     }
 
+    /**
+     * 验证多态木材矿辞（80 种木材，突破旧版 24 种截断上限）下的同木种库存优先与缺失横幅/诊断树 100% 一致性：
+     * 1) 多态分类标签（{@code plankWood}/{@code logWood}/{@code fenceWood} 等）在深度 0 绝不跨品种污染等价种子；
+     * 2) 当玩家已有充足樱花木板（第 75 号木种）与散落橡木原木/零散柳木木板时，合成白色床必须直接就地选用樱花木板合成樱花木栅栏；
+     * 3) 当玩家仅有 15 块樱花木板（缺 6 块）且无原木时，诊断配方树必须继续锁定樱花木栅栏并精准提示缺樱花原木（绝不误退回橡木栅栏或去皮橡木，且缺失横幅每一项均存在于诊断树节点中）。
+     */
     @Test
     void bedCraftsCherryFenceFromStockedCherryPlanksAndNeverEmitsPhantomWillowMissingBanner() {
-        // 1. Polymorphic OreDict category tags must NOT cross-seed all 80+ wood species at depth 0
+        // 1. 多态矿辞分类标签绝不可在深度 0 将全部 80+ 种木材交叉播种为等价已有库存
         assertFalse(InGameRecipeSource.isEquivalenceSeedOreTag("plankWood"));
         assertFalse(InGameRecipeSource.isEquivalenceSeedOreTag("logWood"));
         assertFalse(InGameRecipeSource.isEquivalenceSeedOreTag("fenceWood"));
@@ -502,7 +516,7 @@ public class RecipePinningRegressionTest {
         assertTrue(InGameRecipeSource.isEquivalenceSeedOreTag("plateBronze"));
         assertTrue(InGameRecipeSource.isEquivalenceSeedOreTag("dustWood"));
 
-        // 2. Build 80 wood species (Oak=0, Willow=10, Fusewood=11, ..., Cherry=75 well past old 24 cap!)
+        // 2. 构造 80 种木材（橡木=0、柳木=10、熔融木=11……樱花木=75，远超旧版 24 项候选截断阈值！）
         MapRecipeSource src = new MapRecipeSource();
         InGameRecipeSource.GraphBuilder gb = new InGameRecipeSource.GraphBuilder();
         List<ItemKey> allPlanks = new ArrayList<>();
@@ -549,7 +563,7 @@ public class RecipePinningRegressionTest {
             fenceCanonicalKeys.add(fence.canonicalKey());
 
             if (i == 0) {
-                // Stripped Oak Log registered BEFORE normal Oak Log to verify unstocked diagnostic tie-breaker
+                // 将“去皮橡木原木 -> 橡木木板”故意注册在普通橡木原木之前，用于检验无库存时的诊断树平局择优不会误选去皮原木
                 RecipeStep strippedStep = new RecipeStep(
                         "craft:stripped_oak_planks", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                         0, -1, 10, Collections.singletonList(IngredientSpec.consumed(strippedOakLog, 1)),
@@ -568,7 +582,7 @@ public class RecipePinningRegressionTest {
                     Collections.singletonList(gb.intern(plank.canonicalKey())));
         }
 
-        // Stick recipe: 2x plankWood -> 2x stick
+        // 木棍配方：2x 任意木板 (plankWood) -> 2x 木棍
         RecipeStep stickStep = new RecipeStep(
                 "craft:stick", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 10, Collections.singletonList(IngredientSpec.consumedAny(allPlanks, 2, "木板")),
@@ -578,7 +592,7 @@ public class RecipePinningRegressionTest {
         for (int i = 0; i < allPlanks.size(); i++) plankToks[i] = gb.intern(allPlanks.get(i).canonicalKey());
         gb.addRule(Collections.singletonList(plankToks), Collections.singletonList(gb.intern(stick.canonicalKey())));
 
-        // GTNH fence recipes: 6x stick + 3x specific plank -> 1x specific fence
+        // GTNH 木栅栏配方：6x 木棍 + 3x 对应木种木板 -> 1x 对应木种栅栏
         for (int i = 0; i < 80; i++) {
             ItemKey plank = allPlanks.get(i);
             ItemKey fence = allFences.get(i);
@@ -594,7 +608,7 @@ public class RecipePinningRegressionTest {
                     Collections.singletonList(gb.intern(fence.canonicalKey())));
         }
 
-        // Carpet: 2x wool -> 1x carpet
+        // 地毯配方：2x 羊毛 -> 1x 地毯
         RecipeStep carpetStep = new RecipeStep(
                 "craft:carpet", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 10, Collections.singletonList(IngredientSpec.consumed(wool, 2)),
@@ -603,7 +617,7 @@ public class RecipePinningRegressionTest {
         gb.addRule(Collections.singletonList(new int[]{gb.intern(wool.canonicalKey())}),
                 Collections.singletonList(gb.intern(carpet.canonicalKey())));
 
-        // White Bed: Soft Mallet + 3x Carpet + 3x ore:plankWood + 2x ore:fenceWood
+        // 白色床配方：软锤 + 3x 地毯 + 3x 任意木板 (ore:plankWood) + 2x 任意木栅栏 (ore:fenceWood)
         RecipeStep bedStep = new RecipeStep(
                 "craft:white_bed", RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 20,
@@ -631,7 +645,7 @@ public class RecipePinningRegressionTest {
         WorldStation table = new WorldStation(new BlockPos3(1, 64, 1), StationType.CRAFTING_STATION,
                 "vanilla:crafting_table", "工作台", 0, -1, -1);
 
-        // Case A: Player has Cherry Planks x24 + Wool x6 + Mallet x1, PLUS raw Oak Logs x10 and 1x leftover Willow/Fusewood Planks
+        // 场景 A：玩家持有樱花木板 x24 + 羊毛 x6 + 软锤 x1，同时混有橡木原木 x10 以及各 1 块零散的柳木/熔融木木板
         Map<ItemKey, Integer> stockA = new LinkedHashMap<>();
         stockA.put(willowPlanks, 1);
         stockA.put(fusewoodPlanks, 1);
@@ -653,8 +667,8 @@ public class RecipePinningRegressionTest {
         assertTrue(craftedCherryFence, "Planner must prioritize Cherry Fence matching existing Cherry Planks subtype");
         assertFalse(craftedOakFence, "Planner must not detour through raw Oak Logs -> Oak Planks -> Oak Fence");
 
-        // Case B: Player only has 15 Cherry Planks (needs 21 total) and 0 logs -> diagnostic tree MUST pick Cherry Fence
-        //         (not Oak Fence -> Stripped Oak Log!) and every missing banner item MUST exist in rootTree!
+        // 场景 B：玩家仅有 15 块樱花木板（总需求 21 块）且无任何原木 -> 诊断树必须继续锁定樱花木栅栏
+        //         （绝不误跳回橡木栅栏 -> 去皮橡木原木！），且最终缺失横幅中的每一项物品都必须真实存在于诊断树 rootTree 中！
         Map<ItemKey, Integer> stockShort = new LinkedHashMap<>();
         stockShort.put(cherryPlanks, 15);
         stockShort.put(wool, 6);
@@ -683,6 +697,7 @@ public class RecipePinningRegressionTest {
         }
     }
 
+    /** 递归收集诊断配方树中所有节点的规范物品键，用于断言缺失横幅与展示树节点 100% 一致。 */
     private static void collectNodeKeysForTest(RecipeTreeNode node, Set<String> out) {
         if (node == null) return;
         if (node.item != null) out.add(node.item.canonicalKey());

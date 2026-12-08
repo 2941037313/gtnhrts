@@ -43,13 +43,16 @@ public final class BlockPlaceAction implements IExecutionStep {
 
     private static final int TARGET_HOTBAR_SLOT = 8; // 默认选用最后一个快捷栏槽位（8 号槽），避免顶掉玩家放在 0 号槽的稿子
     private static final int MAX_PLACE_RETRIES = 4;
+    /** 单个目标方块最多尝试切换无遮挡外部放置站位的次数上限（[FIX-006]）。 */
     private static final int MAX_VANTAGE_RETRIES = 5;
 
     private final GhostProjection projection;
     private Phase phase = Phase.INIT;
     private boolean triedRelaxedSide;
     private boolean triedScaffoldPath;
+    /** 已尝试过寻路或放置失败的候选站位集合，避免在同一受阻格原地死循环重选。 */
     private final java.util.Set<BlockPos3> triedVantages = new java.util.HashSet<>();
+    /** 首个高于玩家当前脚下高度的有效站位（供徒步不可达时开启自动垫脚搭架直达使用，[FIX-006]）。 */
     private BlockPos3 firstElevatedVantage;
     private int placeRetries;
     private int swapRetries;
@@ -114,6 +117,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                     phase = Phase.PLACING;
                     return tickPlacing(mc, pos, inPlaceSupport);
                 }
+                // [FIX-006]：原地无法直接放置时，综合全部合法支撑面预先挑选射线无遮挡且不会把玩家砌进多方块封闭空腔的外部站位
                 List<ProjectionManager.SupportAnchor> allSupports =
                         ProjectionManager.findAllSupportFaces(mc.theWorld, pos, projection.prototype);
                 ForgeDirection pref = projection.getDesiredFacing();
@@ -165,6 +169,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                             return Status.RUNNING;
                         }
                     }
+                    // 若当前脚下尚未处于宽松方向目标范围内，则放宽朝向限制再尝试一次近邻寻路
                     if (!triedRelaxedSide
                             && !Goals.placeBlock(pos, ForgeDirection.UNKNOWN).isInGoal(feet.x, feet.y, feet.z)) {
                         triedRelaxedSide = true;
@@ -186,6 +191,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (st == BaritoneEngine.State.FAILED) {
+                    // 当前候选站位寻路失败时，依次轮换其余未尝试过的无遮挡外部安全站位
                     List<ProjectionManager.SupportAnchor> allSupports =
                             ProjectionManager.findAllSupportFaces(mc.theWorld, pos, projection.prototype);
                     BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
@@ -349,6 +355,7 @@ public final class BlockPlaceAction implements IExecutionStep {
             support = resolveImmediateInPlaceSupport(mc, pos, primary);
         }
         if (support == null) {
+            // 放置阶段重验发现当前站位失去支撑面视线时，优先切往下一个未尝试的无遮挡安全站位
             List<ProjectionManager.SupportAnchor> allSupports =
                     ProjectionManager.findAllSupportFaces(mc.theWorld, pos, projection.prototype);
             BlockPos3 vantage = triedVantages.size() < MAX_VANTAGE_RETRIES
@@ -487,6 +494,10 @@ public final class BlockPlaceAction implements IExecutionStep {
         }
     }
 
+    /**
+     * [FIX-006]：判断玩家当前所站位置在放上 {@code targetPos}（连同待建虚影簇）后是否会丧失通往结构外部的步行逃生路径，
+     * 防止在建造 3x3x3 焦炉、砖高炉等空心多方块时将玩家自身封死在内部空腔中。
+     */
     private static boolean isCurrentPositionEntombmentProne(Minecraft mc, BlockPos3 targetPos) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null) return false;
         ProjectionManager.PendingClusterSnapshot cluster =
@@ -521,6 +532,7 @@ public final class BlockPlaceAction implements IExecutionStep {
 
     private ProjectionManager.SupportAnchor resolveImmediateInPlaceSupport(
             Minecraft mc, BlockPos3 targetPos, ProjectionManager.SupportAnchor primarySupport) {
+        // [FIX-006]：一旦当前位置与目标碰撞箱重叠或放下方块后会把玩家封死在空腔内，严禁原地直接放置
         if (playerOverlapsTarget(mc, targetPos) || isCurrentPositionEntombmentProne(mc, targetPos)) {
             return null;
         }
@@ -598,6 +610,9 @@ public final class BlockPlaceAction implements IExecutionStep {
         return hasPlacementLineOfSight(mc, eye, targetPos, support);
     }
 
+    /**
+     * [FIX-006]：在目标方块周围搜索满足“可落脚 + 触及半径内对至少一个支撑面有真实无遮挡视线 + 具备外部逃生通道”的最佳外部施工站位。
+     */
     private static BlockPos3 findBestUnobstructedPlaceVantage(Minecraft mc,
                                                               BlockPos3 targetPos,
                                                               List<ProjectionManager.SupportAnchor> allSupports,
