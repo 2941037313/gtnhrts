@@ -1037,7 +1037,7 @@ public final class StationRegistry {
         }
         if (clsName.endsWith("SmelteryLogic")) {
             if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
-                return WorldStation.ticSmeltery(pos);
+                return WorldStation.ticSmeltery(pos, readLiveSmelteryFluidStock(te));
             }
             return null;
         }
@@ -2187,18 +2187,22 @@ public final class StationRegistry {
                 total.merge(e.getKey(), e.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
             }
         }
-        // 将已发现的匠魂冶炼炉内部同步到客户端的熔融金属流体一并计入可用库存
+        // 将已发现且未拉黑的匠魂冶炼炉内部同步到客户端的熔融金属流体计入可用库存，并同步刷新各座冶炼炉的独立炉缸余量快照（FIX-018b）
         if (effWorld != null && com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
-            for (WorldStation st : stations.values()) {
-                if (st.type != StationType.TIC_SMELTERY) continue;
+            PassiveBlacklistStore blacklist = PassiveBlacklistStore.get();
+            for (Map.Entry<BlockPos3, WorldStation> entry : new ArrayList<>(stations.entrySet())) {
+                WorldStation st = entry.getValue();
+                if (st == null || st.type != StationType.TIC_SMELTERY) continue;
                 TileEntity te = effWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
-                for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
-                    if (fs != null && fs.getFluid() != null && fs.amount > 0) {
-                        ItemKey fk = ItemKeyAdapter.fromSmelteryFluid(fs);
-                        if (fk != null) {
-                            total.merge(fk, fs.amount, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
-                        }
-                    }
+                Map<ItemKey, Integer> tankFluids = readLiveSmelteryFluidStock(te);
+                WorldStation refreshed = WorldStation.ticSmeltery(st.pos, tankFluids);
+                stations.put(st.pos, refreshed);
+                if (allDiscoveredStations.containsKey(st.pos)) {
+                    allDiscoveredStations.put(st.pos, refreshed);
+                }
+                if (blacklist.isBlacklisted(st.pos)) continue;
+                for (Map.Entry<ItemKey, Integer> fe : tankFluids.entrySet()) {
+                    total.merge(fe.getKey(), fe.getValue(), (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
                 }
             }
         }
@@ -2210,6 +2214,20 @@ public final class StationRegistry {
         cachedStockAccessRev = accessRev;
         cachedStockFeetCellX = cellX;
         cachedStockFeetCellZ = cellZ;
+    }
+
+    private static Map<ItemKey, Integer> readLiveSmelteryFluidStock(TileEntity te) {
+        if (te == null) return Collections.emptyMap();
+        Map<ItemKey, Integer> tankFluids = new LinkedHashMap<>();
+        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
+            if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                ItemKey fk = ItemKeyAdapter.fromSmelteryFluid(fs);
+                if (fk != null) {
+                    tankFluids.merge(fk, fs.amount, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
+                }
+            }
+        }
+        return tankFluids;
     }
 
     private boolean updateInventorySnapshot(InventoryPlayer inventory) {
@@ -2278,9 +2296,9 @@ public final class StationRegistry {
 
     private static void addStackAndContainedFluid(Map<ItemKey, Integer> counts, ItemStack stack, int totalCount) {
         if (stack == null || totalCount <= 0) return;
-        // Bug #10：绝不将已损坏或濒临损坏的工具计入可用库存，促使 ProductionPlanner 与
-        // StorageFetchAction 自动从箱子取用备用工具或直接合成一把崭新的替代工具！
-        if (com.gtnhrts.baritone.world.ToolSet1710.isBrokenOrNearBreaking(stack)) {
+        // Bug #10 & FIX-010：绝不将彻底无法完成 1 次合成的损坏工具（或濒临损坏的匠魂工具）计入可用库存，
+        // 同时允许剩余 1..4 次单格合成寿命的普通 GT 元工具在单批保护下自然用尽，杜绝残血工具堆满背包！
+        if (com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(stack)) {
             return;
         }
         ItemKey key = ItemKeyAdapter.fromStack(stack);

@@ -19,6 +19,71 @@ import net.minecraftforge.common.util.ForgeDirection;
  * （例如：手持岩浆单元灌满匠魂焦黑储罐、用打火石点燃下界传送门，或用胶带修复多方块维护仓）。
  */
 public final class UseItemOnBlockAction implements IExecutionStep {
+    /**
+     * 纯可测策略（FIX-025 / BUG-022）：统一管理原版两段式右键契约（{@code onPlayerRightClick -> sendUseItem}）、
+     * 空桶/满桶流体射线 {@code stopOnLiquid} 判定及指定方块面无遮挡视线校验。
+     *
+     * <p>在 MC 1.7.10 中，{@code ItemBucket}（及匠魂粘土桶/多流体桶）未重写 {@code onItemUse}，
+     * 其倒水/舀水逻辑完全位于 {@code onItemRightClick}（对应客户端 {@code playerController.sendUseItem}）；
+     * 而点击焦黑储罐/机器等交互方块则由第一阶段 {@code onPlayerRightClick}（{@code Block.onBlockActivated}）返回 {@code true} 消费。
+     * 仅当第一阶段返回 {@code false} 且手中物品仍存在时才继续触发 {@code sendUseItemFacing}，与原版 {@code Minecraft.func_147121_ag} 100% 对齐。</p>
+     */
+    public static final class UseItemPolicy {
+        private UseItemPolicy() {}
+
+        public static boolean shouldStopRayTraceOnLiquid(String registryId,
+                                                         String unlocalizedName,
+                                                         boolean hasContainedFluid) {
+            if (hasContainedFluid) {
+                return false;
+            }
+            String reg = registryId != null ? registryId.toLowerCase(java.util.Locale.ROOT) : "";
+            String unloc = unlocalizedName != null ? unlocalizedName.toLowerCase(java.util.Locale.ROOT) : "";
+            if (reg.equals("minecraft:bucket")
+                    || reg.endsWith(":claybucketfired")
+                    || reg.endsWith(":itemcellempty")
+                    || reg.endsWith(":empty_cell")
+                    || unloc.contains("claybucketfired")
+                    || unloc.contains("itemcellempty")) {
+                return true;
+            }
+            if ((reg.endsWith(":bucket") || unloc.equals("item.bucket"))
+                    && !reg.contains("water") && !reg.contains("lava") && !reg.contains("milk")
+                    && !reg.contains("oil") && !reg.contains("fuel") && !reg.contains("molten")) {
+                return true;
+            }
+            return false;
+        }
+
+        public static boolean isAcceptableAimHit(boolean hasHit,
+                                                 int hitX, int hitY, int hitZ, int sideHit,
+                                                 int targetX, int targetY, int targetZ,
+                                                 int requiredSideOrdinal) {
+            if (!hasHit || hitX != targetX || hitY != targetY || hitZ != targetZ) {
+                return false;
+            }
+            if (requiredSideOrdinal >= 0 && requiredSideOrdinal <= 5) {
+                return sideHit == requiredSideOrdinal;
+            }
+            return true;
+        }
+
+        public static boolean shouldTransitionWalkToUse(boolean hasVerifiedSideLos,
+                                                        double distSqToTargetCenter,
+                                                        int completedPathAttempts,
+                                                        int maxPathAttempts) {
+            if (hasVerifiedSideLos) {
+                return true;
+            }
+            return completedPathAttempts >= maxPathAttempts && distSqToTargetCenter <= 20.25D;
+        }
+
+        public static boolean shouldFallbackToSendUseItem(boolean rightClickBlockAccepted,
+                                                          boolean hasRemainingHeldStack) {
+            return !rightClickBlockAccepted && hasRemainingHeldStack;
+        }
+    }
+
     private enum Phase {
         WALK,
         USE,
@@ -34,6 +99,7 @@ public final class UseItemOnBlockAction implements IExecutionStep {
     private boolean pathStarted;
     private int walkTicks;
     private int pathAttempts;
+    private int vantageRewalks;
     private int swapWaitTicks;
     private int swapRetries;
     private int settleTicks;
@@ -65,7 +131,8 @@ public final class UseItemOnBlockAction implements IExecutionStep {
         switch (phase) {
             case WALK: {
                 com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
-                if (InputOverrideHandler.findReachableBlockHit(mc, pos) != null) {
+                boolean stopOnLiquid = resolveStopOnLiquid(mc, null);
+                if (resolveVerifiedAim(mc, stopOnLiquid, null) != null) {
                     BaritoneEngine.get().cancel();
                     pathStarted = false;
                     walkTicks = 0;
@@ -87,16 +154,21 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     pathStarted = true;
                     boolean retry = pathAttempts > 0;
                     pathAttempts++;
-                    BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, retry);
+                    BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPosForSide(
+                            mc, pos, preferredSide, stopOnLiquid, retry);
+                    if (vantage == null) {
+                        vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, pos, retry);
+                    }
                     if (vantage != null) {
                         BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
                     } else {
-                        BaritoneEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 3));
+                        BaritoneEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, 2));
                     }
                 } else if (!BaritoneEngine.get().isBusy()) {
                     pathStarted = false;
-                    if (InputOverrideHandler.findReachableBlockHit(mc, pos) != null
-                            || mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5) <= 20.25) {
+                    boolean hasLos = resolveVerifiedAim(mc, stopOnLiquid, null) != null;
+                    double distSq = mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
+                    if (UseItemPolicy.shouldTransitionWalkToUse(hasLos, distSq, pathAttempts, 4)) {
                         walkTicks = 0;
                         pathAttempts = 0;
                         phase = Phase.USE;
@@ -147,8 +219,13 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
-                if (aim == null && mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5) > 20.25) {
+                boolean stopOnLiquid = resolveStopOnLiquid(mc, held);
+                InputOverrideHandler.AimHit aim = resolveVerifiedAim(mc, stopOnLiquid, held);
+                double distSq = mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
+                if (aim == null && (distSq > 20.25 || (vantageRewalks < 3
+                        && InputOverrideHandler.findBestLineOfSightStandPosForSide(
+                                mc, pos, preferredSide, stopOnLiquid, true) != null))) {
+                    vantageRewalks++;
                     pathStarted = false;
                     walkTicks = 0;
                     pathAttempts = 0;
@@ -156,13 +233,16 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+                int hitX = pos.x;
+                int hitY = pos.y;
+                int hitZ = pos.z;
                 int side;
                 Vec3 hitVec;
                 Rotation rot;
-                boolean canUseDirectAim = aim != null && aim.hit != null && aim.hit.hitVec != null
-                        && (preferredSide == null || preferredSide == ForgeDirection.UNKNOWN
-                                || aim.hit.sideHit == preferredSide.ordinal());
-                if (canUseDirectAim) {
+                if (aim != null && aim.hit != null && aim.hit.hitVec != null) {
+                    hitX = aim.hit.blockX;
+                    hitY = aim.hit.blockY;
+                    hitZ = aim.hit.blockZ;
                     side = aim.hit.sideHit;
                     hitVec = aim.hit.hitVec;
                     rot = aim.rotation;
@@ -175,13 +255,14 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hx, hy, hz);
                 }
                 com.gtnhrts.baritone.BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
-                if (mc.getNetHandler() != null) {
-                    mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
-                            rot.yaw, rot.pitch, mc.thePlayer.onGround));
-                }
+                InputOverrideHandler.syncPlayerPosAndLookPacket(mc, rot);
 
-                mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
-                        pos.x, pos.y, pos.z, side, hitVec);
+                boolean accepted = mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
+                        hitX, hitY, hitZ, side, hitVec);
+                ItemStack after = mc.thePlayer.inventory.getCurrentItem();
+                if (UseItemPolicy.shouldFallbackToSendUseItem(accepted, after != null && after.stackSize > 0)) {
+                    InputOverrideHandler.sendUseItemFacing(mc, after, rot);
+                }
                 mc.thePlayer.swingItem();
                 doneCount++;
                 settleTicks = 6;
@@ -197,6 +278,64 @@ public final class UseItemOnBlockAction implements IExecutionStep {
             }
         }
         return Status.RUNNING;
+    }
+
+    private boolean resolveStopOnLiquid(Minecraft mc, ItemStack explicitHeld) {
+        ItemStack st = explicitHeld;
+        if (st == null && mc != null && mc.thePlayer != null) {
+            int slot = findMatchingSlot(mc);
+            if (slot >= 0) {
+                st = mc.thePlayer.inventory.mainInventory[slot];
+            }
+        }
+        boolean hasFluid = st != null && ItemKeyAdapter.getContainedFluid(st) != null;
+        String unloc = "";
+        if (st != null) {
+            try {
+                String u = st.getUnlocalizedName();
+                if (u != null) unloc = u;
+            } catch (Throwable ignored) {}
+        }
+        return UseItemPolicy.shouldStopRayTraceOnLiquid(
+                itemKey != null ? itemKey.registryId : "", unloc, hasFluid);
+    }
+
+    private InputOverrideHandler.AimHit resolveVerifiedAim(Minecraft mc, boolean stopOnLiquid, ItemStack explicitHeld) {
+        InputOverrideHandler.AimHit direct = InputOverrideHandler.findReachableBlockSideHit(
+                mc, pos, preferredSide, stopOnLiquid);
+        if (direct != null) {
+            return direct;
+        }
+        // 对于满流体桶向深水井指定面（如 pos + UP -> 水坑格 placePos）倒水：
+        // 若底面因深井陡角被遮挡，允许命中同一水坑格相邻内壁面（hit.block + hit.sideHit == placePos），倒水落点 100% 相同！
+        if (!stopOnLiquid && preferredSide != null && preferredSide != ForgeDirection.UNKNOWN) {
+            ItemStack st = explicitHeld;
+            if (st == null && mc != null && mc.thePlayer != null) {
+                int slot = findMatchingSlot(mc);
+                if (slot >= 0) st = mc.thePlayer.inventory.mainInventory[slot];
+            }
+            boolean isFilledBucketLike = st != null && (st.getItem() instanceof net.minecraft.item.ItemBucket
+                    || ItemKeyAdapter.getContainedFluid(st) != null);
+            if (isFilledBucketLike && mc != null && mc.theWorld != null && mc.thePlayer != null) {
+                int placeX = pos.x + preferredSide.offsetX;
+                int placeY = pos.y + preferredSide.offsetY;
+                int placeZ = pos.z + preferredSide.offsetZ;
+                for (ForgeDirection wallDir : ForgeDirection.VALID_DIRECTIONS) {
+                    BlockPos3 neighbor = new BlockPos3(
+                            placeX - wallDir.offsetX,
+                            placeY - wallDir.offsetY,
+                            placeZ - wallDir.offsetZ);
+                    if (neighbor.equals(pos)) continue;
+                    if (mc.theWorld.isAirBlock(neighbor.x, neighbor.y, neighbor.z)) continue;
+                    InputOverrideHandler.AimHit wallAim = InputOverrideHandler.findReachableBlockSideHit(
+                            mc, neighbor, wallDir, false);
+                    if (wallAim != null) {
+                        return wallAim;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private int findMatchingSlot(Minecraft mc) {

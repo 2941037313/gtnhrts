@@ -2,10 +2,13 @@ package com.gtnhrts.world;
 
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.recipe.ItemKey;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -83,6 +86,9 @@ public final class WorldStation {
     public final List<BlockPos3> outputBuses;
     public final List<BlockPos3> inputHatches;
     public final List<BlockPos3> outputHatches;
+    /** FIX-018b：针对匠魂冶炼炉（{@link StationType#TIC_SMELTERY}），是否已采集该炉缸独立的实时熔融金属快照及其流体余量映射。 */
+    private final boolean smelteryFluidInventoryKnown;
+    private final Map<ItemKey, Integer> smelteryFluids;
 
     public WorldStation(BlockPos3 pos, StationType type, String machineId, String displayName,
                         int tier, int metaTileId, int configuredCircuit) {
@@ -106,6 +112,17 @@ public final class WorldStation {
                         int heatCapacity, boolean insideCleanroom, List<String> extraMachineIds,
                         List<BlockPos3> inputBuses, List<BlockPos3> outputBuses,
                         List<BlockPos3> inputHatches, List<BlockPos3> outputHatches) {
+        this(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
+                heatCapacity, insideCleanroom, extraMachineIds,
+                inputBuses, outputBuses, inputHatches, outputHatches, false, Collections.emptyMap());
+    }
+
+    private WorldStation(BlockPos3 pos, BlockPos3 telemetryPos, StationType type, String machineId, String displayName,
+                         int tier, int metaTileId, int configuredCircuit,
+                         int heatCapacity, boolean insideCleanroom, List<String> extraMachineIds,
+                         List<BlockPos3> inputBuses, List<BlockPos3> outputBuses,
+                         List<BlockPos3> inputHatches, List<BlockPos3> outputHatches,
+                         boolean smelteryFluidInventoryKnown, Map<ItemKey, Integer> smelteryFluids) {
         this.pos = Objects.requireNonNull(pos, "pos");
         this.telemetryPos = telemetryPos != null ? telemetryPos : this.pos;
         this.type = Objects.requireNonNull(type, "type");
@@ -121,6 +138,18 @@ public final class WorldStation {
         this.outputBuses = outputBuses == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(outputBuses));
         this.inputHatches = inputHatches == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(inputHatches));
         this.outputHatches = outputHatches == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(outputHatches));
+        this.smelteryFluidInventoryKnown = smelteryFluidInventoryKnown;
+        if (smelteryFluids == null || smelteryFluids.isEmpty()) {
+            this.smelteryFluids = Collections.emptyMap();
+        } else {
+            Map<ItemKey, Integer> copy = new LinkedHashMap<>();
+            for (Map.Entry<ItemKey, Integer> e : smelteryFluids.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                    copy.put(e.getKey(), e.getValue());
+                }
+            }
+            this.smelteryFluids = copy.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(copy);
+        }
     }
 
     public static WorldStation craftingStation(BlockPos3 pos, String name) {
@@ -276,6 +305,22 @@ public final class WorldStation {
                 RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"), 0, -1, -1);
     }
 
+    public static WorldStation ticSmeltery(BlockPos3 pos, Map<ItemKey, Integer> tankFluids) {
+        return new WorldStation(pos, pos, StationType.TIC_SMELTERY, "tconstruct:smeltery",
+                RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"), 0, -1, -1,
+                0, false, Collections.emptyList(),
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                true, tankFluids);
+    }
+
+    public boolean isSmelteryFluidInventoryKnown() {
+        return smelteryFluidInventoryKnown;
+    }
+
+    public Map<ItemKey, Integer> getSmelteryFluids() {
+        return smelteryFluids;
+    }
+
     public static WorldStation ticCastingTable(BlockPos3 pos, BlockPos3 smelteryPos, BlockPos3 faucetPos) {
         List<BlockPos3> linked = new ArrayList<>(2);
         if (smelteryPos != null) linked.add(smelteryPos);
@@ -309,7 +354,8 @@ public final class WorldStation {
     public WorldStation withCleanroom(boolean cleanroom) {
         if (this.insideCleanroom == cleanroom) return this;
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
-                heatCapacity, cleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches);
+                heatCapacity, cleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
+                smelteryFluidInventoryKnown, smelteryFluids);
     }
 
     public WorldStation withExtraTag(String tag) {
@@ -317,7 +363,8 @@ public final class WorldStation {
         List<String> next = new ArrayList<>(extraMachineIds);
         next.add(tag);
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
-                heatCapacity, insideCleanroom, next, inputBuses, outputBuses, inputHatches, outputHatches);
+                heatCapacity, insideCleanroom, next, inputBuses, outputBuses, inputHatches, outputHatches,
+                smelteryFluidInventoryKnown, smelteryFluids);
     }
 
     public boolean isUnderpowered() {

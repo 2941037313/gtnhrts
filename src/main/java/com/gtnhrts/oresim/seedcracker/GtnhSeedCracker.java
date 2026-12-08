@@ -110,17 +110,19 @@ public final class GtnhSeedCracker {
         List<GtnhVeinObs> veins = scanner.getGtnhVeins();
         List<BiomeObs> biomes = scanner.getBiomes();
 
-        if (structs.size() < 2) {
+        if (!GtnhSeedCrackerMath.hasLowBitAnchor(structs)) {
             status = Status.FAILED;
             statusDetail = RtsI18n.trf("gtnhrts.cracker.need_structs",
-                    "Need >= 2 structures (Desert/Jungle/Witch/Village); have %d", structs.size());
+                    "Need >= 1 GTNH anchor structure (GTNH Village / Igloo / Witchery Wicker Man); have %d", structs.size());
             return false;
         }
-        double bits = GtnhSeedCrackerMath.estimateConstraintBits(structs.size(), veins.size());
-        if (bits < 24.0) {
+        double bits = GtnhSeedCrackerMath.estimateConstraintBits(structs, veins);
+        double minBits = structs.size() >= 2 ? 24.0 : 34.0;
+        if (bits < minBits) {
             status = Status.FAILED;
             statusDetail = RtsI18n.trf("gtnhrts.cracker.low_entropy",
-                    "Low entropy (%s bits). Find more structures/veins (need >=24 bits).", String.format("%.1f", bits));
+                    "Low entropy (%s bits). Scan nearby GTNH ore veins or structures (need >=%s bits).",
+                    String.format("%.1f", bits), String.format("%.0f", minBits));
             return false;
         }
 
@@ -191,22 +193,27 @@ public final class GtnhSeedCracker {
                 return;
             }
 
-            status = Status.LIFTING_64;
-            statusDetail = RtsI18n.trf("gtnhrts.cracker.lifting",
-                    "Lifting %d S48 candidate(s) to 64-bit via %d biomes...", s48List.size(), biomes.size());
+            boolean usesNonGenLayerBiomes = worldType != null
+                    && ("RWG".equalsIgnoreCase(worldType.getWorldTypeName())
+                    || "RTG".equalsIgnoreCase(worldType.getWorldTypeName()));
+            if (!usesNonGenLayerBiomes) {
+                status = Status.LIFTING_64;
+                statusDetail = RtsI18n.trf("gtnhrts.cracker.lifting",
+                        "Lifting %d S48 candidate(s) to 64-bit via %d biomes...", s48List.size(), biomes.size());
 
-            for (long s48 : s48List) {
-                if (cancelled.get()) return;
-                List<Long> lifted = GtnhSeedCrackerMath.lift48To64(s48, candidate64 ->
-                        matchesBiomes1710(candidate64, worldType, biomes), cancelled, 4);
-                if (!lifted.isEmpty()) {
-                    long seed64 = lifted.get(0);
-                    crackedSeed64 = seed64;
-                    status = Status.CRACKED;
-                    statusDetail = RtsI18n.trf("gtnhrts.cracker.cracked_64",
-                            "CRACKED 64-bit Seed: %d (%ss)", seed64, String.format("%.1f", (System.currentTimeMillis() - t0) / 1000.0));
-                    if (onSeedCracked != null) onSeedCracked.accept(seed64);
-                    return;
+                for (long s48 : s48List) {
+                    if (cancelled.get()) return;
+                    List<Long> lifted = GtnhSeedCrackerMath.lift48To64(s48, candidate64 ->
+                            matchesBiomes1710(candidate64, worldType, biomes), cancelled, 4);
+                    if (!lifted.isEmpty()) {
+                        long seed64 = lifted.get(0);
+                        crackedSeed64 = seed64;
+                        status = Status.CRACKED;
+                        statusDetail = RtsI18n.trf("gtnhrts.cracker.cracked_64",
+                                "CRACKED 64-bit Seed: %d (%ss)", seed64, String.format("%.1f", (System.currentTimeMillis() - t0) / 1000.0));
+                        if (onSeedCracked != null) onSeedCracked.accept(seed64);
+                        return;
+                    }
                 }
             }
 

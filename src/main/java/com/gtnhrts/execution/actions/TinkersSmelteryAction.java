@@ -53,19 +53,29 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         CAST_WAIT_FLUID_REORDER,
         CAST_WALK_TO_TABLE,
         CAST_PREPARE_TABLE,
+        CAST_CLEAR_CLOGGED_MINE,
+        CAST_CLEAR_CLOGGED_REPLACE,
         CAST_POUR_FAUCET,
         CAST_WAIT_COOL,
         CAST_EXTRACT_OUTPUT,
         CAST_SETTLE_PICKUP,
         CAST_RETRIEVE_CAST,
-        CAST_SETTLE_CAST_PICKUP
+        CAST_SETTLE_CAST_PICKUP,
+        // [FIX-032] 冶炼炉不兼容残液（如 48 mB molten.zinc）排液口 + 通用流体单元自动抽空阶段
+        DRAIN_CHECK,
+        DRAIN_OPEN_SELECT,
+        DRAIN_WAIT_REORDER,
+        DRAIN_WALK_AND_CLICK,
+        DRAIN_VERIFY
     }
 
     private final ProductionPlan.PlannedStage stage;
     private final WorldStation station;
     private final BlockPos3 smelteryPos;
+    private final BlockPos3 drainPos;
     private final BlockPos3 castingPos;
     private final BlockPos3 faucetPos;
+    private final boolean residualDrainOnly;
 
     private final GuiClickDriver clicker = new GuiClickDriver();
     private WalkAndOpenAction walkOpen;
@@ -86,21 +96,33 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         public final ProductionPlan.PlannedStage stage;
         public final int alreadyLoaded;
         public final String allowedAlloyOutput;
+        public final int maxItemsThisVisit;
         public int loadedThisVisit;
 
         public MeltLoadSpec(ProductionPlan.PlannedStage stage, int alreadyLoaded) {
-            this(stage, alreadyLoaded, null);
+            this(stage, alreadyLoaded, null, Integer.MAX_VALUE);
         }
 
         public MeltLoadSpec(ProductionPlan.PlannedStage stage, int alreadyLoaded, String allowedAlloyOutput) {
+            this(stage, alreadyLoaded, allowedAlloyOutput, Integer.MAX_VALUE);
+        }
+
+        public MeltLoadSpec(ProductionPlan.PlannedStage stage,
+                            int alreadyLoaded,
+                            String allowedAlloyOutput,
+                            int maxItemsThisVisit) {
             this.stage = stage;
             this.alreadyLoaded = alreadyLoaded;
             this.allowedAlloyOutput = allowedAlloyOutput;
+            this.maxItemsThisVisit = Math.max(0, maxItemsThisVisit);
         }
     }
 
     private final boolean loadWaveOnly;
     private final List<MeltLoadSpec> batchMeltSpecs;
+    private final boolean streamingCastSlice;
+    private final int targetCastBatches;
+    private final boolean retrieveCastOnSliceEnd;
     private int itemsLoadedTotal = 0;
     private int waveItems = 0;
     private int fluidBeforeWave = 0;
@@ -117,11 +139,79 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private final boolean consumeCast;
     private int batchesDone = 0;
     private boolean sawLiquidInTable = false;
+    private int faucetIdleSettleTicks = 0;
+    private int lastObservedTableFluidMb = 0;
+    private int partialClogStagnantTicks = 0;
+    private int clearClogAttempts = 0;
+    private com.gtnhrts.projection.GhostProjection clogReplaceProjection = null;
+    private MineBlockAction clogMineStep = null;
+    private BlockPlaceAction clogReplaceStep = null;
     private int invOutputCountBeforeExtract = 0;
     private int invCastCountBeforeRetrieve = 0;
+    private int drainBeforeMb = 0;
+    private int drainVerifyTicks = 0;
+    private int drainCellsFilled = 0;
+
+    /**
+     * 纯 Java 无头可测试的匠魂浇筑台 / 浇筑盆防残液卡死策略（FIX-021，零 Minecraft 类引用）：
+     * <ul>
+     *   <li><b>防浇注龙头余波抢跑（{@link #isReadyToExtractCastedOutput}）</b>：
+     *       {@code FaucetLogic} 每波放液在第 0 tick 即调用 {@code CastingBlockLogic.fill} 注入至多 144 mB，
+     *       随后保持 {@code active == true}、以 {@code -6 mB/tick} 播放长达 23..24 tick 的水流动画，
+     *       并在倒计时归零时再次触发 {@code activateFaucet()}！对于黏性凝胶桶（{@code Glue Bucket}，1000 mB，
+     *       仅约 12 tick 即极速冷却进 1 号槽）等快速凝固配方，只要 1 号槽留有成品，{@code CastingBlockLogic.fill}
+     *       （{@code if (inventory[1] != null) return 0}）就会拒绝余波并在第 23 tick 迫使水龙头干净停机；
+     *       反之若在水龙头尚未熄灭（{@code faucetPouring == true}）前提前抓走 1 号槽成品，水龙头倒计时归零时便会将炉内残余的
+     *       {@code 16 mB glue} 泄入空台面匹配 {@code Glue Ball (144 mB)}，永久卡死浇筑台！
+     *       因此提取成品前必须严格等待 {@code !hasTableLiquid && !faucetPouring && faucetIdleSettleTicks >= 2}。</li>
+     *   <li><b>开闸前核验底层流体名称与第 0 层可用毫升数（{@link #isBottomFluidReadyForFaucetPour}）</b>：
+     *       开水龙头前不仅要求底层第 0 号流体名称匹配目标流体，还要求底层该格 {@code FluidStack.amount >= requiredMb}
+     *       且水龙头当前处于完全静止（{@code !faucetPouring}），杜绝底层碎液不足或上一批水龙头未停稳时盲目开闸。</li>
+     *   <li><b>半满死锁残液秒级识别（{@link #isCastingBlockDeadlockedWithPartialFluid}）</b>：
+     *       正常冷却中的浇筑台具有 {@code castingDelay > 0}（或 {@code curFluidMb >= capacityMb > 0}）或水龙头仍在注液
+     *       （{@code faucetPouring == true}）；一旦 {@code curFluidMb > 0 && !faucetPouring && castingDelay <= 0}
+     *       且 {@code capacityMb <= 0 || curFluidMb < capacityMb} 持续静止 {@code >= 20 tick}（1 秒），
+     *       即可 100% 判定为无法自行凝固的半满死锁残液（如 {@code 16 / 144 mB glue}），立即触发合法拆装自愈或秒级报错！</li>
+     * </ul>
+     */
+    public static final class CastingSafetyPolicy {
+        private CastingSafetyPolicy() {}
+
+        public static boolean isReadyToExtractCastedOutput(boolean hasTableLiquid,
+                                                           boolean faucetPouring,
+                                                           boolean hasCastedOutput,
+                                                           int faucetIdleSettleTicks) {
+            return !hasTableLiquid && !faucetPouring && hasCastedOutput && faucetIdleSettleTicks >= 2;
+        }
+
+        public static boolean isBottomFluidReadyForFaucetPour(String expectedFluid,
+                                                              int requiredMb,
+                                                              String bottomFluid,
+                                                              int bottomFluidMb,
+                                                              boolean faucetPouring) {
+            if (faucetPouring || expectedFluid == null || bottomFluid == null) {
+                return false;
+            }
+            return expectedFluid.equalsIgnoreCase(bottomFluid) && bottomFluidMb >= Math.max(1, requiredMb);
+        }
+
+        public static boolean isCastingBlockDeadlockedWithPartialFluid(int curFluidMb,
+                                                                       int capacityMb,
+                                                                       int castingDelayTicks,
+                                                                       boolean faucetPouring,
+                                                                       int stagnantTicks) {
+            if (curFluidMb <= 0 || faucetPouring || castingDelayTicks > 0) {
+                return false;
+            }
+            if (capacityMb > 0 && curFluidMb >= capacityMb) {
+                return false;
+            }
+            return stagnantTicks >= 20;
+        }
+    }
 
     public TinkersSmelteryAction(ProductionPlan.PlannedStage stage) {
-        this(stage, false, null);
+        this(stage, false, null, false, stage != null ? stage.batches : 1, true);
     }
 
     /**
@@ -131,7 +221,39 @@ public final class TinkersSmelteryAction implements IExecutionStep {
      */
     public static TinkersSmelteryAction createParallelMeltLoader(ProductionPlan.PlannedStage primaryStage,
                                                                  List<MeltLoadSpec> specs) {
-        return new TinkersSmelteryAction(primaryStage, true, specs);
+        return new TinkersSmelteryAction(primaryStage, true, specs, false,
+                primaryStage != null ? primaryStage.batches : 1, true);
+    }
+
+    /**
+     * 创建小型冶炼炉流式分批浇铸切片（FIX-015）：当 1x1x1（1440 mB）等小型冶炼炉在熔化中途满缸时，
+     * 先将炉内已熔好的 {@code sliceBatches} 批金属/玻璃液放出凝成成品，腾空炉缸以继续熔化剩余批次！
+     */
+    public static TinkersSmelteryAction createStreamingCastSlice(ProductionPlan.PlannedStage castStage,
+                                                                 int sliceBatches,
+                                                                 boolean retrieveCastOnSliceEnd) {
+        return new TinkersSmelteryAction(castStage, false, null, true,
+                Math.max(1, sliceBatches), retrieveCastOnSliceEnd);
+    }
+
+    /**
+     * [FIX-032]：创建冶炼炉不兼容残液自动抽空动作：
+     * 打开 {@code smelteryPos} 通过原生 {@code SmelteryPacket} 将冲突残液 {@code residualFluidName}（如 {@code 48 mB molten.zinc}）
+     * 切换至第 0 层底层流体，随后手持空通用流体单元（{@code IC2:itemFluidCell}）右键排液口 {@code drainPos}
+     * （{@code SmelteryDrainLogic.drain}）直接抽空该残液，完整保留炉内其余有用流体（如 {@code 1152 mB tin.molten}）！
+     */
+    public static TinkersSmelteryAction createResidualDrainAction(BlockPos3 smelteryPos,
+                                                                  BlockPos3 drainPos,
+                                                                  String residualFluidName) {
+        return new TinkersSmelteryAction(smelteryPos, drainPos, residualFluidName);
+    }
+
+    public boolean isStreamingCastSlice() {
+        return streamingCastSlice;
+    }
+
+    public int getBatchesDone() {
+        return batchesDone;
     }
 
     public TinkersSmelteryAction withNextTargetHint(BlockPos3 hint) {
@@ -155,11 +277,43 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return allowedAlloyOutput;
     }
 
-    private TinkersSmelteryAction(ProductionPlan.PlannedStage stage, boolean loadWaveOnly, List<MeltLoadSpec> batchMeltSpecs) {
+    private TinkersSmelteryAction(BlockPos3 smelteryPos,
+                                  BlockPos3 drainPos,
+                                  String residualFluidName) {
+        this.stage = null;
+        this.station = null;
+        this.smelteryPos = smelteryPos;
+        this.drainPos = drainPos;
+        this.castingPos = null;
+        this.faucetPos = null;
+        this.residualDrainOnly = true;
+        this.loadWaveOnly = false;
+        this.batchMeltSpecs = null;
+        this.streamingCastSlice = false;
+        this.targetCastBatches = 1;
+        this.retrieveCastOnSliceEnd = false;
+        this.castFluidName = TinkersRecipeBridge.normalizeSmelteryFluidName(residualFluidName);
+        this.castFluidPerBatch = 1;
+        this.castSpec = null;
+        this.consumeCast = false;
+        this.phase = Phase.DRAIN_CHECK;
+    }
+
+    private TinkersSmelteryAction(ProductionPlan.PlannedStage stage,
+                                  boolean loadWaveOnly,
+                                  List<MeltLoadSpec> batchMeltSpecs,
+                                  boolean streamingCastSlice,
+                                  int targetCastBatches,
+                                  boolean retrieveCastOnSliceEnd) {
         this.stage = stage;
         this.station = stage.station;
+        this.drainPos = null;
+        this.residualDrainOnly = false;
         this.loadWaveOnly = loadWaveOnly;
         this.batchMeltSpecs = batchMeltSpecs;
+        this.streamingCastSlice = streamingCastSlice;
+        this.targetCastBatches = Math.max(1, targetCastBatches);
+        this.retrieveCastOnSliceEnd = retrieveCastOnSliceEnd;
 
         RecipeStep.Kind kind = stage.recipe.kind;
         if (kind == RecipeStep.Kind.TIC_SMELTERY_MELT || kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY) {
@@ -207,15 +361,20 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     }
 
     public BlockPos3 getCurrentHighlightPos() {
+        if (phase == Phase.DRAIN_WALK_AND_CLICK || phase == Phase.DRAIN_VERIFY) {
+            return drainPos != null ? drainPos : smelteryPos;
+        }
         if (phase == Phase.MELT_OPEN || phase == Phase.MELT_LOAD || phase == Phase.MELT_WAIT
                 || phase == Phase.ALLOY_WAIT || phase == Phase.CAST_OPEN_SMELTERY_SELECT
-                || phase == Phase.CAST_WAIT_FLUID_REORDER) {
-            return smelteryPos != null ? smelteryPos : station.pos;
+                || phase == Phase.CAST_WAIT_FLUID_REORDER
+                || phase == Phase.DRAIN_CHECK || phase == Phase.DRAIN_OPEN_SELECT
+                || phase == Phase.DRAIN_WAIT_REORDER) {
+            return smelteryPos != null ? smelteryPos : (station != null ? station.pos : null);
         }
         if (phase == Phase.CAST_POUR_FAUCET && faucetPos != null) {
             return faucetPos;
         }
-        return castingPos != null ? castingPos : station.pos;
+        return castingPos != null ? castingPos : (station != null ? station.pos : smelteryPos);
     }
 
     @Override
@@ -253,6 +412,10 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                 return tickCastWalkToTable(mc);
             case CAST_PREPARE_TABLE:
                 return tickCastPrepareTable(mc);
+            case CAST_CLEAR_CLOGGED_MINE:
+                return tickCastClearCloggedMine(mc);
+            case CAST_CLEAR_CLOGGED_REPLACE:
+                return tickCastClearCloggedReplace(mc);
             case CAST_POUR_FAUCET:
                 return tickCastPourFaucet(mc);
             case CAST_WAIT_COOL:
@@ -265,6 +428,18 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                 return tickCastRetrieveCast(mc);
             case CAST_SETTLE_CAST_PICKUP:
                 return tickCastSettleCastPickup(mc);
+
+            // ======================== RESIDUAL DRAIN ========================
+            case DRAIN_CHECK:
+                return tickDrainCheck(mc);
+            case DRAIN_OPEN_SELECT:
+                return tickDrainOpenSelect(mc);
+            case DRAIN_WAIT_REORDER:
+                return tickDrainWaitReorder(mc);
+            case DRAIN_WALK_AND_CLICK:
+                return tickDrainWalkAndClick(mc);
+            case DRAIN_VERIFY:
+                return tickDrainVerify(mc);
         }
         return Status.RUNNING;
     }
@@ -416,7 +591,9 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                 Slot dst = emptySmelterySlots.get(0);
                 for (MeltLoadSpec spec : batchMeltSpecs) {
                     if (spec.stage.recipe.inputs.isEmpty()) continue;
-                    int need = Math.max(0, spec.stage.batches - (spec.alreadyLoaded + spec.loadedThisVisit));
+                    int capRemaining = Math.max(0, spec.maxItemsThisVisit - spec.loadedThisVisit);
+                    int need = Math.min(capRemaining,
+                            Math.max(0, spec.stage.batches - (spec.alreadyLoaded + spec.loadedThisVisit)));
                     if (need <= 0) continue;
                     IngredientSpec inputSpec = spec.stage.recipe.inputs.get(0);
                     Slot src = findPlayerSlotMatching(open, inputSpec);
@@ -611,6 +788,17 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        TileEntity faucetTe = mc.theWorld.getTileEntity(faucetPos.x, faucetPos.y, faucetPos.z);
+        boolean faucetPouring = TinkersRecipeBridge.isFaucetActive(faucetTe);
+        if (faucetPouring) {
+            waitTicks++;
+            if (waitTicks > 60) {
+                failureReason = "Faucet @" + faucetPos + " remained active before casting " + castFluidName;
+                return Status.FAILED;
+            }
+            return Status.RUNNING;
+        }
+
         int availMb = TinkersRecipeBridge.getSmelteryFluidAmount(smelteryTe, castFluidName);
         if (availMb < castFluidPerBatch) {
             waitTicks++;
@@ -623,15 +811,25 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         }
 
         String bottomFluid = TinkersRecipeBridge.getSmelteryBottomFluidName(smelteryTe);
-        waitTicks = 0;
-        if (castFluidName.equalsIgnoreCase(bottomFluid)) {
+        int bottomMb = TinkersRecipeBridge.getSmelteryBottomFluidAmount(smelteryTe);
+        if (CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
+                castFluidName, castFluidPerBatch, bottomFluid, bottomMb, false)) {
+            waitTicks = 0;
             resetWalk();
             phase = Phase.CAST_WALK_TO_TABLE;
-        } else {
+        } else if (!castFluidName.equalsIgnoreCase(bottomFluid)) {
+            waitTicks = 0;
             walkOpen = new WalkAndOpenAction(smelteryPos,
                     com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"),
                     castingPos);
             phase = Phase.CAST_OPEN_SMELTERY_SELECT;
+        } else {
+            waitTicks++;
+            if (waitTicks > 60) {
+                failureReason = "Smeltery @" + smelteryPos + " bottom layer of " + castFluidName
+                        + " only has " + bottomMb + "/" + castFluidPerBatch + " mB";
+                return Status.FAILED;
+            }
         }
         return Status.RUNNING;
     }
@@ -668,10 +866,14 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         waitTicks++;
         TileEntity smelteryTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
         String bottom = TinkersRecipeBridge.getSmelteryBottomFluidName(smelteryTe);
-        if (castFluidName.equalsIgnoreCase(bottom)) {
+        int bottomMb = TinkersRecipeBridge.getSmelteryBottomFluidAmount(smelteryTe);
+        TileEntity faucetTe = mc.theWorld.getTileEntity(faucetPos.x, faucetPos.y, faucetPos.z);
+        boolean faucetPouring = TinkersRecipeBridge.isFaucetActive(faucetTe);
+        if (CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
+                castFluidName, castFluidPerBatch, bottom, bottomMb, faucetPouring)) {
             com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
-            GtnhRtsMod.LOG.info("[SmelteryCast] Selected {} as bottom active fluid in Smeltery@{}",
-                    castFluidName, smelteryPos);
+            GtnhRtsMod.LOG.info("[SmelteryCast] Selected {} ({} mB) as bottom active fluid in Smeltery@{}",
+                    castFluidName, bottomMb, smelteryPos);
             resetWalk();
             waitTicks = 0;
             phase = Phase.CAST_WALK_TO_TABLE;
@@ -715,14 +917,47 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         }
         FluidStack curLiq = TinkersRecipeBridge.getCastingLiquid(te);
         if (curLiq != null && curLiq.amount > 0) {
-            // 若台面上已有正在注入或冷却中的金属液，先等待其冷却完成
+            TileEntity faucetTe = faucetPos != null
+                    ? mc.theWorld.getTileEntity(faucetPos.x, faucetPos.y, faucetPos.z) : null;
+            boolean faucetPouring = TinkersRecipeBridge.isFaucetActive(faucetTe);
+            int castingDelay = TinkersRecipeBridge.getCastingDelay(te);
+            int capacity = TinkersRecipeBridge.getCastingCapacity(te);
+            if (curLiq.amount != lastObservedTableFluidMb || faucetPouring || castingDelay > 0) {
+                lastObservedTableFluidMb = curLiq.amount;
+                partialClogStagnantTicks = 0;
+            } else {
+                partialClogStagnantTicks++;
+            }
+
+            String stuckFluidName = curLiq.getFluid() != null ? curLiq.getFluid().getName() : "unknown";
+            if (CastingSafetyPolicy.isCastingBlockDeadlockedWithPartialFluid(
+                    curLiq.amount, capacity, castingDelay, faucetPouring, partialClogStagnantTicks)) {
+                IInventory cloggedInv = (IInventory) te;
+                if (cloggedInv.getStackInSlot(1) != null || cloggedInv.getStackInSlot(0) != null) {
+                    if (rightClickWorldBlock(mc, castingPos)) {
+                        clickCooldown = 5;
+                    }
+                    return Status.RUNNING;
+                }
+                if (clearClogAttempts < 1 && tryStartClearCloggedCastingBlock(mc, curLiq.amount, capacity, stuckFluidName)) {
+                    return Status.RUNNING;
+                }
+                failureReason = "Casting block @" + castingPos + " stuck with partial fluid "
+                        + stuckFluidName + " (" + curLiq.amount
+                        + (capacity > 0 ? "/" + capacity : "") + " mB)";
+                return Status.FAILED;
+            }
+
+            // 若台面上已有正在注入或正常冷却中的金属液（castingDelay > 0 或满容），先等待其冷却完成
             waitTicks++;
             if (waitTicks > 400) {
-                failureReason = "Casting block @" + castingPos + " stuck with fluid " + curLiq.getFluid().getName();
+                failureReason = "Casting block @" + castingPos + " stuck with fluid " + stuckFluidName;
                 return Status.FAILED;
             }
             return Status.RUNNING;
         }
+        lastObservedTableFluidMb = 0;
+        partialClogStagnantTicks = 0;
 
         IInventory inv = (IInventory) te;
         ItemStack slot0 = inv.getStackInSlot(0);
@@ -788,11 +1023,112 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    private boolean tryStartClearCloggedCastingBlock(Minecraft mc, int fluidMb, int capacityMb, String fluidName) {
+        net.minecraft.block.Block blk = mc.theWorld.getBlock(castingPos.x, castingPos.y, castingPos.z);
+        int meta = mc.theWorld.getBlockMetadata(castingPos.x, castingPos.y, castingPos.z);
+        net.minecraft.item.Item blkItem = blk != null ? net.minecraft.item.Item.getItemFromBlock(blk) : null;
+        if (blk == null || blkItem == null) {
+            return false;
+        }
+        com.gtnhrts.execution.GtnhToolMatcher.MatchResult match =
+                com.gtnhrts.execution.GtnhToolMatcher.selectBestToolFromInventory(
+                        mc.thePlayer, mc.theWorld, castingPos, true);
+        if (match == null || !match.matchedExactToolAndLevel || match.slot < 0) {
+            return false;
+        }
+        ItemStack proto = new ItemStack(blkItem, 1, meta);
+        ItemKey key = ItemKeyAdapter.fromStack(proto);
+        if (key == null) {
+            return false;
+        }
+        clearClogAttempts++;
+        clogReplaceProjection = new com.gtnhrts.projection.GhostProjection(
+                castingPos, key, proto, net.minecraftforge.common.util.ForgeDirection.UNKNOWN, "CastClear");
+        clogMineStep = new MineBlockAction(castingPos, true, true);
+        clogReplaceStep = null;
+        resetWalk();
+        waitTicks = 0;
+        GtnhRtsMod.LOG.warn("[SmelteryCast] Auto-clearing partial fluid clog ({}/{} mB {}) on {} @{} via safe break & replace",
+                fluidMb, capacityMb, fluidName, station.displayName, castingPos);
+        phase = Phase.CAST_CLEAR_CLOGGED_MINE;
+        return true;
+    }
+
+    private Status tickCastClearCloggedMine(Minecraft mc) {
+        if (clogMineStep == null) {
+            failureReason = "Missing MineBlockAction for clogged casting block @" + castingPos;
+            return Status.FAILED;
+        }
+        Status st = clogMineStep.tick(mc);
+        if (st == Status.FAILED) {
+            failureReason = "Failed to mine clogged casting block @" + castingPos + ": " + clogMineStep.getFailureReason();
+            clogMineStep = null;
+            return Status.FAILED;
+        }
+        if (st == Status.DONE) {
+            clogMineStep = null;
+            clogReplaceStep = null;
+            waitTicks = 0;
+            phase = Phase.CAST_CLEAR_CLOGGED_REPLACE;
+        }
+        return Status.RUNNING;
+    }
+
+    private Status tickCastClearCloggedReplace(Minecraft mc) {
+        if (clogReplaceProjection == null) {
+            failureReason = "Missing replacement projection for casting block @" + castingPos;
+            return Status.FAILED;
+        }
+        if (clogReplaceStep == null) {
+            if (hasItemKeyInInventory(mc, clogReplaceProjection.itemKey)) {
+                clogReplaceStep = new BlockPlaceAction(clogReplaceProjection);
+            } else {
+                waitTicks++;
+                if (waitTicks > 40) {
+                    failureReason = "Mined clogged casting block @" + castingPos + " but drop was not picked up";
+                    return Status.FAILED;
+                }
+                return Status.RUNNING;
+            }
+        }
+        Status st = clogReplaceStep.tick(mc);
+        if (st == Status.FAILED) {
+            failureReason = "Failed to re-place casting block @" + castingPos + ": " + clogReplaceStep.getFailureReason();
+            clogReplaceStep = null;
+            return Status.FAILED;
+        }
+        if (st == Status.DONE) {
+            clogReplaceStep = null;
+            lastObservedTableFluidMb = 0;
+            partialClogStagnantTicks = 0;
+            waitTicks = 0;
+            retryCount = 0;
+            clickCooldown = 4;
+            resetWalk();
+            GtnhRtsMod.LOG.info("[SmelteryCast] Re-placed clean {} @{} after clearing partial fluid clog",
+                    station.displayName, castingPos);
+            phase = Phase.CAST_WALK_TO_TABLE;
+        }
+        return Status.RUNNING;
+    }
+
     private Status tickCastPourFaucet(Minecraft mc) {
-        // 右键打开浇注口放液前，再次核对冶炼炉最底层流体是否为目标金属
+        // 右键打开浇注口放液前，再次核对水龙头完全静止且冶炼炉最底层流体名称与可用量均满足本批浇筑需求！
+        TileEntity faucetTe = mc.theWorld.getTileEntity(faucetPos.x, faucetPos.y, faucetPos.z);
+        boolean faucetPouring = TinkersRecipeBridge.isFaucetActive(faucetTe);
+        if (faucetPouring) {
+            waitTicks++;
+            if (waitTicks > 60) {
+                failureReason = "Faucet @" + faucetPos + " stuck active before pouring " + castFluidName;
+                return Status.FAILED;
+            }
+            return Status.RUNNING;
+        }
         TileEntity smelteryTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
         String bottom = TinkersRecipeBridge.getSmelteryBottomFluidName(smelteryTe);
-        if (!castFluidName.equalsIgnoreCase(bottom)) {
+        int bottomMb = TinkersRecipeBridge.getSmelteryBottomFluidAmount(smelteryTe);
+        if (!CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
+                castFluidName, castFluidPerBatch, bottom, bottomMb, false)) {
             phase = Phase.CAST_CHECK_FLUID;
             waitTicks = 0;
             return Status.RUNNING;
@@ -810,11 +1146,12 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         }
         BaritoneEngine.get().input().rightClickBlockNow(mc, hit);
         GtnhRtsMod.LOG.info("[SmelteryCast] Activated faucet@{} to cast {} ({}/{})",
-                faucetPos, stage.recipe.primaryOutput.displayName, batchesDone + 1, stage.batches);
+                faucetPos, stage.recipe.primaryOutput.displayName, batchesDone + 1, targetCastBatches);
         clickCooldown = 5;
         waitTicks = 0;
         retryCount = 0;
         sawLiquidInTable = false;
+        faucetIdleSettleTicks = 0;
         phase = Phase.CAST_WAIT_COOL;
         return Status.RUNNING;
     }
@@ -832,24 +1169,33 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         FluidStack curLiq = TinkersRecipeBridge.getCastingLiquid(castingTe);
         TileEntity faucetTe = mc.theWorld.getTileEntity(faucetPos.x, faucetPos.y, faucetPos.z);
         boolean faucetPouring = TinkersRecipeBridge.isFaucetActive(faucetTe);
-        if ((curLiq != null && curLiq.amount > 0) || faucetPouring) {
+        boolean hasTableLiquid = curLiq != null && curLiq.amount > 0;
+        if (hasTableLiquid || faucetPouring) {
             sawLiquidInTable = true;
+            faucetIdleSettleTicks = 0;
+        } else {
+            faucetIdleSettleTicks++;
         }
 
         // 匠魂 CastingBlockLogic.castLiquid() 的关键底层行为（已通过字节码核实）：
-        // - 常规浇筑成品（金属工具部件、末影珍珠、金属锭、金属块）生成在 1 号槽。
+        // - 常规浇筑成品（金属工具部件、末影珍珠、金属锭、金属块、黏性凝胶桶）生成在 1 号槽。
         // - 新浇筑出的 IPattern 金属铸模（如镐头铸模、煎锅铸模）始终会被匠魂移入 0 号槽！
         //   且当 consumeCast==false（如 GTNH 2.9.0 制作黄铜铸模！）时，匠魂还会把旧样件（如石镐头）
         //   交换到 1 号槽，即最终 0 号槽 == 新金属铸模，1 号槽 == 旧石头样件！
+        // - FIX-021：必须同时等待 !faucetPouring 且稳定静止 >= 2 tick 后再提取 1 号槽成品，
+        //   让 1 号槽成品自然阻挡 FaucetLogic 第 23 tick 动画归零时的 activateFaucet() 余波，
+        //   彻底根除黏性凝胶桶（12 tick 极速凝固 < 23 tick 水龙头动画）被提前取走后水龙头把残余 16 mB glue 漏进空台面的 Bug！
         boolean outInSlot1 = slot1 != null && matchesExpectedOutput(slot1);
         boolean outInSlot0 = slot0 != null && matchesExpectedOutput(slot0)
                 && (castSpec == null || !matchesSpec(slot0, castSpec));
 
-        if ((curLiq == null || curLiq.amount <= 0) && (outInSlot1 || outInSlot0)) {
+        if (CastingSafetyPolicy.isReadyToExtractCastedOutput(
+                hasTableLiquid, faucetPouring, outInSlot1 || outInSlot0, faucetIdleSettleTicks)) {
             invOutputCountBeforeExtract = countOutputInInventory(mc);
             resetWalk();
             waitTicks = 0;
             retryCount = 0;
+            faucetIdleSettleTicks = 0;
             phase = Phase.CAST_EXTRACT_OUTPUT;
             return Status.RUNNING;
         }
@@ -918,13 +1264,13 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         if (nowCount > invOutputCountBeforeExtract || waitTicks >= 12) {
             batchesDone++;
             GtnhRtsMod.LOG.info("[SmelteryCast] Casted batch {}/{} of {} at {}",
-                    batchesDone, stage.batches, stage.recipe.primaryOutput.displayName, station.displayName);
-            if (batchesDone < stage.batches) {
+                    batchesDone, targetCastBatches, stage.recipe.primaryOutput.displayName, station.displayName);
+            if (batchesDone < targetCastBatches) {
                 waitTicks = 0;
                 phase = Phase.CAST_CHECK_FLUID;
                 return Status.RUNNING;
             }
-            if (castSpec != null && !consumeCast) {
+            if (castSpec != null && !consumeCast && (!streamingCastSlice || retrieveCastOnSliceEnd)) {
                 invCastCountBeforeRetrieve = countSpecInInventory(mc, castSpec);
                 waitTicks = 0;
                 retryCount = 0;
@@ -968,6 +1314,234 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.DONE;
         }
         return Status.RUNNING;
+    }
+
+    // ======================== 冶炼炉不兼容残液自动排空（FIX-032） ========================
+
+    private Status tickDrainCheck(Minecraft mc) {
+        if (smelteryPos == null || drainPos == null || castFluidName == null || castFluidName.isEmpty()) {
+            failureReason = "Invalid Smeltery residual drain target @" + smelteryPos;
+            return Status.FAILED;
+        }
+        TileEntity smelteryTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
+        if (smelteryTe == null || !TinkersRecipeBridge.isValidSmeltery(smelteryTe)) {
+            failureReason = "Smeltery @" + smelteryPos + " is not valid for residual drain";
+            return Status.FAILED;
+        }
+        int availMb = TinkersRecipeBridge.getSmelteryFluidAmount(smelteryTe, castFluidName);
+        if (availMb <= 0) {
+            com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+            resetWalk();
+            return Status.DONE;
+        }
+        String bottom = TinkersRecipeBridge.getSmelteryBottomFluidName(smelteryTe);
+        if (castFluidName.equalsIgnoreCase(bottom)) {
+            com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+            resetWalk();
+            waitTicks = 0;
+            phase = Phase.DRAIN_WALK_AND_CLICK;
+            return Status.RUNNING;
+        }
+        waitTicks = 0;
+        walkOpen = new WalkAndOpenAction(smelteryPos,
+                com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"),
+                drainPos);
+        phase = Phase.DRAIN_OPEN_SELECT;
+        return Status.RUNNING;
+    }
+
+    private Status tickDrainOpenSelect(Minecraft mc) {
+        if (walkOpen == null) {
+            walkOpen = new WalkAndOpenAction(smelteryPos,
+                    com.gtnhrts.client.RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"),
+                    drainPos);
+        }
+        Status st = walkOpen.tick(mc);
+        if (st == Status.FAILED) {
+            failureReason = walkOpen.getFailureReason();
+            return Status.FAILED;
+        }
+        if (st == Status.DONE) {
+            walkOpen = null;
+            Fluid f = FluidRegistry.getFluid(castFluidName);
+            if (f == null) {
+                com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                failureReason = "Unknown Forge fluid for Smeltery residual drain: " + castFluidName;
+                return Status.FAILED;
+            }
+            int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
+            TinkersRecipeBridge.sendSmelterySelectFluidPacket(
+                    dimId, smelteryPos.x, smelteryPos.y, smelteryPos.z, f.getID());
+            waitTicks = 0;
+            phase = Phase.DRAIN_WAIT_REORDER;
+        }
+        return Status.RUNNING;
+    }
+
+    private Status tickDrainWaitReorder(Minecraft mc) {
+        waitTicks++;
+        TileEntity smelteryTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
+        if (TinkersRecipeBridge.getSmelteryFluidAmount(smelteryTe, castFluidName) <= 0) {
+            com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+            resetWalk();
+            return Status.DONE;
+        }
+        String bottom = TinkersRecipeBridge.getSmelteryBottomFluidName(smelteryTe);
+        if (castFluidName.equalsIgnoreCase(bottom)) {
+            com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+            GtnhRtsMod.LOG.info("[SmelteryDrain] Selected residual {} ({} mB) as bottom fluid in Smeltery@{}",
+                    castFluidName, TinkersRecipeBridge.getSmelteryBottomFluidAmount(smelteryTe), smelteryPos);
+            resetWalk();
+            waitTicks = 0;
+            phase = Phase.DRAIN_WALK_AND_CLICK;
+            return Status.RUNNING;
+        }
+        if (waitTicks == 15) {
+            Fluid f = FluidRegistry.getFluid(castFluidName);
+            if (f != null) {
+                int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
+                TinkersRecipeBridge.sendSmelterySelectFluidPacket(
+                        dimId, smelteryPos.x, smelteryPos.y, smelteryPos.z, f.getID());
+            }
+        }
+        if (waitTicks > 50) {
+            com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+            failureReason = "Failed to select residual " + castFluidName + " as bottom fluid in Smeltery @"
+                    + smelteryPos + " (bottom is " + bottom + ")";
+            return Status.FAILED;
+        }
+        return Status.RUNNING;
+    }
+
+    private Status tickDrainWalkAndClick(Minecraft mc) {
+        if (com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
+            com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+            return Status.RUNNING;
+        }
+        TileEntity smelteryTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
+        int availMb = TinkersRecipeBridge.getSmelteryFluidAmount(smelteryTe, castFluidName);
+        if (availMb <= 0) {
+            resetWalk();
+            return Status.DONE;
+        }
+        String bottom = TinkersRecipeBridge.getSmelteryBottomFluidName(smelteryTe);
+        if (!castFluidName.equalsIgnoreCase(bottom)) {
+            phase = Phase.DRAIN_CHECK;
+            return Status.RUNNING;
+        }
+        int ufcSlot = findEmptyUniversalFluidCellSlot(mc);
+        if (ufcSlot < 0) {
+            if (drainCellsFilled > 0) {
+                resetWalk();
+                return Status.DONE;
+            }
+            failureReason = "No empty Universal Fluid Cell in inventory to drain residual " + castFluidName
+                    + " from Smeltery @" + smelteryPos;
+            return Status.FAILED;
+        }
+        ItemStack ufcStack = mc.thePlayer.inventory.mainInventory[ufcSlot];
+        if (ufcStack != null && ufcStack.stackSize > 1 && countEmptyMainInventorySlots(mc) <= 0) {
+            if (drainCellsFilled > 0) {
+                resetWalk();
+                return Status.DONE;
+            }
+            failureReason = "No free inventory slot to separate filled fluid cell while draining Smeltery @" + smelteryPos;
+            return Status.FAILED;
+        }
+
+        Status ws = walkUntilReachable(mc, drainPos, "Seared Drain");
+        if (ws == Status.FAILED) return Status.FAILED;
+        if (ws != Status.DONE) return Status.RUNNING;
+
+        if (ufcSlot >= 9) {
+            int targetHotbar = 0;
+            for (int i = 0; i < 9; i++) {
+                if (mc.thePlayer.inventory.mainInventory[i] == null) {
+                    targetHotbar = i;
+                    break;
+                }
+            }
+            com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, ufcSlot, targetHotbar);
+            clickCooldown = 2;
+            return Status.RUNNING;
+        }
+        if (mc.thePlayer.inventory.currentItem != ufcSlot) {
+            mc.thePlayer.inventory.currentItem = ufcSlot;
+            mc.playerController.updateController();
+            clickCooldown = 2;
+            return Status.RUNNING;
+        }
+        mc.playerController.updateController();
+
+        InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, drainPos);
+        if (hit == null) {
+            resetWalk();
+            return Status.RUNNING;
+        }
+        drainBeforeMb = availMb;
+        BaritoneEngine.get().input().rightClickBlockNow(mc, hit);
+        drainVerifyTicks = 0;
+        phase = Phase.DRAIN_VERIFY;
+        return Status.RUNNING;
+    }
+
+    private Status tickDrainVerify(Minecraft mc) {
+        drainVerifyTicks++;
+        TileEntity smelteryTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
+        int nowMb = TinkersRecipeBridge.getSmelteryFluidAmount(smelteryTe, castFluidName);
+        if (nowMb < drainBeforeMb) {
+            drainCellsFilled++;
+            retryCount = 0;
+            GtnhRtsMod.LOG.info("[SmelteryDrain] Drained {} mB residual {} from Smeltery@{} via Seared Drain@{} (remaining={} mB)",
+                    drainBeforeMb - nowMb, castFluidName, smelteryPos, drainPos, nowMb);
+            if (nowMb <= 0 || drainCellsFilled >= 4) {
+                resetWalk();
+                return Status.DONE;
+            }
+            waitTicks = 0;
+            phase = Phase.DRAIN_CHECK;
+            return Status.RUNNING;
+        }
+        if (drainVerifyTicks < 10) {
+            return Status.RUNNING;
+        }
+        retryCount++;
+        if (retryCount >= 6) {
+            resetWalk();
+            failureReason = "Failed to drain residual " + castFluidName + " (" + nowMb
+                    + " mB) from Smeltery @" + smelteryPos + " via Seared Drain @" + drainPos;
+            return Status.FAILED;
+        }
+        clickCooldown = 2;
+        phase = Phase.DRAIN_CHECK;
+        return Status.RUNNING;
+    }
+
+    private static int findEmptyUniversalFluidCellSlot(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return -1;
+        ItemStack[] main = mc.thePlayer.inventory.mainInventory;
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(main.length);
+        for (int i = 0; i < scanLen; i++) {
+            ItemStack st = main[i];
+            if (st != null && st.stackSize > 0 && ItemKeyAdapter.isPartialFluidContainer(st)) {
+                FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
+                if (fs == null || fs.amount <= 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static int countEmptyMainInventorySlots(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
+        ItemStack[] main = mc.thePlayer.inventory.mainInventory;
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(main.length);
+        int empty = 0;
+        for (int i = 0; i < scanLen; i++) {
+            if (main[i] == null) empty++;
+        }
+        return empty;
     }
 
     // ======================== 寻路导航与合法背包辅助方法 ========================
@@ -1071,6 +1645,16 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         return sum;
     }
 
+    private static boolean hasItemKeyInInventory(Minecraft mc, ItemKey key) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || key == null) return false;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static int countSpecInInventory(Minecraft mc, IngredientSpec spec) {
         int sum = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
@@ -1103,6 +1687,11 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
     @Override
     public String getStatusText() {
+        if (residualDrainOnly) {
+            return com.gtnhrts.client.RtsI18n.zhEn(
+                    "抽空冶炼炉不兼容残液 -> " + castFluidName,
+                    "Draining Smeltery Residual -> " + castFluidName);
+        }
         RecipeStep.Kind k = stage.recipe.kind;
         if (k == RecipeStep.Kind.TIC_SMELTERY_MELT) {
             return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.smeltery_melt",
@@ -1126,6 +1715,14 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         if (walkOpen != null) {
             walkOpen.cancel(mc);
             walkOpen = null;
+        }
+        if (clogMineStep != null) {
+            clogMineStep.cancel(mc);
+            clogMineStep = null;
+        }
+        if (clogReplaceStep != null) {
+            clogReplaceStep.cancel(mc);
+            clogReplaceStep = null;
         }
         BaritoneEngine.get().cancel();
         com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);

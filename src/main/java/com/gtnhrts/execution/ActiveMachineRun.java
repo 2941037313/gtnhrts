@@ -31,7 +31,12 @@ public final class ActiveMachineRun {
     public long lastVisitTick;
     public boolean sawActive;
     public boolean loadedOnce;
+    /** [FIX-034]：上次补液访问是否因机器流体槽已满而中止（为 false 表示仅因玩家单波次携带的不可堆叠流体桶倒完，可立即取下一波续倒！）。 */
+    public boolean lastFluidLoadStoppedByTankFull;
     public int emptyCollectVisits;
+    /** [FIX-029 / BUG-029]：输出流体槽已满但玩家与仓储无可用空单元时的连续零进展访问次数（防无限开关窗死循环）。 */
+    public int waitingForCellsVisits;
+    public String waitingOutputFluidName = "";
     /** Bug #107：当概率产出工序已完成全部已装填批次，但总产出仍未达到 expectedOutputCount 时置位。 */
     public boolean chancedShortfall;
     public int chancedLocalRetries;
@@ -188,7 +193,7 @@ public final class ActiveMachineRun {
             for (int v : remainingFluidsToLoad.values()) {
                 if (v > 0) { hasFluidRem = true; break; }
             }
-            if (hasFluidRem && sinceVisit >= 300) {
+            if (hasFluidRem && sinceVisit >= (lastFluidLoadStoppedByTankFull ? 300 : 10)) {
                 return true;
             }
         }

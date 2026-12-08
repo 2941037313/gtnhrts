@@ -32,6 +32,22 @@ public final class BaritoneHookBridge {
         return active;
     }
 
+    /**
+     * 判断当前 tick 结束后 {@link BaritoneHookBridge} 是否必须保持激活态：
+     * 除移动键与模拟左右键外，当 {@link com.gtnhrts.execution.actions.MineBlockAction} 在
+     * {@code directControllerMode}（后台失焦 / 打开界面 / 锁定视角）下置位了 {@code breakingBlock == true}
+     * 且未强制按住 {@code CLICK_LEFT} 时，同 tick 随后执行的 {@code InputOverrideHandler.tick(mc, false)}
+     * 绝不可调用 {@code setActive(false)} 清零 {@code breakingBlock}，否则原版 {@code Minecraft.func_147115_a(false)}
+     * 会在每 tick 末尾调用 {@code resetBlockRemoving()} 清空挖掘进度导致 400-tick 超时！
+     */
+    public static boolean shouldStayActive(boolean keepControl,
+                                           boolean hasMoveKey,
+                                           boolean clickLeft,
+                                           boolean clickRight,
+                                           boolean breakingBlockNow) {
+        return keepControl || hasMoveKey || clickLeft || clickRight || breakingBlockNow;
+    }
+
     public static void setActive(boolean value) {
         active = value;
         if (!value) {

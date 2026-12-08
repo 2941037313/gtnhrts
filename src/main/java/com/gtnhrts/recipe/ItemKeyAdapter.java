@@ -171,7 +171,13 @@ public final class ItemKeyAdapter {
             if (rawFluidSuffix != null && !rawFluidSuffix.isEmpty()) {
                 fullReg = fullReg + "#fluid=" + rawFluidSuffix.toLowerCase(Locale.ROOT);
             }
-            return fullReg.equals(targetReg);
+            if (fullReg.equals(targetReg)) {
+                return true;
+            }
+            // FIX-012：带 #tic= 签名的真实匠魂工具 ItemStack 满足不含 '#' 的裸 ToolCore 通配模式（如 TConstruct:chisel@32767）
+            return (rawFluidSuffix == null || rawFluidSuffix.isEmpty())
+                    && targetReg.length() == baseLen
+                    && (target.meta == ItemKey.WILDCARD_META || target.meta == 0);
         }
 
         public static boolean matchesKey(ItemKey candidate, ItemKey target) {
@@ -339,6 +345,27 @@ public final class ItemKeyAdapter {
             } catch (LinkageError | RuntimeException ignored) {}
         }
         return null;
+    }
+
+    /**
+     * 无头安全辅助方法：解析实体流体容器 {@link ItemKey} 单件所盛装的流体毫桶数（无头 JUnit 环境下未初始化 MC ItemRegistry 时安全回退至 {@code fallbackMb}）。
+     */
+    public static int getContainedFluidAmountSafe(ItemKey key, int fallbackMb) {
+        if (key == null || key.isFluid() || key.isSmelteryFluid()) {
+            return fallbackMb;
+        }
+        try {
+            ItemStack probe = toStack(key);
+            if (probe != null) {
+                FluidStack fs = getContainedFluid(probe);
+                if (fs != null && fs.amount > 0) {
+                    return fs.amount;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Headless unit test fallback
+        }
+        return fallbackMb;
     }
 
     /**

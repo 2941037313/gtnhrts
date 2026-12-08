@@ -429,6 +429,7 @@ public GuiTextField getCraftSearchBox() {
         // 否则随后按 Esc 关闭箱子就已经收到了错误的相机关闭状态。
         this.lifecycleOwner.removed();
         super.onGuiClosed();
+        com.gtnhrts.execution.HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
     }
     @Override
     public void updateScreen() { super.updateScreen(); this.lifecycleOwner.tick(); }

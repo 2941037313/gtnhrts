@@ -266,7 +266,65 @@ public final class ToolSet1710 {
         return remaining <= RtsConfig.toolMinDurability;
     }
 
-    /** 纯 Java 无头可测试的 GT5u 工具耐久保护逻辑（零 Minecraft 类引用，Bug #10）。 */
+    /**
+     * 判断非匠魂的 GT5u {@code MetaGeneratedTool}（如研钵、锻造锤）是否仍具备至少完成 1 次单格容器合成的真实耐久。
+     * 当工具进入濒临损坏区（{@code isNearBreaking == true}）但仍可完成最后 1..4 次单次合成时，
+     * 允许 {@code CraftStationAction} 以单批安全上限（{@code safeBatchCap = 1}）用尽其剩余寿命直至自然碎裂消失，
+     * 避免将未碎裂的残血 GT 工具反复退回背包并提前复制出 6–7 把重复工具！
+     */
+    public static boolean canCompleteSingleGtContainerCraft(ItemStack stack) {
+        if (stack == null || stack.getItem() == null || !stack.hasTagCompound()) {
+            return false;
+        }
+        net.minecraft.nbt.NBTTagCompound tag = stack.getTagCompound();
+        if (tag.hasKey("InfiTool") || !tag.hasKey("GT.ToolStats")) {
+            return false;
+        }
+        net.minecraft.nbt.NBTTagCompound stats = tag.getCompoundTag("GT.ToolStats");
+        long maxDmg = stats.getLong("MaxDamage");
+        if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
+        long dmg = stats.getLong("Damage");
+        if (dmg <= 0) dmg = stats.getInteger("Damage");
+        if (maxDmg <= 0) {
+            return false;
+        }
+        int dmgPerCraft = readGtDamagePerCraft(stack);
+        return DurabilityPolicy.canCompleteSingleGtCraft(dmg, maxDmg, dmgPerCraft);
+    }
+
+    /** 判断工具是否已彻底无法用于容器合成（已损坏、濒临碎裂的匠魂工具，或剩余耐久不足 1 次合成的 GT 工具）。 */
+    public static boolean isUnusableForCrafting(ItemStack stack) {
+        return isBrokenOrNearBreaking(stack) && !canCompleteSingleGtContainerCraft(stack);
+    }
+
+    /** 计算同类重复工具去重择优评分（健康工具严格优于濒临损坏工具，同档位按剩余耐久择优）。 */
+    public static long getToolRetentionScore(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return -1L;
+        boolean unusable = isUnusableForCrafting(stack);
+        boolean nearBreaking = isBrokenOrNearBreaking(stack);
+        if (stack.hasTagCompound() && stack.getTagCompound().hasKey("InfiTool")) {
+            net.minecraft.nbt.NBTTagCompound infi = stack.getTagCompound().getCompoundTag("InfiTool");
+            if (infi.getBoolean("Broken")) return -1L;
+            long rem = Math.max(0L, (long) infi.getInteger("TotalDurability") - (long) infi.getInteger("Damage"));
+            return DurabilityPolicy.computeToolRetentionScore(unusable, nearBreaking, rem);
+        }
+        if (stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")) {
+            net.minecraft.nbt.NBTTagCompound stats = stack.getTagCompound().getCompoundTag("GT.ToolStats");
+            long maxDmg = stats.getLong("MaxDamage");
+            if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
+            long dmg = stats.getLong("Damage");
+            if (dmg <= 0) dmg = stats.getInteger("Damage");
+            long rem = maxDmg > 0 ? Math.max(0L, maxDmg - dmg) : 100_000L;
+            return DurabilityPolicy.computeToolRetentionScore(unusable, nearBreaking, rem);
+        }
+        if (stack.isItemStackDamageable() && stack.getMaxDamage() > 1) {
+            long rem = Math.max(0L, (long) stack.getMaxDamage() - (long) stack.getItemDamage());
+            return DurabilityPolicy.computeToolRetentionScore(unusable, nearBreaking, rem);
+        }
+        return DurabilityPolicy.computeToolRetentionScore(unusable, nearBreaking, 100_000L);
+    }
+
+    /** 纯 Java 无头可测试的 GT5u 工具耐久保护逻辑（零 Minecraft 类引用，Bug #10 & FIX-010）。 */
     public static final class DurabilityPolicy {
         private DurabilityPolicy() {}
 
@@ -278,6 +336,23 @@ public final class ToolSet1710 {
             long safeThreshold = Math.min(maxDmg / 5L, (long) Math.max(1, minCrafts) * (long) perCraft);
             long required = Math.max(perCraft, safeThreshold);
             return remaining < required;
+        }
+
+        public static boolean canCompleteSingleGtCraft(long dmg, long maxDmg, int damagePerCraft) {
+            if (maxDmg <= 0) return false;
+            long remaining = maxDmg - dmg;
+            int perCraft = Math.max(100, damagePerCraft);
+            return remaining >= perCraft;
+        }
+
+        public static long computeToolRetentionScore(boolean unusableForCrafting,
+                                                     boolean nearBreaking,
+                                                     long remainingDurability) {
+            if (unusableForCrafting) {
+                return -1L;
+            }
+            long clampedRem = Math.max(0L, Math.min(900_000_000L, remainingDurability));
+            return (nearBreaking ? 0L : 1_000_000_000L) + clampedRem;
         }
     }
 

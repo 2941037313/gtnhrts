@@ -341,6 +341,20 @@ public final class FluidGuiHelper {
     }
 
     /**
+     * 统计玩家主背包中所有可盛装整桶（1000 mB）流体的空流体容器总数（含烧制粘土桶、原版铁桶及通用流体单元）。
+     */
+    public static int countEmptyBucketOrFluidContainersInInventory(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) return 0;
+        int sum = 0;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st != null && st.stackSize > 0 && ItemKeyAdapter.isEmptyFluidContainer(st)) {
+                sum += st.stackSize;
+            }
+        }
+        return sum;
+    }
+
+    /**
      * 在玩家背包槽位中查找装有 {@code fluidName} 的流体容器槽位。
      */
     public static Slot findPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName) {
@@ -398,13 +412,19 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * 在玩家背包中查找兼容 {@code targetFluid} 的空流体容器槽位
-     * （强烈优先选用 IC2 通用流体单元 UFC / IFluidContainerItem，以完美支持非整桶零碎 mB 抽取）。
+     * 在玩家背包中查找兼容 {@code targetFluid} 的空流体容器槽位：
+     * <ul>
+     *   <li>当待抽流体为 {@code >= 1000 mB} 的整千毫桶且玩家背包中已持有可堆叠 64 格的普通空单元（{@code IC2:itemCellEmpty}）时，
+     *       优先消耗普通空单元，把宝贵的通用流体单元（UFC）留给 {@code 144L / 576L} 等非整千熔融流体工序；</li>
+     *   <li>否则优先选用通用流体单元（UFC / {@code IFluidContainerItem}），最后才回退到满桶不可堆叠的铁桶/粘土桶。</li>
+     * </ul>
      */
     public static Slot findPlayerSlotWithEmptyContainer(ContainerSlotAdapter slots, FluidStack targetFluid) {
         if (targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
+        boolean exactThousandMultiple = targetFluid.amount >= 1000 && (targetFluid.amount % 1000 == 0);
         Slot partial = null;
-        Slot exact1000 = null;
+        Slot stackableExact1000 = null;
+        Slot bucketExact1000 = null;
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
@@ -412,11 +432,17 @@ public final class FluidGuiHelper {
             if (!hasInventoryRoomForDrainResult(slots, s, targetFluid)) continue;
             if (ItemKeyAdapter.isPartialFluidContainer(st)) {
                 if (partial == null) partial = s;
+            } else if (st.getMaxStackSize() >= 64) {
+                if (stackableExact1000 == null) stackableExact1000 = s;
             } else {
-                if (exact1000 == null) exact1000 = s;
+                if (bucketExact1000 == null) bucketExact1000 = s;
             }
         }
-        return partial != null ? partial : exact1000;
+        if (exactThousandMultiple && stackableExact1000 != null) {
+            return stackableExact1000;
+        }
+        if (partial != null) return partial;
+        return stackableExact1000 != null ? stackableExact1000 : bucketExact1000;
     }
 
     /** 仅已知 mB 数量时的向后兼容重载方法。 */

@@ -513,7 +513,7 @@ public final class OreSimUiApi {
         List<SeedObservations.GtnhVeinObs> veins = scanner.getGtnhVeins();
         List<SeedObservations.BiomeObs> biomes = scanner.getBiomes();
         double bits = scanner.getEstimatedBits();
-        boolean canStart = structs.size() >= 2 && bits >= 24.0;
+        boolean canStart = com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.isReadyToCrack(structs, veins);
         return new SeedCrackerSnapshot(
                 cracker.getStatus(),
                 cracker.getStatusDetail(),
@@ -572,14 +572,15 @@ public final class OreSimUiApi {
     }
 
     public UiActionResult addStructureObservation(SeedObservations.StructureType type, int chunkX, int chunkZ) {
-        if (type == null) return UiActionResult.fail("INVALID_TYPE", RtsI18n.zhEn("请选择 1.7.10 结构类型。", "Please select a 1.7.10 structure type."));
-        SeedObservations.StructureObs obs = new SeedObservations.StructureObs(type, chunkX, chunkZ);
+        if (type == null) return UiActionResult.fail("INVALID_TYPE", RtsI18n.zhEn("请选择 GTNH 结构类型。", "Please select a GTNH structure type."));
+        SeedObservations.StructureObs obs = WorldFeatureScanner.createConfiguredStructureObs(type, chunkX, chunkZ);
         if (!obs.isValidRegionOffset()) {
+            int maxOff = Math.max(0, obs.offsetRange - 1);
             return UiActionResult.fail("INVALID_OFFSET",
                     RtsI18n.zhEn("区块 (" + chunkX + "," + chunkZ + ") 区域偏移 off(" + obs.offsetX + "," + obs.offsetZ
-                                    + ") 越界，1.7.10 结构仅能生成于 0..23。",
+                                    + ") 越界，该结构仅能生成于有效偏移范围 (0.." + maxOff + ")。",
                             "Chunk (" + chunkX + "," + chunkZ + ") region offset off(" + obs.offsetX + "," + obs.offsetZ
-                                    + ") out of bounds; 1.7.10 structures only spawn in 0..23."));
+                                    + ") out of bounds; valid offset range is 0.." + maxOff + "."));
         }
         OreSimManager.get().getSeedCracker().getScanner().addManualStructure(obs);
         return UiActionResult.ok(RtsI18n.zhEn("已添加结构观测：", "Added structure observation: ") + type.displayLabel()

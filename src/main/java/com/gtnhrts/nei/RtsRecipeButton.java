@@ -85,7 +85,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             cardOutKey = ItemKey.smelteryFluid(cardOutKey.getFluidName(), cardOutKey.displayName);
         }
 
-        if (resolveMode && ProductionQueue.get().isResolvingRecipe()) {
+        if (RtsRecipeButtonHandler.ButtonPolicy.shouldPinClickedNeiRecipe(
+                resolveMode, ProductionQueue.get().isResolvingRecipe())) {
             ItemKey pending = ProductionQueue.get().getPendingResolutionKey();
             String pinForPending = resolvePinSpec(handlerRef, machineId, pending, cardOutKey);
             String pinForCard = (cardOutKey != null && !cardOutKey.equals(pending))
@@ -103,15 +104,15 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             outStack = ItemKeyAdapter.toStack(cardOutKey);
         }
         ItemKey key = cardOutKey;
-        String pinSpec = resolvePinSpec(handlerRef, machineId, key, key);
 
+        // 普通 NEI [R] 合成一律以产物优先，绝不自动钉选当前浏览的 NEI 页面配方（仅在配方树内点节点改配方 [S] 时钉选）
         boolean isFluid = key.isFluid() || key.isSmelteryFluid();
         int maxStack = outStack != null ? outStack.getMaxStackSize() : 64;
         String dispName = outStack != null ? outStack.getDisplayName() : key.displayName;
         int quickCount = RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(
                 GuiScreen.isShiftKeyDown(), GuiScreen.isCtrlKeyDown(), maxStack, isFluid);
         if (quickCount > 0) {
-            com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, outStack, quickCount, pinSpec);
+            com.gtnhrts.execution.TaskManager.get().enqueueOrStart(key, outStack, quickCount, null);
             String qtyLbl = isFluid ? (" " + quickCount + " mB") : (" x" + quickCount);
             MuoniumIslandBridge.publishNotice(
                     com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
@@ -121,7 +122,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
             return;
         }
 
-        com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().open(key, outStack, pinSpec);
+        com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.get().open(key, outStack, null);
     }
 
     public static LiquidCommanderScreen openRtsRecipeTreeScreen(Minecraft mc) {

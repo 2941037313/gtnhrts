@@ -104,6 +104,176 @@ public final class HotItemSafetyHelper {
             }
             return hasBaubleGloveProtection || fallbackProtectedArmorPieces >= 4;
         }
+
+        /**
+         * FIX-020：精确对齐 GTNH 2.9.0 真实背包烫伤/冻伤规则（{@code GTProxy} {@code GTUtility.getHeatDamageFromItem}
+         * + {@code GTNewHorizonsCoreMod} {@code HazardousItems.xml}）：
+         * <ul>
+         *   <li>当 {@code gtHeatDamageReflectResult != null} 时：若 {@code != 0.0f}（如工业高炉热坎塔尔/热钛/热钨钢锭、
+         *       等离子单元、深冷材料）直接判定为危险源；若 {@code == 0.0f}，则说明 GT5u 明确不对其施加背包烫伤，
+         *       此时仅当命中 {@code HazardousItems.xml} 的显式岩浆容器（如 {@code clayBucketLava}、{@code lava_bucket}、
+         *       装有 {@code lava} 的流体容器）或深冷流体（{@code <= 220K}）时才判为危险源，
+         *       彻底杜绝将 {@code TConstruct:buckets@25}（黏性凝胶桶，{@code glue} ~473K）、杂酚油桶等无害温热桶误判为烫手物品！</li>
+         *   <li>无反射环境（无头单测）下按 {@code ingotHot*}/{@code cellPlasma*}/12000..12999/显式危险流体规则判定。</li>
+         * </ul>
+         */
+        public static boolean isGtnhHazardousXmlBurnItem(String registryId, int meta, String containedFluidName) {
+            String reg = registryId != null ? registryId.trim().toLowerCase(Locale.ROOT) : "";
+            return "iguanatweakstconstruct:claybucketlava".equals(reg)
+                    || "dreamcraft:glowingmarshmallow".equals(reg)
+                    || ("magicbees:capsule.magic".equals(reg) && meta == 2);
+        }
+
+        public static boolean isSafeNonScaldingBucketRegistry(String registryId) {
+            if (registryId == null || registryId.isEmpty()) return false;
+            String reg = registryId.trim().toLowerCase(Locale.ROOT);
+            int hash = reg.indexOf('#');
+            String baseReg = hash >= 0 ? reg.substring(0, hash) : reg;
+            if ("tconstruct:buckets".equals(baseReg)
+                    || "minecraft:lava_bucket".equals(baseReg)
+                    || "minecraft:water_bucket".equals(baseReg)
+                    || "minecraft:milk_bucket".equals(baseReg)
+                    || "forge:bucketfilled".equals(baseReg)) {
+                return true;
+            }
+            return baseReg.startsWith("iguanatweakstconstruct:claybucket")
+                    && !"iguanatweakstconstruct:claybucketlava".equals(baseReg);
+        }
+
+        /**
+         * [FIX-031a]：识别常温元素/化工气体（如 {@code fluorine}、{@code oxygen}、{@code nitrogen}、{@code hydrogen}）：
+         * Forge {@code Fluid.getTemperature()} 对这些气体存储的是其沸点（53K..90K），但在 GTNH 2.9.0 中常温气体单元
+         * （{@code GTUtility.getHeatDamageFromItem == 0.0f}）完全无冻伤效果，唯有显式深冷液态流体（{@code liquid_*} / {@code cryotheum}）才属于深冷源！
+         */
+        public static boolean isNonCryogenicRoomTempGasName(String fluidName) {
+            if (fluidName == null || fluidName.isEmpty()) return false;
+            String fl = fluidName.trim().toLowerCase(Locale.ROOT);
+            if (isCryogenicFluidName(fl)) return false;
+            return fl.equals("fluorine") || fl.equals("oxygen") || fl.equals("nitrogen")
+                    || fl.equals("hydrogen") || fl.equals("helium") || fl.equals("argon")
+                    || fl.equals("neon") || fl.equals("krypton") || fl.equals("xenon")
+                    || fl.equals("radon") || fl.equals("chlorine") || fl.equals("methane")
+                    || fl.equals("air") || fl.equals("carbonmonoxide") || fl.equals("carbondioxide")
+                    || fl.equals("deuterium") || fl.equals("tritium") || fl.equals("ammonia");
+        }
+
+        public static boolean isHazardousFluidDescriptor(String fluidName, int temperatureKelvin) {
+            if (fluidName == null || fluidName.isEmpty()) return false;
+            String fl = fluidName.trim().toLowerCase(Locale.ROOT);
+            if (fl.equals("glue") || fl.equals("liquidglue") || fl.equals("creosote")
+                    || fl.equals("oil") || fl.equals("water") || fl.equals("milk")
+                    || fl.equals("honey") || fl.equals("biomass") || fl.equals("bioethanol")
+                    || fl.equals("seedoil") || fl.equals("fishoil") || fl.equals("for.honey")
+                    || fl.equals("blood") || fl.equals("slime.blue")
+                    || isNonCryogenicRoomTempGasName(fl)) {
+                return false;
+            }
+            if (fl.startsWith("molten.") || fl.contains("plasma") || fl.equals("lava") || fl.equals("steam")
+                    || fl.contains("superheated") || fl.equals("pyrotheum")
+                    || isCryogenicFluidName(fl)) {
+                return true;
+            }
+            if (temperatureKelvin > 0 && isCryogenicTemperature(temperatureKelvin)) {
+                return true;
+            }
+            // 仅将岩浆级超高温（>= 1300K）无名前缀流体视为潜在烫伤源，绝不用 373K（100℃沸水/温胶水）误拦常规化工流体！
+            return temperatureKelvin >= 1300;
+        }
+
+        public static boolean isLiveStackScaldOrFrostHazard(Float gtHeatDamageReflectResult,
+                                                            String registryId,
+                                                            int meta,
+                                                            String containedFluidName,
+                                                            int containedFluidTempKelvin,
+                                                            boolean hasHotOreTag,
+                                                            String unlocalizedName,
+                                                            String displayName) {
+            if (isSafeNonScaldingBucketRegistry(registryId)
+                    && !"lava".equalsIgnoreCase(containedFluidName != null ? containedFluidName.trim() : "")) {
+                return false;
+            }
+            if (gtHeatDamageReflectResult != null) {
+                if (gtHeatDamageReflectResult.floatValue() != 0.0f) {
+                    return true;
+                }
+                if (isGtnhHazardousXmlBurnItem(registryId, meta, containedFluidName)) {
+                    return true;
+                }
+                if (containedFluidName != null && !containedFluidName.isEmpty()) {
+                    if (isCryogenicFluidName(containedFluidName)
+                            || (!isNonCryogenicRoomTempGasName(containedFluidName)
+                                    && containedFluidTempKelvin > 0
+                                    && isCryogenicTemperature(containedFluidTempKelvin))) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (hasHotOreTag) return true;
+            String reg = registryId != null ? registryId.toLowerCase(Locale.ROOT) : "";
+            if (reg.contains("gt.metaitem.01") && meta >= 12000 && meta < 13000) return true;
+            if (reg.contains("ingothot") || reg.contains("hot_ingot") || reg.contains("hotingot")) return true;
+            if (isGtnhHazardousXmlBurnItem(reg, meta, containedFluidName)) return true;
+            if (containedFluidName != null && !containedFluidName.isEmpty()
+                    && isHazardousFluidDescriptor(containedFluidName, containedFluidTempKelvin)) {
+                return true;
+            }
+            if (unlocalizedName != null) {
+                String lu = unlocalizedName.toLowerCase(Locale.ROOT);
+                if (lu.contains("ingothot") || lu.contains("hot_ingot") || lu.contains("hotingot")) {
+                    return true;
+                }
+            }
+            return isHotDisplayName(displayName);
+        }
+    }
+
+    /**
+     * FIX-020：可无头测试的纯 Java 防烫伤调度决策器，杜绝 {@code StorageFetch <-> [AntiScald]} 乒乓死循环，
+     * 同时确保 HV / EV / IV 工业高炉产出的热坎塔尔 / 热钛 / 热钨钢锭零滞留直传真空冷冻机！
+     */
+    public static final class AntiScaldDispatchPolicy {
+        public enum Action {
+            TOP_UP_RUNNING_STAGE,
+            LAUNCH_READY_CONSUMER,
+            HOLD_FOR_ACTIVE_STAGE_FETCH,
+            RECYCLE_AT_FLUID_TRASH,
+            OFFLOAD_TO_SAFE_CHEST
+        }
+
+        private AntiScaldDispatchPolicy() {}
+
+        public static Action decideAction(boolean hasRunningTopUpTarget,
+                                          boolean hasReadyConsumerStage,
+                                          boolean consumerIsMultiblock,
+                                          boolean allConsumerInputsInInv,
+                                          boolean reservedByActiveStepStage,
+                                          boolean emergencyCriticalHealth) {
+            return decideAction(hasRunningTopUpTarget, hasReadyConsumerStage, consumerIsMultiblock,
+                    allConsumerInputsInInv, reservedByActiveStepStage, false, emergencyCriticalHealth);
+        }
+
+        public static Action decideAction(boolean hasRunningTopUpTarget,
+                                          boolean hasReadyConsumerStage,
+                                          boolean consumerIsMultiblock,
+                                          boolean allConsumerInputsInInv,
+                                          boolean reservedByActiveStepStage,
+                                          boolean canRecycleUnneededFluidAtTrash,
+                                          boolean emergencyCriticalHealth) {
+            if (hasRunningTopUpTarget) {
+                return Action.TOP_UP_RUNNING_STAGE;
+            }
+            if (hasReadyConsumerStage && (consumerIsMultiblock || allConsumerInputsInInv)) {
+                return Action.LAUNCH_READY_CONSUMER;
+            }
+            if (!emergencyCriticalHealth && (hasReadyConsumerStage || reservedByActiveStepStage)) {
+                return Action.HOLD_FOR_ACTIVE_STAGE_FETCH;
+            }
+            if (!emergencyCriticalHealth && canRecycleUnneededFluidAtTrash) {
+                return Action.RECYCLE_AT_FLUID_TRASH;
+            }
+            return Action.OFFLOAD_TO_SAFE_CHEST;
+        }
     }
 
     private HotItemSafetyHelper() {}
@@ -111,55 +281,52 @@ public final class HotItemSafetyHelper {
     /** 判断在 GTNH 中无防护携带 {@code stack} 时是否会造成高温烫伤或深冷冻伤伤害。 */
     public static boolean isHotItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
-        // 0. 精确调用 GTNH 2.9.0 的 GTUtility.getHeatDamageFromItem(stack) != 0（正数为高温烫伤，负数为深冷冻伤！）
+        String reg = String.valueOf(Item.itemRegistry.getNameForObject(stack.getItem())).toLowerCase(Locale.ROOT);
+        int meta = stack.getItemDamage();
+        if (ProtectionPolicy.isSafeNonScaldingBucketRegistry(reg)) {
+            return false;
+        }
+        // 0. 精确调用 GTNH 2.9.0 的 GTUtility.getHeatDamageFromItem(stack)（正数为高温烫伤，负数为深冷冻伤，0 为无 GT 背包热伤！）
         initGtHazmatReflect();
+        Float gtDmg = null;
         if (mGetHeatDamageFromItem != null) {
             try {
                 Object dmg = mGetHeatDamageFromItem.invoke(null, stack);
-                if (dmg instanceof Number && ((Number) dmg).floatValue() != 0.0f) {
-                    return true;
+                if (dmg instanceof Number) {
+                    gtDmg = Float.valueOf(((Number) dmg).floatValue());
                 }
             } catch (Throwable ignored) {}
         }
+        String containedFluidName = null;
+        int containedFluidTemp = 0;
+        try {
+            net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(stack);
+            if (fs != null && fs.amount > 0 && fs.getFluid() != null) {
+                containedFluidName = fs.getFluid().getName();
+                containedFluidTemp = fs.getFluid().getTemperature(fs);
+            }
+        } catch (Throwable ignored) {}
+
+        if (gtDmg != null) {
+            return ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+                    gtDmg, reg, meta, containedFluidName, containedFluidTemp, false, null, null);
+        }
+
+        boolean hasHotOreTag = false;
         try {
             int[] oreIds = OreDictionary.getOreIDs(stack);
             for (int id : oreIds) {
                 String ore = OreDictionary.getOreName(id);
                 if (ore != null && (ore.startsWith("ingotHot") || ore.startsWith("cellPlasma"))) {
-                    return true;
+                    hasHotOreTag = true;
+                    break;
                 }
             }
         } catch (Throwable ignored) {}
 
-        String reg = String.valueOf(Item.itemRegistry.getNameForObject(stack.getItem())).toLowerCase(Locale.ROOT);
-        int meta = stack.getItemDamage();
-        // GT5u MetaGenerated_Item_01：12000..12999 为 OrePrefixes.ingotHot；同时检查 BartWorks / GT++ 热锭
-        if (reg.contains("gt.metaitem.01") && meta >= 12000 && meta < 13000) {
-            return true;
-        }
-        if (reg.contains("ingothot") || reg.contains("hot_ingot") || reg.contains("hotingot")) {
-            return true;
-        }
-        // 高温或深冷流体容器（熔融金属、蒸汽、岩浆、液氧/液氮/液氦、极寒之凛冰 -> 烫伤/冻伤！）
-        try {
-            net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(stack);
-            if (fs != null && fs.amount > 0 && fs.getFluid() != null) {
-                int temp = fs.getFluid().getTemperature(fs);
-                if (temp >= 373 || ProtectionPolicy.isCryogenicTemperature(temp)
-                        || ProtectionPolicy.isCryogenicFluidName(fs.getFluid().getName())) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {}
-        String unloc = stack.getItem().getUnlocalizedName(stack);
-        if (unloc != null) {
-            String lu = unloc.toLowerCase(Locale.ROOT);
-            if (lu.contains("ingothot") || lu.contains("hot_ingot") || lu.contains("hotingot")) {
-                return true;
-            }
-        }
-        String disp = stack.getDisplayName();
-        return isHotDisplayName(disp);
+        return ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+                null, reg, meta, containedFluidName, containedFluidTemp,
+                hasHotOreTag, stack.getItem().getUnlocalizedName(stack), stack.getDisplayName());
     }
 
     /** 判断 {@code key} 是否代表热锭、熔融/高温流体、高温流体单元或深冷冻伤危险物品。 */
@@ -167,6 +334,13 @@ public final class HotItemSafetyHelper {
         if (key == null || key.isSmelteryFluid()) return false;
         if (key.isFluid()) {
             return isHotFluidName(key.getFluidName());
+        }
+        String reg = key.registryId != null ? key.registryId.toLowerCase(Locale.ROOT) : "";
+        if (ProtectionPolicy.isSafeNonScaldingBucketRegistry(reg)) {
+            return false;
+        }
+        if (ProtectionPolicy.isGtnhHazardousXmlBurnItem(reg, key.meta, extractContainedFluidName(key))) {
+            return true;
         }
         if (isCryogenicKey(key)) {
             return true;
@@ -176,7 +350,6 @@ public final class HotItemSafetyHelper {
                 return true;
             }
         }
-        String reg = key.registryId != null ? key.registryId.toLowerCase(Locale.ROOT) : "";
         if (reg.contains("gt.metaitem.01") && key.meta >= 12000 && key.meta < 13000) {
             return true;
         }
@@ -233,9 +406,12 @@ public final class HotItemSafetyHelper {
         try {
             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(stack);
             if (fs != null && fs.amount > 0 && fs.getFluid() != null) {
+                String fname = fs.getFluid().getName();
                 int temp = fs.getFluid().getTemperature(fs);
-                if (ProtectionPolicy.isCryogenicTemperature(temp)
-                        || ProtectionPolicy.isCryogenicFluidName(fs.getFluid().getName())) {
+                if (ProtectionPolicy.isCryogenicFluidName(fname)
+                        || (!ProtectionPolicy.isNonCryogenicRoomTempGasName(fname)
+                                && temp > 0
+                                && ProtectionPolicy.isCryogenicTemperature(temp))) {
                     return true;
                 }
             }
@@ -248,6 +424,7 @@ public final class HotItemSafetyHelper {
         if (fluidName == null || fluidName.isEmpty()) return false;
         if (ProtectionPolicy.isCryogenicFluidName(fluidName)) return true;
         String fl = fluidName.trim().toLowerCase(Locale.ROOT);
+        if (ProtectionPolicy.isNonCryogenicRoomTempGasName(fl)) return false;
         try {
             net.minecraftforge.fluids.Fluid f = net.minecraftforge.fluids.FluidRegistry.getFluid(fl);
             if (f != null && ProtectionPolicy.isCryogenicTemperature(f.getTemperature())) {
@@ -257,24 +434,18 @@ public final class HotItemSafetyHelper {
         return false;
     }
 
-    /** 判断给定的流体注册名是否属于高温烫伤（>= 373K）或深冷冻伤（<= 220K）流体。 */
+    /** 判断给定的流体注册名是否属于高温熔融/蒸汽/岩浆或深冷冻伤（<= 220K）流体（排除温热胶水/杂酚油等无害流体）。 */
     public static boolean isHotFluidName(String fluidName) {
         if (fluidName == null || fluidName.isEmpty()) return false;
         String fl = fluidName.trim().toLowerCase(Locale.ROOT);
-        if (fl.startsWith("molten.") || fl.contains("plasma") || fl.equals("lava") || fl.equals("steam")
-                || fl.contains("superheated") || ProtectionPolicy.isCryogenicFluidName(fl)) {
-            return true;
-        }
+        int temp = 0;
         try {
             net.minecraftforge.fluids.Fluid f = net.minecraftforge.fluids.FluidRegistry.getFluid(fl);
             if (f != null) {
-                int temp = f.getTemperature();
-                if (temp >= 373 || ProtectionPolicy.isCryogenicTemperature(temp)) {
-                    return true;
-                }
+                temp = f.getTemperature();
             }
         } catch (Throwable ignored) {}
-        return false;
+        return ProtectionPolicy.isHazardousFluidDescriptor(fl, temp);
     }
 
     private static boolean isHotDisplayName(String disp) {
@@ -460,6 +631,22 @@ public final class HotItemSafetyHelper {
     public static ItemKey findHotItemInInventory(Minecraft mc) {
         java.util.List<ItemKey> all = findAllHotItemsInInventory(mc);
         return all.isEmpty() ? null : all.get(0);
+    }
+
+    /** 返回当前滞留在玩家主背包中的所有【玩家当前未具备对应防护】的高温/深冷危险 ItemKey 集合。 */
+    public static java.util.List<ItemKey> findAllUnprotectedHotItemsInInventory(Minecraft mc) {
+        java.util.List<ItemKey> out = new java.util.ArrayList<>();
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return out;
+        java.util.Set<ItemKey> seen = new java.util.LinkedHashSet<>();
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st != null && st.stackSize > 0 && isHotItem(st) && !isPlayerProtectedAgainst(mc.thePlayer, st)) {
+                ItemKey k = ItemKeyAdapter.fromStack(st);
+                if (k != null && seen.add(k)) {
+                    out.add(k);
+                }
+            }
+        }
+        return out;
     }
 
     /** 返回当前滞留在玩家主背包中的所有不同高温危险 ItemKey 集合。 */

@@ -68,6 +68,14 @@ public final class RtsRecipeButtonHandler {
         public static int quickCraftCount(boolean shiftDown, boolean ctrlDown) {
             return quickCraftCount(shiftDown, ctrlDown, 64, false);
         }
+
+        /**
+         * 仅当玩家从 RTS「合成配方树」点击节点进入配方选择模式（{@code [S]} 按钮）时才钉选所点 NEI 配方；
+         * 普通浏览 NEI 点击 {@code [R]} 一律以产物优先（绝不自动钉选配方或机器）。
+         */
+        public static boolean shouldPinClickedNeiRecipe(boolean resolveMode, boolean resolvingInQueue) {
+            return resolveMode && resolvingInQueue;
+        }
     }
 
     @SubscribeEvent

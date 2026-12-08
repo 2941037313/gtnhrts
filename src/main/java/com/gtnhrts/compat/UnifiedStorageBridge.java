@@ -844,9 +844,17 @@ public final class UnifiedStorageBridge {
                     Object repo = fGuiRepo.get(screen);
                     Iterable<?> list = readAeRepoList(repo);
                     if (list != null) {
+                        Object bestAe = null;
+                        long bestScore = -1L;
                         for (Object aeStack : list) {
-                            if (matchesAeStack(aeStack, wanted)) return aeStack;
+                            long score = scoreMatchingAeStack(aeStack, wanted);
+                            if (score > bestScore) {
+                                bestScore = score;
+                                bestAe = aeStack;
+                                if (!wanted.isFluid() && bestScore >= 2_000_000_000L) break;
+                            }
                         }
+                        if (bestAe != null) return bestAe;
                     }
                 } catch (Throwable ignored) {}
             }
@@ -866,20 +874,29 @@ public final class UnifiedStorageBridge {
         return null;
     }
 
-    private static boolean matchesAeStack(Object aeStack, ItemKey wanted) {
-        if (aeStack == null) return false;
+    private static long scoreMatchingAeStack(Object aeStack, ItemKey wanted) {
+        if (aeStack == null) return -1L;
         try {
             Class<?> aeCls = aeStack.getClass();
             Method mGetStackSize = GtMachineInspector.ReflectionCache.findMethod(aeCls, "getStackSize");
             Method mGetItemStack = GtMachineInspector.ReflectionCache.findMethod(aeCls, "getItemStack");
-            if (mGetStackSize == null || mGetItemStack == null) return false;
+            if (mGetStackSize == null || mGetItemStack == null) return -1L;
             long qty = ((Number) mGetStackSize.invoke(aeStack)).longValue();
-            if (qty <= 0L) return false;
+            if (qty <= 0L) return -1L;
             ItemStack mcStack = (ItemStack) mGetItemStack.invoke(aeStack);
-            return ItemKeyAdapter.stackMatches(mcStack, wanted)
-                    && (!wanted.isFluid() || ItemKeyAdapter.getContainedFluid(mcStack) != null);
+            if (mcStack == null || com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(mcStack)) {
+                return -1L;
+            }
+            if (!ItemKeyAdapter.stackMatches(mcStack, wanted)
+                    || (wanted.isFluid() && ItemKeyAdapter.getContainedFluid(mcStack) == null)) {
+                return -1L;
+            }
+            if (mcStack.getMaxStackSize() > 1 && !mcStack.isItemStackDamageable() && !mcStack.hasTagCompound()) {
+                return 2_000_000_000L;
+            }
+            return com.gtnhrts.baritone.world.ToolSet1710.getToolRetentionScore(mcStack);
         } catch (Throwable ignored) {
-            return false;
+            return -1L;
         }
     }
 }

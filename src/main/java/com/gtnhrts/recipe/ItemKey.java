@@ -121,10 +121,18 @@ public final class ItemKey {
     public boolean matches(ItemKey pattern) {
         if (pattern == null) return false;
         if (this == pattern) return true;
-        if (pattern.meta != WILDCARD_META && this.meta != WILDCARD_META) {
-            if (this.meta != pattern.meta || this.cachedHash != pattern.cachedHash) return false;
+        if (this.registryId.equals(pattern.registryId)) {
+            return pattern.meta == WILDCARD_META || this.meta == WILDCARD_META || this.meta == pattern.meta;
         }
-        return this.registryId.equals(pattern.registryId);
+        // FIX-012：已组装带 #tic=h,r... NBT 签名的匠魂工具（meta=0）可满足不含 '#' 后缀的裸匠魂工具通配/零损模式（如 TConstruct:chisel@32767）
+        if ((pattern.meta == WILDCARD_META || pattern.meta == 0) && pattern.registryId.indexOf('#') < 0) {
+            int ticIdx = this.registryId.indexOf("#tic=");
+            if (ticIdx == pattern.registryId.length()
+                    && this.registryId.regionMatches(0, pattern.registryId, 0, ticIdx)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean hasOreTag(String tag) {

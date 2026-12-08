@@ -34,6 +34,68 @@ public final class StorageDepositAction implements IExecutionStep {
     public static final class EvictionPolicy {
         private EvictionPolicy() {}
 
+        public static final class ToolSlotCandidate {
+            public final int slotNumber;
+            public final String canonicalToolKey;
+            public final long retentionScore;
+            public final boolean unusableForCrafting;
+            public final boolean hotbarSlot;
+
+            public ToolSlotCandidate(int slotNumber,
+                                     String canonicalToolKey,
+                                     long retentionScore,
+                                     boolean unusableForCrafting,
+                                     boolean hotbarSlot) {
+                this.slotNumber = slotNumber;
+                this.canonicalToolKey = canonicalToolKey != null ? canonicalToolKey : "";
+                this.retentionScore = retentionScore;
+                this.unusableForCrafting = unusableForCrafting;
+                this.hotbarSlot = hotbarSlot;
+            }
+        }
+
+        public static boolean isReusableSingleToolId(String registryId,
+                                                     int maxStackSize,
+                                                     boolean isDamageable,
+                                                     boolean isFluidContainer) {
+            if (isFluidContainer || maxStackSize > 1) return false;
+            if (isDamageable) return true;
+            if (registryId == null || registryId.isEmpty()) return false;
+            String lower = registryId.toLowerCase(java.util.Locale.ROOT);
+            return lower.contains("gt.metatool")
+                    || lower.contains("tool.crowbar")
+                    || lower.contains("woodenbrickform")
+                    || lower.contains("chisel")
+                    || lower.contains("#tic=");
+        }
+
+        /**
+         * FIX-010：对背包内需要保留的可复用单件工具按规范键（如 {@code gregtech:gt.metatool.01:24} 研钵、{@code @12} 锻造锤）去重，
+         * 每种工具最多仅保护 1 把剩余耐久最高（同分优先快捷栏）的可用副本，其余第 2..N 把重复副本及残损不可用工具全部卸入箱子！
+         */
+        public static java.util.Set<Integer> selectSingleBestProtectedToolSlots(java.util.List<ToolSlotCandidate> candidates) {
+            if (candidates == null || candidates.isEmpty()) {
+                return java.util.Collections.emptySet();
+            }
+            java.util.Map<String, ToolSlotCandidate> bestByKey = new java.util.LinkedHashMap<>();
+            for (ToolSlotCandidate c : candidates) {
+                if (c == null || c.unusableForCrafting || c.retentionScore < 0L || c.canonicalToolKey.isEmpty()) {
+                    continue;
+                }
+                ToolSlotCandidate prev = bestByKey.get(c.canonicalToolKey);
+                if (prev == null
+                        || c.retentionScore > prev.retentionScore
+                        || (c.retentionScore == prev.retentionScore && c.hotbarSlot && !prev.hotbarSlot)) {
+                    bestByKey.put(c.canonicalToolKey, c);
+                }
+            }
+            java.util.Set<Integer> keptSlots = new java.util.HashSet<>(bestByKey.size() * 2);
+            for (ToolSlotCandidate winner : bestByKey.values()) {
+                keptSlots.add(winner.slotNumber);
+            }
+            return keptSlots;
+        }
+
         public static int scoreCandidate(boolean isProtectedOrUtility,
                                          boolean isRejectedSlot,
                                          boolean hasStorageSpace,
@@ -41,12 +103,27 @@ public final class StorageDepositAction implements IExecutionStep {
                                          boolean isDamageable,
                                          boolean isFluidContainer,
                                          boolean isHotbarSlot) {
+            return scoreCandidate(isProtectedOrUtility, isRejectedSlot, hasStorageSpace,
+                    maxStackSize, isDamageable, isFluidContainer, isHotbarSlot, false);
+        }
+
+        public static int scoreCandidate(boolean isProtectedOrUtility,
+                                         boolean isRejectedSlot,
+                                         boolean hasStorageSpace,
+                                         int maxStackSize,
+                                         boolean isDamageable,
+                                         boolean isFluidContainer,
+                                         boolean isHotbarSlot,
+                                         boolean isDuplicateOrWornTool) {
             if (isProtectedOrUtility || isRejectedSlot || !hasStorageSpace) {
                 return Integer.MAX_VALUE;
             }
             int hotbarPenalty = isHotbarSlot ? 5 : 0;
             if (maxStackSize > 1 && !isDamageable && !isFluidContainer) {
                 return hotbarPenalty;
+            }
+            if (isDuplicateOrWornTool) {
+                return 50 + hotbarPenalty;
             }
             if (maxStackSize > 1 && !isDamageable) {
                 return 100 + hotbarPenalty;
@@ -83,6 +160,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private int lastClickedSlotStackBefore = -1;
     private int postClickSyncWaitTicks;
     private final java.util.Set<Integer> rejectedPlayerSlots = new java.util.HashSet<>();
+    private boolean deduplicateKeptTools = true;
     private String failureReason = "";
 
     public StorageDepositAction(BlockPos3 chestPos, Set<ItemKey> keepForNextStage, int targetFreeSlots) {
@@ -102,6 +180,11 @@ public final class StorageDepositAction implements IExecutionStep {
     public StorageDepositAction withNextTargetHint(BlockPos3 hint) {
         this.nextTargetHint = hint;
         this.walkAction.setNextTargetHint(hint);
+        return this;
+    }
+
+    public StorageDepositAction withDeduplicateKeptTools(boolean enabled) {
+        this.deduplicateKeptTools = enabled;
         return this;
     }
 
@@ -224,15 +307,45 @@ public final class StorageDepositAction implements IExecutionStep {
                     lastClickedPlayerSlot = -1;
                     lastClickedSlotStackBefore = -1;
                 }
-                if (freePlayer >= targetFreeSlots || depositAttempts >= 40
+                if (depositAttempts >= 40
                         || (depositedCount == 0 && rejectedPlayerSlots.size() >= 3)) {
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
 
-                // 按分层 EvictionPolicy 挑选最佳卸货槽位：可堆叠杂物最优先 -> 流体单元 -> 单件流体桶 -> 工具最后！
+                // FIX-010：对 keepForNextStage 中的单件可复用工具按 ItemKey 去重，仅保护每种工具耐久最高的那 1 个槽位！
                 boolean isAe2Term = com.gtnhrts.compat.UnifiedStorageBridge.isAe2MonitorableContainer(open);
+                java.util.Set<Integer> bestSingleKeptToolSlots = java.util.Collections.emptySet();
+                if (deduplicateKeptTools) {
+                    java.util.List<EvictionPolicy.ToolSlotCandidate> toolCandidates = new java.util.ArrayList<>();
+                    for (Slot ps : slots.playerSlots) {
+                        ItemStack st = ps.getStack();
+                        if (st == null || st.stackSize <= 0) continue;
+                        if (com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st)) continue;
+                        boolean emptyFluidCont = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
+                                && ItemKeyAdapter.isEmptyFluidContainer(st);
+                        boolean isFluidCont = emptyFluidCont || ItemKeyAdapter.getContainedFluid(st) != null;
+                        ItemKey itemKey = ItemKeyAdapter.fromStack(st);
+                        if (itemKey == null || !shouldKeep(st)) continue;
+                        if (!EvictionPolicy.isReusableSingleToolId(
+                                itemKey.registryId, st.getMaxStackSize(), st.isItemStackDamageable(), isFluidCont)) {
+                            continue;
+                        }
+                        boolean isHotbar = (ps.inventory instanceof net.minecraft.entity.player.InventoryPlayer)
+                                && ps.getSlotIndex() >= 0 && ps.getSlotIndex() < 9;
+                        toolCandidates.add(new EvictionPolicy.ToolSlotCandidate(
+                                ps.slotNumber,
+                                itemKey.canonicalKey(),
+                                com.gtnhrts.baritone.world.ToolSet1710.getToolRetentionScore(st),
+                                com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(st),
+                                isHotbar));
+                    }
+                    bestSingleKeptToolSlots = EvictionPolicy.selectSingleBestProtectedToolSlots(toolCandidates);
+                }
+
+                // 按分层 EvictionPolicy 挑选最佳卸货槽位：可堆叠杂物 -> 重复/残损工具 -> 流体单元 -> 单件流体桶 -> 其他单件工具！
                 boolean keptOneEmptyFluidStack = false;
+                boolean hasDepositableDuplicateOrWornTool = false;
                 Slot bestSlot = null;
                 int bestScore = Integer.MAX_VALUE;
                 for (Slot ps : slots.playerSlots) {
@@ -240,10 +353,35 @@ public final class StorageDepositAction implements IExecutionStep {
                     ItemStack st = ps.getStack();
                     if (st == null || st.stackSize <= 0) continue;
 
-                    boolean protectedItem = com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st)
-                            || shouldKeep(st);
                     boolean emptyFluidCont = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
                             && ItemKeyAdapter.isEmptyFluidContainer(st);
+                    boolean isFluidCont = emptyFluidCont || ItemKeyAdapter.getContainedFluid(st) != null;
+                    boolean utilityItem = com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st);
+                    boolean matchesKeep = shouldKeep(st);
+                    ItemKey itemKey = (deduplicateKeptTools && !utilityItem && matchesKeep)
+                            ? ItemKeyAdapter.fromStack(st) : null;
+                    boolean deduplicatedTool = itemKey != null
+                            && EvictionPolicy.isReusableSingleToolId(
+                                    itemKey.registryId, st.getMaxStackSize(), st.isItemStackDamageable(), isFluidCont);
+
+                    boolean duplicateOrWornTool = false;
+                    boolean protectedItem;
+                    if (utilityItem) {
+                        protectedItem = true;
+                    } else if (deduplicatedTool) {
+                        if (bestSingleKeptToolSlots.contains(ps.slotNumber)) {
+                            protectedItem = true;
+                        } else {
+                            protectedItem = false;
+                            duplicateOrWornTool = true;
+                        }
+                    } else if (!isFluidCont && com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(st)) {
+                        protectedItem = false;
+                        duplicateOrWornTool = true;
+                    } else {
+                        protectedItem = matchesKeep;
+                    }
+
                     if (!protectedItem && emptyFluidCont && ItemKeyAdapter.isPartialFluidContainer(st)) {
                         if (!keptOneEmptyFluidStack) {
                             keptOneEmptyFluidStack = true;
@@ -257,17 +395,23 @@ public final class StorageDepositAction implements IExecutionStep {
                             hadItemWithNoStorageSpace = true;
                         }
                     }
-                    boolean isFluidCont = emptyFluidCont || ItemKeyAdapter.getContainedFluid(st) != null;
+                    if (duplicateOrWornTool && !protectedItem && !rejected && hasSpace) {
+                        hasDepositableDuplicateOrWornTool = true;
+                    }
                     boolean isHotbar = (ps.inventory instanceof net.minecraft.entity.player.InventoryPlayer)
                             && ps.getSlotIndex() >= 0 && ps.getSlotIndex() < 9;
                     int score = EvictionPolicy.scoreCandidate(
                             protectedItem, rejected, hasSpace,
                             st.getMaxStackSize(), st.isItemStackDamageable(),
-                            isFluidCont, isHotbar);
+                            isFluidCont, isHotbar, duplicateOrWornTool);
                     if (score < bestScore) {
                         bestScore = score;
                         bestSlot = ps;
                     }
+                }
+                if (freePlayer >= targetFreeSlots && !hasDepositableDuplicateOrWornTool) {
+                    phase = Phase.CLOSING;
+                    return Status.RUNNING;
                 }
                 if (bestSlot != null && bestScore < Integer.MAX_VALUE) {
                     ItemStack st = bestSlot.getStack();

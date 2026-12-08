@@ -541,6 +541,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     @Override
     public void onGuiClosed() {
         super.onGuiClosed();
+        com.gtnhrts.execution.HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
         ui.releaseImeFocus();
         Keyboard.enableRepeatEvents(false);
         transitionOpened = false;

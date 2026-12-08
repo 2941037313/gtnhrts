@@ -28,12 +28,131 @@ import java.util.Map;
 public final class StorageFetchAction implements IExecutionStep {
     public static final int MAX_WITHDRAW_PACKETS_PER_VISIT = 256;
 
-    /** 可无头测试的纯 Java 取物发包预算计算策略。 */
+    /** 可无头测试的纯 Java 取物发包预算与储物抽屉拾取距离/防死循环策略。 */
     public static final class WithdrawCapPolicy {
         private WithdrawCapPolicy() {}
 
         public static boolean canSendNextWithdraw(int actionsSentSoFar) {
             return actionsSentSoFar >= 0 && actionsSentSoFar < MAX_WITHDRAW_PACKETS_PER_VISIT;
+        }
+    }
+
+    /** 可无头测试的纯 Java 箱子工具槽择优策略（过滤彻底不可用工具，并在多把同类工具中优先取用耐久最高的一把）。 */
+    public static final class ToolSlotPolicy {
+        private ToolSlotPolicy() {}
+
+        public static int selectBestToolSlotIndex(long[] slotRetentionScores) {
+            if (slotRetentionScores == null || slotRetentionScores.length == 0) return -1;
+            int bestIdx = -1;
+            long bestScore = -1L;
+            for (int i = 0; i < slotRetentionScores.length; i++) {
+                if (slotRetentionScores[i] > bestScore) {
+                    bestScore = slotRetentionScores[i];
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+    }
+
+    /**
+     * 储物抽屉安全取物距离与零增量死循环防护策略（零 Minecraft 依赖）：
+     * <ul>
+     *   <li>限制玩家必须真正走到抽屉正前方掉落拾取半径内（水平距离 {@code <= 1.35} 格，对应原版 {@code EntityItem} 自动吸附拾取范围），
+     *       杜绝站在 3~4.4 格远处远程发包导致溢出物品掉在地上捡不到（Bug #2）；</li>
+     *   <li>当连续点击未产生背包增量（{@code gained == 0}）时，先尝试精准贴近抽屉正前方落脚格，若仍无增量则返回 {@code FAIL_WITHDRAWAL}，
+     *       绝不清空 {@code remainingToTake} 伪造 {@code Status.DONE} 引发外层作业无限循环重派同一抽屉。</li>
+     * </ul>
+     */
+    public static final class DrawerReachPolicy {
+        public static final double MAX_PICKUP_HORIZ_DIST = 1.35D;
+        public static final double MAX_BLOCKED_FALLBACK_HORIZ_DIST = 2.35D;
+        public static final double MAX_SERVER_CLICK_DIST_SQ = 18.0D;
+
+        public enum StallDecision {
+            RETRY_CLICK,
+            STEP_TO_EXACT_FRONT,
+            FAIL_WITHDRAWAL
+        }
+
+        private DrawerReachPolicy() {}
+
+        public static boolean isWithinDrawerPickupReach(double playerX,
+                                                        double playerFeetY,
+                                                        double playerZ,
+                                                        int drawerX,
+                                                        int drawerY,
+                                                        int drawerZ,
+                                                        int frontOffX,
+                                                        int frontOffZ,
+                                                        int standY,
+                                                        boolean frontStandBlocked) {
+            // 1. 满足 StorageDrawers 服务端 TileEntityDrawers.onBlockClicked 的距离上限
+            double sdx = playerX - (drawerX + 0.5D);
+            double sdy = playerFeetY - (drawerY - 1.0D);
+            double sdz = playerZ - (drawerZ + 0.5D);
+            if (sdx * sdx + sdy * sdy + sdz * sdz > MAX_SERVER_CLICK_DIST_SQ) {
+                return false;
+            }
+            // 2. 垂直高度与抽屉前方地面落脚点对齐（兼容 3~4 格高的多层抽屉墙）
+            if (Math.abs(playerFeetY - standY) > 1.6D) {
+                return false;
+            }
+            // 3. 水平距离严格控制在抽屉正面掉落中心 (drawerX + frontOffX + 0.5, drawerZ + frontOffZ + 0.5) 的拾取半径内
+            double dropX = drawerX + frontOffX + 0.5D;
+            double dropZ = drawerZ + frontOffZ + 0.5D;
+            double hdx = playerX - dropX;
+            double hdz = playerZ - dropZ;
+            double maxHoriz = frontStandBlocked ? MAX_BLOCKED_FALLBACK_HORIZ_DIST : MAX_PICKUP_HORIZ_DIST;
+            return (hdx * hdx + hdz * hdz) <= (maxHoriz * maxHoriz);
+        }
+
+        public static StallDecision resolveStallDecision(int stallCount, boolean alreadyRepositionedToExactFront) {
+            if (stallCount >= 4) {
+                return StallDecision.FAIL_WITHDRAWAL;
+            }
+            if (stallCount >= 2 && !alreadyRepositionedToExactFront) {
+                return StallDecision.STEP_TO_EXACT_FRONT;
+            }
+            return StallDecision.RETRY_CLICK;
+        }
+
+        public static boolean shouldTakeFullStack(boolean isFluid, int itemsNeeded, int maxStack, int freeSpace) {
+            int safeMax = Math.max(1, maxStack);
+            if (freeSpace < safeMax) {
+                return false;
+            }
+            return isFluid ? (itemsNeeded >= safeMax) : (itemsNeeded >= 16);
+        }
+    }
+
+    /**
+     * [FIX-034 / BUG-034]：不可堆叠（{@code maxStackSize == 1}，如 {@code clayBucketWater@0} / {@code water_bucket}）
+     * 或大容量分波次取物的背包余量保护与部分提取成功策略（零 Minecraft 类依赖，同时覆盖储物抽屉、普通箱子与 AE2 终端）：
+     * <ul>
+     *   <li>提取不可堆叠物品/流体桶时，一旦已成功提取 {@code >= 1} 件且玩家背包剩余空槽触及安全底线
+     *       （{@code <= 2} 格，预留给倒水后返还的 {@code clayBucketFired@0} 空桶及机器固体产物），立即干净收尾返回 {@link Status#DONE}；</li>
+     *   <li>任何存储容器在已提取 {@code >= 1} 件所需物料（{@code fetchedAnything == true}）后若空间耗尽，
+     *       一律视为当前波次部分提取完成（{@link Status#DONE}），交由 {@code ProductionJob} 先行装机倾倒腾空背包后再取下一波，绝不误报 {@link Status#FAILED}！</li>
+     * </ul>
+     */
+    public static final class PartialFetchPolicy {
+        public static final int MIN_SPARE_SLOTS_FOR_UNSTACKABLE = 2;
+
+        private PartialFetchPolicy() {}
+
+        public static boolean shouldFinishAsPartialSuccess(int spaceForPrototype,
+                                                           int emptyPlayerSlots,
+                                                           int itemMaxStackSize,
+                                                           boolean fetchedAnything) {
+            if (!fetchedAnything) {
+                return false;
+            }
+            if (spaceForPrototype <= 0) {
+                return true;
+            }
+            return Math.max(1, itemMaxStackSize) <= 1
+                    && emptyPlayerSlots <= MIN_SPARE_SLOTS_FOR_UNSTACKABLE;
         }
     }
 
@@ -63,6 +182,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private int drawerCooldownTicks;
     private int drawerClicksDone;
     private int drawerStallTicks;
+    private boolean drawerRepositionedToExactFront;
     private int drawerPendingSyncTicks;
     private int drawerLastInvCount = -1;
     private ItemKey drawerLastKey;
@@ -139,12 +259,10 @@ public final class StorageFetchAction implements IExecutionStep {
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
                 if (StorageDrawerBridge.isDrawerTile(te)) {
                     com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
-                    if (isWithinDrawerReach(mc)) {
+                    if (isWithinDrawerReach(mc, te)) {
                         phase = Phase.DRAWER_FETCHING;
                     } else {
-                        BlockPos3 standGoal = computeDrawerFrontStandPos(mc, te);
-                        BaritoneEngine.get().setGoalAndPath(
-                                new Goals.GoalNear(standGoal, computeDrawerApproachRadius(nextTargetHint)));
+                        dispatchWalkToDrawerFront(mc, te);
                         phase = Phase.DRAWER_WALK;
                     }
                 } else {
@@ -217,21 +335,27 @@ public final class StorageFetchAction implements IExecutionStep {
             }
 
             case DRAWER_WALK: {
-                if (isWithinDrawerReach(mc)) {
+                TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+                if (isWithinDrawerReach(mc, te)) {
                     BaritoneEngine.get().cancel();
                     phase = Phase.DRAWER_FETCHING;
                     return Status.RUNNING;
                 }
                 BaritoneEngine.State bst = BaritoneEngine.get().getState();
                 if (bst == BaritoneEngine.State.ARRIVED) {
-                    if (isWithinDrawerReach(mc)) {
+                    if (isWithinDrawerReach(mc, te)) {
                         phase = Phase.DRAWER_FETCHING;
                         return Status.RUNNING;
                     }
-                    TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
-                    BlockPos3 standGoal = computeDrawerFrontStandPos(mc, te);
-                    BaritoneEngine.get().setGoalAndPath(new Goals.GoalNear(standGoal, 1));
-                    return Status.RUNNING;
+                    if (!drawerRepositionedToExactFront) {
+                        drawerRepositionedToExactFront = true;
+                        BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
+                        BaritoneEngine.get().setGoalAndPath(
+                                isStandTileBlocked(mc, exactFront) ? new Goals.GoalNear(exactFront, 1) : Goals.block(exactFront));
+                        return Status.RUNNING;
+                    }
+                    failureReason = "Arrived near Storage Drawer @" + chestPos + " but out of front pickup reach";
+                    return Status.FAILED;
                 }
                 if (bst == BaritoneEngine.State.FAILED) {
                     failureReason = "Cannot path to Storage Drawer @" + chestPos + ": "
@@ -251,10 +375,8 @@ public final class StorageFetchAction implements IExecutionStep {
                     StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                     return Status.DONE;
                 }
-                if (!isWithinDrawerReach(mc)) {
-                    BlockPos3 standGoal = computeDrawerFrontStandPos(mc, te);
-                    BaritoneEngine.get().setGoalAndPath(
-                            new Goals.GoalNear(standGoal, computeDrawerApproachRadius(nextTargetHint)));
+                if (!isWithinDrawerReach(mc, te)) {
+                    dispatchWalkToDrawerFront(mc, te);
                     phase = Phase.DRAWER_WALK;
                     return Status.RUNNING;
                 }
@@ -280,13 +402,25 @@ public final class StorageFetchAction implements IExecutionStep {
                         }
                         drawerPendingSyncTicks = 0;
                         drawerStallTicks++;
-                        if (drawerStallTicks >= 4) {
-                            // 若玩家背包已满，或抽屉已抽空/上锁，停止对该物品键的重试
-                            remainingToTake.put(drawerLastKey, 0);
-                            drawerStallTicks = 0;
-                        }
+                        ItemKey stalledKey = drawerLastKey;
                         drawerLastKey = null;
                         drawerLastInvCount = -1;
+                        DrawerReachPolicy.StallDecision decision = DrawerReachPolicy.resolveStallDecision(
+                                drawerStallTicks, drawerRepositionedToExactFront);
+                        if (decision == DrawerReachPolicy.StallDecision.STEP_TO_EXACT_FRONT) {
+                            drawerRepositionedToExactFront = true;
+                            BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
+                            BaritoneEngine.get().setGoalAndPath(
+                                    isStandTileBlocked(mc, exactFront) ? new Goals.GoalNear(exactFront, 1) : Goals.block(exactFront));
+                            phase = Phase.DRAWER_WALK;
+                            return Status.RUNNING;
+                        }
+                        if (decision == DrawerReachPolicy.StallDecision.FAIL_WITHDRAWAL) {
+                            StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                            failureReason = "Storage Drawer @" + chestPos + " withdrawal yielded 0 items for "
+                                    + (stalledKey != null ? stalledKey.displayName : "item");
+                            return Status.FAILED;
+                        }
                     }
                 }
 
@@ -304,12 +438,18 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (match == null || match.storedCount <= 0) continue;
 
                     int freeSpace = countPlayerMainInvSpaceFor(mc, match.prototype);
+                    int maxStack = Math.max(1, match.prototype.getMaxStackSize());
+                    int emptySlots = countEmptyPlayerMainInvSlots(mc);
+                    if (PartialFetchPolicy.shouldFinishAsPartialSuccess(freeSpace, emptySlots, maxStack, fetchedAnything)) {
+                        StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                        GtnhRtsMod.LOG.info("[StorageFetch] Partial wave complete from Drawer@{} (fetched={}, emptySlots={}, maxStack={}) -> streaming to machine",
+                                chestPos, totalFetchedCount, emptySlots, maxStack);
+                        return Status.DONE;
+                    }
                     if (freeSpace <= 0) {
                         failureReason = "Player inventory full while fetching " + key.displayName + " from Drawer @" + chestPos;
                         return Status.FAILED;
                     }
-
-                    int maxStack = Math.max(1, match.prototype.getMaxStackSize());
                     int itemsNeeded;
                     if (key.isFluid()) {
                         net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(match.prototype);
@@ -319,14 +459,8 @@ public final class StorageFetchAction implements IExecutionStep {
                         itemsNeeded = need;
                     }
 
-                    // 对于固体材料，只要需求量 >=16 且背包有空位就整组提取；
-                    // 对于流体单元，仅当确实需要整整一组流体单元时才按整组提取。
-                    boolean takeFullStack = key.isFluid()
-                            ? (itemsNeeded >= maxStack && freeSpace >= maxStack)
-                            : (itemsNeeded >= maxStack || (itemsNeeded >= 16 && freeSpace >= maxStack));
-                    if (takeFullStack && freeSpace < maxStack) {
-                        takeFullStack = false;
-                    }
+                    boolean takeFullStack = DrawerReachPolicy.shouldTakeFullStack(
+                            key.isFluid(), itemsNeeded, maxStack, freeSpace);
 
                     int side = StorageDrawerBridge.getFrontSide(te);
                     float[] hit = StorageDrawerBridge.computeHitCoordsForSlot(mc.theWorld, chestPos, te, match.slotIndex);
@@ -497,12 +631,16 @@ public final class StorageFetchAction implements IExecutionStep {
                     int need = req.getValue();
                     if (need <= 0) continue;
                     ItemKey key = req.getKey();
-                    // 挑选最匹配的箱子槽位：对于零碎流体需求（如 144L / 432L），优先选用容量精确匹配或最小够用的半满单元！
+                    // 挑选最匹配的箱子槽位：
+                    // 1) 零碎流体需求（如 144L / 432L）优先选用容量精确匹配或最小够用的半满单元；
+                    // 2) FIX-010：严格跳过彻底无法合成的残损工具，并在箱内存在多把同类工具时一次性挑出剩余耐久最高的那把！
                     Slot chosenSlot = null;
                     int bestSmallFluidMb = Integer.MAX_VALUE;
+                    long bestToolRetentionScore = -1L;
                     for (Slot s : slots.storageSlots) {
                         ItemStack st = s.getStack();
                         if (st == null || st.stackSize <= 0) continue;
+                        if (com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(st)) continue;
                         if (!ItemKeyAdapter.stackMatches(st, key)) continue;
                         if (key.isFluid()) {
                             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
@@ -517,6 +655,12 @@ public final class StorageFetchAction implements IExecutionStep {
                             } else if (chosenSlot == null) {
                                 chosenSlot = s;
                             }
+                        } else if (st.getMaxStackSize() <= 1 || st.isItemStackDamageable() || st.hasTagCompound()) {
+                            long score = com.gtnhrts.baritone.world.ToolSet1710.getToolRetentionScore(st);
+                            if (score > bestToolRetentionScore) {
+                                bestToolRetentionScore = score;
+                                chosenSlot = s;
+                            }
                         } else {
                             chosenSlot = s;
                             break;
@@ -526,8 +670,13 @@ public final class StorageFetchAction implements IExecutionStep {
                         Slot s = chosenSlot;
                         ItemStack st = s.getStack();
                         Slot dest = findPlayerDestinationSlot(slots, st);
-                        if (dest == null) {
-                            failureReason = "Player inventory full while fetching " + key.displayName;
+                        int stMaxStack = Math.max(1, st.getMaxStackSize());
+                        int emptyPlayerSlots = countEmptyPlayerSlots(slots);
+                        if (dest == null || PartialFetchPolicy.shouldFinishAsPartialSuccess(
+                                countPlayerSpaceFor(slots, st), emptyPlayerSlots, stMaxStack, fetchedAnything)) {
+                            if (dest == null && !fetchedAnything) {
+                                failureReason = "Player inventory full while fetching " + key.displayName;
+                            }
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
                         }
@@ -548,7 +697,9 @@ public final class StorageFetchAction implements IExecutionStep {
                             satisfiedAmount = takeItems;
                         }
                         int totalSpaceForStack = countPlayerSpaceFor(slots, st);
-                        if (takeItems >= st.stackSize && totalSpaceForStack >= st.stackSize) {
+                        boolean allowFullSlotShift = stMaxStack > 1
+                                || emptyPlayerSlots > PartialFetchPolicy.MIN_SPARE_SLOTS_FOR_UNSTACKABLE + 1;
+                        if (allowFullSlotShift && takeItems >= st.stackSize && totalSpaceForStack >= st.stackSize) {
                             GtnhRtsMod.LOG.info("[StorageFetch] Shift-taking {}x {} (slot {}, satisfies {})",
                                     takeItems, key.displayName, s.slotNumber, satisfiedAmount);
                             clicker.enqueueShiftClick(open, s.slotNumber);
@@ -620,13 +771,76 @@ public final class StorageFetchAction implements IExecutionStep {
         return space;
     }
 
-    private boolean isWithinDrawerReach(Minecraft mc) {
-        if (mc == null || mc.thePlayer == null) return false;
-        // 严格镜像 TileEntityDrawers.onBlockClicked 的触及距离校验：player.getDistanceSq(x+0.5, y-1, z+0.5) <= (reach+1)^2（约 30.25）
-        double dx = mc.thePlayer.posX - (chestPos.x + 0.5D);
-        double dy = mc.thePlayer.posY - (chestPos.y - 1.0D);
-        double dz = mc.thePlayer.posZ - (chestPos.z + 0.5D);
-        return dx * dx + dy * dy + dz * dz <= 20.0D;
+    private static int countEmptyPlayerSlots(ContainerSlotAdapter slots) {
+        if (slots == null || slots.playerSlots == null) return 0;
+        int empty = 0;
+        for (Slot s : slots.playerSlots) {
+            if (s != null && !s.getHasStack()) empty++;
+        }
+        return empty;
+    }
+
+    private static int countEmptyPlayerMainInvSlots(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
+        ItemStack[] main = mc.thePlayer.inventory.mainInventory;
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(main.length);
+        int empty = 0;
+        for (int i = 0; i < scanLen; i++) {
+            if (main[i] == null) empty++;
+        }
+        return empty;
+    }
+
+    private boolean isWithinDrawerReach(Minecraft mc, TileEntity te) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
+        int side = StorageDrawerBridge.getFrontSide(te);
+        ForgeDirection fd = ForgeDirection.getOrientation(side);
+        int offX = fd.offsetY == 0 ? fd.offsetX : 0;
+        int offZ = fd.offsetY == 0 ? fd.offsetZ : 0;
+        BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
+        boolean blocked = isStandTileBlocked(mc, exactFront);
+        double feetY = mc.thePlayer.boundingBox != null
+                ? mc.thePlayer.boundingBox.minY
+                : (mc.thePlayer.posY - mc.thePlayer.yOffset);
+        return DrawerReachPolicy.isWithinDrawerPickupReach(
+                mc.thePlayer.posX, feetY, mc.thePlayer.posZ,
+                chestPos.x, chestPos.y, chestPos.z,
+                offX, offZ, exactFront.y, blocked);
+    }
+
+    private void dispatchWalkToDrawerFront(Minecraft mc, TileEntity te) {
+        BlockPos3 exactFront = computeExactDrawerFrontStandPos(mc, te);
+        if (isStandTileBlocked(mc, exactFront)) {
+            BaritoneEngine.get().setGoalAndPath(new Goals.GoalNear(exactFront, 1));
+        } else {
+            BaritoneEngine.get().setGoalAndPath(Goals.block(exactFront));
+        }
+    }
+
+    private static boolean isStandTileBlocked(Minecraft mc, BlockPos3 stand) {
+        if (mc == null || mc.theWorld == null || stand == null) return false;
+        net.minecraft.block.Block b0 = mc.theWorld.getBlock(stand.x, stand.y, stand.z);
+        net.minecraft.block.Block b1 = mc.theWorld.getBlock(stand.x, stand.y + 1, stand.z);
+        boolean block0 = b0 != null && !b0.isAir(mc.theWorld, stand.x, stand.y, stand.z) && b0.getMaterial().blocksMovement();
+        boolean block1 = b1 != null && !b1.isAir(mc.theWorld, stand.x, stand.y + 1, stand.z) && b1.getMaterial().blocksMovement();
+        return block0 || block1;
+    }
+
+    private BlockPos3 computeExactDrawerFrontStandPos(Minecraft mc, TileEntity te) {
+        int side = StorageDrawerBridge.getFrontSide(te);
+        ForgeDirection fd = ForgeDirection.getOrientation(side);
+        int offX = fd.offsetY == 0 ? fd.offsetX : 0;
+        int offZ = fd.offsetY == 0 ? fd.offsetZ : 0;
+        int fx = chestPos.x + offX;
+        int fz = chestPos.z + offZ;
+        int fy = chestPos.y;
+        if (mc != null && mc.theWorld != null) {
+            int minDrop = Math.max(1, chestPos.y - 4);
+            while (fy > minDrop && mc.theWorld.isAirBlock(fx, fy - 1, fz)) {
+                fy--;
+            }
+        }
+        return new BlockPos3(fx, fy, fz);
     }
 
     public static int computeDrawerApproachRadius(BlockPos3 nextTargetHint) {
@@ -698,6 +912,7 @@ public final class StorageFetchAction implements IExecutionStep {
         int total = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st == null || st.stackSize <= 0) continue;
+            if (com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(st)) continue;
             if (!ItemKeyAdapter.stackMatches(st, key)) continue;
             if (key.isFluid()) {
                 net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);

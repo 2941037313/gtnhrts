@@ -485,10 +485,25 @@ public final class HeadlessContainerHelper {
                 open.onContainerClosed(mc.thePlayer);
             } catch (Throwable ignored) {}
             mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
+        } else if (open instanceof com.gtnhrts.ui.planner.RtsDummyContainer && mc.thePlayer.inventoryContainer != null) {
+            mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
         }
         activeHeadlessGui = null;
         pendingDeferredCloseContainer = null;
         pendingDeferredCloseTicks = 0;
+    }
+
+    /**
+     * 当 {@link LiquidCommanderScreen} 或 {@link BuilderScreen} 通过 {@code displayGuiScreen(null)} 关闭时，
+     * 原版 {@code GuiContainer.onGuiClosed()} 不会自动把 {@code thePlayer.openContainer} 还原为 {@code inventoryContainer}；
+     * 此处在无活跃隐藏服务端容器时安全复位，杜绝 {@code RtsDummyContainer} 残留在主世界会话中（FIX-017）。
+     */
+    public static void restorePlayerContainerOnRtsScreenClosed(Minecraft mc, Container screenDummyContainer) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventoryContainer == null) return;
+        Container open = mc.thePlayer.openContainer;
+        if (open == screenDummyContainer || open instanceof com.gtnhrts.ui.planner.RtsDummyContainer) {
+            mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
+        }
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)

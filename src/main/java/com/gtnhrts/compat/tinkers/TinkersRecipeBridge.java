@@ -119,6 +119,7 @@ public final class TinkersRecipeBridge {
     // 冶炼炉与浇铸台反射句柄
     private static Class<?> clsSmeltery;
     private static Class<?> clsSmelteryLogic;
+    private static Class<?> clsSmelteryDrainLogic;
     private static Class<?> clsCastingBlockLogic;
     private static Class<?> clsFaucetLogic;
     private static Class<?> clsMultiServantLogic;
@@ -148,6 +149,8 @@ public final class TinkersRecipeBridge {
     private static Field fClientRenderRuns;
     private static Method mSmelteryGetActive;
     private static Field fCastingLiquid;
+    private static Field fCastingDelay;
+    private static Method mCastingGetCapacity;
     private static Field fFaucetLiquid;
     private static Field fCoordX;
     private static Field fCoordY;
@@ -194,6 +197,188 @@ public final class TinkersRecipeBridge {
         ARROW_SHAFT
     }
 
+    /**
+     * 纯 Java 无头可测试的匠魂部件槽位材料清洗与特殊武器部件（箭杆 / 弓弦 / 箭羽）解析策略（零 Minecraft 依赖）。
+     * <ul>
+     *   <li>修复 {@code TConstruct:ArrowAmmo} 的未注册占位部件 {@code DynamicToolPart("Shaft", ArrowShaftMaterial.class)}
+     *       因无注册名且类名不含 {@code ArrowShaft} 而被漏判、进而产生 {@code item:-1} 缺料的问题（Bug-Backlog-03）；</li>
+     *   <li>清洗外部指令（如 {@code CRAFT_TIC ... -1}）传入的负数可选槽位材料 ID，防止负数落入 {@code #tic=} 签名或生成非法 {@code ItemStack}；</li>
+     *   <li>兼容将标准匠魂工具手柄材料 ID（如骨头 {@code ToolMaterial=5}）自动映射为对应的 {@code ArrowShaftMaterial} ID（骨质箭杆 {@code 1}）。</li>
+     * </ul>
+     */
+    public static final class SlotMaterialPolicy {
+        private SlotMaterialPolicy() {}
+
+        public static SpecialPartKind classifySpecialPart(String regId,
+                                                          String classSimpleName,
+                                                          String unlocalizedName,
+                                                          String customMaterialClassName) {
+            if (customMaterialClassName != null && !customMaterialClassName.isEmpty()) {
+                String cm = customMaterialClassName.toLowerCase(Locale.ROOT);
+                if (cm.contains("bowstringmaterial")) return SpecialPartKind.BOWSTRING;
+                if (cm.contains("fletchingmaterial")) return SpecialPartKind.FLETCHING;
+                if (cm.contains("arrowshaftmaterial")) return SpecialPartKind.ARROW_SHAFT;
+            }
+            String combined = ((regId != null ? regId : "") + " "
+                    + (classSimpleName != null ? classSimpleName : "") + " "
+                    + (unlocalizedName != null ? unlocalizedName : "")).toLowerCase(Locale.ROOT);
+            if (combined.contains("bowstring")) return SpecialPartKind.BOWSTRING;
+            if (combined.contains("fletch")) return SpecialPartKind.FLETCHING;
+            if (combined.contains("arrowshaft") || combined.contains("arrow_shaft")
+                    || combined.contains("tconstruct.shaft") || combined.endsWith(".shaft")) {
+                return SpecialPartKind.ARROW_SHAFT;
+            }
+            return SpecialPartKind.NONE;
+        }
+
+        public static int sanitizeSlotMaterial(boolean slotUsed, int requestedMat, int fallbackDefaultMat) {
+            if (!slotUsed) {
+                return -1;
+            }
+            if (requestedMat < 0) {
+                return Math.max(0, fallbackDefaultMat);
+            }
+            return requestedMat;
+        }
+
+        public static String formatTicSignature(String baseRegId,
+                                                boolean hasAccessory,
+                                                boolean hasExtra,
+                                                int headMat,
+                                                int handleMat,
+                                                int accMat,
+                                                int extraMat,
+                                                int defHead,
+                                                int defHandle,
+                                                int defAcc,
+                                                int defExtra) {
+            int h = sanitizeSlotMaterial(true, headMat, defHead);
+            int r = sanitizeSlotMaterial(true, handleMat, defHandle);
+            StringBuilder sb = new StringBuilder(baseRegId != null ? baseRegId : "")
+                    .append("#tic=").append(h).append(',').append(r);
+            if (hasAccessory) {
+                sb.append(',').append(sanitizeSlotMaterial(true, accMat, defAcc));
+            }
+            if (hasExtra) {
+                sb.append(',').append(sanitizeSlotMaterial(true, extraMat, defExtra));
+            }
+            return sb.toString();
+        }
+
+        public static int resolveArrowShaftMaterialId(int requestedMat,
+                                                      Collection<Integer> registeredShaftIds,
+                                                      Map<Integer, Integer> toolRodMetaToShaftId) {
+            if (requestedMat < 0) {
+                return 0;
+            }
+            if (registeredShaftIds != null && registeredShaftIds.contains(requestedMat)) {
+                return requestedMat;
+            }
+            if (toolRodMetaToShaftId != null && toolRodMetaToShaftId.containsKey(requestedMat)) {
+                Integer mapped = toolRodMetaToShaftId.get(requestedMat);
+                if (mapped != null && mapped >= 0) {
+                    return mapped;
+                }
+            }
+            // 标准 TiC 默认映射兜底：木头 ToolRod(0)->0，骨头 ToolRod(5)->1
+            if (requestedMat == 5 && (registeredShaftIds == null || registeredShaftIds.isEmpty() || registeredShaftIds.contains(1))) {
+                return 1;
+            }
+            return requestedMat;
+        }
+
+        public static boolean isUnregisteredPlaceholderRegistryId(String registryId) {
+            return registryId == null || registryId.isEmpty() || registryId.startsWith("item:-");
+        }
+
+        /** 标准匠魂 {@code ToolMaterial} 中石头（Stone）的固定材料 ID（仅允许用于浇铸模具牺牲模板，在 {@code disableStoneTools=true} 时严禁参与工具组装！）。 */
+        public static final int STONE_MATERIAL_ID = 1;
+
+        /**
+         * FIX-013：精确镜像 {@code IguanaTweaksTConstruct} {@code StoneToolHandler.onToolCraft} 的校验逻辑：
+         * 当 {@code stoneToolsDisabled == true} 时，除自定义弓弦（{@code BowstringMaterial}）、箭羽（{@code FletchingMaterial}）、
+         * 箭杆（{@code ArrowShaftMaterial}）槽位外，任何标准 {@code ToolMaterial} 槽位（头部、手柄、绑定结、大板等）
+         * 只要使用 {@code Stone (id=1)}，工具站/工具锻造台就会返回 {@code Event.Result.DENY} 拒绝合成！
+         */
+        public static boolean isForbiddenToolAssemblyMaterial(int materialId,
+                                                              SpecialPartKind specialKind,
+                                                              boolean stoneToolsDisabled) {
+            return stoneToolsDisabled
+                    && (specialKind == null || specialKind == SpecialPartKind.NONE)
+                    && materialId == STONE_MATERIAL_ID;
+        }
+
+        public static List<Integer> orderBareToolPartMaterialIds(Collection<Integer> partBuilderMetas,
+                                                                 Collection<Integer> castingTableMetas,
+                                                                 boolean isHandleOrAccessory) {
+            return orderBareToolPartMaterialIds(partBuilderMetas, castingTableMetas, isHandleOrAccessory, true);
+        }
+
+        /**
+         * FIX-012 & FIX-013：为不含 {@code #tic=} 材料签名的裸匠魂工具（如工作台配方中要求的 {@code TConstruct:chisel@32767}）
+         * 筛选真正可在部件加工台（Part Builder）或浇铸台（Casting Table）制造、且未被 IguanaTweaks {@code disableStoneTools} 禁用的合法部件材料 ID。
+         * <ul>
+         *   <li>当 {@code stoneToolsDisabled == true} 时，彻底剔除仅作为制模牺牲模板存在的 {@code Stone (id=1)}（如 {@code chiselHead@1}、{@code toolRod@1}）；</li>
+         *   <li>当某部件（如 GTNH 中的 {@code TConstruct:chiselHead}）在剔除 {@code Stone (id=1)} 后仅剩冶炼炉浇铸台金属材质（{@code Iron=2, Bronze=14, Steel=16...}）时，
+         *       只返回真实可浇铸的金属材质，绝不回退硬塞不可造的 {@code Flint (id=3)} 或被禁用的 {@code Stone (id=1)}！</li>
+         * </ul>
+         */
+        public static List<Integer> orderBareToolPartMaterialIds(Collection<Integer> partBuilderMetas,
+                                                                 Collection<Integer> castingTableMetas,
+                                                                 boolean isHandleOrAccessory,
+                                                                 boolean stoneToolsDisabled) {
+            int[] preferred = isHandleOrAccessory
+                    ? new int[]{0, 5, 9, 4, 3, 2, 14, 16, 1}
+                    : new int[]{3, 0, 5, 4, 6, 2, 14, 16, 9, 1};
+            boolean hasAnyKnown = (partBuilderMetas != null && !partBuilderMetas.isEmpty())
+                    || (castingTableMetas != null && !castingTableMetas.isEmpty());
+            List<Integer> out = new ArrayList<>();
+            if (hasAnyKnown) {
+                if (partBuilderMetas != null) {
+                    for (int p : preferred) {
+                        if (isForbiddenToolAssemblyMaterial(p, SpecialPartKind.NONE, stoneToolsDisabled)) continue;
+                        if (partBuilderMetas.contains(p) && !out.contains(p)) {
+                            out.add(p);
+                        }
+                    }
+                    List<Integer> extraPb = new ArrayList<>(partBuilderMetas);
+                    Collections.sort(extraPb);
+                    for (Integer m : extraPb) {
+                        if (m == null || m < 0) continue;
+                        if (isForbiddenToolAssemblyMaterial(m, SpecialPartKind.NONE, stoneToolsDisabled)) continue;
+                        if (!out.contains(m)) {
+                            out.add(m);
+                        }
+                    }
+                }
+                if (castingTableMetas != null) {
+                    for (int p : preferred) {
+                        if (isForbiddenToolAssemblyMaterial(p, SpecialPartKind.NONE, stoneToolsDisabled)) continue;
+                        if (castingTableMetas.contains(p) && !out.contains(p)) {
+                            out.add(p);
+                        }
+                    }
+                    List<Integer> extraCt = new ArrayList<>(castingTableMetas);
+                    Collections.sort(extraCt);
+                    for (Integer m : extraCt) {
+                        if (m == null || m < 0) continue;
+                        if (isForbiddenToolAssemblyMaterial(m, SpecialPartKind.NONE, stoneToolsDisabled)) continue;
+                        if (!out.contains(m)) {
+                            out.add(m);
+                        }
+                    }
+                }
+                return out;
+            }
+            for (int p : preferred) {
+                if (!isForbiddenToolAssemblyMaterial(p, SpecialPartKind.NONE, stoneToolsDisabled)) {
+                    out.add(p);
+                }
+            }
+            return out;
+        }
+    }
+
     /** 浇铸制作金属模具/粘土模具时可安全消耗的廉价非金属部件模板材料 ID（石头、木头、燧石、仙人掌、骨头、地狱岩、纸）。 */
     public static final int[] SAFE_CAST_TEMPLATE_MATERIAL_IDS = new int[]{1, 0, 3, 4, 5, 6, 9};
 
@@ -201,17 +386,21 @@ public final class TinkersRecipeBridge {
             new AlloyReactionRule("molten.bronze", java.util.Arrays.asList("molten.copper", "molten.tin")),
             new AlloyReactionRule("bronze.molten", java.util.Arrays.asList("copper.molten", "tin.molten")),
             new AlloyReactionRule("molten.brass", java.util.Arrays.asList("molten.copper", "molten.zinc")),
+            new AlloyReactionRule("molten.brass", java.util.Arrays.asList("copper.molten", "molten.zinc")),
             new AlloyReactionRule("brass.molten", java.util.Arrays.asList("copper.molten", "zinc.molten")),
             new AlloyReactionRule("molten.aluminumbrass", java.util.Arrays.asList("molten.copper", "molten.aluminium")),
             new AlloyReactionRule("molten.aluminumbrass", java.util.Arrays.asList("molten.copper", "molten.aluminum")),
+            new AlloyReactionRule("aluminumbrass.molten", java.util.Arrays.asList("copper.molten", "molten.aluminium")),
             new AlloyReactionRule("aluminumbrass.molten", java.util.Arrays.asList("copper.molten", "aluminum.molten")),
             new AlloyReactionRule("molten.manyullyn", java.util.Arrays.asList("molten.cobalt", "molten.ardite")),
             new AlloyReactionRule("manyullyn.molten", java.util.Arrays.asList("cobalt.molten", "ardite.molten")),
             new AlloyReactionRule("molten.invar", java.util.Arrays.asList("molten.iron", "molten.nickel")),
+            new AlloyReactionRule("invar.molten", java.util.Arrays.asList("iron.molten", "molten.nickel")),
             new AlloyReactionRule("invar.molten", java.util.Arrays.asList("iron.molten", "nickel.molten")),
             new AlloyReactionRule("molten.electrum", java.util.Arrays.asList("molten.gold", "molten.silver")),
             new AlloyReactionRule("electrum.molten", java.util.Arrays.asList("gold.molten", "silver.molten")),
             new AlloyReactionRule("molten.solderingalloy", java.util.Arrays.asList("molten.lead", "molten.tin")),
+            new AlloyReactionRule("molten.solderingalloy", java.util.Arrays.asList("molten.lead", "tin.molten")),
             new AlloyReactionRule("molten.alumite", java.util.Arrays.asList("molten.aluminium", "molten.iron", "molten.obsidian")),
             new AlloyReactionRule("molten.alumite", java.util.Arrays.asList("molten.aluminum", "molten.iron", "molten.obsidian")),
             new AlloyReactionRule("alumite.molten", java.util.Arrays.asList("aluminum.molten", "iron.molten", "obsidian.molten")),
@@ -300,6 +489,96 @@ public final class TinkersRecipeBridge {
                                                      String candidateFluid,
                                                      String allowedAlloyOutput) {
         return findReactingAlloyInSmeltery(existingFluids, candidateFluid, allowedAlloyOutput) != null;
+    }
+
+    /**
+     * [FIX-032]：纯 Java 冲突残液精准定位器：
+     * 当炉缸已有流体 {@code existingFluids} 会与即将熔化的 {@code candidateFluid} 发生非预期合金反应时，
+     * 精准返回应被优先抽空的不兼容残留流体名（例如炉内同时有 {@code tin.molten}、{@code bronze.molten} 与 {@code molten.zinc}，
+     * 目标熔化 {@code copper.molten} 以合成 {@code bronze.molten} 时，严格保留有用的 {@code tin.molten} 与 {@code bronze.molten}，
+     * 精准定位并返回 {@code molten.zinc} 交由排液口 + 通用流体单元抽空）。
+     */
+    public static String findConflictingResidualFluid(Collection<AlloyReactionRule> rules,
+                                                      Collection<String> existingFluids,
+                                                      String candidateFluid,
+                                                      String allowedAlloyOutput) {
+        if (findReactingAlloyOutput(rules, existingFluids, candidateFluid, allowedAlloyOutput) == null) {
+            return null;
+        }
+        String cand = normalizeSmelteryFluidName(candidateFluid);
+        String allowed = normalizeSmelteryFluidName(allowedAlloyOutput);
+
+        java.util.Set<String> preserved = new java.util.HashSet<>();
+        preserved.add(cand);
+        if (!allowed.isEmpty()) {
+            preserved.add(allowed);
+            for (AlloyReactionRule rule : rules) {
+                if (rule != null && allowed.equals(rule.outputFluid) && rule.inputFluids.contains(cand)) {
+                    preserved.addAll(rule.inputFluids);
+                }
+            }
+        }
+
+        java.util.List<String> normalizedExisting = new ArrayList<>();
+        for (String ef : existingFluids) {
+            String nf = normalizeSmelteryFluidName(ef);
+            if (!nf.isEmpty() && !normalizedExisting.contains(nf)) {
+                normalizedExisting.add(nf);
+            }
+        }
+
+        java.util.Set<String> tankSet = new java.util.HashSet<>(normalizedExisting);
+        tankSet.add(cand);
+
+        for (AlloyReactionRule rule : rules) {
+            if (rule == null || rule.inputFluids.size() < 2) continue;
+            if (!rule.inputFluids.contains(cand)) continue;
+            if (!tankSet.containsAll(rule.inputFluids)) continue;
+            if (!allowed.isEmpty() && rule.outputFluid.equals(allowed)) {
+                java.util.Set<String> afterAlloy = new java.util.HashSet<>(tankSet);
+                afterAlloy.add(rule.outputFluid);
+                for (AlloyReactionRule chain : rules) {
+                    if (chain == null || chain.inputFluids.size() < 2) continue;
+                    if (!chain.inputFluids.contains(rule.outputFluid)) continue;
+                    if (afterAlloy.containsAll(chain.inputFluids) && !chain.outputFluid.equals(allowed)) {
+                        for (String ef : normalizedExisting) {
+                            if (!preserved.contains(ef) && chain.inputFluids.contains(ef)) {
+                                return ef;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            for (String ef : normalizedExisting) {
+                if (!preserved.contains(ef) && rule.inputFluids.contains(ef)) {
+                    return ef;
+                }
+            }
+        }
+        for (String ef : normalizedExisting) {
+            if (!preserved.contains(ef)) {
+                return ef;
+            }
+        }
+        return normalizedExisting.isEmpty() ? null : normalizedExisting.get(0);
+    }
+
+    public static String findConflictingResidualFluidInSmeltery(Collection<String> existingFluids,
+                                                                String candidateFluid,
+                                                                String allowedAlloyOutput) {
+        TinkersIndexSnapshot snap = isSmelteryAvailable() ? requireSnapshot() : indexSnapshot;
+        Collection<AlloyReactionRule> rules = (snap != null && !snap.unmodAlloyReactions.isEmpty())
+                ? snap.unmodAlloyReactions
+                : FALLBACK_ALLOY_RULES;
+        return findConflictingResidualFluid(rules, existingFluids, candidateFluid, allowedAlloyOutput);
+    }
+
+    public static Collection<AlloyReactionRule> getActiveOrFallbackAlloyRules() {
+        TinkersIndexSnapshot snap = isSmelteryAvailable() ? requireSnapshot() : indexSnapshot;
+        return (snap != null && !snap.unmodAlloyReactions.isEmpty())
+                ? snap.unmodAlloyReactions
+                : FALLBACK_ALLOY_RULES;
     }
 
     /**
@@ -441,6 +720,11 @@ public final class TinkersRecipeBridge {
                     int.class, int.class, int.class, int.class, boolean.class, int.class);
 
             clsSmelteryLogic = Class.forName("tconstruct.smeltery.logic.SmelteryLogic");
+            try {
+                clsSmelteryDrainLogic = Class.forName("tconstruct.smeltery.logic.SmelteryDrainLogic");
+            } catch (Throwable ignored) {
+                clsSmelteryDrainLogic = null;
+            }
             fValidStructure = clsSmelteryLogic.getField("validStructure");
             fMoltenMetal = clsSmelteryLogic.getField("moltenMetal");
             fFuelAmount = clsSmelteryLogic.getField("fuelAmount");
@@ -458,6 +742,11 @@ public final class TinkersRecipeBridge {
 
             clsCastingBlockLogic = Class.forName("tconstruct.smeltery.logic.CastingBlockLogic");
             fCastingLiquid = clsCastingBlockLogic.getField("liquid");
+            try {
+                fCastingDelay = clsCastingBlockLogic.getDeclaredField("castingDelay");
+                fCastingDelay.setAccessible(true);
+                mCastingGetCapacity = clsCastingBlockLogic.getMethod("getCapacity");
+            } catch (Throwable ignored) {}
 
             clsFaucetLogic = Class.forName("tconstruct.smeltery.logic.FaucetLogic");
             mFaucetGetActive = clsFaucetLogic.getMethod("getActive");
@@ -1261,7 +1550,11 @@ public final class TinkersRecipeBridge {
         String r = reg != null ? reg.toLowerCase(Locale.ROOT) : "";
         // GT5U 元数据硬性守卫（完全与语言无关！）：
         // 严禁熔化 GT MetaTools 工具或 GT MetaMachines/线缆/管道方块
-        if (r.contains("gt.metatool") || r.contains("gt.blockmachines")) {
+        if (r.contains("gt.metatool") || r.contains("gt.blockmachines")
+                || r.equals("tconstruct:metalpattern") || r.equals("tconstruct:claypattern")
+                || r.equals("tconstruct:blankpattern") || r.equals("tconstruct:pattern")
+                || ((r.startsWith("dreamcraft:") || r.contains("gtplusplus"))
+                        && (r.contains("mold") || r.contains("shape")))) {
             return true;
         }
         // GT5U gt.metaitem.01 / 02 / 03 元数据区间说明：
@@ -1288,7 +1581,8 @@ public final class TinkersRecipeBridge {
         // 在进入原材料白名单判定前，先硬性拦截包含中英文深加工件/模具/工具关键词的物品
         boolean isMoldOrFabricated = combined.contains("cast") || combined.contains("pattern")
                 || combined.contains("mold") || combined.contains("shape")
-                || combined.contains("模具") || combined.contains("铸模") || combined.contains("铸件") || combined.contains("形状")
+                || combined.contains("模具") || combined.contains("模头") || combined.contains("铸模")
+                || combined.contains("铸件") || combined.contains("铸形") || combined.contains("形状")
                 || combined.contains("sword") || combined.contains("pickaxe") || combined.contains("shovel")
                 || combined.contains("hatchet") || combined.contains("hammer") || combined.contains("scythe")
                 || combined.contains("helmet") || combined.contains("chestplate") || combined.contains("leggings")
@@ -1420,6 +1714,26 @@ public final class TinkersRecipeBridge {
         return snap != null ? snap.unmodCastingBasin : Collections.emptyList();
     }
 
+    /** 返回所有裸匠魂工具（{@code ToolCore}，如 {@code TConstruct:chisel@0}）的组装可达性规则配方（FIX-012）。 */
+    public static List<RecipeStep> getAllBareToolReachabilityRecipes(boolean hasToolStation, boolean hasToolForge) {
+        if (!hasToolStation && !hasToolForge) return Collections.emptyList();
+        TinkersIndexSnapshot snap = requireSnapshot();
+        if (snap == null) return Collections.emptyList();
+        List<RecipeStep> out = new ArrayList<>(snap.unmodTools.size());
+        for (ToolSpec tool : snap.unmodTools) {
+            if (tool == null) continue;
+            if (tool.requiresToolForge() ? !hasToolForge : (!hasToolStation && !hasToolForge)) {
+                continue;
+            }
+            ItemKey bareKey = ItemKey.of(tool.registryId, 0, tool.displayName);
+            RecipeStep rs = buildToolAssemblyRecipeForKey(snap, bareKey);
+            if (rs != null) {
+                out.add(rs);
+            }
+        }
+        return out;
+    }
+
     public static List<ToolSpec> getAvailableTools() {
         TinkersIndexSnapshot snap = requireSnapshot();
         return snap != null ? snap.unmodTools : Collections.emptyList();
@@ -1543,12 +1857,23 @@ public final class TinkersRecipeBridge {
     }
 
     public static SpecialPartKind classifySpecialPartName(String regId, String classSimpleName) {
-        String name = ((regId != null ? regId : "") + " " + (classSimpleName != null ? classSimpleName : ""))
-                .toLowerCase(Locale.ROOT);
-        if (name.contains("bowstring")) return SpecialPartKind.BOWSTRING;
-        if (name.contains("fletch")) return SpecialPartKind.FLETCHING;
-        if (name.contains("arrowshaft") || name.contains("arrow_shaft")) return SpecialPartKind.ARROW_SHAFT;
-        return SpecialPartKind.NONE;
+        return SlotMaterialPolicy.classifySpecialPart(regId, classSimpleName, null, null);
+    }
+
+    private static SpecialPartKind classifySpecialPartItem(Item partItem) {
+        if (partItem == null) return SpecialPartKind.NONE;
+        String reg = GameData.getItemRegistry().getNameForObject(partItem);
+        String clsSimple = partItem.getClass().getSimpleName();
+        String unloc = null;
+        try {
+            unloc = partItem.getUnlocalizedName();
+        } catch (Throwable ignored) {}
+        String customMatClsName = null;
+        Class<?> cmCls = readFieldHierarchy(partItem, "customMaterialClass", Class.class);
+        if (cmCls != null) {
+            customMatClsName = cmCls.getSimpleName();
+        }
+        return SlotMaterialPolicy.classifySpecialPart(reg, clsSimple, unloc, customMatClsName);
     }
 
     public static String customMaterialClassToken(SpecialPartKind kind) {
@@ -1580,21 +1905,15 @@ public final class TinkersRecipeBridge {
     }
 
     public static boolean isBowstringPart(Item partItem) {
-        if (partItem == null) return false;
-        String reg = GameData.getItemRegistry().getNameForObject(partItem);
-        return classifySpecialPartName(reg, partItem.getClass().getSimpleName()) == SpecialPartKind.BOWSTRING;
+        return classifySpecialPartItem(partItem) == SpecialPartKind.BOWSTRING;
     }
 
     public static boolean isFletchingPart(Item partItem) {
-        if (partItem == null) return false;
-        String reg = GameData.getItemRegistry().getNameForObject(partItem);
-        return classifySpecialPartName(reg, partItem.getClass().getSimpleName()) == SpecialPartKind.FLETCHING;
+        return classifySpecialPartItem(partItem) == SpecialPartKind.FLETCHING;
     }
 
     public static boolean isArrowShaftPart(Item partItem) {
-        if (partItem == null) return false;
-        String reg = GameData.getItemRegistry().getNameForObject(partItem);
-        return classifySpecialPartName(reg, partItem.getClass().getSimpleName()) == SpecialPartKind.ARROW_SHAFT;
+        return classifySpecialPartItem(partItem) == SpecialPartKind.ARROW_SHAFT;
     }
 
     /**
@@ -1640,6 +1959,7 @@ public final class TinkersRecipeBridge {
         } else if (isArrowShaftPart(partItem)) {
             resolved = Collections.unmodifiableList(loadSpecialPartMaterials(partItem, SpecialPartKind.ARROW_SHAFT));
         } else {
+            boolean stoneDisabled = isStoneToolsDisabled();
             java.util.Set<Integer> validIds = new java.util.HashSet<>();
             if (regId != null) {
                 List<RecipeStep> pb = snap.partBuilderByItem.get(regId);
@@ -1655,16 +1975,25 @@ public final class TinkersRecipeBridge {
                     }
                 }
             }
+            if (stoneDisabled) {
+                validIds.remove(SlotMaterialPolicy.STONE_MATERIAL_ID);
+            }
             if (validIds.isEmpty()) {
-                resolved = snap.unmodMaterials;
+                List<MaterialSpec> nonStone = new ArrayList<>(snap.unmodMaterials.size());
+                for (MaterialSpec ms : snap.unmodMaterials) {
+                    if (!stoneDisabled || ms.id != SlotMaterialPolicy.STONE_MATERIAL_ID) {
+                        nonStone.add(ms);
+                    }
+                }
+                resolved = Collections.unmodifiableList(nonStone);
             } else {
                 List<MaterialSpec> filtered = new ArrayList<>(validIds.size());
                 for (MaterialSpec ms : snap.unmodMaterials) {
-                    if (validIds.contains(ms.id)) {
+                    if (validIds.contains(ms.id) && (!stoneDisabled || ms.id != SlotMaterialPolicy.STONE_MATERIAL_ID)) {
                         filtered.add(ms);
                     }
                 }
-                resolved = filtered.isEmpty() ? snap.unmodMaterials : Collections.unmodifiableList(filtered);
+                resolved = Collections.unmodifiableList(filtered);
             }
         }
         snap.compatibleSlotCache.put(cacheKey, resolved);
@@ -1799,17 +2128,23 @@ public final class TinkersRecipeBridge {
     /** 为指定的自定义匠魂工具部件材料配置构建具体的 {@link ItemKey}。 */
     public static ItemKey createCustomToolKey(ToolSpec tool, int headMat, int handleMat, int accMat, int extraMat) {
         if (tool == null || !isAvailable()) return null;
-        ItemStack built = buildToolStack(tool, headMat, handleMat, accMat, extraMat);
+        int effHead = SlotMaterialPolicy.sanitizeSlotMaterial(true, headMat, 3);
+        int effHandle = isArrowShaftPart(tool.handleItem)
+                ? resolveEffectiveArrowShaftId(handleMat)
+                : SlotMaterialPolicy.sanitizeSlotMaterial(true, handleMat, 0);
+        int effAcc = SlotMaterialPolicy.sanitizeSlotMaterial(tool.accessoryItem != null, accMat, 0);
+        int effExtra = SlotMaterialPolicy.sanitizeSlotMaterial(tool.extraItem != null, extraMat, effHead);
+
+        ItemStack built = buildToolStack(tool, effHead, effHandle, effAcc, effExtra);
         if (built != null) {
             return ItemKeyAdapter.fromStack(built);
         }
-        StringBuilder sig = new StringBuilder(tool.registryId)
-                .append("#tic=").append(headMat).append(',').append(handleMat);
-        if (tool.accessoryItem != null) sig.append(',').append(accMat);
-        if (tool.extraItem != null) sig.append(',').append(extraMat);
-        MaterialSpec hm = getMaterialSpec(headMat);
+        String sig = SlotMaterialPolicy.formatTicSignature(
+                tool.registryId, tool.accessoryItem != null, tool.extraItem != null,
+                effHead, effHandle, effAcc, effExtra, 3, 0, 0, effHead);
+        MaterialSpec hm = getMaterialSpec(effHead);
         String disp = (hm != null ? hm.displayName + " " : "") + tool.displayName;
-        return ItemKey.of(sig.toString(), 0, disp);
+        return ItemKey.of(sig, 0, disp);
     }
 
     /** 重建带有完整 {@code InfiTool} NBT 标签的真实匠魂工具 {@link ItemStack}，供 GUI 图标渲染与 NEI 查询使用。 */
@@ -1854,14 +2189,178 @@ public final class TinkersRecipeBridge {
         try {
             Object builder = clsToolBuilder.getField("instance").get(null);
             if (builder == null) return null;
-            ItemStack head = new ItemStack(tool.headItem, 1, headMat);
-            ItemStack handle = new ItemStack(tool.handleItem, 1, handleMat);
-            ItemStack acc = tool.accessoryItem != null ? new ItemStack(tool.accessoryItem, 1, accMat) : null;
-            ItemStack extra = tool.extraItem != null ? new ItemStack(tool.extraItem, 1, extraMat) : null;
+            int effHead = SlotMaterialPolicy.sanitizeSlotMaterial(true, headMat, 3);
+            int effHandle = SlotMaterialPolicy.sanitizeSlotMaterial(true, handleMat, 0);
+            int effAcc = SlotMaterialPolicy.sanitizeSlotMaterial(tool.accessoryItem != null, accMat, 0);
+            int effExtra = SlotMaterialPolicy.sanitizeSlotMaterial(tool.extraItem != null, extraMat, effHead);
+
+            ItemStack head = new ItemStack(tool.headItem, 1, effHead);
+            ItemStack acc = tool.accessoryItem != null ? new ItemStack(tool.accessoryItem, 1, effAcc) : null;
+            ItemStack extra = tool.extraItem != null ? new ItemStack(tool.extraItem, 1, effExtra) : null;
+
+            if (isArrowShaftPart(tool.handleItem)) {
+                int effShaftId = resolveEffectiveArrowShaftId(effHandle);
+                List<ItemStack> shaftInputs = resolveArrowShaftInputStacks(effShaftId);
+                for (ItemStack shaftSt : shaftInputs) {
+                    ItemStack built = (ItemStack) mBuildTool4.invoke(builder, head, shaftSt, acc, extra, "");
+                    if (built != null && built.getItem() != null) {
+                        return built;
+                    }
+                }
+                ItemStack placeholderHandle = new ItemStack(tool.handleItem, 1, effShaftId);
+                return (ItemStack) mBuildTool4.invoke(builder, head, placeholderHandle, acc, extra, "");
+            }
+
+            ItemStack handle = new ItemStack(tool.handleItem, 1, effHandle);
             return (ItemStack) mBuildTool4.invoke(builder, head, handle, acc, extra, "");
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private static int resolveEffectiveArrowShaftId(int requestedMat) {
+        java.util.Set<Integer> shaftIds = new java.util.LinkedHashSet<>();
+        Map<Integer, Integer> toolRodToShaft = new HashMap<>();
+        try {
+            @SuppressWarnings("unchecked")
+            List<Object> customs = (List<Object>) clsTConstructRegistry.getField("customMaterials").get(null);
+            if (customs != null) {
+                for (Object cm : customs) {
+                    if (cm == null || !isCustomMaterialOfKind(cm, SpecialPartKind.ARROW_SHAFT)) continue;
+                    Integer matId = readIntFieldHierarchy(cm, "materialID");
+                    if (matId == null || matId < 0) continue;
+                    shaftIds.add(matId);
+                    ItemStack inSt = readFieldHierarchy(cm, "input", ItemStack.class);
+                    if (inSt != null && inSt.getItem() != null) {
+                        String inReg = GameData.getItemRegistry().getNameForObject(inSt.getItem());
+                        if (inReg != null && inReg.toLowerCase(Locale.ROOT).contains("toolrod")) {
+                            toolRodToShaft.putIfAbsent(inSt.getItemDamage(), matId);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (shaftIds.isEmpty()) {
+            shaftIds.add(0);
+            shaftIds.add(1);
+            shaftIds.add(2);
+            shaftIds.add(3);
+            toolRodToShaft.put(0, 0);
+            toolRodToShaft.put(5, 1);
+        }
+        return SlotMaterialPolicy.resolveArrowShaftMaterialId(requestedMat, shaftIds, toolRodToShaft);
+    }
+
+    private static boolean isCustomMaterialOfKind(Object cm, SpecialPartKind kind) {
+        if (cm == null) return false;
+        String want = customMaterialClassToken(kind);
+        if (want.isEmpty()) return false;
+        for (Class<?> c = cm.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            if (c.getSimpleName().contains(want)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<ItemStack> resolveArrowShaftInputStacks(int effectiveShaftId) {
+        List<ItemStack> out = new ArrayList<>(4);
+        try {
+            @SuppressWarnings("unchecked")
+            List<Object> customs = (List<Object>) clsTConstructRegistry.getField("customMaterials").get(null);
+            if (customs != null) {
+                for (Object cm : customs) {
+                    if (cm == null || !isCustomMaterialOfKind(cm, SpecialPartKind.ARROW_SHAFT)) continue;
+                    Integer matId = readIntFieldHierarchy(cm, "materialID");
+                    if (matId == null || matId.intValue() != effectiveShaftId) continue;
+                    ItemStack inSt = readFieldHierarchy(cm, "input", ItemStack.class);
+                    if (inSt != null && inSt.getItem() != null
+                            && GameData.getItemRegistry().getNameForObject(inSt.getItem()) != null) {
+                        int dmg = inSt.getItemDamage();
+                        int safeMeta = (dmg == Short.MAX_VALUE || dmg < 0) ? 0 : dmg;
+                        out.add(new ItemStack(inSt.getItem(), 1, safeMeta));
+                    } else {
+                        String oredict = readFieldHierarchy(cm, "oredict", String.class);
+                        if (oredict != null && !oredict.trim().isEmpty()) {
+                            List<ItemStack> ores = net.minecraftforge.oredict.OreDictionary.getOres(oredict.trim());
+                            if (ores != null) {
+                                for (ItemStack ore : ores) {
+                                    if (ore != null && ore.getItem() != null
+                                            && GameData.getItemRegistry().getNameForObject(ore.getItem()) != null) {
+                                        int dmg = ore.getItemDamage();
+                                        int safeMeta = (dmg == Short.MAX_VALUE || dmg < 0) ? 0 : dmg;
+                                        out.add(new ItemStack(ore.getItem(), 1, safeMeta));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        if (out.isEmpty()) {
+            String fallbackReg = effectiveShaftId == 1 ? "minecraft:bone"
+                    : (effectiveShaftId == 2 ? "minecraft:reeds"
+                    : (effectiveShaftId == 3 ? "minecraft:blaze_rod" : "minecraft:stick"));
+            Item fbItem = GameData.getItemRegistry().getObject(fallbackReg);
+            if (fbItem != null) {
+                out.add(new ItemStack(fbItem, 1, 0));
+            }
+        }
+        return out;
+    }
+
+    private static IngredientSpec resolveArrowShaftIngredientSpec(int requestedHandleMat) {
+        int effShaftId = resolveEffectiveArrowShaftId(requestedHandleMat);
+        List<ItemStack> stacks = resolveArrowShaftInputStacks(effShaftId);
+        List<ItemKey> altKeys = new ArrayList<>(stacks.size());
+        for (ItemStack st : stacks) {
+            ItemKey k = ItemKeyAdapter.fromStack(st);
+            if (k != null && !SlotMaterialPolicy.isUnregisteredPlaceholderRegistryId(k.registryId)
+                    && !altKeys.contains(k)) {
+                altKeys.add(k);
+            }
+        }
+        if (altKeys.isEmpty()) {
+            return null;
+        }
+        String label = altKeys.get(0).displayName;
+        for (MaterialSpec ms : getFallbackSpecialPartMaterials(SpecialPartKind.ARROW_SHAFT)) {
+            if (ms.id == effShaftId) {
+                label = ms.displayName;
+                break;
+            }
+        }
+        return altKeys.size() == 1
+                ? IngredientSpec.consumed(altKeys.get(0), 1)
+                : IngredientSpec.consumedAny(altKeys, 1, label);
+    }
+
+    /** 兼容箭矢箭杆 {@code ToolMaterial} ID 与 {@code ArrowShaftMaterial} ID 等价匹配的成品校验。 */
+    public static boolean matchesAssembledToolOutput(ItemStack actualStack, ItemKey expectedKey) {
+        if (actualStack == null || actualStack.getItem() == null || expectedKey == null) return false;
+        if (ItemKeyAdapter.stackMatches(actualStack, expectedKey)) return true;
+        ItemKey actualKey = ItemKeyAdapter.fromStack(actualStack);
+        if (actualKey == null) return false;
+        int expHash = expectedKey.registryId.indexOf("#tic=");
+        int actHash = actualKey.registryId.indexOf("#tic=");
+        if (expHash <= 0 || actHash <= 0) return false;
+        String expBase = expectedKey.registryId.substring(0, expHash);
+        String actBase = actualKey.registryId.substring(0, actHash);
+        if (!expBase.equals(actBase)) return false;
+        TinkersIndexSnapshot snap = indexSnapshot;
+        ToolSpec tool = snap != null ? snap.toolsByRegistryId.get(expBase) : null;
+        if (tool == null || !isArrowShaftPart(tool.handleItem)) return false;
+        int[] expMats = parseTicMats(expectedKey.registryId.substring(expHash + 5));
+        int[] actMats = parseTicMats(actualKey.registryId.substring(actHash + 5));
+        if (expMats == null || actMats == null || expMats.length < 2 || actMats.length < 2) return false;
+        if (expMats[0] != actMats[0]) return false;
+        if (resolveEffectiveArrowShaftId(expMats[1]) != resolveEffectiveArrowShaftId(actMats[1])) return false;
+        if (tool.accessoryItem != null && expMats.length >= 3 && actMats.length >= 3 && expMats[2] != actMats[2]) {
+            return false;
+        }
+        return true;
     }
 
     private static RecipeStep buildToolAssemblyRecipeForKey(TinkersIndexSnapshot snap, ItemKey target) {
@@ -1879,28 +2378,91 @@ public final class TinkersRecipeBridge {
         if (hashIdx > 0) {
             int[] mats = parseTicMats(reg.substring(hashIdx + 5));
             if (mats == null || mats.length < 2) return null;
-            headMat = mats[0];
-            handleMat = mats[1];
-            accMat = mats.length >= 3 ? mats[2] : handleMat;
-            extraMat = mats.length >= 4 ? mats[3] : headMat;
+            headMat = SlotMaterialPolicy.sanitizeSlotMaterial(true, mats[0], 3);
+            handleMat = SlotMaterialPolicy.sanitizeSlotMaterial(true, mats[1], 0);
+            accMat = SlotMaterialPolicy.sanitizeSlotMaterial(
+                    tool.accessoryItem != null, mats.length >= 3 ? mats[2] : 0, 0);
+            extraMat = SlotMaterialPolicy.sanitizeSlotMaterial(
+                    tool.extraItem != null, mats.length >= 4 ? mats[3] : headMat, headMat);
         }
 
+        boolean stoneDisabled = isStoneToolsDisabled();
         List<IngredientSpec> partInputs = new ArrayList<>(4);
-        ItemKey headKey = ItemKeyAdapter.fromStack(new ItemStack(tool.headItem, 1, headMat));
-        ItemKey handleKey = ItemKeyAdapter.fromStack(new ItemStack(tool.handleItem, 1, handleMat));
-        if (headKey == null || handleKey == null) return null;
-        partInputs.add(IngredientSpec.consumed(headKey, 1));
-        partInputs.add(IngredientSpec.consumed(handleKey, 1));
+        if (hashIdx < 0) {
+            // FIX-012 & FIX-013：裸 ToolCore 使用所有真实可造且未被 IguanaTweaks disableStoneTools 禁用的合法部件材质替代项！
+            IngredientSpec headSpec = buildBareToolPartSpec(snap, tool.headItem, false, stoneDisabled);
+            if (headSpec == null) return null;
+            partInputs.add(headSpec);
 
-        if (tool.accessoryItem != null) {
-            ItemKey accKey = ItemKeyAdapter.fromStack(new ItemStack(tool.accessoryItem, 1, accMat));
-            if (accKey == null) return null;
-            partInputs.add(IngredientSpec.consumed(accKey, 1));
-        }
-        if (tool.extraItem != null) {
-            ItemKey extraKey = ItemKeyAdapter.fromStack(new ItemStack(tool.extraItem, 1, extraMat));
-            if (extraKey == null) return null;
-            partInputs.add(IngredientSpec.consumed(extraKey, 1));
+            if (isArrowShaftPart(tool.handleItem)) {
+                IngredientSpec shaftSpec = resolveArrowShaftIngredientSpec(0);
+                if (shaftSpec == null) return null;
+                partInputs.add(shaftSpec);
+            } else {
+                IngredientSpec handleSpec = buildBareToolPartSpec(snap, tool.handleItem, true, stoneDisabled);
+                if (handleSpec == null) return null;
+                partInputs.add(handleSpec);
+            }
+
+            if (tool.accessoryItem != null) {
+                IngredientSpec accSpec = buildBareToolPartSpec(snap, tool.accessoryItem, true, stoneDisabled);
+                if (accSpec == null) return null;
+                partInputs.add(accSpec);
+            }
+            if (tool.extraItem != null) {
+                IngredientSpec extraSpec = buildBareToolPartSpec(snap, tool.extraItem, false, stoneDisabled);
+                if (extraSpec == null) return null;
+                partInputs.add(extraSpec);
+            }
+        } else {
+            if (SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
+                    headMat, classifySpecialPartItem(tool.headItem), stoneDisabled)) {
+                return null;
+            }
+            ItemKey headKey = ItemKeyAdapter.fromStack(new ItemStack(tool.headItem, 1, headMat));
+            if (headKey == null || SlotMaterialPolicy.isUnregisteredPlaceholderRegistryId(headKey.registryId)) {
+                return null;
+            }
+            partInputs.add(IngredientSpec.consumed(headKey, 1));
+
+            if (isArrowShaftPart(tool.handleItem)) {
+                IngredientSpec shaftSpec = resolveArrowShaftIngredientSpec(handleMat);
+                if (shaftSpec == null) return null;
+                partInputs.add(shaftSpec);
+            } else {
+                if (SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
+                        handleMat, classifySpecialPartItem(tool.handleItem), stoneDisabled)) {
+                    return null;
+                }
+                ItemKey handleKey = ItemKeyAdapter.fromStack(new ItemStack(tool.handleItem, 1, handleMat));
+                if (handleKey == null || SlotMaterialPolicy.isUnregisteredPlaceholderRegistryId(handleKey.registryId)) {
+                    return null;
+                }
+                partInputs.add(IngredientSpec.consumed(handleKey, 1));
+            }
+
+            if (tool.accessoryItem != null && accMat >= 0) {
+                if (SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
+                        accMat, classifySpecialPartItem(tool.accessoryItem), stoneDisabled)) {
+                    return null;
+                }
+                ItemKey accKey = ItemKeyAdapter.fromStack(new ItemStack(tool.accessoryItem, 1, accMat));
+                if (accKey == null || SlotMaterialPolicy.isUnregisteredPlaceholderRegistryId(accKey.registryId)) {
+                    return null;
+                }
+                partInputs.add(IngredientSpec.consumed(accKey, 1));
+            }
+            if (tool.extraItem != null && extraMat >= 0) {
+                if (SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
+                        extraMat, classifySpecialPartItem(tool.extraItem), stoneDisabled)) {
+                    return null;
+                }
+                ItemKey extraKey = ItemKeyAdapter.fromStack(new ItemStack(tool.extraItem, 1, extraMat));
+                if (extraKey == null || SlotMaterialPolicy.isUnregisteredPlaceholderRegistryId(extraKey.registryId)) {
+                    return null;
+                }
+                partInputs.add(IngredientSpec.consumed(extraKey, 1));
+            }
         }
 
         String machineId = tool.requiresToolForge() ? "tconstruct:tool_forge" : "tconstruct:tool_station";
@@ -1915,6 +2477,89 @@ public final class TinkersRecipeBridge {
                 target, 1,
                 Collections.emptyList()
         );
+    }
+
+    private static volatile Boolean cachedStoneToolsDisabled;
+
+    /** 软反射读取 {@code IguanaTweaksTConstruct} 的 {@code Config.disableStoneTools}（GTNH 2.9.0 默认为 {@code true}）。 */
+    public static boolean isStoneToolsDisabled() {
+        Boolean cached = cachedStoneToolsDisabled;
+        if (cached != null) return cached.booleanValue();
+        boolean disabled = false;
+        try {
+            Class<?> cfgCls = Class.forName("iguanaman.iguanatweakstconstruct.reference.Config");
+            Field f = cfgCls.getField("disableStoneTools");
+            disabled = f.getBoolean(null);
+        } catch (Throwable ignored) {
+            try {
+                disabled = cpw.mods.fml.common.Loader.isModLoaded("IguanaTweaksTConstruct");
+            } catch (Throwable ignored2) {}
+        }
+        cachedStoneToolsDisabled = Boolean.valueOf(disabled);
+        return disabled;
+    }
+
+    private static IngredientSpec buildBareToolPartSpec(TinkersIndexSnapshot snap,
+                                                        Item partItem,
+                                                        boolean isHandleOrAccessory,
+                                                        boolean stoneToolsDisabled) {
+        if (snap == null || partItem == null) return null;
+        SpecialPartKind specialKind = classifySpecialPartItem(partItem);
+        String partReg = cpw.mods.fml.common.registry.GameData.getItemRegistry().getNameForObject(partItem);
+        if (specialKind != SpecialPartKind.NONE && specialKind != SpecialPartKind.ARROW_SHAFT) {
+            if (SlotMaterialPolicy.isUnregisteredPlaceholderRegistryId(partReg)) return null;
+            List<MaterialSpec> specials = loadSpecialPartMaterials(partItem, specialKind);
+            List<ItemKey> alts = new ArrayList<>();
+            String label = null;
+            for (MaterialSpec ms : specials) {
+                if (ms == null || ms.id < 0 || alts.size() >= 8) continue;
+                ItemKey k = ItemKeyAdapter.fromStack(new ItemStack(partItem, 1, ms.id));
+                if (k != null && !SlotMaterialPolicy.isUnregisteredPlaceholderRegistryId(k.registryId)) {
+                    alts.add(k);
+                    if (label == null) label = k.displayName;
+                }
+            }
+            return alts.isEmpty() ? null : IngredientSpec.consumedAny(alts, 1, label != null ? label : partReg);
+        }
+        if (SlotMaterialPolicy.isUnregisteredPlaceholderRegistryId(partReg)) return null;
+        java.util.Set<Integer> pbMetas = new java.util.HashSet<>();
+        List<RecipeStep> pbSteps = snap.partBuilderByItem.get(partReg);
+        if (pbSteps != null) {
+            for (RecipeStep s : pbSteps) {
+                if (s != null && s.primaryOutput != null && s.primaryOutput.meta >= 0
+                        && s.primaryOutput.meta != ItemKey.WILDCARD_META) {
+                    pbMetas.add(s.primaryOutput.meta);
+                }
+            }
+        }
+        java.util.Set<Integer> ctMetas = new java.util.HashSet<>();
+        List<RecipeStep> ctSteps = snap.castingTableByItem.get(partReg);
+        if (ctSteps != null) {
+            for (RecipeStep s : ctSteps) {
+                if (s != null && s.primaryOutput != null && s.primaryOutput.meta >= 0
+                        && s.primaryOutput.meta != ItemKey.WILDCARD_META) {
+                    ctMetas.add(s.primaryOutput.meta);
+                }
+            }
+        }
+        // 木质工具杆 TConstruct:toolRod@0 也可由原版木棍/合成台直接制得，始终允许作为手柄候选
+        if (isHandleOrAccessory && "TConstruct:toolRod".equals(partReg)) {
+            pbMetas.add(0);
+        }
+        List<Integer> orderedMatIds = SlotMaterialPolicy.orderBareToolPartMaterialIds(
+                pbMetas, ctMetas, isHandleOrAccessory, stoneToolsDisabled);
+        List<ItemKey> alts = new ArrayList<>();
+        String label = null;
+        for (int matId : orderedMatIds) {
+            if (alts.size() >= 12) break;
+            ItemKey k = ItemKeyAdapter.fromStack(new ItemStack(partItem, 1, matId));
+            if (k != null && !SlotMaterialPolicy.isUnregisteredPlaceholderRegistryId(k.registryId)) {
+                alts.add(k);
+                if (label == null) label = k.displayName;
+            }
+        }
+        if (alts.isEmpty()) return null;
+        return IngredientSpec.consumedAny(alts, 1, label != null ? label : partReg);
     }
 
     /** 发送匠魂原生 {@code PatternTablePacket} 数据包，在已打开的模具加工台 GUI 中选中指定木制模具样式。 */
@@ -1966,6 +2611,71 @@ public final class TinkersRecipeBridge {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    public static boolean isSmelteryDrain(TileEntity te) {
+        if (te == null) return false;
+        if (clsSmelteryDrainLogic != null) {
+            return clsSmelteryDrainLogic.isInstance(te);
+        }
+        return te.getClass().getName().endsWith("SmelteryDrainLogic");
+    }
+
+    /**
+     * [FIX-032]：查找归属于指定 {@code smelteryPos} 冶炼炉控制器的排液口（{@code Seared Drain} / {@code SmelteryDrainLogic}），
+     * 供手持空通用流体单元（{@code IC2:itemFluidCell}）右键抽空炉内不兼容残留流体（如 {@code 48 mB molten.zinc}）。
+     */
+    public static BlockPos3 findLinkedSmelteryDrainPos(net.minecraft.world.World world,
+                                                       BlockPos3 smelteryPos,
+                                                       Collection<com.gtnhrts.world.WorldStation> knownStations) {
+        if (world == null || smelteryPos == null) return null;
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        if (knownStations != null) {
+            for (com.gtnhrts.world.WorldStation st : knownStations) {
+                if (st == null || !smelteryPos.equals(st.getLinkedSmelteryPos())) continue;
+                BlockPos3 faucetPos = st.getLinkedFaucetPos();
+                if (faucetPos == null) continue;
+                for (int[] d : dirs) {
+                    int dx = faucetPos.x + d[0];
+                    int dz = faucetPos.z + d[1];
+                    TileEntity dte = world.getTileEntity(dx, faucetPos.y, dz);
+                    if (isSmelteryDrain(dte)) {
+                        BlockPos3 master = getDrainMasterPos(dte);
+                        if (master == null || smelteryPos.equals(master)) {
+                            return new BlockPos3(dx, faucetPos.y, dz);
+                        }
+                    }
+                }
+            }
+        }
+        BlockPos3 bestExact = null;
+        int bestExactDistSq = Integer.MAX_VALUE;
+        BlockPos3 bestUnbound = null;
+        int bestUnboundDistSq = Integer.MAX_VALUE;
+        for (int ox = -9; ox <= 9; ox++) {
+            for (int oy = -4; oy <= 6; oy++) {
+                for (int oz = -9; oz <= 9; oz++) {
+                    int tx = smelteryPos.x + ox;
+                    int ty = smelteryPos.y + oy;
+                    int tz = smelteryPos.z + oz;
+                    if (!world.blockExists(tx, ty, tz)) continue;
+                    TileEntity cand = world.getTileEntity(tx, ty, tz);
+                    if (!isSmelteryDrain(cand)) continue;
+                    int dSq = ox * ox + oy * oy + oz * oz;
+                    BlockPos3 master = getDrainMasterPos(cand);
+                    if (smelteryPos.equals(master)) {
+                        if (dSq < bestExactDistSq) {
+                            bestExactDistSq = dSq;
+                            bestExact = new BlockPos3(tx, ty, tz);
+                        }
+                    } else if (master == null && dSq < bestUnboundDistSq) {
+                        bestUnboundDistSq = dSq;
+                        bestUnbound = new BlockPos3(tx, ty, tz);
+                    }
+                }
+            }
+        }
+        return bestExact != null ? bestExact : bestUnbound;
     }
 
     @SuppressWarnings("unchecked")
@@ -2023,12 +2733,32 @@ public final class TinkersRecipeBridge {
                 ? bottom.getFluid().getName() : null;
     }
 
+    public static int getSmelteryBottomFluidAmount(TileEntity smelteryTe) {
+        List<FluidStack> list = getSmelteryFluids(smelteryTe);
+        if (list.isEmpty()) return 0;
+        FluidStack bottom = list.get(0);
+        return (bottom != null && bottom.getFluid() != null && bottom.amount > 0)
+                ? bottom.amount : 0;
+    }
+
     public static int getSmelteryBlockCapacity(TileEntity smelteryTe) {
         if (smelteryTe == null || !isSmelteryAvailable() || !clsSmelteryLogic.isInstance(smelteryTe)) return 9;
         try {
             return Math.max(1, (Integer) mGetBlockCapacity.invoke(smelteryTe));
         } catch (Throwable ignored) {
             return 9;
+        }
+    }
+
+    public static int getSmelteryMaxLiquid(TileEntity smelteryTe) {
+        if (smelteryTe == null || !isSmelteryAvailable() || !clsSmelteryLogic.isInstance(smelteryTe)) {
+            return 9 * 1440;
+        }
+        try {
+            int max = fMaxLiquid.getInt(smelteryTe);
+            return max > 0 ? max : Math.max(1, getSmelteryBlockCapacity(smelteryTe)) * 1440;
+        } catch (Throwable ignored) {
+            return Math.max(1, getSmelteryBlockCapacity(smelteryTe)) * 1440;
         }
     }
 
@@ -2068,6 +2798,31 @@ public final class TinkersRecipeBridge {
             return (FluidStack) fCastingLiquid.get(castingTe);
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    public static int getCastingDelay(TileEntity castingTe) {
+        if (castingTe == null || !isSmelteryAvailable() || fCastingDelay == null
+                || !clsCastingBlockLogic.isInstance(castingTe)) {
+            return 0;
+        }
+        try {
+            return fCastingDelay.getInt(castingTe);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    public static int getCastingCapacity(TileEntity castingTe) {
+        if (castingTe == null || !isSmelteryAvailable() || mCastingGetCapacity == null
+                || !clsCastingBlockLogic.isInstance(castingTe)) {
+            return 0;
+        }
+        try {
+            Object cap = mCastingGetCapacity.invoke(castingTe);
+            return cap instanceof Number ? ((Number) cap).intValue() : 0;
+        } catch (Throwable ignored) {
+            return 0;
         }
     }
 

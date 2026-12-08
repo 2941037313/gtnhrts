@@ -111,6 +111,44 @@ public final class MultiblockProcessAction implements IExecutionStep {
         }
     }
 
+    /**
+     * [FIX-038 / BUG-038]：多方块输出仓（Output Hatch）异种流体占仓与副产物背压排堵策略（零 Minecraft 类依赖）：
+     * <ul>
+     *   <li>GT5u 单流体输出仓（如 LV 8,000L 输出仓 {@code metaID=61}）只要残留 {@code >= 1L} 的异种流体（如 {@code 5000L carbondioxide}），
+     *       便无法接收新配方的目标流体（如 {@code sulfurdioxide}），导致 EBF / LCR / DT 控制器直接停机死锁！</li>
+     *   <li>首轮目标流体扫描阶段记录所有含有非零异种流体（{@code curOutAmountMb > 0}，不再硬卡 {@code >= 8000L} 阈值）的输出仓；</li>
+     *   <li>一旦扫完所有输出仓确认 {@code visitCollected == 0 && !stageComplete && !controllerActive}，立即启动 {@code byproductUnblockPass}
+     *       将该异种阻挡流体彻底排空至 {@code 0L}（{@code remNeedMb = curOutAmountMb}，绝不截断在 {@code 4000L} 留下残液继续锁仓！）。</li>
+     * </ul>
+     */
+    public static final class OutputHatchUnblockPolicy {
+        private OutputHatchUnblockPolicy() {}
+
+        public static boolean shouldRecordCandidateBlockingHatch(boolean isTargetFluid,
+                                                                 int curOutAmountMb,
+                                                                 int bestRecordedAmountMb) {
+            return !isTargetFluid && curOutAmountMb > 0 && curOutAmountMb > bestRecordedAmountMb;
+        }
+
+        public static boolean shouldStartByproductUnblockPass(int outputHatchIdx,
+                                                              int totalOutputHatches,
+                                                              int visitCollected,
+                                                              boolean stageComplete,
+                                                              int candidateHatchIdx,
+                                                              boolean controllerActive) {
+            return outputHatchIdx >= totalOutputHatches
+                    && totalOutputHatches > 0
+                    && visitCollected == 0
+                    && !stageComplete
+                    && candidateHatchIdx >= 0
+                    && !controllerActive;
+        }
+
+        public static int computeUnblockDrainTargetMb(int curOutAmountMb) {
+            return Math.max(0, curOutAmountMb);
+        }
+    }
+
     private enum Phase {
         INIT,
         REPAIR_MAINTENANCE_WALK,
@@ -164,6 +202,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private int busSyncWait;
     private int collectSettleTicks;
     private int initialTargetCount = -1;
+    private int targetUnitsLoadedAsInputThisVisit;
     private int visitCollected;
     private boolean loadedAnythingThisVisit;
     private int totalWaitTicks;
@@ -183,6 +222,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private int pendingDrainBeforeMb;
     private int drainZeroAttempts;
     private boolean sawOutputFluidWaitingForCells;
+    private boolean drainedAnyFluidThisVisit;
     private int outputShiftAttempts;
     private boolean loggedOutputBus;
     private boolean byproductUnblockPass;
@@ -193,6 +233,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private int maintAttempts;
     private int maintWaitTicks;
     private boolean maintPathStarted;
+    private final java.util.Set<ItemKey> exhaustedSolidInputsThisVisit = new java.util.HashSet<>();
     private String failureReason = "";
 
     public MultiblockProcessAction(ProductionPlan.PlannedStage stage) {
@@ -241,6 +282,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
         switch (phase) {
             case INIT: {
                 initialTargetCount = countTargetInPlayerInv(mc);
+                targetUnitsLoadedAsInputThisVisit = 0;
                 visitCollected = 0;
                 GtnhRtsMod.LOG.info("[Multiblock] {} {} for {} (remItems={}, remFluids={})",
                         mode, station.displayName, stage, countPositive(run.remainingItemsToLoad), fluidLoadQueue.size());
@@ -586,6 +628,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     int need = entry.getValue();
                     if (need <= 0) continue;
                     ItemKey key = entry.getKey();
+                    if (exhaustedSolidInputsThisVisit.contains(key)) continue;
                     Slot src = findMatchingPlayerSlot(slots, key);
                     if (src == null || src.getStack() == null) {
                         int mainInvCount = countInPlayerMainInv(mc, key);
@@ -593,8 +636,14 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             busSyncWait++;
                             return Status.RUNNING;
                         }
-                        if (mode == Mode.COLLECT_OR_TOPUP) {
-                            break;
+                        int initialSolidNeed = stage.consumedInputs.getOrDefault(key, need);
+                        int singleBatchSolid = Math.max(1, initialSolidNeed / Math.max(1, stage.batches));
+                        boolean loadedAtLeastOneBatch = (initialSolidNeed - need) >= singleBatchSolid;
+                        if (mode == Mode.COLLECT_OR_TOPUP
+                                || (mode == Mode.LOAD_ONLY && (loadedAnythingThisVisit || loadedAtLeastOneBatch))) {
+                            busSyncWait = 0;
+                            exhaustedSolidInputsThisVisit.add(key);
+                            continue;
                         }
                         failureReason = "Missing input in inventory for multiblock: " + need + "x " + key.displayName
                                 + " (mainInv=" + mainInvCount + ", playerSlots=" + slots.playerSlots.size() + ")";
@@ -611,6 +660,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     int move = Math.min(need, Math.min(src.getStack().stackSize, Math.max(1, space)));
                     GtnhRtsMod.LOG.info("[Multiblock] Loading {}x {} into Input Bus@{} (slot {} -> {})",
                             move, key.displayName, activeHatchPos, src.slotNumber, dst.slotNumber);
+                    targetUnitsLoadedAsInputThisVisit += MachineProcessAction.computeTargetUnitsContainedInInputStack(
+                            src.getStack(), stage.recipe.primaryOutput, move);
                     clicker.enqueueMoveExact(open, src, dst, move);
                     entry.setValue(need - move);
                     loadedAnythingThisVisit = true;
@@ -729,7 +780,15 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, fluidKey.getFluidName());
                     Slot cellSlot = FluidGuiHelper.findPlayerSlotWithFluid(slots, fluidKey.getFluidName(), needMb);
                     if (cellSlot == null || cellSlot.getStack() == null) {
-                        if (mode != Mode.COLLECT_OR_TOPUP) {
+                        int initialFluidNeed = stage.consumedInputs.getOrDefault(fluidKey, needMb);
+                        int singleBatchFluid = Math.max(1, initialFluidNeed / Math.max(1, stage.batches));
+                        boolean pouredAtLeastOneBatch = (initialFluidNeed - needMb) >= singleBatchFluid;
+                        if (mode == Mode.COLLECT_OR_TOPUP
+                                || (mode == Mode.LOAD_ONLY && (loadedAnythingThisVisit || pouredAtLeastOneBatch))) {
+                            if (mode == Mode.COLLECT_OR_TOPUP && !loadedAnythingThisVisit) {
+                                run.lastFluidLoadStoppedByTankFull = true;
+                            }
+                        } else {
                             failureReason = "Missing fluid for multiblock: " + needMb + "L " + fluidKey.displayName;
                             closeAndThen(Phase.DONE_OR_FAIL);
                             return Status.RUNNING;
@@ -819,7 +878,26 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
                 // 在 COLLECT_OR_TOPUP 模式下，刚扫完输出（或补完输入）-> 立即返回，让玩家继续并行跑其他机器！
                 if (mode == Mode.COLLECT_OR_TOPUP) {
-                    if (visitCollected > 0 || loadedAnythingThisVisit || active || sawOutputFluidWaitingForCells) {
+                    if (sawOutputFluidWaitingForCells && !active && visitCollected == 0
+                            && !loadedAnythingThisVisit && !drainedAnyFluidThisVisit) {
+                        run.waitingForCellsVisits++;
+                        if (MachineProcessAction.OutputFluidWaitPolicy.shouldFailWaitingForEmptyCells(
+                                true, false, 0, false, false, run.waitingForCellsVisits)) {
+                            failureReason = station.displayName + " Output Hatch blocked/full ("
+                                    + (run.waitingOutputFluidName != null && !run.waitingOutputFluidName.isEmpty()
+                                            ? run.waitingOutputFluidName : "fluid")
+                                    + ") and no empty Fluid Cells available";
+                            return Status.FAILED;
+                        }
+                    }
+                    if (visitCollected > 0 || loadedAnythingThisVisit || drainedAnyFluidThisVisit) {
+                        if (!run.isComplete()) {
+                            run.sawActive = false;
+                        }
+                        run.emptyCollectVisits = 0;
+                        return Status.DONE;
+                    }
+                    if (active || sawOutputFluidWaitingForCells) {
                         run.emptyCollectVisits = 0;
                         return Status.DONE;
                     }
@@ -978,8 +1056,9 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             || (curOut.getFluid() != null && curOut.getFluid().getName().equalsIgnoreCase(targetFluidName));
                     if (!isTargetFluid && !byproductUnblockPass) {
                         // 在尚未检查完所有输出仓是否存有 targetFluid 之前，绝不浪费空流体单元去抽非目标副产物流体！
-                        // 同时记录装得最满的副产物输出仓，以便蒸馏塔因副产物满仓背压停机时精准排堵。
-                        if (curOut.amount >= 8000 && curOut.amount > fullByproductHatchMb) {
+                        // [FIX-038 / BUG-038]：记录任何含有 >0L 异种流体的输出仓（包括 <8000L 的残余 CO2/副产物），以便控制器因异种流体占仓停机时彻底排空解锁！
+                        if (OutputHatchUnblockPolicy.shouldRecordCandidateBlockingHatch(
+                                isTargetFluid, curOut.amount, fullByproductHatchMb)) {
                             fullByproductHatchIdx = outputHatchIdx;
                             fullByproductHatchMb = curOut.amount;
                         }
@@ -992,8 +1071,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             int cellCap = Math.max(1, ItemKeyAdapter.getContainerCapacity(emptyCell.getStack()));
                             int remNeedMb;
                             if (byproductUnblockPass) {
-                                // 最多抽出 4 桶满仓副产物流体，解除蒸馏塔（Distillation Tower）的输出背压死锁
-                                remNeedMb = Math.min(curOut.amount, Math.max(cellCap, 4000));
+                                // [FIX-038 / BUG-038]：将占仓异种流体/满仓副产物完整排空至 0L，彻底解除单流体输出仓的异种流体死锁！
+                                remNeedMb = OutputHatchUnblockPolicy.computeUnblockDrainTargetMb(curOut.amount);
                                 loadedAnythingThisVisit = true;
                             } else {
                                 remNeedMb = stage.recipe.primaryOutput.isFluid()
@@ -1001,7 +1080,6 @@ public final class MultiblockProcessAction implements IExecutionStep {
                                         : curOut.amount;
                             }
                             boolean batchAll = (drainZeroAttempts == 0)
-                                    && !byproductUnblockPass
                                     && emptyStackSize > 1
                                     && Math.min(curOut.amount, (long) emptyStackSize * cellCap) <= (long) remNeedMb + cellCap;
                             int burstClicks = batchAll ? 1
@@ -1013,10 +1091,12 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             collectSettleTicks = 2;
                             ticksSinceProgress = 0;
                             return Status.RUNNING;
-                        } else if (isTargetFluid) {
+                        } else if (isTargetFluid || byproductUnblockPass) {
                             sawOutputFluidWaitingForCells = true;
+                            run.waitingOutputFluidName = (curOut.getFluid() != null && curOut.getFluid().getName() != null)
+                                    ? curOut.getFluid().getName() : "fluid";
                             GtnhRtsMod.LOG.info("[Multiblock] Output Hatch@{} holds {}L {} (waiting for empty Universal Fluid Cells)",
-                                    activeHatchPos, curOut.amount, curOut.getFluid().getName());
+                                    activeHatchPos, curOut.amount, run.waitingOutputFluidName);
                         }
                     }
                 }
@@ -1026,22 +1106,23 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 }
                 updateCollectedDelta(mc);
                 if (byproductUnblockPass) {
-                    // 排堵流程仅访问那一个背压满溢的输出仓一次，随后立即返回 WAIT_PROCESSING 继续监控
+                    // 排堵流程将该背压/异种流体输出仓彻底排空（或手头空单元用尽）后返回 WAIT_PROCESSING 继续监控
                     pollCooldown = 50;
                     closeAndThen(Phase.WAIT_PROCESSING);
                     return Status.RUNNING;
                 }
                 outputHatchIdx++;
-                if (outputHatchIdx >= activeOutputHatches.size()
-                        && visitCollected == 0
-                        && !run.isComplete()
-                        && fullByproductHatchIdx >= 0) {
+                if (outputHatchIdx >= activeOutputHatches.size()) {
                     TileEntity ctrlTe = mc.theWorld.getTileEntity(station.pos.x, station.pos.y, station.pos.z);
-                    if (!GtMachineInspector.isMachineActive(ctrlTe)) {
-                        GtnhRtsMod.LOG.info("[Multiblock] {} idle with full byproduct Output Hatch #{} ({}L) -> unblocking!",
+                    boolean ctrlActive = GtMachineInspector.isMachineActive(ctrlTe);
+                    if (OutputHatchUnblockPolicy.shouldStartByproductUnblockPass(
+                            outputHatchIdx, activeOutputHatches.size(), visitCollected,
+                            run.isComplete(), fullByproductHatchIdx, ctrlActive)) {
+                        GtnhRtsMod.LOG.info("[Multiblock] {} idle with blocking non-target Output Hatch #{} ({}L) -> unblocking to 0L!",
                                 station.displayName, fullByproductHatchIdx + 1, fullByproductHatchMb);
                         byproductUnblockPass = true;
                         outputHatchIdx = fullByproductHatchIdx;
+                        drainZeroAttempts = 0;
                         closeAndThen(Phase.IN_OUTPUT_HATCH);
                         return Status.RUNNING;
                     }
@@ -1199,11 +1280,13 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private void updateCollectedDelta(Minecraft mc) {
         if (initialTargetCount < 0) return;
         int cur = countTargetInPlayerInv(mc);
-        int delta = Math.max(0, cur - initialTargetCount);
+        int delta = MachineProcessAction.TargetDeltaPolicy.computeVisitCollectedDelta(
+                cur, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
         if (delta > visitCollected) {
             run.collectedOutput += (delta - visitCollected);
             visitCollected = delta;
             run.emptyCollectVisits = 0;
+            run.waitingForCellsVisits = 0;
             ticksSinceProgress = 0;
         }
     }
@@ -1408,10 +1491,18 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     if (actualPoured > 0) {
                         int rem = Math.max(0, pendingFluidInputEntry.getValue() - actualPoured);
                         pendingFluidInputEntry.setValue(rem);
+                        run.lastFluidLoadStoppedByTankFull = false;
+                        if (stage.recipe.primaryOutput != null && stage.recipe.primaryOutput.isFluid()
+                                && stage.recipe.primaryOutput.getFluidName().equalsIgnoreCase(pendingFluidInputName)) {
+                            targetUnitsLoadedAsInputThisVisit += actualPoured;
+                        }
                         GtnhRtsMod.LOG.info("[Multiblock] Verified {}L {} poured (remaining {}L)",
                                 actualPoured, pendingFluidInputName, rem);
                     } else {
                         hatchFullThisPass = true;
+                        if (fluidHatchOverflowOffset + 1 >= activeInputHatches.size()) {
+                            run.lastFluidLoadStoppedByTankFull = true;
+                        }
                         GtnhRtsMod.LOG.info("[Multiblock] Input Hatch@{} full for {} (0L poured)",
                                 activeHatchPos, pendingFluidInputName);
                     }
@@ -1423,6 +1514,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     int actualDrained = Math.max(0, pendingDrainBeforeMb - afterMb);
                     if (actualDrained > 0) {
                         drainZeroAttempts = 0;
+                        drainedAnyFluidThisVisit = true;
+                        run.waitingForCellsVisits = 0;
                         GtnhRtsMod.LOG.info("[Multiblock] Verified drained {}L {} from Hatch@{} ({} -> {})",
                                 actualDrained, pendingDrainFluidName, activeHatchPos, pendingDrainBeforeMb, afterMb);
                     } else {

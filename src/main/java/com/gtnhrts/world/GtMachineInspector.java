@@ -449,7 +449,71 @@ public final class GtMachineInspector {
     }
 
     /**
-     * 使用纯客户端工作状态与三维砖壳结构校验，检查原始直开 GUI 的 GT5U 多方块（砖高炉或焦炉）是否确实成型（#81）。
+     * 零 Minecraft 依赖的 GT5u 原始直开 GUI 多方块（焦炉 {@code MTECokeOven} 与砖高炉 {@code MTEBrickedBlastFurnace}）
+     * 三维砖壳与空心腔体校验策略（[FIX-007]）。
+     *
+     * <ul>
+     *   <li><b>砖高炉（{@code isBbf == true}）</b>：{@code 3x4x3} 结构（{@code yOffset in [-1..+2]}），中心竖井
+     *       {@code (dx == 0, dz == 0, yOffset >= 0)} 共 3 格必须为空气或炉内装饰岩浆，其余 32 格非控制器位置为耐火砖外壳
+     *       （{@code gregtech:gt.blockcasings4@15}）。</li>
+     *   <li><b>焦炉（{@code isBbf == false}）</b>：{@code 3x3x3} 结构（{@code yOffset in [-1..+1]}），<b>仅正中心 1 格</b>
+     *       {@code (dx == 0, dz == 0, yOffset == 0)} 为空气，顶盖中心 {@code (0, +1, 0)} 必须为实心外壳/仓室；
+     *       其余 25 格非控制器外壳位置同时兼容焦炉砖块（{@code gregtech:gt.blockcasings12@0}）与焦炉砖仓
+     *       （{@code gregtech:gt.blockmachines@237} / {@code MTEHatchCokeOven}）。</li>
+     * </ul>
+     */
+    public static final class PrimitiveMultiblockPolicy {
+        public static final int COKE_OVEN_META_ID = 236;
+        public static final int COKE_OVEN_BRICK_HATCH_META_ID = 237;
+
+        private PrimitiveMultiblockPolicy() {}
+
+        public static int expectedShellBlockCount(boolean isBbf) {
+            return isBbf ? 32 : 25;
+        }
+
+        public static boolean isInteriorHollowCell(boolean isBbf, int dx, int yOffsetFromController, int dz) {
+            if (dx != 0 || dz != 0) {
+                return false;
+            }
+            return isBbf ? (yOffsetFromController >= 0) : (yOffsetFromController == 0);
+        }
+
+        public static boolean isValidInteriorOccupant(boolean isBbf, boolean isAir, String blockRegistryName) {
+            if (isAir) {
+                return true;
+            }
+            if (!isBbf || blockRegistryName == null) {
+                return false;
+            }
+            return "minecraft:lava".equals(blockRegistryName)
+                    || "minecraft:flowing_lava".equals(blockRegistryName);
+        }
+
+        public static boolean isValidShellBlock(boolean isBbf,
+                                                String blockRegistryName,
+                                                int blockMeta,
+                                                int gtMetaTileId,
+                                                String mteClassName) {
+            if (blockRegistryName == null || blockRegistryName.isEmpty()) {
+                return false;
+            }
+            if (isBbf) {
+                return "gregtech:gt.blockcasings4".equals(blockRegistryName) && blockMeta == 15;
+            }
+            if ("gregtech:gt.blockcasings12".equals(blockRegistryName) && blockMeta == 0) {
+                return true;
+            }
+            if ("gregtech:gt.blockmachines".equals(blockRegistryName)) {
+                return gtMetaTileId == COKE_OVEN_BRICK_HATCH_META_ID
+                        || (mteClassName != null && mteClassName.endsWith(".MTEHatchCokeOven"));
+            }
+            return false;
+        }
+    }
+
+    /**
+     * 使用纯客户端工作状态与三维砖壳结构校验，检查原始直开 GUI 的 GT5U 多方块（砖高炉或焦炉）是否确实成型（#81 + [FIX-007]）。
      */
     private static boolean isPrimitiveMultiblockFormed(World world, IGregTechTileEntity gte,
                                                        IMetaTileEntity mte, BlockPos3 pos, String mteCls) {
@@ -465,23 +529,38 @@ public final class GtMachineInspector {
             boolean isBbf = mteCls.endsWith(".MTEBrickedBlastFurnace");
             int yMin = pos.y - 1;
             int yMax = isBbf ? (pos.y + 2) : (pos.y + 1);
-            int expectedBricks = isBbf ? 32 : 25;
+            int expectedBricks = PrimitiveMultiblockPolicy.expectedShellBlockCount(isBbf);
             int foundBricks = 0;
             for (int y = yMin; y <= yMax; y++) {
+                int yOffset = y - pos.y;
                 for (int dx = -1; dx <= 1; dx++) {
                     for (int dz = -1; dz <= 1; dz++) {
                         int bx = cx + dx, bz = cz + dz;
                         if (bx == pos.x && y == pos.y && bz == pos.z) continue;
-                        if (dx == 0 && dz == 0 && y >= pos.y) {
-                            if (!world.isAirBlock(bx, y, bz)) return false;
-                            continue;
-                        }
                         net.minecraft.block.Block b = world.getBlock(bx, y, bz);
                         String rn = b != null ? cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(b) : "";
+                        if (PrimitiveMultiblockPolicy.isInteriorHollowCell(isBbf, dx, yOffset, dz)) {
+                            boolean isAir = world.isAirBlock(bx, y, bz);
+                            if (!PrimitiveMultiblockPolicy.isValidInteriorOccupant(isBbf, isAir, rn)) {
+                                return false;
+                            }
+                            continue;
+                        }
                         int meta = world.getBlockMetadata(bx, y, bz);
-                        if (isBbf && "gregtech:gt.blockcasings4".equals(rn) && meta == 15) {
-                            foundBricks++;
-                        } else if (!isBbf && "gregtech:gt.blockcasings12".equals(rn) && meta == 0) {
+                        int hatchMetaId = -1;
+                        String hatchCls = null;
+                        if (!isBbf && "gregtech:gt.blockmachines".equals(rn)) {
+                            TileEntity cellTe = world.getTileEntity(bx, y, bz);
+                            if (cellTe instanceof IGregTechTileEntity) {
+                                IGregTechTileEntity cellGte = (IGregTechTileEntity) cellTe;
+                                hatchMetaId = cellGte.getMetaTileID();
+                                IMetaTileEntity cellMte = cellGte.getMetaTileEntity();
+                                if (cellMte != null) {
+                                    hatchCls = cellMte.getClass().getName();
+                                }
+                            }
+                        }
+                        if (PrimitiveMultiblockPolicy.isValidShellBlock(isBbf, rn, meta, hatchMetaId, hatchCls)) {
                             foundBricks++;
                         }
                     }
@@ -986,6 +1065,52 @@ public final class GtMachineInspector {
     }
 
     /**
+     * 纯 Java 无头可测的 GT5u 蒸汽单方块机器排气口与客户端水箱未同步防误报策略（零 Minecraft / GT 类依赖，FIX-011）。
+     */
+    public static final class SteamMachinePolicy {
+        private SteamMachinePolicy() {}
+
+        /**
+         * GT5U {@code MTEBasicMachineBronze.allowToCheckRecipe()} 中真实的蒸汽排气管口是 {@code gte.getFrontFacing()}
+         * （即 WAILA 中的 {@code outputFacingSingleBlock} / {@code OVERLAY_PIPE_OUT}，普通扳手右键旋转），
+         * 而 {@code mMainFacing} 是装饰性正面面板（{@code mainFacingSingleBlock}，{@code isLiquidInput(side) => side != mMainFacing}，潜行扳手旋转）！
+         */
+        public static int resolveExhaustVentOrdinal(int mainFacingOrdinal, int frontFacingOrdinal) {
+            if (frontFacingOrdinal >= 0 && frontFacingOrdinal < 6) {
+                return frontFacingOrdinal;
+            }
+            return -1;
+        }
+
+        /**
+         * 精确对齐 {@code MTEBasicMachineBronze.allowToCheckRecipe()} 与 {@code MTEBasicMachine.cannotVentSteam()}：
+         * 当排气面贴有覆盖板（{@code hasCoverAtSide}）、相邻格存在碰撞箱（{@code GTUtility.hasBlockHitBox}，含蒸汽管道/机器/实心块）
+         * 或服务端已同步 {@code errorDisplayID & 64}（{@code mNeedsSteamVenting}）时判定排气口堵塞。
+         */
+        public static boolean isExhaustVentBlocked(boolean hasCoverOnVentSide,
+                                                   boolean neighborHasCollisionHitBox,
+                                                   int errorDisplayId) {
+            return hasCoverOnVentSide || neighborHasCollisionHitBox || ((errorDisplayId & 64) != 0);
+        }
+
+        /**
+         * 在 {@code WorldClient}（{@code isClientWorld == true}，含单人模式传入 {@code mc.theWorld}）下，
+         * GT5U 单方块蒸汽机的 {@code getTankInfo()} 内部蒸汽缓冲 {@code buf} 在空闲时恒为 {@code 0}（未向客户端同步），
+         * 严禁仅凭客户端 {@code buf <= 0 && !isActive} 将正常供气的蒸汽机误判为失压禁用！
+         */
+        public static boolean isSteamMachineUnpressurized(boolean isClientWorld,
+                                                          int tankBufferMb,
+                                                          boolean isActive,
+                                                          boolean isPaused,
+                                                          boolean isVentBlocked) {
+            if (isPaused || isVentBlocked) {
+                return true;
+            }
+            return !isClientWorld && tankBufferMb <= 0 && !isActive;
+        }
+    }
+
+    /**
      * 检查某台 GT 蒸汽单方块机器是否确定无法使用（例如已暂停、排气口被堵死，或在内置服务端确认内部储罐为空）。
      * <p>Bug #18 / #19：绝不可仅仅因为锅炉额定持续产气量低于 32/64 L/t 就禁用蒸汽合金炉或蒸汽锻造锤 ——
      * GT 蒸汽机自带 16,000 L 内部蒸汽储罐，且可能由铁路（Railcraft）锅炉、蒸汽储罐或远处管道供气；
@@ -1115,19 +1240,39 @@ public final class GtMachineInspector {
                             }
                             boolean ventBlocked = false;
                             try {
-                                net.minecraftforge.common.util.ForgeDirection vf = gte.getFrontFacing();
+                                net.minecraftforge.common.util.ForgeDirection mainF = ((MTEBasicMachine) mte).mMainFacing;
+                                net.minecraftforge.common.util.ForgeDirection frontF = gte.getFrontFacing();
+                                int ventOrd = SteamMachinePolicy.resolveExhaustVentOrdinal(
+                                        mainF != null ? mainF.ordinal() : -1,
+                                        frontF != null ? frontF.ordinal() : -1);
+                                net.minecraftforge.common.util.ForgeDirection vf = (ventOrd >= 0 && ventOrd < 6)
+                                        ? net.minecraftforge.common.util.ForgeDirection.getOrientation(ventOrd)
+                                        : net.minecraftforge.common.util.ForgeDirection.UNKNOWN;
+                                boolean hasCover = false;
+                                boolean hasHitBox = false;
                                 if (vf != null && vf != net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
+                                    try {
+                                        hasCover = gte.hasCoverAtSide(vf);
+                                    } catch (Throwable ignored) {}
                                     int vx = p.x + vf.offsetX, vy = p.y + vf.offsetY, vz = p.z + vf.offsetZ;
-                                    // GT5U 蒸汽排气口会被任何非空气的实体/机器方块堵死（注意 BlockMachines 的 isOpaqueCube 返回 false！）（#69b）
+                                    // 精确对齐 MTEBasicMachineBronze.allowToCheckRecipe()：使用 GTUtility.hasBlockHitBox 检测管道/机器/方块遮挡！
                                     if (!world.isAirBlock(vx, vy, vz)) {
-                                        net.minecraft.block.Block vb = world.getBlock(vx, vy, vz);
-                                        if (vb != null && vb.getMaterial().blocksMovement()) {
-                                            ventBlocked = true;
+                                        try {
+                                            hasHitBox = gregtech.api.util.GTUtility.hasBlockHitBox(world, vx, vy, vz);
+                                        } catch (Throwable t) {
+                                            net.minecraft.block.Block vb = world.getBlock(vx, vy, vz);
+                                            hasHitBox = vb != null && vb.getMaterial().blocksMovement();
                                         }
                                     }
                                 }
+                                int errId = 0;
+                                try {
+                                    errId = ((MTEBasicMachine) mte).getErrorDisplayID();
+                                } catch (Throwable ignored) {}
+                                ventBlocked = SteamMachinePolicy.isExhaustVentBlocked(hasCover, hasHitBox, errId);
                             } catch (Throwable ignored) {}
-                            if ((!pureClient && buf <= 0 && !gte.isActive()) || paused || ventBlocked) {
+                            if (SteamMachinePolicy.isSteamMachineUnpressurized(
+                                    pureClient || world.isRemote, buf, gte.isActive(), paused, ventBlocked)) {
                                 unpressurizedSteam.add(p);
                             }
                             if (details.size() < 40) {

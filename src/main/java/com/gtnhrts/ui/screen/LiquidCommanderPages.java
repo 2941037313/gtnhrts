@@ -127,7 +127,7 @@ final class LiquidCommanderPages {
     // 路由 8：OreSim 矿脉模拟 + SeedCracker 种子反推
     String oreTab = "veins"; // 勘探子页签：veins | oil | cracker | esp
     int oreRadiusChunks = 24;
-    SeedObservations.StructureType crackerStructType = SeedObservations.StructureType.DESERT_PYRAMID;
+    SeedObservations.StructureType crackerStructType = SeedObservations.StructureType.GTNH_VILLAGE;
     String crackerObsTab = "structures"; // 观测记录子页签：structures | veins | biomes
     private long lastOreStatusMs = 0L;
     private OreSimUiApi.OreSimStatusSnapshot cachedOreSimStatus;
@@ -1388,7 +1388,7 @@ final class LiquidCommanderPages {
         int statW = (leftW - 28 - statGap * 4) / 5;
         String[][] stats = {
                 { RtsI18n.zhEn("已扫区块", "Chunks"), String.valueOf(sc.scannedChunks) },
-                { RtsI18n.zhEn("1.7结构", "Structs"), sc.structures.size() + "/2+" },
+                { RtsI18n.zhEn("GTNH结构", "GTNH Structs"), sc.structures.size() + "/1+" },
                 { RtsI18n.zhEn("GTNH矿脉", "Veins"), String.valueOf(sc.gtnhVeins.size()) },
                 { RtsI18n.zhEn("刷怪地牢", "Dungeons"), String.valueOf(sc.dungeonCount) },
                 { RtsI18n.zhEn("生物群系", "Biomes"), sc.biomes.size() + "/32" }
@@ -1397,7 +1397,7 @@ final class LiquidCommanderPages {
             int sx = x + 14 + i * (statW + statGap);
             ui.drawRow(sx, statY, statW, 38, false, false);
             fSub.drawCentered(fSub.trim(stats[i][0], statW - 4), sx + statW * 0.5, statY + 4, pal.muted);
-            int valCol = (i == 1) ? (sc.structures.size() >= 2 ? pal.trmOk() : pal.trmWarn())
+            int valCol = (i == 1) ? (!sc.structures.isEmpty() ? pal.trmOk() : pal.trmWarn())
                     : (i == 2 ? pal.trmAccentText() : pal.ink);
             fMono.drawCentered(stats[i][1], sx + statW * 0.5, statY + 19, valCol);
         }
@@ -1407,8 +1407,8 @@ final class LiquidCommanderPages {
         ui.drawRow(x + 14, entY, leftW - 28, 42, false, false);
         String bitsTxt = String.format(Locale.ROOT, "%.1f / 48.0 bits", sc.entropyBits);
         int bitsW = (int) Math.ceil(fMono.width(bitsTxt));
-        int bitsCol = sc.entropyBits >= 32.0 ? pal.trmOk() : (sc.entropyBits >= 24.0 ? pal.trmAccentText() : pal.trmWarn());
-        fReg.draw(fReg.trim(RtsI18n.zhEn("约束信息熵 (≥2结构 · ≥24b)", "Constraint Entropy (≥2 structs · ≥24b)"), Math.max(72, leftW - 54 - bitsW)), x + 22, entY + 5, pal.ink);
+        int bitsCol = sc.canStartCrack ? pal.trmOk() : (sc.entropyBits >= 24.0 ? pal.trmAccentText() : pal.trmWarn());
+        fReg.draw(fReg.trim(RtsI18n.zhEn("约束信息熵 (GTNH结构 + 矿脉)", "Constraint Entropy (GTNH Structs + Veins)"), Math.max(72, leftW - 54 - bitsW)), x + 22, entY + 5, pal.ink);
         fMono.draw(bitsTxt, x + leftW - 22 - bitsW, entY + 5, bitsCol);
         ui.drawProgressBar(x + 22, entY + 26, leftW - 44, 7, sc.entropyBits / 48.0, bitsCol);
 
@@ -1456,9 +1456,9 @@ final class LiquidCommanderPages {
                     x + 22, progY + 50, pal.trmAccentText());
         }
 
-        // ---- 右侧卡片：1.7.10 结构区块手动录入 + 可滚动观测记录列表 ----
+        // ---- 右侧卡片：GTNH 结构区块手动录入 + 可滚动观测记录列表 ----
         ui.drawCard(rightX, bodyY, rightW, bodyH, false);
-        fBold.draw(fBold.trim(RtsI18n.zhEn("手动录入 1.7.10 结构区块 & 观测明细", "Manual 1.7.10 Structure Entry & Observations"), rightW - 28), rightX + 14, bodyY + 10, pal.ink);
+        fBold.draw(fBold.trim(RtsI18n.zhEn("GTNH 结构观测 & 手动录入 (村庄/地牢/陨石/雪屋)", "GTNH Structures & Manual Entry (Village/Dungeon/Meteorite)"), rightW - 28), rightX + 14, bodyY + 10, pal.ink);
 
         final SeedObservations.StructureType[] sTypes = SeedObservations.StructureType.values();
         String[] sLabels = new String[sTypes.length];
@@ -1494,20 +1494,24 @@ final class LiquidCommanderPages {
             }
         }, null);
 
-        // 1.7.10 32x32 区域网格偏移量实时校验提示
+        // GTNH 区域网格偏移量实时校验提示
         int valY = r1Y + 33;
         String valMsg;
         int valCol;
+        SeedObservations.StructureObs cfgSample = com.gtnhrts.oresim.seedcracker.WorldFeatureScanner.createConfiguredStructureObs(crackerStructType, 0, 0);
+        int maxOff = Math.max(0, cfgSample.offsetRange - 1);
         try {
             int cxVal = Integer.parseInt(inStructCx.value.trim());
             int czVal = Integer.parseInt(inStructCz.value.trim());
-            SeedObservations.StructureObs probe = new SeedObservations.StructureObs(crackerStructType, cxVal, czVal);
+            SeedObservations.StructureObs probe = com.gtnhrts.oresim.seedcracker.WorldFeatureScanner.createConfiguredStructureObs(crackerStructType, cxVal, czVal);
             boolean ok = probe.isValidRegionOffset();
             valMsg = "reg(" + probe.regionX + "," + probe.regionZ + ") off(" + probe.offsetX + "," + probe.offsetZ + ") · "
-                    + (ok ? RtsI18n.zhEn("✓ 有效 (0..23)", "✓ Valid (0..23)") : RtsI18n.zhEn("✕ 越界 (须 0..23)", "✕ Out of range (0..23)"));
+                    + (ok ? RtsI18n.zhEn("✓ 有效 (0.." + maxOff + ")", "✓ Valid (0.." + maxOff + ")")
+                          : RtsI18n.zhEn("✕ 越界 (须 0.." + maxOff + ")", "✕ Out of range (0.." + maxOff + ")"));
             valCol = ok ? pal.trmOk() : pal.trmDanger();
         } catch (Throwable ignored) {
-            valMsg = RtsI18n.zhEn("提示：输入区块坐标 cX/cZ，实时校验 1.7.10 偏移 0..23", "Tip: Enter chunk coords cX/cZ to validate 1.7.10 offset 0..23");
+            valMsg = RtsI18n.zhEn("提示：GTNH 村庄/LootGames 地牢/AE2 陨石自动识别，也可手动输入区块 cX/cZ (0.." + maxOff + ")",
+                    "Tip: GTNH Villages/LootGames/AE2 Meteorites auto-detect, or enter cX/cZ (0.." + maxOff + ")");
             valCol = pal.muted;
         }
         fSub.draw(fSub.trim(valMsg, rightW - 28), rightX + 14, valY, valCol);
@@ -1538,8 +1542,12 @@ final class LiquidCommanderPages {
             for (int i = oScroll; i < total && oy + rowStep - 3 <= listY + listH; i++) {
                 final SeedObservations.StructureObs s = sc.structures.get(i);
                 ui.drawRow(rightX + 14, oy, rowW, rowStep - 3, false, false);
-                fReg.draw(fReg.trim(s.type.displayLabel() + " @ Chunk(" + s.chunkX + "," + s.chunkZ + ")", Math.max(40, rowW - 44)), rightX + 22, oy + 3, pal.ink);
-                fSub.draw(fSub.trim("reg(" + s.regionX + "," + s.regionZ + ") off(" + s.offsetX + "," + s.offsetZ + ") · salt " + s.type.salt, Math.max(40, rowW - 44)), rightX + 22, oy + 17, pal.muted);
+                String posInfo = s.hasExactBlockPos
+                        ? ("Block(" + s.blockX + "," + s.blockZ + ") · Chunk(" + s.chunkX + "," + s.chunkZ + ")")
+                        : ("Chunk(" + s.chunkX + "," + s.chunkZ + ")");
+                fReg.draw(fReg.trim(s.type.displayLabel() + " @ " + posInfo, Math.max(40, rowW - 44)), rightX + 22, oy + 3, pal.ink);
+                fSub.draw(fSub.trim("reg(" + s.regionX + "," + s.regionZ + ") off(" + s.offsetX + "," + s.offsetZ + ") · "
+                        + String.format(Locale.ROOT, "%.1fb", s.entropyBits()), Math.max(40, rowW - 44)), rightX + 22, oy + 17, pal.muted);
                 ui.drawIconButton(rightX + 14 + rowW - 28, oy + 3, 24, 24, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
                     @Override public void run() { ore.removeStructureObservation(s); }
                 });
@@ -1547,7 +1555,8 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(rightX + rightW - 12, listY + 2, listH - 4, oScroll, vis, total);
             if (total == 0) {
-                fSub.draw(fSub.trim(RtsI18n.zhEn("暂无结构观测 · 探索或手动录入 ≥2 处 1.7.10 结构", "No structures yet · Explore or enter ≥2 1.7.10 structures"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
+                fSub.draw(fSub.trim(RtsI18n.zhEn("暂无结构 · 靠近任意 GTNH 村庄/雪屋/柳条人/LootGames/陨石自动采集",
+                        "No structures yet · Walk near any GTNH Village/Igloo/WickerMan/LootGames/Meteorite"), Math.max(80, rightW - 32)), rightX + 16, listY + 12, pal.muted);
             }
         } else if ("veins".equals(crackerObsTab)) {
             int total = sc.gtnhVeins.size();

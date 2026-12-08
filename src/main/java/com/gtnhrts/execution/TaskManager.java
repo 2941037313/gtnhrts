@@ -97,6 +97,16 @@ public final class TaskManager {
             return hasActiveWork ? EnqueueDecision.APPEND_TO_RUNNING_QUEUE : EnqueueDecision.START_IMMEDIATELY;
         }
 
+        public static boolean shouldUnpauseInPlaceOnResume(boolean hasActiveRunningJob, boolean isPausedOrSuspended) {
+            return hasActiveRunningJob && isPausedOrSuspended;
+        }
+
+        public static boolean shouldAutoWakeFurnaceSuspendedBeforeEnqueue(boolean hasActiveRunningJob,
+                                                                          boolean isFurnaceSuspended,
+                                                                          boolean isUserPaused) {
+            return hasActiveRunningJob && isFurnaceSuspended && !isUserPaused;
+        }
+
         public static boolean shouldAutoAdvanceAfterCompletion(boolean autoAdvanceEnabled, int remainingQueueSize) {
             return autoAdvanceEnabled && remainingQueueSize > 0;
         }
@@ -107,6 +117,27 @@ public final class TaskManager {
 
         public static boolean shouldRemoveUnplannableEntry(boolean planSuccess, boolean hasAutoIndexFallback) {
             return !planSuccess && !hasAutoIndexFallback;
+        }
+
+        /**
+         * [FIX-030 / BUG-030]：当投影建造（{@code PROJECT}）、精准拆除（{@code MINE}）或直接取存动作运行期间收到 {@code CRAFT} 请求时，
+         * {@code startQueueEntry} / {@code enqueueOrStart} 会置 {@code runningQueue = true} 排队等待；
+         * 一旦前置非生产自动化（如机器投影放置）执行完毕归于空闲，下一客户端 tick 必须自动唤醒启动队列首项生产任务！
+         */
+        public static boolean shouldAutoLaunchIdleRunningQueue(boolean runningQueue,
+                                                               boolean hasActiveJob,
+                                                               boolean hasPendingPlan,
+                                                               boolean hasActiveChestIndex,
+                                                               boolean isAutoControlActive,
+                                                               boolean hasPendingReadyProjectionOrDemolition,
+                                                               int queueSize) {
+            return runningQueue
+                    && !hasActiveJob
+                    && !hasPendingPlan
+                    && !hasActiveChestIndex
+                    && !isAutoControlActive
+                    && !hasPendingReadyProjectionOrDemolition
+                    && queueSize > 0;
         }
     }
 
@@ -134,6 +165,13 @@ public final class TaskManager {
             return failureText != null
                     && failureText.contains("GUI closed")
                     && alreadyReplannedCount < MAX_GUI_CLOSED_REPLANS;
+        }
+
+        public static boolean shouldAutoReplanEmptyFluidCells(String failureText, int alreadyReplannedCount) {
+            if (failureText == null || alreadyReplannedCount >= 12) return false;
+            return failureText.contains("out of empty Fluid Cells")
+                    || failureText.contains("ZERO-CELL DEADLOCK")
+                    || failureText.contains("ZERO-PROGRESS COLLECT DEADLOCK");
         }
 
         public static String classifyChatTone(String formattedMsg) {
@@ -390,6 +428,20 @@ public final class TaskManager {
     public boolean resumeInterruptedJob() {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return false;
+        // FIX-009：若当前已有活动任务处于用户暂停（F6）或熔炉烧制挂起态，直接原地解除挂起继续收集，
+        // 绝不调用 stopAll(false) 销毁活动任务并重规划重置 11 秒熔炉挂起倒计时！
+        if (QueueDispatchLogic.shouldUnpauseInPlaceOnResume(
+                activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING,
+                activeJob != null && activeJob.isPausedOrSuspended())) {
+            activeJob.resumeFromPause();
+            String msg = RtsI18n.zhEn("已继续任务：", "Resumed task: ") + activeJob.getPlan().target.displayName;
+            setNotice(msg);
+            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                    RtsI18n.zhEn("任务已继续", "Task Resumed"), activeJob.getPlan().target.displayName, "ok");
+            sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + msg);
+            GtnhRtsMod.LOG.info("[GTNH-RTS] {}", msg);
+            return true;
+        }
         JobRecoveryManager.RecoverySnapshot snap = JobRecoveryManager.get().load(mc);
         if (snap == null) {
             setNotice(RtsI18n.tr("gtnhrts.recovery.none", "No interrupted job to recover"));
@@ -657,7 +709,16 @@ public final class TaskManager {
             setNotice(RtsI18n.tr("gtnhrts.notice.no_target", "No target selected"));
             return false;
         }
-        if (QueueDispatchLogic.decideOnAdd(isAutoControlActive()) == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE) {
+        // FIX-009：若当前存在自动熔炉挂起（非用户手动暂停）的在途任务，先原地唤醒使其继续收尾并开启队列顺延，
+        // 杜绝将其静默打断遗留在队列 index=0 后在新任务完成时幽灵复活重挂起！
+        if (QueueDispatchLogic.shouldAutoWakeFurnaceSuspendedBeforeEnqueue(
+                activeJob != null && activeJob.getState() == ProductionJob.State.RUNNING,
+                activeJob != null && activeJob.isFurnaceSuspended(),
+                activeJob != null && activeJob.isUserPaused())) {
+            activeJob.resumeFromPause();
+        }
+        if (QueueDispatchLogic.decideOnAdd(isAutoControlActive() || hasPendingReadyProjectionOrDemolition())
+                == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE) {
             runningQueue = true;
             ProductionQueue.QueueEntry queued = ProductionQueue.get().getEntries().get(index);
             String qmsg = RtsI18n.zhEn(
@@ -684,7 +745,7 @@ public final class TaskManager {
      */
     public boolean enqueueOrStart(ItemKey target, ItemStack iconStack, int count, String pinnedMachineId) {
         if (target == null || count <= 0) return false;
-        boolean busy = isAutoControlActive() || hasPausedOrSuspendedJob();
+        boolean busy = isAutoControlActive() || hasPausedOrSuspendedJob() || hasPendingReadyProjectionOrDemolition();
         int idx;
         if (busy) {
             idx = ProductionQueue.get().addNewEntryWithPinnedRecipe(target, iconStack, count, pinnedMachineId);
@@ -1239,13 +1300,15 @@ public final class TaskManager {
                 boolean isChancedShortfall = failMsg != null && failMsg.contains("CHANCED_SHORTFALL[");
                 boolean isGuiClosedOnce = StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(failMsg, activeJobGuiClosedReplanCount)
                         || StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(rawFailReason, activeJobGuiClosedReplanCount);
-                boolean isToolOrMissShortfall = failMsg != null
+                boolean isToolOrMissShortfall = (failMsg != null
                         && (failMsg.contains("Missing crafting ingredient")
                                 || failMsg.contains("Missing Part Builder material")
                                 || failMsg.contains("Crafting recipe output did not appear")
                                 || failMsg.contains("Missing Chisel tool")
                                 || failMsg.contains("MISS_TOOL[")
-                                || failMsg.contains("MISS["));
+                                || failMsg.contains("MISS[")))
+                        || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(failMsg, activeJobAutoReplanCount)
+                        || StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(rawFailReason, activeJobAutoReplanCount);
                 // Bug #10：允许最多 12 次工具/材料自动重规划，确保磨损报废的工具能够全程自动补做替换！
                 if ((isChancedShortfall && activeJobChancedReplanCount < 10)
                         || isGuiClosedOnce
@@ -1623,8 +1686,38 @@ public final class TaskManager {
             com.gtnhrts.features.bees.BeeBreedingAutoController.get().tick(mc);
         }
 
+        // 6c. [FIX-030]：当投影放置 / 拆除 / 直接动作刚结束归于空闲，且排队队列（runningQueue）已有待启动订单时，立即自动唤醒生产！
+        if (QueueDispatchLogic.shouldAutoLaunchIdleRunningQueue(
+                runningQueue,
+                activeJob != null,
+                pendingPlan != null,
+                activeChestIndex != null,
+                isAutoControlActive(),
+                hasPendingReadyProjectionOrDemolition(),
+                ProductionQueue.get().size())) {
+            launchQueueEntry(0, true);
+        }
+
         // 7. 每 tick 推进 Baritone 寻路与移动控制
         BaritoneEngine.get().onClientTick();
+    }
+
+    private boolean hasPendingReadyProjectionOrDemolition() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null) return false;
+        int activeDim = ProjectionManager.dimensionOf(mc.theWorld);
+        ProjectionManager pm = ProjectionManager.get();
+        if (pm.isAutoBuildEnabled() && !pm.isEmpty(activeDim)) {
+            BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+            Map<ItemKey, Integer> invStock = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+            GhostProjection ready = pm.pickNextReadyProjection(activeDim, mc.theWorld, feet, invStock);
+            if (ready != null) {
+                return true;
+            }
+        }
+        com.gtnhrts.projection.DemolitionManager dm = com.gtnhrts.projection.DemolitionManager.get();
+        return dm.isAutoDemolishEnabled() && !dm.isEmpty(activeDim)
+                && dm.pickNextTarget(activeDim, InputOverrideHandler.getPlayerFeet(mc.thePlayer)) != null;
     }
 
     private void tryDispatchNextProjection(Minecraft mc, int activeDim) {

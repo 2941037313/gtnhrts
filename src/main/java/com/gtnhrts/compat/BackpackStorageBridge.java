@@ -639,7 +639,7 @@ public final class BackpackStorageBridge {
 
     private static void addStackToCounts(Map<ItemKey, Integer> counts, ItemStack st) {
         if (st == null || st.stackSize <= 0) return;
-        if (ToolSet1710.isBrokenOrNearBreaking(st)) return;
+        if (ToolSet1710.isUnusableForCrafting(st)) return;
         ItemKey key = ItemKeyAdapter.fromStack(st);
         if (key != null) {
             counts.merge(key, st.stackSize, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));

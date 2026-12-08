@@ -843,16 +843,148 @@ public final class ProjectionManager {
         return completedNow;
     }
 
+    /** 当前维度所有待建（非 DONE / 非 FAILED）虚影投影的不可变空间快照（[FIX-006]）。 */
+    public static final class PendingClusterSnapshot {
+        public static final PendingClusterSnapshot EMPTY = new PendingClusterSnapshot(
+                Collections.emptySet(), 1, 1, 1, -1, -1, -1);
+
+        public final java.util.Set<Long> packedPositions;
+        public final int minX, minY, minZ;
+        public final int maxX, maxY, maxZ;
+
+        public PendingClusterSnapshot(java.util.Set<Long> packedPositions,
+                                      int minX, int minY, int minZ,
+                                      int maxX, int maxY, int maxZ) {
+            this.packedPositions = packedPositions != null ? packedPositions : Collections.emptySet();
+            this.minX = minX;
+            this.minY = minY;
+            this.minZ = minZ;
+            this.maxX = maxX;
+            this.maxY = maxY;
+            this.maxZ = maxZ;
+        }
+
+        public boolean isEmpty() {
+            return packedPositions.isEmpty();
+        }
+
+        public boolean contains(int x, int y, int z) {
+            return !packedPositions.isEmpty()
+                    && packedPositions.contains(ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z));
+        }
+
+        public boolean isInsideHorizontalBounds(int x, int z) {
+            return !packedPositions.isEmpty()
+                    && x >= minX && x <= maxX
+                    && z >= minZ && z <= maxZ;
+        }
+    }
+
+    /** 采集 {@code dimensionId} 维度内所有待建投影的零锁冲突空间快照。 */
+    public synchronized PendingClusterSnapshot snapshotPendingCluster(int dimensionId) {
+        if (projections.isEmpty()) return PendingClusterSnapshot.EMPTY;
+        java.util.Set<Long> set = new java.util.LinkedHashSet<>(projections.size());
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (GhostProjection p : projections.values()) {
+            if (p.dimensionId != dimensionId) continue;
+            if (p.getStatus() == GhostProjection.Status.DONE || p.getStatus() == GhostProjection.Status.FAILED) {
+                continue;
+            }
+            BlockPos3 pos = p.pos;
+            set.add(ProjectionMath.EnclosureSafetyPolicy.packPos(pos.x, pos.y, pos.z));
+            if (pos.x < minX) minX = pos.x;
+            if (pos.y < minY) minY = pos.y;
+            if (pos.z < minZ) minZ = pos.z;
+            if (pos.x > maxX) maxX = pos.x;
+            if (pos.y > maxY) maxY = pos.y;
+            if (pos.z > maxZ) maxZ = pos.z;
+        }
+        if (set.isEmpty()) return PendingClusterSnapshot.EMPTY;
+        return new PendingClusterSnapshot(Collections.unmodifiableSet(set), minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    public PendingClusterSnapshot snapshotPendingCluster(World world) {
+        return snapshotPendingCluster(dimensionOf(world));
+    }
+
+    private static boolean isWorldBlockCurrentlySolid(World world, int x, int y, int z) {
+        if (world == null || y < 0 || y > 255) return false;
+        Block b = world.getBlock(x, y, z);
+        if (b == null || b == Blocks.air || b.isAir(world, x, y, z)) return false;
+        net.minecraft.block.material.Material mat = b.getMaterial();
+        if (mat == null || mat.isLiquid() || b.isReplaceable(world, x, y, z)) return false;
+        return mat.blocksMovement();
+    }
+
+    private static boolean isWorldBlockBlockingEscape(World world, int x, int y, int z) {
+        if (world == null || y < 0 || y > 255) return false;
+        Block b = world.getBlock(x, y, z);
+        if (b == null || b == Blocks.air || b.isAir(world, x, y, z)) return false;
+        net.minecraft.block.material.Material mat = b.getMaterial();
+        if (mat == net.minecraft.block.material.Material.lava || mat == net.minecraft.block.material.Material.fire) {
+            return true;
+        }
+        if (b == Blocks.ladder || b == Blocks.vine) return false;
+        if (b instanceof net.minecraft.block.BlockFenceGate) return false;
+        if (b instanceof net.minecraft.block.BlockDoor && b != Blocks.iron_door
+                && mat != net.minecraft.block.material.Material.iron) {
+            return false;
+        }
+        String unloc = b.getUnlocalizedName();
+        if (unloc != null && unloc.toLowerCase(java.util.Locale.ROOT).contains("etherealglass")) {
+            return false;
+        }
+        if (mat == null || !mat.blocksMovement()) return false;
+        if (mat == net.minecraft.block.material.Material.carpet || b == Blocks.snow_layer) {
+            return world.getBlockMetadata(x, y, z) > 2;
+        }
+        return true;
+    }
+
+    /** 构造结合实时客户端世界与待建虚影投影簇的未来障碍查询器（[FIX-006]）。 */
+    public static ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery createFutureObstacleQuery(
+            final World world,
+            final PendingClusterSnapshot cluster,
+            final BlockPos3 extraFutureSolid) {
+        return new ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery() {
+            @Override
+            public boolean isFutureSolid(int x, int y, int z) {
+                if (extraFutureSolid != null
+                        && extraFutureSolid.x == x && extraFutureSolid.y == y && extraFutureSolid.z == z) {
+                    return true;
+                }
+                if (cluster != null && cluster.contains(x, y, z)) {
+                    return true;
+                }
+                return isWorldBlockBlockingEscape(world, x, y, z);
+            }
+
+            @Override
+            public boolean isFutureFloor(int x, int y, int z) {
+                if (extraFutureSolid != null
+                        && extraFutureSolid.x == x && extraFutureSolid.y == y && extraFutureSolid.z == z) {
+                    return true;
+                }
+                if (cluster != null && cluster.contains(x, y, z)) {
+                    return true;
+                }
+                return isWorldBlockCurrentlySolid(world, x, y, z);
+            }
+        };
+    }
+
     /**
-     * 采用自底向上且感知支撑面的排序策略，挑选 {@code dimensionId} 维度内下一个最佳就绪投影。
+     * 采用自底向上、由内向外且感知支撑面与空心顶盖观察窗的排序策略，挑选 {@code dimensionId} 维度内下一个最佳就绪投影。
      */
     public synchronized GhostProjection pickNextReadyProjection(int dimensionId, World world,
                                                                 BlockPos3 playerFeet,
                                                                 Map<ItemKey, Integer> playerInvStock) {
         if (projections.isEmpty()) return null;
         List<GhostProjection> list = new ArrayList<>(projections.size());
-        List<BuildCandidate> candidates = new ArrayList<>(projections.size());
-        int idx = 0;
+        java.util.Set<Long> pendingPacked = new java.util.LinkedHashSet<>(projections.size());
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
         for (GhostProjection p : projections.values()) {
             if (p.dimensionId != dimensionId) {
                 continue;
@@ -860,15 +992,52 @@ public final class ProjectionManager {
             if (p.getStatus() == GhostProjection.Status.DONE || p.getStatus() == GhostProjection.Status.FAILED) {
                 continue;
             }
+            list.add(p);
+            pendingPacked.add(ProjectionMath.EnclosureSafetyPolicy.packPos(p.pos.x, p.pos.y, p.pos.z));
+            if (p.pos.x < minX) minX = p.pos.x;
+            if (p.pos.y < minY) minY = p.pos.y;
+            if (p.pos.z < minZ) minZ = p.pos.z;
+            if (p.pos.x > maxX) maxX = p.pos.x;
+            if (p.pos.y > maxY) maxY = p.pos.y;
+            if (p.pos.z > maxZ) maxZ = p.pos.z;
+        }
+        if (list.isEmpty()) return null;
+
+        final World wRef = world;
+        ProjectionMath.EnclosureSafetyPolicy.CurrentSolidQuery curSolid =
+                (x, y, z) -> isWorldBlockCurrentlySolid(wRef, x, y, z);
+        int fx = playerFeet != null ? playerFeet.x : minX - 2;
+        int fz = playerFeet != null ? playerFeet.z : minZ - 2;
+        java.util.Set<Long> deferredWindowSet =
+                ProjectionMath.EnclosureSafetyPolicy.computeDeferredAccessWindowPositions(
+                        pendingPacked, curSolid, fx, fz);
+
+        boolean feetSafe = true;
+        if (playerFeet != null && world != null) {
+            PendingClusterSnapshot cluster = new PendingClusterSnapshot(
+                    pendingPacked, minX, minY, minZ, maxX, maxY, maxZ);
+            ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery fq =
+                    createFutureObstacleQuery(world, cluster, null);
+            feetSafe = ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
+                    playerFeet.x, playerFeet.y, playerFeet.z, minX, minZ, maxX, maxZ, fq);
+        }
+
+        List<BuildCandidate> candidates = new ArrayList<>(list.size());
+        int idx = 0;
+        for (GhostProjection p : list) {
             boolean supported = world == null || hasAdjacentSupport(world, p.pos);
             boolean inInv = hasMatchingKey(playerInvStock, p.itemKey);
             double distSq = playerFeet != null ? p.pos.distSq(playerFeet) : 0.0;
             boolean nonOverlapping = playerFeet != null
                     && !(p.pos.x == playerFeet.x && p.pos.z == playerFeet.z
                     && (p.pos.y == playerFeet.y || p.pos.y == playerFeet.y + 1));
-            boolean inPlaceReady = supported && inInv && nonOverlapping && distSq <= 16.0;
-            list.add(p);
-            candidates.add(new BuildCandidate(idx++, p.pos.y, supported, inInv, distSq, inPlaceReady));
+            boolean inPlaceReady = feetSafe && supported && inInv && nonOverlapping && distSq <= 16.0;
+            long pk = ProjectionMath.EnclosureSafetyPolicy.packPos(p.pos.x, p.pos.y, p.pos.z);
+            boolean deferred = deferredWindowSet.contains(pk);
+            int interiorPriority = ProjectionMath.EnclosureSafetyPolicy.countOccupiedHorizontalNeighbors(
+                    p.pos.x, p.pos.y, p.pos.z, pendingPacked, curSolid);
+            candidates.add(new BuildCandidate(
+                    idx++, p.pos.y, supported, inInv, distSq, inPlaceReady, deferred, interiorPriority));
         }
         int bestIdx = selectNextCandidateIndex(candidates);
         return bestIdx >= 0 && bestIdx < list.size() ? list.get(bestIdx) : null;
@@ -922,19 +1091,29 @@ public final class ProjectionManager {
         public final boolean inInventory;
         public final double distSq;
         public final boolean inPlaceReady;
+        public final boolean deferredForInteriorAccess;
+        public final int interiorPriority;
 
         public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory, double distSq) {
-            this(index, y, hasSupport, inInventory, distSq, false);
+            this(index, y, hasSupport, inInventory, distSq, false, false, 0);
         }
 
         public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory,
                               double distSq, boolean inPlaceReady) {
+            this(index, y, hasSupport, inInventory, distSq, inPlaceReady, false, 0);
+        }
+
+        public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory,
+                              double distSq, boolean inPlaceReady,
+                              boolean deferredForInteriorAccess, int interiorPriority) {
             this.index = index;
             this.y = y;
             this.hasSupport = hasSupport;
             this.inInventory = inInventory;
             this.distSq = distSq;
             this.inPlaceReady = inPlaceReady;
+            this.deferredForInteriorAccess = deferredForInteriorAccess;
+            this.interiorPriority = interiorPriority;
         }
     }
 
@@ -944,7 +1123,8 @@ public final class ProjectionManager {
         List<ProjectionMath.BuildCandidate> pure = new ArrayList<>(candidates.size());
         for (BuildCandidate c : candidates) {
             pure.add(new ProjectionMath.BuildCandidate(
-                    c.index, c.y, c.hasSupport, c.inInventory, c.distSq, c.inPlaceReady));
+                    c.index, c.y, c.hasSupport, c.inInventory, c.distSq, c.inPlaceReady,
+                    c.deferredForInteriorAccess, c.interiorPriority));
         }
         return ProjectionMath.selectNextCandidateIndex(pure);
     }

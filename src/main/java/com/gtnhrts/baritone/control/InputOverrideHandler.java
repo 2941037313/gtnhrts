@@ -68,7 +68,24 @@ public final class InputOverrideHandler {
         player.rotationPitch = rotation.pitch;
     }
 
-    /** 水桶等物品在客户端同步按玩家朝向射线检测，仅在调用期间借用目标朝向。 */
+    /**
+     * 立即向服务端同步客户端玩家当前精确坐标与目标朝向（FIX-025 / BUG-022），
+     * 确保 {@code ItemBucket.onItemRightClick} / {@code sendUseItem} 在服务端基于完全一致的眼部坐标与视线执行射线检测。
+     */
+    public static void syncPlayerPosAndLookPacket(Minecraft mc, Rotation rotation) {
+        if (mc == null || mc.thePlayer == null || mc.getNetHandler() == null || rotation == null) return;
+        EntityPlayerSP player = mc.thePlayer;
+        if (player.ridingEntity == null && player.boundingBox != null) {
+            mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C06PacketPlayerPosLook(
+                    player.posX, player.boundingBox.minY, player.posY, player.posZ,
+                    rotation.yaw, rotation.pitch, player.onGround));
+        } else {
+            mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
+                    rotation.yaw, rotation.pitch, player.onGround));
+        }
+    }
+
+    /** 水桶等物品在客户端与服务端同步按玩家坐标与朝向射线检测，在调用前同步 C06PosLook 并仅在调用期间借用目标朝向。 */
     public static void sendUseItemFacing(Minecraft mc, ItemStack stack, Rotation rotation) {
         EntityPlayerSP player = mc.thePlayer;
         float yaw = player.rotationYaw;
@@ -76,6 +93,7 @@ public final class InputOverrideHandler {
         try {
             player.rotationYaw = rotation.yaw;
             player.rotationPitch = rotation.pitch;
+            syncPlayerPosAndLookPacket(mc, rotation);
             mc.playerController.sendUseItem(player, mc.theWorld, stack);
         } finally {
             player.rotationYaw = yaw;
@@ -148,6 +166,9 @@ public final class InputOverrideHandler {
      * 对半砖/灵魂沙/箱子等支撑面（小数部分 >= 0.48）通过 floor(feetY + 0.52) 向上吸附，防止起点落入半砖内部！
      */
     public static BlockPos3 getPlayerFeet(EntityPlayerSP player) {
+        if (player == null) {
+            return new BlockPos3(0, 0, 0);
+        }
         double feetY = player.boundingBox != null ? player.boundingBox.minY : (player.posY - player.yOffset);
         return new BlockPos3(
                 (int) Math.floor(player.posX),
@@ -215,6 +236,73 @@ public final class InputOverrideHandler {
     public static BlockPos3 findBestLineOfSightStandPos(Minecraft mc, BlockPos3 target, boolean excludeCurrentFeet) {
         java.util.List<BlockPos3> cands = findLineOfSightStandCandidates(mc, target, excludeCurrentFeet, null);
         return cands.isEmpty() ? null : cands.get(0);
+    }
+
+    /**
+     * 针对要求必须命中特定朝向面（如向地下蓄水坑底 {@code UP} 面精准倒水）的操作，
+     * 寻找对该指定面拥有真实无遮挡射线的最佳站位（FIX-025 / BUG-022）。
+     */
+    public static BlockPos3 findBestLineOfSightStandPosForSide(Minecraft mc,
+                                                               BlockPos3 target,
+                                                               ForgeDirection requiredSide,
+                                                               boolean stopOnLiquid,
+                                                               boolean excludeCurrentFeet) {
+        if (requiredSide == null || requiredSide == ForgeDirection.UNKNOWN) {
+            if (!stopOnLiquid) {
+                return findBestLineOfSightStandPos(mc, target, excludeCurrentFeet);
+            }
+        }
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null || target == null) return null;
+        net.minecraft.world.World world = mc.theWorld;
+        if (!world.blockExists(target.x, target.y, target.z)) return null;
+        double rawReach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
+        double reach = Math.max(3.3D, rawReach - 0.35D);
+        BlockPos3 playerFeet = getPlayerFeet(mc.thePlayer);
+
+        BlockPos3 bestPos = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (int dx = -4; dx <= 4; dx++) {
+            for (int dz = -4; dz <= 4; dz++) {
+                if (dx * dx + dz * dz > 16) continue;
+                for (int dy = -5; dy <= 4; dy++) {
+                    int sx = target.x + dx;
+                    int sy = target.y + dy;
+                    int sz = target.z + dz;
+                    if (sy < 1 || sy > 253) continue;
+                    if (excludeCurrentFeet && sx == playerFeet.x && sy == playerFeet.y && sz == playerFeet.z) continue;
+                    if (sx == target.x && sz == target.z && (sy == target.y || sy + 1 == target.y)) continue;
+                    if (!isStandableTile(world, sx, sy, sz)) continue;
+
+                    double standFeetY = resolveStandSurfaceY(world, sx, sy, sz);
+                    Vec3 eye = Vec3.createVectorHelper(sx + 0.5, standFeetY + 1.62, sz + 0.5);
+                    if (findReachableBlockSideHitFrom(world, eye, target, reach, requiredSide, stopOnLiquid) == null) {
+                        continue;
+                    }
+
+                    int exits = 0;
+                    int[][] card = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                    for (int[] c : card) {
+                        int nx = sx + c[0], nz = sz + c[1];
+                        if (isStandableTile(world, nx, sy, nz)
+                                || isStandableTile(world, nx, sy - 1, nz)
+                                || isStandableTile(world, nx, sy + 1, nz)) {
+                            exits++;
+                        }
+                    }
+                    BlockPos3 candPos = new BlockPos3(sx, sy, sz);
+                    int prefX = (requiredSide != null && requiredSide != ForgeDirection.UNKNOWN) ? requiredSide.offsetX : 0;
+                    int prefZ = (requiredSide != null && requiredSide != ForgeDirection.UNKNOWN) ? requiredSide.offsetZ : 0;
+                    boolean hasHorizFace = prefX != 0 || prefZ != 0;
+                    double score = com.gtnhrts.baritone.pathing.MobilityMath.scoreVantageCandidate(
+                            candPos, target, playerFeet, exits, prefX, prefZ, hasHorizFace, null, false);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestPos = candPos;
+                    }
+                }
+            }
+        }
+        return bestPos;
     }
 
     public static java.util.List<BlockPos3> findLineOfSightStandCandidates(Minecraft mc, BlockPos3 target, boolean excludeCurrentFeet) {
@@ -430,6 +518,89 @@ public final class InputOverrideHandler {
         return findReachableBlockHitFrom(mc.theWorld, getEyePosition(player), target, reach, stopOnLiquid);
     }
 
+    /**
+     * 在真实玩家触及距离内，为目标方块的指定朝向面寻找无遮挡射线命中结果（FIX-025 / BUG-022）。
+     * 当 {@code requiredSide} 为 {@code null} 或 {@code UNKNOWN} 时退化为任意可见面命中。
+     */
+    public static AimHit findReachableBlockSideHit(Minecraft mc,
+                                                   BlockPos3 target,
+                                                   ForgeDirection requiredSide,
+                                                   boolean stopOnLiquid) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) return null;
+        double reach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5;
+        return findReachableBlockSideHitFrom(
+                mc.theWorld, getEyePosition(mc.thePlayer), target, reach, requiredSide, stopOnLiquid);
+    }
+
+    public static AimHit findReachableBlockSideHitFrom(net.minecraft.world.World world,
+                                                       Vec3 eye,
+                                                       BlockPos3 target,
+                                                       double reach,
+                                                       ForgeDirection requiredSide,
+                                                       boolean stopOnLiquid) {
+        if (world == null || eye == null || target == null) return null;
+        if (requiredSide == null || requiredSide == ForgeDirection.UNKNOWN) {
+            return findReachableBlockHitFrom(world, eye, target, reach, stopOnLiquid);
+        }
+        int wantSide = requiredSide.ordinal();
+        double[][] uvGrid = {
+                {0.50, 0.50},
+                {0.20, 0.50},
+                {0.80, 0.50},
+                {0.50, 0.20},
+                {0.50, 0.80},
+                {0.88, 0.50},
+                {0.12, 0.50},
+                {0.50, 0.88},
+                {0.50, 0.12},
+                {0.85, 0.85},
+                {0.15, 0.15},
+                {0.85, 0.15},
+                {0.15, 0.85}
+        };
+        for (double[] uv : uvGrid) {
+            double ox, oy, oz;
+            switch (requiredSide) {
+                case DOWN:
+                    ox = uv[0]; oy = 0.02; oz = uv[1];
+                    break;
+                case UP:
+                    ox = uv[0]; oy = 0.98; oz = uv[1];
+                    break;
+                case NORTH:
+                    ox = uv[0]; oy = uv[1]; oz = 0.02;
+                    break;
+                case SOUTH:
+                    ox = uv[0]; oy = uv[1]; oz = 0.98;
+                    break;
+                case WEST:
+                    ox = 0.02; oy = uv[1]; oz = uv[0];
+                    break;
+                case EAST:
+                    ox = 0.98; oy = uv[1]; oz = uv[0];
+                    break;
+                default:
+                    ox = 0.50; oy = 0.50; oz = 0.50;
+                    break;
+            }
+            double tx = target.x + ox;
+            double ty = target.y + oy;
+            double tz = target.z + oz;
+            double dx = tx - eye.xCoord;
+            double dy = ty - eye.yCoord;
+            double dz = tz - eye.zCoord;
+            if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+            Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, tx, ty, tz);
+            MovingObjectPosition hit = rayTraceFromEye(world, eye, rot, reach, stopOnLiquid);
+            if (hit != null && hit.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK
+                    && hit.blockX == target.x && hit.blockY == target.y && hit.blockZ == target.z
+                    && hit.sideHit == wantSide) {
+                return new AimHit(rot, hit);
+            }
+        }
+        return null;
+    }
+
     public static AimHit findReachableBlockHitFrom(net.minecraft.world.World world, Vec3 eye, BlockPos3 target, double reach) {
         return findReachableBlockHitFrom(world, eye, target, reach, false);
     }
@@ -511,12 +682,28 @@ public final class InputOverrideHandler {
                 {cx, cy, cz},
                 {0.5, 0.35, 0.02},
                 {0.5, 0.65, 0.02},
+                {0.15, 0.85, 0.02},
+                {0.85, 0.85, 0.02},
+                {0.15, 0.15, 0.02},
+                {0.85, 0.15, 0.02},
                 {0.5, 0.35, 0.98},
                 {0.5, 0.65, 0.98},
+                {0.15, 0.85, 0.98},
+                {0.85, 0.85, 0.98},
+                {0.15, 0.15, 0.98},
+                {0.85, 0.15, 0.98},
                 {0.02, 0.35, 0.5},
                 {0.02, 0.65, 0.5},
+                {0.02, 0.85, 0.15},
+                {0.02, 0.85, 0.85},
+                {0.02, 0.15, 0.15},
+                {0.02, 0.15, 0.85},
                 {0.98, 0.35, 0.5},
                 {0.98, 0.65, 0.5},
+                {0.98, 0.85, 0.15},
+                {0.98, 0.85, 0.85},
+                {0.98, 0.15, 0.15},
+                {0.98, 0.15, 0.85},
                 {0.5, 0.98, 0.5},
                 {0.12, 0.98, 0.5},
                 {0.88, 0.98, 0.5},
@@ -581,7 +768,12 @@ public final class InputOverrideHandler {
         boolean hasMoveKey = isForced(Input.MOVE_FORWARD) || isForced(Input.MOVE_BACK)
                 || isForced(Input.MOVE_LEFT) || isForced(Input.MOVE_RIGHT)
                 || isForced(Input.JUMP) || isForced(Input.SNEAK);
-        boolean active = keepControl || hasMoveKey || isForced(Input.CLICK_LEFT) || isForced(Input.CLICK_RIGHT);
+        boolean active = BaritoneHookBridge.shouldStayActive(
+                keepControl,
+                hasMoveKey,
+                isForced(Input.CLICK_LEFT),
+                isForced(Input.CLICK_RIGHT),
+                BaritoneHookBridge.isBreakingBlock());
         BaritoneHookBridge.setActive(active);
 
         if (active) {

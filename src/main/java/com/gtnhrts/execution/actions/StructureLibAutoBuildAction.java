@@ -47,6 +47,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
     private final int maxClicks;
     private Phase phase = Phase.INIT;
     private Ae2PickBlockFetchAction fetchProjector;
+    private final java.util.Set<BlockPos3> triedControllerVantages = new java.util.HashSet<>();
     private int swapWaitTicks;
     private int clicksSent;
     private int consecutiveNoChangeClicks;
@@ -144,6 +145,14 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                 if (st == BaritoneEngine.State.ARRIVED || st == BaritoneEngine.State.IDLE) {
                     if (InputOverrideHandler.findReachableBlockHit(mc, controllerPos) != null) {
                         return equipProjectorOrClick(mc);
+                    }
+                    if (triedControllerVantages.size() < 4) {
+                        BlockPos3 nextVantage = selectNextUntriedControllerVantage(mc);
+                        if (nextVantage != null) {
+                            triedControllerVantages.add(nextVantage);
+                            BaritoneEngine.get().setGoalAndPath(Goals.block(nextVantage));
+                            return Status.RUNNING;
+                        }
                     }
                     failureReason = "Arrived near controller @" + controllerPos + " but cannot aim";
                     return Status.FAILED;
@@ -270,8 +279,9 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
             BaritoneEngine.get().cancel();
             return equipProjectorOrClick(mc);
         }
-        BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, controllerPos, false);
+        BlockPos3 vantage = selectNextUntriedControllerVantage(mc);
         if (vantage != null) {
+            triedControllerVantages.add(vantage);
             BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
         } else {
             BaritoneEngine.get().setGoalAndPath(Goals.near(controllerPos.x, controllerPos.y, controllerPos.z, 2));
@@ -279,6 +289,18 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
         phase = Phase.WALKING;
         statusText = RtsI18n.zhEn("前往多方块控制器 @", "Walking to multiblock controller @") + controllerPos;
         return Status.RUNNING;
+    }
+
+    private BlockPos3 selectNextUntriedControllerVantage(Minecraft mc) {
+        java.util.List<BlockPos3> cands = InputOverrideHandler.findLineOfSightStandCandidates(mc, controllerPos, true);
+        if (cands != null) {
+            for (BlockPos3 cand : cands) {
+                if (cand != null && !triedControllerVantages.contains(cand)) {
+                    return cand;
+                }
+            }
+        }
+        return null;
     }
 
     private Status equipProjectorOrClick(Minecraft mc) {

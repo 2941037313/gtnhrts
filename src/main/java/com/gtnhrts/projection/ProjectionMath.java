@@ -156,7 +156,293 @@ public final class ProjectionMath {
         return (dx * dx + dy * dy + dz * dz) <= maxReach * maxReach;
     }
 
-    /** 用于确定性自底向上且感知支撑面建造排序的投影候选记录。 */
+    /**
+     * 零 Minecraft 依赖的多方块空腔防自封（Anti-Entombment）与由内向外建造窗口策略（[FIX-006]）。
+     *
+     * <p>解决空心 {@code 3x3x3} / {@code 3x4x3} / {@code 5x4x5} 多方块（焦炉、砖高炉、工业高炉、真空冷冻机、热解炉、蒸馏塔等）
+     * 逐层虚影投影建造时的两大核心几何问题：</p>
+     * <ol>
+     *   <li><b>未来实心障碍逃生路径校验</b>：将当前世界实心方块与所有待建虚影投影统一视为未来不可穿过障碍，
+     *       通过有界三维可行走 BFS 检验候选站位点 {@code (sx, sy, sz)} 是否仍保有通向投影包围盒外部的合法生存走位出口；
+     *       彻底禁止将空心中心（如 {@code (312, 5, -279)}）或无门封闭腔体选为放置站位。</li>
+     *   <li><b>同层由内向外 + 顶盖观察窗延迟封口</b>：同层优先放置水平内部方块（如底层中心 {@code (312, 4, -279)}），
+     *       并对悬于空心腔体上方的顶盖中心块（如 {@code (312, 6, -279)}）自动暂缓一侧正交外墙立柱作为地面视线观察窗，
+     *       待顶盖中心从外部地面零搭架放置完成后再封上该立柱。</li>
+     * </ol>
+     */
+    public static final class EnclosureSafetyPolicy {
+        private static final int MAX_ESCAPE_BFS_NODES = 512;
+        private static final int[][] CARDINAL_XZ = {
+                {0, -1}, {0, 1}, {-1, 0}, {1, 0}
+        };
+
+        private EnclosureSafetyPolicy() {}
+
+        /** 将三维方块整数坐标无损打包为 64 位长整型（X/Z 各 26 位有符号，Y 12 位有符号）。 */
+        public static long packPos(int x, int y, int z) {
+            return (((long) x & 0x3FFFFFFL) << 38)
+                    | (((long) z & 0x3FFFFFFL) << 12)
+                    | ((long) y & 0xFFFL);
+        }
+
+        public static int unpackX(long packed) {
+            int raw = (int) (packed >>> 38);
+            return (raw << 6) >> 6;
+        }
+
+        public static int unpackZ(long packed) {
+            int raw = (int) ((packed >>> 12) & 0x3FFFFFFL);
+            return (raw << 6) >> 6;
+        }
+
+        public static int unpackY(long packed) {
+            int raw = (int) (packed & 0xFFFL);
+            return (raw << 20) >> 20;
+        }
+
+        /** 供无头测试与客户端世界视图统一接入的未来世界障碍/落脚面查询接口。 */
+        public interface FutureObstacleQuery {
+            /** 当 {@code (x, y, z)} 当前不可通行或属于待建虚影投影时返回 {@code true}。 */
+            boolean isFutureSolid(int x, int y, int z);
+
+            /** 当 {@code (x, y, z)} 在未来世界中可作为玩家脚下支撑面时返回 {@code true}。 */
+            boolean isFutureFloor(int x, int y, int z);
+        }
+
+        /** 仅查询当前真实世界是否已存在实心不可替换方块。 */
+        public interface CurrentSolidQuery {
+            boolean isCurrentlySolid(int x, int y, int z);
+        }
+
+        /** 统计候选站位 {@code (sx, sy, sz)} 四个水平正交方向在未来世界（含待建投影）中被封死的方向数（0..4）。 */
+        public static int countFutureBlockedHorizontalExits(int sx, int sy, int sz, FutureObstacleQuery world) {
+            if (world == null) return 0;
+            int blocked = 0;
+            for (int[] d : CARDINAL_XZ) {
+                int nx = sx + d[0];
+                int nz = sz + d[1];
+                boolean flatOpen = !world.isFutureSolid(nx, sy, nz)
+                        && !world.isFutureSolid(nx, sy + 1, nz);
+                boolean stepUpOpen = !world.isFutureSolid(sx, sy + 2, sz)
+                        && world.isFutureFloor(nx, sy, nz)
+                        && !world.isFutureSolid(nx, sy + 1, nz)
+                        && !world.isFutureSolid(nx, sy + 2, nz);
+                if (!flatOpen && !stepUpOpen) {
+                    blocked++;
+                }
+            }
+            return blocked;
+        }
+
+        /**
+         * 校验玩家站在 {@code (sx, sy, sz)} 时，在所有待建虚影投影全部落成后的未来世界中，
+         * 是否仍能不挖方块、不垫方块徒步走出投影水平包围盒 {@code [minProjX..maxProjX] x [minProjZ..maxProjZ]}。
+         */
+        public static boolean hasWalkableEscapeToExterior(int sx, int sy, int sz,
+                                                          int minProjX, int minProjZ,
+                                                          int maxProjX, int maxProjZ,
+                                                          FutureObstacleQuery world) {
+            if (world == null || minProjX > maxProjX || minProjZ > maxProjZ) {
+                return true;
+            }
+            if (sx < minProjX || sx > maxProjX || sz < minProjZ || sz > maxProjZ) {
+                return !world.isFutureSolid(sx, sy, sz) && !world.isFutureSolid(sx, sy + 1, sz);
+            }
+
+            java.util.Set<Long> visited = new java.util.HashSet<>(64);
+            java.util.ArrayDeque<Long> queue = new java.util.ArrayDeque<>(32);
+            long startKey = packPos(sx, sy, sz);
+            visited.add(startKey);
+            queue.add(startKey);
+
+            while (!queue.isEmpty()) {
+                if (visited.size() >= MAX_ESCAPE_BFS_NODES) {
+                    return true; // 已连通足够广阔的开放地面，绝非封闭空腔陷阱
+                }
+                long cur = queue.poll();
+                int cx = unpackX(cur);
+                int cy = unpackY(cur);
+                int cz = unpackZ(cur);
+
+                for (int[] d : CARDINAL_XZ) {
+                    int nx = cx + d[0];
+                    int nz = cz + d[1];
+
+                    // 1. 平走或安全下落（最多 3 格落差）
+                    if (!world.isFutureSolid(nx, cy, nz) && !world.isFutureSolid(nx, cy + 1, nz)) {
+                        int landY = Integer.MIN_VALUE;
+                        if (world.isFutureFloor(nx, cy - 1, nz)) {
+                            landY = cy;
+                        } else {
+                            for (int drop = 1; drop <= 3; drop++) {
+                                int ty = cy - drop;
+                                if (ty < 1 || world.isFutureSolid(nx, ty, nz)) {
+                                    break;
+                                }
+                                if (world.isFutureFloor(nx, ty - 1, nz)) {
+                                    landY = ty;
+                                    break;
+                                }
+                            }
+                        }
+                        if (landY != Integer.MIN_VALUE) {
+                            if (nx < minProjX || nx > maxProjX || nz < minProjZ || nz > maxProjZ) {
+                                return true;
+                            }
+                            long nk = packPos(nx, landY, nz);
+                            if (visited.add(nk)) {
+                                queue.add(nk);
+                            }
+                        }
+                    }
+
+                    // 2. 合法 1 格跳上台阶（需头顶 cy+2 与目标上方 ny+1 均无阻挡）
+                    int upY = cy + 1;
+                    if (!world.isFutureSolid(cx, cy + 2, cz)
+                            && world.isFutureFloor(nx, cy, nz)
+                            && !world.isFutureSolid(nx, upY, nz)
+                            && !world.isFutureSolid(nx, upY + 1, nz)) {
+                        if (nx < minProjX || nx > maxProjX || nz < minProjZ || nz > maxProjZ) {
+                            return true;
+                        }
+                        long uk = packPos(nx, upY, nz);
+                        if (visited.add(uk)) {
+                            queue.add(uk);
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        /** 统计同一水平层 {@code y} 上已被世界实心方块或待建投影占据的正交邻居数（0..4），用于同层由内向外排序。 */
+        public static int countOccupiedHorizontalNeighbors(int x, int y, int z,
+                                                           java.util.Set<Long> pendingPacked,
+                                                           CurrentSolidQuery currentWorld) {
+            int count = 0;
+            for (int[] d : CARDINAL_XZ) {
+                int nx = x + d[0];
+                int nz = z + d[1];
+                boolean occ = (pendingPacked != null && pendingPacked.contains(packPos(nx, y, nz)))
+                        || (currentWorld != null && currentWorld.isCurrentlySolid(nx, y, nz));
+                if (occ) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        /**
+         * 识别所有悬于空心腔体上方的内部顶盖投影（例如 {@code 3x3x3} 焦炉的顶盖中心 {@code (312, 6, -279)}），
+         * 并为每个内部顶盖挑选一列尚未放置的正交外墙窗口 {@code (rx+dx, ry-1, rz+dz)} 与 {@code (rx+dx, ry, rz+dz)} 暂缓放置，
+         * 使玩家始终能从外部地面透过该窗口直接放置内部顶盖，随后再封口外墙。
+         */
+        public static java.util.Set<Long> computeDeferredAccessWindowPositions(java.util.Set<Long> pendingPacked,
+                                                                               CurrentSolidQuery currentWorld,
+                                                                               int playerFeetX,
+                                                                               int playerFeetZ) {
+            if (pendingPacked == null || pendingPacked.size() < 3) {
+                return Collections.emptySet();
+            }
+            java.util.Set<Long> interiorCaps = new java.util.LinkedHashSet<>();
+            for (Long keyObj : pendingPacked) {
+                if (keyObj == null) continue;
+                long key = keyObj.longValue();
+                int rx = unpackX(key);
+                int ry = unpackY(key);
+                int rz = unpackZ(key);
+
+                // 下方必须是空心腔体（既非当前世界实心方块，也非待建投影）
+                long belowKey = packPos(rx, ry - 1, rz);
+                if (pendingPacked.contains(belowKey)
+                        || (currentWorld != null && currentWorld.isCurrentlySolid(rx, ry - 1, rz))) {
+                    continue;
+                }
+                if (countOccupiedHorizontalNeighbors(rx, ry, rz, pendingPacked, currentWorld) < 4) {
+                    continue;
+                }
+                if (countOccupiedHorizontalNeighbors(rx, ry - 1, rz, pendingPacked, currentWorld) < 4) {
+                    continue;
+                }
+                interiorCaps.add(key);
+            }
+            if (interiorCaps.isEmpty()) {
+                return Collections.emptySet();
+            }
+
+            java.util.Set<Long> deferred = new java.util.HashSet<>();
+            for (Long capObj : interiorCaps) {
+                long capKey = capObj.longValue();
+                int rx = unpackX(capKey);
+                int ry = unpackY(capKey);
+                int rz = unpackZ(capKey);
+
+                int bestDirIdx = -1;
+                double bestDistSq = Double.POSITIVE_INFINITY;
+                for (int di = 0; di < CARDINAL_XZ.length; di++) {
+                    int dx = CARDINAL_XZ[di][0];
+                    int dz = CARDINAL_XZ[di][1];
+                    int wx = rx + dx;
+                    int wz = rz + dz;
+                    long lowerWinKey = packPos(wx, ry - 1, wz);
+                    // 仅可暂缓尚未放置到世界中的待建下层窗口块，且绝不把另一块内部顶盖当作窗口
+                    if (!pendingPacked.contains(lowerWinKey) || interiorCaps.contains(lowerWinKey)) {
+                        continue;
+                    }
+                    // 窗口外侧一格必须通透，确保玩家能站在外侧地面透过窗口看到内部顶盖支撑面
+                    int outX = rx + dx * 2;
+                    int outZ = rz + dz * 2;
+                    if (pendingPacked.contains(packPos(outX, ry - 1, outZ))
+                            || (currentWorld != null && currentWorld.isCurrentlySolid(outX, ry - 1, outZ))) {
+                        continue;
+                    }
+                    // 确保其余至少一个正交方向仍具备支撑能力，使内部顶盖 R 能获得水平依附面
+                    boolean hasOtherSupportSide = false;
+                    for (int si = 0; si < CARDINAL_XZ.length; si++) {
+                        if (si == di) continue;
+                        int sx = rx + CARDINAL_XZ[si][0];
+                        int sz = rz + CARDINAL_XZ[si][1];
+                        long sideRoof = packPos(sx, ry, sz);
+                        long sideWall = packPos(sx, ry - 1, sz);
+                        if (deferred.contains(sideRoof) || deferred.contains(sideWall)) {
+                            continue;
+                        }
+                        boolean roofPresent = pendingPacked.contains(sideRoof)
+                                || (currentWorld != null && currentWorld.isCurrentlySolid(sx, ry, sz));
+                        boolean wallPresent = pendingPacked.contains(sideWall)
+                                || (currentWorld != null && currentWorld.isCurrentlySolid(sx, ry - 1, sz));
+                        if (roofPresent && wallPresent) {
+                            hasOtherSupportSide = true;
+                            break;
+                        }
+                    }
+                    if (!hasOtherSupportSide) {
+                        continue;
+                    }
+                    double dSq = (double) (outX - playerFeetX) * (outX - playerFeetX)
+                            + (double) (outZ - playerFeetZ) * (outZ - playerFeetZ);
+                    if (dSq < bestDistSq) {
+                        bestDistSq = dSq;
+                        bestDirIdx = di;
+                    }
+                }
+
+                if (bestDirIdx >= 0) {
+                    int wx = rx + CARDINAL_XZ[bestDirIdx][0];
+                    int wz = rz + CARDINAL_XZ[bestDirIdx][1];
+                    long lowK = packPos(wx, ry - 1, wz);
+                    long highK = packPos(wx, ry, wz);
+                    deferred.add(lowK);
+                    if (pendingPacked.contains(highK) && !interiorCaps.contains(highK)) {
+                        deferred.add(highK);
+                    }
+                }
+            }
+            return deferred;
+        }
+    }
+
+    /** 用于确定性自底向上、由内向外且感知支撑面与防封口窗口的投影候选记录。 */
     public static final class BuildCandidate {
         public final int index;
         public final int y;
@@ -164,19 +450,29 @@ public final class ProjectionMath {
         public final boolean inInventory;
         public final double distSq;
         public final boolean inPlaceReady;
+        public final boolean deferredForInteriorAccess;
+        public final int interiorPriority;
 
         public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory, double distSq) {
-            this(index, y, hasSupport, inInventory, distSq, false);
+            this(index, y, hasSupport, inInventory, distSq, false, false, 0);
         }
 
         public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory,
                               double distSq, boolean inPlaceReady) {
+            this(index, y, hasSupport, inInventory, distSq, inPlaceReady, false, 0);
+        }
+
+        public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory,
+                              double distSq, boolean inPlaceReady,
+                              boolean deferredForInteriorAccess, int interiorPriority) {
             this.index = index;
             this.y = y;
             this.hasSupport = hasSupport;
             this.inInventory = inInventory;
             this.distSq = distSq;
             this.inPlaceReady = inPlaceReady;
+            this.deferredForInteriorAccess = deferredForInteriorAccess;
+            this.interiorPriority = interiorPriority;
         }
     }
 
@@ -193,8 +489,10 @@ public final class ProjectionMath {
 
     private static boolean isBetter(BuildCandidate a, BuildCandidate b) {
         if (a.hasSupport != b.hasSupport) return a.hasSupport;
+        if (a.deferredForInteriorAccess != b.deferredForInteriorAccess) return !a.deferredForInteriorAccess;
         if (a.y != b.y) return a.y < b.y;
         if (a.inInventory != b.inInventory) return a.inInventory;
+        if (a.interiorPriority != b.interiorPriority) return a.interiorPriority > b.interiorPriority;
         if (a.inPlaceReady != b.inPlaceReady) return a.inPlaceReady;
         return a.distSq < b.distSq;
     }
