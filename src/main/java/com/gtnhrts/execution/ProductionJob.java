@@ -1796,11 +1796,11 @@ public final class ProductionJob {
                             .withNextTargetHint(postCollectHint);
             startStep(pla, s.stageIndex, false, true, pla.getCurrentHighlightPos());
         } else if (readyToCollect.isMultiblock()) {
-            Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(s.stageIndex);
+            Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(s.stageIndex);
             MultiblockProcessAction mb = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, prot);
             startStep(mb, s.stageIndex, false, true, mb.getCurrentHighlightPos());
         } else {
-            Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(s.stageIndex);
+            Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(s.stageIndex);
             MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.COLLECT_OR_TOPUP, hasOtherWork, prot)
                     .withNextTargetHint(postCollectHint);
             startStep(mp, s.stageIndex, false, true, mp.getStation().pos);
@@ -1870,11 +1870,11 @@ public final class ProductionJob {
                     GtnhRtsMod.LOG.info("[AntiScald] Immediately topping up hot {} into running {}",
                             carriedHot.displayName, hotTopUp.stage);
                     if (hotTopUp.isMultiblock()) {
-                        Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(hotTopUp.stage.stageIndex);
+                        Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(hotTopUp.stage.stageIndex);
                         MultiblockProcessAction mb = new MultiblockProcessAction(hotTopUp, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, prot);
                         startStep(mb, hotTopUp.stage.stageIndex, false, true, mb.getCurrentHighlightPos());
                     } else {
-                        Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(hotTopUp.stage.stageIndex);
+                        Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(hotTopUp.stage.stageIndex);
                         MachineProcessAction mp = new MachineProcessAction(hotTopUp, MachineProcessAction.Mode.COLLECT_OR_TOPUP, false, prot)
                                 .withNextTargetHint(resolvePostCollectTargetHint(mc, hotTopUp));
                         startStep(mp, hotTopUp.stage.stageIndex, false, true, mp.getStation().pos);
@@ -2770,7 +2770,7 @@ public final class ProductionJob {
             GtnhRtsMod.LOG.info("[ParallelJob] Dispatching ASYNC ({} concurrent) on {}@{}: {}",
                     runningStages.size(), assigned != null ? assigned.displayName : "?",
                     assigned != null ? assigned.pos : "?", readyToStart);
-            Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(readyToStart.stageIndex);
+            Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(readyToStart.stageIndex);
             if (isMultiblock) {
                 MultiblockProcessAction mb = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY, prot);
                 startStep(mb, readyToStart.stageIndex, true, false, mb.getCurrentHighlightPos());
@@ -2781,7 +2781,7 @@ public final class ProductionJob {
             }
         } else {
             ActiveMachineRun run = new ActiveMachineRun(readyToStart, assigned, jobTick);
-            Map<ItemKey, Integer> prot = computeProtectedIngredientsExcludingStage(readyToStart.stageIndex);
+            Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(readyToStart.stageIndex);
             MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.FULL, false, prot)
                     .withNextTargetHint(postStageHint);
             startStep(mp, readyToStart.stageIndex, false, false, mp.getStation().pos);
@@ -3357,6 +3357,49 @@ public final class ProductionJob {
          */
         public static int computeEffectiveTargetSolidReservation(int targetCount, int remainingPlannedTargetOutput) {
             return Math.max(0, Math.max(0, targetCount) - Math.max(0, remainingPlannedTargetOutput));
+        }
+
+        /**
+         * 核算当前时刻真正需要从<b>现有背包与存储箱库存</b>中锁定的净实体固体物品预留量（FIX-037 / FIX-040）：
+         * <p>用全部未完成消耗性固体需求（含最终固体目标 {@code plan.target} 与各未完成阶段的待投固体配料）减去尚未产出的计划内未来固体产量
+         * {@code futurePlannedSolidOutput}，并与非消耗工具/催化剂硬保留额 {@code toolSolidHold} 取上界。
+         * 这样既能保证前道刚造出（{@code completedStages == true}）或原本就由规划器分配给固体工序的现成满流体单元分毫不失，
+         * 又绝不会把将由后序装罐阶段新造出的那批单元提前叠加锁到箱内仅有的旧单元上而阻塞合法的通用流体取用。</p>
+         */
+        public static Map<ItemKey, Integer> computeNetExistingSolidReservations(
+                Map<ItemKey, Integer> consumedSolidDemand,
+                Map<ItemKey, Integer> futurePlannedSolidOutput,
+                Map<ItemKey, Integer> toolSolidHold) {
+            Map<ItemKey, Integer> net = new LinkedHashMap<>();
+            Map<ItemKey, Integer> remFutureOut = futurePlannedSolidOutput != null
+                    ? new LinkedHashMap<>(futurePlannedSolidOutput)
+                    : Collections.emptyMap();
+            if (consumedSolidDemand != null) {
+                for (Map.Entry<ItemKey, Integer> e : consumedSolidDemand.entrySet()) {
+                    ItemKey dk = e.getKey();
+                    int demand = e.getValue() != null ? e.getValue() : 0;
+                    if (dk == null || demand <= 0 || dk.isFluid() || dk.isSmelteryFluid()) {
+                        continue;
+                    }
+                    int coveredByFuture = remFutureOut.isEmpty()
+                            ? 0
+                            : consumeMatchingReservation(remFutureOut, dk, demand);
+                    int netNeed = Math.max(0, demand - coveredByFuture);
+                    if (netNeed > 0) {
+                        net.merge(dk, netNeed, Integer::sum);
+                    }
+                }
+            }
+            if (toolSolidHold != null) {
+                for (Map.Entry<ItemKey, Integer> e : toolSolidHold.entrySet()) {
+                    ItemKey tk = e.getKey();
+                    int hold = e.getValue() != null ? e.getValue() : 0;
+                    if (tk != null && hold > 0 && !tk.isFluid() && !tk.isSmelteryFluid()) {
+                        net.merge(tk, hold, Math::max);
+                    }
+                }
+            }
+            return net;
         }
 
         /** 统计实体预留表 {@code reservedSolidItems} 中与候选容器键 {@code candidateSolidKey} 匹配的预留总件数。 */
@@ -5501,18 +5544,78 @@ public final class ProductionJob {
         return reserved;
     }
 
-    /** 提取当前全作业范围内所有作为「实体固体物品」预留的物品定额映射表（不含虚拟流体键，FIX-040）。 */
+    /** 提取当前全作业范围内所有需从现有库存作为「实体固体物品」锁定的净预留映射表（不含虚拟流体键，FIX-037 / FIX-040）。 */
     private Map<ItemKey, Integer> computeReservedSolidItemCounts() {
-        Map<ItemKey, Integer> all = computeProtectedIngredientsExcludingStage(-1);
-        Map<ItemKey, Integer> solids = new LinkedHashMap<>();
-        for (Map.Entry<ItemKey, Integer> e : all.entrySet()) {
-            ItemKey k = e.getKey();
-            int cnt = e.getValue() != null ? e.getValue() : 0;
-            if (k != null && cnt > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
-                solids.put(k, cnt);
+        return computeNetSolidReservationsExcludingStage(-1);
+    }
+
+    /**
+     * 计算除 {@code excludeStageIdx} 外所有未完成阶段及最终固体目标对现有实体库存的净固体锁定额度（FIX-037 / FIX-040）：
+     * 扣除尚未完工的计划内阶段即将产出的未来固体产量，使已产出/已从初始库存分配的实体满流体单元受到 100% 保护，同时不虚锁尚未造出的在途单元。
+     */
+    private Map<ItemKey, Integer> computeNetSolidReservationsExcludingStage(int excludeStageIdx) {
+        Map<ItemKey, Integer> consumedSolidDemand = new LinkedHashMap<>();
+        Map<ItemKey, Integer> toolSolidHold = new LinkedHashMap<>();
+        Map<ItemKey, Integer> futurePlannedSolidOutput = new LinkedHashMap<>();
+
+        if (plan.target != null && plan.targetCount > 0
+                && !plan.target.isFluid() && !plan.target.isSmelteryFluid()) {
+            consumedSolidDemand.merge(plan.target, plan.targetCount, Integer::sum);
+        }
+        for (int i = 0; i < plan.stages.size(); i++) {
+            if (completedStages[i]) continue;
+            ProductionPlan.PlannedStage s = plan.stages.get(i);
+            ActiveMachineRun run = runningStages.get(i);
+
+            ItemKey out = s.recipe.primaryOutput;
+            if (out != null && !out.isFluid() && !out.isSmelteryFluid()) {
+                int alreadyCollected = run != null ? Math.max(0, run.collectedOutput) : 0;
+                int remOut = Math.max(0, s.expectedOutputCount - alreadyCollected);
+                if (remOut > 0) {
+                    futurePlannedSolidOutput.merge(out, remOut, Integer::sum);
+                }
+            }
+            if (run == null && s.recipe.outputChance >= 10000 && s.recipe.extraOutputs != null) {
+                int safeBatches = Math.max(1, s.batches);
+                for (com.gtnhrts.recipe.RecipeStep.ItemAmount ex : s.recipe.extraOutputs) {
+                    if (ex != null && ex.item != null && ex.count > 0
+                            && !ex.item.isFluid() && !ex.item.isSmelteryFluid()) {
+                        futurePlannedSolidOutput.merge(ex.item, ex.count * safeBatches, Integer::sum);
+                    }
+                }
+            }
+
+            if (i == excludeStageIdx) continue;
+            if (run != null) {
+                for (Map.Entry<ItemKey, Integer> e : run.remainingItemsToLoad.entrySet()) {
+                    ItemKey k = e.getKey();
+                    int v = e.getValue() != null ? e.getValue() : 0;
+                    if (k != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
+                        consumedSolidDemand.merge(k, v, Integer::sum);
+                    }
+                }
+                for (ItemKey cat : run.catalystsToLoad) {
+                    if (cat != null && !cat.isFluid() && !cat.isSmelteryFluid()) {
+                        toolSolidHold.merge(cat, 1, Integer::sum);
+                    }
+                }
+            } else {
+                for (Map.Entry<ItemKey, Integer> e : s.consumedInputs.entrySet()) {
+                    ItemKey k = e.getKey();
+                    int v = e.getValue() != null ? e.getValue() : 0;
+                    if (k != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
+                        consumedSolidDemand.merge(k, v, Integer::sum);
+                    }
+                }
+                for (ItemKey tool : s.requiredTools) {
+                    if (tool != null && !tool.isFluid() && !tool.isSmelteryFluid()) {
+                        toolSolidHold.merge(tool, 1, Integer::sum);
+                    }
+                }
             }
         }
-        return solids;
+        return FluidContainerReservationPolicy.computeNetExistingSolidReservations(
+                consumedSolidDemand, futurePlannedSolidOutput, toolSolidHold);
     }
 
     /** 计算扣除玩家随身已持有的实体份额后，仍需在周边存储箱中受实体预留保护（禁作通用流体取用）的剩余定额（FIX-040）。 */

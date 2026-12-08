@@ -30,7 +30,25 @@ public final class ItemKeyAdapter {
     private static final ConcurrentHashMap<Item, String> ITEM_REGISTRY_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Item, Set<String>> ORE_TAGS_META0_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<ItemMetaKey, Set<String>> ORE_TAGS_CACHE = new ConcurrentHashMap<>();
+    /** 缓存离散固定容量流体容器（如 GT 30xxx 化学单元、IC2 水/岩浆单元、各类水桶/胶囊）所含流体规格，避免规划搜索期间重复构建探测物品栈（FIX-037）。 */
+    private static final ConcurrentHashMap<ItemKey, ContainedFluidInfo> DISCRETE_CONTAINER_FLUID_CACHE = new ConcurrentHashMap<>();
+    private static final ContainedFluidInfo NO_CONTAINED_FLUID_SENTINEL = new ContainedFluidInfo("", 0);
     private static volatile ItemKey cachedUniversalFluidCellKey;
+
+    /**
+     * 离散固定容量实体流体容器的单件内部流体描述（零 Minecraft 类依赖，FIX-037）。
+     */
+    public static final class ContainedFluidInfo {
+        /** 归一化小写流体注册名（不含 {@code fluid:} 前缀）。 */
+        public final String fluidName;
+        /** 单件满容器所含固定流体毫桶数（例如标准单元与桶均为 {@code 1000}）。 */
+        public final int amountMb;
+
+        public ContainedFluidInfo(String fluidName, int amountMb) {
+            this.fluidName = fluidName;
+            this.amountMb = amountMb;
+        }
+    }
 
     static final class ItemMetaKey {
         final Item item;
@@ -368,6 +386,118 @@ public final class ItemKeyAdapter {
             // 无头单元测试环境下未初始化 Minecraft 物品注册表或流体容器表，安全回退至默认毫桶数
         }
         return fallbackMb;
+    }
+
+    /**
+     * 判断给定 {@link ItemKey} 是否属于可变容量通用流体载体（如 IC2 通用流体单元 {@code IC2:itemFluidCell}、
+     * GT 大型金属流体单元 {@code 32405..32420} 或容量烧瓶），而非可作为固体配料直接入机的固定容量离散流体单元/桶（FIX-037）。
+     */
+    public static boolean isVariableCapacityFluidCarrierKey(ItemKey key) {
+        if (key == null || key.isFluid() || key.isSmelteryFluid() || key.registryId == null) {
+            return false;
+        }
+        String reg = key.registryId;
+        if (MatchLogic.hasMatchingBaseRegistry("IC2:itemFluidCell", reg)) {
+            return true;
+        }
+        if (MatchLogic.hasMatchingBaseRegistry("gregtech:gt.metaitem.01", reg)
+                && key.meta >= 32405 && key.meta <= 32420) {
+            return true;
+        }
+        return reg.startsWith("gregtech:gt.Volumetric_Flask");
+    }
+
+    /**
+     * 无头安全解析离散固定容量固体流体容器（排除可变毫桶 UFC/大型流体单元）所盛装的流体名称与单件容量（FIX-037）：
+     * 实机环境下优先通过一次 {@link #toStack(ItemKey)} + {@link #getContainedFluid(ItemStack)} 解析并写入线程安全缓存（自动覆盖全模组桶/胶囊/单元）；
+     * 无头 JUnit 环境下零异常回退至 {@code #fluid=} 标签及标准 IC2/原版/匠魂容器映射表。
+     */
+    public static ContainedFluidInfo resolveDiscreteContainedFluidSafe(ItemKey key) {
+        if (key == null || key.isFluid() || key.isSmelteryFluid()
+                || key.meta == ItemKey.WILDCARD_META || key.registryId == null
+                || isVariableCapacityFluidCarrierKey(key)) {
+            return null;
+        }
+        ContainedFluidInfo cached = DISCRETE_CONTAINER_FLUID_CACHE.get(key);
+        if (cached != null) {
+            return cached == NO_CONTAINED_FLUID_SENTINEL ? null : cached;
+        }
+        String tagFluid = MatchLogic.extractFluidNameFromKey(key);
+        if (tagFluid != null && !tagFluid.isEmpty()) {
+            int unitMb = 1000;
+            boolean liveRegistryAvailable = false;
+            try {
+                ItemStack probe = toStack(key);
+                if (probe != null && probe.getItem() != null) {
+                    liveRegistryAvailable = true;
+                    if (isPartialFluidContainer(probe) && getContainerCapacity(probe) > 1000) {
+                        DISCRETE_CONTAINER_FLUID_CACHE.putIfAbsent(key, NO_CONTAINED_FLUID_SENTINEL);
+                        return null;
+                    }
+                    FluidStack fs = getContainedFluid(probe);
+                    if (fs != null && fs.amount > 0) {
+                        unitMb = fs.amount;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // 无头单测环境未加载 MC 物品注册表，沿用标准 1000 mB 离散单元容量
+            }
+            ContainedFluidInfo info = new ContainedFluidInfo(tagFluid, Math.max(1, unitMb));
+            if (liveRegistryAvailable) {
+                DISCRETE_CONTAINER_FLUID_CACHE.putIfAbsent(key, info);
+            }
+            return info;
+        }
+        try {
+            ItemStack probe = toStack(key);
+            if (probe != null && probe.getItem() != null) {
+                if (isPartialFluidContainer(probe) && getContainerCapacity(probe) > 1000) {
+                    DISCRETE_CONTAINER_FLUID_CACHE.putIfAbsent(key, NO_CONTAINED_FLUID_SENTINEL);
+                    return null;
+                }
+                FluidStack fs = getContainedFluid(probe);
+                if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                    String norm = MatchLogic.normalizeFluidName(fs.getFluid().getName());
+                    if (norm != null && !norm.isEmpty()) {
+                        ContainedFluidInfo info = new ContainedFluidInfo(norm, fs.amount);
+                        DISCRETE_CONTAINER_FLUID_CACHE.putIfAbsent(key, info);
+                        return info;
+                    }
+                }
+                DISCRETE_CONTAINER_FLUID_CACHE.putIfAbsent(key, NO_CONTAINED_FLUID_SENTINEL);
+                return null;
+            }
+        } catch (Throwable ignored) {
+            // 无头单测环境安全回退至下方纯 Java 常见离散流体容器表
+        }
+        return resolveHeadlessDiscreteFluidFallback(key);
+    }
+
+    /** 纯 Java 无头兜底映射：识别不含 {@code #fluid=} 后缀的常见离散满流体容器（IC2 水/岩浆单元、原版桶、匠魂陶桶、铁路防腐木油桶）。 */
+    private static ContainedFluidInfo resolveHeadlessDiscreteFluidFallback(ItemKey key) {
+        String regLower = key.registryId.toLowerCase(Locale.ROOT);
+        if ("ic2:itemcellempty".equals(regLower)) {
+            if (key.meta == 1) return new ContainedFluidInfo("water", 1000);
+            if (key.meta == 2) return new ContainedFluidInfo("lava", 1000);
+            return null;
+        }
+        if ("minecraft:water_bucket".equals(regLower)
+                || "iguanatweakstconstruct:claybucketwater".equals(regLower)) {
+            return new ContainedFluidInfo("water", 1000);
+        }
+        if ("minecraft:lava_bucket".equals(regLower)
+                || "iguanatweakstconstruct:claybucketlava".equals(regLower)) {
+            return new ContainedFluidInfo("lava", 1000);
+        }
+        if ("minecraft:milk_bucket".equals(regLower)
+                || "iguanatweakstconstruct:claybucketmilk".equals(regLower)) {
+            return new ContainedFluidInfo("milk", 1000);
+        }
+        if ("iguanatweakstconstruct:claybucketcreosote".equals(regLower)
+                || "railcraft:fluid.creosote.bucket".equals(regLower)) {
+            return new ContainedFluidInfo("creosote", 1000);
+        }
+        return null;
     }
 
     /**

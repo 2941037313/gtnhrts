@@ -4461,4 +4461,221 @@ class CraftReliabilityFixesTest {
         assertEquals(4, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
                 .computeEffectiveTargetSolidReservation(4, 0));
     }
+
+    /**
+     * [FIX-037 / BUG-037] 验证规划期离散满流体单元（30012 氮单元、30023 氯单元、30683 氢氯酸单元、30668 氯仿单元）
+     * 与虚拟 fluid:<name> 库存的双向镜像核销、DAG 初始批次依赖传递、祖先目标防自噬以及运行期净实体预留守恒。
+     */
+    @Test
+    void fix037PlannerFluidContainerStockMirrorPreventsDoubleCountAndAncestorSelfElectrolyze() {
+        // 1. [HV 0356 氨气 700L/2000L 氮气缺口实机同构复现]：
+        //    库存持有 1 只非满氮气 UFC（700L）+ 2x 氮单元（30012，2000L）-> StationRegistry 登记 fluid:nitrogen=2700, 30012=2。
+        //    合成目标同时需要 2x 实体氮单元（固体工序）与 2000L fluid:nitrogen（流体工序）：
+        //    修复后固体工序占走 2x 氮单元时同步将虚拟 fluid:nitrogen 从 2700L 核销至 700L，迫使规划器补排离心空气产氮并建立精确 dependsOn！
+        ItemKey nitrogenFluid = ItemKey.fluid("nitrogen", "氮");
+        ItemKey nitrogenUfc = ItemKey.of("IC2:itemFluidCell#fluid=nitrogen", 0, "通用流体单元 (氮)");
+        ItemKey nitrogenCell = ItemKey.of("gregtech:gt.metaitem.01#fluid=nitrogen", 30012, "氮单元");
+        ItemKey hydrogenCell = ItemKey.of("gregtech:gt.metaitem.01#fluid=hydrogen", 30001, "氢单元");
+        ItemKey emptyCell = ItemKey.of("IC2:itemCellEmpty", 0, "空单元");
+        ItemKey emptyUfc = ItemKey.of("IC2:itemFluidCell", 0, "通用流体单元");
+        ItemKey catalystDust = ItemKey.of("gregtech:gt.metaitem.01", 2032, "铁粉");
+        ItemKey nitricIntermediate = ItemKey.of("gregtech:gt.metaitem.01", 30990, "含氮中间体");
+        ItemKey ammoniaBundle = ItemKey.of("gregtech:gt.metaitem.01", 30659, "氨合成批");
+
+        java.util.Map<String, java.util.List<com.gtnhrts.recipe.RecipeStep>> recipesByKey = new java.util.LinkedHashMap<>();
+        com.gtnhrts.recipe.RecipeStep centrifugeAir = new com.gtnhrts.recipe.RecipeStep(
+                "gt:centrifuge_air_n2", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.centrifuge", 2, 1, 80,
+                java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.circuit(1)),
+                java.util.Collections.emptyList(), false, nitrogenFluid, 1000, java.util.Collections.emptyList());
+        com.gtnhrts.recipe.RecipeStep fluidNitrogenStep = new com.gtnhrts.recipe.RecipeStep(
+                "gt:chem_fluid_n2", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.chemicalreactor", 2, 1, 40,
+                java.util.Arrays.asList(
+                        com.gtnhrts.recipe.IngredientSpec.consumed(catalystDust, 1),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(nitrogenFluid, 2000)),
+                java.util.Collections.emptyList(), false, nitricIntermediate, 1, java.util.Collections.emptyList());
+        com.gtnhrts.recipe.RecipeStep finalAmmoniaStep = new com.gtnhrts.recipe.RecipeStep(
+                "gt:chem_ammonia_bundle", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.chemicalreactor", 2, 2, 60,
+                java.util.Arrays.asList(
+                        com.gtnhrts.recipe.IngredientSpec.consumed(nitrogenCell, 2),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(nitricIntermediate, 1)),
+                java.util.Collections.emptyList(), false, ammoniaBundle, 1, java.util.Collections.emptyList());
+        recipesByKey.put(nitrogenFluid.canonicalKey(), java.util.Collections.singletonList(centrifugeAir));
+        recipesByKey.put(nitricIntermediate.canonicalKey(), java.util.Collections.singletonList(fluidNitrogenStep));
+        recipesByKey.put(ammoniaBundle.canonicalKey(), java.util.Collections.singletonList(finalAmmoniaStep));
+
+        java.util.Map<ItemKey, Integer> n2Stock = new java.util.LinkedHashMap<>();
+        n2Stock.put(nitrogenUfc, 1);
+        n2Stock.put(nitrogenCell, 2);
+        n2Stock.put(nitrogenFluid, 2700);
+        n2Stock.put(catalystDust, 4);
+        n2Stock.put(emptyUfc, 16);
+
+        java.util.List<com.gtnhrts.world.WorldStation> hvStations = java.util.Arrays.asList(
+                com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(354, 4, -281), "gt.recipe.centrifuge", "进阶离心机", 2, 362, -1),
+                com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(343, 4, -278), "gt.recipe.chemicalreactor", "进阶化学反应釜 II", 3, 423, -1),
+                com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(327, 4, -280), "gt.recipe.canner", "进阶装罐机", 2, 242, -1),
+                com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(340, 4, -278), "gt.recipe.electrolyzer", "进阶电解机", 2, 372, -1));
+        com.gtnhrts.recipe.IRecipeSource n2Src = target ->
+                target == null ? java.util.Collections.emptyList()
+                        : recipesByKey.getOrDefault(target.canonicalKey(), java.util.Collections.emptyList());
+
+        com.gtnhrts.recipe.ProductionPlan n2Plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+                ammoniaBundle, 1, true, n2Stock, hvStations, n2Src, java.util.Collections.emptyMap(), emptyUfc, null);
+        assertTrue(n2Plan.success, "700L 氮气 UFC + 2x 氮单元必须自动补排离心产氮以覆盖 2000L 流体缺口: " + n2Plan.summary);
+        int airProducerIdx = -1;
+        com.gtnhrts.recipe.ProductionPlan.PlannedStage fluidConsumerStage = null;
+        for (com.gtnhrts.recipe.ProductionPlan.PlannedStage st : n2Plan.stages) {
+            if ("gt:centrifuge_air_n2".equals(st.recipe.recipeId)) {
+                airProducerIdx = st.stageIndex;
+                assertTrue(st.expectedOutputCount >= 2000, "离心机必须补足至少 2000L 氮气以弥补 1300L 真实净缺口");
+            } else if ("gt:chem_fluid_n2".equals(st.recipe.recipeId)) {
+                fluidConsumerStage = st;
+            }
+        }
+        assertTrue(airProducerIdx >= 0, "规划结果中必须包含离心空气产氮阶段，严禁双重消费 2x 氮单元");
+        assertNotNull(fluidConsumerStage);
+        assertTrue(fluidConsumerStage.dependsOn.contains(airProducerIdx),
+                "FIFO 初始镜像核销后，消耗 fluid:nitrogen 的工序必须显式依赖新建离心产氮阶段");
+
+        // 2. [MV BUG-037 12000L/15000L 氢氯酸退罐陷阱复现]：
+        //    库存 9x UFC(HCl) + 3x 30683(氢氯酸单元) = 物理总量 12000L HCl；请求 6x 三氯氢硅单元（需 15000L HCl）。
+        //    仅有退罐配方时必须诚实判定缺料（诊断树同步报缺料）；补入正向单流体槽合成配方（氢单元 + 氯气 -> 盐酸）后精确补造 3000L HCl！
+        ItemKey hclFluid = ItemKey.fluid("hydrochloricacid_gt5u", "盐酸");
+        ItemKey hclUfc = ItemKey.of("IC2:itemFluidCell#fluid=hydrochloricacid_gt5u", 0, "通用流体单元 (盐酸)");
+        ItemKey hclGtCell = ItemKey.of("gregtech:gt.metaitem.01#fluid=hydrochloricacid_gt5u", 30683, "氢氯酸单元");
+        ItemKey siliconDust = ItemKey.of("gregtech:gt.metaitem.01", 2020, "硅粉");
+        ItemKey trichlorosilane = ItemKey.of("gregtech:gt.metaitem.01#fluid=trichlorosilane", 30972, "三氯氢硅单元");
+        ItemKey chlorineFluid = ItemKey.fluid("chlorine", "氯");
+
+        java.util.Map<String, java.util.List<com.gtnhrts.recipe.RecipeStep>> hclMap = new java.util.LinkedHashMap<>();
+        com.gtnhrts.recipe.RecipeStep uncanHcl = new com.gtnhrts.recipe.RecipeStep(
+                "gt:canner_uncan_hcl", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.canner", 1, -1, 16,
+                java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(hclGtCell, 1)),
+                java.util.Collections.emptyList(), false, hclFluid, 1000,
+                java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(emptyCell, 1)));
+        hclMap.put(hclFluid.canonicalKey(), new java.util.ArrayList<>(java.util.Collections.singletonList(uncanHcl)));
+        hclMap.put(trichlorosilane.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
+                "gt:chem_trichlorosilane", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.chemicalreactor", 1, 1, 60,
+                java.util.Arrays.asList(
+                        com.gtnhrts.recipe.IngredientSpec.consumed(siliconDust, 1),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(hclFluid, 2500),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1)),
+                java.util.Collections.emptyList(), false, trichlorosilane, 1, java.util.Collections.emptyList())));
+        com.gtnhrts.recipe.IRecipeSource hclSrc = target ->
+                target == null ? java.util.Collections.emptyList()
+                        : hclMap.getOrDefault(target.canonicalKey(), java.util.Collections.emptyList());
+
+        java.util.Map<ItemKey, Integer> hclStock = new java.util.LinkedHashMap<>();
+        hclStock.put(hclUfc, 9);
+        hclStock.put(hclGtCell, 3);
+        hclStock.put(hclFluid, 12000);
+        hclStock.put(siliconDust, 16);
+        hclStock.put(emptyCell, 16);
+        hclStock.put(emptyUfc, 16);
+
+        com.gtnhrts.recipe.ProductionPlan trapPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+                trichlorosilane, 6, true, hclStock, hvStations, hclSrc, java.util.Collections.emptyMap(), emptyUfc, null);
+        assertFalse(trapPlan.success, "物理总量仅 12000L HCl 时绝不可将已计入流体的 3x 30683 再次退罐虚增出 15000L");
+        assertNotNull(trapPlan.rootTree);
+        assertTrue(trapPlan.rootTree.missing, "失败诊断树同样必须同步镜像核销并诚实标记缺料节点");
+
+        hclMap.get(hclFluid.canonicalKey()).add(new com.gtnhrts.recipe.RecipeStep(
+                "gt:chem_synth_hcl", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.chemicalreactor", 1, 1, 20,
+                java.util.Arrays.asList(
+                        com.gtnhrts.recipe.IngredientSpec.consumed(hydrogenCell, 1),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(chlorineFluid, 1000)),
+                java.util.Collections.emptyList(), false, hclFluid, 1000,
+                java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(emptyCell, 1))));
+        hclStock.put(hydrogenCell, 3);
+        hclStock.put(ItemKey.fluid("hydrogen", "氢"), 3000);
+        hclStock.put(chlorineFluid, 3000);
+
+        com.gtnhrts.recipe.ProductionPlan synthPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+                trichlorosilane, 6, true, hclStock, hvStations, hclSrc, java.util.Collections.emptyMap(), emptyUfc, null);
+        assertTrue(synthPlan.success, "补齐 3x 氢单元 + 3000L 氯气后必须通过正向化反合成缺失的 3000L HCl: " + synthPlan.summary);
+        assertTrue(synthPlan.stages.stream().anyMatch(
+                s -> "gt:chem_synth_hcl".equals(s.recipe.recipeId) && s.expectedOutputCount == 3000),
+                "必须精确排产 3000L 正向盐酸合成而非调用退罐配方");
+
+        // 3. [HV 0715 增产氯仿单元 30668 防祖先镜像自噬核验]：
+        //    箱内已有 5x 氯仿单元（30668，同时镜像为 fluid:chloroform=5000）。增产 2x 氯仿单元时，
+        //    严禁电解箱内现成的 5x 氯仿单元去获取氯气，必须选用盐粉电解正统路线！
+        ItemKey chloroformCell = ItemKey.of("gregtech:gt.metaitem.01#fluid=chloroform", 30668, "氯仿单元");
+        ItemKey chloroformFluid = ItemKey.fluid("chloroform", "氯仿");
+        ItemKey chlorineCell = ItemKey.of("gregtech:gt.metaitem.01#fluid=chlorine", 30023, "氯单元");
+        ItemKey methaneFluid = ItemKey.fluid("methane", "甲烷");
+        ItemKey saltDust = ItemKey.of("gregtech:gt.metaitem.01", 2817, "盐粉");
+
+        java.util.Map<String, java.util.List<com.gtnhrts.recipe.RecipeStep>> chcl3Map = new java.util.LinkedHashMap<>();
+        chcl3Map.put(chlorineFluid.canonicalKey(), java.util.Arrays.asList(
+                new com.gtnhrts.recipe.RecipeStep(
+                        "gt:electrolyze_chloroform", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                        "gt.recipe.electrolyzer", 2, -1, 40,
+                        java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(chloroformFluid, 1000)),
+                        java.util.Collections.emptyList(), false, chlorineFluid, 3000, java.util.Collections.emptyList()),
+                new com.gtnhrts.recipe.RecipeStep(
+                        "gt:electrolyze_salt", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                        "gt.recipe.electrolyzer", 1, -1, 60,
+                        java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(saltDust, 2)),
+                        java.util.Collections.emptyList(), false, chlorineFluid, 1000, java.util.Collections.emptyList())));
+        chcl3Map.put(chlorineCell.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
+                "gt:can_chlorine", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.canner", 1, -1, 16,
+                java.util.Arrays.asList(
+                        com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(chlorineFluid, 1000)),
+                java.util.Collections.emptyList(), false, chlorineCell, 1, java.util.Collections.emptyList())));
+        chcl3Map.put(chloroformCell.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
+                "gt:chem_chloroform", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.chemicalreactor", 2, 1, 60,
+                java.util.Arrays.asList(
+                        com.gtnhrts.recipe.IngredientSpec.consumed(methaneFluid, 1000),
+                        com.gtnhrts.recipe.IngredientSpec.consumed(chlorineCell, 3)),
+                java.util.Collections.emptyList(), false, chloroformCell, 1, java.util.Collections.emptyList())));
+        com.gtnhrts.recipe.IRecipeSource chcl3Src = target ->
+                target == null ? java.util.Collections.emptyList()
+                        : chcl3Map.getOrDefault(target.canonicalKey(), java.util.Collections.emptyList());
+
+        java.util.Map<ItemKey, Integer> chcl3Stock = new java.util.LinkedHashMap<>();
+        chcl3Stock.put(chloroformCell, 5);
+        chcl3Stock.put(chloroformFluid, 5000);
+        chcl3Stock.put(methaneFluid, 4000);
+        chcl3Stock.put(saltDust, 32);
+        chcl3Stock.put(emptyCell, 16);
+        chcl3Stock.put(emptyUfc, 16);
+
+        com.gtnhrts.recipe.ProductionPlan chcl3Plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+                chloroformCell, 2, true, chcl3Stock, hvStations, chcl3Src, java.util.Collections.emptyMap(), emptyUfc, null);
+        assertTrue(chcl3Plan.success, "增产氯仿单元必须经盐粉电解正统路线成功规划: " + chcl3Plan.summary);
+        assertFalse(chcl3Plan.stages.stream().anyMatch(s -> "gt:electrolyze_chloroform".equals(s.recipe.recipeId)),
+                "增产氯仿单元时严禁电解拆毁箱内已有的氯仿单元");
+        assertTrue(chcl3Plan.stages.stream().anyMatch(s -> "gt:electrolyze_salt".equals(s.recipe.recipeId)),
+                "增产氯仿单元应当通过盐粉电解获取氯气");
+
+        // 4. [运行期净实体固体预留守恒验证]：在装罐阶段尚未完工前不虚锁旧单元；装罐完工后立即 100% 锁定新造单元，且工具永不抵扣
+        ItemKey moldShape = ItemKey.of("gregtech:gt.metaitem.01", 32354, "模头（单元）");
+        java.util.Map<ItemKey, Integer> solidDemand = new java.util.LinkedHashMap<>();
+        solidDemand.put(chlorineCell, 16);
+        java.util.Map<ItemKey, Integer> futurePlannedBeforeCan = new java.util.LinkedHashMap<>();
+        futurePlannedBeforeCan.put(chlorineCell, 16);
+        java.util.Map<ItemKey, Integer> toolHold = java.util.Collections.singletonMap(moldShape, 1);
+
+        java.util.Map<ItemKey, Integer> netBeforeCan = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computeNetExistingSolidReservations(solidDemand, futurePlannedBeforeCan, toolHold);
+        assertEquals(0, netBeforeCan.getOrDefault(chlorineCell, 0).intValue(),
+                "装罐阶段尚未产出 16x 氯单元前，不得把未来在途需求提前虚锁到箱内旧单元上");
+        assertEquals(1, netBeforeCan.getOrDefault(moldShape, 0).intValue(),
+                "可复用模具/工具保留额必须始终恒定受保护");
+
+        java.util.Map<ItemKey, Integer> netAfterCan = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computeNetExistingSolidReservations(solidDemand, java.util.Collections.emptyMap(), toolHold);
+        assertEquals(16, netAfterCan.getOrDefault(chlorineCell, 0).intValue(),
+                "装罐阶段一旦完工（futurePlanned=0），刚产出的 16x 氯单元必须立即全额受实体锁定保护");
+    }
 }

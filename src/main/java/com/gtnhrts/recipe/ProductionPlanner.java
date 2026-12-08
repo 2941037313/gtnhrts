@@ -301,6 +301,232 @@ public final class ProductionPlanner {
                     && availableOfCraftedVariant >= totalRequired;
         }
     }
+
+    /**
+     * 纯可测策略（FIX-037 / BUG-037）：规划期离散满流体容器（如格雷 {@code 30xxx} 氮/氯/盐酸/氯仿化学单元、
+     * {@code IC2:itemCellEmpty@1/@2} 水/岩浆单元、原版铁桶与匠魂陶桶）与虚拟流体库存（{@code fluid:<name>}）的双向守恒镜像策略。
+     * <p>{@code StationRegistry.addStackAndContainedFluid} 在汇总初始库存时，会将每个实体满容器同时记入固体物品键与虚拟 {@code fluid:<name>} 键。
+     * 本策略在 {@code t=0} 精确识别各离散固定容量容器在虚拟流体池中的镜像份额（自动剥离可变毫桶通用流体单元 UFC 与储罐中的自由流体余量）：
+     * <ul>
+     *   <li>当某工序按<b>固体物品</b>消耗离散容器时，同步从虚拟 {@code fluid:<name>} 库存中扣减被消耗镜像份额对应的毫桶数；</li>
+     *   <li>当某工序按<b>通用流体</b>消耗 {@code fluid:<name>} 时，优先消耗自由流体（UFC / 储罐 / 计划内新产流体），一旦剩余流体低于离散镜像总额，
+     *       同步按整单元向上取整扣减对应离散实体容器库存，彻底根除同一只满单元被固体与流体工序重复双花或送入装罐机退罐虚增流体；</li>
+     *   <li>当递归祖先栈 {@code visiting} 正在合成某离散满容器本身（如增产 {@code 24x 氯仿单元 30668}）时，锁定该祖先容器对应的镜像流体份额，
+     *       严禁规划器将箱内现成目标单元当作虚拟流体电解拆毁自噬。</li>
+     * </ul></p>
+     */
+    public static final class FluidContainerStockMirrorPolicy {
+        private FluidContainerStockMirrorPolicy() {}
+
+        /**
+         * 扫描初始库存表，计算每种离散固定容量满流体容器实际被镜像计入虚拟 {@code fluid:<name>} 池的初始件数映射表。
+         * 若合成单测未向库存注入对应的虚拟 {@code fluid:<name>} 条目，则镜像件数自然为 {@code 0}，绝不误扣。
+         */
+        public static Map<ItemKey, Integer> initMirroredContainerCounts(Map<ItemKey, Integer> stock) {
+            Map<ItemKey, Integer> mirrored = new LinkedHashMap<>();
+            if (stock == null || stock.isEmpty()) {
+                return mirrored;
+            }
+            Map<String, Long> remainingFluidBudgets = new LinkedHashMap<>();
+            for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
+                ItemKey k = e.getKey();
+                int amt = e.getValue() != null ? e.getValue() : 0;
+                if (k != null && amt > 0 && k.isFluid()) {
+                    String fn = ItemKeyAdapter.MatchLogic.normalizeFluidName(k.getFluidName());
+                    if (fn != null && !fn.isEmpty()) {
+                        remainingFluidBudgets.merge(fn, (long) amt, Long::sum);
+                    }
+                }
+            }
+            if (remainingFluidBudgets.isEmpty()) {
+                return mirrored;
+            }
+            for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
+                ItemKey ck = e.getKey();
+                int cnt = e.getValue() != null ? e.getValue() : 0;
+                if (ck == null || cnt <= 0 || ck.isFluid() || ck.isSmelteryFluid()) {
+                    continue;
+                }
+                ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(ck);
+                if (info == null || info.fluidName == null || info.fluidName.isEmpty() || info.amountMb <= 0) {
+                    continue;
+                }
+                long budget = remainingFluidBudgets.getOrDefault(info.fluidName, 0L);
+                if (budget < info.amountMb) {
+                    continue;
+                }
+                int mirroredItems = (int) Math.min((long) cnt, budget / (long) info.amountMb);
+                if (mirroredItems > 0) {
+                    mirrored.put(ck, mirroredItems);
+                    remainingFluidBudgets.put(info.fluidName, budget - (long) mirroredItems * (long) info.amountMb);
+                }
+            }
+            return mirrored;
+        }
+
+        /**
+         * 计算虚拟流体 {@code fluidName} 当前仍寄存在祖先递归栈 {@code visiting} 目标固体单元内的受保护毫桶数，
+         * 防止在生产某满流体单元（如 {@code 氯仿单元}）的子树中反向电解箱内已有的同种满单元。
+         */
+        public static int computeAncestorLockedFluidMb(String fluidName,
+                                                       Map<ItemKey, Integer> mirroredContainers,
+                                                       Set<ItemKey> visiting) {
+            if (fluidName == null || fluidName.isEmpty()
+                    || mirroredContainers == null || mirroredContainers.isEmpty()
+                    || visiting == null || visiting.isEmpty()) {
+                return 0;
+            }
+            String want = ItemKeyAdapter.MatchLogic.normalizeFluidName(fluidName);
+            if (want == null || want.isEmpty()) {
+                return 0;
+            }
+            long lockedMb = 0L;
+            for (Map.Entry<ItemKey, Integer> e : mirroredContainers.entrySet()) {
+                ItemKey ck = e.getKey();
+                int mCnt = e.getValue() != null ? e.getValue() : 0;
+                if (ck == null || mCnt <= 0) continue;
+                ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(ck);
+                if (info == null || !want.equals(info.fluidName)) continue;
+                for (ItemKey anc : visiting) {
+                    if (anc != null && !anc.isFluid() && !anc.isSmelteryFluid()
+                            && (ck.equals(anc) || (ck.meta != ItemKey.WILDCARD_META && ck.matches(anc)))) {
+                        lockedMb += (long) mCnt * (long) Math.max(1, info.amountMb);
+                        break;
+                    }
+                }
+            }
+            return (int) Math.min((long) Integer.MAX_VALUE, lockedMb);
+        }
+
+        /**
+         * 在扣减 {@code consumedKey} 库存（扣前数量为 {@code previousHave}，请求扣减量为 {@code amountRequested}）后，
+         * 同步执行离散固体容器与虚拟 {@code fluid:<name>} 库存的双向镜像核销。
+         */
+        public static void applyMirroredConsumption(Map<ItemKey, Integer> stock,
+                                                    Map<ItemKey, Integer> mirroredContainers,
+                                                    ItemKey consumedKey,
+                                                    int previousHave,
+                                                    int amountRequested) {
+            if (stock == null || mirroredContainers == null || mirroredContainers.isEmpty()
+                    || consumedKey == null || previousHave <= 0 || amountRequested <= 0) {
+                return;
+            }
+            int actualTaken = Math.min(previousHave, amountRequested);
+            if (actualTaken <= 0) {
+                return;
+            }
+            if (consumedKey.isFluid()) {
+                String wantFluid = ItemKeyAdapter.MatchLogic.normalizeFluidName(consumedKey.getFluidName());
+                if (wantFluid == null || wantFluid.isEmpty()) {
+                    return;
+                }
+                int remainingFluidAllowedMb = Math.max(0, previousHave - actualTaken);
+                long totalMirroredMb = 0L;
+                List<ItemKey> matchingContainers = null;
+                for (Map.Entry<ItemKey, Integer> e : mirroredContainers.entrySet()) {
+                    ItemKey ck = e.getKey();
+                    int mCnt = e.getValue() != null ? e.getValue() : 0;
+                    if (ck == null || mCnt <= 0) continue;
+                    ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(ck);
+                    if (info != null && wantFluid.equals(info.fluidName)) {
+                        totalMirroredMb += (long) mCnt * (long) Math.max(1, info.amountMb);
+                        if (matchingContainers == null) {
+                            matchingContainers = new ArrayList<>(4);
+                        }
+                        matchingContainers.add(ck);
+                    }
+                }
+                long excessMb = totalMirroredMb - (long) remainingFluidAllowedMb;
+                if (excessMb <= 0L || matchingContainers == null) {
+                    return;
+                }
+                for (ItemKey ck : matchingContainers) {
+                    if (excessMb <= 0L) break;
+                    int mCnt = mirroredContainers.getOrDefault(ck, 0);
+                    if (mCnt <= 0) continue;
+                    ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(ck);
+                    int unitMb = info != null ? Math.max(1, info.amountMb) : 1000;
+                    long neededContainers = (excessMb + (long) unitMb - 1L) / (long) unitMb;
+                    int deduct = (int) Math.min((long) mCnt, neededContainers);
+                    if (deduct > 0) {
+                        mirroredContainers.put(ck, mCnt - deduct);
+                        int curStockCnt = stock.getOrDefault(ck, 0);
+                        stock.put(ck, Math.max(0, curStockCnt - deduct));
+                        excessMb -= (long) deduct * (long) unitMb;
+                    }
+                }
+                return;
+            }
+            if (!consumedKey.isSmelteryFluid()) {
+                int mirroredBefore = mirroredContainers.getOrDefault(consumedKey, 0);
+                if (mirroredBefore <= 0) {
+                    return;
+                }
+                int remainingItems = Math.max(0, previousHave - actualTaken);
+                if (mirroredBefore <= remainingItems) {
+                    return;
+                }
+                int mirroredConsumed = mirroredBefore - remainingItems;
+                mirroredContainers.put(consumedKey, remainingItems);
+                ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(consumedKey);
+                if (info == null || info.fluidName == null || info.fluidName.isEmpty()) {
+                    return;
+                }
+                long fluidToDeduct = (long) mirroredConsumed * (long) Math.max(1, info.amountMb);
+                for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
+                    ItemKey fk = e.getKey();
+                    int curMb = e.getValue() != null ? e.getValue() : 0;
+                    if (fk != null && fk.isFluid() && curMb > 0
+                            && info.fluidName.equals(ItemKeyAdapter.MatchLogic.normalizeFluidName(fk.getFluidName()))) {
+                        int nextMb = (int) Math.max(0L, (long) curMb - fluidToDeduct);
+                        e.setValue(nextMb);
+                        fluidToDeduct -= (long) (curMb - nextMb);
+                        if (fluidToDeduct <= 0L) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        /**
+         * 当矿辞单变体归并（FIX-039）将先前从初始库存暂扣的固体物品退回库存时，无损还原其对应的镜像容器份额与虚拟流体毫桶数。
+         */
+        public static void refundMirroredSolidConsumption(Map<ItemKey, Integer> stock,
+                                                          Map<ItemKey, Integer> mirroredContainers,
+                                                          ItemKey refundedSolidKey,
+                                                          int refundCount,
+                                                          int preConsumeMirroredCount) {
+            if (stock == null || refundedSolidKey == null || refundCount <= 0) {
+                return;
+            }
+            stock.merge(refundedSolidKey, refundCount, Integer::sum);
+            if (mirroredContainers == null || preConsumeMirroredCount <= 0) {
+                return;
+            }
+            int curMirrored = mirroredContainers.getOrDefault(refundedSolidKey, 0);
+            int restoredMirrored = Math.min(preConsumeMirroredCount, curMirrored + refundCount);
+            int deltaMirrored = restoredMirrored - curMirrored;
+            if (deltaMirrored <= 0) {
+                return;
+            }
+            mirroredContainers.put(refundedSolidKey, restoredMirrored);
+            ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(refundedSolidKey);
+            if (info == null || info.fluidName == null || info.fluidName.isEmpty()) {
+                return;
+            }
+            int addMb = (int) Math.min(1_000_000_000L, (long) deltaMirrored * (long) Math.max(1, info.amountMb));
+            for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
+                ItemKey fk = e.getKey();
+                if (fk != null && fk.isFluid()
+                        && info.fluidName.equals(ItemKeyAdapter.MatchLogic.normalizeFluidName(fk.getFluidName()))) {
+                    int cur = e.getValue() != null ? e.getValue() : 0;
+                    e.setValue((int) Math.min(1_000_000_000L, (long) cur + (long) addMb));
+                    return;
+                }
+            }
+        }
+    }
     /** 将消耗单一流体超过 16,000L 的多批次阶段拆分为子块，使约 24 个通用流体单元即可胜任任意规模的生产。 */
     private static final int MAX_FLUID_CHUNK_MB = 16000;
     /** 将重复的固体加工阶段合并为单次批量运行，单阶段最多合并 4 整组（256 个物品）。 */
@@ -955,6 +1181,9 @@ public final class ProductionPlanner {
             boolean strictPerSmelteryFluidStock) {
         Map<ItemKey, List<LotEntry>> lots = new LinkedHashMap<>();
         Map<ItemKey, Integer> toolProducer = new LinkedHashMap<>();
+        // FIX-037：在 FIFO 生产者-消费者台账中同步追踪 t=0 初始库存离散容器与虚拟 fluid:<name> 的耦合镜像份额，
+        // 确保前序固体工序占走初始单元后，后序流体工序能精确挂载到新建产液阶段（producerStageIdx >= 0）的 dependsOn 上！
+        Map<ItemKey, Integer> initMirroredLots = FluidContainerStockMirrorPolicy.initMirroredContainerCounts(initialStock);
         for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
             if (e.getValue() <= 0) continue;
             ItemKey k = e.getKey();
@@ -978,6 +1207,10 @@ public final class ProductionPlanner {
             lots.put(k, list);
             toolProducer.put(k, -1);
         }
+        // 后序遍历（post-order）生成的 rawStages 中，父阶段（如消耗初始库存 2x 氮单元的化反）排在子阶段（消耗 fluid:nitrogen 的前道化反）之后：
+        // 预先将全计划净消耗自 t=0 初始库存的离散固体容器镜像流体从初始虚拟 fluid:<name> 批次（producerStageIdx == -1）中剥离，
+        // 确保排在前面的子阶段不会误扣已被父阶段锁定的实体单元镜像流体而漏建对新建产气阶段的 dependsOn 边（FIX-037）！
+        preDeductSolidDedicatedInitialMirrors(rawStages, lots, initMirroredLots);
 
         int ufcFinalStageIdx = prependedCellStages > 0 ? (prependedCellStages - 1) : -1;
         List<ProductionPlan.PlannedStage> stages = new ArrayList<>(rawStages.size());
@@ -1017,7 +1250,7 @@ public final class ProductionPlanner {
                             if (need <= 0) break;
                             if (lot.remaining <= 0 || !r.explicitDeps.contains(lot.producerStageIdx)) continue;
                             int take = Math.min(lot.remaining, need);
-                            lot.remaining -= take;
+                            consumeLotWithInitialMirror(lots, initMirroredLots, lotEntry.getKey(), lot, take);
                             need -= take;
                             if (lot.producerStageIdx >= 0 && lot.producerStageIdx < i) {
                                 deps.add(lot.producerStageIdx);
@@ -1037,7 +1270,7 @@ public final class ProductionPlanner {
                             if (lot.remaining <= 0 || lot.producerStageIdx >= i) continue;
                             if (!consumerSmeltery.equals(lot.smelteryOwner)) continue;
                             int take = Math.min(lot.remaining, need);
-                            lot.remaining -= take;
+                            consumeLotWithInitialMirror(lots, initMirroredLots, lotEntry.getKey(), lot, take);
                             need -= take;
                             if (lot.producerStageIdx >= 0 && lot.producerStageIdx < i) {
                                 deps.add(lot.producerStageIdx);
@@ -1057,7 +1290,7 @@ public final class ProductionPlanner {
                             continue;
                         }
                         int take = Math.min(lot.remaining, need);
-                        lot.remaining -= take;
+                        consumeLotWithInitialMirror(lots, initMirroredLots, lotEntry.getKey(), lot, take);
                         need -= take;
                         if (lot.producerStageIdx >= 0 && lot.producerStageIdx < i) {
                             deps.add(lot.producerStageIdx);
@@ -1090,6 +1323,178 @@ public final class ProductionPlanner {
                     r.consumedInputs, r.requiredTools, deps));
         }
         return stages;
+    }
+
+    /**
+     * 扣减单笔 FIFO 批次余量，并在扣减 {@code producerStageIdx == -1}（{@code t=0} 初始库存）批次时，
+     * 同步核销离散满流体容器与初始虚拟 {@code fluid:<name>} 批次之间的双向镜像份额（FIX-037）。
+     */
+    /**
+     * 预先从 {@code producerStageIdx == -1} 的初始虚拟 {@code fluid:<name>} 批次中剥离全计划已被净消耗为固体物品的初始离散容器镜像毫桶数（FIX-037），
+     * 消除后序遍历中父阶段晚于子阶段结算造成的初始镜像抢扣与 {@code dependsOn} 漏边。
+     */
+    private static void preDeductSolidDedicatedInitialMirrors(List<RawStage> rawStages,
+                                                              Map<ItemKey, List<LotEntry>> lots,
+                                                              Map<ItemKey, Integer> initMirroredLots) {
+        if (rawStages == null || rawStages.isEmpty() || initMirroredLots == null || initMirroredLots.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<ItemKey, Integer> me : new ArrayList<>(initMirroredLots.entrySet())) {
+            ItemKey ck = me.getKey();
+            int mCnt = me.getValue() != null ? me.getValue() : 0;
+            if (ck == null || mCnt <= 0) continue;
+            long totalConsumed = 0L;
+            long totalProduced = 0L;
+            for (RawStage rs : rawStages) {
+                Map<ItemKey, Integer> resMap = (rs.plannerReservedInputs != null && !rs.plannerReservedInputs.isEmpty())
+                        ? rs.plannerReservedInputs : rs.consumedInputs;
+                for (Map.Entry<ItemKey, Integer> req : resMap.entrySet()) {
+                    ItemKey rk = req.getKey();
+                    int rv = req.getValue() != null ? req.getValue() : 0;
+                    if (rk != null && rv > 0 && !rk.isFluid() && !rk.isSmelteryFluid()
+                            && (ck.matches(rk) || rk.matches(ck))) {
+                        totalConsumed += rv;
+                    }
+                }
+                ItemKey out = rs.recipe.primaryOutput;
+                if (out != null && !out.isFluid() && !out.isSmelteryFluid()
+                        && (ck.matches(out) || out.matches(ck))) {
+                    totalProduced += Math.max(1, rs.expectedOutputCount);
+                }
+                for (RecipeStep.ItemAmount ex : rs.recipe.extraOutputs) {
+                    if (ex != null && ex.item != null && ex.count > 0
+                            && !ex.item.isFluid() && !ex.item.isSmelteryFluid()
+                            && (ck.matches(ex.item) || ex.item.matches(ck))) {
+                        totalProduced += (long) ex.count * (long) Math.max(1, rs.batches);
+                    }
+                }
+            }
+            long netInitialSolidUsed = Math.max(0L, totalConsumed - totalProduced);
+            int dedicatedMirrored = (int) Math.min((long) mCnt, netInitialSolidUsed);
+            if (dedicatedMirrored <= 0) continue;
+            initMirroredLots.put(ck, mCnt - dedicatedMirrored);
+            ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(ck);
+            if (info == null || info.fluidName == null || info.fluidName.isEmpty()) continue;
+            long fluidToDeduct = (long) dedicatedMirrored * (long) Math.max(1, info.amountMb);
+            for (Map.Entry<ItemKey, List<LotEntry>> e : lots.entrySet()) {
+                if (fluidToDeduct <= 0L) break;
+                ItemKey fk = e.getKey();
+                if (fk != null && fk.isFluid()
+                        && info.fluidName.equals(ItemKeyAdapter.MatchLogic.normalizeFluidName(fk.getFluidName()))) {
+                    for (LotEntry fl : e.getValue()) {
+                        if (fluidToDeduct <= 0L) break;
+                        if (fl.producerStageIdx == -1 && fl.remaining > 0) {
+                            int d = (int) Math.min((long) fl.remaining, fluidToDeduct);
+                            fl.remaining -= d;
+                            fluidToDeduct -= (long) d;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void consumeLotWithInitialMirror(Map<ItemKey, List<LotEntry>> lots,
+                                                    Map<ItemKey, Integer> initMirroredLots,
+                                                    ItemKey lotKey,
+                                                    LotEntry lot,
+                                                    int take) {
+        if (lot == null || take <= 0) {
+            return;
+        }
+        int prevRem = lot.remaining;
+        lot.remaining = Math.max(0, prevRem - take);
+        if (lot.producerStageIdx != -1 || lotKey == null || initMirroredLots == null || initMirroredLots.isEmpty()) {
+            return;
+        }
+        if (lotKey.isFluid()) {
+            String wantFluid = ItemKeyAdapter.MatchLogic.normalizeFluidName(lotKey.getFluidName());
+            if (wantFluid == null || wantFluid.isEmpty()) {
+                return;
+            }
+            int remainingInitFluid = 0;
+            for (Map.Entry<ItemKey, List<LotEntry>> e : lots.entrySet()) {
+                ItemKey fk = e.getKey();
+                if (fk != null && fk.isFluid()
+                        && wantFluid.equals(ItemKeyAdapter.MatchLogic.normalizeFluidName(fk.getFluidName()))) {
+                    for (LotEntry le : e.getValue()) {
+                        if (le.producerStageIdx == -1 && le.remaining > 0) {
+                            remainingInitFluid += le.remaining;
+                        }
+                    }
+                }
+            }
+            long totalMirroredMb = 0L;
+            List<ItemKey> matchingContainers = null;
+            for (Map.Entry<ItemKey, Integer> e : initMirroredLots.entrySet()) {
+                ItemKey ck = e.getKey();
+                int mCnt = e.getValue() != null ? e.getValue() : 0;
+                if (ck == null || mCnt <= 0) continue;
+                ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(ck);
+                if (info != null && wantFluid.equals(info.fluidName)) {
+                    totalMirroredMb += (long) mCnt * (long) Math.max(1, info.amountMb);
+                    if (matchingContainers == null) matchingContainers = new ArrayList<>(4);
+                    matchingContainers.add(ck);
+                }
+            }
+            long excessMb = totalMirroredMb - (long) remainingInitFluid;
+            if (excessMb <= 0L || matchingContainers == null) {
+                return;
+            }
+            for (ItemKey ck : matchingContainers) {
+                if (excessMb <= 0L) break;
+                int mCnt = initMirroredLots.getOrDefault(ck, 0);
+                if (mCnt <= 0) continue;
+                ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(ck);
+                int unitMb = info != null ? Math.max(1, info.amountMb) : 1000;
+                int deduct = (int) Math.min((long) mCnt, (excessMb + (long) unitMb - 1L) / (long) unitMb);
+                if (deduct > 0) {
+                    initMirroredLots.put(ck, mCnt - deduct);
+                    List<LotEntry> cLots = lots.get(ck);
+                    if (cLots != null) {
+                        int remDeduct = deduct;
+                        for (LotEntry cl : cLots) {
+                            if (remDeduct <= 0) break;
+                            if (cl.producerStageIdx == -1 && cl.remaining > 0) {
+                                int d = Math.min(cl.remaining, remDeduct);
+                                cl.remaining -= d;
+                                remDeduct -= d;
+                            }
+                        }
+                    }
+                    excessMb -= (long) deduct * (long) unitMb;
+                }
+            }
+            return;
+        }
+        if (!lotKey.isSmelteryFluid()) {
+            int mirroredBefore = initMirroredLots.getOrDefault(lotKey, 0);
+            if (mirroredBefore <= 0 || mirroredBefore <= lot.remaining) {
+                return;
+            }
+            int mirroredConsumed = mirroredBefore - lot.remaining;
+            initMirroredLots.put(lotKey, lot.remaining);
+            ItemKeyAdapter.ContainedFluidInfo info = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(lotKey);
+            if (info == null || info.fluidName == null || info.fluidName.isEmpty()) {
+                return;
+            }
+            long fluidToDeduct = (long) mirroredConsumed * (long) Math.max(1, info.amountMb);
+            for (Map.Entry<ItemKey, List<LotEntry>> e : lots.entrySet()) {
+                if (fluidToDeduct <= 0L) break;
+                ItemKey fk = e.getKey();
+                if (fk != null && fk.isFluid()
+                        && info.fluidName.equals(ItemKeyAdapter.MatchLogic.normalizeFluidName(fk.getFluidName()))) {
+                    for (LotEntry fl : e.getValue()) {
+                        if (fluidToDeduct <= 0L) break;
+                        if (fl.producerStageIdx == -1 && fl.remaining > 0) {
+                            int d = (int) Math.min((long) fl.remaining, fluidToDeduct);
+                            fl.remaining -= d;
+                            fluidToDeduct -= (long) d;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /** 解析原始阶段所归属的物理匠魂冶炼炉控制器坐标（熔化/炉内合金取站点自身坐标，浇铸台/浇铸盆取关联冶炼炉坐标）。 */
@@ -1829,6 +2234,8 @@ public final class ProductionPlanner {
         /** 规划启动时刻（t=0）的只读初始库存快照，用于前置 UFC 隔离在途盈余与固化器绕路判定。 */
         final Map<ItemKey, Integer> initialStock;
         final Map<ItemKey, Integer> stock;
+        /** 记录当前 stock 中仍与虚拟 fluid:<name> 共享镜像额度的 t=0 离散固定容量流体容器数量（FIX-037）。 */
+        final Map<ItemKey, Integer> mirroredContainers;
         final Map<ItemKey, Integer> baseUsed;
         final List<WorldStation> stations;
         final IRecipeSource recipeSource;
@@ -1854,11 +2261,12 @@ public final class ProductionPlanner {
         /** 当前子分支被分配的局部节点上限，以及是否发生过预算截断的标记（防止截断误写入 uncraftableMemo）。 */
         int activeBranchNodeLimit = MAX_SEARCH_NODES;
         boolean sawBudgetAbort = false;
-        /** 缺料诊断树的节点计数、环路探测计数、起始纳秒时间戳与已验证无缺口可达子树记忆集（FIX-027）。 */
+        /** 缺料诊断树的节点计数、环路探测计数、起始纳秒时间戳、无缺口可达记忆集与诊断库存流体镜像账本（FIX-027 / FIX-037）。 */
         int diagNodes = 0;
         int diagCycleOps = 0;
         long diagStartNs = 0L;
         final Set<String> diagCleanReachableMemo = new HashSet<>();
+        Map<ItemKey, Integer> diagMirroredContainers = new LinkedHashMap<>();
         int deepestFailureDepth = -1;
         ProductionPlan.MissingRequirement deepestFailure;
         List<ProductionPlan.MissingRequirement> bestMissing = new ArrayList<>();
@@ -1871,6 +2279,7 @@ public final class ProductionPlanner {
                     ? Collections.emptyMap()
                     : Collections.unmodifiableMap(new LinkedHashMap<>(initialStock));
             this.stock = new LinkedHashMap<>(this.initialStock);
+            this.mirroredContainers = FluidContainerStockMirrorPolicy.initMirroredContainerCounts(this.stock);
             this.baseUsed = new LinkedHashMap<>();
             this.stations = stations == null ? Collections.emptyList() : stations;
             this.recipeSource = recipeSource;
@@ -1949,6 +2358,7 @@ public final class ProductionPlanner {
 
         private static final class Snapshot {
             final Map<ItemKey, Integer> stock;
+            final Map<ItemKey, Integer> mirroredContainers;
             final Map<ItemKey, Integer> baseUsed;
             final Set<ItemKey> reservedTools;
             final Map<BlockPos3, Map<ItemKey, Integer>> smelteryFluidStocks;
@@ -1958,6 +2368,7 @@ public final class ProductionPlanner {
 
             Snapshot(PlannerState s) {
                 this.stock = new LinkedHashMap<>(s.stock);
+                this.mirroredContainers = new LinkedHashMap<>(s.mirroredContainers);
                 this.baseUsed = new LinkedHashMap<>(s.baseUsed);
                 this.reservedTools = new HashSet<>(s.reservedTools);
                 this.smelteryFluidStocks = deepCopySmelteryFluidStocks(s.smelteryFluidStocks);
@@ -1969,6 +2380,8 @@ public final class ProductionPlanner {
             void restore(PlannerState s) {
                 s.stock.clear();
                 s.stock.putAll(stock);
+                s.mirroredContainers.clear();
+                s.mirroredContainers.putAll(mirroredContainers);
                 s.baseUsed.clear();
                 s.baseUsed.putAll(baseUsed);
                 s.reservedTools.clear();
@@ -1984,13 +2397,30 @@ public final class ProductionPlanner {
         }
 
         /**
-         * 查询在当前激活的物理冶炼炉绑定锁（{@code activeSmelteryLock}）约束下，物品 {@code concrete} 的真实可用库存量：
-         * 非冶炼炉流体或未锁定冶炼炉时返回全局库存；锁定特定冶炼炉时严禁借用其他物理炉缸内的熔融金属（FIX-018）。
+         * 查询在当前激活的物理冶炼炉绑定锁（{@code activeSmelteryLock}）与可选祖先递归栈（{@code visiting}）约束下，
+         * 物品 {@code concrete} 的真实可用库存量（FIX-018 / FIX-037）。
          */
         int getAvailableStockForCurrentLock(ItemKey concrete) {
+            return getAvailableStockForCurrentLock(concrete, null);
+        }
+
+        int getAvailableStockForCurrentLock(ItemKey concrete, Set<ItemKey> visiting) {
             if (concrete == null) return 0;
             int globalHave = stock.getOrDefault(concrete, 0);
-            if (globalHave <= 0 || !concrete.isSmelteryFluid() || activeSmelteryLock == null) {
+            if (globalHave <= 0) {
+                return 0;
+            }
+            if (concrete.isFluid()) {
+                if (visiting != null && !visiting.isEmpty() && !mirroredContainers.isEmpty()) {
+                    int ancestorLockedMb = FluidContainerStockMirrorPolicy.computeAncestorLockedFluidMb(
+                            concrete.getFluidName(), mirroredContainers, visiting);
+                    if (ancestorLockedMb > 0) {
+                        return Math.max(0, globalHave - ancestorLockedMb);
+                    }
+                }
+                return globalHave;
+            }
+            if (!concrete.isSmelteryFluid() || activeSmelteryLock == null) {
                 return globalHave;
             }
             Map<ItemKey, Integer> lockedTank = smelteryFluidStocks.get(activeSmelteryLock);
@@ -2017,11 +2447,16 @@ public final class ProductionPlanner {
             }
         }
 
-        /** 从全局库存中扣减指定数量的物品或熔融金属，并在锁定冶炼炉时精准扣减对应物理炉缸的流体存量。 */
+        /**
+         * 从全局库存中扣减指定数量的物品、流体或熔融金属：
+         * 同步核销离散流体容器与虚拟 {@code fluid:<name>} 的双向镜像额度（FIX-037），并在锁定冶炼炉时扣减对应炉缸存量（FIX-018）。
+         */
         void consumeStockForCurrentLock(ItemKey key, int amount) {
             if (key == null || amount <= 0) return;
             int globalHave = stock.getOrDefault(key, 0);
             stock.put(key, Math.max(0, globalHave - amount));
+            FluidContainerStockMirrorPolicy.applyMirroredConsumption(
+                    stock, mirroredContainers, key, globalHave, amount);
             if (!key.isSmelteryFluid()) return;
             if (activeSmelteryLock != null) {
                 Map<ItemKey, Integer> tank = smelteryFluidStocks.get(activeSmelteryLock);
@@ -2046,10 +2481,15 @@ public final class ProductionPlanner {
         }
 
         int countMatching(ItemKey pattern) {
+            return countMatching(pattern, null);
+        }
+
+        int countMatching(ItemKey pattern, Set<ItemKey> visiting) {
             int sum = 0;
             for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
-                if (e.getValue() > 0 && e.getKey().matches(pattern)) {
-                    int avail = getAvailableStockForCurrentLock(e.getKey());
+                if (e.getValue() > 0 && e.getKey().matches(pattern)
+                        && !matchesAnyVisiting(e.getKey(), visiting)) {
+                    int avail = getAvailableStockForCurrentLock(e.getKey(), visiting);
                     if (avail > 0) {
                         sum += avail;
                     }
@@ -2156,7 +2596,10 @@ public final class ProductionPlanner {
                         continue;
                     }
                 }
-                options.add(new CandidateOption(step, assigned, scoreStockReadiness(step, estBatches), reachDepth));
+                Set<ItemKey> stepAncestors = new HashSet<>();
+                if (visiting != null && !visiting.isEmpty()) stepAncestors.addAll(visiting);
+                if (target != null) stepAncestors.add(target);
+                options.add(new CandidateOption(step, assigned, scoreStockReadiness(step, estBatches, stepAncestors), reachDepth));
             }
 
             if (options.isEmpty()) {
@@ -2339,7 +2782,7 @@ public final class ProductionPlanner {
             return sb.toString();
         }
 
-        private int scoreStockReadiness(RecipeStep recipe, int batches) {
+        private int scoreStockReadiness(RecipeStep recipe, int batches, Set<ItemKey> visiting) {
             int safeBatches = Math.max(1, batches);
             int totalSpecs = 0;
             int scoreSum = 0;
@@ -2355,14 +2798,14 @@ public final class ProductionPlanner {
                     }
                 } else {
                     int reqTotal = Math.max(1, spec.count * safeBatches);
-                    int have = countMatchingAny(spec, reqTotal);
+                    int have = countMatchingAny(spec, reqTotal, visiting);
                     if (have >= reqTotal) {
                         scoreSum += 220;
                     } else if (have >= spec.count) {
                         // Bug #18：按库存覆盖比例线性缩放部分库存就绪度得分，
                         // 使库存已有 10/12 金属锭的路线显著优于仅剩 2/12 残余矿粉的路线（避免无谓地把锭磨成粉）！
                         scoreSum += 40 + (int) (120L * have / reqTotal);
-                    } else if (canSatisfyInOneStepFromStock(spec, reqTotal - have)) {
+                    } else if (canSatisfyInOneStepFromStock(spec, reqTotal - have, visiting)) {
                         scoreSum += 90;
                     }
                 }
@@ -2377,11 +2820,11 @@ public final class ProductionPlanner {
          * 快速一层前瞻（1-ply lookahead）：跨 {@code spec} 的可达替代项检查是否存在单步直接配方，
          * 其所需配料在当前库存中已全部备齐，可一步直接产出 {@code needed} 数量的 {@code spec}。
          */
-        private boolean canSatisfyInOneStepFromStock(IngredientSpec spec, int needed) {
+        private boolean canSatisfyInOneStepFromStock(IngredientSpec spec, int needed, Set<ItemKey> visiting) {
             if (spec == null || spec.alternatives.isEmpty() || needed <= 0) return false;
             int checkedAlts = 0;
             for (ItemKey target : spec.alternatives) {
-                if (target == null) continue;
+                if (target == null || matchesAnyVisiting(target, visiting)) continue;
                 if (reachability != null && !reachability.isReachable(target)) continue;
                 if (checkedAlts++ >= 24) break;
                 List<RecipeStep> subRecipes = recipeSource.findRecipesProducing(target);
@@ -2408,7 +2851,7 @@ public final class ProductionPlanner {
                             }
                         } else {
                             int subReq = Math.max(1, subIn.count * subBatches);
-                            if (countMatchingAny(subIn, subReq) < subReq) {
+                            if (countMatchingAny(subIn, subReq, visiting) < subReq) {
                                 allInStock = false;
                                 break;
                             }
@@ -2421,9 +2864,13 @@ public final class ProductionPlanner {
         }
 
         private int countMatchingAny(IngredientSpec spec, int cap) {
+            return countMatchingAny(spec, cap, null);
+        }
+
+        private int countMatchingAny(IngredientSpec spec, int cap, Set<ItemKey> visiting) {
             int sum = 0;
             for (ItemKey alt : spec.alternatives) {
-                sum += countMatching(alt);
+                sum += countMatching(alt, visiting);
                 if (sum >= cap) return sum;
             }
             return sum;
@@ -3070,8 +3517,8 @@ public final class ProductionPlanner {
                     }
                 }
                 for (ItemKey concrete : matchingKeys) {
-                    // 按当前激活的物理冶炼炉锁查询与扣减库存，严防跨炉借用其他炉缸的熔融金属（FIX-018）
-                    int have = getAvailableStockForCurrentLock(concrete);
+                    // 按当前激活的物理冶炼炉锁与祖先递归防自噬约束查询并扣减库存（FIX-018 / FIX-037）
+                    int have = getAvailableStockForCurrentLock(concrete, visiting);
                     int reserve = isReservedTool(concrete) ? 1 : 0;
                     int avail = have - reserve;
                     if (avail <= 0) continue;
@@ -3163,7 +3610,9 @@ public final class ProductionPlanner {
                             && singleStockKey != null
                             && OreDictVariantQuantizationPolicy.shouldCoalesceStockIntoCraftedVariant(
                                     takenFromStock, totalRequired, have, producedKey.equals(singleStockKey))) {
-                        stock.merge(singleStockKey, takenFromStock, Integer::sum);
+                        FluidContainerStockMirrorPolicy.refundMirroredSolidConsumption(
+                                stock, mirroredContainers, singleStockKey, takenFromStock,
+                                preStockSnap.mirroredContainers.getOrDefault(singleStockKey, 0));
                         subtractOrRemoveKey(baseUsed, singleStockKey, takenFromStock);
                         subtractOrRemoveKey(consumedForStage, singleStockKey, takenFromStock);
                         subtractOrRemoveKey(reservedForStage, singleStockKey, takenFromStock);
@@ -3331,12 +3780,13 @@ public final class ProductionPlanner {
                                            boolean asCatalyst, Map<ItemKey, Integer> diagStock,
                                            boolean forbidChiselRecipes) {
             if (depth == 0) {
-                // 诊断树根节点初始化：确保局部固有波次就绪，并重置本次诊断的节点/环路预算计数器与可达无缺口记忆集（FIX-027）
+                // 诊断树根节点初始化：确保局部固有波次就绪，重置本次诊断的节点/环路预算与可达记忆集，并建立诊断库存流体镜像账本（FIX-027 / FIX-037）
                 ensureLocalIntrinsicWaves(target);
                 this.diagNodes = 0;
                 this.diagCycleOps = 0;
                 this.diagStartNs = System.nanoTime();
                 this.diagCleanReachableMemo.clear();
+                this.diagMirroredContainers = FluidContainerStockMirrorPolicy.initMirroredContainerCounts(diagStock);
             }
             this.diagNodes++;
             int have = takeOrCountDiagnosticStock(diagStock, target, neededCount, depth > 0 && !asCatalyst, asCatalyst);
@@ -3636,9 +4086,11 @@ public final class ProductionPlanner {
                 totalAvail += avail;
                 if (deduct && rem > 0) {
                     int take = Math.min(avail, rem);
-                    // 从原始未截断的全局诊断库存值中扣减，避免把其他未锁定冶炼炉中的存量一并抹零
+                    // 从原始未截断的全局诊断库存值中扣减，并同步核销离散流体容器与虚拟流体的双向镜像额度（FIX-018 / FIX-037）
                     int curRaw = e.getValue() != null ? e.getValue() : 0;
                     e.setValue(Math.max(0, curRaw - take));
+                    FluidContainerStockMirrorPolicy.applyMirroredConsumption(
+                            diagStock, diagMirroredContainers, e.getKey(), curRaw, take);
                     rem -= take;
                 }
             }
@@ -3650,20 +4102,28 @@ public final class ProductionPlanner {
                                                                      Map<ItemKey, Integer> diagStock) {
             int rem = needed;
             ItemKey lastKey = null;
-            // 按诊断库存充足度排序替代项，并在单炉锁约束下优先从单一足量材质扣减
+            // 按诊断库存充足度排序替代项，并在单炉锁与流体镜像防自噬约束下扣减并同步核销双向镜像额度（FIX-018 / FIX-037）
             List<ItemKey> ordered = orderDiagnosticStockAlternatives(spec.alternatives, needed, visiting, diagStock);
             for (ItemKey alt : ordered) {
                 if (rem <= 0) break;
                 for (Map.Entry<ItemKey, Integer> e : diagStock.entrySet()) {
-                    int v = capDiagnosticStockBySmelteryLock(e.getKey(), e.getValue() != null ? e.getValue() : 0);
-                    if (v <= 0 || !e.getKey().matches(alt) || matchesAnyVisiting(e.getKey(), visiting)) continue;
-                    int reserve = isReservedTool(e.getKey()) ? 1 : 0;
+                    ItemKey ek = e.getKey();
+                    int v = capDiagnosticStockBySmelteryLock(ek, e.getValue() != null ? e.getValue() : 0);
+                    if (v <= 0 || !ek.matches(alt) || matchesAnyVisiting(ek, visiting)) continue;
+                    if (ek.isFluid() && visiting != null && !visiting.isEmpty() && !diagMirroredContainers.isEmpty()) {
+                        v = Math.max(0, v - FluidContainerStockMirrorPolicy.computeAncestorLockedFluidMb(
+                                ek.getFluidName(), diagMirroredContainers, visiting));
+                        if (v <= 0) continue;
+                    }
+                    int reserve = isReservedTool(ek) ? 1 : 0;
                     int avail = Math.max(0, v - reserve);
                     if (avail <= 0) continue;
                     int take = Math.min(avail, rem);
                     int curRaw = e.getValue() != null ? e.getValue() : 0;
                     e.setValue(Math.max(0, curRaw - take));
-                    lastKey = e.getKey();
+                    FluidContainerStockMirrorPolicy.applyMirroredConsumption(
+                            diagStock, diagMirroredContainers, ek, curRaw, take);
+                    lastKey = ek;
                     rem -= take;
                     if (rem <= 0) break;
                 }
@@ -3704,14 +4164,21 @@ public final class ProductionPlanner {
             return ordered;
         }
 
-        /** 统计指定库存表中匹配 {@code alt}、不在当前访问栈 {@code visiting} 中且扣除受保护工具保留额后的可用数量。 */
+        /** 统计指定库存表中匹配 {@code alt}、不在当前访问栈 {@code visiting} 中且扣除受保护工具与祖先镜像锁后的可用数量。 */
         private int countAvailableInMap(Map<ItemKey, Integer> map, ItemKey alt, Set<ItemKey> visiting) {
             if (map == null || alt == null) return 0;
+            Map<ItemKey, Integer> mirrorMap = (map == this.stock) ? this.mirroredContainers : this.diagMirroredContainers;
             int sum = 0;
             for (Map.Entry<ItemKey, Integer> e : map.entrySet()) {
+                ItemKey ek = e.getKey();
                 int v = e.getValue() != null ? e.getValue() : 0;
-                if (v <= 0 || !e.getKey().matches(alt) || matchesAnyVisiting(e.getKey(), visiting)) continue;
-                int avail = v - (isReservedTool(e.getKey()) ? 1 : 0);
+                if (v <= 0 || !ek.matches(alt) || matchesAnyVisiting(ek, visiting)) continue;
+                if (ek.isFluid() && visiting != null && !visiting.isEmpty() && mirrorMap != null && !mirrorMap.isEmpty()) {
+                    v = Math.max(0, v - FluidContainerStockMirrorPolicy.computeAncestorLockedFluidMb(
+                            ek.getFluidName(), mirrorMap, visiting));
+                    if (v <= 0) continue;
+                }
+                int avail = v - (isReservedTool(ek) ? 1 : 0);
                 if (avail > 0) sum += avail;
             }
             return sum;
@@ -3773,26 +4240,26 @@ public final class ProductionPlanner {
                 if (hasImmediateCycleInput(r, estBatches, visiting)) continue;
                 if (inspected++ >= 16) break;
 
-                int readiness = scoreStockReadiness(r, estBatches);
+                int readiness = scoreStockReadiness(r, estBatches, visiting);
                 int specificStockBonus = 0;
                 int affinityBonus = 0;
                 for (IngredientSpec sp : r.inputs) {
                     if (sp.isProgrammedCircuit || sp.nonConsumed || sp.alternatives.isEmpty()) continue;
                     int req = Math.max(1, sp.count * estBatches);
-                    int haveNow = countMatchingAny(sp, req);
+                    int haveNow = countMatchingAny(sp, req, visiting);
                     boolean isSpecificSubtype = sp.alternatives.size() <= 6;
                     if (isSpecificSubtype) {
                         if (haveNow >= req) {
                             specificStockBonus += 2000;
                         } else if (haveNow > 0) {
                             specificStockBonus += 300 + (int) (900L * haveNow / req);
-                        } else if (canSatisfyInOneStepFromStock(sp, req)) {
+                        } else if (canSatisfyInOneStepFromStock(sp, req, visiting)) {
                             specificStockBonus += 900;
                         }
                         if (matchesAnyUsedKey(sp, siblingConsumed) || matchesAnyUsedKey(sp, baseUsed)) {
                             if (haveNow >= req) {
                                 affinityBonus += 4000;
-                            } else if (haveNow > 0 || canSatisfyInOneStepFromStock(sp, req - haveNow)) {
+                            } else if (haveNow > 0 || canSatisfyInOneStepFromStock(sp, req - haveNow, visiting)) {
                                 affinityBonus += 1800;
                             } else {
                                 affinityBonus += 600;
@@ -4694,6 +5161,7 @@ public final class ProductionPlanner {
          */
         private int countAvailableSpecInMap(Map<ItemKey, Integer> stockMap, IngredientSpec spec, Set<ItemKey> excluded) {
             if (stockMap == null || stockMap.isEmpty() || spec == null || spec.alternatives.isEmpty()) return 0;
+            Map<ItemKey, Integer> mirrorMap = (stockMap == this.stock) ? this.mirroredContainers : this.diagMirroredContainers;
             // O(1) 快速路径（[FIX-027 / BUG-026]）：当替代项全部为精确具体 meta（不含 WILDCARD_META，也不含裸 meta=0 无 '#' 的匠魂工具通配）
             // 时，直接通过 HashMap.get(alt) 查找而无需在每步环路检测中线性扫描整张 200+ 格仓储库存表。
             boolean canDirectLookup = stockMap.size() > 8;
@@ -4715,6 +5183,11 @@ public final class ProductionPlanner {
                     Integer raw = stockMap.get(alt);
                     int v = raw != null ? raw : 0;
                     if (v <= 0 || matchesAnyVisiting(alt, excluded)) continue;
+                    if (alt.isFluid() && excluded != null && !excluded.isEmpty() && mirrorMap != null && !mirrorMap.isEmpty()) {
+                        v = Math.max(0, v - FluidContainerStockMirrorPolicy.computeAncestorLockedFluidMb(
+                                alt.getFluidName(), mirrorMap, excluded));
+                        if (v <= 0) continue;
+                    }
                     int avail = v - (isReservedTool(alt) ? 1 : 0);
                     if (avail > 0) total += avail;
                 }
@@ -4722,17 +5195,23 @@ public final class ProductionPlanner {
             }
             int total = 0;
             for (Map.Entry<ItemKey, Integer> e : stockMap.entrySet()) {
+                ItemKey ek = e.getKey();
                 int v = e.getValue() != null ? e.getValue() : 0;
-                if (v <= 0 || matchesAnyVisiting(e.getKey(), excluded)) continue;
+                if (v <= 0 || matchesAnyVisiting(ek, excluded)) continue;
                 boolean matchesSpec = false;
                 for (ItemKey alt : spec.alternatives) {
-                    if (alt != null && e.getKey().matches(alt)) {
+                    if (alt != null && ek.matches(alt)) {
                         matchesSpec = true;
                         break;
                     }
                 }
                 if (!matchesSpec) continue;
-                int avail = v - (isReservedTool(e.getKey()) ? 1 : 0);
+                if (ek.isFluid() && excluded != null && !excluded.isEmpty() && mirrorMap != null && !mirrorMap.isEmpty()) {
+                    v = Math.max(0, v - FluidContainerStockMirrorPolicy.computeAncestorLockedFluidMb(
+                            ek.getFluidName(), mirrorMap, excluded));
+                    if (v <= 0) continue;
+                }
+                int avail = v - (isReservedTool(ek) ? 1 : 0);
                 if (avail > 0) total += avail;
             }
             return total;
