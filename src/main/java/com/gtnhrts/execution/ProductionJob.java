@@ -117,6 +117,8 @@ public final class ProductionJob {
     private int consecutiveZeroFetchTicks;
     private int stickyFetchStageIdx = -1;
     private final Set<BlockPos3> currentSweepVisitedChests = new HashSet<>();
+    /** [FIX-044]：记录在背包空间充足条件下已开箱核实「无可提取余量」的 (请求物料键 -> 存储坐标集合)，杜绝同一箱子零进展无限死循环。 */
+    private final Map<ItemKey, Set<BlockPos3>> exhaustedStoragesForKey = new LinkedHashMap<>();
     private int currentSweepStops;
     private BlockPos3 openCraftingStationPos;
     private State state = State.RUNNING;
@@ -1014,6 +1016,7 @@ public final class ProductionJob {
             activeStepIsCollect = false;
         }
         currentSweepVisitedChests.clear();
+        exhaustedStoragesForKey.clear();
         currentSweepStops = 0;
         stickyFetchStageIdx = -1;
         closeOpenCraftingStationIfAny(mc);
@@ -1033,6 +1036,7 @@ public final class ProductionJob {
         postResumeGraceTicks = FurnaceSuspendPolicy.POST_RESUME_GRACE_TICKS;
         consecutiveZeroFetchTicks = 0;
         currentSweepVisitedChests.clear();
+        exhaustedStoragesForKey.clear();
         currentSweepStops = 0;
         // FIX-009：将所有运行中机器的 lastVisitTick 回拨至少 80 tick，使刚解除熔炉挂起的机器立即满足访问冷却门槛并前往验货收取
         long nudgeVisitTick = Math.max(0L, jobTick - 80L);
@@ -1447,11 +1451,21 @@ public final class ProductionJob {
 
         if (finished instanceof StorageFetchAction) {
             StorageFetchAction fetchDone = (StorageFetchAction) finished;
-            if (fetchDone.getChestPos() != null) {
-                currentSweepVisitedChests.add(fetchDone.getChestPos());
+            BlockPos3 fetchedPos = fetchDone.getChestPos();
+            if (fetchedPos != null) {
+                currentSweepVisitedChests.add(fetchedPos);
+                // FIX-044：若本次在背包仍有空间的正常扫描收尾后，该容器对某些请求键仍未能提供完所需数量，
+                // 将该容器标记为对应请求键的已耗尽存储，使下一 tick 立即改访其他箱子或进入缺料重规划，永不在同一箱子上死循环开关！
+                for (ItemKey exKey : fetchDone.getStorageExhaustedKeys()) {
+                    if (exKey != null) {
+                        exhaustedStoragesForKey
+                                .computeIfAbsent(exKey, k -> new java.util.LinkedHashSet<>())
+                                .add(fetchedPos);
+                    }
+                }
             }
             if (fetchDone.getTotalFetchedCount() > 0) {
-                fullDepositChests.remove(fetchDone.getChestPos());
+                fullDepositChests.remove(fetchedPos);
                 consecutiveZeroFetchTicks = 0;
             } else {
                 consecutiveZeroFetchTicks++;
@@ -1481,6 +1495,15 @@ public final class ProductionJob {
         }
         if (finished instanceof StorageDepositAction) {
             StorageDepositAction dep = (StorageDepositAction) finished;
+            if (dep.getDepositedCount() > 0 && dep.getChestPos() != null && !exhaustedStoragesForKey.isEmpty()) {
+                // FIX-044：有新物品卸入该箱子后，解除该箱子的已耗尽标记以便后续工序可重新读取新存入物料
+                for (Set<BlockPos3> set : exhaustedStoragesForKey.values()) {
+                    if (set != null) {
+                        set.remove(dep.getChestPos());
+                    }
+                }
+                exhaustedStoragesForKey.entrySet().removeIf(e -> e.getValue() == null || e.getValue().isEmpty());
+            }
             if (dep.getDepositedCount() == 0) {
                 // Bug #8：若因背包所有槽位均受保护（depositAttempts == 0）导致本次卸货转移了 0 个物品，
                 // 立即暂停卸货流程，防止挨个循环打开基地里的所有箱子！
@@ -1847,11 +1870,11 @@ public final class ProductionJob {
                             .withNextTargetHint(postCollectHint);
             startStep(pla, s.stageIndex, false, true, pla.getCurrentHighlightPos());
         } else if (readyToCollect.isMultiblock()) {
-            Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(s.stageIndex);
+            Map<ItemKey, Integer> prot = computePlayerInventorySolidReservationsExcludingStage(s.stageIndex);
             MultiblockProcessAction mb = new MultiblockProcessAction(readyToCollect, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, prot);
             startStep(mb, s.stageIndex, false, true, mb.getCurrentHighlightPos());
         } else {
-            Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(s.stageIndex);
+            Map<ItemKey, Integer> prot = computePlayerInventorySolidReservationsExcludingStage(s.stageIndex);
             MachineProcessAction mp = new MachineProcessAction(readyToCollect, MachineProcessAction.Mode.COLLECT_OR_TOPUP, hasOtherWork, prot)
                     .withNextTargetHint(postCollectHint);
             startStep(mp, s.stageIndex, false, true, mp.getStation().pos);
@@ -1921,11 +1944,11 @@ public final class ProductionJob {
                     GtnhRtsMod.LOG.info("[AntiScald] Immediately topping up hot {} into running {}",
                             carriedHot.displayName, hotTopUp.stage);
                     if (hotTopUp.isMultiblock()) {
-                        Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(hotTopUp.stage.stageIndex);
+                        Map<ItemKey, Integer> prot = computePlayerInventorySolidReservationsExcludingStage(hotTopUp.stage.stageIndex);
                         MultiblockProcessAction mb = new MultiblockProcessAction(hotTopUp, MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, prot);
                         startStep(mb, hotTopUp.stage.stageIndex, false, true, mb.getCurrentHighlightPos());
                     } else {
-                        Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(hotTopUp.stage.stageIndex);
+                        Map<ItemKey, Integer> prot = computePlayerInventorySolidReservationsExcludingStage(hotTopUp.stage.stageIndex);
                         MachineProcessAction mp = new MachineProcessAction(hotTopUp, MachineProcessAction.Mode.COLLECT_OR_TOPUP, false, prot)
                                 .withNextTargetHint(resolvePostCollectTargetHint(mc, hotTopUp));
                         startStep(mp, hotTopUp.stage.stageIndex, false, true, mp.getStation().pos);
@@ -2827,7 +2850,7 @@ public final class ProductionJob {
             GtnhRtsMod.LOG.info("[ParallelJob] Dispatching ASYNC ({} concurrent) on {}@{}: {}",
                     runningStages.size(), assigned != null ? assigned.displayName : "?",
                     assigned != null ? assigned.pos : "?", readyToStart);
-            Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(readyToStart.stageIndex);
+            Map<ItemKey, Integer> prot = computePlayerInventorySolidReservationsExcludingStage(readyToStart.stageIndex);
             if (isMultiblock) {
                 MultiblockProcessAction mb = new MultiblockProcessAction(run, MultiblockProcessAction.Mode.LOAD_ONLY, prot);
                 startStep(mb, readyToStart.stageIndex, true, false, mb.getCurrentHighlightPos());
@@ -2838,7 +2861,7 @@ public final class ProductionJob {
             }
         } else {
             ActiveMachineRun run = new ActiveMachineRun(readyToStart, assigned, jobTick);
-            Map<ItemKey, Integer> prot = computeNetSolidReservationsExcludingStage(readyToStart.stageIndex);
+            Map<ItemKey, Integer> prot = computePlayerInventorySolidReservationsExcludingStage(readyToStart.stageIndex);
             MachineProcessAction mp = new MachineProcessAction(run, MachineProcessAction.Mode.FULL, false, prot)
                     .withNextTargetHint(postStageHint);
             startStep(mp, readyToStart.stageIndex, false, false, mp.getStation().pos);
@@ -3562,8 +3585,24 @@ public final class ProductionJob {
         }
 
         /**
+         * 双端兼容地解析离散流体容器或带 {@code #fluid=} 后缀容器的内部流体名称与单件容量（毫桶）。
+         */
+        public static ItemKeyAdapter.ContainedFluidInfo resolveContainedFluidInfoHeadlessSafe(ItemKey key) {
+            if (key == null || key.isFluid() || key.isSmelteryFluid()) return null;
+            ItemKeyAdapter.ContainedFluidInfo discrete = ItemKeyAdapter.resolveDiscreteContainedFluidSafe(key);
+            if (discrete != null && discrete.fluidName != null && !discrete.fluidName.isEmpty() && discrete.amountMb > 0) {
+                return discrete;
+            }
+            String fn = resolveHeadlessContainedFluidName(key);
+            if (fn != null && !fn.isEmpty()) {
+                return new ItemKeyAdapter.ContainedFluidInfo(fn, 1000);
+            }
+            return null;
+        }
+
+        /**
          * 纯无头库存修正：保留所有实体物品数量不变，仅从虚拟 {@code fluid:<name>} 条目中扣除已被 {@code reservedSolidItems}
-         * 锁定的实体满容器对应的流体毫桶数（默认每件标准单元/水桶按 1000 mB 折算）。
+         * 锁定的实体满容器对应的真实流体毫桶数（FIX-040 / FIX-044）。
          */
         public static Map<ItemKey, Integer> adjustStockFluidForReservedContainers(
                 Map<ItemKey, Integer> rawStock,
@@ -3580,11 +3619,175 @@ public final class ProductionJob {
                 if (k == null || cnt <= 0 || k.isFluid() || k.isSmelteryFluid()) continue;
                 int locked = consumeMatchingReservation(remReserve, k, cnt);
                 if (locked <= 0) continue;
-                String fn = resolveHeadlessContainedFluidName(k);
-                if (fn == null || fn.isEmpty()) continue;
-                deductVirtualFluidMb(out, fn, (long) locked * 1000L);
+                ItemKeyAdapter.ContainedFluidInfo info = resolveContainedFluidInfoHeadlessSafe(k);
+                if (info == null || info.fluidName == null || info.fluidName.isEmpty()) continue;
+                deductVirtualFluidMb(out, info.fluidName, (long) locked * (long) info.amountMb);
             }
             return out;
+        }
+
+        /**
+         * [FIX-044 / BUG-044]：跨多箱/背包实体预留守恒分摊——扣除已在其他安全位置 {@code elsewhereSolidStock}
+         * 存有并足以兜底的匹配实体物品数量后，计算当前目标位置（特定单个箱子或玩家随身背包）自身必须保留的最低净实体锁定额：
+         * {@code localReserved = max(0, globalReserved - elsewhereMatchingStock)}。
+         */
+        public static Map<ItemKey, Integer> computeLocalSolidReservationsAfterElsewhereStock(
+                Map<ItemKey, Integer> globalSolidReservations,
+                Map<ItemKey, Integer> elsewhereSolidStock) {
+            Map<ItemKey, Integer> rem = new LinkedHashMap<>();
+            if (globalSolidReservations == null || globalSolidReservations.isEmpty()) {
+                return rem;
+            }
+            for (Map.Entry<ItemKey, Integer> e : globalSolidReservations.entrySet()) {
+                ItemKey k = e.getKey();
+                int v = e.getValue() != null ? e.getValue() : 0;
+                if (k != null && v > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
+                    rem.put(k, v);
+                }
+            }
+            if (rem.isEmpty() || elsewhereSolidStock == null || elsewhereSolidStock.isEmpty()) {
+                return rem;
+            }
+            for (Map.Entry<ItemKey, Integer> e : elsewhereSolidStock.entrySet()) {
+                ItemKey ek = e.getKey();
+                int cnt = e.getValue() != null ? e.getValue() : 0;
+                if (ek == null || cnt <= 0 || ek.isFluid() || ek.isSmelteryFluid()) continue;
+                consumeMatchingReservation(rem, ek, cnt);
+            }
+            rem.entrySet().removeIf(e -> e.getValue() == null || e.getValue() <= 0);
+            return rem;
+        }
+
+        /** 汇总除 {@code excludedStoragePos} 以外的所有其他可读存储容器中的实体固体物品总量（{@code excludedStoragePos == null} 时汇总全部存储箱）。 */
+        public static Map<ItemKey, Integer> collectAllOtherStoragesSolidStock(
+                Map<BlockPos3, Map<ItemKey, Integer>> allStorageSnapshots,
+                BlockPos3 excludedStoragePos) {
+            Map<ItemKey, Integer> out = new LinkedHashMap<>();
+            if (allStorageSnapshots == null || allStorageSnapshots.isEmpty()) {
+                return out;
+            }
+            for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> se : allStorageSnapshots.entrySet()) {
+                BlockPos3 pos = se.getKey();
+                if (pos == null || (excludedStoragePos != null && pos.equals(excludedStoragePos))) {
+                    continue;
+                }
+                Map<ItemKey, Integer> map = se.getValue();
+                if (map == null || map.isEmpty()) continue;
+                for (Map.Entry<ItemKey, Integer> ie : map.entrySet()) {
+                    ItemKey k = ie.getKey();
+                    int cnt = ie.getValue() != null ? ie.getValue() : 0;
+                    if (k != null && cnt > 0 && !k.isFluid() && !k.isSmelteryFluid()) {
+                        out.merge(k, cnt, Integer::sum);
+                    }
+                }
+            }
+            return out;
+        }
+
+        /**
+         * 计算从指定单个箱子 {@code targetChestPos} 提取通用流体时，该箱内部真正必须原地保留的实体固体定额（已扣除其他箱子的匹配实体存量，FIX-044）。
+         */
+        public static Map<ItemKey, Integer> computeLocalChestSolidReservations(
+                Map<BlockPos3, Map<ItemKey, Integer>> allStorageSnapshots,
+                BlockPos3 targetChestPos,
+                Map<ItemKey, Integer> globalSolidReservations) {
+            if (globalSolidReservations == null || globalSolidReservations.isEmpty()) {
+                return Collections.emptyMap();
+            }
+            Map<ItemKey, Integer> otherStoragesSolid = collectAllOtherStoragesSolidStock(
+                    allStorageSnapshots, targetChestPos);
+            return computeLocalSolidReservationsAfterElsewhereStock(globalSolidReservations, otherStoragesSolid);
+        }
+
+        /**
+         * 为每个可读存储容器构建扣除本箱净实体预留流体并剔除已开箱确认零余量键（{@code exhaustedStoragesForKey}）后的真实可提取库存视图（FIX-044）。
+         */
+        public static Map<BlockPos3, Map<ItemKey, Integer>> buildUnreservedPerStorageSnapshots(
+                Map<BlockPos3, Map<ItemKey, Integer>> rawStorageSnapshots,
+                Map<ItemKey, Integer> globalSolidReservations,
+                Map<ItemKey, Set<BlockPos3>> exhaustedStoragesForKey) {
+            Map<BlockPos3, Map<ItemKey, Integer>> result = new LinkedHashMap<>();
+            if (rawStorageSnapshots == null || rawStorageSnapshots.isEmpty()) {
+                return result;
+            }
+            boolean hasRes = globalSolidReservations != null && !globalSolidReservations.isEmpty();
+            boolean hasExh = exhaustedStoragesForKey != null && !exhaustedStoragesForKey.isEmpty();
+            for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> se : rawStorageSnapshots.entrySet()) {
+                BlockPos3 pos = se.getKey();
+                Map<ItemKey, Integer> raw = se.getValue();
+                if (pos == null || raw == null || raw.isEmpty()) continue;
+                Map<ItemKey, Integer> adj;
+                if (hasRes) {
+                    Map<ItemKey, Integer> localRes = computeLocalChestSolidReservations(
+                            rawStorageSnapshots, pos, globalSolidReservations);
+                    adj = adjustStockFluidForReservedContainers(raw, localRes);
+                } else {
+                    adj = new LinkedHashMap<>(raw);
+                }
+                if (hasExh && !adj.isEmpty()) {
+                    for (Map.Entry<ItemKey, Set<BlockPos3>> exEntry : exhaustedStoragesForKey.entrySet()) {
+                        ItemKey exKey = exEntry.getKey();
+                        Set<BlockPos3> exSet = exEntry.getValue();
+                        if (exKey == null || exSet == null || !exSet.contains(pos)) continue;
+                        adj.entrySet().removeIf(ie -> ie.getKey() != null
+                                && (ie.getKey().matches(exKey) || exKey.matches(ie.getKey())));
+                    }
+                }
+                if (!adj.isEmpty()) {
+                    result.put(pos, adj);
+                }
+            }
+            return result;
+        }
+
+        /**
+         * 在已扣除实体预留流体与零进展耗尽标记的每箱库存视图 {@code unreservedStorageSnapshots} 上挑选最佳批量取物箱子（FIX-044）。
+         */
+        public static BlockPos3 selectBestUnreservedStorageForBatch(
+                Map<BlockPos3, Map<ItemKey, Integer>> unreservedStorageSnapshots,
+                Map<ItemKey, Integer> mandatoryDeficits,
+                Set<ItemKey> upcomingKeys,
+                BlockPos3 origin,
+                Set<BlockPos3> excludedChests) {
+            if (unreservedStorageSnapshots == null || unreservedStorageSnapshots.isEmpty()
+                    || mandatoryDeficits == null || mandatoryDeficits.isEmpty()) {
+                return null;
+            }
+            List<StationRegistry.StorageSelector.FetchCandidate> scored = new ArrayList<>();
+            for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> se : unreservedStorageSnapshots.entrySet()) {
+                BlockPos3 cPos = se.getKey();
+                Map<ItemKey, Integer> cStock = se.getValue();
+                if (cPos == null || cStock == null || cStock.isEmpty()) continue;
+                if (excludedChests != null && excludedChests.contains(cPos)) continue;
+                int matches = 0;
+                boolean satisfiesAllMatched = true;
+                int totalQty = 0;
+                for (Map.Entry<ItemKey, Integer> req : mandatoryDeficits.entrySet()) {
+                    ItemKey rk = req.getKey();
+                    int need = req.getValue() != null ? req.getValue() : 0;
+                    if (rk == null || need <= 0) continue;
+                    int avail = countMatching(cStock, rk);
+                    if (avail > 0) {
+                        matches++;
+                        totalQty += Math.min(avail, Math.max(1, need));
+                        if (avail < need) {
+                            satisfiesAllMatched = false;
+                        }
+                    }
+                }
+                if (matches <= 0) continue;
+                int upMatches = 0;
+                if (upcomingKeys != null && !upcomingKeys.isEmpty()) {
+                    for (ItemKey uk : upcomingKeys) {
+                        if (uk != null && countMatching(cStock, uk) > 0) {
+                            upMatches++;
+                        }
+                    }
+                }
+                scored.add(new StationRegistry.StorageSelector.FetchCandidate(
+                        cPos, matches, upMatches, satisfiesAllMatched, totalQty));
+            }
+            return StationRegistry.StorageSelector.selectBestFetch(scored, origin);
         }
 
         /** 从库存映射表的虚拟流体键 {@code fluid:<fluidName>} 中安全扣减 {@code deductMb} 毫桶。 */
@@ -4089,6 +4292,7 @@ public final class ProductionJob {
         runningStages.clear();
         activeSmelteryMelts.clear();
         currentSweepVisitedChests.clear();
+        exhaustedStoragesForKey.clear();
         currentSweepStops = 0;
         stickyFetchStageIdx = -1;
         highlightedTarget = null;
@@ -4571,17 +4775,20 @@ public final class ProductionJob {
         mandatoryDeficits = HotItemSafetyHelper.filterDeferredHotDeficits(mandatoryDeficits, heatProtected);
         boolean fetchingHotFinalStep = !heatProtected && HotItemSafetyHelper.containsAnyHotKey(mandatoryDeficits);
 
-        Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = StationRegistry.get().getStorageContentsSnapshot();
+        Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap = StationRegistry.get().getStorageContentsSnapshot();
+        Map<ItemKey, Integer> globalSolidReserve = computeReservedSolidItemCounts();
+        Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = FluidContainerReservationPolicy
+                .buildUnreservedPerStorageSnapshots(rawChestSnap, globalSolidReserve, exhaustedStoragesForKey);
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
 
-        // 1. 相对于玩家实时脚下位置选择最近的存储容器（AE2 无线终端与随身背包视为距离 0），
+        // 1. 相对于玩家实时脚下位置，在已剔除本箱净实体预留流体与零进展耗尽箱子的真实可取快照上选择最近存储容器（FIX-044），
         //    并在平局决胜时综合考量后续工序输入、必需工具与通用流体单元（UFC）覆盖数！
         Set<ItemKey> allUpcomingKeys = collectAllUpcomingMissingKeys(mc, inv);
-        BlockPos3 chosenChest = StationRegistry.get().findBestStorageForBatch(
-                mandatoryDeficits, allUpcomingKeys, feet, currentSweepVisitedChests);
+        BlockPos3 chosenChest = FluidContainerReservationPolicy.selectBestUnreservedStorageForBatch(
+                chestSnap, mandatoryDeficits, allUpcomingKeys, feet, currentSweepVisitedChests);
         if (chosenChest == null && !currentSweepVisitedChests.isEmpty()) {
-            chosenChest = StationRegistry.get().findBestStorageForBatch(
-                    mandatoryDeficits, allUpcomingKeys, feet, Collections.emptySet());
+            chosenChest = FluidContainerReservationPolicy.selectBestUnreservedStorageForBatch(
+                    chestSnap, mandatoryDeficits, allUpcomingKeys, feet, Collections.emptySet());
         }
         if (chosenChest == null) return null;
 
@@ -4661,10 +4868,11 @@ public final class ProductionJob {
 
         // 3. 从同一个箱子 / AE2 / 背包执行多物品智能批量预取（固体上限提升至 Math.min(256, demand)）：
         //    （若当前是最后一步提取高温危险物品，则跳过顺带预取，确保携带高温物品直奔真空冷冻机/目标机器！）
-        Map<ItemKey, Integer> remChestSolidReserve = computeRemainingChestSolidReservations(mc);
+        Map<ItemKey, Integer> localChestSolidReserve = FluidContainerReservationPolicy
+                .computeLocalChestSolidReservations(rawChestSnap, chosenChest, globalSolidReserve);
         if (fetchingHotFinalStep) {
             return new StorageFetchAction(chosenChest, batchList, postFetchHint)
-                    .withReservedSolidItems(remChestSolidReserve);
+                    .withReservedSolidItems(localChestSolidReserve);
         }
         int minFreeAfterFetch = Math.max(
                 MIN_FREE_SLOTS_AFTER_PREFETCH,
@@ -4679,7 +4887,7 @@ public final class ProductionJob {
                     chosenChest, freeSlots, batchList.size(), batchList);
         }
         return new StorageFetchAction(chosenChest, batchList, postFetchHint)
-                .withReservedSolidItems(remChestSolidReserve);
+                .withReservedSolidItems(localChestSolidReserve);
     }
 
     private BlockPos3 resolvePostFetchTargetHint(int stageIdx, BlockPos3 currentChest) {
@@ -5092,7 +5300,11 @@ public final class ProductionJob {
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         Map<ItemKey, Integer> inv = collectUnreservedPlayerInventoryStock(mc);
-        Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = StationRegistry.get().getStorageContentsSnapshot();
+        Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap = StationRegistry.get().getStorageContentsSnapshot();
+        if (rawChestSnap.isEmpty()) return null;
+        Map<ItemKey, Integer> globalSolidReserve = computeReservedSolidItemCounts();
+        Map<BlockPos3, Map<ItemKey, Integer>> chestSnap = FluidContainerReservationPolicy
+                .buildUnreservedPerStorageSnapshots(rawChestSnap, globalSolidReserve, exhaustedStoragesForKey);
         if (chestSnap.isEmpty()) return null;
 
         // 1. 收集 stickyFetchStageIdx（或任何已就绪待办工序）剩余的刚需物料缺口
@@ -5202,7 +5414,10 @@ public final class ProductionJob {
                 if (hintAfterSweep == null || WorldStation.isZeroWalkVirtualStorage(hintAfterSweep)) {
                     hintAfterSweep = resolvePostFetchTargetHint(refStageIdx, nextChest);
                 }
-                return new StorageFetchAction(nextChest, batchList, hintAfterSweep);
+                Map<ItemKey, Integer> localSweepReserve = FluidContainerReservationPolicy
+                        .computeLocalChestSolidReservations(rawChestSnap, nextChest, globalSolidReserve);
+                return new StorageFetchAction(nextChest, batchList, hintAfterSweep)
+                        .withReservedSolidItems(localSweepReserve);
             }
         }
         return null;
@@ -5650,32 +5865,33 @@ public final class ProductionJob {
                 consumedSolidDemand, futurePlannedSolidOutput, toolSolidHold);
     }
 
-    /** 计算扣除玩家随身已持有的实体份额后，仍需在周边存储箱中受实体预留保护（禁作通用流体取用）的剩余定额（FIX-040）。 */
-    private Map<ItemKey, Integer> computeRemainingChestSolidReservations(Minecraft mc) {
-        Map<ItemKey, Integer> rem = computeReservedSolidItemCounts();
-        if (rem.isEmpty() || mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) {
-            return rem;
+    /**
+     * 计算扣除周边可读存储箱中已安全在库的匹配实体物品存量后，玩家随身背包内自身仍必须锁定的最低净实体预留定额（FIX-044）：
+     * <ul>
+     *   <li>当基地存储箱内已留存足额的实体满流体单元（如 64 个氧单元 >= 62 个实体预留）时，玩家为工业高炉取出的 12 个多余氧单元在随身背包中的锁定额为 0，可自由倾倒；</li>
+     *   <li>当实体预留单元正由前道工序刚造入玩家背包、存储箱内尚无兜底存量（如 FIX-040 中的 3 个水单元）时，随身背包全额锁定这 3 个水单元，严防被旁路流体工序误倒。</li>
+     * </ul>
+     */
+    private Map<ItemKey, Integer> computePlayerInventorySolidReservationsExcludingStage(int excludeStageIdx) {
+        Map<ItemKey, Integer> globalRes = computeNetSolidReservationsExcludingStage(excludeStageIdx);
+        if (globalRes.isEmpty()) {
+            return globalRes;
         }
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st == null || st.stackSize <= 0) continue;
-            if (com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(st)) continue;
-            ItemKey k = ItemKeyAdapter.fromStack(st);
-            if (k != null) {
-                FluidContainerReservationPolicy.consumeMatchingReservation(rem, k, st.stackSize);
-            }
-        }
-        rem.entrySet().removeIf(e -> e.getValue() == null || e.getValue() <= 0);
-        return rem;
+        Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap = StationRegistry.get().getStorageContentsSnapshot();
+        Map<ItemKey, Integer> allChestSolid = FluidContainerReservationPolicy
+                .collectAllOtherStoragesSolidStock(rawChestSnap, null);
+        return FluidContainerReservationPolicy
+                .computeLocalSolidReservationsAfterElsewhereStock(globalRes, allChestSolid);
     }
 
     /**
-     * 采集玩家背包实时库存快照，并从虚拟 {@code fluid:<name>} 总量中精确剔除已被后续工序作为实体物品锁定的满流体单元/水桶（FIX-040），
-     * 确保缺水/缺酸的流体工序真实识别流体缺口并前往抽屉/储罐补取，绝不把实体预留水单元误算为自由流体。
+     * 采集玩家背包实时库存快照，并从虚拟 {@code fluid:<name>} 总量中精确剔除当前必须由玩家随身背包承担锁定的实体满流体单元/水桶（FIX-040 / FIX-044），
+     * 既防止前道随身实体水单元被误算为自由流体，又允许在存储箱已留足实体定额时正常识别刚取出的多余流体单元。
      */
     private Map<ItemKey, Integer> collectUnreservedPlayerInventoryStock(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return new LinkedHashMap<>();
         Map<ItemKey, Integer> inv = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
-        Map<ItemKey, Integer> remSolidReserve = computeReservedSolidItemCounts();
+        Map<ItemKey, Integer> remSolidReserve = computePlayerInventorySolidReservationsExcludingStage(-1);
         if (!remSolidReserve.isEmpty() && mc.thePlayer.inventory != null) {
             for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
                 if (st == null || st.stackSize <= 0) continue;

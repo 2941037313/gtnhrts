@@ -169,6 +169,37 @@ public final class StorageFetchAction implements IExecutionStep {
         }
     }
 
+    /**
+     * [FIX-044 / BUG-044]：开箱/抽屉扫描零进展耗尽标记策略（零 Minecraft 类依赖）：
+     * <ul>
+     *   <li>当取物动作在玩家背包仍有可用容纳空间（{@code !stoppedByInventorySpace}）且未触及单次发包上限（{@code !hitWithdrawPacketCap}）
+     *       的正常扫描收尾条件下结束，若仍有部分请求键 {@code remainingToTake > 0}，说明当前存储容器内已无任何可合法提取（未受实体锁定、未损坏）的对应物料；</li>
+     *   <li>将此类在该容器内零可取余量的请求键上报给 {@code ProductionJob}，使外层调度立即转向基地其他箱子/抽屉或触发缺料重规划，
+     *       彻底根除在同一只箱子上每秒 4 次无限重复开关 GUI 的死循环。</li>
+     * </ul>
+     */
+    public static final class ZeroProgressExhaustionPolicy {
+        private ZeroProgressExhaustionPolicy() {}
+
+        /** 提取本次正常扫描完毕后在该存储容器内已确认无可取余量的未满足请求键集合。 */
+        public static java.util.Set<ItemKey> collectStorageExhaustedKeys(Map<ItemKey, Integer> remainingToTake,
+                                                                         boolean stoppedByInventorySpace,
+                                                                         boolean hitWithdrawPacketCap,
+                                                                         boolean failed) {
+            if (failed || stoppedByInventorySpace || hitWithdrawPacketCap
+                    || remainingToTake == null || remainingToTake.isEmpty()) {
+                return java.util.Collections.emptySet();
+            }
+            java.util.Set<ItemKey> exhausted = new java.util.LinkedHashSet<>();
+            for (Map.Entry<ItemKey, Integer> e : remainingToTake.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                    exhausted.add(e.getKey());
+                }
+            }
+            return exhausted;
+        }
+    }
+
     private enum Phase {
         INIT,
         WIRELESS_OPEN,
@@ -210,7 +241,11 @@ public final class StorageFetchAction implements IExecutionStep {
     private static final int AE2_SYNC_TIMEOUT_TICKS = 40;
     private int ae2PacketsSent;
     private int totalFetchedCount;
-    /** [FIX-040]：周边存储箱中已被本作业后续阶段或最终目标作为「实体物品」锁定的定额（禁止在提取通用流体时误搬走）。 */
+    /** [FIX-044]：标记本次取物是否因玩家背包容量/预留空槽触顶而作为部分波次提前收尾（提前收尾时容器内仍有余货，不可标记耗尽）。 */
+    private boolean stoppedByInventorySpace;
+    /** [FIX-044]：标记本次取物是否因达到单次访问最大发包预算而提前收尾。 */
+    private boolean hitWithdrawPacketCap;
+    /** [FIX-040 / FIX-044]：当前目标存储容器内仍需作为「实体物品」保留的净定额（已扣除基地其他存储箱中的匹配实体库存）。 */
     private Map<ItemKey, Integer> reservedSolidItems = java.util.Collections.emptyMap();
     private String failureReason = "";
 
@@ -255,6 +290,12 @@ public final class StorageFetchAction implements IExecutionStep {
 
     public int getTotalFetchedCount() {
         return totalFetchedCount;
+    }
+
+    /** 返回本次在背包空间充足条件下扫描完毕后，当前存储容器已无法继续提供的剩余请求物料键集合（FIX-044）。 */
+    public java.util.Set<ItemKey> getStorageExhaustedKeys() {
+        return ZeroProgressExhaustionPolicy.collectStorageExhaustedKeys(
+                remainingToTake, stoppedByInventorySpace, hitWithdrawPacketCap, !failureReason.isEmpty());
     }
 
     @Override
@@ -453,6 +494,7 @@ public final class StorageFetchAction implements IExecutionStep {
                 }
 
                 if (!WithdrawCapPolicy.canSendNextWithdraw(drawerClicksDone)) {
+                    hitWithdrawPacketCap = true;
                     StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                     return Status.DONE;
                 }
@@ -464,18 +506,29 @@ public final class StorageFetchAction implements IExecutionStep {
                     ItemKey key = req.getKey();
                     StorageDrawerBridge.SlotMatch match = StorageDrawerBridge.findMatchingSlot(te, key);
                     if (match == null || match.storedCount <= 0) continue;
+                    int unreservedDrawerCount = match.storedCount;
+                    if (key.isFluid() && reservedSolidItems != null && !reservedSolidItems.isEmpty()
+                            && match.prototype != null) {
+                        ItemKey protoKey = ItemKeyAdapter.fromStack(match.prototype);
+                        int reservedCnt = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                                .countMatchingSolidReservation(reservedSolidItems, protoKey);
+                        unreservedDrawerCount = Math.max(0, match.storedCount - reservedCnt);
+                    }
+                    if (unreservedDrawerCount <= 0) continue;
 
                     int freeSpace = countPlayerMainInvSpaceFor(mc, match.prototype);
                     int maxStack = Math.max(1, match.prototype.getMaxStackSize());
                     int emptySlots = countEmptyPlayerMainInvSlots(mc);
                     // [FIX-034]：不可堆叠陶桶/流体桶或大容量分波次提取触及背包预留空槽底线时，干净收尾先行装机倾倒
                     if (PartialFetchPolicy.shouldFinishAsPartialSuccess(freeSpace, emptySlots, maxStack, fetchedAnything)) {
+                        stoppedByInventorySpace = true;
                         StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
                         GtnhRtsMod.LOG.info("[StorageFetch] Partial wave complete from Drawer@{} (fetched={}, emptySlots={}, maxStack={}) -> streaming to machine",
                                 chestPos, totalFetchedCount, emptySlots, maxStack);
                         return Status.DONE;
                     }
                     if (freeSpace <= 0) {
+                        stoppedByInventorySpace = true;
                         failureReason = "Player inventory full while fetching " + key.displayName + " from Drawer @" + chestPos;
                         return Status.FAILED;
                     }
@@ -483,9 +536,9 @@ public final class StorageFetchAction implements IExecutionStep {
                     if (key.isFluid()) {
                         net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(match.prototype);
                         int perCellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
-                        itemsNeeded = Math.max(1, (need + perCellMb - 1) / perCellMb);
+                        itemsNeeded = Math.min(unreservedDrawerCount, Math.max(1, (need + perCellMb - 1) / perCellMb));
                     } else {
-                        itemsNeeded = need;
+                        itemsNeeded = Math.min(unreservedDrawerCount, need);
                     }
 
                     // 由纯逻辑策略统一裁决本次点击是否使用潜行整组提取（确保背包剩余容量足以吃下整组）
@@ -586,6 +639,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         ae2LastInvCount = -1;
                     }
                     if (!WithdrawCapPolicy.canSendNextWithdraw(ae2PacketsSent)) {
+                        hitWithdrawPacketCap = true;
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
                     }
@@ -595,6 +649,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         if (need <= 0) continue;
                         ItemKey key = req.getKey();
                         if (!hasPlayerMainInvSpaceForKey(mc, key)) {
+                            stoppedByInventorySpace = true;
                             if (!fetchedAnything) {
                                 failureReason = "Player inventory full while fetching " + key.displayName;
                             }
@@ -740,6 +795,7 @@ public final class StorageFetchAction implements IExecutionStep {
                         // [FIX-034]：箱子/AE2 取物期间若已取出部分波次物料且背包触及安全余量底线，立即关窗作为部分波次成功返回
                         if (dest == null || PartialFetchPolicy.shouldFinishAsPartialSuccess(
                                 countPlayerSpaceFor(slots, st), emptyPlayerSlots, stMaxStack, fetchedAnything)) {
+                            stoppedByInventorySpace = true;
                             if (dest == null && !fetchedAnything) {
                                 failureReason = "Player inventory full while fetching " + key.displayName;
                             }

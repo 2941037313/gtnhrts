@@ -4783,4 +4783,148 @@ class CraftReliabilityFixesTest {
                 .canPeerStationExecuteStage(lvMacerator, mainStage),
                 "primaryOutputSlotIndex=0 的主产物研磨工序仍可由空闲 LV 基础研磨机合法分担");
     }
+
+    /**
+     * [FIX-044 / BUG-044] 验证跨多箱/背包实体预留守恒分摊与开箱零进展耗尽隔离策略：
+     * 1) 实机复现 114x 塑料混凝土（#24+#27 共锁定 62x 氧单元 30013，#23 工业高炉需 12000L fluid:oxygen）：
+     *    当 76x 氧单元分放在 Chest@(356,4,-287)=31 个与 Chest@(358,4,-287)=45 个时，单箱净实体锁定额分别为 17 与 31，
+     *    Chest@(356,4,-287) 可合法提取 14000L（满足 12000L），且取出 12 个后箱内仍剩 64 >= 62 个，随身背包净锁定额为 0，工业高炉可全额倾倒；
+     * 2) 当两箱合计仅有 62x 氧单元（全部受实体锁定，净自由流体为 0）而第三箱存有 20x 氧气通用流体单元（UFC）时，
+     *    选箱器自动跳过前两箱（0 mB 可用流体），一步命中第三箱提取氧气 UFC；
+     * 3) 兼容 FIX-040：当箱内水单元存量为 0、前道刚造出 3x 水单元在玩家背包且后续固体工序锁定 3x 时，玩家背包净锁定额保持为 3；
+     * 4) 开箱零进展耗尽标记：背包空间充足但开箱未能取齐 fluid:oxygen 时，精准屏蔽该箱的 fluid:oxygen 而保留实体 30013 供后续固体工序提取；
+     *    因背包满格触发部分波次收尾时则不标记耗尽。
+     */
+    @Test
+    void fix044CrossChestSolidReservationAndZeroProgressExhaustionPreventInfiniteChestLoop() {
+        ItemKey oxygenCell = ItemKey.of("gregtech:gt.metaitem.01#fluid=oxygen", 30013, "氧单元");
+        ItemKey oxygenUfc = ItemKey.of("IC2:itemFluidCell#fluid=oxygen", 0, "通用流体单元（氧）");
+        ItemKey fluidOxygen = ItemKey.fluid("oxygen", "氧");
+        ItemKey waterCell = ItemKey.of("IC2:itemCellEmpty", 1, "水单元");
+        ItemKey fluidWater = ItemKey.fluid("water", "水");
+
+        BlockPos3 chestA = new BlockPos3(356, 4, -287);
+        BlockPos3 chestB = new BlockPos3(358, 4, -287);
+        BlockPos3 chestC = new BlockPos3(362, 4, -287);
+        BlockPos3 playerFeet = new BlockPos3(356, 4, -286);
+
+        // 场景 1：76x 氧单元分存两箱（31 + 45），全局实体锁定 62x，工业高炉请求 12000L fluid:oxygen
+        java.util.Map<ItemKey, Integer> globalReserve62 = java.util.Collections.singletonMap(oxygenCell, 62);
+        java.util.Map<BlockPos3, java.util.Map<ItemKey, Integer>> splitSnap = new java.util.LinkedHashMap<>();
+        java.util.Map<ItemKey, Integer> rawA = new java.util.LinkedHashMap<>();
+        rawA.put(oxygenCell, 31);
+        rawA.put(fluidOxygen, 31000);
+        splitSnap.put(chestA, rawA);
+
+        java.util.Map<ItemKey, Integer> rawB = new java.util.LinkedHashMap<>();
+        rawB.put(oxygenCell, 45);
+        rawB.put(fluidOxygen, 45000);
+        splitSnap.put(chestB, rawB);
+
+        java.util.Map<ItemKey, Integer> localResA = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computeLocalChestSolidReservations(splitSnap, chestA, globalReserve62);
+        assertEquals(17, localResA.getOrDefault(oxygenCell, 0).intValue(),
+                "Chest B 已存有 45x 氧单元兜底，Chest A 仅需原地保留 62 - 45 = 17x 氧单元");
+        int withdrawableFromA = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .computeMaxPourableFromSlot(31, 31, localResA.getOrDefault(oxygenCell, 0));
+        assertEquals(14, withdrawableFromA, "Chest A 应允许合法取出 31 - 17 = 14x 多余氧单元用于倾倒流体");
+
+        java.util.Map<BlockPos3, java.util.Map<ItemKey, Integer>> unreservedSplit =
+                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                        .buildUnreservedPerStorageSnapshots(splitSnap, globalReserve62, java.util.Collections.emptyMap());
+        assertEquals(14000, unreservedSplit.get(chestA).getOrDefault(fluidOxygen, 0).intValue());
+        assertEquals(14000, unreservedSplit.get(chestB).getOrDefault(fluidOxygen, 0).intValue());
+
+        BlockPos3 pickedFor12k = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .selectBestUnreservedStorageForBatch(
+                        unreservedSplit,
+                        java.util.Collections.singletonMap(fluidOxygen, 12000),
+                        java.util.Collections.emptySet(),
+                        playerFeet,
+                        java.util.Collections.emptySet());
+        assertEquals(chestA, pickedFor12k, "Chest A 拥有 14000L 净自由氧气且就在脚边，应被直接选中并一次取够 12x");
+
+        // 取出 12x 后：Chest A 剩 19x，Chest B 剩 45x（箱内合计 64x >= 62x），玩家随身背包中的 12x 氧单元净锁定额必须为 0！
+        rawA.put(oxygenCell, 19);
+        rawA.put(fluidOxygen, 19000);
+        java.util.Map<ItemKey, Integer> allChestsAfterFetch = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .collectAllOtherStoragesSolidStock(splitSnap, null);
+        assertEquals(64, allChestsAfterFetch.getOrDefault(oxygenCell, 0).intValue());
+        java.util.Map<ItemKey, Integer> playerInvResAfterFetch =
+                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                        .computeLocalSolidReservationsAfterElsewhereStock(globalReserve62, allChestsAfterFetch);
+        assertEquals(0, playerInvResAfterFetch.getOrDefault(oxygenCell, 0).intValue(),
+                "周边箱子已留足 64 >= 62x 氧单元，玩家随身取出的 12x 氧单元必须可全额倾倒进工业高炉输入仓");
+
+        // 场景 2：Chest A(31x) + Chest B(31x) 刚好等于全局实体锁定 62x（两箱净自由氧气均为 0），Chest C 存有 20x 氧气 UFC
+        rawA.put(oxygenCell, 31);
+        rawA.put(fluidOxygen, 31000);
+        rawB.put(oxygenCell, 31);
+        rawB.put(fluidOxygen, 31000);
+        java.util.Map<ItemKey, Integer> rawC = new java.util.LinkedHashMap<>();
+        rawC.put(oxygenUfc, 20);
+        rawC.put(fluidOxygen, 20000);
+        splitSnap.put(chestC, rawC);
+
+        java.util.Map<BlockPos3, java.util.Map<ItemKey, Integer>> unreservedWithUfc =
+                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                        .buildUnreservedPerStorageSnapshots(splitSnap, globalReserve62, java.util.Collections.emptyMap());
+        assertEquals(0, unreservedWithUfc.get(chestA).getOrDefault(fluidOxygen, 0).intValue(),
+                "Chest A 的 31x 氧单元全额受实体锁定，净可用 fluid:oxygen 必须为 0");
+        assertEquals(0, unreservedWithUfc.get(chestB).getOrDefault(fluidOxygen, 0).intValue(),
+                "Chest B 的 31x 氧单元全额受实体锁定，净可用 fluid:oxygen 必须为 0");
+        assertEquals(20000, unreservedWithUfc.get(chestC).getOrDefault(fluidOxygen, 0).intValue());
+        assertEquals(31, unreservedWithUfc.get(chestA).getOrDefault(oxygenCell, 0).intValue(),
+                "实体氧单元键必须完整保留，供后续 #24/#27 化学反应釜作为固体配料正常提取");
+
+        BlockPos3 pickedUfcChest = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                .selectBestUnreservedStorageForBatch(
+                        unreservedWithUfc,
+                        java.util.Collections.singletonMap(fluidOxygen, 12000),
+                        java.util.Collections.emptySet(),
+                        playerFeet,
+                        java.util.Collections.emptySet());
+        assertEquals(chestC, pickedUfcChest, "选箱器必须自动跳过零自由流体的 Chest A/B，直接前往存有氧气 UFC 的 Chest C");
+
+        // 场景 3：兼容 FIX-040——箱内水单元为 0，随身持有 3x 水单元且全局锁定 3x 水单元时，随身背包必须全额锁定 3x
+        java.util.Map<ItemKey, Integer> waterGlobalRes = java.util.Collections.singletonMap(waterCell, 3);
+        java.util.Map<ItemKey, Integer> invWaterRes =
+                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                        .computeLocalSolidReservationsAfterElsewhereStock(waterGlobalRes, allChestsAfterFetch);
+        assertEquals(3, invWaterRes.getOrDefault(waterCell, 0).intValue());
+        java.util.Map<ItemKey, Integer> rawPlayerInv = new java.util.LinkedHashMap<>();
+        rawPlayerInv.put(waterCell, 3);
+        rawPlayerInv.put(fluidWater, 3000);
+        java.util.Map<ItemKey, Integer> adjPlayerInv =
+                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                        .adjustStockFluidForReservedContainers(rawPlayerInv, invWaterRes);
+        assertEquals(0, adjPlayerInv.getOrDefault(fluidWater, 0).intValue(),
+                "箱内无兜底水单元时，玩家随身 3x 水单元必须 100% 锁定，禁止折算为自由水被旁路电解工序偷倒");
+
+        // 场景 4：开箱零进展耗尽标记策略（正常扫描剩余 >0 标记耗尽；背包满格部分波次收尾不标记耗尽）
+        java.util.Map<ItemKey, Integer> remAfterVisit = new java.util.LinkedHashMap<>();
+        remAfterVisit.put(ItemKey.of("gregtech:gt.metaitem.01", 2834, "黄铁矿粉"), 0);
+        remAfterVisit.put(fluidOxygen, 12000);
+
+        assertTrue(StorageFetchAction.ZeroProgressExhaustionPolicy
+                .collectStorageExhaustedKeys(remAfterVisit, true, false, false).isEmpty(),
+                "因背包空间触顶提前收尾的部分波次取物不得将箱子误标为已耗尽");
+        java.util.Set<ItemKey> exhaustedKeys = StorageFetchAction.ZeroProgressExhaustionPolicy
+                .collectStorageExhaustedKeys(remAfterVisit, false, false, false);
+        assertEquals(java.util.Collections.singleton(fluidOxygen), exhaustedKeys,
+                "背包有空位却未能取到氧气的正常关窗必须将 fluid:oxygen 上报为该箱已耗尽");
+
+        java.util.Map<ItemKey, java.util.Set<BlockPos3>> exhMap = new java.util.LinkedHashMap<>();
+        exhMap.put(fluidOxygen, java.util.Collections.singleton(chestA));
+        java.util.Map<BlockPos3, java.util.Map<ItemKey, Integer>> afterExh =
+                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                        .buildUnreservedPerStorageSnapshots(
+                                java.util.Collections.singletonMap(chestA, rawA),
+                                java.util.Collections.emptyMap(),
+                                exhMap);
+        assertEquals(0, afterExh.get(chestA).getOrDefault(fluidOxygen, 0).intValue(),
+                "已标记 fluid:oxygen 耗尽的箱子必须屏蔽 fluid:oxygen，彻底阻断每秒 4 次重复开箱死循环");
+        assertEquals(31, afterExh.get(chestA).getOrDefault(oxygenCell, 0).intValue(),
+                "屏蔽 fluid:oxygen 不得影响同箱内实体氧单元 30013 的固体库存");
+    }
 }
