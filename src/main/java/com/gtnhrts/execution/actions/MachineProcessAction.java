@@ -1006,7 +1006,7 @@ public final class MachineProcessAction implements IExecutionStep {
 
             case CLOSING: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open != null) {
+                if (open != null && open == machineWindow) {
                     if (advancePendingFluidClick(mc, open)) {
                         return Status.RUNNING;
                     }

@@ -284,7 +284,7 @@ public final class PathExecutor {
         // 第 7 项：统一执行垂直飞行步进（创造飞行/重力胸甲、喷气背包/高级纳米/量子胸甲、直升机背包！）
         if (move == MoveType.FLIGHT_UP || move == MoveType.FLIGHT_DOWN) {
             ticksOnStep++;
-            if (ticksOnStep > FLIGHT_STEP_TIMEOUT_TICKS || !mob.canFlyOrJetpack) {
+            if (ticksOnStep > FLIGHT_STEP_TIMEOUT_TICKS || !allowFlight || !mob.canFlyOrJetpack) {
                 failed = true;
                 input.clearLookTarget();
                 return;
@@ -308,10 +308,6 @@ public final class PathExecutor {
                 float yaw = (float) Math.toDegrees(Math.atan2(-cx, cz));
                 input.setWalkLookTarget(new Rotation(yaw, 0.0F), new Rotation(yaw, 0.0F), RtsConfig.freeLook);
                 input.setInput(Input.MOVE_FORWARD, true);
-            }
-            if (mob.canCreativeFly && player.capabilities != null && player.capabilities.allowFlying && !player.capabilities.isFlying) {
-                player.capabilities.isFlying = true;
-                player.sendPlayerAbilities();
             }
             if (move == MoveType.FLIGHT_UP) {
                 // 避免高推力喷气背包冲过目标高度 Y 太远

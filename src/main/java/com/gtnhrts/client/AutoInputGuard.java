@@ -1,5 +1,6 @@
 package com.gtnhrts.client;
 
+import com.gtnhrts.execution.HeadlessContainerHelper;
 import com.gtnhrts.execution.TaskManager;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import cpw.mods.fml.common.eventhandler.EventPriority;
@@ -273,6 +274,9 @@ public final class AutoInputGuard {
             net.minecraft.inventory.Container c = ((net.minecraft.client.gui.inventory.GuiContainer) gui).inventorySlots;
             if (c != null && c.windowId != 0
                     && (mc == null || mc.thePlayer == null || c != mc.thePlayer.inventoryContainer)) {
+                if (mc != null && mc.currentScreen == gui && HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
+                    return true;
+                }
                 isServerWindow = true;
             }
         }
@@ -391,9 +395,10 @@ public final class AutoInputGuard {
                 || physicalBindingDown(keys.keyBindSprint);
     }
 
-    private static boolean physicalBindingDown(net.minecraft.client.settings.KeyBinding binding) {
+    public static boolean physicalBindingDown(net.minecraft.client.settings.KeyBinding binding) {
+        if (binding == null) return false;
         int code = binding.getKeyCode();
-        if (code >= 0) return isPhysicalKeyDown(code);
+        if (code >= 0) return code != Keyboard.KEY_NONE && isPhysicalKeyDown(code);
         int button = code + 100;
         return Mouse.isCreated() && button >= 0 && button < Mouse.getButtonCount() && Mouse.isButtonDown(button);
     }
@@ -491,8 +496,11 @@ public final class AutoInputGuard {
     public void onWorldMouse(MouseEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
         boolean inWorld = (mc == null || mc.currentScreen == null);
+        boolean playerUse = mc != null && mc.gameSettings != null && event.button >= 0
+                && event.button - 100 == mc.gameSettings.keyBindUseItem.getKeyCode()
+                && TaskManager.get().isProductionControlActive();
         boolean guardedClick = mc != null && mc.inGameHasFocus && event.button >= 0
-                && TaskManager.get().isAutoControlActive();
+                && TaskManager.get().isAutoControlActive() && !playerUse;
         if (inWorld && (watchLocked || locksWorldLook() || guardedClick)) {
             event.setCanceled(true);
         }

@@ -9,7 +9,10 @@ import com.gtnhrts.baritone.pathing.AStarPathFinder;
 import com.gtnhrts.baritone.pathing.PathExecutor;
 import com.gtnhrts.baritone.pathing.PathResult;
 import com.gtnhrts.baritone.world.MinecraftWorldView;
+import com.gtnhrts.baritone.world.GtnhMobilityInspector;
+import com.gtnhrts.client.AutoInputGuard;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityPlayerSP;
 
 import java.util.Map;
 import java.util.Optional;
@@ -47,7 +50,9 @@ public final class BaritoneEngine {
     private long clientTick;
     private boolean allowBreakForGoal;
     private boolean allowPlaceForGoal;
-    private boolean groundMiningRoute;
+    private boolean flightRoute;
+    private FlightStateTracker flightTracker = new FlightStateTracker();
+    private EntityPlayerSP trackedPlayer;
 
     private BaritoneEngine() {}
 
@@ -120,8 +125,7 @@ public final class BaritoneEngine {
         this.activeGoal = goal;
         this.allowBreakForGoal = allowBreak;
         this.allowPlaceForGoal = allowPlace;
-        groundMiningRoute = com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive()
-                && mc.thePlayer.onGround && !mc.thePlayer.capabilities.isFlying;
+        flightRoute = observeFlight(mc);
         this.lastFailureReason = "";
         startPathCalculation(mc, feet, goal);
     }
@@ -139,17 +143,35 @@ public final class BaritoneEngine {
         input.stopAll(Minecraft.getMinecraft());
     }
 
+    private boolean observeFlight(Minecraft mc) {
+        EntityPlayerSP player = mc.thePlayer;
+        if (trackedPlayer != player) {
+            trackedPlayer = player;
+            flightTracker = new FlightStateTracker();
+        }
+        boolean grounded = player.onGround || player.isInWater() || player.handleLavaMovement()
+                || player.isOnLadder() || player.ridingEntity != null;
+        GtnhMobilityInspector.MobilityProfile mobility = grounded ? null : GtnhMobilityInspector.inspect(player);
+        boolean manualJump = !grounded && mc.inGameHasFocus && mc.currentScreen == null
+                && AutoInputGuard.physicalBindingDown(mc.gameSettings.keyBindJump);
+        return flightTracker.sample(player.ticksExisted, grounded, player.capabilities.isFlying,
+                mobility != null && mobility.canJetpackFly, mobility != null && mobility.isHoverMode,
+                manualJump, input.isForced(InputOverrideHandler.Input.JUMP), player.motionY);
+    }
+
     public void onClientTick() {
         clientTick++;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.thePlayer == null || mc.theWorld == null) {
+            trackedPlayer = null;
             if (state != State.IDLE) {
                 cancel();
             }
             return;
         }
 
-        if (com.gtnhrts.client.AutoInputGuard.manualProductionMovement(mc)) {
+        boolean flying = observeFlight(mc);
+        if (AutoInputGuard.manualProductionMovement(mc)) {
             input.stopAll(mc);
             return;
         }
@@ -162,8 +184,16 @@ public final class BaritoneEngine {
         }
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (flightRoute != flying) {
+            flightRoute = flying;
+            currentExecutor = null;
+            recovery.clear();
+            input.stopAll(mc);
+            startPathCalculation(mc, feet, activeGoal);
+            return;
+        }
         PathExecutor exec = currentExecutor;
-        boolean stableHeight = !groundMiningRoute || mc.thePlayer.onGround
+        boolean stableHeight = flightRoute || mc.thePlayer.onGround
                 || mc.thePlayer.isInWater() || mc.thePlayer.isOnLadder();
         if (stableHeight && (exec == null || !exec.isOnStairStep()) && (exec == null ? activeGoal.isInGoal(feet) : exec.hasReachedGoal(feet))) {
             currentExecutor = null;
@@ -223,7 +253,7 @@ public final class BaritoneEngine {
         boolean requireComplete = com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive();
         if (requireComplete) chunkRadius = Math.max(chunkRadius, mc.gameSettings.renderDistanceChunks + 1);
         MinecraftWorldView worldView = MinecraftWorldView.capture(
-                mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, !groundMiningRoute);
+                mc.theWorld, mc.thePlayer, chunkRadius, allowBreakForGoal, allowPlaceForGoal, flightRoute);
         worldView.setMiningBounds(com.gtnhrts.oresim.OreSimManager.get().getMiner().pathBreakBounds(start));
         AStarPathFinder finder = new AStarPathFinder(start, goal, worldView);
         inProgress = finder;

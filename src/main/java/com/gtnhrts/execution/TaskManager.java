@@ -1052,6 +1052,13 @@ public final class TaskManager {
             com.gtnhrts.projection.DemolitionManager.get().reconcileWithWorld(mc.theWorld);
         }
 
+        if ((isProductionControlActive() || activeDirectFetch != null || activeDirectDeposit != null
+                || activeCleanupOrRecovery != null || activeDirectPut != null)
+                && HeadlessContainerHelper.shouldYieldContainerActions(mc)) {
+            BaritoneEngine.get().input().stopAll(mc);
+            setNotice(RtsI18n.zhEn("等待玩家完成容器交互", "Waiting for player container interaction"));
+            return;
+        }
         if (pendingPlan != null) {
             tickQueuePlanning(mc);
             return;

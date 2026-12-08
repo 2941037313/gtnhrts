@@ -1,5 +1,7 @@
 package com.gtnhrts;
 
+import com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy;
+
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.execution.GtnhToolMatchLogic;
 import com.gtnhrts.world.PassiveBlacklistStore;
@@ -307,6 +309,19 @@ class TaskBook2FeaturesTest {
         assertTrue(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy.isSuppressionActive(suppressUntil, t0 + 200L));
         assertTrue(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy.isSuppressionActive(suppressUntil, suppressUntil));
         assertFalse(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy.isSuppressionActive(suppressUntil, suppressUntil + 1L));
+    }
+
+    @Test
+    void playerWindowWinsOverPendingRequestsAndUnrelatedJobCleanup() {
+        // 玩家手动开箱，或只是生产期间出现一个任务没有请求的窗口。
+        assertTrue(LatePopupPolicy.isPlayerOpen(true, true, true, true, false));
+        assertTrue(LatePopupPolicy.isPlayerOpen(false, true, true, false, false));
+        // 已经打开的手动窗口，也要在随后启动自动化时保留。
+        assertTrue(LatePopupPolicy.isPlayerOpen(false, false, false, false, false));
+        // 任务自己请求的正常回复和停止后在途的回复仍可由自动化清理。
+        assertFalse(LatePopupPolicy.isPlayerOpen(false, true, true, true, false));
+        assertFalse(LatePopupPolicy.isPlayerOpen(false, false, false, true, true));
+        assertTrue(LatePopupPolicy.isPlayerOpen(true, false, false, true, true));
     }
 
     @Test

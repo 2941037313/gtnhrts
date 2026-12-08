@@ -239,7 +239,8 @@ public final class GuiClickDriver {
         ClickOp op = queue.pollFirst();
         if (op == null) return false;
 
-        if (mc == null || mc.thePlayer == null || mc.playerController == null) {
+        if (mc == null || mc.thePlayer == null || mc.playerController == null
+                || com.gtnhrts.execution.HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
             queue.clear();
             return false;
         }

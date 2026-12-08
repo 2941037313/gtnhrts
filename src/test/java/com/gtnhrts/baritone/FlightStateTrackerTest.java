@@ -1,0 +1,50 @@
+package com.gtnhrts.baritone;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class FlightStateTrackerTest {
+    @Test
+    void standingJumpingAndFallingDoNotStartFlightWithAnEnabledQuantumJetpack() {
+        FlightStateTracker tracker = new FlightStateTracker();
+        assertFalse(tracker.sample(0, true, false, true, true, false, false, 0.0));
+        double[] velocities = {0.42, 0.33, 0.25, 0.16, 0.08, 0.0, -0.08, -0.16, -0.24};
+        for (int i = 0; i < velocities.length; i++) {
+            assertFalse(tracker.sample(i + 1, false, false, true, true, true, false, velocities[i]));
+        }
+    }
+
+    @Test
+    void genuineThrustEnablesFlightUntilLandingOrEquipmentSwitchOff() {
+        FlightStateTracker tracker = new FlightStateTracker();
+        assertFalse(tracker.sample(0, true, false, true, false, true, false, 0.0));
+        assertFalse(tracker.sample(1, false, false, true, false, true, false, 0.2));
+        assertTrue(tracker.sample(2, false, false, true, false, true, false, 0.3));
+        assertTrue(tracker.sample(3, false, false, true, false, false, false, -0.1));
+        assertFalse(tracker.sample(4, true, false, true, false, false, false, 0.0));
+        assertFalse(tracker.sample(5, false, false, true, false, true, false, 0.2));
+        assertTrue(tracker.sample(6, false, false, true, false, true, false, 0.3));
+        assertFalse(tracker.sample(7, false, false, false, false, false, false, 0.1));
+    }
+
+    @Test
+    void passiveHoverCanBeRecognizedButPathingJumpCannotPromoteItself() {
+        FlightStateTracker tracker = new FlightStateTracker();
+        assertFalse(tracker.sample(0, true, false, false, false, false, true, 0.0));
+        for (int tick = 1; tick < 6; tick++) {
+            assertFalse(tracker.sample(tick, false, false, true, true, false, false, 0.0));
+        }
+        assertFalse(tracker.sample(6, true, false, true, true, false, false, 0.0));
+        assertFalse(tracker.sample(7, false, false, true, true, false, false, 0.0));
+        assertTrue(tracker.sample(8, false, false, true, true, false, false, 0.0));
+    }
+
+    @Test
+    void vanillaFlightSwitchIsObservedImmediatelyInAir() {
+        FlightStateTracker tracker = new FlightStateTracker();
+        assertFalse(tracker.sample(0, true, true, false, false, false, false, 0.0));
+        assertTrue(tracker.sample(1, false, true, false, false, false, false, 0.0));
+        assertFalse(tracker.sample(2, false, false, false, false, false, false, -0.1));
+    }
+}

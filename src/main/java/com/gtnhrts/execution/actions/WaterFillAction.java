@@ -257,7 +257,7 @@ public final class WaterFillAction implements IExecutionStep {
     private Status performFillStep(Minecraft mc, BlockPos3 pos, Block targetBlock, boolean targetIsLiquid) {
         if (mc.currentScreen != null
                 && !com.gtnhrts.execution.HeadlessContainerHelper.isHeadlessHostScreen(mc)) {
-            mc.thePlayer.closeScreen();
+            com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
             return Status.RUNNING;
         }
         if (swapWaitTicks > 0) {
