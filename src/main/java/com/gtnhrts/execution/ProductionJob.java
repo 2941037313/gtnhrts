@@ -2671,6 +2671,17 @@ public final class ProductionJob {
         }
 
         BlockPos3 postStageHint = resolvePostStageTargetHint(mc, readyToStart);
+        if (readyToStart.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.NASA_T1_WORKBENCH) {
+            if (readyToStart.station == null || readyToStart.station.type != StationType.NASA_T1_WORKBENCH) {
+                state = State.FAILED;
+                failureReason = "Tier 1 NASA workbench not available";
+                return;
+            }
+            closeOpenCraftingStationIfAny(mc);
+            startStep(new com.gtnhrts.execution.actions.NasaWorkbenchAction(readyToStart, postStageHint),
+                    readyToStart.stageIndex, false, false, readyToStart.station.pos);
+            return;
+        }
 
         if (readyToStart.recipe.isTinkersRecipe()) {
             // Bug #9：只要仍有必需材料缺失，绝不白跑去打开部件加工台（Part Builder）或模具桌（Stencil Table）！

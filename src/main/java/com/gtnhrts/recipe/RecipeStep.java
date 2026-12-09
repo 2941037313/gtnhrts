@@ -25,7 +25,8 @@ public final class RecipeStep {
         WATER_FILL,
         CHISEL,
         BLACKBOX_LINE,
-        PASSIVE_LINE
+        PASSIVE_LINE,
+        NASA_T1_WORKBENCH
     }
 
     /**

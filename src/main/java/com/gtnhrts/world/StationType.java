@@ -17,5 +17,6 @@ public enum StationType {
     RAILCRAFT_COKE_OVEN,
     STORAGE,
     FLUID_TRASH,
-    PRODUCTION_LINE
+    PRODUCTION_LINE,
+    NASA_T1_WORKBENCH
 }

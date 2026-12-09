@@ -281,6 +281,11 @@ public final class WorldStation {
         return new WorldStation(pos, StationType.FLUID_TRASH, "utility:fluid_trash", name, 0, -1, -1);
     }
 
+    public static WorldStation nasaT1Workbench(BlockPos3 pos) {
+        return new WorldStation(pos, StationType.NASA_T1_WORKBENCH, com.gtnhrts.recipe.NasaTier1Layout.MACHINE_ID,
+                RtsI18n.zhEn("NASA 工作台", "NASA Workbench"), 0, -1, -1);
+    }
+
     public static WorldStation ticStencilTable(BlockPos3 pos) {
         return new WorldStation(pos, StationType.TIC_STENCIL_TABLE, "tconstruct:stencil_table",
                 RtsI18n.tr("gtnhrts.station.tic_stencil_table", "Stencil Table"), 0, -1, -1);
@@ -561,6 +566,9 @@ public final class WorldStation {
         }
         if (type == StationType.CRAFTING_STATION) {
             return "vanilla:crafting_table".equals(requiredMachineId) && requiredHeat <= 0 && !requiresCleanroom;
+        }
+        if (type == StationType.NASA_T1_WORKBENCH) {
+            return machineId.equals(requiredMachineId) && requiredTier <= 0 && requiredHeat <= 0 && !requiresCleanroom;
         }
         if (type == StationType.PRODUCTION_LINE) {
             return machineId.equals(requiredMachineId);

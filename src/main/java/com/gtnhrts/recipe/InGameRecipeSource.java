@@ -812,6 +812,7 @@ public final class InGameRecipeSource implements IRecipeSource {
             indexSnapshot = null;
         }
         invalidateLineCache();
+        com.gtnhrts.compat.NasaTier1RecipeBridge.clearCache();
         try {
             com.gtnhrts.compat.tinkers.TinkersRecipeBridge.clearCache();
         } catch (Throwable ignored) {}
@@ -846,6 +847,9 @@ public final class InGameRecipeSource implements IRecipeSource {
             long t0 = System.currentTimeMillis();
             Map<String, ItemKey> unique = new LinkedHashMap<>(16384);
             // 1. 优先索引工作台合成产物（包含 GT 机器、砖高炉等多方块控制器以及各类机械方块外壳！）
+            for (RecipeStep step : com.gtnhrts.compat.NasaTier1RecipeBridge.all()) {
+                unique.putIfAbsent(step.primaryOutput.canonicalKey(), step.primaryOutput);
+            }
             for (List<IRecipe> list : snap.craftByExact.values()) {
                 if (list == null || list.isEmpty()) continue;
                 for (IRecipe rec : list) {
@@ -1258,6 +1262,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         boolean wildcard = target.meta == ItemKey.WILDCARD_META;
         ItemMetaKey exact = exactKey(targetItem, target.meta);
 
+        com.gtnhrts.compat.NasaTier1RecipeBridge.collect(target, found);
         collectGtFromIndex(wildcard ? snap.gtByItem.get(targetItem) : snap.gtByExact.get(exact), found);
         collectFurnaceFromIndex(wildcard ? snap.furnaceByItem.get(targetItem) : snap.furnaceByExact.get(exact), found);
         collectCraftingFromIndex(wildcard ? snap.craftByItem.get(targetItem) : snap.craftByExact.get(exact), found);
@@ -4305,6 +4310,7 @@ public final class InGameRecipeSource implements IRecipeSource {
 
         boolean hasFurnace = false;
         boolean hasCraftingTable = false;
+        boolean hasNasaT1 = false;
         boolean hasTicStencil = false;
         boolean hasTicPartBuilder = false;
         // 记录是否存在匠魂工具站与工具锻造台站点，以启用裸匠魂工具（ToolCore）组装可达性规则（FIX-012）
@@ -4318,6 +4324,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (s == null) continue;
                 if (s.supportsMachine("vanilla:furnace", 0, 0, false)) hasFurnace = true;
                 if (s.type == StationType.CRAFTING_STATION) hasCraftingTable = true;
+                if (s.supportsMachine(NasaTier1Layout.MACHINE_ID, 0)) hasNasaT1 = true;
                 if (s.type == StationType.TIC_STENCIL_TABLE) hasTicStencil = true;
                 if (s.type == StationType.TIC_PART_BUILDER) hasTicPartBuilder = true;
                 if (s.type == StationType.TIC_TOOL_STATION) hasTicToolStation = true;
@@ -4547,6 +4554,9 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
 
         // 3b. 加入匠魂模具加工、部件加工、冶炼炉熔化/合金化以及浇筑台/浇筑盆的可达性规则
+        if (hasNasaT1) {
+            for (RecipeStep step : com.gtnhrts.compat.NasaTier1RecipeBridge.all()) addRecipeStepReachRule(step, builder);
+        }
         if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isAvailable()) {
             if (hasTicStencil) {
                 for (RecipeStep rs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAllStencilRecipes()) {

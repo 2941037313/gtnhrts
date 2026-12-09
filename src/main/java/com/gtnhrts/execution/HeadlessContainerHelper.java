@@ -64,6 +64,7 @@ public final class HeadlessContainerHelper {
     private static final Set<Container> playerWindows = Collections.newSetFromMap(new WeakHashMap<Container, Boolean>());
     private static long manualOpenUntilMs;
     private static long lastAutoOpenRequestMs;
+    private static NativeGuiOpenAttempt<Container> exactAutoOpen;
     private static long suppressLateAutoContainerUntilMs;
     private static boolean bogoChecked;
     private static java.lang.reflect.Field bogoCanTakeField;
@@ -76,11 +77,22 @@ public final class HeadlessContainerHelper {
 
     /** 记录自动化动作刚刚发出了打开容器请求包（如使用 AE2 无线终端或右键方块）。 */
     public static void markAutoContainerOpenRequested() {
+        exactAutoOpen = null;
         lastAutoOpenRequestMs = System.currentTimeMillis();
+    }
+
+    /** 部分原生工作台会打开两次：本地使用方块时一次，FML 处理服务端通知时再开一次。 */
+    public static void runAutoContainerOpen(NativeGuiOpenAttempt<Container> exact, Runnable rightClick) {
+        markAutoContainerOpenRequested();
+        exactAutoOpen = exact;
+        if (exact != null) exact.beginUse();
+        try { rightClick.run(); }
+        finally { if (exact != null) exact.endUse(); }
     }
 
     /** 玩家实际使用方块/物品后，优先等待其服务端窗口；没有窗口的右键会自然超时。 */
     public static void markManualContainerOpenRequested() {
+        exactAutoOpen = null;
         lastAutoOpenRequestMs = 0L;
         suppressLateAutoContainerUntilMs = 0L;
         manualOpenUntilMs = System.currentTimeMillis() + AUTO_OPEN_CORRELATION_MS;
@@ -113,6 +125,10 @@ public final class HeadlessContainerHelper {
      * 迟到自动化服务端容器写入了 {@code windowId}，立即补发 {@link C0DPacketCloseWindow} 将其关闭。
      */
     public static void tickDeferredCleanup(Minecraft mc) {
+        if (exactAutoOpen != null && (mc == null || mc.theWorld == null
+                || !LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, System.currentTimeMillis()))) {
+            exactAutoOpen = null;
+        }
         if (activeHeadlessGui != null && (mc == null || mc.thePlayer == null
                 || mc.thePlayer.openContainer != activeHeadlessGui.inventorySlots)) {
             activeHeadlessGui = null;
@@ -545,7 +561,23 @@ public final class HeadlessContainerHelper {
         long now = System.currentTimeMillis();
         boolean requested = LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, now);
         boolean late = !autoActive && LatePopupPolicy.isSuppressionActive(suppressLateAutoContainerUntilMs, now);
-        if (LatePopupPolicy.isPlayerOpen(LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, now),
+        boolean manual = LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, now);
+        if (exactAutoOpen != null && requested && autoActive && !manual) {
+            NativeGuiOpenAttempt.Event kind = exactAutoOpen.observe(incoming.getClass().getName(), container, container.windowId == 0);
+            if (kind == NativeGuiOpenAttempt.Event.LOCAL_PREVIEW) {
+                // 客户端正在处理方块交互，此时不要改动玩家当前打开的容器。
+                // FML 会另建实际容器，并在 GuiOpenEvent 返回后设置它的窗口编号。
+                event.setCanceled(true);
+                GtnhRtsMod.LOG.debug("[HeadlessContainer] Ignored local workbench preview; waiting for FML server window");
+                return;
+            }
+            exactAutoOpen = null;
+            if (kind == NativeGuiOpenAttempt.Event.FOREIGN) {
+                lastAutoOpenRequestMs = 0L;
+                requested = false;
+            }
+        }
+        if (LatePopupPolicy.isPlayerOpen(manual,
                 autoActive, TaskManager.get().isProductionControlActive(), requested, late)) {
             // GuiOpenEvent 到达时 windowId 可能尚未写入，按 Container 对象记录归属。
             if (activeHeadlessGui == null || activeHeadlessGui.inventorySlots != container) {

@@ -1020,6 +1020,9 @@ public final class StationRegistry {
 
         // 3. 匠魂工作站点（合成站、模具桌、部件加工台、工具锻造台、工具站）
         String clsName = te.getClass().getName();
+        if ("micdoodle8.mods.galacticraft.core.tile.TileEntityNasaWorkbench".equals(clsName)) {
+            return WorldStation.nasaT1Workbench(pos);
+        }
         if (clsName.endsWith("CraftingStationLogic") || clsName.contains("CraftingStation")) {
             return WorldStation.tinkersCraftingStation(pos);
         }

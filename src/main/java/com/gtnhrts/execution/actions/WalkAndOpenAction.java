@@ -26,6 +26,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
     private final BlockPos3 targetPos;
     private final String label;
+    private final com.gtnhrts.execution.NativeGuiOpenAttempt<net.minecraft.inventory.Container> exactOpen;
     private BlockPos3 nextTargetHint;
     private Phase phase = Phase.INIT;
     private int waitTicks;
@@ -44,9 +45,15 @@ public final class WalkAndOpenAction implements IExecutionStep {
     }
 
     public WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint) {
+        this(targetPos, label, nextTargetHint, null);
+    }
+
+    WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint,
+                      com.gtnhrts.execution.NativeGuiOpenAttempt<net.minecraft.inventory.Container> exactOpen) {
         this.targetPos = targetPos;
         this.label = label;
         this.nextTargetHint = nextTargetHint;
+        this.exactOpen = exactOpen;
     }
 
     public void setNextTargetHint(BlockPos3 nextTargetHint) {
@@ -167,8 +174,8 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 selectSafeInteractionHotbarSlot(mc);
-                com.gtnhrts.execution.HeadlessContainerHelper.markAutoContainerOpenRequested();
-                BaritoneEngine.get().input().rightClickBlockNow(mc, aim);
+                com.gtnhrts.execution.HeadlessContainerHelper.runAutoContainerOpen(exactOpen,
+                        () -> BaritoneEngine.get().input().rightClickBlockNow(mc, aim));
                 waitTicks = 0;
                 openSettleTicks = 0;
                 phase = Phase.WAITING_GUI;
