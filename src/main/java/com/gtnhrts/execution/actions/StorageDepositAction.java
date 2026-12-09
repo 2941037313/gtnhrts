@@ -148,6 +148,32 @@ public final class StorageDepositAction implements IExecutionStep {
         }
     }
 
+    /**
+     * 纯 Java 无头可测的多页组合箱（如林业/Binnie {@code ContainerCraftGUI} 8 页 400 格钻石组合箱）跨页直存策略（FIX-071）：
+     * Binnie {@code WindowCompartment.alterRequest} 会将 Shift 点击（{@code clickType=1}）严格限制在当前激活页的 50 格内，
+     * 而普通槽位直搬（{@code clickType=0}）可无视页签直接写入全部 {@code 0..399} 号已注册槽位！
+     */
+    public static final class TabbedDepositPolicy {
+        private TabbedDepositPolicy() {}
+
+        public static boolean isBinnieTabbedContainer(String containerClassName) {
+            return containerClassName != null && containerClassName.startsWith("binnie.core.craftgui.");
+        }
+
+        public static boolean shouldUseDirectSlotMoveForDeposit(String containerClassName,
+                                                                boolean shiftPreviouslyRejectedOrTabbed,
+                                                                boolean hasValidStorageDest) {
+            if (!hasValidStorageDest) return false;
+            return isBinnieTabbedContainer(containerClassName) || shiftPreviouslyRejectedOrTabbed;
+        }
+
+        public static int computeDirectDepositMoveCount(int playerStackSize, int destExistingSize, int destCapacity) {
+            if (playerStackSize <= 0 || destCapacity <= 0) return 0;
+            int space = Math.max(0, destCapacity - Math.max(0, destExistingSize));
+            return Math.min(playerStackSize, space);
+        }
+    }
+
     private enum Phase {
         WALK_AND_OPEN,
         WIRELESS_OPEN,
@@ -171,8 +197,10 @@ public final class StorageDepositAction implements IExecutionStep {
     private boolean hadItemWithNoStorageSpace;
     private int lastClickedPlayerSlot = -1;
     private int lastClickedSlotStackBefore = -1;
+    private boolean lastClickUsedDirectMove;
     private int postClickSyncWaitTicks;
     private final java.util.Set<Integer> rejectedPlayerSlots = new java.util.HashSet<>();
+    private final java.util.Set<Integer> directMoveRejectedPlayerSlots = new java.util.HashSet<>();
     /** 是否对 {@code keepForNextStage} 保护集中的同类单件工具去重（默认开启，仅保留耐久最高的 1 把；紧急防烫伤卸载时关闭）。 */
     private boolean deduplicateKeptTools = true;
     private String failureReason = "";
@@ -284,6 +312,11 @@ public final class StorageDepositAction implements IExecutionStep {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
+                // [FIX-071]：等待林业/Binnie 钻石组合箱（ContainerCraftGUI 8 页 400 格）完成异步 SLOT_REG 槽位注册后再扫描存入！
+                if (com.gtnhrts.execution.HeadlessContainerHelper.isAsyncSlotSyncPending(open, syncWaitTicks)) {
+                    syncWaitTicks++;
+                    return Status.RUNNING;
+                }
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
                 WorldStation station = StationRegistry.get().getStationAt(chestPos);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
@@ -315,12 +348,17 @@ public final class StorageDepositAction implements IExecutionStep {
                         }
                     }
                     if (nowSize >= lastClickedSlotStackBefore) {
-                        rejectedPlayerSlots.add(lastClickedPlayerSlot);
+                        if (lastClickUsedDirectMove) {
+                            directMoveRejectedPlayerSlots.add(lastClickedPlayerSlot);
+                        } else {
+                            rejectedPlayerSlots.add(lastClickedPlayerSlot);
+                        }
                     } else {
                         depositedCount++;
                     }
                     lastClickedPlayerSlot = -1;
                     lastClickedSlotStackBefore = -1;
+                    lastClickUsedDirectMove = false;
                 }
                 if (depositAttempts >= 40
                         || (depositedCount == 0 && rejectedPlayerSlots.size() >= 3)) {
@@ -366,8 +404,10 @@ public final class StorageDepositAction implements IExecutionStep {
                 boolean hasDepositableDuplicateOrWornTool = false;
                 Slot bestSlot = null;
                 int bestScore = Integer.MAX_VALUE;
+                boolean isBinnieTabbed = TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName());
                 for (Slot ps : slots.playerSlots) {
-                    boolean rejected = rejectedPlayerSlots.contains(ps.slotNumber);
+                    boolean shiftRejected = rejectedPlayerSlots.contains(ps.slotNumber);
+                    boolean directRejected = directMoveRejectedPlayerSlots.contains(ps.slotNumber);
                     ItemStack st = ps.getStack();
                     if (st == null || st.stackSize <= 0) continue;
 
@@ -411,19 +451,24 @@ public final class StorageDepositAction implements IExecutionStep {
                         }
                     }
                     boolean hasSpace = true;
-                    if (!protectedItem && !rejected && !isAe2Term) {
-                        hasSpace = findStorageDest(slots, st) != null;
+                    Slot candidateDest = null;
+                    if (!protectedItem && !directRejected && !isAe2Term) {
+                        candidateDest = findStorageDest(slots, st);
+                        hasSpace = candidateDest != null;
                         if (!hasSpace) {
                             hadItemWithNoStorageSpace = true;
                         }
                     }
-                    if (duplicateOrWornTool && !protectedItem && !rejected && hasSpace) {
+                    boolean effectivelyRejected = directRejected
+                            || (shiftRejected && !TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(
+                                    open.getClass().getName(), true, candidateDest != null));
+                    if (duplicateOrWornTool && !protectedItem && !effectivelyRejected && hasSpace) {
                         hasDepositableDuplicateOrWornTool = true;
                     }
                     boolean isHotbar = (ps.inventory instanceof net.minecraft.entity.player.InventoryPlayer)
                             && ps.getSlotIndex() >= 0 && ps.getSlotIndex() < 9;
                     int score = EvictionPolicy.scoreCandidate(
-                            protectedItem, rejected, hasSpace,
+                            protectedItem, effectivelyRejected, hasSpace,
                             st.getMaxStackSize(), st.isItemStackDamageable(),
                             isFluidCont, isHotbar, duplicateOrWornTool);
                     if (score < bestScore) {
@@ -438,13 +483,29 @@ public final class StorageDepositAction implements IExecutionStep {
                 }
                 if (bestSlot != null && bestScore < Integer.MAX_VALUE) {
                     ItemStack st = bestSlot.getStack();
-                    GtnhRtsMod.LOG.info("[StorageDeposit] Shift-offloading {}x {} (priority={}) to chest@{}",
-                            st.stackSize, st.getDisplayName(), bestScore, chestPos);
+                    Slot directDest = isAe2Term ? null : findStorageDest(slots, st);
+                    boolean useDirectMove = !isAe2Term && directDest != null
+                            && TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(
+                                    open.getClass().getName(),
+                                    isBinnieTabbed || rejectedPlayerSlots.contains(bestSlot.slotNumber),
+                                    true);
                     lastClickedPlayerSlot = bestSlot.slotNumber;
                     lastClickedSlotStackBefore = st.stackSize;
+                    lastClickUsedDirectMove = useDirectMove;
                     postClickSyncWaitTicks = isAe2Term ? 2 : 0;
                     depositAttempts++;
-                    clicker.enqueueShiftClick(open, bestSlot.slotNumber);
+                    if (useDirectMove) {
+                        int dstCap = Math.min(directDest.getSlotStackLimit(), st.getMaxStackSize());
+                        int curDst = directDest.getHasStack() ? directDest.getStack().stackSize : 0;
+                        int moveCount = TabbedDepositPolicy.computeDirectDepositMoveCount(st.stackSize, curDst, dstCap);
+                        GtnhRtsMod.LOG.info("[StorageDeposit] Direct-moving {}x {} -> slot {} in storage@{}",
+                                moveCount, st.getDisplayName(), directDest.slotNumber, chestPos);
+                        clicker.enqueueMoveExact(open, bestSlot, directDest, moveCount);
+                    } else {
+                        GtnhRtsMod.LOG.info("[StorageDeposit] Shift-offloading {}x {} (priority={}) to chest@{}",
+                                st.stackSize, st.getDisplayName(), bestScore, chestPos);
+                        clicker.enqueueShiftClick(open, bestSlot.slotNumber);
+                    }
                     return Status.RUNNING;
                 }
                 phase = Phase.CLOSING;
@@ -461,7 +522,10 @@ public final class StorageDepositAction implements IExecutionStep {
                     if (syncedContainer) {
                         StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                     }
-                    if (depositedCount == 0 && (rejectedPlayerSlots.size() >= 3 || hadItemWithNoStorageSpace)) {
+                    if (depositedCount == 0 && (directMoveRejectedPlayerSlots.size() >= 3
+                            || (!TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName())
+                                    && rejectedPlayerSlots.size() >= 3)
+                            || hadItemWithNoStorageSpace)) {
                         StationRegistry.get().markStorageReadOnlyForDeposit(chestPos);
                         GtnhRtsMod.LOG.info("[StorageDeposit] Marked storage@{} read-only/full for deposits (rejections={}, noSpace={})",
                                 chestPos, rejectedPlayerSlots.size(), hadItemWithNoStorageSpace);

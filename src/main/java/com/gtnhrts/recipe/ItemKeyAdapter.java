@@ -235,8 +235,21 @@ public final class ItemKeyAdapter {
 
         public static boolean isSpecificMaterialOreTag(String tag) {
             if (tag == null || tag.length() < 4) return false;
-            if (tag.startsWith("craftingTool") || tag.startsWith("any") || tag.startsWith("dye")) return false;
-            if ("item".equals(tag) || "block".equals(tag) || "ore".equals(tag)) return false;
+            if (tag.startsWith("craftingTool") || tag.startsWith("any") || tag.startsWith("dye")
+                    || tag.startsWith("listAll") || tag.startsWith("crop") || tag.startsWith("seed")
+                    || tag.startsWith("food") || tag.startsWith("flower") || tag.startsWith("tree")
+                    || tag.startsWith("bee")) {
+                return false;
+            }
+            if ("item".equals(tag) || "block".equals(tag) || "ore".equals(tag)
+                    || "logWood".equals(tag) || "plankWood".equals(tag) || "slabWood".equals(tag)
+                    || "stairWood".equals(tag) || "stickWood".equals(tag) || "chestWood".equals(tag)
+                    || "stone".equals(tag) || "cobblestone".equals(tag) || "sand".equals(tag)
+                    || "gravel".equals(tag) || "dirt".equals(tag) || "grass".equals(tag)
+                    || "glass".equals(tag) || "blockGlass".equals(tag) || "paneGlass".equals(tag)
+                    || "record".equals(tag)) {
+                return false;
+            }
             return true;
         }
     }

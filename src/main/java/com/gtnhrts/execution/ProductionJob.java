@@ -2895,6 +2895,15 @@ public final class ProductionJob {
             if (readyToStart.station != null && isStationOccupied(readyToStart.station.pos)) {
                 return;
             }
+            // [FIX-072 / BUG-045]：若原计划机器在运行期已被加入黑名单或落出当前闭世界白名单，绝不强行派发至该禁用站点！
+            if (readyToStart.station != null && !isStationRuntimePermitted(readyToStart.station, feet)) {
+                failureReason = com.gtnhrts.client.RtsI18n.zhEn(
+                        "目标工作站已被黑名单/白名单禁用且无可用替代机器: ",
+                        "Assigned station is blocked by blacklist/whitelist and no compatible alternative is available: ")
+                        + readyToStart.station.displayName + " @" + readyToStart.station.pos;
+                state = State.FAILED;
+                return;
+            }
             assigned = readyToStart.station;
         }
         BlockPos3 postMachineHint = peekNextReadyPendingStationPos(
@@ -4256,6 +4265,13 @@ public final class ProductionJob {
      * 同时覆盖非机器站点（{@code CRAFTING_STATION}、{@code CAULDRON}、{@code WATER_SOURCE}、{@code TIC_*}）
      * 与并行机器阵列（工业高炉 EBF、LCR、卷板机、线材轧机、合金炉、打粉机等）！
      */
+    /** [FIX-072]：运行期校验候选工作站是否同时通过机器黑名单与闭世界白名单准入。 */
+    private static boolean isStationRuntimePermitted(WorldStation ws, BlockPos3 feet) {
+        if (ws == null || ws.pos == null) return false;
+        if (com.gtnhrts.world.PassiveBlacklistStore.get().isBlacklisted(ws.pos)) return false;
+        return com.gtnhrts.world.StorageAccessConfig.get().isStationPermitted(ws.pos, feet);
+    }
+
     private WorldStation findFreeCompatibleStation(ProductionPlan.PlannedStage s, BlockPos3 feet) {
         if (s == null) return null;
         if (!s.recipe.isMachineRecipe()) {
@@ -4271,10 +4287,11 @@ public final class ProductionJob {
         String wantTankFluid = MachineProcessAction.getActualOutputTankFluid(s.recipe);
         String wantInFluid = firstStageConsumedFluidName(s);
         net.minecraft.world.World liveWorld = Minecraft.getMinecraft() != null ? Minecraft.getMinecraft().theWorld : null;
-        int maxCompatibleRank = s.station.getMachineSpeedRank();
+        int maxCompatibleRank = isStationRuntimePermitted(s.station, feet) ? s.station.getMachineSpeedRank() : 0;
         int topRankTotalCount = 0;
         List<WorldStation> allStations = StationRegistry.get().getStations();
         for (WorldStation stAll : allStations) {
+            if (!isStationRuntimePermitted(stAll, feet)) continue;
             if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
             int r = stAll.getMachineSpeedRank();
             if (r > maxCompatibleRank) {
@@ -4292,7 +4309,7 @@ public final class ProductionJob {
         WorldStation best = null;
         double bestScore = Double.MAX_VALUE;
         for (WorldStation cand : allStations) {
-            if (isStationOccupied(cand.pos)) continue;
+            if (isStationOccupied(cand.pos) || !isStationRuntimePermitted(cand, feet)) continue;
             // FIX-042：运行期动态挑选空闲并行机器时，严格执行包含 primaryOutputSlotIndex < getItemOutputSlots() 在内的全量物理容量校验，
             // 严禁在 HV 通用研磨机忙碌时将黄石榴石/荧石等副产物研磨阶段转派给单输出槽 LV/MV 研磨机或蒸汽研磨机多方块！
             if (!StationSelectionPolicy.canPeerStationExecuteStage(cand, s)) {
@@ -4615,23 +4632,26 @@ public final class ProductionJob {
             if (isWireless) {
                 if (!snap.containsKey(s.pos)) continue;
             } else {
-                // 常规背包满溢卸货时，跳过受限容器 / 单物品抽屉 / 样板专用容器 / AE2 ME 驱动器！
+                // 常规背包满溢卸货时，跳过受限容器 / 单物品抽屉 / 样板专用容器 / AE2 ME 驱动器以及漏斗/熔炉/机器自动化缓存箱（FIX-074）！
                 TileEntity te = mc.theWorld.getTileEntity(s.pos.x, s.pos.y, s.pos.z);
-                if (com.gtnhrts.compat.UnifiedStorageBridge.isRestrictedNonDepositTile(te)) {
+                if (com.gtnhrts.compat.UnifiedStorageBridge.isRestrictedNonDepositTile(te)
+                        || StationRegistry.get().isAutomationBufferStorage(mc.theWorld, s.pos)) {
                     continue;
                 }
             }
+            int affinity = isWireless ? 0 : StationRegistry.countMatchingDepositableTypes(
+                    mc.thePlayer.inventory, snap.get(s.pos), immediateKeep);
             int knownFree = isWireless ? 9999 : StationRegistry.get().getKnownFreeSlots(s.pos);
             if (knownFree == 0) {
                 // FIX-035：即便箱子空槽为 0（如 54/54 满箱），只要箱内已有同类未满组堆叠能完整吞并玩家背包杂物格，即纳入半组合并候选箱
                 int mergeSlots = countMergeablePlayerSlotsIntoFullChest(mc, snap.get(s.pos), immediateKeep);
                 if (mergeSlots > 0) {
-                    partialMergeCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(s.pos, mergeSlots));
+                    partialMergeCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(s.pos, mergeSlots, affinity));
                 }
                 continue;
             }
             int estFree = knownFree > 0 ? knownFree : Math.max(1, 27 - (snap.containsKey(s.pos) ? snap.get(s.pos).size() : 0));
-            depositCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(s.pos, estFree));
+            depositCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(s.pos, estFree, affinity));
         }
         int neededToFree = Math.max(4, minFreeSlots - freeSlots + 2);
         BlockPos3 bestChest = StationRegistry.StorageSelector.selectBestDeposit(depositCandidates, feet, neededToFree);
@@ -5066,6 +5086,34 @@ public final class ProductionJob {
         }
         if (chosenChest == null) return null;
 
+        // [FIX-069]：若选定的取液目标为 GT 超级缸或独立世界储罐（ExtraUtilities 铁桶 / BuildCraft 流体储罐），
+        // 且玩家随身尚未持有兼容的空流体单元或空桶，则优先从存有空容器的仓储中预取空容器后再前往储罐取液！
+        if (!WorldStation.isZeroWalkVirtualStorage(chosenChest) && mc.theWorld != null) {
+            TileEntity chosenTe = mc.theWorld.getTileEntity(chosenChest.x, chosenChest.y, chosenChest.z);
+            boolean isDigitalTank = com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalTank(chosenTe);
+            boolean isStandaloneTank = com.gtnhrts.compat.UnifiedStorageBridge.isStandaloneFluidTank(chosenTe);
+            if (isDigitalTank || isStandaloneTank) {
+                boolean requireRegistryEmpty = isStandaloneTank
+                        && chosenTe != null
+                        && com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+                                .isBuildCraftColumnTankClass(chosenTe.getClass().getName());
+                int tankFluidNeedMb = 0;
+                for (Map.Entry<ItemKey, Integer> de : mandatoryDeficits.entrySet()) {
+                    if (de.getKey() != null && de.getKey().isFluid() && de.getValue() != null && de.getValue() > 0) {
+                        tankFluidNeedMb += de.getValue();
+                    }
+                }
+                if (tankFluidNeedMb > 0 && !hasCompatibleEmptyFluidContainerInPlayerInv(mc, requireRegistryEmpty)) {
+                    StorageFetchAction emptyPreFetch = tryBuildEmptyContainerPreFetchForTank(
+                            chestSnap, rawChestSnap, globalSolidReserve, feet, chosenChest,
+                            tankFluidNeedMb, requireRegistryEmpty);
+                    if (emptyPreFetch != null) {
+                        return emptyPreFetch;
+                    }
+                }
+            }
+        }
+
         BlockPos3 postFetchHint = resolvePostFetchTargetHint(primaryStageIdx, chosenChest);
         Map<ItemKey, Integer> chestStock = chestSnap.get(chosenChest);
         ProductionPlan.PlannedStage primaryStage = (primaryStageIdx >= 0 && primaryStageIdx < plan.stages.size())
@@ -5162,6 +5210,86 @@ public final class ProductionJob {
         }
         return new StorageFetchAction(chosenChest, batchList, postFetchHint)
                 .withReservedSolidItems(localChestSolidReserve);
+    }
+
+    /**
+     * [FIX-069]：检查玩家主背包是否已持有可用于从目标独立流体储罐或 GT 超级缸取液的兼容空流体容器。
+     * 对仅支持 {@code FluidContainerRegistry} 的 BuildCraft {@code TileTank}，要求持有标准空桶/空单元（如 {@code IC2:itemCellEmpty} 或铁桶）。
+     */
+    private static boolean hasCompatibleEmptyFluidContainerInPlayerInv(Minecraft mc, boolean requireRegistryEmpty) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st) || !ItemKeyAdapter.isEmptyFluidContainer(st)) {
+                continue;
+            }
+            if (requireRegistryEmpty && !net.minecraftforge.fluids.FluidContainerRegistry.isEmptyContainer(st)) {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * [FIX-069]：当玩家前往独立流体储罐或 GT 超级缸取液但随身缺少兼容空容器时，
+     * 从存有空流体单元或空桶的最近仓储中先行预取空容器，并把 {@code nextTargetHint} 指向该储罐以实现无缝折返取液。
+     */
+    private static StorageFetchAction tryBuildEmptyContainerPreFetchForTank(
+            Map<BlockPos3, Map<ItemKey, Integer>> chestSnap,
+            Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap,
+            Map<ItemKey, Integer> globalSolidReserve,
+            BlockPos3 playerFeet,
+            BlockPos3 tankPos,
+            int tankFluidNeedMb,
+            boolean requireRegistryEmpty) {
+        if (chestSnap == null || chestSnap.isEmpty() || tankFluidNeedMb <= 0) return null;
+        BlockPos3 bestChest = null;
+        ItemKey bestEmptyKey = null;
+        int bestTake = 0;
+        boolean bestStackable = false;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> ce : chestSnap.entrySet()) {
+            BlockPos3 cPos = ce.getKey();
+            Map<ItemKey, Integer> stock = ce.getValue();
+            if (cPos == null || cPos.equals(tankPos) || stock == null || stock.isEmpty()) continue;
+            double distSq = WorldStation.effectiveStorageDistSq(cPos, playerFeet);
+            for (Map.Entry<ItemKey, Integer> se : stock.entrySet()) {
+                ItemKey ck = se.getKey();
+                int avail = se.getValue() != null ? se.getValue() : 0;
+                if (ck == null || avail <= 0 || ck.isFluid() || ck.isSmelteryFluid()) continue;
+                ItemStack probe = ItemKeyAdapter.toStack(ck);
+                if (probe == null || probe.getItem() == null) continue;
+                if (ItemKeyAdapter.isDedicatedFluidComponentStack(probe) || !ItemKeyAdapter.isEmptyFluidContainer(probe)) {
+                    continue;
+                }
+                if (requireRegistryEmpty && !net.minecraftforge.fluids.FluidContainerRegistry.isEmptyContainer(probe)) {
+                    continue;
+                }
+                boolean stackable = probe.getMaxStackSize() > 1;
+                int want = stackable
+                        ? Math.min(avail, Math.min(16, Math.max(1, (tankFluidNeedMb + 999) / 1000)))
+                        : 1;
+                boolean better = (bestChest == null)
+                        || (stackable && !bestStackable)
+                        || (stackable == bestStackable && distSq < bestDistSq - 1.0E-6D);
+                if (better) {
+                    bestChest = cPos;
+                    bestEmptyKey = ck;
+                    bestTake = want;
+                    bestStackable = stackable;
+                    bestDistSq = distSq;
+                }
+            }
+        }
+        if (bestChest == null || bestEmptyKey == null || bestTake <= 0) {
+            return null;
+        }
+        Map<ItemKey, Integer> localReserve = FluidContainerReservationPolicy
+                .computeLocalChestSolidReservations(rawChestSnap, bestChest, globalSolidReserve);
+        return new StorageFetchAction(bestChest, Collections.singletonMap(bestEmptyKey, bestTake), tankPos)
+                .withReservedSolidItems(localReserve);
     }
 
     private BlockPos3 resolvePostFetchTargetHint(int stageIdx, BlockPos3 currentChest) {

@@ -229,7 +229,8 @@ public final class StorageDrawerBridge {
         return isDrawerGroup(te)
                 || UnifiedStorageBridge.isJabbaBarrel(te)
                 || UnifiedStorageBridge.isGtDigitalChest(te)
-                || UnifiedStorageBridge.isGtDigitalTank(te);
+                || UnifiedStorageBridge.isGtDigitalTank(te)
+                || UnifiedStorageBridge.isStandaloneFluidTank(te);
     }
 
     /**
@@ -278,6 +279,14 @@ public final class StorageDrawerBridge {
         }
         if (UnifiedStorageBridge.isGtDigitalTank(te)) {
             net.minecraftforge.fluids.FluidStack fs = UnifiedStorageBridge.readGtDigitalTank(te);
+            if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                ItemKey fk = ItemKeyAdapter.fromFluid(fs);
+                if (fk != null) out.merge(fk, fs.amount, Integer::sum);
+            }
+            return out;
+        }
+        if (UnifiedStorageBridge.isStandaloneFluidTank(te)) {
+            net.minecraftforge.fluids.FluidStack fs = UnifiedStorageBridge.readStandaloneFluidTank(te);
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 ItemKey fk = ItemKeyAdapter.fromFluid(fs);
                 if (fk != null) out.merge(fk, fs.amount, Integer::sum);

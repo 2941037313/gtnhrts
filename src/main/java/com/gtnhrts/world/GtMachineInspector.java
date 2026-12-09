@@ -650,10 +650,26 @@ public final class GtMachineInspector {
         if (multi.mEnergyHatches != null) {
             energyHatches.addAll(multi.mEnergyHatches);
         }
+        boolean hasDirectHatches = !inBuses.isEmpty() || !outBuses.isEmpty()
+                || !inHatches.isEmpty() || !outHatches.isEmpty();
+        boolean collectHatchesViaBfs = MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(hasDirectHatches);
 
-        // 2. 沿相邻 GT 外壳/线圈/仓室方块执行纯客户端三维结构 BFS 搜索
+        // 2. [FIX-073]：按控制器朝向解算真实多方块三维结构包络盒执行局部扫描：
+        //    - 若已成型控制器的 mInputBusses/mOutputBusses/mInputHatches/mOutputHatches 已直接读到，严禁再通过连通外壳 BFS
+        //      把紧贴/共墙隔壁多方块（如双联/四联高炉或紧邻 LCR）的总线/仓室吞入本机（仅在自身包络盒内读取线圈温度 bestCoilHeat）！
+        //    - 若纯远程客户端控制器仓室列表未同步为空，则严格限制在自身定向包络盒内且避开更靠近隔壁控制器的共享/邻机仓室！
         int bestCoilHeat = 0;
         if (world != null) {
+            net.minecraftforge.common.util.ForgeDirection ctrlFront = gte.getFrontFacing();
+            int backX = (ctrlFront != null && ctrlFront.offsetY == 0) ? -ctrlFront.offsetX : 0;
+            int backZ = (ctrlFront != null && ctrlFront.offsetY == 0) ? -ctrlFront.offsetZ : 0;
+            int[] envelope = MultiblockEnvelopePolicy.computeEnvelopeBounds(
+                    controllerPos.x, controllerPos.y, controllerPos.z,
+                    backX, backZ, multi.getClass().getSimpleName(), mapId);
+            List<BlockPos3> nearbyOtherControllers = collectHatchesViaBfs
+                    ? findNearbyOtherMultiblockControllers(world, controllerPos, 7)
+                    : java.util.Collections.emptyList();
+
             Set<BlockPos3> visited = new HashSet<>();
             Queue<BlockPos3> q = new ArrayDeque<>();
             visited.add(controllerPos);
@@ -664,9 +680,7 @@ public final class GtMachineInspector {
                 for (int[] d : DIRS6) {
                     BlockPos3 next = new BlockPos3(cur.x + d[0], cur.y + d[1], cur.z + d[2]);
                     if (visited.contains(next)) continue;
-                    if (Math.abs(next.x - controllerPos.x) > 12
-                            || Math.abs(next.y - controllerPos.y) > 14
-                            || Math.abs(next.z - controllerPos.z) > 12) {
+                    if (!MultiblockEnvelopePolicy.isWithinEnvelope(envelope, next.x, next.y, next.z)) {
                         continue;
                     }
                     Block b = world.getBlock(next.x, next.y, next.z);
@@ -682,6 +696,14 @@ public final class GtMachineInspector {
                             int h = (int) ((IHeatingCoil) b).getCoilHeat(meta).getHeat();
                             if (h > bestCoilHeat) bestCoilHeat = h;
                         } catch (Throwable ignored) {}
+                    }
+
+                    if (!collectHatchesViaBfs) {
+                        continue;
+                    }
+                    if (!nearbyOtherControllers.isEmpty()
+                            && isOwnedOrCloserToOtherController(world, next, controllerPos, nearbyOtherControllers)) {
+                        continue;
                     }
 
                     // 对挂载在该多方块结构上的仓室进行分类（跳过带虚拟槽位的 ME 输入/输出总线与仓室！）
@@ -780,6 +802,217 @@ public final class GtMachineInspector {
                 heatCapacity, false, extraMaps,
                 new ArrayList<>(inBuses), new ArrayList<>(outBuses),
                 new ArrayList<>(inHatches), new ArrayList<>(outHatches));
+    }
+
+    /**
+     * 零 Minecraft 依赖的多方块结构三维包络盒与共墙总线防串台策略（FIX-073）：
+     * <ul>
+     *   <li>当控制器自身已携带非空仓室引用列表时，禁止通过连通外壳 BFS 并入隔壁共墙多方块的总线/仓室；</li>
+     *   <li>在纯远程客户端回退扫描时，按控制器正面朝向精确约束每种常见多方块的宽度、纵深与高度包络。</li>
+     * </ul>
+     */
+    public static final class MultiblockEnvelopePolicy {
+        private MultiblockEnvelopePolicy() {}
+
+        /** 若已从控制器直接读到绑定的总线或仓室，则严禁在客户端 BFS 中额外吸纳相邻总线。 */
+        public static boolean shouldCollectHatchesViaBfs(boolean hasDirectHatches) {
+            return !hasDirectHatches;
+        }
+
+        /**
+         * 计算多方块控制器的三维包络盒 {@code [minX, maxX, minY, maxY, minZ, maxZ]}。
+         * {@code (backX, backZ)} 为从控制器正面指向结构腹地背侧的水平正交单位向量。
+         */
+        public static int[] computeEnvelopeBounds(int cx, int cy, int cz,
+                                                  int backX, int backZ,
+                                                  String controllerSimpleName,
+                                                  String recipeMapId) {
+            String cls = controllerSimpleName != null ? controllerSimpleName.toLowerCase(java.util.Locale.ROOT) : "";
+            String map = recipeMapId != null ? recipeMapId.toLowerCase(java.util.Locale.ROOT) : "";
+            int halfWidth = 3;
+            int depthBack = 6;
+            int minDy = -4;
+            int maxDy = 8;
+
+            if (cls.contains("electricblastfurnace") || map.contains("blastfurnace")) {
+                halfWidth = 1;
+                depthBack = 2;
+                minDy = 0;
+                maxDy = 3;
+            } else if (cls.contains("distillationtower") || map.contains("distillationtower")) {
+                halfWidth = 1;
+                depthBack = 2;
+                minDy = 0;
+                maxDy = 12;
+            } else if (cls.contains("pyrolyse") || map.contains("pyro")) {
+                halfWidth = 2;
+                depthBack = 4;
+                minDy = 0;
+                maxDy = 3;
+            } else if (cls.contains("oilcracker") || map.contains("cracking")) {
+                halfWidth = 2;
+                depthBack = 2;
+                minDy = -1;
+                maxDy = 2;
+            } else if (cls.contains("largechemicalreactor") || cls.contains("vacuumfreezer")
+                    || cls.contains("implosion") || cls.contains("multifurnace")
+                    || map.contains("multiblockchemicalreactor") || map.contains("vacuumfreezer")
+                    || map.contains("implosion")) {
+                halfWidth = 1;
+                depthBack = 2;
+                minDy = -2;
+                maxDy = 3;
+            }
+
+            int minX, maxX, minZ, maxZ;
+            if (backX != 0 && backZ == 0) {
+                int endX = cx + backX * depthBack;
+                minX = Math.min(cx, endX);
+                maxX = Math.max(cx, endX);
+                minZ = cz - halfWidth;
+                maxZ = cz + halfWidth;
+            } else if (backZ != 0 && backX == 0) {
+                int endZ = cz + backZ * depthBack;
+                minZ = Math.min(cz, endZ);
+                maxZ = Math.max(cz, endZ);
+                minX = cx - halfWidth;
+                maxX = cx + halfWidth;
+            } else {
+                int r = Math.max(halfWidth, depthBack);
+                minX = cx - r;
+                maxX = cx + r;
+                minZ = cz - r;
+                maxZ = cz + r;
+            }
+            return new int[]{minX, maxX, cy + minDy, cy + maxDy, minZ, maxZ};
+        }
+
+        public static boolean isWithinEnvelope(int[] bounds, int x, int y, int z) {
+            if (bounds == null || bounds.length < 6) return true;
+            return x >= bounds[0] && x <= bounds[1]
+                    && y >= bounds[2] && y <= bounds[3]
+                    && z >= bounds[4] && z <= bounds[5];
+        }
+    }
+
+    private static List<BlockPos3> findNearbyOtherMultiblockControllers(World world, BlockPos3 selfPos, int rad) {
+        List<BlockPos3> others = new ArrayList<>();
+        for (int ox = -rad; ox <= rad; ox++) {
+            for (int oy = -4; oy <= 4; oy++) {
+                for (int oz = -rad; oz <= rad; oz++) {
+                    if (ox == 0 && oy == 0 && oz == 0) continue;
+                    int tx = selfPos.x + ox, ty = selfPos.y + oy, tz = selfPos.z + oz;
+                    TileEntity te = world.getTileEntity(tx, ty, tz);
+                    if (te instanceof IGregTechTileEntity) {
+                        IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
+                        if (mte instanceof MTEMultiBlockBase && !(mte instanceof MTECleanroom)) {
+                            others.add(new BlockPos3(tx, ty, tz));
+                        }
+                    }
+                }
+            }
+        }
+        return others;
+    }
+
+    private static boolean isOwnedOrCloserToOtherController(World world, BlockPos3 hatchPos,
+                                                            BlockPos3 selfPos, List<BlockPos3> otherControllers) {
+        double selfDistSq = hatchPos.distSq(selfPos);
+        for (BlockPos3 other : otherControllers) {
+            TileEntity te = world.getTileEntity(other.x, other.y, other.z);
+            if (!(te instanceof IGregTechTileEntity)) continue;
+            IGregTechTileEntity gte = (IGregTechTileEntity) te;
+            IMetaTileEntity mte = gte.getMetaTileEntity();
+            if (!(mte instanceof MTEMultiBlockBase)) continue;
+            net.minecraftforge.common.util.ForgeDirection f = gte.getFrontFacing();
+            int bx = (f != null && f.offsetY == 0) ? -f.offsetX : 0;
+            int bz = (f != null && f.offsetY == 0) ? -f.offsetZ : 0;
+            int[] env = MultiblockEnvelopePolicy.computeEnvelopeBounds(
+                    other.x, other.y, other.z, bx, bz, mte.getClass().getSimpleName(), "");
+            if (MultiblockEnvelopePolicy.isWithinEnvelope(env, hatchPos.x, hatchPos.y, hatchPos.z)
+                    && hatchPos.distSq(other) < selfDistSq) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * [FIX-070]：若 {@code machinePos} 处的 GT 单方块加工机器已开启物品自动输出（{@code mItemTransfer == true}），
+     * 且其输出朝向（{@code gte.getFrontFacing()}）紧贴一个独立存储容器（箱子/木桶/板条箱，非机器/非漏斗），
+     * 返回该紧贴输出缓存箱的坐标，供机器输出槽被瞬间自动弹出清空时无缝衔接取回目标产物。
+     */
+    public static BlockPos3 getAutoOutputAdjacentInventoryPos(World world, BlockPos3 machinePos) {
+        if (!GT_LOADED || world == null || machinePos == null) return null;
+        try {
+            TileEntity te = world.getTileEntity(machinePos.x, machinePos.y, machinePos.z);
+            if (!(te instanceof IGregTechTileEntity)) return null;
+            IGregTechTileEntity gte = (IGregTechTileEntity) te;
+            IMetaTileEntity mte = gte.getMetaTileEntity();
+            if (!(mte instanceof MTEBasicMachine)) return null;
+            MTEBasicMachine bm = (MTEBasicMachine) mte;
+            if (!bm.mItemTransfer) return null;
+            net.minecraftforge.common.util.ForgeDirection outSide = gte.getFrontFacing();
+            if (outSide == null || outSide == net.minecraftforge.common.util.ForgeDirection.UNKNOWN) return null;
+            BlockPos3 adj = new BlockPos3(
+                    machinePos.x + outSide.offsetX,
+                    machinePos.y + outSide.offsetY,
+                    machinePos.z + outSide.offsetZ);
+            TileEntity adjTe = world.getTileEntity(adj.x, adj.y, adj.z);
+            if (!(adjTe instanceof net.minecraft.inventory.IInventory)
+                    || adjTe instanceof IGregTechTileEntity
+                    || adjTe instanceof net.minecraft.tileentity.TileEntityHopper
+                    || adjTe instanceof net.minecraft.tileentity.TileEntityFurnace) {
+                return null;
+            }
+            return adj;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * [FIX-074]：检查紧邻存储箱 {@code chestPos} 的 GT TileEntity {@code neighborPos} 是否通过机器自动输出面、
+     * 覆盖板（传送带/机械臂）、多方块输入输出总线或 GT 物品管道与该存储箱构成自动化物流缓存绑定。
+     */
+    public static boolean isGtAutomatedNeighborForChest(World world, BlockPos3 neighborPos, BlockPos3 chestPos) {
+        if (!GT_LOADED || world == null || neighborPos == null || chestPos == null) return false;
+        try {
+            TileEntity te = world.getTileEntity(neighborPos.x, neighborPos.y, neighborPos.z);
+            if (!(te instanceof IGregTechTileEntity)) return false;
+            IGregTechTileEntity gte = (IGregTechTileEntity) te;
+            IMetaTileEntity mte = gte.getMetaTileEntity();
+            if (mte == null) return false;
+            if (mte instanceof MTEHatchInputBus || mte instanceof MTEHatchOutputBus) {
+                return true;
+            }
+            String cls = mte.getClass().getName();
+            if (cls.contains("MTEPipeEntityItem") || cls.contains("Pipe_Item")) {
+                return true;
+            }
+            int dx = chestPos.x - neighborPos.x;
+            int dy = chestPos.y - neighborPos.y;
+            int dz = chestPos.z - neighborPos.z;
+            net.minecraftforge.common.util.ForgeDirection sideToChest = net.minecraftforge.common.util.ForgeDirection.UNKNOWN;
+            for (net.minecraftforge.common.util.ForgeDirection dir : net.minecraftforge.common.util.ForgeDirection.VALID_DIRECTIONS) {
+                if (dir.offsetX == dx && dir.offsetY == dy && dir.offsetZ == dz) {
+                    sideToChest = dir;
+                    break;
+                }
+            }
+            if (sideToChest != net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
+                if (gte.hasCoverAtSide(sideToChest)) {
+                    return true;
+                }
+                if (mte instanceof MTEBasicMachine) {
+                    MTEBasicMachine bm = (MTEBasicMachine) mte;
+                    if (bm.mItemTransfer && gte.getFrontFacing() == sideToChest) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     private static void collectHatches(List<? extends IMetaTileEntity> hatches, Set<BlockPos3> dest) {

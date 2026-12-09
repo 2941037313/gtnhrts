@@ -5714,4 +5714,242 @@ class CraftReliabilityFixesTest {
         assertTrue(359.5D + com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.DOORWAY_EXIT_CLEAR_RADIUS + 0.30D < 360.0D,
                 "出口完整格中心 0.18m 出清半径保证 0.6m 宽玩家碰撞箱 100% 脱离门框 [360.0, 361.0]");
     }
+
+    /**
+     * [FIX-067 & FIX-068] 验证宽泛分类矿辞隔离、GT++ 雨林橡树树苗去自环配方保留，以及 NEI 精确配方钉选（GT 铁粉烧铁锭 vs EIO 铁粉/黄铁矿）：
+     * <ul>
+     *   <li>{@code treeSapling} / {@code logWood} / {@code plankWood} 等宽泛分类矿辞严禁触发跨树种产物等价归并；</li>
+     *   <li>{@code CraftingSelfLoopPolicy} 从多合一树苗配方的 {@code treeSapling} 替代列表中剥离产物自身（雨林橡树树苗），同时拦截真 1:1 单槽换皮；</li>
+     *   <li>钉选 {@code vanilla:furnace} 卡片聚焦 {@code GT 铁粉} 烧制铁锭时，兼容匹配 {@code gt.recipe.furnace} 电炉、将输入锁定为 {@code GT 铁粉}，
+     *       且在 {@code GT 铁粉} 为 0 时精准报告缺 {@code GT 铁粉}，绝不漂移报缺 {@code EIO 铁粉} 或静默回退烧制库存中的 {@code 下界黄铁矿矿石}！</li>
+     * </ul>
+     */
+    @Test
+    void rainforestOakSaplingPrunesSelfLoopAndPinnedGtIronDustSmeltLocksExactVariant() {
+        // 1. [FIX-067]：宽泛分类矿辞过滤与多合一树苗合成去自环
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("treeSapling"),
+                "treeSapling 属于跨树种宽泛分类矿辞，严禁把抽屉内的普通橡树树苗误判为雨林橡树树苗");
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("logWood"));
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("plankWood"));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("dustIron"),
+                "具体材质矿辞 dustIron 必须保持跨模组材质等价能力");
+
+        ItemKey oakSapling = ItemKey.of("minecraft:sapling", 0, "橡树树苗");
+        ItemKey birchSapling = ItemKey.of("minecraft:sapling", 2, "白桦树苗");
+        ItemKey rainforestSapling = ItemKey.of("miscutils:blockRainforestOakSapling", 0, "雨林橡树树苗");
+        ItemKey yellowDye = ItemKey.of("minecraft:dye", 11, "蒲公英黄");
+
+        // 6x treeSapling + 3x dyeYellow -> 2x 雨林橡树树苗：不应被误判为 1:1 单槽换皮，且应安全剔除产物自身防自环
+        IngredientSpec saplingOreSpec = new IngredientSpec(
+                Arrays.asList(oakSapling, birchSapling, rainforestSapling), 6, false, false, -1, "treeSapling");
+        IngredientSpec dyeSpec = IngredientSpec.consumed(yellowDye, 3);
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.CraftingSelfLoopPolicy.isPureSingleIngredientReskin(
+                Arrays.asList(saplingOreSpec, dyeSpec), rainforestSapling, 2));
+        IngredientSpec prunedSaplings = com.gtnhrts.recipe.InGameRecipeSource.CraftingSelfLoopPolicy
+                .pruneSelfOutputFromSpec(saplingOreSpec, rainforestSapling);
+        assertNotNull(prunedSaplings, "剥离雨林橡树树苗自身后仍保留橡树/白桦树苗候选，配方严禁被丢弃");
+        assertFalse(prunedSaplings.accepts(rainforestSapling), "剥离后配料槽不得再接受产物自身，杜绝自依赖死循环");
+        assertTrue(prunedSaplings.accepts(oakSapling));
+        assertTrue(prunedSaplings.accepts(birchSapling));
+
+        List<IngredientSpec> grid9 = Arrays.asList(
+                new IngredientSpec(Arrays.asList(oakSapling, rainforestSapling), 1, false, false, -1, "treeSapling"),
+                IngredientSpec.consumed(yellowDye, 1),
+                null);
+        List<IngredientSpec> prunedGrid = com.gtnhrts.recipe.InGameRecipeSource.CraftingSelfLoopPolicy
+                .pruneSelfOutputFromGrid(grid9, rainforestSapling);
+        assertNotNull(prunedGrid);
+        assertFalse(prunedGrid.get(0).accepts(rainforestSapling));
+        assertTrue(prunedGrid.get(0).accepts(oakSapling));
+
+        // 纯 1:1 单配料换皮配方（如 1x stencilTable -> 1x oakStencilTable）仍被准确识别并拦截
+        IngredientSpec singleReskin = new IngredientSpec(
+                Arrays.asList(oakSapling, rainforestSapling), 1, false, false, -1, "treeSapling");
+        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.CraftingSelfLoopPolicy.isPureSingleIngredientReskin(
+                Collections.singletonList(singleReskin), rainforestSapling, 1));
+
+        // 2. [FIX-068]：NEI [R] 钉选「GT 铁粉 -> 铁锭」（哪怕矿辞首项是 EIO 铁粉，且玩家钉选自 vanilla:furnace 页签而基地仅有 GT 电炉）
+        ItemKey eioIronDust = ItemKey.of("EnderIO:itemPowderIngot", 1, "铁粉 (EIO)");
+        ItemKey gtIronDust = ItemKey.of("gregtech:gt.metaitem.01", 2032, "铁粉");
+        ItemKey netherPyriteOre = ItemKey.of("gregtech:gt.blockores", 1033, "下界黄铁矿矿石");
+        ItemKey ironIngot = ItemKey.of("minecraft:iron_ingot", 0, "铁锭");
+
+        IngredientSpec dustIronAlts = new IngredientSpec(
+                Arrays.asList(eioIronDust, gtIronDust), 1, false, false, -1, "铁粉");
+        RecipeStep vanillaFurnaceDustStep = new RecipeStep(
+                "furnace:EnderIO:itemPowderIngot@1->minecraft:iron_ingot@0",
+                RecipeStep.Kind.SMELTING, "vanilla:furnace", 0, -1, 100,
+                Collections.singletonList(dustIronAlts),
+                Collections.emptyList(), false, ironIngot, 1, Collections.emptyList());
+        RecipeStep gtElectricFurnaceDustStep = new RecipeStep(
+                "gt:gt.recipe.furnace:dust_iron",
+                RecipeStep.Kind.GT_MACHINE, "gt.recipe.furnace", 1, -1, 64,
+                Collections.singletonList(dustIronAlts),
+                Collections.emptyList(), false, ironIngot, 1, Collections.emptyList());
+        RecipeStep gtElectricFurnacePyriteStep = new RecipeStep(
+                "gt:gt.recipe.furnace:nether_pyrite",
+                RecipeStep.Kind.GT_MACHINE, "gt.recipe.furnace", 1, -1, 64,
+                Collections.singletonList(IngredientSpec.consumed(netherPyriteOre, 1)),
+                Collections.emptyList(), false, ironIngot, 2, Collections.emptyList());
+
+        // 模拟玩家在 NEI 原版熔炉页签将槽位聚焦在 GT 铁粉上并点击 [R]
+        List<com.gtnhrts.recipe.PinnedRecipeSpec.SlotInput> focusedCardSlots = Collections.singletonList(
+                new com.gtnhrts.recipe.PinnedRecipeSpec.SlotInput(Arrays.asList(gtIronDust, eioIronDust), 1));
+        String pinSpec = com.gtnhrts.recipe.PinnedRecipeSpec.encodeWithFocusedInputs(vanillaFurnaceDustStep, focusedCardSlots);
+        assertTrue(pinSpec.contains("gregtech:gt.metaitem.01@2032"),
+                "聚焦 GT 铁粉编码的钉选签名必须锁定 gregtech:gt.metaitem.01@2032，而非首项 EIO 铁粉");
+        assertTrue(com.gtnhrts.recipe.PinnedRecipeSpec.matchesExactRecipe(vanillaFurnaceDustStep, pinSpec));
+        assertTrue(com.gtnhrts.recipe.PinnedRecipeSpec.matchesExactRecipe(gtElectricFurnaceDustStep, pinSpec),
+                "vanilla:furnace 钉选必须兼容匹配基地内的 gt.recipe.furnace 电炉同输入配方");
+        assertFalse(com.gtnhrts.recipe.PinnedRecipeSpec.matchesExactRecipe(gtElectricFurnacePyriteStep, pinSpec),
+                "严禁把烧制下界黄铁矿矿石的电炉配方误匹配为铁粉钉选配方");
+
+        IRecipeSource ironSrc = target -> ironIngot.matches(target)
+                ? Arrays.asList(gtElectricFurnacePyriteStep, gtElectricFurnaceDustStep, vanillaFurnaceDustStep)
+                : Collections.emptyList();
+        WorldStation lvElectricFurnace = new WorldStation(
+                new BlockPos3(2, 64, 0), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                "gt.recipe.furnace", "基础电炉", 1, 200, -1);
+        Map<String, String> pins = Collections.singletonMap(ironIngot.canonicalKey(), pinSpec);
+
+        // 场景 A：库存仅有 64 个下界黄铁矿矿石 + 10 个 EIO 铁粉，但 GT 铁粉为 0 -> 必须严格报缺 GT 铁粉，绝不偷烧黄铁矿或 EIO 铁粉！
+        Map<ItemKey, Integer> wrongStock = new LinkedHashMap<>();
+        wrongStock.put(netherPyriteOre, 64);
+        wrongStock.put(eioIronDust, 10);
+        ProductionPlan blockedPlan = ProductionPlanner.plan(
+                ironIngot, 4, true, wrongStock, Collections.singletonList(lvElectricFurnace),
+                ironSrc, pins, null, new BlockPos3(0, 64, 0));
+        assertFalse(blockedPlan.success, "钉选了 GT 铁粉而库存仅有黄铁矿与 EIO 铁粉时，规划必须严格阻断而非跑偏烧黄铁矿");
+        assertFalse(blockedPlan.missing.isEmpty());
+        assertEquals(gtIronDust, blockedPlan.missing.get(0).item,
+                "缺料诊断必须精确报缺玩家钉选的 GT 铁粉（gregtech:gt.metaitem.01@2032），而非 EIO 铁粉");
+
+        // 场景 B：库存放入 4 个 GT 铁粉（同时保留 64 个下界黄铁矿矿石干扰项）-> 必须成功使用基础电炉消耗 GT 铁粉！
+        Map<ItemKey, Integer> validStock = new LinkedHashMap<>(wrongStock);
+        validStock.put(gtIronDust, 4);
+        ProductionPlan okPlan = ProductionPlanner.plan(
+                ironIngot, 4, true, validStock, Collections.singletonList(lvElectricFurnace),
+                ironSrc, pins, null, new BlockPos3(0, 64, 0));
+        assertTrue(okPlan.success, "补齐 GT 铁粉后必须可在基础电炉上顺利规划烧制铁锭");
+        assertEquals(1, okPlan.stages.size());
+        assertEquals("gt.recipe.furnace", okPlan.stages.get(0).recipe.machineId);
+        assertEquals(Integer.valueOf(4), okPlan.stages.get(0).consumedInputs.get(gtIronDust));
+        assertFalse(okPlan.stages.get(0).consumedInputs.containsKey(netherPyriteOre));
+    }
+
+    /**
+     * [FIX-069, FIX-070, FIX-071, FIX-072, FIX-073, FIX-074] 综合无头单元测试：
+     * 覆盖独立流体储罐白名单、GT 单方块自动输出相邻箱衔接提取、林业 Binnie 400 格多页钻石组合箱直搬存入、
+     * 黑白名单全工位闭世界隔离与黑名单最高否决权、多方块共墙包络防串台，以及漏斗/管道缓存箱防卸载与同类归箱亲和度。
+     */
+    @Test
+    void communityFeedbackStorageAutoOutputBinnieWhitelistMultiblockAndHopperPolicies() {
+        // 1. [FIX-069]：独立世界流体储罐严格仅认 ExtraUtilities 铁桶鼓与 BuildCraft 流体储罐，100% 排除机器/锅炉/流体管道
+        assertTrue(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+                .isStandaloneFluidTankClass("com.rwtema.extrautils.tileentity.TileEntityDrum"));
+        assertTrue(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+                .isStandaloneFluidTankClass("buildcraft.factory.TileTank"));
+        assertTrue(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+                .isBuildCraftColumnTankClass("buildcraft.factory.TileTank"));
+        assertFalse(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+                .isBuildCraftColumnTankClass("com.rwtema.extrautils.tileentity.TileEntityDrum"));
+        assertFalse(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+                .isStandaloneFluidTankClass("gregtech.api.metatileentity.BaseMetaTileEntity"));
+        assertFalse(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+                .isStandaloneFluidTankClass("gregtech.api.metatileentity.BaseMetaPipeEntity"));
+        assertFalse(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+                .isStandaloneFluidTankClass("mods.railcraft.common.blocks.machine.beta.TileEngineSteamHobby"));
+
+        // 2. [FIX-070]：未注册产线的独立 GT 单方块开启物品自动输出（mItemTransfer）时，仅在停机、槽空、未达标且未重试时衔接相邻箱取货
+        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .shouldHarvestAdjacentAutoOutputChest(true, false, false, 0, 4, false, true, false));
+        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .shouldHarvestAdjacentAutoOutputChest(true, false, true, 0, 4, false, true, false),
+                "机器仍在运行中时不得提前中断切去开箱");
+        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .shouldHarvestAdjacentAutoOutputChest(true, false, false, 0, 4, true, true, false),
+                "机器自身输出槽已有产物时应直接从机器输出槽提取");
+        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .shouldHarvestAdjacentAutoOutputChest(true, true, false, 0, 4000, false, true, false),
+                "主产物为流体时严禁走物品缓存箱收货");
+        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .shouldHarvestAdjacentAutoOutputChest(true, false, false, 0, 4, false, true, true),
+                "单次访问仅允许衔接检查一次相邻输出箱，防止空箱死循环");
+
+        // 3. [FIX-071]：林业 Binnie 8 页 400 格钻石组合箱（ContainerCraftGUI）绕过单页 Shift 限制走 clickType=0 跨页直搬
+        String binnieCls = "binnie.core.craftgui.minecraft.ContainerCraftGUI";
+        assertTrue(StorageDepositAction.TabbedDepositPolicy.isBinnieTabbedContainer(binnieCls));
+        assertTrue(StorageDepositAction.TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(binnieCls, false, true));
+        assertFalse(StorageDepositAction.TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(binnieCls, false, false));
+        assertFalse(StorageDepositAction.TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(
+                "net.minecraft.inventory.ContainerChest", false, true));
+        assertTrue(StorageDepositAction.TabbedDepositPolicy.shouldUseDirectSlotMoveForDeposit(
+                "net.minecraft.inventory.ContainerChest", true, true),
+                "普通多页容器在 Shift 被当前页拒绝但其它槽位仍有空位时应自动回退精确槽位直搬");
+        assertEquals(44, StorageDepositAction.TabbedDepositPolicy.computeDirectDepositMoveCount(64, 20, 64));
+        assertEquals(0, StorageDepositAction.TabbedDepositPolicy.computeDirectDepositMoveCount(64, 64, 64));
+
+        // 4. [FIX-072]：WHITELIST 闭世界全工位隔离（屏蔽白名单外野生熔炉/机器）+ 黑名单在所有模式下的最高否决优先级
+        BlockPos3 feet = new BlockPos3(0, 64, 0);
+        BlockPos3 baseFurnace = new BlockPos3(3, 64, 3);
+        BlockPos3 dungeonFurnace = new BlockPos3(10, 50, 10);
+        assertFalse(com.gtnhrts.world.StorageAccessConfig.evaluateStationAccess(
+                dungeonFurnace, feet, 64, 32, com.gtnhrts.world.StorageAccessConfig.StorageFilterMode.WHITELIST,
+                false, false, true, true, false),
+                "WHITELIST 模式下未列入白名单的地牢熔炉与野生机器必须 100% 屏蔽");
+        assertTrue(com.gtnhrts.world.StorageAccessConfig.evaluateStationAccess(
+                baseFurnace, feet, 64, 32, com.gtnhrts.world.StorageAccessConfig.StorageFilterMode.WHITELIST,
+                true, false, true, true, false));
+        assertFalse(com.gtnhrts.world.StorageAccessConfig.evaluateStationAccess(
+                baseFurnace, feet, 64, 32, com.gtnhrts.world.StorageAccessConfig.StorageFilterMode.WHITELIST,
+                true, true, true, true, false),
+                "黑名单必须拥有最高否决权：即便工位落在白名单区域内，只要被拉黑也一律禁用");
+        assertFalse(com.gtnhrts.world.StorageAccessConfig.evaluateStorageAccess(
+                baseFurnace, feet, 64, 32, com.gtnhrts.world.StorageAccessConfig.StorageFilterMode.WHITELIST,
+                true, true, true, true, false, true),
+                "存储容器在 WHITELIST 模式下若同时命中黑名单，黑名单同样必须优先否决");
+
+        // 5. [FIX-073]：多方块共墙/紧邻放置防串台（有直接引用时跳过 BFS 收仓；3x4x3 工业高炉定向包络盒排除紧贴隔壁的总线）
+        assertFalse(com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(true),
+                "已成型控制器直接携带非空仓室列表时严禁再通过连通外壳 BFS 吞并隔壁多方块总线");
+        assertTrue(com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(false));
+        // 工业高炉控制器在 (332, 4, -274)，正面朝北 (0,0,-1) -> 背侧腹地朝南 (backX=0, backZ=+1)，真实 3x4x3 范围为 X∈[331,333], Y∈[4,7], Z∈[-274,-272]
+        int[] ebfBounds = com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.computeEnvelopeBounds(
+                332, 4, -274, 0, 1, "MTEElectricBlastFurnace", "gt.recipe.blastfurnace");
+        assertTrue(com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 333, 4, -273));
+        assertFalse(com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 334, 4, -274),
+                "紧贴高炉东侧外壁 (X=334) 的隔壁多方块输入/输出总线必须被 3x4x3 定向包络盒严格排除");
+        assertFalse(com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 332, 4, -275),
+                "控制器正前方外部坐标 (Z=-275) 不属于高炉结构包络");
+
+        // 6. [FIX-074]：漏斗/熔炉/导管自动化缓存箱识别与同仓房同类物品自动归箱亲和度优先
+        // 箱子在 (10, 65, 10)：正下方 (10, 64, 10) 的漏斗抽箱子，上方 (10, 66, 10) 朝下 (meta=0) 的漏斗灌箱子，西侧 (9, 65, 10) 朝东 (meta=5) 的漏斗灌箱子
+        assertTrue(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+                .isHopperBoundToChest(10, 65, 10, 10, 64, 10, 0));
+        assertTrue(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+                .isHopperBoundToChest(10, 65, 10, 10, 66, 10, 0));
+        assertTrue(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+                .isHopperBoundToChest(10, 65, 10, 9, 65, 10, 5));
+        // 西侧 (9, 65, 10) 但朝北 (meta=2) 指向别处的漏斗未与该箱绑定
+        assertFalse(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+                .isHopperBoundToChest(10, 65, 10, 9, 65, 10, 2));
+        assertTrue(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+                .isAutomatedMachineOrPipeNeighborClass("net.minecraft.tileentity.TileEntityFurnace"));
+        assertTrue(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+                .isAutomatedMachineOrPipeNeighborClass("crazypants.enderio.conduit.TileConduitBundle"));
+        assertFalse(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+                .isAutomatedMachineOrPipeNeighborClass("tconstruct.tools.logic.CraftingStationLogic"),
+                "匠魂工作站旁紧贴的普通材料箱必须允许正常存入，不得误判为自动化机器缓存箱");
+
+        // 同仓房（距离差 <= 6 格）内：距离稍远 3 格但已存有 2 种待归仓同类物品的箱子，必须优先于脚边空杂物箱被选中
+        BlockPos3 nearEmptyChest = new BlockPos3(2, 64, 0);
+        BlockPos3 sortedRoomChest = new BlockPos3(5, 64, 0);
+        BlockPos3 chosenDeposit = com.gtnhrts.world.StationRegistry.StorageSelector.selectBestDeposit(
+                Arrays.asList(
+                        new com.gtnhrts.world.StationRegistry.StorageSelector.DepositCandidate(nearEmptyChest, 27, 0),
+                        new com.gtnhrts.world.StationRegistry.StorageSelector.DepositCandidate(sortedRoomChest, 18, 2)),
+                new BlockPos3(0, 64, 0), 4);
+        assertEquals(sortedRoomChest, chosenDeposit,
+                "同仓房 6 格半径内应优先选已包含同类物品的分类箱以实现自动归类堆叠");
+    }
 }

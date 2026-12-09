@@ -4471,8 +4471,11 @@ public final class ProductionPlanner {
         }
 
         /**
-         * 执行严格配方钉选过滤：当存在精确配方匹配或指定机器匹配时，将候选列表收敛至匹配子集，
-         * 确保求解器与诊断树绝不在已钉选机器/原料缺失时静默漂移至未钉选路线。
+         * 执行严格配方钉选过滤（FIX-068）：
+         * <ul>
+         *   <li>当命中精确配方钉选时，同步调用 {@link PinnedRecipeSpec#narrowStepToPinnedInputs} 将矿辞输入锁定为用户钉选的具体物品变体；</li>
+         *   <li>若钉选显式携带了具体配方 ID 或输入签名约束（而非仅指定机器类型）却无精确匹配，直接返回空列表，严禁静默滑落至同机器的其它无关配方（如电炉烧黄铁矿）！</li>
+         * </ul>
          */
         private static List<RecipeStep> applyStrictPinFilter(List<RecipeStep> candidates, String pinned) {
             if (candidates == null || candidates.isEmpty() || pinned == null || pinned.isEmpty()) {
@@ -4482,13 +4485,16 @@ public final class ProductionPlanner {
             List<RecipeStep> machineMatches = new ArrayList<>();
             for (RecipeStep step : candidates) {
                 if (PinnedRecipeSpec.matchesExactRecipe(step, pinned)) {
-                    exactMatches.add(step);
+                    exactMatches.add(PinnedRecipeSpec.narrowStepToPinnedInputs(step, pinned));
                 } else if (PinnedRecipeSpec.matchesMachine(step, pinned)) {
                     machineMatches.add(step);
                 }
             }
             if (!exactMatches.isEmpty()) {
                 return exactMatches;
+            }
+            if (PinnedRecipeSpec.hasExplicitRecipeConstraint(pinned)) {
+                return Collections.emptyList();
             }
             if (!machineMatches.isEmpty()) {
                 return machineMatches;

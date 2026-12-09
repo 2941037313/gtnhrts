@@ -398,8 +398,8 @@ public final class RtsRecipeButton extends GuiRecipeButton {
     }
 
     /**
-     * Resolves an exact {@link PinnedRecipeSpec} (machineId + recipeId + summaryHint + inputSignature)
-     * for the specific NEI recipe card clicked by the player, disambiguating multiple recipes on the same machine.
+     * 为玩家点击的具体 NEI 配方卡片解析精确的 {@link PinnedRecipeSpec}（machineId + recipeId + summaryHint + 聚焦具体输入签名），
+     * 区分同一机器上的多张配方卡片并保留矿辞槽位中玩家当前选定的具体物品变体（FIX-068）。
      */
     public static String resolvePinSpec(RecipeHandlerRef ref,
                                         String machineId,
@@ -416,7 +416,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 RecipeStep best = PinnedRecipeSpec.findBestMatchingStep(
                         candidates, machineId, circuitHolder[0], slotInputs);
                 if (best != null) {
-                    return PinnedRecipeSpec.encode(best);
+                    return PinnedRecipeSpec.encodeWithFocusedInputs(best, slotInputs);
                 }
             }
         } catch (Throwable ignored) {}
@@ -507,9 +507,24 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     }
                 }
                 if (ps.items == null || ps.items.length == 0) continue;
-                List<ItemKey> alts = new ArrayList<>(ps.items.length);
+                List<ItemKey> alts = new ArrayList<>(ps.items.length + 1);
                 int slotCount = 1;
                 boolean sawCount = false;
+                // [FIX-068]：优先置入 NEI 卡片当前实际展示/锁定的焦点物品 ps.item（如玩家按 U 查询 GT 铁粉用途时锁定的 GT 铁粉），
+                // 防止被矿辞数组首项（如 EIO 铁粉）覆盖！
+                if (ps.item != null && ps.item.getItem() != null
+                        && !isDummyBlockRendererStack(ps.item)
+                        && !isIntegratedCircuitStack(ps.item)
+                        && ItemKeyAdapter.getDisplayFluid(ps.item) == null) {
+                    ItemKey focusedKey = ItemKeyAdapter.fromStack(ps.item);
+                    if (focusedKey != null) {
+                        alts.add(focusedKey);
+                        if (ps.item.stackSize > 0) {
+                            slotCount = ps.item.stackSize;
+                            sawCount = true;
+                        }
+                    }
+                }
                 for (ItemStack st : ps.items) {
                     if (st == null || st.getItem() == null || isDummyBlockRendererStack(st)) continue;
                     if (isIntegratedCircuitStack(st)) {
@@ -519,7 +534,7 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     FluidStack dispFl = ItemKeyAdapter.getDisplayFluid(st);
                     if (dispFl != null && dispFl.getFluid() != null) {
                         if (gtRecipe != null && gtRecipe.mFluidInputs != null && gtRecipe.mFluidInputs.length > 0) {
-                            // GT fluid inputs are added below with exact mFluidInputs amounts
+                            // GT 流体输入在下方按精确 mFluidInputs 毫桶数统一追加
                             continue;
                         }
                         ItemKey fk = isTinkers

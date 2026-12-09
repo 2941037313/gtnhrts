@@ -133,6 +133,7 @@ public final class UnifiedStorageBridge {
                 || isJabbaBarrel(te)
                 || isGtDigitalChest(te)
                 || isGtDigitalTank(te)
+                || isStandaloneFluidTank(te)
                 || n.contains("PatternChest")
                 || n.contains("DecayablesChest")) {
             return true;
@@ -213,8 +214,8 @@ public final class UnifiedStorageBridge {
             Class<?> mteCls = mte.getClass();
             List<StoredEntry> out = new ArrayList<>();
 
-            // 主路径：读取 GT5U MTEQuantumChest / MTEDigitalChestBase 内部海量存储计数 + 输出槽
-            // （与 GT5U 自身的 getWailaNBTData 保持一致：getItemStack() + getItemCount() + 同种 getExtraItemStack()！）
+            // 主路径：读取 GT5U MTEQuantumChest / MTEDigitalChestBase 内部海量存储计数 + 真实输入/输出槽
+            // [FIX-069]：兼容客户端 GUI 同步字段 clientItemCount，且严禁将第 2 号虚拟展示槽（mInventory[2] / getStackDisplaySlot）重复叠加！
             ItemStack mainProto = null;
             long mainTotal = 0L;
             try {
@@ -223,50 +224,60 @@ public final class UnifiedStorageBridge {
                 if (mGetItemStack != null && mGetItemCount != null) {
                     Object stObj = mGetItemStack.invoke(mte);
                     Object cntObj = mGetItemCount.invoke(mte);
-                    if (stObj instanceof ItemStack && cntObj instanceof Number) {
-                        ItemStack st = (ItemStack) stObj;
-                        if (st.getItem() != null) {
-                            mainProto = st.copy();
-                            mainProto.stackSize = 1;
-                            mainTotal = Math.max(0L, ((Number) cntObj).longValue());
-                        }
+                    long cnt = (cntObj instanceof Number) ? Math.max(0L, ((Number) cntObj).longValue()) : 0L;
+                    if (cnt <= 0L) {
+                        cnt = Math.max(0, GtMachineInspector.ReflectionCache.readIntField(mte, "clientItemCount", 0));
+                    }
+                    if (stObj instanceof ItemStack && ((ItemStack) stObj).getItem() != null) {
+                        mainProto = withSize1((ItemStack) stObj);
+                        mainTotal = cnt;
+                    } else if (cnt > 0L) {
+                        mainTotal = cnt;
                     }
                 }
             } catch (Throwable ignored) {}
 
-            // 若 mInventory[1]（getExtraItemStack / 输出槽）存在物品，也一并计入
-            try {
-                Method mGetExtra = GtMachineInspector.ReflectionCache.findMethod(mteCls, "getExtraItemStack");
-                Object extraObj = mGetExtra != null ? mGetExtra.invoke(mte) : null;
-                if (extraObj instanceof ItemStack) {
-                    ItemStack extra = (ItemStack) extraObj;
-                    if (extra.getItem() != null && extra.stackSize > 0) {
-                        if (mainProto != null && ItemStack.areItemStacksEqual(
-                                withSize1(mainProto), withSize1(extra))) {
-                            mainTotal += extra.stackSize;
-                        } else if (mainProto == null) {
-                            mainProto = withSize1(extra);
-                            mainTotal = extra.stackSize;
-                        } else {
-                            out.add(new StoredEntry(withSize1(extra), extra.stackSize));
-                        }
+            // 仅统计 mInventory[0]（待吸收输入槽）与 mInventory[1]（真实提取输出槽），彻底排除 mInventory[2]（虚拟展示镜像槽）！
+            Object raw = mGetStoredItemData != null ? mGetStoredItemData.invoke(mte) : null;
+            if (raw instanceof ItemStack[]) {
+                ItemStack[] inv = (ItemStack[]) raw;
+                int realSlotLimit = Math.min(2, inv.length);
+                for (int i = 0; i < realSlotLimit; i++) {
+                    ItemStack slotSt = inv[i];
+                    if (slotSt == null || slotSt.getItem() == null || slotSt.stackSize <= 0) continue;
+                    ItemStack p1 = withSize1(slotSt);
+                    if (mainProto == null) {
+                        mainProto = p1;
+                        mainTotal += slotSt.stackSize;
+                    } else if (ItemStack.areItemStacksEqual(mainProto, p1)) {
+                        mainTotal += slotSt.stackSize;
+                    } else {
+                        out.add(new StoredEntry(p1, Math.min(MAX_SAFE_READ_COUNT, slotSt.stackSize)));
                     }
                 }
-            } catch (Throwable ignored) {}
+            } else {
+                try {
+                    Method mGetExtra = GtMachineInspector.ReflectionCache.findMethod(mteCls, "getExtraItemStack");
+                    Object extraObj = mGetExtra != null ? mGetExtra.invoke(mte) : null;
+                    if (extraObj instanceof ItemStack) {
+                        ItemStack extra = (ItemStack) extraObj;
+                        if (extra.getItem() != null && extra.stackSize > 0) {
+                            if (mainProto == null) {
+                                mainProto = withSize1(extra);
+                                mainTotal += extra.stackSize;
+                            } else if (ItemStack.areItemStacksEqual(mainProto, withSize1(extra))) {
+                                mainTotal += extra.stackSize;
+                            } else {
+                                out.add(new StoredEntry(withSize1(extra), extra.stackSize));
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
 
             if (mainProto != null && mainTotal > 0L) {
                 out.add(0, new StoredEntry(mainProto, (int) Math.min(MAX_SAFE_READ_COUNT, mainTotal)));
                 return out;
-            }
-
-            // 回退路径：调用 getStoredItemData()
-            Object raw = mGetStoredItemData.invoke(mte);
-            if (raw instanceof ItemStack[]) {
-                for (ItemStack st : (ItemStack[]) raw) {
-                    if (st != null && st.getItem() != null && st.stackSize > 0) {
-                        out.add(new StoredEntry(withSize1(st), Math.min(MAX_SAFE_READ_COUNT, st.stackSize)));
-                    }
-                }
             }
             return out;
         } catch (Throwable ignored) {
@@ -301,6 +312,79 @@ public final class UnifiedStorageBridge {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /**
+     * 纯 Java 无头可测的独立流体储罐类名白名单策略（零 Minecraft 类依赖，FIX-069）：
+     * 严格限定 ExtraUtilities 铁桶鼓/基岩鼓（{@code TileEntityDrum}）与 BuildCraft 流体储罐（{@code TileTank}），
+     * 100% 排除一切加工机器、锅炉、发电机与流体管道！
+     */
+    public static final class StandaloneFluidTankPolicy {
+        private StandaloneFluidTankPolicy() {}
+
+        public static boolean isStandaloneFluidTankClass(String clsName) {
+            return "com.rwtema.extrautils.tileentity.TileEntityDrum".equals(clsName)
+                    || "buildcraft.factory.TileTank".equals(clsName);
+        }
+
+        public static boolean isBuildCraftColumnTankClass(String clsName) {
+            return "buildcraft.factory.TileTank".equals(clsName);
+        }
+    }
+
+    /** 判断 {@code te} 是否为支持手持流体容器世界右键存取液的纯独立流体储罐（铁桶鼓或 BC 储罐，FIX-069）。 */
+    public static boolean isStandaloneFluidTank(TileEntity te) {
+        return te != null && StandaloneFluidTankPolicy.isStandaloneFluidTankClass(te.getClass().getName());
+    }
+
+    /**
+     * 读取纯独立流体储罐（{@code TileEntityDrum} 或 {@code TileTank}）当前同步到客户端的精确流体栈（FIX-069）。
+     * 对 BuildCraft {@code TileTank} 优先读取本单格私有 {@code tank} 字段，防止竖向叠放的多节储罐柱通过 {@code getTankInfo} 重复累加。
+     */
+    public static FluidStack readStandaloneFluidTank(TileEntity te) {
+        if (!isStandaloneFluidTank(te)) return null;
+        String clsName = te.getClass().getName();
+        try {
+            Field fTank = findFieldInHierarchy(te.getClass(), "tank");
+            if (fTank != null) {
+                Object tankObj = fTank.get(te);
+                if (tankObj instanceof net.minecraftforge.fluids.IFluidTank) {
+                    FluidStack fs = ((net.minecraftforge.fluids.IFluidTank) tankObj).getFluid();
+                    if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                        return fs;
+                    }
+                    if (StandaloneFluidTankPolicy.isBuildCraftColumnTankClass(clsName)) {
+                        return null;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (!StandaloneFluidTankPolicy.isBuildCraftColumnTankClass(clsName)
+                && te instanceof net.minecraftforge.fluids.IFluidHandler) {
+            try {
+                net.minecraftforge.fluids.FluidTankInfo[] infos = ((net.minecraftforge.fluids.IFluidHandler) te)
+                        .getTankInfo(net.minecraftforge.common.util.ForgeDirection.UP);
+                if (infos != null) {
+                    for (net.minecraftforge.fluids.FluidTankInfo info : infos) {
+                        if (info != null && info.fluid != null && info.fluid.getFluid() != null && info.fluid.amount > 0) {
+                            return info.fluid;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private static Field findFieldInHierarchy(Class<?> cls, String name) {
+        for (Class<?> cur = cls; cur != null && cur != Object.class; cur = cur.getSuperclass()) {
+            try {
+                Field f = cur.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) {}
+        }
+        return null;
     }
 
     // ========================== JABBA 更好的木桶 ==========================

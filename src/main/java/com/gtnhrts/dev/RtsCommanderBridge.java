@@ -1841,11 +1841,13 @@ public final class RtsCommanderBridge {
                 if (parts.length < 2) return "USAGE: STORAGE_STOCK_COUNT <regId> [meta]";
                 int meta = parts.length >= 3 ? Integer.parseInt(parts[2]) : 0;
                 ItemKey key = parseItemKey(parts[1], meta);
-                Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(null);
+                Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
                 int sum = 0;
                 if (key != null) {
-                    for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
-                        if (e.getValue() > 0 && e.getKey().matches(key)) sum += e.getValue();
+                    for (Map<ItemKey, Integer> chestMap : snap.values()) {
+                        for (Map.Entry<ItemKey, Integer> e : chestMap.entrySet()) {
+                            if (e.getValue() > 0 && e.getKey().matches(key)) sum += e.getValue();
+                        }
                     }
                 }
                 List<BlockPos3> holders = key != null ? StationRegistry.get().findStoragesContaining(key) : Collections.emptyList();

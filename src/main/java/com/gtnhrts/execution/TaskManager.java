@@ -657,29 +657,6 @@ public final class TaskManager {
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         java.util.List<StationRegistry.StorageSelector.DepositCandidate> depositCandidates = new java.util.ArrayList<>();
         java.util.Map<BlockPos3, java.util.Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
-        for (WorldStation st : StationRegistry.get().getStationsOfType(StationType.STORAGE)) {
-            if (com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(st.pos)) continue;
-            if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicDeposit(st.pos)) continue;
-            boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(st.pos);
-            if (isWireless) {
-                if (!snap.containsKey(st.pos)) continue;
-            } else {
-                net.minecraft.tileentity.TileEntity te = mc.theWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
-                if (com.gtnhrts.compat.UnifiedStorageBridge.isRestrictedNonDepositTile(te)) {
-                    continue;
-                }
-            }
-            int free = isWireless ? 9999 : StationRegistry.get().getKnownFreeSlots(st.pos);
-            if (free == 0) continue;
-            int effectiveFree = free > 0 ? free : 27;
-            depositCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(st.pos, effectiveFree));
-        }
-        BlockPos3 bestChestPos = StationRegistry.StorageSelector.selectBestDeposit(
-                depositCandidates, feet, Math.min(12, Math.max(4, targetFreeSlots)));
-        if (bestChestPos == null) {
-            setNotice(RtsI18n.zhEn("附近未找到有空位的普通箱子", "No nearby regular chest with free slots found"));
-            return false;
-        }
         // 保留格雷科技合成工具、木制砖模以及组装好的匠魂工具（ToolCore），
         // 同时干净地卸载未穿戴护甲、散装工具部件/模具与任务杂物！
         java.util.Set<ItemKey> keep = new java.util.HashSet<>();
@@ -693,6 +670,32 @@ public final class TaskManager {
                 ItemKey k = ItemKeyAdapter.fromStack(st);
                 if (k != null) keep.add(k);
             }
+        }
+        for (WorldStation st : StationRegistry.get().getStationsOfType(StationType.STORAGE)) {
+            if (com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(st.pos)) continue;
+            if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicDeposit(st.pos)) continue;
+            boolean isWireless = StationRegistry.AE2_WIRELESS_POS.equals(st.pos);
+            if (isWireless) {
+                if (!snap.containsKey(st.pos)) continue;
+            } else {
+                net.minecraft.tileentity.TileEntity te = mc.theWorld.getTileEntity(st.pos.x, st.pos.y, st.pos.z);
+                if (com.gtnhrts.compat.UnifiedStorageBridge.isRestrictedNonDepositTile(te)
+                        || StationRegistry.get().isAutomationBufferStorage(mc.theWorld, st.pos)) {
+                    continue;
+                }
+            }
+            int free = isWireless ? 9999 : StationRegistry.get().getKnownFreeSlots(st.pos);
+            if (free == 0) continue;
+            int effectiveFree = free > 0 ? free : 27;
+            int affinity = isWireless ? 0 : StationRegistry.countMatchingDepositableTypes(
+                    mc.thePlayer.inventory, snap.get(st.pos), keep);
+            depositCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(st.pos, effectiveFree, affinity));
+        }
+        BlockPos3 bestChestPos = StationRegistry.StorageSelector.selectBestDeposit(
+                depositCandidates, feet, Math.min(12, Math.max(4, targetFreeSlots)));
+        if (bestChestPos == null) {
+            setNotice(RtsI18n.zhEn("附近未找到有空位的普通箱子", "No nearby regular chest with free slots found"));
+            return false;
         }
         stopAll(false);
         activeDirectDeposit = new com.gtnhrts.execution.actions.StorageDepositAction(

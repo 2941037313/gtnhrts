@@ -208,7 +208,9 @@ public final class StorageFetchAction implements IExecutionStep {
         FETCHING,
         CLOSING,
         DRAWER_WALK,
-        DRAWER_FETCHING
+        DRAWER_FETCHING,
+        TANK_WORLD_WALK,
+        TANK_WORLD_FETCHING
     }
 
     private final BlockPos3 chestPos;
@@ -241,6 +243,8 @@ public final class StorageFetchAction implements IExecutionStep {
     private static final int AE2_SYNC_TIMEOUT_TICKS = 40;
     private int ae2PacketsSent;
     private int totalFetchedCount;
+    private int digitalTankWaitTicks;
+    private Map<ItemKey, Integer> digitalTankInitialInvCounts;
     /** [FIX-044]：标记本次取物是否因玩家背包容量/预留空槽触顶而作为部分波次提前收尾（提前收尾时容器内仍有余货，不可标记耗尽）。 */
     private boolean stoppedByInventorySpace;
     /** [FIX-044]：标记本次取物是否因达到单次访问最大发包预算而提前收尾。 */
@@ -330,6 +334,15 @@ public final class StorageFetchAction implements IExecutionStep {
                     } else {
                         dispatchWalkToDrawerFront(mc, te);
                         phase = Phase.DRAWER_WALK;
+                    }
+                } else if (com.gtnhrts.compat.UnifiedStorageBridge.isStandaloneFluidTank(te)) {
+                    // [FIX-069]：铁桶鼓（TileEntityDrum）与 BC 储罐（TileTank）无 GUI 容器，直接走世界右键手持空容器取液通道！
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    if (com.gtnhrts.baritone.control.InputOverrideHandler.findReachableBlockHit(mc, chestPos) != null) {
+                        phase = Phase.TANK_WORLD_FETCHING;
+                    } else {
+                        BaritoneEngine.get().setGoalAndPath(Goals.getToBlock(chestPos));
+                        phase = Phase.TANK_WORLD_WALK;
                     }
                 } else {
                     phase = Phase.WALK_AND_OPEN;
@@ -572,6 +585,125 @@ public final class StorageFetchAction implements IExecutionStep {
                 return Status.DONE;
             }
 
+            case TANK_WORLD_WALK: {
+                if (com.gtnhrts.baritone.control.InputOverrideHandler.findReachableBlockHit(mc, chestPos) != null) {
+                    BaritoneEngine.get().cancel();
+                    phase = Phase.TANK_WORLD_FETCHING;
+                    return Status.RUNNING;
+                }
+                BaritoneEngine.State bst = BaritoneEngine.get().getState();
+                if (bst == BaritoneEngine.State.ARRIVED) {
+                    if (com.gtnhrts.baritone.control.InputOverrideHandler.findReachableBlockHit(mc, chestPos) != null) {
+                        phase = Phase.TANK_WORLD_FETCHING;
+                        return Status.RUNNING;
+                    }
+                    failureReason = "Arrived near fluid tank @" + chestPos + " but line-of-sight blocked";
+                    return Status.FAILED;
+                }
+                if (bst == BaritoneEngine.State.FAILED) {
+                    failureReason = "Cannot path to fluid tank @" + chestPos + ": "
+                            + BaritoneEngine.get().getLastFailureReason();
+                    return Status.FAILED;
+                }
+                return Status.RUNNING;
+            }
+
+            case TANK_WORLD_FETCHING: {
+                if (drawerCooldownTicks > 0) {
+                    drawerCooldownTicks--;
+                    return Status.RUNNING;
+                }
+                TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
+                if (!com.gtnhrts.compat.UnifiedStorageBridge.isStandaloneFluidTank(te)) {
+                    StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                    return Status.DONE;
+                }
+                if (drawerLastKey != null && drawerLastInvCount >= 0) {
+                    int nowCount = countInPlayerMainInv(mc, drawerLastKey);
+                    int gained = Math.max(0, nowCount - drawerLastInvCount);
+                    if (gained > 0) {
+                        int prevNeed = remainingToTake.getOrDefault(drawerLastKey, 0);
+                        remainingToTake.put(drawerLastKey, Math.max(0, prevNeed - gained));
+                        totalFetchedCount += Math.max(1, (gained + 999) / 1000);
+                        drawerStallTicks = 0;
+                        drawerPendingSyncTicks = 0;
+                        fetchedAnything = true;
+                        drawerLastKey = null;
+                        drawerLastInvCount = -1;
+                    } else {
+                        drawerPendingSyncTicks++;
+                        if (drawerPendingSyncTicks < 10) {
+                            return Status.RUNNING;
+                        }
+                        drawerPendingSyncTicks = 0;
+                        drawerStallTicks++;
+                        drawerLastKey = null;
+                        drawerLastInvCount = -1;
+                        if (drawerStallTicks >= 4) {
+                            StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                            return fetchedAnything ? Status.DONE : Status.FAILED;
+                        }
+                    }
+                }
+                com.gtnhrts.baritone.control.InputOverrideHandler.AimHit aim =
+                        com.gtnhrts.baritone.control.InputOverrideHandler.findReachableBlockHit(mc, chestPos);
+                if (aim == null) {
+                    BaritoneEngine.get().setGoalAndPath(Goals.getToBlock(chestPos));
+                    phase = Phase.TANK_WORLD_WALK;
+                    return Status.RUNNING;
+                }
+                net.minecraftforge.fluids.FluidStack tankFs =
+                        com.gtnhrts.compat.UnifiedStorageBridge.readStandaloneFluidTank(te);
+                boolean isBcTank = com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+                        .isBuildCraftColumnTankClass(te.getClass().getName());
+                for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
+                    int need = req.getValue();
+                    ItemKey key = req.getKey();
+                    if (need <= 0 || key == null || !key.isFluid()) continue;
+                    if (tankFs == null || tankFs.getFluid() == null || tankFs.amount <= 0
+                            || !tankFs.getFluid().getName().equalsIgnoreCase(key.getFluidName())) {
+                        continue;
+                    }
+                    int emptySlot = findEmptyFluidContainerPlayerInvSlot(mc, isBcTank);
+                    if (emptySlot < 0) {
+                        if (!fetchedAnything) {
+                            failureReason = "玩家背包缺少空流体单元或空桶，无法从流体储罐提取 " + key.displayName;
+                            return Status.FAILED;
+                        }
+                        StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                        return Status.DONE;
+                    }
+                    ItemStack emptySample = mc.thePlayer.inventory.mainInventory[emptySlot];
+                    if (emptySample != null && emptySample.stackSize > 1 && countFreeMainInvSlots(mc) <= 0) {
+                        stoppedByInventorySpace = true;
+                        if (!fetchedAnything) {
+                            failureReason = "Player inventory full while fetching " + key.displayName + " from tank @" + chestPos;
+                            return Status.FAILED;
+                        }
+                        StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                        return Status.DONE;
+                    }
+                    if (emptySlot >= 9) {
+                        com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, emptySlot, 8);
+                        drawerCooldownTicks = 2;
+                        return Status.RUNNING;
+                    }
+                    if (mc.thePlayer.inventory.currentItem != emptySlot) {
+                        mc.thePlayer.inventory.currentItem = emptySlot;
+                        mc.playerController.updateController();
+                    }
+                    drawerLastKey = key;
+                    drawerLastInvCount = countInPlayerMainInv(mc, key);
+                    com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
+                    BaritoneEngine.get().input().setLookTarget(aim.rotation, false);
+                    BaritoneEngine.get().input().rightClickBlockNow(mc, aim);
+                    drawerCooldownTicks = 3;
+                    return Status.RUNNING;
+                }
+                StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                return Status.DONE;
+            }
+
             case WALK_AND_OPEN: {
                 Status st = walkAction.tick(mc);
                 if (st == Status.FAILED) {
@@ -690,6 +822,102 @@ public final class StorageFetchAction implements IExecutionStep {
                 TileEntity te = mc.theWorld.getTileEntity(chestPos.x, chestPos.y, chestPos.z);
                 WorldStation station = StationRegistry.get().getStationAt(chestPos);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
+
+                // [FIX-069]：GT 超级缸 / 量子缸（MTEDigitalTankBase）专用提取通道：
+                // 超级缸内部流体存于 mFluid 而非物品槽，通过向其 0 号输入槽放入空流体单元/空桶并从 1 号输出槽收回满单元完成取液！
+                if (com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalTank(te) && slots.storageSlots.size() >= 2) {
+                    if (digitalTankInitialInvCounts == null) {
+                        // 记录本次提取完成后玩家背包应达到的目标流体总量（initialHave + initialNeed）
+                        digitalTankInitialInvCounts = new LinkedHashMap<>();
+                        for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
+                            ItemKey k = req.getKey();
+                            if (k != null) {
+                                digitalTankInitialInvCounts.put(k, countInPlayerMainInv(mc, k) + Math.max(0, req.getValue()));
+                            }
+                        }
+                    }
+                    Slot inSlot = slots.storageSlots.get(0);
+                    Slot outSlot = slots.storageSlots.get(1);
+                    if (outSlot.getHasStack()) {
+                        ItemStack filled = outSlot.getStack();
+                        Slot dest = findPlayerDestinationSlot(slots, filled);
+                        if (dest == null) {
+                            stoppedByInventorySpace = true;
+                            if (!fetchedAnything) {
+                                failureReason = "Player inventory full while draining Super Tank @" + chestPos;
+                            }
+                            phase = Phase.CLOSING;
+                            return Status.RUNNING;
+                        }
+                        clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                        fetchedAnything = true;
+                        totalFetchedCount += filled.stackSize;
+                        digitalTankWaitTicks = 0;
+                        return Status.RUNNING;
+                    }
+                    // 按玩家背包内已装液容器的真实流体总量与目标总量差额精确冲减 remainingToTake
+                    boolean anyFluidStillNeeded = false;
+                    ItemKey nextFluidKey = null;
+                    int nextFluidNeed = 0;
+                    for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
+                        ItemKey k = req.getKey();
+                        if (k == null || !k.isFluid()) continue;
+                        int nowHave = countInPlayerMainInv(mc, k);
+                        int expectedTotalHave = digitalTankInitialInvCounts.getOrDefault(
+                                k, nowHave + Math.max(0, req.getValue()));
+                        int rem = Math.max(0, expectedTotalHave - nowHave);
+                        req.setValue(rem);
+                        if (rem > 0 && nextFluidKey == null) {
+                            anyFluidStillNeeded = true;
+                            nextFluidKey = k;
+                            nextFluidNeed = rem;
+                        }
+                    }
+                    if (!anyFluidStillNeeded) {
+                        if (inSlot.getHasStack()) {
+                            clicker.enqueueShiftClick(open, inSlot.slotNumber);
+                            return Status.RUNNING;
+                        }
+                        StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
+                    net.minecraftforge.fluids.FluidStack tankFs =
+                            com.gtnhrts.compat.UnifiedStorageBridge.readGtDigitalTank(te);
+                    if (tankFs != null && tankFs.getFluid() != null && tankFs.amount > 0
+                            && !tankFs.getFluid().getName().equalsIgnoreCase(nextFluidKey.getFluidName())) {
+                        if (inSlot.getHasStack()) {
+                            clicker.enqueueShiftClick(open, inSlot.slotNumber);
+                            return Status.RUNNING;
+                        }
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
+                    if (inSlot.getHasStack()) {
+                        digitalTankWaitTicks++;
+                        if (digitalTankWaitTicks >= 12) {
+                            clicker.enqueueShiftClick(open, inSlot.slotNumber);
+                            digitalTankWaitTicks = 0;
+                            phase = Phase.CLOSING;
+                        }
+                        return Status.RUNNING;
+                    }
+                    Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(slots);
+                    if (emptyContainerSlot == null) {
+                        if (!fetchedAnything) {
+                            failureReason = "玩家背包缺少空流体单元或空桶，无法从超级缸提取 " + nextFluidKey.displayName;
+                        }
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
+                    int cellsNeeded = Math.max(1, (nextFluidNeed + 999) / 1000);
+                    int moveCnt = Math.min(emptyContainerSlot.getStack().stackSize, cellsNeeded);
+                    GtnhRtsMod.LOG.info("[StorageFetch] Super Tank@{} inserting {}x empty container to fill {} mB {}",
+                            chestPos, moveCnt, nextFluidNeed, nextFluidKey.displayName);
+                    clicker.enqueueMoveExact(open, emptyContainerSlot, inSlot, moveCnt);
+                    digitalTankWaitTicks = 0;
+                    return Status.RUNNING;
+                }
 
                 int nonEmptyStorage = 0;
                 for (Slot s : slots.storageSlots) {
@@ -877,6 +1105,55 @@ public final class StorageFetchAction implements IExecutionStep {
             }
         }
         return empty;
+    }
+
+    private static int countFreeMainInvSlots(Minecraft mc) {
+        int free = 0;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st == null || st.stackSize <= 0) free++;
+        }
+        return free;
+    }
+
+    /** 在玩家主背包中查找可用于从独立储罐（铁桶鼓 / BC 储罐）右键取液的空流体容器槽位（0..35，FIX-069）。 */
+    private static int findEmptyFluidContainerPlayerInvSlot(Minecraft mc, boolean preferRegistryContainer) {
+        ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
+        int fallback = -1;
+        for (int i = 0; i < inv.length; i++) {
+            ItemStack st = inv[i];
+            if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st) || !ItemKeyAdapter.isEmptyFluidContainer(st)) {
+                continue;
+            }
+            boolean isRegCont = net.minecraftforge.fluids.FluidContainerRegistry.isEmptyContainer(st);
+            if (preferRegistryContainer) {
+                if (isRegCont) return i;
+                if (fallback < 0) fallback = i;
+            } else {
+                if (ItemKeyAdapter.isPartialFluidContainer(st)) return i;
+                if (fallback < 0) fallback = i;
+            }
+        }
+        return fallback;
+    }
+
+    /** 在已打开容器的玩家槽位中查找可放入 GT 超级缸 0 号输入槽灌装的空流体容器（优先通用流体单元 UFC，FIX-069）。 */
+    private static Slot findEmptyFluidContainerGuiSlot(ContainerSlotAdapter slots) {
+        Slot fallback = null;
+        for (Slot ps : slots.playerSlots) {
+            ItemStack st = ps.getStack();
+            if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st) || !ItemKeyAdapter.isEmptyFluidContainer(st)) {
+                continue;
+            }
+            if (ItemKeyAdapter.isPartialFluidContainer(st)) {
+                return ps;
+            }
+            if (fallback == null) {
+                fallback = ps;
+            }
+        }
+        return fallback;
     }
 
     private static int countPlayerSpaceFor(ContainerSlotAdapter slots, ItemStack sample) {

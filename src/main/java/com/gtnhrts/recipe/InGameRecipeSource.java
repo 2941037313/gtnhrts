@@ -1075,6 +1075,69 @@ public final class InGameRecipeSource implements IRecipeSource {
     }
 
     /**
+     * 纯可测策略（[FIX-067 / 反馈-08]）：区分无意义的「单槽 1:1 换皮配方」与「含共享矿辞（如 {@code treeSapling}）的正向合成/杂交树苗配方」，
+     * 在保留多原料或多合一配方的同时从输入候选集中精确剔除产物自身以避免自依赖死循环。
+     */
+    public static final class CraftingSelfLoopPolicy {
+        private CraftingSelfLoopPolicy() {}
+
+        /** 判断是否为仅消耗单种配料且总消耗数等于产出数的纯换皮/自恒等配方（如 1x 木模具桌 -> 1x 橡木模具桌）。 */
+        public static boolean isPureSingleIngredientReskin(List<IngredientSpec> aggregated,
+                                                           ItemKey outKey,
+                                                           int outCount) {
+            if (aggregated == null || aggregated.isEmpty() || outKey == null) return false;
+            int consumedSpecs = 0;
+            IngredientSpec onlyConsumed = null;
+            for (IngredientSpec sp : aggregated) {
+                if (sp == null || sp.isProgrammedCircuit || sp.nonConsumed) continue;
+                consumedSpecs++;
+                onlyConsumed = sp;
+            }
+            return consumedSpecs == 1
+                    && onlyConsumed != null
+                    && onlyConsumed.count == Math.max(1, outCount)
+                    && onlyConsumed.accepts(outKey);
+        }
+
+        /** 从单个配料槽的矿辞替代项列表中剔除与产物 {@code outKey} 相同的项；若剔除后无任何合法替代物则返回 {@code null}。 */
+        public static IngredientSpec pruneSelfOutputFromSpec(IngredientSpec spec, ItemKey outKey) {
+            if (spec == null || outKey == null || spec.isProgrammedCircuit || spec.nonConsumed || !spec.accepts(outKey)) {
+                return spec;
+            }
+            List<ItemKey> kept = new ArrayList<>(spec.alternatives.size());
+            for (ItemKey alt : spec.alternatives) {
+                if (alt != null && !alt.matches(outKey) && !outKey.matches(alt)) {
+                    kept.add(alt);
+                }
+            }
+            if (kept.isEmpty()) {
+                return null;
+            }
+            String lbl = kept.get(0).displayName != null && !kept.get(0).displayName.isEmpty()
+                    ? kept.get(0).displayName : spec.label;
+            return new IngredientSpec(kept, spec.count, false, false, spec.circuitNumber, lbl);
+        }
+
+        /** 对 3x3 合成格逐格剥离产物自身候选；若某必填槽仅能由产物自身满足（真自环），返回 {@code null}。 */
+        public static List<IngredientSpec> pruneSelfOutputFromGrid(List<IngredientSpec> grid, ItemKey outKey) {
+            if (grid == null || outKey == null) return grid;
+            List<IngredientSpec> cleaned = new ArrayList<>(grid.size());
+            for (IngredientSpec cell : grid) {
+                if (cell == null) {
+                    cleaned.add(null);
+                    continue;
+                }
+                IngredientSpec pruned = pruneSelfOutputFromSpec(cell, outKey);
+                if (pruned == null) {
+                    return null;
+                }
+                cleaned.add(pruned);
+            }
+            return cleaned;
+        }
+    }
+
+    /**
      * 纯可测策略（[FIX-028 / BUG-028]）：拦截装罐机（{@code gt.recipe.canner} / {@code gt.recipe.fluidcanner}）
      * 等机器中通过排空满流体单元（如 {@code 氯单元 -> 空单元}）来生产空流体容器的反向配方，
      * 防止在合成满流体单元或前置通用流体单元（UFC）时产生「靠排空目标氯单元来供应造氯单元所需的空单元」自依赖死锁！
@@ -2226,12 +2289,16 @@ public final class InGameRecipeSource implements IRecipeSource {
         emitFurnaceSteps(list.subList(0, limit), false, out);
     }
 
-    private static void emitFurnaceSteps(List<IndexedFurnace> list, boolean isRecycle, List<RecipeStep> out) {
+    private void emitFurnaceSteps(List<IndexedFurnace> list, boolean isRecycle, List<RecipeStep> out) {
         int cookTicks = com.gtnhrts.compat.CutCornersFurnaceTiming.currentTicks();
         for (IndexedFurnace f : list) {
             ItemKey inKey = ItemKeyAdapter.fromStack(f.input);
             ItemKey outKey = ItemKeyAdapter.fromStack(f.output);
             if (inKey == null || outKey == null) continue;
+            List<ItemKey> oreAlts = expandFurnaceOreInputKeys(f.input, inKey);
+            IngredientSpec inSpec = (oreAlts != null && oreAlts.size() > 1)
+                    ? IngredientSpec.consumedAny(oreAlts, 1, inKey.displayName)
+                    : IngredientSpec.consumed(inKey, 1);
 
             out.add(new RecipeStep(
                     "furnace:" + inKey.canonicalKey() + "->" + outKey.canonicalKey(),
@@ -2243,7 +2310,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                     false,
                     isRecycle,
                     cookTicks,
-                    Collections.singletonList(IngredientSpec.consumed(inKey, 1)),
+                    Collections.singletonList(inSpec),
                     Collections.emptyList(),
                     false,
                     outKey,
@@ -2251,6 +2318,53 @@ public final class InGameRecipeSource implements IRecipeSource {
                     Collections.emptyList()
             ));
         }
+    }
+
+    /**
+     * 为原版熔炉烧炼配方展开同材质矿辞等价原料（如 {@code dustIron} 同时兼容 GT 铁粉与 EIO 铁粉，FIX-068），
+     * 并将原键与 {@code gregtech:} 官方统一变体排在前列。
+     */
+    private static List<ItemKey> expandFurnaceOreInputKeys(ItemStack inStack, ItemKey primaryKey) {
+        if (inStack == null || inStack.getItem() == null || primaryKey == null) return null;
+        List<ItemKey> alts = new ArrayList<>();
+        alts.add(primaryKey);
+        try {
+            if (inStack.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
+                addAltItemKey(new ItemStack(inStack.getItem(), 1, 0), alts);
+            }
+            int[] ids = OreDictionary.getOreIDs(inStack);
+            if (ids != null) {
+                for (int id : ids) {
+                    String tag = OreDictionary.getOreName(id);
+                    if (!isSmeltingOreExpandableTag(tag) || !OreDictionary.doesOreNameExist(tag)) continue;
+                    List<ItemStack> ores = OreDictionary.getOres(tag);
+                    if (ores == null) continue;
+                    // 优先加入 gregtech: 官方变体，再加入其余跨模组等价变体
+                    for (ItemStack ore : ores) {
+                        if (ore != null && ore.getItem() != null) {
+                            String rn = ItemKeyAdapter.getCachedRegistryId(ore.getItem());
+                            if (rn != null && rn.startsWith("gregtech:")) {
+                                addAltItemKey(ore, alts);
+                            }
+                        }
+                        if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
+                    }
+                    for (ItemStack ore : ores) {
+                        addAltItemKey(ore, alts);
+                        if (alts.size() >= MAX_ORE_ALTERNATIVES) break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return alts;
+    }
+
+    private static boolean isSmeltingOreExpandableTag(String tag) {
+        if (tag == null || tag.length() < 4) return false;
+        return (tag.startsWith("dust") && !tag.startsWith("dustTiny") && !tag.startsWith("dustSmall"))
+                || (tag.startsWith("ore") && !"ore".equals(tag))
+                || tag.startsWith("crushed")
+                || (tag.startsWith("ingot") && !tag.startsWith("ingotHot"));
     }
 
     private static boolean isFurnaceRecycleInput(ItemStack in) {
@@ -3784,12 +3898,18 @@ public final class InGameRecipeSource implements IRecipeSource {
         List<IngredientSpec> aggregated = aggregateGridIngredients(grid);
         if (aggregated.isEmpty()) return null;
 
-        // 过滤掉产物与原料相同 ItemKey 的自恒等/换皮合成配方（例如：橡木模具桌 -> 云杉木模具桌）！
-        for (IngredientSpec sp : aggregated) {
-            if (!sp.nonConsumed && !sp.isProgrammedCircuit && sp.count >= outCount && sp.accepts(outKey)) {
-                return null;
-            }
+        // [FIX-067]：仅过滤单槽等量纯换皮配方（如 1x 任意木模具桌 -> 1x 橡木模具桌）；
+        // 对多原料或多合一矿辞升级配方（如 GT++ 用 treeSapling 合成雨林橡树树苗 miscutils:blockRainforestOakSapling@0），
+        // 从矿辞候选列表中剥离产物自身以避免自环，绝不误将整条合法合成配方丢弃！
+        if (CraftingSelfLoopPolicy.isPureSingleIngredientReskin(aggregated, outKey, outCount)) {
+            return null;
         }
+        grid = CraftingSelfLoopPolicy.pruneSelfOutputFromGrid(grid, outKey);
+        if (grid == null) {
+            return null;
+        }
+        aggregated = aggregateGridIngredients(grid);
+        if (aggregated.isEmpty()) return null;
 
         // 有序配方要求包围盒 <= 2x2 且配料全部位于左上角 0..1 行列（且声明宽高 <= 2x2，或为 ShapedUniversalRecipe）；
         // 无序配方仅要求非空配料总数 <= 4，并由 normalize3x3ShapelessGrid / GridLayoutPolicy 紧凑排入 2x2 槽位。
