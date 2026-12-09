@@ -338,6 +338,7 @@ public final class StorageDepositAction implements IExecutionStep {
                         if (st == null || st.stackSize <= 0) continue;
                         if (com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st)) continue;
                         boolean emptyFluidCont = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
+                                && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                                 && ItemKeyAdapter.isEmptyFluidContainer(st);
                         boolean isFluidCont = emptyFluidCont || ItemKeyAdapter.getContainedFluid(st) != null;
                         ItemKey itemKey = ItemKeyAdapter.fromStack(st);
@@ -371,7 +372,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     if (st == null || st.stackSize <= 0) continue;
 
                     boolean emptyFluidCont = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
-                            && !ItemKeyAdapter.isDedicatedModCanisterStack(st)
+                            && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                             && ItemKeyAdapter.isEmptyFluidContainer(st);
                     boolean isFluidCont = emptyFluidCont || ItemKeyAdapter.getContainedFluid(st) != null;
                     boolean utilityItem = com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st);

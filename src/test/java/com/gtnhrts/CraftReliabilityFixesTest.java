@@ -5063,4 +5063,66 @@ class CraftReliabilityFixesTest {
                 .isReusableSingleToolId("gregtech:gt.metatool.01", 1, false, false),
                 "真实可复用 GT 元工具仍正常保持单件去重保护");
     }
+
+    /**
+     * [FIX-052 / BUG-052] 验证 GT5u 大型金属流体单元（32405..32420 钢/铝/不锈钢/钛/钨钢/中子素）、容量烧瓶、
+     * 星系液体罐及大容量便携储罐均被识别为专用合成流体容器组件：严禁被单/多方块机器当作普通空 UFC 抽液污染，
+     * 严禁折算进虚拟 fluid 库存或派往流体垃圾桶排液，同时完整放行 1000mB IC2 通用流体单元（UFC）、空单元及铁桶/粘土桶。
+     */
+    @Test
+    void fix052LargeFluidCellsVolumetricFlasksAndCanistersIsolatedFromGenericFluidDrainingAndTrashDisposal() {
+        // 1. GT5u 全系列大型金属流体单元（钢 32405、钨钢 32406、铝 32407、不锈钢 32408、钛 32409、中子素 32413）必须全部隔离
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.metaitem.01", 32405, 64_000));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.metaitem.01#fluid=carbondioxide", 32405, 1000),
+                "即便在无头默认容量 1000mB 探测下，带 #fluid= 后缀的大型钢流体单元 32405 也必须被精准识别并拦截流体垃圾桶排液");
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.metaitem.01#fluid=oxygen", 32405, 64_000));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.metaitem.01", 32406, 384_000));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.metaitem.01", 32407, 32_000));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.metaitem.01", 32408, 192_000));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.metaitem.01", 32409, 256_000));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.metaitem.01", 32413, 1_000_000));
+
+        // 2. GT 容量烧瓶（即便调至 <=1000mB 精确配比）、星系液体罐及 >1000mB 便携储罐同样隔离
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.Volumetric_Flask", 0, 144));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.Volumetric_Flask_8k#fluid=nitrogen", 0, 8000));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "GalacticraftCore:item.oilCanisterPartial", 1001, 1000));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "ExtraUtilities:drum", 0, 256_000));
+
+        // 3. 标准 1000mB 通用流体载体（IC2 UFC、IC2 空单元、GT 空单元 30000、GT 离散化学单元 30013、铁桶、粘土桶）必须 100% 放行
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "IC2:itemFluidCell", 0, 1000));
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "IC2:itemFluidCell#fluid=oxygen", 0, 1000));
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "IC2:itemCellEmpty", 0, 1000));
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.metaitem.01", 30000, 1000));
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "gregtech:gt.metaitem.01", 30013, 1000));
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "minecraft:bucket", 0, 1000));
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+                "IguanaTweaksTConstruct:clayBucketFired", 0, 1000));
+
+        // 4. 固体匹配验证：空大型钢流体单元 32405 精确满足燃料注入器工作台配方，而已被污染的 #fluid=oxygen@32405 绝不混充空单元
+        ItemKey wantedEmptyLargeSteelCell = ItemKey.of("gregtech:gt.metaitem.01", 32405, "大型钢流体单元");
+        ItemKey pollutedLargeSteelCell = ItemKey.of("gregtech:gt.metaitem.01#fluid=oxygen", 32405, "大型钢流体单元");
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
+                "gregtech:gt.metaitem.01", 32405, null, null, wantedEmptyLargeSteelCell));
+        assertFalse(pollutedLargeSteelCell.matches(wantedEmptyLargeSteelCell));
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
+                "gregtech:gt.metaitem.01", 32405, "oxygen", null, wantedEmptyLargeSteelCell));
+    }
 }

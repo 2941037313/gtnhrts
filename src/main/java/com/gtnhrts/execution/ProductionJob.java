@@ -4428,7 +4428,7 @@ public final class ProductionJob {
             if (st == null || st.stackSize <= 0) continue;
             if (com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st)) continue;
             boolean emptyPartialCell = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
-                    && !ItemKeyAdapter.isDedicatedModCanisterStack(st)
+                    && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                     && ItemKeyAdapter.isEmptyFluidContainer(st)
                     && ItemKeyAdapter.isPartialFluidContainer(st);
             boolean isFluidCont = emptyPartialCell || ItemKeyAdapter.getContainedFluid(st) != null;
@@ -6006,7 +6006,11 @@ public final class ProductionJob {
     private static boolean hasPartialFluidCellInInvFor(Minecraft mc, String fluidNameLower) {
         if (mc == null || mc.thePlayer == null || fluidNameLower == null) return false;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st == null || st.stackSize <= 0 || !ItemKeyAdapter.isPartialFluidContainer(st)) continue;
+            if (st == null || st.stackSize <= 0
+                    || ItemKeyAdapter.isDedicatedFluidComponentStack(st)
+                    || !ItemKeyAdapter.isPartialFluidContainer(st)) {
+                continue;
+            }
             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0
                     && fluidNameLower.equalsIgnoreCase(fs.getFluid().getName())) {
@@ -6035,7 +6039,11 @@ public final class ProductionJob {
         // 1. 优先检查玩家自身背包中是否已有装有无用副产物流体的满 UFC
         Map<String, Integer> invUnneededCounts = new LinkedHashMap<>();
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st == null || st.stackSize <= 0 || !ItemKeyAdapter.isPartialFluidContainer(st)) continue;
+            if (st == null || st.stackSize <= 0
+                    || ItemKeyAdapter.isDedicatedFluidComponentStack(st)
+                    || !ItemKeyAdapter.isPartialFluidContainer(st)) {
+                continue;
+            }
             net.minecraftforge.fluids.FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs == null || fs.getFluid() == null || fs.amount <= 0) continue;
             String fn = fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT);
@@ -6063,6 +6071,7 @@ public final class ProductionJob {
                 // 空 UFC 紧缺时放宽单次回收起步门槛，并在玩家低血量且缺乏对应隔热/防冻保护时跳过危险流体单元（FIX-020）
                 if (ie.getValue() < minRecycleBatch) continue;
                 ItemKey k = ie.getKey();
+                if (ItemKeyAdapter.isDedicatedFluidComponentKey(k.registryId, k.meta, 1000)) continue;
                 int idx = k.registryId.indexOf("#fluid=");
                 if (idx <= 0) continue;
                 String fn = k.registryId.substring(idx + "#fluid=".length()).toLowerCase(java.util.Locale.ROOT);

@@ -1561,7 +1561,9 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(main.length);
         for (int i = 0; i < scanLen; i++) {
             ItemStack st = main[i];
-            if (st != null && st.stackSize > 0 && ItemKeyAdapter.isPartialFluidContainer(st)) {
+            if (st != null && st.stackSize > 0
+                    && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
+                    && ItemKeyAdapter.isPartialFluidContainer(st)) {
                 FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
                 if (fs == null || fs.amount <= 0) {
                     return i;

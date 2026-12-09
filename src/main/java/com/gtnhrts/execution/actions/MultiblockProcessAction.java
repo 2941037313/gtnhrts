@@ -877,7 +877,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                                 blockedByQueuedFluid = true;
                                 continue;
                             }
-                            Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(slots, cur);
+                            Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(
+                                    slots, cur, buildLiveReservedSolidItems());
                             if (emptyCell != null) {
                                 hatchCleanAttempts++;
                                 beginFluidDrainClick(mc, open, emptyCell, fh, cur, drainZeroAttempts == 0);
@@ -1226,7 +1227,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         GtnhRtsMod.LOG.info("[Multiblock] Output Hatch@{} holds byproduct {}L {} (skipping on target-fluid pass for {})",
                                 activeHatchPos, curOut.amount, curOut.getFluid().getName(), targetFluidName);
                     } else {
-                        Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(slots, curOut);
+                        Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(
+                                slots, curOut, buildLiveReservedSolidItems());
                         if (emptyCell != null) {
                             int emptyStackSize = emptyCell.getStack().stackSize;
                             int cellCap = Math.max(1, ItemKeyAdapter.getContainerCapacity(emptyCell.getStack()));
@@ -1347,7 +1349,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     for (FluidSlotSyncHandler fh : FluidGuiHelper.findFluidHandlers(open)) {
                         FluidStack cur = fh.getValue();
                         if (cur != null && cur.getFluid() != null && cur.amount > 0 && !isRawAbundantFluid(cur.getFluid().getName())) {
-                            Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(slots, cur);
+                            Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(
+                                    slots, cur, buildLiveReservedSolidItems());
                             if (emptyCell != null) {
                                 hatchCleanAttempts++;
                                 GtnhRtsMod.LOG.info("[Multiblock] Reclaiming {}L residual {} from Input Hatch@{}",

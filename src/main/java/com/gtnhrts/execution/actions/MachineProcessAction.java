@@ -1721,28 +1721,8 @@ public final class MachineProcessAction implements IExecutionStep {
 
     private Slot findSafeEmptyContainer(ContainerSlotAdapter slots, FluidStack targetFluid) {
         if (targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
-        Slot partial = null;
-        Slot exact1000 = null;
-        for (Slot s : slots.playerSlots) {
-            ItemStack st = s.getStack();
-            if (st == null || st.stackSize <= 0) continue;
-            if (!FluidGuiHelper.canContainerAcceptFluid(st, targetFluid)) continue;
-            if (!FluidGuiHelper.hasInventoryRoomForDrainResult(slots, s, targetFluid)) continue;
-            boolean reservedAsInput = false;
-            for (Map.Entry<ItemKey, Integer> req : run.remainingItemsToLoad.entrySet()) {
-                if (req.getValue() > 0 && ItemKeyAdapter.stackMatches(st, req.getKey())) {
-                    reservedAsInput = true;
-                    break;
-                }
-            }
-            if (reservedAsInput) continue;
-            if (ItemKeyAdapter.isPartialFluidContainer(st)) {
-                if (partial == null) partial = s;
-            } else {
-                if (exact1000 == null) exact1000 = s;
-            }
-        }
-        return partial != null ? partial : exact1000;
+        // FIX-052：统一委托 FluidGuiHelper 排除 GT 大型流体单元（32405..32420）、容量烧瓶、星系专用罐及所有被当前/后道工序预留的实体空容器！
+        return FluidGuiHelper.findPlayerSlotWithEmptyContainer(slots, targetFluid, buildLiveReservedSolidItems());
     }
 
     private int countTargetInPlayerInv(Minecraft mc) {
@@ -2263,10 +2243,10 @@ public final class MachineProcessAction implements IExecutionStep {
         for (com.gtnhrts.recipe.IngredientSpec spec : recipe.inputs) {
             if (spec.isProgrammedCircuit || spec.nonConsumed) continue;
             for (ItemKey alt : spec.alternatives) {
-                if (!alt.isFluid()) {
+                if (!alt.isFluid() && !ItemKeyAdapter.isDedicatedFluidComponentKey(alt.registryId, alt.meta, 1000)) {
                     String id = alt.registryId.toLowerCase();
                     String dn = alt.displayName.toLowerCase();
-                    if (id.contains("itemfluidcell") || (id.contains("gt.metaitem.01") && alt.meta == 32405)
+                    if (id.contains("itemfluidcell") || (id.contains("gt.metaitem.01") && alt.meta == 30000)
                             || dn.contains("empty cell") || dn.contains("fluid cell")) {
                         consumesEmptyCell = true;
                         break;

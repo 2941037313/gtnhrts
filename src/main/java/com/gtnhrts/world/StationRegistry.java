@@ -2312,12 +2312,16 @@ public final class StationRegistry {
         if (key != null) {
             counts.merge(key, totalCount, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
         }
-        net.minecraftforge.fluids.FluidStack contained = ItemKeyAdapter.getContainedFluid(stack);
-        if (contained != null && contained.getFluid() != null && contained.amount > 0) {
-            ItemKey fluidKey = ItemKeyAdapter.fromFluid(contained);
-            if (fluidKey != null) {
-                int flAmt = (int) Math.min(1_000_000_000L, (long) contained.amount * (long) totalCount);
-                counts.merge(fluidKey, flAmt, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
+        // FIX-052：仅将通用 1000mB 流体单元（UFC）、标准离散化学单元及桶类折算进虚拟 fluid:<name> 库存池，
+        // 严禁将已装液的 GT 大型流体单元（32405..32420）、容量烧瓶或星系专用燃料/原油罐折算为通用机器流体库存！
+        if (!ItemKeyAdapter.isDedicatedFluidComponentStack(stack)) {
+            net.minecraftforge.fluids.FluidStack contained = ItemKeyAdapter.getContainedFluid(stack);
+            if (contained != null && contained.getFluid() != null && contained.amount > 0) {
+                ItemKey fluidKey = ItemKeyAdapter.fromFluid(contained);
+                if (fluidKey != null) {
+                    int flAmt = (int) Math.min(1_000_000_000L, (long) contained.amount * (long) totalCount);
+                    counts.merge(fluidKey, flAmt, (a, b) -> (int) Math.min(1_000_000_000L, (long) a + b));
+                }
             }
         }
     }

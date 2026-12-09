@@ -427,6 +427,41 @@ public final class ItemKeyAdapter {
     }
 
     /**
+     * [FIX-052 / BUG-052]：无头安全判定给定物品注册名、子类型与容器容量是否属于专用合成流体容器组件或大容量便携储罐
+     * （如 GT5u 大型钢/铝/不锈钢/钛/钨钢/铬/铱/锇/中子素流体单元 {@code gregtech:gt.metaitem.01@32405..32420}、
+     * GT 容量烧瓶 {@code gregtech:gt.Volumetric_Flask*}、星系液体罐，以及一切单件容量 {@code > 1000 mB} 的便携鼓/储罐）：
+     * <ul>
+     *   <li>此类组件本身是高价值合成原料（如燃料注入器、超级储罐、量子储罐、火箭引擎），严禁被单/多方块机器或匠魂冶炼炉当作普通空通用流体单元（UFC）抽液污染；</li>
+     *   <li>同样严禁将其内部流体折算为虚拟 {@code fluid:<name>} 库存去向普通机器倾倒（会瞬间灌满 {@code 16,000L} 输入仓导致过量溢出），亦严禁派往流体垃圾桶右键排空（{@code MetaBaseItem} 无右键世界方块排液行为，会导致 {@code emptied=0} 并污染不可销毁流体黑名单）。</li>
+     * </ul>
+     */
+    public static boolean isDedicatedFluidComponentKey(String registryId, int meta, int capacityMb) {
+        if (registryId == null || registryId.isEmpty()) return false;
+        if (isDedicatedModCanisterRegistryId(registryId)) {
+            return true;
+        }
+        int hash = registryId.indexOf('#');
+        String base = hash > 0 ? registryId.substring(0, hash) : registryId;
+        if ("gregtech:gt.metaitem.01".equalsIgnoreCase(base) && meta >= 32405 && meta <= 32420) {
+            return true;
+        }
+        String lower = base.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("gregtech:gt.volumetric_flask")) {
+            return true;
+        }
+        return capacityMb > 1000;
+    }
+
+    /** 判断真实 {@link ItemStack} 是否属于严禁充当通用 1000mB 流体单元（UFC）/铁桶使用的专用合成流体容器或大容量储罐（FIX-052）。 */
+    public static boolean isDedicatedFluidComponentStack(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return false;
+        Item item = stack.getItem();
+        String reg = getCachedRegistryId(item);
+        int cap = (item instanceof IFluidContainerItem) ? getContainerCapacity(stack) : 1000;
+        return isDedicatedFluidComponentKey(reg, stack.getItemDamage(), cap);
+    }
+
+    /**
      * 无头安全解析离散固定容量固体流体容器（排除可变毫桶 UFC/大型流体单元）所盛装的流体名称与单件容量（FIX-037）：
      * 实机环境下优先通过一次 {@link #toStack(ItemKey)} + {@link #getContainedFluid(ItemStack)} 解析并写入线程安全缓存（自动覆盖全模组桶/胶囊/单元）；
      * 无头 JUnit 环境下零异常回退至 {@code #fluid=} 标签及标准 IC2/原版/匠魂容器映射表。
@@ -658,14 +693,6 @@ public final class ItemKeyAdapter {
                 return resolved;
             }
         }
-        Item gtCell = GameData.getItemRegistry().getObject("gregtech:gt.metaitem.01");
-        if (gtCell != null) {
-            ItemKey resolved = fromStack(new ItemStack(gtCell, 1, 32405));
-            if (resolved != null) {
-                cachedUniversalFluidCellKey = resolved;
-                return resolved;
-            }
-        }
         return ItemKey.of("IC2:itemFluidCell", 0,
                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.item.ufc", "Universal Fluid Cell"));
     }
@@ -726,6 +753,8 @@ public final class ItemKeyAdapter {
         Item item = stack.getItem();
         if (item == null) return false;
         if (key.isFluid() || key.isSmelteryFluid()) {
+            // FIX-052：严禁将装有流体的 GT 大型金属流体单元（32405..32420）、容量烧瓶或星系专用罐当作通用虚拟 fluid:<name> 容器提取倾倒
+            if (isDedicatedFluidComponentStack(stack)) return false;
             String wantFluid = MatchLogic.extractFluidNameFromKey(key);
             if (wantFluid == null) return false;
             FluidStack fs = getFluidOrDisplayFluid(stack);

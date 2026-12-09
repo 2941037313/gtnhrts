@@ -314,6 +314,7 @@ public final class FluidGuiHelper {
         int sum = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
             FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0
                     && fs.getFluid().getName().equalsIgnoreCase(fluidName)) {
@@ -324,15 +325,14 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * 统计玩家主背包中的空通用/支持零碎容量的流体容器数量（IC2 通用流体单元 UFC、GT 大型流体单元）。
-     * 排除无法盛装气体、蒸汽或非整千毫桶流体的普通一次性/定容 GT 空单元。
+     * 统计玩家主背包中的空通用流体容器数量（如 IC2 通用流体单元 UFC），严格排除 GT 大型金属流体单元、容量烧瓶、星系专用罐及普通定容空单元（FIX-049 / FIX-052）。
      */
     public static int countEmptyFluidContainersInInventory(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return 0;
         int sum = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st != null && st.stackSize > 0
-                    && !ItemKeyAdapter.isDedicatedModCanisterStack(st)
+                    && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                     && ItemKeyAdapter.isEmptyFluidContainer(st)
                     && ItemKeyAdapter.isPartialFluidContainer(st)) {
                 sum += st.stackSize;
@@ -342,14 +342,14 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * 统计玩家主背包中所有可盛装整桶（1000 mB）流体的空流体容器总数（含烧制粘土桶、原版铁桶及通用流体单元）。
+     * 统计玩家主背包中所有可盛装整桶（1000 mB）流体的空通用流体容器总数（含烧制粘土桶、原版铁桶及通用流体单元，排除大型流体单元等专用合成组件，FIX-052）。
      */
     public static int countEmptyBucketOrFluidContainersInInventory(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return 0;
         int sum = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st != null && st.stackSize > 0
-                    && !ItemKeyAdapter.isDedicatedModCanisterStack(st)
+                    && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                     && ItemKeyAdapter.isEmptyFluidContainer(st)) {
                 sum += st.stackSize;
             }
@@ -424,6 +424,7 @@ public final class FluidGuiHelper {
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
             FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0
                     && fs.getFluid().getName().equalsIgnoreCase(fluidName)) {
@@ -491,7 +492,28 @@ public final class FluidGuiHelper {
      * </ul>
      */
     public static Slot findPlayerSlotWithEmptyContainer(ContainerSlotAdapter slots, FluidStack targetFluid) {
-        if (targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
+        return findPlayerSlotWithEmptyContainer(slots, targetFluid, java.util.Collections.emptyMap());
+    }
+
+    /**
+     * 在玩家背包中查找兼容 {@code targetFluid}、非专用合成流体容器组件（排除 GT 大型流体单元 {@code 32405..32420}、容量烧瓶与星系罐）
+     * 且未被后续固体工序预留（{@code reservedSolidItems}）锁定的空流体容器槽位（FIX-049 / FIX-052）。
+     */
+    public static Slot findPlayerSlotWithEmptyContainer(ContainerSlotAdapter slots,
+                                                        FluidStack targetFluid,
+                                                        java.util.Map<com.gtnhrts.recipe.ItemKey, Integer> reservedSolidItems) {
+        if (slots == null || targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
+        java.util.Map<com.gtnhrts.recipe.ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
+        if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
+            for (Slot ps : slots.playerSlots) {
+                ItemStack pst = ps.getStack();
+                if (pst == null || pst.stackSize <= 0) continue;
+                com.gtnhrts.recipe.ItemKey pk = ItemKeyAdapter.fromStack(pst);
+                if (pk != null) {
+                    invTotals.merge(pk, pst.stackSize, Integer::sum);
+                }
+            }
+        }
         // 整千毫桶流体（>= 1000 mB 且为 1000 的整数倍）优先使用可 64 堆叠的普通空单元，避免挤占非整千熔融金属急需的通用流体单元（UFC）
         boolean exactThousandMultiple = targetFluid.amount >= 1000 && (targetFluid.amount % 1000 == 0);
         Slot partial = null;
@@ -500,7 +522,16 @@ public final class FluidGuiHelper {
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
-            if (ItemKeyAdapter.isDedicatedModCanisterStack(st)) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
+            if (!invTotals.isEmpty()) {
+                com.gtnhrts.recipe.ItemKey stKey = ItemKeyAdapter.fromStack(st);
+                int totalMatching = countMatchingItemsInMap(invTotals, stKey);
+                int reservedCount = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                        .countMatchingSolidReservation(reservedSolidItems, stKey);
+                int maxUsable = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                        .computeMaxPourableFromSlot(st.stackSize, totalMatching, reservedCount);
+                if (maxUsable <= 0) continue;
+            }
             if (!canContainerAcceptFluid(st, targetFluid)) continue;
             if (!hasInventoryRoomForDrainResult(slots, s, targetFluid)) continue;
             if (ItemKeyAdapter.isPartialFluidContainer(st)) {
@@ -527,7 +558,7 @@ public final class FluidGuiHelper {
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
-            if (ItemKeyAdapter.isDedicatedModCanisterStack(st)) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
             if (!ItemKeyAdapter.isEmptyFluidContainer(st)) continue;
             if (ItemKeyAdapter.isPartialFluidContainer(st)) {
                 if (partial == null) partial = s;
