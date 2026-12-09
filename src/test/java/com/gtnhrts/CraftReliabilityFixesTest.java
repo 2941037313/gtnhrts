@@ -5125,4 +5125,80 @@ class CraftReliabilityFixesTest {
         assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
                 "gregtech:gt.metaitem.01", 32405, "oxygen", null, wantedEmptyLargeSteelCell));
     }
+
+    /**
+     * [FIX-056 / BUG-056] 验证流体提取机（gt.recipe.fluidextractor -> molten.*）、匠魂冶炼炉（TinkersRecipeBridge）
+     * 以及金属粉研磨/电弧炉配方严格执行正向初级原材料白名单（默认拒绝未列名合成零件）：
+     * 100% 拦截星系火箭尾鳍/鼻锥/重型装甲板/航天钢板（compressedSteel）/空油箱/小型燃料罐/SDHC-120/粗制气缸、
+     * GT 大型金属流体单元（32405..32420）、IC2 采矿管道、林业电动引擎回炉化水或磨成金属粉，同时完整放行正统锭/粉/矿石/玻璃/原橡胶/月球陨铁与火星戴斯原矿。
+     */
+    @Test
+    void fix056PositivePrimaryFeedstockAllowlistBlocksRocketPartsFluidCellsAndPipesFromMeltingOrGrinding() {
+        // 1. 流体提取机 -> molten.*：拦截全部星系一至四阶火箭成品零件、压缩航天板、大型流体单元、采矿管道与林业引擎
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("GalacticraftCore:item.rocketFins", 0, null, "", "item.rocketFins", "火箭尾鳍", "molten.steel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("GalacticraftCore:item.noseCone", 0, null, "", "item.noseCone", "鼻锥", "molten.stainlesssteel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("GalacticraftCore:item.heavyPlating", 0, null, "", "item.heavyPlating", "重型装甲板", "molten.steel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("GalacticraftCore:item.basicItem", 9, "compressed", "compressedSteel", "item.basicItem.compressedSteel", "航天钢板", "molten.steel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("GalaxySpace:item.ModuleSmallCanister", 0, null, "", "item.ModuleSmallCanister", "空油箱", "molten.steel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("GalaxySpace:item.ModuleSmallFuelCanister", 0, null, "", "item.ModuleSmallFuelCanister", "小型燃料罐", "molten.steel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 32405, null, "", "gt.metaitem.01.32405", "大型钢流体单元", "molten.steel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 32408, null, "", "gt.metaitem.01.32408", "大型不锈钢流体单元", "molten.stainlesssteel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 32462, null, "ingotHeavy1", "gt.metaitem.01.32462", "重型合金锭 T1", "molten.steel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("Forestry:engine", 0, null, "", "for.engine.0", "电动引擎", "molten.stainlesssteel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("IC2:blockMiningPipe", 0, null, "", "blockMiningPipe", "采矿管道", "molten.steel"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("SomeUnknownMod:mysteryGadget", 0, null, "", "item.mysteryGadget", "神秘合成装置", "molten.steel"),
+                "未列名的任意第三方模组合成品必须默认拒绝熔化");
+
+        // 2. 研磨机/电弧炉 -> 金属粉/锭：拦截燃料罐、空油箱、大型流体单元、航天压缩钢板与采矿管道磨粉回炉
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMetalMaceratorOrArcFeedstock("GalaxySpace:item.ModuleSmallFuelCanister", 0, null, "", "item.ModuleSmallFuelCanister", "小型燃料罐"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMetalMaceratorOrArcFeedstock("GalaxySpace:item.ModuleSmallCanister", 0, null, "", "item.ModuleSmallCanister", "空油箱"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMetalMaceratorOrArcFeedstock("gregtech:gt.metaitem.01", 32405, null, "", "gt.metaitem.01.32405", "大型钢流体单元"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMetalMaceratorOrArcFeedstock("GalacticraftCore:item.basicItem", 9, "compressed", "compressedSteel", "item.basicItem.compressedSteel", "航天钢板"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMetalMaceratorOrArcFeedstock("IC2:blockMiningPipe", 0, null, "", "blockMiningPipe", "采矿管道"));
+        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isRawOrNaturalPrefix("compressedSteel"),
+                "星系航天压缩钢板 compressedSteel 严禁被误判为压缩圆石等天然原石前缀");
+        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isRawOrNaturalPrefix("compressedCobblestone1x"),
+                "压缩圆石等天然地形压缩块继续保留正向粉碎放行");
+
+        // 3. 匠魂冶炼炉（消除旧版末尾死代码默认放行）：未列名火箭部件与流体单元一律返回 true（拒绝回炉）
+        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+                "GalacticraftCore:item.rocketFins", 0, "item.rocketFins", "火箭尾鳍", ""));
+        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+                "gregtech:gt.metaitem.01", 32405, "gt.metaitem.01.32405", "大型钢流体单元", ""));
+        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+                "SomeUnknownMod:mysteryGadget", 0, "item.mysteryGadget", "未知成品零件", ""));
+
+        // 4. 正统初级原材料（普通单锭、矿粉、粒、存储块、玻璃、烈焰棒、原橡胶浆、月球生陨铁、火星生戴斯、砷化镓晶体）100% 放行
+        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 11305, "ingot", "ingotSteel", "gt.metaitem.01.11305", "钢锭", "molten.steel"));
+        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 2305, "dust", "dustSteel", "gt.metaitem.01.2305", "钢粉", "molten.steel"));
+        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("minecraft:glass", 0, "blockGlass", "blockGlass", "tile.glass", "玻璃", "molten.glass"));
+        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 2880, "dust", "dustRawRubber", "gt.metaitem.01.2880", "生橡胶粉", "molten.rubber"));
+        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMetalMaceratorOrArcFeedstock("GalacticraftCore:item.meteoricIronRaw", 0, null, "", "item.meteoricIronRaw", "生陨铁"));
+        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMetalMaceratorOrArcFeedstock("GalacticraftMars:item.null", 0, null, "", "item.rawDesh", "未加工的戴斯"));
+        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedMetalMaceratorOrArcFeedstock("gregtech:gt.metaitem.03", 32190, "crystal", "", "gt.metaitem.03.32190", "砷化镓晶体"));
+    }
 }

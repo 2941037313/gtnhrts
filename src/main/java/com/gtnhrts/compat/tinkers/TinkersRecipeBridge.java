@@ -1575,88 +1575,13 @@ public final class TinkersRecipeBridge {
     }
 
     /**
-     * 纯可测试安全过滤器（修复 Bug #88）：严禁匠魂冶炼炉将 GT 模具（32300..32399）、GT 挤压机模具、
-     * 精密机加工零件（板/杆/齿轮/螺丝/环/弹簧/箔/马达/电路）或成品工具回炉熔化成金属液——
-     * 哪怕在中文语言环境下显示名称不含英文关键词也同样 100% 生效！
+     * 纯可测试安全过滤器（修复 Bug #88 & FIX-056）：采用正向初级原材料白名单（默认拒绝一切未列名的成品零件），
+     * 严禁匠魂冶炼炉将 GT 模具（32300..32399）、压模机模头、大型流体单元（32405..32420）、星系火箭部件/压缩板/燃料罐、
+     * 精密机加工零件（板/杆/齿轮/螺丝/环/弹簧/箔/马达/电路/管道）或成品工具回炉熔化成金属液！
      */
     public static boolean isUndesirableSmelteryMeltDescriptor(String reg, int meta, String unloc, String disp, String oreTags) {
-        String r = reg != null ? reg.toLowerCase(Locale.ROOT) : "";
-        // GT5U 与匠魂注册名硬性守卫（完全与语言无关，FIX-033a）：
-        // 严禁熔化 GT MetaTools 工具、GT 机器/线缆/管道方块、匠魂金属/粘土/空白模具，以及 GTNH/GT++ 模具与挤压模头
-        if (r.contains("gt.metatool") || r.contains("gt.blockmachines")
-                || r.equals("tconstruct:metalpattern") || r.equals("tconstruct:claypattern")
-                || r.equals("tconstruct:blankpattern") || r.equals("tconstruct:pattern")
-                || ((r.startsWith("dreamcraft:") || r.contains("gtplusplus"))
-                        && (r.contains("mold") || r.contains("shape")))) {
-            return true;
-        }
-        // GT5U gt.metaitem.01 / 02 / 03 元数据区间说明：
-        //   0..2999：小撮粉/小堆粉/普通矿粉（允许熔化）
-        //   5000..7999：粉碎矿/纯净粉碎矿/离心矿/粗矿（允许熔化）
-        //   8000..8999：宝石（允许熔化）
-        //   9000..9999：粒（允许熔化）
-        //   11000..11999：锭（允许熔化）
-        //   12000..12999：热锭（严禁回炉重熔！）
-        //   17000..32766：板、杆、螺栓、螺丝、环、齿轮、箔、转子、弹簧、模具（32300..32399）、
-        //                 挤压机模具（32350..32399）、马达、电路、电池、透镜等 -> 严禁回炉熔化！
-        if (r.equals("gregtech:gt.metaitem.01") || r.equals("gregtech:gt.metaitem.02") || r.equals("gregtech:gt.metaitem.03")) {
-            if (meta >= 17000 || (meta >= 12000 && meta < 17000)) {
-                return true;
-            }
-        }
-
-        String combined = com.gtnhrts.recipe.InGameRecipeSource.sanitizeForRecycleCheck(
-                com.gtnhrts.recipe.InGameRecipeSource.stripModNamespace(r)
-                        + " " + (unloc != null ? unloc : "")
-                        + " " + (disp != null ? disp : "")
-                        + " " + (oreTags != null ? oreTags : ""));
-
-        // 在进入原材料白名单判定前，先硬性拦截包含中英文深加工件/模具/压模机模头/铸形/工具关键词的物品
-        boolean isMoldOrFabricated = combined.contains("cast") || combined.contains("pattern")
-                || combined.contains("mold") || combined.contains("shape")
-                || combined.contains("模具") || combined.contains("模头") || combined.contains("铸模")
-                || combined.contains("铸件") || combined.contains("铸形") || combined.contains("形状")
-                || combined.contains("sword") || combined.contains("pickaxe") || combined.contains("shovel")
-                || combined.contains("hatchet") || combined.contains("hammer") || combined.contains("scythe")
-                || combined.contains("helmet") || combined.contains("chestplate") || combined.contains("leggings")
-                || combined.contains("boots") || combined.contains("armor") || combined.contains("盔甲") || combined.contains("工具")
-                || combined.contains("gear") || combined.contains("齿轮")
-                || combined.contains("bolt") || combined.contains("螺栓")
-                || combined.contains("screw") || combined.contains("螺丝")
-                || combined.contains(" ring") || combined.contains("wire") || combined.contains("导线")
-                || combined.contains("cable") || combined.contains("线缆")
-                || combined.contains("pipe") || combined.contains("管道")
-                || combined.contains("hull") || combined.contains("casing") || combined.contains("外壳") || combined.contains("机械方块")
-                || combined.contains("frame") || combined.contains("框架")
-                || combined.contains("rotor") || combined.contains("转子") || combined.contains("turbine")
-                || combined.contains("spring") || combined.contains("弹簧")
-                || combined.contains("foil") || combined.contains("箔")
-                || combined.contains("circuit") || combined.contains("电路")
-                || combined.contains("motor") || combined.contains("马达")
-                || combined.contains("machine") || combined.contains("机器")
-                || combined.contains("bucket") || combined.contains("桶")
-                || combined.contains("cell") || combined.contains("单元")
-                || combined.contains("dense") || combined.contains("plate")
-                || combined.contains("minecart") || combined.contains("cauldron") || combined.contains("anvil")
-                || combined.contains("hopper") || combined.contains("rail") || combined.contains("door")
-                || combined.contains("bars") || combined.contains("栏杆");
-        if (isMoldOrFabricated) {
-            return true;
-        }
-
-        // 放行干净的初级可熔融原料（锭、粉、宝石、珍珠、粒、块、矿石、沙子、玻璃、圆石、黑曜石、粘土、砖、史莱姆、胶水）
-        boolean obviouslyRaw = combined.contains("ingot") || combined.contains("锭")
-                || combined.contains("dust") || combined.contains("粉")
-                || combined.contains("nugget") || combined.contains("粒")
-                || combined.contains("ender_pearl") || combined.contains("ender pearl") || combined.contains("末影珍珠")
-                || combined.contains("emerald") || combined.contains("sand") || combined.contains("glass") || combined.contains("玻璃")
-                || combined.contains("cobblestone") || combined.contains("obsidian") || combined.contains("grout")
-                || combined.contains("seared") || combined.contains("ore") || combined.contains("矿")
-                || combined.contains("slime") || combined.contains("史莱姆") || combined.contains("glue") || combined.contains("胶");
-        if (obviouslyRaw) {
-            return false;
-        }
-        return false;
+        return !com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+                .isAllowedSmelteryMeltFeedstock(reg, meta, unloc, disp, oreTags);
     }
 
     private static int smelteryMeltInputRank(ItemStack sample, ItemKey key) {

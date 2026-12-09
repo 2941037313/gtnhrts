@@ -601,9 +601,10 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
 
-                // 0a. [FIX-033b]：对于 MV/HV/EV/IV 超频流体固化器（1..8t/锭），在 LOAD_INPUTS 等待流体点击包落定期间
-                //     一旦已产出达标，立即抢先拔出模具，比转入 WAIT_AND_COLLECT 再拔快 3..5 tick！
-                if (mode == Mode.FULL && !run.catalystsLoaded.isEmpty() && !stage.recipe.primaryOutput.isFluid()) {
+                // 0a. [FIX-033b & FIX-053]：仅对消耗流体的催化机器（如流体固化机 Fluid Solidifier，1..8t/锭）在达标当刻抢先拔出模具以防多耗残留流体；
+                //     纯固体加工机器（如压模机 Extruder、合金炉、冲压机床）不消耗流体，严禁在输入槽尚有余锭时提前拔走模头（模头（杆）32351）！
+                if (mode == Mode.FULL && stage.recipe.hasFluidInputs()
+                        && !run.catalystsLoaded.isEmpty() && !stage.recipe.primaryOutput.isFluid()) {
                     int outInMachine = 0;
                     for (Slot os : slots.machineOutputSlots) {
                         if (os.getHasStack() && ItemKeyAdapter.stackMatches(os.getStack(), stage.recipe.primaryOutput)) {
@@ -957,10 +958,10 @@ public final class MachineProcessAction implements IExecutionStep {
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
 
-                // 0b. 纯流体催化机器（如流体固化机 Fluid Solidifier）的精准拔模具守卫：
-                //     在（已收取数量 + 机器输出槽现存产物）>= expectedOutputCount 的当个 tick，第一时间先拔出模具，
-                //     防止机器利用输入槽里多余的残留流体擅自多跑一轮不需要的批次！
-                if (mode == Mode.FULL && !run.catalystsLoaded.isEmpty() && !stage.recipe.primaryOutput.isFluid()) {
+                // 0b. [FIX-053]：仅针对消耗流体的催化机器（如流体固化机 Fluid Solidifier）启用精准提前拔模具守卫，
+                //     杜绝压模机等纯固体模头机器在包内已有历史同种产物时提前拔出模头导致剩余固体输入停机卡死！
+                if (mode == Mode.FULL && stage.recipe.hasFluidInputs()
+                        && !run.catalystsLoaded.isEmpty() && !stage.recipe.primaryOutput.isFluid()) {
                     int outInMachine = 0;
                     for (Slot os : slots.machineOutputSlots) {
                         if (os.getHasStack() && ItemKeyAdapter.stackMatches(os.getStack(), stage.recipe.primaryOutput)) {

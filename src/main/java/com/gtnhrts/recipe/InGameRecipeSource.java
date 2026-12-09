@@ -2795,6 +2795,7 @@ public final class InGameRecipeSource implements IRecipeSource {
     public static boolean isFabricatedGtPrefix(String prefixName) {
         if (prefixName == null || prefixName.isEmpty()) return false;
         String p = prefixName.toLowerCase(Locale.ROOT);
+        if (PrimaryFeedstockAllowlistPolicy.isTerrainCompressedTag(p)) return false;
         return p.startsWith("plate") || p.equals("itemcasing") || p.equals("foil")
                 || p.startsWith("stick") || p.equals("round") || p.equals("bolt")
                 || p.equals("screw") || p.equals("ring") || p.startsWith("spring")
@@ -2808,25 +2809,32 @@ public final class InGameRecipeSource implements IRecipeSource {
                 || p.equals("componentcircuit") || p.startsWith("blockcasing") || p.equals("sheetmetal")
                 || p.equals("bars") || p.equals("bar") || p.equals("handlemallet")
                 || p.equals("apiaryupgrade") || p.equals("mask") || p.startsWith("battery")
-                || p.startsWith("machine") || p.startsWith("hull");
+                || p.startsWith("machine") || p.startsWith("hull")
+                || p.equals("compressed") || p.startsWith("ingothot")
+                || p.startsWith("ingotdouble") || p.startsWith("ingottriple")
+                || p.startsWith("ingotquadruple") || p.startsWith("ingotquintuple")
+                || p.startsWith("ingotheavy");
     }
 
     /**
-     * Bug #103：针对代表原生/自然/矿物/建材原料的 GT5U {@link OrePrefixes} 与 Forge OreDict 前缀的纯通用分类器
-     * （即使被 GT5U 标记为 RECYCLE=true，仍属于合法的正向粉碎加工）。
+     * Bug #103 & FIX-056：针对代表原生/自然/矿物/建材原料的 GT5U {@link OrePrefixes} 与 Forge OreDict 前缀的纯通用分类器
+     * （即使被 GT5U 标记为 RECYCLE=true，仍属于合法的正向粉碎加工；严格排除星系 compressedSteel 等航天压缩金属板与热锭/多重锭）。
      */
     public static boolean isRawOrNaturalPrefix(String prefixOrTag) {
         if (prefixOrTag == null || prefixOrTag.isEmpty()) return false;
         String p = prefixOrTag.toLowerCase(Locale.ROOT);
+        if (PrimaryFeedstockAllowlistPolicy.isTerrainCompressedTag(p)) return true;
         if (isFabricatedGtPrefix(p)) return false;
-        return p.startsWith("ore") || p.equals("rawore") || p.startsWith("crushed")
-                || p.startsWith("dust") || p.startsWith("gem") || p.startsWith("ingot")
-                || p.equals("nugget") || p.equals("shard") || p.equals("clump")
-                || p.equals("reduced") || p.equals("crystalline") || p.equals("cleangravel")
-                || p.equals("dirtygravel") || p.equals("milled") || p.equals("crystal")
-                || p.equals("pearl") || p.equals("powder")
+        if (p.startsWith("compressed") && !p.startsWith("compressedfireclay")) return false;
+        return p.startsWith("ore") || p.equals("rawore") || p.startsWith("rawore") || p.startsWith("crushed")
+                || p.startsWith("dust") || p.startsWith("gem")
+                || (p.startsWith("ingot") && PrimaryFeedstockAllowlistPolicy.isCleanSingleIngotTag(p))
+                || p.startsWith("nugget") || p.startsWith("shard") || p.startsWith("clump")
+                || p.startsWith("reduced") || p.startsWith("crystalline") || p.startsWith("cleangravel")
+                || p.startsWith("dirtygravel") || p.startsWith("milled") || p.startsWith("crystal")
+                || p.equals("pearl") || p.equals("enderpearl") || p.equals("powder")
                 || p.startsWith("brick") || p.startsWith("clay")
-                || p.startsWith("stone") || p.startsWith("cobble") || p.startsWith("compressed")
+                || p.startsWith("stone") || p.startsWith("cobble")
                 || p.startsWith("sand") || p.equals("gravel")
                 || p.equals("glass") || p.startsWith("blockglass") || p.startsWith("paneglass")
                 || p.startsWith("log") || p.startsWith("plank") || p.startsWith("wood")
@@ -2838,7 +2846,7 @@ public final class InGameRecipeSource implements IRecipeSource {
                 || p.startsWith("plant") || p.startsWith("flower") || p.startsWith("listall")
                 || p.equals("beans") || p.equals("comb") || p.equals("beecomb")
                 || p.equals("blockwool") || p.equals("wool") || p.equals("paper")
-                || p.equals("bone") || p.equals("rodblaze") || p.equals("reeds")
+                || p.equals("bone") || p.equals("rodblaze") || p.equals("stickblaze") || p.equals("reeds")
                 || p.equals("sugarcane") || p.equals("wheat");
     }
 
@@ -2939,10 +2947,10 @@ public final class InGameRecipeSource implements IRecipeSource {
                         && (regLower.contains("mold") || regLower.contains("shape")))) {
             return false;
         }
-        // GT 元物品仅放行 < 17000 的基础矿粉/矿石/锭/粒/宝石区间，并显式排除 12000..12999 的高炉热锭
+        // GT 元物品仅放行 < 12000 的基础矿粉/矿石/宝石/粒/单锭区间（显式排除 12000..16999 热锭与多重锭及 >=17000 加工件）
         if (("gregtech:gt.metaitem.01".equals(reg) || "gregtech:gt.metaitem.02".equals(reg)
                 || "gregtech:gt.metaitem.03".equals(reg))) {
-            return meta < 17000 && !(meta >= 12000 && meta < 13000);
+            return meta < 12000;
         }
         String path = sanitizeForRecycleCheck(stripModNamespace(reg));
         if (path.contains("machine") || path.contains("casing") || path.contains("frame")
@@ -2985,8 +2993,20 @@ public final class InGameRecipeSource implements IRecipeSource {
             }
             if (!hasRemeltMold) return false;
         }
+        boolean isFluidExtractor = mapName.contains("fluidextractor");
+        boolean isMaceratorOrPulverizer = mapName.contains("macerator") || mapName.contains("pulverizer");
+        String primaryFluidOut = (r.mFluidOutputs != null && r.mFluidOutputs.length > 0
+                && r.mFluidOutputs[0] != null && r.mFluidOutputs[0].getFluid() != null)
+                ? r.mFluidOutputs[0].getFluid().getName()
+                : null;
+        boolean requiresMoltenFeedstockAllowlist = isFluidExtractor
+                && PrimaryFeedstockAllowlistPolicy.isMoltenOrPolymerExtractorOutput(primaryFluidOut);
+        boolean requiresMetalRecoveryAllowlist = (isMaceratorOrPulverizer || isArc)
+                && hasMetalOrAlloyRecoveryOutput(r);
+
         for (ItemStack in : r.mInputs) {
             if (in == null || in.getItem() == null || in.stackSize <= 0) continue;
+            if (isGtProgrammedCircuit(in)) continue;
             Item item = in.getItem();
             if (item instanceof net.minecraft.item.ItemArmor
                     || item instanceof net.minecraft.item.ItemTool
@@ -3023,12 +3043,15 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             } catch (Throwable ignored) {}
 
-            // 同时检查跨所有模组的 GT5U 权威加工零件 OrePrefixes（板/齿轮/导线/管道/电路/工具头等）
+            String prefixName = null;
             if (!(isAlloySmelter && in.stackSize == 0)) {
                 try {
                     ItemData assoc = GTOreDictUnificator.getAssociation(in);
-                    if (assoc != null && assoc.mPrefix != null && isFabricatedGtPrefix(assoc.mPrefix.name())) {
-                        return true;
+                    if (assoc != null && assoc.mPrefix != null) {
+                        prefixName = assoc.mPrefix.name();
+                        if (isFabricatedGtPrefix(prefixName)) {
+                            return true;
+                        }
                     }
                 } catch (Throwable ignored) {}
             }
@@ -3038,26 +3061,327 @@ public final class InGameRecipeSource implements IRecipeSource {
             if (isUndesirableGtRecycleInput(reg, in.getItemDamage(), combined, isArc || isAlloySmelter)) {
                 return true;
             }
-            // 同时跳过将加工后的塑料/聚合物方块/薄片/板材回熔为液体的配方，
-            // 仅保留干净的聚合物/橡胶锭（棒）和胶浆（粉）供“流体提取机 -> 流体固化机”正向链路使用！
-            if (mapName.contains("fluidextractor") && r.mFluidOutputs != null && r.mFluidOutputs.length > 0
-                    && r.mFluidOutputs[0] != null && r.mFluidOutputs[0].getFluid() != null) {
-                String outFl = r.mFluidOutputs[0].getFluid().getName();
-                if (isPolymerOrRubberFluidName(outFl)) {
-                    String prefixName = null;
-                    try {
-                        ItemData assoc = GTOreDictUnificator.getAssociation(in);
-                        if (assoc != null && assoc.mPrefix != null) {
-                            prefixName = assoc.mPrefix.name();
-                        }
-                    } catch (Throwable ignored) {}
-                    if (!isCleanPolymerMeltFeedstock(prefixName, oreTags.toString())) {
-                        return true;
-                    }
+            // [FIX-056 / BUG-056]：流体提取机熔化产出 molten.* 金属/玻璃/聚合物液体时，严格执行正向初级原材料白名单（默认拒绝一切未列名的成品零件）！
+            if (requiresMoltenFeedstockAllowlist) {
+                if (!PrimaryFeedstockAllowlistPolicy.isAllowedMoltenExtractorFeedstock(
+                        reg, in.getItemDamage(), prefixName, oreTags.toString(), unloc, disp, primaryFluidOut)) {
+                    return true;
+                }
+            }
+            // [FIX-056 / BUG-056]：研磨机或电弧炉产出基础金属/合金粉、锭、粒时，同步执行正向初级原材料白名单，杜绝将火箭部件/燃料罐/大型流体单元/采矿管道磨粉回炉！
+            if (requiresMetalRecoveryAllowlist) {
+                if (!PrimaryFeedstockAllowlistPolicy.isAllowedMetalMaceratorOrArcFeedstock(
+                        reg, in.getItemDamage(), prefixName, oreTags.toString(), unloc, disp)) {
+                    return true;
                 }
             }
         }
         return false;
+    }
+
+    /**
+     * 判断研磨机或电弧炉配方的固体产物中是否包含金属/合金粉、金属锭或金属粒（即存在对应 {@link OrePrefixes#ingot} 或标准熔融金属流体的材料，FIX-056）。
+     * 对木末、面粉、生物糠、月岩粉、火星石粉、煤粉等无对应金属锭的非金属粉碎产物返回 {@code false}，保留全部合法自然/作物/星球岩石粉碎链。
+     */
+    private static boolean hasMetalOrAlloyRecoveryOutput(GTRecipe r) {
+        if (r == null || r.mOutputs == null) return false;
+        for (ItemStack out : r.mOutputs) {
+            if (out == null || out.getItem() == null || out.stackSize <= 0) continue;
+            String outReg = "";
+            try {
+                String rn = GameData.getItemRegistry().getNameForObject(out.getItem());
+                if (rn != null) outReg = rn;
+            } catch (Throwable ignored) {}
+            if ("minecraft:iron_ingot".equals(outReg)
+                    || "minecraft:gold_ingot".equals(outReg)
+                    || "minecraft:gold_nugget".equals(outReg)) {
+                return true;
+            }
+            try {
+                ItemData assoc = GTOreDictUnificator.getAssociation(out);
+                if (assoc != null && assoc.mPrefix != null) {
+                    String p = assoc.mPrefix.name();
+                    if ("ingot".equals(p) || "nugget".equals(p)) {
+                        return true;
+                    }
+                    if ("dust".equals(p) || "dustSmall".equals(p) || "dustTiny".equals(p)) {
+                        if (assoc.mMaterial != null && assoc.mMaterial.mMaterial != null) {
+                            gregtech.api.enums.Materials mat = assoc.mMaterial.mMaterial;
+                            if (mat != gregtech.api.enums.Materials.Glass
+                                    && mat != gregtech.api.enums.Materials.Brick
+                                    && (mat.mStandardMoltenFluid != null
+                                            || GTOreDictUnificator.get(OrePrefixes.ingot, mat, 1L) != null)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    /**
+     * [FIX-056 / BUG-056]：面向流体提取机（{@code gt.recipe.fluidextractor -> molten.*}）、匠魂冶炼炉（{@code TinkersRecipeBridge}）
+     * 以及金属粉/金属锭粉碎与电弧炉配方的零 MC 依赖正向初级原材料白名单策略。
+     * 核心铁律：默认拒绝（Default Deny）一切未列名的合成成品零件（如星系火箭尾鳍/鼻锥/燃料罐/重型装甲板/航天压缩板、
+     * GT 大型流体单元、采矿管道、林业引擎、OpenComputers 组件等），仅放行矿辞或注册名明确的初级原材料！
+     */
+    public static final class PrimaryFeedstockAllowlistPolicy {
+        private PrimaryFeedstockAllowlistPolicy() {}
+
+        /** 判断词元是否属于压缩地形原石块（如压缩圆石/泥土/沙子/沙砾/下界岩），严格区分于星系 {@code compressedSteel} 等航天压缩金属板。 */
+        public static boolean isTerrainCompressedTag(String lowerTag) {
+            if (lowerTag == null || lowerTag.isEmpty()) return false;
+            return lowerTag.startsWith("compressedcobblestone")
+                    || lowerTag.startsWith("compressedstone")
+                    || lowerTag.startsWith("compresseddirt")
+                    || lowerTag.startsWith("compressedgravel")
+                    || lowerTag.startsWith("compressedsand")
+                    || lowerTag.startsWith("compressednetherrack")
+                    || lowerTag.startsWith("compressedendstone");
+        }
+
+        /** 判断 {@code ingot*} 矿辞或前缀是否属于干净的单倍普通锭（排除热锭、双重/三重/四重/五重锭、重型合金锭及砖块伪锭）。 */
+        public static boolean isCleanSingleIngotTag(String lowerTag) {
+            if (lowerTag == null || !lowerTag.startsWith("ingot")) return false;
+            return !lowerTag.startsWith("ingothot")
+                    && !lowerTag.startsWith("ingotdouble")
+                    && !lowerTag.startsWith("ingottriple")
+                    && !lowerTag.startsWith("ingotquadruple")
+                    && !lowerTag.startsWith("ingotquintuple")
+                    && !lowerTag.startsWith("ingotheavy");
+        }
+
+        /** 判断流体提取机产出流体是否需要启用正向熔融初级原料白名单校验。 */
+        public static boolean isMoltenOrPolymerExtractorOutput(String fluidName) {
+            if (fluidName == null || fluidName.isEmpty()) return false;
+            String low = fluidName.toLowerCase(Locale.ROOT);
+            return low.startsWith("molten.")
+                    || isPolymerOrRubberFluidName(low)
+                    || "ender".equals(low)
+                    || "redstone".equals(low)
+                    || "glowstone".equals(low);
+        }
+
+        /** 判断物品是否属于硬性禁止回炉熔融或粉碎回收的已知合成制品、模具、大型流体单元、火箭零件或压缩板。 */
+        public static boolean isHardBlockedCraftedFeedstock(String reg, int meta, String gtPrefixName,
+                                                            String unloc, String disp, String oreTagsSpaceSeparated) {
+            String r = reg != null ? reg.toLowerCase(Locale.ROOT) : "";
+            if (ItemKeyAdapter.isDedicatedFluidComponentKey(reg, meta, 1000)) {
+                return true;
+            }
+            if (gtPrefixName != null && !gtPrefixName.isEmpty() && isFabricatedGtPrefix(gtPrefixName)) {
+                return true;
+            }
+            if ("gregtech:gt.metaitem.01".equals(r) && meta >= 12000) {
+                return true;
+            }
+            if (("gregtech:gt.metaitem.02".equals(r) || "gregtech:gt.metaitem.03".equals(r))
+                    && meta >= 12000 && meta < 32000) {
+                return true;
+            }
+            if ("galacticraftcore:item.basicitem".equals(r)) {
+                // meta 2=原生硅, 3=铜锭, 4=锡锭, 5=铝锭；其余 0..1 太阳能模块、6..11 航天压缩金属板及 12..19 晶圆/频段模块一律禁熔禁磨！
+                return meta < 2 || meta > 5;
+            }
+            if ("galacticraftcore:item.meteoricironingot".equals(r) && meta != 0) {
+                // meta 1 为压缩陨铁板（compressedMeteoricIron）
+                return true;
+            }
+            if ("galacticraftmars:item.null".equals(r) && meta != 0 && meta != 2) {
+                // meta 0=未加工戴斯(rawDesh), meta 2=戴斯锭(ingotDesh)；其余戴斯杆/T2重型装甲板/压缩戴斯板一律禁熔禁磨！
+                return true;
+            }
+            if ((r.startsWith("galacticraft") || r.startsWith("galaxyspace:") || r.startsWith("extraplanets:"))
+                    && !("galacticraftcore:item.meteoricironraw".equals(r)
+                            || "galacticraftcore:item.meteoricironingot".equals(r)
+                            || "galacticraftcore:item.basicitem".equals(r)
+                            || "galacticraftmars:item.null".equals(r)
+                            || r.contains(":tile.moonblock")
+                            || r.contains(":tile.mars")
+                            || r.contains("ore"))) {
+                return true;
+            }
+            if (r.startsWith("opencomputers:") || "ic2:blockminingpipe".equals(r) || "forestry:engine".equals(r)) {
+                return true;
+            }
+            String combined = (stripModNamespace(r)
+                    + " " + (unloc != null ? unloc : "")
+                    + " " + (disp != null ? disp : "")
+                    + " " + (oreTagsSpaceSeparated != null ? oreTagsSpaceSeparated : "")).toLowerCase(Locale.ROOT);
+            return isUndesirableGtRecycleInput(reg, meta, combined, true);
+        }
+
+        /** 判断流体提取机产出 {@code molten.*} 时输入物品是否属于白名单允许的初级原材料（未列名一律返回 {@code false}）。 */
+        public static boolean isAllowedMoltenExtractorFeedstock(String reg, int meta, String gtPrefixName,
+                                                                String oreTagsSpaceSeparated, String unloc,
+                                                                String disp, String outFluidName) {
+            String r = reg != null ? reg.toLowerCase(Locale.ROOT) : "";
+            if ("minecraft:blaze_rod".equals(r) || "minecraft:blaze_powder".equals(r)) {
+                return !isPolymerOrRubberFluidName(outFluidName);
+            }
+            if (isHardBlockedCraftedFeedstock(reg, meta, gtPrefixName, unloc, disp, oreTagsSpaceSeparated)) {
+                return false;
+            }
+            if (isPolymerOrRubberFluidName(outFluidName)) {
+                if (isCleanPolymerMeltFeedstock(gtPrefixName, oreTagsSpaceSeparated)) {
+                    return true;
+                }
+                return "ic2:itemharz".equals(r)
+                        || "forestry:beeswax".equals(r)
+                        || "forestry:refractorywax".equals(r)
+                        || r.contains("paraffin")
+                        || r.contains("plasticball");
+            }
+            return matchesPrimarySolidFeedstockAllowlist(r, meta, gtPrefixName, oreTagsSpaceSeparated, unloc, disp, false);
+        }
+
+        /** 判断研磨机或电弧炉产出基础金属粉/锭/粒时输入物品是否属于白名单允许的初级原材料（未列名一律返回 {@code false}）。 */
+        public static boolean isAllowedMetalMaceratorOrArcFeedstock(String reg, int meta, String gtPrefixName,
+                                                                    String oreTagsSpaceSeparated, String unloc,
+                                                                    String disp) {
+            String r = reg != null ? reg.toLowerCase(Locale.ROOT) : "";
+            if (isHardBlockedCraftedFeedstock(reg, meta, gtPrefixName, unloc, disp, oreTagsSpaceSeparated)) {
+                return false;
+            }
+            if ("minecraft:brick".equals(r) || "minecraft:brick_block".equals(r)
+                    || "minecraft:clay".equals(r) || "minecraft:clay_ball".equals(r)
+                    || "minecraft:sand".equals(r) || "minecraft:cobblestone".equals(r)
+                    || "minecraft:stone".equals(r) || r.startsWith("railcraft:brick.")) {
+                return true;
+            }
+            return matchesPrimarySolidFeedstockAllowlist(r, meta, gtPrefixName, oreTagsSpaceSeparated, unloc, disp, true);
+        }
+
+        /** 判断匠魂冶炼炉输入物品是否属于白名单允许的初级熔融原料（修复旧版末尾漏判放行，未列名一律返回 {@code false}）。 */
+        public static boolean isAllowedSmelteryMeltFeedstock(String reg, int meta, String unloc,
+                                                             String disp, String oreTagsSpaceSeparated) {
+            String r = reg != null ? reg.toLowerCase(Locale.ROOT) : "";
+            if (isHardBlockedCraftedFeedstock(reg, meta, null, unloc, disp, oreTagsSpaceSeparated)) {
+                return false;
+            }
+            if ("minecraft:cobblestone".equals(r) || "minecraft:stone".equals(r)
+                    || "minecraft:gravel".equals(r) || "minecraft:clay".equals(r)
+                    || "minecraft:clay_ball".equals(r) || "minecraft:hardened_clay".equals(r)
+                    || "minecraft:stained_hardened_clay".equals(r) || "minecraft:slime_ball".equals(r)
+                    || "minecraft:rotten_flesh".equals(r) || "tconstruct:craftedsoil".equals(r)
+                    || "tconstruct:smeltery".equals(r) || "tconstruct:searedblock".equals(r)
+                    || "tconstruct:strangefood".equals(r)
+                    || ("tconstruct:materials".equals(r) && (meta == 2 || meta == 36))) {
+                return true;
+            }
+            if (oreTagsSpaceSeparated != null && !oreTagsSpaceSeparated.isEmpty()) {
+                for (String tok : oreTagsSpaceSeparated.split("\\s+")) {
+                    if (tok.isEmpty()) continue;
+                    String low = tok.toLowerCase(Locale.ROOT);
+                    if ("cobblestone".equals(low) || "stone".equals(low) || "gravel".equals(low)
+                            || "itemclay".equals(low) || "blockclay".equals(low)
+                            || "blockseared".equals(low) || "ingotbrickseared".equals(low)
+                            || "slimeball".equals(low) || isTerrainCompressedTag(low)) {
+                        return true;
+                    }
+                }
+            }
+            return matchesPrimarySolidFeedstockAllowlist(r, meta, null, oreTagsSpaceSeparated, unloc, disp, false);
+        }
+
+        private static boolean matchesPrimarySolidFeedstockAllowlist(String regLower, int meta, String gtPrefixName,
+                                                                     String oreTagsSpaceSeparated, String unloc,
+                                                                     String disp, boolean allowBrickIngot) {
+            // 1. 权威 GT5U OrePrefixes 正向初级形态核验
+            if (gtPrefixName != null && !gtPrefixName.isEmpty()) {
+                String p = gtPrefixName.toLowerCase(Locale.ROOT);
+                if ("ingot".equals(p)
+                        || "dust".equals(p) || "dustsmall".equals(p) || "dusttiny".equals(p)
+                        || "dustimpure".equals(p) || "dustpure".equals(p)
+                        || "nugget".equals(p) || "block".equals(p) || "blockglass".equals(p)
+                        || p.startsWith("ore") || "rawore".equals(p)
+                        || "crushed".equals(p) || "crushedpurified".equals(p) || "crushedcentrifuged".equals(p)
+                        || p.startsWith("gem") || "crystal".equals(p) || "shard".equals(p)
+                        || "clump".equals(p) || "reduced".equals(p) || "crystalline".equals(p)
+                        || "cleangravel".equals(p) || "dirtygravel".equals(p) || "milled".equals(p)) {
+                    return true;
+                }
+            }
+            // 2. Forge OreDictionary 精确前缀正向白名单核验
+            if (oreTagsSpaceSeparated != null && !oreTagsSpaceSeparated.isEmpty()) {
+                for (String tok : oreTagsSpaceSeparated.split("\\s+")) {
+                    if (tok.isEmpty()) continue;
+                    String low = tok.toLowerCase(Locale.ROOT);
+                    if (isCleanSingleIngotTag(low) && (allowBrickIngot || !low.startsWith("ingotbrick"))) {
+                        return true;
+                    }
+                    if (low.startsWith("dust") || low.startsWith("nugget")
+                            || low.startsWith("ore") || low.startsWith("rawore")
+                            || low.startsWith("crushed") || low.startsWith("gem")
+                            || low.startsWith("crystal") || low.startsWith("shard")
+                            || low.startsWith("clump") || low.startsWith("reduced")
+                            || low.startsWith("crystalline") || low.startsWith("cleangravel")
+                            || low.startsWith("dirtygravel")
+                            || "sand".equals(low) || "glass".equals(low) || "obsidian".equals(low)
+                            || "glowstone".equals(low) || "enderpearl".equals(low)
+                            || "rodblaze".equals(low) || "stickblaze".equals(low)
+                            || "slimeball".equals(low)) {
+                        return true;
+                    }
+                    if (low.startsWith("block")
+                            && !low.startsWith("blockmachine") && !low.startsWith("blockcasing")
+                            && !low.startsWith("blockframe") && !low.startsWith("blockcable")
+                            && !low.startsWith("blockpipe") && !low.startsWith("blockchest")
+                            && !low.startsWith("blocktank") && !low.startsWith("blockmining")) {
+                        return true;
+                    }
+                }
+            }
+            // 3. 原版与 GT/星系无矿辞环境下的确定性初级原料注册名白名单
+            if (("gregtech:gt.metaitem.01".equals(regLower)
+                    || "gregtech:gt.metaitem.02".equals(regLower)
+                    || "gregtech:gt.metaitem.03".equals(regLower)) && meta < 12000) {
+                return true;
+            }
+            if ("gregtech:gt.metaitem.03".equals(regLower) && meta >= 32000) {
+                String d = ((unloc != null ? unloc : "") + " " + (disp != null ? disp : "")).toLowerCase(Locale.ROOT);
+                if (d.contains("crystal") || d.contains("晶体") || d.contains("boule") || d.contains("单晶")) {
+                    return true;
+                }
+            }
+            if ("galacticraftcore:item.meteoricironraw".equals(regLower)
+                    || ("galacticraftcore:item.meteoricironingot".equals(regLower) && meta == 0)
+                    || ("galacticraftcore:item.basicitem".equals(regLower) && meta >= 2 && meta <= 5)
+                    || ("galacticraftmars:item.null".equals(regLower) && (meta == 0 || meta == 2))) {
+                return true;
+            }
+            return "minecraft:iron_ingot".equals(regLower)
+                    || "minecraft:gold_ingot".equals(regLower)
+                    || "minecraft:gold_nugget".equals(regLower)
+                    || "minecraft:iron_block".equals(regLower)
+                    || "minecraft:gold_block".equals(regLower)
+                    || "minecraft:redstone".equals(regLower)
+                    || "minecraft:redstone_block".equals(regLower)
+                    || "minecraft:glowstone_dust".equals(regLower)
+                    || "minecraft:glowstone".equals(regLower)
+                    || "minecraft:glass".equals(regLower)
+                    || "minecraft:stained_glass".equals(regLower)
+                    || "minecraft:sand".equals(regLower)
+                    || "minecraft:obsidian".equals(regLower)
+                    || "minecraft:ender_pearl".equals(regLower)
+                    || "minecraft:blaze_rod".equals(regLower)
+                    || "minecraft:blaze_powder".equals(regLower)
+                    || "minecraft:quartz".equals(regLower)
+                    || "minecraft:quartz_block".equals(regLower)
+                    || "minecraft:diamond".equals(regLower)
+                    || "minecraft:diamond_block".equals(regLower)
+                    || "minecraft:emerald".equals(regLower)
+                    || "minecraft:emerald_block".equals(regLower)
+                    || "minecraft:lapis_block".equals(regLower)
+                    || "minecraft:coal".equals(regLower)
+                    || "minecraft:coal_block".equals(regLower)
+                    || "minecraft:ice".equals(regLower)
+                    || "minecraft:packed_ice".equals(regLower)
+                    || "minecraft:snow".equals(regLower)
+                    || "minecraft:snowball".equals(regLower);
+        }
     }
 
     /** 识别 GT5U 中熔融橡胶/聚合物流体名称的纯可测辅助方法。 */
@@ -3116,16 +3440,13 @@ public final class InGameRecipeSource implements IRecipeSource {
                     || ("appliedenergistics2:item.itemmultimaterial".equals(regLower) && meta >= 13 && meta <= 21)) {
                 return true;
             }
-            // [FIX-033a]：gregtech:gt.metaitem.01 元数据精确硬守卫（完全与中英文本地化无关！）：
-            // - 12000..12999：热锭
+            // [FIX-033a & FIX-056]：gregtech:gt.metaitem.01 元数据精确硬守卫（完全与中英文本地化无关！）：
+            // - 12000..16999：高炉热锭与双重/三重/四重/五重锭
             // - 17000..31999：板、外壳、导线、齿轮、转子、杆、弹簧、扇叶、螺栓、螺丝、环、箔、单元
-            // - 32300..32399：全部 GT 空模板（32300）、流体固化/合金炉模具（32301..32349）、切片刀片与压模机模头（32350..32399，含 32351 模头（杆）！）
-            // - 32470..32766：全部覆盖板、电动马达、电动泵、传送带、电动活塞、机械臂、力场发生器、发射器、传感器、电路与电池
+            // - 32300..32766：全部模具/模头（32300..32399）、电路板与大型金属流体单元（32400..32420）、重型合金锭（32462..32464）、覆盖板、马达、泵、活塞、机械臂、传感器、电路与电池
             if ("gregtech:gt.metaitem.01".equals(reg)
-                    && ((meta >= 12000 && meta < 13000)
-                            || (meta >= 17000 && meta < 32000)
-                            || (meta >= 32300 && meta < 32400)
-                            || (meta >= 32470 && meta <= 32766))) {
+                    && ((meta >= 12000 && meta < 32000)
+                            || (meta >= 32300 && meta <= 32766))) {
                 return true;
             }
             // Bug #109：对 gt.metaitem.02 / 03 仅屏蔽 17000..31999（保留 gt.metaitem.03@32190 砷化镓晶体等正向晶圆原料！）
@@ -3152,7 +3473,15 @@ public final class InGameRecipeSource implements IRecipeSource {
                     || combinedLower.contains("合金炉") || combinedLower.contains("蒸馏")
                     || combinedLower.contains("锅炉") || combinedLower.contains("线圈")
                     || combinedLower.contains("框架") || combinedLower.contains("总线")
-                    || combinedLower.contains("能源仓") || combinedLower.contains("维护仓")) {
+                    || combinedLower.contains("能源仓") || combinedLower.contains("维护仓")
+                    || combinedLower.contains("火箭") || combinedLower.contains("尾鳍")
+                    || combinedLower.contains("尾翼") || combinedLower.contains("鼻锥")
+                    || combinedLower.contains("锥体") || combinedLower.contains("装甲板")
+                    || combinedLower.contains("航天") || combinedLower.contains("燃料罐")
+                    || combinedLower.contains("空油箱") || combinedLower.contains("气缸")
+                    || combinedLower.contains("着陆器") || combinedLower.contains("登陆舱")
+                    || combinedLower.contains("电动引擎") || combinedLower.contains("采矿管道")
+                    || combinedLower.contains("流体单元") || combinedLower.contains("烧瓶")) {
                 return true;
             }
         }
@@ -3170,7 +3499,16 @@ public final class InGameRecipeSource implements IRecipeSource {
         if (combinedLower.isEmpty()) return false;
         if (combinedLower.contains("superdense") || combinedLower.contains("dense")
                 || combinedLower.contains("diode") || combinedLower.contains("hull")
-                || combinedLower.contains("casing") || combinedLower.contains(" pipe")
+                || combinedLower.contains("casing") || combinedLower.contains("pipe")
+                || combinedLower.contains("rocket") || combinedLower.contains("nosecone")
+                || combinedLower.contains("heavyplating") || combinedLower.contains("canister")
+                || combinedLower.contains("modulelander") || combinedLower.contains("volumetric_flask")
+                || combinedLower.contains("compressedsteel") || combinedLower.contains("compressediron")
+                || combinedLower.contains("compressedaluminium") || combinedLower.contains("compressedaluminum")
+                || combinedLower.contains("compressedbronze") || combinedLower.contains("compressedcopper")
+                || combinedLower.contains("compressedtin") || combinedLower.contains("compressedtitanium")
+                || combinedLower.contains("compressedmeteoriciron") || combinedLower.contains("compresseddesh")
+                || combinedLower.contains("sdhc") || combinedLower.contains("forestry:engine")
                 || combinedLower.contains("pipemedium") || combinedLower.contains("pipesmall")
                 || combinedLower.contains("pipelarge") || combinedLower.contains("pipehuge")
                 || combinedLower.contains("pipetiny")
