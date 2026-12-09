@@ -320,6 +320,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
     /** [FIX-029]：本次多方块访问期间是否成功从任意输出仓抽出过流体。 */
     private boolean drainedAnyFluidThisVisit;
     private int outputShiftAttempts;
+    /** [FIX-065]：多方块输出总线按具体输出槽编号独立追踪 Shift 点击次数，防止跨槽误触发整叠精确搬移。 */
+    private int lastOutputShiftSlotNumber = -1;
     private boolean loggedOutputBus;
     private boolean byproductUnblockPass;
     private int fullByproductHatchIdx = -1;
@@ -1030,6 +1032,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 boolean active = GtMachineInspector.isMachineActive(controllerTe);
                 if (active) {
                     run.sawActive = true;
+                    run.everSawActivity = true;
                     run.emptyCollectVisits = 0;
                     ticksSinceProgress = 0;
                 } else {
@@ -1052,7 +1055,9 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         }
                     }
                     if (visitCollected > 0 || loadedAnythingThisVisit || drainedAnyFluidThisVisit) {
-                        if (!run.isComplete()) {
+                        if (!run.isComplete()
+                                && com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy.shouldResetPollSawActive(
+                                        run.hasRemainingInputsToLoad(), false, active)) {
                             run.sawActive = false;
                         }
                         run.emptyCollectVisits = 0;
@@ -1063,10 +1068,14 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         return Status.DONE;
                     }
                     run.emptyCollectVisits++;
-                    // Bug #107：概率产出的多方块工序跑完全部已装填批次仍未达标 -> 触发干净的本地补料或差额重规划
-                    if (stage.recipe.outputChance < 10000
-                            && run.sawActive
-                            && !run.hasRemainingInputsToLoad()
+                    // Bug #107 + [FIX-065]：概率产出的多方块工序跑完全部已装填批次仍未达标 -> 触发干净的本地补料或差额重规划
+                    if (com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy.isChancedBatchWaveExhausted(
+                            stage.recipe.outputChance,
+                            run.loadedOnce,
+                            run.sawActive || run.everSawActivity || run.collectedOutput > 0,
+                            run.hasRemainingInputsToLoad(),
+                            false,
+                            active)
                             && run.emptyCollectVisits >= 2) {
                         run.chancedShortfall = true;
                         GtnhRtsMod.LOG.info("[Multiblock] Chanced stage {} finished batches with {}/{} ({}%) -> requesting auto-retry/replan",
@@ -1148,19 +1157,31 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 for (Slot outSlot : slots.machineOutputSlots) {
                     if (outSlot.getHasStack()) {
                         ItemStack outSt = outSlot.getStack();
-                        Slot dst = findFreeSlot(slots.playerSlots, ItemKeyAdapter.fromStack(outSt));
+                        Slot dst = findFreeSlotForStack(slots.playerSlots, outSt);
                         if (dst == null) {
                             GtnhRtsMod.LOG.info("[Multiblock] Player inventory full while collecting {}x {} from Output Bus@{} -> closing to offload",
                                      outSt.stackSize, outSt.getDisplayName(), activeHatchPos);
                             closeAndThen(Phase.WAIT_PROCESSING);
                             return Status.RUNNING;
                         }
-                        if (outputShiftAttempts < 2) {
-                            outputShiftAttempts++;
+                        int nextAttempts = MachineProcessAction.OutputCollectionPolicy.updatePerSlotShiftAttempts(
+                                lastOutputShiftSlotNumber, outSlot.slotNumber, outputShiftAttempts);
+                        lastOutputShiftSlotNumber = outSlot.slotNumber;
+                        if (nextAttempts <= 2) {
+                            outputShiftAttempts = nextAttempts;
                             clicker.enqueueShiftClick(open, outSlot.slotNumber);
                         } else {
-                            clicker.enqueueMoveExact(open, outSlot, dst, outSt.stackSize);
+                            ItemStack dstSt = dst.getStack();
+                            int dstCap = Math.min(dst.getSlotStackLimit(), outSt.getMaxStackSize());
+                            int safeMove = MachineProcessAction.OutputCollectionPolicy.computeSafeExactMoveAmount(
+                                    outSt.stackSize, dstSt != null, dstSt != null ? dstSt.stackSize : 0, dstCap);
+                            if (safeMove > 0) {
+                                clicker.enqueueMoveExact(open, outSlot, dst, safeMove);
+                            } else {
+                                clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                            }
                             outputShiftAttempts = 0;
+                            lastOutputShiftSlotNumber = -1;
                         }
                         collectSettleTicks = 2;
                         ticksSinceProgress = 0;
@@ -1168,6 +1189,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                     }
                 }
                 outputShiftAttempts = 0;
+                lastOutputShiftSlotNumber = -1;
                 if (collectSettleTicks > 0) {
                     collectSettleTicks--;
                     return Status.RUNNING;
@@ -1482,6 +1504,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                 cur, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
         if (delta > visitCollected) {
             run.collectedOutput += (delta - visitCollected);
+            run.everSawActivity = true;
             visitCollected = delta;
             run.emptyCollectVisits = 0;
             run.waitingForCellsVisits = 0;
@@ -1904,9 +1927,25 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private int countTargetInPlayerInv(Minecraft mc) {
         ItemKey out = stage.recipe.primaryOutput;
         if (out.isFluid()) {
-            return FluidGuiHelper.countFluidInPlayerInventory(mc, out.getFluidName());
+            int sum = FluidGuiHelper.countFluidInPlayerInventory(mc, out.getFluidName());
+            ItemStack cursor = (mc != null && mc.thePlayer != null && mc.thePlayer.inventory != null)
+                    ? mc.thePlayer.inventory.getItemStack() : null;
+            if (cursor != null && cursor.stackSize > 0) {
+                FluidStack fs = ItemKeyAdapter.getContainedFluid(cursor);
+                if (fs != null && fs.getFluid() != null && fs.amount > 0
+                        && fs.getFluid().getName().equalsIgnoreCase(out.getFluidName())) {
+                    sum += fs.amount * cursor.stackSize;
+                }
+            }
+            return sum;
         }
-        return countInPlayerMainInv(mc, out);
+        int sum = countInPlayerMainInv(mc, out);
+        ItemStack cursor = (mc != null && mc.thePlayer != null && mc.thePlayer.inventory != null)
+                ? mc.thePlayer.inventory.getItemStack() : null;
+        if (cursor != null && cursor.stackSize > 0 && ItemKeyAdapter.stackMatches(cursor, out)) {
+            sum += cursor.stackSize;
+        }
+        return sum;
     }
 
     private static int countInPlayerMainInv(Minecraft mc, ItemKey key) {
@@ -1965,6 +2004,27 @@ public final class MultiblockProcessAction implements IExecutionStep {
         if (firstEmpty == null) return null;
         if (alreadyPresent && emptyCount <= reserveEmptyForOtherTypes) return null;
         return firstEmpty;
+    }
+
+    private static Slot findFreeSlotForStack(List<Slot> targetSlots, ItemStack sample) {
+        if (targetSlots == null || sample == null) return null;
+        Slot empty = null;
+        Slot partialAny = null;
+        for (Slot s : targetSlots) {
+            ItemStack cur = s.getStack();
+            if (cur == null) {
+                if (empty == null) empty = s;
+            } else if (cur.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(cur, sample)) {
+                int cap = Math.min(s.getSlotStackLimit(), cur.getMaxStackSize());
+                if (cur.stackSize + sample.stackSize <= cap) {
+                    return s;
+                }
+                if (partialAny == null && cur.stackSize < cap) {
+                    partialAny = s;
+                }
+            }
+        }
+        return empty != null ? empty : partialAny;
     }
 
     private static Slot findFreeSlot(List<Slot> targetSlots, ItemKey key) {

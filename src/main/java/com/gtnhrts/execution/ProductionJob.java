@@ -1752,6 +1752,7 @@ public final class ProductionJob {
                     run.chancedShortfall = false;
                     run.emptyCollectVisits = 0;
                     run.sawActive = false;
+                    run.everSawActivity = false;
                     run.chancedLocalRetries++;
                     GtnhRtsMod.LOG.info("[ParallelJob] Chanced local retry #{}: queuing {} extra batches for {} ({}/{})",
                             run.chancedLocalRetries, extraBatches, run.stage.recipe.primaryOutput.displayName,

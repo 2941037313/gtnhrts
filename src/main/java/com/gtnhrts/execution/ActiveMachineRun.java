@@ -30,6 +30,8 @@ public final class ActiveMachineRun {
     public final long loadedAtTick;
     public long lastVisitTick;
     public boolean sawActive;
+    /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
+    public boolean everSawActivity;
     public boolean loadedOnce;
     /** [FIX-034]：上次补液访问是否因机器流体槽已满而中止（为 false 表示仅因玩家单波次携带的不可堆叠流体桶倒完，可立即取下一波续倒！）。 */
     public boolean lastFluidLoadStoppedByTankFull;
@@ -84,6 +86,37 @@ public final class ActiveMachineRun {
     public int getPouredInputFluidMb(String fluidName) {
         if (fluidName == null || fluidName.isEmpty()) return 0;
         return pouredByRunInputFluidMb.getOrDefault(fluidName.trim().toLowerCase(java.util.Locale.ROOT), 0);
+    }
+
+    /**
+     * 纯 Java 可无头测试的概率产出波次耗尽判定与轮询活跃标志复位契约（FIX-065 / BUG-065 / BUG-054）：
+     * <ul>
+     *   <li>仅当机器当前仍在运转、尚有未装填余料或机器输入槽内仍留有非催化剂原料时，才允许在部分收料关窗时重置短轮询标志 {@code sawActive}；</li>
+     *   <li>一旦全部计划原料均已装机且机器输入槽已被彻底消耗清空并停机（{@code loadedOnce || everActiveOrCollected}），
+     *       无论此前部分收料是否清空过 {@code sawActive}，也无论超频极速机器是否在 0 产出下瞬间跑完，均必须精准进入 {@code chancedShortfall} 自动补跑/差额重规划！</li>
+     * </ul>
+     */
+    public static final class ChancedRunPolicy {
+        private ChancedRunPolicy() {}
+
+        public static boolean shouldResetPollSawActive(boolean hasRemainingInputsToLoad,
+                                                       boolean hasNonCatalystInputInMachine,
+                                                       boolean machineCurrentlyActive) {
+            return machineCurrentlyActive || hasRemainingInputsToLoad || hasNonCatalystInputInMachine;
+        }
+
+        public static boolean isChancedBatchWaveExhausted(int outputChance,
+                                                          boolean loadedOnce,
+                                                          boolean everActiveOrCollected,
+                                                          boolean hasRemainingInputsToLoad,
+                                                          boolean hasNonCatalystInputInMachine,
+                                                          boolean machineCurrentlyActive) {
+            return outputChance < 10000
+                    && (loadedOnce || everActiveOrCollected)
+                    && !hasRemainingInputsToLoad
+                    && !hasNonCatalystInputInMachine
+                    && !machineCurrentlyActive;
+        }
     }
 
     /**
@@ -168,6 +201,7 @@ public final class ActiveMachineRun {
     public void updateActivity(Minecraft mc) {
         if (isWorkingInWorld(mc)) {
             sawActive = true;
+            everSawActivity = true;
         }
     }
 
@@ -201,7 +235,10 @@ public final class ActiveMachineRun {
             return isProductionLineReadyForVisit(mc, nowTick);
         }
         boolean active = isWorkingInWorld(mc);
-        if (active) sawActive = true;
+        if (active) {
+            sawActive = true;
+            everSawActivity = true;
+        }
         long sinceVisit = nowTick - lastVisitTick;
 
         // 关闭容器后槽位可能未同步，到预计时间后重新开窗核对产物。
@@ -332,7 +369,10 @@ public final class ActiveMachineRun {
         long sinceVisit = nowTick - lastVisitTick;
         if (boundLine.mode == com.gtnhrts.lines.ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
             boolean active = isWorkingInWorld(mc);
-            if (active) sawActive = true;
+            if (active) {
+                sawActive = true;
+                everSawActivity = true;
+            }
             com.gtnhrts.lines.VirtualMachineShadow sh =
                     com.gtnhrts.lines.VirtualMachineShadowManager.get().getByLineId(boundLine.id);
             int neededRem = Math.max(1, stage.expectedOutputCount - collectedOutput);

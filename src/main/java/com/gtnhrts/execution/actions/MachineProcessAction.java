@@ -372,6 +372,12 @@ public final class MachineProcessAction implements IExecutionStep {
     private int circuitReopenRetries;
     private boolean loggedOpen;
     private int outputShiftAttempts;
+    /** [FIX-065]：上一次执行 Shift 收取的机器输出槽编号，确保不同输出槽独立计数而不跨槽误触发精确搬移。 */
+    private int lastOutputShiftSlotNumber = -1;
+    /** [FIX-065]：最近一次开窗检查时机器固体输入槽是否仍存有非催化剂原料。 */
+    private boolean lastObservedInputSlotsNonEmpty;
+    /** [FIX-065]：最近一次开窗检查时机器是否仍处于加工激活态。 */
+    private boolean lastObservedMachineActive;
     private int cleanupDrainAttempts;
     private int missingInputSyncTicks;
     // [FIX-028]：固体原料装机后的 3-tick 服务端同步核验事务状态（按真实减少量扣减 remainingItemsToLoad，杜绝乐观预扣丢料）
@@ -405,6 +411,37 @@ public final class MachineProcessAction implements IExecutionStep {
     /** [FIX-034]：本轮流式装填访问中手头已投完的固体原料键集合（跳过已投完项以继续装填同一配方的其他输入）。 */
     private final java.util.Set<ItemKey> exhaustedSolidInputsThisVisit = new java.util.HashSet<>();
     private String failureReason = "";
+
+    /**
+     * 纯 Java 可无头测试的多输出槽产物安全收取策略（FIX-065 / BUG-065 / BUG-055）：
+     * <ul>
+     *   <li>按具体输出槽编号独立统计连续 Shift 点击次数，彻底根除 6 槽离心机/3 槽热力离心机因前两个副产槽累加满 2 次
+     *       而导致主产物槽首次收取就被迫走左键拿起整叠 {@code enqueueMoveExact} 的跨槽串扰；</li>
+     *   <li>回退走 {@code enqueueMoveExact} 时严格按目标玩家槽的真实剩余堆叠空间截断搬移件数，绝不把整叠产物砸向仅剩 2 格余量的半满槽，
+     *       从而彻底杜绝溢出余量滞留在鼠标光标上在关窗瞬间漏计（如方钠石粉 {@code 6/24} 漏记 18 个、冰晶石 {@code 711/720} 漏记 9 个）！</li>
+     * </ul>
+     */
+    public static final class OutputCollectionPolicy {
+        private OutputCollectionPolicy() {}
+
+        public static int updatePerSlotShiftAttempts(int previousSlotNumber,
+                                                     int currentSlotNumber,
+                                                     int previousAttempts) {
+            return previousSlotNumber == currentSlotNumber ? (previousAttempts + 1) : 1;
+        }
+
+        public static int computeSafeExactMoveAmount(int outputStackSize,
+                                                     boolean dstHasStack,
+                                                     int dstStackSize,
+                                                     int dstMaxCapacity) {
+            if (outputStackSize <= 0) return 0;
+            int safeCap = Math.max(1, dstMaxCapacity);
+            if (!dstHasStack) {
+                return Math.min(outputStackSize, safeCap);
+            }
+            return Math.max(0, Math.min(outputStackSize, safeCap - Math.max(0, dstStackSize)));
+        }
+    }
 
     public MachineProcessAction(ProductionPlan.PlannedStage stage) {
         this(new ActiveMachineRun(stage, 0L), Mode.FULL, false, Collections.emptyMap());
@@ -1031,12 +1068,24 @@ public final class MachineProcessAction implements IExecutionStep {
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
                         }
-                        if (outputShiftAttempts < 2) {
-                            outputShiftAttempts++;
+                        int nextAttempts = OutputCollectionPolicy.updatePerSlotShiftAttempts(
+                                lastOutputShiftSlotNumber, outSlot.slotNumber, outputShiftAttempts);
+                        lastOutputShiftSlotNumber = outSlot.slotNumber;
+                        if (nextAttempts <= 2) {
+                            outputShiftAttempts = nextAttempts;
                             clicker.enqueueShiftClick(open, outSlot.slotNumber);
                         } else {
-                            clicker.enqueueMoveExact(open, outSlot, dst, outSt.stackSize);
+                            ItemStack dstSt = dst.getStack();
+                            int dstCap = Math.min(dst.getSlotStackLimit(), outSt.getMaxStackSize());
+                            int safeMove = OutputCollectionPolicy.computeSafeExactMoveAmount(
+                                    outSt.stackSize, dstSt != null, dstSt != null ? dstSt.stackSize : 0, dstCap);
+                            if (safeMove > 0) {
+                                clicker.enqueueMoveExact(open, outSlot, dst, safeMove);
+                            } else {
+                                clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                            }
                             outputShiftAttempts = 0;
+                            lastOutputShiftSlotNumber = -1;
                         }
                         collectSettleTicks = 3;
                         ticksSinceProgress = 0;
@@ -1045,6 +1094,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
                 outputShiftAttempts = 0;
+                lastOutputShiftSlotNumber = -1;
 
                 // 2. 在抽取流体产物前先更新累计已收取数量（同步纳入本次倾倒/投料消耗的同目标基准偏移，FIX-060），防止工序已达标后误判未完工
                 int preInv = countTargetInPlayerInv(mc);
@@ -1052,6 +1102,7 @@ public final class MachineProcessAction implements IExecutionStep {
                         preInv, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
                 if (preDelta > visitCollected) {
                     run.collectedOutput += (preDelta - visitCollected);
+                    run.everSawActivity = true;
                     visitCollected = preDelta;
                     ticksSinceProgress = 0;
                     run.emptyCollectVisits = 0;
@@ -1160,6 +1211,7 @@ public final class MachineProcessAction implements IExecutionStep {
                         currentInv, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
                 if (visitDelta > visitCollected) {
                     run.collectedOutput += (visitDelta - visitCollected);
+                    run.everSawActivity = true;
                     visitCollected = visitDelta;
                     ticksSinceProgress = 0;
                     run.emptyCollectVisits = 0;
@@ -1175,6 +1227,8 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
 
                 boolean active = isStationWorking(te);
+                lastObservedMachineActive = active;
+                lastObservedInputSlotsNonEmpty = hasAnyNonCatalystInputInSlots(slots.machineInputSlots);
 
                 // 4. 若机器腾出了输入空间（包括满足安全余量阈值的半满同种堆叠槽位！），顺手补投剩余输入原料
                 if (run.hasRemainingInputsToLoad() && !triedTopUpThisVisit
@@ -1187,6 +1241,7 @@ public final class MachineProcessAction implements IExecutionStep {
 
                 if (active) {
                     run.sawActive = true;
+                    run.everSawActivity = true;
                     run.emptyCollectVisits = 0;
                     ticksSinceProgress = 0;
                 } else {
@@ -1288,12 +1343,15 @@ public final class MachineProcessAction implements IExecutionStep {
                         return Status.RUNNING;
                     }
                     run.emptyCollectVisits++;
-                    // Bug #107：若概率产出配方（<100%）已跑完全部装填批次（输入槽已空），
-                    // 但因随机数（RNG）仍未凑齐目标数量，干净地上报 chancedShortfall 而不是当作卡机故障报错！
-                    if (stage.recipe.outputChance < 10000
-                            && run.sawActive
-                            && !run.hasRemainingInputsToLoad()
-                            && !hasAnyNonCatalystInputInSlots(slots.machineInputSlots)
+                    // Bug #107 + [FIX-065]：若概率产出配方（<100%）已跑完全部装填批次（输入槽已空），
+                    // 即使此前部分收料曾重置过短轮询 sawActive 或高速机器瞬间跑完，也必须干净上报 chancedShortfall 自动补跑/重规划！
+                    if (com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy.isChancedBatchWaveExhausted(
+                            stage.recipe.outputChance,
+                            run.loadedOnce,
+                            run.sawActive || run.everSawActivity || run.collectedOutput > 0,
+                            run.hasRemainingInputsToLoad(),
+                            lastObservedInputSlotsNonEmpty,
+                            active)
                             && run.emptyCollectVisits >= 1) {
                         run.chancedShortfall = true;
                         GtnhRtsMod.LOG.info("[MachineProcess] Chanced stage {} finished batches with {}/{} ({}%) -> requesting auto-retry/replan",
@@ -1321,9 +1379,13 @@ public final class MachineProcessAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
-                if (!active && stage.recipe.outputChance < 10000 && run.sawActive
-                        && !run.hasRemainingInputsToLoad()
-                        && !hasAnyNonCatalystInputInSlots(slots.machineInputSlots)
+                if (com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy.isChancedBatchWaveExhausted(
+                        stage.recipe.outputChance,
+                        run.loadedOnce,
+                        run.sawActive || run.everSawActivity || run.collectedOutput > 0,
+                        run.hasRemainingInputsToLoad(),
+                        lastObservedInputSlotsNonEmpty,
+                        active)
                         && ticksSinceProgress >= 40) {
                     run.chancedShortfall = true;
                     failureReason = "CHANCED_SHORTFALL[" + stage.recipe.primaryOutput.displayName
@@ -1489,13 +1551,17 @@ public final class MachineProcessAction implements IExecutionStep {
                             currentInv, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
                     if (visitDelta > visitCollected) {
                         run.collectedOutput += (visitDelta - visitCollected);
+                        run.everSawActivity = true;
                         visitCollected = visitDelta;
                     }
                 }
                 if (mode == Mode.COLLECT_OR_TOPUP && !run.isComplete()
                         && (visitCollected > 0 || loadedAnythingThisVisit || drainedAnyFluidThisVisit)) {
-                    // 部分收取、补料或排空满流体槽后重置 sawActive，防止 ActiveMachineRun 在 5 tick 后误判完工而反复重开窗口
-                    run.sawActive = false;
+                    // [FIX-065]：仅在机器仍在运行或仍有未耗尽输入时重置短轮询 sawActive；输入已全部耗尽停机时绝不洗掉活跃历史
+                    if (com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy.shouldResetPollSawActive(
+                            run.hasRemainingInputsToLoad(), lastObservedInputSlotsNonEmpty, lastObservedMachineActive)) {
+                        run.sawActive = false;
+                    }
                 }
                 if (mode == Mode.COLLECT_OR_TOPUP && visitCollected > 0 && !run.isComplete()) {
                     GtnhRtsMod.LOG.info("[MachineProcess] Partial collect from {} (+{}, total {}/{})",
@@ -1783,15 +1849,9 @@ public final class MachineProcessAction implements IExecutionStep {
     private int countTargetInPlayerInv(Minecraft mc) {
         ItemKey out = stage.recipe.primaryOutput;
         if (out.isFluid()) {
-            return FluidGuiHelper.countFluidInPlayerInventory(mc, out.getFluidName());
+            return countFluidInPlayerIncludingCursor(mc, out.getFluidName());
         }
-        int sum = 0;
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st != null && ItemKeyAdapter.stackMatches(st, out)) {
-                sum += st.stackSize;
-            }
-        }
-        return sum;
+        return countSolidInPlayerIncludingCursor(mc, out);
     }
 
     private boolean isStationWorking(TileEntity te) {
@@ -1958,17 +2018,24 @@ public final class MachineProcessAction implements IExecutionStep {
     }
 
     private static Slot findPlayerDestinationSlot(ContainerSlotAdapter slots, ItemStack sample) {
+        if (slots == null || sample == null) return null;
         Slot empty = null;
+        Slot partialAny = null;
         for (Slot s : slots.playerSlots) {
             ItemStack cur = s.getStack();
             if (cur == null) {
                 if (empty == null) empty = s;
-            } else if (cur.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(cur, sample)
-                    && cur.stackSize < cur.getMaxStackSize()) {
-                return s;
+            } else if (cur.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(cur, sample)) {
+                int cap = Math.min(s.getSlotStackLimit(), cur.getMaxStackSize());
+                if (cur.stackSize + sample.stackSize <= cap) {
+                    return s;
+                }
+                if (partialAny == null && cur.stackSize < cap) {
+                    partialAny = s;
+                }
             }
         }
-        return empty;
+        return empty != null ? empty : partialAny;
     }
 
     /**

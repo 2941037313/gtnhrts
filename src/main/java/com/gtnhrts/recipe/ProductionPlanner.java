@@ -35,6 +35,37 @@ public final class ProductionPlanner {
     public static final int MAX_DIAGNOSTIC_DEPTH = 32;
 
     /**
+     * 纯 Java 可无头测试的概率主产配方降权与安全初始批次放大策略（FIX-065 / BUG-065 / BUG-054）：
+     * <ul>
+     *   <li>在矿辞/替代路线评分 {@code scoreAlternativeCraftPriority} 中对 {@code outputChance < 10000} 的概率副产配方施加高额负向惩罚，
+     *       防止因原矿大宗库存（如两百万钻石矿）的就绪奖励反超 {@code 100%} 确定性主产路线；</li>
+     *   <li>当确实只能走概率产出配方时，按 {@code outputChance} 期望产率加安全余量放大初始批次数（对 {@code <=25%} 低概率配方抬高保底余量至 {@code +4} 批）。</li>
+     * </ul>
+     */
+    public static final class ChancedRecipePriorityPolicy {
+        private ChancedRecipePriorityPolicy() {}
+
+        public static int computeAlternativeChancePenalty(int outputChance) {
+            if (outputChance >= 10000) {
+                return 0;
+            }
+            int clamped = Math.max(1, outputChance);
+            return 6500 + (10000 - clamped);
+        }
+
+        public static int computeInitialChancedBatches(int minBatches, int outputChance) {
+            int safeMin = Math.max(1, minBatches);
+            if (outputChance >= 10000) {
+                return safeMin;
+            }
+            int effChance = Math.max(1000, outputChance);
+            int safetyPad = effChance <= 2500 ? 4 : 2;
+            return Math.max(safeMin + safetyPad,
+                    (int) Math.ceil(safeMin * 10000.0 / effChance * 1.5) + safetyPad);
+        }
+    }
+
+    /**
      * 纯可测策略（FIX-027 / BUG-026）：严格限制失败方案缺料诊断树（{@code buildDiagnosticTree}）
      * 及二阶祖先环路探测（{@code canSatisfyStepWithoutAncestorCycle}）在客户端主线程上的节点数与耗时上界，
      * 彻底杜绝深层合成树含不可造叶节点（如超平坦无神秘时代下的 {@code minecraft:brewing_stand}）时发生指数级卡顿。
@@ -3027,12 +3058,7 @@ public final class ProductionPlanner {
             // 对于概率产出配方（如高压釜 80%、化学浸洗机 70%、洗矿机 33%、筛选机 15-50%），
             // 适度超额投料以保证高可靠性，同时保持 expectedOutputCount = neededCount，
             // 使实际执行一旦凑够 neededCount 即可提前完成！
-            int batches = minBatches;
-            if (recipe.outputChance < 10000) {
-                int effChance = Math.max(1000, recipe.outputChance);
-                batches = Math.max(minBatches + 2,
-                        (int) Math.ceil(minBatches * 10000.0 / effChance * 1.5) + 2);
-            }
+            int batches = ChancedRecipePriorityPolicy.computeInitialChancedBatches(minBatches, recipe.outputChance);
             return executeSingleBatchGroup(opt, neededCount, minBatches, batches, depth, visiting);
         }
 
@@ -4284,7 +4310,8 @@ public final class ProductionPlanner {
                     }
                 }
                 int depthPenalty = reachability != null ? Math.max(0, reachability.getRecipeDepth(r)) * 50 : 0;
-                int recScore = affinityBonus + specificStockBonus + readiness * 4 - depthPenalty;
+                int chancePenalty = ChancedRecipePriorityPolicy.computeAlternativeChancePenalty(r.outputChance);
+                int recScore = affinityBonus + specificStockBonus + readiness * 4 - depthPenalty - chancePenalty;
                 if (recScore > bestRecScore) {
                     bestRecScore = recScore;
                 }

@@ -5552,4 +5552,65 @@ class CraftReliabilityFixesTest {
         assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
                 .isItemBlockPlaceVerified(16, 16, true, true));
     }
+
+    /**
+     * [FIX-065 / BUG-065 + BUG-055 + BUG-054] 验证多输出槽按槽独立 Shift 计数、半满槽剩余空间安全截断（杜绝方钠石粉 6/24 与冰晶石 711/720 光标溢出漏计）、
+     * 部分收料不擦除已跑批概率缺口检测标志，以及规划器对概率副产配方的降权与安全初始批次放大。
+     */
+    @Test
+    void fix065MultiOutputPerSlotCollectionSafeCursorMoveAndChancedShortfallPreservation() {
+        // 1. 多输出槽独立 Shift 计数：第 0、1 号副产槽 Shift 收取后切换至第 5 号方钠石粉槽时必须归 1 重新优先走 Shift 收取
+        int s0 = com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+                .updatePerSlotShiftAttempts(-1, 4, 0);
+        assertEquals(1, s0);
+        int s1 = com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+                .updatePerSlotShiftAttempts(4, 5, s0);
+        assertEquals(1, s1, "切换到另一输出槽时必须重置为第 1 次 Shift 点击，严禁跨槽继承导致主产物槽首击被迫走 MoveExact");
+        int s1Retry = com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+                .updatePerSlotShiftAttempts(5, 5, s1);
+        assertEquals(2, s1Retry);
+        int s1Fallback = com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+                .updatePerSlotShiftAttempts(5, 5, s1Retry);
+        assertEquals(3, s1Fallback, "仅同一输出槽连续 2 次 Shift 未搬动时才允许在第 3 次回退精确搬移");
+
+        // 2. 精确搬移安全容量截断：向已有 62x 方钠石粉（上限 64）的半满槽搬移 18x 产物时，必须截断为 2x，杜绝 16x 滞留鼠标光标漏计
+        assertEquals(2, com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+                .computeSafeExactMoveAmount(18, true, 62, 64),
+                "半满玩家槽剩余容量仅 2 格时必须截断搬移 2 个，绝不把 16 个余量留在鼠标光标上");
+        assertEquals(9, com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+                .computeSafeExactMoveAmount(18, true, 55, 64),
+                "复现并验证 BUG-055 热力离心机 55/64 半满槽仅安全补满 9 个，剩余 9 个留待下一空槽收取而不丢账");
+        assertEquals(18, com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+                .computeSafeExactMoveAmount(18, false, 0, 64));
+
+        // 3. 概率产出耗尽检测与短轮询 sawActive 保护（BUG-065 / BUG-054）
+        assertTrue(com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy
+                .shouldResetPollSawActive(true, false, false),
+                "尚有待补投原料时部分收料后允许重置短轮询 sawActive");
+        assertFalse(com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy
+                .shouldResetPollSawActive(false, false, false),
+                "原料已全部耗尽且机器已停机时，部分收料严禁将 sawActive 洗成 false");
+        assertTrue(com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy
+                .isChancedBatchWaveExhausted(2500, true, false, false, false, false),
+                "即便极速超频洗矿机在 0/1 产出（BUG-054）或部分收料后已停机空槽，只要 loadedOnce=true 且输入耗尽即必须触发 chancedShortfall");
+        assertFalse(com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy
+                .isChancedBatchWaveExhausted(10000, true, true, false, false, false),
+                "100% 确定性配方绝不误入概率缺口分支");
+        assertFalse(com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy
+                .isChancedBatchWaveExhausted(2500, true, true, false, true, false),
+                "机器输入槽尚有未加工完的原料时不得提前判为概率缺口");
+
+        // 4. 规划层确定性主产路线优先与低概率安全初始批次（压过原矿 2000+4000 库存亲和分）
+        assertEquals(0, com.gtnhrts.recipe.ProductionPlanner.ChancedRecipePriorityPolicy
+                .computeAlternativeChancePenalty(10000));
+        int penalty10Pct = com.gtnhrts.recipe.ProductionPlanner.ChancedRecipePriorityPolicy
+                .computeAlternativeChancePenalty(1000);
+        assertTrue(penalty10Pct > 15000,
+                "10% 概率副产路线（如研磨钻石矿赌石墨粉）的惩罚必须显著高于大宗原矿库存亲和加分，确保优先选择 100% 确定性路线");
+        assertEquals(12, com.gtnhrts.recipe.ProductionPlanner.ChancedRecipePriorityPolicy
+                .computeInitialChancedBatches(12, 10000));
+        assertTrue(com.gtnhrts.recipe.ProductionPlanner.ChancedRecipePriorityPolicy
+                .computeInitialChancedBatches(1, 1000) >= 19,
+                "10% 低概率配方单件需求初始投料应带 +4 保底余量以显著降低首波 0 产出概率");
+    }
 }
