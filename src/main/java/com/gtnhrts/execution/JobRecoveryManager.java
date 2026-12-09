@@ -159,6 +159,23 @@ public final class JobRecoveryManager {
         }
     }
 
+    /**
+     * [FIX-062 / DOT-STOP-QUEUE]：仅当当前持久化的恢复快照与被用户显式取消（{@code STOP}）的目标物品匹配时才精准清除该快照，
+     * 既彻底防止已取消旧单被误恢复，又绝不误删其他无关快照。
+     */
+    public boolean clearIfTargetMatches(Minecraft mc, ItemKey cancelledTarget) {
+        if (cancelledTarget == null) {
+            return false;
+        }
+        RecoverySnapshot snap = load(mc);
+        if (snap != null && snap.target != null
+                && (snap.target.matches(cancelledTarget) || cancelledTarget.matches(snap.target))) {
+            clear(mc);
+            return true;
+        }
+        return false;
+    }
+
     /** 统计玩家当前主背包中匹配的物品数量（流体目标则统计毫桶 mB 数）。 */
     public static int countTargetInInventory(Minecraft mc, ItemKey target) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || target == null) return 0;

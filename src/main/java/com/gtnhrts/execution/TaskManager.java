@@ -163,6 +163,33 @@ public final class TaskManager {
             return notify && (hadActiveDemolition || (autoDemolishEnabled && demolitionCount > 0));
         }
 
+        /**
+         * [FIX-062 / DOT-STOP-QUEUE]：区分“用户/指令显式取消（{@code STOP}，{@code explicitUserStop == true}）”
+         * 与“世界卸载/内部任务切换（{@code stopAll(false)}）”：
+         * 显式 {@code STOP} 属于取消当前活动/待规划订单，必须从生产队列移除该活动项且清理其对应恢复快照，杜绝下一单完成后旧单自动幽灵复活。
+         */
+        public static boolean shouldCancelActiveOrderOnStop(boolean explicitUserStop, boolean wasJobForProjection) {
+            return explicitUserStop && !wasJobForProjection;
+        }
+
+        /**
+         * [FIX-062]：仅在非显式取消的被动中断（如退出世界卸载 {@code stopAll(false)}）时为运行中生产任务写入恢复快照；
+         * 用户显式 {@code STOP} 取消时绝不回写恢复记录（手动暂停恢复请走 {@code PAUSE} / {@code pauseActiveJob}）。
+         */
+        public static boolean shouldPersistRecoverySnapshotOnStop(boolean explicitUserStop,
+                                                                  boolean activeJobRunning,
+                                                                  boolean wasJobForProjection) {
+            return !explicitUserStop && activeJobRunning && !wasJobForProjection;
+        }
+
+        /**
+         * [FIX-062]：空闲态下通过单目标入口（{@code CRAFT} / {@code startQueueEntry}）启动单个指定条目时不自动开启全队列连排，
+         * 仅在繁忙态追加排队或用户显式点击“全部开始（{@code startQueueProduction}）”时才启用队列顺延。
+         */
+        public static boolean shouldAutoAdvanceAfterSingleEntryStart(boolean alreadyBusy) {
+            return alreadyBusy;
+        }
+
         public static boolean shouldAutoReplanGuiClosed(String failureText, int alreadyReplannedCount) {
             return failureText != null
                     && failureText.contains("GUI closed")
@@ -346,6 +373,28 @@ public final class TaskManager {
     /** 当生产任务处于用户手动暂停（F6）或等待熔炉烧制自动挂起状态时返回 true（Bug #15）。 */
     public boolean hasPausedOrSuspendedJob() {
         return activeJob != null && activeJob.isPausedOrSuspended();
+    }
+
+    /**
+     * [FIX-062]：显式暂停当前运行中的生产任务（保留队列条目并持久化断点恢复快照，供后续 {@code RESUME} 续跑，严格区别于 {@code STOP} 取消）。
+     */
+    public boolean pauseActiveJob() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (activeJob == null || activeJob.getState() != ProductionJob.State.RUNNING) {
+            return false;
+        }
+        if (!activeJob.isUserPaused()) {
+            activeJob.pauseByUser(mc);
+        }
+        if (!activeJobIsForProjection && mc != null) {
+            JobRecoveryManager.get().saveActiveProgress(mc, activeJob.getPlan().target,
+                    activeJob.getPlan().targetCount, activeJobBaselineTargetCount,
+                    runningQueue, activeJob.getRunningRunsSnapshot());
+        }
+        String msg = RtsI18n.zhEn("任务已暂停：", "Task paused: ") + activeJob.getPlan().target.displayName;
+        setNotice(msg);
+        GtnhRtsMod.LOG.info("[GTNH-RTS] {}", msg);
+        return true;
     }
 
     /**
@@ -743,7 +792,7 @@ public final class TaskManager {
             return true;
         }
         stopAll(false);
-        runningQueue = true;
+        runningQueue = StopAndRecoveryPolicy.shouldAutoAdvanceAfterSingleEntryStart(false);
         return launchQueueEntry(index, true);
     }
 
@@ -957,6 +1006,24 @@ public final class TaskManager {
                 || this.activeProjectionStep != null
                 || this.pendingStructureCheckPos != null);
         boolean hadActiveDemolition = (this.activeDemolition != null || this.activeDemolitionStep != null);
+        String cancellingEntryId = this.activeQueueEntryId != null
+                ? this.activeQueueEntryId
+                : (this.pendingPlan != null && this.pendingPlan.entry != null
+                        ? this.pendingPlan.entry.entryId
+                        : this.entryIdAfterStorageIndex);
+        int cancellingEntryIdx = this.activeQueueEntryIndex;
+        ItemKey cancellingTarget = (this.activeJob != null && this.activeJob.getPlan() != null)
+                ? this.activeJob.getPlan().target
+                : null;
+        if (cancellingTarget == null && cancellingEntryId != null) {
+            ProductionQueue.QueueEntry cancellingEntry = ProductionQueue.get().findByEntryId(cancellingEntryId);
+            if (cancellingEntry != null) {
+                cancellingTarget = cancellingEntry.target;
+            }
+        }
+        if (cancellingTarget == null && this.pendingResumeSnapshot != null) {
+            cancellingTarget = this.pendingResumeSnapshot.target;
+        }
         this.runningQueue = false;
         if (pendingPlan != null) pendingPlan.result.cancel(false);
         pendingPlan = null;
@@ -1029,7 +1096,8 @@ public final class TaskManager {
             activeChestIndex = null;
         }
         if (activeJob != null) {
-            if (activeJob.getState() == ProductionJob.State.RUNNING && !wasJobForProjection) {
+            if (StopAndRecoveryPolicy.shouldPersistRecoverySnapshotOnStop(
+                    notify, activeJob.getState() == ProductionJob.State.RUNNING, wasJobForProjection)) {
                 JobRecoveryManager.get().saveActiveProgress(mc, activeJob.getPlan().target,
                         activeJob.getPlan().targetCount, activeJobBaselineTargetCount,
                         wasRunningQueue, activeJob.getRunningRunsSnapshot());
@@ -1037,10 +1105,21 @@ public final class TaskManager {
             activeJob.cancel(mc);
             activeJob = null;
         }
+        if (StopAndRecoveryPolicy.shouldCancelActiveOrderOnStop(notify, wasJobForProjection)) {
+            if (cancellingEntryId != null || cancellingEntryIdx >= 0) {
+                removeQueueEntry(cancellingEntryId, cancellingEntryIdx);
+            }
+            if (cancellingTarget != null) {
+                JobRecoveryManager.get().clearIfTargetMatches(mc, cancellingTarget);
+            }
+        }
         activeJobAutoReplanCount = 0;
         com.gtnhrts.features.crops.CropsNhAutoController.get().stop();
         com.gtnhrts.features.bees.BeeBreedingAutoController.get().stop();
-        com.gtnhrts.oresim.OreSimManager.get().getMiner().stop(false);
+        if (notify) {
+            com.gtnhrts.ai.AiAgentController.get().cancelCurrentRequest();
+        }
+        com.gtnhrts.api.ui.OreSimUiApi.get().stopMiner();
         BaritoneEngine.get().cancel();
         if (wasAutoActive) {
             HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
@@ -1313,6 +1392,7 @@ public final class TaskManager {
                                 || failMsg.contains("Missing Part Builder material")
                                 || failMsg.contains("Crafting recipe output did not appear")
                                 || failMsg.contains("Missing Chisel tool")
+                                || failMsg.contains("Missing fluid in inventory")
                                 || failMsg.contains("MISS_TOOL[")
                                 || failMsg.contains("MISS[")))
                         // FIX-029：将空流体单元耗尽导致的排液死锁纳入自动重规划恢复通道

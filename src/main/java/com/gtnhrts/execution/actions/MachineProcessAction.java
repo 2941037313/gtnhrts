@@ -291,6 +291,19 @@ public final class MachineProcessAction implements IExecutionStep {
             }
             return inputMatchesSolidTarget ? loadedItemCount : 0;
         }
+
+        /**
+         * [FIX-060 / DOT-CANNER-ETHANOL]：当工序主产物为固体满流体容器（如 {@code 乙醇单元 @30706}、{@code 二氧化硫单元 @30651}），
+         * 且倾倒流体输入时恰好消耗了玩家背包内前道排液生成的同款满流体单元时，计算本次倾倒减少的同目标固体件数并补入基准偏移。
+         */
+        public static int computeConsumedSolidTargetOnFluidPour(boolean targetIsSolid,
+                                                                int solidTargetBeforePour,
+                                                                int solidTargetAfterPour) {
+            if (!targetIsSolid || solidTargetBeforePour < 0 || solidTargetAfterPour < 0) {
+                return 0;
+            }
+            return Math.max(0, solidTargetBeforePour - solidTargetAfterPour);
+        }
     }
 
     /**
@@ -380,6 +393,8 @@ public final class MachineProcessAction implements IExecutionStep {
     private Map.Entry<ItemKey, Integer> pendingFluidInputEntry;
     private String pendingFluidInputName;
     private int pendingFluidInvBefore;
+    /** [FIX-060]：开始流体输入倾倒前玩家背包（含光标）持有的固体主产物总件数，用于核算倾倒消耗的同目标满单元。 */
+    private int pendingFluidTargetSolidBefore = -1;
     private FluidSlotSyncHandler pendingDrainTank;
     private String pendingDrainFluidName;
     private int pendingDrainBeforeMb;
@@ -714,6 +729,17 @@ public final class MachineProcessAction implements IExecutionStep {
                     }
                 }
 
+                // [FIX-059]：在清理完任何冲突异种流体后、首次倒入本工序流体前，采样记录输入流体槽原本已有的常备/管道流体基线
+                if (!run.recordedInitialInputTanks) {
+                    run.recordedInitialInputTanks = true;
+                    for (FluidSlotSyncHandler inTank : FluidGuiHelper.findAllNonEmptyInputTanks(open)) {
+                        FluidStack curIn = inTank.getValue();
+                        if (curIn != null && curIn.getFluid() != null && curIn.amount > 0) {
+                            run.recordInitialStandingInputFluid(curIn.getFluid().getName(), curIn.amount);
+                        }
+                    }
+                }
+
                 // 2. 放入尚未存在于机器输入槽或专用槽（specialSlot）中的非消耗模具 / 催化剂 / 透镜 / 数据棒
                 for (ItemKey cat : new ArrayList<>(run.catalystsToLoad)) {
                     if (findLoadedCatalystSlot(slots, cat) != null) {
@@ -829,6 +855,9 @@ public final class MachineProcessAction implements IExecutionStep {
                         String fnLower = fluidKey.getFluidName().toLowerCase();
                         if (!run.loadedOnce && creditedInitialTankFluids.add(fnLower)) {
                             int alreadyInTank = FluidGuiHelper.getFluidAmountInTank(tank, fluidKey.getFluidName());
+                            if (alreadyInTank > 0) {
+                                run.recordInitialStandingInputFluid(fluidKey.getFluidName(), alreadyInTank);
+                            }
                             if (alreadyInTank >= needMb) {
                                 entry.setValue(0);
                                 continue;
@@ -871,6 +900,9 @@ public final class MachineProcessAction implements IExecutionStep {
                         pendingFluidInputEntry = entry;
                         pendingFluidInputName = fluidKey.getFluidName();
                         pendingFluidInvBefore = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
+                        pendingFluidTargetSolidBefore = (stage.recipe.primaryOutput != null && !stage.recipe.primaryOutput.isFluid())
+                                ? countSolidInPlayerIncludingCursor(mc, stage.recipe.primaryOutput)
+                                : -1;
                         beginFluidSlotClick(open, cellSlot, tank, batchAll, burstClicks);
                         loadedAnythingThisVisit = true;
                         return Status.RUNNING;
@@ -1014,9 +1046,10 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
                 outputShiftAttempts = 0;
 
-                // 2. 在抽取流体产物前先更新累计已收取数量，防止工序已达标后继续多抽流体
+                // 2. 在抽取流体产物前先更新累计已收取数量（同步纳入本次倾倒/投料消耗的同目标基准偏移，FIX-060），防止工序已达标后误判未完工
                 int preInv = countTargetInPlayerInv(mc);
-                int preDelta = Math.max(0, preInv - initialTargetCount);
+                int preDelta = TargetDeltaPolicy.computeVisitCollectedDelta(
+                        preInv, initialTargetCount, targetUnitsLoadedAsInputThisVisit);
                 if (preDelta > visitCollected) {
                     run.collectedOutput += (preDelta - visitCollected);
                     visitCollected = preDelta;
@@ -1371,11 +1404,24 @@ public final class MachineProcessAction implements IExecutionStep {
                             run.catalystsLoaded, station.displayName);
                 }
 
-                // 回收输入槽残留流体、必得副产物流体（Bug #119：如 水 -> 氧气单元 + 氢气 电解产出的 6000L 氢气！），
+                // 回收本轮超额倒入的输入槽残液（保留开局前常备及外部管道注入的工艺槽流体，FIX-059）、必得副产物流体（Bug #119），
                 // 以及 <=4000L 的小额残留输出流体：
                 if (cleanupDrainAttempts < 8 && drainZeroAttempts < 3) {
                     int invEmptyCells = FluidGuiHelper.countEmptyFluidContainersInInventory(mc);
-                    FluidSlotSyncHandler leftover = FluidGuiHelper.findAnyNonEmptyInputTank(open);
+                    FluidSlotSyncHandler leftover = null;
+                    for (FluidSlotSyncHandler candIn : FluidGuiHelper.findAllNonEmptyInputTanks(open)) {
+                        FluidStack curIn = candIn.getValue();
+                        if (curIn == null || curIn.getFluid() == null || curIn.amount <= 0) continue;
+                        String inFn = curIn.getFluid().getName();
+                        if (com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy.shouldRetainInputTankFluidOnCleanup(
+                                curIn.amount,
+                                run.getInitialStandingInputFluidMb(inFn),
+                                run.getPouredInputFluidMb(inFn))) {
+                            continue;
+                        }
+                        leftover = candIn;
+                        break;
+                    }
                     boolean mustCollectExtraFluid = false;
                     if (leftover == null) {
                         FluidSlotSyncHandler outLeft = FluidGuiHelper.findSingleblockOutputTankWith(open, null);
@@ -1575,11 +1621,18 @@ public final class MachineProcessAction implements IExecutionStep {
                     if (actualPoured > 0) {
                         int rem = Math.max(0, pendingFluidInputEntry.getValue() - actualPoured);
                         pendingFluidInputEntry.setValue(rem);
-                        // [FIX-034 / FIX-035]：成功倒入流体说明并非流体槽满阻断；若所倒流体与主产物同名则同步累加输入消耗基准偏移
+                        // [FIX-034 / FIX-035 / FIX-059 / FIX-060]：记录本轮真实倒入量，并在流体产物同名或固体满单元产物被倾倒消耗时累加基准偏移
                         run.lastFluidLoadStoppedByTankFull = false;
+                        run.recordPouredInputFluid(pendingFluidInputName, actualPoured);
                         if (stage.recipe.primaryOutput != null && stage.recipe.primaryOutput.isFluid()
                                 && stage.recipe.primaryOutput.getFluidName().equalsIgnoreCase(pendingFluidInputName)) {
                             targetUnitsLoadedAsInputThisVisit += actualPoured;
+                        } else if (pendingFluidTargetSolidBefore >= 0
+                                && stage.recipe.primaryOutput != null
+                                && !stage.recipe.primaryOutput.isFluid()) {
+                            int afterSolidTarget = countSolidInPlayerIncludingCursor(mc, stage.recipe.primaryOutput);
+                            targetUnitsLoadedAsInputThisVisit += TargetDeltaPolicy.computeConsumedSolidTargetOnFluidPour(
+                                    true, pendingFluidTargetSolidBefore, afterSolidTarget);
                         }
                         GtnhRtsMod.LOG.info("[MachineProcess] Verified {}L {} poured (remaining {}L)",
                                 actualPoured, pendingFluidInputName, rem);
@@ -1588,6 +1641,7 @@ public final class MachineProcessAction implements IExecutionStep {
                         run.lastFluidLoadStoppedByTankFull = true;
                         GtnhRtsMod.LOG.info("[MachineProcess] Input tank full for {} (0L poured)", pendingFluidInputName);
                     }
+                    pendingFluidTargetSolidBefore = -1;
                     pendingFluidInputEntry = null;
                     pendingFluidInputName = null;
                 }

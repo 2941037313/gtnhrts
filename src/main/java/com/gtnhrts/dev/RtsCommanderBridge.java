@@ -517,10 +517,18 @@ public final class RtsCommanderBridge {
                 return "ERR: No station at " + p;
             }
 
+            case "PAUSE":
+                return "PAUSED ok=" + TaskManager.get().pauseActiveJob()
+                        + " notice=" + TaskManager.get().getLastNotice();
+
             case "RESUME":
                 return "RESUME ok=" + TaskManager.get().resumeInterruptedJob();
 
             case "STOP":
+                batchRunning = false;
+                batchWaitingDeposit = false;
+                batchQueue.clear();
+                batchCurrent = null;
                 TaskManager.get().stopAll(true);
                 return "STOPPED";
 

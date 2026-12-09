@@ -16,14 +16,98 @@ import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
- * 100% 合法生存模式的容器投料步骤：走向任意漏斗、锅炉、发电机、熔炉或箱子，
- * 打开其真实 GUI 窗口，并将精确数量的物品从玩家背包点击放入合法目标槽位。
+ * 100% 合法生存模式的容器投料步骤：走向任意漏斗、锅炉、发电机、熔炉、电池箱、星系加注机或箱子，
+ * 打开其真实 GUI 窗口，并将精确数量的物品从玩家背包点击放入合法目标槽位并核验双端实测增量。
  */
 public final class PutItemAction implements IExecutionStep {
+    /**
+     * [FIX-061 / DOT-PUT-BATTERYBUFFER + BUG-059]：容器投料目的槽上限、实测转移核验与流体容器防误入电池槽策略（零 Minecraft 类依赖）。
+     */
+    public static final class PutSlotPolicy {
+        private PutSlotPolicy() {}
+
+        /** 计算目的槽的真实物理容量上限（取目的槽 {@code slotStackLimit} 与物品自身 {@code itemMaxStackSize} 的较小值）。 */
+        public static int computeEffectiveSlotCapacity(int slotStackLimit, int itemMaxStackSize) {
+            if (slotStackLimit <= 0 || itemMaxStackSize <= 0) {
+                return 0;
+            }
+            return Math.min(slotStackLimit, itemMaxStackSize);
+        }
+
+        /** 计算目的槽当前剩余可装填件数（严格遵守单槽上限为 1 的 GT 电池箱 {@code MTEBasicBatteryBuffer} 等特殊槽位）。 */
+        public static int computeRemainingSlotSpace(int slotStackLimit, int itemMaxStackSize, int currentStackSize) {
+            int cap = computeEffectiveSlotCapacity(slotStackLimit, itemMaxStackSize);
+            return Math.max(0, cap - Math.max(0, currentStackSize));
+        }
+
+        /** 计算单次向指定目的槽请求搬移的合法物品数量（若目的槽无剩余空间则返回 0，严禁下界强拉为 1）。 */
+        public static int computePlannedMoveCount(int remainingNeed,
+                                                  int sourceStackSize,
+                                                  int slotStackLimit,
+                                                  int itemMaxStackSize,
+                                                  int currentDestStackSize) {
+            if (remainingNeed <= 0 || sourceStackSize <= 0) {
+                return 0;
+            }
+            int space = computeRemainingSlotSpace(slotStackLimit, itemMaxStackSize, currentDestStackSize);
+            if (space <= 0) {
+                return 0;
+            }
+            return Math.min(remainingNeed, Math.min(sourceStackSize, space));
+        }
+
+        /** 根据点击同步前后玩家侧（主背包+光标）持有的目标物品实测差额，计算真实入槽数量，杜绝未入槽乐观虚报完成。 */
+        public static int computeVerifiedMovedCount(int playerBefore, int playerAfter, int requestedMove) {
+            if (requestedMove <= 0 || playerBefore <= playerAfter) {
+                return 0;
+            }
+            return Math.min(requestedMove, playerBefore - playerAfter);
+        }
+
+        /**
+         * [BUG-059 / DOT-GC-PUT-02]：判断当待装填物品属于流体容器（如 GT {@code @30709} 硝基燃料单元、通用流体单元、燃料罐、水桶）时，
+         * 是否应跳过仅限电力充放电的专用电池槽（如 Galacticraft {@code ContainerFuelLoader} 第 0 槽 {@code SlotSpecific(IItemElectric)}）：
+         * 因 GT5U {@code MetaBaseItem} 在基类上统一实现了电力物品接口，{@code SlotSpecific.isItemValid} 会对所有 GT 元物品误返 true，
+         * 必须跳过纯电力槽使燃料单元精准落入第 1 槽燃料容器槽，同时对真正的非流体电池（{@code sampleIsFluidContainer == false}）完全放行。
+         */
+        public static boolean shouldSkipElectricDischargeSlotForFluidContainer(boolean sampleIsFluidContainer,
+                                                                               String slotClassName,
+                                                                               boolean slotSpecificInverted,
+                                                                               List<String> specificValidClassNames) {
+            if (!sampleIsFluidContainer) {
+                return false;
+            }
+            String cls = slotClassName != null ? slotClassName.toLowerCase(Locale.ROOT) : "";
+            if (cls.contains("slotbattery") || cls.contains("slotdischarge")
+                    || cls.contains("slotenergy") || cls.contains("slotcharger")) {
+                return true;
+            }
+            if (!slotSpecificInverted && specificValidClassNames != null && !specificValidClassNames.isEmpty()) {
+                boolean anyElectric = false;
+                boolean anyNonElectric = false;
+                for (String vc : specificValidClassNames) {
+                    if (vc == null || vc.isEmpty()) continue;
+                    String lower = vc.toLowerCase(Locale.ROOT);
+                    if (lower.contains("electric") || lower.contains("energy") || lower.contains("battery")) {
+                        anyElectric = true;
+                    } else {
+                        anyNonElectric = true;
+                    }
+                }
+                return anyElectric && !anyNonElectric;
+            }
+            return false;
+        }
+    }
     private enum Phase {
         WALK_AND_OPEN,
         INSERTING,
@@ -43,6 +127,17 @@ public final class PutItemAction implements IExecutionStep {
     private int pendingFluidReturnSlot = -1;
     private boolean pendingFluidBatch;
     private int pendingFluidStep;
+    private int pendingFluidRequestedCount;
+    private int pendingFluidPlayerBefore;
+    private int pendingFluidTankBeforeMb;
+    /** [FIX-061]：固体槽位搬移点击后的服务端同步校验事务，防止单槽上限拒绝时虚报 movedTotal。 */
+    private boolean awaitingMoveVerify;
+    private int pendingMoveDstSlotNumber = -1;
+    private int pendingMoveRequested;
+    private int pendingMovePlayerBefore;
+    private int pendingMoveSettleTicks;
+    /** 本次开窗期间已被证实无法再接纳更多目标物品的目的槽编号黑名单（自动顺延至下一空槽）。 */
+    private final Set<Integer> rejectedDestSlotNumbers = new HashSet<>();
     private String failureReason = "";
 
     public PutItemAction(BlockPos3 targetPos, ItemKey itemKey, int count) {
@@ -76,7 +171,7 @@ public final class PutItemAction implements IExecutionStep {
                 if (open == null) {
                     return movedTotal > 0 ? Status.DONE : Status.FAILED;
                 }
-                // Bug #111：按 tick 节拍推进的 ModularUI 流体槽倾倒状态机（拿起单元 -> 等待光标同步 -> 点击流体槽 -> 放回空容器）
+                // Bug #111：按 tick 节拍推进的 ModularUI 流体槽倾倒状态机（拿起单元 -> 等待光标同步 -> 点击流体槽 -> 放回空容器 -> 实测核验）
                 if (pendingFluidTank != null) {
                     if (!clicker.isIdle()) {
                         clicker.tick(mc);
@@ -98,8 +193,35 @@ public final class PutItemAction implements IExecutionStep {
                         pendingFluidStep = 2;
                         return Status.RUNNING;
                     }
-                    if (mc.thePlayer.inventory.getItemStack() != null && pendingFluidReturnSlot >= 0) {
-                        clicker.enqueueLeftClick(open, pendingFluidReturnSlot);
+                    if (pendingFluidStep == 2) {
+                        if (mc.thePlayer.inventory.getItemStack() != null && pendingFluidReturnSlot >= 0) {
+                            clicker.enqueueLeftClick(open, pendingFluidReturnSlot);
+                        }
+                        pendingFluidStep = 3;
+                        pendingMoveSettleTicks = 2;
+                        return Status.RUNNING;
+                    }
+                    if (pendingMoveSettleTicks > 0) {
+                        pendingMoveSettleTicks--;
+                        return Status.RUNNING;
+                    }
+                    int playerAfter = countMatchingInPlayerAndCursor(mc, open);
+                    int verifiedByInv = PutSlotPolicy.computeVerifiedMovedCount(
+                            pendingFluidPlayerBefore, playerAfter, pendingFluidRequestedCount);
+                    int tankAfterMb = (pendingFluidTank.getValue() != null) ? pendingFluidTank.getValue().amount : 0;
+                    int verifiedMoved = verifiedByInv > 0
+                            ? verifiedByInv
+                            : (tankAfterMb > pendingFluidTankBeforeMb ? Math.min(pendingFluidRequestedCount, 1) : 0);
+                    if (verifiedMoved > 0) {
+                        movedTotal += verifiedMoved;
+                        remainingCount = Math.max(0, remainingCount - verifiedMoved);
+                    } else if (movedTotal == 0 && attempts >= 4) {
+                        failureReason = "Fluid tank in container@" + targetPos + " could not accept " + itemKey.displayName;
+                        pendingFluidTank = null;
+                        pendingFluidReturnSlot = -1;
+                        pendingFluidStep = 0;
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
                     }
                     pendingFluidTank = null;
                     pendingFluidReturnSlot = -1;
@@ -110,7 +232,33 @@ public final class PutItemAction implements IExecutionStep {
                     clicker.tick(mc);
                     return Status.RUNNING;
                 }
+                if (awaitingMoveVerify) {
+                    int currentNow = countMatchingInPlayerAndCursor(mc, open);
+                    if (pendingMoveSettleTicks > 0 && currentNow >= pendingMovePlayerBefore) {
+                        pendingMoveSettleTicks--;
+                        return Status.RUNNING;
+                    }
+                    if (pendingMoveSettleTicks > 1) {
+                        pendingMoveSettleTicks--;
+                        return Status.RUNNING;
+                    }
+                    awaitingMoveVerify = false;
+                    int actualMoved = PutSlotPolicy.computeVerifiedMovedCount(
+                            pendingMovePlayerBefore, currentNow, pendingMoveRequested);
+                    if (actualMoved > 0) {
+                        movedTotal += actualMoved;
+                        remainingCount = Math.max(0, remainingCount - actualMoved);
+                    }
+                    if (actualMoved < pendingMoveRequested && pendingMoveDstSlotNumber >= 0) {
+                        rejectedDestSlotNumbers.add(pendingMoveDstSlotNumber);
+                    }
+                    pendingMoveDstSlotNumber = -1;
+                    pendingMoveRequested = 0;
+                }
                 if (remainingCount <= 0 || attempts >= 32) {
+                    if (movedTotal == 0 && failureReason.isEmpty()) {
+                        failureReason = "Container@" + targetPos + " did not accept " + itemKey.displayName;
+                    }
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
@@ -161,7 +309,7 @@ public final class PutItemAction implements IExecutionStep {
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
-                Slot dst = pickBestDestSlot(destSlots, sample, targetTe);
+                Slot dst = pickBestDestSlot(destSlots, sample, targetTe, rejectedDestSlotNumbers);
                 if (dst == null) {
                     // Bug #111：GT5u ModularUI 的发电机 / 储罐 / 流体仓暴露的是 FluidSlotSyncHandler 而非普通物品 Slot！
                     // 若玩家手持流体容器（GT 单元 / 通用流体单元 UFC / 桶），直接倾倒进流体同步槽！
@@ -178,13 +326,14 @@ public final class PutItemAction implements IExecutionStep {
                             int pourCount = batchAll ? sample.stackSize : 1;
                             GtnhRtsMod.LOG.info("[PutItem] Pouring {}x {} (batch={}) into ModularUI fluid slot of container@{}",
                                     pourCount, itemKey.displayName, batchAll, targetPos);
+                            pendingFluidRequestedCount = pourCount;
+                            pendingFluidPlayerBefore = countMatchingInPlayerAndCursor(mc, open);
+                            pendingFluidTankBeforeMb = (tank.getValue() != null) ? tank.getValue().amount : 0;
                             clicker.enqueueLeftClick(open, src.slotNumber);
                             pendingFluidTank = tank;
                             pendingFluidReturnSlot = src.slotNumber;
                             pendingFluidBatch = batchAll;
                             pendingFluidStep = 0;
-                            remainingCount -= pourCount;
-                            movedTotal += pourCount;
                             attempts++;
                             return Status.RUNNING;
                         }
@@ -195,15 +344,23 @@ public final class PutItemAction implements IExecutionStep {
                     phase = Phase.CLOSING;
                     return Status.RUNNING;
                 }
-                int space = dst.getHasStack()
-                        ? Math.max(0, dst.getStack().getMaxStackSize() - dst.getStack().stackSize)
-                        : sample.getMaxStackSize();
-                int move = Math.min(remainingCount, Math.min(sample.stackSize, Math.max(1, space)));
+                int itemMaxStack = dst.getHasStack() ? dst.getStack().getMaxStackSize() : sample.getMaxStackSize();
+                int curInDst = dst.getHasStack() ? dst.getStack().stackSize : 0;
+                int move = PutSlotPolicy.computePlannedMoveCount(
+                        remainingCount, sample.stackSize, dst.getSlotStackLimit(), itemMaxStack, curInDst);
+                if (move <= 0) {
+                    rejectedDestSlotNumbers.add(dst.slotNumber);
+                    attempts++;
+                    return Status.RUNNING;
+                }
                 GtnhRtsMod.LOG.info("[PutItem] Moving {}x {} into container@{} (slot {} -> {})",
                         move, itemKey.displayName, targetPos, src.slotNumber, dst.slotNumber);
+                pendingMoveDstSlotNumber = dst.slotNumber;
+                pendingMoveRequested = move;
+                pendingMovePlayerBefore = countMatchingInPlayerAndCursor(mc, open);
+                pendingMoveSettleTicks = 3;
+                awaitingMoveVerify = true;
                 clicker.enqueueMoveExact(open, src, dst, move);
-                remainingCount -= move;
-                movedTotal += move;
                 attempts++;
                 return Status.RUNNING;
             }
@@ -256,7 +413,34 @@ public final class PutItemAction implements IExecutionStep {
         return false;
     }
 
-    private static Slot pickBestDestSlot(List<Slot> destSlots, ItemStack sample, TileEntity te) {
+    /** 统计当前打开容器的玩家背包区域及鼠标光标中与 {@code itemKey} 匹配的物品总件数（用于核验真实转移量，FIX-061）。 */
+    private int countMatchingInPlayerAndCursor(Minecraft mc, Container open) {
+        int sum = 0;
+        if (open != null && open.inventorySlots != null) {
+            for (Object obj : open.inventorySlots) {
+                if (!(obj instanceof Slot)) continue;
+                Slot s = (Slot) obj;
+                if (ContainerSlotAdapter.isExcludedEquipmentSlot(s)) continue;
+                if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+                ItemStack st = s.getStack();
+                if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, itemKey)) {
+                    sum += st.stackSize;
+                }
+            }
+        }
+        ItemStack cursor = (mc != null && mc.thePlayer != null && mc.thePlayer.inventory != null)
+                ? mc.thePlayer.inventory.getItemStack()
+                : null;
+        if (cursor != null && cursor.stackSize > 0 && ItemKeyAdapter.stackMatches(cursor, itemKey)) {
+            sum += cursor.stackSize;
+        }
+        return sum;
+    }
+
+    private static Slot pickBestDestSlot(List<Slot> destSlots,
+                                         ItemStack sample,
+                                         TileEntity te,
+                                         Set<Integer> rejectedSlotNumbers) {
         // 对于格雷科技锅炉，优先投入 2 号燃料槽！
         boolean isGtBoiler = false;
         if (te instanceof gregtech.api.interfaces.tileentity.IGregTechTileEntity) {
@@ -265,33 +449,69 @@ public final class PutItemAction implements IExecutionStep {
                 isGtBoiler = true;
             }
         }
+        boolean isFluidContainer = ItemKeyAdapter.getContainedFluid(sample) != null
+                || ItemKeyAdapter.isEmptyFluidContainer(sample);
         if (isGtBoiler) {
             // 流体容器（水桶 / 装水陶桶 / 水单元）放入 0 号加水槽；燃料则放入 2 号槽！
-            boolean isFluidContainer = ItemKeyAdapter.getContainedFluid(sample) != null;
             int preferredSlot = isFluidContainer ? 0 : 2;
             for (Slot s : destSlots) {
-                if (s.getSlotIndex() == preferredSlot && canInsertInto(s, sample)) {
+                if (rejectedSlotNumbers != null && rejectedSlotNumbers.contains(s.slotNumber)) continue;
+                if (s.getSlotIndex() == preferredSlot && canInsertInto(s, sample, isFluidContainer)) {
                     return s;
                 }
             }
         }
         Slot empty = null;
         for (Slot s : destSlots) {
-            if (!canInsertInto(s, sample)) continue;
+            if (rejectedSlotNumbers != null && rejectedSlotNumbers.contains(s.slotNumber)) continue;
+            if (!canInsertInto(s, sample, isFluidContainer)) continue;
             if (s.getHasStack()) {
-                return s; // 优先与目标容器中已有的同种物品合并堆叠
+                return s; // 优先与目标容器中仍有剩余容量的同种物品合并堆叠
             }
             if (empty == null) empty = s;
         }
         return empty;
     }
 
-    private static boolean canInsertInto(Slot s, ItemStack sample) {
+    private static boolean canInsertInto(Slot s, ItemStack sample, boolean sampleIsFluidContainer) {
+        if (s == null || sample == null) return false;
+        if (s.getSlotStackLimit() <= 0) return false;
+        if (isElectricDischargeSlotBlockedForFluid(s, sampleIsFluidContainer)) return false;
         if (!s.isItemValid(sample)) return false;
         if (!s.getHasStack()) return true;
         ItemStack cur = s.getStack();
         return cur.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(cur, sample)
-                && cur.stackSize < cur.getMaxStackSize();
+                && PutSlotPolicy.computeRemainingSlotSpace(
+                        s.getSlotStackLimit(), cur.getMaxStackSize(), cur.stackSize) > 0;
+    }
+
+    /** 反射读取 Galacticraft {@code SlotSpecific} 等专用槽允许的类型列表，拦截流体容器误入纯电力充放电槽（BUG-059）。 */
+    private static boolean isElectricDischargeSlotBlockedForFluid(Slot s, boolean sampleIsFluidContainer) {
+        if (!sampleIsFluidContainer || s == null) return false;
+        String clsName = s.getClass().getName();
+        boolean inverted = false;
+        List<String> validClassNames = Collections.emptyList();
+        if (clsName.contains("SlotSpecific")) {
+            try {
+                Field invF = com.gtnhrts.world.GtMachineInspector.ReflectionCache.findField(s.getClass(), "isInverted");
+                if (invF != null) {
+                    inverted = invF.getBoolean(s);
+                }
+                Field clsF = com.gtnhrts.world.GtMachineInspector.ReflectionCache.findField(s.getClass(), "validClasses");
+                if (clsF != null) {
+                    Object raw = clsF.get(s);
+                    if (raw instanceof Class<?>[]) {
+                        Class<?>[] arr = (Class<?>[]) raw;
+                        validClassNames = new ArrayList<>(arr.length);
+                        for (Class<?> c : arr) {
+                            if (c != null) validClassNames.add(c.getName());
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return PutSlotPolicy.shouldSkipElectricDischargeSlotForFluidContainer(
+                true, clsName, inverted, validClassNames);
     }
 
     @Override

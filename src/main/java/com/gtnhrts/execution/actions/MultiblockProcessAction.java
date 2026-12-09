@@ -308,6 +308,8 @@ public final class MultiblockProcessAction implements IExecutionStep {
     private Map.Entry<ItemKey, Integer> pendingFluidInputEntry;
     private String pendingFluidInputName;
     private int pendingFluidInvBefore;
+    /** [FIX-060]：多方块流体输入仓倾倒前玩家背包（含光标）持有的固体主产物总件数，用于核算倾倒消耗的同目标满单元。 */
+    private int pendingFluidTargetSolidBefore = -1;
     private FluidSlotSyncHandler pendingDrainTank;
     private String pendingDrainFluidName;
     private int pendingDrainBeforeMb;
@@ -953,6 +955,9 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         pendingFluidInputEntry = req;
                         pendingFluidInputName = fluidKey.getFluidName();
                         pendingFluidInvBefore = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
+                        pendingFluidTargetSolidBefore = (stage.recipe.primaryOutput != null && !stage.recipe.primaryOutput.isFluid())
+                                ? countSolidTargetIncludingCursor(mc)
+                                : -1;
                         beginFluidSlotClick(open, cellSlot, tank, batchAll, burstClicks);
                         loadedAnythingThisVisit = true;
                         return Status.RUNNING;
@@ -1455,6 +1460,20 @@ public final class MultiblockProcessAction implements IExecutionStep {
         }
     }
 
+    /** 统计玩家主背包及鼠标光标中与当前固体主产物匹配的物品总件数（FIX-060）。 */
+    private int countSolidTargetIncludingCursor(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || stage.recipe.primaryOutput == null
+                || stage.recipe.primaryOutput.isFluid()) {
+            return 0;
+        }
+        int sum = countTargetInPlayerInv(mc);
+        ItemStack cursor = mc.thePlayer.inventory != null ? mc.thePlayer.inventory.getItemStack() : null;
+        if (cursor != null && cursor.stackSize > 0 && ItemKeyAdapter.stackMatches(cursor, stage.recipe.primaryOutput)) {
+            sum += cursor.stackSize;
+        }
+        return sum;
+    }
+
     private void updateCollectedDelta(Minecraft mc) {
         if (initialTargetCount < 0) return;
         int cur = countTargetInPlayerInv(mc);
@@ -1704,9 +1723,16 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         int rem = Math.max(0, pendingFluidInputEntry.getValue() - actualPoured);
                         pendingFluidInputEntry.setValue(rem);
                         run.lastFluidLoadStoppedByTankFull = false;
+                        run.recordPouredInputFluid(pendingFluidInputName, actualPoured);
                         if (stage.recipe.primaryOutput != null && stage.recipe.primaryOutput.isFluid()
                                 && stage.recipe.primaryOutput.getFluidName().equalsIgnoreCase(pendingFluidInputName)) {
                             targetUnitsLoadedAsInputThisVisit += actualPoured;
+                        } else if (pendingFluidTargetSolidBefore >= 0
+                                && stage.recipe.primaryOutput != null
+                                && !stage.recipe.primaryOutput.isFluid()) {
+                            int afterSolidTarget = countSolidTargetIncludingCursor(mc);
+                            targetUnitsLoadedAsInputThisVisit += MachineProcessAction.TargetDeltaPolicy
+                                    .computeConsumedSolidTargetOnFluidPour(true, pendingFluidTargetSolidBefore, afterSolidTarget);
                         }
                         GtnhRtsMod.LOG.info("[Multiblock] Verified {}L {} poured (remaining {}L)",
                                 actualPoured, pendingFluidInputName, rem);
@@ -1719,6 +1745,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         GtnhRtsMod.LOG.info("[Multiblock] Input Hatch@{} full for {} (0L poured)",
                                 activeHatchPos, pendingFluidInputName);
                     }
+                    pendingFluidTargetSolidBefore = -1;
                     pendingFluidInputEntry = null;
                     pendingFluidInputName = null;
                 }

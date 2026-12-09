@@ -148,6 +148,21 @@ public final class FluidGuiHelper {
     }
 
     /**
+     * 查找当前打开容器中所有非空的输入流体槽列表（兼容双输入槽或管道常备流体筛选，FIX-059）。
+     */
+    public static List<FluidSlotSyncHandler> findAllNonEmptyInputTanks(Container open) {
+        List<FluidSlotSyncHandler> out = new ArrayList<>();
+        for (FluidSlotSyncHandler h : findFluidHandlers(open)) {
+            if (!h.canFillSlot() || !h.canDrainSlot()) continue;
+            FluidStack cur = h.getValue();
+            if (cur != null && cur.getFluid() != null && cur.amount > 0) {
+                out.add(h);
+            }
+        }
+        return out;
+    }
+
+    /**
      * 判断 {@code containerStack} 是否为确实能够盛装 {@code targetFluid} 的空流体容器。
      * 防止因普通 GT 空单元无法盛装蒸汽或非整桶零碎毫桶流体而陷入无限抽液死循环。
      */
@@ -419,6 +434,7 @@ public final class FluidGuiHelper {
         int bestSmallFitAmt = Integer.MAX_VALUE;
         SelectedFluidSlot bestFull = null;
         int bestFullAmt = -1;
+        boolean bestFullIsUniversalCell = false;
         SelectedFluidSlot bestAnyPartial = null;
         SelectedFluidSlot fallback = null;
         for (Slot s : slots.playerSlots) {
@@ -443,20 +459,29 @@ public final class FluidGuiHelper {
                 SelectedFluidSlot candidate = new SelectedFluidSlot(s, maxPourable);
                 int cap = Math.max(1, ItemKeyAdapter.getContainerCapacity(st));
                 if (ItemKeyAdapter.isPartialFluidContainer(st)) {
-                    if (fs.amount == needMb) {
+                    String reg = ItemKeyAdapter.getCachedRegistryId(st.getItem());
+                    boolean isUniversalCell = "IC2:itemFluidCell".equalsIgnoreCase(reg);
+                    if (fs.amount == needMb && (isUniversalCell || exactMatch == null)) {
                         exactMatch = candidate;
-                        break;
+                        if (isUniversalCell) {
+                            break;
+                        }
                     }
                     if (needMb < cap) {
-                        if (fs.amount >= needMb && fs.amount < bestSmallFitAmt) {
+                        if (fs.amount >= needMb && (fs.amount < bestSmallFitAmt || (fs.amount == bestSmallFitAmt && isUniversalCell))) {
                             bestSmallFitAmt = fs.amount;
                             bestSmallFit = candidate;
                         }
-                    } else if (fs.amount >= bestFullAmt) {
+                    } else if (fs.amount > bestFullAmt
+                            || (fs.amount == bestFullAmt && isUniversalCell && !bestFullIsUniversalCell)) {
                         bestFullAmt = fs.amount;
                         bestFull = candidate;
+                        bestFullIsUniversalCell = isUniversalCell;
                     }
-                    if (bestAnyPartial == null) bestAnyPartial = candidate;
+                    if (bestAnyPartial == null || (isUniversalCell && !"IC2:itemFluidCell".equalsIgnoreCase(
+                            ItemKeyAdapter.getCachedRegistryId(bestAnyPartial.slot.getStack().getItem())))) {
+                        bestAnyPartial = candidate;
+                    }
                 } else {
                     if (fallback == null) fallback = candidate;
                 }

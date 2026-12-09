@@ -841,6 +841,59 @@ public final class GtMachineInspector {
     }
 
     /**
+     * 读取纯电力 GT5U 单方块加工机器（排除蒸汽动力机器、锅炉与发电机）客户端已同步的工艺输入流体槽流体注册名。
+     */
+    public static String getSingleblockInputFluidName(World world, BlockPos3 pos) {
+        if (!GT_LOADED || world == null || pos == null) return null;
+        try {
+            TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
+            if (te instanceof IGregTechTileEntity) {
+                IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
+                if (isElectricSingleblockProcessMachine(mte)) {
+                    MTEBasicMachine bm = (MTEBasicMachine) mte;
+                    net.minecraftforge.fluids.FluidStack inFl = bm.mFluid != null ? bm.mFluid : bm.getFillableStack();
+                    if (inFl != null && inFl.getFluid() != null && inFl.amount > 0) {
+                        return inFl.getFluid().getName();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /**
+     * 读取纯电力 GT5U 单方块加工机器（排除蒸汽动力机器动力蒸汽缓冲槽、锅炉水槽与发电机燃料槽）
+     * 客户端已同步工艺输入流体槽内的 {@code fluidName} 毫桶数（mB，FIX-059）。
+     */
+    public static int getSingleblockInputFluidAmount(World world, BlockPos3 pos, String fluidName) {
+        if (!GT_LOADED || world == null || pos == null || fluidName == null || fluidName.isEmpty()) return 0;
+        try {
+            TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
+            if (te instanceof IGregTechTileEntity) {
+                IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
+                if (isElectricSingleblockProcessMachine(mte)) {
+                    MTEBasicMachine bm = (MTEBasicMachine) mte;
+                    net.minecraftforge.fluids.FluidStack inFl = bm.mFluid != null ? bm.mFluid : bm.getFillableStack();
+                    if (inFl != null && inFl.getFluid() != null && inFl.amount > 0
+                            && fluidName.equalsIgnoreCase(inFl.getFluid().getName())) {
+                        return inFl.amount;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    /** 校验元方块实体是否为纯电力单方块加工机器（排除蒸汽机器动力蒸汽槽、锅炉与发电机）。 */
+    private static boolean isElectricSingleblockProcessMachine(IMetaTileEntity mte) {
+        if (!(mte instanceof MTEBasicMachine) || (mte instanceof MTEBasicMachineBronze)) {
+            return false;
+        }
+        String cls = mte.getClass().getSimpleName();
+        return !cls.startsWith("MTEBoiler") && !cls.contains("Generator");
+    }
+
+    /**
      * 当客户端 TileEntity 已同步时，从中读取输出储罐内 {@code fluidName} 流体的实时毫桶数（mB）。
      */
     public static int getSingleblockOutputFluidAmount(World world, BlockPos3 pos, String fluidName) {

@@ -5201,4 +5201,220 @@ class CraftReliabilityFixesTest {
         assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMetalMaceratorOrArcFeedstock("gregtech:gt.metaitem.03", 32190, "crystal", "", "gt.metaitem.03.32190", "砷化镓晶体"));
     }
+
+    /**
+     * [FIX-059 / DOT-PIPED-INPUT-FLUID] 验证单方块机器工艺输入槽管道常备流体的单工位实量抵扣（禁跨多阶段重复透支、禁异种流体冲突透支）
+     * 以及完工清理阶段保留开局常备/外接管线补液、仅抽回本轮超额自倒残液的双向不变量。
+     */
+    @Test
+    void fix059PipedInputFluidStandingCreditAllocationAndCleanupRetention() {
+        BlockPos3 washerPos = new BlockPos3(332, 4, -280);
+        java.util.Map<BlockPos3, java.util.Map<String, Integer>> stationFluids = new java.util.LinkedHashMap<>();
+        java.util.Map<String, Integer> washerTank = new java.util.LinkedHashMap<>();
+        washerTank.put("water", 16000);
+        stationFluids.put(washerPos, washerTank);
+        java.util.Set<BlockPos3> tainted = new java.util.HashSet<>();
+
+        // 1. 首道洗净锡矿工序需求 1000 mB 水：由洗矿机槽内 16000 mB 常备水全额抵扣（净取水缺口 = 0），槽内剩余可分配额度降为 15000 mB
+        java.util.Map<String, Integer> stage1Need = java.util.Collections.singletonMap("water", 1000);
+        java.util.Map<String, Integer> credit1 = com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+                .allocateStageCreditsForStation(stationFluids, tainted, washerPos, stage1Need);
+        assertEquals(Integer.valueOf(1000), credit1.get("water"));
+        assertEquals(Integer.valueOf(15000), stationFluids.get(washerPos).get("water"));
+
+        // 2. 同机后续大批量洗矿需求 20000 mB 水：最多仅能抵扣剩余 15000 mB（净缺口 5000 mB 仍需从仓储预取，严禁双倍透支同一 16000 mB 水槽）
+        java.util.Map<String, Integer> stage2Need = java.util.Collections.singletonMap("water", 20000);
+        java.util.Map<String, Integer> credit2 = com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+                .allocateStageCreditsForStation(stationFluids, tainted, washerPos, stage2Need);
+        assertEquals(Integer.valueOf(15000), credit2.get("water"));
+        assertEquals(Integer.valueOf(0), stationFluids.get(washerPos).get("water"));
+
+        // 3. 异种流体冲突测试：若机器当前存有 8000 mB 水，而前序阶段需在该机使用 1000 mB 水银（mercury），
+        //    不仅水银抵扣为 0，且该工位标记为冲突污染，禁止排在其后的用水阶段误认为旧水能保留下来
+        BlockPos3 chemBathPos = new BlockPos3(335, 4, -280);
+        java.util.Map<String, Integer> bathTank = new java.util.LinkedHashMap<>();
+        bathTank.put("water", 8000);
+        stationFluids.put(chemBathPos, bathTank);
+        java.util.Map<String, Integer> mercuryCredit = com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+                .allocateStageCreditsForStation(stationFluids, tainted, chemBathPos,
+                        java.util.Collections.singletonMap("mercury", 1000));
+        assertTrue(mercuryCredit.isEmpty());
+        assertTrue(tainted.contains(chemBathPos));
+        java.util.Map<String, Integer> afterConflictWaterCredit = com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+                .allocateStageCreditsForStation(stationFluids, tainted, chemBathPos,
+                        java.util.Collections.singletonMap("water", 1000));
+        assertTrue(afterConflictWaterCredit.isEmpty(), "前序冲突工序将清空输入槽，后续工序不得再透支旧常备水");
+
+        // 4. RETRIEVE_AND_CLEANUP 完工保留策略核验：
+        //    a) 全程未倒水（poured=0, initial=16000, cur=15400）-> 100% 保留常备管道水，严禁误抽！
+        assertTrue(com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+                .shouldRetainInputTankFluidOnCleanup(15400, 16000, 0));
+        //    b) 开窗时为空但运行期间外部管道自动注水（poured=0, initial=0, cur=400）-> 保留外接管线来水！
+        assertTrue(com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+                .shouldRetainInputTankFluidOnCleanup(400, 0, 0));
+        //    c) 部分常备水 + 断管补倒 1 桶（initial=400, poured=1000, 消耗 1000 后剩 cur=400）-> 保留开局常备基线 400 mB！
+        assertTrue(com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+                .shouldRetainInputTankFluidOnCleanup(400, 400, 1000));
+        //    d) 补倒 1 桶同时外部管道持续回充至满槽（initial=400, poured=1000, cur=16000 > 1400）-> 识别活跃管线并保留！
+        assertTrue(com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+                .shouldRetainInputTankFluidOnCleanup(16000, 400, 1000));
+        //    e) 向初始为空的流体固化机倒入 1000L 熔融钢，加工后余下 388L 残液（initial=0, poured=1000, cur=388）-> 正常抽回空单元！
+        assertFalse(com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+                .shouldRetainInputTankFluidOnCleanup(388, 0, 1000));
+    }
+
+    /**
+     * [FIX-060 / DOT-CANNER-ETHANOL + BUG-048] 验证进阶装罐机封装满流体单元（乙醇单元 @30706、二氧化硫单元 @30651）时，
+     * 若流体输入倾倒阶段消耗了背包内前道排液产出的同款满单元，精确将消耗件数计入基准偏移，彻底消除 4/4 已入包却误判 0 增量 stalled。
+     */
+    @Test
+    void fix060CellCanningConsumedSolidTargetOnFluidPourPreventsFalseStall() {
+        // 实机 16:52:31 同构复现：开窗时玩家背包已有 4x 乙醇单元（initialTargetCount = 4）及 1x 20L 乙醇 UFC
+        int initialTargetCount = 4;
+        int targetUnitsLoadedAsInput = 0;
+
+        // 第 1 步：先倾倒 20L 乙醇 UFC（固体乙醇单元数量保持 4 -> 4，固体目标消耗增量 = 0）
+        targetUnitsLoadedAsInput += com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+                .computeConsumedSolidTargetOnFluidPour(true, 4, 4);
+        assertEquals(0, targetUnitsLoadedAsInput);
+
+        // 第 2 步：倾倒 4x 乙醇单元（4000L bioethanol）入槽，背包内乙醇单元从 4 -> 0，记录消耗同目标固体输入 4 件
+        targetUnitsLoadedAsInput += com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+                .computeConsumedSolidTargetOnFluidPour(true, 4, 0);
+        assertEquals(4, targetUnitsLoadedAsInput);
+
+        // 装罐完成前（背包乙醇单元 = 0）：净收集增量为 0，绝不提前虚报完工
+        assertEquals(0, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+                .computeVisitCollectedDelta(0, initialTargetCount, targetUnitsLoadedAsInput));
+
+        // 装罐机将 4x 空单元 + 4000L 乙醇重新封装为 4x 乙醇单元并收回背包（preInv = 4）：
+        // preDelta = 4 - (4 - 4) = 4 -> 立即判定 4/4 完工进入 RETRIEVE_AND_CLEANUP，绝不空等 20s 误报 stalled！
+        int preDelta = com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+                .computeVisitCollectedDelta(4, initialTargetCount, targetUnitsLoadedAsInput);
+        assertEquals(4, preDelta);
+
+        // 流体主产物工序（targetIsSolid = false）调用固体倾倒差额辅助函数时恒返 0，互不干扰
+        assertEquals(0, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+                .computeConsumedSolidTargetOnFluidPour(false, 4, 0));
+    }
+
+    /**
+     * [FIX-061 / DOT-PUT-BATTERYBUFFER + BUG-059] 验证 PutItemAction 严格遵守单槽堆叠上限为 1 的四槽电池箱、
+     * 按玩家侧实测减少量记账（拒绝乐观虚报 movedTotal），并阻止 GT 燃料单元误入 Galacticraft 加注机第 0 号纯电力电池槽。
+     */
+    @Test
+    void fix061PutItemSlotStackLimitVerifiedTransferAndGalacticraftFuelSlotRouting() {
+        // 1. GT 四槽 HV 电池箱（slotStackLimit = 1, 大型钠电池 itemMaxStackSize = 64）：
+        //    第 0 槽已有 1 节电池时剩余空间必须为 0，单次计划搬移量为 0（立即跳过第 0 槽依次装入空槽 1、2、3，每槽各 1 节）
+        assertEquals(1, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+                .computeEffectiveSlotCapacity(1, 64));
+        assertEquals(0, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+                .computeRemainingSlotSpace(1, 64, 1));
+        assertEquals(0, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+                .computePlannedMoveCount(3, 3, 1, 64, 1));
+        assertEquals(1, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+                .computePlannedMoveCount(3, 3, 1, 64, 0));
+
+        // 2. 双端实测转移量核验：若容器拒绝接收（点击前后背包仍剩 3 节），实测搬移量必须为 0，严禁虚报装填完成
+        assertEquals(0, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+                .computeVerifiedMovedCount(3, 3, 1));
+        assertEquals(1, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+                .computeVerifiedMovedCount(3, 2, 1));
+
+        // 3. Galacticraft 加注机（ContainerFuelLoader）：第 0 槽为 SlotSpecific(IItemElectric, IElectricItem)，第 1 槽为通用燃料容器 Slot
+        java.util.List<String> gcElectricClasses = java.util.Arrays.asList(
+                "micdoodle8.mods.galacticraft.api.item.IItemElectric",
+                "ic2.api.item.IElectricItem",
+                "ic2.api.item.ISpecialElectricItem");
+        assertTrue(com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+                .shouldSkipElectricDischargeSlotForFluidContainer(
+                        true,
+                        "micdoodle8.mods.galacticraft.core.inventory.SlotSpecific",
+                        false,
+                        gcElectricClasses),
+                "GT @30709 硝基燃料单元等流体容器必须跳过加注机第 0 号纯电力电池槽，精准进入第 1 号燃料输入槽");
+        assertFalse(com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+                .shouldSkipElectricDischargeSlotForFluidContainer(
+                        false,
+                        "micdoodle8.mods.galacticraft.core.inventory.SlotSpecific",
+                        false,
+                        gcElectricClasses),
+                "真正的非流体电池（sampleIsFluidContainer=false）必须正常获准装入第 0 号电池槽");
+        assertFalse(com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+                .shouldSkipElectricDischargeSlotForFluidContainer(
+                        true,
+                        "net.minecraft.inventory.Slot",
+                        false,
+                        java.util.Collections.emptyList()),
+                "加注机第 1 号普通燃料槽与常规箱子槽位必须正常接纳燃料单元");
+        assertFalse(com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+                .shouldSkipElectricDischargeSlotForFluidContainer(
+                        true,
+                        "micdoodle8.mods.galacticraft.core.inventory.SlotSpecific",
+                        false,
+                        java.util.Collections.singletonList("micdoodle8.mods.galacticraft.api.item.IItemOxygenSupply")),
+                "供氧压缩机第 2 号供氧罐专用槽不属于纯电力电池槽，不得误拦截");
+    }
+
+    /**
+     * [FIX-062 / DOT-STOP-QUEUE + BUG-061] 验证显式 STOP 取消语义与被动中断/PAUSE 暂停语义严格分离：
+     * STOP 精准移除当前被取消的生产队列项且不留恢复快照（保留无关排队项与配方锁定），彻底根除下一单收货后旧石墨粉/铬粉订单自动复活。
+     */
+    @Test
+    void fix062StopCancelsActiveQueueOrderWithoutGhostResurrectionAndDistinguishesPause() {
+        // 1. 策略层核验：显式 STOP（explicitUserStop=true）移除活动订单且不写恢复快照；世界卸载（false）保留恢复快照
+        assertTrue(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+                .shouldCancelActiveOrderOnStop(true, false));
+        assertFalse(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+                .shouldCancelActiveOrderOnStop(false, false));
+        assertFalse(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+                .shouldCancelActiveOrderOnStop(true, true));
+
+        assertFalse(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+                .shouldPersistRecoverySnapshotOnStop(true, true, false),
+                "显式 STOP 取消任务时严禁写入断点恢复快照");
+        assertTrue(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+                .shouldPersistRecoverySnapshotOnStop(false, true, false),
+                "世界卸载或断线等非取消停止必须继续保存断点恢复快照");
+
+        assertFalse(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+                .shouldAutoAdvanceAfterSingleEntryStart(false),
+                "空闲态单目标 CRAFT 启动不得默认开启全队列连排");
+        assertTrue(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+                .shouldAutoAdvanceAfterSingleEntryStart(true),
+                "繁忙态追加订单必须开启队列顺延");
+
+        // 2. 生产队列实机同构仿真（128x 石墨粉 -> STOP 取消 -> 8x 小型线圈完工收货 -> 队列归零不再幽灵复活石墨粉）：
+        com.gtnhrts.recipe.ProductionQueue queue = new com.gtnhrts.recipe.ProductionQueue();
+        ItemKey graphiteDust = ItemKey.of("gregtech:gt.metaitem.01", 2865, "石墨粉");
+        ItemKey smallCoil = ItemKey.of("gregtech:gt.metaitem.01", 32450, "小型线圈");
+        ItemKey pinnedCircuit = ItemKey.of("gregtech:gt.metaitem.01", 32701, "集成逻辑电路");
+
+        queue.addWithPinnedRecipe(pinnedCircuit, null, 4, "gt.recipe.cassembler");
+        queue.remove(0); // 仅保留全局配方锁定，验证 STOP 绝不破坏已锁定的 NEI 配方
+
+        int graphiteIdx = queue.setOrAdd(graphiteDust, null, 128);
+        assertEquals(0, graphiteIdx);
+        String graphiteEntryId = queue.getEntries().get(graphiteIdx).entryId;
+
+        // 模拟显式 STOP 精准取消当前活动的 128x 石墨粉订单
+        if (com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy.shouldCancelActiveOrderOnStop(true, false)) {
+            assertTrue(queue.removeByEntryId(graphiteEntryId));
+        }
+        assertTrue(queue.isEmpty(), "STOP 后被取消的 128x 石墨粉订单必须从活动队列移除");
+        assertEquals("gt.recipe.cassembler",
+                queue.getEffectivePinnedRecipes(null).get(pinnedCircuit.canonicalKey()),
+                "STOP 仅取消当前订单，绝不清空用户锁定的配方（区别于 CLEAR_PINS）");
+
+        // 随后下达 8x 小型线圈新订单并模拟完工收货
+        int coilIdx = queue.setOrAdd(smallCoil, null, 8);
+        assertEquals(0, coilIdx);
+        String coilEntryId = queue.getEntries().get(coilIdx).entryId;
+        boolean runningQueue = com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+                .shouldAutoAdvanceAfterSingleEntryStart(false);
+        assertTrue(queue.removeByEntryId(coilEntryId));
+        assertFalse(com.gtnhrts.execution.TaskManager.QueueDispatchLogic
+                .shouldAutoAdvanceAfterCompletion(runningQueue, queue.size()),
+                "8x 小型线圈收货后队列为空且无残留旧单，严禁复活已取消的 128x 石墨粉");
+    }
 }

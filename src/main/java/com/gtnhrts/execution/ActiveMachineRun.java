@@ -49,6 +49,42 @@ public final class ActiveMachineRun {
     public com.gtnhrts.lines.AdaptiveHarvestTracker harvestTracker;
     /** 向 BLACK_BOX / PASSIVE 产线投料前采集的输出端口基准数量。 */
     public final Map<com.gtnhrts.baritone.api.BlockPos3, Integer> baselineOutputSnapshot = new LinkedHashMap<>();
+    /** [FIX-059]：是否已在首次装料前采样记录过机器输入流体槽的常备初始存量。 */
+    public boolean recordedInitialInputTanks;
+    /** [FIX-059]：本轮工序装料前机器输入流体槽原本已有的常备/管道输入流体毫桶基线（按小写流体注册名索引）。 */
+    public final Map<String, Integer> initialStandingInputFluidMb = new LinkedHashMap<>();
+    /** [FIX-059]：本轮工序由玩家容器实际倾倒进入机器输入流体槽的流体毫桶累计量（按小写流体注册名索引）。 */
+    public final Map<String, Integer> pouredByRunInputFluidMb = new LinkedHashMap<>();
+
+    /** 记录本工序首次倾倒前机器输入槽中已有的常备流体毫桶基线（同名流体仅首次写入生效）。 */
+    public void recordInitialStandingInputFluid(String fluidName, int amountMb) {
+        if (fluidName == null || fluidName.isEmpty() || amountMb <= 0) return;
+        String key = fluidName.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!key.isEmpty()) {
+            initialStandingInputFluidMb.putIfAbsent(key, amountMb);
+        }
+    }
+
+    /** 累加本工序由玩家流体容器实际倒入机器输入槽的流体毫桶数。 */
+    public void recordPouredInputFluid(String fluidName, int amountMb) {
+        if (fluidName == null || fluidName.isEmpty() || amountMb <= 0) return;
+        String key = fluidName.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!key.isEmpty()) {
+            pouredByRunInputFluidMb.merge(key, amountMb, Integer::sum);
+        }
+    }
+
+    /** 查询本工序开局前机器输入槽内记录的指定流体常备毫桶基线。 */
+    public int getInitialStandingInputFluidMb(String fluidName) {
+        if (fluidName == null || fluidName.isEmpty()) return 0;
+        return initialStandingInputFluidMb.getOrDefault(fluidName.trim().toLowerCase(java.util.Locale.ROOT), 0);
+    }
+
+    /** 查询本工序由玩家流体容器实际倒入机器输入槽的指定流体总毫桶数。 */
+    public int getPouredInputFluidMb(String fluidName) {
+        if (fluidName == null || fluidName.isEmpty()) return 0;
+        return pouredByRunInputFluidMb.getOrDefault(fluidName.trim().toLowerCase(java.util.Locale.ROOT), 0);
+    }
 
     /**
      * 纯 Java 单方块固体产物提前完成与满组检测：
