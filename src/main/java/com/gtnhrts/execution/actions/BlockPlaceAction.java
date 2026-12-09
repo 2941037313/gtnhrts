@@ -235,6 +235,7 @@ public final class BlockPlaceAction implements IExecutionStep {
             }
 
             case VERIFYING: {
+                com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                 boolean matched = projection.prototype != null
                         && ProjectionManager.matchesWorldBlock(mc.theWorld, pos, projection.prototype);
                 Block nowBlock = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
@@ -378,6 +379,76 @@ public final class BlockPlaceAction implements IExecutionStep {
         return Status.RUNNING;
     }
 
+    /**
+     * 纯 Java 可无头测试的可交互依附面识别与支撑面优选策略（FIX-063 / BUG-063）：
+     * <ul>
+     *   <li>凡携带 {@code TileEntity} / {@code hasTileEntity(meta)} 或类名/注册名命中工作台、箱子、熔炉、仓室、机器、红石元件等交互特征的依附方块，
+     *       贴面放置时均必须执行客户端+服务端双端同步潜行右键（Shift+Right-Click）；</li>
+     *   <li>普通方块/外壳/线圈选支撑面时，优先选用无 GUI 的纯实体支撑面（如地面、石块、隔热机械方块、加热线圈），
+     *       仅在四周无普通实体面时才回退依附带 GUI 的机器/仓室面并自动潜行放置；</li>
+     *   <li>GT6 管道/线缆（{@code preferGtNeighbor == true}）保持优先依附相邻 GT 方块以触发放置即自动连通。</li>
+     * </ul>
+     */
+    public static final class InteractiveSupportPolicy {
+        private InteractiveSupportPolicy() {}
+
+        public static boolean requiresSneakForSupport(boolean hasTileEntity,
+                                                      boolean blockHasTileEntityMeta,
+                                                      String blockClassSimpleName,
+                                                      String blockRegistryId) {
+            if (hasTileEntity || blockHasTileEntityMeta) {
+                return true;
+            }
+            String cls = blockClassSimpleName != null
+                    ? blockClassSimpleName.toLowerCase(java.util.Locale.ROOT) : "";
+            String reg = blockRegistryId != null
+                    ? blockRegistryId.toLowerCase(java.util.Locale.ROOT) : "";
+            return cls.contains("workbench") || reg.endsWith(":crafting_table") || cls.contains("craft")
+                    || cls.contains("chest") || cls.contains("furnace") || cls.contains("door")
+                    || cls.contains("trapdoor") || cls.contains("gate") || cls.contains("anvil")
+                    || cls.contains("button") || cls.contains("lever") || cls.contains("machine")
+                    || cls.contains("bed") || cls.contains("repeater") || cls.contains("comparator")
+                    || cls.contains("diode") || cls.contains("cauldron") || cls.contains("jukebox")
+                    || cls.contains("noteblock") || cls.contains("hopper") || cls.contains("dispenser")
+                    || cls.contains("dropper") || cls.contains("container") || cls.contains("drawer")
+                    || cls.contains("barrel") || cls.contains("tank") || cls.contains("hatch")
+                    || cls.contains("controller");
+        }
+
+        public static java.util.List<Integer> orderCandidateSupports(boolean preferGtNeighbor,
+                                                                     int[] candidateIndices,
+                                                                     boolean[] isSolidCandidate,
+                                                                     boolean[] isInteractiveOrTileCandidate,
+                                                                     boolean[] isGtNeighborCandidate) {
+            if (candidateIndices == null || isSolidCandidate == null) {
+                return java.util.Collections.emptyList();
+            }
+            int n = Math.min(candidateIndices.length, isSolidCandidate.length);
+            java.util.List<Integer> gtPreferred = new java.util.ArrayList<>(n);
+            java.util.List<Integer> plainSolid = new java.util.ArrayList<>(n);
+            java.util.List<Integer> interactiveSolid = new java.util.ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                if (!isSolidCandidate[i]) continue;
+                boolean isGt = isGtNeighborCandidate != null && i < isGtNeighborCandidate.length && isGtNeighborCandidate[i];
+                boolean isInter = isInteractiveOrTileCandidate != null
+                        && i < isInteractiveOrTileCandidate.length && isInteractiveOrTileCandidate[i];
+                if (preferGtNeighbor && isGt) {
+                    gtPreferred.add(candidateIndices[i]);
+                } else if (!isInter) {
+                    plainSolid.add(candidateIndices[i]);
+                } else {
+                    interactiveSolid.add(candidateIndices[i]);
+                }
+            }
+            java.util.List<Integer> ordered = new java.util.ArrayList<>(
+                    gtPreferred.size() + plainSolid.size() + interactiveSolid.size());
+            ordered.addAll(gtPreferred);
+            ordered.addAll(plainSolid);
+            ordered.addAll(interactiveSolid);
+            return ordered;
+        }
+    }
+
     /** 可无头测试的纯 Java 站位点过滤器：防止玩家碰撞箱（AABB）自重叠引发死锁。 */
     public static final class VantageLogic {
         private VantageLogic() {}
@@ -450,6 +521,30 @@ public final class BlockPlaceAction implements IExecutionStep {
                                                boolean overlapsPendingProjection,
                                                boolean insidePendingFootprint,
                                                int futureBlockedHorizontalExits) {
+            return scorePlaceVantage(
+                    sx, sy, sz, tx, ty, tz, fx, fy, fz, prefDx, prefDz,
+                    excludeCurrentFeet, alreadyTried, withinReach, hasUnobstructedSupportLos,
+                    hasFutureEscapeRoute, overlapsPendingProjection, insidePendingFootprint,
+                    futureBlockedHorizontalExits, false);
+        }
+
+        /**
+         * 在空腔防自封基础上进一步区分“可见纯实体无 GUI 支撑面”与“仅可见带 GUI 交互支撑面”的站位评分器（FIX-063）：
+         * 当候选站位只能看到带 TileEntity/GUI 的机器或仓室支撑面时附加轻微惩罚，优先引导玩家站到能直视普通外壳/地面支撑面的一侧。
+         */
+        public static double scorePlaceVantage(int sx, int sy, int sz,
+                                               int tx, int ty, int tz,
+                                               int fx, int fy, int fz,
+                                               int prefDx, int prefDz,
+                                               boolean excludeCurrentFeet,
+                                               boolean alreadyTried,
+                                               boolean withinReach,
+                                               boolean hasUnobstructedSupportLos,
+                                               boolean hasFutureEscapeRoute,
+                                               boolean overlapsPendingProjection,
+                                               boolean insidePendingFootprint,
+                                               int futureBlockedHorizontalExits,
+                                               boolean onlyInteractiveSupportVisible) {
             if (!withinReach || !hasUnobstructedSupportLos || alreadyTried || !hasFutureEscapeRoute) {
                 return Double.POSITIVE_INFINITY;
             }
@@ -489,6 +584,9 @@ public final class BlockPlaceAction implements IExecutionStep {
                 score += 30.0D;
             } else if (futureBlockedHorizontalExits == 3) {
                 score += 12.0D;
+            }
+            if (onlyInteractiveSupportVisible) {
+                score += 1.5D;
             }
             return score;
         }
@@ -666,6 +764,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                     Vec3 candEye = Vec3.createVectorHelper(sx + 0.5D, sy + 1.62D, sz + 0.5D);
                     boolean anyReach = false;
                     boolean anyClearLos = false;
+                    boolean anyNonInteractiveClearLos = false;
                     for (ProjectionManager.SupportAnchor sup : allSupports) {
                         if (sup == null) continue;
                         Vec3 hitVec = computeFaceHitVec(sup);
@@ -676,7 +775,10 @@ public final class BlockPlaceAction implements IExecutionStep {
                             anyReach = true;
                             if (hasPlacementLineOfSight(mc, candEye, targetPos, sup)) {
                                 anyClearLos = true;
-                                break;
+                                if (!shouldSneakForSupport(mc.theWorld, sup.supportPos)) {
+                                    anyNonInteractiveClearLos = true;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -696,7 +798,8 @@ public final class BlockPlaceAction implements IExecutionStep {
                             sx, sy, sz, targetPos.x, targetPos.y, targetPos.z,
                             feet.x, feet.y, feet.z, prefDx, prefDz,
                             mustExcludeFeet, false, anyReach, anyClearLos,
-                            hasEscape, overlapsPending, insideFootprint, blockedExits);
+                            hasEscape, overlapsPending, insideFootprint, blockedExits,
+                            !anyNonInteractiveClearLos);
                     if (score < bestScore) {
                         bestScore = score;
                         best = candPos;
@@ -739,24 +842,18 @@ public final class BlockPlaceAction implements IExecutionStep {
                     placeYaw, placePitch, player.onGround));
         }
 
-        // 若依附方块带有 TileEntity 或属于可交互方块（箱子、工作台、GT 机器），
-        // 合法按住潜行键再右键放置，确保方块贴面放上而不是打开依附方块的 GUI！
+        // 若依附方块带有 TileEntity 或属于可交互方块（箱子、工作台、GT 机器/多方块仓室），
+        // 必须同步置位客户端 movementInput.sneak 与服务端 C0BPacketEntityAction(1/2) 再右键放置，
+        // 并开启意外弹窗抑制保护，确保方块 100% 贴面放上而绝不误开依附方块的 GUI（FIX-063 / BUG-063）！
         boolean needSneak = shouldSneakForSupport(mc, support.supportPos);
-        if (needSneak && !player.isSneaking() && mc.getNetHandler() != null) {
-            mc.getNetHandler().addToSendQueue(new C0BPacketEntityAction(player, 1));
-        }
-
+        com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(1500L);
         ItemStack held = player.getCurrentEquippedItem();
-        boolean placed = mc.playerController.onPlayerRightClick(
-                player, mc.theWorld, held,
+        boolean placed = InputOverrideHandler.rightClickBlockWithSneak(
+                mc, held,
                 support.supportPos.x, support.supportPos.y, support.supportPos.z,
-                support.sideHit, hitVec);
+                support.sideHit, hitVec, needSneak);
         if (placed) {
             player.swingItem();
-        }
-
-        if (needSneak && !player.isSneaking() && mc.getNetHandler() != null) {
-            mc.getNetHandler().addToSendQueue(new C0BPacketEntityAction(player, 2));
         }
     }
 
@@ -794,16 +891,26 @@ public final class BlockPlaceAction implements IExecutionStep {
         }
     }
 
-    private static boolean shouldSneakForSupport(Minecraft mc, BlockPos3 supportPos) {
-        TileEntity te = mc.theWorld.getTileEntity(supportPos.x, supportPos.y, supportPos.z);
-        if (te != null) return true;
-        Block b = mc.theWorld.getBlock(supportPos.x, supportPos.y, supportPos.z);
-        if (b == null) return false;
-        String cls = b.getClass().getSimpleName().toLowerCase();
-        return cls.contains("workbench") || cls.contains("craft") || cls.contains("chest")
-                || cls.contains("furnace") || cls.contains("door") || cls.contains("trapdoor")
-                || cls.contains("gate") || cls.contains("anvil") || cls.contains("button")
-                || cls.contains("lever") || cls.contains("machine");
+    public static boolean shouldSneakForSupport(Minecraft mc, BlockPos3 supportPos) {
+        return mc != null && shouldSneakForSupport(mc.theWorld, supportPos);
+    }
+
+    public static boolean shouldSneakForSupport(net.minecraft.world.World world, BlockPos3 supportPos) {
+        if (world == null || supportPos == null) return false;
+        TileEntity te = world.getTileEntity(supportPos.x, supportPos.y, supportPos.z);
+        Block b = world.getBlock(supportPos.x, supportPos.y, supportPos.z);
+        if (b == null) return te != null;
+        boolean hasTeMeta = false;
+        try {
+            hasTeMeta = b.hasTileEntity(world.getBlockMetadata(supportPos.x, supportPos.y, supportPos.z));
+        } catch (Throwable ignored) {}
+        String reg = "";
+        try {
+            Object nameObj = Block.blockRegistry.getNameForObject(b);
+            if (nameObj != null) reg = nameObj.toString();
+        } catch (Throwable ignored) {}
+        return InteractiveSupportPolicy.requiresSneakForSupport(
+                te != null, hasTeMeta, b.getClass().getSimpleName(), reg);
     }
 
     private static Vec3 computeFaceHitVec(ProjectionManager.SupportAnchor support) {

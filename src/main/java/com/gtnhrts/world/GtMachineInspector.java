@@ -1547,6 +1547,58 @@ public final class GtMachineInspector {
         return (((long) x & 0x3FFFFFFL) << 38) | (((long) z & 0x3FFFFFFL) << 12) | ((long) y & 0xFFFL);
     }
 
+    /** 判断给定物品栈是否已在格雷科技 {@code CoverRegistry} 中注册为合法的机器/管道覆盖板（如电动泵、传送带、机械臂、太阳能板、金属板等）。 */
+    public static boolean isGregTechCoverItem(ItemStack stack) {
+        if (!GT_LOADED || stack == null || stack.getItem() == null) return false;
+        try {
+            return gregtech.api.covers.CoverRegistry.isCover(stack);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 判断当前交互是否为手持胶带（{@code craftingDuctTape}）对多方块维护仓正面执行免潜行一键维修（胶带虽注册在覆盖板表中，但维修维护仓绝不能潜行贴成装饰板）。 */
+    public static boolean isMaintenanceDuctTapeRepair(TileEntity te, ItemStack stack) {
+        if (!GT_LOADED || !(te instanceof IGregTechTileEntity) || stack == null || stack.getItem() == null) {
+            return false;
+        }
+        try {
+            IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
+            if (!(mte instanceof gregtech.api.metatileentity.implementations.MTEHatchMaintenance)) {
+                return false;
+            }
+            return gregtech.api.util.GTOreDictUnificator.isItemStackInstanceOf(stack, "craftingDuctTape");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 查询格雷科技 {@code IGregTechTileEntity} 的指定朝向面当前是否已安装覆盖板。 */
+    public static boolean hasGregTechCoverAtSide(TileEntity te, net.minecraftforge.common.util.ForgeDirection side) {
+        if (!GT_LOADED || !(te instanceof IGregTechTileEntity)
+                || side == null || side == net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
+            return false;
+        }
+        try {
+            return ((IGregTechTileEntity) te).hasCoverAtSide(side);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 调用格雷科技原版九宫格切分规则计算点击面及局部命中偏移对应的目标覆盖板/扳手作用面。 */
+    public static net.minecraftforge.common.util.ForgeDirection resolveGregTechWrenchingSide(
+            net.minecraftforge.common.util.ForgeDirection clickedFace, float hitX, float hitY, float hitZ) {
+        if (!GT_LOADED || clickedFace == null || clickedFace == net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
+            return net.minecraftforge.common.util.ForgeDirection.UNKNOWN;
+        }
+        try {
+            return gregtech.api.util.GTUtility.determineWrenchingSide(clickedFace, hitX, hitY, hitZ);
+        } catch (Throwable ignored) {
+            return clickedFace;
+        }
+    }
+
     private static Field findFieldRecursive(Class<?> c, String name) {
         return ReflectionCache.findField(c, name);
     }

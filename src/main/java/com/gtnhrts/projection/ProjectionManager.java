@@ -1222,9 +1222,23 @@ public final class ProjectionManager {
     }
 
     public static SupportAnchor findSupportFace(World world, BlockPos3 targetPos, ItemStack prototype) {
-        if (world == null || targetPos == null) return null;
+        List<SupportAnchor> all = findAllSupportFaces(world, targetPos, prototype);
+        return all.isEmpty() ? null : all.get(0);
+    }
+
+    /**
+     * 按优先级顺序返回 {@code targetPos} 周围所有合法的相邻实心支撑锚点 {@link SupportAnchor}：
+     * <ul>
+     *   <li>匠魂浇注口优先水平依附冶炼炉排液口或流体储罐侧面；</li>
+     *   <li>GT6 管道与线缆优先依附相邻格雷科技方块以触发放置即自动连通；</li>
+     *   <li>其余普通方块/机器/外壳/线圈优先依附无 GUI 的纯实体相邻面（FIX-063 / BUG-063），
+     *       仅在无纯实体相邻面时才回退依附带 TileEntity/GUI 的机器或仓室面并配合双端潜行右键放置。</li>
+     * </ul>
+     */
+    public static List<SupportAnchor> findAllSupportFaces(World world, BlockPos3 targetPos, ItemStack prototype) {
+        if (world == null || targetPos == null) return Collections.emptyList();
         boolean preferGtNeighbor = false;
-        boolean preferHorizontalFluidNeighbor = false;
+        boolean isSearedFaucet = false;
         if (prototype != null && prototype.getItem() != null) {
             String reg = ItemKeyAdapter.getCachedRegistryId(prototype.getItem());
             int dmg = prototype.getItemDamage();
@@ -1232,61 +1246,6 @@ public final class ProjectionManager {
                 preferGtNeighbor = true;
             } else if ("TConstruct:SearedBlock".equals(reg) && dmg == 1) {
                 // Bug #53：匠魂浇注口必须水平依附在冶炼炉排液口或储罐侧面，绝不能向下依附在浇筑盆/浇筑台上！
-                preferHorizontalFluidNeighbor = true;
-            }
-        }
-        if (preferHorizontalFluidNeighbor) {
-            for (ForgeDirection dir : HORIZ_SEARCH_ORDER) {
-                int sx = targetPos.x + dir.offsetX;
-                int sy = targetPos.y + dir.offsetY;
-                int sz = targetPos.z + dir.offsetZ;
-                TileEntity te = world.getTileEntity(sx, sy, sz);
-                if (te != null && (te.getClass().getName().endsWith("SmelteryDrainLogic")
-                        || te instanceof net.minecraftforge.fluids.IFluidHandler)) {
-                    int sideHit = dir.getOpposite().ordinal();
-                    return new SupportAnchor(new BlockPos3(sx, sy, sz), sideHit, dir);
-                }
-            }
-        }
-        if (preferGtNeighbor) {
-            for (ForgeDirection dir : SUPPORT_SEARCH_ORDER) {
-                int sx = targetPos.x + dir.offsetX;
-                int sy = targetPos.y + dir.offsetY;
-                int sz = targetPos.z + dir.offsetZ;
-                if (sy < 0 || sy > 255) continue;
-                TileEntity te = world.getTileEntity(sx, sy, sz);
-                if (GtMachineInspector.isGregTechTileEntity(te)) {
-                    int sideHit = dir.getOpposite().ordinal();
-                    return new SupportAnchor(new BlockPos3(sx, sy, sz), sideHit, dir);
-                }
-            }
-        }
-        for (ForgeDirection dir : SUPPORT_SEARCH_ORDER) {
-            int sx = targetPos.x + dir.offsetX;
-            int sy = targetPos.y + dir.offsetY;
-            int sz = targetPos.z + dir.offsetZ;
-            if (sy < 0 || sy > 255) continue;
-            Block b = world.getBlock(sx, sy, sz);
-            if (b != null && !b.isAir(world, sx, sy, sz)
-                    && !b.getMaterial().isLiquid()
-                    && !b.isReplaceable(world, sx, sy, sz)) {
-                int sideHit = dir.getOpposite().ordinal();
-                return new SupportAnchor(new BlockPos3(sx, sy, sz), sideHit, dir);
-            }
-        }
-        return null;
-    }
-
-    /**
-     * 按优先级顺序返回 {@code targetPos} 周围所有合法的相邻实心支撑锚点 {@link SupportAnchor}，
-     * 当首选支撑面视线被遮挡时，允许 {@link com.gtnhrts.execution.actions.BlockPlaceAction} 原地切换其它可见支撑面。
-     */
-    public static List<SupportAnchor> findAllSupportFaces(World world, BlockPos3 targetPos, ItemStack prototype) {
-        if (world == null || targetPos == null) return Collections.emptyList();
-        boolean isSearedFaucet = false;
-        if (prototype != null && prototype.getItem() != null) {
-            String reg = ItemKeyAdapter.getCachedRegistryId(prototype.getItem());
-            if ("TConstruct:SearedBlock".equals(reg) && prototype.getItemDamage() == 1) {
                 isSearedFaucet = true;
             }
         }
@@ -1304,7 +1263,16 @@ public final class ProjectionManager {
             }
             if (!out.isEmpty()) return out;
         }
-        for (ForgeDirection dir : SUPPORT_SEARCH_ORDER) {
+
+        int count = SUPPORT_SEARCH_ORDER.length;
+        int[] indices = new int[count];
+        boolean[] isSolid = new boolean[count];
+        boolean[] isInteractive = new boolean[count];
+        boolean[] isGtNeighbor = new boolean[count];
+        SupportAnchor[] anchors = new SupportAnchor[count];
+        for (int i = 0; i < count; i++) {
+            indices[i] = i;
+            ForgeDirection dir = SUPPORT_SEARCH_ORDER[i];
             int sx = targetPos.x + dir.offsetX;
             int sy = targetPos.y + dir.offsetY;
             int sz = targetPos.z + dir.offsetZ;
@@ -1313,7 +1281,21 @@ public final class ProjectionManager {
             if (b != null && !b.isAir(world, sx, sy, sz)
                     && !b.getMaterial().isLiquid()
                     && !b.isReplaceable(world, sx, sy, sz)) {
-                out.add(new SupportAnchor(new BlockPos3(sx, sy, sz), dir.getOpposite().ordinal(), dir));
+                BlockPos3 supPos = new BlockPos3(sx, sy, sz);
+                isSolid[i] = true;
+                anchors[i] = new SupportAnchor(supPos, dir.getOpposite().ordinal(), dir);
+                isInteractive[i] = com.gtnhrts.execution.actions.BlockPlaceAction.shouldSneakForSupport(world, supPos);
+                if (preferGtNeighbor) {
+                    TileEntity te = world.getTileEntity(sx, sy, sz);
+                    isGtNeighbor[i] = GtMachineInspector.isGregTechTileEntity(te);
+                }
+            }
+        }
+        List<Integer> orderedIndices = com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+                .orderCandidateSupports(preferGtNeighbor, indices, isSolid, isInteractive, isGtNeighbor);
+        for (Integer idx : orderedIndices) {
+            if (idx != null && idx >= 0 && idx < count && anchors[idx] != null) {
+                out.add(anchors[idx]);
             }
         }
         return out;

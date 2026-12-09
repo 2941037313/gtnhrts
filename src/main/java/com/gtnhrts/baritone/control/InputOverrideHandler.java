@@ -87,6 +87,80 @@ public final class InputOverrideHandler {
         }
     }
 
+    /**
+     * 纯 Java 可无头测试的双端潜行右键状态机契约（FIX-063 / FIX-064）：
+     * 在 MC 1.7.10 中，客户端 {@code EntityPlayerSP.isSneaking()} 直接读取 {@code movementInput.sneak && !sleeping}
+     * 而完全忽略 {@code Entity.setSneaking(true)} 及 {@code C0BPacketEntityAction}。
+     * 若仅发 {@code C0B(1)} 包而不同步置位客户端 {@code movementInput.sneak = true}，客户端 {@code PlayerControllerMP.onPlayerRightClick}
+     * 会以非潜行态调用 {@code BlockMachines.onBlockActivated} 并拿到 {@code true}，从而提前中止客户端本地 {@code ItemBlock} 放置！
+     */
+    public static final class SneakRightClickPolicy {
+        private SneakRightClickPolicy() {}
+
+        /** 判断本次右键前后是否需要向服务端成对补发 {@code C0BPacketEntityAction(1/2)} 潜行状态切换包。 */
+        public static boolean shouldSendSneakPackets(boolean forceSneak, boolean wasAlreadySneaking) {
+            return forceSneak && !wasAlreadySneaking;
+        }
+
+        /** 计算调用 {@code onPlayerRightClick} 期间客户端 {@code movementInput.sneak} 应持有的有效潜行布尔值。 */
+        public static boolean effectiveClientSneakDuringClick(boolean forceSneak, boolean wasMovementSneak) {
+            return forceSneak || wasMovementSneak;
+        }
+
+        /** 计算 {@code onPlayerRightClick} 返回后客户端 {@code movementInput.sneak} 应还原的潜行布尔值。 */
+        public static boolean restoredMovementSneakAfterClick(boolean wasMovementSneak) {
+            return wasMovementSneak;
+        }
+    }
+
+    /**
+     * 执行客户端与服务端双端严格同步的潜行（或常规）方块表面右键点击（FIX-063 / FIX-064）。
+     * 当 {@code forceSneak == true} 时，在 {@code onPlayerRightClick} 调用窗口内原子化同步置位
+     * {@code player.movementInput.sneak}、{@code player.setSneaking(true)} 与 {@code C0BPacketEntityAction(1)}，
+     * 并在 {@code finally} 中无条件还原潜行输入与 {@code C0BPacketEntityAction(2)}，杜绝误开机器/仓室界面或残留潜行状态。
+     */
+    public static boolean rightClickBlockWithSneak(Minecraft mc,
+                                                   ItemStack held,
+                                                   int blockX,
+                                                   int blockY,
+                                                   int blockZ,
+                                                   int sideHit,
+                                                   Vec3 hitVec,
+                                                   boolean forceSneak) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null || mc.playerController == null) {
+            return false;
+        }
+        EntityPlayerSP player = mc.thePlayer;
+        boolean prevMoveSneak = player.movementInput != null && player.movementInput.sneak;
+        boolean prevPlayerSneak = player.isSneaking();
+        boolean sendPackets = SneakRightClickPolicy.shouldSendSneakPackets(forceSneak, prevPlayerSneak);
+        try {
+            if (forceSneak) {
+                if (player.movementInput != null) {
+                    player.movementInput.sneak = SneakRightClickPolicy.effectiveClientSneakDuringClick(true, prevMoveSneak);
+                }
+                player.setSneaking(true);
+                if (sendPackets && mc.getNetHandler() != null) {
+                    mc.getNetHandler().addToSendQueue(
+                            new net.minecraft.network.play.client.C0BPacketEntityAction(player, 1));
+                }
+            }
+            return mc.playerController.onPlayerRightClick(
+                    player, mc.theWorld, held, blockX, blockY, blockZ, sideHit, hitVec);
+        } finally {
+            if (forceSneak) {
+                if (player.movementInput != null) {
+                    player.movementInput.sneak = SneakRightClickPolicy.restoredMovementSneakAfterClick(prevMoveSneak);
+                }
+                player.setSneaking(prevPlayerSneak);
+                if (sendPackets && mc.getNetHandler() != null) {
+                    mc.getNetHandler().addToSendQueue(
+                            new net.minecraft.network.play.client.C0BPacketEntityAction(player, 2));
+                }
+            }
+        }
+    }
+
     /** 水桶等物品在客户端与服务端同步按玩家坐标与朝向射线检测，在调用前同步 C06PosLook 并仅在调用期间借用目标朝向。 */
     public static void sendUseItemFacing(Minecraft mc, ItemStack stack, Rotation rotation) {
         EntityPlayerSP player = mc.thePlayer;

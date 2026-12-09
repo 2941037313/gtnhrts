@@ -84,8 +84,68 @@ public final class UseItemOnBlockAction implements IExecutionStep {
         /** 判断在 {@code onPlayerRightClick} 返回 {@code false} 未被方块消费且手中物品仍存在时，是否应继续补发 {@code sendUseItem} 以触发桶类自身的倒液/舀液逻辑。 */
         public static boolean shouldFallbackToSendUseItem(boolean rightClickBlockAccepted,
                                                           boolean hasRemainingHeldStack) {
-            return !rightClickBlockAccepted && hasRemainingHeldStack;
+            return shouldFallbackToSendUseItem(rightClickBlockAccepted, hasRemainingHeldStack, false);
         }
+
+        /** 支持对 GT 覆盖板与实体方块（{@code ItemBlock}）显式禁用空气右键补发的重载（FIX-063 / FIX-064）。 */
+        public static boolean shouldFallbackToSendUseItem(boolean rightClickBlockAccepted,
+                                                          boolean hasRemainingHeldStack,
+                                                          boolean suppressAirUseFallback) {
+            return !suppressAirUseFallback && !rightClickBlockAccepted && hasRemainingHeldStack;
+        }
+
+        /**
+         * 判断当前交互是否属于向格雷科技机器/管道/仓室安装覆盖板（FIX-064 / BUG-060）：
+         * 目标为 {@code IGregTechTileEntity} 且手持合法 GT 覆盖板，但严格排除手持胶带对多方块维护仓执行免潜行一键维修。
+         */
+        public static boolean isGtCoverInstallInteraction(boolean targetIsGregTechTile,
+                                                          boolean heldIsGregTechCover,
+                                                          boolean isMaintenanceDuctTapeRepair) {
+            return targetIsGregTechTile && heldIsGregTechCover && !isMaintenanceDuctTapeRepair;
+        }
+
+        /** 判断本次 {@code USE_ITEM} 右键是否必须同步按住客户端+服务端双端潜行键（安装 GT 覆盖板或手持实体方块贴可交互机器/仓室放置）。 */
+        public static boolean requiresSneakRightClick(boolean isGtCoverInstall,
+                                                      boolean isHeldItemBlock,
+                                                      boolean targetRequiresSneak) {
+            return isGtCoverInstall || (isHeldItemBlock && targetRequiresSneak);
+        }
+
+        /** 判断本次 {@code USE_ITEM} 右键是否应开启意外容器 GUI 弹窗抑制，防止贴机器装覆盖板或放方块误开界面卡死。 */
+        public static boolean shouldSuppressAutoGuiPopup(boolean isGtCoverInstall,
+                                                         boolean isHeldItemBlock) {
+            return isGtCoverInstall || isHeldItemBlock;
+        }
+
+        /**
+         * 校验表面局部二维坐标 {@code (u, v)} 是否严格落在格雷科技 {@code GTUtility.determineWrenchingSide}
+         * 的中心九宫格区域 {@code [0.28, 0.72]} 内（避开 {@code < 0.25} 与 {@code > 0.75} 的邻面/背面折射区）。
+         */
+        public static boolean isCenterCoverAimSubCoord(double u, double v) {
+            return u >= 0.28D && u <= 0.72D && v >= 0.28D && v <= 0.72D;
+        }
+
+        /** 校验格雷科技覆盖板安装后置条件：目标朝向面已检测到覆盖板，或玩家主背包同名覆盖板数量确实减少。 */
+        public static boolean isCoverInstallVerified(int invCountBefore,
+                                                     int invCountAfter,
+                                                     boolean targetSideHasCoverAfter) {
+            return targetSideHasCoverAfter || (invCountBefore > 0 && invCountAfter < invCountBefore);
+        }
+
+        /** 校验通过 {@code USE_ITEM} 手持 {@code ItemBlock} 贴面放置方块的后置条件：背包方块数量减少或目标落点已由可替换格变为实体方块。 */
+        public static boolean isItemBlockPlaceVerified(int invCountBefore,
+                                                       int invCountAfter,
+                                                       boolean placeTargetWasReplaceable,
+                                                       boolean placeTargetNowSolid) {
+            return (invCountBefore > 0 && invCountAfter < invCountBefore)
+                    || (placeTargetWasReplaceable && placeTargetNowSolid);
+        }
+    }
+
+    private enum VerifyMode {
+        NONE,
+        GT_COVER,
+        ITEM_BLOCK_PLACE
     }
 
     private enum Phase {
@@ -109,6 +169,12 @@ public final class UseItemOnBlockAction implements IExecutionStep {
     private int swapRetries;
     private int settleTicks;
     private int doneCount;
+    private VerifyMode pendingVerifyMode = VerifyMode.NONE;
+    private ForgeDirection pendingCoverSide = ForgeDirection.UNKNOWN;
+    private BlockPos3 pendingPlaceTargetPos;
+    private boolean pendingPlaceTargetWasReplaceable;
+    private int pendingInvCountBefore;
+    private int useVerifyRetries;
     private String failureReason = "";
 
     public UseItemOnBlockAction(BlockPos3 pos, ItemKey itemKey, int repeatCount, ForgeDirection preferredSide) {
@@ -136,9 +202,20 @@ public final class UseItemOnBlockAction implements IExecutionStep {
         switch (phase) {
             case WALK: {
                 com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
-                // 按当前待用容器的液体射线拦截规则（空桶拦截水面、满桶穿透水面）校验是否已具备指定面无遮挡视线（FIX-025）
-                boolean stopOnLiquid = resolveStopOnLiquid(mc, null);
-                if (resolveVerifiedAim(mc, stopOnLiquid, null) != null) {
+                boolean pendingCoverInstall = isPendingGtCoverInstall(mc, null);
+                if (pendingCoverInstall && doneCount == 0
+                        && preferredSide != null && preferredSide != ForgeDirection.UNKNOWN
+                        && com.gtnhrts.world.GtMachineInspector.hasGregTechCoverAtSide(
+                                mc.theWorld.getTileEntity(pos.x, pos.y, pos.z), preferredSide)) {
+                    failureReason = "Target side " + preferredSide + " of @" + pos + " already has a GT cover installed";
+                    return Status.FAILED;
+                }
+                // 按当前待用容器的液体射线拦截规则（空桶拦截水面、满桶穿透水面）或 GT 覆盖板中心九宫格视线校验是否已就位（FIX-025 / FIX-064）
+                boolean stopOnLiquid = !pendingCoverInstall && resolveStopOnLiquid(mc, null);
+                boolean hasDirectAim = pendingCoverInstall
+                        ? resolveGtCoverAim(mc, resolveDesiredCoverSide(mc, InputOverrideHandler.getEyePosition(mc.thePlayer))) != null
+                        : resolveVerifiedAim(mc, stopOnLiquid, null) != null;
+                if (hasDirectAim) {
                     BaritoneEngine.get().cancel();
                     pathStarted = false;
                     walkTicks = 0;
@@ -173,7 +250,9 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     }
                 } else if (!BaritoneEngine.get().isBusy()) {
                     pathStarted = false;
-                    boolean hasLos = resolveVerifiedAim(mc, stopOnLiquid, null) != null;
+                    boolean hasLos = pendingCoverInstall
+                            ? resolveGtCoverAim(mc, resolveDesiredCoverSide(mc, InputOverrideHandler.getEyePosition(mc.thePlayer))) != null
+                            : resolveVerifiedAim(mc, stopOnLiquid, null) != null;
                     double distSq = mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
                     if (UseItemPolicy.shouldTransitionWalkToUse(hasLos, distSq, pathAttempts, 4)) {
                         walkTicks = 0;
@@ -226,6 +305,57 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
+                Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+                net.minecraft.tileentity.TileEntity targetTe = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+                boolean isGtCoverInstall = isPendingGtCoverInstall(mc, held);
+                if (isGtCoverInstall) {
+                    ForgeDirection desiredCoverSide = resolveDesiredCoverSide(mc, eye);
+                    if (com.gtnhrts.world.GtMachineInspector.hasGregTechCoverAtSide(targetTe, desiredCoverSide)) {
+                        failureReason = "Target side " + desiredCoverSide + " of @" + pos + " already has a GT cover installed";
+                        return Status.FAILED;
+                    }
+                    InputOverrideHandler.AimHit coverAim = resolveGtCoverAim(mc, desiredCoverSide);
+                    double coverDistSq = mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
+                    if (coverAim == null && (coverDistSq > 20.25 || (vantageRewalks < 3
+                            && InputOverrideHandler.findBestLineOfSightStandPosForSide(
+                                    mc, pos, desiredCoverSide, false, true) != null))) {
+                        vantageRewalks++;
+                        pathStarted = false;
+                        walkTicks = 0;
+                        pathAttempts = 0;
+                        phase = Phase.WALK;
+                        return Status.RUNNING;
+                    }
+                    int side;
+                    Vec3 hitVec;
+                    Rotation rot;
+                    if (coverAim != null && coverAim.hit != null && coverAim.hit.hitVec != null) {
+                        side = coverAim.hit.sideHit;
+                        hitVec = coverAim.hit.hitVec;
+                        rot = coverAim.rotation;
+                    } else {
+                        side = desiredCoverSide.ordinal();
+                        double hx = pos.x + 0.5 + desiredCoverSide.offsetX * 0.5;
+                        double hy = pos.y + 0.5 + desiredCoverSide.offsetY * 0.5;
+                        double hz = pos.z + 0.5 + desiredCoverSide.offsetZ * 0.5;
+                        hitVec = Vec3.createVectorHelper(hx, hy, hz);
+                        rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hx, hy, hz);
+                    }
+                    com.gtnhrts.baritone.BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
+                    InputOverrideHandler.syncPlayerPosAndLookPacket(mc, rot);
+                    com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(1500L);
+
+                    pendingVerifyMode = VerifyMode.GT_COVER;
+                    pendingCoverSide = desiredCoverSide;
+                    pendingInvCountBefore = countMatchingInMainInventory(mc);
+                    InputOverrideHandler.rightClickBlockWithSneak(
+                            mc, held, pos.x, pos.y, pos.z, side, hitVec, true);
+                    mc.thePlayer.swingItem();
+                    settleTicks = 10;
+                    phase = Phase.SETTLE;
+                    return Status.RUNNING;
+                }
+
                 // 若当前站位无法无遮挡命中指定面且附近存在更优侧向视线站位（限最多重走 3 次），先退回 WALK 微调站位
                 boolean stopOnLiquid = resolveStopOnLiquid(mc, held);
                 InputOverrideHandler.AimHit aim = resolveVerifiedAim(mc, stopOnLiquid, held);
@@ -240,7 +370,6 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                     phase = Phase.WALK;
                     return Status.RUNNING;
                 }
-                Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
                 // 使用经校验的实际射线命中方块坐标（兼容深井倒水时借用相邻内壁面命中的等效落点坐标，FIX-025）
                 int hitX = pos.x;
                 int hitY = pos.y;
@@ -267,20 +396,94 @@ public final class UseItemOnBlockAction implements IExecutionStep {
                 // 同步服务端玩家坐标与精确朝向角（供 ItemBucket 服务端射线追踪计算与客户端完全一致的落点），并严格复现原版两段式右键契约
                 InputOverrideHandler.syncPlayerPosAndLookPacket(mc, rot);
 
-                boolean accepted = mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
-                        hitX, hitY, hitZ, side, hitVec);
+                boolean isHeldItemBlock = held.getItem() instanceof net.minecraft.item.ItemBlock;
+                boolean targetNeedsSneak = BlockPlaceAction.shouldSneakForSupport(
+                        mc.theWorld, new BlockPos3(hitX, hitY, hitZ));
+                boolean needSneak = UseItemPolicy.requiresSneakRightClick(false, isHeldItemBlock, targetNeedsSneak);
+                if (UseItemPolicy.shouldSuppressAutoGuiPopup(false, isHeldItemBlock)) {
+                    com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(1500L);
+                }
+                if (isHeldItemBlock) {
+                    ForgeDirection sideDir = ForgeDirection.getOrientation(side);
+                    boolean hitReplaceable = isReplaceableBlock(mc.theWorld, hitX, hitY, hitZ);
+                    pendingPlaceTargetPos = hitReplaceable
+                            ? new BlockPos3(hitX, hitY, hitZ)
+                            : new BlockPos3(hitX + sideDir.offsetX, hitY + sideDir.offsetY, hitZ + sideDir.offsetZ);
+                    pendingPlaceTargetWasReplaceable = isReplaceableBlock(
+                            mc.theWorld, pendingPlaceTargetPos.x, pendingPlaceTargetPos.y, pendingPlaceTargetPos.z);
+                    pendingInvCountBefore = countMatchingInMainInventory(mc);
+                    pendingVerifyMode = VerifyMode.ITEM_BLOCK_PLACE;
+                } else {
+                    pendingVerifyMode = VerifyMode.NONE;
+                }
+
+                boolean accepted = InputOverrideHandler.rightClickBlockWithSneak(
+                        mc, held, hitX, hitY, hitZ, side, hitVec, needSneak);
                 ItemStack after = mc.thePlayer.inventory.getCurrentItem();
-                if (UseItemPolicy.shouldFallbackToSendUseItem(accepted, after != null && after.stackSize > 0)) {
+                if (UseItemPolicy.shouldFallbackToSendUseItem(
+                        accepted, after != null && after.stackSize > 0, isHeldItemBlock)) {
                     InputOverrideHandler.sendUseItemFacing(mc, after, rot);
                 }
                 mc.thePlayer.swingItem();
-                doneCount++;
-                settleTicks = 6;
+                if (pendingVerifyMode == VerifyMode.NONE) {
+                    doneCount++;
+                    settleTicks = 6;
+                } else {
+                    settleTicks = 10;
+                }
                 phase = Phase.SETTLE;
                 return Status.RUNNING;
             }
 
             case SETTLE: {
+                if (pendingVerifyMode == VerifyMode.GT_COVER) {
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    int invNow = countMatchingInMainInventory(mc);
+                    boolean hasCoverNow = com.gtnhrts.world.GtMachineInspector.hasGregTechCoverAtSide(
+                            mc.theWorld.getTileEntity(pos.x, pos.y, pos.z), pendingCoverSide);
+                    if (UseItemPolicy.isCoverInstallVerified(pendingInvCountBefore, invNow, hasCoverNow)) {
+                        doneCount++;
+                        useVerifyRetries = 0;
+                        pendingVerifyMode = VerifyMode.NONE;
+                        phase = Phase.USE;
+                        return Status.RUNNING;
+                    }
+                    if (--settleTicks <= 0) {
+                        if (++useVerifyRetries >= 3) {
+                            failureReason = "Failed to install GT cover " + itemKey.displayName
+                                    + " on side " + pendingCoverSide + " of @" + pos;
+                            return Status.FAILED;
+                        }
+                        pendingVerifyMode = VerifyMode.NONE;
+                        phase = Phase.USE;
+                    }
+                    return Status.RUNNING;
+                }
+                if (pendingVerifyMode == VerifyMode.ITEM_BLOCK_PLACE) {
+                    com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    int invNow = countMatchingInMainInventory(mc);
+                    boolean nowSolid = pendingPlaceTargetPos != null
+                            && !isReplaceableBlock(mc.theWorld,
+                                    pendingPlaceTargetPos.x, pendingPlaceTargetPos.y, pendingPlaceTargetPos.z);
+                    if (UseItemPolicy.isItemBlockPlaceVerified(
+                            pendingInvCountBefore, invNow, pendingPlaceTargetWasReplaceable, nowSolid)) {
+                        doneCount++;
+                        useVerifyRetries = 0;
+                        pendingVerifyMode = VerifyMode.NONE;
+                        phase = Phase.USE;
+                        return Status.RUNNING;
+                    }
+                    if (--settleTicks <= 0) {
+                        if (++useVerifyRetries >= 3) {
+                            failureReason = "Placement of " + itemKey.displayName
+                                    + " on @" + pos + " was rejected or obstructed";
+                            return Status.FAILED;
+                        }
+                        pendingVerifyMode = VerifyMode.NONE;
+                        phase = Phase.USE;
+                    }
+                    return Status.RUNNING;
+                }
                 if (--settleTicks <= 0) {
                     phase = Phase.USE;
                 }
@@ -363,6 +566,157 @@ public final class UseItemOnBlockAction implements IExecutionStep {
             }
         }
         return -1;
+    }
+
+    private int countMatchingInMainInventory(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return 0;
+        ItemStack[] main = mc.thePlayer.inventory.mainInventory;
+        int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(main.length);
+        int total = 0;
+        for (int i = 0; i < scanLen; i++) {
+            ItemStack st = main[i];
+            if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, itemKey)) {
+                total += st.stackSize;
+            }
+        }
+        return total;
+    }
+
+    private static boolean isReplaceableBlock(net.minecraft.world.World world, int x, int y, int z) {
+        if (world == null) return false;
+        net.minecraft.block.Block b = world.getBlock(x, y, z);
+        return b == null || b.isAir(world, x, y, z) || b.isReplaceable(world, x, y, z);
+    }
+
+    private boolean isPendingGtCoverInstall(Minecraft mc, ItemStack explicitHeld) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null) return false;
+        net.minecraft.tileentity.TileEntity te = mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
+        if (!com.gtnhrts.world.GtMachineInspector.isGregTechTileEntity(te)) return false;
+        ItemStack st = explicitHeld;
+        if (st == null) {
+            int slot = findMatchingSlot(mc);
+            if (slot >= 0) st = mc.thePlayer.inventory.mainInventory[slot];
+        }
+        if (st == null) return false;
+        return UseItemPolicy.isGtCoverInstallInteraction(
+                true,
+                com.gtnhrts.world.GtMachineInspector.isGregTechCoverItem(st),
+                com.gtnhrts.world.GtMachineInspector.isMaintenanceDuctTapeRepair(te, st));
+    }
+
+    private ForgeDirection resolveDesiredCoverSide(Minecraft mc, Vec3 eye) {
+        if (preferredSide != null && preferredSide != ForgeDirection.UNKNOWN) {
+            return preferredSide;
+        }
+        return ForgeDirection.getOrientation(chooseSide(mc, eye));
+    }
+
+    /**
+     * 为格雷科技覆盖板安装解析严格满足 {@code GTUtility.determineWrenchingSide == desiredSide} 的无遮挡射线命中点（FIX-064）：
+     * <ol>
+     *   <li>首选在 {@code desiredSide} 本面的中心安全区 {@code [0.32..0.68]} 内执行真实射线采样，彻底杜绝边缘命中折射至邻面；</li>
+     *   <li>若 {@code desiredSide} 紧贴地面或邻接管道无直视角度，则回退在尚未安装覆盖板的暴露相邻面上按九宫格边缘采样折射至 {@code desiredSide}。</li>
+     * </ol>
+     */
+    private InputOverrideHandler.AimHit resolveGtCoverAim(Minecraft mc, ForgeDirection desiredSide) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null
+                || desiredSide == null || desiredSide == ForgeDirection.UNKNOWN) {
+            return null;
+        }
+        net.minecraft.world.World world = mc.theWorld;
+        Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+        double reach = mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D;
+        double reachSq = reach * reach;
+
+        // 1. 首选直瞄目标面中心 [0.32..0.68] 九点网格
+        double[][] centerUv = {
+                {0.50, 0.50},
+                {0.36, 0.50},
+                {0.64, 0.50},
+                {0.50, 0.36},
+                {0.50, 0.64},
+                {0.36, 0.36},
+                {0.64, 0.36},
+                {0.36, 0.64},
+                {0.64, 0.64}
+        };
+        int wantOrd = desiredSide.ordinal();
+        for (double[] uv : centerUv) {
+            if (!UseItemPolicy.isCenterCoverAimSubCoord(uv[0], uv[1])) continue;
+            double[] local = mapFaceSubCoord(desiredSide, uv[0], uv[1]);
+            double tx = pos.x + local[0];
+            double ty = pos.y + local[1];
+            double tz = pos.z + local[2];
+            double dx = tx - eye.xCoord, dy = ty - eye.yCoord, dz = tz - eye.zCoord;
+            if (dx * dx + dy * dy + dz * dz > reachSq) continue;
+            Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, tx, ty, tz);
+            net.minecraft.util.MovingObjectPosition hit = InputOverrideHandler.rayTraceFromEye(world, eye, rot, reach, false);
+            if (hit != null && hit.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK
+                    && hit.blockX == pos.x && hit.blockY == pos.y && hit.blockZ == pos.z
+                    && hit.sideHit == wantOrd && hit.hitVec != null) {
+                float fx = (float) (hit.hitVec.xCoord - pos.x);
+                float fy = (float) (hit.hitVec.yCoord - pos.y);
+                float fz = (float) (hit.hitVec.zCoord - pos.z);
+                if (com.gtnhrts.world.GtMachineInspector.resolveGregTechWrenchingSide(desiredSide, fx, fy, fz) == desiredSide) {
+                    return new InputOverrideHandler.AimHit(rot, hit);
+                }
+            }
+        }
+
+        // 2. 若目标面被地板或管道紧贴遮挡，允许借用未装覆盖板的其它可见面九宫格边缘折射安装到 desiredSide
+        net.minecraft.tileentity.TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
+        double[] wrenchSamples = {0.50D, 0.14D, 0.86D};
+        for (ForgeDirection face : ForgeDirection.VALID_DIRECTIONS) {
+            if (face == desiredSide) continue;
+            if (com.gtnhrts.world.GtMachineInspector.hasGregTechCoverAtSide(te, face)) continue;
+            int faceOrd = face.ordinal();
+            for (double u : wrenchSamples) {
+                for (double v : wrenchSamples) {
+                    double[] local = mapFaceSubCoord(face, u, v);
+                    if (com.gtnhrts.world.GtMachineInspector.resolveGregTechWrenchingSide(
+                            face, (float) local[0], (float) local[1], (float) local[2]) != desiredSide) {
+                        continue;
+                    }
+                    double tx = pos.x + local[0];
+                    double ty = pos.y + local[1];
+                    double tz = pos.z + local[2];
+                    double dx = tx - eye.xCoord, dy = ty - eye.yCoord, dz = tz - eye.zCoord;
+                    if (dx * dx + dy * dy + dz * dz > reachSq) continue;
+                    Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, tx, ty, tz);
+                    net.minecraft.util.MovingObjectPosition hit = InputOverrideHandler.rayTraceFromEye(world, eye, rot, reach, false);
+                    if (hit != null && hit.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK
+                            && hit.blockX == pos.x && hit.blockY == pos.y && hit.blockZ == pos.z
+                            && hit.sideHit == faceOrd && hit.hitVec != null) {
+                        float fx = (float) (hit.hitVec.xCoord - pos.x);
+                        float fy = (float) (hit.hitVec.yCoord - pos.y);
+                        float fz = (float) (hit.hitVec.zCoord - pos.z);
+                        if (com.gtnhrts.world.GtMachineInspector.resolveGregTechWrenchingSide(face, fx, fy, fz) == desiredSide) {
+                            return new InputOverrideHandler.AimHit(rot, hit);
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static double[] mapFaceSubCoord(ForgeDirection face, double u, double v) {
+        switch (face) {
+            case DOWN:
+                return new double[]{u, 0.02D, v};
+            case UP:
+                return new double[]{u, 0.98D, v};
+            case NORTH:
+                return new double[]{u, v, 0.02D};
+            case SOUTH:
+                return new double[]{u, v, 0.98D};
+            case WEST:
+                return new double[]{0.02D, v, u};
+            case EAST:
+                return new double[]{0.98D, v, u};
+            default:
+                return new double[]{0.50D, 0.50D, 0.50D};
+        }
     }
 
     private int chooseSide(Minecraft mc, Vec3 eye) {

@@ -54,6 +54,19 @@ public final class HeadlessContainerHelper {
             if (!autoActive) return !suppressedLateReply;
             return production && !requested;
         }
+
+        /**
+         * 判断非开窗类自动化交互（如潜行贴机器放置方块或安装 GT 覆盖板）触发的意外服务端容器弹窗是否应被静默拦截并立即关闭，
+         * 防止该意外弹窗被误判为玩家手动开窗而将任务永久阻塞在“等待玩家完成容器交互”。
+         */
+        public static boolean shouldSuppressUnintendedAutoGui(boolean manualRequest,
+                                                              boolean explicitAutoOpenRequested,
+                                                              long suppressUnintendedUntilMs,
+                                                              long nowMs) {
+            return !manualRequest
+                    && !explicitAutoOpenRequested
+                    && isSuppressionActive(suppressUnintendedUntilMs, nowMs);
+        }
     }
 
     /** 在 RTS 界面内以无头模式运行时当前挂载的隐藏 GuiContainer（若有）。 */
@@ -66,6 +79,8 @@ public final class HeadlessContainerHelper {
     private static long lastAutoOpenRequestMs;
     private static NativeGuiOpenAttempt<Container> exactAutoOpen;
     private static long suppressLateAutoContainerUntilMs;
+    /** 非开窗类自动化右键（如放置方块、贴覆盖板）期间开启的意外容器弹窗抑制截止时间戳。 */
+    private static long suppressUnintendedAutoGuiUntilMs;
     private static boolean bogoChecked;
     private static java.lang.reflect.Field bogoCanTakeField;
 
@@ -78,6 +93,7 @@ public final class HeadlessContainerHelper {
     /** 记录自动化动作刚刚发出了打开容器请求包（如使用 AE2 无线终端或右键方块）。 */
     public static void markAutoContainerOpenRequested() {
         exactAutoOpen = null;
+        suppressUnintendedAutoGuiUntilMs = 0L;
         lastAutoOpenRequestMs = System.currentTimeMillis();
     }
 
@@ -95,7 +111,20 @@ public final class HeadlessContainerHelper {
         exactAutoOpen = null;
         lastAutoOpenRequestMs = 0L;
         suppressLateAutoContainerUntilMs = 0L;
+        suppressUnintendedAutoGuiUntilMs = 0L;
         manualOpenUntilMs = System.currentTimeMillis() + AUTO_OPEN_CORRELATION_MS;
+    }
+
+    /**
+     * 记录自动化动作刚刚执行了一次明确不希望打开 GUI 容器的世界交互（如贴着机器/仓室潜行放方块或安装 GT 覆盖板）。
+     * 若在 {@code windowMs} 窗口内意外收到服务端开窗事件，将自动拦截并在下一 tick 发送关窗包，绝不污染 {@code playerWindows}。
+     */
+    public static void markAutoNonGuiInteraction(long windowMs) {
+        long now = System.currentTimeMillis();
+        long targetUntil = now + Math.max(200L, Math.min(windowMs, 4000L));
+        if (targetUntil > suppressUnintendedAutoGuiUntilMs) {
+            suppressUnintendedAutoGuiUntilMs = targetUntil;
+        }
     }
 
     public static boolean isPlayerOwnedWindow(Minecraft mc) {
@@ -562,6 +591,21 @@ public final class HeadlessContainerHelper {
         boolean requested = LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, now);
         boolean late = !autoActive && LatePopupPolicy.isSuppressionActive(suppressLateAutoContainerUntilMs, now);
         boolean manual = LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, now);
+        if (LatePopupPolicy.shouldSuppressUnintendedAutoGui(manual, requested, suppressUnintendedAutoGuiUntilMs, now)) {
+            if (activeHeadlessGui != null && activeHeadlessGui != incoming) {
+                try {
+                    activeHeadlessGui.onGuiClosed();
+                } catch (Throwable ignored) {}
+            }
+            mc.thePlayer.openContainer = container;
+            activeHeadlessGui = incoming;
+            pendingDeferredCloseContainer = container;
+            pendingDeferredCloseTicks = 20;
+            event.setCanceled(true);
+            GtnhRtsMod.LOG.info("[HeadlessContainer] Suppressed unintended GUI {} opened during non-GUI automated action",
+                    incoming.getClass().getSimpleName());
+            return;
+        }
         if (exactAutoOpen != null && requested && autoActive && !manual) {
             NativeGuiOpenAttempt.Event kind = exactAutoOpen.observe(incoming.getClass().getName(), container, container.windowId == 0);
             if (kind == NativeGuiOpenAttempt.Event.LOCAL_PREVIEW) {

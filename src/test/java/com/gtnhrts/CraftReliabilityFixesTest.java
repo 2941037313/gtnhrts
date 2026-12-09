@@ -5417,4 +5417,139 @@ class CraftReliabilityFixesTest {
                 .shouldAutoAdvanceAfterCompletion(runningQueue, queue.size()),
                 "8x 小型线圈收货后队列为空且无残留旧单，严禁复活已取消的 128x 石墨粉");
     }
+
+    /**
+     * [FIX-063 / BUG-063] 验证贴机器/多方块仓室放置方块时的纯实体支撑面优选、客户端+服务端双端潜行同步契约与意外 GUI 弹窗抑制。
+     */
+    @Test
+    void fix063BlockPlaceInteractiveSupportPreferenceDualSneakAndGuiSuppression() {
+        // 1. 可交互依附方块识别：带 TileEntity 的 GT 机器/仓室及无 TE 工作台/门/箱子必须潜行；普通石块与 GT 外壳/加热线圈无需潜行
+        assertTrue(com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+                .requiresSneakForSupport(true, true, "BlockMachines", "gregtech:gt.blockmachines"),
+                "GT 机器与多方块仓室具有 TileEntity 与交互界面，贴面放置方块时必须潜行右键");
+        assertTrue(com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+                .requiresSneakForSupport(false, false, "BlockWorkbench", "minecraft:crafting_table"),
+                "原版工作台虽无 TileEntity 但右键会开窗，必须潜行右键");
+        assertFalse(com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+                .requiresSneakForSupport(false, false, "BlockCasings5", "gregtech:gt.blockcasings5"),
+                "GT 隔热机械方块与镍铬加热线圈无 GUI 且无 TileEntity，属于纯实体安全支撑面");
+        assertFalse(com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+                .requiresSneakForSupport(false, false, "BlockStone", "minecraft:stone"));
+
+        // 2. 支撑锚点排序：普通方块/线圈在下方为带 GUI 仓室（索引 0）而北侧为已放好的无 GUI 外壳（索引 1）时，优先依附索引 1
+        java.util.List<Integer> coilOrder = com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+                .orderCandidateSupports(
+                        false,
+                        new int[]{0, 1, 2},
+                        new boolean[]{true, true, false},
+                        new boolean[]{true, false, false},
+                        new boolean[]{true, false, false});
+        assertEquals(Arrays.asList(1, 0), coilOrder,
+                "普通方块放置应优先依附无 GUI 的纯实体支撑面（1），将带 GUI 仓室支撑面（0）降为次选回退");
+
+        // GT6 管道/线缆（preferGtNeighbor=true）则优先依附相邻 GT 方块（索引 0）以触发放置即自动连通
+        java.util.List<Integer> pipeOrder = com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+                .orderCandidateSupports(
+                        true,
+                        new int[]{0, 1},
+                        new boolean[]{true, true},
+                        new boolean[]{true, false},
+                        new boolean[]{true, false});
+        assertEquals(Arrays.asList(0, 1), pipeOrder);
+
+        // 3. 站位评分优待能直视非交互纯实体支撑面的安全站位
+        double plainLosScore = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+                330, 5, -275, 331, 5, -275, 330, 5, -276, 0, 0,
+                false, false, true, true, true, false, false, 0, false);
+        double interactiveOnlyLosScore = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+                330, 5, -275, 331, 5, -275, 330, 5, -276, 0, 0,
+                false, false, true, true, true, false, false, 0, true);
+        assertTrue(plainLosScore < interactiveOnlyLosScore,
+                "同距离站位应优先选择能直视纯实体无 GUI 支撑面的一侧");
+
+        // 4. 客户端 movementInput.sneak 与服务端 C0BPacketEntityAction(1/2) 双端同步契约
+        assertTrue(com.gtnhrts.baritone.control.InputOverrideHandler.SneakRightClickPolicy
+                .shouldSendSneakPackets(true, false));
+        assertFalse(com.gtnhrts.baritone.control.InputOverrideHandler.SneakRightClickPolicy
+                .shouldSendSneakPackets(true, true),
+                "玩家原本已处于潜行态时不得重复补发或提前解除潜行包");
+        assertTrue(com.gtnhrts.baritone.control.InputOverrideHandler.SneakRightClickPolicy
+                .effectiveClientSneakDuringClick(true, false),
+                "调用 onPlayerRightClick 期间客户端 movementInput.sneak 必须为 true，防止 EntityPlayerSP.isSneaking() 返回 false");
+        assertFalse(com.gtnhrts.baritone.control.InputOverrideHandler.SneakRightClickPolicy
+                .restoredMovementSneakAfterClick(false));
+
+        // 5. 非开窗类自动化动作期间意外服务端容器弹窗抑制：静默拦截并关窗，绝不误判为玩家手动开窗而卡死在“等待玩家完成容器交互”
+        assertTrue(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy
+                .shouldSuppressUnintendedAutoGui(false, false, 2000L, 1500L));
+        assertFalse(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy
+                .shouldSuppressUnintendedAutoGui(true, false, 2000L, 1500L),
+                "真人玩家主动右键触发的容器界面绝不拦截");
+        assertFalse(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy
+                .shouldSuppressUnintendedAutoGui(false, true, 2000L, 1500L),
+                "自动化显式请求打开的机器/箱子容器绝不误拦截");
+    }
+
+    /**
+     * [FIX-064 / BUG-060 / DOT-COVER-03] 验证 USE_ITEM 安装 GT 覆盖板及手持实体方块贴机器放置时的双端潜行、九宫格中心瞄准、维护仓胶带豁免与后置验真。
+     */
+    @Test
+    void fix064UseItemGtCoverAndItemBlockSneakCenterAimAndPostconditionVerification() {
+        // 1. GT 覆盖板交互判定：GT 机器 + 电动泵/传送带等覆盖板启用覆盖板安装模式；维护仓正面贴胶带维修必须豁免不潜行
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isGtCoverInstallInteraction(true, true, false));
+        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isGtCoverInstallInteraction(true, true, true),
+                "手持胶带修复多方块维护仓必须走免潜行维修分支，绝不能潜行贴成装饰胶带板");
+        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isGtCoverInstallInteraction(true, false, false));
+
+        // 2. 双端潜行、意外弹窗抑制与禁用空气 sendUseItem 补发契约
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .requiresSneakRightClick(true, false, true),
+                "向 GT 机器安装覆盖板必须双端同步潜行右键");
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .requiresSneakRightClick(false, true, true),
+                "通过 USE_ITEM 手持线圈等 ItemBlock 点击带 GUI 机器/仓室放方块时必须双端潜行右键");
+        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .requiresSneakRightClick(false, true, false),
+                "点击无 GUI 的纯实体外壳放方块无需强制潜行");
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .shouldSuppressAutoGuiPopup(true, false));
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .shouldSuppressAutoGuiPopup(false, true));
+        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .shouldFallbackToSendUseItem(false, true, true),
+                "覆盖板与实体方块严禁回退发送空气 sendUseItem 包");
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .shouldFallbackToSendUseItem(false, true, false),
+                "水桶/粘土桶等流体容器在未被方块消费时必须保留 sendUseItem 空气倒液/舀液逻辑");
+
+        // 3. GTUtility.determineWrenchingSide 中心安全瞄准子区域 [0.28..0.72] 校验（避开 <0.25 与 >0.75 的邻面/背面折射区）
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isCenterCoverAimSubCoord(0.50D, 0.50D));
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isCenterCoverAimSubCoord(0.36D, 0.64D));
+        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isCenterCoverAimSubCoord(0.20D, 0.50D),
+                "0.20 < 0.25 会被 GT 九宫格折射到相邻侧面，严禁作为目标面直瞄点");
+        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isCenterCoverAimSubCoord(0.85D, 0.85D));
+
+        // 4. 覆盖板安装与 ItemBlock 贴面放置后置条件验真：未消耗且未装上/未成块时严禁谎报成功
+        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isCoverInstallVerified(2, 2, false),
+                "覆盖板既未消耗且目标面仍无覆盖板时必须判定未生效并触发重试/诚实报错");
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isCoverInstallVerified(2, 1, false));
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isCoverInstallVerified(2, 2, true));
+
+        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isItemBlockPlaceVerified(16, 16, true, false));
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isItemBlockPlaceVerified(16, 15, true, false));
+        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+                .isItemBlockPlaceVerified(16, 16, true, true));
+    }
 }
