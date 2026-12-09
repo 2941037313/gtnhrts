@@ -3677,9 +3677,13 @@ public final class InGameRecipeSource implements IRecipeSource {
         }
         if (st.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
             Item item = st.getItem();
-            ItemKey m0 = ItemKeyAdapter.fromStack(new ItemStack(item, 1, 0));
-            if (m0 != null && !alts.contains(m0)) {
-                alts.add(m0);
+            // FIX-049：仅在具备子类型（hasSubtypes）或不可损耗物品上才将 meta=0 作为子类型展开；
+            // 对 ItemCanisterGeneric 等以损伤值编码液量的可损耗流体容器，damage=0 代表满液状态（#fluid=oil），绝不可混入空罐通配替代项！
+            if (!item.isDamageable() || item.getHasSubtypes()) {
+                ItemKey m0 = ItemKeyAdapter.fromStack(new ItemStack(item, 1, 0));
+                if (m0 != null && !alts.contains(m0)) {
+                    alts.add(m0);
+                }
             }
             if (item.getHasSubtypes()) {
                 try {
@@ -3770,8 +3774,11 @@ public final class InGameRecipeSource implements IRecipeSource {
                 }
             }
         } catch (Throwable ignored) {}
-        // 装满流体的容器（水桶、粘土水桶、牛奶桶、流体单元）在参与合成后会被排空！
-        if (ItemKeyAdapter.getContainedFluid(stack) != null) {
+        // 装满流体的容器（水桶、粘土水桶、牛奶桶、流体单元）以及采用损伤值计量液位/气压/电量的星系空罐、氧气罐与电池（FIX-049）
+        // 在工作台合成中属于消耗性组件（如 oilCanisterPartial@32767 若置 damage=0 探测会假装成满油罐返还空罐），绝非免消耗合成工具！
+        if (item instanceof IFluidContainerItem
+                || ItemKeyAdapter.getContainedFluid(stack) != null
+                || com.gtnhrts.baritone.world.ToolSet1710.isNonShatteringGaugeItem(stack)) {
             return false;
         }
         if (item.hasContainerItem(stack)) {
@@ -3783,6 +3790,9 @@ public final class InGameRecipeSource implements IRecipeSource {
                 if (stack.getItemDamage() == OreDictionary.WILDCARD_VALUE) {
                     probe = stack.copy();
                     probe.setItemDamage(0);
+                    if (ItemKeyAdapter.getContainedFluid(probe) != null) {
+                        return false;
+                    }
                 }
                 ItemStack container = item.getContainerItem(probe);
                 if (container != null && container.getItem() == item) {

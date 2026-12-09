@@ -56,13 +56,17 @@ public final class StorageDepositAction implements IExecutionStep {
         }
 
         /**
-         * 判断给定物品是否属于不可堆叠的可复用单件工具（涵盖带耐久工具、GT 元工具、撬棍、木砖模、凿子及匠魂工具，排除流体容器）。
+         * 判断给定物品是否属于不可堆叠的可复用单件工具（涵盖带耐久工具、GT 元工具、撬棍、木砖模、凿子及匠魂工具，
+         * 严格排除流体容器以及星系液体罐、氧气罐、IC2 能量/兰波顿水晶与电池等常需多件同时投入合成的非碎裂标尺组件，FIX-049）。
          */
         public static boolean isReusableSingleToolId(String registryId,
                                                      int maxStackSize,
                                                      boolean isDamageable,
                                                      boolean isFluidContainer) {
             if (isFluidContainer || maxStackSize > 1) return false;
+            if (com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy.isNonShatteringGaugeRegistryId(registryId)) {
+                return false;
+            }
             if (isDamageable) return true;
             if (registryId == null || registryId.isEmpty()) return false;
             String lower = registryId.toLowerCase(java.util.Locale.ROOT);
@@ -339,7 +343,9 @@ public final class StorageDepositAction implements IExecutionStep {
                         ItemKey itemKey = ItemKeyAdapter.fromStack(st);
                         if (itemKey == null || !shouldKeep(st)) continue;
                         if (!EvictionPolicy.isReusableSingleToolId(
-                                itemKey.registryId, st.getMaxStackSize(), st.isItemStackDamageable(), isFluidCont)) {
+                                itemKey.registryId, st.getMaxStackSize(),
+                                st.isItemStackDamageable() && !com.gtnhrts.baritone.world.ToolSet1710.isNonShatteringGaugeItem(st),
+                                isFluidCont)) {
                             continue;
                         }
                         boolean isHotbar = (ps.inventory instanceof net.minecraft.entity.player.InventoryPlayer)
@@ -365,6 +371,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     if (st == null || st.stackSize <= 0) continue;
 
                     boolean emptyFluidCont = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
+                            && !ItemKeyAdapter.isDedicatedModCanisterStack(st)
                             && ItemKeyAdapter.isEmptyFluidContainer(st);
                     boolean isFluidCont = emptyFluidCont || ItemKeyAdapter.getContainedFluid(st) != null;
                     boolean utilityItem = com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st);
@@ -373,7 +380,9 @@ public final class StorageDepositAction implements IExecutionStep {
                             ? ItemKeyAdapter.fromStack(st) : null;
                     boolean deduplicatedTool = itemKey != null
                             && EvictionPolicy.isReusableSingleToolId(
-                                    itemKey.registryId, st.getMaxStackSize(), st.isItemStackDamageable(), isFluidCont);
+                                    itemKey.registryId, st.getMaxStackSize(),
+                                    st.isItemStackDamageable() && !com.gtnhrts.baritone.world.ToolSet1710.isNonShatteringGaugeItem(st),
+                                    isFluidCont);
 
                     // FIX-010：除常驻实用工具外，对重复的第 2..N 把同类可复用工具以及已无法用于合成的残损工具解除保护并优先卸载
                     boolean duplicateOrWornTool = false;

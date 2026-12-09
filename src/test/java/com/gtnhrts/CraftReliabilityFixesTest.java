@@ -4992,4 +4992,75 @@ class CraftReliabilityFixesTest {
         assertEquals(62, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .computeMultiblockTopUpTargetCarryPerSolidKey(62, 1, 3));
     }
+
+    /**
+     * [FIX-049 / BUG-049] 验证星系（Galacticraft / GalaxySpace）空液体罐（oilCanisterPartial@1001, maxDamage=1001）、
+     * 氧气罐（oxygenTankLightFull@900）以及 IC2 能量水晶/兰波顿水晶/电池（maxDamage=27, 0EU 时 damage=26/27）等以损伤值计量液位/气压/电量的非碎裂标尺物品：
+     * 1) 类名与注册名均精确识别为非碎裂标尺物品，彻底解除 ToolSet1710 因 remaining <= toolMinDurability 将空罐/空电池误判为破损报废工具而从库存抹除的缺陷；
+     * 2) 空液体罐 @1001 归一化为通配键 @32767，与配方输入 @32767 精确双向匹配，同时仍与满油罐 #fluid=oil@32767 严格隔离；
+     * 3) 星系专用液体罐不被当作通用空流体单元（UFC）抽液，且多件氧气罐/能量水晶/兰波顿水晶同时投入合成时绝不被 StorageDeposit 误当作“第 2 把重复锻造锤”驱逐！
+     */
+    @Test
+    void fix049GalacticraftEmptyCanisterOxygenTankAndElectricCrystalGaugeItemsNeverRejectedAsBrokenTools() {
+        // 1. 非碎裂标尺类名与接口识别（星系液体罐、氧气罐、电池及 IC2 电力物品/Forge 流体容器）
+        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeClassName("micdoodle8.mods.galacticraft.core.items.ItemCanisterGeneric"));
+        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeClassName("micdoodle8.mods.galacticraft.core.items.ItemOilCanister"));
+        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeClassName("micdoodle8.mods.galacticraft.core.items.ItemOxygenTank"));
+        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeClassName("ic2.api.item.IElectricItem"));
+        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeClassName("net.minecraftforge.fluids.IFluidContainerItem"));
+        assertFalse(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeClassName("net.minecraft.item.ItemPickaxe"));
+
+        // 2. 注册名识别与专用星系液体罐防 UFC 误用保护
+        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeRegistryId("GalacticraftCore:item.oilCanisterPartial"));
+        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeRegistryId("GalaxySpace:item.ModuleSmallFuelCanister"));
+        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeRegistryId("GalacticraftCore:item.oxygenTankLightFull"));
+        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeRegistryId("IC2:itemBatCrystal"));
+        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+                .isNonShatteringGaugeRegistryId("IC2:itemBatLamaCrystal"));
+
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter
+                .isDedicatedModCanisterRegistryId("GalacticraftCore:item.oilCanisterPartial"));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter
+                .isDedicatedModCanisterRegistryId("GalaxySpace:item.liquidOxygenCanister#fluid=liquidoxygen"));
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter
+                .isDedicatedModCanisterRegistryId("IC2:itemFluidCell"));
+
+        // 3. 空罐 @1001 归一化为 @32767 后与配方 @32767 精确匹配，且严格拒绝满油罐 #fluid=oil
+        int normEmptyCanisterMeta = com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.normalizeMeta(1001, true);
+        assertEquals(ItemKey.WILDCARD_META, normEmptyCanisterMeta);
+        ItemKey stockedEmptyCanister = ItemKey.of("GalacticraftCore:item.oilCanisterPartial", normEmptyCanisterMeta, "空罐");
+        ItemKey recipeWantedCanister = ItemKey.of("GalacticraftCore:item.oilCanisterPartial", ItemKey.WILDCARD_META, "空罐");
+        ItemKey filledOilCanister = ItemKey.of("GalacticraftCore:item.oilCanisterPartial#fluid=oil", ItemKey.WILDCARD_META, "原油罐");
+
+        assertTrue(stockedEmptyCanister.matches(recipeWantedCanister));
+        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
+                "GalacticraftCore:item.oilCanisterPartial", normEmptyCanisterMeta, null, null, recipeWantedCanister));
+        assertFalse(filledOilCanister.matches(recipeWantedCanister),
+                "装满原油的油罐 #fluid=oil 严禁混充空罐配方原料");
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
+                "GalacticraftCore:item.oilCanisterPartial", normEmptyCanisterMeta, "oil", null, recipeWantedCanister));
+
+        // 4. StorageDeposit 单件工具去重隔离：多件氧气罐、能量水晶、兰波顿水晶与空罐均为消耗组件，绝不可按重复单件工具驱逐第 2..8 件
+        assertFalse(com.gtnhrts.execution.actions.StorageDepositAction.EvictionPolicy
+                .isReusableSingleToolId("GalacticraftCore:item.oilCanisterPartial", 1, true, false));
+        assertFalse(com.gtnhrts.execution.actions.StorageDepositAction.EvictionPolicy
+                .isReusableSingleToolId("GalacticraftCore:item.oxygenTankLightFull", 1, true, false));
+        assertFalse(com.gtnhrts.execution.actions.StorageDepositAction.EvictionPolicy
+                .isReusableSingleToolId("IC2:itemBatCrystal", 1, true, false));
+        assertFalse(com.gtnhrts.execution.actions.StorageDepositAction.EvictionPolicy
+                .isReusableSingleToolId("IC2:itemBatLamaCrystal", 1, true, false));
+        assertTrue(com.gtnhrts.execution.actions.StorageDepositAction.EvictionPolicy
+                .isReusableSingleToolId("gregtech:gt.metatool.01", 1, false, false),
+                "真实可复用 GT 元工具仍正常保持单件去重保护");
+    }
 }

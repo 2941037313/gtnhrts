@@ -408,6 +408,25 @@ public final class ItemKeyAdapter {
     }
 
     /**
+     * 判断给定物品注册名是否属于星系（Galacticraft / GalaxySpace）专用火箭/设备液体罐组件（如 {@code GalacticraftCore:item.oilCanisterPartial}，FIX-049）：
+     * 此类空罐仅在配方显式指定为固体输入时使用，严禁被普通单/多方块机器当作通用空流体单元（UFC）拿去抽取机器流体槽！
+     */
+    public static boolean isDedicatedModCanisterRegistryId(String registryId) {
+        if (registryId == null || registryId.isEmpty()) return false;
+        int hash = registryId.indexOf('#');
+        String base = hash > 0 ? registryId.substring(0, hash) : registryId;
+        String lower = base.toLowerCase(Locale.ROOT);
+        return (lower.startsWith("galacticraft") || lower.startsWith("galaxyspace:"))
+                && lower.contains("canister");
+    }
+
+    /** 判断真实 {@link ItemStack} 是否属于星系（Galacticraft / GalaxySpace）专用液体罐组件（FIX-049）。 */
+    public static boolean isDedicatedModCanisterStack(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return false;
+        return isDedicatedModCanisterRegistryId(getCachedRegistryId(stack.getItem()));
+    }
+
+    /**
      * 无头安全解析离散固定容量固体流体容器（排除可变毫桶 UFC/大型流体单元）所盛装的流体名称与单件容量（FIX-037）：
      * 实机环境下优先通过一次 {@link #toStack(ItemKey)} + {@link #getContainedFluid(ItemStack)} 解析并写入线程安全缓存（自动覆盖全模组桶/胶囊/单元）；
      * 无头 JUnit 环境下零异常回退至 {@code #fluid=} 标签及标准 IC2/原版/匠魂容器映射表。

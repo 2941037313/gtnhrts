@@ -4428,6 +4428,7 @@ public final class ProductionJob {
             if (st == null || st.stackSize <= 0) continue;
             if (com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st)) continue;
             boolean emptyPartialCell = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
+                    && !ItemKeyAdapter.isDedicatedModCanisterStack(st)
                     && ItemKeyAdapter.isEmptyFluidContainer(st)
                     && ItemKeyAdapter.isPartialFluidContainer(st);
             boolean isFluidCont = emptyPartialCell || ItemKeyAdapter.getContainedFluid(st) != null;
@@ -4458,7 +4459,9 @@ public final class ProductionJob {
             } else if (neededImmediate) {
                 ItemKey ik = ItemKeyAdapter.fromStack(st);
                 if (ik != null && StorageDepositAction.EvictionPolicy.isReusableSingleToolId(
-                        ik.registryId, st.getMaxStackSize(), st.isItemStackDamageable(), isFluidCont)) {
+                        ik.registryId, st.getMaxStackSize(),
+                        st.isItemStackDamageable() && !com.gtnhrts.baritone.world.ToolSet1710.isNonShatteringGaugeItem(st),
+                        isFluidCont)) {
                     String toolSig = ik.registryId + "@" + ik.meta;
                     if (!seenSingleTools.add(toolSig)) {
                         brokenOrDupTool = true;

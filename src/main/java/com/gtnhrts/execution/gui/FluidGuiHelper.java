@@ -332,6 +332,7 @@ public final class FluidGuiHelper {
         int sum = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st != null && st.stackSize > 0
+                    && !ItemKeyAdapter.isDedicatedModCanisterStack(st)
                     && ItemKeyAdapter.isEmptyFluidContainer(st)
                     && ItemKeyAdapter.isPartialFluidContainer(st)) {
                 sum += st.stackSize;
@@ -347,7 +348,9 @@ public final class FluidGuiHelper {
         if (mc == null || mc.thePlayer == null) return 0;
         int sum = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st != null && st.stackSize > 0 && ItemKeyAdapter.isEmptyFluidContainer(st)) {
+            if (st != null && st.stackSize > 0
+                    && !ItemKeyAdapter.isDedicatedModCanisterStack(st)
+                    && ItemKeyAdapter.isEmptyFluidContainer(st)) {
                 sum += st.stackSize;
             }
         }
@@ -497,6 +500,7 @@ public final class FluidGuiHelper {
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedModCanisterStack(st)) continue;
             if (!canContainerAcceptFluid(st, targetFluid)) continue;
             if (!hasInventoryRoomForDrainResult(slots, s, targetFluid)) continue;
             if (ItemKeyAdapter.isPartialFluidContainer(st)) {
@@ -523,6 +527,7 @@ public final class FluidGuiHelper {
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedModCanisterStack(st)) continue;
             if (!ItemKeyAdapter.isEmptyFluidContainer(st)) continue;
             if (ItemKeyAdapter.isPartialFluidContainer(st)) {
                 if (partial == null) partial = s;
