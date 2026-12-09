@@ -107,7 +107,11 @@ public final class AStarPathFinder {
             PathNode current = openSet.removeLowest();
             numNodes++;
 
-            if (goal.isInGoal(current.x, current.y, current.z)) {
+            // [FIX-066]：范围交互目标（如 GoalGetToBlock / GoalNear）严禁将门或栅栏门格当作驻留终点，必须一气呵成穿出到门另一侧完整格！
+            boolean currentInDoorway = world.isDoorOrGate(current.x, current.y, current.z)
+                    || world.isDoorOrGate(current.x, current.y + 1, current.z);
+            if (goal.isInGoal(current.x, current.y, current.z)
+                    && (!currentInDoorway || goal.allowsStoppingInDoorwayAt(current.x, current.y, current.z))) {
                 return Optional.of(buildPath(current, true, numNodes, System.currentTimeMillis() - startTime));
             }
 

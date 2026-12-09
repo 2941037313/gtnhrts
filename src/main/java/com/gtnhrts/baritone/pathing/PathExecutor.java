@@ -45,6 +45,11 @@ public final class PathExecutor {
     private int scaffoldCooldownTicks;
     private int doorClickCooldown;
     private BlockPos3 openedDoorToClose;
+    /** [FIX-066]：仅在门无压力板且无脉冲按钮而不得不扳动拉杆开门时记录该拉杆坐标，穿门后若仍可触及则自动扳回关门。 */
+    private BlockPos3 openedLeverToClose;
+    /** [FIX-066]：角色已站上进门侧压力板正中心等待服务端同步铁门/防爆门打开状态的累计 tick 数。 */
+    private int plateStandWaitTicks;
+    private int plateWaitStepIndex = -1;
     private final boolean exactDestination;
     private boolean finished;
     private boolean failed;
@@ -142,6 +147,16 @@ public final class PathExecutor {
         return exactDestination ? path.dest().equals(feet) : path.goal.isInGoal(feet);
     }
 
+    private boolean hasReachedSafeRestingGoal(net.minecraft.world.World world, BlockPos3 feet) {
+        if (!hasReachedGoal(feet)) {
+            return false;
+        }
+        if (exactDestination || path.goal.allowsStoppingInDoorwayAt(feet.x, feet.y, feet.z)) {
+            return true;
+        }
+        return !isDoorOrGateTile(world, feet.x, feet.y, feet.z);
+    }
+
     public boolean isFinished() {
         return finished;
     }
@@ -179,7 +194,7 @@ public final class PathExecutor {
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(player);
         boolean stableHeight = allowFlight || player.onGround || player.isInWater() || player.isOnLadder();
-        if (stableHeight && !isOnStairStep() && hasReachedGoal(feet)) {
+        if (stableHeight && !isOnStairStep() && hasReachedSafeRestingGoal(mc.theWorld, feet)) {
             finished = true;
             input.clearLookTarget();
             return;
@@ -190,11 +205,25 @@ public final class PathExecutor {
         boolean highSpeedMode = mob.hasHighSpeed || horizSpeed > 0.36;
         double feetY = player.boundingBox.minY;
 
-        // 若玩家已到达或在平坦直线/45 度斜线上提前越过中间点，则推进下标（绝不跨越 >=90 度转角）
+        // 若玩家已到达或在平坦直线/45 度斜线上提前越过中间点，则推进下标（绝不跨越 >=90 度转角，严禁跳过门前压力板、闭合门节点或穿门出口完整格，FIX-066）
         int maxLookAhead = MobilityMath.maxSafeLookAheadIndex(path, index);
+        for (int k = index + 1; k <= maxLookAhead; k++) {
+            BlockPos3 kp = path.positions.get(k);
+            BlockPos3 prevKp = path.positions.get(k - 1);
+            if (isPressurePlateOrDoorTile(mc.theWorld, kp.x, kp.y, kp.z)
+                    || isDoorOrGateTile(mc.theWorld, prevKp.x, prevKp.y, prevKp.z)) {
+                maxLookAhead = k;
+                break;
+            }
+        }
         for (int lookAhead = maxLookAhead; lookAhead > index; lookAhead--) {
             BlockPos3 node = path.positions.get(lookAhead);
-            double rad = MobilityMath.computeLookAheadRadiusForNode(path, index, lookAhead, horizSpeed, highSpeedMode);
+            BlockPos3 prevNode = path.positions.get(lookAhead - 1);
+            double rad = isDoorOrGateTile(mc.theWorld, prevNode.x, prevNode.y, prevNode.z)
+                    ? MobilityMath.RedstoneDoorPolicy.DOORWAY_EXIT_CLEAR_RADIUS
+                    : (isPressurePlateOrDoorTile(mc.theWorld, node.x, node.y, node.z)
+                            ? MobilityMath.RedstoneDoorPolicy.PRESSURE_PLATE_CENTER_RADIUS
+                            : MobilityMath.computeLookAheadRadiusForNode(path, index, lookAhead, horizSpeed, highSpeedMode));
             if (stableHeight && (!exactDestination || lookAhead < path.length() - 1 || node.equals(feet))
                     && MobilityMath.isYMatchedForStep(feetY, feet.y, node.y)
                     && horizontalDistSq(player, node) <= rad * rad) {
@@ -295,7 +324,7 @@ public final class PathExecutor {
             if (reachedY) {
                 index++;
                 ticksOnStep = 0;
-                if (index >= path.length() - 1 || hasReachedGoal(dst)) {
+                if (index >= path.length() - 1 || hasReachedSafeRestingGoal(mc.theWorld, dst)) {
                     finished = true;
                     input.clearLookTarget();
                 }
@@ -357,6 +386,24 @@ public final class PathExecutor {
                 openedDoorToClose = null;
             }
         }
+        if (openedLeverToClose != null && doorClickCooldown == 0) {
+            double leverDistSq = openedLeverToClose.distSq(player.posX, feetY, player.posZ);
+            if (leverDistSq >= 1.5 * 1.5 && leverDistSq <= 4.0 * 4.0) {
+                Block lb = mc.theWorld.getBlock(openedLeverToClose.x, openedLeverToClose.y, openedLeverToClose.z);
+                if (lb instanceof net.minecraft.block.BlockLever) {
+                    InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, openedLeverToClose);
+                    if (aim != null) {
+                        com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
+                        input.setLookTarget(aim.rotation, false);
+                        input.rightClickBlockNow(mc, aim);
+                        doorClickCooldown = 6;
+                    }
+                }
+                openedLeverToClose = null;
+            } else if (leverDistSq > 4.2 * 4.2) {
+                openedLeverToClose = null;
+            }
+        }
 
         // Bug #12：当路径需要垫方块时，执行临时搭脚手架 / 垂直垫高 / 搭桥逻辑
         if (scaffoldCooldownTicks > 0) scaffoldCooldownTicks--;
@@ -412,14 +459,24 @@ public final class PathExecutor {
         double dz = targetZ - player.posZ;
         double horizDistSq = dx * dx + dz * dz;
 
-        // 使用速度自适应到达半径检查当前步是否完成（>=90 度转角收紧至 <=0.24m，并兼容下半砖高度）
+        // 使用速度自适应到达半径检查当前步是否完成（门前压力板、门节点及穿门出口完整格均强制收紧至 0.18m 正中心，确保 100% 踩实踏板并一气呵成直穿至门外完整格中心，绝不在门洞半格内停步被门夹死，FIX-066）
         boolean isFinalNode = (index + 1 >= path.length() - 1);
-        double arrivalRad = MobilityMath.computeSegmentArrivalRadius(path, index, horizSpeed, highSpeedMode);
+        boolean exitingDoorway = isDoorOrGateTile(mc.theWorld, src.x, src.y, src.z);
+        boolean nextIsDoor = (index + 2 < path.length())
+                && isPressurePlateOrDoorTile(mc.theWorld,
+                        path.positions.get(index + 2).x,
+                        path.positions.get(index + 2).y,
+                        path.positions.get(index + 2).z);
+        double arrivalRad = exitingDoorway
+                ? MobilityMath.RedstoneDoorPolicy.DOORWAY_EXIT_CLEAR_RADIUS
+                : ((isPressurePlateOrDoorTile(mc.theWorld, dst.x, dst.y, dst.z) || nextIsDoor)
+                        ? MobilityMath.RedstoneDoorPolicy.PRESSURE_PLATE_CENTER_RADIUS
+                        : MobilityMath.computeSegmentArrivalRadius(path, index, horizSpeed, highSpeedMode));
         boolean yMatched = stableHeight && MobilityMath.isYMatchedForStep(feetY, feet.y, dst.y);
         if (horizDistSq <= arrivalRad * arrivalRad && yMatched && (!exactDestination || !isFinalNode || dst.equals(feet))) {
             index++;
             ticksOnStep = 0;
-            if (index >= path.length() - 1 || hasReachedGoal(dst)) {
+            if (index >= path.length() - 1 || hasReachedSafeRestingGoal(mc.theWorld, dst)) {
                 finished = true;
                 input.clearLookTarget();
             }
@@ -633,32 +690,167 @@ public final class PathExecutor {
         return false;
     }
 
+    private static boolean isDoorOrGateTile(net.minecraft.world.World world, int x, int y, int z) {
+        if (world == null) return false;
+        Block b0 = world.getBlock(x, y, z);
+        Block b1 = world.getBlock(x, y + 1, z);
+        return b0 instanceof BlockDoor || b0 instanceof BlockFenceGate
+                || b1 instanceof BlockDoor || b1 instanceof BlockFenceGate;
+    }
+
+    private static boolean isPressurePlateOrDoorTile(net.minecraft.world.World world, int x, int y, int z) {
+        if (world == null) return false;
+        if (isDoorOrGateTile(world, x, y, z)) {
+            return true;
+        }
+        Block b0 = world.getBlock(x, y, z);
+        return com.gtnhrts.baritone.world.MinecraftWorldView.classifyRedstoneDoorTrigger(b0)
+                == MobilityMath.RedstoneDoorPolicy.TriggerKind.PRESSURE_PLATE;
+    }
+
+    private static boolean isIronOrAlloyDoorBlock(Block b) {
+        return b instanceof BlockDoor
+                && (b == Blocks.iron_door || b.getMaterial() == net.minecraft.block.material.Material.iron);
+    }
+
     private boolean tryOpenBlockingDoor(Minecraft mc, InputOverrideHandler input, BlockPos3 src, BlockPos3 dst) {
-        if (doorClickCooldown > 0) return false;
+        if (plateWaitStepIndex != index) {
+            plateWaitStepIndex = index;
+            plateStandWaitTicks = 0;
+        }
+        EntityPlayerSP player = mc.thePlayer;
         BlockPos3[] check = {src, src.up(), dst, dst.up()};
         for (BlockPos3 p : check) {
             Block b = mc.theWorld.getBlock(p.x, p.y, p.z);
             int meta = mc.theWorld.getBlockMetadata(p.x, p.y, p.z);
-            // 铁质门（原版铁门、IC2 强化门 BlockIC2Door）无法通过右键手动打开；
-            // 它们依靠相邻压力板自动开启，因此绝不要停在门前反复空点右键卡死！
-            boolean handOpenableDoor = (b instanceof BlockDoor && b != Blocks.iron_door
-                    && b.getMaterial() != net.minecraft.block.material.Material.iron
+            if (isIronOrAlloyDoorBlock(b)) {
+                boolean isOpen = ((BlockDoor) b).func_150015_f(mc.theWorld, p.x, p.y, p.z);
+                if (isOpen) {
+                    continue;
+                }
+                int baseY = ((meta & 8) != 0) ? (p.y - 1) : p.y;
+                int lowerMeta = mc.theWorld.getBlockMetadata(p.x, baseY, p.z);
+                // 若玩家当前已在门方块格内但正朝无薄门板阻挡的一侧退步离开（无需穿过 0.1875 薄门板），直接放行！
+                if (p.x == src.x && p.z == src.z
+                        && !MobilityMath.RedstoneDoorPolicy.doesStepCrossClosedDoorSlab(
+                                p.x, p.z, lowerMeta, player.posX, player.posZ, dst.x, dst.z)) {
+                    continue;
+                }
+                // 根据门铰链朝向与玩家精确浮点坐标解析玩家实际位于薄门板的哪一侧（根治 0.1875 薄门板夹心死区，绝不隔门去寻路另一侧机关！）
+                int[] playerSide = MobilityMath.RedstoneDoorPolicy.resolvePlayerSideOfClosedDoor(
+                        p.x, p.z, lowerMeta, player.posX, player.posZ);
+                BlockPos3 approachTile = new BlockPos3(p.x + playerSide[0], baseY, p.z + playerSide[1]);
+                // 1. [FIX-066]：若玩家所在这一侧铺有压力板，强制将角色微调（或从门格夹心死区退后 ~0.6m）引导至本侧踏板正中心 (px+0.5, pz+0.5)，
+                //    并在正中心驻留等待服务端同步门扇打开位（meta & 4），随后一气呵成直穿至门另一侧完整格中心！
+                BlockPos3 platePos = findAccessibleApproachPressurePlate(mc.theWorld, p.x, baseY, p.z, approachTile);
+                if (platePos != null && plateStandWaitTicks < 14) {
+                    double pdx = (platePos.x + 0.5D) - player.posX;
+                    double pdz = (platePos.z + 0.5D) - player.posZ;
+                    double pDistSq = pdx * pdx + pdz * pdz;
+                    ticksOnStep = Math.min(ticksOnStep, 15);
+                    if (pDistSq > (MobilityMath.RedstoneDoorPolicy.PRESSURE_PLATE_CENTER_RADIUS
+                            * MobilityMath.RedstoneDoorPolicy.PRESSURE_PLATE_CENTER_RADIUS)) {
+                        float yaw = (float) Math.toDegrees(Math.atan2(-pdx, pdz));
+                        input.setWalkLookTarget(new Rotation(yaw, 0.0F), new Rotation(yaw, 0.0F), RtsConfig.freeLook);
+                        input.setInput(Input.MOVE_FORWARD, true);
+                        return true;
+                    }
+                    if (MobilityMath.RedstoneDoorPolicy.shouldHoldOnPlateUntilDoorOpens(false, true, plateStandWaitTicks, 14)) {
+                        plateStandWaitTicks++;
+                        float faceDoorYaw = (float) Math.toDegrees(Math.atan2(
+                                -((p.x + 0.5D) - player.posX), (p.z + 0.5D) - player.posZ));
+                        input.setWalkLookTarget(new Rotation(faceDoorYaw, 0.0F), new Rotation(faceDoorYaw, 0.0F), RtsConfig.freeLook);
+                        return true;
+                    }
+                }
+                // 2. [FIX-066]：玩家所在侧无压力板（或压力板未生效）时，仅搜索玩家所在这一侧无遮挡可触及的按钮（优先，脉冲自动关门保洁净度）或拉杆并右键触发！
+                if (doorClickCooldown > 0) {
+                    ticksOnStep = Math.min(ticksOnStep, 15);
+                    return true;
+                }
+                BlockPos3 bestTrigger = null;
+                MobilityMath.RedstoneDoorPolicy.TriggerKind bestKind = MobilityMath.RedstoneDoorPolicy.TriggerKind.NONE;
+                InputOverrideHandler.AimHit bestAim = null;
+                int bestScore = Integer.MAX_VALUE;
+                for (int ox = -1; ox <= 1; ox++) {
+                    for (int oz = -1; oz <= 1; oz++) {
+                        for (int oy = 0; oy <= 2; oy++) {
+                            int tx = p.x + ox, ty = baseY + oy, tz = p.z + oz;
+                            if (tx == p.x && tz == p.z && (ty == baseY || ty == baseY + 1)) continue;
+                            MobilityMath.RedstoneDoorPolicy.TriggerKind kind =
+                                    com.gtnhrts.baritone.world.MinecraftWorldView.classifyRedstoneDoorTrigger(
+                                            mc.theWorld.getBlock(tx, ty, tz));
+                            if (kind != MobilityMath.RedstoneDoorPolicy.TriggerKind.BUTTON
+                                    && kind != MobilityMath.RedstoneDoorPolicy.TriggerKind.LEVER) {
+                                continue;
+                            }
+                            int tMeta = mc.theWorld.getBlockMetadata(tx, ty, tz);
+                            if (!MobilityMath.RedstoneDoorPolicy.isTriggerAccessibleFromApproachSide(
+                                    p.x, baseY, p.z, approachTile.x, baseY, approachTile.z, tx, ty, tz, kind, tMeta)) {
+                                continue;
+                            }
+                            BlockPos3 candPos = new BlockPos3(tx, ty, tz);
+                            InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, candPos);
+                            if (aim == null) continue;
+                            int sc = MobilityMath.RedstoneDoorPolicy.triggerPriorityScore(
+                                    kind, candPos.distSq(player.posX, player.boundingBox.minY + 1.0D, player.posZ));
+                            if (sc < bestScore) {
+                                bestScore = sc;
+                                bestTrigger = candPos;
+                                bestKind = kind;
+                                bestAim = aim;
+                            }
+                        }
+                    }
+                }
+                if (bestTrigger != null && bestAim != null) {
+                    com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
+                    input.setLookTarget(bestAim.rotation, false);
+                    input.rightClickBlockNow(mc, bestAim);
+                    if (bestKind == MobilityMath.RedstoneDoorPolicy.TriggerKind.LEVER) {
+                        openedLeverToClose = bestTrigger;
+                    }
+                    doorClickCooldown = 10;
+                    ticksOnStep = Math.min(ticksOnStep, 15);
+                    return true;
+                }
+                continue;
+            }
+            if (doorClickCooldown > 0) continue;
+            boolean handOpenableDoor = (b instanceof BlockDoor
                     && !((BlockDoor) b).func_150015_f(mc.theWorld, p.x, p.y, p.z));
             boolean closedGate = (b instanceof BlockFenceGate && !BlockFenceGate.isFenceGateOpen(meta));
             if (handOpenableDoor || closedGate) {
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p);
                 if (aim != null) {
+                    com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
                     input.setLookTarget(aim.rotation, false);
                     input.rightClickBlockNow(mc, aim);
                     if (handOpenableDoor) {
                         openedDoorToClose = p;
                     }
                     doorClickCooldown = 8;
+                    ticksOnStep = Math.min(ticksOnStep, 15);
                     return true;
                 }
             }
         }
         return false;
+    }
+
+    private static BlockPos3 findAccessibleApproachPressurePlate(net.minecraft.world.World world,
+                                                                 int doorX, int baseY, int doorZ,
+                                                                 BlockPos3 approachTile) {
+        if (world == null || approachTile == null) return null;
+        if (com.gtnhrts.baritone.world.MinecraftWorldView.classifyRedstoneDoorTrigger(
+                world.getBlock(approachTile.x, baseY, approachTile.z))
+                == MobilityMath.RedstoneDoorPolicy.TriggerKind.PRESSURE_PLATE
+                && MobilityMath.RedstoneDoorPolicy.canTriggerPowerDoor(
+                        doorX, baseY, doorZ, approachTile.x, baseY, approachTile.z,
+                        MobilityMath.RedstoneDoorPolicy.TriggerKind.PRESSURE_PLATE, 0)) {
+            return new BlockPos3(approachTile.x, baseY, approachTile.z);
+        }
+        return null;
     }
 
     private boolean tryBreakBlocking(Minecraft mc, InputOverrideHandler input, BlockPos3 src, BlockPos3 dst, MoveType move) {

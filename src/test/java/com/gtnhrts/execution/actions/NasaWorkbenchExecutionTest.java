@@ -21,6 +21,7 @@ class NasaWorkbenchExecutionTest {
         return matrix;
     }
 
+    /** 验证 21 号可选箱子槽插入容器第 7 号物理位置时，逻辑矩阵索引仍能精确映射到正确的整流罩与箭身点击槽位。 */
     @Test void optionalCargoIsNotTheNoseConeClickSlot() {
         int[] order = NasaWindowPolicy.byMatrixIndex(installedMatrixOrder(), NasaTier1Layout.INPUT_SLOTS);
         assertNotNull(order);
@@ -30,6 +31,7 @@ class NasaWorkbenchExecutionTest {
         assertEquals(1, order[1]);
     }
 
+    /** 验证缺失、重复或越界的矩阵槽位索引均会被拒绝，避免错位投料。 */
     @Test void rejectsMissingDuplicateAndUnknownMatrixIndices() {
         for (int broken : new int[] {-1, 0, 2, 22}) {
             int[] layout = installedMatrixOrder();
@@ -38,6 +40,7 @@ class NasaWorkbenchExecutionTest {
         }
     }
 
+    /** 验证点击事务回执严格绑定连接实例、windowId 与 actionNumber，绝不误认旧点击、跨窗口或他人连接的确认包。 */
     @Test void doesNotAcceptAStaleForeignOrUnrelatedClick() {
         Object conn = new Object();
         NasaClickReceipt t = NasaClickReceipt.begin(conn, 2, 0, 0, 1);
@@ -57,6 +60,7 @@ class NasaWorkbenchExecutionTest {
         } finally { t.clear(); }
     }
 
+    /** 验证单批火箭完成判定同时要求服务端肯定回执、背包成品精确净增、矩阵清空以及鼠标光标无残留。 */
     @Test void requiresPositiveServerReceiptAndExactInventoryGainAndConsumption() {
         Object conn = new Object();
         NasaClickReceipt t = NasaClickReceipt.begin(conn, 37, 0, 0, 1);
@@ -72,6 +76,7 @@ class NasaWorkbenchExecutionTest {
         } finally { t.clear(); }
     }
 
+    /** 验证普通 3x3 工作台站点与 NASA 一级火箭工作台站点在机器类型匹配上严格双向隔离。 */
     @Test void regularWorkbenchCannotStandInForNasa() {
         BlockPos3 p = new BlockPos3(377,4,-279);
         WorldStation nasa = new WorldStation(p, StationType.NASA_T1_WORKBENCH, NasaTier1Layout.MACHINE_ID, "NASA", 0,-1,-1);

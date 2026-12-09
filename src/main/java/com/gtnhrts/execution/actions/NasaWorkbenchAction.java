@@ -168,6 +168,7 @@ public final class NasaWorkbenchAction implements IExecutionStep {
         }
     }
 
+    /** 校验当前打开的 GUI 与服务端容器是否严格对应目标坐标处的 GalaxySpace 一级火箭工作台。 */
     private boolean matchesTargetGui(String guiClass, Container c) {
         Minecraft mc = Minecraft.getMinecraft();
         if (!NATIVE_GUI.equals(guiClass) || !NATIVE_CONTAINER.equals(c.getClass().getName())
@@ -181,6 +182,7 @@ public final class NasaWorkbenchAction implements IExecutionStep {
                 && targetCoordinates(s.getClass(), s);
     }
 
+    /** 扫描容器槽位列表，建立从逻辑矩阵槽位（1..21）到容器物理 slotNumber 的精确映射并校验玩家背包槽位。 */
     private boolean bindSlots(Container open, Minecraft mc) {
         if (!NATIVE_CONTAINER.equals(open.getClass().getName()) || open.inventorySlots.size() != size + 1 + 36) return false;
         int[] mapping = new int[open.inventorySlots.size()];
@@ -223,6 +225,7 @@ public final class NasaWorkbenchAction implements IExecutionStep {
         f.setAccessible(true);
         return f.getInt(s);
     }
+    /** 发起一次带服务端 {@link NasaClickReceipt} 事务确认回执的原生容器点击，并在等待回执期间推进至下一阶段。 */
     private Status click(Minecraft mc, int clickSlot, int button, int mode, Phase after) {
         if (mc.getNetHandler() == null) return fail("connection unavailable");
         receipt = NasaClickReceipt.begin(mc.getNetHandler(), window, clickSlot, button, mode);

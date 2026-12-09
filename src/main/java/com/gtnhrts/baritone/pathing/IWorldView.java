@@ -30,6 +30,16 @@ public interface IWorldView {
     /** 若该方块是可穿过或可打开的门/栅栏门，返回 true。 */
     boolean isDoorOrGate(int x, int y, int z);
 
+    /** 判断从相邻格 {@code (fromX, fromY, fromZ)} 迈入目标空间 {@code (x, y, z)} 时，该格是否可直接穿过或由同侧红石机关开门穿过（FIX-066）。 */
+    default boolean canTraverseFrom(int fromX, int fromY, int fromZ, int x, int y, int z) {
+        return canWalkThrough(x, y, z) || isDoorOrGate(x, y, z);
+    }
+
+    /** 判断从相邻格 {@code (fromX, fromY, fromZ)} 迈入时，{@code (x, y, z)} 是否属于可由该侧开启并穿过的门或栅栏门（FIX-066）。 */
+    default boolean isDoorOrGateFrom(int fromX, int fromY, int fromZ, int x, int y, int z) {
+        return isDoorOrGate(x, y, z);
+    }
+
     /** 若触碰或站立在该方块内/上会造成伤害或困住玩家（岩浆、火焰、仙人掌、蜘蛛网），返回 true。 */
     boolean isDangerous(int x, int y, int z);
 

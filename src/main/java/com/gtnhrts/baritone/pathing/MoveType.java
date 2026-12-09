@@ -130,10 +130,10 @@ public enum MoveType {
         int nz = z + dz;
         if (!world.isLoaded(nx, nz)) return;
 
-        // 从相邻列先开头部，再开脚部。落到头部的沙砾计入一次开路成本。
-        double breakHead = StairMovement.mining(world, nx, y + 1, nz, true);
+        // 从相邻列先开头部，再开脚部（按进入方向校验单侧压力板/按钮防爆门通行性，FIX-066）。
+        double breakHead = StairMovement.miningFrom(world, x, y, z, nx, y + 1, nz, true);
         if (breakHead >= ActionCosts.COST_INF) return;
-        double breakFeet = StairMovement.mining(world, nx, y, nz, false);
+        double breakFeet = StairMovement.miningFrom(world, x, y, z, nx, y, nz, false);
         if (breakFeet >= ActionCosts.COST_INF) return;
 
         double speedDiv = Math.max(0.5D, world.movementSpeedMultiplier());
@@ -143,7 +143,8 @@ public enum MoveType {
 
         if (world.canWalkOn(nx, y - 1, nz)) {
             if (world.isDangerous(nx, y - 1, nz)) return;
-            double doorPenalty = (world.isDoorOrGate(nx, y, nz) || world.isDoorOrGate(nx, y + 1, nz)) ? 2.0 : 0.0;
+            double doorPenalty = (world.isDoorOrGateFrom(x, y, z, nx, y, nz)
+                    || world.isDoorOrGateFrom(x, y, z, nx, y + 1, nz)) ? 2.5 : 0.0;
             // 防踩踏保护：强烈优先绕走耕地边缘，而非直接横穿已耕作的农田
             double farmlandPenalty = world.isFarmland(nx, y - 1, nz) ? 6.0 : 0.0;
             out.x = nx;
@@ -189,6 +190,14 @@ public enum MoveType {
         if (!supported && !world.canFlyOrJetpack()) return;
         if (!world.canWalkThrough(nx, y, nz) || !world.canWalkThrough(nx, y + 1, nz)) return;
         if (world.isDangerous(nx, y, nz) || world.isDangerous(nx, y + 1, nz)) return;
+        // [FIX-066]：严禁以对角斜切方式进出或擦过任何门/栅栏门格，强制走正交轴线踩准门前压力板正中心再直穿门洞！
+        if (MobilityMath.RedstoneDoorPolicy.shouldForbidDiagonalNearDoor(
+                world.isDoorOrGate(x, y, z) || world.isDoorOrGate(x, y + 1, z),
+                world.isDoorOrGate(nx, y, nz) || world.isDoorOrGate(nx, y + 1, nz),
+                world.isDoorOrGate(x + dx, y, z) || world.isDoorOrGate(x + dx, y + 1, z),
+                world.isDoorOrGate(x, y, z + dz) || world.isDoorOrGate(x, y + 1, z + dz))) {
+            return;
+        }
 
         // 防止对角移动穿模蹭过两侧实心方块或危险方块
         boolean sideA = world.canWalkThrough(x + dx, y, z) && world.canWalkThrough(x + dx, y + 1, z)

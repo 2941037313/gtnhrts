@@ -224,6 +224,36 @@ public final class MinecraftWorldView implements IWorldView {
     }
 
     @Override
+    public boolean canTraverseFrom(int fromX, int fromY, int fromZ, int x, int y, int z) {
+        // [FIX-066]：若玩家当前恰卡在闭合铁门/防爆门方块格内（0.1875 薄门板夹心死区），向薄门板另一侧迈出时
+        // 必须校验玩家实际所在这一侧是否存在可退踩的压力板或可触及的按钮/拉杆，绝不隔着闭合防爆门虚构穿门路径！
+        if ((fromX != x || fromZ != z) && player != null
+                && net.minecraft.util.MathHelper.floor_double(player.posX) == fromX
+                && net.minecraft.util.MathHelper.floor_double(player.posZ) == fromZ) {
+            Block fromBlock = getBlock(fromX, fromY, fromZ);
+            if (fromBlock instanceof BlockDoor && (fromBlock == Blocks.iron_door || fromBlock.getMaterial() == Material.iron)) {
+                int fromMeta = getMeta(fromX, fromY, fromZ);
+                int baseY = ((fromMeta & 8) != 0) ? (fromY - 1) : fromY;
+                int lowerMeta = getMeta(fromX, baseY, fromZ);
+                if ((lowerMeta & 4) == 0
+                        && com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.doesStepCrossClosedDoorSlab(
+                                fromX, fromZ, lowerMeta, player.posX, player.posZ, x, z)) {
+                    int[] side = com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.resolvePlayerSideOfClosedDoor(
+                            fromX, fromZ, lowerMeta, player.posX, player.posZ);
+                    if (!isIronDoorPassableFrom(fromX + side[0], baseY, fromZ + side[1], fromX, baseY, fromZ)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        Block block = getBlock(x, y, z);
+        if (block instanceof BlockDoor && (block == Blocks.iron_door || block.getMaterial() == Material.iron)) {
+            return isIronDoorPassableFrom(fromX, fromY, fromZ, x, y, z);
+        }
+        return canWalkThrough(x, y, z) || isDoorOrGate(x, y, z);
+    }
+
+    @Override
     public boolean isDoorOrGate(int x, int y, int z) {
         Block b = getBlock(x, y, z);
         if (b instanceof BlockFenceGate) return true;
@@ -236,6 +266,47 @@ public final class MinecraftWorldView implements IWorldView {
         return false;
     }
 
+    @Override
+    public boolean isDoorOrGateFrom(int fromX, int fromY, int fromZ, int x, int y, int z) {
+        Block b = getBlock(x, y, z);
+        if (b instanceof BlockFenceGate) return true;
+        if (b instanceof BlockDoor) {
+            if (b == Blocks.iron_door || b.getMaterial() == Material.iron) {
+                return isIronDoorPassableFrom(fromX, fromY, fromZ, x, y, z);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** 识别指定方块是否属于可驱动铁门/防爆合金门的红石触发机关（压力板、按钮或拉杆，FIX-066）。 */
+    public static com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind classifyRedstoneDoorTrigger(Block nb) {
+        if (nb == null || nb == Blocks.air) {
+            return com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.NONE;
+        }
+        if (nb instanceof net.minecraft.block.BlockBasePressurePlate) {
+            return com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.PRESSURE_PLATE;
+        }
+        if (nb instanceof net.minecraft.block.BlockButton) {
+            return com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.BUTTON;
+        }
+        if (nb instanceof net.minecraft.block.BlockLever) {
+            return com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.LEVER;
+        }
+        String cls = nb.getClass().getSimpleName().toLowerCase(java.util.Locale.ROOT);
+        if (cls.contains("pressureplate")) {
+            return com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.PRESSURE_PLATE;
+        }
+        if (cls.contains("button")) {
+            return com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.BUTTON;
+        }
+        if (cls.contains("lever")) {
+            return com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.LEVER;
+        }
+        return com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.NONE;
+    }
+
+    /** 判断铁门或 IC2 防爆合金门当前是否已打开，或紧邻 3x3x3 范围内配有任何可供电开启它的红石机关。 */
     private boolean isIronDoorPassable(int x, int y, int z) {
         int meta = getMeta(x, y, z);
         int baseY = ((meta & 8) != 0) ? (y - 1) : y;
@@ -243,12 +314,46 @@ public final class MinecraftWorldView implements IWorldView {
         if ((lowerMeta & 4) != 0) {
             return true; // 当前已处于打开状态
         }
-        // 检查门脚部高度是否存在相邻压力板（标准超净间 IC2 强化门出入口配置！）
-        int[][] adj = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        for (int[] d : adj) {
-            Block nb = getBlock(x + d[0], baseY, z + d[1]);
-            if (nb instanceof net.minecraft.block.BlockBasePressurePlate) {
-                return true;
+        // [FIX-066]：扫描门周围 3x3x3 邻域内的相邻压力板、门框按钮与拉杆（兼容超净间 IC2 防爆合金门各种红石门禁布置！）
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dy = 0; dy <= 2; dy++) {
+                    int tx = x + dx, ty = baseY + dy, tz = z + dz;
+                    if (tx == x && tz == z && (ty == baseY || ty == baseY + 1)) continue;
+                    com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind kind =
+                            classifyRedstoneDoorTrigger(getBlock(tx, ty, tz));
+                    if (kind == com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.NONE) continue;
+                    if (com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.canTriggerPowerDoor(
+                            x, baseY, z, tx, ty, tz, kind, getMeta(tx, ty, tz))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 按进入方向判断从 {@code (fromX, fromY, fromZ)} 这一侧接近铁门/防爆门 {@code (x, y, z)} 时是否存在同侧可用红石开门机关。 */
+    private boolean isIronDoorPassableFrom(int fromX, int fromY, int fromZ, int x, int y, int z) {
+        int meta = getMeta(x, y, z);
+        int baseY = ((meta & 8) != 0) ? (y - 1) : y;
+        int lowerMeta = getMeta(x, baseY, z);
+        if ((lowerMeta & 4) != 0) {
+            return true;
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dy = 0; dy <= 2; dy++) {
+                    int tx = x + dx, ty = baseY + dy, tz = z + dz;
+                    if (tx == x && tz == z && (ty == baseY || ty == baseY + 1)) continue;
+                    com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind kind =
+                            classifyRedstoneDoorTrigger(getBlock(tx, ty, tz));
+                    if (kind == com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.NONE) continue;
+                    if (com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.isTriggerAccessibleFromApproachSide(
+                            x, baseY, z, fromX, fromY, fromZ, tx, ty, tz, kind, getMeta(tx, ty, tz))) {
+                        return true;
+                    }
+                }
             }
         }
         return false;

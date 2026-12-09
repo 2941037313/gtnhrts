@@ -5613,4 +5613,105 @@ class CraftReliabilityFixesTest {
                 .computeInitialChancedBatches(1, 1000) >= 19,
                 "10% 低概率配方单件需求初始投料应带 +4 保底余量以显著降低首波 0 产出概率");
     }
+
+    /**
+     * [FIX-066 / DOT-CLEANROOM-CLOSED-PATH-20261209] 验证超净间 IC2 防爆合金门 / 铁门的禁止对角斜切、踏板正中心驻留等开门、
+     * 单双侧压力板与墙面按钮/拉杆红石拓扑识别及脉冲按钮优先策略。
+     */
+    @Test
+    void fix066CleanroomAlloyDoorOrthogonalPlateCenterWaitAndSameSideButtonActivation() {
+        // 1. 严禁跨门或擦门对角斜切移动，强制走正交轴线踩准压力板正中心 (px+0.5, pz+0.5)
+        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .shouldForbidDiagonalNearDoor(false, true, false, false),
+                "目标格为防爆门时严禁从侧斜角对角切入，必须先正交踏上门口压力板格");
+        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .shouldForbidDiagonalNearDoor(true, false, false, false),
+                "刚穿过门洞时严禁直接对角斜出刮碰门框");
+        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .shouldForbidDiagonalNearDoor(false, false, true, false));
+        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .shouldForbidDiagonalNearDoor(false, false, false, false));
+
+        // 2. 踏板正中心驻留等待门扇真实打开契约
+        assertEquals(0.18D, com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.PRESSURE_PLATE_CENTER_RADIUS, 1e-6);
+        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .shouldHoldOnPlateUntilDoorOpens(false, true, 2, 14),
+                "门扇尚未同步打开前必须在压力板正中心驻留等待，绝不提前猛冲撞门");
+        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .shouldHoldOnPlateUntilDoorOpens(true, true, 2, 14),
+                "门扇一旦打开立即放行沿正交中轴线直穿门洞");
+
+        // 3. 复现真实存档超净间门禁坐标：防爆门 (360,4,-278)，外侧石压力板 (359,4,-278)，内侧无踏板但东侧墙面 (361,5,-277, meta=1 附着西墙 360,5,-277) 装有石按钮
+        com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind plate =
+                com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.PRESSURE_PLATE;
+        com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind button =
+                com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.BUTTON;
+        com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind lever =
+                com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.LEVER;
+
+        // 外侧 (359,4,-278) -> 门 (360,4,-278)：可踩外侧压力板进入
+        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .isTriggerAccessibleFromApproachSide(360, 4, -278, 359, 4, -278, 359, 4, -278, plate, 0));
+        // 内侧 (361,4,-278) -> 门 (360,4,-278)：隔着闭合门踩不到外侧 (359,4,-278) 的压力板！
+        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .isTriggerAccessibleFromApproachSide(360, 4, -278, 361, 4, -278, 359, 4, -278, plate, 0),
+                "内侧出门时绝不能把门外侧的压力板误判为内侧可踩踏");
+        // 内侧 (361,4,-278) -> 门 (360,4,-278)：可触及同在东侧的内壁石按钮 (361,5,-277, meta=1 -> 强充能门框 360,5,-277)！
+        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .isTriggerAccessibleFromApproachSide(360, 4, -278, 361, 4, -278, 361, 5, -277, button, 1),
+                "内侧附着在门框墙壁上的石按钮必须被识别为合法同侧开门机关");
+        // 外侧拉杆 (359,4,-277, meta=2 -> 附着东墙 360,4,-277) 对外侧可见，对内侧隔墙不可见
+        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .isTriggerAccessibleFromApproachSide(360, 4, -278, 359, 4, -278, 359, 4, -277, lever, 2));
+        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .isTriggerAccessibleFromApproachSide(360, 4, -278, 361, 4, -278, 359, 4, -277, lever, 2));
+
+        // 4. 机关优先级：压力板 < 脉冲按钮（自动回弹保超净间 10000 洁净度） < 常驻拉杆
+        int pScore = com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.triggerPriorityScore(plate, 0.5D);
+        int bScore = com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.triggerPriorityScore(button, 1.2D);
+        int lScore = com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.triggerPriorityScore(lever, 1.0D);
+        assertTrue(pScore < bScore && bScore < lScore);
+
+        // 5. 复现直播截图 0.1875 薄门板夹心死区脱困：门位于 (360,4,-278) 且 lowerMeta=0（西边缘 x ∈ [360.0, 360.1875]），
+        //    玩家卡在门格内部东侧 posX = 360.4875 时，碰撞箱 [360.1875, 360.7875] 位于东侧 {+1, 0}，
+        //    必须仅认领东侧 (361,4,-278) 退步踏板或东侧 (361,5,-277) 按钮，绝不隔门认领西侧 (359,4,-278) 踏板或 (359,4,-277) 拉杆！
+        int[] sandwichSide = com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .resolvePlayerSideOfClosedDoor(360, -278, 0, 360.4875D, -277.5D);
+        assertArrayEquals(new int[]{1, 0}, sandwichSide, "posX=360.4875 位于西缘 0.1875 薄门板东侧，必须判定为东侧 {+1,0}");
+        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .doesStepCrossClosedDoorSlab(360, -278, 0, 360.4875D, -277.5D, 359, -278),
+                "从门格东侧口袋迈向西侧 (359,4,-278) 必须判定为横穿闭合薄门板");
+        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .doesStepCrossClosedDoorSlab(360, -278, 0, 360.4875D, -277.5D, 361, -278),
+                "从门格东侧口袋退回东侧 (361,4,-278) 不横穿薄门板，可直接退步重踩本侧压力板");
+        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .isTriggerAccessibleFromApproachSide(360, 4, -278, 360, 4, -278, 359, 4, -278, plate, 0),
+                "严禁在未解析薄门板真实侧向时把门格坐标直接放行至对侧压力板");
+        int approachX = 360 + sandwichSide[0];
+        int approachZ = -278 + sandwichSide[1];
+        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .isTriggerAccessibleFromApproachSide(360, 4, -278, approachX, 4, approachZ, 361, 4, -278, plate, 0));
+        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .isTriggerAccessibleFromApproachSide(360, 4, -278, approachX, 4, approachZ, 361, 5, -277, button, 1));
+        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .isTriggerAccessibleFromApproachSide(360, 4, -278, approachX, 4, approachZ, 359, 4, -278, plate, 0));
+        // 验证其余 3 种门朝向（北缘 1、东缘 2、南缘 3）的 0.1875 薄门板侧向判定对称性
+        assertArrayEquals(new int[]{0, 1}, com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .resolvePlayerSideOfClosedDoor(10, 20, 1, 10.5D, 20.48D));
+        assertArrayEquals(new int[]{-1, 0}, com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .resolvePlayerSideOfClosedDoor(10, 20, 2, 10.52D, 20.5D));
+        assertArrayEquals(new int[]{0, -1}, com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+                .resolvePlayerSideOfClosedDoor(10, 20, 3, 10.5D, 20.52D));
+
+        // 6. 验证范围交互目标（GoalGetToBlock / GoalNear）严禁以门洞格 (360,4,-278) 作为驻留终点，必须一气呵成穿出到门另一侧完整格！
+        com.gtnhrts.baritone.api.Goal getToCleanroomMachine =
+                com.gtnhrts.baritone.api.Goals.getToBlock(new BlockPos3(363, 4, -278));
+        assertTrue(getToCleanroomMachine.isInGoal(360, 4, -278));
+        assertFalse(getToCleanroomMachine.allowsStoppingInDoorwayAt(360, 4, -278),
+                "GoalGetToBlock 严禁允许玩家停在超净间防爆门门框格内");
+        assertTrue(com.gtnhrts.baritone.api.Goals.block(new BlockPos3(360, 4, -278))
+                .allowsStoppingInDoorwayAt(360, 4, -278));
+        assertTrue(359.5D + com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.DOORWAY_EXIT_CLEAR_RADIUS + 0.30D < 360.0D,
+                "出口完整格中心 0.18m 出清半径保证 0.6m 宽玩家碰撞箱 100% 脱离门框 [360.0, 361.0]");
+    }
 }

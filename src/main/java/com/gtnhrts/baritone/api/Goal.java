@@ -13,4 +13,14 @@ public interface Goal {
     default boolean isInGoal(BlockPos3 pos) {
         return isInGoal(pos.x, pos.y, pos.z);
     }
+
+    /**
+     * 是否允许以门或栅栏门方块格 {@code (x, y, z)} 作为寻路终点驻留（FIX-066）：
+     * 仅精确单点/单列目标（{@code GoalBlock} / {@code GoalXZ}）允许；范围交互目标（{@code GoalNear}、
+     * {@code GoalGetToBlock}、{@code GoalAdjacentBlock}、{@code GoalPlaceBlock}）一律禁止停在门洞半格内，
+     * 防止超净间门持续敞开泄压或关门后形成 0.1875 薄门板夹心死锁。
+     */
+    default boolean allowsStoppingInDoorwayAt(int x, int y, int z) {
+        return false;
+    }
 }

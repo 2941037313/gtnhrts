@@ -20,6 +20,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+/** 验证 GalaxySpace 一级火箭 NASA 工作台的 21 格物理槽位布局映射、非法通配符拦截与生产规划器真实站点约束。 */
 class NasaTier1PlanningTest {
     private static final ItemKey ROCKET = ItemKey.of("GalacticraftCore:item.spaceship", 0);
     private static final ItemKey PLATE = ItemKey.of("GalacticraftCore:item.heavyPlating", 0);
@@ -40,6 +41,7 @@ class NasaTier1PlanningTest {
         return slots;
     }
 
+    /** 验证 1..21 号物理矩阵槽位保留空洞位置与重复部件计数（8 块重型镀层 + 4 片尾翼共 18 件），且绝不降级为普通工作台。 */
     @Test
     void mapsPhysicalMatrixSlotsWithoutPackingHolesOrDroppingRepeatedComponents() {
         RecipeStep step = NasaTier1Layout.toStep(ROCKET, 1, baseSlots());
@@ -61,6 +63,7 @@ class NasaTier1PlanningTest {
         for (int i = 17; i <= 20; i++) assertEquals(FIN, step.craftingGrid.get(i - 1).alternatives.get(0));
     }
 
+    /** 验证越界槽位、通配符损伤值及空配方均被严格拒绝，且相同槽位映射在不同遍历顺序下生成稳定一致的 recipeId。 */
     @Test
     void rejectsUnknownSlotsWildcardKeysAndEmptyStubsInsteadOfFreeCrafts() {
         assertNull(NasaTier1Layout.toStep(ROCKET, 1, Collections.emptyMap()));
@@ -76,6 +79,7 @@ class NasaTier1PlanningTest {
         assertNotEquals(baseId, NasaTier1Layout.toStep(ROCKET, 1, reverse).recipeId);
     }
 
+    /** 验证规划器必须匹配已扫描的真实 NASA 工作台站点、足量 8 块重型镀层及精确子类型控制电脑才允许生成合成计划。 */
     @Test
     void plannerRequiresRealStationAllEightPlatesAndMatchingComputerSubtype() {
         RecipeStep step = NasaTier1Layout.toStep(ROCKET, 1, baseSlots());

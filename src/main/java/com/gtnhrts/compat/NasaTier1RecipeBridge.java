@@ -21,10 +21,12 @@ public final class NasaTier1RecipeBridge {
 
     private NasaTier1RecipeBridge() {}
 
+    /** 清空已缓存的一级火箭配方表，供世界重载或注册表刷新后重新按需加载。 */
     public static synchronized void clearCache() {
         recipes = null;
     }
 
+    /** 懒加载并返回当前运行环境中 GalaxySpace 一级火箭 NASA 工作台的全部有效配方。 */
     public static List<RecipeStep> all() {
         List<RecipeStep> ready = recipes;
         if (ready != null) return ready;
@@ -34,6 +36,7 @@ public final class NasaTier1RecipeBridge {
         }
     }
 
+    /** 收集所有主产物与 {@code target} 匹配的 GalaxySpace 一级火箭工作台配方。 */
     public static void collect(ItemKey target, List<RecipeStep> dest) {
         if (target == null) return;
         for (RecipeStep step : all()) if (step.primaryOutput.matches(target)) dest.add(step);
@@ -71,6 +74,7 @@ public final class NasaTier1RecipeBridge {
         return Collections.unmodifiableList(new ArrayList<>(unique.values()));
     }
 
+    /** 校验并提取原生 NASA 工作台配方中的 1..21 号物理矩阵槽位映射（严格要求单格数量为 1）。 */
     private static Map<Integer, ItemKey> readSlots(Map<?, ?> raw) {
         Map<Integer, ItemKey> slots = new HashMap<>();
         for (Map.Entry<?, ?> e : raw.entrySet()) {
