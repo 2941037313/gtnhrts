@@ -14,6 +14,7 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.features.crops.CropsFarmZone;
@@ -25,6 +26,9 @@ import com.gtnhrts.nei.NeiBridge;
 import com.gtnhrts.projection.RtsPlannerLinePanel;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.RecipeTreeNode;
+import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.recipe.InGameRecipeSource;
+import com.gtnhrts.recipe.ProductionPlanner;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.ProductionQueue;
 import com.gtnhrts.recipe.PinnedRecipeSpec;
@@ -243,6 +247,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     // 配方树交互式分支折叠 + 仅看缺料筛选 + 缓存的 ItemStack 图标
     private boolean treeMissingOnly = false;
+    private RecipeTreeNode inspectedFailedTree;
     private final java.util.Set<String> collapsedTreePaths = new java.util.HashSet<>();
     private final java.util.Map<ItemKey, ItemStack> treeIconCache = new java.util.HashMap<>();
     private RecipeTreeNode cachedFlatTreeRoot;
@@ -559,10 +564,56 @@ public final class LiquidCommanderScreen extends GuiContainer {
         recipeChoiceNode = node;
         recipeChoiceItem = entry.getLastPlan().rootTree == node ? entry.target : node.item;
         recipeChoiceOptions = new ArrayList<>();
+        if (!entry.getLastPlan().success || entry.hasRoutePin(recipeChoiceItem)) {
+            recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(
+                    RtsI18n.zhEn("按指定配方查缺料…", "Inspect a specific recipe…"), false,
+                    () -> openDiagnosticChoices(entry, node, x, y)));
+        }
         recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("正在核对库存和工作站…", "Checking stock and stations…"), false, null));
         ui.openContextMenu(RECIPE_CHOICE_MENU, x, y, RtsI18n.zhEn("可制作配方 · ", "Available recipes · ")
                 + node.item.displayName, recipeChoiceOptions);
         recipeChoices = CraftingUiApi.get().previewRecipeChoices(entry, node);
+    }
+
+    private void openDiagnosticChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, int x, int y) {
+        if (entry == null || entry.getLastPlan() == null || node == null) return;
+        cancelRecipeChoices();
+        ItemKey item = entry.getLastPlan().rootTree == node ? entry.target : node.item;
+        List<LiquidWidgets.MenuOption> options = new ArrayList<>();
+        if (entry.hasRoutePin(item)) {
+            options.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("恢复默认选择", "Restore default"), false,
+                    () -> applyDiagnosticChoice(entry, item, null)));
+        }
+        String selected = ProductionQueue.lookupPinnedValue(ProductionQueue.get().getEffectivePinnedRecipes(entry), item);
+        for (RecipeStep step : ProductionPlanner.diagnosticRecipeChoices(item, InGameRecipeSource.get())) {
+            String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
+            String station = RtsI18n.machineName(step.machineId);
+            options.add(new LiquidWidgets.MenuOption(PinnedRecipeSpec.buildSummaryHint(step),
+                    station + (step.minTier > 0 ? " (T" + step.minTier + ")" : "")
+                            + " · " + step.primaryOutput.displayName + " ×" + step.primaryOutputCount,
+                    null, PinnedRecipeSpec.matchesExactRecipe(step, selected), false, false,
+                    () -> applyDiagnosticChoice(entry, item, pin)));
+        }
+        if (options.isEmpty()) options.add(LiquidWidgets.MenuOption.item(
+                RtsI18n.zhEn("未收录该物品的配方", "No indexed recipes for this item"), false, null));
+        ui.openContextMenu("craft_diagnostic_choices", x, y,
+                RtsI18n.zhEn("本单诊断配方 · ", "Recipe for this order · ") + item.displayName, options);
+    }
+
+    private void applyDiagnosticChoice(ProductionQueue.QueueEntry entry, ItemKey item, String pin) {
+        ui.closePopup();
+        ProductionQueue queue = ProductionQueue.get();
+        if (!queue.getEntries().contains(entry) && queue.getLastDiagnosticEntry() != entry) {
+            showToast(RtsI18n.zhEn("订单已变化，请重新打开配方树", "Order changed; reopen the recipe tree"));
+            return;
+        }
+        entry.setRoutePin(item, pin);
+        CraftingUiApi.get().scanAndReplanQueue();
+        inspectedFailedTree = entry.getLastPlan().rootTree;
+        collapsedTreePaths.clear();
+        cachedFlatTreeRoot = null;
+        ui.setScrollOffset("craft_tree_nodes", 0);
+        lastSnapshotMs = 0L;
     }
 
     @Override
@@ -610,6 +661,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
             return;
         }
         CraftingUiApi crafting = CraftingUiApi.get();
+        if (recipeChoiceEntry.hasRoutePin(recipeChoiceItem)) {
+            applyDiagnosticChoice(recipeChoiceEntry, recipeChoiceItem, pin);
+            return;
+        }
         crafting.pinRecipe(recipeChoiceItem, pin);
         crafting.scanAndReplanQueue();
         cachedFlatTreeRoot = null;
@@ -2685,9 +2740,19 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        fTitle.draw(fTitle.trim(RtsI18n.zhEn("自动合成、库存检索与生产队列", "Auto-Crafting, Stock & Production Queue"), w), x, y, pal.ink);
+        int lockWidth = 112;
+        boolean locked = AutoInputGuard.watchLocked;
+        String lockLabel = locked ? RtsI18n.zhEn("挂机锁定 · 开", "AFK lock · On")
+                : RtsI18n.zhEn("挂机锁定 · 关", "AFK lock · Off");
+        if (ui.drawIconTextButton(x + w - lockWidth, y, lockWidth, 28, null, lockLabel,
+                locked ? "on" : "ghost", mx, my, () -> AutoInputGuard.setWatchLocked(!AutoInputGuard.watchLocked), null)) {
+            ui.deferTooltip(RtsI18n.zhEn("锁住角色操作，切出游戏后继续生产。再次点击或按 Ctrl+Shift+U 解锁。",
+                    "Lock player controls to keep crafting in the background. Click again or press Ctrl+Shift+U to unlock."), mx, my);
+        }
+        int headerWidth = Math.max(0, w - lockWidth - 8);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn("自动合成、库存检索与生产队列", "Auto-Crafting, Stock & Production Queue"), headerWidth), x, y, pal.ink);
         fSub.draw(fSub.trim(RtsI18n.zhEn("左键点击或直接拖入右侧 GTNH 2.9.0 NEI 物品即可加入多阶段自动生产队列",
-                "Left-click or drag items from GTNH NEI to enqueue multi-stage auto-crafting"), w), x, y + 25, pal.muted);
+                "Left-click or drag items from GTNH NEI to enqueue multi-stage auto-crafting"), headerWidth), x, y + 25, pal.muted);
 
         int ty = y + 48;
         final String[] craftTabs = { "queue", "tree", "search", "pinned" };
@@ -2803,12 +2868,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
             final com.gtnhrts.recipe.ProductionPlan activeTreePlan = useDiagnostic
                     ? diagEntry.getLastPlan()
                     : (sel != null ? sel.lastPlan : null);
+            final ProductionQueue.QueueEntry effEntryObj = useDiagnostic ? diagEntry
+                    : (sel == null ? null : ProductionQueue.get().findByEntryId(sel.entryId));
             final String activeTreeName = useDiagnostic
                     ? (diagEntry.target != null ? diagEntry.target.displayName : "?")
                     : (sel != null ? sel.displayName : "");
             final int activeTreeCount = useDiagnostic
                     ? diagEntry.getCount()
                     : (sel != null ? sel.count : 0);
+            boolean failedRoute = activeTreePlan != null && activeTreePlan.hasFailedRoute();
+            if (!failedRoute || inspectedFailedTree != activeTreePlan.rootTree) inspectedFailedTree = null;
+            boolean showTreeControls = !failedRoute || inspectedFailedTree != null;
 
             int btnCursor = x;
             ui.drawIconTextButton(btnCursor, by, 110, 30, RtsIcons.Icon.RESUME,
@@ -2830,9 +2900,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         RtsI18n.zhEn("重试此缺料项", "Retry Missing"), "primary", mx, my, new Runnable() {
                     @Override
                     public void run() {
-                        com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
-                        UiActionResult r = cr.enqueueOrStart(
-                                diagEntry.target, diagEntry.getIconStack(), diagEntry.getCount(), diagEntry.getPinnedRecipeOverride());
+                        int index = ProductionQueue.get().restoreDiagnosticEntry(diagEntry);
+                        if (index < 0) return;
+                        UiActionResult r = cr.startQueueEntry(index);
                         showToast(r != null ? r.message : RtsI18n.zhEn("已重试规划", "Retried planning"));
                         cachedFlatTreeRoot = null;
                         lastSnapshotMs = 0L;
@@ -2849,7 +2919,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     }
                 }, null);
                 btnCursor += 94;
-            } else if (targetEntry != null) {
+            } else if (targetEntry != null && (activeTreePlan == null || activeTreePlan.success)) {
                 ui.drawIconTextButton(btnCursor, by, 118, 30, RtsIcons.Icon.PLAY,
                         RtsI18n.zhEn("立即启动此项", "Start Item"), "primary", mx, my, new Runnable() {
                     @Override public void run() { showToast(cr.startQueueEntry(targetEntry.index).message); lastSnapshotMs = 0L; }
@@ -2861,7 +2931,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int filterW = 128;
             int expandAllW = 78;
             int filterX = Math.max(btnCursor + 6, x + w - filterW - expandAllW - 6);
-            ui.drawIconTextButton(filterX, by, filterW, 30, null,
+            if (showTreeControls) ui.drawIconTextButton(filterX, by, filterW, 30, null,
                     RtsI18n.zhEn("仅展开缺料分支", "Missing Only"),
                     treeMissingOnly ? "on" : "ghost", mx, my, new Runnable() {
                         @Override
@@ -2871,7 +2941,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             ui.setScrollOffset("craft_tree_nodes", 0);
                         }
                     }, null);
-            if (filterX + filterW + 6 + expandAllW <= x + w + 2) {
+            if (showTreeControls && filterX + filterW + 6 + expandAllW <= x + w + 2) {
                 ui.drawIconTextButton(filterX + filterW + 6, by, expandAllW, 30, null,
                         collapsedTreePaths.isEmpty()
                                 ? RtsI18n.zhEn("收起次级", "Collapse")
@@ -2932,6 +3002,25 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 fSub.draw(fSub.trim(RtsI18n.zhEn("请先在「生产队列」或 NEI 栏添加目标物品，再点击上方「重扫并规划」展开多阶段依赖树。",
                         "Add a target item in Queue or NEI first, then click Replan All above to view its multi-stage dependency tree."),
                         w - 36), x + 18, treeY + 42, pal.muted);
+            } else if (failedRoute && inspectedFailedTree == null) {
+                fBold.draw(fBold.trim(activeTreePlan.availabilitySummary(), w - 36), x + 18, treeY + 14, pal.trmDanger());
+                int detailY = treeY + 34;
+                if (!activeTreePlan.routeMaterialShortfalls.isEmpty()) {
+                    String materials = RtsI18n.zhEn("这条配方还缺材料：", "Materials short on this route: ")
+                            + activeTreePlan.routeMaterialShortfalls;
+                    fSub.draw(fSub.trim(materials, w - 36), x + 18, detailY, pal.ink);
+                    detailY += 16;
+                }
+                if (!activeTreePlan.routeStationShortfalls.isEmpty()) {
+                    fSub.draw(fSub.trim(activeTreePlan.routeStationShortfalls, w - 36), x + 18, detailY, pal.ink);
+                    detailY += 16;
+                }
+                ui.drawIconTextButton(x + 18, detailY + 4, 130, 28, null,
+                        RtsI18n.zhEn("查看缺料诊断", "Inspect shortage"), "ghost", mx, my,
+                        () -> inspectedFailedTree = activeTreePlan.rootTree, null);
+                ui.drawIconTextButton(x + 154, detailY + 4, 140, 28, null,
+                        RtsI18n.zhEn("指定配方查缺料", "Choose diagnostic recipe"), "ghost", mx, my,
+                        () -> openDiagnosticChoices(effEntryObj, activeTreePlan.rootTree, mx, my), null);
             } else {
                 String filterSig = treeMissingOnly + "|" + collapsedTreePaths.hashCode() + "|" + collapsedTreePaths.size();
                 if (cachedFlatTreeRoot != activeTreePlan.rootTree || !filterSig.equals(cachedFlatTreeFilterSig)) {
@@ -2947,7 +3036,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     int barY = treeY + 30;
                     ui.drawRow(x + 12, barY, w - 24, 28, true, false);
                     RtsTrueTypeFont fTag = RtsTrueTypeFont.bold(11.0f);
-                    String hdr = RtsI18n.zhEn("最终缺料汇总：", "Missing Summary:");
+                    String hdr = RtsI18n.zhEn("此路线的缺口：", "Missing for this route:");
                     fTag.draw(hdr, x + 20, barY + 7, pal.trmDanger());
                     int px = x + 22 + (int) Math.ceil(fTag.width(hdr));
                     for (int mi = 0; mi < activeTreePlan.missing.size(); mi++) {
@@ -2991,10 +3080,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 int vis = Math.max(1, listH / rowH);
                 int tScroll = ui.registerScrollRegion("craft_tree_nodes", x + 10, listTop, w - 20, listH, flat.size(), vis);
                 int rowW = flat.size() > vis ? (w - 34) : (w - 24);
-                final com.gtnhrts.recipe.ProductionQueue.QueueEntry effEntryObj = useDiagnostic
-                        ? diagEntry
-                        : (sel != null && sel.index >= 0 && sel.index < com.gtnhrts.recipe.ProductionQueue.get().size()
-                                ? com.gtnhrts.recipe.ProductionQueue.get().getEntries().get(sel.index) : null);
                 final Map<String, String> activePinsMap = com.gtnhrts.recipe.ProductionQueue.get().getEffectivePinnedRecipes(effEntryObj);
                 int ny = listTop;
                 for (int i = tScroll; i < flat.size() && ny + cardH <= treeY + treeH - 6; i++) {

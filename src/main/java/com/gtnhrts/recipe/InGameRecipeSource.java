@@ -4744,7 +4744,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         boolean hasWaterSource = false;
         if (availableStations != null) {
             for (WorldStation s : availableStations) {
-                if (s != null && s.type == StationType.WATER_SOURCE) {
+                if (s != null && s.supportsMachine("gtnhrts:water_source", 0)) {
                     hasWaterSource = true;
                     break;
                 }

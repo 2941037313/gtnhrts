@@ -136,7 +136,10 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private int totalLiquidBeforeWave = 0;
     private int lastObservedTotalLiquid = 0;
     private final java.util.Map<String, Integer> fluidsSnapshotBeforeLoad = new java.util.LinkedHashMap<>();
-    private final List<Integer> waveSmelterySlots = new ArrayList<>();
+    private Slot pendingMeltSource;
+    private MeltLoadSpec pendingMeltSpec;
+    private int pendingSourceCount;
+    private int pendingMeltTicks;
     private int noFuelTicks = 0;
 
     // 浇筑进度追踪
@@ -156,6 +159,12 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private BlockPlaceAction clogReplaceStep = null;
     private int invOutputCountBeforeExtract = 0;
     private int invCastCountBeforeRetrieve = 0;
+    private int pendingExtractionSlot = -1;
+    private boolean waitingForTableUpdate;
+    private ItemStack tableSlot0BeforeClick;
+    private ItemStack tableSlot1BeforeClick;
+    private int tableUpdateTicks;
+    private static final int CAST_RECEIPT_TIMEOUT = 100;
     // [FIX-032]：排液口残液抽空前后液量核验与已灌装单元计数
     private int drainBeforeMb = 0;
     private int drainVerifyTicks = 0;
@@ -540,7 +549,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
             waveItems = 0;
             batchLoadedAny = 0;
-            waveSmelterySlots.clear();
+            pendingMeltSource = null;
             noFuelTicks = 0;
             waitTicks = 0;
             phase = Phase.MELT_LOAD;
@@ -581,6 +590,26 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
+        if (pendingMeltSource != null) {
+            // 匠魂可能在两个同步包之间就熔掉新放入的锭。等光标清空后，以原料槽的减量核实这次移动。
+            int remaining = pendingMeltSource.getHasStack() ? pendingMeltSource.getStack().stackSize : 0;
+            if (remaining >= pendingSourceCount) {
+                if (++pendingMeltTicks > 60) {
+                    failureReason = "冶炼炉投料未确认，原料槽数量未减少 @" + smelteryPos;
+                    return Status.FAILED;
+                }
+                return Status.RUNNING;
+            }
+            if (pendingMeltSpec != null) {
+                pendingMeltSpec.loadedThisVisit++;
+                batchLoadedAny++;
+            } else {
+                waveItems++;
+            }
+            itemsLoadedTotal++;
+            pendingMeltSource = null;
+        }
+
         // 查找所有可见的空闲冶炼炉槽位（被滚动条隐藏的槽位 yDisplayPosition < 0）
         List<Slot> emptySmelterySlots = new ArrayList<>();
         for (Object obj : open.inventorySlots) {
@@ -616,10 +645,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                     IngredientSpec inputSpec = spec.stage.recipe.inputs.get(0);
                     Slot src = findPlayerSlotMatching(open, inputSpec);
                     if (src == null) continue;
-                    clicker.enqueueMoveExact(open, src, dst, 1);
-                    spec.loadedThisVisit++;
-                    batchLoadedAny++;
-                    itemsLoadedTotal++;
+                    enqueueMeltInput(open, src, dst, spec);
                     return Status.RUNNING;
                 }
             }
@@ -704,11 +730,36 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.FAILED;
         }
         // 按 tick 节拍逐件装炉（GuiClickDriver 跨 tick 执行点击，确保调用 closeScreen 前鼠标光标干净无残留）
-        clicker.enqueueMoveExact(open, src, dst, 1);
-        waveItems++;
-        itemsLoadedTotal++;
-        waveSmelterySlots.add(dst.getSlotIndex());
+        enqueueMeltInput(open, src, dst, null);
         return Status.RUNNING;
+    }
+
+    private void enqueueMeltInput(Container open, Slot src, Slot dst, MeltLoadSpec spec) {
+        pendingMeltSource = src;
+        pendingSourceCount = src.getStack().stackSize;
+        pendingMeltSpec = spec;
+        pendingMeltTicks = 0;
+        clicker.enqueueMoveExact(open, src, dst, 1);
+    }
+
+    /** 只认本波目标金属的增量。专供合金的投料可能在同一个 tick 就被炉内反应消耗。 */
+    public static boolean isMeltWaveComplete(int before, int now, long pouredMb, long expectedMb,
+                                             boolean hasUnmelted, int allowedAlloyGain) {
+        return (long) now + pouredMb - before >= expectedMb || (!hasUnmelted && allowedAlloyGain > 0);
+    }
+
+    public static int allowedAlloyGain(TileEntity te, String allowedAlloy, java.util.Map<String, Integer> before) {
+        if (allowedAlloy == null) return 0;
+        return TinkersRecipeBridge.getSmelteryFluidAmount(te, allowedAlloy)
+                - before.getOrDefault(allowedAlloy.toLowerCase(java.util.Locale.ROOT), 0);
+    }
+
+    public String getCastFluidName() {
+        return castFluidName;
+    }
+
+    public long getPouredMb() {
+        return (long) batchesDone * castFluidPerBatch;
     }
 
     private Status tickMeltWait(Minecraft mc) {
@@ -729,14 +780,11 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
         int curFluid = TinkersRecipeBridge.getSmelteryFluidAmount(te, castFluidName);
         int curTotal = TinkersRecipeBridge.getSmelteryTotalLiquid(te);
-        int waveExpectedMb = waveItems * stage.recipe.primaryOutputCount;
+        long waveExpectedMb = (long) waveItems * stage.recipe.primaryOutputCount;
 
-        boolean fluidReached = curFluid >= fluidBeforeWave + waveExpectedMb;
         boolean hasUnmelted = TinkersRecipeBridge.hasSmelteryUnmeltedItems(te);
-        boolean liquidChanged = (curFluid != fluidBeforeWave) || (curTotal != totalLiquidBeforeWave);
-
-        // 当目标流体增量达到预期 mB 数，或本波装入的所有物品均已熔化完毕时即告完成（完美兼容 铝+铜->铝黄铜 等瞬时合金反应！）
-        if (waitTicks >= 15 && (fluidReached || (!hasUnmelted && liquidChanged))) {
+        int alloyGain = allowedAlloyGain(te, allowedAlloyOutput, fluidsSnapshotBeforeLoad);
+        if (waitTicks >= 15 && isMeltWaveComplete(fluidBeforeWave, curFluid, 0, waveExpectedMb, hasUnmelted, alloyGain)) {
             GtnhRtsMod.LOG.info("[SmelteryMelt] Wave melted ({}x -> {} mB {}, totalLiquid={} mB) [{}/{}]",
                     waveItems, curFluid, castFluidName, curTotal, itemsLoadedTotal, stage.batches);
             if (itemsLoadedTotal >= stage.batches) {
@@ -936,6 +984,18 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             failureReason = "Casting block missing at " + castingPos;
             return Status.FAILED;
         }
+        IInventory inv = (IInventory) te;
+        if (waitingForTableUpdate) {
+            if (ItemStack.areItemStacksEqual(tableSlot0BeforeClick, inv.getStackInSlot(0))
+                    && ItemStack.areItemStacksEqual(tableSlot1BeforeClick, inv.getStackInSlot(1))) {
+                if (++tableUpdateTicks > CAST_RECEIPT_TIMEOUT) {
+                    failureReason = "浇铸台未确认放入或取出物品 @" + castingPos;
+                    return Status.FAILED;
+                }
+                return Status.RUNNING;
+            }
+            waitingForTableUpdate = false;
+        }
         FluidStack curLiq = TinkersRecipeBridge.getCastingLiquid(te);
         if (curLiq != null && curLiq.amount > 0) {
             TileEntity faucetTe = faucetPos != null
@@ -956,7 +1016,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                     curLiq.amount, capacity, castingDelay, faucetPouring, partialClogStagnantTicks)) {
                 IInventory cloggedInv = (IInventory) te;
                 if (cloggedInv.getStackInSlot(1) != null || cloggedInv.getStackInSlot(0) != null) {
-                    if (rightClickWorldBlock(mc, castingPos)) {
+                    if (clickTableForPreparation(mc, inv)) {
                         clickCooldown = 5;
                     }
                     return Status.RUNNING;
@@ -981,13 +1041,12 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         lastObservedTableFluidMb = 0;
         partialClogStagnantTicks = 0;
 
-        IInventory inv = (IInventory) te;
         ItemStack slot0 = inv.getStackInSlot(0);
         ItemStack slot1 = inv.getStackInSlot(1);
 
         // 1. 始终优先取走 1 号槽内残留的已成型旧产物
         if (slot1 != null) {
-            if (rightClickWorldBlock(mc, castingPos)) {
+            if (clickTableForPreparation(mc, inv)) {
                 clickCooldown = 5;
             }
             return Status.RUNNING;
@@ -996,7 +1055,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         // 2. 无铸模配方（如浇筑盆浇筑金属块）：0 号槽必须保持为空
         if (castSpec == null) {
             if (slot0 != null) {
-                if (rightClickWorldBlock(mc, castingPos)) {
+                if (clickTableForPreparation(mc, inv)) {
                     clickCooldown = 5;
                 }
                 return Status.RUNNING;
@@ -1019,7 +1078,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
         // 4. 取下 0 号槽上不匹配的错误物品/旧铸模
         if (slot0 != null) {
-            if (rightClickWorldBlock(mc, castingPos)) {
+            if (clickTableForPreparation(mc, inv)) {
                 clickCooldown = 5;
             }
             return Status.RUNNING;
@@ -1034,7 +1093,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
             return Status.RUNNING;
         }
-        if (rightClickWorldBlock(mc, castingPos)) {
+        if (clickTableForPreparation(mc, inv)) {
             clickCooldown = 6;
             retryCount++;
             if (retryCount > 10) {
@@ -1043,6 +1102,14 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
         }
         return Status.RUNNING;
+    }
+
+    private boolean clickTableForPreparation(Minecraft mc, IInventory inv) {
+        tableSlot0BeforeClick = ItemStack.copyItemStack(inv.getStackInSlot(0));
+        tableSlot1BeforeClick = ItemStack.copyItemStack(inv.getStackInSlot(1));
+        waitingForTableUpdate = rightClickWorldBlock(mc, castingPos);
+        tableUpdateTicks = 0;
+        return waitingForTableUpdate;
     }
 
     /**
@@ -1223,6 +1290,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         if (CastingSafetyPolicy.isReadyToExtractCastedOutput(
                 hasTableLiquid, faucetPouring, outInSlot1 || outInSlot0, faucetIdleSettleTicks)) {
             invOutputCountBeforeExtract = countOutputInInventory(mc);
+            if (castSpec != null) invCastCountBeforeRetrieve = countSpecInInventory(mc, castSpec);
+            pendingExtractionSlot = -1;
             resetWalk();
             waitTicks = 0;
             retryCount = 0;
@@ -1276,14 +1345,14 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        // 对于 consumeCast==false 的 IPattern 铸模制作：第 1 下右键弹出 1 号槽的旧样件，第 2 下右键弹出 0 号槽的新金属铸模！
-        if (rightClickWorldBlock(mc, castingPos)) {
-            clickCooldown = 5;
-            retryCount++;
-            if (retryCount > 10) {
-                failureReason = "Failed to extract casted output from " + station.displayName + " @" + castingPos;
-                return Status.FAILED;
-            }
+        // 匠魂每次右键优先取 1 号槽，再取 0 号槽。必须看到槽位变化后才可以发下一次点击。
+        int nextSlot = slot1 != null ? 1 : 0;
+        if (pendingExtractionSlot != nextSlot && rightClickWorldBlock(mc, castingPos)) {
+            pendingExtractionSlot = nextSlot;
+            waitTicks = 0;
+        } else if (++waitTicks > CAST_RECEIPT_TIMEOUT) {
+            failureReason = "浇铸台未确认取出成品 " + stage.recipe.primaryOutput.displayName + " @" + castingPos;
+            return Status.FAILED;
         }
         return Status.RUNNING;
     }
@@ -1292,7 +1361,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         waitTicks++;
         // 等待 AbilityHelper.spawnItemAtPlayer 生成的掉落物实体干净地飞入 player.inventory
         int nowCount = countOutputInInventory(mc);
-        if (nowCount > invOutputCountBeforeExtract || waitTicks >= 12) {
+        if (nowCount > invOutputCountBeforeExtract) {
             batchesDone++;
             GtnhRtsMod.LOG.info("[SmelteryCast] Casted batch {}/{} of {} at {}",
                     batchesDone, targetCastBatches, stage.recipe.primaryOutput.displayName, station.displayName);
@@ -1303,13 +1372,16 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
             // [FIX-015]：非最后一批流式浇铸切片保留铸模在台面上供后续波次复用，仅在常规模式或尾批切片结束时取回铸模
             if (castSpec != null && !consumeCast && (!streamingCastSlice || retrieveCastOnSliceEnd)) {
-                invCastCountBeforeRetrieve = countSpecInInventory(mc, castSpec);
                 waitTicks = 0;
                 retryCount = 0;
                 phase = Phase.CAST_RETRIEVE_CAST;
                 return Status.RUNNING;
             }
             return Status.DONE;
+        }
+        if (waitTicks > CAST_RECEIPT_TIMEOUT) {
+            failureReason = "浇铸成品尚未进入背包：" + stage.recipe.primaryOutput.displayName + " @" + castingPos;
+            return Status.FAILED;
         }
         return Status.RUNNING;
     }
@@ -1321,7 +1393,8 @@ public final class TinkersSmelteryAction implements IExecutionStep {
 
         TileEntity castingTe = mc.theWorld.getTileEntity(castingPos.x, castingPos.y, castingPos.z);
         if (!(castingTe instanceof IInventory)) {
-            return Status.DONE;
+            failureReason = "取回铸模时找不到浇铸台 @" + castingPos;
+            return Status.FAILED;
         }
         IInventory inv = (IInventory) castingTe;
         ItemStack slot0 = inv.getStackInSlot(0);
@@ -1331,19 +1404,20 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
         if (rightClickWorldBlock(mc, castingPos)) {
-            clickCooldown = 5;
-            retryCount++;
-            if (retryCount > 8) {
-                return Status.DONE; // 即便铸模留在浇筑台上未能取回也视为非致命情况
-            }
+            waitTicks = 0;
+            phase = Phase.CAST_SETTLE_CAST_PICKUP;
         }
         return Status.RUNNING;
     }
 
     private Status tickCastSettleCastPickup(Minecraft mc) {
         waitTicks++;
-        if (countSpecInInventory(mc, castSpec) > invCastCountBeforeRetrieve || waitTicks >= 10) {
+        if (countSpecInInventory(mc, castSpec) > invCastCountBeforeRetrieve) {
             return Status.DONE;
+        }
+        if (waitTicks > CAST_RECEIPT_TIMEOUT) {
+            failureReason = "尚未确认收回铸模：" + castSpec.label + " @" + castingPos;
+            return Status.FAILED;
         }
         return Status.RUNNING;
     }
@@ -1635,7 +1709,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         InputOverrideHandler.AimHit hit = InputOverrideHandler.findReachableBlockHit(mc, target);
         if (hit == null) {
             resetWalk();
-            phase = Phase.CAST_WALK_TO_TABLE;
+            if (phase == Phase.CAST_PREPARE_TABLE) phase = Phase.CAST_WALK_TO_TABLE;
             return false;
         }
         return BaritoneEngine.get().input().rightClickBlockNow(mc, hit);

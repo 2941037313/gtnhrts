@@ -41,6 +41,9 @@ class Round2ExecutionReliabilityTest {
 
     @Test
     void reopeningMachineOnlyCreditsConfirmedTransfers() {
+        assertTrue(MachineProcessAction.InputTopUpLogic.canDiscardWindowClicks(true, false, true));
+        assertTrue(MachineProcessAction.InputTopUpLogic.canDiscardWindowClicks(true, true, false));
+        assertFalse(MachineProcessAction.InputTopUpLogic.canDiscardWindowClicks(true, false, false));
         assertTrue(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(0, 0, 16));
         assertTrue(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(4, 4, 16));
         assertFalse(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(4, 0, 16));
@@ -283,6 +286,20 @@ class Round2ExecutionReliabilityTest {
                 WaterFillAction.PacingPolicy.evaluateSettleTick(5, 1, 1, 0, 4));
         assertEquals(WaterFillAction.PacingPolicy.StepDecision.READY_NEXT_CLICK,
                 WaterFillAction.PacingPolicy.evaluateSettleTick(6, 1, 1, 0, 4));
+    }
+
+    @Test
+    void waterFillWaitsForReservoirRegenerationOrPendingSlotSync() {
+        int reservoir = WaterFillAction.PacingPolicy.RESERVOIR_RETRY_TICKS;
+        int pendingSlots = WaterFillAction.PacingPolicy.INVENTORY_SYNC_TICKS;
+        assertEquals(WaterFillAction.PacingPolicy.StepDecision.WAIT_SETTLE,
+                WaterFillAction.PacingPolicy.evaluateSettleTick(20, 2, 2, 0, 4, reservoir));
+        assertEquals(WaterFillAction.PacingPolicy.StepDecision.READY_NEXT_CLICK,
+                WaterFillAction.PacingPolicy.evaluateSettleTick(reservoir, 2, 2, 0, 4, reservoir));
+        assertEquals(WaterFillAction.PacingPolicy.StepDecision.WAIT_SETTLE,
+                WaterFillAction.PacingPolicy.evaluateSettleTick(reservoir, 2, 2, 0, 4, pendingSlots));
+        assertEquals(WaterFillAction.PacingPolicy.StepDecision.READY_NEXT_CLICK,
+                WaterFillAction.PacingPolicy.evaluateSettleTick(2, 2, 3, 0, 4, pendingSlots));
     }
 
     @Test

@@ -482,4 +482,4 @@ gtnhrts.action.findit_done=FindIt chest lookup complete
 chat.gtnhrts.planner_imported=[GTNH-RTS] Imported %d target item(s) from GTNH Planner into production queue
 hud.gtnhrts.ready_stock_header=Ready Stock (%d type(s)):
 hud.gtnhrts.ready_stock_more=  + %d more type(s)...
-gtnhrts.plan.cannot_produce_final=Cannot produce %dx %s — Final missing: 
+gtnhrts.plan.cannot_produce_final=Cannot produce %dx %s — Shortfall for this route:

@@ -92,6 +92,17 @@ public final class ItemKey {
         return kind == KIND_FLUID;
     }
 
+    public boolean isFilledWaterBucket() {
+        return "minecraft:water_bucket".equals(registryId)
+                || "IguanaTweaksTConstruct:clayBucketWater".equals(registryId);
+    }
+
+    /** 前期打水、拌混凝土和砌耐火砖时共用的背包桶位。 */
+    public boolean isWaterOrConcreteBucket() {
+        return isFilledWaterBucket() || "dreamcraft:dreamcraft_Concrete_bucket".equals(registryId)
+                || "IguanaTweaksTConstruct:clayBucketConcrete".equals(registryId);
+    }
+
     public String getFluidName() {
         return kind == KIND_FLUID ? fluidName : null;
     }

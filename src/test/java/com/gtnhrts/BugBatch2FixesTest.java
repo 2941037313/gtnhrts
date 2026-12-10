@@ -192,7 +192,7 @@ public class BugBatch2FixesTest {
                 WorldStation.craftingStation(new BlockPos3(0, 64, 0), "工作台"),
                 WorldStation.waterSource(new BlockPos3(2, 64, 0)));
 
-        // 场景 A（Bug #8）：箱子内已有 32 桶装满水的粘土桶 -> 必须按背包容量拆分为 <=18 槽位的多波次执行！
+        // 场景 A（Bug #8）：箱子内已有 32 桶装满水的粘土桶 -> 必须每轮最多取 4 桶！
         Map<ItemKey, Integer> stockFull = new LinkedHashMap<>();
         stockFull.put(sand, 96);
         stockFull.put(clayDust, 64);
@@ -201,14 +201,15 @@ public class BugBatch2FixesTest {
 
         ProductionPlan planFull = ProductionPlanner.plan(cement, 128, true, stockFull, stations, src);
         assertTrue(planFull.success, "128x Cement with 32 buckets must plan cleanly: " + planFull.summary);
-        assertTrue(planFull.stages.size() >= 2, "128x Cement must split into multiple inventory-safe waves");
+        assertEquals(8, planFull.stages.size());
+        assertTrue(planFull.stages.stream().allMatch(s -> s.batches == 4 && s.recipe == cementCraft));
         for (ProductionPlan.PlannedStage st : planFull.stages) {
             int slots = ProductionPlanner.estimateStageInputSlots(st.recipe, st.batches);
             assertTrue(slots <= ProductionPlanner.MAX_INVENTORY_SLOTS_PER_STAGE,
                     "Each wave must fit within 18 inventory slots, got " + slots + " for " + st);
         }
 
-        // 场景 B（Bug #7）：仅有 4 个空粘土桶 + 无限水源 -> 分 8 波次循环打水复用这 4 个桶完成 128 个水泥合成！
+        // 场景 B（Bug #7）：仅有 4 个空粘土桶 + 无限水源 -> 每次打四桶水，循环 8 次完成 128 个水泥合成！
         Map<ItemKey, Integer> stockReusable = new LinkedHashMap<>();
         stockReusable.put(sand, 96);
         stockReusable.put(clayDust, 64);
@@ -221,8 +222,19 @@ public class BugBatch2FixesTest {
                 .filter(s -> s.recipe.kind == RecipeStep.Kind.WATER_FILL).count();
         long craftWaves = planRecycle.stages.stream()
                 .filter(s -> s.recipe.primaryOutput.equals(cement)).count();
-        assertEquals(8, waterWaves, "4 buckets for 32 batches should execute 8 water-fill waves");
-        assertEquals(8, craftWaves, "4 buckets for 32 batches should execute 8 cement crafting waves");
+        assertEquals(8, waterWaves);
+        assertEquals(8, craftWaves);
+        for (int i = 1; i < planRecycle.stages.size(); i++) {
+            ProductionPlan.PlannedStage wave = planRecycle.stages.get(i);
+            assertEquals(4, wave.batches);
+            assertTrue(wave.dependsOn.contains(i - 1), "每轮须等上一轮装水或合成结束，阶段 " + i);
+        }
+
+        stockReusable.put(emptyClayBucket, 1);
+        ProductionPlan oneBucket = ProductionPlanner.plan(cement, 16, true, stockReusable, stations, src);
+        assertTrue(oneBucket.success, oneBucket.summary);
+        assertTrue(oneBucket.stages.stream().allMatch(wave -> wave.batches == 1));
+        assertEquals(8, oneBucket.stages.size());
     }
 
     // ---- Bug #9：合成撬棍时无论请求哪条配方，均自动挑选当前拥有的最优材料 ----

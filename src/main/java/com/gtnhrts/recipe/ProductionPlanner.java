@@ -568,6 +568,7 @@ public final class ProductionPlanner {
      * 防止 32 个不可堆叠的水桶把箱子取物流程彻底卡死！）。
      */
     public static final int MAX_INVENTORY_SLOTS_PER_STAGE = 18;
+    public static final int BUCKETS_PER_WAVE = 4;
     private static final int MAX_REUSABLE_CONTAINER_CHUNKS = 64;
 
     /**
@@ -789,7 +790,7 @@ public final class ProductionPlanner {
         boolean isChiselTool = id.equals("chisel:chisel") || id.equals("chisel:diamondchisel")
                 || id.equals("chisel:obsidianchisel") || id.equals("chisel:netherstarchisel")
                 || id.endsWith(":chisel") || id.endsWith("_chisel");
-        if (id.contains("water_bucket") || id.contains("lava_bucket") || id.contains("milk_bucket")
+        if (key.isWaterOrConcreteBucket() || id.contains("water_bucket") || id.contains("lava_bucket") || id.contains("milk_bucket")
                 || id.contains("claybucketwater") || id.contains("claybucketlava") || id.contains("claybucketmilk")
                 || id.contains("bucketwater") || id.contains("bucketlava") || id.contains("bucketmilk")
                 || id.contains("bucket_water") || id.contains("bucket_lava")
@@ -803,6 +804,20 @@ public final class ProductionPlanner {
             return 16;
         }
         return 64;
+    }
+
+    /** 一次配方占用的满桶格数。装水后拌成混凝土会继续占用同一格。 */
+    private static int bucketSlotsPerBatch(RecipeStep recipe) {
+        int inputs = 0;
+        for (IngredientSpec input : recipe.inputs) {
+            if (!input.nonConsumed && !input.isProgrammedCircuit
+                    && input.alternatives.stream().anyMatch(ItemKey::isWaterOrConcreteBucket)) inputs += input.count;
+        }
+        int outputs = recipe.primaryOutput.isWaterOrConcreteBucket() ? recipe.primaryOutputCount : 0;
+        for (RecipeStep.ItemAmount extra : recipe.extraOutputs) {
+            if (extra.item.isWaterOrConcreteBucket()) outputs += extra.count;
+        }
+        return Math.max(inputs, outputs);
     }
 
     /** 计算某个阶段同时携带其全部消耗输入与工具所需的背包槽位总数（Bug #8）。 */
@@ -1126,7 +1141,7 @@ public final class ProductionPlanner {
             missing = filterMissingAgainstDiagnosticTree(diagTree, state, target, needed);
         }
         StringBuilder sb = new StringBuilder(RtsI18n.trf("gtnhrts.plan.cannot_produce_final",
-                "Cannot produce %dx %s — Final missing: ", count, target.displayName));
+                "Cannot produce %dx %s — Shortfall for this route:", count, target.displayName)).append(' ');
         for (int i = 0; i < Math.min(5, missing.size()); i++) {
             if (i > 0) sb.append(", ");
             ProductionPlan.MissingRequirement mr = missing.get(i);
@@ -1153,6 +1168,20 @@ public final class ProductionPlanner {
         List<RecipeStep> ordered = new ArrayList<>(readiness.keySet());
         ordered.sort(Comparator.comparingInt((RecipeStep step) -> readiness.get(step)).reversed());
         return ordered;
+    }
+
+    /** 手动查缺口时也要允许选择尚未备料、尚未建造对应机器的路线。 */
+    public static List<RecipeStep> diagnosticRecipeChoices(ItemKey item, IRecipeSource source) {
+        Map<String, RecipeStep> choices = new LinkedHashMap<>();
+        List<RecipeStep> recipes = source.findRecipesProducing(item);
+        if (recipes != null) {
+            for (RecipeStep step : recipes) {
+                if (step != null && matchesTargetOrToolFamily(step.primaryOutput, item)) {
+                    choices.putIfAbsent(PinnedRecipeSpec.encodeIndexedChoice(step), step);
+                }
+            }
+        }
+        return new ArrayList<>(choices.values());
     }
 
     private static BlockPos3 resolveLivePlayerOriginOrNull() {
@@ -1262,6 +1291,9 @@ public final class ProductionPlanner {
 
         int ufcFinalStageIdx = prependedCellStages > 0 ? (prependedCellStages - 1) : -1;
         List<ProductionPlan.PlannedStage> stages = new ArrayList<>(rawStages.size());
+        // 四个可在不同配方分支之间循环使用的桶位。-1 表示开工前就可用。
+        java.util.ArrayDeque<Integer> freeBucketSlots = new java.util.ArrayDeque<>();
+        for (int slot = 0; slot < BUCKETS_PER_WAVE; slot++) freeBucketSlots.addLast(-1);
 
         for (int i = 0; i < rawStages.size(); i++) {
             RawStage r = rawStages.get(i);
@@ -1366,6 +1398,24 @@ public final class ProductionPlanner {
                 }
             }
 
+            // 就近调度可能先跑所有就绪的打水工序。凡是重用桶位的生产者，都要等释放该格的消费者完成。
+            int addedBuckets = r.recipe.primaryOutput.isWaterOrConcreteBucket() ? r.expectedOutputCount : 0;
+            for (RecipeStep.ItemAmount extra : r.recipe.extraOutputs) {
+                if (extra.item.isWaterOrConcreteBucket()) addedBuckets += extra.count * r.batches;
+            }
+            for (Map.Entry<ItemKey, Integer> input : r.consumedInputs.entrySet()) {
+                if (input.getKey().isWaterOrConcreteBucket()) addedBuckets -= input.getValue();
+            }
+            if (addedBuckets > 0) {
+                for (int slot = 0; slot < addedBuckets && !freeBucketSlots.isEmpty(); slot++) {
+                    int previousConsumer = freeBucketSlots.removeFirst();
+                    if (previousConsumer >= 0) deps.add(previousConsumer);
+                }
+            } else {
+                for (int slot = 0; slot < -addedBuckets && freeBucketSlots.size() < BUCKETS_PER_WAVE; slot++) {
+                    freeBucketSlots.addLast(i);
+                }
+            }
             stages.add(new ProductionPlan.PlannedStage(
                     i, r.recipe, r.station, r.batches, r.expectedOutputCount,
                     r.consumedInputs, r.requiredTools, deps));
@@ -2019,6 +2069,7 @@ public final class ProductionPlanner {
 
     private static boolean withinConsolidatedCapacity(MutableMergedStage a, MutableMergedStage b) {
         int mergedBatches = a.batches + b.batches;
+        if ((long) bucketSlotsPerBatch(a.recipe) * mergedBatches > BUCKETS_PER_WAVE) return false;
         int mergedOut = a.expectedOutputCount + b.expectedOutputCount;
         // 流体产出总量必须控制在 MAX_FLUID_CHUNK_MB 以内，防止可复用的通用流体单元溢出
         if (a.recipe.primaryOutput.isFluid() || a.recipe.primaryOutput.isSmelteryFluid()) {
@@ -2982,7 +3033,9 @@ public final class ProductionPlanner {
             // 2. 背包槽位占用分块（Bug #8：例如合成 128 个水泥需要 32 个不可堆叠的粘土水桶，超过 18 格上限！）
             // 3. 可复用返还容器分波次执行（Bug #7：例如仅靠手头 1-4 个可复用空桶 + 水源循环合成 128 个水泥！）
             if (minBatches > 1 && recipe.outputChance >= 10000) {
-                int maxChunkBatches = minBatches;
+                int bucketSlots = bucketSlotsPerBatch(recipe);
+                int maxChunkBatches = bucketSlots > 0
+                        ? Math.min(minBatches, Math.max(1, BUCKETS_PER_WAVE / bucketSlots)) : minBatches;
                 boolean isReusableContainerWave = false;
 
                 // 1) 流体单批体积上限
@@ -3049,7 +3102,8 @@ public final class ProductionPlanner {
                 if (maxChunkBatches < minBatches) {
                     int numChunks = (minBatches + maxChunkBatches - 1) / maxChunkBatches;
                     // FIX-026：放宽大宗流体/背包分块数与原始阶段上限至 MAX_RAW_STAGES，交由后续 consolidateStages 归并
-                    int maxAllowedChunks = isReusableContainerWave ? MAX_REUSABLE_CONTAINER_CHUNKS : 64;
+                    int maxAllowedChunks = bucketSlots > 0 ? MAX_RAW_STAGES
+                            : isReusableContainerWave ? MAX_REUSABLE_CONTAINER_CHUNKS : 64;
                     int maxStageCap = MAX_RAW_STAGES;
                     if (numChunks > maxAllowedChunks || stages.size() + numChunks > maxStageCap) {
                         return null;
@@ -3929,23 +3983,20 @@ public final class ProductionPlanner {
             }
             targetCandidates = applyStrictPinFilter(targetCandidates, pinned);
 
-            List<CandidateOption> preNonCycle = new ArrayList<>(targetCandidates.size());
-            List<CandidateOption> preImmediateCycle = new ArrayList<>();
+            List<CandidateOption> all = new ArrayList<>(targetCandidates.size());
+            Set<ItemKey> ancestors = new HashSet<>(visiting);
+            ancestors.add(target);
             for (RecipeStep s : targetCandidates) {
                 int rd = reachability != null ? reachability.getRecipeDepth(s) : 0;
                 int estBatches = (toProduce + s.primaryOutputCount - 1) / s.primaryOutputCount;
+                // 诊断和实际取料一样，不能消耗正在制作的祖先物品来补足自身。
+                if (hasImmediateCycleInput(s, estBatches, ancestors)) continue;
                 CandidateOption opt = new CandidateOption(
                         s, findBestStationFor(s),
                         scoreDiagnosticStockReadiness(s, estBatches, diagStock),
                         rd >= 0 ? rd : 999);
-                if (hasImmediateCycleInput(s, estBatches, visiting)) {
-                    // 仅将一阶直接自环放入兜底列表，避免在此处过早对全量候选跑深层二阶环路探测（FIX-027）
-                    preImmediateCycle.add(opt);
-                } else {
-                    preNonCycle.add(opt);
-                }
+                all.add(opt);
             }
-            List<CandidateOption> all = !preNonCycle.isEmpty() ? preNonCycle : preImmediateCycle;
             if (all.isEmpty()) {
                 return RecipeTreeNode.missingLeaf(target, neededCount, have, asCatalyst,
                         asCatalyst
@@ -4025,20 +4076,13 @@ public final class ProductionPlanner {
                     .thenComparingDouble(o -> o.recipe.consumedInputsPerOutput()));
 
             CandidateOption best = all.get(0);
-            if (!preNonCycle.isEmpty()) {
-                // 仅对排序最靠前的至多 MAX_DIAGNOSTIC_CYCLE_CHECKS_PER_NODE 条候选执行惰性二阶祖先环路验证（FIX-027）
-                int checkLimit = Math.min(all.size(), DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_CYCLE_CHECKS_PER_NODE);
-                CandidateOption verified = null;
-                for (int ci = 0; ci < checkLimit; ci++) {
-                    CandidateOption cand = all.get(ci);
-                    int estB = (toProduce + cand.recipe.primaryOutputCount - 1) / cand.recipe.primaryOutputCount;
-                    if (canSatisfyStepWithoutAncestorCycle(cand.recipe, estB, target, visiting, diagStock, true)) {
-                        verified = cand;
-                        break;
-                    }
-                }
-                if (verified != null) {
-                    best = verified;
+            int checkLimit = Math.min(all.size(), DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_CYCLE_CHECKS_PER_NODE);
+            for (int ci = 0; ci < checkLimit; ci++) {
+                CandidateOption cand = all.get(ci);
+                int estB = (toProduce + cand.recipe.primaryOutputCount - 1) / cand.recipe.primaryOutputCount;
+                if (canSatisfyStepWithoutAncestorCycle(cand.recipe, estB, target, visiting, diagStock, true)) {
+                    best = cand;
+                    break;
                 }
             }
             RecipeStep recipe = best.recipe;
@@ -5915,7 +5959,7 @@ public final class ProductionPlanner {
         }
         List<ProductionPlan.MissingRequirement> out = new ArrayList<>(aggregated.size());
         for (LeafMissingAcc acc : aggregated.values()) {
-            out.add(new ProductionPlan.MissingRequirement(acc.item, acc.missingCount, acc.reason));
+            out.add(new ProductionPlan.MissingRequirement(acc.item, acc.missingCount, acc.reason, acc.stationMissing));
         }
         return out;
     }
@@ -5925,12 +5969,14 @@ public final class ProductionPlanner {
         int missingCount;
         final String reason;
         final boolean isCatalystOrStation;
+        final boolean stationMissing;
 
-        LeafMissingAcc(ItemKey item, int missingCount, String reason, boolean isCatalystOrStation) {
+        LeafMissingAcc(ItemKey item, int missingCount, String reason, boolean catalyst, boolean stationMissing) {
             this.item = item;
             this.missingCount = missingCount;
             this.reason = reason;
-            this.isCatalystOrStation = isCatalystOrStation;
+            this.isCatalystOrStation = catalyst || stationMissing;
+            this.stationMissing = stationMissing;
         }
     }
 
@@ -5952,7 +5998,7 @@ public final class ProductionPlanner {
             String stKey = "station:" + node.item.canonicalKey() + ":" + node.statusNote;
             if (!out.containsKey(stKey)) {
                 int shortfall = Math.max(1, node.requiredCount - node.fromStockCount);
-                out.put(stKey, new LeafMissingAcc(node.item, shortfall, node.statusNote, true));
+                out.put(stKey, new LeafMissingAcc(node.item, shortfall, node.statusNote, false, true));
             }
             if (anyMissingChild) {
                 for (RecipeTreeNode ch : node.children) {
@@ -5976,7 +6022,7 @@ public final class ProductionPlanner {
             String reason = node.statusNote != null && !node.statusNote.isEmpty()
                     ? node.statusNote
                     : RtsI18n.trf("gtnhrts.plan.missing_amt", "Missing %d", shortfall);
-            out.put(key, new LeafMissingAcc(node.item, shortfall, reason, node.catalyst));
+            out.put(key, new LeafMissingAcc(node.item, shortfall, reason, node.catalyst, false));
         } else if (!prev.isCatalystOrStation) {
             prev.missingCount += shortfall;
         }

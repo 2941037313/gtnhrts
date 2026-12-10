@@ -1,5 +1,7 @@
 package com.gtnhrts.execution;
 
+import com.gtnhrts.execution.actions.TinkersSmelteryAction;
+
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
@@ -15,6 +17,7 @@ import com.gtnhrts.execution.gui.FluidGuiHelper;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.recipe.ProductionPlanner;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
@@ -75,7 +78,8 @@ public final class ProductionJob {
         int itemsLoadedTotal;
         int currentWaveItems;
         int fluidBeforeWave;
-        int totalLiquidBeforeWave;
+        long pouredDuringWaveMb;
+        String allowedAlloy;
         int lastObservedTotalLiquid;
         Map<String, Integer> fluidsSnapshotBefore = Collections.emptyMap();
         long waveStartTick;
@@ -867,7 +871,7 @@ public final class ProductionJob {
             int waterFillMin = Math.min(28, Math.max(outputSlots + 1, safeFetch + extraExpansionSlots + 1));
             return Math.max(baseMin, waterFillMin);
         }
-        return baseMin;
+        return Math.max(baseMin, bucketSlotGrowth(stage) + FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH);
     }
 
     /**
@@ -1141,7 +1145,7 @@ public final class ProductionJob {
         this.completedStages = new boolean[plan.stages.size()];
         if (!plan.success) {
             this.state = State.FAILED;
-            this.failureReason = plan.summary;
+            this.failureReason = plan.availabilitySummary();
         } else if (plan.stages.isEmpty()) {
             this.state = State.COMPLETED;
         }
@@ -1445,15 +1449,12 @@ public final class ProductionJob {
             long elapsed = jobTick - melt.waveStartTick;
             int curFluid = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluidAmount(te, melt.fluidName);
             int curTotal = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryTotalLiquid(te);
-            int expectedDelta = melt.currentWaveItems * melt.expectedPerItemMb;
-
-            boolean fluidReached = curFluid >= melt.fluidBeforeWave + expectedDelta;
+            long expectedDelta = (long) melt.currentWaveItems * melt.expectedPerItemMb;
             boolean hasUnmelted = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.hasSmelteryUnmeltedItems(te);
-            boolean anyFluidChanged = (curFluid != melt.fluidBeforeWave)
-                    || (curTotal != melt.totalLiquidBeforeWave)
-                    || smelteryFluidMapChanged(te, melt.fluidsSnapshotBefore);
+            int alloyGain = TinkersSmelteryAction.allowedAlloyGain(te, melt.allowedAlloy, melt.fluidsSnapshotBefore);
 
-            if (elapsed >= 15 && (fluidReached || (!hasUnmelted && anyFluidChanged))) {
+            if (elapsed >= 15 && TinkersSmelteryAction.isMeltWaveComplete(melt.fluidBeforeWave, curFluid,
+                    melt.pouredDuringWaveMb, expectedDelta, hasUnmelted, alloyGain)) {
                 melt.waveMelting = false;
                 GtnhRtsMod.LOG.info("[SmelteryMelt] Async wave melted ({}x -> {} mB {}, total={} mB) [{}/{}]",
                         melt.currentWaveItems, curFluid, melt.fluidName, curTotal,
@@ -1515,16 +1516,6 @@ public final class ProductionJob {
             }
         }
         return true;
-    }
-
-    private static boolean smelteryFluidMapChanged(TileEntity te, Map<String, Integer> before) {
-        Map<String, Integer> now = new LinkedHashMap<>();
-        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
-            if (fs != null && fs.getFluid() != null && fs.amount > 0) {
-                now.merge(fs.getFluid().getName().toLowerCase(java.util.Locale.ROOT), fs.amount, Integer::sum);
-            }
-        }
-        return !now.equals(before);
     }
 
     private void onActiveStepDone(Minecraft mc) {
@@ -1616,6 +1607,15 @@ public final class ProductionJob {
         if (finished instanceof com.gtnhrts.execution.actions.TinkersSmelteryAction) {
             com.gtnhrts.execution.actions.TinkersSmelteryAction sm =
                     (com.gtnhrts.execution.actions.TinkersSmelteryAction) finished;
+            // 浇铸可能先行腾出炉容。已经取走的同炉同种金属仍属于这波熔炼的实得产量。
+            if (sm.getPouredMb() > 0) {
+                for (ActiveSmelteryMelt melt : activeSmelteryMelts.values()) {
+                    if (melt.waveMelting && melt.smelteryPos.equals(sm.getSmelteryPos())
+                            && melt.fluidName.equalsIgnoreCase(sm.getCastFluidName())) {
+                        melt.pouredDuringWaveMb += sm.getPouredMb();
+                    }
+                }
+            }
             // FIX-015：累加小型冶炼炉流式分批浇铸进度；仅当累计浇铸批次数达到该工序总批次数时才正式标记工序完成
             if (sm.isStreamingCastSlice() && idx >= 0 && idx < plan.stages.size()) {
                 int totalPoured = streamingCastBatchesDone.merge(idx, sm.getBatchesDone(), Integer::sum);
@@ -1644,7 +1644,8 @@ public final class ProductionJob {
                     melt.itemsLoadedTotal = spec.alreadyLoaded + spec.loadedThisVisit;
                     melt.currentWaveItems = spec.loadedThisVisit;
                     melt.fluidBeforeWave = snapBefore.getOrDefault(fn != null ? fn.toLowerCase(java.util.Locale.ROOT) : "", 0);
-                    melt.totalLiquidBeforeWave = totalBefore;
+                    melt.pouredDuringWaveMb = 0;
+                    melt.allowedAlloy = spec.allowedAlloyOutput;
                     melt.lastObservedTotalLiquid = totalBefore;
                     melt.fluidsSnapshotBefore = snapBefore;
                     melt.waveStartTick = jobTick;
@@ -1786,6 +1787,14 @@ public final class ProductionJob {
         state = State.FAILED;
     }
 
+    private static boolean hasBucketWaveInHand(Map<ItemKey, Integer> playerInv) {
+        int carried = 0;
+        for (Map.Entry<ItemKey, Integer> e : playerInv.entrySet()) {
+            if (e.getKey().isWaterOrConcreteBucket()) carried += e.getValue();
+        }
+        return carried >= ProductionPlanner.BUCKETS_PER_WAVE;
+    }
+
     private ProductionPlan.PlannedStage findReadyInHandCraftForOpenStation(Minecraft mc, BlockPos3 feet) {
         if (openCraftingStationPos == null || HeadlessContainerHelper.getOpenServerContainer(mc) == null) {
             return null;
@@ -1795,6 +1804,8 @@ public final class ProductionJob {
         }
         WorldStation openStation = StationRegistry.get().getStationAt(openCraftingStationPos);
         Map<ItemKey, Integer> playerInv = collectUnreservedPlayerInventoryStock(mc);
+        boolean useBucketsFirst = hasBucketWaveInHand(playerInv);
+        ProductionPlan.PlannedStage firstReady = null;
         for (int i = 0; i < plan.stages.size(); i++) {
             if (completedStages[i] || runningStages.containsKey(i) || activeSmelteryMelts.containsKey(i)) continue;
             ProductionPlan.PlannedStage s = plan.stages.get(i);
@@ -1810,10 +1821,11 @@ public final class ProductionJob {
             if (!areDependenciesComplete(s)) continue;
             if (isAnyToolLocked(s.requiredTools)) continue;
             if (hasInputsPhysicallyAvailable(playerInv, s)) {
-                return s;
+                if (!useBucketsFirst || bucketSlotGrowth(s) < 0) return s;
+                if (firstReady == null) firstReady = s;
             }
         }
-        return null;
+        return firstReady;
     }
 
     private BlockPos3 resolvePostCollectTargetHint(Minecraft mc, ActiveMachineRun currentCollect) {
@@ -2717,7 +2729,7 @@ public final class ProductionJob {
         boolean carryingReadyInitialWave = pendingFreeSlots >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
                 && canStreamCarriedWaveNow(mc, pendingLiveInv, readyToStart, null);
         StorageFetchAction fetch = createStorageFetchIfNeeded(mc, readyToStart);
-        if (!(carryingReadyInitialWave && fetch == null)) {
+        if (!(carryingReadyInitialWave && fetch == null) || bucketSlotGrowth(readyToStart) > 0) {
             StorageDepositAction deposit = createStorageDepositIfNeeded(mc, readyToStart, readyToStart.consumedInputs, minFree);
             if (deposit != null) {
                 startStep(deposit, -1, false, false, deposit.getChestPos());
@@ -2742,6 +2754,16 @@ public final class ProductionJob {
         boolean readyWithCarriedInputs = readyToStart.recipe.isMachineRecipe()
                 ? canStreamCarriedWaveNow(mc, postFetchLiveInv, readyToStart, null)
                 : hasAllRequiredInputsAndToolsInInventory(postFetchLiveInv, readyToStart);
+        int bucketGrowth = bucketSlotGrowth(readyToStart);
+        if (bucketGrowth > 0 && (postFetchFreeSlots < bucketGrowth + FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
+                || !surplusBucketSlots(mc, readyToStart, readyToStart.consumedInputs).isEmpty())) {
+            if (jobTick - lastDepositZeroTick < 100L) return;
+            pauseByUser(mc);
+            TaskManager.sendChat(net.minecraft.util.EnumChatFormatting.YELLOW + RtsI18n.zhEn(
+                    "桶没有足够的摆放空间，已保留合成进度。请腾出背包或仓库空间后继续。",
+                    "Not enough room for filled buckets. Free inventory or storage space and resume."));
+            return;
+        }
         if (!readyWithCarriedInputs) {
             closeOpenCraftingStationIfAny(mc);
             if (StorageFullGuardPolicy.shouldAbortForFullInventoryAndStorage(
@@ -4094,6 +4116,8 @@ public final class ProductionJob {
         Map<ItemKey, Integer> playerInv = collectUnreservedPlayerInventoryStock(mc);
         Map<ItemKey, Integer> totalAvail = collectUnreservedAvailableStock(mc);
         int totalEmptyUfc = countTotalEmptyUniversalCells(mc);
+        boolean useBucketsFirst = hasBucketWaveInHand(playerInv);
+        int bestBucketPriority = Integer.MAX_VALUE;
         boolean lowOnEmptyCells = totalEmptyUfc < 24;
         boolean veryLowOnEmptyCells = totalEmptyUfc < 16;
 
@@ -4203,7 +4227,14 @@ public final class ProductionJob {
                     + (alreadyInHand ? -220.0 : 0.0)
                     + i * 0.25
                     + dist * 1.2;
-            if (score < bestScore) {
+            int bucketPriority = 0;
+            if (useBucketsFirst) {
+                int growth = bucketSlotGrowth(s);
+                if (growth < 0 && alreadyInHand) bucketPriority = -1;
+                else if (growth > 0) bucketPriority = 1;
+            }
+            if (bucketPriority < bestBucketPriority || (bucketPriority == bestBucketPriority && score < bestScore)) {
+                bestBucketPriority = bucketPriority;
                 bestScore = score;
                 best = s;
             }
@@ -4600,11 +4631,78 @@ public final class ProductionJob {
         }
     }
 
+    /** 装水、拌混凝土、做砖共用桶位。输入桶可以在工作台上腾出自己的格子。 */
+    static int bucketSlotGrowth(ProductionPlan.PlannedStage stage) {
+        int outputs = stage.recipe.primaryOutput.isWaterOrConcreteBucket() ? stage.expectedOutputCount : 0;
+        for (com.gtnhrts.recipe.RecipeStep.ItemAmount extra : stage.recipe.extraOutputs) {
+            if (extra.item.isWaterOrConcreteBucket()) outputs += extra.count * stage.batches;
+        }
+        int inputs = 0;
+        for (Map.Entry<ItemKey, Integer> input : stage.consumedInputs.entrySet()) {
+            if (input.getKey().isWaterOrConcreteBucket()) inputs += input.getValue();
+        }
+        return outputs - inputs;
+    }
+
+    private Map<Integer, ItemKey> surplusBucketSlots(Minecraft mc, ProductionPlan.PlannedStage stage,
+                                                     Map<ItemKey, Integer> keepInputs) {
+        if (stage == null) return Collections.emptyMap();
+        Map<ItemKey, Integer> needed = new LinkedHashMap<>();
+        int untypedWater = 0;
+        if (keepInputs != null) {
+            for (Map.Entry<ItemKey, Integer> input : keepInputs.entrySet()) {
+                ItemKey key = input.getKey();
+                if (key.isWaterOrConcreteBucket()) needed.put(key, input.getValue());
+                if ("water".equals(key.getFluidName())) {
+                    int water = waterCarryRequirement(stage, key, input.getValue(), null);
+                    untypedWater = (int) ((water + 999L) / 1000);
+                }
+            }
+        }
+        int keepLimit = Math.max(0, ProductionPlanner.BUCKETS_PER_WAVE - Math.max(0, bucketSlotGrowth(stage)));
+        Map<Integer, ItemKey> bucketSlots = new LinkedHashMap<>();
+        ItemStack[] items = mc.thePlayer.inventory.mainInventory;
+        for (int slot = 0; slot < items.length; slot++) {
+            ItemStack st = items[slot];
+            if (st == null || st.stackSize <= 0 || st.getMaxStackSize() != 1) continue;
+            ItemKey key = ItemKeyAdapter.fromStack(st);
+            if (key != null && key.isWaterOrConcreteBucket()) bucketSlots.put(slot, key);
+        }
+        return selectSurplusBuckets(bucketSlots, needed, untypedWater, keepLimit);
+    }
+
+    static Map<Integer, ItemKey> selectSurplusBuckets(Map<Integer, ItemKey> bucketSlots, Map<ItemKey, Integer> inputs,
+                                                      int untypedWater, int keepLimit) {
+        Map<Integer, ItemKey> excess = new LinkedHashMap<>();
+        Map<ItemKey, Integer> needed = new LinkedHashMap<>(inputs);
+        int kept = 0;
+        for (Map.Entry<Integer, ItemKey> entry : bucketSlots.entrySet()) {
+            int slot = entry.getKey();
+            ItemKey key = entry.getValue();
+            int required = needed.getOrDefault(key, 0);
+            if (required > 0) needed.put(key, required - 1);
+            else if (key.isFilledWaterBucket() && untypedWater > 0) untypedWater--;
+            else if (slot >= 9) {
+                excess.put(slot, key);
+                continue;
+            }
+            kept++;
+        }
+        java.util.Iterator<Integer> optionalSlots = excess.keySet().iterator();
+        while (kept < keepLimit && optionalSlots.hasNext()) {
+            optionalSlots.next();
+            optionalSlots.remove();
+            kept++;
+        }
+        return excess;
+    }
+
     private StorageDepositAction createStorageDepositIfNeeded(Minecraft mc, ProductionPlan.PlannedStage stage,
                                                               Map<ItemKey, Integer> keepInputs, int minFreeSlots) {
         int freeSlots = countFreeMainInvSlots(mc);
-        if (freeSlots >= minFreeSlots) return null;
         if (jobTick - lastDepositZeroTick < 100L) return null;
+        Map<Integer, ItemKey> surplusBuckets = surplusBucketSlots(mc, stage, keepInputs);
+        if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return null;
 
         List<WorldStation> storages = StationRegistry.get().getStationsOfType(StationType.STORAGE);
         if (storages.isEmpty()) return null;
@@ -4653,9 +4751,14 @@ public final class ProductionJob {
             int estFree = knownFree > 0 ? knownFree : Math.max(1, 27 - (snap.containsKey(s.pos) ? snap.get(s.pos).size() : 0));
             depositCandidates.add(new StationRegistry.StorageSelector.DepositCandidate(s.pos, estFree, affinity));
         }
-        int neededToFree = Math.max(4, minFreeSlots - freeSlots + 2);
+        int neededToFree = Math.max(surplusBuckets.size(), Math.max(4, minFreeSlots - freeSlots + 2));
         BlockPos3 bestChest = StationRegistry.StorageSelector.selectBestDeposit(depositCandidates, feet, neededToFree);
         // FIX-035：当所有箱子均无完整空槽时，回退选用可通过未满组同类堆叠吞并玩家杂物槽的满箱候选
+        if (bestChest != null && !surplusBuckets.isEmpty()) {
+            return new StorageDepositAction(bestChest, Collections.emptySet(), 36)
+                    .onlySurplusBucketSlots(surplusBuckets);
+        }
+        if (freeSlots >= minFreeSlots) return null;
         if (bestChest == null && !partialMergeCandidates.isEmpty()) {
             bestChest = StationRegistry.StorageSelector.selectBestDeposit(partialMergeCandidates, feet, 1);
         }
@@ -4779,13 +4882,22 @@ public final class ProductionJob {
         return out;
     }
 
+    private static int waterCarryRequirement(ProductionPlan.PlannedStage stage, ItemKey key,
+                                      int remaining, ActiveMachineRun run) {
+        if (!stage.recipe.isMachineRecipe() || !"water".equals(key.getFluidName())) return remaining;
+        // 先按本轮扣除已携带的水，再挑箱子；同一基地可同时用桶和单元储水。
+        return Math.min(remaining, Math.max(1000 * ProductionPlanner.BUCKETS_PER_WAVE,
+                computeSingleBatchMinForKey(stage, run, key, 1000)));
+    }
+
     private StorageFetchAction createStorageFetchForCollect(Minecraft mc, ActiveMachineRun run) {
         Map<ItemKey, Integer> inv = collectUnreservedPlayerInventoryStock(mc);
         Map<ItemKey, Integer> deficits = new LinkedHashMap<>();
         for (Map.Entry<ItemKey, Integer> req : buildCappedTopUpDeficitsForRun(run).entrySet()) {
             int have = countMatching(inv, req.getKey());
-            if (have < req.getValue()) {
-                deficits.put(req.getKey(), req.getValue() - have);
+            int needed = waterCarryRequirement(run.stage, req.getKey(), req.getValue(), run);
+            if (have < needed) {
+                deficits.put(req.getKey(), needed - have);
             }
         }
         boolean needsResidualReclaimCell = false;
@@ -4866,6 +4978,7 @@ public final class ProductionJob {
             if (req.getKey().isFluid()) {
                 consumesUncoveredFluid = true;
             }
+            netReq = waterCarryRequirement(stage, req.getKey(), netReq, null);
             int have = countMatching(inv, req.getKey());
             if (have < netReq) {
                 deficits.put(req.getKey(), netReq - have);
@@ -5308,6 +5421,7 @@ public final class ProductionJob {
         if (anyUncoveredFluidWork && FluidGuiHelper.countEmptyFluidContainersInInventory(mc) < 16) {
             allUpcomingKeys.add(ItemKeyAdapter.getUniversalFluidCellKey());
         }
+        allUpcomingKeys.removeIf(ProductionJob::fetchOnlyForCurrentStage);
         return allUpcomingKeys;
     }
 
@@ -5591,6 +5705,12 @@ public final class ProductionJob {
         return mergeableSlots;
     }
 
+    private static boolean fetchOnlyForCurrentStage(ItemKey key) {
+        return key.isWaterOrConcreteBucket() || "water".equals(key.getFluidName())
+                || "minecraft:bucket".equals(key.registryId)
+                || "IguanaTweaksTConstruct:clayBucketFired".equals(key.registryId);
+    }
+
     private int populatePiggybackPreFetch(Minecraft mc,
                                           BlockPos3 storagePos,
                                           Map<ItemKey, Integer> inv,
@@ -5611,7 +5731,7 @@ public final class ProductionJob {
         // 阶段 A：合并已在取物清单中的物料的后续工序额外需求（固体上限 Math.min(256, actualUpcomingDemand)）
         for (Map.Entry<ItemKey, Integer> up : sameKeyFutureNeed.entrySet()) {
             ItemKey key = up.getKey();
-            if (HotItemSafetyHelper.isHotKey(key)) continue;
+            if (fetchOnlyForCurrentStage(key) || HotItemSafetyHelper.isHotKey(key)) continue;
             int availInChest = countMatching(chestStock, key);
             int alreadyHave = countMatching(inv, key);
             int alreadyPlanned = batchList.getOrDefault(key, 0);
@@ -5644,7 +5764,7 @@ public final class ProductionJob {
                 for (Map.Entry<ItemKey, Integer> up : passMap.entrySet()) {
                     if (extraSlotBudget <= 0) break;
                     ItemKey key = up.getKey();
-                    if (HotItemSafetyHelper.isHotKey(key)) continue;
+                    if (fetchOnlyForCurrentStage(key) || HotItemSafetyHelper.isHotKey(key)) continue;
                     int availInChest = countMatching(chestStock, key);
                     if (availInChest <= 0) continue;
                     int alreadyHave = countMatching(inv, key);
@@ -5718,6 +5838,7 @@ public final class ProductionJob {
         }
 
         // 2. 汇总所有未完成工序的后续缺失物料键总量（输入原料 + 工具 + UFC）
+        mandatoryDeficits.keySet().removeIf(ProductionJob::fetchOnlyForCurrentStage);
         Set<ItemKey> upcomingKeys = collectAllUpcomingMissingKeys(mc, inv);
         if (mandatoryDeficits.isEmpty() && upcomingKeys.isEmpty()) {
             return null;

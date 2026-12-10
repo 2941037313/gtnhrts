@@ -20,6 +20,7 @@ public final class ProductionQueue {
         private final ItemStack iconStack;
         private int count;
         private String pinnedRecipeOverride;
+        private final Map<String, String> routePins = new LinkedHashMap<>();
         private volatile ProductionPlan lastPlan;
 
         public static final int MAX_SOLID_COUNT = 9999;
@@ -67,6 +68,16 @@ public final class ProductionQueue {
 
         public ProductionPlan getLastPlan() {
             return lastPlan;
+        }
+
+        public boolean hasRoutePin(ItemKey item) {
+            return routePins.containsKey(item.canonicalKey());
+        }
+
+        /** 当前订单指定的诊断路线；清除后重新使用原有钉选和自动选择。 */
+        public void setRoutePin(ItemKey item, String pin) {
+            if (pin == null) routePins.remove(item.canonicalKey());
+            else routePins.put(item.canonicalKey(), pin);
         }
 
         public void setLastPlan(ProductionPlan plan) {
@@ -254,11 +265,14 @@ public final class ProductionQueue {
     }
 
     public Map<String, String> getEffectivePinnedRecipes(QueueEntry entry) {
-        if (entry == null || entry.pinnedRecipeOverride == null || entry.target == null) {
+        if (entry == null || (entry.pinnedRecipeOverride == null && entry.routePins.isEmpty())) {
             return Collections.unmodifiableMap(pinnedRecipes);
         }
         Map<String, String> merged = new LinkedHashMap<>(pinnedRecipes);
-        merged.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
+        if (entry.target != null && entry.pinnedRecipeOverride != null) {
+            merged.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
+        }
+        merged.putAll(entry.routePins);
         return Collections.unmodifiableMap(merged);
     }
 
@@ -501,6 +515,19 @@ public final class ProductionQueue {
         this.lastDiagnosticEntry = null;
     }
 
+    /** 重试或补料成功时恢复原订单，保留数量和每个中间件的配方选择。 */
+    public int restoreDiagnosticEntry(QueueEntry entry) {
+        if (entry == null || entry != lastDiagnosticEntry) return -1;
+        int index = entries.indexOf(entry);
+        if (index < 0) {
+            entries.add(entry);
+            index = entries.size() - 1;
+        }
+        selectedIndex = index;
+        clearLastDiagnosticPlan();
+        return index;
+    }
+
     public void clearPendingResolution() {
         this.pendingResolutionKey = null;
         this.pendingResolutionStack = null;
@@ -531,24 +558,18 @@ public final class ProductionQueue {
             }
         }
         if (lastDiagnosticEntry != null && lastDiagnosticEntry.target != null) {
+            if (entries.contains(lastDiagnosticEntry)) {
+                // 已在自己的队列位置验算过，不能再扣一次本单预留的材料。
+                if (lastDiagnosticEntry.getLastPlan().success) restoreDiagnosticEntry(lastDiagnosticEntry);
+                return;
+            }
             Map<String, String> diagPins = getEffectivePinnedRecipes(lastDiagnosticEntry);
             ProductionPlan diagPlan = ProductionPlanner.plan(
                     lastDiagnosticEntry.target, lastDiagnosticEntry.getCount(), true,
                     workingStock, stations, source, diagPins, fluidCellKey);
             lastDiagnosticEntry.setLastPlan(diagPlan);
             if (diagPlan != null && diagPlan.success) {
-                boolean alreadyQueued = false;
-                for (QueueEntry existing : entries) {
-                    if (lastDiagnosticEntry.target.equals(existing.target)) {
-                        alreadyQueued = true;
-                        break;
-                    }
-                }
-                if (!alreadyQueued) {
-                    entries.add(lastDiagnosticEntry);
-                    selectedIndex = entries.size() - 1;
-                }
-                lastDiagnosticEntry = null;
+                restoreDiagnosticEntry(lastDiagnosticEntry);
             }
         }
     }

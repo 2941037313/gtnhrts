@@ -50,6 +50,37 @@ class ProductionPlannerTest {
     }
 
     @Test
+    void failedHopperOrderDoesNotRecommendTheChestGiftCycle() {
+        ItemKey hopper = ItemKey.of("minecraft:hopper");
+        ItemKey chest = ItemKey.of("minecraft:chest");
+        ItemKey gift = ItemKey.of("test:gift");
+        ItemKey orchid = ItemKey.of("test:orchid");
+        MapRecipeSource source = new MapRecipeSource();
+        source.add(new RecipeStep("grid:hopper", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumed(chest, 1), IngredientSpec.consumed(IRON_INGOT, 1)),
+                List.of(), false, hopper, 1, List.of()));
+        source.add(new RecipeStep("grid:unwrap", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumed(gift, 1)), List.of(), false, chest, 1, List.of()));
+        source.add(new RecipeStep("grid:wrap", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumed(chest, 1), IngredientSpec.consumed(orchid, 1)),
+                List.of(), false, gift, 1, List.of()));
+
+        ProductionPlan blocked = ProductionPlanner.plan(hopper, 8, Map.of(), List.of(), source);
+        assertFalse(blocked.success);
+        assertTrue(blocked.hasFailedRoute());
+        assertFalse(blocked.availabilitySummary().contains(gift.displayName));
+        assertFalse(blocked.missing.stream().anyMatch(m -> orchid.equals(m.item)));
+        assertTrue(blocked.stages.isEmpty());
+
+        ProductionPlan shortOne = ProductionPlanner.plan(hopper, 8, Map.of(gift, 8, IRON_INGOT, 7), List.of(), source);
+        assertFalse(shortOne.success);
+        assertTrue(shortOne.missing.stream().anyMatch(m -> IRON_INGOT.equals(m.item) && m.missingCount == 1));
+        ProductionPlan ready = ProductionPlanner.plan(hopper, 8, Map.of(gift, 8, IRON_INGOT, 8), List.of(), source);
+        assertTrue(ready.success, ready.summary);
+        assertFalse(ready.hasFailedRoute());
+    }
+
+    @Test
     void reservesExactIngredientBeforeFlexibleGridSlotAndChoosesStockedRecipe() {
         ItemKey out = ItemKey.of("test:board");
         ItemKey either = ItemKey.of("test:alternate");

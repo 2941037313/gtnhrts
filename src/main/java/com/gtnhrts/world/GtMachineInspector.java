@@ -224,6 +224,14 @@ public final class GtMachineInspector {
         }
     }
 
+    /** 所有 GT 机器共用一个方块 ID，必须检查内部机器类型才能识别蓄水仓。 */
+    public static boolean isWaterReservoir(TileEntity te) {
+        if (!isGregTechTileEntity(te)) return false;
+        IMetaTileEntity machine = ((IGregTechTileEntity) te).getMetaTileEntity();
+        return machine != null && "gtPlusPlus.xmod.gregtech.api.metatileentity.implementations.MTEHatchReservoir"
+                .equals(machine.getClass().getName());
+    }
+
     public static WorldStation inspectTileEntity(World world, TileEntity te, BlockPos3 pos) {
         if (!GT_LOADED || te == null) return null;
         try {

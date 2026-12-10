@@ -79,15 +79,33 @@ public final class ProductionPlan {
                 && rootTree.recipe == null && rootTree.fromStockCount >= rootTree.requiredCount;
     }
 
+    /** 失败时展开的是一次诊断尝试，只有成功的计划才有可执行的工序。 */
+    public boolean hasFailedRoute() {
+        return !success && rootTree != null && rootTree.recipe != null;
+    }
+
+    public String availabilitySummary() {
+        return hasFailedRoute()
+                ? com.gtnhrts.client.RtsI18n.zhEnf("当前库存和工作站下，未找到制作 %s ×%d 的可行配方。",
+                        "No feasible recipe for %s ×%d with current stock and stations.", target.displayName, targetCount)
+                : summary;
+    }
+
     public static final class MissingRequirement {
         public final ItemKey item;
         public final int missingCount;
         public final String reason;
+        public final boolean stationMissing;
 
         public MissingRequirement(ItemKey item, int missingCount, String reason) {
+            this(item, missingCount, reason, false);
+        }
+
+        MissingRequirement(ItemKey item, int missingCount, String reason, boolean stationMissing) {
             this.item = item;
             this.missingCount = missingCount;
             this.reason = reason;
+            this.stationMissing = stationMissing;
         }
 
         @Override
@@ -105,6 +123,8 @@ public final class ProductionPlan {
     public final List<MissingRequirement> missing;
     public final RecipeTreeNode rootTree;
     public final String summary;
+    public final String routeMaterialShortfalls;
+    public final String routeStationShortfalls;
     /** 完成前置通用流体单元合成的阶段下标（若无需合成则为 -1）。 */
     public final int fluidCellBootstrapStageIndex;
     /** 从每个阶段到最终目标产物的自底向上 DAG 关键路径耗时（单位：tick）。 */
@@ -124,6 +144,20 @@ public final class ProductionPlan {
         this.missing = Collections.unmodifiableList(missing);
         this.rootTree = rootTree;
         this.summary = summary;
+        List<String> materials = new ArrayList<>();
+        Set<String> stations = new LinkedHashSet<>();
+        if (hasFailedRoute() && rootTree.missing) {
+            for (MissingRequirement gap : missing) {
+                if (gap.stationMissing) {
+                    stations.add(gap.reason);
+                } else if (gap.item != null) {
+                    boolean fluid = gap.item.isFluid() || gap.item.isSmelteryFluid();
+                    materials.add(gap.item.displayName + (fluid ? " " : " ×") + gap.missingCount + (fluid ? " mB" : ""));
+                }
+            }
+        }
+        this.routeMaterialShortfalls = String.join(", ", materials);
+        this.routeStationShortfalls = String.join(", ", stations);
         this.fluidCellBootstrapStageIndex = fluidCellBootstrapStageIndex;
         this.criticalPathTicks = computeCriticalPaths(this.stages);
     }

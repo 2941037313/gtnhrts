@@ -46,6 +46,16 @@ public final class JobRecoveryManager {
             this.savedAtMs = savedAtMs;
         }
 
+        static RecoverySnapshot beginOrder(Minecraft mc, ItemKey target, int count, boolean queueMode) {
+            return new RecoverySnapshot(target, count, countTargetInInventory(mc, target), queueMode,
+                    Collections.emptyList(), System.currentTimeMillis());
+        }
+
+        /** 重规划只更新机器清单。初始库存和原订单数量必须始终成对保存。 */
+        public RecoverySnapshot checkpoint(boolean queueMode, List<BlockPos3> machines, long savedAtMs) {
+            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, machines, savedAtMs);
+        }
+
         /** 根据玩家当前实时背包持有量计算仍需生产的剩余目标物品数量。 */
         public int computeRemaining(int currentInvCount) {
             int produced = Math.max(0, currentInvCount - baselineInvCount);
@@ -103,18 +113,12 @@ public final class JobRecoveryManager {
                                    int baselineInvCount, boolean queueMode,
                                    List<ActiveMachineRun> runningRuns) {
         if (target == null || originalCount <= 0) return;
-        List<BlockPos3> machines = collectInFlightPositions(runningRuns);
-        RecoverySnapshot snap = new RecoverySnapshot(
-                target, originalCount, baselineInvCount, queueMode,
-                machines, System.currentTimeMillis());
-        String key = resolveWorldDimKey(mc);
-        this.memorySnapshot = snap;
-        this.checkedWorldDimKey = key != null ? key : "";
-        this.diskCheckedForKey = true;
-        File f = resolveFile(mc, true);
-        if (f != null) {
-            writeSnapshot(f, snap);
-        }
+        saveSnapshotDirect(mc, new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode,
+                collectInFlightPositions(runningRuns), System.currentTimeMillis()));
+    }
+
+    void saveActiveProgress(Minecraft mc, RecoverySnapshot order, boolean queueMode, List<ActiveMachineRun> runs) {
+        saveSnapshotDirect(mc, order.checkpoint(queueMode, collectInFlightPositions(runs), System.currentTimeMillis()));
     }
 
     public void saveSnapshotDirect(Minecraft mc, RecoverySnapshot snap) {

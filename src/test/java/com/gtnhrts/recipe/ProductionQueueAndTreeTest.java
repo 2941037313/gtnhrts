@@ -97,6 +97,37 @@ class ProductionQueueAndTreeTest {
     }
 
     @Test
+    void diagnosticRecipeBelongsToOneOrderAndSurvivesRetry() {
+        ProductionQueue queue = new ProductionQueue();
+        IRecipeSource source = plateRecipes();
+        List<RecipeStep> choices = ProductionPlanner.diagnosticRecipeChoices(BRONZE_PLATE, source);
+        assertEquals(2, choices.size());
+        RecipeStep machine = choices.get(0);
+        String machinePin = PinnedRecipeSpec.encodeIndexedChoice(machine);
+        String tablePin = PinnedRecipeSpec.encodeIndexedChoice(choices.get(1));
+        queue.pinRecipe(BRONZE_PLATE, tablePin);
+        queue.addNewEntryWithPinnedRecipe(BRONZE_PLATE, null, 2, tablePin);
+        ProductionQueue.QueueEntry other = queue.getSelectedEntry();
+        ProductionQueue.QueueEntry order = new ProductionQueue.QueueEntry(BRONZE_PLATE, null, 4);
+        order.setRoutePin(BRONZE_PLATE, machinePin);
+        queue.setLastDiagnosticPlan(order, ProductionPlanner.plan(BRONZE_PLATE, 4, Map.of(), List.of(), source));
+        queue.replanAll(Map.of(), List.of(), source);
+        assertFalse(order.getLastPlan().success);
+        assertEquals(machine.recipeId, order.getLastPlan().rootTree.recipe.recipeId);
+        assertEquals(choices.get(1).recipeId, other.getLastPlan().rootTree.recipe.recipeId);
+        assertEquals(tablePin, queue.getPinnedRecipes().get(BRONZE_PLATE.canonicalKey()));
+
+        assertEquals(1, queue.restoreDiagnosticEntry(order));
+        queue.replanAll(Map.of(BRONZE_INGOT, 6), List.of(WorldStation.gtMachine(
+                new BlockPos3(2, 64, 0), machine.machineId, "Steam Forge Hammer", 1, 102, -1)), source);
+        assertTrue(order.getLastPlan().success, order.getLastPlan().summary);
+        assertEquals(machine.recipeId, order.getLastPlan().stages.get(0).recipe.recipeId);
+        assertEquals(4, order.getCount());
+        order.setRoutePin(BRONZE_PLATE, null);
+        assertEquals(tablePin, queue.getEffectivePinnedRecipes(order).get(BRONZE_PLATE.canonicalKey()));
+    }
+
+    @Test
     void failedPlanStillProducesDiagnosticTreeHighlightingMissingLeaves() {
         Map<ItemKey, Integer> emptyStock = Collections.emptyMap();
         List<WorldStation> stations = Collections.singletonList(

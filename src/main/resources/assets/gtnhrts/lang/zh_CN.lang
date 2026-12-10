@@ -483,4 +483,4 @@ gtnhrts.action.findit_done=FindIt 箱子检索完成
 chat.gtnhrts.planner_imported=[GTNH-RTS] 已从 GTNH Planner 导入 %d 项产线目标到生产队列
 hud.gtnhrts.ready_stock_header=已就绪库存 (%d 种):
 hud.gtnhrts.ready_stock_more=  + 其余 %d 种...
-gtnhrts.plan.cannot_produce_final=无法生产 %dx %s — 最终缺料: 
+gtnhrts.plan.cannot_produce_final=无法生产 %dx %s — 此路线的缺口：

@@ -48,6 +48,22 @@ class CraftReliabilityFixesTest {
     }
 
     @Test
+    void smelteryOnlyCreditsItsOwnMetalOrThePlannedAlloy() {
+        assertFalse(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+                0, 432, 0, 576, false, 0));
+        assertTrue(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+                0, 576, 0, 576, false, 0));
+        assertTrue(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+                144, 576, 144, 576, false, 0));
+        assertFalse(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+                144, 576, 0, 576, false, 0));
+        assertFalse(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+                0, 0, 0, 144, true, 576));
+        assertTrue(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+                0, 0, 0, 144, false, 576));
+    }
+
+    @Test
     void guiClickDriverFastBurstStopsBeforeNbtDamageableOrUnstackablePickup() {
         // 敏感物品分类器验证
         assertFalse(GuiClickDriver.CooldownPolicy.isSensitiveItem(false, false, 64));

@@ -54,7 +54,7 @@ public final class TaskManager {
     private com.gtnhrts.execution.actions.UseItemOnBlockAction activeDirectUse;
     private com.gtnhrts.execution.actions.StructureLibAutoBuildAction activeDirectStructureBuild;
     private JobRecoveryManager.RecoverySnapshot pendingResumeSnapshot;
-    private int activeJobBaselineTargetCount;
+    private JobRecoveryManager.RecoverySnapshot activeOrder;
     private int activeJobAutoReplanCount;
     private int activeJobChancedReplanCount;
     private int activeJobGuiClosedReplanCount;
@@ -391,9 +391,7 @@ public final class TaskManager {
             activeJob.pauseByUser(mc);
         }
         if (!activeJobIsForProjection && mc != null) {
-            JobRecoveryManager.get().saveActiveProgress(mc, activeJob.getPlan().target,
-                    activeJob.getPlan().targetCount, activeJobBaselineTargetCount,
-                    runningQueue, activeJob.getRunningRunsSnapshot());
+            JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, activeJob.getRunningRunsSnapshot());
         }
         String msg = RtsI18n.zhEn("任务已暂停：", "Task paused: ") + activeJob.getPlan().target.displayName;
         setNotice(msg);
@@ -542,17 +540,17 @@ public final class TaskManager {
                 InGameRecipeSource.get(), ProductionQueue.get().getPinnedRecipes(),
                 ItemKeyAdapter.getUniversalFluidCellKey());
         if (!plan.success) {
-            setNotice(plan.summary);
-            sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + plan.summary);
+            String notice = plan.availabilitySummary();
+            setNotice(notice);
+            sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + notice);
             return false;
         }
         activeQueueEntryIndex = -1;
         activeJobIsForProjection = false;
         runningQueue = snap.queueMode;
-        activeJobBaselineTargetCount = snap.baselineInvCount;
+        activeOrder = snap;
         activeJob = new ProductionJob(plan);
-        JobRecoveryManager.get().saveActiveProgress(mc, snap.target, snap.originalCount,
-                snap.baselineInvCount, runningQueue, Collections.emptyList());
+        JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, Collections.emptyList());
         String msg = RtsI18n.trf("gtnhrts.recovery.resumed",
                 "Resumed %s: %d/%d remaining (%d stages replanned)",
                 snap.target.displayName, remaining, snap.originalCount, plan.stages.size());
@@ -780,7 +778,7 @@ public final class TaskManager {
             activeJob.resumeFromPause();
         }
         // FIX-030：若当前有活动控制或已有备妥材料的待放置投影/待拆除方块，则将生产订单排入运行队列等待其收尾后自动接续
-        if (QueueDispatchLogic.decideOnAdd(isAutoControlActive() || hasPendingReadyProjectionOrDemolition())
+        if (QueueDispatchLogic.decideOnAdd(isAutoControlActive() || hasPausedOrSuspendedJob() || hasPendingReadyProjectionOrDemolition())
                 == QueueDispatchLogic.EnqueueDecision.APPEND_TO_RUNNING_QUEUE) {
             runningQueue = true;
             ProductionQueue.QueueEntry queued = ProductionQueue.get().getEntries().get(index);
@@ -1023,14 +1021,15 @@ public final class TaskManager {
             }
             activeQueueEntryIndex = -1;
             activeQueueEntryId = null;
-            setNotice(plan.summary);
+            String notice = plan.availabilitySummary();
+            setNotice(notice);
             String problem = plan.hasUnmatchedStockedOutput() ? RtsI18n.zhEn("未找到配方", "Recipe unavailable")
-                    : RtsI18n.zhEn("缺少原料", "Missing Materials");
+                    : RtsI18n.zhEn("当前无法生产", "Cannot craft");
             com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
-                    problem, plan.summary, "warn");
+                    problem, notice, "warn");
             com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(
-                    plan.summary);
-            sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + plan.summary);
+                    notice);
+            sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + notice);
             if (QueueDispatchLogic.shouldAutoAdvanceAfterCompletion(
                     wasRunningQueue, ProductionQueue.get().size())) {
                 runningQueue = true;
@@ -1049,10 +1048,9 @@ public final class TaskManager {
         activeJobAutoReplanCount = 0;
         activeJobChancedReplanCount = 0;
         activeJobGuiClosedReplanCount = 0;
-        activeJobBaselineTargetCount = JobRecoveryManager.countTargetInInventory(mc, entry.target);
+        activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, entry.target, entry.getCount(), runningQueue);
         activeJob = new ProductionJob(plan);
-        JobRecoveryManager.get().saveActiveProgress(mc, entry.target, entry.getCount(),
-                activeJobBaselineTargetCount, runningQueue, Collections.emptyList());
+        JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, Collections.emptyList());
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.starting_job",
                 "[GTNH-RTS] Starting %dx %s (%d stage(s), %d stations scanned)",
@@ -1176,9 +1174,7 @@ public final class TaskManager {
         if (activeJob != null) {
             if (StopAndRecoveryPolicy.shouldPersistRecoverySnapshotOnStop(
                     notify, activeJob.getState() == ProductionJob.State.RUNNING, wasJobForProjection)) {
-                JobRecoveryManager.get().saveActiveProgress(mc, activeJob.getPlan().target,
-                        activeJob.getPlan().targetCount, activeJobBaselineTargetCount,
-                        wasRunningQueue, activeJob.getRunningRunsSnapshot());
+                JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, wasRunningQueue, activeJob.getRunningRunsSnapshot());
             }
             activeJob.cancel(mc);
             activeJob = null;
@@ -1423,9 +1419,7 @@ public final class TaskManager {
             }
             if (!activeJobIsForProjection && projectionTickCounter % 20 == 0
                     && activeJob.getState() == ProductionJob.State.RUNNING) {
-                JobRecoveryManager.get().saveActiveProgress(mc, activeJob.getPlan().target,
-                        activeJob.getPlan().targetCount, activeJobBaselineTargetCount,
-                        runningQueue, activeJob.getRunningRunsSnapshot());
+                JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, activeJob.getRunningRunsSnapshot());
             }
             if (activeJobIsForProjection && activeProjection != null) {
                 activeProjection.setStatus(GhostProjection.Status.CRAFTING, activeJob.getCurrentStepText());
@@ -1496,9 +1490,7 @@ public final class TaskManager {
                         || (isToolOrMissShortfall && activeJobAutoReplanCount < 12)) {
                     if (isGuiClosedOnce && !activeJobIsForProjection && !activeJob.getRunningRunsSnapshot().isEmpty()) {
                         int nextGuiClosed = activeJobGuiClosedReplanCount + 1;
-                        JobRecoveryManager.get().saveActiveProgress(mc, activeJob.getPlan().target,
-                                activeJob.getPlan().targetCount, activeJobBaselineTargetCount,
-                                runningQueue, activeJob.getRunningRunsSnapshot());
+                        JobRecoveryManager.get().saveActiveProgress(mc, activeOrder, runningQueue, activeJob.getRunningRunsSnapshot());
                         if (resumeInterruptedJob()) {
                             activeJobGuiClosedReplanCount = nextGuiClosed;
                             String rmsg = RtsI18n.zhEn(
@@ -1514,15 +1506,14 @@ public final class TaskManager {
                     ProductionPlan oldPlan = activeJob != null ? activeJob.getPlan() : null;
                     if (oldPlan != null) {
                         int nowInv = JobRecoveryManager.countTargetInInventory(mc, oldPlan.target);
-                        int gained = Math.max(0, nowInv - activeJobBaselineTargetCount);
-                        int remaining = oldPlan.targetCount - gained;
+                        int remaining = activeOrder.computeRemaining(nowInv);
                         if (remaining <= 0) {
                             // 目标物品在玩家背包中已满足需求数量！
                             if (!activeJobIsForProjection) {
                                 JobRecoveryManager.get().clear(mc);
                             }
                             String doneMsg = RtsI18n.zhEn("已完成: ", "Completed: ")
-                                    + oldPlan.targetCount + "x " + oldPlan.target.displayName;
+                                    + activeOrder.originalCount + "x " + oldPlan.target.displayName;
                             setNotice(doneMsg);
                             sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + doneMsg);
                             int finishedIdx = activeQueueEntryIndex;
@@ -1587,7 +1578,7 @@ public final class TaskManager {
                         } else if (isChancedShortfall) {
                             failMsg = RtsI18n.zhEn(
                                     "概率产物补批重规划失败（原料不足）: ",
-                                    "Chanced output deficit replan failed (insufficient materials): ") + replan.summary;
+                                    "Chanced output deficit replan failed (insufficient materials): ") + replan.availabilitySummary();
                         }
                     }
                 }
@@ -2046,15 +2037,15 @@ public final class TaskManager {
                 setNotice(fallback.getStatusText());
                 return;
             }
-            next.recordFailure(plan.summary, 15000L);
-            setNotice(plan.summary);
+            String notice = plan.availabilitySummary();
+            next.recordFailure(notice, 15000L);
+            setNotice(notice);
             com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
-                    RtsI18n.zhEn("缺少原料", "Missing Materials"), plan.summary, "warn");
-            com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(
-                    RtsI18n.zhEn("缺少原料：", "Missing materials: ") + plan.summary);
+                    RtsI18n.zhEn("当前无法生产", "Cannot craft"), notice, "warn");
+            com.gtnhrts.ui.screen.Builder3DHud.postGlobalToast(notice);
             sendChat(EnumChatFormatting.RED + RtsI18n.trf("chat.gtnhrts.projection.craft_failed",
                     "[GTNH-RTS] Cannot craft %s for projection: %s",
-                    next.itemKey.displayName, plan.summary));
+                    next.itemKey.displayName, notice));
             return;
         }
 
@@ -2063,6 +2054,7 @@ public final class TaskManager {
         activeJobIsForProjection = true;
         next.setStatus(GhostProjection.Status.CRAFTING,
                 RtsI18n.tr("gtnhrts.projection.status.crafting", "Auto-crafting"));
+        activeOrder = JobRecoveryManager.RecoverySnapshot.beginOrder(mc, plan.target, plan.targetCount, false);
         activeJob = new ProductionJob(plan);
         setNotice(plan.summary);
         sendChat(EnumChatFormatting.GREEN + RtsI18n.trf("chat.gtnhrts.projection.crafting",

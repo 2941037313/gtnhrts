@@ -88,6 +88,11 @@ public final class MachineProcessAction implements IExecutionStep {
      * （例如向压缩机或合金炉装填 72 个金属锭时，可在剩余 1 个锭的半满槽上继续补满）！
      */
     public static final class InputTopUpLogic {
+        public static boolean canDiscardWindowClicks(boolean queued, boolean trackedInputOrDrain,
+                                                     boolean collectingSolidOutput) {
+            return !queued || trackedInputOrDrain || collectingSolidOutput;
+        }
+
         public static boolean matchesReopenedTransfer(int spent, int gained, int available) {
             return spent >= 0 && spent <= available && gained == spent;
         }
@@ -421,6 +426,9 @@ public final class MachineProcessAction implements IExecutionStep {
     private Container machineWindow;
     private Phase resumePhase;
     private int reopenAttempts;
+    private int windowChangeTicks;
+    private int reopenedInputSyncTicks;
+    private boolean collectingSolidOutput;
     private int initialTargetCount = -1;
     /** [FIX-035]：本次访问中作为配方输入装入机器的、与主产物同流体或同物品键的等效目标单位数。 */
     private int targetUnitsLoadedAsInputThisVisit;
@@ -574,13 +582,23 @@ public final class MachineProcessAction implements IExecutionStep {
             if (open != machineWindow || open == null) {
                 boolean trackedTransfer = pendingSolidInputEntry != null || pendingFluidInputEntry != null
                         || pendingDrainTank != null;
-                if (open != null || reopenAttempts >= 2 || (clicker.hasQueuedOps() && !trackedTransfer)
-                        || mc.thePlayer.inventory.getItemStack() != null) {
-                    failureReason = station.displayName + " GUI closed during " + phase;
+                boolean busyWindow = open != null || mc.thePlayer.inventory.getItemStack() != null;
+                // 关窗回包期间光标物品可能还没归位。等待时完全不点击，也不接管别的窗口。
+                if (busyWindow && ++windowChangeTicks <= 12) return Status.RUNNING;
+                if (busyWindow || reopenAttempts >= 2 || !InputTopUpLogic.canDiscardWindowClicks(
+                        clicker.hasQueuedOps(), trackedTransfer, phase == Phase.WAIT_AND_COLLECT && collectingSolidOutput)) {
+                    failureReason = station.displayName + " GUI closed during " + phase
+                            + " (otherWindow=" + (open != null) + ", cursorOccupied="
+                            + (mc.thePlayer.inventory.getItemStack() != null) + ", queued="
+                            + clicker.hasQueuedOps() + ", reopens=" + reopenAttempts + ")";
                     return Status.FAILED;
                 }
                 // 旧窗口的点击和流体控件不能在新窗口上重放。保留投料前的数量，等新窗口同步后核账。
                 clicker.clear();
+                collectingSolidOutput = false;
+                outputShiftAttempts = 0;
+                lastOutputShiftSlotNumber = -1;
+                windowChangeTicks = 0;
                 pendingFluidTank = null;
                 pendingDrainTank = null;
                 pendingDrainFluidName = null;
@@ -594,6 +612,16 @@ public final class MachineProcessAction implements IExecutionStep {
                         station.displayName, resumePhase, reopenAttempts);
                 return Status.RUNNING;
             }
+            windowChangeTicks = 0;
+            if (reopenedInputSyncTicks > 0) {
+                if (!reconcileReopenedInputs(mc, open)) {
+                    if (--reopenedInputSyncTicks > 0) return Status.RUNNING;
+                    failureReason = station.displayName + " GUI closed during " + phase
+                            + ": inventory and machine input changes do not match";
+                    return Status.FAILED;
+                }
+                reopenedInputSyncTicks = 0;
+            }
         }
         switch (phase) {
             case WALK_AND_OPEN: {
@@ -605,11 +633,8 @@ public final class MachineProcessAction implements IExecutionStep {
                 if (st == Status.DONE) {
                     machineWindow = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
                     if (resumePhase != null) {
-                        if (!reconcileReopenedInputs(mc, machineWindow)) {
-                            failureReason = station.displayName + " GUI closed during " + resumePhase
-                                    + ": inventory and machine input changes do not match";
-                            return Status.FAILED;
-                        }
+                        // 机器槽位与玩家背包分别同步。核对成功前不得重投旧窗口里尚未确认的原料。
+                        reopenedInputSyncTicks = 6;
                         phase = resumePhase;
                         resumePhase = null;
                         return Status.RUNNING;
@@ -1117,6 +1142,7 @@ public final class MachineProcessAction implements IExecutionStep {
                 TileEntity te = mc.theWorld.getTileEntity(tpos.x, tpos.y, tpos.z);
                 ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, station, te);
 
+                collectingSolidOutput = false;
                 // 0b. [FIX-053]：仅针对消耗流体的催化机器（如流体固化机 Fluid Solidifier）启用精准提前拔模具守卫，
                 //     杜绝压模机等纯固体模头机器在包内已有历史同种产物时提前拔出模头导致剩余固体输入停机卡死！
                 if (mode == Mode.FULL && stage.recipe.hasFluidInputs()
@@ -1160,6 +1186,8 @@ public final class MachineProcessAction implements IExecutionStep {
                         }
                         int nextAttempts = OutputCollectionPolicy.updatePerSlotShiftAttempts(
                                 lastOutputShiftSlotNumber, outSlot.slotNumber, outputShiftAttempts);
+                        // 输出槽只按实时余量拿取。断线式关窗后丢弃旧点击，保留本次背包增量基准。
+                        collectingSolidOutput = true;
                         lastOutputShiftSlotNumber = outSlot.slotNumber;
                         if (nextAttempts <= 2) {
                             outputShiftAttempts = nextAttempts;

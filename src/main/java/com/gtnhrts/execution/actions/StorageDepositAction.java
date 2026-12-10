@@ -203,6 +203,7 @@ public final class StorageDepositAction implements IExecutionStep {
     private final java.util.Set<Integer> directMoveRejectedPlayerSlots = new java.util.HashSet<>();
     /** 是否对 {@code keepForNextStage} 保护集中的同类单件工具去重（默认开启，仅保留耐久最高的 1 把；紧急防烫伤卸载时关闭）。 */
     private boolean deduplicateKeptTools = true;
+    private java.util.Map<Integer, ItemKey> surplusBucketSlots;
     private String failureReason = "";
 
     public StorageDepositAction(BlockPos3 chestPos, Set<ItemKey> keepForNextStage, int targetFreeSlots) {
@@ -228,6 +229,13 @@ public final class StorageDepositAction implements IExecutionStep {
     /** 配置在本次卸货期间是否启用保留工具的同类去重清理（FIX-010）。 */
     public StorageDepositAction withDeduplicateKeptTools(boolean enabled) {
         this.deduplicateKeptTools = enabled;
+        return this;
+    }
+
+    /** 此趟只收回已标记的水桶和混凝土桶，开箱后再核对槽位和物品。 */
+    public StorageDepositAction onlySurplusBucketSlots(java.util.Map<Integer, ItemKey> slots) {
+        surplusBucketSlots = new java.util.HashMap<>(slots);
+        deduplicateKeptTools = false;
         return this;
     }
 
@@ -411,6 +419,11 @@ public final class StorageDepositAction implements IExecutionStep {
                     boolean directRejected = directMoveRejectedPlayerSlots.contains(ps.slotNumber);
                     ItemStack st = ps.getStack();
                     if (st == null || st.stackSize <= 0) continue;
+
+                    if (surplusBucketSlots != null) {
+                        ItemKey expected = surplusBucketSlots.get(ps.getSlotIndex());
+                        if (expected == null || !ItemKeyAdapter.stackMatches(st, expected)) continue;
+                    }
 
                     boolean emptyFluidCont = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
                             && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)

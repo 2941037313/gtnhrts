@@ -204,6 +204,23 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals(0, loaded.computeRemaining(6));
     }
 
+    @Test
+    void repeatedRecoveryUsesOriginalOrderQuantityAndInitialInventory(@TempDir Path tempDir) {
+        ItemKey bricks = ItemKey.of("gregtech:gt.blockcasings4", 15, "耐火砖块");
+        File file = tempDir.resolve("order.properties").toFile();
+        JobRecoveryManager.RecoverySnapshot order = new JobRecoveryManager.RecoverySnapshot(
+                bricks, 36, 8, true, Collections.emptyList(), 1L);
+        assertEquals(20, order.computeRemaining(24));
+
+        JobRecoveryManager.writeSnapshot(file, order.checkpoint(true, Collections.emptyList(), 2L));
+        JobRecoveryManager.RecoverySnapshot resumed = JobRecoveryManager.readSnapshot(file);
+        assertNotNull(resumed);
+        assertEquals(16, resumed.computeRemaining(28));
+        JobRecoveryManager.RecoverySnapshot next = resumed.checkpoint(true, Collections.emptyList(), 3L);
+        assertEquals(1, next.computeRemaining(43));
+        assertEquals(0, next.computeRemaining(44));
+    }
+
     // ======================== 第 7 项：GTNH 机动装备特种寻路 ========================
 
     @Test
@@ -989,7 +1006,7 @@ public class TaskBookFeaturesAndChaosTest {
     void waterSourceRefillsEmptyClayBucketsForConcreteAndFirebricks() {
         ItemKey clayEmpty = ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Fired Clay Bucket");
         ItemKey clayWater = ItemKey.of("IguanaTweaksTConstruct:clayBucketWater", 0, "Water Clay Bucket");
-        ItemKey concreteBucket = ItemKey.of("IguanaTweaksTConstruct:clayBucketConcrete", 0, "Concrete Clay Bucket");
+        ItemKey concreteBucket = ItemKey.of("dreamcraft:dreamcraft_Concrete_bucket", 0, "Concrete Bucket");
         ItemKey firebrick = ItemKey.of("gt:firebrick", 0, "Firebrick");
         ItemKey gypsum = ItemKey.of("gt:dust_gypsum", 0, "Gypsum Dust");
         ItemKey firebricksBlock = ItemKey.of("gregtech:gt.blockcasings4", 15, "Firebricks");
@@ -1026,7 +1043,12 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(plan.success, plan.summary);
         assertEquals(RecipeStep.Kind.WATER_FILL, plan.stages.get(0).recipe.kind,
                 "Stage 0 must refill empty Fired Clay Buckets at the Railcraft Water Tank / Water Source!");
-        assertEquals(8, plan.stages.get(0).expectedOutputCount);
+        assertEquals(6, plan.stages.size());
+        for (int i = 0; i < plan.stages.size(); i++) {
+            assertEquals(4, plan.stages.get(i).batches);
+            if (i > 0) assertTrue(plan.stages.get(i).dependsOn.contains(i - 1));
+        }
+        assertTrue(ItemKey.of("IguanaTweaksTConstruct:clayBucketConcrete").isWaterOrConcreteBucket());
 
         WorldStation tank = WorldStation.storage(new BlockPos3(3, 5, 0), "Water Drum");
         List<WorldStation> tankStations = new ArrayList<>(stations);
@@ -1054,7 +1076,13 @@ public class TaskBookFeaturesAndChaosTest {
         int filled = 0;
         for (ProductionPlan.PlannedStage stage : large.stages) {
             if (stage.recipe.kind == RecipeStep.Kind.WATER_FILL) {
-                assertTrue(stage.expectedOutputCount <= ProductionPlanner.MAX_INVENTORY_SLOTS_PER_STAGE);
+                assertTrue(stage.expectedOutputCount <= ProductionPlanner.BUCKETS_PER_WAVE);
+                if (filled > 0) {
+                    assertTrue(stage.dependsOn.stream().anyMatch(dep -> {
+                        ItemKey output = large.stages.get(dep).recipe.primaryOutput;
+                        return output.equals(first) || output.equals(second);
+                    }), "后续分支打水前必须先等到上一批满桶被用掉");
+                }
                 filled += stage.expectedOutputCount;
             }
         }

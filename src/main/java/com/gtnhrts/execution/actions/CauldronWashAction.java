@@ -80,7 +80,7 @@ public final class CauldronWashAction implements IExecutionStep {
             initialOutputCount = countOutputInInv(mc);
         }
         if (countOutputInInv(mc) - initialOutputCount >= stage.expectedOutputCount) {
-            BaritoneEngine.get().cancel();
+            cancel(mc);
             return Status.DONE;
         }
 
@@ -88,6 +88,7 @@ public final class CauldronWashAction implements IExecutionStep {
 
         BlockPos3 pos = station.pos;
         if (mc.theWorld.getBlock(pos.x, pos.y, pos.z) != Blocks.cauldron) {
+            cancel(mc);
             failureReason = "Cauldron missing at " + pos;
             return Status.FAILED;
         }
@@ -387,6 +388,10 @@ public final class CauldronWashAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (refillBucket != null) {
+            refillBucket.cancel(mc);
+            refillBucket = null;
+        }
         BaritoneEngine.get().cancel();
     }
 }

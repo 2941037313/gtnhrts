@@ -219,6 +219,14 @@ public final class StorageFetchAction implements IExecutionStep {
     private WalkAndOpenAction walkAction;
     private Container fetchWindow;
     private int reopenAttempts;
+    // 普通箱子的精确取料可能要点多次。窗口丢失时以重开后的背包增量核对最后一次移动。
+    private ItemKey lastSolidKey;
+    private int stockBeforeSolidMove;
+    private int demandBeforeSolidMove;
+    private int lastSolidMoveSize;
+    private boolean reconcileSolidMove;
+    private int windowSyncTicks;
+
     private final GuiClickDriver clicker = new GuiClickDriver();
     private Phase phase = Phase.INIT;
     private int syncWaitTicks;
@@ -720,8 +728,12 @@ public final class StorageFetchAction implements IExecutionStep {
             case FETCHING: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
                 if (open == null || open != fetchWindow) {
-                    if (open == null && reopenAttempts < 2 && !clicker.hasQueuedOps()
-                            && mc.thePlayer.inventory.getItemStack() == null) {
+                    if (open == null && reopenAttempts < 2
+                            && (lastSolidKey != null || !clicker.hasQueuedOps())
+                            && mc.thePlayer.inventory.getItemStack() == null
+                            && !com.gtnhrts.execution.HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
+                        reconcileSolidMove = lastSolidKey != null;
+                        windowSyncTicks = 0;
                         reopenAttempts++;
                         clicker.clear();
                         syncWaitTicks = 0;
@@ -929,6 +941,18 @@ public final class StorageFetchAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
 
+                if (reconcileSolidMove) {
+                    // 空容器视图可能尚未收到服务端的第一批槽位，不能用它推断上次实际拿了多少。
+                    if (++windowSyncTicks < 5 || (nonEmptyStorage == 0 && windowSyncTicks < 20)) return Status.RUNNING;
+                    int gained = Math.min(lastSolidMoveSize,
+                            Math.max(0, countInPlayerMainInv(mc, lastSolidKey) - stockBeforeSolidMove));
+                    remainingToTake.put(lastSolidKey, demandBeforeSolidMove - gained);
+                    totalFetchedCount -= lastSolidMoveSize - gained;
+                    fetchedAnything = totalFetchedCount > 0;
+                    reconcileSolidMove = false;
+                    lastSolidKey = null;
+                }
+
                 // 用实时容器内容刷新本地仓储缓存
                 StationRegistry.get().recordOpenStorageContainer(chestPos, open);
                 if (!loggedOpen) {
@@ -1045,6 +1069,12 @@ public final class StorageFetchAction implements IExecutionStep {
                         } else {
                             takeItems = Math.min(need, maxFit);
                             satisfiedAmount = takeItems;
+                        }
+                        lastSolidKey = key.isFluid() ? null : key;
+                        if (lastSolidKey != null) {
+                            stockBeforeSolidMove = countInPlayerMainInv(mc, key);
+                            demandBeforeSolidMove = need;
+                            lastSolidMoveSize = takeItems;
                         }
                         int totalSpaceForStack = countPlayerSpaceFor(slots, st);
                         // 提取不可堆叠物品且空闲槽位紧俏时禁用整格 Shift，改走精确移动以确保严格留足预留周转空槽
