@@ -5875,6 +5875,38 @@ class CraftReliabilityFixesTest {
         assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
                 .shouldHarvestAdjacentAutoOutputChest(true, false, false, 0, 4, false, true, true),
                 "单次访问仅允许衔接检查一次相邻输出箱，防止空箱死循环");
+        // [FIX-070 回归保护]：切换前往/打开相邻自动输出箱（ContainerChest）期间，严禁被 machineWindow 守护拦截误触发机器重开死循环！
+        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .requiresOpenMachineWindow("WALK_AND_OPEN"));
+        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .requiresOpenMachineWindow("AUTO_OUTPUT_CHEST_OPEN"),
+                "关闭机器 ModularContainer 前往相邻自动输出箱时严禁误判机器 GUI 意外关闭");
+        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .requiresOpenMachineWindow("AUTO_OUTPUT_CHEST_COLLECT"),
+                "读取相邻自动输出箱 ContainerChest 时严禁因 open != machineWindow 被拦截重开机器");
+        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .requiresOpenMachineWindow("CLOSING"));
+        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .requiresOpenMachineWindow("CONFIGURE_CIRCUIT"));
+        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .requiresOpenMachineWindow("INSERT_INPUTS"));
+        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .requiresOpenMachineWindow("WAIT_AND_COLLECT"));
+        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .requiresOpenMachineWindow("RETRIEVE_AND_CLEANUP"));
+        // 电子激发处理器等装有非消耗透镜/模具的单方块从相邻箱收齐产物后，必须重开机器进入 RETRIEVE_AND_CLEANUP 取回透镜；无催化剂则直接关窗完成
+        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .shouldReopenMachineAfterAutoOutputHarvest(true, false, false, false, true),
+                "已装非消耗透镜/模具的机器在相邻箱收齐成品后必须折返重开机器收回透镜");
+        assertEquals("RETRIEVE_AND_CLEANUP",
+                com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                        .resolveResumePhaseAfterAutoOutputHarvest(true));
+        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                .shouldReopenMachineAfterAutoOutputHarvest(true, true, false, false, false),
+                "无非消耗催化剂且已收齐成品时应直接关窗完成，不产生多余机器重开");
+        assertEquals("WAIT_AND_COLLECT",
+                com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                        .resolveResumePhaseAfterAutoOutputHarvest(false));
 
         // 3. [FIX-071]：林业 Binnie 8 页 400 格钻石组合箱（ContainerCraftGUI）绕过单页 Shift 限制走 clickType=0 跨页直搬
         String binnieCls = "binnie.core.craftgui.minecraft.ContainerCraftGUI";

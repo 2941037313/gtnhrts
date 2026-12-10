@@ -332,10 +332,23 @@ public final class MachineProcessAction implements IExecutionStep {
     }
 
     /**
-     * 纯 Java 无头可测的未注册产线普通 GT 单方块开启物品自动输出（{@code mItemTransfer}）时的相邻输出箱衔接提取策略（FIX-070）。
+     * 纯 Java 无头可测的未注册产线普通 GT 单方块开启物品自动输出（{@code mItemTransfer}）时的相邻输出箱衔接提取与窗口守卫策略（FIX-070）。
      */
     public static final class AutoOutputHarvestPolicy {
         private AutoOutputHarvestPolicy() {}
+
+        /**
+         * 判断给定状态机阶段是否要求当前打开的服务端窗口必须为机器自身的 {@code machineWindow}（如 GT {@code ModularContainer}）。
+         * {@code WALK_AND_OPEN}、{@code AUTO_OUTPUT_CHEST_OPEN}、{@code AUTO_OUTPUT_CHEST_COLLECT}（打开的是相邻 {@code ContainerChest} 等箱子容器）
+         * 与 {@code CLOSING} 阶段严禁触发机器窗口丢失重开拦截！
+         */
+        public static boolean requiresOpenMachineWindow(String phaseName) {
+            if (phaseName == null || phaseName.isEmpty()) return false;
+            return !"WALK_AND_OPEN".equals(phaseName)
+                    && !"AUTO_OUTPUT_CHEST_OPEN".equals(phaseName)
+                    && !"AUTO_OUTPUT_CHEST_COLLECT".equals(phaseName)
+                    && !"CLOSING".equals(phaseName);
+        }
 
         public static boolean shouldHarvestAdjacentAutoOutputChest(boolean hasAdjacentAutoOutputChest,
                                                                    boolean primaryOutputIsFluid,
@@ -352,6 +365,30 @@ public final class MachineProcessAction implements IExecutionStep {
                     && !anyOutputInMachineSlots
                     && loadedOnce
                     && !alreadyTriedThisVisit;
+        }
+
+        /**
+         * 判断从紧贴输出缓存箱收完产物关闭箱子后，是否需要重新打开原机器容器：
+         * <ul>
+         *   <li>若工序已达标完工且机器内仍留有本次装入的非消耗透镜/模具/催化剂（如电子激发处理器内的透镜），必须重开机器转入 {@code RETRIEVE_AND_CLEANUP} 取回模具；</li>
+         *   <li>若处于 {@code Mode.FULL} 原地直通模式且尚未完工，但仍有待补投原料、机内残余输入或已装催化剂，则重开机器回到 {@code WAIT_AND_COLLECT}；</li>
+         *   <li>其余情形（无催化剂且已完工，或异步 {@code Mode.COLLECT_OR_TOPUP} 未完工轮询）直接进入 {@code CLOSING} 干净收尾。</li>
+         * </ul>
+         */
+        public static boolean shouldReopenMachineAfterAutoOutputHarvest(boolean isComplete,
+                                                                        boolean isFullMode,
+                                                                        boolean hasRemainingInputs,
+                                                                        boolean lastInputSlotsNonEmpty,
+                                                                        boolean hasLoadedCatalysts) {
+            if (isComplete) {
+                return hasLoadedCatalysts;
+            }
+            return isFullMode && (hasRemainingInputs || lastInputSlotsNonEmpty || hasLoadedCatalysts);
+        }
+
+        /** 计算从自动输出箱折返重开机器后应恢复进入的目标阶段名。 */
+        public static String resolveResumePhaseAfterAutoOutputHarvest(boolean isComplete) {
+            return isComplete ? "RETRIEVE_AND_CLEANUP" : "WAIT_AND_COLLECT";
         }
     }
 
@@ -525,7 +562,8 @@ public final class MachineProcessAction implements IExecutionStep {
             return Status.FAILED;
         }
 
-        if (phase != Phase.WALK_AND_OPEN && phase != Phase.CLOSING) {
+        // 仅在真正操作机器自身容器的阶段校验 machineWindow；前往/读取相邻自动输出箱期间严禁误判机器关窗重开（FIX-070）
+        if (AutoOutputHarvestPolicy.requiresOpenMachineWindow(phase.name())) {
             Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
             if (open != machineWindow || open == null) {
                 // 正在搬槽或倒液时交给上层重新规划，避免重放已经部分执行的操作。
@@ -1476,6 +1514,8 @@ public final class MachineProcessAction implements IExecutionStep {
                 if (wst == Status.DONE) {
                     autoOutputChestWindow = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
                     autoOutputSyncTicks = 0;
+                    collectSettleTicks = 0;
+                    outputShiftAttempts = 0;
                     phase = Phase.AUTO_OUTPUT_CHEST_COLLECT;
                 }
                 return Status.RUNNING;
@@ -1489,6 +1529,14 @@ public final class MachineProcessAction implements IExecutionStep {
                 }
                 if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, openChest)) {
                     clicker.tick(mc);
+                    return Status.RUNNING;
+                }
+                if (com.gtnhrts.execution.HeadlessContainerHelper.isAsyncSlotSyncPending(openChest, autoOutputSyncTicks)) {
+                    autoOutputSyncTicks++;
+                    return Status.RUNNING;
+                }
+                if (collectSettleTicks > 0) {
+                    collectSettleTicks--;
                     return Status.RUNNING;
                 }
                 TileEntity chestTe = mc.theWorld.getTileEntity(
@@ -1511,6 +1559,7 @@ public final class MachineProcessAction implements IExecutionStep {
                     visitCollected = nowDelta;
                     ticksSinceProgress = 0;
                     run.emptyCollectVisits = 0;
+                    outputShiftAttempts = 0;
                 }
                 int stillNeed = Math.max(0, stage.expectedOutputCount - run.collectedOutput);
                 if (stillNeed > 0) {
@@ -1528,21 +1577,32 @@ public final class MachineProcessAction implements IExecutionStep {
                         if (take <= 0) continue;
                         GtnhRtsMod.LOG.info("[MachineProcess] Harvesting {}x {} auto-ejected by {} from chest@{}",
                                 take, cst.getDisplayName(), station.displayName, autoOutputChestPos);
-                        if (take >= cst.stackSize) {
+                        if (take >= cst.stackSize && outputShiftAttempts < 2) {
+                            outputShiftAttempts++;
                             clicker.enqueueShiftClick(openChest, cs.slotNumber);
                         } else {
+                            outputShiftAttempts = 0;
                             clicker.enqueueMoveExact(openChest, cs, dst, take);
                         }
+                        collectSettleTicks = 2;
                         return Status.RUNNING;
                     }
                 }
                 com.gtnhrts.world.StationRegistry.get().recordOpenStorageContainer(autoOutputChestPos, openChest);
                 com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                 autoOutputChestWindow = null;
-                if (mode == Mode.FULL && !run.isComplete()
-                        && (run.hasRemainingInputsToLoad() || lastObservedInputSlotsNonEmpty || !run.catalystsLoaded.isEmpty())) {
+                if (AutoOutputHarvestPolicy.shouldReopenMachineAfterAutoOutputHarvest(
+                        run.isComplete(),
+                        mode == Mode.FULL,
+                        run.hasRemainingInputsToLoad(),
+                        lastObservedInputSlotsNonEmpty,
+                        !run.catalystsLoaded.isEmpty())) {
                     walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
-                    triedAdjacentAutoOutputThisVisit = false;
+                    resumePhase = Phase.valueOf(
+                            AutoOutputHarvestPolicy.resolveResumePhaseAfterAutoOutputHarvest(run.isComplete()));
+                    if (!run.isComplete()) {
+                        triedAdjacentAutoOutputThisVisit = false;
+                    }
                     ticksSinceProgress = 0;
                     phase = Phase.WALK_AND_OPEN;
                     return Status.RUNNING;
@@ -1658,18 +1718,20 @@ public final class MachineProcessAction implements IExecutionStep {
 
             case CLOSING: {
                 Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
-                if (open != null && open == machineWindow) {
-                    if (advancePendingFluidClick(mc, open)) {
+                if (open != null && (open == machineWindow || open == autoOutputChestWindow)) {
+                    if (open == machineWindow && advancePendingFluidClick(mc, open)) {
                         return Status.RUNNING;
                     }
                     if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
                         clicker.tick(mc);
                         return Status.RUNNING;
                     }
-                    if (awaitOrSettlePendingSolidInputMove(mc)) {
+                    if (open == machineWindow && awaitOrSettlePendingSolidInputMove(mc)) {
                         return Status.RUNNING;
                     }
                     com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                    machineWindow = null;
+                    autoOutputChestWindow = null;
                 } else {
                     settlePendingSolidInputMove(mc);
                 }
@@ -2490,6 +2552,7 @@ public final class MachineProcessAction implements IExecutionStep {
         autoOutputChestWindow = null;
         autoOutputSyncTicks = 0;
         com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+        machineWindow = null;
         phase = Phase.AUTO_OUTPUT_CHEST_OPEN;
         return true;
     }
