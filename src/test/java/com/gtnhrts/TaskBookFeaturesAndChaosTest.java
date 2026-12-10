@@ -1027,6 +1027,38 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals(RecipeStep.Kind.WATER_FILL, plan.stages.get(0).recipe.kind,
                 "Stage 0 must refill empty Fired Clay Buckets at the Railcraft Water Tank / Water Source!");
         assertEquals(8, plan.stages.get(0).expectedOutputCount);
+
+        WorldStation tank = WorldStation.storage(new BlockPos3(3, 5, 0), "Water Drum");
+        List<WorldStation> tankStations = new ArrayList<>(stations);
+        tankStations.set(tankStations.size() - 1, tank.withExtraTag("gtnhrts:water_source"));
+        ProductionPlan fromDrum = ProductionPlanner.plan(firebricksBlock, 8, stock, tankStations, src);
+        assertTrue(fromDrum.success, fromDrum.summary);
+        assertEquals(tank.pos, fromDrum.stages.get(0).station.pos);
+        assertFalse(tank.supportsMachine("gtnhrts:water_source", 0));
+
+        // 两种不同中间件各需 16 桶。归并工序后也不能让玩家一次随身装 32 个满桶。
+        ItemKey result = ItemKey.of("test:water_target");
+        ItemKey first = ItemKey.of("test:first_part");
+        ItemKey second = ItemKey.of("test:second_part");
+        for (ItemKey part : Arrays.asList(first, second)) {
+            byOut.put(part, Collections.singletonList(new RecipeStep(part.registryId, RecipeStep.Kind.CRAFTING_3X3,
+                    "vanilla:crafting_table", 0, -1, 1, Collections.singletonList(IngredientSpec.consumed(clayWater, 1)),
+                    Collections.emptyList(), false, part, 1, Collections.emptyList())));
+        }
+        byOut.put(result, Collections.singletonList(new RecipeStep("join_parts", RecipeStep.Kind.CRAFTING_3X3,
+                "vanilla:crafting_table", 0, -1, 1, Arrays.asList(IngredientSpec.consumed(first, 16),
+                IngredientSpec.consumed(second, 16)), Collections.emptyList(), false, result, 1, Collections.emptyList())));
+        stock.put(clayEmpty, 32);
+        ProductionPlan large = ProductionPlanner.plan(result, 1, stock, stations, src);
+        assertTrue(large.success, large.summary);
+        int filled = 0;
+        for (ProductionPlan.PlannedStage stage : large.stages) {
+            if (stage.recipe.kind == RecipeStep.Kind.WATER_FILL) {
+                assertTrue(stage.expectedOutputCount <= ProductionPlanner.MAX_INVENTORY_SLOTS_PER_STAGE);
+                filled += stage.expectedOutputCount;
+            }
+        }
+        assertEquals(32, filled);
     }
 
     @Test

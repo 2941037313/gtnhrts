@@ -192,7 +192,7 @@ public final class TaskManager {
 
         public static boolean shouldAutoReplanGuiClosed(String failureText, int alreadyReplannedCount) {
             return failureText != null
-                    && failureText.contains("GUI closed")
+                    && (failureText.contains("GUI closed") || failureText.startsWith("Timed out opening GUI of "))
                     && alreadyReplannedCount < MAX_GUI_CLOSED_REPLANS;
         }
 
@@ -343,6 +343,10 @@ public final class TaskManager {
 
     public boolean isRunningQueue() {
         return runningQueue;
+    }
+
+    public static boolean isReservedProductionHotbarSlot(int slot) {
+        return ProductionHotbar.isReserved(slot);
     }
 
     public boolean isProductionControlActive() {
@@ -835,8 +839,79 @@ public final class TaskManager {
         return launchQueueEntry(idx, true);
     }
 
+    public void discardProductionEntry(String entryId) {
+        ProductionQueue queue = ProductionQueue.get();
+        ProductionQueue.QueueEntry entry = queue.findByEntryId(entryId);
+        if (entry == null) return;
+        int index = queue.indexOfEntryId(entryId);
+        boolean advance = runningQueue && (activeJob == null || !activeJob.isUserPaused());
+        queue.discardEntry(entryId);
+        boolean cancelled = cancelDiscardedProduction(entry);
+        if (queue.isEmpty()) runningQueue = false;
+        else if (cancelled && advance) {
+            runningQueue = true;
+            launchQueueEntry(QueueDispatchLogic.nextIndexAfterRemoving(index, queue.size()), true);
+        }
+    }
+
+    public void clearProductionQueue() {
+        ProductionQueue.get().clear();
+        runningQueue = false;
+        cancelDiscardedProduction(null);
+    }
+
+    /** 传入订单时只取消这一单。传入 null 表示玩家清空生产队列。 */
+    private boolean cancelDiscardedProduction(ProductionQueue.QueueEntry entry) {
+        Minecraft mc = Minecraft.getMinecraft();
+        boolean all = entry == null;
+        boolean lastOfTarget = !all && !ProductionQueue.get().hasQueuedTarget(entry.target);
+        boolean cancelPlan = pendingPlan != null && (all || entry.entryId.equals(pendingPlan.entry.entryId));
+        boolean cancelIndex = entryIdAfterStorageIndex != null && (all || entry.entryId.equals(entryIdAfterStorageIndex));
+        boolean cancelJob = activeJob != null && !activeJobIsForProjection
+                && (all || entry.entryId.equals(activeQueueEntryId)
+                    || (activeQueueEntryId == null && lastOfTarget && entry.target.equals(activeJob.getPlan().target)));
+        boolean cancelRecovery = pendingResumeSnapshot != null
+                && (all || (lastOfTarget && entry.target.equals(pendingResumeSnapshot.target)));
+
+        if (cancelPlan) {
+            pendingPlan.result.cancel(false);
+            pendingPlan = null;
+        }
+        if (cancelIndex) {
+            entryIdAfterStorageIndex = null;
+            if (activeChestIndex != null) activeChestIndex.cancel(mc);
+            activeChestIndex = null;
+        }
+        if (cancelRecovery) {
+            pendingResumeSnapshot = null;
+            if (activeCleanupOrRecovery != null) activeCleanupOrRecovery.cancel(mc);
+            activeCleanupOrRecovery = null;
+        }
+        if (cancelJob) {
+            activeJob.cancel(mc);
+            activeJob = null;
+            activeQueueEntryId = null;
+            activeQueueEntryIndex = -1;
+        }
+        if (cancelIndex || cancelRecovery || cancelJob) {
+            BaritoneEngine.get().cancel();
+            HeadlessContainerHelper.suppressLateAutoContainerOpens(1500L);
+        }
+        if (all) JobRecoveryManager.get().clear(mc);
+        else if (cancelJob || (lastOfTarget && (activeJob == null || !entry.target.equals(activeJob.getPlan().target)))) {
+            JobRecoveryManager.get().clearIfTargetMatches(mc, entry.target);
+        }
+        boolean cancelled = cancelPlan || cancelIndex || cancelJob || cancelRecovery;
+        if (cancelled) {
+            runningQueue = false;
+            setNotice(RtsI18n.zhEn("生产订单已取消", "Production order cancelled"));
+        }
+        return cancelled;
+    }
+
     private static void removeQueueEntry(String entryId, int fallbackIndex) {
-        if (entryId != null && ProductionQueue.get().removeByEntryId(entryId)) {
+        if (entryId != null) {
+            ProductionQueue.get().removeByEntryId(entryId);
             return;
         }
         if (fallbackIndex >= 0 && fallbackIndex < ProductionQueue.get().size()) {
@@ -1168,6 +1243,7 @@ public final class TaskManager {
         if (event.phase != TickEvent.Phase.START) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc.thePlayer == null || mc.theWorld == null) {
+            ProductionHotbar.forget();
             if (wasInWorld) {
                 wasInWorld = false;
                 wasManualStorageOpen = false;
@@ -1185,6 +1261,9 @@ public final class TaskManager {
 
         // 0. 干净地关闭停止/取消后刚被拦截的迟到自动化服务端容器窗口
         HeadlessContainerHelper.tickDeferredCleanup(mc);
+        ProductionHotbar.observeInventory(mc, HeadlessContainerHelper.isPersonalInventoryScreen(mc.currentScreen)
+                || HeadlessContainerHelper.isPlayerOwnedWindow(mc));
+        if (!isAutoControlActive() && !hasPausedOrSuspendedJob()) ProductionHotbar.finish(mc);
 
         // 1. 确保在进入世界或切换维度时立即加载本地持久化仓储磁盘缓存
         StationRegistry.get().ensureDiskCacheLoaded(mc);
@@ -1331,7 +1410,17 @@ public final class TaskManager {
 
         // 4. 推进当前活动的生产任务（来自手动队列或由虚影投影自动触发）
         if (activeJob != null) {
-            activeJob.tick(mc);
+            ProductionHotbar.beginStep(mc);
+            try {
+                activeJob.tick(mc);
+            } catch (ProductionHotbar.SlotNeeded wait) {
+                BaritoneEngine.get().input().stopAll(mc);
+                setNotice(RtsI18n.zhEn("请腾出一个快捷栏格子以临时使用工具，随后自动继续",
+                        "Free a hotbar slot to use a tool; production will resume"));
+                return;
+            } finally {
+                ProductionHotbar.endStep();
+            }
             if (!activeJobIsForProjection && projectionTickCounter % 20 == 0
                     && activeJob.getState() == ProductionJob.State.RUNNING) {
                 JobRecoveryManager.get().saveActiveProgress(mc, activeJob.getPlan().target,
@@ -1462,7 +1551,7 @@ public final class TaskManager {
                         List<WorldStation> stations = StationRegistry.get().getStationsSortedByDistance(feet);
                         Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(mc.thePlayer);
                         ProductionQueue.QueueEntry activeEntry = ProductionQueue.get().findByEntryId(activeQueueEntryId);
-                        if (activeEntry == null && activeQueueEntryIndex >= 0 && activeQueueEntryIndex < ProductionQueue.get().size()) {
+                        if (activeQueueEntryId == null && activeQueueEntryIndex >= 0 && activeQueueEntryIndex < ProductionQueue.get().size()) {
                             activeEntry = ProductionQueue.get().getEntries().get(activeQueueEntryIndex);
                         }
                         ProductionPlan replan = ProductionPlanner.plan(

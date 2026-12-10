@@ -2451,7 +2451,7 @@ public final class RtsCommanderBridge {
             }
 
             case "CLEAR_PINS": {
-                com.gtnhrts.recipe.ProductionQueue.get().clear();
+                TaskManager.get().clearProductionQueue();
                 com.gtnhrts.recipe.ProductionQueue.get().clearPinnedRecipes();
                 com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
                 com.gtnhrts.recipe.ProductionQueue.get().clearPendingResolution();

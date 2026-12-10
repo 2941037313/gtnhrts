@@ -97,7 +97,8 @@ public final class CraftStationAction implements IExecutionStep {
     private final ProductionPlan.PlannedStage stage;
     private final WorldStation station; // null 表示使用玩家背包自带的 2x2 合成格
     private com.gtnhrts.baritone.api.BlockPos3 nextTargetHint;
-    private final WalkAndOpenAction walkAction;
+    private WalkAndOpenAction walkAction;
+    private int gridReopens;
     private final GuiClickDriver clicker = new GuiClickDriver();
     private final boolean reuseAlreadyOpen;
     private boolean keepOpenOnDone;
@@ -162,6 +163,17 @@ public final class CraftStationAction implements IExecutionStep {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             failureReason = "Not in world";
             return Status.FAILED;
+        }
+
+        // 尚未点击产物，旧窗口的剩余点击可以丢弃；重开同一工作台后先清点合成格。
+        if (station != null && (phase == Phase.FILL_GRID || phase == Phase.CLEAR_GRID)
+                && activeContainer(mc) == null && gridReopens < 2
+                && mc.thePlayer.inventory.getItemStack() == null) {
+            gridReopens++;
+            clicker.clear();
+            walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
+            phase = Phase.WALK_AND_OPEN;
+            GtnhRtsMod.LOG.info("[CraftStation] Reopening {} before taking output ({}/2)", station.pos, gridReopens);
         }
 
         switch (phase) {
@@ -289,7 +301,17 @@ public final class CraftStationAction implements IExecutionStep {
                 // 极速通道：直接调用 GTNH NEI 原生的 CraftingStationOverlayHandler / DefaultOverlayHandler 自动填格！
                 // Bug #11：即便后续批次中非消耗的 GT 工具仍留在合成格内，也允许继续调用 NEI 自动补齐原料，
                 // 并将单轮批量严格限制在 safeBatchCap（受工具剩余耐久与背包可用输出空间双重约束！）以内。
-                if (!triedNeiFillThisBatch && station != null) {
+                List<Integer> fillOrder = new ArrayList<>(gridSize);
+                boolean hasMaterialChoice = false;
+                for (int index = 0; index < gridSize; index++) {
+                    fillOrder.add(index);
+                    hasMaterialChoice |= targetPattern[index] != null && targetPattern[index].hasMaterialChoice();
+                }
+                if (hasMaterialChoice) {
+                    fillOrder.sort(java.util.Comparator.comparingInt(index ->
+                            targetPattern[index] == null ? -1 : targetPattern[index].allocationPriority()));
+                }
+                if (!triedNeiFillThisBatch && station != null && !hasMaterialChoice) {
                     triedNeiFillThisBatch = true;
                     boolean hasNearBreakingToolInGrid = false;
                     for (Slot gs : slots.craftGridSlots) {
@@ -313,7 +335,7 @@ public final class CraftStationAction implements IExecutionStep {
                 java.util.Set<Integer> scheduledGridSlots = new java.util.HashSet<>();
                 java.util.Set<Integer> usedPlayerSlots = new java.util.HashSet<>();
                 // 按对齐到当前网格宽度后的 targetPattern 逐格校验、清理残留错位物品或填放所需原料
-                for (int targetGridIndex = 0; targetGridIndex < gridSize; targetGridIndex++) {
+                for (int targetGridIndex : fillOrder) {
                     if (scheduledGridSlots.contains(targetGridIndex)) {
                         continue;
                     }
@@ -347,7 +369,16 @@ public final class CraftStationAction implements IExecutionStep {
                         phase = Phase.CLEANUP_GRID;
                         return Status.RUNNING;
                     }
-                    Slot playerSrc = findPlayerSlotForSpec(slots, spec);
+                    Slot playerSrc = null;
+                    if (spec.hasMaterialChoice()) {
+                        for (ItemKey planned : stage.consumedInputs.keySet()) {
+                            if (spec.accepts(planned)) {
+                                playerSrc = findPlayerSlotForSpec(slots, IngredientSpec.consumed(planned, 1));
+                                if (playerSrc != null) break;
+                            }
+                        }
+                    }
+                    if (playerSrc == null) playerSrc = findPlayerSlotForSpec(slots, spec);
                     if (playerSrc == null) {
                         if (movedThisTick > 0) {
                             return Status.RUNNING; // 等待已排队的点击序列先同步更新各槽位的物品数量
@@ -369,7 +400,8 @@ public final class CraftStationAction implements IExecutionStep {
                         java.util.List<Slot> matchingGridSlots = new java.util.ArrayList<>();
                         for (int gi2 = targetGridIndex; gi2 < gridSize; gi2++) {
                             IngredientSpec sp2 = targetPattern[gi2];
-                            if (sp2 == null || sp2.nonConsumed || scheduledGridSlots.contains(gi2)) continue;
+                            if (sp2 == null || sp2.nonConsumed || scheduledGridSlots.contains(gi2)
+                                    || sp2.allocationPriority() != spec.allocationPriority()) continue;
                             Slot gs2 = slots.craftGridSlots.get(gi2);
                             if (!gs2.getHasStack() && matchesSpec(srcStack, sp2)) {
                                 matchingGridSlots.add(gs2);

@@ -316,6 +316,35 @@ public class RecipePinningRegressionTest {
     }
 
     @Test
+    void explicitlyDeletedOrderCannotBeRestoredByReplanning() {
+        ProductionQueue q = new ProductionQueue();
+        ItemKey target = ItemKey.of("test:hammer");
+        int first = q.addNewEntryWithPinnedRecipe(target, null, 1, null);
+        int second = q.addNewEntryWithPinnedRecipe(target, null, 2, null);
+        ProductionQueue.QueueEntry order = q.getEntries().get(first);
+        ProductionQueue.QueueEntry other = q.getEntries().get(second);
+        ProductionPlan failed = ProductionPlanner.plan(target, 1, true, Collections.emptyMap(),
+                Collections.emptyList(), key -> Collections.emptyList());
+        q.setLastDiagnosticPlan(order, failed);
+        q.discardEntry(order.entryId);
+        q.discardEntry(order.entryId); // 界面旧行晚到一次点击，也不能误删下一行。
+        q.replanAll(Collections.emptyMap(), Collections.emptyList(), key -> Collections.emptyList());
+        assertNull(q.getLastDiagnosticEntry());
+        assertEquals(1, q.size());
+        assertSame(other, q.getSelectedEntry());
+
+        q.setLastDiagnosticPlan(other, failed);
+        q.removeByEntryId(other.entryId); // 规划失败：只移出待执行列表，仍能查看诊断。
+        assertNotNull(q.getLastDiagnosticEntry());
+        q.beginRecipeResolution(target, null);
+        q.clear(); // 即使待执行列表已经空了，清空仍应丢弃诊断。
+        q.replanAll(Collections.emptyMap(), Collections.emptyList(), key -> Collections.emptyList());
+        assertNull(q.getLastDiagnosticEntry());
+        assertFalse(q.isResolvingRecipe());
+        assertTrue(q.isEmpty());
+    }
+
+    @Test
     void toolPinOverridesBestMaterialHeuristicAndOreDictPinPrioritizesChosenAlternative() {
         // 1. GT Wrench with Iron (quality 250) vs Tungstensteel (quality 5000): pinning Iron overrides Tungstensteel!
         ItemKey ironPlate = ItemKey.of("gregtech:gt.metaitem.01", 17032, "铁板");

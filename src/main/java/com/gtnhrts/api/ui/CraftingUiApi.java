@@ -13,6 +13,10 @@ import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.ProductionPlanner;
 import com.gtnhrts.recipe.ProductionQueue;
+import com.gtnhrts.recipe.PinnedRecipeSpec;
+import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.recipe.RecipeTreeNode;
+import com.gtnhrts.core.ClientWarmupManager;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
@@ -80,6 +84,7 @@ public final class CraftingUiApi {
     }
 
     public static final class QueueEntrySnapshot {
+        public final String entryId;
         public final int index;
         public final ItemKey target;
         public final String displayName;
@@ -90,6 +95,12 @@ public final class CraftingUiApi {
 
         public QueueEntrySnapshot(int index, ItemKey target, int count, ItemStack iconStack,
                                   ProductionPlan lastPlan, boolean selected) {
+            this(null, index, target, count, iconStack, lastPlan, selected);
+        }
+
+        private QueueEntrySnapshot(String entryId, int index, ItemKey target, int count, ItemStack iconStack,
+                                   ProductionPlan lastPlan, boolean selected) {
+            this.entryId = entryId;
             this.index = index;
             this.target = target;
             this.displayName = target != null ? target.displayName : "";
@@ -336,6 +347,75 @@ public final class CraftingUiApi {
     // 2. 合成规划与直接执行
     // =========================================================================
 
+    public static final class RecipeChoices {
+        public final java.util.Queue<ProductionPlan.PlannedStage> ready = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        public volatile boolean cancelled;
+        public volatile boolean finished;
+        public volatile boolean failed;
+    }
+
+    private long recipeChoiceSerial;
+
+    public RecipeChoices previewRecipeChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node) {
+        RecipeChoices choices = new RecipeChoices();
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.thePlayer == null || entry == null || entry.getLastPlan() == null || node.item == null) {
+            choices.failed = choices.finished = true;
+            return choices;
+        }
+        ProductionQueue queue = ProductionQueue.get();
+        StationRegistry registry = StationRegistry.get();
+        registry.scanAroundPlayer();
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        List<WorldStation> stations = new ArrayList<>(registry.getStationsSortedByDistance(feet));
+        Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.collectAvailableStock(mc.thePlayer));
+        for (ProductionQueue.QueueEntry earlier : queue.getEntries()) {
+            if (earlier == entry) break;
+            ProductionPlan plan = earlier.getLastPlan();
+            if (plan != null && plan.success) ProductionQueue.deductBaseResources(stock, plan.baseResourcesUsed);
+        }
+        boolean root = entry.getLastPlan().rootTree == node;
+        ItemKey item = root ? entry.target : node.item;
+        // 已经就绪的订单必须连同其它分支一起验算，避免同一份材料用两次。
+        // 对缺料树的子节点可以单独选可制作的方案，即使另一条分支还缺材料。
+        boolean wholeOrder = root || (entry.getLastPlan().success && node.recipe != null);
+        ItemKey target = wholeOrder ? entry.target : item;
+        int count = wholeOrder ? entry.getCount() : Math.max(1, node.requiredCount - (node.missing ? node.fromStockCount : 0));
+        Map<String, String> pins = new LinkedHashMap<>(queue.getEffectivePinnedRecipes(entry));
+        ItemKey fluidCell = ItemKeyAdapter.getUniversalFluidCellKey();
+        int generation = ClientWarmupManager.currentSessionGeneration();
+        boolean submitted = ClientWarmupManager.runWorldAsync("ui-recipe-choices:" + (++recipeChoiceSerial), () -> {
+            try {
+                InGameRecipeSource source = InGameRecipeSource.get();
+                Set<String> checked = new HashSet<>();
+                if (choices.cancelled) return;
+                for (RecipeStep step : ProductionPlanner.recipeChoiceCandidates(
+                        item, node.requiredCount, stock, stations, source, feet)) {
+                    if (choices.cancelled || generation != ClientWarmupManager.currentSessionGeneration()) break;
+                    String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
+                    if (!checked.add(pin)) continue;
+                    pins.put(item.canonicalKey(), pin);
+                    ProductionPlan preview = ProductionPlanner.plan(target, count, true, stock, stations, source,
+                            pins, fluidCell, feet);
+                    if (!preview.success) continue;
+                    for (ProductionPlan.PlannedStage stage : preview.stages) {
+                        if (PinnedRecipeSpec.matchesExactRecipe(stage.recipe, pin)) {
+                            choices.ready.add(stage);
+                            break;
+                        }
+                    }
+                }
+            } catch (RuntimeException e) {
+                com.gtnhrts.GtnhRtsMod.LOG.error("Recipe choice preview failed for " + item, e);
+                choices.failed = true;
+            } finally {
+                choices.finished = true;
+            }
+        });
+        if (!submitted) choices.failed = choices.finished = true;
+        return choices;
+    }
+
     public ProductionPlan planCraft(ItemKey target, int count) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || target == null) return null;
@@ -434,7 +514,7 @@ public final class CraftingUiApi {
         List<QueueEntrySnapshot> out = new ArrayList<>(raw.size());
         for (int i = 0; i < raw.size(); i++) {
             ProductionQueue.QueueEntry e = raw.get(i);
-            out.add(new QueueEntrySnapshot(i, e.target, e.getCount(), e.getIconStack(), e.getLastPlan(), i == sel));
+            out.add(new QueueEntrySnapshot(e.entryId, i, e.target, e.getCount(), e.getIconStack(), e.getLastPlan(), i == sel));
         }
         return Collections.unmodifiableList(out);
     }
@@ -460,11 +540,16 @@ public final class CraftingUiApi {
     }
 
     public void removeQueueEntry(int index) {
-        ProductionQueue.get().remove(index);
+        ProductionQueue queue = ProductionQueue.get();
+        if (index >= 0 && index < queue.size()) removeQueueEntry(queue.getEntries().get(index).entryId);
+    }
+
+    public void removeQueueEntry(String entryId) {
+        TaskManager.get().discardProductionEntry(entryId);
     }
 
     public void clearQueue() {
-        ProductionQueue.get().clear();
+        TaskManager.get().clearProductionQueue();
     }
 
     public int scanAndReplanQueue() {

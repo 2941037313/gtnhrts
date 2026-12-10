@@ -131,8 +131,15 @@ public final class HeadlessContainerHelper {
         return isServerContainerOpen(mc) && playerWindows.contains(mc.thePlayer.openContainer);
     }
 
+    static boolean isPersonalInventoryScreen(net.minecraft.client.gui.GuiScreen screen) {
+        return screen instanceof net.minecraft.client.gui.inventory.GuiInventory
+                || screen instanceof net.minecraft.client.gui.inventory.GuiContainerCreative;
+    }
+
     static boolean shouldYieldContainerActions(Minecraft mc) {
-        return isPlayerOwnedWindow(mc) || LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, System.currentTimeMillis());
+        // 背包使用 windowId=0。玩家整理背包时，不能给同一个玩家再挂载机器或 AE2 窗口。
+        return (mc != null && isPersonalInventoryScreen(mc.currentScreen)) || isPlayerOwnedWindow(mc)
+                || LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, System.currentTimeMillis());
     }
 
     /**
@@ -160,6 +167,9 @@ public final class HeadlessContainerHelper {
         }
         if (activeHeadlessGui != null && (mc == null || mc.thePlayer == null
                 || mc.thePlayer.openContainer != activeHeadlessGui.inventorySlots)) {
+            GtnhRtsMod.LOG.debug("[HeadlessContainer] Lost window {} ({}) on {}",
+                    activeHeadlessGui.inventorySlots.windowId, activeHeadlessGui.inventorySlots.getClass().getSimpleName(),
+                    mc == null || mc.currentScreen == null ? "world" : mc.currentScreen.getClass().getSimpleName());
             activeHeadlessGui = null;
         }
         if (pendingDeferredCloseContainer == null) return;
@@ -329,6 +339,15 @@ public final class HeadlessContainerHelper {
             return clamped;
         }
 
+        public static int chooseProductionSlot(int preferred, boolean[] occupied, int reservedSlots) {
+            int candidate = chooseTargetHotbarSlot(preferred, occupied);
+            if (!occupied[candidate] || (reservedSlots & (1 << candidate)) == 0) return candidate;
+            for (int i = 8; i >= 0; i--) {
+                if ((reservedSlots & (1 << i)) == 0) return i;
+            }
+            return -1;
+        }
+
         public static int resolveLandedHotbarSlot(int chosenHotbar, boolean[] exactStackAndTagMatches) {
             int clamped = Math.max(0, Math.min(8, chosenHotbar));
             if (exactStackAndTagMatches == null || exactStackAndTagMatches.length < 9) {
@@ -358,6 +377,9 @@ public final class HeadlessContainerHelper {
         if (mc == null || mc.thePlayer == null || mc.playerController == null) return false;
         if (isPlayerOwnedWindow(mc)) return false;
         if (mainInvIdx < 0 || mainInvIdx >= 36 || hotbarSlot < 0 || hotbarSlot >= 9) return false;
+        boolean[] occupied = new boolean[9];
+        for (int i = 0; i < occupied.length; i++) occupied[i] = mc.thePlayer.inventory.mainInventory[i] != null;
+        int chosenHotbar = ProductionHotbar.chooseSwapSlot(hotbarSlot, occupied);
         closeServerContainerSafely(mc);
 
         // 安全保护：若此前被打断的点击在玩家鼠标光标上残留了物品，先将其停放到
@@ -376,12 +398,6 @@ public final class HeadlessContainerHelper {
 
         int srcSlot = findPlayerInventoryContainerSlot(mc, mainInvIdx);
         if (srcSlot < 0) return false;
-
-        boolean[] occupied = new boolean[9];
-        for (int i = 0; i < 9; i++) {
-            occupied[i] = mc.thePlayer.inventory.mainInventory[i] != null;
-        }
-        int chosenHotbar = HotbarSwapPolicy.chooseTargetHotbarSlot(hotbarSlot, occupied);
 
         net.minecraft.item.ItemStack rawExpected = mc.thePlayer.inventory.mainInventory[mainInvIdx];
         net.minecraft.item.ItemStack expected = rawExpected != null ? rawExpected.copy() : null;
@@ -569,9 +585,7 @@ public final class HeadlessContainerHelper {
             return;
         }
 
-        if (mc.currentScreen == null && activeHeadlessGui != null
-                && (event.gui instanceof net.minecraft.client.gui.inventory.GuiInventory
-                || event.gui instanceof net.minecraft.client.gui.inventory.GuiContainerCreative)
+        if (activeHeadlessGui != null && isPersonalInventoryScreen(event.gui)
                 && activeHeadlessGui.inventorySlots == mc.thePlayer.openContainer) {
             closeServerContainerSafely(mc);
         }
@@ -591,7 +605,8 @@ public final class HeadlessContainerHelper {
         boolean requested = LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, now);
         boolean late = !autoActive && LatePopupPolicy.isSuppressionActive(suppressLateAutoContainerUntilMs, now);
         boolean manual = LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, now);
-        if (LatePopupPolicy.shouldSuppressUnintendedAutoGui(manual, requested, suppressUnintendedAutoGuiUntilMs, now)) {
+        boolean inventoryTookOver = !manual && requested && isPersonalInventoryScreen(mc.currentScreen);
+        if (inventoryTookOver || LatePopupPolicy.shouldSuppressUnintendedAutoGui(manual, requested, suppressUnintendedAutoGuiUntilMs, now)) {
             if (activeHeadlessGui != null && activeHeadlessGui != incoming) {
                 try {
                     activeHeadlessGui.onGuiClosed();
@@ -602,8 +617,8 @@ public final class HeadlessContainerHelper {
             pendingDeferredCloseContainer = container;
             pendingDeferredCloseTicks = 20;
             event.setCanceled(true);
-            GtnhRtsMod.LOG.info("[HeadlessContainer] Suppressed unintended GUI {} opened during non-GUI automated action",
-                    incoming.getClass().getSimpleName());
+            GtnhRtsMod.LOG.debug("[HeadlessContainer] Deferred close of {} ({})", incoming.getClass().getSimpleName(),
+                    inventoryTookOver ? "player inventory open" : "unexpected automation window");
             return;
         }
         if (exactAutoOpen != null && requested && autoActive && !manual) {

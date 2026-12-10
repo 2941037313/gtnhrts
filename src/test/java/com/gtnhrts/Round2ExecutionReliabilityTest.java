@@ -29,6 +29,25 @@ import static org.junit.jupiter.api.Assertions.*;
 class Round2ExecutionReliabilityTest {
 
     @Test
+    void productionOnlyBorrowsUnreservedHotbarSlots() {
+        boolean[] occupied = new boolean[9];
+        Arrays.fill(occupied, true);
+        int allNine = 0x1ff;
+        assertEquals(-1, HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(8, occupied, allNine));
+        assertEquals(2, HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(8, occupied, allNine ^ (1 << 2)));
+        occupied[4] = false;
+        assertEquals(4, HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(8, occupied, allNine));
+    }
+
+    @Test
+    void reopeningMachineOnlyCreditsConfirmedTransfers() {
+        assertTrue(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(0, 0, 16));
+        assertTrue(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(4, 4, 16));
+        assertFalse(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(4, 0, 16));
+        assertFalse(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(5, 5, 4));
+    }
+
+    @Test
     void slotClassificationExcludesArmorBaublesAndOffhandFromPlayerAndMachineSlots() {
         // 合法的玩家主背包槽位索引严格限定在 0..35 范围内
         assertTrue(ContainerSlotAdapter.SlotClassificationPolicy.isPlayerMainInventoryIndex(0));

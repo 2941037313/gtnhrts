@@ -106,6 +106,11 @@ public final class PinnedRecipeSpec {
         return fallbackHandlerId != null ? fallbackHandlerId : "";
     }
 
+    /** 在已索引的配方中明确选择一条，矿辞槽仍交给规划器按库存选材。 */
+    public static String encodeIndexedChoice(RecipeStep step) {
+        return encode(step.machineId, step.recipeId, buildSummaryHint(step), "exact-id");
+    }
+
     public static String encode(RecipeStep step) {
         if (step == null) return "";
         return encode(step.machineId, step.recipeId, buildSummaryHint(step), computeInputSignature(step));
@@ -413,6 +418,9 @@ public final class PinnedRecipeSpec {
         }
         String rid = recipeIdOf(trimmed);
         String sig = inputSignatureOf(trimmed);
+        if ("exact-id".equals(sig)) {
+            return mid.equals(step.machineId) && rid.equals(step.recipeId);
+        }
         if (!sig.isEmpty() && (sig.equals(computeInputSignature(step))
                 || matchesSignatureAgainstAlternatives(step, sig))) {
             return true;
@@ -444,6 +452,7 @@ public final class PinnedRecipeSpec {
         String trimmed = pin.trim();
         String sig = trimmed.contains(SEP) ? inputSignatureOf(trimmed) : "";
         String rid = trimmed.contains(SEP) ? recipeIdOf(trimmed) : trimmed;
+        if ("exact-id".equals(sig)) return step;
         List<ParsedSigToken> tokens = parseSignatureTokens(sig, null);
         if (tokens.isEmpty()) {
             ItemKey fIn = extractFurnaceInputFromRecipeId(rid);

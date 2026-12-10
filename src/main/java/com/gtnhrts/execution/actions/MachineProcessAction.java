@@ -88,6 +88,10 @@ public final class MachineProcessAction implements IExecutionStep {
      * （例如向压缩机或合金炉装填 72 个金属锭时，可在剩余 1 个锭的半满槽上继续补满）！
      */
     public static final class InputTopUpLogic {
+        public static boolean matchesReopenedTransfer(int spent, int gained, int available) {
+            return spent >= 0 && spent <= available && gained == spent;
+        }
+
         private InputTopUpLogic() {}
 
         public static boolean hasPartialStackSpace(int currentStackSize, int maxStackSize) {
@@ -456,6 +460,8 @@ public final class MachineProcessAction implements IExecutionStep {
     private int pendingSolidRequested;
     private int pendingSolidHoldBack;
     private int pendingSolidInvBefore;
+    private int pendingSolidSlot, pendingSolidSlotBefore;
+    private int pendingFluidTankBefore;
     private int pendingSolidSettleTicks;
     private int solidZeroMoveAttempts;
 
@@ -566,14 +572,20 @@ public final class MachineProcessAction implements IExecutionStep {
         if (AutoOutputHarvestPolicy.requiresOpenMachineWindow(phase.name())) {
             Container open = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
             if (open != machineWindow || open == null) {
-                // 正在搬槽或倒液时交给上层重新规划，避免重放已经部分执行的操作。
-                if (open != null || reopenAttempts >= 2 || clicker.hasQueuedOps()
-                        || pendingSolidInputEntry != null
-                        || pendingFluidTank != null || pendingDrainTank != null || pendingFluidInputEntry != null
+                boolean trackedTransfer = pendingSolidInputEntry != null || pendingFluidInputEntry != null
+                        || pendingDrainTank != null;
+                if (open != null || reopenAttempts >= 2 || (clicker.hasQueuedOps() && !trackedTransfer)
                         || mc.thePlayer.inventory.getItemStack() != null) {
                     failureReason = station.displayName + " GUI closed during " + phase;
                     return Status.FAILED;
                 }
+                // 旧窗口的点击和流体控件不能在新窗口上重放。保留投料前的数量，等新窗口同步后核账。
+                clicker.clear();
+                pendingFluidTank = null;
+                pendingDrainTank = null;
+                pendingDrainFluidName = null;
+                pendingFluidBurstClicks = 0;
+                fluidStepDelay = 0;
                 reopenAttempts++;
                 resumePhase = phase;
                 walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
@@ -593,6 +605,11 @@ public final class MachineProcessAction implements IExecutionStep {
                 if (st == Status.DONE) {
                     machineWindow = com.gtnhrts.execution.HeadlessContainerHelper.getOpenServerContainer(mc);
                     if (resumePhase != null) {
+                        if (!reconcileReopenedInputs(mc, machineWindow)) {
+                            failureReason = station.displayName + " GUI closed during " + resumePhase
+                                    + ": inventory and machine input changes do not match";
+                            return Status.FAILED;
+                        }
                         phase = resumePhase;
                         resumePhase = null;
                         return Status.RUNNING;
@@ -939,6 +956,8 @@ public final class MachineProcessAction implements IExecutionStep {
                     pendingSolidSampleStack = src.getStack() != null ? src.getStack().copy() : null;
                     pendingSolidRequested = toMove;
                     pendingSolidHoldBack = holdBackForTankDrain;
+                    pendingSolidSlot = dst.slotNumber;
+                    pendingSolidSlotBefore = curInDst;
                     pendingSolidInvBefore = countSolidInPlayerIncludingCursor(mc, key);
                     pendingSolidSettleTicks = 3;
                     clicker.enqueueMoveExact(open, src, dst, toMove);
@@ -1006,6 +1025,7 @@ public final class MachineProcessAction implements IExecutionStep {
                                 estMb, fluidKey.displayName, station.displayName, needMb, batchAll, burstClicks);
                         pendingFluidInputEntry = entry;
                         pendingFluidInputName = fluidKey.getFluidName();
+                        pendingFluidTankBefore = FluidGuiHelper.getFluidAmountInTank(tank, pendingFluidInputName);
                         pendingFluidInvBefore = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
                         pendingFluidTargetSolidBefore = (stage.recipe.primaryOutput != null && !stage.recipe.primaryOutput.isFluid())
                                 ? countSolidInPlayerIncludingCursor(mc, stage.recipe.primaryOutput)
@@ -1819,6 +1839,38 @@ public final class MachineProcessAction implements IExecutionStep {
         pendingDrainFluidName = (curFluid != null && curFluid.getFluid() != null) ? curFluid.getFluid().getName() : null;
         pendingDrainBeforeMb = curFluid != null ? curFluid.amount : 0;
         beginFluidSlotClick(open, cellSlot, targetTank, batchFullStack, burstClicks);
+    }
+
+    // 一笔未确认的投料只按背包减少、机器增加且两边相符的数量结算。
+    // 极速机器可能已经吃掉了输入；此时无法核实数量，交给上层回收并重规划。
+    private boolean reconcileReopenedInputs(Minecraft mc, Container open) {
+        if (open == null) return false;
+        if (pendingSolidInputEntry != null) {
+            if (pendingSolidSlot < 0 || pendingSolidSlot >= open.inventorySlots.size()) return false;
+            ItemStack stack = open.getSlot(pendingSolidSlot).getStack();
+            if (stack != null && !ItemKeyAdapter.stackMatches(stack, pendingSolidInputKey)) return false;
+            int gained = (stack == null ? 0 : stack.stackSize) - pendingSolidSlotBefore;
+            int spent = pendingSolidInvBefore - countSolidInPlayerIncludingCursor(mc, pendingSolidInputKey);
+            if (!InputTopUpLogic.matchesReopenedTransfer(spent, gained, pendingSolidRequested)) return false;
+            settlePendingSolidInputMove(mc);
+        }
+        if (pendingFluidInputEntry != null) {
+            FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, pendingFluidInputName);
+            if (tank == null) return false;
+            int gained = FluidGuiHelper.getFluidAmountInTank(tank, pendingFluidInputName) - pendingFluidTankBefore;
+            int spent = pendingFluidInvBefore - countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
+            if (!InputTopUpLogic.matchesReopenedTransfer(spent, gained, pendingFluidInvBefore)) return false;
+            if (spent > 0) {
+                // 使用正常投料的结算逻辑，同时更新同名产物的进出账。
+                fluidStepDelay = 1;
+                advancePendingFluidClick(mc, open);
+            } else {
+                pendingFluidInputEntry = null;
+                pendingFluidInputName = null;
+                pendingFluidTargetSolidBefore = -1;
+            }
+        }
+        return true;
     }
 
     private boolean advancePendingFluidClick(Minecraft mc, Container open) {

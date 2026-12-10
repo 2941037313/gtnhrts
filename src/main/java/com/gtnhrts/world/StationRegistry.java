@@ -1024,7 +1024,8 @@ public final class StationRegistry {
 
         // 1a. [FIX-069]：纯独立流体储罐（ExtraUtilities 铁桶鼓 TileEntityDrum 与 BuildCraft 储罐 TileTank）
         if (com.gtnhrts.compat.UnifiedStorageBridge.isStandaloneFluidTank(te)) {
-            return WorldStation.storage(pos, resolveStorageDisplayName(world, pos, null));
+            WorldStation storage = WorldStation.storage(pos, resolveStorageDisplayName(world, pos, null));
+            return hasBucketOfWater(te) ? storage.withExtraTag("gtnhrts:water_source") : storage;
         }
 
         // 1b. GregTech 单方块与多方块机器
@@ -1382,6 +1383,51 @@ public final class StationRegistry {
         }
     }
 
+    private static boolean hasBucketOfWater(TileEntity te) {
+        net.minecraftforge.fluids.FluidStack fluid = com.gtnhrts.compat.UnifiedStorageBridge.readStandaloneFluidTank(te);
+        return fluid != null && fluid.amount >= 1000 && fluid.getFluid() == net.minecraftforge.fluids.FluidRegistry.WATER;
+    }
+
+    /** 同一座铁路集水器的壁板共享一个罐，抽空后跳过整座。 */
+    public static BlockPos3 waterTankIdentity(World world, BlockPos3 pos) {
+        TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
+        if (te != null && te.getClass().getName().endsWith(".TileTankWater")) {
+            try {
+                Object master = te.getClass().getMethod("getMasterBlock").invoke(te);
+                if (master instanceof TileEntity) {
+                    TileEntity tank = (TileEntity) master;
+                    return new BlockPos3(tank.xCoord, tank.yCoord, tank.zCoord);
+                }
+            } catch (ReflectiveOperationException ignored) {}
+        }
+        return pos;
+    }
+
+    /** 返回最近的可用水源。铁路水箱可能只同步了结构、没同步水量，留到其他水源都试过以后。 */
+    public WorldStation nextWaterSource(World world, BlockPos3 feet, Set<BlockPos3> tried, Set<BlockPos3> dryTanks) {
+        WorldStation unconfirmed = null;
+        for (WorldStation station : getStationsSortedByDistance(feet)) {
+            BlockPos3 p = station.pos;
+            if ((station.type != StationType.WATER_SOURCE && station.type != StationType.STORAGE)
+                    || tried.contains(p) || !world.blockExists(p.x, p.y, p.z)) continue;
+            if (station.type == StationType.STORAGE) {
+                if (hasBucketOfWater(world.getTileEntity(p.x, p.y, p.z))) return station;
+                continue;
+            }
+            Block block = world.getBlock(p.x, p.y, p.z);
+            int meta = world.getBlockMetadata(p.x, p.y, p.z);
+            if (block == Blocks.water && meta == 0) return station;
+            String reg = String.valueOf(cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(block));
+            if (!WaterTankPolicy.isDirectBucketFillTankBlock(reg, meta)) continue;
+            if (!dryTanks.isEmpty() && dryTanks.contains(waterTankIdentity(world, p))) continue;
+            if (!WaterTankPolicy.requiresFormedFluidTankCheck(reg)) return station;
+            TileEntity te = world.getTileEntity(p.x, p.y, p.z);
+            if (isFormedWaterTankWithFluid(world, te, 1000, false)) return station;
+            if (unconfirmed == null && isFormedWaterTankWithFluid(world, te, 1000, true)) unconfirmed = station;
+        }
+        return unconfirmed;
+    }
+
     private static boolean isAccessibleWaterTankOrSource(World world, Block block, int x, int y, int z, BlockPos3 feet) {
         if (block == null || block == Blocks.air) return false;
         if (block == Blocks.water && world.getBlockMetadata(x, y, z) == 0) {
@@ -1444,14 +1490,14 @@ public final class StationRegistry {
         // 防止半成品或已被锅炉抽干（0 mB）的水箱遮蔽掉快速接水合成路线。
         if (WaterTankPolicy.requiresFormedFluidTankCheck(reg)) {
             TileEntity te = world.getTileEntity(x, y, z);
-            if (!isFormedWaterTankWithFluid(world, te, 1000)) {
+            if (!isFormedWaterTankWithFluid(world, te, 1000, true)) {
                 return false;
             }
         }
         return true;
     }
 
-    private static boolean isFormedWaterTankWithFluid(World world, TileEntity te, int minMillibuckets) {
+    private static boolean isFormedWaterTankWithFluid(World world, TileEntity te, int minMillibuckets, boolean allowUnconfirmed) {
         if (te == null || te.isInvalid()) return false;
         try {
             // 检查铁路多方块结构成型状态：Railcraft TileMultiBlock.isStructureValid()
@@ -1510,7 +1556,7 @@ public final class StationRegistry {
                         }
                         // 刚成型且独立放置的 TileTankWater 会在服务端被动产水，但不会主动调用 sendUpdateToClient()；
                         // 只要结构已成型且四周未连接外部抽液管道，即可视为可用水源放行！
-                        if (rAmount == 0 && te.getClass().getName().endsWith("TileTankWater")
+                        if (allowUnconfirmed && rAmount == 0 && te.getClass().getName().endsWith("TileTankWater")
                                 && !hasExternalFluidDrainNeighbor(world, te)) {
                             return true;
                         }
@@ -1519,7 +1565,7 @@ public final class StationRegistry {
             } catch (Throwable ignored) {}
             return false;
         }
-        return true;
+        return false;
     }
 
     private static boolean hasExternalFluidDrainNeighbor(World world, TileEntity tankTile) {

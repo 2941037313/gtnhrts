@@ -406,6 +406,7 @@ public final class StorageDepositAction implements IExecutionStep {
                 int bestScore = Integer.MAX_VALUE;
                 boolean isBinnieTabbed = TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName());
                 for (Slot ps : slots.playerSlots) {
+                    if (com.gtnhrts.execution.TaskManager.isReservedProductionHotbarSlot(ps.getSlotIndex())) continue;
                     boolean shiftRejected = rejectedPlayerSlots.contains(ps.slotNumber);
                     boolean directRejected = directMoveRejectedPlayerSlots.contains(ps.slotNumber);
                     ItemStack st = ps.getStack();

@@ -1138,6 +1138,23 @@ public final class ProductionPlanner {
         return ProductionPlan.fail(target, count, initialCopy, missing, diagTree, sb.toString());
     }
 
+    /** 右键菜单先查能使用的机器，再从现货最充足的配方开始逐项试算。 */
+    public static List<RecipeStep> recipeChoiceCandidates(ItemKey item, int quantity,
+            Map<ItemKey, Integer> stock, List<WorldStation> stations, IRecipeSource source, BlockPos3 origin) {
+        PlannerState state = new PlannerState(stock, stations, source, Collections.emptyMap(), null, origin);
+        Map<RecipeStep, Integer> readiness = new LinkedHashMap<>();
+        for (RecipeStep step : source.findRecipesProducing(item)) {
+            if (!matchesTargetOrToolFamily(step.primaryOutput, item)) continue;
+            if (step.kind != RecipeStep.Kind.CRAFTING_2X2 && step.kind != RecipeStep.Kind.CHISEL
+                    && state.findBestStationFor(step) == null) continue;
+            int batches = 1 + (Math.max(1, quantity) - 1) / Math.max(1, step.primaryOutputCount);
+            readiness.put(step, state.scoreDiagnosticStockReadiness(step, batches, state.stock));
+        }
+        List<RecipeStep> ordered = new ArrayList<>(readiness.keySet());
+        ordered.sort(Comparator.comparingInt((RecipeStep step) -> readiness.get(step)).reversed());
+        return ordered;
+    }
+
     private static BlockPos3 resolveLivePlayerOriginOrNull() {
         try {
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
@@ -2008,6 +2025,9 @@ public final class ProductionPlanner {
             if (mergedOut > MAX_FLUID_CHUNK_MB) return false;
         } else {
             if (mergedOut > MAX_SOLID_CONSOLIDATED_ITEMS) return false;
+            if (mergedOut > (long) MAX_INVENTORY_SLOTS_PER_STAGE * estimateMaxStackSize(a.recipe.primaryOutput)) {
+                return false;
+            }
         }
         for (RecipeStep.ItemAmount extra : a.recipe.extraOutputs) {
             if ((extra.item.isFluid() || extra.item.isSmelteryFluid())
@@ -2718,6 +2738,7 @@ public final class ProductionPlanner {
                 final int targetIntrinsicWave = getIntrinsicWave(target);
                 for (CandidateOption o : options) {
                     int estB = (neededCount + o.recipe.primaryOutputCount - 1) / o.recipe.primaryOutputCount;
+                    o.readyFromStock = canStartFromStock(o, estB, stock, visiting);
                     backwardRankByStep.put(o.recipe,
                             computeCandidateBackwardWaveRank(o.recipe, estB, targetIntrinsicWave, visiting, stock));
                 }
@@ -2735,6 +2756,7 @@ public final class ProductionPlanner {
                                     o.recipe.kind == RecipeStep.Kind.CHISEL, srcStock, reqSrc, hasDirectNonChisel);
                         })
                         .thenComparingInt(o -> o.recipe.outputChance >= 10000 ? 0 : (10001 - o.recipe.outputChance))
+                        .thenComparingInt(o -> o.readyFromStock ? 0 : 1)
                         .thenComparingInt(o -> RodPriorityPolicy.extruderPriorityRank(rodTarget, o.recipe.machineId))
                         .thenComparingInt(o -> effectiveDepth(o) * 100 - o.stockReadiness + yieldPenalty(o)
                                 + smelteryReactionPenalty(o, neededCount)
@@ -2827,6 +2849,35 @@ public final class ProductionPlanner {
                 }
             }
             return sb.toString();
+        }
+
+        // 仅用于候选排序。用临时账本为每个槽预留数量，避免把一个库存同时算给两个槽。
+        private boolean canStartFromStock(CandidateOption option, int batches, Map<ItemKey, Integer> pool,
+                                          Set<ItemKey> visiting) {
+            if (option.recipe.kind == RecipeStep.Kind.PASSIVE_LINE) return true;
+            if (option.stockReadiness < 140 || pool.isEmpty()) return false;
+            Map<ItemKey, Integer> allocated = new LinkedHashMap<>();
+            for (IngredientSpec spec : IngredientSpec.allocationOrder(option.recipe.inputs)) {
+                if (spec.isProgrammedCircuit) continue;
+                long need = spec.nonConsumed ? 1 : (long) spec.count * batches;
+                for (Map.Entry<ItemKey, Integer> entry : pool.entrySet()) {
+                    ItemKey key = entry.getKey();
+                    if (entry.getValue() <= 0 || !spec.accepts(key) || matchesAnyVisiting(key, visiting)) continue;
+                    int used = allocated.getOrDefault(key, 0);
+                    if (spec.nonConsumed) {
+                        allocated.put(key, Math.max(used, 1));
+                        need = 0;
+                        break;
+                    }
+                    int reserved = Math.max(used, isReservedTool(key) ? 1 : 0);
+                    int take = (int) Math.min(need, Math.max(0, entry.getValue() - reserved));
+                    if (take > 0) allocated.put(key, reserved + take);
+                    need -= take;
+                    if (need == 0) break;
+                }
+                if (need > 0) return false;
+            }
+            return true;
         }
 
         private int scoreStockReadiness(RecipeStep recipe, int batches, Set<ItemKey> visiting) {
@@ -3116,7 +3167,7 @@ public final class ProductionPlanner {
                 this.activeSmelteryLock = opt.station.pos;
             }
             try {
-            for (IngredientSpec spec : recipe.inputs) {
+            for (IngredientSpec spec : IngredientSpec.allocationOrder(recipe.inputs)) {
                 if (spec.isProgrammedCircuit) {
                     continue;
                 }
@@ -3939,6 +3990,7 @@ public final class ProductionPlanner {
             final Map<RecipeStep, Integer> diagBackwardRank = new java.util.IdentityHashMap<>(all.size());
             for (CandidateOption o : all) {
                 int estB = (toProduce + o.recipe.primaryOutputCount - 1) / o.recipe.primaryOutputCount;
+                o.readyFromStock = canStartFromStock(o, estB, diagStock, visiting);
                 diagBackwardRank.put(o.recipe,
                         computeCandidateBackwardWaveRank(o.recipe, estB, diagTargetIntrinsicWave, visiting, diagStock));
             }
@@ -3962,6 +4014,7 @@ public final class ProductionPlanner {
                             || o.recipe.kind == RecipeStep.Kind.CHISEL) && o.reachDepth < 999)
                             ? 0 : ((o.stockReadiness >= 140) ? 1 : 2))
                     .thenComparingInt(o -> (o.station != null || o.recipe.kind == RecipeStep.Kind.CRAFTING_2X2 || o.recipe.kind == RecipeStep.Kind.CHISEL) ? 0 : 1)
+                    .thenComparingInt(o -> o.readyFromStock ? 0 : 1)
                     .thenComparingInt(o -> (countDistinctFluidInputs(o.recipe) > 1 || countDistinctFluidOutputs(o.recipe) > 1) ? 1 : 0)
                     .thenComparingInt(o -> o.reachDepth < 999 ? 0 : 1)
                     .thenComparingInt(o -> effectiveDepth(o) * 100 - o.stockReadiness)
@@ -4009,7 +4062,7 @@ public final class ProductionPlanner {
             }
             visiting.add(target);
             try {
-                for (IngredientSpec spec : recipe.inputs) {
+                for (IngredientSpec spec : IngredientSpec.allocationOrder(recipe.inputs)) {
                     if (spec.isProgrammedCircuit) continue;
                     ItemKey rep = firstOrPlaceholder(spec);
                     if (spec.nonConsumed) {
@@ -5779,6 +5832,7 @@ public final class ProductionPlanner {
         final RecipeStep recipe;
         final WorldStation station;
         final int stockReadiness;
+        boolean readyFromStock;
         final int reachDepth;
 
         CandidateOption(RecipeStep recipe, WorldStation station, int stockReadiness, int reachDepth) {

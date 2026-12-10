@@ -558,7 +558,7 @@ public final class WorldStation {
         if (type == StationType.CAULDRON) {
             return "gt.recipe.cauldron".equals(requiredMachineId) && requiredHeat <= 0 && !requiresCleanroom;
         }
-        if (type == StationType.WATER_SOURCE) {
+        if (type == StationType.WATER_SOURCE || (type == StationType.STORAGE && extraMachineIds.contains("gtnhrts:water_source"))) {
             return "gtnhrts:water_source".equals(requiredMachineId) && requiredHeat <= 0 && !requiresCleanroom;
         }
         if (type == StationType.RAILCRAFT_COKE_OVEN) {

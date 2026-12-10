@@ -1,0 +1,107 @@
+package com.gtnhrts.execution;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.item.ItemStack;
+
+/** 记录一单生产开始时玩家摆好的快捷栏。所有实际换位仍经过服务端的普通容器点击。 */
+final class ProductionHotbar {
+    private static EntityClientPlayerMP owner;
+    private static final ItemStack[] original = new ItemStack[9];
+    private static final ItemStack[] lastVisible = new ItemStack[9];
+    private static boolean watchingInventory;
+    private static boolean inStep;
+    private static int selected, lastSelected, restoreIndex;
+
+    static final class SlotNeeded extends RuntimeException {
+        private SlotNeeded() { super(null, null, false, false); }
+    }
+
+    static void beginStep(Minecraft mc) {
+        if (owner != mc.thePlayer) {
+            owner = mc.thePlayer;
+            for (int i = 0; i < 9; i++) original[i] = ItemStack.copyItemStack(owner.inventory.mainInventory[i]);
+            selected = owner.inventory.currentItem;
+        } else if (owner.inventory.currentItem != lastSelected) {
+            selected = owner.inventory.currentItem;
+        }
+        inStep = true;
+        restoreIndex = 0;
+    }
+
+    static void endStep() {
+        lastSelected = owner.inventory.currentItem;
+        inStep = false;
+    }
+
+    static boolean isReserved(int slot) {
+        return inStep && slot >= 0 && slot < 9 && original[slot] != null;
+    }
+
+    static int chooseSwapSlot(int preferred, boolean[] occupied) {
+        int reserved = 0;
+        for (int i = 0; i < 9; i++) {
+            if (isReserved(i)) reserved |= 1 << i;
+        }
+        int candidate = HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(preferred, occupied, reserved);
+        if (candidate >= 0) return candidate;
+        // 在公共换槽入口中止本 tick，外层保留当前工序，防止调用方继续拿错误的物品右键。
+        throw new SlotNeeded();
+    }
+
+    static void forget() {
+        owner = null;
+        inStep = false;
+        watchingInventory = false;
+    }
+
+    static void observeInventory(Minecraft mc, boolean visible) {
+        if (owner != mc.thePlayer) { forget(); return; }
+        if (owner == null) return;
+        if (visible || watchingInventory) {
+            for (int i = 0; i < 9; i++) {
+                ItemStack stack = owner.inventory.mainInventory[i];
+                if (watchingInventory && !ItemStack.areItemStacksEqual(lastVisible[i], stack)) {
+                    original[i] = ItemStack.copyItemStack(stack);
+                }
+                lastVisible[i] = ItemStack.copyItemStack(stack);
+            }
+        }
+        watchingInventory = visible;
+    }
+
+    static void finish(Minecraft mc) {
+        if (owner == null || owner != mc.thePlayer || mc.playerController == null) return;
+        if (mc.currentScreen != null || owner.openContainer != owner.inventoryContainer
+                || owner.inventory.getItemStack() != null) return;
+        if (owner.inventory.currentItem == lastSelected && lastSelected != selected) {
+            owner.inventory.currentItem = selected;
+            lastSelected = selected;
+            mc.playerController.updateController();
+        }
+        ItemStack[] inv = owner.inventory.mainInventory;
+        while (restoreIndex < 9) {
+            int slot = restoreIndex++;
+            int main = -1;
+            for (int i = 9; i < 36; i++) {
+                // 空位临时装入的材料放回主背包；归还从合成格返回主背包的原工具。
+                if (original[slot] == null && inv[slot] != null && inv[i] == null
+                        || original[slot] != null && original[slot].getMaxStackSize() == 1
+                        && !sameItem(inv[slot], original[slot]) && sameItem(inv[i], original[slot])) {
+                    main = i;
+                    break;
+                }
+            }
+            if (main >= 0) {
+                HeadlessContainerHelper.playerInventoryWindowClick(mc,
+                        HeadlessContainerHelper.findPlayerInventoryContainerSlot(mc, main), slot, 2);
+                return;
+            }
+        }
+        forget();
+    }
+
+    private static boolean sameItem(ItemStack a, ItemStack b) {
+        return a != null && b != null && a.isItemEqual(b) && ItemStack.areItemStackTagsEqual(a, b);
+    }
+}

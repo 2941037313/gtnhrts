@@ -4842,7 +4842,7 @@ public final class ProductionJob {
                 && !run.isWorkingInWorld(mc)) {
             int remItems = run.stage.expectedOutputCount - run.collectedOutput;
             int remBatches = remItems <= 0 ? 0 : 1 + (remItems - 1) / run.stage.recipe.primaryOutputCount;
-            addVanillaFurnaceFuelDeficits(mc, deficits, run.assignedStation, remBatches, run.stage.recipe.durationTicks);
+            addVanillaFurnaceFuelDeficits(mc, deficits, run.assignedStation, remBatches, run.stage, run.remainingItemsToLoad);
         }
         StorageFetchAction fetch = buildBatchFetchFromDeficits(mc, inv, deficits, run.stage.stageIndex);
         if (fetch != null) {
@@ -4951,14 +4951,15 @@ public final class ProductionJob {
 
         // 原版熔炉燃料补充（焦煤 / 煤炭 / 烈焰棒 -> 原木 -> 木板，严格遵循 GTNH 燃烧热值换算！）
         if (stage.station != null && stage.station.type == StationType.VANILLA_FURNACE) {
-            addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage.recipe.durationTicks);
+            addVanillaFurnaceFuelDeficits(mc, deficits, stage.station, stage.batches, stage, stage.consumedInputs);
         }
 
         return buildBatchFetchFromDeficits(mc, inv, deficits, stage.stageIndex);
     }
 
     private void addVanillaFurnaceFuelDeficits(Minecraft mc, Map<ItemKey, Integer> deficits,
-                                               WorldStation furnaceStation, int remainingSmelts, int ticksPerBatch) {
+                                               WorldStation furnaceStation, int remainingSmelts,
+                                               ProductionPlan.PlannedStage stage, Map<ItemKey, Integer> pendingInputs) {
         if (mc == null || mc.theWorld == null || mc.thePlayer == null || furnaceStation == null || remainingSmelts <= 0) {
             return;
         }
@@ -4976,32 +4977,24 @@ public final class ProductionJob {
             }
         }
         int deficitBurn = MachineProcessAction.FurnaceFuelLogic.computeDeficitBurnTicks(
-                remainingSmelts, ticksPerBatch, activeBurnTicks, loadedCount, loadedBurnPerItem);
+                remainingSmelts, stage.recipe.durationTicks, activeBurnTicks, loadedCount, loadedBurnPerItem);
         if (deficitBurn <= 0) {
             return;
         }
-        Map<ItemKey, Integer> prot = computeProtectedIngredients();
-        int carriedBurn = 0;
+        // 和实际投炉使用相同的本地预留口径。箱内已有的原木可以承担后续造纸需求。
+        Map<ItemKey, Integer> carryReserve = computePlayerInventorySolidReservationsExcludingStage(stage.stageIndex);
+        pendingInputs.forEach((key, count) -> carryReserve.merge(key, count, Integer::sum));
+        Map<ItemKey, Integer> remainingCarried = StationRegistry.get().collectPlayerInventoryStock(mc.thePlayer);
+        int remBurn = deficitBurn;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st == null || st.stackSize <= 0 || !TileEntityFurnace.isItemFuel(st)) continue;
-            if (!MachineProcessAction.isSafeFurnaceFuelStack(st)) continue;
-            int burn = TileEntityFurnace.getItemBurnTime(st);
-            if (burn <= 0) continue;
-            ItemKey k = ItemKeyAdapter.fromStack(st);
-            int reserved = 0;
-            if (k != null) {
-                for (Map.Entry<ItemKey, Integer> e : prot.entrySet()) {
-                    if (k.matches(e.getKey()) || e.getKey().matches(k)) {
-                        reserved += e.getValue();
-                    }
-                }
-            }
-            int freeCount = Math.max(0, st.stackSize - reserved);
-            carriedBurn += freeCount * burn;
-        }
-        int remBurn = Math.max(0, deficitBurn - carriedBurn);
-        if (remBurn <= 0) {
-            return;
+            if (st == null || st.stackSize <= 0 || !MachineProcessAction.isSafeFurnaceFuelStack(st)) continue;
+            ItemKey key = ItemKeyAdapter.fromStack(st);
+            int heldBack = FluidContainerReservationPolicy.consumeMatchingReservation(carryReserve, key, st.stackSize);
+            int usable = st.stackSize - heldBack;
+            remainingCarried.computeIfPresent(key, (k, n) -> Math.max(0, n - usable));
+            long usableTicks = (long) usable * TileEntityFurnace.getItemBurnTime(st);
+            remBurn = (int) Math.max(0L, remBurn - usableTicks);
+            if (remBurn == 0) return;
         }
         ItemKey[] candidates = new ItemKey[]{
                 ItemKey.of("Railcraft:fuel.coke", 0, "Coal Coke"),
@@ -5012,42 +5005,25 @@ public final class ProductionJob {
                 ItemKey.of("minecraft:log2", ItemKey.WILDCARD_META, "Wood"),
                 ItemKey.of("minecraft:planks", ItemKey.WILDCARD_META, "Planks")
         };
-        int[] fallbackBurn = new int[]{3200, 3200, 1600, 2400, 300, 300, 75};
-        Map<ItemKey, Integer> invStock = collectUnreservedPlayerInventoryStock(mc);
-        Map<ItemKey, Integer> storageStock = new LinkedHashMap<>();
-        for (Map<ItemKey, Integer> chestMap : StationRegistry.get().getStorageContentsSnapshot().values()) {
-            if (chestMap == null) continue;
-            for (Map.Entry<ItemKey, Integer> ce : chestMap.entrySet()) {
-                if (ce.getKey() != null && ce.getValue() != null && ce.getValue() > 0) {
-                    storageStock.merge(ce.getKey(), ce.getValue(), Integer::sum);
-                }
-            }
-        }
-        for (int i = 0; i < candidates.length && remBurn > 0; i++) {
-            ItemKey key = candidates[i];
-            int stored = countMatching(storageStock, key);
-            if (stored <= 0) continue;
-            int reservedInv = 0;
-            for (Map.Entry<ItemKey, Integer> e : prot.entrySet()) {
-                if (key.matches(e.getKey()) || e.getKey().matches(key)) {
-                    reservedInv += e.getValue();
-                }
-            }
-            int availStored = Math.max(0, stored - Math.max(0, reservedInv - countMatching(invStock, key)));
-            if (availStored <= 0) continue;
-            int burnPer = fallbackBurn[i];
-            ItemStack sample = ItemKeyAdapter.toStack(key);
-            if (sample != null) {
-                if (sample.getItemDamage() == ItemKey.WILDCARD_META) {
-                    sample = new ItemStack(sample.getItem(), 1, 0);
-                }
-                int liveBurn = TileEntityFurnace.getItemBurnTime(sample);
-                if (liveBurn > 0) burnPer = liveBurn;
-            }
-            int needCount = Math.min(availStored, (remBurn + burnPer - 1) / burnPer);
-            if (needCount > 0) {
-                deficits.merge(key, needCount, Integer::sum);
-                remBurn = Math.max(0, remBurn - needCount * burnPer);
+        Map<ItemKey, Integer> storageStock = FluidContainerReservationPolicy.collectAllOtherStoragesSolidStock(
+                StationRegistry.get().getStorageContentsSnapshot(), null);
+        Map<ItemKey, Integer> globalReserve = computeNetSolidReservationsExcludingStage(stage.stageIndex);
+        pendingInputs.forEach((key, count) -> globalReserve.merge(key, count, Integer::sum));
+        Map<ItemKey, Integer> storageReserve = FluidContainerReservationPolicy.computeLocalSolidReservationsAfterElsewhereStock(
+                globalReserve, remainingCarried);
+        for (ItemKey candidate : candidates) {
+            for (Map.Entry<ItemKey, Integer> entry : storageStock.entrySet()) {
+                ItemKey key = entry.getKey();
+                if (!key.matches(candidate)) continue;
+                ItemStack sample = ItemKeyAdapter.toStack(key);
+                if (!MachineProcessAction.isSafeFurnaceFuelStack(sample)) continue;
+                int burnPer = TileEntityFurnace.getItemBurnTime(sample);
+                int reserved = FluidContainerReservationPolicy.consumeMatchingReservation(storageReserve, key, entry.getValue());
+                int count = Math.min(entry.getValue() - reserved, 1 + (remBurn - 1) / burnPer);
+                if (count <= 0) continue;
+                deficits.merge(key, count, Integer::sum);
+                remBurn = (int) Math.max(0L, remBurn - (long) count * burnPer);
+                if (remBurn == 0) return;
             }
         }
     }

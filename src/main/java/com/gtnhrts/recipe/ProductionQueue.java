@@ -297,7 +297,28 @@ public final class ProductionQueue {
         }
     }
 
+    /** 显式删除订单时一并丢弃对应诊断。执行器正常移走缺料单时仍可保留诊断。 */
+    public void discardEntry(String entryId) {
+        QueueEntry entry = findByEntryId(entryId);
+        if (entry == null) return;
+        removeByEntryId(entryId);
+        if (lastDiagnosticEntry == entry || (lastDiagnosticEntry != null
+                && lastDiagnosticEntry.target.equals(entry.target) && !hasQueuedTarget(entry.target))) {
+            clearLastDiagnosticPlan();
+        }
+        if (entry.target.equals(pendingResolutionKey)) clearPendingResolution();
+    }
+
+    public boolean hasQueuedTarget(ItemKey target) {
+        for (QueueEntry entry : entries) {
+            if (entry.target.equals(target)) return true;
+        }
+        return false;
+    }
+
     public void clear() {
+        clearLastDiagnosticPlan();
+        clearPendingResolution();
         entries.clear();
         selectedIndex = -1;
     }
@@ -468,9 +489,8 @@ public final class ProductionQueue {
 
     public void setLastDiagnosticPlan(QueueEntry source, ProductionPlan plan) {
         if (source == null || source.target == null || plan == null) return;
-        QueueEntry copy = new QueueEntry(source.target, source.getIconStack(), source.getCount(), source.getPinnedRecipeOverride());
-        copy.setLastPlan(plan);
-        this.lastDiagnosticEntry = copy;
+        source.setLastPlan(plan);
+        this.lastDiagnosticEntry = source;
     }
 
     public QueueEntry getLastDiagnosticEntry() {

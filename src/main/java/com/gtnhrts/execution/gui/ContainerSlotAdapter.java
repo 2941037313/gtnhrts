@@ -114,6 +114,9 @@ public final class ContainerSlotAdapter {
             }
         }
 
+        // 同种原料或空位都先用主背包，避免自动合成来回搬动快捷栏工具。
+        adapter.playerSlots.sort(Comparator.comparingInt(s -> s.getSlotIndex() < 9 ? 1 : 0));
+
         // 1. 玩家自身背包 2x2 容器
         if (container instanceof ContainerPlayer) {
             for (Slot s : nonPlayer) {

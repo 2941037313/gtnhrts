@@ -25,6 +25,9 @@ import com.gtnhrts.nei.NeiBridge;
 import com.gtnhrts.projection.RtsPlannerLinePanel;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.RecipeTreeNode;
+import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.recipe.ProductionQueue;
+import com.gtnhrts.recipe.PinnedRecipeSpec;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
@@ -243,6 +246,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private final java.util.Set<String> collapsedTreePaths = new java.util.HashSet<>();
     private final java.util.Map<ItemKey, ItemStack> treeIconCache = new java.util.HashMap<>();
     private RecipeTreeNode cachedFlatTreeRoot;
+    private static final String RECIPE_CHOICE_MENU = "craft_tree_choices";
+    private CraftingUiApi.RecipeChoices recipeChoices;
+    private List<LiquidWidgets.MenuOption> recipeChoiceOptions;
+    private ProductionQueue.QueueEntry recipeChoiceEntry;
+    private RecipeTreeNode recipeChoiceNode;
+    private ItemKey recipeChoiceItem;
     private String cachedFlatTreeFilterSig = "";
     private List<TreeFilterPolicy.FlatNode> cachedFlatTree = Collections.emptyList();
 
@@ -538,8 +547,78 @@ public final class LiquidCommanderScreen extends GuiContainer {
         lastSyncedLangCode = RtsI18n.activeLanguageCode();
     }
 
+    private void cancelRecipeChoices() {
+        if (recipeChoices != null) recipeChoices.cancelled = true;
+        recipeChoices = null;
+    }
+
+    private void openRecipeChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, int x, int y) {
+        if (entry == null || entry.getLastPlan() == null || node.item == null) return;
+        cancelRecipeChoices();
+        recipeChoiceEntry = entry;
+        recipeChoiceNode = node;
+        recipeChoiceItem = entry.getLastPlan().rootTree == node ? entry.target : node.item;
+        recipeChoiceOptions = new ArrayList<>();
+        recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("正在核对库存和工作站…", "Checking stock and stations…"), false, null));
+        ui.openContextMenu(RECIPE_CHOICE_MENU, x, y, RtsI18n.zhEn("可制作配方 · ", "Available recipes · ")
+                + node.item.displayName, recipeChoiceOptions);
+        recipeChoices = CraftingUiApi.get().previewRecipeChoices(entry, node);
+    }
+
+    @Override
+    public void updateScreen() {
+        super.updateScreen();
+        if (recipeChoices == null) return;
+        if (!ui.isPopupOpen(RECIPE_CHOICE_MENU)) {
+            cancelRecipeChoices();
+            return;
+        }
+        // 先读完成标志再取结果，避免漏掉后台刚发布的最后一条。
+        boolean finished = recipeChoices.finished;
+        ProductionPlan.PlannedStage stage;
+        while ((stage = recipeChoices.ready.poll()) != null) {
+            final String pin = PinnedRecipeSpec.encodeIndexedChoice(stage.recipe);
+            StringBuilder materials = new StringBuilder();
+            for (Map.Entry<ItemKey, Integer> input : stage.consumedInputs.entrySet()) {
+                if (materials.length() > 0) materials.append(" + ");
+                materials.append(input.getKey().displayName).append(" ×").append(input.getValue());
+            }
+            String station = stage.station == null ? RtsI18n.machineName(stage.recipe.machineId) : stage.station.displayName;
+            boolean current = recipeChoiceNode.recipe != null && PinnedRecipeSpec.matchesExactRecipe(recipeChoiceNode.recipe, pin);
+            recipeChoiceOptions.add(recipeChoiceOptions.size() - 1, new LiquidWidgets.MenuOption(
+                    materials.length() > 0 ? materials.toString() : PinnedRecipeSpec.buildSummaryHint(stage.recipe),
+                    station + " · " + stage.recipe.primaryOutput.displayName + " ×" + stage.expectedOutputCount,
+                    null, current, false, false, () -> applyRecipeChoice(pin)));
+        }
+        if (finished) {
+            recipeChoiceOptions.remove(recipeChoiceOptions.size() - 1);
+            if (recipeChoices.failed || recipeChoiceOptions.isEmpty()) {
+                String message = recipeChoices.failed ? RtsI18n.zhEn("查询中断，请重新右键", "Search interrupted; reopen to retry")
+                        : RtsI18n.zhEn("当前库存和工作站下没有可制作的配方", "No feasible recipes with current stock and stations");
+                recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(message, false, null));
+            }
+            cancelRecipeChoices();
+        }
+    }
+
+    private void applyRecipeChoice(String pin) {
+        ui.closePopup();
+        cancelRecipeChoices();
+        ProductionQueue queue = ProductionQueue.get();
+        if (!queue.getEntries().contains(recipeChoiceEntry) && queue.getLastDiagnosticEntry() != recipeChoiceEntry) {
+            showToast(RtsI18n.zhEn("订单已变化，请重新打开配方树", "Order changed; reopen the recipe tree"));
+            return;
+        }
+        CraftingUiApi crafting = CraftingUiApi.get();
+        crafting.pinRecipe(recipeChoiceItem, pin);
+        crafting.scanAndReplanQueue();
+        cachedFlatTreeRoot = null;
+        lastSnapshotMs = 0L;
+    }
+
     @Override
     public void onGuiClosed() {
+        cancelRecipeChoices();
         super.onGuiClosed();
         // 关闭 RTS 指挥台界面时，若当前 openContainer 仍为虚拟 RtsDummyContainer，则安全恢复为原版 inventoryContainer，防止槽位错位
         com.gtnhrts.execution.HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
@@ -1522,11 +1601,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
         String muLbl = compact
                 ? RtsI18n.zhEn("灵动岛", "Island")
                 : (mu ? RtsI18n.zhEn("Muonium 灵动岛", "Muonium Island") : RtsI18n.zhEn("灵动岛", "Island"));
+        if (!RtsConfig.showHud) muLbl = RtsI18n.zhEn("显示灵动岛", "Show island");
         int muW = compact ? 80 : (mu ? 124 : 86);
         rx -= (muW + 6);
         ui.drawIconTextButton(rx, cy, muW, 32, mu ? RtsIcons.Icon.MUSIC : RtsIcons.Icon.ISLAND_DOT,
-                muLbl, mu ? "on" : "ghost", mx, my, new Runnable() {
-                    @Override public void run() { requestAnimatedClose(); }
+                muLbl, RtsConfig.showHud ? "on" : "ghost", mx, my, new Runnable() {
+                    @Override public void run() {
+                        if (!RtsConfig.showHud) RtsUiApi.config().setShowHud(true);
+                        requestAnimatedClose();
+                    }
                 }, null);
 
         // 全局搜索输入框填满中央剩余水平空间
@@ -2694,7 +2777,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     @Override public void run() { showToast(cr.startQueueEntry(qe.index).message); lastSnapshotMs = 0L; }
                 }, null);
                 ui.drawIconButton(x + rowW - 42, ry + 8, 30, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                    @Override public void run() { cr.removeQueueEntry(qe.index); lastSnapshotMs = 0L; }
+                    @Override public void run() { cr.removeQueueEntry(qe.entryId); lastSnapshotMs = 0L; }
                 });
                 ry += rowStep;
             }
@@ -2955,6 +3038,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     int chipX = x + 12 + rowW - 8 - estChipW;
                     int chipW = ui.drawChip(this.fontRendererObj, chipX, ny + 9, chipTxt, tone);
 
+                    Runnable pickRecipe = () -> openRecipeChoices(effEntryObj, node, mx, my);
+                    if (hov) ui.deferTooltip(RtsI18n.zhEn("右键选择可制作的配方", "Right-click to choose a feasible recipe"), mx, my);
                     // 分支折叠/展开切换箭头 [▾] / [▸] + ItemStack 物品图标
                     int curX = rxRow + 8;
                     if (fn.expandable) {
@@ -2968,7 +3053,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                 else collapsedTreePaths.add(fn.path);
                                 cachedFlatTreeRoot = null;
                             }
-                        });
+                        }, pickRecipe);
                         curX += 24;
                     } else {
                         fSub.draw(depth > 0 ? "└" : "◆", curX + 4, ny + 12, pal.muted);
@@ -3005,14 +3090,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                 NeiBridge.openRecipesFor(node.item, st);
                             }
                         }
-                    }, fn.expandable ? new Runnable() {
-                        @Override
-                        public void run() {
-                            if (collapsedTreePaths.contains(fn.path)) collapsedTreePaths.remove(fn.path);
-                            else collapsedTreePaths.add(fn.path);
-                            cachedFlatTreeRoot = null;
-                        }
-                    } : null);
+                    }, pickRecipe);
                     ny += rowH;
                 }
                 if (treeMissingOnly && flat.size() == 1 && !activeTreePlan.rootTree.missing && ny + 28 <= treeY + treeH - 6) {

@@ -12,7 +12,6 @@ import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.world.WorldStation;
 import cpw.mods.fml.common.registry.GameData;
-import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
 import net.minecraft.item.ItemStack;
@@ -47,7 +46,7 @@ public final class CauldronWashAction implements IExecutionStep {
     private int settleTicks;
     private int swapWaitTicks;
     private int initialOutputCount = -1;
-    private BlockPos3 waterSourcePos;
+    private WaterFillAction refillBucket;
     private String failureReason = "";
 
     public CauldronWashAction(ProductionPlan.PlannedStage stage) {
@@ -85,7 +84,7 @@ public final class CauldronWashAction implements IExecutionStep {
             return Status.DONE;
         }
 
-        com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (phase != Phase.REFILL_BUCKET_FROM_TANK) com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
 
         BlockPos3 pos = station.pos;
         if (mc.theWorld.getBlock(pos.x, pos.y, pos.z) != Blocks.cauldron) {
@@ -140,95 +139,29 @@ public final class CauldronWashAction implements IExecutionStep {
             }
 
             case REFILL_BUCKET_FROM_TANK: {
-                if (waterSourcePos == null) {
-                    failureReason = "Cauldron at " + pos + " is empty and no Water Bucket or nearby Water Tank/Water found";
-                    return Status.FAILED;
-                }
-                int emptySlot = findEmptyBucketSlot(mc);
-                if (emptySlot < 0) {
-                    failureReason = "Cauldron at " + pos + " is empty (need a Water Bucket or Clay Water Bucket)";
-                    return Status.FAILED;
-                }
-                Block wb = mc.theWorld.getBlock(waterSourcePos.x, waterSourcePos.y, waterSourcePos.z);
-                boolean isWaterLiquid = (wb == Blocks.water || wb == Blocks.flowing_water);
-                InputOverrideHandler.AimHit waterHit = InputOverrideHandler.findReachableBlockHit(
-                        mc, waterSourcePos, isWaterLiquid);
-                if (waterHit == null) {
-                    walkTicks++;
-                    if (walkTicks > 600) {
-                        BaritoneEngine.get().cancel();
-                        failureReason = "Timed out walking to Water Source at " + waterSourcePos;
+                if (refillBucket == null) {
+                    int emptySlot = findEmptyBucketSlot(mc);
+                    if (emptySlot < 0) {
+                        failureReason = "Cauldron refill needs an empty bucket";
                         return Status.FAILED;
                     }
-                    if (!pathStarted) {
-                        if (pathAttempts >= 5) {
-                            failureReason = "Cannot reach Water Source at " + waterSourcePos;
-                            return Status.FAILED;
-                        }
-                        pathStarted = true;
-                        boolean retry = pathAttempts > 0;
-                        pathAttempts++;
-                        BlockPos3 vantage = isWaterLiquid
-                                ? findLiquidStandVantage(mc, waterSourcePos)
-                                : InputOverrideHandler.findBestLineOfSightStandPos(mc, waterSourcePos, retry);
-                        if (vantage != null) {
-                            BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
-                        } else {
-                            BaritoneEngine.get().setGoalAndPath(Goals.near(waterSourcePos.x, waterSourcePos.y, waterSourcePos.z, 2));
-                        }
-                    } else if (!BaritoneEngine.get().isBusy()) {
-                        pathStarted = false;
-                        if (pathAttempts >= 5
-                                && InputOverrideHandler.findReachableBlockHit(mc, waterSourcePos, isWaterLiquid) == null) {
-                            failureReason = "Cannot reach Water Source at " + waterSourcePos;
-                            return Status.FAILED;
-                        }
-                    }
-                    return Status.RUNNING;
+                    ItemKey empty = ItemKeyAdapter.fromStack(mc.thePlayer.inventory.mainInventory[emptySlot]);
+                    ItemKey filled = ItemKey.of("minecraft:bucket".equals(empty.registryId)
+                            ? "minecraft:water_bucket" : "IguanaTweaksTConstruct:clayBucketWater");
+                    refillBucket = new WaterFillAction(empty, filled);
                 }
-                if (pathStarted) {
-                    BaritoneEngine.get().cancel();
-                    pathStarted = false;
-                }
-                walkTicks = 0;
-                pathAttempts = 0;
-
-                if (swapWaitTicks > 0) {
-                    swapWaitTicks--;
-                    return Status.RUNNING;
-                }
-                if (!ensureInHotbarAndSelect(mc, emptySlot)) {
-                    return Status.RUNNING;
-                }
-                ItemStack held = mc.thePlayer.inventory.getCurrentItem();
-                if (held == null) {
-                    return Status.RUNNING;
-                }
-                Rotation rot = waterHit.rotation;
-                sendLookPacketAndRotate(mc, rot);
-                if (isWaterLiquid) {
-                    InputOverrideHandler.sendUseItemFacing(mc, held, rot);
-                } else {
-                    Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
-                    double dx = eye.xCoord - (waterSourcePos.x + 0.5);
-                    double dz = eye.zCoord - (waterSourcePos.z + 0.5);
-                    int horizSide = Math.abs(dx) >= Math.abs(dz) ? (dx >= 0 ? 5 : 4) : (dz >= 0 ? 3 : 2);
-                    int side = (waterHit.hit != null && waterHit.hit.sideHit >= 2) ? waterHit.hit.sideHit : horizSide;
-                    Vec3 hitVec = (waterHit.hit != null && waterHit.hit.sideHit >= 2)
-                            ? waterHit.hit.hitVec
-                            : Vec3.createVectorHelper(waterSourcePos.x + 0.5, waterSourcePos.y + 0.5, waterSourcePos.z + 0.5);
-                    mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
-                            waterSourcePos.x, waterSourcePos.y, waterSourcePos.z, side, hitVec);
-                }
-                settleTicks = 4;
-                phase = Phase.SETTLE;
+                Status status = refillBucket.tick(mc);
+                if (status == Status.FAILED) failureReason = refillBucket.getFailureReason();
+                if (status != Status.DONE) return status;
+                refillBucket = null;
+                phase = Phase.WALK_TO_CAULDRON;
                 return Status.RUNNING;
             }
 
             case REFILL_CAULDRON: {
                 int waterSlot = findWaterBucketSlot(mc);
                 if (waterSlot < 0) {
-                    waterSourcePos = findNearbyWaterRefillBlock(mc, pos);
+
                     pathStarted = false;
                     walkTicks = 0;
                     pathAttempts = 0;
@@ -343,7 +276,7 @@ public final class CauldronWashAction implements IExecutionStep {
             if (findWaterBucketSlot(mc) >= 0) {
                 return Phase.REFILL_CAULDRON;
             }
-            waterSourcePos = findNearbyWaterRefillBlock(mc, pos);
+
             pathStarted = false;
             walkTicks = 0;
             pathAttempts = 0;
@@ -376,40 +309,6 @@ public final class CauldronWashAction implements IExecutionStep {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     rot.yaw, rot.pitch, mc.thePlayer.onGround));
         }
-    }
-
-    private static BlockPos3 findLiquidStandVantage(Minecraft mc, BlockPos3 waterPos) {
-        if (mc == null || mc.theWorld == null || waterPos == null) return null;
-        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        BlockPos3 best = null;
-        double bestDist = Double.MAX_VALUE;
-        for (int dx = -3; dx <= 3; dx++) {
-            for (int dz = -3; dz <= 3; dz++) {
-                if (dx == 0 && dz == 0) continue;
-                for (int dy = 0; dy <= 2; dy++) {
-                    int sx = waterPos.x + dx;
-                    int sy = waterPos.y + dy;
-                    int sz = waterPos.z + dz;
-                    Block below = mc.theWorld.getBlock(sx, sy - 1, sz);
-                    Block b0 = mc.theWorld.getBlock(sx, sy, sz);
-                    Block b1 = mc.theWorld.getBlock(sx, sy + 1, sz);
-                    if (below == null || !below.getMaterial().blocksMovement()) continue;
-                    if (b0 != null && b0.getMaterial().blocksMovement()) continue;
-                    if (b1 != null && b1.getMaterial().blocksMovement()) continue;
-                    if (b0 == Blocks.water || b0 == Blocks.flowing_water) continue;
-                    Vec3 eye = Vec3.createVectorHelper(sx + 0.5, sy + 1.62, sz + 0.5);
-                    if (InputOverrideHandler.findReachableBlockHitFrom(mc.theWorld, eye, waterPos, 4.2D, true) != null) {
-                        BlockPos3 cand = new BlockPos3(sx, sy, sz);
-                        double d = feet != null ? cand.distSq(feet) : (dx * dx + dz * dz);
-                        if (d < bestDist) {
-                            bestDist = d;
-                            best = cand;
-                        }
-                    }
-                }
-            }
-        }
-        return best;
     }
 
     private int findInputSlot(Minecraft mc) {
@@ -475,27 +374,9 @@ public final class CauldronWashAction implements IExecutionStep {
         return -1;
     }
 
-    private static BlockPos3 findNearbyWaterRefillBlock(Minecraft mc, BlockPos3 center) {
-        for (int dx = -3; dx <= 3; dx++) {
-            for (int dy = -1; dy <= 2; dy++) {
-                for (int dz = -3; dz <= 3; dz++) {
-                    int x = center.x + dx, y = center.y + dy, z = center.z + dz;
-                    Block b = mc.theWorld.getBlock(x, y, z);
-                    if (b == Blocks.water && mc.theWorld.getBlockMetadata(x, y, z) == 0) {
-                        return new BlockPos3(x, y, z);
-                    }
-                    String reg = String.valueOf(GameData.getBlockRegistry().getNameForObject(b));
-                    if ("Railcraft:machine.alpha".equals(reg) && mc.theWorld.getBlockMetadata(x, y, z) == 14) {
-                        return new BlockPos3(x, y, z);
-                    }
-                }
-            }
-        }
-        return null;
-    }
-
     @Override
     public String getStatusText() {
+        if (refillBucket != null) return refillBucket.getStatusText();
         return RtsI18n.zhEn("炼药锅洗矿 -> ", "Cauldron washing -> ") + stage.recipe.primaryOutput.displayName;
     }
 
