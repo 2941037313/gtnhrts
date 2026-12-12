@@ -27,6 +27,7 @@ public final class ActiveMachineRun {
     public final List<ItemKey> catalystsLoaded = new ArrayList<>();
 
     public int collectedOutput;
+    public boolean outputBlockedByInventory;
     public final long loadedAtTick;
     public long lastVisitTick;
     public boolean sawActive;

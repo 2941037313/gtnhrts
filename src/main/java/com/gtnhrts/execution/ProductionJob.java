@@ -119,6 +119,10 @@ public final class ProductionJob {
     /** FIX-009：处于熔炉自动挂起态且预估剩余烧制时间已归零后的累计超时 tick（达阈值后强制自动唤醒开窗核验）。 */
     private int furnaceOvertimeSuspendedTicks;
     private int consecutiveZeroFetchTicks;
+    private int capacityBlockedStage = -1;
+    private int offloadForFetchStage = -1;
+    private CraftStationAction craftAfterDeposit;
+    private int craftAfterDepositStage;
     private int stickyFetchStageIdx = -1;
     private final Set<BlockPos3> currentSweepVisitedChests = new HashSet<>();
     /** [FIX-044]：记录在背包空间充足条件下已开箱核实「无可提取余量」的 (请求物料键 -> 存储坐标集合)，杜绝同一箱子零进展无限死循环。 */
@@ -485,6 +489,14 @@ public final class ProductionJob {
      */
     public static final class StorageFullGuardPolicy {
         private StorageFullGuardPolicy() {}
+
+        public static boolean tryNextDepositChest(boolean noFittingSlot, int attemptsWithoutTransfer) {
+            return noFittingSlot || attemptsWithoutTransfer > 0;
+        }
+
+        public static int depositTarget(int freeSlots, int evictableSlots, int requiredFreeSlots) {
+            return Math.min(freeSlots + evictableSlots, requiredFreeSlots + 2);
+        }
 
         /** 计算满槽位箱子中某类可堆叠物品现有的未满组槽位还能额外合并容纳多少件同类物品。 */
         public static int computePartialStackMergeRoom(int chestTotalCount, int maxStackSize) {
@@ -1101,6 +1113,7 @@ public final class ProductionJob {
     public void pauseByUser(Minecraft mc) {
         if (state != State.RUNNING) return;
         userPaused = true;
+        offloadForFetchStage = -1;
         if (activeStep != null) {
             activeStep.cancel(mc);
             activeStep = null;
@@ -1127,6 +1140,8 @@ public final class ProductionJob {
         furnaceWaitIdleTicks = 0;
         furnaceOvertimeSuspendedTicks = 0;
         postResumeGraceTicks = FurnaceSuspendPolicy.POST_RESUME_GRACE_TICKS;
+        fullDepositChests.clear();
+        lastDepositZeroTick = -1000L;
         consecutiveZeroFetchTicks = 0;
         currentSweepVisitedChests.clear();
         exhaustedStoragesForKey.clear();
@@ -1309,6 +1324,17 @@ public final class ProductionJob {
                 // 递减恢复后防重挂起宽限期计数器
                 postResumeGraceTicks--;
             }
+            if (craftAfterDeposit != null) {
+                if (countFreeMainInvSlots(mc) == 0) {
+                    offloadForFetchStage = craftAfterDepositStage;
+                    continueOffloadForFetch(mc);
+                    return;
+                }
+                CraftStationAction craft = craftAfterDeposit;
+                craftAfterDeposit = null;
+                startStep(craft, craftAfterDepositStage, false, false, craft.getStation() == null ? null : craft.getStation().pos);
+                return;
+            }
             dispatchNextAction(mc);
             if (activeStep == null) {
                 if (runningStages.isEmpty() && activeSmelteryMelts.isEmpty() && !pauseNewDispatches) {
@@ -1399,6 +1425,36 @@ public final class ProductionJob {
         }
 
         IExecutionStep.Status st = activeStep.tick(mc);
+        if (st == IExecutionStep.Status.FAILED && activeStep instanceof CraftStationAction
+                && ((CraftStationAction) activeStep).needsStorageSpace()) {
+            CraftStationAction blocked = (CraftStationAction) activeStep;
+            craftAfterDeposit = blocked.resumeAfterDeposit();
+            craftAfterDepositStage = activeStepStageIdx;
+            openCraftingStationPos = null;
+            activeStep = null;
+            offloadForFetchStage = craftAfterDepositStage;
+            continueOffloadForFetch(mc);
+            return;
+        }
+        if (st == IExecutionStep.Status.FAILED && activeStep instanceof StorageDepositAction && offloadForFetchStage >= 0) {
+            fullDepositChests.add(((StorageDepositAction) activeStep).getChestPos());
+            activeStep.cancel(mc);
+            activeStep = null;
+            continueOffloadForFetch(mc);
+            return;
+        }
+        if (st == IExecutionStep.Status.FAILED && activeStep instanceof StorageFetchAction
+                && ((StorageFetchAction) activeStep).stoppedByInventorySpace()) {
+            StorageFetchAction blocked = (StorageFetchAction) activeStep;
+            int stageIdx = blocked.getRequestingStage();
+            blocked.cancel(mc);
+            activeStep = null;
+            currentSweepVisitedChests.clear();
+            currentSweepStops = 0;
+            offloadForFetchStage = stageIdx;
+            continueOffloadForFetch(mc);
+            return;
+        }
         if (st == IExecutionStep.Status.DONE) {
             onActiveStepDone(mc);
         } else if (st == IExecutionStep.Status.FAILED) {
@@ -1555,7 +1611,7 @@ public final class ProductionJob {
             }
             // 多箱连扫：在横跨基地跑向机器房之前，立即串联顺路打开附近（<= 14m 或零走位虚拟存储）
             // 存有剩余必取缺口或后续工序输入/工具/通用流体单元（UFC）的可读箱子与抽屉！
-            StorageFetchAction chainedSweep = tryCreateChainedSweepFetch(mc);
+            StorageFetchAction chainedSweep = fetchDone.stoppedByInventorySpace() ? null : tryCreateChainedSweepFetch(mc);
             if (chainedSweep != null) {
                 currentSweepStops++;
                 startStep(chainedSweep, -1, false, false, chainedSweep.getChestPos());
@@ -1585,20 +1641,20 @@ public final class ProductionJob {
                 exhaustedStoragesForKey.entrySet().removeIf(e -> e.getValue() == null || e.getValue().isEmpty());
             }
             if (dep.getDepositedCount() == 0) {
-                // Bug #8：若因背包所有槽位均受保护（depositAttempts == 0）导致本次卸货转移了 0 个物品，
-                // 立即暂停卸货流程，防止挨个循环打开基地里的所有箱子！
-                if (dep.getDepositAttempts() == 0) {
-                    lastDepositZeroTick = jobTick;
-                    GtnhRtsMod.LOG.info("[ParallelJob] Deposit to chest@{} had 0 depositable non-protected items -> pausing deposits",
-                            dep.getChestPos());
-                } else if (StationRegistry.get().getKnownFreeSlots(dep.getChestPos()) == 0
-                        || countFreeMainInvSlots(mc) < 10) {
+                if (offloadForFetchStage >= 0 || StorageFullGuardPolicy.tryNextDepositChest(dep.hadNoFittingSlot(), dep.getDepositAttempts())) {
                     fullDepositChests.add(dep.getChestPos());
-                    GtnhRtsMod.LOG.info("[ParallelJob] Marking chest@{} full/read-only for deposits (attempts={})",
-                            dep.getChestPos(), dep.getDepositAttempts());
+                    GtnhRtsMod.LOG.info("[ParallelJob] No items accepted at {}, trying other storage", dep.getChestPos());
                 } else {
+                    // 没有可移动的物品，换箱也无法腾出背包空间。
                     lastDepositZeroTick = jobTick;
-                    GtnhRtsMod.LOG.info("[ParallelJob] Deposit to chest@{} moved 0 items -> pausing deposits for 5s", dep.getChestPos());
+                }
+            }
+            if (offloadForFetchStage >= 0) {
+                if (dep.getDepositedCount() > 0) {
+                    offloadForFetchStage = -1;
+                } else {
+                    // 未腾出空间时直接处理下一个箱子，别再跑回原料箱试取。
+                    continueOffloadForFetch(mc);
                 }
             }
             return;
@@ -1713,6 +1769,7 @@ public final class ProductionJob {
             stickyFetchStageIdx = -1;
         }
         if (idx >= 0 && idx < completedStages.length && !completedStages[idx]) {
+            fullDepositChests.clear(); // 新工序需要卸下的物品可能适合刚才放不进的箱子。
             completedStages[idx] = true;
             completedCount++;
             GtnhRtsMod.LOG.info("[ParallelJob] Completed stage {}/{}: {} ({} still running in parallel)",
@@ -1901,6 +1958,14 @@ public final class ProductionJob {
 
     private void executeReadyCollect(Minecraft mc, ActiveMachineRun readyToCollect) {
         ProductionPlan.PlannedStage s = readyToCollect.stage;
+        if (readyToCollect.outputBlockedByInventory) {
+            if (countFreeMainInvSlots(mc) == 0) {
+                offloadForFetchStage = s.stageIndex;
+                continueOffloadForFetch(mc);
+                return;
+            }
+            readyToCollect.outputBlockedByInventory = false;
+        }
         // Batch Fix #44（零滞留防烫伤）：当玩家缺乏隔热防护时，在从已完工机器抽出/收取高温热锭或高温熔融流体之前，
         // 必须预先把下游消费工序所需的全部非高温输入与工具拿齐进背包，让高温物品安全留在机器内部，
         // 直到万事俱备、可以立刻投向下游消费机器的那一刻再取出！
@@ -2702,6 +2767,42 @@ public final class ProductionJob {
         return nearest;
     }
 
+    private static boolean hasSpaceForCraftOutput(Minecraft mc, ProductionPlan.PlannedStage stage, int emptySlots) {
+        ItemKey output = stage.recipe.primaryOutput;
+        ItemStack sample = ItemKeyAdapter.toStack(output);
+        if (sample == null) return false;
+        long space = (long) emptySlots * sample.getMaxStackSize();
+        for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+            if (space >= stage.expectedOutputCount) return true;
+            if (stack != null && stack.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(sample, stack)) {
+                space += Math.max(0, stack.getMaxStackSize() - stack.stackSize);
+            }
+        }
+        return space >= stage.expectedOutputCount;
+    }
+
+    private void continueOffloadForFetch(Minecraft mc) {
+        if (offloadForFetchStage >= 0 && offloadForFetchStage < plan.stages.size()) {
+            ProductionPlan.PlannedStage stage = plan.stages.get(offloadForFetchStage);
+            ActiveMachineRun run = runningStages.get(offloadForFetchStage);
+            Map<ItemKey, Integer> keep = run == null ? stage.consumedInputs : run.getRemainingTopUpDeficits();
+            StorageDepositAction deposit = createStorageDepositIfNeeded(mc, stage, keep,
+                    Math.max(4, countFreeMainInvSlots(mc) + 1));
+            if (deposit != null) {
+                startStep(deposit, -1, false, false, deposit.getChestPos());
+                return;
+            }
+        }
+        pauseForFetchSpace(mc);
+    }
+
+    private void pauseForFetchSpace(Minecraft mc) {
+        pauseByUser(mc);
+        TaskManager.sendChat(net.minecraft.util.EnumChatFormatting.YELLOW + RtsI18n.zhEn(
+                "背包空间不足，已暂停并保留进度。请腾出背包空格或提供可存入的箱子，再点继续。",
+                "Inventory cannot fit the next inputs. Free inventory space or provide writable storage, then resume."));
+    }
+
     private void launchPendingStage(Minecraft mc, ProductionPlan.PlannedStage readyToStart, BlockPos3 feet) {
         if (readyToStart.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT
                 && readyToStart.station != null) {
@@ -2729,7 +2830,11 @@ public final class ProductionJob {
         boolean carryingReadyInitialWave = pendingFreeSlots >= FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH
                 && canStreamCarriedWaveNow(mc, pendingLiveInv, readyToStart, null);
         StorageFetchAction fetch = createStorageFetchIfNeeded(mc, readyToStart);
-        if (!(carryingReadyInitialWave && fetch == null) || bucketSlotGrowth(readyToStart) > 0) {
+        boolean readyToCraft = fetch == null && readyToStart.recipe.isCraftingRecipe()
+                && readyToStart.recipe.extraOutputs.isEmpty() && ProductionPlanner.bucketSlotsPerBatch(readyToStart.recipe) == 0
+                && hasAllRequiredInputsAndToolsInInventory(pendingLiveInv, readyToStart)
+                && hasSpaceForCraftOutput(mc, readyToStart, pendingFreeSlots);
+        if (!(readyToCraft || (carryingReadyInitialWave && fetch == null)) || bucketSlotGrowth(readyToStart) > 0) {
             StorageDepositAction deposit = createStorageDepositIfNeeded(mc, readyToStart, readyToStart.consumedInputs, minFree);
             if (deposit != null) {
                 startStep(deposit, -1, false, false, deposit.getChestPos());
@@ -2766,12 +2871,11 @@ public final class ProductionJob {
         }
         if (!readyWithCarriedInputs) {
             closeOpenCraftingStationIfAny(mc);
-            if (StorageFullGuardPolicy.shouldAbortForFullInventoryAndStorage(
+            if (capacityBlockedStage == readyToStart.stageIndex || StorageFullGuardPolicy.shouldAbortForFullInventoryAndStorage(
                     false, false, false, postFetchFreeSlots)) {
-                failureReason = RtsI18n.zhEn(
-                        "玩家背包与附近存储箱均已装满（空闲槽位 " + postFetchFreeSlots + "），无法从箱子提取工序所需原料，请扩容箱子或清理背包！",
-                        "Player inventory and nearby storage chests are full (" + postFetchFreeSlots
-                                + " free slots) — cannot fetch required inputs; please add storage chests or free inventory slots!");
+                offloadForFetchStage = readyToStart.stageIndex;
+                continueOffloadForFetch(mc);
+                return;
             } else {
                 failureReason = RtsI18n.zhEn(
                         "无法从附近存储容器提取工序所需原料（请检查箱子库存与背包空间）：" + readyToStart,
@@ -4700,7 +4804,7 @@ public final class ProductionJob {
     private StorageDepositAction createStorageDepositIfNeeded(Minecraft mc, ProductionPlan.PlannedStage stage,
                                                               Map<ItemKey, Integer> keepInputs, int minFreeSlots) {
         int freeSlots = countFreeMainInvSlots(mc);
-        if (jobTick - lastDepositZeroTick < 100L) return null;
+        if (offloadForFetchStage < 0 && jobTick - lastDepositZeroTick < 100L) return null;
         Map<Integer, ItemKey> surplusBuckets = surplusBucketSlots(mc, stage, keepInputs);
         if (freeSlots >= minFreeSlots && surplusBuckets.isEmpty()) return null;
 
@@ -4714,7 +4818,10 @@ public final class ProductionJob {
         if (keepInputs != null) immediateKeep.addAll(keepInputs.keySet());
         if (stage != null) immediateKeep.addAll(stage.requiredTools);
         immediateKeep.addAll(collectProtectedEmptyDrainContainerKeys(stage, false));
-        if (plan.target != null
+        // 收料已实测无空位时，先前收好的成品也可以归仓；当前投料和工具仍在保留名单内。
+        boolean storingFinishedOutput = offloadForFetchStage >= 0
+                && (craftAfterDeposit != null || runningStages.containsKey(offloadForFetchStage));
+        if (!storingFinishedOutput && plan.target != null
                 && (HotItemSafetyHelper.isPlayerHeatProtected(mc.thePlayer)
                         || !HotItemSafetyHelper.isHotKey(plan.target))) {
             immediateKeep.add(plan.target);
@@ -4780,7 +4887,10 @@ public final class ProductionJob {
         int immediateEvictableSlots = 0;
         boolean keptOneEmptyPartialCell = false;
         Set<String> seenSingleTools = new HashSet<>();
-        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+        ItemStack[] inventory = mc.thePlayer.inventory.mainInventory;
+        for (int slot = 0; slot < inventory.length; slot++) {
+            if (TaskManager.isReservedProductionHotbarSlot(slot)) continue;
+            ItemStack st = inventory[slot];
             if (st == null || st.stackSize <= 0) continue;
             if (com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st)) continue;
             boolean emptyPartialCell = !(st.getItem() instanceof net.minecraft.item.ItemBlock)
@@ -4828,16 +4938,29 @@ public final class ProductionJob {
                 immediateEvictableSlots++;
             }
         }
-        if (freeSlots + junkSlots < minFreeSlots && immediateEvictableSlots <= 0) {
+        if (immediateEvictableSlots <= 0) {
+            if (stage != null && stage.recipe.isCraftingRecipe() && keepInputs == stage.consumedInputs) {
+                Set<ItemKey> protectedItems = new HashSet<>(stage.requiredTools);
+                protectedItems.addAll(collectProtectedEmptyDrainContainerKeys(stage, false));
+                if (!storingFinishedOutput && plan.target != null) protectedItems.add(plan.target);
+                for (int slot = 9; slot < inventory.length; slot++) {
+                    ItemStack inventorySlotForCheck = inventory[slot];
+                    if (StorageDepositAction.isSurplusSolidSlot(inventory, slot, keepInputs)
+                            && protectedItems.stream().noneMatch(key -> ItemKeyAdapter.stackMatches(inventorySlotForCheck, key))) {
+                        return new StorageDepositAction(bestChest, protectedItems, minFreeSlots)
+                                .onlySurplusSolidInputs(keepInputs);
+                    }
+                }
+            }
             return null;
         }
 
         BlockPos3 postDepositHint = stage != null ? resolvePostFetchTargetHint(stage.stageIndex, bestChest) : null;
         if (freeSlots + junkSlots >= minFreeSlots) {
-            int targetFree = Math.min(28, Math.max(minFreeSlots + 2, freeSlots + junkSlots));
+            int targetFree = StorageFullGuardPolicy.depositTarget(freeSlots, junkSlots, minFreeSlots);
             return new StorageDepositAction(bestChest, allUpcomingKeep, targetFree, postDepositHint);
         }
-        return new StorageDepositAction(bestChest, immediateKeep, Math.min(28, minFreeSlots + 2), postDepositHint);
+        return new StorageDepositAction(bestChest, immediateKeep, StorageFullGuardPolicy.depositTarget(freeSlots, immediateEvictableSlots, minFreeSlots), postDepositHint);
     }
 
     private static int countFreeMainInvSlots(Minecraft mc) {
@@ -5149,6 +5272,7 @@ public final class ProductionJob {
     private StorageFetchAction buildBatchFetchFromDeficits(Minecraft mc, Map<ItemKey, Integer> inv,
                                                            Map<ItemKey, Integer> mandatoryDeficits,
                                                            int primaryStageIdx) {
+        capacityBlockedStage = -1;
         if (mandatoryDeficits.isEmpty()) return null;
 
         // Batch Fix #44（零滞留防烫伤）：当玩家缺乏隔热防护时，绝不在同一趟取物中混取高温物品/熔融流体单元与普通物料——
@@ -5197,7 +5321,7 @@ public final class ProductionJob {
                             chestSnap, rawChestSnap, globalSolidReserve, feet, chosenChest,
                             tankFluidNeedMb, requireRegistryEmpty);
                     if (emptyPreFetch != null) {
-                        return emptyPreFetch;
+                        return emptyPreFetch.forStage(primaryStageIdx);
                     }
                 }
             }
@@ -5271,9 +5395,7 @@ public final class ProductionJob {
                     && canStreamCarriedWaveNow(mc, inv, primaryStage, activeRun)) {
                 return null;
             }
-            if (matchedInChestCount == 0 && chestStock != null && !chestStock.isEmpty()) {
-                return null;
-            }
+            if (matchedInChestCount > 0 && slotCappedZeroCount == matchedInChestCount) capacityBlockedStage = primaryStageIdx;
             return null;
         }
 
@@ -5282,7 +5404,7 @@ public final class ProductionJob {
         Map<ItemKey, Integer> localChestSolidReserve = FluidContainerReservationPolicy
                 .computeLocalChestSolidReservations(rawChestSnap, chosenChest, globalSolidReserve);
         if (fetchingHotFinalStep) {
-            return new StorageFetchAction(chosenChest, batchList, postFetchHint)
+            return new StorageFetchAction(chosenChest, batchList, postFetchHint).forStage(primaryStageIdx)
                     .withReservedSolidItems(localChestSolidReserve);
         }
         int minFreeAfterFetch = Math.max(
@@ -5290,14 +5412,16 @@ public final class ProductionJob {
                 computeMinFreeSlotsForPendingStage(primaryStage, 0));
         int extraSlotBudget = Math.max(0, freeSlots - minFreeAfterFetch - estimatedUsedSlots);
         // 传入当前选定容器坐标 chosenChest，以便顺路预取精确识别储物抽屉或箱内真实流体容器堆叠上限（FIX-034）
-        populatePiggybackPreFetch(mc, chosenChest, inv, chestStock, primaryStageIdx, batchList, extraSlotBudget);
+        if (primaryStage == null || !primaryStage.recipe.isCraftingRecipe() || coversCurrentDeficits(batchList, mandatoryDeficits)) {
+            populatePiggybackPreFetch(mc, chosenChest, inv, chestStock, primaryStageIdx, batchList, extraSlotBudget);
+        }
 
         if (batchList.size() > mandatoryDeficits.size()
                 || totalMapValues(batchList) > totalMapValues(mandatoryDeficits)) {
             GtnhRtsMod.LOG.info("[ParallelJob] Single-trip chest batch pre-fetch @{} (freeSlots={}, items={}): {}",
                     chosenChest, freeSlots, batchList.size(), batchList);
         }
-        return new StorageFetchAction(chosenChest, batchList, postFetchHint)
+        return new StorageFetchAction(chosenChest, batchList, postFetchHint).forStage(primaryStageIdx)
                 .withReservedSolidItems(localChestSolidReserve);
     }
 
@@ -5822,7 +5946,9 @@ public final class ProductionJob {
                 && !completedStages[refStageIdx]
                 && !runningStages.containsKey(refStageIdx)
                 && areDependenciesComplete(plan.stages.get(refStageIdx))) {
-            collectStageNonHotDeficits(mc, inv, plan.stages.get(refStageIdx), mandatoryDeficits);
+            ProductionPlan.PlannedStage current = plan.stages.get(refStageIdx);
+            collectStageNonHotDeficits(mc, inv, current, mandatoryDeficits);
+            if (current.recipe.isCraftingRecipe() && hasAllRequiredInputsAndToolsInInventory(inv, current)) return null;
         }
         if (mandatoryDeficits.isEmpty()) {
             for (int i = 0; i < plan.stages.size(); i++) {
@@ -5911,7 +6037,9 @@ public final class ProductionJob {
                 estimatedUsedSlots += slotsNeeded;
             }
             int extraSlotBudget = Math.max(0, freeSlots - MIN_FREE_SLOTS_AFTER_PREFETCH - estimatedUsedSlots);
-            populatePiggybackPreFetch(mc, nextChest, inv, chestStock, refStageIdx, batchList, extraSlotBudget);
+            if (coversCurrentDeficits(batchList, mandatoryDeficits)) {
+                populatePiggybackPreFetch(mc, nextChest, inv, chestStock, refStageIdx, batchList, extraSlotBudget);
+            }
 
             if (!batchList.isEmpty()) {
                 GtnhRtsMod.LOG.info("[ParallelJob] Chained storage sweep stop #{}/{} @{} (freeSlots={}, items={}): {}",
@@ -5925,11 +6053,18 @@ public final class ProductionJob {
                 }
                 Map<ItemKey, Integer> localSweepReserve = FluidContainerReservationPolicy
                         .computeLocalChestSolidReservations(rawChestSnap, nextChest, globalSolidReserve);
-                return new StorageFetchAction(nextChest, batchList, hintAfterSweep)
+                return new StorageFetchAction(nextChest, batchList, hintAfterSweep).forStage(refStageIdx)
                         .withReservedSolidItems(localSweepReserve);
             }
         }
         return null;
+    }
+
+    private static boolean coversCurrentDeficits(Map<ItemKey, Integer> pickup, Map<ItemKey, Integer> required) {
+        for (Map.Entry<ItemKey, Integer> input : required.entrySet()) {
+            if (pickup.getOrDefault(input.getKey(), 0) < input.getValue()) return false;
+        }
+        return true;
     }
 
     private void collectStageNonHotDeficits(Minecraft mc,

@@ -807,7 +807,7 @@ public final class ProductionPlanner {
     }
 
     /** 一次配方占用的满桶格数。装水后拌成混凝土会继续占用同一格。 */
-    private static int bucketSlotsPerBatch(RecipeStep recipe) {
+    public static int bucketSlotsPerBatch(RecipeStep recipe) {
         int inputs = 0;
         for (IngredientSpec input : recipe.inputs) {
             if (!input.nonConsumed && !input.isProgrammedCircuit

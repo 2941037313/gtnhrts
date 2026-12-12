@@ -304,6 +304,16 @@ public final class StorageFetchAction implements IExecutionStep {
         return totalFetchedCount;
     }
 
+    private int requestingStage = -1;
+
+    public StorageFetchAction forStage(int index) {
+        requestingStage = index;
+        return this;
+    }
+
+    public int getRequestingStage() { return requestingStage; }
+    public boolean stoppedByInventorySpace() { return stoppedByInventorySpace; }
+
     /** 返回本次在背包空间充足条件下扫描完毕后，当前存储容器已无法继续提供的剩余请求物料键集合（FIX-044）。 */
     public java.util.Set<ItemKey> getStorageExhaustedKeys() {
         return ZeroProgressExhaustionPolicy.collectStorageExhaustedKeys(

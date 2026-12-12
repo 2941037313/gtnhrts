@@ -883,7 +883,7 @@ public final class LiquidOverlays {
         if ("appearance".equals(settingsTab)) {
             contentH = 282;
         } else if ("mod".equals(settingsTab)) {
-            contentH = 330;
+            contentH = 374;
         } else {
             contentH = 298;
         }
@@ -1024,6 +1024,9 @@ public final class LiquidOverlays {
                 drawSwitchRow(ui, x + 28 + colW, rowY, colW, RtsI18n.zhEn("允许寻路破坏方块开路", "Allow Pathing Block Breaking"), cs.allowPathBreakBlocks, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setAllowPathBreakBlocks(!cs.allowPathBreakBlocks); }
                 });
+                rowY += 44;
+                drawSwitchRow(ui, x + 16, rowY, colW, RtsI18n.zhEn("寻路时自动起飞", "Take off when navigating"),
+                        cs.autoTakeoff, mx, my, clipTop, clipBot, () -> cfg.setAutoTakeoff(!cs.autoTakeoff));
                 rowY += 54;
 
                 boolean sl1In = (rowY + 20 >= clipTop + 8) && (rowY + 36 <= clipBot - 8);

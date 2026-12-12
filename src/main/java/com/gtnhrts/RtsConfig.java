@@ -14,6 +14,7 @@ public final class RtsConfig {
     public static int machineStallTimeoutTicks = 400; // 20 秒内产物无变化
     public static int pathPrimaryTimeoutMs = 1500;
     public static int pathFailureTimeoutMs = 4000;
+    public static boolean autoTakeoff = false;
     public static boolean allowPathBreakBlocks = false;
     public static boolean allowPathPlaceBlocks = false;
     public static boolean allowSprint = true;
@@ -90,6 +91,7 @@ public final class RtsConfig {
                     "Primary A* search timeout in milliseconds.");
             pathFailureTimeoutMs = cfg.getInt("pathFailureTimeoutMs", "baritone", 4000, 500, 20000,
                     "Failure A* search timeout in milliseconds.");
+            autoTakeoff = cfg.getBoolean("autoTakeoff", "baritone", false, "Take off automatically when navigating with usable flight equipment or flight permission.");
             allowPathBreakBlocks = cfg.getBoolean("allowPathBreakBlocks", "baritone", false,
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
             allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", "baritone", false,
@@ -181,6 +183,7 @@ public final class RtsConfig {
             cfg.get("execution", "avoidAoEToolsForDemolition", true).set(avoidAoEToolsForDemolition);
             cfg.get("execution", "demolitionPostBreakCooldownTicks", 2).set(
                     Math.max(0, Math.min(10, demolitionPostBreakCooldownTicks)));
+            cfg.get("baritone", "autoTakeoff", false).set(autoTakeoff);
             cfg.get("baritone", "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get("baritone", "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
             cfg.get("baritone", "allowSprint", true).set(allowSprint);

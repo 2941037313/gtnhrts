@@ -204,6 +204,7 @@ public final class StorageDepositAction implements IExecutionStep {
     /** 是否对 {@code keepForNextStage} 保护集中的同类单件工具去重（默认开启，仅保留耐久最高的 1 把；紧急防烫伤卸载时关闭）。 */
     private boolean deduplicateKeptTools = true;
     private java.util.Map<Integer, ItemKey> surplusBucketSlots;
+    private java.util.Map<ItemKey, Integer> surplusSolidInputs;
     private String failureReason = "";
 
     public StorageDepositAction(BlockPos3 chestPos, Set<ItemKey> keepForNextStage, int targetFreeSlots) {
@@ -239,6 +240,34 @@ public final class StorageDepositAction implements IExecutionStep {
         return this;
     }
 
+    public StorageDepositAction onlySurplusSolidInputs(java.util.Map<ItemKey, Integer> inputs) {
+        surplusSolidInputs = new java.util.LinkedHashMap<>(inputs);
+        deduplicateKeptTools = false;
+        return this;
+    }
+
+    /** 每次点击前重数背包，只存整格移走后仍能凑齐本批用量的同种原料。 */
+    public static boolean isSurplusSolidSlot(ItemStack[] inventory, int slot, java.util.Map<ItemKey, Integer> inputs) {
+        if (slot < 9 || slot >= inventory.length) return false;
+        ItemStack stack = inventory[slot];
+        if (stack == null || stack.stackSize <= 0 || stack.getMaxStackSize() <= 1
+                || com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(stack)
+                || ItemKeyAdapter.isEmptyFluidContainer(stack) || ItemKeyAdapter.getContainedFluid(stack) != null) return false;
+        ItemKey exact = ItemKeyAdapter.fromStack(stack);
+        if (!inputs.containsKey(exact)) return false;
+        long needed = 0;
+        for (java.util.Map.Entry<ItemKey, Integer> e : inputs.entrySet()) {
+            if (ItemKeyAdapter.stackMatches(stack, e.getKey())) needed += Math.max(0, e.getValue());
+        }
+        long elsewhere = 0;
+        for (int i = 9; i < inventory.length; i++) {
+            ItemStack other = inventory[i];
+            if (i != slot && other != null && other.isItemEqual(stack) && ItemStack.areItemStackTagsEqual(other, stack))
+                elsewhere += other.stackSize;
+        }
+        return needed > 0 && elsewhere >= needed;
+    }
+
     public BlockPos3 getNextTargetHint() {
         return nextTargetHint;
     }
@@ -250,6 +279,9 @@ public final class StorageDepositAction implements IExecutionStep {
     public int getDepositedCount() {
         return depositedCount;
     }
+
+    /** 有可卸物品，但箱子没有合适的槽位，连第一次点击都无法发出。 */
+    public boolean hadNoFittingSlot() { return hadItemWithNoStorageSpace; }
 
     public int getDepositAttempts() {
         return depositAttempts;
@@ -420,6 +452,8 @@ public final class StorageDepositAction implements IExecutionStep {
                     ItemStack st = ps.getStack();
                     if (st == null || st.stackSize <= 0) continue;
 
+                    if (surplusSolidInputs != null && !isSurplusSolidSlot(mc.thePlayer.inventory.mainInventory,
+                            ps.getSlotIndex(), surplusSolidInputs)) continue;
                     if (surplusBucketSlots != null) {
                         ItemKey expected = surplusBucketSlots.get(ps.getSlotIndex());
                         if (expected == null || !ItemKeyAdapter.stackMatches(st, expected)) continue;
@@ -538,8 +572,7 @@ public final class StorageDepositAction implements IExecutionStep {
                     }
                     if (depositedCount == 0 && (directMoveRejectedPlayerSlots.size() >= 3
                             || (!TabbedDepositPolicy.isBinnieTabbedContainer(open.getClass().getName())
-                                    && rejectedPlayerSlots.size() >= 3)
-                            || hadItemWithNoStorageSpace)) {
+                                    && rejectedPlayerSlots.size() >= 3))) {
                         StationRegistry.get().markStorageReadOnlyForDeposit(chestPos);
                         GtnhRtsMod.LOG.info("[StorageDeposit] Marked storage@{} read-only/full for deposits (rejections={}, noSpace={})",
                                 chestPos, rejectedPlayerSlots.size(), hadItemWithNoStorageSpace);

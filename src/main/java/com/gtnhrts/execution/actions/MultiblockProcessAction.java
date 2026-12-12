@@ -1041,6 +1041,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
 
                 // 在 COLLECT_OR_TOPUP 模式下，刚扫完输出（或补完输入）-> 立即返回，让玩家继续并行跑其他机器！
                 if (mode == Mode.COLLECT_OR_TOPUP) {
+                    if (run.outputBlockedByInventory) return Status.DONE;
                     // [FIX-029]：多方块已停机且输出仓有流体待排但连续缺乏空单元时，受限重试超限后快速报错触发自动重规划补做空单元
                     if (sawOutputFluidWaitingForCells && !active && visitCollected == 0
                             && !loadedAnythingThisVisit && !drainedAnyFluidThisVisit) {
@@ -1159,6 +1160,7 @@ public final class MultiblockProcessAction implements IExecutionStep {
                         ItemStack outSt = outSlot.getStack();
                         Slot dst = findFreeSlotForStack(slots.playerSlots, outSt);
                         if (dst == null) {
+                            run.outputBlockedByInventory = true;
                             GtnhRtsMod.LOG.info("[Multiblock] Player inventory full while collecting {}x {} from Output Bus@{} -> closing to offload",
                                      outSt.stackSize, outSt.getDisplayName(), activeHatchPos);
                             closeAndThen(Phase.WAIT_PROCESSING);

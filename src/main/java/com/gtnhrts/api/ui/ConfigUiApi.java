@@ -19,6 +19,7 @@ public final class ConfigUiApi {
         public final int demolitionPostBreakCooldownTicks;
         public final boolean allowPathBreakBlocks;
         public final boolean allowPathPlaceBlocks;
+        public final boolean autoTakeoff = RtsConfig.autoTakeoff;
         public final boolean allowSprint;
         public final boolean freeLook;
         public final boolean showHud;
@@ -130,6 +131,11 @@ public final class ConfigUiApi {
 
     public void setAllowPathPlaceBlocks(boolean allow) {
         RtsConfig.allowPathPlaceBlocks = allow;
+        RtsConfig.save();
+    }
+
+    public void setAutoTakeoff(boolean enabled) {
+        RtsConfig.autoTakeoff = enabled;
         RtsConfig.save();
     }
 

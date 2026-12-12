@@ -381,7 +381,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
             case HARVEST_NEXT_PORT: {
                 updateCollectedDelta(mc);
-                if (run.isComplete() || harvestPortIdx >= harvestPorts.size()) {
+                if (run.isComplete() || run.outputBlockedByInventory || harvestPortIdx >= harvestPorts.size()) {
                     return finishHarvestVisit(mc);
                 }
                 ProductionLine.PortBinding pb = harvestPorts.get(harvestPortIdx);
@@ -726,6 +726,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         if (!ItemKeyAdapter.stackMatches(st, target)) continue;
                         Slot dst = findDestinationSlot(slots.playerSlots, st);
                         if (dst == null) {
+                            run.outputBlockedByInventory = true;
                             GtnhRtsMod.LOG.info("[ProdLine] Player inventory full while harvesting from '{}' @{}",
                                     line.name, activePortPos);
                             break;

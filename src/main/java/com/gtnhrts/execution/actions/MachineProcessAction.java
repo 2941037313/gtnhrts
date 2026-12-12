@@ -1179,6 +1179,7 @@ public final class MachineProcessAction implements IExecutionStep {
                         ItemStack outSt = outSlot.getStack();
                         Slot dst = findPlayerDestinationSlot(slots, outSt);
                         if (dst == null) {
+                            run.outputBlockedByInventory = true;
                             GtnhRtsMod.LOG.info("[MachineProcess] Player inventory full while collecting {}x {} from {} -> closing to offload",
                                     outSt.stackSize, outSt.getDisplayName(), station.displayName);
                             phase = Phase.CLOSING;

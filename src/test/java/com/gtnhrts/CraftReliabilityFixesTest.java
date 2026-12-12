@@ -1,5 +1,6 @@
 package com.gtnhrts;
 
+import com.gtnhrts.execution.ProductionJob;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.execution.actions.CraftStationAction;
 import com.gtnhrts.execution.actions.MultiblockProcessAction;
@@ -4226,6 +4227,15 @@ class CraftReliabilityFixesTest {
     }
 
     /** [FIX-035 / FIX-036] 验证流体装罐机退罐倒液（满单元 -> 流体）净目标增量守恒基线平移，以及 54/54 满箱同物品半组槽位合并与满仓精确报错。 */
+    @Test
+    void depositWithNoMatchingSlotTriesNextChestAndCanFreeMoreThan28Slots() {
+        assertTrue(ProductionJob.StorageFullGuardPolicy.tryNextDepositChest(true, 0));
+        assertTrue(ProductionJob.StorageFullGuardPolicy.tryNextDepositChest(false, 1));
+        assertFalse(ProductionJob.StorageFullGuardPolicy.tryNextDepositChest(false, 0));
+        assertEquals(30, ProductionJob.StorageFullGuardPolicy.depositTarget(28, 2, 32));
+        assertEquals(5, ProductionJob.StorageFullGuardPolicy.depositTarget(2, 3, 12));
+    }
+
     @Test
     void fix035FluidCannerUncanningTargetDeltaConservationAndFullStorageGuard() {
         // 1. [BUG-036 实机同构复现]：基础装罐机退罐 3x 氢氯酸单元 (30683) -> 3000L hydrochloricacid_gt5u

@@ -114,7 +114,16 @@ public final class CraftStationAction implements IExecutionStep {
     private int pendingCraftExpectedBatches = 1;
     private int pendingCraftSettleTicks;
     private int cleanupGridRetries;
+    private boolean needsStorageSpace;
     private String failureReason = "";
+
+    public boolean needsStorageSpace() { return needsStorageSpace; }
+
+    public CraftStationAction resumeAfterDeposit() {
+        CraftStationAction next = new CraftStationAction(stage, false, keepOpenOnDone).withNextTargetHint(nextTargetHint);
+        next.batchesCompleted = batchesCompleted;
+        return next;
+    }
 
     public CraftStationAction(ProductionPlan.PlannedStage stage) {
         this(stage, false, false);
@@ -224,9 +233,19 @@ public final class CraftStationAction implements IExecutionStep {
                 ContainerSlotAdapter slots = inspectActive(mc, open);
                 for (Slot g : slots.craftGridSlots) {
                     if (g.getHasStack()) {
+                        if (findPlayerDestinationSlotForOutput(slots, g.getStack()) == null) {
+                            needsStorageSpace = true;
+                            failureReason = "Inventory full while clearing crafting grid";
+                            phase = Phase.CLOSING;
+                            return Status.RUNNING;
+                        }
                         clicker.enqueueShiftClick(open, g.slotNumber);
                         return Status.RUNNING;
                     }
+                }
+                if (batchesCompleted >= stage.batches) {
+                    phase = Phase.CLOSING;
+                    return Status.RUNNING;
                 }
                 fillAttempts = 0;
                 triedNeiFillThisBatch = false;
@@ -282,6 +301,7 @@ public final class CraftStationAction implements IExecutionStep {
                 ItemStack existingOut = slots.craftResultSlot.getStack();
                 if (existingOut != null && matchesCraftOutput(existingOut, stage.recipe.primaryOutput)) {
                     if (maxOutputBatchesFit <= 0) {
+                        needsStorageSpace = true;
                         failureReason = "Player inventory full while crafting " + stage.recipe.primaryOutput.displayName;
                         phase = Phase.CLEANUP_GRID;
                         return Status.RUNNING;
@@ -293,6 +313,7 @@ public final class CraftStationAction implements IExecutionStep {
                 }
 
                 if (safeBatchCap <= 0) {
+                    needsStorageSpace = true;
                     failureReason = "Player inventory full while crafting " + stage.recipe.primaryOutput.displayName;
                     phase = Phase.CLEANUP_GRID;
                     return Status.RUNNING;
@@ -480,6 +501,7 @@ public final class CraftStationAction implements IExecutionStep {
                             int fitNow = computeMaxOutputBatchesFit(
                                     curSlots, stage.recipe.primaryOutput, stage.recipe.primaryOutputCount);
                             if (fitNow <= 0) {
+                                needsStorageSpace = true;
                                 failureReason = "Player inventory full while collecting crafted "
                                         + stage.recipe.primaryOutput.displayName;
                                 phase = Phase.CLEANUP_GRID;
@@ -567,7 +589,9 @@ public final class CraftStationAction implements IExecutionStep {
                 ContainerSlotAdapter slots = inspectActive(mc, open);
                 for (Slot g : slots.craftGridSlots) {
                     if (g.getHasStack()) {
-                        if (++cleanupGridRetries > 12) {
+                        boolean noSpace = findPlayerDestinationSlotForOutput(slots, g.getStack()) == null;
+                        if (noSpace || ++cleanupGridRetries > 12) {
+                            needsStorageSpace |= noSpace && failureReason.isEmpty();
                             failureReason = "Inventory full while clearing crafting grid";
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
