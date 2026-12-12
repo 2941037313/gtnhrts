@@ -1215,7 +1215,8 @@ public final class ProductionPlanner {
         List<RecipeStep> ordered = new ArrayList<>(readiness.keySet());
         ordered.sort(Comparator.comparingDouble((RecipeStep step) -> step.materialCostPerBatch() * orderBatches(step, quantity))
                 .thenComparingInt(step -> orderTicks(step, machines.get(step), quantity))
-                .thenComparing(Comparator.comparingInt((RecipeStep step) -> readiness.get(step)).reversed()));
+                .thenComparing(Comparator.comparingInt((RecipeStep step) -> readiness.get(step)).reversed())
+                .thenComparingInt(step -> -state.questHints.score(step)));
         return ordered;
     }
 
@@ -1239,7 +1240,10 @@ public final class ProductionPlanner {
                 }
             }
         }
-        return new ArrayList<>(choices.values());
+        List<RecipeStep> ordered = new ArrayList<>(choices.values());
+        QuestRecipeHints hints = QuestRecipeHints.current();
+        ordered.sort(Comparator.comparingInt(hints::score).reversed());
+        return ordered;
     }
 
     private static BlockPos3 resolveLivePlayerOriginOrNull() {
@@ -2425,6 +2429,7 @@ public final class ProductionPlanner {
     }
 
     private static final class PlannerState {
+        private final QuestRecipeHints questHints = QuestRecipeHints.current();
         /** 规划启动时刻（t=0）的只读初始库存快照，用于前置 UFC 隔离在途盈余与固化器绕路判定。 */
         final Map<ItemKey, Integer> initialStock;
         final Map<ItemKey, Integer> stock;
@@ -2847,6 +2852,7 @@ public final class ProductionPlanner {
             for (CandidateOption o : options) {
                 o.materialForOrder = o.recipe.materialCostPerBatch() * orderBatches(o.recipe, neededCount);
                 o.ticksForOrder = orderTicks(o.recipe, o.station, neededCount);
+                if (pinned == null && options.size() > 1) o.questScore = questHints.score(o.recipe);
             }
             boolean bestMaterialToolTarget = isBestMaterialToolTarget(target);
             boolean rodTarget = RodPriorityPolicy.isRodTypeTarget(target);
@@ -2916,6 +2922,7 @@ public final class ProductionPlanner {
                         .thenComparingDouble(o -> o.materialForOrder)
                         .thenComparingInt(o -> o.ticksForOrder)
                         .thenComparingInt(o -> o.readyFromStock ? 0 : 1)
+                        .thenComparingInt(o -> -o.questScore)
                         .thenComparingInt(o -> RodPriorityPolicy.extruderPriorityRank(rodTarget, o.recipe.machineId))
                         .thenComparingInt(o -> effectiveDepth(o) * 100 - o.stockReadiness + yieldPenalty(o)
                                 + smelteryReactionPenalty(o, neededCount)
@@ -2958,7 +2965,8 @@ public final class ProductionPlanner {
                                 || backwardRankByStep.getOrDefault(opt.recipe, 0) > backwardRankByStep.getOrDefault(winningOption.recipe, 0)
                                 || opt.recipe.kind == RecipeStep.Kind.CHISEL && winningOption.recipe.kind != RecipeStep.Kind.CHISEL) continue;
                         if (opt.readyFromStock && (opt.materialForOrder > bestMaterial
-                                || opt.materialForOrder == bestMaterial && opt.ticksForOrder >= bestTicks)) continue;
+                                || opt.materialForOrder == bestMaterial && (opt.ticksForOrder > bestTicks
+                                || opt.ticksForOrder == bestTicks && opt.questScore <= winningOption.questScore))) continue;
                     }
                     Snapshot snap = new Snapshot(this);
                     int prevBranchLimit = this.activeBranchNodeLimit;
@@ -2996,7 +3004,8 @@ public final class ProductionPlanner {
                         long ticks = 0;
                         for (RawStage stage : stages) ticks += WorldStation.estimateDurationTicksOn(
                                 stage.station, stage.recipe.durationTicks, stage.recipe.minTier, stage.batches);
-                        if (winningTree == null || material < bestMaterial || material == bestMaterial && ticks < bestTicks) {
+                        if (winningTree == null || material < bestMaterial || material == bestMaterial
+                                && (ticks < bestTicks || ticks == bestTicks && opt.questScore > winningOption.questScore)) {
                             if (winningTree == null) comparisonLimit = Math.min(activeBranchNodeLimit, searchNodes + 512);
                             bestMaterial = material;
                             bestTicks = ticks;
@@ -4208,6 +4217,7 @@ public final class ProductionPlanner {
             for (CandidateOption o : all) {
                 int estB = (toProduce + o.recipe.primaryOutputCount - 1) / o.recipe.primaryOutputCount;
                 o.readyFromStock = canStartFromStock(o, estB, diagStock, visiting);
+                if (pinned == null && all.size() > 1) o.questScore = questHints.score(o.recipe);
                 diagBackwardRank.put(o.recipe,
                         computeCandidateBackwardWaveRank(o.recipe, estB, diagTargetIntrinsicWave, visiting, diagStock));
             }
@@ -4234,6 +4244,8 @@ public final class ProductionPlanner {
                     .thenComparingInt(o -> o.readyFromStock ? 0 : 1)
                     .thenComparingInt(o -> (countDistinctFluidInputs(o.recipe) > 1 || countDistinctFluidOutputs(o.recipe) > 1) ? 1 : 0)
                     .thenComparingInt(o -> o.reachDepth < 999 ? 0 : 1)
+                    // 缺料时，优先解释当前机器能走、且与本阶段任务材料吻合的路线。
+                    .thenComparingInt(o -> -o.questScore)
                     .thenComparingInt(o -> effectiveDepth(o) * 100 - o.stockReadiness)
                     .thenComparingInt(o -> (o.reachDepth >= 999 && o.stockReadiness == 0 && hasStrippedWoodInput(o.recipe)) ? 1 : 0)
                     .thenComparingInt(o -> kindPriority(o.recipe.kind))
@@ -6041,6 +6053,7 @@ public final class ProductionPlanner {
         boolean readyFromStock;
         double materialForOrder;
         int ticksForOrder;
+        int questScore;
         final int reachDepth;
 
         CandidateOption(RecipeStep recipe, WorldStation station, int stockReadiness, int reachDepth) {

@@ -379,7 +379,8 @@ public final class CraftingUiApi {
                                   Map<String, String> pins, List<WorldStation> stations) {
         List<List<?>> machines = new ArrayList<>(stations.size());
         for (WorldStation station : stations) machines.add(station.planningProperties());
-        return Arrays.asList(generation, recipes, lines, feet, item, required, target, count, fluidCell, stock, pins, machines);
+        return Arrays.asList(generation, recipes, lines, feet, item, required, target, count, fluidCell, stock, pins, machines,
+                com.gtnhrts.recipe.QuestRecipeHints.current());
     }
 
     public void refreshChoiceStations() {

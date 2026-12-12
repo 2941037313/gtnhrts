@@ -575,6 +575,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
         updateRecipeChoices();
     }
 
+    private static String questMaterialLabel(RecipeStep step) {
+        return com.gtnhrts.recipe.QuestRecipeHints.current().score(step) > 0
+                ? RtsI18n.zhEn("任务材料吻合 · ", "Quest materials match · ") : "";
+    }
+
     private void openDiagnosticChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, int x, int y) {
         if (entry == null || entry.getLastPlan() == null || node == null) return;
         cancelRecipeChoices();
@@ -589,7 +594,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
             String station = RtsI18n.machineName(step.machineId);
             options.add(new LiquidWidgets.MenuOption(PinnedRecipeSpec.buildSummaryHint(step),
-                    station + (step.minTier > 0 ? " (T" + step.minTier + ")" : "")
+                    questMaterialLabel(step) + station + (step.minTier > 0 ? " (T" + step.minTier + ")" : "")
                             + " · " + step.primaryOutput.displayName + " ×" + step.primaryOutputCount,
                     null, PinnedRecipeSpec.matchesExactRecipe(step, selected), false, false,
                     () -> applyDiagnosticChoice(entry, item, pin)));
@@ -654,7 +659,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             boolean current = recipeChoiceNode.recipe != null && PinnedRecipeSpec.matchesExactRecipe(recipeChoiceNode.recipe, pin);
             recipeChoiceOptions.add(recipeChoiceOptions.size() - 1, new LiquidWidgets.MenuOption(
                     materials.length() > 0 ? materials.toString() : PinnedRecipeSpec.buildSummaryHint(stage.recipe),
-                    station + " · " + stage.recipe.primaryOutput.displayName + " ×" + stage.expectedOutputCount,
+                    questMaterialLabel(stage.recipe) + station + " · " + stage.recipe.primaryOutput.displayName + " ×" + stage.expectedOutputCount,
                     null, current, false, false, () -> applyRecipeChoice(pin)));
         }
         if (finished) {

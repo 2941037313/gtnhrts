@@ -293,7 +293,14 @@ public final class ClientWarmupManager {
         mainQueue.enqueueIfAbsent(StationRegistry.get().createIncrementalScanTask(mc));
     }
 
+    private QuestRecipeReader questRecipes;
+
+    private void resetQuestRecipes() {
+        if (questRecipes != null) questRecipes.reset();
+    }
+
     public void onWorldUnload() {
+        resetQuestRecipes();
         NeiFavoriteRecipes.reset();
         com.gtnhrts.api.ui.CraftingUiApi.get().clearRecipeChoiceCache();
         inWorld = false;
@@ -324,6 +331,7 @@ public final class ClientWarmupManager {
 
         if (recipeReloadPending.getAndSet(false)) {
             NeiFavoriteRecipes.reset();
+            resetQuestRecipes();
             com.gtnhrts.api.ui.CraftingUiApi.get().clearRecipeChoiceCache();
             InGameRecipeSource.get().clearCache();
             InGameRecipeSource.get().triggerAsyncWarmup();
@@ -342,6 +350,7 @@ public final class ClientWarmupManager {
             }
             inWorld = true;
             activeWorldDimKey = worldDimKey;
+            resetQuestRecipes();
             ticksInWorld = 0;
             worldWarmupQueued = false;
             lastWarmedHasSeed = false;
@@ -350,6 +359,11 @@ public final class ClientWarmupManager {
         }
 
         NeiFavoriteRecipes.tick();
+        if (ticksInWorld == 0 && questRecipes == null && Loader.isModLoaded("betterquesting")) {
+            questRecipes = new QuestRecipeReader();
+            questRecipes.reset();
+        }
+        if (questRecipes != null) questRecipes.tick(mc.thePlayer, ticksInWorld);
         ticksInWorld++;
 
         if (ticksInWorld >= INITIAL_DELAY_TICKS) {
