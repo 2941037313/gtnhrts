@@ -648,6 +648,20 @@ public final class LiquidWidgets {
         return activePopup != null && activePopup.open && id != null && id.equals(activePopup.id);
     }
 
+    /** 在右键位置打开菜单。条目由界面线程逐步填入。 */
+    public void openContextMenu(String id, int x, int y, String title, List<MenuOption> options) {
+        PopupState popup = new PopupState();
+        popup.id = id;
+        popup.anchorX = x;
+        popup.anchorY = y;
+        popup.minWidth = 340;
+        popup.title = title;
+        popup.options = options;
+        popup.open = true;
+        popup.progress = 0.02f;
+        activePopup = popup;
+    }
+
     public void closePopup() {
         if (activePopup != null) {
             activePopup.open = false;

@@ -26,6 +26,7 @@ public final class WalkAndOpenAction implements IExecutionStep {
 
     private final BlockPos3 targetPos;
     private final String label;
+    private final com.gtnhrts.execution.NativeGuiOpenAttempt<net.minecraft.inventory.Container> exactOpen;
     private BlockPos3 nextTargetHint;
     private Phase phase = Phase.INIT;
     private int waitTicks;
@@ -44,9 +45,15 @@ public final class WalkAndOpenAction implements IExecutionStep {
     }
 
     public WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint) {
+        this(targetPos, label, nextTargetHint, null);
+    }
+
+    WalkAndOpenAction(BlockPos3 targetPos, String label, BlockPos3 nextTargetHint,
+                      com.gtnhrts.execution.NativeGuiOpenAttempt<net.minecraft.inventory.Container> exactOpen) {
         this.targetPos = targetPos;
         this.label = label;
         this.nextTargetHint = nextTargetHint;
+        this.exactOpen = exactOpen;
     }
 
     public void setNextTargetHint(BlockPos3 nextTargetHint) {
@@ -166,9 +173,20 @@ public final class WalkAndOpenAction implements IExecutionStep {
                     phase = Phase.WALKING;
                     return Status.RUNNING;
                 }
-                selectSafeInteractionHotbarSlot(mc);
-                com.gtnhrts.execution.HeadlessContainerHelper.markAutoContainerOpenRequested();
-                BaritoneEngine.get().input().rightClickBlockNow(mc, aim);
+                int playerSelection = mc.thePlayer.inventory.currentItem;
+                try {
+                    if (!selectSafeInteractionHotbarSlot(mc)) {
+                        failureReason = "No safe hand for opening " + label + " @" + targetPos;
+                        return Status.FAILED;
+                    }
+                    com.gtnhrts.execution.HeadlessContainerHelper.runAutoContainerOpen(exactOpen,
+                            () -> BaritoneEngine.get().input().rightClickBlockNow(mc, aim));
+                } finally {
+                    if (mc.thePlayer.inventory.currentItem != playerSelection) {
+                        mc.thePlayer.inventory.currentItem = playerSelection;
+                        mc.playerController.updateController();
+                    }
+                }
                 waitTicks = 0;
                 openSettleTicks = 0;
                 phase = Phase.WAITING_GUI;
@@ -300,12 +318,12 @@ public final class WalkAndOpenAction implements IExecutionStep {
      * （否则可能误旋转机器朝向、切换设置、灌入流体或在机器表面放上方块，而不是打开 GUI）。
      * 点击前通过 {@code updateController()}（C09PacketHeldItemChange）同步快捷栏选中槽位。
      */
-    private static void selectSafeInteractionHotbarSlot(Minecraft mc) {
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return;
+    private static boolean selectSafeInteractionHotbarSlot(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
         int cur = mc.thePlayer.inventory.currentItem;
         ItemStack held = (cur >= 0 && cur < 9) ? mc.thePlayer.inventory.mainInventory[cur] : null;
         if (!isRiskyRightClickItem(held)) {
-            return;
+            return true;
         }
         int bestSlot = -1;
         for (int i = 0; i < 9; i++) {
@@ -323,22 +341,19 @@ public final class WalkAndOpenAction implements IExecutionStep {
             if (mc.playerController != null) {
                 mc.playerController.updateController();
             }
-            return;
+            return true;
         }
         // Bug #100：若快捷栏全部 9 个槽位都拿着高风险工具/方块，从主背包（9..35）把安全物品或空槽交换到 8 号槽！
         if (bestSlot < 0) {
             for (int i = 9; i < 36; i++) {
                 ItemStack st = mc.thePlayer.inventory.mainInventory[i];
                 if (st == null || !isRiskyRightClickItem(st)) {
-                    com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8);
-                    mc.thePlayer.inventory.currentItem = 8;
-                    if (mc.playerController != null) {
-                        mc.playerController.updateController();
-                    }
-                    return;
+                    return com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, i, 8)
+                            && !isRiskyRightClickItem(mc.thePlayer.inventory.getCurrentItem());
                 }
             }
         }
+        return false;
     }
 
     private static boolean isRiskyRightClickItem(ItemStack stack) {

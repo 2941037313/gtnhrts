@@ -37,6 +37,7 @@ public final class StandaloneQuantityPickerOverlay {
 
     private StandaloneQuantityPickerOverlay() {}
 
+
     public static StandaloneQuantityPickerOverlay get() {
         return INSTANCE;
     }

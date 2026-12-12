@@ -483,13 +483,18 @@ public final class AiAgentController {
         }
     }
 
-    /** 线程安全的工具调用：切换至 Minecraft 客户端线程执行，最多等待 10 秒。 */
+    /** 线程安全的工具调用：切换至 Minecraft 客户端线程执行，最多等待 10 秒（已收到取消请求时立即拦截，杜绝 STOP 后残留工具重拉起矿工，FIX-062）。 */
     public String executeToolOnClientThread(String toolName, JsonObject args) {
+        if (cancelRequested.get()) {
+            return "{\"ok\":false,\"error\":\"Cancelled by STOP\"}";
+        }
         if (Thread.currentThread() == clientThreadRef) {
             return AiToolExecutor.executeOnClientThread(toolName, args);
         }
         return runOnClientThreadBlocking(
-                () -> AiToolExecutor.executeOnClientThread(toolName, args),
+                () -> cancelRequested.get()
+                        ? "{\"ok\":false,\"error\":\"Cancelled by STOP\"}"
+                        : AiToolExecutor.executeOnClientThread(toolName, args),
                 "{\"ok\":false,\"error\":\"Client thread timed out executing tool " + toolName + "\"}");
     }
 

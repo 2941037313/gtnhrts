@@ -28,6 +28,17 @@ public final class CropsFarmZoneStore {
     private final Map<String, CropsFarmZone> zones = new LinkedHashMap<>();
     private File backingFile;
     private String loadedKey = "";
+    private final Map<String, String> breeding = new LinkedHashMap<>();
+
+    public synchronized String getBreeding(String key) { return breeding.get(key); }
+
+    public synchronized void putBreeding(String key, String value) {
+        String old = value == null ? breeding.remove(key) : breeding.put(key, value);
+        if (!java.util.Objects.equals(old, value)) saveToDisk();
+    }
+
+    public synchronized String worldId() { return loadedKey; }
+
 
     private CropsFarmZoneStore() {}
 
@@ -47,6 +58,7 @@ public final class CropsFarmZoneStore {
         if (key.equals(loadedKey) && backingFile != null) return;
         loadedKey = key;
         zones.clear();
+        breeding.clear();
         File dir = new File("config/gtnhrts/crops_zones");
         if (!dir.exists()) dir.mkdirs();
         String safe = key.replaceAll("[^a-zA-Z0-9._-]", "_");
@@ -56,6 +68,7 @@ public final class CropsFarmZoneStore {
 
     public synchronized void clearMemory() {
         zones.clear();
+        breeding.clear();
         loadedKey = "";
         backingFile = null;
     }
@@ -97,7 +110,8 @@ public final class CropsFarmZoneStore {
     public synchronized void saveToDisk() {
         if (backingFile == null) return;
         Properties props = new Properties();
-        props.setProperty("version", "1");
+        props.setProperty("version", "2");
+        breeding.forEach((k, v) -> props.setProperty("breeding." + k, v));
         props.setProperty("count", String.valueOf(zones.size()));
         int idx = 0;
         for (CropsFarmZone z : zones.values()) {
@@ -123,18 +137,28 @@ public final class CropsFarmZoneStore {
             GtnhRtsMod.LOG.warn("[CropsZoneStore] Failed writing temp store: {}", t.toString());
             return;
         }
-        if (backingFile.exists()) backingFile.delete();
-        if (!tmp.renameTo(backingFile)) {
-            GtnhRtsMod.LOG.warn("[CropsZoneStore] Failed atomic rename to {}", backingFile.getPath());
+        try {
+            try {
+                java.nio.file.Files.move(tmp.toPath(), backingFile.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException ex) {
+                java.nio.file.Files.move(tmp.toPath(), backingFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (java.io.IOException ex) {
+            GtnhRtsMod.LOG.warn("[CropsZoneStore] Failed saving farm data", ex);
         }
     }
 
     public synchronized void loadFromFile(File file) {
         zones.clear();
+        breeding.clear();
         if (file == null || !file.isFile()) return;
         Properties props = new Properties();
         try (InputStreamReader r = new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8)) {
             props.load(r);
+            for (String key : props.stringPropertyNames()) {
+                if (key.startsWith("breeding.")) breeding.put(key.substring(9), props.getProperty(key));
+            }
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[CropsZoneStore] Failed reading {}: {}", file.getPath(), t.toString());
             return;

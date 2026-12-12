@@ -3,6 +3,7 @@ package com.gtnhrts.recipe;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.item.ItemStack;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -20,6 +21,7 @@ public final class ProductionQueue {
         private final ItemStack iconStack;
         private int count;
         private String pinnedRecipeOverride;
+        private final Map<String, String> routePins = new LinkedHashMap<>();
         private volatile ProductionPlan lastPlan;
 
         public static final int MAX_SOLID_COUNT = 9999;
@@ -69,6 +71,16 @@ public final class ProductionQueue {
             return lastPlan;
         }
 
+        public boolean hasRoutePin(ItemKey item) {
+            return routePins.containsKey(item.canonicalKey());
+        }
+
+        /** 当前订单指定的诊断路线；清除后重新使用原有钉选和自动选择。 */
+        public void setRoutePin(ItemKey item, String pin) {
+            if (pin == null) routePins.remove(item.canonicalKey());
+            else routePins.put(item.canonicalKey(), pin);
+        }
+
         public void setLastPlan(ProductionPlan plan) {
             this.lastPlan = plan;
         }
@@ -85,6 +97,23 @@ public final class ProductionQueue {
     private final List<QueueEntry> entries = new ArrayList<>();
     /** 按产出物品规范化键记录的用户锁定 machineId 或 recipeId（从 NEI 界面点击指定）。 */
     private final Map<String, String> pinnedRecipes = new LinkedHashMap<>();
+    private File manualPinsFile;
+    private long manualPinsRevision;
+    private static final java.lang.reflect.Type PIN_MAP =
+            new com.google.gson.reflect.TypeToken<Map<String, String>>() {}.getType();
+
+    public Map<String, String> manualPins() { return Collections.unmodifiableMap(pinnedRecipes); }
+    public long manualPinsRevision() { return manualPinsRevision; }
+
+    private void saveManualPins() {
+        manualPinsRevision++;
+        SuccessfulRecipeRoutes.writeJson(manualPinsFile, pinnedRecipes, PIN_MAP);
+        for (QueueEntry entry : entries) entry.setLastPlan(null);
+        if (lastDiagnosticEntry != null) lastDiagnosticEntry.setLastPlan(null);
+    }
+
+    private Map<String, String> neiFavorites = Collections.emptyMap();
+    private final SuccessfulRecipeRoutes successfulRoutes = new SuccessfulRecipeRoutes();
     private int selectedIndex = -1;
 
     /**
@@ -227,7 +256,7 @@ public final class ProductionQueue {
     public int addWithPinnedRecipe(ItemKey key, ItemStack iconStack, int delta, String machineOrRecipeId) {
         String norm = normalizePin(machineOrRecipeId);
         if (key != null && norm != null) {
-            pinnedRecipes.put(key.canonicalKey(), norm);
+            if (!norm.equals(pinnedRecipes.put(key.canonicalKey(), norm))) saveManualPins();
         }
         int idx = addOrIncrement(key, iconStack, delta);
         if (idx >= 0 && norm != null) {
@@ -241,7 +270,7 @@ public final class ProductionQueue {
         if (key == null || count <= 0) return -1;
         String norm = normalizePin(machineOrRecipeId);
         if (norm != null) {
-            pinnedRecipes.putIfAbsent(key.canonicalKey(), norm);
+            if (pinnedRecipes.putIfAbsent(key.canonicalKey(), norm) == null) saveManualPins();
         }
         entries.add(new QueueEntry(key, iconStack, count, norm));
         selectedIndex = entries.size() - 1;
@@ -253,13 +282,53 @@ public final class ProductionQueue {
         entries.get(index).setPinnedRecipeOverride(machineOrRecipeId);
     }
 
-    public Map<String, String> getEffectivePinnedRecipes(QueueEntry entry) {
-        if (entry == null || entry.pinnedRecipeOverride == null || entry.target == null) {
-            return Collections.unmodifiableMap(pinnedRecipes);
+    public void useSuccessfulRecipeWorld(File dataFile) {
+        successfulRoutes.useWorld(dataFile);
+        File file = dataFile == null ? null : new File(dataFile.getParentFile(), dataFile.getName() + ".pins.json");
+        if (java.util.Objects.equals(file, manualPinsFile)) return;
+        manualPinsFile = file;
+        pinnedRecipes.clear();
+        manualPinsRevision++;
+        if (file == null || !file.isFile()) return;
+        try (java.io.Reader in = java.nio.file.Files.newBufferedReader(file.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
+            Map<String, String> saved = new com.google.gson.Gson().fromJson(in, PIN_MAP);
+            if (saved != null) saved.forEach((key, pin) -> {
+                if (key != null && normalizePin(pin) != null) pinnedRecipes.put(key, pin);
+            });
+        } catch (java.io.IOException | com.google.gson.JsonParseException e) {
+            com.gtnhrts.GtnhRtsMod.LOG.warn("Could not read recipe pins from {}", file, e);
         }
-        Map<String, String> merged = new LinkedHashMap<>(pinnedRecipes);
-        merged.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
-        return Collections.unmodifiableMap(merged);
+    }
+
+    public void rememberSuccessfulRoute(ItemKey target, Map<String, String> route) {
+        successfulRoutes.remember(target, route);
+    }
+
+    public Map<String, String> getSuccessfulRoute(ItemKey target) {
+        return successfulRoutes.get(target);
+    }
+
+    public void forgetSuccessfulRoute(ItemKey target) {
+        successfulRoutes.forget(target);
+    }
+
+    public Map<String, String> getEffectivePinnedRecipes(ItemKey target, int orderCount) {
+        return getPinnedRecipes();
+    }
+
+    public Map<String, String> getEffectivePinnedRecipes(QueueEntry entry) {
+        if (entry == null) return getPinnedRecipes();
+        return Collections.unmodifiableMap(manualPinsFor(entry));
+    }
+
+    private Map<String, String> manualPinsFor(QueueEntry entry) {
+        if (entry.pinnedRecipeOverride == null && entry.routePins.isEmpty()) return getPinnedRecipes();
+        Map<String, String> manual = new LinkedHashMap<>(getPinnedRecipes());
+        if (entry.target != null && entry.pinnedRecipeOverride != null) {
+            manual.put(entry.target.canonicalKey(), entry.pinnedRecipeOverride);
+        }
+        manual.putAll(entry.routePins);
+        return manual;
     }
 
     public int indexOfEntryId(String entryId) {
@@ -297,7 +366,28 @@ public final class ProductionQueue {
         }
     }
 
+    /** 显式删除订单时一并丢弃对应诊断。执行器正常移走缺料单时仍可保留诊断。 */
+    public void discardEntry(String entryId) {
+        QueueEntry entry = findByEntryId(entryId);
+        if (entry == null) return;
+        removeByEntryId(entryId);
+        if (lastDiagnosticEntry == entry || (lastDiagnosticEntry != null
+                && lastDiagnosticEntry.target.equals(entry.target) && !hasQueuedTarget(entry.target))) {
+            clearLastDiagnosticPlan();
+        }
+        if (entry.target.equals(pendingResolutionKey)) clearPendingResolution();
+    }
+
+    public boolean hasQueuedTarget(ItemKey target) {
+        for (QueueEntry entry : entries) {
+            if (entry.target.equals(target)) return true;
+        }
+        return false;
+    }
+
     public void clear() {
+        clearLastDiagnosticPlan();
+        clearPendingResolution();
         entries.clear();
         selectedIndex = -1;
     }
@@ -357,11 +447,13 @@ public final class ProductionQueue {
     public void pinRecipe(ItemKey item, String machineOrRecipeId) {
         if (item == null) return;
         String norm = normalizePin(machineOrRecipeId);
+        String prior = pinnedRecipes.get(item.canonicalKey());
         if (norm == null) {
             pinnedRecipes.remove(item.canonicalKey());
         } else {
             pinnedRecipes.put(item.canonicalKey(), norm);
         }
+        if (!java.util.Objects.equals(prior, norm)) saveManualPins();
         for (QueueEntry e : entries) {
             if (e.target != null && ItemKeyAdapter.MatchLogic.matchesKey(e.target, item)) {
                 e.setPinnedRecipeOverride(norm);
@@ -381,19 +473,16 @@ public final class ProductionQueue {
                                     ItemKey actualOutput,
                                     String pinForPending,
                                     String pinForActual) {
-        if (pending != null) {
-            pinRecipe(pending, pinForPending);
-        }
-        if (actualOutput != null && !actualOutput.equals(pending)) {
-            String effActual = normalizePin(pinForActual) != null ? pinForActual : pinForPending;
-            if (normalizePin(effActual) != null) {
-                pinRecipe(actualOutput, effActual);
-            }
+        if (pending == null || normalizePin(pinForPending) == null) return;
+        pinRecipe(pending, pinForPending);
+        if (actualOutput != null && !actualOutput.equals(pending) && normalizePin(pinForActual) != null) {
+            pinRecipe(actualOutput, pinForActual);
         }
     }
 
     public void clearPinnedRecipes() {
         pinnedRecipes.clear();
+        saveManualPins();
         for (QueueEntry e : entries) {
             e.setPinnedRecipeOverride(null);
         }
@@ -404,16 +493,20 @@ public final class ProductionQueue {
 
     public boolean unpinRecipe(String canonicalItemKey) {
         if (canonicalItemKey == null || canonicalItemKey.isEmpty()) return false;
-        boolean removed = pinnedRecipes.remove(canonicalItemKey) != null;
+        String old = pinnedRecipes.remove(canonicalItemKey);
+        boolean removed = old != null;
+        if (removed) saveManualPins();
         for (QueueEntry e : entries) {
-            if (e.target != null && canonicalItemKey.equals(e.target.canonicalKey()) && e.pinnedRecipeOverride != null) {
+            if (e.target != null && canonicalItemKey.equals(e.target.canonicalKey()) && e.pinnedRecipeOverride != null
+                    && (old == null || old.equals(e.pinnedRecipeOverride))) {
                 e.setPinnedRecipeOverride(null);
                 removed = true;
             }
         }
         if (lastDiagnosticEntry != null && lastDiagnosticEntry.target != null
                 && canonicalItemKey.equals(lastDiagnosticEntry.target.canonicalKey())
-                && lastDiagnosticEntry.pinnedRecipeOverride != null) {
+                && lastDiagnosticEntry.pinnedRecipeOverride != null
+                && (old == null || old.equals(lastDiagnosticEntry.pinnedRecipeOverride))) {
             lastDiagnosticEntry.setPinnedRecipeOverride(null);
             removed = true;
         }
@@ -421,7 +514,19 @@ public final class ProductionQueue {
     }
 
     public Map<String, String> getPinnedRecipes() {
-        return Collections.unmodifiableMap(pinnedRecipes);
+        if (neiFavorites.isEmpty()) return Collections.unmodifiableMap(pinnedRecipes);
+        if (pinnedRecipes.isEmpty()) return neiFavorites;
+        Map<String, String> merged = new LinkedHashMap<>(neiFavorites);
+        merged.putAll(pinnedRecipes);
+        return Collections.unmodifiableMap(merged);
+    }
+
+    /** NEI 是收藏的唯一数据源，取消爱心后下次规划立即使用新的快照。 */
+    public void replaceNeiFavorites(Map<String, String> current) {
+        if (neiFavorites.equals(current)) return;
+        neiFavorites = Collections.unmodifiableMap(new LinkedHashMap<>(current));
+        for (QueueEntry e : entries) e.setLastPlan(null);
+        if (lastDiagnosticEntry != null) lastDiagnosticEntry.setLastPlan(null);
     }
 
     public void beginRecipeResolution(ItemKey item, ItemStack stack) {
@@ -468,9 +573,8 @@ public final class ProductionQueue {
 
     public void setLastDiagnosticPlan(QueueEntry source, ProductionPlan plan) {
         if (source == null || source.target == null || plan == null) return;
-        QueueEntry copy = new QueueEntry(source.target, source.getIconStack(), source.getCount(), source.getPinnedRecipeOverride());
-        copy.setLastPlan(plan);
-        this.lastDiagnosticEntry = copy;
+        source.setLastPlan(plan);
+        this.lastDiagnosticEntry = source;
     }
 
     public QueueEntry getLastDiagnosticEntry() {
@@ -479,6 +583,19 @@ public final class ProductionQueue {
 
     public void clearLastDiagnosticPlan() {
         this.lastDiagnosticEntry = null;
+    }
+
+    /** 重试或补料成功时恢复原订单，保留数量和每个中间件的配方选择。 */
+    public int restoreDiagnosticEntry(QueueEntry entry) {
+        if (entry == null || entry != lastDiagnosticEntry) return -1;
+        int index = entries.indexOf(entry);
+        if (index < 0) {
+            entries.add(entry);
+            index = entries.size() - 1;
+        }
+        selectedIndex = index;
+        clearLastDiagnosticPlan();
+        return index;
     }
 
     public void clearPendingResolution() {
@@ -511,24 +628,18 @@ public final class ProductionQueue {
             }
         }
         if (lastDiagnosticEntry != null && lastDiagnosticEntry.target != null) {
+            if (entries.contains(lastDiagnosticEntry)) {
+                // 已在自己的队列位置验算过，不能再扣一次本单预留的材料。
+                if (lastDiagnosticEntry.getLastPlan().success) restoreDiagnosticEntry(lastDiagnosticEntry);
+                return;
+            }
             Map<String, String> diagPins = getEffectivePinnedRecipes(lastDiagnosticEntry);
             ProductionPlan diagPlan = ProductionPlanner.plan(
                     lastDiagnosticEntry.target, lastDiagnosticEntry.getCount(), true,
                     workingStock, stations, source, diagPins, fluidCellKey);
             lastDiagnosticEntry.setLastPlan(diagPlan);
             if (diagPlan != null && diagPlan.success) {
-                boolean alreadyQueued = false;
-                for (QueueEntry existing : entries) {
-                    if (lastDiagnosticEntry.target.equals(existing.target)) {
-                        alreadyQueued = true;
-                        break;
-                    }
-                }
-                if (!alreadyQueued) {
-                    entries.add(lastDiagnosticEntry);
-                    selectedIndex = entries.size() - 1;
-                }
-                lastDiagnosticEntry = null;
+                restoreDiagnosticEntry(lastDiagnosticEntry);
             }
         }
     }

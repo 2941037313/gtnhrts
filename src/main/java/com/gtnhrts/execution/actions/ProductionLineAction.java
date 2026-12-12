@@ -313,6 +313,12 @@ public final class ProductionLineAction implements IExecutionStep {
                             : st.getMaxStackSize();
                     int actualMove = Math.min(itemCountToMove, Math.max(1, dstSpace));
                     int actualSatisfied = key.isFluid() ? actualMove * perCellMb : actualMove;
+                    String mismatch = run.smeltingMismatch(st);
+                    if (mismatch != null) {
+                        failureReason = mismatch;
+                        phase = Phase.FEED_CLOSE;
+                        return Status.RUNNING;
+                    }
                     clicker.enqueueMoveExact(open, src, dst, actualMove);
                     req.setValue(Math.max(0, need - actualSatisfied));
                     decrementRunRemaining(key, actualSatisfied);
@@ -381,7 +387,7 @@ public final class ProductionLineAction implements IExecutionStep {
 
             case HARVEST_NEXT_PORT: {
                 updateCollectedDelta(mc);
-                if (run.isComplete() || harvestPortIdx >= harvestPorts.size()) {
+                if (run.isComplete() || run.outputBlockedByInventory || harvestPortIdx >= harvestPorts.size()) {
                     return finishHarvestVisit(mc);
                 }
                 ProductionLine.PortBinding pb = harvestPorts.get(harvestPortIdx);
@@ -726,6 +732,7 @@ public final class ProductionLineAction implements IExecutionStep {
                         if (!ItemKeyAdapter.stackMatches(st, target)) continue;
                         Slot dst = findDestinationSlot(slots.playerSlots, st);
                         if (dst == null) {
+                            run.outputBlockedByInventory = true;
                             GtnhRtsMod.LOG.info("[ProdLine] Player inventory full while harvesting from '{}' @{}",
                                     line.name, activePortPos);
                             break;

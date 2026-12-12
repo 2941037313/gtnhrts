@@ -54,6 +54,19 @@ public final class HeadlessContainerHelper {
             if (!autoActive) return !suppressedLateReply;
             return production && !requested;
         }
+
+        /**
+         * 判断非开窗类自动化交互（如潜行贴机器放置方块或安装 GT 覆盖板）触发的意外服务端容器弹窗是否应被静默拦截并立即关闭，
+         * 防止该意外弹窗被误判为玩家手动开窗而将任务永久阻塞在“等待玩家完成容器交互”。
+         */
+        public static boolean shouldSuppressUnintendedAutoGui(boolean manualRequest,
+                                                              boolean explicitAutoOpenRequested,
+                                                              long suppressUnintendedUntilMs,
+                                                              long nowMs) {
+            return !manualRequest
+                    && !explicitAutoOpenRequested
+                    && isSuppressionActive(suppressUnintendedUntilMs, nowMs);
+        }
     }
 
     /** 在 RTS 界面内以无头模式运行时当前挂载的隐藏 GuiContainer（若有）。 */
@@ -64,7 +77,10 @@ public final class HeadlessContainerHelper {
     private static final Set<Container> playerWindows = Collections.newSetFromMap(new WeakHashMap<Container, Boolean>());
     private static long manualOpenUntilMs;
     private static long lastAutoOpenRequestMs;
+    private static NativeGuiOpenAttempt<Container> exactAutoOpen;
     private static long suppressLateAutoContainerUntilMs;
+    /** 非开窗类自动化右键（如放置方块、贴覆盖板）期间开启的意外容器弹窗抑制截止时间戳。 */
+    private static long suppressUnintendedAutoGuiUntilMs;
     private static boolean bogoChecked;
     private static java.lang.reflect.Field bogoCanTakeField;
 
@@ -76,22 +92,54 @@ public final class HeadlessContainerHelper {
 
     /** 记录自动化动作刚刚发出了打开容器请求包（如使用 AE2 无线终端或右键方块）。 */
     public static void markAutoContainerOpenRequested() {
+        exactAutoOpen = null;
+        suppressUnintendedAutoGuiUntilMs = 0L;
         lastAutoOpenRequestMs = System.currentTimeMillis();
+    }
+
+    /** 部分原生工作台会打开两次：本地使用方块时一次，FML 处理服务端通知时再开一次。 */
+    public static void runAutoContainerOpen(NativeGuiOpenAttempt<Container> exact, Runnable rightClick) {
+        markAutoContainerOpenRequested();
+        exactAutoOpen = exact;
+        if (exact != null) exact.beginUse();
+        try { rightClick.run(); }
+        finally { if (exact != null) exact.endUse(); }
     }
 
     /** 玩家实际使用方块/物品后，优先等待其服务端窗口；没有窗口的右键会自然超时。 */
     public static void markManualContainerOpenRequested() {
+        exactAutoOpen = null;
         lastAutoOpenRequestMs = 0L;
         suppressLateAutoContainerUntilMs = 0L;
+        suppressUnintendedAutoGuiUntilMs = 0L;
         manualOpenUntilMs = System.currentTimeMillis() + AUTO_OPEN_CORRELATION_MS;
+    }
+
+    /**
+     * 记录自动化动作刚刚执行了一次明确不希望打开 GUI 容器的世界交互（如贴着机器/仓室潜行放方块或安装 GT 覆盖板）。
+     * 若在 {@code windowMs} 窗口内意外收到服务端开窗事件，将自动拦截并在下一 tick 发送关窗包，绝不污染 {@code playerWindows}。
+     */
+    public static void markAutoNonGuiInteraction(long windowMs) {
+        long now = System.currentTimeMillis();
+        long targetUntil = now + Math.max(200L, Math.min(windowMs, 4000L));
+        if (targetUntil > suppressUnintendedAutoGuiUntilMs) {
+            suppressUnintendedAutoGuiUntilMs = targetUntil;
+        }
     }
 
     public static boolean isPlayerOwnedWindow(Minecraft mc) {
         return isServerContainerOpen(mc) && playerWindows.contains(mc.thePlayer.openContainer);
     }
 
+    static boolean isPersonalInventoryScreen(net.minecraft.client.gui.GuiScreen screen) {
+        return screen instanceof net.minecraft.client.gui.inventory.GuiInventory
+                || screen instanceof net.minecraft.client.gui.inventory.GuiContainerCreative;
+    }
+
     static boolean shouldYieldContainerActions(Minecraft mc) {
-        return isPlayerOwnedWindow(mc) || LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, System.currentTimeMillis());
+        // 背包使用 windowId=0。玩家整理背包时，不能给同一个玩家再挂载机器或 AE2 窗口。
+        return (mc != null && isPersonalInventoryScreen(mc.currentScreen)) || isPlayerOwnedWindow(mc)
+                || LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, System.currentTimeMillis());
     }
 
     /**
@@ -113,8 +161,15 @@ public final class HeadlessContainerHelper {
      * 迟到自动化服务端容器写入了 {@code windowId}，立即补发 {@link C0DPacketCloseWindow} 将其关闭。
      */
     public static void tickDeferredCleanup(Minecraft mc) {
+        if (exactAutoOpen != null && (mc == null || mc.theWorld == null
+                || !LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, System.currentTimeMillis()))) {
+            exactAutoOpen = null;
+        }
         if (activeHeadlessGui != null && (mc == null || mc.thePlayer == null
                 || mc.thePlayer.openContainer != activeHeadlessGui.inventorySlots)) {
+            GtnhRtsMod.LOG.debug("[HeadlessContainer] Lost window {} ({}) on {}",
+                    activeHeadlessGui.inventorySlots.windowId, activeHeadlessGui.inventorySlots.getClass().getSimpleName(),
+                    mc == null || mc.currentScreen == null ? "world" : mc.currentScreen.getClass().getSimpleName());
             activeHeadlessGui = null;
         }
         if (pendingDeferredCloseContainer == null) return;
@@ -284,6 +339,15 @@ public final class HeadlessContainerHelper {
             return clamped;
         }
 
+        public static int chooseProductionSlot(int preferred, boolean[] occupied, int reservedSlots) {
+            int candidate = chooseTargetHotbarSlot(preferred, occupied);
+            if (!occupied[candidate] || (reservedSlots & (1 << candidate)) == 0) return candidate;
+            for (int i = 8; i >= 0; i--) {
+                if ((reservedSlots & (1 << i)) == 0) return i;
+            }
+            return -1;
+        }
+
         public static int resolveLandedHotbarSlot(int chosenHotbar, boolean[] exactStackAndTagMatches) {
             int clamped = Math.max(0, Math.min(8, chosenHotbar));
             if (exactStackAndTagMatches == null || exactStackAndTagMatches.length < 9) {
@@ -313,6 +377,9 @@ public final class HeadlessContainerHelper {
         if (mc == null || mc.thePlayer == null || mc.playerController == null) return false;
         if (isPlayerOwnedWindow(mc)) return false;
         if (mainInvIdx < 0 || mainInvIdx >= 36 || hotbarSlot < 0 || hotbarSlot >= 9) return false;
+        boolean[] occupied = new boolean[9];
+        for (int i = 0; i < occupied.length; i++) occupied[i] = mc.thePlayer.inventory.mainInventory[i] != null;
+        int chosenHotbar = ProductionHotbar.chooseSwapSlot(hotbarSlot, occupied);
         closeServerContainerSafely(mc);
 
         // 安全保护：若此前被打断的点击在玩家鼠标光标上残留了物品，先将其停放到
@@ -331,12 +398,6 @@ public final class HeadlessContainerHelper {
 
         int srcSlot = findPlayerInventoryContainerSlot(mc, mainInvIdx);
         if (srcSlot < 0) return false;
-
-        boolean[] occupied = new boolean[9];
-        for (int i = 0; i < 9; i++) {
-            occupied[i] = mc.thePlayer.inventory.mainInventory[i] != null;
-        }
-        int chosenHotbar = HotbarSwapPolicy.chooseTargetHotbarSlot(hotbarSlot, occupied);
 
         net.minecraft.item.ItemStack rawExpected = mc.thePlayer.inventory.mainInventory[mainInvIdx];
         net.minecraft.item.ItemStack expected = rawExpected != null ? rawExpected.copy() : null;
@@ -485,10 +546,26 @@ public final class HeadlessContainerHelper {
                 open.onContainerClosed(mc.thePlayer);
             } catch (Throwable ignored) {}
             mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
+        } else if (open instanceof com.gtnhrts.ui.planner.RtsDummyContainer && mc.thePlayer.inventoryContainer != null) {
+            // FIX-017：若当前挂载的是纯客户端占位容器 RtsDummyContainer（windowId == 0），无需向服务端发关窗包，直接复位为玩家背包容器
+            mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
         }
         activeHeadlessGui = null;
         pendingDeferredCloseContainer = null;
         pendingDeferredCloseTicks = 0;
+    }
+
+    /**
+     * 当 {@link LiquidCommanderScreen} 或 {@link BuilderScreen} 通过 {@code displayGuiScreen(null)} 关闭时，
+     * 原版 {@code GuiContainer.onGuiClosed()} 不会自动把 {@code thePlayer.openContainer} 还原为 {@code inventoryContainer}；
+     * 此处在无活跃隐藏服务端容器时安全复位，杜绝 {@code RtsDummyContainer} 残留在主世界会话中（FIX-017）。
+     */
+    public static void restorePlayerContainerOnRtsScreenClosed(Minecraft mc, Container screenDummyContainer) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventoryContainer == null) return;
+        Container open = mc.thePlayer.openContainer;
+        if (open == screenDummyContainer || open instanceof com.gtnhrts.ui.planner.RtsDummyContainer) {
+            mc.thePlayer.openContainer = mc.thePlayer.inventoryContainer;
+        }
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -508,9 +585,7 @@ public final class HeadlessContainerHelper {
             return;
         }
 
-        if (mc.currentScreen == null && activeHeadlessGui != null
-                && (event.gui instanceof net.minecraft.client.gui.inventory.GuiInventory
-                || event.gui instanceof net.minecraft.client.gui.inventory.GuiContainerCreative)
+        if (activeHeadlessGui != null && isPersonalInventoryScreen(event.gui)
                 && activeHeadlessGui.inventorySlots == mc.thePlayer.openContainer) {
             closeServerContainerSafely(mc);
         }
@@ -529,7 +604,39 @@ public final class HeadlessContainerHelper {
         long now = System.currentTimeMillis();
         boolean requested = LatePopupPolicy.shouldArmSuppression(lastAutoOpenRequestMs, now);
         boolean late = !autoActive && LatePopupPolicy.isSuppressionActive(suppressLateAutoContainerUntilMs, now);
-        if (LatePopupPolicy.isPlayerOpen(LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, now),
+        boolean manual = LatePopupPolicy.isSuppressionActive(manualOpenUntilMs, now);
+        boolean inventoryTookOver = !manual && requested && isPersonalInventoryScreen(mc.currentScreen);
+        if (inventoryTookOver || LatePopupPolicy.shouldSuppressUnintendedAutoGui(manual, requested, suppressUnintendedAutoGuiUntilMs, now)) {
+            if (activeHeadlessGui != null && activeHeadlessGui != incoming) {
+                try {
+                    activeHeadlessGui.onGuiClosed();
+                } catch (Throwable ignored) {}
+            }
+            mc.thePlayer.openContainer = container;
+            activeHeadlessGui = incoming;
+            pendingDeferredCloseContainer = container;
+            pendingDeferredCloseTicks = 20;
+            event.setCanceled(true);
+            GtnhRtsMod.LOG.debug("[HeadlessContainer] Deferred close of {} ({})", incoming.getClass().getSimpleName(),
+                    inventoryTookOver ? "player inventory open" : "unexpected automation window");
+            return;
+        }
+        if (exactAutoOpen != null && requested && autoActive && !manual) {
+            NativeGuiOpenAttempt.Event kind = exactAutoOpen.observe(incoming.getClass().getName(), container, container.windowId == 0);
+            if (kind == NativeGuiOpenAttempt.Event.LOCAL_PREVIEW) {
+                // 客户端正在处理方块交互，此时不要改动玩家当前打开的容器。
+                // FML 会另建实际容器，并在 GuiOpenEvent 返回后设置它的窗口编号。
+                event.setCanceled(true);
+                GtnhRtsMod.LOG.debug("[HeadlessContainer] Ignored local workbench preview; waiting for FML server window");
+                return;
+            }
+            exactAutoOpen = null;
+            if (kind == NativeGuiOpenAttempt.Event.FOREIGN) {
+                lastAutoOpenRequestMs = 0L;
+                requested = false;
+            }
+        }
+        if (LatePopupPolicy.isPlayerOpen(manual,
                 autoActive, TaskManager.get().isProductionControlActive(), requested, late)) {
             // GuiOpenEvent 到达时 windowId 可能尚未写入，按 Container 对象记录归属。
             if (activeHeadlessGui == null || activeHeadlessGui.inventorySlots != container) {

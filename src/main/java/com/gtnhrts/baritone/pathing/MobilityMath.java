@@ -532,4 +532,175 @@ public final class MobilityMath {
         float gentlePitch = Math.max(-14.0F, Math.min(14.0F, rawPitch * 0.30F));
         return new float[] { yaw, gentlePitch };
     }
+
+    /**
+     * 纯 Java 可无头测试的铁门 / IC2 防爆合金门（{@code BlockIC2Door}）红石机关识别与单双侧方向性通行策略（FIX-066）：
+     * <ul>
+     *   <li>同时识别门脚紧邻压力板、门框直连或附着墙体强充能的按钮（{@code BUTTON}）与拉杆（{@code LEVER}）；</li>
+     *   <li>严格按进入方向 {@code (fromX, fromZ) -> (doorX, doorZ)} 校验当前一侧是否存在可踩踏压力板或未隔墙的可触及按钮/拉杆，
+     *       杜绝仅外侧有压力板而内侧既无踏板又未点按钮时角色直接撞击闭合防爆门死锁；</li>
+     *   <li>触发优先级固定为「脚下压力板（0 点击自动关门） &gt; 同侧按钮（脉冲自动回弹保超净间 10000 洁净度） &gt; 同侧拉杆」。</li>
+     * </ul>
+     */
+    public static final class RedstoneDoorPolicy {
+        /** 压力板碰撞垫有效范围仅 [0.0625..0.9375]，进门前必须将站位收敛至方块正中心 0.18m 半径内再穿门。 */
+        public static final double PRESSURE_PLATE_CENTER_RADIUS = 0.18D;
+        /** MC 1.7.10 门扇闭合时的薄门板厚度（3/16 = 0.1875 格）。 */
+        public static final double DOOR_SLAB_THICKNESS = 0.1875D;
+        /** 穿门后在出口完整格中心 (exitX+0.5, exitZ+0.5) 的出清判定半径（0.5 - 0.18 - 玩家半宽 0.30 = 0.02m 安全余量，确保碰撞箱 100% 脱离门框）。 */
+        public static final double DOORWAY_EXIT_CLEAR_RADIUS = 0.18D;
+
+        public enum TriggerKind {
+            NONE,
+            PRESSURE_PLATE,
+            BUTTON,
+            LEVER
+        }
+
+        private RedstoneDoorPolicy() {}
+
+        /** 判断对角斜切移动 {@code (x,z) -> (x+dx, z+dz)} 是否涉及任何门或栅栏门格；凡穿门进出严禁对角切角，必须走正交轴线！ */
+        public static boolean shouldForbidDiagonalNearDoor(boolean startIsDoor,
+                                                           boolean destIsDoor,
+                                                           boolean sideAIsDoor,
+                                                           boolean sideBIsDoor) {
+            return startIsDoor || destIsDoor || sideAIsDoor || sideBIsDoor;
+        }
+
+        /** 判断角色站在进门侧压力板格准备迈入尚未打开的铁门/防爆门时，是否应先向踏板正中心微调并驻留等待门扇打开后再直行穿门。 */
+        public static boolean shouldHoldOnPlateUntilDoorOpens(boolean doorCurrentlyOpen,
+                                                              boolean hasPlateOnApproachTile,
+                                                              int waitedTicksOnPlate,
+                                                              int maxPlateWaitTicks) {
+            return !doorCurrentlyOpen && hasPlateOnApproachTile && waitedTicksOnPlate < maxPlateWaitTicks;
+        }
+
+        /**
+         * 根据 MC 1.7.10 {@code BlockDoor.func_150011_b} 下半门元数据低 2 位朝向（{@code lowerDoorMeta & 3}）与精确坐标，
+         * 判定实体当前处于闭合 {@code 0.1875} 薄门板的哪一侧（返回指向实体所在无遮挡侧的正交单位向量 {@code {sideX, sideZ}}）。
+         * <p>
+         * 典型夹心死区场景：门位于 {@code (360, 4, -278)} 且 {@code lowerDoorMeta & 3 == 0}（薄门板贴西侧 {@code x ∈ [360.0, 360.1875]}），
+         * 当玩家站在门方块格内 {@code posX = 360.4875} 时，其碰撞箱 {@code [360.1875, 360.7875]} 实际位于薄门板东侧 {@code {+1, 0}}，
+         * 此时仅允许退后重踩东侧 {@code (361, 4, -278)} 压力板或点击东侧按钮开门，严禁隔门去寻路西侧 {@code (359)} 机关！
+         */
+        public static int[] resolvePlayerSideOfClosedDoor(int doorX, int doorZ, int lowerDoorMeta,
+                                                          double entityX, double entityZ) {
+            int facing = lowerDoorMeta & 3;
+            double halfSlab = DOOR_SLAB_THICKNESS * 0.5D; // 0.09375D
+            switch (facing) {
+                case 0: // 闭合薄门板贴西边缘 x ∈ [0.0, 0.1875]
+                    return (entityX < doorX + halfSlab) ? new int[]{-1, 0} : new int[]{1, 0};
+                case 1: // 闭合薄门板贴北边缘 z ∈ [0.0, 0.1875]
+                    return (entityZ < doorZ + halfSlab) ? new int[]{0, -1} : new int[]{0, 1};
+                case 2: // 闭合薄门板贴东边缘 x ∈ [0.8125, 1.0]
+                    return (entityX <= doorX + 1.0D - halfSlab) ? new int[]{-1, 0} : new int[]{1, 0};
+                case 3: // 闭合薄门板贴南边缘 z ∈ [0.8125, 1.0]
+                default:
+                    return (entityZ <= doorZ + 1.0D - halfSlab) ? new int[]{0, -1} : new int[]{0, 1};
+            }
+        }
+
+        /** 判断从精确位置 {@code (playerX, playerZ)} 迈向目标格 {@code (targetX, targetZ)} 是否需要横穿当前闭合的 {@code 0.1875} 薄门板。 */
+        public static boolean doesStepCrossClosedDoorSlab(int doorX, int doorZ, int lowerDoorMeta,
+                                                          double playerX, double playerZ,
+                                                          int targetX, int targetZ) {
+            int[] playerSide = resolvePlayerSideOfClosedDoor(doorX, doorZ, lowerDoorMeta, playerX, playerZ);
+            int[] targetSide = resolvePlayerSideOfClosedDoor(
+                    doorX, doorZ, lowerDoorMeta, targetX + 0.5D, targetZ + 0.5D);
+            return playerSide[0] != targetSide[0] || playerSide[1] != targetSide[1];
+        }
+
+        /** 根据 MC 1.7.10 按钮/拉杆的低 3 位元数据解析其附着并强充能的实体墙面/地板/天花板方块坐标。 */
+        public static int[] resolveAttachedAnchorBlock(int tx, int ty, int tz, TriggerKind kind, int meta) {
+            int orient = meta & 7;
+            if (kind == TriggerKind.BUTTON) {
+                switch (orient) {
+                    case 1: return new int[]{tx - 1, ty, tz};
+                    case 2: return new int[]{tx + 1, ty, tz};
+                    case 3: return new int[]{tx, ty, tz - 1};
+                    case 4: return new int[]{tx, ty, tz + 1};
+                    default: return new int[]{tx, ty, tz};
+                }
+            }
+            if (kind == TriggerKind.LEVER) {
+                switch (orient) {
+                    case 1: return new int[]{tx - 1, ty, tz};
+                    case 2: return new int[]{tx + 1, ty, tz};
+                    case 3: return new int[]{tx, ty, tz - 1};
+                    case 4: return new int[]{tx, ty, tz + 1};
+                    case 5:
+                    case 6: return new int[]{tx, ty - 1, tz};
+                    case 0:
+                    case 7: return new int[]{tx, ty + 1, tz};
+                    default: return new int[]{tx, ty, tz};
+                }
+            }
+            return new int[]{tx, ty, tz};
+        }
+
+        /** 判断位于 {@code (tx, ty, tz)} 的红石机关在激活时能否在红石拓扑上充能打开双格门 {@code (doorX, doorBaseY..doorBaseY+1, doorZ)}。 */
+        public static boolean canTriggerPowerDoor(int doorX, int doorBaseY, int doorZ,
+                                                  int tx, int ty, int tz,
+                                                  TriggerKind kind, int meta) {
+            if (kind == null || kind == TriggerKind.NONE) {
+                return false;
+            }
+            if (kind == TriggerKind.PRESSURE_PLATE) {
+                return ty == doorBaseY && (Math.abs(tx - doorX) + Math.abs(tz - doorZ) == 1);
+            }
+            if (isSixAdjacentToDoor(doorX, doorBaseY, doorZ, tx, ty, tz)) {
+                return true;
+            }
+            int[] anchor = resolveAttachedAnchorBlock(tx, ty, tz, kind, meta);
+            return isSixAdjacentToDoor(doorX, doorBaseY, doorZ, anchor[0], anchor[1], anchor[2]);
+        }
+
+        private static boolean isSixAdjacentToDoor(int doorX, int doorBaseY, int doorZ, int x, int y, int z) {
+            int horiz = Math.abs(x - doorX) + Math.abs(z - doorZ);
+            int dy0 = Math.abs(y - doorBaseY);
+            int dy1 = Math.abs(y - (doorBaseY + 1));
+            return (horiz + dy0 == 1) || (horiz + dy1 == 1);
+        }
+
+        /**
+         * 判断玩家从本侧立足格 {@code (fromX, fromY, fromZ)} 迈向闭合铁门/防爆门 {@code (doorX, doorBaseY, doorZ)} 时，
+         * 能否在门尚未打开前直接踩到或无隔墙触及位于 {@code (tx, ty, tz)} 的红石机关。
+         */
+        public static boolean isTriggerAccessibleFromApproachSide(int doorX, int doorBaseY, int doorZ,
+                                                                  int fromX, int fromY, int fromZ,
+                                                                  int tx, int ty, int tz,
+                                                                  TriggerKind kind, int meta) {
+            if (!canTriggerPowerDoor(doorX, doorBaseY, doorZ, tx, ty, tz, kind, meta)) {
+                return false;
+            }
+            int stepOx = fromX - doorX;
+            int stepOz = fromZ - doorZ;
+            if (kind == TriggerKind.PRESSURE_PLATE) {
+                if (stepOx == 0 && stepOz == 0) {
+                    return false;
+                }
+                return tx == fromX && tz == fromZ && Math.abs(fromY - doorBaseY) <= 1;
+            }
+            if (Math.abs(stepOx) + Math.abs(stepOz) == 1) {
+                int sideDot = (tx - doorX) * stepOx + (tz - doorZ) * stepOz;
+                return sideDot > 0 || (sideDot == 0 && tx == fromX && tz == fromZ);
+            }
+            return Math.abs(tx - fromX) <= 1 && Math.abs(tz - fromZ) <= 1 && Math.abs(ty - fromY) <= 2;
+        }
+
+        /** 计算同侧候选红石开门机关的优先级评分（越低越优先：压力板 &lt; 脉冲按钮 &lt; 常驻拉杆）。 */
+        public static int triggerPriorityScore(TriggerKind kind, double distSqToSrc) {
+            if (kind == TriggerKind.PRESSURE_PLATE) {
+                return 0;
+            }
+            int distPenalty = (int) Math.round(Math.max(0.0D, distSqToSrc) * 10.0D);
+            if (kind == TriggerKind.BUTTON) {
+                return 100 + distPenalty;
+            }
+            if (kind == TriggerKind.LEVER) {
+                return 500 + distPenalty;
+            }
+            return Integer.MAX_VALUE;
+        }
+    }
 }

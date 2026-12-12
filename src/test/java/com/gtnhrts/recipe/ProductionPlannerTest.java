@@ -50,6 +50,85 @@ class ProductionPlannerTest {
     }
 
     @Test
+    void diodeUsesTheAvailableGlassVariantFromTheExtractor() {
+        MapRecipeSource recipes = new MapRecipeSource();
+        ItemKey gtGlass = ItemKey.fluid("molten.glass");
+        ItemKey forestryGlass = ItemKey.fluid("glass");
+        ItemKey quartzite = ItemKey.of("gt:quartzite_dust");
+        ItemKey wire = ItemKey.of("gt:fine_copper_wire");
+        ItemKey powder = ItemKey.of("gt:small_gallium_arsenide_dust");
+        ItemKey diode = ItemKey.of("gt:diode");
+        recipes.add(new RecipeStep("melt", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor", 1, -1, 1,
+                List.of(IngredientSpec.consumed(quartzite, 1)), List.of(), false, gtGlass, 72, List.of()));
+        for (ItemKey fluid : List.of(forestryGlass, gtGlass)) {
+            recipes.add(new RecipeStep("assemble:" + fluid.registryId, RecipeStep.Kind.GT_MACHINE,
+                    "gt.recipe.assembler", 1, 4, 1, List.of(IngredientSpec.consumed(wire, 4),
+                    IngredientSpec.consumed(powder, 1), IngredientSpec.consumed(fluid, 288)),
+                    List.of(), false, diode, 2, List.of()));
+        }
+        List<WorldStation> stations = List.of(
+                WorldStation.gtMachine(new BlockPos3(1, 64, 0), "gt.recipe.fluidextractor", "提取机", 1, 1, -1),
+                WorldStation.gtMachine(new BlockPos3(2, 64, 0), "gt.recipe.assembler", "组装机", 1, 2, 4));
+        ProductionPlan plan = ProductionPlanner.plan(diode, 1, Map.of(quartzite, 4, wire, 4, powder, 1),
+                stations, recipes);
+        assertTrue(plan.success, plan.summary);
+        assertEquals(2, plan.stages.size());
+        assertEquals(288, plan.stages.get(0).expectedOutputCount);
+        assertEquals(gtGlass, plan.stages.get(0).recipe.primaryOutput);
+        assertEquals(288, plan.stages.get(1).consumedInputs.get(gtGlass).intValue());
+    }
+
+    @Test
+    void failedHopperOrderDoesNotRecommendTheChestGiftCycle() {
+        ItemKey hopper = ItemKey.of("minecraft:hopper");
+        ItemKey chest = ItemKey.of("minecraft:chest");
+        ItemKey gift = ItemKey.of("test:gift");
+        ItemKey orchid = ItemKey.of("test:orchid");
+        MapRecipeSource source = new MapRecipeSource();
+        source.add(new RecipeStep("grid:hopper", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumed(chest, 1), IngredientSpec.consumed(IRON_INGOT, 1)),
+                List.of(), false, hopper, 1, List.of()));
+        source.add(new RecipeStep("grid:unwrap", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumed(gift, 1)), List.of(), false, chest, 1, List.of()));
+        source.add(new RecipeStep("grid:wrap", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumed(chest, 1), IngredientSpec.consumed(orchid, 1)),
+                List.of(), false, gift, 1, List.of()));
+
+        ProductionPlan blocked = ProductionPlanner.plan(hopper, 8, Map.of(), List.of(), source);
+        assertFalse(blocked.success);
+        assertTrue(blocked.hasFailedRoute());
+        assertFalse(blocked.availabilitySummary().contains(gift.displayName));
+        assertFalse(blocked.missing.stream().anyMatch(m -> orchid.equals(m.item)));
+        assertTrue(blocked.stages.isEmpty());
+
+        ProductionPlan shortOne = ProductionPlanner.plan(hopper, 8, Map.of(gift, 8, IRON_INGOT, 7), List.of(), source);
+        assertFalse(shortOne.success);
+        assertTrue(shortOne.missing.stream().anyMatch(m -> IRON_INGOT.equals(m.item) && m.missingCount == 1));
+        ProductionPlan ready = ProductionPlanner.plan(hopper, 8, Map.of(gift, 8, IRON_INGOT, 8), List.of(), source);
+        assertTrue(ready.success, ready.summary);
+        assertFalse(ready.hasFailedRoute());
+    }
+
+    @Test
+    void reservesExactIngredientBeforeFlexibleGridSlotAndChoosesStockedRecipe() {
+        ItemKey out = ItemKey.of("test:board");
+        ItemKey either = ItemKey.of("test:alternate");
+        MapRecipeSource source = new MapRecipeSource();
+        source.add(new RecipeStep("grid:missing", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumed(COPPER_INGOT, 1)), List.of(), false, out, 1, List.of()));
+        source.add(new RecipeStep("grid:stock", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumedAny(List.of(IRON_PLATE, either), 1, "plate"),
+                        IngredientSpec.consumed(IRON_PLATE, 1)), List.of(), false, out, 1, List.of()));
+        ProductionPlan plan = ProductionPlanner.plan(out, 1, Map.of(IRON_PLATE, 1, either, 1), List.of(), source);
+        assertTrue(plan.success, plan.summary);
+        assertEquals("grid:stock", plan.rootTree.recipe.recipeId);
+        assertEquals(Map.of(IRON_PLATE, 1, either, 1), plan.stages.get(0).consumedInputs);
+        assertFalse(ProductionPlanner.plan(out, 1, Map.of(IRON_PLATE, 1), List.of(), source).success);
+        assertEquals("grid:missing", ProductionPlanner.plan(out, 1, Map.of(COPPER_INGOT, 1), List.of(), source)
+                .rootTree.recipe.recipeId);
+    }
+
+    @Test
     void additionalStockedOutputWithoutMatchingRecipeIsNotAMissingIngredient() {
         Map<ItemKey, Integer> stock = Map.of(IRON_PLATE, 10_000_000);
         ProductionPlan plan = ProductionPlanner.plan(IRON_PLATE, 1, true, stock, List.of(),
@@ -61,6 +140,32 @@ class ProductionPlannerTest {
         assertTrue(ProductionPlanner.plan(IRON_PLATE, 1, false, stock, List.of(),
                 new MapRecipeSource(), Map.of()).success);
     }
+    @Test
+    void treeChoiceChecksOrderQuantityAndKeepsStockedOreAlternatives() {
+        MapRecipeSource source = new MapRecipeSource();
+        RecipeStep grid = new RecipeStep("grid:hammer", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumedAny(List.of(IRON_INGOT, BRONZE_INGOT), 6, "metal")),
+                List.of(), false, GT_HAMMER, 1, List.of());
+        RecipeStep other = new RecipeStep("grid:other_hammer", RecipeStep.Kind.CRAFTING_2X2, grid.machineId,
+                0, -1, 1, grid.inputs, List.of(), false, GT_HAMMER, 1, List.of());
+        RecipeStep machine = new RecipeStep("machine:hammer", RecipeStep.Kind.GT_MACHINE, "gt.recipe.lathe",
+                1, -1, 1, grid.inputs, List.of(), false, GT_HAMMER, 1, List.of());
+        source.add(grid);
+        source.add(other);
+        source.add(machine);
+        Map<ItemKey, Integer> stock = Map.of(BRONZE_INGOT, 6);
+        assertEquals(List.of(grid, other), ProductionPlanner.recipeChoiceCandidates(
+                GT_HAMMER, 1, stock, List.of(), source, null));
+        String pin = PinnedRecipeSpec.encodeIndexedChoice(other);
+        assertFalse(PinnedRecipeSpec.matchesExactRecipe(grid, pin));
+        Map<String, String> pins = Map.of(GT_HAMMER.canonicalKey(), pin);
+        ProductionPlan one = ProductionPlanner.plan(GT_HAMMER, 1, true, stock, List.of(), source, pins);
+        assertTrue(one.success, one.summary);
+        assertEquals("grid:other_hammer", one.rootTree.recipe.recipeId);
+        assertEquals(stock, one.stages.get(0).consumedInputs);
+        assertFalse(ProductionPlanner.plan(GT_HAMMER, 2, true, stock, List.of(), source, pins).success);
+    }
+
     @Test
     void gridOrderUsesHigherYieldForSticksUnlessWorkbenchRecipeIsPinned() {
         ItemKey pick = ItemKey.of("minecraft:wooden_pickaxe");

@@ -450,7 +450,8 @@ public final class StorageAccessConfig {
             case BLACKLIST:
                 return withinRange && !isBlacklisted;
             case WHITELIST:
-                return isWhitelisted && (!whitelistRespectsRange || withinRange);
+                // [FIX-072]：黑名单永远拥有最高否决优先级（即便坐标位于白名单区域内，只要被拉黑也一律禁用）！
+                return !isBlacklisted && isWhitelisted && (!whitelistRespectsRange || withinRange);
             case HYBRID:
                 if (isBlacklisted) return false;
                 if (isWhitelisted) {
@@ -462,6 +463,68 @@ public final class StorageAccessConfig {
                 return !hasAnyWhitelistEntries && withinRange;
             default:
                 return withinRange && !isBlacklisted;
+        }
+    }
+
+    /**
+     * 综合黑/白/混合过滤模式与 {@link PassiveBlacklistStore} 的全类型工作站（熔炉、GT 机器、多方块、工作台、匠魂台、水源等）准入检查（FIX-072）：
+     * <ul>
+     *   <li>黑名单拥有最高否决优先级：命中存储黑名单或机器黑名单的站点一律不可见、不可用；</li>
+     *   <li>当处于 {@link StorageFilterMode#WHITELIST} 模式（或非包含范围的 {@link StorageFilterMode#HYBRID} 且已配置白名单条目）时，
+     *       执行闭世界白名单隔离——白名单外的野生/地牢熔炉与机器 100% 被过滤屏蔽；</li>
+     *   <li>默认 {@link StorageFilterMode#BLACKLIST} 模式下保持原有机器扫描范围行为不变。</li>
+     * </ul>
+     */
+    public synchronized boolean isStationPermitted(BlockPos3 pos, BlockPos3 playerFeet) {
+        if (pos == null) return false;
+        if (WorldStation.AE2_WIRELESS_POS.equals(pos) || WorldStation.isVirtualBackpackPos(pos)) {
+            return isStorageReadable(pos, playerFeet);
+        }
+        boolean passiveBlacklisted = (isolatedTestFile == null) && PassiveBlacklistStore.get().isBlacklisted(pos);
+        boolean blacklisted = isInStorageBlacklist(pos) || passiveBlacklisted;
+        boolean whitelisted = isInStorageWhitelist(pos);
+        return evaluateStationAccess(
+                pos,
+                playerFeet,
+                Math.max(storageScanRadius, RtsConfig.stationScanRadius),
+                storageScanVerticalRadius,
+                filterMode,
+                whitelisted,
+                blacklisted,
+                hasAnyWhitelistEntries(),
+                whitelistRespectsRange,
+                hybridIncludeInRange);
+    }
+
+    /** 纯无头可测的全工位（含原版熔炉与机器）黑/白名单闭世界准入规则求值器（FIX-072）。 */
+    public static boolean evaluateStationAccess(BlockPos3 pos,
+                                                BlockPos3 playerFeet,
+                                                int stationRadius,
+                                                int verticalRadius,
+                                                StorageFilterMode mode,
+                                                boolean isWhitelisted,
+                                                boolean isBlacklisted,
+                                                boolean hasAnyWhitelistEntries,
+                                                boolean whitelistRespectsRange,
+                                                boolean hybridIncludeInRange) {
+        if (pos == null || isBlacklisted) return false;
+        StorageFilterMode m = mode != null ? mode : StorageFilterMode.BLACKLIST;
+        switch (m) {
+            case WHITELIST:
+                return isWhitelisted && (!whitelistRespectsRange
+                        || isWithinStorageRange(pos, playerFeet, stationRadius, verticalRadius));
+            case HYBRID:
+                if (isWhitelisted) {
+                    return hybridIncludeInRange || !whitelistRespectsRange
+                            || isWithinStorageRange(pos, playerFeet, stationRadius, verticalRadius);
+                }
+                if (hybridIncludeInRange || !hasAnyWhitelistEntries) {
+                    return true;
+                }
+                return false;
+            case BLACKLIST:
+            default:
+                return true;
         }
     }
 

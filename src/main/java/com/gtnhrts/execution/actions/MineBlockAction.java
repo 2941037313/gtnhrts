@@ -61,6 +61,8 @@ public final class MineBlockAction implements IExecutionStep {
     private int postBreakCooldownTicks;
     private int collectTicks;
     private boolean collectWalkStarted;
+    /** 当前挖掘阶段选定并锁定的快捷栏工具槽位（0..8），防止多 tick 挖掘中途被意外切走。 */
+    private int equippedHotbarSlot = -1;
     private GtnhToolMatcher.MatchResult lastToolMatch;
     private String failureReason = "";
 
@@ -213,8 +215,7 @@ public final class MineBlockAction implements IExecutionStep {
                         InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
                         if (aim != null && aim.hit != null
                                 && aim.hit.blockX == pos.x && aim.hit.blockY == pos.y && aim.hit.blockZ == pos.z) {
-                            mc.thePlayer.rotationYaw = aim.rotation.yaw;
-                            mc.thePlayer.rotationPitch = aim.rotation.pitch;
+                            BaritoneEngine.get().input().faceInteraction(mc.thePlayer, aim.rotation);
                             if (mc.getNetHandler() != null) {
                                 mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                                         aim.rotation.yaw, aim.rotation.pitch, mc.thePlayer.onGround));
@@ -273,6 +274,12 @@ public final class MineBlockAction implements IExecutionStep {
     }
 
     private Status executeMiningTick(Minecraft mc, Block blk, InputOverrideHandler.AimHit precomputedAim) {
+        // 每 tick 强制校验并恢复已锁定的快捷栏挖掘工具槽位，确保服务端手持物品与客户端破损计算一致
+        if (equippedHotbarSlot >= 0 && equippedHotbarSlot < 9
+                && mc.thePlayer.inventory.currentItem != equippedHotbarSlot) {
+            mc.thePlayer.inventory.currentItem = equippedHotbarSlot;
+            mc.playerController.updateController();
+        }
         // Bug #10：挖掘中途一旦检测到工具损坏或濒临碎裂立即中断重配，绝不傻傻空手硬撸 400 tick！
         if (lastToolMatch != null && lastToolMatch.slot >= 0) {
             net.minecraft.item.ItemStack curHeld = mc.thePlayer.inventory.getCurrentItem();
@@ -281,12 +288,24 @@ public final class MineBlockAction implements IExecutionStep {
                 return prepareToolAndStartMining(mc);
             }
         }
+        com.gtnhrts.mixins.MixinPlayerControllerMP accessor =
+                (com.gtnhrts.mixins.MixinPlayerControllerMP) mc.playerController;
         if (++mineTicks > 400) {
+            boolean wasHitting = accessor != null && accessor.gtnhrts$isHittingBlock();
+            float lastDmg = accessor != null ? accessor.gtnhrts$getBlockDamage() : 0.0F;
             stopBreaking(mc);
+            GtnhRtsMod.LOG.warn("[MineBlock] Mining @{} timed out after 400 ticks (hitting={}, dmg={}, slot={}, diag={})",
+                    pos, wasHitting, lastDmg, mc.thePlayer.inventory.currentItem,
+                    lastToolMatch != null ? lastToolMatch.diagnostic : "none");
             failureReason = "Mining @" + pos + " timed out after 400 ticks";
             return Status.FAILED;
         }
-        if (mineTicks % 90 == 0 && repositionAttempts < 2) {
+        // 仅当达到 90 tick 倍数且挖掘破损进度确实停滞在 <= 0.01F 时才重新寻路换站位，绝不打断正在正常推进的高硬度方块挖掘
+        if (com.gtnhrts.execution.GtnhToolMatchLogic.shouldRepositionDuringMining(
+                mineTicks,
+                repositionAttempts,
+                accessor != null && accessor.gtnhrts$isHittingBlock(),
+                accessor != null ? accessor.gtnhrts$getBlockDamage() : 0.0F)) {
             repositionAttempts++;
             stopBreaking(mc);
             pathStarted = false;
@@ -312,13 +331,16 @@ public final class MineBlockAction implements IExecutionStep {
         EntityPlayerSP player = mc.thePlayer;
         float liveRel = blk.getPlayerRelativeBlockHardness(player, mc.theWorld, pos.x, pos.y, pos.z);
         if (liveRel >= 1.0F) {
+            // 单 tick 秒破方块前先解除持续挖掘保护标志，并同步当前手持槽位后直接发送单击破坏包
+            com.gtnhrts.baritone.control.BaritoneHookBridge.setBreakingBlock(false);
             BaritoneEngine.get().input().setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
-            player.rotationYaw = aim.rotation.yaw;
-            player.rotationPitch = aim.rotation.pitch;
+            BaritoneEngine.get().input().faceInteraction(player, aim.rotation);
             if (mc.getNetHandler() != null) {
                 mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                         aim.rotation.yaw, aim.rotation.pitch, player.onGround));
             }
+            // 秒破点击前强制同步服务端当前快捷栏手持槽位，确保工具挖掘等级立即生效
+            accessor.gtnhrts$syncCurrentPlayItem();
             mc.playerController.clickBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
             player.swingItem();
             instantSettleTicks = 0;
@@ -327,27 +349,33 @@ public final class MineBlockAction implements IExecutionStep {
         }
 
         // 2) 多 tick 持续挖掘（0 < liveRel < 1.0F，例如 GT 扳手、电钻、普通镐、木头）：
-        //    - 当打开了 3D 建造/指挥官 GUI、启用了 RTS 外部视角相机或游戏窗口未获焦点时，
-        //      MC 1.7.10 会跳过 func_147115_a()，且 entityRenderer.getMouseOver() 会从高空相机发出错误射线！
-        //      此时直接驱动合法生存模式的 playerController.clickBlock / onPlayerDamageBlock，
+        //    - 当打开了 3D 建造/指挥官 GUI、启用了 RTS 外部视角相机、处于生产视角保持模式或游戏窗口未获焦点时，
+        //      MC 1.7.10 会跳过 func_147115_a() 或因 !inGameHasFocus 每 tick 调用 resetBlockRemoving()！
+        //      此时必须置位 BaritoneHookBridge.setBreakingBlock(true) 激活 MixinPlayerControllerMPGuard，
+        //      并直接驱动合法生存模式的 playerController.clickBlock / onPlayerDamageBlock，
         //      严格锁定目标坐标 (pos.x, pos.y, pos.z) 并同步发送 C05PacketPlayerLook。
         //    - 否则在常规第一人称聚焦状态下，锁定视角朝向、核验 mc.objectMouseOver == pos，
         //      并按住 CLICK_LEFT（一旦在 Phase.START 检测到 isAir==true 立即松开 -> 零附带误伤）。
         InputOverrideHandler in = BaritoneEngine.get().input();
         in.setLookTarget(aim.rotation, false);
-        player.rotationYaw = aim.rotation.yaw;
-        player.rotationPitch = aim.rotation.pitch;
+        in.faceInteraction(player, aim.rotation);
         boolean directControllerMode = com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(
                 mc.currentScreen != null,
                 mc.renderViewEntity != player,
-                mc.inGameHasFocus);
+                mc.inGameHasFocus,
+                in.keepsPlayerView());
         if (directControllerMode) {
             in.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
-            if ((!startedDamagePacket || (mineTicks % 4 == 0)) && mc.getNetHandler() != null) {
+            // 置位持续挖掘守卫标志以阻止失焦/GUI 状态下原版 resetBlockRemoving() 每 tick 清零破损进度，并在挖掘状态丢失时重发 clickBlock
+            com.gtnhrts.baritone.control.BaritoneHookBridge.setBreakingBlock(
+                    com.gtnhrts.execution.GtnhToolMatchLogic.requiresBreakingBlockGuard(true, false));
+            accessor.gtnhrts$syncCurrentPlayItem();
+            if ((!startedDamagePacket || !accessor.gtnhrts$isHittingBlock() || (mineTicks % 4 == 0))
+                    && mc.getNetHandler() != null) {
                 mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                         aim.rotation.yaw, aim.rotation.pitch, player.onGround));
             }
-            if (!startedDamagePacket) {
+            if (!startedDamagePacket || !accessor.gtnhrts$isHittingBlock()) {
                 mc.playerController.clickBlock(pos.x, pos.y, pos.z, aim.hit.sideHit);
                 startedDamagePacket = true;
             } else {
@@ -364,7 +392,8 @@ public final class MineBlockAction implements IExecutionStep {
                 && mop.typeOfHit == net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK
                 && mop.blockX == pos.x && mop.blockY == pos.y && mop.blockZ == pos.z;
         if (crosshairLocked) {
-            in.setInput(InputOverrideHandler.Input.CLICK_LEFT, true);
+            // 准星已精确锁定目标方块时，通过 aimToBreak 持续保持朝向并按下左键推进挖掘
+            in.aimToBreak(pos, aim);
         } else {
             in.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
         }
@@ -395,6 +424,9 @@ public final class MineBlockAction implements IExecutionStep {
         GtnhToolMatcher.MatchResult match = GtnhToolMatcher.selectBestToolFromInventory(
                 player, mc.theWorld, pos, enforceExactToolAndNoAoE);
         this.lastToolMatch = match;
+        // 记录本次精准挖掘选出的工具槽位与匹配诊断摘要以便排查挖掘超时
+        GtnhRtsMod.LOG.info("[MineBlock] Preparing mine @{} (matchedSlot={}, diag={})",
+                pos, match.slot, match.diagnostic);
 
         if (match.slot == GtnhToolMatcher.SLOT_UNBREAKABLE) {
             failureReason = RtsI18n.zhEn("目标方块不可破坏 @", "Target block is unbreakable @") + pos;
@@ -412,6 +444,7 @@ public final class MineBlockAction implements IExecutionStep {
             }
             // 软方块无对口工具回退（如无铲/斧挖泥土、木头、作物架）：主动切走任何 AoE 范围工具！
             selectNonAoEHandSlot(mc);
+            equippedHotbarSlot = player.inventory.currentItem;
             startedDamagePacket = false;
             phase = Phase.MINING;
             return Status.RUNNING;
@@ -419,6 +452,7 @@ public final class MineBlockAction implements IExecutionStep {
         if (match.slot == GtnhToolMatcher.SLOT_NONE) {
             // 徒手即可安全挖掘的方块：确保手中没有误握任何 AoE 范围工具！
             selectNonAoEHandSlot(mc);
+            equippedHotbarSlot = player.inventory.currentItem;
             startedDamagePacket = false;
             phase = Phase.MINING;
             return Status.RUNNING;
@@ -426,6 +460,8 @@ public final class MineBlockAction implements IExecutionStep {
 
         if (match.slot < 9) {
             player.inventory.currentItem = match.slot;
+            // 锁定已切入的快捷栏目标工具槽位，供挖掘循环逐 tick 守护
+            equippedHotbarSlot = match.slot;
             mc.playerController.updateController();
             startedDamagePacket = false;
             phase = Phase.MINING;
@@ -443,11 +479,13 @@ public final class MineBlockAction implements IExecutionStep {
             GtnhRtsMod.LOG.warn("[MineBlock] Failed to swap tool from inv slot {} to hotbar {} for @{}; falling back to safe non-AoE slot",
                     match.slot, hotbarSlot, pos);
             selectNonAoEHandSlot(mc);
+            equippedHotbarSlot = player.inventory.currentItem;
             startedDamagePacket = false;
             phase = Phase.MINING;
             return Status.RUNNING;
         }
-        player.inventory.currentItem = hotbarSlot;
+        // 工具已从主背包交换至快捷栏并选中，记录当前快捷栏槽位后等待同步生效
+        equippedHotbarSlot = player.inventory.currentItem;
         mc.playerController.updateController();
         swapWaitTicks = 2;
         phase = Phase.EQUIP_SYNC;
@@ -477,6 +515,8 @@ public final class MineBlockAction implements IExecutionStep {
     }
 
     private void stopBreaking(Minecraft mc) {
+        // 停止或取消挖掘时立即复位持续挖掘 Mixin 保护标志位，恢复原版控制器行为
+        com.gtnhrts.baritone.control.BaritoneHookBridge.setBreakingBlock(false);
         InputOverrideHandler input = BaritoneEngine.get().input();
         input.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
         input.clearLookTarget();

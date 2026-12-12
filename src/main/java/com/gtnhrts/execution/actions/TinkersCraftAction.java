@@ -529,7 +529,8 @@ public final class TinkersCraftAction implements IExecutionStep {
 
     private boolean matchesExpectedOutput(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
-        if (ItemKeyAdapter.stackMatches(stack, stage.recipe.primaryOutput)) return true;
+        // 通过 TinkersRecipeBridge 深度核验组装成品工具的 InfiTool 各部件材质 ID 是否与 #tic=... 目标完全一致
+        if (TinkersRecipeBridge.matchesAssembledToolOutput(stack, stage.recipe.primaryOutput)) return true;
         // 对于不带 #tic=... 材质后缀的裸 ToolCore 目标，同时兼容基础注册名匹配
         ItemKey actual = ItemKeyAdapter.fromStack(stack);
         if (actual == null) return false;

@@ -44,7 +44,88 @@ public final class GtnhToolMatchLogic {
     public static boolean shouldUseDirectControllerBreaking(boolean hasOpenScreen,
                                                             boolean usingExternalCamera,
                                                             boolean windowFocused) {
-        return hasOpenScreen || usingExternalCamera || !windowFocused;
+        return shouldUseDirectControllerBreaking(hasOpenScreen, usingExternalCamera, windowFocused, false);
+    }
+
+    /**
+     * 判断多 tick 精准挖掘何时必须直接驱动 {@code playerController.clickBlock / onPlayerDamageBlock}，
+     * 而不能依赖 {@code keyBindAttack} + {@code entityRenderer.getMouseOver}：
+     * 除打开 GUI、使用外部 RTS 视角实体或窗口失焦外，当启用 {@code keepsPlayerView}（如 {@code AutoInputGuard} 保持玩家自由视角不强制锁头）
+     * 时，准星未必对准目标方块，同样必须走底层控制器直驱挖掘。
+     */
+    public static boolean shouldUseDirectControllerBreaking(boolean hasOpenScreen,
+                                                            boolean usingExternalCamera,
+                                                            boolean windowFocused,
+                                                            boolean keepsPlayerView) {
+        return hasOpenScreen || usingExternalCamera || !windowFocused || keepsPlayerView;
+    }
+
+    /**
+     * 仅在持续挖掘达 90 tick 倍数且当前完全未能推进方块破损进度（{@code !isHittingBlock || currentBlockDamage <= 0.01F}）时，
+     * 才允许中断并换站位重试；若黑曜石或高硬度机器方块正在正常累加挖掘进度（{@code currentBlockDamage > 0.01F}），
+     * 绝不可在 90 / 180 tick 处强行 {@code stopBreaking()} 清零进度！
+     */
+    public static boolean shouldRepositionDuringMining(int mineTicks,
+                                                       int repositionAttempts,
+                                                       boolean isHittingBlock,
+                                                       float currentBlockDamage) {
+        if (mineTicks <= 0 || mineTicks % 90 != 0 || repositionAttempts >= 2) {
+            return false;
+        }
+        return !isHittingBlock || currentBlockDamage <= 0.01F;
+    }
+
+    /**
+     * 在 {@code directControllerMode == true}（如后台未聚焦窗口、{@code AutoInputGuard} 锁定视角或打开 RTS 界面）下进行多 tick 持续挖掘时，
+     * 必须置位 {@code BaritoneHookBridge.setBreakingBlock(true)} 以激活 {@code MixinPlayerControllerMPGuard}，
+     * 防止原版 {@code Minecraft.func_147115_a(false)} 每 tick 调用 {@code resetBlockRemoving()} 清零挖掘进度导致 400-tick 超时！
+     * 而在 {@code instantOneTickBreak == true}（{@code liveRel >= 1.0F} 单点秒破）或停止挖掘时则必须先清零该标志位。
+     */
+    public static boolean requiresBreakingBlockGuard(boolean directControllerMode, boolean instantOneTickBreak) {
+        return directControllerMode && !instantOneTickBreak;
+    }
+
+    /**
+     * 可无头测试的纯逻辑工具栈可用性判定（BUG-014 / FIX-014）：
+     * <ul>
+     *   <li>IguanaTweaks（{@code VanillaToolNerfHandler}）仅针对继承原版 {@code net.minecraft.item.ItemTool} 的工具设 {@code maxDamage <= 1}；
+     *       匠魂 {@code ToolCore}（耐久存于 {@code InfiTool} NBT）、GT5u {@code MetaGeneratedTool}（耐久存于 {@code GT.ToolStats} NBT）
+     *       及其他非 {@code ItemTool} 模组工具即使 {@code maxDamage <= 1} 也绝不可误判为被禁用！</li>
+     *   <li>已损坏的匠魂工具（{@code InfiTool.Broken == true}）或电量为 0 的电动工具直接拒绝。</li>
+     * </ul>
+     */
+    public static boolean isToolStackDescriptorUsable(boolean isVanillaItemTool,
+                                                      boolean itemDamageable,
+                                                      int maxDamage,
+                                                      boolean hasInfiToolTag,
+                                                      boolean infiToolBroken,
+                                                      boolean hasElectricChargeTag,
+                                                      boolean hasPositiveCharge) {
+        if (hasInfiToolTag && infiToolBroken) {
+            return false;
+        }
+        if (hasElectricChargeTag && !hasPositiveCharge) {
+            return false;
+        }
+        if (!hasInfiToolTag && isVanillaItemTool && itemDamageable && maxDamage <= 1) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 防止 GT5u {@code ToolCrowbar.isMinableBlock} 上游缺陷（对 {@code blk.getHarvestTool(meta) == null} 的方块如匠魂冶炼炉一律返回 {@code true}）
+     * 配合 {@code MetaGeneratedTool.getToolClasses()} 返回空集，误导 {@code WailaHarvestability.ToolHelper.isToolEffectiveAgainst}
+     * 将非对口类别工具（如 {@code crowbar} / {@code wrench} / {@code cutter}）判定为对 {@code pickaxe} 有效！
+     */
+    public static boolean shouldTrustWailaToolEffectiveness(String requiredToolClass, Set<String> candidateToolClasses) {
+        if (requiredToolClass == null || requiredToolClass.isEmpty()) {
+            return true;
+        }
+        if (candidateToolClasses == null || candidateToolClasses.isEmpty()) {
+            return true;
+        }
+        return candidateToolClasses.contains(requiredToolClass.toLowerCase(Locale.ROOT));
     }
 
     /** 可无头测试的纯数据方块挖掘需求描述符。 */
@@ -163,9 +244,16 @@ public final class GtnhToolMatchLogic {
         if (candidates != null) {
             for (ToolCandidate c : candidates) {
                 if (c == null || !c.usable) continue;
+                // 显式工具类别匹配与冲突检测：若候选工具声明了非空类别但与目标所需类别不一致（如 crowbar 面对 pickaxe 方块），
+                // 则视为显式类别冲突，禁止仅凭 WAILA/GT5u 误报的 c.effective 冒充对口工具！
+                boolean explicitClassMatch = !req.requiredToolClass.isEmpty()
+                        && c.toolClasses.contains(req.requiredToolClass);
+                boolean hasConflictingExplicitClass = !req.requiredToolClass.isEmpty()
+                        && !c.toolClasses.isEmpty()
+                        && !explicitClassMatch;
                 boolean classMatch = req.requiredToolClass.isEmpty()
-                        || c.toolClasses.contains(req.requiredToolClass)
-                        || c.effective;
+                        || explicitClassMatch
+                        || (!hasConflictingExplicitClass && c.effective);
                 boolean levelMatch = req.requiredHarvestLevel < 0
                         || (c.canHarvestBlock && c.harvestLevelForReq >= req.requiredHarvestLevel);
 
@@ -183,7 +271,9 @@ public final class GtnhToolMatchLogic {
 
                 double score = 0.0;
                 if (classMatch && !req.requiredToolClass.isEmpty()) score += 500.0;
-                if (c.effective) score += 200.0;
+                // 优先奖励显式声明匹配目标工具类别的对口工具，并屏蔽类别冲突工具的 effective 虚高加分
+                if (explicitClassMatch) score += 100.0;
+                if (!hasConflictingExplicitClass && c.effective) score += 200.0;
                 if (levelMatch) score += 100.0;
                 score += Math.min(c.digSpeed, 40.0);
                 if (c.slotIndex >= 0 && c.slotIndex < 9) score += 0.5;

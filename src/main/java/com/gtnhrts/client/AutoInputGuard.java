@@ -11,6 +11,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiChat;
 import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.settings.GameSettings;
+import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.MouseHelper;
 import net.minecraftforge.client.event.GuiOpenEvent;
@@ -31,7 +33,7 @@ public final class AutoInputGuard {
     /**
      * 为 true 时，游戏窗口处于纯旁观/只读锁定模式：
      * 绝不捕获或跳转系统鼠标指针，失去窗口焦点时绝不自动暂停游戏，
-     * 并丢弃游戏视口内除 Ctrl+Shift+U 紧急解锁组合键以外的一切物理键鼠输入。
+     * 拦截世界中的角色操作，保留打开控制台、急停任务与解锁等快捷键。
      */
     public static volatile boolean watchLocked = false;
 
@@ -94,8 +96,10 @@ public final class AutoInputGuard {
 
     public static void setWatchLocked(boolean enable) {
         Minecraft mc = Minecraft.getMinecraft();
+        boolean changed = watchLocked != enable;
         watchLocked = enable;
         if (mc != null && mc.gameSettings != null) {
+            if (changed) KeyBinding.unPressAllKeys();
             mc.gameSettings.pauseOnLostFocus =
                     PAUSE_FOCUS_TRACKER.onToggle(enable, mc.gameSettings.pauseOnLostFocus);
             if (enable) {
@@ -103,14 +107,33 @@ public final class AutoInputGuard {
                 if (Mouse.isCreated() && Mouse.isGrabbed()) {
                     Mouse.setGrabbed(false);
                 }
+            } else if (changed && mc.theWorld != null && mc.currentScreen == null
+                    && org.lwjgl.opengl.Display.isActive()) {
+                mc.setIngameFocus();
             }
         } else if (!enable) {
             PAUSE_FOCUS_TRACKER.reset();
         }
     }
 
+    /** 只在世界画面屏蔽玩家的角色操作；菜单、急停键与 Baritone 的模拟输入各自照常处理。 */
+    public static boolean blocksPhysicalPlayerBinding(KeyBinding binding) {
+        if (!watchLocked || binding == null) return false;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.thePlayer == null || mc.currentScreen != null || mc.gameSettings == null) return false;
+        GameSettings keys = mc.gameSettings;
+        if (binding == keys.keyBindForward || binding == keys.keyBindBack || binding == keys.keyBindLeft
+                || binding == keys.keyBindRight || binding == keys.keyBindJump || binding == keys.keyBindSneak
+                || binding == keys.keyBindSprint || binding == keys.keyBindAttack || binding == keys.keyBindUseItem
+                || binding == keys.keyBindDrop || binding == keys.keyBindPickBlock) return true;
+        for (KeyBinding hotbar : keys.keyBindsHotbar) {
+            if (binding == hotbar) return true;
+        }
+        return false;
+    }
+
     private static boolean locksWorldLook() {
-        return ScreenLockPolicy.locksWorldLook(TaskManager.get().isAutoControlActive(),
+        return ScreenLockPolicy.locksWorldLook(com.gtnhrts.RtsConfig.automationCamera, TaskManager.get().isAutoControlActive(),
                 com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive(), TaskManager.get().isProductionControlActive());
     }
 
@@ -165,8 +188,13 @@ public final class AutoInputGuard {
 
         private ScreenLockPolicy() {}
 
-        public static boolean locksWorldLook(boolean automaticControl, boolean mining, boolean production) {
-            return automaticControl && !mining && !production;
+        // 挂机锁定由玩家单独开启。自动视角关闭时，寻路、杂交等不能吞掉鼠标位移。
+        public static boolean locksWorldLook(boolean enabled, boolean automaticControl, boolean mining, boolean production) {
+            return automaticControl && allowsCameraTurn(enabled, mining, production);
+        }
+
+        public static boolean allowsCameraTurn(boolean enabled, boolean mining, boolean production) {
+            return enabled && !mining && !production;
         }
 
         public static boolean isScreenInteractive(boolean quantityOverlayOpen,
@@ -367,7 +395,7 @@ public final class AutoInputGuard {
         }
         // GUI 关闭时旧控制器可能已经释放了光标。只在游戏本来拥有焦点时恢复鼠标采样。
         if (!watchLocked && mc.currentScreen == null && mc.inGameHasFocus && mc.theWorld != null
-                && (com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive() || TaskManager.get().isProductionControlActive())
+                && TaskManager.get().isAutoControlActive() && !locksWorldLook()
                 && org.lwjgl.opengl.Display.isActive() && Mouse.isCreated() && !Mouse.isGrabbed()) {
             lockedMouseHelper.grabMouseCursor();
         }

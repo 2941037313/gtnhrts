@@ -1,0 +1,60 @@
+package com.gtnhrts.execution;
+
+import com.gtnhrts.execution.gui.FluidGuiHelper;
+import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.recipe.ItemKeyAdapter;
+import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.FluidContainerRegistry;
+import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fluids.IFluidContainerItem;
+
+/** 取料前用一只容器的副本验证目标液体，并确定该怎么与独立储罐交互。 */
+public enum TankContainerFill {
+    UNAVAILABLE, NORMAL, SNEAK;
+
+    public static TankContainerFill check(ItemStack empty, FluidStack fluid, boolean standaloneTank) {
+        return check(empty, fluid, standaloneTank, null);
+    }
+
+    /** 指定产物时，打水工序需要一整桶水，同时需要返回配方指定的实体容器。 */
+    public static TankContainerFill check(ItemStack empty, FluidStack fluid, boolean standaloneTank, ItemKey requestedOutput) {
+        if (empty == null || empty.stackSize <= 0 || fluid == null || fluid.getFluid() == null || fluid.amount <= 0
+                || ItemKeyAdapter.isDedicatedFluidComponentStack(empty) || !ItemKeyAdapter.isEmptyFluidContainer(empty)) {
+            return UNAVAILABLE;
+        }
+        if (!standaloneTank && requestedOutput == null) {
+            return FluidGuiHelper.canContainerAcceptFluid(empty, fluid) ? NORMAL : UNAVAILABLE;
+        }
+
+        // BC 储罐和 Extra Utilities 桶鼓的普通右键都会查询这个注册表。注册成空容器只说明能装某种液体。
+        ItemStack single = empty.copy();
+        single.stackSize = 1;
+        ItemStack filled = FluidContainerRegistry.fillFluidContainer(fluid.copy(), single);
+        if (matchesResult(filled, fluid, requestedOutput)) return NORMAL;
+
+        // 潜行时 IC2 通用单元能通过物品自己的 onItemUse 从 IFluidHandler 取液。
+        // 其它动态容器可能只有 GUI 灌装接口，不能仅凭它实现 IFluidContainerItem 就用来右键。
+        if (!(empty.getItem() instanceof IFluidContainerItem)) return UNAVAILABLE;
+        if (standaloneTank && !"IC2:itemFluidCell".equals(ItemKeyAdapter.getCachedRegistryId(empty.getItem()))) {
+            return UNAVAILABLE;
+        }
+        IFluidContainerItem container = (IFluidContainerItem) empty.getItem();
+        try {
+            if (container.fill(single, fluid.copy(), true) <= 0 || !matchesResult(single, fluid, requestedOutput)) {
+                return UNAVAILABLE;
+            }
+            return standaloneTank ? SNEAK : NORMAL;
+        } catch (RuntimeException ignored) {
+            return UNAVAILABLE;
+        }
+    }
+
+    private static boolean matchesResult(ItemStack filled, FluidStack fluid, ItemKey requestedOutput) {
+        FluidStack contained = ItemKeyAdapter.getContainedFluid(filled);
+        if (contained == null || contained.amount <= 0 || contained.amount > fluid.amount || !contained.isFluidEqual(fluid)) {
+            return false;
+        }
+        return requestedOutput == null || (contained.amount == FluidContainerRegistry.BUCKET_VOLUME
+                && ItemKeyAdapter.stackMatches(filled, requestedOutput));
+    }
+}

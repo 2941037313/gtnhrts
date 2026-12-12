@@ -12,6 +12,8 @@ import java.util.Set;
  * 流体统一采用 {@code registryId = "fluid:<fluidName>"}，数量单位为毫桶（mB / L）。
  */
 public final class ItemKey {
+    static final String NEI_FLUID_DISPLAY_ID = "NotEnoughItems:neiFluidDisplay";
+    private static final String LEGACY_NEI_FLUID_PREFIX = NEI_FLUID_DISPLAY_ID + "#fluid=";
     public static final int WILDCARD_META = 32767;
     public static final String FLUID_PREFIX = "fluid:";
     /** 匠魂冶炼炉内部熔融金属/液体的虚拟流体键前缀（绝不会灌装进 GT 流体单元）。 */
@@ -92,6 +94,17 @@ public final class ItemKey {
         return kind == KIND_FLUID;
     }
 
+    public boolean isFilledWaterBucket() {
+        return "minecraft:water_bucket".equals(registryId)
+                || "IguanaTweaksTConstruct:clayBucketWater".equals(registryId);
+    }
+
+    /** 前期打水、拌混凝土和砌耐火砖时共用的背包桶位。 */
+    public boolean isWaterOrConcreteBucket() {
+        return isFilledWaterBucket() || "dreamcraft:dreamcraft_Concrete_bucket".equals(registryId)
+                || "IguanaTweaksTConstruct:clayBucketConcrete".equals(registryId);
+    }
+
     public String getFluidName() {
         return kind == KIND_FLUID ? fluidName : null;
     }
@@ -121,10 +134,19 @@ public final class ItemKey {
     public boolean matches(ItemKey pattern) {
         if (pattern == null) return false;
         if (this == pattern) return true;
-        if (pattern.meta != WILDCARD_META && this.meta != WILDCARD_META) {
-            if (this.meta != pattern.meta || this.cachedHash != pattern.cachedHash) return false;
+        // 注册名完全一致时，任一方为通配损伤值 WILDCARD_META 或双方损伤值相等即匹配（避免通配键与具体键因预缓存哈希不同而被误拒）
+        if (this.registryId.equals(pattern.registryId)) {
+            return pattern.meta == WILDCARD_META || this.meta == WILDCARD_META || this.meta == pattern.meta;
         }
-        return this.registryId.equals(pattern.registryId);
+        // FIX-012：已组装带 #tic=h,r... NBT 签名的匠魂工具（meta=0）可满足不含 '#' 后缀的裸匠魂工具通配/零损模式（如 TConstruct:chisel@32767）
+        if ((pattern.meta == WILDCARD_META || pattern.meta == 0) && pattern.registryId.indexOf('#') < 0) {
+            int ticIdx = this.registryId.indexOf("#tic=");
+            if (ticIdx == pattern.registryId.length()
+                    && this.registryId.regionMatches(0, pattern.registryId, 0, ticIdx)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean hasOreTag(String tag) {
@@ -135,16 +157,24 @@ public final class ItemKey {
         return canonicalKey;
     }
 
+    /** 老版本把 NEI 流体图标存成了带液体的物品。恢复目标时只修正这种图标。 */
+    public static ItemKey fromSavedTarget(String id, int meta, String name) {
+        if (id.startsWith(LEGACY_NEI_FLUID_PREFIX) && id.length() > LEGACY_NEI_FLUID_PREFIX.length()) {
+            return fluid(id.substring(LEGACY_NEI_FLUID_PREFIX.length()), name);
+        }
+        return name == null ? of(id, meta) : of(id, meta, name);
+    }
+
     public static ItemKey fromCanonicalKey(String canonical) {
         if (canonical == null || canonical.isEmpty()) return null;
         int at = canonical.lastIndexOf('@');
-        if (at <= 0) return of(canonical, 0);
+        if (at <= 0) return fromSavedTarget(canonical, 0, null);
         String reg = canonical.substring(0, at);
         int m = 0;
         try {
             m = Integer.parseInt(canonical.substring(at + 1));
         } catch (NumberFormatException ignored) {}
-        return of(reg, m);
+        return fromSavedTarget(reg, m, null);
     }
 
     @Override

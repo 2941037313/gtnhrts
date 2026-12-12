@@ -2,10 +2,13 @@ package com.gtnhrts.world;
 
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.recipe.ItemKey;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -83,6 +86,10 @@ public final class WorldStation {
     public final List<BlockPos3> outputBuses;
     public final List<BlockPos3> inputHatches;
     public final List<BlockPos3> outputHatches;
+    /** FIX-018b：针对匠魂冶炼炉（{@link StationType#TIC_SMELTERY}），是否已采集该炉缸独立的实时熔融金属快照。 */
+    private final boolean smelteryFluidInventoryKnown;
+    /** 该座匠魂冶炼炉独立持有的不可变熔融流体余量映射（{@link ItemKey} -> mB），防止多炉并存时跨炉混算库存。 */
+    private final Map<ItemKey, Integer> smelteryFluids;
 
     public WorldStation(BlockPos3 pos, StationType type, String machineId, String displayName,
                         int tier, int metaTileId, int configuredCircuit) {
@@ -106,6 +113,18 @@ public final class WorldStation {
                         int heatCapacity, boolean insideCleanroom, List<String> extraMachineIds,
                         List<BlockPos3> inputBuses, List<BlockPos3> outputBuses,
                         List<BlockPos3> inputHatches, List<BlockPos3> outputHatches) {
+        // 非匠魂冶炼炉或尚未读取炉缸流体的常规站点默认置 smelteryFluidInventoryKnown = false
+        this(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
+                heatCapacity, insideCleanroom, extraMachineIds,
+                inputBuses, outputBuses, inputHatches, outputHatches, false, Collections.emptyMap());
+    }
+
+    private WorldStation(BlockPos3 pos, BlockPos3 telemetryPos, StationType type, String machineId, String displayName,
+                         int tier, int metaTileId, int configuredCircuit,
+                         int heatCapacity, boolean insideCleanroom, List<String> extraMachineIds,
+                         List<BlockPos3> inputBuses, List<BlockPos3> outputBuses,
+                         List<BlockPos3> inputHatches, List<BlockPos3> outputHatches,
+                         boolean smelteryFluidInventoryKnown, Map<ItemKey, Integer> smelteryFluids) {
         this.pos = Objects.requireNonNull(pos, "pos");
         this.telemetryPos = telemetryPos != null ? telemetryPos : this.pos;
         this.type = Objects.requireNonNull(type, "type");
@@ -121,6 +140,19 @@ public final class WorldStation {
         this.outputBuses = outputBuses == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(outputBuses));
         this.inputHatches = inputHatches == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(inputHatches));
         this.outputHatches = outputHatches == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(outputHatches));
+        this.smelteryFluidInventoryKnown = smelteryFluidInventoryKnown;
+        // 防御性深拷贝且仅保留正数毫桶的有效流体条目，确保 WorldStation 实例完全不可变
+        if (smelteryFluids == null || smelteryFluids.isEmpty()) {
+            this.smelteryFluids = Collections.emptyMap();
+        } else {
+            Map<ItemKey, Integer> copy = new LinkedHashMap<>();
+            for (Map.Entry<ItemKey, Integer> e : smelteryFluids.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && e.getValue() > 0) {
+                    copy.put(e.getKey(), e.getValue());
+                }
+            }
+            this.smelteryFluids = copy.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(copy);
+        }
     }
 
     public static WorldStation craftingStation(BlockPos3 pos, String name) {
@@ -249,6 +281,11 @@ public final class WorldStation {
         return new WorldStation(pos, StationType.FLUID_TRASH, "utility:fluid_trash", name, 0, -1, -1);
     }
 
+    public static WorldStation nasaT1Workbench(BlockPos3 pos) {
+        return new WorldStation(pos, StationType.NASA_T1_WORKBENCH, com.gtnhrts.recipe.NasaTier1Layout.MACHINE_ID,
+                RtsI18n.zhEn("NASA 工作台", "NASA Workbench"), 0, -1, -1);
+    }
+
     public static WorldStation ticStencilTable(BlockPos3 pos) {
         return new WorldStation(pos, StationType.TIC_STENCIL_TABLE, "tconstruct:stencil_table",
                 RtsI18n.tr("gtnhrts.station.tic_stencil_table", "Stencil Table"), 0, -1, -1);
@@ -274,6 +311,25 @@ public final class WorldStation {
     public static WorldStation ticSmeltery(BlockPos3 pos) {
         return new WorldStation(pos, StationType.TIC_SMELTERY, "tconstruct:smeltery",
                 RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"), 0, -1, -1);
+    }
+
+    /** 构造携带当前炉缸独立熔融金属快照的匠魂冶炼炉站点实例（FIX-018b）。 */
+    public static WorldStation ticSmeltery(BlockPos3 pos, Map<ItemKey, Integer> tankFluids) {
+        return new WorldStation(pos, pos, StationType.TIC_SMELTERY, "tconstruct:smeltery",
+                RtsI18n.tr("gtnhrts.station.tic_smeltery", "Smeltery"), 0, -1, -1,
+                0, false, Collections.emptyList(),
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
+                true, tankFluids);
+    }
+
+    /** 返回该匠魂冶炼炉是否已采集过实时炉缸流体快照。 */
+    public boolean isSmelteryFluidInventoryKnown() {
+        return smelteryFluidInventoryKnown;
+    }
+
+    /** 返回该匠魂冶炼炉当前缓存的不可变炉缸熔融流体余量表（mB）。 */
+    public Map<ItemKey, Integer> getSmelteryFluids() {
+        return smelteryFluids;
     }
 
     public static WorldStation ticCastingTable(BlockPos3 pos, BlockPos3 smelteryPos, BlockPos3 faucetPos) {
@@ -308,16 +364,27 @@ public final class WorldStation {
 
     public WorldStation withCleanroom(boolean cleanroom) {
         if (this.insideCleanroom == cleanroom) return this;
+        // 派生带超净间状态的新不可变实例时无损保留冶炼炉独立流体快照
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
-                heatCapacity, cleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches);
+                heatCapacity, cleanroom, extraMachineIds, inputBuses, outputBuses, inputHatches, outputHatches,
+                smelteryFluidInventoryKnown, smelteryFluids);
     }
 
     public WorldStation withExtraTag(String tag) {
         if (tag == null || tag.isEmpty() || extraMachineIds.contains(tag)) return this;
         List<String> next = new ArrayList<>(extraMachineIds);
         next.add(tag);
+        // 派生带附加标签的新不可变实例时无损保留冶炼炉独立流体快照
         return new WorldStation(pos, telemetryPos, type, machineId, displayName, tier, metaTileId, configuredCircuit,
-                heatCapacity, insideCleanroom, next, inputBuses, outputBuses, inputHatches, outputHatches);
+                heatCapacity, insideCleanroom, next, inputBuses, outputBuses, inputHatches, outputHatches,
+                smelteryFluidInventoryKnown, smelteryFluids);
+    }
+
+    /** 机器实例在重扫后会重新创建。缓存比较规划所读取的实际属性。 */
+    public List<?> planningProperties() {
+        return java.util.Arrays.asList(pos, telemetryPos, type, machineId, displayName, tier, metaTileId,
+                configuredCircuit, heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses,
+                inputHatches, outputHatches, smelteryFluidInventoryKnown, smelteryFluids);
     }
 
     public boolean isUnderpowered() {
@@ -344,7 +411,10 @@ public final class WorldStation {
         return 99;
     }
 
-    /** Bug #97b：GT 单方块机器的物理物品输出槽位数（无限制或多方块时默认为 99）。 */
+    /**
+     * Bug #97b + FIX-042：工作站可产出的最大物理物品输出槽位数（优先读取显式 {@code gt:out_slots=<N>} 标签，
+     * 同时覆盖单方块机器与覆写了 {@code getItemOutputLimit() == 1} 的蒸汽研磨机多方块；未带标签的单元测试单方块研磨机按 GT5u 等级回退）。
+     */
     public int getItemOutputSlots() {
         for (String tag : extraMachineIds) {
             if (tag != null && tag.startsWith("gt:out_slots=")) {
@@ -353,7 +423,52 @@ public final class WorldStation {
                 } catch (NumberFormatException ignored) {}
             }
         }
+        if (type == StationType.GT_SINGLEBLOCK && "gt.recipe.macerator".equals(machineId)) {
+            if (tier <= 2) return 1;
+            if (tier == 3) return 2;
+            if (tier == 4) return 3;
+            return 4;
+        }
         return 99;
+    }
+
+    /**
+     * 校验当前工作站的物理固体输入槽数、固体副产物输出槽位上限（如单输出槽 LV/MV 研磨机与蒸汽研磨机多方块禁止承接
+     * {@code primaryOutputSlotIndex >= 1} 的石榴石/荧石等副产物配方）、流体输入/输出储罐数及多方块输入/输出总线配置
+     * 是否足以完整执行指定配方的物理 I/O 需求（零 Minecraft 类依赖，FIX-042）。
+     */
+    public boolean supportsPhysicalCapacity(int fluidInCount,
+                                            int fluidOutCount,
+                                            int itemInCount,
+                                            int itemOutCount,
+                                            int requiredCircuit,
+                                            boolean primaryOutputIsFluid,
+                                            int primaryOutputSlotIndex) {
+        if (!primaryOutputIsFluid && primaryOutputSlotIndex >= getItemOutputSlots()) {
+            return false;
+        }
+        if (type == StationType.GT_SINGLEBLOCK) {
+            if (fluidInCount > 1 || fluidOutCount > 1) {
+                return false;
+            }
+            if (itemInCount > getItemInputSlots()) {
+                return false;
+            }
+            return true;
+        }
+        if (type == StationType.GT_MULTIBLOCK) {
+            if (fluidInCount > getInputFluidTankCapacity() || fluidOutCount > outputHatches.size()) {
+                return false;
+            }
+            if ((itemInCount > 0 || requiredCircuit >= 0) && inputBuses.isEmpty()) {
+                return false;
+            }
+            if (itemOutCount > 0 && outputBuses.isEmpty()) {
+                return false;
+            }
+            return true;
+        }
+        return true;
     }
 
     /** Bug #96a：多方块结构所挂载的 GT5U 维护仓坐标；若未发现则为 null。 */
@@ -450,7 +565,7 @@ public final class WorldStation {
         if (type == StationType.CAULDRON) {
             return "gt.recipe.cauldron".equals(requiredMachineId) && requiredHeat <= 0 && !requiresCleanroom;
         }
-        if (type == StationType.WATER_SOURCE) {
+        if (type == StationType.WATER_SOURCE || (type == StationType.STORAGE && extraMachineIds.contains("gtnhrts:water_source"))) {
             return "gtnhrts:water_source".equals(requiredMachineId) && requiredHeat <= 0 && !requiresCleanroom;
         }
         if (type == StationType.RAILCRAFT_COKE_OVEN) {
@@ -458,6 +573,9 @@ public final class WorldStation {
         }
         if (type == StationType.CRAFTING_STATION) {
             return "vanilla:crafting_table".equals(requiredMachineId) && requiredHeat <= 0 && !requiresCleanroom;
+        }
+        if (type == StationType.NASA_T1_WORKBENCH) {
+            return machineId.equals(requiredMachineId) && requiredTier <= 0 && requiredHeat <= 0 && !requiresCleanroom;
         }
         if (type == StationType.PRODUCTION_LINE) {
             return machineId.equals(requiredMachineId);

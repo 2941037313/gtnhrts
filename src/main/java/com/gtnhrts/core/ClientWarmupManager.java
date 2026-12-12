@@ -3,6 +3,7 @@ package com.gtnhrts.core;
 import cpw.mods.fml.common.Loader;
 
 import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.nei.NeiFavoriteRecipes;
 import com.gtnhrts.api.ui.BeesUiApi;
 import com.gtnhrts.api.ui.CropsUiApi;
 import com.gtnhrts.api.ui.OreSimUiApi;
@@ -17,9 +18,13 @@ import com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintPanel;
 import com.rtsbuilding.rtsbuilding.common.persist.RtsClientUiStateStore;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
+import cpw.mods.fml.common.network.FMLNetworkEvent;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayDeque;
+import java.lang.invoke.MethodHandleProxies;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.Deque;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -44,6 +49,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class ClientWarmupManager {
     private static final ClientWarmupManager INSTANCE = new ClientWarmupManager();
+    private final AtomicBoolean recipeReloadPending = new AtomicBoolean();
 
     /** 进入世界后等待约 1.0 秒（20 个客户端 tick），让区块渲染与登录数据包先稳定下来。 */
     static final int INITIAL_DELAY_TICKS = 20;
@@ -226,6 +232,30 @@ public final class ClientWarmupManager {
         return INSTANCE;
     }
 
+    @SubscribeEvent
+    public void onServerConnection(FMLNetworkEvent.ClientConnectedToServerEvent event) {
+        recipeReloadPending.set(true);
+    }
+
+    public void registerRecipeReloadListener() {
+        if (!Loader.isModLoaded("MineTweaker3")) return;
+        try {
+            // 可选模组：等客户端脚本全部应用完再丢弃旧配方表。
+            Class<?> api = Class.forName("minetweaker.MineTweakerImplementationAPI");
+            Class<?> handler = Class.forName("minetweaker.util.IEventHandler");
+            Object listener = MethodHandleProxies.asInterfaceInstance(handler,
+                    MethodHandles.lookup().findVirtual(ClientWarmupManager.class, "onRecipesReloaded",
+                            MethodType.methodType(void.class, Object.class)).bindTo(this));
+            api.getMethod("onPostReload", handler).invoke(null, listener);
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
+            GtnhRtsMod.LOG.warn("Could not listen for CraftTweaker recipe reloads", e);
+        }
+    }
+
+    private void onRecipesReloaded(Object event) {
+        recipeReloadPending.set(true);
+    }
+
     /** 向 {@code gtnhrts-warmup-worker} 提交去重后的全局后台预热任务。 */
     public static boolean runAsync(String key, Runnable work) {
         return INSTANCE.asyncRunner.submit(key, work);
@@ -263,7 +293,16 @@ public final class ClientWarmupManager {
         mainQueue.enqueueIfAbsent(StationRegistry.get().createIncrementalScanTask(mc));
     }
 
+    private QuestRecipeReader questRecipes;
+
+    private void resetQuestRecipes() {
+        if (questRecipes != null) questRecipes.reset();
+    }
+
     public void onWorldUnload() {
+        resetQuestRecipes();
+        NeiFavoriteRecipes.reset();
+        com.gtnhrts.api.ui.CraftingUiApi.get().clearRecipeChoiceCache();
         inWorld = false;
         activeWorldDimKey = "";
         ticksInWorld = 0;
@@ -290,6 +329,14 @@ public final class ClientWarmupManager {
             return;
         }
 
+        if (recipeReloadPending.getAndSet(false)) {
+            NeiFavoriteRecipes.reset();
+            resetQuestRecipes();
+            com.gtnhrts.api.ui.CraftingUiApi.get().clearRecipeChoiceCache();
+            InGameRecipeSource.get().clearCache();
+            InGameRecipeSource.get().triggerAsyncWarmup();
+        }
+
         int dim = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
         String worldDimKey = StorageCacheStore.resolveCurrentWorldKey(mc) + "#d" + dim;
         if (!inWorld || !worldDimKey.equals(activeWorldDimKey)) {
@@ -303,6 +350,7 @@ public final class ClientWarmupManager {
             }
             inWorld = true;
             activeWorldDimKey = worldDimKey;
+            resetQuestRecipes();
             ticksInWorld = 0;
             worldWarmupQueued = false;
             lastWarmedHasSeed = false;
@@ -310,6 +358,12 @@ public final class ClientWarmupManager {
             lastWarmedOreDim = Integer.MIN_VALUE;
         }
 
+        NeiFavoriteRecipes.tick();
+        if (ticksInWorld == 0 && questRecipes == null && Loader.isModLoaded("betterquesting")) {
+            questRecipes = new QuestRecipeReader();
+            questRecipes.reset();
+        }
+        if (questRecipes != null) questRecipes.tick(mc.thePlayer, ticksInWorld);
         ticksInWorld++;
 
         if (ticksInWorld >= INITIAL_DELAY_TICKS) {
@@ -337,6 +391,7 @@ public final class ClientWarmupManager {
         if (!mainQueue.isEmpty()) {
             mainQueue.runTickSlice(MAIN_THREAD_TICK_BUDGET_NANOS);
         }
+        com.gtnhrts.api.ui.CraftingUiApi.get().tickQueuePreview(mc);
     }
 
     private void enqueueGlobalBackgroundWarmups() {

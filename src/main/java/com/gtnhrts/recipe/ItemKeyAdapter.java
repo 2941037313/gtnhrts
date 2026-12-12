@@ -30,7 +30,25 @@ public final class ItemKeyAdapter {
     private static final ConcurrentHashMap<Item, String> ITEM_REGISTRY_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Item, Set<String>> ORE_TAGS_META0_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<ItemMetaKey, Set<String>> ORE_TAGS_CACHE = new ConcurrentHashMap<>();
+    /** 缓存离散固定容量流体容器（如 GT 30xxx 化学单元、IC2 水/岩浆单元、各类水桶/胶囊）所含流体规格，避免规划搜索期间重复构建探测物品栈（FIX-037）。 */
+    private static final ConcurrentHashMap<ItemKey, ContainedFluidInfo> DISCRETE_CONTAINER_FLUID_CACHE = new ConcurrentHashMap<>();
+    private static final ContainedFluidInfo NO_CONTAINED_FLUID_SENTINEL = new ContainedFluidInfo("", 0);
     private static volatile ItemKey cachedUniversalFluidCellKey;
+
+    /**
+     * 离散固定容量实体流体容器的单件内部流体描述（零 Minecraft 类依赖，FIX-037）。
+     */
+    public static final class ContainedFluidInfo {
+        /** 归一化小写流体注册名（不含 {@code fluid:} 前缀）。 */
+        public final String fluidName;
+        /** 单件满容器所含固定流体毫桶数（例如标准单元与桶均为 {@code 1000}）。 */
+        public final int amountMb;
+
+        public ContainedFluidInfo(String fluidName, int amountMb) {
+            this.fluidName = fluidName;
+            this.amountMb = amountMb;
+        }
+    }
 
     static final class ItemMetaKey {
         final Item item;
@@ -171,7 +189,14 @@ public final class ItemKeyAdapter {
             if (rawFluidSuffix != null && !rawFluidSuffix.isEmpty()) {
                 fullReg = fullReg + "#fluid=" + rawFluidSuffix.toLowerCase(Locale.ROOT);
             }
-            return fullReg.equals(targetReg);
+            // 完整注册名（含 #tic= 工具签名或 #fluid= 流体后缀）精确相等时直接匹配
+            if (fullReg.equals(targetReg)) {
+                return true;
+            }
+            // FIX-012：带 #tic= 签名的真实匠魂工具 ItemStack（且不含 #fluid= 流体后缀）可满足不含 '#' 的裸 ToolCore 通配/零损模式（如 TConstruct:chisel@32767）
+            return (rawFluidSuffix == null || rawFluidSuffix.isEmpty())
+                    && targetReg.length() == baseLen
+                    && (target.meta == ItemKey.WILDCARD_META || target.meta == 0);
         }
 
         public static boolean matchesKey(ItemKey candidate, ItemKey target) {
@@ -210,8 +235,22 @@ public final class ItemKeyAdapter {
 
         public static boolean isSpecificMaterialOreTag(String tag) {
             if (tag == null || tag.length() < 4) return false;
-            if (tag.startsWith("craftingTool") || tag.startsWith("any") || tag.startsWith("dye")) return false;
-            if ("item".equals(tag) || "block".equals(tag) || "ore".equals(tag)) return false;
+            // ingotAnyIron、dustAnyIron 等标签包括多种材料，只能表达输入接受范围。
+            if (tag.startsWith("craftingTool") || tag.startsWith("any") || tag.contains("Any") || tag.startsWith("dye")
+                    || tag.startsWith("listAll") || tag.startsWith("crop") || tag.startsWith("seed")
+                    || tag.startsWith("food") || tag.startsWith("flower") || tag.startsWith("tree")
+                    || tag.startsWith("bee")) {
+                return false;
+            }
+            if ("item".equals(tag) || "block".equals(tag) || "ore".equals(tag)
+                    || "logWood".equals(tag) || "plankWood".equals(tag) || "slabWood".equals(tag)
+                    || "stairWood".equals(tag) || "stickWood".equals(tag) || "chestWood".equals(tag)
+                    || "stone".equals(tag) || "cobblestone".equals(tag) || "sand".equals(tag)
+                    || "gravel".equals(tag) || "dirt".equals(tag) || "grass".equals(tag)
+                    || "glass".equals(tag) || "blockGlass".equals(tag) || "paneGlass".equals(tag)
+                    || "record".equals(tag)) {
+                return false;
+            }
             return true;
         }
     }
@@ -342,12 +381,206 @@ public final class ItemKeyAdapter {
     }
 
     /**
+     * 无头安全辅助方法：解析实体流体容器 {@link ItemKey} 单件所盛装的流体毫桶数（无头 JUnit 环境下未初始化 MC ItemRegistry 时安全回退至 {@code fallbackMb}）。
+     */
+    public static int getContainedFluidAmountSafe(ItemKey key, int fallbackMb) {
+        // 虚拟流体键或冶炼炉熔融流体键并非实体容器物品，直接返回兜底毫桶数
+        if (key == null || key.isFluid() || key.isSmelteryFluid()) {
+            return fallbackMb;
+        }
+        try {
+            ItemStack probe = toStack(key);
+            if (probe != null) {
+                FluidStack fs = getContainedFluid(probe);
+                if (fs != null && fs.amount > 0) {
+                    return fs.amount;
+                }
+            }
+        } catch (Throwable ignored) {
+            // 无头单元测试环境下未初始化 Minecraft 物品注册表或流体容器表，安全回退至默认毫桶数
+        }
+        return fallbackMb;
+    }
+
+    /**
+     * 判断给定 {@link ItemKey} 是否属于可变容量通用流体载体（如 IC2 通用流体单元 {@code IC2:itemFluidCell}、
+     * GT 大型金属流体单元 {@code 32405..32420} 或容量烧瓶），而非可作为固体配料直接入机的固定容量离散流体单元/桶（FIX-037）。
+     */
+    public static boolean isVariableCapacityFluidCarrierKey(ItemKey key) {
+        if (key == null || key.isFluid() || key.isSmelteryFluid() || key.registryId == null) {
+            return false;
+        }
+        String reg = key.registryId;
+        if (MatchLogic.hasMatchingBaseRegistry("IC2:itemFluidCell", reg)) {
+            return true;
+        }
+        if (MatchLogic.hasMatchingBaseRegistry("gregtech:gt.metaitem.01", reg)
+                && key.meta >= 32405 && key.meta <= 32420) {
+            return true;
+        }
+        return reg.startsWith("gregtech:gt.Volumetric_Flask");
+    }
+
+    /**
+     * 判断给定物品注册名是否属于星系（Galacticraft / GalaxySpace）专用火箭/设备液体罐组件（如 {@code GalacticraftCore:item.oilCanisterPartial}，FIX-049）：
+     * 此类空罐仅在配方显式指定为固体输入时使用，严禁被普通单/多方块机器当作通用空流体单元（UFC）拿去抽取机器流体槽！
+     */
+    public static boolean isDedicatedModCanisterRegistryId(String registryId) {
+        if (registryId == null || registryId.isEmpty()) return false;
+        int hash = registryId.indexOf('#');
+        String base = hash > 0 ? registryId.substring(0, hash) : registryId;
+        String lower = base.toLowerCase(Locale.ROOT);
+        return (lower.startsWith("galacticraft") || lower.startsWith("galaxyspace:"))
+                && lower.contains("canister");
+    }
+
+    /** 判断真实 {@link ItemStack} 是否属于星系（Galacticraft / GalaxySpace）专用液体罐组件（FIX-049）。 */
+    public static boolean isDedicatedModCanisterStack(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return false;
+        return isDedicatedModCanisterRegistryId(getCachedRegistryId(stack.getItem()));
+    }
+
+    /**
+     * [FIX-052 / BUG-052]：无头安全判定给定物品注册名、子类型与容器容量是否属于专用合成流体容器组件或大容量便携储罐
+     * （如 GT5u 大型钢/铝/不锈钢/钛/钨钢/铬/铱/锇/中子素流体单元 {@code gregtech:gt.metaitem.01@32405..32420}、
+     * GT 容量烧瓶 {@code gregtech:gt.Volumetric_Flask*}、星系液体罐，以及一切单件容量 {@code > 1000 mB} 的便携鼓/储罐）：
+     * <ul>
+     *   <li>此类组件本身是高价值合成原料（如燃料注入器、超级储罐、量子储罐、火箭引擎），严禁被单/多方块机器或匠魂冶炼炉当作普通空通用流体单元（UFC）抽液污染；</li>
+     *   <li>同样严禁将其内部流体折算为虚拟 {@code fluid:<name>} 库存去向普通机器倾倒（会瞬间灌满 {@code 16,000L} 输入仓导致过量溢出），亦严禁派往流体垃圾桶右键排空（{@code MetaBaseItem} 无右键世界方块排液行为，会导致 {@code emptied=0} 并污染不可销毁流体黑名单）。</li>
+     * </ul>
+     */
+    public static boolean isDedicatedFluidComponentKey(String registryId, int meta, int capacityMb) {
+        if (registryId == null || registryId.isEmpty()) return false;
+        if (isDedicatedModCanisterRegistryId(registryId)) {
+            return true;
+        }
+        int hash = registryId.indexOf('#');
+        String base = hash > 0 ? registryId.substring(0, hash) : registryId;
+        if ("gregtech:gt.metaitem.01".equalsIgnoreCase(base) && meta >= 32405 && meta <= 32420) {
+            return true;
+        }
+        String lower = base.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("gregtech:gt.volumetric_flask")) {
+            return true;
+        }
+        return capacityMb > 1000;
+    }
+
+    /** 判断真实 {@link ItemStack} 是否属于严禁充当通用 1000mB 流体单元（UFC）/铁桶使用的专用合成流体容器或大容量储罐（FIX-052）。 */
+    public static boolean isDedicatedFluidComponentStack(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return false;
+        Item item = stack.getItem();
+        String reg = getCachedRegistryId(item);
+        int cap = (item instanceof IFluidContainerItem) ? getContainerCapacity(stack) : 1000;
+        return isDedicatedFluidComponentKey(reg, stack.getItemDamage(), cap);
+    }
+
+    /**
+     * 无头安全解析离散固定容量固体流体容器（排除可变毫桶 UFC/大型流体单元）所盛装的流体名称与单件容量（FIX-037）：
+     * 实机环境下优先通过一次 {@link #toStack(ItemKey)} + {@link #getContainedFluid(ItemStack)} 解析并写入线程安全缓存（自动覆盖全模组桶/胶囊/单元）；
+     * 无头 JUnit 环境下零异常回退至 {@code #fluid=} 标签及标准 IC2/原版/匠魂容器映射表。
+     */
+    public static ContainedFluidInfo resolveDiscreteContainedFluidSafe(ItemKey key) {
+        if (key == null || key.isFluid() || key.isSmelteryFluid()
+                || key.meta == ItemKey.WILDCARD_META || key.registryId == null
+                || isVariableCapacityFluidCarrierKey(key)) {
+            return null;
+        }
+        ContainedFluidInfo cached = DISCRETE_CONTAINER_FLUID_CACHE.get(key);
+        if (cached != null) {
+            return cached == NO_CONTAINED_FLUID_SENTINEL ? null : cached;
+        }
+        String tagFluid = MatchLogic.extractFluidNameFromKey(key);
+        if (tagFluid != null && !tagFluid.isEmpty()) {
+            int unitMb = 1000;
+            boolean liveRegistryAvailable = false;
+            try {
+                ItemStack probe = toStack(key);
+                if (probe != null && probe.getItem() != null) {
+                    liveRegistryAvailable = true;
+                    if (isPartialFluidContainer(probe) && getContainerCapacity(probe) > 1000) {
+                        DISCRETE_CONTAINER_FLUID_CACHE.putIfAbsent(key, NO_CONTAINED_FLUID_SENTINEL);
+                        return null;
+                    }
+                    FluidStack fs = getContainedFluid(probe);
+                    if (fs != null && fs.amount > 0) {
+                        unitMb = fs.amount;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // 无头单测环境未加载 MC 物品注册表，沿用标准 1000 mB 离散单元容量
+            }
+            ContainedFluidInfo info = new ContainedFluidInfo(tagFluid, Math.max(1, unitMb));
+            if (liveRegistryAvailable) {
+                DISCRETE_CONTAINER_FLUID_CACHE.putIfAbsent(key, info);
+            }
+            return info;
+        }
+        try {
+            ItemStack probe = toStack(key);
+            if (probe != null && probe.getItem() != null) {
+                if (isPartialFluidContainer(probe) && getContainerCapacity(probe) > 1000) {
+                    DISCRETE_CONTAINER_FLUID_CACHE.putIfAbsent(key, NO_CONTAINED_FLUID_SENTINEL);
+                    return null;
+                }
+                FluidStack fs = getContainedFluid(probe);
+                if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                    String norm = MatchLogic.normalizeFluidName(fs.getFluid().getName());
+                    if (norm != null && !norm.isEmpty()) {
+                        ContainedFluidInfo info = new ContainedFluidInfo(norm, fs.amount);
+                        DISCRETE_CONTAINER_FLUID_CACHE.putIfAbsent(key, info);
+                        return info;
+                    }
+                }
+                DISCRETE_CONTAINER_FLUID_CACHE.putIfAbsent(key, NO_CONTAINED_FLUID_SENTINEL);
+                return null;
+            }
+        } catch (Throwable ignored) {
+            // 无头单测环境安全回退至下方纯 Java 常见离散流体容器表
+        }
+        return resolveHeadlessDiscreteFluidFallback(key);
+    }
+
+    /** 纯 Java 无头兜底映射：识别不含 {@code #fluid=} 后缀的常见离散满流体容器（IC2 水/岩浆单元、原版桶、匠魂陶桶、铁路防腐木油桶）。 */
+    private static ContainedFluidInfo resolveHeadlessDiscreteFluidFallback(ItemKey key) {
+        String regLower = key.registryId.toLowerCase(Locale.ROOT);
+        if ("ic2:itemcellempty".equals(regLower)) {
+            if (key.meta == 1) return new ContainedFluidInfo("water", 1000);
+            if (key.meta == 2) return new ContainedFluidInfo("lava", 1000);
+            return null;
+        }
+        if ("minecraft:water_bucket".equals(regLower)
+                || "iguanatweakstconstruct:claybucketwater".equals(regLower)) {
+            return new ContainedFluidInfo("water", 1000);
+        }
+        if ("minecraft:lava_bucket".equals(regLower)
+                || "iguanatweakstconstruct:claybucketlava".equals(regLower)) {
+            return new ContainedFluidInfo("lava", 1000);
+        }
+        if ("minecraft:milk_bucket".equals(regLower)
+                || "iguanatweakstconstruct:claybucketmilk".equals(regLower)) {
+            return new ContainedFluidInfo("milk", 1000);
+        }
+        if ("iguanatweakstconstruct:claybucketcreosote".equals(regLower)
+                || "railcraft:fluid.creosote.bucket".equals(regLower)) {
+            return new ContainedFluidInfo("creosote", 1000);
+        }
+        return null;
+    }
+
+    /**
      * 从 GTNH NEI 与 AE2FC 使用的虚拟流体展示物品（GregTech {@code ItemFluidDisplay} 与 AE2FluidCraft {@code ae2fc:fluid_drop}）
      * 中提取其所代表的 {@link FluidStack}。
      * 注意：展示物品的流体量可能合法地为 {@code amount == 0}（例如 {@code GTUtility.getFluidDisplayStack(fs, false)}）。
      */
     public static FluidStack getDisplayFluid(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return null;
+        Item item = stack.getItem();
+        String regName = getCachedRegistryId(item);
+        // NEI 的流体图标也实现了容器接口。数量可以为零，流体身份仍然有效。
+        if (ItemKey.NEI_FLUID_DISPLAY_ID.equals(regName) && item instanceof IFluidContainerItem) {
+            return ((IFluidContainerItem) item).getFluid(stack);
+        }
         if (GtMachineInspector.isGregTechLoaded()) {
             try {
                 FluidStack gtDisp = GTUtility.getFluidFromDisplayStack(stack);
@@ -356,8 +589,6 @@ public final class ItemKeyAdapter {
                 }
             } catch (LinkageError | RuntimeException ignored) {}
         }
-        Item item = stack.getItem();
-        String regName = getCachedRegistryId(item);
         if ("ae2fc:fluid_drop".equals(regName) || item.getClass().getName().endsWith("ItemFluidDrop")) {
             if (stack.hasTagCompound() && stack.getTagCompound().hasKey("Fluid", 8)) {
                 String fname = stack.getTagCompound().getString("Fluid");
@@ -480,22 +711,24 @@ public final class ItemKeyAdapter {
                 return resolved;
             }
         }
-        Item gtCell = GameData.getItemRegistry().getObject("gregtech:gt.metaitem.01");
-        if (gtCell != null) {
-            ItemKey resolved = fromStack(new ItemStack(gtCell, 1, 32405));
-            if (resolved != null) {
-                cachedUniversalFluidCellKey = resolved;
-                return resolved;
-            }
-        }
         return ItemKey.of("IC2:itemFluidCell", 0,
                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.item.ufc", "Universal Fluid Cell"));
+    }
+
+    // CropsNH 共用同一物品 ID。把品种与三维一起放进库存键，避免不同种子袋合并。
+    private static String cropSuffix(ItemStack stack, String registry) {
+        if (!stack.hasTagCompound() || !registry.regionMatches(true, 0, "cropsnh:", 0, 8)) return "";
+        net.minecraft.nbt.NBTTagCompound t = stack.getTagCompound();
+        String crop = t.getString("crop");
+        if (crop.isEmpty() || crop.indexOf('#') >= 0 || crop.indexOf('@') >= 0 || crop.indexOf(',') >= 0) return "";
+        return "#seed=" + crop + "," + t.getByte("gr") + "," + t.getByte("ga") + "," + t.getByte("re");
     }
 
     public static ItemKey fromStack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return null;
         Item item = stack.getItem();
         String regName = getCachedRegistryId(item);
+        regName += cropSuffix(stack, regName);
         int meta = stack.getItemDamage();
         // Bug #114：Forge OreDictionary.WILDCARD_VALUE (32767)、负数通配 meta 以及可损耗工具统一按通配 meta 匹配
         meta = MatchLogic.normalizeMeta(meta, item.isDamageable() && !item.getHasSubtypes());
@@ -548,6 +781,8 @@ public final class ItemKeyAdapter {
         Item item = stack.getItem();
         if (item == null) return false;
         if (key.isFluid() || key.isSmelteryFluid()) {
+            // FIX-052：严禁将装有流体的 GT 大型金属流体单元（32405..32420）、容量烧瓶或星系专用罐当作通用虚拟 fluid:<name> 容器提取倾倒
+            if (isDedicatedFluidComponentStack(stack)) return false;
             String wantFluid = MatchLogic.extractFluidNameFromKey(key);
             if (wantFluid == null) return false;
             FluidStack fs = getFluidOrDisplayFluid(stack);
@@ -558,6 +793,10 @@ public final class ItemKeyAdapter {
         String baseReg = getCachedRegistryId(item);
         if (!MatchLogic.hasMatchingBaseRegistry(baseReg, key.registryId)) {
             return false;
+        }
+        if (key.registryId.contains("#seed=")) {
+            return key.registryId.equals(baseReg + cropSuffix(stack, baseReg))
+                    && MatchLogic.metasMatch(stack.getItemDamage(), key.meta);
         }
         String ticSig = null;
         if (stack.hasTagCompound()) {
@@ -669,6 +908,16 @@ public final class ItemKeyAdapter {
             if (item == null) return null;
             int meta = key.meta == ItemKey.WILDCARD_META ? 0 : key.meta;
             ItemStack out = new ItemStack(item, 1, meta);
+            if (hashIdx > 0 && key.registryId.startsWith("#seed=", hashIdx) && reg.regionMatches(true, 0, "cropsnh:", 0, 8)) {
+                String[] fields = key.registryId.substring(hashIdx + 6).split(",");
+                if (fields.length != 4) return null;
+                net.minecraft.nbt.NBTTagCompound tag = new net.minecraft.nbt.NBTTagCompound();
+                tag.setString("crop", fields[0]);
+                tag.setByte("gr", Byte.parseByte(fields[1]));
+                tag.setByte("ga", Byte.parseByte(fields[2]));
+                tag.setByte("re", Byte.parseByte(fields[3]));
+                out.setTagCompound(tag);
+            }
             if (fluidSuffix != null && !fluidSuffix.isEmpty() && item instanceof IFluidContainerItem) {
                 try {
                     IFluidContainerItem fc = (IFluidContainerItem) item;

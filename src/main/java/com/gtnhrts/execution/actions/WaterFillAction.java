@@ -6,9 +6,13 @@ import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
 import com.gtnhrts.baritone.api.Rotation;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.execution.TankContainerFill;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
@@ -16,23 +20,25 @@ import net.minecraft.init.Blocks;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.Vec3;
 
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 从铁路（Railcraft）蓄水池、BartWorks 水泵或原版无限水源合法打水装满空铁桶 / 空陶桶 / 空流体单元的执行步骤
+ * 从可用的蓄水仓、蓄水池或原版水源装满空铁桶、空陶桶或空流体单元
  * （对应 {@link com.gtnhrts.recipe.RecipeStep.Kind#WATER_FILL}）。
  */
 public final class WaterFillAction implements IExecutionStep {
 
     /**
-     * 可无头测试的纯 Java 原地连续打水节拍控制策略。
-     * 每次点击强制执行至少 {@value #MIN_COOLDOWN_TICKS} tick 的最短冷却，随后逐 tick 轮询实时背包数量
-     * （上限 {@value #MAX_SETTLE_TICKS} tick），使原地批量灌装多枚水单元达到 2-3 tick/个的高速节拍，
-     * 告别呆板的固定 11 tick/个等待！
+     * 每次打水后观察背包。确认装满就继续，尚未收到产物时给容器同步和水源再生留出时间。
      */
     public static final class PacingPolicy {
         public static final int MIN_COOLDOWN_TICKS = 1;
         public static final int MAX_SETTLE_TICKS = 6;
+        // EnderIO 2.10 的再生蓄水池每 20 个服务端 tick 才补一桶。
+        public static final int RESERVOIR_RETRY_TICKS = 30;
+        public static final int INVENTORY_SYNC_TICKS = 40;
 
         public enum StepDecision {
             DONE,
@@ -47,6 +53,13 @@ public final class WaterFillAction implements IExecutionStep {
                                                       int currentCount,
                                                       int initialCount,
                                                       int expectedOutputCount) {
+            return evaluateSettleTick(settleTicksElapsed, countBeforeClick, currentCount, initialCount,
+                    expectedOutputCount, MAX_SETTLE_TICKS);
+        }
+
+        public static StepDecision evaluateSettleTick(int settleTicksElapsed, int countBeforeClick,
+                                                      int currentCount, int initialCount, int expectedOutputCount,
+                                                      int retryAfterTicks) {
             if (currentCount - initialCount >= expectedOutputCount) {
                 return StepDecision.DONE;
             }
@@ -56,7 +69,7 @@ public final class WaterFillAction implements IExecutionStep {
             if (currentCount > countBeforeClick) {
                 return StepDecision.READY_NEXT_CLICK;
             }
-            if (settleTicksElapsed < MAX_SETTLE_TICKS) {
+            if (settleTicksElapsed < retryAfterTicks) {
                 return StepDecision.WAIT_SETTLE;
             }
             return StepDecision.READY_NEXT_CLICK;
@@ -69,8 +82,11 @@ public final class WaterFillAction implements IExecutionStep {
         SETTLE
     }
 
-    private final ProductionPlan.PlannedStage stage;
-    private final WorldStation station;
+    private final int expectedOutputCount;
+    private final Set<BlockPos3> triedSources = new HashSet<>();
+    private final Set<BlockPos3> dryTanks = new HashSet<>();
+    private WorldStation station;
+    private int consecutiveMisses;
     private final ItemKey inputKey;
     private final ItemKey outputKey;
 
@@ -80,17 +96,21 @@ public final class WaterFillAction implements IExecutionStep {
     private int pathAttempts;
     private int settleElapsedTicks;
     private int countBeforeClick;
+    private int emptyBeforeClick;
+    private int missingEmptyTicks;
+    private boolean openedTankGui;
     private int swapWaitTicks;
     private int waterRegenWaitTicks;
     private int initialOutputCount = -1;
     private int attempts;
+    private GtReservoirFillAction reservoirFill;
     private int vantageRewalks;
     private BlockPos3 activeLiquidPos;
     private static final int SERVER_CONFIRM_SETTLE_TICKS = 5;
     private String failureReason = "";
 
     public WaterFillAction(ProductionPlan.PlannedStage stage) {
-        this.stage = stage;
+        this.expectedOutputCount = stage.expectedOutputCount;
         this.station = stage.station;
         this.outputKey = stage.recipe.primaryOutput;
         ItemKey foundIn = null;
@@ -103,8 +123,57 @@ public final class WaterFillAction implements IExecutionStep {
         this.inputKey = foundIn;
     }
 
+    // 炼药锅补水也通过同一条取水路径，避免两边识别不同的容器。
+    WaterFillAction(ItemKey emptyBucket, ItemKey filledBucket) {
+        this.inputKey = emptyBucket;
+        this.outputKey = filledBucket;
+        this.expectedOutputCount = 1;
+    }
+
+    private Status tryNextSource(Minecraft mc) {
+        BaritoneEngine.get().cancel();
+        if (station != null) triedSources.add(station.pos);
+        WorldStation next = nextSource(mc);
+        if (next == null) {
+            failureReason = com.gtnhrts.client.RtsI18n.zhEn("没有其他可用水源", "No other usable water source")
+                    + " (" + failureReason + ")";
+            return Status.FAILED;
+        }
+        GtnhRtsMod.LOG.info("[WaterFill] {} -> {} ({})", station.pos, next.pos, failureReason);
+        station = next;
+        phase = Phase.WALK_TO_WATER;
+        activeLiquidPos = null;
+        pathStarted = false;
+        walkTicks = pathAttempts = vantageRewalks = consecutiveMisses = waterRegenWaitTicks = 0;
+        settleElapsedTicks = swapWaitTicks = 0;
+        failureReason = "";
+        return Status.RUNNING;
+    }
+
     public WorldStation getStation() {
         return station;
+    }
+
+    private WorldStation nextSource(Minecraft mc) {
+        int slot = findInputSlot(mc);
+        ItemStack empty = slot < 0 ? ItemKeyAdapter.toStack(inputKey) : mc.thePlayer.inventory.mainInventory[slot];
+        return StationRegistry.get().nextWaterSource(mc.theWorld, InputOverrideHandler.getPlayerFeet(mc.thePlayer),
+                triedSources, dryTanks, remainingBuckets(mc),
+                water -> TankContainerFill.check(empty, water, true, outputKey) != TankContainerFill.UNAVAILABLE);
+    }
+
+    public int getProducedCount(Minecraft mc) {
+        return initialOutputCount < 0 ? 0 : Math.max(0, countInInv(mc, outputKey) - initialOutputCount);
+    }
+
+    private int remainingBuckets(Minecraft mc) {
+        int remaining = Math.max(1, expectedOutputCount - getProducedCount(mc));
+        return outputKey.isFluid() ? 1 + (remaining - 1) / 1000 : remaining;
+    }
+
+    private boolean isEnderReservoir(Block block) {
+        return block != null && "EnderIO:blockReservoir".equals(
+                cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(block));
     }
 
     @Override
@@ -113,16 +182,23 @@ public final class WaterFillAction implements IExecutionStep {
             failureReason = "Not in world";
             return Status.FAILED;
         }
-        if (station == null || inputKey == null || outputKey == null) {
+        if (inputKey == null || outputKey == null) {
             failureReason = "Invalid water-fill stage";
             return Status.FAILED;
         }
         if (initialOutputCount < 0) {
+            station = nextSource(mc);
+            if (station == null) {
+                failureReason = com.gtnhrts.client.RtsI18n.zhEn("找不到能装一桶水的水源", "No usable source for a bucket of water");
+                return Status.FAILED;
+            }
             initialOutputCount = countInInv(mc, outputKey);
         }
+        if (reservoirFill != null) return tickReservoir(mc);
         int currentCount = countInInv(mc, outputKey);
         int produced = currentCount - initialOutputCount;
-        if (produced >= stage.expectedOutputCount && (attempts == 0 || settleElapsedTicks >= SERVER_CONFIRM_SETTLE_TICKS)) {
+        if (produced >= expectedOutputCount) {
+            if (attempts > 0 && ++settleElapsedTicks < SERVER_CONFIRM_SETTLE_TICKS) return Status.RUNNING;
             BaritoneEngine.get().cancel();
             selectSafeNonFluidHotbarSlot(mc);
             GtnhRtsMod.LOG.info("[WaterFill] Filled {}x {} cleanly from @{}",
@@ -130,7 +206,8 @@ public final class WaterFillAction implements IExecutionStep {
             return Status.DONE;
         }
 
-        com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+        if (com.gtnhrts.execution.HeadlessContainerHelper.isPlayerOwnedWindow(mc)) return Status.RUNNING;
+        if (phase != Phase.SETTLE) com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
 
         BlockPos3 pos = activeLiquidPos != null ? activeLiquidPos : station.pos;
         Block targetBlock = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
@@ -168,12 +245,12 @@ public final class WaterFillAction implements IExecutionStep {
                 if (walkTicks > 600) {
                     BaritoneEngine.get().cancel();
                     failureReason = "Timed out walking to Water Source at " + pos;
-                    return Status.FAILED;
+                    return tryNextSource(mc);
                 }
                 if (!pathStarted) {
                     if (pathAttempts >= 5) {
                         failureReason = "Cannot reach Water Source at " + pos;
-                        return Status.FAILED;
+                        return tryNextSource(mc);
                     }
                     pathStarted = true;
                     boolean retry = pathAttempts > 0 || vantageRewalks > 0;
@@ -201,7 +278,7 @@ public final class WaterFillAction implements IExecutionStep {
                     }
                     if (pathAttempts >= 5) {
                         failureReason = "Cannot reach Water Source at " + pos;
-                        return Status.FAILED;
+                        return tryNextSource(mc);
                     }
                 }
                 return Status.RUNNING;
@@ -214,17 +291,17 @@ public final class WaterFillAction implements IExecutionStep {
             case SETTLE: {
                 settleElapsedTicks++;
                 int nowCount = countInInv(mc, outputKey);
-                if (!targetIsLiquid && nowCount <= countBeforeClick
-                        && com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
-                    // 对水量不足 1000 mB 的 Railcraft 蓄水池右键会打开 GuiTank 界面，而无法装满水桶
+                if (!targetIsLiquid && com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
+                    openedTankGui = true;
                     com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
-                    failureReason = com.gtnhrts.client.RtsI18n.zhEn(
-                            "集水器当前水量不足 1000 mB，无法直接接水: " + pos,
-                            "Water collector currently holds < 1000 mB water at " + pos);
-                    return Status.FAILED;
                 }
+                int retryAfter = isEnderReservoir(targetBlock) ? PacingPolicy.RESERVOIR_RETRY_TICKS : PacingPolicy.MAX_SETTLE_TICKS;
+                boolean standalone = !targetIsLiquid && UnifiedStorageBridge.isStandaloneFluidTank(
+                        mc.theWorld.getTileEntity(pos.x, pos.y, pos.z));
+                if (standalone) retryAfter = PacingPolicy.INVENTORY_SYNC_TICKS;
+                if (countEmptyInputs(mc) < emptyBeforeClick) retryAfter = PacingPolicy.INVENTORY_SYNC_TICKS;
                 PacingPolicy.StepDecision dec = PacingPolicy.evaluateSettleTick(
-                        settleElapsedTicks, countBeforeClick, nowCount, initialOutputCount, stage.expectedOutputCount);
+                        settleElapsedTicks, countBeforeClick, nowCount, initialOutputCount, expectedOutputCount, retryAfter);
                 if (dec == PacingPolicy.StepDecision.DONE) {
                     if (settleElapsedTicks < SERVER_CONFIRM_SETTLE_TICKS) {
                         return Status.RUNNING;
@@ -238,10 +315,12 @@ public final class WaterFillAction implements IExecutionStep {
                     return Status.RUNNING;
                 }
                 int nowProduced = nowCount - initialOutputCount;
-                if (attempts > stage.expectedOutputCount * 3 + 12) {
+                if (nowCount > countBeforeClick) consecutiveMisses = 0;
+                else if (standalone || ++consecutiveMisses >= 3 || (openedTankGui && !isEnderReservoir(targetBlock))) {
                     failureReason = "Water source at " + pos + " did not fill " + inputKey.displayName
-                            + " (got " + nowProduced + "/" + stage.expectedOutputCount + ")";
-                    return Status.FAILED;
+                            + " (got " + nowProduced + "/" + expectedOutputCount + ")";
+                    if (!targetIsLiquid) dryTanks.add(StationRegistry.waterTankIdentity(mc.theWorld, station.pos));
+                    return tryNextSource(mc);
                 }
                 phase = Phase.FILL_CONTAINER;
                 if (nowCount > countBeforeClick) {
@@ -266,8 +345,17 @@ public final class WaterFillAction implements IExecutionStep {
         }
         int slot = findInputSlot(mc);
         if (slot < 0) {
-            failureReason = "Missing empty container " + inputKey.displayName + " in inventory";
+            if (attempts > 0 && ++missingEmptyTicks < PacingPolicy.INVENTORY_SYNC_TICKS) return Status.RUNNING;
+            failureReason = com.gtnhrts.client.RtsI18n.zhEn("本批打水已取得 " + getProducedCount(mc) + "/"
+                    + expectedOutputCount + "，背包还缺 " + remainingBuckets(mc) + " 个" + inputKey.displayName,
+                    "Filled " + getProducedCount(mc) + "/" + expectedOutputCount + "; missing " + remainingBuckets(mc)
+                            + " more " + inputKey.displayName);
             return Status.FAILED;
+        }
+        missingEmptyTicks = 0;
+        if (GtMachineInspector.isWaterReservoir(mc.theWorld.getTileEntity(pos.x, pos.y, pos.z))) {
+            reservoirFill = new GtReservoirFillAction(station, inputKey, outputKey, remainingBuckets(mc));
+            return tickReservoir(mc);
         }
         if (slot >= 9) {
             int targetHotbar = 8;
@@ -309,7 +397,7 @@ public final class WaterFillAction implements IExecutionStep {
                     activeLiquidPos = nearbyStill;
                 } else {
                     failureReason = "Water block at " + pos + " is flowing (not a source block)";
-                    return Status.FAILED;
+                    return tryNextSource(mc);
                 }
             } else {
                 waterRegenWaitTicks = 0;
@@ -321,10 +409,10 @@ public final class WaterFillAction implements IExecutionStep {
         if (targetIsLiquid && aim == null) {
             aim = findVerifiedLiquidSourceAim(mc, pos, true);
         }
-        if (aim == null && (targetIsLiquid || mc.thePlayer.getDistanceSq(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5) > 20.25)) {
+        if (aim == null) {
             if (++vantageRewalks > 5) {
                 failureReason = "Cannot obtain unobstructed line-of-sight to Water Source at " + pos;
-                return Status.FAILED;
+                return tryNextSource(mc);
             }
             pathStarted = false;
             walkTicks = 0;
@@ -343,6 +431,9 @@ public final class WaterFillAction implements IExecutionStep {
         }
 
         countBeforeClick = countInInv(mc, outputKey);
+        emptyBeforeClick = countEmptyInputs(mc);
+        openedTankGui = false;
+        net.minecraft.tileentity.TileEntity tank = targetIsLiquid ? null : mc.theWorld.getTileEntity(pos.x, pos.y, pos.z);
         if (targetIsLiquid) {
             if (held.getItem() instanceof net.minecraftforge.fluids.IFluidContainerItem && aim.hit != null) {
                 // IC2 通用流体单元（UFC）通过 onItemUse（即 onPlayerRightClick）直接舀取世界水源方块！
@@ -357,6 +448,15 @@ public final class WaterFillAction implements IExecutionStep {
             } else {
                 InputOverrideHandler.sendUseItemFacing(mc, held, rot);
             }
+        } else if (UnifiedStorageBridge.isStandaloneFluidTank(tank)) {
+            TankContainerFill mode = TankContainerFill.check(held, UnifiedStorageBridge.readStandaloneFluidTank(tank), true, outputKey);
+            if (mode == TankContainerFill.UNAVAILABLE) {
+                failureReason = "当前储罐无法给" + inputKey.displayName + "装水";
+                return tryNextSource(mc);
+            }
+            com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
+            InputOverrideHandler.rightClickBlockWithSneak(mc, held, pos.x, pos.y, pos.z,
+                    aim.hit.sideHit, aim.hit.hitVec, mode == TankContainerFill.SNEAK);
         } else {
             // Railcraft 的 TileTankWater.canDrain(UP) 返回 false -> 始终优先点击水平侧面取水！
             int side = (aim != null && aim.hit != null && aim.hit.sideHit >= 2)
@@ -364,13 +464,22 @@ public final class WaterFillAction implements IExecutionStep {
             Vec3 hitVec = (aim != null && aim.hit != null && aim.hit.sideHit >= 2)
                     ? aim.hit.hitVec
                     : Vec3.createVectorHelper(pos.x + 0.5, pos.y + 0.5, pos.z + 0.5);
+            com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
             if (attempts == 0) {
                 GtnhRtsMod.LOG.info("[WaterFill] Right-clicking {} @{} side={} with {}x {}",
                         targetBlock != null ? targetBlock.getUnlocalizedName() : "?",
                         pos, side, held.stackSize, held.getDisplayName());
             }
-            mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
-                    pos.x, pos.y, pos.z, side, hitVec);
+            if (isEnderReservoir(targetBlock) && mc.getNetHandler() != null) {
+                // EnderCore 会在本地激活方块时也改动空桶和满桶。这里让服务端处理同一次正常右击，
+                // 下一次打水以同步回来的背包为准，避免把客户端预测当成已装满。
+                mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C08PacketPlayerBlockPlacement(
+                        pos.x, pos.y, pos.z, side, held, (float) (hitVec.xCoord - pos.x),
+                        (float) (hitVec.yCoord - pos.y), (float) (hitVec.zCoord - pos.z)));
+            } else {
+                mc.playerController.onPlayerRightClick(mc.thePlayer, mc.theWorld, held,
+                        pos.x, pos.y, pos.z, side, hitVec);
+            }
         }
         attempts++;
         settleElapsedTicks = 0;
@@ -381,11 +490,7 @@ public final class WaterFillAction implements IExecutionStep {
     private boolean isLiquidPoolStation(Block targetBlock) {
         if (targetBlock == Blocks.water || targetBlock == Blocks.flowing_water) return true;
         if (targetBlock == null || targetBlock == Blocks.air) {
-            return station != null && "gtnhrts:water_source".equals(station.machineId);
-        }
-        String reg = String.valueOf(cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(targetBlock));
-        if (com.gtnhrts.world.StationRegistry.WaterTankPolicy.isDirectBucketFillTankBlock(reg, -1)) {
-            return false;
+            return station != null && station.type == com.gtnhrts.world.StationType.WATER_SOURCE;
         }
         return false;
     }
@@ -552,16 +657,42 @@ public final class WaterFillAction implements IExecutionStep {
         return dz >= 0 ? 3 : 2; // 南 (SOUTH) : 北 (NORTH)
     }
 
+    private Status tickReservoir(Minecraft mc) {
+        Status result = reservoirFill.tick(mc);
+        if (result == Status.RUNNING) return result;
+        failureReason = reservoirFill.getFailureReason();
+        reservoirFill = null;
+        if (getProducedCount(mc) >= expectedOutputCount) return Status.DONE;
+        if (result == Status.DONE) {
+            failureReason = com.gtnhrts.client.RtsI18n.zhEn("蓄水仓收料后仍缺 " + remainingBuckets(mc) + " 桶水",
+                    "Reservoir collection left " + remainingBuckets(mc) + " buckets outstanding");
+        }
+        return tryNextSource(mc);
+    }
+
     private int findInputSlot(Minecraft mc) {
         int scanLen = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
                 mc.thePlayer.inventory.mainInventory.length);
         for (int i = 0; i < scanLen; i++) {
             ItemStack st = mc.thePlayer.inventory.mainInventory[i];
-            if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, inputKey)) {
+            if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, inputKey)
+                    && ItemKeyAdapter.getContainedFluid(st) == null) {
                 return i;
             }
         }
         return -1;
+    }
+
+    private int countEmptyInputs(Minecraft mc) {
+        int total = 0;
+        int length = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(
+                mc.thePlayer.inventory.mainInventory.length);
+        for (int i = 0; i < length; i++) {
+            ItemStack stack = mc.thePlayer.inventory.mainInventory[i];
+            if (stack != null && stack.stackSize > 0 && ItemKeyAdapter.stackMatches(stack, inputKey)
+                    && ItemKeyAdapter.getContainedFluid(stack) == null) total += stack.stackSize;
+        }
+        return total;
     }
 
     private static int countInInv(Minecraft mc, ItemKey key) {
@@ -614,13 +745,15 @@ public final class WaterFillAction implements IExecutionStep {
 
     @Override
     public void cancel(Minecraft mc) {
+        if (reservoirFill != null) reservoirFill.cancel(mc);
         BaritoneEngine.get().cancel();
     }
 
     @Override
     public String getStatusText() {
+        if (reservoirFill != null) return reservoirFill.getStatusText();
         return com.gtnhrts.client.RtsI18n.zhEn("集水装填 -> ", "Scooping Water -> ")
-                + (outputKey != null ? outputKey.displayName : "?");
+                + (outputKey != null ? outputKey.displayName : "?") + (station != null ? " @" + station.pos : "");
     }
 
     @Override

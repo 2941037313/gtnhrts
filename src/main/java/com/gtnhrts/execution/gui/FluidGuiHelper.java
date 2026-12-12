@@ -148,6 +148,21 @@ public final class FluidGuiHelper {
     }
 
     /**
+     * 查找当前打开容器中所有非空的输入流体槽列表（兼容双输入槽或管道常备流体筛选，FIX-059）。
+     */
+    public static List<FluidSlotSyncHandler> findAllNonEmptyInputTanks(Container open) {
+        List<FluidSlotSyncHandler> out = new ArrayList<>();
+        for (FluidSlotSyncHandler h : findFluidHandlers(open)) {
+            if (!h.canFillSlot() || !h.canDrainSlot()) continue;
+            FluidStack cur = h.getValue();
+            if (cur != null && cur.getFluid() != null && cur.amount > 0) {
+                out.add(h);
+            }
+        }
+        return out;
+    }
+
+    /**
      * 判断 {@code containerStack} 是否为确实能够盛装 {@code targetFluid} 的空流体容器。
      * 防止因普通 GT 空单元无法盛装蒸汽或非整桶零碎毫桶流体而陷入无限抽液死循环。
      */
@@ -314,6 +329,7 @@ public final class FluidGuiHelper {
         int sum = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
             FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0
                     && fs.getFluid().getName().equalsIgnoreCase(fluidName)) {
@@ -324,20 +340,52 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * 统计玩家主背包中的空通用/支持零碎容量的流体容器数量（IC2 通用流体单元 UFC、GT 大型流体单元）。
-     * 排除无法盛装气体、蒸汽或非整千毫桶流体的普通一次性/定容 GT 空单元。
+     * 统计玩家主背包中的空通用流体容器数量（如 IC2 通用流体单元 UFC），严格排除 GT 大型金属流体单元、容量烧瓶、星系专用罐及普通定容空单元（FIX-049 / FIX-052）。
      */
     public static int countEmptyFluidContainersInInventory(Minecraft mc) {
         if (mc == null || mc.thePlayer == null) return 0;
         int sum = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st != null && st.stackSize > 0
+                    && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
                     && ItemKeyAdapter.isEmptyFluidContainer(st)
                     && ItemKeyAdapter.isPartialFluidContainer(st)) {
                 sum += st.stackSize;
             }
         }
         return sum;
+    }
+
+    /**
+     * 统计玩家主背包中所有可盛装整桶（1000 mB）流体的空通用流体容器总数（含烧制粘土桶、原版铁桶及通用流体单元，排除大型流体单元等专用合成组件，FIX-052）。
+     */
+    public static int countEmptyBucketOrFluidContainersInInventory(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null) return 0;
+        int sum = 0;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (st != null && st.stackSize > 0
+                    && !ItemKeyAdapter.isDedicatedFluidComponentStack(st)
+                    && ItemKeyAdapter.isEmptyFluidContainer(st)) {
+                sum += st.stackSize;
+            }
+        }
+        return sum;
+    }
+
+    /**
+     * 经过实体物品预留过滤后的最佳流体容器槽位选择结果（FIX-040）：
+     * 同时携带命中的玩家背包槽位 {@link #slot} 以及该槽位在扣除实体预留定额后最多允许倾倒的容器件数 {@link #maxPourableCount}。
+     */
+    public static final class SelectedFluidSlot {
+        /** 选中的玩家背包流体容器槽位。 */
+        public final Slot slot;
+        /** 该槽位最多允许作为通用流体倾倒排空的容器个数（{@code 1..slot.getStack().stackSize}）。 */
+        public final int maxPourableCount;
+
+        public SelectedFluidSlot(Slot slot, int maxPourableCount) {
+            this.slot = slot;
+            this.maxPourableCount = maxPourableCount;
+        }
     }
 
     /**
@@ -348,46 +396,94 @@ public final class FluidGuiHelper {
     }
 
     /**
-     * 针对目标需求量 {@code needMb}，在玩家背包中挑选装有 {@code fluidName} 的最佳流体容器槽位：
-     * <ol>
-     *   <li>精确容量匹配（{@code fs.amount == needMb}，例如需 144L 时正好有 144L 熔融单元，或需 1000L 时有 1000L 满单元）立即胜出。</li>
-     *   <li>当 {@code needMb < containerCapacity} 时，优先挑选容量 {@code >= needMb} 中最小的半满单元
-     *       （优先消耗 144L / 288L / 432L 零头单元，避免拆开全新的 1000L 满单元）。</li>
-     *   <li>当 {@code needMb >= containerCapacity} 时，优先挑选满容量单元以便高速批量连倒。</li>
-     * </ol>
+     * 针对目标需求量 {@code needMb}，在玩家背包中挑选装有 {@code fluidName} 的最佳流体容器槽位。
      */
     public static Slot findPlayerSlotWithFluid(ContainerSlotAdapter slots, String fluidName, int needMb) {
-        Slot exactMatch = null;
-        Slot bestSmallFit = null;
+        SelectedFluidSlot sel = selectPlayerSlotWithFluid(slots, fluidName, needMb, java.util.Collections.emptyMap());
+        return sel != null ? sel.slot : null;
+    }
+
+    /**
+     * 针对目标需求量 {@code needMb}，在玩家背包中挑选装有 {@code fluidName} 且未被实体配方预留（{@code reservedSolidItems}）锁定的最佳流体容器槽位（FIX-040）：
+     * <ol>
+     *   <li>严格排除已被当前或后续工序作为实体物品预留（如 {@code IC2:itemCellEmpty@1} 水单元、{@code 30xxx} 化学单元）的全部受保护份额；</li>
+     *   <li>精确容量匹配（{@code fs.amount == needMb}）的可变容量通用流体单元（UFC）立即优先胜出；</li>
+     *   <li>当 {@code needMb < containerCapacity} 时，优先挑选容量 {@code >= needMb} 中最小的半满 UFC；</li>
+     *   <li>当 {@code needMb >= containerCapacity} 时，优先挑选满容量 UFC，最后才回退至未被实体预留的普通固定流体容器。</li>
+     * </ol>
+     */
+    public static SelectedFluidSlot selectPlayerSlotWithFluid(ContainerSlotAdapter slots,
+                                                              String fluidName,
+                                                              int needMb,
+                                                              java.util.Map<com.gtnhrts.recipe.ItemKey, Integer> reservedSolidItems) {
+        if (slots == null || fluidName == null || fluidName.isEmpty()) return null;
+        java.util.Map<com.gtnhrts.recipe.ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
+        if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
+            for (Slot ps : slots.playerSlots) {
+                ItemStack pst = ps.getStack();
+                if (pst == null || pst.stackSize <= 0) continue;
+                com.gtnhrts.recipe.ItemKey pk = ItemKeyAdapter.fromStack(pst);
+                if (pk != null) {
+                    invTotals.merge(pk, pst.stackSize, Integer::sum);
+                }
+            }
+        }
+
+        SelectedFluidSlot exactMatch = null;
+        SelectedFluidSlot bestSmallFit = null;
         int bestSmallFitAmt = Integer.MAX_VALUE;
-        Slot bestFull = null;
+        SelectedFluidSlot bestFull = null;
         int bestFullAmt = -1;
-        Slot bestAnyPartial = null;
-        Slot fallback = null;
+        boolean bestFullIsUniversalCell = false;
+        SelectedFluidSlot bestAnyPartial = null;
+        SelectedFluidSlot fallback = null;
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
             FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
             if (fs != null && fs.getFluid() != null && fs.amount > 0
                     && fs.getFluid().getName().equalsIgnoreCase(fluidName)) {
+                int maxPourable = st.stackSize;
+                if (!invTotals.isEmpty()) {
+                    com.gtnhrts.recipe.ItemKey stKey = ItemKeyAdapter.fromStack(st);
+                    int totalMatching = countMatchingItemsInMap(invTotals, stKey);
+                    int reservedCount = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                            .countMatchingSolidReservation(reservedSolidItems, stKey);
+                    maxPourable = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                            .computeMaxPourableFromSlot(st.stackSize, totalMatching, reservedCount);
+                }
+                if (maxPourable <= 0) {
+                    continue;
+                }
+                SelectedFluidSlot candidate = new SelectedFluidSlot(s, maxPourable);
                 int cap = Math.max(1, ItemKeyAdapter.getContainerCapacity(st));
                 if (ItemKeyAdapter.isPartialFluidContainer(st)) {
-                    if (fs.amount == needMb) {
-                        exactMatch = s;
-                        break;
+                    String reg = ItemKeyAdapter.getCachedRegistryId(st.getItem());
+                    boolean isUniversalCell = "IC2:itemFluidCell".equalsIgnoreCase(reg);
+                    if (fs.amount == needMb && (isUniversalCell || exactMatch == null)) {
+                        exactMatch = candidate;
+                        if (isUniversalCell) {
+                            break;
+                        }
                     }
                     if (needMb < cap) {
-                        if (fs.amount >= needMb && fs.amount < bestSmallFitAmt) {
+                        if (fs.amount >= needMb && (fs.amount < bestSmallFitAmt || (fs.amount == bestSmallFitAmt && isUniversalCell))) {
                             bestSmallFitAmt = fs.amount;
-                            bestSmallFit = s;
+                            bestSmallFit = candidate;
                         }
-                    } else if (fs.amount >= bestFullAmt) {
+                    } else if (fs.amount > bestFullAmt
+                            || (fs.amount == bestFullAmt && isUniversalCell && !bestFullIsUniversalCell)) {
                         bestFullAmt = fs.amount;
-                        bestFull = s;
+                        bestFull = candidate;
+                        bestFullIsUniversalCell = isUniversalCell;
                     }
-                    if (bestAnyPartial == null) bestAnyPartial = s;
+                    if (bestAnyPartial == null || (isUniversalCell && !"IC2:itemFluidCell".equalsIgnoreCase(
+                            ItemKeyAdapter.getCachedRegistryId(bestAnyPartial.slot.getStack().getItem())))) {
+                        bestAnyPartial = candidate;
+                    }
                 } else {
-                    if (fallback == null) fallback = s;
+                    if (fallback == null) fallback = candidate;
                 }
             }
         }
@@ -397,26 +493,87 @@ public final class FluidGuiHelper {
         return bestAnyPartial != null ? bestAnyPartial : fallback;
     }
 
+    /** 统计背包物品映射表中与目标键 {@code target} 匹配的实体总件数（FIX-040）。 */
+    private static int countMatchingItemsInMap(java.util.Map<com.gtnhrts.recipe.ItemKey, Integer> map,
+                                               com.gtnhrts.recipe.ItemKey target) {
+        if (map == null || map.isEmpty() || target == null) return 0;
+        int sum = 0;
+        for (java.util.Map.Entry<com.gtnhrts.recipe.ItemKey, Integer> e : map.entrySet()) {
+            com.gtnhrts.recipe.ItemKey k = e.getKey();
+            int v = e.getValue() != null ? e.getValue() : 0;
+            if (k != null && v > 0 && (k.matches(target) || target.matches(k))) {
+                sum += v;
+            }
+        }
+        return sum;
+    }
+
     /**
-     * 在玩家背包中查找兼容 {@code targetFluid} 的空流体容器槽位
-     * （强烈优先选用 IC2 通用流体单元 UFC / IFluidContainerItem，以完美支持非整桶零碎 mB 抽取）。
+     * 在玩家背包中查找兼容 {@code targetFluid} 的空流体容器槽位：
+     * <ul>
+     *   <li>当待抽流体为 {@code >= 1000 mB} 的整千毫桶且玩家背包中已持有可堆叠 64 格的普通空单元（{@code IC2:itemCellEmpty}）时，
+     *       优先消耗普通空单元，把宝贵的通用流体单元（UFC）留给 {@code 144L / 576L} 等非整千熔融流体工序；</li>
+     *   <li>否则优先选用通用流体单元（UFC / {@code IFluidContainerItem}），最后才回退到满桶不可堆叠的铁桶/粘土桶。</li>
+     * </ul>
      */
     public static Slot findPlayerSlotWithEmptyContainer(ContainerSlotAdapter slots, FluidStack targetFluid) {
-        if (targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
+        return findPlayerSlotWithEmptyContainer(slots, targetFluid, java.util.Collections.emptyMap());
+    }
+
+    /**
+     * 在玩家背包中查找兼容 {@code targetFluid}、非专用合成流体容器组件（排除 GT 大型流体单元 {@code 32405..32420}、容量烧瓶与星系罐）
+     * 且未被后续固体工序预留（{@code reservedSolidItems}）锁定的空流体容器槽位（FIX-049 / FIX-052）。
+     */
+    public static Slot findPlayerSlotWithEmptyContainer(ContainerSlotAdapter slots,
+                                                        FluidStack targetFluid,
+                                                        java.util.Map<com.gtnhrts.recipe.ItemKey, Integer> reservedSolidItems) {
+        if (slots == null || targetFluid == null || targetFluid.getFluid() == null || targetFluid.amount <= 0) return null;
+        java.util.Map<com.gtnhrts.recipe.ItemKey, Integer> invTotals = new java.util.LinkedHashMap<>();
+        if (reservedSolidItems != null && !reservedSolidItems.isEmpty()) {
+            for (Slot ps : slots.playerSlots) {
+                ItemStack pst = ps.getStack();
+                if (pst == null || pst.stackSize <= 0) continue;
+                com.gtnhrts.recipe.ItemKey pk = ItemKeyAdapter.fromStack(pst);
+                if (pk != null) {
+                    invTotals.merge(pk, pst.stackSize, Integer::sum);
+                }
+            }
+        }
+        // 整千毫桶流体（>= 1000 mB 且为 1000 的整数倍）优先使用可 64 堆叠的普通空单元，避免挤占非整千熔融金属急需的通用流体单元（UFC）
+        boolean exactThousandMultiple = targetFluid.amount >= 1000 && (targetFluid.amount % 1000 == 0);
         Slot partial = null;
-        Slot exact1000 = null;
+        Slot stackableExact1000 = null;
+        Slot bucketExact1000 = null;
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
+            if (!invTotals.isEmpty()) {
+                com.gtnhrts.recipe.ItemKey stKey = ItemKeyAdapter.fromStack(st);
+                int totalMatching = countMatchingItemsInMap(invTotals, stKey);
+                int reservedCount = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                        .countMatchingSolidReservation(reservedSolidItems, stKey);
+                int maxUsable = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                        .computeMaxPourableFromSlot(st.stackSize, totalMatching, reservedCount);
+                if (maxUsable <= 0) continue;
+            }
             if (!canContainerAcceptFluid(st, targetFluid)) continue;
             if (!hasInventoryRoomForDrainResult(slots, s, targetFluid)) continue;
             if (ItemKeyAdapter.isPartialFluidContainer(st)) {
                 if (partial == null) partial = s;
+            } else if (st.getMaxStackSize() >= 64) {
+                // 可 64 堆叠的标准整桶容器（如 IC2:itemCellEmpty）
+                if (stackableExact1000 == null) stackableExact1000 = s;
             } else {
-                if (exact1000 == null) exact1000 = s;
+                // 灌满后不可堆叠的铁桶/烧制粘土桶，仅作最后兜底选项
+                if (bucketExact1000 == null) bucketExact1000 = s;
             }
         }
-        return partial != null ? partial : exact1000;
+        if (exactThousandMultiple && stackableExact1000 != null) {
+            return stackableExact1000;
+        }
+        if (partial != null) return partial;
+        return stackableExact1000 != null ? stackableExact1000 : bucketExact1000;
     }
 
     /** 仅已知 mB 数量时的向后兼容重载方法。 */
@@ -426,6 +583,7 @@ public final class FluidGuiHelper {
         for (Slot s : slots.playerSlots) {
             ItemStack st = s.getStack();
             if (st == null || st.stackSize <= 0) continue;
+            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st)) continue;
             if (!ItemKeyAdapter.isEmptyFluidContainer(st)) continue;
             if (ItemKeyAdapter.isPartialFluidContainer(st)) {
                 if (partial == null) partial = s;

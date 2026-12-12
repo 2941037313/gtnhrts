@@ -223,7 +223,12 @@ public final class FluidDisposeAction implements IExecutionStep {
     }
 
     private boolean isMatchingPartialCell(ItemStack st) {
-        if (st == null || st.stackSize <= 0 || !ItemKeyAdapter.isPartialFluidContainer(st)) return false;
+        // FIX-052：GT 大型流体单元（32405..32420）与星系专用罐不支持对流体垃圾桶右键排液，严格排除以防 emptied=0 污染黑名单
+        if (st == null || st.stackSize <= 0
+                || ItemKeyAdapter.isDedicatedFluidComponentStack(st)
+                || !ItemKeyAdapter.isPartialFluidContainer(st)) {
+            return false;
+        }
         FluidStack fs = ItemKeyAdapter.getContainedFluid(st);
         return fs != null && fs.getFluid() != null && fs.amount > 0
                 && fluidName.equalsIgnoreCase(fs.getFluid().getName());

@@ -19,6 +19,15 @@ public class MixinEntityPlayerSP {
         }
     }
 
+    @Inject(method = "onLivingUpdate", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/util/MovementInput;updatePlayerMoveState()V", shift = At.Shift.AFTER))
+    private void gtnhrts$applyRtsTakeoff(CallbackInfo ci) {
+        EntityPlayerSP player = (EntityPlayerSP) (Object) this;
+        if (player == Minecraft.getMinecraft().thePlayer) {
+            com.rtsbuilding.rtsbuilding.client.pathfinding.RtsClientPathfinding.applyTakeoffInput(player);
+        }
+    }
+
     @Inject(method = "onLivingUpdate", at = @At("RETURN"))
     private void gtnhrts$onPostLivingUpdate(CallbackInfo ci) {
         if ((Object) this == Minecraft.getMinecraft().thePlayer) {

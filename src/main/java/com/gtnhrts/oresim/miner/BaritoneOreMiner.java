@@ -576,7 +576,7 @@ public final class BaritoneOreMiner {
     }
 
     public void stop(boolean notify) {
-        if (state == State.IDLE) return;
+        boolean wasActive = (state != State.IDLE);
         BaritoneEngine.get().input().setMiningFreeLook(false);
         state = State.IDLE;
         approach = null;
@@ -587,14 +587,21 @@ public final class BaritoneOreMiner {
         plannedRoute = null;
         deferredReasons.clear();
         survey = null;
+        surveyed = false;
         activeVein = null;
         selectedVeinType = null;
+        exhaustedVeinCenters.clear();
+        obscuredStands.clear();
+        activePrimaryTarget = null;
         miningTarget = null;
         dropTarget = null;
         pickupItem = null;
         skippedDrops.clear();
         miningTicks = 0;
         dropCollectTicks = 0;
+        if (!wasActive) {
+            return;
+        }
         BaritoneEngine.get().cancel();
         statusText = RtsI18n.trf("gtnhrts.miner.stopped", "Stopped (mined %d)", minedCount);
         if (notify) {

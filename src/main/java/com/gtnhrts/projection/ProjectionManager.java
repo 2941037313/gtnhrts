@@ -843,16 +843,158 @@ public final class ProjectionManager {
         return completedNow;
     }
 
+    /** 当前维度所有待建（非 DONE / 非 FAILED）虚影投影的不可变空间快照（[FIX-006]）。 */
+    public static final class PendingClusterSnapshot {
+        /** 无任何待建虚影投影时的单例空快照（反向包围盒 min > max 确保范围判定恒为 false）。 */
+        public static final PendingClusterSnapshot EMPTY = new PendingClusterSnapshot(
+                Collections.emptySet(), 1, 1, 1, -1, -1, -1);
+
+        public final java.util.Set<Long> packedPositions;
+        public final int minX, minY, minZ;
+        public final int maxX, maxY, maxZ;
+
+        public PendingClusterSnapshot(java.util.Set<Long> packedPositions,
+                                      int minX, int minY, int minZ,
+                                      int maxX, int maxY, int maxZ) {
+            this.packedPositions = packedPositions != null ? packedPositions : Collections.emptySet();
+            this.minX = minX;
+            this.minY = minY;
+            this.minZ = minZ;
+            this.maxX = maxX;
+            this.maxY = maxY;
+            this.maxZ = maxZ;
+        }
+
+        public boolean isEmpty() {
+            return packedPositions.isEmpty();
+        }
+
+        /** O(1) 查询指定世界坐标是否存在尚未落成的待建虚影投影。 */
+        public boolean contains(int x, int y, int z) {
+            return !packedPositions.isEmpty()
+                    && packedPositions.contains(ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z));
+        }
+
+        /** 判断水平坐标 {@code (x, z)} 是否落入当前待建投影簇的水平轴对齐包围盒内。 */
+        public boolean isInsideHorizontalBounds(int x, int z) {
+            return !packedPositions.isEmpty()
+                    && x >= minX && x <= maxX
+                    && z >= minZ && z <= maxZ;
+        }
+    }
+
+    /** 采集 {@code dimensionId} 维度内所有待建投影的零锁冲突空间快照。 */
+    public synchronized PendingClusterSnapshot snapshotPendingCluster(int dimensionId) {
+        if (projections.isEmpty()) return PendingClusterSnapshot.EMPTY;
+        java.util.Set<Long> set = new java.util.LinkedHashSet<>(projections.size());
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (GhostProjection p : projections.values()) {
+            if (p.dimensionId != dimensionId) continue;
+            if (p.getStatus() == GhostProjection.Status.DONE || p.getStatus() == GhostProjection.Status.FAILED) {
+                continue;
+            }
+            BlockPos3 pos = p.pos;
+            set.add(ProjectionMath.EnclosureSafetyPolicy.packPos(pos.x, pos.y, pos.z));
+            if (pos.x < minX) minX = pos.x;
+            if (pos.y < minY) minY = pos.y;
+            if (pos.z < minZ) minZ = pos.z;
+            if (pos.x > maxX) maxX = pos.x;
+            if (pos.y > maxY) maxY = pos.y;
+            if (pos.z > maxZ) maxZ = pos.z;
+        }
+        if (set.isEmpty()) return PendingClusterSnapshot.EMPTY;
+        return new PendingClusterSnapshot(Collections.unmodifiableSet(set), minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /** 采集指定 {@code world} 所属维度内所有待建虚影投影的空间快照。 */
+    public PendingClusterSnapshot snapshotPendingCluster(World world) {
+        return snapshotPendingCluster(dimensionOf(world));
+    }
+
+    /** 判断当前真实世界坐标是否已存在不可替换、非液体的实心阻挡方块（可作为未来支撑地面或墙壁）。 */
+    private static boolean isWorldBlockCurrentlySolid(World world, int x, int y, int z) {
+        if (world == null || y < 0 || y > 255) return false;
+        Block b = world.getBlock(x, y, z);
+        if (b == null || b == Blocks.air || b.isAir(world, x, y, z)) return false;
+        net.minecraft.block.material.Material mat = b.getMaterial();
+        if (mat == null || mat.isLiquid() || b.isReplaceable(world, x, y, z)) return false;
+        return mat.blocksMovement();
+    }
+
     /**
-     * 采用自底向上且感知支撑面的排序策略，挑选 {@code dimensionId} 维度内下一个最佳就绪投影。
+     * 判断当前世界方块在空腔防自封逃生 BFS 中是否构成不可徒步穿越障碍：
+     * 岩浆与火焰视为致命阻断；梯子、藤蔓、栅栏门、非铁制木门、ExtraUtilities 虚空玻璃（Ethereal Glass）
+     * 以及厚度 <= 2 层的薄地毯/薄雪层允许玩家徒步穿过。
+     */
+    private static boolean isWorldBlockBlockingEscape(World world, int x, int y, int z) {
+        if (world == null || y < 0 || y > 255) return false;
+        Block b = world.getBlock(x, y, z);
+        if (b == null || b == Blocks.air || b.isAir(world, x, y, z)) return false;
+        net.minecraft.block.material.Material mat = b.getMaterial();
+        if (mat == net.minecraft.block.material.Material.lava || mat == net.minecraft.block.material.Material.fire) {
+            return true;
+        }
+        if (b == Blocks.ladder || b == Blocks.vine) return false;
+        if (b instanceof net.minecraft.block.BlockFenceGate) return false;
+        if (b instanceof net.minecraft.block.BlockDoor && b != Blocks.iron_door
+                && mat != net.minecraft.block.material.Material.iron) {
+            return false;
+        }
+        String unloc = b.getUnlocalizedName();
+        if (unloc != null && unloc.toLowerCase(java.util.Locale.ROOT).contains("etherealglass")) {
+            return false;
+        }
+        if (mat == null || !mat.blocksMovement()) return false;
+        if (mat == net.minecraft.block.material.Material.carpet || b == Blocks.snow_layer) {
+            return world.getBlockMetadata(x, y, z) > 2;
+        }
+        return true;
+    }
+
+    /** 构造结合实时客户端世界与待建虚影投影簇的未来障碍查询器（[FIX-006]）。 */
+    public static ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery createFutureObstacleQuery(
+            final World world,
+            final PendingClusterSnapshot cluster,
+            final BlockPos3 extraFutureSolid) {
+        return new ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery() {
+            @Override
+            public boolean isFutureSolid(int x, int y, int z) {
+                if (extraFutureSolid != null
+                        && extraFutureSolid.x == x && extraFutureSolid.y == y && extraFutureSolid.z == z) {
+                    return true;
+                }
+                if (cluster != null && cluster.contains(x, y, z)) {
+                    return true;
+                }
+                return isWorldBlockBlockingEscape(world, x, y, z);
+            }
+
+            @Override
+            public boolean isFutureFloor(int x, int y, int z) {
+                if (extraFutureSolid != null
+                        && extraFutureSolid.x == x && extraFutureSolid.y == y && extraFutureSolid.z == z) {
+                    return true;
+                }
+                if (cluster != null && cluster.contains(x, y, z)) {
+                    return true;
+                }
+                return isWorldBlockCurrentlySolid(world, x, y, z);
+            }
+        };
+    }
+
+    /**
+     * 采用自底向上、由内向外且感知支撑面与空心顶盖观察窗的排序策略，挑选 {@code dimensionId} 维度内下一个最佳就绪投影。
      */
     public synchronized GhostProjection pickNextReadyProjection(int dimensionId, World world,
                                                                 BlockPos3 playerFeet,
                                                                 Map<ItemKey, Integer> playerInvStock) {
         if (projections.isEmpty()) return null;
         List<GhostProjection> list = new ArrayList<>(projections.size());
-        List<BuildCandidate> candidates = new ArrayList<>(projections.size());
-        int idx = 0;
+        java.util.Set<Long> pendingPacked = new java.util.LinkedHashSet<>(projections.size());
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
         for (GhostProjection p : projections.values()) {
             if (p.dimensionId != dimensionId) {
                 continue;
@@ -860,15 +1002,55 @@ public final class ProjectionManager {
             if (p.getStatus() == GhostProjection.Status.DONE || p.getStatus() == GhostProjection.Status.FAILED) {
                 continue;
             }
+            list.add(p);
+            pendingPacked.add(ProjectionMath.EnclosureSafetyPolicy.packPos(p.pos.x, p.pos.y, p.pos.z));
+            if (p.pos.x < minX) minX = p.pos.x;
+            if (p.pos.y < minY) minY = p.pos.y;
+            if (p.pos.z < minZ) minZ = p.pos.z;
+            if (p.pos.x > maxX) maxX = p.pos.x;
+            if (p.pos.y > maxY) maxY = p.pos.y;
+            if (p.pos.z > maxZ) maxZ = p.pos.z;
+        }
+        if (list.isEmpty()) return null;
+
+        final World wRef = world;
+        ProjectionMath.EnclosureSafetyPolicy.CurrentSolidQuery curSolid =
+                (x, y, z) -> isWorldBlockCurrentlySolid(wRef, x, y, z);
+        int fx = playerFeet != null ? playerFeet.x : minX - 2;
+        int fz = playerFeet != null ? playerFeet.z : minZ - 2;
+        // 识别悬于空心腔体上方的内部顶盖块，并为其暂缓朝向玩家最近一侧的正交外墙立柱作为地面视线观察窗
+        java.util.Set<Long> deferredWindowSet =
+                ProjectionMath.EnclosureSafetyPolicy.computeDeferredAccessWindowPositions(
+                        pendingPacked, curSolid, fx, fz);
+
+        // 校验玩家当前站位在所有待建投影全部落成后是否仍保有徒步逃离出口；若处于空腔陷阱内则禁止触发原地连续放置
+        boolean feetSafe = true;
+        if (playerFeet != null && world != null) {
+            PendingClusterSnapshot cluster = new PendingClusterSnapshot(
+                    pendingPacked, minX, minY, minZ, maxX, maxY, maxZ);
+            ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery fq =
+                    createFutureObstacleQuery(world, cluster, null);
+            feetSafe = ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
+                    playerFeet.x, playerFeet.y, playerFeet.z, minX, minZ, maxX, maxZ, fq);
+        }
+
+        List<BuildCandidate> candidates = new ArrayList<>(list.size());
+        int idx = 0;
+        for (GhostProjection p : list) {
             boolean supported = world == null || hasAdjacentSupport(world, p.pos);
             boolean inInv = hasMatchingKey(playerInvStock, p.itemKey);
             double distSq = playerFeet != null ? p.pos.distSq(playerFeet) : 0.0;
             boolean nonOverlapping = playerFeet != null
                     && !(p.pos.x == playerFeet.x && p.pos.z == playerFeet.z
                     && (p.pos.y == playerFeet.y || p.pos.y == playerFeet.y + 1));
-            boolean inPlaceReady = supported && inInv && nonOverlapping && distSq <= 16.0;
-            list.add(p);
-            candidates.add(new BuildCandidate(idx++, p.pos.y, supported, inInv, distSq, inPlaceReady));
+            boolean inPlaceReady = feetSafe && supported && inInv && nonOverlapping && distSq <= 16.0;
+            long pk = ProjectionMath.EnclosureSafetyPolicy.packPos(p.pos.x, p.pos.y, p.pos.z);
+            // 标记该投影是否属于需要留到内部顶盖完工后再封口的外墙观察窗，以及同层四周包围度（由内向外优先级）
+            boolean deferred = deferredWindowSet.contains(pk);
+            int interiorPriority = ProjectionMath.EnclosureSafetyPolicy.countOccupiedHorizontalNeighbors(
+                    p.pos.x, p.pos.y, p.pos.z, pendingPacked, curSolid);
+            candidates.add(new BuildCandidate(
+                    idx++, p.pos.y, supported, inInv, distSq, inPlaceReady, deferred, interiorPriority));
         }
         int bestIdx = selectNextCandidateIndex(candidates);
         return bestIdx >= 0 && bestIdx < list.size() ? list.get(bestIdx) : null;
@@ -922,19 +1104,31 @@ public final class ProjectionManager {
         public final boolean inInventory;
         public final double distSq;
         public final boolean inPlaceReady;
+        /** 是否为保障空心多方块内部顶盖视线而暂缓封口的外墙立柱块。 */
+        public final boolean deferredForInteriorAccess;
+        /** 同层已被实心方块或待建投影占据的正交水平邻居数（0..4，越大越优先由内向外放置）。 */
+        public final int interiorPriority;
 
         public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory, double distSq) {
-            this(index, y, hasSupport, inInventory, distSq, false);
+            this(index, y, hasSupport, inInventory, distSq, false, false, 0);
         }
 
         public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory,
                               double distSq, boolean inPlaceReady) {
+            this(index, y, hasSupport, inInventory, distSq, inPlaceReady, false, 0);
+        }
+
+        public BuildCandidate(int index, int y, boolean hasSupport, boolean inInventory,
+                              double distSq, boolean inPlaceReady,
+                              boolean deferredForInteriorAccess, int interiorPriority) {
             this.index = index;
             this.y = y;
             this.hasSupport = hasSupport;
             this.inInventory = inInventory;
             this.distSq = distSq;
             this.inPlaceReady = inPlaceReady;
+            this.deferredForInteriorAccess = deferredForInteriorAccess;
+            this.interiorPriority = interiorPriority;
         }
     }
 
@@ -943,8 +1137,10 @@ public final class ProjectionManager {
         if (candidates == null || candidates.isEmpty()) return -1;
         List<ProjectionMath.BuildCandidate> pure = new ArrayList<>(candidates.size());
         for (BuildCandidate c : candidates) {
+            // 透传内部顶盖观察窗暂缓标志与同层由内向外包围优先级至纯数学选择器
             pure.add(new ProjectionMath.BuildCandidate(
-                    c.index, c.y, c.hasSupport, c.inInventory, c.distSq, c.inPlaceReady));
+                    c.index, c.y, c.hasSupport, c.inInventory, c.distSq, c.inPlaceReady,
+                    c.deferredForInteriorAccess, c.interiorPriority));
         }
         return ProjectionMath.selectNextCandidateIndex(pure);
     }
@@ -1026,9 +1222,23 @@ public final class ProjectionManager {
     }
 
     public static SupportAnchor findSupportFace(World world, BlockPos3 targetPos, ItemStack prototype) {
-        if (world == null || targetPos == null) return null;
+        List<SupportAnchor> all = findAllSupportFaces(world, targetPos, prototype);
+        return all.isEmpty() ? null : all.get(0);
+    }
+
+    /**
+     * 按优先级顺序返回 {@code targetPos} 周围所有合法的相邻实心支撑锚点 {@link SupportAnchor}：
+     * <ul>
+     *   <li>匠魂浇注口优先水平依附冶炼炉排液口或流体储罐侧面；</li>
+     *   <li>GT6 管道与线缆优先依附相邻格雷科技方块以触发放置即自动连通；</li>
+     *   <li>其余普通方块/机器/外壳/线圈优先依附无 GUI 的纯实体相邻面（FIX-063 / BUG-063），
+     *       仅在无纯实体相邻面时才回退依附带 TileEntity/GUI 的机器或仓室面并配合双端潜行右键放置。</li>
+     * </ul>
+     */
+    public static List<SupportAnchor> findAllSupportFaces(World world, BlockPos3 targetPos, ItemStack prototype) {
+        if (world == null || targetPos == null) return Collections.emptyList();
         boolean preferGtNeighbor = false;
-        boolean preferHorizontalFluidNeighbor = false;
+        boolean isSearedFaucet = false;
         if (prototype != null && prototype.getItem() != null) {
             String reg = ItemKeyAdapter.getCachedRegistryId(prototype.getItem());
             int dmg = prototype.getItemDamage();
@@ -1036,61 +1246,6 @@ public final class ProjectionManager {
                 preferGtNeighbor = true;
             } else if ("TConstruct:SearedBlock".equals(reg) && dmg == 1) {
                 // Bug #53：匠魂浇注口必须水平依附在冶炼炉排液口或储罐侧面，绝不能向下依附在浇筑盆/浇筑台上！
-                preferHorizontalFluidNeighbor = true;
-            }
-        }
-        if (preferHorizontalFluidNeighbor) {
-            for (ForgeDirection dir : HORIZ_SEARCH_ORDER) {
-                int sx = targetPos.x + dir.offsetX;
-                int sy = targetPos.y + dir.offsetY;
-                int sz = targetPos.z + dir.offsetZ;
-                TileEntity te = world.getTileEntity(sx, sy, sz);
-                if (te != null && (te.getClass().getName().endsWith("SmelteryDrainLogic")
-                        || te instanceof net.minecraftforge.fluids.IFluidHandler)) {
-                    int sideHit = dir.getOpposite().ordinal();
-                    return new SupportAnchor(new BlockPos3(sx, sy, sz), sideHit, dir);
-                }
-            }
-        }
-        if (preferGtNeighbor) {
-            for (ForgeDirection dir : SUPPORT_SEARCH_ORDER) {
-                int sx = targetPos.x + dir.offsetX;
-                int sy = targetPos.y + dir.offsetY;
-                int sz = targetPos.z + dir.offsetZ;
-                if (sy < 0 || sy > 255) continue;
-                TileEntity te = world.getTileEntity(sx, sy, sz);
-                if (GtMachineInspector.isGregTechTileEntity(te)) {
-                    int sideHit = dir.getOpposite().ordinal();
-                    return new SupportAnchor(new BlockPos3(sx, sy, sz), sideHit, dir);
-                }
-            }
-        }
-        for (ForgeDirection dir : SUPPORT_SEARCH_ORDER) {
-            int sx = targetPos.x + dir.offsetX;
-            int sy = targetPos.y + dir.offsetY;
-            int sz = targetPos.z + dir.offsetZ;
-            if (sy < 0 || sy > 255) continue;
-            Block b = world.getBlock(sx, sy, sz);
-            if (b != null && !b.isAir(world, sx, sy, sz)
-                    && !b.getMaterial().isLiquid()
-                    && !b.isReplaceable(world, sx, sy, sz)) {
-                int sideHit = dir.getOpposite().ordinal();
-                return new SupportAnchor(new BlockPos3(sx, sy, sz), sideHit, dir);
-            }
-        }
-        return null;
-    }
-
-    /**
-     * 按优先级顺序返回 {@code targetPos} 周围所有合法的相邻实心支撑锚点 {@link SupportAnchor}，
-     * 当首选支撑面视线被遮挡时，允许 {@link com.gtnhrts.execution.actions.BlockPlaceAction} 原地切换其它可见支撑面。
-     */
-    public static List<SupportAnchor> findAllSupportFaces(World world, BlockPos3 targetPos, ItemStack prototype) {
-        if (world == null || targetPos == null) return Collections.emptyList();
-        boolean isSearedFaucet = false;
-        if (prototype != null && prototype.getItem() != null) {
-            String reg = ItemKeyAdapter.getCachedRegistryId(prototype.getItem());
-            if ("TConstruct:SearedBlock".equals(reg) && prototype.getItemDamage() == 1) {
                 isSearedFaucet = true;
             }
         }
@@ -1108,7 +1263,16 @@ public final class ProjectionManager {
             }
             if (!out.isEmpty()) return out;
         }
-        for (ForgeDirection dir : SUPPORT_SEARCH_ORDER) {
+
+        int count = SUPPORT_SEARCH_ORDER.length;
+        int[] indices = new int[count];
+        boolean[] isSolid = new boolean[count];
+        boolean[] isInteractive = new boolean[count];
+        boolean[] isGtNeighbor = new boolean[count];
+        SupportAnchor[] anchors = new SupportAnchor[count];
+        for (int i = 0; i < count; i++) {
+            indices[i] = i;
+            ForgeDirection dir = SUPPORT_SEARCH_ORDER[i];
             int sx = targetPos.x + dir.offsetX;
             int sy = targetPos.y + dir.offsetY;
             int sz = targetPos.z + dir.offsetZ;
@@ -1117,7 +1281,21 @@ public final class ProjectionManager {
             if (b != null && !b.isAir(world, sx, sy, sz)
                     && !b.getMaterial().isLiquid()
                     && !b.isReplaceable(world, sx, sy, sz)) {
-                out.add(new SupportAnchor(new BlockPos3(sx, sy, sz), dir.getOpposite().ordinal(), dir));
+                BlockPos3 supPos = new BlockPos3(sx, sy, sz);
+                isSolid[i] = true;
+                anchors[i] = new SupportAnchor(supPos, dir.getOpposite().ordinal(), dir);
+                isInteractive[i] = com.gtnhrts.execution.actions.BlockPlaceAction.shouldSneakForSupport(world, supPos);
+                if (preferGtNeighbor) {
+                    TileEntity te = world.getTileEntity(sx, sy, sz);
+                    isGtNeighbor[i] = GtMachineInspector.isGregTechTileEntity(te);
+                }
+            }
+        }
+        List<Integer> orderedIndices = com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+                .orderCandidateSupports(preferGtNeighbor, indices, isSolid, isInteractive, isGtNeighbor);
+        for (Integer idx : orderedIndices) {
+            if (idx != null && idx >= 0 && idx < count && anchors[idx] != null) {
+                out.add(anchors[idx]);
             }
         }
         return out;

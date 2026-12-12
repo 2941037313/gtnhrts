@@ -47,6 +47,8 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
     private final int maxClicks;
     private Phase phase = Phase.INIT;
     private Ae2PickBlockFetchAction fetchProjector;
+    /** 已尝试过的多方块控制器视线站位集合，防止自动建造放出的外壳挡住视线后在同一死角反复寻路。 */
+    private final java.util.Set<BlockPos3> triedControllerVantages = new java.util.HashSet<>();
     private int swapWaitTicks;
     private int clicksSent;
     private int consecutiveNoChangeClicks;
@@ -145,6 +147,15 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                     if (InputOverrideHandler.findReachableBlockHit(mc, controllerPos) != null) {
                         return equipProjectorOrClick(mc);
                     }
+                    // 到达后若控制器被新建造的方块遮挡，最多轮换 4 个未尝试过的有视线候选站位继续触发构建
+                    if (triedControllerVantages.size() < 4) {
+                        BlockPos3 nextVantage = selectNextUntriedControllerVantage(mc);
+                        if (nextVantage != null) {
+                            triedControllerVantages.add(nextVantage);
+                            BaritoneEngine.get().setGoalAndPath(Goals.block(nextVantage));
+                            return Status.RUNNING;
+                        }
+                    }
                     failureReason = "Arrived near controller @" + controllerPos + " but cannot aim";
                     return Status.FAILED;
                 }
@@ -226,8 +237,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                 // 干净地转向多方块控制器并发送合法的 潜行 + 右键交互！
                 // 同时在调用 onPlayerRightClick 期间置位客户端 movementInput.sneak=true，使 MC 客户端跳过
                 // Block.onBlockActivated（防止在客户端误弹出控制器 GUI 界面！）
-                player.rotationYaw = aim.rotation.yaw;
-                player.rotationPitch = aim.rotation.pitch;
+                BaritoneEngine.get().input().faceInteraction(player, aim.rotation);
                 boolean prevClientSneak = player.movementInput != null && player.movementInput.sneak;
                 if (player.movementInput != null) player.movementInput.sneak = true;
                 boolean sentSneak = false;
@@ -270,8 +280,10 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
             BaritoneEngine.get().cancel();
             return equipProjectorOrClick(mc);
         }
-        BlockPos3 vantage = InputOverrideHandler.findBestLineOfSightStandPos(mc, controllerPos, false);
+        // 优先挑选尚未尝试过的无遮挡控制器视线站位并登记，避免重复走向被外壳挡住的死角
+        BlockPos3 vantage = selectNextUntriedControllerVantage(mc);
         if (vantage != null) {
+            triedControllerVantages.add(vantage);
             BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
         } else {
             BaritoneEngine.get().setGoalAndPath(Goals.near(controllerPos.x, controllerPos.y, controllerPos.z, 2));
@@ -279,6 +291,19 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
         phase = Phase.WALKING;
         statusText = RtsI18n.zhEn("前往多方块控制器 @", "Walking to multiblock controller @") + controllerPos;
         return Status.RUNNING;
+    }
+
+    /** 按距离与视线质量依次挑选尚未尝试过的控制器无遮挡交互站位。 */
+    private BlockPos3 selectNextUntriedControllerVantage(Minecraft mc) {
+        java.util.List<BlockPos3> cands = InputOverrideHandler.findLineOfSightStandCandidates(mc, controllerPos, true);
+        if (cands != null) {
+            for (BlockPos3 cand : cands) {
+                if (cand != null && !triedControllerVantages.contains(cand)) {
+                    return cand;
+                }
+            }
+        }
+        return null;
     }
 
     private Status equipProjectorOrClick(Minecraft mc) {

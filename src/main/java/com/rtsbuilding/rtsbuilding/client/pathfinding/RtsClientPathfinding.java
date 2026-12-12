@@ -1,6 +1,9 @@
 package com.rtsbuilding.rtsbuilding.client.pathfinding;
 
 import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.baritone.BaritoneEngine;
+import com.gtnhrts.baritone.TakeoffInput;
 import com.rtsbuilding.rtsbuilding.client.network.RtsClientPacketGateway;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
@@ -45,6 +48,7 @@ public final class RtsClientPathfinding {
      * 到达判定也要求 3D 接近（不含 horizontal-only 检查）。
      */
     private static int targetYOffset = 0;
+    private static int takeoffStartTick = -1;
 
     /** 到达判定：水平距离平方阈值。 */
     private static final double REACH_DISTANCE_SQ = 0.1 * 0.1;
@@ -76,6 +80,7 @@ public final class RtsClientPathfinding {
      * 同时向服务端发送数据包以便服务端跟踪与清理。
      */
     public static void goTo(BlockPos target) {
+        takeoffStartTick = -1;
         RtsClientPathfinding.target = target.toImmutable();
         targetYOffset = 0;
         setHighlightedTarget(RtsClientPathfinding.target);
@@ -94,6 +99,7 @@ public final class RtsClientPathfinding {
      * @param yOffset 方块上方的垂直偏移量（传入 1 表示降落在顶面）
      */
     public static void goToAbove(BlockPos target, int yOffset) {
+        takeoffStartTick = -1;
         RtsClientPathfinding.target = target.toImmutable();
         targetYOffset = Math.max(1, yOffset);
         setHighlightedTarget(RtsClientPathfinding.target);
@@ -106,6 +112,27 @@ public final class RtsClientPathfinding {
     public static void cancel() {
         stopMovement();
         clearHighlightedTarget();
+    }
+
+    /** 点地移动也走原版双击跳跃，在玩家采样输入后、判断双击前写入这一拍。 */
+    public static void applyTakeoffInput(EntityPlayerSP player) {
+        if (target == null || !RtsConfig.autoTakeoff || !player.capabilities.allowFlying
+                || !ClientRtsController.get().isEnabled() || BaritoneEngine.get().isBusy()
+                || player.ridingEntity != null || player.isInWater() || player.isOnLadder()
+                || player.handleLavaMovement()) return;
+        if (player.capabilities.isFlying) {
+            takeoffStartTick = -2; // 本次移动已经飞起来，不再双击。
+            return;
+        }
+        if (takeoffStartTick == -1 && player.onGround && player.worldObj.getCollidingBoundingBoxes(
+                player, player.boundingBox.addCoord(0, 1.0D, 0)).isEmpty()) {
+            takeoffStartTick = player.ticksExisted;
+        }
+        if (takeoffStartTick < 0) return;
+        int elapsed = player.ticksExisted - takeoffStartTick;
+        if (elapsed <= TakeoffInput.SECOND_PRESS) {
+            player.movementInput.jump = TakeoffInput.jumpDown(elapsed, false);
+        }
     }
 
     private static void stopMovement() {
@@ -170,7 +197,7 @@ public final class RtsClientPathfinding {
         double horizontalDist = horizontal.length();
 
         // ── 朝向目标（偏航角 yaw） ──
-        faceTarget(player, toTarget);
+        if (RtsConfig.automationCamera) faceTarget(player, toTarget);
 
         // ── 解析当前移动模式 ──
         MovementParams params = resolveMode(player);
@@ -186,7 +213,7 @@ public final class RtsClientPathfinding {
         }
 
         // ── 俯仰角 pitch ──
-        applyPitch(player, toTarget, horizontalDist, params);
+        if (RtsConfig.automationCamera) applyPitch(player, toTarget, horizontalDist, params);
 
         // ── 疾跑控制 ──
         applySprint(player, params);

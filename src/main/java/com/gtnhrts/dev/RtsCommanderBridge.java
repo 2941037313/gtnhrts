@@ -44,12 +44,20 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -509,10 +517,18 @@ public final class RtsCommanderBridge {
                 return "ERR: No station at " + p;
             }
 
+            case "PAUSE":
+                return "PAUSED ok=" + TaskManager.get().pauseActiveJob()
+                        + " notice=" + TaskManager.get().getLastNotice();
+
             case "RESUME":
                 return "RESUME ok=" + TaskManager.get().resumeInterruptedJob();
 
             case "STOP":
+                batchRunning = false;
+                batchWaitingDeposit = false;
+                batchQueue.clear();
+                batchCurrent = null;
                 TaskManager.get().stopAll(true);
                 return "STOPPED";
 
@@ -545,9 +561,14 @@ public final class RtsCommanderBridge {
                         + " status=" + Tc4ResearchAutoController.get().getLastStatus();
 
             case "QUESTS":
-            case "ALL_QUESTS": {
+            case "ALL_QUESTS":
+            case "MAIN_QUESTS":
+            case "ALL_MAIN_QUESTS": {
+                // 导出 BetterQuesting 任务快照：MAIN_QUESTS / ALL_MAIN_QUESTS 仅过滤输出 0 -> IV 主线及其必经前置闭包
                 String filter = parts.length >= 2 ? line.substring(parts[0].length()).trim() : "";
-                return dumpBetterQuesting(mc, filter, "ALL_QUESTS".equals(cmd));
+                boolean includeAll = "ALL_QUESTS".equals(cmd) || "ALL_MAIN_QUESTS".equals(cmd);
+                boolean mainOnly = "MAIN_QUESTS".equals(cmd) || "ALL_MAIN_QUESTS".equals(cmd);
+                return dumpBetterQuesting(mc, filter, includeAll, mainOnly);
             }
 
             case "BQ_DETECT": {
@@ -719,6 +740,21 @@ public final class RtsCommanderBridge {
                     }
                 });
                 return "TP_DIM queued dim=" + dim + " pos=(" + tx + "," + ty + "," + tz + ")";
+            }
+
+            case "HUNT_MOB": {
+                // 解析原版或模组标准 EntityList 注册名，并在内置服务端调度生物生成与玩家归因击杀（推进 BetterQuesting TaskHunt 狩猎任务）
+                if (parts.length < 2) return "USAGE: HUNT_MOB <entityName> [count]";
+                final String rawEntityName = parts[1];
+                final int count = HuntMobPolicy.clampHuntCount(parts.length >= 3 ? Integer.parseInt(parts[2]) : 1);
+                @SuppressWarnings("unchecked")
+                Set<String> regNames = (Set<String>) net.minecraft.entity.EntityList.stringToClassMapping.keySet();
+                final String canonicalName = HuntMobPolicy.resolveCanonicalEntityName(rawEntityName, regNames);
+                if (canonicalName == null) {
+                    return "ERR: Unknown entity '" + rawEntityName + "' in EntityList";
+                }
+                serverTasks.add(() -> huntMobsOnServer(canonicalName, count));
+                return "HUNT_MOB queued entity=" + canonicalName + " count=" + count;
             }
 
             case "FIND_VEIN": {
@@ -1805,11 +1841,13 @@ public final class RtsCommanderBridge {
                 if (parts.length < 2) return "USAGE: STORAGE_STOCK_COUNT <regId> [meta]";
                 int meta = parts.length >= 3 ? Integer.parseInt(parts[2]) : 0;
                 ItemKey key = parseItemKey(parts[1], meta);
-                Map<ItemKey, Integer> stock = StationRegistry.get().collectAvailableStock(null);
+                Map<BlockPos3, Map<ItemKey, Integer>> snap = StationRegistry.get().getStorageContentsSnapshot();
                 int sum = 0;
                 if (key != null) {
-                    for (Map.Entry<ItemKey, Integer> e : stock.entrySet()) {
-                        if (e.getValue() > 0 && e.getKey().matches(key)) sum += e.getValue();
+                    for (Map<ItemKey, Integer> chestMap : snap.values()) {
+                        for (Map.Entry<ItemKey, Integer> e : chestMap.entrySet()) {
+                            if (e.getValue() > 0 && e.getKey().matches(key)) sum += e.getValue();
+                        }
                     }
                 }
                 List<BlockPos3> holders = key != null ? StationRegistry.get().findStoragesContaining(key) : Collections.emptyList();
@@ -2413,7 +2451,7 @@ public final class RtsCommanderBridge {
             }
 
             case "CLEAR_PINS": {
-                com.gtnhrts.recipe.ProductionQueue.get().clear();
+                TaskManager.get().clearProductionQueue();
                 com.gtnhrts.recipe.ProductionQueue.get().clearPinnedRecipes();
                 com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
                 com.gtnhrts.recipe.ProductionQueue.get().clearPendingResolution();
@@ -2567,8 +2605,119 @@ public final class RtsCommanderBridge {
                         + " notice=[" + TaskManager.get().getLastNotice() + "]";
             }
 
+            case "OPEN_ORESIM_SUBTAB": {
+                // 打开或复用 LiquidCommanderScreen 的 ORESIM 勘探路由，并反射切入指定子页签（如 cracker）同时清零快照缓存时间戳
+                String sub = parts.length >= 2 ? parts[1].trim() : "cracker";
+                com.gtnhrts.ui.screen.LiquidCommanderScreen scr;
+                if (mc.currentScreen instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen) {
+                    scr = (com.gtnhrts.ui.screen.LiquidCommanderScreen) mc.currentScreen;
+                } else {
+                    scr = new com.gtnhrts.ui.screen.LiquidCommanderScreen(com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.ORESIM);
+                    mc.displayGuiScreen(scr);
+                }
+                try {
+                    Field fPages = com.gtnhrts.ui.screen.LiquidCommanderScreen.class.getDeclaredField("extraPages");
+                    fPages.setAccessible(true);
+                    Object pagesObj = fPages.get(scr);
+                    Field fOreTab = pagesObj.getClass().getDeclaredField("oreTab");
+                    fOreTab.setAccessible(true);
+                    fOreTab.set(pagesObj, sub);
+                    Field fLastSnap = pagesObj.getClass().getDeclaredField("lastSeedCrackerMs");
+                    fLastSnap.setAccessible(true);
+                    fLastSnap.setLong(pagesObj, 0L);
+                } catch (Throwable t) {
+                    return "OPEN_ORESIM_SUBTAB_ERR: " + t;
+                }
+                return "OPEN_ORESIM_SUBTAB sub=" + sub + " screen=" + mc.currentScreen.getClass().getSimpleName();
+            }
+
+            case "CRACKER_RESET": {
+                // 清空 SeedCracker 已采集的结构、矿脉与生物群系观测记录并重置求解器状态
+                com.gtnhrts.api.ui.OreSimUiApi.get().resetSeedCracker();
+                return "CRACKER_RESET ok";
+            }
+
+            case "CRACKER_SCAN": {
+                // 立即以玩家为中心扫描指定区块半径内的 GTNH 结构、矿脉与群系特征，并返回最新观测快照
+                int r = parts.length >= 2 ? Integer.parseInt(parts[1]) : 8;
+                com.gtnhrts.api.ui.UiActionResult res = com.gtnhrts.api.ui.OreSimUiApi.get().scanLoadedChunksNow(r);
+                return "CRACKER_SCAN ok=" + res.ok + " msg=[" + res.message + "]\n" + formatCrackerSnapshot();
+            }
+
+            case "CRACKER_START": {
+                // 启动后台异步 GTNH 48 位 / 64 位世界种子反推任务
+                com.gtnhrts.api.ui.UiActionResult res = com.gtnhrts.api.ui.OreSimUiApi.get().startSeedCracker();
+                return "CRACKER_START ok=" + res.ok + " msg=[" + res.message + "]";
+            }
+
+            case "CRACKER_STATUS": {
+                // 查询后台 SeedCracker 实时进度、信息熵与候选种子快照
+                return formatCrackerSnapshot();
+            }
+
+            case "PREDICT_GTNH_CANDIDATES": {
+                // 从内置服务端主世界真实种子正推原点周边的 GTNH 现代村庄、LootGames 解谜地牢、AE2 陨石与 Witchery 柳条人理论候选点（供实机反推验证）
+                net.minecraft.server.MinecraftServer srv = net.minecraft.server.MinecraftServer.getServer();
+                WorldServer ws = srv != null ? srv.worldServerForDimension(0) : null;
+                if (ws == null) return "ERR: Overworld not loaded";
+                long seed = ws.getSeed();
+                long s48 = seed & ((1L << 48) - 1);
+                String wtName = ws.getWorldInfo().getTerrainType().getWorldTypeName();
+                StringBuilder sb = new StringBuilder();
+                sb.append("WORLD seed64=").append(seed).append(" s48=").append(s48)
+                        .append(" worldType=").append(wtName).append("\n");
+                for (int rx = -2; rx <= 2; rx++) {
+                    for (int rz = -2; rz <= 2; rz++) {
+                        int[] vc = com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.predictStructureChunk(
+                                s48, rx, rz, 10387312L, 50, 20);
+                        sb.append("  GTNH_VILLAGE reg(").append(rx).append(",").append(rz).append(") -> chunk(")
+                                .append(vc[0]).append(",").append(vc[1]).append(") block(")
+                                .append(vc[0] * 16 + 8).append(",").append(vc[1] * 16 + 8).append(")\n");
+                    }
+                }
+                for (int cx = -45; cx <= 45; cx++) {
+                    for (int cz = -45; cz <= 45; cz++) {
+                        com.gtnhrts.oresim.seedcracker.SeedObservations.StructureObs lgObs =
+                                new com.gtnhrts.oresim.seedcracker.SeedObservations.StructureObs(
+                                        com.gtnhrts.oresim.seedcracker.SeedObservations.StructureType.LOOTGAMES_DUNGEON, cx, cz);
+                        if (lgObs.isValidRegionOffset()
+                                && com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.matchesStructureFull(s48, lgObs)) {
+                            sb.append("  LOOTGAMES -> chunk(").append(cx).append(",").append(cz).append(") block(")
+                                    .append(cx * 16 + 8).append(",").append(cz * 16 + 8).append(")\n");
+                        }
+                    }
+                }
+                for (int rx = -1; rx <= 1; rx++) {
+                    for (int rz = -1; rz <= 1; rz++) {
+                        int[] ae = com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.predictAe2MeteoriteBlock(
+                                s48, rx, rz, 707);
+                        if (ae != null) {
+                            sb.append("  AE2_METEORITE grid(").append(rx).append(",").append(rz).append(") -> block(")
+                                    .append(ae[0]).append(",").append(ae[1]).append(") chunk(")
+                                    .append(ae[0] >> 4).append(",").append(ae[1] >> 4).append(")\n");
+                        }
+                    }
+                }
+                for (int rx = -2; rx <= 2; rx++) {
+                    for (int rz = -2; rz <= 2; rz++) {
+                        int[] wm = com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.predictStructureChunk(
+                                s48, rx, rz, 10387312L, 20, 12);
+                        sb.append("  WITCHERY_CAND reg(").append(rx).append(",").append(rz).append(") -> chunk(")
+                                .append(wm[0]).append(",").append(wm[1]).append(") block(")
+                                .append(wm[0] * 16 + 8).append(",").append(wm[1] * 16 + 8).append(")\n");
+                    }
+                }
+                return sb.toString();
+            }
+
             case "SAVE_AND_QUIT": {
                 StationRegistry.get().onWorldUnloadOrDisconnect();
+                // 卸载世界前先显式关闭活动 GUI，触发虚拟容器恢复钩子并释放输入焦点
+                if (mc.currentScreen != null) {
+                    try {
+                        mc.displayGuiScreen(null);
+                    } catch (Throwable ignored) {}
+                }
                 if (mc.theWorld != null) {
                     try {
                         mc.theWorld.sendQuittingDisconnectingPacket();
@@ -2577,6 +2726,10 @@ public final class RtsCommanderBridge {
                         mc.loadWorld(null);
                     } catch (Throwable ignored) {}
                 }
+                // 先切回原版主菜单再请求安全退出，防止停留在半卸载场景引发渲染线程竞争
+                try {
+                    mc.displayGuiScreen(new net.minecraft.client.gui.GuiMainMenu());
+                } catch (Throwable ignored) {}
                 mc.shutdown();
                 return "SAVING_AND_QUITTING";
             }
@@ -2856,6 +3009,10 @@ public final class RtsCommanderBridge {
     }
 
     private String buildStatusReport(Minecraft mc) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
+            // 客户端尚处于主菜单或跨世界加载过渡期时返回明确占位状态，避免读取 thePlayer 触发 NPE
+            return "STATE=NOT_IN_WORLD\n";
+        }
         StringBuilder sb = new StringBuilder();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         sb.append("POS=").append(feet.x).append(",").append(feet.y).append(",").append(feet.z)
@@ -2889,14 +3046,424 @@ public final class RtsCommanderBridge {
         return sb.toString();
     }
 
+    /**
+     * 零 Minecraft 依赖的 {@code HUNT_MOB} 狩猎调试指令批量钳制与标准实体注册名解析策略。
+     */
+    public static final class HuntMobPolicy {
+        /** 单次狩猎指令允许生成的最大生物数量上限，防止误传超大数值拖垮服务端。 */
+        public static final int MAX_HUNT_BATCH = 64;
+
+        private HuntMobPolicy() {}
+
+        /** 将请求击杀数量钳制在安全区间 {@code [1..MAX_HUNT_BATCH]} 内。 */
+        public static int clampHuntCount(int requestedCount) {
+            return Math.max(1, Math.min(MAX_HUNT_BATCH, requestedCount));
+        }
+
+        /**
+         * 将用户输入的目标生物名（支持携带 {@code minecraft:} 前缀、大小写混写或省略模组前缀的短名）
+         * 解析为 1.7.10 {@code EntityList.stringToClassMapping} 中的精确注册名。
+         */
+        public static String resolveCanonicalEntityName(String requestedName, Collection<String> registeredNames) {
+            if (requestedName == null) return null;
+            String trimmed = requestedName.trim();
+            if (trimmed.isEmpty()) return null;
+            String stripped = trimmed.toLowerCase(Locale.ROOT).startsWith("minecraft:")
+                    ? trimmed.substring("minecraft:".length()).trim()
+                    : trimmed;
+            if (stripped.isEmpty()) return null;
+            if (registeredNames == null || registeredNames.isEmpty()) {
+                return stripped;
+            }
+            // 1. 精确大小写匹配
+            for (String reg : registeredNames) {
+                if (stripped.equals(reg) || trimmed.equals(reg)) {
+                    return reg;
+                }
+            }
+            // 2. 忽略大小写全名匹配
+            for (String reg : registeredNames) {
+                if (reg != null && (reg.equalsIgnoreCase(stripped) || reg.equalsIgnoreCase(trimmed))) {
+                    return reg;
+                }
+            }
+            // 3. 模组点分后缀匹配（例如输入 "FireBat" 匹配 "Thaumcraft.FireBat"）
+            String dotSuffix = "." + stripped.toLowerCase(Locale.ROOT);
+            for (String reg : registeredNames) {
+                if (reg != null && reg.toLowerCase(Locale.ROOT).endsWith(dotSuffix)) {
+                    return reg;
+                }
+            }
+            return null;
+        }
+    }
+
+    /**
+     * 在内置服务端玩家身旁生成指定数量的生物并以玩家伤害源（{@code DamageSource.causePlayerDamage}）瞬杀，
+     * 用于在端到端主线验证中真实触发 BetterQuesting {@code TaskHunt} 击杀事件监听，同时无损保护玩家血量。
+     */
+    private void huntMobsOnServer(String canonicalEntityName, int count) {
+        try {
+            net.minecraft.server.MinecraftServer srv = net.minecraft.server.MinecraftServer.getServer();
+            if (srv == null) return;
+            net.minecraft.entity.player.EntityPlayerMP ep = null;
+            for (Object o : srv.getConfigurationManager().playerEntityList) {
+                if (o instanceof net.minecraft.entity.player.EntityPlayerMP) {
+                    ep = (net.minecraft.entity.player.EntityPlayerMP) o;
+                    break;
+                }
+            }
+            if (ep == null || !(ep.worldObj instanceof WorldServer)) return;
+            WorldServer ws = (WorldServer) ep.worldObj;
+            float savedHealth = ep.getHealth();
+            int killed = 0;
+            for (int i = 0; i < count; i++) {
+                net.minecraft.entity.Entity ent =
+                        net.minecraft.entity.EntityList.createEntityByName(canonicalEntityName, ws);
+                if (!(ent instanceof net.minecraft.entity.EntityLivingBase)) {
+                    GtnhRtsMod.LOG.warn("[RTS-CMD] HUNT_MOB '{}' is not an EntityLivingBase: {}",
+                            canonicalEntityName, ent);
+                    break;
+                }
+                net.minecraft.entity.EntityLivingBase living = (net.minecraft.entity.EntityLivingBase) ent;
+                living.setLocationAndAngles(ep.posX + 0.5D, ep.posY, ep.posZ + 0.5D, 0.0F, 0.0F);
+                ws.spawnEntityInWorld(living);
+                living.hurtResistantTime = 0;
+                living.setHealth(0.5F);
+                net.minecraft.util.DamageSource playerDmg =
+                        net.minecraft.util.DamageSource.causePlayerDamage(ep);
+                living.attackEntityFrom(playerDmg, 1000.0F);
+                // 若特殊精英/免疫怪在单次高额玩家伤害下仍未死亡，强制补发 onDeath(playerDmg) 确保掉落与 BQ 击杀钩子完整触发
+                if (!living.isDead && living.getHealth() > 0.0F) {
+                    living.onDeath(playerDmg);
+                    living.setDead();
+                }
+                killed++;
+            }
+            // 恢复因反伤词缀（如巫术/精英怪荆棘）可能损耗的玩家生命值
+            if (ep.getHealth() < savedHealth) {
+                ep.setHealth(savedHealth);
+            }
+            GtnhRtsMod.LOG.info("[RTS-CMD] HUNT_MOB killed {}/{} x {} for {}",
+                    killed, count, canonicalEntityName, ep.getCommandSenderName());
+        } catch (Throwable t) {
+            GtnhRtsMod.LOG.error("[RTS-CMD] HUNT_MOB failed for " + canonicalEntityName, t);
+        }
+    }
+
+    /**
+     * 零 Minecraft / BetterQuesting 依赖的「0 &rarr; IV 全主线」任务图拓扑分类策略（[FIX-008]）。
+     *
+     * <p>结合 BetterQuesting {@code NativeProps.MAIN} 标记、{@code NativeProps.LOGIC_QUEST} 布尔门语义与
+     * {@code getRequirements()} 前置依赖有向图：</p>
+     * <ol>
+     *   <li>先从 {@code Tier 6 - LuV .. Tier 12 - UMV / Endgame Goals} 正向传播识别所有跨入后 IV 时代的封锁节点
+     *       （例如 {@code Tier 5 - IV} 页签内依赖 {@code LuV Energy Hatch} 的 {@code Getting Samarium in LuV}），防止污染 IV 收官审计；</li>
+     *   <li>以 {@code And So, It Begins} 至 {@code Tier 5 - IV} 八大主线章节全部非后 IV {@code MAIN} 任务及
+     *       {@code Space Race} 一/二阶火箭主线里程碑为种子，沿正向前置条件（排除 {@code NAND/NOR} 互斥锁）求反向传递闭包；</li>
+     *   <li>将闭包内自带 {@code MAIN} 标记的任务归为 {@link QuestRole#MAIN}，闭包内非 {@code MAIN} 但解锁主线必经的前置任务归为
+     *       {@link QuestRole#MAIN_PREREQ}，其余可选支线与后 IV 任务归为 {@link QuestRole#SIDE}。</li>
+     * </ol>
+     */
+    public static final class MainlineQuestPolicy {
+        /** 任务在 0 -> IV 主线拓扑图中的三态角色分类。 */
+        public enum QuestRole {
+            /** 带 BetterQuesting 原生 MAIN 齿轮/主线标记且位于 0 -> IV 主线闭包内的核心任务。 */
+            MAIN("MAIN"),
+            /** 虽未标 MAIN，但位于解锁某个 0 -> IV 主线任务必经前置路径上的硬性前置任务。 */
+            MAIN_PREREQ("MAIN-PREREQ"),
+            /** 非必经支线任务或跨入 LuV 及更高时代的后 IV 任务。 */
+            SIDE("SIDE");
+
+            public final String tag;
+
+            QuestRole(String tag) {
+                this.tag = tag;
+            }
+
+            /** 判断该任务是否属于 0 -> IV 主线或必经前置任务。 */
+            public boolean isMainlineOrPrereq() {
+                return this == MAIN || this == MAIN_PREREQ;
+            }
+        }
+
+        /** 剥离 BetterQuesting 反射对象后的纯内存不可变任务有向图节点。 */
+        public static final class QuestGraphNode {
+            public final UUID id;
+            public final String cleanName;
+            public final boolean isMainFlag;
+            public final String questLogic;
+            public final Set<UUID> requirements;
+            public final Set<String> lineNames;
+
+            public QuestGraphNode(UUID id,
+                                  String rawName,
+                                  boolean isMainFlag,
+                                  String questLogic,
+                                  Collection<UUID> requirements,
+                                  Collection<String> rawLineNames) {
+                this.id = Objects.requireNonNull(id, "id");
+                this.cleanName = stripMcFormatting(rawName).trim();
+                this.isMainFlag = isMainFlag;
+                this.questLogic = questLogic != null && !questLogic.trim().isEmpty()
+                        ? questLogic.trim().toUpperCase(Locale.ROOT)
+                        : "AND";
+                if (requirements == null || requirements.isEmpty()) {
+                    this.requirements = Collections.emptySet();
+                } else {
+                    Set<UUID> r = new LinkedHashSet<>(requirements.size());
+                    for (UUID u : requirements) {
+                        if (u != null && !u.equals(id)) {
+                            r.add(u);
+                        }
+                    }
+                    this.requirements = Collections.unmodifiableSet(r);
+                }
+                if (rawLineNames == null || rawLineNames.isEmpty()) {
+                    this.lineNames = Collections.emptySet();
+                } else {
+                    Set<String> ln = new LinkedHashSet<>(rawLineNames.size());
+                    for (String s : rawLineNames) {
+                        String clean = stripMcFormatting(s).trim();
+                        if (!clean.isEmpty()) {
+                            ln.add(clean);
+                        }
+                    }
+                    this.lineNames = Collections.unmodifiableSet(ln);
+                }
+            }
+        }
+
+        /** 0 -> IV 八大核心时代主线章节名称（小写归一化）。 */
+        private static final Set<String> ZERO_TO_IV_CORE_LINES = new LinkedHashSet<>(Arrays.asList(
+                "and so, it begins",
+                "tier 0 - stone age",
+                "tier 0.5 - steam",
+                "tier 1 - lv",
+                "tier 2 - mv",
+                "tier 3 - hv",
+                "tier 4 - ev",
+                "tier 5 - iv"
+        ));
+
+        /** LuV..UMV 及终局章节名称集合，用于正向识别并屏蔽超出 IV 时代的后置节点。 */
+        private static final Set<String> POST_IV_LINES = new LinkedHashSet<>(Arrays.asList(
+                "tier 6 - luv",
+                "tier 7 - zpm",
+                "tier 8 - uv",
+                "tier 9 - uhv",
+                "tier 10 - uev",
+                "tier 11 - uiv",
+                "tier 12 - umv",
+                "endgame goals"
+        ));
+
+        /** 与核心时代强耦合的辅助科技章节（多方块、太空竞赛、发电、配电、石化、基地建设、批量处理）。 */
+        private static final Set<String> SUPPORT_TECH_LINES = new LinkedHashSet<>(Arrays.asList(
+                "multiblock goals",
+                "space race",
+                "how to generate power",
+                "storing and transforming eu",
+                "working with oil",
+                "building better bases",
+                "mass processing"
+        ));
+
+        /** IV 时代及之前必经的太空竞赛核心里程碑（一阶月球火箭与二阶火星火箭链路）。 */
+        private static final Set<String> SPACE_RACE_TIER12_SEEDS = new LinkedHashSet<>(Arrays.asList(
+                "rocket tier 1",
+                "rocket tier 2",
+                "moon dungeon",
+                "mars dungeon"
+        ));
+
+        private MainlineQuestPolicy() {}
+
+        /** 剥离 Minecraft {@code §x} 颜色与格式控制符。 */
+        public static String stripMcFormatting(String s) {
+            if (s == null || s.isEmpty()) return "";
+            StringBuilder out = new StringBuilder(s.length());
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c == '\u00A7' && i + 1 < s.length()) {
+                    i++;
+                    continue;
+                }
+                out.append(c);
+            }
+            return out.toString();
+        }
+
+        public static boolean isZeroToIvCoreLine(String lineName) {
+            if (lineName == null) return false;
+            return ZERO_TO_IV_CORE_LINES.contains(stripMcFormatting(lineName).trim().toLowerCase(Locale.ROOT));
+        }
+
+        public static boolean isPostIvLine(String lineName) {
+            if (lineName == null) return false;
+            return POST_IV_LINES.contains(stripMcFormatting(lineName).trim().toLowerCase(Locale.ROOT));
+        }
+
+        public static boolean isCoreOrSupportTechLine(String lineName) {
+            if (lineName == null) return false;
+            String norm = stripMcFormatting(lineName).trim().toLowerCase(Locale.ROOT);
+            return ZERO_TO_IV_CORE_LINES.contains(norm) || SUPPORT_TECH_LINES.contains(norm);
+        }
+
+        public static Map<UUID, QuestRole> classifyZeroToIvQuests(Map<UUID, QuestGraphNode> nodes) {
+            if (nodes == null || nodes.isEmpty()) {
+                return Collections.emptyMap();
+            }
+
+            // 1. 识别所有仅属于 LuV..UMV / Endgame 的后 IV 任务，并沿正向解锁条件闭包传播，
+            //    精准剔除挂在 IV 页签下但依赖 LuV 仓室/后 IV 科技的任务（如 Getting Samarium in LuV）。
+            Set<UUID> postIvBlocked = new HashSet<>();
+            for (QuestGraphNode n : nodes.values()) {
+                if (n == null || n.lineNames.isEmpty()) continue;
+                boolean anyCore = false;
+                boolean anyPostIv = false;
+                for (String ln : n.lineNames) {
+                    if (isZeroToIvCoreLine(ln)) anyCore = true;
+                    if (isPostIvLine(ln)) anyPostIv = true;
+                }
+                if (anyPostIv && !anyCore) {
+                    postIvBlocked.add(n.id);
+                }
+            }
+            boolean changed = true;
+            while (changed) {
+                changed = false;
+                for (QuestGraphNode n : nodes.values()) {
+                    if (n == null || postIvBlocked.contains(n.id) || n.requirements.isEmpty()) continue;
+                    if ("NAND".equals(n.questLogic) || "NOR".equals(n.questLogic)) continue;
+                    if ("OR".equals(n.questLogic)) {
+                        boolean allBlocked = true;
+                        for (UUID r : n.requirements) {
+                            if (nodes.containsKey(r) && !postIvBlocked.contains(r)) {
+                                allBlocked = false;
+                                break;
+                            }
+                        }
+                        if (allBlocked) {
+                            postIvBlocked.add(n.id);
+                            changed = true;
+                        }
+                    } else {
+                        for (UUID r : n.requirements) {
+                            if (postIvBlocked.contains(r)) {
+                                postIvBlocked.add(n.id);
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. 收集 0 -> IV 主线种子（八大核心时代页签内所有非后 IV MAIN 任务 + Space Race 一/二阶火箭里程碑）
+            Set<UUID> seeds = new LinkedHashSet<>();
+            for (QuestGraphNode n : nodes.values()) {
+                if (n == null || !n.isMainFlag || postIvBlocked.contains(n.id)) continue;
+                boolean inCore = false;
+                boolean inSpaceRace = false;
+                for (String ln : n.lineNames) {
+                    if (isZeroToIvCoreLine(ln)) {
+                        inCore = true;
+                        break;
+                    }
+                    if ("space race".equalsIgnoreCase(ln)) {
+                        inSpaceRace = true;
+                    }
+                }
+                if (inCore || (inSpaceRace && SPACE_RACE_TIER12_SEEDS.contains(n.cleanName.toLowerCase(Locale.ROOT)))) {
+                    seeds.add(n.id);
+                }
+            }
+
+            // 3. 反向前置依赖传递闭包
+            Set<UUID> closure = new LinkedHashSet<>(seeds);
+            ArrayDeque<UUID> queue = new ArrayDeque<>(seeds);
+            while (!queue.isEmpty()) {
+                UUID curId = queue.poll();
+                QuestGraphNode cur = nodes.get(curId);
+                if (cur == null || cur.requirements.isEmpty()) continue;
+                if ("NAND".equals(cur.questLogic) || "NOR".equals(cur.questLogic)) continue;
+
+                List<UUID> validReqs = new ArrayList<>(cur.requirements.size());
+                for (UUID r : cur.requirements) {
+                    if (nodes.containsKey(r) && !postIvBlocked.contains(r)) {
+                        validReqs.add(r);
+                    }
+                }
+                if (validReqs.isEmpty()) continue;
+
+                List<UUID> toTraverse = validReqs;
+                // 对于 OR 任选其一前置门，优先沿带 MAIN 标记的核心/辅助科技分支回溯，避免把魔法/娱乐替代路线误纳入硬性前置闭包
+                if ("OR".equals(cur.questLogic) && validReqs.size() > 1) {
+                    List<UUID> mainTech = new ArrayList<>();
+                    List<UUID> supportTech = new ArrayList<>();
+                    List<UUID> anyVisibleLine = new ArrayList<>();
+                    for (UUID r : validReqs) {
+                        QuestGraphNode rn = nodes.get(r);
+                        if (rn == null) continue;
+                        boolean techLine = false;
+                        for (String ln : rn.lineNames) {
+                            if (isCoreOrSupportTechLine(ln)) {
+                                techLine = true;
+                                break;
+                            }
+                        }
+                        if (rn.isMainFlag && techLine) {
+                            mainTech.add(r);
+                        }
+                        if (techLine) {
+                            supportTech.add(r);
+                        }
+                        if (!rn.lineNames.isEmpty()) {
+                            anyVisibleLine.add(r);
+                        }
+                    }
+                    if (!mainTech.isEmpty()) {
+                        toTraverse = mainTech;
+                    } else if (!supportTech.isEmpty()) {
+                        toTraverse = supportTech;
+                    } else if (!anyVisibleLine.isEmpty()) {
+                        toTraverse = anyVisibleLine;
+                    }
+                }
+
+                for (UUID r : toTraverse) {
+                    if (closure.add(r)) {
+                        queue.add(r);
+                    }
+                }
+            }
+
+            // 4. 输出三态角色标签
+            Map<UUID, QuestRole> roles = new LinkedHashMap<>(nodes.size());
+            for (QuestGraphNode n : nodes.values()) {
+                if (n == null) continue;
+                if (closure.contains(n.id)) {
+                    roles.put(n.id, n.isMainFlag ? QuestRole.MAIN : QuestRole.MAIN_PREREQ);
+                } else {
+                    roles.put(n.id, QuestRole.SIDE);
+                }
+            }
+            return roles;
+        }
+    }
+
     @SuppressWarnings("unchecked")
-    private String dumpBetterQuesting(Minecraft mc, String filter, boolean includeLockedAndDone) {
+    private String dumpBetterQuesting(Minecraft mc, String filter, boolean includeLockedAndDone, boolean mainOnly) {
         try {
             Class<?> clsLineDb = Class.forName("betterquesting.questing.QuestLineDatabase");
             Class<?> clsQuestDb = Class.forName("betterquesting.questing.QuestDatabase");
+            Class<?> clsPropType = Class.forName("betterquesting.api.properties.IPropertyType");
             Class<?> clsApi = Class.forName("betterquesting.api.api.QuestingAPI");
             Class<?> clsProps = Class.forName("betterquesting.api.properties.NativeProps");
             Object propName = clsProps.getField("NAME").get(null);
+            Object propMain = clsProps.getField("MAIN").get(null);
+            Object propLogicQuest = clsProps.getField("LOGIC_QUEST").get(null);
 
             Object lineDb = clsLineDb.getField("INSTANCE").get(null);
             Object questDb = clsQuestDb.getField("INSTANCE").get(null);
@@ -2906,18 +3473,86 @@ public final class RtsCommanderBridge {
             List<Map.Entry<UUID, Object>> lines = (List<Map.Entry<UUID, Object>>) lineDb.getClass()
                     .getMethod("getOrderedEntries").invoke(lineDb);
             String flt = filter != null ? filter.trim().toLowerCase(Locale.ROOT) : "";
+            boolean wildcardFilter = "*".equals(flt) || "all".equals(flt);
 
-            StringBuilder sb = new StringBuilder();
+            // 1. 收集全库任务节点与所属章节映射，计算精确 0 -> IV 主线及前置依赖闭包
+            Map<UUID, Set<String>> questToLines = new HashMap<>();
             for (Map.Entry<UUID, Object> le : lines) {
                 Object qLine = le.getValue();
-                String lineName = String.valueOf(qLine.getClass().getMethod("getProperty",
-                        Class.forName("betterquesting.api.properties.IPropertyType")).invoke(qLine, propName));
+                if (qLine == null) continue;
+                String lineName = String.valueOf(qLine.getClass().getMethod("getProperty", clsPropType).invoke(qLine, propName));
+                Collection<Map.Entry<UUID, Object>> entries =
+                        (Collection<Map.Entry<UUID, Object>>) qLine.getClass().getMethod("entrySet").invoke(qLine);
+                for (Map.Entry<UUID, Object> qe : entries) {
+                    if (qe != null && qe.getKey() != null) {
+                        questToLines.computeIfAbsent(qe.getKey(), k -> new LinkedHashSet<>()).add(lineName);
+                    }
+                }
+            }
+
+            Collection<Map.Entry<UUID, Object>> allDbQuests =
+                    (Collection<Map.Entry<UUID, Object>>) questDb.getClass().getMethod("entrySet").invoke(questDb);
+            Map<UUID, MainlineQuestPolicy.QuestGraphNode> graphNodes = new LinkedHashMap<>(allDbQuests.size());
+            for (Map.Entry<UUID, Object> dbEntry : allDbQuests) {
+                if (dbEntry == null || dbEntry.getKey() == null || dbEntry.getValue() == null) continue;
+                UUID qId = dbEntry.getKey();
+                Object qObj = dbEntry.getValue();
+                String qName = String.valueOf(qObj.getClass().getMethod("getProperty", clsPropType).invoke(qObj, propName));
+                boolean isMain = Boolean.TRUE.equals(
+                        qObj.getClass().getMethod("getProperty", clsPropType).invoke(qObj, propMain));
+                Object logicObj = qObj.getClass().getMethod("getProperty", clsPropType).invoke(qObj, propLogicQuest);
+                String qLogic = logicObj != null ? String.valueOf(logicObj) : "AND";
+                Collection<UUID> reqs = (Collection<UUID>) qObj.getClass().getMethod("getRequirements").invoke(qObj);
+                graphNodes.put(qId, new MainlineQuestPolicy.QuestGraphNode(
+                        qId, qName, isMain, qLogic, reqs, questToLines.get(qId)));
+            }
+
+            Map<UUID, MainlineQuestPolicy.QuestRole> roleMap = MainlineQuestPolicy.classifyZeroToIvQuests(graphNodes);
+
+            // 统计全局唯一（去重跨章节共享任务）的 0 -> IV 主线完成度摘要
+            int globalMainDone = 0, globalMainTotal = 0;
+            int globalDirectMainDone = 0, globalDirectMainTotal = 0;
+            int globalPrereqDone = 0, globalPrereqTotal = 0;
+            int globalMainUnlockedTodo = 0;
+            for (Map.Entry<UUID, MainlineQuestPolicy.QuestRole> re : roleMap.entrySet()) {
+                MainlineQuestPolicy.QuestRole role = re.getValue();
+                if (!role.isMainlineOrPrereq()) continue;
+                MainlineQuestPolicy.QuestGraphNode gn = graphNodes.get(re.getKey());
+                if (gn == null || gn.lineNames.isEmpty()) continue; // 仅统计实际可见于章节面板中的任务
+                Object qObj = questDb.getClass().getMethod("get", Object.class).invoke(questDb, re.getKey());
+                if (qObj == null) continue;
+                boolean done = Boolean.TRUE.equals(qObj.getClass().getMethod("isComplete", UUID.class).invoke(qObj, playerUuid));
+                boolean unl = Boolean.TRUE.equals(qObj.getClass().getMethod("isUnlocked", UUID.class).invoke(qObj, playerUuid));
+                globalMainTotal++;
+                if (done) globalMainDone++;
+                else if (unl) globalMainUnlockedTodo++;
+                if (role == MainlineQuestPolicy.QuestRole.MAIN) {
+                    globalDirectMainTotal++;
+                    if (done) globalDirectMainDone++;
+                } else {
+                    globalPrereqTotal++;
+                    if (done) globalPrereqDone++;
+                }
+            }
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("ZERO_TO_IV_MAINLINE: main_done=").append(globalMainDone).append("/").append(globalMainTotal)
+                    .append(" (direct_main=").append(globalDirectMainDone).append("/").append(globalDirectMainTotal)
+                    .append(", prereq=").append(globalPrereqDone).append("/").append(globalPrereqTotal)
+                    .append(", unlocked_main_todo=").append(globalMainUnlockedTodo).append(")\n");
+
+            for (Map.Entry<UUID, Object> le : lines) {
+                Object qLine = le.getValue();
+                String lineName = String.valueOf(qLine.getClass().getMethod("getProperty", clsPropType).invoke(qLine, propName));
                 Collection<Map.Entry<UUID, Object>> entries =
                         (Collection<Map.Entry<UUID, Object>>) qLine.getClass().getMethod("entrySet").invoke(qLine);
 
                 int total = 0, completed = 0, unlocked = 0;
+                int mainTotal = 0, mainCompleted = 0, mainUnlockedTodo = 0;
                 List<String> detailLines = new ArrayList<>();
-                boolean matchLine = !flt.isEmpty() && lineName.toLowerCase(Locale.ROOT).contains(flt);
+                boolean matchFilter = wildcardFilter
+                        || (!flt.isEmpty() && lineName.toLowerCase(Locale.ROOT).contains(flt))
+                        || (mainOnly && !includeLockedAndDone && flt.isEmpty());
 
                 for (Map.Entry<UUID, Object> qe : entries) {
                     UUID qId = qe.getKey();
@@ -2929,12 +3564,24 @@ public final class RtsCommanderBridge {
                     if (done) completed++;
                     else if (unl) unlocked++;
 
-                    if (matchLine && (includeLockedAndDone || (unl && !done))) {
-                        String qName = String.valueOf(quest.getClass().getMethod("getProperty",
-                                Class.forName("betterquesting.api.properties.IPropertyType")).invoke(quest, propName));
+                    // 查询该任务在 0 -> IV 主线图中的拓扑角色（MAIN / MAIN-PREREQ / SIDE），在 mainOnly 模式下剔除纯支线
+                    MainlineQuestPolicy.QuestRole role = roleMap.getOrDefault(qId, MainlineQuestPolicy.QuestRole.SIDE);
+                    if (role.isMainlineOrPrereq()) {
+                        mainTotal++;
+                        if (done) mainCompleted++;
+                        else if (unl) mainUnlockedTodo++;
+                    }
+
+                    if (mainOnly && !role.isMainlineOrPrereq()) {
+                        continue;
+                    }
+
+                    if (matchFilter && (includeLockedAndDone || (unl && !done))) {
+                        String qName = String.valueOf(quest.getClass().getMethod("getProperty", clsPropType).invoke(quest, propName));
                         String state = done ? "DONE" : (unl ? "UNLOCKED" : "LOCKED");
                         StringBuilder qsb = new StringBuilder();
-                        qsb.append("  [").append(state).append("] ").append(qId).append(" | ").append(qName);
+                        qsb.append("  [").append(state).append("][").append(role.tag).append("] ")
+                                .append(qId).append(" | ").append(qName);
                         Object tasksDb = quest.getClass().getMethod("getTasks").invoke(quest);
                         List<Object> taskEntries = (List<Object>) tasksDb.getClass().getMethod("getEntries").invoke(tasksDb);
                         for (Object teObj : taskEntries) {
@@ -2959,12 +3606,32 @@ public final class RtsCommanderBridge {
                                     }
                                 }
                             } catch (Throwable ignored) {}
+                            try {
+                                // 兼容 BetterQuesting TaskHunt 狩猎子任务：反射输出目标实体名与当前击杀进度 (curKills/reqKills)
+                                Field fTarget = task.getClass().getField("idName");
+                                Field fHuntReq = task.getClass().getField("required");
+                                Object targetName = fTarget.get(task);
+                                int reqKills = fHuntReq.getInt(task);
+                                Object progObj = task.getClass().getMethod("getUsersProgress", UUID.class)
+                                        .invoke(task, playerUuid);
+                                int curKills = progObj instanceof Number ? ((Number) progObj).intValue() : 0;
+                                qsb.append(" target=").append(targetName)
+                                        .append(" (").append(curKills).append("/").append(reqKills).append(");");
+                            } catch (Throwable ignored) {}
                         }
                         detailLines.add(qsb.toString());
                     }
                 }
-                sb.append("LINE: ").append(lineName).append(" (done=").append(completed)
-                        .append("/").append(total).append(", unlocked_todo=").append(unlocked).append(")\n");
+                // 在 MAIN_QUESTS / ALL_MAIN_QUESTS 模式下跳过不含任何 0 -> IV 主线或必经前置的纯支线/后 IV 章节
+                if (mainOnly && mainTotal == 0
+                        && (flt.isEmpty() || wildcardFilter || !lineName.toLowerCase(Locale.ROOT).contains(flt))) {
+                    continue;
+                }
+                sb.append("LINE: ").append(lineName)
+                        .append(" (done=").append(completed).append("/").append(total)
+                        .append(", main_done=").append(mainCompleted).append("/").append(mainTotal)
+                        .append(", main_todo=").append(mainUnlockedTodo)
+                        .append(", unlocked_todo=").append(unlocked).append(")\n");
                 for (String dl : detailLines) sb.append(dl).append("\n");
             }
             return sb.toString();
@@ -3042,17 +3709,62 @@ public final class RtsCommanderBridge {
         }
     }
 
+    /** 格式化输出当前客户端 SeedCracker 求解状态、约束信息熵、已采集结构/矿脉明细与 OreSim 激活种子来源。 */
+    private static String formatCrackerSnapshot() {
+        com.gtnhrts.api.ui.OreSimUiApi.SeedCrackerSnapshot sc = com.gtnhrts.api.ui.OreSimUiApi.get().getSeedCrackerStatus();
+        com.gtnhrts.oresim.OreSimManager mgr = com.gtnhrts.oresim.OreSimManager.get();
+        StringBuilder sb = new StringBuilder();
+        sb.append("CRACKER status=").append(sc.status)
+                .append(" running=").append(sc.running)
+                .append(" progress=").append(String.format(Locale.ROOT, "%.3f", sc.progressFraction))
+                .append(" canStart=").append(sc.canStartCrack)
+                .append(" bits=").append(String.format(Locale.ROOT, "%.1f", sc.entropyBits))
+                .append(" scannedChunks=").append(sc.scannedChunks)
+                .append(" crackedSeed64=").append(sc.crackedSeed64)
+                .append(" s48Candidates=").append(sc.crackedStructureSeeds)
+                .append(" oreSimSeed=").append(mgr.getActiveSeed())
+                .append(" oreSimSource=").append(mgr.getSeedSource())
+                .append("\n  detail=").append(sc.statusDetail).append("\n");
+        for (com.gtnhrts.oresim.seedcracker.SeedObservations.StructureObs s : sc.structures) {
+            sb.append("  STRUCT ").append(s).append("\n");
+        }
+        for (com.gtnhrts.oresim.seedcracker.SeedObservations.GtnhVeinObs v : sc.gtnhVeins) {
+            sb.append("  VEIN ").append(v).append("\n");
+        }
+        return sb.toString();
+    }
+
     private static void launchOrCreateWorld(Minecraft mc, String folder) {
         File saveDir = new File(new File(mc.mcDataDir, "saves"), folder);
         net.minecraft.world.WorldSettings settings = null;
         if (!new File(saveDir, "level.dat").isFile()) {
-            boolean natural = folder != null && folder.toLowerCase(Locale.ROOT).contains("natural");
+            // 根据存档目录名约定自动匹配测试世界类型：含 "rwg" 时启用 GTNH 默认 RWG 真实地形与固定 64 位非零测试种子（创造模式便于长距飞行勘探）；
+            // 含 "natural" 时启用原版 DEFAULT 地形；其余走超平坦生存测试存档
+            String lower = folder != null ? folder.toLowerCase(Locale.ROOT) : "";
+            boolean rwg = lower.contains("rwg");
+            boolean natural = rwg || lower.contains("natural");
+            net.minecraft.world.WorldType wt = net.minecraft.world.WorldType.FLAT;
+            if (rwg) {
+                wt = net.minecraft.world.WorldType.parseWorldType("RWG");
+                if (wt == null) wt = net.minecraft.world.WorldType.DEFAULT;
+            } else if (natural) {
+                wt = net.minecraft.world.WorldType.DEFAULT;
+            }
+            long seed = rwg ? -7391846251903471829L : 12345L;
             settings = new net.minecraft.world.WorldSettings(
-                    12345L,
-                    net.minecraft.world.WorldSettings.GameType.SURVIVAL,
+                    seed,
+                    net.minecraft.world.WorldSettings.GameType.CREATIVE,
                     natural,
                     false,
-                    natural ? net.minecraft.world.WorldType.DEFAULT : net.minecraft.world.WorldType.FLAT);
+                    wt);
+            if (!rwg) {
+                settings = new net.minecraft.world.WorldSettings(
+                        12345L,
+                        net.minecraft.world.WorldSettings.GameType.SURVIVAL,
+                        natural,
+                        false,
+                        wt);
+            }
         }
         mc.launchIntegratedServer(folder, folder, settings);
     }

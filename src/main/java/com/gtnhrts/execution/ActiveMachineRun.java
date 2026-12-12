@@ -1,11 +1,16 @@
 package com.gtnhrts.execution;
 
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.recipe.RecipeStep;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.crafting.FurnaceRecipes;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityFurnace;
 
@@ -26,12 +31,38 @@ public final class ActiveMachineRun {
     public final List<ItemKey> catalystsToLoad = new ArrayList<>();
     public final List<ItemKey> catalystsLoaded = new ArrayList<>();
 
+    /** 投料前用实际手里的物品查询熔炉。GT 熔炉会把烧炼产物做一次矿辞统一。 */
+    public String smeltingMismatch(ItemStack input) {
+        RecipeStep recipe = stage.recipe;
+        if (recipe.kind != RecipeStep.Kind.SMELTING && !"gt.recipe.furnace".equals(recipe.machineId)) return null;
+        ItemStack result = assignedStation.type == StationType.VANILLA_FURNACE
+                ? FurnaceRecipes.smelting().getSmeltingResult(input)
+                : gregtech.api.util.GTModHandler.getSmeltingOutput(input, false, null);
+        if (result != null && result.stackSize == recipe.primaryOutputCount
+                && ItemKeyAdapter.stackMatches(result, recipe.primaryOutput)) return null;
+        String actual = result == null ? RtsI18n.zhEn("无产物", "nothing")
+                : result.getDisplayName() + " ×" + result.stackSize;
+        return RtsI18n.zhEnf("%s 中的 %s 会烧出 %s，配方要求 %s ×%d，已停止投料",
+                "%s smelts %s into %s. Expected %s ×%d. Loading stopped.",
+                assignedStation.displayName, input.getDisplayName(), actual,
+                recipe.primaryOutput.displayName, recipe.primaryOutputCount);
+    }
+
     public int collectedOutput;
+    public boolean outputBlockedByInventory;
     public final long loadedAtTick;
     public long lastVisitTick;
     public boolean sawActive;
+    /** [FIX-065]：本波次投料加工期间是否曾观测到机器运转或已实收部分产出（不受单次部分收料重置 {@link #sawActive} 影响，仅在概率重试新波次补投时复位）。 */
+    public boolean everSawActivity;
     public boolean loadedOnce;
+    /** [FIX-034]：上次补液访问是否因机器流体槽已满而中止（为 false 表示仅因玩家单波次携带的不可堆叠流体桶倒完，可立即取下一波续倒！）。 */
+    public boolean lastFluidLoadStoppedByTankFull;
     public int emptyCollectVisits;
+    /** [FIX-029 / BUG-029]：输出流体槽已满但玩家与仓储无可用空单元时的连续零进展访问次数（防无限开关窗死循环）。 */
+    public int waitingForCellsVisits;
+    /** [FIX-029]：当前卡在机器输出流体槽内等待空流体容器抽取的流体注册名（用于日志诊断与定向回收空单元）。 */
+    public String waitingOutputFluidName = "";
     /** Bug #107：当概率产出工序已完成全部已装填批次，但总产出仍未达到 expectedOutputCount 时置位。 */
     public boolean chancedShortfall;
     public int chancedLocalRetries;
@@ -43,6 +74,73 @@ public final class ActiveMachineRun {
     public com.gtnhrts.lines.AdaptiveHarvestTracker harvestTracker;
     /** 向 BLACK_BOX / PASSIVE 产线投料前采集的输出端口基准数量。 */
     public final Map<com.gtnhrts.baritone.api.BlockPos3, Integer> baselineOutputSnapshot = new LinkedHashMap<>();
+    /** [FIX-059]：是否已在首次装料前采样记录过机器输入流体槽的常备初始存量。 */
+    public boolean recordedInitialInputTanks;
+    /** [FIX-059]：本轮工序装料前机器输入流体槽原本已有的常备/管道输入流体毫桶基线（按小写流体注册名索引）。 */
+    public final Map<String, Integer> initialStandingInputFluidMb = new LinkedHashMap<>();
+    /** [FIX-059]：本轮工序由玩家容器实际倾倒进入机器输入流体槽的流体毫桶累计量（按小写流体注册名索引）。 */
+    public final Map<String, Integer> pouredByRunInputFluidMb = new LinkedHashMap<>();
+
+    /** 记录本工序首次倾倒前机器输入槽中已有的常备流体毫桶基线（同名流体仅首次写入生效）。 */
+    public void recordInitialStandingInputFluid(String fluidName, int amountMb) {
+        if (fluidName == null || fluidName.isEmpty() || amountMb <= 0) return;
+        String key = fluidName.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!key.isEmpty()) {
+            initialStandingInputFluidMb.putIfAbsent(key, amountMb);
+        }
+    }
+
+    /** 累加本工序由玩家流体容器实际倒入机器输入槽的流体毫桶数。 */
+    public void recordPouredInputFluid(String fluidName, int amountMb) {
+        if (fluidName == null || fluidName.isEmpty() || amountMb <= 0) return;
+        String key = fluidName.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!key.isEmpty()) {
+            pouredByRunInputFluidMb.merge(key, amountMb, Integer::sum);
+        }
+    }
+
+    /** 查询本工序开局前机器输入槽内记录的指定流体常备毫桶基线。 */
+    public int getInitialStandingInputFluidMb(String fluidName) {
+        if (fluidName == null || fluidName.isEmpty()) return 0;
+        return initialStandingInputFluidMb.getOrDefault(fluidName.trim().toLowerCase(java.util.Locale.ROOT), 0);
+    }
+
+    /** 查询本工序由玩家流体容器实际倒入机器输入槽的指定流体总毫桶数。 */
+    public int getPouredInputFluidMb(String fluidName) {
+        if (fluidName == null || fluidName.isEmpty()) return 0;
+        return pouredByRunInputFluidMb.getOrDefault(fluidName.trim().toLowerCase(java.util.Locale.ROOT), 0);
+    }
+
+    /**
+     * 纯 Java 可无头测试的概率产出波次耗尽判定与轮询活跃标志复位契约（FIX-065 / BUG-065 / BUG-054）：
+     * <ul>
+     *   <li>仅当机器当前仍在运转、尚有未装填余料或机器输入槽内仍留有非催化剂原料时，才允许在部分收料关窗时重置短轮询标志 {@code sawActive}；</li>
+     *   <li>一旦全部计划原料均已装机且机器输入槽已被彻底消耗清空并停机（{@code loadedOnce || everActiveOrCollected}），
+     *       无论此前部分收料是否清空过 {@code sawActive}，也无论超频极速机器是否在 0 产出下瞬间跑完，均必须精准进入 {@code chancedShortfall} 自动补跑/差额重规划！</li>
+     * </ul>
+     */
+    public static final class ChancedRunPolicy {
+        private ChancedRunPolicy() {}
+
+        public static boolean shouldResetPollSawActive(boolean hasRemainingInputsToLoad,
+                                                       boolean hasNonCatalystInputInMachine,
+                                                       boolean machineCurrentlyActive) {
+            return machineCurrentlyActive || hasRemainingInputsToLoad || hasNonCatalystInputInMachine;
+        }
+
+        public static boolean isChancedBatchWaveExhausted(int outputChance,
+                                                          boolean loadedOnce,
+                                                          boolean everActiveOrCollected,
+                                                          boolean hasRemainingInputsToLoad,
+                                                          boolean hasNonCatalystInputInMachine,
+                                                          boolean machineCurrentlyActive) {
+            return outputChance < 10000
+                    && (loadedOnce || everActiveOrCollected)
+                    && !hasRemainingInputsToLoad
+                    && !hasNonCatalystInputInMachine
+                    && !machineCurrentlyActive;
+        }
+    }
 
     /**
      * 纯 Java 单方块固体产物提前完成与满组检测：
@@ -126,6 +224,7 @@ public final class ActiveMachineRun {
     public void updateActivity(Minecraft mc) {
         if (isWorkingInWorld(mc)) {
             sawActive = true;
+            everSawActivity = true;
         }
     }
 
@@ -159,7 +258,10 @@ public final class ActiveMachineRun {
             return isProductionLineReadyForVisit(mc, nowTick);
         }
         boolean active = isWorkingInWorld(mc);
-        if (active) sawActive = true;
+        if (active) {
+            sawActive = true;
+            everSawActivity = true;
+        }
         long sinceVisit = nowTick - lastVisitTick;
 
         // 关闭容器后槽位可能未同步，到预计时间后重新开窗核对产物。
@@ -188,7 +290,9 @@ public final class ActiveMachineRun {
             for (int v : remainingFluidsToLoad.values()) {
                 if (v > 0) { hasFluidRem = true; break; }
             }
-            if (hasFluidRem && sinceVisit >= 300) {
+            // [FIX-034]：若上次因机器流体槽已满而停倒，则等待 300 tick（15 秒）供机器消耗；
+            // 若仅因单波次随身携带的不可堆叠流体桶倒空（lastFluidLoadStoppedByTankFull == false），则仅隔 10 tick 立即触发下一波提取续倒！
+            if (hasFluidRem && sinceVisit >= (lastFluidLoadStoppedByTankFull ? 300 : 10)) {
                 return true;
             }
         }
@@ -224,6 +328,15 @@ public final class ActiveMachineRun {
         // 5. 仅针对超大流体批次（>16kL）启用溢出保护，防止输出流体槽满溢却不暂停
         if (stage != null && stage.recipe.primaryOutput.isFluid()
                 && stage.expectedOutputCount > 16000 && sinceVisit >= 600) {
+            return true;
+        }
+        // 6. [FIX-047 / BUG-047]：多方块长耗时大批量流式工序（仍有待补投输入、总产量 > 64 件或持续产出副产流体）每 300 tick（15 秒）
+        //    主动巡检一次，在机器持续运转期间提前补满输入总线、收走 Output Bus 已成型的金属锭并排空 Output Hatch 二氧化碳/副产流体！
+        if (stage != null && assignedStation != null && assignedStation.type == StationType.GT_MULTIBLOCK
+                && sinceVisit >= 300
+                && (hasRemainingInputsToLoad()
+                        || stage.expectedOutputCount > 64
+                        || (stage.recipe.producesFluid() && !stage.recipe.primaryOutput.isFluid()))) {
             return true;
         }
         return false;
@@ -279,7 +392,10 @@ public final class ActiveMachineRun {
         long sinceVisit = nowTick - lastVisitTick;
         if (boundLine.mode == com.gtnhrts.lines.ProductionLine.Mode.SINGLE_MACHINE_PROXY) {
             boolean active = isWorkingInWorld(mc);
-            if (active) sawActive = true;
+            if (active) {
+                sawActive = true;
+                everSawActivity = true;
+            }
             com.gtnhrts.lines.VirtualMachineShadow sh =
                     com.gtnhrts.lines.VirtualMachineShadowManager.get().getByLineId(boundLine.id);
             int neededRem = Math.max(1, stage.expectedOutputCount - collectedOutput);

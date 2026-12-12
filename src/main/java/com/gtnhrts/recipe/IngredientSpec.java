@@ -90,14 +90,15 @@ public final class IngredientSpec {
     public boolean accepts(ItemKey candidate) {
         if (candidate == null) return false;
         if (indexedRegistryIds != null) {
-            if (!indexedRegistryIds.contains(candidate.registryId)) {
-                return false;
-            }
-            if (candidate.meta == ItemKey.WILDCARD_META) {
+            if (candidate.meta == ItemKey.WILDCARD_META && indexedRegistryIds.contains(candidate.registryId)
+                    || exactAlternatives.contains(candidate) || wildcardRegistryIds.contains(candidate.registryId)) {
                 return true;
             }
-            return exactAlternatives.contains(candidate)
-                    || (!wildcardRegistryIds.isEmpty() && wildcardRegistryIds.contains(candidate.registryId));
+            // 带部件签名的匠魂工具也能用于要求裸工具的配方，和 ItemKey.matches 保持一致。
+            int signature = candidate.registryId.indexOf("#tic=");
+            if (signature <= 0) return false;
+            String bare = candidate.registryId.substring(0, signature);
+            return wildcardRegistryIds.contains(bare) || exactAlternatives.contains(ItemKey.of(bare, 0));
         }
         for (ItemKey alt : alternatives) {
             if (candidate.matches(alt)) {
@@ -105,6 +106,29 @@ public final class IngredientSpec {
             }
         }
         return false;
+    }
+
+    /** 先分配只能使用指定材料的槽，再让可替换槽从剩余库存挑选。有序配方的格子坐标保持原样。 */
+    public int allocationPriority() {
+        if (nonConsumed) return 0;
+        if (alternatives.size() == 1 && alternatives.get(0) != null
+                && alternatives.get(0).meta == ItemKey.WILDCARD_META) return Integer.MAX_VALUE;
+        return alternatives.size();
+    }
+
+    public boolean hasMaterialChoice() {
+        return !nonConsumed && (alternatives.size() > 1 || allocationPriority() == Integer.MAX_VALUE);
+    }
+
+    public static List<IngredientSpec> allocationOrder(List<IngredientSpec> inputs) {
+        for (int i = 1; i < inputs.size(); i++) {
+            if (inputs.get(i).allocationPriority() < inputs.get(i - 1).allocationPriority()) {
+                List<IngredientSpec> sorted = new ArrayList<>(inputs);
+                sorted.sort(java.util.Comparator.comparingInt(IngredientSpec::allocationPriority));
+                return sorted;
+            }
+        }
+        return inputs;
     }
 
     @Override

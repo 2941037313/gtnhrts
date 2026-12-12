@@ -22,7 +22,9 @@ public class MixinGameSettings {
             Boolean forced = BaritoneHookBridge.getForcedKeyBinding(keyBinding);
             if (forced != null && AutoInputGuard.shouldAllowBaritoneKeyOverride(keyBinding)) {
                 cir.setReturnValue(forced);
+                return;
             }
         }
+        if (AutoInputGuard.blocksPhysicalPlayerBinding(keyBinding)) cir.setReturnValue(false);
     }
 }

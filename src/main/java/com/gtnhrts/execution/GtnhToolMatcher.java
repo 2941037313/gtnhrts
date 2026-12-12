@@ -309,7 +309,9 @@ public final class GtnhToolMatcher {
                                                    ItemStack st,
                                                    int prevSlot,
                                                    ItemStack prevHeld) {
-        boolean usable = isToolStackUsable(st);
+        // 同时校验基础工具可用性与剩余耐久安全下限，避免把濒临报废或已损坏的工具选作挖掘工具
+        boolean usable = isToolStackUsable(st)
+                && !com.gtnhrts.baritone.world.ToolSet1710.isBrokenOrNearBreaking(st);
         if (!usable) return null;
 
         Set<String> classes = collectToolClasses(st);
@@ -330,14 +332,16 @@ public final class GtnhToolMatcher {
 
         boolean effective = false;
         boolean canHarvest = false;
+        // 仅在候选工具未携带冲突显式类别时才采信 WAILA 反射判定，规避 GT5u ToolCrowbar.isMinableBlock 上游误判
+        boolean trustWailaEff = GtnhToolMatchLogic.shouldTrustWailaToolEffectiveness(req.requiredToolClass, classes);
         if (wailaAvailable) {
             try {
-                if (mWailaIsToolEffective != null) {
+                if (mWailaIsToolEffective != null && trustWailaEff) {
                     Object r = mWailaIsToolEffective.invoke(null, st, blk, meta,
                             req.requiredToolClass.isEmpty() ? null : req.requiredToolClass);
                     if (r instanceof Boolean) effective = (Boolean) r;
                 }
-                if (mWailaCanHarvestBlock != null && mWailaCanHarvestLevel != null) {
+                if (mWailaCanHarvestBlock != null && mWailaCanHarvestLevel != null && trustWailaEff) {
                     boolean chb = (Boolean) mWailaCanHarvestBlock.invoke(null, st, blk, meta);
                     boolean chl = req.requiredHarvestLevel < 0
                             || (Boolean) mWailaCanHarvestLevel.invoke(null, st, blk, meta, req.requiredHarvestLevel);
@@ -386,25 +390,39 @@ public final class GtnhToolMatcher {
         return new ToolCandidate(slotIdx, classes, lvl, canHarvest, effective, digSpeed, relHard, aoe, true);
     }
 
-    /** 判断 {@code st} 是否未损坏、未被 IguanaTweaks 禁用，且（若为电动工具）仍有剩余电量。 */
+    /** 判断 {@code st} 是否未损坏、未被 IguanaTweaks 禁用，且（若为电动工具）仍有剩余电量（FIX-014）。 */
     public static boolean isToolStackUsable(ItemStack st) {
         if (st == null || st.getItem() == null || st.stackSize <= 0) return false;
-        // IguanaTweaks 通过将 maxDamage 设为 <= 1 来禁用原版工具
-        if (st.getItem().isDamageable() && st.getMaxDamage() <= 1) return false;
+        // FIX-014：仅原版 ItemTool 子类受 IguanaTweaks 的 maxDamage <= 1 禁用规则约束；匠魂 ToolCore 与 GT5u MetaGeneratedTool 不受此限
+        boolean isVanillaItemTool = st.getItem() instanceof net.minecraft.item.ItemTool;
+        boolean hasInfiTool = false;
+        boolean infiBroken = false;
+        boolean hasChargeTag = false;
+        boolean positiveCharge = true;
         if (st.hasTagCompound()) {
             NBTTagCompound tag = st.getTagCompound();
-            if (tag.hasKey("InfiTool") && tag.getCompoundTag("InfiTool").getBoolean("Broken")) {
-                return false;
+            if (tag.hasKey("InfiTool")) {
+                hasInfiTool = true;
+                infiBroken = tag.getCompoundTag("InfiTool").getBoolean("Broken");
             }
             // GT/IC2 电动工具：拒绝完全没电（0 EU）的工具
             if (tag.hasKey("GT.ItemCharge")) {
-                if (tag.getLong("GT.ItemCharge") <= 0L) return false;
+                hasChargeTag = true;
+                positiveCharge = tag.getLong("GT.ItemCharge") > 0L;
             } else if (tag.hasKey("charge")) {
                 // IC2 电动工具（金刚杵 Vajra、采矿电钻 Mining Drill、电动扳手 Electric Wrench）
-                if (tag.getDouble("charge") <= 0.0 && tag.getInteger("charge") <= 0) return false;
+                hasChargeTag = true;
+                positiveCharge = tag.getDouble("charge") > 0.0 || tag.getInteger("charge") > 0;
             }
         }
-        return true;
+        return GtnhToolMatchLogic.isToolStackDescriptorUsable(
+                isVanillaItemTool,
+                st.getItem().isDamageable(),
+                st.getMaxDamage(),
+                hasInfiTool,
+                infiBroken,
+                hasChargeTag,
+                positiveCharge);
     }
 
     /** 收集 {@code st} 支持的所有 Forge、矿辞（OreDict）、GT5u、IC2 及匠魂工具类别。 */

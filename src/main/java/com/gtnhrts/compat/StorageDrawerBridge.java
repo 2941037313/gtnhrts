@@ -229,7 +229,8 @@ public final class StorageDrawerBridge {
         return isDrawerGroup(te)
                 || UnifiedStorageBridge.isJabbaBarrel(te)
                 || UnifiedStorageBridge.isGtDigitalChest(te)
-                || UnifiedStorageBridge.isGtDigitalTank(te);
+                || UnifiedStorageBridge.isGtDigitalTank(te)
+                || UnifiedStorageBridge.isStandaloneFluidTank(te);
     }
 
     /**
@@ -278,6 +279,14 @@ public final class StorageDrawerBridge {
         }
         if (UnifiedStorageBridge.isGtDigitalTank(te)) {
             net.minecraftforge.fluids.FluidStack fs = UnifiedStorageBridge.readGtDigitalTank(te);
+            if (fs != null && fs.getFluid() != null && fs.amount > 0) {
+                ItemKey fk = ItemKeyAdapter.fromFluid(fs);
+                if (fk != null) out.merge(fk, fs.amount, Integer::sum);
+            }
+            return out;
+        }
+        if (UnifiedStorageBridge.isStandaloneFluidTank(te)) {
+            net.minecraftforge.fluids.FluidStack fs = UnifiedStorageBridge.readStandaloneFluidTank(te);
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 ItemKey fk = ItemKeyAdapter.fromFluid(fs);
                 if (fk != null) out.merge(fk, fs.amount, Integer::sum);
@@ -463,13 +472,13 @@ public final class StorageDrawerBridge {
             return false;
         }
         try {
-            // 将玩家视线向量直接对准所点击的抽屉子槽象限
-            double dx = (pos.x + hx) - mc.thePlayer.posX;
-            double dy = (pos.y + hy) - (mc.thePlayer.posY + mc.thePlayer.getEyeHeight());
-            double dz = (pos.z + hz) - mc.thePlayer.posZ;
-            double horiz = Math.sqrt(dx * dx + dz * dz);
-            mc.thePlayer.rotationYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0D);
-            mc.thePlayer.rotationPitch = (float) (-Math.toDegrees(Math.atan2(dy, Math.max(1e-4D, horiz))));
+            // 抽屉消息自带命中点，只有允许自动转向时才需要转动本地镜头。
+            com.gtnhrts.baritone.control.InputOverrideHandler input = com.gtnhrts.baritone.BaritoneEngine.get().input();
+            if (!input.keepsPlayerView()) {
+                net.minecraft.util.Vec3 eye = com.gtnhrts.baritone.control.InputOverrideHandler.getEyePosition(mc.thePlayer);
+                input.faceInteraction(mc.thePlayer, com.gtnhrts.baritone.api.Rotation.lookAt(
+                        eye.xCoord, eye.yCoord, eye.zCoord, pos.x + hx, pos.y + hy, pos.z + hz));
+            }
             mc.thePlayer.swingItem();
 
             // StorageDrawers 服务端判定逻辑：takeStack = (player.isSneaking() != invertShift)

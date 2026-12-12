@@ -142,6 +142,11 @@ public final class Goals {
         }
 
         @Override
+        public boolean allowsStoppingInDoorwayAt(int x, int y, int z) {
+            return isInGoal(x, y, z);
+        }
+
+        @Override
         public double heuristic(int x, int y, int z) {
             return blockHeuristic(this.x - x, this.y - y, this.z - z);
         }
@@ -322,6 +327,11 @@ public final class Goals {
         }
 
         @Override
+        public boolean allowsStoppingInDoorwayAt(int x, int y, int z) {
+            return isInGoal(x, y, z);
+        }
+
+        @Override
         public double heuristic(int x, int y, int z) {
             return blockHeuristic(this.x - x, 0, this.z - z);
         }
@@ -364,6 +374,16 @@ public final class Goals {
         public boolean isInGoal(int x, int y, int z) {
             for (Goal g : goals) {
                 if (g != null && g.isInGoal(x, y, z)) return true;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean allowsStoppingInDoorwayAt(int x, int y, int z) {
+            for (Goal g : goals) {
+                if (g != null && g.isInGoal(x, y, z) && g.allowsStoppingInDoorwayAt(x, y, z)) {
+                    return true;
+                }
             }
             return false;
         }

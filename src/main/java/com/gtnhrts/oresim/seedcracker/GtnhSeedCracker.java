@@ -110,17 +110,21 @@ public final class GtnhSeedCracker {
         List<GtnhVeinObs> veins = scanner.getGtnhVeins();
         List<BiomeObs> biomes = scanner.getBiomes();
 
-        if (structs.size() < 2) {
+        // 校验是否至少包含 1 处支持低位同余筛或 CRT 锚点步进的 GTNH 原生结构（现代村庄/雪屋/柳条人/原点精确陨石/原版神殿）
+        if (!GtnhSeedCrackerMath.hasLowBitAnchor(structs)) {
             status = Status.FAILED;
             statusDetail = RtsI18n.trf("gtnhrts.cracker.need_structs",
-                    "Need >= 2 structures (Desert/Jungle/Witch/Village); have %d", structs.size());
+                    "Need >= 1 GTNH anchor structure (GTNH Village / Igloo / Witchery Wicker Man); have %d", structs.size());
             return false;
         }
-        double bits = GtnhSeedCrackerMath.estimateConstraintBits(structs.size(), veins.size());
-        if (bits < 24.0) {
+        // 多结构联合反推（>=2 处结构）仅需 24 bits 总约束熵；单锚点结构模式需搭配周边 GTNH 大型矿脉凑满 34 bits 以消除假阳性
+        double bits = GtnhSeedCrackerMath.estimateConstraintBits(structs, veins);
+        double minBits = structs.size() >= 2 ? 24.0 : 34.0;
+        if (bits < minBits) {
             status = Status.FAILED;
             statusDetail = RtsI18n.trf("gtnhrts.cracker.low_entropy",
-                    "Low entropy (%s bits). Find more structures/veins (need >=24 bits).", String.format("%.1f", bits));
+                    "Low entropy (%s bits). Scan nearby GTNH ore veins or structures (need >=%s bits).",
+                    String.format("%.1f", bits), String.format("%.0f", minBits));
             return false;
         }
 
@@ -191,22 +195,29 @@ public final class GtnhSeedCracker {
                 return;
             }
 
-            status = Status.LIFTING_64;
-            statusDetail = RtsI18n.trf("gtnhrts.cracker.lifting",
-                    "Lifting %d S48 candidate(s) to 64-bit via %d biomes...", s48List.size(), biomes.size());
+            // RWG / RTG 真实地形模组使用独立噪声群系分配而非原版 GenLayer 群系栈，跳过无意义的 65,536 步 GenLayer 高 16 位暴力验证，
+            // 直接采纳已能 100% 精确解锁全维度 GTNH 矿脉雷达的低 48 位结构种子 S48
+            boolean usesNonGenLayerBiomes = worldType != null
+                    && ("RWG".equalsIgnoreCase(worldType.getWorldTypeName())
+                    || "RTG".equalsIgnoreCase(worldType.getWorldTypeName()));
+            if (!usesNonGenLayerBiomes) {
+                status = Status.LIFTING_64;
+                statusDetail = RtsI18n.trf("gtnhrts.cracker.lifting",
+                        "Lifting %d S48 candidate(s) to 64-bit via %d biomes...", s48List.size(), biomes.size());
 
-            for (long s48 : s48List) {
-                if (cancelled.get()) return;
-                List<Long> lifted = GtnhSeedCrackerMath.lift48To64(s48, candidate64 ->
-                        matchesBiomes1710(candidate64, worldType, biomes), cancelled, 4);
-                if (!lifted.isEmpty()) {
-                    long seed64 = lifted.get(0);
-                    crackedSeed64 = seed64;
-                    status = Status.CRACKED;
-                    statusDetail = RtsI18n.trf("gtnhrts.cracker.cracked_64",
-                            "CRACKED 64-bit Seed: %d (%ss)", seed64, String.format("%.1f", (System.currentTimeMillis() - t0) / 1000.0));
-                    if (onSeedCracked != null) onSeedCracked.accept(seed64);
-                    return;
+                for (long s48 : s48List) {
+                    if (cancelled.get()) return;
+                    List<Long> lifted = GtnhSeedCrackerMath.lift48To64(s48, candidate64 ->
+                            matchesBiomes1710(candidate64, worldType, biomes), cancelled, 4);
+                    if (!lifted.isEmpty()) {
+                        long seed64 = lifted.get(0);
+                        crackedSeed64 = seed64;
+                        status = Status.CRACKED;
+                        statusDetail = RtsI18n.trf("gtnhrts.cracker.cracked_64",
+                                "CRACKED 64-bit Seed: %d (%ss)", seed64, String.format("%.1f", (System.currentTimeMillis() - t0) / 1000.0));
+                        if (onSeedCracked != null) onSeedCracked.accept(seed64);
+                        return;
+                    }
                 }
             }
 

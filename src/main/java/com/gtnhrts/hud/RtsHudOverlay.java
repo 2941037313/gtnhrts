@@ -239,7 +239,9 @@ public final class RtsHudOverlay {
             }
 
             List<Line> lines = cachedLines;
-            int[] bounds = LayoutPolicy.computeCardBounds(vw, vh, lines.size(), cachedContentW);
+            // 动态反射探测 WAILA 是否加载并停靠于右下角（GTNH 2.9.0 默认布局），按需抬高 HUD 卡片底部边距避免遮挡
+            boolean avoidWailaBottomRight = detectWailaDockedBottomRight();
+            int[] bounds = LayoutPolicy.computeCardBounds(vw, vh, lines.size(), cachedContentW, avoidWailaBottomRight);
             int cx = bounds[0];
             int cy = bounds[1];
             int cardW = bounds[2];
@@ -405,17 +407,53 @@ public final class RtsHudOverlay {
         private LayoutPolicy() {}
 
         /**
-         * 计算经视口边界钳制后的右下角 HUD 卡片几何参数 {@code [cx, cy, cardW, cardH, visibleLineCount]}。
-         * 确保即使在窄窗口或矮窗口下，卡片也绝不会溢出上/下/左/右边缘。
+         * 判断 WAILA 是否停靠在右下角区域（GTNH 2.9.0 默认 {@code posX=10000, posY=10000}）。
+         * 当 WAILA 未加载时返回 {@code false}；当 WAILA 处于右下象限且可见时返回 {@code true}。
+         */
+        public static boolean isWailaDockedBottomRight(boolean wailaDetected,
+                                                       boolean wailaVisible,
+                                                       int wailaPosX,
+                                                       int wailaPosY) {
+            if (!wailaDetected || !wailaVisible) return false;
+            // WAILA 归一化坐标范围 0..10000，X/Y 同时 >= 5500 表示停靠在屏幕右下象限
+            return wailaPosX >= 5500 && wailaPosY >= 5500;
+        }
+
+        /**
+         * 计算经视口边界钳制且默认避让 GTNH 2.9.0 右下角 WAILA 提示框的 HUD 卡片几何参数
+         * {@code [cx, cy, cardW, cardH, visibleLineCount]}。
          */
         public static int[] computeCardBounds(int vw, int vh, int lineCount, double contentW) {
+            return computeCardBounds(vw, vh, lineCount, contentW, true);
+        }
+
+        /**
+         * 计算经视口边界钳制后的右侧 HUD 卡片几何参数 {@code [cx, cy, cardW, cardH, visibleLineCount]}。
+         * 当 {@code avoidBottomRightWaila == true} 时自动抬高底部安全边距（避让右下角 WAILA 浮窗）
+         * 并保护顶部小地图安全区（避让右上角 JourneyMap），确保即使在窄窗口或矮窗口下也绝不重叠或溢出边缘。
+         */
+        public static int[] computeCardBounds(int vw, int vh, int lineCount, double contentW,
+                                              boolean avoidBottomRightWaila) {
             int safeVw = Math.max(180, vw);
             int safeVh = Math.max(120, vh);
             int maxCardW = Math.max(160, Math.min(340, Math.min(safeVw - 24, Math.max(240, safeVw / 3))));
             int cardW = Math.max(160, Math.min(maxCardW, (int) Math.ceil(contentW) + 26));
             int lineH = 16;
-            int bottomMargin = safeVh >= 280 ? 54 : 12;
-            int topSafe = safeVh >= 240 ? 56 : 12;
+            int bottomMargin;
+            int topSafe;
+            if (avoidBottomRightWaila && safeVh >= 480) {
+                // 标准视口且需避让右下角 WAILA：将卡片锚定至右侧中腰带（底部预留 >=34%，顶部预留 >=29.5% 避让右上角 JourneyMap 小地图）
+                bottomMargin = Math.max(180, (int) Math.round(safeVh * 0.34));
+                topSafe = Math.max(56, (int) Math.round(safeVh * 0.295));
+            } else if (avoidBottomRightWaila && safeVh >= 320) {
+                // 中等高度视口且需避让右下角 WAILA：适度抬高底边距并保留基础顶边距
+                bottomMargin = Math.max(110, (int) Math.round(safeVh * 0.30));
+                topSafe = 56;
+            } else {
+                // 未开启/无需避让 WAILA 或超矮窗口：采用紧凑上下安全边距
+                bottomMargin = safeVh >= 280 ? 54 : 12;
+                topSafe = safeVh >= 240 ? 56 : 12;
+            }
             int maxCardH = Math.max(20 + 2 * lineH, safeVh - topSafe - bottomMargin);
             int maxLines = Math.max(2, (maxCardH - 20) / lineH);
             int visibleLines = Math.max(1, Math.min(lineCount, maxLines));
@@ -480,6 +518,50 @@ public final class RtsHudOverlay {
                 }
             }
             return "info";
+        }
+    }
+
+    /** WAILA 反射句柄懒加载状态与字段/方法缓存（软依赖，无硬编译期耦合）。 */
+    private static volatile boolean wailaReflectChecked;
+    private static volatile boolean wailaPresent;
+    private static java.lang.reflect.Field fWailaPosX;
+    private static java.lang.reflect.Field fWailaPosY;
+    private static java.lang.reflect.Method mWailaIsOverlayVisible;
+
+    /**
+     * 通过双重检查锁反射读取 WAILA 的 {@code OverlayConfig.posX/posY} 与 {@code OverlayRenderer.isOverlayVisible()}，
+     * 实时判断当前客户端右下角是否正显示 WAILA 浮窗；反射读取异常时保守返回 {@code true} 以优先避免遮挡。
+     */
+    private static boolean detectWailaDockedBottomRight() {
+        if (!wailaReflectChecked) {
+            synchronized (RtsHudOverlay.class) {
+                if (!wailaReflectChecked) {
+                    try {
+                        Class<?> cfgCls = Class.forName("mcp.mobius.waila.overlay.OverlayConfig");
+                        fWailaPosX = cfgCls.getField("posX");
+                        fWailaPosY = cfgCls.getField("posY");
+                        try {
+                            Class<?> renCls = Class.forName("mcp.mobius.waila.overlay.OverlayRenderer");
+                            mWailaIsOverlayVisible = renCls.getMethod("isOverlayVisible");
+                        } catch (Throwable ignored) {}
+                        wailaPresent = true;
+                    } catch (Throwable ignored) {
+                        wailaPresent = false;
+                    } finally {
+                        wailaReflectChecked = true;
+                    }
+                }
+            }
+        }
+        if (!wailaPresent) return false;
+        try {
+            boolean vis = mWailaIsOverlayVisible == null
+                    || Boolean.TRUE.equals(mWailaIsOverlayVisible.invoke(null));
+            int px = fWailaPosX != null ? fWailaPosX.getInt(null) : 10000;
+            int py = fWailaPosY != null ? fWailaPosY.getInt(null) : 10000;
+            return LayoutPolicy.isWailaDockedBottomRight(true, vis, px, py);
+        } catch (Throwable ignored) {
+            return true;
         }
     }
 

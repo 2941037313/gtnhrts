@@ -1,21 +1,26 @@
 package com.gtnhrts.recipe;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Pure-Java encoding, parsing, and exact recipe-card matching for user-pinned NEI recipes.
+ * 面向用户钉选 NEI 配方的纯 Java 编码、解析、精确配方卡片匹配与具体输入变体收窄工具（零 Minecraft/LWJGL 依赖）。
  *
- * <p>Format: {@code machineId||recipeId||summaryHint||inputSignature} (backward-compatible with
- * legacy plain {@code machineId} or plain {@code recipeId} pins). Zero Minecraft/LWJGL imports.</p>
+ * <p>格式：{@code machineId||recipeId||summaryHint||inputSignature}（向后兼容旧版纯 {@code machineId} 或纯 {@code recipeId} 钉选）。</p>
  */
 public final class PinnedRecipeSpec {
     public static final String SEP = "||";
+    private static final String SUCCESSFUL_SIGNATURE = "route-v1:";
 
-    /** Headless representation of one input slot extracted from an NEI recipe card. */
+    /** 从 NEI 配方卡片单个输入槽提取出的无头槽位表示（第 0 项为玩家当前聚焦展示的具体物品变体）。 */
     public static final class SlotInput {
         public final List<ItemKey> alternatives;
         public final int count;
@@ -36,12 +41,7 @@ public final class PinnedRecipeSpec {
     private PinnedRecipeSpec() {}
 
     /**
-     * Pure-Java NEI handler-to-canonical-machineId mapper (covering Vanilla, GregTech, Chisel,
-     * Tinkers' Construct Smeltery/Casting/PartBuilder/Stencil/ToolStation, Railcraft, and Cauldron).
-     */
-    /**
-     * Pure-Java filter rejecting non-craftable NEI informational/loot/shop/fake-preview handlers
-     * so {@code [R]} and {@code [S]} buttons never appear on mob drops, lootbags, vending machines, or fake GT previews.
+     * 纯 Java 过滤器：拒绝不可合成的 NEI 展示/掉落/商店/假预览处理器，使 {@code [R]} 与 {@code [S]} 按钮不出现在刷怪掉落或假预览页上。
      */
     public static boolean isUnsupportedNonCraftingHandler(String handlerClassName, String overlayId, String machineId) {
         String cls = handlerClassName != null ? handlerClassName.toLowerCase(java.util.Locale.ROOT) : "";
@@ -112,9 +112,166 @@ public final class PinnedRecipeSpec {
         return fallbackHandlerId != null ? fallbackHandlerId : "";
     }
 
+    /** 在已索引的配方中明确选择一条，矿辞槽仍交给规划器按库存选材。 */
+    public static String encodeIndexedChoice(RecipeStep step) {
+        return encodeSuccessfulChoice(step);
+    }
+
+    /** 编号随配方表的加载顺序而变。记录编号方便显示，重新匹配时只认可配方内容。 */
+    public static String encodeSuccessfulChoice(RecipeStep step) {
+        return encode(step.machineId, step.recipeId, buildSummaryHint(step), step.successfulRouteSignature());
+    }
+
+    public static boolean sameSuccessfulRecipe(String first, String second) {
+        if (first == null || second == null) return false;
+        if (first.equals(second)) return true;
+        String signature = recipeIdentityOf(first);
+        return !signature.isEmpty() && signature.equals(recipeIdentityOf(second));
+    }
+
+    public static boolean sameSavedChoice(String first, String second) {
+        if (!sameSuccessfulRecipe(first, second)) return false;
+        String a = inputSignatureOf(first);
+        String b = inputSignatureOf(second);
+        // 从索引钉选的卡片只记录配方身份。两边都锁定了具体用料时，选材也要一致。
+        return a.startsWith(SUCCESSFUL_SIGNATURE) || b.startsWith(SUCCESSFUL_SIGNATURE) || a.equals(b);
+    }
+
+    private static String recipeIdentityOf(String pin) {
+        int last = pin.lastIndexOf(SEP);
+        if (last < 0) return "";
+        String tail = pin.substring(last + SEP.length());
+        if (!tail.startsWith(SUCCESSFUL_SIGNATURE)) return "";
+        int slash = tail.indexOf('/');
+        return slash < 0 ? tail : tail.substring(0, slash);
+    }
+
+    static String computeSuccessfulRouteSignature(RecipeStep step) {
+        List<String> parts = new ArrayList<>(Arrays.asList(stableRecipeId(step.recipeId), step.machineId, step.kind.name(),
+                step.primaryOutput.canonicalKey(), Integer.toString(step.primaryOutputCount),
+                Integer.toString(step.requiredCircuit), Integer.toString(step.minTier), Integer.toString(step.requiredHeat),
+                Boolean.toString(step.requiresCleanroom), Boolean.toString(step.isRecycle), Integer.toString(step.outputChance),
+                Integer.toString(step.actualFluidOutputSlots), Integer.toString(step.primaryOutputSlotIndex),
+                Boolean.toString(step.shaped), Integer.toString(step.isProductionLineRecipe() ? 0 : step.durationTicks)));
+        List<String> inputs = new ArrayList<>();
+        for (IngredientSpec ingredient : step.inputs) inputs.add(ingredientSignature(ingredient));
+        Collections.sort(inputs);
+        parts.add(joinSignatureParts(inputs));
+        if (step.shaped) {
+            for (IngredientSpec slot : step.craftingGrid) parts.add(ingredientSignature(slot));
+        }
+        List<String> outputs = new ArrayList<>();
+        for (RecipeStep.ItemAmount extra : step.extraOutputs) outputs.add(extra.item.canonicalKey() + "=" + extra.count);
+        Collections.sort(outputs);
+        parts.add(joinSignatureParts(outputs));
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(joinSignatureParts(parts).getBytes(StandardCharsets.UTF_8));
+            return SUCCESSFUL_SIGNATURE + Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** 只对实际按枚举顺序生成编号的来源去掉编号。产线、熔炉等有稳定业务含义的 ID 完整保留。 */
+    private static String stableRecipeId(String id) {
+        int split = id.indexOf(':');
+        String source = split < 0 ? id : id.substring(0, split);
+        switch (source) {
+            case "craft":
+            case "gt":
+            case "gt_cellfl":
+            case "railcraft_coke_oven":
+            case "coke_bucket":
+            case "tic_alloy":
+            case "tic_cast_tbl":
+            case "tic_cast_bsn":
+                return source;
+            case "gt_tank_fill":
+                // 只去掉最后的序号，保留每次灌装的数量及空容器处理方式。
+                return split < 0 ? id : id.substring(0, id.lastIndexOf(':'));
+            default:
+                return id;
+        }
+    }
+
+    private static String ingredientSignature(IngredientSpec ingredient) {
+        if (ingredient == null) return "-";
+        List<String> choices = new ArrayList<>();
+        for (ItemKey key : ingredient.alternatives) {
+            if (key != null) choices.add(key.canonicalKey());
+        }
+        Collections.sort(choices);
+        return ingredient.count + "/" + ingredient.nonConsumed + "/" + ingredient.isProgrammedCircuit + "/"
+                + ingredient.circuitNumber + "/" + joinSignatureParts(choices);
+    }
+
+    private static String joinSignatureParts(List<String> parts) {
+        StringBuilder result = new StringBuilder();
+        for (String part : parts) result.append(part.length()).append(':').append(part);
+        return result.toString();
+    }
+
     public static String encode(RecipeStep step) {
+        return encodeWithFocusedInputs(step, Collections.emptyList());
+    }
+
+    /**
+     * 结合玩家在 NEI 配方卡片上实际聚焦展示的槽位物品（如在矿辞轮播中锁定展示 {@code GT 铁粉} 而非首项 {@code EIO 铁粉}）
+     * 生成精确钉选规格，确保后续规划与缺料检测严格锁定玩家选中的具体输入变体（FIX-068）。
+     */
+    public static String encodeWithFocusedInputs(RecipeStep step, List<SlotInput> cardSlots) {
         if (step == null) return "";
-        return encode(step.machineId, step.recipeId, buildSummaryHint(step), computeInputSignature(step));
+        RecipeStep focused = narrowStepToCardSlots(step, cardSlots);
+        // 保留具体选材，另存原配方身份。同机有多张同原料、不同摆法或产量的卡片时也能区分。
+        return encode(step.machineId, step.recipeId, buildSummaryHint(focused), computeInputSignature(focused))
+                + SEP + step.successfulRouteSignature() + "/" + step.primaryOutputCount;
+    }
+
+    private static RecipeStep narrowStepToCardSlots(RecipeStep step, List<SlotInput> cardSlots) {
+        if (step == null || cardSlots == null || cardSlots.isEmpty() || step.inputs.isEmpty()) {
+            return step;
+        }
+        List<SlotInput> agg = aggregateSlots(cardSlots);
+        boolean[] usedCard = new boolean[agg.size()];
+        List<IngredientSpec> newInputs = new ArrayList<>(step.inputs.size());
+        boolean changed = false;
+        for (IngredientSpec sp : step.inputs) {
+            if (sp == null || sp.isProgrammedCircuit || sp.alternatives.size() <= 1) {
+                newInputs.add(sp);
+                continue;
+            }
+            ItemKey locked = null;
+            for (int ci = 0; ci < agg.size(); ci++) {
+                if (usedCard[ci]) continue;
+                SlotInput cs = agg.get(ci);
+                if (cs == null || cs.alternatives.isEmpty()) continue;
+                if (!sp.nonConsumed && sp.count > 0 && cs.count > 0 && sp.count != cs.count) continue;
+                ItemKey focused = cs.alternatives.get(0);
+                if (focused != null && !focused.isFluid() && !focused.isSmelteryFluid()
+                        && focused.meta != ItemKey.WILDCARD_META && sp.accepts(focused)) {
+                    for (ItemKey existingAlt : sp.alternatives) {
+                        if (existingAlt != null && existingAlt.matches(focused)) {
+                            locked = existingAlt.meta == ItemKey.WILDCARD_META ? focused : existingAlt;
+                            break;
+                        }
+                    }
+                    if (locked == null) locked = focused;
+                    usedCard[ci] = true;
+                    break;
+                }
+            }
+            if (locked != null) {
+                newInputs.add(new IngredientSpec(
+                        Collections.singletonList(locked), sp.count, sp.nonConsumed,
+                        sp.isProgrammedCircuit, sp.circuitNumber,
+                        locked.displayName != null && !locked.displayName.isEmpty() ? locked.displayName : sp.label));
+                changed = true;
+            } else {
+                newInputs.add(sp);
+            }
+        }
+        if (!changed) return step;
+        return step.withPinnedInputs(newInputs, step.craftingGrid);
     }
 
     public static String encode(String machineId, String recipeId, String summaryHint, String inputSignature) {
@@ -181,8 +338,7 @@ public final class PinnedRecipeSpec {
     }
 
     /**
-     * Computes an order-independent, index-independent canonical signature of a {@link RecipeStep}'s
-     * programmed circuit and inputs so a pin remains exact even across wildcard vs concrete lookups.
+     * 计算与输入顺序及索引无关的规范化电路号与输入签名，使钉选在通配与具体查询之间保持精确一致。
      */
     public static String computeInputSignature(RecipeStep step) {
         if (step == null) return "";
@@ -213,48 +369,283 @@ public final class PinnedRecipeSpec {
         return first.canonicalKey();
     }
 
-    /** True if {@code pin} identifies this specific {@link RecipeStep} (by recipeId or machineId+inputSignature). */
+    /** 判断钉选机器 ID 与候选配方机器 ID 是否一致或同属原版熔炉 / GT 电炉烧炼体系（FIX-068）。 */
+    public static boolean areCompatiblePinMachines(String pinMachineId, String stepMachineId) {
+        if (pinMachineId == null || pinMachineId.isEmpty()) return true;
+        if (pinMachineId.equals(stepMachineId)) return true;
+        return ("vanilla:furnace".equals(pinMachineId) && "gt.recipe.furnace".equals(stepMachineId))
+                || ("gt.recipe.furnace".equals(pinMachineId) && "vanilla:furnace".equals(stepMachineId));
+    }
+
+    /** 判断 {@code pin} 是否显式携带了具体配方 ID 或输入签名约束（而非仅指定机器类型）。 */
+    public static boolean hasExplicitRecipeConstraint(String pin) {
+        if (pin == null || pin.trim().isEmpty()) return false;
+        String trimmed = pin.trim();
+        if (!trimmed.contains(SEP)) {
+            return trimmed.indexOf(':') >= 0 && !trimmed.startsWith("gt.recipe.")
+                    && !"vanilla:furnace".equals(trimmed)
+                    && !"vanilla:crafting_table".equals(trimmed)
+                    && !trimmed.startsWith("tconstruct:")
+                    && !"chisel:chisel".equals(trimmed)
+                    && !"railcraft:coke_oven".equals(trimmed);
+        }
+        return !recipeIdOf(trimmed).isEmpty() || !inputSignatureOf(trimmed).isEmpty();
+    }
+
+    private static final class ParsedSigToken {
+        final ItemKey key;
+        final String fluidName;
+        final int count;
+        final boolean nonConsumed;
+
+        ParsedSigToken(ItemKey key, String fluidName, int count, boolean nonConsumed) {
+            this.key = key;
+            this.fluidName = fluidName;
+            this.count = count;
+            this.nonConsumed = nonConsumed;
+        }
+    }
+
+    private static List<ParsedSigToken> parseSignatureTokens(String sig, int[] circuitOut) {
+        if (sig == null || sig.isEmpty()) return Collections.emptyList();
+        String[] parts = sig.split(";");
+        List<ParsedSigToken> out = new ArrayList<>(parts.length);
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i].trim();
+            if (p.isEmpty()) continue;
+            if (i == 0 && p.charAt(0) == 'C') {
+                try {
+                    if (circuitOut != null && circuitOut.length > 0) {
+                        circuitOut[0] = Integer.parseInt(p.substring(1));
+                    }
+                } catch (NumberFormatException ignored) {}
+                continue;
+            }
+            boolean nc = p.startsWith("NC:");
+            String body = nc ? p.substring(3) : p;
+            int xIdx = body.lastIndexOf('x');
+            if (xIdx <= 0 || xIdx >= body.length() - 1) return Collections.emptyList();
+            int cnt;
+            try {
+                cnt = Integer.parseInt(body.substring(xIdx + 1));
+            } catch (NumberFormatException e) {
+                return Collections.emptyList();
+            }
+            String itemPart = body.substring(0, xIdx);
+            if (itemPart.startsWith("fl:")) {
+                out.add(new ParsedSigToken(null, itemPart.substring(3), Math.max(1, cnt), nc));
+            } else {
+                ItemKey ik = ItemKey.fromCanonicalKey(itemPart);
+                if (ik == null) return Collections.emptyList();
+                out.add(new ParsedSigToken(ik, null, Math.max(1, cnt), nc));
+            }
+        }
+        return out;
+    }
+
+    private static boolean specAcceptsSigToken(IngredientSpec sp, ParsedSigToken tok) {
+        if (sp == null || tok == null || sp.isProgrammedCircuit) return false;
+        if (sp.nonConsumed != tok.nonConsumed) return false;
+        if (!sp.nonConsumed && sp.count != tok.count) return false;
+        if (tok.fluidName != null) {
+            for (ItemKey alt : sp.alternatives) {
+                String fl = ItemKeyAdapter.MatchLogic.extractFluidNameFromKey(alt);
+                if (tok.fluidName.equalsIgnoreCase(fl)) return true;
+            }
+            return false;
+        }
+        return tok.key != null && sp.accepts(tok.key);
+    }
+
+    private static boolean matchesSignatureAgainstAlternatives(RecipeStep step, String sig) {
+        if (step == null || sig == null || sig.isEmpty()) return false;
+        int[] reqCircuit = new int[]{Integer.MIN_VALUE};
+        List<ParsedSigToken> tokens = parseSignatureTokens(sig, reqCircuit);
+        if (reqCircuit[0] != Integer.MIN_VALUE && reqCircuit[0] >= 0 && step.requiredCircuit != reqCircuit[0]) {
+            return false;
+        }
+        if (reqCircuit[0] == -1 && step.requiredCircuit >= 0) {
+            return false;
+        }
+        List<IngredientSpec> nonCircuit = new ArrayList<>(step.inputs.size());
+        for (IngredientSpec in : step.inputs) {
+            if (in != null && !in.isProgrammedCircuit) nonCircuit.add(in);
+        }
+        if (tokens.isEmpty() || tokens.size() != nonCircuit.size()) return false;
+        boolean[] used = new boolean[nonCircuit.size()];
+        for (ParsedSigToken tok : tokens) {
+            int matchIdx = -1;
+            for (int i = 0; i < nonCircuit.size(); i++) {
+                if (!used[i] && specAcceptsSigToken(nonCircuit.get(i), tok)) {
+                    matchIdx = i;
+                    break;
+                }
+            }
+            if (matchIdx < 0) return false;
+            used[matchIdx] = true;
+        }
+        return true;
+    }
+
+    private static ItemKey extractFurnaceInputFromRecipeId(String rid) {
+        if (rid == null || !rid.startsWith("furnace:")) return null;
+        int arrow = rid.indexOf("->");
+        if (arrow <= "furnace:".length()) return null;
+        return ItemKey.fromCanonicalKey(rid.substring("furnace:".length(), arrow).trim());
+    }
+
+    /** 判断 {@code pin} 是否精确命中该 {@link RecipeStep}（支持矿辞替代变体与熔炉/电炉互通匹配，FIX-068）。 */
     public static boolean matchesExactRecipe(RecipeStep step, String pin) {
         if (step == null || pin == null || pin.isEmpty()) return false;
         String trimmed = pin.trim();
         if (trimmed.isEmpty()) return false;
         if (!trimmed.contains(SEP)) {
-            return trimmed.equals(step.recipeId)
-                    || (!step.recipeId.isEmpty() && stripFlAlt(step.recipeId).equals(trimmed));
+            if (stableRecipeId(trimmed).equals(trimmed) && (trimmed.equals(step.recipeId)
+                    || (!step.recipeId.isEmpty() && stripFlAlt(step.recipeId).equals(trimmed)))) {
+                return true;
+            }
+            ItemKey fIn = extractFurnaceInputFromRecipeId(trimmed);
+            return fIn != null && areCompatiblePinMachines("vanilla:furnace", step.machineId)
+                    && step.inputs.size() == 1 && step.inputs.get(0).accepts(fIn);
         }
         String mid = machineIdOf(trimmed);
-        if (!mid.isEmpty() && !mid.equals(step.machineId)) {
+        if (!mid.isEmpty() && !areCompatiblePinMachines(mid, step.machineId)) {
             return false;
         }
         String rid = recipeIdOf(trimmed);
-        if (!rid.isEmpty() && (rid.equals(step.recipeId)
-                || stripFlAlt(rid).equals(stripFlAlt(step.recipeId)))) {
-            return true;
-        }
         String sig = inputSignatureOf(trimmed);
-        return !sig.isEmpty() && sig.equals(computeInputSignature(step));
-    }
-
-    /** True if {@code pin}'s machine component matches {@code step.machineId}. */
-    public static boolean matchesMachine(RecipeStep step, String pin) {
-        if (step == null || pin == null || pin.isEmpty()) return false;
-        String mid = machineIdOf(pin);
-        return !mid.isEmpty() && mid.equals(step.machineId);
-    }
-
-    /** True if {@code step} matches {@code pin} either by exact recipe or by machine ID. */
-    public static boolean matchesPinned(RecipeStep step, String pin) {
-        return matchesExactRecipe(step, pin) || matchesMachine(step, pin);
+        if (sig.startsWith(SUCCESSFUL_SIGNATURE)) {
+            return mid.equals(step.machineId) && sig.equals(step.successfulRouteSignature());
+        }
+        if ("exact-id".equals(sig)) {
+            // 老菜单只保存编号；注册顺序相关的编号在换包后可能指向另一张卡，需要重新选择。
+            return stableRecipeId(rid).equals(rid) && mid.equals(step.machineId) && rid.equals(step.recipeId);
+        }
+        if (!sig.isEmpty()) {
+            if (!sig.equals(computeInputSignature(step)) && !matchesSignatureAgainstAlternatives(step, sig)) {
+                return false;
+            }
+            int identityStart = trimmed.lastIndexOf(SEP);
+            String identity = trimmed.substring(identityStart + SEP.length());
+            if (!identity.startsWith(SUCCESSFUL_SIGNATURE)) return true; // 带原料签名的旧钉选
+            if (mid.equals(step.machineId)) {
+                return identity.equals(step.successfulRouteSignature() + "/" + step.primaryOutputCount);
+            }
+            // 原版熔炉和 GT 电炉允许执行相同输入、相同产量的烧炼配方。
+            return identity.endsWith("/" + step.primaryOutputCount);
+        }
+        if (!rid.isEmpty()) {
+            if (stableRecipeId(rid).equals(rid)
+                    && (rid.equals(step.recipeId) || stripFlAlt(rid).equals(stripFlAlt(step.recipeId)))) {
+                return true;
+            }
+            ItemKey fIn = extractFurnaceInputFromRecipeId(rid);
+            if (fIn != null && areCompatiblePinMachines("vanilla:furnace", step.machineId)) {
+                List<IngredientSpec> nonCircuit = new ArrayList<>(2);
+                for (IngredientSpec in : step.inputs) {
+                    if (in != null && !in.isProgrammedCircuit) nonCircuit.add(in);
+                }
+                if (nonCircuit.size() == 1 && nonCircuit.get(0).accepts(fIn)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
-     * Priority rank for sorting candidate recipes against {@code pin}:
-     * <ul>
-     *   <li>{@code 0}: exact primary recipe match</li>
-     *   <li>{@code 1}: same NEI card alternate fluid variant ({@code :flalt*})</li>
-     *   <li>{@code 2}: same machine ID (fallback when pin only specified machineId)</li>
-     *   <li>{@code 3}: unpinned</li>
-     * </ul>
+     * 当用户钉选携带具体非通配输入物品（如在矿辞熔炉配方中钉选 {@code gregtech:gt.metaitem.01@2032} GT 铁粉）时，
+     * 将该步骤对应的多替代项 {@link IngredientSpec} 收窄锁定为用户指定的具体物品，确保缺料检测树与取料均严格只认该物品（FIX-068）。
+     */
+    public static RecipeStep narrowStepToPinnedInputs(RecipeStep step, String pin) {
+        if (step == null || pin == null || pin.isEmpty() || step.inputs.isEmpty()) return step;
+        String trimmed = pin.trim();
+        String sig = trimmed.contains(SEP) ? inputSignatureOf(trimmed) : "";
+        String rid = trimmed.contains(SEP) ? recipeIdOf(trimmed) : trimmed;
+        if ("exact-id".equals(sig) || sig.startsWith(SUCCESSFUL_SIGNATURE)) return step;
+        List<ParsedSigToken> tokens = parseSignatureTokens(sig, null);
+        if (tokens.isEmpty()) {
+            ItemKey fIn = extractFurnaceInputFromRecipeId(rid);
+            if (fIn != null) {
+                tokens = Collections.singletonList(new ParsedSigToken(fIn, null, 1, false));
+            }
+        }
+        if (tokens.isEmpty()) return step;
+
+        boolean[] usedTok = new boolean[tokens.size()];
+        List<IngredientSpec> narrowedInputs = new ArrayList<>(step.inputs.size());
+        boolean changed = false;
+        for (IngredientSpec sp : step.inputs) {
+            if (sp == null || sp.isProgrammedCircuit) {
+                narrowedInputs.add(sp);
+                continue;
+            }
+            ItemKey lockedKey = null;
+            for (int ti = 0; ti < tokens.size(); ti++) {
+                if (usedTok[ti]) continue;
+                ParsedSigToken tok = tokens.get(ti);
+                if (tok.key != null && tok.key.meta != ItemKey.WILDCARD_META && specAcceptsSigToken(sp, tok)) {
+                    for (ItemKey alt : sp.alternatives) {
+                        if (alt != null && alt.matches(tok.key) && alt.meta != ItemKey.WILDCARD_META) {
+                            lockedKey = alt;
+                            break;
+                        }
+                    }
+                    if (lockedKey == null) lockedKey = tok.key;
+                    usedTok[ti] = true;
+                    break;
+                }
+            }
+            if (lockedKey != null && (sp.alternatives.size() > 1 || !sp.alternatives.get(0).equals(lockedKey))) {
+                String lbl = (lockedKey.displayName != null && !lockedKey.displayName.isEmpty())
+                        ? lockedKey.displayName : sp.label;
+                narrowedInputs.add(new IngredientSpec(
+                        Collections.singletonList(lockedKey), sp.count, sp.nonConsumed,
+                        sp.isProgrammedCircuit, sp.circuitNumber, lbl));
+                changed = true;
+            } else {
+                narrowedInputs.add(sp);
+            }
+        }
+        if (!changed) return step;
+        List<IngredientSpec> narrowedGrid = step.craftingGrid;
+        if (step.isCraftingRecipe() && !step.craftingGrid.isEmpty()) {
+            narrowedGrid = new ArrayList<>(step.craftingGrid.size());
+            for (IngredientSpec cell : step.craftingGrid) {
+                if (cell == null || cell.alternatives.size() <= 1) {
+                    narrowedGrid.add(cell);
+                    continue;
+                }
+                IngredientSpec repl = cell;
+                for (IngredientSpec ni : narrowedInputs) {
+                    if (ni != null && ni.alternatives.size() == 1 && cell.accepts(ni.alternatives.get(0))) {
+                        ItemKey lk = ni.alternatives.get(0);
+                        repl = new IngredientSpec(Collections.singletonList(lk), 1, cell.nonConsumed,
+                                cell.isProgrammedCircuit, cell.circuitNumber,
+                                lk.displayName != null && !lk.displayName.isEmpty() ? lk.displayName : cell.label);
+                        break;
+                    }
+                }
+                narrowedGrid.add(repl);
+            }
+        }
+        return step.withPinnedInputs(narrowedInputs, narrowedGrid);
+    }
+
+    /** 判断 {@code pin} 的机器部分是否与 {@code step.machineId} 匹配或兼容。 */
+    public static boolean matchesMachine(RecipeStep step, String pin) {
+        if (step == null || pin == null || pin.isEmpty()) return false;
+        String mid = machineIdOf(pin);
+        return !mid.isEmpty() && areCompatiblePinMachines(mid, step.machineId);
+    }
+
+    /** 判断 {@code step} 是否通过精确配方或机器类型匹配 {@code pin}。 */
+    public static boolean matchesPinned(RecipeStep step, String pin) {
+        return matchesExactRecipe(step, pin) || (!hasExplicitRecipeConstraint(pin) && matchesMachine(step, pin));
+    }
+
+    /**
+     * 针对 {@code pin} 对候选配方排序的优先级等级（0=精确主配方匹配，1=同卡流体替代，2=仅机器匹配，3=未匹配）。
      */
     public static int matchRank(RecipeStep step, String pin) {
         if (step == null || pin == null || pin.isEmpty()) return 3;
@@ -264,7 +655,7 @@ public final class PinnedRecipeSpec {
                 return 0;
             }
             String sig = inputSignatureOf(pin);
-            if (!sig.isEmpty() && sig.equals(computeInputSignature(step))) {
+            if (sig.startsWith(SUCCESSFUL_SIGNATURE) || (!sig.isEmpty() && sig.equals(computeInputSignature(step)))) {
                 return 0;
             }
             return 1;
@@ -275,7 +666,7 @@ public final class PinnedRecipeSpec {
         return 3;
     }
 
-    /** Builds a short human-readable summary of a recipe step's circuit and distinguishing inputs. */
+    /** 构建配方步骤的编程电路与关键区分原料简短可读摘要。 */
     public static String buildSummaryHint(RecipeStep step) {
         if (step == null) return "";
         StringBuilder sb = new StringBuilder();
@@ -295,7 +686,7 @@ public final class PinnedRecipeSpec {
         if (nonCircuit.size() <= 3) {
             picked.addAll(nonCircuit);
         } else {
-            // Keep first 2 solid inputs + final input (which in GT recipes is the soldering/reactant fluid!)
+            // 保留前 2 项固体输入 + 末尾输入（在 GT 配方中通常为焊料或关键反应流体）
             picked.add(nonCircuit.get(0));
             picked.add(nonCircuit.get(1));
             picked.add(nonCircuit.get(nonCircuit.size() - 1));
@@ -333,8 +724,7 @@ public final class PinnedRecipeSpec {
     }
 
     /**
-     * Matches a clicked NEI recipe card (machineId + optional programmed circuit + slot inputs)
-     * to the exact corresponding {@link RecipeStep} among {@code candidates}.
+     * 将玩家点击的 NEI 配方卡片（机器 ID + 可选编程电路 + 槽位输入）匹配至候选集中最精确对应的 {@link RecipeStep}。
      */
     public static RecipeStep findBestMatchingStep(List<RecipeStep> candidates,
                                                   String expectedMachineId,
@@ -357,37 +747,31 @@ public final class PinnedRecipeSpec {
                 if (s != null) pool.add(s);
             }
         }
-        if (pool.size() == 1) {
-            return pool.get(0);
-        }
-
         List<SlotInput> safeSlots = neiInputs != null ? neiInputs : Collections.emptyList();
         List<SlotInput> aggregatedSlots = aggregateSlots(safeSlots);
 
         RecipeStep best = null;
         int bestScore = Integer.MIN_VALUE;
+        boolean ambiguous = false;
         for (RecipeStep step : pool) {
             int score = scoreCandidate(step, neiCircuit, safeSlots, aggregatedSlots);
+            if (score < 0) continue;
             if (score > bestScore) {
                 bestScore = score;
                 best = step;
+                ambiguous = false;
+            } else if (score == bestScore && !best.successfulRouteSignature().equals(step.successfulRouteSignature())) {
+                ambiguous = true;
             }
         }
-        return best;
+        return ambiguous ? null : best;
     }
 
     private static int scoreCandidate(RecipeStep step,
                                       int neiCircuit,
                                       List<SlotInput> rawSlots,
                                       List<SlotInput> aggregatedSlots) {
-        int score = 0;
-        if (neiCircuit >= 0) {
-            score += (step.requiredCircuit == neiCircuit) ? 600 : -6000;
-        } else if (step.requiredCircuit >= 0) {
-            score -= 400;
-        } else {
-            score += 80;
-        }
+        if (step.requiredCircuit != neiCircuit) return -1;
 
         List<IngredientSpec> nonCircuitInputs = new ArrayList<>(step.inputs.size());
         for (IngredientSpec in : step.inputs) {
@@ -412,10 +796,7 @@ public final class PinnedRecipeSpec {
             }
         }
 
-        score += inputScore;
-        if (!step.recipeId.contains(":flalt")) score += 3;
-        if (!step.isRecycle) score += 2;
-        return score;
+        return inputScore;
     }
 
     private static List<SlotInput> aggregateSlots(List<SlotInput> rawSlots) {
@@ -442,52 +823,39 @@ public final class PinnedRecipeSpec {
     }
 
     private static int scoreSlotAlignment(List<IngredientSpec> stepSpecs, List<SlotInput> cardSlots) {
-        if (stepSpecs.isEmpty() && cardSlots.isEmpty()) return 200;
-        if (cardSlots.isEmpty()) return -50 * stepSpecs.size();
-
-        boolean[] usedSpec = new boolean[stepSpecs.size()];
-        boolean[] usedSlot = new boolean[cardSlots.size()];
+        int size = stepSpecs.size();
+        if (size != cardSlots.size()) return -1;
+        if (size == 0) return 0;
+        int[][] scores = new int[size][size];
+        for (int i = 0; i < size; i++) {
+            for (int j = 0; j < size; j++) scores[i][j] = pairMatchScore(stepSpecs.get(i), cardSlots.get(j));
+        }
+        int[] owner = new int[size];
+        Arrays.fill(owner, -1);
+        for (int i = 0; i < size; i++) {
+            if (!assignCardSlot(i, scores, owner, new boolean[size])) return -1;
+        }
         int total = 0;
-        int pairs = Math.min(stepSpecs.size(), cardSlots.size());
-
-        for (int round = 0; round < pairs; round++) {
-            int bestPairScore = 0;
-            int bestSi = -1;
-            int bestCi = -1;
-            for (int si = 0; si < stepSpecs.size(); si++) {
-                if (usedSpec[si]) continue;
-                IngredientSpec sp = stepSpecs.get(si);
-                for (int ci = 0; ci < cardSlots.size(); ci++) {
-                    if (usedSlot[ci]) continue;
-                    int ps = pairMatchScore(sp, cardSlots.get(ci));
-                    if (ps > bestPairScore) {
-                        bestPairScore = ps;
-                        bestSi = si;
-                        bestCi = ci;
-                    }
-                }
-            }
-            if (bestSi < 0) break;
-            usedSpec[bestSi] = true;
-            usedSlot[bestCi] = true;
-            total += bestPairScore;
-        }
-
-        int unmatchedSpecs = 0;
-        for (boolean u : usedSpec) {
-            if (!u) unmatchedSpecs++;
-        }
-        int unmatchedSlots = 0;
-        for (boolean u : usedSlot) {
-            if (!u) unmatchedSlots++;
-        }
-        total -= unmatchedSpecs * 260;
-        total -= unmatchedSlots * 260;
+        for (int j = 0; j < size; j++) total += scores[owner[j]][j];
         return total;
+    }
+
+    /** 两个矿辞槽可能都接受同一件物品；允许给已占用的槽换一个匹配项。 */
+    private static boolean assignCardSlot(int spec, int[][] scores, int[] owner, boolean[] tried) {
+        for (int slot = 0; slot < owner.length; slot++) {
+            if (tried[slot] || scores[spec][slot] <= 0) continue;
+            tried[slot] = true;
+            if (owner[slot] < 0 || assignCardSlot(owner[slot], scores, owner, tried)) {
+                owner[slot] = spec;
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int pairMatchScore(IngredientSpec spec, SlotInput slot) {
         if (spec == null || slot == null || slot.alternatives.isEmpty()) return 0;
+        if (!spec.nonConsumed && spec.count != slot.count) return 0;
         int bestAltScore = 0;
         ItemKey specPrimary = spec.alternatives.isEmpty() ? null : spec.alternatives.get(0);
         for (ItemKey cardKey : slot.alternatives) {
@@ -501,18 +869,10 @@ public final class PinnedRecipeSpec {
                 continue;
             }
             for (ItemKey sAlt : spec.alternatives) {
-                if (ItemKeyAdapter.MatchLogic.matchesRecipeOutput(cardKey, sAlt)) {
+                if (ItemKeyAdapter.MatchLogic.matchesKey(cardKey, sAlt)) {
                     bestAltScore = Math.max(bestAltScore, 120);
                     break;
                 }
-            }
-        }
-        if (bestAltScore <= 0) return 0;
-        if (!spec.nonConsumed && spec.count > 0 && slot.count > 0) {
-            if (spec.count == slot.count) {
-                bestAltScore += 25;
-            } else {
-                bestAltScore -= 10;
             }
         }
         return bestAltScore;

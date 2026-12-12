@@ -14,6 +14,7 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
 import com.gtnhrts.features.crops.CropsFarmZone;
@@ -25,6 +26,12 @@ import com.gtnhrts.nei.NeiBridge;
 import com.gtnhrts.projection.RtsPlannerLinePanel;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.RecipeTreeNode;
+import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.recipe.InGameRecipeSource;
+import com.gtnhrts.recipe.ProductionPlanner;
+import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.recipe.ProductionQueue;
+import com.gtnhrts.recipe.PinnedRecipeSpec;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
@@ -50,6 +57,7 @@ import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
 
+import com.gtnhrts.nei.NeiFavoriteRecipes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -193,9 +201,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private int cachedPassiveBlockCount = 0;
     private OreSimUiApi.OreSimStatusSnapshot cachedOreStatus;
     private CropsUiApi.CropsStatusSnapshot cachedCropsStatus;
-    private List<CropsFarmZone> cachedCropsZones = Collections.emptyList();
-    private List<Map.Entry<String, String>> cachedPinnedList = Collections.emptyList();
-    private int cachedPinnedCount = 0;
     private AiUiApi.AiStateSnapshot cachedAiState;
     private AiUiApi.AiConfigSnapshot cachedAiConfig;
     private List<AiChatLog.Message> cachedAiMsgs = Collections.emptyList();
@@ -240,9 +245,19 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     // 配方树交互式分支折叠 + 仅看缺料筛选 + 缓存的 ItemStack 图标
     private boolean treeMissingOnly = false;
+    private RecipeTreeNode inspectedFailedTree;
     private final java.util.Set<String> collapsedTreePaths = new java.util.HashSet<>();
     private final java.util.Map<ItemKey, ItemStack> treeIconCache = new java.util.HashMap<>();
     private RecipeTreeNode cachedFlatTreeRoot;
+    private static final String RECIPE_CHOICE_MENU = "craft_tree_choices";
+    private CraftingUiApi.RecipeChoices recipeChoices;
+    private boolean waitingForChoiceScan;
+    private int displayedChoices;
+    private int choiceMenuHeaderCount;
+    private List<LiquidWidgets.MenuOption> recipeChoiceOptions;
+    private ProductionQueue.QueueEntry recipeChoiceEntry;
+    private RecipeTreeNode recipeChoiceNode;
+    private ItemKey recipeChoiceItem;
     private String cachedFlatTreeFilterSig = "";
     private List<TreeFilterPolicy.FlatNode> cachedFlatTree = Collections.emptyList();
 
@@ -336,14 +351,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         if (force || cachedCropsStatus == null || route == Route.HOME || route == Route.SPECIAL) {
             cachedCropsStatus = RtsUiApi.crops().getStatus();
-            cachedCropsZones = RtsUiApi.crops().getAllZones();
-        }
-        if (force || cachedPinnedList.isEmpty() || route == Route.CRAFTING) {
-            Map<String, String> pinnedMap = RtsUiApi.crafting().getPinnedRecipes();
-            cachedPinnedCount = pinnedMap.size();
-            cachedPinnedList = pinnedMap.isEmpty()
-                    ? Collections.<Map.Entry<String, String>>emptyList()
-                    : new ArrayList<>(pinnedMap.entrySet());
         }
         if (force || cachedAiState == null || route == Route.AI) {
             AiUiApi ai = RtsUiApi.ai();
@@ -538,9 +545,171 @@ public final class LiquidCommanderScreen extends GuiContainer {
         lastSyncedLangCode = RtsI18n.activeLanguageCode();
     }
 
+    private void cancelRecipeChoices() {
+        waitingForChoiceScan = false;
+        displayedChoices = 0;
+        recipeChoices = null;
+    }
+
+    private void openRecipeChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, int x, int y) {
+        if (entry == null || entry.getLastPlan() == null || node.item == null) return;
+        cancelRecipeChoices();
+        recipeChoiceEntry = entry;
+        recipeChoiceNode = node;
+        recipeChoiceItem = entry.getLastPlan().rootTree == node ? entry.target : node.item;
+        recipeChoiceOptions = new ArrayList<>();
+        if (!entry.getLastPlan().success || entry.hasRoutePin(recipeChoiceItem)) {
+            recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(
+                    RtsI18n.zhEn("按指定配方查缺料…", "Inspect a specific recipe…"), false,
+                    () -> openDiagnosticChoices(entry, node, x, y)));
+        }
+        choiceMenuHeaderCount = recipeChoiceOptions.size();
+        recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("正在核对库存和工作站…", "Checking stock and stations…"), false, null));
+        ui.openContextMenu(RECIPE_CHOICE_MENU, x, y, RtsI18n.zhEn("可制作配方 · ", "Available recipes · ")
+                + node.item.displayName, recipeChoiceOptions);
+        CraftingUiApi.get().refreshChoiceStations();
+        if (com.gtnhrts.core.ClientWarmupManager.get().isStationScanPending()) {
+            recipeChoices = CraftingUiApi.get().previewRecipeChoices(entry, node, true);
+        }
+        waitingForChoiceScan = true;
+        updateRecipeChoices();
+    }
+
+    private static String questMaterialLabel(RecipeStep step) {
+        return com.gtnhrts.recipe.QuestRecipeHints.current().score(step) > 0
+                ? RtsI18n.zhEn("任务材料吻合 · ", "Quest materials match · ") : "";
+    }
+
+    private void openDiagnosticChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, int x, int y) {
+        if (entry == null || entry.getLastPlan() == null || node == null) return;
+        cancelRecipeChoices();
+        ItemKey item = entry.getLastPlan().rootTree == node ? entry.target : node.item;
+        List<LiquidWidgets.MenuOption> options = new ArrayList<>();
+        if (entry.hasRoutePin(item)) {
+            options.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("恢复默认选择", "Restore default"), false,
+                    () -> applyDiagnosticChoice(entry, item, null)));
+        }
+        String selected = ProductionQueue.lookupPinnedValue(ProductionQueue.get().getEffectivePinnedRecipes(entry), item);
+        for (RecipeStep step : ProductionPlanner.diagnosticRecipeChoices(item, InGameRecipeSource.get())) {
+            String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
+            String station = RtsI18n.machineName(step.machineId);
+            options.add(new LiquidWidgets.MenuOption(PinnedRecipeSpec.buildSummaryHint(step),
+                    questMaterialLabel(step) + station + (step.minTier > 0 ? " (T" + step.minTier + ")" : "")
+                            + " · " + step.primaryOutput.displayName + " ×" + step.primaryOutputCount,
+                    null, PinnedRecipeSpec.matchesExactRecipe(step, selected), false, false,
+                    () -> applyDiagnosticChoice(entry, item, pin)));
+        }
+        if (options.isEmpty()) options.add(LiquidWidgets.MenuOption.item(
+                RtsI18n.zhEn("未收录该物品的配方", "No indexed recipes for this item"), false, null));
+        ui.openContextMenu("craft_diagnostic_choices", x, y,
+                RtsI18n.zhEn("本单诊断配方 · ", "Recipe for this order · ") + item.displayName, options);
+    }
+
+    private ProductionQueue.QueueEntry pendingDiagnosticPreview;
+
+    private void applyDiagnosticChoice(ProductionQueue.QueueEntry entry, ItemKey item, String pin) {
+        ui.closePopup();
+        ProductionQueue queue = ProductionQueue.get();
+        if (!queue.getEntries().contains(entry) && queue.getLastDiagnosticEntry() != entry) {
+            showToast(RtsI18n.zhEn("订单已变化，请重新打开配方树", "Order changed; reopen the recipe tree"));
+            return;
+        }
+        entry.setRoutePin(item, pin);
+        CraftingUiApi.get().requestQueuePreview();
+        pendingDiagnosticPreview = entry;
+        collapsedTreePaths.clear();
+        cachedFlatTreeRoot = null;
+        ui.setScrollOffset("craft_tree_nodes", 0);
+        lastSnapshotMs = 0L;
+    }
+
+    @Override
+    public void updateScreen() {
+        super.updateScreen();
+        updateRecipeChoices();
+    }
+
+    private void updateRecipeChoices() {
+        if (!waitingForChoiceScan && recipeChoices == null) return;
+        if (!ui.isPopupOpen(RECIPE_CHOICE_MENU)) {
+            cancelRecipeChoices();
+            return;
+        }
+        if (waitingForChoiceScan && !com.gtnhrts.core.ClientWarmupManager.get().isStationScanPending()) {
+            waitingForChoiceScan = false;
+            CraftingUiApi.RecipeChoices checked = CraftingUiApi.get().previewRecipeChoices(recipeChoiceEntry, recipeChoiceNode, false);
+            if (checked != recipeChoices) {
+                recipeChoiceOptions.subList(choiceMenuHeaderCount, recipeChoiceOptions.size() - 1).clear();
+                displayedChoices = 0;
+                recipeChoices = checked;
+            }
+        }
+        if (recipeChoices == null) return;
+        // 先读完成标志再取结果，避免漏掉后台刚发布的最后一条。
+        boolean finished = recipeChoices.finished && !waitingForChoiceScan;
+        while (displayedChoices < recipeChoices.ready.size()) {
+            ProductionPlan.PlannedStage stage = recipeChoices.ready.get(displayedChoices++);
+            final String pin = PinnedRecipeSpec.encodeIndexedChoice(stage.recipe);
+            StringBuilder materials = new StringBuilder();
+            for (Map.Entry<ItemKey, Integer> input : stage.consumedInputs.entrySet()) {
+                if (materials.length() > 0) materials.append(" + ");
+                materials.append(input.getKey().displayName).append(" ×").append(input.getValue());
+            }
+            String station = stage.station == null ? RtsI18n.machineName(stage.recipe.machineId) : stage.station.displayName;
+            boolean current = recipeChoiceNode.recipe != null && PinnedRecipeSpec.matchesExactRecipe(recipeChoiceNode.recipe, pin);
+            recipeChoiceOptions.add(recipeChoiceOptions.size() - 1, new LiquidWidgets.MenuOption(
+                    materials.length() > 0 ? materials.toString() : PinnedRecipeSpec.buildSummaryHint(stage.recipe),
+                    questMaterialLabel(stage.recipe) + station + " · " + stage.recipe.primaryOutput.displayName + " ×" + stage.expectedOutputCount,
+                    null, current, false, false, () -> applyRecipeChoice(pin)));
+        }
+        if (finished) {
+            recipeChoiceOptions.remove(recipeChoiceOptions.size() - 1);
+            if (recipeChoices.failed || displayedChoices == 0) {
+                String message = recipeChoices.failed ? RtsI18n.zhEn("查询中断，请重新右键", "Search interrupted; reopen to retry")
+                        : RtsI18n.zhEn("当前库存和工作站下没有可制作的配方", "No feasible recipes with current stock and stations");
+                recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(message, false, null));
+                if (!recipeChoices.failed && recipeChoiceNode != null) {
+                    ProductionPlan current = recipeChoiceEntry.getLastPlan();
+                    List<ProductionPlan.MissingRequirement> gaps = current != null && recipeChoiceNode == current.rootTree
+                            ? current.missing : com.gtnhrts.recipe.ProductionPlanner.collectLeafMissingRequirements(recipeChoiceNode);
+                    for (ProductionPlan.MissingRequirement gap : gaps) {
+                        if (gap.item == null) continue;
+                        String label = gap.stationMissing ? gap.reason : RtsI18n.zhEn("缺少 ", "Missing ")
+                                + gap.item.displayName + " ×" + gap.missingCount;
+                        recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(label, false, null));
+                    }
+                }
+            }
+            cancelRecipeChoices();
+        }
+    }
+
+    private void applyRecipeChoice(String pin) {
+        ui.closePopup();
+        cancelRecipeChoices();
+        ProductionQueue queue = ProductionQueue.get();
+        if (!queue.getEntries().contains(recipeChoiceEntry) && queue.getLastDiagnosticEntry() != recipeChoiceEntry) {
+            showToast(RtsI18n.zhEn("订单已变化，请重新打开配方树", "Order changed; reopen the recipe tree"));
+            return;
+        }
+        CraftingUiApi crafting = CraftingUiApi.get();
+        if (recipeChoiceEntry.hasRoutePin(recipeChoiceItem)) {
+            applyDiagnosticChoice(recipeChoiceEntry, recipeChoiceItem, pin);
+            return;
+        }
+        crafting.pinRecipe(recipeChoiceItem, pin);
+        crafting.requestQueuePreview();
+        cachedFlatTreeRoot = null;
+        lastSnapshotMs = 0L;
+    }
+
     @Override
     public void onGuiClosed() {
+        extraPages.flushCropStats();
+        cancelRecipeChoices();
         super.onGuiClosed();
+        // 关闭 RTS 指挥台界面时，若当前 openContainer 仍为虚拟 RtsDummyContainer，则安全恢复为原版 inventoryContainer，防止槽位错位
+        com.gtnhrts.execution.HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
         ui.releaseImeFocus();
         Keyboard.enableRepeatEvents(false);
         transitionOpened = false;
@@ -1520,11 +1689,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
         String muLbl = compact
                 ? RtsI18n.zhEn("灵动岛", "Island")
                 : (mu ? RtsI18n.zhEn("Muonium 灵动岛", "Muonium Island") : RtsI18n.zhEn("灵动岛", "Island"));
+        if (!RtsConfig.showHud) muLbl = RtsI18n.zhEn("显示灵动岛", "Show island");
         int muW = compact ? 80 : (mu ? 124 : 86);
         rx -= (muW + 6);
         ui.drawIconTextButton(rx, cy, muW, 32, mu ? RtsIcons.Icon.MUSIC : RtsIcons.Icon.ISLAND_DOT,
-                muLbl, mu ? "on" : "ghost", mx, my, new Runnable() {
-                    @Override public void run() { requestAnimatedClose(); }
+                muLbl, RtsConfig.showHud ? "on" : "ghost", mx, my, new Runnable() {
+                    @Override public void run() {
+                        if (!RtsConfig.showHud) RtsUiApi.config().setShowHud(true);
+                        requestAnimatedClose();
+                    }
                 }, null);
 
         // 全局搜索输入框填满中央剩余水平空间
@@ -1740,7 +1913,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             case LINES:      extraPages.renderLines(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast, new Runnable() {
                 @Override public void run() { openBuilderScreenForRegionDraft(); }
             }); break;
-            case SPECIAL:    extraPages.renderSpecial(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast); break;
+            case SPECIAL:    extraPages.renderSpecial(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast, this::openBuilderScreenForRegionDraft); break;
             case ORESIM:     extraPages.renderOreSim(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast); break;
             case TINKERS:    extraPages.renderTinkers(this.mc, this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast); break;
             case WORLD:      extraPages.renderWorld(this.fontRendererObj, ui, x, y, w, h, mx, my, stageScroll, toast); break;
@@ -2153,8 +2326,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             // 开关 2：CropsNH 自动育种与杂交
             int r1Y = curY + rowH;
             fBold.draw(fBold.trim(RtsI18n.zhEn("CropsNH 农田自动杂交托管", "CropsNH Auto-Breeding & Harvest"), txtMax), rightX + 16, r1Y + 9, pal.ink);
-            List<CropsFarmZone> zones = cachedCropsZones;
-            CropsFarmZone firstZone = !zones.isEmpty() ? zones.get(0) : null;
+            CropsFarmZone firstZone = cropSt.active ? cropSt.activeZone : RtsUiApi.crops().getZone(extraPages.cropSelection().main);
             String zLabel = firstZone != null
                     ? ((firstZone.name != null && !firstZone.name.trim().isEmpty()) ? firstZone.name.trim() : firstZone.id)
                     : RtsI18n.zhEn("未划区", "No Zone");
@@ -2170,17 +2342,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         crApi.stop();
                         showToast(RtsI18n.zhEn("已停止 CropsNH 农田自动杂交", "Stopped CropsNH auto-breeding"));
                     } else {
-                        String tgt = extraPages.selectedCropTarget;
-                        if (tgt == null || tgt.isEmpty()) {
-                            List<CropsUiApi.CropCatalogEntry> allC = crApi.getAllRegisteredCrops();
-                            if (!allC.isEmpty()) tgt = allC.get(0).id;
-                        }
-                        if (tgt == null || tgt.isEmpty()) {
+                        if (extraPages.cropSelection().target.isEmpty() || firstZone == null) {
+                            extraPages.specialTab = "crops";
                             navigate(Route.SPECIAL);
-                            showToast(RtsI18n.zhEn("请先在「农业 · 养蜂 · TC4」选择目标作物与农田区",
-                                    "Select a target crop & farm zone in Crops · Bees · TC4 first"));
+                            showToast("请先选择目标作物和主田");
                         } else {
-                            showToast(crApi.startAutoMutation(tgt).message);
+                            extraPages.startSelectedFarm(LiquidCommanderScreen.this::showToast);
                         }
                     }
                     refreshSnapshotsIfNeeded(true);
@@ -2600,9 +2767,19 @@ public final class LiquidCommanderScreen extends GuiContainer {
         RtsTrueTypeFont fReg = RtsTrueTypeFont.regular(12.5f);
         RtsTrueTypeFont fSub = RtsTrueTypeFont.regular(11.5f);
 
-        fTitle.draw(fTitle.trim(RtsI18n.zhEn("自动合成、库存检索与生产队列", "Auto-Crafting, Stock & Production Queue"), w), x, y, pal.ink);
+        int lockWidth = 112;
+        boolean locked = AutoInputGuard.watchLocked;
+        String lockLabel = locked ? RtsI18n.zhEn("挂机锁定 · 开", "AFK lock · On")
+                : RtsI18n.zhEn("挂机锁定 · 关", "AFK lock · Off");
+        if (ui.drawIconTextButton(x + w - lockWidth, y, lockWidth, 28, null, lockLabel,
+                locked ? "on" : "ghost", mx, my, () -> AutoInputGuard.setWatchLocked(!AutoInputGuard.watchLocked), null)) {
+            ui.deferTooltip(RtsI18n.zhEn("锁住角色操作，切出游戏后继续生产。再次点击或按 Ctrl+Shift+U 解锁。",
+                    "Lock player controls to keep crafting in the background. Click again or press Ctrl+Shift+U to unlock."), mx, my);
+        }
+        int headerWidth = Math.max(0, w - lockWidth - 8);
+        fTitle.draw(fTitle.trim(RtsI18n.zhEn("自动合成、库存检索与生产队列", "Auto-Crafting, Stock & Production Queue"), headerWidth), x, y, pal.ink);
         fSub.draw(fSub.trim(RtsI18n.zhEn("左键点击或直接拖入右侧 GTNH 2.9.0 NEI 物品即可加入多阶段自动生产队列",
-                "Left-click or drag items from GTNH NEI to enqueue multi-stage auto-crafting"), w), x, y + 25, pal.muted);
+                "Left-click or drag items from GTNH NEI to enqueue multi-stage auto-crafting"), headerWidth), x, y + 25, pal.muted);
 
         int ty = y + 48;
         final String[] craftTabs = { "queue", "tree", "search", "pinned" };
@@ -2610,7 +2787,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 RtsI18n.zhEn("生产队列 (" + cachedQueueEntries.size() + ")", "Queue (" + cachedQueueEntries.size() + ")"),
                 RtsI18n.zhEn("合成配方树", "Recipe Tree"),
                 RtsI18n.zhEn("搜索与库存", "Search & Stock"),
-                RtsI18n.zhEn("钉选配方 (" + cachedPinnedCount + ")", "Pinned (" + cachedPinnedCount + ")")
+                RtsI18n.zhEn("收藏与钉选 (" + NeiFavoriteRecipes.savedRecipes().size() + ")", "Favorites & Pins (" + NeiFavoriteRecipes.savedRecipes().size() + ")")
         };
         int craftIdx = "tree".equals(craftSubTab) ? 1 : ("search".equals(craftSubTab) ? 2 : ("pinned".equals(craftSubTab) ? 3 : 0));
         ui.drawTabs("craft_tabs", x, ty, w, 34, craftLabels, craftIdx, mx, my, new IntConsumer() {
@@ -2627,11 +2804,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     RtsI18n.zhEn("重扫规划", "Replan All"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
-                    int n = cr.scanAndReplanQueue();
+                    cr.requestQueuePreview(true);
                     int qCnt = cr.getQueueEntries().size();
                     lastSnapshotMs = 0L;
-                    showToast(RtsI18n.zhEn("已重扫 " + n + " 站点并规划 " + qCnt + " 项队列",
-                            "Rescanned " + n + " stations & planned " + qCnt + " queued items"));
+                    showToast(RtsI18n.zhEn("正在扫描工作站并规划 " + qCnt + " 项队列",
+                            "Scanning stations and planning " + qCnt + " queued items"));
                 }
             }, null);
             ui.drawIconTextButton(x + 244, by, 114, 32, RtsIcons.Icon.STORAGE,
@@ -2692,7 +2869,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     @Override public void run() { showToast(cr.startQueueEntry(qe.index).message); lastSnapshotMs = 0L; }
                 }, null);
                 ui.drawIconButton(x + rowW - 42, ry + 8, 30, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                    @Override public void run() { cr.removeQueueEntry(qe.index); lastSnapshotMs = 0L; }
+                    @Override public void run() { cr.removeQueueEntry(qe.entryId); lastSnapshotMs = 0L; }
                 });
                 ry += rowStep;
             }
@@ -2713,29 +2890,40 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     com.gtnhrts.recipe.ProductionQueue.get().getLastDiagnosticEntry();
             boolean useDiagnostic = (diagEntry != null && diagEntry.getLastPlan() != null
                     && diagEntry.getLastPlan().rootTree != null)
+                    && (!cr.isPreviewPending() || sel == null || sel.entryId.equals(diagEntry.entryId))
                     && (sel == null || sel.lastPlan == null || sel.lastPlan.rootTree == null
                     || (sel.lastPlan.success && !diagEntry.getLastPlan().success));
             final com.gtnhrts.recipe.ProductionPlan activeTreePlan = useDiagnostic
                     ? diagEntry.getLastPlan()
                     : (sel != null ? sel.lastPlan : null);
+            final ProductionQueue.QueueEntry effEntryObj = useDiagnostic ? diagEntry
+                    : (sel == null ? null : ProductionQueue.get().findByEntryId(sel.entryId));
             final String activeTreeName = useDiagnostic
                     ? (diagEntry.target != null ? diagEntry.target.displayName : "?")
                     : (sel != null ? sel.displayName : "");
             final int activeTreeCount = useDiagnostic
                     ? diagEntry.getCount()
                     : (sel != null ? sel.count : 0);
+            if (pendingDiagnosticPreview != null && !cr.isPreviewPending()
+                    && effEntryObj == pendingDiagnosticPreview && activeTreePlan == effEntryObj.getLastPlan()) {
+                inspectedFailedTree = activeTreePlan == null ? null : activeTreePlan.rootTree;
+                pendingDiagnosticPreview = null;
+            }
+            boolean failedRoute = activeTreePlan != null && activeTreePlan.hasFailedRoute();
+            if (!failedRoute || inspectedFailedTree != activeTreePlan.rootTree) inspectedFailedTree = null;
+            boolean showTreeControls = !failedRoute || inspectedFailedTree != null;
 
             int btnCursor = x;
             ui.drawIconTextButton(btnCursor, by, 110, 30, RtsIcons.Icon.RESUME,
                     RtsI18n.zhEn("重扫并规划", "Replan All"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
-                    int n = cr.scanAndReplanQueue();
+                    cr.requestQueuePreview(true);
                     int qCnt = cr.getQueueEntries().size();
                     cachedFlatTreeRoot = null;
                     lastSnapshotMs = 0L;
-                    showToast(RtsI18n.zhEn("已重扫 " + n + " 站点并规划 " + qCnt + " 项队列",
-                            "Rescanned " + n + " stations & planned " + qCnt + " queued items"));
+                    showToast(RtsI18n.zhEn("正在扫描工作站并规划 " + qCnt + " 项队列",
+                            "Scanning stations and planning " + qCnt + " queued items"));
                 }
             }, null);
             btnCursor += 116;
@@ -2745,9 +2933,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         RtsI18n.zhEn("重试此缺料项", "Retry Missing"), "primary", mx, my, new Runnable() {
                     @Override
                     public void run() {
-                        com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
-                        UiActionResult r = cr.enqueueOrStart(
-                                diagEntry.target, diagEntry.getIconStack(), diagEntry.getCount(), diagEntry.getPinnedRecipeOverride());
+                        int index = ProductionQueue.get().restoreDiagnosticEntry(diagEntry);
+                        if (index < 0) return;
+                        UiActionResult r = cr.startQueueEntry(index);
                         showToast(r != null ? r.message : RtsI18n.zhEn("已重试规划", "Retried planning"));
                         cachedFlatTreeRoot = null;
                         lastSnapshotMs = 0L;
@@ -2764,7 +2952,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     }
                 }, null);
                 btnCursor += 94;
-            } else if (targetEntry != null) {
+            } else if (targetEntry != null && (activeTreePlan == null || activeTreePlan.success)) {
                 ui.drawIconTextButton(btnCursor, by, 118, 30, RtsIcons.Icon.PLAY,
                         RtsI18n.zhEn("立即启动此项", "Start Item"), "primary", mx, my, new Runnable() {
                     @Override public void run() { showToast(cr.startQueueEntry(targetEntry.index).message); lastSnapshotMs = 0L; }
@@ -2776,7 +2964,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int filterW = 128;
             int expandAllW = 78;
             int filterX = Math.max(btnCursor + 6, x + w - filterW - expandAllW - 6);
-            ui.drawIconTextButton(filterX, by, filterW, 30, null,
+            if (showTreeControls) ui.drawIconTextButton(filterX, by, filterW, 30, null,
                     RtsI18n.zhEn("仅展开缺料分支", "Missing Only"),
                     treeMissingOnly ? "on" : "ghost", mx, my, new Runnable() {
                         @Override
@@ -2786,7 +2974,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             ui.setScrollOffset("craft_tree_nodes", 0);
                         }
                     }, null);
-            if (filterX + filterW + 6 + expandAllW <= x + w + 2) {
+            if (showTreeControls && filterX + filterW + 6 + expandAllW <= x + w + 2) {
                 ui.drawIconTextButton(filterX + filterW + 6, by, expandAllW, 30, null,
                         collapsedTreePaths.isEmpty()
                                 ? RtsI18n.zhEn("收起次级", "Collapse")
@@ -2842,11 +3030,53 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
             int treeH = Math.max(110, (y + h) - treeY);
             ui.drawCard(x, treeY, w, treeH, false);
-            if (activeTreePlan == null || activeTreePlan.rootTree == null) {
+            if (cr.isPreviewPending()) {
+                ProductionPlan preliminary = cr.pendingTreeDiagnostic(effEntryObj);
+                if (preliminary == null) {
+                    fBold.draw(RtsI18n.zhEn("正在核对库存和工作站…", "Checking inventory and stations..."),
+                            x + 18, treeY + 18, pal.ink);
+                } else {
+                    fBold.draw(RtsI18n.zhEn("正在核实完整路线…", "Checking the full route..."), x + 18, treeY + 18, pal.ink);
+                    String details = String.join("  ", preliminary.routeMaterialShortfalls,
+                            preliminary.routeStationShortfalls, preliminary.routeDiagnosticNote).trim();
+                    if (details.isEmpty() && preliminary.rootTree != null) details = preliminary.rootTree.statusNote;
+                    if (!details.isEmpty()) {
+                        int lineY = treeY + 41;
+                        for (String line : fSub.wrap(RtsI18n.zhEn("初步诊断：", "Preliminary: ") + details,
+                                w - 36, Math.max(1, (treeH - 47) / 16))) {
+                            fSub.draw(line, x + 18, lineY, pal.muted);
+                            lineY += 16;
+                        }
+                    }
+                }
+            } else if (activeTreePlan == null || activeTreePlan.rootTree == null) {
                 fBold.draw(RtsI18n.zhEn("尚未选中可展开的规划配方树", "No Planned Recipe Tree Selected"), x + 18, treeY + 18, pal.ink);
                 fSub.draw(fSub.trim(RtsI18n.zhEn("请先在「生产队列」或 NEI 栏添加目标物品，再点击上方「重扫并规划」展开多阶段依赖树。",
                         "Add a target item in Queue or NEI first, then click Replan All above to view its multi-stage dependency tree."),
                         w - 36), x + 18, treeY + 42, pal.muted);
+            } else if (failedRoute && inspectedFailedTree == null) {
+                fBold.draw(fBold.trim(activeTreePlan.availabilitySummary(), w - 36), x + 18, treeY + 14, pal.trmDanger());
+                int detailY = treeY + 34;
+                String[] details = {
+                        activeTreePlan.routeMaterialShortfalls.isEmpty() ? "" : RtsI18n.zhEn("缺少材料：", "Missing items: ")
+                                + activeTreePlan.routeMaterialShortfalls,
+                        activeTreePlan.routeStationShortfalls,
+                        activeTreePlan.routeDiagnosticNote
+                };
+                for (String detail : details) {
+                    int availableLines = (treeY + treeH - detailY - 37) / 16;
+                    if (detail.isEmpty() || availableLines <= 0) continue;
+                    for (String line : fSub.wrap(detail, w - 36, availableLines)) {
+                        fSub.draw(line, x + 18, detailY, pal.ink);
+                        detailY += 16;
+                    }
+                }
+                ui.drawIconTextButton(x + 18, detailY + 4, 130, 28, null,
+                        RtsI18n.zhEn("查看缺料诊断", "Inspect shortage"), "ghost", mx, my,
+                        () -> inspectedFailedTree = activeTreePlan.rootTree, null);
+                ui.drawIconTextButton(x + 154, detailY + 4, 140, 28, null,
+                        RtsI18n.zhEn("指定配方查缺料", "Choose diagnostic recipe"), "ghost", mx, my,
+                        () -> openDiagnosticChoices(effEntryObj, activeTreePlan.rootTree, mx, my), null);
             } else {
                 String filterSig = treeMissingOnly + "|" + collapsedTreePaths.hashCode() + "|" + collapsedTreePaths.size();
                 if (cachedFlatTreeRoot != activeTreePlan.rootTree || !filterSig.equals(cachedFlatTreeFilterSig)) {
@@ -2862,14 +3092,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     int barY = treeY + 30;
                     ui.drawRow(x + 12, barY, w - 24, 28, true, false);
                     RtsTrueTypeFont fTag = RtsTrueTypeFont.bold(11.0f);
-                    String hdr = RtsI18n.zhEn("最终缺料汇总：", "Missing Summary:");
+                    String hdr = RtsI18n.zhEn("此路线的缺口：", "Missing for this route:");
                     fTag.draw(hdr, x + 20, barY + 7, pal.trmDanger());
                     int px = x + 22 + (int) Math.ceil(fTag.width(hdr));
                     for (int mi = 0; mi < activeTreePlan.missing.size(); mi++) {
                         final com.gtnhrts.recipe.ProductionPlan.MissingRequirement mr = activeTreePlan.missing.get(mi);
                         if (mr == null || mr.item == null) continue;
                         String mReason = mr.reason != null ? mr.reason : "";
-                        boolean missStation = mReason.startsWith("Missing:") || mReason.startsWith("缺少:");
+                        boolean missStation = mr.stationMissing;
                         String pillLbl = missStation
                                 ? (mr.item.displayName + " (" + mReason + ")")
                                 : (mr.item.displayName + " ×" + Math.max(1, mr.missingCount));
@@ -2906,10 +3136,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 int vis = Math.max(1, listH / rowH);
                 int tScroll = ui.registerScrollRegion("craft_tree_nodes", x + 10, listTop, w - 20, listH, flat.size(), vis);
                 int rowW = flat.size() > vis ? (w - 34) : (w - 24);
-                final com.gtnhrts.recipe.ProductionQueue.QueueEntry effEntryObj = useDiagnostic
-                        ? diagEntry
-                        : (sel != null && sel.index >= 0 && sel.index < com.gtnhrts.recipe.ProductionQueue.get().size()
-                                ? com.gtnhrts.recipe.ProductionQueue.get().getEntries().get(sel.index) : null);
                 final Map<String, String> activePinsMap = com.gtnhrts.recipe.ProductionQueue.get().getEffectivePinnedRecipes(effEntryObj);
                 int ny = listTop;
                 for (int i = tScroll; i < flat.size() && ny + cardH <= treeY + treeH - 6; i++) {
@@ -2935,7 +3161,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
                     ui.drawRow(rxRow, ny, rwRow, cardH, isLeafBottleneck, hov);
 
-                    boolean missingRecipe = node == activeTreePlan.rootTree && activeTreePlan.hasUnmatchedStockedOutput();
+                    boolean missingRecipe = node == activeTreePlan.rootTree && activeTreePlan.hasUnavailableOutputRecipe();
                     String status = missingRecipe ? node.statusNote : isLeafBottleneck
                             ? (RtsI18n.zhEn("缺料 · ", "Missing · ") + node.statusNote)
                             : (isPendingUpstream
@@ -2953,6 +3179,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     int chipX = x + 12 + rowW - 8 - estChipW;
                     int chipW = ui.drawChip(this.fontRendererObj, chipX, ny + 9, chipTxt, tone);
 
+                    Runnable pickRecipe = () -> openRecipeChoices(effEntryObj, node, mx, my);
+                    if (hov) ui.deferTooltip(RtsI18n.zhEn("右键选择可制作的配方", "Right-click to choose a feasible recipe"), mx, my);
                     // 分支折叠/展开切换箭头 [▾] / [▸] + ItemStack 物品图标
                     int curX = rxRow + 8;
                     if (fn.expandable) {
@@ -2966,7 +3194,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                 else collapsedTreePaths.add(fn.path);
                                 cachedFlatTreeRoot = null;
                             }
-                        });
+                        }, pickRecipe);
                         curX += 24;
                     } else {
                         fSub.draw(depth > 0 ? "└" : "◆", curX + 4, ny + 12, pal.muted);
@@ -3003,14 +3231,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                 NeiBridge.openRecipesFor(node.item, st);
                             }
                         }
-                    }, fn.expandable ? new Runnable() {
-                        @Override
-                        public void run() {
-                            if (collapsedTreePaths.contains(fn.path)) collapsedTreePaths.remove(fn.path);
-                            else collapsedTreePaths.add(fn.path);
-                            cachedFlatTreeRoot = null;
-                        }
-                    } : null);
+                    }, pickRecipe);
                     ny += rowH;
                 }
                 if (treeMissingOnly && flat.size() == 1 && !activeTreePlan.rootTree.missing && ny + 28 <= treeY + treeH - 6) {
@@ -3095,20 +3316,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                                 "No items or stock matching '" + sq + "'. Try another keyword."), w - 36), x + 18, listTop + 24, pal.muted);
             }
         } else {
-            List<Map.Entry<String, String>> pinnedList = cachedPinnedList;
-            ui.drawIconTextButton(x + w - 140, by, 140, 32, RtsIcons.Icon.CLOSE,
-                    RtsI18n.zhEn("清空钉选配方", "Clear Pinned"), "danger", mx, my, new Runnable() {
-                @Override
-                public void run() {
-                    cr.clearPinnedRecipes();
-                    cr.scanAndReplanQueue();
-                    cachedPinnedList = Collections.emptyList();
-                    cachedPinnedCount = 0;
-                    lastSnapshotMs = 0L;
-                    showToast(RtsI18n.zhEn("已清空全部钉选配方并重规划", "Cleared all pinned recipes & replanned"));
-                }
-            }, null);
-            int listTop = by + 44;
+            List<NeiFavoriteRecipes.SavedRecipe> pinnedList = NeiFavoriteRecipes.savedRecipes();
+            int listTop = by;
             int listH = Math.max(60, (y + h) - listTop);
             int rowStep = 46;
             int vis = Math.max(1, listH / rowStep);
@@ -3116,46 +3325,28 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int rowW = pinnedList.size() > vis ? (w - 8) : w;
             int ry = listTop;
             for (int i = pScroll; i < pinnedList.size() && ry + 42 <= listTop + listH; i++) {
-                final Map.Entry<String, String> e = pinnedList.get(i);
+                NeiFavoriteRecipes.SavedRecipe favorite = pinnedList.get(i);
                 ui.drawRow(x, ry, rowW, 42, false, false);
-                ItemKey parsedKey = ItemKey.fromCanonicalKey(e.getKey());
-                ItemStack pinIcon = resolveTreeIcon(parsedKey);
-                int tx = x + 14;
-                if (pinIcon != null) {
-                    LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, pinIcon, x + 10, ry + 9);
-                    tx = x + 42;
-                }
-                String itemDisp = e.getKey();
-                if (pinIcon != null) {
-                    try {
-                        String dn = pinIcon.getDisplayName();
-                        if (dn != null && !dn.trim().isEmpty()) itemDisp = dn;
-                    } catch (Throwable ignored) {}
-                } else if (parsedKey != null && parsedKey.displayName != null && !parsedKey.displayName.isEmpty()) {
-                    itemDisp = parsedKey.displayName;
-                }
-                final String finalItemDisp = itemDisp;
-                String pinDisp = com.gtnhrts.client.RtsI18n.pinSummary(e.getValue());
-                int maxTxtW = Math.max(80, (x + rowW - 44) - tx);
-                fBold.draw(fBold.trim(finalItemDisp, maxTxtW), tx, ry + 6, pal.ink);
-                fSub.draw(fSub.trim("→ " + pinDisp, maxTxtW), tx, ry + 23, pal.trmAccentText());
-                ui.drawIconButton(x + rowW - 36, ry + 7, 28, 28, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                    @Override
-                    public void run() {
-                        cr.unpinRecipe(e.getKey());
-                        cachedFlatTreeRoot = null;
-                        lastSnapshotMs = 0L;
-                        refreshSnapshotsIfNeeded(true);
-                        showToast(RtsI18n.zhEn("已取消钉选并重规划：" + finalItemDisp, "Unpinned & replanned: " + finalItemDisp));
-                    }
-                });
+                LiquidWidgets.drawItemStack(this.mc, this.fontRendererObj, favorite.icon, x + 10, ry + 9);
+                int maxTxtW = Math.max(80, rowW - 148);
+                fBold.draw(fBold.trim(favorite.icon == null ? favorite.key : favorite.icon.getDisplayName(), maxTxtW), x + 42, ry + 6, pal.ink);
+                fSub.draw(fSub.trim(favorite.description(), maxTxtW), x + 42, ry + 23, pal.trmAccentText());
+                ui.drawIconTextButton(x + rowW - 78, ry + 7, 70, 28, RtsIcons.Icon.CLOSE,
+                        RtsI18n.zhEn("移除", "Remove"), "danger", mx, my, () -> {
+                            boolean removed = favorite.remove();
+                            showToast(removed ? RtsI18n.zhEn("已移除配方", "Recipe removed")
+                                    : RtsI18n.zhEn("收藏已变更，请重新选择", "Favorite changed; select again"));
+                            lastSnapshotMs = 0L;
+                        }, null);
                 ry += rowStep;
             }
             ui.drawThinScrollBar(x + w - 5, listTop + 2, listH - 4, pScroll, vis, pinnedList.size());
             if (pinnedList.isEmpty()) {
                 ui.drawCard(x, listTop, w, 68, false);
-                fReg.draw(fReg.trim(RtsI18n.zhEn("暂无 NEI 钉选配方。在 NEI 配方页点击 [R]/[S] 按钮即可锁定指定机器与配方。",
-                        "No pinned NEI recipes. Click [R]/[S] in an NEI recipe view to pin a specific machine & recipe."),
+                fReg.draw(fReg.trim(NeiFavoriteRecipes.unsupported()
+                        ? RtsI18n.zhEn("当前 NEI 版本无法读取配方收藏。", "Recipe favorites are unavailable in this NEI version.")
+                        : RtsI18n.zhEn("暂无配方。在 NEI 点爱心收藏，或在 RTS 配方树选择配方并钉选。",
+                                "Favorite a recipe in NEI or pin one in the RTS recipe tree."),
                         w - 36), x + 18, listTop + 25, pal.muted);
             }
         }

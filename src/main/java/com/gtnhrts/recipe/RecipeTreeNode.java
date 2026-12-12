@@ -21,6 +21,7 @@ public final class RecipeTreeNode {
     public final int batches;
     public final boolean catalyst;
     public final boolean missing;
+    public final boolean hasUnverifiedBranch;
     public final String statusNote;
     public final List<RecipeTreeNode> children;
 
@@ -28,6 +29,13 @@ public final class RecipeTreeNode {
                           RecipeStep recipe, WorldStation station, int batches,
                           boolean catalyst, boolean missing, String statusNote,
                           List<RecipeTreeNode> children) {
+        this(item, requiredCount, fromStockCount, craftedCount, recipe, station, batches, catalyst, missing,
+                statusNote, children, false);
+    }
+
+    private RecipeTreeNode(ItemKey item, int requiredCount, int fromStockCount, int craftedCount,
+                           RecipeStep recipe, WorldStation station, int batches, boolean catalyst, boolean missing,
+                           String statusNote, List<RecipeTreeNode> children, boolean unverified) {
         this.item = item;
         this.requiredCount = requiredCount;
         this.fromStockCount = fromStockCount;
@@ -41,6 +49,7 @@ public final class RecipeTreeNode {
         this.children = children == null
                 ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(children));
+        this.hasUnverifiedBranch = unverified || (missing && !this.children.isEmpty() && this.children.stream().anyMatch(c -> c != null && c.hasUnverifiedBranch));
     }
 
     public static RecipeTreeNode fromStock(ItemKey item, int count, boolean catalyst) {
@@ -54,6 +63,12 @@ public final class RecipeTreeNode {
     public static RecipeTreeNode missingLeaf(ItemKey item, int required, int had, boolean catalyst, String reason) {
         return new RecipeTreeNode(item, required, had, 0, null, null, 0, catalyst, true,
                 reason, Collections.emptyList());
+    }
+
+    static RecipeTreeNode unverifiedLeaf(ItemKey item, int count, int have, boolean catalyst) {
+        return new RecipeTreeNode(item, count, have, 0, null, null, 0, catalyst, true,
+                com.gtnhrts.client.RtsI18n.zhEn("这个分支尚未核实，可单独查看配方",
+                        "Branch not fully checked; inspect its recipe"), Collections.emptyList(), true);
     }
 
     public boolean isLeaf() {

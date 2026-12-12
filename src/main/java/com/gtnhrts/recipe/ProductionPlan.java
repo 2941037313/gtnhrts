@@ -75,19 +75,41 @@ public final class ProductionPlan {
     }
 
     public boolean hasUnmatchedStockedOutput() {
-        return !success && missing.isEmpty() && rootTree != null && rootTree.missing
-                && rootTree.recipe == null && rootTree.fromStockCount >= rootTree.requiredCount;
+        return hasUnavailableOutputRecipe() && rootTree.fromStockCount >= rootTree.requiredCount;
+    }
+
+    /** 成品的配方没有匹配，且没有可以通过刷新仓储补足的原料。 */
+    public boolean hasUnavailableOutputRecipe() {
+        return !success && missing.isEmpty() && rootTree != null && rootTree.missing && rootTree.recipe == null;
+    }
+
+    /** 失败时展开的是一次诊断尝试，只有成功的计划才有可执行的工序。 */
+    public boolean hasFailedRoute() {
+        return !success && rootTree != null && rootTree.recipe != null;
+    }
+
+    public String availabilitySummary() {
+        return hasFailedRoute()
+                ? com.gtnhrts.client.RtsI18n.zhEnf("当前库存和工作站下，未找到制作 %s ×%d 的可行配方。",
+                        "No feasible recipe for %s ×%d with current stock and stations.", target.displayName, targetCount)
+                : summary;
     }
 
     public static final class MissingRequirement {
         public final ItemKey item;
         public final int missingCount;
         public final String reason;
+        public final boolean stationMissing;
 
         public MissingRequirement(ItemKey item, int missingCount, String reason) {
+            this(item, missingCount, reason, false);
+        }
+
+        MissingRequirement(ItemKey item, int missingCount, String reason, boolean stationMissing) {
             this.item = item;
             this.missingCount = missingCount;
             this.reason = reason;
+            this.stationMissing = stationMissing;
         }
 
         @Override
@@ -105,6 +127,9 @@ public final class ProductionPlan {
     public final List<MissingRequirement> missing;
     public final RecipeTreeNode rootTree;
     public final String summary;
+    public final String routeMaterialShortfalls;
+    public final String routeStationShortfalls;
+    public final String routeDiagnosticNote;
     /** 完成前置通用流体单元合成的阶段下标（若无需合成则为 -1）。 */
     public final int fluidCellBootstrapStageIndex;
     /** 从每个阶段到最终目标产物的自底向上 DAG 关键路径耗时（单位：tick）。 */
@@ -124,6 +149,31 @@ public final class ProductionPlan {
         this.missing = Collections.unmodifiableList(missing);
         this.rootTree = rootTree;
         this.summary = summary;
+        List<String> materials = new ArrayList<>();
+        Set<String> stations = new LinkedHashSet<>();
+        if (!success) {
+            for (MissingRequirement gap : missing) {
+                if (gap.stationMissing) {
+                    stations.add(gap.reason);
+                } else if (gap.item != null) {
+                    boolean fluid = gap.item.isFluid() || gap.item.isSmelteryFluid();
+                    materials.add(gap.item.displayName + (fluid ? " " : " ×") + gap.missingCount + (fluid ? " mB" : ""));
+                }
+            }
+        }
+        this.routeMaterialShortfalls = String.join(", ", materials);
+        this.routeStationShortfalls = String.join(", ", stations);
+        if (!success && rootTree != null && rootTree.hasUnverifiedBranch) {
+            Set<String> unresolved = new LinkedHashSet<>();
+            collectUnverifiedComponents(rootTree, unresolved);
+            this.routeDiagnosticNote = com.gtnhrts.client.RtsI18n.zhEn("仍需检查配方的部件：", "Components to inspect: ")
+                    + String.join(", ", unresolved);
+        } else if (hasFailedRoute() && materials.isEmpty() && stations.isEmpty()) {
+            this.routeDiagnosticNote = com.gtnhrts.client.RtsI18n.zhEn("尚未定位缺口，可选定中间件的配方继续检查。",
+                    "Shortage unresolved. Select a component recipe to inspect.");
+        } else {
+            this.routeDiagnosticNote = "";
+        }
         this.fluidCellBootstrapStageIndex = fluidCellBootstrapStageIndex;
         this.criticalPathTicks = computeCriticalPaths(this.stages);
     }
@@ -141,6 +191,17 @@ public final class ProductionPlan {
             if (cp > max) max = cp;
         }
         return max;
+    }
+
+    private static void collectUnverifiedComponents(RecipeTreeNode node, Set<String> result) {
+        if (!node.hasUnverifiedBranch) return;
+        if (node.isLeaf()) {
+            result.add(node.item.displayName);
+            return;
+        }
+        for (RecipeTreeNode child : node.children) {
+            if (child != null) collectUnverifiedComponents(child, result);
+        }
     }
 
     private static int[] computeCriticalPaths(List<PlannedStage> stages) {
@@ -196,10 +257,9 @@ public final class ProductionPlan {
     public static int computeChancedRetryBatches(int missingOutput, int outputPerBatch, int outputChance) {
         int safeMissing = Math.max(1, missingOutput);
         int safePerBatch = Math.max(1, outputPerBatch);
-        int minBatches = (safeMissing + safePerBatch - 1) / safePerBatch;
-        int effChance = Math.max(1000, Math.min(10000, outputChance));
-        int scaled = (int) Math.ceil(minBatches * 10000.0 / effChance * 1.25) + 1;
-        return Math.max(minBatches + 1, Math.min(32, scaled));
+        int minBatches = 1 + (safeMissing - 1) / safePerBatch;
+        int effChance = Math.max(1, Math.min(10000, outputChance));
+        return (int) Math.min(32, Math.ceil(minBatches * 12500.0 / effChance) + 1);
     }
 
     /**

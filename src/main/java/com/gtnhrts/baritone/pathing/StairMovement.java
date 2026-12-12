@@ -31,6 +31,20 @@ final class StairMovement {
         return cost;
     }
 
+    /** 按进入方向评估从 {@code (fromX, fromY, fromZ)} 迈入目标格 {@code (x, y, z)} 的通行/挖掘耗时（支持单侧红石门禁方向性判定，FIX-066）。 */
+    static double miningFrom(IWorldView w, int fromX, int fromY, int fromZ, int x, int y, int z, boolean fallingAbove) {
+        if (w.isDangerous(x, y, z)) return COST_INF;
+        if (w.canTraverseFrom(fromX, fromY, fromZ, x, y, z) || w.isDoorOrGateFrom(fromX, fromY, fromZ, x, y, z)) {
+            return 0;
+        }
+        if (!w.allowBreak()) return COST_INF;
+        double cost = w.getBreakCostTicks(x, y, z);
+        while (fallingAbove && cost < COST_INF && y < 254 && w.isFallingBlock(x, y + 1, z)) {
+            cost += w.getBreakCostTicks(x, ++y, z);
+        }
+        return cost;
+    }
+
     static void ascendCost(IWorldView w, int x, int y, int z, int dx, int dz, MoveType.MoveResult out) {
         int nx = x + dx, nz = z + dz;
         if (y >= 253 || !w.isLoaded(nx, nz) || w.isClimbable(x, y - 1, z)

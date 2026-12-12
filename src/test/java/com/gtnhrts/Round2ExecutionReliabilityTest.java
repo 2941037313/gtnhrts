@@ -29,6 +29,38 @@ import static org.junit.jupiter.api.Assertions.*;
 class Round2ExecutionReliabilityTest {
 
     @Test
+    void productionOnlyBorrowsUnreservedHotbarSlots() {
+        boolean[] occupied = new boolean[9];
+        Arrays.fill(occupied, true);
+        int allNine = 0x1ff;
+        assertEquals(-1, HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(8, occupied, allNine));
+        assertEquals(2, HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(8, occupied, allNine ^ (1 << 2)));
+        occupied[4] = false;
+        assertEquals(4, HeadlessContainerHelper.HotbarSwapPolicy.chooseProductionSlot(8, occupied, allNine));
+    }
+
+    @Test
+    void cannerWaitsForBothSulfuricFuelCellsBeforeRequestingMore() {
+        assertEquals(-1, MachineProcessAction.InputTopUpLogic.confirmedPour(2000, 18000, 17000, 8));
+        assertEquals(2000, MachineProcessAction.InputTopUpLogic.confirmedPour(2000, 18000, 16000, 7));
+        assertEquals(1000, MachineProcessAction.InputTopUpLogic.confirmedPour(2000, 18000, 17000, 0));
+        assertEquals(1000, MachineProcessAction.InputTopUpLogic.confirmedPour(1000, 18000, 16000, 0));
+        assertEquals(0, MachineProcessAction.InputTopUpLogic.confirmedPour(0, 18000, 16000, 0));
+        assertEquals(0, MachineProcessAction.InputTopUpLogic.confirmedPour(2000, 18000, 18000, 0));
+    }
+
+    @Test
+    void reopeningMachineOnlyCreditsConfirmedTransfers() {
+        assertTrue(MachineProcessAction.InputTopUpLogic.canDiscardWindowClicks(true, false, true));
+        assertTrue(MachineProcessAction.InputTopUpLogic.canDiscardWindowClicks(true, true, false));
+        assertFalse(MachineProcessAction.InputTopUpLogic.canDiscardWindowClicks(true, false, false));
+        assertTrue(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(0, 0, 16));
+        assertTrue(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(4, 4, 16));
+        assertFalse(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(4, 0, 16));
+        assertFalse(MachineProcessAction.InputTopUpLogic.matchesReopenedTransfer(5, 5, 4));
+    }
+
+    @Test
     void slotClassificationExcludesArmorBaublesAndOffhandFromPlayerAndMachineSlots() {
         // 合法的玩家主背包槽位索引严格限定在 0..35 范围内
         assertTrue(ContainerSlotAdapter.SlotClassificationPolicy.isPlayerMainInventoryIndex(0));
@@ -264,6 +296,20 @@ class Round2ExecutionReliabilityTest {
                 WaterFillAction.PacingPolicy.evaluateSettleTick(5, 1, 1, 0, 4));
         assertEquals(WaterFillAction.PacingPolicy.StepDecision.READY_NEXT_CLICK,
                 WaterFillAction.PacingPolicy.evaluateSettleTick(6, 1, 1, 0, 4));
+    }
+
+    @Test
+    void waterFillWaitsForReservoirRegenerationOrPendingSlotSync() {
+        int reservoir = WaterFillAction.PacingPolicy.RESERVOIR_RETRY_TICKS;
+        int pendingSlots = WaterFillAction.PacingPolicy.INVENTORY_SYNC_TICKS;
+        assertEquals(WaterFillAction.PacingPolicy.StepDecision.WAIT_SETTLE,
+                WaterFillAction.PacingPolicy.evaluateSettleTick(20, 2, 2, 0, 4, reservoir));
+        assertEquals(WaterFillAction.PacingPolicy.StepDecision.READY_NEXT_CLICK,
+                WaterFillAction.PacingPolicy.evaluateSettleTick(reservoir, 2, 2, 0, 4, reservoir));
+        assertEquals(WaterFillAction.PacingPolicy.StepDecision.WAIT_SETTLE,
+                WaterFillAction.PacingPolicy.evaluateSettleTick(reservoir, 2, 2, 0, 4, pendingSlots));
+        assertEquals(WaterFillAction.PacingPolicy.StepDecision.READY_NEXT_CLICK,
+                WaterFillAction.PacingPolicy.evaluateSettleTick(2, 2, 3, 0, 4, pendingSlots));
     }
 
     @Test

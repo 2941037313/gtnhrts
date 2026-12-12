@@ -74,6 +74,11 @@ public class PlayerUxErgonomicsTest {
         assertFalse(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(
                 "Missing base material", 0));
 
+        assertTrue(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(
+                "Timed out opening GUI of 工作台 @(-96, 4, 983)", 0));
+        assertFalse(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanGuiClosed(
+                "Timed out opening GUI of 工作台 @(-96, 4, 983)", 1));
+
         // 4. 投影取料顺路开箱范围由“最多 6 站 / 10m”放宽至“最多 8 站 / 14m（距离平方 196.0）”
         assertEquals(8, TaskManager.ProjectionFetchPlanner.MAX_CHAINED_STOPS);
         assertEquals(196.0, TaskManager.ProjectionFetchPlanner.MAX_CHAINED_DIST_SQ, 0.001);

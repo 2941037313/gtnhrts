@@ -43,12 +43,17 @@ public final class BlockPlaceAction implements IExecutionStep {
 
     private static final int TARGET_HOTBAR_SLOT = 8; // 默认选用最后一个快捷栏槽位（8 号槽），避免顶掉玩家放在 0 号槽的稿子
     private static final int MAX_PLACE_RETRIES = 4;
+    /** 单个目标方块最多尝试切换无遮挡外部放置站位的次数上限（[FIX-006]）。 */
+    private static final int MAX_VANTAGE_RETRIES = 5;
 
     private final GhostProjection projection;
     private Phase phase = Phase.INIT;
     private boolean triedRelaxedSide;
-    private boolean triedTightVantage;
     private boolean triedScaffoldPath;
+    /** 已尝试过寻路或放置失败的候选站位集合，避免在同一受阻格原地死循环重选。 */
+    private final java.util.Set<BlockPos3> triedVantages = new java.util.HashSet<>();
+    /** 首个高于玩家当前脚下高度的有效站位（供徒步不可达时开启自动垫脚搭架直达使用，[FIX-006]）。 */
+    private BlockPos3 firstElevatedVantage;
     private int placeRetries;
     private int swapRetries;
     private int verifyTicks;
@@ -112,15 +117,26 @@ public final class BlockPlaceAction implements IExecutionStep {
                     phase = Phase.PLACING;
                     return tickPlacing(mc, pos, inPlaceSupport);
                 }
-                if (playerOverlapsTarget(mc, pos)) {
-                    BlockPos3 clearVantage = findClosePlaceVantage(mc, pos, support);
-                    if (clearVantage != null) {
-                        BaritoneEngine.get().setGoalAndPath(Goals.block(clearVantage));
-                        phase = Phase.WALKING;
-                        return Status.RUNNING;
-                    }
-                }
+                // [FIX-006]：原地无法直接放置时，综合全部合法支撑面预先挑选射线无遮挡且不会把玩家砌进多方块封闭空腔的外部站位
+                List<ProjectionManager.SupportAnchor> allSupports =
+                        ProjectionManager.findAllSupportFaces(mc.theWorld, pos, projection.prototype);
                 ForgeDirection pref = projection.getDesiredFacing();
+                BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                boolean excludeFeet = playerOverlapsTarget(mc, pos)
+                        || isCurrentPositionEntombmentProne(mc, pos)
+                        || Goals.placeBlock(pos, pref).isInGoal(feet.x, feet.y, feet.z)
+                        || Goals.placeBlock(pos, ForgeDirection.UNKNOWN).isInGoal(feet.x, feet.y, feet.z);
+                BlockPos3 clearVantage = findBestUnobstructedPlaceVantage(
+                        mc, pos, allSupports, pref, triedVantages, excludeFeet);
+                if (clearVantage != null) {
+                    triedVantages.add(clearVantage);
+                    if (firstElevatedVantage == null && clearVantage.y > feet.y) {
+                        firstElevatedVantage = clearVantage;
+                    }
+                    BaritoneEngine.get().setGoalAndPath(Goals.block(clearVantage));
+                    phase = Phase.WALKING;
+                    return Status.RUNNING;
+                }
                 BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, pref));
                 phase = Phase.WALKING;
                 return Status.RUNNING;
@@ -136,29 +152,38 @@ public final class BlockPlaceAction implements IExecutionStep {
                 }
                 BaritoneEngine.State st = BaritoneEngine.get().getState();
                 if (st == BaritoneEngine.State.ARRIVED) {
-                    if (reachable != null) {
-                        phase = Phase.PLACING;
-                        return tickPlacing(mc, pos, reachable);
-                    }
-                    if (!triedRelaxedSide) {
-                        triedRelaxedSide = true;
-                        BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN));
-                        return Status.RUNNING;
-                    }
-                    if (!triedTightVantage && primary != null) {
-                        // Bug #54：在高差地面上 Goals.placeBlock 可能停在约 ~4.2 格处（刚好超出 4.15 放置触及半径）。
-                        // 精确微调走到严格位于触及距离以内且在 targetPos 碰撞箱（AABB）以外的可站立方块！
-                        triedTightVantage = true;
-                        BlockPos3 vantage = findClosePlaceVantage(mc, pos, primary);
+                    List<ProjectionManager.SupportAnchor> allSupports =
+                            ProjectionManager.findAllSupportFaces(mc.theWorld, pos, projection.prototype);
+                    BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                    if (!allSupports.isEmpty() && triedVantages.size() < MAX_VANTAGE_RETRIES) {
+                        // 优先挑选经过真实射线无遮挡（LOS）与空腔防自封验证的正交外部站位，
+                        // 并严格排除当前被遮挡或位于封闭腔体内的脚下格！
+                        BlockPos3 vantage = findBestUnobstructedPlaceVantage(
+                                mc, pos, allSupports, projection.getDesiredFacing(), triedVantages, true);
                         if (vantage != null) {
+                            triedVantages.add(vantage);
+                            if (firstElevatedVantage == null && vantage.y > feet.y) {
+                                firstElevatedVantage = vantage;
+                            }
                             BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
                             return Status.RUNNING;
                         }
                     }
+                    // 若当前脚下尚未处于宽松方向目标范围内，则放宽朝向限制再尝试一次近邻寻路
+                    if (!triedRelaxedSide
+                            && !Goals.placeBlock(pos, ForgeDirection.UNKNOWN).isInGoal(feet.x, feet.y, feet.z)) {
+                        triedRelaxedSide = true;
+                        BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN));
+                        return Status.RUNNING;
+                    }
                     if (!triedScaffoldPath && com.gtnhrts.baritone.pathing.PathExecutor.hasScaffoldBlock(mc)) {
-                        // Bug #12：目标位于高处或徒步无法到达 -> 开启自动垫脚搭架模式重试！
+                        // Bug #12 + [FIX-006]：目标位于高处或地面无视线 -> 开启自动垫脚搭架前往高处有效站位！
                         triedScaffoldPath = true;
-                        BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN), false, true);
+                        if (firstElevatedVantage != null) {
+                            BaritoneEngine.get().setGoalAndPath(Goals.block(firstElevatedVantage), false, true);
+                        } else {
+                            BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN), false, true);
+                        }
                         return Status.RUNNING;
                     }
                     failureReason = RtsI18n.trf("gtnhrts.place.out_of_reach",
@@ -166,15 +191,35 @@ public final class BlockPlaceAction implements IExecutionStep {
                     return Status.FAILED;
                 }
                 if (st == BaritoneEngine.State.FAILED) {
+                    // 当前候选站位寻路失败时，依次轮换其余未尝试过的无遮挡外部安全站位
+                    List<ProjectionManager.SupportAnchor> allSupports =
+                            ProjectionManager.findAllSupportFaces(mc.theWorld, pos, projection.prototype);
+                    BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                    if (!allSupports.isEmpty() && triedVantages.size() < MAX_VANTAGE_RETRIES) {
+                        BlockPos3 nextVantage = findBestUnobstructedPlaceVantage(
+                                mc, pos, allSupports, projection.getDesiredFacing(), triedVantages, true);
+                        if (nextVantage != null) {
+                            triedVantages.add(nextVantage);
+                            if (firstElevatedVantage == null && nextVantage.y > feet.y) {
+                                firstElevatedVantage = nextVantage;
+                            }
+                            BaritoneEngine.get().setGoalAndPath(Goals.block(nextVantage));
+                            return Status.RUNNING;
+                        }
+                    }
                     if (!triedRelaxedSide && projection.getDesiredFacing() != ForgeDirection.UNKNOWN) {
                         triedRelaxedSide = true;
                         BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN));
                         return Status.RUNNING;
                     }
                     if (!triedScaffoldPath && com.gtnhrts.baritone.pathing.PathExecutor.hasScaffoldBlock(mc)) {
-                        // Bug #12：常规步行寻路失败 -> 自动垫脚搭架向上接近目标位置！
+                        // Bug #12 + [FIX-006]：常规步行无法到达高处站位（如 3x3x3 顶盖 y=7） -> 开启垫脚搭架直达该站位！
                         triedScaffoldPath = true;
-                        BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN), false, true);
+                        if (firstElevatedVantage != null) {
+                            BaritoneEngine.get().setGoalAndPath(Goals.block(firstElevatedVantage), false, true);
+                        } else {
+                            BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN), false, true);
+                        }
                         return Status.RUNNING;
                     }
                     failureReason = RtsI18n.trf("gtnhrts.place.path_failed",
@@ -190,6 +235,7 @@ public final class BlockPlaceAction implements IExecutionStep {
             }
 
             case VERIFYING: {
+                com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
                 boolean matched = projection.prototype != null
                         && ProjectionManager.matchesWorldBlock(mc.theWorld, pos, projection.prototype);
                 Block nowBlock = mc.theWorld.getBlock(pos.x, pos.y, pos.z);
@@ -253,8 +299,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                 Vec3 eye = InputOverrideHandler.getEyePosition(player);
                 Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                         click.hitVec.xCoord, click.hitVec.yCoord, click.hitVec.zCoord);
-                player.rotationYaw = rot.yaw;
-                player.rotationPitch = rot.pitch;
+                BaritoneEngine.get().input().faceInteraction(player, rot);
                 if (mc.getNetHandler() != null) {
                     mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, player.onGround));
@@ -310,7 +355,19 @@ public final class BlockPlaceAction implements IExecutionStep {
             support = resolveImmediateInPlaceSupport(mc, pos, primary);
         }
         if (support == null) {
-            BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN));
+            // 放置阶段重验发现当前站位失去支撑面视线时，优先切往下一个未尝试的无遮挡安全站位
+            List<ProjectionManager.SupportAnchor> allSupports =
+                    ProjectionManager.findAllSupportFaces(mc.theWorld, pos, projection.prototype);
+            BlockPos3 vantage = triedVantages.size() < MAX_VANTAGE_RETRIES
+                    ? findBestUnobstructedPlaceVantage(
+                            mc, pos, allSupports, projection.getDesiredFacing(), triedVantages, true)
+                    : null;
+            if (vantage != null) {
+                triedVantages.add(vantage);
+                BaritoneEngine.get().setGoalAndPath(Goals.block(vantage));
+            } else {
+                BaritoneEngine.get().setGoalAndPath(Goals.placeBlock(pos, ForgeDirection.UNKNOWN));
+            }
             phase = Phase.WALKING;
             return Status.RUNNING;
         }
@@ -319,6 +376,76 @@ public final class BlockPlaceAction implements IExecutionStep {
         verifyTicks = 0;
         phase = Phase.VERIFYING;
         return Status.RUNNING;
+    }
+
+    /**
+     * 纯 Java 可无头测试的可交互依附面识别与支撑面优选策略（FIX-063 / BUG-063）：
+     * <ul>
+     *   <li>凡携带 {@code TileEntity} / {@code hasTileEntity(meta)} 或类名/注册名命中工作台、箱子、熔炉、仓室、机器、红石元件等交互特征的依附方块，
+     *       贴面放置时均必须执行客户端+服务端双端同步潜行右键（Shift+Right-Click）；</li>
+     *   <li>普通方块/外壳/线圈选支撑面时，优先选用无 GUI 的纯实体支撑面（如地面、石块、隔热机械方块、加热线圈），
+     *       仅在四周无普通实体面时才回退依附带 GUI 的机器/仓室面并自动潜行放置；</li>
+     *   <li>GT6 管道/线缆（{@code preferGtNeighbor == true}）保持优先依附相邻 GT 方块以触发放置即自动连通。</li>
+     * </ul>
+     */
+    public static final class InteractiveSupportPolicy {
+        private InteractiveSupportPolicy() {}
+
+        public static boolean requiresSneakForSupport(boolean hasTileEntity,
+                                                      boolean blockHasTileEntityMeta,
+                                                      String blockClassSimpleName,
+                                                      String blockRegistryId) {
+            if (hasTileEntity || blockHasTileEntityMeta) {
+                return true;
+            }
+            String cls = blockClassSimpleName != null
+                    ? blockClassSimpleName.toLowerCase(java.util.Locale.ROOT) : "";
+            String reg = blockRegistryId != null
+                    ? blockRegistryId.toLowerCase(java.util.Locale.ROOT) : "";
+            return cls.contains("workbench") || reg.endsWith(":crafting_table") || cls.contains("craft")
+                    || cls.contains("chest") || cls.contains("furnace") || cls.contains("door")
+                    || cls.contains("trapdoor") || cls.contains("gate") || cls.contains("anvil")
+                    || cls.contains("button") || cls.contains("lever") || cls.contains("machine")
+                    || cls.contains("bed") || cls.contains("repeater") || cls.contains("comparator")
+                    || cls.contains("diode") || cls.contains("cauldron") || cls.contains("jukebox")
+                    || cls.contains("noteblock") || cls.contains("hopper") || cls.contains("dispenser")
+                    || cls.contains("dropper") || cls.contains("container") || cls.contains("drawer")
+                    || cls.contains("barrel") || cls.contains("tank") || cls.contains("hatch")
+                    || cls.contains("controller");
+        }
+
+        public static java.util.List<Integer> orderCandidateSupports(boolean preferGtNeighbor,
+                                                                     int[] candidateIndices,
+                                                                     boolean[] isSolidCandidate,
+                                                                     boolean[] isInteractiveOrTileCandidate,
+                                                                     boolean[] isGtNeighborCandidate) {
+            if (candidateIndices == null || isSolidCandidate == null) {
+                return java.util.Collections.emptyList();
+            }
+            int n = Math.min(candidateIndices.length, isSolidCandidate.length);
+            java.util.List<Integer> gtPreferred = new java.util.ArrayList<>(n);
+            java.util.List<Integer> plainSolid = new java.util.ArrayList<>(n);
+            java.util.List<Integer> interactiveSolid = new java.util.ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                if (!isSolidCandidate[i]) continue;
+                boolean isGt = isGtNeighborCandidate != null && i < isGtNeighborCandidate.length && isGtNeighborCandidate[i];
+                boolean isInter = isInteractiveOrTileCandidate != null
+                        && i < isInteractiveOrTileCandidate.length && isInteractiveOrTileCandidate[i];
+                if (preferGtNeighbor && isGt) {
+                    gtPreferred.add(candidateIndices[i]);
+                } else if (!isInter) {
+                    plainSolid.add(candidateIndices[i]);
+                } else {
+                    interactiveSolid.add(candidateIndices[i]);
+                }
+            }
+            java.util.List<Integer> ordered = new java.util.ArrayList<>(
+                    gtPreferred.size() + plainSolid.size() + interactiveSolid.size());
+            ordered.addAll(gtPreferred);
+            ordered.addAll(plainSolid);
+            ordered.addAll(interactiveSolid);
+            return ordered;
+        }
     }
 
     /** 可无头测试的纯 Java 站位点过滤器：防止玩家碰撞箱（AABB）自重叠引发死锁。 */
@@ -347,6 +474,148 @@ public final class BlockPlaceAction implements IExecutionStep {
         public static boolean shouldPlaceImmediatelyOnTick1(boolean canPlaceInPlace, int inventorySlot) {
             return canPlaceInPlace && inventorySlot >= 0 && inventorySlot < 9;
         }
+
+        /**
+         * 纯 Java 无头可测试的放置站位点评分器（越低越优；不合法或视线受阻时返回 {@link Double#POSITIVE_INFINITY}）：
+         * <ul>
+         *   <li>当当前站位视线受阻（{@code excludeCurrentFeet == true}）时，严格剔除玩家当前脚下格 {@code (fx, fy, fz)}，
+         *       防止对角受阻位（如 {@code (311,4,-285)}）因 {@code distSq == 0} 被反复重选导致假到达报错；</li>
+         *   <li>仅接纳至少对一个有效支撑面满足触及半径且射线无遮挡（{@code hasUnobstructedSupportLos}）的站位；</li>
+         *   <li>大幅优待正交相邻站位（{@code |dx| + |dz| == 1}）以及与机器期望正面朝向一致的正前方站位（如 {@code (313,4,-286)}）。</li>
+         * </ul>
+         */
+        public static double scorePlaceVantage(int sx, int sy, int sz,
+                                               int tx, int ty, int tz,
+                                               int fx, int fy, int fz,
+                                               int prefDx, int prefDz,
+                                               boolean excludeCurrentFeet,
+                                               boolean alreadyTried,
+                                               boolean withinReach,
+                                               boolean hasUnobstructedSupportLos) {
+            return scorePlaceVantage(
+                    sx, sy, sz, tx, ty, tz, fx, fy, fz, prefDx, prefDz,
+                    excludeCurrentFeet, alreadyTried, withinReach, hasUnobstructedSupportLos,
+                    true, false, false, 0);
+        }
+
+        /**
+         * 支持待建虚影投影空腔防自封（[FIX-006]）的完整站位评分器：
+         * <ul>
+         *   <li>若 {@code hasFutureEscapeRoute == false}（例如 {@code 3x3x3} 焦炉或砖高炉的空心中心 {@code (312,5,-279)}），
+         *       直接返回 {@link Double#POSITIVE_INFINITY} 彻底否决，绝不把玩家砌进封闭空腔；</li>
+         *   <li>重罚与其它待建虚影重叠（{@code overlapsPendingProjection}）、三面/四面被待建墙体围合
+         *       （{@code futureBlockedHorizontalExits >= 3}）以及位于多方块水平投影底座内部（{@code insidePendingFootprint}）的站位，
+         *       优先引导玩家站在结构外部地面安全施工。</li>
+         * </ul>
+         */
+        public static double scorePlaceVantage(int sx, int sy, int sz,
+                                               int tx, int ty, int tz,
+                                               int fx, int fy, int fz,
+                                               int prefDx, int prefDz,
+                                               boolean excludeCurrentFeet,
+                                               boolean alreadyTried,
+                                               boolean withinReach,
+                                               boolean hasUnobstructedSupportLos,
+                                               boolean hasFutureEscapeRoute,
+                                               boolean overlapsPendingProjection,
+                                               boolean insidePendingFootprint,
+                                               int futureBlockedHorizontalExits) {
+            return scorePlaceVantage(
+                    sx, sy, sz, tx, ty, tz, fx, fy, fz, prefDx, prefDz,
+                    excludeCurrentFeet, alreadyTried, withinReach, hasUnobstructedSupportLos,
+                    hasFutureEscapeRoute, overlapsPendingProjection, insidePendingFootprint,
+                    futureBlockedHorizontalExits, false);
+        }
+
+        /**
+         * 在空腔防自封基础上进一步区分“可见纯实体无 GUI 支撑面”与“仅可见带 GUI 交互支撑面”的站位评分器（FIX-063）：
+         * 当候选站位只能看到带 TileEntity/GUI 的机器或仓室支撑面时附加轻微惩罚，优先引导玩家站到能直视普通外壳/地面支撑面的一侧。
+         */
+        public static double scorePlaceVantage(int sx, int sy, int sz,
+                                               int tx, int ty, int tz,
+                                               int fx, int fy, int fz,
+                                               int prefDx, int prefDz,
+                                               boolean excludeCurrentFeet,
+                                               boolean alreadyTried,
+                                               boolean withinReach,
+                                               boolean hasUnobstructedSupportLos,
+                                               boolean hasFutureEscapeRoute,
+                                               boolean overlapsPendingProjection,
+                                               boolean insidePendingFootprint,
+                                               int futureBlockedHorizontalExits,
+                                               boolean onlyInteractiveSupportVisible) {
+            if (!withinReach || !hasUnobstructedSupportLos || alreadyTried || !hasFutureEscapeRoute) {
+                return Double.POSITIVE_INFINITY;
+            }
+            if (candidateOverlapsTarget(sx, sy, sz, tx, ty, tz)) {
+                return Double.POSITIVE_INFINITY;
+            }
+            if (excludeCurrentFeet && sx == fx && sy == fy && sz == fz) {
+                return Double.POSITIVE_INFINITY;
+            }
+            double travelDist = Math.sqrt(
+                    (double) (sx - fx) * (sx - fx)
+                            + (double) (sy - fy) * (sy - fy)
+                            + (double) (sz - fz) * (sz - fz));
+            double score = travelDist;
+            int adx = Math.abs(sx - tx);
+            int adz = Math.abs(sz - tz);
+            if (adx + adz == 1 && Math.abs(sy - ty) <= 1) {
+                score -= 6.0D;
+            }
+            if (prefDx != 0 || prefDz != 0) {
+                if (sx == tx + prefDx && sz == tz + prefDz) {
+                    score -= 4.0D;
+                } else if ((sx - tx) * prefDx + (sz - tz) * prefDz > 0) {
+                    score -= 1.5D;
+                }
+            }
+            if (sy == ty) {
+                score -= 1.0D;
+            }
+            if (overlapsPendingProjection) {
+                score += 25.0D;
+            }
+            if (insidePendingFootprint) {
+                score += 6.0D;
+            }
+            if (futureBlockedHorizontalExits >= 4) {
+                score += 30.0D;
+            } else if (futureBlockedHorizontalExits == 3) {
+                score += 12.0D;
+            }
+            if (onlyInteractiveSupportVisible) {
+                score += 1.5D;
+            }
+            return score;
+        }
+    }
+
+    /**
+     * [FIX-006]：判断玩家当前所站位置在放上 {@code targetPos}（连同待建虚影簇）后是否会丧失通往结构外部的步行逃生路径，
+     * 防止在建造 3x3x3 焦炉、砖高炉等空心多方块时将玩家自身封死在内部空腔中。
+     */
+    private static boolean isCurrentPositionEntombmentProne(Minecraft mc, BlockPos3 targetPos) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null) return false;
+        ProjectionManager.PendingClusterSnapshot cluster =
+                ProjectionManager.get().snapshotPendingCluster(mc.theWorld);
+        int minX = cluster.isEmpty() ? (targetPos != null ? targetPos.x : 0)
+                : Math.min(cluster.minX, targetPos != null ? targetPos.x : cluster.minX);
+        int minZ = cluster.isEmpty() ? (targetPos != null ? targetPos.z : 0)
+                : Math.min(cluster.minZ, targetPos != null ? targetPos.z : cluster.minZ);
+        int maxX = cluster.isEmpty() ? (targetPos != null ? targetPos.x : -1)
+                : Math.max(cluster.maxX, targetPos != null ? targetPos.x : cluster.maxX);
+        int maxZ = cluster.isEmpty() ? (targetPos != null ? targetPos.z : -1)
+                : Math.max(cluster.maxZ, targetPos != null ? targetPos.z : cluster.maxZ);
+        if (minX > maxX || minZ > maxZ) return false;
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (feet.x < minX || feet.x > maxX || feet.z < minZ || feet.z > maxZ) {
+            return false;
+        }
+        ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery fq =
+                ProjectionManager.createFutureObstacleQuery(mc.theWorld, cluster, targetPos);
+        return !ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
+                feet.x, feet.y, feet.z, minX, minZ, maxX, maxZ, fq);
     }
 
     private static boolean playerOverlapsTarget(Minecraft mc, BlockPos3 targetPos) {
@@ -360,7 +629,8 @@ public final class BlockPlaceAction implements IExecutionStep {
 
     private ProjectionManager.SupportAnchor resolveImmediateInPlaceSupport(
             Minecraft mc, BlockPos3 targetPos, ProjectionManager.SupportAnchor primarySupport) {
-        if (playerOverlapsTarget(mc, targetPos)) {
+        // [FIX-006]：一旦当前位置与目标碰撞箱重叠或放下方块后会把玩家封死在空腔内，严禁原地直接放置
+        if (playerOverlapsTarget(mc, targetPos) || isCurrentPositionEntombmentProne(mc, targetPos)) {
             return null;
         }
         if (primarySupport != null && canPlaceFromCurrentPosition(mc, targetPos, primarySupport)) {
@@ -437,18 +707,39 @@ public final class BlockPlaceAction implements IExecutionStep {
         return hasPlacementLineOfSight(mc, eye, targetPos, support);
     }
 
-    private static BlockPos3 findClosePlaceVantage(Minecraft mc, BlockPos3 targetPos, ProjectionManager.SupportAnchor support) {
-        if (mc == null || mc.theWorld == null || mc.thePlayer == null || support == null) return null;
-        double reach = Math.max(3.4, (mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5) - 0.55);
+    /**
+     * [FIX-006]：在目标方块周围搜索满足“可落脚 + 触及半径内对至少一个支撑面有真实无遮挡视线 + 具备外部逃生通道”的最佳外部施工站位。
+     */
+    private static BlockPos3 findBestUnobstructedPlaceVantage(Minecraft mc,
+                                                              BlockPos3 targetPos,
+                                                              List<ProjectionManager.SupportAnchor> allSupports,
+                                                              ForgeDirection desiredFacing,
+                                                              java.util.Set<BlockPos3> alreadyTried,
+                                                              boolean excludeCurrentFeet) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null
+                || targetPos == null || allSupports == null || allSupports.isEmpty()) {
+            return null;
+        }
+        double reach = Math.max(3.45D, (mc.playerController != null ? mc.playerController.getBlockReachDistance() : 4.5D) - 0.50D);
         double reachSq = reach * reach;
-        Vec3 hitVec = computeFaceHitVec(support);
-        BlockPos3 feet = new BlockPos3(
-                (int) Math.floor(mc.thePlayer.posX),
-                (int) Math.floor(mc.thePlayer.posY),
-                (int) Math.floor(mc.thePlayer.posZ));
-        boolean currentlyOverlapping = playerOverlapsTarget(mc, targetPos);
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        boolean mustExcludeFeet = excludeCurrentFeet || playerOverlapsTarget(mc, targetPos);
+        int prefDx = (desiredFacing != null && desiredFacing != ForgeDirection.UNKNOWN && desiredFacing.offsetY == 0)
+                ? desiredFacing.offsetX : 0;
+        int prefDz = (desiredFacing != null && desiredFacing != ForgeDirection.UNKNOWN && desiredFacing.offsetY == 0)
+                ? desiredFacing.offsetZ : 0;
+
+        ProjectionManager.PendingClusterSnapshot cluster =
+                ProjectionManager.get().snapshotPendingCluster(mc.theWorld);
+        int minProjX = cluster.isEmpty() ? targetPos.x : Math.min(cluster.minX, targetPos.x);
+        int minProjZ = cluster.isEmpty() ? targetPos.z : Math.min(cluster.minZ, targetPos.z);
+        int maxProjX = cluster.isEmpty() ? targetPos.x : Math.max(cluster.maxX, targetPos.x);
+        int maxProjZ = cluster.isEmpty() ? targetPos.z : Math.max(cluster.maxZ, targetPos.z);
+        ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery futureQuery =
+                ProjectionManager.createFutureObstacleQuery(mc.theWorld, cluster, targetPos);
+
         BlockPos3 best = null;
-        int bestDistSq = Integer.MAX_VALUE;
+        double bestScore = Double.POSITIVE_INFINITY;
         for (int dx = -3; dx <= 3; dx++) {
             for (int dz = -3; dz <= 3; dz++) {
                 for (int dy = -4; dy <= 2; dy++) {
@@ -456,28 +747,61 @@ public final class BlockPlaceAction implements IExecutionStep {
                     int sy = targetPos.y + dy;
                     int sz = targetPos.z + dz;
                     if (sy < 1 || sy > 253) continue;
-                    // 绝不站在与 targetPos 重叠的格子上（无论脚部还是头部）
                     if (VantageLogic.candidateOverlapsTarget(sx, sy, sz, targetPos.x, targetPos.y, targetPos.z)) continue;
-                    // 当玩家当前 AABB 正与 targetPos 相交时，绝不重新选中当前脚下所在的整数格！
-                    if (VantageLogic.shouldExcludeFeetTile(currentlyOverlapping, sx, sy, sz, feet.x, feet.y, feet.z)) continue;
-                    // 站位点必须可落脚：sy-1 为实体地板，且 sy 与 sy+1 均可通行
+                    if (mustExcludeFeet && sx == feet.x && sy == feet.y && sz == feet.z) continue;
+                    BlockPos3 candPos = new BlockPos3(sx, sy, sz);
+                    if (alreadyTried != null && alreadyTried.contains(candPos)) continue;
+
+                    // 站位点必须可落脚：sy-1 为实体非液体支撑方块，且 sy 与 sy+1 均可通行
                     Block below = mc.theWorld.getBlock(sx, sy - 1, sz);
                     if (below == null || below.isAir(mc.theWorld, sx, sy - 1, sz) || below.getMaterial().isLiquid()) continue;
                     Block b0 = mc.theWorld.getBlock(sx, sy, sz);
                     Block b1 = mc.theWorld.getBlock(sx, sy + 1, sz);
                     if (b0 != null && !b0.isAir(mc.theWorld, sx, sy, sz) && b0.getMaterial().blocksMovement()) continue;
                     if (b1 != null && !b1.isAir(mc.theWorld, sx, sy + 1, sz) && b1.getMaterial().blocksMovement()) continue;
-                    double ex = sx + 0.5;
-                    double ey = sy + 1.62;
-                    double ez = sz + 0.5;
-                    double ddx = hitVec.xCoord - ex;
-                    double ddy = hitVec.yCoord - ey;
-                    double ddz = hitVec.zCoord - ez;
-                    if (ddx * ddx + ddy * ddy + ddz * ddz > reachSq) continue;
-                    int playerDistSq = (sx - feet.x) * (sx - feet.x) + (sy - feet.y) * (sy - feet.y) + (sz - feet.z) * (sz - feet.z);
-                    if (playerDistSq < bestDistSq) {
-                        bestDistSq = playerDistSq;
-                        best = new BlockPos3(sx, sy, sz);
+
+                    Vec3 candEye = Vec3.createVectorHelper(sx + 0.5D, sy + 1.62D, sz + 0.5D);
+                    boolean anyReach = false;
+                    boolean anyClearLos = false;
+                    boolean anyNonInteractiveClearLos = false;
+                    for (ProjectionManager.SupportAnchor sup : allSupports) {
+                        if (sup == null) continue;
+                        Vec3 hitVec = computeFaceHitVec(sup);
+                        double ddx = hitVec.xCoord - candEye.xCoord;
+                        double ddy = hitVec.yCoord - candEye.yCoord;
+                        double ddz = hitVec.zCoord - candEye.zCoord;
+                        if (ddx * ddx + ddy * ddy + ddz * ddz <= reachSq) {
+                            anyReach = true;
+                            if (hasPlacementLineOfSight(mc, candEye, targetPos, sup)) {
+                                anyClearLos = true;
+                                if (!shouldSneakForSupport(mc.theWorld, sup.supportPos)) {
+                                    anyNonInteractiveClearLos = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!anyReach || !anyClearLos) {
+                        continue;
+                    }
+                    boolean hasEscape = ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
+                            sx, sy, sz, minProjX, minProjZ, maxProjX, maxProjZ, futureQuery);
+                    if (!hasEscape) {
+                        continue;
+                    }
+                    boolean overlapsPending = cluster.contains(sx, sy, sz) || cluster.contains(sx, sy + 1, sz);
+                    boolean insideFootprint = sx >= minProjX && sx <= maxProjX && sz >= minProjZ && sz <= maxProjZ;
+                    int blockedExits = ProjectionMath.EnclosureSafetyPolicy.countFutureBlockedHorizontalExits(
+                            sx, sy, sz, futureQuery);
+                    double score = VantageLogic.scorePlaceVantage(
+                            sx, sy, sz, targetPos.x, targetPos.y, targetPos.z,
+                            feet.x, feet.y, feet.z, prefDx, prefDz,
+                            mustExcludeFeet, false, anyReach, anyClearLos,
+                            hasEscape, overlapsPending, insideFootprint, blockedExits,
+                            !anyNonInteractiveClearLos);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = candPos;
                     }
                 }
             }
@@ -508,8 +832,8 @@ public final class BlockPlaceAction implements IExecutionStep {
                 placePitch = -75.0F;
             }
         }
-        player.rotationYaw = placeYaw;
-        player.rotationPitch = placePitch;
+        Rotation placement = new Rotation(placeYaw, placePitch);
+        BaritoneEngine.get().input().faceInteraction(player, placement);
 
         // 右键放置前立即向服务端发包同步视角朝向，确保服务端读取到精确的放置 yaw 角
         if (mc.getNetHandler() != null) {
@@ -517,24 +841,18 @@ public final class BlockPlaceAction implements IExecutionStep {
                     placeYaw, placePitch, player.onGround));
         }
 
-        // 若依附方块带有 TileEntity 或属于可交互方块（箱子、工作台、GT 机器），
-        // 合法按住潜行键再右键放置，确保方块贴面放上而不是打开依附方块的 GUI！
+        // 若依附方块带有 TileEntity 或属于可交互方块（箱子、工作台、GT 机器/多方块仓室），
+        // 必须同步置位客户端 movementInput.sneak 与服务端 C0BPacketEntityAction(1/2) 再右键放置，
+        // 并开启意外弹窗抑制保护，确保方块 100% 贴面放上而绝不误开依附方块的 GUI（FIX-063 / BUG-063）！
         boolean needSneak = shouldSneakForSupport(mc, support.supportPos);
-        if (needSneak && !player.isSneaking() && mc.getNetHandler() != null) {
-            mc.getNetHandler().addToSendQueue(new C0BPacketEntityAction(player, 1));
-        }
-
+        com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(1500L);
         ItemStack held = player.getCurrentEquippedItem();
-        boolean placed = mc.playerController.onPlayerRightClick(
-                player, mc.theWorld, held,
-                support.supportPos.x, support.supportPos.y, support.supportPos.z,
-                support.sideHit, hitVec);
+        boolean placed = InputOverrideHandler.withInteractionLook(player, placement,
+                () -> InputOverrideHandler.rightClickBlockWithSneak(mc, held,
+                        support.supportPos.x, support.supportPos.y, support.supportPos.z,
+                        support.sideHit, hitVec, needSneak));
         if (placed) {
             player.swingItem();
-        }
-
-        if (needSneak && !player.isSneaking() && mc.getNetHandler() != null) {
-            mc.getNetHandler().addToSendQueue(new C0BPacketEntityAction(player, 2));
         }
     }
 
@@ -572,16 +890,26 @@ public final class BlockPlaceAction implements IExecutionStep {
         }
     }
 
-    private static boolean shouldSneakForSupport(Minecraft mc, BlockPos3 supportPos) {
-        TileEntity te = mc.theWorld.getTileEntity(supportPos.x, supportPos.y, supportPos.z);
-        if (te != null) return true;
-        Block b = mc.theWorld.getBlock(supportPos.x, supportPos.y, supportPos.z);
-        if (b == null) return false;
-        String cls = b.getClass().getSimpleName().toLowerCase();
-        return cls.contains("workbench") || cls.contains("craft") || cls.contains("chest")
-                || cls.contains("furnace") || cls.contains("door") || cls.contains("trapdoor")
-                || cls.contains("gate") || cls.contains("anvil") || cls.contains("button")
-                || cls.contains("lever") || cls.contains("machine");
+    public static boolean shouldSneakForSupport(Minecraft mc, BlockPos3 supportPos) {
+        return mc != null && shouldSneakForSupport(mc.theWorld, supportPos);
+    }
+
+    public static boolean shouldSneakForSupport(net.minecraft.world.World world, BlockPos3 supportPos) {
+        if (world == null || supportPos == null) return false;
+        TileEntity te = world.getTileEntity(supportPos.x, supportPos.y, supportPos.z);
+        Block b = world.getBlock(supportPos.x, supportPos.y, supportPos.z);
+        if (b == null) return te != null;
+        boolean hasTeMeta = false;
+        try {
+            hasTeMeta = b.hasTileEntity(world.getBlockMetadata(supportPos.x, supportPos.y, supportPos.z));
+        } catch (Throwable ignored) {}
+        String reg = "";
+        try {
+            Object nameObj = Block.blockRegistry.getNameForObject(b);
+            if (nameObj != null) reg = nameObj.toString();
+        } catch (Throwable ignored) {}
+        return InteractiveSupportPolicy.requiresSneakForSupport(
+                te != null, hasTeMeta, b.getClass().getSimpleName(), reg);
     }
 
     private static Vec3 computeFaceHitVec(ProjectionManager.SupportAnchor support) {

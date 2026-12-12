@@ -663,6 +663,7 @@ public final class Builder3DHud {
             return true;
         }
         if (isAreaBoxModeActive() && areaBox.isReady()) {
+            if (RegionDrawDraft.drawingFarm()) return true;
             boolean adjustBottom = false;
             boolean altDown = false;
             try {
@@ -1387,6 +1388,8 @@ public final class Builder3DHud {
         String msg = RtsI18n.zhEn(
                 "正在划定「" + draft.label + "」(" + kindLbl + ") · 左键点角1/角2 · 右键取消 · 滚轮调高度 · Enter 保存",
                 "Drawing '" + draft.label + "' (" + kindLbl + ") · L-Click Corner 1/2 · R-Click Cancel · Wheel Height · Enter Save");
+        if (draft.kind == RegionDrawDraft.TargetKind.CROP_FARM)
+            msg = "左键点同一高度的两个地面对角，至少 3×3 · 右键重选 · Enter 保存";
         int bw = Math.min(centerW - 32, (int) Math.ceil(fB.width(msg)) + 32);
         int bx = centerMidX - bw / 2;
         int by = 52;
@@ -1402,6 +1405,7 @@ public final class Builder3DHud {
     private static String formatDraftKindLabel(RegionDrawDraft draft) {
         if (draft == null || draft.kind == null) return RtsI18n.zhEn("区域", "Region");
         switch (draft.kind) {
+            case CROP_FARM: return "杂交农田";
             case STORAGE_WHITELIST: return RtsI18n.zhEn("白名单大区", "Whitelist Zone");
             case STORAGE_BLACKLIST: return RtsI18n.zhEn("黑名单屏蔽区", "Blacklist Zone");
             case PASSIVE_PROTECTION: return RtsI18n.zhEn("被动产线保护", "Passive Protection");
@@ -1657,6 +1661,10 @@ public final class Builder3DHud {
                 regionKind = getRegionPreviewColorKind();
                 if (draft.lineMode != null) regionLineMode = draft.lineMode;
                 activeDrawer = null;
+                if (RegionDrawDraft.drawingFarm()) {
+                    showToast("请左键点两处地面对角，Enter 保存农田");
+                    return;
+                }
                 showToast(RtsI18n.zhEn(
                         "正在 3D 划定「" + draft.label + "」：左键选角点 1/2 · 右键取消 · 滚轮调高 · Enter 保存",
                         "Drawing 3D region '" + draft.label + "': L-Click Corner 1/2 · R-Click Cancel · Wheel Height · Enter Save"));
@@ -2637,6 +2645,9 @@ public final class Builder3DHud {
                             "划定「" + draft.label + "」· 左键选世界角点 1 与角点 2",
                             "Drawing '" + draft.label + "' · L-Click Corner 1 & Corner 2");
                 }
+                if (RegionDrawDraft.drawingFarm() && areaBox.isReady()) {
+                    lbl = "农田 " + areaBox.getWidth() + "×" + areaBox.getDepth() + " · 作物架 Y=" + (areaBox.getMinY()+1);
+                }
                 fBold.draw(fBold.trim(lbl, Math.max(70, w - rightBlock - 14)), x + 12, y + (h - fBold.height()) * 0.5,
                         regionKindColor(getRegionPreviewColorKind(), pal));
                 int rx = x + w - 8 - cancelW;
@@ -2866,6 +2877,10 @@ public final class Builder3DHud {
                 String retRoute = draft.returnRouteName;
                 UiActionResult res = RegionDrawDraft.commitActive(pMin, pMax);
                 areaBox.reset();
+                if (draft.kind == RegionDrawDraft.TargetKind.CROP_FARM && !res.ok) {
+                    showToast(res.message);
+                    return;
+                }
                 String msg = (res != null && res.message != null && !res.message.isEmpty())
                         ? res.message : RtsI18n.zhEn("已保存 3D 区域 (" + sizeDesc + ")", "Saved 3D region (" + sizeDesc + ")");
                 postGlobalToast(msg);
@@ -2907,7 +2922,9 @@ public final class Builder3DHud {
     }
 
     private void returnFromRegionDraft(String returnRouteName) {
-        if ("LINES".equalsIgnoreCase(returnRouteName)) {
+        if (RegionDrawDraft.ROUTE_CROPS.equals(returnRouteName)) {
+            returnToCommander(LiquidCommanderScreen.Route.SPECIAL);
+        } else if ("LINES".equalsIgnoreCase(returnRouteName)) {
             returnToCommander(LiquidCommanderScreen.Route.LINES);
         } else {
             returnToCommanderStorageLists();
@@ -3194,6 +3211,16 @@ public final class Builder3DHud {
                                 "已选定角点 1 (" + bx + ", " + by + ", " + bz + ") · 再点世界选角点 2 · 右键取消",
                                 "Corner 1 (" + bx + ", " + by + ", " + bz + ") · Click Corner 2 · R-Click cancel"));
                     } else {
+                        if (RegionDrawDraft.drawingFarm()) {
+                            if (by != areaBox.getMinY()) {
+                                showToast("请选择地面 Y=" + areaBox.getMinY() + " 的另一角，右键可重选");
+                                return true;
+                            }
+                            areaBox.setCornerB(bx,by,bz);
+                            showToast("农田 " + areaBox.getWidth() + "×" + areaBox.getDepth()
+                                    + " · 作物架 Y=" + (by+1) + " · Enter 保存");
+                            return true;
+                        }
                         areaBox.setCornerB(bx, by, bz);
                         showToast(RtsI18n.zhEn(
                                 "选区就绪 " + areaBox.getWidth() + "×" + areaBox.getHeight() + "×" + areaBox.getDepth()
@@ -3288,6 +3315,7 @@ public final class Builder3DHud {
         }
         if (HudLogic.shouldAdjustAreaBoxWheel(
                 false, false, false, true, isAreaBoxModeActive(), areaBox.isReady())) {
+            if (RegionDrawDraft.drawingFarm()) return true;
             boolean adjustBottom = false;
             boolean altDown = false;
             try {

@@ -513,7 +513,9 @@ public final class OreSimUiApi {
         List<SeedObservations.GtnhVeinObs> veins = scanner.getGtnhVeins();
         List<SeedObservations.BiomeObs> biomes = scanner.getBiomes();
         double bits = scanner.getEstimatedBits();
-        boolean canStart = structs.size() >= 2 && bits >= 24.0;
+        // 统一委托 GtnhSeedCrackerMath.isReadyToCrack 判定是否满足反推条件：
+        // 支持 GTNH 三大原生结构反推器（单处精确结构或结构联合矿脉约束即可启动，无需强制凑齐 2 处 1.7 原版神殿）
+        boolean canStart = com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.isReadyToCrack(structs, veins);
         return new SeedCrackerSnapshot(
                 cracker.getStatus(),
                 cracker.getStatusDetail(),
@@ -571,15 +573,21 @@ public final class OreSimUiApi {
                 "Scanned " + scanned + " loaded chunks (radius " + r + "ch)."));
     }
 
+    /**
+     * 手动录入一处 GTNH 结构区块观测：按当前已加载模组配置（如 RWWG 村庄、LootGames 地牢、AE2 陨石网格参数）
+     * 构造观测对象，并按该结构实际的 {@code offsetRange} 动态校验有效区域偏移范围 {@code 0..maxOff}。
+     */
     public UiActionResult addStructureObservation(SeedObservations.StructureType type, int chunkX, int chunkZ) {
-        if (type == null) return UiActionResult.fail("INVALID_TYPE", RtsI18n.zhEn("请选择 1.7.10 结构类型。", "Please select a 1.7.10 structure type."));
-        SeedObservations.StructureObs obs = new SeedObservations.StructureObs(type, chunkX, chunkZ);
+        if (type == null) return UiActionResult.fail("INVALID_TYPE", RtsI18n.zhEn("请选择 GTNH 结构类型。", "Please select a GTNH structure type."));
+        // 按 GTNH 实际模组配置网格参数（spacing / separation / offsetRange）构造结构观测，而非固定 32/24 硬编码
+        SeedObservations.StructureObs obs = WorldFeatureScanner.createConfiguredStructureObs(type, chunkX, chunkZ);
         if (!obs.isValidRegionOffset()) {
+            int maxOff = Math.max(0, obs.offsetRange - 1);
             return UiActionResult.fail("INVALID_OFFSET",
                     RtsI18n.zhEn("区块 (" + chunkX + "," + chunkZ + ") 区域偏移 off(" + obs.offsetX + "," + obs.offsetZ
-                                    + ") 越界，1.7.10 结构仅能生成于 0..23。",
+                                    + ") 越界，该结构仅能生成于有效偏移范围 (0.." + maxOff + ")。",
                             "Chunk (" + chunkX + "," + chunkZ + ") region offset off(" + obs.offsetX + "," + obs.offsetZ
-                                    + ") out of bounds; 1.7.10 structures only spawn in 0..23."));
+                                    + ") out of bounds; valid offset range is 0.." + maxOff + "."));
         }
         OreSimManager.get().getSeedCracker().getScanner().addManualStructure(obs);
         return UiActionResult.ok(RtsI18n.zhEn("已添加结构观测：", "Added structure observation: ") + type.displayLabel()

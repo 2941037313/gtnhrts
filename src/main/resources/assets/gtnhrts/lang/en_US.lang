@@ -129,10 +129,16 @@ gui.gtnhrts.oresim.source.singleplayer=Singleplayer Auto
 gui.gtnhrts.oresim.source.saved=Saved Config
 gui.gtnhrts.oresim.source.manual=Manual
 gui.gtnhrts.oresim.source.cracked=SeedCracker
+gui.gtnhrts.oresim.struct.gtnh_village=GTNH Village
+gui.gtnhrts.oresim.struct.lootgames_dungeon=LootGames Dungeon
+gui.gtnhrts.oresim.struct.ae2_meteorite=AE2 Meteorite
+gui.gtnhrts.oresim.struct.gtnh_igloo=GTNH Igloo
+gui.gtnhrts.oresim.struct.witchery_wickerman=Witchery Wicker Man
+gui.gtnhrts.oresim.struct.gtnh_monument=GTNH Ocean Monument
 gui.gtnhrts.oresim.struct.desert_pyramid=Desert Pyramid
 gui.gtnhrts.oresim.struct.jungle_temple=Jungle Temple
 gui.gtnhrts.oresim.struct.witch_hut=Witch Hut
-gui.gtnhrts.oresim.struct.village=Village
+gui.gtnhrts.oresim.struct.village=Vanilla Village (32ch)
 gui.gtnhrts.oresim.esp.master=ESP: %s
 gui.gtnhrts.oresim.esp.style=Style: %s
 gui.gtnhrts.oresim.esp.range=Range: %dm
@@ -149,8 +155,8 @@ gui.gtnhrts.oresim.cracker.apply=Apply
 gui.gtnhrts.oresim.cracker.auto_sp=Auto SP
 gui.gtnhrts.oresim.cracker.sp_read=Read Singleplayer seed: %d
 gui.gtnhrts.oresim.cracker.sp_only=Auto-detect only works in Singleplayer
-gui.gtnhrts.oresim.cracker.section_title=GTNH 1.7.10 Client SeedCracker (Structures + GTNH Veins + Biomes)
-gui.gtnhrts.oresim.cracker.stats1=Scanned Chunks: %d   |   1.7.10 Structures: %d   |   GTNH Ore Veins: %d
+gui.gtnhrts.oresim.cracker.section_title=GTNH Client SeedCracker (GTNH Structures + GTNH Veins + Biomes)
+gui.gtnhrts.oresim.cracker.stats1=Scanned Chunks: %d   |   GTNH Structures: %d   |   GTNH Ore Veins: %d
 gui.gtnhrts.oresim.cracker.stats2=Dungeons: %d   |   Biomes (64-bit Lift): %d   |   Entropy: %s / 48.0 bits
 gui.gtnhrts.oresim.cracker.autoscan=Auto-Scan: %s
 gui.gtnhrts.oresim.cracker.scan_loaded=Scan Loaded Chunks
@@ -163,7 +169,7 @@ gui.gtnhrts.oresim.cracker.cx=cX:
 gui.gtnhrts.oresim.cracker.cz=cZ:
 gui.gtnhrts.oresim.cracker.add_btn=+ Add
 gui.gtnhrts.oresim.cracker.ready_summary=Ready: %d struct(s) + %d GTNH vein(s) collected (%s bits)
-gui.gtnhrts.oresim.cracker.tip=Tip: GTNH Veins need only 48-bit S48 — 2+ structures + GTNH veins crack S48!
+gui.gtnhrts.oresim.cracker.tip=Tip: 1+ GTNH Village/Igloo/WickerMan + nearby GTNH Ore Veins (or LootGames/AE2 Meteorite) cracks S48!
 gui.gtnhrts.oresim.cracker.applied=Applied seed: %d
 gui.gtnhrts.oresim.cracker.invalid_offset=Invalid 1.7.10 region offset for chunk (%d,%d) — offset must be 0..23!
 gui.gtnhrts.oresim.cracker.added_struct=Added %s @(%d,%d)
@@ -323,11 +329,11 @@ gtnhrts.miner.tunneling=Tunneling to %s (%dm, mined %d)
 gtnhrts.miner.collecting_drop=Collecting ore drop (mined %d)
 gtnhrts.miner.next_vein=Advancing to next %s (%dm)
 
-gtnhrts.cracker.ready=Ready — explore structures & ore veins or add coordinates
+gtnhrts.cracker.ready=Ready — explore GTNH villages/dungeons/meteorites & ore veins or add coordinates
 gtnhrts.cracker.cancelled=Cancelled
 gtnhrts.cracker.cleared=Cleared observations
-gtnhrts.cracker.need_structs=Need >= 2 structures (Desert/Jungle/Witch/Village); have %d
-gtnhrts.cracker.low_entropy=Low entropy (%s bits). Find more structures/veins (need >=24 bits).
+gtnhrts.cracker.need_structs=Need >= 1 GTNH anchor structure (GTNH Village / Igloo / Witchery Wicker Man); have %d
+gtnhrts.cracker.low_entropy=Low entropy (%s bits). Scan nearby GTNH ore veins or structures (need >=%s bits).
 gtnhrts.cracker.cracking_48=Cracking 48-bit seed (%d structs, %d GTNH veins, %s bits)...
 gtnhrts.cracker.no_match=No matching 48-bit seed found — verify structure coordinates
 gtnhrts.cracker.found_s48=Found S48=%d (%d candidates, %ss) — OreSim unlocked!
@@ -476,4 +482,4 @@ gtnhrts.action.findit_done=FindIt chest lookup complete
 chat.gtnhrts.planner_imported=[GTNH-RTS] Imported %d target item(s) from GTNH Planner into production queue
 hud.gtnhrts.ready_stock_header=Ready Stock (%d type(s)):
 hud.gtnhrts.ready_stock_more=  + %d more type(s)...
-gtnhrts.plan.cannot_produce_final=Cannot produce %dx %s — Final missing: 
+gtnhrts.plan.cannot_produce_final=Cannot produce %dx %s — Shortfall for this route:

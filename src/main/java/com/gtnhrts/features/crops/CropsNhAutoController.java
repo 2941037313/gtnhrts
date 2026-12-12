@@ -99,7 +99,7 @@ public final class CropsNhAutoController {
     private BlockPos3 farmAnchor;
     private CropsFarmZone activeZone;
     private CropsFarmBuilderAction activeBuilder;
-    private final Map<BlockPos3, Long> recentCrossStickClickMs = new java.util.HashMap<>();
+    private final CrossStickPlacement crossSticks = new CrossStickPlacement();
     private final Map<BlockPos3, Long> recentFertilizeMs = new java.util.HashMap<>();
     private final Map<BlockPos3, Long> recentTileActionMs = new java.util.HashMap<>();
     private StorageFetchAction activeRestockFetch;
@@ -122,7 +122,54 @@ public final class CropsNhAutoController {
     private long lastRestockAttemptMs;
     private String statusText = "__IDLE__";
 
-    private CropsNhAutoController() {}
+    CropsNhAutoController() {}
+
+    // 单例只负责轮巡。每块田有独立的操作冷却、补料、拾取和建田状态。
+    private CropRotation rotation;
+    CropsNhPlanner.CropMutationEdge assigned;
+    boolean completed, yieldField;
+    final Map<String,Integer> reserved = new LinkedHashMap<>();
+    private CropsFarmBuilderAction suspendedBuilder;
+    private World startedWorld;
+    private Set<String> lastParents;
+    private Map<ItemKey,Integer> lastStock;
+    private String lastGoal;
+
+    void setImprove(boolean value) { alsoStatLevelAfter = value; }
+    boolean canYield() {
+        return !crossSticks.pending() && activeBuilder == null && activeRestockFetch == null && activeDeposit == null
+                && pickupTicks <= 0 && actionCooldown == 0 && weedBreakWaitTicks <= 0;
+    }
+
+    public boolean startParallel(List<CropsFarmZone> fields, String target, boolean improve, int gr, int ga, int re) {
+        return startRotation(fields, target, false, improve, gr, ga, re, false);
+    }
+
+    public boolean hasCheckpoint() { return CropRotation.hasSave(); }
+    public boolean resumeBreeding() { return startRotation(null, "", false, false, 0, 0, 0, true); }
+
+    private boolean startRotation(List<CropsFarmZone> fields, String goal, boolean stat, boolean improve,
+                                  int gr, int ga, int re, boolean resume) {
+        if (isActive()) return false;
+        CropRotation next = new CropRotation();
+        if (!(resume ? next.resume() : next.begin(fields, goal, stat, improve, gr, ga, re))) {
+            next.cancel();
+            statusText = next.error;
+            return false;
+        }
+        rotation = next;
+        return true;
+    }
+
+    public void pauseBreeding() {
+        if (rotation != null) {
+            rotation.cancel();
+            rotation = null;
+            BaritoneEngine.get().cancel();
+            statusText = "已暂停，保留育种进度";
+        }
+    }
+
 
     public static CropsNhAutoController get() {
         return INSTANCE;
@@ -141,34 +188,42 @@ public final class CropsNhAutoController {
     }
 
     public boolean isActive() {
+        if (rotation != null) return rotation.worker().isActive();
         return mode != CropsNhPlanner.Mode.IDLE || activeBuilder != null || activeRestockFetch != null || activeDeposit != null;
     }
 
     public boolean isBuildingFarm() {
+        if (rotation != null) return rotation.worker().isBuildingFarm();
         return activeBuilder != null;
     }
 
     public CropsFarmZone getActiveZone() {
+        if (rotation != null) return rotation.worker().getActiveZone();
         return activeZone;
     }
 
     public CropsNhPlanner.Mode getMode() {
+        if (rotation != null) return rotation.worker().getMode();
         return mode;
     }
 
     public List<CropsNhPlanner.CropMutationEdge> getActiveMutationChain() {
+        if (rotation != null) return rotation.worker().getActiveMutationChain();
         return activeMutationChain;
     }
 
     public String getCurrentStageLabel() {
+        if (rotation != null) return rotation.worker().getCurrentStageLabel();
         return currentStageLabel;
     }
 
     public boolean isAlsoStatLevelAfter() {
+        if (rotation != null) return rotation.worker().isAlsoStatLevelAfter();
         return alsoStatLevelAfter;
     }
 
     public String getStatusText() {
+        if (rotation != null) return rotation.label() + rotation.worker().getStatusText();
         if ("__IDLE__".equals(statusText)) return RtsI18n.zhEn("未启动", "Not started");
         if ("__STOPPED__".equals(statusText)) return RtsI18n.zhEn("已停止", "Stopped");
         return statusText;
@@ -257,11 +312,30 @@ public final class CropsNhAutoController {
             com.gtnhrts.core.ClientWarmupManager.logPerf("crops_preview_plan", elapsedMs,
                     "target=" + canonical + " chainSteps=" + chain.size());
         }
+        List<String> missing = new ArrayList<>();
         if (chain.isEmpty()) {
-            return new MutationPlanSummary(canonical, false, false, Collections.emptyList(), owned, subSoils, null,
-                    RtsI18n.zhEn(
-                            "未找到从当前可用种子到 " + canonical + " 的杂交突变路径（请确认库存中有基础亲本种子）",
-                            "No mutation path found from available seeds to " + canonical + " (ensure base parent seeds are in stock)"));
+            // 不考虑环境再算一次，仅用于解释失败，不会把不可种植的路线交给执行器。
+            chain = CropsNhPlanner.planMutationChain(owned, canonical, dets, pools);
+            if (chain.isEmpty()) missing.addAll(CropBreeding.missing(canonical, owned, dets, pools));
+        }
+        Set<String> needed = new LinkedHashSet<>();
+        needed.add(canonical);
+        for (CropsNhPlanner.CropMutationEdge edge : chain) {
+            needed.addAll(edge.parents);
+            needed.add(edge.outputCrop);
+        }
+        for (String id : needed) {
+            if (CropsNhRegistryBridge.canGrowCropWithStock(id, availStock)) continue;
+            List<ItemKey> subs = CropsNhRegistryBridge.getRequiredSubSoilsForCrop(id);
+            String hint = subs.isEmpty() ? "" : "，底块候选 " + subs.get(0).displayName;
+            for (CropsFarmBuilderPlanner.SoilSpec spec : CropsNhRegistryBridge.getAllCandidateSoilsForCrop(id)) {
+                if (spec.soilBlock != null) { hint += "，土壤候选 " + spec.soilBlock.displayName; break; }
+            }
+            missing.add(id + " 缺种植条件" + hint);
+        }
+        if (!missing.isEmpty()) {
+            return new MutationPlanSummary(canonical, false, false, chain, owned, subSoils, null,
+                    String.join("；", missing));
         }
         CropsNhPlanner.CropMutationEdge step0 = chain.get(0);
         CropsNhRegistryBridge.CrossSlotSnipePlan snipe = CropsNhRegistryBridge.computeOptimalCrossSlotPlan(
@@ -284,33 +358,22 @@ public final class CropsNhAutoController {
         return computePreviewFromSnapshot(capturePreviewInputsOnClientThread(targetCrop, optionalZone));
     }
 
-    public boolean startStatLeveling(String cropId, int maxGr, int maxGa, int maxRe) {
+    private CropsFarmZone zoneAtFeet() {
         Minecraft mc = Minecraft.getMinecraft();
-        if (!isAvailable() || mc == null || mc.thePlayer == null) return false;
-        stop();
-        this.farmAnchor = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        this.targetCropId = CropsNhRegistryBridge.resolveCanonicalCropId(cropId);
-        this.targetGrowth = Math.max(1, Math.min(23, maxGr));
-        this.targetGain = Math.max(1, Math.min(31, maxGa));
-        this.maxResistance = Math.max(0, Math.min(31, maxRe));
-        this.mode = CropsNhPlanner.Mode.STAT_LEVEL;
-        this.statusText = RtsI18n.zhEn("CropsNH 自动提属性: ", "CropsNH Auto Stat-Leveling: ")
-                + targetCropId + " -> " + targetGrowth + "/" + targetGain + "/" + maxResistance;
-        TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
-        return true;
+        CropsFarmZone zone = mc == null || mc.thePlayer == null ? null
+                : CropsFarmZoneStore.get().findZoneContaining(InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+        if (zone == null) statusText = "请先选择已登记的农田，或站在该农田内";
+        return zone;
+    }
+
+    public boolean startStatLeveling(String cropId, int maxGr, int maxGa, int maxRe) {
+        CropsFarmZone z = zoneAtFeet();
+        return z != null && startAutoStatLevelInZone(z, cropId, maxGr, maxGa, maxRe);
     }
 
     public boolean startAutoMutation(String targetCrop) {
-        Minecraft mc = Minecraft.getMinecraft();
-        if (!isAvailable() || mc == null || mc.thePlayer == null) return false;
-        stop();
-        this.farmAnchor = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-        this.targetCropId = CropsNhRegistryBridge.resolveCanonicalCropId(targetCrop);
-        this.alsoStatLevelAfter = false;
-        this.mode = CropsNhPlanner.Mode.AUTO_MUTATE;
-        this.statusText = RtsI18n.zhEn("CropsNH 自动突变培育: ", "CropsNH Auto-Mutation: ") + targetCropId;
-        TaskManager.sendChat(EnumChatFormatting.AQUA + "[GTNH-RTS] " + statusText);
-        return true;
+        CropsFarmZone z = zoneAtFeet();
+        return z != null && startAutoMutationInZone(z, targetCrop, false, 21, 31, 1);
     }
 
     /**
@@ -352,6 +415,13 @@ public final class CropsNhAutoController {
         if (!isAvailable() || mc == null || mc.thePlayer == null || zone == null || !zone.isValid()) {
             return false;
         }
+        if (this == INSTANCE) {
+            if (isActive()) return false;
+            CropsFarmZoneStore.get().putZone(zone);
+            return startRotation(Collections.singletonList(zone), targetCrop,
+                    targetMode != CropsNhPlanner.Mode.AUTO_MUTATE, alsoStatLevelAfter, maxGr, maxGa, maxRe, false);
+        }
+        startedWorld = mc.theWorld;
         boolean keepStatAfter = this.alsoStatLevelAfter;
         stop();
         this.alsoStatLevelAfter = keepStatAfter;
@@ -367,8 +437,15 @@ public final class CropsNhAutoController {
 
         if (resolvedMode == CropsNhPlanner.Mode.AUTO_MUTATE) {
             MutationPlanSummary plan = previewMutationPlan(canonicalTarget, zone);
-            this.activeMutationChain = plan.chain;
-            step0Snipe = plan.step0SnipePlan;
+            if (!plan.reachable && assigned == null && (parentSeedCropIds == null || parentSeedCropIds.isEmpty())) {
+                statusText = plan.summaryText;
+                return false;
+            }
+            this.activeMutationChain = assigned == null ? plan.chain : Collections.singletonList(assigned);
+            step0Snipe = assigned == null ? plan.step0SnipePlan :
+                    CropsNhRegistryBridge.computeOptimalCrossSlotPlan(assigned.outputCrop, assigned.parents,
+                            assigned.poolMutation, assigned.poolName, StationRegistry.get().collectAvailableStock(mc.thePlayer));
+            if (plan.alreadyOwned && assigned == null && !scanFarmPlotsInZone(mc.theWorld, zone).isEmpty()) skipBuilderForLiveStatLevel = true;
             if (parentSeedCropIds != null && !parentSeedCropIds.isEmpty()) {
                 for (String p : parentSeedCropIds) {
                     if (p != null && !p.trim().isEmpty()) {
@@ -430,10 +507,13 @@ public final class CropsNhAutoController {
         this.targetCropId = canonicalTarget;
         this.targetGrowth = Math.max(1, Math.min(23, maxGr));
         this.targetGain = Math.max(1, Math.min(31, maxGa));
-        this.maxResistance = Math.max(0, Math.min(31, maxRe));
+        this.maxResistance = Math.max(1, Math.min(31, maxRe));
         this.mode = resolvedMode;
 
-        if (skipBuilderForLiveStatLevel) {
+        if (heldGoal(mc, resolvedMode == CropsNhPlanner.Mode.STAT_LEVEL)) {
+            activeBuilder = null;
+            statusText = "背包已有目标，正在确认种子";
+        } else if (skipBuilderForLiveStatLevel) {
             this.activeBuilder = null;
             this.statusText = RtsI18n.zhEn("CropsNH 单步提属性: ", "CropsNH Stat-Leveling: ")
                     + effectiveZone.name + " -> " + canonicalTarget
@@ -468,8 +548,16 @@ public final class CropsNhAutoController {
     }
 
     public void stop() {
+        if (this == INSTANCE) {
+            pauseBreeding();
+            CropRotation.discard();
+        }
         Minecraft mc = Minecraft.getMinecraft();
         boolean wasActive = isActive();
+        if (suspendedBuilder != null) {
+            suspendedBuilder.cancel(mc);
+            suspendedBuilder = null;
+        }
         if (activeBuilder != null) {
             activeBuilder.cancel(mc);
             activeBuilder = null;
@@ -489,7 +577,7 @@ public final class CropsNhAutoController {
         pickupTicks = 0;
         pickupOrigin = null;
         pickupWalkStarted = false;
-        recentCrossStickClickMs.clear();
+        crossSticks.reset();
         recentFertilizeMs.clear();
         recentTileActionMs.clear();
         mode = CropsNhPlanner.Mode.IDLE;
@@ -500,13 +588,57 @@ public final class CropsNhAutoController {
         }
     }
 
+    private boolean heldGoal(Minecraft mc, boolean statsRequired) {
+        if (!statsRequired) return CropSeedBank.held(mc,targetCropId) >= (assigned == null ? 1 : 2);
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (!CropsNhPlanner.cropIdMatches(CropsNhRegistryBridge.identifySeedCropId(st),targetCropId)) continue;
+            int[] v = CropsNhRegistryBridge.readSeedStatsFromStack(st);
+            if (CropBreeding.meets(v[0],v[1],v[2],targetGrowth,targetGain,maxResistance)) return true;
+        }
+        return false;
+    }
+
     public void tick(Minecraft mc) {
+        if (rotation != null) {
+            if (mc == null || mc.thePlayer == null || mc.theWorld == null) { pauseBreeding(); return; }
+            if (!rotation.tick(mc)) {
+                statusText = rotation.error;
+                rotation.cancel();
+                rotation = null;
+                BaritoneEngine.get().cancel();
+            }
+            return;
+        }
+        yieldField = false;
         if ((mode == CropsNhPlanner.Mode.IDLE && activeBuilder == null && activeRestockFetch == null && activeDeposit == null)
                 || mc == null || mc.thePlayer == null || mc.theWorld == null) return;
 
+        if (mc.theWorld != startedWorld || activeZone == null) {
+            stop();
+            statusText = "世界已切换，已暂停";
+            return;
+        }
+        if (!mc.theWorld.checkChunksExist(activeZone.minX, activeZone.y - 2, activeZone.minZ,
+                activeZone.maxX, activeZone.y + 1, activeZone.maxZ)) {
+            // 不在未加载的地块上建田。暂停后按真实世界恢复，防止把未知方块当空气。
+            if (!canYield()) {
+                stop();
+                statusText = "农田区块卸载，已暂停，请靠近后恢复";
+                return;
+            }
+            statusText = "等待农田区块加载";
+            yieldField = true;
+            return;
+        }
         // 阶段 A：在玩家指定的 CropsFarmZone 内以满速 20 TPS 执行自动农田建造
         if (activeBuilder != null) {
+            activeBuilder.reserved = reserved;
             IExecutionStep.Status bst = activeBuilder.tick(mc);
+            if (activeBuilder.needsSeedBackup != null) {
+                suspendedBuilder = activeBuilder;
+                activeBuilder = null;
+                return;
+            }
             statusText = activeBuilder.getStatusText();
             if (bst == IExecutionStep.Status.DONE) {
                 activeBuilder = null;
@@ -575,6 +707,7 @@ public final class CropsNhAutoController {
                     }
                 }
             }
+            if (drops.isEmpty() && pickupTicks > 28) return; // 等服务端同步掉落物
             if (drops.isEmpty()) {
                 BaritoneEngine.get().cancel();
                 pickupTicks = 0;
@@ -620,15 +753,77 @@ public final class CropsNhAutoController {
         }
 
         tickCounter++;
+        if (crossSticks.pending()) {
+            BlockPos3 pos = crossSticks.target();
+            String layer = crossSticks.base() ? "第一根作物架" : "双层杂交架";
+            CropsNhPlanner.CropPlotState plot = CropsNhRegistryBridge.readPlotState(pos,
+                    mc.theWorld.getTileEntity(pos.x, pos.y, pos.z));
+            CrossStickPlacement.Result result = crossSticks.check(plot, tickCounter);
+            if (result == CrossStickPlacement.Result.WAIT) return;
+            if (result == CrossStickPlacement.Result.FAILED) {
+                stop();
+                statusText = "连续 3 次未确认" + layer + " @" + pos + "，已暂停。请检查放置权限和地块";
+                TaskManager.sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + statusText);
+                return;
+            }
+            if (result == CrossStickPlacement.Result.CONFIRMED) {
+                statusText = "已确认" + layer + " @" + pos;
+                GtnhRtsMod.LOG.info("[CropsNH] Confirmed {} @{}", layer, pos);
+            } else if (result == CrossStickPlacement.Result.RETRY) {
+                GtnhRtsMod.LOG.warn("[CropsNH] No confirmation for {} @{}, rechecking plot", layer, pos);
+            }
+        }
         if (actionCooldown > 0) {
             actionCooldown--;
             return;
         }
         if (tickCounter % 6 != 0) return;
+        CropSeedBank.observe(mc);
+        if (mode == CropsNhPlanner.Mode.STAT_LEVEL && heldGoal(mc,true)) {
+            statusText = "已收到达标种子 " + targetCropId + "，提属性完成";
+            completed = true;
+            mode = CropsNhPlanner.Mode.IDLE;
+            TaskManager.sendChat(EnumChatFormatting.GREEN + statusText);
+            return;
+        }
 
-        List<CropsNhPlanner.CropPlotState> plots = (activeZone != null)
-                ? scanFarmPlotsInZone(mc.theWorld, activeZone)
-                : scanFarmPlots(mc.theWorld, farmAnchor, 10);
+        // 扫描玩家实时背包中持有的作物种子种类及其最高三维属性评分
+        Set<String> invCrops = collectPlayerInventoryCrops(mc);
+        boolean targetInInventory = heldGoal(mc,false);
+        int bestHeldStatScore = findBestHeldStatScore(mc, targetCropId);
+
+        if (mode == CropsNhPlanner.Mode.AUTO_MUTATE && targetInInventory) {
+            if (alsoStatLevelAfter) {
+                mode = CropsNhPlanner.Mode.STAT_LEVEL;
+                activeMutationChain = Collections.emptyList();
+                currentStageLabel = RtsI18n.zhEn("提属性阶段: ", "Stat-Leveling Stage: ") + targetCropId;
+                statusText = RtsI18n.zhEn(
+                        "突变成功！已获得 " + targetCropId + "，自动切入提属性模式",
+                        "Mutation succeeded! Obtained " + targetCropId + "; switching to stat-leveling");
+                GtnhRtsMod.LOG.info("[CropsNH] Target {} obtained in inventory -> transitioning to STAT_LEVEL!", targetCropId);
+                TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
+                return;
+            }
+            statusText = RtsI18n.zhEn("突变培育完成！已收获目标种子: ", "Mutation complete! Harvested target seed: ") + targetCropId;
+            completed = true;
+            GtnhRtsMod.LOG.info("[CropsNH] AUTO_MUTATE GOAL COMPLETED: {} in player inventory!", targetCropId);
+            TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
+            mode = CropsNhPlanner.Mode.IDLE;
+            return;
+        }
+
+        List<CropsNhPlanner.CropPlotState> plots = scanFarmPlotsInZone(mc.theWorld, activeZone);
+        CropsNhPlanner.CropPlotState backup = null;
+        if (suspendedBuilder != null) {
+            BlockPos3 pos = suspendedBuilder.needsSeedBackup;
+            for (CropsNhPlanner.CropPlotState p : plots) if (p.pos.equals(pos)) backup = p;
+            if (!CropSeedBank.lastPlant(mc,plots,backup)) {
+                activeBuilder = suspendedBuilder;
+                suspendedBuilder = null;
+                activeBuilder.needsSeedBackup = null;
+                return;
+            }
+        }
         if (plots.isEmpty()) {
             if (activeZone != null && mode != CropsNhPlanner.Mode.IDLE) {
                 List<String> rebuildParents = (mode == CropsNhPlanner.Mode.AUTO_MUTATE && !activeMutationChain.isEmpty())
@@ -657,35 +852,10 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // 扫描玩家实时背包中持有的作物种子种类及其最高三维属性评分
-        Set<String> invCrops = collectPlayerInventoryCrops(mc);
-        boolean targetInInventory = containsNormalized(invCrops, targetCropId);
-        int bestHeldStatScore = findBestHeldStatScore(mc, targetCropId);
-
-        if (mode == CropsNhPlanner.Mode.AUTO_MUTATE && targetInInventory) {
-            if (alsoStatLevelAfter) {
-                mode = CropsNhPlanner.Mode.STAT_LEVEL;
-                activeMutationChain = Collections.emptyList();
-                currentStageLabel = RtsI18n.zhEn("提属性阶段: ", "Stat-Leveling Stage: ") + targetCropId;
-                statusText = RtsI18n.zhEn(
-                        "突变成功！已获得 " + targetCropId + "，自动切入提属性模式",
-                        "Mutation succeeded! Obtained " + targetCropId + "; switching to stat-leveling");
-                GtnhRtsMod.LOG.info("[CropsNH] Target {} obtained in inventory -> transitioning to STAT_LEVEL!", targetCropId);
-                TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
-                return;
-            }
-            statusText = RtsI18n.zhEn("突变培育完成！已收获目标种子: ", "Mutation complete! Harvested target seed: ") + targetCropId;
-            GtnhRtsMod.LOG.info("[CropsNH] AUTO_MUTATE GOAL COMPLETED: {} in player inventory!", targetCropId);
-            TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
-            mode = CropsNhPlanner.Mode.IDLE;
-            return;
-        }
-
         // 每 6 tick 评估周期仅统一计算一次当前可用总库存 stockNow 与可种植种子集合 plantableSeedsNow！
         Map<ItemKey, Integer> stockNow = StationRegistry.get().collectAvailableStock(mc.thePlayer);
         Set<String> plantableSeedsNow = new LinkedHashSet<>(invCrops);
         plantableSeedsNow.addAll(CropsNhRegistryBridge.findObtainableCropIdsFromStock(stockNow));
-
         String stepTarget = targetCropId;
         List<String> stepParents = Collections.emptyList();
         CropsNhPlanner.CropMutationEdge activeEdgeNow = null;
@@ -693,32 +863,42 @@ public final class CropsNhAutoController {
                 ? CropsFarmBuilderPlanner.computeLayout(activeZone)
                 : null;
         int lockedParity = (zoneLayout != null) ? zoneLayout.parentParity : -1;
-        if (mode == CropsNhPlanner.Mode.AUTO_MUTATE) {
+        if (backup == null && mode == CropsNhPlanner.Mode.AUTO_MUTATE) {
             // 在确定性突变与突变池上实时计算多步突变链！
             // 关键：仅将玩家背包、基地仓储以及【亲本位】上的作物计为「已拥有」——
             // 严禁将【杂交位】上尚未成熟的幼苗计为已拥有，从而保护其顺利长熟、
             // 收获其种子袋并成功捡起后，才允许推进到下一突变阶段！
             int parentParity = (lockedParity >= 0) ? lockedParity : CropsNhPlanner.detectParentParity(plots, null);
             Set<String> ownedForChain = new LinkedHashSet<>(plantableSeedsNow);
+            ownedForChain.addAll(invCrops);
             for (CropsNhPlanner.CropPlotState p : plots) {
                 if (!p.isEmpty() && !p.weed && (((p.pos.x + p.pos.z) & 1) == parentParity)) {
                     ownedForChain.add(p.cropId);
                 }
             }
 
-            List<CropsNhPlanner.CropMutationEdge> dets = CropsNhRegistryBridge.loadDeterministicMutations();
-            List<CropsNhPlanner.MutationPoolDef> pools = CropsNhRegistryBridge.loadMutationPools();
-            Set<String> growableForChain = new LinkedHashSet<>();
-            for (String c : ownedForChain) {
-                if (CropsNhRegistryBridge.canGrowCropWithStock(c, stockNow)) {
-                    growableForChain.add(c);
+            List<CropsNhPlanner.CropMutationEdge> chain = activeMutationChain;
+            if (assigned != null) {
+                chain = Collections.singletonList(assigned);
+            } else if (!ownedForChain.equals(lastParents) || !stockNow.equals(lastStock) || !targetCropId.equals(lastGoal)) {
+                lastParents = new LinkedHashSet<>(ownedForChain);
+                lastStock = new LinkedHashMap<>(stockNow);
+                lastGoal = targetCropId;
+                List<CropsNhPlanner.CropMutationEdge> dets = CropsNhRegistryBridge.loadDeterministicMutations();
+                List<CropsNhPlanner.MutationPoolDef> pools = CropsNhRegistryBridge.loadMutationPools();
+                Set<String> growableForChain = new LinkedHashSet<>();
+                for (String c : ownedForChain) {
+                    // 父本底块可能已经铺在地里，不能因背包余量变零就中止正在生长的阶段。
+                    if (CropSeedBank.hasPlant(plots,c) || CropsNhRegistryBridge.canGrowCropWithStock(c, stockNow)) {
+                        growableForChain.add(c);
+                    }
                 }
+                CropsNhPlanner.PoolPairSelector pairSel = (outCrop, pool, knownMembers, detList) ->
+                        CropsNhRegistryBridge.chooseBestPoolParents(outCrop, pool, knownMembers, detList, stockNow);
+                chain = CropsNhPlanner.planMutationChain(
+                        growableForChain, targetCropId, dets, pools, pairSel,
+                        c -> CropSeedBank.hasPlant(plots,c) || CropsNhRegistryBridge.canGrowCropWithStock(c, stockNow));
             }
-            CropsNhPlanner.PoolPairSelector pairSel = (outCrop, pool, knownMembers, detList) ->
-                    CropsNhRegistryBridge.chooseBestPoolParents(outCrop, pool, knownMembers, detList, stockNow);
-            List<CropsNhPlanner.CropMutationEdge> chain = CropsNhPlanner.planMutationChain(
-                    growableForChain, targetCropId, dets, pools, pairSel,
-                    c -> CropsNhRegistryBridge.canGrowCropWithStock(c, stockNow));
             this.activeMutationChain = chain;
 
             if (!chain.isEmpty()) {
@@ -738,6 +918,8 @@ public final class CropsNhAutoController {
                     }
                 }
                 if (!growingOnPlot) {
+                    if (containsNormalized(plantableSeedsNow,targetCropId) && tryStartSeedRestock(mc,targetCropId)) return;
+                    yieldField = true;
                     statusText = RtsI18n.zhEn(
                             "CropsNH: 未找到通往 " + targetCropId + " 的可用突变路径",
                             "CropsNH: No available mutation path to " + targetCropId);
@@ -751,15 +933,110 @@ public final class CropsNhAutoController {
         }
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        // 已在田里生根的品种，保留一袋种子作备份。提属性换代可直接用优质袋换弱株。
+        if (mode == CropsNhPlanner.Mode.AUTO_MUTATE) {
+            for (String id : invCrops) {
+                int others = reserved.getOrDefault(CropsNhPlanner.normalizeId(id),0);
+                if (CropBreeding.reserveForCross(CropSeedBank.held(mc, id), others, plots, id, stepParents))
+                    plantableSeedsNow.removeIf(seed -> CropsNhPlanner.cropIdMatches(seed,id));
+            }
+        }
+
+        // 扫描只返回已有架子。把田内缺失的杂交位也交给规划器，沿用相邻亲本成熟检查。
+        if (zoneLayout != null) {
+            for (BlockPos3 pos : zoneLayout.crossCropPositions) {
+                if (mc.theWorld.isAirBlock(pos.x, pos.y, pos.z)
+                        && !PassiveBlacklistStore.get().isBlacklisted(pos)
+                        && !PassiveBlacklistStore.get().isBlacklisted(pos.offset(0, -1, 0))) {
+                    plots.add(new CropsNhPlanner.CropPlotState(pos, null, 1, 1, 1, false, false, false));
+                }
+            }
+        }
         CropsNhPlanner.FarmAction act = CropsNhPlanner.computeNextAction(
                 mode, plots, stepTarget, stepParents, targetGrowth, targetGain, maxResistance,
                 bestHeldStatScore, targetInInventory, plantableSeedsNow, lockedParity,
                 zoneLayout != null ? zoneLayout.parentCropPositions : null,
                 zoneLayout != null ? zoneLayout.crossCropPositions : null,
                 feet);
+        if (mode == CropsNhPlanner.Mode.AUTO_MUTATE && stepParents.isEmpty()
+                && act.type != CropsNhPlanner.ActionType.REMOVE_WEED) {
+            act = new CropsNhPlanner.FarmAction(CropsNhPlanner.ActionType.WAIT_GROWTH,null,stepTarget,"等待目标成熟取种");
+        }
+        // 共享亲本只有一株时先在原田扩种，等其他田拿走预留份额后再继续铺满。
+        if (act.type == CropsNhPlanner.ActionType.WAIT_GROWTH) {
+            for (CropsNhPlanner.CropPlotState p : plots) {
+                if (p.weed || p.isEmpty() || !p.mature) continue;
+                int count = reserved.getOrDefault(CropsNhPlanner.normalizeId(p.cropId),0);
+                if (count > 0 && CropSeedBank.held(mc,p.cropId) < count) {
+                    act = new CropsNhPlanner.FarmAction(CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION,
+                            p.pos,p.cropId,"为其他田补种 " + p.cropId);
+                    break;
+                }
+            }
+        }
+        // 手上只剩保种袋时，从成熟亲本补种，避免只剩一株无法自交。
+        if (act.type == CropsNhPlanner.ActionType.WAIT_GROWTH) {
+            List<String> roles = mode == CropsNhPlanner.Mode.STAT_LEVEL ? Collections.singletonList(targetCropId) : stepParents;
+            Map<BlockPos3,String> required = CropsNhPlanner.assignParentRoles(zoneLayout.parentCropPositions,zoneLayout.crossCropPositions,roles);
+            for (CropsNhPlanner.CropPlotState empty : plots) {
+                String need = required.get(empty.pos);
+                if (need == null || !empty.isEmpty() || containsNormalized(plantableSeedsNow,need)) continue;
+                for (CropsNhPlanner.CropPlotState p : plots) {
+                    if (p.weed || !p.mature || !CropsNhPlanner.cropIdMatches(need,p.cropId)) continue;
+                    act = new CropsNhPlanner.FarmAction(CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION,p.pos,p.cropId,"补充亲本种子 " + need);
+                    break;
+                }
+                if (act.type != CropsNhPlanner.ActionType.WAIT_GROWTH) break;
+            }
+        }
+        // 优先采收达标植株（包括亲本），拿到真正的种子袋才算完成。
+        for (CropsNhPlanner.CropPlotState p : plots) {
+            if (p.weed || !p.mature || !CropsNhPlanner.cropIdMatches(p.cropId, stepTarget)) continue;
+            boolean goal = mode == CropsNhPlanner.Mode.STAT_LEVEL
+                    ? CropBreeding.meets(p.growth,p.gain,p.resistance,targetGrowth,targetGain,maxResistance)
+                    : stepParents.isEmpty();
+            if (goal && act.type != CropsNhPlanner.ActionType.REMOVE_WEED) {
+                act = new CropsNhPlanner.FarmAction(CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION,
+                        p.pos,p.cropId,"采集目标种子 " + p.cropId);
+                break;
+            }
+        }
+        // 在拔掉最后一株前先用园艺铲取种。替换亲本时 cropHint 是新品种，必须核对原位置的实际作物。
+        if (backup == null && (act.type == CropsNhPlanner.ActionType.CLEAR_WRONG_PARENT
+                || act.type == CropsNhPlanner.ActionType.CLEAR_UNWANTED_CROP
+                || act.type == CropsNhPlanner.ActionType.REPLACE_WEAKEST_PARENT)) {
+            for (CropsNhPlanner.CropPlotState p : plots) {
+                if (!p.pos.equals(act.targetPos) || !CropSeedBank.lastPlant(mc,plots,p)) continue;
+                if (!p.mature || p.sick) {
+                    statusText = "保留最后一株 " + p.cropId + (p.sick ? "，需治疗剂" : "，等待成熟取种");
+                    if (tryMaintainHighTierNutrientsOrCureSick(mc,plots,p.cropId,lockedParity,plantableSeedsNow,act)) return;
+                    yieldField = true;
+                    return;
+                }
+                act = new CropsNhPlanner.FarmAction(CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION,
+                        p.pos,p.cropId,"先留种 " + p.cropId);
+                break;
+            }
+        }
+        if (backup != null) {
+            if (!backup.mature || backup.sick) {
+                statusText = "改土前保留独苗 " + backup.cropId + (backup.sick ? "，需治疗剂" : "，等待成熟");
+                if (!tryMaintainHighTierNutrientsOrCureSick(mc,plots,backup.cropId,lockedParity,plantableSeedsNow,act)) yieldField = true;
+                return;
+            }
+            act = new CropsNhPlanner.FarmAction(CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION,
+                    backup.pos,backup.cropId,"改土前留种 " + backup.cropId);
+        }
+        if (act.targetPos != null && (!activeZone.containsCropPos(act.targetPos)
+                || PassiveBlacklistStore.get().isBlacklisted(act.targetPos))) {
+            statusText = "拒绝越界或受保护的农田操作";
+            yieldField = true;
+            return;
+        }
         statusText = currentStageLabel.isEmpty() ? act.detail : ("[" + currentStageLabel + "] " + act.detail);
 
         if (act.type == CropsNhPlanner.ActionType.GOAL_COMPLETED) {
+            completed = true;
             mode = CropsNhPlanner.Mode.IDLE;
             TaskManager.sendChat(EnumChatFormatting.GREEN + "[GTNH-RTS] " + statusText);
             return;
@@ -768,12 +1045,15 @@ public final class CropsNhAutoController {
         // 在 CropsNH 2.0.140 中，6 阶及以上作物（如铁蕨 Ferrofern、玛玉灵花 Malaxia）在普通群系若 fertilizerStorage == 0，
         // 会在第 1 tick 出现 calcGrowthRate()==0 并感染生病（isSick=true）！因此在插双层杂交架前预先给空杂交位施肥，
         // 并及时清理生病亲本/子代，可维持环境分 envScore >= 85 并阻断病害传染！
+        boolean placeBase = act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS && act.targetPos != null
+                && mc.theWorld.isAirBlock(act.targetPos.x, act.targetPos.y, act.targetPos.z);
         if (act.type == CropsNhPlanner.ActionType.WAIT_GROWTH
-                || act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS) {
+                || (act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS && !placeBase)) {
             if (tryMaintainHighTierNutrientsOrCureSick(mc, plots, stepTarget, lockedParity, plantableSeedsNow, act)) {
                 return;
             }
             if (act.type == CropsNhPlanner.ActionType.WAIT_GROWTH) {
+                yieldField = true;
                 return;
             }
         }
@@ -843,6 +1123,7 @@ public final class CropsNhAutoController {
             if (tryStartSeedRestock(mc, act.cropHint)) {
                 return;
             }
+            yieldField = true;
             statusText = RtsI18n.zhEn(
                     "缺少亲本种子: " + act.cropHint + "（背包与储物均未找到）",
                     "Missing parent seed: " + act.cropHint + " (not found in inventory or storage)");
@@ -860,9 +1141,14 @@ public final class CropsNhAutoController {
         }
 
         // 优先检查真实视线可达性；仅当 aim != null 时才取消 Baritone 移动（彻底消除 distSq <= 14.0 时的原地僵直！）
-        InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, act.targetPos);
+        BlockPos3 clickPos = placeBase ? act.targetPos.offset(0, -1, 0) : act.targetPos;
+        InputOverrideHandler.AimHit aim = placeBase
+                ? InputOverrideHandler.findReachableBlockSideHit(mc, clickPos, net.minecraftforge.common.util.ForgeDirection.UP, false)
+                : InputOverrideHandler.findReachableBlockHit(mc, clickPos);
         if (aim == null) {
-            pathToReachablePlotStand(mc, act.targetPos, feet);
+            if (act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS)
+                statusText = "寻找能点到杂交位的站位 @" + act.targetPos;
+            pathToReachablePlotStand(mc, clickPos, placeBase);
             return;
         }
         BaritoneEngine.get().cancel();
@@ -910,7 +1196,11 @@ public final class CropsNhAutoController {
                 boolean isTargetSeedHarvest = (act.type == CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION
                         || act.type == CropsNhPlanner.ActionType.HARVEST_UPGRADE_PARENT);
                 // 在收获珍贵的种子袋前，确保背包至少留有 2 个空闲槽位！
-                if (isTargetSeedHarvest && countEmptyMainSlots(mc) < 2 && tryStartOverflowDeposit(mc)) {
+                if (isTargetSeedHarvest && countEmptyMainSlots(mc) < 2) {
+                    if (!tryStartOverflowDeposit(mc)) {
+                        statusText = "请为收种腾出两个背包空格";
+                        yieldField = true;
+                    }
                     break;
                 }
                 if (isTargetSeedHarvest) {
@@ -934,27 +1224,9 @@ public final class CropsNhAutoController {
                             actionCooldown = 4;
                             break;
                         }
-                        // 绝不允许空手左键敲碎唯一的低抗性（Re）新突变目标独苗（Re=1 时约 96.8% 概率直接绝种）！
-                        int livingTargetCopies = 0;
-                        int targetRe = 1;
-                        for (CropsNhPlanner.CropPlotState p : plots) {
-                            if (!p.isEmpty() && !p.weed && CropsNhPlanner.cropIdMatches(p.cropId, act.cropHint)) {
-                                livingTargetCopies++;
-                                if (p.pos.equals(act.targetPos)) targetRe = p.resistance;
-                            }
-                        }
-                        if (act.type == CropsNhPlanner.ActionType.HARVEST_TARGET_MUTATION
-                                && livingTargetCopies <= 1 && targetRe < 20) {
-                            statusText = RtsI18n.zhEn(
-                                    "目标作物 " + act.cropHint + " 已成熟但缺少铲子(普通铲/强化铲)，已保护活体防止左键毁苗！",
-                                    "Target crop " + act.cropHint + " is mature but Spade is missing — protecting live crop from left-click loss!");
-                            GtnhRtsMod.LOG.warn("[CropsNH] Protecting lone mature {} @{} (Re={}) — no Spade available!",
-                                    act.cropHint, act.targetPos, targetRe);
-                            actionCooldown = 20;
-                            break;
-                        }
-                        selectSafeCropClearHotbarSlot(mc);
-                        syncLookAndClickBlock(mc, input, aim, false);
+                        statusText = "留种需要园艺铲，已保护 " + act.cropHint;
+                        yieldField = true;
+                        return;
                     }
                 } else {
                     // CropsNH 2.0.140 关键机制：ItemSpadeNH 的 BLOCKS_AFFECTED 列表包含 BlockCropSticks！
@@ -975,24 +1247,26 @@ public final class CropsNhAutoController {
                 break;
             }
             case PLACE_CROSS_STICKS: {
-                // CropsNH 的 TileEntityCropSticks.setCrossCrop() 仅标记 isDirty=true（约每 20 tick = 1 秒才同步一次）。
-                // 若在服务端 TE 同步包到达前重复点击，会把 isCrossCrop 重新切回 FALSE 并把第二根作物架弹出来！
-                long nowMs = System.currentTimeMillis();
-                Long lastMs = recentCrossStickClickMs.get(act.targetPos);
-                if (lastMs != null && (nowMs - lastMs) < 2500L) {
-                    actionCooldown = 6;
-                    break;
+                BlockPos3 pos = act.targetPos;
+                if (!placeBase) {
+                    CropsNhPlanner.CropPlotState live = CropsNhRegistryBridge.readPlotState(pos,
+                            mc.theWorld.getTileEntity(pos.x, pos.y, pos.z));
+                    if (live == null || live.crossCrop || !live.isEmpty() || live.weed) return;
+                    if (mc.thePlayer.isSneaking()) {
+                        statusText = "等待松开潜行，再给作物架加第二根 @" + pos;
+                        return;
+                    }
                 }
                 int stickSlot = findCropStickSlot(mc, true);
-                if (stickSlot >= 0) {
-                    mc.thePlayer.inventory.currentItem = stickSlot;
-                    mc.playerController.updateController();
-                    input.setLookTarget(aim.rotation, false);
-                    input.rightClickBlockNow(mc, aim);
-                    recentCrossStickClickMs.put(act.targetPos, nowMs);
-                    GtnhRtsMod.LOG.info("[CropsNH] Placed double cross-sticks @{}", act.targetPos);
-                    actionCooldown = 10;
-                }
+                if (stickSlot < 0) return;
+                mc.thePlayer.inventory.currentItem = stickSlot;
+                mc.playerController.updateController();
+                if (!CropsFarmBuilderAction.isCropStickStack(mc.thePlayer.getCurrentEquippedItem())) return;
+                input.setLookTarget(aim.rotation, false);
+                boolean accepted = input.rightClickBlockNow(mc, aim);
+                crossSticks.sent(pos, placeBase, tickCounter);
+                statusText = "等待确认" + (placeBase ? "第一根作物架" : "双层杂交架") + " @" + pos;
+                GtnhRtsMod.LOG.info("[CropsNH] Requested stick layer {} @{}, local={}", placeBase ? 1 : 2, pos, accepted);
                 break;
             }
             case PLANT_PARENT_SEED: {
@@ -1066,7 +1340,7 @@ public final class CropsNhAutoController {
         return CropsNhRegistryBridge.loadDeterministicMutations();
     }
 
-    private Set<String> collectPlayerInventoryCrops(Minecraft mc) {
+    Set<String> collectPlayerInventoryCrops(Minecraft mc) {
         Set<String> out = new LinkedHashSet<>();
         if (mc == null || mc.thePlayer == null) return out;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
@@ -1128,7 +1402,7 @@ public final class CropsNhAutoController {
             for (Map.Entry<ItemKey, Integer> item : e.getValue().entrySet()) {
                 if (item.getKey() == null || item.getValue() == null || item.getValue() <= 0) continue;
                 String reg = item.getKey().registryId.toLowerCase(Locale.ROOT);
-                if (reg.contains("cropstick") || reg.equals("ic2:blockcrop")) {
+                if (reg.equals("cropsnh:cropsticks")) {
                     int want = Math.min(item.getValue(), 16);
                     activeRestockFetch = new StorageFetchAction(e.getKey(), Collections.singletonMap(item.getKey(), want));
                     GtnhRtsMod.LOG.info("[CropsNH] Auto-restocking {}x Crop Sticks from @{}", want, e.getKey());
@@ -1254,7 +1528,8 @@ public final class CropsNhAutoController {
                 actionCooldown = 10;
                 return true;
             }
-            if (isCross || containsNormalized(plantableSeedsNow, p.cropId)) {
+            if ((isCross || containsNormalized(plantableSeedsNow, p.cropId))
+                    && !CropSeedBank.lastPlant(mc, plots, p)) {
                 if (!walkCloseForPlotAction(mc, p.pos)) return true;
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p.pos);
                 if (aim == null) return false;
@@ -1327,26 +1602,25 @@ public final class CropsNhAutoController {
             BaritoneEngine.get().cancel();
             return true;
         }
-        pathToReachablePlotStand(mc, targetPos, InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+        pathToReachablePlotStand(mc, targetPos, false);
         return false;
     }
 
-    private static void pathToReachablePlotStand(Minecraft mc, BlockPos3 targetPos, BlockPos3 feet) {
-        BlockPos3 losStand = InputOverrideHandler.findBestLineOfSightStandPos(mc, targetPos, true);
+    private static void pathToReachablePlotStand(Minecraft mc, BlockPos3 targetPos, boolean soilTop) {
+        if (BaritoneEngine.get().isBusy()) return;
+        BlockPos3 losStand = InputOverrideHandler.findBestLineOfSightStandPosForSide(mc, targetPos,
+                soilTop ? net.minecraftforge.common.util.ForgeDirection.UP : null, false, true);
         com.gtnhrts.baritone.api.Goal goal = (losStand != null)
                 ? Goals.block(losStand)
                 : Goals.near(targetPos.x, targetPos.y, targetPos.z, 1);
-        if (feet == null || !goal.isInGoal(feet.x, feet.y, feet.z) || !BaritoneEngine.get().isBusy()) {
-            BaritoneEngine.get().setGoalAndPath(goal, false, false);
-        }
+        BaritoneEngine.get().setGoalAndPath(goal, false, false);
     }
 
     private static void syncLookAndClickBlock(Minecraft mc,
                                               InputOverrideHandler input,
                                               InputOverrideHandler.AimHit aim,
                                               boolean alsoDamageBlock) {
-        mc.thePlayer.rotationYaw = aim.rotation.yaw;
-        mc.thePlayer.rotationPitch = aim.rotation.pitch;
+        input.faceInteraction(mc.thePlayer, aim.rotation);
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     aim.rotation.yaw, aim.rotation.pitch, mc.thePlayer.onGround));
@@ -1555,6 +1829,15 @@ public final class CropsNhAutoController {
         return empty;
     }
 
+    private boolean keepWorkingSeed(ItemStack st) {
+        String crop = CropsNhRegistryBridge.identifySeedCropId(st);
+        if (crop == null) return false;
+        if (CropsNhPlanner.cropIdMatches(crop,targetCropId)) return true;
+        for (CropsNhPlanner.CropMutationEdge edge : activeMutationChain)
+            for (String parent : edge.parents) if (CropsNhPlanner.cropIdMatches(parent,crop)) return true;
+        return false; // 非本阶段的种子袋可进仓，按品种和属性取回。
+    }
+
     private boolean tryStartOverflowDeposit(Minecraft mc) {
         long now = System.currentTimeMillis();
         if (now - lastRestockAttemptMs < 5000L) return false;
@@ -1585,7 +1868,7 @@ public final class CropsNhAutoController {
                     || CropsNhRegistryBridge.isSpade(st)
                     || CropsNhRegistryBridge.isFertilizer(st)
                     || CropsNhRegistryBridge.isPlantCure(st)
-                    || CropsNhRegistryBridge.identifySeedCropId(st) != null) {
+                    || keepWorkingSeed(st)) {
                 ItemKey k = ItemKeyAdapter.fromStack(st);
                 if (k != null) keep.add(k);
             }

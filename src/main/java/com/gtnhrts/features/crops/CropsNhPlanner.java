@@ -79,12 +79,15 @@ public final class CropsNhPlanner {
 
         @Override
         public String toString() {
+            if (poolMutation && parents.size() == 2 && parents.get(0).equals(parents.get(1))) {
+                return "概率突变 · " + parents.get(0) + " × 2 株 -> " + outputCrop;
+            }
             return String.join(" + ", parents) + " -> " + outputCrop
-                    + (poolMutation ? (" [pool:" + poolName + "]") : "");
+                    + (poolMutation ? (" [概率突变·" + poolName + "]") : "");
         }
     }
 
-    /** CropsNH {@code IMutationPool} 突变池：池内任意 2 种不同成员杂交，均有机会突变为池内任意其他成员。 */
+    /** CropsNH {@code IMutationPool} 突变池：池内两株亲本杂交（可以同种），均有机会突变为池内任意其他成员。 */
     public static final class MutationPoolDef {
         public final String poolName;
         public final List<String> members;
@@ -239,7 +242,10 @@ public final class CropsNhPlanner {
         Map<String, Boolean> growableMemo = cropGrowableFilter != null ? new HashMap<>() : null;
 
         List<CropMutationEdge> detList = deterministicMutations != null ? deterministicMutations : Collections.emptyList();
-        List<MutationPoolDef> poolList = mutationPools != null ? mutationPools : Collections.emptyList();
+        List<MutationPoolDef> poolList = mutationPools != null ? new ArrayList<>(mutationPools) : new ArrayList<>();
+        poolList.removeIf(java.util.Objects::isNull);
+        // 同一目标跨多个池时，优先展示候选较少的池，实际结果仍由服务端抽取。
+        poolList.sort(java.util.Comparator.comparingInt(p -> p.members.size()));
 
         // 构建双亲确定性配方冲突查找表，防止突变池配对意外触发某个确定性突变配方！
         Set<String> detPairs = new HashSet<>();
@@ -278,9 +284,9 @@ public final class CropsNhPlanner {
                 }
             }
 
-            // 当前深度波次第 2 轮：突变池（池内任意 2 种已知且可种植的不同成员均可抽取池内其他成员）
+            // 当前深度波次第 2 轮：突变池（按亲本株数计算，允许同种两株）
             for (MutationPoolDef pool : poolList) {
-                if (pool == null || pool.members.size() < 3) continue;
+                if (pool.members.size() < 2) continue;
                 List<String> knownMembers = new ArrayList<>();
                 Set<String> seenNorm = new HashSet<>();
                 for (String m : pool.members) {
@@ -299,7 +305,7 @@ public final class CropsNhPlanner {
                         knownMembers.add(canon);
                     }
                 }
-                if (knownMembers.size() < 2) continue;
+                if (knownMembers.isEmpty()) continue;
 
                 // 默认无冲突配对（优先选择不会撞上任何双亲确定性配方的组合！）
                 List<String> defaultPair = pickCollisionFreePair(knownMembers, detPairs);
@@ -355,7 +361,7 @@ public final class CropsNhPlanner {
         }
         List<String> fallback = new ArrayList<>(2);
         fallback.add(knownMembers.get(0));
-        fallback.add(knownMembers.get(1));
+        fallback.add(knownMembers.get(0));
         return fallback;
     }
 
@@ -771,7 +777,7 @@ public final class CropsNhPlanner {
                     continue;
                 }
                 int offScore = statScore(c.growth, c.gain, c.resistance, targetGrowth, targetGain, maxResistance);
-                if (offScore > weakestParentScore) {
+                if (offScore > weakestParentScore && offScore > bestHeldTargetStatScore) {
                     if (c.mature) {
                         FarmAction act = new FarmAction(ActionType.HARVEST_UPGRADE_PARENT, c.pos, targetCropId,
                                 RtsI18n.zhEn(

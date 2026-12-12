@@ -11,12 +11,17 @@ import net.minecraft.item.ItemSword;
 import net.minecraft.world.World;
 import net.minecraftforge.common.ForgeHooks;
 
+import java.util.concurrent.ConcurrentHashMap;
+
 /**
  * 适配 GTNH 的 1.7.10 工具选择器。
  * 使用感知坐标的方块硬度与 ForgeHooks.canHarvestBlock，从而准确评估格雷科技 TileEntity 矿石
  * 以及未继承原版 ItemTool 的格雷科技 / 匠魂工具。
  */
 public final class ToolSet1710 {
+    /** 缓存已确认采用损伤值作为液位/气压/电量标尺（而非碎裂耐久度）的物品类，实现 O(1) 零反射热路径判定（FIX-049）。 */
+    private static final ConcurrentHashMap<Class<?>, Boolean> NON_SHATTERING_GAUGE_CLASS_CACHE = new ConcurrentHashMap<>();
+
     private ToolSet1710() {}
 
     public static int getBestHotbarSlot(EntityPlayerSP player, World world, int x, int y, int z) {
@@ -262,11 +267,173 @@ public final class ToolSet1710 {
         if (max <= 1) {
             return stack.getItem() instanceof net.minecraft.item.ItemTool;
         }
+        // FIX-049：星系（Galacticraft / GalaxySpace）空液体罐（oilCanisterPartial@1001, maxDamage=1001）、
+        // 氧气罐（oxygenTank*@900/1800/2700）以及 IC2 能量水晶/兰波顿水晶/电池（maxDamage=27, 0EU 时 damage=26/27）
+        // 使用损伤值表示剩余液量/气压/电量而非工具碎裂耐久！对非挖掘类标尺容器恒返回 false；对电动挖掘工具仅在电量彻底归零时禁止挖掘。
+        if (isNonShatteringGaugeItem(stack)) {
+            if (!isBlockHarvestingToolStack(stack)) {
+                return false;
+            }
+            return (max - stack.getItemDamage()) <= 0;
+        }
         int remaining = max - stack.getItemDamage();
         return remaining <= RtsConfig.toolMinDurability;
     }
 
-    /** 纯 Java 无头可测试的 GT5u 工具耐久保护逻辑（零 Minecraft 类引用，Bug #10）。 */
+    /**
+     * 判断给定物品栈是否属于以 {@code itemDamage} 表示液量、氧气量或电量的非碎裂标尺物品（如星系空罐 {@code @1001}、氧气罐、IC2 能量/兰波顿水晶、电池，FIX-049）。
+     * 注意：包含 {@code InfiTool} 或 {@code GT.ToolStats} 物理耐久标签的真实工具由前置专用分支独立校验物理寿命。
+     */
+    public static boolean isNonShatteringGaugeItem(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) {
+            return false;
+        }
+        if (stack.hasTagCompound()) {
+            net.minecraft.nbt.NBTTagCompound tag = stack.getTagCompound();
+            if (tag != null && (tag.hasKey("InfiTool") || tag.hasKey("GT.ToolStats"))) {
+                return false;
+            }
+        }
+        net.minecraft.item.Item item = stack.getItem();
+        if (item instanceof net.minecraftforge.fluids.IFluidContainerItem) {
+            return true;
+        }
+        Class<?> itemCls = item.getClass();
+        Boolean cached = NON_SHATTERING_GAUGE_CLASS_CACHE.get(itemCls);
+        if (cached == null) {
+            cached = detectNonShatteringGaugeClassHierarchy(itemCls);
+            NON_SHATTERING_GAUGE_CLASS_CACHE.putIfAbsent(itemCls, cached);
+        }
+        if (cached) {
+            return true;
+        }
+        try {
+            if (net.minecraftforge.fluids.FluidContainerRegistry.isContainer(stack)) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        try {
+            String reg = cpw.mods.fml.common.registry.GameData.getItemRegistry().getNameForObject(item);
+            if (DurabilityPolicy.isNonShatteringGaugeRegistryId(reg)) {
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    /** 递归扫描物品类及其全部父类与实现接口，识别流体容器、氧气罐及电力存储接口（结果按 Class 永久缓存，FIX-049）。 */
+    private static boolean detectNonShatteringGaugeClassHierarchy(Class<?> cls) {
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            if (DurabilityPolicy.isNonShatteringGaugeClassName(cur.getName())) {
+                return true;
+            }
+            for (Class<?> iface : cur.getInterfaces()) {
+                if (detectInterfaceTree(iface)) {
+                    return true;
+                }
+            }
+            cur = cur.getSuperclass();
+        }
+        return false;
+    }
+
+    /** 递归检查接口及其父接口名称是否匹配非碎裂液位/气压/电量标尺契约。 */
+    private static boolean detectInterfaceTree(Class<?> iface) {
+        if (iface == null) return false;
+        if (DurabilityPolicy.isNonShatteringGaugeClassName(iface.getName())) {
+            return true;
+        }
+        for (Class<?> parent : iface.getInterfaces()) {
+            if (detectInterfaceTree(parent)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 判断物品栈是否具备方块挖掘工具属性（用于区分纯电池/空罐组件与无电状态的电动钻头）。 */
+    private static boolean isBlockHarvestingToolStack(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return false;
+        net.minecraft.item.Item item = stack.getItem();
+        if (item instanceof net.minecraft.item.ItemTool) {
+            return true;
+        }
+        try {
+            java.util.Set<String> classes = item.getToolClasses(stack);
+            return classes != null && !classes.isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 判断非匠魂的 GT5u {@code MetaGeneratedTool}（如研钵、锻造锤）是否仍具备至少完成 1 次单格容器合成的真实耐久。
+     * 当工具进入濒临损坏区（{@code isNearBreaking == true}）但仍可完成最后 1..4 次单次合成时，
+     * 允许 {@code CraftStationAction} 以单批安全上限（{@code safeBatchCap = 1}）用尽其剩余寿命直至自然碎裂消失，
+     * 避免将未碎裂的残血 GT 工具反复退回背包并提前复制出 6–7 把重复工具！
+     */
+    public static boolean canCompleteSingleGtContainerCraft(ItemStack stack) {
+        if (stack == null || stack.getItem() == null || !stack.hasTagCompound()) {
+            return false;
+        }
+        net.minecraft.nbt.NBTTagCompound tag = stack.getTagCompound();
+        // 匠魂工具（InfiTool）必须严格保留濒临碎裂保护以供修理，绝不可用尽碎裂；仅对 GT5u MetaGeneratedTool 放行
+        if (tag.hasKey("InfiTool") || !tag.hasKey("GT.ToolStats")) {
+            return false;
+        }
+        net.minecraft.nbt.NBTTagCompound stats = tag.getCompoundTag("GT.ToolStats");
+        // 兼容 GT5u 不同版本 NBT 中 Long 或 Integer 编码的 MaxDamage / Damage 字段
+        long maxDmg = stats.getLong("MaxDamage");
+        if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
+        long dmg = stats.getLong("Damage");
+        if (dmg <= 0) dmg = stats.getInteger("Damage");
+        if (maxDmg <= 0) {
+            return false;
+        }
+        int dmgPerCraft = readGtDamagePerCraft(stack);
+        return DurabilityPolicy.canCompleteSingleGtCraft(dmg, maxDmg, dmgPerCraft);
+    }
+
+    /** 判断工具是否已彻底无法用于容器合成（已损坏、濒临碎裂的匠魂工具，或剩余耐久不足 1 次合成的 GT 工具；非碎裂液位/气压/电量标尺物品恒可用，FIX-049）。 */
+    public static boolean isUnusableForCrafting(ItemStack stack) {
+        if (isNonShatteringGaugeItem(stack)) {
+            return false;
+        }
+        return isBrokenOrNearBreaking(stack) && !canCompleteSingleGtContainerCraft(stack);
+    }
+
+    /** 计算同类重复工具去重择优评分（健康工具严格优于濒临损坏工具，同档位按剩余耐久择优）。 */
+    public static long getToolRetentionScore(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return -1L;
+        boolean unusable = isUnusableForCrafting(stack);
+        boolean nearBreaking = isBrokenOrNearBreaking(stack);
+        if (stack.hasTagCompound() && stack.getTagCompound().hasKey("InfiTool")) {
+            net.minecraft.nbt.NBTTagCompound infi = stack.getTagCompound().getCompoundTag("InfiTool");
+            if (infi.getBoolean("Broken")) return -1L;
+            long rem = Math.max(0L, (long) infi.getInteger("TotalDurability") - (long) infi.getInteger("Damage"));
+            return DurabilityPolicy.computeToolRetentionScore(unusable, nearBreaking, rem);
+        }
+        if (stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")) {
+            net.minecraft.nbt.NBTTagCompound stats = stack.getTagCompound().getCompoundTag("GT.ToolStats");
+            long maxDmg = stats.getLong("MaxDamage");
+            if (maxDmg <= 0) maxDmg = stats.getInteger("MaxDamage");
+            long dmg = stats.getLong("Damage");
+            if (dmg <= 0) dmg = stats.getInteger("Damage");
+            long rem = maxDmg > 0 ? Math.max(0L, maxDmg - dmg) : 100_000L;
+            return DurabilityPolicy.computeToolRetentionScore(unusable, nearBreaking, rem);
+        }
+        if (isNonShatteringGaugeItem(stack)) {
+            return DurabilityPolicy.computeToolRetentionScore(false, false, 100_000L);
+        }
+        if (stack.isItemStackDamageable() && stack.getMaxDamage() > 1) {
+            long rem = Math.max(0L, (long) stack.getMaxDamage() - (long) stack.getItemDamage());
+            return DurabilityPolicy.computeToolRetentionScore(unusable, nearBreaking, rem);
+        }
+        return DurabilityPolicy.computeToolRetentionScore(unusable, nearBreaking, 100_000L);
+    }
+
+    /** 纯 Java 无头可测试的 GT5u 工具耐久保护逻辑（零 Minecraft 类引用，Bug #10 & FIX-010）。 */
     public static final class DurabilityPolicy {
         private DurabilityPolicy() {}
 
@@ -279,6 +446,84 @@ public final class ToolSet1710 {
             long required = Math.max(perCraft, safeThreshold);
             return remaining < required;
         }
+
+        /**
+         * 判断 GT5u 工具剩余内部耐久是否足以支撑至少 1 次容器合成（GT5u 最小单次损耗按 100 内部单位兜底）。
+         */
+        public static boolean canCompleteSingleGtCraft(long dmg, long maxDmg, int damagePerCraft) {
+            if (maxDmg <= 0) return false;
+            long remaining = maxDmg - dmg;
+            int perCraft = Math.max(100, damagePerCraft);
+            return remaining >= perCraft;
+        }
+
+        /**
+         * 计算工具留存与提取优先级评分：
+         * <ul>
+         *   <li>彻底无法用于合成（{@code unusableForCrafting}）返回 {@code -1L}；</li>
+         *   <li>健康工具附加 {@code 1_000_000_000L} 基础分，严格优先于濒临损坏但仍可单次收尾的残血工具（{@code 0L} 基础分）；</li>
+         *   <li>同一健康档位内按钳制后的剩余耐久 {@code [0, 900_000_000]} 择优。</li>
+         * </ul>
+         */
+        public static long computeToolRetentionScore(boolean unusableForCrafting,
+                                                     boolean nearBreaking,
+                                                     long remainingDurability) {
+            if (unusableForCrafting) {
+                return -1L;
+            }
+            long clampedRem = Math.max(0L, Math.min(900_000_000L, remainingDurability));
+            return (nearBreaking ? 0L : 1_000_000_000L) + clampedRem;
+        }
+
+        /**
+         * [FIX-049 / BUG-049]：纯 Java 判定类名或接口名是否属于以 {@code itemDamage} 表示液量、氧气或电量的非碎裂标尺物品
+         * （如 {@code ItemCanisterGeneric}、{@code ItemOxygenTank}、{@code IElectricItem}、{@code IFluidContainerItem}）。
+         */
+        public static boolean isNonShatteringGaugeClassName(String className) {
+            if (className == null || className.isEmpty()) return false;
+            if ("net.minecraftforge.fluids.IFluidContainerItem".equals(className)
+                    || "net.minecraftforge.fluids.ItemFluidContainer".equals(className)
+                    || "ic2.api.item.IElectricItem".equals(className)
+                    || "ic2.api.item.ISpecialElectricItem".equals(className)
+                    || "ic2.core.item.BaseElectricItem".equals(className)
+                    || "cofh.api.energy.IEnergyContainerItem".equals(className)
+                    || "micdoodle8.mods.galacticraft.core.items.ItemCanisterGeneric".equals(className)
+                    || "micdoodle8.mods.galacticraft.core.items.ItemOxygenTank".equals(className)
+                    || "micdoodle8.mods.galacticraft.api.item.IItemOxygenSupply".equals(className)
+                    || "micdoodle8.mods.galacticraft.api.item.IItemElectric".equals(className)
+                    || "micdoodle8.mods.galacticraft.core.energy.item.ItemElectricBase".equals(className)) {
+                return true;
+            }
+            if (className.startsWith("micdoodle8.mods.galacticraft.")
+                    || className.startsWith("galaxyspace.")) {
+                return className.contains("Canister")
+                        || className.contains("OxygenTank")
+                        || className.contains("Battery");
+            }
+            return false;
+        }
+
+        /**
+         * [FIX-049 / BUG-049]：纯 Java 判定物品注册名是否属于不可当作可复用单件工具（如锻造锤）误去重或误判破损的罐体、氧气罐与电池/水晶组件。
+         */
+        public static boolean isNonShatteringGaugeRegistryId(String registryId) {
+            if (registryId == null || registryId.isEmpty()) return false;
+            int hash = registryId.indexOf('#');
+            String base = hash > 0 ? registryId.substring(0, hash) : registryId;
+            String lower = base.toLowerCase(java.util.Locale.ROOT);
+            if (lower.startsWith("galacticraft") || lower.startsWith("galaxyspace:")) {
+                return lower.contains("canister")
+                        || lower.contains("oxygentank")
+                        || lower.contains("battery");
+            }
+            if (lower.startsWith("ic2:")) {
+                return lower.startsWith("ic2:itembat")
+                        || lower.startsWith("ic2:itemadvbat")
+                        || lower.contains("lapotron")
+                        || lower.equals("ic2:itemfluidcell");
+            }
+            return false;
+        }
     }
 
     public static boolean isGtToolDurabilityLow(long dmg, long maxDmg, int damagePerCraft, int minCrafts) {
@@ -288,6 +533,7 @@ public final class ToolSet1710 {
     /** 估算 {@code stack} 在触及濒临损坏阈值之前，还能在合成格中安全使用的剩余次数。 */
     public static int estimateSafeCraftUses(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return 64;
+        if (isNonShatteringGaugeItem(stack)) return 64;
         if (isBrokenOrNearBreaking(stack)) return 0;
         if (stack.hasTagCompound() && stack.getTagCompound().hasKey("GT.ToolStats")) {
             net.minecraft.nbt.NBTTagCompound stats = stack.getTagCompound().getCompoundTag("GT.ToolStats");

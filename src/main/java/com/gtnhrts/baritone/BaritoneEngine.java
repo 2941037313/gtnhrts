@@ -51,6 +51,12 @@ public final class BaritoneEngine {
     private boolean allowBreakForGoal;
     private boolean allowPlaceForGoal;
     private boolean flightRoute;
+    private static final double TAKEOFF_HEIGHT = 1.0D;
+    private int takeoffTicks;
+    private double launchY;
+    private BlockPos3 lastLaunch;
+    private boolean takeoffAttempted;
+    private int takeoffStartTick;
     private FlightStateTracker flightTracker = new FlightStateTracker();
     private EntityPlayerSP trackedPlayer;
 
@@ -127,10 +133,41 @@ public final class BaritoneEngine {
         this.allowPlaceForGoal = allowPlace;
         flightRoute = observeFlight(mc);
         this.lastFailureReason = "";
-        startPathCalculation(mc, feet, goal);
+        if (!beginTakeoff(mc)) startPathCalculation(mc, feet, goal);
+    }
+
+    private boolean beginTakeoff(Minecraft mc) {
+        EntityPlayerSP player = mc.thePlayer;
+        if (!RtsConfig.autoTakeoff || takeoffAttempted || flightRoute || !player.onGround
+                || player.ridingEntity != null || player.isOnLadder() || player.isInWater()
+                || player.handleLavaMovement() || AutoInputGuard.manualProductionMovement(mc)) return false;
+        if (lastLaunch != null) return false;
+        if (!player.capabilities.allowFlying && !GtnhMobilityInspector.inspect(player).canJetpackFly) return false;
+        if (!mc.theWorld.getCollidingBoundingBoxes(player, player.boundingBox.addCoord(0, TAKEOFF_HEIGHT, 0)).isEmpty()) return false;
+
+        if (inProgress != null) inProgress.cancel();
+        inProgress = null;
+        currentExecutor = null;
+        input.stopAll(mc);
+        takeoffAttempted = true;
+        takeoffStartTick = player.ticksExisted;
+        lastLaunch = InputOverrideHandler.getPlayerFeet(player);
+        launchY = player.boundingBox.minY;
+        takeoffTicks = 30;
+        GtnhRtsMod.LOG.debug("[Takeoff] Starting @{} allowFlying={} chest={}", lastLaunch,
+                player.capabilities.allowFlying, player.getCurrentArmor(2));
+        state = State.CALCULATING;
+        return true;
+    }
+
+    /** 仅在自动起飞和已确认的飞行路线中向装备转交寻路输入。 */
+    public boolean controlsFlightInput() {
+        return activeGoal != null && (takeoffTicks > 0 || flightRoute) && isBusy();
     }
 
     public void cancel() {
+        takeoffTicks = 0;
+        takeoffAttempted = false;
         recovery.clear();
         activeGoal = null;
         AStarPathFinder pf = inProgress;
@@ -147,6 +184,7 @@ public final class BaritoneEngine {
         EntityPlayerSP player = mc.thePlayer;
         if (trackedPlayer != player) {
             trackedPlayer = player;
+            lastLaunch = null;
             flightTracker = new FlightStateTracker();
         }
         boolean grounded = player.onGround || player.isInWater() || player.handleLavaMovement()
@@ -156,7 +194,8 @@ public final class BaritoneEngine {
                 && AutoInputGuard.physicalBindingDown(mc.gameSettings.keyBindJump);
         return flightTracker.sample(player.ticksExisted, grounded, player.capabilities.isFlying,
                 mobility != null && mobility.canJetpackFly, mobility != null && mobility.isHoverMode,
-                manualJump, input.isForced(InputOverrideHandler.Input.JUMP), player.motionY);
+                manualJump || (RtsConfig.autoTakeoff && takeoffTicks > 0 && input.isForced(InputOverrideHandler.Input.JUMP)),
+                input.isForced(InputOverrideHandler.Input.JUMP), player.motionY);
     }
 
     public void onClientTick() {
@@ -171,6 +210,11 @@ public final class BaritoneEngine {
         }
 
         boolean flying = observeFlight(mc);
+        if (!RtsConfig.autoTakeoff || (lastLaunch != null &&
+                (Math.abs(mc.thePlayer.posX - (lastLaunch.x + 0.5D)) >= 2.5D ||
+                 Math.abs(mc.thePlayer.posZ - (lastLaunch.z + 0.5D)) >= 2.5D))) {
+            lastLaunch = null;
+        }
         if (AutoInputGuard.manualProductionMovement(mc)) {
             input.stopAll(mc);
             return;
@@ -184,11 +228,33 @@ public final class BaritoneEngine {
         }
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        if (!RtsConfig.autoTakeoff) takeoffAttempted = false;
+        if (takeoffTicks > 0) {
+            EntityPlayerSP player = mc.thePlayer;
+            boolean clearOfGround = flying && player.boundingBox.minY >= launchY + TAKEOFF_HEIGHT;
+            if (!clearOfGround && RtsConfig.autoTakeoff && --takeoffTicks > 0
+                    && player.ridingEntity == null && !player.isInWater() && !player.handleLavaMovement()
+                    && !player.isOnLadder() && (player.capabilities.allowFlying || GtnhMobilityInspector.inspect(player).canJetpackFly)) {
+                int elapsed = player.ticksExisted - takeoffStartTick;
+                input.setInput(InputOverrideHandler.Input.JUMP, TakeoffInput.jumpDown(elapsed, player.capabilities.isFlying));
+                input.tick(mc, true);
+                return;
+            }
+            GtnhRtsMod.LOG.debug("[Takeoff] Finished @{} airRoute={} nativeFlight={} heightGain={}",
+                    feet, flying, player.capabilities.isFlying, player.boundingBox.minY - launchY);
+            takeoffTicks = 0;
+            flightRoute = flying;
+            input.stopAll(mc);
+            startPathCalculation(mc, feet, activeGoal);
+            return;
+        }
         if (flightRoute != flying) {
+            takeoffTicks = 0;
             flightRoute = flying;
             currentExecutor = null;
             recovery.clear();
             input.stopAll(mc);
+            if (!activeGoal.isInGoal(feet) && beginTakeoff(mc)) return;
             startPathCalculation(mc, feet, activeGoal);
             return;
         }
@@ -204,9 +270,12 @@ public final class BaritoneEngine {
             }
             activeGoal = null;
             state = State.ARRIVED;
+            takeoffTicks = 0;
             input.stopAll(mc);
             return;
         }
+
+        if (beginTakeoff(mc)) return;
 
         if (exec != null) {
             int previousIndex = exec.getIndex();
@@ -241,6 +310,10 @@ public final class BaritoneEngine {
             }
         }
 
+        // 推力式背包在等待空中路线时仍会下落；只在掉高度时补推力。
+        if (exec == null && state == State.CALCULATING && flightRoute && RtsConfig.autoTakeoff) {
+            input.setInput(InputOverrideHandler.Input.JUMP, !mc.thePlayer.capabilities.isFlying && mc.thePlayer.motionY < 0);
+        }
         input.tick(mc, state == State.PATHING || state == State.CALCULATING);
     }
 

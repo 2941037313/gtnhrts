@@ -2,8 +2,13 @@ plugins {
     id("com.gtnewhorizons.gtnhconvention")
 }
 
-extra["modVersion"] = "0.1.5"
-version = "0.1.5"
+val rtsVersion = providers.gradleProperty("rtsPackageVersion")
+    .orElse(providers.fileContents(layout.projectDirectory.file("VERSION")).asText.map { it.trim() })
+    .get()
+extra["modVersion"] = rtsVersion
+version = rtsVersion
+
+tasks.processResources { inputs.property("rtsPackageVersion", rtsVersion) }
 
 sourceSets {
     named("main") {

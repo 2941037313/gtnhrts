@@ -25,7 +25,247 @@ public final class RecipeStep {
         WATER_FILL,
         CHISEL,
         BLACKBOX_LINE,
-        PASSIVE_LINE
+        PASSIVE_LINE,
+        NASA_T1_WORKBENCH
+    }
+
+    /**
+     * 纯 Java 无头可测试的 3x3 &harr; 2x2 合成网格判定与槽位映射策略（零 Minecraft 依赖）。
+     * <ul>
+     *   <li>无序配方（{@code shaped == false}）：仅当非空配料数 {@code 1 <= count <= 4} 时可走背包 2x2，
+     *       并在 2x2 合成格中按顺序紧凑排入 {@code 0..3} 槽（修复形如 3x 沙砾 &rarr; 燧石在 3x3 索引 {@code [0,1,2]} 下丢失第 3 格配料的缺陷）。</li>
+     *   <li>有序配方（{@code shaped == true}）：非空包围盒必须满足 {@code bboxWidth <= 2 && bboxHeight <= 2}
+     *       （严禁将 3x1 台阶 {@code [0,1,2]} 或 1x3 竖条 {@code [0,3,6]} 误判为 2x2）；若包围盒整体偏移在列 {@code 1..2}
+     *       或行 {@code 1..2}，在映射至 2x2 槽位时按 {@code (minRow, minCol)} 平移回 {@code 0..1}。</li>
+     * </ul>
+     */
+    public static final class GridLayoutPolicy {
+        /** 2x2 合成格四个槽位在 3x3 网格（行优先索引 0..8）中对应的左上角槽位下标映射。 */
+        private static final int[] TOP_LEFT_2X2_IN_3X3 = {0, 1, 3, 4};
+
+        private GridLayoutPolicy() {}
+
+        /**
+         * 判断给定网格配料布局的几何包围盒（有序）或非空槽位数（无序）是否可放入 2x2 合成格。
+         */
+        public static boolean canBoundingBoxFit2x2(List<IngredientSpec> pattern, boolean shaped) {
+            if (pattern == null || pattern.isEmpty()) return false;
+            int nonEmpty = 0;
+            int minR = 3, maxR = -1, minC = 3, maxC = -1;
+            // 输入长度 <= 4 时按 2x2 行宽 2 解算行列，否则按 3x3 行宽 3 解算行列
+            boolean is2x2Array = pattern.size() <= 4;
+            int limit = Math.min(pattern.size(), 9);
+            for (int i = 0; i < limit; i++) {
+                if (pattern.get(i) == null) continue;
+                nonEmpty++;
+                int r = is2x2Array ? (i / 2) : (i / 3);
+                int c = is2x2Array ? (i % 2) : (i % 3);
+                if (r < minR) minR = r;
+                if (r > maxR) maxR = r;
+                if (c < minC) minC = c;
+                if (c > maxC) maxC = c;
+            }
+            if (nonEmpty == 0) return false;
+            if (!shaped) {
+                return nonEmpty <= 4;
+            }
+            int bboxW = maxC - minC + 1;
+            int bboxH = maxR - minR + 1;
+            return bboxW <= 2 && bboxH <= 2;
+        }
+
+        /**
+         * 判定实时 MC 1.7.10 {@code IRecipe} 能否在玩家背包 {@code ContainerPlayer} 的 2x2 {@code InventoryCrafting} 中直接合成。
+         * 原版 {@code ShapedRecipes} / {@code ShapedOreRecipe} / {@code ShapedUniversalRecipe} 仅对自身声明网格测试非负偏移
+         * （{@code dx >= 0, dy >= 0}），因此实机有序配方除满足包围盒 {@code <= 2x2} 外，还须落在左上角 {@code 0..1} 行列内。
+         */
+        public static boolean canLiveRecipeFit2x2(List<IngredientSpec> grid3x3,
+                                                  boolean shaped,
+                                                  int declaredWidth,
+                                                  int declaredHeight,
+                                                  boolean allowTrimmed3x3) {
+            if (!canBoundingBoxFit2x2(grid3x3, shaped)) return false;
+            if (!shaped) return true;
+            int maxR = -1, maxC = -1;
+            int limit = Math.min(grid3x3.size(), 9);
+            for (int i = 0; i < limit; i++) {
+                if (grid3x3.get(i) != null) {
+                    int r = i / 3;
+                    int c = i % 3;
+                    if (r > maxR) maxR = r;
+                    if (c > maxC) maxC = c;
+                }
+            }
+            return maxR <= 1 && maxC <= 1 && (allowTrimmed3x3 || (declaredWidth <= 2 && declaredHeight <= 2));
+        }
+
+        /**
+         * 将无序配方（{@code <= 4} 项配料）在 9 格 3x3 表示中规范化排布至左上角 2x2 子网格 {@code {0, 1, 3, 4}}，
+         * 与 NEI {@code ShapelessRecipeHandler} 的 2x2 坐标完全一致；超过 4 项的无序配料按 {@code 0..8} 紧凑排列。
+         */
+        public static List<IngredientSpec> normalize3x3ShapelessGrid(List<IngredientSpec> grid3x3) {
+            List<IngredientSpec> out = new ArrayList<>(Collections.nCopies(9, null));
+            if (grid3x3 == null || grid3x3.isEmpty()) return out;
+            List<IngredientSpec> nonNull = new ArrayList<>(9);
+            for (IngredientSpec sp : grid3x3) {
+                if (sp != null) {
+                    nonNull.add(sp);
+                    if (nonNull.size() >= 9) break;
+                }
+            }
+            if (nonNull.size() <= 4) {
+                for (int i = 0; i < nonNull.size(); i++) {
+                    out.set(TOP_LEFT_2X2_IN_3X3[i], nonNull.get(i));
+                }
+            } else {
+                for (int i = 0; i < nonNull.size(); i++) {
+                    out.set(i, nonNull.get(i));
+                }
+            }
+            return out;
+        }
+
+        /** 不使用聚合输入回退，直接将配方网格映射至指定容量的目标容器合成槽数组。 */
+        public static IngredientSpec[] resolveTargetPattern(List<IngredientSpec> pattern,
+                                                            boolean shaped,
+                                                            int targetGridSize) {
+            return resolveTargetPattern(pattern, null, shaped, targetGridSize);
+        }
+
+        /**
+         * 将配方网格（长度 9 的 3x3 或长度 4 的 2x2）精确映射为目标容器合成槽数组（2x2 为长度 4，3x3 为长度 9）。
+         * 若该配方无法放入 {@code targetGridSize}（例如 5 项无序配方或 3x1/1x3 有序配方放入 2x2），返回 {@code null}。
+         */
+        public static IngredientSpec[] resolveTargetPattern(List<IngredientSpec> pattern,
+                                                            List<IngredientSpec> fallbackInputs,
+                                                            boolean shaped,
+                                                            int targetGridSize) {
+            if (targetGridSize <= 0) return null;
+            IngredientSpec[] out = new IngredientSpec[targetGridSize];
+
+            // 无显式网格布局时，仅允许无序配方从聚合配料列表按单格 1 件展开填入目标槽位
+            if (pattern == null || pattern.isEmpty()) {
+                if (!shaped && fallbackInputs != null && !fallbackInputs.isEmpty()) {
+                    int idx = 0;
+                    for (IngredientSpec in : fallbackInputs) {
+                        if (in == null || in.isProgrammedCircuit) continue;
+                        int copies = in.nonConsumed ? 1 : Math.max(1, in.count);
+                        IngredientSpec unit = copies > 1
+                                ? new IngredientSpec(in.alternatives, 1, in.nonConsumed, false, in.circuitNumber, in.label)
+                                : in;
+                        for (int k = 0; k < copies; k++) {
+                            if (idx >= targetGridSize) return null;
+                            out[idx++] = unit;
+                        }
+                    }
+                }
+                return out;
+            }
+
+            // 目标合成格为玩家背包 2x2（4 格）
+            if (targetGridSize == 4) {
+                if (!shaped) {
+                    // 无序配方：跳过空槽按顺序紧凑填入 0..3，超过 4 项则无法在 2x2 合成
+                    int idx = 0;
+                    for (IngredientSpec sp : pattern) {
+                        if (sp == null) continue;
+                        if (idx >= 4) return null;
+                        out[idx++] = sp;
+                    }
+                    return out;
+                }
+
+                if (pattern.size() <= 4) {
+                    for (int i = 0; i < pattern.size(); i++) {
+                        out[i] = pattern.get(i);
+                    }
+                    return out;
+                }
+
+                // 3x3 有序配方装入 2x2：校验非空包围盒不超过 2x2，并在位于第 2 行/列时按最小偏移平移回 0..1
+                int nonEmpty = 0;
+                int minR = 3, maxR = -1, minC = 3, maxC = -1;
+                int limit = Math.min(pattern.size(), 9);
+                for (int i = 0; i < limit; i++) {
+                    if (pattern.get(i) == null) continue;
+                    nonEmpty++;
+                    int r = i / 3;
+                    int c = i % 3;
+                    if (r < minR) minR = r;
+                    if (r > maxR) maxR = r;
+                    if (c < minC) minC = c;
+                    if (c > maxC) maxC = c;
+                }
+                if (nonEmpty == 0) return out;
+                int bboxW = maxC - minC + 1;
+                int bboxH = maxR - minR + 1;
+                if (bboxW > 2 || bboxH > 2) {
+                    return null;
+                }
+                int shiftR = maxR > 1 ? minR : 0;
+                int shiftC = maxC > 1 ? minC : 0;
+                for (int i = 0; i < limit; i++) {
+                    IngredientSpec sp = pattern.get(i);
+                    if (sp == null) continue;
+                    int r = (i / 3) - shiftR;
+                    int c = (i % 3) - shiftC;
+                    if (r < 0 || r >= 2 || c < 0 || c >= 2) {
+                        return null;
+                    }
+                    out[r * 2 + c] = sp;
+                }
+                return out;
+            }
+
+            // 目标合成格为 3x3 及以上（9 格普通工作台或匠魂工作站）
+            if (!shaped) {
+                if (pattern.size() <= 4) {
+                    // 2x2 形态的无序配方映射至 3x3 左上角 2x2 槽位 {0, 1, 3, 4}
+                    for (int i = 0; i < pattern.size(); i++) {
+                        IngredientSpec sp = pattern.get(i);
+                        if (sp != null) {
+                            out[(i / 2) * 3 + (i % 2)] = sp;
+                        }
+                    }
+                    return out;
+                }
+                int idx = 0;
+                for (int i = 0; i < pattern.size(); i++) {
+                    IngredientSpec sp = pattern.get(i);
+                    if (sp == null) continue;
+                    if (i < targetGridSize && out[i] == null) {
+                        out[i] = sp;
+                    } else {
+                        while (idx < targetGridSize && out[idx] != null) idx++;
+                        if (idx >= targetGridSize) return null;
+                        out[idx++] = sp;
+                    }
+                }
+                return out;
+            }
+
+            // 2x2 形态的有序配方保持原有行列结构映射至 3x3 左上角 2x2
+            if (pattern.size() <= 4) {
+                for (int i = 0; i < pattern.size(); i++) {
+                    int r = i / 2;
+                    int c = i % 2;
+                    out[r * 3 + c] = pattern.get(i);
+                }
+                return out;
+            }
+
+            // 超出目标容量的尾部槽位若仍包含非空配料则拒绝映射
+            if (pattern.size() > targetGridSize) {
+                for (int i = targetGridSize; i < pattern.size(); i++) {
+                    if (pattern.get(i) != null) return null;
+                }
+            }
+            int limit = Math.min(pattern.size(), targetGridSize);
+            for (int i = 0; i < limit; i++) {
+                out[i] = pattern.get(i);
+            }
+            return out;
+        }
     }
 
     public static final class ItemAmount {
@@ -66,6 +306,26 @@ public final class RecipeStep {
     public final List<ItemAmount> extraOutputs;
     /** 可选的可合成工具耐久/等级品质评分（例如 GT 元工具 / 铁路撬棍，Bug #9）。 */
     public final int toolQualityScore;
+    private volatile String successfulRouteSignature;
+
+    String successfulRouteSignature() {
+        String signature = successfulRouteSignature;
+        if (signature == null) {
+            signature = PinnedRecipeSpec.computeSuccessfulRouteSignature(this);
+            successfulRouteSignature = signature;
+        }
+        return signature;
+    }
+
+    /** 手动指定矿辞材料只收窄本次取料。成功记录仍需能识别配方表里的原始配方。 */
+    RecipeStep withPinnedInputs(List<IngredientSpec> narrowedInputs, List<IngredientSpec> narrowedGrid) {
+        RecipeStep copy = new RecipeStep(recipeId, kind, machineId, minTier, requiredCircuit,
+                requiredHeat, requiresCleanroom, isRecycle, outputChance, actualFluidOutputSlots,
+                primaryOutputSlotIndex, durationTicks, narrowedInputs, narrowedGrid, shaped,
+                primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
+        copy.successfulRouteSignature = successfulRouteSignature();
+        return copy;
+    }
 
     public RecipeStep(String recipeId, Kind kind, String machineId, int minTier, int requiredCircuit,
                       int durationTicks, List<IngredientSpec> inputs, List<IngredientSpec> craftingGrid,
@@ -180,23 +440,26 @@ public final class RecipeStep {
      * 流体数量（mB）按 1/144（约合 1 锭当量）折算，使流体配方与固体配方能够公平比价。
      */
     public double consumedInputsPerOutput() {
+        double outNorm = (primaryOutput.isFluid() || primaryOutput.isSmelteryFluid())
+                ? (primaryOutputCount / 144.0) : primaryOutputCount;
+        return materialCostPerBatch() / Math.max(0.01, outNorm);
+    }
+
+    public double materialCostPerBatch() {
         double consumed = 0.0;
         for (IngredientSpec in : inputs) {
             if (!in.nonConsumed && !in.isProgrammedCircuit) {
                 ItemKey rep = !in.alternatives.isEmpty() ? in.alternatives.get(0) : null;
-                boolean isFl = rep != null && (rep.isFluid() || rep.isSmelteryFluid());
-                if (isFl && rep.isFluid() && "water".equalsIgnoreCase(rep.getFluidName())) {
-                    // Bug #106：免费的无限水绝不能按每桶 7 个金属锭的高昂成本计价（否则消耗 1000mB 普通水的直接配方
-                    // 会在评分上输给需要跑 320 批慢速蒸馏室才能产出的 200mB 蒸馏水配方！）。
-                    consumed += in.count / 10000.0;
-                } else {
-                    consumed += isFl ? (in.count / 144.0) : in.count;
-                }
+                consumed += materialUnits(rep, in.count);
             }
         }
-        double outNorm = (primaryOutput.isFluid() || primaryOutput.isSmelteryFluid())
-                ? (primaryOutputCount / 144.0) : primaryOutputCount;
-        return consumed / Math.max(0.01, outNorm);
+        return consumed;
+    }
+
+    static double materialUnits(ItemKey item, int count) {
+        if (item == null || (!item.isFluid() && !item.isSmelteryFluid())) return count;
+        if (item.isFluid() && "water".equalsIgnoreCase(item.getFluidName())) return count / 10000.0;
+        return count / 144.0;
     }
 
     public static int euToTier(int euPerTick) {

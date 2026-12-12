@@ -224,6 +224,14 @@ public final class GtMachineInspector {
         }
     }
 
+    /** 所有 GT 机器共用一个方块 ID，必须检查内部机器类型才能识别蓄水仓。 */
+    public static boolean isWaterReservoir(TileEntity te) {
+        if (!isGregTechTileEntity(te)) return false;
+        IMetaTileEntity machine = ((IGregTechTileEntity) te).getMetaTileEntity();
+        return machine != null && "gtPlusPlus.xmod.gregtech.api.metatileentity.implementations.MTEHatchReservoir"
+                .equals(machine.getClass().getName());
+    }
+
     public static WorldStation inspectTileEntity(World world, TileEntity te, BlockPos3 pos) {
         if (!GT_LOADED || te == null) return null;
         try {
@@ -449,7 +457,80 @@ public final class GtMachineInspector {
     }
 
     /**
-     * 使用纯客户端工作状态与三维砖壳结构校验，检查原始直开 GUI 的 GT5U 多方块（砖高炉或焦炉）是否确实成型（#81）。
+     * 零 Minecraft 依赖的 GT5u 原始直开 GUI 多方块（焦炉 {@code MTECokeOven} 与砖高炉 {@code MTEBrickedBlastFurnace}）
+     * 三维砖壳与空心腔体校验策略（[FIX-007]）。
+     *
+     * <ul>
+     *   <li><b>砖高炉（{@code isBbf == true}）</b>：{@code 3x4x3} 结构（{@code yOffset in [-1..+2]}），中心竖井
+     *       {@code (dx == 0, dz == 0, yOffset >= 0)} 共 3 格必须为空气或炉内装饰岩浆，其余 32 格非控制器位置为耐火砖外壳
+     *       （{@code gregtech:gt.blockcasings4@15}）。</li>
+     *   <li><b>焦炉（{@code isBbf == false}）</b>：{@code 3x3x3} 结构（{@code yOffset in [-1..+1]}），<b>仅正中心 1 格</b>
+     *       {@code (dx == 0, dz == 0, yOffset == 0)} 为空气，顶盖中心 {@code (0, +1, 0)} 必须为实心外壳/仓室；
+     *       其余 25 格非控制器外壳位置同时兼容焦炉砖块（{@code gregtech:gt.blockcasings12@0}）与焦炉砖仓
+     *       （{@code gregtech:gt.blockmachines@237} / {@code MTEHatchCokeOven}）。</li>
+     * </ul>
+     */
+    public static final class PrimitiveMultiblockPolicy {
+        /** GT5u 焦炉控制器（{@code MTECokeOven}）标准 MetaTileEntity ID。 */
+        public static final int COKE_OVEN_META_ID = 236;
+        /** GT5u 焦炉专用砖仓（{@code MTEHatchCokeOven}，可替代普通焦炉砖嵌入外壳）标准 MetaTileEntity ID。 */
+        public static final int COKE_OVEN_BRICK_HATCH_META_ID = 237;
+
+        private PrimitiveMultiblockPolicy() {}
+
+        /** 返回除控制器自身外必须满足的外壳方块总数：砖高炉 32 块，焦炉 25 块（含封闭顶盖中心）。 */
+        public static int expectedShellBlockCount(boolean isBbf) {
+            return isBbf ? 32 : 25;
+        }
+
+        /**
+         * 判断相对控制器的偏移坐标是否属于必须留空的内部空腔格：
+         * 砖高炉中心柱 {@code yOffset >= 0} 共 3 格均为空心烟囱，而焦炉仅正中心 {@code yOffset == 0} 1 格为空腔（顶盖中心必须封顶）。
+         */
+        public static boolean isInteriorHollowCell(boolean isBbf, int dx, int yOffsetFromController, int dz) {
+            if (dx != 0 || dz != 0) {
+                return false;
+            }
+            return isBbf ? (yOffsetFromController >= 0) : (yOffsetFromController == 0);
+        }
+
+        /** 校验内部空腔格填充物是否合法：两者均允许空气，砖高炉运行期额外兼容内部生成的装饰性静止/流动岩浆。 */
+        public static boolean isValidInteriorOccupant(boolean isBbf, boolean isAir, String blockRegistryName) {
+            if (isAir) {
+                return true;
+            }
+            if (!isBbf || blockRegistryName == null) {
+                return false;
+            }
+            return "minecraft:lava".equals(blockRegistryName)
+                    || "minecraft:flowing_lava".equals(blockRegistryName);
+        }
+
+        /** 校验非控制器、非空腔位置是否为合法多方块外壳（砖高炉仅认耐火砖块；焦炉同时支持焦炉砖块与焦炉砖仓 MTEHatchCokeOven）。 */
+        public static boolean isValidShellBlock(boolean isBbf,
+                                                String blockRegistryName,
+                                                int blockMeta,
+                                                int gtMetaTileId,
+                                                String mteClassName) {
+            if (blockRegistryName == null || blockRegistryName.isEmpty()) {
+                return false;
+            }
+            if (isBbf) {
+                return "gregtech:gt.blockcasings4".equals(blockRegistryName) && blockMeta == 15;
+            }
+            if ("gregtech:gt.blockcasings12".equals(blockRegistryName) && blockMeta == 0) {
+                return true;
+            }
+            if ("gregtech:gt.blockmachines".equals(blockRegistryName)) {
+                return gtMetaTileId == COKE_OVEN_BRICK_HATCH_META_ID
+                        || (mteClassName != null && mteClassName.endsWith(".MTEHatchCokeOven"));
+            }
+            return false;
+        }
+    }
+
+    /**
+     * 使用纯客户端工作状态与三维砖壳结构校验，检查原始直开 GUI 的 GT5U 多方块（砖高炉或焦炉）是否确实成型（#81 + [FIX-007]）。
      */
     private static boolean isPrimitiveMultiblockFormed(World world, IGregTechTileEntity gte,
                                                        IMetaTileEntity mte, BlockPos3 pos, String mteCls) {
@@ -465,23 +546,40 @@ public final class GtMachineInspector {
             boolean isBbf = mteCls.endsWith(".MTEBrickedBlastFurnace");
             int yMin = pos.y - 1;
             int yMax = isBbf ? (pos.y + 2) : (pos.y + 1);
-            int expectedBricks = isBbf ? 32 : 25;
+            int expectedBricks = PrimitiveMultiblockPolicy.expectedShellBlockCount(isBbf);
             int foundBricks = 0;
             for (int y = yMin; y <= yMax; y++) {
+                int yOffset = y - pos.y;
                 for (int dx = -1; dx <= 1; dx++) {
                     for (int dz = -1; dz <= 1; dz++) {
                         int bx = cx + dx, bz = cz + dz;
                         if (bx == pos.x && y == pos.y && bz == pos.z) continue;
-                        if (dx == 0 && dz == 0 && y >= pos.y) {
-                            if (!world.isAirBlock(bx, y, bz)) return false;
-                            continue;
-                        }
                         net.minecraft.block.Block b = world.getBlock(bx, y, bz);
                         String rn = b != null ? cpw.mods.fml.common.registry.GameData.getBlockRegistry().getNameForObject(b) : "";
+                        // 校验中心空腔格（砖高炉 3 格竖井 vs 焦炉单格中心腔体），若被非法方块堵塞则判定未成型
+                        if (PrimitiveMultiblockPolicy.isInteriorHollowCell(isBbf, dx, yOffset, dz)) {
+                            boolean isAir = world.isAirBlock(bx, y, bz);
+                            if (!PrimitiveMultiblockPolicy.isValidInteriorOccupant(isBbf, isAir, rn)) {
+                                return false;
+                            }
+                            continue;
+                        }
                         int meta = world.getBlockMetadata(bx, y, bz);
-                        if (isBbf && "gregtech:gt.blockcasings4".equals(rn) && meta == 15) {
-                            foundBricks++;
-                        } else if (!isBbf && "gregtech:gt.blockcasings12".equals(rn) && meta == 0) {
+                        int hatchMetaId = -1;
+                        String hatchCls = null;
+                        // 焦炉外壳允许混装 GT5u 焦炉砖仓（gregtech:gt.blockmachines@237 / MTEHatchCokeOven），提取其 MTE 元信息参与校验
+                        if (!isBbf && "gregtech:gt.blockmachines".equals(rn)) {
+                            TileEntity cellTe = world.getTileEntity(bx, y, bz);
+                            if (cellTe instanceof IGregTechTileEntity) {
+                                IGregTechTileEntity cellGte = (IGregTechTileEntity) cellTe;
+                                hatchMetaId = cellGte.getMetaTileID();
+                                IMetaTileEntity cellMte = cellGte.getMetaTileEntity();
+                                if (cellMte != null) {
+                                    hatchCls = cellMte.getClass().getName();
+                                }
+                            }
+                        }
+                        if (PrimitiveMultiblockPolicy.isValidShellBlock(isBbf, rn, meta, hatchMetaId, hatchCls)) {
                             foundBricks++;
                         }
                     }
@@ -512,6 +610,20 @@ public final class GtMachineInspector {
         if (steamMultiUnpressurized) {
             extraMaps.add("gt:underpowered");
         }
+        // FIX-042：检测覆写了 getItemOutputLimit() 的受限输出多方块（如蒸汽研磨机多方块 MTESteamMacerator 仅产出第 1 槽主产物，绝不产出副产物！），
+        // 写入 gt:out_slots=<N> 标签以阻断可达性分析、规划器与运行期调度将副产物配方误派发至无副产物能力的多方块。
+        try {
+            Method mOutLimit = ReflectionCache.findMethod(multi.getClass(), "getItemOutputLimit");
+            if (mOutLimit != null) {
+                Object rawLim = mOutLimit.invoke(multi);
+                if (rawLim instanceof Number) {
+                    int itemOutLimit = ((Number) rawLim).intValue();
+                    if (itemOutLimit > 0 && itemOutLimit < 99) {
+                        extraMaps.add("gt:out_slots=" + itemOutLimit);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
         // 批量修复 #38：在 GTNH 2.9.0 中，MTELargeChemicalReactor 仅运行 gt.recipe.largechemicalreactor
         // （RecipeMaps.multiblockChemicalReactorRecipes），其中已包含单方块配方的纯流体等价版本，
         // 并拒绝将流体单元放入输入总线的 gt.recipe.chemicalreactor 配方。切勿将
@@ -546,10 +658,26 @@ public final class GtMachineInspector {
         if (multi.mEnergyHatches != null) {
             energyHatches.addAll(multi.mEnergyHatches);
         }
+        boolean hasDirectHatches = !inBuses.isEmpty() || !outBuses.isEmpty()
+                || !inHatches.isEmpty() || !outHatches.isEmpty();
+        boolean collectHatchesViaBfs = MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(hasDirectHatches);
 
-        // 2. 沿相邻 GT 外壳/线圈/仓室方块执行纯客户端三维结构 BFS 搜索
+        // 2. [FIX-073]：按控制器朝向解算真实多方块三维结构包络盒执行局部扫描：
+        //    - 若已成型控制器的 mInputBusses/mOutputBusses/mInputHatches/mOutputHatches 已直接读到，严禁再通过连通外壳 BFS
+        //      把紧贴/共墙隔壁多方块（如双联/四联高炉或紧邻 LCR）的总线/仓室吞入本机（仅在自身包络盒内读取线圈温度 bestCoilHeat）！
+        //    - 若纯远程客户端控制器仓室列表未同步为空，则严格限制在自身定向包络盒内且避开更靠近隔壁控制器的共享/邻机仓室！
         int bestCoilHeat = 0;
         if (world != null) {
+            net.minecraftforge.common.util.ForgeDirection ctrlFront = gte.getFrontFacing();
+            int backX = (ctrlFront != null && ctrlFront.offsetY == 0) ? -ctrlFront.offsetX : 0;
+            int backZ = (ctrlFront != null && ctrlFront.offsetY == 0) ? -ctrlFront.offsetZ : 0;
+            int[] envelope = MultiblockEnvelopePolicy.computeEnvelopeBounds(
+                    controllerPos.x, controllerPos.y, controllerPos.z,
+                    backX, backZ, multi.getClass().getSimpleName(), mapId);
+            List<BlockPos3> nearbyOtherControllers = collectHatchesViaBfs
+                    ? findNearbyOtherMultiblockControllers(world, controllerPos, 7)
+                    : java.util.Collections.emptyList();
+
             Set<BlockPos3> visited = new HashSet<>();
             Queue<BlockPos3> q = new ArrayDeque<>();
             visited.add(controllerPos);
@@ -560,9 +688,7 @@ public final class GtMachineInspector {
                 for (int[] d : DIRS6) {
                     BlockPos3 next = new BlockPos3(cur.x + d[0], cur.y + d[1], cur.z + d[2]);
                     if (visited.contains(next)) continue;
-                    if (Math.abs(next.x - controllerPos.x) > 12
-                            || Math.abs(next.y - controllerPos.y) > 14
-                            || Math.abs(next.z - controllerPos.z) > 12) {
+                    if (!MultiblockEnvelopePolicy.isWithinEnvelope(envelope, next.x, next.y, next.z)) {
                         continue;
                     }
                     Block b = world.getBlock(next.x, next.y, next.z);
@@ -578,6 +704,14 @@ public final class GtMachineInspector {
                             int h = (int) ((IHeatingCoil) b).getCoilHeat(meta).getHeat();
                             if (h > bestCoilHeat) bestCoilHeat = h;
                         } catch (Throwable ignored) {}
+                    }
+
+                    if (!collectHatchesViaBfs) {
+                        continue;
+                    }
+                    if (!nearbyOtherControllers.isEmpty()
+                            && isOwnedOrCloserToOtherController(world, next, controllerPos, nearbyOtherControllers)) {
+                        continue;
                     }
 
                     // 对挂载在该多方块结构上的仓室进行分类（跳过带虚拟槽位的 ME 输入/输出总线与仓室！）
@@ -678,6 +812,217 @@ public final class GtMachineInspector {
                 new ArrayList<>(inHatches), new ArrayList<>(outHatches));
     }
 
+    /**
+     * 零 Minecraft 依赖的多方块结构三维包络盒与共墙总线防串台策略（FIX-073）：
+     * <ul>
+     *   <li>当控制器自身已携带非空仓室引用列表时，禁止通过连通外壳 BFS 并入隔壁共墙多方块的总线/仓室；</li>
+     *   <li>在纯远程客户端回退扫描时，按控制器正面朝向精确约束每种常见多方块的宽度、纵深与高度包络。</li>
+     * </ul>
+     */
+    public static final class MultiblockEnvelopePolicy {
+        private MultiblockEnvelopePolicy() {}
+
+        /** 若已从控制器直接读到绑定的总线或仓室，则严禁在客户端 BFS 中额外吸纳相邻总线。 */
+        public static boolean shouldCollectHatchesViaBfs(boolean hasDirectHatches) {
+            return !hasDirectHatches;
+        }
+
+        /**
+         * 计算多方块控制器的三维包络盒 {@code [minX, maxX, minY, maxY, minZ, maxZ]}。
+         * {@code (backX, backZ)} 为从控制器正面指向结构腹地背侧的水平正交单位向量。
+         */
+        public static int[] computeEnvelopeBounds(int cx, int cy, int cz,
+                                                  int backX, int backZ,
+                                                  String controllerSimpleName,
+                                                  String recipeMapId) {
+            String cls = controllerSimpleName != null ? controllerSimpleName.toLowerCase(java.util.Locale.ROOT) : "";
+            String map = recipeMapId != null ? recipeMapId.toLowerCase(java.util.Locale.ROOT) : "";
+            int halfWidth = 3;
+            int depthBack = 6;
+            int minDy = -4;
+            int maxDy = 8;
+
+            if (cls.contains("electricblastfurnace") || map.contains("blastfurnace")) {
+                halfWidth = 1;
+                depthBack = 2;
+                minDy = 0;
+                maxDy = 3;
+            } else if (cls.contains("distillationtower") || map.contains("distillationtower")) {
+                halfWidth = 1;
+                depthBack = 2;
+                minDy = 0;
+                maxDy = 12;
+            } else if (cls.contains("pyrolyse") || map.contains("pyro")) {
+                halfWidth = 2;
+                depthBack = 4;
+                minDy = 0;
+                maxDy = 3;
+            } else if (cls.contains("oilcracker") || map.contains("cracking")) {
+                halfWidth = 2;
+                depthBack = 2;
+                minDy = -1;
+                maxDy = 2;
+            } else if (cls.contains("largechemicalreactor") || cls.contains("vacuumfreezer")
+                    || cls.contains("implosion") || cls.contains("multifurnace")
+                    || map.contains("multiblockchemicalreactor") || map.contains("vacuumfreezer")
+                    || map.contains("implosion")) {
+                halfWidth = 1;
+                depthBack = 2;
+                minDy = -2;
+                maxDy = 3;
+            }
+
+            int minX, maxX, minZ, maxZ;
+            if (backX != 0 && backZ == 0) {
+                int endX = cx + backX * depthBack;
+                minX = Math.min(cx, endX);
+                maxX = Math.max(cx, endX);
+                minZ = cz - halfWidth;
+                maxZ = cz + halfWidth;
+            } else if (backZ != 0 && backX == 0) {
+                int endZ = cz + backZ * depthBack;
+                minZ = Math.min(cz, endZ);
+                maxZ = Math.max(cz, endZ);
+                minX = cx - halfWidth;
+                maxX = cx + halfWidth;
+            } else {
+                int r = Math.max(halfWidth, depthBack);
+                minX = cx - r;
+                maxX = cx + r;
+                minZ = cz - r;
+                maxZ = cz + r;
+            }
+            return new int[]{minX, maxX, cy + minDy, cy + maxDy, minZ, maxZ};
+        }
+
+        public static boolean isWithinEnvelope(int[] bounds, int x, int y, int z) {
+            if (bounds == null || bounds.length < 6) return true;
+            return x >= bounds[0] && x <= bounds[1]
+                    && y >= bounds[2] && y <= bounds[3]
+                    && z >= bounds[4] && z <= bounds[5];
+        }
+    }
+
+    private static List<BlockPos3> findNearbyOtherMultiblockControllers(World world, BlockPos3 selfPos, int rad) {
+        List<BlockPos3> others = new ArrayList<>();
+        for (int ox = -rad; ox <= rad; ox++) {
+            for (int oy = -4; oy <= 4; oy++) {
+                for (int oz = -rad; oz <= rad; oz++) {
+                    if (ox == 0 && oy == 0 && oz == 0) continue;
+                    int tx = selfPos.x + ox, ty = selfPos.y + oy, tz = selfPos.z + oz;
+                    TileEntity te = world.getTileEntity(tx, ty, tz);
+                    if (te instanceof IGregTechTileEntity) {
+                        IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
+                        if (mte instanceof MTEMultiBlockBase && !(mte instanceof MTECleanroom)) {
+                            others.add(new BlockPos3(tx, ty, tz));
+                        }
+                    }
+                }
+            }
+        }
+        return others;
+    }
+
+    private static boolean isOwnedOrCloserToOtherController(World world, BlockPos3 hatchPos,
+                                                            BlockPos3 selfPos, List<BlockPos3> otherControllers) {
+        double selfDistSq = hatchPos.distSq(selfPos);
+        for (BlockPos3 other : otherControllers) {
+            TileEntity te = world.getTileEntity(other.x, other.y, other.z);
+            if (!(te instanceof IGregTechTileEntity)) continue;
+            IGregTechTileEntity gte = (IGregTechTileEntity) te;
+            IMetaTileEntity mte = gte.getMetaTileEntity();
+            if (!(mte instanceof MTEMultiBlockBase)) continue;
+            net.minecraftforge.common.util.ForgeDirection f = gte.getFrontFacing();
+            int bx = (f != null && f.offsetY == 0) ? -f.offsetX : 0;
+            int bz = (f != null && f.offsetY == 0) ? -f.offsetZ : 0;
+            int[] env = MultiblockEnvelopePolicy.computeEnvelopeBounds(
+                    other.x, other.y, other.z, bx, bz, mte.getClass().getSimpleName(), "");
+            if (MultiblockEnvelopePolicy.isWithinEnvelope(env, hatchPos.x, hatchPos.y, hatchPos.z)
+                    && hatchPos.distSq(other) < selfDistSq) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * [FIX-070]：若 {@code machinePos} 处的 GT 单方块加工机器已开启物品自动输出（{@code mItemTransfer == true}），
+     * 且其输出朝向（{@code gte.getFrontFacing()}）紧贴一个独立存储容器（箱子/木桶/板条箱，非机器/非漏斗），
+     * 返回该紧贴输出缓存箱的坐标，供机器输出槽被瞬间自动弹出清空时无缝衔接取回目标产物。
+     */
+    public static BlockPos3 getAutoOutputAdjacentInventoryPos(World world, BlockPos3 machinePos) {
+        if (!GT_LOADED || world == null || machinePos == null) return null;
+        try {
+            TileEntity te = world.getTileEntity(machinePos.x, machinePos.y, machinePos.z);
+            if (!(te instanceof IGregTechTileEntity)) return null;
+            IGregTechTileEntity gte = (IGregTechTileEntity) te;
+            IMetaTileEntity mte = gte.getMetaTileEntity();
+            if (!(mte instanceof MTEBasicMachine)) return null;
+            MTEBasicMachine bm = (MTEBasicMachine) mte;
+            if (!bm.mItemTransfer) return null;
+            net.minecraftforge.common.util.ForgeDirection outSide = gte.getFrontFacing();
+            if (outSide == null || outSide == net.minecraftforge.common.util.ForgeDirection.UNKNOWN) return null;
+            BlockPos3 adj = new BlockPos3(
+                    machinePos.x + outSide.offsetX,
+                    machinePos.y + outSide.offsetY,
+                    machinePos.z + outSide.offsetZ);
+            TileEntity adjTe = world.getTileEntity(adj.x, adj.y, adj.z);
+            if (!(adjTe instanceof net.minecraft.inventory.IInventory)
+                    || adjTe instanceof IGregTechTileEntity
+                    || adjTe instanceof net.minecraft.tileentity.TileEntityHopper
+                    || adjTe instanceof net.minecraft.tileentity.TileEntityFurnace) {
+                return null;
+            }
+            return adj;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * [FIX-074]：检查紧邻存储箱 {@code chestPos} 的 GT TileEntity {@code neighborPos} 是否通过机器自动输出面、
+     * 覆盖板（传送带/机械臂）、多方块输入输出总线或 GT 物品管道与该存储箱构成自动化物流缓存绑定。
+     */
+    public static boolean isGtAutomatedNeighborForChest(World world, BlockPos3 neighborPos, BlockPos3 chestPos) {
+        if (!GT_LOADED || world == null || neighborPos == null || chestPos == null) return false;
+        try {
+            TileEntity te = world.getTileEntity(neighborPos.x, neighborPos.y, neighborPos.z);
+            if (!(te instanceof IGregTechTileEntity)) return false;
+            IGregTechTileEntity gte = (IGregTechTileEntity) te;
+            IMetaTileEntity mte = gte.getMetaTileEntity();
+            if (mte == null) return false;
+            if (mte instanceof MTEHatchInputBus || mte instanceof MTEHatchOutputBus) {
+                return true;
+            }
+            String cls = mte.getClass().getName();
+            if (cls.contains("MTEPipeEntityItem") || cls.contains("Pipe_Item")) {
+                return true;
+            }
+            int dx = chestPos.x - neighborPos.x;
+            int dy = chestPos.y - neighborPos.y;
+            int dz = chestPos.z - neighborPos.z;
+            net.minecraftforge.common.util.ForgeDirection sideToChest = net.minecraftforge.common.util.ForgeDirection.UNKNOWN;
+            for (net.minecraftforge.common.util.ForgeDirection dir : net.minecraftforge.common.util.ForgeDirection.VALID_DIRECTIONS) {
+                if (dir.offsetX == dx && dir.offsetY == dy && dir.offsetZ == dz) {
+                    sideToChest = dir;
+                    break;
+                }
+            }
+            if (sideToChest != net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
+                if (gte.hasCoverAtSide(sideToChest)) {
+                    return true;
+                }
+                if (mte instanceof MTEBasicMachine) {
+                    MTEBasicMachine bm = (MTEBasicMachine) mte;
+                    if (bm.mItemTransfer && gte.getFrontFacing() == sideToChest) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     private static void collectHatches(List<? extends IMetaTileEntity> hatches, Set<BlockPos3> dest) {
         if (hatches == null) return;
         for (IMetaTileEntity h : hatches) {
@@ -734,6 +1079,59 @@ public final class GtMachineInspector {
      */
     public static boolean doesMultiblockNeedMaintenance(World world, BlockPos3 controllerPos, BlockPos3 maintPos) {
         return false;
+    }
+
+    /**
+     * 读取纯电力 GT5U 单方块加工机器（排除蒸汽动力机器、锅炉与发电机）客户端已同步的工艺输入流体槽流体注册名。
+     */
+    public static String getSingleblockInputFluidName(World world, BlockPos3 pos) {
+        if (!GT_LOADED || world == null || pos == null) return null;
+        try {
+            TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
+            if (te instanceof IGregTechTileEntity) {
+                IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
+                if (isElectricSingleblockProcessMachine(mte)) {
+                    MTEBasicMachine bm = (MTEBasicMachine) mte;
+                    net.minecraftforge.fluids.FluidStack inFl = bm.mFluid != null ? bm.mFluid : bm.getFillableStack();
+                    if (inFl != null && inFl.getFluid() != null && inFl.amount > 0) {
+                        return inFl.getFluid().getName();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    /**
+     * 读取纯电力 GT5U 单方块加工机器（排除蒸汽动力机器动力蒸汽缓冲槽、锅炉水槽与发电机燃料槽）
+     * 客户端已同步工艺输入流体槽内的 {@code fluidName} 毫桶数（mB，FIX-059）。
+     */
+    public static int getSingleblockInputFluidAmount(World world, BlockPos3 pos, String fluidName) {
+        if (!GT_LOADED || world == null || pos == null || fluidName == null || fluidName.isEmpty()) return 0;
+        try {
+            TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
+            if (te instanceof IGregTechTileEntity) {
+                IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
+                if (isElectricSingleblockProcessMachine(mte)) {
+                    MTEBasicMachine bm = (MTEBasicMachine) mte;
+                    net.minecraftforge.fluids.FluidStack inFl = bm.mFluid != null ? bm.mFluid : bm.getFillableStack();
+                    if (inFl != null && inFl.getFluid() != null && inFl.amount > 0
+                            && fluidName.equalsIgnoreCase(inFl.getFluid().getName())) {
+                        return inFl.amount;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    /** 校验元方块实体是否为纯电力单方块加工机器（排除蒸汽机器动力蒸汽槽、锅炉与发电机）。 */
+    private static boolean isElectricSingleblockProcessMachine(IMetaTileEntity mte) {
+        if (!(mte instanceof MTEBasicMachine) || (mte instanceof MTEBasicMachineBronze)) {
+            return false;
+        }
+        String cls = mte.getClass().getSimpleName();
+        return !cls.startsWith("MTEBoiler") && !cls.contains("Generator");
     }
 
     /**
@@ -986,6 +1384,52 @@ public final class GtMachineInspector {
     }
 
     /**
+     * 纯 Java 无头可测的 GT5u 蒸汽单方块机器排气口与客户端水箱未同步防误报策略（零 Minecraft / GT 类依赖，FIX-011）。
+     */
+    public static final class SteamMachinePolicy {
+        private SteamMachinePolicy() {}
+
+        /**
+         * GT5U {@code MTEBasicMachineBronze.allowToCheckRecipe()} 中真实的蒸汽排气管口是 {@code gte.getFrontFacing()}
+         * （即 WAILA 中的 {@code outputFacingSingleBlock} / {@code OVERLAY_PIPE_OUT}，普通扳手右键旋转），
+         * 而 {@code mMainFacing} 是装饰性正面面板（{@code mainFacingSingleBlock}，{@code isLiquidInput(side) => side != mMainFacing}，潜行扳手旋转）！
+         */
+        public static int resolveExhaustVentOrdinal(int mainFacingOrdinal, int frontFacingOrdinal) {
+            if (frontFacingOrdinal >= 0 && frontFacingOrdinal < 6) {
+                return frontFacingOrdinal;
+            }
+            return -1;
+        }
+
+        /**
+         * 精确对齐 {@code MTEBasicMachineBronze.allowToCheckRecipe()} 与 {@code MTEBasicMachine.cannotVentSteam()}：
+         * 当排气面贴有覆盖板（{@code hasCoverAtSide}）、相邻格存在碰撞箱（{@code GTUtility.hasBlockHitBox}，含蒸汽管道/机器/实心块）
+         * 或服务端已同步 {@code errorDisplayID & 64}（{@code mNeedsSteamVenting}）时判定排气口堵塞。
+         */
+        public static boolean isExhaustVentBlocked(boolean hasCoverOnVentSide,
+                                                   boolean neighborHasCollisionHitBox,
+                                                   int errorDisplayId) {
+            return hasCoverOnVentSide || neighborHasCollisionHitBox || ((errorDisplayId & 64) != 0);
+        }
+
+        /**
+         * 在 {@code WorldClient}（{@code isClientWorld == true}，含单人模式传入 {@code mc.theWorld}）下，
+         * GT5U 单方块蒸汽机的 {@code getTankInfo()} 内部蒸汽缓冲 {@code buf} 在空闲时恒为 {@code 0}（未向客户端同步），
+         * 严禁仅凭客户端 {@code buf <= 0 && !isActive} 将正常供气的蒸汽机误判为失压禁用！
+         */
+        public static boolean isSteamMachineUnpressurized(boolean isClientWorld,
+                                                          int tankBufferMb,
+                                                          boolean isActive,
+                                                          boolean isPaused,
+                                                          boolean isVentBlocked) {
+            if (isPaused || isVentBlocked) {
+                return true;
+            }
+            return !isClientWorld && tankBufferMb <= 0 && !isActive;
+        }
+    }
+
+    /**
      * 检查某台 GT 蒸汽单方块机器是否确定无法使用（例如已暂停、排气口被堵死，或在内置服务端确认内部储罐为空）。
      * <p>Bug #18 / #19：绝不可仅仅因为锅炉额定持续产气量低于 32/64 L/t 就禁用蒸汽合金炉或蒸汽锻造锤 ——
      * GT 蒸汽机自带 16,000 L 内部蒸汽储罐，且可能由铁路（Railcraft）锅炉、蒸汽储罐或远处管道供气；
@@ -1115,19 +1559,43 @@ public final class GtMachineInspector {
                             }
                             boolean ventBlocked = false;
                             try {
-                                net.minecraftforge.common.util.ForgeDirection vf = gte.getFrontFacing();
+                                // 解析真实蒸汽排气口朝向（gte.getFrontFacing()，而非装饰性正面 mMainFacing）
+                                net.minecraftforge.common.util.ForgeDirection mainF = ((MTEBasicMachine) mte).mMainFacing;
+                                net.minecraftforge.common.util.ForgeDirection frontF = gte.getFrontFacing();
+                                int ventOrd = SteamMachinePolicy.resolveExhaustVentOrdinal(
+                                        mainF != null ? mainF.ordinal() : -1,
+                                        frontF != null ? frontF.ordinal() : -1);
+                                net.minecraftforge.common.util.ForgeDirection vf = (ventOrd >= 0 && ventOrd < 6)
+                                        ? net.minecraftforge.common.util.ForgeDirection.getOrientation(ventOrd)
+                                        : net.minecraftforge.common.util.ForgeDirection.UNKNOWN;
+                                boolean hasCover = false;
+                                boolean hasHitBox = false;
                                 if (vf != null && vf != net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
+                                    // 排气面贴有 GT 覆盖板同样会阻断蒸汽排放
+                                    try {
+                                        hasCover = gte.hasCoverAtSide(vf);
+                                    } catch (Throwable ignored) {}
                                     int vx = p.x + vf.offsetX, vy = p.y + vf.offsetY, vz = p.z + vf.offsetZ;
-                                    // GT5U 蒸汽排气口会被任何非空气的实体/机器方块堵死（注意 BlockMachines 的 isOpaqueCube 返回 false！）（#69b）
+                                    // 精确对齐 MTEBasicMachineBronze.allowToCheckRecipe()：使用 GTUtility.hasBlockHitBox 检测管道/机器/方块遮挡！
                                     if (!world.isAirBlock(vx, vy, vz)) {
-                                        net.minecraft.block.Block vb = world.getBlock(vx, vy, vz);
-                                        if (vb != null && vb.getMaterial().blocksMovement()) {
-                                            ventBlocked = true;
+                                        try {
+                                            hasHitBox = gregtech.api.util.GTUtility.hasBlockHitBox(world, vx, vy, vz);
+                                        } catch (Throwable t) {
+                                            net.minecraft.block.Block vb = world.getBlock(vx, vy, vz);
+                                            hasHitBox = vb != null && vb.getMaterial().blocksMovement();
                                         }
                                     }
                                 }
+                                // 结合服务端同步的错误位掩码（bit 64 = mNeedsSteamVenting）综合判定排气口是否堵塞
+                                int errId = 0;
+                                try {
+                                    errId = ((MTEBasicMachine) mte).getErrorDisplayID();
+                                } catch (Throwable ignored) {}
+                                ventBlocked = SteamMachinePolicy.isExhaustVentBlocked(hasCover, hasHitBox, errId);
                             } catch (Throwable ignored) {}
-                            if ((!pureClient && buf <= 0 && !gte.isActive()) || paused || ventBlocked) {
+                            // 客户端世界（world.isRemote）下空闲蒸汽机内部储罐不同步恒为 0，委托策略类屏蔽客户端空罐假阳性误报
+                            if (SteamMachinePolicy.isSteamMachineUnpressurized(
+                                    pureClient || world.isRemote, buf, gte.isActive(), paused, ventBlocked)) {
                                 unpressurizedSteam.add(p);
                             }
                             if (details.size() < 40) {
@@ -1318,6 +1786,58 @@ public final class GtMachineInspector {
 
     public static long packBlockPos(int x, int y, int z) {
         return (((long) x & 0x3FFFFFFL) << 38) | (((long) z & 0x3FFFFFFL) << 12) | ((long) y & 0xFFFL);
+    }
+
+    /** 判断给定物品栈是否已在格雷科技 {@code CoverRegistry} 中注册为合法的机器/管道覆盖板（如电动泵、传送带、机械臂、太阳能板、金属板等）。 */
+    public static boolean isGregTechCoverItem(ItemStack stack) {
+        if (!GT_LOADED || stack == null || stack.getItem() == null) return false;
+        try {
+            return gregtech.api.covers.CoverRegistry.isCover(stack);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 判断当前交互是否为手持胶带（{@code craftingDuctTape}）对多方块维护仓正面执行免潜行一键维修（胶带虽注册在覆盖板表中，但维修维护仓绝不能潜行贴成装饰板）。 */
+    public static boolean isMaintenanceDuctTapeRepair(TileEntity te, ItemStack stack) {
+        if (!GT_LOADED || !(te instanceof IGregTechTileEntity) || stack == null || stack.getItem() == null) {
+            return false;
+        }
+        try {
+            IMetaTileEntity mte = ((IGregTechTileEntity) te).getMetaTileEntity();
+            if (!(mte instanceof gregtech.api.metatileentity.implementations.MTEHatchMaintenance)) {
+                return false;
+            }
+            return gregtech.api.util.GTOreDictUnificator.isItemStackInstanceOf(stack, "craftingDuctTape");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 查询格雷科技 {@code IGregTechTileEntity} 的指定朝向面当前是否已安装覆盖板。 */
+    public static boolean hasGregTechCoverAtSide(TileEntity te, net.minecraftforge.common.util.ForgeDirection side) {
+        if (!GT_LOADED || !(te instanceof IGregTechTileEntity)
+                || side == null || side == net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
+            return false;
+        }
+        try {
+            return ((IGregTechTileEntity) te).hasCoverAtSide(side);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 调用格雷科技原版九宫格切分规则计算点击面及局部命中偏移对应的目标覆盖板/扳手作用面。 */
+    public static net.minecraftforge.common.util.ForgeDirection resolveGregTechWrenchingSide(
+            net.minecraftforge.common.util.ForgeDirection clickedFace, float hitX, float hitY, float hitZ) {
+        if (!GT_LOADED || clickedFace == null || clickedFace == net.minecraftforge.common.util.ForgeDirection.UNKNOWN) {
+            return net.minecraftforge.common.util.ForgeDirection.UNKNOWN;
+        }
+        try {
+            return gregtech.api.util.GTUtility.determineWrenchingSide(clickedFace, hitX, hitY, hitZ);
+        } catch (Throwable ignored) {
+            return clickedFace;
+        }
     }
 
     private static Field findFieldRecursive(Class<?> c, String name) {

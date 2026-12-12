@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>提供对以下实时数据的只读访问：
  * <ul>
  *   <li>所有可在世界中杂交的确定性突变（2、3、4 亲本）及其所需底块；</li>
- *   <li>所有 {@code IMutationPool} 突变池（池内任意 2 种不同成员杂交）；</li>
+ *   <li>所有 {@code IMutationPool} 突变池（池内两株亲本可同种）；</li>
  *   <li>同时支持 CropsNH 种子袋与所有原版/模组替代种子的 {@code CropRegistry} 作物识别；</li>
  *   <li>作物所需的土壤（{@code getSoilsForNEI}）与底块（{@code getSubSoilsForNEI}）；</li>
  *   <li>种子袋三维属性（{@code Growth/Gain/Resistance}）读取与 CropsNH 园艺铲识别。</li>
@@ -790,6 +790,11 @@ public final class CropsNhRegistryBridge {
     public static String identifySeedCropId(ItemStack stack) {
         if (!isAvailable() || stack == null || stack.getItem() == null || stack.stackSize <= 0) return null;
         try {
+            if (stack.hasTagCompound() && stack.getTagCompound().hasKey("crop", 8)
+                    && stack.getItem().getClass().getName().startsWith("com.gtnewhorizon.cropsnh.")) {
+                String id = stack.getTagCompound().getString("crop");
+                if (!id.isEmpty()) return id;
+            }
             Object card = mCropRegGetByStack.invoke(cropRegistryInst, stack);
             if (card != null) {
                 return String.valueOf(mCropGetId.invoke(card));
@@ -925,12 +930,12 @@ public final class CropsNhRegistryBridge {
                 if (pool == null) continue;
                 String name = String.valueOf(mPoolGetName.invoke(pool));
                 Collection<?> members = (Collection<?>) mPoolGetMembers.invoke(pool);
-                if (members == null || members.size() < 3) continue;
+                if (members == null || members.size() < 2) continue;
                 List<String> mIds = new ArrayList<>(members.size());
                 for (Object mc : members) {
                     if (mc != null) mIds.add(String.valueOf(mCropGetId.invoke(mc)));
                 }
-                if (mIds.size() >= 3) {
+                if (mIds.size() >= 2) {
                     out.add(new CropsNhPlanner.MutationPoolDef(name, mIds));
                 }
             }
@@ -1330,7 +1335,7 @@ public final class CropsNhRegistryBridge {
                                                      List<String> knownMembers,
                                                      List<CropsNhPlanner.CropMutationEdge> deterministicMutations,
                                                      Map<ItemKey, Integer> availableStock) {
-        if (knownMembers == null || knownMembers.size() < 2) return Collections.emptyList();
+        if (knownMembers == null || knownMembers.isEmpty()) return Collections.emptyList();
         Set<String> detPairs = new HashSet<>();
         if (deterministicMutations != null) {
             for (CropsNhPlanner.CropMutationEdge de : deterministicMutations) {
@@ -1346,7 +1351,7 @@ public final class CropsNhRegistryBridge {
         List<String> bestPair = null;
         int bestPenalty = Integer.MAX_VALUE;
         for (int i = 0; i < lim; i++) {
-            for (int j = i + 1; j < lim; j++) {
+            for (int j = i; j < lim; j++) {
                 String p1 = knownMembers.get(i);
                 String p2 = knownMembers.get(j);
                 // 严格排除库存中缺少所需 y-1 土壤或 y-2 底块的不可生长亲本！
@@ -1358,6 +1363,7 @@ public final class CropsNhRegistryBridge {
                 String n2 = CropsNhPlanner.normalizeId(p2);
                 String pk = n1.compareTo(n2) <= 0 ? (n1 + "|" + n2) : (n2 + "|" + n1);
                 int penalty = detPairs.contains(pk) ? 500 : 0;
+                if (i == j) penalty += 5; // 条件相同优先两种不同亲本。
                 // 优先选择自身不需要稀有 y-2 底块的亲本（易于大量种植！）
                 if (cropRequiresSubSoil(p1)) penalty += 20;
                 if (cropRequiresSubSoil(p2)) penalty += 20;
