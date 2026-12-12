@@ -771,7 +771,7 @@ public final class CropsNhPlanner {
                     continue;
                 }
                 int offScore = statScore(c.growth, c.gain, c.resistance, targetGrowth, targetGain, maxResistance);
-                if (offScore > weakestParentScore) {
+                if (offScore > weakestParentScore && offScore > bestHeldTargetStatScore) {
                     if (c.mature) {
                         FarmAction act = new FarmAction(ActionType.HARVEST_UPGRADE_PARENT, c.pos, targetCropId,
                                 RtsI18n.zhEn(

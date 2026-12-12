@@ -790,6 +790,11 @@ public final class CropsNhRegistryBridge {
     public static String identifySeedCropId(ItemStack stack) {
         if (!isAvailable() || stack == null || stack.getItem() == null || stack.stackSize <= 0) return null;
         try {
+            if (stack.hasTagCompound() && stack.getTagCompound().hasKey("crop", 8)
+                    && stack.getItem().getClass().getName().startsWith("com.gtnewhorizon.cropsnh.")) {
+                String id = stack.getTagCompound().getString("crop");
+                if (!id.isEmpty()) return id;
+            }
             Object card = mCropRegGetByStack.invoke(cropRegistryInst, stack);
             if (card != null) {
                 return String.valueOf(mCropGetId.invoke(card));

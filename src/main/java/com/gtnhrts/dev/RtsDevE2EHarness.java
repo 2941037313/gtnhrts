@@ -1862,6 +1862,21 @@ public final class RtsDevE2EHarness {
                 if (wroughtIron != null) {
                     ItemKey wiKey = ItemKeyAdapter.fromStack(wroughtIron);
                     List<com.gtnhrts.recipe.RecipeStep> wiRecipes = com.gtnhrts.recipe.InGameRecipeSource.get().findRecipesProducing(wiKey);
+                    // 直接向当前整合包的熔炉查询铁粉产物，再核对每个声称能烧出铸铁锭的输入。
+                    ItemStack ironDust = GtMachineInspector.isGregTechLoaded()
+                            ? gregtech.api.util.GTOreDictUnificator.get(gregtech.api.enums.OrePrefixes.dust, gregtech.api.enums.Materials.Iron, 1)
+                            : firstOreStack("dustIron");
+                    assertCheck(ironDust != null, "Resolved iron dust for cast iron furnace regression");
+                    if (ironDust != null) {
+                        ItemStack actual = net.minecraft.item.crafting.FurnaceRecipes.smelting().getSmeltingResult(ironDust);
+                        for (com.gtnhrts.recipe.RecipeStep rs : wiRecipes) {
+                            if (rs.kind == com.gtnhrts.recipe.RecipeStep.Kind.SMELTING
+                                    && rs.inputs.get(0).accepts(ItemKeyAdapter.fromStack(ironDust))) {
+                                assertCheck(ItemKeyAdapter.stackMatches(actual, wiKey) && actual.stackSize == rs.primaryOutputCount,
+                                        "Iron dust must smelt into the declared cast iron output: " + rs.recipeId);
+                            }
+                        }
+                    }
                     boolean foundArcNonRecycle = false;
                     boolean foundArcRecycle = false;
                     for (com.gtnhrts.recipe.RecipeStep rs : wiRecipes) {

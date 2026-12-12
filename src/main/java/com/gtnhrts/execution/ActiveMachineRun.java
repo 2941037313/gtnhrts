@@ -1,11 +1,16 @@
 package com.gtnhrts.execution;
 
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.recipe.RecipeStep;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.crafting.FurnaceRecipes;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityFurnace;
 
@@ -25,6 +30,23 @@ public final class ActiveMachineRun {
     public final Map<ItemKey, Integer> remainingFluidsToLoad = new LinkedHashMap<>();
     public final List<ItemKey> catalystsToLoad = new ArrayList<>();
     public final List<ItemKey> catalystsLoaded = new ArrayList<>();
+
+    /** 投料前用实际手里的物品查询熔炉。GT 熔炉会把烧炼产物做一次矿辞统一。 */
+    public String smeltingMismatch(ItemStack input) {
+        RecipeStep recipe = stage.recipe;
+        if (recipe.kind != RecipeStep.Kind.SMELTING && !"gt.recipe.furnace".equals(recipe.machineId)) return null;
+        ItemStack result = assignedStation.type == StationType.VANILLA_FURNACE
+                ? FurnaceRecipes.smelting().getSmeltingResult(input)
+                : gregtech.api.util.GTModHandler.getSmeltingOutput(input, false, null);
+        if (result != null && result.stackSize == recipe.primaryOutputCount
+                && ItemKeyAdapter.stackMatches(result, recipe.primaryOutput)) return null;
+        String actual = result == null ? RtsI18n.zhEn("无产物", "nothing")
+                : result.getDisplayName() + " ×" + result.stackSize;
+        return RtsI18n.zhEnf("%s 中的 %s 会烧出 %s，配方要求 %s ×%d，已停止投料",
+                "%s smelts %s into %s. Expected %s ×%d. Loading stopped.",
+                assignedStation.displayName, input.getDisplayName(), actual,
+                recipe.primaryOutput.displayName, recipe.primaryOutputCount);
+    }
 
     public int collectedOutput;
     public boolean outputBlockedByInventory;

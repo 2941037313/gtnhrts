@@ -13,6 +13,7 @@ import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.ProductionPlanner;
 import com.gtnhrts.recipe.ProductionQueue;
+import com.gtnhrts.recipe.QueuePlanCache;
 import com.gtnhrts.recipe.PinnedRecipeSpec;
 import com.gtnhrts.recipe.RecipeStep;
 import com.gtnhrts.recipe.RecipeTreeNode;
@@ -35,6 +36,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Arrays;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * 涵盖物品搜索、库存查询、多阶段合成规划与执行、生产队列管理、
@@ -308,7 +311,7 @@ public final class CraftingUiApi {
         Item item = GameData.getItemRegistry().getObject(id);
         if (item == null) return null;
         ItemStack st = new ItemStack(item, 1, Math.max(0, meta));
-        ItemKey k = ItemKeyAdapter.fromStack(st);
+        ItemKey k = ItemKeyAdapter.fromRecipeOrNeiStack(st);
         return k != null ? k : ItemKey.of(id, meta, st.getDisplayName());
     }
 
@@ -348,15 +351,46 @@ public final class CraftingUiApi {
     // =========================================================================
 
     public static final class RecipeChoices {
-        public final java.util.Queue<ProductionPlan.PlannedStage> ready = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        public final List<ProductionPlan.PlannedStage> ready = new CopyOnWriteArrayList<>();
         public volatile boolean cancelled;
         public volatile boolean finished;
         public volatile boolean failed;
     }
 
+    // 只在客户端线程访问；后台只向对应结果追加已验算的选项。
+    private final Map<List<?>, RecipeChoices> choiceCache = new LinkedHashMap<>(16, 0.75f, true);
     private long recipeChoiceSerial;
 
-    public RecipeChoices previewRecipeChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node) {
+    public void clearRecipeChoiceCache() {
+        for (RecipeChoices old : choiceCache.values()) old.cancelled = true;
+        choiceCache.clear();
+        if (activeTreeWork != null) activeTreeWork.cancelled = true;
+        treeCache.clear();
+        QueuePlanCache.clear();
+        activeTreeWork = null;
+        previewRows = Collections.emptyList();
+        forcedScan = false;
+        waitingForScan = previewPending = false;
+        previewSerial++;
+    }
+
+    static List<?> choiceCacheKey(int generation, long recipes, long lines, BlockPos3 feet, ItemKey item, int required,
+                                  ItemKey target, int count, ItemKey fluidCell, Map<ItemKey, Integer> stock,
+                                  Map<String, String> pins, List<WorldStation> stations) {
+        List<List<?>> machines = new ArrayList<>(stations.size());
+        for (WorldStation station : stations) machines.add(station.planningProperties());
+        return Arrays.asList(generation, recipes, lines, feet, item, required, target, count, fluidCell, stock, pins, machines);
+    }
+
+    public void refreshChoiceStations() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.thePlayer != null && !StationRegistry.get().hasRecentStationScan(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
+            ClientWarmupManager.get().requestStationScan(mc);
+        }
+    }
+
+
+    public RecipeChoices previewRecipeChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, boolean cachedOnly) {
         RecipeChoices choices = new RecipeChoices();
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || entry == null || entry.getLastPlan() == null || node.item == null) {
@@ -365,7 +399,6 @@ public final class CraftingUiApi {
         }
         ProductionQueue queue = ProductionQueue.get();
         StationRegistry registry = StationRegistry.get();
-        registry.scanAroundPlayer();
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         List<WorldStation> stations = new ArrayList<>(registry.getStationsSortedByDistance(feet));
         Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.collectAvailableStock(mc.thePlayer));
@@ -384,6 +417,17 @@ public final class CraftingUiApi {
         Map<String, String> pins = new LinkedHashMap<>(queue.getEffectivePinnedRecipes(entry));
         ItemKey fluidCell = ItemKeyAdapter.getUniversalFluidCellKey();
         int generation = ClientWarmupManager.currentSessionGeneration();
+        List<?> key = choiceCacheKey(generation, InGameRecipeSource.get().getIndexRevision(),
+                com.gtnhrts.lines.ProductionLineStore.get().getRevision(), feet, item, node.requiredCount,
+                target, count, fluidCell, stock, pins, stations);
+        RecipeChoices cached = choiceCache.get(key);
+        if (cached != null && !cached.failed && !cached.cancelled) return cached;
+        if (cachedOnly) return null;
+        choiceCache.put(key, choices);
+        if (choiceCache.size() > 12) {
+            List<?> oldest = choiceCache.keySet().iterator().next();
+            choiceCache.remove(oldest).cancelled = true;
+        }
         boolean submitted = ClientWarmupManager.runWorldAsync("ui-recipe-choices:" + (++recipeChoiceSerial), () -> {
             try {
                 InGameRecipeSource source = InGameRecipeSource.get();
@@ -394,9 +438,10 @@ public final class CraftingUiApi {
                     if (choices.cancelled || generation != ClientWarmupManager.currentSessionGeneration()) break;
                     String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
                     if (!checked.add(pin)) continue;
-                    pins.put(item.canonicalKey(), pin);
+                    Map<String, String> selected = new LinkedHashMap<>(pins);
+                    selected.put(item.canonicalKey(), pin);
                     ProductionPlan preview = ProductionPlanner.plan(target, count, true, stock, stations, source,
-                            pins, fluidCell, feet);
+                            selected, fluidCell, feet);
                     if (!preview.success) continue;
                     for (ProductionPlan.PlannedStage stage : preview.stages) {
                         if (PinnedRecipeSpec.matchesExactRecipe(stage.recipe, pin)) {
@@ -429,7 +474,7 @@ public final class CraftingUiApi {
                 StationRegistry.get().collectAvailableStock(mc.thePlayer),
                 StationRegistry.get().getStationsSortedByDistance(feet),
                 InGameRecipeSource.get(),
-                ProductionQueue.get().getPinnedRecipes(),
+                ProductionQueue.get().getEffectivePinnedRecipes(target, qty),
                 ItemKeyAdapter.getUniversalFluidCellKey());
     }
 
@@ -556,6 +601,159 @@ public final class CraftingUiApi {
         return TaskManager.get().scanAndReplanQueue();
     }
 
+    private volatile long previewSerial;
+    private int previewGeneration;
+    private boolean waitingForScan;
+    private boolean previewPending;
+
+    private static final class TreeWork {
+        final java.util.concurrent.CompletableFuture<List<ProductionPlan>> result = new java.util.concurrent.CompletableFuture<>();
+        final Map<Integer, ProductionPlan> diagnostics = new java.util.concurrent.ConcurrentHashMap<>();
+        volatile boolean cancelled;
+        volatile boolean computationFailed;
+    }
+
+    // 只在客户端线程读写表；后台线程只发布本次求解的结果。
+    private final Map<List<?>, TreeWork> treeCache = new LinkedHashMap<>(16, 0.75f, true);
+    private TreeWork activeTreeWork;
+    private List<ProductionQueue.QueueEntry> previewRows = Collections.emptyList();
+    private boolean forcedScan;
+
+    public ProductionPlan pendingTreeDiagnostic(ProductionQueue.QueueEntry row) {
+        if (waitingForScan || activeTreeWork == null || row == null) return null;
+        return activeTreeWork.diagnostics.get(previewRows.indexOf(row));
+    }
+
+    public boolean isPreviewPending() {
+        return previewPending && previewGeneration == ClientWarmupManager.currentSessionGeneration();
+    }
+
+    public void requestQueuePreview() {
+        requestQueuePreview(false);
+    }
+
+    public void requestQueuePreview(boolean rescan) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.thePlayer == null || mc.theWorld == null) return;
+        previewSerial++;
+        previewGeneration = ClientWarmupManager.currentSessionGeneration();
+        waitingForScan = previewPending = true;
+        forcedScan |= rescan;
+        if (rescan || !StationRegistry.get().hasRecentStationScan(InputOverrideHandler.getPlayerFeet(mc.thePlayer))) {
+            ClientWarmupManager.get().requestStationScan(mc);
+        }
+    }
+
+    public void tickQueuePreview(Minecraft mc) {
+        if (!waitingForScan || !isPreviewPending() || ClientWarmupManager.get().isStationScanPending()) return;
+        waitingForScan = false;
+        ProductionQueue queue = ProductionQueue.get();
+        List<ProductionQueue.QueueEntry> queued = new ArrayList<>(queue.getEntries());
+        List<ProductionQueue.QueueEntry> rows = new ArrayList<>(queued);
+        ProductionQueue.QueueEntry diagnostic = queue.getLastDiagnosticEntry();
+        if (diagnostic != null && !rows.contains(diagnostic)) rows.add(diagnostic);
+        List<Integer> counts = new ArrayList<>();
+        List<Map<String, String>> pins = new ArrayList<>();
+        List<ProductionPlan> original = new ArrayList<>();
+        for (ProductionQueue.QueueEntry row : rows) {
+            counts.add(row.getCount());
+            pins.add(new LinkedHashMap<>(queue.getEffectivePinnedRecipes(row)));
+            original.add(row.getLastPlan());
+        }
+        final long serial = previewSerial;
+        final int generation = previewGeneration;
+        BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        StationRegistry registry = StationRegistry.get();
+        List<WorldStation> stations = new ArrayList<>(registry.getStationsSortedByDistance(feet));
+        Map<ItemKey, Integer> stock = new LinkedHashMap<>(registry.collectAvailableStock(mc.thePlayer));
+        ItemKey cell = ItemKeyAdapter.getUniversalFluidCellKey();
+        List<ItemKey> targets = new ArrayList<>();
+        for (ProductionQueue.QueueEntry row : rows) targets.add(row.target);
+        List<?> context = QueuePlanCache.context(generation, InGameRecipeSource.get().getIndexRevision(),
+                com.gtnhrts.lines.ProductionLineStore.get().getRevision(), RtsI18n.activeLanguageCode(), feet, cell, stations);
+        List<?> key = Arrays.asList(context, targets, counts, pins, stock);
+        TreeWork cached = treeCache.get(key);
+        // 已确认缺料的树也能复用。手动重扫允许重新探索上次未核实的分支。
+        if (cached != null && cached.result.isDone() && forcedScan && !cached.result.isCompletedExceptionally()
+                && cached.result.getNow(Collections.emptyList()).stream().anyMatch(p -> !p.routeDiagnosticNote.isEmpty())) cached = null;
+        forcedScan = false;
+        if (activeTreeWork != null && activeTreeWork != cached && !activeTreeWork.result.isDone()) {
+            activeTreeWork.cancelled = true;
+        }
+        boolean reuse = cached != null && !cached.cancelled && !cached.computationFailed;
+        TreeWork work = reuse ? cached : new TreeWork();
+        activeTreeWork = work;
+        previewRows = rows;
+        if (!reuse) {
+            treeCache.put(key, work);
+            if (treeCache.size() > 8) treeCache.remove(treeCache.keySet().iterator().next());
+            boolean submitted = ClientWarmupManager.runWorldAsync("queue-preview:" + serial, () -> {
+                Map<ItemKey, Integer> remaining = new LinkedHashMap<>(stock);
+                List<ProductionPlan> plans = new ArrayList<>();
+                long start = System.nanoTime();
+                try {
+                    for (int i = 0; i < rows.size(); i++) {
+                        if (work.cancelled || generation != ClientWarmupManager.currentSessionGeneration())
+                            throw new java.util.concurrent.CancellationException();
+                        final int rowIndex = i;
+                        ItemKey target = targets.get(i);
+                        ProductionPlan plan;
+                        try {
+                            List<?> orderKey = QueuePlanCache.orderKey(context, target, counts.get(i), pins.get(i), remaining);
+                            plan = QueuePlanCache.get(orderKey);
+                            if (plan == null) {
+                                plan = ProductionPlanner.planWithPreview(target, counts.get(i), true,
+                                        remaining, stations, InGameRecipeSource.get(), pins.get(i), cell, feet,
+                                        p -> work.diagnostics.put(rowIndex, p),
+                                        () -> work.cancelled || generation != ClientWarmupManager.currentSessionGeneration());
+                                if (!work.cancelled && generation == ClientWarmupManager.currentSessionGeneration())
+                                    QueuePlanCache.remember(orderKey, plan);
+                            }
+                        } catch (java.util.concurrent.CancellationException e) {
+                            throw e;
+                        } catch (RuntimeException e) {
+                            work.computationFailed = true;
+                            com.gtnhrts.GtnhRtsMod.LOG.error("Recipe queue preview failed for " + target, e);
+                            String reason = RtsI18n.zhEn("配方计算中断，请重扫并规划。错误：", "Recipe check interrupted. Replan. Error: ")
+                                    + e.getClass().getSimpleName();
+                            plan = ProductionPlan.fail(target, counts.get(i), Collections.emptyMap(), Collections.emptyList(),
+                                    RecipeTreeNode.missingLeaf(target, counts.get(i), 0, false, reason), reason);
+                        }
+                        plans.add(plan);
+                        if (plan.success) ProductionQueue.deductBaseResources(remaining, plan.baseResourcesUsed);
+                    }
+                    work.result.complete(plans);
+                    com.gtnhrts.GtnhRtsMod.LOG.debug("Queue tree preview {} took {} ms", targets, (System.nanoTime() - start) / 1_000_000L);
+                } finally {
+                    work.diagnostics.clear();
+                    if (!work.result.isDone()) {
+                        work.computationFailed = true;
+                        work.result.cancel(false);
+                    }
+                }
+            });
+            if (!submitted) {
+                work.computationFailed = true;
+                work.result.cancel(false);
+            }
+        }
+        work.result.whenComplete((plans, error) -> mc.func_152344_a((Runnable) () -> {
+            if (serial != previewSerial || generation != ClientWarmupManager.currentSessionGeneration()) return;
+            previewPending = false;
+            if (error != null || plans == null || !queued.equals(queue.getEntries()) || diagnostic != queue.getLastDiagnosticEntry()) return;
+            for (int i = 0; i < rows.size(); i++) {
+                ProductionQueue.QueueEntry row = rows.get(i);
+                if (original.get(i) != row.getLastPlan() || counts.get(i) != row.getCount()
+                        || !pins.get(i).equals(queue.getEffectivePinnedRecipes(row))) {
+                    if (original.get(i) == row.getLastPlan() || row.getLastPlan() == null) requestQueuePreview();
+                    return;
+                }
+            }
+            for (int i = 0; i < rows.size(); i++) rows.get(i).setLastPlan(plans.get(i));
+            if (diagnostic != null && diagnostic.getLastPlan().success) queue.restoreDiagnosticEntry(diagnostic);
+        }));
+    }
+
     public UiActionResult startQueueAll() {
         boolean ok = TaskManager.get().startQueueProduction();
         return ok
@@ -585,6 +783,14 @@ public final class CraftingUiApi {
         ProductionQueue.get().pinRecipe(item, machineOrRecipeId);
     }
 
+    public void forgetSuccessfulRoute(ItemKey target) {
+        ProductionQueue queue = ProductionQueue.get();
+        queue.forgetSuccessfulRoute(target);
+        if (queue.size() > 0 || queue.getLastDiagnosticEntry() != null) {
+            requestQueuePreview();
+        }
+    }
+
     public void clearPinnedRecipes() {
         ProductionQueue.get().clearPinnedRecipes();
     }
@@ -592,7 +798,7 @@ public final class CraftingUiApi {
     public boolean unpinRecipe(String canonicalItemKey) {
         boolean removed = ProductionQueue.get().unpinRecipe(canonicalItemKey);
         if (removed) {
-            scanAndReplanQueue();
+            requestQueuePreview();
         }
         return removed;
     }

@@ -12,6 +12,8 @@ import java.util.Set;
  * 流体统一采用 {@code registryId = "fluid:<fluidName>"}，数量单位为毫桶（mB / L）。
  */
 public final class ItemKey {
+    static final String NEI_FLUID_DISPLAY_ID = "NotEnoughItems:neiFluidDisplay";
+    private static final String LEGACY_NEI_FLUID_PREFIX = NEI_FLUID_DISPLAY_ID + "#fluid=";
     public static final int WILDCARD_META = 32767;
     public static final String FLUID_PREFIX = "fluid:";
     /** 匠魂冶炼炉内部熔融金属/液体的虚拟流体键前缀（绝不会灌装进 GT 流体单元）。 */
@@ -155,16 +157,24 @@ public final class ItemKey {
         return canonicalKey;
     }
 
+    /** 老版本把 NEI 流体图标存成了带液体的物品。恢复目标时只修正这种图标。 */
+    public static ItemKey fromSavedTarget(String id, int meta, String name) {
+        if (id.startsWith(LEGACY_NEI_FLUID_PREFIX) && id.length() > LEGACY_NEI_FLUID_PREFIX.length()) {
+            return fluid(id.substring(LEGACY_NEI_FLUID_PREFIX.length()), name);
+        }
+        return name == null ? of(id, meta) : of(id, meta, name);
+    }
+
     public static ItemKey fromCanonicalKey(String canonical) {
         if (canonical == null || canonical.isEmpty()) return null;
         int at = canonical.lastIndexOf('@');
-        if (at <= 0) return of(canonical, 0);
+        if (at <= 0) return fromSavedTarget(canonical, 0, null);
         String reg = canonical.substring(0, at);
         int m = 0;
         try {
             m = Integer.parseInt(canonical.substring(at + 1));
         } catch (NumberFormatException ignored) {}
-        return of(reg, m);
+        return fromSavedTarget(reg, m, null);
     }
 
     @Override

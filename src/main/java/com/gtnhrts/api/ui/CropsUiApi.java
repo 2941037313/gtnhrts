@@ -170,7 +170,7 @@ public final class CropsUiApi {
         String normCrop = targetCrop != null ? targetCrop.trim() : "";
         if (normCrop.isEmpty()) return null;
         String normZone = optionalZoneId != null ? optionalZoneId.trim() : "";
-        final String key = RtsI18n.activeLanguageCode() + "|" + normCrop.toLowerCase(Locale.ROOT) + "|" + normZone;
+        final String key = CropsFarmZoneStore.get().worldId() + "|" + RtsI18n.activeLanguageCode() + "|" + normCrop.toLowerCase(Locale.ROOT) + "|" + normZone;
         long now = System.currentTimeMillis();
         CachedPreview cached = previewCache.get(key);
         if (cached != null && (now - cached.computedAtMs) < PREVIEW_CACHE_TTL_MS) {
@@ -311,14 +311,17 @@ public final class CropsUiApi {
                                             int cropY,
                                             ItemKey optionalUnderSoilBlock) {
         String zid = (id == null || id.trim().isEmpty())
-                ? ("farm_" + (System.currentTimeMillis() % 100000))
+                ? ("farm_" + java.util.UUID.randomUUID())
                 : id.trim();
         CropsFarmZone zone = new CropsFarmZone(zid, name, x1, z1, x2, z2, cropY, optionalUnderSoilBlock);
         if (!zone.isValid()) {
             return UiActionResult.fail("INVALID_ZONE", RtsI18n.zhEn("农田区域必须至少 3x3 且 Y 在 3..250 之间。", "Farm zone must be at least 3x3 with Y between 3 and 250."));
         }
         boolean ok = CropsFarmZoneStore.get().putZone(zone);
-        if (ok) invalidatePreviewCache();
+        if (ok) {
+            com.gtnhrts.features.crops.CropPageState.selectZone(CropsFarmZoneStore.get(), zid);
+            invalidatePreviewCache();
+        }
         return ok
                 ? UiActionResult.ok(RtsI18n.zhEn("已保存农田区域: ", "Saved farm zone: ") + zone.name + " (" + zone.widthX() + "x" + zone.lengthZ() + ")")
                 : UiActionResult.fail("SAVE_FAILED", RtsI18n.zhEn("保存农田区域失败。", "Failed to save farm zone."));

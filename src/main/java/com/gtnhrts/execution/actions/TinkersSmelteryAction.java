@@ -136,9 +136,12 @@ public final class TinkersSmelteryAction implements IExecutionStep {
     private int totalLiquidBeforeWave = 0;
     private int lastObservedTotalLiquid = 0;
     private final java.util.Map<String, Integer> fluidsSnapshotBeforeLoad = new java.util.LinkedHashMap<>();
-    private Slot pendingMeltSource;
+    private ItemStack pendingMeltItem;
+    private int lastMeltSlot = -1;
+    private boolean recheckedMeltWindow;
+    private int meltRetries;
     private MeltLoadSpec pendingMeltSpec;
-    private int pendingSourceCount;
+    private int stockBeforeMelt;
     private int pendingMeltTicks;
     private int noFuelTicks = 0;
 
@@ -506,7 +509,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.FAILED;
         }
         if (walkOpen == null) {
-            if (mc.theWorld.blockExists(smelteryPos.x, smelteryPos.y, smelteryPos.z)) {
+            if (pendingMeltItem == null && mc.theWorld.blockExists(smelteryPos.x, smelteryPos.y, smelteryPos.z)) {
                 TileEntity preTe = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
                 List<String> preFluids = new ArrayList<>();
                 for (FluidStack fs : TinkersRecipeBridge.getSmelteryFluids(preTe)) {
@@ -532,6 +535,13 @@ public final class TinkersSmelteryAction implements IExecutionStep {
         if (st == Status.DONE) {
             walkOpen = null;
             TileEntity te = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
+            if (pendingMeltItem != null) {
+                // 重新开窗只用于核对上一件，保留本波已投的数量和熔液基线。
+                recheckedMeltWindow = true;
+                pendingMeltTicks = 0;
+                phase = Phase.MELT_LOAD;
+                return Status.RUNNING;
+            }
             fluidBeforeWave = TinkersRecipeBridge.getSmelteryFluidAmount(te, castFluidName);
             totalLiquidBeforeWave = TinkersRecipeBridge.getSmelteryTotalLiquid(te);
             lastObservedTotalLiquid = totalLiquidBeforeWave;
@@ -549,7 +559,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             }
             waveItems = 0;
             batchLoadedAny = 0;
-            pendingMeltSource = null;
+            meltRetries = 0;
             noFuelTicks = 0;
             waitTicks = 0;
             phase = Phase.MELT_LOAD;
@@ -585,56 +595,71 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             failureReason = "Smeltery GUI closed unexpectedly while loading";
             return Status.FAILED;
         }
+        if (com.gtnhrts.execution.HeadlessContainerHelper.isPlayerOwnedWindow(mc)) {
+            return Status.RUNNING;
+        }
         if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
             clicker.tick(mc);
             return Status.RUNNING;
         }
 
-        if (pendingMeltSource != null) {
-            // 匠魂可能在两个同步包之间就熔掉新放入的锭。等光标清空后，以原料槽的减量核实这次移动。
-            int remaining = pendingMeltSource.getHasStack() ? pendingMeltSource.getStack().stackSize : 0;
-            if (remaining >= pendingSourceCount) {
-                if (++pendingMeltTicks > 60) {
-                    failureReason = "冶炼炉投料未确认，原料槽数量未减少 @" + smelteryPos;
-                    return Status.FAILED;
-                }
-                return Status.RUNNING;
-            }
-            if (pendingMeltSpec != null) {
-                pendingMeltSpec.loadedThisVisit++;
-                batchLoadedAny++;
-            } else {
-                waveItems++;
-            }
-            itemsLoadedTotal++;
-            pendingMeltSource = null;
+        TileEntity controller = mc.theWorld.getTileEntity(smelteryPos.x, smelteryPos.y, smelteryPos.z);
+        List<Slot> emptySmelterySlots = new ArrayList<>();
+        boolean hasControllerSlots = false;
+        for (Object obj : open.inventorySlots) {
+            Slot slot = (Slot) obj;
+            if (controller == null || slot.inventory != controller) continue;
+            hasControllerSlots = true;
+            if (!slot.getHasStack()) emptySmelterySlots.add(slot);
+        }
+        if (emptySmelterySlots.stream().anyMatch(slot -> slot.xDisplayPosition >= 0 && slot.yDisplayPosition >= 0)) {
+            emptySmelterySlots.removeIf(slot -> slot.xDisplayPosition < 0 || slot.yDisplayPosition < 0);
+        }
+        if (!hasControllerSlots) {
+            failureReason = "当前窗口没有目标冶炼炉的投料槽 @" + smelteryPos;
+            return Status.FAILED;
         }
 
-        // 查找所有可见的空闲冶炼炉槽位（被滚动条隐藏的槽位 yDisplayPosition < 0）
-        List<Slot> emptySmelterySlots = new ArrayList<>();
-        for (Object obj : open.inventorySlots) {
-            if (!(obj instanceof Slot)) continue;
-            Slot s = (Slot) obj;
-            if (ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
-            if (!s.getHasStack() && s.xDisplayPosition >= 0 && s.yDisplayPosition >= 0) {
-                emptySmelterySlots.add(s);
-            }
-        }
-        if (emptySmelterySlots.isEmpty()) {
-            // 兜底回退：若遇到自定义 GUI 布局，检查所有非玩家区域的空槽位
-            for (Object obj : open.inventorySlots) {
-                if (!(obj instanceof Slot)) continue;
-                Slot s = (Slot) obj;
-                if (!ContainerSlotAdapter.isPlayerInventorySlot(s) && !s.getHasStack()) {
-                    emptySmelterySlots.add(s);
+        if (pendingMeltItem != null) {
+            // 点击结束后先给服务端几个 tick 回包，忽略鼠标拿起一整组时的暂时减量。
+            if (++pendingMeltTicks < 4) return Status.RUNNING;
+            int stock = countMeltItem(mc, pendingMeltItem);
+            if (stockBeforeMelt - stock == 1) {
+                if (pendingMeltSpec != null) {
+                    pendingMeltSpec.loadedThisVisit++;
+                    batchLoadedAny++;
+                } else {
+                    waveItems++;
                 }
+                itemsLoadedTotal++;
+                meltRetries = 0;
+                pendingMeltItem = null;
+            } else if (!recheckedMeltWindow) {
+                if (pendingMeltTicks < 20) return Status.RUNNING;
+                com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                phase = Phase.MELT_OPEN;
+                return Status.RUNNING;
+            } else {
+                Slot dst = lastMeltSlot >= 0 && lastMeltSlot < open.inventorySlots.size()
+                        ? open.getSlot(lastMeltSlot) : null;
+                boolean sameItemInFurnace = dst != null && dst.inventory == controller
+                        && sameMeltItem(dst.getStack(), pendingMeltItem);
+                if (stock != stockBeforeMelt || sameItemInFurnace || meltRetries >= 2) {
+                    failureReason = "冶炼炉投料未确认：" + pendingMeltItem.getDisplayName() + "，背包 "
+                            + stockBeforeMelt + " → " + stock + "，炉槽 " + lastMeltSlot + " @" + smelteryPos;
+                    return Status.FAILED;
+                }
+                // 新窗口确认背包里一件也没少、炉槽也无该原料，才允许再投。
+                meltRetries++;
+                GtnhRtsMod.LOG.info("[SmelteryMelt] Retrying {} after window resync ({}/2) @{}",
+                        pendingMeltItem.getDisplayName(), meltRetries, smelteryPos);
+                pendingMeltItem = null;
             }
         }
 
         // 并行异步多物品批量装炉模式：按 tick 节拍限流（每 tick 移动 1 格），严防 C0E 点击包刷爆服务端！
         if (loadWaveOnly && batchMeltSpecs != null && !batchMeltSpecs.isEmpty()) {
             if (!emptySmelterySlots.isEmpty()) {
-                Slot dst = emptySmelterySlots.get(0);
                 for (MeltLoadSpec spec : batchMeltSpecs) {
                     if (spec.stage.recipe.inputs.isEmpty()) continue;
                     // [FIX-015]：受本波次炉缸可用液体余量上限（maxItemsThisVisit）约束，防止超塞导致原料卡在 waitingSlots 不熔化
@@ -645,7 +670,7 @@ public final class TinkersSmelteryAction implements IExecutionStep {
                     IngredientSpec inputSpec = spec.stage.recipe.inputs.get(0);
                     Slot src = findPlayerSlotMatching(open, inputSpec);
                     if (src == null) continue;
-                    enqueueMeltInput(open, src, dst, spec);
+                    enqueueMeltInput(mc, open, src, emptySmelterySlots, spec);
                     return Status.RUNNING;
                 }
             }
@@ -713,7 +738,6 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.RUNNING;
         }
 
-        Slot dst = emptySmelterySlots.get(0);
         Slot src = findPlayerSlotMatching(open, inputSpec);
         if (src == null) {
             if (waveItems > 0) {
@@ -730,13 +754,37 @@ public final class TinkersSmelteryAction implements IExecutionStep {
             return Status.FAILED;
         }
         // 按 tick 节拍逐件装炉（GuiClickDriver 跨 tick 执行点击，确保调用 closeScreen 前鼠标光标干净无残留）
-        enqueueMeltInput(open, src, dst, null);
+        enqueueMeltInput(mc, open, src, emptySmelterySlots, null);
         return Status.RUNNING;
     }
 
-    private void enqueueMeltInput(Container open, Slot src, Slot dst, MeltLoadSpec spec) {
-        pendingMeltSource = src;
-        pendingSourceCount = src.getStack().stackSize;
+    private static boolean sameMeltItem(ItemStack stack, ItemStack sample) {
+        return stack != null && stack.isItemEqual(sample) && ItemStack.areItemStackTagsEqual(stack, sample);
+    }
+
+    private static int countMeltItem(Minecraft mc, ItemStack sample) {
+        int total = 0;
+        for (ItemStack stack : mc.thePlayer.inventory.mainInventory) {
+            if (sameMeltItem(stack, sample)) {
+                total += stack.stackSize;
+            }
+        }
+        return total;
+    }
+
+    private void enqueueMeltInput(Minecraft mc, Container open, Slot src, List<Slot> emptySlots, MeltLoadSpec spec) {
+        // 轮流使用空槽，避免刚投过的格子在两次同步之间又被当作空格。
+        Slot dst = emptySlots.get(0);
+        for (Slot slot : emptySlots) {
+            if (slot.slotNumber > lastMeltSlot) {
+                dst = slot;
+                break;
+            }
+        }
+        lastMeltSlot = dst.slotNumber;
+        pendingMeltItem = src.getStack().copy();
+        stockBeforeMelt = countMeltItem(mc, pendingMeltItem);
+        recheckedMeltWindow = false;
         pendingMeltSpec = spec;
         pendingMeltTicks = 0;
         clicker.enqueueMoveExact(open, src, dst, 1);

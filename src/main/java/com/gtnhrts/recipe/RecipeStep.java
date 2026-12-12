@@ -306,6 +306,26 @@ public final class RecipeStep {
     public final List<ItemAmount> extraOutputs;
     /** 可选的可合成工具耐久/等级品质评分（例如 GT 元工具 / 铁路撬棍，Bug #9）。 */
     public final int toolQualityScore;
+    private volatile String successfulRouteSignature;
+
+    String successfulRouteSignature() {
+        String signature = successfulRouteSignature;
+        if (signature == null) {
+            signature = PinnedRecipeSpec.computeSuccessfulRouteSignature(this);
+            successfulRouteSignature = signature;
+        }
+        return signature;
+    }
+
+    /** 手动指定矿辞材料只收窄本次取料。成功记录仍需能识别配方表里的原始配方。 */
+    RecipeStep withPinnedInputs(List<IngredientSpec> narrowedInputs, List<IngredientSpec> narrowedGrid) {
+        RecipeStep copy = new RecipeStep(recipeId, kind, machineId, minTier, requiredCircuit,
+                requiredHeat, requiresCleanroom, isRecycle, outputChance, actualFluidOutputSlots,
+                primaryOutputSlotIndex, durationTicks, narrowedInputs, narrowedGrid, shaped,
+                primaryOutput, primaryOutputCount, extraOutputs, toolQualityScore);
+        copy.successfulRouteSignature = successfulRouteSignature();
+        return copy;
+    }
 
     public RecipeStep(String recipeId, Kind kind, String machineId, int minTier, int requiredCircuit,
                       int durationTicks, List<IngredientSpec> inputs, List<IngredientSpec> craftingGrid,
@@ -420,23 +440,26 @@ public final class RecipeStep {
      * 流体数量（mB）按 1/144（约合 1 锭当量）折算，使流体配方与固体配方能够公平比价。
      */
     public double consumedInputsPerOutput() {
+        double outNorm = (primaryOutput.isFluid() || primaryOutput.isSmelteryFluid())
+                ? (primaryOutputCount / 144.0) : primaryOutputCount;
+        return materialCostPerBatch() / Math.max(0.01, outNorm);
+    }
+
+    public double materialCostPerBatch() {
         double consumed = 0.0;
         for (IngredientSpec in : inputs) {
             if (!in.nonConsumed && !in.isProgrammedCircuit) {
                 ItemKey rep = !in.alternatives.isEmpty() ? in.alternatives.get(0) : null;
-                boolean isFl = rep != null && (rep.isFluid() || rep.isSmelteryFluid());
-                if (isFl && rep.isFluid() && "water".equalsIgnoreCase(rep.getFluidName())) {
-                    // Bug #106：免费的无限水绝不能按每桶 7 个金属锭的高昂成本计价（否则消耗 1000mB 普通水的直接配方
-                    // 会在评分上输给需要跑 320 批慢速蒸馏室才能产出的 200mB 蒸馏水配方！）。
-                    consumed += in.count / 10000.0;
-                } else {
-                    consumed += isFl ? (in.count / 144.0) : in.count;
-                }
+                consumed += materialUnits(rep, in.count);
             }
         }
-        double outNorm = (primaryOutput.isFluid() || primaryOutput.isSmelteryFluid())
-                ? (primaryOutputCount / 144.0) : primaryOutputCount;
-        return consumed / Math.max(0.01, outNorm);
+        return consumed;
+    }
+
+    static double materialUnits(ItemKey item, int count) {
+        if (item == null || (!item.isFluid() && !item.isSmelteryFluid())) return count;
+        if (item.isFluid() && "water".equalsIgnoreCase(item.getFluidName())) return count / 10000.0;
+        return count / 144.0;
     }
 
     public static int euToTier(int euPerTick) {

@@ -16,8 +16,11 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 
@@ -33,9 +36,20 @@ public final class JobRecoveryManager {
         public final boolean queueMode;
         public final List<BlockPos3> inFlightMachines;
         public final long savedAtMs;
+        /** null 仅供兼容没有保存钉选的旧快照；空表表示本单启动时未钉选。 */
+        public final Map<String, String> recipePins;
+        public final Map<String, String> confirmedRecipes;
 
         public RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount,
                                 boolean queueMode, List<BlockPos3> inFlightMachines, long savedAtMs) {
+            this(target, originalCount, baselineInvCount, queueMode, inFlightMachines, savedAtMs, null, Collections.emptyMap());
+        }
+
+        public RecoverySnapshot(ItemKey target, int originalCount, int baselineInvCount, boolean queueMode,
+                                List<BlockPos3> inFlightMachines, long savedAtMs, Map<String, String> recipePins,
+                                Map<String, String> confirmedRecipes) {
+            this.recipePins = recipePins == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(recipePins));
+            this.confirmedRecipes = Collections.unmodifiableMap(new LinkedHashMap<>(confirmedRecipes));
             this.target = target;
             this.originalCount = Math.max(1, originalCount);
             this.baselineInvCount = Math.max(0, baselineInvCount);
@@ -46,14 +60,21 @@ public final class JobRecoveryManager {
             this.savedAtMs = savedAtMs;
         }
 
-        static RecoverySnapshot beginOrder(Minecraft mc, ItemKey target, int count, boolean queueMode) {
+        static RecoverySnapshot beginOrder(Minecraft mc, ItemKey target, int count, boolean queueMode,
+                                           Map<String, String> recipePins) {
             return new RecoverySnapshot(target, count, countTargetInInventory(mc, target), queueMode,
-                    Collections.emptyList(), System.currentTimeMillis());
+                    Collections.emptyList(), System.currentTimeMillis(), recipePins, Collections.emptyMap());
         }
 
         /** 重规划只更新机器清单。初始库存和原订单数量必须始终成对保存。 */
         public RecoverySnapshot checkpoint(boolean queueMode, List<BlockPos3> machines, long savedAtMs) {
-            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, machines, savedAtMs);
+            return checkpoint(queueMode, machines, savedAtMs, confirmedRecipes);
+        }
+
+        private RecoverySnapshot checkpoint(boolean queueMode, List<BlockPos3> machines, long savedAtMs,
+                                            Map<String, String> confirmed) {
+            return new RecoverySnapshot(target, originalCount, baselineInvCount, queueMode, machines, savedAtMs,
+                    recipePins, confirmed);
         }
 
         /** 根据玩家当前实时背包持有量计算仍需生产的剩余目标物品数量。 */
@@ -61,12 +82,20 @@ public final class JobRecoveryManager {
             int produced = Math.max(0, currentInvCount - baselineInvCount);
             return Math.max(0, originalCount - produced);
         }
+
+        private boolean hasSameProgress(RecoverySnapshot previous) {
+            return previous != null && Objects.equals(target, previous.target)
+                    && originalCount == previous.originalCount && baselineInvCount == previous.baselineInvCount
+                    && queueMode == previous.queueMode && inFlightMachines.equals(previous.inFlightMachines)
+                    && Objects.equals(recipePins, previous.recipePins) && confirmedRecipes.equals(previous.confirmedRecipes);
+        }
     }
 
     private static final JobRecoveryManager INSTANCE = new JobRecoveryManager();
     private RecoverySnapshot memorySnapshot;
     private String checkedWorldDimKey = "";
     private boolean diskCheckedForKey;
+    private boolean snapshotSavedToDisk;
 
     private JobRecoveryManager() {}
 
@@ -79,6 +108,7 @@ public final class JobRecoveryManager {
         this.memorySnapshot = null;
         this.checkedWorldDimKey = "";
         this.diskCheckedForKey = false;
+        this.snapshotSavedToDisk = false;
     }
 
     public static List<BlockPos3> collectInFlightPositions(List<ActiveMachineRun> runningRuns) {
@@ -117,20 +147,22 @@ public final class JobRecoveryManager {
                 collectInFlightPositions(runningRuns), System.currentTimeMillis()));
     }
 
-    void saveActiveProgress(Minecraft mc, RecoverySnapshot order, boolean queueMode, List<ActiveMachineRun> runs) {
-        saveSnapshotDirect(mc, order.checkpoint(queueMode, collectInFlightPositions(runs), System.currentTimeMillis()));
+    void saveActiveProgress(Minecraft mc, RecoverySnapshot order, boolean queueMode, ProductionJob job) {
+        saveSnapshotDirect(mc, order.checkpoint(queueMode, collectInFlightPositions(job.getRunningRunsSnapshot()),
+                System.currentTimeMillis(), job.getConfirmedRecipes()));
     }
 
     public void saveSnapshotDirect(Minecraft mc, RecoverySnapshot snap) {
         if (snap == null) return;
         String key = resolveWorldDimKey(mc);
+        // 等待同一台机器时，每秒检查仍会触发。仅当恢复所需的数据有变化时重写快照。
+        if (snapshotSavedToDisk && key != null && key.equals(checkedWorldDimKey)
+                && snap.hasSameProgress(memorySnapshot)) return;
         this.memorySnapshot = snap;
         this.checkedWorldDimKey = key != null ? key : "";
         this.diskCheckedForKey = true;
         File f = resolveFile(mc, true);
-        if (f != null) {
-            writeSnapshot(f, snap);
-        }
+        snapshotSavedToDisk = f != null && tryWriteSnapshot(f, snap);
     }
 
     public RecoverySnapshot load(Minecraft mc) {
@@ -145,6 +177,7 @@ public final class JobRecoveryManager {
         this.checkedWorldDimKey = key;
         this.diskCheckedForKey = true;
         this.memorySnapshot = loaded;
+        this.snapshotSavedToDisk = loaded != null;
         return loaded;
     }
 
@@ -155,6 +188,7 @@ public final class JobRecoveryManager {
     public void clear(Minecraft mc) {
         String key = resolveWorldDimKey(mc);
         this.memorySnapshot = null;
+        this.snapshotSavedToDisk = false;
         this.checkedWorldDimKey = key != null ? key : "";
         this.diskCheckedForKey = true;
         File f = resolveFile(mc, false);
@@ -219,6 +253,10 @@ public final class JobRecoveryManager {
 
     public static void writeSnapshot(File file, RecoverySnapshot snap) {
         if (file == null || snap == null) return;
+        tryWriteSnapshot(file, snap);
+    }
+
+    private static boolean tryWriteSnapshot(File file, RecoverySnapshot snap) {
         Properties p = new Properties();
         p.setProperty("registryId", snap.target.registryId);
         p.setProperty("meta", Integer.toString(snap.target.meta));
@@ -227,6 +265,11 @@ public final class JobRecoveryManager {
         p.setProperty("baselineInvCount", Integer.toString(snap.baselineInvCount));
         p.setProperty("queueMode", Boolean.toString(snap.queueMode));
         p.setProperty("savedAtMs", Long.toString(snap.savedAtMs));
+        if (snap.recipePins != null) {
+            p.setProperty("hasRecipePins", "true");
+            snap.recipePins.forEach((item, pin) -> p.setProperty("pin." + item, pin));
+        }
+        snap.confirmedRecipes.forEach((item, pin) -> p.setProperty("confirmed." + item, pin));
         StringBuilder mb = new StringBuilder();
         for (BlockPos3 pos : snap.inFlightMachines) {
             if (mb.length() > 0) mb.append(';');
@@ -235,8 +278,10 @@ public final class JobRecoveryManager {
         p.setProperty("inFlightMachines", mb.toString());
         try (OutputStreamWriter w = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
             p.store(w, "GTNH-RTS Interruption Recovery Snapshot");
+            return true;
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[JobRecovery] Failed to write recovery snapshot: {}", t.toString());
+            return false;
         }
     }
 
@@ -266,7 +311,14 @@ public final class JobRecoveryManager {
                     }
                 }
             }
-            return new RecoverySnapshot(ItemKey.of(reg, meta, name), orig, base, qMode, machines, savedAt);
+            Map<String, String> pins = new LinkedHashMap<>();
+            Map<String, String> confirmed = new LinkedHashMap<>();
+            for (String key : p.stringPropertyNames()) {
+                if (key.startsWith("pin.")) pins.put(key.substring("pin.".length()), p.getProperty(key));
+                if (key.startsWith("confirmed.")) confirmed.put(key.substring("confirmed.".length()), p.getProperty(key));
+            }
+            return new RecoverySnapshot(ItemKey.fromSavedTarget(reg, meta, name), orig, base, qMode, machines, savedAt,
+                    Boolean.parseBoolean(p.getProperty("hasRecipePins")) ? pins : null, confirmed);
         } catch (Throwable t) {
             GtnhRtsMod.LOG.warn("[JobRecovery] Failed to read recovery snapshot: {}", t.toString());
             return null;

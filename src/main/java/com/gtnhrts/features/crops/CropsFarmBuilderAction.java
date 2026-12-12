@@ -66,6 +66,16 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
 
     private final CropsFarmZone zone;
     private final List<String> parentSeedCropIds;
+    Map<String,Integer> reserved = Collections.emptyMap();
+    BlockPos3 needsSeedBackup;
+
+    private boolean reserveSeed(Minecraft mc, String id) {
+        int count = CropSeedBank.held(mc,id);
+        int others = reserved.getOrDefault(CropsNhPlanner.normalizeId(id),0);
+        if (count > Math.max(others,1)) return false;
+        boolean planted = CropSeedBank.hasPlant(CropsNhAutoController.scanFarmPlotsInZone(mc.theWorld,zone),id);
+        return CropBreeding.spareForOtherFields(count,others,planted);
+    }
     private final String targetOutputCrop;
     private final CropsNhRegistryBridge.CrossSlotSnipePlan crossSlotSnipePlan;
     private Phase phase = Phase.PREP_MATERIALS;
@@ -128,6 +138,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             return Status.FAILED;
         }
 
+        if (activeStep != null && !safeStep(mc,activeStep)) return Status.FAILED;
         switch (phase) {
             case PREP_MATERIALS:
                 return tickPrepMaterials(mc);
@@ -420,7 +431,8 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             if (skippedSteps.contains(key)) continue;
             // 若对应亲本种子已耗尽（剩余 0 个），则跳过该格播种（仍完成其余所有步骤并干净移交控制权！）
             if (cand.type == CropsFarmBuilderPlanner.StepType.PLANT_PARENT_SEED
-                    && findSeedSlotInInv(mc, cand.seedCropHint) < 0) {
+                    && (findSeedSlotInInv(mc, cand.seedCropHint) < 0
+                        || reserveSeed(mc,cand.seedCropHint))) {
                 skippedSteps.add(key);
                 continue;
             }
@@ -435,6 +447,11 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             return Status.DONE;
         }
 
+        needsSeedBackup = null;
+        if (!safeStep(mc,next)) {
+            if (needsSeedBackup != null) return Status.RUNNING;
+            return Status.FAILED;
+        }
         activeStep = next;
         statusText = RtsI18n.zhEn("建田: ", "Farm build: ") + next;
         switch (next.type) {
@@ -580,6 +597,33 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             return handleStepFailure("Cannot reach " + activeStep);
         }
         return Status.RUNNING;
+    }
+
+    private boolean safeStep(Minecraft mc, CropsFarmBuilderPlanner.BuildStep step) {
+        BlockPos3 p = step.pos;
+        if (!CropBreeding.inBounds(zone,p) || com.gtnhrts.world.PassiveBlacklistStore.get().isBlacklisted(p)
+                || new LiveBlockInspector(mc.theWorld).isProtectedContainer(p.x,p.y,p.z)) {
+            failureReason = "建田位置越界或受保护 " + p;
+            return false;
+        }
+        if (p.y <= zone.y && step.type != CropsFarmBuilderPlanner.StepType.PLANT_PARENT_SEED
+                && step.type != CropsFarmBuilderPlanner.StepType.PLACE_CROP_STICKS) {
+            BlockPos3 cp = new BlockPos3(p.x,zone.y,p.z);
+            if (com.gtnhrts.world.PassiveBlacklistStore.get().isBlacklisted(cp)) {
+                failureReason = "不能改动受保护作物的下层 " + cp;
+                return false;
+            }
+            TileEntity te = mc.theWorld.getTileEntity(cp.x,cp.y,cp.z);
+            if (CropsNhAutoController.isCropStickTile(te) && CropsNhAutoController.tileHasPlantedCrop(te)) {
+                CropsNhPlanner.CropPlotState plant = CropsNhRegistryBridge.readPlotState(cp,te);
+                if (plant == null || CropSeedBank.lastPlant(mc,CropsNhAutoController.scanFarmPlotsInZone(mc.theWorld,zone),plant)) {
+                    if (plant != null && activeStep == null) needsSeedBackup = cp;
+                    failureReason = "改造前请先留种 " + cp + (plant == null ? "" : " " + plant.cropId);
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private Status tickInteractAct(Minecraft mc) {
@@ -1049,9 +1093,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         // 1. 实时 CropsNH CropRegistry 精确匹配（100% 覆盖 CropsNH 种子袋及所有原版/模组替代种子！）
         if (CropsNhRegistryBridge.isAvailable()) {
             String identified = CropsNhRegistryBridge.identifySeedCropId(st);
-            if (identified != null && CropsNhPlanner.cropIdMatches(identified, cropIdLower)) {
-                return true;
-            }
+            if (identified != null) return CropsNhPlanner.cropIdMatches(identified, cropIdLower);
         }
         String stripped = cropIdLower.contains(":")
                 ? cropIdLower.substring(cropIdLower.lastIndexOf(':') + 1)
@@ -1088,6 +1130,17 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> st : sortedStorages) {
                 Map<ItemKey, Integer> map = st.getValue();
                 if (map == null) continue;
+                ItemKey best = null;
+                int score = Integer.MIN_VALUE;
+                for (Map.Entry<ItemKey,Integer> e : map.entrySet()) {
+                    if (e.getValue() <= 0 || !e.getKey().registryId.contains("#seed=")) continue;
+                    ItemStack bag = ItemKeyAdapter.toStack(e.getKey());
+                    if (!CropsNhPlanner.cropIdMatches(CropsNhRegistryBridge.identifySeedCropId(bag), cropId)) continue;
+                    int[] v = CropsNhRegistryBridge.readSeedStatsFromStack(bag);
+                    int rank = CropsNhPlanner.statScore(v[0],v[1],v[2],23,31,1);
+                    if (rank > score) { best = e.getKey(); score = rank; }
+                }
+                if (best != null) return best;
                 for (ItemKey cand : candidates) {
                     if (countMatchingInMap(map, cand) > 0) return cand;
                 }

@@ -380,6 +380,13 @@ public final class WorldStation {
                 smelteryFluidInventoryKnown, smelteryFluids);
     }
 
+    /** 机器实例在重扫后会重新创建。缓存比较规划所读取的实际属性。 */
+    public List<?> planningProperties() {
+        return java.util.Arrays.asList(pos, telemetryPos, type, machineId, displayName, tier, metaTileId,
+                configuredCircuit, heatCapacity, insideCleanroom, extraMachineIds, inputBuses, outputBuses,
+                inputHatches, outputHatches, smelteryFluidInventoryKnown, smelteryFluids);
+    }
+
     public boolean isUnderpowered() {
         return extraMachineIds.contains("gt:underpowered");
     }

@@ -4,7 +4,9 @@ import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.baritone.BaritoneEngine;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.api.Goals;
+import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.compat.StorageDrawerBridge;
+import com.gtnhrts.execution.TankContainerFill;
 import com.gtnhrts.execution.gui.ContainerSlotAdapter;
 import com.gtnhrts.execution.gui.GuiClickDriver;
 import com.gtnhrts.recipe.ItemKey;
@@ -17,6 +19,7 @@ import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
+import net.minecraftforge.fluids.FluidStack;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -241,6 +244,8 @@ public final class StorageFetchAction implements IExecutionStep {
     private int drawerPendingSyncTicks;
     private int drawerLastInvCount = -1;
     private ItemKey drawerLastKey;
+    private ItemKey lastTankContainer;
+    private final java.util.Set<ItemKey> rejectedTankContainers = new java.util.HashSet<>();
     private int lastLoggedDrawerSlot = -2;
     private int wirelessWaitTicks;
     private int wirelessRetries;
@@ -255,6 +260,7 @@ public final class StorageFetchAction implements IExecutionStep {
     private Map<ItemKey, Integer> digitalTankInitialInvCounts;
     /** [FIX-044]：标记本次取物是否因玩家背包容量/预留空槽触顶而作为部分波次提前收尾（提前收尾时容器内仍有余货，不可标记耗尽）。 */
     private boolean stoppedByInventorySpace;
+    private boolean tankContainerUnavailable;
     /** [FIX-044]：标记本次取物是否因达到单次访问最大发包预算而提前收尾。 */
     private boolean hitWithdrawPacketCap;
     /** [FIX-040 / FIX-044]：当前目标存储容器内仍需作为「实体物品」保留的净定额（已扣除基地其他存储箱中的匹配实体库存）。 */
@@ -314,10 +320,15 @@ public final class StorageFetchAction implements IExecutionStep {
     public int getRequestingStage() { return requestingStage; }
     public boolean stoppedByInventorySpace() { return stoppedByInventorySpace; }
 
+    public boolean canTryOtherStorage() {
+        return tankContainerUnavailable;
+    }
+
     /** 返回本次在背包空间充足条件下扫描完毕后，当前存储容器已无法继续提供的剩余请求物料键集合（FIX-044）。 */
     public java.util.Set<ItemKey> getStorageExhaustedKeys() {
         return ZeroProgressExhaustionPolicy.collectStorageExhaustedKeys(
-                remainingToTake, stoppedByInventorySpace, hitWithdrawPacketCap, !failureReason.isEmpty());
+                remainingToTake, stoppedByInventorySpace, hitWithdrawPacketCap,
+                !failureReason.isEmpty() && !tankContainerUnavailable);
     }
 
     @Override
@@ -650,17 +661,15 @@ public final class StorageFetchAction implements IExecutionStep {
                         drawerLastInvCount = -1;
                     } else {
                         drawerPendingSyncTicks++;
-                        if (drawerPendingSyncTicks < 10) {
+                        if (drawerPendingSyncTicks < 40) {
                             return Status.RUNNING;
                         }
                         drawerPendingSyncTicks = 0;
-                        drawerStallTicks++;
+                        rejectedTankContainers.add(lastTankContainer);
+                        GtnhRtsMod.LOG.info("[StorageFetch] Tank at {} did not fill {} with {}; trying another container",
+                                chestPos, lastTankContainer, drawerLastKey);
                         drawerLastKey = null;
                         drawerLastInvCount = -1;
-                        if (drawerStallTicks >= 4) {
-                            StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
-                            return fetchedAnything ? Status.DONE : Status.FAILED;
-                        }
                     }
                 }
                 com.gtnhrts.baritone.control.InputOverrideHandler.AimHit aim =
@@ -672,8 +681,6 @@ public final class StorageFetchAction implements IExecutionStep {
                 }
                 net.minecraftforge.fluids.FluidStack tankFs =
                         com.gtnhrts.compat.UnifiedStorageBridge.readStandaloneFluidTank(te);
-                boolean isBcTank = com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
-                        .isBuildCraftColumnTankClass(te.getClass().getName());
                 for (Map.Entry<ItemKey, Integer> req : remainingToTake.entrySet()) {
                     int need = req.getValue();
                     ItemKey key = req.getKey();
@@ -682,14 +689,14 @@ public final class StorageFetchAction implements IExecutionStep {
                             || !tankFs.getFluid().getName().equalsIgnoreCase(key.getFluidName())) {
                         continue;
                     }
-                    int emptySlot = findEmptyFluidContainerPlayerInvSlot(mc, isBcTank);
+                    int emptySlot = findEmptyFluidContainerPlayerInvSlot(mc, tankFs);
                     if (emptySlot < 0) {
-                        if (!fetchedAnything) {
-                            failureReason = "玩家背包缺少空流体单元或空桶，无法从流体储罐提取 " + key.displayName;
-                            return Status.FAILED;
-                        }
+                        // 保留未取得的数量。ProductionJob 会把这个来源标为本轮不可取，并检查其它库存。
                         StationRegistry.get().refreshClientSyncedStorageAt(mc.theWorld, chestPos);
-                        return Status.DONE;
+                        if (fetchedAnything) return Status.DONE;
+                        tankContainerUnavailable = true;
+                        failureReason = "找不到能从储罐 " + chestPos + " 取出" + key.displayName + "的可用容器";
+                        return Status.FAILED;
                     }
                     ItemStack emptySample = mc.thePlayer.inventory.mainInventory[emptySlot];
                     if (emptySample != null && emptySample.stackSize > 1 && countFreeMainInvSlots(mc) <= 0) {
@@ -712,9 +719,11 @@ public final class StorageFetchAction implements IExecutionStep {
                     }
                     drawerLastKey = key;
                     drawerLastInvCount = countInPlayerMainInv(mc, key);
+                    lastTankContainer = ItemKeyAdapter.fromStack(emptySample);
                     com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(800L);
-                    BaritoneEngine.get().input().setLookTarget(aim.rotation, false);
-                    BaritoneEngine.get().input().rightClickBlockNow(mc, aim);
+                    boolean sneak = TankContainerFill.check(emptySample, tankFs, true) == TankContainerFill.SNEAK;
+                    InputOverrideHandler.rightClickBlockWithSneak(mc, emptySample, chestPos.x, chestPos.y,
+                            chestPos.z, aim.hit.sideHit, aim.hit.hitVec, sneak);
                     drawerCooldownTicks = 3;
                     return Status.RUNNING;
                 }
@@ -924,10 +933,12 @@ public final class StorageFetchAction implements IExecutionStep {
                         }
                         return Status.RUNNING;
                     }
-                    Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(slots);
+                    FluidStack available = tankFs != null ? tankFs : ItemKeyAdapter.toFluidStack(nextFluidKey, 1000);
+                    Slot emptyContainerSlot = findEmptyFluidContainerGuiSlot(slots, available);
                     if (emptyContainerSlot == null) {
                         if (!fetchedAnything) {
-                            failureReason = "玩家背包缺少空流体单元或空桶，无法从超级缸提取 " + nextFluidKey.displayName;
+                            tankContainerUnavailable = true;
+                            failureReason = "找不到能从超级缸 " + chestPos + " 取出" + nextFluidKey.displayName + "的可用容器";
                         }
                         phase = Phase.CLOSING;
                         return Status.RUNNING;
@@ -1156,36 +1167,35 @@ public final class StorageFetchAction implements IExecutionStep {
     }
 
     /** 在玩家主背包中查找可用于从独立储罐（铁桶鼓 / BC 储罐）右键取液的空流体容器槽位（0..35，FIX-069）。 */
-    private static int findEmptyFluidContainerPlayerInvSlot(Minecraft mc, boolean preferRegistryContainer) {
+    private int findEmptyFluidContainerPlayerInvSlot(Minecraft mc, FluidStack fluid) {
         ItemStack[] inv = mc.thePlayer.inventory.mainInventory;
         int fallback = -1;
-        for (int i = 0; i < inv.length; i++) {
+        int noRoom = -1;
+        boolean hasRoom = countFreeMainInvSlots(mc) > 0;
+        int limit = com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(inv.length);
+        for (int i = 0; i < limit; i++) {
             ItemStack st = inv[i];
-            if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
-            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st) || !ItemKeyAdapter.isEmptyFluidContainer(st)) {
+            if (st == null || (!rejectedTankContainers.isEmpty()
+                    && rejectedTankContainers.contains(ItemKeyAdapter.fromStack(st)))) continue;
+            TankContainerFill mode = TankContainerFill.check(st, fluid, true);
+            if (mode == TankContainerFill.UNAVAILABLE) continue;
+            if (!hasRoom && st.stackSize > 1) {
+                if (noRoom < 0) noRoom = i;
                 continue;
             }
-            boolean isRegCont = net.minecraftforge.fluids.FluidContainerRegistry.isEmptyContainer(st);
-            if (preferRegistryContainer) {
-                if (isRegCont) return i;
-                if (fallback < 0) fallback = i;
-            } else {
-                if (ItemKeyAdapter.isPartialFluidContainer(st)) return i;
-                if (fallback < 0) fallback = i;
-            }
+            if (mode == TankContainerFill.NORMAL) return i;
+            if (fallback < 0) fallback = i;
         }
-        return fallback;
+        return fallback >= 0 ? fallback : noRoom;
     }
 
     /** 在已打开容器的玩家槽位中查找可放入 GT 超级缸 0 号输入槽灌装的空流体容器（优先通用流体单元 UFC，FIX-069）。 */
-    private static Slot findEmptyFluidContainerGuiSlot(ContainerSlotAdapter slots) {
+    private static Slot findEmptyFluidContainerGuiSlot(ContainerSlotAdapter slots, FluidStack fluid) {
         Slot fallback = null;
         for (Slot ps : slots.playerSlots) {
             ItemStack st = ps.getStack();
             if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
-            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st) || !ItemKeyAdapter.isEmptyFluidContainer(st)) {
-                continue;
-            }
+            if (TankContainerFill.check(st, fluid, false) == TankContainerFill.UNAVAILABLE) continue;
             if (ItemKeyAdapter.isPartialFluidContainer(st)) {
                 return ps;
             }

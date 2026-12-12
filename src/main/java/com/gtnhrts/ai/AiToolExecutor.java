@@ -292,7 +292,7 @@ public final class AiToolExecutor {
 
         ProductionPlan plan = ProductionPlanner.plan(
                 res.key, count, true, stock, stations,
-                InGameRecipeSource.get(), ProductionQueue.get().getPinnedRecipes(),
+                InGameRecipeSource.get(), ProductionQueue.get().getEffectivePinnedRecipes(res.key, count),
                 ItemKeyAdapter.getUniversalFluidCellKey());
 
         JsonObject out = okObj();
@@ -358,7 +358,7 @@ public final class AiToolExecutor {
                     res.key, count, true,
                     StationRegistry.get().collectAvailableStock(mc.thePlayer),
                     StationRegistry.get().getStationsSortedByDistance(feet),
-                    InGameRecipeSource.get(), ProductionQueue.get().getPinnedRecipes(),
+                    InGameRecipeSource.get(), ProductionQueue.get().getEffectivePinnedRecipes(res.key, count),
                     ItemKeyAdapter.getUniversalFluidCellKey());
             JsonArray missing = new JsonArray();
             for (ProductionPlan.MissingRequirement mr : diag.missing) {
@@ -600,6 +600,22 @@ public final class AiToolExecutor {
             out.addProperty("stopped", true);
             return out.toString();
         }
+        if ("pause".equals(action)) {
+            ctrl.pauseBreeding();
+            return toolCropsControl(mc, new JsonObject());
+        }
+        if ("resume".equals(action)) {
+            if (!ctrl.resumeBreeding()) return errJson(ctrl.getStatusText());
+            return toolCropsControl(mc,new JsonObject());
+        }
+        if ("seed_bank".equals(action)) {
+            JsonObject result = okObj();
+            JsonArray rows = new JsonArray();
+            for (String row : com.gtnhrts.features.crops.CropSeedBank.list(mc))
+                rows.add(new com.google.gson.JsonPrimitive(row));
+            result.add("seeds",rows);
+            return result.toString();
+        }
         if ("list_zones".equals(action)) {
             JsonObject out = okObj();
             JsonArray arr = new JsonArray();
@@ -618,6 +634,7 @@ public final class AiToolExecutor {
             out.addProperty("available", com.gtnhrts.features.crops.CropsNhAutoController.isAvailable());
             out.addProperty("active", ctrl.isActive());
             out.addProperty("buildingFarm", ctrl.isBuildingFarm());
+            out.addProperty("checkpoint", ctrl.hasCheckpoint());
             out.addProperty("mode", ctrl.getMode().name());
             out.addProperty("stage", ctrl.getCurrentStageLabel());
             out.addProperty("status", ctrl.getStatusText());
@@ -632,7 +649,13 @@ public final class AiToolExecutor {
         boolean alsoStat = getBool(args, "alsoStatLevelAfter", false);
 
         boolean ok;
-        if ("start_mutate".equals(action)) {
+        if (ctrl.isActive()) return errJson("请先停止当前育种任务");
+        if ("start_parallel".equals(action)) {
+            java.util.List<com.gtnhrts.features.crops.CropsFarmZone> zones = new java.util.ArrayList<>();
+            for (String id : getString(args,"zoneIds","").split(","))
+                zones.add(com.gtnhrts.features.crops.CropsFarmZoneStore.get().getZone(id.trim()));
+            ok = ctrl.startParallel(zones,targetCrop,alsoStat,maxGr,maxGa,maxRe);
+        } else if ("start_mutate".equals(action)) {
             ok = ctrl.startAutoMutation(targetCrop);
         } else if ("start_stat".equals(action)) {
             ok = ctrl.startStatLeveling(targetCrop, maxGr, maxGa, maxRe);
@@ -946,7 +969,7 @@ public final class AiToolExecutor {
         Item item = GameData.getItemRegistry().getObject(regId);
         if (item == null) return null;
         ItemStack st = new ItemStack(item, 1, Math.max(0, meta));
-        ItemKey k = ItemKeyAdapter.fromStack(st);
+        ItemKey k = ItemKeyAdapter.fromRecipeOrNeiStack(st);
         return k != null ? k : ItemKey.of(regId, meta, st.getDisplayName());
     }
 

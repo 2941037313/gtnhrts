@@ -40,6 +40,16 @@ class Round2ExecutionReliabilityTest {
     }
 
     @Test
+    void cannerWaitsForBothSulfuricFuelCellsBeforeRequestingMore() {
+        assertEquals(-1, MachineProcessAction.InputTopUpLogic.confirmedPour(2000, 18000, 17000, 8));
+        assertEquals(2000, MachineProcessAction.InputTopUpLogic.confirmedPour(2000, 18000, 16000, 7));
+        assertEquals(1000, MachineProcessAction.InputTopUpLogic.confirmedPour(2000, 18000, 17000, 0));
+        assertEquals(1000, MachineProcessAction.InputTopUpLogic.confirmedPour(1000, 18000, 16000, 0));
+        assertEquals(0, MachineProcessAction.InputTopUpLogic.confirmedPour(0, 18000, 16000, 0));
+        assertEquals(0, MachineProcessAction.InputTopUpLogic.confirmedPour(2000, 18000, 18000, 0));
+    }
+
+    @Test
     void reopeningMachineOnlyCreditsConfirmedTransfers() {
         assertTrue(MachineProcessAction.InputTopUpLogic.canDiscardWindowClicks(true, false, true));
         assertTrue(MachineProcessAction.InputTopUpLogic.canDiscardWindowClicks(true, true, false));

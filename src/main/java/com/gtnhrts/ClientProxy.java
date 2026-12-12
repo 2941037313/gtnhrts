@@ -68,6 +68,7 @@ public class ClientProxy extends CommonProxy {
     @Override
     public void postInit(FMLPostInitializationEvent event) {
         NeiBridge.init();
+        com.gtnhrts.core.ClientWarmupManager.get().registerRecipeReloadListener();
         com.gtnhrts.ai.AiAgentController.get().startLocalServerIfEnabled();
         GtnhRtsMod.LOG.info("GTNH RTS Commander client ready.");
     }

@@ -267,8 +267,9 @@ public final class AiToolSchema {
                 RtsI18n.zhEn("控制 CropsNH 自动农田建设、确定杂交、杂交池双层定向突变培育与自动提属性（Gr/Ga/Re）。",
                         "Control CropsNH auto-farm building, targeted dual-layer cross-breeding mutation, and stat leveling (Gr/Ga/Re)."),
                 paramsObj(
-                        prop("action", "string", RtsI18n.zhEn("操作：status / stop / list_zones / start_mutate / start_stat / start_zone_mutate / start_zone_stat", "Action: status / stop / list_zones / start_mutate / start_stat / start_zone_mutate / start_zone_stat")),
+                        prop("action", "string", RtsI18n.zhEn("操作：status / pause / resume / stop / seed_bank / list_zones / start_parallel / start_mutate / start_stat / start_zone_mutate / start_zone_stat", "Action: status / pause / resume / stop / seed_bank / list_zones / start_parallel / start_mutate / start_stat / start_zone_mutate / start_zone_stat")),
                         prop("targetCrop", "string", RtsI18n.zhEn("目标作物 ID 或名称（如 'ferrofern'、'malaxia'）", "Target crop ID or name (e.g. 'ferrofern', 'malaxia')")),
+                        prop("zoneIds", "string", "start_parallel 使用逗号分隔的农田 ID，首个为主田"),
                         prop("zoneId", "string", RtsI18n.zhEn("农田区 ID（用于 start_zone_mutate / start_zone_stat，留空自动生成）", "Farm zone ID (for start_zone_mutate / start_zone_stat)")),
                         prop("x1", "integer", RtsI18n.zhEn("划定农田区起点 X1（>=3x3）", "Farm zone start X1 (>=3x3)")),
                         prop("z1", "integer", RtsI18n.zhEn("划定农田区起点 Z1", "Farm zone start Z1")),
@@ -278,7 +279,7 @@ public final class AiToolSchema {
                         prop("alsoStatLevelAfter", "boolean", RtsI18n.zhEn("突变出目标作物后是否自动继续提属性，默认 false", "Automatically stat-level after mutating target crop (default false)")),
                         prop("maxGr", "integer", RtsI18n.zhEn("提属性目标 Growth 上限（1..23），默认 21", "Target max Growth stat (1..23, default 21)")),
                         prop("maxGa", "integer", RtsI18n.zhEn("提属性目标 Gain 上限（1..31），默认 31", "Target max Gain stat (1..31, default 31)")),
-                        prop("maxRe", "integer", RtsI18n.zhEn("提属性目标 Resistance 上限（0..31），默认 0", "Target max Resistance stat (0..31, default 0)"))
+                        prop("maxRe", "integer", RtsI18n.zhEn("提属性目标 Resistance 上限（1..31），默认 1", "Target max Resistance stat (1..31, default 1)"))
                 ), "action"));
 
         tools.add(fnTool("bees_control",

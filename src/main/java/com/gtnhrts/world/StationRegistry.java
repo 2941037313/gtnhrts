@@ -5,9 +5,12 @@ import com.gtnhrts.RtsConfig;
 import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.execution.TankContainerFill;
 import com.gtnhrts.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.recipe.InGameRecipeSource.WaterContainer;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.recipe.ProductionQueue;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockWorkbench;
 import net.minecraft.client.Minecraft;
@@ -23,6 +26,7 @@ import net.minecraft.tileentity.TileEntityFurnace;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
 
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -74,6 +78,17 @@ public final class StationRegistry {
     private static final long STOCK_CACHE_TTL_MS = 250L;
     private static final long CLIENT_SYNCED_REFRESH_TTL_MS = 500L;
     private int storageRevision = 0;
+    private long lastStationScanNanos;
+    private BlockPos3 lastStationScanFeet;
+
+    public boolean hasRecentStationScan(BlockPos3 feet) {
+        return feet.equals(lastStationScanFeet) && System.nanoTime() - lastStationScanNanos < 2_000_000_000L;
+    }
+
+    private void recordStationScan(BlockPos3 feet) {
+        lastStationScanFeet = feet;
+        lastStationScanNanos = System.nanoTime();
+    }
     private long lastClientSyncedRefreshMs = 0L;
     private Map<ItemKey, Integer> cachedAvailableStock;
     private Map<ItemKey, Integer> cachedAvailableStockReadOnly;
@@ -117,6 +132,7 @@ public final class StationRegistry {
     }
 
     public void clear() {
+        lastStationScanFeet = null;
         stations.clear();
         allDiscoveredStations.clear();
         storageContents.clear();
@@ -151,9 +167,7 @@ public final class StationRegistry {
         if (dim != lastDimension || !worldKey.equals(lastWorldKey)) {
             flushStorageCacheIfNeeded(true);
             clear();
-            lastDimension = dim;
-            lastWorldKey = worldKey;
-            StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots, storageLastUpdatedMs);
+            loadWorldStorageAndRoutes(mc, worldKey, dim);
             PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
             com.gtnhrts.lines.ProductionLineStore.get().ensureLoadedFor(worldKey, dim);
@@ -189,6 +203,14 @@ public final class StationRegistry {
         }
     }
 
+    private void loadWorldStorageAndRoutes(Minecraft mc, String worldKey, int dim) {
+        lastDimension = dim;
+        lastWorldKey = worldKey;
+        StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots, storageLastUpdatedMs);
+        File routesDir = new File(mc.mcDataDir, "config/gtnhrts/successful_routes");
+        ProductionQueue.get().useSuccessfulRecipeWorld(new File(routesDir, worldKey + ".json"));
+    }
+
     /** 在退出存档或断开服务器连接时，立即将待写入的存储缓存变更刷入磁盘。 */
     public void onWorldUnloadOrDisconnect() {
         flushStorageCacheIfNeeded(true);
@@ -196,6 +218,7 @@ public final class StationRegistry {
         com.gtnhrts.features.crops.CropsFarmZoneStore.get().clearMemory();
         StorageAccessConfig.get().clearMemory();
         com.gtnhrts.execution.JobRecoveryManager.get().clearMemoryCache();
+        ProductionQueue.get().useSuccessfulRecipeWorld(null);
         bumpStorageRevision();
         lastDimension = Integer.MIN_VALUE;
         lastWorldKey = "";
@@ -406,9 +429,7 @@ public final class StationRegistry {
         if (dim != lastDimension || !worldKey.equals(lastWorldKey)) {
             flushStorageCacheIfNeeded(true);
             clear();
-            lastDimension = dim;
-            lastWorldKey = worldKey;
-            StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots, storageLastUpdatedMs);
+            loadWorldStorageAndRoutes(mc, worldKey, dim);
             PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
         } else {
@@ -625,6 +646,7 @@ public final class StationRegistry {
 
         flushStorageCacheIfNeeded(false);
         bumpStorageRevision();
+        recordStationScan(feet);
         return stations.size();
     }
 
@@ -686,9 +708,7 @@ public final class StationRegistry {
                     if (dim != lastDimension || !worldKey.equals(lastWorldKey)) {
                         flushStorageCacheIfNeeded(true);
                         clear();
-                        lastDimension = dim;
-                        lastWorldKey = worldKey;
-                        StorageCacheStore.load(worldKey, dim, storageContents, storageFreeSlots, storageLastUpdatedMs);
+                        loadWorldStorageAndRoutes(mc, worldKey, dim);
                         PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
                         StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
                     } else {
@@ -941,6 +961,7 @@ public final class StationRegistry {
                 flushStorageCacheIfNeeded(false);
                 bumpStorageRevision();
 
+                recordStationScan(feet);
                 long elapsedMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
                 com.gtnhrts.core.ClientWarmupManager.logPerf("station_initial_scan", elapsedMs,
                         "stations=" + stations.size() + " storages=" + storageContents.size() + " ticks=" + ticksSpent);
@@ -1025,7 +1046,17 @@ public final class StationRegistry {
         // 1a. [FIX-069]：纯独立流体储罐（ExtraUtilities 铁桶鼓 TileEntityDrum 与 BuildCraft 储罐 TileTank）
         if (com.gtnhrts.compat.UnifiedStorageBridge.isStandaloneFluidTank(te)) {
             WorldStation storage = WorldStation.storage(pos, resolveStorageDisplayName(world, pos, null));
-            return hasBucketOfWater(te) ? storage.withExtraTag("gtnhrts:water_source") : storage;
+            net.minecraftforge.fluids.FluidStack water = com.gtnhrts.compat.UnifiedStorageBridge.readStandaloneFluidTank(te);
+            if (water == null || water.getFluid() != net.minecraftforge.fluids.FluidRegistry.WATER
+                    || water.amount < 1000) return storage;
+            for (WaterContainer container : WaterContainer.values()) {
+                ItemStack empty = ItemKeyAdapter.toStack(container.empty);
+                if (TankContainerFill.check(empty, water, true, container.filled)
+                        != TankContainerFill.UNAVAILABLE) {
+                    storage = storage.withExtraTag("gtnhrts:water_source").withExtraTag(container.tankCapability);
+                }
+            }
+            return storage;
         }
 
         // 蓄水仓有专用的灌桶界面。它和普通流体输入仓共用 GT 方块 ID。
@@ -1389,11 +1420,6 @@ public final class StationRegistry {
         }
     }
 
-    private static boolean hasBucketOfWater(TileEntity te) {
-        net.minecraftforge.fluids.FluidStack fluid = com.gtnhrts.compat.UnifiedStorageBridge.readStandaloneFluidTank(te);
-        return fluid != null && fluid.amount >= 1000 && fluid.getFluid() == net.minecraftforge.fluids.FluidRegistry.WATER;
-    }
-
     /** 同一座蓄水池或铁路集水器的各方块共享水量，换源时按控制器去重。 */
     public static BlockPos3 waterTankIdentity(World world, BlockPos3 pos) {
         TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
@@ -1425,6 +1451,12 @@ public final class StationRegistry {
     /** 优先找能灌完整批的最近水源。已知水量都不够时，先用能多装几桶的，最后才试未同步的罐。 */
     public WorldStation nextWaterSource(World world, BlockPos3 feet, Set<BlockPos3> tried,
                                         Set<BlockPos3> dryTanks, int remainingBuckets) {
+        return nextWaterSource(world, feet, tried, dryTanks, remainingBuckets, null);
+    }
+
+    public WorldStation nextWaterSource(World world, BlockPos3 feet, Set<BlockPos3> tried,
+                                        Set<BlockPos3> dryTanks, int remainingBuckets,
+                                        java.util.function.Predicate<net.minecraftforge.fluids.FluidStack> canFillAtStandaloneTank) {
         int needed = Math.max(1, remainingBuckets);
         WorldStation fallback = null;
         int bestBuckets = -1;
@@ -1439,6 +1471,7 @@ public final class StationRegistry {
                         .readStandaloneFluidTank(world.getTileEntity(p.x, p.y, p.z));
                 if (water == null || water.getFluid() != net.minecraftforge.fluids.FluidRegistry.WATER
                         || water.amount < 1000) continue;
+                if (canFillAtStandaloneTank != null && !canFillAtStandaloneTank.test(water)) continue;
                 buckets = water.amount / 1000;
             } else {
                 Block block = world.getBlock(p.x, p.y, p.z);

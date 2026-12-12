@@ -313,6 +313,12 @@ public final class ProductionLineAction implements IExecutionStep {
                             : st.getMaxStackSize();
                     int actualMove = Math.min(itemCountToMove, Math.max(1, dstSpace));
                     int actualSatisfied = key.isFluid() ? actualMove * perCellMb : actualMove;
+                    String mismatch = run.smeltingMismatch(st);
+                    if (mismatch != null) {
+                        failureReason = mismatch;
+                        phase = Phase.FEED_CLOSE;
+                        return Status.RUNNING;
+                    }
                     clicker.enqueueMoveExact(open, src, dst, actualMove);
                     req.setValue(Math.max(0, need - actualSatisfied));
                     decrementRunRemaining(key, actualSatisfied);

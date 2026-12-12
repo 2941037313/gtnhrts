@@ -235,7 +235,8 @@ public final class ItemKeyAdapter {
 
         public static boolean isSpecificMaterialOreTag(String tag) {
             if (tag == null || tag.length() < 4) return false;
-            if (tag.startsWith("craftingTool") || tag.startsWith("any") || tag.startsWith("dye")
+            // ingotAnyIron、dustAnyIron 等标签包括多种材料，只能表达输入接受范围。
+            if (tag.startsWith("craftingTool") || tag.startsWith("any") || tag.contains("Any") || tag.startsWith("dye")
                     || tag.startsWith("listAll") || tag.startsWith("crop") || tag.startsWith("seed")
                     || tag.startsWith("food") || tag.startsWith("flower") || tag.startsWith("tree")
                     || tag.startsWith("bee")) {
@@ -574,6 +575,12 @@ public final class ItemKeyAdapter {
      */
     public static FluidStack getDisplayFluid(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return null;
+        Item item = stack.getItem();
+        String regName = getCachedRegistryId(item);
+        // NEI 的流体图标也实现了容器接口。数量可以为零，流体身份仍然有效。
+        if (ItemKey.NEI_FLUID_DISPLAY_ID.equals(regName) && item instanceof IFluidContainerItem) {
+            return ((IFluidContainerItem) item).getFluid(stack);
+        }
         if (GtMachineInspector.isGregTechLoaded()) {
             try {
                 FluidStack gtDisp = GTUtility.getFluidFromDisplayStack(stack);
@@ -582,8 +589,6 @@ public final class ItemKeyAdapter {
                 }
             } catch (LinkageError | RuntimeException ignored) {}
         }
-        Item item = stack.getItem();
-        String regName = getCachedRegistryId(item);
         if ("ae2fc:fluid_drop".equals(regName) || item.getClass().getName().endsWith("ItemFluidDrop")) {
             if (stack.hasTagCompound() && stack.getTagCompound().hasKey("Fluid", 8)) {
                 String fname = stack.getTagCompound().getString("Fluid");
@@ -710,10 +715,20 @@ public final class ItemKeyAdapter {
                 com.gtnhrts.client.RtsI18n.tr("gtnhrts.item.ufc", "Universal Fluid Cell"));
     }
 
+    // CropsNH 共用同一物品 ID。把品种与三维一起放进库存键，避免不同种子袋合并。
+    private static String cropSuffix(ItemStack stack, String registry) {
+        if (!stack.hasTagCompound() || !registry.regionMatches(true, 0, "cropsnh:", 0, 8)) return "";
+        net.minecraft.nbt.NBTTagCompound t = stack.getTagCompound();
+        String crop = t.getString("crop");
+        if (crop.isEmpty() || crop.indexOf('#') >= 0 || crop.indexOf('@') >= 0 || crop.indexOf(',') >= 0) return "";
+        return "#seed=" + crop + "," + t.getByte("gr") + "," + t.getByte("ga") + "," + t.getByte("re");
+    }
+
     public static ItemKey fromStack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return null;
         Item item = stack.getItem();
         String regName = getCachedRegistryId(item);
+        regName += cropSuffix(stack, regName);
         int meta = stack.getItemDamage();
         // Bug #114：Forge OreDictionary.WILDCARD_VALUE (32767)、负数通配 meta 以及可损耗工具统一按通配 meta 匹配
         meta = MatchLogic.normalizeMeta(meta, item.isDamageable() && !item.getHasSubtypes());
@@ -778,6 +793,10 @@ public final class ItemKeyAdapter {
         String baseReg = getCachedRegistryId(item);
         if (!MatchLogic.hasMatchingBaseRegistry(baseReg, key.registryId)) {
             return false;
+        }
+        if (key.registryId.contains("#seed=")) {
+            return key.registryId.equals(baseReg + cropSuffix(stack, baseReg))
+                    && MatchLogic.metasMatch(stack.getItemDamage(), key.meta);
         }
         String ticSig = null;
         if (stack.hasTagCompound()) {
@@ -889,6 +908,16 @@ public final class ItemKeyAdapter {
             if (item == null) return null;
             int meta = key.meta == ItemKey.WILDCARD_META ? 0 : key.meta;
             ItemStack out = new ItemStack(item, 1, meta);
+            if (hashIdx > 0 && key.registryId.startsWith("#seed=", hashIdx) && reg.regionMatches(true, 0, "cropsnh:", 0, 8)) {
+                String[] fields = key.registryId.substring(hashIdx + 6).split(",");
+                if (fields.length != 4) return null;
+                net.minecraft.nbt.NBTTagCompound tag = new net.minecraft.nbt.NBTTagCompound();
+                tag.setString("crop", fields[0]);
+                tag.setByte("gr", Byte.parseByte(fields[1]));
+                tag.setByte("ga", Byte.parseByte(fields[2]));
+                tag.setByte("re", Byte.parseByte(fields[3]));
+                out.setTagCompound(tag);
+            }
             if (fluidSuffix != null && !fluidSuffix.isEmpty() && item instanceof IFluidContainerItem) {
                 try {
                     IFluidContainerItem fc = (IFluidContainerItem) item;

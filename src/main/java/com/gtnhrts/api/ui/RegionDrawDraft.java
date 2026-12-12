@@ -16,13 +16,18 @@ public final class RegionDrawDraft {
         STORAGE_WHITELIST,
         STORAGE_BLACKLIST,
         PASSIVE_PROTECTION,
-        PRODUCTION_LINE
+        PRODUCTION_LINE,
+        CROP_FARM
     }
 
     public static final String ROUTE_STORAGE = "STORAGE";
     public static final String ROUTE_LINES = "LINES";
 
+    public static final String ROUTE_CROPS = "SPECIAL";
     private static volatile RegionDrawDraft activeDraft;
+    private final String farmId;
+    private final String farmWorld;
+
 
     public final TargetKind kind;
     public final String label;
@@ -37,9 +42,12 @@ public final class RegionDrawDraft {
                             String existingLineId,
                             String returnRouteName) {
         this.kind = kind != null ? kind : TargetKind.STORAGE_WHITELIST;
+        this.farmId = this.kind == TargetKind.CROP_FARM ? existingLineId : null;
+        this.farmWorld = this.kind == TargetKind.CROP_FARM
+                ? com.gtnhrts.features.crops.CropsFarmZoneStore.get().worldId() : null;
         this.label = (label == null || label.trim().isEmpty()) ? defaultLabelFor(this.kind, lineMode) : label.trim();
         this.lineMode = lineMode;
-        this.existingLineId = (existingLineId == null || existingLineId.trim().isEmpty()) ? null : existingLineId.trim();
+        this.existingLineId = (this.kind != TargetKind.PRODUCTION_LINE || existingLineId == null || existingLineId.trim().isEmpty()) ? null : existingLineId.trim();
         this.returnRouteName = (returnRouteName == null || returnRouteName.trim().isEmpty()) ? ROUTE_STORAGE : returnRouteName;
     }
 
@@ -51,6 +59,8 @@ public final class RegionDrawDraft {
                 return RtsI18n.zhEn("黑名单仓储区", "Blacklist Storage Zone");
             case PASSIVE_PROTECTION:
                 return RtsI18n.zhEn("被动产线保护区", "Passive Line Protection Zone");
+            case CROP_FARM:
+                return RtsI18n.zhEn("杂交农田", "Breeding plot");
             case PRODUCTION_LINE:
                 if (mode == ProductionLine.Mode.BLACK_BOX) return RtsI18n.zhEn("黑箱产线", "Black-Box Line");
                 if (mode == ProductionLine.Mode.SINGLE_MACHINE_PROXY) return RtsI18n.zhEn("单机代理产线", "Single-Machine Proxy Line");
@@ -62,7 +72,7 @@ public final class RegionDrawDraft {
 
     /** 开始一次由路由 5（仓储白名单 / 黑名单 / 被动产线保护）发起的 3D 手动区域框选。 */
     public static synchronized RegionDrawDraft beginStorageRegion(TargetKind kind, String label) {
-        TargetKind resolved = (kind == null || kind == TargetKind.PRODUCTION_LINE)
+        TargetKind resolved = (kind == null || kind == TargetKind.PRODUCTION_LINE || kind == TargetKind.CROP_FARM)
                 ? TargetKind.STORAGE_WHITELIST : kind;
         RegionDrawDraft draft = new RegionDrawDraft(resolved, label, null, null, ROUTE_STORAGE);
         activeDraft = draft;
@@ -88,6 +98,23 @@ public final class RegionDrawDraft {
         return draft;
     }
 
+    public static synchronized RegionDrawDraft beginFarm(String name, String existingFarmId) {
+        activeDraft = new RegionDrawDraft(TargetKind.CROP_FARM, name, null, existingFarmId, ROUTE_CROPS);
+        return activeDraft;
+    }
+
+    public static boolean drawingFarm() {
+        RegionDrawDraft d = activeDraft;
+        return d != null && d.kind == TargetKind.CROP_FARM;
+    }
+
+    /** 鼠标命中地面方块，作物架在它上面一格。 */
+    public static int farmCropY(BlockPos3 a, BlockPos3 b) {
+        if (a == null || b == null || a.y != b.y || a.y < 2 || a.y > 249
+                || Math.abs((long)a.x - b.x) < 2 || Math.abs((long)a.z - b.z) < 2) return -1;
+        return a.y + 1;
+    }
+
     public static RegionDrawDraft getActive() {
         return activeDraft;
     }
@@ -97,7 +124,7 @@ public final class RegionDrawDraft {
     }
 
     public boolean isRedraw() {
-        return kind == TargetKind.PRODUCTION_LINE && existingLineId != null && !existingLineId.isEmpty();
+        return farmId != null || (kind == TargetKind.PRODUCTION_LINE && existingLineId != null && !existingLineId.isEmpty());
     }
 
     /** 将当前草稿的目标类型映射为 {@code Builder3DHud} 所需的 3D 预览颜色标识。 */
@@ -170,6 +197,21 @@ public final class RegionDrawDraft {
                 res = UiActionResult.ok(RtsI18n.zhEn("已保存被动保护区「" + draft.label + "」 " + coords,
                         "Saved passive protection zone \"" + draft.label + "\" " + coords));
                 break;
+            case CROP_FARM: {
+                int y = farmCropY(min,max);
+                if (y < 0) return UiActionResult.fail("INVALID_FARM", "请在同一高度点选两块地面，农田至少 3×3，地面 Y 为 2–249");
+                com.gtnhrts.features.crops.CropsFarmZoneStore store = com.gtnhrts.features.crops.CropsFarmZoneStore.get();
+                if (draft.farmWorld.isEmpty() || !draft.farmWorld.equals(store.worldId()))
+                    return UiActionResult.fail("WORLD_CHANGED", "当前世界或维度已改变，请取消后重选");
+                com.gtnhrts.features.crops.CropsFarmZone old = store.getZone(draft.farmId);
+                if (draft.farmId != null && old == null) return UiActionResult.fail("MISSING_FARM", "农田已删除，请重新选择");
+                if (old != null && CropsUiApi.get().getStatus().active)
+                    return UiActionResult.fail("BUSY", "请停止育种后再重划农田");
+                res = CropsUiApi.get().createAndSaveZone(draft.farmId,draft.label,min.x,min.z,max.x,max.z,y,
+                        old == null ? null : old.underSoilBlock);
+                if (!res.ok) return res;
+                break;
+            }
             case PRODUCTION_LINE:
                 if (draft.existingLineId != null && !draft.existingLineId.isEmpty()
                         && ProductionLineUiApi.get().getLine(draft.existingLineId) != null) {

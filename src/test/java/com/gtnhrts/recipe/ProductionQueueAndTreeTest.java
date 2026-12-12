@@ -5,7 +5,9 @@ import com.gtnhrts.ui.planner.RtsTreeLayout;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -50,6 +52,90 @@ class ProductionQueueAndTreeTest {
         ));
         map.put(BRONZE_PLATE.canonicalKey(), list);
         return target -> map.getOrDefault(target.canonicalKey(), Collections.emptyList());
+    }
+
+    @Test
+    void treePreviewPublishesShortagesWhileKeepingExecutionAndCancellationSeparate() {
+        List<ProductionPlan> early = new ArrayList<>();
+        ItemKey component = ItemKey.of("test:component");
+        ItemKey machine = ItemKey.of("test:centrifuge");
+        RecipeStep craft = new RecipeStep("hand", RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 1,
+                List.of(IngredientSpec.consumed(component, 3)), List.of(), false, machine, 1, List.of());
+        IRecipeSource source = item -> item.equals(machine) ? List.of(craft) : List.of();
+        ProductionPlan full = ProductionPlanner.planWithPreview(machine, 1, true, Map.of(component, 1), List.of(),
+                source, Map.of(), null, null, early::add, () -> false);
+        assertEquals(1, early.size());
+        assertEquals(2, early.get(0).missing.get(0).missingCount);
+        assertEquals(early.get(0).routeMaterialShortfalls, full.routeMaterialShortfalls);
+        assertTrue(early.get(0).stages.isEmpty());
+        assertThrows(java.util.concurrent.CancellationException.class, () -> ProductionPlanner.planWithPreview(
+                machine, 1, true, Map.of(component, 3), List.of(), source, Map.of(), null, null,
+                null, () -> true));
+    }
+
+    @Test
+    void bulkHandCraftKeepsEachWaveWithinAStackAndProducesTheWholeOrder() {
+        ItemKey brick = ItemKey.of("test:brick");
+        ItemKey block = ItemKey.of("test:brick_block");
+        RecipeStep recipe = new RecipeStep("grid:bricks", RecipeStep.Kind.CRAFTING_2X2, "workbench", 0, -1, 1,
+                List.of(IngredientSpec.consumed(brick, 4)), List.of(), false, block, 1, List.of());
+        ProductionPlan plan = ProductionPlanner.plan(block, 36, Map.of(brick, 144), List.of(),
+                key -> key.equals(block) ? List.of(recipe) : List.of());
+        assertTrue(plan.success, plan.summary);
+        assertTrue(plan.stages.size() >= 3);
+        assertEquals(36, plan.stages.stream().mapToInt(stage -> stage.expectedOutputCount).sum());
+        assertTrue(plan.stages.stream().allMatch(stage -> stage.consumedInputs.get(brick) <= 64));
+    }
+
+    @Test
+    void failedPlanShowsKnownShortageEvenWhenRootWasMarkedReachable() {
+        ProductionPlan plan = ProductionPlan.fail(BRONZE_PLATE, 1, Map.of(),
+                List.of(new ProductionPlan.MissingRequirement(BRONZE_INGOT, 2, "Missing 2")),
+                RecipeTreeNode.fromStock(BRONZE_PLATE, 1, false), "failed");
+        assertEquals("Bronze Ingot ×2", plan.routeMaterialShortfalls);
+        RecipeTreeNode unresolved = RecipeTreeNode.unverifiedLeaf(BRONZE_PLATE, 3, 1, false);
+        assertTrue(unresolved.hasUnverifiedBranch);
+        assertEquals(1, unresolved.fromStockCount);
+        assertTrue(ProductionPlanner.collectLeafMissingRequirements(unresolved).isEmpty());
+    }
+
+    @Test
+    void neiHeartTracksChangesAndKeepsExplicitOrderChoice() {
+        ProductionQueue queue = new ProductionQueue();
+        String key = BRONZE_PLATE.canonicalKey();
+        queue.addOrIncrement(BRONZE_PLATE, null, 3);
+        ProductionQueue.QueueEntry entry = queue.getSelectedEntry();
+        queue.replaceNeiFavorites(Collections.singletonMap(key, "gt.recipe.hammer"));
+        assertEquals("gt.recipe.hammer", queue.getEffectivePinnedRecipes(entry).get(key));
+        queue.replaceNeiFavorites(Collections.singletonMap(key, "vanilla:crafting_table"));
+        assertEquals("vanilla:crafting_table", queue.getEffectivePinnedRecipes(entry).get(key));
+        entry.setRoutePin(BRONZE_PLATE, "gt.recipe.bender");
+        assertEquals("gt.recipe.bender", queue.getEffectivePinnedRecipes(entry).get(key));
+        queue.replaceNeiFavorites(Collections.emptyMap());
+        assertFalse(queue.getEffectivePinnedRecipes(BRONZE_PLATE, 3).containsKey(key));
+        assertEquals("gt.recipe.bender", queue.getEffectivePinnedRecipes(entry).get(key));
+    }
+
+    @Test
+    void deletingManualRouteKeepsOtherNeiRouteAcrossReload(@TempDir Path dir) {
+        java.io.File world = dir.resolve("world.json").toFile();
+        String key = BRONZE_PLATE.canonicalKey();
+        ProductionQueue queue = new ProductionQueue();
+        queue.useSuccessfulRecipeWorld(world);
+        queue.replaceNeiFavorites(Map.of(key, "workbench"));
+        queue.pinRecipe(BRONZE_PLATE, "bender");
+        assertEquals("bender", queue.getPinnedRecipes().get(key));
+
+        ProductionQueue reopened = new ProductionQueue();
+        reopened.useSuccessfulRecipeWorld(world);
+        reopened.replaceNeiFavorites(Map.of(key, "workbench"));
+        assertEquals("bender", reopened.manualPins().get(key));
+        assertTrue(reopened.unpinRecipe(key));
+        assertEquals("workbench", reopened.getPinnedRecipes().get(key));
+        reopened.useSuccessfulRecipeWorld(null);
+        reopened.useSuccessfulRecipeWorld(world);
+        assertTrue(reopened.manualPins().isEmpty());
+        assertEquals("workbench", reopened.getPinnedRecipes().get(key));
     }
 
     @Test
@@ -125,6 +211,125 @@ class ProductionQueueAndTreeTest {
         assertEquals(4, order.getCount());
         order.setRoutePin(BRONZE_PLATE, null);
         assertEquals(tablePin, queue.getEffectivePinnedRecipes(order).get(BRONZE_PLATE.canonicalKey()));
+    }
+
+    @Test
+    void automaticChoiceComparesWholeBatchesThenTimeOnAvailableMachine() {
+        RecipeStep machine = plateRecipes().findRecipesProducing(BRONZE_PLATE).get(0);
+        RecipeStep fastMachine = new RecipeStep("gt:fast", machine.kind, machine.machineId, 1, -1, 20,
+                machine.inputs, List.of(), false, BRONZE_PLATE, 2, List.of());
+        RecipeStep requiresHv = new RecipeStep("gt:hv", machine.kind, machine.machineId, 3, -1, 1,
+                machine.inputs, List.of(), false, BRONZE_PLATE, 4, List.of());
+        RecipeStep hand = plateRecipes().findRecipesProducing(BRONZE_PLATE).get(1);
+        IRecipeSource source = key -> key.equals(BRONZE_PLATE)
+                ? List.of(requiresHv, machine, fastMachine, hand) : List.of();
+        List<WorldStation> stations = List.of(WorldStation.craftingStation(new BlockPos3(0, 64, 0), "Table"),
+                WorldStation.gtMachine(new BlockPos3(1, 64, 0), machine.machineId, "LV", 1, 102, -1));
+        Map<ItemKey, Integer> stock = Map.of(BRONZE_INGOT, 20, GT_HAMMER, 1);
+        assertEquals(hand.recipeId, ProductionPlanner.plan(BRONZE_PLATE, 1, stock, stations, source).rootTree.recipe.recipeId);
+        assertEquals(fastMachine.recipeId, ProductionPlanner.plan(BRONZE_PLATE, 2, stock, stations, source).rootTree.recipe.recipeId);
+        assertEquals(fastMachine.recipeId, ProductionPlanner.plan(BRONZE_PLATE, 1, Map.of(BRONZE_INGOT, 20),
+                stations, source).rootTree.recipe.recipeId);
+    }
+
+    @Test
+    void costlyIntermediateDoesNotLookLikeOneCheapInput() {
+        ItemKey part = ItemKey.of("test:intermediate");
+        RecipeStep expensive = new RecipeStep("part", RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, List.of(IngredientSpec.consumed(BRONZE_INGOT, 9)), List.of(), false, part, 1, List.of());
+        RecipeStep viaPart = new RecipeStep("via-part", expensive.kind, expensive.machineId, 0, -1, 1,
+                List.of(IngredientSpec.consumed(part, 1)), List.of(), false, BRONZE_PLATE, 1, List.of());
+        RecipeStep direct = new RecipeStep("direct", expensive.kind, expensive.machineId, 0, -1, 20,
+                List.of(IngredientSpec.consumed(BRONZE_INGOT, 2)), List.of(), false, BRONZE_PLATE, 1, List.of());
+        IRecipeSource source = key -> key.equals(part) ? List.of(expensive)
+                : key.equals(BRONZE_PLATE) ? List.of(viaPart, direct) : List.of();
+        ProductionPlan plan = ProductionPlanner.plan(BRONZE_PLATE, 1, Map.of(BRONZE_INGOT, 10), List.of(), source);
+        assertTrue(plan.success, plan.summary);
+        assertEquals("direct", plan.rootTree.recipe.recipeId);
+        assertEquals(2, plan.baseResourcesUsed.get(BRONZE_INGOT));
+    }
+
+    @Test
+    void bulkOrdersOptimizeUntilPlayerFavoritesTheHandRecipe(@TempDir Path tmp) {
+        ProductionQueue queue = new ProductionQueue();
+        queue.useSuccessfulRecipeWorld(tmp.resolve("craft-routes.json").toFile());
+        IRecipeSource source = plateRecipes();
+        RecipeStep byHand = source.findRecipesProducing(BRONZE_PLATE).get(1);
+        queue.rememberSuccessfulRoute(BRONZE_PLATE, Map.of(
+                BRONZE_PLATE.canonicalKey(), PinnedRecipeSpec.encodeSuccessfulChoice(byHand)));
+        assertTrue(queue.getEffectivePinnedRecipes(BRONZE_PLATE, 1).isEmpty());
+        assertTrue(queue.getEffectivePinnedRecipes(BRONZE_INGOT, 64).isEmpty());
+        assertTrue(queue.getPinnedRecipes().isEmpty());
+
+        queue.addOrIncrement(BRONZE_PLATE, null, 4);
+        List<WorldStation> stations = List.of(WorldStation.craftingStation(new BlockPos3(0, 64, 0), "Table"),
+                WorldStation.gtMachine(new BlockPos3(1, 64, 0), "gt.recipe.hammer", "Hammer", 1, 102, -1));
+        Map<ItemKey, Integer> stock = Map.of(BRONZE_INGOT, 6, GT_HAMMER, 1);
+        queue.replanAll(stock, stations, source);
+        assertTrue(queue.getSelectedEntry().getLastPlan().success);
+        assertEquals("gt.recipe.hammer", queue.getSelectedEntry().getLastPlan().stages.get(0).recipe.machineId);
+        queue.replaceNeiFavorites(Map.of(BRONZE_PLATE.canonicalKey(), PinnedRecipeSpec.encodeSuccessfulChoice(byHand)));
+        queue.replanAll(stock, stations, source);
+        ProductionPlan blocked = queue.getSelectedEntry().getLastPlan();
+        assertFalse(blocked.success, "6 个锭够锻造 4 块板，但不能偷偷换掉已验证的手工路线");
+        assertEquals(byHand.recipeId, blocked.rootTree.recipe.recipeId);
+        assertTrue(blocked.missing.stream().anyMatch(m -> m.item.equals(BRONZE_INGOT) && m.missingCount == 2));
+
+        queue.replanAll(Map.of(BRONZE_INGOT, 8, GT_HAMMER, 1), stations, source);
+        assertEquals(byHand.recipeId, queue.getSelectedEntry().getLastPlan().stages.get(0).recipe.recipeId);
+        queue.replaceNeiFavorites(Map.of());
+        queue.forgetSuccessfulRoute(BRONZE_PLATE);
+        queue.replanAll(stock, stations, source);
+        assertTrue(queue.getSelectedEntry().getLastPlan().success);
+        assertEquals("gt.recipe.hammer", queue.getSelectedEntry().getLastPlan().stages.get(0).recipe.machineId);
+    }
+
+    @Test
+    void manualChoiceOverridesLearnedComponentsAndRoot(@TempDir Path tmp) {
+        ProductionQueue queue = new ProductionQueue();
+        queue.useSuccessfulRecipeWorld(tmp.resolve("craft-routes.json").toFile());
+        List<RecipeStep> recipes = plateRecipes().findRecipesProducing(BRONZE_PLATE);
+        String learned = PinnedRecipeSpec.encodeSuccessfulChoice(recipes.get(0));
+        String alternate = PinnedRecipeSpec.encodeIndexedChoice(recipes.get(1));
+        ItemKey wildcardIngot = ItemKey.of(BRONZE_INGOT.registryId, ItemKey.WILDCARD_META);
+        queue.rememberSuccessfulRoute(BRONZE_PLATE, Map.of(
+                BRONZE_PLATE.canonicalKey(), learned, BRONZE_INGOT.canonicalKey(), "furnace||ingot||iron||exact-id"));
+        queue.addOrIncrement(BRONZE_PLATE, null, 8);
+        ProductionQueue.QueueEntry entry = queue.getSelectedEntry();
+        queue.pinRecipe(wildcardIngot, "chosen-smelting");
+        assertEquals("chosen-smelting", ProductionQueue.lookupPinnedValue(queue.getEffectivePinnedRecipes(entry), BRONZE_INGOT));
+        assertNull(ProductionQueue.lookupPinnedValue(queue.getEffectivePinnedRecipes(entry), BRONZE_PLATE));
+
+        queue.unpinRecipe(wildcardIngot.canonicalKey());
+        entry.setRoutePin(BRONZE_PLATE, PinnedRecipeSpec.encode(recipes.get(0)));
+        assertFalse(queue.getEffectivePinnedRecipes(entry).containsKey(BRONZE_INGOT.canonicalKey()));
+        entry.setRoutePin(BRONZE_PLATE, alternate);
+        Map<String, String> effective = queue.getEffectivePinnedRecipes(entry);
+        assertEquals(alternate, effective.get(BRONZE_PLATE.canonicalKey()));
+        assertFalse(effective.containsKey(BRONZE_INGOT.canonicalKey()), "成品换方后释放旧路线的子件");
+    }
+
+    @Test
+    void learnedBatchRecipeSurvivesIndexReordering() {
+        RecipeStep original = plateRecipes().findRecipesProducing(BRONZE_PLATE).get(1);
+        RecipeStep reordered = new RecipeStep("craft:25:plate", original.kind, original.machineId,
+                0, -1, 1, original.inputs, original.craftingGrid, original.shaped, BRONZE_PLATE, 1, List.of());
+        RecipeStep replaced = new RecipeStep(original.recipeId, original.kind, original.machineId,
+                0, -1, 1, List.of(IngredientSpec.consumed(BRONZE_INGOT, 1)), original.craftingGrid,
+                original.shaped, BRONZE_PLATE, 1, List.of());
+        String pin = PinnedRecipeSpec.encodeSuccessfulChoice(original);
+        assertFalse(PinnedRecipeSpec.matchesExactRecipe(replaced, pin));
+        assertTrue(PinnedRecipeSpec.sameSuccessfulRecipe(pin, PinnedRecipeSpec.encodeSuccessfulChoice(reordered)));
+        Map<String, String> pins = Map.of(BRONZE_PLATE.canonicalKey(), pin);
+        List<WorldStation> stations = List.of(WorldStation.craftingStation(new BlockPos3(0, 64, 0), "Table"));
+        Map<ItemKey, Integer> stock = Map.of(BRONZE_INGOT, 8, GT_HAMMER, 1);
+        ProductionPlan result = ProductionPlanner.plan(BRONZE_PLATE, 4, true, stock, stations,
+                key -> BRONZE_PLATE.equals(key) ? List.of(replaced, reordered) : List.of(), pins);
+        assertTrue(result.success, result.summary);
+        assertEquals(reordered.recipeId, result.stages.get(0).recipe.recipeId);
+        ProductionPlan missing = ProductionPlanner.plan(BRONZE_PLATE, 4, true, stock, stations,
+                key -> BRONZE_PLATE.equals(key) ? List.of(replaced) : List.of(), pins);
+        assertFalse(missing.success);
     }
 
     @Test

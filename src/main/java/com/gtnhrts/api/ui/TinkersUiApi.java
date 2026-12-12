@@ -103,7 +103,7 @@ public final class TinkersUiApi {
                 final java.util.List<com.gtnhrts.world.WorldStation> stationsSnap = new java.util.ArrayList<>(
                         com.gtnhrts.world.StationRegistry.get().getStationsSortedByDistance(feet));
                 final java.util.Map<String, String> pinnedSnap = new java.util.LinkedHashMap<>(
-                        ProductionQueue.get().getPinnedRecipes());
+                        ProductionQueue.get().getEffectivePinnedRecipes(entry));
                 final ItemKey ufcKey = com.gtnhrts.recipe.ItemKeyAdapter.getUniversalFluidCellKey();
                 final int targetQty = entry.getCount();
                 com.gtnhrts.recipe.InGameRecipeSource src = com.gtnhrts.recipe.InGameRecipeSource.get();

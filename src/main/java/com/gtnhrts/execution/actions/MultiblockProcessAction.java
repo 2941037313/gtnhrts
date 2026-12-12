@@ -799,6 +799,12 @@ public final class MultiblockProcessAction implements IExecutionStep {
                             ? (dst.getStack().getMaxStackSize() - dst.getStack().stackSize)
                             : src.getStack().getMaxStackSize();
                     int move = Math.min(need, Math.min(src.getStack().stackSize, Math.max(1, space)));
+                    String mismatch = run.smeltingMismatch(src.getStack());
+                    if (mismatch != null) {
+                        failureReason = mismatch;
+                        closeAndThen(Phase.DONE_OR_FAIL);
+                        return Status.RUNNING;
+                    }
                     GtnhRtsMod.LOG.info("[Multiblock] Loading {}x {} into Input Bus@{} (slot {} -> {})",
                             move, key.displayName, activeHatchPos, src.slotNumber, dst.slotNumber);
                     // FIX-035：累加投入输入总线的固体栈中所含的与主产物等价的目标单位数

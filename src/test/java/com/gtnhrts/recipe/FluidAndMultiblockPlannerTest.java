@@ -19,6 +19,16 @@ import static org.junit.jupiter.api.Assertions.*;
  * 超净间等级强制校验，以及从基础原材料全自动打造 GT 手工工具的无头 JUnit 5 测试。
  */
 class FluidAndMultiblockPlannerTest {
+    @Test
+    void legacyNeiCoolantTargetUsesMixerFluidWhileFilledCellsRemainItems() {
+        ItemKey coolant = ItemKey.fluid("ic2coolant");
+        ItemKey restored = ItemKey.fromSavedTarget("NotEnoughItems:neiFluidDisplay#fluid=ic2coolant", 5, "冷却液");
+        assertEquals(coolant, restored);
+        assertEquals("冷却液", restored.displayName);
+        assertEquals(coolant, ItemKey.fromCanonicalKey("NotEnoughItems:neiFluidDisplay#fluid=ic2coolant@5"));
+        assertFalse(ItemKey.fromCanonicalKey("IC2:itemFluidCell#fluid=ic2coolant@0").isFluid());
+    }
+
 
     @Test
     void synthesizesFluidsFromRawMaterialsThroughMultiblockAndSingleblock() {
@@ -359,6 +369,27 @@ class FluidAndMultiblockPlannerTest {
         assertFalse(InGameRecipeSource.isGtOreExpandableInput("gregtech:gt.metaitem.01", Collections.singletonList("ingotAnyRubber")));
         assertFalse(InGameRecipeSource.isGtOreExpandableInput("gregtech:gt.metaitem.01", Collections.singletonList("plateAnyRubber")));
         assertFalse(InGameRecipeSource.isGtOreExpandableInput("minecraft:planks", Collections.singletonList("plankWood")));
+    }
+
+    @Test
+    void sphaleriteElectrolysisCanStartWithLessThanItsEstimatedOreCost() {
+        ItemKey ore = ItemKey.of("test:sphalerite", 0, "闪锌矿粉");
+        ItemKey gallium = ItemKey.of("test:gallium", 0, "镓粉");
+        String machine = "gt.recipe.electrolyzer";
+        RecipeStep recipe = new RecipeStep("test:sphalerite_electrolysis", RecipeStep.Kind.GT_MACHINE,
+                machine, 1, -1, 0, false, false, 917, 0, 2, 200,
+                Collections.singletonList(IngredientSpec.consumed(ore, 2)), Collections.emptyList(),
+                false, gallium, 1, Collections.emptyList());
+        WorldStation station = WorldStation.gtMachine(new BlockPos3(0, 64, 0), machine, "电解机", 1, 1, -1);
+        ProductionPlan plan = ProductionPlanner.plan(gallium, 1, true, Collections.singletonMap(ore, 6),
+                Collections.singletonList(station),
+                key -> key.equals(gallium) ? Collections.singletonList(recipe) : Collections.emptyList(),
+                Collections.emptyMap(), null);
+        assertTrue(plan.success, plan.summary);
+        assertEquals(3, plan.stages.get(0).batches);
+        assertEquals(1, plan.stages.get(0).expectedOutputCount);
+        assertEquals(21, ProductionPlanner.ChancedRecipePriorityPolicy.computeInitialChancedBatches(1, 917));
+        assertEquals(15, ProductionPlan.computeChancedRetryBatches(1, 1, 917));
     }
 
     @Test

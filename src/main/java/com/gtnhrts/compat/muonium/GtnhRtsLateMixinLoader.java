@@ -31,6 +31,14 @@ public final class GtnhRtsLateMixinLoader implements ILateMixinLoader {
                 && cpw.mods.fml.relauncher.FMLLaunchHandler.side().isClient()) {
             mixins.add("ae2.MixinPacketMEInventoryUpdate");
         }
+        if (loadedMods != null && loadedMods.contains("NotEnoughItems")
+                && cpw.mods.fml.relauncher.FMLLaunchHandler.side().isClient()) {
+            mixins.add("nei.MixinFavoriteRecipes");
+        }
+        if (loadedMods != null && loadedMods.contains("IC2")
+                && cpw.mods.fml.relauncher.FMLLaunchHandler.side().isClient()) {
+            mixins.add("ic2.MixinKeyboardClient");
+        }
         return mixins;
     }
 }

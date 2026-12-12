@@ -236,7 +236,7 @@ public final class LiquidOverlays {
     public void openQuantityPicker(LiquidWidgets ui, ItemKey key, ItemStack stack,
                                    String pinnedMachineId, Runnable onQueueMutated) {
         if (key == null && stack != null) {
-            try { key = ItemKeyAdapter.fromStack(stack); } catch (Throwable ignored) {}
+            try { key = ItemKeyAdapter.fromRecipeOrNeiStack(stack); } catch (Throwable ignored) {}
         }
         if (key == null) return;
 
@@ -514,12 +514,12 @@ public final class LiquidOverlays {
                 ProductionQueue.get().setSelectedIndex(idx);
             }
             try {
-                RtsUiApi.crafting().scanAndReplanQueue();
+                RtsUiApi.crafting().requestQueuePreview();
             } catch (Throwable ignored) {}
             if (openTree) {
                 msg = RtsI18n.zhEn(
-                        "已展开配方树：" + name + " " + qtyLabel + "（点击节点可切换配方）",
-                        "Recipe Tree ready: " + name + " " + qtyLabel + " (click nodes to pick recipes)");
+                        "正在规划：" + name + " " + qtyLabel + "（点击节点可切换配方）",
+                        "Planning: " + name + " " + qtyLabel + " (click nodes to pick recipes)");
                 try {
                     MuoniumIslandBridge.publishNotice(
                             RtsI18n.zhEn("选择配方", "Pick Recipes"),
@@ -826,6 +826,22 @@ public final class LiquidOverlays {
                         }
                     }, null);
             cx += wThis + chipGap;
+        }
+
+        if (!ProductionQueue.get().getSuccessfulRoute(qtyKey).isEmpty()) {
+            int routeY = chipY + 34;
+            int forgetW = 100;
+            String lastRecipe = ProductionQueue.get().getSuccessfulRoute(qtyKey).get(qtyKey.canonicalKey());
+            String saved = RtsI18n.zhEn("上次成功：", "Last successful: ") + RtsI18n.pinSummary(lastRecipe);
+            fSub.draw(fSub.trim(saved, innerW - forgetW - 8), sx + pad, routeY + 6, pal.ink);
+            if (ui.drawIconTextButton(sx + sw - pad - forgetW, routeY, forgetW, 24, null,
+                    RtsI18n.zhEn("钉选这张配方", "Pin recipe"), "ghost", mx, my, () -> {
+                        RtsUiApi.crafting().pinRecipe(qtyKey, lastRecipe);
+                        qtyPinnedMachineId = lastRecipe;
+                        if (qtyOnMutated != null) qtyOnMutated.run();
+                    }, null)) {
+                ui.deferTooltip(RtsI18n.zhEn("将上次成功的成品配方设为 RTS 钉选。", "Pin the last successful recipe for this item."), mx, my);
+            }
         }
 
         // 4. Footer Actions: 进配方树选配方 (Enter) | 直接合成 (Shift+Enter) | 仅入队 (Ctrl+Enter) | 取消 (Esc)

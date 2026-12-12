@@ -50,6 +50,35 @@ class ProductionPlannerTest {
     }
 
     @Test
+    void diodeUsesTheAvailableGlassVariantFromTheExtractor() {
+        MapRecipeSource recipes = new MapRecipeSource();
+        ItemKey gtGlass = ItemKey.fluid("molten.glass");
+        ItemKey forestryGlass = ItemKey.fluid("glass");
+        ItemKey quartzite = ItemKey.of("gt:quartzite_dust");
+        ItemKey wire = ItemKey.of("gt:fine_copper_wire");
+        ItemKey powder = ItemKey.of("gt:small_gallium_arsenide_dust");
+        ItemKey diode = ItemKey.of("gt:diode");
+        recipes.add(new RecipeStep("melt", RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor", 1, -1, 1,
+                List.of(IngredientSpec.consumed(quartzite, 1)), List.of(), false, gtGlass, 72, List.of()));
+        for (ItemKey fluid : List.of(forestryGlass, gtGlass)) {
+            recipes.add(new RecipeStep("assemble:" + fluid.registryId, RecipeStep.Kind.GT_MACHINE,
+                    "gt.recipe.assembler", 1, 4, 1, List.of(IngredientSpec.consumed(wire, 4),
+                    IngredientSpec.consumed(powder, 1), IngredientSpec.consumed(fluid, 288)),
+                    List.of(), false, diode, 2, List.of()));
+        }
+        List<WorldStation> stations = List.of(
+                WorldStation.gtMachine(new BlockPos3(1, 64, 0), "gt.recipe.fluidextractor", "提取机", 1, 1, -1),
+                WorldStation.gtMachine(new BlockPos3(2, 64, 0), "gt.recipe.assembler", "组装机", 1, 2, 4));
+        ProductionPlan plan = ProductionPlanner.plan(diode, 1, Map.of(quartzite, 4, wire, 4, powder, 1),
+                stations, recipes);
+        assertTrue(plan.success, plan.summary);
+        assertEquals(2, plan.stages.size());
+        assertEquals(288, plan.stages.get(0).expectedOutputCount);
+        assertEquals(gtGlass, plan.stages.get(0).recipe.primaryOutput);
+        assertEquals(288, plan.stages.get(1).consumedInputs.get(gtGlass).intValue());
+    }
+
+    @Test
     void failedHopperOrderDoesNotRecommendTheChestGiftCycle() {
         ItemKey hopper = ItemKey.of("minecraft:hopper");
         ItemKey chest = ItemKey.of("minecraft:chest");

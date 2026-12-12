@@ -6,6 +6,22 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class FlightStateTrackerTest {
     @Test
+    void automaticTakeoffProducesExactlyTwoPressesEvenAfterAHeldJump() {
+        boolean previous = true;
+        int presses = 0;
+        for (int tick = 0; tick < 12; tick++) {
+            boolean down = TakeoffInput.jumpDown(tick, false);
+            if (!previous && down) {
+                assertEquals(presses == 0 ? 1 : 3, tick);
+                presses++;
+            }
+            previous = down;
+        }
+        assertEquals(2, presses);
+        assertTrue(TakeoffInput.jumpDown(2, true));
+    }
+
+    @Test
     void standingJumpingAndFallingDoNotStartFlightWithAnEnabledQuantumJetpack() {
         FlightStateTracker tracker = new FlightStateTracker();
         assertFalse(tracker.sample(0, true, false, true, true, false, false, 0.0));

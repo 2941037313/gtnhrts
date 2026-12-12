@@ -16,6 +16,7 @@ import com.gtnhrts.execution.actions.StorageFetchAction;
 import com.gtnhrts.execution.gui.FluidGuiHelper;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.recipe.PinnedRecipeSpec;
 import com.gtnhrts.recipe.ProductionPlan;
 import com.gtnhrts.recipe.ProductionPlanner;
 import com.gtnhrts.world.StationRegistry;
@@ -63,6 +64,8 @@ public final class ProductionJob {
     private final ProductionPlan plan;
     private final boolean[] completedStages;
     private int completedCount;
+    /** 同一订单跨重试累计已执行的配方。同一产物用过两条路线时，以空串标记歧义。 */
+    private final Map<String, String> confirmedRecipes = new LinkedHashMap<>();
     private final Map<Integer, ActiveMachineRun> runningStages = new LinkedHashMap<>();
     /** 当前正在匠魂冶炼炉槽内并行熔化中的异步多物品熔炼任务列表。 */
     private final Map<Integer, ActiveSmelteryMelt> activeSmelteryMelts = new LinkedHashMap<>();
@@ -1156,7 +1159,12 @@ public final class ProductionJob {
     }
 
     public ProductionJob(ProductionPlan plan) {
+        this(plan, Collections.emptyMap());
+    }
+
+    ProductionJob(ProductionPlan plan, Map<String, String> previouslyConfirmed) {
         this.plan = plan;
+        this.confirmedRecipes.putAll(previouslyConfirmed);
         this.completedStages = new boolean[plan.stages.size()];
         if (!plan.success) {
             this.state = State.FAILED;
@@ -1168,6 +1176,22 @@ public final class ProductionJob {
 
     public ProductionPlan getPlan() {
         return plan;
+    }
+
+    Map<String, String> getConfirmedRecipes() {
+        return Collections.unmodifiableMap(confirmedRecipes);
+    }
+
+    /** 只有目标配方也已实际完工，才把这条路线提供给后续订单。 */
+    Map<String, String> getSuccessfulRoute() {
+        if (state != State.COMPLETED || plan.rootTree == null || plan.rootTree.recipe == null) {
+            return Collections.emptyMap();
+        }
+        String rootPin = confirmedRecipes.get(plan.target.canonicalKey());
+        if (rootPin == null || !PinnedRecipeSpec.matchesExactRecipe(plan.rootTree.recipe, rootPin)) {
+            return Collections.emptyMap();
+        }
+        return getConfirmedRecipes();
     }
 
     /** 返回已完成工序数量（用于向后兼容进度指示器显示）。 */
@@ -1455,7 +1479,8 @@ public final class ProductionJob {
             continueOffloadForFetch(mc);
             return;
         }
-        if (st == IExecutionStep.Status.DONE) {
+        if (st == IExecutionStep.Status.DONE || (st == IExecutionStep.Status.FAILED
+                && activeStep instanceof StorageFetchAction && ((StorageFetchAction) activeStep).canTryOtherStorage())) {
             onActiveStepDone(mc);
         } else if (st == IExecutionStep.Status.FAILED) {
             // 先暂存失败原因与工序索引并在清理现场后交由 BootstrapCompletionPolicy 判定是否可忽略辅助启动阶段错误
@@ -1763,6 +1788,11 @@ public final class ProductionJob {
         }
     }
 
+    private void recordCompletedRecipe(String key, String pin) {
+        confirmedRecipes.merge(key, pin, (previous, current) ->
+                PinnedRecipeSpec.sameSuccessfulRecipe(previous, current) ? current : "");
+    }
+
     private void markStageCompleted(int idx) {
         runningStages.remove(idx);
         if (stickyFetchStageIdx == idx) {
@@ -1772,6 +1802,16 @@ public final class ProductionJob {
             fullDepositChests.clear(); // 新工序需要卸下的物品可能适合刚才放不进的箱子。
             completedStages[idx] = true;
             completedCount++;
+            if (idx > plan.fluidCellBootstrapStageIndex) {
+                ProductionPlan.PlannedStage stage = plan.stages.get(idx);
+                String pin = PinnedRecipeSpec.encodeSuccessfulChoice(stage.recipe);
+                String output = stage.recipe.primaryOutput.canonicalKey();
+                recordCompletedRecipe(output, pin);
+                if (!output.equals(plan.target.canonicalKey()) && plan.rootTree != null
+                        && PinnedRecipeSpec.matchesExactRecipe(plan.rootTree.recipe, pin)) {
+                    recordCompletedRecipe(plan.target.canonicalKey(), pin);
+                }
+            }
             GtnhRtsMod.LOG.info("[ParallelJob] Completed stage {}/{}: {} ({} still running in parallel)",
                     completedCount, plan.stages.size(), plan.stages.get(idx), runningStages.size());
         }
@@ -5306,20 +5346,25 @@ public final class ProductionJob {
             boolean isDigitalTank = com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalTank(chosenTe);
             boolean isStandaloneTank = com.gtnhrts.compat.UnifiedStorageBridge.isStandaloneFluidTank(chosenTe);
             if (isDigitalTank || isStandaloneTank) {
-                boolean requireRegistryEmpty = isStandaloneTank
-                        && chosenTe != null
-                        && com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
-                                .isBuildCraftColumnTankClass(chosenTe.getClass().getName());
+                net.minecraftforge.fluids.FluidStack tankFluid = isStandaloneTank
+                        ? com.gtnhrts.compat.UnifiedStorageBridge.readStandaloneFluidTank(chosenTe)
+                        : com.gtnhrts.compat.UnifiedStorageBridge.readGtDigitalTank(chosenTe);
                 int tankFluidNeedMb = 0;
                 for (Map.Entry<ItemKey, Integer> de : mandatoryDeficits.entrySet()) {
-                    if (de.getKey() != null && de.getKey().isFluid() && de.getValue() != null && de.getValue() > 0) {
-                        tankFluidNeedMb += de.getValue();
+                    ItemKey key = de.getKey();
+                    if (key == null || !key.isFluid() || de.getValue() == null || de.getValue() <= 0) continue;
+                    if (tankFluid == null) {
+                        int stock = countMatching(chestSnap.getOrDefault(chosenChest, Collections.emptyMap()), key);
+                        if (stock > 0) tankFluid = ItemKeyAdapter.toFluidStack(key, stock);
                     }
+                    if (tankFluid == null || !tankFluid.getFluid().getName().equalsIgnoreCase(key.getFluidName())) continue;
+                    tankFluidNeedMb = de.getValue();
+                    break;
                 }
-                if (tankFluidNeedMb > 0 && !hasCompatibleEmptyFluidContainerInPlayerInv(mc, requireRegistryEmpty)) {
+                if (tankFluidNeedMb > 0 && !hasCompatibleEmptyFluidContainerInPlayerInv(mc, tankFluid, isStandaloneTank)) {
                     StorageFetchAction emptyPreFetch = tryBuildEmptyContainerPreFetchForTank(
                             chestSnap, rawChestSnap, globalSolidReserve, feet, chosenChest,
-                            tankFluidNeedMb, requireRegistryEmpty);
+                            tankFluidNeedMb, tankFluid, isStandaloneTank);
                     if (emptyPreFetch != null) {
                         return emptyPreFetch.forStage(primaryStageIdx);
                     }
@@ -5427,19 +5472,13 @@ public final class ProductionJob {
 
     /**
      * [FIX-069]：检查玩家主背包是否已持有可用于从目标独立流体储罐或 GT 超级缸取液的兼容空流体容器。
-     * 对仅支持 {@code FluidContainerRegistry} 的 BuildCraft {@code TileTank}，要求持有标准空桶/空单元（如 {@code IC2:itemCellEmpty} 或铁桶）。
+     * 使用与实际取液相同的储罐交互和目标液体判断。
      */
-    private static boolean hasCompatibleEmptyFluidContainerInPlayerInv(Minecraft mc, boolean requireRegistryEmpty) {
+    private static boolean hasCompatibleEmptyFluidContainerInPlayerInv(Minecraft mc,
+            net.minecraftforge.fluids.FluidStack fluid, boolean standaloneTank) {
         if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
-            if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
-            if (ItemKeyAdapter.isDedicatedFluidComponentStack(st) || !ItemKeyAdapter.isEmptyFluidContainer(st)) {
-                continue;
-            }
-            if (requireRegistryEmpty && !net.minecraftforge.fluids.FluidContainerRegistry.isEmptyContainer(st)) {
-                continue;
-            }
-            return true;
+            if (TankContainerFill.check(st, fluid, standaloneTank) != TankContainerFill.UNAVAILABLE) return true;
         }
         return false;
     }
@@ -5455,7 +5494,7 @@ public final class ProductionJob {
             BlockPos3 playerFeet,
             BlockPos3 tankPos,
             int tankFluidNeedMb,
-            boolean requireRegistryEmpty) {
+            net.minecraftforge.fluids.FluidStack fluid, boolean standaloneTank) {
         if (chestSnap == null || chestSnap.isEmpty() || tankFluidNeedMb <= 0) return null;
         BlockPos3 bestChest = null;
         ItemKey bestEmptyKey = null;
@@ -5474,15 +5513,10 @@ public final class ProductionJob {
                 if (ck == null || avail <= 0 || ck.isFluid() || ck.isSmelteryFluid()) continue;
                 ItemStack probe = ItemKeyAdapter.toStack(ck);
                 if (probe == null || probe.getItem() == null) continue;
-                if (ItemKeyAdapter.isDedicatedFluidComponentStack(probe) || !ItemKeyAdapter.isEmptyFluidContainer(probe)) {
-                    continue;
-                }
-                if (requireRegistryEmpty && !net.minecraftforge.fluids.FluidContainerRegistry.isEmptyContainer(probe)) {
-                    continue;
-                }
+                if (TankContainerFill.check(probe, fluid, standaloneTank) == TankContainerFill.UNAVAILABLE) continue;
                 boolean stackable = probe.getMaxStackSize() > 1;
                 int want = stackable
-                        ? Math.min(avail, Math.min(16, Math.max(1, (tankFluidNeedMb + 999) / 1000)))
+                        ? Math.min(avail, Math.min(16, 1 + (tankFluidNeedMb - 1) / 1000))
                         : 1;
                 boolean better = (bestChest == null)
                         || (stackable && !bestStackable)

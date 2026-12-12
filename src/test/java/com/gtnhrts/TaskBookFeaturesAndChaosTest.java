@@ -11,6 +11,7 @@ import com.gtnhrts.features.crops.CropsNhPlanner;
 import com.gtnhrts.execution.HotItemSafetyHelper;
 import com.gtnhrts.execution.JobRecoveryManager;
 import com.gtnhrts.recipe.IRecipeSource;
+import com.gtnhrts.recipe.InGameRecipeSource;
 import com.gtnhrts.recipe.IngredientSpec;
 import com.gtnhrts.recipe.ItemKey;
 import com.gtnhrts.recipe.ProductionPlan;
@@ -199,6 +200,8 @@ public class TaskBookFeaturesAndChaosTest {
         assertEquals(2, loaded.baselineInvCount);
         assertTrue(loaded.queueMode);
         assertEquals(2, loaded.inFlightMachines.size());
+        assertNull(loaded.recipePins);
+        assertTrue(loaded.confirmedRecipes.isEmpty());
         // 初始基准库存为 2，当前玩家持有 5 -> 说明已完成 3 个 -> 仅需继续补做剩余 1 个！
         assertEquals(1, loaded.computeRemaining(5));
         assertEquals(0, loaded.computeRemaining(6));
@@ -208,8 +211,12 @@ public class TaskBookFeaturesAndChaosTest {
     void repeatedRecoveryUsesOriginalOrderQuantityAndInitialInventory(@TempDir Path tempDir) {
         ItemKey bricks = ItemKey.of("gregtech:gt.blockcasings4", 15, "耐火砖块");
         File file = tempDir.resolve("order.properties").toFile();
+        Map<String, String> pins = Collections.singletonMap(bricks.canonicalKey(), "砖|配方");
+        Map<String, String> confirmed = new LinkedHashMap<>();
+        confirmed.put("gt:plate@1", "plate:cut");
+        confirmed.put("gt:dust@2", "");
         JobRecoveryManager.RecoverySnapshot order = new JobRecoveryManager.RecoverySnapshot(
-                bricks, 36, 8, true, Collections.emptyList(), 1L);
+                bricks, 36, 8, true, Collections.emptyList(), 1L, pins, confirmed);
         assertEquals(20, order.computeRemaining(24));
 
         JobRecoveryManager.writeSnapshot(file, order.checkpoint(true, Collections.emptyList(), 2L));
@@ -217,6 +224,8 @@ public class TaskBookFeaturesAndChaosTest {
         assertNotNull(resumed);
         assertEquals(16, resumed.computeRemaining(28));
         JobRecoveryManager.RecoverySnapshot next = resumed.checkpoint(true, Collections.emptyList(), 3L);
+        assertEquals(pins, next.recipePins);
+        assertEquals(confirmed, next.confirmedRecipes);
         assertEquals(1, next.computeRemaining(43));
         assertEquals(0, next.computeRemaining(44));
     }
@@ -1052,7 +1061,11 @@ public class TaskBookFeaturesAndChaosTest {
 
         WorldStation tank = WorldStation.storage(new BlockPos3(3, 5, 0), "Water Drum");
         List<WorldStation> tankStations = new ArrayList<>(stations);
-        tankStations.set(tankStations.size() - 1, tank.withExtraTag("gtnhrts:water_source"));
+        WorldStation bucketOnly = tank.withExtraTag("gtnhrts:water_source")
+                .withExtraTag(InGameRecipeSource.WaterContainer.BUCKET.tankCapability);
+        tankStations.set(tankStations.size() - 1, bucketOnly);
+        assertFalse(ProductionPlanner.plan(firebricksBlock, 8, stock, tankStations, src).success);
+        tankStations.set(tankStations.size() - 1, bucketOnly.withExtraTag(InGameRecipeSource.WaterContainer.CLAY_BUCKET.tankCapability));
         ProductionPlan fromDrum = ProductionPlanner.plan(firebricksBlock, 8, stock, tankStations, src);
         assertTrue(fromDrum.success, fromDrum.summary);
         assertEquals(tank.pos, fromDrum.stages.get(0).station.pos);

@@ -6,6 +6,7 @@ import com.gtnhrts.recipe.ItemKeyAdapter;
 import com.gtnhrts.recipe.PinnedRecipeSpec;
 import com.gtnhrts.recipe.ProductionQueue;
 import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import codechicken.nei.PositionedStack;
@@ -90,12 +91,19 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                 resolveMode, ProductionQueue.get().isResolvingRecipe())) {
             ItemKey pending = ProductionQueue.get().getPendingResolutionKey();
             String pinForPending = resolvePinSpec(handlerRef, machineId, pending, cardOutKey);
-            String pinForCard = (cardOutKey != null && !cardOutKey.equals(pending))
+            if (pinForPending == null) {
+                MuoniumIslandBridge.publishNotice(RtsI18n.zhEn("无法固定这张配方", "Cannot pin this recipe"),
+                        RtsI18n.zhEn("当前配方表中找不到与这张卡片一致的可执行配方，请另选一张。",
+                                "No matching executable recipe in the current pack. Select another card."), "warn");
+                return;
+            }
+            String pinForCard = (cardOutKey != null && !cardOutKey.equals(pending)
+                    && ItemKeyAdapter.MatchLogic.matchesRecipeOutput(cardOutKey, pending))
                     ? resolvePinSpec(handlerRef, machineId, cardOutKey, pending)
-                    : pinForPending;
+                    : null;
             ProductionQueue.get().pinRecipeResolution(pending, cardOutKey, pinForPending, pinForCard);
             ProductionQueue.get().clearPendingResolution();
-            try { com.gtnhrts.api.ui.RtsUiApi.crafting().scanAndReplanQueue(); } catch (Throwable ignored) {}
+            try { com.gtnhrts.api.ui.RtsUiApi.crafting().requestQueuePreview(); } catch (Throwable ignored) {}
             openRtsRecipeTreeScreen(mc);
             return;
         }
@@ -405,13 +413,33 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                                         String machineId,
                                         ItemKey primaryTarget,
                                         ItemKey fallbackTarget) {
-        if (ref == null || ref.handler == null || machineId == null || machineId.isEmpty()) {
-            return machineId != null ? machineId : "";
-        }
+        if (ref == null || ref.handler == null || primaryTarget == null || machineId == null || machineId.isEmpty()) return null;
         try {
+            if (!RtsRecipeButtonHandler.recipeProduces(ref, primaryTarget)) return null;
+            GTRecipe gt = tryExtractGtRecipe(ref);
+            if (gt != null && !gt.mEnabled) return null;
             int[] circuitHolder = new int[] { -1 };
             List<PinnedRecipeSpec.SlotInput> slotInputs = extractCardSlotInputs(ref, machineId, circuitHolder);
             List<RecipeStep> candidates = collectCandidatesForPin(primaryTarget, fallbackTarget, machineId);
+            // 对照卡片的实际产量。同一种原料和机器在换包后可能只剩下另一条收率不同的配方。
+            java.util.Set<Integer> yields = new java.util.HashSet<>();
+            if (gt != null) {
+                if (gt.mOutputs != null) {
+                    for (ItemStack stack : gt.mOutputs) addMatchingYield(yields, stack, primaryTarget);
+                }
+                if (gt.mFluidOutputs != null) {
+                    for (FluidStack fluid : gt.mFluidOutputs) {
+                        if (fluid != null && ItemKeyAdapter.MatchLogic.matchesKey(ItemKeyAdapter.fromFluid(fluid), primaryTarget)) {
+                            yields.add(fluid.amount);
+                        }
+                    }
+                }
+                if (yields.isEmpty()) return null;
+            } else {
+                PositionedStack result = ref.handler.getResultStack(ref.recipeIndex);
+                if (result != null) addMatchingYield(yields, result.item, primaryTarget);
+            }
+            if (!yields.isEmpty()) candidates.removeIf(step -> !yields.contains(step.primaryOutputCount));
             if (!candidates.isEmpty()) {
                 RecipeStep best = PinnedRecipeSpec.findBestMatchingStep(
                         candidates, machineId, circuitHolder[0], slotInputs);
@@ -419,8 +447,24 @@ public final class RtsRecipeButton extends GuiRecipeButton {
                     return PinnedRecipeSpec.encodeWithFocusedInputs(best, slotInputs);
                 }
             }
-        } catch (Throwable ignored) {}
-        return machineId;
+        } catch (RuntimeException | LinkageError e) {
+            com.gtnhrts.GtnhRtsMod.LOG.debug("Could not resolve NEI recipe card for {}", primaryTarget, e);
+        }
+        return null;
+    }
+
+    private static void addMatchingYield(java.util.Set<Integer> yields, ItemStack stack, ItemKey target) {
+        if (!ItemKeyAdapter.stackMatchesRecipeOutput(stack, target)) return;
+        if (target.isFluid() || target.isSmelteryFluid()) {
+            FluidStack display = ItemKeyAdapter.getDisplayFluid(stack);
+            if (display != null) yields.add(display.amount);
+            else {
+                FluidStack contained = ItemKeyAdapter.getContainedFluid(stack);
+                if (contained != null) yields.add(contained.amount * stack.stackSize);
+            }
+        } else {
+            yields.add(stack.stackSize);
+        }
     }
 
     private static List<RecipeStep> collectCandidatesForPin(ItemKey primaryTarget,
@@ -430,15 +474,15 @@ public final class RtsRecipeButton extends GuiRecipeButton {
         java.util.Set<String> seenIds = new java.util.HashSet<>();
         ItemKey[] probes = new ItemKey[4];
         probes[0] = primaryTarget;
-        probes[1] = fallbackTarget;
+        probes[1] = ItemKeyAdapter.MatchLogic.matchesRecipeOutput(fallbackTarget, primaryTarget) ? fallbackTarget : null;
         if (primaryTarget != null && primaryTarget.isFluid()) {
             probes[2] = ItemKey.smelteryFluid(primaryTarget.getFluidName(), primaryTarget.displayName);
         } else if (primaryTarget != null && primaryTarget.isSmelteryFluid()) {
             probes[2] = ItemKey.fluid(primaryTarget.getSmelteryFluidName(), primaryTarget.displayName);
         }
-        if (fallbackTarget != null && fallbackTarget.isFluid()) {
+        if (probes[1] != null && fallbackTarget.isFluid()) {
             probes[3] = ItemKey.smelteryFluid(fallbackTarget.getFluidName(), fallbackTarget.displayName);
-        } else if (fallbackTarget != null && fallbackTarget.isSmelteryFluid()) {
+        } else if (probes[1] != null && fallbackTarget.isSmelteryFluid()) {
             probes[3] = ItemKey.fluid(fallbackTarget.getSmelteryFluidName(), fallbackTarget.displayName);
         }
         for (ItemKey probe : probes) {

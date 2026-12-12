@@ -11,11 +11,9 @@ try {
     try {
         $versionPath = Join-Path $PSScriptRoot 'VERSION'
         $current = [version]([IO.File]::ReadAllText($versionPath).Trim())
-        if ($current -eq [version]'0.1.6') {
-            $next = '1.6.1'
-        } else {
-            $next = '{0}.{1}.{2}' -f $current.Major, $current.Minor, ($current.Build + 1)
-        }
+        # 保留主版本、次版本和补丁版本，每次交付只增加第四段。
+        $revision = [Math]::Max(0, $current.Revision) + 1
+        $next = [version]::new($current.Major, $current.Minor, $current.Build, $revision).ToString()
 
         & .\gradlew.bat "-PrtsPackageVersion=$next" reobfJar --console=plain
         if ($LASTEXITCODE -ne 0) { throw "Gradle failed to package $next (exit $LASTEXITCODE)" }

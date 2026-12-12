@@ -85,6 +85,40 @@ public class RecipePinningRegressionTest {
     }
 
     @Test
+    void removedCardAndReusedIndexCannotRunAnotherRecipe() {
+        ItemKey castIron = ItemKey.of("test:cast_iron_ingot");
+        ItemKey iron = ItemKey.of("minecraft:iron_ingot");
+        ItemKey scrap = ItemKey.of("test:scrap");
+        String recipeId = "craft:4:test:cast_iron_ingot";
+        String machine = "vanilla:crafting_table";
+        RecipeStep removed = new RecipeStep(recipeId, RecipeStep.Kind.CRAFTING_2X2, machine,
+                0, -1, 1, List.of(IngredientSpec.consumed(iron, 2)), List.of(), false, castIron, 1, List.of());
+        RecipeStep replacement = new RecipeStep(recipeId, removed.kind, machine,
+                0, -1, 1, List.of(IngredientSpec.consumed(scrap, 1)), List.of(), false, castIron, 1, List.of());
+        List<PinnedRecipeSpec.SlotInput> card = List.of(PinnedRecipeSpec.SlotInput.single(iron, 2));
+        assertNull(PinnedRecipeSpec.findBestMatchingStep(List.of(replacement), machine, -1, card));
+        assertNull(PinnedRecipeSpec.findBestMatchingStep(List.of(removed), machine, -1,
+                List.of(PinnedRecipeSpec.SlotInput.single(iron, 1))));
+        assertNull(PinnedRecipeSpec.findBestMatchingStep(List.of(removed), machine, 3, card));
+        IRecipeSource current = key -> castIron.equals(key) ? List.of(replacement) : List.of();
+        for (String pin : List.of(PinnedRecipeSpec.encodeIndexedChoice(removed),
+                PinnedRecipeSpec.encodeWithFocusedInputs(removed, card),
+                PinnedRecipeSpec.encode(machine, recipeId, "", PinnedRecipeSpec.computeInputSignature(removed)),
+                PinnedRecipeSpec.encode(machine, recipeId, "", "exact-id"), recipeId, "gt.recipe.bender")) {
+            ProductionPlan plan = ProductionPlanner.plan(castIron, 1, true, Map.of(scrap, 4), List.of(), current,
+                    Map.of(castIron.canonicalKey(), pin));
+            assertFalse(plan.success, pin);
+            assertTrue(plan.stages.isEmpty());
+            assertTrue(plan.hasUnavailableOutputRecipe(), pin);
+            assertNull(plan.rootTree.recipe);
+        }
+        RecipeStep moved = new RecipeStep("craft:75:test:cast_iron_ingot", removed.kind, machine,
+                0, -1, 1, removed.inputs, List.of(), false, castIron, 1, List.of());
+        assertTrue(PinnedRecipeSpec.matchesExactRecipe(moved, PinnedRecipeSpec.encodeIndexedChoice(removed)));
+        assertTrue(PinnedRecipeSpec.matchesExactRecipe(moved, PinnedRecipeSpec.encodeWithFocusedInputs(removed, card)));
+    }
+
+    @Test
     void sameMachineRecipesDisambiguateByExactCardInputsAndCircuit() {
         ItemKey planks = ItemKey.of("minecraft:planks", 0, "橡木木板");
         ItemKey cobble = ItemKey.of("minecraft:cobblestone", 0, "圆石");

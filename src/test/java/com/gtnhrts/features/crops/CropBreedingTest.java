@@ -1,0 +1,129 @@
+package com.gtnhrts.features.crops;
+
+import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import java.util.*;
+import java.io.File;
+import com.gtnhrts.api.ui.RegionDrawDraft;
+import static org.junit.jupiter.api.Assertions.*;
+
+class CropBreedingTest {
+    @Test void restoresCropAndFieldsWithoutPickingFirstCatalogItem(@TempDir File tmp) {
+        File f = new File(tmp,"fields.properties");
+        CropsFarmZoneStore store = CropsFarmZoneStore.createIsolatedForTest(f);
+        CropPageState page = CropPageState.load(store);
+        assertEquals("",page.target);
+        store.putZone(new CropsFarmZone("a","甲",0,0,4,4,65,null));
+        store.putZone(new CropsFarmZone("b","乙",6,0,10,4,65,null));
+        page.target = "cropsnh:lemon";
+        page.main = "a";
+        page.parallel.add("b");
+        page.growth = 15;
+        page.improve = false;
+        page.save(store);
+        store.loadFromFile(f);
+        CropPageState restored = CropPageState.load(store);
+        assertEquals("cropsnh:lemon",restored.target);
+        assertEquals("a",restored.main);
+        assertEquals(Collections.singleton("b"),restored.parallel);
+        assertEquals(15,restored.growth);
+        assertFalse(restored.improve);
+        CropPageState.selectZone(store,"b");
+        assertTrue(CropPageState.load(store).parallel.isEmpty());
+        assertEquals("b",CropPageState.load(store).main);
+        store.removeZone("b");
+        assertEquals("",CropPageState.load(store).main);
+        assertEquals("cropsnh:lemon",CropPageState.load(store).target);
+    }
+
+    @Test void farmDraftUsesGroundCornersAndKeepsInvalidSelectionEditable() {
+        BlockPos3 a = new BlockPos3(5,63,5);
+        RegionDrawDraft draft = RegionDrawDraft.beginFarm("甲","a");
+        try {
+            assertTrue(RegionDrawDraft.drawingFarm());
+            assertTrue(draft.isRedraw());
+            assertEquals(64,RegionDrawDraft.farmCropY(a,new BlockPos3(3,63,3)));
+            assertEquals(-1,RegionDrawDraft.farmCropY(a,new BlockPos3(6,63,7)));
+            assertFalse(RegionDrawDraft.commitActive(a,new BlockPos3(8,64,8)).ok);
+            assertSame(draft,RegionDrawDraft.getActive());
+        } finally {
+            RegionDrawDraft.clear();
+        }
+        assertFalse(RegionDrawDraft.drawingFarm());
+    }
+
+    @Test void onlyIndependentBranchesRunTogether() {
+        CropMutationEdge a = new CropMutationEdge("a",Arrays.asList("x","y"));
+        CropMutationEdge b = new CropMutationEdge("b",Arrays.asList("x","z"));
+        CropMutationEdge goal = new CropMutationEdge("goal",Arrays.asList("a","b"));
+        List<CropMutationEdge> chain = Arrays.asList(a,b,goal);
+        Set<String> stock = new HashSet<>(Arrays.asList("cropsnh:x","y","z"));
+        assertEquals(Arrays.asList(a,b),CropBreeding.ready(chain,stock,3));
+        assertEquals(Collections.singletonList(a),CropBreeding.ready(chain,stock,1));
+        stock.add("a");
+        assertEquals(Collections.singletonList(b),CropBreeding.ready(chain,stock,2));
+        stock.add("b");
+        assertEquals(Collections.singletonList(goal),CropBreeding.ready(chain,stock,2));
+    }
+
+    @Test void sharedParentsLeaveSeedsForWaitingFieldsAfterFirstPlanting() {
+        assertFalse(CropBreeding.spareForOtherFields(1,2,false));
+        assertTrue(CropBreeding.spareForOtherFields(1,0,true));
+        assertTrue(CropBreeding.spareForOtherFields(2,2,true));
+        assertFalse(CropBreeding.spareForOtherFields(3,2,true));
+    }
+
+    @Test void betterSeedInHandStopsRepeatedHarvestOfSameOffspring() {
+        List<CropsNhPlanner.CropPlotState> plots = Arrays.asList(
+                new CropsNhPlanner.CropPlotState(new BlockPos3(0,4,0),"a",2,2,1,true,false,false),
+                new CropsNhPlanner.CropPlotState(new BlockPos3(1,4,0),"a",6,7,1,true,true,false));
+        CropsNhPlanner.FarmAction a = CropsNhPlanner.computeNextAction(CropsNhPlanner.Mode.STAT_LEVEL,
+                plots,"a",Collections.singletonList("a"),21,31,1,CropsNhPlanner.statScore(6,7,1,21,31,1),
+                true,Collections.singleton("a"),0);
+        assertNotEquals(CropsNhPlanner.ActionType.HARVEST_UPGRADE_PARENT,a.type);
+    }
+
+    @Test void boundariesIncludeSoilButExcludeNeighbors() {
+        CropsFarmZone z = new CropsFarmZone("a","a",0,0,4,4,65,null);
+        assertTrue(CropBreeding.inBounds(z,new BlockPos3(0,63,4)));
+        assertFalse(CropBreeding.inBounds(z,new BlockPos3(0,62,4)));
+        assertFalse(CropBreeding.inBounds(z,new BlockPos3(5,65,4)));
+        assertTrue(CropBreeding.overlap(z,new CropsFarmZone("b","",4,4,9,9,68,null)));
+        assertFalse(CropBreeding.overlap(z,new CropsFarmZone("c","",5,4,9,9,65,null)));
+    }
+
+    @Test void levelingRequiresActualTargetAndHandlesOldZeroRe() {
+        assertTrue(CropBreeding.meets(21,31,1,21,31,0));
+        assertFalse(CropBreeding.meets(20,31,1,21,31,1));
+        assertFalse(CropBreeding.meets(22,31,1,21,31,1));
+        assertFalse(CropBreeding.meets(21,30,1,21,31,1));
+        assertFalse(CropBreeding.meets(21,31,2,21,31,1));
+    }
+
+    @Test void bankRetainsBestAndHistoryDoesNotCreateInventory() {
+        Map<String,int[]> bank = new HashMap<>();
+        assertTrue(CropBreeding.record(bank,"x",new int[]{21,31,1}));
+        assertFalse(CropBreeding.record(bank,"x",new int[]{21,29,1}));
+        assertArrayEquals(new int[]{21,31,1},bank.get("x"));
+        List<CropMutationEdge> chain = Collections.singletonList(new CropMutationEdge("a",Arrays.asList("x","y")));
+        assertTrue(CropBreeding.ready(chain,Collections.singleton("y"),2).isEmpty());
+        assertEquals("缺亲本 x",CropBreeding.missing("a",Collections.singleton("y"),chain,Collections.emptyList()).get(0));
+    }
+
+    @Test void zoneDataSurvivesReloadAndCancelDoesNotClearBank(@TempDir File tmp) {
+        File f = new File(tmp,"zone.properties");
+        CropsFarmZoneStore store = CropsFarmZoneStore.createIsolatedForTest(f);
+        store.putZone(new CropsFarmZone("farm","田",0,0,4,4,65,null));
+        store.putBreeding("rotation","test");
+        store.putBreeding("seeds","seed");
+        store.loadFromFile(f);
+        assertEquals("test",store.getBreeding("rotation"));
+        store.putBreeding("rotation",null);
+        store.loadFromFile(f);
+        assertNull(store.getBreeding("rotation"));
+        assertEquals("seed",store.getBreeding("seeds"));
+        assertEquals("田",store.getZone("farm").name);
+    }
+}

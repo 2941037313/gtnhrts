@@ -517,6 +517,10 @@ class TaskBook2FeaturesTest {
         com.gtnhrts.recipe.ItemKey ic2Copper = new com.gtnhrts.recipe.ItemKey(
                 "IC2:itemIngot", 0, "Copper Ingot", setOf("ingotCopper"));
         assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesRecipeOutput(gtCopper, ic2Copper));
+        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesRecipeOutput(
+                new com.gtnhrts.recipe.ItemKey("minecraft:iron_ingot", 0, "Iron", setOf("ingotIron", "ingotAnyIron")),
+                new com.gtnhrts.recipe.ItemKey("gregtech:gt.metaitem.01", 11304, "Cast Iron",
+                        setOf("ingotCastIron", "ingotAnyIron"))));
 
         com.gtnhrts.recipe.ItemKey hammerA = new com.gtnhrts.recipe.ItemKey(
                 "gregtech:gt.metatool.01", 12, "Iron Hammer", setOf("craftingToolHardHammer"));

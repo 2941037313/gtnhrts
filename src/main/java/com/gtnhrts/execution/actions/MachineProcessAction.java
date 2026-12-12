@@ -97,6 +97,12 @@ public final class MachineProcessAction implements IExecutionStep {
             return spent >= 0 && spent <= available && gained == spent;
         }
 
+        // 同一批的容器和背包可能分几次同步。-1 表示继续等，0 才表示没有观察到投料。
+        public static int confirmedPour(int sentMb, int carriedBefore, int carriedNow, int ticksLeft) {
+            int spent = Math.min(sentMb, Math.max(0, carriedBefore - carriedNow));
+            return spent < sentMb && ticksLeft > 0 ? -1 : spent;
+        }
+
         private InputTopUpLogic() {}
 
         public static boolean hasPartialStackSpace(int currentStackSize, int maxStackSize) {
@@ -482,6 +488,11 @@ public final class MachineProcessAction implements IExecutionStep {
     private Map.Entry<ItemKey, Integer> pendingFluidInputEntry;
     private String pendingFluidInputName;
     private int pendingFluidInvBefore;
+    private static final int FLUID_SYNC_TICKS = 12;
+    private int pendingPourSentMb;
+    private int pendingPourSyncTicks;
+    private long lastPourCursorMb;
+    private int missingFluidSyncTicks;
     /** [FIX-060]：开始流体输入倾倒前玩家背包（含光标）持有的固体主产物总件数，用于核算倾倒消耗的同目标满单元。 */
     private int pendingFluidTargetSolidBefore = -1;
     private FluidSlotSyncHandler pendingDrainTank;
@@ -974,6 +985,12 @@ public final class MachineProcessAction implements IExecutionStep {
                     if (toMove <= 0) {
                         continue;
                     }
+                    String mismatch = run.smeltingMismatch(src.getStack());
+                    if (mismatch != null) {
+                        failureReason = mismatch;
+                        phase = Phase.CLOSING;
+                        return Status.RUNNING;
+                    }
                     GtnhRtsMod.LOG.info("[MachineProcess] Loading {}x {} into {} (slot {} -> {})",
                             toMove, key.displayName, station.displayName, src.slotNumber, dst.slotNumber);
                     pendingSolidInputEntry = entry;
@@ -1022,6 +1039,20 @@ public final class MachineProcessAction implements IExecutionStep {
                                 slots, fluidKey.getFluidName(), needMb, buildLiveReservedSolidItems());
                         Slot cellSlot = selectedCell != null ? selectedCell.slot : null;
                         if (cellSlot == null || cellSlot.getStack() == null) {
+                            // 高速装罐时机器可能已经产出了整批满单元，先走正常收料核验。
+                            if (loadedAnythingThisVisit && !stage.recipe.primaryOutput.isFluid()) {
+                                int ready = 0;
+                                for (Slot output : slots.machineOutputSlots) {
+                                    if (output.getHasStack() && ItemKeyAdapter.stackMatches(output.getStack(), stage.recipe.primaryOutput)) {
+                                        ready += output.getStack().stackSize;
+                                    }
+                                }
+                                if (ready > 0 && ready + run.collectedOutput >= stage.expectedOutputCount) {
+                                    phase = Phase.WAIT_AND_COLLECT;
+                                    return Status.RUNNING;
+                                }
+                            }
+                            if (missingFluidSyncTicks++ < FLUID_SYNC_TICKS) return Status.RUNNING;
                             // [FIX-034]：多波次流式补液模式下，只要本轮已有装填进展或该流体已至少倒入 1 批，即放行继续尝试其余流体并于下波续取
                             int initialFluidNeed = stage.consumedInputs.getOrDefault(fluidKey, needMb);
                             int singleBatchFluid = Math.max(1, initialFluidNeed / Math.max(1, stage.batches));
@@ -1037,6 +1068,10 @@ public final class MachineProcessAction implements IExecutionStep {
                             phase = Phase.CLOSING;
                             return Status.RUNNING;
                         }
+                        missingFluidSyncTicks = 0;
+                        pendingPourSentMb = 0;
+                        lastPourCursorMb = 0;
+                        pendingPourSyncTicks = FLUID_SYNC_TICKS;
                         FluidStack fs = ItemKeyAdapter.getContainedFluid(cellSlot.getStack());
                         int cellMb = (fs != null && fs.amount > 0) ? fs.amount : 1000;
                         int stackCount = cellSlot.getStack().stackSize;
@@ -1888,7 +1923,8 @@ public final class MachineProcessAction implements IExecutionStep {
             if (tank == null) return false;
             int gained = FluidGuiHelper.getFluidAmountInTank(tank, pendingFluidInputName) - pendingFluidTankBefore;
             int spent = pendingFluidInvBefore - countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
-            if (!InputTopUpLogic.matchesReopenedTransfer(spent, gained, pendingFluidInvBefore)) return false;
+            if (!InputTopUpLogic.matchesReopenedTransfer(spent, gained, pendingPourSentMb)) return false;
+            pendingPourSyncTicks = 0;
             if (spent > 0) {
                 // 使用正常投料的结算逻辑，同时更新同名产物的进出账。
                 fluidStepDelay = 1;
@@ -1915,6 +1951,29 @@ public final class MachineProcessAction implements IExecutionStep {
             ItemStack cursor = mc.thePlayer.inventory.getItemStack();
             if (cursor == null && fluidCursorWait < 4) {
                 fluidCursorWait++;
+                return true;
+            }
+            if (pendingFluidInputEntry != null) {
+                FluidStack held = cursor == null ? null : ItemKeyAdapter.getContainedFluid(cursor);
+                boolean matching = held != null && held.getFluid() != null && held.amount > 0
+                        && held.getFluid().getName().equalsIgnoreCase(pendingFluidInputName);
+                long cursorMb = matching ? (long) held.amount * cursor.stackSize : 0;
+                // 上一次右键尚未改变光标时不连点。空单元右键反而会把槽里的油取回来。
+                if (lastPourCursorMb > 0 && cursorMb >= lastPourCursorMb && pendingPourSyncTicks-- > 0) return true;
+                boolean hasRoom = pendingFluidTank.getFluidTank().getFluidAmount() < pendingFluidTank.getFluidTank().getCapacity();
+                if (cursorMb > 0 && hasRoom && (lastPourCursorMb == 0 || cursorMb < lastPourCursorMb)
+                        && FluidGuiHelper.clickFluidSlot(pendingFluidTank, pendingFluidBatch)) {
+                    long sent = pendingFluidBatch ? cursorMb : held.amount;
+                    pendingPourSentMb = (int) Math.min(Integer.MAX_VALUE, pendingPourSentMb + sent);
+                    lastPourCursorMb = cursorMb;
+                    pendingPourSyncTicks = FLUID_SYNC_TICKS;
+                    if (!pendingFluidBatch && --pendingFluidBurstClicks > 0 && cursor.stackSize > 1) {
+                        fluidStepDelay = 1;
+                        return true;
+                    }
+                }
+                pendingFluidTank = null;
+                fluidStepDelay = 3;
                 return true;
             }
             if (cursor != null) {
@@ -1954,7 +2013,12 @@ public final class MachineProcessAction implements IExecutionStep {
             if (fluidStepDelay == 0) {
                 if (pendingFluidInputEntry != null) {
                     int after = countFluidInPlayerIncludingCursor(mc, pendingFluidInputName);
-                    int actualPoured = Math.max(0, pendingFluidInvBefore - after);
+                    int actualPoured = InputTopUpLogic.confirmedPour(
+                            pendingPourSentMb, pendingFluidInvBefore, after, pendingPourSyncTicks--);
+                    if (actualPoured < 0) {
+                        fluidStepDelay = 1;
+                        return true;
+                    }
                     if (actualPoured > 0) {
                         int rem = Math.max(0, pendingFluidInputEntry.getValue() - actualPoured);
                         pendingFluidInputEntry.setValue(rem);
@@ -1975,8 +2039,11 @@ public final class MachineProcessAction implements IExecutionStep {
                                 actualPoured, pendingFluidInputName, rem);
                     } else {
                         fluidTankFullThisPass = true;
-                        run.lastFluidLoadStoppedByTankFull = true;
-                        GtnhRtsMod.LOG.info("[MachineProcess] Input tank full for {} (0L poured)", pendingFluidInputName);
+                        FluidSlotSyncHandler tank = FluidGuiHelper.findInputTankFor(open, pendingFluidInputName);
+                        run.lastFluidLoadStoppedByTankFull = tank != null
+                                && tank.getFluidTank().getFluidAmount() >= tank.getFluidTank().getCapacity();
+                        GtnhRtsMod.LOG.info("[MachineProcess] No confirmed pour for {} (sent={}L, tankFull={})",
+                                pendingFluidInputName, pendingPourSentMb, run.lastFluidLoadStoppedByTankFull);
                     }
                     pendingFluidTargetSolidBefore = -1;
                     pendingFluidInputEntry = null;

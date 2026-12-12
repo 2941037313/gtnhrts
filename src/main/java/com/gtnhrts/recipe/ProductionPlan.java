@@ -75,8 +75,12 @@ public final class ProductionPlan {
     }
 
     public boolean hasUnmatchedStockedOutput() {
-        return !success && missing.isEmpty() && rootTree != null && rootTree.missing
-                && rootTree.recipe == null && rootTree.fromStockCount >= rootTree.requiredCount;
+        return hasUnavailableOutputRecipe() && rootTree.fromStockCount >= rootTree.requiredCount;
+    }
+
+    /** 成品的配方没有匹配，且没有可以通过刷新仓储补足的原料。 */
+    public boolean hasUnavailableOutputRecipe() {
+        return !success && missing.isEmpty() && rootTree != null && rootTree.missing && rootTree.recipe == null;
     }
 
     /** 失败时展开的是一次诊断尝试，只有成功的计划才有可执行的工序。 */
@@ -125,6 +129,7 @@ public final class ProductionPlan {
     public final String summary;
     public final String routeMaterialShortfalls;
     public final String routeStationShortfalls;
+    public final String routeDiagnosticNote;
     /** 完成前置通用流体单元合成的阶段下标（若无需合成则为 -1）。 */
     public final int fluidCellBootstrapStageIndex;
     /** 从每个阶段到最终目标产物的自底向上 DAG 关键路径耗时（单位：tick）。 */
@@ -146,7 +151,7 @@ public final class ProductionPlan {
         this.summary = summary;
         List<String> materials = new ArrayList<>();
         Set<String> stations = new LinkedHashSet<>();
-        if (hasFailedRoute() && rootTree.missing) {
+        if (!success) {
             for (MissingRequirement gap : missing) {
                 if (gap.stationMissing) {
                     stations.add(gap.reason);
@@ -158,6 +163,17 @@ public final class ProductionPlan {
         }
         this.routeMaterialShortfalls = String.join(", ", materials);
         this.routeStationShortfalls = String.join(", ", stations);
+        if (!success && rootTree != null && rootTree.hasUnverifiedBranch) {
+            Set<String> unresolved = new LinkedHashSet<>();
+            collectUnverifiedComponents(rootTree, unresolved);
+            this.routeDiagnosticNote = com.gtnhrts.client.RtsI18n.zhEn("仍需检查配方的部件：", "Components to inspect: ")
+                    + String.join(", ", unresolved);
+        } else if (hasFailedRoute() && materials.isEmpty() && stations.isEmpty()) {
+            this.routeDiagnosticNote = com.gtnhrts.client.RtsI18n.zhEn("尚未定位缺口，可选定中间件的配方继续检查。",
+                    "Shortage unresolved. Select a component recipe to inspect.");
+        } else {
+            this.routeDiagnosticNote = "";
+        }
         this.fluidCellBootstrapStageIndex = fluidCellBootstrapStageIndex;
         this.criticalPathTicks = computeCriticalPaths(this.stages);
     }
@@ -175,6 +191,17 @@ public final class ProductionPlan {
             if (cp > max) max = cp;
         }
         return max;
+    }
+
+    private static void collectUnverifiedComponents(RecipeTreeNode node, Set<String> result) {
+        if (!node.hasUnverifiedBranch) return;
+        if (node.isLeaf()) {
+            result.add(node.item.displayName);
+            return;
+        }
+        for (RecipeTreeNode child : node.children) {
+            if (child != null) collectUnverifiedComponents(child, result);
+        }
     }
 
     private static int[] computeCriticalPaths(List<PlannedStage> stages) {
@@ -230,10 +257,9 @@ public final class ProductionPlan {
     public static int computeChancedRetryBatches(int missingOutput, int outputPerBatch, int outputChance) {
         int safeMissing = Math.max(1, missingOutput);
         int safePerBatch = Math.max(1, outputPerBatch);
-        int minBatches = (safeMissing + safePerBatch - 1) / safePerBatch;
-        int effChance = Math.max(1000, Math.min(10000, outputChance));
-        int scaled = (int) Math.ceil(minBatches * 10000.0 / effChance * 1.25) + 1;
-        return Math.max(minBatches + 1, Math.min(32, scaled));
+        int minBatches = 1 + (safeMissing - 1) / safePerBatch;
+        int effChance = Math.max(1, Math.min(10000, outputChance));
+        return (int) Math.min(32, Math.ceil(minBatches * 12500.0 / effChance) + 1);
     }
 
     /**

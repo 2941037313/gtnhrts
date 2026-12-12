@@ -90,14 +90,15 @@ public final class IngredientSpec {
     public boolean accepts(ItemKey candidate) {
         if (candidate == null) return false;
         if (indexedRegistryIds != null) {
-            if (!indexedRegistryIds.contains(candidate.registryId)) {
-                return false;
-            }
-            if (candidate.meta == ItemKey.WILDCARD_META) {
+            if (candidate.meta == ItemKey.WILDCARD_META && indexedRegistryIds.contains(candidate.registryId)
+                    || exactAlternatives.contains(candidate) || wildcardRegistryIds.contains(candidate.registryId)) {
                 return true;
             }
-            return exactAlternatives.contains(candidate)
-                    || (!wildcardRegistryIds.isEmpty() && wildcardRegistryIds.contains(candidate.registryId));
+            // 带部件签名的匠魂工具也能用于要求裸工具的配方，和 ItemKey.matches 保持一致。
+            int signature = candidate.registryId.indexOf("#tic=");
+            if (signature <= 0) return false;
+            String bare = candidate.registryId.substring(0, signature);
+            return wildcardRegistryIds.contains(bare) || exactAlternatives.contains(ItemKey.of(bare, 0));
         }
         for (ItemKey alt : alternatives) {
             if (candidate.matches(alt)) {
