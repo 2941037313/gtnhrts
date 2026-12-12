@@ -299,8 +299,7 @@ public final class BlockPlaceAction implements IExecutionStep {
                 Vec3 eye = InputOverrideHandler.getEyePosition(player);
                 Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                         click.hitVec.xCoord, click.hitVec.yCoord, click.hitVec.zCoord);
-                player.rotationYaw = rot.yaw;
-                player.rotationPitch = rot.pitch;
+                BaritoneEngine.get().input().faceInteraction(player, rot);
                 if (mc.getNetHandler() != null) {
                     mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, player.onGround));
@@ -833,8 +832,8 @@ public final class BlockPlaceAction implements IExecutionStep {
                 placePitch = -75.0F;
             }
         }
-        player.rotationYaw = placeYaw;
-        player.rotationPitch = placePitch;
+        Rotation placement = new Rotation(placeYaw, placePitch);
+        BaritoneEngine.get().input().faceInteraction(player, placement);
 
         // 右键放置前立即向服务端发包同步视角朝向，确保服务端读取到精确的放置 yaw 角
         if (mc.getNetHandler() != null) {
@@ -848,10 +847,10 @@ public final class BlockPlaceAction implements IExecutionStep {
         boolean needSneak = shouldSneakForSupport(mc, support.supportPos);
         com.gtnhrts.execution.HeadlessContainerHelper.markAutoNonGuiInteraction(1500L);
         ItemStack held = player.getCurrentEquippedItem();
-        boolean placed = InputOverrideHandler.rightClickBlockWithSneak(
-                mc, held,
-                support.supportPos.x, support.supportPos.y, support.supportPos.z,
-                support.sideHit, hitVec, needSneak);
+        boolean placed = InputOverrideHandler.withInteractionLook(player, placement,
+                () -> InputOverrideHandler.rightClickBlockWithSneak(mc, held,
+                        support.supportPos.x, support.supportPos.y, support.supportPos.z,
+                        support.sideHit, hitVec, needSneak));
         if (placed) {
             player.swingItem();
         }

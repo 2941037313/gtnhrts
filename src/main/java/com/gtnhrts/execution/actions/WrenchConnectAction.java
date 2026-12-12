@@ -164,8 +164,7 @@ public final class WrenchConnectAction implements IExecutionStep {
                 Vec3 eye = InputOverrideHandler.getEyePosition(player);
                 Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                         click.hitVec.xCoord, click.hitVec.yCoord, click.hitVec.zCoord);
-                player.rotationYaw = rot.yaw;
-                player.rotationPitch = rot.pitch;
+                BaritoneEngine.get().input().faceInteraction(player, rot);
                 if (mc.getNetHandler() != null) {
                     mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                             rot.yaw, rot.pitch, player.onGround));

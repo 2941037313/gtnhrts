@@ -9,11 +9,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MiningShoreAndInputTest {
     @Test
+    void automationCameraSwitchControlsBothMouseAndViewDuringBreedingAndPathing() {
+        assertFalse(ScreenLockPolicy.locksWorldLook(false, true, false, false));
+        assertFalse(ScreenLockPolicy.allowsCameraTurn(false, false, false));
+        assertTrue(ScreenLockPolicy.locksWorldLook(true, true, false, false));
+        assertTrue(ScreenLockPolicy.allowsCameraTurn(true, false, false));
+        assertFalse(ScreenLockPolicy.allowsCameraTurn(true, true, false));
+        assertFalse(ScreenLockPolicy.allowsCameraTurn(true, false, true));
+    }
+
+    @Test
     void miningKeepsMouseLookEvenWhileNavigationOwnsMovement() {
-        assertFalse(ScreenLockPolicy.locksWorldLook(true, true, false));
-        assertFalse(ScreenLockPolicy.locksWorldLook(true, false, true));
-        assertTrue(ScreenLockPolicy.locksWorldLook(true, false, false));
-        assertFalse(ScreenLockPolicy.locksWorldLook(false, false, false));
+        assertFalse(ScreenLockPolicy.locksWorldLook(true, true, true, false));
+        assertFalse(ScreenLockPolicy.locksWorldLook(true, true, false, true));
+        assertTrue(ScreenLockPolicy.locksWorldLook(true, true, false, false));
+        assertFalse(ScreenLockPolicy.locksWorldLook(true, false, false, false));
     }
 
     @Test

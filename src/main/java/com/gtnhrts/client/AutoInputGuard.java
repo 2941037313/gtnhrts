@@ -133,7 +133,7 @@ public final class AutoInputGuard {
     }
 
     private static boolean locksWorldLook() {
-        return ScreenLockPolicy.locksWorldLook(TaskManager.get().isAutoControlActive(),
+        return ScreenLockPolicy.locksWorldLook(com.gtnhrts.RtsConfig.automationCamera, TaskManager.get().isAutoControlActive(),
                 com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive(), TaskManager.get().isProductionControlActive());
     }
 
@@ -188,8 +188,13 @@ public final class AutoInputGuard {
 
         private ScreenLockPolicy() {}
 
-        public static boolean locksWorldLook(boolean automaticControl, boolean mining, boolean production) {
-            return automaticControl && !mining && !production;
+        // 挂机锁定由玩家单独开启。自动视角关闭时，寻路、杂交等不能吞掉鼠标位移。
+        public static boolean locksWorldLook(boolean enabled, boolean automaticControl, boolean mining, boolean production) {
+            return automaticControl && allowsCameraTurn(enabled, mining, production);
+        }
+
+        public static boolean allowsCameraTurn(boolean enabled, boolean mining, boolean production) {
+            return enabled && !mining && !production;
         }
 
         public static boolean isScreenInteractive(boolean quantityOverlayOpen,
@@ -390,7 +395,7 @@ public final class AutoInputGuard {
         }
         // GUI 关闭时旧控制器可能已经释放了光标。只在游戏本来拥有焦点时恢复鼠标采样。
         if (!watchLocked && mc.currentScreen == null && mc.inGameHasFocus && mc.theWorld != null
-                && (com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive() || TaskManager.get().isProductionControlActive())
+                && TaskManager.get().isAutoControlActive() && !locksWorldLook()
                 && org.lwjgl.opengl.Display.isActive() && Mouse.isCreated() && !Mouse.isGrabbed()) {
             lockedMouseHelper.grabMouseCursor();
         }

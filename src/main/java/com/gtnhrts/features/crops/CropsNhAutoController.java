@@ -99,7 +99,7 @@ public final class CropsNhAutoController {
     private BlockPos3 farmAnchor;
     private CropsFarmZone activeZone;
     private CropsFarmBuilderAction activeBuilder;
-    private final Map<BlockPos3, Long> recentCrossStickClickMs = new java.util.HashMap<>();
+    private final CrossStickPlacement crossSticks = new CrossStickPlacement();
     private final Map<BlockPos3, Long> recentFertilizeMs = new java.util.HashMap<>();
     private final Map<BlockPos3, Long> recentTileActionMs = new java.util.HashMap<>();
     private StorageFetchAction activeRestockFetch;
@@ -137,7 +137,7 @@ public final class CropsNhAutoController {
 
     void setImprove(boolean value) { alsoStatLevelAfter = value; }
     boolean canYield() {
-        return activeBuilder == null && activeRestockFetch == null && activeDeposit == null
+        return !crossSticks.pending() && activeBuilder == null && activeRestockFetch == null && activeDeposit == null
                 && pickupTicks <= 0 && actionCooldown == 0 && weedBreakWaitTicks <= 0;
     }
 
@@ -577,7 +577,7 @@ public final class CropsNhAutoController {
         pickupTicks = 0;
         pickupOrigin = null;
         pickupWalkStarted = false;
-        recentCrossStickClickMs.clear();
+        crossSticks.reset();
         recentFertilizeMs.clear();
         recentTileActionMs.clear();
         mode = CropsNhPlanner.Mode.IDLE;
@@ -753,6 +753,26 @@ public final class CropsNhAutoController {
         }
 
         tickCounter++;
+        if (crossSticks.pending()) {
+            BlockPos3 pos = crossSticks.target();
+            String layer = crossSticks.base() ? "第一根作物架" : "双层杂交架";
+            CropsNhPlanner.CropPlotState plot = CropsNhRegistryBridge.readPlotState(pos,
+                    mc.theWorld.getTileEntity(pos.x, pos.y, pos.z));
+            CrossStickPlacement.Result result = crossSticks.check(plot, tickCounter);
+            if (result == CrossStickPlacement.Result.WAIT) return;
+            if (result == CrossStickPlacement.Result.FAILED) {
+                stop();
+                statusText = "连续 3 次未确认" + layer + " @" + pos + "，已暂停。请检查放置权限和地块";
+                TaskManager.sendChat(EnumChatFormatting.RED + "[GTNH-RTS] " + statusText);
+                return;
+            }
+            if (result == CrossStickPlacement.Result.CONFIRMED) {
+                statusText = "已确认" + layer + " @" + pos;
+                GtnhRtsMod.LOG.info("[CropsNH] Confirmed {} @{}", layer, pos);
+            } else if (result == CrossStickPlacement.Result.RETRY) {
+                GtnhRtsMod.LOG.warn("[CropsNH] No confirmation for {} @{}, rechecking plot", layer, pos);
+            }
+        }
         if (actionCooldown > 0) {
             actionCooldown--;
             return;
@@ -836,15 +856,6 @@ public final class CropsNhAutoController {
         Map<ItemKey, Integer> stockNow = StationRegistry.get().collectAvailableStock(mc.thePlayer);
         Set<String> plantableSeedsNow = new LinkedHashSet<>(invCrops);
         plantableSeedsNow.addAll(CropsNhRegistryBridge.findObtainableCropIdsFromStock(stockNow));
-        // 已在田里生根的品种，保留一袋种子作备份。提属性换代可直接用优质袋换弱株。
-        if (mode == CropsNhPlanner.Mode.AUTO_MUTATE) {
-            for (String id : invCrops) {
-                int others = reserved.getOrDefault(CropsNhPlanner.normalizeId(id),0);
-                if (CropSeedBank.hasPlant(plots,id) && CropBreeding.spareForOtherFields(CropSeedBank.held(mc,id),others,true))
-                    plantableSeedsNow.removeIf(seed -> CropsNhPlanner.cropIdMatches(seed,id));
-            }
-        }
-
         String stepTarget = targetCropId;
         List<String> stepParents = Collections.emptyList();
         CropsNhPlanner.CropMutationEdge activeEdgeNow = null;
@@ -922,6 +933,25 @@ public final class CropsNhAutoController {
         }
 
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+        // 已在田里生根的品种，保留一袋种子作备份。提属性换代可直接用优质袋换弱株。
+        if (mode == CropsNhPlanner.Mode.AUTO_MUTATE) {
+            for (String id : invCrops) {
+                int others = reserved.getOrDefault(CropsNhPlanner.normalizeId(id),0);
+                if (CropBreeding.reserveForCross(CropSeedBank.held(mc, id), others, plots, id, stepParents))
+                    plantableSeedsNow.removeIf(seed -> CropsNhPlanner.cropIdMatches(seed,id));
+            }
+        }
+
+        // 扫描只返回已有架子。把田内缺失的杂交位也交给规划器，沿用相邻亲本成熟检查。
+        if (zoneLayout != null) {
+            for (BlockPos3 pos : zoneLayout.crossCropPositions) {
+                if (mc.theWorld.isAirBlock(pos.x, pos.y, pos.z)
+                        && !PassiveBlacklistStore.get().isBlacklisted(pos)
+                        && !PassiveBlacklistStore.get().isBlacklisted(pos.offset(0, -1, 0))) {
+                    plots.add(new CropsNhPlanner.CropPlotState(pos, null, 1, 1, 1, false, false, false));
+                }
+            }
+        }
         CropsNhPlanner.FarmAction act = CropsNhPlanner.computeNextAction(
                 mode, plots, stepTarget, stepParents, targetGrowth, targetGain, maxResistance,
                 bestHeldStatScore, targetInInventory, plantableSeedsNow, lockedParity,
@@ -1015,8 +1045,10 @@ public final class CropsNhAutoController {
         // 在 CropsNH 2.0.140 中，6 阶及以上作物（如铁蕨 Ferrofern、玛玉灵花 Malaxia）在普通群系若 fertilizerStorage == 0，
         // 会在第 1 tick 出现 calcGrowthRate()==0 并感染生病（isSick=true）！因此在插双层杂交架前预先给空杂交位施肥，
         // 并及时清理生病亲本/子代，可维持环境分 envScore >= 85 并阻断病害传染！
+        boolean placeBase = act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS && act.targetPos != null
+                && mc.theWorld.isAirBlock(act.targetPos.x, act.targetPos.y, act.targetPos.z);
         if (act.type == CropsNhPlanner.ActionType.WAIT_GROWTH
-                || act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS) {
+                || (act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS && !placeBase)) {
             if (tryMaintainHighTierNutrientsOrCureSick(mc, plots, stepTarget, lockedParity, plantableSeedsNow, act)) {
                 return;
             }
@@ -1109,9 +1141,14 @@ public final class CropsNhAutoController {
         }
 
         // 优先检查真实视线可达性；仅当 aim != null 时才取消 Baritone 移动（彻底消除 distSq <= 14.0 时的原地僵直！）
-        InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, act.targetPos);
+        BlockPos3 clickPos = placeBase ? act.targetPos.offset(0, -1, 0) : act.targetPos;
+        InputOverrideHandler.AimHit aim = placeBase
+                ? InputOverrideHandler.findReachableBlockSideHit(mc, clickPos, net.minecraftforge.common.util.ForgeDirection.UP, false)
+                : InputOverrideHandler.findReachableBlockHit(mc, clickPos);
         if (aim == null) {
-            pathToReachablePlotStand(mc, act.targetPos, feet);
+            if (act.type == CropsNhPlanner.ActionType.PLACE_CROSS_STICKS)
+                statusText = "寻找能点到杂交位的站位 @" + act.targetPos;
+            pathToReachablePlotStand(mc, clickPos, placeBase);
             return;
         }
         BaritoneEngine.get().cancel();
@@ -1210,24 +1247,26 @@ public final class CropsNhAutoController {
                 break;
             }
             case PLACE_CROSS_STICKS: {
-                // CropsNH 的 TileEntityCropSticks.setCrossCrop() 仅标记 isDirty=true（约每 20 tick = 1 秒才同步一次）。
-                // 若在服务端 TE 同步包到达前重复点击，会把 isCrossCrop 重新切回 FALSE 并把第二根作物架弹出来！
-                long nowMs = System.currentTimeMillis();
-                Long lastMs = recentCrossStickClickMs.get(act.targetPos);
-                if (lastMs != null && (nowMs - lastMs) < 2500L) {
-                    actionCooldown = 6;
-                    break;
+                BlockPos3 pos = act.targetPos;
+                if (!placeBase) {
+                    CropsNhPlanner.CropPlotState live = CropsNhRegistryBridge.readPlotState(pos,
+                            mc.theWorld.getTileEntity(pos.x, pos.y, pos.z));
+                    if (live == null || live.crossCrop || !live.isEmpty() || live.weed) return;
+                    if (mc.thePlayer.isSneaking()) {
+                        statusText = "等待松开潜行，再给作物架加第二根 @" + pos;
+                        return;
+                    }
                 }
                 int stickSlot = findCropStickSlot(mc, true);
-                if (stickSlot >= 0) {
-                    mc.thePlayer.inventory.currentItem = stickSlot;
-                    mc.playerController.updateController();
-                    input.setLookTarget(aim.rotation, false);
-                    input.rightClickBlockNow(mc, aim);
-                    recentCrossStickClickMs.put(act.targetPos, nowMs);
-                    GtnhRtsMod.LOG.info("[CropsNH] Placed double cross-sticks @{}", act.targetPos);
-                    actionCooldown = 10;
-                }
+                if (stickSlot < 0) return;
+                mc.thePlayer.inventory.currentItem = stickSlot;
+                mc.playerController.updateController();
+                if (!CropsFarmBuilderAction.isCropStickStack(mc.thePlayer.getCurrentEquippedItem())) return;
+                input.setLookTarget(aim.rotation, false);
+                boolean accepted = input.rightClickBlockNow(mc, aim);
+                crossSticks.sent(pos, placeBase, tickCounter);
+                statusText = "等待确认" + (placeBase ? "第一根作物架" : "双层杂交架") + " @" + pos;
+                GtnhRtsMod.LOG.info("[CropsNH] Requested stick layer {} @{}, local={}", placeBase ? 1 : 2, pos, accepted);
                 break;
             }
             case PLANT_PARENT_SEED: {
@@ -1363,7 +1402,7 @@ public final class CropsNhAutoController {
             for (Map.Entry<ItemKey, Integer> item : e.getValue().entrySet()) {
                 if (item.getKey() == null || item.getValue() == null || item.getValue() <= 0) continue;
                 String reg = item.getKey().registryId.toLowerCase(Locale.ROOT);
-                if (reg.contains("cropstick") || reg.equals("ic2:blockcrop")) {
+                if (reg.equals("cropsnh:cropsticks")) {
                     int want = Math.min(item.getValue(), 16);
                     activeRestockFetch = new StorageFetchAction(e.getKey(), Collections.singletonMap(item.getKey(), want));
                     GtnhRtsMod.LOG.info("[CropsNH] Auto-restocking {}x Crop Sticks from @{}", want, e.getKey());
@@ -1563,26 +1602,25 @@ public final class CropsNhAutoController {
             BaritoneEngine.get().cancel();
             return true;
         }
-        pathToReachablePlotStand(mc, targetPos, InputOverrideHandler.getPlayerFeet(mc.thePlayer));
+        pathToReachablePlotStand(mc, targetPos, false);
         return false;
     }
 
-    private static void pathToReachablePlotStand(Minecraft mc, BlockPos3 targetPos, BlockPos3 feet) {
-        BlockPos3 losStand = InputOverrideHandler.findBestLineOfSightStandPos(mc, targetPos, true);
+    private static void pathToReachablePlotStand(Minecraft mc, BlockPos3 targetPos, boolean soilTop) {
+        if (BaritoneEngine.get().isBusy()) return;
+        BlockPos3 losStand = InputOverrideHandler.findBestLineOfSightStandPosForSide(mc, targetPos,
+                soilTop ? net.minecraftforge.common.util.ForgeDirection.UP : null, false, true);
         com.gtnhrts.baritone.api.Goal goal = (losStand != null)
                 ? Goals.block(losStand)
                 : Goals.near(targetPos.x, targetPos.y, targetPos.z, 1);
-        if (feet == null || !goal.isInGoal(feet.x, feet.y, feet.z) || !BaritoneEngine.get().isBusy()) {
-            BaritoneEngine.get().setGoalAndPath(goal, false, false);
-        }
+        BaritoneEngine.get().setGoalAndPath(goal, false, false);
     }
 
     private static void syncLookAndClickBlock(Minecraft mc,
                                               InputOverrideHandler input,
                                               InputOverrideHandler.AimHit aim,
                                               boolean alsoDamageBlock) {
-        mc.thePlayer.rotationYaw = aim.rotation.yaw;
-        mc.thePlayer.rotationPitch = aim.rotation.pitch;
+        input.faceInteraction(mc.thePlayer, aim.rotation);
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new net.minecraft.network.play.client.C03PacketPlayer.C05PacketPlayerLook(
                     aim.rotation.yaw, aim.rotation.pitch, mc.thePlayer.onGround));

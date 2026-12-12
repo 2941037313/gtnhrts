@@ -10,6 +10,61 @@ import com.gtnhrts.api.ui.RegionDrawDraft;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CropBreedingTest {
+    @Test void sugarCaneCanMutateThroughPoolButDirectRecipeWinsWhenAvailable() {
+        String cane = "cropsnh:sugarCane", target = "cropsnh:stickyCane", jungle = "cropsnh:bonsaiJungle";
+        CropMutationEdge direct = new CropMutationEdge(target, Arrays.asList(jungle, cane));
+        List<CropsNhPlanner.MutationPoolDef> pools = Collections.singletonList(
+                new CropsNhPlanner.MutationPoolDef("reed", Arrays.asList(cane, target)));
+        List<CropMutationEdge> chain = CropsNhPlanner.planMutationChain(Collections.singleton(cane),
+                target, Collections.singletonList(direct), pools,
+                (out, pool, known, recipes) -> CropsNhRegistryBridge.chooseBestPoolParents(out, pool, known, recipes, null));
+        assertEquals(1, chain.size());
+        assertTrue(chain.get(0).poolMutation);
+        assertEquals(Arrays.asList(cane, cane), chain.get(0).parents);
+        assertSame(direct, CropsNhPlanner.planMutationChain(new HashSet<>(Arrays.asList(jungle, cane)),
+                target, Collections.singletonList(direct), pools).get(0));
+    }
+
+    private static CropsNhPlanner.CropPlotState plot(int x, String id, boolean doubled) {
+        return new CropsNhPlanner.CropPlotState(new BlockPos3(x,64,0), id, 1,1,1, id != null, doubled, false);
+    }
+
+    @Test void sameSpeciesNeedsTwoPhysicalParentsAndOnlyOneUpgrade() {
+        String id = "cropsnh:sugarCane";
+        List<String> parents = Arrays.asList(id, id);
+        List<CropsNhPlanner.CropPlotState> plots = new ArrayList<>(Arrays.asList(plot(0,id,false),plot(1,null,false)));
+        assertFalse(CropBreeding.reserveForCross(1,0,plots,id,parents));
+        assertTrue(CropBreeding.reserveForCross(1,1,plots,id,parents));
+        java.util.function.Supplier<CropsNhPlanner.ActionType> next = () -> CropsNhPlanner.computeNextAction(
+                CropsNhPlanner.Mode.AUTO_MUTATE, plots, "cropsnh:stickyCane", parents, 21,31,1,
+                0,false,Collections.emptySet(),0).type;
+        assertEquals(CropsNhPlanner.ActionType.WAIT_GROWTH, next.get());
+        plots.add(plot(2,id,false));
+        assertTrue(CropBreeding.reserveForCross(1,0,plots,id,parents));
+        assertEquals(CropsNhPlanner.ActionType.PLACE_CROSS_STICKS, next.get());
+        plots.set(1,plot(1,null,true));
+        assertEquals(CropsNhPlanner.ActionType.WAIT_GROWTH, next.get());
+    }
+
+    @Test void waitForCrossStickSyncAndStopOnRepeatedFailure() {
+        CrossStickPlacement pending = new CrossStickPlacement();
+        CropsNhPlanner.CropPlotState single = plot(1,null,false);
+        pending.sent(single.pos,true,0);
+        assertEquals(CrossStickPlacement.Result.WAIT,pending.check(null,5));
+        assertEquals(CrossStickPlacement.Result.CONFIRMED,pending.check(single,10));
+        pending.sent(single.pos,false,11);
+        assertEquals(CrossStickPlacement.Result.WAIT,pending.check(single,35));
+        assertEquals(CrossStickPlacement.Result.CONFIRMED,pending.check(plot(1,null,true),36));
+        assertFalse(pending.pending());
+        pending.sent(single.pos,false,40);
+        assertEquals(CrossStickPlacement.Result.OCCUPIED,pending.check(plot(1,"cropsnh:sugarCane",false),45));
+        for (int i = 1; i <= 3; i++) {
+            pending.sent(single.pos,false,i*100);
+            assertEquals(i == 3 ? CrossStickPlacement.Result.FAILED : CrossStickPlacement.Result.RETRY,
+                    pending.check(single,i*100+60));
+        }
+    }
+
     @Test void restoresCropAndFieldsWithoutPickingFirstCatalogItem(@TempDir File tmp) {
         File f = new File(tmp,"fields.properties");
         CropsFarmZoneStore store = CropsFarmZoneStore.createIsolatedForTest(f);

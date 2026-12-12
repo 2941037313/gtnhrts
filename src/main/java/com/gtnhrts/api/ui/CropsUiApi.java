@@ -94,11 +94,18 @@ public final class CropsUiApi {
                 }
             }
 
+            java.util.Set<String> inPool = new java.util.HashSet<>();
+            for (CropsNhPlanner.MutationPoolDef pool : CropsNhRegistryBridge.loadMutationPools()) {
+                for (String id : pool.members) inPool.add(CropsNhPlanner.normalizeId(id));
+            }
             Map<String, CropCatalogEntry> merged = new LinkedHashMap<>();
             for (CropsNhRegistryBridge.CropCatalogRecord rec : CropsNhRegistryBridge.getAllRegisteredCropRecords()) {
                 String p = parentsByCrop.getOrDefault(rec.id.toLowerCase(Locale.ROOT), "");
                 if (p.isEmpty() && rec.id.contains(":")) {
                     p = parentsByCrop.getOrDefault(rec.id.substring(rec.id.indexOf(':') + 1).toLowerCase(Locale.ROOT), "");
+                }
+                if (inPool.contains(CropsNhPlanner.normalizeId(rec.id))) {
+                    p = "可概率突变" + (p.isEmpty() ? " · 同池亲本可同种" : " · " + p);
                 }
                 merged.put(rec.id.toLowerCase(Locale.ROOT), new CropCatalogEntry(
                         rec.id, rec.displayName, rec.tier, rec.category, rec.soilHint, rec.subSoilHint, p));

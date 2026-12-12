@@ -215,8 +215,7 @@ public final class MineBlockAction implements IExecutionStep {
                         InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, pos);
                         if (aim != null && aim.hit != null
                                 && aim.hit.blockX == pos.x && aim.hit.blockY == pos.y && aim.hit.blockZ == pos.z) {
-                            mc.thePlayer.rotationYaw = aim.rotation.yaw;
-                            mc.thePlayer.rotationPitch = aim.rotation.pitch;
+                            BaritoneEngine.get().input().faceInteraction(mc.thePlayer, aim.rotation);
                             if (mc.getNetHandler() != null) {
                                 mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                                         aim.rotation.yaw, aim.rotation.pitch, mc.thePlayer.onGround));
@@ -335,8 +334,7 @@ public final class MineBlockAction implements IExecutionStep {
             // 单 tick 秒破方块前先解除持续挖掘保护标志，并同步当前手持槽位后直接发送单击破坏包
             com.gtnhrts.baritone.control.BaritoneHookBridge.setBreakingBlock(false);
             BaritoneEngine.get().input().setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
-            player.rotationYaw = aim.rotation.yaw;
-            player.rotationPitch = aim.rotation.pitch;
+            BaritoneEngine.get().input().faceInteraction(player, aim.rotation);
             if (mc.getNetHandler() != null) {
                 mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                         aim.rotation.yaw, aim.rotation.pitch, player.onGround));
@@ -360,13 +358,12 @@ public final class MineBlockAction implements IExecutionStep {
         //      并按住 CLICK_LEFT（一旦在 Phase.START 检测到 isAir==true 立即松开 -> 零附带误伤）。
         InputOverrideHandler in = BaritoneEngine.get().input();
         in.setLookTarget(aim.rotation, false);
-        player.rotationYaw = aim.rotation.yaw;
-        player.rotationPitch = aim.rotation.pitch;
+        in.faceInteraction(player, aim.rotation);
         boolean directControllerMode = com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(
                 mc.currentScreen != null,
                 mc.renderViewEntity != player,
                 mc.inGameHasFocus,
-                com.gtnhrts.execution.TaskManager.get().isProductionControlActive());
+                in.keepsPlayerView());
         if (directControllerMode) {
             in.setInput(InputOverrideHandler.Input.CLICK_LEFT, false);
             // 置位持续挖掘守卫标志以阻止失焦/GUI 状态下原版 resetBlockRemoving() 每 tick 清零破损进度，并在挖掘状态丢失时重发 clickBlock

@@ -1043,6 +1043,8 @@ public final class LiquidOverlays {
                 rowY += 44;
                 drawSwitchRow(ui, x + 16, rowY, colW, RtsI18n.zhEn("寻路时自动起飞", "Take off when navigating"),
                         cs.autoTakeoff, mx, my, clipTop, clipBot, () -> cfg.setAutoTakeoff(!cs.autoTakeoff));
+                drawSwitchRow(ui, x + 28 + colW, rowY, colW, RtsI18n.zhEn("允许自动化接管视角", "Allow automation camera control"),
+                        cs.automationCamera, mx, my, clipTop, clipBot, () -> cfg.setAutomationCamera(!cs.automationCamera));
                 rowY += 54;
 
                 boolean sl1In = (rowY + 20 >= clipTop + 8) && (rowY + 36 <= clipBot - 8);

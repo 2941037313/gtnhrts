@@ -197,7 +197,7 @@ public final class RtsClientPathfinding {
         double horizontalDist = horizontal.length();
 
         // ── 朝向目标（偏航角 yaw） ──
-        faceTarget(player, toTarget);
+        if (RtsConfig.automationCamera) faceTarget(player, toTarget);
 
         // ── 解析当前移动模式 ──
         MovementParams params = resolveMode(player);
@@ -213,7 +213,7 @@ public final class RtsClientPathfinding {
         }
 
         // ── 俯仰角 pitch ──
-        applyPitch(player, toTarget, horizontalDist, params);
+        if (RtsConfig.automationCamera) applyPitch(player, toTarget, horizontalDist, params);
 
         // ── 疾跑控制 ──
         applySprint(player, params);

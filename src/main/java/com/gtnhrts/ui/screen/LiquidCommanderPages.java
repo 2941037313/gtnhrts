@@ -891,6 +891,10 @@ final class LiquidCommanderPages {
                     String key = com.gtnhrts.features.crops.CropsNhPlanner.normalizeId(e.outputCrop);
                     steps.put(key,++n);
                     wrapCropLine(lines,"#" + n + " " + e.outputCrop + (e.poolMutation ? " · 概率" : ""),fSub,rightW-45);
+                    if (e.poolMutation && e.parents.size() == 2 && e.parents.get(0).equals(e.parents.get(1))) {
+                        wrapCropLine(lines,"  同种亲本 × 2 株 · " + e.parents.get(0) + "（不保证一次成功）",fSub,rightW-45);
+                        continue;
+                    }
                     for (String parent : e.parents) {
                         Integer source = steps.get(com.gtnhrts.features.crops.CropsNhPlanner.normalizeId(parent));
                         wrapCropLine(lines,"  └ " + parent + (source == null ? " · 现有" : " ← #" + source),fSub,rightW-45);

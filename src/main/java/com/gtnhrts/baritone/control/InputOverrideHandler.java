@@ -57,8 +57,9 @@ public final class InputOverrideHandler {
         this.miningFreeLook = enabled;
     }
 
-    private boolean keepsPlayerView() {
-        return miningFreeLook || com.gtnhrts.execution.TaskManager.get().isProductionControlActive();
+    public boolean keepsPlayerView() {
+        return !com.gtnhrts.client.AutoInputGuard.ScreenLockPolicy.allowsCameraTurn(
+                RtsConfig.automationCamera, miningFreeLook, com.gtnhrts.execution.TaskManager.get().isProductionControlActive());
     }
 
     public void faceInteraction(EntityPlayerSP player, Rotation rotation) {
@@ -161,21 +162,25 @@ public final class InputOverrideHandler {
         }
     }
 
-    /** 水桶等物品在客户端与服务端同步按玩家坐标与朝向射线检测，在调用前同步 C06PosLook 并仅在调用期间借用目标朝向。 */
-    public static void sendUseItemFacing(Minecraft mc, ItemStack stack, Rotation rotation) {
-        EntityPlayerSP player = mc.thePlayer;
+    /** 水桶射线和方向性方块会读取客户端朝向。只在交互调用期间借用，异常时也要还原。 */
+    public static boolean withInteractionLook(EntityPlayerSP player, Rotation rotation, java.util.function.BooleanSupplier action) {
         float yaw = player.rotationYaw;
         float pitch = player.rotationPitch;
         try {
             player.rotationYaw = rotation.yaw;
             player.rotationPitch = rotation.pitch;
-            // 在发送 C08 右键使用包前先行落包同步精确位置与朝向，消除双端射线命中偏差
-            syncPlayerPosAndLookPacket(mc, rotation);
-            mc.playerController.sendUseItem(player, mc.theWorld, stack);
+            return action.getAsBoolean();
         } finally {
             player.rotationYaw = yaw;
             player.rotationPitch = pitch;
         }
+    }
+
+    public static void sendUseItemFacing(Minecraft mc, ItemStack stack, Rotation rotation) {
+        withInteractionLook(mc.thePlayer, rotation, () -> {
+            syncPlayerPosAndLookPacket(mc, rotation);
+            return mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, stack);
+        });
     }
 
     public void setInput(Input input, boolean state) {

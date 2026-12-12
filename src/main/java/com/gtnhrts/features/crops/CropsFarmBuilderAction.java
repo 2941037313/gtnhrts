@@ -73,8 +73,8 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         int count = CropSeedBank.held(mc,id);
         int others = reserved.getOrDefault(CropsNhPlanner.normalizeId(id),0);
         if (count > Math.max(others,1)) return false;
-        boolean planted = CropSeedBank.hasPlant(CropsNhAutoController.scanFarmPlotsInZone(mc.theWorld,zone),id);
-        return CropBreeding.spareForOtherFields(count,others,planted);
+        return CropBreeding.reserveForCross(count, others, CropsNhAutoController.scanFarmPlotsInZone(mc.theWorld, zone),
+                id, parentSeedCropIds);
     }
     private final String targetOutputCrop;
     private final CropsNhRegistryBridge.CrossSlotSnipePlan crossSlotSnipePlan;
@@ -751,14 +751,8 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             }
             Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                     validMop.hitVec.xCoord, validMop.hitVec.yCoord, validMop.hitVec.zCoord);
-            mc.thePlayer.rotationYaw = rot.yaw;
-            mc.thePlayer.rotationPitch = rot.pitch;
-            if (mc.getNetHandler() != null) {
-                mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
-                        rot.yaw, rot.pitch, mc.thePlayer.onGround));
-            }
-            // 原版 1.7.10 的 ItemBucket 在 onItemRightClick（sendUseItem）中倒水，而非 onItemUse！
-            mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
+            BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
+            InputOverrideHandler.sendUseItemFacing(mc, held, rot);
             sentBucketFallbackUse = true;
             mc.thePlayer.swingItem();
             verifyTicks = 0;
@@ -788,13 +782,8 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             }
             Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                     mop.hitVec.xCoord, mop.hitVec.yCoord, mop.hitVec.zCoord);
-            mc.thePlayer.rotationYaw = rot.yaw;
-            mc.thePlayer.rotationPitch = rot.pitch;
-            if (mc.getNetHandler() != null) {
-                mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
-                        rot.yaw, rot.pitch, mc.thePlayer.onGround));
-            }
-            mc.playerController.sendUseItem(mc.thePlayer, mc.theWorld, held);
+            BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
+            InputOverrideHandler.sendUseItemFacing(mc, held, rot);
             mc.thePlayer.swingItem();
             verifyTicks = 0;
             interactWaitTicks = 0;
@@ -803,8 +792,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         }
 
         Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hx, hy, hz);
-        mc.thePlayer.rotationYaw = rot.yaw;
-        mc.thePlayer.rotationPitch = rot.pitch;
+        BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                     rot.yaw, rot.pitch, mc.thePlayer.onGround));
@@ -1034,8 +1022,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
     public static boolean isCropStickStack(ItemStack st) {
         if (st == null || st.getItem() == null || st.stackSize <= 0) return false;
         String reg = String.valueOf(Item.itemRegistry.getNameForObject(st.getItem())).toLowerCase(Locale.ROOT);
-        String unloc = String.valueOf(st.getItem().getUnlocalizedName(st)).toLowerCase(Locale.ROOT);
-        return reg.contains("cropstick") || unloc.contains("cropstick") || reg.equals("ic2:blockcrop");
+        return reg.equals("cropsnh:cropsticks");
     }
 
     private static int countCropSticksInInv(Minecraft mc) {

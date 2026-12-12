@@ -15,6 +15,8 @@ public final class RtsConfig {
     public static int pathPrimaryTimeoutMs = 1500;
     public static int pathFailureTimeoutMs = 4000;
     public static boolean autoTakeoff = false;
+    /** 允许自动化任务转动玩家镜头。关闭时仍可按目标方向行走和交互。 */
+    public static boolean automationCamera = false;
     public static boolean allowPathBreakBlocks = false;
     public static boolean allowPathPlaceBlocks = false;
     public static boolean allowSprint = true;
@@ -91,6 +93,8 @@ public final class RtsConfig {
                     "Primary A* search timeout in milliseconds.");
             pathFailureTimeoutMs = cfg.getInt("pathFailureTimeoutMs", "baritone", 4000, 500, 20000,
                     "Failure A* search timeout in milliseconds.");
+            automationCamera = cfg.getBoolean("automationCamera", "ui", false,
+                    "Allow automation to turn the player camera. Disabled keeps manual mouse look.");
             autoTakeoff = cfg.getBoolean("autoTakeoff", "baritone", false, "Take off automatically when navigating with usable flight equipment or flight permission.");
             allowPathBreakBlocks = cfg.getBoolean("allowPathBreakBlocks", "baritone", false,
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
@@ -183,6 +187,7 @@ public final class RtsConfig {
             cfg.get("execution", "avoidAoEToolsForDemolition", true).set(avoidAoEToolsForDemolition);
             cfg.get("execution", "demolitionPostBreakCooldownTicks", 2).set(
                     Math.max(0, Math.min(10, demolitionPostBreakCooldownTicks)));
+            cfg.get("ui", "automationCamera", false).set(automationCamera);
             cfg.get("baritone", "autoTakeoff", false).set(autoTakeoff);
             cfg.get("baritone", "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
             cfg.get("baritone", "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);

@@ -237,8 +237,7 @@ public final class StructureLibAutoBuildAction implements IExecutionStep {
                 // 干净地转向多方块控制器并发送合法的 潜行 + 右键交互！
                 // 同时在调用 onPlayerRightClick 期间置位客户端 movementInput.sneak=true，使 MC 客户端跳过
                 // Block.onBlockActivated（防止在客户端误弹出控制器 GUI 界面！）
-                player.rotationYaw = aim.rotation.yaw;
-                player.rotationPitch = aim.rotation.pitch;
+                BaritoneEngine.get().input().faceInteraction(player, aim.rotation);
                 boolean prevClientSneak = player.movementInput != null && player.movementInput.sneak;
                 if (player.movementInput != null) player.movementInput.sneak = true;
                 boolean sentSneak = false;
