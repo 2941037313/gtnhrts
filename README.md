@@ -34,7 +34,7 @@
 
 ## 从源码构建与测试 / Build & Headless Tests
 
-需要 **JDK 17**（Gradle Toolchain 与 Mixin 注解处理器已固定为 Java 17）：
+Gradle 守护进程使用 **Java 25**，项目编译工具链和测试进程使用 **Java 17**。详见[中文开发指南](DEVELOPMENT.md)。
 
 ```bash
 # Linux / macOS
@@ -44,8 +44,8 @@
 .\gradlew.bat test build --no-daemon
 ```
 
-- 构建产物输出在 `build/libs/gtnhrts-0.1.6.jar`。
-- `src/test/java` 下的 JUnit 5 测试为**无头纯 Java 回归测试**，可在无 Minecraft 客户端环境下毫秒级跑完规划器、队列调度、寻路、燃油数学、多方块模板与 HTTP API 集成测试。
+- 构建产物位于 `build/libs/`，版本号默认读取 [VERSION](VERSION)。
+- `src/test/java` 下的 JUnit 5 测试为**无头纯 Java 回归测试**，无需启动游戏客户端即可验证规划器、队列调度、寻路、燃油数学、多方块模板与 HTTP API 集成测试。
 
 ---
 
@@ -69,10 +69,10 @@ gtnhrts/
 | 玩家如何找路、沿路移动 | [BaritoneEngine](src/main/java/com/gtnhrts/baritone/BaritoneEngine.java) 是入口，[AStarPathFinder](src/main/java/com/gtnhrts/baritone/pathing/AStarPathFinder.java) 算路，[PathExecutor](src/main/java/com/gtnhrts/baritone/pathing/PathExecutor.java) 执行每一步。 |
 | 地上的蓝色引路线 | [PathRenderer](src/main/java/com/gtnhrts/baritone/render/PathRenderer.java) 读取当前路线和执行进度，[GuideRibbon](src/main/java/com/gtnhrts/baritone/render/GuideRibbon.java) 负责圆角、线宽、颜色和流光。 |
 | 仓储取料 | [ChestIndexAction](src/main/java/com/gtnhrts/execution/actions/ChestIndexAction.java) 建立箱子索引，[StorageFetchAction](src/main/java/com/gtnhrts/execution/actions/StorageFetchAction.java) 执行取料。 |
-| 生产计划和任务调度 | [ProductionPlanner](src/main/java/com/gtnhrts/recipe/ProductionPlanner.java) 规划生产，[TaskManager](src/main/java/com/gtnhrts/execution/TaskManager.java) 管理执行。 |
+| 生产计划和任务调度 | [从一笔合成订单读懂代码](DEVELOPMENT.md) 介绍各模块和测试入口。[ProductionPlanner](src/main/java/com/gtnhrts/recipe/ProductionPlanner.java) 规划生产，[TaskManager](src/main/java/com/gtnhrts/execution/TaskManager.java) 管理执行。 |
 | 矿脉预测 | [oresim](src/main/java/com/gtnhrts/oresim) 包含预测逻辑，从 `OreSimManager` 开始读。 |
 | 蜜蜂、作物、神秘时代和匠魂 | [features](src/main/java/com/gtnhrts/features) 按玩法拆为 `bees`、`crops`、`thaumcraft`；[compat/tinkers](src/main/java/com/gtnhrts/compat/tinkers) 对接匠魂。 |
-| 指挥界面 | [ui/planner](src/main/java/com/gtnhrts/ui/planner) 集中放置指挥面板、规划树布局及主题。 |
+| 指挥界面 | [LiquidCommanderScreen](src/main/java/com/gtnhrts/ui/screen/LiquidCommanderScreen.java) 是主界面入口，规划树布局及主题在 [ui/planner](src/main/java/com/gtnhrts/ui/planner)。 |
 
 ---
 
@@ -84,7 +84,7 @@ gtnhrts/
   1. GTNH 版本及 `gtnhrts` JAR 版本/构建 SHA；
   2. `logs/fml-client-latest.log` 相关片段；
   3. 触发步骤（配方/机器/坐标/截图或短视频）。
-- 提交 PR 前的规范与约束检查清单请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
+- 开发和测试方法见[中文开发指南](DEVELOPMENT.md)，自动检查项见 [CI 工作流](.github/workflows/ci.yml)。
 
 ---
 
