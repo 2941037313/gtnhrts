@@ -41,6 +41,7 @@ final class RecipeSearch {
     private static final int MAX_SEARCH_NODES = 120000;
     private static final long MAX_SEARCH_TIME_MS = 6000L;
     private static final long SHORT_SEARCH_TIME_MS = 600L;
+    private static final long REPLAY_TIME_MS = 25L;
     private static final int MAX_CRAFT_ALTS_PER_INGREDIENT = 64;
     private static final int MAX_CANDIDATES_PER_NODE = 300;
     private static final int MAX_REUSABLE_CONTAINER_CHUNKS = 64;
@@ -245,6 +246,7 @@ final class RecipeSearch {
         }
         List<RecipeStep> ordered = new ArrayList<>(readiness.keySet());
         ordered.sort(Comparator.comparingDouble((RecipeStep step) -> step.materialCostPerBatch() * orderBatches(step, quantity))
+                .thenComparing(step -> step.kind == RecipeStep.Kind.CAULDRON_WASH)
                 .thenComparingInt(step -> orderTicks(step, machines.get(step), quantity))
                 .thenComparing(Comparator.comparingInt((RecipeStep step) -> readiness.get(step)).reversed())
                 .thenComparingInt(step -> -questHints.score(step)));
@@ -634,6 +636,7 @@ final class RecipeSearch {
                     .thenComparingInt(o -> depth == 0 && pinned == null && reachability != null
                             ? (o.readyFromStock ? 0 : Math.max(1, o.reachDepth)) : 0)
                     .thenComparingDouble(o -> o.materialForOrder)
+                    .thenComparing(o -> o.recipe.kind == RecipeStep.Kind.CAULDRON_WASH)
                     .thenComparingInt(o -> o.ticksForOrder)
                     .thenComparingInt(o -> o.readyFromStock ? 0 : 1)
                     .thenComparingInt(o -> -o.questScore)
@@ -678,9 +681,8 @@ final class RecipeSearch {
                             || opt.recipe.outputChance < winningOption.recipe.outputChance
                             || backwardRankByStep.getOrDefault(opt.recipe, 0) > backwardRankByStep.getOrDefault(winningOption.recipe, 0)
                             || opt.recipe.kind == RecipeStep.Kind.CHISEL && winningOption.recipe.kind != RecipeStep.Kind.CHISEL) continue;
-                    if (opt.readyFromStock && (opt.materialForOrder > bestMaterial
-                            || opt.materialForOrder == bestMaterial && (opt.ticksForOrder > bestTicks
-                            || opt.ticksForOrder == bestTicks && opt.questScore <= winningOption.questScore))) continue;
+                    if (opt.readyFromStock && !betterRoute(opt, opt.materialForOrder, opt.ticksForOrder,
+                            winningOption, bestMaterial, bestTicks)) continue;
                 }
                 Snapshot snap = new Snapshot(this);
                 int prevBranchLimit = this.activeBranchNodeLimit;
@@ -718,8 +720,7 @@ final class RecipeSearch {
                     long ticks = 0;
                     for (RawStage stage : stages) ticks += WorldStation.estimateDurationTicksOn(
                             stage.station, stage.recipe.durationTicks, stage.recipe.minTier, stage.batches);
-                    if (winningTree == null || material < bestMaterial || material == bestMaterial
-                            && (ticks < bestTicks || ticks == bestTicks && opt.questScore > winningOption.questScore)) {
+                    if (betterRoute(opt, material, ticks, winningOption, bestMaterial, bestTicks)) {
                         if (winningTree == null) comparisonLimit = Math.min(activeBranchNodeLimit, searchNodes + 512);
                         bestMaterial = material;
                         bestTicks = ticks;
@@ -780,6 +781,16 @@ final class RecipeSearch {
             }
         }
         return sb.toString();
+    }
+
+    private static boolean betterRoute(CandidateOption option, double material, long ticks,
+                                       CandidateOption best, double bestMaterial, long bestTicks) {
+        if (best == null) return true;
+        if (material != bestMaterial) return material < bestMaterial;
+        // 炼药锅的配方时间不含取水、补水和捡回产物。同样用料时优先交给现有机器。
+        boolean wash = option.recipe.kind == RecipeStep.Kind.CAULDRON_WASH;
+        if (wash != (best.recipe.kind == RecipeStep.Kind.CAULDRON_WASH)) return !wash;
+        return ticks < bestTicks || (ticks == bestTicks && option.questScore > best.questScore);
     }
 
     // 仅用于候选排序。用临时账本为每个槽预留数量，避免把一个库存同时算给两个槽。
@@ -1804,348 +1815,365 @@ final class RecipeSearch {
         }
     }
 
-    RecipeTreeNode buildDiagnosticTree(ItemKey target, int neededCount) {
-        return buildDiagnosticTree(target, neededCount, 0, new HashSet<>(), false, new LinkedHashMap<>(stock));
+    RecipeTreeNode buildDiagnosticTree(ItemKey target, int neededCount, int orderCount) {
+        ensureLocalIntrinsicWaves(target);
+        diagNodes = 0;
+        diagCycleOps = 0;
+        diagStartNs = System.nanoTime();
+        // 根节点每轮都面对同一份库存。只排一次序，子节点仍按本轮剩余库存选择路线。
+        String pinned = lookupPinned(target);
+        List<RecipeStep> matching = diagnosticRecipes(target, false, pinned);
+        if (matching.isEmpty()) {
+            if (pinned != null) return unavailablePin(target, neededCount, false);
+            // 补到指定数量时，neededCount 已扣过成品库存，不能再扣第二次。
+            return shortage(target, orderCount, countMatching(target), false);
+        }
+        List<CandidateOption> options = diagnosticOptions(target, neededCount, Collections.emptySet(), stock, matching, pinned);
+        if (options.isEmpty()) return RecipeTreeNode.unverifiedLeaf(target, neededCount, 0, false);
+        ShortageRoutes routes = new ShortageRoutes();
+        while (routes.next()) {
+            checkCancelled();
+            ShortageInventory inventory = new ShortageInventory(stock, mirroredContainers,
+                    strictPerSmelteryFluidStock ? deepCopySmelteryFluidStocks(initialSmelteryFluidStocks) : null);
+            diagMirroredContainers = inventory.mirrored;
+            diagNodes++;
+            RecipeTreeNode tree = expandDiagnostic(target, neededCount, new HashSet<>(), false, inventory, routes,
+                    options.get(routes.choose(options.size())), pinned != null);
+            routes.consider(tree, inventory.stockCost());
+            if (!tree.missing || diagNodes >= DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_NODES
+                    || remainingDiagnosticMillis() <= REPLAY_TIME_MS) break;
+        }
+        return routes.best(tree -> verifyShortages(tree, target, neededCount));
     }
 
-    private RecipeTreeNode buildDiagnosticTree(ItemKey target, int neededCount, int depth, Set<ItemKey> visiting,
-                                       boolean asCatalyst, Map<ItemKey, Integer> diagStock) {
-        return buildDiagnosticTree(target, neededCount, depth, visiting, asCatalyst, diagStock, false);
+    private boolean verifyShortages(RecipeTreeNode tree, ItemKey target, int needed) {
+        checkCancelled();
+        long remaining = remainingDiagnosticMillis();
+        if (remaining <= 0) return false;
+        Map<ItemKey, Integer> supplied = new LinkedHashMap<>(stock);
+        for (ProductionPlan.MissingRequirement gap : PlanDiagnostics.collectLeafMissingRequirements(tree)) {
+            if (gap.stationMissing || PlanDiagnostics.unavailablePinReason().equals(gap.reason)) return false;
+            long total = (long) supplied.getOrDefault(gap.item, 0) + gap.missingCount;
+            if (total > Integer.MAX_VALUE) return false;
+            supplied.put(gap.item, (int) total);
+        }
+        Map<String, String> pins = new LinkedHashMap<>(pinnedRecipes);
+        PlanDiagnostics.collectDiagnosticGuidedPins(tree, pins);
+        // 补料会改变可达性，不能复用原库存的不可达结论。只重放所选配方，结果不会进入执行队列。
+        RecipeSearch replay = new RecipeSearch(supplied, stations, this::recipesFor, pins, null, origin, cancelled);
+        replay.localIntrinsicInitialized = true;
+        replay.localIntrinsicExact = localIntrinsicExact;
+        replay.localIntrinsicWild = localIntrinsicWild;
+        replay.deadlineMs = System.currentTimeMillis() + Math.min(remaining, REPLAY_TIME_MS);
+        replay.activeBranchNodeLimit = DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_NODES;
+        return replay.solve(target, needed) != null;
     }
 
-    private RecipeTreeNode buildDiagnosticTree(ItemKey target, int neededCount, int depth, Set<ItemKey> visiting,
-                                       boolean asCatalyst, Map<ItemKey, Integer> diagStock,
-                                       boolean forbidChiselRecipes) {
-        if (depth == 0) {
-            // 诊断树根节点初始化：确保局部固有波次就绪，重置本次诊断的节点/环路预算与可达记忆集，并建立诊断库存流体镜像账本
-            ensureLocalIntrinsicWaves(target);
-            this.diagNodes = 0;
-            this.diagCycleOps = 0;
-            this.diagStartNs = System.nanoTime();
-            this.diagMirroredContainers = FluidContainerStockMirrorPolicy.initMirroredContainerCounts(diagStock);
+    private long remainingDiagnosticMillis() {
+        return DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_TIME_MS - (System.nanoTime() - diagStartNs) / 1_000_000L;
+    }
+
+    private List<RecipeStep> diagnosticRecipes(ItemKey target, boolean forbidChisel, String pinned) {
+        List<RecipeStep> candidates = recipesFor(target);
+        if (candidates == null || candidates.isEmpty()) return Collections.emptyList();
+        List<RecipeStep> matching = new ArrayList<>();
+        for (RecipeStep recipe : candidates) {
+            if (recipe == null || (forbidChisel && recipe.kind == RecipeStep.Kind.CHISEL)) continue;
+            if (ProductionPlanner.matchesTargetOrToolFamily(recipe.primaryOutput, target)) matching.add(recipe);
         }
-        this.diagNodes++;
-        int have = takeOrCountDiagnosticStock(diagStock, target, neededCount, depth > 0 && !asCatalyst, asCatalyst);
-        if (depth > 0 && have >= neededCount) {
-            return RecipeTreeNode.fromStock(target, neededCount, asCatalyst);
-        }
-        long diagElapsedMs = (System.nanoTime() - this.diagStartNs) / 1_000_000L;
-        if (depth > 0 && DiagnosticBudgetPolicy.isDiagnosticBudgetExceeded(this.diagNodes, diagElapsedMs)) {
-            // 索引里没有产出配方的材料可以直接报现货缺口，不必再展开依赖。
-            List<RecipeStep> indexed = recipesFor(target);
-            if (indexed == null || indexed.isEmpty()) {
-                return RecipeTreeNode.missingLeaf(target, neededCount, have, asCatalyst,
-                        RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", neededCount, have));
-            }
-            return RecipeTreeNode.unverifiedLeaf(target, neededCount, have, asCatalyst);
-        }
-        if (depth >= ProductionPlanner.MAX_DIAGNOSTIC_DEPTH || RecipeSelection.matchesAnyVisiting(target, visiting)) {
-            return RecipeTreeNode.unverifiedLeaf(target, neededCount, have, asCatalyst);
+        return applyStrictPinFilter(matching, pinned);
+    }
+
+    private RecipeTreeNode diagnose(ItemKey target, int needed, Set<ItemKey> visiting, boolean catalyst,
+                                    boolean forbidChisel, ShortageInventory inventory, ShortageRoutes routes) {
+        checkCancelled();
+        diagNodes++;
+        if (visiting.size() >= ProductionPlanner.MAX_DIAGNOSTIC_DEPTH
+                || RecipeSelection.matchesAnyVisiting(target, visiting)) {
+            return RecipeTreeNode.unverifiedLeaf(target, needed, 0, catalyst);
         }
         String pinned = lookupPinned(target);
-        List<RecipeStep> candidates = recipesFor(target);
-        if (candidates == null || candidates.isEmpty()) {
-            if (pinned != null) return RecipeTreeNode.missingLeaf(target, neededCount, have, asCatalyst, PlanDiagnostics.unavailablePinReason());
-            return RecipeTreeNode.missingLeaf(target, neededCount, have, asCatalyst,
-                    asCatalyst
-                            ? RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst")
-                            : RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", neededCount, have));
+        List<RecipeStep> matching = diagnosticRecipes(target, forbidChisel, pinned);
+        if (matching.isEmpty()) {
+            if (pinned != null) return unavailablePin(target, needed, catalyst);
+            List<RecipeStep> raw = forbidChisel ? recipesFor(target) : null;
+            if (raw != null && !raw.isEmpty()) return RecipeTreeNode.unverifiedLeaf(target, needed, 0, catalyst);
+            return shortage(target, needed, 0, catalyst);
+        }
+        if (diagNodes > DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_NODES || remainingDiagnosticMillis() <= 0) {
+            return RecipeTreeNode.unverifiedLeaf(target, needed, 0, catalyst);
+        }
+        List<CandidateOption> options = diagnosticOptions(target, needed, visiting, inventory.available, matching, pinned);
+        if (!catalyst && pinned == null && ProductionPlanner.isCanonicalBaseMaterial(target)
+                && !hasStockBackedSynthesis(options)) {
+            return shortage(target, needed, 0, false);
+        }
+        if (options.isEmpty()) {
+            // 只有逆向或自循环路线，不能把未展开的中间件算作一件便宜的原料。
+            return RecipeTreeNode.unverifiedLeaf(target, needed, 0, catalyst);
         }
 
-        int toProduce = depth == 0 ? neededCount : Math.max(1, neededCount - have);
-        // 诊断树先过滤二跳凿子配方与不匹配产物，再严格执行用户钉选过滤，最后做 O(1) 直接自环粗筛（二阶环路延迟到排序后按 Top-K 校验）
-        List<RecipeStep> targetCandidates = new ArrayList<>(candidates.size());
-        for (RecipeStep s : candidates) {
-            if (forbidChiselRecipes && s.kind == RecipeStep.Kind.CHISEL) continue;
-            if (ProductionPlanner.matchesTargetOrToolFamily(s.primaryOutput, target)) {
-                targetCandidates.add(s);
-            }
-        }
-        targetCandidates = applyStrictPinFilter(targetCandidates, pinned);
-        if (pinned != null && targetCandidates.isEmpty()) {
-            return RecipeTreeNode.missingLeaf(target, neededCount, have, asCatalyst, PlanDiagnostics.unavailablePinReason());
-        }
+        return expandDiagnostic(target, needed, visiting, catalyst, inventory, routes,
+                options.get(routes.choose(options.size())), pinned != null);
+    }
 
-        List<CandidateOption> all = new ArrayList<>(targetCandidates.size());
-        Set<ItemKey> ancestors = new HashSet<>(visiting);
-        ancestors.add(target);
-        for (RecipeStep s : targetCandidates) {
-            int rd = reachability != null ? reachability.getRecipeDepth(s) : 0;
-            int estBatches = (toProduce + s.primaryOutputCount - 1) / s.primaryOutputCount;
-            // 诊断和实际取料一样，不能消耗正在制作的祖先物品来补足自身。
-            if (RecipeSelection.hasImmediateCycleInput(s, ancestors)) continue;
-            CandidateOption opt = new CandidateOption(
-                    s, findBestStationFor(s),
-                    scoreDiagnosticStockReadiness(s, estBatches, diagStock),
-                    rd >= 0 ? rd : 999);
-            all.add(opt);
-        }
-        if (all.isEmpty()) {
-            return RecipeTreeNode.missingLeaf(target, neededCount, have, asCatalyst,
-                    asCatalyst
-                            ? RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst")
-                            : RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", neededCount, have));
-        }
-
-        // 当 depth > 0、未被用户显式钉选、且库存中完全没有任何非回收类的上游合成原料时，在规范化基础材料处停止下钻
-        // （例如铁锭、黄铜锭、青铜锭、红石、原木、圆石）—— 使板材/导线/外壳的诊断树干净地收敛到“缺失某某金属锭”，
-        // 而不是把缺失的黄铜锭进一步拆成“缺失 90 个黄铜粒”或“缺失 1 个黄铜块”。
-        if (depth > 0 && !asCatalyst && (pinned == null || pinned.isEmpty()) && ProductionPlanner.isCanonicalBaseMaterial(target)) {
-            boolean hasStockBackedSynthesis = false;
-            for (CandidateOption o : all) {
-                if (o.recipe.isRecycle || RecipeSelection.isTrivialStorageUnpackOrNuggetRecipe(o.recipe)) continue;
-                boolean stOk = o.station != null
-                        || o.recipe.kind == RecipeStep.Kind.CRAFTING_2X2
-                        || o.recipe.kind == RecipeStep.Kind.CHISEL;
-                if (stOk && (o.reachDepth < 999 || o.stockReadiness >= 60)) {
-                    hasStockBackedSynthesis = true;
-                    break;
-                }
-            }
-            if (!hasStockBackedSynthesis) {
-                return RecipeTreeNode.missingLeaf(target, neededCount, have, false,
-                        RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", neededCount, have));
+    private RecipeTreeNode expandDiagnostic(ItemKey target, int needed, Set<ItemKey> visiting, boolean catalyst,
+                                            ShortageInventory inventory, ShortageRoutes routes,
+                                            CandidateOption selected, boolean pinned) {
+        RecipeStep recipe = selected.recipe;
+        int batches = orderBatches(recipe, needed);
+        BlockPos3 previous = activeSmelteryLock;
+        if (selected.station != null) {
+            if ((recipe.kind == RecipeStep.Kind.TIC_CASTING_TABLE || recipe.kind == RecipeStep.Kind.TIC_CASTING_BASIN)
+                    && selected.station.getLinkedSmelteryPos() != null) {
+                activeSmelteryLock = selected.station.getLinkedSmelteryPos();
+            } else if (recipe.kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY || recipe.kind == RecipeStep.Kind.TIC_SMELTERY_MELT) {
+                activeSmelteryLock = selected.station.pos;
             }
         }
 
-        // 先给全部候选排序，只对靠前的配方做两层环路检查，限制诊断耗时。
-        boolean diagHasNonChisel = false;
-        for (CandidateOption o : all) {
-            if (!o.recipe.isRecycle && o.recipe.kind != RecipeStep.Kind.CHISEL
-                    && !isDeadEndDiagnosticConversion(o, diagStock, target)) {
-                diagHasNonChisel = true;
-                break;
-            }
-        }
-        final boolean diagDirectNonChisel = diagHasNonChisel;
-        final int diagTargetIntrinsicWave = getIntrinsicWave(target);
-        final Map<RecipeStep, Integer> diagBackwardRank = new IdentityHashMap<>(all.size());
-        for (CandidateOption o : all) {
-            int estB = (toProduce + o.recipe.primaryOutputCount - 1) / o.recipe.primaryOutputCount;
-            o.readyFromStock = canStartFromStock(o, estB, diagStock, visiting);
-            if (pinned == null && all.size() > 1) o.questScore = questHints.score(o.recipe);
-            diagBackwardRank.put(o.recipe,
-                    computeCandidateBackwardWaveRank(o.recipe, estB, diagTargetIntrinsicWave, visiting, diagStock));
-        }
-
-        all.sort(Comparator
-                .comparingInt((CandidateOption o) -> PinnedRecipeSpec.matchRank(o.recipe, pinned))
-                .thenComparingInt(o -> o.recipe.isRecycle ? 1 : 0)
-                .thenComparingInt(o -> isDeadEndDiagnosticConversion(o, diagStock, target) ? 1 : 0)
-                .thenComparingInt(o -> diagBackwardRank.getOrDefault(o.recipe, 0))
-                .thenComparingInt(o -> {
-                    int estB = (toProduce + o.recipe.primaryOutputCount - 1) / o.recipe.primaryOutputCount;
-                    int srcStock = (o.recipe.kind == RecipeStep.Kind.CHISEL)
-                            ? countChiselSourceInStock(o.recipe, visiting, diagStock) : 0;
-                    int reqSrc = (o.recipe.kind == RecipeStep.Kind.CHISEL)
-                            ? requiredChiselSourceCount(o.recipe, estB) : 1;
-                    return ChiselPriorityPolicy.computeChiselOrderingRank(
-                            o.recipe.kind == RecipeStep.Kind.CHISEL, srcStock, reqSrc, diagDirectNonChisel);
-                })
-                .thenComparingInt(o -> ((o.station != null
-                        || o.recipe.kind == RecipeStep.Kind.CRAFTING_2X2
-                        || o.recipe.kind == RecipeStep.Kind.CHISEL) && o.reachDepth < 999)
-                        ? 0 : ((o.stockReadiness >= 140) ? 1 : 2))
-                .thenComparingInt(o -> (o.station != null || o.recipe.kind == RecipeStep.Kind.CRAFTING_2X2 || o.recipe.kind == RecipeStep.Kind.CHISEL) ? 0 : 1)
-                .thenComparingInt(o -> o.readyFromStock ? 0 : 1)
-                .thenComparingInt(o -> (StageMetrics.countDistinctFluidInputs(o.recipe) > 1 || StageMetrics.countDistinctFluidOutputs(o.recipe) > 1) ? 1 : 0)
-                .thenComparingInt(o -> o.reachDepth < 999 ? 0 : 1)
-                // 缺料时，优先解释当前机器能走、且与本阶段任务材料吻合的路线。
-                .thenComparingInt(o -> -o.questScore)
-                .thenComparingInt(o -> RecipeSelection.effectiveDepth(o) * 100 - o.stockReadiness)
-                .thenComparingInt(o -> (o.reachDepth >= 999 && o.stockReadiness == 0 && hasStrippedWoodInput(o.recipe)) ? 1 : 0)
-                .thenComparingInt(o -> RecipeSelection.kindPriority(o.recipe.kind))
-                .thenComparingInt(o -> o.recipe.requiredHeat > 0 ? 1 : 0)
-                .thenComparingInt(o -> o.recipe.minTier)
-                .thenComparingDouble(o -> o.recipe.consumedInputsPerOutput()));
-
-        CandidateOption best = all.get(0);
-        int checkLimit = Math.min(all.size(), DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_CYCLE_CHECKS_PER_NODE);
-        for (int ci = 0; ci < checkLimit; ci++) {
-            CandidateOption cand = all.get(ci);
-            int estB = (toProduce + cand.recipe.primaryOutputCount - 1) / cand.recipe.primaryOutputCount;
-            if (canSatisfyStepWithoutAncestorCycle(cand.recipe, estB, target, visiting, diagStock, true)) {
-                best = cand;
-                break;
-            }
-        }
-        RecipeStep recipe = best.recipe;
-        boolean stationMissing = best.station == null && recipe.kind != RecipeStep.Kind.CRAFTING_2X2 && recipe.kind != RecipeStep.Kind.CHISEL;
-        int batches = (toProduce + recipe.primaryOutputCount - 1) / recipe.primaryOutputCount;
-
-        List<RecipeTreeNode> children = new ArrayList<>();
-        // 记录同一父配方内前序槽位已选用的具体子类型物品键，供兄弟矿辞槽位保持同木种/同材质亲和一致
-        Set<ItemKey> siblingUsedKeys = new HashSet<>();
-        boolean anyChildMissing = false;
-        // 诊断树下钻浇铸或炉内合金时同步绑定关联物理冶炼炉锁，防止跨炉误算初始熔融流体存量
-        BlockPos3 prevDiagSmelteryLock = this.activeSmelteryLock;
-        if (best.station != null) {
-            if ((recipe.kind == RecipeStep.Kind.TIC_CASTING_TABLE
-                    || recipe.kind == RecipeStep.Kind.TIC_CASTING_BASIN)
-                    && best.station.getLinkedSmelteryPos() != null) {
-                this.activeSmelteryLock = best.station.getLinkedSmelteryPos();
-            } else if (recipe.kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY) {
-                this.activeSmelteryLock = best.station.pos;
-            }
-        }
         visiting.add(target);
+        Set<ItemKey> siblings = new HashSet<>();
+        Map<ItemKey, Integer> used = new LinkedHashMap<>();
+        List<RecipeTreeNode> children = new ArrayList<>();
         try {
             for (IngredientSpec spec : IngredientSpec.allocationOrder(recipe.inputs)) {
-                if (spec.isProgrammedCircuit) continue;
-                ItemKey rep = firstOrPlaceholder(spec);
-                if (spec.nonConsumed) {
-                    ItemKey existing = findExistingAlternativeInMap(spec, diagStock);
-                    if (existing != null) {
-                        children.add(RecipeTreeNode.fromStock(existing, 1, true));
-                    } else {
-                        // 递归展开缺失的样板/模具/铸模/工具，以揭示真正缺失的底层基础材料。
-                        RecipeTreeNode toolDiag = null;
-                        ItemKey bestToolAlt = selectDiagnosticAlternative(
-                                spec, 1, visiting, diagStock, siblingUsedKeys, true);
-                        if (bestToolAlt != null) {
-                            List<RecipeStep> altRecs = recipesFor(bestToolAlt);
-                            if (altRecs != null && !altRecs.isEmpty()) {
-                                toolDiag = buildDiagnosticTree(bestToolAlt, 1, depth + 1, visiting, true, diagStock);
-                            }
-                        }
-                        if (toolDiag == null) {
-                            toolDiag = RecipeTreeNode.missingLeaf(rep, 1, 0, true,
-                                    RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst"));
-                        }
-                        if (toolDiag.missing) anyChildMissing = true;
-                        children.add(toolDiag);
-                    }
-                } else {
-                    int req = spec.count * batches;
-                    ConsumedStockMatch matched = consumeAnySpecFromDiagnosticStock(spec, req, visiting, diagStock);
-                    // 记录当前槽位已消费或下钻选定的具体子材质，供后续兄弟矿辞槽位保持同材质亲和并阻断二跳凿子
-                    if (matched.lastKey != null) {
-                        siblingUsedKeys.add(matched.lastKey);
-                    }
-                    if (matched.taken >= req) {
-                        children.add(RecipeTreeNode.fromStock(
-                                matched.lastKey != null ? matched.lastKey : rep, req, false));
-                    } else {
-                        int remReq = req - matched.taken;
-                        ItemKey chosenAlt = selectDiagnosticAlternative(
-                                spec, remReq, visiting, diagStock, siblingUsedKeys, false);
-                        RecipeTreeNode child = buildDiagnosticTree(
-                                chosenAlt != null ? chosenAlt : rep, remReq, depth + 1, visiting, false,
-                                diagStock, recipe.kind == RecipeStep.Kind.CHISEL);
-                        if (child.item != null) {
-                            siblingUsedKeys.add(child.item);
-                        }
-                        if (matched.taken > 0) {
-                            child = new RecipeTreeNode(
-                                    child.item, req, matched.taken + child.fromStockCount, child.craftedCount,
-                                    child.recipe, child.station, child.batches, child.catalyst, child.missing,
-                                    child.statusNote, child.children);
-                        }
-                        if (child.missing) anyChildMissing = true;
-                        children.add(child);
-                    }
-                }
+                if (spec.isProgrammedCircuit || spec.count <= 0 && !spec.nonConsumed) continue;
+                RecipeTreeNode child = spec.nonConsumed
+                        ? diagnosticTool(spec, visiting, siblings, inventory, routes)
+                        : diagnosticIngredient(recipe, batches, spec, visiting, siblings, used, inventory, routes);
+                children.add(child);
+                if (!spec.nonConsumed) siblings.add(child.item);
             }
         } finally {
             visiting.remove(target);
-            this.activeSmelteryLock = prevDiagSmelteryLock;
+            activeSmelteryLock = previous;
         }
-
-        // 将多产出批次产生的盈余产物（例如只需 2 块木板但 1 原木产 4 木板）记入 diagStock 诊断库存
-        int producedTotal = batches * recipe.primaryOutputCount;
-        if (!asCatalyst && !stationMissing && !anyChildMissing && producedTotal > toProduce) {
-            diagStock.merge(recipe.primaryOutput, producedTotal - toProduce, Integer::sum);
-        }
-        boolean multiFluidMultiblockReq = StageMetrics.countDistinctFluidInputs(recipe) > 1 || StageMetrics.countDistinctFluidOutputs(recipe) > 1;
-        String note = stationMissing
-                ? RtsI18n.trf("gtnhrts.plan.missing_station_short", "Missing: %s", RtsI18n.machineName(recipe.machineId))
-                        + (recipe.minTier > 0 ? " (T" + recipe.minTier + "+)" : "")
-                        + (multiFluidMultiblockReq ? RtsI18n.zhEn(" [多流体/需多方块]", " [2+ fluids / Multiblock]") : "")
-                        + (recipe.requiredHeat > 0 ? " (" + recipe.requiredHeat + "K)" : "")
-                        + (recipe.requiresCleanroom ? " [" + RtsI18n.tr("gtnhrts.cleanroom_short", "CR") + "]" : "")
-                : ((best.station != null ? best.station.displayName : RtsI18n.tr("gtnhrts.station.inv2x2", "Inventory 2x2")) + " x" + batches);
-        return new RecipeTreeNode(
-                recipe.primaryOutput, neededCount, Math.min(have, neededCount), producedTotal,
-                recipe, best.station, batches, asCatalyst, stationMissing || anyChildMissing, note, children);
-    }
-
-    private static final class ConsumedStockMatch {
-        final int taken;
-        final ItemKey lastKey;
-        ConsumedStockMatch(int taken, ItemKey lastKey) {
-            this.taken = taken;
-            this.lastKey = lastKey;
-        }
-    }
-
-    /** 在严格单炉隔离模式下，将诊断库存中的匠魂熔融金属可用量上限截断至当前锁定冶炼炉的初始炉缸实存量。 */
-    private int capDiagnosticStockBySmelteryLock(ItemKey key, int rawDiagAvail) {
-        if (rawDiagAvail <= 0 || key == null || !key.isSmelteryFluid()
-                || activeSmelteryLock == null || !strictPerSmelteryFluidStock) {
-            return rawDiagAvail;
-        }
-        Map<ItemKey, Integer> initTank = initialSmelteryFluidStocks.get(activeSmelteryLock);
-        int inLockedTank = initTank != null ? initTank.getOrDefault(key, 0) : 0;
-        return Math.max(0, Math.min(rawDiagAvail, inLockedTank));
-    }
-
-    private int takeOrCountDiagnosticStock(Map<ItemKey, Integer> diagStock, ItemKey target, int needed,
-                                           boolean deduct, boolean asCatalyst) {
-        if (diagStock == null || target == null) return 0;
-        int rem = Math.max(0, needed);
-        int totalAvail = 0;
-        for (Map.Entry<ItemKey, Integer> e : diagStock.entrySet()) {
-            int v = capDiagnosticStockBySmelteryLock(e.getKey(), e.getValue() != null ? e.getValue() : 0);
-            if (v <= 0 || !e.getKey().matches(target)) continue;
-            int reserve = (!asCatalyst && isReservedTool(e.getKey())) ? 1 : 0;
-            int avail = Math.max(0, v - reserve);
-            if (avail <= 0) continue;
-            totalAvail += avail;
-            if (deduct && rem > 0) {
-                int take = Math.min(avail, rem);
-                // 从原始未截断的全局诊断库存值中扣减，并同步核销离散流体容器与虚拟流体的双向镜像额度
-                int curRaw = e.getValue() != null ? e.getValue() : 0;
-                e.setValue(Math.max(0, curRaw - take));
-                FluidContainerStockMirrorPolicy.applyMirroredConsumption(
-                        diagStock, diagMirroredContainers, e.getKey(), curRaw, take);
-                rem -= take;
-            }
-        }
-        return totalAvail;
-    }
-
-    private ConsumedStockMatch consumeAnySpecFromDiagnosticStock(IngredientSpec spec, int needed,
-                                                                 Set<ItemKey> visiting,
-                                                                 Map<ItemKey, Integer> diagStock) {
-        int rem = needed;
-        ItemKey lastKey = null;
-        // 按诊断库存充足度排序替代项，并在单炉锁与流体镜像防自噬约束下扣减并同步核销双向镜像额度
-        List<ItemKey> ordered = orderDiagnosticStockAlternatives(spec.alternatives, needed, visiting, diagStock);
-        for (ItemKey alt : ordered) {
-            if (rem <= 0) break;
-            for (Map.Entry<ItemKey, Integer> e : diagStock.entrySet()) {
-                ItemKey ek = e.getKey();
-                int v = capDiagnosticStockBySmelteryLock(ek, e.getValue() != null ? e.getValue() : 0);
-                if (v <= 0 || !ek.matches(alt) || RecipeSelection.matchesAnyVisiting(ek, visiting)) continue;
-                if (ek.isFluid() && visiting != null && !visiting.isEmpty() && !diagMirroredContainers.isEmpty()) {
-                    v = Math.max(0, v - FluidContainerStockMirrorPolicy.computeAncestorLockedFluidMb(
-                            ek.getFluidName(), diagMirroredContainers, visiting));
-                    if (v <= 0) continue;
+        // 没有现成材料时，避免为早期原料反向追到更晚才能做出的成品。
+        int targetWave = getIntrinsicWave(target);
+        if (!pinned && targetWave > 0 && recipe.kind != RecipeStep.Kind.CHISEL) {
+            for (RecipeTreeNode child : children) {
+                if (child.missing && !child.catalyst && getIntrinsicWave(child.item) > targetWave) {
+                    routes.recordBackwardStep();
+                    break;
                 }
-                int reserve = isReservedTool(ek) ? 1 : 0;
-                int avail = Math.max(0, v - reserve);
-                if (avail <= 0) continue;
-                int take = Math.min(avail, rem);
-                int curRaw = e.getValue() != null ? e.getValue() : 0;
-                e.setValue(Math.max(0, curRaw - take));
-                FluidContainerStockMirrorPolicy.applyMirroredConsumption(
-                        diagStock, diagMirroredContainers, ek, curRaw, take);
-                lastKey = ek;
-                rem -= take;
-                if (rem <= 0) break;
             }
         }
-        return new ConsumedStockMatch(needed - rem, lastKey);
+        boolean stationMissing = !hasStation(selected);
+        int minimum = 1 + (needed - 1) / recipe.primaryOutputCount;
+        int produced = (int) Math.min(Integer.MAX_VALUE, (long) recipe.primaryOutputCount * minimum);
+        if (!stationMissing && children.stream().noneMatch(child -> child.hasUnverifiedBranch)) {
+            // 即使缺原料，补齐后这批的余量和确定副产物仍能供后续工序使用。
+            if (recipe.outputChance == 10000) {
+                inventory.credit(recipe.primaryOutput, produced - needed, selected.station);
+                for (RecipeStep.ItemAmount extra : recipe.extraOutputs) {
+                    ItemKey key = resolveActualReturnedContainer(extra.item, recipe.kind, used);
+                    int quantity = (int) Math.min(Integer.MAX_VALUE, (long) extra.count * batches);
+                    inventory.credit(key, quantity, selected.station);
+                }
+            }
+        }
+        return new RecipeTreeNode(recipe.primaryOutput, needed, 0, produced, recipe, selected.station, batches,
+                catalyst, stationMissing || children.stream().anyMatch(child -> child.missing),
+                diagnosticNote(selected, batches), children);
+    }
+
+    private static RecipeTreeNode unavailablePin(ItemKey target, int needed, boolean catalyst) {
+        return RecipeTreeNode.missingLeaf(target, needed, 0, catalyst, PlanDiagnostics.unavailablePinReason());
+    }
+
+    private static RecipeTreeNode shortage(ItemKey target, int needed, int have, boolean catalyst) {
+        String reason = catalyst ? RtsI18n.tr("gtnhrts.plan.missing_tool_short", "Missing tool/catalyst")
+                : RtsI18n.trf("gtnhrts.plan.need_have", "Need %d (have %d)", needed, have);
+        return RecipeTreeNode.missingLeaf(target, needed, have, catalyst, reason);
+    }
+
+    private RecipeTreeNode diagnosticTool(IngredientSpec spec, Set<ItemKey> visiting, Set<ItemKey> siblings,
+                                          ShortageInventory inventory, ShortageRoutes routes) {
+        ItemKey held = inventory.heldTool(spec);
+        if (held != null) return RecipeTreeNode.allocated(held, 1, 1, true);
+        ItemKey existing = findExistingAlternativeInMap(spec, inventory.available);
+        if (existing != null) {
+            return RecipeTreeNode.allocated(existing, 1, inventory.reserveTool(existing, true), true);
+        }
+        ItemKey tool = selectDiagnosticAlternative(spec, 1, visiting, inventory.available, siblings, true, routes);
+        if (tool == null) return shortage(firstOrPlaceholder(spec), 1, 0, true);
+        RecipeTreeNode child = diagnose(tool, 1, visiting, true, false, inventory, routes);
+        if (!child.hasUnverifiedBranch) inventory.reserveTool(child.item, false);
+        return child;
+    }
+
+    private RecipeTreeNode diagnosticIngredient(RecipeStep parent, int batches, IngredientSpec spec,
+                                                Set<ItemKey> visiting, Set<ItemKey> siblings, Map<ItemKey, Integer> used,
+                                                ShortageInventory inventory, ShortageRoutes routes) {
+        ItemKey first = firstOrPlaceholder(spec);
+        if ((long) spec.count * batches > Integer.MAX_VALUE) {
+            return RecipeTreeNode.unverifiedLeaf(first, Integer.MAX_VALUE, 0, false);
+        }
+        int required = spec.count * batches;
+        int quantum = OreDictVariantQuantizationPolicy.computeBatchQuantumUnit(
+                parent.isMachineRecipe() || parent.isTinkersRecipe() || parent.isTinkersSmelteryRecipe(),
+                first.isFluid(), spec.count);
+        List<ItemKey> ordered = orderDiagnosticStockAlternatives(spec.alternatives, required, visiting,
+                inventory.available, routes);
+        // 有现货也要试一次改用可加工的替代品，给后面只能用这一种材料的工序留料。
+        if (!ordered.isEmpty() && ordered.size() < spec.alternatives.size()
+                && !hasDirectPin(ordered.get(0)) && routes.choose(2) == 1) {
+            List<ItemKey> alternatives = new ArrayList<>(spec.alternatives);
+            alternatives.removeAll(ordered);
+            alternatives.removeIf(key -> key == null || RecipeSelection.matchesAnyVisiting(key, visiting)
+                    || (!ProductionPlanner.isCanonicalBaseMaterial(key) && !hasForwardProducer(key, visiting)));
+            if (!alternatives.isEmpty()) {
+                spec = IngredientSpec.consumedAny(alternatives, spec.count, spec.label);
+                ordered = Collections.emptyList();
+            }
+        }
+        ShortageInventory.Portion portion = inventory.take(ordered, required, quantum, visiting, activeSmelteryLock, used);
+        if (portion.lastKey != null) siblings.add(portion.lastKey);
+        if (portion.taken == required) {
+            return RecipeTreeNode.allocated(portion.lastKey, required, portion.fromEarlier, false);
+        }
+
+        int remainder = required - portion.taken;
+        ItemKey chosen = selectDiagnosticAlternative(spec, remainder, visiting, inventory.available, siblings, false, routes);
+        if (chosen == null) return RecipeTreeNode.unverifiedLeaf(first, required, portion.taken, false);
+        // 机器的不同变体不能拼成一批。选定最后一种后，可把它的零头和同种补料合并。
+        if (quantum > 1 && chosen.meta != ItemKey.WILDCARD_META) {
+            ShortageInventory.Portion partial = inventory.take(Collections.singletonList(chosen), remainder, 1,
+                    visiting, activeSmelteryLock, used);
+            portion.taken += partial.taken;
+            portion.fromEarlier += partial.fromEarlier;
+            remainder -= partial.taken;
+            if (remainder == 0) return RecipeTreeNode.allocated(chosen, required, portion.fromEarlier, false);
+        }
+        RecipeTreeNode child = diagnose(chosen, remainder, visiting, false, parent.kind == RecipeStep.Kind.CHISEL,
+                inventory, routes);
+        used.merge(child.item, remainder, Integer::sum);
+        return portion.taken == 0 ? child : child.withAllocatedInputs(required, portion.taken, portion.fromEarlier);
+    }
+
+    private static boolean hasStation(CandidateOption option) {
+        return option.station != null || option.recipe.kind == RecipeStep.Kind.CRAFTING_2X2
+                || option.recipe.kind == RecipeStep.Kind.CHISEL;
+    }
+
+    private boolean hasStockBackedSynthesis(List<CandidateOption> options) {
+        for (CandidateOption option : options) {
+            if (RecipeSelection.isTrivialStorageUnpackOrNuggetRecipe(option.recipe) && !option.readyFromStock) continue;
+            if (hasStation(option) && ((reachability != null && option.reachDepth < 999)
+                    || option.stockReadiness >= 60)) return true;
+        }
+        return false;
+    }
+
+    /** 快速排序只决定先试哪条路线，最终结果由整单缺口决定。 */
+    private List<CandidateOption> diagnosticOptions(ItemKey target, int needed, Set<ItemKey> visiting,
+                                                     Map<ItemKey, Integer> pool, List<RecipeStep> candidates,
+                                                     String pinned) {
+        Set<ItemKey> ancestors = new HashSet<>(visiting);
+        ancestors.add(target);
+        List<CandidateOption> options = new ArrayList<>();
+        Map<RecipeStep, Integer> backward = new IdentityHashMap<>();
+        int wave = getIntrinsicWave(target);
+        for (RecipeStep recipe : candidates) {
+            checkCancelled();
+            if (RecipeSelection.hasImmediateCycleInput(recipe, ancestors)) continue;
+            boolean explicit = pinned != null && PinnedRecipeSpec.matchesExactRecipe(recipe, pinned);
+            if (!explicit && (recipe.isRecycle || RecipeSelection.consumesOnlyProtectedMoldShapeOrToolInDestructiveStep(recipe))) {
+                continue;
+            }
+            int batches = orderBatches(recipe, needed);
+            int depth = reachability != null ? reachability.getRecipeDepth(recipe) : 0;
+            CandidateOption option = new CandidateOption(recipe, findBestStationFor(recipe),
+                    scoreDiagnosticStockReadiness(recipe, batches, pool), depth >= 0 ? depth : 999);
+            option.readyFromStock = canStartFromStock(option, batches, pool, ancestors);
+            if (!explicit && !option.readyFromStock) {
+                if (recipe.kind == RecipeStep.Kind.CHISEL && !hasAnyNonChiselProducerForDiagnostic(recipe, target)) continue;
+                if (isReversePacking(recipe) && !hasIndependentPackingSource(recipe, ancestors)) continue;
+            }
+            if (pinned == null && candidates.size() > 1) option.questScore = questHints.score(recipe);
+            if (candidates.size() > ShortageRoutes.MAX_CHOICES) {
+                option.materialForOrder = estimatedInputShortfall(recipe, batches, pool, ancestors);
+            }
+            backward.put(recipe, computeCandidateBackwardWaveRank(recipe, batches, wave, ancestors, pool));
+            options.add(option);
+        }
+
+        options.sort(Comparator
+                .comparingInt((CandidateOption option) -> PinnedRecipeSpec.matchRank(option.recipe, pinned))
+                .thenComparingInt(option -> hasStation(option) ? 0 : 1)
+                .thenComparingInt(option -> option.readyFromStock ? 0 : 1)
+                .thenComparingInt(option -> backward.get(option.recipe))
+                .thenComparingInt(option -> option.recipe.kind == RecipeStep.Kind.CHISEL ? 1 : 0)
+                .thenComparingInt(option -> option.reachDepth < 999 ? 0 : 1)
+                .thenComparingInt(option -> option.recipe.outputChance < 10000 ? 1 : 0)
+                .thenComparingDouble(option -> option.materialForOrder)
+                .thenComparingInt(option -> -option.questScore)
+                .thenComparingInt(option -> RecipeSelection.effectiveDepth(option) * 100 - option.stockReadiness)
+                .thenComparingInt(option -> hasStrippedWoodInput(option.recipe) ? 1 : 0)
+                .thenComparingDouble(option -> option.recipe.consumedInputsPerOutput())
+                .thenComparingInt(option -> RecipeSelection.kindPriority(option.recipe.kind))
+                .thenComparingInt(option -> option.recipe.minTier));
+
+        int limit = Math.min(options.size(), DiagnosticBudgetPolicy.MAX_DIAGNOSTIC_CYCLE_CHECKS_PER_NODE);
+        for (int index = 0; index < limit; index++) {
+            CandidateOption option = options.get(index);
+            if (canSatisfyStepWithoutAncestorCycle(option.recipe, orderBatches(option.recipe, needed),
+                    target, visiting, pool, true)) {
+                if (index > 0) Collections.swap(options, 0, index);
+                break;
+            }
+        }
+        return options;
+    }
+
+    private double estimatedInputShortfall(RecipeStep recipe, int batches, Map<ItemKey, Integer> pool,
+                                           Set<ItemKey> ancestors) {
+        double shortfall = 0;
+        for (IngredientSpec spec : recipe.inputs) {
+            if (spec.isProgrammedCircuit) continue;
+            int needed = spec.nonConsumed ? 1 : (int) Math.min(Integer.MAX_VALUE, (long) batches * spec.count);
+            int available = countAvailableSpecInMap(pool, spec, ancestors, needed);
+            shortfall += RecipeStep.materialUnits(firstOrPlaceholder(spec), Math.max(0, needed - available));
+        }
+        return shortfall;
+    }
+
+    private static boolean isReversePacking(RecipeStep recipe) {
+        // 四块普通砖合成砖块也是单槽数量为四的配方，不能按拆包处理。
+        if (!RecipeSelection.isTrivialStorageUnpackOrNuggetRecipe(recipe)) return false;
+        // 锭拆粒、粉拆成小撮是正常的正向配方。只拦截从存储块倒推普通材料的情况。
+        if (recipe.primaryOutputCount == 9 && ProductionPlanner.isCanonicalBaseMaterial(recipe.primaryOutput)) return true;
+        for (IngredientSpec spec : recipe.inputs) {
+            if (spec.nonConsumed || spec.isProgrammedCircuit) continue;
+            for (ItemKey key : spec.alternatives) {
+                String item = key.registryId.toLowerCase(Locale.ROOT);
+                if (recipe.primaryOutputCount == 9 && item.contains("block")) return true;
+                if (item.contains("slab") || item.contains("nugget") || item.contains("dustsmall")
+                        || item.contains("dusttiny")) return true;
+                for (String tag : key.oreTags) {
+                    if (recipe.primaryOutputCount == 9 && tag.startsWith("block")) return true;
+                    if (tag.startsWith("nugget") || tag.startsWith("dustSmall") || tag.startsWith("dustTiny")) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String diagnosticNote(CandidateOption option, int batches) {
+        RecipeStep recipe = option.recipe;
+        if (hasStation(option)) {
+            String name = option.station != null ? option.station.displayName
+                    : RtsI18n.tr("gtnhrts.station.inv2x2", "Inventory 2x2");
+            return name + " x" + batches;
+        }
+        boolean multiFluid = StageMetrics.countDistinctFluidInputs(recipe) > 1
+                || StageMetrics.countDistinctFluidOutputs(recipe) > 1;
+        return RtsI18n.trf("gtnhrts.plan.missing_station_short", "Missing: %s", RtsI18n.machineName(recipe.machineId))
+                + (recipe.minTier > 0 ? " (T" + recipe.minTier + "+)" : "")
+                + (multiFluid ? RtsI18n.zhEn(" [多流体/需多方块]", " [2+ fluids / Multiblock]") : "")
+                + (recipe.requiredHeat > 0 ? " (" + recipe.requiredHeat + "K)" : "")
+                + (recipe.requiresCleanroom ? " [" + RtsI18n.tr("gtnhrts.cleanroom_short", "CR") + "]" : "");
     }
 
     /**
@@ -2165,19 +2193,21 @@ final class RecipeSearch {
         return ordered;
     }
 
-    /** 为诊断树配料替代项按诊断库存充足度排序，优先消费已有完整存货的具体子材质（避免多木种零散混扣）。 */
-    private List<ItemKey> orderDiagnosticStockAlternatives(List<ItemKey> alternatives, int totalRequired,
-                                                           Set<ItemKey> visiting, Map<ItemKey, Integer> diagStock) {
-        if (alternatives == null || alternatives.size() <= 1) return alternatives;
-        List<ItemKey> ordered = new ArrayList<>(alternatives);
-        ordered.sort(Comparator
-                .comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
-                .thenComparingInt(alt -> {
-                    int avail = countAvailableInMap(diagStock, alt, visiting);
-                    if (avail >= totalRequired) return 0;
-                    if (avail > 0) return 1;
-                    return 2;
-                }));
+    private List<ItemKey> orderDiagnosticStockAlternatives(List<ItemKey> alternatives, int needed,
+                                                           Set<ItemKey> visiting, Map<ItemKey, Integer> pool,
+                                                           ShortageRoutes routes) {
+        if (alternatives.size() <= 1) return alternatives;
+        Map<ItemKey, Integer> amounts = new LinkedHashMap<>();
+        for (ItemKey alt : alternatives) {
+            int amount = countAvailableInMap(pool, alt, visiting);
+            if (amount > 0) amounts.put(alt, amount);
+        }
+        List<ItemKey> ordered = new ArrayList<>(amounts.keySet());
+        ordered.sort(Comparator.comparingInt((ItemKey alt) -> hasDirectPin(alt) ? 0 : 1)
+                .thenComparingInt(alt -> amounts.get(alt) >= needed ? 0 : 1));
+        if (ordered.size() > 1 && !hasDirectPin(ordered.get(0))) {
+            Collections.swap(ordered, 0, routes.choose(ordered.size()));
+        }
         return ordered;
     }
 
@@ -2370,51 +2400,25 @@ final class RecipeSearch {
         return true;
     }
 
-    /**
-     * 识别诊断树中既无现成输入库存、上游又无任何有效正向合成来源的死胡同凿子雕琢或块/粒拆包重压配方，
-     * 将其沉底以避免误导缺料诊断输出。
-     */
-    private boolean isDeadEndDiagnosticConversion(CandidateOption opt, Map<ItemKey, Integer> diagStock, ItemKey currentTarget) {
-        if (opt == null || opt.recipe == null) return false;
-        boolean isChisel = opt.recipe.kind == RecipeStep.Kind.CHISEL;
-        boolean isRepack = RecipeSelection.isTrivialStorageUnpackOrNuggetRecipe(opt.recipe);
-        if (!isChisel && !isRepack) return false;
-        if (hasAnyConsumedInputInMap(opt.recipe, diagStock)) return false;
-        if (isChisel && !hasAnyNonChiselProducerForDiagnostic(opt.recipe, currentTarget)) {
-            return true;
-        }
-        if (reachability != null) {
-            return opt.reachDepth >= 999;
-        }
-        for (IngredientSpec sp : opt.recipe.inputs) {
-            if (sp == null || sp.isProgrammedCircuit || sp.nonConsumed) continue;
-            boolean anyProducable = false;
-            for (ItemKey alt : sp.alternatives) {
-                if (alt == null || (currentTarget != null && alt.matches(currentTarget))) continue;
-                List<RecipeStep> recs = recipesFor(alt);
-                if (recs != null) {
-                    for (RecipeStep r : recs) {
-                        if (r != null && !r.isRecycle && (!isChisel || r.kind != RecipeStep.Kind.CHISEL)) {
-                            anyProducable = true;
-                            break;
-                        }
-                    }
-                }
-                if (anyProducable) break;
+    /** 现货不能覆盖整单时，不能假设还可以拿要生产的锭去压出更多存储块。 */
+    private boolean hasIndependentPackingSource(RecipeStep step, Set<ItemKey> ancestors) {
+        for (IngredientSpec input : step.inputs) {
+            if (input.nonConsumed || input.isProgrammedCircuit) continue;
+            for (ItemKey source : input.alternatives) {
+                if (source == null || RecipeSelection.matchesAnyVisiting(source, ancestors)) continue;
+                if (hasForwardProducer(source, ancestors)) return true;
             }
-            if (!anyProducable) return true;
         }
         return false;
     }
 
-    /** 检查配方是否有任一消耗性输入在给定库存映射中拥有正数存货。 */
-    private static boolean hasAnyConsumedInputInMap(RecipeStep step, Map<ItemKey, Integer> stockMap) {
-        if (step == null || stockMap == null || stockMap.isEmpty()) return false;
-        for (IngredientSpec sp : step.inputs) {
-            if (sp == null || sp.isProgrammedCircuit || sp.nonConsumed) continue;
-            if (matchesAnyUsedKey(sp, stockMap)) {
-                return true;
-            }
+    private boolean hasForwardProducer(ItemKey item, Set<ItemKey> ancestors) {
+        List<RecipeStep> producers = recipesFor(item);
+        if (producers == null) return false;
+        for (RecipeStep producer : producers) {
+            if (producer == null || producer.isRecycle || producer.kind == RecipeStep.Kind.CHISEL) continue;
+            if (!RecipeSelection.hasImmediateCycleInput(producer, ancestors)
+                    && ProductionPlanner.matchesTargetOrToolFamily(producer.primaryOutput, item)) return true;
         }
         return false;
     }
@@ -2500,14 +2504,21 @@ final class RecipeSearch {
     private ItemKey selectDiagnosticAlternative(IngredientSpec spec, int needed, Set<ItemKey> visiting,
                                                 Map<ItemKey, Integer> diagStock,
                                                 Set<ItemKey> siblingUsedKeys,
-                                                boolean forTool) {
+                                                boolean forTool, ShortageRoutes routes) {
         if (spec == null || spec.alternatives.isEmpty()) return null;
         if (spec.alternatives.size() == 1) return spec.alternatives.get(0);
-        ItemKey best = null;
-        int bestScore = Integer.MIN_VALUE;
+        Map<ItemKey, Integer> scores = new LinkedHashMap<>();
+        Set<ItemKey> craftable = new HashSet<>();
+        boolean hasPinnedChoice = false;
         for (ItemKey alt : spec.alternatives) {
             if (alt == null || RecipeSelection.matchesAnyVisiting(alt, visiting)) continue;
-            int score = hasDirectPin(alt) ? 50000 : 0;
+            boolean pinned = hasDirectPin(alt);
+            if (pinned && !hasPinnedChoice) {
+                scores.clear();
+                hasPinnedChoice = true;
+            }
+            if (hasPinnedChoice && !pinned) continue;
+            int score = 0;
             if (reachability != null && reachability.isReachable(alt)) {
                 score += 10000 - Math.min(500, reachability.getDepth(alt) * 10);
             }
@@ -2520,7 +2531,7 @@ final class RecipeSearch {
                 int maxAffinity = 0;
                 for (RecipeStep r : recs) {
                     if (r.isRecycle || !ProductionPlanner.matchesTargetOrToolFamily(r.primaryOutput, alt)) continue;
-                    int estB = Math.max(1, (needed + r.primaryOutputCount - 1) / r.primaryOutputCount);
+                    int estB = orderBatches(r, needed);
                     if (RecipeSelection.hasImmediateCycleInput(r, visiting)) continue;
                     if (findBestStationFor(r) != null
                             || r.kind == RecipeStep.Kind.CRAFTING_2X2
@@ -2544,18 +2555,27 @@ final class RecipeSearch {
                     }
                     if (aff > maxAffinity) maxAffinity = aff;
                 }
-                if (hasAvailableStation) score += 2000;
+                if (hasAvailableStation) {
+                    score += 2000;
+                    craftable.add(alt);
+                }
                 score += maxReadiness * 6 + maxAffinity;
             }
             String reg = alt.registryId != null ? alt.registryId.toLowerCase(Locale.ROOT) : "";
             if (forTool && reg.contains("metatool")) score += 400;
             else if (reg.startsWith("gregtech:") || reg.startsWith("minecraft:")) score += 150;
-            if (score > bestScore) {
-                bestScore = score;
-                best = alt;
-            }
+            scores.put(alt, score);
         }
-        return best != null ? best : spec.alternatives.get(0);
+        if (scores.isEmpty()) return null;
+        // 同一矿辞下有本机能加工的零件时，不能把无生产配方的跨模组别名当成更便宜的原料。
+        if (!hasPinnedChoice && !craftable.isEmpty()) {
+            scores.keySet().removeIf(key -> !craftable.contains(key)
+                    && !ProductionPlanner.isCanonicalBaseMaterial(key)
+                    && countAvailableInMap(diagStock, key, visiting) == 0);
+        }
+        List<ItemKey> ordered = new ArrayList<>(scores.keySet());
+        ordered.sort(Comparator.comparingInt((ItemKey key) -> scores.get(key)).reversed());
+        return ordered.get(routes.choose(ordered.size()));
     }
 
     private int scoreDiagnosticStockReadiness(RecipeStep recipe, int batches, Map<ItemKey, Integer> diagStock) {
@@ -2782,7 +2802,7 @@ final class RecipeSearch {
             int bestAltWave = Integer.MAX_VALUE;
             for (ItemKey alt : spec.alternatives) {
                 if (alt == null || RecipeSelection.matchesAnyVisiting(alt, visiting)) continue;
-                if (reachability != null && !reachability.isReachable(alt)) continue;
+                if (stockMap == stock && reachability != null && !reachability.isReachable(alt)) continue;
                 int w = getIntrinsicWave(alt);
                 if (w >= 0 && w < bestAltWave) {
                     bestAltWave = w;

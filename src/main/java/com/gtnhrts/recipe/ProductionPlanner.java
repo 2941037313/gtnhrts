@@ -113,7 +113,7 @@ public final class ProductionPlanner {
 
         RecipeTreeNode precomputedDiagTree = null;
         if (onDiagnostic != null) {
-            precomputedDiagTree = state.buildDiagnosticTree(target, needed);
+            precomputedDiagTree = state.buildDiagnosticTree(target, needed, count);
             onDiagnostic.accept(ProductionPlan.fail(target, count, initialCopy,
                     collectLeafMissingRequirements(precomputedDiagTree), precomputedDiagTree, ""));
             state.restartSearchTimer();
@@ -134,7 +134,7 @@ public final class ProductionPlanner {
         }
         if (solvedTree == null) {
             // 诊断树可能找到首次搜索遗漏的路线。沿这条路线重新核算真实用量，成功后才交给执行器。
-            if (precomputedDiagTree == null) precomputedDiagTree = state.buildDiagnosticTree(target, needed);
+            if (precomputedDiagTree == null) precomputedDiagTree = state.buildDiagnosticTree(target, needed, count);
             if (precomputedDiagTree != null && !precomputedDiagTree.missing) {
                 Map<String, String> guidedPins = new LinkedHashMap<>();
                 if (pinnedRecipes != null) {
@@ -154,11 +154,7 @@ public final class ProductionPlanner {
             return state.finishPlan(target, count, solvedTree, autoFluidCellKey, initialCopy, availableStations);
         }
 
-        // 复用上方已预计算的诊断树（避免重复遍历），并在无叶节点缺口时过滤掉不属于当前诊断树的回溯分支残留缺料项
-        RecipeTreeNode diagTree = precomputedDiagTree != null
-                ? precomputedDiagTree
-                : state.buildDiagnosticTree(target, needed);
-        return state.failure(target, count, needed, produceAdditional, initialCopy, diagTree);
+        return state.failure(target, count, needed, produceAdditional, initialCopy, precomputedDiagTree);
     }
 
     /** 右键菜单先查能使用的机器，再从现货最充足的配方开始逐项试算。 */

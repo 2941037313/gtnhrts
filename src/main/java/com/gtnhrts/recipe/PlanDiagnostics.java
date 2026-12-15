@@ -31,7 +31,7 @@ final class PlanDiagnostics {
         }
         List<ProductionPlan.MissingRequirement> leafMissing = collectLeafMissingRequirements(diagTree);
         List<ProductionPlan.MissingRequirement> missing;
-        if (!leafMissing.isEmpty()) {
+        if (!leafMissing.isEmpty() || (diagTree != null && diagTree.hasUnverifiedBranch)) {
             missing = leafMissing;
         } else {
             // 仅保留确实出现在当前诊断树中的缺料记录，防止无关回溯死分支的残留失败项污染顶部提示
@@ -58,13 +58,31 @@ final class PlanDiagnostics {
     static void collectDiagnosticGuidedPins(RecipeTreeNode node, Map<String, String> outPins) {
         if (node == null || outPins == null) return;
         if (node.item != null && node.recipe != null && ProductionQueue.lookupPinnedValue(outPins, node.item) == null) {
-            outPins.put(node.item.canonicalKey(), PinnedRecipeSpec.encode(node.recipe));
+            outPins.put(node.item.canonicalKey(), guidedChoice(node));
         }
         if (node.children != null) {
             for (RecipeTreeNode ch : node.children) {
                 collectDiagnosticGuidedPins(ch, outPins);
             }
         }
+    }
+
+    private static String guidedChoice(RecipeTreeNode node) {
+        List<PinnedRecipeSpec.SlotInput> selected = new ArrayList<>();
+        int childIndex = 0;
+        for (IngredientSpec spec : IngredientSpec.allocationOrder(node.recipe.inputs)) {
+            if (spec.isProgrammedCircuit || (!spec.nonConsumed && spec.count == 0)) continue;
+            if (childIndex >= node.children.size()) return PinnedRecipeSpec.encodeIndexedChoice(node.recipe);
+            RecipeTreeNode child = node.children.get(childIndex++);
+            if (spec.alternatives.size() <= 1) continue;
+            // 多批次可能混用几种材料。树节点只显示一种，强制锁定它会排除已经分配的其他材料。
+            if ((child.requiredCount > 1 && child.fromStockCount + child.fromEarlierStages > 0) || !spec.accepts(child.item)) {
+                return PinnedRecipeSpec.encodeIndexedChoice(node.recipe);
+            }
+            selected.add(PinnedRecipeSpec.SlotInput.single(child.item, spec.count));
+        }
+        return selected.isEmpty() ? PinnedRecipeSpec.encodeIndexedChoice(node.recipe)
+                : PinnedRecipeSpec.encodeWithFocusedInputs(node.recipe, selected);
     }
 
     /** 递归收集诊断树中实际出现过的所有物品规范键集合，用于过滤无关回溯分支的残留失败记录。 */
@@ -152,10 +170,7 @@ final class PlanDiagnostics {
 
     private static void collectLeafMissingRecursive(RecipeTreeNode node, Map<String, LeafMissingAcc> out) {
         if (node == null || !node.missing || node.item == null || (node.isLeaf() && node.hasUnverifiedBranch)) return;
-        boolean nodeStationMissing = node.recipe != null
-                && node.station == null
-                && node.recipe.kind != RecipeStep.Kind.CRAFTING_2X2
-                && node.recipe.kind != RecipeStep.Kind.CHISEL;
+        boolean nodeStationMissing = node.isStationMissing();
         boolean anyMissingChild = false;
         for (RecipeTreeNode ch : node.children) {
             if (ch != null && ch.missing) {
@@ -167,7 +182,7 @@ final class PlanDiagnostics {
         if (nodeStationMissing) {
             String stKey = "station:" + node.item.canonicalKey() + ":" + node.statusNote;
             if (!out.containsKey(stKey)) {
-                int shortfall = Math.max(1, node.requiredCount - node.fromStockCount);
+                int shortfall = Math.max(1, node.requiredCount - node.fromStockCount - node.fromEarlierStages);
                 out.put(stKey, new LeafMissingAcc(node.item, shortfall, node.statusNote, false, true));
             }
             if (anyMissingChild) {
@@ -185,7 +200,7 @@ final class PlanDiagnostics {
             return;
         }
 
-        int shortfall = node.catalyst ? 1 : Math.max(1, node.requiredCount - node.fromStockCount);
+        int shortfall = node.catalyst ? 1 : Math.max(1, node.requiredCount - node.fromStockCount - node.fromEarlierStages);
         String key = (node.catalyst ? "cat:" : "mat:") + node.item.canonicalKey();
         LeafMissingAcc prev = out.get(key);
         if (prev == null) {
@@ -194,16 +209,14 @@ final class PlanDiagnostics {
                     : RtsI18n.trf("gtnhrts.plan.missing_amt", "Missing %d", shortfall);
             out.put(key, new LeafMissingAcc(node.item, shortfall, reason, node.catalyst, false));
         } else if (!prev.isCatalystOrStation) {
-            prev.missingCount += shortfall;
+            prev.missingCount = (int) Math.min(Integer.MAX_VALUE, (long) prev.missingCount + shortfall);
         }
     }
 
     private static String formatConciseMissingItem(ProductionPlan.MissingRequirement mr) {
         if (mr == null || mr.item == null) return "";
         String r = mr.reason != null ? mr.reason : "";
-        boolean isMissingStation = r.startsWith("Missing:") || r.startsWith("缺少:")
-                || r.startsWith("Missing station") || r.startsWith("缺少机器");
-        if (isMissingStation || r.equals(unavailablePinReason())) {
+        if (mr.stationMissing || r.equals(unavailablePinReason())) {
             return mr.item.displayName + " (" + r + ")";
         }
         return mr.item.displayName + " ×" + Math.max(1, mr.missingCount);

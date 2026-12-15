@@ -30,6 +30,17 @@
 | 取料超出背包容量，或有半组物品仍无法归仓 | [StorageCapacity](src/main/java/com/gtnhrts/execution/StorageCapacity.java) 根据实际容器、堆叠上限和可合并空间计算 |
 | 任务停在某个实际操作 | 从 `ProductionJob.getCurrentStepText` 和当前 `IExecutionStep` 的 `tick` 查起，接着检查对应动作的状态转换 |
 
+## 缺料时怎样选配方
+
+先看 `RecipeSearch.buildDiagnosticTree`，再看 [ShortageRoutes](src/main/java/com/gtnhrts/recipe/ShortageRoutes.java) 和 [ShortageInventory](src/main/java/com/gtnhrts/recipe/ShortageInventory.java)。例如芯片和外壳各需要一根线，1 个铜锭能拉出 2 根线。假设仓库没有线和铜锭，两条分支合起来只缺 1 个铜锭。第一批的第二根线会标成余料，仓库的实际数量保持不变。
+
+1. **筛选配方**。先保留玩家明确指定的配方。自动选择跳过回收和直接循环，对缺货的拆块、压粒和雕刻配方检查来源。若同一条路径再次需要祖先物品，则停止展开该分支。
+2. **试算整单**。每次从原库存出发，按批次扣除现货。可替代材料会尝试不同的使用顺序，让后面只有一种选择的工序也有机会用到现货。工具只预留一次，可复用确定的副产物和批次余量。机器槽位、等级、洁净室和温度条件沿用实际生产的检查。
+3. **比较路线**。先看能否展开、已有机器能否完成、是否需要从更晚阶段的物品反推，再比较缺口总量、缺料种类、消耗的库存、单位产量的用料和工时。相同用料和产率时优先减少炼药锅洗矿。材料沿用 `RecipeStep.materialUnits` 折算，固体按件，普通流体每 144 mB 算一份，水每 10,000 mB 算一份。这里没有物品市场价。
+4. **补料复算**。把清单里的缺口补到库存副本，用选中的配方再调用 `RecipeSearch.solve`。只对无缺机、可展开的前几条路线复算，最多 4 条。遇到循环、超时或无法复现时，界面会提示仍需核实。试算不会创建执行任务，只有真实库存通过求解的订单才能执行。
+
+预览有时间和规模限制。每个分叉最多考虑 12 项，整单最多试 48 次，诊断共用 1,024 个节点和约 120 毫秒的预算。大配方图可能只检查到部分组合。修改排序时，先运行 [ShortagePlanningTest](src/test/java/com/gtnhrts/recipe/ShortagePlanningTest.java)，其中有一个小配方图会枚举 343 种库存组合，对照穷举所得的最小缺口。
+
 ## 改代码时容易踩的坑
 
 - 生产规划需要回溯。新增可变的搜索状态时，检查快照是否应该保存和恢复它。运行中的库存预留则要读取最新的工序完成标记和机器状态。
@@ -45,6 +56,7 @@
 在 Windows 项目根目录运行以下命令。Linux 和 macOS 可将 `.\gradlew.bat` 换成 `./gradlew`。
 
 ```powershell
+.\gradlew.bat test --tests '*ShortagePlanningTest'
 .\gradlew.bat test --tests '*StagePlanningTest' --tests '*JobReservationsTest' --tests '*FluidContainersTest'
 .\gradlew.bat test build --no-daemon
 ```

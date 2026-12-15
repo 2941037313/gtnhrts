@@ -1,0 +1,152 @@
+package com.gtnhrts.recipe;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.NavigableSet;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Predicate;
+
+/**
+ * 比较同一订单的完整路线。局部看起来最便宜的工序，可能用掉另一道工序唯一能用的材料。
+ * 每次只保存已经选过的分叉，换一条路线时从原库存重新分配，后续分叉重新计算。
+ */
+final class ShortageRoutes {
+    private static final int MAX_TRIALS = 48;
+    static final int MAX_CHOICES = 12;
+
+    private static final class Trial {
+        final int[] prefix;
+        final int priority;
+        final int serial;
+
+        Trial(int[] prefix, int priority, int serial) {
+            this.prefix = prefix;
+            this.priority = priority;
+            this.serial = serial;
+        }
+    }
+
+    private final NavigableSet<Trial> pending = new TreeSet<>(Comparator
+            .comparingInt((Trial trial) -> trial.priority).thenComparingInt(trial -> trial.serial));
+    private Trial current;
+    private int serial;
+    private int backwardSteps;
+    private int cursor;
+    private int trials;
+    private final List<Cost> routes = new ArrayList<>();
+
+    ShortageRoutes() {
+        pending.add(new Trial(new int[0], 0, serial++));
+    }
+
+    boolean next() {
+        if (trials >= MAX_TRIALS || pending.isEmpty()) return false;
+        current = pending.pollFirst();
+        backwardSteps = 0;
+        trials++;
+        cursor = 0;
+        return true;
+    }
+
+    /** 先覆盖不同位置的首选替代方案，避免靠前的某个矿辞占满整笔订单的试算次数。 */
+    int choose(int count) {
+        if (count <= 1) return 0;
+        int position = cursor++;
+        if (position < current.prefix.length) {
+            int choice = current.prefix[position];
+            return choice < count ? choice : 0;
+        }
+        int room = MAX_TRIALS - trials;
+        for (int choice = 1; choice < Math.min(MAX_CHOICES, count) && room > 0; choice++) {
+            int priority = current.priority + choice;
+            if (pending.size() == room && pending.last().priority <= priority) break;
+            int[] alternative = Arrays.copyOf(current.prefix, position + 1);
+            alternative[position] = choice;
+            pending.add(new Trial(alternative, priority, serial++));
+            if (pending.size() > room) pending.pollLast();
+        }
+        return 0;
+    }
+
+    void recordBackwardStep() {
+        backwardSteps++;
+    }
+
+    void consider(RecipeTreeNode tree, double stockCost) {
+        routes.add(new Cost(tree, stockCost, backwardSteps));
+    }
+
+    /** 缺料树生成后只验证排名靠前的几条，不能让大量变体拖住预览。 */
+    RecipeTreeNode best(Predicate<RecipeTreeNode> canReproduce) {
+        routes.sort(Cost.ORDER);
+        Cost first = routes.get(0);
+        if (first.tree.recipe == null || !first.tree.missing || first.unverified > 0 || !first.missingStations.isEmpty()) return first.tree;
+        int checked = 0;
+        for (Cost candidate : routes) {
+            if (candidate.unverified > 0 || !candidate.missingStations.isEmpty() || checked++ >= 4) break;
+            if (canReproduce.test(candidate.tree)) return candidate.tree;
+        }
+        return first.tree.unverifiedRoute();
+    }
+
+    private static final class Cost {
+        // 看完一条路线后才比较实际缺口。数值相同则保留原有的任务提示和材质偏好顺序。
+        static final Comparator<Cost> ORDER = Comparator
+                .comparingInt((Cost cost) -> cost.tree.missing ? 1 : 0)
+                .thenComparingInt(cost -> cost.unverified)
+                .thenComparingInt(cost -> cost.missingStations.size())
+                .thenComparingInt(cost -> cost.missingTier)
+                .thenComparingInt(cost -> cost.backwardSteps)
+                .thenComparingDouble(cost -> cost.missingUnits)
+                .thenComparingInt(cost -> cost.missingKinds)
+                .thenComparingDouble(cost -> cost.materials)
+                .thenComparingDouble(cost -> cost.perOutput)
+                .thenComparingInt(cost -> cost.cauldronWashes)
+                .thenComparingLong(cost -> cost.ticks)
+                .thenComparingInt(cost -> cost.steps);
+
+        final RecipeTreeNode tree;
+        final Set<String> missingStations = new HashSet<>();
+        final int backwardSteps;
+        int unverified;
+        int missingTier;
+        double missingUnits;
+        int missingKinds;
+        double materials;
+        double perOutput;
+        int cauldronWashes;
+        long ticks;
+        int steps;
+
+        Cost(RecipeTreeNode tree, double stockCost, int backwardSteps) {
+            this.backwardSteps = backwardSteps;
+            this.tree = tree;
+            materials = stockCost;
+            for (ProductionPlan.MissingRequirement gap : PlanDiagnostics.collectLeafMissingRequirements(tree)) {
+                if (gap.stationMissing) continue;
+                missingUnits += RecipeStep.materialUnits(gap.item, gap.missingCount);
+                missingKinds++;
+            }
+            accumulate(tree);
+        }
+
+        private void accumulate(RecipeTreeNode node) {
+            if (node.isLeaf() && node.hasUnverifiedBranch) unverified++;
+            RecipeStep step = node.recipe;
+            if (step == null) return;
+            if (node.isStationMissing()) {
+                missingStations.add(step.machineId);
+                missingTier = Math.max(missingTier, step.minTier);
+            }
+            if (step.kind == RecipeStep.Kind.CAULDRON_WASH) cauldronWashes++;
+            steps++;
+            perOutput += step.consumedInputsPerOutput();
+            ticks += StageMetrics.durationTicks(step, node.station, node.batches);
+            for (RecipeTreeNode child : node.children) accumulate(child);
+        }
+    }
+}
