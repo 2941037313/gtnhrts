@@ -24,6 +24,8 @@ public final class RecipeTreeNode {
     public final boolean catalyst;
     public final boolean missing;
     public final boolean hasUnverifiedBranch;
+    private final boolean gatherableShortage;
+    private final boolean untracedShortage;
     public final String statusNote;
     public final List<RecipeTreeNode> children;
 
@@ -53,6 +55,10 @@ public final class RecipeTreeNode {
                 ? Collections.emptyList()
                 : Collections.unmodifiableList(new ArrayList<>(children));
         this.hasUnverifiedBranch = unverified || (missing && !this.children.isEmpty() && this.children.stream().anyMatch(c -> c != null && c.hasUnverifiedBranch));
+        boolean materialGap = missing && recipe == null && !catalyst && !hasUnverifiedBranch
+                && !PlanDiagnostics.unavailablePinReason().equals(this.statusNote);
+        this.gatherableShortage = materialGap && RawMaterials.canGather(item);
+        this.untracedShortage = materialGap && !gatherableShortage && RawMaterials.isUntracedIntermediate(item);
     }
 
     public static RecipeTreeNode fromStock(ItemKey item, int count, boolean catalyst) {
@@ -97,6 +103,15 @@ public final class RecipeTreeNode {
         }
         return new RecipeTreeNode(item, required, allocated - earlier, craftedCount, recipe, station, batches,
                 catalyst, missing, note, children, hasUnverifiedBranch, earlier);
+    }
+
+    /** 只标注尚需补充的末端材料，现货、复用工具和未核实分支保留各自的状态。 */
+    public boolean isGatherableShortage() {
+        return gatherableShortage;
+    }
+
+    public boolean isUntracedShortage() {
+        return untracedShortage;
     }
 
     public boolean isStationMissing() {

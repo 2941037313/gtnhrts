@@ -219,6 +219,7 @@ final class PlanDiagnostics {
         if (mr.stationMissing || r.equals(unavailablePinReason())) {
             return mr.item.displayName + " (" + r + ")";
         }
+        if (mr.item.isFluid() || mr.item.isSmelteryFluid()) return mr.item.displayName + " " + mr.missingCount + " mB";
         return mr.item.displayName + " ×" + Math.max(1, mr.missingCount);
     }
 

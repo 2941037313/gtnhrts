@@ -3179,6 +3179,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         status = node.statusNote;
                         chipTxt = RtsI18n.zhEn("待核实", "Unverified");
                         tone = "warn";
+                    } else if (!missingRecipe && node.isGatherableShortage()) {
+                        int amount = Math.max(1, node.requiredCount - node.fromStockCount - node.fromEarlierStages);
+                        chipTxt = RtsI18n.zhEn("待采集 ", "Gather ") + amount + (node.item.isFluid() ? " mB" : "");
+                    } else if (!missingRecipe && node.isUntracedShortage()) {
+                        chipTxt = RtsI18n.zhEn("缺中间件", "Intermediate");
+                        status = RtsI18n.zhEn("未找到上游配方 · ", "No upstream recipe · ") + node.statusNote;
                     } else if (!node.missing && node.fromEarlierStages > 0 && node.recipe == null) {
                         chipTxt = node.catalyst ? RtsI18n.zhEn("复用", "Reuse")
                                 : RtsI18n.zhEn("余料 ×", "Surplus ×") + node.fromEarlierStages;

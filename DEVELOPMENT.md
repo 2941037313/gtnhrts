@@ -41,6 +41,14 @@
 
 预览有时间和规模限制。每个分叉最多考虑 12 项，整单最多试 48 次，诊断共用 1,024 个节点和约 120 毫秒的预算。大配方图可能只检查到部分组合。修改排序时，先运行 [ShortagePlanningTest](src/test/java/com/gtnhrts/recipe/ShortagePlanningTest.java)，其中有一个小配方图会枚举 343 种库存组合，对照穷举所得的最小缺口。
 
+### 追溯到粗矿和化工原料
+
+[RawMaterials](src/main/java/com/gtnhrts/recipe/RawMaterials.java) 根据矿辞、物品注册名和流体名称识别采集物。GT 的 `rawOre*` 和矿石方块可以作为起点，`crushed*`、矿粉、金属锭和合金仍继续向上游找配方。红石等原版掉落物有洗矿路线时也能追到对应的粗矿。GT 把部分磨矿标成回收，自动选择只为消耗项全是矿石或选矿中间品的磨矿工序保留例外。
+
+化工原料沿实际配方展开，每一步按整批生产并抵扣仓库现货。原油、水等可直接采集的来源不再从废液反推。若原料能从现有材料或被动产线取得，优先利用已有条件。已固定的配方仍按玩家选择处理。
+
+树上“待采集”显示还要取得的数量，流体按 mB 计。标成“缺中间件”的材料缺少可继续追溯的正向配方，仍可自行补入。遇到缺机器、循环或查找超时，分别查看机器要求和“待核实”提示。测试配方的倍率仅用于验证数量计算，详见 [RawMaterialTracingTest](src/test/java/com/gtnhrts/recipe/RawMaterialTracingTest.java)。
+
 ## 改代码时容易踩的坑
 
 - 生产规划需要回溯。新增可变的搜索状态时，检查快照是否应该保存和恢复它。运行中的库存预留则要读取最新的工序完成标记和机器状态。
@@ -56,7 +64,7 @@
 在 Windows 项目根目录运行以下命令。Linux 和 macOS 可将 `.\gradlew.bat` 换成 `./gradlew`。
 
 ```powershell
-.\gradlew.bat test --tests '*ShortagePlanningTest'
+.\gradlew.bat test --tests '*ShortagePlanningTest' --tests '*RawMaterialTracingTest'
 .\gradlew.bat test --tests '*StagePlanningTest' --tests '*JobReservationsTest' --tests '*FluidContainersTest'
 .\gradlew.bat test build --no-daemon
 ```

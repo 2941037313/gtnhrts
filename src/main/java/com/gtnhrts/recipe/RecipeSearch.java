@@ -1829,7 +1829,10 @@ final class RecipeSearch {
             return shortage(target, orderCount, countMatching(target), false);
         }
         List<CandidateOption> options = diagnosticOptions(target, neededCount, Collections.emptySet(), stock, matching, pinned);
-        if (options.isEmpty()) return RecipeTreeNode.unverifiedLeaf(target, neededCount, 0, false);
+        if (options.isEmpty()) {
+            if (pinned == null && RawMaterials.canGather(target)) return shortage(target, orderCount, countMatching(target), false);
+            return RecipeTreeNode.unverifiedLeaf(target, neededCount, 0, false);
+        }
         ShortageRoutes routes = new ShortageRoutes();
         while (routes.next()) {
             checkCancelled();
@@ -1904,12 +1907,14 @@ final class RecipeSearch {
             return RecipeTreeNode.unverifiedLeaf(target, needed, 0, catalyst);
         }
         List<CandidateOption> options = diagnosticOptions(target, needed, visiting, inventory.available, matching, pinned);
-        if (!catalyst && pinned == null && ProductionPlanner.isCanonicalBaseMaterial(target)
-                && !hasStockBackedSynthesis(options)) {
-            return shortage(target, needed, 0, false);
-        }
         if (options.isEmpty()) {
-            // 只有逆向或自循环路线，不能把未展开的中间件算作一件便宜的原料。
+            // 只有金属块、金属粒等逆向配方时保留缺锭提示，不虚构矿石到锭的产率。
+            boolean onlyReverse = ProductionPlanner.isCanonicalBaseMaterial(target)
+                    && matching.stream().allMatch(recipe -> RawMaterials.isRecycling(recipe) || isReversePacking(recipe));
+            if (!catalyst && pinned == null && (RawMaterials.canGather(target) || onlyReverse)) {
+                return shortage(target, needed, 0, false);
+            }
+            // 不能把循环中未展开的中间件算作一件便宜的原料。
             return RecipeTreeNode.unverifiedLeaf(target, needed, 0, catalyst);
         }
 
@@ -2057,15 +2062,6 @@ final class RecipeSearch {
                 || option.recipe.kind == RecipeStep.Kind.CHISEL;
     }
 
-    private boolean hasStockBackedSynthesis(List<CandidateOption> options) {
-        for (CandidateOption option : options) {
-            if (RecipeSelection.isTrivialStorageUnpackOrNuggetRecipe(option.recipe) && !option.readyFromStock) continue;
-            if (hasStation(option) && ((reachability != null && option.reachDepth < 999)
-                    || option.stockReadiness >= 60)) return true;
-        }
-        return false;
-    }
-
     /** 快速排序只决定先试哪条路线，最终结果由整单缺口决定。 */
     private List<CandidateOption> diagnosticOptions(ItemKey target, int needed, Set<ItemKey> visiting,
                                                      Map<ItemKey, Integer> pool, List<RecipeStep> candidates,
@@ -2075,11 +2071,12 @@ final class RecipeSearch {
         List<CandidateOption> options = new ArrayList<>();
         Map<RecipeStep, Integer> backward = new IdentityHashMap<>();
         int wave = getIntrinsicWave(target);
+        boolean gatherable = pinned == null && RawMaterials.canGather(target);
         for (RecipeStep recipe : candidates) {
             checkCancelled();
             if (RecipeSelection.hasImmediateCycleInput(recipe, ancestors)) continue;
             boolean explicit = pinned != null && PinnedRecipeSpec.matchesExactRecipe(recipe, pinned);
-            if (!explicit && (recipe.isRecycle || RecipeSelection.consumesOnlyProtectedMoldShapeOrToolInDestructiveStep(recipe))) {
+            if (!explicit && (RawMaterials.isRecycling(recipe) || RecipeSelection.consumesOnlyProtectedMoldShapeOrToolInDestructiveStep(recipe))) {
                 continue;
             }
             int batches = orderBatches(recipe, needed);
@@ -2087,13 +2084,16 @@ final class RecipeSearch {
             CandidateOption option = new CandidateOption(recipe, findBestStationFor(recipe),
                     scoreDiagnosticStockReadiness(recipe, batches, pool), depth >= 0 ? depth : 999);
             option.readyFromStock = canStartFromStock(option, batches, pool, ancestors);
+            // 采集物可用现货转换或由已有产线供给，不能为了补水或粗矿再去索要污水或成品块。
+            if (gatherable && (!hasStation(option) || (!option.readyFromStock && !recipe.inputs.isEmpty()
+                    && !RawMaterials.processesMinedDrop(target, recipe)))) continue;
             if (!explicit && !option.readyFromStock) {
                 if (recipe.kind == RecipeStep.Kind.CHISEL && !hasAnyNonChiselProducerForDiagnostic(recipe, target)) continue;
                 if (isReversePacking(recipe) && !hasIndependentPackingSource(recipe, ancestors)) continue;
             }
             if (pinned == null && candidates.size() > 1) option.questScore = questHints.score(recipe);
             if (candidates.size() > ShortageRoutes.MAX_CHOICES) {
-                option.materialForOrder = estimatedInputShortfall(recipe, batches, pool, ancestors);
+                estimateDiagnosticInputs(option, batches, pool, ancestors);
             }
             backward.put(recipe, computeCandidateBackwardWaveRank(recipe, batches, wave, ancestors, pool));
             options.add(option);
@@ -2103,6 +2103,7 @@ final class RecipeSearch {
                 .comparingInt((CandidateOption option) -> PinnedRecipeSpec.matchRank(option.recipe, pinned))
                 .thenComparingInt(option -> hasStation(option) ? 0 : 1)
                 .thenComparingInt(option -> option.readyFromStock ? 0 : 1)
+                .thenComparing(option -> option.untracedInput)
                 .thenComparingInt(option -> backward.get(option.recipe))
                 .thenComparingInt(option -> option.recipe.kind == RecipeStep.Kind.CHISEL ? 1 : 0)
                 .thenComparingInt(option -> option.reachDepth < 999 ? 0 : 1)
@@ -2127,23 +2128,31 @@ final class RecipeSearch {
         return options;
     }
 
-    private double estimatedInputShortfall(RecipeStep recipe, int batches, Map<ItemKey, Integer> pool,
-                                           Set<ItemKey> ancestors) {
-        double shortfall = 0;
-        for (IngredientSpec spec : recipe.inputs) {
+    private void estimateDiagnosticInputs(CandidateOption option, int batches, Map<ItemKey, Integer> pool,
+                                          Set<ItemKey> ancestors) {
+        for (IngredientSpec spec : option.recipe.inputs) {
             if (spec.isProgrammedCircuit) continue;
             int needed = spec.nonConsumed ? 1 : (int) Math.min(Integer.MAX_VALUE, (long) batches * spec.count);
             int available = countAvailableSpecInMap(pool, spec, ancestors, needed);
-            shortfall += RecipeStep.materialUnits(firstOrPlaceholder(spec), Math.max(0, needed - available));
+            if (available >= needed) continue;
+            option.materialForOrder += RecipeStep.materialUnits(firstOrPlaceholder(spec), needed - available);
+            // 宽配方表只试前几项。缺少上游的加工品不能凭少量用料挤掉能从矿石起步的候选。
+            if (!spec.nonConsumed && !spec.alternatives.isEmpty() && spec.alternatives.stream()
+                    .allMatch(key -> getIntrinsicWave(key) == 0 && RawMaterials.isUntracedIntermediate(key))) {
+                option.untracedInput = true;
+            }
         }
-        return shortfall;
     }
 
     private static boolean isReversePacking(RecipeStep recipe) {
         // 四块普通砖合成砖块也是单槽数量为四的配方，不能按拆包处理。
         if (!RecipeSelection.isTrivialStorageUnpackOrNuggetRecipe(recipe)) return false;
         // 锭拆粒、粉拆成小撮是正常的正向配方。只拦截从存储块倒推普通材料的情况。
-        if (recipe.primaryOutputCount == 9 && ProductionPlanner.isCanonicalBaseMaterial(recipe.primaryOutput)) return true;
+        if (ProductionPlanner.isCanonicalBaseMaterial(recipe.primaryOutput)) {
+            if (recipe.primaryOutputCount == 9) return true;
+            // 旧存档中的粒可能没有矿辞，仍能根据九个相同输入合成一个锭识别压粒配方。
+            if (recipe.primaryOutputCount == 1 && recipe.materialCostPerBatch() == 9) return true;
+        }
         for (IngredientSpec spec : recipe.inputs) {
             if (spec.nonConsumed || spec.isProgrammedCircuit) continue;
             for (ItemKey key : spec.alternatives) {
@@ -2416,7 +2425,7 @@ final class RecipeSearch {
         List<RecipeStep> producers = recipesFor(item);
         if (producers == null) return false;
         for (RecipeStep producer : producers) {
-            if (producer == null || producer.isRecycle || producer.kind == RecipeStep.Kind.CHISEL) continue;
+            if (producer == null || RawMaterials.isRecycling(producer) || producer.kind == RecipeStep.Kind.CHISEL) continue;
             if (!RecipeSelection.hasImmediateCycleInput(producer, ancestors)
                     && ProductionPlanner.matchesTargetOrToolFamily(producer.primaryOutput, item)) return true;
         }
@@ -2530,7 +2539,7 @@ final class RecipeSearch {
                 // 记录该替代子类型在所有可用正向配方中的最高同材质亲和得分
                 int maxAffinity = 0;
                 for (RecipeStep r : recs) {
-                    if (r.isRecycle || !ProductionPlanner.matchesTargetOrToolFamily(r.primaryOutput, alt)) continue;
+                    if (RawMaterials.isRecycling(r) || !ProductionPlanner.matchesTargetOrToolFamily(r.primaryOutput, alt)) continue;
                     int estB = orderBatches(r, needed);
                     if (RecipeSelection.hasImmediateCycleInput(r, visiting)) continue;
                     if (findBestStationFor(r) != null
@@ -2570,7 +2579,7 @@ final class RecipeSearch {
         // 同一矿辞下有本机能加工的零件时，不能把无生产配方的跨模组别名当成更便宜的原料。
         if (!hasPinnedChoice && !craftable.isEmpty()) {
             scores.keySet().removeIf(key -> !craftable.contains(key)
-                    && !ProductionPlanner.isCanonicalBaseMaterial(key)
+                    && !ProductionPlanner.isCanonicalBaseMaterial(key) && !RawMaterials.canGather(key)
                     && countAvailableInMap(diagStock, key, visiting) == 0);
         }
         List<ItemKey> ordered = new ArrayList<>(scores.keySet());
@@ -2670,7 +2679,7 @@ final class RecipeSearch {
             List<RecipeStep> recs = recipesFor(cur);
             if (recs == null || recs.isEmpty()) continue;
             for (RecipeStep step : recs) {
-                if (step == null || step.isRecycle) continue;
+                if (step == null || RawMaterials.isRecycling(step)) continue;
                 if (findBestStationFor(step) == null
                         && step.kind != RecipeStep.Kind.CRAFTING_2X2
                         && step.kind != RecipeStep.Kind.CHISEL) {
@@ -2707,7 +2716,7 @@ final class RecipeSearch {
             String ck = e.getKey();
             ItemKey ik = e.getValue();
             if (ik == null || ik.meta == ItemKey.WILDCARD_META) continue;
-            if (!hasProducer.contains(ck) || ForwardWavePolicy.isIntrinsicRawBaseCanonicalKey(ck)) {
+            if (!hasProducer.contains(ck) || RawMaterials.canGather(ik)) {
                 exact.put(ck, 0);
                 if (!ik.isFluid() && !ik.isSmelteryFluid() && ik.registryId != null) {
                     wild.put(ik.registryId, 0);

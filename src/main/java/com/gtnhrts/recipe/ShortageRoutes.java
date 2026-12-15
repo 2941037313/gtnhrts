@@ -100,6 +100,7 @@ final class ShortageRoutes {
                 .thenComparingInt(cost -> cost.unverified)
                 .thenComparingInt(cost -> cost.missingStations.size())
                 .thenComparingInt(cost -> cost.missingTier)
+                .thenComparingInt(cost -> cost.untracedInputs)
                 .thenComparingInt(cost -> cost.backwardSteps)
                 .thenComparingDouble(cost -> cost.missingUnits)
                 .thenComparingInt(cost -> cost.missingKinds)
@@ -114,6 +115,7 @@ final class ShortageRoutes {
         final int backwardSteps;
         int unverified;
         int missingTier;
+        int untracedInputs;
         double missingUnits;
         int missingKinds;
         double materials;
@@ -128,6 +130,7 @@ final class ShortageRoutes {
             materials = stockCost;
             for (ProductionPlan.MissingRequirement gap : PlanDiagnostics.collectLeafMissingRequirements(tree)) {
                 if (gap.stationMissing) continue;
+                if (RawMaterials.isUntracedIntermediate(gap.item)) untracedInputs++;
                 missingUnits += RecipeStep.materialUnits(gap.item, gap.missingCount);
                 missingKinds++;
             }

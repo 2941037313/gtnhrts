@@ -19,6 +19,7 @@ final class RecipeSelection {
         final WorldStation station;
         final int stockReadiness;
         boolean readyFromStock;
+        boolean untracedInput;
         double materialForOrder;
         int ticksForOrder;
         int questScore;

@@ -211,7 +211,7 @@ public final class ProductionPlanner {
         return PlanDiagnostics.collectLeafMissingRequirements(root);
     }
 
-    /** 判断物品是否可以作为基础材料。板材、工具、热锭等加工品要继续查各自的来源。 */
+    /** 判断常见基础材料，用于矿辞选择和拆包识别。是否能直接采集由 RawMaterials 单独判断。 */
     public static boolean isCanonicalBaseMaterial(ItemKey key) {
         if (key == null || key.isFluid()) return false;
         if (key.oreTags != null && !key.oreTags.isEmpty()) {
@@ -228,7 +228,7 @@ public final class ProductionPlanner {
                 if (tag.startsWith("gem") && !tag.startsWith("gemChipped") && !tag.startsWith("gemFlawed")) {
                     return true;
                 }
-                if (tag.startsWith("ore") || tag.startsWith("crushed")
+                if (tag.startsWith("ore") || tag.startsWith("rawOre") || tag.startsWith("crushed")
                         || "logWood".equals(tag) || "cobblestone".equals(tag)
                         || "sand".equals(tag) || "gravel".equals(tag)
                         || "dustRedstone".equals(tag) || "dustGlowstone".equals(tag)) {
@@ -1104,7 +1104,8 @@ public final class ProductionPlanner {
                 "minecraft:dye@4", "minecraft:reeds@0", "minecraft:leather@0", "minecraft:string@0",
                 "minecraft:feather@0", "minecraft:bone@0", "minecraft:slime_ball@0",
                 "minecraft:ender_pearl@0", "minecraft:blaze_rod@0", "ic2:itemharz@0",
-                "fluid:water@0", "fluid:lava@0"
+                "fluid:water@0", "fluid:lava@0", "fluid:air@0", "fluid:oil@0", "fluid:naturalgas@0",
+                "fluid:oilheavy@0", "fluid:oilmedium@0", "fluid:oillight@0", "fluid:saltwater@0"
         ));
 
         private ForwardWavePolicy() {}
