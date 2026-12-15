@@ -167,7 +167,9 @@ public final class ProductionPlan {
             Set<String> unresolved = new LinkedHashSet<>();
             collectUnverifiedComponents(rootTree, unresolved);
             this.routeDiagnosticNote = unresolved.isEmpty()
-                    ? com.gtnhrts.client.RtsI18n.zhEn("尚未核实补料后能否完成整条路线。", "This route has not been verified with the listed supplies.")
+                    ? (materials.isEmpty() && stations.isEmpty()
+                        ? com.gtnhrts.client.RtsI18n.zhEn("整单尚未通过复算，当前未确认缺料。", "Order not verified. No shortage confirmed.")
+                        : com.gtnhrts.client.RtsI18n.zhEn("尚未核实补料后能否完成整条路线。", "This route has not been verified with the listed supplies."))
                     : com.gtnhrts.client.RtsI18n.zhEn("仍需检查配方的部件：", "Components to inspect: ")
                             + String.join(", ", unresolved);
         } else if (hasFailedRoute() && materials.isEmpty() && stations.isEmpty()) {

@@ -4,7 +4,9 @@ import com.gtnhrts.client.RtsI18n;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,9 +16,7 @@ final class PlanDiagnostics {
     private PlanDiagnostics() {}
 
     static ProductionPlan failure(ItemKey target, int count, int needed, boolean produceAdditional,
-                                  Map<ItemKey, Integer> initialCopy, RecipeTreeNode diagTree,
-                                  ProductionPlan.MissingRequirement deepestFailure,
-                                  List<ProductionPlan.MissingRequirement> bestMissing) {
+                                  Map<ItemKey, Integer> initialCopy, RecipeTreeNode diagTree) {
         if (diagTree != null && unavailablePinReason().equals(diagTree.statusNote)) {
             return ProductionPlan.fail(target, count, initialCopy, Collections.emptyList(), diagTree,
                     target.displayName + " · " + diagTree.statusNote);
@@ -29,14 +29,9 @@ final class PlanDiagnostics {
             return ProductionPlan.fail(target, count, initialCopy, Collections.emptyList(), root,
                     RtsI18n.zhEnf("无法增产 %d × %s（%s）", "Cannot produce %d additional %s (%s)", count, target.displayName, reason));
         }
-        List<ProductionPlan.MissingRequirement> leafMissing = collectLeafMissingRequirements(diagTree);
-        List<ProductionPlan.MissingRequirement> missing;
-        if (!leafMissing.isEmpty() || (diagTree != null && diagTree.hasUnverifiedBranch)) {
-            missing = leafMissing;
-        } else {
-            // 仅保留确实出现在当前诊断树中的缺料记录，防止无关回溯死分支的残留失败项污染顶部提示
-            missing = filterMissingAgainstDiagnosticTree(diagTree, deepestFailure, bestMissing, target, needed);
-        }
+        // 回溯搜索尝试过的其他路线不能充当当前树的缺口。已展开但未能复算的整单只标为待核实。
+        if (diagTree != null && !diagTree.missing) diagTree = diagTree.unverifiedRoute();
+        List<ProductionPlan.MissingRequirement> missing = collectLeafMissingRequirements(diagTree);
         if (missing.isEmpty()) {
             return ProductionPlan.fail(target, count, initialCopy, missing, diagTree,
                     RtsI18n.zhEnf("%s 的配方链尚未核实，展开诊断查看中间件。", "Unverified recipe chain for %s; inspect its components.", target.displayName));
@@ -54,31 +49,112 @@ final class PlanDiagnostics {
         return ProductionPlan.fail(target, count, initialCopy, missing, diagTree, sb.toString());
     }
 
-    /** 收集诊断树选中的配方，在精确求解时再次验证这条路线。 */
+    /** 同一种中间件可分批采用不同配方。仅将整棵树一致的选择提升为物品级提示。 */
     static void collectDiagnosticGuidedPins(RecipeTreeNode node, Map<String, String> outPins) {
         if (node == null || outPins == null) return;
-        if (node.item != null && node.recipe != null && ProductionQueue.lookupPinnedValue(outPins, node.item) == null) {
-            outPins.put(node.item.canonicalKey(), guidedChoice(node));
+        Map<String, String> choices = new LinkedHashMap<>();
+        Set<String> mixed = new HashSet<>();
+        collectChoices(node, outPins, choices, mixed);
+        choices.keySet().removeAll(mixed);
+        outPins.putAll(choices);
+    }
+
+    private static void collectChoices(RecipeTreeNode node, Map<String, String> manual,
+                                       Map<String, String> choices, Set<String> mixed) {
+        if (node == null || node.item == null || node.recipe == null) return;
+        String key = node.item.canonicalKey();
+        if (!mixed.contains(key) && ProductionQueue.lookupPinnedValue(manual, node.item) == null) {
+            String choice = guidedChoice(node);
+            String previous = choices.putIfAbsent(key, choice);
+            if (previous != null && !previous.equals(choice)) mixed.add(key);
         }
-        if (node.children != null) {
-            for (RecipeTreeNode ch : node.children) {
-                collectDiagnosticGuidedPins(ch, outPins);
-            }
-        }
+        for (RecipeTreeNode child : node.children) collectChoices(child, manual, choices, mixed);
     }
 
     /** 补料验证只开放树中实际选择的工序，避免重算时绕去一条完全不同的路线。 */
-    static IRecipeSource replaySource(RecipeTreeNode tree) {
-        Map<ItemKey, List<RecipeStep>> choices = new LinkedHashMap<>();
-        collectSteps(tree, choices);
-        return key -> choices.getOrDefault(key, Collections.emptyList());
+    static Replay replaySource(RecipeTreeNode tree) {
+        return new Replay(tree);
     }
 
-    private static void collectSteps(RecipeTreeNode node, Map<ItemKey, List<RecipeStep>> choices) {
-        if (node.recipe == null) return;
-        List<RecipeStep> steps = choices.computeIfAbsent(node.item, ignored -> new ArrayList<>());
-        if (!steps.contains(node.recipe)) steps.add(node.recipe);
-        for (RecipeTreeNode child : node.children) collectSteps(child, choices);
+    /** 同一物品可以分批使用不同工序。保留每批选择，复算时先试预览中相同用量的配方。 */
+    static final class Replay implements IRecipeSource {
+        private final Map<ItemKey, List<RecipeStep>> choices;
+        private final Map<ItemKey, List<Batch>> batches;
+        private static final class Batch {
+            final int needed;
+            final int runs;
+            final RecipeStep step;
+
+            Batch(RecipeTreeNode node, RecipeStep step) {
+                this.needed = node.requiredCount - node.fromStockCount - node.fromEarlierStages;
+                this.runs = node.batches;
+                this.step = step;
+            }
+        }
+        private final Map<ItemKey, Set<RecipeStep>> originals;
+        private final Map<RecipeStep, List<IngredientSpec>> inputOrder = new IdentityHashMap<>();
+
+        Replay(RecipeTreeNode tree) {
+            choices = new LinkedHashMap<>();
+            batches = new LinkedHashMap<>();
+            originals = new LinkedHashMap<>();
+            collect(tree);
+        }
+
+        private void collect(RecipeTreeNode node) {
+            if (node.recipe == null) return;
+            originals.computeIfAbsent(node.item, ignored -> new HashSet<>()).add(node.recipe);
+            RecipeStep selected = PinnedRecipeSpec.narrowStepToPinnedInputs(node.recipe, guidedChoice(node));
+            List<RecipeStep> steps = choices.computeIfAbsent(node.item, ignored -> new ArrayList<>());
+            if (!steps.contains(selected)) steps.add(selected);
+            if (selected != node.recipe) {
+                // 固定矿辞选项会改变候选数量。仍按预览时的槽位顺序扣料，保留工作台格子坐标。
+                List<Integer> slots = new ArrayList<>();
+                for (int i = 0; i < node.recipe.inputs.size(); i++) slots.add(i);
+                slots.sort(Comparator.comparingInt(i -> node.recipe.inputs.get(i).allocationPriority()));
+                List<IngredientSpec> order = new ArrayList<>(slots.size());
+                for (int slot : slots) order.add(selected.inputs.get(slot));
+                inputOrder.put(selected, order);
+            }
+            batches.computeIfAbsent(node.item, ignored -> new ArrayList<>()).add(new Batch(node, selected));
+            for (RecipeTreeNode child : node.children) collect(child);
+        }
+
+        /** 通配木板和精确木板的枚举编号不同。按配方内容复核，防止沿用已经删除或修改过的工序。 */
+        boolean stillAvailable(IRecipeSource source) {
+            for (Map.Entry<ItemKey, Set<RecipeStep>> entry : originals.entrySet()) {
+                List<RecipeStep> current = source.findRecipesProducing(entry.getKey());
+                if (current == null) return false;
+                for (RecipeStep old : entry.getValue()) {
+                    if (current.contains(old)) continue;
+                    String signature = old.successfulRouteSignature();
+                    if (current.stream().noneMatch(step -> signature.equals(step.successfulRouteSignature()))) return false;
+                }
+            }
+            return true;
+        }
+
+        List<IngredientSpec> allocationOrder(RecipeStep recipe) {
+            List<IngredientSpec> ordered = inputOrder.get(recipe);
+            return ordered == null ? IngredientSpec.allocationOrder(recipe.inputs) : ordered;
+        }
+
+        RecipeStep preferred(ItemKey key, int count, long completed) {
+            RecipeStep matching = null;
+            for (Batch batch : batches.getOrDefault(key, Collections.emptyList())) {
+                if (batch.needed == count) {
+                    if (completed == 0) return batch.step;
+                    if (matching == null) matching = batch.step;
+                }
+                completed -= batch.runs;
+            }
+            return matching;
+        }
+
+        @Override
+        public List<RecipeStep> findRecipesProducing(ItemKey key) {
+            return choices.getOrDefault(key, Collections.emptyList());
+        }
     }
 
     private static String guidedChoice(RecipeTreeNode node) {
@@ -97,53 +173,6 @@ final class PlanDiagnostics {
         }
         return selected.isEmpty() ? PinnedRecipeSpec.encodeIndexedChoice(node.recipe)
                 : PinnedRecipeSpec.encodeWithFocusedInputs(node.recipe, selected);
-    }
-
-    /** 递归收集诊断树中实际出现过的所有物品规范键集合，用于过滤无关回溯分支的残留失败记录。 */
-    private static void collectTreeCanonicalKeys(RecipeTreeNode node, Set<String> outKeys) {
-        if (node == null || outKeys == null) return;
-        if (node.item != null) {
-            outKeys.add(node.item.canonicalKey());
-        }
-        if (node.children != null) {
-            for (RecipeTreeNode ch : node.children) {
-                collectTreeCanonicalKeys(ch, outKeys);
-            }
-        }
-    }
-
-    /**
-     * 当诊断树未能提取出叶节点缺口时，严格过滤回溯残留的 {@code bestMissing}，
-     * 只显示当前路线实际需要的材料。
-     */
-    private static List<ProductionPlan.MissingRequirement> filterMissingAgainstDiagnosticTree(
-            RecipeTreeNode diagTree, ProductionPlan.MissingRequirement deepestFailure,
-            List<ProductionPlan.MissingRequirement> bestMissing, ItemKey target, int needed) {
-        Set<String> treeItems = new HashSet<>();
-        collectTreeCanonicalKeys(diagTree, treeItems);
-        List<ProductionPlan.MissingRequirement> filtered = new ArrayList<>();
-        if (deepestFailure != null && deepestFailure.item != null
-                && treeItems.contains(deepestFailure.item.canonicalKey())) {
-            filtered.add(deepestFailure);
-        }
-        for (ProductionPlan.MissingRequirement mr : bestMissing) {
-            if (mr != null && mr.item != null
-                    && treeItems.contains(mr.item.canonicalKey())
-                    && !filtered.contains(mr)) {
-                filtered.add(mr);
-            }
-        }
-        if (diagTree != null && diagTree.recipe != null) {
-            filtered.removeIf(gap -> target.equals(gap.item));
-            return filtered;
-        }
-        if (!filtered.isEmpty()) {
-            return filtered;
-        }
-        return Collections.singletonList(new ProductionPlan.MissingRequirement(
-                target, needed,
-                RtsI18n.tr("gtnhrts.plan.no_recipe_or_station",
-                        "No satisfiable recipe or missing base resources/stations")));
     }
 
     /**
@@ -214,6 +243,7 @@ final class PlanDiagnostics {
             return;
         }
 
+        if (node.recipe != null) return;
         int shortfall = node.catalyst ? 1 : Math.max(1, node.requiredCount - node.fromStockCount - node.fromEarlierStages);
         String key = (node.catalyst ? "cat:" : "mat:") + node.item.canonicalKey();
         LeafMissingAcc prev = out.get(key);

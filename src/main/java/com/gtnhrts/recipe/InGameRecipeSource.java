@@ -125,6 +125,7 @@ public final class InGameRecipeSource implements IRecipeSource {
         final Map<Item, List<IRecipe>> craftByItem;
         final List<RecipeStep> cokeOvenRecipes;
         // 后台任务只写自己读到的那版缓存，换服或重载后不会覆盖新结果。
+        final Set<String> recoveryOnly = ConcurrentHashMap.newKeySet();
         final ConcurrentHashMap<String, List<RecipeStep>> resolvedCache = new ConcurrentHashMap<>();
         final Object reachGraphLock = new Object();
         volatile CompiledReachabilityGraph compiledGraph;
@@ -523,32 +524,22 @@ public final class InGameRecipeSource implements IRecipeSource {
     @Override
     public List<RecipeStep> findRecipesProducing(ItemKey target) {
         if (target == null) return Collections.emptyList();
-        List<RecipeStep> lineRecipes = ProductionLineRecipeBridge.findRecipesProducing(target);
+        List<RecipeStep> lineRecipes = RecipeDirection.productionRecipes(ProductionLineRecipeBridge.findRecipesProducing(target));
         String cacheKey = target.canonicalKey();
         RecipeIndexSnapshot snap = ensureIndexedSnapshot();
         List<RecipeStep> cached = snap.resolvedCache.get(cacheKey);
-        if (cached != null) {
-            if (lineRecipes.isEmpty()) return cached;
-            List<RecipeStep> merged = new ArrayList<>(lineRecipes.size() + cached.size());
-            merged.addAll(lineRecipes);
-            merged.addAll(cached);
-            return Collections.unmodifiableList(merged);
-        }
+        if (cached != null) return mergeLineRecipes(lineRecipes, cached);
 
         List<RecipeStep> found = new ArrayList<>();
         if (target.isFluid()) {
             GtRecipeReader.collect(snap.gtByFluidName.get(target.getFluidName()), found);
             collectRailcraftCokeOvenRecipes(snap, target, found);
             collectWaterFillRecipes(target, found);
-            List<RecipeStep> unmod = Collections.unmodifiableList(found);
-            snap.resolvedCache.put(cacheKey, unmod);
-            return mergeLineRecipes(lineRecipes, unmod);
+            return cacheProductionRecipes(snap, cacheKey, found, lineRecipes);
         }
         if (target.isSmelteryFluid()) {
             found.addAll(TinkersRecipeBridge.findRecipesProducing(target));
-            List<RecipeStep> unmod = Collections.unmodifiableList(found);
-            snap.resolvedCache.put(cacheKey, unmod);
-            return mergeLineRecipes(lineRecipes, unmod);
+            return cacheProductionRecipes(snap, cacheKey, found, lineRecipes);
         }
 
         String reg = target.registryId;
@@ -593,9 +584,20 @@ public final class InGameRecipeSource implements IRecipeSource {
             collectFilledFluidContainerCanningRecipes(target, found);
         }
 
-        List<RecipeStep> unmod = Collections.unmodifiableList(found);
-        snap.resolvedCache.put(cacheKey, unmod);
-        return mergeLineRecipes(lineRecipes, unmod);
+        return cacheProductionRecipes(snap, cacheKey, found, lineRecipes);
+    }
+
+    private static List<RecipeStep> cacheProductionRecipes(RecipeIndexSnapshot snap, String key,
+                                                            List<RecipeStep> found, List<RecipeStep> lines) {
+        List<RecipeStep> filtered = Collections.unmodifiableList(RecipeDirection.productionRecipes(found));
+        if (!found.isEmpty() && filtered.isEmpty()) snap.recoveryOnly.add(key);
+        snap.resolvedCache.put(key, filtered);
+        return mergeLineRecipes(lines, filtered);
+    }
+
+    @Override
+    public boolean hasOnlyRecoveryRecipes(ItemKey target) {
+        return findRecipesProducing(target).isEmpty() && ensureIndexedSnapshot().recoveryOnly.contains(target.canonicalKey());
     }
 
     private static List<RecipeStep> mergeLineRecipes(List<RecipeStep> lineRecipes, List<RecipeStep> base) {

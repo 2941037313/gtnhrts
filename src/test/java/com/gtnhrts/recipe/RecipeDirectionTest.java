@@ -138,7 +138,7 @@ class RecipeDirectionTest {
     }
 
     @Test
-    void dismantlingAConfiguredCardIsManualEvenIfItIsTheOnlyItemOnHand() {
+    void configuredCardsCannotBeDismantledEvenByAnOldPin() {
         install(ASSEMBLER);
         RecipeStep disassemble = add(ASSEMBLER, BOARD, 2, consumed(SENSOR, 1), IngredientSpec.circuit(1));
         add(ASSEMBLER, BOARD, 2, consumed(ItemKey.of("IC2NuclearControl:CardAppeng"), 1));
@@ -150,11 +150,13 @@ class RecipeDirectionTest {
         add(ASSEMBLER, BOARD, 1, consumed(resistor, 2), consumed(tube, 2));
         Map<ItemKey, Integer> stock = Map.of(SENSOR, 1, resistor, 4);
         checkGap(BOARD, 2, stock, tube, 4);
-        assertTrue(recipes.get(BOARD).subList(0, 3).stream().allMatch(RecipeDirection::dismantlesProduct));
+        List<RecipeStep> choices = ProductionPlanner.recipeChoiceCandidates(BOARD, 2, stock, stations, source, null);
+        assertEquals(List.of(recipes.get(BOARD).get(3)), choices);
         Map<String, String> pin = Map.of(BOARD.canonicalKey(), PinnedRecipeSpec.encodeIndexedChoice(disassemble));
         ProductionPlan manual = ProductionPlanner.plan(BOARD, 2, true, stock, stations, source, pin);
-        assertTrue(manual.success, manual.summary);
-        assertSame(disassemble, manual.rootTree.recipe);
+        assertFalse(manual.success);
+        assertNull(manual.rootTree.recipe);
+        assertTrue(manual.stages.isEmpty());
     }
 
     @Test
@@ -169,18 +171,22 @@ class RecipeDirectionTest {
         assertTrue(plan(part, 1, Map.of(ItemKey.of("example:opaque", 1), 1)).success);
     }
 
+    private static boolean filtered(RecipeStep recipe) {
+        return RecipeDirection.productionRecipes(List.of(recipe)).isEmpty();
+    }
+
     @Test
     void forwardSmeltingAcceptsLowGradeOreAndTinyDustButNotMetalParts() {
         ItemKey nugget = gt(9305, "nuggetSteel");
         for (ItemKey metal : List.of(gt(20, "toolHeadSawSteel"), gt(21, "springSmallSteel"),
                 gt(22, "ringSteel"), gt(23, "gearGtSteel"), ItemKey.of("dreamcraft:SteelBars"))) {
-            assertTrue(RecipeDirection.dismantlesProduct(add("vanilla:furnace", nugget, 2, consumed(metal, 1))));
+            assertTrue(filtered(add("vanilla:furnace", nugget, 2, consumed(metal, 1))));
         }
         for (ItemKey raw : List.of(gt(24, "dustTinySteel"), ItemKey.of("Railcraft:ore", 7),
                 ItemKey.of("IC2:itemUran235small"), gt(25, "crushedIron"))) {
-            assertFalse(RecipeDirection.dismantlesProduct(add("vanilla:furnace", nugget, 1, consumed(raw, 1))));
+            assertFalse(filtered(add("vanilla:furnace", nugget, 1, consumed(raw, 1))));
         }
-        assertFalse(RecipeDirection.dismantlesProduct(add(ASSEMBLER, BOARD, 1,
+        assertFalse(filtered(add(ASSEMBLER, BOARD, 1,
                 consumed(ItemKey.of("example:cardboard"), 1))));
     }
 
@@ -232,14 +238,16 @@ class RecipeDirectionTest {
         Map<ItemKey, Integer> partial = Map.of(COAL, 2, IRON, 2);
         Map<ItemKey, Integer> full = Map.of(COAL, 8, IRON, 2);
         assertFalse(plan(STEEL, 2, partial).success);
-        assertNull(refills.lookup(STEEL, 2, Map.of(), partial));
-        assertNull(refills.lookup(STEEL, 1, Map.of(), full));
-        assertNotNull(refills.lookup(STEEL, 2, Map.of(), full));
+        assertNull(refills.lookup(STEEL, 2, Map.of(), partial, stations));
+        assertNull(refills.lookup(STEEL, 1, Map.of(), full, stations));
+        assertNotNull(refills.lookup(STEEL, 2, Map.of(), full, stations));
+        install("gt.recipe.blastfurnace");
+        assertNull(refills.lookup(STEEL, 2, Map.of(), full, stations));
         assertFalse(plan(STEEL, 2, Map.of(COAL, 8)).success);
         assertSame(fromIron, plan(STEEL, 2, full).rootTree.recipe);
         RecipeStep second = add("vanilla:furnace", STEEL, 2, consumed(IRON, 2));
         Map<String, String> pin = Map.of(STEEL.canonicalKey(), PinnedRecipeSpec.encodeIndexedChoice(second));
-        assertNull(refills.lookup(STEEL, 2, pin, full));
+        assertNull(refills.lookup(STEEL, 2, pin, full, stations));
         assertSame(second, ProductionPlanner.plan(STEEL, 2, true, full, stations, source, pin).rootTree.recipe);
         stations.removeIf(machine -> BLAST.equals(machine.displayName));
         assertSame(second, plan(STEEL, 2, full).rootTree.recipe);
@@ -309,7 +317,7 @@ class RecipeDirectionTest {
         ItemKey platinum = gt(11085, "ingotPlatinum");
         RecipeStep remelt = add(alloy, platinum, 1, consumed(shard, 2),
                 IngredientSpec.nonConsumedCatalyst(gt(32306)));
-        assertTrue(RecipeDirection.dismantlesProduct(remelt));
+        assertTrue(filtered(remelt));
     }
 
     @Test

@@ -145,7 +145,7 @@ class ShortagePlanningTest {
     }
 
     @Test
-    void avoidsReverseSalvageAndLongCyclesButRespectsAnExplicitRecipePin() {
+    void avoidsReverseSalvageAndLongCyclesEvenWithAStaleSalvagePin() {
         RecipeStep recycled = press("salvage", TARGET, 1, true, 10000, consumed(WIRE, 1));
         craft("reverse", TARGET, 1, consumed(CASE, 1));
         craft("case", CASE, 1, consumed(CORE, 1));
@@ -158,8 +158,9 @@ class ShortagePlanningTest {
         assertTopUp(automatic, Map.of(), Map.of(IRON, 3));
         ProductionPlan manual = ProductionPlanner.plan(TARGET, 1, true, Map.of(), List.of(LV),
                 source, Map.of(TARGET.canonicalKey(), PinnedRecipeSpec.encodeIndexedChoice(recycled)), null, null);
-        assertEquals("salvage", manual.rootTree.recipe.recipeId);
-        assertTopUp(manual, Map.of(), Map.of(WIRE, 1));
+        assertFalse(manual.success);
+        assertNull(manual.rootTree.recipe);
+        assertTrue(manual.stages.isEmpty());
     }
 
     @Test

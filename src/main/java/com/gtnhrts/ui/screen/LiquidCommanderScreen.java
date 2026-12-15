@@ -3175,7 +3175,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             : (fn.collapsed ? RtsI18n.zhEn("已折叠 (" + node.children.size() + ")", "Folded (" + node.children.size() + ")")
                             : (node.craftedCount > 0 ? RtsI18n.zhEn("合成 ×" + node.craftedCount, "Craft ×" + node.craftedCount)
                                     : RtsI18n.zhEn("库存 ×" + node.fromStockCount, "Stock ×" + node.fromStockCount))));
-                    if (node.isLeaf() && node.hasUnverifiedBranch) {
+                    if (node.hasUnverifiedBranch && !stationMiss && !node.isLeaf()) {
+                        status = RtsI18n.zhEn("整条路线尚未核实", "Route not fully verified");
+                        chipTxt = RtsI18n.zhEn("待核实", "Unverified");
+                        tone = "warn";
+                    } else if (node.isLeaf() && node.hasUnverifiedBranch) {
                         status = node.statusNote;
                         chipTxt = RtsI18n.zhEn("待核实", "Unverified");
                         tone = "warn";

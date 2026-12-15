@@ -8,7 +8,10 @@ import java.util.List;
 import java.util.NavigableSet;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Function;
 import java.util.function.Predicate;
+
+import com.gtnhrts.recipe.RecipeSelection.CandidateOption;
 
 /**
  * 比较同一订单的完整路线。局部看起来最便宜的工序，可能用掉另一道工序唯一能用的材料。
@@ -35,6 +38,7 @@ final class ShortageRoutes {
     private Trial current;
     private int serial;
     private int backwardSteps;
+    private int primitiveFurnaces;
     private int cursor;
     private int trials;
     private final List<Cost> routes = new ArrayList<>();
@@ -50,6 +54,7 @@ final class ShortageRoutes {
         if (trials >= MAX_TRIALS || pending.isEmpty()) return false;
         current = pending.pollFirst();
         backwardSteps = 0;
+        primitiveFurnaces = 0;
         trials++;
         cursor = 0;
         return true;
@@ -75,12 +80,36 @@ final class ShortageRoutes {
         return 0;
     }
 
+    boolean hasPreferredAlternative() {
+        return !pending.isEmpty() && pending.first().priority == 0;
+    }
+
     void recordBackwardStep() {
         backwardSteps++;
     }
 
+    /** 前一批可能用尽了钢粉或氧气。当前批缺料时，先试另一种炉，保留此前的工序选择。 */
+    RecipeTreeNode chooseRecipe(List<CandidateOption> options, Function<CandidateOption, RecipeTreeNode> expand) {
+        int position = cursor;
+        CandidateOption selected = options.get(choose(options.size()));
+        if (selected.primitiveFallback) primitiveFurnaces++;
+        RecipeTreeNode node = expand.apply(selected);
+        if (!node.missing || position < current.prefix.length || trials >= MAX_TRIALS
+                || !"gt.recipe.blastfurnace".equals(selected.recipe.machineId)) return node;
+        for (int i = 1; i < options.size(); i++) {
+            if (!options.get(i).primitiveFallback) continue;
+            int[] fallback = Arrays.copyOf(current.prefix, position + 1);
+            fallback[position] = i;
+            pending.removeIf(trial -> Arrays.equals(trial.prefix, fallback));
+            pending.add(new Trial(fallback, 0, serial++));
+            if (pending.size() > MAX_TRIALS - trials) pending.pollLast();
+            break;
+        }
+        return node;
+    }
+
     void consider(RecipeTreeNode tree, double stockCost) {
-        routes.add(new Cost(tree, stockCost, backwardSteps, materials));
+        routes.add(new Cost(tree, stockCost, backwardSteps, primitiveFurnaces, materials));
     }
 
     /** 缺料树生成后只验证排名靠前的几条，不能让大量变体拖住预览。 */
@@ -105,6 +134,7 @@ final class ShortageRoutes {
                 .thenComparingInt(cost -> cost.missingStations.size())
                 .thenComparingInt(cost -> cost.missingTier)
                 .thenComparingInt(cost -> cost.untracedInputs)
+                .thenComparingInt(cost -> cost.primitiveFurnaces)
                 .thenComparingInt(cost -> cost.backwardSteps)
                 .thenComparingInt(cost -> cost.uncommonInputs)
                 .thenComparingInt(cost -> cost.chanceSteps)
@@ -119,6 +149,7 @@ final class ShortageRoutes {
         final RecipeTreeNode tree;
         final Set<String> missingStations = new HashSet<>();
         final int backwardSteps;
+        final int primitiveFurnaces;
         int unverified;
         boolean unknownOrigin;
         int missingTier;
@@ -133,8 +164,9 @@ final class ShortageRoutes {
         long ticks;
         int steps;
 
-        Cost(RecipeTreeNode tree, double stockCost, int backwardSteps, ReachabilityMap sources) {
+        Cost(RecipeTreeNode tree, double stockCost, int backwardSteps, int primitiveFurnaces, ReachabilityMap sources) {
             this.backwardSteps = backwardSteps;
+            this.primitiveFurnaces = primitiveFurnaces;
             this.tree = tree;
             materials = stockCost;
             for (ProductionPlan.MissingRequirement gap : PlanDiagnostics.collectLeafMissingRequirements(tree)) {

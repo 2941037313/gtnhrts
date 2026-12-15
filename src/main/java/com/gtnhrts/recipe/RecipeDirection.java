@@ -1,10 +1,14 @@
 package com.gtnhrts.recipe;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
+import java.util.function.Predicate;
 
 /**
  * 部分拆解也登记成普通组装、熔炼或提取配方。按输入输出的用途识别，不依赖配方列表顺序。
- * 玩家固定的具体配方仍然能选；自动规划不能把设备和容器当耗材。
+ * 只影响 RTS 的候选，不改动游戏注册的配方。
  */
 final class RecipeDirection {
     private RecipeDirection() {}
@@ -24,22 +28,65 @@ final class RecipeDirection {
         return false;
     }
 
-    static boolean dismantlesProduct(RecipeStep step) {
-        ItemKey output = step.primaryOutput;
-        boolean circuit = isCircuit(output);
-        boolean remelt = isRemelting(step) && (isIngot(output) || isMolten(output) || hasPrefix(output, "nugget"));
-        if (!circuit && !remelt) return false;
-        boolean consumed = false;
-        for (IngredientSpec input : step.inputs) {
-            if (input.nonConsumed || input.isProgrammedCircuit || input.count <= 0) continue;
-            if (input.alternatives.isEmpty()) return false;
-            for (ItemKey key : input.alternatives) {
-                if (key == null) return false;
-                if (circuit ? !isConfiguredDevice(key) : !isFinishedPart(key)) return false;
+    /**
+     * 在排序和读取旧钉选之前统一过滤回收。返回原列表时不做复制，也不会改动配方源。
+     * 同一矿辞槽有正常原料和成品两类选项时，只移除会被拆掉的成品。
+     */
+    static List<RecipeStep> productionRecipes(List<RecipeStep> recipes) {
+        if (recipes == null || recipes.isEmpty()) return Collections.emptyList();
+        List<RecipeStep> kept = null;
+        for (int i = 0; i < recipes.size(); i++) {
+            RecipeStep original = recipes.get(i);
+            RecipeStep step = productionRecipe(original);
+            if (step == null || step != original) {
+                if (kept == null) kept = new ArrayList<>(recipes.subList(0, i));
             }
-            consumed = true;
+            if (kept != null && step != null) kept.add(step);
         }
-        return consumed;
+        return kept == null ? recipes : kept;
+    }
+
+    private static RecipeStep productionRecipe(RecipeStep step) {
+        if (step == null || RawMaterials.isRecycling(step)
+                || "gt.recipe.recycler".equals(step.machineId) || "gt.recipe.disassembler".equals(step.machineId)) return null;
+        boolean destructive = RecipeSelection.isDestructiveRemeltOrCrushStep(step);
+        boolean recovery = (destructive || isRemelting(step)) && isBulkMaterial(step.primaryOutput);
+        boolean circuit = isCircuit(step.primaryOutput) && step.inputs.stream()
+                .filter(input -> !input.nonConsumed && !input.isProgrammedCircuit && input.count > 0)
+                .limit(2).count() == 1;
+        if (!recovery && !destructive && !circuit) return step;
+
+        Predicate<ItemKey> rejected = key -> {
+            if (key == null || key.isFluid() || key.isSmelteryFluid()) return false;
+            if (destructive && RecipeSelection.isProtectedReusableMoldShapeOrTool(key)) return true;
+            if (circuit && isConfiguredDevice(key)) return true;
+            return recovery && isManufacturedInput(key);
+        };
+        List<IngredientSpec> inputs = withoutRecoveryInputs(step.inputs, rejected);
+        if (inputs == null) return null;
+        if (inputs == step.inputs) return step;
+        List<IngredientSpec> grid = withoutRecoveryInputs(step.craftingGrid, rejected);
+        return grid == null ? null : step.withPinnedInputs(inputs, grid);
+    }
+
+    private static List<IngredientSpec> withoutRecoveryInputs(List<IngredientSpec> specs, Predicate<ItemKey> rejected) {
+        List<IngredientSpec> result = null;
+        for (int i = 0; i < specs.size(); i++) {
+            IngredientSpec input = specs.get(i);
+            if (input == null || input.nonConsumed || input.isProgrammedCircuit || input.count <= 0) continue;
+            if (input.alternatives.stream().noneMatch(rejected)) continue;
+            List<ItemKey> allowed = new ArrayList<>(input.alternatives);
+            allowed.removeIf(rejected);
+            if (allowed.isEmpty()) return null;
+            if (result == null) result = new ArrayList<>(specs);
+            result.set(i, IngredientSpec.consumedAny(allowed, input.count, input.label));
+        }
+        return result == null ? specs : result;
+    }
+
+    private static boolean isBulkMaterial(ItemKey item) {
+        return isIngot(item) || isMolten(item) || hasPrefix(item, "nugget") || hasPrefix(item, "dust")
+                || hasPrefix(item, "gem") || item.registryId.endsWith("_dust") || item.registryId.endsWith("_nugget");
     }
 
     /** 缺少输入时，不能先压出存储块，再拆成散料或熔融液。现有存储块仍可正常使用。 */
@@ -150,8 +197,48 @@ final class RecipeDirection {
 
     private static final String[] COMPONENT_TAGS = {
             "plate", "gear", "screw", "rotor", "bolt", "foil", "pipe", "cable", "wire", "bars",
-            "ring", "round", "spring", "stick", "toolHead", "turbineBlade", "sheetmetal", "frameGt"
+            "ring", "round", "spring", "stick", "toolHead", "turbineBlade", "sheetmetal", "frameGt", "itemCasing"
     };
+
+    /**
+     * 2.9.0 有少数成品没有材料矿辞。仅在粉碎、重熔等工序产出基础材料时使用这个判断。
+     * 注册名和元数据与语言无关，不按名称中是否出现“矿”“铁”等字样猜测。
+     */
+    private static boolean isManufacturedInput(ItemKey key) {
+        if (isFinishedPart(key)) return true;
+        String id = key.registryId.toLowerCase(Locale.ROOT);
+        switch (id) {
+            case "gregtech:gt.metaitem.02":
+                return (key.meta >= 32470 && key.meta <= 32499) || key.meta == 32587; // 木板覆盖板
+            case "bartworks:biolabmodules":
+            case "forestry:engine":
+            case "forestry:grafter":
+            case "draconicevolution:dislocatorinhibitor":
+            case "dreamcraft:tier2booster":
+            case "dreamcraft:tier3booster":
+            case "dreamcraft:tier4booster":
+            case "minecraft:tripwire_hook":
+            case "minecraft:golden_carrot":
+            case "minecraft:speckled_melon":
+            case "minecraft:beacon":
+            case "minecraft:enchanting_table":
+            case "minecraft:jukebox":
+            case "minecraft:crafting_table":
+            case "minecraft:bookshelf":
+            case "minecraft:lever":
+            case "minecraft:furnace":
+            case "minecraft:lit_furnace":
+            case "etfuturum:smoker":
+            case "ic2:blockcrop":
+            case "thaumichorizons:goldegg":
+                return true;
+            default:
+                return id.startsWith("catwalks:catwalk_") || id.startsWith("catwalks:cagedladder_")
+                        || id.equals("catwalks:support_column") || id.endsWith("_boat")
+                        || id.endsWith(":boat") || id.endsWith("_raft") || id.endsWith("_button")
+                        || id.endsWith("_pressure_plate") || id.startsWith("etfuturum:pressure_plate_");
+        }
+    }
 
     static boolean isFinishedPart(ItemKey key) {
         if (key.isFluid() || key.isSmelteryFluid() || RawMaterials.canGather(key)) return false;
@@ -165,7 +252,9 @@ final class RecipeDirection {
                     return true;
             }
         }
-        if (id.startsWith("tgregworks:tgregtoolpart") || id.startsWith("tconstruct:toolpart")) return true;
+        if (id.startsWith("tgregworks:tgregtoolpart") || id.startsWith("tconstruct:toolpart")
+                || id.equals("gregtech:gt.blockmachines") || id.startsWith("gregtech:gt.blockcasings")
+                || id.startsWith("gregtech:gt.blockframes")) return true;
         if (id.endsWith("fuelcan") || id.endsWith("fuel_can") || id.contains("minecart")
                 || id.endsWith("wheel") || id.endsWith("bucket") || id.contains("tool.")
                 || id.contains("metatool") || id.endsWith("bars") || id.endsWith("grate")

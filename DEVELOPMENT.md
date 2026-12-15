@@ -34,26 +34,32 @@
 
 先看 `RecipeSearch.buildDiagnosticTree`，再看 [ShortageRoutes](src/main/java/com/gtnhrts/recipe/ShortageRoutes.java) 和 [ShortageInventory](src/main/java/com/gtnhrts/recipe/ShortageInventory.java)。例如芯片和外壳各需要一根线，1 个铜锭能拉出 2 根线。假设仓库没有线和铜锭，两条分支合起来只缺 1 个铜锭。第一批的第二根线会标成余料，仓库的实际数量保持不变。
 
-1. **筛选配方**。先保留玩家明确指定的配方。自动选择跳过回收和直接循环，对缺货的拆块、压粒和雕刻配方检查来源。若同一条路径再次需要祖先物品，则停止展开该分支。
+1. **筛选配方**。先过滤成品回收，再应用玩家钉选。自动选择跳过直接循环，对缺货的拆块、压粒和雕刻配方检查来源。若同一条路径再次需要祖先物品，则停止展开该分支。
 2. **试算整单**。每次从原库存出发，按批次扣除现货。可替代材料会尝试不同的使用顺序，让后面只有一种选择的工序也有机会用到现货。工具只预留一次，可复用确定的副产物和批次余量。机器槽位、等级、洁净室和温度条件沿用实际生产的检查。
 3. **比较路线**。先看能否展开、已有机器能否完成、是否需要从更晚阶段的物品反推，再比较缺口总量、缺料种类、消耗的库存、单位产量的用料和工时。相同用料和产率时优先减少炼药锅洗矿。材料沿用 `RecipeStep.materialUnits` 折算，固体按件，普通流体每 144 mB 算一份，水每 10,000 mB 算一份。这里没有物品市场价。
 4. **补料复算**。把清单里的缺口补到库存副本，用选中的配方再调用 `RecipeSearch.solve`。只对无缺机、可展开的前几条路线复算，最多 4 条。遇到循环、超时或无法复现时，界面会提示仍需核实。试算不会创建执行任务，只有真实库存通过求解的订单才能执行。
 
-预览有时间和规模限制。每个分叉最多考虑 12 项，整单最多试 48 次，每轮诊断共用 1,024 个节点和约 120 毫秒的预算，其中预留 40 毫秒用于补料复算。若最后一个分叉超时，仍允许已完成的候选共用一次 40 毫秒的复算。首次加载配方可能挤占预览时间。完整求解失败且预览未核实时，有可达图的订单会再试一轮。大配方图可能只检查到部分组合。修改排序时，先运行 [ShortagePlanningTest](src/test/java/com/gtnhrts/recipe/ShortagePlanningTest.java)，其中有一个小配方图会枚举 343 种库存组合，对照穷举所得的最小缺口。
+预览有时间和规模限制。每个分叉通常最多考虑 12 项，整单最多试 48 次，每轮诊断共用 1,024 个节点和约 120 毫秒的预算，其中预留 40 毫秒用于补料复算。补料复算按剩余时间共用 40 至 100 毫秒。后台完整求解失败且预览未核实时，有可达图的订单会再试一轮。有原料可达图时，首次完整展开最多用 1,200 毫秒，超过 600 毫秒就停止继续试其他分叉。同步查询保留原有时间限制。大配方图可能只检查到部分组合。修改排序时，先运行 [ShortagePlanningTest](src/test/java/com/gtnhrts/recipe/ShortagePlanningTest.java)，其中有一个小配方图会枚举 343 种库存组合，对照穷举所得的最小缺口。
 
 ### 追溯到粗矿和化工原料
 
-[RawMaterials](src/main/java/com/gtnhrts/recipe/RawMaterials.java) 根据矿辞、物品注册名和流体名称识别采集物。GT 的 `rawOre*` 和矿石方块可以作为起点，`crushed*`、矿粉、金属锭和合金仍继续向上游找配方。红石等原版掉落物有洗矿路线时也能追到对应的粗矿。GT 把部分磨矿标成回收，自动选择只为消耗项全是矿石或选矿中间品的磨矿工序保留例外。
+[RawMaterials](src/main/java/com/gtnhrts/recipe/RawMaterials.java) 根据矿辞、物品注册名和流体名称识别采集物。GT 的 `rawOre*` 和矿石方块可以作为起点，`crushed*`、矿粉、金属锭和合金仍继续向上游找配方。红石等原版掉落物有洗矿路线时也能追到对应的粗矿。GT 把部分正向工序也标成回收。磨矿、金属锭制粉和橡胶条熔化等基础材料转换仍可使用。
 
-化工原料沿实际配方展开，每一步按整批生产并抵扣仓库现货。原油、水等可直接采集的来源不再从废液反推。若原料能从现有材料或被动产线取得，优先利用已有条件。已固定的配方仍按玩家选择处理。
+化工原料沿实际配方展开，每一步按整批生产并抵扣仓库现货。原油、水等可直接采集的来源不再从废液反推。若原料能从现有材料或被动产线取得，优先利用已有条件。仍可用的钉选按玩家选择处理。
 
 同一张配方表可以做两次正向推导。第一次只放入实际库存，供正式求解使用。第二次另加常见采集物和主世界矿脉中的粗矿，帮助诊断选出有原料来源的分支。两次都按当前机器能力计算。第二次只影响排序，不能由此增加库存、假定缺失的机器已经安装，或断定玩家能进入某个维度。
 
-[RecipeDirection](src/main/java/com/gtnhrts/recipe/RecipeDirection.java) 处理没有明确回收标记的工序。炉子熔化成品、组装机拆传感器卡片等配方需要玩家手动指定。现成的存储块、液体和模具仍然能用。缺少现货时，检查是否在不同模组的同种金属之间循环，优先选炼钢、聚合等正向工序。新增规则时在 [RecipeDirectionTest](src/test/java/com/gtnhrts/recipe/RecipeDirectionTest.java) 同时覆盖反例和仍应保留的正常用法。
+[RecipeDirection](src/main/java/com/gtnhrts/recipe/RecipeDirection.java) 同时过滤已标记和未标记的回收。按机器、产物、实际消耗的材料和矿辞共同判断。例如电弧炉能炼锻铁，但不能回收机器外壳。合金炉里的模具作为工具保留。一个槽位同时接受原料和成品时只移除成品选项。右键列表、缺料预览、执行规划和旧钉选都要通过这道筛选。GT 和 NEI 注册的配方不变。新增规则时，在 [RecoveryRecipeFilterTest](src/test/java/com/gtnhrts/recipe/RecoveryRecipeFilterTest.java) 和 [RecipeDirectionTest](src/test/java/com/gtnhrts/recipe/RecipeDirectionTest.java) 里同时测试回收和正常生产。
 
-补料验证只开放诊断树选中的工序。[RefillRoutes](src/main/java/com/gtnhrts/recipe/RefillRoutes.java) 在当前配方索引中最多记住 16 个目标的配方选择。再次规划时，只有目标数量和玩家指定的配方一致、库存满足上次缺口的条件，才先按这条路线试算。实际扣料和机器检查全部重新进行，失败则回到正常搜索。
+补料验证只开放诊断树选中的工序。[RefillRoutes](src/main/java/com/gtnhrts/recipe/RefillRoutes.java) 在当前配方索引中最多记住 16 个目标的配方选择。同一物品分批使用不同工序时，按所需数量优先试各批原来的配方。再次规划会复查目标数量、玩家钉选、机器属性、配方内容及补料数量，再按真实库存试算。验证失败就回到正常搜索。
 
 树上“待采集”显示还要取得的数量，流体按 mB 计。标成“缺中间件”的材料缺少可继续追溯的正向配方，仍可自行补入。遇到缺机器、循环或查找超时，分别查看机器要求和“待核实”提示。测试配方的倍率仅用于验证数量计算，详见 [RawMaterialTracingTest](src/test/java/com/gtnhrts/recipe/RawMaterialTracingTest.java)。
+
+### 工业高炉和整单校验
+
+[MultiblockPower](src/main/java/com/gtnhrts/world/MultiblockPower.java) 按坐标合并控制器和结构扫描得到的普通能源仓。单个普通能源仓按 1 A 计算，多个普通仓按平均输入电压乘以工作电流之和计算。两个 32 V、每仓可用 2 A 的普通能源仓可以满足 MV 配方。炉温另行检查，优先读控制器的实际值。仓室、电路和炉温都符合时，自动规划优先尝试工业高炉。某一批原料不足时保留砖高炉作为备选，明确钉选砖高炉也有效。
+
+整单失败时只汇总最终选中树的缺料叶节点。预览全部可做时，用真实库存重新执行求解，必须得到完整工序才能进入队列。复算失败的分支标为“待核实”，不能拿另一路线的失败物品充当本路线的缺口。参见 [MultiblockPowerTest](src/test/java/com/gtnhrts/world/MultiblockPowerTest.java) 和 [IndustrialFurnacePlanningTest](src/test/java/com/gtnhrts/recipe/IndustrialFurnacePlanningTest.java)。
 
 ## 改代码时容易踩的坑
 

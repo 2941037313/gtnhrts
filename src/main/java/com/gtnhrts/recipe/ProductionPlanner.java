@@ -113,13 +113,14 @@ public final class ProductionPlanner {
 
         // 刚按清单补过料时，先用现在的机器、真实库存和最新配方复核原路线。失效就继续正常求解。
         RefillRoutes refills = recipeSource.refillRoutes();
-        Map<String, String> choices = refills == null ? null : refills.lookup(target, needed, pinnedRecipes, initialCopy);
-        if (choices != null) {
-            RecipeSearch guided = new RecipeSearch(initialCopy, availableStations, recipeSource, choices,
-                    reachability, origin, cancelled);
-            RecipeTreeNode filled = guided.solveShortRoute(target, needed, MAX_DIAGNOSTIC_DEPTH);
+        RefillRoutes.Hint hint = refills == null ? null
+                : refills.lookup(target, needed, pinnedRecipes, initialCopy, availableStations);
+        if (hint != null && hint.replay.stillAvailable(recipeSource)) {
+            RecipeSearch guided = new RecipeSearch(initialCopy, availableStations, hint.replay, hint.choices,
+                    null, origin, cancelled);
+            RecipeTreeNode filled = guided.solveSelectedRoute(target, needed);
             if (filled != null) {
-                return guided.finishPlan(target, count, filled, autoFluidCellKey, initialCopy, availableStations);
+                return guided.finishPlan(target, count, filled, autoFluidCellKey, initialCopy, availableStations, recipeSource);
             }
         }
 
@@ -149,8 +150,8 @@ public final class ProductionPlanner {
             if (precomputedDiagTree == null) {
                 precomputedDiagTree = state.buildDiagnosticTree(target, needed, count);
             } else if (precomputedDiagTree.hasUnverifiedBranch && reachability != null) {
-                // 首次打开大配方表时可能在加载配方期间超时。完整求解也失败后，只重试一次未核实的预览。
-                RecipeTreeNode retry = state.buildDiagnosticTree(target, needed, count);
+                // 快速预览和完整求解都失败后，只复查一次未完成的树。完全缺料时还要展开模具和工具。
+                RecipeTreeNode retry = state.retryDiagnosticTree(target, needed, count);
                 if (!retry.hasUnverifiedBranch) precomputedDiagTree = retry;
             }
             if (precomputedDiagTree != null && !precomputedDiagTree.missing) {
@@ -160,8 +161,9 @@ public final class ProductionPlanner {
                 }
                 PlanDiagnostics.collectDiagnosticGuidedPins(precomputedDiagTree, guidedPins);
                 RecipeSearch rescueState = new RecipeSearch(
-                        initialCopy, availableStations, recipeSource, guidedPins, reachability, origin, cancelled);
-                RecipeTreeNode rescued = rescueState.solve(target, needed);
+                        initialCopy, availableStations, PlanDiagnostics.replaySource(precomputedDiagTree),
+                        guidedPins, null, origin, cancelled);
+                RecipeTreeNode rescued = rescueState.solveSelectedRoute(target, needed);
                 if (rescued != null) {
                     state = rescueState;
                     solvedTree = rescued;
@@ -169,10 +171,10 @@ public final class ProductionPlanner {
             }
         }
         if (solvedTree != null) {
-            return state.finishPlan(target, count, solvedTree, autoFluidCellKey, initialCopy, availableStations);
+            return state.finishPlan(target, count, solvedTree, autoFluidCellKey, initialCopy, availableStations, recipeSource);
         }
 
-        return state.failure(target, count, needed, produceAdditional, initialCopy, precomputedDiagTree);
+        return PlanDiagnostics.failure(target, count, needed, produceAdditional, initialCopy, precomputedDiagTree);
     }
 
     /** 右键菜单先查能使用的机器，再从现货最充足的配方开始逐项试算。 */
@@ -186,12 +188,9 @@ public final class ProductionPlanner {
     /** 手动查缺口时也要允许选择尚未备料、尚未建造对应机器的路线。 */
     public static List<RecipeStep> diagnosticRecipeChoices(ItemKey item, IRecipeSource source) {
         Map<String, RecipeStep> choices = new LinkedHashMap<>();
-        List<RecipeStep> recipes = source.findRecipesProducing(item);
-        if (recipes != null) {
-            for (RecipeStep step : recipes) {
-                if (step != null && matchesTargetOrToolFamily(step.primaryOutput, item)) {
-                    choices.putIfAbsent(PinnedRecipeSpec.encodeIndexedChoice(step), step);
-                }
+        for (RecipeStep step : RecipeDirection.productionRecipes(source.findRecipesProducing(item))) {
+            if (matchesTargetOrToolFamily(step.primaryOutput, item)) {
+                choices.putIfAbsent(PinnedRecipeSpec.encodeIndexedChoice(step), step);
             }
         }
         List<RecipeStep> ordered = new ArrayList<>(choices.values());

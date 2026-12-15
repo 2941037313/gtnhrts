@@ -21,6 +21,7 @@ final class RecipeSelection {
         boolean readyFromStock;
         boolean untracedInput;
         int materialDepth;
+        boolean primitiveFallback;
         boolean naturalFluid;
         RecipeDirection.Source source = RecipeDirection.Source.PRODUCTION;
         double materialForOrder;
@@ -33,6 +34,18 @@ final class RecipeSelection {
             this.station = station;
             this.stockReadiness = stockReadiness;
             this.reachDepth = reachDepth;
+        }
+    }
+
+    /** 两种炉都能接单才调整顺序。单炉、缺炉温或缺仓室的候选仍按原规则处理。 */
+    static void preferIndustrialFurnace(List<CandidateOption> options) {
+        boolean industrialAvailable = options.stream().anyMatch(o -> o.station != null
+                && "gt.recipe.blastfurnace".equals(o.recipe.machineId)
+                && !o.recipe.isRecycle && o.recipe.outputChance >= 10000 && o.recipe.primaryOutputSlotIndex == 0);
+        if (!industrialAvailable) return;
+        for (CandidateOption option : options) {
+            option.primitiveFallback = option.station != null
+                    && "gt.recipe.primitiveblastfurnace".equals(option.recipe.machineId);
         }
     }
 
@@ -119,31 +132,12 @@ final class RecipeSelection {
     }
 
     /** 判断配方是否属于回收、冶炼炉熔化、流体提取、研磨粉碎、电弧炉或锻造锤等会销毁输入物原有工装形态的破坏性工序。 */
-    private static boolean isDestructiveRemeltOrCrushStep(RecipeStep step) {
+    static boolean isDestructiveRemeltOrCrushStep(RecipeStep step) {
         if (step == null) return false;
         if (step.isRecycle || step.kind == RecipeStep.Kind.TIC_SMELTERY_MELT) return true;
         String m = step.machineId != null ? step.machineId.toLowerCase(Locale.ROOT) : "";
         return m.contains("fluidextractor") || m.contains("macerator") || m.contains("arcfurnace")
                 || m.contains("extractor") || m.contains("hammer") || m.contains("pulverizer");
-    }
-
-    /** 判断是否有输入槽只能通过消耗可重复使用的模具、模头或工具来满足。 */
-    static boolean consumesOnlyProtectedMoldShapeOrToolInDestructiveStep(RecipeStep step) {
-        if (!isDestructiveRemeltOrCrushStep(step) || step.inputs == null) return false;
-        for (IngredientSpec sp : step.inputs) {
-            if (sp == null || sp.isProgrammedCircuit || sp.nonConsumed || sp.alternatives.isEmpty()) continue;
-            boolean allProtected = true;
-            for (ItemKey alt : sp.alternatives) {
-                if (!isProtectedReusableMoldShapeOrTool(alt)) {
-                    allProtected = false;
-                    break;
-                }
-            }
-            if (allProtected) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**

@@ -638,7 +638,7 @@ public final class GtMachineInspector {
         Set<BlockPos3> outBuses = new LinkedHashSet<>();
         Set<BlockPos3> inHatches = new LinkedHashSet<>();
         Set<BlockPos3> outHatches = new LinkedHashSet<>();
-        List<MTEHatchEnergy> energyHatches = new ArrayList<>();
+        MultiblockPower power = new MultiblockPower();
         BlockPos3 maintHatchPos = null;
         if (multi.mMaintenanceHatches != null) {
             for (IMetaTileEntity mh : multi.mMaintenanceHatches) {
@@ -656,11 +656,18 @@ public final class GtMachineInspector {
         collectHatches(multi.mInputHatches, inHatches);
         collectHatches(multi.mOutputHatches, outHatches);
         if (multi.mEnergyHatches != null) {
-            energyHatches.addAll(multi.mEnergyHatches);
+            for (MTEHatchEnergy hatch : multi.mEnergyHatches) {
+                if (hatch == null || hatch.getBaseMetaTileEntity() == null) continue;
+                IGregTechTileEntity base = hatch.getBaseMetaTileEntity();
+                power.add(new BlockPos3(base.getXCoord(), base.getYCoord(), base.getZCoord()),
+                        hatch.maxEUInput(), hatch.maxWorkingAmperesIn());
+            }
         }
         boolean hasDirectHatches = !inBuses.isEmpty() || !outBuses.isEmpty()
                 || !inHatches.isEmpty() || !outHatches.isEmpty();
         boolean collectHatchesViaBfs = MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(hasDirectHatches);
+        // 远程客户端可能只同步了输入输出仓。单独补扫能源仓，保持已绑定的物流仓不变。
+        boolean scanPower = power.needsScan();
 
         // 2. [FIX-073]：按控制器朝向解算真实多方块三维结构包络盒执行局部扫描：
         //    - 若已成型控制器的 mInputBusses/mOutputBusses/mInputHatches/mOutputHatches 已直接读到，严禁再通过连通外壳 BFS
@@ -674,9 +681,8 @@ public final class GtMachineInspector {
             int[] envelope = MultiblockEnvelopePolicy.computeEnvelopeBounds(
                     controllerPos.x, controllerPos.y, controllerPos.z,
                     backX, backZ, multi.getClass().getSimpleName(), mapId);
-            List<BlockPos3> nearbyOtherControllers = collectHatchesViaBfs
-                    ? findNearbyOtherMultiblockControllers(world, controllerPos, 7)
-                    : java.util.Collections.emptyList();
+            // 只在找到候选仓时查找相邻控制器。蒸汽机器没有能源仓，不必为此扫描周围区块。
+            List<BlockPos3> nearbyOtherControllers = null;
 
             Set<BlockPos3> visited = new HashSet<>();
             Queue<BlockPos3> q = new ArrayDeque<>();
@@ -706,18 +712,23 @@ public final class GtMachineInspector {
                         } catch (Throwable ignored) {}
                     }
 
-                    if (!collectHatchesViaBfs) {
-                        continue;
-                    }
-                    if (!nearbyOtherControllers.isEmpty()
-                            && isOwnedOrCloserToOtherController(world, next, controllerPos, nearbyOtherControllers)) {
-                        continue;
-                    }
+                    if (!collectHatchesViaBfs && !scanPower) continue;
 
                     // 对挂载在该多方块结构上的仓室进行分类（跳过带虚拟槽位的 ME 输入/输出总线与仓室！）
                     TileEntity hte = world.getTileEntity(next.x, next.y, next.z);
                     if (hte instanceof IGregTechTileEntity) {
                         IMetaTileEntity hmte = ((IGregTechTileEntity) hte).getMetaTileEntity();
+                        boolean energyHatch = hmte instanceof MTEHatchEnergy;
+                        if (!collectHatchesViaBfs && !energyHatch) continue;
+                        if (nearbyOtherControllers == null) {
+                            nearbyOtherControllers = findNearbyOtherMultiblockControllers(world, controllerPos, 7);
+                        }
+                        if (isOwnedOrCloserToOtherController(world, next, controllerPos, nearbyOtherControllers)) continue;
+                        if (energyHatch) {
+                            MTEHatchEnergy hatch = (MTEHatchEnergy) hmte;
+                            power.add(next, hatch.maxEUInput(), hatch.maxWorkingAmperesIn());
+                            continue;
+                        }
                         String hCls = hmte != null ? hmte.getClass().getSimpleName() : "";
                         boolean isMeHatch = hCls.endsWith("ME") || hCls.contains("BusME")
                                 || hCls.contains("HatchInputME") || hCls.contains("HatchOutputME");
@@ -729,11 +740,6 @@ public final class GtMachineInspector {
                             inHatches.add(next);
                         } else if (!isMeHatch && hmte instanceof MTEHatchOutput) {
                             outHatches.add(next);
-                        } else if (hmte instanceof MTEHatchEnergy) {
-                            MTEHatchEnergy eh = (MTEHatchEnergy) hmte;
-                            if (!energyHatches.contains(eh)) {
-                                energyHatches.add(eh);
-                            }
                         } else if (hmte instanceof gregtech.api.metatileentity.implementations.MTEHatchMaintenance) {
                             if (maintHatchPos == null) {
                                 maintHatchPos = next;
@@ -775,32 +781,9 @@ public final class GtMachineInspector {
             return null;
         }
 
-        // 根据挂载的能源仓计算实际有效电压等级（GT5U 规则：2 个 HV 能源仓 -> 等效 EV 等级！）
-        int maxSingleTier = 1;
-        long totalEuPerTick = 0;
-        for (MTEHatchEnergy eh : energyHatches) {
-            long v = Math.max(8L, eh.maxEUInput());
-            long amps = Math.max(1L, eh.maxAmperesIn());
-            totalEuPerTick += v * amps;
-            int t = RecipeStep.euToTier((int) Math.min(Integer.MAX_VALUE, v));
-            if (t > maxSingleTier) maxSingleTier = t;
-        }
-        int effectiveTier = energyHatches.size() >= 2
-                ? Math.max(maxSingleTier, RecipeStep.euToTier((int) Math.min(Integer.MAX_VALUE, totalEuPerTick)))
-                : maxSingleTier;
-
-        // 计算 EBF 工业高炉总炉温上限（基础线圈温度 + 高于 MV 的每级电压额外 +100K）
-        int heatCapacity = 0;
-        if (multi instanceof MTEElectricBlastFurnace) {
-            int mHeat = readIntField(multi, "mHeatingCapacity", 0);
-            if (mHeat > 0) {
-                heatCapacity = mHeat;
-            } else if (bestCoilHeat > 0) {
-                heatCapacity = bestCoilHeat + 100 * Math.max(0, effectiveTier - 2);
-            } else {
-                heatCapacity = 1801;
-            }
-        }
+        int effectiveTier = power.processingTier();
+        int heatCapacity = multi instanceof MTEElectricBlastFurnace
+                ? power.blastFurnaceHeat(readIntField(multi, "mHeatingCapacity", 0), bestCoilHeat) : 0;
 
         String name = multi.getLocalName();
         if (name == null || name.isEmpty()) name = mapId;
@@ -932,6 +915,14 @@ public final class GtMachineInspector {
             IGregTechTileEntity gte = (IGregTechTileEntity) te;
             IMetaTileEntity mte = gte.getMetaTileEntity();
             if (!(mte instanceof MTEMultiBlockBase)) continue;
+            MTEMultiBlockBase owner = (MTEMultiBlockBase) mte;
+            if (owner.mEnergyHatches != null) {
+                for (MTEHatchEnergy hatch : owner.mEnergyHatches) {
+                    IGregTechTileEntity base = hatch == null ? null : hatch.getBaseMetaTileEntity();
+                    if (base != null && base.getXCoord() == hatchPos.x && base.getYCoord() == hatchPos.y
+                            && base.getZCoord() == hatchPos.z) return true;
+                }
+            }
             net.minecraftforge.common.util.ForgeDirection f = gte.getFrontFacing();
             int bx = (f != null && f.offsetY == 0) ? -f.offsetX : 0;
             int bz = (f != null && f.offsetY == 0) ? -f.offsetZ : 0;

@@ -32,13 +32,30 @@ final class RawMaterials {
         return id.endsWith("_cluster") || id.endsWith("_ingot") || id.endsWith("_dust") || id.endsWith("_plate");
     }
 
-    /** GT 会把部分磨矿标为回收。仅允许从矿石和选矿中间品出发的正向加工。 */
+    /** GT 的部分磨矿和材料熔化也带有回收标记，保留这些正向加工。 */
     static boolean isRecycling(RecipeStep step) {
         if (!step.isRecycle) return false;
         if (step.kind != RecipeStep.Kind.GT_MACHINE || step.machineId == null) return true;
         boolean grinder = step.machineId.contains("macerator") || step.machineId.contains("hammer")
                 || step.machineId.contains("pulverizer");
-        return !grinder || !onlyOreInputs(step);
+        if (grinder && onlyOreInputs(step)) return false;
+        boolean melting = step.machineId.endsWith("fluidextractor") && step.primaryOutput.isFluid()
+                && step.primaryOutput.getFluidName().startsWith("molten.");
+        if (!melting && !grinder) return true;
+        // 这里仅接受基础形态。工具、零件与不能判明用途的成品不因带有回收标记而放行。
+        boolean hasMaterial = false;
+        for (IngredientSpec input : step.inputs) {
+            if (input.nonConsumed || input.isProgrammedCircuit || input.count <= 0) continue;
+            if (input.alternatives.isEmpty()) return true;
+            for (ItemKey key : input.alternatives) {
+                if (key == null || key.isFluid() || key.isSmelteryFluid() || RecipeDirection.isFinishedPart(key)) return true;
+                if (!RecipeDirection.isIngot(key) && !key.registryId.equals("minecraft:glass")
+                        && key.oreTags.stream().noneMatch(tag -> tag != null && (tag.startsWith("dust")
+                        || tag.startsWith("nugget") || tag.startsWith("gem") || tag.equals("blockGlass")))) return true;
+                hasMaterial = true;
+            }
+        }
+        return !hasMaterial;
     }
 
     /** 红石、煤等在原版可直接掉落，整合包也可能需要处理对应的粗矿。 */

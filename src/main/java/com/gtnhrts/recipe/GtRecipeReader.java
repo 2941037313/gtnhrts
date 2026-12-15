@@ -255,7 +255,7 @@ final class GtRecipeReader {
         boolean isArc = mapName.contains("arcfurnace");
         boolean isAlloySmelter = mapName.contains("alloysmelter");
         boolean isMeltOrCrush = mapName.contains("fluidextractor") || mapName.contains("extractor")
-                || mapName.contains("macerator") || mapName.contains("hammer");
+                || mapName.contains("macerator") || mapName.contains("pulverizer") || mapName.contains("hammer");
         if ((!isMeltOrCrush && !isArc && !isAlloySmelter) || r.mInputs == null || r.mInputs.length == 0) return false;
         // 对于合金炉，过滤掉所有使用模具（锭/粒/块/板）重熔加工零件的回收配方。
         if (isAlloySmelter) {

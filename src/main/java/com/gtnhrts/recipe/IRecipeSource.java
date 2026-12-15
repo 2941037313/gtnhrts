@@ -11,6 +11,12 @@ import java.util.Map;
 public interface IRecipeSource {
     List<RecipeStep> findRecipesProducing(ItemKey target);
 
+    /** 仅在没有可用候选时查询，避免把只能拆解得到的中间件误报成原料。 */
+    default boolean hasOnlyRecoveryRecipes(ItemKey target) {
+        List<RecipeStep> recipes = findRecipesProducing(target);
+        return recipes != null && !recipes.isEmpty() && RecipeDirection.productionRecipes(recipes).isEmpty();
+    }
+
     /** 同一配方索引内可重用通过补料复算的路线提示。 */
     default RefillRoutes refillRoutes() {
         return null;
