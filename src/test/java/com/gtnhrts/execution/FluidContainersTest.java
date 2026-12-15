@@ -1,0 +1,40 @@
+package com.gtnhrts.execution;
+
+import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.recipe.ProductionPlan.PlannedStage;
+import com.gtnhrts.recipe.RecipeStep;
+import org.junit.jupiter.api.Test;
+
+import java.util.Collections;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class FluidContainersTest {
+    private static PlannedStage stage(ItemKey output, int perBatch, int batches, List<RecipeStep.ItemAmount> extras) {
+        RecipeStep recipe = new RecipeStep("test", RecipeStep.Kind.GT_MACHINE, "test:machine", 1, -1, 40,
+                Collections.emptyList(), Collections.emptyList(), false, output, perBatch, extras);
+        return new PlannedStage(0, recipe, null, batches, batches * perBatch,
+                Collections.emptyMap(), Collections.emptyList());
+    }
+
+    @Test
+    void collectionCarriesOneSpareCellAndOnlyCountsRemainingOutput() {
+        PlannedStage fluid = stage(ItemKey.fluid("water"), 1500, 3, Collections.emptyList());
+        assertEquals(5, FluidContainers.drainCellTarget(fluid, 0, false));
+        assertEquals(6, FluidContainers.drainCellTarget(fluid, 0, true));
+        assertEquals(4, FluidContainers.drainCellTarget(fluid, 1500, true));
+        assertEquals(2, FluidContainers.drainCellTarget(fluid, 4500, true));
+    }
+
+    @Test
+    void solidOutputCountsByproductPerRemainingBatchAndRespectsSlotLimit() {
+        PlannedStage byproduct = stage(ItemKey.of("test:dust"), 2, 10,
+                Collections.singletonList(new RecipeStep.ItemAmount(ItemKey.fluid("water"), 600)));
+        assertEquals(6, FluidContainers.drainCellTarget(byproduct, 0, false));
+        assertEquals(4, FluidContainers.drainCellTarget(byproduct, 10, true));
+        PlannedStage large = stage(ItemKey.fluid("water"), 1000, 64, Collections.emptyList());
+        assertEquals(32, FluidContainers.drainCellTarget(large, 0, false));
+        assertEquals(32, FluidContainers.drainCellTarget(large, 0, true));
+    }
+}

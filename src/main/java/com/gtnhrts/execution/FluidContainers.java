@@ -1,0 +1,343 @@
+package com.gtnhrts.execution;
+
+import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.execution.ProductionJob.EmptyDrainContainerPolicy;
+import com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy;
+import com.gtnhrts.execution.actions.MachineProcessAction;
+import com.gtnhrts.execution.actions.StorageFetchAction;
+import com.gtnhrts.execution.gui.FluidGuiHelper;
+import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.recipe.ProductionPlanner;
+import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.WorldStation;
+import net.minecraft.client.Minecraft;
+import net.minecraft.item.ItemStack;
+import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.FluidRegistry;
+import net.minecraftforge.fluids.FluidStack;
+
+import java.util.Collections;
+import java.util.Map;
+
+final class FluidContainers {
+    private FluidContainers() {}
+
+    static boolean stageConsumesFluid(ProductionPlan.PlannedStage stage) {
+        if (stage == null) return false;
+        for (ItemKey key : stage.consumedInputs.keySet()) {
+            if (key.isFluid()) return true;
+        }
+        return false;
+    }
+
+    static int drainCellTarget(ProductionPlan.PlannedStage stage, int collectedOutput, boolean collecting) {
+        if (!stage.recipe.producesFluid()) return 2;
+        long remainingMb = MachineProcessAction.OutputFluidWaitPolicy.computeRemainingStageOutputFluidMb(
+                stage.recipe.primaryOutput.isFluid(), stage.expectedOutputCount, collectedOutput, stage.batches,
+                computeStageByproductFluidPerBatchMb(stage.recipe));
+        int cells = (int) ((remainingMb + 999L) / 1000L);
+        return Math.max(2, Math.min(32, cells + (collecting ? 1 : 0)));
+    }
+
+    /** 若工序产出流体，或存在尚未被机器常备输入槽全额覆盖的流体输入，才预备空流体容器。 */
+    static void addStartContainers(Minecraft mc, ProductionPlan.PlannedStage stage, boolean consumesUncoveredFluid,
+                                   Map<ItemKey, Integer> deficits) {
+        if (!stage.recipe.producesFluid() && !consumesUncoveredFluid) return;
+        int wantCells = drainCellTarget(stage, 0, false);
+        boolean allowStandardCells = !consumesUncoveredFluid
+                && stage.recipe.producesFluid()
+                && isStageOutputFluidThousandMultiple(stage.recipe);
+        boolean allowBuckets = allowStandardCells && canAnyBucketAcceptStageOutputFluids(stage.recipe);
+        addEmptyFluidContainerDeficits(mc, deficits, wantCells, allowStandardCells, allowBuckets);
+    }
+
+    /**
+     * 统计玩家背包快照中等效持有的目标流体总毫桶数：
+     * 当快照已由库存采集器生成显式虚拟流体键（{@code fluid:<name>}，已扣除实体预留单元）时直接汇总虚拟流体键，避免对实体容器重复双计；
+     * 仅在未含任何虚拟流体键的纯合成测试映射表下回退按实体容器名称折算。
+     */
+    static int countFluidEquivalentInInventory(Map<ItemKey, Integer> playerInv, String fluidName) {
+        if (playerInv == null || fluidName == null || fluidName.isEmpty()) return 0;
+        int explicitFluidTotal = 0;
+        boolean sawAnyExplicitFluidKey = false;
+        for (Map.Entry<ItemKey, Integer> e : playerInv.entrySet()) {
+            ItemKey k = e.getKey();
+            int cnt = e.getValue() != null ? e.getValue() : 0;
+            if (k == null) continue;
+            if (k.isFluid()) {
+                sawAnyExplicitFluidKey = true;
+                if (cnt > 0 && fluidName.equalsIgnoreCase(k.getFluidName())) {
+                    explicitFluidTotal += cnt;
+                }
+            }
+        }
+        if (sawAnyExplicitFluidKey) {
+            return explicitFluidTotal;
+        }
+        // 若输入快照是由 collectUnreservedPlayerInventoryStock 生成，可能因所有容器均被实体预留而移除了 fluid:<name> 键；
+        // 仅当快照中完全不存在受管理流体标记时才作为纯物品映射做容器折算。
+        int containerFallback = 0;
+        for (Map.Entry<ItemKey, Integer> e : playerInv.entrySet()) {
+            ItemKey k = e.getKey();
+            int cnt = e.getValue() != null ? e.getValue() : 0;
+            if (k == null || cnt <= 0 || k.isFluid()) continue;
+            String contained = FluidContainerReservationPolicy.resolveHeadlessContainedFluidName(k);
+            if (contained != null && fluidName.equalsIgnoreCase(contained)) {
+                containerFallback += cnt * 1000;
+            }
+        }
+        return containerFallback;
+    }
+
+    static int countTotalEmptyUniversalCells(Minecraft mc) {
+        int inInv = FluidGuiHelper.countEmptyFluidContainersInInventory(mc);
+        ItemKey ufc = ItemKeyAdapter.getUniversalFluidCellKey();
+        int inChests = 0;
+        for (Map<ItemKey, Integer> chest : StationRegistry.get().getStorageContentsSnapshot().values()) {
+            inChests += StorageCapacity.countMatching(chest, ufc);
+        }
+        return inInv + inChests;
+    }
+
+    /** 统计玩家主背包与所有可读仓储快照中的标准空单元（{@code IC2:itemCellEmpty}）总数，供整千毫桶流体产物排液评估使用。 */
+    static int countTotalEmptyStandardCells(Minecraft mc) {
+        ItemKey std = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
+        int inInv = 0;
+        if (mc != null && mc.thePlayer != null) {
+            for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+                if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, std)) {
+                    inInv += st.stackSize;
+                }
+            }
+        }
+        int inChests = 0;
+        for (Map<ItemKey, Integer> chest : StationRegistry.get().getStorageContentsSnapshot().values()) {
+            inChests += StorageCapacity.countMatching(chest, std);
+        }
+        return inInv + inChests;
+    }
+
+    static int waterCarryRequirement(ProductionPlan.PlannedStage stage, ItemKey key,
+                                      int remaining, ActiveMachineRun run) {
+        if (!stage.recipe.isMachineRecipe() || !"water".equals(key.getFluidName())) return remaining;
+        // 先按本轮扣除已携带的水，再挑箱子；同一基地可同时用桶和单元储水。
+        return Math.min(remaining, Math.max(1000 * ProductionPlanner.BUCKETS_PER_WAVE,
+                StorageCapacity.computeSingleBatchMinForKey(stage, run, key, 1000)));
+    }
+
+    /**
+     * 检查玩家主背包是否已持有可用于从目标独立流体储罐或 GT 超级缸取液的兼容空流体容器。
+     * 使用与实际取液相同的储罐交互和目标液体判断。
+     */
+    static boolean hasCompatibleEmptyFluidContainerInPlayerInv(Minecraft mc,
+            FluidStack fluid, boolean standaloneTank) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) return false;
+        for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+            if (TankContainerFill.check(st, fluid, standaloneTank) != TankContainerFill.UNAVAILABLE) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 当玩家前往独立流体储罐或 GT 超级缸取液但随身缺少兼容空容器时，
+     * 从存有空流体单元或空桶的最近仓储中先行预取空容器，并把 {@code nextTargetHint} 指向该储罐以实现无缝折返取液。
+     */
+    static StorageFetchAction tryBuildEmptyContainerPreFetchForTank(
+            Map<BlockPos3, Map<ItemKey, Integer>> chestSnap,
+            Map<BlockPos3, Map<ItemKey, Integer>> rawChestSnap,
+            Map<ItemKey, Integer> globalSolidReserve,
+            BlockPos3 playerFeet,
+            BlockPos3 tankPos,
+            int tankFluidNeedMb,
+            FluidStack fluid, boolean standaloneTank) {
+        if (chestSnap == null || chestSnap.isEmpty() || tankFluidNeedMb <= 0) return null;
+        BlockPos3 bestChest = null;
+        ItemKey bestEmptyKey = null;
+        int bestTake = 0;
+        boolean bestStackable = false;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> ce : chestSnap.entrySet()) {
+            BlockPos3 cPos = ce.getKey();
+            Map<ItemKey, Integer> stock = ce.getValue();
+            if (cPos == null || cPos.equals(tankPos) || stock == null || stock.isEmpty()) continue;
+            double distSq = WorldStation.effectiveStorageDistSq(cPos, playerFeet);
+            for (Map.Entry<ItemKey, Integer> se : stock.entrySet()) {
+                ItemKey ck = se.getKey();
+                int avail = se.getValue() != null ? se.getValue() : 0;
+                if (ck == null || avail <= 0 || ck.isFluid() || ck.isSmelteryFluid()) continue;
+                ItemStack probe = ItemKeyAdapter.toStack(ck);
+                if (probe == null || probe.getItem() == null) continue;
+                if (TankContainerFill.check(probe, fluid, standaloneTank) == TankContainerFill.UNAVAILABLE) continue;
+                boolean stackable = probe.getMaxStackSize() > 1;
+                int want = stackable
+                        ? Math.min(avail, Math.min(16, 1 + (tankFluidNeedMb - 1) / 1000))
+                        : 1;
+                boolean better = (bestChest == null)
+                        || (stackable && !bestStackable)
+                        || (stackable == bestStackable && distSq < bestDistSq - 1.0E-6D);
+                if (better) {
+                    bestChest = cPos;
+                    bestEmptyKey = ck;
+                    bestTake = want;
+                    bestStackable = stackable;
+                    bestDistSq = distSq;
+                }
+            }
+        }
+        if (bestChest == null || bestEmptyKey == null || bestTake <= 0) {
+            return null;
+        }
+        Map<ItemKey, Integer> localReserve = FluidContainerReservationPolicy
+                .computeLocalChestSolidReservations(rawChestSnap, bestChest, globalSolidReserve);
+        return new StorageFetchAction(bestChest, Collections.singletonMap(bestEmptyKey, bestTake), tankPos)
+                .withReservedSolidItems(localReserve);
+    }
+
+    /** 计算配方单批次产出的所有副产物流体（{@code extraOutputs}）总毫桶数。 */
+    private static int computeStageByproductFluidPerBatchMb(RecipeStep recipe) {
+        if (recipe == null || recipe.extraOutputs == null) return 0;
+        int sum = 0;
+        for (RecipeStep.ItemAmount ex : recipe.extraOutputs) {
+            if (ex != null && ex.item != null && ex.item.isFluid() && ex.count > 0) {
+                sum += ex.count;
+            }
+        }
+        return sum;
+    }
+
+    /** 判断配方产出的主流体与全部副产物流体单批产量是否均为 {@code 1000 mB} 的整数倍（决定能否使用标准空单元或空桶排液）。 */
+    static boolean isStageOutputFluidThousandMultiple(RecipeStep recipe) {
+        if (recipe == null) return false;
+        if (recipe.primaryOutput != null && recipe.primaryOutput.isFluid()) {
+            if (recipe.primaryOutputCount <= 0 || (recipe.primaryOutputCount % 1000 != 0)) {
+                return false;
+            }
+        }
+        if (recipe.extraOutputs != null) {
+            for (RecipeStep.ItemAmount ex : recipe.extraOutputs) {
+                if (ex != null && ex.item != null && ex.item.isFluid() && ex.count > 0) {
+                    if (ex.count % 1000 != 0) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return recipe.producesFluid();
+    }
+
+    /** 统计所有可读仓储站点中当前已记录的指定物品 {@code wanted} 库存总数。 */
+    private static int countTotalStoredInReadableStorages(ItemKey wanted) {
+        if (wanted == null) return 0;
+        int total = 0;
+        for (BlockPos3 pos : StationRegistry.get().findStoragesContaining(wanted)) {
+            total += Math.max(0, StationRegistry.get().getStoredCountIn(pos, wanted));
+        }
+        return total;
+    }
+
+    /**
+     * 按“通用流体单元（UFC） -> 标准空单元（{@code IC2:itemCellEmpty}） -> 安全封顶限额内的铁桶/粘土桶”优先级分层补充空排液容器缺口。
+     */
+    static void addEmptyFluidContainerDeficits(Minecraft mc, Map<ItemKey, Integer> deficits,
+                                                       int wantCells, boolean allowStandardCells,
+                                                       boolean allowStandardBuckets) {
+        int emptyPartial = FluidGuiHelper.countEmptyFluidContainersInInventory(mc);
+        if (emptyPartial >= wantCells) {
+            return;
+        }
+        int remainingNeed = wantCells - emptyPartial;
+        ItemKey ufc = ItemKeyAdapter.getUniversalFluidCellKey();
+        int ufcInStorage = countTotalStoredInReadableStorages(ufc);
+        if (ufcInStorage > 0) {
+            int pullUfc = Math.min(remainingNeed, ufcInStorage);
+            deficits.putIfAbsent(ufc, pullUfc);
+            remainingNeed -= pullUfc;
+            if (remainingNeed <= 0) {
+                return;
+            }
+        }
+        if (allowStandardCells) {
+            ItemKey stdEmptyCell = ItemKey.of("IC2:itemCellEmpty", 0, "Empty Cell");
+            int haveStdInInv = 0;
+            if (mc != null && mc.thePlayer != null) {
+                for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
+                    if (st != null && st.stackSize > 0 && ItemKeyAdapter.stackMatches(st, stdEmptyCell)) {
+                        haveStdInInv += st.stackSize;
+                    }
+                }
+            }
+            remainingNeed = Math.max(0, remainingNeed - haveStdInInv);
+            if (remainingNeed <= 0) {
+                return;
+            }
+            int stdInStorage = countTotalStoredInReadableStorages(stdEmptyCell);
+            if (stdInStorage > 0) {
+                int pullStd = Math.min(remainingNeed, stdInStorage);
+                deficits.putIfAbsent(stdEmptyCell, pullStd);
+                remainingNeed -= pullStd;
+                if (remainingNeed <= 0) {
+                    return;
+                }
+            }
+        }
+        if (!allowStandardBuckets) {
+            return;
+        }
+        int freeSlots = StorageCapacity.countFreeMainInvSlots(mc);
+        int emptyAny = FluidGuiHelper.countEmptyBucketOrFluidContainersInInventory(mc);
+        if (emptyAny >= wantCells) {
+            return;
+        }
+        int rawNeed = Math.min(remainingNeed, wantCells - emptyAny);
+        int need = EmptyDrainContainerPolicy.computeSafeBucketDrainCap(rawNeed, freeSlots, true);
+        if (need <= 0) {
+            return;
+        }
+        ItemKey ironBucket = ItemKey.of("minecraft:bucket", 0, "Bucket");
+        ItemKey clayBucket = ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket");
+        if (!StationRegistry.get().findStoragesContaining(ironBucket).isEmpty()) {
+            deficits.putIfAbsent(ironBucket, need);
+        } else if (!StationRegistry.get().findStoragesContaining(clayBucket).isEmpty()) {
+            deficits.putIfAbsent(clayBucket, need);
+        }
+    }
+
+    /** 校验原版空铁桶或烧制粘土桶是否至少能合法盛装该配方产出的某一种整桶流体（排除水银、氟气等无桶装形态的 GT 化工流体）。 */
+    static boolean canAnyBucketAcceptStageOutputFluids(RecipeStep recipe) {
+        if (recipe == null) return false;
+        ItemStack ironProbe = ItemKeyAdapter.toStack(ItemKey.of("minecraft:bucket", 0, "Bucket"));
+        ItemStack clayProbe = ItemKeyAdapter.toStack(ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket"));
+        if (ironProbe == null && clayProbe == null) {
+            return false;
+        }
+        if (recipe.primaryOutput != null && recipe.primaryOutput.isFluid()) {
+            if (canEitherBucketFillFluidName(ironProbe, clayProbe, recipe.primaryOutput.getFluidName())) {
+                return true;
+            }
+        }
+        if (recipe.extraOutputs != null) {
+            for (RecipeStep.ItemAmount ex : recipe.extraOutputs) {
+                if (ex != null && ex.item != null && ex.item.isFluid() && ex.count >= 1000) {
+                    if (canEitherBucketFillFluidName(ironProbe, clayProbe, ex.item.getFluidName())) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 检测原版空铁桶或烧制粘土桶原型是否支持装填 {@code 1000 mB} 的指定注册名流体。 */
+    private static boolean canEitherBucketFillFluidName(ItemStack ironProbe, ItemStack clayProbe, String fluidName) {
+        if (fluidName == null || fluidName.isEmpty()) return false;
+        Fluid fl = FluidRegistry.getFluid(fluidName);
+        if (fl == null) return false;
+        FluidStack fs = new FluidStack(fl, 1000);
+        return (ironProbe != null && FluidGuiHelper.canContainerAcceptFluid(ironProbe, fs))
+                || (clayProbe != null && FluidGuiHelper.canContainerAcceptFluid(clayProbe, fs));
+    }
+}

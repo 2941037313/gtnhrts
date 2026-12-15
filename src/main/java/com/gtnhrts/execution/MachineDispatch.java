@@ -1,0 +1,183 @@
+package com.gtnhrts.execution;
+
+import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.execution.ProductionJob.StationSelectionPolicy;
+import com.gtnhrts.execution.actions.MachineProcessAction;
+import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.recipe.ProductionPlanner;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.PassiveBlacklistStore;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.WorldStation;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.World;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+final class MachineDispatch {
+    /** 记录每台单方块机器输出槽上次产出的流体名称，用于流体槽亲和度调度（避免交叉污染）。 */
+    private final Map<BlockPos3, String> stationLastOutputFluid = new HashMap<>();
+    private final ProductionPlan plan;
+    private final boolean[] completedStages;
+    private final Map<Integer, ActiveMachineRun> runningStages;
+
+    MachineDispatch(ProductionPlan plan, boolean[] completedStages, Map<Integer, ActiveMachineRun> runningStages) {
+        this.plan = plan;
+        this.completedStages = completedStages;
+        this.runningStages = runningStages;
+    }
+
+    void recordOutputFluid(BlockPos3 position, String fluid) {
+        stationLastOutputFluid.put(position, fluid);
+    }
+
+    private Set<BlockPos3> collectOccupiedStationPositions() {
+        if (runningStages.isEmpty()) return Collections.emptySet();
+        Set<BlockPos3> occupied = new HashSet<>(runningStages.size());
+        for (ActiveMachineRun r : runningStages.values()) {
+            if (r.assignedStation != null && r.assignedStation.pos != null) {
+                occupied.add(r.assignedStation.pos);
+            }
+        }
+        return occupied;
+    }
+
+    BlockPos3 downstreamStation(ProductionPlan.PlannedStage s) {
+        if (s == null) return null;
+        for (int i = s.stageIndex + 1; i < plan.stages.size(); i++) {
+            if (completedStages[i]) continue;
+            ProductionPlan.PlannedStage cand = plan.stages.get(i);
+            if (cand.dependsOn.contains(s.stageIndex) && cand.station != null) {
+                return cand.station.pos;
+            }
+        }
+        return null;
+    }
+
+    /** 运行期校验候选工作站是否同时通过机器黑名单与闭世界白名单准入。 */
+    static boolean isStationRuntimePermitted(WorldStation ws, BlockPos3 feet) {
+        if (ws == null || ws.pos == null) return false;
+        if (PassiveBlacklistStore.get().isBlacklisted(ws.pos)) return false;
+        return StorageAccessConfig.get().isStationPermitted(ws.pos, feet);
+    }
+
+    /**
+     * 相对于玩家实时脚下坐标 {@code feet}，在 {@link StationRegistry} 中动态查找任何空闲的兼容站点，
+     * 优先复用已打开的工作台，其余站点按配方兼容性、占用情况
+     * 和机器速度排序。
+     */
+    WorldStation findFree(ProductionPlan.PlannedStage s, BlockPos3 feet, BlockPos3 openCraftingStationPos) {
+        if (s == null) return null;
+        if (!s.recipe.isMachineRecipe()) {
+            BlockPos3 activeOpenCraft = (openCraftingStationPos != null
+                    && HeadlessContainerHelper.getOpenServerContainer(Minecraft.getMinecraft()) != null)
+                    ? openCraftingStationPos
+                    : null;
+            return StationSelectionPolicy.selectNearestNonMachineStation(
+                    StationRegistry.get().getStations(), s, feet, activeOpenCraft, collectOccupiedStationPositions());
+        }
+        if (s.station == null) return null;
+
+        String wantTankFluid = MachineProcessAction.getActualOutputTankFluid(s.recipe);
+        String wantInFluid = firstStageConsumedFluidName(s);
+        World liveWorld = Minecraft.getMinecraft() != null ? Minecraft.getMinecraft().theWorld : null;
+        int maxCompatibleRank = isStationRuntimePermitted(s.station, feet) ? s.station.getMachineSpeedRank() : 0;
+        int topRankTotalCount = 0;
+        List<WorldStation> allStations = StationRegistry.get().getStations();
+        for (WorldStation stAll : allStations) {
+            if (!isStationRuntimePermitted(stAll, feet)) continue;
+            if (!StationSelectionPolicy.canPeerStationExecuteStage(stAll, s)) continue;
+            int r = stAll.getMachineSpeedRank();
+            if (r > maxCompatibleRank) {
+                maxCompatibleRank = r;
+                topRankTotalCount = 1;
+            } else if (r == maxCompatibleRank) {
+                topRankTotalCount++;
+            }
+        }
+        boolean retireLowerTiers = (topRankTotalCount >= ProductionPlanner.ENOUGH_TOP_TIER_PEERS)
+                || (maxCompatibleRank >= 100);
+        int minAllowedRank = retireLowerTiers ? maxCompatibleRank : Math.min(s.station.getMachineSpeedRank(), 10);
+        BlockPos3 downstreamPos = downstreamStation(s);
+
+        WorldStation best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (WorldStation cand : allStations) {
+            if (isOccupied(cand.pos) || !isStationRuntimePermitted(cand, feet)) continue;
+            // 运行期动态挑选空闲并行机器时，严格执行包含 primaryOutputSlotIndex < getItemOutputSlots() 在内的全量物理容量校验，
+            // 严禁在 HV 通用研磨机忙碌时将黄石榴石/荧石等副产物研磨阶段转派给单输出槽 LV/MV 研磨机或蒸汽研磨机多方块。
+            if (!StationSelectionPolicy.canPeerStationExecuteStage(cand, s)) {
+                continue;
+            }
+            // 一旦基地内已有通电/蒸汽动力机器则淘汰原版熔炉；一旦同型最高等级机器达到 >=4 台则淘汰低等级旧机器。
+            if (cand.getMachineSpeedRank() < minAllowedRank) continue;
+            boolean sameType = cand.type == s.station.type;
+            boolean circuitMatch = s.recipe.requiredCircuit >= 0 && cand.configuredCircuit == s.recipe.requiredCircuit;
+            double tankAffinity = 0.0;
+            if (cand.type == StationType.GT_SINGLEBLOCK && wantTankFluid != null) {
+                String prevFluid = stationLastOutputFluid.get(cand.pos);
+                if (prevFluid == null || prevFluid.equalsIgnoreCase(wantTankFluid)) {
+                    tankAffinity = -200.0;
+                } else {
+                    // 强烈规避向装有不同残留流体的机器派发任务（如氢气 vs 氯气），防止流体交叉污染。
+                    tankAffinity = 800.0;
+                }
+            }
+            if (cand.type == StationType.GT_SINGLEBLOCK && liveWorld != null) {
+                String curInFluid = GtMachineInspector.getSingleblockInputFluidName(liveWorld, cand.pos);
+                if (curInFluid != null && !curInFluid.isEmpty()) {
+                    if (wantInFluid != null && curInFluid.equalsIgnoreCase(wantInFluid)) {
+                        // 优先命中输入槽已由管道注入或留存同名工艺流体的空闲机器
+                        tankAffinity -= 220.0;
+                    } else if (wantInFluid != null) {
+                        // 强烈规避抢占已接有其他常备工艺流体的单方块机器，保护管道供水工位
+                        tankAffinity += 800.0;
+                    }
+                }
+            }
+            double dist = feet != null ? Math.sqrt(cand.pos.distSq(feet)) : 0.0;
+            double downstreamTieBreak = downstreamPos != null ? 0.12 * Math.sqrt(cand.pos.distSq(downstreamPos)) : 0.0;
+            // 只要高等级/高速机器空闲就强烈优先选用，同时在设备升级过渡期允许空闲的低等级动力机器协同分担。
+            double score = -cand.getMachineSpeedRank() * 25.0
+                    + (sameType ? 0.0 : 50.0)
+                    + (circuitMatch ? -20.0 : 0.0)
+                    + tankAffinity
+                    - cand.tier * 5.0
+                    + dist
+                    + downstreamTieBreak;
+            if (score < bestScore) {
+                bestScore = score;
+                best = cand;
+            }
+        }
+        return best;
+    }
+
+    boolean isOccupied(BlockPos3 pos) {
+        if (pos == null) return false;
+        for (ActiveMachineRun r : runningStages.values()) {
+            if (r.assignedStation != null && pos.equals(r.assignedStation.pos)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String firstStageConsumedFluidName(ProductionPlan.PlannedStage s) {
+        if (s == null) return null;
+        for (Map.Entry<ItemKey, Integer> e : s.consumedInputs.entrySet()) {
+            if (e.getKey() != null && e.getKey().isFluid() && e.getValue() != null && e.getValue() > 0) {
+                return e.getKey().getFluidName();
+            }
+        }
+        return null;
+    }
+}
