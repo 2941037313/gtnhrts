@@ -1,19 +1,19 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.nei.RtsRecipeButtonHandler;
-import com.gtnhrts.recipe.IRecipeSource;
-import com.gtnhrts.recipe.InGameRecipeSource;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.PinnedRecipeSpec;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.recipe.ProductionQueue;
-import com.gtnhrts.recipe.ReachabilityMap;
-import com.gtnhrts.recipe.RecipeStep;
-import com.gtnhrts.recipe.RecipeTreeNode;
+import com.gtnhrts.compat.nei.RtsRecipeButtonHandler;
+import com.gtnhrts.production.recipe.IRecipeSource;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.ReachabilityMap;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.AfterEach;
@@ -82,6 +82,45 @@ public class RecipePinningRegressionTest {
         ProductionQueue.get().clearLastDiagnosticPlan();
         ProductionQueue.get().clearPendingResolution();
         RtsI18n.setLanguageOverrideForTest(null);
+    }
+
+    @Test
+    void cauldronCardPinsExactDustAndLeavesWaterToTheStation() {
+        String machine = "gt.recipe.cauldron";
+        ItemKey redstone = ItemKey.of("minecraft:redstone");
+        ItemKey impure = ItemKey.of("gregtech:gt.metaitem.01", 1101, "含杂红石粉");
+        ItemKey pure = ItemKey.of("gregtech:gt.metaitem.01", 2101, "纯净红石粉");
+        RecipeStep a = new RecipeStep("gt:wash:0", RecipeStep.Kind.CAULDRON_WASH, machine, 0, -1, 10,
+                List.of(IngredientSpec.consumed(impure, 1)), List.of(), false, redstone, 1, List.of());
+        RecipeStep b = new RecipeStep("gt:wash:1", RecipeStep.Kind.CAULDRON_WASH, machine, 0, -1, 10,
+                List.of(IngredientSpec.consumed(pure, 1)), List.of(), false, redstone, 1, List.of());
+        List<RecipeStep> candidates = List.of(a, b);
+        PinnedRecipeSpec.SlotInput water = PinnedRecipeSpec.SlotInput.single(ItemKey.fluid("water"), 333);
+        PinnedRecipeSpec.SlotInput first = PinnedRecipeSpec.SlotInput.single(impure, 1);
+        PinnedRecipeSpec.SlotInput second = PinnedRecipeSpec.SlotInput.single(pure, 1);
+        assertSame(a, PinnedRecipeSpec.findBestMatchingStep(candidates, machine, -1, List.of(first, water)));
+        assertSame(a, PinnedRecipeSpec.findBestMatchingStep(candidates, machine, -1, List.of(first)));
+        List<PinnedRecipeSpec.SlotInput> card = List.of(water, second);
+        RecipeStep selected = PinnedRecipeSpec.findBestMatchingStep(candidates, machine, -1, card);
+        assertSame(b, selected);
+        String pin = PinnedRecipeSpec.encodeWithFocusedInputs(selected, card);
+        assertTrue(PinnedRecipeSpec.matchesExactRecipe(b, pin));
+        assertFalse(PinnedRecipeSpec.matchesExactRecipe(a, pin));
+        ProductionQueue queue = new ProductionQueue();
+        queue.addOrIncrement(redstone, null, 1);
+        queue.pinRecipeResolution(redstone, redstone, pin, null);
+        queue.replanAll(Map.of(impure, 1, pure, 1), List.of(WorldStation.cauldron(new BlockPos3(1, 64, 0))),
+                target -> target.equals(redstone) ? candidates : List.of());
+        ProductionPlan plan = queue.getSelectedEntry().getLastPlan();
+        assertTrue(plan.success, plan.summary);
+        assertEquals(Map.of(pure, 1), plan.stages.get(0).consumedInputs);
+        assertNull(PinnedRecipeSpec.findBestMatchingStep(candidates, machine, -1,
+                List.of(first, PinnedRecipeSpec.SlotInput.single(ItemKey.fluid("lava"), 333))));
+        assertNull(PinnedRecipeSpec.findBestMatchingStep(candidates, machine, -1,
+                List.of(PinnedRecipeSpec.SlotInput.single(impure, 2), water)));
+        RecipeStep washer = new RecipeStep("gt:washer:0", RecipeStep.Kind.GT_MACHINE, "gt.recipe.orewasher",
+                1, -1, 10, List.of(IngredientSpec.consumed(impure, 1)), List.of(), false, redstone, 1, List.of());
+        assertNull(PinnedRecipeSpec.findBestMatchingStep(List.of(washer), washer.machineId, -1, List.of(first, water)));
     }
 
     @Test
@@ -521,7 +560,7 @@ public class RecipePinningRegressionTest {
         // 2. 源码级防回退守卫：确保 RtsRecipeButton 普通 [R] 快捷入队与数量选择器均显式传入 null 钉选参数（产出优先）
         String btnSrc = new String(
                 java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
-                        "src/main/java/com/gtnhrts/nei/RtsRecipeButton.java")),
+                        "src/main/java/com/gtnhrts/compat/nei/RtsRecipeButton.java")),
                 java.nio.charset.StandardCharsets.UTF_8);
         assertTrue(btnSrc.contains("enqueueOrStart(key, outStack, quickCount, null)"),
                 "Normal NEI [R] quick-craft must pass null pin (output-first)");

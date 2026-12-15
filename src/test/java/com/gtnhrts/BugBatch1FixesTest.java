@@ -1,17 +1,17 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.execution.actions.MachineProcessAction;
-import com.gtnhrts.projection.MultiblockStructureExtractor;
-import com.gtnhrts.recipe.IRecipeSource;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.recipe.ReachabilityMap;
-import com.gtnhrts.recipe.RecipeStep;
-import com.gtnhrts.recipe.RecipeTreeNode;
+import com.gtnhrts.building.projection.MultiblockStructureExtractor;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.recipe.IRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ReachabilityMap;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
@@ -199,9 +199,9 @@ public class BugBatch1FixesTest {
         assertEquals(0, TaskManager.QueueDispatchLogic.nextIndexAfterRemoving(0, 1));
         assertEquals(-1, TaskManager.QueueDispatchLogic.nextIndexAfterRemoving(0, 0));
 
-        assertTrue(TaskManager.QueueDispatchLogic.shouldRemoveUnplannableEntry(false, false));
-        assertFalse(TaskManager.QueueDispatchLogic.shouldRemoveUnplannableEntry(true, false));
-        assertFalse(TaskManager.QueueDispatchLogic.shouldRemoveUnplannableEntry(false, true));
+        assertTrue(TaskManager.QueueDispatchLogic.shouldPauseForShortage(false, false));
+        assertFalse(TaskManager.QueueDispatchLogic.shouldPauseForShortage(true, false));
+        assertFalse(TaskManager.QueueDispatchLogic.shouldPauseForShortage(false, true));
     }
 
     @Test

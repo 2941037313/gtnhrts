@@ -22,10 +22,10 @@ import com.gtnhrts.api.ui.*;
 | `RtsUiApi.crops()` | `CropsUiApi` | CropsNH 杂交路线预览、双层土壤狙击自动建田突变、提属性（Gr/Ga/Re）、农田区管理 |
 | `RtsUiApi.bees()` | `BeesUiApi` | 林业 / Gendustry 自动育种、附近蜂箱扫描、突变表查询 |
 | `RtsUiApi.tc4()` | `Tc4UiApi` | 神秘时代 4（Thaumcraft 4）研究台自动解题 |
-| `RtsUiApi.oresim()` | `OreSimUiApi` | 存档种子管理、GTNH 矿脉/地下油田预测、ESP 渲染配置、Baritone 种子引导自动挖矿 |
+| `RtsUiApi.oresim()` | `OreSimUiApi` | 存档种子管理、GTNH 矿脉/地下油田预测、ESP 渲染配置、种子引导自动挖矿 |
 | `RtsUiApi.lines()` | `ProductionLineUiApi` | 黑盒产线 / 被动产线 / 单机显式 I/O 代理产线增删改查与启停 |
 | `RtsUiApi.tinkers()` | `TinkersUiApi` | 匠魂（Tinkers' Construct）多部件定制工具与冶炼炉队列/合成 |
-| `RtsUiApi.world()` | `WorldNavUiApi` | 玩家坐标、准星方块坐标、Baritone 寻路、扳手连接、物品右键交互、RTS 俯视视角开关 |
+| `RtsUiApi.world()` | `WorldNavUiApi` | 玩家坐标、准星方块坐标、自动寻路、扳手连接、物品右键交互、RTS 俯视视角开关 |
 | `RtsUiApi.config()` | `ConfigUiApi` | 运行时通用模组参数读写（自动保存） |
 
 ### 全局操作与总览快照（`RtsUiApi.get()`）

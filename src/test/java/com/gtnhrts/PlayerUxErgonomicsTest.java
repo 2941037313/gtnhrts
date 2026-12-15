@@ -1,18 +1,25 @@
 package com.gtnhrts;
 
 import com.gtnhrts.api.ui.CraftingUiApi;
+import com.gtnhrts.building.projection.AreaBoxSelection;
 import com.gtnhrts.client.AutoInputGuard;
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.hud.RtsHudOverlay;
-import com.gtnhrts.nei.NeiBridge;
-import com.gtnhrts.nei.RtsRecipeButtonHandler;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ProductionQueue;
+import com.gtnhrts.compat.nei.NeiBridge;
+import com.gtnhrts.compat.nei.RtsRecipeButtonHandler;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.IRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.ui.hud.RtsHudOverlay;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.ui.screen.LiquidOverlays;
 import com.gtnhrts.ui.screen.LiquidWidgets;
+import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -92,7 +99,7 @@ public class PlayerUxErgonomicsTest {
                 "Virtual carried backpack / AE2 wireless ignores distance up to 8 stops");
 
         // 5. 源码级静态守卫：确保非破坏性 UI 暂停/恢复及 TaskManager 修复未被回退
-        String tmSrc = readUtf8("src/main/java/com/gtnhrts/execution/TaskManager.java");
+        String tmSrc = readUtf8("src/main/java/com/gtnhrts/production/execution/TaskManager.java");
         int captureIdx = tmSrc.indexOf("boolean wasRunningQueue = this.runningQueue;");
         int resetIdx = tmSrc.indexOf("this.runningQueue = false;", captureIdx);
         assertTrue(captureIdx > 0 && resetIdx > captureIdx,
@@ -163,7 +170,7 @@ public class PlayerUxErgonomicsTest {
                 "net.minecraft.client.gui.inventory.GuiContainerCreative",
                 "codechicken.nei.recipe.GuiCraftingRecipe",
                 "codechicken.nei.recipe.GuiUsageRecipe",
-                "com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen",
+                "com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen",
                 "com.gtnhrts.ui.screen.LiquidCommanderScreen"
         };
         for (String cls : blockedScreens) {
@@ -177,13 +184,13 @@ public class PlayerUxErgonomicsTest {
 
         // 5. 交互式 GUI 打开期间 MixinKeyBinding / MixinGameSettings 对模拟潜行键的隔离守卫
         assertTrue(AutoInputGuard.ScreenLockPolicy.shouldSuppressSyntheticKeyInGui(true, true, true, true),
-                "Synthetic Baritone Sneak MUST be suppressed when an interactive GUI (NEI/Inventory) is open");
+                "Synthetic Navigation Sneak MUST be suppressed when an interactive GUI (NEI/Inventory) is open");
         assertFalse(AutoInputGuard.ScreenLockPolicy.shouldSuppressSyntheticKeyInGui(true, false, true, true),
                 "Flight/Jump/Forward keys remain active while pathing");
         assertFalse(AutoInputGuard.ScreenLockPolicy.shouldSuppressSyntheticKeyInGui(true, true, false, false),
                 "In-world Sneak remains active when no screen is open");
         assertFalse(AutoInputGuard.ScreenLockPolicy.shouldSuppressSyntheticKeyInGui(true, true, true, false),
-                "Bot-driven non-interactive container keeps Baritone state intact");
+                "Bot-driven non-interactive container keeps Navigation state intact");
     }
 
     @Test
@@ -201,30 +208,30 @@ public class PlayerUxErgonomicsTest {
         assertEquals(NeiBridge.SidebarClickPolicy.Action.OPEN_QUANTITY_PICKER,
                 NeiBridge.SidebarClickPolicy.resolveClickAction(0, true, false, true, true));
 
-        String neiSrc = readUtf8("src/main/java/com/gtnhrts/nei/NeiBridge.java");
+        String neiSrc = readUtf8("src/main/java/com/gtnhrts/compat/nei/NeiBridge.java");
         assertTrue(neiSrc.contains("GuiUsageRecipe.openRecipeGui("),
                 "NeiBridge.onMouseUp right-click must call GuiUsageRecipe.openRecipeGui");
 
         // 2. RtsRecipeButton 点击边界判定、Shift=1 个 / Ctrl=1 组快捷合成，以及悬浮提示本地化
-        assertTrue(com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(100, 50, 100, 50, 12, 12));
-        assertTrue(com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(111, 61, 100, 50, 12, 12));
-        assertFalse(com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(99, 50, 100, 50, 12, 12));
-        assertFalse(com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(112, 50, 100, 50, 12, 12),
+        assertTrue(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(100, 50, 100, 50, 12, 12));
+        assertTrue(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(111, 61, 100, 50, 12, 12));
+        assertFalse(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(99, 50, 100, 50, 12, 12));
+        assertFalse(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(112, 50, 100, 50, 12, 12),
                 "Releasing mouse outside [R] button must NOT trigger crafting");
-        assertFalse(com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(105, 62, 100, 50, 12, 12));
+        assertFalse(RtsRecipeButtonHandler.ButtonPolicy.isInsideBounds(105, 62, 100, 50, 12, 12));
 
-        assertEquals(0, com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, false, 64));
-        assertEquals(1, com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(true, false, 64),
+        assertEquals(0, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, false, 64));
+        assertEquals(1, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(true, false, 64),
                 "Shift+Left-Click must craft 1 item immediately");
-        assertEquals(64, com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 64),
+        assertEquals(64, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 64),
                 "Ctrl+Left-Click must craft 1 stack (64) immediately");
-        assertEquals(16, com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 16),
+        assertEquals(16, RtsRecipeButtonHandler.ButtonPolicy.quickCraftCount(false, true, 16),
                 "Ctrl+Left-Click on 16-stack item crafts 1 stack (16)");
         assertEquals("左键: 选数进配方树 | Shift+左键: 立即合成1个 | Ctrl+左键: 立即合成1组",
-                com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH);
+                RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH);
 
         String zhLang = readUtf8("src/main/resources/assets/gtnhrts/lang/zh_CN.lang");
-        assertTrue(zhLang.contains("gui.gtnhrts.nei_btn.add_desc=" + com.gtnhrts.nei.RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH));
+        assertTrue(zhLang.contains("gui.gtnhrts.nei_btn.add_desc=" + com.gtnhrts.compat.nei.RtsRecipeButtonHandler.ButtonPolicy.TOOLTIP_HINT_ZH));
 
         // 3. 数量选择器：普通回车 -> OPEN_RECIPE_TREE（先进配方树），Shift+回车 -> START_IMMEDIATELY（立即合成），Ctrl+回车 -> QUEUE_ONLY（仅入队），以及滚轮调节（±1 / ±8 / ±64）
         assertEquals(LiquidOverlays.QuantityMath.ConfirmAction.OPEN_RECIPE_TREE,
@@ -376,11 +383,11 @@ public class PlayerUxErgonomicsTest {
         assertTrue(ui.handleMouseWheel(50, 50, 120, true));
         assertEquals(0, ui.getScrollOffset("long_list"), "Shift+wheel up must scroll -10 rows and clamp at 0");
         // lwjgl3ify 传入的 ±1 / ±3 滚轮增量绝不能被除以 120 衰减吞掉！
-        assertEquals(1.0D, com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(1), 1e-9);
-        assertEquals(-1.0D, com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(-1), 1e-9);
-        assertEquals(3.0D, com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(3), 1e-9);
-        assertEquals(1.0D, com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(120), 1e-9);
-        assertEquals(-2.0D, com.gtnhrts.projection.AreaBoxSelection.normalizeWheelScrollNotches(-240), 1e-9);
+        assertEquals(1.0D, AreaBoxSelection.normalizeWheelScrollNotches(1), 1e-9);
+        assertEquals(-1.0D, AreaBoxSelection.normalizeWheelScrollNotches(-1), 1e-9);
+        assertEquals(3.0D, AreaBoxSelection.normalizeWheelScrollNotches(3), 1e-9);
+        assertEquals(1.0D, AreaBoxSelection.normalizeWheelScrollNotches(120), 1e-9);
+        assertEquals(-2.0D, AreaBoxSelection.normalizeWheelScrollNotches(-240), 1e-9);
     }
 
     @Test
@@ -398,57 +405,57 @@ public class PlayerUxErgonomicsTest {
         ItemKey furnace = ItemKey.of("minecraft:furnace", 0, "熔炉");
         ItemKey cobble = ItemKey.of("minecraft:cobblestone", 0, "圆石");
 
-        java.util.Map<String, java.util.List<com.gtnhrts.recipe.RecipeStep>> db = new java.util.LinkedHashMap<>();
+        java.util.Map<String, java.util.List<RecipeStep>> db = new java.util.LinkedHashMap<>();
         // 蒸汽锅炉配方：5x 黄铜板矿辞（铁路模组不可合成版排第 1，GT 可合成版排第 2！）+ 2x 铁板 + 1x 熔炉
-        db.put(steamBoiler.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "craft:boiler", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+        db.put(steamBoiler.canonicalKey(), java.util.Collections.singletonList(new RecipeStep(
+                "craft:boiler", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumedAny(
+                        IngredientSpec.consumedAny(
                                 java.util.Arrays.asList(railcraftBrassPlate, gtBrassPlate), 5, "黄铜板"),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(gtIronPlate, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(furnace, 1)
+                        IngredientSpec.consumed(gtIronPlate, 2),
+                        IngredientSpec.consumed(furnace, 1)
                 ),
                 java.util.Collections.emptyList(), true, steamBoiler, 1, java.util.Collections.emptyList()
         )));
         // GT 黄铜板：2x 黄铜锭 + 锻造锤 -> 1x 黄铜板
-        db.put(gtBrassPlate.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "craft:brass_plate", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+        db.put(gtBrassPlate.canonicalKey(), java.util.Collections.singletonList(new RecipeStep(
+                "craft:brass_plate", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(brassIngot, 2),
-                        com.gtnhrts.recipe.IngredientSpec.tool(java.util.Collections.singletonList(hammer), "Hammer")
+                        IngredientSpec.consumed(brassIngot, 2),
+                        com.gtnhrts.production.recipe.IngredientSpec.tool(java.util.Collections.singletonList(hammer), "Hammer")
                 ),
                 java.util.Collections.emptyList(), true, gtBrassPlate, 1, java.util.Collections.emptyList()
         )));
         // GT 铁板：2x 铁锭 + 锻造锤 -> 1x 铁板
-        db.put(gtIronPlate.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "craft:iron_plate", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+        db.put(gtIronPlate.canonicalKey(), java.util.Collections.singletonList(new RecipeStep(
+                "craft:iron_plate", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ironIngot, 2),
-                        com.gtnhrts.recipe.IngredientSpec.tool(java.util.Collections.singletonList(hammer), "Hammer")
+                        IngredientSpec.consumed(ironIngot, 2),
+                        com.gtnhrts.production.recipe.IngredientSpec.tool(java.util.Collections.singletonList(hammer), "Hammer")
                 ),
                 java.util.Collections.emptyList(), true, gtIronPlate, 1, java.util.Collections.emptyList()
         )));
         // 熔炉：8x 圆石 -> 1x 熔炉
-        db.put(furnace.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "craft:furnace", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
-                java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(cobble, 8)),
+        db.put(furnace.canonicalKey(), java.util.Collections.singletonList(new RecipeStep(
+                "craft:furnace", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table", 0, -1, 1,
+                java.util.Collections.singletonList(IngredientSpec.consumed(cobble, 8)),
                 java.util.Collections.emptyList(), true, furnace, 1, java.util.Collections.emptyList()
         )));
         // 金属锭上的拆合陷阱配方（9 粒 -> 1 锭，1 块 -> 9 锭）：绝不能把缺失的黄铜锭/铁锭继续展开成粒或块！
         db.put(brassIngot.canonicalKey(), java.util.Arrays.asList(
-                new com.gtnhrts.recipe.RecipeStep("craft:brass_from_nuggets", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+                new com.gtnhrts.production.recipe.RecipeStep("craft:brass_from_nuggets", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                         "vanilla:crafting_table", 0, -1, 1,
-                        java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(brassNugget, 9)),
+                        java.util.Collections.singletonList(IngredientSpec.consumed(brassNugget, 9)),
                         java.util.Collections.emptyList(), true, brassIngot, 1, java.util.Collections.emptyList()),
-                new com.gtnhrts.recipe.RecipeStep("craft:brass_from_block", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2,
+                new com.gtnhrts.production.recipe.RecipeStep("craft:brass_from_block", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2,
                         "vanilla:crafting_table", 0, -1, 1,
-                        java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(brassBlock, 1)),
+                        java.util.Collections.singletonList(IngredientSpec.consumed(brassBlock, 1)),
                         java.util.Collections.emptyList(), false, brassIngot, 9, java.util.Collections.emptyList())
         ));
         db.put(ironIngot.canonicalKey(), java.util.Collections.singletonList(
-                new com.gtnhrts.recipe.RecipeStep("craft:iron_from_nuggets", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+                new com.gtnhrts.production.recipe.RecipeStep("craft:iron_from_nuggets", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                         "vanilla:crafting_table", 0, -1, 1,
-                        java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(ironNugget, 9)),
+                        java.util.Collections.singletonList(IngredientSpec.consumed(ironNugget, 9)),
                         java.util.Collections.emptyList(), true, ironIngot, 1, java.util.Collections.emptyList())
         ));
 
@@ -457,17 +464,17 @@ public class PlayerUxErgonomicsTest {
         stock.put(cobble, 16);
         stock.put(ironIngot, 1); // 玩家手头已有 1 个铁锭 -> 还需补充 4 - 1 = 3 个铁锭！
 
-        java.util.List<com.gtnhrts.world.WorldStation> stations = java.util.Collections.singletonList(
-                com.gtnhrts.world.WorldStation.craftingStation(new com.gtnhrts.baritone.api.BlockPos3(0, 64, 0), "工作台")
+        java.util.List<WorldStation> stations = java.util.Collections.singletonList(
+                com.gtnhrts.world.WorldStation.craftingStation(new com.gtnhrts.world.BlockPos3(0, 64, 0), "工作台")
         );
-        com.gtnhrts.recipe.IRecipeSource src = k -> db.getOrDefault(k.canonicalKey(), java.util.Collections.emptyList());
+        IRecipeSource src = k -> db.getOrDefault(k.canonicalKey(), java.util.Collections.emptyList());
 
-        com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan plan = ProductionPlanner.plan(
                 steamBoiler, 1, stock, stations, src);
         assertFalse(plan.success);
         // 缺料清单必须精准报告缺少“黄铜锭 x10”与“铁锭 x3” —— 绝不能误报成黄铜板、铁板、黄铜粒或黄铜块！
         java.util.Map<ItemKey, Integer> missingMap = new java.util.LinkedHashMap<>();
-        for (com.gtnhrts.recipe.ProductionPlan.MissingRequirement mr : plan.missing) {
+        for (ProductionPlan.MissingRequirement mr : plan.missing) {
             missingMap.put(mr.item, mr.missingCount);
         }
         assertEquals(Integer.valueOf(10), missingMap.get(brassIngot), "Must report 10 missing Brass Ingots: " + plan.missing);

@@ -1,8 +1,10 @@
 package com.gtnhrts;
 
+import net.minecraftforge.common.config.ConfigCategory;
 import net.minecraftforge.common.config.Configuration;
 
 import java.io.File;
+import java.util.ArrayList;
 
 public final class RtsConfig {
     public static int stationScanRadius = 96;
@@ -60,13 +62,31 @@ public final class RtsConfig {
 
     private static File configFile;
 
+    private static final String NAVIGATION = "navigation";
+
     private RtsConfig() {}
+
+    /** 先迁移再读取默认值。新旧配置同时存在时，以玩家已经修改过的新配置为准。 */
+    static void migrateNavigation(Configuration cfg) {
+        String legacy = "baritone";
+        if (!cfg.hasCategory(legacy)) return;
+        ConfigCategory previous = cfg.getCategory(legacy);
+        for (String key : new ArrayList<>(previous.keySet())) {
+            if (cfg.hasKey(NAVIGATION, key)) {
+                previous.remove(key);
+            } else {
+                cfg.moveProperty(legacy, key, NAVIGATION);
+            }
+        }
+        if (previous.isEmpty() && previous.getChildren().isEmpty()) cfg.removeCategory(previous);
+    }
 
     public static void load(File configDir) {
         configFile = new File(configDir, "gtnhrts.cfg");
         Configuration cfg = new Configuration(configFile);
         try {
             cfg.load();
+            migrateNavigation(cfg);
             stationScanRadius = cfg.getInt("stationScanRadius", "scanner", 96, 8, 256,
                     "Block radius around the player to scan for machines and crafting stations.");
             storageScanRadius = cfg.getInt("storageScanRadius", "scanner", 96, 4, 256,
@@ -89,27 +109,27 @@ public final class RtsConfig {
                     "Reject 3x3/AoE mining tools (Hammer, Excavator, 3x3 Drill, etc.) during surgical RTS block demolition.");
             demolitionPostBreakCooldownTicks = cfg.getInt("demolitionPostBreakCooldownTicks", "execution", 2, 0, 10,
                     "Safety cooldown ticks after breaking a block so ultra-fast tools never break through into adjacent blocks.");
-            pathPrimaryTimeoutMs = cfg.getInt("pathPrimaryTimeoutMs", "baritone", 1500, 200, 10000,
+            pathPrimaryTimeoutMs = cfg.getInt("pathPrimaryTimeoutMs", NAVIGATION, 1500, 200, 10000,
                     "Primary A* search timeout in milliseconds.");
-            pathFailureTimeoutMs = cfg.getInt("pathFailureTimeoutMs", "baritone", 4000, 500, 20000,
+            pathFailureTimeoutMs = cfg.getInt("pathFailureTimeoutMs", NAVIGATION, 4000, 500, 20000,
                     "Failure A* search timeout in milliseconds.");
             automationCamera = cfg.getBoolean("automationCamera", "ui", false,
                     "Allow automation to turn the player camera. Disabled keeps manual mouse look.");
-            autoTakeoff = cfg.getBoolean("autoTakeoff", "baritone", false, "Take off automatically when navigating with usable flight equipment or flight permission.");
-            allowPathBreakBlocks = cfg.getBoolean("allowPathBreakBlocks", "baritone", false,
+            autoTakeoff = cfg.getBoolean("autoTakeoff", NAVIGATION, false, "Take off automatically when navigating with usable flight equipment or flight permission.");
+            allowPathBreakBlocks = cfg.getBoolean("allowPathBreakBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may break blocks (disabled by default to protect base builds).");
-            allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", "baritone", false,
+            allowPathPlaceBlocks = cfg.getBoolean("allowPathPlaceBlocks", NAVIGATION, false,
                     "Whether base-navigation pathing may place scaffold blocks.");
             continueMiningWhenFull = cfg.getBoolean("continueMiningWhenFull", "mining", false,
                     "Keep mining when the inventory is full and leave items without space on the ground.");
-            allowSprint = cfg.getBoolean("allowSprint", "baritone", true,
-                    "Whether Baritone may sprint while walking between stations.");
-            freeLook = cfg.getBoolean("freeLook", "baritone", false,
-                    "Whether Baritone rotates silently (server-side) while walking.");
+            allowSprint = cfg.getBoolean("allowSprint", NAVIGATION, true,
+                    "Whether navigation may sprint while walking between stations.");
+            freeLook = cfg.getBoolean("freeLook", NAVIGATION, false,
+                    "Whether navigation rotates silently (server-side) while walking.");
             showHud = cfg.getBoolean("showHud", "ui", true,
                     "Show the live production & task HUD overlay.");
             renderPath = cfg.getBoolean("renderPath", "ui", true,
-                    "Render the active Baritone path and target station outline in world.");
+                    "Render the active navigation path and target station outline in world.");
             toolMinDurability = cfg.getInt("toolMinDurability", "crafting", 5, 0, 100,
                     "Minimum remaining durability required for GT crafting tools.");
             aiApiEnabled = cfg.getBoolean("aiApiEnabled", "ai", true,
@@ -174,6 +194,7 @@ public final class RtsConfig {
         try {
             Configuration cfg = new Configuration(configFile);
             cfg.load();
+            migrateNavigation(cfg);
             cfg.get("scanner", "stationScanRadius", 96).set(Math.max(8, Math.min(256, stationScanRadius)));
             cfg.get("scanner", "storageScanRadius", 96).set(Math.max(4, Math.min(256, storageScanRadius)));
             cfg.get("scanner", "storageScanVerticalRadius", 0).set(Math.max(0, Math.min(128, storageScanVerticalRadius)));
@@ -188,12 +209,12 @@ public final class RtsConfig {
             cfg.get("execution", "demolitionPostBreakCooldownTicks", 2).set(
                     Math.max(0, Math.min(10, demolitionPostBreakCooldownTicks)));
             cfg.get("ui", "automationCamera", false).set(automationCamera);
-            cfg.get("baritone", "autoTakeoff", false).set(autoTakeoff);
-            cfg.get("baritone", "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
-            cfg.get("baritone", "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
-            cfg.get("baritone", "allowSprint", true).set(allowSprint);
+            cfg.get(NAVIGATION, "autoTakeoff", false).set(autoTakeoff);
+            cfg.get(NAVIGATION, "allowPathBreakBlocks", false).set(allowPathBreakBlocks);
+            cfg.get(NAVIGATION, "allowPathPlaceBlocks", false).set(allowPathPlaceBlocks);
+            cfg.get(NAVIGATION, "allowSprint", true).set(allowSprint);
             cfg.get("mining", "continueMiningWhenFull", false).set(continueMiningWhenFull);
-            cfg.get("baritone", "freeLook", false).set(freeLook);
+            cfg.get(NAVIGATION, "freeLook", false).set(freeLook);
             cfg.get("ui", "showHud", true).set(showHud);
             cfg.get("ui", "renderPath", true).set(renderPath);
             cfg.get("crafting", "toolMinDurability", 5).set(Math.max(0, Math.min(100, toolMinDurability)));

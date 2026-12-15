@@ -1,23 +1,27 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.api.Goals;
-import com.gtnhrts.baritone.pathing.AStarPathFinder;
-import com.gtnhrts.baritone.pathing.IWorldView;
-import com.gtnhrts.baritone.pathing.MoveType;
-import com.gtnhrts.baritone.pathing.PathResult;
+import com.gtnhrts.building.projection.ProjectionMath;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
 import com.gtnhrts.features.bees.BeeBreedingPlanner;
 import com.gtnhrts.features.crops.CropsNhPlanner;
-import com.gtnhrts.execution.HotItemSafetyHelper;
-import com.gtnhrts.execution.JobRecoveryManager;
-import com.gtnhrts.recipe.IRecipeSource;
-import com.gtnhrts.recipe.InGameRecipeSource;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.recipe.RecipeStep;
 import com.gtnhrts.features.thaumcraft.Tc4ResearchPuzzleSolver;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.pathing.AStarPathFinder;
+import com.gtnhrts.navigation.pathing.IWorldView;
+import com.gtnhrts.navigation.pathing.MoveType;
+import com.gtnhrts.navigation.pathing.PathResult;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.execution.JobRecoveryManager;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.recipe.IRecipeSource;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
@@ -657,15 +661,15 @@ public class TaskBookFeaturesAndChaosTest {
     @Test
     void partialIngotStockDoesNotCrowdOutOreSmeltingWithRecyclingOrBlockUnpacking() {
         // 原版熔炉回收装备拆解配方与正常矿石原料的纯词法分类器校验
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("minecraft:iron_door item.dooriron iron door"));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("minecraft:iron_chestplate item.chestplateiron"));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("gregtech:gt.metaitem.01 plateiron"));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableRecycleInputToken("minecraft:anvil tile.anvil anvil", false));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableRecycleInputToken("minecraft:piston tile.pistonbase piston", false));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableRecycleInputToken("gregtech:gt.metaitem.03 crushediron ore", false));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("gregtech:gt.metaitem.01 crushedpyrite ore"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("dreamcraft:item.claybucketunfired unfired clay bucket"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("minecraft:log tile.log.oak oak wood"));
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("minecraft:iron_door item.dooriron iron door"));
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("minecraft:iron_chestplate item.chestplateiron"));
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("gregtech:gt.metaitem.01 plateiron"));
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isUndesirableRecycleInputToken("minecraft:anvil tile.anvil anvil", false));
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isUndesirableRecycleInputToken("minecraft:piston tile.pistonbase piston", false));
+        assertFalse(com.gtnhrts.production.recipe.InGameRecipeSource.isUndesirableRecycleInputToken("gregtech:gt.metaitem.03 crushediron ore", false));
+        assertFalse(com.gtnhrts.production.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("gregtech:gt.metaitem.01 crushedpyrite ore"));
+        assertFalse(com.gtnhrts.production.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("dreamcraft:item.claybucketunfired unfired clay bucket"));
+        assertFalse(com.gtnhrts.production.recipe.InGameRecipeSource.isFurnaceRecycleInputToken("minecraft:log tile.log.oak oak wood"));
 
         // 规划器回归压测：库存 4x 铁锭 + 20 条装备回炉废配方 + 25 条凿子/金属块拆解配方 + 1 条粉碎铁矿烧制正统配方
         ItemKey crushedOre = ItemKey.of("gt:crushed_pyrite", 0, "Crushed Pyrite Ore");
@@ -892,6 +896,27 @@ public class TaskBookFeaturesAndChaosTest {
         assertTrue(lvPlan.success, lvPlan.summary);
         assertEquals("centrifuge_redstone", lvPlan.stages.get(1).recipe.recipeId,
                 "LV Centrifuge must automatically retire Stone/Steam Age Cauldron washing!");
+
+        // 现货直做、右键候选与上面的多步规划应一致。手动指定炼药锅仍然有效。
+        Map<ItemKey, Integer> ready = Collections.singletonMap(impureRedstone, 20);
+        assertEquals(lvCentrifuge, ProductionPlanner.recipeChoiceCandidates(
+                redstone, 20, ready, lvStations, src, null).get(0));
+        ProductionPlan direct = ProductionPlanner.plan(redstone, 20, ready, lvStations, src);
+        assertTrue(direct.success, direct.summary);
+        assertEquals(lvCentrifuge, direct.stages.get(0).recipe);
+        ProductionPlan pinned = ProductionPlanner.plan(redstone, 20, true, ready, lvStations, src,
+                Collections.singletonMap(redstone.canonicalKey(), PinnedRecipeSpec.encode(cauldronWash)));
+        assertTrue(pinned.success, pinned.summary);
+        assertEquals(cauldronWash, pinned.stages.get(0).recipe);
+
+        // 用水只是同等材料下的次级选择，不能为了用机器浪费矿粉。
+        RecipeStep wasteful = new RecipeStep("wasteful", RecipeStep.Kind.GT_MACHINE, "gt.recipe.centrifuge",
+                1, -1, 1, Collections.singletonList(IngredientSpec.consumed(impureRedstone, 2)),
+                Collections.emptyList(), false, redstone, 1, Collections.emptyList());
+        byOut.put(redstone, Arrays.asList(wasteful, cauldronWash));
+        ProductionPlan economical = ProductionPlanner.plan(redstone, 10, ready, lvStations, src);
+        assertTrue(economical.success, economical.summary);
+        assertEquals(cauldronWash, economical.stages.get(0).recipe);
     }
 
     @Test
@@ -1199,36 +1224,36 @@ public class TaskBookFeaturesAndChaosTest {
     void smelteryNeverRecyclesGtMoldsUnderChineseLocaleAndAe2TerminalRequiresPanelFaceHit() {
         // Bug #88：GT 模具（32300..32399）、金属板、齿轮、工具与机器严禁投入匠魂冶炼炉回炉化水，
         // 即使在纯中文环境下（显示名不含英文 "mold" / "shape"）也必须按 ID 与类型精准拦截！
-        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 32306, "gt.metaitem.01.32306", "模具（锭）", ""));
-        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 32302, "gt.metaitem.01.32302", "模具（外壳）", ""));
-        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 32303, "gt.metaitem.01.32303", "模具（齿轮）", ""));
-        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 17305, "gt.metaitem.01.17305", "钢板", "plateSteel"));
-        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metatool.01", 16, "gt.metatool.01.16", "扳手", ""));
         // 原生金属锭、矿粉、金属粒、粗矿以及史莱姆球/胶水等正统原料仍正常允许熔炼！
-        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertFalse(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 11305, "gt.metaitem.01.11305", "钢锭", "ingotSteel"));
-        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertFalse(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 11301, "gt.metaitem.01.11301", "黄铜锭", "ingotBrass"));
-        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertFalse(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 2305, "gt.metaitem.01.2305", "钢粉", "dustSteel"));
-        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertFalse(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "minecraft:iron_ingot", 0, "item.ingotIron", "铁锭", "ingotIron"));
 
         // Bug #90：贴在 (-92, 4, 1006) 北侧面（nx=0, ny=0, nz=-1, ordinal=2）的 AE2 ME 合成终端：
         // 从东侧 (-88.5, 5.62, 1003.5) 点击方块中心玻璃线缆的交互必须被拒绝！
-        assertFalse(com.gtnhrts.projection.ProjectionMath.isValidAe2TerminalPanelHit(
+        assertFalse(ProjectionMath.isValidAe2TerminalPanelHit(
                 -88.5, 5.62, 1003.5, -92, 4, 1006, -91.375, 4.5, 1006.5, 5, 0, 0, -1, 2),
                 "Grazing the center AE2 Glass Cable must NOT count as clicking a NORTH-mounted Terminal!");
         // 站在终端背面（南侧）隔着线缆点击必须被拒绝！
-        assertFalse(com.gtnhrts.projection.ProjectionMath.isValidAe2TerminalPanelHit(
+        assertFalse(ProjectionMath.isValidAe2TerminalPanelHit(
                 -91.5, 5.62, 1008.5, -92, 4, 1006, -91.5, 4.5, 1006.06, 2, 0, 0, -1, 2));
         // 站在终端正面（北侧 -91.5, 5.62, 1005.5）对准北侧面板（z=1006.06）点击必须放行成功！
-        assertTrue(com.gtnhrts.projection.ProjectionMath.isValidAe2TerminalPanelHit(
+        assertTrue(ProjectionMath.isValidAe2TerminalPanelHit(
                 -91.5, 5.62, 1005.5, -92, 4, 1006, -91.5, 4.5, 1006.06, 2, 0, 0, -1, 2));
 
         // Bug #94：背包里携有的高温熔融流体单元必须能匹配计划中的 fluid:<name> 流体消费槽
@@ -1244,37 +1269,37 @@ public class TaskBookFeaturesAndChaosTest {
 
         // Bug #95 / #123：GT 机器矿辞通配输入只展开 dreamcraft:CircuitLV..UV 与透镜标签，
         // 绝不能误把电路组装机里具体的电路板成品（如 gt.metaitem.03@32079）泛化成通配电路！
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isGtOreExpandableInput(
+        assertTrue(InGameRecipeSource.isGtOreExpandableInput(
                 "dreamcraft:CircuitLV", java.util.Collections.singletonList("circuitBasic")));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isGtOreExpandableInput(
+        assertFalse(InGameRecipeSource.isGtOreExpandableInput(
                 "gregtech:gt.metaitem.01", java.util.Collections.singletonList("circuitGood")));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isGtOreExpandableInput(
+        assertFalse(InGameRecipeSource.isGtOreExpandableInput(
                 "gregtech:gt.metaitem.01", java.util.Collections.singletonList("ingotSteel")));
 
         // Bug #97a + 用户明确指令：全面封禁所有成品逆向拆解/回炉磨粉配方（板材/齿轮/杆/活塞/机器/机械方块！）
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.metaitem.01", 32640, "gregtech:gt.metaitem.01 gt.metaitem.01.32640 电动活塞（lv）", false));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.metaitem.01", 17305, "gregtech:gt.metaitem.01 gt.metaitem.01.17305 钢板 platesteel", false));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.metaitem.02", 31343, "gregtech:gt.metaitem.02 gt.metaitem.02.31343 钴黄铜齿轮", false));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.blockmachines", 291, "gregtech:gt.blockmachines gt.blockmachines.291 基础车床", false));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.blockcasings", 11, "gregtech:gt.blockcasings 隔热机械方块", false));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertFalse(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.metaitem.01", 11057, "gregtech:gt.metaitem.01 gt.metaitem.01.11057 锡锭 ingottin", false));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertFalse(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.metaitem.03", 5500, "gregtech:gt.metaitem.03 gt.metaitem.03.5500 粗钻石矿石 raworediamond", false));
         // 一级正向粉碎白名单：红砖、下界砖、粘土、玻璃、石头、原木等基础建材的正向研磨配方必须保持可用！
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:brick", 0));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:brick_block", 0));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:netherbrick", 0));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:glass", 0));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:clay", 0));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.blockmachines", 291));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 32640));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 17305));
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:brick", 0));
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:brick_block", 0));
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:netherbrick", 0));
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:glass", 0));
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isLegitForwardCrushInput("minecraft:clay", 0));
+        assertFalse(com.gtnhrts.production.recipe.InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.blockmachines", 291));
+        assertFalse(com.gtnhrts.production.recipe.InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 32640));
+        assertFalse(com.gtnhrts.production.recipe.InGameRecipeSource.isLegitForwardCrushInput("gregtech:gt.metaitem.01", 17305));
 
         // Bug #97b：单输出槽 LV 研磨机必须拒绝依赖第 2 副产物槽 mOutputs[1] 的配方，而四槽 HV 研磨机则正常接纳！
         ItemKey tinDust = ItemKey.of("gregtech:gt.metaitem.01", 2057, "Tin Dust");
@@ -1309,15 +1334,15 @@ public class TaskBookFeaturesAndChaosTest {
     @Test
     void guiClickDriverPacesIc2NbtAndDamageablePickupsWithoutSlowingNormalStackables() {
         // 普通可堆叠物品拾取（如导线、金属板、箱子）保持 20 Hz 满速吞吐（冷却 = 0）
-        assertEquals(0, com.gtnhrts.execution.gui.GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, true, true, false));
+        assertEquals(0, GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, true, true, false));
         // 放下物品的点击（并非从非空槽位拿起）同样保持 20 Hz 满速吞吐
-        assertEquals(0, com.gtnhrts.execution.gui.GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, true, false, true));
+        assertEquals(0, GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, true, false, true));
         // 点击队列中的最后一步操作（后续已无紧跟放置动作）无需额外等待延迟
-        assertEquals(0, com.gtnhrts.execution.gui.GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, false, true, true));
+        assertEquals(0, GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, false, true, true));
         // 拾取 IC2 可损耗工具 / 带 NBT 物品 / 不可堆叠物品且紧跟放置操作时，强制等待 4 tick 完成 S32->C0F 同步！
-        assertEquals(4, com.gtnhrts.execution.gui.GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, true, true, true));
+        assertEquals(4, GuiClickDriver.CooldownPolicy.computePostClickCooldown(1, true, true, true));
         // 当用户手动配置了更大的点击冷却（如 6 -> base=5 > 4）时，尊重用户配置的更大间隔
-        assertEquals(5, com.gtnhrts.execution.gui.GuiClickDriver.CooldownPolicy.computePostClickCooldown(6, true, true, true));
+        assertEquals(5, GuiClickDriver.CooldownPolicy.computePostClickCooldown(6, true, true, true));
     }
 
     private abstract static class MockMobilityWorld implements IWorldView {

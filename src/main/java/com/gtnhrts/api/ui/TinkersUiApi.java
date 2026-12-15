@@ -1,10 +1,17 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionQueue;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;
 
@@ -97,28 +104,28 @@ public final class TinkersUiApi {
             Minecraft mc = Minecraft.getMinecraft();
             if (idx >= 0 && idx < ProductionQueue.get().size() && mc != null && mc.thePlayer != null) {
                 final ProductionQueue.QueueEntry entry = ProductionQueue.get().getEntries().get(idx);
-                final com.gtnhrts.baritone.api.BlockPos3 feet = com.gtnhrts.baritone.control.InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                final BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 final java.util.Map<ItemKey, Integer> stockSnap = new java.util.LinkedHashMap<>(
-                        com.gtnhrts.world.StationRegistry.get().collectAvailableStock(mc.thePlayer));
-                final java.util.List<com.gtnhrts.world.WorldStation> stationsSnap = new java.util.ArrayList<>(
-                        com.gtnhrts.world.StationRegistry.get().getStationsSortedByDistance(feet));
+                        StationRegistry.get().collectAvailableStock(mc.thePlayer));
+                final java.util.List<WorldStation> stationsSnap = new java.util.ArrayList<>(
+                        StationRegistry.get().getStationsSortedByDistance(feet));
                 final java.util.Map<String, String> pinnedSnap = new java.util.LinkedHashMap<>(
                         ProductionQueue.get().getEffectivePinnedRecipes(entry));
-                final ItemKey ufcKey = com.gtnhrts.recipe.ItemKeyAdapter.getUniversalFluidCellKey();
+                final ItemKey ufcKey = ItemKeyAdapter.getUniversalFluidCellKey();
                 final int targetQty = entry.getCount();
-                com.gtnhrts.recipe.InGameRecipeSource src = com.gtnhrts.recipe.InGameRecipeSource.get();
+                InGameRecipeSource src = InGameRecipeSource.get();
                 if (src.isIndexed() && src.hasCachedReachabilityFor(stockSnap, stationsSnap)) {
-                    ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+                    ProductionPlan plan = ProductionPlanner.plan(
                             entry.target, targetQty, true, stockSnap, stationsSnap, src, pinnedSnap, ufcKey);
                     if (plan != null) {
                         entry.setLastPlan(plan);
                     }
                 } else {
-                    com.gtnhrts.core.ClientWarmupManager.runWorldAsync("tinkers_plan:" + entry.target.canonicalKey(), new Runnable() {
+                    com.gtnhrts.client.lifecycle.ClientWarmupManager.runWorldAsync("tinkers_plan:" + entry.target.canonicalKey(), new Runnable() {
                         @Override
                         public void run() {
                             try {
-                                ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+                                ProductionPlan plan = ProductionPlanner.plan(
                                         entry.target, targetQty, true, stockSnap, stationsSnap, src, pinnedSnap, ufcKey);
                                 if (plan != null) {
                                     entry.setLastPlan(plan);

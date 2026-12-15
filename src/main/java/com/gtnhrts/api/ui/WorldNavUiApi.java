@@ -1,13 +1,11 @@
 package com.gtnhrts.api.ui;
 
-import com.gtnhrts.baritone.BaritoneEngine;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.api.Goals;
-import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.recipe.ItemKey;
-import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraftforge.common.util.ForgeDirection;
@@ -15,7 +13,7 @@ import net.minecraftforge.common.util.ForgeDirection;
 import java.util.List;
 
 /**
- * 涵盖玩家坐标查询、射线检测目标方块、Baritone 寻路导航、
+ * 涵盖玩家坐标查询、射线检测目标方块、坐标导航、
  * 扳手管道/机器连接、手持物品对方块交互以及 RTS 视角切换的完整 UI API。
  */
 public final class WorldNavUiApi {
@@ -56,12 +54,7 @@ public final class WorldNavUiApi {
         if (!isInWorld()) return UiActionResult.notInWorld();
         if (pos == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("目标坐标不能为空。", "Target coordinates cannot be null."));
         int r = Math.max(0, Math.min(8, range));
-        TaskManager.get().stopAll(false);
-        if (r == 0) {
-            BaritoneEngine.get().setGoalAndPath(Goals.block(pos));
-        } else {
-            BaritoneEngine.get().setGoalAndPath(Goals.near(pos.x, pos.y, pos.z, r));
-        }
+        TaskManager.get().walkTo(pos, r);
         return UiActionResult.ok(RtsI18n.zhEn("正在寻路前往 ", "Pathing to ") + pos);
     }
 

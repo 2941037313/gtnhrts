@@ -2,10 +2,10 @@ package com.gtnhrts;
 
 import com.gtnhrts.ai.AiToolSchema;
 import com.gtnhrts.api.ui.AiUiApi;
-import com.gtnhrts.core.ClientWarmupManager;
+import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.features.crops.CropsNhPlanner;
-import com.gtnhrts.oresim.math.GtnhOreSimMath;
-import com.gtnhrts.oresim.math.PureXstr;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath;
+import com.gtnhrts.features.mining.math.PureXstr;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -346,7 +346,7 @@ class ClientWarmupAndPerfTest {
     @Test
     void warmupCoordinatorNeverCallsOpenGlDirectly() throws Exception {
         String src = new String(Files.readAllBytes(
-                Paths.get("src/main/java/com/gtnhrts/core/ClientWarmupManager.java")), StandardCharsets.UTF_8);
+                Paths.get("src/main/java/com/gtnhrts/client/lifecycle/ClientWarmupManager.java")), StandardCharsets.UTF_8);
         assertFalse(src.contains("GL11"), "ClientWarmupManager must never call OpenGL");
         assertFalse(src.contains("Tessellator"), "ClientWarmupManager must never touch Tessellator");
         assertTrue(src.contains("[GTNH-RTS][Perf]"), "ClientWarmupManager must emit [GTNH-RTS][Perf] timing logs");

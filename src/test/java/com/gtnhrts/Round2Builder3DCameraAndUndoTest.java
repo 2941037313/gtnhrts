@@ -1,13 +1,13 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.projection.AreaBoxSelection;
-import com.gtnhrts.projection.DemolitionManager;
-import com.gtnhrts.projection.GhostProjection;
-import com.gtnhrts.projection.ProjectionManager;
-import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.building.projection.AreaBoxSelection;
+import com.gtnhrts.building.projection.DemolitionManager;
+import com.gtnhrts.building.projection.GhostProjection;
+import com.gtnhrts.building.projection.ProjectionManager;
+import com.gtnhrts.building.topdown.client.service.CameraOrbitService;
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.ui.screen.Builder3DHud;
-import com.rtsbuilding.rtsbuilding.client.service.CameraOrbitService;
+import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -366,7 +366,7 @@ class Round2Builder3DCameraAndUndoTest {
 
         // 针对生命周期清理、NEI Esc 键关闭、滚轮路由、重复虚影剔除与锚点同步的源码级回归守卫
         String builderScreenSrc = readUtf8(
-                "src/main/java/com/rtsbuilding/rtsbuilding/client/screen/standalone/BuilderScreen.java");
+                "src/main/java/com/gtnhrts/building/topdown/client/screen/standalone/BuilderScreen.java");
         assertTrue(builderScreenSrc.contains("NeiBridge.isAnyTextFieldFocused()"));
         assertTrue(builderScreenSrc.contains("NeiBridge.clearNeiTextFocus()"));
         assertTrue(builderScreenSrc.contains("normalizeWheelScrollNotches(wheel)"));
@@ -374,31 +374,31 @@ class Round2Builder3DCameraAndUndoTest {
                 "Must never divide raw lwjgl3ify ±1 wheel deltas by 120.0D into 0.0083!");
 
         String scrollRouterSrc = readUtf8(
-                "src/main/java/com/rtsbuilding/rtsbuilding/client/screen/standalone/BuilderScreenScrollRouter.java");
+                "src/main/java/com/gtnhrts/building/topdown/client/screen/standalone/BuilderScreenScrollRouter.java");
         assertFalse(scrollRouterSrc.contains("getBuilder3dHud().handleMouseWheel("),
                 "BuilderScreenScrollRouter must route through mouseScrolled(mouseX, mouseY, scrollY) so drawers/NEI aren't hijacked");
 
         String shapeCtrlSrc = readUtf8(
-                "src/main/java/com/rtsbuilding/rtsbuilding/client/screen/handler/ScreenShapeController.java");
+                "src/main/java/com/gtnhrts/building/topdown/client/screen/handler/ScreenShapeController.java");
         assertFalse(shapeCtrlSrc.contains("PlacementAnimationRenderer.addPendingBatch("),
                 "ScreenShapeController.placeWithShape must not add duplicate 5-second pending ghost batch");
         assertTrue(shapeCtrlSrc.contains("onScreenRemoved()"));
 
         String lifecycleSrc = readUtf8(
-                "src/main/java/com/rtsbuilding/rtsbuilding/client/screen/standalone/BuilderScreenLifecycleOwner.java");
+                "src/main/java/com/gtnhrts/building/topdown/client/screen/standalone/BuilderScreenLifecycleOwner.java");
         assertTrue(lifecycleSrc.contains("PlacementHistoryManager.get().clear()"));
 
         String inputGateSrc = readUtf8(
-                "src/main/java/com/rtsbuilding/rtsbuilding/client/input/RtsClientInputGate.java");
+                "src/main/java/com/gtnhrts/building/topdown/client/input/RtsClientInputGate.java");
         assertTrue(inputGateSrc.contains("ClientRtsController.get().clearState()"));
         assertTrue(inputGateSrc.contains("PlacementAnimationRenderer.clearAll()"));
 
         String camOrbitSrc = readUtf8(
-                "src/main/java/com/rtsbuilding/rtsbuilding/client/service/CameraOrbitService.java");
+                "src/main/java/com/gtnhrts/building/topdown/client/service/CameraOrbitService.java");
         assertTrue(camOrbitSrc.contains("syncLocalAnchor("));
         assertTrue(camOrbitSrc.contains("input.forward(), frameSeconds"));
 
-        String taskMgrSrc = readUtf8("src/main/java/com/gtnhrts/execution/TaskManager.java");
+        String taskMgrSrc = readUtf8("src/main/java/com/gtnhrts/production/execution/TaskManager.java");
         assertTrue(taskMgrSrc.contains("ProjectionManager.get().resetForWorldUnload()"));
         assertTrue(taskMgrSrc.contains("DemolitionManager.get().resetForWorldUnload()"));
         assertTrue(taskMgrSrc.contains("ClientRtsController.get().clearState()"));

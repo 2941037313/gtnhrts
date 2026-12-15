@@ -1,6 +1,6 @@
 key.categories.gtnhrts=GTNH RTS Commander
 key.gtnhrts.open_rts=Open GTNH Auto-Craft Panel
-key.gtnhrts.open_oresim=Open GTNH OreSim & SeedCracker
+key.gtnhrts.open_oresim=Open Resource Radar and Seed Recovery
 key.gtnhrts.nei_produce=Add Hovered NEI Item to RTS Queue
 key.gtnhrts.stop_all=Stop Active Task / Pathing
 key.gtnhrts.toggle_hud=Toggle Production HUD
@@ -26,7 +26,7 @@ gui.gtnhrts.btn.add_held_short=+Held
 gui.gtnhrts.btn.clear_queue=Clear
 gui.gtnhrts.btn.rts_build=RTS Build [G]
 gui.gtnhrts.btn.rts_build_short=RTS[G]
-gui.gtnhrts.btn.oresim=OreSim [O]
+gui.gtnhrts.btn.oresim=Resource Radar [O]
 gui.gtnhrts.btn.oresim_short=Ore[O]
 gui.gtnhrts.btn.import_planner=Import Planner
 gui.gtnhrts.btn.import_planner_short=Planner
@@ -97,10 +97,10 @@ gui.gtnhrts.nei_btn.select_title=Select Recipe for RTS Tree
 gui.gtnhrts.nei_btn.select_desc=Click to use this recipe & return to RTS
 gui.gtnhrts.nei_btn.select_mismatch=Does not produce target item
 
-gui.gtnhrts.oresim.title=GTNH OreSim & SeedCracker
+gui.gtnhrts.oresim.title=Resource Radar and Seed Recovery
 gui.gtnhrts.oresim.tab.finder=Finder
 gui.gtnhrts.oresim.tab.esp=ESP Config
-gui.gtnhrts.oresim.tab.cracker=SeedCracker
+gui.gtnhrts.oresim.tab.cracker=Seed Recovery
 gui.gtnhrts.oresim.veins=Ore Veins
 gui.gtnhrts.oresim.oil=Oil/Gas
 gui.gtnhrts.oresim.radius=R:%dc
@@ -110,8 +110,8 @@ gui.gtnhrts.oresim.pattern.equal=Equal Spacing
 gui.gtnhrts.oresim.pattern.axis=Axis Symmetrical
 gui.gtnhrts.oresim.status.mining_tag=[MINING]
 gui.gtnhrts.oresim.status.seed_line=Seed: %d (%s) | Dim: %s | Pattern: %s
-gui.gtnhrts.oresim.status.no_seed=No World Seed set — enter manually or crack in SeedCracker tab
-gui.gtnhrts.oresim.need_seed_hint=Set or crack a world seed in the [SeedCracker] tab first.
+gui.gtnhrts.oresim.status.no_seed=No World Seed set — enter manually or crack in Seed Recovery tab
+gui.gtnhrts.oresim.need_seed_hint=Set or crack a world seed in the [Seed Recovery] tab first.
 gui.gtnhrts.oresim.no_veins=No matching GTNH ore veins found within %d chunks.
 gui.gtnhrts.oresim.no_oil=No Underground Oil/Gas fields found in this dimension.
 gui.gtnhrts.oresim.btn.mine=Mine >
@@ -128,7 +128,7 @@ gui.gtnhrts.oresim.source.none=None
 gui.gtnhrts.oresim.source.singleplayer=Singleplayer Auto
 gui.gtnhrts.oresim.source.saved=Saved Config
 gui.gtnhrts.oresim.source.manual=Manual
-gui.gtnhrts.oresim.source.cracked=SeedCracker
+gui.gtnhrts.oresim.source.cracked=Seed Recovery
 gui.gtnhrts.oresim.struct.gtnh_village=GTNH Village
 gui.gtnhrts.oresim.struct.lootgames_dungeon=LootGames Dungeon
 gui.gtnhrts.oresim.struct.ae2_meteorite=AE2 Meteorite
@@ -149,13 +149,13 @@ gui.gtnhrts.oresim.esp.hide_all=Hide All
 gui.gtnhrts.oresim.esp.alpha=Box Alpha: %d%%
 gui.gtnhrts.oresim.esp.no_dim_veins=No GTNH veins registered for dimension %s
 gui.gtnhrts.oresim.esp.vein_row=%s (Y:%d-%d, W:%d) — %s
-gui.gtnhrts.oresim.cracker.seed_title=World Seed (64-bit, or 48-bit S48 for GTNH OreSim):
+gui.gtnhrts.oresim.cracker.seed_title=World Seed (64-bit, or 48-bit S48 for GTNH Resource Radar):
 gui.gtnhrts.oresim.cracker.seed_lbl=Seed:
 gui.gtnhrts.oresim.cracker.apply=Apply
 gui.gtnhrts.oresim.cracker.auto_sp=Auto SP
 gui.gtnhrts.oresim.cracker.sp_read=Read Singleplayer seed: %d
 gui.gtnhrts.oresim.cracker.sp_only=Auto-detect only works in Singleplayer
-gui.gtnhrts.oresim.cracker.section_title=GTNH Client SeedCracker (GTNH Structures + GTNH Veins + Biomes)
+gui.gtnhrts.oresim.cracker.section_title=GTNH Client Seed Recovery (GTNH Structures + GTNH Veins + Biomes)
 gui.gtnhrts.oresim.cracker.stats1=Scanned Chunks: %d   |   GTNH Structures: %d   |   GTNH Ore Veins: %d
 gui.gtnhrts.oresim.cracker.stats2=Dungeons: %d   |   Biomes (64-bit Lift): %d   |   Entropy: %s / 48.0 bits
 gui.gtnhrts.oresim.cracker.autoscan=Auto-Scan: %s
@@ -174,7 +174,7 @@ gui.gtnhrts.oresim.cracker.applied=Applied seed: %d
 gui.gtnhrts.oresim.cracker.invalid_offset=Invalid 1.7.10 region offset for chunk (%d,%d) — offset must be 0..23!
 gui.gtnhrts.oresim.cracker.added_struct=Added %s @(%d,%d)
 gui.gtnhrts.oresim.cracker.invalid_int=Enter integer Chunk X and Chunk Z (e.g. blockX >> 4)
-gui.gtnhrts.oresim.footer_hint=Hotkey [O] OreSim | [P] Stop Mining | GTNH 2.9.0 Exact XSTR + Fnv1a64
+gui.gtnhrts.oresim.footer_hint=Hotkey [O] Resource Radar | [P] Stop Mining | GTNH 2.9.0 Exact XSTR + Fnv1a64
 gtnhrts.oresim.vein_name_fmt=%s Vein
 
 hud.gtnhrts.title=GTNH RTS Commander
@@ -184,11 +184,11 @@ hud.gtnhrts.progress=Progress: %d/%d done
 hud.gtnhrts.progress_parallel=  |  %d running in parallel
 hud.gtnhrts.run_tag=[RUN]
 hud.gtnhrts.more_pending=  ... +%d pending stage(s)
-hud.gtnhrts.oresim_miner=OreSim Miner: %s
+hud.gtnhrts.oresim_miner=Auto Mining: %s
 hud.gtnhrts.oresim_mined=Mined: %d ore block(s)
-hud.gtnhrts.baritone=Baritone: %s%s
+hud.gtnhrts.navigation=Navigation: %s%s
 hud.gtnhrts.mouse_locked=Mouse Locked (Auto) - Press [P] to Stop
-hud.gtnhrts.hotkeys=[G] RTS Build  [B] Craft  [O] OreSim  [K] NEI  [P] Stop  [H] HUD
+hud.gtnhrts.hotkeys=[G] RTS Build  [B] Craft  [O] Resource Radar  [K] NEI  [P] Stop  [H] HUD
 
 gtnhrts.station.crafting_table=Crafting Table
 gtnhrts.station.tic_crafting_station=Crafting Station
@@ -248,11 +248,11 @@ gtnhrts.dim.pluto=Pluto
 gtnhrts.dim.ross128b=Ross128b
 gtnhrts.dim.ross128ba=Ross128ba
 
-gtnhrts.baritone.state.idle=Idle
-gtnhrts.baritone.state.calculating=Calculating
-gtnhrts.baritone.state.following=Following
-gtnhrts.baritone.state.arrived=Arrived
-gtnhrts.baritone.state.failed=Failed
+gtnhrts.navigation.state.idle=Idle
+gtnhrts.navigation.state.calculating=Calculating
+gtnhrts.navigation.state.following=Following
+gtnhrts.navigation.state.arrived=Arrived
+gtnhrts.navigation.state.failed=Failed
 
 gtnhrts.plan.ready=Plan ready: %d stage(s) to make %dx %s
 gtnhrts.plan.invalid_target=Invalid target
@@ -288,11 +288,11 @@ chat.gtnhrts.hud_hidden=[GTNH-RTS] HUD hidden.
 chat.gtnhrts.auto_indexing=[GTNH-RTS] Auto-indexing %d uncached chest(s) (pure-client mode)...
 chat.gtnhrts.starting_job=[GTNH-RTS] Starting %dx %s (%d stage(s), %d stations scanned)
 chat.gtnhrts.stopped=[GTNH-RTS] Stopped active task and pathing.
-chat.gtnhrts.oresim_prefix=[OreSim-Baritone] 
-chat.gtnhrts.miner.stopped=[OreSim-Baritone] Mining stopped. Total mined: %d
-chat.gtnhrts.miner.inv_full=[OreSim-Baritone] Inventory full! Stopping after %d ore(s).
-chat.gtnhrts.miner.no_more_veins=[OreSim-Baritone] No more matching veins nearby. Total mined: %d
-chat.gtnhrts.miner.vein_complete=[OreSim-Baritone] Vein complete! Total mined: %d
+chat.gtnhrts.oresim_prefix=[RTS Mining]
+chat.gtnhrts.miner.stopped=[RTS Mining] Mining stopped. Total mined: %d
+chat.gtnhrts.miner.inv_full=[RTS Mining] Inventory full! Stopping after %d ore(s).
+chat.gtnhrts.miner.no_more_veins=[RTS Mining] No more matching veins nearby. Total mined: %d
+chat.gtnhrts.miner.vein_complete=[RTS Mining] Vein complete! Total mined: %d
 
 gtnhrts.job.completed=Completed: %dx %s
 gtnhrts.job.failed=Failed: %s
@@ -336,14 +336,14 @@ gtnhrts.cracker.need_structs=Need >= 1 GTNH anchor structure (GTNH Village / Igl
 gtnhrts.cracker.low_entropy=Low entropy (%s bits). Scan nearby GTNH ore veins or structures (need >=%s bits).
 gtnhrts.cracker.cracking_48=Cracking 48-bit seed (%d structs, %d GTNH veins, %s bits)...
 gtnhrts.cracker.no_match=No matching 48-bit seed found — verify structure coordinates
-gtnhrts.cracker.found_s48=Found S48=%d (%d candidates, %ss) — OreSim unlocked!
+gtnhrts.cracker.found_s48=Found S48=%d (%d candidates, %ss) — Resource Radar unlocked!
 gtnhrts.cracker.lifting=Lifting %d S48 candidate(s) to 64-bit via %d biomes...
 gtnhrts.cracker.cracked_64=CRACKED 64-bit Seed: %d (%ss)
-gtnhrts.cracker.cracked_s48_modded=Cracked S48=%d (modded biomes — GTNH OreSim 100%% valid!)
+gtnhrts.cracker.cracked_s48_modded=Cracked S48=%d (modded biomes — GTNH Resource Radar 100%% valid!)
 gtnhrts.cracker.error=Error: %s
 
 
-# Legit Ghost Projection, Baritone Placement, and GTNH Planner RTS Integration
+# Legit Ghost Projection, Automated Placement, and GTNH Planner RTS Integration
 gtnhrts.on=ON
 gtnhrts.paused=PAUSED
 gtnhrts.projection.batch_default=Batch Projection
@@ -471,7 +471,7 @@ gtnhrts.machine.chisel:chisel=Chisel
 gtnhrts.station.water_source=Water Source
 gtnhrts.machine.gtnhrts:water_source=Water Tank / Water Source
 hud.gtnhrts.mouse_locked_dyn=Mouse Locked (Auto) - Press [%s] to Stop
-hud.gtnhrts.hotkeys_dyn=[%s] 3D  [%s] Console  [%s] OreSim  [%s] Stop  [%s] HUD
+hud.gtnhrts.hotkeys_dyn=[%s] 3D  [%s] Console  [%s] Radar  [%s] Stop  [%s] HUD
 gtnhrts.action.fetching_ae2=Fetching materials from AE2 Wireless Terminal
 gui.gtnhrts.tree.tool_ready=Tool/Mold Ready
 gui.gtnhrts.tree.in_stock=In Stock

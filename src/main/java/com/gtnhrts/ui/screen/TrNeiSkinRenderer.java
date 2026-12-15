@@ -2,7 +2,7 @@ package com.gtnhrts.ui.screen;
 
 import com.gtnhrts.RtsConfig;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.nei.NeiBridge;
+import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;

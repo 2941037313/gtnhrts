@@ -1,13 +1,15 @@
 package com.gtnhrts.features.bees;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.execution.HeadlessContainerHelper;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.execution.actions.WalkAndOpenAction;
-import com.gtnhrts.execution.gui.GuiClickDriver;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.actions.IExecutionStep;
+import com.gtnhrts.production.execution.actions.WalkAndOpenAction;
+import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import net.minecraft.client.Minecraft;
 import net.minecraft.inventory.Container;
@@ -267,14 +269,14 @@ public final class BeeBreedingAutoController {
             }
 
             case WALK_AND_OPEN: {
-                com.gtnhrts.execution.actions.IExecutionStep.Status st = walkAction.tick(mc);
-                if (st == com.gtnhrts.execution.actions.IExecutionStep.Status.FAILED) {
+                IExecutionStep.Status st = walkAction.tick(mc);
+                if (st == IExecutionStep.Status.FAILED) {
                     if (activeApiaryPos != null) {
                         apiaryCooldownUntilMs.put(activeApiaryPos, System.currentTimeMillis() + PER_APIARY_COOLDOWN_MS);
                     }
                     scanCooldown = 10;
                     phase = Phase.SCAN_AND_PICK_APIARY;
-                } else if (st == com.gtnhrts.execution.actions.IExecutionStep.Status.DONE) {
+                } else if (st == IExecutionStep.Status.DONE) {
                     attemptedOutputSlots.clear();
                     phase = Phase.OPERATE_APIARY;
                 }
@@ -305,7 +307,7 @@ public final class BeeBreedingAutoController {
                 for (Object obj : open.inventorySlots) {
                     if (!(obj instanceof Slot)) continue;
                     Slot s = (Slot) obj;
-                    if (com.gtnhrts.execution.gui.ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+                    if (ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
                     int idx = s.getSlotIndex();
                     if (idx == 0 && queenSlot == null) {
                         queenSlot = s;
@@ -437,7 +439,7 @@ public final class BeeBreedingAutoController {
         for (Object obj : open.inventorySlots) {
             if (!(obj instanceof Slot)) continue;
             Slot s = (Slot) obj;
-            if (!com.gtnhrts.execution.gui.ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+            if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
             if (!s.getHasStack()) return true;
             ItemStack ex = s.getStack();
             if (ex != null
@@ -513,7 +515,7 @@ public final class BeeBreedingAutoController {
         for (Object obj : open.inventorySlots) {
             if (!(obj instanceof Slot)) continue;
             Slot s = (Slot) obj;
-            if (!com.gtnhrts.execution.gui.ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+            if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
             if (!s.getHasStack()) continue;
             BeeBreedingPlanner.BeeCandidate bc = inspectBee(s.getStack(), s.slotNumber);
             if (bc != null) out.add(bc);
@@ -611,7 +613,7 @@ public final class BeeBreedingAutoController {
                     Collections.unmodifiableList(muts),
                     Collections.unmodifiableList(species));
             cacheSnapshot = snap;
-            com.gtnhrts.core.ClientWarmupManager.logPerf("bees_registry_cache",
+            com.gtnhrts.client.lifecycle.ClientWarmupManager.logPerf("bees_registry_cache",
                     System.currentTimeMillis() - t0,
                     "species=" + species.size() + ", mutations=" + muts.size());
             return snap;

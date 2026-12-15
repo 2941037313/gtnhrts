@@ -1,13 +1,13 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.execution.ActiveMachineRun;
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.execution.actions.ChestIndexAction;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.actions.ChestIndexAction;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageCacheStore;
 import com.gtnhrts.world.WorldStation;

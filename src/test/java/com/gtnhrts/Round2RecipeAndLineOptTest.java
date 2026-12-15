@@ -1,29 +1,30 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.compat.FindItBridge;
-import com.gtnhrts.execution.ActiveMachineRun;
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.execution.actions.ChestIndexAction;
-import com.gtnhrts.execution.actions.CraftStationAction;
-import com.gtnhrts.execution.actions.MachineProcessAction;
-import com.gtnhrts.execution.actions.ProductionLineAction;
-import com.gtnhrts.execution.actions.StorageDepositAction;
-import com.gtnhrts.execution.actions.StorageFetchAction;
-import com.gtnhrts.execution.actions.TinkersCraftAction;
-import com.gtnhrts.execution.actions.TinkersSmelteryAction;
-import com.gtnhrts.lines.ProductionLine;
-import com.gtnhrts.lines.ProductionLineRecipeBridge;
-import com.gtnhrts.lines.VirtualMachineShadow;
-import com.gtnhrts.recipe.IRecipeSource;
-import com.gtnhrts.recipe.InGameRecipeSource;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionQueue;
-import com.gtnhrts.recipe.ReachabilityMap;
-import com.gtnhrts.recipe.RecipeStep;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.actions.ChestIndexAction;
+import com.gtnhrts.production.execution.actions.CraftStationAction;
+import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.execution.actions.ProductionLineAction;
+import com.gtnhrts.production.execution.actions.StorageDepositAction;
+import com.gtnhrts.production.execution.actions.StorageFetchAction;
+import com.gtnhrts.production.execution.actions.TinkersCraftAction;
+import com.gtnhrts.production.execution.actions.TinkersSmelteryAction;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
+import com.gtnhrts.production.lines.VirtualMachineShadow;
+import com.gtnhrts.production.recipe.IRecipeSource;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.ReachabilityMap;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
 
@@ -305,7 +306,7 @@ class Round2RecipeAndLineOptTest {
                     : Collections.emptyList();
 
             WorldStation bender = WorldStation.gtMachine(new BlockPos3(10, 64, 10), "gt.recipe.metalbender", "LV Bender", 1, 200, 1);
-            WorldStation table = new WorldStation(new BlockPos3(12, 64, 10), com.gtnhrts.world.StationType.CRAFTING_STATION,
+            WorldStation table = new WorldStation(new BlockPos3(12, 64, 10), StationType.CRAFTING_STATION,
                     "vanilla:crafting_table", "Crafting Table", 0, -1, -1);
 
             // 1) 拥有 8 个铁锭时（4 个供卷板机 + 4 个供锻造锤）：任务 0 规划卷板机，任务 1 扣减预留库存后自动改走工作台锤板！
@@ -477,7 +478,7 @@ class Round2RecipeAndLineOptTest {
                 .withNextTargetHint(hint);
         assertEquals(hint, sda.getNextTargetHint());
 
-        WorldStation bench = new WorldStation(new BlockPos3(15, 64, 15), com.gtnhrts.world.StationType.CRAFTING_STATION,
+        WorldStation bench = new WorldStation(new BlockPos3(15, 64, 15), StationType.CRAFTING_STATION,
                 "vanilla:crafting_table", "Bench", 0, -1, -1);
         ProductionPlan.PlannedStage craftStage = new ProductionPlan.PlannedStage(
                 0, step, bench, 1, 1, Collections.emptyMap(), Collections.emptyList());

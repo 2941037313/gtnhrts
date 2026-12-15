@@ -1,7 +1,7 @@
 package com.gtnhrts.features.crops;
 
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge;
+import com.gtnhrts.world.BlockPos3;
 import java.util.*;
 
 /** 不依赖世界的调度规则。作物同时生长，但同一时刻只有一块田能使用玩家。 */

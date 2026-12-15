@@ -1,6 +1,6 @@
 package com.gtnhrts.ui.planner;
 
-import com.gtnhrts.recipe.RecipeTreeNode;
+import com.gtnhrts.production.recipe.RecipeTreeNode;
 
 import java.util.ArrayList;
 import java.util.List;

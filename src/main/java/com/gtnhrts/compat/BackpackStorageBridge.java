@@ -1,12 +1,12 @@
 package com.gtnhrts.compat;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.world.ToolSet1710;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.execution.HeadlessContainerHelper;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.WorldStation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
@@ -40,8 +40,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>通用 NBT 背包/挎包/袋子（{@code Items} / {@code Inventory} / {@code inventory} / {@code ItemList}）</li>
  * </ul>
  * 每个随身携带或穿戴的背包都会获得一个位于 {@code y == -1100} 的确定性零走位虚拟 {@link BlockPos3} 坐标，
- * 使得 {@link com.gtnhrts.world.StationRegistry}、{@link com.gtnhrts.recipe.ProductionPlanner} 以及
- * {@link com.gtnhrts.execution.actions.StorageFetchAction} 能够原地读取并合法取出其中的物品！
+ * 使得 {@link com.gtnhrts.world.StationRegistry}、{@link com.gtnhrts.production.recipe.ProductionPlanner} 以及
+ * {@link com.gtnhrts.production.execution.actions.StorageFetchAction} 能够原地读取并合法取出其中的物品！
  */
 public final class BackpackStorageBridge {
     /** 所有虚拟随身/穿戴背包站点使用的哨兵 Y 坐标（对应 AE2_WIRELESS_POS 的 y=-1000）。 */
@@ -565,7 +565,7 @@ public final class BackpackStorageBridge {
 
     /**
      * 解析手动打开的背包 {@link Container} 对应哪个虚拟背包 {@link BlockPos3}，
-     * 以便 {@link com.gtnhrts.execution.TaskManager#trackManualStorageOpen} 缓存由服务端同步的背包（如 Eydamos、末影袋）！
+     * 以便 {@link com.gtnhrts.production.execution.TaskManager#trackManualStorageOpen} 缓存由服务端同步的背包（如 Eydamos、末影袋）！
      */
     public static BlockPos3 identifyOpenBackpackContainer(Minecraft mc, Container open) {
         if (mc == null || mc.thePlayer == null || open == null) return null;

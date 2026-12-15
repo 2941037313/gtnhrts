@@ -1,8 +1,8 @@
 package com.gtnhrts.world;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.nbt.CompressedStreamTools;
@@ -299,9 +299,9 @@ public final class StorageCacheStore {
         String resolvedDisp = disp;
         if (!id.contains("#fluid=")) {
             try {
-                net.minecraft.item.ItemStack st = com.gtnhrts.recipe.ItemKeyAdapter.toStack(ItemKey.of(id, meta, disp));
+                net.minecraft.item.ItemStack st = ItemKeyAdapter.toStack(ItemKey.of(id, meta, disp));
                 if (st != null && st.getItem() != null) {
-                    ItemKey live = com.gtnhrts.recipe.ItemKeyAdapter.fromStack(st);
+                    ItemKey live = ItemKeyAdapter.fromStack(st);
                     if (live != null) {
                         if (!live.oreTags.isEmpty()) {
                             if (mergedOres == null) mergedOres = new java.util.LinkedHashSet<>();

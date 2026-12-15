@@ -1,13 +1,13 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.recipe.IRecipeSource;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.NasaTier1Layout;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.IRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.NasaTier1Layout;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;

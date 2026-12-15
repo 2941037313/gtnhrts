@@ -1,14 +1,15 @@
 package com.gtnhrts.api.ui;
 
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.core.ClientWarmupManager;
+import com.gtnhrts.client.lifecycle.ClientWarmupManager;
+import com.gtnhrts.features.crops.CropPageState;
 import com.gtnhrts.features.crops.CropsFarmZone;
 import com.gtnhrts.features.crops.CropsFarmZoneStore;
 import com.gtnhrts.features.crops.CropsNhAutoController;
 import com.gtnhrts.features.crops.CropsNhPlanner;
 import com.gtnhrts.features.crops.CropsNhRegistryBridge;
-import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.world.BlockPos3;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -326,7 +327,7 @@ public final class CropsUiApi {
         }
         boolean ok = CropsFarmZoneStore.get().putZone(zone);
         if (ok) {
-            com.gtnhrts.features.crops.CropPageState.selectZone(CropsFarmZoneStore.get(), zid);
+            CropPageState.selectZone(CropsFarmZoneStore.get(), zid);
             invalidatePreviewCache();
         }
         return ok

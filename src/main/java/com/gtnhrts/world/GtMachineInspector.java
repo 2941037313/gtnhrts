@@ -1,8 +1,9 @@
 package com.gtnhrts.world;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.RecipeStep;
 import cpw.mods.fml.common.Loader;
 import gregtech.api.interfaces.ICleanroomReceiver;
 import gregtech.api.interfaces.IHeatingCoil;
@@ -1158,7 +1159,7 @@ public final class GtMachineInspector {
                     for (int i = 0; i < outCount; i++) {
                         net.minecraft.item.ItemStack st = gte.getStackInSlot(outStart + i);
                         if (st != null && st.stackSize > 0) {
-                            net.minecraftforge.fluids.FluidStack cfs = com.gtnhrts.recipe.ItemKeyAdapter.getContainedFluid(st);
+                            net.minecraftforge.fluids.FluidStack cfs = ItemKeyAdapter.getContainedFluid(st);
                             if (cfs != null && cfs.getFluid() != null && cfs.amount > 0
                                     && fluidName.equalsIgnoreCase(cfs.getFluid().getName())) {
                                 total += cfs.amount * st.stackSize;
@@ -1175,7 +1176,7 @@ public final class GtMachineInspector {
     /**
      * 读取 GT5U 单方块机器客户端 TileEntity 输出槽中当前存在的 {@code target} 物品数量。
      */
-    public static int getSingleblockOutputItemCount(World world, BlockPos3 pos, com.gtnhrts.recipe.ItemKey target) {
+    public static int getSingleblockOutputItemCount(World world, BlockPos3 pos, ItemKey target) {
         if (!GT_LOADED || world == null || pos == null || target == null || target.isFluid()) return 0;
         try {
             TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
@@ -1190,7 +1191,7 @@ public final class GtMachineInspector {
                     for (int i = 0; i < outCount; i++) {
                         net.minecraft.item.ItemStack st = gte.getStackInSlot(outStart + i);
                         if (st != null && st.stackSize > 0
-                                && com.gtnhrts.recipe.ItemKeyAdapter.stackMatches(st, target)) {
+                                && ItemKeyAdapter.stackMatches(st, target)) {
                             total += st.stackSize;
                         }
                     }
@@ -1714,7 +1715,7 @@ public final class GtMachineInspector {
     }
 
     /**
-     * 收集指定区块内危险 GT5U 方块的压缩 (x,y,z) 坐标，确保 Baritone 寻路时绝不会踩上
+     * 收集指定区块内危险 GT5U 方块的压缩 (x,y,z) 坐标，确保自动寻路时绝不会踩上
      * 高温/深冷流体管道（蒸汽/岩浆/熔融金属/深冷液）、裸露带电导线或正在喷气的蒸汽排气口（#71）。
      */
     public static java.util.Set<Long> collectHazardousTilePositions(World clientWorld,

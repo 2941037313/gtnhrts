@@ -1,10 +1,10 @@
 package com.gtnhrts.compat;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.NasaTier1Layout;
-import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.NasaTier1Layout;
+import com.gtnhrts.production.recipe.RecipeStep;
 import net.minecraft.item.ItemStack;
 
 import java.lang.reflect.Method;

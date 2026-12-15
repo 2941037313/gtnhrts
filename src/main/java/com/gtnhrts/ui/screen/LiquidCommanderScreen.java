@@ -1,5 +1,14 @@
 package com.gtnhrts.ui.screen;
 
+import com.gtnhrts.client.RtsKeyHandler;
+import com.gtnhrts.client.lifecycle.ClientWarmupManager;
+import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.QuestRecipeHints;
+import com.gtnhrts.world.WorldStation;
+
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.gtnhrts.RtsConfig;
@@ -13,25 +22,24 @@ import com.gtnhrts.api.ui.RegionDrawDraft;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
-import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.building.projection.RtsPlannerLinePanel;
+import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
+import com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintPanel;
+import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
+import com.gtnhrts.compat.nei.NeiBridge;
 import com.gtnhrts.features.crops.CropsFarmZone;
-import com.gtnhrts.ui.planner.RtsDummyContainer;
-import com.gtnhrts.ui.planner.UnifiedCommandDock;
-import com.gtnhrts.lines.ProductionLine;
-import com.gtnhrts.muonium.core.screens.ncm.PlayerIslandMotion;
-import com.gtnhrts.nei.NeiBridge;
-import com.gtnhrts.projection.RtsPlannerLinePanel;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.RecipeTreeNode;
-import com.gtnhrts.recipe.RecipeStep;
-import com.gtnhrts.recipe.InGameRecipeSource;
-import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionQueue;
-import com.gtnhrts.recipe.PinnedRecipeSpec;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.RecipeTreeNode;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
@@ -41,23 +49,24 @@ import com.gtnhrts.ui.glass.UiPrewarmer;
 import com.gtnhrts.ui.glass.UiScaleFrame;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
+import com.gtnhrts.ui.island.motion.PlayerIslandMotion;
+import com.gtnhrts.ui.planner.RtsDummyContainer;
+import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.ui.theme.RtsTheme;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
-import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
-import com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintPanel;
-import com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen;
 import net.minecraft.block.Block;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
-import net.minecraft.util.ResourceLocation;
+import com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintMaterial;
 import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
 
-import com.gtnhrts.nei.NeiFavoriteRecipes;
+import com.gtnhrts.compat.nei.NeiFavoriteRecipes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -233,8 +242,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private List<BlueprintPanel.BlueprintSummary> cachedBpFilterSrc;
     private String cachedBpFilterQuery = "\u0000";
     private List<BlueprintPanel.BlueprintSummary> cachedFilteredBlueprints = Collections.emptyList();
-    private BlueprintPanel.BlueprintSummary cachedBpMatsSrc;
-    private List<Map.Entry<ResourceLocation, Integer>> cachedSelectedBpMats = Collections.emptyList();
 
     private int cachedAiMsgCount = -1;
     private int cachedAiLastHash = 0;
@@ -327,6 +334,12 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
     }
 
+    private static String queueStatus(ProductionPlan plan) {
+        if (RtsUiApi.crafting().isPreviewPending()) return RtsI18n.zhEn("更新中", "Updating");
+        if (plan == null) return RtsI18n.zhEn("待规划", "Pending");
+        return plan.success ? RtsI18n.zhEn("就绪", "Ready") : RtsI18n.zhEn("缺前置", "Blocked");
+    }
+
     private void refreshSnapshotsIfNeeded(boolean force) {
         long now = System.currentTimeMillis();
         if (!force && cachedGlobalStatus != null && (now - lastSnapshotMs) < 120L) {
@@ -334,6 +347,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         lastSnapshotMs = now;
         cachedGlobalStatus = RtsUiApi.get().getGlobalStatus();
+        RtsUiApi.crafting().observeQueuePreview();
         cachedQueueEntries = RtsUiApi.crafting().getQueueEntries();
         cachedActiveJob = RtsUiApi.crafting().getActiveJob();
         cachedAutoBuild = RtsUiApi.projection().getStatus().autoBuildEnabled;
@@ -554,11 +568,23 @@ public final class LiquidCommanderScreen extends GuiContainer {
     private void openRecipeChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, int x, int y) {
         if (entry == null || entry.getLastPlan() == null || node.item == null) return;
         cancelRecipeChoices();
+        ItemKey item = entry.getLastPlan().rootTree == node ? entry.target : node.item;
+        // 缺乙烯或化反时，整单可执行性筛选会隐藏全部聚合路线。先展示可按本单选用的实际配方。
+        if (ProductionPlanner.isMoltenPolyethylene(item)) {
+            openDiagnosticChoices(entry, node, x, y);
+            return;
+        }
+        openFeasibleChoices(entry, node, item, x, y);
+    }
+
+    private void openFeasibleChoices(ProductionQueue.QueueEntry entry, RecipeTreeNode node, ItemKey item, int x, int y) {
         recipeChoiceEntry = entry;
         recipeChoiceNode = node;
-        recipeChoiceItem = entry.getLastPlan().rootTree == node ? entry.target : node.item;
+        recipeChoiceItem = item;
         recipeChoiceOptions = new ArrayList<>();
-        if (!entry.getLastPlan().success || entry.hasRoutePin(recipeChoiceItem)) {
+        addDisableAction(recipeChoiceOptions, entry, node);
+        if (!entry.getLastPlan().success || entry.hasRoutePin(recipeChoiceItem)
+                || ProductionPlanner.isMoltenPolyethylene(item)) {
             recipeChoiceOptions.add(LiquidWidgets.MenuOption.item(
                     RtsI18n.zhEn("按指定配方查缺料…", "Inspect a specific recipe…"), false,
                     () -> openDiagnosticChoices(entry, node, x, y)));
@@ -568,7 +594,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         ui.openContextMenu(RECIPE_CHOICE_MENU, x, y, RtsI18n.zhEn("可制作配方 · ", "Available recipes · ")
                 + node.item.displayName, recipeChoiceOptions);
         CraftingUiApi.get().refreshChoiceStations();
-        if (com.gtnhrts.core.ClientWarmupManager.get().isStationScanPending()) {
+        if (ClientWarmupManager.get().isStationScanPending()) {
             recipeChoices = CraftingUiApi.get().previewRecipeChoices(entry, node, true);
         }
         waitingForChoiceScan = true;
@@ -576,7 +602,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
     }
 
     private static String questMaterialLabel(RecipeStep step) {
-        return com.gtnhrts.recipe.QuestRecipeHints.current().score(step) > 0
+        return QuestRecipeHints.current().score(step) > 0
                 ? RtsI18n.zhEn("任务材料吻合 · ", "Quest materials match · ") : "";
     }
 
@@ -585,24 +611,71 @@ public final class LiquidCommanderScreen extends GuiContainer {
         cancelRecipeChoices();
         ItemKey item = entry.getLastPlan().rootTree == node ? entry.target : node.item;
         List<LiquidWidgets.MenuOption> options = new ArrayList<>();
+        addDisableAction(options, entry, node);
         if (entry.hasRoutePin(item)) {
             options.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("恢复默认选择", "Restore default"), false,
                     () -> applyDiagnosticChoice(entry, item, null)));
         }
+        boolean pe = ProductionPlanner.isMoltenPolyethylene(item);
+        if (pe) {
+            options.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("只看当前可制作的配方…", "Show feasible recipes…"),
+                    false, () -> openFeasibleChoices(entry, node, item, x, y)));
+        }
         String selected = ProductionQueue.lookupPinnedValue(ProductionQueue.get().getEffectivePinnedRecipes(entry), item);
-        for (RecipeStep step : ProductionPlanner.diagnosticRecipeChoices(item, InGameRecipeSource.get())) {
+        List<RecipeStep> indexed = ProductionPlanner.diagnosticRecipeChoices(item, InGameRecipeSource.get());
+        for (RecipeStep step : indexed) {
             String pin = PinnedRecipeSpec.encodeIndexedChoice(step);
             String station = RtsI18n.machineName(step.machineId);
             options.add(new LiquidWidgets.MenuOption(PinnedRecipeSpec.buildSummaryHint(step),
                     questMaterialLabel(step) + station + (step.minTier > 0 ? " (T" + step.minTier + ")" : "")
-                            + " · " + step.primaryOutput.displayName + " ×" + step.primaryOutputCount,
+                            + " · " + (pe ? step.primaryOutputCount + " mB" : step.primaryOutput.displayName + " ×" + step.primaryOutputCount),
                     null, PinnedRecipeSpec.matchesExactRecipe(step, selected), false, false,
                     () -> applyDiagnosticChoice(entry, item, pin)));
         }
-        if (options.isEmpty()) options.add(LiquidWidgets.MenuOption.item(
-                RtsI18n.zhEn("未收录该物品的配方", "No indexed recipes for this item"), false, null));
+        if (indexed.isEmpty()) options.add(LiquidWidgets.MenuOption.item(
+                RtsI18n.zhEn("没有已启用的配方", "No enabled recipes for this item"), false, null));
         ui.openContextMenu("craft_diagnostic_choices", x, y,
-                RtsI18n.zhEn("本单诊断配方 · ", "Recipe for this order · ") + item.displayName, options);
+                (pe ? RtsI18n.zhEn("本单选用 · ", "Use for this order · ")
+                        : RtsI18n.zhEn("本单诊断配方 · ", "Recipe for this order · ")) + item.displayName, options);
+    }
+
+    private void addDisableAction(List<LiquidWidgets.MenuOption> options, ProductionQueue.QueueEntry entry,
+                                  RecipeTreeNode node) {
+        RecipeStep step = node.recipe;
+        if (step == null || ProductionQueue.get().disabledRecipes().contains(step)) return;
+        options.add(new LiquidWidgets.MenuOption(
+                RtsI18n.zhEn("禁用当前配方 · ", "Disable recipe · ") + RtsI18n.machineName(step.machineId),
+                PinnedRecipeSpec.buildSummaryHint(step), RtsIcons.Icon.CLOSE, false, false, true, () -> {
+                    ProductionQueue.get().disableRecipe(step);
+                    refreshDisabledRecipes(entry);
+                    showToast(RtsI18n.zhEn("已在当前世界禁用此配方，可在「已禁用」中恢复",
+                            "Recipe disabled in this world. Restore it under Disabled."));
+                }));
+    }
+
+    private void openDisabledRecipes(ProductionQueue.QueueEntry entry, int x, int y) {
+        cancelRecipeChoices();
+        List<LiquidWidgets.MenuOption> options = new ArrayList<>();
+        ProductionQueue.get().disabledRecipes().entries().forEach((signature, saved) ->
+                options.add(new LiquidWidgets.MenuOption(
+                        RtsI18n.zhEn("恢复 · ", "Restore · ") + saved.name + " · " + RtsI18n.machineName(saved.machine),
+                        saved.ingredients, null, false, false, false, () -> {
+                            ProductionQueue.get().restoreRecipe(signature);
+                            refreshDisabledRecipes(entry);
+                            showToast(RtsI18n.zhEn("已恢复配方 · ", "Restored · ") + saved.name);
+                        })));
+        ui.openContextMenu("craft_disabled", x, y, RtsI18n.zhEn("当前世界已禁用 · 点击恢复",
+                "Disabled in this world · Click to restore"), options);
+    }
+
+    private void refreshDisabledRecipes(ProductionQueue.QueueEntry entry) {
+        ui.closePopup();
+        cancelRecipeChoices();
+        pendingDiagnosticPreview = entry;
+        collapsedTreePaths.clear();
+        cachedFlatTreeRoot = null;
+        lastSnapshotMs = 0L;
+        CraftingUiApi.get().requestQueuePreview();
     }
 
     private ProductionQueue.QueueEntry pendingDiagnosticPreview;
@@ -635,7 +708,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             cancelRecipeChoices();
             return;
         }
-        if (waitingForChoiceScan && !com.gtnhrts.core.ClientWarmupManager.get().isStationScanPending()) {
+        if (waitingForChoiceScan && !ClientWarmupManager.get().isStationScanPending()) {
             waitingForChoiceScan = false;
             CraftingUiApi.RecipeChoices checked = CraftingUiApi.get().previewRecipeChoices(recipeChoiceEntry, recipeChoiceNode, false);
             if (checked != recipeChoices) {
@@ -671,7 +744,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 if (!recipeChoices.failed && recipeChoiceNode != null) {
                     ProductionPlan current = recipeChoiceEntry.getLastPlan();
                     List<ProductionPlan.MissingRequirement> gaps = current != null && recipeChoiceNode == current.rootTree
-                            ? current.missing : com.gtnhrts.recipe.ProductionPlanner.collectLeafMissingRequirements(recipeChoiceNode);
+                            ? current.missing : ProductionPlanner.collectLeafMissingRequirements(recipeChoiceNode);
                     for (ProductionPlan.MissingRequirement gap : gaps) {
                         if (gap.item == null) continue;
                         String label = gap.stationMissing ? gap.reason : RtsI18n.zhEn("缺少 ", "Missing ")
@@ -706,10 +779,11 @@ public final class LiquidCommanderScreen extends GuiContainer {
     @Override
     public void onGuiClosed() {
         extraPages.flushCropStats();
+        ui.closePopup();
         cancelRecipeChoices();
         super.onGuiClosed();
         // 关闭 RTS 指挥台界面时，若当前 openContainer 仍为虚拟 RtsDummyContainer，则安全恢复为原版 inventoryContainer，防止槽位错位
-        com.gtnhrts.execution.HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
+        HeadlessContainerHelper.restorePlayerContainerOnRtsScreenClosed(this.mc, this.inventorySlots);
         ui.releaseImeFocus();
         Keyboard.enableRepeatEvents(false);
         transitionOpened = false;
@@ -741,7 +815,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return false;
     }
 
-    /** 供 {@link com.gtnhrts.nei.RtsNeiGuiHandler} 在 Minecraft GUI 缩放坐标系下调用的遮挡判定。 */
+    /** 供 {@link com.gtnhrts.compat.nei.RtsNeiGuiHandler} 在 Minecraft GUI 缩放坐标系下调用的遮挡判定。 */
     public boolean isPointInRtsPanel(int mcMouseX, int mcMouseY) {
         return mcMouseX >= this.guiLeft && mcMouseX < this.guiLeft + this.xSize
                 && mcMouseY >= this.guiTop && mcMouseY < this.guiTop + this.ySize;
@@ -1081,7 +1155,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         String curLang = RtsI18n.activeLanguageCode();
         if (!curLang.equals(lastSyncedLangCode)) {
-            RESOURCE_NAME_CACHE.clear();
             lastOmniQuery = "\u0000";
             lastCraftSearchQuery = "\u0000";
             cachedAiMsgCount = -1;
@@ -1273,10 +1346,10 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         // 3. 匹配已预测矿脉（当世界种子已知时）
         if (cachedOreStatus != null && cachedOreStatus.hasSeed && out.size() < 6) {
-            List<com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult> veins =
+            List<GtnhOreSimulator.VeinSearchResult> veins =
                     RtsUiApi.oresim().findNearestVeins(rawQuery, 16, 2);
             for (int i = 0; i < veins.size() && out.size() < 6; i++) {
-                final com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult vp = veins.get(i);
+                final GtnhOreSimulator.VeinSearchResult vp = veins.get(i);
                 out.add(new OmniHit(RtsI18n.zhEn("矿脉", "Vein"), "warn", vp.roll.vein.displayName + " (" + Math.round(vp.distanceBlocks) + "m)",
                         vp.roll.vein.summaryOres() + RtsI18n.zhEn(" · 点击打开矿脉雷达", " · Click to open Ore Radar"), new Runnable() {
                             @Override
@@ -1525,7 +1598,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     if (labelAlpha > 0.05f) {
                         String statTxt = activeJobMatch && cachedActiveJob.totalStages > 0
                                 ? (Math.round(100.0 * cachedActiveJob.completedStages / cachedActiveJob.totalStages) + "%")
-                                : (ready ? RtsI18n.zhEn("就绪", "Ready") : RtsI18n.zhEn("待规划", "Pending"));
+                                : queueStatus(qe.lastPlan);
                         int statW = (int) Math.ceil(fCnt.width(statTxt)) + 4;
                         int nameMaxW = Math.max(24, rowW - 32 - statW);
                         fTaskName.draw(fTaskName.trim(qe.displayName + " ×" + qe.count, nameMaxW),
@@ -1742,7 +1815,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         boolean hasJob = job != null && job.active;
         boolean jobPaused = hasJob && job.isPausedOrSuspended();
         boolean activelyRunning = (hasJob && !jobPaused)
-                || (!hasJob && com.gtnhrts.execution.TaskManager.get().isAutoControlActive());
+                || (!hasJob && TaskManager.get().isAutoControlActive());
         boolean autoBuild = cachedAutoBuild;
 
         // 顶部 2px TRM-UI 总进度条
@@ -1764,7 +1837,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
         RtsTrueTypeFont fT1 = RtsTrueTypeFont.bold(13.0f);
         RtsTrueTypeFont fT2 = RtsTrueTypeFont.regular(11.0f);
-        String stopKey = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
+        String stopKey = RtsKeyHandler.stopAllKeyLabel();
         String t1 = hasJob ? (job.targetName + " ×" + job.targetCount) : RtsI18n.zhEn("生产队列空闲", "Production Queue Idle");
         String t2;
         if (hasJob) {
@@ -1799,7 +1872,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         if (ui.drawIconButton(cx - 60, cy, 38, 38, activelyRunning ? RtsIcons.Icon.PAUSE : RtsIcons.Icon.PLAY, "primary", mx, my, new Runnable() {
             @Override
             public void run() {
-                String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
+                String msg = TaskManager.get().togglePauseOrStopFromHotkey();
                 if (msg != null && !msg.isEmpty()) {
                     showToast(msg);
                 } else {
@@ -1860,9 +1933,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
         for (final CraftingUiApi.QueueEntrySnapshot qe : cachedQueueEntries) {
             boolean ready = qe.lastPlan != null && qe.lastPlan.success;
             int stages = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
-            String sub = "×" + qe.count + " · " + (ready
+            String sub = "×" + qe.count + " · " + (ready && !cr.isPreviewPending()
                     ? RtsI18n.zhEn("就绪 " + stages + " 阶段", "Ready · " + stages + (stages == 1 ? " stage" : " stages"))
-                    : RtsI18n.zhEn("待规划", "Pending"));
+                    : queueStatus(qe.lastPlan));
             queueOpts.add(new LiquidWidgets.MenuOption(
                     qe.displayName, sub, RtsIcons.Icon.CRAFTING, qe.selected, false, false,
                     new Runnable() {
@@ -2153,8 +2226,8 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     runLbl, "primary", mx, my, new Runnable() {
                         @Override
                         public void run() {
-                            if (job.active || com.gtnhrts.execution.TaskManager.get().isAutoControlActive()) {
-                                String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
+                            if (job.active || TaskManager.get().isAutoControlActive()) {
+                                String msg = TaskManager.get().togglePauseOrStopFromHotkey();
                                 if (msg != null && !msg.isEmpty()) showToast(msg);
                             } else {
                                 showToast(RtsUiApi.crafting().startQueueAll().message);
@@ -2752,7 +2825,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         }
         ItemStack resolved = null;
         try {
-            resolved = com.gtnhrts.recipe.ItemKeyAdapter.toStack(key);
+            resolved = ItemKeyAdapter.toStack(key);
         } catch (Throwable ignored) {}
         if (treeIconCache.size() > 512) treeIconCache.clear();
         treeIconCache.put(key, resolved);
@@ -2839,11 +2912,15 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 fBold.draw(fBold.trim(qe.displayName + "  ×" + qe.count, rowW - 260), x + 44, ry + 8, pal.ink);
                 boolean planReady = qe.lastPlan != null && qe.lastPlan.success;
                 int stageCnt = qe.lastPlan != null ? qe.lastPlan.stages.size() : 0;
-                fSub.draw(planReady
-                                ? RtsI18n.zhEn("规划就绪 · 共 " + stageCnt + " 阶段",
-                                        "Plan ready · " + stageCnt + (stageCnt == 1 ? " stage" : " stages"))
-                                : RtsI18n.zhEn("待扫描或缺少原料", "Needs scan or missing inputs"),
-                        x + 44, ry + 25, planReady ? pal.trmOk() : pal.muted);
+                String detail = queueStatus(qe.lastPlan);
+                if (!cr.isPreviewPending() && qe.lastPlan != null) {
+                    detail = planReady
+                            ? RtsI18n.zhEn("规划就绪 · 共 " + stageCnt + " 阶段",
+                                    "Plan ready · " + stageCnt + (stageCnt == 1 ? " stage" : " stages"))
+                            : qe.lastPlan.availabilitySummary();
+                }
+                fSub.draw(fSub.trim(detail, Math.max(40, rowW - 244)), x + 44, ry + 25,
+                        planReady && !cr.isPreviewPending() ? pal.trmOk() : pal.muted);
                 ui.addHit(x, ry, Math.max(80, rowW - 196), 44, new Runnable() {
                     @Override public void run() { cr.setSelectedQueueIndex(qe.index); lastSnapshotMs = 0L; }
                 });
@@ -2886,14 +2963,14 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 if (qe.selected) { sel = qe; break; }
             }
             if (sel == null && !cachedQueueEntries.isEmpty()) sel = cachedQueueEntries.get(0);
-            final com.gtnhrts.recipe.ProductionQueue.QueueEntry diagEntry =
-                    com.gtnhrts.recipe.ProductionQueue.get().getLastDiagnosticEntry();
+            final ProductionQueue.QueueEntry diagEntry =
+                    ProductionQueue.get().getLastDiagnosticEntry();
             boolean useDiagnostic = (diagEntry != null && diagEntry.getLastPlan() != null
                     && diagEntry.getLastPlan().rootTree != null)
                     && (!cr.isPreviewPending() || sel == null || sel.entryId.equals(diagEntry.entryId))
                     && (sel == null || sel.lastPlan == null || sel.lastPlan.rootTree == null
                     || (sel.lastPlan.success && !diagEntry.getLastPlan().success));
-            final com.gtnhrts.recipe.ProductionPlan activeTreePlan = useDiagnostic
+            final ProductionPlan activeTreePlan = useDiagnostic
                     ? diagEntry.getLastPlan()
                     : (sel != null ? sel.lastPlan : null);
             final ProductionQueue.QueueEntry effEntryObj = useDiagnostic ? diagEntry
@@ -2946,7 +3023,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         RtsI18n.zhEn("关闭诊断", "Dismiss"), "ghost", mx, my, new Runnable() {
                     @Override
                     public void run() {
-                        com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
+                        ProductionQueue.get().clearLastDiagnosticPlan();
                         cachedFlatTreeRoot = null;
                         lastSnapshotMs = 0L;
                     }
@@ -2960,11 +3037,18 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 btnCursor += 124;
             }
 
+            int disabledCount = ProductionQueue.get().disabledRecipes().entries().size();
+            if (disabledCount > 0) {
+                ui.drawIconTextButton(btnCursor, by, 104, 30, null,
+                        RtsI18n.zhEn("已禁用", "Disabled") + " (" + disabledCount + ")", "ghost", mx, my,
+                        () -> openDisabledRecipes(effEntryObj, mx, my), null);
+                btnCursor += 110;
+            }
             // 右侧配方树筛选与分支折叠/展开按钮组
             int filterW = 128;
             int expandAllW = 78;
             int filterX = Math.max(btnCursor + 6, x + w - filterW - expandAllW - 6);
-            if (showTreeControls) ui.drawIconTextButton(filterX, by, filterW, 30, null,
+            if (showTreeControls && filterX + filterW <= x + w + 2) ui.drawIconTextButton(filterX, by, filterW, 30, null,
                     RtsI18n.zhEn("仅展开缺料分支", "Missing Only"),
                     treeMissingOnly ? "on" : "ghost", mx, my, new Runnable() {
                         @Override
@@ -3013,7 +3097,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                             activePill ? "on" : "ghost", mx, my, new Runnable() {
                                 @Override
                                 public void run() {
-                                    com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
+                                    ProductionQueue.get().clearLastDiagnosticPlan();
                                     cr.setSelectedQueueIndex(qe.index);
                                     collapsedTreePaths.clear();
                                     cachedFlatTreeRoot = null;
@@ -3096,7 +3180,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     fTag.draw(hdr, x + 20, barY + 7, pal.trmDanger());
                     int px = x + 22 + (int) Math.ceil(fTag.width(hdr));
                     for (int mi = 0; mi < activeTreePlan.missing.size(); mi++) {
-                        final com.gtnhrts.recipe.ProductionPlan.MissingRequirement mr = activeTreePlan.missing.get(mi);
+                        final ProductionPlan.MissingRequirement mr = activeTreePlan.missing.get(mi);
                         if (mr == null || mr.item == null) continue;
                         String mReason = mr.reason != null ? mr.reason : "";
                         boolean missStation = mr.stationMissing;
@@ -3136,7 +3220,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 int vis = Math.max(1, listH / rowH);
                 int tScroll = ui.registerScrollRegion("craft_tree_nodes", x + 10, listTop, w - 20, listH, flat.size(), vis);
                 int rowW = flat.size() > vis ? (w - 34) : (w - 24);
-                final Map<String, String> activePinsMap = com.gtnhrts.recipe.ProductionQueue.get().getEffectivePinnedRecipes(effEntryObj);
+                final Map<String, String> activePinsMap = ProductionQueue.get().getEffectivePinnedRecipes(effEntryObj);
                 int ny = listTop;
                 for (int i = tScroll; i < flat.size() && ny + cardH <= treeY + treeH - 6; i++) {
                     final TreeFilterPolicy.FlatNode fn = flat.get(i);
@@ -3180,7 +3264,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     int chipW = ui.drawChip(this.fontRendererObj, chipX, ny + 9, chipTxt, tone);
 
                     Runnable pickRecipe = () -> openRecipeChoices(effEntryObj, node, mx, my);
-                    if (hov) ui.deferTooltip(RtsI18n.zhEn("右键选择可制作的配方", "Right-click to choose a feasible recipe"), mx, my);
+                    if (hov) ui.deferTooltip(node.recipe == null
+                            ? RtsI18n.zhEn("右键选择配方", "Right-click to choose a recipe")
+                            : RtsI18n.zhEn("右键选择或禁用当前配方", "Right-click to choose or disable this recipe"), mx, my);
                     // 分支折叠/展开切换箭头 [▾] / [▸] + ItemStack 物品图标
                     int curX = rxRow + 8;
                     if (fn.expandable) {
@@ -3207,9 +3293,9 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         curX += 28;
                     }
 
-                    String nodePinSpec = com.gtnhrts.recipe.ProductionQueue.lookupPinnedValue(activePinsMap, node.item);
+                    String nodePinSpec = ProductionQueue.lookupPinnedValue(activePinsMap, node.item);
                     boolean nodeIsPinned = nodePinSpec != null && !nodePinSpec.isEmpty();
-                    String pinHint = nodeIsPinned ? com.gtnhrts.recipe.PinnedRecipeSpec.summaryHintOf(nodePinSpec) : "";
+                    String pinHint = nodeIsPinned ? com.gtnhrts.production.recipe.PinnedRecipeSpec.summaryHintOf(nodePinSpec) : "";
                     if (nodeIsPinned && !pinHint.isEmpty() && !status.contains(pinHint)) {
                         status = status + " · " + pinHint;
                     }
@@ -3227,7 +3313,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                         public void run() {
                             if (node.item != null) {
                                 ItemStack st = resolveTreeIcon(node.item);
-                                com.gtnhrts.recipe.ProductionQueue.get().beginRecipeResolution(node.item, st);
+                                ProductionQueue.get().beginRecipeResolution(node.item, st);
                                 NeiBridge.openRecipesFor(node.item, st);
                             }
                         }
@@ -3354,6 +3440,26 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
     // ======================== 路由 4：蓝图库与 GTNH Planner（1:1 Web 预览版） ========================
 
+    private void askDeleteBlueprint(BlueprintPanel.BlueprintSummary bp, int x, int y) {
+        Runnable confirm = BlueprintPanel.prepareDeleteForConsole(bp.fileName);
+        if (confirm == null) {
+            showToast(BlueprintPanel.lastStatusMessage());
+            refreshBlueprintsSnapshot();
+            return;
+        }
+        List<LiquidWidgets.MenuOption> options = new ArrayList<>();
+        options.add(LiquidWidgets.MenuOption.item(RtsI18n.zhEn("取消", "Cancel"), false, ui::closePopup));
+        options.add(new LiquidWidgets.MenuOption(
+                RtsI18n.zhEn("确认删除", "Delete permanently"), bp.fileName, RtsIcons.Icon.CLOSE,
+                false, true, true, () -> {
+                    ui.closePopup();
+                    confirm.run();
+                    showToast(BlueprintPanel.lastStatusMessage());
+                    refreshBlueprintsSnapshot();
+                }));
+        ui.openContextMenu("bp_delete", x, y, RtsI18n.zhEn("删除蓝图？", "Delete blueprint?"), options);
+    }
+
     private void renderBlueprints(int x, int y, int w, int h, int mx, int my) {
         RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         RtsTrueTypeFont fTitle = RtsTrueTypeFont.bold(19f);
@@ -3375,17 +3481,20 @@ public final class LiquidCommanderScreen extends GuiContainer {
             }
         }, null);
         ui.drawIconTextButton(x + w - 144, y + 2, 144, 30, RtsIcons.Icon.RESUME,
-                RtsI18n.zhEn("刷新蓝图/Planner", "Refresh All"), "ghost", mx, my, new Runnable() {
-            @Override
-            public void run() {
-                BlueprintPanel.reload();
-                RtsPlannerLinePanel.get().refreshNow();
-                lastSlowSnapshotMs = 0L;
-                refreshSnapshotsIfNeeded(true);
-                showToast(RtsI18n.zhEn("已刷新本地蓝图库 (" + cachedBpCount + ") 与 Planner 产线 (" + cachedPlannerCount + ")",
-                        "Refreshed Blueprints (" + cachedBpCount + ") & Planner lines (" + cachedPlannerCount + ")"));
-            }
-        }, null);
+                "library".equals(bpSubTab)
+                        ? (BlueprintPanel.isLibraryLoading() ? RtsI18n.zhEn("读取中…", "Loading…") : RtsI18n.zhEn("刷新蓝图库", "Reload library"))
+                        : RtsI18n.zhEn("刷新产线", "Reload lines"), "ghost", mx, my, () -> {
+                    if ("library".equals(bpSubTab)) {
+                        BlueprintPanel.reload(() -> {
+                            refreshBlueprintsSnapshot();
+                            showToast(BlueprintPanel.lastStatusMessage());
+                        });
+                    } else {
+                        RtsPlannerLinePanel.get().refreshNow();
+                        refreshPlannerSnapshot(true);
+                        showToast(RtsI18n.zhEn("已刷新产线", "Planner refreshed"));
+                    }
+                }, null);
 
         int ty = y + 46;
         final String[] bpTabs = { "library", "planner" };
@@ -3414,35 +3523,34 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     RtsI18n.zhEn("目录", "Folder"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
-                    BlueprintPanel.openFolderForConsole();
-                    showToast(RtsI18n.zhEn("已打开本地蓝图目录", "Opened local blueprints folder"));
+                    BlueprintPanel.openFolderForConsole(() -> showToast(BlueprintPanel.lastStatusMessage()));
                 }
             }, null);
 
             String bq = inBpSearch.value.trim().toLowerCase(Locale.ROOT);
             if (cachedBpFilterSrc != cachedBlueprints || !bq.equals(cachedBpFilterQuery)) {
+                if (!bq.equals(cachedBpFilterQuery)) {
+                    ui.setScrollOffset("bp_lib_list", 0);
+                    ui.setScrollOffset("bp_mats_list", 0);
+                }
                 cachedBpFilterSrc = cachedBlueprints;
                 cachedBpFilterQuery = bq;
                 List<BlueprintPanel.BlueprintSummary> built = new ArrayList<>();
                 for (BlueprintPanel.BlueprintSummary b : cachedBlueprints) {
-                    if (!bq.isEmpty() && !b.name.toLowerCase(Locale.ROOT).contains(bq)
-                            && !b.fileName.toLowerCase(Locale.ROOT).contains(bq)
-                            && !b.formatLabel.toLowerCase(Locale.ROOT).contains(bq)) {
-                        continue;
-                    }
-                    built.add(b);
+                    if (b.matches(bq)) built.add(b);
                 }
                 cachedFilteredBlueprints = built;
             }
             List<BlueprintPanel.BlueprintSummary> filtered = cachedFilteredBlueprints;
 
             BlueprintPanel.BlueprintSummary selected = null;
+            if (bpSelectedFile.isEmpty()) bpSelectedFile = BlueprintPanel.getSelectedBlueprintFileName();
             for (BlueprintPanel.BlueprintSummary b : filtered) {
                 if (b.fileName.equals(bpSelectedFile)) { selected = b; break; }
             }
             if (selected == null && !filtered.isEmpty()) {
                 selected = filtered.get(0);
-                bpSelectedFile = selected.fileName;
+                if (bq.isEmpty()) bpSelectedFile = selected.fileName;
             }
 
             int listY = by + 50;
@@ -3466,24 +3574,19 @@ public final class LiquidCommanderScreen extends GuiContainer {
                     @Override
                     public void run() {
                         bpSelectedFile = bp.fileName;
-                        BlueprintPanel.selectBlueprintForConsole(bp.fileName);
+                        ui.setScrollOffset("bp_mats_list", 0);
                     }
                 });
-                ui.drawIconButton(x + 12 + rowW - 30, ry + 8, 24, 24, RtsIcons.Icon.CLOSE, "danger", mx, my, new Runnable() {
-                    @Override
-                    public void run() {
-                        BlueprintPanel.deleteBlueprintForConsole(bp.fileName);
-                        lastSlowSnapshotMs = 0L;
-                        refreshSnapshotsIfNeeded(true);
-                        showToast(RtsI18n.zhEn("已删除蓝图：" + bp.name, "Deleted blueprint: " + bp.name));
-                    }
-                });
+                ui.drawIconButton(x + 12 + rowW - 30, ry + 8, 24, 24, RtsIcons.Icon.CLOSE,
+                        "danger", mx, my, () -> askDeleteBlueprint(bp, mx, my));
                 ry += rowStep;
             }
             ui.drawThinScrollBar(x + leftW - 12, listY + 2, listH - 4, bScroll, vis, filtered.size());
             if (filtered.isEmpty()) {
                 List<String> emptyLines = fSub.wrap(
-                        RtsI18n.zhEn("暂无本地蓝图。点击右上角「在 3D 中收集蓝图」框选现有建筑，或放入 .nbt / .schematic 文件。",
+                        BlueprintPanel.isLibraryLoading() ? RtsI18n.zhEn("正在读取蓝图…", "Loading blueprints…")
+                        : !bq.isEmpty() ? RtsI18n.zhEn("没有匹配的蓝图，请换个关键词。", "No matches. Try another search.")
+                        : RtsI18n.zhEn("暂无本地蓝图。点击右上角「在 3D 中收集蓝图」框选现有建筑，或放入 .nbt / .schematic 文件。",
                                 "No local blueprints found. Click Capture in 3D above to copy a structure, or drop .nbt / .schematic files into the folder."),
                         Math.max(80, leftW - 40), 3);
                 int boxH = Math.max(48, 16 + emptyLines.size() * 15);
@@ -3502,7 +3605,17 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 int fmtW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(selBp.formatLabel)) + 16;
                 fBold.draw(fBold.trim(selBp.name, Math.max(60, rightW - 36 - fmtW)), rightX + 16, by + 12, pal.ink);
                 ui.drawChip(this.fontRendererObj, rightX + rightW - 16 - fmtW, by + 10, selBp.formatLabel, "accent");
-                int rotDeg = BlueprintPanel.getYRotationSteps() * 90;
+                if (!selBp.error.isEmpty() || selBp.blockCount == 0) {
+                    String reason = selBp.error.isEmpty() ? RtsI18n.zhEn("蓝图内没有方块。", "This blueprint is empty.")
+                            : RtsI18n.zhEn("蓝图读取失败，无法投影。", "Cannot read this blueprint. ") + selBp.error;
+                    int lineY = by + 40;
+                    for (String line : fSub.wrap(reason, Math.max(80, rightW - 32), 5)) {
+                        fSub.draw(line, rightX + 16, lineY, pal.muted);
+                        lineY += 16;
+                    }
+                    return;
+                }
+                int rotDeg = BlueprintPanel.rotationForConsole(selBp.fileName) * 90;
                 fSub.draw(fSub.trim(RtsI18n.zhEn(
                         "尺寸 " + selBp.sizeText + " · 共 " + selBp.blockCount + " 方块 · 当前旋转 " + rotDeg + "°",
                         "Size " + selBp.sizeText + " · " + selBp.blockCount + " blocks · Rotation " + rotDeg + "°"),
@@ -3510,70 +3623,32 @@ public final class LiquidCommanderScreen extends GuiContainer {
 
                 int abY = by + 50;
                 int btnAvail = Math.max(180, rightW - 32);
-                int matHeaderY;
-                if (btnAvail >= 344) {
-                    int b1 = 84;
-                    int b2 = (btnAvail - b1 - 12) * 56 / 100;
-                    int b3 = btnAvail - b1 - 12 - b2;
-                    ui.drawIconTextButton(rightX + 16, abY, b1, 28, RtsIcons.Icon.RESUME,
-                            RtsI18n.zhEn("旋转 90°", "Rot 90°"), "ghost", mx, my, new Runnable() {
-                        @Override
-                        public void run() {
-                            BlueprintPanel.selectBlueprintForConsole(selBp.fileName);
-                            BlueprintPanel.rotateSelectedY90();
-                            int deg = BlueprintPanel.getYRotationSteps() * 90;
-                            showToast(RtsI18n.zhEn("蓝图已旋转至 " + deg + "°", "Rotated blueprint to " + deg + "°"));
-                        }
-                    }, null);
-                    ui.drawIconTextButton(rightX + 16 + b1 + 6, abY, b2, 28, RtsIcons.Icon.CUBE_3D,
-                            RtsI18n.zhEn("一键投射至 3D 建造", "Project in 3D"), "primary", mx, my, new Runnable() {
-                        @Override
-                        public void run() {
-                            BlueprintPanel.selectBlueprintForConsole(selBp.fileName);
+                boolean wide = btnAvail >= 344;
+                int b1 = wide ? 84 : (btnAvail - 6) * 38 / 100;
+                int b2 = wide ? (btnAvail - b1 - 12) * 56 / 100 : btnAvail - 6 - b1;
+                int b3 = wide ? btnAvail - b1 - 12 - b2 : btnAvail;
+                ui.drawIconTextButton(rightX + 16, abY, b1, 28, RtsIcons.Icon.RESUME,
+                        RtsI18n.zhEn("旋转 90°", "Rot 90°"), "ghost", mx, my, () -> {
+                            BlueprintPanel.rotateForConsole(selBp.fileName);
+                            showToast(BlueprintPanel.lastStatusMessage());
+                        }, null);
+                ui.drawIconTextButton(rightX + 16 + b1 + 6, abY, b2, 28, RtsIcons.Icon.CUBE_3D,
+                        RtsI18n.zhEn("进入 3D 预览", "Preview in 3D"), "primary", mx, my, () -> {
+                            if (!BlueprintPanel.selectBlueprintForConsole(selBp.fileName)) {
+                                showToast(BlueprintPanel.lastStatusMessage());
+                                return;
+                            }
+                            Builder3DHud.setPendingBlueprintCapture(false);
                             openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS);
-                        }
-                    }, null);
-                    ui.drawIconTextButton(rightX + 16 + b1 + 6 + b2 + 6, abY, b3, 28, RtsIcons.Icon.AI_SPARK,
-                            RtsI18n.zhEn("准星多方块全息", "Holo Build"), "ghost", mx, my, new Runnable() {
-                        @Override public void run() { showToast(RtsUiApi.projection().startStructureLibAutoBuildLookedBlock(64).message); }
-                    }, null);
-                    matHeaderY = by + 86;
-                } else {
-                    int b1 = (btnAvail - 6) * 38 / 100;
-                    int b2 = btnAvail - 6 - b1;
-                    ui.drawIconTextButton(rightX + 16, abY, b1, 28, RtsIcons.Icon.RESUME,
-                            RtsI18n.zhEn("旋转 90°", "Rot 90°"), "ghost", mx, my, new Runnable() {
-                        @Override
-                        public void run() {
-                            BlueprintPanel.selectBlueprintForConsole(selBp.fileName);
-                            BlueprintPanel.rotateSelectedY90();
-                            int deg = BlueprintPanel.getYRotationSteps() * 90;
-                            showToast(RtsI18n.zhEn("蓝图已旋转至 " + deg + "°", "Rotated blueprint to " + deg + "°"));
-                        }
-                    }, null);
-                    ui.drawIconTextButton(rightX + 16 + b1 + 6, abY, b2, 28, RtsIcons.Icon.CUBE_3D,
-                            RtsI18n.zhEn("投射至 3D 建造", "Project 3D"), "primary", mx, my, new Runnable() {
-                        @Override
-                        public void run() {
-                            BlueprintPanel.selectBlueprintForConsole(selBp.fileName);
-                            openBuilderScreen(UnifiedCommandDock.DockTab.BLUEPRINTS);
-                        }
-                    }, null);
-                    ui.drawIconTextButton(rightX + 16, abY + 34, btnAvail, 28, RtsIcons.Icon.AI_SPARK,
-                            RtsI18n.zhEn("准星多方块全息", "Target Multiblock Holo-Build"), "ghost", mx, my, new Runnable() {
-                        @Override public void run() { showToast(RtsUiApi.projection().startStructureLibAutoBuildLookedBlock(64).message); }
-                    }, null);
-                    matHeaderY = by + 120;
-                }
+                        }, null);
+                ui.drawIconTextButton(rightX + 16 + (wide ? b1 + b2 + 12 : 0), abY + (wide ? 0 : 34), b3, 28,
+                        RtsIcons.Icon.AI_SPARK, RtsI18n.zhEn("建造准星结构", "Build target"), "ghost", mx, my,
+                        () -> showToast(RtsUiApi.projection().startStructureLibAutoBuildLookedBlock(64).message), null);
 
-                fSub.draw(fSub.trim(RtsI18n.zhEn("材料清点清单 (BlueprintMaterialInspector · 所需方块数)：",
-                        "Bill of Materials (BlueprintMaterialInspector · Required Blocks):"), Math.max(80, rightW - 32)),
-                        rightX + 16, matHeaderY, pal.muted);
-                if (cachedBpMatsSrc != selBp) {
-                    cachedBpMatsSrc = selBp;
-                    cachedSelectedBpMats = new ArrayList<>(selBp.requiredItems.entrySet());
-                }
-                List<Map.Entry<ResourceLocation, Integer>> mats = cachedSelectedBpMats;
+                int matHeaderY = abY + (wide ? 36 : 70);
+                fSub.draw(fSub.trim(RtsI18n.zhEn("材料清单 · 已确认 / 需要", "Materials · Verified / Required"),
+                        Math.max(80, rightW - 32)), rightX + 16, matHeaderY, pal.muted);
+                List<BlueprintMaterial> mats = selBp.materials;
                 int mListY = matHeaderY + 18;
                 int mListH = Math.max(60, (by + bh - 12) - mListY);
                 int mRowStep = 34;
@@ -3582,21 +3657,30 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 int mRowW = mats.size() > mVis ? (rightW - 34) : (rightW - 28);
                 int myPos = mListY;
                 for (int i = mScroll; i < mats.size() && myPos + 30 <= mListY + mListH; i++) {
-                    Map.Entry<ResourceLocation, Integer> me = mats.get(i);
-                    String displayMat = resolveResourceDisplayName(me.getKey());
-                    int need = me.getValue() != null ? me.getValue().intValue() : 0;
-                    String needTxt = RtsI18n.zhEn("需 " + need, "Need " + need);
+                    BlueprintMaterial me = mats.get(i);
+                    String displayMat = me.displayName();
+                    int need = me.count();
+                    int confirmed = BlueprintPanel.confirmedForConsole(me);
+                    String needTxt = confirmed < 0 ? RtsI18n.zhEn("需核对 ×" + need, "Check ×" + need)
+                            : confirmed + " / " + need;
                     int needW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(needTxt)) + 16;
                     ui.drawRow(rightX + 14, myPos, mRowW, 30, false, false);
                     fReg.draw(fReg.trim(displayMat, Math.max(50, mRowW - 24 - needW)), rightX + 22, myPos + 7, pal.ink);
-                    ui.drawChip(this.fontRendererObj, rightX + 14 + mRowW - 8 - needW, myPos + 4, needTxt, "accent");
+                    ui.drawChip(this.fontRendererObj, rightX + 14 + mRowW - 8 - needW, myPos + 4, needTxt,
+                            confirmed < 0 ? "danger" : confirmed < need ? "warn" : "ok");
+                    if (mx >= rightX + 14 && mx < rightX + 14 + mRowW && my >= myPos && my < myPos + 30) {
+                        String hint = confirmed < 0 ? RtsI18n.zhEn("无法自动识别或放置，请检查原蓝图和现场。",
+                                "Cannot identify or place automatically. Check the blueprint and the site.")
+                                : RtsI18n.zhEn("按背包和已同步的仓库数据核对，未同步的库存可能未计入。",
+                                "Based on your inventory and synced storage. Unsynced items may be missing.");
+                        ui.deferTooltip(displayMat + " ×" + need, hint, mx, my);
+                    }
                     myPos += mRowStep;
                 }
                 ui.drawThinScrollBar(rightX + rightW - 12, mListY + 2, mListH - 4, mScroll, mVis, mats.size());
                 if (mats.isEmpty()) {
-                    fSub.draw(fSub.trim(selBp.error.isEmpty()
-                            ? RtsI18n.zhEn("该蓝图无方块材料明细。", "No block material entries in this blueprint.")
-                            : RtsI18n.zhEn("解析提示：" + selBp.error, "Parse note: " + selBp.error), Math.max(80, rightW - 32)),
+                    fSub.draw(fSub.trim(RtsI18n.zhEn("该蓝图没有材料明细。", "No materials in this blueprint."),
+                            Math.max(80, rightW - 32)),
                             rightX + 16, mListY + 10, pal.muted);
                 }
             } else {
@@ -3879,7 +3963,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             int ry = listTop;
             for (int i = sScroll; i < stations.size() && ry + 38 <= listTop + listH; i++) {
                 final CraftingUiApi.StationSnapshot s = stations.get(i);
-                boolean isVirtualAe2 = com.gtnhrts.world.WorldStation.AE2_WIRELESS_POS.equals(s.pos) || s.pos.y < -500;
+                boolean isVirtualAe2 = WorldStation.AE2_WIRELESS_POS.equals(s.pos) || s.pos.y < -500;
                 ui.drawRow(x, ry, rowW, 38, false, false);
                 fBold.draw(fBold.trim(s.displayName + (isVirtualAe2 ? RtsI18n.zhEn(" (无线直连)", " (Wireless)") : (" (" + Math.round(s.distanceBlocks) + "m)")),
                         Math.max(80, rowW - 210)), x + 14, ry + 5, pal.ink);
@@ -4125,32 +4209,6 @@ public final class LiquidCommanderScreen extends GuiContainer {
         ui.drawIconTextButton(x + w - btnW - 6, y + 5, btnW, 26, null, RtsI18n.zhEn("清空", "Clear"), "danger", mx, my, onClear, null);
     }
 
-    private static final java.util.Map<String, String> RESOURCE_NAME_CACHE = new java.util.HashMap<>();
-
-    private static String resolveResourceDisplayName(ResourceLocation rl) {
-        if (rl == null) return "?";
-        String id = rl.toString();
-        String cached = RESOURCE_NAME_CACHE.get(id);
-        if (cached != null) return cached;
-        String resolved = id;
-        try {
-            Object itemObj = Item.itemRegistry.getObject(id);
-            if (itemObj instanceof Item) {
-                String dn = new ItemStack((Item) itemObj, 1, 0).getDisplayName();
-                if (dn != null && !dn.trim().isEmpty()) resolved = dn.trim();
-            } else {
-                Object blkObj = Block.blockRegistry.getObject(id);
-                if (blkObj instanceof Block) {
-                    Item bi = Item.getItemFromBlock((Block) blkObj);
-                    String dn = bi != null ? new ItemStack(bi, 1, 0).getDisplayName() : ((Block) blkObj).getLocalizedName();
-                    if (dn != null && !dn.trim().isEmpty()) resolved = dn.trim();
-                }
-            }
-        } catch (Throwable ignored) {}
-        RESOURCE_NAME_CACHE.put(id, resolved);
-        return resolved;
-    }
-
     /** 纯 Java 无头安全的枚举显示文案格式化工具（绝不触发外部 GuiContainer 类加载）。 */
     public static final class Labels {
         private Labels() {}
@@ -4307,7 +4365,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 case "TINKERS":
                     return "匠魂 工具 冶炼 部件 tic tinker tinkers smeltery workshop".contains(q);
                 case "WORLD":
-                    return "世界 投影 拆除 寻路 扳手 baritone world navigation projection demolish".contains(q);
+                    return "世界 投影 拆除 寻路 扳手 导航 world navigation projection demolish".contains(q);
                 default:
                     return false;
             }
@@ -4318,7 +4376,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
         return Labels.formatStorageFilterMode(mode);
     }
 
-    public static String formatStationType(com.gtnhrts.world.StationType type) {
+    public static String formatStationType(StationType type) {
         return Labels.formatStationType(type);
     }
 
@@ -4458,7 +4516,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
             showToast(RtsI18n.zhEn("已切换主题：" + tFull, "Theme switched: " + tFull));
             return;
         }
-        int stopKeyCode = com.gtnhrts.client.RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
+        int stopKeyCode = RtsKeyHandler.KEY_STOP_ALL.getKeyCode();
         if (stopKeyCode != 0 && keyCode == stopKeyCode && !isCtrlKeyDown()) {
             if (isShiftKeyDown()) {
                 RtsUiApi.get().stopAll(true);
@@ -4467,7 +4525,7 @@ public final class LiquidCommanderScreen extends GuiContainer {
                 showToast(RtsI18n.zhEn("已触发一键急停 [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]",
                         "Emergency stop triggered [" + com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel() + "]"));
             } else {
-                String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
+                String msg = TaskManager.get().togglePauseOrStopFromHotkey();
                 if (msg != null && !msg.isEmpty()) showToast(msg);
             }
             lastSnapshotMs = 0L;

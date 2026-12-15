@@ -1,8 +1,8 @@
 package com.gtnhrts.api.ui;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;

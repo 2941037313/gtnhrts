@@ -1557,7 +1557,7 @@ POST /api/v1/chat</pre>
                 <div class="mp-track-title">${o.name} <span class="mp-chip accent mono">${o.rate}</span></div>
                 <div class="mp-track-sub mono">${o.region} · 坐标 X=${o.x}, Z=${o.z}</div>
               </div>
-              <button class="mp-btn sm" data-oilwalk="${o.x},65,${o.z}">Baritone 寻路</button>
+              <button class="mp-btn sm" data-oilwalk="${o.x},65,${o.z}">自动寻路</button>
             </div>
           `).join("")}
         </div>
@@ -1729,14 +1729,14 @@ POST /api/v1/chat</pre>
 
       <div class="mp-hero-grid">
         <div class="mp-card">
-          <div class="mp-h2">Baritone 坐标寻路 &amp; 手持物品右键交互</div>
+          <div class="mp-h2">坐标寻路 &amp; 手持物品右键交互</div>
           <div style="display:flex;gap:7px;">
             <input class="mp-input mono" id="w-x" type="number" value="${looked.x}" placeholder="X" />
             <input class="mp-input mono" id="w-y" type="number" value="${looked.y}" placeholder="Y" />
             <input class="mp-input mono" id="w-z" type="number" value="${looked.z}" placeholder="Z" />
           </div>
           <div style="display:flex;gap:7px;flex-wrap:wrap;">
-            <button class="mp-btn sm primary" id="w-walk">◎ Baritone 寻路至此 (walkTo)</button>
+            <button class="mp-btn sm primary" id="w-walk">◎ 自动寻路至此 (walkTo)</button>
             <button class="mp-btn sm" id="w-wrench">🔧 格雷扳手连接 ${state.b3dWrenchSide}</button>
             <button class="mp-btn sm danger" id="w-mine-now">⛏ 立即安全 1x1 拆除 (mineSingleBlockNow)</button>
           </div>
@@ -2689,7 +2689,7 @@ POST /api/v1/chat</pre>
       pill.classList.add("visible");
       pill.innerHTML = `
         <span style="font-weight:700;">◎ 寻路与交互</span>
-        <button class="mp-btn sm ${state.b3dNavAction === "walk" ? "primary" : ""}" style="height:23px;" data-nact="walk">Baritone 寻路</button>
+        <button class="mp-btn sm ${state.b3dNavAction === "walk" ? "primary" : ""}" style="height:23px;" data-nact="walk">自动寻路</button>
         <button class="mp-btn sm ${state.b3dNavAction === "use" ? "primary" : ""}" style="height:23px;" data-nact="use">右键交互 (useItemOnBlock)</button>
       `;
       pill.querySelectorAll("[data-nact]").forEach(b => b.addEventListener("click", () => { state.b3dNavAction = b.dataset.nact; renderB3dContextPill(); }));
@@ -3185,12 +3185,12 @@ POST /api/v1/chat</pre>
                   ["useAe2DirectPickBlock", "AE2 无线终端零 GUI 直拉方块"],
                   ["useStructureLibAutoBuild", "放控制器自动触发 StructureLib 全息建造"],
                   ["avoidAoEToolsForDemolition", "GTNH 安全拆除禁止 3x3 / AoE 工具"],
-                  ["allowPathBreakBlocks", "Baritone 寻路允许破坏挡路方块"],
-                  ["allowPathPlaceBlocks", "Baritone 寻路允许垫脚放置方块"],
+                  ["allowPathBreakBlocks", "自动寻路允许破坏挡路方块"],
+                  ["allowPathPlaceBlocks", "自动寻路允许垫脚放置方块"],
                   ["allowSprint", "自动执行期间允许疾跑"],
                   ["freeLook", "自由视角 (FreeLook)"],
                   ["showHud", "显示游戏内常驻 HUD"],
-                  ["renderPath", "3D 渲染 Baritone 寻路路径"]
+                  ["renderPath", "在世界中显示寻路路线"]
                 ].map(([k, lbl]) => `
                   <div class="mp-setting-row" style="padding:8px 12px;"><span style="font-size:12px;font-weight:600;">${lbl}</span><button class="mp-switch ${rc[k] ? "on" : ""}" data-rsw="${k}"></button></div>
                 `).join("")}

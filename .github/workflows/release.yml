@@ -40,7 +40,7 @@ jobs:
         run: |
           if grep -rnE '^\s*import\s+(net\.minecraft\.server|net\.minecraft\.entity\.player\.EntityPlayerMP|net\.minecraft\.world\.WorldServer)' \
             src/main/java/com/gtnhrts \
-            --exclude-dir=dev; then
+            --exclude-dir=dev --exclude-dir=topdown; then
             echo "ERROR: Server-side imports found in pure-client source!"
             exit 1
           fi
@@ -115,7 +115,7 @@ jobs:
             - **匠魂全链路无铸模/多炉隔离与残液自排空**：支持无预存金属铸模时从原矿一键化水制模并打造钢伐木斧等 19 阶段匠魂工具；多座冶炼炉严格按物理控制器隔离熔融金属库存；小容量炉流式「熔化 ↔ 浇铸」防锁死；水龙头 23-tick 动画落定后再取件防残液锁台；炉内残留冲突金属自动通过排液口 + UFC 抽空（`FIX-005`、`FIX-012`、`FIX-013`、`FIX-015`、`FIX-018`、`FIX-021`、`FIX-032`）。
             - **星系 NASA 工作台与电量/气压标尺物品兼容**：支持 GalaxySpace 一级火箭 NASA 配方规划与服务端容器区分执行；修复星系空油罐/氧气罐及 IC2 能量/兰波顿水晶因空罐损伤值被误判为破损工具的问题；加固四槽电池箱与火箭燃料加注机精确投料（`FIX-049`、`FIX-057`、`FIX-058`、`FIX-061`）。
 
-            ### 5. Baritone 寻路、超净间红石门禁与潜行投影建造
+            ### 5. 自动寻路、超净间红石门禁与潜行投影建造
             - **超净间防爆门 / 铁门正交踩板与按钮自动通行**：严禁门前斜向切角擦边；进门精确踩中本侧压力板正中心驻留等门开（无踏板侧自动点击同侧脉冲按钮/拉杆），一气呵成穿出至门另一侧完整格且严禁在门洞内作为终点停步，并内置 `0.1875` 薄门板夹心死区自动退步脱困，守护超净间 `10000` 满洁净度（`FIX-066`）。
             - **贴机器潜行放置方块、覆盖板安装与空心多方块防自封**：双端原子化同步 `movementInput.sneak` 与 `C0BPacketEntityAction`，贴带 GUI 的机器或仓室表面放置线圈/外壳或安装 GT 电动泵覆盖板时绝不误开界面；空心多方块逐层投影建造严禁走入空心内部自封，并修复后台挖掘守卫与右下角 WAILA HUD 重叠（`FIX-003`、`FIX-004`、`FIX-006`、`FIX-011`、`FIX-014`、`FIX-025`、`FIX-063`、`FIX-064`）。
 

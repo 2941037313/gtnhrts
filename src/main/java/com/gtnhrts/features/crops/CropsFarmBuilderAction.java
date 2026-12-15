@@ -1,24 +1,28 @@
 package com.gtnhrts.features.crops;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.BaritoneEngine;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.api.Goals;
-import com.gtnhrts.baritone.api.Rotation;
-import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.building.projection.GhostProjection;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.execution.HeadlessContainerHelper;
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.execution.actions.BlockPlaceAction;
-import com.gtnhrts.execution.actions.IExecutionStep;
-import com.gtnhrts.execution.actions.MineBlockAction;
-import com.gtnhrts.execution.actions.StorageFetchAction;
-import com.gtnhrts.projection.GhostProjection;
-import com.gtnhrts.recipe.InGameRecipeSource;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.api.Rotation;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.actions.BlockPlaceAction;
+import com.gtnhrts.production.execution.actions.IExecutionStep;
+import com.gtnhrts.production.execution.actions.MineBlockAction;
+import com.gtnhrts.production.execution.actions.StorageDepositAction;
+import com.gtnhrts.production.execution.actions.StorageFetchAction;
+import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
 import cpw.mods.fml.common.registry.GameData;
@@ -48,7 +52,7 @@ import java.util.Set;
 /**
  * 针对玩家指定 {@link CropsFarmZone}（「杂交位置我自己定」）的纯客户端生存模式自动农田建造步骤。
  *
- * <p>全程通过合法的 Baritone 寻路移动、快捷栏物品切换、仓储提取 / 缺失材料自动合成、
+ * <p>全程通过合法的自动寻路移动、快捷栏物品切换、仓储提取 / 缺失材料自动合成、
  * 挖掘、放置方块、倒水、由内向外防踩踏锄地、放置作物架（Crop Sticks）以及棋盘格亲本播种自主完成。</p>
  */
 public final class CropsFarmBuilderAction implements IExecutionStep {
@@ -80,7 +84,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
     private final CropsNhRegistryBridge.CrossSlotSnipePlan crossSlotSnipePlan;
     private Phase phase = Phase.PREP_MATERIALS;
 
-    private com.gtnhrts.execution.actions.StorageDepositAction subDeposit;
+    private StorageDepositAction subDeposit;
     private StorageFetchAction subFetch;
     private ProductionJob subCraft;
     private IExecutionStep subStep;
@@ -369,7 +373,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             if (depositTarget != null) {
                 triedDepositThisPrep = true;
                 Set<ItemKey> keep = buildFarmKeepSet(mc, sortedStorages);
-                subDeposit = new com.gtnhrts.execution.actions.StorageDepositAction(depositTarget, keep, 6);
+                subDeposit = new StorageDepositAction(depositTarget, keep, 6);
                 phase = Phase.RUNNING_SUB_DEPOSIT;
                 GtnhRtsMod.LOG.info("[CropsBuilder] Freeing backpack space (<4 empty slots) into @{}", depositTarget);
                 return Status.RUNNING;
@@ -441,7 +445,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         }
 
         if (next == null) {
-            BaritoneEngine.get().cancel();
+            NavigationEngine.get().cancel();
             statusText = RtsI18n.zhEn("建田完成: ", "Farm build complete: ") + zone.name;
             GtnhRtsMod.LOG.info("[CropsBuilder] Completed auto-farm construction in zone {}", zone);
             return Status.DONE;
@@ -476,13 +480,13 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                     BlockPos3 vantage = findAntiTrampleVantage(mc, next);
                     BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                     if (canInteractFrom(mc, feet, next)) {
-                        BaritoneEngine.get().cancel();
+                        NavigationEngine.get().cancel();
                         phase = Phase.INTERACT_ACT;
                     } else if (vantage != null) {
-                        BaritoneEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
+                        NavigationEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
                         phase = Phase.INTERACT_WALK;
                     } else {
-                        BaritoneEngine.get().setGoalAndPath(Goals.near(next.pos.x, zone.y, next.pos.z, 2), false, false);
+                        NavigationEngine.get().setGoalAndPath(Goals.near(next.pos.x, zone.y, next.pos.z, 2), false, false);
                         phase = Phase.INTERACT_WALK;
                     }
                     return Status.RUNNING;
@@ -542,13 +546,13 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 BlockPos3 vantage = findAntiTrampleVantage(mc, next);
                 BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 if (canInteractFrom(mc, feet, next)) {
-                    BaritoneEngine.get().cancel();
+                    NavigationEngine.get().cancel();
                     phase = Phase.INTERACT_ACT;
                 } else if (vantage != null) {
-                    BaritoneEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
+                    NavigationEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
                     phase = Phase.INTERACT_WALK;
                 } else {
-                    BaritoneEngine.get().setGoalAndPath(Goals.near(next.pos.x, zone.y, next.pos.z, 2), false, false);
+                    NavigationEngine.get().setGoalAndPath(Goals.near(next.pos.x, zone.y, next.pos.z, 2), false, false);
                     phase = Phase.INTERACT_WALK;
                 }
                 return Status.RUNNING;
@@ -564,32 +568,32 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         }
         BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
         if (canInteractFrom(mc, feet, activeStep)) {
-            BaritoneEngine.get().cancel();
+            NavigationEngine.get().cancel();
             phase = Phase.INTERACT_ACT;
             return Status.RUNNING;
         }
-        BaritoneEngine.State st = BaritoneEngine.get().getState();
+        NavigationEngine.State st = NavigationEngine.get().getState();
         // 当紧邻 POUR_WATER / CAP_WATER_PIT 目标格时，潜行微步走到坑沿安全边缘，使向下射线越过坑口边沿！
         if ((activeStep.type == CropsFarmBuilderPlanner.StepType.POUR_WATER
                 || activeStep.type == CropsFarmBuilderPlanner.StepType.CAP_WATER_PIT)
                 && Math.abs(feet.x - activeStep.pos.x) + Math.abs(feet.z - activeStep.pos.z) == 1
                 && feet.y == zone.y
-                && (st == BaritoneEngine.State.ARRIVED || st == BaritoneEngine.State.IDLE)
+                && (st == NavigationEngine.State.ARRIVED || st == NavigationEngine.State.IDLE)
                 && interactWalkTicks < 40) {
             interactWalkTicks++;
             double dx = (activeStep.pos.x + 0.5D) - mc.thePlayer.posX;
             double dz = (activeStep.pos.z + 0.5D) - mc.thePlayer.posZ;
             float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-            InputOverrideHandler in = BaritoneEngine.get().input();
+            InputOverrideHandler in = NavigationEngine.get().input();
             in.clearAllKeys();
             in.setLookTarget(new Rotation(yaw, 60.0F), false);
             in.setInput(InputOverrideHandler.Input.SNEAK, true);
             in.setInput(InputOverrideHandler.Input.MOVE_FORWARD, true);
             return Status.RUNNING;
         }
-        if (++interactWalkTicks > 160 || st == BaritoneEngine.State.ARRIVED || st == BaritoneEngine.State.FAILED
-                || st == BaritoneEngine.State.IDLE) {
-            BaritoneEngine.get().cancel();
+        if (++interactWalkTicks > 160 || st == NavigationEngine.State.ARRIVED || st == NavigationEngine.State.FAILED
+                || st == NavigationEngine.State.IDLE) {
+            NavigationEngine.get().cancel();
             if (canInteractFrom(mc, feet, activeStep) || isWithinReachDist(mc, activeStep.pos)) {
                 phase = Phase.INTERACT_ACT;
                 return Status.RUNNING;
@@ -601,7 +605,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
 
     private boolean safeStep(Minecraft mc, CropsFarmBuilderPlanner.BuildStep step) {
         BlockPos3 p = step.pos;
-        if (!CropBreeding.inBounds(zone,p) || com.gtnhrts.world.PassiveBlacklistStore.get().isBlacklisted(p)
+        if (!CropBreeding.inBounds(zone,p) || PassiveBlacklistStore.get().isBlacklisted(p)
                 || new LiveBlockInspector(mc.theWorld).isProtectedContainer(p.x,p.y,p.z)) {
             failureReason = "建田位置越界或受保护 " + p;
             return false;
@@ -609,7 +613,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         if (p.y <= zone.y && step.type != CropsFarmBuilderPlanner.StepType.PLANT_PARENT_SEED
                 && step.type != CropsFarmBuilderPlanner.StepType.PLACE_CROP_STICKS) {
             BlockPos3 cp = new BlockPos3(p.x,zone.y,p.z);
-            if (com.gtnhrts.world.PassiveBlacklistStore.get().isBlacklisted(cp)) {
+            if (PassiveBlacklistStore.get().isBlacklisted(cp)) {
                 failureReason = "不能改动受保护作物的下层 " + cp;
                 return false;
             }
@@ -741,7 +745,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 if (++raytraceRetries <= 2) {
                     BlockPos3 vantage = findAntiTrampleVantage(mc, activeStep);
                     if (vantage != null) {
-                        BaritoneEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
+                        NavigationEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
                         interactWalkTicks = 0;
                         phase = Phase.INTERACT_WALK;
                         return Status.RUNNING;
@@ -751,7 +755,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             }
             Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                     validMop.hitVec.xCoord, validMop.hitVec.yCoord, validMop.hitVec.zCoord);
-            BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
+            NavigationEngine.get().input().faceInteraction(mc.thePlayer, rot);
             InputOverrideHandler.sendUseItemFacing(mc, held, rot);
             sentBucketFallbackUse = true;
             mc.thePlayer.swingItem();
@@ -772,7 +776,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
                 if (++raytraceRetries <= 2) {
                     BlockPos3 vantage = findAntiTrampleVantage(mc, activeStep);
                     if (vantage != null) {
-                        BaritoneEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
+                        NavigationEngine.get().setGoalAndPath(Goals.block(vantage), false, false);
                         interactWalkTicks = 0;
                         phase = Phase.INTERACT_WALK;
                         return Status.RUNNING;
@@ -782,7 +786,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
             }
             Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord,
                     mop.hitVec.xCoord, mop.hitVec.yCoord, mop.hitVec.zCoord);
-            BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
+            NavigationEngine.get().input().faceInteraction(mc.thePlayer, rot);
             InputOverrideHandler.sendUseItemFacing(mc, held, rot);
             mc.thePlayer.swingItem();
             verifyTicks = 0;
@@ -792,7 +796,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         }
 
         Rotation rot = Rotation.lookAt(eye.xCoord, eye.yCoord, eye.zCoord, hx, hy, hz);
-        BaritoneEngine.get().input().faceInteraction(mc.thePlayer, rot);
+        NavigationEngine.get().input().faceInteraction(mc.thePlayer, rot);
         if (mc.getNetHandler() != null) {
             mc.getNetHandler().addToSendQueue(new C03PacketPlayer.C05PacketPlayerLook(
                     rot.yaw, rot.pitch, mc.thePlayer.onGround));
@@ -1426,7 +1430,7 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
         if (subFetch != null) subFetch.cancel(mc);
         if (subCraft != null) subCraft.cancel(mc);
         if (subStep != null) subStep.cancel(mc);
-        BaritoneEngine.get().cancel();
+        NavigationEngine.get().cancel();
     }
 
     private static int countEmptySlots(Minecraft mc) {
@@ -1440,13 +1444,13 @@ public final class CropsFarmBuilderAction implements IExecutionStep {
     private static BlockPos3 findBestDepositTarget(Minecraft mc,
                                                    List<Map.Entry<BlockPos3, Map<ItemKey, Integer>>> sortedStorages) {
         // 若随身携带 AE2 无线终端则优先使用（零跑路瞬间存入！）
-        if (com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
+        if (UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
             return WorldStation.AE2_WIRELESS_POS;
         }
         for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : sortedStorages) {
             BlockPos3 pos = e.getKey();
             if (WorldStation.AE2_WIRELESS_POS.equals(pos)) continue;
-            if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicDeposit(pos)) continue;
+            if (ProductionLineStore.get().isBlockedFromPublicDeposit(pos)) continue;
             return pos;
         }
         return null;

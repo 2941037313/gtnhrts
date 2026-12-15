@@ -1,24 +1,59 @@
 package com.gtnhrts.dev;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.BaritoneEngine;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.api.Goals;
-import com.gtnhrts.baritone.control.InputOverrideHandler;
-import com.gtnhrts.features.bees.BeeBreedingAutoController;
-import com.gtnhrts.features.crops.CropsNhAutoController;
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.projection.GhostProjection;
-import com.gtnhrts.projection.ProjectionManager;
-import com.gtnhrts.recipe.InGameRecipeSource;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.api.ui.OreSimUiApi;
+import com.gtnhrts.api.ui.RtsUiApi;
+import com.gtnhrts.api.ui.UiActionResult;
+import com.gtnhrts.building.projection.DemolitionManager;
+import com.gtnhrts.building.projection.GhostProjection;
+import com.gtnhrts.building.projection.ProjectionManager;
+import com.gtnhrts.client.AutoInputGuard;
+import com.gtnhrts.compat.FindItBridge;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.compat.nei.NeiBridge;
+import com.gtnhrts.compat.nei.RtsRecipeButton;
+import com.gtnhrts.compat.nei.RtsRecipeButtonHandler;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.features.bees.BeeBreedingAutoController;
+import com.gtnhrts.features.crops.CropsFarmZone;
+import com.gtnhrts.features.crops.CropsFarmZoneStore;
+import com.gtnhrts.features.crops.CropsNhAutoController;
+import com.gtnhrts.features.crops.CropsNhPlanner;
+import com.gtnhrts.features.crops.CropsNhRegistryBridge;
+import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations;
+import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.navigation.world.GtnhMobilityInspector;
+import com.gtnhrts.production.execution.GtnhToolMatcher;
+import com.gtnhrts.production.execution.JobRecoveryManager;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.production.lines.VirtualMachineShadow;
+import com.gtnhrts.production.lines.VirtualMachineShadowManager;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.StorageCacheStore;
 import com.gtnhrts.world.WorldStation;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
@@ -95,7 +130,7 @@ public final class RtsCommanderBridge {
         RtsCommanderBridge bridge = new RtsCommanderBridge(folder);
         FMLCommonHandler.instance().bus().register(bridge);
         MinecraftForge.EVENT_BUS.register(bridge);
-        com.gtnhrts.client.AutoInputGuard.setWatchLocked(true);
+        AutoInputGuard.setWatchLocked(true);
         GtnhRtsMod.LOG.info("[CommanderBridge] Armed for interactive legit playthrough of save '{}' (Watch-Lock enabled)", folder);
     }
 
@@ -289,8 +324,8 @@ public final class RtsCommanderBridge {
             }
 
             case "MOBILITY_INFO": {
-                com.gtnhrts.baritone.world.GtnhMobilityInspector.MobilityProfile mp =
-                        com.gtnhrts.baritone.world.GtnhMobilityInspector.inspect(mc.thePlayer);
+                GtnhMobilityInspector.MobilityProfile mp =
+                        GtnhMobilityInspector.inspect(mc.thePlayer);
                 StringBuilder sb = new StringBuilder();
                 sb.append(mp).append("\n");
                 sb.append(String.format(Locale.ROOT, "POS=(%.2f,%.2f,%.2f) VEL=(%.3f,%.3f,%.3f) onGround=%s stepH=%.2f allowFly=%s isFly=%s\n",
@@ -393,16 +428,16 @@ public final class RtsCommanderBridge {
 
             case "POWER": {
                 BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
-                com.gtnhrts.world.GtMachineInspector.PowerBudget pb =
-                        com.gtnhrts.world.GtMachineInspector.inspectPowerBudget(
-                                mc.theWorld, feet, com.gtnhrts.RtsConfig.stationScanRadius);
+                GtMachineInspector.PowerBudget pb =
+                        GtMachineInspector.inspectPowerBudget(
+                                mc.theWorld, feet, RtsConfig.stationScanRadius);
                 return pb.formatSummary();
             }
 
             case "BLACKLIST": {
                 if (parts.length < 4) return "USAGE: BLACKLIST <x> <y> <z>";
                 BlockPos3 pos = new BlockPos3(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
-                com.gtnhrts.world.PassiveBlacklistStore.get().addBlock(pos);
+                PassiveBlacklistStore.get().addBlock(pos);
                 StationRegistry.get().scanAroundPlayer();
                 return "BLACKLISTED " + pos;
             }
@@ -410,7 +445,7 @@ public final class RtsCommanderBridge {
             case "UNBLACKLIST": {
                 if (parts.length < 4) return "USAGE: UNBLACKLIST <x> <y> <z>";
                 BlockPos3 pos = new BlockPos3(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
-                com.gtnhrts.world.PassiveBlacklistStore.get().removeBlock(pos);
+                PassiveBlacklistStore.get().removeBlock(pos);
                 StationRegistry.get().scanAroundPlayer();
                 return "UNBLACKLISTED " + pos;
             }
@@ -433,15 +468,15 @@ public final class RtsCommanderBridge {
                         if (rCnt >= 12) break;
                     }
                 }
-                List<com.gtnhrts.recipe.RecipeStep> steps = InGameRecipeSource.get().findRecipesProducing(key);
+                List<RecipeStep> steps = InGameRecipeSource.get().findRecipesProducing(key);
                 sb.append("PARSED RecipeSteps=").append(steps.size()).append(":\n");
                 for (int i = 0; i < Math.min(12, steps.size()); i++) {
-                    com.gtnhrts.recipe.RecipeStep rs = steps.get(i);
+                    RecipeStep rs = steps.get(i);
                     sb.append("  STEP[").append(i).append("] ").append(rs.kind).append(" ").append(rs.machineId)
                             .append(" T").append(rs.minTier).append(" out=").append(rs.primaryOutputCount).append(" in=[");
                     for (int j = 0; j < rs.inputs.size(); j++) {
                         if (j > 0) sb.append(", ");
-                        com.gtnhrts.recipe.IngredientSpec sp = rs.inputs.get(j);
+                        IngredientSpec sp = rs.inputs.get(j);
                         sb.append(sp);
                         if (!sp.alternatives.isEmpty()) {
                             sb.append("{").append(sp.alternatives.get(0).canonicalKey());
@@ -495,14 +530,14 @@ public final class RtsCommanderBridge {
             case "WALK": {
                 if (parts.length < 4) return "USAGE: WALK <x> <y> <z>";
                 int x = Integer.parseInt(parts[1]), y = Integer.parseInt(parts[2]), z = Integer.parseInt(parts[3]);
-                BaritoneEngine.get().setGoalAndPath(Goals.near(x, y, z, 2));
+                NavigationEngine.get().setGoalAndPath(Goals.near(x, y, z, 2));
                 return "WALKING to (" + x + "," + y + "," + z + ")";
             }
 
             case "WALK_EXACT": {
                 if (parts.length < 4) return "USAGE: WALK_EXACT <x> <y> <z>";
                 int x = Integer.parseInt(parts[1]), y = Integer.parseInt(parts[2]), z = Integer.parseInt(parts[3]);
-                BaritoneEngine.get().setGoalAndPath(Goals.block(new BlockPos3(x, y, z)));
+                NavigationEngine.get().setGoalAndPath(Goals.block(new BlockPos3(x, y, z)));
                 return "WALKING_EXACT to (" + x + "," + y + "," + z + ")";
             }
 
@@ -702,7 +737,7 @@ public final class RtsCommanderBridge {
 
             case "WATCH_LOCK": {
                 boolean enable = parts.length < 2 || !"OFF".equalsIgnoreCase(parts[1]);
-                com.gtnhrts.client.AutoInputGuard.setWatchLocked(enable);
+                AutoInputGuard.setWatchLocked(enable);
                 return "WATCH_LOCK=" + enable;
             }
 
@@ -766,15 +801,15 @@ public final class RtsCommanderBridge {
                     if (srv == null) return "ERR: No integrated server";
                     WorldServer ws = srv.worldServerForDimension(dim);
                     if (ws == null) return "ERR: World not loaded for dim=" + dim;
-                    String dimName = com.gtnhrts.oresim.GtnhOreSimulator.getDimensionName(ws);
-                    List<com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult> res =
-                            com.gtnhrts.oresim.GtnhOreSimulator.findNearestVeins(
+                    String dimName = GtnhOreSimulator.getDimensionName(ws);
+                    List<GtnhOreSimulator.VeinSearchResult> res =
+                            GtnhOreSimulator.findNearestVeins(
                                     ws.getSeed(), dim, dimName,
                                     mc.thePlayer != null ? mc.thePlayer.posX : 0.0,
                                     mc.thePlayer != null ? mc.thePlayer.posZ : 0.0,
                                     64, q, 8, null);
                     StringBuilder sb = new StringBuilder("VEINS dim=" + dim + " (" + dimName + ") query=" + q + " count=" + res.size() + "\n");
-                    for (com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult r : res) {
+                    for (GtnhOreSimulator.VeinSearchResult r : res) {
                         sb.append("  ").append(r.roll.vein.displayName)
                                 .append(" @(").append(r.roll.centerBlockX()).append(",")
                                 .append(r.roll.veinMinY).append(",")
@@ -1157,7 +1192,7 @@ public final class RtsCommanderBridge {
                 mc.gameSettings.language = "zh_CN";
                 mc.getLanguageManager().setCurrentLanguage(
                         new net.minecraft.client.resources.Language("zh_CN", "CN", "简体中文", false));
-                mc.displayGuiScreen(new com.gtnhrts.ui.screen.LiquidCommanderScreen());
+                mc.displayGuiScreen(new LiquidCommanderScreen());
                 return "OPENED LiquidCommanderScreen (lang=" + mc.gameSettings.language + ")";
             }
 
@@ -1184,7 +1219,7 @@ public final class RtsCommanderBridge {
                 int cached = reg.getCachedStorageCount();
                 int uncached = reg.getUncachedStorageStations(feet).size();
                 boolean ae2Cached = reg.hasCachedStorage(StationRegistry.AE2_WIRELESS_POS);
-                java.io.File df = com.gtnhrts.world.StorageCacheStore.cacheFile(reg.getCurrentWorldKey(), reg.getCurrentDimension());
+                java.io.File df = StorageCacheStore.cacheFile(reg.getCurrentWorldKey(), reg.getCurrentDimension());
                 return "CACHE worldKey=" + reg.getCurrentWorldKey()
                         + " dim=" + reg.getCurrentDimension()
                         + " cachedStorages=" + cached
@@ -1210,13 +1245,13 @@ public final class RtsCommanderBridge {
                 ItemKey key = parseItemKey(parts[1], Integer.parseInt(parts[2]));
                 if (key == null) return "ERR: Unknown item " + parts[1] + "@" + parts[2];
                 ItemStack st = ItemKeyAdapter.toStack(key);
-                boolean sent = com.gtnhrts.compat.FindItBridge.requestFindItem(st);
+                boolean sent = FindItBridge.requestFindItem(st);
                 return "FINDIT available=" + com.gtnhrts.compat.FindItBridge.isAvailable()
                         + " sent=" + sent + " target=" + key;
             }
 
             case "FINDIT_RESULT": {
-                List<BlockPos3> hits = com.gtnhrts.compat.FindItBridge.getHighlightedPositions();
+                List<BlockPos3> hits = FindItBridge.getHighlightedPositions();
                 return "FINDIT_HITS count=" + hits.size() + " positions=" + hits;
             }
 
@@ -1224,7 +1259,7 @@ public final class RtsCommanderBridge {
                 StationRegistry.get().scanAroundPlayer();
                 Map<String, String> byKey = new java.util.TreeMap<>();
                 for (WorldStation ws : StationRegistry.get().getStations()) {
-                    if (ws.type == com.gtnhrts.world.StationType.STORAGE) continue;
+                    if (ws.type == StationType.STORAGE) continue;
                     String k = ws.type + "|" + ws.machineId + "|T" + ws.tier + (ws.insideCleanroom ? "|CR" : "");
                     byKey.putIfAbsent(k, ws.displayName + "@" + ws.pos + " extra=" + ws.extraMachineIds);
                 }
@@ -1273,43 +1308,43 @@ public final class RtsCommanderBridge {
                     }
                 });
                 // 立即在 ProductionLineStore 中注册全部 3 条纯客户端产线（ProductionLine）！
-                com.gtnhrts.lines.ProductionLineStore store = com.gtnhrts.lines.ProductionLineStore.get();
+                ProductionLineStore store = ProductionLineStore.get();
                 BlockPos3 r1In = new BlockPos3(ax + 2, ay + 1, az + 2);
                 BlockPos3 r1Mach = new BlockPos3(ax + 3, ay, az + 2);
                 BlockPos3 r1Out = new BlockPos3(ax + 4, ay, az + 2);
-                com.gtnhrts.lines.ProductionLine line1 = com.gtnhrts.lines.ProductionLine.singleMachineProxy(
+                ProductionLine line1 = ProductionLine.singleMachineProxy(
                         "test_rig1_proxy", "Rig1 IV电炉外挂", r1Mach,
-                        Collections.singletonList(new com.gtnhrts.lines.ProductionLine.PortBinding(
-                                r1In, com.gtnhrts.lines.ProductionLine.PortRole.INPUT_PORT, Collections.emptySet(), "输入箱")),
-                        Collections.singletonList(new com.gtnhrts.lines.ProductionLine.PortBinding(
-                                r1Out, com.gtnhrts.lines.ProductionLine.PortRole.OUTPUT_PORT, Collections.emptySet(), "输出箱")),
+                        Collections.singletonList(new ProductionLine.PortBinding(
+                                r1In, com.gtnhrts.production.lines.ProductionLine.PortRole.INPUT_PORT, Collections.emptySet(), "输入箱")),
+                        Collections.singletonList(new ProductionLine.PortBinding(
+                                r1Out, com.gtnhrts.production.lines.ProductionLine.PortRole.OUTPUT_PORT, Collections.emptySet(), "输出箱")),
                         null);
 
-                com.gtnhrts.world.PassiveBlacklistStore.Region r2Reg = new com.gtnhrts.world.PassiveBlacklistStore.Region(
+                PassiveBlacklistStore.Region r2Reg = new PassiveBlacklistStore.Region(
                         "Rig2_BlackBox", ax + 9, ay - 1, az + 1, ax + 15, ay + 3, az + 3);
                 ItemKey clayBlk = parseItemKey("minecraft:clay", 0);
                 ItemKey hardenedClay = parseItemKey("minecraft:hardened_clay", 0);
-                com.gtnhrts.lines.ProductionLine line2 = com.gtnhrts.lines.ProductionLine.blackBox(
+                ProductionLine line2 = ProductionLine.blackBox(
                         "test_rig2_blackbox", "Rig2 硬化粘土黑箱产线", r2Reg,
-                        Collections.singletonList(new com.gtnhrts.lines.ProductionLine.PortBinding(
+                        Collections.singletonList(new ProductionLine.PortBinding(
                                 new BlockPos3(ax + 11, ay + 1, az + 2),
-                                com.gtnhrts.lines.ProductionLine.PortRole.INPUT_PORT, Collections.emptySet(), "粘土输入口")),
-                        Collections.singletonList(new com.gtnhrts.lines.ProductionLine.PortBinding(
+                                com.gtnhrts.production.lines.ProductionLine.PortRole.INPUT_PORT, Collections.emptySet(), "粘土输入口")),
+                        Collections.singletonList(new ProductionLine.PortBinding(
                                 new BlockPos3(ax + 13, ay, az + 2),
-                                com.gtnhrts.lines.ProductionLine.PortRole.OUTPUT_PORT, Collections.emptySet(), "硬化粘土输出口")),
-                        Collections.singletonList(new com.gtnhrts.lines.ProductionLine.LineRecipe(
+                                com.gtnhrts.production.lines.ProductionLine.PortRole.OUTPUT_PORT, Collections.emptySet(), "硬化粘土输出口")),
+                        Collections.singletonList(new ProductionLine.LineRecipe(
                                 "bb_hardened_clay",
-                                Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(clayBlk, 1)),
-                                Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(hardenedClay, 1)))));
+                                Collections.singletonList(new RecipeStep.ItemAmount(clayBlk, 1)),
+                                Collections.singletonList(new RecipeStep.ItemAmount(hardenedClay, 1)))));
 
-                com.gtnhrts.world.PassiveBlacklistStore.Region r3Reg = new com.gtnhrts.world.PassiveBlacklistStore.Region(
+                PassiveBlacklistStore.Region r3Reg = new PassiveBlacklistStore.Region(
                         "Rig3_Passive", ax + 19, ay - 1, az + 1, ax + 23, ay + 3, az + 3);
                 ItemKey sponge = parseItemKey("minecraft:sponge", 0);
-                com.gtnhrts.lines.ProductionLine line3 = com.gtnhrts.lines.ProductionLine.passive(
+                ProductionLine line3 = ProductionLine.passive(
                         "test_rig3_passive", "Rig3 海绵被动产线", r3Reg,
-                        Collections.singletonList(new com.gtnhrts.lines.ProductionLine.PortBinding(
+                        Collections.singletonList(new ProductionLine.PortBinding(
                                 new BlockPos3(ax + 21, ay, az + 2),
-                                com.gtnhrts.lines.ProductionLine.PortRole.OUTPUT_PORT, Collections.emptySet(), "海绵抽屉输出口")),
+                                com.gtnhrts.production.lines.ProductionLine.PortRole.OUTPUT_PORT, Collections.emptySet(), "海绵抽屉输出口")),
                         Collections.singletonList(sponge));
 
                 store.putLine(line1);
@@ -1328,10 +1363,10 @@ public final class RtsCommanderBridge {
             }
 
             case "LINE_LIST": {
-                com.gtnhrts.lines.ProductionLineStore store = com.gtnhrts.lines.ProductionLineStore.get();
+                ProductionLineStore store = ProductionLineStore.get();
                 StringBuilder sb = new StringBuilder();
                 sb.append("LINES count=").append(store.getAllLines().size()).append("\n");
-                for (com.gtnhrts.lines.ProductionLine pl : store.getAllLines()) {
+                for (ProductionLine pl : store.getAllLines()) {
                     sb.append("  ").append(pl.id).append(" mode=").append(pl.mode)
                             .append(" enabled=").append(pl.enabled)
                             .append(" machine=").append(pl.machinePos)
@@ -1340,7 +1375,7 @@ public final class RtsCommanderBridge {
                             .append(" out=").append(pl.outputPorts.size())
                             .append(" bbRecipes=").append(pl.blackBoxRecipes.size())
                             .append(" passiveOuts=").append(pl.passiveOutputs.size());
-                    for (com.gtnhrts.lines.ProductionLine.LineRecipe lr : pl.blackBoxRecipes) {
+                    for (ProductionLine.LineRecipe lr : pl.blackBoxRecipes) {
                         double ema = store.getLearnedCycleTicks(pl.id, lr.recipeId, -1.0D);
                         sb.append(" [").append(lr.recipeId).append(" ema=").append(Math.round(ema)).append("t]");
                     }
@@ -1350,11 +1385,11 @@ public final class RtsCommanderBridge {
             }
 
             case "SHADOW_STATUS": {
-                com.gtnhrts.lines.VirtualMachineShadowManager mgr = com.gtnhrts.lines.VirtualMachineShadowManager.get();
+                VirtualMachineShadowManager mgr = VirtualMachineShadowManager.get();
                 StringBuilder sb = new StringBuilder();
-                for (com.gtnhrts.lines.ProductionLine pl : com.gtnhrts.lines.ProductionLineStore.get().getAllLines()) {
-                    if (pl.mode != com.gtnhrts.lines.ProductionLine.Mode.SINGLE_MACHINE_PROXY) continue;
-                    com.gtnhrts.lines.VirtualMachineShadow sh = mgr.getByLineId(pl.id);
+                for (ProductionLine pl : ProductionLineStore.get().getAllLines()) {
+                    if (pl.mode != ProductionLine.Mode.SINGLE_MACHINE_PROXY) continue;
+                    VirtualMachineShadow sh = mgr.getByLineId(pl.id);
                     sb.append("  ").append(pl.id).append(": ");
                     if (sh == null) {
                         sb.append("not-created\n");
@@ -1371,11 +1406,11 @@ public final class RtsCommanderBridge {
             }
 
             case "LINES_CLEANUP": {
-                com.gtnhrts.lines.ProductionLineStore store = com.gtnhrts.lines.ProductionLineStore.get();
+                ProductionLineStore store = ProductionLineStore.get();
                 store.removeLine("test_rig1_proxy");
                 store.removeLine("test_rig2_blackbox");
                 store.removeLine("test_rig3_passive");
-                com.gtnhrts.lines.VirtualMachineShadowManager.get().clearAll();
+                VirtualMachineShadowManager.get().clearAll();
                 return "LINES_CLEANED remaining=" + store.getAllLines().size();
             }
 
@@ -1487,7 +1522,7 @@ public final class RtsCommanderBridge {
                         for (int x = x1; x <= x2; x++) {
                             for (int z = z1; z <= z2; z++) {
                                 TileEntity te = ws.getTileEntity(x, cy, z);
-                                if (te != null && com.gtnhrts.features.crops.CropsNhAutoController.isCropStickTile(te)) {
+                                if (te != null && CropsNhAutoController.isCropStickTile(te)) {
                                     te.updateEntity();
                                 }
                             }
@@ -1506,8 +1541,8 @@ public final class RtsCommanderBridge {
                     for (int x = x1; x <= x2; x++) {
                         for (int z = z1; z <= z2; z++) {
                             TileEntity te = mc.theWorld.getTileEntity(x, cy, z);
-                            com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState ps =
-                                    com.gtnhrts.features.crops.CropsNhRegistryBridge.readPlotState(new BlockPos3(x, cy, z), te);
+                            CropsNhPlanner.CropPlotState ps =
+                                    CropsNhRegistryBridge.readPlotState(new BlockPos3(x, cy, z), te);
                             if (ps != null) {
                                 if (n++ > 0) sb.append(", ");
                                 sb.append("(").append(x).append(",").append(z).append("):");
@@ -1540,8 +1575,8 @@ public final class RtsCommanderBridge {
                             String sName = bSoil != null ? String.valueOf(GameData.getBlockRegistry().getNameForObject(bSoil)) : "null";
                             String uName = bSub != null ? String.valueOf(GameData.getBlockRegistry().getNameForObject(bSub)) : "null";
                             TileEntity te = mc.theWorld.getTileEntity(x, cy, z);
-                            com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState ps =
-                                    com.gtnhrts.features.crops.CropsNhRegistryBridge.readPlotState(new BlockPos3(x, cy, z), te);
+                            CropsNhPlanner.CropPlotState ps =
+                                    CropsNhRegistryBridge.readPlotState(new BlockPos3(x, cy, z), te);
                             String cropDesc = (ps == null) ? "NO_STICK"
                                     : (ps.weed ? "WEED"
                                     : (ps.isEmpty() ? (ps.crossCrop ? "CROSS" : "EMPTY")
@@ -1567,7 +1602,7 @@ public final class RtsCommanderBridge {
                 int cy = Integer.parseInt(parts[6]);
                 String modeStr = parts[7].toUpperCase(Locale.ROOT);
                 String crop = parts[8];
-                com.gtnhrts.features.crops.CropsFarmZone zone = new com.gtnhrts.features.crops.CropsFarmZone(
+                CropsFarmZone zone = new CropsFarmZone(
                         zid, zid, x1, z1, x2, z2, cy, null);
                 boolean ok;
                 if ("MUTATE".equals(modeStr) || "MUTATE_AND_STAT".equals(modeStr)) {
@@ -1581,7 +1616,7 @@ public final class RtsCommanderBridge {
 
             case "CROPS_PREVIEW": {
                 if (parts.length < 2) return "USAGE: CROPS_PREVIEW <cropId>";
-                com.gtnhrts.features.crops.CropsNhAutoController.MutationPlanSummary sum =
+                CropsNhAutoController.MutationPlanSummary sum =
                         CropsNhAutoController.get().previewMutationPlan(parts[1], CropsNhAutoController.get().getActiveZone());
                 return "CROPS_PREVIEW target=" + sum.targetCrop
                         + " reachable=" + sum.reachable
@@ -1592,9 +1627,9 @@ public final class RtsCommanderBridge {
             }
 
             case "CROPS_ZONES": {
-                List<com.gtnhrts.features.crops.CropsFarmZone> list = com.gtnhrts.features.crops.CropsFarmZoneStore.get().getAllZones();
+                List<CropsFarmZone> list = CropsFarmZoneStore.get().getAllZones();
                 StringBuilder sb = new StringBuilder("CROPS_ZONES count=" + list.size() + "\n");
-                for (com.gtnhrts.features.crops.CropsFarmZone z : list) {
+                for (CropsFarmZone z : list) {
                     sb.append("  ").append(z.id).append(": ").append(z).append("\n");
                 }
                 return sb.toString();
@@ -1602,7 +1637,7 @@ public final class RtsCommanderBridge {
 
             case "CROPS_ZONE_REMOVE": {
                 if (parts.length < 2) return "USAGE: CROPS_ZONE_REMOVE <id>";
-                boolean rem = com.gtnhrts.features.crops.CropsFarmZoneStore.get().removeZone(parts[1]);
+                boolean rem = CropsFarmZoneStore.get().removeZone(parts[1]);
                 return "CROPS_ZONE_REMOVED ok=" + rem;
             }
 
@@ -1716,18 +1751,18 @@ public final class RtsCommanderBridge {
                 TileEntity te = mc.theWorld.getTileEntity(p.x, p.y, p.z);
                 boolean ok = TaskManager.get().startStructureLibAutoBuild(p, maxClicks);
                 return "STRUCT_BUILD started=" + ok
-                        + " libAvail=" + com.gtnhrts.projection.StructureLibBridge.isAvailable()
-                        + " constructable=" + com.gtnhrts.projection.StructureLibBridge.isSurvivalConstructableController(te)
+                        + " libAvail=" + com.gtnhrts.building.projection.StructureLibBridge.isAvailable()
+                        + " constructable=" + com.gtnhrts.building.projection.StructureLibBridge.isSurvivalConstructableController(te)
                         + " wireless=" + com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer);
             }
 
             case "TOOL_INSPECT": {
                 if (parts.length < 4) return "USAGE: TOOL_INSPECT <x> <y> <z>";
                 BlockPos3 p = new BlockPos3(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
-                com.gtnhrts.execution.GtnhToolMatcher.MatchResult mr =
-                        com.gtnhrts.execution.GtnhToolMatcher.selectBestToolFromInventory(
-                                mc.thePlayer, mc.theWorld, p, com.gtnhrts.RtsConfig.avoidAoEToolsForDemolition);
-                return "TOOL_INSPECT waila=" + com.gtnhrts.execution.GtnhToolMatcher.isWailaHarvestabilityAvailable()
+                GtnhToolMatcher.MatchResult mr =
+                        GtnhToolMatcher.selectBestToolFromInventory(
+                                mc.thePlayer, mc.theWorld, p, RtsConfig.avoidAoEToolsForDemolition);
+                return "TOOL_INSPECT waila=" + com.gtnhrts.production.execution.GtnhToolMatcher.isWailaHarvestabilityAvailable()
                         + " req=[" + (mr.requirement != null ? mr.requirement.describe() : "null") + "]"
                         + " slot=" + mr.slot + " exact=" + mr.matchedExactToolAndLevel
                         + " instantRisk=" + mr.instantBreakRisk + " onlyAoE=" + mr.onlyAoEAvailable
@@ -1738,30 +1773,30 @@ public final class RtsCommanderBridge {
             case "DEMOLISH_ADD": {
                 if (parts.length < 4) return "USAGE: DEMOLISH_ADD <x> <y> <z>";
                 BlockPos3 p = new BlockPos3(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
-                com.gtnhrts.projection.DemolitionManager.get().setAutoDemolishEnabled(true);
-                com.gtnhrts.projection.DemolitionManager.DemolitionTarget dt =
-                        com.gtnhrts.projection.DemolitionManager.get().addTarget(mc.theWorld, p, false);
-                return "DEMOLISH_ADD ok=" + (dt != null) + " queueSize=" + com.gtnhrts.projection.DemolitionManager.get().size();
+                DemolitionManager.get().setAutoDemolishEnabled(true);
+                DemolitionManager.DemolitionTarget dt =
+                        DemolitionManager.get().addTarget(mc.theWorld, p, false);
+                return "DEMOLISH_ADD ok=" + (dt != null) + " queueSize=" + com.gtnhrts.building.projection.DemolitionManager.get().size();
             }
 
             case "DEMOLISH_BOX": {
                 if (parts.length < 7) return "USAGE: DEMOLISH_BOX <x1> <y1> <z1> <x2> <y2> <z2>";
                 BlockPos3 a = new BlockPos3(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
                 BlockPos3 b = new BlockPos3(Integer.parseInt(parts[4]), Integer.parseInt(parts[5]), Integer.parseInt(parts[6]));
-                com.gtnhrts.projection.DemolitionManager.get().setAutoDemolishEnabled(true);
-                int n = com.gtnhrts.projection.DemolitionManager.get().addBox(mc.theWorld, a, b, false);
-                return "DEMOLISH_BOX added=" + n + " queueSize=" + com.gtnhrts.projection.DemolitionManager.get().size();
+                DemolitionManager.get().setAutoDemolishEnabled(true);
+                int n = DemolitionManager.get().addBox(mc.theWorld, a, b, false);
+                return "DEMOLISH_BOX added=" + n + " queueSize=" + com.gtnhrts.building.projection.DemolitionManager.get().size();
             }
 
             case "DEMOLISH_STATUS": {
-                com.gtnhrts.projection.DemolitionManager dm = com.gtnhrts.projection.DemolitionManager.get();
+                DemolitionManager dm = DemolitionManager.get();
                 return "DEMOLISH_STATUS enabled=" + dm.isAutoDemolishEnabled()
                         + " size=" + dm.size() + " active=" + dm.getActiveTargetPos()
                         + " notice=[" + TaskManager.get().getLastNotice() + "]";
             }
 
             case "DEMOLISH_CLEAR": {
-                com.gtnhrts.projection.DemolitionManager.get().clearAll();
+                DemolitionManager.get().clearAll();
                 return "DEMOLISH_CLEARED";
             }
 
@@ -1772,30 +1807,30 @@ public final class RtsCommanderBridge {
 
             case "STORAGE_RADIUS": {
                 if (parts.length < 2) return "USAGE: STORAGE_RADIUS <radius> [verticalRadius]";
-                com.gtnhrts.world.StorageAccessConfig.get().setStorageScanRadius(Integer.parseInt(parts[1]));
+                StorageAccessConfig.get().setStorageScanRadius(Integer.parseInt(parts[1]));
                 if (parts.length >= 3) {
-                    com.gtnhrts.world.StorageAccessConfig.get().setStorageScanVerticalRadius(Integer.parseInt(parts[2]));
+                    StorageAccessConfig.get().setStorageScanVerticalRadius(Integer.parseInt(parts[2]));
                 }
                 return "STORAGE_RADIUS " + com.gtnhrts.world.StorageAccessConfig.get().getStatusSummary();
             }
 
             case "STORAGE_MODE": {
                 if (parts.length < 2) return "USAGE: STORAGE_MODE <BLACKLIST|WHITELIST|HYBRID>";
-                com.gtnhrts.world.StorageAccessConfig.get().setFilterMode(
-                        com.gtnhrts.world.StorageAccessConfig.StorageFilterMode.fromString(parts[1]));
+                StorageAccessConfig.get().setFilterMode(
+                        StorageAccessConfig.StorageFilterMode.fromString(parts[1]));
                 return "STORAGE_MODE " + com.gtnhrts.world.StorageAccessConfig.get().getStatusSummary();
             }
 
             case "STORAGE_WL_ADD": {
                 if (parts.length < 4) return "USAGE: STORAGE_WL_ADD <x> <y> <z>";
-                com.gtnhrts.world.StorageAccessConfig.get().addWhitelistBlock(
+                StorageAccessConfig.get().addWhitelistBlock(
                         new BlockPos3(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3])));
                 return "STORAGE_WL_ADD " + com.gtnhrts.world.StorageAccessConfig.get().getStatusSummary();
             }
 
             case "STORAGE_WL_REGION": {
                 if (parts.length < 7) return "USAGE: STORAGE_WL_REGION <x1> <y1> <z1> <x2> <y2> <z2>";
-                com.gtnhrts.world.StorageAccessConfig.get().addWhitelistRegion(
+                StorageAccessConfig.get().addWhitelistRegion(
                         new com.gtnhrts.world.PassiveBlacklistStore.Region("WL",
                                 Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]),
                                 Integer.parseInt(parts[4]), Integer.parseInt(parts[5]), Integer.parseInt(parts[6])));
@@ -1803,37 +1838,37 @@ public final class RtsCommanderBridge {
             }
 
             case "STORAGE_WL_CLEAR": {
-                com.gtnhrts.world.StorageAccessConfig.get().clearWhitelist();
+                StorageAccessConfig.get().clearWhitelist();
                 return "STORAGE_WL_CLEAR " + com.gtnhrts.world.StorageAccessConfig.get().getStatusSummary();
             }
 
             case "STORAGE_BL_ADD": {
                 if (parts.length < 4) return "USAGE: STORAGE_BL_ADD <x> <y> <z>";
-                com.gtnhrts.world.StorageAccessConfig.get().addBlacklistBlock(
+                StorageAccessConfig.get().addBlacklistBlock(
                         new BlockPos3(Integer.parseInt(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3])));
                 return "STORAGE_BL_ADD " + com.gtnhrts.world.StorageAccessConfig.get().getStatusSummary();
             }
 
             case "STORAGE_BL_CLEAR": {
-                com.gtnhrts.world.StorageAccessConfig.get().clearBlacklist();
+                StorageAccessConfig.get().clearBlacklist();
                 return "STORAGE_BL_CLEAR " + com.gtnhrts.world.StorageAccessConfig.get().getStatusSummary();
             }
 
             case "STORAGE_HYBRID_INRANGE": {
                 if (parts.length < 2) return "USAGE: STORAGE_HYBRID_INRANGE <true|false>";
-                com.gtnhrts.world.StorageAccessConfig.get().setHybridIncludeInRange(Boolean.parseBoolean(parts[1]));
+                StorageAccessConfig.get().setHybridIncludeInRange(Boolean.parseBoolean(parts[1]));
                 return "STORAGE_HYBRID_INRANGE " + com.gtnhrts.world.StorageAccessConfig.get().getStatusSummary();
             }
 
             case "STORAGE_WL_RANGE": {
                 if (parts.length < 2) return "USAGE: STORAGE_WL_RANGE <true|false>";
-                com.gtnhrts.world.StorageAccessConfig.get().setWhitelistRespectsRange(Boolean.parseBoolean(parts[1]));
+                StorageAccessConfig.get().setWhitelistRespectsRange(Boolean.parseBoolean(parts[1]));
                 return "STORAGE_WL_RANGE " + com.gtnhrts.world.StorageAccessConfig.get().getStatusSummary();
             }
 
             case "STORAGE_AE2_WL": {
                 if (parts.length < 2) return "USAGE: STORAGE_AE2_WL <true|false>";
-                com.gtnhrts.world.StorageAccessConfig.get().setAllowAe2WirelessInWhitelistMode(Boolean.parseBoolean(parts[1]));
+                StorageAccessConfig.get().setAllowAe2WirelessInWhitelistMode(Boolean.parseBoolean(parts[1]));
                 return "STORAGE_AE2_WL " + com.gtnhrts.world.StorageAccessConfig.get().getStatusSummary();
             }
 
@@ -2036,8 +2071,8 @@ public final class RtsCommanderBridge {
                             if (code.equalsIgnoreCase(lang.getLanguageCode())) {
                                 lm.setCurrentLanguage(lang);
                                 lm.onResourceManagerReload(mc.getResourceManager());
-                                com.gtnhrts.oresim.GtnhOreSimulator.clearPoolCache();
-                                com.gtnhrts.api.ui.OreSimUiApi.get().invalidateCaches();
+                                GtnhOreSimulator.clearPoolCache();
+                                OreSimUiApi.get().invalidateCaches();
                                 found = true;
                                 break;
                             }
@@ -2053,19 +2088,19 @@ public final class RtsCommanderBridge {
                 if (parts.length < 2) return "USAGE: OPEN_UI <HOME|AI|CRAFTING|BLUEPRINTS|STORAGE|LINES|SPECIAL|ORESIM|TINKERS|WORLD|3D|CLOSE>";
                 String targetUi = parts[1].trim().toUpperCase(Locale.ROOT);
                 if ("CLOSE".equals(targetUi)) {
-                    if (com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get().isEnabled()) {
-                        com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get().setLocalCameraEnabled(false, false);
+                    if (com.gtnhrts.building.topdown.client.controller.ClientRtsController.get().isEnabled()) {
+                        com.gtnhrts.building.topdown.client.controller.ClientRtsController.get().setLocalCameraEnabled(false, false);
                     }
                     mc.displayGuiScreen(null);
                     return "OPEN_UI closed";
                 }
                 if ("3D".equals(targetUi)) {
-                    com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get().setLocalCameraEnabled(true, true);
+                    com.gtnhrts.building.topdown.client.controller.ClientRtsController.get().setLocalCameraEnabled(true, true);
                     return "OPEN_UI 3D screen=" + (mc.currentScreen != null ? mc.currentScreen.getClass().getSimpleName() : "none");
                 }
-                com.gtnhrts.ui.screen.LiquidCommanderScreen.Route route =
-                        com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.valueOf(targetUi);
-                mc.displayGuiScreen(new com.gtnhrts.ui.screen.LiquidCommanderScreen(route));
+                LiquidCommanderScreen.Route route =
+                        LiquidCommanderScreen.Route.valueOf(targetUi);
+                mc.displayGuiScreen(new LiquidCommanderScreen(route));
                 return "OPEN_UI route=" + route + " label=[" + route.label() + "]";
             }
 
@@ -2078,14 +2113,14 @@ public final class RtsCommanderBridge {
             case "MINE_START": {
                 String q = parts.length >= 2 ? parts[1].trim() : "iron";
                 int rad = parts.length >= 3 ? Integer.parseInt(parts[2]) : 24;
-                com.gtnhrts.api.ui.OreSimUiApi api = com.gtnhrts.api.ui.OreSimUiApi.get();
+                OreSimUiApi api = OreSimUiApi.get();
                 api.tryAutoDetectSingleplayerSeed();
-                com.gtnhrts.api.ui.UiActionResult res = api.startMineNearestVein(q, rad);
+                UiActionResult res = api.startMineNearestVein(q, rad);
                 return "MINE_START ok=" + res.ok + " code=" + res.code + " msg=" + res.message;
             }
 
             case "MINE_STATUS": {
-                com.gtnhrts.api.ui.OreSimUiApi.OreSimStatusSnapshot st = com.gtnhrts.api.ui.OreSimUiApi.get().getStatus();
+                OreSimUiApi.OreSimStatusSnapshot st = OreSimUiApi.get().getStatus();
                 BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 return "MINE_STATUS active=" + st.minerActive + " state=" + st.minerState
                         + " mined=" + st.minedCount + " feet=" + feet
@@ -2095,7 +2130,7 @@ public final class RtsCommanderBridge {
             }
 
             case "MINE_STOP": {
-                com.gtnhrts.api.ui.OreSimUiApi.get().stopMiner();
+                OreSimUiApi.get().stopMiner();
                 return "MINE_STOPPED";
             }
 
@@ -2452,19 +2487,19 @@ public final class RtsCommanderBridge {
 
             case "CLEAR_PINS": {
                 TaskManager.get().clearProductionQueue();
-                com.gtnhrts.recipe.ProductionQueue.get().clearPinnedRecipes();
-                com.gtnhrts.recipe.ProductionQueue.get().clearLastDiagnosticPlan();
-                com.gtnhrts.recipe.ProductionQueue.get().clearPendingResolution();
+                ProductionQueue.get().clearPinnedRecipes();
+                ProductionQueue.get().clearLastDiagnosticPlan();
+                ProductionQueue.get().clearPendingResolution();
                 return "CLEAR_PINS ok";
             }
 
             case "OPEN_CRAFT_SUBTAB": {
                 String sub = parts.length >= 2 ? parts[1].trim() : "tree";
-                com.gtnhrts.ui.screen.LiquidCommanderScreen scr;
-                if (mc.currentScreen instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen) {
-                    scr = (com.gtnhrts.ui.screen.LiquidCommanderScreen) mc.currentScreen;
+                LiquidCommanderScreen scr;
+                if (mc.currentScreen instanceof LiquidCommanderScreen) {
+                    scr = (LiquidCommanderScreen) mc.currentScreen;
                 } else {
-                    scr = new com.gtnhrts.ui.screen.LiquidCommanderScreen(com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.CRAFTING);
+                    scr = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
                     mc.displayGuiScreen(scr);
                 }
                 scr.openCraftingSubTab(sub);
@@ -2477,8 +2512,8 @@ public final class RtsCommanderBridge {
                 if (key == null) return "ERR unknown key";
                 ItemStack st = ItemKeyAdapter.toStack(key);
                 String qtyTxt = parts[3].trim();
-                com.gtnhrts.ui.screen.LiquidCommanderScreen scr =
-                        new com.gtnhrts.ui.screen.LiquidCommanderScreen(com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.HOME);
+                LiquidCommanderScreen scr =
+                        new LiquidCommanderScreen(LiquidCommanderScreen.Route.HOME);
                 mc.displayGuiScreen(scr);
                 scr.openQuantityPicker(key, st, null);
                 for (int i = 0; i < qtyTxt.length(); i++) {
@@ -2486,7 +2521,7 @@ public final class RtsCommanderBridge {
                     scr.handleModalKeyTyped(ch, org.lwjgl.input.Keyboard.KEY_1);
                 }
                 scr.handleModalKeyTyped('\r', org.lwjgl.input.Keyboard.KEY_RETURN);
-                com.gtnhrts.recipe.ProductionQueue.QueueEntry sel = com.gtnhrts.recipe.ProductionQueue.get().getSelectedEntry();
+                ProductionQueue.QueueEntry sel = ProductionQueue.get().getSelectedEntry();
                 ProductionPlan plan = sel != null ? sel.getLastPlan() : null;
                 StringBuilder stagesSb = new StringBuilder();
                 if (plan != null && plan.stages != null) {
@@ -2498,7 +2533,7 @@ public final class RtsCommanderBridge {
                 return "QTY_ENTER screen=" + (mc.currentScreen != null ? mc.currentScreen.getClass().getSimpleName() : "null")
                         + " modalOpen=" + scr.isModalOpen()
                         + " activeJob=" + (TaskManager.get().getActiveJob() != null)
-                        + " queueSize=" + com.gtnhrts.recipe.ProductionQueue.get().size()
+                        + " queueSize=" + com.gtnhrts.production.recipe.ProductionQueue.get().size()
                         + " selCount=" + (sel != null ? sel.getCount() : -1)
                         + " planOk=" + (plan != null && plan.success)
                         + " stages=[" + stagesSb + "]";
@@ -2509,8 +2544,8 @@ public final class RtsCommanderBridge {
                 ItemKey key = parseItemKey(parts[1], Integer.parseInt(parts[2]));
                 if (key == null) return "ERR unknown key";
                 ItemStack st = ItemKeyAdapter.toStack(key);
-                com.gtnhrts.recipe.ProductionQueue.get().beginRecipeResolution(key, st);
-                com.gtnhrts.nei.NeiBridge.openRecipesFor(key, st);
+                ProductionQueue.get().beginRecipeResolution(key, st);
+                NeiBridge.openRecipesFor(key, st);
                 if (!(mc.currentScreen instanceof codechicken.nei.recipe.GuiRecipe)) {
                     return "ERR screen=" + (mc.currentScreen != null ? mc.currentScreen.getClass().getName() : "null");
                 }
@@ -2520,15 +2555,15 @@ public final class RtsCommanderBridge {
                 for (int hIdx = 0; hIdx < guiRec.currenthandlers.size(); hIdx++) {
                     codechicken.nei.recipe.IRecipeHandler h =
                             (codechicken.nei.recipe.IRecipeHandler) guiRec.currenthandlers.get(hIdx);
-                    String mid = com.gtnhrts.nei.RtsRecipeButton.resolveMachineId(h);
+                    String mid = RtsRecipeButton.resolveMachineId(h);
                     int num = Math.min(h.numRecipes(), 24);
                     for (int rIdx = 0; rIdx < num; rIdx++) {
                         codechicken.nei.recipe.RecipeHandlerRef ref = codechicken.nei.recipe.RecipeHandlerRef.of(h, rIdx);
-                        boolean prod = com.gtnhrts.nei.RtsRecipeButtonHandler.recipeProduces(ref, key);
+                        boolean prod = RtsRecipeButtonHandler.recipeProduces(ref, key);
                         if (prod) {
-                            ItemStack outSt = com.gtnhrts.nei.RtsRecipeButton.extractPrimaryOutput(ref);
+                            ItemStack outSt = RtsRecipeButton.extractPrimaryOutput(ref);
                             ItemKey outK = outSt != null ? ItemKeyAdapter.fromRecipeOrNeiStack(outSt) : key;
-                            String spec = com.gtnhrts.nei.RtsRecipeButton.resolvePinSpec(ref, mid, key, outK);
+                            String spec = RtsRecipeButton.resolvePinSpec(ref, mid, key, outK);
                             sb.append("  CARD h=").append(hIdx).append(" r=").append(rIdx)
                                     .append(" machine=").append(mid)
                                     .append(" summary=[").append(com.gtnhrts.client.RtsI18n.pinSummary(spec)).append("]")
@@ -2550,12 +2585,12 @@ public final class RtsCommanderBridge {
                 codechicken.nei.recipe.IRecipeHandler h =
                         (codechicken.nei.recipe.IRecipeHandler) guiRec.currenthandlers.get(hIdx);
                 codechicken.nei.recipe.RecipeHandlerRef ref = codechicken.nei.recipe.RecipeHandlerRef.of(h, rIdx);
-                com.gtnhrts.nei.RtsRecipeButton btn = new com.gtnhrts.nei.RtsRecipeButton(ref, 20, 20, true);
+                RtsRecipeButton btn = new RtsRecipeButton(ref, 20, 20, true);
                 btn.mouseReleased(22, 22);
 
-                com.gtnhrts.recipe.ProductionQueue q = com.gtnhrts.recipe.ProductionQueue.get();
-                com.gtnhrts.recipe.ProductionQueue.QueueEntry sel = q.getSelectedEntry();
-                com.gtnhrts.recipe.ProductionQueue.QueueEntry diag = q.getLastDiagnosticEntry();
+                ProductionQueue q = ProductionQueue.get();
+                ProductionQueue.QueueEntry sel = q.getSelectedEntry();
+                ProductionQueue.QueueEntry diag = q.getLastDiagnosticEntry();
                 ProductionPlan plan = sel != null ? sel.getLastPlan() : (diag != null ? diag.getLastPlan() : null);
                 StringBuilder stagesSb = new StringBuilder();
                 if (plan != null && plan.stages != null) {
@@ -2582,10 +2617,10 @@ public final class RtsCommanderBridge {
                 int cnt = Integer.parseInt(p5[3]);
                 String pinSpec = p5[4].trim();
                 ItemStack st = ItemKeyAdapter.toStack(key);
-                int idx = com.gtnhrts.recipe.ProductionQueue.get().addWithPinnedRecipe(key, st, cnt, pinSpec);
-                com.gtnhrts.recipe.ProductionQueue.get().setSelectedIndex(idx);
-                com.gtnhrts.api.ui.RtsUiApi.crafting().scanAndReplanQueue();
-                ProductionPlan p = com.gtnhrts.recipe.ProductionQueue.get().getSelectedEntry().getLastPlan();
+                int idx = ProductionQueue.get().addWithPinnedRecipe(key, st, cnt, pinSpec);
+                ProductionQueue.get().setSelectedIndex(idx);
+                RtsUiApi.crafting().scanAndReplanQueue();
+                ProductionPlan p = ProductionQueue.get().getSelectedEntry().getLastPlan();
                 return "ENQUEUE_PINNED idx=" + idx + " planOk=" + (p != null && p.success)
                         + " summary=[" + (p != null ? p.summary : "null") + "]"
                         + " rootMachine=" + (p != null && p.rootTree != null && p.rootTree.recipe != null ? p.rootTree.recipe.machineId : "none");
@@ -2593,13 +2628,13 @@ public final class RtsCommanderBridge {
 
             case "START_QUEUE": {
                 boolean started = TaskManager.get().startQueueProduction();
-                com.gtnhrts.recipe.ProductionQueue.QueueEntry diag = com.gtnhrts.recipe.ProductionQueue.get().getLastDiagnosticEntry();
+                ProductionQueue.QueueEntry diag = ProductionQueue.get().getLastDiagnosticEntry();
                 String diagMach = (diag != null && diag.getLastPlan() != null
                         && diag.getLastPlan().rootTree != null && diag.getLastPlan().rootTree.recipe != null)
                         ? diag.getLastPlan().rootTree.recipe.machineId : "none";
                 return "START_QUEUE started=" + started
                         + " activeJob=" + (TaskManager.get().getActiveJob() != null)
-                        + " queueSize=" + com.gtnhrts.recipe.ProductionQueue.get().size()
+                        + " queueSize=" + com.gtnhrts.production.recipe.ProductionQueue.get().size()
                         + " hasDiag=" + (diag != null)
                         + " diagMachine=" + diagMach
                         + " notice=[" + TaskManager.get().getLastNotice() + "]";
@@ -2608,11 +2643,11 @@ public final class RtsCommanderBridge {
             case "OPEN_ORESIM_SUBTAB": {
                 // 打开或复用 LiquidCommanderScreen 的 ORESIM 勘探路由，并反射切入指定子页签（如 cracker）同时清零快照缓存时间戳
                 String sub = parts.length >= 2 ? parts[1].trim() : "cracker";
-                com.gtnhrts.ui.screen.LiquidCommanderScreen scr;
-                if (mc.currentScreen instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen) {
-                    scr = (com.gtnhrts.ui.screen.LiquidCommanderScreen) mc.currentScreen;
+                LiquidCommanderScreen scr;
+                if (mc.currentScreen instanceof LiquidCommanderScreen) {
+                    scr = (LiquidCommanderScreen) mc.currentScreen;
                 } else {
-                    scr = new com.gtnhrts.ui.screen.LiquidCommanderScreen(com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.ORESIM);
+                    scr = new LiquidCommanderScreen(LiquidCommanderScreen.Route.ORESIM);
                     mc.displayGuiScreen(scr);
                 }
                 try {
@@ -2633,20 +2668,20 @@ public final class RtsCommanderBridge {
 
             case "CRACKER_RESET": {
                 // 清空 SeedCracker 已采集的结构、矿脉与生物群系观测记录并重置求解器状态
-                com.gtnhrts.api.ui.OreSimUiApi.get().resetSeedCracker();
+                OreSimUiApi.get().resetSeedCracker();
                 return "CRACKER_RESET ok";
             }
 
             case "CRACKER_SCAN": {
                 // 立即以玩家为中心扫描指定区块半径内的 GTNH 结构、矿脉与群系特征，并返回最新观测快照
                 int r = parts.length >= 2 ? Integer.parseInt(parts[1]) : 8;
-                com.gtnhrts.api.ui.UiActionResult res = com.gtnhrts.api.ui.OreSimUiApi.get().scanLoadedChunksNow(r);
+                UiActionResult res = OreSimUiApi.get().scanLoadedChunksNow(r);
                 return "CRACKER_SCAN ok=" + res.ok + " msg=[" + res.message + "]\n" + formatCrackerSnapshot();
             }
 
             case "CRACKER_START": {
                 // 启动后台异步 GTNH 48 位 / 64 位世界种子反推任务
-                com.gtnhrts.api.ui.UiActionResult res = com.gtnhrts.api.ui.OreSimUiApi.get().startSeedCracker();
+                UiActionResult res = OreSimUiApi.get().startSeedCracker();
                 return "CRACKER_START ok=" + res.ok + " msg=[" + res.message + "]";
             }
 
@@ -2668,7 +2703,7 @@ public final class RtsCommanderBridge {
                         .append(" worldType=").append(wtName).append("\n");
                 for (int rx = -2; rx <= 2; rx++) {
                     for (int rz = -2; rz <= 2; rz++) {
-                        int[] vc = com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.predictStructureChunk(
+                        int[] vc = GtnhSeedCrackerMath.predictStructureChunk(
                                 s48, rx, rz, 10387312L, 50, 20);
                         sb.append("  GTNH_VILLAGE reg(").append(rx).append(",").append(rz).append(") -> chunk(")
                                 .append(vc[0]).append(",").append(vc[1]).append(") block(")
@@ -2677,11 +2712,11 @@ public final class RtsCommanderBridge {
                 }
                 for (int cx = -45; cx <= 45; cx++) {
                     for (int cz = -45; cz <= 45; cz++) {
-                        com.gtnhrts.oresim.seedcracker.SeedObservations.StructureObs lgObs =
-                                new com.gtnhrts.oresim.seedcracker.SeedObservations.StructureObs(
-                                        com.gtnhrts.oresim.seedcracker.SeedObservations.StructureType.LOOTGAMES_DUNGEON, cx, cz);
+                        SeedObservations.StructureObs lgObs =
+                                new SeedObservations.StructureObs(
+                                        SeedObservations.StructureType.LOOTGAMES_DUNGEON, cx, cz);
                         if (lgObs.isValidRegionOffset()
-                                && com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.matchesStructureFull(s48, lgObs)) {
+                                && GtnhSeedCrackerMath.matchesStructureFull(s48, lgObs)) {
                             sb.append("  LOOTGAMES -> chunk(").append(cx).append(",").append(cz).append(") block(")
                                     .append(cx * 16 + 8).append(",").append(cz * 16 + 8).append(")\n");
                         }
@@ -2689,7 +2724,7 @@ public final class RtsCommanderBridge {
                 }
                 for (int rx = -1; rx <= 1; rx++) {
                     for (int rz = -1; rz <= 1; rz++) {
-                        int[] ae = com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.predictAe2MeteoriteBlock(
+                        int[] ae = GtnhSeedCrackerMath.predictAe2MeteoriteBlock(
                                 s48, rx, rz, 707);
                         if (ae != null) {
                             sb.append("  AE2_METEORITE grid(").append(rx).append(",").append(rz).append(") -> block(")
@@ -2700,7 +2735,7 @@ public final class RtsCommanderBridge {
                 }
                 for (int rx = -2; rx <= 2; rx++) {
                     for (int rz = -2; rz <= 2; rz++) {
-                        int[] wm = com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.predictStructureChunk(
+                        int[] wm = GtnhSeedCrackerMath.predictStructureChunk(
                                 s48, rx, rz, 10387312L, 20, 12);
                         sb.append("  WITCHERY_CAND reg(").append(rx).append(",").append(rz).append(") -> chunk(")
                                 .append(wm[0]).append(",").append(wm[1]).append(") block(")
@@ -2755,7 +2790,7 @@ public final class RtsCommanderBridge {
             if ("FINDIT".equals(batchCurrent.mode)) {
                 batchWaitFindItTicks++;
                 if (batchWaitFindItTicks >= 10) {
-                    List<BlockPos3> hits = com.gtnhrts.compat.FindItBridge.getHighlightedPositions();
+                    List<BlockPos3> hits = FindItBridge.getHighlightedPositions();
                     boolean ok = !hits.isEmpty();
                     if (ok) batchPassed++; else batchFailed++;
                     batchLog.append(ok ? "PASS" : "FAIL").append(" | ").append(batchCurrent.label)
@@ -2791,7 +2826,7 @@ public final class RtsCommanderBridge {
                             batchElapsedTicks / 20.0, feet, goal, Math.sqrt(distSq), hp, stuckDesc);
                 } else if ("CRAFT".equals(batchCurrent.mode) || "FETCH".equals(batchCurrent.mode)) {
                     ItemKey key = parseItemKey(batchCurrent.regId, batchCurrent.meta);
-                    int nowInv = key != null ? com.gtnhrts.execution.JobRecoveryManager.countTargetInInventory(mc, key) : 0;
+                    int nowInv = key != null ? JobRecoveryManager.countTargetInInventory(mc, key) : 0;
                     int delta = nowInv - batchBeforeInvCount;
                     String notice = TaskManager.get().getLastNotice();
                     boolean jobFailed = (job != null && job.getState() == ProductionJob.State.FAILED)
@@ -2865,7 +2900,7 @@ public final class RtsCommanderBridge {
         if ("WALK".equals(next.mode)) {
             String[] c = next.regId.split(",");
             BlockPos3 goal = new BlockPos3(Integer.parseInt(c[0]), Integer.parseInt(c[1]), Integer.parseInt(c[2]));
-            BaritoneEngine.get().setGoalAndPath(Goals.near(goal.x, goal.y, goal.z, 1));
+            NavigationEngine.get().setGoalAndPath(Goals.near(goal.x, goal.y, goal.z, 1));
             return;
         }
         if ("CACHE_CLEAR".equals(next.mode)) {
@@ -2899,7 +2934,7 @@ public final class RtsCommanderBridge {
         if ("FINDIT".equals(next.mode)) {
             ItemKey key = parseItemKey(next.regId, next.meta);
             ItemStack st = key != null ? ItemKeyAdapter.toStack(key) : null;
-            boolean sent = com.gtnhrts.compat.FindItBridge.requestFindItem(st);
+            boolean sent = FindItBridge.requestFindItem(st);
             if (!sent) {
                 batchFailed++;
                 batchLog.append("FAIL | ").append(next.label).append(" | requestFindItem=false\n");
@@ -2919,7 +2954,7 @@ public final class RtsCommanderBridge {
             batchCurrent = null;
             return;
         }
-        batchBeforeInvCount = com.gtnhrts.execution.JobRecoveryManager.countTargetInInventory(mc, key);
+        batchBeforeInvCount = JobRecoveryManager.countTargetInInventory(mc, key);
         boolean started;
         if ("FETCH".equals(next.mode)) {
             started = TaskManager.get().startFetchFromStorage(key, next.count);
@@ -3711,8 +3746,8 @@ public final class RtsCommanderBridge {
 
     /** 格式化输出当前客户端 SeedCracker 求解状态、约束信息熵、已采集结构/矿脉明细与 OreSim 激活种子来源。 */
     private static String formatCrackerSnapshot() {
-        com.gtnhrts.api.ui.OreSimUiApi.SeedCrackerSnapshot sc = com.gtnhrts.api.ui.OreSimUiApi.get().getSeedCrackerStatus();
-        com.gtnhrts.oresim.OreSimManager mgr = com.gtnhrts.oresim.OreSimManager.get();
+        OreSimUiApi.SeedCrackerSnapshot sc = OreSimUiApi.get().getSeedCrackerStatus();
+        MiningManager mgr = MiningManager.get();
         StringBuilder sb = new StringBuilder();
         sb.append("CRACKER status=").append(sc.status)
                 .append(" running=").append(sc.running)
@@ -3725,10 +3760,10 @@ public final class RtsCommanderBridge {
                 .append(" oreSimSeed=").append(mgr.getActiveSeed())
                 .append(" oreSimSource=").append(mgr.getSeedSource())
                 .append("\n  detail=").append(sc.statusDetail).append("\n");
-        for (com.gtnhrts.oresim.seedcracker.SeedObservations.StructureObs s : sc.structures) {
+        for (SeedObservations.StructureObs s : sc.structures) {
             sb.append("  STRUCT ").append(s).append("\n");
         }
-        for (com.gtnhrts.oresim.seedcracker.SeedObservations.GtnhVeinObs v : sc.gtnhVeins) {
+        for (SeedObservations.GtnhVeinObs v : sc.gtnhVeins) {
             sb.append("  VEIN ").append(v).append("\n");
         }
         return sb.toString();
@@ -4188,7 +4223,7 @@ public final class RtsCommanderBridge {
                         wt.getItem().getClass().getMethod("injectAEPower", ItemStack.class, double.class)
                                 .invoke(wt.getItem(), wt, 1600000.0D);
                     } catch (Throwable ignored) {}
-                    int existingSlot = com.gtnhrts.compat.UnifiedStorageBridge.findLinkedWirelessTerminalSlot(owner);
+                    int existingSlot = UnifiedStorageBridge.findLinkedWirelessTerminalSlot(owner);
                     if (existingSlot >= 0) {
                         owner.inventory.mainInventory[existingSlot] = wt;
                     } else if (!owner.inventory.addItemStackToInventory(wt)) {
@@ -4620,7 +4655,7 @@ public final class RtsCommanderBridge {
     }
 
     /**
-     * 仅限开发态的机动性测试装置：用于测试 Baritone 在穿戴直升机背包、纳米套、高级纳米胸甲
+     * 仅限开发态的机动性测试装置：用于测试导航系统在穿戴直升机背包、纳米套、高级纳米胸甲
      * 及量子套时的寻路表现。测试后务必紧跟 {@code CLEAR} 清空装备并执行 BQ 任务审计。
      */
     private void equipTestMobilityGearOnServer(String mode) {

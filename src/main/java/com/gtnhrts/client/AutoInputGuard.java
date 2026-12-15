@@ -1,8 +1,14 @@
 package com.gtnhrts.client;
 
-import com.gtnhrts.execution.HeadlessContainerHelper;
-import com.gtnhrts.execution.TaskManager;
+import com.gtnhrts.RtsConfig;
+import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.control.NavigationInputBridge;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.InputEvent;
@@ -116,7 +122,7 @@ public final class AutoInputGuard {
         }
     }
 
-    /** 只在世界画面屏蔽玩家的角色操作；菜单、急停键与 Baritone 的模拟输入各自照常处理。 */
+    /** 只在世界画面屏蔽玩家的角色操作；菜单、急停键与导航系统的模拟输入各自照常处理。 */
     public static boolean blocksPhysicalPlayerBinding(KeyBinding binding) {
         if (!watchLocked || binding == null) return false;
         Minecraft mc = Minecraft.getMinecraft();
@@ -133,8 +139,8 @@ public final class AutoInputGuard {
     }
 
     private static boolean locksWorldLook() {
-        return ScreenLockPolicy.locksWorldLook(com.gtnhrts.RtsConfig.automationCamera, TaskManager.get().isAutoControlActive(),
-                com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive(), TaskManager.get().isProductionControlActive());
+        return ScreenLockPolicy.locksWorldLook(RtsConfig.automationCamera, TaskManager.get().isAutoControlActive(),
+                MiningManager.get().getMiner().isActive(), TaskManager.get().isProductionControlActive());
     }
 
     public static boolean isMouseLocked(Minecraft mc) {
@@ -204,7 +210,7 @@ public final class AutoInputGuard {
             if (quantityOverlayOpen) return true;
             if (className == null || className.isEmpty()) return false;
             if (!isContainer) return true;
-            if (className.startsWith("com.rtsbuilding.")
+            if (className.startsWith("com.gtnhrts.building.topdown.")
                     || className.startsWith("codechicken.nei.")
                     || className.endsWith(".LiquidCommanderScreen")
                     || className.equals("net.minecraft.client.gui.inventory.GuiInventory")
@@ -242,12 +248,12 @@ public final class AutoInputGuard {
          * 绝不对 GuiChat、GuiIngameMenu、GuiInventory、NEI GuiRecipe、RTS 界面或任何用户交互式 GUI
          * 强行设置 {@code allowUserInput = true}！
          */
-        public static boolean shouldAllowUserInputWhilePathing(boolean baritoneActive,
+        public static boolean shouldAllowUserInputWhilePathing(boolean navigationActive,
                                                                boolean nativeAllowUserInput,
                                                                String className,
                                                                boolean isUserInteractive) {
             if (nativeAllowUserInput) return true;
-            if (!baritoneActive) return false;
+            if (!navigationActive) return false;
             if (isUserInteractive) return false;
             if (className == null || className.isEmpty()) return false;
             if (className.equals("net.minecraft.client.gui.GuiChat")
@@ -257,7 +263,7 @@ public final class AutoInputGuard {
                     || className.equals("net.minecraft.client.gui.inventory.GuiContainerCreative")
                     || className.startsWith("codechicken.nei.")
                     || className.contains("GuiRecipe")
-                    || className.startsWith("com.rtsbuilding.")
+                    || className.startsWith("com.gtnhrts.building.topdown.")
                     || className.endsWith(".LiquidCommanderScreen")) {
                 return false;
             }
@@ -266,13 +272,13 @@ public final class AutoInputGuard {
 
         /**
          * 供 {@code MixinKeyBinding} 与 {@code MixinGameSettings} 调用的策略：
-         * 阻止 Baritone 模拟的潜行键（Sneak）泄漏到交互式 GUI（NEI/背包）中变成槽位 Shift 点击。
+         * 阻止导航系统模拟的潜行键（Sneak）泄漏到交互式 GUI（NEI/背包）中变成槽位 Shift 点击。
          */
-        public static boolean shouldSuppressSyntheticKeyInGui(boolean baritoneActive,
+        public static boolean shouldSuppressSyntheticKeyInGui(boolean navigationActive,
                                                               boolean isSneakKey,
                                                               boolean hasOpenScreen,
                                                               boolean isInteractiveGui) {
-            if (!baritoneActive) return true;
+            if (!navigationActive) return true;
             return isSneakKey && hasOpenScreen && isInteractiveGui;
         }
 
@@ -294,7 +300,7 @@ public final class AutoInputGuard {
     }
 
     public static boolean isUserInteractiveGui(Minecraft mc, GuiScreen gui) {
-        if (com.gtnhrts.ui.screen.StandaloneQuantityPickerOverlay.isOpen()) return true;
+        if (StandaloneQuantityPickerOverlay.isOpen()) return true;
         if (gui == null) return false;
         boolean isContainer = gui instanceof net.minecraft.client.gui.inventory.GuiContainer;
         boolean isServerWindow = false;
@@ -315,12 +321,12 @@ public final class AutoInputGuard {
     public static boolean shouldAllowUserInputWhilePathing(Minecraft mc, GuiScreen screen) {
         if (screen == null) return true;
         if (screen.allowUserInput) return true;
-        if (!com.gtnhrts.baritone.control.BaritoneHookBridge.isActive()) return false;
+        if (!NavigationInputBridge.isActive()) return false;
         if (screen instanceof GuiChat
                 || screen instanceof GuiIngameMenu
                 || screen instanceof net.minecraft.client.gui.inventory.GuiInventory
                 || screen instanceof net.minecraft.client.gui.inventory.GuiContainerCreative
-                || screen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen
+                || screen instanceof com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen
                 || screen instanceof LiquidCommanderScreen
                 || isNeiRecipeHierarchy(screen.getClass())) {
             return false;
@@ -342,8 +348,8 @@ public final class AutoInputGuard {
     }
 
     /** 供 {@code MixinKeyBinding} 与 {@code MixinGameSettings} 调用的守卫方法，用于在交互式 GUI 中屏蔽模拟潜行键。 */
-    public static boolean shouldAllowBaritoneKeyOverride(net.minecraft.client.settings.KeyBinding keyBinding) {
-        if (keyBinding == null || !com.gtnhrts.baritone.control.BaritoneHookBridge.isActive()) {
+    public static boolean shouldAllowNavigationKeyOverride(net.minecraft.client.settings.KeyBinding keyBinding) {
+        if (keyBinding == null || !NavigationInputBridge.isActive()) {
             return false;
         }
         Minecraft mc = Minecraft.getMinecraft();
@@ -369,7 +375,7 @@ public final class AutoInputGuard {
                 ScreenLockPolicy.classifyBotContainerKey(keyCode, stopCode, invCode, shiftDown);
         if (action == ScreenLockPolicy.BotContainerKeyAction.HARD_STOP) {
             TaskManager.get().stopAll(true);
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+            MuoniumIslandBridge.publishNotice(
                     RtsI18n.zhEn("一键急停", "Emergency Stop"),
                     RtsI18n.zhEn("全部自动化与建造已强制停止", "All automation and building forcefully stopped"),
                     "err");
@@ -378,7 +384,7 @@ public final class AutoInputGuard {
         if (action == ScreenLockPolicy.BotContainerKeyAction.PAUSE_OR_TOGGLE) {
             TaskManager.get().togglePauseOrStopFromHotkey();
             if (mc != null && !TaskManager.get().isAutoControlActive()) {
-                com.gtnhrts.execution.HeadlessContainerHelper.closeServerContainerSafely(mc);
+                HeadlessContainerHelper.closeServerContainerSafely(mc);
             }
             return true;
         }
@@ -490,9 +496,9 @@ public final class AutoInputGuard {
             return;
         }
 
-        // 当玩家在 Baritone 自动寻路行走期间按住物理 WASD 键时，按节流频率给出人性化操作提示
+        // 当玩家在自动寻路行走期间按住物理 WASD 键时，按节流频率给出人性化操作提示
         if (mc.currentScreen == null && !TaskManager.get().isProductionControlActive()
-                && com.gtnhrts.baritone.BaritoneEngine.get().isBusy()) {
+                && NavigationEngine.get().isBusy()) {
             long now = System.currentTimeMillis();
             if (ScreenLockPolicy.shouldShowWasdAutoWalkHint(
                     true, false, isPhysicalWasdHeld(mc), now, lastWasdHintMs)) {
@@ -501,7 +507,7 @@ public final class AutoInputGuard {
                 String hint = RtsI18n.zhEn(
                         "自动寻路进行中 · 按 [" + keyLbl + "] 暂停接管移动（Shift+" + keyLbl + " 急停）",
                         "Auto-pathing active · Press [" + keyLbl + "] to pause & take control (Shift+" + keyLbl + " hard stop)");
-                com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+                MuoniumIslandBridge.publishNotice(
                         RtsI18n.zhEn("自动寻路中", "Auto-Pathing"),
                         RtsI18n.zhEn("按 [" + keyLbl + "] 暂停接管移动", "Press [" + keyLbl + "] to pause & take over"),
                         "info");

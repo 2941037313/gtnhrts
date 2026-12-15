@@ -1,6 +1,6 @@
 key.categories.gtnhrts=GTNH RTS 指挥官
 key.gtnhrts.open_rts=打开 GTNH 自动合成面板
-key.gtnhrts.open_oresim=打开 GTNH 种子挖矿与资源雷达 (OreSim)
+key.gtnhrts.open_oresim=打开资源雷达与自动挖矿
 key.gtnhrts.nei_produce=添加 NEI 悬停物品到生产队列
 key.gtnhrts.stop_all=停止当前任务与寻路
 key.gtnhrts.toggle_hud=切换生产状态 HUD
@@ -186,7 +186,7 @@ hud.gtnhrts.run_tag=[运行]
 hud.gtnhrts.more_pending=  ... 还有 %d 个待执行阶段
 hud.gtnhrts.oresim_miner=种子挖矿: %s
 hud.gtnhrts.oresim_mined=已挖掘: %d 个矿石
-hud.gtnhrts.baritone=Baritone 寻路: %s%s
+hud.gtnhrts.navigation=自动寻路: %s%s
 hud.gtnhrts.mouse_locked=鼠标已自动接管 - 按 [P] 键停止
 hud.gtnhrts.hotkeys=[G] RTS建造  [B] 自动合成  [O] 种子雷达  [K] NEI添加  [P] 停止  [H] HUD
 
@@ -249,11 +249,11 @@ gtnhrts.dim.pluto=冥王星
 gtnhrts.dim.ross128b=罗斯128b
 gtnhrts.dim.ross128ba=罗斯128ba
 
-gtnhrts.baritone.state.idle=空闲
-gtnhrts.baritone.state.calculating=路径计算中
-gtnhrts.baritone.state.following=自动寻路中
-gtnhrts.baritone.state.arrived=已到达
-gtnhrts.baritone.state.failed=寻路失败
+gtnhrts.navigation.state.idle=空闲
+gtnhrts.navigation.state.calculating=路径计算中
+gtnhrts.navigation.state.following=自动寻路中
+gtnhrts.navigation.state.arrived=已到达
+gtnhrts.navigation.state.failed=寻路失败
 
 gtnhrts.plan.ready=方案就绪: 共 %d 阶段，目标 %dx %s
 gtnhrts.plan.invalid_target=无效目标
@@ -289,7 +289,7 @@ chat.gtnhrts.hud_hidden=[GTNH-RTS] 生产状态 HUD 已隐藏。
 chat.gtnhrts.auto_indexing=[GTNH-RTS] 正在自动索引 %d 个未缓存箱子 (纯客户端模式)...
 chat.gtnhrts.starting_job=[GTNH-RTS] 开始自动生产 %dx %s (共 %d 阶段，已扫描 %d 个工作站)
 chat.gtnhrts.stopped=[GTNH-RTS] 已停止当前自动任务与寻路。
-chat.gtnhrts.oresim_prefix=[种子挖矿] 
+chat.gtnhrts.oresim_prefix=[种子挖矿]
 chat.gtnhrts.miner.stopped=[种子挖矿] 已停止自动挖矿，累计挖掘: %d 个矿石。
 chat.gtnhrts.miner.inv_full=[种子挖矿] 背包已满！累计挖掘 %d 个矿石后停止。
 chat.gtnhrts.miner.no_more_veins=[种子挖矿] 附近没有更多匹配矿脉，累计挖掘: %d 个矿石。
@@ -344,7 +344,7 @@ gtnhrts.cracker.cracked_s48_modded=已破解 S48=%d (模组群系 — GTNH 矿�
 gtnhrts.cracker.error=反推出错: %s
 
 
-# Legit Ghost Projection, Baritone Placement, and GTNH Planner RTS Integration
+# Legit Ghost Projection, Automated Placement, and GTNH Planner RTS Integration
 gtnhrts.on=开
 gtnhrts.paused=暂停
 gtnhrts.projection.batch_default=批量投影

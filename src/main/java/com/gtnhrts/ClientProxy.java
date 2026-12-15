@@ -1,11 +1,16 @@
 package com.gtnhrts;
 
+import com.gtnhrts.ai.AiAgentController;
 import com.gtnhrts.client.RtsKeyHandler;
+import com.gtnhrts.client.lifecycle.ClientEventRegistrar;
+import com.gtnhrts.client.lifecycle.ClientWarmupManager;
+import com.gtnhrts.compat.nei.NeiBridge;
+import com.gtnhrts.dev.RtsCommanderBridge;
 import com.gtnhrts.dev.RtsDevE2EHarness;
-import com.gtnhrts.core.ClientEventRegistrar;
-import com.gtnhrts.hud.RtsHudOverlay;
-import com.gtnhrts.nei.NeiBridge;
-import com.gtnhrts.oresim.OreSimConfig;
+import com.gtnhrts.dev.UiPerfBenchmarkHarness;
+import com.gtnhrts.features.mining.MiningConfig;
+import com.gtnhrts.ui.glass.AngelicaHudHook;
+import com.gtnhrts.ui.hud.RtsHudOverlay;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPostInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
@@ -18,7 +23,7 @@ import cpw.mods.fml.common.event.FMLPreInitializationEvent;
  * 再看 TaskManager.onClientTick 怎么在游戏运行时一步步推进任务。
  */
 public class ClientProxy extends CommonProxy {
-    private final ClientEventRegistrar events = new ClientEventRegistrar();
+    private final ClientEventRegistrar events = new ClientEventRegistrar(ClientEventRegistrar.Scope.COMMANDER);
 
     // 第一阶段，读取配置。event 是 Forge 传进来的启动事件，可以从中拿到当前实例的配置目录。
     @Override
@@ -27,7 +32,7 @@ public class ClientProxy extends CommonProxy {
         super.preInit(event);
         // 两套配置共用一个目录，分别管理 RTS 功能和矿脉模拟。
         RtsConfig.load(event.getModConfigurationDirectory());
-        OreSimConfig.load(event.getModConfigurationDirectory());
+        MiningConfig.load(event.getModConfigurationDirectory());
 
         // Forge 启动时已经扫描过注解。只从本模组的记录中找带 @SubscribeEvent 的方法。
         events.discover(event.getAsmData(), event.getSourceFile());
@@ -45,7 +50,7 @@ public class ClientProxy extends CommonProxy {
         events.registerAll();
 
         // 兼容 Angelica。这里把绘制操作包装成 Runnable 交给它，等 HUD 绘制结束时再调用 run()。
-        com.gtnhrts.ui.glass.AngelicaHudHook.installPostHudHook(new Runnable() {
+        AngelicaHudHook.installPostHudHook(new Runnable() {
             @Override
             public void run() {
                 RtsHudOverlay.onAngelicaPostRenderHud();
@@ -53,12 +58,12 @@ public class ClientProxy extends CommonProxy {
         });
 
         // 开发测试入口。! 表示取反，只有界面性能测试没有启动时，才继续检查是否启用全流程测试。
-        if (!com.gtnhrts.dev.UiPerfBenchmarkHarness.initIfEnabled()) {
+        if (!UiPerfBenchmarkHarness.initIfEnabled()) {
             RtsDevE2EHarness.initIfEnabled();
         }
         try {
             // 按需启用开发调试接口。部分可选依赖缺失时，下面的 catch 会记录原因并跳过这个接口。
-            com.gtnhrts.dev.RtsCommanderBridge.initIfEnabled();
+            RtsCommanderBridge.initIfEnabled();
         } catch (LinkageError e) {
             GtnhRtsMod.LOG.info("Skipping RtsCommanderBridge (optional GT5u/ModularUI dependency absent): {}", e.getMessage());
         }
@@ -70,9 +75,9 @@ public class ClientProxy extends CommonProxy {
         // 把 RTS 的配方操作接入 NEI 界面。
         NeiBridge.init();
         // 监听配方重载，让后续规划能用上修改后的配方。
-        com.gtnhrts.core.ClientWarmupManager.get().registerRecipeReloadListener();
+        ClientWarmupManager.get().registerRecipeReloadListener();
         // 配置允许时才启动本地接口，供外部程序与指挥官交互。
-        com.gtnhrts.ai.AiAgentController.get().startLocalServerIfEnabled();
+        AiAgentController.get().startLocalServerIfEnabled();
         GtnhRtsMod.LOG.info("GTNH RTS Commander client ready.");
     }
 }

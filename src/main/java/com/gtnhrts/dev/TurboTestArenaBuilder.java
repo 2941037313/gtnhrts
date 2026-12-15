@@ -1,7 +1,7 @@
 package com.gtnhrts.dev;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.world.BlockPos3;
 import cpw.mods.fml.common.registry.GameData;
 import cpw.mods.fml.common.registry.GameRegistry;
 import gregtech.api.GregTechAPI;
@@ -32,7 +32,7 @@ import java.util.List;
  *       ME 总线/流体仓自动排除、多层蒸馏塔、大型化反 LCR、工业高炉 EBF、蒸汽研磨机）；</li>
  *   <li>林业蜂箱 + 基因工业工业蜂箱 + 实机蜜蜂杂交配对（世界加速器加速）；</li>
  *   <li>CropsNH 杂交农田地块 + 背包内作物架自动换手（世界加速器加速）；</li>
- *   <li>Baritone 寻路障碍赛（楼梯、半砖、2 格沟壑跳跃、4 格梯子、木门、滚烫蒸汽管道与裸露高压线缆避障）；</li>
+ *   <li>自动寻路障碍赛（楼梯、半砖、2 格沟壑跳跃、4 格梯子、木门、滚烫蒸汽管道与裸露高压线缆避障）；</li>
  *   <li>纯客户端双联大箱子 + FindIt (Y) 高亮目标 + 多方块虚影投影建造台；</li>
  *   <li>对现有车间慢速机器安全加装 IV 世界加速器，实现极速 ≤IV 任务书实机推进。</li>
  * </ol>
@@ -114,7 +114,7 @@ public final class TurboTestArenaBuilder {
         // 3. 配备 5 层输出仓（y+1..y+5）+ IV 世界加速器的蒸馏塔
         buildDistillationTower(ws, player, c.dtController, c.summaryLines);
 
-        // 4. Baritone 寻路综合障碍赛道（楼梯、半砖、2 格深沟、4 格高梯子、木门、烫伤管道与带电裸线！）
+        // 4. 自动寻路综合障碍赛道（楼梯、半砖、2 格深沟、4 格高梯子、木门、烫伤管道与带电裸线！）
         buildPathGauntlet(ws, c, c.summaryLines);
 
         // 5. 养蜂测试区（林业蜂箱 + 基因工业工业蜂箱 + 鲜花 + IV 世界加速器 + 初始种蜂）

@@ -1,17 +1,17 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.execution.GtnhToolMatchLogic;
-import com.gtnhrts.execution.HeadlessContainerHelper;
-import com.gtnhrts.execution.HotItemSafetyHelper;
-import com.gtnhrts.execution.actions.ChiselCraftAction;
-import com.gtnhrts.execution.actions.FluidDisposeAction;
-import com.gtnhrts.execution.actions.MachineProcessAction;
-import com.gtnhrts.execution.actions.MachineRecoveryHarvestAction;
-import com.gtnhrts.execution.actions.WaterFillAction;
-import com.gtnhrts.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.execution.gui.FluidGuiHelper;
-import com.gtnhrts.execution.gui.GtCircuitHelper;
+import com.gtnhrts.production.execution.GtnhToolMatchLogic;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.execution.actions.ChiselCraftAction;
+import com.gtnhrts.production.execution.actions.FluidDisposeAction;
+import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.execution.actions.MachineRecoveryHarvestAction;
+import com.gtnhrts.production.execution.actions.WaterFillAction;
+import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
+import com.gtnhrts.production.execution.gui.GtCircuitHelper;
+import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;

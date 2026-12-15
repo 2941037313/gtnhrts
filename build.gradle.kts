@@ -14,11 +14,11 @@ sourceSets {
     named("main") {
         java.srcDirs("src/main/java", "src/uiCore/java", "src/uiKit/java")
         java.exclude(
-            "com/rtsbuilding/rtsbuilding/compat/jei/**",
-            "com/rtsbuilding/rtsbuilding/compat/refinedstorage/**",
-            "com/rtsbuilding/rtsbuilding/mixin/RecipeRegistryOverlayTransferMixin.java",
-            "com/rtsbuilding/rtsbuilding/bootstrap/RtsMixinConfigLoader.java",
-            "com/rtsbuilding/rtsbuilding/bootstrap/RtsLateMixinConfigLoader.java",
+            "com/gtnhrts/building/topdown/compat/jei/**",
+            "com/gtnhrts/building/topdown/compat/refinedstorage/**",
+            "com/gtnhrts/building/topdown/mixin/RecipeRegistryOverlayTransferMixin.java",
+            "com/gtnhrts/building/topdown/bootstrap/RtsMixinConfigLoader.java",
+            "com/gtnhrts/building/topdown/bootstrap/RtsLateMixinConfigLoader.java",
         )
     }
 }

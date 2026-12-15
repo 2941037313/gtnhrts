@@ -2,8 +2,8 @@ package com.gtnhrts.world;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.production.lines.ProductionLineStore;
 import net.minecraft.client.Minecraft;
 
 import java.io.File;
@@ -400,7 +400,7 @@ public final class StorageAccessConfig {
         boolean isWireless = WorldStation.AE2_WIRELESS_POS.equals(pos)
                 || WorldStation.isVirtualBackpackPos(pos);
         if (!isWireless && isolatedTestFile == null) {
-            if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+            if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
                 return false;
             }
         }

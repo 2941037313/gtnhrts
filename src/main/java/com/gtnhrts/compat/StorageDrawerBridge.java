@@ -1,9 +1,11 @@
 package com.gtnhrts.compat;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
 import cpw.mods.fml.common.network.simpleimpl.IMessage;
 import cpw.mods.fml.common.network.simpleimpl.SimpleNetworkWrapper;
 import net.minecraft.block.Block;
@@ -473,10 +475,10 @@ public final class StorageDrawerBridge {
         }
         try {
             // 抽屉消息自带命中点，只有允许自动转向时才需要转动本地镜头。
-            com.gtnhrts.baritone.control.InputOverrideHandler input = com.gtnhrts.baritone.BaritoneEngine.get().input();
+            InputOverrideHandler input = NavigationEngine.get().input();
             if (!input.keepsPlayerView()) {
-                net.minecraft.util.Vec3 eye = com.gtnhrts.baritone.control.InputOverrideHandler.getEyePosition(mc.thePlayer);
-                input.faceInteraction(mc.thePlayer, com.gtnhrts.baritone.api.Rotation.lookAt(
+                net.minecraft.util.Vec3 eye = InputOverrideHandler.getEyePosition(mc.thePlayer);
+                input.faceInteraction(mc.thePlayer, com.gtnhrts.navigation.api.Rotation.lookAt(
                         eye.xCoord, eye.yCoord, eye.zCoord, pos.x + hx, pos.y + hy, pos.z + hz));
             }
             mc.thePlayer.swingItem();

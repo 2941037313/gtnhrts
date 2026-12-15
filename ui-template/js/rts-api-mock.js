@@ -103,9 +103,9 @@ window.RtsUiApi = (function () {
         { name: "solve_tc4_research",      desc: "自动解开当前打开的神秘时代4研究台",     schema: '{}' },
         { name: "find_nearest_veins",      desc: "OreSim 预测最近 GTNH 矿脉坐标",        schema: '{"query":"string","radiusChunks":"int"}' },
         { name: "find_nearest_oil",        desc: "OreSim 预测最近地下流体油田",           schema: '{"query":"string","radiusRegions":"int"}' },
-        { name: "mine_nearest_vein",       desc: "启动 Baritone 种子引导自动挖矿",        schema: '{"query":"string"}' },
+        { name: "mine_nearest_vein",       desc: "启动种子引导自动挖矿",        schema: '{"query":"string"}' },
         { name: "craft_tinkers_tool",      desc: "冶炼炉定制多部件匠魂工具",              schema: '{"tool":"string","head":"string","rod":"string"}' },
-        { name: "walk_to",                 desc: "Baritone 寻路至目标坐标",               schema: '{"x":"int","y":"int","z":"int"}' }
+        { name: "walk_to",                 desc: "自动寻路至目标坐标",               schema: '{"x":"int","y":"int","z":"int"}' }
       ]
     },
 
@@ -773,7 +773,7 @@ window.RtsUiApi = (function () {
         return ok(`扫描完成：半径 ${state.config.stationScanRadius}m 内发现 ${state.crafting.stations.length} 个工作站与仓储`);
       },
       walkToStation(pos) {
-        return ok(`Baritone 已出发前往工作站 @(${pos.x}, ${pos.y}, ${pos.z})`);
+        return ok(`已出发前往工作站 @(${pos.x}, ${pos.y}, ${pos.z})`);
       },
       cleanupMachine(pos) {
         return ok(`已清理机器 @(${pos.x}, ${pos.y}, ${pos.z}) 残留物品与流体（已保留编程电路）`);
@@ -1156,7 +1156,7 @@ window.RtsUiApi = (function () {
       startMineNearestVein(name) {
         state.oresim.miningActive = true;
         state.oresim.miningTarget = name;
-        return ok(`已启动 Baritone 种子引导自动挖矿：${name}（防岩浆保护已启用）`);
+        return ok(`已启动种子引导自动挖矿：${name}（防岩浆保护已启用）`);
       },
       stopMiner() {
         state.oresim.miningActive = false;
@@ -1222,7 +1222,7 @@ window.RtsUiApi = (function () {
         state.rtsCameraEnabled = !state.rtsCameraEnabled;
         return ok(`RTS 俯视战术视角：${state.rtsCameraEnabled ? "开启" : "关闭"}`);
       },
-      walkTo(pos) { return ok(`Baritone 寻路前往 @(${pos.x}, ${pos.y}, ${pos.z})`); },
+      walkTo(pos) { return ok(`自动寻路前往 @(${pos.x}, ${pos.y}, ${pos.z})`); },
       wrenchConnect(pos, side) { return ok(`已用格雷扳手连接 @(${pos.x}, ${pos.y}, ${pos.z}) ${side} 面`); },
       useItemOnBlock(pos, item) { return ok(`已手持 ${item} 右键交互 @(${pos.x}, ${pos.y}, ${pos.z})`); }
     }),

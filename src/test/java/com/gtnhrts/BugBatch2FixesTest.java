@@ -1,21 +1,22 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.pathing.PathExecutor;
-import com.gtnhrts.baritone.world.ToolSet1710;
+import com.gtnhrts.building.projection.ProjectionMath;
 import com.gtnhrts.client.AutoInputGuard;
 import com.gtnhrts.compat.BackpackStorageBridge;
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.projection.ProjectionMath;
-import com.gtnhrts.recipe.IRecipeSource;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.recipe.ProductionQueue;
-import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.navigation.pathing.PathExecutor;
+import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.IRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.ui.screen.LiquidOverlays;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
@@ -44,7 +45,7 @@ public class BugBatch2FixesTest {
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, true, false, "net.minecraft.client.gui.inventory.GuiInventory"));
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, true, true, "codechicken.nei.recipe.GuiCraftingRecipe"));
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, true, false, "com.gtnhrts.ui.screen.LiquidCommanderScreen"));
-        assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, true, false, "com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen"));
+        assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(false, true, false, "com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen"));
         // 独立数量选择悬浮层始终保持可交互
         assertTrue(AutoInputGuard.ScreenLockPolicy.isScreenInteractive(true, true, true, "net.minecraft.client.gui.inventory.GuiChest"));
         // 机器人当前打开的服务端容器界面（windowId != 0）仍受防误触保护
@@ -346,7 +347,7 @@ public class BugBatch2FixesTest {
     void bugs18And19AlloySmelterPreferredOverGrindingAndSmeltsRedAlloy() {
         // 1. 即使仅有 2 台小型燃煤锅炉（12 L/t < 32 L/t），蒸汽合金炉也必须保持可用状态
         WorldStation steamAlloy = new WorldStation(
-                new BlockPos3(0, 64, 0), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new BlockPos3(0, 64, 0), StationType.GT_SINGLEBLOCK,
                 "gt.recipe.alloysmelter", "Bronze Alloy Smelter", 1, 104, -1)
                 .withExtraTag("gt:steam_bronze");
         assertFalse(WorldStation.isSteamMachineUnderpoweredPure(steamAlloy, 12, Collections.emptySet()),
@@ -407,7 +408,7 @@ public class BugBatch2FixesTest {
 
         List<WorldStation> stations = Arrays.asList(
                 steamAlloy,
-                new WorldStation(new BlockPos3(1, 64, 0), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(1, 64, 0), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.macerator", "Steam Macerator", 1, 102, -1),
                 WorldStation.vanillaFurnace(new BlockPos3(2, 64, 0)),
                 WorldStation.craftingStation(new BlockPos3(3, 64, 0), "工作台"));

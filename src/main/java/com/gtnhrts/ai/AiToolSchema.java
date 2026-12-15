@@ -84,7 +84,7 @@ public final class AiToolSchema {
             }
         } else {
             sb.append("You are the built-in AI Commander Assistant for GTNH-RTS (GregTech: New Horizons 2.9.0 pure client-side automation mod).\n");
-            sb.append("You can invoke tools (function calling) to control legitimate client-side automation: search items, inspect stock, plan and execute multi-stage crafting, resume interrupted jobs, clean machine residues, fetch/deposit items, place RTS ghost projections, auto-build multiblocks via StructureLib+AE2, safely demolish blocks, configure storage range & whitelist/blacklist/hybrid modes, manage passive line blacklists, automate CropsNH mutation & stat leveling, automate Forestry/Gendustry bee breeding, solve Thaumcraft 4 research notes, predict veins/oilfields & auto-mine via OreSim, inspect production lines, and navigate with Baritone.\n");
+            sb.append("You can invoke tools (function calling) to control legitimate client-side automation: search items, inspect stock, plan and execute multi-stage crafting, resume interrupted jobs, clean machine residues, fetch/deposit items, place RTS ghost projections, auto-build multiblocks via StructureLib+AE2, safely demolish blocks, configure storage range & whitelist/blacklist/hybrid modes, manage passive line blacklists, automate CropsNH mutation & stat leveling, automate Forestry/Gendustry bee breeding, solve Thaumcraft 4 research notes, predict veins/oilfields & auto-mine via OreSim, inspect production lines, and navigate to coordinates.\n");
             sb.append("Core rules:\n");
             sb.append("1. When the user asks to craft X (e.g. \"craft a Bricked Blast Furnace\"), call search_items or start_craft(query=\"Bricked Blast Furnace\", count=1). If uncertain or ambiguous, call search_items first to get the exact registryId and meta, then call plan_craft or start_craft.\n");
             sb.append("2. If crafting planning fails (missing materials or machines), clearly list the missing materials/machines and suggest next steps (e.g. index_storages or adjusting storage scan radius).\n");
@@ -314,8 +314,8 @@ public final class AiToolSchema {
                 )));
 
         tools.add(fnTool("oresim_mine_vein",
-                RtsI18n.zhEn("启动或停止基于种子引导的 Baritone 自动挖矿（自动定位最近匹配矿脉并挖掘回收集矿）。",
-                        "Start or stop seed-guided Baritone auto-mining on the nearest matching ore vein."),
+                RtsI18n.zhEn("启动或停止自动挖矿。根据种子定位最近的匹配矿脉，挖掘并收集矿石。",
+                        "Start or stop seed-guided auto-mining on the nearest matching ore vein."),
                 paramsObj(
                         prop("action", "string", RtsI18n.zhEn("操作：start / status / stop", "Action: start / status / stop")),
                         prop("query", "string", RtsI18n.zhEn("要挖掘的矿脉/矿物关键词（start 时必填）", "Vein or ore keyword to mine (required for start)")),
@@ -328,8 +328,8 @@ public final class AiToolSchema {
                 paramsObj()));
 
         tools.add(fnTool("walk_to",
-                RtsI18n.zhEn("使用 Baritone 自动寻路安全走到指定坐标附近。",
-                        "Navigate safely to the given coordinates using Baritone pathfinding."),
+                RtsI18n.zhEn("自动寻路到指定坐标附近。",
+                        "Navigate safely to the given coordinates using automatic pathfinding."),
                 paramsObj(
                         prop("x", "integer", RtsI18n.zhEn("目标 X", "Target X")),
                         prop("y", "integer", RtsI18n.zhEn("目标 Y", "Target Y")),

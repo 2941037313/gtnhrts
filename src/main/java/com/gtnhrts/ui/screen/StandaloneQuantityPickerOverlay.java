@@ -1,6 +1,6 @@
 package com.gtnhrts.ui.screen;
 
-import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKey;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.UiScaleFrame;
 import cpw.mods.fml.common.eventhandler.EventPriority;
@@ -140,7 +140,7 @@ public final class StandaloneQuantityPickerOverlay {
     }
 
     /**
-     * 供 {@link com.gtnhrts.nei.NeiBridge} 直接调用的键盘输入入口（因为 GTNH NEI 的
+     * 供 {@link com.gtnhrts.compat.nei.NeiBridge} 直接调用的键盘输入入口（因为 GTNH NEI 的
      * {@code GuiContainer.handleKeyboardInput()} 不会回调 {@code super.handleKeyboardInput()}）。
      * 内部基于 {@link Keyboard#getEventNanoseconds()} 去重，确保即便在非 NEI 容器中单次物理按键也绝不会被重复处理两次。
      */

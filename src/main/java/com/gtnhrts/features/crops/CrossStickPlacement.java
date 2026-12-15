@@ -1,7 +1,7 @@
 package com.gtnhrts.features.crops;
 
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.features.crops.CropsNhPlanner.CropPlotState;
+import com.gtnhrts.world.BlockPos3;
 
 /** 第二根架再点一次会被拆掉，等服务端同步地块后再决定是否需要补点。 */
 final class CrossStickPlacement {

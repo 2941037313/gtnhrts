@@ -1,10 +1,9 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.nei.NeiBridge;
-import com.gtnhrts.projection.RtsPlannerLinePanel;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.RecipeTreeNode;
+import com.gtnhrts.building.projection.RtsPlannerLinePanel;
+import com.gtnhrts.compat.nei.NeiBridge;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.RecipeTreeNode;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
@@ -12,6 +11,7 @@ import com.gtnhrts.ui.screen.ImeFocusBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.screen.LiquidOverlays;
 import com.gtnhrts.ui.screen.LiquidWidgets;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StorageAccessConfig;
 import org.junit.jupiter.api.Test;

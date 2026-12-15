@@ -2,15 +2,27 @@ package com.gtnhrts.world;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.RtsConfig;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.execution.TankContainerFill;
-import com.gtnhrts.execution.gui.ContainerSlotAdapter;
-import com.gtnhrts.recipe.InGameRecipeSource.WaterContainer;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.ProductionQueue;
+import com.gtnhrts.client.lifecycle.ClientWarmupManager;
+import com.gtnhrts.compat.BackpackStorageBridge;
+import com.gtnhrts.compat.StorageDrawerBridge;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.features.crops.CropsFarmZoneStore;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.production.execution.JobRecoveryManager;
+import com.gtnhrts.production.execution.TankContainerFill;
+import com.gtnhrts.production.execution.actions.ChestIndexAction;
+import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.lines.ProductionLineRecipeBridge;
+import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.production.lines.VirtualMachineShadowManager;
+import com.gtnhrts.production.recipe.InGameRecipeSource.WaterContainer;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockWorkbench;
 import net.minecraft.client.Minecraft;
@@ -170,8 +182,8 @@ public final class StationRegistry {
             loadWorldStorageAndRoutes(mc, worldKey, dim);
             PassiveBlacklistStore.get().ensureLoadedFor(worldKey, dim);
             StorageAccessConfig.get().ensureLoadedFor(worldKey, dim);
-            com.gtnhrts.lines.ProductionLineStore.get().ensureLoadedFor(worldKey, dim);
-            com.gtnhrts.features.crops.CropsFarmZoneStore.get().loadForWorld(worldKey, dim);
+            ProductionLineStore.get().ensureLoadedFor(worldKey, dim);
+            CropsFarmZoneStore.get().loadForWorld(worldKey, dim);
             BlockPos3 feet = currentPlayerFeet();
             // 为磁盘缓存中的坐标预先注册虚拟存储站点条目，使缓存库存立即可供规划使用
             for (BlockPos3 cachedPos : new ArrayList<>(storageContents.keySet())) {
@@ -180,7 +192,7 @@ public final class StationRegistry {
                     continue;
                 }
                 if (AE2_WIRELESS_POS.equals(cachedPos)) {
-                    if (mc.thePlayer != null && com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
+                    if (mc.thePlayer != null && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
                         WorldStation ws = WorldStation.storage(AE2_WIRELESS_POS,
                                 RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
                         allDiscoveredStations.putIfAbsent(AE2_WIRELESS_POS, ws);
@@ -214,10 +226,10 @@ public final class StationRegistry {
     /** 在退出存档或断开服务器连接时，立即将待写入的存储缓存变更刷入磁盘。 */
     public void onWorldUnloadOrDisconnect() {
         flushStorageCacheIfNeeded(true);
-        com.gtnhrts.lines.VirtualMachineShadowManager.get().clearAll();
-        com.gtnhrts.features.crops.CropsFarmZoneStore.get().clearMemory();
+        VirtualMachineShadowManager.get().clearAll();
+        CropsFarmZoneStore.get().clearMemory();
         StorageAccessConfig.get().clearMemory();
-        com.gtnhrts.execution.JobRecoveryManager.get().clearMemoryCache();
+        JobRecoveryManager.get().clearMemoryCache();
         ProductionQueue.get().useSuccessfulRecipeWorld(null);
         bumpStorageRevision();
         lastDimension = Integer.MIN_VALUE;
@@ -278,7 +290,7 @@ public final class StationRegistry {
             }
         }
         if (feet != null && out.size() > 1) {
-            return com.gtnhrts.execution.actions.ChestIndexAction.Routing
+            return ChestIndexAction.Routing
                     .sortNearestNeighborStations(out, feet, null);
         }
         return out;
@@ -474,7 +486,7 @@ public final class StationRegistry {
         }
 
         // 虚拟 AE2 无线终端站点（寻路距离为 0，在多人服务器任意位置均可原地访问！）（#75）
-        if (com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(player)) {
+        if (UnifiedStorageBridge.hasLinkedWirelessTerminal(player)) {
             WorldStation wirelessSt = WorldStation.storage(AE2_WIRELESS_POS,
                     RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
             allDiscoveredStations.put(AE2_WIRELESS_POS, wirelessSt);
@@ -533,7 +545,7 @@ public final class StationRegistry {
                                 stations.put(discovered.pos, discovered);
                             }
                         } else {
-                            boolean lockedByLine = com.gtnhrts.lines.ProductionLineStore.get()
+                            boolean lockedByLine = ProductionLineStore.get()
                                     .isStationBlockedFromPublicMachine(discovered);
                             if (PassiveBlacklistStore.get().isStationBlacklisted(discovered) || lockedByLine) {
                                 continue;
@@ -625,8 +637,8 @@ public final class StationRegistry {
         }
 
         // 3c. 为所有已启用的 BLACK_BOX 黑盒产线与 PASSIVE 被动产线注入虚拟工作站
-        for (WorldStation vLine : com.gtnhrts.lines.ProductionLineRecipeBridge.buildVirtualLineStations(
-                com.gtnhrts.lines.ProductionLineStore.get().getAllLines())) {
+        for (WorldStation vLine : ProductionLineRecipeBridge.buildVirtualLineStations(
+                ProductionLineStore.get().getAllLines())) {
             // 若产线锚点坐标恰好与真实物理方块重合，则改用专用的负数 Y 虚拟槽位键
             BlockPos3 vKey = vLine.pos;
             int salt = 0;
@@ -651,14 +663,14 @@ public final class StationRegistry {
     }
 
     /**
-     * 创建由 {@link com.gtnhrts.core.ClientWarmupManager} 驱动的客户端主线程时间片初始站点扫描任务（{@code <=1.5ms/tick}），
+     * 创建由 {@link com.gtnhrts.client.lifecycle.ClientWarmupManager} 驱动的客户端主线程时间片初始站点扫描任务（{@code <=1.5ms/tick}），
      * 避免刚进入存档发现 200+ 台机器时产生掉帧卡顿；扫描完成后自动触发后台 Horn-SAT 可达性预热。
      */
-    public com.gtnhrts.core.ClientWarmupManager.MainThreadSliceTask createIncrementalScanTask(final Minecraft mc) {
+    public ClientWarmupManager.MainThreadSliceTask createIncrementalScanTask(final Minecraft mc) {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             return null;
         }
-        return new com.gtnhrts.core.ClientWarmupManager.MainThreadSliceTask() {
+        return new ClientWarmupManager.MainThreadSliceTask() {
             private int stage = 0;
             private long startNanos;
             private int ticksSpent;
@@ -746,7 +758,7 @@ public final class StationRegistry {
                         }
                     }
 
-                    if (com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(player)) {
+                    if (UnifiedStorageBridge.hasLinkedWirelessTerminal(player)) {
                         WorldStation wirelessSt = WorldStation.storage(AE2_WIRELESS_POS,
                                 RtsI18n.zhEn("AE2 无线终端", "AE2 Wireless Terminal"));
                         allDiscoveredStations.put(AE2_WIRELESS_POS, wirelessSt);
@@ -844,7 +856,7 @@ public final class StationRegistry {
                                                 stations.put(discovered.pos, discovered);
                                             }
                                         } else {
-                                            boolean lockedByLine = com.gtnhrts.lines.ProductionLineStore.get()
+                                            boolean lockedByLine = ProductionLineStore.get()
                                                     .isStationBlockedFromPublicMachine(discovered);
                                             if (PassiveBlacklistStore.get().isStationBlacklisted(discovered) || lockedByLine) {
                                                 continue;
@@ -941,8 +953,8 @@ public final class StationRegistry {
                     deduplicateWiredAe2TerminalsAgainstWireless(mc, storageContents.get(AE2_WIRELESS_POS), System.currentTimeMillis());
                 }
 
-                for (WorldStation vLine : com.gtnhrts.lines.ProductionLineRecipeBridge.buildVirtualLineStations(
-                        com.gtnhrts.lines.ProductionLineStore.get().getAllLines())) {
+                for (WorldStation vLine : ProductionLineRecipeBridge.buildVirtualLineStations(
+                        ProductionLineStore.get().getAllLines())) {
                     BlockPos3 vKey = vLine.pos;
                     int salt = 0;
                     while (stations.containsKey(vKey) && salt < 1000) {
@@ -953,7 +965,7 @@ public final class StationRegistry {
                 }
 
                 storageContents.keySet().removeIf(p -> !AE2_WIRELESS_POS.equals(p)
-                        && !com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(p)
+                        && !BackpackStorageBridge.isVirtualBackpackPos(p)
                         && p.distSq(feet) <= scanRadiusSq
                         && world.getChunkProvider().chunkExists(p.x >> 4, p.z >> 4)
                         && !allDiscoveredStations.containsKey(p));
@@ -963,14 +975,14 @@ public final class StationRegistry {
 
                 recordStationScan(feet);
                 long elapsedMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
-                com.gtnhrts.core.ClientWarmupManager.logPerf("station_initial_scan", elapsedMs,
+                com.gtnhrts.client.lifecycle.ClientWarmupManager.logPerf("station_initial_scan", elapsedMs,
                         "stations=" + stations.size() + " storages=" + storageContents.size() + " ticks=" + ticksSpent);
 
                 // 基于不可变快照在后台启动 Horn-SAT 可达性闭包预计算
                 Map<ItemKey, Integer> stockSnap = collectAvailableStock(player);
                 List<WorldStation> stationSnap = getStationsSortedByDistance(feet);
                 if (!stockSnap.isEmpty()) {
-                    com.gtnhrts.recipe.InGameRecipeSource.get().warmReachabilityAsync(stockSnap, stationSnap);
+                    InGameRecipeSource.get().warmReachabilityAsync(stockSnap, stationSnap);
                 }
                 return true;
             }
@@ -984,13 +996,13 @@ public final class StationRegistry {
     public boolean ensureStorageRegisteredAt(World world, BlockPos3 pos) {
         if (world == null || pos == null) return false;
         if (PassiveBlacklistStore.get().isBlacklisted(pos)
-                || com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) return false;
+                || ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) return false;
         TileEntity te = world.getTileEntity(pos.x, pos.y, pos.z);
         WorldStation existing = stations.get(pos);
         if (existing != null) {
             if (existing.type == StationType.STORAGE && te != null && !te.isInvalid()
-                    && com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(te)
-                    && !com.gtnhrts.compat.UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
+                    && StorageDrawerBridge.isClientSyncedStorage(te)
+                    && !UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
                 Map<ItemKey, Integer> prev = storageContents.get(pos);
                 tryImportClientSyncedStorageTile(pos, te);
                 WorldStation updated = classifyTileEntity(world, te, pos);
@@ -1010,8 +1022,8 @@ public final class StationRegistry {
         if (classified != null && classified.type == StationType.STORAGE) {
             stations.put(pos, classified);
             allDiscoveredStations.put(pos, classified);
-            if (com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(te)
-                    && !com.gtnhrts.compat.UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
+            if (StorageDrawerBridge.isClientSyncedStorage(te)
+                    && !UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
                 tryImportClientSyncedStorageTile(pos, te);
                 WorldStation refreshed = classifyTileEntity(world, te, pos);
                 if (refreshed != null && refreshed.type == StationType.STORAGE) {
@@ -1038,15 +1050,15 @@ public final class StationRegistry {
 
     private WorldStation classifyTileEntity(World world, TileEntity te, BlockPos3 pos) {
         // 1. GregTech 超级箱/量子箱与超级缸/量子缸（第 3 项：大容量 GT 数字存储！）
-        if (com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalChest(te)
-                || com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalTank(te)) {
-            return WorldStation.storage(pos, com.gtnhrts.compat.UnifiedStorageBridge.getGtDigitalStorageName(te));
+        if (UnifiedStorageBridge.isGtDigitalChest(te)
+                || UnifiedStorageBridge.isGtDigitalTank(te)) {
+            return WorldStation.storage(pos, UnifiedStorageBridge.getGtDigitalStorageName(te));
         }
 
         // 1a. [FIX-069]：纯独立流体储罐（ExtraUtilities 铁桶鼓 TileEntityDrum 与 BuildCraft 储罐 TileTank）
-        if (com.gtnhrts.compat.UnifiedStorageBridge.isStandaloneFluidTank(te)) {
+        if (UnifiedStorageBridge.isStandaloneFluidTank(te)) {
             WorldStation storage = WorldStation.storage(pos, resolveStorageDisplayName(world, pos, null));
-            net.minecraftforge.fluids.FluidStack water = com.gtnhrts.compat.UnifiedStorageBridge.readStandaloneFluidTank(te);
+            net.minecraftforge.fluids.FluidStack water = UnifiedStorageBridge.readStandaloneFluidTank(te);
             if (water == null || water.getFluid() != net.minecraftforge.fluids.FluidRegistry.WATER
                     || water.amount < 1000) return storage;
             for (WaterContainer container : WaterContainer.values()) {
@@ -1097,7 +1109,7 @@ public final class StationRegistry {
             return WorldStation.ticToolStation(pos);
         }
         if (clsName.endsWith("SmelteryLogic")) {
-            if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(te)) {
+            if (TinkersRecipeBridge.isValidSmeltery(te)) {
                 // 首次发现有效匠魂冶炼炉时即同步读取该炉缸独立的实时熔融金属余量快照（FIX-018b）
                 return WorldStation.ticSmeltery(pos, readLiveSmelteryFluidStock(te));
             }
@@ -1130,24 +1142,24 @@ public final class StationRegistry {
         // 4. StorageDrawers 储物抽屉（跳过抽屉控制器/从机，防止与单个抽屉重复统计库存！）
         initClientCompatReflection();
         if (iDrawerGroupClass != null && iDrawerGroupClass.isInstance(te)) {
-            if (com.gtnhrts.compat.UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
+            if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
                 return null;
             }
             String base = RtsI18n.tr("gtnhrts.station.storage_drawer", "Storage Drawer");
-            String itemLbl = com.gtnhrts.compat.StorageDrawerBridge.getPrimaryItemDisplayName(te);
+            String itemLbl = StorageDrawerBridge.getPrimaryItemDisplayName(te);
             return WorldStation.storage(pos, itemLbl.isEmpty() ? base : (base + " [" + itemLbl + "]"));
         }
 
         // 4b. JABBA 更好的木桶
-        if (com.gtnhrts.compat.UnifiedStorageBridge.isJabbaBarrel(te)) {
-            com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry se =
-                    com.gtnhrts.compat.UnifiedStorageBridge.readJabbaBarrel(te);
+        if (UnifiedStorageBridge.isJabbaBarrel(te)) {
+            UnifiedStorageBridge.StoredEntry se =
+                    UnifiedStorageBridge.readJabbaBarrel(te);
             String base = RtsI18n.tr("gtnhrts.station.jabba_barrel", "JABBA Barrel");
             return WorldStation.storage(pos, se != null ? (base + " [" + se.template.getDisplayName() + "]") : base);
         }
 
         // 4c. 应用能源 2 AE2（ME 终端 / 合成终端 / ME 箱子）
-        if (com.gtnhrts.compat.UnifiedStorageBridge.isAe2TerminalOrChest(te)) {
+        if (UnifiedStorageBridge.isAe2TerminalOrChest(te)) {
             return WorldStation.storage(pos, RtsI18n.tr("gtnhrts.station.ae2_terminal", "AE2 ME Storage"));
         }
 
@@ -1301,10 +1313,10 @@ public final class StationRegistry {
             if (nte == null) continue;
             String nCls = nte.getClass().getName();
             if (nCls.endsWith("SmelteryDrainLogic")) {
-                BlockPos3 master = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getDrainMasterPos(nte);
+                BlockPos3 master = TinkersRecipeBridge.getDrainMasterPos(nte);
                 if (master != null) {
                     TileEntity mte = world.getTileEntity(master.x, master.y, master.z);
-                    if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(mte)) {
+                    if (TinkersRecipeBridge.isValidSmeltery(mte)) {
                         return master;
                     }
                 }
@@ -1322,7 +1334,7 @@ public final class StationRegistry {
                         int ty = drainFallback.y + oy;
                         int tz = drainFallback.z + oz;
                         TileEntity cand = world.getTileEntity(tx, ty, tz);
-                        if (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(cand)) {
+                        if (TinkersRecipeBridge.isValidSmeltery(cand)) {
                             int dSq = ox * ox + oy * oy + oz * oz;
                             if (dSq < bestDistSq) {
                                 bestDistSq = dSq;
@@ -1467,7 +1479,7 @@ public final class StationRegistry {
             int buckets;
             if (station.type == StationType.STORAGE) {
                 if (dryTanks.contains(p)) continue;
-                net.minecraftforge.fluids.FluidStack water = com.gtnhrts.compat.UnifiedStorageBridge
+                net.minecraftforge.fluids.FluidStack water = UnifiedStorageBridge
                         .readStandaloneFluidTank(world.getTileEntity(p.x, p.y, p.z));
                 if (water == null || water.getFluid() != net.minecraftforge.fluids.FluidRegistry.WATER
                         || water.amount < 1000) continue;
@@ -1759,8 +1771,8 @@ public final class StationRegistry {
                 Collection<TileEntity> tes = chunk.chunkTileEntityMap.values();
                 for (TileEntity te : tes) {
                     if (te == null || te.isInvalid()) continue;
-                    if (!com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(te)) continue;
-                    if (com.gtnhrts.compat.UnifiedStorageBridge.isDrawerControllerOrSlave(te)) continue;
+                    if (!StorageDrawerBridge.isClientSyncedStorage(te)) continue;
+                    if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) continue;
 
                     BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
                     if (PassiveBlacklistStore.get().isBlacklisted(pos)) continue;
@@ -1781,7 +1793,7 @@ public final class StationRegistry {
                             changed = true;
                         }
                         if (sac.isStorageReadable(pos, feet)
-                                && !com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+                                && !ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
                             WorldStation prevActive = stations.put(pos, ws);
                             if (prevActive == null || !java.util.Objects.equals(prevActive.displayName, ws.displayName)) {
                                 changed = true;
@@ -1802,9 +1814,9 @@ public final class StationRegistry {
      */
     private void tryImportClientSyncedStorageTile(BlockPos3 pos, TileEntity te) {
         // 0. GT 超级箱 / 量子箱 & 超级缸 / 量子缸
-        if (com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalChest(te)) {
-            List<com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry> entries =
-                    com.gtnhrts.compat.UnifiedStorageBridge.readGtDigitalChest(te);
+        if (UnifiedStorageBridge.isGtDigitalChest(te)) {
+            List<UnifiedStorageBridge.StoredEntry> entries =
+                    UnifiedStorageBridge.readGtDigitalChest(te);
             // 若客户端尚未开窗导致 mItemCount/clientItemCount 均为 0 且存在既有非空缓存，保留既有 HoloInventory/历史精确缓存，避免被 0 冲掉
             if (entries.isEmpty()) {
                 Map<ItemKey, Integer> prev = storageContents.get(pos);
@@ -1813,12 +1825,12 @@ public final class StationRegistry {
                 }
             }
             Map<ItemKey, Integer> counts = new HashMap<>();
-            for (com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry se : entries) {
+            for (UnifiedStorageBridge.StoredEntry se : entries) {
                 addStackAndContainedFluid(counts, se.template, se.count);
             }
             // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
-            com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
-            if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+            VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
+            if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
                 return;
             }
             storageContents.put(pos, counts);
@@ -1827,19 +1839,19 @@ public final class StationRegistry {
             cacheDirty = true;
             return;
         }
-        if (com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalTank(te)
-                || com.gtnhrts.compat.UnifiedStorageBridge.isStandaloneFluidTank(te)) {
-            net.minecraftforge.fluids.FluidStack fs = com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalTank(te)
-                    ? com.gtnhrts.compat.UnifiedStorageBridge.readGtDigitalTank(te)
-                    : com.gtnhrts.compat.UnifiedStorageBridge.readStandaloneFluidTank(te);
+        if (UnifiedStorageBridge.isGtDigitalTank(te)
+                || UnifiedStorageBridge.isStandaloneFluidTank(te)) {
+            net.minecraftforge.fluids.FluidStack fs = UnifiedStorageBridge.isGtDigitalTank(te)
+                    ? UnifiedStorageBridge.readGtDigitalTank(te)
+                    : UnifiedStorageBridge.readStandaloneFluidTank(te);
             Map<ItemKey, Integer> counts = new HashMap<>();
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 ItemKey fk = ItemKeyAdapter.fromFluid(fs);
-                if (fk != null) counts.put(fk, Math.min(com.gtnhrts.compat.UnifiedStorageBridge.MAX_SAFE_READ_COUNT, fs.amount));
+                if (fk != null) counts.put(fk, Math.min(UnifiedStorageBridge.MAX_SAFE_READ_COUNT, fs.amount));
             }
             // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
-            com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
-            if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+            VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
+            if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
                 return;
             }
             storageContents.put(pos, counts);
@@ -1849,16 +1861,16 @@ public final class StationRegistry {
             return;
         }
         // 0b. 读取 JABBA 更好的木桶完整多组容量
-        if (com.gtnhrts.compat.UnifiedStorageBridge.isJabbaBarrel(te)) {
-            com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry se =
-                    com.gtnhrts.compat.UnifiedStorageBridge.readJabbaBarrel(te);
+        if (UnifiedStorageBridge.isJabbaBarrel(te)) {
+            UnifiedStorageBridge.StoredEntry se =
+                    UnifiedStorageBridge.readJabbaBarrel(te);
             Map<ItemKey, Integer> counts = new HashMap<>();
             if (se != null) {
                 addStackAndContainedFluid(counts, se.template, se.count);
             }
             // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
-        com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
-        if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+        VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
+        if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
         }
         storageContents.put(pos, counts);
@@ -1870,7 +1882,7 @@ public final class StationRegistry {
 
         initClientCompatReflection();
         if (iDrawerGroupClass != null && iDrawerGroupClass.isInstance(te)) {
-            if (com.gtnhrts.compat.UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
+            if (UnifiedStorageBridge.isDrawerControllerOrSlave(te)) {
                 return;
             }
             try {
@@ -1883,7 +1895,7 @@ public final class StationRegistry {
                         Object drawer = mGetDrawer.invoke(te, i);
                         if (drawer == null) continue;
                         ItemStack proto = (ItemStack) mGetStoredItemPrototype.invoke(drawer);
-                        int stored = com.gtnhrts.compat.StorageDrawerBridge.readSafeCount(drawer);
+                        int stored = StorageDrawerBridge.readSafeCount(drawer);
                         if (proto == null || proto.getItem() == null || stored <= 0) {
                             freeSlots++;
                         } else {
@@ -1891,8 +1903,8 @@ public final class StationRegistry {
                         }
                     }
                     // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
-        com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
-        if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+        VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
+        if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
         }
         storageContents.put(pos, counts);
@@ -1930,8 +1942,8 @@ public final class StationRegistry {
                             }
                         }
                         // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
-        com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
-        if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+        VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
+        if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
         }
         storageContents.put(pos, counts);
@@ -2000,9 +2012,9 @@ public final class StationRegistry {
                     TileEntity liveTe = world.getTileEntity(pos.x, pos.y, pos.z);
                     // 严禁用 HoloInventory 按字节截断压缩的快照覆盖客户端原生精确同步的抽屉/木桶/储罐；
                     // 对 GT 超级箱（getItemsForHoloGlasses 返回精确 mItemCount），仅当客户端自身尚未读到非空计数时允许 HoloInventory 预填！
-                    if (com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(liveTe)) {
-                        if (!com.gtnhrts.compat.UnifiedStorageBridge.isGtDigitalChest(liveTe)
-                                || !com.gtnhrts.compat.UnifiedStorageBridge.readGtDigitalChest(liveTe).isEmpty()) {
+                    if (StorageDrawerBridge.isClientSyncedStorage(liveTe)) {
+                        if (!UnifiedStorageBridge.isGtDigitalChest(liveTe)
+                                || !UnifiedStorageBridge.readGtDigitalChest(liveTe).isEmpty()) {
                             continue;
                         }
                     }
@@ -2019,8 +2031,8 @@ public final class StationRegistry {
                         addStackAndContainedFluid(counts, st, st.stackSize);
                     }
                 }
-                com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
-                if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+                VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
+                if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
                     continue;
                 }
                 // 对 54 格原版/模组大箱子去重：HoloInventory 会在左右两半坐标下各发送一份完整的 54 格物品列表！
@@ -2032,7 +2044,7 @@ public final class StationRegistry {
                         WorldStation pairedWs = stations.get(paired);
                         if (pairedWs != null && pairedWs.type == StationType.STORAGE
                                 && !PassiveBlacklistStore.get().isBlacklisted(paired)
-                                && !com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(paired)) {
+                                && !ProductionLineStore.get().isBlockedFromPublicStorageFetch(paired)) {
                             if (DoubleChestPolicy.isCanonicalHalf(pos, paired)) {
                                 primaryPos = pos;
                                 secondaryPos = paired;
@@ -2111,12 +2123,12 @@ public final class StationRegistry {
             ensureDiskCacheLoaded(mc);
         }
         // 通过实时 GuiMEMonitorable ItemRepo 执行纯客户端 AE2 ME 终端 / 无线终端库存同步（#74c）
-        if (com.gtnhrts.compat.UnifiedStorageBridge.isAe2MonitorableContainer(container)) {
-            List<com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry> aeEntries =
-                    com.gtnhrts.compat.UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
+        if (UnifiedStorageBridge.isAe2MonitorableContainer(container)) {
+            List<UnifiedStorageBridge.StoredEntry> aeEntries =
+                    UnifiedStorageBridge.readOpenAe2GuiRepo(mc);
             if (!aeEntries.isEmpty() || allowEmptyAe2) {
                 Map<ItemKey, Integer> counts = new LinkedHashMap<>();
-                for (com.gtnhrts.compat.UnifiedStorageBridge.StoredEntry se : aeEntries) {
+                for (UnifiedStorageBridge.StoredEntry se : aeEntries) {
                     addStackAndContainedFluid(counts, se.template, se.count);
                 }
                 long nowMs = System.currentTimeMillis();
@@ -2125,7 +2137,7 @@ public final class StationRegistry {
                 // 并在同一网络的有线终端坐标下存入空占位缓存，
                 // 确保 ME 网络中的物品绝不会被翻倍统计而触发幽灵取物！
                 boolean hasWireless = mc != null && mc.thePlayer != null
-                        && com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer);
+                        && UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer);
                 if (AE2_WIRELESS_POS.equals(pos)) {
                     storageContents.put(AE2_WIRELESS_POS, counts);
                     storageFreeSlots.put(AE2_WIRELESS_POS, 9999);
@@ -2148,8 +2160,8 @@ public final class StationRegistry {
                     allDiscoveredStations.putIfAbsent(pos, ws);
                 } else {
                     // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
-        com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
-        if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+        VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
+        if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
         }
         storageContents.put(pos, counts);
@@ -2170,7 +2182,7 @@ public final class StationRegistry {
         // （例如 Shift+右键打开的 ContainerDrawers 含有升级槽，且 SlotStorage 数量会被 S30 数据包有符号字节截断！）
         TileEntity liveStorageTe = (mc != null && mc.theWorld != null)
                 ? mc.theWorld.getTileEntity(pos.x, pos.y, pos.z) : null;
-        if (com.gtnhrts.compat.StorageDrawerBridge.isClientSyncedStorage(liveStorageTe)
+        if (StorageDrawerBridge.isClientSyncedStorage(liveStorageTe)
                 || container.getClass().getName().startsWith("com.jaquadro.minecraft.storagedrawers.")) {
             if (liveStorageTe != null && !liveStorageTe.isInvalid()) {
                 tryImportClientSyncedStorageTile(pos, liveStorageTe);
@@ -2197,8 +2209,8 @@ public final class StationRegistry {
             }
         }
         // 始终同步校准绑定到该 OUTPUT_PORT 的所有 VirtualMachineShadow（包括玩家手动开箱查看时！）
-        com.gtnhrts.lines.VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
-        if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
+        VirtualMachineShadowManager.get().onRealOutputContainerObserved(pos, counts, null, 0);
+        if (ProductionLineStore.get().isBlockedFromPublicStorageFetch(pos)) {
             return;
         }
         boolean stockChanged = !counts.equals(storageContents.put(pos, counts));
@@ -2242,7 +2254,7 @@ public final class StationRegistry {
             if (p == null || AE2_WIRELESS_POS.equals(p)) continue;
             if (e.getValue() == null || e.getValue().type != StationType.STORAGE) continue;
             TileEntity te = mc.theWorld.getTileEntity(p.x, p.y, p.z);
-            if (com.gtnhrts.compat.UnifiedStorageBridge.isAe2TerminalOrChest(te)) {
+            if (UnifiedStorageBridge.isAe2TerminalOrChest(te)) {
                 Map<ItemKey, Integer> existing = storageContents.get(p);
                 if (existing == null || existing.isEmpty() || isSameAe2NetworkSnapshot(wirelessCounts, existing)) {
                     storageContents.put(p, new LinkedHashMap<>());
@@ -2356,7 +2368,7 @@ public final class StationRegistry {
             }
         }
         // 将已发现且未拉黑的匠魂冶炼炉内部同步到客户端的熔融金属流体计入可用库存，并同步刷新各座冶炼炉的独立炉缸余量快照（FIX-018b）
-        if (effWorld != null && com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isSmelteryAvailable()) {
+        if (effWorld != null && TinkersRecipeBridge.isSmelteryAvailable()) {
             PassiveBlacklistStore blacklist = PassiveBlacklistStore.get();
             for (Map.Entry<BlockPos3, WorldStation> entry : new ArrayList<>(stations.entrySet())) {
                 WorldStation st = entry.getValue();
@@ -2393,7 +2405,7 @@ public final class StationRegistry {
     private static Map<ItemKey, Integer> readLiveSmelteryFluidStock(TileEntity te) {
         if (te == null) return Collections.emptyMap();
         Map<ItemKey, Integer> tankFluids = new LinkedHashMap<>();
-        for (net.minecraftforge.fluids.FluidStack fs : com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getSmelteryFluids(te)) {
+        for (net.minecraftforge.fluids.FluidStack fs : TinkersRecipeBridge.getSmelteryFluids(te)) {
             if (fs != null && fs.getFluid() != null && fs.amount > 0) {
                 ItemKey fk = ItemKeyAdapter.fromSmelteryFluid(fs);
                 if (fk != null) {
@@ -2429,10 +2441,10 @@ public final class StationRegistry {
     public synchronized void refreshVirtualCarriedBackpacks(EntityPlayerSP player) {
         if (player == null) return;
         java.util.Set<BlockPos3> activeVirtual = new java.util.HashSet<>();
-        java.util.List<com.gtnhrts.compat.BackpackStorageBridge.CarriedBackpack> bags =
-                com.gtnhrts.compat.BackpackStorageBridge.scanPlayerBackpacks(player);
+        java.util.List<BackpackStorageBridge.CarriedBackpack> bags =
+                BackpackStorageBridge.scanPlayerBackpacks(player);
         long nowMs = System.currentTimeMillis();
-        for (com.gtnhrts.compat.BackpackStorageBridge.CarriedBackpack bag : bags) {
+        for (BackpackStorageBridge.CarriedBackpack bag : bags) {
             activeVirtual.add(bag.virtualPos);
             WorldStation st = WorldStation.storage(bag.virtualPos, bag.displayName);
             allDiscoveredStations.put(bag.virtualPos, st);
@@ -2447,7 +2459,7 @@ public final class StationRegistry {
         java.util.Iterator<BlockPos3> it = stations.keySet().iterator();
         while (it.hasNext()) {
             BlockPos3 p = it.next();
-            if (com.gtnhrts.compat.BackpackStorageBridge.isVirtualBackpackPos(p) && !activeVirtual.contains(p)) {
+            if (BackpackStorageBridge.isVirtualBackpackPos(p) && !activeVirtual.contains(p)) {
                 it.remove();
                 allDiscoveredStations.remove(p);
                 storageContents.remove(p);
@@ -2472,7 +2484,7 @@ public final class StationRegistry {
         if (stack == null || totalCount <= 0) return;
         // Bug #10 & FIX-010：绝不将彻底无法完成 1 次合成的损坏工具（或濒临损坏的匠魂工具）计入可用库存，
         // 同时允许剩余 1..4 次单格合成寿命的普通 GT 元工具在单批保护下自然用尽，杜绝残血工具堆满背包！
-        if (com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(stack)) {
+        if (ToolSet1710.isUnusableForCrafting(stack)) {
             return;
         }
         ItemKey key = ItemKeyAdapter.fromStack(stack);
@@ -2578,7 +2590,7 @@ public final class StationRegistry {
             double minDist = Double.MAX_VALUE;
             for (FetchCandidate c : candidates) {
                 if (c == null || c.pos == null) continue;
-                double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
+                double d = Math.sqrt(ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
                 if (d < minDist) {
                     minDist = d;
                 }
@@ -2591,7 +2603,7 @@ public final class StationRegistry {
             double bestDist = Double.MAX_VALUE;
             for (FetchCandidate c : candidates) {
                 if (c == null || c.pos == null) continue;
-                double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
+                double d = Math.sqrt(ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
                 if (d > tightCutoff + 1.0E-6D) continue;
                 if (isBetterFetchWithinCluster(c, d, best, bestDist)) {
                     best = c;
@@ -2604,7 +2616,7 @@ public final class StationRegistry {
             int tightMandatory = best != null ? best.mandatoryMatches : 0;
             for (FetchCandidate c : candidates) {
                 if (c == null || c.pos == null) continue;
-                double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
+                double d = Math.sqrt(ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
                 if (d <= tightCutoff + 1.0E-6D || d > multiMandatoryCutoff + 1.0E-6D) continue;
                 if (c.mandatoryMatches <= tightMandatory) continue;
                 if (isBetterFetchWithinCluster(c, d, best, bestDist)) {
@@ -2658,12 +2670,12 @@ public final class StationRegistry {
             double minDist = Double.MAX_VALUE;
             int maxAffinityInRoom = 0;
             for (DepositCandidate c : pool) {
-                double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
+                double d = Math.sqrt(ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
                 if (d < minDist) minDist = d;
             }
             double affinityCutoff = minDist + 6.0D;
             for (DepositCandidate c : pool) {
-                double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
+                double d = Math.sqrt(ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
                 if (d <= affinityCutoff + 1.0E-6D && c.matchingItemTypes > maxAffinityInRoom) {
                     maxAffinityInRoom = c.matchingItemTypes;
                 }
@@ -2672,7 +2684,7 @@ public final class StationRegistry {
             DepositCandidate best = null;
             double bestDist = Double.MAX_VALUE;
             for (DepositCandidate c : pool) {
-                double d = Math.sqrt(com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
+                double d = Math.sqrt(ChestIndexAction.Routing.travelScore(playerFeet, c.pos));
                 if (d > clusterCutoff + 1.0E-6D) continue;
                 boolean better;
                 if (best == null) {
@@ -2770,7 +2782,7 @@ public final class StationRegistry {
             }
             if (cls.startsWith("appeng.") && cls.contains("TileCableBus")) {
                 // AE2 总线簇：若贴箱一侧装有输入/输出/存储总线（而非玩家交互终端），归为自动化物流箱
-                if (!com.gtnhrts.compat.UnifiedStorageBridge.isAe2TerminalOrChest(nte)) {
+                if (!UnifiedStorageBridge.isAe2TerminalOrChest(nte)) {
                     return true;
                 }
             }
@@ -2786,7 +2798,7 @@ public final class StationRegistry {
         Set<ItemKey> matchedTypes = new HashSet<>();
         for (ItemStack st : inv.mainInventory) {
             if (st == null || st.getItem() == null || st.stackSize <= 0) continue;
-            if (com.gtnhrts.compat.UnifiedStorageBridge.isKeepUtilityItem(st)) continue;
+            if (UnifiedStorageBridge.isKeepUtilityItem(st)) continue;
             ItemKey ik = ItemKeyAdapter.fromStack(st);
             if (ik == null || matchedTypes.contains(ik)) continue;
             if (keepKeys != null && !keepKeys.isEmpty()) {
@@ -2820,7 +2832,7 @@ public final class StationRegistry {
         }
         if (feet != null && result.size() > 1) {
             result.sort(Comparator.comparingDouble(
-                    p -> com.gtnhrts.execution.actions.ChestIndexAction.Routing.travelScore(feet, p)));
+                    p -> ChestIndexAction.Routing.travelScore(feet, p)));
         }
         return result;
     }

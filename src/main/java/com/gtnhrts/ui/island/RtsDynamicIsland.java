@@ -1,13 +1,17 @@
 package com.gtnhrts.ui.island;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.api.ui.ProjectionUiApi;
 import com.gtnhrts.api.ui.RtsUiApi;
+import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.glass.UiScaleFrame;
+import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.theme.RtsTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiPlayerInfo;
@@ -82,7 +86,7 @@ public final class RtsDynamicIsland {
     private String cachedClock = "12:00";
     private String cachedFootLeft = "60 FPS · -- ms · 12:00";
     private String cachedKeybindFooter = "";
-    private com.gtnhrts.api.ui.ProjectionUiApi.ProjectionStatusSnapshot cachedProjStatus;
+    private ProjectionUiApi.ProjectionStatusSnapshot cachedProjStatus;
     private MuoniumIslandBridge.RtsSummarySnapshot cachedSummary =
             new MuoniumIslandBridge.RtsSummarySnapshot(
                     RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready"),
@@ -221,8 +225,8 @@ public final class RtsDynamicIsland {
         if (mc.gameSettings.showDebugInfo) return;
         // 当主控制台或 3D 建造器接管界面时收起并隐藏灵动岛（杜绝顶部栏重叠！）
         if (playerSurfaceTransition
-                || mc.currentScreen instanceof com.gtnhrts.ui.screen.LiquidCommanderScreen
-                || mc.currentScreen instanceof com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen) {
+                || mc.currentScreen instanceof LiquidCommanderScreen
+                || mc.currentScreen instanceof com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen) {
             lastDrawNs = 0L;
             return;
         }
@@ -1208,11 +1212,11 @@ public final class RtsDynamicIsland {
         double cy = lastY + 110.0;
         if (Math.hypot(mouseX - (lastX + lastW - 30), mouseY - (lastY + 32)) <= 16.0) {
             expanded = false;
-            Minecraft.getMinecraft().displayGuiScreen(new com.gtnhrts.ui.screen.LiquidCommanderScreen());
+            Minecraft.getMinecraft().displayGuiScreen(new LiquidCommanderScreen());
             return true;
         }
         if (Math.hypot(mouseX - expandedCtrlX(lastX, lastW, 0), mouseY - cy) <= 18.0) {
-            com.gtnhrts.api.ui.UiActionResult res = RtsUiApi.get().resumeInterruptedJob();
+            UiActionResult res = RtsUiApi.get().resumeInterruptedJob();
             publishNotice(RtsI18n.zhEn("断点续做", "Resume Job"), res.message, res.ok ? "ok" : "warn", 2200L);
             lastSampleMs = 0L;
             return true;
@@ -1225,9 +1229,9 @@ public final class RtsDynamicIsland {
             return true;
         }
         if (Math.hypot(mouseX - expandedCtrlX(lastX, lastW, 2), mouseY - cy) <= 22.0) {
-            String msg = com.gtnhrts.execution.TaskManager.get().togglePauseOrStopFromHotkey();
+            String msg = TaskManager.get().togglePauseOrStopFromHotkey();
             if (msg == null || msg.isEmpty()) {
-                com.gtnhrts.api.ui.UiActionResult res = RtsUiApi.crafting().startQueueAll();
+                UiActionResult res = RtsUiApi.crafting().startQueueAll();
                 publishNotice(RtsI18n.zhEn("队列启动", "Start Queue"), res.message, res.ok ? "ok" : "warn", 2000L);
             }
             lastSampleMs = 0L;

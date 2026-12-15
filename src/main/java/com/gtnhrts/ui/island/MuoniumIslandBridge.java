@@ -1,6 +1,7 @@
 package com.gtnhrts.ui.island;
 
 import com.gtnhrts.RtsConfig;
+import com.gtnhrts.ai.AiAgentController;
 import com.gtnhrts.api.ui.AiUiApi;
 import com.gtnhrts.api.ui.BeesUiApi;
 import com.gtnhrts.api.ui.CraftingUiApi;
@@ -10,7 +11,9 @@ import com.gtnhrts.api.ui.OreSimUiApi;
 import com.gtnhrts.api.ui.ProjectionUiApi;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.execution.TaskManager;
+import com.gtnhrts.client.RtsKeyHandler;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.ui.glass.UiScaleFrame;
 import cpw.mods.fml.common.Loader;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -156,7 +159,7 @@ public final class MuoniumIslandBridge {
             if (tm.getActiveJob() != null || tm.hasPausedOrSuspendedJob() || tm.isAutoControlActive()) {
                 return true;
             }
-            return com.gtnhrts.ai.AiAgentController.get().isBusy();
+            return AiAgentController.get().isBusy();
         } catch (Throwable ignored) {
             return false;
         }
@@ -365,8 +368,8 @@ public final class MuoniumIslandBridge {
             if (mRenderSystemLayoutWidth != null && mRenderSystemLayoutHeight != null) {
                 double mw = ((Number) mRenderSystemLayoutWidth.invoke(null)).doubleValue();
                 double mh = ((Number) mRenderSystemLayoutHeight.invoke(null)).doubleValue();
-                double vw = com.gtnhrts.ui.glass.UiScaleFrame.width();
-                double vh = com.gtnhrts.ui.glass.UiScaleFrame.height();
+                double vw = UiScaleFrame.width();
+                double vh = UiScaleFrame.height();
                 if (mw > 1.0 && mh > 1.0 && vw > 1.0 && vh > 1.0) {
                     sx = vw / mw;
                     sy = vh / mh;
@@ -472,8 +475,8 @@ public final class MuoniumIslandBridge {
     public static String[] buildIdleRtsSummary() {
         String readyTitle = RtsI18n.zhEn("GTNH-RTS 就绪", "GTNH-RTS Ready");
         try {
-            String builderKey = com.gtnhrts.client.RtsKeyHandler.builderKeyLabel();
-            String openKey = com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel();
+            String builderKey = RtsKeyHandler.builderKeyLabel();
+            String openKey = RtsKeyHandler.openRtsKeyLabel();
             return new String[] {
                     readyTitle,
                     "[" + builderKey + "] 3D · [" + openKey + "] " + RtsI18n.zhEn("控制台", "Console")
@@ -495,7 +498,7 @@ public final class MuoniumIslandBridge {
                 String title = "[RTS] " + trim(job.targetName, 16) + " x" + job.targetCount;
                 String sub;
                 if (job.furnaceReadyForResume) {
-                    String stopKey = com.gtnhrts.client.RtsKeyHandler.stopAllKeyLabel();
+                    String stopKey = RtsKeyHandler.stopAllKeyLabel();
                     sub = RtsI18n.zhEn("烧制完成 · 按[" + stopKey + "]继续", "Smelting Done · Press [" + stopKey + "]");
                 } else if (job.furnaceSuspended) {
                     sub = RtsI18n.zhEn("等待烧制 ", "Smelting ") + pct + "% " + job.completedStages + "/" + job.totalStages;
@@ -556,7 +559,7 @@ public final class MuoniumIslandBridge {
             int qCount = RtsUiApi.crafting().getQueueEntries().size();
             String lastNotice = TaskManager.get().getLastNotice();
             if (qCount > 0) {
-                String openKey = com.gtnhrts.client.RtsKeyHandler.openRtsKeyLabel();
+                String openKey = RtsKeyHandler.openRtsKeyLabel();
                 return new RtsSummarySnapshot(
                         RtsI18n.zhEn("[RTS 队列] 待产 " + qCount + " 项", "[RTS Queue] " + qCount + " pending"),
                         RtsI18n.zhEn("按 [" + openKey + "] 打开控制台启动", "Press [" + openKey + "] to start in Console"),

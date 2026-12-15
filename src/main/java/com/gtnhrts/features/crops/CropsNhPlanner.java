@@ -1,8 +1,8 @@
 package com.gtnhrts.features.crops;
 
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.world.BlockPos3;
 
 import java.util.ArrayList;
 import java.util.Collections;

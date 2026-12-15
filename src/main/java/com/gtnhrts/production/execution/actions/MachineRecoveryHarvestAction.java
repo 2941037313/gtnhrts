@@ -1,0 +1,348 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+
+import com.cleanroommc.modularui.value.sync.FluidSlotSyncHandler;
+import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.MachineCleanupHelper;
+import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.FluidGuiHelper;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.WorldStation;
+import net.minecraft.client.Minecraft;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraftforge.fluids.FluidStack;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 多用途机器产物回收与残留清理执行步骤，服务于以下两大场景：
+ * <ul>
+ *   <li><b>中断任务恢复</b>：依次访问此前在途运行的单方块/多方块机器，收回所有已加工成品、催化剂
+ *       以及剩余原料/流体，确保后续重新规划时准确计入世界中的真实加工进度；</li>
+ *   <li><b>按需机器清理</b>：一键排空单方块机器、多方块（输入/输出总线与流体仓）或工作站中
+ *       除编程电路以外的全部残留物品与流体。</li>
+ * </ul>
+ */
+public final class MachineRecoveryHarvestAction implements IExecutionStep {
+    private enum Phase {
+        NEXT_TARGET,
+        WALK_AND_OPEN,
+        CLEAN_OPEN_GUI,
+        CLOSING,
+        DONE
+    }
+
+    private final List<BlockPos3> targets = new ArrayList<>();
+    private final boolean harvestOutputsOnlyIfWorking;
+    private final GuiClickDriver clicker = new GuiClickDriver();
+    private WalkAndOpenAction walkAction;
+    private Phase phase = Phase.NEXT_TARGET;
+    private boolean orderedTargets;
+    private int targetIdx;
+    private BlockPos3 currentPos;
+    private WorldStation currentStation;
+    private int drainAttempts;
+    private int fluidDelay;
+    private FluidSlotSyncHandler pendingDrainTank;
+    private int waitWorkingTicks;
+    private int itemsExtracted;
+    private String failureReason = "";
+
+    public MachineRecoveryHarvestAction(List<BlockPos3> machinePositions, boolean harvestOutputsOnlyIfWorking) {
+        this.harvestOutputsOnlyIfWorking = harvestOutputsOnlyIfWorking;
+        expandTargets(machinePositions);
+    }
+
+    /** 从起点 {@code origin} 出发的贪心最近邻访问路径排序（纯函数、确定性结果）。 */
+    public static List<BlockPos3> orderTargetsNearestNeighbor(List<BlockPos3> raw, BlockPos3 origin) {
+        if (raw == null || raw.size() <= 1) {
+            return raw == null ? new ArrayList<>() : new ArrayList<>(raw);
+        }
+        List<BlockPos3> remaining = new ArrayList<>();
+        for (BlockPos3 p : raw) {
+            if (p != null) remaining.add(p);
+        }
+        List<BlockPos3> ordered = new ArrayList<>(remaining.size());
+        BlockPos3 cur = origin != null ? origin : (remaining.isEmpty() ? null : remaining.get(0));
+        while (!remaining.isEmpty()) {
+            int bestIdx = 0;
+            double bestDist = Double.MAX_VALUE;
+            for (int i = 0; i < remaining.size(); i++) {
+                BlockPos3 cand = remaining.get(i);
+                double d = cur != null ? cand.distSq(cur) : 0.0;
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            cur = remaining.remove(bestIdx);
+            ordered.add(cur);
+        }
+        return ordered;
+    }
+
+    private void expandTargets(List<BlockPos3> rawPositions) {
+        if (rawPositions == null) return;
+        for (BlockPos3 p : rawPositions) {
+            if (p == null) continue;
+            WorldStation st = StationRegistry.get().getStationAt(p);
+            if (st != null && st.type == StationType.GT_MULTIBLOCK) {
+                for (BlockPos3 ob : st.outputBuses) addUniquePos(ob);
+                for (BlockPos3 oh : st.outputHatches) addUniquePos(oh);
+                for (BlockPos3 ib : st.inputBuses) addUniquePos(ib);
+                for (BlockPos3 ih : st.inputHatches) addUniquePos(ih);
+            } else {
+                addUniquePos(p);
+            }
+        }
+    }
+
+    private void addUniquePos(BlockPos3 p) {
+        if (p != null && !targets.contains(p)) {
+            targets.add(p);
+        }
+    }
+
+    public int getItemsExtracted() {
+        return itemsExtracted;
+    }
+
+    @Override
+    public Status tick(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            failureReason = "Not in world";
+            return Status.FAILED;
+        }
+
+        switch (phase) {
+            case NEXT_TARGET: {
+                if (!orderedTargets) {
+                    orderedTargets = true;
+                    BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
+                    List<BlockPos3> sorted = orderTargetsNearestNeighbor(targets, feet);
+                    targets.clear();
+                    targets.addAll(sorted);
+                }
+                while (targetIdx < targets.size()) {
+                    BlockPos3 cand = targets.get(targetIdx++);
+                    TileEntity te = mc.theWorld.getTileEntity(cand.x, cand.y, cand.z);
+                    if (te == null && harvestOutputsOnlyIfWorking) {
+                        return blocked("无法确认在途机器", "Cannot verify machine", cand);
+                    }
+                    if (te != null) {
+                        currentPos = cand;
+                        currentStation = StationRegistry.get().getStationAt(currentPos);
+                        BlockPos3 nextHint = peekNextValidTarget(mc, targetIdx);
+                        String label = currentStation != null ? currentStation.displayName : ("Machine@" + currentPos);
+                        walkAction = new WalkAndOpenAction(currentPos, label, nextHint);
+                        drainAttempts = 0;
+                        waitWorkingTicks = 0;
+                        pendingDrainTank = null;
+                        fluidDelay = 0;
+                        phase = Phase.WALK_AND_OPEN;
+                        return Status.RUNNING;
+                    }
+                }
+                phase = Phase.DONE;
+                return Status.DONE;
+            }
+
+            case WALK_AND_OPEN: {
+                Status st = walkAction.tick(mc);
+                if (st == Status.FAILED) {
+                    // 清理可以跳过，恢复时必须保留未能核实的在途任务。
+                    if (harvestOutputsOnlyIfWorking) return blocked("无法抵达在途机器", "Cannot reach machine", currentPos);
+                    GtnhRtsMod.LOG.warn("[MachineCleanup] Skipping unreachable {}: {}", currentPos, walkAction.getFailureReason());
+                    phase = Phase.NEXT_TARGET;
+                    return Status.RUNNING;
+                }
+                if (st == Status.DONE) {
+                    phase = Phase.CLEAN_OPEN_GUI;
+                }
+                return Status.RUNNING;
+            }
+
+            case CLEAN_OPEN_GUI: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open == null) {
+                    if (harvestOutputsOnlyIfWorking) return blocked("回收时界面关闭", "Window closed", currentPos);
+                    phase = Phase.NEXT_TARGET;
+                    return Status.RUNNING;
+                }
+                if (advancePendingDrain(mc, open)) {
+                    return Status.RUNNING;
+                }
+                if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+                    clicker.tick(mc);
+                    return Status.RUNNING;
+                }
+
+                TileEntity te = mc.theWorld.getTileEntity(currentPos.x, currentPos.y, currentPos.z);
+                boolean working = isStationWorking(mc, currentPos, currentStation, te);
+                ContainerSlotAdapter slots = ContainerSlotAdapter.inspect(open, currentStation, te);
+
+                // 1. 始终优先收取已加工完成的成品输出
+                for (Slot outSlot : slots.machineOutputSlots) {
+                    if (harvestOutputsOnlyIfWorking && outSlot.getHasStack()
+                            && !MachineCleanupHelper.canPlayerReceive(slots, outSlot.getStack())) {
+                        return blocked("背包无法接收产物", "No room for output", currentPos);
+                    }
+                    if (outSlot.getHasStack() && MachineCleanupHelper.canPlayerReceive(slots, outSlot.getStack())) {
+                        clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                        itemsExtracted += outSlot.getStack().stackSize;
+                        return Status.RUNNING;
+                    }
+                }
+
+                // 2. 若处于恢复模式且机器正在冲刺完成一个短周期配方，最多等待 5 秒顺手收走成品
+                if (harvestOutputsOnlyIfWorking && working) {
+                    if (++waitWorkingTicks >= 100) return blocked("机器仍在加工，完工后请继续", "Machine busy, resume after completion", currentPos);
+                    return Status.RUNNING;
+                }
+
+                // 3. 当机器处于空闲状态或全量清理模式时，取出所有非编程电路的残留输入物品（含工作台合成格残留）
+                if (!harvestOutputsOnlyIfWorking || !working) {
+                    Slot residualIn = MachineCleanupHelper.findAnyNonCircuitItemSlot(slots.machineInputSlots, slots.circuitSlot);
+                    if (residualIn != null && MachineCleanupHelper.canPlayerReceive(slots, residualIn.getStack())) {
+                        clicker.enqueueShiftClick(open, residualIn.slotNumber);
+                        itemsExtracted += residualIn.getStack().stackSize;
+                        return Status.RUNNING;
+                    }
+                    Slot residualGrid = MachineCleanupHelper.findAnyNonCircuitItemSlot(slots.craftGridSlots, slots.circuitSlot);
+                    if (residualGrid != null && MachineCleanupHelper.canPlayerReceive(slots, residualGrid.getStack())) {
+                        clicker.enqueueShiftClick(open, residualGrid.slotNumber);
+                        itemsExtracted += residualGrid.getStack().stackSize;
+                        return Status.RUNNING;
+                    }
+                }
+
+                // 4. 将残留流体全部抽入玩家随身的空通用流体单元（UFC）中
+                if (drainAttempts < 4) {
+                    for (FluidSlotSyncHandler fh : FluidGuiHelper.findFluidHandlers(open)) {
+                        FluidStack cur = fh.getValue();
+                        if (cur != null && cur.getFluid() != null && cur.amount > 0 && fh.canDrainSlot()) {
+                            Slot emptyCell = FluidGuiHelper.findPlayerSlotWithEmptyContainer(slots, cur);
+                            if (emptyCell != null) {
+                                drainAttempts++;
+                                clicker.enqueueLeftClick(open, emptyCell.slotNumber);
+                                pendingDrainTank = fh;
+                                fluidDelay = 1;
+                                return Status.RUNNING;
+                            }
+                        }
+                    }
+                }
+
+                phase = Phase.CLOSING;
+                return Status.RUNNING;
+            }
+
+            case CLOSING: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open != null) {
+                    if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+                        clicker.tick(mc);
+                        return Status.RUNNING;
+                    }
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                }
+                phase = Phase.NEXT_TARGET;
+                return Status.RUNNING;
+            }
+
+            case DONE:
+                return Status.DONE;
+        }
+        return Status.RUNNING;
+    }
+
+    private Status blocked(String zh, String en, BlockPos3 pos) {
+        failureReason = RtsI18n.zhEn(zh, en) + " @" + pos;
+        return Status.FAILED;
+    }
+
+    private boolean advancePendingDrain(Minecraft mc, Container open) {
+        if (pendingDrainTank != null) {
+            if (!clicker.isIdle()) {
+                clicker.tick(mc);
+                return true;
+            }
+            if (fluidDelay > 0) {
+                fluidDelay--;
+                return true;
+            }
+            ItemStack cursor = mc.thePlayer.inventory.getItemStack();
+            if (cursor != null) {
+                FluidGuiHelper.clickFluidSlot(pendingDrainTank, true);
+            }
+            pendingDrainTank = null;
+            fluidDelay = 3;
+            return true;
+        }
+        if (fluidDelay > 0) {
+            fluidDelay--;
+            return true;
+        }
+        return false;
+    }
+
+    private BlockPos3 peekNextValidTarget(Minecraft mc, int fromIdx) {
+        for (int i = fromIdx; i < targets.size(); i++) {
+            BlockPos3 cand = targets.get(i);
+            if (cand == null) continue;
+            if (!mc.theWorld.blockExists(cand.x, cand.y, cand.z)
+                    || mc.theWorld.getTileEntity(cand.x, cand.y, cand.z) != null) {
+                return cand;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isStationWorking(Minecraft mc, BlockPos3 pos, WorldStation station, TileEntity te) {
+        if (te == null) return false;
+        if (te instanceof net.minecraft.tileentity.TileEntityFurnace) {
+            if (((net.minecraft.tileentity.TileEntityFurnace) te).isBurning()) return true;
+            if (mc != null && mc.theWorld != null && pos != null
+                    && mc.theWorld.getBlock(pos.x, pos.y, pos.z) == net.minecraft.init.Blocks.lit_furnace) {
+                return true;
+            }
+        }
+        if ((station != null && station.type == StationType.RAILCRAFT_COKE_OVEN)
+                || te.getClass().getName().contains("CokeOven")) {
+            if (MachineProcessAction.isRailcraftCokeOvenCooking(te)) {
+                return true;
+            }
+        }
+        return GtMachineInspector.isMachineActive(te);
+    }
+
+    @Override
+    public String getStatusText() {
+        return RtsI18n.trf("gtnhrts.action.recovery_cleanup", "Harvesting/cleaning station (%d/%d)...",
+                Math.min(targetIdx, targets.size()), Math.max(1, targets.size()));
+    }
+
+    @Override
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    @Override
+    public void cancel(Minecraft mc) {
+        if (walkAction != null) walkAction.cancel(mc);
+        clicker.clear();
+        pendingDrainTank = null;
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+    }
+}

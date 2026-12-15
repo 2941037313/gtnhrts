@@ -1,9 +1,9 @@
 package com.gtnhrts.api.ui;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.QueuePlanCache;
-import com.gtnhrts.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.QueuePlanCache;
+import com.gtnhrts.world.BlockPos3;
 import java.util.LinkedHashMap;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;

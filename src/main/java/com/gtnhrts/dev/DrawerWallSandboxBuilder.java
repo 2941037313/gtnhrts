@@ -1,7 +1,7 @@
 package com.gtnhrts.dev;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import gregtech.api.GregTechAPI;
 import gregtech.api.enums.ItemList;

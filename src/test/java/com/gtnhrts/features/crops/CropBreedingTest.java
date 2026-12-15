@@ -1,7 +1,7 @@
 package com.gtnhrts.features.crops;
 
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge;
+import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.util.*;

@@ -1,18 +1,21 @@
 package com.gtnhrts.features.crops;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.BaritoneEngine;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.api.Goals;
-import com.gtnhrts.baritone.control.InputOverrideHandler;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.execution.HeadlessContainerHelper;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.execution.actions.IExecutionStep;
-import com.gtnhrts.execution.actions.StorageDepositAction;
-import com.gtnhrts.execution.actions.StorageFetchAction;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.actions.IExecutionStep;
+import com.gtnhrts.production.execution.actions.StorageDepositAction;
+import com.gtnhrts.production.execution.actions.StorageFetchAction;
+import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.WorldStation;
@@ -165,7 +168,7 @@ public final class CropsNhAutoController {
         if (rotation != null) {
             rotation.cancel();
             rotation = null;
-            BaritoneEngine.get().cancel();
+            NavigationEngine.get().cancel();
             statusText = "已暂停，保留育种进度";
         }
     }
@@ -309,7 +312,7 @@ public final class CropsNhAutoController {
         }
         long elapsedMs = Math.max(0L, (System.nanoTime() - t0) / 1_000_000L);
         if (elapsedMs >= 5L) {
-            com.gtnhrts.core.ClientWarmupManager.logPerf("crops_preview_plan", elapsedMs,
+            com.gtnhrts.client.lifecycle.ClientWarmupManager.logPerf("crops_preview_plan", elapsedMs,
                     "target=" + canonical + " chainSteps=" + chain.size());
         }
         List<String> missing = new ArrayList<>();
@@ -605,7 +608,7 @@ public final class CropsNhAutoController {
                 statusText = rotation.error;
                 rotation.cancel();
                 rotation = null;
-                BaritoneEngine.get().cancel();
+                NavigationEngine.get().cancel();
             }
             return;
         }
@@ -709,11 +712,11 @@ public final class CropsNhAutoController {
             }
             if (drops.isEmpty() && pickupTicks > 28) return; // 等服务端同步掉落物
             if (drops.isEmpty()) {
-                BaritoneEngine.get().cancel();
+                NavigationEngine.get().cancel();
                 pickupTicks = 0;
                 pickupOrigin = null;
                 pickupWalkStarted = false;
-            } else if (!pickupWalkStarted || !BaritoneEngine.get().isBusy()) {
+            } else if (!pickupWalkStarted || !NavigationEngine.get().isBusy()) {
                 pickupWalkStarted = true;
                 EntityItem targetDrop = null;
                 double bestSeedDist = Double.MAX_VALUE;
@@ -741,12 +744,12 @@ public final class CropsNhAutoController {
                         standY,
                         (int) Math.floor(targetDrop.posZ));
                 net.minecraft.block.Block dropGround = mc.theWorld.getBlock(dp.x, dp.y - 1, dp.z);
-                com.gtnhrts.baritone.api.Goal goal = (dropGround != net.minecraft.init.Blocks.farmland)
+                Goal goal = (dropGround != net.minecraft.init.Blocks.farmland)
                         ? Goals.block(dp)
                         : Goals.near(dp.x, dp.y, dp.z, 1);
                 BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                 if (!goal.isInGoal(feet.x, feet.y, feet.z)) {
-                    BaritoneEngine.get().setGoalAndPath(goal, false, false);
+                    NavigationEngine.get().setGoalAndPath(goal, false, false);
                 }
             }
             return;
@@ -1140,7 +1143,7 @@ public final class CropsNhAutoController {
             return;
         }
 
-        // 优先检查真实视线可达性；仅当 aim != null 时才取消 Baritone 移动（彻底消除 distSq <= 14.0 时的原地僵直！）
+        // 优先检查真实视线可达性；仅当 aim != null 时才取消导航系统移动（彻底消除 distSq <= 14.0 时的原地僵直！）
         BlockPos3 clickPos = placeBase ? act.targetPos.offset(0, -1, 0) : act.targetPos;
         InputOverrideHandler.AimHit aim = placeBase
                 ? InputOverrideHandler.findReachableBlockSideHit(mc, clickPos, net.minecraftforge.common.util.ForgeDirection.UP, false)
@@ -1151,8 +1154,8 @@ public final class CropsNhAutoController {
             pathToReachablePlotStand(mc, clickPos, placeBase);
             return;
         }
-        BaritoneEngine.get().cancel();
-        InputOverrideHandler input = BaritoneEngine.get().input();
+        NavigationEngine.get().cancel();
+        InputOverrideHandler input = NavigationEngine.get().input();
 
         switch (act.type) {
             case REMOVE_WEED: {
@@ -1521,8 +1524,8 @@ public final class CropsNhAutoController {
                 if (aim == null) return false;
                 mc.thePlayer.inventory.currentItem = cureSlot;
                 mc.playerController.updateController();
-                BaritoneEngine.get().input().setLookTarget(aim.rotation, false);
-                BaritoneEngine.get().input().rightClickBlockNow(mc, aim);
+                NavigationEngine.get().input().setLookTarget(aim.rotation, false);
+                NavigationEngine.get().input().rightClickBlockNow(mc, aim);
                 recentTileActionMs.put(p.pos, nowMs);
                 GtnhRtsMod.LOG.info("[CropsNH] Cured sick crop {} @{}", p.cropId, p.pos);
                 actionCooldown = 10;
@@ -1534,7 +1537,7 @@ public final class CropsNhAutoController {
                 InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, p.pos);
                 if (aim == null) return false;
                 selectSafeCropClearHotbarSlot(mc);
-                syncLookAndClickBlock(mc, BaritoneEngine.get().input(), aim, false);
+                syncLookAndClickBlock(mc, NavigationEngine.get().input(), aim, false);
                 recentTileActionMs.put(p.pos, nowMs);
                 GtnhRtsMod.LOG.info("[CropsNH] Cleared sick {} {} @{} to prevent disease spread",
                         isCross ? "cross-slot" : "parent", p.cropId, p.pos);
@@ -1586,8 +1589,8 @@ public final class CropsNhAutoController {
         if (aim == null) return false;
         mc.thePlayer.inventory.currentItem = hotbarFert;
         mc.playerController.updateController();
-        BaritoneEngine.get().input().setLookTarget(aim.rotation, false);
-        BaritoneEngine.get().input().rightClickBlockNow(mc, aim);
+        NavigationEngine.get().input().setLookTarget(aim.rotation, false);
+        NavigationEngine.get().input().rightClickBlockNow(mc, aim);
         recentFertilizeMs.put(needFert.pos, nowMs);
         statusText = RtsI18n.zhEn("为高阶作物施肥保持生长营养 @", "Fertilizing high-tier crop @") + needFert.pos;
         GtnhRtsMod.LOG.info("[CropsNH] Fertilized {} @{} (fertStorage was {}, cap={})",
@@ -1599,7 +1602,7 @@ public final class CropsNhAutoController {
     private static boolean walkCloseForPlotAction(Minecraft mc, BlockPos3 targetPos) {
         InputOverrideHandler.AimHit aim = InputOverrideHandler.findReachableBlockHit(mc, targetPos);
         if (aim != null) {
-            BaritoneEngine.get().cancel();
+            NavigationEngine.get().cancel();
             return true;
         }
         pathToReachablePlotStand(mc, targetPos, false);
@@ -1607,13 +1610,13 @@ public final class CropsNhAutoController {
     }
 
     private static void pathToReachablePlotStand(Minecraft mc, BlockPos3 targetPos, boolean soilTop) {
-        if (BaritoneEngine.get().isBusy()) return;
+        if (NavigationEngine.get().isBusy()) return;
         BlockPos3 losStand = InputOverrideHandler.findBestLineOfSightStandPosForSide(mc, targetPos,
                 soilTop ? net.minecraftforge.common.util.ForgeDirection.UP : null, false, true);
-        com.gtnhrts.baritone.api.Goal goal = (losStand != null)
+        Goal goal = (losStand != null)
                 ? Goals.block(losStand)
                 : Goals.near(targetPos.x, targetPos.y, targetPos.z, 1);
-        BaritoneEngine.get().setGoalAndPath(goal, false, false);
+        NavigationEngine.get().setGoalAndPath(goal, false, false);
     }
 
     private static void syncLookAndClickBlock(Minecraft mc,
@@ -1842,14 +1845,14 @@ public final class CropsNhAutoController {
         long now = System.currentTimeMillis();
         if (now - lastRestockAttemptMs < 5000L) return false;
         BlockPos3 target = null;
-        if (com.gtnhrts.compat.UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
+        if (UnifiedStorageBridge.hasLinkedWirelessTerminal(mc.thePlayer)) {
             target = WorldStation.AE2_WIRELESS_POS;
         } else {
             StationRegistry.get().scanAroundPlayer();
             for (Map.Entry<BlockPos3, Map<ItemKey, Integer>> e : sortStoragesByDistance(
                     StationRegistry.get().getStorageContentsSnapshot())) {
                 if (WorldStation.AE2_WIRELESS_POS.equals(e.getKey())) continue;
-                if (com.gtnhrts.lines.ProductionLineStore.get().isBlockedFromPublicDeposit(e.getKey())) continue;
+                if (ProductionLineStore.get().isBlockedFromPublicDeposit(e.getKey())) continue;
                 target = e.getKey();
                 break;
             }

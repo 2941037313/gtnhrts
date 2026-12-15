@@ -1,8 +1,11 @@
 package com.gtnhrts.compat;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.building.projection.StructureLibBridge;
+import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.inventory.Container;
@@ -563,8 +566,8 @@ public final class UnifiedStorageBridge {
     /** 若 {@code stack} 属于常驻随身工具（AE2 无线终端、治疗之斧、GT/IC2 工具箱、全息投影仪或任意背包/袋子），则返回 true。 */
     public static boolean isKeepUtilityItem(ItemStack stack) {
         if (stack == null || stack.getItem() == null) return false;
-        if (com.gtnhrts.projection.StructureLibBridge.isHologramProjector(stack)) return true;
-        if (com.gtnhrts.compat.BackpackStorageBridge.isAnyBackpackItem(stack)) return true;
+        if (StructureLibBridge.isHologramProjector(stack)) return true;
+        if (BackpackStorageBridge.isAnyBackpackItem(stack)) return true;
         net.minecraft.item.Item item = stack.getItem();
         Boolean cached = KEEP_UTILITY_FAST_CACHE.get(item);
         if (cached != null) return cached;
@@ -719,7 +722,7 @@ public final class UnifiedStorageBridge {
                     break;
                 }
             }
-            com.gtnhrts.execution.HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, targetHotbar);
+            HeadlessContainerHelper.swapMainInventoryToHotbar(mc, slot, targetHotbar);
             return 0;
         }
         mc.thePlayer.inventory.currentItem = slot;
@@ -821,7 +824,7 @@ public final class UnifiedStorageBridge {
      */
     public static List<StoredEntry> readOpenAe2GuiRepo(Minecraft mc) {
         if (mc == null) return Collections.emptyList();
-        GuiScreen active = com.gtnhrts.execution.HeadlessContainerHelper.getActiveHeadlessGui();
+        GuiScreen active = HeadlessContainerHelper.getActiveHeadlessGui();
         if (active != null) {
             List<StoredEntry> hidden = readOpenAe2GuiRepo(active);
             if (!hidden.isEmpty()) return hidden;
@@ -917,7 +920,7 @@ public final class UnifiedStorageBridge {
     private static Object findAeStackInOpenMonitorable(Minecraft mc, Container open, ItemKey wanted) {
         // 1. 检查活动的 GuiMEMonitorable 缓存库（可见界面或无头 RTS BuilderScreen 界面）
         GuiScreen[] candidates = new GuiScreen[]{
-                com.gtnhrts.execution.HeadlessContainerHelper.getActiveHeadlessGui(),
+                HeadlessContainerHelper.getActiveHeadlessGui(),
                 mc.currentScreen
         };
         for (GuiScreen screen : candidates) {
@@ -979,7 +982,7 @@ public final class UnifiedStorageBridge {
             if (qty <= 0L) return -1L;
             ItemStack mcStack = (ItemStack) mGetItemStack.invoke(aeStack);
             // 剔除空堆及彻底无法完成哪怕 1 次合成的报废/濒碎工具，防止从 AE 抽出不可用废品占格
-            if (mcStack == null || com.gtnhrts.baritone.world.ToolSet1710.isUnusableForCrafting(mcStack)) {
+            if (mcStack == null || ToolSet1710.isUnusableForCrafting(mcStack)) {
                 return -1L;
             }
             if (!ItemKeyAdapter.stackMatches(mcStack, wanted)
@@ -990,7 +993,7 @@ public final class UnifiedStorageBridge {
             if (mcStack.getMaxStackSize() > 1 && !mcStack.isItemStackDamageable() && !mcStack.hasTagCompound()) {
                 return 2_000_000_000L;
             }
-            return com.gtnhrts.baritone.world.ToolSet1710.getToolRetentionScore(mcStack);
+            return ToolSet1710.getToolRetentionScore(mcStack);
         } catch (Throwable ignored) {
             return -1L;
         }

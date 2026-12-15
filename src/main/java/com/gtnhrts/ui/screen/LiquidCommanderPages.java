@@ -13,24 +13,29 @@ import com.gtnhrts.api.ui.Tc4UiApi;
 import com.gtnhrts.api.ui.TinkersUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.WorldNavUiApi;
-import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.client.RtsKeyHandler;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.features.crops.CropPageState;
+import com.gtnhrts.features.crops.CropSeedBank;
 import com.gtnhrts.features.crops.CropsFarmZone;
 import com.gtnhrts.features.crops.CropsFarmZoneStore;
-import com.gtnhrts.features.crops.CropPageState;
 import com.gtnhrts.features.crops.CropsNhAutoController;
-import com.gtnhrts.lines.ProductionLine;
-import com.gtnhrts.oresim.GtnhOreSimulator;
-import com.gtnhrts.oresim.OreSimConfig;
-import com.gtnhrts.oresim.OreSimManager;
-import com.gtnhrts.oresim.seedcracker.GtnhSeedCracker;
-import com.gtnhrts.oresim.seedcracker.SeedObservations;
-import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.features.crops.CropsNhPlanner;
+import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.features.mining.MiningConfig;
+import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations;
+import com.gtnhrts.features.mining.seedcracker.WorldFeatureScanner;
+import com.gtnhrts.production.lines.ProductionLine;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.theme.RtsTheme;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
@@ -876,7 +881,7 @@ final class LiquidCommanderPages {
             if (cropPanel == 2) {
                 if (now - lastBankMs > 3000L) {
                     lastBankMs = now;
-                    seedRows = com.gtnhrts.features.crops.CropSeedBank.list(net.minecraft.client.Minecraft.getMinecraft());
+                    seedRows = CropSeedBank.list(net.minecraft.client.Minecraft.getMinecraft());
                 }
                 for (String row : seedRows) wrapCropLine(lines,row,fSub,rightW-45);
                 if (lines.isEmpty()) lines.add("尚未发现种子");
@@ -887,8 +892,8 @@ final class LiquidCommanderPages {
                 }
                 int n = 0;
                 Map<String,Integer> steps = new HashMap<>();
-                for (com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge e : plan.chain) {
-                    String key = com.gtnhrts.features.crops.CropsNhPlanner.normalizeId(e.outputCrop);
+                for (CropsNhPlanner.CropMutationEdge e : plan.chain) {
+                    String key = CropsNhPlanner.normalizeId(e.outputCrop);
                     steps.put(key,++n);
                     wrapCropLine(lines,"#" + n + " " + e.outputCrop + (e.poolMutation ? " · 概率" : ""),fSub,rightW-45);
                     if (e.poolMutation && e.parents.size() == 2 && e.parents.get(0).equals(e.parents.get(1))) {
@@ -896,7 +901,7 @@ final class LiquidCommanderPages {
                         continue;
                     }
                     for (String parent : e.parents) {
-                        Integer source = steps.get(com.gtnhrts.features.crops.CropsNhPlanner.normalizeId(parent));
+                        Integer source = steps.get(CropsNhPlanner.normalizeId(parent));
                         wrapCropLine(lines,"  └ " + parent + (source == null ? " · 现有" : " ← #" + source),fSub,rightW-45);
                     }
                 }
@@ -1297,12 +1302,12 @@ final class LiquidCommanderPages {
         String srcName = formatSeedSourceLabel(st.seedSource);
         String seedBadge = st.hasSeed
                 ? (srcName + ": " + st.activeSeed)
-                : RtsI18n.zhEn("未配置种子 (可反推)", "No Seed (SeedCracker)");
-        String badgeTone = st.seedSource == OreSimManager.SeedSource.CRACKED ? "accent" : (st.hasSeed ? "ok" : "warn");
+                : RtsI18n.zhEn("未配置种子 (可反推)", "No Seed (Recovery Available)");
+        String badgeTone = st.seedSource == MiningManager.SeedSource.CRACKED ? "accent" : (st.hasSeed ? "ok" : "warn");
         int sbW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(seedBadge)) + 16;
         fTitle.draw(fTitle.trim(RtsI18n.zhEn(
-                "矿脉与油田雷达 · OreSim & 种子反推",
-                "Ore Vein & Oilfield Radar · OreSim & SeedCracker"), Math.max(120, w - sbW - 14)), x, y, pal.ink);
+                "矿脉与油田雷达 · 种子反推",
+                "Ore and Oil Radar · Seed Recovery"), Math.max(120, w - sbW - 14)), x, y, pal.ink);
         ui.drawChip(fr, x + w - sbW, y + 2, seedBadge, badgeTone);
         String espSummary = st.espEnabled
                 ? (st.espStyle.displayLabel() + RtsI18n.zhEn(" (" + st.espRangeBlocks + "格)", " (" + st.espRangeBlocks + "m)"))
@@ -1316,8 +1321,8 @@ final class LiquidCommanderPages {
         int ty = y + 46;
         final String[] oreKeys = { "veins", "oil", "cracker", "esp" };
         String crackerTabLabel = sc != null
-                ? (RtsI18n.zhEn("✦ 种子反推", "✦ SeedCracker") + " (" + (sc.structures.size() + sc.gtnhVeins.size()) + ")")
-                : RtsI18n.zhEn("✦ 种子反推", "✦ SeedCracker");
+                ? (RtsI18n.zhEn("✦ 种子反推", "✦ Seed Recovery") + " (" + (sc.structures.size() + sc.gtnhVeins.size()) + ")")
+                : RtsI18n.zhEn("✦ 种子反推", "✦ Seed Recovery");
         String[] oreLabels = {
                 RtsI18n.zhEn("GTNH 矿脉预测", "GTNH Ore Veins"),
                 RtsI18n.zhEn("地下流体油田", "Underground Oil"),
@@ -1349,10 +1354,10 @@ final class LiquidCommanderPages {
                     lastOilsQueryMs = 0L;
                     toast.accept(ok
                             ? RtsI18n.zhEn("已自动读取单人存档 64 位种子", "Loaded 64-bit world seed from singleplayer save")
-                            : RtsI18n.zhEn("联机服无本地单人存档，请前往「种子反推」", "Multiplayer server has no local save · Open SeedCracker"));
+                            : RtsI18n.zhEn("联机服无本地单人存档，请前往「种子反推」", "Multiplayer server has no local save · Open Seed Recovery"));
                 }
             }, null);
-            ui.drawIconTextButton(x + w - 222, by, 106, 32, RtsIcons.Icon.ORESIM, RtsI18n.zhEn("✦ 种子反推", "✦ SeedCracker"), "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 222, by, 106, 32, RtsIcons.Icon.ORESIM, RtsI18n.zhEn("✦ 种子反推", "✦ Seed Recovery"), "primary", mx, my, new Runnable() {
                 @Override public void run() { oreTab = "cracker"; }
             }, null);
             ui.drawIconTextButton(x + w - 108, by, 108, 32, RtsIcons.Icon.STOP, RtsI18n.zhEn("停止采矿", "Stop Miner"), "danger", mx, my, new Runnable() {
@@ -1409,7 +1414,7 @@ final class LiquidCommanderPages {
             if (veins.isEmpty()) {
                 List<String> eLines = fReg.wrap(RtsI18n.zhEn(
                         "暂无预测矿脉。单人请点「读取单人」，多人服请点「✦ 种子反推」纯客户端反推 48-bit S48 种子。",
-                        "No predicted veins yet. Click 'SP Seed' in singleplayer, or '✦ SeedCracker' on multiplayer servers to crack the 48-bit S48 seed client-side."),
+                        "No predicted veins yet. Click 'SP Seed' in singleplayer, or '✦ Seed Recovery' on multiplayer servers to crack the 48-bit S48 seed client-side."),
                         Math.max(120, w - 32), 3);
                 ui.drawCard(x, listY, w, Math.max(64, 22 + eLines.size() * 18), false);
                 int ey = listY + 14;
@@ -1417,7 +1422,7 @@ final class LiquidCommanderPages {
             }
         } else if ("oil".equals(oreTab)) {
             ui.drawTextInputWithIcon(inOreQuery, x, by, Math.max(160, w - 122), 32, RtsIcons.Icon.SEARCH);
-            ui.drawIconTextButton(x + w - 114, by, 114, 32, RtsIcons.Icon.ORESIM, RtsI18n.zhEn("✦ 种子反推", "✦ SeedCracker"), "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 114, by, 114, 32, RtsIcons.Icon.ORESIM, RtsI18n.zhEn("✦ 种子反推", "✦ Seed Recovery"), "primary", mx, my, new Runnable() {
                 @Override public void run() { oreTab = "cracker"; }
             }, null);
 
@@ -1460,7 +1465,7 @@ final class LiquidCommanderPages {
             if (oils.isEmpty()) {
                 List<String> eLines = fReg.wrap(RtsI18n.zhEn(
                         "暂无匹配油田预测结果（请先配置世界种子或完成 S48 种子反推）。",
-                        "No matching oilfields predicted (configure a world seed or run S48 SeedCracker first)."),
+                        "No matching oilfields predicted (configure a world seed or run S48 seed recovery first)."),
                         Math.max(120, w - 32), 2);
                 ui.drawCard(x, listY, w, Math.max(60, 22 + eLines.size() * 18), false);
                 int ey = listY + 16;
@@ -1507,7 +1512,7 @@ final class LiquidCommanderPages {
                 lastOilsQueryMs = 0L;
                 toast.accept(ok
                         ? RtsI18n.zhEn("已自动读取单人存档种子", "Loaded world seed from singleplayer save")
-                        : RtsI18n.zhEn("非单人存档，请使用下方种子反推", "Not a singleplayer world · Use SeedCracker below"));
+                        : RtsI18n.zhEn("非单人存档，请使用下方种子反推", "Not a singleplayer world · Use Seed Recovery below"));
             }
         }, null);
         bx += btnSpW + 6;
@@ -1536,7 +1541,7 @@ final class LiquidCommanderPages {
                 : (sc.canStartCrack ? RtsI18n.zhEn("可启动", "Ready") : RtsI18n.zhEn("观测不足", "Need Obs"))));
         String stTone = sc.status == GtnhSeedCracker.Status.CRACKED ? "ok" : (sc.running ? "accent" : (sc.canStartCrack ? "ok" : "warn"));
         int stW = (int) Math.ceil(RtsTrueTypeFont.bold(11.0f).width(stLabel)) + 16;
-        fBold.draw(fBold.trim(RtsI18n.zhEn("被动特征扫描与求解 · SeedCracker", "Feature Scanner & Solver · SeedCracker"), Math.max(80, leftW - 36 - stW)), x + 14, bodyY + 10, pal.ink);
+        fBold.draw(fBold.trim(RtsI18n.zhEn("被动特征扫描与种子反推", "Feature Scanner · Seed Recovery"), Math.max(80, leftW - 36 - stW)), x + 14, bodyY + 10, pal.ink);
         ui.drawChip(fr, x + leftW - 14 - stW, bodyY + 8, stLabel, stTone);
 
         // 自动扫描开关行
@@ -1603,7 +1608,7 @@ final class LiquidCommanderPages {
         ui.drawIconTextButton(x + 14 + ab1 + ab2 + aGap * 2, actY, ab3, 30, RtsIcons.Icon.CLOSE, RtsI18n.zhEn("重置", "Reset"), "danger", mx, my, new Runnable() {
             @Override public void run() {
                 ore.resetSeedCracker();
-                toast.accept(RtsI18n.zhEn("已清空所有反推观测数据", "Reset all SeedCracker observations"));
+                toast.accept(RtsI18n.zhEn("已清空所有反推观测数据", "Reset all seed observations"));
             }
         }, null);
 
@@ -1665,12 +1670,12 @@ final class LiquidCommanderPages {
         int valY = r1Y + 33;
         String valMsg;
         int valCol;
-        SeedObservations.StructureObs cfgSample = com.gtnhrts.oresim.seedcracker.WorldFeatureScanner.createConfiguredStructureObs(crackerStructType, 0, 0);
+        SeedObservations.StructureObs cfgSample = WorldFeatureScanner.createConfiguredStructureObs(crackerStructType, 0, 0);
         int maxOff = Math.max(0, cfgSample.offsetRange - 1);
         try {
             int cxVal = Integer.parseInt(inStructCx.value.trim());
             int czVal = Integer.parseInt(inStructCz.value.trim());
-            SeedObservations.StructureObs probe = com.gtnhrts.oresim.seedcracker.WorldFeatureScanner.createConfiguredStructureObs(crackerStructType, cxVal, czVal);
+            SeedObservations.StructureObs probe = WorldFeatureScanner.createConfiguredStructureObs(crackerStructType, cxVal, czVal);
             boolean ok = probe.isValidRegionOffset();
             valMsg = "reg(" + probe.regionX + "," + probe.regionZ + ") off(" + probe.offsetX + "," + probe.offsetZ + ") · "
                     + (ok ? RtsI18n.zhEn("✓ 有效 (0.." + maxOff + ")", "✓ Valid (0.." + maxOff + ")")
@@ -1768,7 +1773,7 @@ final class LiquidCommanderPages {
         }
     }
 
-    private static String formatSeedSourceLabel(OreSimManager.SeedSource src) {
+    private static String formatSeedSourceLabel(MiningManager.SeedSource src) {
         if (src == null) return RtsI18n.zhEn("未配置", "None");
         switch (src) {
             case NONE: return RtsI18n.zhEn("未配置", "None");
@@ -1808,7 +1813,7 @@ final class LiquidCommanderPages {
         ui.drawCard(x, y, leftW, Math.min(h, 250), false);
         fBold.draw(RtsI18n.zhEn("ESP 透视风格与批量开关", "ESP Style & Batch Toggles"), x + 16, y + 14, pal.ink);
         fSub.draw(RtsI18n.zhEn("ESP 渲染风格 (setEspStyle)：", "ESP Render Style:"), x + 16, y + 42, pal.muted);
-        final OreSimConfig.EspStyle[] espStyles = OreSimConfig.EspStyle.values();
+        final MiningConfig.EspStyle[] espStyles = MiningConfig.EspStyle.values();
         String[] espLabels = new String[espStyles.length];
         int espIdx = 0;
         for (int i = 0; i < espStyles.length; i++) {
@@ -1843,7 +1848,7 @@ final class LiquidCommanderPages {
         });
 
         ui.drawIconTextButton(x + 16, y + 206, leftW - 32, 30, RtsIcons.Icon.ORESIM,
-                RtsI18n.zhEn("前往种子反推 (SeedCracker) ›", "Open SeedCracker ›"), "primary", mx, my, new Runnable() {
+                RtsI18n.zhEn("前往种子反推 ›", "Open Seed Recovery ›"), "primary", mx, my, new Runnable() {
             @Override public void run() { oreTab = "cracker"; }
         }, null);
 
@@ -2405,7 +2410,7 @@ final class LiquidCommanderPages {
                 ui.drawRow(x + 16, ry, rowW, 32, e.active || isFailed, false);
                 String statusSummary = Builder3DHud.HudLogic.formatProjectionStatusLine(
                         String.valueOf(e.pos),
-                        com.gtnhrts.projection.ProjectionManager.facingLabel(e.desiredFacing),
+                        ProjectionManager.facingLabel(e.desiredFacing),
                         statusName,
                         e.statusDetail);
                 fReg.draw(fReg.trim(e.displayName + " · " + statusSummary, Math.max(60, rowW - 56)),
@@ -2417,7 +2422,7 @@ final class LiquidCommanderPages {
             }
             ui.drawThinScrollBar(x + w - 14, listY + 2, listH - 4, pScroll, vis, list.size());
             if (list.isEmpty()) {
-                String bKey = com.gtnhrts.client.RtsKeyHandler.builderKeyLabel();
+                String bKey = RtsKeyHandler.builderKeyLabel();
                 List<String> eLines = fSub.wrap(RtsI18n.zhEn(
                         "投影队列为空。按 [" + bKey + "] 进入 3D 建造视图或点击上方「准星全息自建」开始布置多方块/单方块投影。",
                         "Projection queue is empty. Press [" + bKey + "] to enter 3D Builder or click 'Hologram Build' above."),
@@ -2497,7 +2502,7 @@ final class LiquidCommanderPages {
                     + (feet != null ? feet : RtsI18n.zhEn("未进入世界", "Not in world"))
                     + RtsI18n.zhEn("  ·  维度 DIM ", "  ·  DIM ") + nav.getCurrentDimensionId(), x + 16, by + 16, pal.ink);
             ui.drawTextInputWithIcon(inWalkCoords, x + 16, by + 48, w - 170, 32, RtsIcons.Icon.WORLD);
-            ui.drawIconTextButton(x + w - 144, by + 48, 128, 32, RtsIcons.Icon.PLAY, RtsI18n.zhEn("Baritone 寻路", "Baritone Walk"), "primary", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + w - 144, by + 48, 128, 32, RtsIcons.Icon.PLAY, RtsI18n.zhEn("自动寻路", "Navigate"), "primary", mx, my, new Runnable() {
                 @Override
                 public void run() {
                     BlockPos3 p = parsePos(inWalkCoords.value, null);

@@ -1,12 +1,12 @@
 package com.gtnhrts.api.ui;
 
-import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.building.projection.GhostProjection;
+import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.projection.GhostProjection;
-import com.gtnhrts.projection.ProjectionManager;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;

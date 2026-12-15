@@ -1,11 +1,11 @@
 package com.gtnhrts.api.ui;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.client.RtsI18n;
+import com.gtnhrts.client.lifecycle.ClientWarmupManager;
 import com.gtnhrts.features.bees.BeeBreedingAutoController;
 import com.gtnhrts.features.bees.BeeBreedingPlanner;
-import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.core.ClientWarmupManager;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;

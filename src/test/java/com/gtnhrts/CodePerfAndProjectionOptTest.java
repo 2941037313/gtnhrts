@@ -1,15 +1,15 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.execution.GtnhToolMatchLogic;
-import com.gtnhrts.execution.actions.BlockPlaceAction;
-import com.gtnhrts.execution.actions.MineBlockAction;
-import com.gtnhrts.projection.DemolitionManager;
-import com.gtnhrts.projection.MultiblockStructureExtractor;
-import com.gtnhrts.projection.ProjectionMath;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.building.projection.DemolitionManager;
+import com.gtnhrts.building.projection.MultiblockStructureExtractor;
+import com.gtnhrts.building.projection.ProjectionMath;
+import com.gtnhrts.production.execution.GtnhToolMatchLogic;
+import com.gtnhrts.production.execution.actions.BlockPlaceAction;
+import com.gtnhrts.production.execution.actions.MineBlockAction;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import org.junit.jupiter.api.Test;
 
@@ -366,7 +366,7 @@ class CodePerfAndProjectionOptTest {
     @Test
     void sourceGuardsVerifyZeroPerFrameAllocationsAndCachedHotPaths() throws Exception {
         String adapterSrc = new String(
-                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/recipe/ItemKeyAdapter.java")),
+                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/production/recipe/ItemKeyAdapter.java")),
                 StandardCharsets.UTF_8);
         assertTrue(adapterSrc.contains("ITEM_REGISTRY_CACHE"));
         assertTrue(adapterSrc.contains("ORE_TAGS_CACHE"));
@@ -374,7 +374,7 @@ class CodePerfAndProjectionOptTest {
         assertTrue(adapterSrc.contains("matchesSolidFast("));
 
         String rendererSrc = new String(
-                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/projection/ProjectionRenderer.java")),
+                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/building/projection/ProjectionRenderer.java")),
                 StandardCharsets.UTF_8);
         assertFalse(rendererSrc.contains("new float[]{"),
                 "ProjectionRenderer must use preallocated static RGB palettes instead of per-frame float[] allocations");

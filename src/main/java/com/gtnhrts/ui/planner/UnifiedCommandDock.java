@@ -1,16 +1,19 @@
 package com.gtnhrts.ui.planner;
 
+import com.gtnhrts.building.projection.ProjectionManager;
+import com.gtnhrts.building.projection.RtsPlannerLinePanel;
+import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
+import com.gtnhrts.building.topdown.client.input.overlay.LegacyGuiGraphics;
+import com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintPanel;
+import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
-import com.gtnhrts.projection.ProjectionManager;
-import com.gtnhrts.projection.RtsPlannerLinePanel;
-import com.gtnhrts.recipe.ProductionQueue;
 import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.ui.glass.LiquidGlassRenderer;
+import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import com.gtnhrts.ui.theme.RtsTheme;
 import com.gtnhrts.world.StationRegistry;
-import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
-import com.rtsbuilding.rtsbuilding.client.input.overlay.LegacyGuiGraphics;
-import com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintPanel;
-import com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
@@ -113,17 +116,17 @@ public final class UnifiedCommandDock {
         if (controller != null && controller.isEnabled()) {
             controller.setLocalCameraEnabled(false, false);
         }
-        com.gtnhrts.ui.screen.LiquidCommanderScreen screen;
+        LiquidCommanderScreen screen;
         if (tab == DockTab.STATIONS) {
-            screen = new com.gtnhrts.ui.screen.LiquidCommanderScreen(com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.STORAGE);
+            screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.STORAGE);
             screen.openStorageSubTab("stations");
         } else if (tab == DockTab.TINKERS) {
-            screen = new com.gtnhrts.ui.screen.LiquidCommanderScreen(com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.TINKERS);
+            screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.TINKERS);
         } else if (tab == DockTab.RECIPE_TREE) {
-            screen = new com.gtnhrts.ui.screen.LiquidCommanderScreen(com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.CRAFTING);
+            screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
             screen.openCraftingSubTab("tree");
         } else {
-            screen = new com.gtnhrts.ui.screen.LiquidCommanderScreen(com.gtnhrts.ui.screen.LiquidCommanderScreen.Route.CRAFTING);
+            screen = new LiquidCommanderScreen(LiquidCommanderScreen.Route.CRAFTING);
             screen.openCraftingSubTab("queue");
         }
         Minecraft.getMinecraft().displayGuiScreen(screen);
@@ -214,15 +217,15 @@ public final class UnifiedCommandDock {
         if (font == null) return;
 
         // 贴合当前激活 RtsTheme 的简洁 TRM-UI 圆角坞栏表面
-        com.gtnhrts.ui.theme.RtsTheme.Palette pal = com.gtnhrts.ui.theme.RtsTheme.resolvedPalette();
-        int dockBg = com.gtnhrts.ui.theme.RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.94f : 0.96f);
-        com.gtnhrts.ui.glass.LiquidGlassRenderer.resetFrameState();
-        com.gtnhrts.ui.glass.LiquidGlassRenderer.drawSdfPanel(
+        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
+        int dockBg = RtsTheme.withAlpha(pal.trmSurface(), pal.dark ? 0.94f : 0.96f);
+        LiquidGlassRenderer.resetFrameState();
+        LiquidGlassRenderer.drawSdfPanel(
                 dockX, dockY, dockW, dockH, 6.0, dockBg, dockBg,
                 isExpanded() ? pal.trmLine() : pal.trmHairline(), 0.75f,
                 pal.dark ? 0.36f : 0.14f, 10.0f, 3.0f, 0f, -1f);
         if (isExpanded()) {
-            com.gtnhrts.ui.glass.LiquidGlassRenderer.drawRoundedRect(
+            LiquidGlassRenderer.drawRoundedRect(
                     dockX + 4, dockY + TAB_BAR_H - 1, dockW - 8, 1.0, 0.5, pal.trmHairline());
         }
 
@@ -234,7 +237,7 @@ public final class UnifiedCommandDock {
             boolean hover = chip.contains(mouseX, mouseY);
             int fill = active ? pal.accent : (hover ? pal.trmInkHover() : pal.trmGroupBg());
             int edge = active ? pal.accent : (hover ? pal.trmLine() : pal.trmHairline());
-            com.gtnhrts.ui.glass.LiquidGlassRenderer.drawSdfPanel(
+            LiquidGlassRenderer.drawSdfPanel(
                     chip.x, chip.y, chip.w, chip.h, 4.0, fill, fill, edge, 0.7f, 0f, 0f, 0f, 0f, -1f);
             org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
             org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
@@ -334,7 +337,7 @@ public final class UnifiedCommandDock {
         int h = TAB_BAR_H - 6;
 
         // 0. 跳转至 TRM-UI 指挥台控制台的按钮
-        com.gtnhrts.ui.theme.RtsTheme.Palette pal = com.gtnhrts.ui.theme.RtsTheme.resolvedPalette();
+        RtsTheme.Palette pal = RtsTheme.resolvedPalette();
         String conLbl = dockW < 340 ? "UI" : RtsI18n.zhEn("控制台", "Console");
         int conW = font.getStringWidth(conLbl) + 10;
         if (rx - conW >= minLeft) {
@@ -345,7 +348,7 @@ public final class UnifiedCommandDock {
             consoleBtnH = h;
             boolean hover = inRect(mouseX, mouseY, consoleBtnX, consoleBtnY, conW, h);
             int cFill = hover ? pal.accentHover : pal.accent;
-            com.gtnhrts.ui.glass.LiquidGlassRenderer.drawSdfPanel(
+            LiquidGlassRenderer.drawSdfPanel(
                     consoleBtnX, consoleBtnY, conW, h, 4.0, cFill, cFill, pal.accent, 0.7f, 0f, 0f, 0f, 0f, -1f);
             org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
             org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
@@ -367,7 +370,7 @@ public final class UnifiedCommandDock {
                 collapseBtnH = h;
                 boolean hover = inRect(mouseX, mouseY, collapseBtnX, collapseBtnY, cw, h);
                 int fBg = hover ? pal.trmInkHover() : pal.trmGroupBg();
-                com.gtnhrts.ui.glass.LiquidGlassRenderer.drawSdfPanel(
+                LiquidGlassRenderer.drawSdfPanel(
                         collapseBtnX, collapseBtnY, cw, h, 4.0, fBg, fBg, pal.trmHairline(), 0.7f, 0f, 0f, 0f, 0f, -1f);
                 org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
                 org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
@@ -394,7 +397,7 @@ public final class UnifiedCommandDock {
             facingBtnH = h;
             boolean hover = inRect(mouseX, mouseY, facingBtnX, facingBtnY, fw, h);
             int fBg = hover ? pal.trmAccentSoft() : pal.trmGroupBg();
-            com.gtnhrts.ui.glass.LiquidGlassRenderer.drawSdfPanel(
+            LiquidGlassRenderer.drawSdfPanel(
                     facingBtnX, facingBtnY, fw, h, 4.0, fBg, fBg, hover ? pal.accent : pal.trmHairline(), 0.7f, 0f, 0f, 0f, 0f, -1f);
             org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
             org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
@@ -415,8 +418,8 @@ public final class UnifiedCommandDock {
                 clearSelBtnW = xw;
                 clearSelBtnH = h;
                 boolean hover = inRect(mouseX, mouseY, clearSelBtnX, clearSelBtnY, xw, h);
-                int xBg = hover ? pal.trmDanger() : com.gtnhrts.ui.theme.RtsTheme.withAlpha(pal.trmDanger(), 0.22f);
-                com.gtnhrts.ui.glass.LiquidGlassRenderer.drawSdfPanel(
+                int xBg = hover ? pal.trmDanger() : RtsTheme.withAlpha(pal.trmDanger(), 0.22f);
+                LiquidGlassRenderer.drawSdfPanel(
                         clearSelBtnX, clearSelBtnY, xw, h, 4.0, xBg, xBg, pal.trmDanger(), 0.7f, 0f, 0f, 0f, 0f, -1f);
                 org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
                 org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
@@ -432,7 +435,7 @@ public final class UnifiedCommandDock {
                 String trimmed = nameMax >= 24 ? font.trimStringToWidth(name, nameMax) : "";
                 int nameW = trimmed.isEmpty() ? 0 : font.getStringWidth(trimmed);
                 int iconX = rx - nameW - 20;
-                com.gtnhrts.ui.glass.LiquidGlassRenderer.drawSdfPanel(
+                LiquidGlassRenderer.drawSdfPanel(
                         iconX, dockY + 2, 18, 18, 4.0, pal.trmGroupBg(), pal.trmGroupBg(), pal.trmHairline(), 0.7f, 0f, 0f, 0f, 0f, -1f);
                 org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
                 org.lwjgl.opengl.GL11.glEnable(org.lwjgl.opengl.GL11.GL_ALPHA_TEST);
@@ -478,7 +481,7 @@ public final class UnifiedCommandDock {
                     if (controller != null && controller.isEnabled()) {
                         controller.setLocalCameraEnabled(false, false);
                     }
-                    Minecraft.getMinecraft().displayGuiScreen(new com.gtnhrts.ui.screen.LiquidCommanderScreen());
+                    Minecraft.getMinecraft().displayGuiScreen(new LiquidCommanderScreen());
                     return true;
                 }
                 if (collapseBtnW > 0 && inRect(mouseX, mouseY, collapseBtnX, collapseBtnY, collapseBtnW, collapseBtnH)) {

@@ -1,7 +1,6 @@
 package com.gtnhrts.world;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
 import net.minecraft.client.Minecraft;
 

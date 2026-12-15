@@ -1,9 +1,11 @@
 package com.gtnhrts.features.crops;
 
+import com.gtnhrts.world.StationRegistry;
+
 import com.google.gson.Gson;
-import com.gtnhrts.baritone.BaritoneEngine;
 import com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge;
 import com.gtnhrts.features.crops.CropsNhPlanner.Mode;
+import com.gtnhrts.navigation.NavigationEngine;
 import net.minecraft.client.Minecraft;
 import java.util.*;
 
@@ -96,7 +98,7 @@ final class CropRotation {
             if (p.chain.size() > 1) {
                 // 只在主田使用已种下且没有库存的亲本。其他田必须能实际取到亲本。
                 Set<String> stock = CropsNhRegistryBridge.findObtainableCropIdsFromStock(
-                        com.gtnhrts.world.StationRegistry.get().collectAvailableStock(Minecraft.getMinecraft().thePlayer));
+                        StationRegistry.get().collectAvailableStock(Minecraft.getMinecraft().thePlayer));
                 Set<String> portable = new HashSet<>();
                 for (String id : stock) portable.add(CropsNhPlanner.normalizeId(id));
                 for (String id : CropsNhAutoController.get().collectPlayerInventoryCrops(Minecraft.getMinecraft()))
@@ -169,7 +171,7 @@ final class CropRotation {
         if (!w.isActive()) {
             error = w.getStatusText();
             if (!w.completed) return false;
-            BaritoneEngine.get().cancel();
+            NavigationEngine.get().cancel();
             workers.remove(current);
             state.jobs.remove(current);
             current = 0;
@@ -181,7 +183,7 @@ final class CropRotation {
             save();
             if (workers.isEmpty()) return planWave();
         } else if (workers.size() > 1 && (++slice >= 160 || w.yieldField) && w.canYield()) {
-            BaritoneEngine.get().cancel();
+            NavigationEngine.get().cancel();
             current = (current + 1) % workers.size();
             slice = 0;
         }

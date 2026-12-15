@@ -1,6 +1,7 @@
 package com.gtnhrts.client;
 
-import com.gtnhrts.baritone.BaritoneEngine;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.LanguageManager;
 import net.minecraft.util.StatCollector;
@@ -171,7 +172,7 @@ public final class RtsI18n {
      */
     public static String machineName(String machineId) {
         if (machineId == null || machineId.isEmpty()) return tr("gtnhrts.station.machine", "Machine");
-        String cleanId = com.gtnhrts.recipe.PinnedRecipeSpec.machineIdOf(machineId);
+        String cleanId = PinnedRecipeSpec.machineIdOf(machineId);
         if (cleanId.isEmpty()) return tr("gtnhrts.station.machine", "Machine");
         // 1. Official GTNH / GregTech / Mod lang key directly (e.g. gt.recipe.arcfurnace -> 电弧炉)
         String direct = tr(cleanId, null);
@@ -191,7 +192,7 @@ public final class RtsI18n {
     public static String pinSummary(String rawPin) {
         if (rawPin == null || rawPin.isEmpty()) return "";
         String mName = machineName(rawPin);
-        String hint = com.gtnhrts.recipe.PinnedRecipeSpec.summaryHintOf(rawPin);
+        String hint = PinnedRecipeSpec.summaryHintOf(rawPin);
         return hint.isEmpty() ? mName : (mName + " · " + hint);
     }
 
@@ -207,21 +208,21 @@ public final class RtsI18n {
         return dimName;
     }
 
-    /** 为 HUD 本地化 Baritone 寻路引擎状态名称。 */
-    public static String baritoneState(BaritoneEngine.State state) {
-        if (state == null) return tr("gtnhrts.baritone.state.idle", "Idle");
+    /** 为 HUD 本地化 导航引擎状态名称。 */
+    public static String navigationState(NavigationEngine.State state) {
+        if (state == null) return tr("gtnhrts.navigation.state.idle", "Idle");
         switch (state) {
             case CALCULATING:
-                return tr("gtnhrts.baritone.state.calculating", "Calculating");
+                return tr("gtnhrts.navigation.state.calculating", "Calculating");
             case PATHING:
-                return tr("gtnhrts.baritone.state.following", "Following");
+                return tr("gtnhrts.navigation.state.following", "Following");
             case ARRIVED:
-                return tr("gtnhrts.baritone.state.arrived", "Arrived");
+                return tr("gtnhrts.navigation.state.arrived", "Arrived");
             case FAILED:
-                return tr("gtnhrts.baritone.state.failed", "Failed");
+                return tr("gtnhrts.navigation.state.failed", "Failed");
             case IDLE:
             default:
-                return tr("gtnhrts.baritone.state.idle", "Idle");
+                return tr("gtnhrts.navigation.state.idle", "Idle");
         }
     }
 }

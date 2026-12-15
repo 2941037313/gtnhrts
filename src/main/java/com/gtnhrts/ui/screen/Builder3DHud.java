@@ -9,16 +9,24 @@ import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.StorageUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.api.ui.WorldNavUiApi;
-import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.building.projection.AreaBoxSelection;
+import com.gtnhrts.building.projection.GhostProjection;
+import com.gtnhrts.building.projection.MultiblockStructureExtractor;
+import com.gtnhrts.building.projection.ProjectionManager;
+import com.gtnhrts.building.projection.RtsPlannerLinePanel;
+import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
+import com.gtnhrts.building.topdown.client.screen.blueprint.BlueprintPanel;
+import com.gtnhrts.building.topdown.client.screen.quickbuild.BuildShape;
+import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
+import com.gtnhrts.building.topdown.common.shape.model.ShapeFillMode;
+import com.gtnhrts.building.topdown.platform.math.RayTraceResult;
+import com.gtnhrts.building.topdown.platform.registry.RtsRegistries;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.GtnhPlannerCompat;
-import com.gtnhrts.lines.ProductionLine;
-import com.gtnhrts.nei.NeiBridge;
-import com.gtnhrts.projection.AreaBoxSelection;
-import com.gtnhrts.projection.ProjectionManager;
-import com.gtnhrts.projection.RtsPlannerLinePanel;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.compat.nei.NeiBridge;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
 import com.gtnhrts.ui.glass.RtsTrueTypeFont;
@@ -26,14 +34,9 @@ import com.gtnhrts.ui.glass.UiPerfTracker;
 import com.gtnhrts.ui.glass.UiPrewarmer;
 import com.gtnhrts.ui.glass.UiScaleFrame;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
+import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.ui.theme.RtsTheme;
-import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
-import com.rtsbuilding.rtsbuilding.client.screen.blueprint.BlueprintPanel;
-import com.rtsbuilding.rtsbuilding.client.screen.quickbuild.BuildShape;
-import com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen;
-import com.rtsbuilding.rtsbuilding.common.shape.model.ShapeFillMode;
-import com.rtsbuilding.rtsbuilding.platform.math.RayTraceResult;
-import com.rtsbuilding.rtsbuilding.platform.registry.RtsRegistries;
+import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
@@ -98,7 +101,7 @@ public final class Builder3DHud {
                 "白名单 / 黑名单 / 被动保护 / 产线区域双向联动", "Whitelist / Blacklist / Passive / Line 3D sync"),
         NAV(RtsIcons.Icon.WORLD,
                 "寻路与右键交互", "Pathing & Right-Click",
-                "Baritone 寻路至准星或交互方块", "Baritone walk to crosshair or interact");
+                "自动寻路至准星或交互方块", "Navigate to crosshair or interact");
 
         public final RtsIcons.Icon icon;
         public final String title;
@@ -427,7 +430,7 @@ public final class Builder3DHud {
         String displayName = "";
         ItemStack stack;
         boolean multiblock;
-        com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint cachedMbBp;
+        MultiblockStructureExtractor.MultiblockBlueprint cachedMbBp;
         boolean mbExtracted;
         int mbExtractedWorldId;
     }
@@ -467,7 +470,7 @@ public final class Builder3DHud {
     private String selectedBpFile = "";
     private boolean multiblockExpandEnabled = true;
     private BlockPos3 pinnedMultiblockAnchor;
-    private com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint pinnedMultiblockBp;
+    private MultiblockStructureExtractor.MultiblockBlueprint pinnedMultiblockBp;
     private int multiblockRotSteps = 0;
 
     private LiquidWidgets.TextInput inBrowseSearch;
@@ -508,7 +511,7 @@ public final class Builder3DHud {
     private List<LiquidWidgets.MenuOption> cachedFacingMenuOpts;
     private ItemStack cachedExtProto;
     private int cachedExtWorldId;
-    private com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint cachedExtMbBp;
+    private MultiblockStructureExtractor.MultiblockBlueprint cachedExtMbBp;
     private boolean cachedExtExtracted;
 
     public Builder3DHud() {
@@ -559,21 +562,27 @@ public final class Builder3DHud {
         ui.releaseImeFocus();
     }
 
-    public void applyInitialMode(com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab tab) {
+    public void applyInitialMode(UnifiedCommandDock.DockTab tab) {
         long now = System.currentTimeMillis();
         if (RegionDrawDraft.getActive() != null) {
             selectTool(Tool.REGION);
             return;
         }
-        if (consumePendingBlueprintCapture() || BlueprintPanel.isCaptureModeActive()) {
+        if (BlueprintPanel.isCaptureModeActive()) {
+            consumePendingBlueprintCapture();
+            activeTool = Tool.BLUEPRINT;
+            activeDrawer = null;
+            return;
+        }
+        if (consumePendingBlueprintCapture()) {
             startBlueprintBoxCapture();
             return;
         }
-        if (tab == com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.BLUEPRINTS) {
+        if (tab == UnifiedCommandDock.DockTab.BLUEPRINTS) {
             activeTool = Tool.BLUEPRINT;
             activeDrawer = "blueprint";
             lastCatalogMs = now - 1800L;
-        } else if (tab == com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.PLANNER) {
+        } else if (tab == UnifiedCommandDock.DockTab.PLANNER) {
             activeTool = Tool.SINGLE;
             activeDrawer = "planner";
             lastPlannerCatalogMs = now - 800L;
@@ -610,8 +619,7 @@ public final class Builder3DHud {
         boolean hasSlot = hotbarIdx >= 0 && hotbarIdx < hotbar.length
                 && hotbar[hotbarIdx] != null && hotbar[hotbarIdx].stack != null;
         boolean bpCap = bpCaptureBoxMode || BlueprintPanel.isCaptureModeActive();
-        String panelBp = getSelectedBlueprintFileSafe();
-        boolean hasBp = !selectedBpFile.isEmpty() || !panelBp.isEmpty();
+        boolean hasBp = activeTool == Tool.BLUEPRINT && BlueprintPanel.hasSelectedBlueprint();
         boolean hasDraft = RegionDrawDraft.getActive() != null;
         return HudLogic.isPlacementPreviewAllowed(placeTool, hasSlot, bpCap, hasBp, hasDraft);
     }
@@ -726,7 +734,7 @@ public final class Builder3DHud {
         return cachedDemoEntries;
     }
 
-    public com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint getActiveSlotMultiblockBlueprint(
+    public MultiblockStructureExtractor.MultiblockBlueprint getActiveSlotMultiblockBlueprint(
             net.minecraft.world.World world) {
         if (world == null || hotbarIdx < 0 || hotbarIdx >= hotbar.length) return null;
         HotbarSlot cur = hotbar[hotbarIdx];
@@ -735,13 +743,13 @@ public final class Builder3DHud {
         if (!cur.mbExtracted || cur.mbExtractedWorldId != wid) {
             cur.mbExtracted = true;
             cur.mbExtractedWorldId = wid;
-            cur.cachedMbBp = com.gtnhrts.projection.MultiblockStructureExtractor.extract(cur.stack, world);
+            cur.cachedMbBp = MultiblockStructureExtractor.extract(cur.stack, world);
         }
         return cur.cachedMbBp;
     }
 
     /** 供 HUD 与 ProjectionRenderer 共享的多方块结构缓存查询（彻底消除每帧重复解析提取！）。 */
-    public com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint getMultiblockBlueprintFor(
+    public MultiblockStructureExtractor.MultiblockBlueprint getMultiblockBlueprintFor(
             ItemStack proto, net.minecraft.world.World world) {
         if (proto == null || proto.getItem() == null || world == null) return null;
         if (hotbarIdx >= 0 && hotbarIdx < hotbar.length) {
@@ -756,7 +764,7 @@ public final class Builder3DHud {
             cachedExtProto = proto.copy();
             cachedExtWorldId = wid;
             cachedExtExtracted = true;
-            cachedExtMbBp = com.gtnhrts.projection.MultiblockStructureExtractor.extract(proto, world);
+            cachedExtMbBp = MultiblockStructureExtractor.extract(proto, world);
         }
         return cachedExtMbBp;
     }
@@ -811,6 +819,10 @@ public final class Builder3DHud {
     }
 
     private void startBlueprintBoxCapture() {
+        if (BlueprintPanel.isCaptureSaving()) {
+            showToast(RtsI18n.zhEn("正在保存上一张蓝图，请稍后再框选。", "Please wait for the current save."));
+            return;
+        }
         clearBlueprintSelectionQuiet();
         if (BlueprintPanel.isCaptureModeActive()) {
             BlueprintPanel.cancelCaptureFromClick();
@@ -847,7 +859,7 @@ public final class Builder3DHud {
         return pinnedMultiblockAnchor;
     }
 
-    public com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint getPinnedMultiblockBlueprint() {
+    public MultiblockStructureExtractor.MultiblockBlueprint getPinnedMultiblockBlueprint() {
         return pinnedMultiblockBp;
     }
 
@@ -856,7 +868,7 @@ public final class Builder3DHud {
     }
 
     public void pinMultiblockAt(BlockPos3 anchor,
-                                com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint bp) {
+                                MultiblockStructureExtractor.MultiblockBlueprint bp) {
         if (anchor == null || bp == null) return;
         this.pinnedMultiblockAnchor = anchor;
         this.pinnedMultiblockBp = bp;
@@ -883,37 +895,37 @@ public final class Builder3DHud {
         if (pinnedMultiblockAnchor == null || pinnedMultiblockBp == null || mc == null || mc.theWorld == null) {
             return false;
         }
-        com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint bp = pinnedMultiblockBp;
+        MultiblockStructureExtractor.MultiblockBlueprint bp = pinnedMultiblockBp;
         BlockPos3 base = pinnedMultiblockAnchor;
         int liftY = bp.recommendedLiftY();
         int rot = multiblockRotSteps;
-        int facingOrd = com.gtnhrts.projection.MultiblockStructureExtractor.PureMath.rotateFacing(
+        int facingOrd = MultiblockStructureExtractor.PureMath.rotateFacing(
                 ForgeDirection.NORTH.ordinal(), rot);
         ForgeDirection ctrlFacing = (facingOrd >= 0 && facingOrd < ForgeDirection.VALID_DIRECTIONS.length)
                 ? ForgeDirection.VALID_DIRECTIONS[facingOrd] : ForgeDirection.NORTH;
         String groupLabel = RtsI18n.zhEn("多方块:", "Multiblock:") + bp.displayName + "@" + base.x + "," + (base.y + liftY) + "," + base.z;
         int dimId = ProjectionManager.dimensionOf(mc.theWorld);
 
-        List<com.gtnhrts.projection.MultiblockStructureExtractor.BlockSpec> sorted = new ArrayList<>(bp.blocks);
+        List<MultiblockStructureExtractor.BlockSpec> sorted = new ArrayList<>(bp.blocks);
         sorted.sort((a, b) -> {
             int cmp = Integer.compare(a.dy, b.dy);
             if (cmp != 0) return cmp;
             return Boolean.compare(a.isController, b.isController);
         });
-        List<com.gtnhrts.projection.GhostProjection> batch = new ArrayList<>(sorted.size());
-        for (com.gtnhrts.projection.MultiblockStructureExtractor.BlockSpec spec : sorted) {
-            int[] off = com.gtnhrts.projection.MultiblockStructureExtractor.PureMath.rotateOffset(
+        List<GhostProjection> batch = new ArrayList<>(sorted.size());
+        for (MultiblockStructureExtractor.BlockSpec spec : sorted) {
+            int[] off = MultiblockStructureExtractor.PureMath.rotateOffset(
                     spec.dx, spec.dy, spec.dz, rot);
             BlockPos3 wp = new BlockPos3(base.x + off[0], base.y + liftY + off[1], base.z + off[2]);
             ItemKey ik = ItemKey.of(spec.registryId, spec.meta, spec.displayName);
-            ItemStack proto = com.gtnhrts.recipe.ItemKeyAdapter.toStack(ik, 1);
+            ItemStack proto = ItemKeyAdapter.toStack(ik, 1);
             if (proto == null) continue;
-            ItemKey resolvedKey = com.gtnhrts.recipe.ItemKeyAdapter.fromStack(proto);
+            ItemKey resolvedKey = ItemKeyAdapter.fromStack(proto);
             if (resolvedKey == null) resolvedKey = ik;
-            batch.add(new com.gtnhrts.projection.GhostProjection(
+            batch.add(new GhostProjection(
                     wp, resolvedKey, proto, spec.isController ? ctrlFacing : ForgeDirection.UNKNOWN, groupLabel, dimId));
         }
-        int added = com.gtnhrts.projection.ProjectionManager.get()
+        int added = ProjectionManager.get()
                 .addProjectionsBatch(mc.theWorld, batch, groupLabel);
         cancelPinnedMultiblock();
         invalidateHudDataCaches();
@@ -921,7 +933,7 @@ public final class Builder3DHud {
             showToast(RtsI18n.zhEn(
                     "已打包投放整机任务「" + bp.displayName + "」(" + added + " 个方块，自动合成+建造)",
                     "Queued multiblock '" + bp.displayName + "' (" + added + " blocks, auto-craft + build)"));
-            com.gtnhrts.ui.island.MuoniumIslandBridge.publishNotice(
+            MuoniumIslandBridge.publishNotice(
                     RtsI18n.zhEn("整机建造任务", "Multiblock Build"),
                     bp.displayName + RtsI18n.zhEn(" (" + added + "块)", " (" + added + " blocks)"), "ok");
             return true;
@@ -1257,11 +1269,7 @@ public final class Builder3DHud {
         if (globalToast != null) {
             showToast(globalToast);
         }
-        BlueprintPanel.tickCaptureSaveJob();
-        String liveBp = getSelectedBlueprintFileSafe();
-        if (liveBp.isEmpty() && !selectedBpFile.isEmpty()) {
-            selectedBpFile = "";
-        }
+        selectedBpFile = getSelectedBlueprintFileSafe();
         syncHotbarWithSelectedItem();
         refreshCatalogsIfNeeded(false);
 
@@ -1641,7 +1649,12 @@ public final class Builder3DHud {
                 activeDrawer = null;
                 return;
             }
-            if (consumePendingBlueprintCapture() || BlueprintPanel.isCaptureModeActive()) {
+            if (BlueprintPanel.isCaptureModeActive()) {
+                consumePendingBlueprintCapture();
+                activeDrawer = null;
+                return;
+            }
+            if (consumePendingBlueprintCapture()) {
                 startBlueprintBoxCapture();
                 return;
             }
@@ -2031,11 +2044,12 @@ public final class Builder3DHud {
 
             String bq = inBpSearch.value.trim().toLowerCase(Locale.ROOT);
             if (cachedBpFilterSrc != cachedBlueprints || !bq.equals(cachedBpFilterQuery)) {
+                if (!bq.equals(cachedBpFilterQuery)) ui.setScrollOffset("b3d_bp_list", 0);
                 cachedBpFilterSrc = cachedBlueprints;
                 cachedBpFilterQuery = bq;
                 List<BlueprintPanel.BlueprintSummary> built = new ArrayList<>();
                 for (BlueprintPanel.BlueprintSummary b : cachedBlueprints) {
-                    if (bq.isEmpty() || b.name.toLowerCase(Locale.ROOT).contains(bq)) built.add(b);
+                    if (b.matches(bq)) built.add(b);
                 }
                 cachedFilteredBlueprints = built;
             }
@@ -2062,10 +2076,13 @@ public final class Builder3DHud {
                             BlueprintPanel.clearSelectedBlueprint();
                             showToast(RtsI18n.zhEn("已取消选中蓝图", "Deselected blueprint"));
                         } else {
+                            if (!BlueprintPanel.selectBlueprintForConsole(bp.fileName)) {
+                                showToast(BlueprintPanel.lastStatusMessage());
+                                return;
+                            }
                             bpCaptureBoxMode = false;
                             areaBox.reset();
                             selectedBpFile = bp.fileName;
-                            BlueprintPanel.selectBlueprintForConsole(bp.fileName);
                             showToast(RtsI18n.zhEn(
                                     "已选中蓝图虚影：" + bp.name + "（再次点击或按 Esc 取消）",
                                     "Selected blueprint ghost: " + bp.name + " (Click again or Esc to clear)"));
@@ -2076,7 +2093,10 @@ public final class Builder3DHud {
             }
             ui.drawThinScrollBar(x + w - 10, listY + 2, listH - 4, sc, vis, filtered.size());
             if (filtered.isEmpty()) {
-                fSub.draw(RtsI18n.zhEn("暂无蓝图，点击下方「收集新蓝图」框选建筑。", "No blueprints yet. Click Capture below to select a build."), x + 16, listY + 10, pal.muted);
+                String hint = BlueprintPanel.isLibraryLoading() ? RtsI18n.zhEn("正在读取蓝图…", "Loading blueprints…")
+                        : !bq.isEmpty() ? RtsI18n.zhEn("没有匹配的蓝图", "No matching blueprints.")
+                        : RtsI18n.zhEn("点击下方「收集新蓝图」框选建筑。", "Click Capture below to select a build.");
+                fSub.draw(fSub.trim(hint, w - 32), x + 16, listY + 10, pal.muted);
             }
 
             int halfW = (w - 30) / 2;
@@ -2090,11 +2110,10 @@ public final class Builder3DHud {
             ui.drawIconTextButton(x + 18 + halfW, by, halfW, 28, RtsIcons.Icon.RESUME, RtsI18n.zhEn("刷新库", "Reload"), "ghost", mx, my, new Runnable() {
                 @Override
                 public void run() {
-                    BlueprintPanel.reload();
-                    refreshCatalogsIfNeeded(true);
-                    showToast(RtsI18n.zhEn(
-                            "已刷新本地蓝图库：" + cachedBlueprints.size() + " 份",
-                            "Reloaded blueprint library: " + cachedBlueprints.size() + " files"));
+                    BlueprintPanel.reload(() -> {
+                        cachedBlueprints = sCachedBlueprints = BlueprintPanel.listBlueprintSummaries();
+                        showToast(BlueprintPanel.lastStatusMessage());
+                    });
                 }
             }, null);
         }
@@ -2115,12 +2134,12 @@ public final class Builder3DHud {
             HotbarSlot cur = hotbar[hotbarIdx];
             boolean emptySlot = cur.stack == null;
             Minecraft mcLive = Minecraft.getMinecraft();
-            com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint mbBp =
+            MultiblockStructureExtractor.MultiblockBlueprint mbBp =
                     (!emptySlot && mcLive != null)
                             ? getActiveSlotMultiblockBlueprint(mcLive.theWorld)
                             : null;
             if (hasPinnedMultiblock()) {
-                com.gtnhrts.projection.MultiblockStructureExtractor.MultiblockBlueprint pb = pinnedMultiblockBp;
+                MultiblockStructureExtractor.MultiblockBlueprint pb = pinnedMultiblockBp;
                 String lbl = RtsI18n.zhEn(
                         "已钉选多方块：" + pb.displayName + " (" + pb.blocks.size() + "块 · " + (multiblockRotSteps * 90) + "°)",
                         "Pinned MB: " + pb.displayName + " (" + pb.blocks.size() + " blocks · " + (multiblockRotSteps * 90) + "°)");
@@ -2348,17 +2367,18 @@ public final class Builder3DHud {
                     if (pinnedBp) {
                         ui.drawIconTextButton(cx, y + 5, confirmW, 26, RtsIcons.Icon.CHECK, RtsI18n.zhEn("确认放置", "Confirm"), "primary", mx, my, new Runnable() {
                             @Override public void run() {
-                                if (BlueprintPanel.confirmPinnedPreview()) {
-                                    showToast(RtsI18n.zhEn("已将蓝图加入 3D 投影队列", "Added blueprint to 3D projection queue"));
-                                }
+                                confirmBlueprintPreview();
                             }
                         }, null);
                         cx += confirmW + 5;
                     }
                     ui.drawIconTextButton(cx, y + 5, rotW, 26, RtsIcons.Icon.RESUME, (BlueprintPanel.getYRotationSteps() * 90) + "°", "ghost", mx, my, new Runnable() {
                         @Override public void run() {
-                            BlueprintPanel.rotateSelectedY90();
-                            showToast(RtsI18n.zhEn("蓝图已旋转至 ", "Blueprint rotated to ") + (BlueprintPanel.getYRotationSteps() * 90) + "°");
+                            if (BlueprintPanel.rotateSelectedY90()) {
+                                showToast(RtsI18n.zhEn("蓝图已旋转至 ", "Blueprint rotated to ") + (BlueprintPanel.getYRotationSteps() * 90) + "°");
+                            } else {
+                                showToast(BlueprintPanel.lastStatusMessage());
+                            }
                         }
                     }, null);
                     cx += rotW + 5;
@@ -2384,8 +2404,11 @@ public final class Builder3DHud {
                     ui.drawIconTextButton(cx, y + 5, 92, 26, RtsIcons.Icon.RESUME,
                             RtsI18n.zhEn("旋转 ", "Rot ") + (BlueprintPanel.getYRotationSteps() * 90) + "°", "ghost", mx, my, new Runnable() {
                         @Override public void run() {
-                            BlueprintPanel.rotateSelectedY90();
-                            showToast(RtsI18n.zhEn("蓝图已旋转至 ", "Blueprint rotated to ") + (BlueprintPanel.getYRotationSteps() * 90) + "°");
+                            if (BlueprintPanel.rotateSelectedY90()) {
+                                showToast(RtsI18n.zhEn("蓝图已旋转至 ", "Blueprint rotated to ") + (BlueprintPanel.getYRotationSteps() * 90) + "°");
+                            } else {
+                                showToast(BlueprintPanel.lastStatusMessage());
+                            }
                         }
                     }, null);
                     cx += 98;
@@ -2403,7 +2426,7 @@ public final class Builder3DHud {
                 }
             }
         } else if (activeTool == Tool.CULLING) {
-            java.util.List<com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox> cullBoxes = screen.getCullingBoxes();
+            java.util.List<com.gtnhrts.building.topdown.client.screen.culling.RtsCullingBox> cullBoxes = screen.getCullingBoxes();
             int cullCount = cullBoxes.size();
             int w = Math.min(maxW, 650);
             int x = centerMidX - w / 2;
@@ -2501,7 +2524,7 @@ public final class Builder3DHud {
                     int scroll = ui.registerScrollRegion("cull_box_list", popX + 6, listTop, popW - 12, listH, cullBoxes.size(), vis);
                     int ry = listTop;
                     for (int i = scroll; i < cullBoxes.size() && ry + 26 <= popY + popH - 4; i++) {
-                        final com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox b = cullBoxes.get(i);
+                        final com.gtnhrts.building.topdown.client.screen.culling.RtsCullingBox b = cullBoxes.get(i);
                         int bw = b.max().getX() - b.min().getX() + 1;
                         int bh = b.max().getY() - b.min().getY() + 1;
                         int bd = b.max().getZ() - b.min().getZ() + 1;
@@ -2796,7 +2819,7 @@ public final class Builder3DHud {
             int x = centerMidX - w / 2;
             drawCapsuleBg(x, y, w, h, pal);
             fBold.draw(RtsI18n.zhEn("寻路与交互", "Path & Use"), x + 14, y + (h - fBold.height()) * 0.5, pal.ink);
-            ui.drawIconTextButton(x + 88, y + 5, 114, 26, RtsIcons.Icon.WORLD, RtsI18n.zhEn("Baritone 寻路", "Baritone Walk"), "walk".equals(navAction) ? "on" : "ghost", mx, my, new Runnable() {
+            ui.drawIconTextButton(x + 88, y + 5, 114, 26, RtsIcons.Icon.WORLD, RtsI18n.zhEn("自动寻路", "Navigate"), "walk".equals(navAction) ? "on" : "ghost", mx, my, new Runnable() {
                 @Override public void run() { navAction = "walk"; }
             }, null);
             ui.drawIconTextButton(x + 208, y + 5, 86, 26, null, RtsI18n.zhEn("右键交互", "Right-Click"), "use".equals(navAction) ? "on" : "ghost", mx, my, new Runnable() {
@@ -2811,6 +2834,14 @@ public final class Builder3DHud {
                     executeNavToolAction(wn, lp);
                 }
             }, null);
+        }
+    }
+
+    private void confirmBlueprintPreview() {
+        if (BlueprintPanel.confirmPinnedPreview()) {
+            invalidateHudDataCaches();
+        } else {
+            showToast(BlueprintPanel.lastStatusMessage());
         }
     }
 
@@ -3171,7 +3202,7 @@ public final class Builder3DHud {
             // Bug #16：单区域恢复（Shift+右键点击任意透视剔除框）及单方块显形模式
             if (activeTool == Tool.CULLING) {
                 if (button == 1 && net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
-                    com.rtsbuilding.rtsbuilding.client.screen.culling.RtsCullingBox picked = screen.pickCullingBoxAtCursor();
+                    com.gtnhrts.building.topdown.client.screen.culling.RtsCullingBox picked = screen.pickCullingBoxAtCursor();
                     if (picked != null && screen.removeCullingBox(picked.id())) {
                         showToast(RtsI18n.zhEn("已恢复隐藏范围 #" + picked.id() + " 可见", "Restored hidden region #" + picked.id()));
                         return true;
@@ -3180,7 +3211,7 @@ public final class Builder3DHud {
                     return true;
                 }
                 if (cullSingleRevealMode && button == 0) {
-                    com.rtsbuilding.rtsbuilding.platform.math.BlockPos revealed = screen.revealCulledBlockAtCursor();
+                    com.gtnhrts.building.topdown.platform.math.BlockPos revealed = screen.revealCulledBlockAtCursor();
                     if (revealed != null) {
                         showToast(RtsI18n.zhEn(
                                 "已恢复单格可见 (" + revealed.getX() + ", " + revealed.getY() + ", " + revealed.getZ() + ")",
@@ -3353,11 +3384,8 @@ public final class Builder3DHud {
                 confirmActiveAreaBox();
                 return true;
             }
-            if (activeTool == Tool.BLUEPRINT && BlueprintPanel.hasSelectedBlueprint() && BlueprintPanel.hasPinnedPreview()) {
-                if (BlueprintPanel.confirmPinnedPreview()) {
-                    invalidateHudDataCaches();
-                    showToast(RtsI18n.zhEn("已将蓝图加入 3D 投影队列", "Added blueprint to 3D projection queue"));
-                }
+            if (activeTool == Tool.BLUEPRINT && !BlueprintPanel.isCaptureModeActive() && BlueprintPanel.hasPinnedPreview()) {
+                confirmBlueprintPreview();
                 return true;
             }
         }
@@ -3387,7 +3415,7 @@ public final class Builder3DHud {
                 showToast(RtsI18n.zhEn("已退出蓝图收集模式", "Exited blueprint capture mode"));
                 return true;
             }
-            if (!selectedBpFile.isEmpty() || !getSelectedBlueprintFileSafe().isEmpty()) {
+            if (activeTool == Tool.BLUEPRINT && (!selectedBpFile.isEmpty() || !getSelectedBlueprintFileSafe().isEmpty())) {
                 selectedBpFile = "";
                 BlueprintPanel.clearSelectedBlueprint();
                 showToast(RtsI18n.zhEn("已取消选中蓝图", "Deselected blueprint"));

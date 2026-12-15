@@ -2,9 +2,9 @@ package com.gtnhrts.compat;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import cpw.mods.fml.common.Loader;
 import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;

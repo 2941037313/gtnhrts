@@ -1,9 +1,9 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.projection.AreaBoxSelection;
-import com.gtnhrts.projection.ProjectionMath;
-import com.rtsbuilding.rtsbuilding.client.rendering.util.RtsCursorRayMath;
+import com.gtnhrts.building.projection.AreaBoxSelection;
+import com.gtnhrts.building.projection.ProjectionMath;
+import com.gtnhrts.building.topdown.client.rendering.util.RtsCursorRayMath;
+import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 覆盖以下核心模块的纯无头 JUnit 5 测试：
  * 1. Ctrl+鼠标平滑自由视角旋转数学计算
  * 2. 合规虚影投影朝向、自底向上承重感知建造调度与 AABB 射线拾取
- * 3. Baritone GoalPlaceBlock 触及范围与玩家碰撞箱防卡人规则
+ * 3. GoalPlaceBlock 触及范围与玩家碰撞箱防卡人规则
  * 4. GTNH Planner 产线机器汇总与可旋转整线自动排布几何学
  * 5. zh_CN.lang / en_US.lang 语言键完整性对齐与 MC 1.7.10 格式化占位符安全校验
  */
@@ -203,30 +203,30 @@ public class ProjectionAndPlannerTest {
         int x = 114;
         int y = 92;
         int height = 148;
-        com.rtsbuilding.rtsbuilding.uikit.layout.BlueprintLibraryLayout.ActionTextWidths actionWidths =
-                new com.rtsbuilding.rtsbuilding.uikit.layout.BlueprintLibraryLayout.ActionTextWidths(40, 44, 36);
+        com.gtnhrts.ui.kit.layout.BlueprintLibraryLayout.ActionTextWidths actionWidths =
+                new com.gtnhrts.ui.kit.layout.BlueprintLibraryLayout.ActionTextWidths(40, 44, 36);
         for (int w : widths) {
-            com.rtsbuilding.rtsbuilding.uikit.layout.BlueprintLibraryLayout.Geometry g =
-                    com.rtsbuilding.rtsbuilding.uikit.layout.BlueprintLibraryLayout.geometry(x, y, w, height);
+            com.gtnhrts.ui.kit.layout.BlueprintLibraryLayout.Geometry g =
+                    com.gtnhrts.ui.kit.layout.BlueprintLibraryLayout.geometry(x, y, w, height);
             assertTrue(g.listW > 0 && g.detailsW > 0, "Positive list & details widths at w=" + w);
             assertTrue(g.detailsX >= x + g.listW, "Details pane must not overlap list pane at w=" + w);
             assertTrue(g.detailsX + g.detailsW <= x + w,
                     "Details pane must never overflow into NEI at w=" + w + " (right=" + (g.detailsX + g.detailsW) + ", max=" + (x + w) + ")");
 
-            com.rtsbuilding.rtsbuilding.uikit.layout.BlueprintLibraryLayout.TopBar tb =
-                    com.rtsbuilding.rtsbuilding.uikit.layout.BlueprintLibraryLayout.topBar(x, w, false, 48, 36, 48, 56);
+            com.gtnhrts.ui.kit.layout.BlueprintLibraryLayout.TopBar tb =
+                    com.gtnhrts.ui.kit.layout.BlueprintLibraryLayout.topBar(x, w, false, 48, 36, 48, 56);
             assertTrue(tb.searchX + tb.searchW <= x + w,
                     "Blueprint TopBar search must stay within panel width at w=" + w);
 
-            com.rtsbuilding.rtsbuilding.uikit.layout.BlueprintLibraryLayout.RowGeometry row =
-                    com.rtsbuilding.rtsbuilding.uikit.layout.BlueprintLibraryLayout.rowGeometry(
+            com.gtnhrts.ui.kit.layout.BlueprintLibraryLayout.RowGeometry row =
+                    com.gtnhrts.ui.kit.layout.BlueprintLibraryLayout.rowGeometry(
                             g.x, g.listY, g.listW, 0, 0, actionWidths);
             assertTrue(row.delete.right() <= row.card.right(),
                     "Row action buttons must stay inside row card at w=" + w);
 
-            com.rtsbuilding.rtsbuilding.uikit.layout.BlueprintLibraryLayout.DetailsGeometry dg =
-                    com.rtsbuilding.rtsbuilding.uikit.layout.BlueprintLibraryLayout.detailsGeometry(g);
-            for (com.rtsbuilding.rtsbuilding.uicore.geometry.UiRect slot : dg.previewSlots) {
+            com.gtnhrts.ui.kit.layout.BlueprintLibraryLayout.DetailsGeometry dg =
+                    com.gtnhrts.ui.kit.layout.BlueprintLibraryLayout.detailsGeometry(g);
+            for (com.gtnhrts.ui.core.geometry.UiRect slot : dg.previewSlots) {
                 assertTrue(slot.right() <= g.detailsX + g.detailsW,
                         "Preview slot must stay inside detailsBounds at w=" + w
                                 + " (slotRight=" + slot.right() + ", detailsRight=" + (g.detailsX + g.detailsW) + ")");
@@ -450,7 +450,7 @@ public class ProjectionAndPlannerTest {
 
         // 源码级回归守卫：确保已废弃的顶面箭头绘制方法不会在渲染器中死灰复燃
         String rendererSrc = new String(
-                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/projection/ProjectionRenderer.java")),
+                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/building/projection/ProjectionRenderer.java")),
                 StandardCharsets.UTF_8);
         assertFalse(rendererSrc.contains("addFacingArrow"),
                 "Duplicate top-face helper arrow addFacingArrow must remain removed from ProjectionRenderer");
@@ -601,10 +601,10 @@ public class ProjectionAndPlannerTest {
 
         // 源码级回归守卫：投影管理器与拆除管理器不得直接调用聊天栏刷屏方法
         String projMgrSrc = new String(
-                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/projection/ProjectionManager.java")),
+                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/building/projection/ProjectionManager.java")),
                 StandardCharsets.UTF_8);
         String demMgrSrc = new String(
-                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/projection/DemolitionManager.java")),
+                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/building/projection/DemolitionManager.java")),
                 StandardCharsets.UTF_8);
         assertFalse(projMgrSrc.contains("TaskManager.sendChat("),
                 "ProjectionManager must route notifications to HUD Toast, never TaskManager.sendChat");
@@ -613,7 +613,7 @@ public class ProjectionAndPlannerTest {
 
         // 回归守卫：BuilderScreen 必须将非世界区域的鼠标点击/释放/拖拽转发给父类 GuiContainer 以兼容 NEI 钩子
         String builderScreenSrc = new String(
-                Files.readAllBytes(Paths.get("src/main/java/com/rtsbuilding/rtsbuilding/client/screen/standalone/BuilderScreen.java")),
+                Files.readAllBytes(Paths.get("src/main/java/com/gtnhrts/building/topdown/client/screen/standalone/BuilderScreen.java")),
                 StandardCharsets.UTF_8);
         assertTrue(builderScreenSrc.contains("super.mouseClicked(mouseX, mouseY, button)"),
                 "BuilderScreen must forward NEI sidebar clicks to super.mouseClicked");

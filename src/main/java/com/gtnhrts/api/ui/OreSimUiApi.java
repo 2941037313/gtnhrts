@@ -1,15 +1,16 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.core.ClientWarmupManager;
-import com.gtnhrts.oresim.GtnhOreSimulator;
-import com.gtnhrts.oresim.OreSimConfig;
-import com.gtnhrts.oresim.OreSimManager;
-import com.gtnhrts.oresim.math.GtnhOreSimMath;
-import com.gtnhrts.oresim.miner.BaritoneOreMiner;
-import com.gtnhrts.oresim.seedcracker.GtnhSeedCracker;
-import com.gtnhrts.oresim.seedcracker.SeedObservations;
-import com.gtnhrts.oresim.seedcracker.WorldFeatureScanner;
+import com.gtnhrts.client.lifecycle.ClientWarmupManager;
+import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.features.mining.MiningConfig;
+import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.automation.OreMiningController;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath;
+import com.gtnhrts.features.mining.seedcracker.GtnhSeedCracker;
+import com.gtnhrts.features.mining.seedcracker.GtnhSeedCrackerMath;
+import com.gtnhrts.features.mining.seedcracker.SeedObservations;
+import com.gtnhrts.features.mining.seedcracker.WorldFeatureScanner;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;
@@ -21,7 +22,7 @@ import java.util.Set;
 
 /**
  * 涵盖 OreSim 世界种子管理、GTNH 矿脉与地下水/石油储层预测、
- * ESP 透视渲染设置以及种子引导 Baritone 自动挖矿的完整 UI API。
+ * ESP 透视渲染设置以及种子引导自动挖矿的完整 UI API。
  */
 public final class OreSimUiApi {
     private static final OreSimUiApi INSTANCE = new OreSimUiApi();
@@ -29,13 +30,13 @@ public final class OreSimUiApi {
     public static final class OreSimStatusSnapshot {
         public final boolean hasSeed;
         public final long activeSeed;
-        public final OreSimManager.SeedSource seedSource;
+        public final MiningManager.SeedSource seedSource;
         public final boolean minerActive;
-        public final BaritoneOreMiner.State minerState;
+        public final OreMiningController.State minerState;
         public final int minedCount;
         public final String minerStatus;
         public final boolean espEnabled;
-        public final OreSimConfig.EspStyle espStyle;
+        public final MiningConfig.EspStyle espStyle;
         public final int espRangeBlocks;
         public final boolean showVeinCenters;
         public final boolean showFluidFields;
@@ -43,13 +44,13 @@ public final class OreSimUiApi {
 
         public OreSimStatusSnapshot(boolean hasSeed,
                                     long activeSeed,
-                                    OreSimManager.SeedSource seedSource,
+                                    MiningManager.SeedSource seedSource,
                                     boolean minerActive,
-                                    BaritoneOreMiner.State minerState,
+                                    OreMiningController.State minerState,
                                     int minedCount,
                                     String minerStatus,
                                     boolean espEnabled,
-                                    OreSimConfig.EspStyle espStyle,
+                                    MiningConfig.EspStyle espStyle,
                                     int espRangeBlocks,
                                     boolean showVeinCenters,
                                     boolean showFluidFields,
@@ -175,8 +176,8 @@ public final class OreSimUiApi {
     }
 
     public OreSimStatusSnapshot getStatus() {
-        OreSimManager mgr = OreSimManager.get();
-        BaritoneOreMiner miner = mgr.getMiner();
+        MiningManager mgr = MiningManager.get();
+        OreMiningController miner = mgr.getMiner();
         return new OreSimStatusSnapshot(
                 mgr.hasSeed(),
                 mgr.getActiveSeed(),
@@ -185,12 +186,12 @@ public final class OreSimUiApi {
                 miner.getState(),
                 miner.getMinedCount(),
                 miner.getStatusText(),
-                OreSimConfig.espEnabled,
-                OreSimConfig.espStyle,
-                OreSimConfig.espRangeBlocks,
-                OreSimConfig.showVeinCenters,
-                OreSimConfig.showFluidFields,
-                OreSimConfig.showAllVeinsInEsp);
+                MiningConfig.espEnabled,
+                MiningConfig.espStyle,
+                MiningConfig.espRangeBlocks,
+                MiningConfig.showVeinCenters,
+                MiningConfig.showFluidFields,
+                MiningConfig.showAllVeinsInEsp);
     }
 
     // -------------------------------------------------------------------------
@@ -198,7 +199,7 @@ public final class OreSimUiApi {
     // -------------------------------------------------------------------------
 
     public void setWorldSeed(long seed, boolean persist) {
-        OreSimManager.get().setWorldSeed(seed, OreSimManager.SeedSource.MANUAL, persist);
+        MiningManager.get().setWorldSeed(seed, MiningManager.SeedSource.MANUAL, persist);
         invalidateCaches();
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.theWorld != null && mc.thePlayer != null) {
@@ -209,18 +210,18 @@ public final class OreSimUiApi {
     }
 
     public void clearSeed() {
-        OreSimManager.get().clearSeed();
+        MiningManager.get().clearSeed();
         invalidateCaches();
     }
 
     public boolean tryAutoDetectSingleplayerSeed() {
-        boolean ok = OreSimManager.get().tryAutoDetectSingleplayerSeed();
+        boolean ok = MiningManager.get().tryAutoDetectSingleplayerSeed();
         if (ok) {
             invalidateCaches();
             Minecraft mc = Minecraft.getMinecraft();
-            if (mc != null && mc.theWorld != null && mc.thePlayer != null && OreSimManager.get().hasSeed()) {
+            if (mc != null && mc.theWorld != null && mc.thePlayer != null && MiningManager.get().hasSeed()) {
                 int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
-                warmSnapshotsAsync(OreSimManager.get().getActiveSeed(), dimId,
+                warmSnapshotsAsync(MiningManager.get().getActiveSeed(), dimId,
                         GtnhOreSimulator.getDimensionName(mc.theWorld),
                         mc.thePlayer.posX, mc.thePlayer.posZ);
             }
@@ -230,7 +231,7 @@ public final class OreSimUiApi {
 
     public List<GtnhOreSimulator.VeinSearchResult> findNearestVeins(String query, int radiusChunks, int maxResults) {
         Minecraft mc = Minecraft.getMinecraft();
-        OreSimManager mgr = OreSimManager.get();
+        MiningManager mgr = MiningManager.get();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null || !mgr.hasSeed()) {
             return Collections.emptyList();
         }
@@ -287,7 +288,7 @@ public final class OreSimUiApi {
 
     public List<GtnhOreSimulator.PredictedOilField> findNearestOilFields(String query, int radiusRegions, int maxResults) {
         Minecraft mc = Minecraft.getMinecraft();
-        OreSimManager mgr = OreSimManager.get();
+        MiningManager mgr = MiningManager.get();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null || !mgr.hasSeed()) {
             return Collections.emptyList();
         }
@@ -350,11 +351,11 @@ public final class OreSimUiApi {
     }
 
     // -------------------------------------------------------------------------
-    // 种子引导式 Baritone 自动挖矿机
+    // 种子引导式自动挖矿机
     // -------------------------------------------------------------------------
 
     public UiActionResult startMineNearestVein(String query, int radiusChunks) {
-        if (!OreSimManager.get().hasSeed()) {
+        if (!MiningManager.get().hasSeed()) {
             return UiActionResult.fail("NO_SEED", RtsI18n.zhEn("尚未配置世界种子，请先设置种子。", "World seed is not configured yet; please set a seed first."));
         }
         if (query == null || query.trim().isEmpty()) {
@@ -367,7 +368,7 @@ public final class OreSimUiApi {
             if (mc != null && mc.thePlayer != null && mc.theWorld != null) {
                 int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
                 hits = GtnhOreSimulator.findNearestVeins(
-                        OreSimManager.get().getActiveSeed(),
+                        MiningManager.get().getActiveSeed(),
                         dimId,
                         GtnhOreSimulator.getDimensionName(mc.theWorld),
                         mc.thePlayer.posX,
@@ -388,7 +389,7 @@ public final class OreSimUiApi {
 
     public UiActionResult startMineVein(GtnhOreSimMath.VeinRoll roll, String fallbackQuery) {
         if (roll == null) return UiActionResult.fail("INVALID_ARG", RtsI18n.zhEn("矿脉目标不能为空。", "Vein target cannot be null."));
-        BaritoneOreMiner miner = OreSimManager.get().getMiner();
+        OreMiningController miner = MiningManager.get().getMiner();
         boolean ok = miner.startMiningVein(roll, fallbackQuery);
         return ok
                 ? UiActionResult.ok(RtsI18n.zhEn("已启动自动挖矿: ", "Started auto-mining: ") + roll.vein.displayName)
@@ -396,7 +397,7 @@ public final class OreSimUiApi {
     }
 
     public void stopMiner() {
-        OreSimManager.get().getMiner().stop(false);
+        MiningManager.get().getMiner().stop(false);
     }
 
     // -------------------------------------------------------------------------
@@ -404,55 +405,55 @@ public final class OreSimUiApi {
     // -------------------------------------------------------------------------
 
     public void setEspEnabled(boolean enabled) {
-        OreSimConfig.espEnabled = enabled;
-        OreSimConfig.save();
+        MiningConfig.espEnabled = enabled;
+        MiningConfig.save();
     }
 
-    public void setEspStyle(OreSimConfig.EspStyle style) {
+    public void setEspStyle(MiningConfig.EspStyle style) {
         if (style != null) {
-            OreSimConfig.espStyle = style;
-            OreSimConfig.save();
+            MiningConfig.espStyle = style;
+            MiningConfig.save();
         }
     }
 
     public void setEspRangeBlocks(int rangeBlocks) {
-        OreSimConfig.espRangeBlocks = Math.max(16, Math.min(256, rangeBlocks));
-        OreSimConfig.save();
+        MiningConfig.espRangeBlocks = Math.max(16, Math.min(256, rangeBlocks));
+        MiningConfig.save();
     }
 
     public void setShowVeinCenters(boolean show) {
-        OreSimConfig.showVeinCenters = show;
-        OreSimConfig.save();
+        MiningConfig.showVeinCenters = show;
+        MiningConfig.save();
     }
 
     public void setShowFluidFields(boolean show) {
-        OreSimConfig.showFluidFields = show;
-        OreSimConfig.save();
+        MiningConfig.showFluidFields = show;
+        MiningConfig.save();
     }
 
     public void setShowAllVeinsInEsp(boolean show) {
-        OreSimConfig.showAllVeinsInEsp = show;
-        OreSimConfig.save();
+        MiningConfig.showAllVeinsInEsp = show;
+        MiningConfig.save();
     }
 
     public void toggleVeinEsp(String veinInternalName) {
-        OreSimConfig.toggleVeinEsp(veinInternalName);
+        MiningConfig.toggleVeinEsp(veinInternalName);
     }
 
     public void setVeinEspEnabled(String veinInternalName, boolean enabled) {
-        OreSimConfig.setVeinEspEnabled(veinInternalName, enabled);
+        MiningConfig.setVeinEspEnabled(veinInternalName, enabled);
     }
 
     public Set<String> getEnabledVeins() {
-        return OreSimConfig.getEnabledVeinsSnapshot();
+        return MiningConfig.getEnabledVeinsSnapshot();
     }
 
     public void enableAllVeins() {
-        OreSimConfig.enableAllVeins();
+        MiningConfig.enableAllVeins();
     }
 
     public void disableAllVeins() {
-        OreSimConfig.disableAllVeins();
+        MiningConfig.disableAllVeins();
     }
 
     // -------------------------------------------------------------------------
@@ -507,7 +508,7 @@ public final class OreSimUiApi {
     }
 
     public SeedCrackerSnapshot getSeedCrackerStatus() {
-        GtnhSeedCracker cracker = OreSimManager.get().getSeedCracker();
+        GtnhSeedCracker cracker = MiningManager.get().getSeedCracker();
         WorldFeatureScanner scanner = cracker.getScanner();
         List<SeedObservations.StructureObs> structs = scanner.getStructures();
         List<SeedObservations.GtnhVeinObs> veins = scanner.getGtnhVeins();
@@ -515,13 +516,13 @@ public final class OreSimUiApi {
         double bits = scanner.getEstimatedBits();
         // 统一委托 GtnhSeedCrackerMath.isReadyToCrack 判定是否满足反推条件：
         // 支持 GTNH 三大原生结构反推器（单处精确结构或结构联合矿脉约束即可启动，无需强制凑齐 2 处 1.7 原版神殿）
-        boolean canStart = com.gtnhrts.oresim.seedcracker.GtnhSeedCrackerMath.isReadyToCrack(structs, veins);
+        boolean canStart = GtnhSeedCrackerMath.isReadyToCrack(structs, veins);
         return new SeedCrackerSnapshot(
                 cracker.getStatus(),
                 cracker.getStatusDetail(),
                 cracker.isRunning(),
                 cracker.getProgressFraction(),
-                OreSimConfig.autoScanSeedFeatures,
+                MiningConfig.autoScanSeedFeatures,
                 scanner.getScannedChunkCount(),
                 scanner.getDungeons().size(),
                 bits,
@@ -555,8 +556,8 @@ public final class OreSimUiApi {
     }
 
     public void setAutoScanSeedFeatures(boolean enabled) {
-        OreSimConfig.autoScanSeedFeatures = enabled;
-        OreSimConfig.save();
+        MiningConfig.autoScanSeedFeatures = enabled;
+        MiningConfig.save();
     }
 
     public UiActionResult scanLoadedChunksNow(int radiusChunks) {
@@ -567,7 +568,7 @@ public final class OreSimUiApi {
         int pcx = ((int) Math.floor(mc.thePlayer.posX)) >> 4;
         int pcz = ((int) Math.floor(mc.thePlayer.posZ)) >> 4;
         int r = Math.max(1, Math.min(8, radiusChunks));
-        int scanned = OreSimManager.get().getSeedCracker().getScanner()
+        int scanned = MiningManager.get().getSeedCracker().getScanner()
                 .scanLoadedChunksNow(mc.theWorld, pcx, pcz, r);
         return UiActionResult.ok(RtsI18n.zhEn("已扫描 " + scanned + " 个已加载区块（半径 " + r + "ch）。",
                 "Scanned " + scanned + " loaded chunks (radius " + r + "ch)."));
@@ -589,22 +590,22 @@ public final class OreSimUiApi {
                             "Chunk (" + chunkX + "," + chunkZ + ") region offset off(" + obs.offsetX + "," + obs.offsetZ
                                     + ") out of bounds; valid offset range is 0.." + maxOff + "."));
         }
-        OreSimManager.get().getSeedCracker().getScanner().addManualStructure(obs);
+        MiningManager.get().getSeedCracker().getScanner().addManualStructure(obs);
         return UiActionResult.ok(RtsI18n.zhEn("已添加结构观测：", "Added structure observation: ") + type.displayLabel()
                 + " @ Chunk(" + chunkX + "," + chunkZ + ") reg(" + obs.regionX + "," + obs.regionZ
                 + ") off(" + obs.offsetX + "," + obs.offsetZ + ")");
     }
 
     public boolean removeStructureObservation(SeedObservations.StructureObs obs) {
-        return OreSimManager.get().getSeedCracker().getScanner().removeStructure(obs);
+        return MiningManager.get().getSeedCracker().getScanner().removeStructure(obs);
     }
 
     public boolean removeVeinObservation(SeedObservations.GtnhVeinObs obs) {
-        return OreSimManager.get().getSeedCracker().getScanner().removeGtnhVein(obs);
+        return MiningManager.get().getSeedCracker().getScanner().removeGtnhVein(obs);
     }
 
     public boolean removeBiomeObservation(SeedObservations.BiomeObs obs) {
-        return OreSimManager.get().getSeedCracker().getScanner().removeBiome(obs);
+        return MiningManager.get().getSeedCracker().getScanner().removeBiome(obs);
     }
 
     public UiActionResult startSeedCracker() {
@@ -612,9 +613,9 @@ public final class OreSimUiApi {
         if (mc == null || mc.theWorld == null) {
             return UiActionResult.fail("NO_WORLD", RtsI18n.zhEn("请先进入世界再启动种子反推。", "Please enter a world before starting SeedCracker."));
         }
-        GtnhSeedCracker cracker = OreSimManager.get().getSeedCracker();
+        GtnhSeedCracker cracker = MiningManager.get().getSeedCracker();
         boolean started = cracker.startCrack(mc.theWorld, seed ->
-                OreSimManager.get().setWorldSeed(seed, OreSimManager.SeedSource.CRACKED, true));
+                MiningManager.get().setWorldSeed(seed, MiningManager.SeedSource.CRACKED, true));
         return started
                 ? UiActionResult.ok(RtsI18n.zhEn("已启动后台多线程种子反推（48-bit S48 → 64-bit GenLayer）",
                         "Started background multi-threaded SeedCracker (48-bit S48 -> 64-bit GenLayer)"))
@@ -622,10 +623,10 @@ public final class OreSimUiApi {
     }
 
     public void cancelSeedCracker() {
-        OreSimManager.get().getSeedCracker().cancel();
+        MiningManager.get().getSeedCracker().cancel();
     }
 
     public void resetSeedCracker() {
-        OreSimManager.get().getSeedCracker().reset();
+        MiningManager.get().getSeedCracker().reset();
     }
 }

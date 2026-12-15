@@ -1,7 +1,7 @@
 package com.gtnhrts.compat;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.world.BlockPos3;
 import net.minecraft.item.ItemStack;
 import net.minecraft.world.ChunkPosition;
 
@@ -40,7 +40,7 @@ public final class FindItBridge {
 
     /**
      * FindIt 查询专用的纯 Java 元数据清洗器：将通配符损伤值（{@code 32767} / {@code < 0}）钳制为 {@code 0}，
-     * 使矿辞（OreDict）/通配符 {@link com.gtnhrts.recipe.ItemKey} 能够正常匹配箱子中的真实物品堆叠。
+     * 使矿辞（OreDict）/通配符 {@link com.gtnhrts.production.recipe.ItemKey} 能够正常匹配箱子中的真实物品堆叠。
      */
     public static int normalizeFindItMeta(int rawDamage) {
         return (rawDamage < 0 || rawDamage == Short.MAX_VALUE) ? 0 : rawDamage;

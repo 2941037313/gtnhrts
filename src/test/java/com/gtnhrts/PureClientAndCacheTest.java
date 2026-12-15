@@ -1,8 +1,8 @@
 package com.gtnhrts;
 
+import com.gtnhrts.building.topdown.network.RtsPayloadRegistrar;
 import com.gtnhrts.network.RtsNetwork;
 import com.gtnhrts.world.WorldStation;
-import com.rtsbuilding.rtsbuilding.network.RtsPayloadRegistrar;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -42,13 +42,13 @@ class PureClientAndCacheTest {
                 "GtnhRtsMod must accept any remote server version");
 
         String rtsSrc = new String(Files.readAllBytes(
-                Paths.get("src/main/java/com/rtsbuilding/rtsbuilding/RtsbuildingMod.java")), StandardCharsets.UTF_8);
+                Paths.get("src/main/java/com/gtnhrts/building/topdown/BuildingModule.java")), StandardCharsets.UTF_8);
         assertTrue(rtsSrc.contains("acceptableRemoteVersions = \"*\""),
-                "RtsbuildingMod must accept any remote server version");
+                "BuildingModule must accept any remote server version");
         assertFalse(rtsSrc.contains("RtsPayloadRegistrar.register"),
-                "RtsbuildingMod must not register custom server network channels");
+                "BuildingModule must not register custom server network channels");
         assertFalse(rtsSrc.contains("RtsBlocks.register"),
-                "RtsbuildingMod must not register custom server blocks");
+                "BuildingModule must not register custom server blocks");
     }
 
     @Test
@@ -59,7 +59,7 @@ class PureClientAndCacheTest {
         try (Stream<Path> walk = Files.walk(root)) {
             for (Path p : (Iterable<Path>) walk.filter(f -> f.toString().endsWith(".java"))::iterator) {
                 String norm = p.toString().replace('\\', '/');
-                if (norm.contains("/dev/")) continue;
+                if (p.startsWith(root.resolve("building/topdown")) || norm.contains("/dev/")) continue;
                 String content = new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
                 for (String kw : forbidden) {
                     if (content.contains(kw)) {

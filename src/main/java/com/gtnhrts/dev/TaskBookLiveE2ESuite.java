@@ -1,31 +1,32 @@
 package com.gtnhrts.dev;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.api.Goals;
-import com.gtnhrts.baritone.pathing.AStarPathFinder;
-import com.gtnhrts.baritone.pathing.MoveType;
-import com.gtnhrts.baritone.pathing.PathResult;
-import com.gtnhrts.baritone.world.MinecraftWorldView;
-import com.gtnhrts.features.bees.BeeBreedingAutoController;
-import com.gtnhrts.features.bees.BeeBreedingPlanner;
 import com.gtnhrts.compat.StorageDrawerBridge;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.features.bees.BeeBreedingAutoController;
+import com.gtnhrts.features.bees.BeeBreedingPlanner;
 import com.gtnhrts.features.crops.CropsNhAutoController;
 import com.gtnhrts.features.crops.CropsNhPlanner;
-import com.gtnhrts.execution.HotItemSafetyHelper;
-import com.gtnhrts.execution.JobRecoveryManager;
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.ui.screen.LiquidCommanderScreen;
-import com.gtnhrts.oresim.miner.LavaSafetyPlugger;
-import com.gtnhrts.recipe.InGameRecipeSource;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
+import com.gtnhrts.features.mining.automation.LavaSafetyPlugger;
 import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
 import com.gtnhrts.features.thaumcraft.Tc4ResearchPuzzleSolver;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.pathing.AStarPathFinder;
+import com.gtnhrts.navigation.pathing.MoveType;
+import com.gtnhrts.navigation.pathing.PathResult;
+import com.gtnhrts.navigation.world.MinecraftWorldView;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.execution.JobRecoveryManager;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.ui.screen.LiquidCommanderScreen;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.PassiveBlacklistStore;
 import com.gtnhrts.world.StationRegistry;
@@ -321,7 +322,7 @@ public final class TaskBookLiveE2ESuite {
         if (subStep == 1 && waitTicks == 25) {
             // 第 8 项：瞬时自动封堵岩浆
             boolean plugged = LavaSafetyPlugger.tryInstantPlugNearbyLava(
-                    mc, com.gtnhrts.baritone.BaritoneEngine.get().input());
+                    mc, NavigationEngine.get().input());
             rep.assertCheck(plugged, "Item 8: LavaSafetyPlugger triggered on adjacent exposed lava");
             subStep = 2;
             waitTicks = 0;

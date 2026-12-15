@@ -1,12 +1,14 @@
 package com.gtnhrts.compat.tinkers;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.WorldStation;
 import cpw.mods.fml.common.registry.GameData;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemArmor;
@@ -828,7 +830,7 @@ public final class TinkersRecipeBridge {
 
     public static void triggerAsyncWarmup() {
         if (currentValidSnapshot() != null) return;
-        com.gtnhrts.core.ClientWarmupManager.runAsync("warmup:tinkers", new Runnable() {
+        com.gtnhrts.client.lifecycle.ClientWarmupManager.runAsync("warmup:tinkers", new Runnable() {
             @Override
             public void run() {
                 ensureIndexed();
@@ -887,7 +889,7 @@ public final class TinkersRecipeBridge {
                         built.allStencilRecipes.size(), built.allPartBuilderRecipes.size(),
                         built.allSmelteryMeltRecipes.size(), built.allSmelteryAlloyRecipes.size(),
                         built.allCastingTableRecipes.size(), built.allCastingBasinRecipes.size());
-                com.gtnhrts.core.ClientWarmupManager.logPerf("tinkers_catalog", elapsed,
+                com.gtnhrts.client.lifecycle.ClientWarmupManager.logPerf("tinkers_catalog", elapsed,
                         "tools=" + built.cachedTools.size() + " materials=" + built.cachedMaterials.size());
             } else {
                 lastIndexFailMs = System.currentTimeMillis();
@@ -1580,7 +1582,7 @@ public final class TinkersRecipeBridge {
      * 精密机加工零件（板/杆/齿轮/螺丝/环/弹簧/箔/马达/电路/管道）或成品工具回炉熔化成金属液！
      */
     public static boolean isUndesirableSmelteryMeltDescriptor(String reg, int meta, String unloc, String disp, String oreTags) {
-        return !com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        return !InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedSmelteryMeltFeedstock(reg, meta, unloc, disp, oreTags);
     }
 
@@ -2623,12 +2625,12 @@ public final class TinkersRecipeBridge {
      */
     public static BlockPos3 findLinkedSmelteryDrainPos(net.minecraft.world.World world,
                                                        BlockPos3 smelteryPos,
-                                                       Collection<com.gtnhrts.world.WorldStation> knownStations) {
+                                                       Collection<WorldStation> knownStations) {
         if (world == null || smelteryPos == null) return null;
         int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         // 1. 优先沿已知浇铸站点绑定的浇铸龙头水平四邻格快速定位归属同一冶炼炉控制器的排液口
         if (knownStations != null) {
-            for (com.gtnhrts.world.WorldStation st : knownStations) {
+            for (WorldStation st : knownStations) {
                 if (st == null || !smelteryPos.equals(st.getLinkedSmelteryPos())) continue;
                 BlockPos3 faucetPos = st.getLinkedFaucetPos();
                 if (faucetPos == null) continue;

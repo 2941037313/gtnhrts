@@ -1,10 +1,10 @@
 package com.gtnhrts.compat;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.RecipeStep;
 import cpw.mods.fml.common.registry.GameData;
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
@@ -25,7 +25,7 @@ import java.util.Set;
  * 针对 GTNH Chisel 2（凿子模组，{@code chisel-2.x-GTNH.jar}）的零编译期依赖反射桥接层。
  *
  * <p>将凿子雕琢分组（例如用于任务 <i>A Clear View</i> 的 {@code TConstruct:GlassBlock -> minecraft:glass}、
- * 各类装饰性石头/金属/工厂/实验室方块等）暴露给 {@link com.gtnhrts.recipe.InGameRecipeSource} 与 Horn-SAT 可达性分析，
+ * 各类装饰性石头/金属/工厂/实验室方块等）暴露给 {@link com.gtnhrts.production.recipe.InGameRecipeSource} 与 Horn-SAT 可达性分析，
  * 使规划器能够在 100% 合规的生存模式下自动合成铁凿子并雕琢等价方块。</p>
  */
 public final class ChiselRecipeBridge {

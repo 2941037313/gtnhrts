@@ -1,12 +1,22 @@
 package com.gtnhrts;
 
-import com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy;
-
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.execution.GtnhToolMatchLogic;
+import com.gtnhrts.api.ui.RegionDrawDraft;
+import com.gtnhrts.api.ui.UiActionResult;
+import com.gtnhrts.building.projection.DemolitionManager;
+import com.gtnhrts.production.execution.GtnhToolMatchLogic;
+import com.gtnhrts.production.execution.HeadlessContainerHelper.LatePopupPolicy;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.actions.BlockPlaceAction;
+import com.gtnhrts.production.execution.actions.ChestIndexAction;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.PassiveBlacklistStore;
-import com.gtnhrts.world.StorageAccessConfig;
+import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig.StorageFilterMode;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -163,30 +173,30 @@ class TaskBook2FeaturesTest {
 
     @Test
     void demolitionManagerDeduplicatesExistingTargetWithoutClobberingInstance() {
-        java.util.Map<BlockPos3, com.gtnhrts.projection.DemolitionManager.DemolitionTarget> targets = new java.util.LinkedHashMap<>();
+        java.util.Map<BlockPos3, DemolitionManager.DemolitionTarget> targets = new java.util.LinkedHashMap<>();
         boolean[] newlyAdded = new boolean[1];
         BlockPos3 p = new BlockPos3(10, 64, 10);
-        com.gtnhrts.projection.DemolitionManager.DemolitionTarget first =
-                com.gtnhrts.projection.DemolitionManager.DedupPolicy.putOrReuseTarget(targets, p, "Stone", newlyAdded);
+        DemolitionManager.DemolitionTarget first =
+                com.gtnhrts.building.projection.DemolitionManager.DedupPolicy.putOrReuseTarget(targets, p, "Stone", newlyAdded);
         assertNotNull(first);
         assertTrue(newlyAdded[0]);
-        first.setStatus(com.gtnhrts.projection.DemolitionManager.Status.DEMOLISHING, "in-flight");
+        first.setStatus(com.gtnhrts.building.projection.DemolitionManager.Status.DEMOLISHING, "in-flight");
 
         // 重复添加同一坐标的活跃拆除任务时，必须保持原任务实例状态不受干扰
-        com.gtnhrts.projection.DemolitionManager.DemolitionTarget second =
-                com.gtnhrts.projection.DemolitionManager.DedupPolicy.putOrReuseTarget(targets, p, "Stone", newlyAdded);
+        DemolitionManager.DemolitionTarget second =
+                com.gtnhrts.building.projection.DemolitionManager.DedupPolicy.putOrReuseTarget(targets, p, "Stone", newlyAdded);
         assertFalse(newlyAdded[0]);
         assertSame(first, second, "Re-adding an active demolition coordinate must not replace its target reference");
-        assertEquals(com.gtnhrts.projection.DemolitionManager.Status.DEMOLISHING, second.getStatus());
+        assertEquals(DemolitionManager.Status.DEMOLISHING, second.getStatus());
 
         // 重新添加已失败（FAILED）的拆除坐标时，自动将其干净重置回待执行（PENDING）状态
         first.recordFailure("no tool", 5000L);
-        assertEquals(com.gtnhrts.projection.DemolitionManager.Status.FAILED, first.getStatus());
-        com.gtnhrts.projection.DemolitionManager.DemolitionTarget retried =
-                com.gtnhrts.projection.DemolitionManager.DedupPolicy.putOrReuseTarget(targets, p, "Stone", newlyAdded);
+        assertEquals(DemolitionManager.Status.FAILED, first.getStatus());
+        DemolitionManager.DemolitionTarget retried =
+                com.gtnhrts.building.projection.DemolitionManager.DedupPolicy.putOrReuseTarget(targets, p, "Stone", newlyAdded);
         assertFalse(newlyAdded[0]);
         assertSame(first, retried);
-        assertEquals(com.gtnhrts.projection.DemolitionManager.Status.PENDING, retried.getStatus());
+        assertEquals(DemolitionManager.Status.PENDING, retried.getStatus());
     }
 
     // =========================================================================
@@ -300,15 +310,15 @@ class TaskBook2FeaturesTest {
     @Test
     void latePopupPolicyOnlySuppressesBelatedAutomatedContainers() {
         long t0 = 1_000_000L;
-        assertFalse(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy.shouldArmSuppression(0L, t0));
-        assertTrue(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy.shouldArmSuppression(t0, t0 + 150L));
-        assertTrue(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy.shouldArmSuppression(t0, t0 + 2500L));
-        assertFalse(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy.shouldArmSuppression(t0, t0 + 2501L));
+        assertFalse(HeadlessContainerHelper.LatePopupPolicy.shouldArmSuppression(0L, t0));
+        assertTrue(HeadlessContainerHelper.LatePopupPolicy.shouldArmSuppression(t0, t0 + 150L));
+        assertTrue(HeadlessContainerHelper.LatePopupPolicy.shouldArmSuppression(t0, t0 + 2500L));
+        assertFalse(HeadlessContainerHelper.LatePopupPolicy.shouldArmSuppression(t0, t0 + 2501L));
 
         long suppressUntil = t0 + 1500L;
-        assertTrue(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy.isSuppressionActive(suppressUntil, t0 + 200L));
-        assertTrue(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy.isSuppressionActive(suppressUntil, suppressUntil));
-        assertFalse(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy.isSuppressionActive(suppressUntil, suppressUntil + 1L));
+        assertTrue(HeadlessContainerHelper.LatePopupPolicy.isSuppressionActive(suppressUntil, t0 + 200L));
+        assertTrue(HeadlessContainerHelper.LatePopupPolicy.isSuppressionActive(suppressUntil, suppressUntil));
+        assertFalse(HeadlessContainerHelper.LatePopupPolicy.isSuppressionActive(suppressUntil, suppressUntil + 1L));
     }
 
     @Test
@@ -326,9 +336,9 @@ class TaskBook2FeaturesTest {
 
     @Test
     void productionLineUiApiFormatsModeLabelsInChinese() {
-        assertEquals("被动保护", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.lines.ProductionLine.Mode.PASSIVE));
-        assertEquals("黑箱外包", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.lines.ProductionLine.Mode.BLACK_BOX));
-        assertEquals("单机代理", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.lines.ProductionLine.Mode.SINGLE_MACHINE_PROXY));
+        assertEquals("被动保护", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.production.lines.ProductionLine.Mode.PASSIVE));
+        assertEquals("黑箱外包", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.production.lines.ProductionLine.Mode.BLACK_BOX));
+        assertEquals("单机代理", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(com.gtnhrts.production.lines.ProductionLine.Mode.SINGLE_MACHINE_PROXY));
         assertEquals("未知模式", com.gtnhrts.api.ui.ProductionLineUiApi.formatModeLabel(null));
     }
 
@@ -339,7 +349,7 @@ class TaskBook2FeaturesTest {
         assertFalse(com.gtnhrts.world.StationRegistry.NamePolicy.looksLikeUnlocalizedKey("模具箱"));
         assertFalse(com.gtnhrts.world.StationRegistry.NamePolicy.looksLikeUnlocalizedKey("Iron Chest"));
         assertFalse(com.gtnhrts.world.StationRegistry.NamePolicy.looksLikeUnlocalizedKey(""));
-        assertFalse(com.gtnhrts.world.StationRegistry.NamePolicy.looksLikeUnlocalizedKey(null));
+        assertFalse(StationRegistry.NamePolicy.looksLikeUnlocalizedKey(null));
     }
 
     // =========================================================================
@@ -357,7 +367,7 @@ class TaskBook2FeaturesTest {
         BlockPos3 west10 = new BlockPos3(-10, 64, 0);
 
         List<BlockPos3> raw = Arrays.asList(east5, west6, east7, west8, east9, west10);
-        List<BlockPos3> ordered = com.gtnhrts.execution.actions.ChestIndexAction.Routing
+        List<BlockPos3> ordered = ChestIndexAction.Routing
                 .sortNearestNeighbor(raw, origin);
 
         // 必须先顺路扫完整个东侧走廊（+5 -> +7 -> +9），再折返前往西侧走廊（-6 -> -8 -> -10）！
@@ -366,13 +376,13 @@ class TaskBook2FeaturesTest {
 
         // 实时位置动态重算校验：走到 east5 后，下一个最近剩余目标必须是 east7（距离 2），而非 west6（距离 11）
         List<BlockPos3> afterEast5 = Arrays.asList(west6, east7, west8);
-        assertEquals(1, com.gtnhrts.execution.actions.ChestIndexAction.Routing.pickNearestIndex(afterEast5, east5));
+        assertEquals(1, ChestIndexAction.Routing.pickNearestIndex(afterEast5, east5));
 
         // 同楼层优先策略：叠放高一格的箱子（dy=+1）优先于跨楼层箱子（dy=+6），同层近箱优先于楼上箱子
         BlockPos3 stackedAbove = new BlockPos3(5, 65, 0);
         BlockPos3 sameFloor = new BlockPos3(10, 64, 0);
         BlockPos3 upperFloor = new BlockPos3(5, 70, 0);
-        List<BlockPos3> verticalOrder = com.gtnhrts.execution.actions.ChestIndexAction.Routing
+        List<BlockPos3> verticalOrder = ChestIndexAction.Routing
                 .sortNearestNeighbor(Arrays.asList(upperFloor, sameFloor, stackedAbove), east5);
         assertEquals(Arrays.asList(stackedAbove, sameFloor, upperFloor), verticalOrder);
 
@@ -383,7 +393,7 @@ class TaskBook2FeaturesTest {
         Set<BlockPos3> findItHits = new HashSet<>(Arrays.asList(findItEastFar, findItWestB, findItWestA));
         List<BlockPos3> tieredInput = Arrays.asList(
                 east5, west6, findItEastFar, findItWestB, WorldStation.AE2_WIRELESS_POS, findItWestA);
-        List<BlockPos3> tieredOrder = com.gtnhrts.execution.actions.ChestIndexAction.Routing
+        List<BlockPos3> tieredOrder = ChestIndexAction.Routing
                 .sortNearestNeighbor(tieredInput, origin, findItHits);
         assertEquals(
                 Arrays.asList(WorldStation.AE2_WIRELESS_POS, findItWestA, findItWestB, findItEastFar, east5, west6),
@@ -398,38 +408,38 @@ class TaskBook2FeaturesTest {
         // 近箱（3m，含 1 项所需）对比远箱（35m，含 3 项所需 + 5 项预取） -> 绝不舍近求远跳过身旁近箱！
         BlockPos3 nearChest = new BlockPos3(3, 64, 0);
         BlockPos3 farChest = new BlockPos3(35, 64, 0);
-        BlockPos3 chosen = com.gtnhrts.world.StationRegistry.StorageSelector.selectBestFetch(
+        BlockPos3 chosen = StationRegistry.StorageSelector.selectBestFetch(
                 Arrays.asList(
-                        new com.gtnhrts.world.StationRegistry.StorageSelector.FetchCandidate(farChest, 3, 5, true, 640),
-                        new com.gtnhrts.world.StationRegistry.StorageSelector.FetchCandidate(nearChest, 1, 0, true, 64)),
+                        new StationRegistry.StorageSelector.FetchCandidate(farChest, 3, 5, true, 640),
+                        new StationRegistry.StorageSelector.FetchCandidate(nearChest, 1, 0, true, 64)),
                 feet);
         assertEquals(nearChest, chosen, "Must strictly prefer near chest over distant chest");
 
         // 同一排货架紧邻的箱子（距最近箱 <= 3 格以内）：优先挑能一次开箱拿齐多项急需材料的箱子！
         BlockPos3 rackA = new BlockPos3(3, 64, 0);
         BlockPos3 rackB = new BlockPos3(4, 64, 0);
-        BlockPos3 rackChoice = com.gtnhrts.world.StationRegistry.StorageSelector.selectBestFetch(
+        BlockPos3 rackChoice = StationRegistry.StorageSelector.selectBestFetch(
                 Arrays.asList(
-                        new com.gtnhrts.world.StationRegistry.StorageSelector.FetchCandidate(rackA, 1, 0, true, 64),
-                        new com.gtnhrts.world.StationRegistry.StorageSelector.FetchCandidate(rackB, 2, 1, true, 128)),
+                        new StationRegistry.StorageSelector.FetchCandidate(rackA, 1, 0, true, 64),
+                        new StationRegistry.StorageSelector.FetchCandidate(rackB, 2, 1, true, 128)),
                 feet);
         assertEquals(rackB, rackChoice, "Within the same local rack (<= 3m), prefer container covering more needed items in one trip");
 
         // AE2 无线终端（距离为 0）永远第一时间胜出
-        BlockPos3 ae2Choice = com.gtnhrts.world.StationRegistry.StorageSelector.selectBestFetch(
+        BlockPos3 ae2Choice = StationRegistry.StorageSelector.selectBestFetch(
                 Arrays.asList(
-                        new com.gtnhrts.world.StationRegistry.StorageSelector.FetchCandidate(nearChest, 2, 2, true, 128),
-                        new com.gtnhrts.world.StationRegistry.StorageSelector.FetchCandidate(WorldStation.AE2_WIRELESS_POS, 1, 0, true, 64)),
+                        new StationRegistry.StorageSelector.FetchCandidate(nearChest, 2, 2, true, 128),
+                        new StationRegistry.StorageSelector.FetchCandidate(WorldStation.AE2_WIRELESS_POS, 1, 0, true, 64)),
                 feet);
         assertEquals(WorldStation.AE2_WIRELESS_POS, ae2Choice);
 
         // 存物归仓选箱：身旁宽敞的单箱（4m，18 个空槽）必须优先于远在 40m 外的大箱子（54 个空槽）！
         BlockPos3 nearDeposit = new BlockPos3(4, 64, 0);
         BlockPos3 farDoubleDeposit = new BlockPos3(40, 64, 0);
-        BlockPos3 depChoice = com.gtnhrts.world.StationRegistry.StorageSelector.selectBestDeposit(
+        BlockPos3 depChoice = StationRegistry.StorageSelector.selectBestDeposit(
                 Arrays.asList(
-                        new com.gtnhrts.world.StationRegistry.StorageSelector.DepositCandidate(farDoubleDeposit, 54),
-                        new com.gtnhrts.world.StationRegistry.StorageSelector.DepositCandidate(nearDeposit, 18)),
+                        new StationRegistry.StorageSelector.DepositCandidate(farDoubleDeposit, 54),
+                        new StationRegistry.StorageSelector.DepositCandidate(nearDeposit, 18)),
                 feet, 8);
         assertEquals(nearDeposit, depChoice, "Deposit must pick nearest spacious chest instead of walking 40m to a larger chest");
     }
@@ -440,49 +450,49 @@ class TaskBook2FeaturesTest {
 
     @Test
     void regionDrawDraftLifecycleAndBoxNormalizationWorkHeadlessly() {
-        com.gtnhrts.api.ui.RegionDrawDraft.clear();
-        assertNull(com.gtnhrts.api.ui.RegionDrawDraft.getActive());
+        RegionDrawDraft.clear();
+        assertNull(RegionDrawDraft.getActive());
 
-        com.gtnhrts.api.ui.UiActionResult noDraft = com.gtnhrts.api.ui.RegionDrawDraft.commitActive(
+        UiActionResult noDraft = RegionDrawDraft.commitActive(
                 new BlockPos3(0, 64, 0), new BlockPos3(5, 68, 5));
         assertFalse(noDraft.ok);
         assertEquals("NO_DRAFT", noDraft.code);
 
         // 路由 5 存储白名单区域框选草稿
-        com.gtnhrts.api.ui.RegionDrawDraft wl = com.gtnhrts.api.ui.RegionDrawDraft.beginStorageRegion(
+        RegionDrawDraft wl = RegionDrawDraft.beginStorageRegion(
                 com.gtnhrts.api.ui.RegionDrawDraft.TargetKind.STORAGE_WHITELIST, "中央仓库");
-        assertSame(wl, com.gtnhrts.api.ui.RegionDrawDraft.getActive());
-        assertEquals(com.gtnhrts.api.ui.RegionDrawDraft.TargetKind.STORAGE_WHITELIST, wl.kind);
+        assertSame(wl, RegionDrawDraft.getActive());
+        assertEquals(RegionDrawDraft.TargetKind.STORAGE_WHITELIST, wl.kind);
         assertEquals("中央仓库", wl.label);
         assertEquals("STORAGE", wl.returnRouteName);
         assertEquals("whitelist", wl.previewColorKind());
         assertFalse(wl.isRedraw());
 
         // 路由 6 新建产线区域框选草稿
-        com.gtnhrts.api.ui.RegionDrawDraft lineNew = com.gtnhrts.api.ui.RegionDrawDraft.beginProductionLine(
-                "乙烯被动线", com.gtnhrts.lines.ProductionLine.Mode.PASSIVE);
-        assertSame(lineNew, com.gtnhrts.api.ui.RegionDrawDraft.getActive());
-        assertEquals(com.gtnhrts.api.ui.RegionDrawDraft.TargetKind.PRODUCTION_LINE, lineNew.kind);
-        assertEquals(com.gtnhrts.lines.ProductionLine.Mode.PASSIVE, lineNew.lineMode);
+        RegionDrawDraft lineNew = RegionDrawDraft.beginProductionLine(
+                "乙烯被动线", com.gtnhrts.production.lines.ProductionLine.Mode.PASSIVE);
+        assertSame(lineNew, RegionDrawDraft.getActive());
+        assertEquals(RegionDrawDraft.TargetKind.PRODUCTION_LINE, lineNew.kind);
+        assertEquals(ProductionLine.Mode.PASSIVE, lineNew.lineMode);
         assertEquals("LINES", lineNew.returnRouteName);
         assertEquals("line", lineNew.previewColorKind());
         assertFalse(lineNew.isRedraw());
         assertNull(lineNew.existingLineId);
 
         // 路由 6 重绘已有产线区域框选草稿
-        com.gtnhrts.api.ui.RegionDrawDraft lineRedraw = com.gtnhrts.api.ui.RegionDrawDraft.beginProductionLine(
-                "passive_1", "乙烯被动线", com.gtnhrts.lines.ProductionLine.Mode.PASSIVE);
+        RegionDrawDraft lineRedraw = RegionDrawDraft.beginProductionLine(
+                "passive_1", "乙烯被动线", com.gtnhrts.production.lines.ProductionLine.Mode.PASSIVE);
         assertTrue(lineRedraw.isRedraw());
         assertEquals("passive_1", lineRedraw.existingLineId);
 
         // 反向对角坐标自动归一化为 min..max 标准包围盒
-        BlockPos3[] norm = com.gtnhrts.api.ui.RegionDrawDraft.normalizeBox(
+        BlockPos3[] norm = RegionDrawDraft.normalizeBox(
                 new BlockPos3(12, 70, -4), new BlockPos3(-3, 62, 9));
         assertEquals(new BlockPos3(-3, 62, -4), norm[0]);
         assertEquals(new BlockPos3(12, 70, 9), norm[1]);
 
-        com.gtnhrts.api.ui.RegionDrawDraft.clear();
-        assertNull(com.gtnhrts.api.ui.RegionDrawDraft.getActive());
+        RegionDrawDraft.clear();
+        assertNull(RegionDrawDraft.getActive());
     }
 
     // =========================================================================
@@ -492,89 +502,89 @@ class TaskBook2FeaturesTest {
     @Test
     void neiRecipeMatchingHandlesFluidsWildcardsOreDictAndStaleResolutionCleanup() {
         // 1. 跨规范化流体键、流体单元（#fluid=）、大小写差异与匠魂冶炼炉流体的统一流体匹配
-        com.gtnhrts.recipe.ItemKey moltenSteel = com.gtnhrts.recipe.ItemKey.fluid("molten.steel", "Molten Steel");
-        com.gtnhrts.recipe.ItemKey moltenSteelUpper = com.gtnhrts.recipe.ItemKey.fluid("Molten.Steel", "Molten Steel");
-        com.gtnhrts.recipe.ItemKey steelCell = com.gtnhrts.recipe.ItemKey.of("IC2:itemFluidCell#fluid=molten.steel", 0, "Cell");
-        com.gtnhrts.recipe.ItemKey waterCell = com.gtnhrts.recipe.ItemKey.of("IC2:itemFluidCell#fluid=water", 0, "Water Cell");
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesKey(moltenSteelUpper, moltenSteel));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesKey(steelCell, moltenSteel));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesKey(waterCell, moltenSteel));
+        com.gtnhrts.production.recipe.ItemKey moltenSteel = com.gtnhrts.production.recipe.ItemKey.fluid("molten.steel", "Molten Steel");
+        com.gtnhrts.production.recipe.ItemKey moltenSteelUpper = com.gtnhrts.production.recipe.ItemKey.fluid("Molten.Steel", "Molten Steel");
+        com.gtnhrts.production.recipe.ItemKey steelCell = com.gtnhrts.production.recipe.ItemKey.of("IC2:itemFluidCell#fluid=molten.steel", 0, "Cell");
+        com.gtnhrts.production.recipe.ItemKey waterCell = com.gtnhrts.production.recipe.ItemKey.of("IC2:itemFluidCell#fluid=water", 0, "Water Cell");
+        assertTrue(ItemKeyAdapter.MatchLogic.matchesKey(moltenSteelUpper, moltenSteel));
+        assertTrue(ItemKeyAdapter.MatchLogic.matchesKey(steelCell, moltenSteel));
+        assertFalse(ItemKeyAdapter.MatchLogic.matchesKey(waterCell, moltenSteel));
 
         // 2. 通配附加值匹配（兼容 32767 与负数 -1）
-        com.gtnhrts.recipe.ItemKey anyLog = com.gtnhrts.recipe.ItemKey.of("minecraft:log", com.gtnhrts.recipe.ItemKey.WILDCARD_META, "Log");
-        com.gtnhrts.recipe.ItemKey birchLog = com.gtnhrts.recipe.ItemKey.of("minecraft:log", 2, "Birch Log");
-        com.gtnhrts.recipe.ItemKey negMetaLog = com.gtnhrts.recipe.ItemKey.of("minecraft:log", -1, "Log");
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesKey(birchLog, anyLog));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesKey(negMetaLog, birchLog));
-        assertEquals(com.gtnhrts.recipe.ItemKey.WILDCARD_META,
-                com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.normalizeMeta(-1, false));
-        assertEquals(com.gtnhrts.recipe.ItemKey.WILDCARD_META,
-                com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.normalizeMeta(32767, false));
+        com.gtnhrts.production.recipe.ItemKey anyLog = com.gtnhrts.production.recipe.ItemKey.of("minecraft:log", com.gtnhrts.production.recipe.ItemKey.WILDCARD_META, "Log");
+        com.gtnhrts.production.recipe.ItemKey birchLog = com.gtnhrts.production.recipe.ItemKey.of("minecraft:log", 2, "Birch Log");
+        com.gtnhrts.production.recipe.ItemKey negMetaLog = com.gtnhrts.production.recipe.ItemKey.of("minecraft:log", -1, "Log");
+        assertTrue(ItemKeyAdapter.MatchLogic.matchesKey(birchLog, anyLog));
+        assertTrue(ItemKeyAdapter.MatchLogic.matchesKey(negMetaLog, birchLog));
+        assertEquals(ItemKey.WILDCARD_META,
+                ItemKeyAdapter.MatchLogic.normalizeMeta(-1, false));
+        assertEquals(ItemKey.WILDCARD_META,
+                ItemKeyAdapter.MatchLogic.normalizeMeta(32767, false));
 
         // 3. 配方产物的特定矿辞材料等价匹配（同时严防不同工具标签互相串匹配）
-        com.gtnhrts.recipe.ItemKey gtCopper = new com.gtnhrts.recipe.ItemKey(
+        ItemKey gtCopper = new ItemKey(
                 "gregtech:gt.metaitem.01", 11035, "Copper Ingot", setOf("ingotCopper"));
-        com.gtnhrts.recipe.ItemKey ic2Copper = new com.gtnhrts.recipe.ItemKey(
+        ItemKey ic2Copper = new ItemKey(
                 "IC2:itemIngot", 0, "Copper Ingot", setOf("ingotCopper"));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesRecipeOutput(gtCopper, ic2Copper));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesRecipeOutput(
-                new com.gtnhrts.recipe.ItemKey("minecraft:iron_ingot", 0, "Iron", setOf("ingotIron", "ingotAnyIron")),
-                new com.gtnhrts.recipe.ItemKey("gregtech:gt.metaitem.01", 11304, "Cast Iron",
+        assertTrue(ItemKeyAdapter.MatchLogic.matchesRecipeOutput(gtCopper, ic2Copper));
+        assertFalse(ItemKeyAdapter.MatchLogic.matchesRecipeOutput(
+                new com.gtnhrts.production.recipe.ItemKey("minecraft:iron_ingot", 0, "Iron", setOf("ingotIron", "ingotAnyIron")),
+                new com.gtnhrts.production.recipe.ItemKey("gregtech:gt.metaitem.01", 11304, "Cast Iron",
                         setOf("ingotCastIron", "ingotAnyIron"))));
 
-        com.gtnhrts.recipe.ItemKey hammerA = new com.gtnhrts.recipe.ItemKey(
+        ItemKey hammerA = new ItemKey(
                 "gregtech:gt.metatool.01", 12, "Iron Hammer", setOf("craftingToolHardHammer"));
-        com.gtnhrts.recipe.ItemKey hammerB = new com.gtnhrts.recipe.ItemKey(
+        ItemKey hammerB = new ItemKey(
                 "gregtech:gt.metatool.01", 13, "Steel Hammer", setOf("craftingToolHardHammer"));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesRecipeOutput(hammerA, hammerB));
+        assertFalse(ItemKeyAdapter.MatchLogic.matchesRecipeOutput(hammerA, hammerB));
 
         // 4. 过期的 NEI 待解析请求自动清理策略
-        assertFalse(com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.shouldClearOnGuiChange(
+        assertFalse(ProductionQueue.ResolutionPolicy.shouldClearOnGuiChange(
                 true, true, false, 1000L, 1010L), "Opening GuiRecipe must preserve pending resolution");
-        assertTrue(com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.shouldClearOnGuiChange(
+        assertTrue(ProductionQueue.ResolutionPolicy.shouldClearOnGuiChange(
                 true, false, true, 1000L, 1200L), "Leaving GuiRecipe (Esc / world / other screen) must clear stale resolution");
-        assertFalse(com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.shouldClearOnGuiChange(
+        assertFalse(ProductionQueue.ResolutionPolicy.shouldClearOnGuiChange(
                 false, false, false, 0L, 1200L));
 
-        assertEquals(com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.ButtonDecision.KEEP_RESOLVE_ENABLED,
-                com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.decideButtonMode(true, false, true, true, true));
-        assertEquals(com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.ButtonDecision.KEEP_RESOLVE_DISABLED,
-                com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.decideButtonMode(true, false, false, true, true));
-        assertEquals(com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.ButtonDecision.FALLBACK_TO_ADD_KEEP_PENDING,
-                com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.decideButtonMode(true, true, false, false, false),
+        assertEquals(ProductionQueue.ResolutionPolicy.ButtonDecision.KEEP_RESOLVE_ENABLED,
+                ProductionQueue.ResolutionPolicy.decideButtonMode(true, false, true, true, true));
+        assertEquals(ProductionQueue.ResolutionPolicy.ButtonDecision.KEEP_RESOLVE_DISABLED,
+                ProductionQueue.ResolutionPolicy.decideButtonMode(true, false, false, true, true));
+        assertEquals(ProductionQueue.ResolutionPolicy.ButtonDecision.FALLBACK_TO_ADD_KEEP_PENDING,
+                ProductionQueue.ResolutionPolicy.decideButtonMode(true, true, false, false, false),
                 "Inspecting usages (U) must show active [R] without spamming disabled red [S]");
-        assertEquals(com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.ButtonDecision.CLEAR_AND_FALLBACK_TO_ADD,
-                com.gtnhrts.recipe.ProductionQueue.ResolutionPolicy.decideButtonMode(true, false, false, false, false),
+        assertEquals(ProductionQueue.ResolutionPolicy.ButtonDecision.CLEAR_AND_FALLBACK_TO_ADD,
+                ProductionQueue.ResolutionPolicy.decideButtonMode(true, false, false, false, false),
                 "Viewing a different item's Crafting GUI where 0 handlers produce target must auto-clear stale resolution and show active [R]");
     }
 
     @Test
     void surgicalDemolitionExcludesBackhandSlot36AndBreaksDirectlyIn3DBuilder() {
         // GTNH 2.9.0 的 Backhand 副手模组将 mainInventory 扩容至 37（索引 36 为副手槽，不可用于主背包至快捷栏交换）
-        assertEquals(36, com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(37));
-        assertEquals(36, com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(36));
-        assertEquals(9, com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(9));
-        assertEquals(0, com.gtnhrts.execution.GtnhToolMatchLogic.sanitizeMainInventoryScanLength(-1));
+        assertEquals(36, GtnhToolMatchLogic.sanitizeMainInventoryScanLength(37));
+        assertEquals(36, GtnhToolMatchLogic.sanitizeMainInventoryScanLength(36));
+        assertEquals(9, GtnhToolMatchLogic.sanitizeMainInventoryScanLength(9));
+        assertEquals(0, GtnhToolMatchLogic.sanitizeMainInventoryScanLength(-1));
 
         // 当打开 3D 建造器/GUI、启用 RTS 自由相机或窗口失焦时，必须启用 playerController 直接发包挖掘
-        assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(true, true, true));
-        assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(true, false, true));
-        assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(false, true, true));
-        assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(false, false, false));
-        assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(false, false, true));
+        assertTrue(GtnhToolMatchLogic.shouldUseDirectControllerBreaking(true, true, true));
+        assertTrue(GtnhToolMatchLogic.shouldUseDirectControllerBreaking(true, false, true));
+        assertTrue(GtnhToolMatchLogic.shouldUseDirectControllerBreaking(false, true, true));
+        assertTrue(GtnhToolMatchLogic.shouldUseDirectControllerBreaking(false, false, false));
+        assertFalse(GtnhToolMatchLogic.shouldUseDirectControllerBreaking(false, false, true));
     }
 
     @Test
     void blockPlaceVantageExcludesSelfOverlappingFeetTile() {
         // 玩家直接站在目标方块自身位置（脚部或头部重合）永远判定为非法站位
-        assertTrue(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.candidateOverlapsTarget(-92, 4, 972, -92, 4, 972));
-        assertTrue(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.candidateOverlapsTarget(-92, 3, 972, -92, 4, 972));
-        assertFalse(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.candidateOverlapsTarget(-92, 4, 973, -92, 4, 972));
+        assertTrue(BlockPlaceAction.VantageLogic.candidateOverlapsTarget(-92, 4, 972, -92, 4, 972));
+        assertTrue(BlockPlaceAction.VantageLogic.candidateOverlapsTarget(-92, 3, 972, -92, 4, 972));
+        assertFalse(BlockPlaceAction.VantageLogic.candidateOverlapsTarget(-92, 4, 973, -92, 4, 972));
 
         // 当玩家 0.6 宽碰撞箱从相邻格子边缘探入目标方块时，当前脚下格子必须被排除，
-        // 确保 Baritone 必须先往外退开让出目标方块空间，绝不原地误报 ARRIVED！
-        assertTrue(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.shouldExcludeFeetTile(true, -92, 4, 973, -92, 4, 973));
-        assertFalse(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.shouldExcludeFeetTile(true, -92, 4, 974, -92, 4, 973));
-        assertFalse(com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.shouldExcludeFeetTile(false, -92, 4, 973, -92, 4, 973));
+        // 确保 导航系统 必须先往外退开让出目标方块空间，绝不原地误报 ARRIVED！
+        assertTrue(BlockPlaceAction.VantageLogic.shouldExcludeFeetTile(true, -92, 4, 973, -92, 4, 973));
+        assertFalse(BlockPlaceAction.VantageLogic.shouldExcludeFeetTile(true, -92, 4, 974, -92, 4, 973));
+        assertFalse(BlockPlaceAction.VantageLogic.shouldExcludeFeetTile(false, -92, 4, 973, -92, 4, 973));
     }
 }

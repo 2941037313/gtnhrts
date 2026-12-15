@@ -1,0 +1,630 @@
+package com.gtnhrts.production.execution.actions;
+
+import com.gtnhrts.GtnhRtsMod;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.gui.ContainerSlotAdapter;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.WorldStation;
+import net.minecraft.client.Minecraft;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 匠魂（Tinkers' Construct）系列工作站的合法生存执行步骤：
+ * <ul>
+ *   <li>{@link RecipeStep.Kind#TIC_STENCIL}：模具桌 Stencil Table（{@code PatternShaperContainer}，槽位 0=空白模具，1=成品木模具）</li>
+ *   <li>{@link RecipeStep.Kind#TIC_PART_BUILDER}：部件加工台 Part Builder（{@code PartCrafterContainer}，槽位 0=模具，2=材料，4=成品部件，5=边角料碎片）</li>
+ *   <li>{@link RecipeStep.Kind#TIC_TOOL_ASSEMBLY}：工具站 / 工具锻造台（{@code ToolStationContainer}/{@code ToolForgeContainer}，槽位 0=成品工具，槽位 1..4=各部件）</li>
+ * </ul>
+ */
+public final class TinkersCraftAction implements IExecutionStep {
+    private enum Phase {
+        WALK_AND_OPEN,
+        CLEAR_STATION,
+        LOAD_INPUTS,
+        WAIT_OUTPUT,
+        TAKE_OUTPUT,
+        CLEANUP_AND_CLOSE
+    }
+
+    private final ProductionPlan.PlannedStage stage;
+    private final WorldStation station;
+    private BlockPos3 nextTargetHint;
+    private final WalkAndOpenAction walkAction;
+    private final GuiClickDriver clicker = new GuiClickDriver();
+
+    private Phase phase = Phase.WALK_AND_OPEN;
+    private int batchesDone = 0;
+    private int waitTicks = 0;
+    private int partBuilderShardSettleTicks = 0;
+    private int missingInputSyncTicks = 0;
+    private boolean stencilPacketSent = false;
+    private String failureReason = "";
+
+    public TinkersCraftAction(ProductionPlan.PlannedStage stage) {
+        this.stage = stage;
+        this.station = stage.station;
+        this.walkAction = new WalkAndOpenAction(station.pos, station.displayName, nextTargetHint);
+    }
+
+    public TinkersCraftAction withNextTargetHint(BlockPos3 hint) {
+        this.nextTargetHint = hint;
+        if (this.walkAction != null) {
+            this.walkAction.setNextTargetHint(hint);
+        }
+        return this;
+    }
+
+    public BlockPos3 getNextTargetHint() {
+        return nextTargetHint;
+    }
+
+    public WorldStation getStation() {
+        return station;
+    }
+
+    @Override
+    public Status tick(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            failureReason = "Not in world";
+            return Status.FAILED;
+        }
+
+        switch (phase) {
+            case WALK_AND_OPEN: {
+                Status st = walkAction.tick(mc);
+                if (st == Status.FAILED) {
+                    failureReason = walkAction.getFailureReason();
+                    return Status.FAILED;
+                }
+                if (st == Status.DONE) {
+                    phase = Phase.CLEAR_STATION;
+                }
+                return Status.RUNNING;
+            }
+
+            case CLEAR_STATION: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open == null) {
+                    failureReason = "Tinkers station GUI closed unexpectedly";
+                    return Status.FAILED;
+                }
+                if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+                    clicker.tick(mc);
+                    return Status.RUNNING;
+                }
+                // 装料前先清理输入槽内残留的旧物品
+                // （对于模具桌与部件加工台，直接退回玩家背包，绝不误塞进旁边的模具箱 PatternChest！）
+                for (int slotIdx : getClearableInputSlots(open)) {
+                    Slot s = getSlotSafe(open, slotIdx);
+                    if (s != null && s.getHasStack()) {
+                        if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL
+                                || stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
+                            Slot directDst = findPlayerSlotForOutput(open, s.getStack());
+                            if (directDst != null) {
+                                clicker.enqueueLeftClick(open, s.slotNumber);
+                                clicker.enqueueLeftClick(open, directDst.slotNumber);
+                                return Status.RUNNING;
+                            }
+                        }
+                        clicker.enqueueShiftClick(open, s.slotNumber);
+                        return Status.RUNNING;
+                    }
+                }
+                // 对于部件加工台，一并清走残留碎片（5 号槽）或孤立成品（4 号槽），使内部 craftedTop 标志位正常重置！
+                if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
+                    Slot shardSlot = getSlotSafe(open, 5);
+                    if (shardSlot != null && shardSlot.getHasStack()) {
+                        clicker.enqueueShiftClick(open, shardSlot.slotNumber);
+                        return Status.RUNNING;
+                    }
+                    Slot orphanOut = getSlotSafe(open, 4);
+                    if (orphanOut != null && orphanOut.getHasStack()) {
+                        clicker.enqueueShiftClick(open, orphanOut.slotNumber);
+                        return Status.RUNNING;
+                    }
+                }
+                stencilPacketSent = false;
+                missingInputSyncTicks = 0;
+                waitTicks = 0;
+                partBuilderShardSettleTicks = 0;
+                phase = Phase.LOAD_INPUTS;
+                return Status.RUNNING;
+            }
+
+            case LOAD_INPUTS: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open == null) {
+                    failureReason = "Tinkers station GUI closed during loading";
+                    return Status.FAILED;
+                }
+                if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+                    clicker.tick(mc);
+                    return Status.RUNNING;
+                }
+
+                RecipeStep.Kind kind = stage.recipe.kind;
+                if (kind == RecipeStep.Kind.TIC_STENCIL) {
+                    return tickLoadStencil(mc, open);
+                } else if (kind == RecipeStep.Kind.TIC_PART_BUILDER) {
+                    return tickLoadPartBuilder(mc, open);
+                } else if (kind == RecipeStep.Kind.TIC_TOOL_ASSEMBLY) {
+                    return tickLoadToolAssembly(mc, open);
+                }
+                failureReason = "Unsupported Tinkers recipe kind: " + kind;
+                return Status.FAILED;
+            }
+
+            case WAIT_OUTPUT: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open == null) {
+                    failureReason = "Tinkers station GUI closed while waiting for output";
+                    return Status.FAILED;
+                }
+                if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+                    clicker.tick(mc);
+                    return Status.RUNNING;
+                }
+                int outIdx = getOutputSlotIndex();
+                Slot outSlot = getSlotSafe(open, outIdx);
+                if (outSlot != null && outSlot.getHasStack()) {
+                    ItemStack outStack = outSlot.getStack();
+                    if (matchesExpectedOutput(outStack)) {
+                        waitTicks = 0;
+                        phase = Phase.TAKE_OUTPUT;
+                        return Status.RUNNING;
+                    }
+                }
+                waitTicks++;
+                if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL && waitTicks == 8) {
+                    // 若服务端在收到空白模具后延迟了一 tick，补发一次 PatternTablePacket 确保模具选型生效
+                    ItemStack wantPat = ItemKeyAdapter.toStack(stage.recipe.primaryOutput);
+                    TinkersRecipeBridge.sendStencilSelectionPacket(station.pos.x, station.pos.y, station.pos.z, wantPat);
+                }
+                if (waitTicks > 50) {
+                    failureReason = "Timed out waiting for Tinkers output " + stage.recipe.primaryOutput.displayName
+                            + " in slot " + outIdx;
+                    phase = Phase.CLEANUP_AND_CLOSE;
+                }
+                return Status.RUNNING;
+            }
+
+            case TAKE_OUTPUT: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open == null) {
+                    failureReason = "Tinkers station GUI closed before taking output";
+                    return Status.FAILED;
+                }
+                if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+                    clicker.tick(mc);
+                    return Status.RUNNING;
+                }
+
+                int outIdx = getOutputSlotIndex();
+                Slot outSlot = getSlotSafe(open, outIdx);
+                if (outSlot != null && outSlot.getHasStack() && matchesExpectedOutput(outSlot.getStack())) {
+                    // 对于模具桌与部件加工台，严禁对输出槽使用 Shift 左键：
+                    // - PatternShaperContainer 会把 Shift 点击取出的模具直接转移进相邻的模具箱（Pattern Chest）！
+                    // - PartCrafterContainer 的 Shift 点击会一口气把 2 号槽里的木板全部做成部件，破坏按单批计数的控制！
+                    Slot directDst = (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL
+                            || stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER)
+                            ? findPlayerSlotForOutput(open, outSlot.getStack()) : null;
+                    if (directDst != null) {
+                        clicker.enqueueLeftClick(open, outSlot.slotNumber);
+                        clicker.enqueueLeftClick(open, directDst.slotNumber);
+                    } else {
+                        clicker.enqueueShiftClick(open, outSlot.slotNumber);
+                    }
+                    batchesDone++;
+                    GtnhRtsMod.LOG.info("[TinkersCraft] Crafted batch {}/{} of {} at {}",
+                            batchesDone, stage.batches, stage.recipe.primaryOutput.displayName, station.displayName);
+
+                    // 取走输出产物后等待 2 tick 稳定期，确保服务端同步出 5 号槽可能附带生成的材料碎片！
+                    if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
+                        partBuilderShardSettleTicks = 2;
+                    }
+
+                    if (batchesDone >= stage.batches) {
+                        phase = Phase.CLEANUP_AND_CLOSE;
+                    } else {
+                        // 仍需继续制作后续批次
+                        waitTicks = 0;
+                        missingInputSyncTicks = 0;
+                        phase = (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL) ? Phase.WAIT_OUTPUT : Phase.LOAD_INPUTS;
+                    }
+                    return Status.RUNNING;
+                }
+
+                waitTicks++;
+                if (waitTicks > 25) {
+                    if (batchesDone >= stage.batches) {
+                        phase = Phase.CLEANUP_AND_CLOSE;
+                    } else {
+                        phase = Phase.LOAD_INPUTS;
+                        waitTicks = 0;
+                    }
+                }
+                return Status.RUNNING;
+            }
+
+            case CLEANUP_AND_CLOSE: {
+                Container open = HeadlessContainerHelper.getOpenServerContainer(mc);
+                if (open != null) {
+                    if (!clicker.isIdle() || !clicker.ensureCursorEmpty(mc, open)) {
+                        clicker.tick(mc);
+                        return Status.RUNNING;
+                    }
+                    if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER && partBuilderShardSettleTicks > 0) {
+                        partBuilderShardSettleTicks--;
+                        return Status.RUNNING;
+                    }
+                    for (int slotIdx : getClearableInputSlots(open)) {
+                        Slot s = getSlotSafe(open, slotIdx);
+                        if (s != null && s.getHasStack()) {
+                            if (stage.recipe.kind == RecipeStep.Kind.TIC_STENCIL
+                                    || stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
+                                Slot directDst = findPlayerSlotForOutput(open, s.getStack());
+                                if (directDst != null) {
+                                    clicker.enqueueLeftClick(open, s.slotNumber);
+                                    clicker.enqueueLeftClick(open, directDst.slotNumber);
+                                    return Status.RUNNING;
+                                }
+                            }
+                            clicker.enqueueShiftClick(open, s.slotNumber);
+                            return Status.RUNNING;
+                        }
+                    }
+                    // 关闭界面前务必清走部件加工台残留的材料碎片（5 号槽），防止 craftedTop 保持锁死状态！
+                    if (stage.recipe.kind == RecipeStep.Kind.TIC_PART_BUILDER) {
+                        Slot shardSlot = getSlotSafe(open, 5);
+                        if (shardSlot != null && shardSlot.getHasStack()) {
+                            Slot directDst = findPlayerSlotForOutput(open, shardSlot.getStack());
+                            if (directDst != null) {
+                                clicker.enqueueLeftClick(open, shardSlot.slotNumber);
+                                clicker.enqueueLeftClick(open, directDst.slotNumber);
+                            } else {
+                                clicker.enqueueShiftClick(open, shardSlot.slotNumber);
+                            }
+                            return Status.RUNNING;
+                        }
+                    }
+                    HeadlessContainerHelper.closeServerContainerSafely(mc);
+                }
+                return failureReason.isEmpty() ? Status.DONE : Status.FAILED;
+            }
+        }
+        return Status.RUNNING;
+    }
+
+    private Status tickLoadStencil(Minecraft mc, Container open) {
+        // PatternShaperContainer：0 号槽 = 空白模具，1 号槽 = 输出木模具
+        Slot blankSlot = getSlotSafe(open, 0);
+        if (blankSlot == null) {
+            failureReason = "Invalid Stencil Table container (missing slot 0)";
+            phase = Phase.CLEANUP_AND_CLOSE;
+            return Status.RUNNING;
+        }
+        int remaining = Math.max(1, stage.batches - batchesDone);
+        int inSlot = blankSlot.getHasStack() ? blankSlot.getStack().stackSize : 0;
+        if (inSlot < remaining) {
+            IngredientSpec blankSpec = stage.recipe.inputs.get(0);
+            Slot src = findPlayerSlotMatching(open, blankSpec);
+            if (src == null) {
+                failureReason = "Missing Blank Pattern in inventory";
+                phase = Phase.CLEANUP_AND_CLOSE;
+                return Status.RUNNING;
+            }
+            int move = Math.min(remaining - inSlot, src.getStack().stackSize);
+            clicker.enqueueMoveExact(open, src, blankSlot, move);
+            return Status.RUNNING;
+        }
+
+        if (!stencilPacketSent) {
+            ItemStack desiredPattern = ItemKeyAdapter.toStack(stage.recipe.primaryOutput);
+            if (desiredPattern == null) {
+                failureReason = "Could not reconstruct desired pattern " + stage.recipe.primaryOutput;
+                phase = Phase.CLEANUP_AND_CLOSE;
+                return Status.RUNNING;
+            }
+            TinkersRecipeBridge.sendStencilSelectionPacket(station.pos.x, station.pos.y, station.pos.z, desiredPattern);
+            stencilPacketSent = true;
+            waitTicks = 0;
+            phase = Phase.WAIT_OUTPUT;
+        }
+        return Status.RUNNING;
+    }
+
+    private Status tickLoadPartBuilder(Minecraft mc, Container open) {
+        // PartCrafterContainer：0 号槽 = 顶部模具，2 号槽 = 顶部材料，4 号槽 = 输出部件，5 号槽 = 剩余碎片
+        if (partBuilderShardSettleTicks > 0) {
+            partBuilderShardSettleTicks--;
+            return Status.RUNNING;
+        }
+        Slot outSlot = getSlotSafe(open, 4);
+        if (outSlot != null && outSlot.getHasStack() && matchesExpectedOutput(outSlot.getStack())) {
+            missingInputSyncTicks = 0;
+            waitTicks = 0;
+            phase = Phase.TAKE_OUTPUT;
+            return Status.RUNNING;
+        }
+        Slot shardSlot = getSlotSafe(open, 5);
+        if (shardSlot != null && shardSlot.getHasStack()) {
+            Slot directDst = findPlayerSlotForOutput(open, shardSlot.getStack());
+            if (directDst != null) {
+                clicker.enqueueLeftClick(open, shardSlot.slotNumber);
+                clicker.enqueueLeftClick(open, directDst.slotNumber);
+            } else {
+                clicker.enqueueShiftClick(open, shardSlot.slotNumber);
+            }
+            return Status.RUNNING;
+        }
+        Slot patSlot = getSlotSafe(open, 0);
+        Slot matSlot = getSlotSafe(open, 2);
+        if (patSlot == null || matSlot == null) {
+            failureReason = "Invalid Part Builder container";
+            phase = Phase.CLEANUP_AND_CLOSE;
+            return Status.RUNNING;
+        }
+
+        IngredientSpec patSpec = null;
+        IngredientSpec matSpec = null;
+        for (IngredientSpec sp : stage.recipe.inputs) {
+            if (sp.nonConsumed) patSpec = sp;
+            else matSpec = sp;
+        }
+        if (patSpec == null || matSpec == null) {
+            failureReason = "Malformed Part Builder recipe inputs";
+            phase = Phase.CLEANUP_AND_CLOSE;
+            return Status.RUNNING;
+        }
+
+        // 1. 将可复用的木模具放入 0 号槽（若槽内放错了旧模具，直接退回玩家背包而非塞进模具箱！）
+        if (!patSlot.getHasStack() || !matchesSpec(patSlot.getStack(), patSpec)) {
+            if (patSlot.getHasStack()) {
+                Slot directDst = findPlayerSlotForOutput(open, patSlot.getStack());
+                if (directDst != null) {
+                    clicker.enqueueLeftClick(open, patSlot.slotNumber);
+                    clicker.enqueueLeftClick(open, directDst.slotNumber);
+                } else {
+                    clicker.enqueueShiftClick(open, patSlot.slotNumber);
+                }
+                return Status.RUNNING;
+            }
+            Slot src = findPlayerOrPatternChestSlotMatching(open, patSpec);
+            if (src == null) {
+                if (missingInputSyncTicks++ < 8) {
+                    return Status.RUNNING;
+                }
+                failureReason = "Missing Wooden Pattern in inventory: " + patSpec.label;
+                phase = Phase.CLEANUP_AND_CLOSE;
+                return Status.RUNNING;
+            }
+            missingInputSyncTicks = 0;
+            clicker.enqueueMoveExact(open, src, patSlot, 1);
+            return Status.RUNNING;
+        }
+
+        // 2. 向 2 号槽精确放入单批所需的材料数量，确保每次拾取严格对应 1:1 单批次
+        int wantMat = Math.min(64, matSpec.count);
+        int curMat = (matSlot.getHasStack() && matchesSpec(matSlot.getStack(), matSpec)) ? matSlot.getStack().stackSize : 0;
+        if (curMat < matSpec.count) {
+            if (matSlot.getHasStack() && !matchesSpec(matSlot.getStack(), matSpec)) {
+                clicker.enqueueShiftClick(open, matSlot.slotNumber);
+                return Status.RUNNING;
+            }
+            Slot src = findPlayerSlotMatching(open, matSpec);
+            if (src == null) {
+                if (missingInputSyncTicks++ < 8) {
+                    return Status.RUNNING;
+                }
+                GtnhRtsMod.LOG.warn("[TinkersCraft] PartBuilder missing material label={} alts={} curMat={} open={}",
+                        matSpec.label, matSpec.alternatives, curMat, open.getClass().getSimpleName());
+                failureReason = "Missing Part Builder material in inventory: " + matSpec.label;
+                phase = Phase.CLEANUP_AND_CLOSE;
+                return Status.RUNNING;
+            }
+            missingInputSyncTicks = 0;
+            int move = Math.min(wantMat - curMat, src.getStack().stackSize);
+            clicker.enqueueMoveExact(open, src, matSlot, move);
+            if (curMat + move >= matSpec.count) {
+                waitTicks = 0;
+                phase = Phase.WAIT_OUTPUT;
+            }
+            return Status.RUNNING;
+        }
+
+        missingInputSyncTicks = 0;
+        waitTicks = 0;
+        phase = Phase.WAIT_OUTPUT;
+        return Status.RUNNING;
+    }
+
+    private Status tickLoadToolAssembly(Minecraft mc, Container open) {
+        // ToolStationContainer：0 号槽 = 成品工具，1..3 号槽 = 头部 / 手柄 / 绑定结
+        // ToolForgeContainer：  0 号槽 = 成品工具，1..4 号槽 = 头部 / 手柄 / 附件 / 额外大件
+        List<IngredientSpec> parts = stage.recipe.inputs;
+        for (int i = 0; i < parts.size(); i++) {
+            int slotIdx = i + 1;
+            Slot dst = getSlotSafe(open, slotIdx);
+            if (dst == null) {
+                failureReason = "Missing Tool Station/Forge input slot " + slotIdx;
+                phase = Phase.CLEANUP_AND_CLOSE;
+                return Status.RUNNING;
+            }
+            IngredientSpec spec = parts.get(i);
+            if (dst.getHasStack() && matchesSpec(dst.getStack(), spec)) {
+                continue;
+            }
+            if (dst.getHasStack()) {
+                clicker.enqueueShiftClick(open, dst.slotNumber);
+                return Status.RUNNING;
+            }
+            Slot src = findPlayerSlotMatching(open, spec);
+            if (src == null) {
+                failureReason = "Missing Tinkers tool part in inventory: " + spec.label;
+                phase = Phase.CLEANUP_AND_CLOSE;
+                return Status.RUNNING;
+            }
+            clicker.enqueueMoveExact(open, src, dst, 1);
+            return Status.RUNNING;
+        }
+
+        waitTicks = 0;
+        phase = Phase.WAIT_OUTPUT;
+        return Status.RUNNING;
+    }
+
+    private int getOutputSlotIndex() {
+        switch (stage.recipe.kind) {
+            case TIC_STENCIL:
+                return 1;
+            case TIC_PART_BUILDER:
+                return 4;
+            case TIC_TOOL_ASSEMBLY:
+            default:
+                return 0;
+        }
+    }
+
+    private List<Integer> getClearableInputSlots(Container open) {
+        List<Integer> list = new ArrayList<>();
+        switch (stage.recipe.kind) {
+            case TIC_STENCIL:
+                list.add(0);
+                break;
+            case TIC_PART_BUILDER:
+                list.add(0);
+                list.add(1);
+                list.add(2);
+                list.add(3);
+                break;
+            case TIC_TOOL_ASSEMBLY: {
+                // 始终检查全部 1..4 号槽，确保在 4 槽工具锻造台上组装 2/3 部件工具时清干净 4 号槽遗留的旧部件！
+                Slot firstPartSlot = getSlotSafe(open, 1);
+                for (int i = 1; i <= 4; i++) {
+                    Slot s = getSlotSafe(open, i);
+                    if (s != null
+                            && !ContainerSlotAdapter.isExcludedEquipmentSlot(s)
+                            && !ContainerSlotAdapter.isPlayerInventorySlot(s)
+                            && (firstPartSlot == null || s.inventory == firstPartSlot.inventory)) {
+                        list.add(i);
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+        }
+        return list;
+    }
+
+    private boolean matchesExpectedOutput(ItemStack stack) {
+        if (stack == null || stack.getItem() == null) return false;
+        // 通过 TinkersRecipeBridge 深度核验组装成品工具的 InfiTool 各部件材质 ID 是否与 #tic=... 目标完全一致
+        if (TinkersRecipeBridge.matchesAssembledToolOutput(stack, stage.recipe.primaryOutput)) return true;
+        // 对于不带 #tic=... 材质后缀的裸 ToolCore 目标，同时兼容基础注册名匹配
+        ItemKey actual = ItemKeyAdapter.fromStack(stack);
+        if (actual == null) return false;
+        if (!stage.recipe.primaryOutput.registryId.contains("#tic=") && actual.registryId.contains("#tic=")) {
+            String actualBase = actual.registryId.substring(0, actual.registryId.indexOf("#tic="));
+            return actualBase.equals(stage.recipe.primaryOutput.registryId);
+        }
+        return false;
+    }
+
+    private static Slot findPlayerSlotForOutput(Container open, ItemStack outStack) {
+        if (open == null || outStack == null) return null;
+        Slot empty = null;
+        for (Object obj : open.inventorySlots) {
+            if (!(obj instanceof Slot)) continue;
+            Slot s = (Slot) obj;
+            if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+            if (!s.isItemValid(outStack)) continue;
+            if (!s.getHasStack()) {
+                if (empty == null) empty = s;
+            } else {
+                ItemStack cur = s.getStack();
+                if (cur.isItemEqual(outStack) && ItemStack.areItemStackTagsEqual(cur, outStack)
+                        && cur.stackSize + outStack.stackSize <= cur.getMaxStackSize()) {
+                    return s;
+                }
+            }
+        }
+        return empty;
+    }
+
+    private static Slot findPlayerSlotMatching(Container open, IngredientSpec spec) {
+        for (Object obj : open.inventorySlots) {
+            if (!(obj instanceof Slot)) continue;
+            Slot s = (Slot) obj;
+            if (!ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+            if (s.getHasStack() && matchesSpec(s.getStack(), spec)) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    /** 在玩家背包或相邻的匠魂模具箱（Pattern Chest）容器中查找可复用的木模具/模板。 */
+    private static Slot findPlayerOrPatternChestSlotMatching(Container open, IngredientSpec spec) {
+        Slot playerHit = findPlayerSlotMatching(open, spec);
+        if (playerHit != null) return playerHit;
+        if (open == null) return null;
+        String cls = open.getClass().getName();
+        if (cls.contains("PartCrafterChest") || cls.contains("PatternShaperChest")) {
+            for (Object obj : open.inventorySlots) {
+                if (!(obj instanceof Slot)) continue;
+                Slot s = (Slot) obj;
+                if (ContainerSlotAdapter.isPlayerInventorySlot(s)) continue;
+                if (s.inventory != null && s.inventory.getClass().getName().contains("PatternChest")
+                        && s.getHasStack() && matchesSpec(s.getStack(), spec)) {
+                    return s;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean matchesSpec(ItemStack stack, IngredientSpec spec) {
+        if (stack == null || spec == null) return false;
+        for (ItemKey alt : spec.alternatives) {
+            if (ItemKeyAdapter.stackMatches(stack, alt)) return true;
+        }
+        return false;
+    }
+
+    private static Slot getSlotSafe(Container open, int idx) {
+        if (open == null || idx < 0 || idx >= open.inventorySlots.size()) return null;
+        Object o = open.inventorySlots.get(idx);
+        return o instanceof Slot ? (Slot) o : null;
+    }
+
+    @Override
+    public String getStatusText() {
+        return com.gtnhrts.client.RtsI18n.trf("gtnhrts.action.tic_craft",
+                "Tinkers %s -> %s (%d/%d)", station.displayName, stage.recipe.primaryOutput.displayName,
+                batchesDone, stage.batches);
+    }
+
+    @Override
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    @Override
+    public void cancel(Minecraft mc) {
+        walkAction.cancel(mc);
+        HeadlessContainerHelper.closeServerContainerSafely(mc);
+    }
+}

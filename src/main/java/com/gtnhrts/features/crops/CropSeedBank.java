@@ -2,8 +2,8 @@ package com.gtnhrts.features.crops;
 
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
 import com.gtnhrts.world.StationRegistry;
 import net.minecraft.client.Minecraft;
 import net.minecraft.item.ItemStack;

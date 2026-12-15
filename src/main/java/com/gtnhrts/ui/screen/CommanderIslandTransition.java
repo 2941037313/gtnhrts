@@ -1,9 +1,9 @@
 package com.gtnhrts.ui.screen;
 
-import com.gtnhrts.muonium.core.screens.ncm.PlayerIslandMotion;
-import com.gtnhrts.muonium.core.screens.ncm.TransitionCurveCache;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
+import com.gtnhrts.ui.island.motion.PlayerIslandMotion;
+import com.gtnhrts.ui.island.motion.TransitionCurveCache;
 
 /**
  * 完整复刻自 MuoniumPlayer v2.7.1-gtnh.3 的灵动岛至主窗口形态过渡控制器

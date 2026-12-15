@@ -236,9 +236,9 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
                 RtsDynamicIsland.get().setExpanded(false);
-                com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController ctrl =
-                        com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get();
-                mc.displayGuiScreen(new com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen(ctrl));
+                com.gtnhrts.building.topdown.client.controller.ClientRtsController ctrl =
+                        com.gtnhrts.building.topdown.client.controller.ClientRtsController.get();
+                mc.displayGuiScreen(new com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen(ctrl));
             }
         }));
         scenarios.add(new Scenario("S11E_BUILDER3D_DRAWER", "3D 建造工作台 · 右侧选材抽屉展开", "ui_perf_14_builder3d_drawer.png", new Runnable() {
@@ -248,10 +248,10 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
                 RtsDynamicIsland.get().setExpanded(false);
-                com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController ctrl =
-                        com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get();
-                com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen bs =
-                        new com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen(ctrl);
+                com.gtnhrts.building.topdown.client.controller.ClientRtsController ctrl =
+                        com.gtnhrts.building.topdown.client.controller.ClientRtsController.get();
+                com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen bs =
+                        new com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen(ctrl);
                 mc.displayGuiScreen(bs);
                 bs.getBuilder3dHud().openDrawer("browse");
             }
@@ -263,10 +263,10 @@ public final class UiPerfBenchmarkHarness {
                 RtsConfig.uiShowNeiSidebars = true;
                 RtsTheme.select("trm-dark");
                 RtsDynamicIsland.get().setExpanded(false);
-                com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController ctrl =
-                        com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController.get();
-                com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen bs =
-                        new com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen(ctrl);
+                com.gtnhrts.building.topdown.client.controller.ClientRtsController ctrl =
+                        com.gtnhrts.building.topdown.client.controller.ClientRtsController.get();
+                com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen bs =
+                        new com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen(ctrl);
                 mc.displayGuiScreen(bs);
                 bs.openModeWheelForPreview();
             }

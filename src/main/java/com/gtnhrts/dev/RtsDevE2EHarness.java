@@ -1,20 +1,39 @@
 package com.gtnhrts.dev;
 
 import com.gtnhrts.GtnhRtsMod;
-import com.gtnhrts.baritone.BaritoneEngine;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.control.InputOverrideHandler;
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.execution.TaskManager;
+import com.gtnhrts.building.projection.GhostProjection;
+import com.gtnhrts.building.projection.ProjectionManager;
+import com.gtnhrts.building.projection.ProjectionMath;
+import com.gtnhrts.building.projection.RtsPlannerLinePanel;
+import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
+import com.gtnhrts.building.topdown.client.network.RtsClientPacketGateway;
+import com.gtnhrts.building.topdown.client.screen.standalone.BuilderScreen;
+import com.gtnhrts.compat.GtnhPlannerCompat;
+import com.gtnhrts.compat.nei.NeiBridge;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.features.mining.MiningConfig;
+import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.automation.OreMiningController;
+import com.gtnhrts.features.mining.math.GtnhOreSimMath;
+import com.gtnhrts.navigation.NavigationEngine;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.ReachabilityMap;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.gtnhrts.ui.planner.UnifiedCommandDock;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
-import com.gtnhrts.nei.NeiBridge;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionQueue;
-import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
-import com.rtsbuilding.rtsbuilding.client.network.RtsClientPacketGateway;
-import com.rtsbuilding.rtsbuilding.client.screen.standalone.BuilderScreen;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.GtMachineInspector;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
@@ -72,7 +91,7 @@ public final class RtsDevE2EHarness {
         RTS_TEST_FUNNEL_AND_SETTINGS,
         ORESIM_VERIFY_SIMULATION,
         ORESIM_TEST_GUI_AND_ESP,
-        ORESIM_TEST_BARITONE_MINING,
+        ORESIM_TEST_AUTO_MINING,
         ORESIM_TEST_TINKERS_CRAFTING,
         SMELTERY_TEST_E2E,
         I18N_ARC_TEST_E2E,
@@ -119,7 +138,7 @@ public final class RtsDevE2EHarness {
     private BlockPos3 smelteryControllerPos;
     private ItemKey smelteryIronPickKey;
     private ItemKey smelteryEnderPearlKey;
-    private com.gtnhrts.oresim.math.GtnhOreSimMath.VeinRoll oresimTargetVein;
+    private GtnhOreSimMath.VeinRoll oresimTargetVein;
     private BlockPos3 oresimChamberPos;
     private int oresimSubStep;
     private volatile boolean oresimVerifyDone;
@@ -737,7 +756,7 @@ public final class RtsDevE2EHarness {
                                 + (mc.currentScreen != null ? mc.currentScreen.getClass().getSimpleName() : "null") + ")");
                 // 通过 Hcrab 原生存储绑定数据包关联箱子 A
                 RtsClientPacketGateway.sendLinkStorage(
-                        new com.rtsbuilding.rtsbuilding.platform.math.BlockPos(rtsChestA.x, rtsChestA.y, rtsChestA.z),
+                        new com.gtnhrts.building.topdown.platform.math.BlockPos(rtsChestA.x, rtsChestA.y, rtsChestA.z),
                         true);
                 stage = Stage.RTS_TEST_BUILD_STRUCTURE;
                 stageTicks = 0;
@@ -774,15 +793,15 @@ public final class RtsDevE2EHarness {
 
                 // 从高空俯视视角通过 Hcrab 原生服务端放置管线放置一个真实方块！
                 BlockPos3 ground = rtsBaseOrigin.offset(4, -1, 0);
-                com.rtsbuilding.rtsbuilding.platform.math.RayTraceResult hit =
-                        new com.rtsbuilding.rtsbuilding.platform.math.RayTraceResult(
-                                new com.rtsbuilding.rtsbuilding.platform.math.Vec3d(ground.x + 0.5, ground.y + 1.0, ground.z + 0.5),
-                                com.rtsbuilding.rtsbuilding.platform.math.EnumFacing.UP,
-                                new com.rtsbuilding.rtsbuilding.platform.math.BlockPos(ground.x, ground.y, ground.z));
+                com.gtnhrts.building.topdown.platform.math.RayTraceResult hit =
+                        new com.gtnhrts.building.topdown.platform.math.RayTraceResult(
+                                new com.gtnhrts.building.topdown.platform.math.Vec3d(ground.x + 0.5, ground.y + 1.0, ground.z + 0.5),
+                                com.gtnhrts.building.topdown.platform.math.EnumFacing.UP,
+                                new com.gtnhrts.building.topdown.platform.math.BlockPos(ground.x, ground.y, ground.z));
                 RtsClientPacketGateway.sendPlace(hit, false, false, "minecraft:cobblestone",
                         new ItemStack(Blocks.cobblestone, 1), 0, "",
-                        new com.rtsbuilding.rtsbuilding.platform.math.Vec3d(ground.x + 0.5, ground.y + 12.0, ground.z + 0.5),
-                        new com.rtsbuilding.rtsbuilding.platform.math.Vec3d(0.0, -1.0, 0.0));
+                        new com.gtnhrts.building.topdown.platform.math.Vec3d(ground.x + 0.5, ground.y + 12.0, ground.z + 0.5),
+                        new com.gtnhrts.building.topdown.platform.math.Vec3d(0.0, -1.0, 0.0));
                 stage = Stage.RTS_TEST_BLUEPRINT_COPY;
                 stageTicks = 0;
                 rtsSubStep = 0;
@@ -837,7 +856,7 @@ public final class RtsDevE2EHarness {
 
             case ORESIM_VERIFY_SIMULATION: {
                 if (stageTicks == 20) {
-                    com.gtnhrts.oresim.OreSimManager mgr = com.gtnhrts.oresim.OreSimManager.get();
+                    MiningManager mgr = MiningManager.get();
                     boolean gotSeed = mgr.hasSeed() || mgr.tryAutoDetectSingleplayerSeed();
                     assertCheck(gotSeed && mgr.getActiveSeed() == 20261127001L,
                             "OreSim auto-detected Singleplayer seed = " + mgr.getActiveSeed());
@@ -868,10 +887,10 @@ public final class RtsDevE2EHarness {
 
             case ORESIM_TEST_GUI_AND_ESP: {
                 if (stageTicks == 5) {
-                    com.gtnhrts.oresim.OreSimConfig.espEnabled = true;
-                    com.gtnhrts.oresim.OreSimConfig.espStyle = com.gtnhrts.oresim.OreSimConfig.EspStyle.BOXES;
-                    com.gtnhrts.oresim.OreSimConfig.showVeinCenters = true;
-                    com.gtnhrts.oresim.OreSimConfig.enableAllVeins();
+                    MiningConfig.espEnabled = true;
+                    MiningConfig.espStyle = MiningConfig.EspStyle.BOXES;
+                    MiningConfig.showVeinCenters = true;
+                    MiningConfig.enableAllVeins();
                     LiquidCommanderScreen oreScr = new LiquidCommanderScreen(LiquidCommanderScreen.Route.ORESIM);
                     oreScr.openOreSimSubTab("veins");
                     mc.displayGuiScreen(oreScr);
@@ -889,16 +908,16 @@ public final class RtsDevE2EHarness {
                 } else if (stageTicks == 50) {
                     takeShot(mc, "e2e_oresim_03_cracker.png");
                     mc.displayGuiScreen(null);
-                    stage = Stage.ORESIM_TEST_BARITONE_MINING;
+                    stage = Stage.ORESIM_TEST_AUTO_MINING;
                     stageTicks = 0;
                     oresimSubStep = 0;
                 }
                 break;
             }
 
-            case ORESIM_TEST_BARITONE_MINING: {
+            case ORESIM_TEST_AUTO_MINING: {
                 if (oresimTargetVein == null || oresimChamberPos == null) {
-                    fail("No valid target GTNH ore vein chamber found for Baritone seed-mining test");
+                    fail("No valid target GTNH ore vein chamber found for Navigation seed-mining test");
                     writeReportAndShutdown(mc);
                     break;
                 }
@@ -911,31 +930,31 @@ public final class RtsDevE2EHarness {
                 if (oresimSubStep == 1 && oresimChamberReady) {
                     oresimSubStep = 2;
                     stageTicks = 0;
-                    com.gtnhrts.oresim.OreSimManager.get().invalidateSimulationCaches();
+                    MiningManager.get().invalidateSimulationCaches();
                     break;
                 }
                 if (oresimSubStep == 2 && stageTicks == 20) {
                     takeShot(mc, "e2e_oresim_04_world_esp.png");
-                    boolean started = com.gtnhrts.oresim.OreSimManager.get().getMiner()
+                    boolean started = MiningManager.get().getMiner()
                             .startMiningVein(oresimTargetVein, oresimTargetVein.vein.internalName);
-                    assertCheck(started, "BaritoneOreMiner started on predicted GTNH vein " + oresimTargetVein.vein.displayName);
+                    assertCheck(started, "OreMiningController started on predicted GTNH vein " + oresimTargetVein.vein.displayName);
                     oresimSubStep = 3;
                     stageTicks = 0;
                 } else if (oresimSubStep == 3) {
-                    com.gtnhrts.oresim.miner.BaritoneOreMiner miner = com.gtnhrts.oresim.OreSimManager.get().getMiner();
+                    OreMiningController miner = MiningManager.get().getMiner();
                     if (miner.getMinedCount() >= 1 && stageTicks >= 25) {
                         assertCheck(mc.thePlayer.inventory.currentItem == 1,
                                 "ToolSet1710 automatically selected Tinkers' Construct Pickaxe (slot 1) over nerfed vanilla pickaxe (slot 0)");
-                        pass("BaritoneOreMiner physically mined " + miner.getMinedCount()
+                        pass("OreMiningController physically mined " + miner.getMinedCount()
                                 + " predicted GTNH ore block(s) in Survival mode!");
                         takeShot(mc, "e2e_oresim_05_mining_done.png");
                         TaskManager.get().stopAll(false);
-                        assertCheck(!miner.isActive(), "TaskManager.stopAll cleanly stopped BaritoneOreMiner");
+                        assertCheck(!miner.isActive(), "TaskManager.stopAll cleanly stopped OreMiningController");
                         stage = Stage.ORESIM_TEST_TINKERS_CRAFTING;
                         stageTicks = 0;
                         oresimSubStep = 0;
                     } else if (stageTicks > 420) {
-                        fail("BaritoneOreMiner timed out before mining an ore block (mined=" + miner.getMinedCount()
+                        fail("OreMiningController timed out before mining an ore block (mined=" + miner.getMinedCount()
                                 + ", state=" + miner.getState() + ", status=" + miner.getStatusText() + ")");
                         takeShot(mc, "e2e_oresim_05_mining_timeout.png");
                         TaskManager.get().stopAll(false);
@@ -978,10 +997,10 @@ public final class RtsDevE2EHarness {
                     stageTicks = 0;
                 } else if (oresimSubStep == 3 && stageTicks == 15) {
                     // 构造燧石/木质镐的目标物品键（镐头=3 燧石，手柄=0 木头，绑定结=0 木头）
-                    List<com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec> tools =
-                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAvailableTools();
-                    com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec pickSpec = null;
-                    for (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec ts : tools) {
+                    List<TinkersRecipeBridge.ToolSpec> tools =
+                            TinkersRecipeBridge.getAvailableTools();
+                    TinkersRecipeBridge.ToolSpec pickSpec = null;
+                    for (TinkersRecipeBridge.ToolSpec ts : tools) {
                         if (ts.registryId.endsWith(":pickaxe")) {
                             pickSpec = ts;
                             break;
@@ -989,7 +1008,7 @@ public final class RtsDevE2EHarness {
                     }
                     assertCheck(pickSpec != null, "TinkersRecipeBridge discovered TConstruct:pickaxe");
                     if (pickSpec != null) {
-                        oresimTinkersTargetKey = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.createCustomToolKey(
+                        oresimTinkersTargetKey = TinkersRecipeBridge.createCustomToolKey(
                                 pickSpec, 3, 0, 0, 3);
                         boolean started = TaskManager.get().startProduction(oresimTinkersTargetKey, 1);
                         assertCheck(started, "Started multi-stage Tinkers auto-craft for 1x " + oresimTinkersTargetKey);
@@ -1051,10 +1070,10 @@ public final class RtsDevE2EHarness {
                     // 第 1 部分：在零预制金属铸模的条件下，全自动合成 1 把铁首木柄匠魂镐（TConstruct:pickaxe#tic=2,0,0）！
                     // 完整验证：空白模具 -> 雕刻石镐头木模 -> 加工石镐头 -> 冶炼炉熔融铝+铜合金化铝黄铜浇筑金模 -> 浇筑铁镐头组装
                     // -> Cast Pickaxe Head Cast (模板合成) -> Smeltery Melt Iron -> Cast Iron Pickaxe Head -> Tool Station -> Iron Pickaxe!
-                    List<com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec> tools =
-                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.getAvailableTools();
-                    com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec pickSpec = null;
-                    for (com.gtnhrts.compat.tinkers.TinkersRecipeBridge.ToolSpec ts : tools) {
+                    List<TinkersRecipeBridge.ToolSpec> tools =
+                            TinkersRecipeBridge.getAvailableTools();
+                    TinkersRecipeBridge.ToolSpec pickSpec = null;
+                    for (TinkersRecipeBridge.ToolSpec ts : tools) {
                         if (ts.registryId.endsWith(":pickaxe")) {
                             pickSpec = ts;
                             break;
@@ -1065,15 +1084,15 @@ public final class RtsDevE2EHarness {
                         writeReportAndShutdown(mc);
                         break;
                     }
-                    smelteryIronPickKey = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.createCustomToolKey(pickSpec, 2, 0, 0, 2);
+                    smelteryIronPickKey = TinkersRecipeBridge.createCustomToolKey(pickSpec, 2, 0, 0, 2);
                     ItemKey diagCastKey = ItemKey.of("TConstruct:metalPattern", 2, "Pickaxe Head Cast");
                     GtnhRtsMod.LOG.info("[E2E SMELTERY] Recipes for Pickaxe Head Cast: {}",
-                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(diagCastKey));
+                            TinkersRecipeBridge.findRecipesProducing(diagCastKey));
                     GtnhRtsMod.LOG.info("[E2E SMELTERY] Recipes for molten.brass: {}",
                             com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(ItemKey.smelteryFluid("molten.brass")));
                     GtnhRtsMod.LOG.info("[E2E SMELTERY] Recipes for molten.zinc: {}",
                             com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(ItemKey.smelteryFluid("molten.zinc")));
-                    ItemStack pickIcon = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.buildToolStackFromKey(smelteryIronPickKey);
+                    ItemStack pickIcon = TinkersRecipeBridge.buildToolStackFromKey(smelteryIronPickKey);
                     ProductionQueue.get().clear();
                     ProductionQueue.get().addOrIncrement(smelteryIronPickKey, pickIcon, 1);
                     TaskManager.get().scanAndReplanQueue();
@@ -1134,8 +1153,8 @@ public final class RtsDevE2EHarness {
                 } else if (smelterySubStep == 6 && stageTicks == 25) {
                     // Part 2: Auto-craft 1x Ender Pearl (minecraft:ender_pearl) via Casting Table (模板浇筑末影珍珠!)
                     smelteryEnderPearlKey = ItemKeyAdapter.fromStack(new ItemStack(Items.ender_pearl, 1));
-                    List<com.gtnhrts.recipe.RecipeStep> epRecs =
-                            com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findRecipesProducing(smelteryEnderPearlKey);
+                    List<RecipeStep> epRecs =
+                            TinkersRecipeBridge.findRecipesProducing(smelteryEnderPearlKey);
                     pass("TinkersRecipeBridge found " + epRecs.size() + " casting recipe(s) for Ender Pearl: " + epRecs);
                     StationRegistry.get().scanAroundPlayer();
                     smelterySubStep = 7;
@@ -1233,7 +1252,7 @@ public final class RtsDevE2EHarness {
 
     private void dumpKeyReachability(Minecraft mc) {
         try {
-            com.gtnhrts.recipe.ReachabilityMap rm = com.gtnhrts.recipe.InGameRecipeSource.get().computeReachability(
+            ReachabilityMap rm = InGameRecipeSource.get().computeReachability(
                     StationRegistry.get().collectAvailableStock(mc.thePlayer),
                     StationRegistry.get().getStations());
             String[] fluids = {"water", "oxygen", "hydrogen", "chlorine", "hydrochloricacid", "sulfuricacid",
@@ -1323,8 +1342,8 @@ public final class RtsDevE2EHarness {
             for (Object[] sp : subProbes) {
                 ItemKey pk = sp[1] instanceof ItemKey ? (ItemKey) sp[1] : ItemKeyAdapter.fromStack((ItemStack) sp[1]);
                 if (pk == null) continue;
-                ProductionPlan subPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
-                        pk, (Integer) sp[2], true, stock, stations, com.gtnhrts.recipe.InGameRecipeSource.get());
+                ProductionPlan subPlan = ProductionPlanner.plan(
+                        pk, (Integer) sp[2], true, stock, stations, InGameRecipeSource.get());
                 String line = "[SUBPLAN] " + sp[0] + " => " + (subPlan.success ? ("OK (" + subPlan.stages.size() + " stages)") : ("FAIL: " + subPlan.summary));
                 reportLines.add(line);
                 GtnhRtsMod.LOG.info(line);
@@ -1334,15 +1353,15 @@ public final class RtsDevE2EHarness {
                     }
                 }
                 if ("Oxygen10k".equals(sp[0]) && !subPlan.success) {
-                    List<com.gtnhrts.recipe.RecipeStep> oxyRecs = com.gtnhrts.recipe.InGameRecipeSource.get()
+                    List<RecipeStep> oxyRecs = InGameRecipeSource.get()
                             .findRecipesProducing(ItemKey.fluid("oxygen", "Oxygen"));
                     reportLines.add("  [OXY CANDIDATES] total=" + oxyRecs.size()
                             + " cellEmptyDepth=" + rm.getDepth(ItemKeyAdapter.fromStack(gregtech.api.enums.ItemList.Cell_Empty.get(1))));
                     int shown = 0;
-                    for (com.gtnhrts.recipe.RecipeStep r : oxyRecs) {
+                    for (RecipeStep r : oxyRecs) {
                         int rd = rm.getRecipeDepth(r);
                         boolean hasWater = false;
-                        for (com.gtnhrts.recipe.IngredientSpec in : r.inputs) {
+                        for (IngredientSpec in : r.inputs) {
                             if (!in.alternatives.isEmpty() && "water".equals(in.alternatives.get(0).getFluidName())) hasWater = true;
                         }
                         if (hasWater || shown < 10) {
@@ -1358,7 +1377,7 @@ public final class RtsDevE2EHarness {
         }
     }
 
-    private void dumpDiagnosticTree(com.gtnhrts.recipe.RecipeTreeNode node, int depth) {
+    private void dumpDiagnosticTree(RecipeTreeNode node, int depth) {
         if (node == null || depth > 8) return;
         StringBuilder indent = new StringBuilder();
         for (int i = 0; i < depth; i++) indent.append("  ");
@@ -1368,7 +1387,7 @@ public final class RtsDevE2EHarness {
             GtnhRtsMod.LOG.warn("[E2E DIAG] {}{}{} x{} ({})",
                     indent, node.missing ? "[MISS] " : "[OK] ", node.item.displayName, node.requiredCount, node.statusNote);
         }
-        for (com.gtnhrts.recipe.RecipeTreeNode c : node.children) {
+        for (RecipeTreeNode c : node.children) {
             dumpDiagnosticTree(c, depth + 1);
         }
     }
@@ -1391,7 +1410,7 @@ public final class RtsDevE2EHarness {
                 oresimVerifyDone = true;
                 return;
             }
-            String dimName = com.gtnhrts.oresim.GtnhOreSimulator.getDimensionName(ws);
+            String dimName = GtnhOreSimulator.getDimensionName(ws);
             int pcx = ((int) Math.floor(playerX)) >> 4;
             int pcz = ((int) Math.floor(playerZ)) >> 4;
 
@@ -1402,27 +1421,27 @@ public final class RtsDevE2EHarness {
                 }
             }
 
-            List<com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult> veins =
-                    com.gtnhrts.oresim.GtnhOreSimulator.findNearestVeins(
+            List<GtnhOreSimulator.VeinSearchResult> veins =
+                    GtnhOreSimulator.findNearestVeins(
                             worldSeed, 0, dimName, playerX, playerZ, 6, "", 16, ws);
             assertCheck(!veins.isEmpty(), "OreSim predicted nearby Overworld GTNH veins (" + veins.size() + " found)");
 
             int bestSolidChecked = 0;
             int bestExactMatched = 0;
-            com.gtnhrts.oresim.math.GtnhOreSimMath.VeinRoll bestRoll = null;
+            GtnhOreSimMath.VeinRoll bestRoll = null;
             BlockPos3 bestSampleOre = null;
 
-            for (com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult r : veins) {
-                com.gtnhrts.oresim.math.GtnhOreSimMath.VeinRoll roll = r.roll;
+            for (GtnhOreSimulator.VeinSearchResult r : veins) {
+                GtnhOreSimMath.VeinRoll roll = r.roll;
                 // 确保中心区块已完成加载
                 ws.getChunkFromChunkCoords(roll.oreseedX, roll.oreseedZ);
-                List<com.gtnhrts.oresim.math.GtnhOreSimMath.PredictedOre> sim = new ArrayList<>();
-                com.gtnhrts.oresim.math.GtnhOreSimMath.simulateVeinInChunk(roll, roll.oreseedX, roll.oreseedZ, sim);
+                List<GtnhOreSimMath.PredictedOre> sim = new ArrayList<>();
+                GtnhOreSimMath.simulateVeinInChunk(roll, roll.oreseedX, roll.oreseedZ, sim);
 
                 int solidChecked = 0;
                 int exactMatched = 0;
                 BlockPos3 sampleOre = null;
-                for (com.gtnhrts.oresim.math.GtnhOreSimMath.PredictedOre po : sim) {
+                for (GtnhOreSimMath.PredictedOre po : sim) {
                     if (po.y < 5 || po.y > 120) continue;
                     net.minecraft.block.Block blk = ws.getBlock(po.x, po.y, po.z);
                     if (blk == null || blk == Blocks.air || blk.getMaterial().isLiquid()
@@ -1470,8 +1489,8 @@ public final class RtsDevE2EHarness {
                     int cz = pcz + dz;
                     net.minecraft.world.chunk.Chunk srvChunk = ws.getChunkFromChunkCoords(cx, cz);
                     net.minecraftforge.fluids.FluidStack real = gregtech.common.UndergroundOil.undergroundOilReadInformation(srvChunk);
-                    com.gtnhrts.oresim.GtnhOreSimulator.PredictedOilField pred =
-                            com.gtnhrts.oresim.GtnhOreSimulator.predictOilAtChunk(worldSeed, 0, cx, cz, playerX, playerZ);
+                    GtnhOreSimulator.PredictedOilField pred =
+                            GtnhOreSimulator.predictOilAtChunk(worldSeed, 0, cx, cz, playerX, playerZ);
                     oilChecked++;
                     if (real == null && (pred == null || pred.litersPerCycle == 0)) {
                         oilExact++;
@@ -1699,7 +1718,7 @@ public final class RtsDevE2EHarness {
             // 强制触发 SmelteryLogic 结构校验并立即同步至客户端
             if (ctrlTe != null) {
                 ctrlTe.getClass().getMethod("checkValidPlacement").invoke(ctrlTe);
-                boolean valid = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isValidSmeltery(ctrlTe);
+                boolean valid = TinkersRecipeBridge.isValidSmeltery(ctrlTe);
                 GtnhRtsMod.LOG.info("[E2E SMELTERY] Built Smeltery@{} validStructure={}", smelteryControllerPos, valid);
             }
             for (int dx = -2; dx <= 2; dx++) {
@@ -1861,7 +1880,7 @@ public final class RtsDevE2EHarness {
                 assertCheck(wroughtIron != null, "Resolved GTNH WroughtIron ingot");
                 if (wroughtIron != null) {
                     ItemKey wiKey = ItemKeyAdapter.fromStack(wroughtIron);
-                    List<com.gtnhrts.recipe.RecipeStep> wiRecipes = com.gtnhrts.recipe.InGameRecipeSource.get().findRecipesProducing(wiKey);
+                    List<RecipeStep> wiRecipes = InGameRecipeSource.get().findRecipesProducing(wiKey);
                     // 直接向当前整合包的熔炉查询铁粉产物，再核对每个声称能烧出铸铁锭的输入。
                     ItemStack ironDust = GtMachineInspector.isGregTechLoaded()
                             ? gregtech.api.util.GTOreDictUnificator.get(gregtech.api.enums.OrePrefixes.dust, gregtech.api.enums.Materials.Iron, 1)
@@ -1869,8 +1888,8 @@ public final class RtsDevE2EHarness {
                     assertCheck(ironDust != null, "Resolved iron dust for cast iron furnace regression");
                     if (ironDust != null) {
                         ItemStack actual = net.minecraft.item.crafting.FurnaceRecipes.smelting().getSmeltingResult(ironDust);
-                        for (com.gtnhrts.recipe.RecipeStep rs : wiRecipes) {
-                            if (rs.kind == com.gtnhrts.recipe.RecipeStep.Kind.SMELTING
+                        for (RecipeStep rs : wiRecipes) {
+                            if (rs.kind == RecipeStep.Kind.SMELTING
                                     && rs.inputs.get(0).accepts(ItemKeyAdapter.fromStack(ironDust))) {
                                 assertCheck(ItemKeyAdapter.stackMatches(actual, wiKey) && actual.stackSize == rs.primaryOutputCount,
                                         "Iron dust must smelt into the declared cast iron output: " + rs.recipeId);
@@ -1879,12 +1898,12 @@ public final class RtsDevE2EHarness {
                     }
                     boolean foundArcNonRecycle = false;
                     boolean foundArcRecycle = false;
-                    for (com.gtnhrts.recipe.RecipeStep rs : wiRecipes) {
+                    for (RecipeStep rs : wiRecipes) {
                         if ("gt.recipe.arcfurnace".equals(rs.machineId)) {
                             if (rs.isRecycle) {
                                 foundArcRecycle = true;
                             } else {
-                                for (com.gtnhrts.recipe.IngredientSpec sp : rs.inputs) {
+                                for (IngredientSpec sp : rs.inputs) {
                                     if (!sp.alternatives.isEmpty() && sp.alternatives.get(0).matches(ItemKeyAdapter.fromStack(ironIngot))) {
                                         foundArcNonRecycle = true;
                                     }
@@ -1899,8 +1918,8 @@ public final class RtsDevE2EHarness {
                     java.util.Map<ItemKey, Integer> stock = new java.util.LinkedHashMap<>();
                     stock.put(ItemKeyAdapter.fromStack(ironIngot), 16);
                     stock.put(ItemKey.fluid("oxygen", "氧气"), 4000);
-                    ProductionPlan arcPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
-                            wiKey, 4, true, stock, stations, com.gtnhrts.recipe.InGameRecipeSource.get());
+                    ProductionPlan arcPlan = ProductionPlanner.plan(
+                            wiKey, 4, true, stock, stations, InGameRecipeSource.get());
                     assertCheck(arcPlan.success, "Arc Furnace Wrought Iron plan succeeded: " + arcPlan.summary);
                     if (arcPlan.success && !arcPlan.stages.isEmpty()) {
                         assertCheck("gt.recipe.arcfurnace".equals(arcPlan.stages.get(0).recipe.machineId),
@@ -1940,7 +1959,7 @@ public final class RtsDevE2EHarness {
                     mc.displayGuiScreen(new LiquidCommanderScreen(LiquidCommanderScreen.Route.TINKERS));
                 } else if (stageTicks == 60) {
                     takeShot(mc, "e2e_zh_04_tinkers.png");
-                    com.gtnhrts.oresim.OreSimManager.get().tryAutoDetectSingleplayerSeed();
+                    MiningManager.get().tryAutoDetectSingleplayerSeed();
                     LiquidCommanderScreen s = new LiquidCommanderScreen(LiquidCommanderScreen.Route.ORESIM);
                     s.openOreSimSubTab("veins");
                     mc.displayGuiScreen(s);
@@ -2169,17 +2188,17 @@ public final class RtsDevE2EHarness {
         if (projectionSubStep == 1) {
             if (!projectionWorkshopReady) return;
             if (stageTicks < 35) return;
-            boolean plannerLoaded = com.gtnhrts.compat.GtnhPlannerCompat.isLoaded();
+            boolean plannerLoaded = GtnhPlannerCompat.isLoaded();
             assertCheck(plannerLoaded, "GTNH Planner mod detected live via GtnhPlannerCompat.isLoaded()");
-            List<String> planNames = com.gtnhrts.compat.GtnhPlannerCompat.listPlanNames();
-            com.gtnhrts.compat.GtnhPlannerCompat.PlannerLineSnapshot snap =
-                    com.gtnhrts.compat.GtnhPlannerCompat.readActiveProductionLine();
+            List<String> planNames = GtnhPlannerCompat.listPlanNames();
+            GtnhPlannerCompat.PlannerLineSnapshot snap =
+                    GtnhPlannerCompat.readActiveProductionLine();
             pass("GtnhPlannerCompat queried live without exception (plans=" + planNames.size()
                     + ", active=" + (snap != null ? snap.planName + " machines=" + snap.totalMachineCount : "null") + ")");
 
-            com.gtnhrts.projection.ProjectionManager.get().clearAll();
-            com.gtnhrts.projection.ProjectionManager.get().setAutoBuildEnabled(false);
-            com.gtnhrts.projection.RtsPlannerLinePanel.get().setOpen(true);
+            ProjectionManager.get().clearAll();
+            ProjectionManager.get().setAutoBuildEnabled(false);
+            RtsPlannerLinePanel.get().setOpen(true);
             RtsClientPacketGateway.sendToggleCamera(false);
             projectionSubStep = 2;
             stageTicks = 0;
@@ -2201,10 +2220,10 @@ public final class RtsDevE2EHarness {
                                 && mc.renderViewEntity != mc.thePlayer,
                         "Pure-client RTS camera active without server entity (renderViewEntity="
                                 + (mc.renderViewEntity != null ? mc.renderViewEntity.getClass().getSimpleName() : "null") + ")");
-                assertCheck(!com.rtsbuilding.rtsbuilding.client.screen.input.CameraInputHandler.isRotateDragActionMouse(1),
+                assertCheck(!com.gtnhrts.building.topdown.client.screen.input.CameraInputHandler.isRotateDragActionMouse(1),
                         "Right-click-hold camera rotation is completely disabled");
-                assertCheck(com.gtnhrts.projection.ProjectionMath.CTRL_MOUSE_RAW_SCALE <= 0.15F,
-                        "Ctrl+Mouse camera sensitivity lowered (scale=" + com.gtnhrts.projection.ProjectionMath.CTRL_MOUSE_RAW_SCALE + ")");
+                assertCheck(ProjectionMath.CTRL_MOUSE_RAW_SCALE <= 0.15F,
+                        "Ctrl+Mouse camera sensitivity lowered (scale=" + com.gtnhrts.building.projection.ProjectionMath.CTRL_MOUSE_RAW_SCALE + ")");
                 assertCheck(bs.canUseQuickBuild(),
                         "A5 QuickBuild always unlocked in pure-client projection mode");
                 assertCheck(bs.canUseRangeCulling(),
@@ -2220,37 +2239,37 @@ public final class RtsDevE2EHarness {
                         "RTS camera rotation updates immediately (yaw " + yawBefore + " -> " + yawAfter + ")");
 
                 // 测试放置朝向旋转（北 N -> 东 E）
-                com.gtnhrts.projection.ProjectionManager.get().setPlacementFacing(net.minecraftforge.common.util.ForgeDirection.NORTH);
+                ProjectionManager.get().setPlacementFacing(net.minecraftforge.common.util.ForgeDirection.NORTH);
                 net.minecraftforge.common.util.ForgeDirection rotatedPlace =
-                        com.gtnhrts.projection.ProjectionManager.get().rotatePlacementFacing(1);
+                        ProjectionManager.get().rotatePlacementFacing(1);
                 assertCheck(rotatedPlace == net.minecraftforge.common.util.ForgeDirection.EAST,
                         "Projection placement facing rotates clockwise (NORTH -> " + rotatedPlace + ")");
                 takeShot(mc, "e2e_proj_01_rts_builder_ui.png");
 
                 // 测试 D3 客户端撤销功能：添加一个临时虚影投影并执行 Ctrl+Z 撤销！
                 BlockPos3 tempUndoPos = new BlockPos3(projTargetFurnace.x + 1, projTargetFurnace.y, projTargetFurnace.z);
-                com.gtnhrts.projection.ProjectionManager.get().addProjection(
+                ProjectionManager.get().addProjection(
                         mc.theWorld, tempUndoPos, new ItemStack(Blocks.cobblestone, 1, 0),
                         net.minecraftforge.common.util.ForgeDirection.NORTH, "UndoTest", true);
-                assertCheck(com.gtnhrts.projection.ProjectionManager.get().size() == 1,
+                assertCheck(ProjectionManager.get().size() == 1,
                         "Temporary projection added before undo check");
-                boolean undone = com.gtnhrts.projection.ProjectionManager.get().undoLastAction();
-                assertCheck(undone && com.gtnhrts.projection.ProjectionManager.get().size() == 0,
+                boolean undone = ProjectionManager.get().undoLastAction();
+                assertCheck(undone && ProjectionManager.get().size() == 0,
                         "D3 pure-client Ctrl+Z undo cleanly removes last ghost projection");
 
                 // 投影放置 1 个铁块（背包与箱子中均为 0 -> 必须用 9 个铁锭在 LV 压缩机中自动合成！）
                 // + 1 台初始朝北放置、随后原地旋转为朝东的 GT LV 化学反应釜！
-                com.gtnhrts.projection.ProjectionManager.get().addProjection(
+                ProjectionManager.get().addProjection(
                         mc.theWorld, projTargetFurnace, new ItemStack(Blocks.iron_block, 1, 0),
                         net.minecraftforge.common.util.ForgeDirection.SOUTH, "E2E产线", true);
                 ItemStack gtChemProto = GtMachineInspector.isGregTechLoaded()
                         ? gregtech.api.enums.ItemList.Machine_LV_ChemicalReactor.get(1)
                         : new ItemStack(Blocks.crafting_table, 1, 0);
-                com.gtnhrts.projection.ProjectionManager.get().addProjection(
+                ProjectionManager.get().addProjection(
                         mc.theWorld, projTargetChest, gtChemProto,
                         net.minecraftforge.common.util.ForgeDirection.NORTH, "E2E产线", true);
-                com.gtnhrts.projection.GhostProjection rotatedProj =
-                        com.gtnhrts.projection.ProjectionManager.get().rotateProjection(projTargetChest, 1, true);
+                GhostProjection rotatedProj =
+                        ProjectionManager.get().rotateProjection(projTargetChest, 1, true);
                 assertCheck(rotatedProj != null
                                 && rotatedProj.getDesiredFacing() == net.minecraftforge.common.util.ForgeDirection.EAST,
                         "Already-placed GhostProjection rotates in-place (NORTH -> "
@@ -2260,13 +2279,13 @@ public final class RtsDevE2EHarness {
                         "Non-cheat verified: Iron Block projection is client-side ghost only (still AIR in world)");
                 assertCheck(mc.theWorld.isAirBlock(projTargetChest.x, projTargetChest.y, projTargetChest.z),
                         "Non-cheat verified: GT LV Chemical Reactor projection is client-side ghost only (still AIR in world)");
-                assertCheck(com.gtnhrts.projection.ProjectionManager.get().size() == 2,
+                assertCheck(ProjectionManager.get().size() == 2,
                         "ProjectionManager holds 2 active ghost projections");
             } else if (stageTicks == 40) {
                 takeShot(mc, "e2e_proj_02_ghosts_in_rts.png");
                 // 将底部统一指挥坞切换至 STATIONS 工作站标签页（展示 GTNH Planner 配色的格雷电压等级标签！）
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
-                bs.getUnifiedDock().setActiveTab(com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.STATIONS);
+                bs.getUnifiedDock().setActiveTab(UnifiedCommandDock.DockTab.STATIONS);
             } else if (stageTicks == 52) {
                 takeShot(mc, "e2e_proj_02b_unified_dock_stations.png");
                 // 使用真实的铁块生产方案预览配方树标签页（GTNH Planner 点阵黑曜石画布 + 物料清单 BoM！）
@@ -2274,14 +2293,14 @@ public final class RtsDevE2EHarness {
                 ItemStack ironBlockSt = new ItemStack(Blocks.iron_block, 1, 0);
                 ProductionQueue.get().clear();
                 ProductionQueue.get().addOrIncrement(ItemKeyAdapter.fromStack(ironBlockSt), ironBlockSt, 1);
-                bs.getUnifiedDock().setActiveTab(com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.RECIPE_TREE);
+                bs.getUnifiedDock().setActiveTab(UnifiedCommandDock.DockTab.RECIPE_TREE);
                 TaskManager.get().scanAndReplanQueue();
             } else if (stageTicks == 66) {
                 takeShot(mc, "e2e_proj_02c_unified_dock_tree.png");
                 // 在窄窗口 GUI 缩放 4 下预览蓝图标签页（验证与两侧 NEI 面板零重叠！）
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
                 ProductionQueue.get().clear();
-                bs.getUnifiedDock().setActiveTab(com.gtnhrts.ui.planner.UnifiedCommandDock.DockTab.BLUEPRINTS);
+                bs.getUnifiedDock().setActiveTab(UnifiedCommandDock.DockTab.BLUEPRINTS);
             } else if (stageTicks == 78) {
                 takeShot(mc, "e2e_proj_02d_unified_dock_blueprints.png");
                 // 单独测试 QuickBuild 悬浮窗（必须严格限制在底部指挥坞上方，并带滚动条！）
@@ -2299,7 +2318,7 @@ public final class RtsDevE2EHarness {
                 BuilderScreen bs = (BuilderScreen) mc.currentScreen;
                 bs.closeGearMenu();
                 bs.getUnifiedDock().collapseToWorld();
-                com.gtnhrts.projection.ProjectionManager.get().setAutoBuildEnabled(true);
+                ProjectionManager.get().setAutoBuildEnabled(true);
                 projectionSubStep = 3;
                 stageTicks = 0;
             }
@@ -2311,7 +2330,7 @@ public final class RtsDevE2EHarness {
             if (!(mc.currentScreen instanceof BuilderScreen)) {
                 projectionStayedInRtsGui = false;
             }
-            if (!projectionSilentMidShotTaken && com.gtnhrts.execution.HeadlessContainerHelper.isServerContainerOpen(mc)) {
+            if (!projectionSilentMidShotTaken && HeadlessContainerHelper.isServerContainerOpen(mc)) {
                 projectionSilentMidShotTaken = true;
                 takeShot(mc, "e2e_proj_02g_silent_container_in_rts.png");
             }
@@ -2319,9 +2338,9 @@ public final class RtsDevE2EHarness {
                     ? gregtech.api.enums.ItemList.Machine_LV_ChemicalReactor.get(1)
                     : new ItemStack(Blocks.crafting_table, 1, 0);
             boolean craftedBlockBuilt = mc.theWorld.getBlock(projTargetFurnace.x, projTargetFurnace.y, projTargetFurnace.z) == Blocks.iron_block;
-            boolean gtMachineBuilt = com.gtnhrts.projection.ProjectionManager.matchesWorldBlock(
+            boolean gtMachineBuilt = ProjectionManager.matchesWorldBlock(
                     mc.theWorld, projTargetChest, gtChemProto);
-            int remaining = com.gtnhrts.projection.ProjectionManager.get().size();
+            int remaining = ProjectionManager.get().size();
             if (craftedBlockBuilt && gtMachineBuilt && remaining == 0) {
                 assertCheck(projectionStayedInRtsGui,
                         "GUI-less RTS mode verified: BuilderScreen stayed continuously open with ZERO chest/machine GUI popups!");
@@ -2342,7 +2361,7 @@ public final class RtsDevE2EHarness {
                                         + actualFront + ", outputSide=" + gtTe.getFrontFacing() + ")");
                     }
                 }
-                pass("Legit GT5u Auto-Craft (LV Compressor -> Iron Block) + Baritone Physical Placement built BOTH Iron Block & GT LV Chemical Reactor in Survival!");
+                pass("Legit GT5u Auto-Craft (LV Compressor -> Iron Block) + Physical Placement built BOTH Iron Block & GT LV Chemical Reactor in Survival!");
                 if (!ClientRtsController.get().isEnabled()) {
                     RtsClientPacketGateway.sendToggleCamera(false);
                 }

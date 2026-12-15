@@ -1,6 +1,6 @@
 # GTNH RTS Commander (`gtnhrts`)
 
-> Pure client-side RTS automation, multi-stage crafting, 3D building, Tinkers' Construct & OreSim mod for **Minecraft 1.7.10 / GregTech: New Horizons (GTNH) 2.9.x** (Java 17–26).
+> Pure client-side RTS automation, multi-stage crafting, 3D building, Tinkers' Construct & ore prospecting for **Minecraft 1.7.10 / GregTech: New Horizons (GTNH) 2.9.x** (Java 17–26).
 > 面向 **GT: New Horizons 2.9.x**（Java 17–26）的纯客户端 RTS 自动化指挥、多阶段合成、3D 上帝视角建造与种子雷达模组。
 
 [![Build & Test](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
@@ -20,7 +20,7 @@
   - 按 `G` 进入俯视 3D 建造空间：单方块/多方块全息投影预览（支持 `R` 旋转、`P` 钉选、连点堆叠）、安全 1×1 防误拆拆除队列、主动框选与箱子读取白/黑/被动产线名单联动。
 - **生态与辅助子系统**
   - **CropsNH 农业育种 & 林业/Gendustry 养蜂**、**Thaumcraft 4 研究台自动解题**。
-  - **OreSim & SeedCracker 矿脉/油田雷达**：实时预测与辅助定位矿脉。
+  - **矿脉和油田雷达**：实时预测与辅助定位矿脉。
   - **本地 HTTP+JSON AI API（端口 `127.0.0.1:25575`）**：参见 [UI_API_REFERENCE.md](UI_API_REFERENCE.md)。
 
 ---
@@ -53,9 +53,22 @@
 
 ```text
 gtnhrts/
-├── src/main/java/com/gtnhrts/       # 核心纯客户端自动化、规划、NEI、OreSim、UI、Mixins
-├── src/main/java/com/rtsbuilding/   # 内置 RTS Building: Build From Above 3D 视角与投影建造核心
-├── src/uiCore/ & src/uiKit/         # Liquid Glass UI 渲染引擎与组件库
+├── src/main/java/com/gtnhrts/       # 模组入口、代理和全局配置
+│   ├── client/                     # 快捷键、输入保护、事件注册和数据预热
+│   ├── world/                      # 通用坐标、机器识别、工作站和仓储
+│   ├── navigation/                 # 寻路目标、路径计算、移动控制和路线绘制
+│   ├── production/                 # recipe 规划配方，execution 执行任务，lines 管理产线
+│   ├── building/                   # topdown 俯视建造，projection 投影和拆除
+│   ├── features/                   # mining 矿脉和挖矿，crops 作物，bees 蜜蜂，thaumcraft 神秘时代
+│   ├── ui/                         # 指挥界面、叠加提示、主题和动画
+│   ├── api/ui/                     # 界面调用各项功能的公开接口
+│   ├── ai/                         # 指挥官和本地工具接口
+│   ├── compat/                     # 外部模组适配和可选注入加载器
+│   ├── mixin/                      # early 启动时注入，late 按模组加载情况注入
+│   ├── network/                    # 网络接口
+│   └── dev/                        # 开发调试和实机测试
+├── src/uiCore/java/com/gtnhrts/ui/core/  # 通用界面基础能力
+├── src/uiKit/java/com/gtnhrts/ui/kit/    # 可复用界面组件和布局
 ├── src/main/resources/              # Mixin 配置、mcmod.info、zh_CN / en_US 本地化文件
 ├── src/test/java/com/gtnhrts/       # 无头 JUnit 5 回归测试套件
 ├── ui-template/                     # UI 设计稿原型与样式参考
@@ -66,13 +79,15 @@ gtnhrts/
 
 | 想看什么 | 从哪里开始 |
 | --- | --- |
-| 玩家如何找路、沿路移动 | [BaritoneEngine](src/main/java/com/gtnhrts/baritone/BaritoneEngine.java) 是入口，[AStarPathFinder](src/main/java/com/gtnhrts/baritone/pathing/AStarPathFinder.java) 算路，[PathExecutor](src/main/java/com/gtnhrts/baritone/pathing/PathExecutor.java) 执行每一步。 |
-| 地上的蓝色引路线 | [PathRenderer](src/main/java/com/gtnhrts/baritone/render/PathRenderer.java) 读取当前路线和执行进度，[GuideRibbon](src/main/java/com/gtnhrts/baritone/render/GuideRibbon.java) 负责圆角、线宽、颜色和流光。 |
-| 仓储取料 | [ChestIndexAction](src/main/java/com/gtnhrts/execution/actions/ChestIndexAction.java) 建立箱子索引，[StorageFetchAction](src/main/java/com/gtnhrts/execution/actions/StorageFetchAction.java) 执行取料。 |
-| 生产计划和任务调度 | [ProductionPlanner](src/main/java/com/gtnhrts/recipe/ProductionPlanner.java) 规划生产，[TaskManager](src/main/java/com/gtnhrts/execution/TaskManager.java) 管理执行。 |
-| 矿脉预测 | [oresim](src/main/java/com/gtnhrts/oresim) 包含预测逻辑，从 `OreSimManager` 开始读。 |
+| 游戏启动和事件监听 | 从 [ClientProxy](src/main/java/com/gtnhrts/ClientProxy.java) 进入 [ClientEventRegistrar](src/main/java/com/gtnhrts/client/lifecycle/ClientEventRegistrar.java)。俯视建造由 [BuildingModule](src/main/java/com/gtnhrts/building/topdown/BuildingModule.java) 单独初始化。两个入口共用 Forge 的 `ASMDataTable`，分开注册各自的 `@SubscribeEvent` 监听器。 |
+| 点击坐标后发生了什么 | [WorldNavUiApi](src/main/java/com/gtnhrts/api/ui/WorldNavUiApi.java) 和 [AiToolExecutor](src/main/java/com/gtnhrts/ai/AiToolExecutor.java) 都调用 `TaskManager.walkTo`。半径为零时走到目标格，有半径时到附近即可。 |
+| 玩家如何找路、沿路移动 | [NavigationEngine](src/main/java/com/gtnhrts/navigation/NavigationEngine.java) 是入口，[AStarPathFinder](src/main/java/com/gtnhrts/navigation/pathing/AStarPathFinder.java) 算路，[PathExecutor](src/main/java/com/gtnhrts/navigation/pathing/PathExecutor.java) 执行每一步。 |
+| 地上的蓝色引路线 | [PathRenderer](src/main/java/com/gtnhrts/navigation/render/PathRenderer.java) 读取当前路线和执行进度，[GuideRibbon](src/main/java/com/gtnhrts/navigation/render/GuideRibbon.java) 负责圆角、线宽、颜色和流光。 |
+| 仓储取料 | [ChestIndexAction](src/main/java/com/gtnhrts/production/execution/actions/ChestIndexAction.java) 建立箱子索引，[StorageFetchAction](src/main/java/com/gtnhrts/production/execution/actions/StorageFetchAction.java) 执行取料。 |
+| 生产计划和任务调度 | [ProductionPlanner](src/main/java/com/gtnhrts/production/recipe/ProductionPlanner.java) 规划生产，[TaskManager](src/main/java/com/gtnhrts/production/execution/TaskManager.java) 管理执行。 |
+| 矿脉预测 | [features/mining](src/main/java/com/gtnhrts/features/mining) 包含预测逻辑，从 `MiningManager` 开始读。 |
 | 蜜蜂、作物、神秘时代和匠魂 | [features](src/main/java/com/gtnhrts/features) 按玩法拆为 `bees`、`crops`、`thaumcraft`；[compat/tinkers](src/main/java/com/gtnhrts/compat/tinkers) 对接匠魂。 |
-| 指挥界面 | [ui/planner](src/main/java/com/gtnhrts/ui/planner) 集中放置指挥面板、规划树布局及主题。 |
+| 指挥界面 | [ui/screen](src/main/java/com/gtnhrts/ui/screen) 负责页面和交互，规划树布局在 [ui/planner](src/main/java/com/gtnhrts/ui/planner)。 |
 
 ---
 

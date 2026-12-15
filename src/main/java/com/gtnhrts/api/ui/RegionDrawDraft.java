@@ -1,8 +1,10 @@
 package com.gtnhrts.api.ui;
 
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.lines.ProductionLine;
+import com.gtnhrts.features.crops.CropsFarmZone;
+import com.gtnhrts.features.crops.CropsFarmZoneStore;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.world.BlockPos3;
 
 /**
  * 纯 Java、无头环境安全的跨包契约，用于桥接 2D 路由 5（仓储白名单 / 黑名单 / 被动保护）
@@ -44,7 +46,7 @@ public final class RegionDrawDraft {
         this.kind = kind != null ? kind : TargetKind.STORAGE_WHITELIST;
         this.farmId = this.kind == TargetKind.CROP_FARM ? existingLineId : null;
         this.farmWorld = this.kind == TargetKind.CROP_FARM
-                ? com.gtnhrts.features.crops.CropsFarmZoneStore.get().worldId() : null;
+                ? CropsFarmZoneStore.get().worldId() : null;
         this.label = (label == null || label.trim().isEmpty()) ? defaultLabelFor(this.kind, lineMode) : label.trim();
         this.lineMode = lineMode;
         this.existingLineId = (this.kind != TargetKind.PRODUCTION_LINE || existingLineId == null || existingLineId.trim().isEmpty()) ? null : existingLineId.trim();
@@ -200,10 +202,10 @@ public final class RegionDrawDraft {
             case CROP_FARM: {
                 int y = farmCropY(min,max);
                 if (y < 0) return UiActionResult.fail("INVALID_FARM", "请在同一高度点选两块地面，农田至少 3×3，地面 Y 为 2–249");
-                com.gtnhrts.features.crops.CropsFarmZoneStore store = com.gtnhrts.features.crops.CropsFarmZoneStore.get();
+                CropsFarmZoneStore store = CropsFarmZoneStore.get();
                 if (draft.farmWorld.isEmpty() || !draft.farmWorld.equals(store.worldId()))
                     return UiActionResult.fail("WORLD_CHANGED", "当前世界或维度已改变，请取消后重选");
-                com.gtnhrts.features.crops.CropsFarmZone old = store.getZone(draft.farmId);
+                CropsFarmZone old = store.getZone(draft.farmId);
                 if (draft.farmId != null && old == null) return UiActionResult.fail("MISSING_FARM", "农田已删除，请重新选择");
                 if (old != null && CropsUiApi.get().getStatus().active)
                     return UiActionResult.fail("BUSY", "请停止育种后再重划农田");

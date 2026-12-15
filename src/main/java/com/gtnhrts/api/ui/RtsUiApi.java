@@ -2,18 +2,18 @@ package com.gtnhrts.api.ui;
 
 import com.gtnhrts.Tags;
 import com.gtnhrts.ai.AiAgentController;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.features.bees.BeeBreedingAutoController;
+import com.gtnhrts.building.projection.DemolitionManager;
+import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.features.bees.BeeBreedingAutoController;
 import com.gtnhrts.features.crops.CropsNhAutoController;
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.lines.ProductionLineStore;
-import com.gtnhrts.oresim.OreSimManager;
-import com.gtnhrts.projection.DemolitionManager;
-import com.gtnhrts.projection.ProjectionManager;
+import com.gtnhrts.features.mining.MiningManager;
 import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StorageAccessConfig;
 import net.minecraft.client.Minecraft;
@@ -31,10 +31,10 @@ import net.minecraft.client.Minecraft;
  *   <li>{@link #crops()} — CropsNH 突变规划器、自动农田建造、双层底块狙击与属性育种升级</li>
  *   <li>{@link #bees()} — Forestry/Gendustry 自动蜜蜂培育</li>
  *   <li>{@link #tc4()} — Thaumcraft 4 研究台自动解谜器</li>
- *   <li>{@link #oresim()} — 种子管理、矿脉/石油预测、ESP 透视配置与 Baritone 自动挖矿</li>
+ *   <li>{@link #oresim()} — 种子管理、矿脉/石油预测、ESP 透视配置与自动挖矿</li>
  *   <li>{@link #lines()} — 黑盒产线、被动产线与单机代理生产线</li>
  *   <li>{@link #tinkers()} — Tinkers' Construct 自定义工具与冶炼炉自动化</li>
- *   <li>{@link #world()} — 玩家坐标、准星目标、Baritone 寻路行走、扳手连接与 RTS 视角切换</li>
+ *   <li>{@link #world()} — 玩家坐标、准星目标、自动寻路行走、扳手连接与 RTS 视角切换</li>
  *   <li>{@link #config()} — 持久化至 {@code config/gtnhrts.cfg} 的运行时模组配置</li>
  * </ul>
  */
@@ -276,8 +276,8 @@ public final class RtsUiApi {
                 BeeBreedingAutoController.get().isActive(),
                 BeeBreedingAutoController.get().getStatusText(),
                 Tc4ResearchAutoController.get().isBusy(),
-                OreSimManager.get().hasSeed(),
-                OreSimManager.get().getMiner().isActive(),
+                MiningManager.get().hasSeed(),
+                MiningManager.get().getMiner().isActive(),
                 ProductionLineStore.get().size(),
                 ai.isBusy(),
                 ai.getActivePhase(),

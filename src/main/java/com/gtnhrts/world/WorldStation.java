@@ -1,8 +1,9 @@
 package com.gtnhrts.world;
 
-import com.gtnhrts.baritone.api.BlockPos3;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.NasaTier1Layout;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -159,7 +160,7 @@ public final class WorldStation {
         return new WorldStation(pos, StationType.CRAFTING_STATION, "vanilla:crafting_table", name, 0, -1, -1);
     }
 
-    public static WorldStation productionLine(com.gtnhrts.lines.ProductionLine line) {
+    public static WorldStation productionLine(ProductionLine line) {
         return new WorldStation(line.getAnchorPos(), StationType.PRODUCTION_LINE,
                 line.virtualStationMachineId(), line.name, 0, -1, -1);
     }
@@ -282,7 +283,7 @@ public final class WorldStation {
     }
 
     public static WorldStation nasaT1Workbench(BlockPos3 pos) {
-        return new WorldStation(pos, StationType.NASA_T1_WORKBENCH, com.gtnhrts.recipe.NasaTier1Layout.MACHINE_ID,
+        return new WorldStation(pos, StationType.NASA_T1_WORKBENCH, NasaTier1Layout.MACHINE_ID,
                 RtsI18n.zhEn("NASA 工作台", "NASA Workbench"), 0, -1, -1);
     }
 

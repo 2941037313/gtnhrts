@@ -2,28 +2,29 @@ package com.gtnhrts;
 
 import com.gtnhrts.api.ui.AiProviderPreset;
 import com.gtnhrts.api.ui.UiActionResult;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.api.Goal;
-import com.gtnhrts.baritone.pathing.AStarPathFinder;
-import com.gtnhrts.baritone.pathing.ActionCosts;
-import com.gtnhrts.baritone.pathing.IWorldView;
-import com.gtnhrts.baritone.pathing.MobilityMath;
-import com.gtnhrts.baritone.pathing.PathResult;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.oresim.miner.BaritoneOreMiner;
-import com.gtnhrts.recipe.IRecipeSource;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.recipe.ProductionQueue;
-import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.features.mining.automation.OreMiningController;
+import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.pathing.AStarPathFinder;
+import com.gtnhrts.navigation.pathing.ActionCosts;
+import com.gtnhrts.navigation.pathing.IWorldView;
+import com.gtnhrts.navigation.pathing.MobilityMath;
+import com.gtnhrts.navigation.pathing.MoveType;
+import com.gtnhrts.navigation.pathing.PathResult;
+import com.gtnhrts.production.recipe.IRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.RecipeStep;
 import com.gtnhrts.ui.island.RtsDynamicIsland;
 import com.gtnhrts.ui.screen.Builder3DHud;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
 import com.gtnhrts.ui.screen.LiquidOverlays;
 import com.gtnhrts.ui.screen.LiquidWidgets;
 import com.gtnhrts.ui.theme.RtsTheme;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
@@ -40,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * 覆盖以下核心机制的纯 Java 无头 JUnit 5 回归测试套件：
  * <ul>
- *   <li>深层矿脉岩石阶梯下行挖掘与避开地表水域的干岸竖井入口选址（{@link BaritoneOreMiner.ShaftEntryPolicy}、{@link AStarPathFinder}）；</li>
+ *   <li>深层矿脉岩石阶梯下行挖掘与避开地表水域的干岸竖井入口选址（{@link OreMiningController.ShaftEntryPolicy}、{@link AStarPathFinder}）；</li>
  *   <li>正北方向（&plusmn;180&deg;）连续偏航角解缠绕与脚下前瞻视角防抖稳定器（{@link MobilityMath}）；</li>
  *   <li>流体 1000 mB 计量单位、百万 mB 队列上限以及单桶跨波次循环打水复用（{@link LiquidOverlays.QuantityMath}、{@link ProductionPlanner}）；</li>
  *   <li>客户端中文（{@code zh_*}）与英文（{@code en_US}）实时无感热切换（{@link RtsI18n}）。</li>
@@ -54,7 +55,7 @@ class MiningCameraFluidAndI18nTest {
     void shaftEntryPolicyAndAStarRockStaircaseDescendCleanlyAroundWater() {
         // 1. 矿脉中心 (0, 0) 上方覆盖着 |x| <= 5 && |z| <= 5 的湖泊；干燥河岸从 |x| >= 6 || |z| >= 6 处开始。
         //    3x3 干燥竖井井口中心距水岸边界 5 至少需要达到坐标 >= 7。
-        BaritoneOreMiner.ShaftEntryPolicy.TerrainProbe lakeProbe = new BaritoneOreMiner.ShaftEntryPolicy.TerrainProbe() {
+        OreMiningController.ShaftEntryPolicy.TerrainProbe lakeProbe = new OreMiningController.ShaftEntryPolicy.TerrainProbe() {
             @Override
             public boolean isColumnLoaded(int x, int z) {
                 return Math.abs(x) <= 64 && Math.abs(z) <= 64;
@@ -77,7 +78,7 @@ class MiningCameraFluidAndI18nTest {
         };
 
         BlockPos3 playerOnEastShore = new BlockPos3(12, 64, 0);
-        BlockPos3 dryEntry = BaritoneOreMiner.ShaftEntryPolicy.findDryShaftEntry(0, 0, 20, playerOnEastShore, lakeProbe);
+        BlockPos3 dryEntry = OreMiningController.ShaftEntryPolicy.findDryShaftEntry(0, 0, 20, playerOnEastShore, lakeProbe);
         assertNotNull(dryEntry, "Must find a dry 3x3 shore entry around surface lake");
         assertTrue(Math.abs(dryEntry.x) >= 7 || Math.abs(dryEntry.z) >= 7,
                 "3x3 dry patch center must stay completely outside |x|<=5, |z|<=5 water: got " + dryEntry);
@@ -85,15 +86,15 @@ class MiningCameraFluidAndI18nTest {
         assertEquals(64, dryEntry.y);
 
         // 2. 海床安全厚度裕量（至少位于最底层上覆水体下方 5 格）与每次 8 格分段阶梯下探
-        assertEquals(54, BaritoneOreMiner.ShaftEntryPolicy.computeSafeApproachY(58, 59),
+        assertEquals(54, OreMiningController.ShaftEntryPolicy.computeSafeApproachY(58, 59),
                 "Shallow underwater vein (y=58 under riverbed y=59) must descend safely to y=54 before tunneling under water");
-        assertEquals(26, BaritoneOreMiner.ShaftEntryPolicy.computeSafeApproachY(26, 59),
+        assertEquals(26, OreMiningController.ShaftEntryPolicy.computeSafeApproachY(26, 59),
                 "Deep vein (y=26 under y=59 water) keeps its true deep Y");
-        assertEquals(56, BaritoneOreMiner.ShaftEntryPolicy.computeNextDescentStepY(64, 26));
-        assertEquals(48, BaritoneOreMiner.ShaftEntryPolicy.computeNextDescentStepY(56, 26));
-        assertEquals(26, BaritoneOreMiner.ShaftEntryPolicy.computeNextDescentStepY(32, 26));
+        assertEquals(56, OreMiningController.ShaftEntryPolicy.computeNextDescentStepY(64, 26));
+        assertEquals(48, OreMiningController.ShaftEntryPolicy.computeNextDescentStepY(56, 26));
+        assertEquals(26, OreMiningController.ShaftEntryPolicy.computeNextDescentStepY(32, 26));
 
-        BaritoneOreMiner.GoalDescendShaft shaftGoal = new BaritoneOreMiner.GoalDescendShaft(56, 10, 0, 24);
+        OreMiningController.GoalDescendShaft shaftGoal = new OreMiningController.GoalDescendShaft(56, 10, 0, 24);
         assertFalse(shaftGoal.isInGoal(10, 60, 0));
         assertTrue(shaftGoal.isInGoal(18, 56, -6), "Direction-agnostic shaft goal accepts any dry staircase reaching targetY");
 
@@ -120,7 +121,7 @@ class MiningCameraFluidAndI18nTest {
         };
 
         BlockPos3 buriedOre = new BlockPos3(6, 50, 0);
-        Goal mineGoal = BaritoneOreMiner.MinerScoringPolicy.createTightMineGoal(buriedOre);
+        Goal mineGoal = OreMiningController.MinerScoringPolicy.createTightMineGoal(buriedOre);
         AStarPathFinder finder = new AStarPathFinder(new BlockPos3(0, 63, 0), mineGoal, solidStoneWorld);
         Optional<PathResult> pathOpt = finder.calculate(3000L, 4000L);
         assertTrue(pathOpt.isPresent(), "A* with allowBreak=true must carve a downward staircase instead of stalling at surface");
@@ -132,7 +133,7 @@ class MiningCameraFluidAndI18nTest {
         Optional<PathResult> shaftPathOpt = shaftFinder.calculate(3000L, 4000L);
         assertTrue(shaftPathOpt.isPresent(), "GoalDescendShaft must solve a walkable rock staircase");
         assertTrue(shaftGoal.isInGoal(shaftPathOpt.get().dest().x, shaftPathOpt.get().dest().y, shaftPathOpt.get().dest().z));
-        assertFalse(shaftPathOpt.get().moves.contains(com.gtnhrts.baritone.pathing.MoveType.DOWNWARD),
+        assertFalse(shaftPathOpt.get().moves.contains(MoveType.DOWNWARD),
                 "Open underground rock descent must prefer walkable DESCEND_* staircases over 1x1 vertical pits");
     }
 
@@ -164,7 +165,7 @@ class MiningCameraFluidAndI18nTest {
                         new BlockPos3(2, 64, 1),
                         new BlockPos3(2, 64, 2),
                         new BlockPos3(3, 64, 2)),
-                Collections.<com.gtnhrts.baritone.pathing.MoveType>emptyList(),
+                Collections.<MoveType>emptyList(),
                 null,
                 true,
                 6,

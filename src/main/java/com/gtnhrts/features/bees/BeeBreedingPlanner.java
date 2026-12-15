@@ -1,6 +1,6 @@
 package com.gtnhrts.features.bees;
 
-import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.world.BlockPos3;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;

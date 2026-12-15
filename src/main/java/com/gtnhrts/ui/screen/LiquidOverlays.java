@@ -6,10 +6,12 @@ import com.gtnhrts.api.ui.CraftingUiApi;
 import com.gtnhrts.api.ui.RtsUiApi;
 import com.gtnhrts.api.ui.UiActionResult;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.nei.NeiBridge;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.ProductionQueue;
+import com.gtnhrts.compat.nei.NeiBridge;
+import com.gtnhrts.compat.nei.RtsRecipeButton;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionQueue;
 import com.gtnhrts.ui.glass.AngelicaHudHook;
 import com.gtnhrts.ui.glass.LiquidGlassRenderer;
 import com.gtnhrts.ui.glass.RtsIcons;
@@ -494,14 +496,14 @@ public final class LiquidOverlays {
                     : RtsI18n.zhEn("已加入并启动：" + name + " " + qtyLabel, "Queued & started: " + name + " " + qtyLabel);
             try {
                 MuoniumIslandBridge.publishNotice(
-                        com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
+                        TaskManager.get().isAutoControlActive()
                                 ? RtsI18n.zhEn("已追加排队", "Queued")
                                 : RtsI18n.zhEn("立即合成", "Craft Now"),
                         name + " " + qtyLabel, (res != null && res.ok) ? "ok" : "warn");
             } catch (Throwable ignored) {}
         } else {
             boolean busy = false;
-            try { busy = com.gtnhrts.execution.TaskManager.get().isAutoControlActive(); } catch (Throwable ignored) {}
+            try { busy = TaskManager.get().isAutoControlActive(); } catch (Throwable ignored) {}
             int idx;
             if (busy) {
                 idx = ProductionQueue.get().addNewEntryWithPinnedRecipe(qtyKey, stack, qty, qtyPinnedMachineId);
@@ -518,8 +520,8 @@ public final class LiquidOverlays {
             } catch (Throwable ignored) {}
             if (openTree) {
                 msg = RtsI18n.zhEn(
-                        "正在规划：" + name + " " + qtyLabel + "（点击节点可切换配方）",
-                        "Planning: " + name + " " + qtyLabel + " (click nodes to pick recipes)");
+                        "正在规划配方树：" + name + " " + qtyLabel + "（点击节点可切换配方）",
+                        "Planning Recipe Tree: " + name + " " + qtyLabel + " (click nodes to pick recipes)");
                 try {
                     MuoniumIslandBridge.publishNotice(
                             RtsI18n.zhEn("选择配方", "Pick Recipes"),
@@ -543,7 +545,7 @@ public final class LiquidOverlays {
         }
         if (openTree) {
             try {
-                com.gtnhrts.nei.RtsRecipeButton.openRtsRecipeTreeScreen(Minecraft.getMinecraft());
+                RtsRecipeButton.openRtsRecipeTreeScreen(Minecraft.getMinecraft());
             } catch (Throwable ignored) {}
         }
         if (toast != null) {
@@ -852,7 +854,7 @@ public final class LiquidOverlays {
         int craftNowW = Math.max(88, Math.min(110, innerW * 24 / 100));
         int openTreeW = Math.max(112, innerW - cancelW - queueOnlyW - craftNowW - bGap * 3);
         String treeBtnLabel = RtsI18n.zhEn("进配方树 (Enter)", "Recipe Tree (Enter)");
-        String craftBtnLabel = com.gtnhrts.execution.TaskManager.get().isAutoControlActive()
+        String craftBtnLabel = TaskManager.get().isAutoControlActive()
                 ? RtsI18n.zhEn("追加排队", "Enqueue")
                 : RtsI18n.zhEn("直接合成", "Craft Now");
         int bx = sx + pad;
@@ -1013,7 +1015,7 @@ public final class LiquidOverlays {
                 drawSwitchRow(ui, x + 16, rowY, colW, RtsI18n.zhEn("显示顶部灵动岛 / HUD [", "Show Top Dynamic Island / HUD [") + com.gtnhrts.client.RtsKeyHandler.toggleHudKeyLabel() + "]", cs.showHud, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setShowHud(!cs.showHud); }
                 });
-                drawSwitchRow(ui, x + 28 + colW, rowY, colW, RtsI18n.zhEn("世界内渲染 Baritone 寻路路径", "Render Baritone Path in World"), cs.renderPath, mx, my, clipTop, clipBot, new Runnable() {
+                drawSwitchRow(ui, x + 28 + colW, rowY, colW, RtsI18n.zhEn("在世界中显示寻路路线", "Render Navigation Path in World"), cs.renderPath, mx, my, clipTop, clipBot, new Runnable() {
                     @Override public void run() { cfg.setRenderPath(!cs.renderPath); }
                 });
                 rowY += 44;

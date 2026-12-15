@@ -1,24 +1,36 @@
 package com.gtnhrts.ai;
 
+import com.gtnhrts.features.bees.BeeBreedingAutoController;
+import com.gtnhrts.features.crops.CropSeedBank;
+import com.gtnhrts.features.crops.CropsFarmZone;
+import com.gtnhrts.features.crops.CropsFarmZoneStore;
+import com.gtnhrts.features.crops.CropsNhAutoController;
+import com.gtnhrts.features.crops.CropsNhPlanner;
+import com.gtnhrts.features.mining.GtnhOreSimulator;
+import com.gtnhrts.features.mining.MiningManager;
+import com.gtnhrts.features.mining.automation.OreMiningController;
+import com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController;
+import com.gtnhrts.production.lines.ProductionLine;
+import com.gtnhrts.production.lines.ProductionLineStore;
+import com.gtnhrts.world.PassiveBlacklistStore;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import com.gtnhrts.baritone.BaritoneEngine;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.api.Goals;
-import com.gtnhrts.baritone.control.InputOverrideHandler;
+import com.gtnhrts.building.projection.DemolitionManager;
+import com.gtnhrts.building.projection.GhostProjection;
+import com.gtnhrts.building.projection.ProjectionManager;
 import com.gtnhrts.client.RtsI18n;
 import com.gtnhrts.compat.UnifiedStorageBridge;
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.projection.DemolitionManager;
-import com.gtnhrts.projection.GhostProjection;
-import com.gtnhrts.projection.ProjectionManager;
-import com.gtnhrts.recipe.InGameRecipeSource;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.recipe.ProductionQueue;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.world.BlockPos3;
 import com.gtnhrts.world.StationRegistry;
 import com.gtnhrts.world.StationType;
 import com.gtnhrts.world.StorageAccessConfig;
@@ -190,10 +202,10 @@ public final class AiToolExecutor {
         out.addProperty("beesActive", com.gtnhrts.features.bees.BeeBreedingAutoController.get().isActive());
         out.addProperty("beesStatus", com.gtnhrts.features.bees.BeeBreedingAutoController.get().getStatusText());
         out.addProperty("tc4Busy", com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController.get().isBusy());
-        out.addProperty("oreSimHasSeed", com.gtnhrts.oresim.OreSimManager.get().hasSeed());
-        out.addProperty("oreMinerActive", com.gtnhrts.oresim.OreSimManager.get().getMiner().isActive());
-        out.addProperty("oreMinerStatus", com.gtnhrts.oresim.OreSimManager.get().getMiner().getStatusText());
-        out.addProperty("productionLineCount", com.gtnhrts.lines.ProductionLineStore.get().size());
+        out.addProperty("oreSimHasSeed", com.gtnhrts.features.mining.MiningManager.get().hasSeed());
+        out.addProperty("oreMinerActive", com.gtnhrts.features.mining.MiningManager.get().getMiner().isActive());
+        out.addProperty("oreMinerStatus", com.gtnhrts.features.mining.MiningManager.get().getMiner().getStatusText());
+        out.addProperty("productionLineCount", com.gtnhrts.production.lines.ProductionLineStore.get().size());
         ProductionJob job = tm.getActiveJob();
         if (job != null) {
             JsonObject jo = new JsonObject();
@@ -485,10 +497,10 @@ public final class AiToolExecutor {
         if (wlPos != null) cfg.addWhitelistBlock(wlPos);
         BlockPos3 blPos = parsePosCsv(getString(args, "addBlacklistPos", ""));
         if (blPos != null) cfg.addBlacklistBlock(blPos);
-        com.gtnhrts.world.PassiveBlacklistStore.Region wlReg = parseRegionCsv(
+        PassiveBlacklistStore.Region wlReg = parseRegionCsv(
                 getString(args, "addWhitelistRegion", ""), RtsI18n.zhEn("AI白名单区", "AI Whitelist Zone"));
         if (wlReg != null) cfg.addWhitelistRegion(wlReg);
-        com.gtnhrts.world.PassiveBlacklistStore.Region blReg = parseRegionCsv(
+        PassiveBlacklistStore.Region blReg = parseRegionCsv(
                 getString(args, "addBlacklistRegion", ""), RtsI18n.zhEn("AI黑名单区", "AI Blacklist Zone"));
         if (blReg != null) cfg.addBlacklistRegion(blReg);
         JsonObject out = okObj();
@@ -499,7 +511,7 @@ public final class AiToolExecutor {
 
     private static String toolManagePassiveBlacklist(JsonObject args) {
         String action = getString(args, "action", "list").trim().toLowerCase(Locale.ROOT);
-        com.gtnhrts.world.PassiveBlacklistStore store = com.gtnhrts.world.PassiveBlacklistStore.get();
+        PassiveBlacklistStore store = PassiveBlacklistStore.get();
         store.ensureLoadedCurrent();
         JsonObject out = okObj();
         switch (action) {
@@ -510,7 +522,7 @@ public final class AiToolExecutor {
                 store.removeBlock(new BlockPos3(getInt(args, "x", 0), getInt(args, "y", 64), getInt(args, "z", 0)));
                 break;
             case "add_region":
-                store.addRegion(new com.gtnhrts.world.PassiveBlacklistStore.Region(
+                store.addRegion(new PassiveBlacklistStore.Region(
                         getString(args, "label", RtsI18n.zhEn("被动产线区", "Passive Line Zone")),
                         getInt(args, "x", 0), getInt(args, "y", 64), getInt(args, "z", 0),
                         getInt(args, "x2", getInt(args, "x", 0)),
@@ -531,7 +543,7 @@ public final class AiToolExecutor {
         }
         out.add("blockedBlocks", blkArr);
         JsonArray regArr = new JsonArray();
-        for (com.gtnhrts.world.PassiveBlacklistStore.Region r : store.getBlockedRegions()) {
+        for (PassiveBlacklistStore.Region r : store.getBlockedRegions()) {
             regArr.add(new com.google.gson.JsonPrimitive(r.toString()));
         }
         out.add("blockedRegions", regArr);
@@ -569,17 +581,17 @@ public final class AiToolExecutor {
         String target = getString(args, "targetCrop", "").trim();
         if (target.isEmpty()) return errJson(RtsI18n.zhEn("缺少 targetCrop 参数。", "Missing 'targetCrop' parameter."));
         String zoneId = getString(args, "zoneId", "").trim();
-        com.gtnhrts.features.crops.CropsFarmZone zone = zoneId.isEmpty() ? null
-                : com.gtnhrts.features.crops.CropsFarmZoneStore.get().getZone(zoneId);
-        com.gtnhrts.features.crops.CropsNhAutoController.MutationPlanSummary plan =
-                com.gtnhrts.features.crops.CropsNhAutoController.get().previewMutationPlan(target, zone);
+        CropsFarmZone zone = zoneId.isEmpty() ? null
+                : CropsFarmZoneStore.get().getZone(zoneId);
+        CropsNhAutoController.MutationPlanSummary plan =
+                CropsNhAutoController.get().previewMutationPlan(target, zone);
         JsonObject out = okObj();
         out.addProperty("targetCrop", plan.targetCrop);
         out.addProperty("reachable", plan.reachable);
         out.addProperty("alreadyOwned", plan.alreadyOwned);
         out.addProperty("summary", plan.summaryText);
         JsonArray chainArr = new JsonArray();
-        for (com.gtnhrts.features.crops.CropsNhPlanner.CropMutationEdge edge : plan.chain) {
+        for (CropsNhPlanner.CropMutationEdge edge : plan.chain) {
             chainArr.add(new com.google.gson.JsonPrimitive(edge.toString()));
         }
         out.add("chain", chainArr);
@@ -593,7 +605,7 @@ public final class AiToolExecutor {
 
     private static String toolCropsControl(Minecraft mc, JsonObject args) {
         String action = getString(args, "action", "status").trim().toLowerCase(Locale.ROOT);
-        com.gtnhrts.features.crops.CropsNhAutoController ctrl = com.gtnhrts.features.crops.CropsNhAutoController.get();
+        CropsNhAutoController ctrl = CropsNhAutoController.get();
         if ("stop".equals(action)) {
             ctrl.stop();
             JsonObject out = okObj();
@@ -611,7 +623,7 @@ public final class AiToolExecutor {
         if ("seed_bank".equals(action)) {
             JsonObject result = okObj();
             JsonArray rows = new JsonArray();
-            for (String row : com.gtnhrts.features.crops.CropSeedBank.list(mc))
+            for (String row : CropSeedBank.list(mc))
                 rows.add(new com.google.gson.JsonPrimitive(row));
             result.add("seeds",rows);
             return result.toString();
@@ -619,7 +631,7 @@ public final class AiToolExecutor {
         if ("list_zones".equals(action)) {
             JsonObject out = okObj();
             JsonArray arr = new JsonArray();
-            for (com.gtnhrts.features.crops.CropsFarmZone z : com.gtnhrts.features.crops.CropsFarmZoneStore.get().getAllZones()) {
+            for (CropsFarmZone z : CropsFarmZoneStore.get().getAllZones()) {
                 JsonObject zo = new JsonObject();
                 zo.addProperty("id", z.id);
                 zo.addProperty("name", z.name);
@@ -651,9 +663,9 @@ public final class AiToolExecutor {
         boolean ok;
         if (ctrl.isActive()) return errJson("请先停止当前育种任务");
         if ("start_parallel".equals(action)) {
-            java.util.List<com.gtnhrts.features.crops.CropsFarmZone> zones = new java.util.ArrayList<>();
+            java.util.List<CropsFarmZone> zones = new java.util.ArrayList<>();
             for (String id : getString(args,"zoneIds","").split(","))
-                zones.add(com.gtnhrts.features.crops.CropsFarmZoneStore.get().getZone(id.trim()));
+                zones.add(CropsFarmZoneStore.get().getZone(id.trim()));
             ok = ctrl.startParallel(zones,targetCrop,alsoStat,maxGr,maxGa,maxRe);
         } else if ("start_mutate".equals(action)) {
             ok = ctrl.startAutoMutation(targetCrop);
@@ -661,14 +673,14 @@ public final class AiToolExecutor {
             ok = ctrl.startStatLeveling(targetCrop, maxGr, maxGa, maxRe);
         } else if ("start_zone_mutate".equals(action) || "start_zone_stat".equals(action)) {
             String zoneId = getString(args, "zoneId", "").trim();
-            com.gtnhrts.features.crops.CropsFarmZone zone = !zoneId.isEmpty()
-                    ? com.gtnhrts.features.crops.CropsFarmZoneStore.get().getZone(zoneId) : null;
+            CropsFarmZone zone = !zoneId.isEmpty()
+                    ? CropsFarmZoneStore.get().getZone(zoneId) : null;
             if (zone == null) {
                 if (args.has("x1") && args.has("z1") && args.has("x2") && args.has("z2")) {
                     BlockPos3 feet = InputOverrideHandler.getPlayerFeet(mc.thePlayer);
                     int cy = getInt(args, "y", feet.y);
                     String zid = zoneId.isEmpty() ? ("ai_farm_" + (System.currentTimeMillis() % 10000)) : zoneId;
-                    zone = new com.gtnhrts.features.crops.CropsFarmZone(zid, zid,
+                    zone = new CropsFarmZone(zid, zid,
                             getInt(args, "x1", feet.x - 1), getInt(args, "z1", feet.z - 1),
                             getInt(args, "x2", feet.x + 1), getInt(args, "z2", feet.z + 1), cy, null);
                 } else {
@@ -694,7 +706,7 @@ public final class AiToolExecutor {
 
     private static String toolBeesControl(JsonObject args) {
         String action = getString(args, "action", "status").trim().toLowerCase(Locale.ROOT);
-        com.gtnhrts.features.bees.BeeBreedingAutoController bees = com.gtnhrts.features.bees.BeeBreedingAutoController.get();
+        BeeBreedingAutoController bees = BeeBreedingAutoController.get();
         if ("stop".equals(action)) {
             bees.stop();
             JsonObject out = okObj();
@@ -719,7 +731,7 @@ public final class AiToolExecutor {
     }
 
     private static String toolTc4SolveResearch(Minecraft mc) {
-        com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController tc4 = com.gtnhrts.features.thaumcraft.Tc4ResearchAutoController.get();
+        Tc4ResearchAutoController tc4 = Tc4ResearchAutoController.get();
         boolean ok = tc4.solveOpenResearchTable(mc);
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
@@ -728,7 +740,7 @@ public final class AiToolExecutor {
     }
 
     private static String toolOreSimFindVeins(Minecraft mc, JsonObject args) {
-        com.gtnhrts.oresim.OreSimManager mgr = com.gtnhrts.oresim.OreSimManager.get();
+        MiningManager mgr = MiningManager.get();
         if (!mgr.hasSeed()) {
             return errJson(RtsI18n.zhEn("OreSim 尚未配置世界种子，无法预测矿脉（请先在 OreSim 中设置种子或运行 SeedCracker）。",
                     "OreSim world seed is not configured; cannot predict veins (set seed in OreSim or run SeedCracker first)."));
@@ -737,16 +749,16 @@ public final class AiToolExecutor {
         int rad = clamp(getInt(args, "radiusChunks", 24), 4, 64);
         int maxRes = clamp(getInt(args, "maxResults", 10), 1, 20);
         int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
-        String dimName = com.gtnhrts.oresim.GtnhOreSimulator.getDimensionName(mc.theWorld);
-        List<com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult> hits =
-                com.gtnhrts.oresim.GtnhOreSimulator.findNearestVeins(
+        String dimName = GtnhOreSimulator.getDimensionName(mc.theWorld);
+        List<GtnhOreSimulator.VeinSearchResult> hits =
+                GtnhOreSimulator.findNearestVeins(
                         mgr.getActiveSeed(), dimId, dimName,
                         mc.thePlayer.posX, mc.thePlayer.posZ, rad, query, maxRes, mc.theWorld);
         JsonObject out = okObj();
         out.addProperty("dimension", dimName);
         out.addProperty("count", hits.size());
         JsonArray arr = new JsonArray();
-        for (com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult r : hits) {
+        for (GtnhOreSimulator.VeinSearchResult r : hits) {
             JsonObject vo = new JsonObject();
             vo.addProperty("name", r.roll.vein.displayName);
             vo.addProperty("internalName", r.roll.vein.internalName);
@@ -761,7 +773,7 @@ public final class AiToolExecutor {
     }
 
     private static String toolOreSimFindOil(Minecraft mc, JsonObject args) {
-        com.gtnhrts.oresim.OreSimManager mgr = com.gtnhrts.oresim.OreSimManager.get();
+        MiningManager mgr = MiningManager.get();
         if (!mgr.hasSeed()) {
             return errJson(RtsI18n.zhEn("OreSim 尚未配置世界种子，无法预测地下油田。",
                     "OreSim world seed is not configured; cannot predict underground oil fields."));
@@ -770,13 +782,13 @@ public final class AiToolExecutor {
         int rad = clamp(getInt(args, "radiusRegions", 3), 1, 8);
         int maxRes = clamp(getInt(args, "maxResults", 8), 1, 16);
         int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
-        List<com.gtnhrts.oresim.GtnhOreSimulator.PredictedOilField> fields =
-                com.gtnhrts.oresim.GtnhOreSimulator.findNearestOilFields(
+        List<GtnhOreSimulator.PredictedOilField> fields =
+                GtnhOreSimulator.findNearestOilFields(
                         mgr.getActiveSeed(), dimId, mc.thePlayer.posX, mc.thePlayer.posZ, rad, query, maxRes);
         JsonObject out = okObj();
         out.addProperty("count", fields.size());
         JsonArray arr = new JsonArray();
-        for (com.gtnhrts.oresim.GtnhOreSimulator.PredictedOilField f : fields) {
+        for (GtnhOreSimulator.PredictedOilField f : fields) {
             JsonObject fo = new JsonObject();
             fo.addProperty("fluid", f.fluidDisplayName);
             fo.addProperty("chunkX", f.chunkX);
@@ -793,8 +805,8 @@ public final class AiToolExecutor {
 
     private static String toolOreSimMineVein(Minecraft mc, JsonObject args) {
         String action = getString(args, "action", "status").trim().toLowerCase(Locale.ROOT);
-        com.gtnhrts.oresim.OreSimManager mgr = com.gtnhrts.oresim.OreSimManager.get();
-        com.gtnhrts.oresim.miner.BaritoneOreMiner miner = mgr.getMiner();
+        MiningManager mgr = MiningManager.get();
+        OreMiningController miner = mgr.getMiner();
         if ("stop".equals(action)) {
             miner.stop(true);
             JsonObject out = okObj();
@@ -820,16 +832,16 @@ public final class AiToolExecutor {
         if (query.isEmpty()) return errJson(RtsI18n.zhEn("请指定要挖掘的矿脉或矿物关键词 query。", "Please specify a vein or ore keyword 'query' to mine."));
         int rad = clamp(getInt(args, "radiusChunks", 24), 4, 64);
         int dimId = mc.theWorld.provider != null ? mc.theWorld.provider.dimensionId : 0;
-        String dimName = com.gtnhrts.oresim.GtnhOreSimulator.getDimensionName(mc.theWorld);
-        List<com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult> hits =
-                com.gtnhrts.oresim.GtnhOreSimulator.findNearestVeins(
+        String dimName = GtnhOreSimulator.getDimensionName(mc.theWorld);
+        List<GtnhOreSimulator.VeinSearchResult> hits =
+                GtnhOreSimulator.findNearestVeins(
                         mgr.getActiveSeed(), dimId, dimName,
                         mc.thePlayer.posX, mc.thePlayer.posZ, rad, query, 1, mc.theWorld);
         if (hits.isEmpty()) {
             return errJson(RtsI18n.zhEn("半径 " + rad + " 区块内未找到匹配“" + query + "”的矿脉。",
                     "No vein matching \"" + query + "\" found within " + rad + " chunks."));
         }
-        com.gtnhrts.oresim.GtnhOreSimulator.VeinSearchResult best = hits.get(0);
+        GtnhOreSimulator.VeinSearchResult best = hits.get(0);
         boolean ok = miner.startMiningVein(best.roll, query);
         JsonObject out = new JsonObject();
         out.addProperty("ok", ok);
@@ -840,12 +852,12 @@ public final class AiToolExecutor {
     }
 
     private static String toolListProductionLines() {
-        com.gtnhrts.lines.ProductionLineStore.get().ensureLoadedCurrent();
-        List<com.gtnhrts.lines.ProductionLine> lines = com.gtnhrts.lines.ProductionLineStore.get().getAllLines();
+        ProductionLineStore.get().ensureLoadedCurrent();
+        List<ProductionLine> lines = ProductionLineStore.get().getAllLines();
         JsonObject out = okObj();
         out.addProperty("count", lines.size());
         JsonArray arr = new JsonArray();
-        for (com.gtnhrts.lines.ProductionLine l : lines) {
+        for (ProductionLine l : lines) {
             JsonObject lo = new JsonObject();
             lo.addProperty("id", l.id);
             lo.addProperty("name", l.name);
@@ -868,12 +880,12 @@ public final class AiToolExecutor {
         }
     }
 
-    private static com.gtnhrts.world.PassiveBlacklistStore.Region parseRegionCsv(String csv, String label) {
+    private static PassiveBlacklistStore.Region parseRegionCsv(String csv, String label) {
         if (csv == null || csv.trim().isEmpty()) return null;
         String[] p = csv.trim().split(",");
         if (p.length != 6) return null;
         try {
-            return new com.gtnhrts.world.PassiveBlacklistStore.Region(label,
+            return new PassiveBlacklistStore.Region(label,
                     Integer.parseInt(p[0].trim()), Integer.parseInt(p[1].trim()), Integer.parseInt(p[2].trim()),
                     Integer.parseInt(p[3].trim()), Integer.parseInt(p[4].trim()), Integer.parseInt(p[5].trim()));
         } catch (NumberFormatException ignored) {
@@ -889,12 +901,7 @@ public final class AiToolExecutor {
         int y = getInt(args, "y", 64);
         int z = getInt(args, "z", 0);
         int range = clamp(getInt(args, "range", 1), 0, 4);
-        TaskManager.get().stopAll(false);
-        if (range == 0) {
-            BaritoneEngine.get().setGoalAndPath(Goals.block(new BlockPos3(x, y, z)));
-        } else {
-            BaritoneEngine.get().setGoalAndPath(Goals.near(x, y, z, range));
-        }
+        TaskManager.get().walkTo(new BlockPos3(x, y, z), range);
         JsonObject out = okObj();
         out.addProperty("walkingTo", "(" + x + ", " + y + ", " + z + ")");
         return out.toString();

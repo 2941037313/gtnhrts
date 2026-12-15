@@ -1,23 +1,23 @@
 package com.gtnhrts;
 
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.baritone.api.Goal;
-import com.gtnhrts.baritone.api.Goals;
-import com.gtnhrts.baritone.pathing.AStarPathFinder;
-import com.gtnhrts.baritone.pathing.BinaryHeapOpenSet;
-import com.gtnhrts.baritone.pathing.IWorldView;
-import com.gtnhrts.baritone.pathing.MobilityMath;
-import com.gtnhrts.baritone.pathing.PathNode;
-import com.gtnhrts.baritone.pathing.PathResult;
 import com.gtnhrts.features.bees.BeeBreedingPlanner;
 import com.gtnhrts.features.crops.CropsFarmBuilderPlanner;
 import com.gtnhrts.features.crops.CropsFarmZone;
 import com.gtnhrts.features.crops.CropsNhPlanner;
-import com.gtnhrts.oresim.OreSimConfig;
-import com.gtnhrts.oresim.miner.BaritoneOreMiner.GoalMineOre;
-import com.gtnhrts.oresim.miner.BaritoneOreMiner.MinerScoringPolicy;
-import com.gtnhrts.recipe.ItemKey;
+import com.gtnhrts.features.mining.MiningConfig;
+import com.gtnhrts.features.mining.automation.OreMiningController.GoalMineOre;
+import com.gtnhrts.features.mining.automation.OreMiningController.MinerScoringPolicy;
 import com.gtnhrts.features.thaumcraft.Tc4ResearchPuzzleSolver;
+import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.pathing.AStarPathFinder;
+import com.gtnhrts.navigation.pathing.BinaryHeapOpenSet;
+import com.gtnhrts.navigation.pathing.IWorldView;
+import com.gtnhrts.navigation.pathing.MobilityMath;
+import com.gtnhrts.navigation.pathing.PathNode;
+import com.gtnhrts.navigation.pathing.PathResult;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.world.BlockPos3;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -37,9 +37,9 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * 第 2 轮各子系统与自动挖矿机的纯 Java 无头回归及性能验证套件：
  * <ul>
- *   <li>{@code BaritoneOreMiner}：深埋矿石正交/垂直紧邻目标判定、矿袋局部性与同层 Y 切片评分、
+ *   <li>{@code OreMiningController}：深埋矿石正交/垂直紧邻目标判定、矿袋局部性与同层 Y 切片评分、
  *       破石后废石掉落物过滤；</li>
- *   <li>{@code OreSimConfig}：无锁不可变 {@code enabledVeins} volatile 快照读取；</li>
+ *   <li>{@code MiningConfig}：无锁不可变 {@code enabledVeins} volatile 快照读取；</li>
  *   <li>{@code CropsFarmBuilderPlanner} 与 {@code CropsNhPlanner}：由内向外同心顺时针 {@code sortInteriorToRim}、
  *       蛇形（牛耕式）建造步序、基于玩家脚下距离的平局优选、{@code 0.9375} 耕地高度向上取整对齐；</li>
  *   <li>{@code BeeBreedingPlanner}：不可达亲本对 {@code null} 守卫、小数/百分比突变率统一归一化、
@@ -52,7 +52,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class Round2SubsystemsAndMinerTest {
 
-    // ==================== 1. BaritoneOreMiner：深埋矿石紧邻目标判定与局部性评分 ====================
+    // ==================== 1. OreMiningController：深埋矿石紧邻目标判定与局部性评分 ====================
 
     @Test
     void miningGoalChangesApproachAfterLineOfSightFailure() {
@@ -173,13 +173,13 @@ class Round2SubsystemsAndMinerTest {
         assertFalse(MinerScoringPolicy.isIgnoredFillerDrop("gregtech:gt.blockores"));
         assertFalse(MinerScoringPolicy.isIgnoredFillerDrop("gregtech:gt.metaitem.01"));
 
-        // 无锁 OreSimConfig 快照开关切换验证
-        OreSimConfig.disableAllVeins();
-        assertFalse(OreSimConfig.isVeinEspEnabled("ore.mix.diamond"));
-        OreSimConfig.setVeinEspEnabled("ore.mix.diamond", true);
-        assertTrue(OreSimConfig.isVeinEspEnabled("ore.mix.diamond"));
-        assertTrue(OreSimConfig.getEnabledVeinsSnapshot().contains("ore.mix.diamond"));
-        OreSimConfig.disableAllVeins();
+        // 无锁 MiningConfig 快照开关切换验证
+        MiningConfig.disableAllVeins();
+        assertFalse(MiningConfig.isVeinEspEnabled("ore.mix.diamond"));
+        MiningConfig.setVeinEspEnabled("ore.mix.diamond", true);
+        assertTrue(MiningConfig.isVeinEspEnabled("ore.mix.diamond"));
+        assertTrue(MiningConfig.getEnabledVeinsSnapshot().contains("ore.mix.diamond"));
+        MiningConfig.disableAllVeins();
     }
 
     // ==================== 2. CropsNH：顺时针外圈、蛇形施工步序、就近打破平局与 0.9375 高度对齐 ====================

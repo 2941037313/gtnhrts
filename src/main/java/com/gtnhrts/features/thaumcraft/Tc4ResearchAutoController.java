@@ -2,7 +2,7 @@ package com.gtnhrts.features.thaumcraft;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.execution.TaskManager;
+import com.gtnhrts.production.execution.TaskManager;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.network.simpleimpl.IMessage;

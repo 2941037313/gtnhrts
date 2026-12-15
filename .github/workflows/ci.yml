@@ -36,10 +36,10 @@ jobs:
 
       - name: Run static architecture & localization checks
         run: |
-          # Pure client check: fail if src/main/java (outside dev/ and rtsbuilding/) imports server classes
+          # Pure client check: fail if src/main/java (outside dev/ and building/topdown/) imports server classes
           if grep -rnE '^\s*import\s+(net\.minecraft\.server|net\.minecraft\.entity\.player\.EntityPlayerMP|net\.minecraft\.world\.WorldServer)' \
             src/main/java/com/gtnhrts \
-            --exclude-dir=dev; then
+            --exclude-dir=dev --exclude-dir=topdown; then
             echo "ERROR: Server-side imports found in pure-client source!"
             exit 1
           fi

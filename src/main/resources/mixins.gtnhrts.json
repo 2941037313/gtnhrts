@@ -1,6 +1,6 @@
 {
   "required": true,
-  "package": "com.gtnhrts.mixins",
+  "package": "com.gtnhrts.mixin.early",
   "refmap": "mixins.gtnhrts.refmap.json",
   "compatibilityLevel": "JAVA_8",
   "client": [

@@ -1,10 +1,10 @@
 package com.gtnhrts.api.ui;
 
 import com.gtnhrts.RtsConfig;
-import com.gtnhrts.baritone.api.BlockPos3;
+import com.gtnhrts.building.projection.DemolitionManager;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.execution.TaskManager;
-import com.gtnhrts.projection.DemolitionManager;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.world.BlockPos3;
 import net.minecraft.client.Minecraft;
 
 import java.util.ArrayList;

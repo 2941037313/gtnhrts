@@ -1,19 +1,51 @@
 package com.gtnhrts;
 
-import com.gtnhrts.execution.ProductionJob;
-import com.gtnhrts.baritone.api.BlockPos3;
-import com.gtnhrts.execution.actions.CraftStationAction;
-import com.gtnhrts.execution.actions.MultiblockProcessAction;
-import com.gtnhrts.execution.actions.StorageDepositAction;
-import com.gtnhrts.execution.actions.StorageFetchAction;
-import com.gtnhrts.execution.gui.GuiClickDriver;
-import com.gtnhrts.nei.NeiCraftingOverlayHelper;
-import com.gtnhrts.recipe.IRecipeSource;
-import com.gtnhrts.recipe.IngredientSpec;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ProductionPlan;
-import com.gtnhrts.recipe.ProductionPlanner;
-import com.gtnhrts.recipe.RecipeStep;
+import com.gtnhrts.building.projection.ProjectionMath;
+import com.gtnhrts.compat.UnifiedStorageBridge;
+import com.gtnhrts.compat.nei.NeiCraftingOverlayHelper;
+import com.gtnhrts.compat.tinkers.TinkersRecipeBridge;
+import com.gtnhrts.dev.RtsCommanderBridge;
+import com.gtnhrts.navigation.api.Goal;
+import com.gtnhrts.navigation.api.Goals;
+import com.gtnhrts.navigation.control.InputOverrideHandler;
+import com.gtnhrts.navigation.control.NavigationInputBridge;
+import com.gtnhrts.navigation.pathing.MobilityMath;
+import com.gtnhrts.navigation.world.ToolSet1710;
+import com.gtnhrts.production.execution.ActiveMachineRun;
+import com.gtnhrts.production.execution.GtnhToolMatchLogic;
+import com.gtnhrts.production.execution.HeadlessContainerHelper;
+import com.gtnhrts.production.execution.HotItemSafetyHelper;
+import com.gtnhrts.production.execution.ProductionJob;
+import com.gtnhrts.production.execution.TaskManager;
+import com.gtnhrts.production.execution.actions.BlockPlaceAction;
+import com.gtnhrts.production.execution.actions.CraftStationAction;
+import com.gtnhrts.production.execution.actions.MachineProcessAction;
+import com.gtnhrts.production.execution.actions.MultiblockProcessAction;
+import com.gtnhrts.production.execution.actions.PutItemAction;
+import com.gtnhrts.production.execution.actions.StorageDepositAction;
+import com.gtnhrts.production.execution.actions.StorageFetchAction;
+import com.gtnhrts.production.execution.actions.TinkersSmelteryAction;
+import com.gtnhrts.production.execution.actions.UseItemOnBlockAction;
+import com.gtnhrts.production.execution.gui.GuiClickDriver;
+import com.gtnhrts.production.recipe.IRecipeSource;
+import com.gtnhrts.production.recipe.InGameRecipeSource;
+import com.gtnhrts.production.recipe.IngredientSpec;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.PinnedRecipeSpec;
+import com.gtnhrts.production.recipe.ProductionPlan;
+import com.gtnhrts.production.recipe.ProductionPlanner;
+import com.gtnhrts.production.recipe.ProductionQueue;
+import com.gtnhrts.production.recipe.ReachabilityMap;
+import com.gtnhrts.production.recipe.RecipeStep;
+import com.gtnhrts.production.recipe.RecipeTreeNode;
+import com.gtnhrts.ui.hud.RtsHudOverlay;
+import com.gtnhrts.ui.planner.RtsDummyContainer;
+import com.gtnhrts.world.BlockPos3;
+import com.gtnhrts.world.GtMachineInspector;
+import com.gtnhrts.world.StationRegistry;
+import com.gtnhrts.world.StationType;
+import com.gtnhrts.world.StorageAccessConfig;
 import com.gtnhrts.world.WorldStation;
 import org.junit.jupiter.api.Test;
 
@@ -50,17 +82,17 @@ class CraftReliabilityFixesTest {
 
     @Test
     void smelteryOnlyCreditsItsOwnMetalOrThePlannedAlloy() {
-        assertFalse(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+        assertFalse(TinkersSmelteryAction.isMeltWaveComplete(
                 0, 432, 0, 576, false, 0));
-        assertTrue(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+        assertTrue(TinkersSmelteryAction.isMeltWaveComplete(
                 0, 576, 0, 576, false, 0));
-        assertTrue(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+        assertTrue(TinkersSmelteryAction.isMeltWaveComplete(
                 144, 576, 144, 576, false, 0));
-        assertFalse(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+        assertFalse(TinkersSmelteryAction.isMeltWaveComplete(
                 144, 576, 0, 576, false, 0));
-        assertFalse(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+        assertFalse(TinkersSmelteryAction.isMeltWaveComplete(
                 0, 0, 0, 144, true, 576));
-        assertTrue(com.gtnhrts.execution.actions.TinkersSmelteryAction.isMeltWaveComplete(
+        assertTrue(TinkersSmelteryAction.isMeltWaveComplete(
                 0, 0, 0, 144, false, 576));
     }
 
@@ -528,25 +560,25 @@ class CraftReliabilityFixesTest {
     /** [FIX-003] 验证右下角 RTS HUD 悬浮面板自动避让底部停靠的 WAILA 提示框与右上角 JourneyMap 小地图。 */
     @Test
     void wailaBottomRightHudAvoidanceLiftsCardClearOfWailaAndJourneyMap() {
-        assertTrue(com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(true, true, 10000, 10000));
-        assertFalse(com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(true, false, 10000, 10000));
-        assertFalse(com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(true, true, 5000, 0),
+        assertTrue(RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(true, true, 10000, 10000));
+        assertFalse(RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(true, false, 10000, 10000));
+        assertFalse(RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(true, true, 5000, 0),
                 "Top-center WAILA should not trigger bottom-right lift");
-        assertFalse(com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(false, true, 10000, 10000));
+        assertFalse(RtsHudOverlay.LayoutPolicy.isWailaDockedBottomRight(false, true, 10000, 10000));
 
         // 1280x720 虚拟视口（对应 1920x1080 dpr=1.5）：JourneyMap 占 y<=207，右下角 WAILA 占 y>=501
-        int[] tallCard = com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.computeCardBounds(1280, 720, 16, 220.0, true);
+        int[] tallCard = RtsHudOverlay.LayoutPolicy.computeCardBounds(1280, 720, 16, 220.0, true);
         int cyTall = tallCard[1];
         int hTall = tallCard[3];
         assertTrue(cyTall >= 210, "HUD top must stay below top-right JourneyMap minimap (y>=210), got cy=" + cyTall);
         assertTrue(cyTall + hTall <= 485,
                 "HUD bottom must stay above bottom-right WAILA tooltip (y<=485 < 501), got bottom=" + (cyTall + hTall));
 
-        int[] shortCard = com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.computeCardBounds(1280, 720, 3, 200.0, true);
+        int[] shortCard = RtsHudOverlay.LayoutPolicy.computeCardBounds(1280, 720, 3, 200.0, true);
         assertTrue(shortCard[1] + shortCard[3] <= 485,
                 "Compact 3-line notice HUD must also sit cleanly above WAILA tooltip");
 
-        int[] noWailaCard = com.gtnhrts.hud.RtsHudOverlay.LayoutPolicy.computeCardBounds(1280, 720, 3, 200.0, false);
+        int[] noWailaCard = RtsHudOverlay.LayoutPolicy.computeCardBounds(1280, 720, 3, 200.0, false);
         assertEquals(720 - 54, noWailaCard[1] + noWailaCard[3],
                 "When WAILA is not in bottom-right, HUD uses normal 54px bottom dock");
     }
@@ -559,21 +591,21 @@ class CraftReliabilityFixesTest {
         int fx = 311, fy = 4, fz = -285;
 
         // 1. 当前脚下受阻格 (311,4,-285) 必须被严格排除（绝不能因 travelDist=0 被重复选中！）
-        double currentFeetScore = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+        double currentFeetScore = BlockPlaceAction.VantageLogic.scorePlaceVantage(
                 311, 4, -285, tx, ty, tz, fx, fy, fz, 0, 1, true, false, true, true);
         assertTrue(Double.isInfinite(currentFeetScore), "Current occluded feet tile must be excluded");
 
         // 2. 任何被箱子/工作台挡住射线的站位（hasUnobstructedSupportLos=false）必须被拒绝
-        double occludedBehindTable = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+        double occludedBehindTable = BlockPlaceAction.VantageLogic.scorePlaceVantage(
                 310, 4, -286, tx, ty, tz, fx, fy, fz, 0, 1, true, false, true, false);
         assertTrue(Double.isInfinite(occludedBehindTable));
 
         // 3. 正交朝南正前方站位 (313, 4, -286) 必须显著优于开放对角 (314, 4, -286) 与侧面/背面正交格
-        double southOrthogonal = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+        double southOrthogonal = BlockPlaceAction.VantageLogic.scorePlaceVantage(
                 313, 4, -286, tx, ty, tz, fx, fy, fz, 0, 1, true, false, true, true);
-        double openDiagonal = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+        double openDiagonal = BlockPlaceAction.VantageLogic.scorePlaceVantage(
                 314, 4, -286, tx, ty, tz, fx, fy, fz, 0, 1, true, false, true, true);
-        double northBackOrthogonal = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+        double northBackOrthogonal = BlockPlaceAction.VantageLogic.scorePlaceVantage(
                 313, 4, -288, tx, ty, tz, fx, fy, fz, 0, 1, true, false, true, true);
         assertTrue(Double.isFinite(southOrthogonal));
         assertTrue(southOrthogonal < openDiagonal,
@@ -582,7 +614,7 @@ class CraftReliabilityFixesTest {
                 "Desired SOUTH front face (313,4,-286) must beat opposite NORTH side (313,4,-288)");
 
         // 4. 已尝试过的站位在回退重选时自动跳过
-        double retriedScore = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+        double retriedScore = BlockPlaceAction.VantageLogic.scorePlaceVantage(
                 313, 4, -286, tx, ty, tz, fx, fy, fz, 0, 1, true, true, true, true);
         assertTrue(Double.isInfinite(retriedScore));
     }
@@ -591,17 +623,17 @@ class CraftReliabilityFixesTest {
     @Test
     void tinkersSlotMaterialPolicyHandlesDynamicArrowShaftAndIgnoresNegativeOptionalIds() {
         // 1. 复现 [Bug-Backlog-03]：TinkerWeaponry.partArrowShaft 为无注册名的 DynamicToolPart("Shaft", ArrowShaftMaterial.class)
-        assertEquals(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SpecialPartKind.ARROW_SHAFT,
-                com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.classifySpecialPart(
+        assertEquals(TinkersRecipeBridge.SpecialPartKind.ARROW_SHAFT,
+                TinkersRecipeBridge.SlotMaterialPolicy.classifySpecialPart(
                         null, "DynamicToolPart", "item.tconstruct.Shaft", "ArrowShaftMaterial"));
-        assertEquals(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SpecialPartKind.ARROW_SHAFT,
-                com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.classifySpecialPart(
+        assertEquals(TinkersRecipeBridge.SpecialPartKind.ARROW_SHAFT,
+                TinkersRecipeBridge.SlotMaterialPolicy.classifySpecialPart(
                         null, "DynamicToolPart", "item.tconstruct.Shaft", null));
-        assertEquals(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SpecialPartKind.BOWSTRING,
-                com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.classifySpecialPart(
+        assertEquals(TinkersRecipeBridge.SpecialPartKind.BOWSTRING,
+                TinkersRecipeBridge.SlotMaterialPolicy.classifySpecialPart(
                         "TConstruct:bowstring", "DynamicToolPart", "item.tconstruct.Bowstring", "BowstringMaterial"));
-        assertEquals(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SpecialPartKind.FLETCHING,
-                com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.classifySpecialPart(
+        assertEquals(TinkersRecipeBridge.SpecialPartKind.FLETCHING,
+                TinkersRecipeBridge.SlotMaterialPolicy.classifySpecialPart(
                         "TConstruct:fletching", "DynamicToolPart", "item.tconstruct.Fletching", "FletchingMaterial"));
 
         // 2. CRAFT_TIC TConstruct:ArrowAmmo 3 5 0 -1：将骨头手柄 ToolMaterial=5 自动映射为骨质箭杆 ArrowShaftMaterial=1，
@@ -610,18 +642,18 @@ class CraftReliabilityFixesTest {
         Map<Integer, Integer> toolRodToShaft = new LinkedHashMap<>();
         toolRodToShaft.put(0, 0);
         toolRodToShaft.put(5, 1);
-        assertEquals(1, com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.resolveArrowShaftMaterialId(
+        assertEquals(1, TinkersRecipeBridge.SlotMaterialPolicy.resolveArrowShaftMaterialId(
                 5, shaftIds, toolRodToShaft), "Bone ToolMaterial ID 5 must map to Bone ArrowShaftMaterial ID 1");
-        assertEquals(1, com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.resolveArrowShaftMaterialId(
+        assertEquals(1, TinkersRecipeBridge.SlotMaterialPolicy.resolveArrowShaftMaterialId(
                 1, shaftIds, toolRodToShaft), "Native Bone ArrowShaftMaterial ID 1 stays 1");
-        assertEquals(2, com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.resolveArrowShaftMaterialId(
+        assertEquals(2, TinkersRecipeBridge.SlotMaterialPolicy.resolveArrowShaftMaterialId(
                 2, shaftIds, toolRodToShaft), "Native Reed ArrowShaftMaterial ID 2 stays 2");
 
-        String arrowSig = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.formatTicSignature(
+        String arrowSig = TinkersRecipeBridge.SlotMaterialPolicy.formatTicSignature(
                 "TConstruct:ArrowAmmo", true, false, 3, 1, 0, -1, 3, 0, 0, 3);
         assertEquals("TConstruct:ArrowAmmo#tic=3,1,0", arrowSig);
 
-        String twoPartWithNeg = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.formatTicSignature(
+        String twoPartWithNeg = TinkersRecipeBridge.SlotMaterialPolicy.formatTicSignature(
                 "TConstruct:hatchet", false, false, 3, 0, -1, -1, 3, 0, 0, 3);
         assertEquals("TConstruct:hatchet#tic=3,0", twoPartWithNeg);
 
@@ -635,15 +667,15 @@ class CraftReliabilityFixesTest {
         // 复现 [Bug-Backlog-04 / FIX-006]：在 y=3 超平坦地面上建造 3x3x3 空心焦炉 (311..313, 4..6, -280..-278)，
         // 正中心 (312, 5, -279) 为空心空气，控制器 (312, 5, -280) 与底层 (312, 4, -280) 已先行放置。
         java.util.Set<Long> solidWorld = new java.util.HashSet<>();
-        solidWorld.add(com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.packPos(312, 4, -280));
-        solidWorld.add(com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.packPos(312, 5, -280));
+        solidWorld.add(ProjectionMath.EnclosureSafetyPolicy.packPos(312, 4, -280));
+        solidWorld.add(ProjectionMath.EnclosureSafetyPolicy.packPos(312, 5, -280));
 
         java.util.Set<Long> pending = new java.util.LinkedHashSet<>();
         for (int y = 4; y <= 6; y++) {
             for (int x = 311; x <= 313; x++) {
                 for (int z = -280; z <= -278; z++) {
                     if (x == 312 && y == 5 && z == -279) continue; // 空心腔体
-                    long pk = com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z);
+                    long pk = ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z);
                     if (!solidWorld.contains(pk)) {
                         pending.add(pk);
                     }
@@ -652,12 +684,12 @@ class CraftReliabilityFixesTest {
         }
         assertEquals(24, pending.size());
 
-        com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery cokeFuture =
-                new com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery() {
+        ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery cokeFuture =
+                new ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery() {
                     @Override
                     public boolean isFutureSolid(int x, int y, int z) {
                         if (y <= 3) return true;
-                        long pk = com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z);
+                        long pk = ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z);
                         return solidWorld.contains(pk) || pending.contains(pk);
                     }
 
@@ -668,25 +700,25 @@ class CraftReliabilityFixesTest {
                 };
 
         // 1. 空心中心 (312, 5, -279) 在待建投影落成后无任何逃生路径，必须被判定为自封死地并彻底拒绝
-        assertFalse(com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
+        assertFalse(ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
                 312, 5, -279, 311, -280, 313, -278, cokeFuture),
                 "Hollow 3x3x3 interior (312,5,-279) must be rejected as an inescapable entombment cell");
-        assertTrue(com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
+        assertTrue(ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
                 312, 4, -281, 311, -280, 313, -278, cokeFuture),
                 "Exterior ground (312,4,-281) must have valid escape");
-        assertTrue(com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
+        assertTrue(ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
                 312, 7, -280, 311, -280, 313, -278, cokeFuture),
                 "Top of 3x3x3 roof (312,7,-280) can safely drop 3 blocks to exterior ground");
 
         // 即使顶部敞开的 3x4x3 砖高炉 / 冶炼炉烟囱，2+ 格高四周待建墙体同样会困住玩家，也必须拒绝进入中心！
         java.util.Set<Long> openTopPending = new java.util.HashSet<>(pending);
-        openTopPending.remove(com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.packPos(312, 6, -279));
-        com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery bbfFuture =
-                new com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery() {
+        openTopPending.remove(ProjectionMath.EnclosureSafetyPolicy.packPos(312, 6, -279));
+        ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery bbfFuture =
+                new ProjectionMath.EnclosureSafetyPolicy.FutureObstacleQuery() {
                     @Override
                     public boolean isFutureSolid(int x, int y, int z) {
                         if (y <= 3) return true;
-                        long pk = com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z);
+                        long pk = ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z);
                         return solidWorld.contains(pk) || openTopPending.contains(pk);
                     }
 
@@ -695,40 +727,40 @@ class CraftReliabilityFixesTest {
                         return isFutureSolid(x, y, z);
                     }
                 };
-        assertFalse(com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
+        assertFalse(ProjectionMath.EnclosureSafetyPolicy.hasWalkableEscapeToExterior(
                 312, 5, -279, 311, -280, 313, -278, bbfFuture),
                 "Open-top 2-high chimney (BBF / Smeltery) center must also be rejected to prevent trapping");
 
-        double interiorScore = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+        double interiorScore = BlockPlaceAction.VantageLogic.scorePlaceVantage(
                 312, 5, -279, 312, 5, -278, 312, 4, -281, 0, -1,
                 false, false, true, true, false, false, true, 4);
         assertTrue(Double.isInfinite(interiorScore));
-        double exteriorScore = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+        double exteriorScore = BlockPlaceAction.VantageLogic.scorePlaceVantage(
                 312, 4, -277, 312, 5, -278, 312, 4, -281, 0, -1,
                 false, false, true, true, true, false, false, 1);
         assertTrue(Double.isFinite(exteriorScore));
 
         // 2. 顶盖中心 (312, 6, -279) 悬于空心腔体上方：北侧 (312, 5, -280) 已建成实心控制器，
         //    调度器必须自动挑选另一侧未建外墙立柱（如玩家南侧 (312,5,-278) + (312,6,-278)）作为延迟封口观察窗！
-        com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.CurrentSolidQuery curSolid =
+        ProjectionMath.EnclosureSafetyPolicy.CurrentSolidQuery curSolid =
                 (x, y, z) -> y <= 3 || solidWorld.contains(
-                        com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z));
-        java.util.Set<Long> deferred = com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy
+                        ProjectionMath.EnclosureSafetyPolicy.packPos(x, y, z));
+        java.util.Set<Long> deferred = ProjectionMath.EnclosureSafetyPolicy
                 .computeDeferredAccessWindowPositions(pending, curSolid, 312, -276);
-        assertTrue(deferred.contains(com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.packPos(312, 5, -278)),
+        assertTrue(deferred.contains(ProjectionMath.EnclosureSafetyPolicy.packPos(312, 5, -278)),
                 "South y=5 wall must be deferred as ground LOS access window while roof cap (312,6,-279) is pending");
-        assertTrue(deferred.contains(com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.packPos(312, 6, -278)),
+        assertTrue(deferred.contains(ProjectionMath.EnclosureSafetyPolicy.packPos(312, 6, -278)),
                 "South y=6 lintel above access window must also be deferred");
-        assertFalse(deferred.contains(com.gtnhrts.projection.ProjectionMath.EnclosureSafetyPolicy.packPos(312, 6, -279)),
+        assertFalse(deferred.contains(ProjectionMath.EnclosureSafetyPolicy.packPos(312, 6, -279)),
                 "Interior roof cap itself must never be deferred");
 
         // 3. 验证由内向外 + 延迟窗口优先级：内部顶盖一旦获得水平支撑，立即优先于延迟窗口和外角放置
-        List<com.gtnhrts.projection.ProjectionMath.BuildCandidate> cands = Arrays.asList(
-                new com.gtnhrts.projection.ProjectionMath.BuildCandidate(0, 5, true, true, 1.0, true, true, 3),  // y=5 延迟窗口
-                new com.gtnhrts.projection.ProjectionMath.BuildCandidate(1, 6, true, true, 2.0, true, false, 2), // y=6 外角 (prio=2)
-                new com.gtnhrts.projection.ProjectionMath.BuildCandidate(2, 6, true, true, 4.0, false, false, 4) // y=6 顶盖中心 (prio=4)
+        List<ProjectionMath.BuildCandidate> cands = Arrays.asList(
+                new ProjectionMath.BuildCandidate(0, 5, true, true, 1.0, true, true, 3),  // y=5 延迟窗口
+                new ProjectionMath.BuildCandidate(1, 6, true, true, 2.0, true, false, 2), // y=6 外角 (prio=2)
+                new ProjectionMath.BuildCandidate(2, 6, true, true, 4.0, false, false, 4) // y=6 顶盖中心 (prio=4)
         );
-        assertEquals(2, com.gtnhrts.projection.ProjectionMath.selectNextCandidateIndex(cands),
+        assertEquals(2, ProjectionMath.selectNextCandidateIndex(cands),
                 "Supported interior roof cap (prio=4) must be placed before outer corners and before closing deferred y=5 window");
     }
 
@@ -737,40 +769,40 @@ class CraftReliabilityFixesTest {
     void gt5uCokeOvenPrimitiveMultiblockRecognizesSolidRoofBrickHatchAndScalesCreosoteBuckets() {
         // 1. 复现 [FIX-007]：GT5u 焦炉 (MTECokeOven, metaID=236) 仅有正中心 (0, 0, 0) 1 格为空气，
         //    顶盖正中心 (0, +1, 0) 为实心焦炉砖块，且任意外壳位均支持替换为焦炉砖仓 (MTEHatchCokeOven, metaID=237)！
-        assertEquals(25, com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.expectedShellBlockCount(false));
-        assertTrue(com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.isInteriorHollowCell(false, 0, 0, 0));
-        assertFalse(com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.isInteriorHollowCell(false, 0, 1, 0),
+        assertEquals(25, GtMachineInspector.PrimitiveMultiblockPolicy.expectedShellBlockCount(false));
+        assertTrue(GtMachineInspector.PrimitiveMultiblockPolicy.isInteriorHollowCell(false, 0, 0, 0));
+        assertFalse(GtMachineInspector.PrimitiveMultiblockPolicy.isInteriorHollowCell(false, 0, 1, 0),
                 "Coke Oven roof center (dx=0, yOffset=+1, dz=0) is a solid brick, NOT an open chimney!");
-        assertTrue(com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.isValidShellBlock(
+        assertTrue(GtMachineInspector.PrimitiveMultiblockPolicy.isValidShellBlock(
                 false, "gregtech:gt.blockcasings12", 0, -1, null));
-        assertTrue(com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.isValidShellBlock(
+        assertTrue(GtMachineInspector.PrimitiveMultiblockPolicy.isValidShellBlock(
                 false, "gregtech:gt.blockmachines", 0, 237,
                 "gregtech.api.metatileentity.implementations.MTEHatchCokeOven"),
                 "Coke Oven Brick Hatch (metaID 237) must count as a valid Coke Oven shell block");
-        assertFalse(com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.isValidShellBlock(
+        assertFalse(GtMachineInspector.PrimitiveMultiblockPolicy.isValidShellBlock(
                 false, "gregtech:gt.blockmachines", 0, 236,
                 "gregtech.common.tileentities.machines.multi.MTECokeOven"));
 
         // 2. 砖高炉 (MTEBrickedBlastFurnace) 保持 3x4x3 顶部敞开烟囱 (yOffset=0, +1, +2) 且兼容运行时的装饰岩浆
-        assertEquals(32, com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.expectedShellBlockCount(true));
-        assertTrue(com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.isInteriorHollowCell(true, 0, 0, 0));
-        assertTrue(com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.isInteriorHollowCell(true, 0, 1, 0));
-        assertTrue(com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.isInteriorHollowCell(true, 0, 2, 0));
-        assertTrue(com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.isValidInteriorOccupant(
+        assertEquals(32, GtMachineInspector.PrimitiveMultiblockPolicy.expectedShellBlockCount(true));
+        assertTrue(GtMachineInspector.PrimitiveMultiblockPolicy.isInteriorHollowCell(true, 0, 0, 0));
+        assertTrue(GtMachineInspector.PrimitiveMultiblockPolicy.isInteriorHollowCell(true, 0, 1, 0));
+        assertTrue(GtMachineInspector.PrimitiveMultiblockPolicy.isInteriorHollowCell(true, 0, 2, 0));
+        assertTrue(GtMachineInspector.PrimitiveMultiblockPolicy.isValidInteriorOccupant(
                 true, false, "minecraft:lava"));
-        assertFalse(com.gtnhrts.world.GtMachineInspector.PrimitiveMultiblockPolicy.isValidInteriorOccupant(
+        assertFalse(GtMachineInspector.PrimitiveMultiblockPolicy.isValidInteriorOccupant(
                 false, false, "minecraft:lava"));
 
         // 3. Tier-0 焦炉直取满杂酚油粘土桶/铁桶批次换算：原木 250mB -> 4 批出 1 桶；煤炭 500mB -> 2 批出 1 桶；煤块 4500mB -> 2 批出 9 桶
         assertArrayEquals(new int[]{4, 1},
-                com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.computeBatchAndBucketScale(250, 1000));
+                InGameRecipeSource.CokeOvenBucketPolicy.computeBatchAndBucketScale(250, 1000));
         assertArrayEquals(new int[]{2, 1},
-                com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.computeBatchAndBucketScale(500, 1000));
+                InGameRecipeSource.CokeOvenBucketPolicy.computeBatchAndBucketScale(500, 1000));
         assertArrayEquals(new int[]{2, 9},
-                com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.computeBatchAndBucketScale(4500, 1000));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(
+                InGameRecipeSource.CokeOvenBucketPolicy.computeBatchAndBucketScale(4500, 1000));
+        assertTrue(InGameRecipeSource.CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(
                 "coke_bucket:IguanaTweaksTConstruct:clayBucketCreosote@0:0"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(
+        assertFalse(InGameRecipeSource.CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(
                 "fluid_can:IguanaTweaksTConstruct:clayBucketCreosote@0"));
     }
 
@@ -793,78 +825,78 @@ class CraftReliabilityFixesTest {
         java.util.UUID qNorMutex = new java.util.UUID(0L, 14L);
         java.util.UUID qIvFinal = new java.util.UUID(0L, 15L);
 
-        Map<java.util.UUID, com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode> graph =
+        Map<java.util.UUID, RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode> graph =
                 new LinkedHashMap<>();
-        graph.put(qRoot, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qRoot, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qRoot, "Welcome", true, "AND", Collections.emptyList(),
                 Collections.singletonList("And So, It Begins")));
-        graph.put(qStonePrereq, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qStonePrereq, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qStonePrereq, "Clay Bucket", false, "AND", Collections.singletonList(qRoot),
                 Collections.singletonList("Tier 0 - Stone Age")));
-        graph.put(qStoneSideCoins, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qStoneSideCoins, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qStoneSideCoins, "Coins! Coins! Coins!", false, "AND", Collections.singletonList(qRoot),
                 Collections.singletonList("Tier 0 - Stone Age")));
-        graph.put(qEbfMulti, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qEbfMulti, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qEbfMulti, "\u00A76\u00A7lTime to Get Some Steel", true, "AND", Collections.singletonList(qStonePrereq),
                 Collections.singletonList("Multiblock Goals")));
-        graph.put(qBeeShortcut, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qBeeShortcut, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qBeeShortcut, "Oily Bees", false, "AND", Collections.singletonList(qRoot),
                 Collections.singletonList("How to Be(e)")));
-        graph.put(qOilTech, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qOilTech, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qOilTech, "Pump Some Oil", false, "AND", Collections.singletonList(qEbfMulti),
                 Collections.singletonList("Working with Oil")));
         // OR 逻辑主线：优先采纳核心科技支线 (Working with Oil)，不把养蜂旁路强拉进必做前置
-        graph.put(qLvMainOr, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qLvMainOr, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qLvMainOr, "\u00A72\u00A7lYour Oil is Too Crude? Refine it!", true, "OR",
                 Arrays.asList(qOilTech, qBeeShortcut),
                 Collections.singletonList("Tier 1 - LV")));
-        graph.put(qRocketPadPrereq, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qRocketPadPrereq, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qRocketPadPrereq, "Launch Pad", false, "AND", Collections.singletonList(qLvMainOr),
                 Collections.singletonList("Space Race")));
-        graph.put(qRocketT1, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qRocketT1, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qRocketT1, "Rocket Tier 1", true, "AND", Collections.singletonList(qRocketPadPrereq),
                 Collections.singletonList("Space Race")));
-        graph.put(qLuvEnergyHatch, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qLuvEnergyHatch, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qLuvEnergyHatch, "\u00A7d\u00A7lLuV Energy Hatch", true, "AND", Collections.singletonList(qRocketT1),
                 Collections.singletonList("Tier 6 - LuV")));
-        graph.put(qRocketT5PostIv, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qRocketT5PostIv, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qRocketT5PostIv, "Rocket Tier 5", true, "AND", Collections.singletonList(qLuvEnergyHatch),
                 Collections.singletonList("Space Race")));
-        graph.put(qSamariumInIv, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qSamariumInIv, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qSamariumInIv, "\u00A79\u00A7lGetting Samarium in IV", true, "AND", Collections.singletonList(qRocketT1),
                 Collections.singletonList("Tier 5 - IV")));
         // 挂在 Tier 5 - IV 页签下、但 AND 依赖 Tier 6 - LuV 仓室的后 IV 任务：必须被识别并排除在 0->IV 主线之外！
-        graph.put(qSamariumInLuv, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qSamariumInLuv, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qSamariumInLuv, "\u00A79\u00A7lGetting Samarium in LuV", true, "AND",
                 Arrays.asList(qSamariumInIv, qLuvEnergyHatch),
                 Collections.singletonList("Tier 5 - IV")));
-        graph.put(qNorMutex, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qNorMutex, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qNorMutex, "Mutex Blocker", false, "AND", Collections.emptyList(),
                 Collections.singletonList("Tips and Tricks")));
-        graph.put(qIvFinal, new com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
+        graph.put(qIvFinal, new RtsCommanderBridge.MainlineQuestPolicy.QuestGraphNode(
                 qIvFinal, "IV GateWithNor", true, "NOR", Collections.singletonList(qNorMutex),
                 Collections.singletonList("Tier 5 - IV")));
 
-        Map<java.util.UUID, com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole> roles =
-                com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.classifyZeroToIvQuests(graph);
+        Map<java.util.UUID, RtsCommanderBridge.MainlineQuestPolicy.QuestRole> roles =
+                RtsCommanderBridge.MainlineQuestPolicy.classifyZeroToIvQuests(graph);
 
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qRoot));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN_PREREQ, roles.get(qStonePrereq));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qStoneSideCoins));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qEbfMulti));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN_PREREQ, roles.get(qOilTech));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qBeeShortcut),
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qRoot));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN_PREREQ, roles.get(qStonePrereq));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qStoneSideCoins));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qEbfMulti));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN_PREREQ, roles.get(qOilTech));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qBeeShortcut),
                 "OR-quest must prefer core/support tech prerequisite over optional Bee shortcut");
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qLvMainOr));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN_PREREQ, roles.get(qRocketPadPrereq));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qRocketT1));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qSamariumInIv));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qLuvEnergyHatch));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qRocketT5PostIv));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qSamariumInLuv),
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qLvMainOr));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN_PREREQ, roles.get(qRocketPadPrereq));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qRocketT1));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qSamariumInIv));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qLuvEnergyHatch));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qRocketT5PostIv));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qSamariumInLuv),
                 "Post-IV LuV-gated quest inside Tier 5 tab must not leak into 0->IV mainline requirement count");
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qIvFinal));
-        assertEquals(com.gtnhrts.dev.RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qNorMutex),
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.MAIN, roles.get(qIvFinal));
+        assertEquals(RtsCommanderBridge.MainlineQuestPolicy.QuestRole.SIDE, roles.get(qNorMutex),
                 "NOR anti-prerequisite must never be marked as a required mainline completion");
     }
 
@@ -872,38 +904,38 @@ class CraftReliabilityFixesTest {
     @Test
     void furnaceSuspendAutoResumesBypassesWatchLockAndResumeUnpausesInPlace() {
         // 1. AutoInputGuard watch-lock 自动化会话与恢复后 200 tick 宽限期内绝不允许进入 F6 熔炉挂起态
-        assertTrue(com.gtnhrts.execution.ProductionJob.FurnaceSuspendPolicy.shouldAutoSuspendSession(
+        assertTrue(ProductionJob.FurnaceSuspendPolicy.shouldAutoSuspendSession(
                 false, true, 220L, 5, false, 0));
-        assertFalse(com.gtnhrts.execution.ProductionJob.FurnaceSuspendPolicy.shouldAutoSuspendSession(
+        assertFalse(ProductionJob.FurnaceSuspendPolicy.shouldAutoSuspendSession(
                 false, true, 220L, 5, true, 0),
                 "Active Commander/AI watch-locked session must stay actively polling without F6 camera-release suspend");
-        assertFalse(com.gtnhrts.execution.ProductionJob.FurnaceSuspendPolicy.shouldAutoSuspendSession(
+        assertFalse(ProductionJob.FurnaceSuspendPolicy.shouldAutoSuspendSession(
                 false, true, 220L, 5, false, 150),
                 "Post-resume grace window must block immediate 5-tick re-suspend loop");
 
         // 2. 自动挂起期间一旦熔炉熄火完成 (!anyStillWorking) 或预估时间耗尽满 60 tick，立即自动恢复收料；用户手动 F6 暂停则绝不擅自恢复
-        assertTrue(com.gtnhrts.execution.ProductionJob.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
+        assertTrue(ProductionJob.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
                 false, true, false, 180L, 0),
                 "Finished or fuel-depleted furnace must auto-resume immediately without waiting for human F6");
-        assertFalse(com.gtnhrts.execution.ProductionJob.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
+        assertFalse(ProductionJob.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
                 false, true, true, 120L, 0));
-        assertFalse(com.gtnhrts.execution.ProductionJob.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
+        assertFalse(ProductionJob.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
                 false, true, true, 0L, 40));
-        assertTrue(com.gtnhrts.execution.ProductionJob.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
+        assertTrue(ProductionJob.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
                 false, true, true, 0L, 60),
                 "Overtime furnace run must auto-resume after grace period to verify/collect/refuel in container");
-        assertFalse(com.gtnhrts.execution.ProductionJob.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
+        assertFalse(ProductionJob.FurnaceSuspendPolicy.shouldAutoResumeSuspendedFurnace(
                 true, true, false, 0L, 120),
                 "Explicit user F6 pause must never auto-resume behind the player's back");
 
         // 3. RESUME 与新 CRAFT 入队对挂起态在途任务的原地唤醒保护（杜绝 stopAll 重置 11 秒挂起死循环与 index=0 幽灵复活）
-        assertTrue(com.gtnhrts.execution.TaskManager.QueueDispatchLogic.shouldUnpauseInPlaceOnResume(true, true));
-        assertFalse(com.gtnhrts.execution.TaskManager.QueueDispatchLogic.shouldUnpauseInPlaceOnResume(true, false));
-        assertFalse(com.gtnhrts.execution.TaskManager.QueueDispatchLogic.shouldUnpauseInPlaceOnResume(false, false));
+        assertTrue(TaskManager.QueueDispatchLogic.shouldUnpauseInPlaceOnResume(true, true));
+        assertFalse(TaskManager.QueueDispatchLogic.shouldUnpauseInPlaceOnResume(true, false));
+        assertFalse(TaskManager.QueueDispatchLogic.shouldUnpauseInPlaceOnResume(false, false));
 
-        assertTrue(com.gtnhrts.execution.TaskManager.QueueDispatchLogic.shouldAutoWakeFurnaceSuspendedBeforeEnqueue(
+        assertTrue(TaskManager.QueueDispatchLogic.shouldAutoWakeFurnaceSuspendedBeforeEnqueue(
                 true, true, false));
-        assertFalse(com.gtnhrts.execution.TaskManager.QueueDispatchLogic.shouldAutoWakeFurnaceSuspendedBeforeEnqueue(
+        assertFalse(TaskManager.QueueDispatchLogic.shouldAutoWakeFurnaceSuspendedBeforeEnqueue(
                 true, true, true));
     }
 
@@ -911,17 +943,17 @@ class CraftReliabilityFixesTest {
     @Test
     void gtMetaToolSingleCraftDrainBestChestSlotAndDepositSingleToolDeduplication() {
         // 1. GT 元工具濒临损坏区间（剩余 1..4 次合成）仍允许单批 (safeBatchCap=1) 用尽直至自然碎裂，不足 1 次合成则彻底禁用
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy.isGtToolDurabilityLow(5600L, 6400L, 400, 5));
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy.canCompleteSingleGtCraft(5600L, 6400L, 400),
+        assertTrue(ToolSet1710.DurabilityPolicy.isGtToolDurabilityLow(5600L, 6400L, 400, 5));
+        assertTrue(ToolSet1710.DurabilityPolicy.canCompleteSingleGtCraft(5600L, 6400L, 400),
                 "800/6400 remaining durability (>= 400 per craft) can safely complete single-batch crafts until clean break");
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy.canCompleteSingleGtCraft(6000L, 6400L, 400));
-        assertFalse(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy.canCompleteSingleGtCraft(6350L, 6400L, 100),
+        assertTrue(ToolSet1710.DurabilityPolicy.canCompleteSingleGtCraft(6000L, 6400L, 400));
+        assertFalse(ToolSet1710.DurabilityPolicy.canCompleteSingleGtCraft(6350L, 6400L, 100),
                 "50/6400 remaining (< 100 per craft) cannot complete even 1 craft and must be treated as unusable");
 
-        long unusableScore = com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy.computeToolRetentionScore(true, true, 50L);
-        long wornUsableScore = com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy.computeToolRetentionScore(false, true, 800L);
-        long healthyFlintScore = com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy.computeToolRetentionScore(false, false, 5200L);
-        long healthyIronScore = com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy.computeToolRetentionScore(false, false, 24000L);
+        long unusableScore = ToolSet1710.DurabilityPolicy.computeToolRetentionScore(true, true, 50L);
+        long wornUsableScore = ToolSet1710.DurabilityPolicy.computeToolRetentionScore(false, true, 800L);
+        long healthyFlintScore = ToolSet1710.DurabilityPolicy.computeToolRetentionScore(false, false, 5200L);
+        long healthyIronScore = ToolSet1710.DurabilityPolicy.computeToolRetentionScore(false, false, 24000L);
         assertEquals(-1L, unusableScore);
         assertTrue(wornUsableScore > unusableScore);
         assertTrue(healthyFlintScore > wornUsableScore);
@@ -967,32 +999,32 @@ class CraftReliabilityFixesTest {
     void steamMachinePolicyUsesFrontFacingExhaustVentAndIgnoresUnsyncedClientZeroBuffer() {
         // 1. GT5U MTEBasicMachineBronze.allowToCheckRecipe() 真实蒸汽排气口是 gte.getFrontFacing() (outputFacingSingleBlock, 如 NORTH=2)，
         //    而 mMainFacing (如 SOUTH=3) 仅是装饰正面面板 (isLiquidInput 禁入面)！
-        assertEquals(2, com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.resolveExhaustVentOrdinal(3, 2),
+        assertEquals(2, GtMachineInspector.SteamMachinePolicy.resolveExhaustVentOrdinal(3, 2),
                 "True exhaust vent frontFacing (NORTH=2) must be checked rather than decorative mMainFacing (SOUTH=3)");
-        assertEquals(-1, com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.resolveExhaustVentOrdinal(3, 6),
+        assertEquals(-1, GtMachineInspector.SteamMachinePolicy.resolveExhaustVentOrdinal(3, 6),
                 "UNKNOWN frontFacing (6) must return -1 instead of falling back to decorative mMainFacing");
-        assertFalse(com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.isExhaustVentBlocked(false, false, 0));
-        assertTrue(com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.isExhaustVentBlocked(true, false, 0),
+        assertFalse(GtMachineInspector.SteamMachinePolicy.isExhaustVentBlocked(false, false, 0));
+        assertTrue(GtMachineInspector.SteamMachinePolicy.isExhaustVentBlocked(true, false, 0),
                 "Cover on frontFacing exhaust vent blocks venting");
-        assertTrue(com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.isExhaustVentBlocked(false, true, 0),
+        assertTrue(GtMachineInspector.SteamMachinePolicy.isExhaustVentBlocked(false, true, 0),
                 "Pipe or block with collision hitbox in front of frontFacing blocks venting");
-        assertTrue(com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.isExhaustVentBlocked(false, false, 64),
+        assertTrue(GtMachineInspector.SteamMachinePolicy.isExhaustVentBlocked(false, false, 64),
                 "Server-synced errorDisplayID bit 64 (mNeedsSteamVenting) flags stalled vent");
 
         // 2. WorldClient 下空闲单方块蒸汽机 getTankInfo() 恒为 0L（未同步），绝不可误标为失压禁用
-        assertFalse(com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.isSteamMachineUnpressurized(
+        assertFalse(GtMachineInspector.SteamMachinePolicy.isSteamMachineUnpressurized(
                 true, 0, false, false, false),
                 "WorldClient unsynced buf=0 on an idle unpaused unblocked Steam Furnace/Alloy Smelter must NOT flag unpressurized!");
-        assertTrue(com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.isSteamMachineUnpressurized(
+        assertTrue(GtMachineInspector.SteamMachinePolicy.isSteamMachineUnpressurized(
                 true, 0, false, false, true),
                 "Actually blocked frontFacing exhaust vent must still flag unpressurized on WorldClient");
-        assertTrue(com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.isSteamMachineUnpressurized(
+        assertTrue(GtMachineInspector.SteamMachinePolicy.isSteamMachineUnpressurized(
                 true, 0, false, true, false),
                 "Soft-mallet paused steam machine must still flag unpressurized");
-        assertTrue(com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.isSteamMachineUnpressurized(
+        assertTrue(GtMachineInspector.SteamMachinePolicy.isSteamMachineUnpressurized(
                 false, 0, false, false, false),
                 "Server-side world with true 0L steam buffer while idle flags unpressurized");
-        assertFalse(com.gtnhrts.world.GtMachineInspector.SteamMachinePolicy.isSteamMachineUnpressurized(
+        assertFalse(GtMachineInspector.SteamMachinePolicy.isSteamMachineUnpressurized(
                 false, 8000, false, false, false));
     }
 
@@ -1002,7 +1034,7 @@ class CraftReliabilityFixesTest {
         // 1. FIX-012 & FIX-013：在 GTNH IguanaTweaks (B:disableStoneTools=true) 下，Stone(@1) 仅可做制模牺牲模板，严禁用于任何 ToolCore 组装！
         //    因此 TConstruct:chiselHead（部件加工台仅 @1 石头模板，浇铸台有 @2 铁 / @14 青铜 / @16 钢，无 @3 燧石）
         //    在 disableStoneTools=true 时必须剔除 @1 石头与不可造的 @3 燧石，仅保留真实可浇铸的金属凿头 [2, 14, 16]！
-        List<Integer> orderedChiselHeadsGtnh = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy
+        List<Integer> orderedChiselHeadsGtnh = TinkersRecipeBridge.SlotMaterialPolicy
                 .orderBareToolPartMaterialIds(
                         Collections.singletonList(1),
                         Arrays.asList(2, 14, 16),
@@ -1012,7 +1044,7 @@ class CraftReliabilityFixesTest {
                 "With IguanaTweaks disableStoneTools=true, Stone(@1) cast-only dummy part and uncraftable Flint(@3) must both be excluded!");
 
         // 在未禁用石质工具的原版 TiC 环境 (stoneToolsDisabled=false) 下，@1 石头仍可排在可造部件首位
-        List<Integer> orderedChiselHeadsVanillaTic = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy
+        List<Integer> orderedChiselHeadsVanillaTic = TinkersRecipeBridge.SlotMaterialPolicy
                 .orderBareToolPartMaterialIds(
                         Collections.singletonList(1),
                         Arrays.asList(2, 14, 16),
@@ -1021,7 +1053,7 @@ class CraftReliabilityFixesTest {
         assertEquals(Arrays.asList(1, 2, 14, 16), orderedChiselHeadsVanillaTic);
 
         // 手柄槽位 (TConstruct:toolRod) 在 disableStoneTools=true 下同样必须剔除石手柄 (@1)，仅保留木(@0)/骨(@5)/铁(@2)！
-        List<Integer> orderedHandlesGtnh = com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy
+        List<Integer> orderedHandlesGtnh = TinkersRecipeBridge.SlotMaterialPolicy
                 .orderBareToolPartMaterialIds(
                         Arrays.asList(0, 1, 5),
                         Collections.singletonList(2),
@@ -1031,14 +1063,14 @@ class CraftReliabilityFixesTest {
                 "Stone Tool Rod (@1) must also be forbidden under disableStoneTools=true while Wood(@0) and Bone(@5) remain #1/#2");
 
         // 非标准特殊部件槽位（骨质箭杆 id=1、树叶箭羽 id=1、附魔布弓弦 id=1）不受 StoneToolHandler 禁用影响！
-        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
-                1, com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SpecialPartKind.NONE, true));
-        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
-                1, com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SpecialPartKind.ARROW_SHAFT, true));
-        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
-                1, com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SpecialPartKind.BOWSTRING, true));
-        assertFalse(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
-                1, com.gtnhrts.compat.tinkers.TinkersRecipeBridge.SpecialPartKind.FLETCHING, true));
+        assertTrue(TinkersRecipeBridge.SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
+                1, TinkersRecipeBridge.SpecialPartKind.NONE, true));
+        assertFalse(TinkersRecipeBridge.SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
+                1, TinkersRecipeBridge.SpecialPartKind.ARROW_SHAFT, true));
+        assertFalse(TinkersRecipeBridge.SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
+                1, TinkersRecipeBridge.SpecialPartKind.BOWSTRING, true));
+        assertFalse(TinkersRecipeBridge.SlotMaterialPolicy.isForbiddenToolAssemblyMaterial(
+                1, TinkersRecipeBridge.SpecialPartKind.FLETCHING, true));
 
         // 2. 已组装的带 #tic=2,0 签名铁凿子必须精确满足 2x2 錾制焦黑砖块配方中的 TConstruct:chisel@32767 通配符催化剂，
         //    同时绝不误匹配显式指定不同材质的 TConstruct:chisel#tic=16,0！
@@ -1052,9 +1084,9 @@ class CraftReliabilityFixesTest {
         assertTrue(ironChisel.matches(zeroBareChisel));
         assertFalse(ironChisel.matches(steelChisel),
                 "Specific custom #tic=16,0 request must still reject #tic=2,0");
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
+        assertTrue(ItemKeyAdapter.MatchLogic.matchesSolidFast(
                 "TConstruct:chisel", 0, null, "#tic=2,0", wildcardBareChisel));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
+        assertFalse(ItemKeyAdapter.MatchLogic.matchesSolidFast(
                 "TConstruct:chisel", 0, null, "#tic=2,0", steelChisel));
     }
 
@@ -1098,7 +1130,7 @@ class CraftReliabilityFixesTest {
                         IngredientSpec.consumed(searedStone, 1)),
                 Collections.emptyList(), true, castingTable, 1, Collections.emptyList());
 
-        com.gtnhrts.recipe.IRecipeSource src = target -> {
+        IRecipeSource src = target -> {
             if (castingTable.equals(target)) return Collections.singletonList(craftCastingTable);
             if (searedStone.equals(target)) return Arrays.asList(slabRepack, chiselLoop, basinCastSearedStone);
             if (moltenStone.equals(target)) return Collections.singletonList(meltCobble);
@@ -1111,14 +1143,14 @@ class CraftReliabilityFixesTest {
         stock.put(searedBricksBlock, 16);
         stock.put(ironChisel2, 1);
 
-        List<com.gtnhrts.world.WorldStation> onlyWorkbench = Collections.singletonList(
+        List<WorldStation> onlyWorkbench = Collections.singletonList(
                 com.gtnhrts.world.WorldStation.craftingStation(new BlockPos3(0, 64, 0), "工作台"));
 
-        com.gtnhrts.recipe.ProductionPlan failedBeforeBasin = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan failedBeforeBasin = ProductionPlanner.plan(
                 castingTable, 1, true, stock, onlyWorkbench, src);
         assertFalse(failedBeforeBasin.success);
         assertNotNull(failedBeforeBasin.rootTree);
-        com.gtnhrts.recipe.RecipeTreeNode stoneNode = failedBeforeBasin.rootTree.children.stream()
+        RecipeTreeNode stoneNode = failedBeforeBasin.rootTree.children.stream()
                 .filter(n -> searedStone.equals(n.item))
                 .findFirst()
                 .orElse(null);
@@ -1133,19 +1165,19 @@ class CraftReliabilityFixesTest {
     void tinkersToolCoreUsabilityCrowbarPickaxeDisambiguationAndDirectBreakGuard() {
         // 1. FIX-014 (BUG-014)：匠魂 ToolCore / GT MetaGeneratedTool 等非原版 ItemTool 的自定义 NBT 工具，
         //    即使 maxDamage <= 1 也绝不可被 IguanaTweaks 原版禁用逻辑误杀；仅原版 ItemTool(maxDamage<=1)、Broken 匠魂工具及 0 电量电动工具被拒。
-        assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.isToolStackDescriptorUsable(
+        assertTrue(GtnhToolMatchLogic.isToolStackDescriptorUsable(
                 false, true, 0, true, false, false, true),
                 "Tinkers ToolCore with maxDamage=0 and InfiTool.Broken=false must be usable");
-        assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.isToolStackDescriptorUsable(
+        assertTrue(GtnhToolMatchLogic.isToolStackDescriptorUsable(
                 false, true, 0, false, false, false, true),
                 "NBT-less prototype ToolCore / GT MetaGeneratedTool in chest stock check must be usable");
-        assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.isToolStackDescriptorUsable(
+        assertFalse(GtnhToolMatchLogic.isToolStackDescriptorUsable(
                 false, true, 100, true, true, false, true),
                 "Broken Tinkers tool (InfiTool.Broken=true) must be rejected");
-        assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.isToolStackDescriptorUsable(
+        assertFalse(GtnhToolMatchLogic.isToolStackDescriptorUsable(
                 true, true, 1, false, false, false, true),
                 "IguanaTweaks nerfed vanilla ItemTool (maxDamage<=1) must still be rejected");
-        assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.isToolStackDescriptorUsable(
+        assertFalse(GtnhToolMatchLogic.isToolStackDescriptorUsable(
                 false, false, 0, false, false, true, false),
                 "Depleted 0-EU electric tool must be rejected");
 
@@ -1154,37 +1186,37 @@ class CraftReliabilityFixesTest {
         //    工具选择器也必须拒绝撬棍 ({"crowbar"}) 冒充 "pickaxe"，并严格选中 [8] 匠魂燧石镐 ({"pickaxe"})！
         java.util.Set<String> crowbarClasses = new java.util.HashSet<>(Collections.singletonList("crowbar"));
         java.util.Set<String> pickaxeClasses = new java.util.HashSet<>(Collections.singletonList("pickaxe"));
-        assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.shouldTrustWailaToolEffectiveness("pickaxe", crowbarClasses),
+        assertFalse(com.gtnhrts.production.execution.GtnhToolMatchLogic.shouldTrustWailaToolEffectiveness("pickaxe", crowbarClasses),
                 "Crowbar must never trust Waila getDigSpeed>1.5F fallback when block requires pickaxe");
-        assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldTrustWailaToolEffectiveness("pickaxe", pickaxeClasses));
+        assertTrue(com.gtnhrts.production.execution.GtnhToolMatchLogic.shouldTrustWailaToolEffectiveness("pickaxe", pickaxeClasses));
 
-        com.gtnhrts.execution.GtnhToolMatchLogic.BlockRequirement smelteryDrainReq =
-                new com.gtnhrts.execution.GtnhToolMatchLogic.BlockRequirement("pickaxe", -1, "", false, false, true);
-        com.gtnhrts.execution.GtnhToolMatchLogic.ToolCandidate ironCrowbarSlot7 =
-                new com.gtnhrts.execution.GtnhToolMatchLogic.ToolCandidate(
+        GtnhToolMatchLogic.BlockRequirement smelteryDrainReq =
+                new com.gtnhrts.production.execution.GtnhToolMatchLogic.BlockRequirement("pickaxe", -1, "", false, false, true);
+        GtnhToolMatchLogic.ToolCandidate ironCrowbarSlot7 =
+                new GtnhToolMatchLogic.ToolCandidate(
                         7, crowbarClasses, -1, true, true, 6.0F, 0.067F, false, true);
-        com.gtnhrts.execution.GtnhToolMatchLogic.ToolCandidate flintPickaxeSlot8 =
-                new com.gtnhrts.execution.GtnhToolMatchLogic.ToolCandidate(
+        GtnhToolMatchLogic.ToolCandidate flintPickaxeSlot8 =
+                new GtnhToolMatchLogic.ToolCandidate(
                         8, pickaxeClasses, 1, true, true, 4.0F, 0.044F, false, true);
 
-        com.gtnhrts.execution.GtnhToolMatchLogic.MatchResult resWithBoth =
-                com.gtnhrts.execution.GtnhToolMatchLogic.selectBestTool(
+        GtnhToolMatchLogic.MatchResult resWithBoth =
+                GtnhToolMatchLogic.selectBestTool(
                         smelteryDrainReq, Arrays.asList(ironCrowbarSlot7, flintPickaxeSlot8), true, 0.01F);
         assertTrue(resWithBoth.matchedExactToolAndLevel);
         assertEquals(8, resWithBoth.slot,
                 "Must strictly select [8] Flint Pickaxe over faster [7] Iron Crowbar on pickaxe-required Smeltery Drain!");
 
-        com.gtnhrts.execution.GtnhToolMatchLogic.MatchResult resOnlyCrowbar =
-                com.gtnhrts.execution.GtnhToolMatchLogic.selectBestTool(
+        GtnhToolMatchLogic.MatchResult resOnlyCrowbar =
+                GtnhToolMatchLogic.selectBestTool(
                         smelteryDrainReq, Collections.singletonList(ironCrowbarSlot7), true, 0.01F);
         assertFalse(resOnlyCrowbar.matchedExactToolAndLevel);
-        assertEquals(com.gtnhrts.execution.GtnhToolMatchLogic.SLOT_NONE, resOnlyCrowbar.slot,
+        assertEquals(GtnhToolMatchLogic.SLOT_NONE, resOnlyCrowbar.slot,
                 "When no pickaxe is carried, Crowbar must NOT be selected as an exact match for a pickaxe-required block");
 
-        // 3. FIX-014：后台失焦 / watchLocked 的 directControllerMode 多 tick 挖掘必须激活 BaritoneHookBridge 防 resetBlockRemoving 保护！
-        assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.requiresBreakingBlockGuard(true, false));
-        assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.requiresBreakingBlockGuard(true, true));
-        assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.requiresBreakingBlockGuard(false, false));
+        // 3. FIX-014：后台失焦 / watchLocked 的 directControllerMode 多 tick 挖掘必须激活 NavigationInputBridge 防 resetBlockRemoving 保护！
+        assertTrue(GtnhToolMatchLogic.requiresBreakingBlockGuard(true, false));
+        assertFalse(GtnhToolMatchLogic.requiresBreakingBlockGuard(true, true));
+        assertFalse(GtnhToolMatchLogic.requiresBreakingBlockGuard(false, false));
     }
 
     /** [FIX-015] 验证小容量匠魂冶炼炉按真实 maxLiquid 限制单波熔炼投入量，并支持熔炼与浇筑交错流式分片执行。 */
@@ -1193,30 +1225,30 @@ class CraftReliabilityFixesTest {
         // 1. FIX-015：单层 3x3（内部 1x1x1）冶炼炉 maxLiquid=1440 mB，熔化 6x 玻璃粉（每份 1000 mB）：
         //    首波空炉最多仅允许装入 1 份（1000 <= 1440）；首份化为 1000 mB 熔融玻璃后剩余空间 440 mB < 1000 mB，
         //    下一波装料上限返回 0（严禁塞入第 2 份卡死在 SmelteryLogic.waitingSlots）！
-        assertEquals(1, com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy.computeMaxFitItemsForSmelteryTank(
+        assertEquals(1, ProductionJob.SmelteryMeltGuardPolicy.computeMaxFitItemsForSmelteryTank(
                 0, 0, 1000, 1440, 6));
-        assertEquals(0, com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy.computeMaxFitItemsForSmelteryTank(
+        assertEquals(0, ProductionJob.SmelteryMeltGuardPolicy.computeMaxFitItemsForSmelteryTank(
                 1000, 0, 1000, 1440, 5),
                 "With 1000/1440 mB already in tank, must NOT load a 2nd 1000 mB Glass Dust before pouring!");
 
         // 2. 此时流式分批浇铸选择器识别炉缸内已有 1000 mB 熔融玻璃 >= 浇铸盆单批 1000 mB，立即先放出 1 批透明玻璃腾空炉缸！
-        int slice = com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy.computeStreamingCastSliceBatches(
+        int slice = ProductionJob.SmelteryMeltGuardPolicy.computeStreamingCastSliceBatches(
                 1000, 1000, 6);
         assertEquals(1, slice);
-        assertFalse(com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy.isTankCapacityDeadlocked(
+        assertFalse(ProductionJob.SmelteryMeltGuardPolicy.isTankCapacityDeadlocked(
                 1000, 1000, 1440, slice),
                 "Streamable downstream Casting Basin batch breaks the capacity deadlock cleanly");
 
         // 3. 若炉内残留 800 mB 无关铁水且无法由当前浇铸工序放出 (slice=0)，立即判定容量死锁快速报错，绝不盲等 6000 tick！
-        int noSlice = com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy.computeStreamingCastSliceBatches(
+        int noSlice = ProductionJob.SmelteryMeltGuardPolicy.computeStreamingCastSliceBatches(
                 0, 1000, 6);
         assertEquals(0, noSlice);
-        assertTrue(com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy.isTankCapacityDeadlocked(
+        assertTrue(ProductionJob.SmelteryMeltGuardPolicy.isTankCapacityDeadlocked(
                 800, 1000, 1440, noSlice),
                 "Undrainable 800 mB residual metal + 1000 mB Glass Dust > 1440 mB maxLiquid must fast-fail");
 
         // 4. 大容量冶炼炉（如 3 层 3x3 内部 = 27 * 1440 = 38880 mB）仍保持单波全量装填零退化
-        assertEquals(6, com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy.computeMaxFitItemsForSmelteryTank(
+        assertEquals(6, ProductionJob.SmelteryMeltGuardPolicy.computeMaxFitItemsForSmelteryTank(
                 0, 0, 1000, 38880, 6));
     }
 
@@ -1328,13 +1360,13 @@ class CraftReliabilityFixesTest {
                         IngredientSpec.tool(Collections.singletonList(steelBlockMold), "模具(块)")),
                 Collections.emptyList(), false, vanillaGlass, 1, Collections.emptyList()));
 
-        com.gtnhrts.recipe.IRecipeSource src = target -> recipeMap.getOrDefault(target, Collections.emptyList());
+        IRecipeSource src = target -> recipeMap.getOrDefault(target, Collections.emptyList());
 
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.craftingStation(new BlockPos3(0, 64, 0), "工作台"),
-                com.gtnhrts.world.WorldStation.vanillaFurnace(new BlockPos3(2, 64, 0)),
-                com.gtnhrts.world.WorldStation.ticSmeltery(new BlockPos3(4, 64, 0)),
-                com.gtnhrts.world.WorldStation.ticCastingBasin(new BlockPos3(5, 64, 0), new BlockPos3(4, 64, 0), new BlockPos3(5, 65, 0))
+                WorldStation.vanillaFurnace(new BlockPos3(2, 64, 0)),
+                WorldStation.ticSmeltery(new BlockPos3(4, 64, 0)),
+                WorldStation.ticCastingBasin(new BlockPos3(5, 64, 0), new BlockPos3(4, 64, 0), new BlockPos3(5, 65, 0))
         );
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
@@ -1346,21 +1378,21 @@ class CraftReliabilityFixesTest {
         stock.put(glassDust, 16);
 
         // Case 1: 砖高炉 (@140) 在库存含 chisel:chisel 且存在 156 条砖块双向凿子团配方时瞬间规划成功，且 0 条 CHISEL 阶段！
-        com.gtnhrts.recipe.ProductionPlan bbfPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan bbfPlan = ProductionPlanner.plan(
                 bbfController, 1, true, stock, stations, src);
         assertTrue(bbfPlan.success, "BBF (@140) must plan cleanly through native Brick Block synthesis despite 13-node Chisel clique");
         assertTrue(bbfPlan.stages.stream().noneMatch(st -> st.recipe.kind == RecipeStep.Kind.CHISEL),
                 "Native Clay -> Brick -> Brick Block -> BBF path must not insert redundant Chisel detours");
 
         // Case 2: 匠魂透明玻璃 (TConstruct:GlassBlock@0 x4) 直接走 玻璃粉 -> 冶炼炉 -> 浇铸盆，绝不绕道 minecraft:glass
-        com.gtnhrts.recipe.ProductionPlan clearGlassPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan clearGlassPlan = ProductionPlanner.plan(
                 clearGlass, 4, true, stock, stations, src);
         assertTrue(clearGlassPlan.success, "TConstruct:GlassBlock must plan directly via Smeltery + Casting Basin");
         assertTrue(clearGlassPlan.stages.stream().noneMatch(st -> st.recipe.kind == RecipeStep.Kind.CHISEL),
                 "Direct Casting Basin target must not detour through Chisel");
 
         // Case 3: 蒸汽期原版玻璃 (minecraft:glass@0 x6，无钢块模具) 自动走 1-hop 玻璃粉 -> 冶炼炉 -> 浇铸盆 -> 凿子 -> 原版玻璃！
-        com.gtnhrts.recipe.ProductionPlan vanillaGlassPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan vanillaGlassPlan = ProductionPlanner.plan(
                 vanillaGlass, 6, true, stock, stations, src);
         assertTrue(vanillaGlassPlan.success,
                 "Tier 0.5 minecraft:glass without Block Mold must succeed via 1-hop Smeltery -> TConstruct:GlassBlock -> Chisel");
@@ -1372,7 +1404,7 @@ class CraftReliabilityFixesTest {
         // Case 4a: 若库存已直接持有足够数量的某种雕琢砖块 (10x chisel:brickCustom@7)，直接一步凿成 10x 原版砖块（优先复用现成库存）
         Map<ItemKey, Integer> stockWithDecorBricks = new LinkedHashMap<>(stock);
         stockWithDecorBricks.put(ItemKey.of("chisel:brickCustom", 7, "雕琢砖块#7"), 10);
-        com.gtnhrts.recipe.ProductionPlan directChiselFromStock = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan directChiselFromStock = ProductionPlanner.plan(
                 brickBlock, 10, true, stockWithDecorBricks, stations, src);
         assertTrue(directChiselFromStock.success);
         assertEquals(1, directChiselFromStock.stages.size(), "Sufficient decorative stock must convert in 1 direct Chisel stage");
@@ -1382,7 +1414,7 @@ class CraftReliabilityFixesTest {
         Map<ItemKey, Integer> emptyClayStock = new LinkedHashMap<>();
         emptyClayStock.put(chiselTool, 1);
         emptyClayStock.put(ItemKey.of("chisel:brickCustom", 7, "雕琢砖块#7"), 1);
-        com.gtnhrts.recipe.ProductionPlan failedBrickPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan failedBrickPlan = ProductionPlanner.plan(
                 brickBlock, 10, true, emptyClayStock, stations, src);
         assertFalse(failedBrickPlan.success);
         assertNotNull(failedBrickPlan.rootTree);
@@ -1398,17 +1430,17 @@ class CraftReliabilityFixesTest {
         // player.openContainer.putStackInSlot 之前强校验 packet.slotId < openContainer.inventorySlots.size()；
         // 当快捷栏 [0..8] 占满、储物抽屉取物落入主背包 [9..35]（ContainerPlayer 槽位 9..35，加上副手/饰品 >= 45..60）时，
         // RtsDummyContainer 必须维持 >= 64 的屏外镜像槽位数，确保同步包永不被 Hodgepodge 提前 cancel！
-        int mirrorForVanilla45 = com.gtnhrts.ui.planner.RtsDummyContainer.SlotSyncPolicy.computeMirrorSlotCount(45);
+        int mirrorForVanilla45 = RtsDummyContainer.SlotSyncPolicy.computeMirrorSlotCount(45);
         assertTrue(mirrorForVanilla45 >= 64, "Mirror slot count must cover ContainerPlayer 0..44 + Backhand/Baubles/TG slots");
-        assertEquals(72, com.gtnhrts.ui.planner.RtsDummyContainer.SlotSyncPolicy.computeMirrorSlotCount(72));
+        assertEquals(72, RtsDummyContainer.SlotSyncPolicy.computeMirrorSlotCount(72));
 
         for (int mainInvSlot = 9; mainInvSlot <= 35; mainInvSlot++) {
             assertTrue(mainInvSlot < mirrorForVanilla45,
                     "Main inventory S2FPacketSetSlot index " + mainInvSlot + " must pass Hodgepodge size check");
-            assertTrue(com.gtnhrts.ui.planner.RtsDummyContainer.SlotSyncPolicy.canForwardSlotUpdate(mainInvSlot, 45));
+            assertTrue(RtsDummyContainer.SlotSyncPolicy.canForwardSlotUpdate(mainInvSlot, 45));
         }
-        assertFalse(com.gtnhrts.ui.planner.RtsDummyContainer.SlotSyncPolicy.canForwardSlotUpdate(-1, 45));
-        assertFalse(com.gtnhrts.ui.planner.RtsDummyContainer.SlotSyncPolicy.canForwardSlotUpdate(45, 45));
+        assertFalse(RtsDummyContainer.SlotSyncPolicy.canForwardSlotUpdate(-1, 45));
+        assertFalse(RtsDummyContainer.SlotSyncPolicy.canForwardSlotUpdate(45, 45));
     }
 
     /** [FIX-018] 验证多座匠魂冶炼炉并存时，上游熔炼与合金化阶段严格绑定至下游浇筑台/浇筑盆物理连通的同一冶炼炉控制器。 */
@@ -1474,14 +1506,14 @@ class CraftReliabilityFixesTest {
                         IngredientSpec.consumed(bronzeChiselHead, 1)),
                 Collections.emptyList(), true, comboBundle, 1, Collections.emptyList())));
 
-        com.gtnhrts.recipe.IRecipeSource src = target -> recipeMap.getOrDefault(target, Collections.emptyList());
+        IRecipeSource src = target -> recipeMap.getOrDefault(target, Collections.emptyList());
 
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.craftingStation(new BlockPos3(312, 4, -287), "工作台"),
-                com.gtnhrts.world.WorldStation.ticSmeltery(smeltery1Pos),
-                com.gtnhrts.world.WorldStation.ticCastingBasin(basin1Pos, smeltery1Pos, basin1Pos.up()),
-                com.gtnhrts.world.WorldStation.ticSmeltery(smeltery2Pos),
-                com.gtnhrts.world.WorldStation.ticCastingTable(table2Pos, smeltery2Pos, table2Pos.up())
+                WorldStation.ticSmeltery(smeltery1Pos),
+                WorldStation.ticCastingBasin(basin1Pos, smeltery1Pos, basin1Pos.up()),
+                WorldStation.ticSmeltery(smeltery2Pos),
+                WorldStation.ticCastingTable(table2Pos, smeltery2Pos, table2Pos.up())
         );
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
@@ -1491,16 +1523,16 @@ class CraftReliabilityFixesTest {
         stock.put(chiselHeadCast, 1);
 
         // 1. 浇铸台产物（青铜凿头）：即使 Smeltery #1 距玩家更近且排在列表前面，铜/锡熔化与青铜合金也必须全部定向到 Smeltery #2！
-        com.gtnhrts.recipe.ProductionPlan tablePlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan tablePlan = ProductionPlanner.plan(
                 bronzeChiselHead, 1, true, stock, stations, src, Collections.emptyMap(), null, playerOriginNear1);
         assertTrue(tablePlan.success);
-        for (com.gtnhrts.recipe.ProductionPlan.PlannedStage st : tablePlan.stages) {
+        for (ProductionPlan.PlannedStage st : tablePlan.stages) {
             if (st.recipe.kind == RecipeStep.Kind.TIC_SMELTERY_MELT
                     || st.recipe.kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY) {
                 assertEquals(smeltery2Pos, st.station.pos,
                         "Melt/Alloy feeding Casting Table @(325,4,-275) must bind to Smeltery #2 @(323,5,-276)");
                 assertEquals(smeltery2Pos,
-                        com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy.resolveDownstreamLinkedSmelteryPos(tablePlan, st));
+                        ProductionJob.SmelteryMeltGuardPolicy.resolveDownstreamLinkedSmelteryPos(tablePlan, st));
             } else if (st.recipe.kind == RecipeStep.Kind.TIC_CASTING_TABLE) {
                 assertEquals(table2Pos, st.station.pos);
                 assertEquals(smeltery2Pos, st.station.getLinkedSmelteryPos());
@@ -1508,10 +1540,10 @@ class CraftReliabilityFixesTest {
         }
 
         // 2. 同一份计划同时使用 Smeltery #1 的浇铸盆（透明玻璃）与 Smeltery #2 的浇铸台（青铜凿头）：两座炉子严格各司其职零串线！
-        com.gtnhrts.recipe.ProductionPlan dualPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan dualPlan = ProductionPlanner.plan(
                 comboBundle, 1, true, stock, stations, src, Collections.emptyMap(), null, playerOriginNear1);
         assertTrue(dualPlan.success);
-        for (com.gtnhrts.recipe.ProductionPlan.PlannedStage st : dualPlan.stages) {
+        for (ProductionPlan.PlannedStage st : dualPlan.stages) {
             if ("tic_melt:glass".equals(st.recipe.recipeId)) {
                 assertEquals(smeltery1Pos, st.station.pos, "Glass melt for Basin #1 must stay on Smeltery #1");
             } else if ("tic_melt:copper".equals(st.recipe.recipeId)
@@ -1614,15 +1646,15 @@ class CraftReliabilityFixesTest {
                 Collections.emptyList(), false, itemA, 1, Collections.emptyList()));
 
         // 真实模拟布尔 Horn-SAT 前向可达性传播（stock >= 1 即视为 depth=0 可达！）
-        com.gtnhrts.recipe.IRecipeSource src = new com.gtnhrts.recipe.IRecipeSource() {
+        IRecipeSource src = new IRecipeSource() {
             @Override
             public List<RecipeStep> findRecipesProducing(ItemKey target) {
                 return recipeMap.getOrDefault(target, Collections.emptyList());
             }
 
             @Override
-            public com.gtnhrts.recipe.ReachabilityMap computeReachability(
-                    Map<ItemKey, Integer> initialStock, List<com.gtnhrts.world.WorldStation> availableStations) {
+            public ReachabilityMap computeReachability(
+                    Map<ItemKey, Integer> initialStock, List<WorldStation> availableStations) {
                 Map<String, Integer> exact = new java.util.HashMap<>();
                 for (Map.Entry<ItemKey, Integer> e : initialStock.entrySet()) {
                     if (e.getValue() != null && e.getValue() > 0) {
@@ -1661,13 +1693,13 @@ class CraftReliabilityFixesTest {
                         }
                     }
                 }
-                return new com.gtnhrts.recipe.ReachabilityMap(exact, Collections.emptyMap());
+                return new ReachabilityMap(exact, Collections.emptyMap());
             }
         };
 
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.craftingStation(new BlockPos3(312, 4, -287), "工作台"),
-                com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(332, 4, -287),
+                WorldStation.gtMachine(new BlockPos3(332, 4, -287),
                         "gt.recipe.extractor", "蒸汽提取机", 1, 109, -1)
         );
 
@@ -1681,7 +1713,7 @@ class CraftReliabilityFixesTest {
         stockWithOneBook.put(stringItem, 32);
 
         // Case 1: stock(Book)=1，目标 12x 书 -> 必须跳过 Extractor(Bookshelf->Book) 环路，走工作台造齐剩余 11 本书！
-        com.gtnhrts.recipe.ProductionPlan bookPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan bookPlan = ProductionPlanner.plan(
                 book, 12, false, stockWithOneBook, stations, src);
         assertTrue(bookPlan.success, "PLAN minecraft:book 0 12 with 1x Book in stock must succeed via Crafting fallback");
         assertTrue(bookPlan.stages.stream().allMatch(s -> "craft:gtnh_book_glue".equals(s.recipe.recipeId)),
@@ -1690,7 +1722,7 @@ class CraftReliabilityFixesTest {
         // Case 2: 若库存已真有 4x 书架，蒸汽提取机拆解现成书架仍正常启用
         Map<ItemKey, Integer> stockWithRealShelves = new LinkedHashMap<>();
         stockWithRealShelves.put(bookshelf, 4);
-        com.gtnhrts.recipe.ProductionPlan shelfExtractPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan shelfExtractPlan = ProductionPlanner.plan(
                 book, 12, true, stockWithRealShelves, stations, src);
         assertTrue(shelfExtractPlan.success);
         assertEquals(1, shelfExtractPlan.stages.size());
@@ -1699,7 +1731,7 @@ class CraftReliabilityFixesTest {
         // Case 3: stock(Book)=1 但缺皮革 -> 诊断树必须报缺皮革，绝不报“最终缺料: 书架”！
         Map<ItemKey, Integer> stockMissingLeather = new LinkedHashMap<>(stockWithOneBook);
         stockMissingLeather.remove(leather);
-        com.gtnhrts.recipe.ProductionPlan failedBookPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan failedBookPlan = ProductionPlanner.plan(
                 book, 12, false, stockMissingLeather, stations, src);
         assertFalse(failedBookPlan.success);
         assertNotNull(failedBookPlan.rootTree);
@@ -1714,7 +1746,7 @@ class CraftReliabilityFixesTest {
         cycle3Stock.put(itemA, 1);
         cycle3Stock.put(catalystSide, 4);
         cycle3Stock.put(rawD, 10);
-        com.gtnhrts.recipe.ProductionPlan cycle3Plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan cycle3Plan = ProductionPlanner.plan(
                 itemA, 4, false, cycle3Stock, stations, src);
         assertTrue(cycle3Plan.success, "3-hop cycle candidate must roll back virtualStock/stages and succeed via RawD->A");
         assertEquals(1, cycle3Plan.stages.size());
@@ -1724,56 +1756,56 @@ class CraftReliabilityFixesTest {
         assertFalse(cycle3Plan.baseResourcesUsed.containsKey(catalystSide));
     }
 
-    /** [FIX-020] 验证后台直控挖掘（MineBlockAction）在 BaritoneEngine 空闲 tick 中不被误清 breakingBlock 锁，杜绝挖掘进度每 tick 归零。 */
+    /** [FIX-020] 验证后台直控挖掘（MineBlockAction）在 NavigationEngine 空闲 tick 中不被误清 breakingBlock 锁，杜绝挖掘进度每 tick 归零。 */
     @Test
-    void directControllerMiningRetainsBreakingGuardAcrossIdleBaritoneTickAndPreservesActiveBlockDamage() {
+    void directControllerMiningRetainsBreakingGuardAcrossIdleNavigationTickAndPreservesActiveBlockDamage() {
         try {
             // 1. 模拟 TaskManager.onClientTick 真实同 tick 时序：
             //    (a) MineBlockAction 在 directControllerMode 下置位 setBreakingBlock(true) 且 CLICK_LEFT=false；
-            //    (b) 同 tick 随后 BaritoneEngine.onClientTick() -> InputOverrideHandler.tick(mc, false)
+            //    (b) 同 tick 随后 NavigationEngine.onClientTick() -> InputOverrideHandler.tick(mc, false)
             //        计算 active = shouldStayActive(false, false, false, false, isBreakingBlock()) 并调用 setActive(active)；
             //    (c) 随后 Minecraft.runTick() 执行 func_147115_a(false) -> resetBlockRemoving()，
             //        此时 isBreakingBlock() 必须仍为 true，才能让 MixinPlayerControllerMPGuard 拦截进度清零！
-            com.gtnhrts.baritone.control.BaritoneHookBridge.setActive(false);
-            assertFalse(com.gtnhrts.baritone.control.BaritoneHookBridge.isBreakingBlock());
+            NavigationInputBridge.setActive(false);
+            assertFalse(NavigationInputBridge.isBreakingBlock());
 
-            com.gtnhrts.baritone.control.BaritoneHookBridge.setBreakingBlock(true);
-            boolean stayActive = com.gtnhrts.baritone.control.BaritoneHookBridge.shouldStayActive(
+            NavigationInputBridge.setBreakingBlock(true);
+            boolean stayActive = NavigationInputBridge.shouldStayActive(
                     false, false, false, false,
-                    com.gtnhrts.baritone.control.BaritoneHookBridge.isBreakingBlock());
-            assertTrue(stayActive, "Idle Baritone tick must stay active while directControllerMode is breaking a block");
-            com.gtnhrts.baritone.control.BaritoneHookBridge.setActive(stayActive);
-            assertTrue(com.gtnhrts.baritone.control.BaritoneHookBridge.isBreakingBlock(),
-                    "isBreakingBlock() must survive BaritoneEngine.onClientTick() -> InputOverrideHandler.tick(mc, false)");
+                    NavigationInputBridge.isBreakingBlock());
+            assertTrue(stayActive, "Idle Navigation tick must stay active while directControllerMode is breaking a block");
+            NavigationInputBridge.setActive(stayActive);
+            assertTrue(NavigationInputBridge.isBreakingBlock(),
+                    "isBreakingBlock() must survive NavigationEngine.onClientTick() -> InputOverrideHandler.tick(mc, false)");
 
             // 2. 当 MineBlockAction.stopBreaking() 先调 setBreakingBlock(false) 后，同 tick 应干净退出激活态
-            com.gtnhrts.baritone.control.BaritoneHookBridge.setBreakingBlock(false);
-            boolean activeAfterStop = com.gtnhrts.baritone.control.BaritoneHookBridge.shouldStayActive(
+            NavigationInputBridge.setBreakingBlock(false);
+            boolean activeAfterStop = NavigationInputBridge.shouldStayActive(
                     false, false, false, false,
-                    com.gtnhrts.baritone.control.BaritoneHookBridge.isBreakingBlock());
+                    NavigationInputBridge.isBreakingBlock());
             assertFalse(activeAfterStop);
-            com.gtnhrts.baritone.control.BaritoneHookBridge.setActive(activeAfterStop);
-            assertFalse(com.gtnhrts.baritone.control.BaritoneHookBridge.isBreakingBlock());
-            assertFalse(com.gtnhrts.baritone.control.BaritoneHookBridge.isActive());
+            NavigationInputBridge.setActive(activeAfterStop);
+            assertFalse(NavigationInputBridge.isBreakingBlock());
+            assertFalse(NavigationInputBridge.isActive());
 
             // 3. 验证长耗时硬方块（如黑曜石，>90 tick）在 curBlockDamageMP > 0.01F 正常推进时绝不在 90/180 tick 误触发换位清零，
             //    仅当卡在 0 进度时才触发换位重试
-            assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.shouldRepositionDuringMining(90, 0, true, 0.45F),
+            assertFalse(GtnhToolMatchLogic.shouldRepositionDuringMining(90, 0, true, 0.45F),
                     "Actively progressing block damage must NOT be reset at tick 90");
-            assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.shouldRepositionDuringMining(180, 1, true, 0.85F),
+            assertFalse(GtnhToolMatchLogic.shouldRepositionDuringMining(180, 1, true, 0.85F),
                     "Actively progressing block damage must NOT be reset at tick 180");
-            assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldRepositionDuringMining(90, 0, false, 0.0F),
+            assertTrue(GtnhToolMatchLogic.shouldRepositionDuringMining(90, 0, false, 0.0F),
                     "Stalled zero-damage mining at tick 90 should reposition");
-            assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldRepositionDuringMining(90, 0, true, 0.0F),
+            assertTrue(GtnhToolMatchLogic.shouldRepositionDuringMining(90, 0, true, 0.0F),
                     "Hitting with 0.0F damage at tick 90 should reposition");
-            assertFalse(com.gtnhrts.execution.GtnhToolMatchLogic.shouldRepositionDuringMining(90, 2, false, 0.0F),
+            assertFalse(GtnhToolMatchLogic.shouldRepositionDuringMining(90, 2, false, 0.0F),
                     "Reposition attempts capped at 2");
 
             // 4. keepsPlayerView (生产接管视角保持) 激活时同样走 directControllerMode 直发 C05 + clickBlock/onPlayerDamageBlock
-            assertTrue(com.gtnhrts.execution.GtnhToolMatchLogic.shouldUseDirectControllerBreaking(false, false, true, true));
+            assertTrue(GtnhToolMatchLogic.shouldUseDirectControllerBreaking(false, false, true, true));
         } finally {
-            com.gtnhrts.baritone.control.BaritoneHookBridge.setBreakingBlock(false);
-            com.gtnhrts.baritone.control.BaritoneHookBridge.setActive(false);
+            NavigationInputBridge.setBreakingBlock(false);
+            NavigationInputBridge.setActive(false);
         }
     }
 
@@ -1795,47 +1827,47 @@ class CraftReliabilityFixesTest {
         ItemKey moltenBrass = ItemKey.smelteryFluid("molten.brass", "熔融黄铜");
         ItemKey ingotCast = ItemKey.of("TConstruct:metalPattern", 0, "锭铸模");
 
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
-        map.put(moltenCopper, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "tic_melt:copper", com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT, "tconstruct:smeltery",
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
+        map.put(moltenCopper, Collections.singletonList(new RecipeStep(
+                "tic_melt:copper", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT, "tconstruct:smeltery",
                 0, -1, 200,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(copperIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(copperIngot, 1)),
                 Collections.emptyList(), false, moltenCopper, 144, Collections.emptyList()
         )));
-        map.put(moltenZinc, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "tic_melt:zinc", com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT, "tconstruct:smeltery",
+        map.put(moltenZinc, Collections.singletonList(new RecipeStep(
+                "tic_melt:zinc", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT, "tconstruct:smeltery",
                 0, -1, 200,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(zincIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(zincIngot, 1)),
                 Collections.emptyList(), false, moltenZinc, 144, Collections.emptyList()
         )));
-        map.put(moltenBrass, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "tic_alloy:brass", com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY, "tconstruct:smeltery",
+        map.put(moltenBrass, Collections.singletonList(new RecipeStep(
+                "tic_alloy:brass", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY, "tconstruct:smeltery",
                 0, -1, 20,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenCopper, 432),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenZinc, 144)
+                        IngredientSpec.consumed(moltenCopper, 432),
+                        IngredientSpec.consumed(moltenZinc, 144)
                 ),
                 Collections.emptyList(), false, moltenBrass, 576, Collections.emptyList()
         )));
-        map.put(ingotCast, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "tic_cast:ingot_cast", com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_TABLE, "tconstruct:casting_table",
+        map.put(ingotCast, Collections.singletonList(new RecipeStep(
+                "tic_cast:ingot_cast", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_CASTING_TABLE, "tconstruct:casting_table",
                 0, -1, 80,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenBrass, 144),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(brickTemplate, 1)
+                        IngredientSpec.consumed(moltenBrass, 144),
+                        IngredientSpec.consumed(brickTemplate, 1)
                 ),
                 Collections.emptyList(), false, ingotCast, 1, Collections.emptyList()
         )));
 
-        com.gtnhrts.recipe.IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
+        IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
 
         // Smeltery #1 (配浇铸盆) 内含现成 144 mB molten.brass；Smeltery #2 (配浇铸台) 为空 (0 mB)！
         Map<ItemKey, Integer> tank1 = Collections.singletonMap(moltenBrass, 144);
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
-                com.gtnhrts.world.WorldStation.ticSmeltery(smeltery1Pos, tank1),
-                com.gtnhrts.world.WorldStation.ticCastingBasin(basin1Pos, smeltery1Pos, faucet1Pos),
-                com.gtnhrts.world.WorldStation.ticSmeltery(smeltery2Pos, Collections.emptyMap()),
-                com.gtnhrts.world.WorldStation.ticCastingTable(table2Pos, smeltery2Pos, faucet2Pos)
+        List<WorldStation> stations = Arrays.asList(
+                WorldStation.ticSmeltery(smeltery1Pos, tank1),
+                WorldStation.ticCastingBasin(basin1Pos, smeltery1Pos, faucet1Pos),
+                WorldStation.ticSmeltery(smeltery2Pos, Collections.emptyMap()),
+                WorldStation.ticCastingTable(table2Pos, smeltery2Pos, faucet2Pos)
         );
 
         // Case 1: StationRegistry 汇总出的全局 stock 含有 Smeltery #1 的 144 mB molten.brass，同时箱内备有铜/锌/红砖。
@@ -1846,22 +1878,22 @@ class CraftReliabilityFixesTest {
         stockWithRawMetals.put(zincIngot, 2);
         stockWithRawMetals.put(brickTemplate, 1);
 
-        com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan plan = ProductionPlanner.plan(
                 ingotCast, 1, false, stockWithRawMetals, stations, src);
         assertTrue(plan.success, "Must synthesize fresh molten.brass inside Smeltery #2 instead of stalling");
         assertTrue(plan.stages.size() >= 4, "Must include melt copper + melt zinc + alloy brass + cast stages");
         int alloyIdx = -1;
         int castIdx = -1;
         for (int i = 0; i < plan.stages.size(); i++) {
-            com.gtnhrts.recipe.ProductionPlan.PlannedStage st = plan.stages.get(i);
-            if (st.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT
-                    || st.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY) {
+            ProductionPlan.PlannedStage st = plan.stages.get(i);
+            if (st.recipe.kind == RecipeStep.Kind.TIC_SMELTERY_MELT
+                    || st.recipe.kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY) {
                 assertEquals(smeltery2Pos, st.station.pos,
                         "All melt & alloy stages must target Smeltery #2 linked to Casting Table @(325,4,-275)");
-                if (st.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY) {
+                if (st.recipe.kind == RecipeStep.Kind.TIC_SMELTERY_ALLOY) {
                     alloyIdx = i;
                 }
-            } else if (st.recipe.kind == com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_TABLE) {
+            } else if (st.recipe.kind == RecipeStep.Kind.TIC_CASTING_TABLE) {
                 assertEquals(table2Pos, st.station.pos);
                 castIdx = i;
             }
@@ -1874,7 +1906,7 @@ class CraftReliabilityFixesTest {
         Map<ItemKey, Integer> stockNoRawMetals = new LinkedHashMap<>();
         stockNoRawMetals.put(moltenBrass, 144);
         stockNoRawMetals.put(brickTemplate, 1);
-        com.gtnhrts.recipe.ProductionPlan failPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan failPlan = ProductionPlanner.plan(
                 ingotCast, 1, false, stockNoRawMetals, stations, src);
         assertFalse(failPlan.success, "Must NOT generate phantom cast plan on empty Smeltery #2 using Smeltery #1 fluid");
         assertTrue(failPlan.missing.stream().anyMatch(m -> copperIngot.equals(m.item) || zincIngot.equals(m.item)),
@@ -1885,50 +1917,50 @@ class CraftReliabilityFixesTest {
     @Test
     void glueBucketAndZeroHeatDamageContainersNeverTriggerAntiScaldWhileHotIngotsPreventFetchPingPong() {
         // 1. FIX-020 Side 1：黏性凝胶桶 (TConstruct:buckets@25, glue ~473K)、杂酚油粘土桶、原版铁桶绝不误判为背包烫伤危险源！
-        assertFalse(com.gtnhrts.execution.HotItemSafetyHelper.isHotFluidName("glue"));
-        assertFalse(com.gtnhrts.execution.HotItemSafetyHelper.isHotFluidName("creosote"));
-        assertFalse(com.gtnhrts.execution.HotItemSafetyHelper.isHotKey(
+        assertFalse(com.gtnhrts.production.execution.HotItemSafetyHelper.isHotFluidName("glue"));
+        assertFalse(com.gtnhrts.production.execution.HotItemSafetyHelper.isHotFluidName("creosote"));
+        assertFalse(HotItemSafetyHelper.isHotKey(
                 ItemKey.of("TConstruct:buckets", 25, "黏性凝胶桶")));
-        assertFalse(com.gtnhrts.execution.HotItemSafetyHelper.isHotKey(
+        assertFalse(HotItemSafetyHelper.isHotKey(
                 ItemKey.of("IguanaTweaksTConstruct:clayBucketCreosote", 0, "杂酚油粘土桶")));
-        assertFalse(com.gtnhrts.execution.HotItemSafetyHelper.isHotKey(
+        assertFalse(HotItemSafetyHelper.isHotKey(
                 ItemKey.of("minecraft:lava_bucket", 0, "岩浆桶")));
-        assertFalse(com.gtnhrts.execution.HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+        assertFalse(HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
                 0.0f, "tconstruct:buckets", 25, "glue", 473, false, "item.tconstruct.bucket.glue", "黏性凝胶桶"));
-        assertFalse(com.gtnhrts.execution.HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+        assertFalse(HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
                 0.0f, "ic2:itemfluidcell", 0, "steam", 373, false, "ic2.itemFluidCell", "通用流体单元"));
 
         // 真实会造成 GTNH 背包烫伤/冻伤的物品（GTUtility.getHeatDamageFromItem != 0 的热坎塔尔/热钛/热钨钢锭，以及岩浆粘土桶、液氧）仍严格拦截！
-        assertTrue(com.gtnhrts.execution.HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+        assertTrue(HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
                 2.0f, "gregtech:gt.metaitem.01", 12028, null, 0, true, "gt.metaitem.01.12028", "热钛锭"));
-        assertTrue(com.gtnhrts.execution.HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+        assertTrue(HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
                 0.0f, "iguanatweakstconstruct:claybucketlava", 0, "lava", 1300, false, "clayBucketLava", "岩浆粘土桶"));
-        assertTrue(com.gtnhrts.execution.HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+        assertTrue(HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
                 0.0f, "ic2:itemfluidcell", 0, "liquid_oxygen", 90, false, "ic2.itemFluidCell", "液氧单元"));
 
         // 2. FIX-020 Side 2：AntiScaldDispatchPolicy 严格杜绝 StorageFetch <-> [AntiScald] 乒乓死循环并护航 HV/EV/IV 真空冷冻机！
         assertEquals(
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.TOP_UP_RUNNING_STAGE,
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.TOP_UP_RUNNING_STAGE,
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
                         true, false, false, false, false, false));
         // HV/EV/IV 真空冷冻机（GT_MULTIBLOCK）就绪时，哪怕仅持有部分批次热锭也立即直投输入总线！
         assertEquals(
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.LAUNCH_READY_CONSUMER,
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.LAUNCH_READY_CONSUMER,
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
                         false, true, true, false, true, false));
         // 单方块消费工序正在跨多箱分批凑齐刚需热物料且血量健康时，原地保留继续取下一箱，绝不卸回箱子死循环！
         assertEquals(
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.HOLD_FOR_ACTIVE_STAGE_FETCH,
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.HOLD_FOR_ACTIVE_STAGE_FETCH,
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
                         false, true, false, false, true, false));
         // 血量低于 3 颗心（emergencyCriticalHealth == true）或无任何就绪下游消费工序时，立即紧急卸入安全箱保命！
         assertEquals(
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.OFFLOAD_TO_SAFE_CHEST,
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.OFFLOAD_TO_SAFE_CHEST,
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
                         false, true, false, false, true, true));
         assertEquals(
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.OFFLOAD_TO_SAFE_CHEST,
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.OFFLOAD_TO_SAFE_CHEST,
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
                         false, false, false, false, false, false));
     }
 
@@ -1939,55 +1971,55 @@ class CraftReliabilityFixesTest {
         //    FaucetLogic 的 23 tick 水流动画仍在倒计时 (faucetPouring == true)！
         //    绝不可提前抽走 1 号槽成品，必须留在台面上阻挡第 23 tick 的 activateFaucet() 余波，直至水龙头熄灭且稳定 2 tick！
         assertFalse(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isReadyToExtractCastedOutput(
+                TinkersSmelteryAction.CastingSafetyPolicy.isReadyToExtractCastedOutput(
                         false, true, true, 0),
                 "Must NOT extract Glue Bucket from slot 1 while FaucetLogic 23-tick countdown is still active");
         assertFalse(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isReadyToExtractCastedOutput(
+                TinkersSmelteryAction.CastingSafetyPolicy.isReadyToExtractCastedOutput(
                         false, false, true, 1),
                 "Must wait 2 settle ticks after faucet stops before extracting");
         assertTrue(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isReadyToExtractCastedOutput(
+                TinkersSmelteryAction.CastingSafetyPolicy.isReadyToExtractCastedOutput(
                         false, false, true, 2),
                 "Safe to extract once table liquid is gone, faucet is idle, and 2 settle ticks elapsed");
         assertFalse(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isReadyToExtractCastedOutput(
+                TinkersSmelteryAction.CastingSafetyPolicy.isReadyToExtractCastedOutput(
                         true, false, true, 5),
                 "Never extract while molten liquid remains in casting table");
 
         // 2. FIX-021 Part B：开水龙头前同时校验水龙头静止、底层第 0 格流体名称及第 0 格可用毫升数 >= 单批需求！
         assertFalse(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
+                TinkersSmelteryAction.CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
                         "steel.molten", 576, "glue", 16, false),
                 "Residual glue at bottom index 0 must trigger SmelteryPacket reorder to steel.molten");
         assertFalse(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
+                TinkersSmelteryAction.CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
                         "glue", 1000, "glue", 856, false),
                 "Insufficient bottom layer (856/1000 mB) must NOT open faucet and create a partial table clog");
         assertFalse(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
+                TinkersSmelteryAction.CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
                         "steel.molten", 576, "steel.molten", 576, true),
                 "Must NOT click faucet while previous pour is still active");
         assertTrue(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
+                TinkersSmelteryAction.CastingSafetyPolicy.isBottomFluidReadyForFaucetPour(
                         "steel.molten", 576, "steel.molten", 576, false));
 
         // 3. FIX-021 Part C：识别无法自行冷却凝固的半满死锁残液（如 16/144 mB glue, castingDelay == 0, !faucetPouring），
         //    同时绝不误伤正在正常注液或正常冷却 (castingDelay > 0 / curFluidMb >= capacityMb) 的浇筑台！
         assertFalse(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isCastingBlockDeadlockedWithPartialFluid(
+                TinkersSmelteryAction.CastingSafetyPolicy.isCastingBlockDeadlockedWithPartialFluid(
                         576, 576, 80, false, 35),
                 "Actively cooling full mold (576/576 mB, castingDelay=80) is NOT deadlocked");
         assertFalse(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isCastingBlockDeadlockedWithPartialFluid(
+                TinkersSmelteryAction.CastingSafetyPolicy.isCastingBlockDeadlockedWithPartialFluid(
                         144, 1000, 0, true, 30),
                 "Actively pouring multi-wave bucket (faucetPouring=true) is NOT deadlocked");
         assertFalse(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isCastingBlockDeadlockedWithPartialFluid(
+                TinkersSmelteryAction.CastingSafetyPolicy.isCastingBlockDeadlockedWithPartialFluid(
                         16, 144, 0, false, 19),
                 "Wait 20 stagnant ticks (1s) before declaring partial fluid deadlock");
         assertTrue(
-                com.gtnhrts.execution.actions.TinkersSmelteryAction.CastingSafetyPolicy.isCastingBlockDeadlockedWithPartialFluid(
+                TinkersSmelteryAction.CastingSafetyPolicy.isCastingBlockDeadlockedWithPartialFluid(
                         16, 144, 0, false, 20),
                 "16/144 mB glue with idle faucet and castingDelay=0 for 20 ticks is deadlocked and must self-heal");
     }
@@ -2008,9 +2040,9 @@ class CraftReliabilityFixesTest {
         assertNull(
                 com.gtnhrts.dev.RtsCommanderBridge.HuntMobPolicy.resolveCanonicalEntityName("NonExistentMob", registered));
 
-        assertEquals(1, com.gtnhrts.dev.RtsCommanderBridge.HuntMobPolicy.clampHuntCount(0));
-        assertEquals(5, com.gtnhrts.dev.RtsCommanderBridge.HuntMobPolicy.clampHuntCount(5));
-        assertEquals(64, com.gtnhrts.dev.RtsCommanderBridge.HuntMobPolicy.clampHuntCount(500));
+        assertEquals(1, RtsCommanderBridge.HuntMobPolicy.clampHuntCount(0));
+        assertEquals(5, RtsCommanderBridge.HuntMobPolicy.clampHuntCount(5));
+        assertEquals(64, RtsCommanderBridge.HuntMobPolicy.clampHuntCount(500));
     }
 
     /** [FIX-023] 验证含多枚电子电路的 LV 机器在混有残留玻璃与 24 条玻璃粉回磨环路干扰下，仍能端到端一次规划成功。 */
@@ -2092,283 +2124,283 @@ class CraftReliabilityFixesTest {
         ItemKey lvPiston = ItemKey.of("gregtech:gt.metaitem.01", 32640, "LV电动活塞");
         ItemKey lvBender = ItemKey.of("gregtech:gt.blockmachines", 221, "基础卷板机");
 
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
-        java.util.function.BiConsumer<ItemKey, com.gtnhrts.recipe.RecipeStep> addRec =
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
+        java.util.function.BiConsumer<ItemKey, RecipeStep> addRec =
                 (k, r) -> map.computeIfAbsent(k, x -> new ArrayList<>()).add(r);
 
         // 1) 为玻璃粉 (2890) 先注入 21 条回磨/打包循环配方，把真正的石英砂+燧石合成放在最后一条 (#21)！
-        addRec.accept(glassDust, new com.gtnhrts.recipe.RecipeStep(
-                "mac:clear_glass", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
-                1, -1, 40, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(clearGlass, 1)),
+        addRec.accept(glassDust, new RecipeStep(
+                "mac:clear_glass", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
+                1, -1, 40, Collections.singletonList(IngredientSpec.consumed(clearGlass, 1)),
                 Collections.emptyList(), false, glassDust, 1, Collections.emptyList()));
-        addRec.accept(glassDust, new com.gtnhrts.recipe.RecipeStep(
-                "mac:vanilla_glass", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
-                1, -1, 40, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(vanillaGlass, 1)),
+        addRec.accept(glassDust, new RecipeStep(
+                "mac:vanilla_glass", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
+                1, -1, 40, Collections.singletonList(IngredientSpec.consumed(vanillaGlass, 1)),
                 Collections.emptyList(), false, glassDust, 1, Collections.emptyList()));
         for (int g = 0; g < chiselGlasses.size(); g++) {
             ItemKey cg = chiselGlasses.get(g);
-            addRec.accept(glassDust, new com.gtnhrts.recipe.RecipeStep(
-                    "mac:chisel_glass_" + g, com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
-                    1, -1, 40, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(cg, 1)),
+            addRec.accept(glassDust, new RecipeStep(
+                    "mac:chisel_glass_" + g, com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
+                    1, -1, 40, Collections.singletonList(IngredientSpec.consumed(cg, 1)),
                     Collections.emptyList(), false, glassDust, 1, Collections.emptyList()));
-            addRec.accept(cg, new com.gtnhrts.recipe.RecipeStep(
-                    "chisel:to_cg_" + g, com.gtnhrts.recipe.RecipeStep.Kind.CHISEL, "chisel:carving",
+            addRec.accept(cg, new RecipeStep(
+                    "chisel:to_cg_" + g, com.gtnhrts.production.recipe.RecipeStep.Kind.CHISEL, "chisel:carving",
                     0, -1, 5, Arrays.asList(
-                            com.gtnhrts.recipe.IngredientSpec.consumed(vanillaGlass, 1),
-                            com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(chiselTool)),
+                            IngredientSpec.consumed(vanillaGlass, 1),
+                            IngredientSpec.nonConsumedCatalyst(chiselTool)),
                     Collections.emptyList(), false, cg, 1, Collections.emptyList()));
-            addRec.accept(cg, new com.gtnhrts.recipe.RecipeStep(
-                    "chisel:clear_to_cg_" + g, com.gtnhrts.recipe.RecipeStep.Kind.CHISEL, "chisel:carving",
+            addRec.accept(cg, new RecipeStep(
+                    "chisel:clear_to_cg_" + g, com.gtnhrts.production.recipe.RecipeStep.Kind.CHISEL, "chisel:carving",
                     0, -1, 5, Arrays.asList(
-                            com.gtnhrts.recipe.IngredientSpec.consumed(clearGlass, 1),
-                            com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(chiselTool)),
+                            IngredientSpec.consumed(clearGlass, 1),
+                            IngredientSpec.nonConsumedCatalyst(chiselTool)),
                     Collections.emptyList(), false, cg, 1, Collections.emptyList()));
         }
-        addRec.accept(glassDust, new com.gtnhrts.recipe.RecipeStep(
-                "craft:pack_tiny_glass", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
-                0, -1, 5, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(tinyGlassDust, 9)),
+        addRec.accept(glassDust, new RecipeStep(
+                "craft:pack_tiny_glass", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+                0, -1, 5, Collections.singletonList(IngredientSpec.consumed(tinyGlassDust, 9)),
                 Collections.emptyList(), false, glassDust, 1, Collections.emptyList()));
-        addRec.accept(tinyGlassDust, new com.gtnhrts.recipe.RecipeStep(
-                "craft:unpack_glass_dust", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
-                0, -1, 5, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(glassDust, 1)),
+        addRec.accept(tinyGlassDust, new RecipeStep(
+                "craft:unpack_glass_dust", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 5, Collections.singletonList(IngredientSpec.consumed(glassDust, 1)),
                 Collections.emptyList(), false, tinyGlassDust, 9, Collections.emptyList()));
-        addRec.accept(moltenGlass, new com.gtnhrts.recipe.RecipeStep(
-                "tic:melt_glass_dust", com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT, "tconstruct:smeltery",
-                0, -1, 100, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(glassDust, 1)),
+        addRec.accept(moltenGlass, new RecipeStep(
+                "tic:melt_glass_dust", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT, "tconstruct:smeltery",
+                0, -1, 100, Collections.singletonList(IngredientSpec.consumed(glassDust, 1)),
                 Collections.emptyList(), false, moltenGlass, 1000, Collections.emptyList()));
-        addRec.accept(clearGlass, new com.gtnhrts.recipe.RecipeStep(
-                "tic:cast_clear_glass", com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_BASIN, "tconstruct:casting_basin",
-                0, -1, 100, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(moltenGlass, 1000)),
+        addRec.accept(clearGlass, new RecipeStep(
+                "tic:cast_clear_glass", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_CASTING_BASIN, "tconstruct:casting_basin",
+                0, -1, 100, Collections.singletonList(IngredientSpec.consumed(moltenGlass, 1000)),
                 Collections.emptyList(), false, clearGlass, 1, Collections.emptyList()));
-        addRec.accept(vanillaGlass, new com.gtnhrts.recipe.RecipeStep(
-                "chisel:clear_to_vanilla", com.gtnhrts.recipe.RecipeStep.Kind.CHISEL, "chisel:carving",
+        addRec.accept(vanillaGlass, new RecipeStep(
+                "chisel:clear_to_vanilla", com.gtnhrts.production.recipe.RecipeStep.Kind.CHISEL, "chisel:carving",
                 0, -1, 5, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(clearGlass, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(chiselTool)),
+                        IngredientSpec.consumed(clearGlass, 1),
+                        IngredientSpec.nonConsumedCatalyst(chiselTool)),
                 Collections.emptyList(), false, vanillaGlass, 1, Collections.emptyList()));
         // 真正的正向玻璃粉配方排在最后！
-        addRec.accept(quartzSand, new com.gtnhrts.recipe.RecipeStep(
-                "mac:sand_to_quartz_sand", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
-                1, -1, 40, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(sand, 1)),
+        addRec.accept(quartzSand, new RecipeStep(
+                "mac:sand_to_quartz_sand", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
+                1, -1, 40, Collections.singletonList(IngredientSpec.consumed(sand, 1)),
                 Collections.emptyList(), false, quartzSand, 1, Collections.emptyList()));
-        addRec.accept(glassDust, new com.gtnhrts.recipe.RecipeStep(
-                "craft:quartz_sand_to_glass_dust", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(glassDust, new RecipeStep(
+                "craft:quartz_sand_to_glass_dust", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(quartzSand, 8),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(flint, 1)),
+                        IngredientSpec.consumed(quartzSand, 8),
+                        IngredientSpec.consumed(flint, 1)),
                 Collections.emptyList(), false, glassDust, 8, Collections.emptyList()));
-        addRec.accept(glassTube, new com.gtnhrts.recipe.RecipeStep(
-                "alloy:glass_tube", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
+        addRec.accept(glassTube, new RecipeStep(
+                "alloy:glass_tube", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
                 1, -1, 60, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(glassDust, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(ballMold)),
+                        IngredientSpec.consumed(glassDust, 1),
+                        IngredientSpec.nonConsumedCatalyst(ballMold)),
                 Collections.emptyList(), false, glassTube, 1, Collections.emptyList()));
 
         // 2) 完整电路板 + 金属加工 + 电机 + 活塞 + 机械方块 + 基础卷板机配方树
-        addRec.accept(redAlloyIngot, new com.gtnhrts.recipe.RecipeStep(
-                "alloy:red_alloy", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
+        addRec.accept(redAlloyIngot, new RecipeStep(
+                "alloy:red_alloy", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
                 1, -1, 50, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(copperIngot, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redstone, 4)),
+                        IngredientSpec.consumed(copperIngot, 1),
+                        IngredientSpec.consumed(redstone, 4)),
                 Collections.emptyList(), false, redAlloyIngot, 1, Collections.emptyList()));
-        addRec.accept(redAlloyRod, new com.gtnhrts.recipe.RecipeStep(
-                "craft:red_alloy_rod", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+        addRec.accept(redAlloyRod, new RecipeStep(
+                "craft:red_alloy_rod", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 5, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyIngot, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(file)),
+                        IngredientSpec.consumed(redAlloyIngot, 1),
+                        IngredientSpec.nonConsumedCatalyst(file)),
                 Collections.emptyList(), false, redAlloyRod, 1, Collections.emptyList()));
-        addRec.accept(redAlloyBolt, new com.gtnhrts.recipe.RecipeStep(
-                "craft:red_alloy_bolt", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+        addRec.accept(redAlloyBolt, new RecipeStep(
+                "craft:red_alloy_bolt", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 5, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyRod, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(wireCutter)),
+                        IngredientSpec.consumed(redAlloyRod, 1),
+                        IngredientSpec.nonConsumedCatalyst(wireCutter)),
                 Collections.emptyList(), false, redAlloyBolt, 2, Collections.emptyList()));
-        addRec.accept(redAlloyPlate, new com.gtnhrts.recipe.RecipeStep(
-                "hammer:red_alloy_plate", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer",
-                1, -1, 30, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyIngot, 3)),
+        addRec.accept(redAlloyPlate, new RecipeStep(
+                "hammer:red_alloy_plate", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer",
+                1, -1, 30, Collections.singletonList(IngredientSpec.consumed(redAlloyIngot, 3)),
                 Collections.emptyList(), false, redAlloyPlate, 2, Collections.emptyList()));
-        addRec.accept(redAlloyWire, new com.gtnhrts.recipe.RecipeStep(
-                "craft:red_alloy_wire", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+        addRec.accept(redAlloyWire, new RecipeStep(
+                "craft:red_alloy_wire", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 5, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyPlate, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(wireCutter)),
+                        IngredientSpec.consumed(redAlloyPlate, 1),
+                        IngredientSpec.nonConsumedCatalyst(wireCutter)),
                 Collections.emptyList(), false, redAlloyWire, 1, Collections.emptyList()));
-        addRec.accept(rawRubberDust, new com.gtnhrts.recipe.RecipeStep(
-                "ext:rubber_dust", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.extractor",
-                1, -1, 40, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(resin, 1)),
+        addRec.accept(rawRubberDust, new RecipeStep(
+                "ext:rubber_dust", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.extractor",
+                1, -1, 40, Collections.singletonList(IngredientSpec.consumed(resin, 1)),
                 Collections.emptyList(), false, rawRubberDust, 3, Collections.emptyList()));
-        addRec.accept(rubberBar, new com.gtnhrts.recipe.RecipeStep(
-                "alloy:rubber_bar", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
+        addRec.accept(rubberBar, new RecipeStep(
+                "alloy:rubber_bar", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
                 1, -1, 60, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(rawRubberDust, 3),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(sulfurDust, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(ingotMold)),
+                        IngredientSpec.consumed(rawRubberDust, 3),
+                        IngredientSpec.consumed(sulfurDust, 1),
+                        IngredientSpec.nonConsumedCatalyst(ingotMold)),
                 Collections.emptyList(), false, rubberBar, 1, Collections.emptyList()));
-        addRec.accept(redAlloyCable, new com.gtnhrts.recipe.RecipeStep(
-                "alloy:red_alloy_cable", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
+        addRec.accept(redAlloyCable, new RecipeStep(
+                "alloy:red_alloy_cable", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
                 1, -1, 40, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyWire, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(rubberBar, 1)),
+                        IngredientSpec.consumed(redAlloyWire, 1),
+                        IngredientSpec.consumed(rubberBar, 1)),
                 Collections.emptyList(), false, redAlloyCable, 1, Collections.emptyList()));
-        addRec.accept(copperPlate, new com.gtnhrts.recipe.RecipeStep(
-                "hammer:copper_plate", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer",
-                1, -1, 30, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(copperIngot, 3)),
+        addRec.accept(copperPlate, new RecipeStep(
+                "hammer:copper_plate", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer",
+                1, -1, 30, Collections.singletonList(IngredientSpec.consumed(copperIngot, 3)),
                 Collections.emptyList(), false, copperPlate, 2, Collections.emptyList()));
-        addRec.accept(copperWire, new com.gtnhrts.recipe.RecipeStep(
-                "craft:copper_wire", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+        addRec.accept(copperWire, new RecipeStep(
+                "craft:copper_wire", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 5, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(copperPlate, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(wireCutter)),
+                        IngredientSpec.consumed(copperPlate, 1),
+                        IngredientSpec.nonConsumedCatalyst(wireCutter)),
                 Collections.emptyList(), false, copperWire, 1, Collections.emptyList()));
-        addRec.accept(fineCopperWire, new com.gtnhrts.recipe.RecipeStep(
-                "craft:fine_copper_wire", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+        addRec.accept(fineCopperWire, new RecipeStep(
+                "craft:fine_copper_wire", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 5, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(copperPlate, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(wireCutter)),
+                        IngredientSpec.consumed(copperPlate, 1),
+                        IngredientSpec.nonConsumedCatalyst(wireCutter)),
                 Collections.emptyList(), false, fineCopperWire, 2, Collections.emptyList()));
-        addRec.accept(tinPlate, new com.gtnhrts.recipe.RecipeStep(
-                "hammer:tin_plate", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer",
-                1, -1, 30, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(tinIngot, 3)),
+        addRec.accept(tinPlate, new RecipeStep(
+                "hammer:tin_plate", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer",
+                1, -1, 30, Collections.singletonList(IngredientSpec.consumed(tinIngot, 3)),
                 Collections.emptyList(), false, tinPlate, 2, Collections.emptyList()));
-        addRec.accept(tinWire, new com.gtnhrts.recipe.RecipeStep(
-                "craft:tin_wire", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+        addRec.accept(tinWire, new RecipeStep(
+                "craft:tin_wire", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 5, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinPlate, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(wireCutter)),
+                        IngredientSpec.consumed(tinPlate, 1),
+                        IngredientSpec.nonConsumedCatalyst(wireCutter)),
                 Collections.emptyList(), false, tinWire, 1, Collections.emptyList()));
-        addRec.accept(tinCable, new com.gtnhrts.recipe.RecipeStep(
-                "alloy:tin_cable", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
+        addRec.accept(tinCable, new RecipeStep(
+                "alloy:tin_cable", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.alloysmelter",
                 1, -1, 40, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinWire, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(rubberBar, 1)),
+                        IngredientSpec.consumed(tinWire, 1),
+                        IngredientSpec.consumed(rubberBar, 1)),
                 Collections.emptyList(), false, tinCable, 1, Collections.emptyList()));
-        addRec.accept(woodPulp, new com.gtnhrts.recipe.RecipeStep(
-                "mac:wood_pulp", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
-                1, -1, 40, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(log, 1)),
+        addRec.accept(woodPulp, new RecipeStep(
+                "mac:wood_pulp", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
+                1, -1, 40, Collections.singletonList(IngredientSpec.consumed(log, 1)),
                 Collections.emptyList(), false, woodPulp, 6, Collections.emptyList()));
-        addRec.accept(woodPlate, new com.gtnhrts.recipe.RecipeStep(
-                "comp:wood_plate", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.compressor",
-                1, -1, 40, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(woodPulp, 4)),
+        addRec.accept(woodPlate, new RecipeStep(
+                "comp:wood_plate", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.compressor",
+                1, -1, 40, Collections.singletonList(IngredientSpec.consumed(woodPulp, 4)),
                 Collections.emptyList(), false, woodPlate, 1, Collections.emptyList()));
-        addRec.accept(coatedBoard, new com.gtnhrts.recipe.RecipeStep(
-                "craft:coated_board", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+        addRec.accept(coatedBoard, new RecipeStep(
+                "craft:coated_board", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 5, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(woodPlate, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(resin, 2)),
+                        IngredientSpec.consumed(woodPlate, 1),
+                        IngredientSpec.consumed(resin, 2)),
                 Collections.emptyList(), false, coatedBoard, 1, Collections.emptyList()));
-        addRec.accept(circuitBoard, new com.gtnhrts.recipe.RecipeStep(
-                "craft:circuit_board", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(circuitBoard, new RecipeStep(
+                "craft:circuit_board", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(coatedBoard, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(copperWire, 4)),
+                        IngredientSpec.consumed(coatedBoard, 1),
+                        IngredientSpec.consumed(copperWire, 4)),
                 Collections.emptyList(), false, circuitBoard, 1, Collections.emptyList()));
-        addRec.accept(coalDust, new com.gtnhrts.recipe.RecipeStep(
-                "mac:coal_dust", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
-                1, -1, 40, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(coal, 1)),
+        addRec.accept(coalDust, new RecipeStep(
+                "mac:coal_dust", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.macerator",
+                1, -1, 40, Collections.singletonList(IngredientSpec.consumed(coal, 1)),
                 Collections.emptyList(), false, coalDust, 1, Collections.emptyList()));
-        addRec.accept(resistor, new com.gtnhrts.recipe.RecipeStep(
-                "craft:resistor", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(resistor, new RecipeStep(
+                "craft:resistor", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(coalDust, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(fineCopperWire, 4),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(resin, 2)),
+                        IngredientSpec.consumed(coalDust, 1),
+                        IngredientSpec.consumed(fineCopperWire, 4),
+                        IngredientSpec.consumed(resin, 2)),
                 Collections.emptyList(), false, resistor, 2, Collections.emptyList()));
-        addRec.accept(steelRod, new com.gtnhrts.recipe.RecipeStep(
-                "craft:steel_rod", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+        addRec.accept(steelRod, new RecipeStep(
+                "craft:steel_rod", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 5, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelIngot, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(file)),
+                        IngredientSpec.consumed(steelIngot, 1),
+                        IngredientSpec.nonConsumedCatalyst(file)),
                 Collections.emptyList(), false, steelRod, 1, Collections.emptyList()));
-        addRec.accept(vacuumTube, new com.gtnhrts.recipe.RecipeStep(
-                "craft:vacuum_tube", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(vacuumTube, new RecipeStep(
+                "craft:vacuum_tube", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(glassTube, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyBolt, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 2)),
+                        IngredientSpec.consumed(glassTube, 1),
+                        IngredientSpec.consumed(redAlloyBolt, 2),
+                        IngredientSpec.consumed(steelRod, 2)),
                 Collections.emptyList(), false, vacuumTube, 1, Collections.emptyList()));
-        addRec.accept(basicCircuit, new com.gtnhrts.recipe.RecipeStep(
-                "craft:basic_circuit", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(basicCircuit, new RecipeStep(
+                "craft:basic_circuit", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(circuitBoard, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(resistor, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(vacuumTube, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyCable, 2)),
+                        IngredientSpec.consumed(circuitBoard, 1),
+                        IngredientSpec.consumed(resistor, 2),
+                        IngredientSpec.consumed(vacuumTube, 2),
+                        IngredientSpec.consumed(redAlloyCable, 2)),
                 Collections.emptyList(), false, basicCircuit, 1, Collections.emptyList()));
 
-        addRec.accept(steelPlate, new com.gtnhrts.recipe.RecipeStep(
-                "hammer:steel_plate", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer",
-                1, -1, 30, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(steelIngot, 3)),
+        addRec.accept(steelPlate, new RecipeStep(
+                "hammer:steel_plate", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.hammer",
+                1, -1, 30, Collections.singletonList(IngredientSpec.consumed(steelIngot, 3)),
                 Collections.emptyList(), false, steelPlate, 2, Collections.emptyList()));
-        addRec.accept(doubleSteelPlate, new com.gtnhrts.recipe.RecipeStep(
-                "craft:double_steel_plate", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(doubleSteelPlate, new RecipeStep(
+                "craft:double_steel_plate", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelPlate, 2),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(hammer)),
+                        IngredientSpec.consumed(steelPlate, 2),
+                        IngredientSpec.nonConsumedCatalyst(hammer)),
                 Collections.emptyList(), false, doubleSteelPlate, 1, Collections.emptyList()));
-        addRec.accept(smallSteelGear, new com.gtnhrts.recipe.RecipeStep(
-                "craft:small_steel_gear", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(smallSteelGear, new RecipeStep(
+                "craft:small_steel_gear", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelPlate, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 2),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(hammer)),
+                        IngredientSpec.consumed(steelPlate, 1),
+                        IngredientSpec.consumed(steelRod, 2),
+                        IngredientSpec.nonConsumedCatalyst(hammer)),
                 Collections.emptyList(), false, smallSteelGear, 1, Collections.emptyList()));
-        addRec.accept(ironRod, new com.gtnhrts.recipe.RecipeStep(
-                "craft:iron_rod", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+        addRec.accept(ironRod, new RecipeStep(
+                "craft:iron_rod", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
                 0, -1, 5, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ironIngot, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(file)),
+                        IngredientSpec.consumed(ironIngot, 1),
+                        IngredientSpec.nonConsumedCatalyst(file)),
                 Collections.emptyList(), false, ironRod, 1, Collections.emptyList()));
-        addRec.accept(magIronRod, new com.gtnhrts.recipe.RecipeStep(
-                "pol:mag_iron_rod", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.polarizer",
-                1, -1, 30, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(ironRod, 1)),
+        addRec.accept(magIronRod, new RecipeStep(
+                "pol:mag_iron_rod", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.polarizer",
+                1, -1, 30, Collections.singletonList(IngredientSpec.consumed(ironRod, 1)),
                 Collections.emptyList(), false, magIronRod, 1, Collections.emptyList()));
-        addRec.accept(lvMotor, new com.gtnhrts.recipe.RecipeStep(
-                "craft:lv_motor", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(lvMotor, new RecipeStep(
+                "craft:lv_motor", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinCable, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ironRod, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(magIronRod, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(copperWire, 4)),
+                        IngredientSpec.consumed(tinCable, 2),
+                        IngredientSpec.consumed(ironRod, 2),
+                        IngredientSpec.consumed(magIronRod, 1),
+                        IngredientSpec.consumed(copperWire, 4)),
                 Collections.emptyList(), false, lvMotor, 1, Collections.emptyList()));
-        addRec.accept(lvPiston, new com.gtnhrts.recipe.RecipeStep(
-                "craft:lv_piston", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(lvPiston, new RecipeStep(
+                "craft:lv_piston", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelPlate, 3),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(smallSteelGear, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinCable, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(lvMotor, 1)),
+                        IngredientSpec.consumed(steelPlate, 3),
+                        IngredientSpec.consumed(steelRod, 2),
+                        IngredientSpec.consumed(smallSteelGear, 1),
+                        IngredientSpec.consumed(tinCable, 2),
+                        IngredientSpec.consumed(lvMotor, 1)),
                 Collections.emptyList(), false, lvPiston, 1, Collections.emptyList()));
-        addRec.accept(lvCasing, new com.gtnhrts.recipe.RecipeStep(
-                "craft:lv_casing", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(lvCasing, new RecipeStep(
+                "craft:lv_casing", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelPlate, 8),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(wrench)),
+                        IngredientSpec.consumed(steelPlate, 8),
+                        IngredientSpec.nonConsumedCatalyst(wrench)),
                 Collections.emptyList(), false, lvCasing, 1, Collections.emptyList()));
-        addRec.accept(lvHull, new com.gtnhrts.recipe.RecipeStep(
-                "craft:lv_hull", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(lvHull, new RecipeStep(
+                "craft:lv_hull", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(lvCasing, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinCable, 2)),
+                        IngredientSpec.consumed(lvCasing, 1),
+                        IngredientSpec.consumed(tinCable, 2)),
                 Collections.emptyList(), false, lvHull, 1, Collections.emptyList()));
-        addRec.accept(lvBender, new com.gtnhrts.recipe.RecipeStep(
-                "craft:lv_bender", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
+        addRec.accept(lvBender, new RecipeStep(
+                "craft:lv_bender", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3, "vanilla:crafting_table",
                 0, -1, 10, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(lvHull, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(lvMotor, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(lvPiston, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(doubleSteelPlate, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumedAny(
+                        IngredientSpec.consumed(lvHull, 1),
+                        IngredientSpec.consumed(lvMotor, 2),
+                        IngredientSpec.consumed(lvPiston, 2),
+                        IngredientSpec.consumed(doubleSteelPlate, 2),
+                        IngredientSpec.consumedAny(
                                 Arrays.asList(unreachableAdvCircuit, basicCircuit), 2, "circuitBasic"),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinCable, 2)),
+                        IngredientSpec.consumed(tinCable, 2)),
                 Collections.emptyList(), false, lvBender, 1, Collections.emptyList()));
 
         // 同时构建与真实游戏一致的 CompiledReachabilityGraph（验证 intrinsicDepth 波次传播）！
-        com.gtnhrts.recipe.InGameRecipeSource.GraphBuilder gb = new com.gtnhrts.recipe.InGameRecipeSource.GraphBuilder();
-        for (List<com.gtnhrts.recipe.RecipeStep> list : map.values()) {
-            for (com.gtnhrts.recipe.RecipeStep rs : list) {
+        InGameRecipeSource.GraphBuilder gb = new InGameRecipeSource.GraphBuilder();
+        for (List<RecipeStep> list : map.values()) {
+            for (RecipeStep rs : list) {
                 List<int[]> groups = new ArrayList<>();
-                for (com.gtnhrts.recipe.IngredientSpec sp : rs.inputs) {
+                for (IngredientSpec sp : rs.inputs) {
                     if (sp.isProgrammedCircuit || sp.alternatives.isEmpty()) continue;
                     int[] toks = new int[sp.alternatives.size()];
                     for (int i = 0; i < sp.alternatives.size(); i++) {
@@ -2379,24 +2411,24 @@ class CraftReliabilityFixesTest {
                 gb.addRule(groups, Collections.singletonList(gb.intern(rs.primaryOutput.canonicalKey())));
             }
         }
-        com.gtnhrts.recipe.InGameRecipeSource.CompiledReachabilityGraph compiledGraph = gb.build("test-lv-bender");
+        com.gtnhrts.production.recipe.InGameRecipeSource.CompiledReachabilityGraph compiledGraph = gb.build("test-lv-bender");
 
         BlockPos3 smelteryPos = new BlockPos3(317, 5, -276);
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.craftingStation(new BlockPos3(312, 4, -287), "工作台"),
-                com.gtnhrts.world.WorldStation.ticSmeltery(smelteryPos, Collections.emptyMap()),
-                com.gtnhrts.world.WorldStation.ticCastingBasin(new BlockPos3(319, 4, -275), smelteryPos, new BlockPos3(319, 5, -275)),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(320, 4, -287), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                WorldStation.ticSmeltery(smelteryPos, Collections.emptyMap()),
+                WorldStation.ticCastingBasin(new BlockPos3(319, 4, -275), smelteryPos, new BlockPos3(319, 5, -275)),
+                new WorldStation(new BlockPos3(320, 4, -287), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.macerator", "蒸汽研磨机", 1, 102, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(321, 4, -287), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(321, 4, -287), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.alloysmelter", "蒸汽合金炉", 1, 104, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(322, 4, -287), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(322, 4, -287), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.hammer", "蒸汽锻造锤", 1, 106, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(323, 4, -287), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(323, 4, -287), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.extractor", "蒸汽提取机", 1, 108, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(324, 4, -287), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(324, 4, -287), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.compressor", "蒸汽压缩机", 1, 110, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(320, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(320, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.polarizer", "基础两极磁化机", 1, 311, -1)
         );
 
@@ -2422,7 +2454,7 @@ class CraftReliabilityFixesTest {
         stock.put(ballMold, 1);
         stock.put(ingotMold, 1);
 
-        com.gtnhrts.recipe.ReachabilityMap reach = compiledGraph.propagate(stock);
+        ReachabilityMap reach = compiledGraph.propagate(stock);
         assertEquals(0, reach.getIntrinsicDepth(sand));
         assertEquals(1, reach.getIntrinsicDepth(quartzSand));
         assertEquals(2, reach.getIntrinsicDepth(glassDust));
@@ -2431,20 +2463,20 @@ class CraftReliabilityFixesTest {
         assertTrue(reach.getIntrinsicDepth(vanillaGlass) > reach.getIntrinsicDepth(glassDust),
                 "Vanilla Glass intrinsic wave must be strictly downstream of Glass Dust even when 1x sits in stock");
 
-        com.gtnhrts.recipe.IRecipeSource liveLikeSource = new com.gtnhrts.recipe.IRecipeSource() {
+        IRecipeSource liveLikeSource = new IRecipeSource() {
             @Override
-            public List<com.gtnhrts.recipe.RecipeStep> findRecipesProducing(ItemKey target) {
+            public List<RecipeStep> findRecipesProducing(ItemKey target) {
                 return map.getOrDefault(target, Collections.emptyList());
             }
 
             @Override
-            public com.gtnhrts.recipe.ReachabilityMap computeReachability(Map<ItemKey, Integer> initStock,
-                                                                          List<com.gtnhrts.world.WorldStation> availStations) {
+            public ReachabilityMap computeReachability(Map<ItemKey, Integer> initStock,
+                                                                          List<WorldStation> availStations) {
                 return compiledGraph.propagate(initStock);
             }
         };
 
-        com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan plan = ProductionPlanner.plan(
                 lvBender, 1, true, stock, stations, liveLikeSource);
         assertTrue(plan.success, "Full multi-circuit LV Bending Machine must plan cleanly in one pass: " + plan.summary);
         assertTrue(plan.stages.stream().anyMatch(s -> "craft:quartz_sand_to_glass_dust".equals(s.recipe.recipeId)),
@@ -2453,7 +2485,7 @@ class CraftReliabilityFixesTest {
                 "Must NOT melt Glass Dust into Smeltery just to grind Clear Glass back into Glass Dust");
 
         // 同时验证无 ReachabilityMap 的纯 lambda IRecipeSource 回退模式（ensureLocalIntrinsicWaves）同样一次规划成功！
-        com.gtnhrts.recipe.ProductionPlan mockPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan mockPlan = ProductionPlanner.plan(
                 lvBender, 1, true, stock, stations, target -> map.getOrDefault(target, Collections.emptyList()));
         assertTrue(mockPlan.success, "Lambda IRecipeSource without precompiled graph must also plan full LV Bender cleanly");
     }
@@ -2461,16 +2493,16 @@ class CraftReliabilityFixesTest {
     /** [FIX-024] 验证普通 GT 机器配方严格跳过带 mGuiParameter 忽略标记的匠魂铝黄铜锭等伪非消耗槽，杜绝缺料漏判。 */
     @Test
     void fix024GtUnifiedInputPolicyRejectsIgnoredTConstructSmelteryIngotForPlainGtMachineRecipe() {
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.GtUnifiedInputPolicy.isUnifiedCandidateAccepted(
+        assertTrue(InGameRecipeSource.GtUnifiedInputPolicy.isUnifiedCandidateAccepted(
                 true, false, false),
                 "Exact recipe input stack must always be accepted");
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.GtUnifiedInputPolicy.isUnifiedCandidateAccepted(
+        assertTrue(InGameRecipeSource.GtUnifiedInputPolicy.isUnifiedCandidateAccepted(
                 false, true, true),
                 "GT-registered unified stack with matching ItemData association and isInputStackEqual=true must be accepted");
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.GtUnifiedInputPolicy.isUnifiedCandidateAccepted(
+        assertFalse(InGameRecipeSource.GtUnifiedInputPolicy.isUnifiedCandidateAccepted(
                 false, false, false),
                 "TConstruct:materials:15 (ignored by GT OreDictRegistrationHandler under ignoreTinkerConstruct=true) must be rejected for plain GTRecipe");
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.GtUnifiedInputPolicy.isUnifiedCandidateAccepted(
+        assertFalse(InGameRecipeSource.GtUnifiedInputPolicy.isUnifiedCandidateAccepted(
                 false, true, false),
                 "Any candidate rejected by GTOreDictUnificator.isInputStackEqual must not be added to plain GTRecipe alternatives");
     }
@@ -2507,122 +2539,122 @@ class CraftReliabilityFixesTest {
         ItemKey alumiteBolt = ItemKey.of("gregtech:gt.metaitem.01", 26320, "锌曜钢螺栓");
         ItemKey alumiteScrew = ItemKey.of("gregtech:gt.metaitem.01", 27320, "锌曜钢螺丝");
 
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
-        java.util.function.Consumer<com.gtnhrts.recipe.RecipeStep> reg =
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
+        java.util.function.Consumer<RecipeStep> reg =
                 step -> map.computeIfAbsent(step.primaryOutput, k -> new ArrayList<>()).add(step);
 
         // 铁制零件链（锭 -> 板 / 杆 -> 螺栓 -> 螺丝 -> 剪线钳，螺丝使 reachDepth = 4 > 2！）
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:bend_iron", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:bend_iron", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.bender", 1, 1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(ironIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(ironIngot, 1)),
                 Collections.emptyList(), false, ironPlate, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:lathe_iron_rod", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:lathe_iron_rod", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.lathe", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(ironIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(ironIngot, 1)),
                 Collections.emptyList(), false, ironRod, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:saw_iron_bolt", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:saw_iron_bolt", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(sawTool),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ironRod, 1)),
+                        IngredientSpec.nonConsumedCatalyst(sawTool),
+                        IngredientSpec.consumed(ironRod, 1)),
                 Collections.emptyList(), true, ironBolt, 2, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:lathe_iron_screw", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:lathe_iron_screw", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.lathe", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(ironBolt, 1)),
+                Collections.singletonList(IngredientSpec.consumed(ironBolt, 1)),
                 Collections.emptyList(), false, ironScrew, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:iron_wire_cutter", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:iron_wire_cutter", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 0, false, false, 10000, -1, 0, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ironPlate, 3),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ironRod, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ironScrew, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(hammerTool),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(fileTool),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(screwdriverTool)),
+                        IngredientSpec.consumed(ironPlate, 3),
+                        IngredientSpec.consumed(ironRod, 2),
+                        IngredientSpec.consumed(ironScrew, 1),
+                        IngredientSpec.nonConsumedCatalyst(hammerTool),
+                        IngredientSpec.nonConsumedCatalyst(fileTool),
+                        IngredientSpec.nonConsumedCatalyst(screwdriverTool)),
                 Collections.emptyList(), true, wireCutter, 1, Collections.emptyList(), 416));
 
         // 钢制零件链（砖高炉补钢 + 卷板/车床/锯子 -> 剪线钳，score=672）
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("bbf:steel", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("bbf:steel", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.primitiveblastfurnace", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ironIngot, 10),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(coalBlock, 4)),
+                        IngredientSpec.consumed(ironIngot, 10),
+                        IngredientSpec.consumed(coalBlock, 4)),
                 Collections.emptyList(), false, steelIngot, 10, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:bend_steel", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:bend_steel", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.bender", 1, 1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(steelIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(steelIngot, 1)),
                 Collections.emptyList(), false, steelPlate, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:lathe_steel_rod", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:lathe_steel_rod", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.lathe", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(steelIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(steelIngot, 1)),
                 Collections.emptyList(), false, steelRod, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:saw_steel_bolt", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:saw_steel_bolt", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(sawTool),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 1)),
+                        IngredientSpec.nonConsumedCatalyst(sawTool),
+                        IngredientSpec.consumed(steelRod, 1)),
                 Collections.emptyList(), true, steelBolt, 2, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:lathe_steel_screw", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:lathe_steel_screw", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.lathe", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(steelBolt, 1)),
+                Collections.singletonList(IngredientSpec.consumed(steelBolt, 1)),
                 Collections.emptyList(), false, steelScrew, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:steel_wire_cutter", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:steel_wire_cutter", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 0, false, false, 10000, -1, 0, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelPlate, 3),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelScrew, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(hammerTool),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(fileTool),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(screwdriverTool)),
+                        IngredientSpec.consumed(steelPlate, 3),
+                        IngredientSpec.consumed(steelRod, 2),
+                        IngredientSpec.consumed(steelScrew, 1),
+                        IngredientSpec.nonConsumedCatalyst(hammerTool),
+                        IngredientSpec.nonConsumedCatalyst(fileTool),
+                        IngredientSpec.nonConsumedCatalyst(screwdriverTool)),
                 Collections.emptyList(), true, wireCutter, 1, Collections.emptyList(), 672));
 
         // 锌曜钢长链（混粉 -> 烧锭 -> 卷板/车床/锯子 -> 剪线钳，score=928 > 672，但库存 0x 锌曜钢锭！）
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:mix_alumite_dust", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:mix_alumite_dust", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(zincDust, 5),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelDust, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(obsidianDust, 2)),
+                        IngredientSpec.consumed(zincDust, 5),
+                        IngredientSpec.consumed(steelDust, 2),
+                        IngredientSpec.consumed(obsidianDust, 2)),
                 Collections.emptyList(), false, alumiteDust, 3, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("furnace:alumite_ingot", com.gtnhrts.recipe.RecipeStep.Kind.SMELTING,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("furnace:alumite_ingot", com.gtnhrts.production.recipe.RecipeStep.Kind.SMELTING,
                 "vanilla:furnace", 0, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(alumiteDust, 1)),
+                Collections.singletonList(IngredientSpec.consumed(alumiteDust, 1)),
                 Collections.emptyList(), false, alumiteIngot, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:bend_alumite", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:bend_alumite", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.bender", 1, 1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(alumiteIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(alumiteIngot, 1)),
                 Collections.emptyList(), false, alumitePlate, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:lathe_alumite_rod", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:lathe_alumite_rod", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.lathe", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(alumiteIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(alumiteIngot, 1)),
                 Collections.emptyList(), false, alumiteRod, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:saw_alumite_bolt", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:saw_alumite_bolt", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(sawTool),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(alumiteRod, 1)),
+                        IngredientSpec.nonConsumedCatalyst(sawTool),
+                        IngredientSpec.consumed(alumiteRod, 1)),
                 Collections.emptyList(), true, alumiteBolt, 2, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:lathe_alumite_screw", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:lathe_alumite_screw", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.lathe", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(alumiteBolt, 1)),
+                Collections.singletonList(IngredientSpec.consumed(alumiteBolt, 1)),
                 Collections.emptyList(), false, alumiteScrew, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:alumite_wire_cutter", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:alumite_wire_cutter", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 0, false, false, 10000, -1, 0, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(alumitePlate, 3),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(alumiteRod, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(alumiteScrew, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(hammerTool),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(fileTool),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(screwdriverTool)),
+                        IngredientSpec.consumed(alumitePlate, 3),
+                        IngredientSpec.consumed(alumiteRod, 2),
+                        IngredientSpec.consumed(alumiteScrew, 1),
+                        IngredientSpec.nonConsumedCatalyst(hammerTool),
+                        IngredientSpec.nonConsumedCatalyst(fileTool),
+                        IngredientSpec.nonConsumedCatalyst(screwdriverTool)),
                 Collections.emptyList(), true, wireCutter, 1, Collections.emptyList(), 928));
 
-        com.gtnhrts.recipe.InGameRecipeSource.GraphBuilder gb = new com.gtnhrts.recipe.InGameRecipeSource.GraphBuilder();
-        for (List<com.gtnhrts.recipe.RecipeStep> list : map.values()) {
-            for (com.gtnhrts.recipe.RecipeStep rs : list) {
+        InGameRecipeSource.GraphBuilder gb = new InGameRecipeSource.GraphBuilder();
+        for (List<RecipeStep> list : map.values()) {
+            for (RecipeStep rs : list) {
                 List<int[]> groups = new ArrayList<>();
-                for (com.gtnhrts.recipe.IngredientSpec sp : rs.inputs) {
+                for (IngredientSpec sp : rs.inputs) {
                     if (sp.isProgrammedCircuit || sp.alternatives.isEmpty()) continue;
                     int[] toks = new int[sp.alternatives.size()];
                     for (int i = 0; i < sp.alternatives.size(); i++) {
@@ -2633,28 +2665,28 @@ class CraftReliabilityFixesTest {
                 gb.addRule(groups, Collections.singletonList(gb.intern(rs.primaryOutput.canonicalKey())));
             }
         }
-        com.gtnhrts.recipe.InGameRecipeSource.CompiledReachabilityGraph graph = gb.build("test-bug024-tool-mat");
-        com.gtnhrts.recipe.IRecipeSource src = new com.gtnhrts.recipe.IRecipeSource() {
+        com.gtnhrts.production.recipe.InGameRecipeSource.CompiledReachabilityGraph graph = gb.build("test-bug024-tool-mat");
+        IRecipeSource src = new IRecipeSource() {
             @Override
-            public List<com.gtnhrts.recipe.RecipeStep> findRecipesProducing(ItemKey target) {
+            public List<RecipeStep> findRecipesProducing(ItemKey target) {
                 return map.getOrDefault(target, Collections.emptyList());
             }
 
             @Override
-            public com.gtnhrts.recipe.ReachabilityMap computeReachability(Map<ItemKey, Integer> initStock,
-                                                                          List<com.gtnhrts.world.WorldStation> availStations) {
+            public ReachabilityMap computeReachability(Map<ItemKey, Integer> initStock,
+                                                                          List<WorldStation> availStations) {
                 return graph.propagate(initStock);
             }
         };
 
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.craftingStation(new BlockPos3(312, 4, -287), "工作台"),
-                com.gtnhrts.world.WorldStation.vanillaFurnace(new BlockPos3(314, 4, -287)),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(316, 4, -287), com.gtnhrts.world.StationType.GT_MULTIBLOCK,
+                WorldStation.vanillaFurnace(new BlockPos3(314, 4, -287)),
+                new WorldStation(new BlockPos3(316, 4, -287), StationType.GT_MULTIBLOCK,
                         "gt.recipe.primitiveblastfurnace", "砖高炉", 0, 140, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(321, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(321, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.bender", "基础卷板机", 1, 221, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(324, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(324, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.lathe", "基础车床", 1, 291, -1)
         );
 
@@ -2672,7 +2704,7 @@ class CraftReliabilityFixesTest {
         stockA.put(screwdriverTool, 1);
         stockA.put(sawTool, 1);
 
-        com.gtnhrts.recipe.ProductionPlan planA = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan planA = ProductionPlanner.plan(
                 wireCutter, 1, true, stockA, stations, src);
         assertTrue(planA.success, "Wire Cutters must plan cleanly: " + planA.summary);
         assertTrue(planA.stages.stream().anyMatch(s -> "craft:steel_wire_cutter".equals(s.recipe.recipeId)),
@@ -2684,7 +2716,7 @@ class CraftReliabilityFixesTest {
         Map<ItemKey, Integer> stockB = new LinkedHashMap<>(stockA);
         stockB.put(steelIngot, 1);
         stockB.remove(steelRod);
-        com.gtnhrts.recipe.ProductionPlan planB = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan planB = ProductionPlanner.plan(
                 wireCutter, 1, true, stockB, stations, src);
         assertTrue(planB.success, "Wire Cutters with 1x leftover Steel and 32x Iron must plan cleanly");
         assertTrue(planB.stages.stream().anyMatch(s -> "craft:iron_wire_cutter".equals(s.recipe.recipeId)),
@@ -2697,40 +2729,40 @@ class CraftReliabilityFixesTest {
     @Test
     void fix025UseItemPolicyEnforcesTwoStepBucketRightClickSideRaytraceAndLiquidStop() {
         // 1. 原版两段式右键回退：水桶/粘土水桶在普通方块上 onPlayerRightClick=false -> 必须继续调用 sendUseItemFacing！
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                         .shouldFallbackToSendUseItem(false, true),
                 "Bucket on solid pit block returns false from onPlayerRightClick and MUST fallback to sendUseItem");
         // 点击焦黑储罐/流体储罐（onBlockActivated=true 消费了右键） -> 严禁二次调用 sendUseItem 把岩浆洒在地上！
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                         .shouldFallbackToSendUseItem(true, true),
                 "Interactive tank block consuming onPlayerRightClick=true must NOT double-fire sendUseItem");
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                         .shouldFallbackToSendUseItem(false, false),
                 "Consumed 0-count stack must not call sendUseItem");
 
         // 2. stopOnLiquid：满水桶/满粘土桶穿透流动水面命中固体坑底（false），空桶/空粘土桶/空单元在液体表面停住舀水（true）
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .shouldStopRayTraceOnLiquid("minecraft:water_bucket", "item.bucketWater", true));
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .shouldStopRayTraceOnLiquid("IguanaTweaksTConstruct:clayBucketWater", "item.clayBucketWater", true));
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .shouldStopRayTraceOnLiquid("minecraft:bucket", "item.bucket", false));
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .shouldStopRayTraceOnLiquid("IguanaTweaksTConstruct:clayBucketFired", "item.clayBucketFired", false));
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .shouldStopRayTraceOnLiquid("IC2:itemCellEmpty", "ic2.itemCellEmpty", false));
 
         // 3. 指定面校验与抗提前切入 USE：在 (319,4,-285) 视线被坑沿 (320,3,-285) 遮挡时，绝不在第 1 次寻路就因 distSq<=20.25 提前结束走位
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .isAcceptableAimHit(true, 320, 3, -285, 1, 321, 2, -285, 1));
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .isAcceptableAimHit(true, 321, 2, -285, 4, 321, 2, -285, 1));
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .isAcceptableAimHit(true, 321, 2, -285, 1, 321, 2, -285, 1));
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .shouldTransitionWalkToUse(false, 8.0D, 1, 4),
                 "Must keep walking to pit rim (320,4,-285) instead of exiting WALK early at obstructed (319,4,-285)");
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .shouldTransitionWalkToUse(true, 8.0D, 1, 4),
                 "Must transition immediately once unobstructed side LOS is verified");
     }
@@ -2739,19 +2771,19 @@ class CraftReliabilityFixesTest {
     @Test
     void fix026MultiComponentAssemblerPlansEndToEndInOneClickExceedingLegacy160RawStageCap() {
         // 1. 验证 DeepTreeBudgetPolicy 与粘性树脂基础材料终止边界（杜绝诊断树钻入橡胶蜂窝）
-        assertTrue(com.gtnhrts.recipe.ProductionPlanner.MAX_RAW_STAGES >= 2048);
-        assertFalse(com.gtnhrts.recipe.ProductionPlanner.DeepTreeBudgetPolicy.isRawStageLimitExceeded(220),
+        assertTrue(ProductionPlanner.MAX_RAW_STAGES >= 2048);
+        assertFalse(ProductionPlanner.DeepTreeBudgetPolicy.isRawStageLimitExceeded(220),
                 "220 unconsolidated RawStages (Basic Assembler DFS tree) must NOT trigger budget abort");
         int budget = 120000;
         for (int d = 0; d < 18; d++) {
-            budget = com.gtnhrts.recipe.ProductionPlanner.DeepTreeBudgetPolicy.computeSubBranchNodeShare(budget, 0, true);
+            budget = ProductionPlanner.DeepTreeBudgetPolicy.computeSubBranchNodeShare(budget, 0, true);
         }
         assertTrue(budget >= 5000,
                 "Depth-18 IV/Rocket primary forward branch must retain >= 5000 nodes without exponential starvation, got " + budget);
-        assertTrue(com.gtnhrts.recipe.ProductionPlanner.isCanonicalBaseMaterial(
+        assertTrue(ProductionPlanner.isCanonicalBaseMaterial(
                 ItemKey.of("IC2:itemHarz", 0, "粘性树脂")),
                 "Sticky Resin must be recognized as a canonical base material so diagnostics stop at Sticky Resin instead of Rubber Comb");
-        assertTrue(com.gtnhrts.recipe.ProductionPlanner.isCanonicalBaseMaterial(
+        assertTrue(ProductionPlanner.isCanonicalBaseMaterial(
                 ItemKey.of("gregtech:gt.blockores2", 826, "朱砂矿石")));
 
         // 2. 完整建模 BUG-025 实机复现的 Basic Assembler (211)：
@@ -2838,277 +2870,277 @@ class CraftReliabilityFixesTest {
         ItemKey boltMold = ItemKey.of("gregtech:gt.metaitem.01", 32319, "模具（螺栓）");
         ItemKey casingMold = ItemKey.of("gregtech:gt.metaitem.01", 32302, "模具（外壳）");
 
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
-        java.util.function.Consumer<com.gtnhrts.recipe.RecipeStep> reg =
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
+        java.util.function.Consumer<RecipeStep> reg =
                 step -> map.computeIfAbsent(step.primaryOutput, k -> new ArrayList<>()).add(step);
 
         // 铁 -> 钢 -> 板/杆/磁杆/小齿轮/外壳/空单元/通用流体单元
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:smelt_iron", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:smelt_iron", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "vanilla:furnace", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(ironOre, 1)),
+                Collections.singletonList(IngredientSpec.consumed(ironOre, 1)),
                 Collections.emptyList(), false, ironIngot, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:comp_coal", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:comp_coal", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.compressor", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(coal, 9)),
+                Collections.singletonList(IngredientSpec.consumed(coal, 9)),
                 Collections.emptyList(), false, coalBlock, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("bbf:steel_10", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("bbf:steel_10", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.primitiveblastfurnace", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ironIngot, 10),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(coalBlock, 4)),
+                        IngredientSpec.consumed(ironIngot, 10),
+                        IngredientSpec.consumed(coalBlock, 4)),
                 Collections.emptyList(), false, steelIngot, 10, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:bend_steel_plate", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:bend_steel_plate", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.bender", 1, 1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(steelIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(steelIngot, 1)),
                 Collections.emptyList(), false, steelPlate, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:bend_empty_cell", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:bend_empty_cell", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.bender", 1, 12, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(steelPlate, 2)),
+                Collections.singletonList(IngredientSpec.consumed(steelPlate, 2)),
                 Collections.emptyList(), false, emptyCell, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:ufc", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:ufc", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2,
                 "vanilla:crafting_table", 0, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1)),
+                Collections.singletonList(IngredientSpec.consumed(emptyCell, 1)),
                 Collections.emptyList(), false, ufc, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:lathe_steel_rod", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:lathe_steel_rod", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.lathe", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(steelIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(steelIngot, 1)),
                 Collections.emptyList(), false, steelRod, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:pol_mag_steel", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:pol_mag_steel", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.polarizer", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 1)),
+                Collections.singletonList(IngredientSpec.consumed(steelRod, 1)),
                 Collections.emptyList(), false, magSteelRod, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:small_steel_gear", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:small_steel_gear", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelPlate, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 2),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(hammer),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(wrench)),
+                        IngredientSpec.consumed(steelPlate, 1),
+                        IngredientSpec.consumed(steelRod, 2),
+                        IngredientSpec.nonConsumedCatalyst(hammer),
+                        IngredientSpec.nonConsumedCatalyst(wrench)),
                 Collections.emptyList(), true, smallSteelGear, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:alloy_steel_casing", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:alloy_steel_casing", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.alloysmelter", 1, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelIngot, 2),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(casingMold)),
+                        IngredientSpec.consumed(steelIngot, 2),
+                        IngredientSpec.nonConsumedCatalyst(casingMold)),
                 Collections.emptyList(), false, steelCasing, 3, Collections.emptyList()));
 
         // 铜 & 锡 & 红合金 & 硫 & 橡胶
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:smelt_copper", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:smelt_copper", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "vanilla:furnace", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(copperOre, 1)),
+                Collections.singletonList(IngredientSpec.consumed(copperOre, 1)),
                 Collections.emptyList(), false, copperIngot, 2, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:wire_copper", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:wire_copper", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.wiremill", 1, 1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(copperIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(copperIngot, 1)),
                 Collections.emptyList(), false, copperWire, 2, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:wire_fine_copper", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:wire_fine_copper", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.wiremill", 1, 3, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(copperIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(copperIngot, 1)),
                 Collections.emptyList(), false, fineCopperWire, 8, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:smelt_tin", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:smelt_tin", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "vanilla:furnace", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(tinOre, 1)),
+                Collections.singletonList(IngredientSpec.consumed(tinOre, 1)),
                 Collections.emptyList(), false, tinIngot, 2, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:wire_tin", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:wire_tin", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.wiremill", 1, 1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(tinIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(tinIngot, 1)),
                 Collections.emptyList(), false, tinWire, 2, Collections.emptyList()));
 
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:mac_cinnabar_1", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:mac_cinnabar_1", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.macerator", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(cinnabarOre, 1)),
+                Collections.singletonList(IngredientSpec.consumed(cinnabarOre, 1)),
                 Collections.emptyList(), false, crushedCinnabar, 2, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:mac_cinnabar_2", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:mac_cinnabar_2", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.macerator", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(crushedCinnabar, 1)),
+                Collections.singletonList(IngredientSpec.consumed(crushedCinnabar, 1)),
                 Collections.emptyList(), false, impureCinnabar, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:cent_cinnabar_dust", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:cent_cinnabar_dust", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.centrifuge", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(impureCinnabar, 1)),
+                Collections.singletonList(IngredientSpec.consumed(impureCinnabar, 1)),
                 Collections.emptyList(), false, cinnabarDust, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:cent_sulfur", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:cent_sulfur", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.centrifuge", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(cinnabarDust, 2)),
+                Collections.singletonList(IngredientSpec.consumed(cinnabarDust, 2)),
                 Collections.emptyList(), false, sulfurDust, 1,
-                Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(mercuryFluid, 1000))));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:cent_raw_rubber", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                Collections.singletonList(new RecipeStep.ItemAmount(mercuryFluid, 1000))));
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:cent_raw_rubber", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.centrifuge", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(stickyResin, 1)),
+                Collections.singletonList(IngredientSpec.consumed(stickyResin, 1)),
                 Collections.emptyList(), false, rawRubber, 3, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:alloy_rubber_bar", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:alloy_rubber_bar", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.alloysmelter", 1, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(rawRubber, 3),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(sulfurDust, 1)),
+                        IngredientSpec.consumed(rawRubber, 3),
+                        IngredientSpec.consumed(sulfurDust, 1)),
                 Collections.emptyList(), false, rubberBar, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:bend_rubber_sheet", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:bend_rubber_sheet", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.bender", 1, 1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(rubberBar, 1)),
+                Collections.singletonList(IngredientSpec.consumed(rubberBar, 1)),
                 Collections.emptyList(), false, rubberSheet, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:alloy_tin_cable", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:alloy_tin_cable", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.alloysmelter", 1, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinWire, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(rubberBar, 1)),
+                        IngredientSpec.consumed(tinWire, 1),
+                        IngredientSpec.consumed(rubberBar, 1)),
                 Collections.emptyList(), false, tinCable, 1, Collections.emptyList()));
 
         // 真空管、电阻、电路基板 -> 电子电路板
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:alloy_red_alloy", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:alloy_red_alloy", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.alloysmelter", 1, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(copperIngot, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redstone, 4)),
+                        IngredientSpec.consumed(copperIngot, 1),
+                        IngredientSpec.consumed(redstone, 4)),
                 Collections.emptyList(), false, redAlloyIngot, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:wire_red_alloy", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:wire_red_alloy", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.wiremill", 1, 1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(redAlloyIngot, 1)),
                 Collections.emptyList(), false, redAlloyWire, 2, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:alloy_red_cable", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:alloy_red_cable", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.alloysmelter", 1, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyWire, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(rubberBar, 1)),
+                        IngredientSpec.consumed(redAlloyWire, 1),
+                        IngredientSpec.consumed(rubberBar, 1)),
                 Collections.emptyList(), false, redAlloyCable, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:melt_red_alloy", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:melt_red_alloy", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.fluidextractor", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(redAlloyIngot, 1)),
                 Collections.emptyList(), false, moltenRedAlloy, 144, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:solidify_red_bolt", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:solidify_red_bolt", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.fluidsolidifier", 1, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenRedAlloy, 18),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(boltMold)),
+                        IngredientSpec.consumed(moltenRedAlloy, 18),
+                        IngredientSpec.nonConsumedCatalyst(boltMold)),
                 Collections.emptyList(), false, redAlloyBolt, 1, Collections.emptyList()));
 
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:ham_quartzite", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:ham_quartzite", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.hammer", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(quartziteOre, 1)),
+                Collections.singletonList(IngredientSpec.consumed(quartziteOre, 1)),
                 Collections.emptyList(), false, quartzite, 2, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:mac_quartzite", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:mac_quartzite", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.macerator", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(quartzite, 1)),
+                Collections.singletonList(IngredientSpec.consumed(quartzite, 1)),
                 Collections.emptyList(), false, quartziteDust, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:melt_glass", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:melt_glass", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.fluidextractor", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(quartziteDust, 1)),
+                Collections.singletonList(IngredientSpec.consumed(quartziteDust, 1)),
                 Collections.emptyList(), false, moltenGlass, 144, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:solidify_glass_tube", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:solidify_glass_tube", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.fluidsolidifier", 1, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenGlass, 144),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(ballMold)),
+                        IngredientSpec.consumed(moltenGlass, 144),
+                        IngredientSpec.nonConsumedCatalyst(ballMold)),
                 Collections.emptyList(), false, glassTube, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:vacuum_tube", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:vacuum_tube", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(glassTube, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyBolt, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 2)),
+                        IngredientSpec.consumed(glassTube, 1),
+                        IngredientSpec.consumed(redAlloyBolt, 1),
+                        IngredientSpec.consumed(steelRod, 2)),
                 Collections.emptyList(), true, vacuumTube, 1, Collections.emptyList()));
 
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:mac_wood_pulp", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:mac_wood_pulp", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.macerator", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(oakLog, 1)),
+                Collections.singletonList(IngredientSpec.consumed(oakLog, 1)),
                 Collections.emptyList(), false, woodPulp, 6, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:comp_wood_plate", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:comp_wood_plate", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.compressor", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(woodPulp, 1)),
+                Collections.singletonList(IngredientSpec.consumed(woodPulp, 1)),
                 Collections.emptyList(), false, woodPlate, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("gt:mac_lignite", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("gt:mac_lignite", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.macerator", 1, -1, 1,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(lignite, 1)),
+                Collections.singletonList(IngredientSpec.consumed(lignite, 1)),
                 Collections.emptyList(), false, ligniteDust, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:resistor", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:resistor", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ligniteDust, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(fineCopperWire, 4),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(stickyResin, 2)),
+                        IngredientSpec.consumed(ligniteDust, 1),
+                        IngredientSpec.consumed(fineCopperWire, 4),
+                        IngredientSpec.consumed(stickyResin, 2)),
                 Collections.emptyList(), true, resistor, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:coated_board", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:coated_board", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(woodPlate, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(stickyResin, 2)),
+                        IngredientSpec.consumed(woodPlate, 1),
+                        IngredientSpec.consumed(stickyResin, 2)),
                 Collections.emptyList(), false, coatedBoard, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:circuit_board", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:circuit_board", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(coatedBoard, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(copperWire, 8)),
+                        IngredientSpec.consumed(coatedBoard, 1),
+                        IngredientSpec.consumed(copperWire, 8)),
                 Collections.emptyList(), true, circuitBoard, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:elec_circuit", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:elec_circuit", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(circuitBoard, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(vacuumTube, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(resistor, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(redAlloyCable, 3),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelCasing, 1)),
+                        IngredientSpec.consumed(circuitBoard, 1),
+                        IngredientSpec.consumed(vacuumTube, 2),
+                        IngredientSpec.consumed(resistor, 2),
+                        IngredientSpec.consumed(redAlloyCable, 3),
+                        IngredientSpec.consumed(steelCasing, 1)),
                 Collections.emptyList(), true, elecCircuit, 1, Collections.emptyList()));
 
         // LV 马达、LV 活塞、LV 传送带、LV 机械臂（含 circuitBasic 5 替代项）、LV 外壳、基础组装机（含 circuitBasic 5 替代项）
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:lv_motor", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:lv_motor", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(magSteelRod, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(copperWire, 4),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinCable, 2)),
+                        IngredientSpec.consumed(magSteelRod, 1),
+                        IngredientSpec.consumed(steelRod, 2),
+                        IngredientSpec.consumed(copperWire, 4),
+                        IngredientSpec.consumed(tinCable, 2)),
                 Collections.emptyList(), true, motorLv, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:lv_piston", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:lv_piston", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(motorLv, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelPlate, 3),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(smallSteelGear, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinCable, 2)),
+                        IngredientSpec.consumed(motorLv, 1),
+                        IngredientSpec.consumed(steelPlate, 3),
+                        IngredientSpec.consumed(steelRod, 2),
+                        IngredientSpec.consumed(smallSteelGear, 1),
+                        IngredientSpec.consumed(tinCable, 2)),
                 Collections.emptyList(), true, pistonLv, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:lv_conveyor", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:lv_conveyor", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(motorLv, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(rubberSheet, 6),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinCable, 1)),
+                        IngredientSpec.consumed(motorLv, 2),
+                        IngredientSpec.consumed(rubberSheet, 6),
+                        IngredientSpec.consumed(tinCable, 1)),
                 Collections.emptyList(), true, conveyorLv, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:lv_robot_arm", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:lv_robot_arm", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(motorLv, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(pistonLv, 1),
-                        new com.gtnhrts.recipe.IngredientSpec(circuitBasicAlts, 1, false, false, -1, "circuitBasic"),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinCable, 3)),
+                        IngredientSpec.consumed(motorLv, 2),
+                        IngredientSpec.consumed(pistonLv, 1),
+                        new com.gtnhrts.production.recipe.IngredientSpec(circuitBasicAlts, 1, false, false, -1, "circuitBasic"),
+                        IngredientSpec.consumed(steelRod, 2),
+                        IngredientSpec.consumed(tinCable, 3)),
                 Collections.emptyList(), true, robotArmLv, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:lv_casing", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:lv_casing", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelPlate, 8),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(wrench)),
+                        IngredientSpec.consumed(steelPlate, 8),
+                        IngredientSpec.nonConsumedCatalyst(wrench)),
                 Collections.emptyList(), true, lvCasing, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:lv_hull", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:lv_hull", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(lvCasing, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelPlate, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinCable, 2)),
+                        IngredientSpec.consumed(lvCasing, 1),
+                        IngredientSpec.consumed(steelPlate, 2),
+                        IngredientSpec.consumed(tinCable, 2)),
                 Collections.emptyList(), true, lvHull, 1, Collections.emptyList()));
-        reg.accept(new com.gtnhrts.recipe.RecipeStep("craft:basic_assembler", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+        reg.accept(new com.gtnhrts.production.recipe.RecipeStep("craft:basic_assembler", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_3X3,
                 "vanilla:crafting_table", 0, -1, 1,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(robotArmLv, 2),
-                        new com.gtnhrts.recipe.IngredientSpec(circuitBasicAlts, 2, false, false, -1, "circuitBasic"),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(conveyorLv, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(lvHull, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(tinCable, 2)),
+                        IngredientSpec.consumed(robotArmLv, 2),
+                        new com.gtnhrts.production.recipe.IngredientSpec(circuitBasicAlts, 2, false, false, -1, "circuitBasic"),
+                        IngredientSpec.consumed(conveyorLv, 2),
+                        IngredientSpec.consumed(lvHull, 1),
+                        IngredientSpec.consumed(tinCable, 2)),
                 Collections.emptyList(), true, basicAssembler, 1, Collections.emptyList()));
 
-        com.gtnhrts.recipe.InGameRecipeSource.GraphBuilder gb = new com.gtnhrts.recipe.InGameRecipeSource.GraphBuilder();
-        for (List<com.gtnhrts.recipe.RecipeStep> list : map.values()) {
-            for (com.gtnhrts.recipe.RecipeStep rs : list) {
+        InGameRecipeSource.GraphBuilder gb = new InGameRecipeSource.GraphBuilder();
+        for (List<RecipeStep> list : map.values()) {
+            for (RecipeStep rs : list) {
                 List<int[]> groups = new ArrayList<>();
-                for (com.gtnhrts.recipe.IngredientSpec sp : rs.inputs) {
+                for (IngredientSpec sp : rs.inputs) {
                     if (sp.isProgrammedCircuit || sp.alternatives.isEmpty()) continue;
                     int[] toks = new int[sp.alternatives.size()];
                     for (int i = 0; i < sp.alternatives.size(); i++) {
@@ -3119,47 +3151,47 @@ class CraftReliabilityFixesTest {
                 gb.addRule(groups, Collections.singletonList(gb.intern(rs.primaryOutput.canonicalKey())));
             }
         }
-        com.gtnhrts.recipe.InGameRecipeSource.CompiledReachabilityGraph graph = gb.build("test-bug025-assembler");
-        com.gtnhrts.recipe.IRecipeSource src = new com.gtnhrts.recipe.IRecipeSource() {
+        com.gtnhrts.production.recipe.InGameRecipeSource.CompiledReachabilityGraph graph = gb.build("test-bug025-assembler");
+        IRecipeSource src = new IRecipeSource() {
             @Override
-            public List<com.gtnhrts.recipe.RecipeStep> findRecipesProducing(ItemKey target) {
+            public List<RecipeStep> findRecipesProducing(ItemKey target) {
                 return map.getOrDefault(target, Collections.emptyList());
             }
 
             @Override
-            public com.gtnhrts.recipe.ReachabilityMap computeReachability(Map<ItemKey, Integer> initStock,
-                                                                          List<com.gtnhrts.world.WorldStation> availStations) {
+            public ReachabilityMap computeReachability(Map<ItemKey, Integer> initStock,
+                                                                          List<WorldStation> availStations) {
                 return graph.propagate(initStock);
             }
         };
 
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.craftingStation(new BlockPos3(312, 4, -287), "工作台"),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(316, 4, -287), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(316, 4, -287), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.primitiveblastfurnace", "砖高炉", 0, 140, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(324, 4, -287), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(324, 4, -287), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.compressor", "蒸汽压缩机", 1, 110, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(322, 4, -287), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(322, 4, -287), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.hammer", "蒸汽锻造锤", 1, 106, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(331, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(331, 4, -281), StationType.GT_SINGLEBLOCK,
                         "vanilla:furnace", "基础电炉", 1, 231, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(332, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(332, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.alloysmelter", "基础合金炉", 1, 201, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(321, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(321, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.bender", "基础卷板机", 1, 221, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(322, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(322, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.wiremill", "基础线材轧机", 1, 351, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(324, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(324, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.lathe", "基础车床", 1, 291, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(320, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(320, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.polarizer", "基础两极磁化机", 1, 311, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(326, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(326, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.centrifuge", "基础离心机", 1, 361, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(333, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(333, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.macerator", "基础研磨机", 1, 301, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(327, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(327, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.fluidextractor", "基础流体提取机", 1, 511, -1),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(328, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(328, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.fluidsolidifier", "基础流体固化器", 1, 521, -1)
         );
 
@@ -3183,7 +3215,7 @@ class CraftReliabilityFixesTest {
         stock.put(casingMold, 1);
 
         // 单台基础组装机（含 autoFluidCellKey）与 3 台整批基础组装机（>300 原始 DFS 阶段）均必须一键规划成功！
-        com.gtnhrts.recipe.ProductionPlan planOne = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan planOne = ProductionPlanner.plan(
                 basicAssembler, 1, true, stock, stations, src, Collections.emptyMap(), ufc, null);
         assertTrue(planOne.success, "1x Basic Assembler from raw ores/resin with 0 pre-crafted parts must plan in one click: " + planOne.summary);
         assertTrue(planOne.stages.stream().anyMatch(s -> "craft:lv_robot_arm".equals(s.recipe.recipeId) && s.expectedOutputCount >= 2));
@@ -3192,7 +3224,7 @@ class CraftReliabilityFixesTest {
         assertTrue(planOne.stages.stream().anyMatch(s -> "craft:ufc".equals(s.recipe.recipeId)),
                 "Must also prepend Universal Fluid Cell bootstrap without hitting stage ceiling");
 
-        com.gtnhrts.recipe.ProductionPlan planThree = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan planThree = ProductionPlanner.plan(
                 basicAssembler, 3, true, stock, stations, src, Collections.emptyMap(), ufc, null);
         assertTrue(planThree.success, "3x Basic Assemblers (>300 unconsolidated RawStages) must also plan & consolidate cleanly: " + planThree.summary);
         assertTrue(planThree.stages.size() < 90,
@@ -3208,7 +3240,7 @@ class CraftReliabilityFixesTest {
         ItemKey brewingStand = ItemKey.of("minecraft:brewing_stand", 0, "酿造台");
         ItemKey rawSeed = ItemKey.of("gregtech:gt.metaitem.03", 5032, "粗铁矿石");
 
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
         int depthLevels = 28;
         ItemKey[] chain = new ItemKey[depthLevels + 1];
         chain[depthLevels] = rawSeed;
@@ -3218,23 +3250,23 @@ class CraftReliabilityFixesTest {
 
         // 每层构造 36 条多替代项候选配方，模拟 GTNH 真实矿辞多替代与多机器分支；无预算与排序前置剪枝时将触发 O(36^28) 爆炸
         for (int d = 0; d < depthLevels; d++) {
-            List<com.gtnhrts.recipe.RecipeStep> recs = new ArrayList<>();
+            List<RecipeStep> recs = new ArrayList<>();
             List<ItemKey> nextAlts = new ArrayList<>();
             nextAlts.add(chain[d + 1]);
             for (int a = 0; a < 28; a++) {
                 nextAlts.add(ItemKey.of("test:uncraftable_alt_" + d, a, "Alt_" + d + "_" + a));
             }
             for (int r = 0; r < 36; r++) {
-                recs.add(new com.gtnhrts.recipe.RecipeStep(
+                recs.add(new RecipeStep(
                         "gt:deep_" + d + "_" + r,
-                        com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                        RecipeStep.Kind.GT_MACHINE,
                         "gt.recipe.assembler",
                         1,
                         r % 4 + 1,
                         10,
                         Arrays.asList(
-                                new com.gtnhrts.recipe.IngredientSpec(nextAlts, 2, false, false, -1, "next_" + d),
-                                com.gtnhrts.recipe.IngredientSpec.consumed(rawSeed, 1)),
+                                new com.gtnhrts.production.recipe.IngredientSpec(nextAlts, 2, false, false, -1, "next_" + d),
+                                IngredientSpec.consumed(rawSeed, 1)),
                         Collections.emptyList(),
                         false,
                         chain[d],
@@ -3245,29 +3277,29 @@ class CraftReliabilityFixesTest {
         }
 
         map.put(basicBrewery, Collections.singletonList(
-                new com.gtnhrts.recipe.RecipeStep(
+                new RecipeStep(
                         "craft:basic_brewery_491",
-                        com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_3X3,
+                        RecipeStep.Kind.CRAFTING_3X3,
                         "vanilla:crafting_table",
                         0,
                         -1,
                         1,
                         Arrays.asList(
-                                com.gtnhrts.recipe.IngredientSpec.consumed(brewingStand, 1),
-                                com.gtnhrts.recipe.IngredientSpec.consumed(chain[0], 2),
-                                com.gtnhrts.recipe.IngredientSpec.consumed(chain[1], 2),
-                                com.gtnhrts.recipe.IngredientSpec.consumed(chain[2], 1)),
+                                IngredientSpec.consumed(brewingStand, 1),
+                                IngredientSpec.consumed(chain[0], 2),
+                                IngredientSpec.consumed(chain[1], 2),
+                                IngredientSpec.consumed(chain[2], 1)),
                         Collections.emptyList(),
                         true,
                         basicBrewery,
                         1,
                         Collections.emptyList())));
 
-        com.gtnhrts.recipe.InGameRecipeSource.GraphBuilder gb = new com.gtnhrts.recipe.InGameRecipeSource.GraphBuilder();
-        for (List<com.gtnhrts.recipe.RecipeStep> list : map.values()) {
-            for (com.gtnhrts.recipe.RecipeStep rs : list) {
+        InGameRecipeSource.GraphBuilder gb = new InGameRecipeSource.GraphBuilder();
+        for (List<RecipeStep> list : map.values()) {
+            for (RecipeStep rs : list) {
                 List<int[]> groups = new ArrayList<>();
-                for (com.gtnhrts.recipe.IngredientSpec sp : rs.inputs) {
+                for (IngredientSpec sp : rs.inputs) {
                     if (sp.isProgrammedCircuit || sp.alternatives.isEmpty()) continue;
                     int[] toks = new int[sp.alternatives.size()];
                     for (int i = 0; i < sp.alternatives.size(); i++) {
@@ -3278,23 +3310,23 @@ class CraftReliabilityFixesTest {
                 gb.addRule(groups, Collections.singletonList(gb.intern(rs.primaryOutput.canonicalKey())));
             }
         }
-        com.gtnhrts.recipe.InGameRecipeSource.CompiledReachabilityGraph graph = gb.build("test-bug026-brewery");
-        com.gtnhrts.recipe.IRecipeSource src = new com.gtnhrts.recipe.IRecipeSource() {
+        com.gtnhrts.production.recipe.InGameRecipeSource.CompiledReachabilityGraph graph = gb.build("test-bug026-brewery");
+        IRecipeSource src = new IRecipeSource() {
             @Override
-            public List<com.gtnhrts.recipe.RecipeStep> findRecipesProducing(ItemKey target) {
+            public List<RecipeStep> findRecipesProducing(ItemKey target) {
                 return map.getOrDefault(target, Collections.emptyList());
             }
 
             @Override
-            public com.gtnhrts.recipe.ReachabilityMap computeReachability(Map<ItemKey, Integer> initStock,
-                                                                          List<com.gtnhrts.world.WorldStation> availStations) {
+            public ReachabilityMap computeReachability(Map<ItemKey, Integer> initStock,
+                                                                          List<WorldStation> availStations) {
                 return graph.propagate(initStock);
             }
         };
 
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.craftingStation(new BlockPos3(312, 4, -287), "工作台"),
-                new com.gtnhrts.world.WorldStation(new BlockPos3(330, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new WorldStation(new BlockPos3(330, 4, -281), StationType.GT_SINGLEBLOCK,
                         "gt.recipe.assembler", "基础组装机", 1, 211, -1));
 
         Map<ItemKey, Integer> largeStock = new LinkedHashMap<>();
@@ -3304,7 +3336,7 @@ class CraftReliabilityFixesTest {
         }
 
         long t0 = System.nanoTime();
-        com.gtnhrts.recipe.ProductionPlan failedPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan failedPlan = ProductionPlanner.plan(
                 basicBrewery, 1, true, largeStock, stations, src, Collections.emptyMap(), null, null);
         long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
 
@@ -3324,15 +3356,15 @@ class CraftReliabilityFixesTest {
         // 采用 [1 批, 3 个氮单元] 而非 10 批 39,000L，且在无流体装罐机（501）与无多方块工业离心机的真实 LV 基地中，
         // 仅凭 基础压缩机(241) + 基础离心机(361) 即可一键端到端规划 10x 氮单元 (gregtech:gt.metaitem.01@30012)！
         assertArrayEquals(new int[]{1, 3},
-                com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.computeGtTankContainerScale(3900, 1000, 5));
+                InGameRecipeSource.CokeOvenBucketPolicy.computeGtTankContainerScale(3900, 1000, 5));
         assertArrayEquals(new int[]{4, 1},
-                com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.computeGtTankContainerScale(250, 1000, 1));
+                InGameRecipeSource.CokeOvenBucketPolicy.computeGtTankContainerScale(250, 1000, 1));
 
-        String tankFillRid = com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.buildGtTankFillRecipeId(
+        String tankFillRid = InGameRecipeSource.CokeOvenBucketPolicy.buildGtTankFillRecipeId(
                 3, true, "gregtech:gt.metaitem.01@30012", 0);
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(tankFillRid));
-        assertEquals(3, com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.extractDrainContainersPerBatch(tankFillRid, 3));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.CokeOvenBucketPolicy.hasAppendedInventoryOnlyEmptyContainer(tankFillRid));
+        assertTrue(InGameRecipeSource.CokeOvenBucketPolicy.isCokeOvenBucketRecipeId(tankFillRid));
+        assertEquals(3, InGameRecipeSource.CokeOvenBucketPolicy.extractDrainContainersPerBatch(tankFillRid, 3));
+        assertTrue(InGameRecipeSource.CokeOvenBucketPolicy.hasAppendedInventoryOnlyEmptyContainer(tankFillRid));
 
         ItemKey emptyCell = ItemKey.of("IC2:itemCellEmpty", 0, "空单元");
         ItemKey compressedAirCell = ItemKey.of("IC2:itemCellEmpty", 5, "压缩空气单元");
@@ -3341,55 +3373,55 @@ class CraftReliabilityFixesTest {
         ItemKey nitrogenFluid = ItemKey.fluid("nitrogen", "氮");
         ItemKey liquidAirFluid = ItemKey.fluid("liquidair", "液态空气");
 
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
         map.put(compressedAirCell, Collections.singletonList(
-                new com.gtnhrts.recipe.RecipeStep(
+                new RecipeStep(
                         "gt:gt.recipe.compressor:0:IC2:itemCellEmpty@5",
-                        com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                        RecipeStep.Kind.GT_MACHINE,
                         "gt.recipe.compressor",
                         0, -1, 300,
-                        Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1)),
+                        Collections.singletonList(IngredientSpec.consumed(emptyCell, 1)),
                         Collections.emptyList(), false, compressedAirCell, 1, Collections.emptyList())));
 
         // 模拟真实 GTNH 2.9.0 中 30012（氮单元）的三类候选：
         // 1) STEP[1] 液态空气 -> 离心机（minTier=0，但 actualFluidOutputSlots=2 需多方块工业离心机，单方块 361 不可运行！）
-        com.gtnhrts.recipe.RecipeStep liquidAirMultiFluid = new com.gtnhrts.recipe.RecipeStep(
+        RecipeStep liquidAirMultiFluid = new RecipeStep(
                 "gt:gt.recipe.centrifuge:1:gregtech:gt.metaitem.01@30012",
-                com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.centrifuge",
                 0, -1, 0, false, false, 10000,
                 2, 0, 1200,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(liquidAirFluid, 10000)),
+                        IngredientSpec.consumed(emptyCell, 1),
+                        IngredientSpec.consumed(liquidAirFluid, 10000)),
                 Collections.emptyList(), false, nitrogenCell, 1, Collections.emptyList());
-        // 2) fluid_can: 流体装罐机（minTier=1，LV 基地尚未建造 gt.recipe.fluidcanner）
-        com.gtnhrts.recipe.RecipeStep fluidCanStep = new com.gtnhrts.recipe.RecipeStep(
+        // 2) fluid_can: 流体装罐机（minTier=1，LV 基地尚未建造 gt.recipe.canner）
+        RecipeStep fluidCanStep = new RecipeStep(
                 "fluid_can:gregtech:gt.metaitem.01@30012",
-                com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
-                "gt.recipe.fluidcanner",
+                RecipeStep.Kind.GT_MACHINE,
+                "gt.recipe.canner",
                 1, -1, 16,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(nitrogenFluid, 1000)),
+                        IngredientSpec.consumed(emptyCell, 1),
+                        IngredientSpec.consumed(nitrogenFluid, 1000)),
                 Collections.emptyList(), false, nitrogenCell, 1, Collections.emptyList());
         // 3) [FIX-027] 单方块离心机输出流体槽直灌氮单元配方（5x 压缩空气单元 + 3x 空单元[背包抽液] -> 3x 氮单元 + 1x 氧单元 + 4x 空单元）
-        com.gtnhrts.recipe.RecipeStep directCentrifugeTankFill = new com.gtnhrts.recipe.RecipeStep(
+        RecipeStep directCentrifugeTankFill = new RecipeStep(
                 tankFillRid,
-                com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.centrifuge",
                 0, -1, 0, false, false, 10000,
                 1, 0, 1600,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(compressedAirCell, 5),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 3)),
+                        IngredientSpec.consumed(compressedAirCell, 5),
+                        IngredientSpec.consumed(emptyCell, 3)),
                 Collections.emptyList(), false, nitrogenCell, 3,
                 Arrays.asList(
-                        new com.gtnhrts.recipe.RecipeStep.ItemAmount(oxygenCell, 1),
-                        new com.gtnhrts.recipe.RecipeStep.ItemAmount(emptyCell, 4)));
+                        new RecipeStep.ItemAmount(oxygenCell, 1),
+                        new RecipeStep.ItemAmount(emptyCell, 4)));
         map.put(nitrogenCell, Arrays.asList(liquidAirMultiFluid, fluidCanStep, directCentrifugeTankFill));
 
-        com.gtnhrts.recipe.InGameRecipeSource.GraphBuilder gb = new com.gtnhrts.recipe.InGameRecipeSource.GraphBuilder();
+        InGameRecipeSource.GraphBuilder gb = new InGameRecipeSource.GraphBuilder();
         gb.addRule(Collections.singletonList(new int[]{gb.intern(emptyCell.canonicalKey())}),
                 Collections.singletonList(gb.intern(compressedAirCell.canonicalKey())));
         gb.addRule(Collections.singletonList(new int[]{gb.intern(compressedAirCell.canonicalKey())}),
@@ -3397,27 +3429,27 @@ class CraftReliabilityFixesTest {
         // 对应 compileReachabilityGraph 3d-tank 新增的单向「空容器 + 槽产流体 -> 满容器」规则
         gb.addRule(Arrays.asList(new int[]{gb.intern(emptyCell.canonicalKey())}, new int[]{gb.intern(nitrogenFluid.canonicalKey())}),
                 Collections.singletonList(gb.intern(nitrogenCell.canonicalKey())));
-        com.gtnhrts.recipe.InGameRecipeSource.CompiledReachabilityGraph graph = gb.build("test-bug027-nitrogen");
+        com.gtnhrts.production.recipe.InGameRecipeSource.CompiledReachabilityGraph graph = gb.build("test-bug027-nitrogen");
 
-        com.gtnhrts.recipe.IRecipeSource src = new com.gtnhrts.recipe.IRecipeSource() {
+        IRecipeSource src = new IRecipeSource() {
             @Override
-            public List<com.gtnhrts.recipe.RecipeStep> findRecipesProducing(ItemKey target) {
+            public List<RecipeStep> findRecipesProducing(ItemKey target) {
                 return map.getOrDefault(target, Collections.emptyList());
             }
 
             @Override
-            public com.gtnhrts.recipe.ReachabilityMap computeReachability(Map<ItemKey, Integer> initStock,
-                                                                          List<com.gtnhrts.world.WorldStation> availStations) {
+            public ReachabilityMap computeReachability(Map<ItemKey, Integer> initStock,
+                                                                          List<WorldStation> availStations) {
                 return graph.propagate(initStock);
             }
         };
 
-        List<com.gtnhrts.world.WorldStation> lvStations = Arrays.asList(
-                com.gtnhrts.world.WorldStation.gtMachine(
+        List<WorldStation> lvStations = Arrays.asList(
+                WorldStation.gtMachine(
                         new BlockPos3(334, 4, -281), "gt.recipe.compressor", "基础压缩机", 1, 241, -1)
                         .withExtraTag("gt:in_slots=1").withExtraTag("gt:out_slots=1"),
                 // 特意将基础离心机输入槽设为 gt:in_slots=1，同步验证背包持有的空单元不会占用机器固体输入槽配额！
-                com.gtnhrts.world.WorldStation.gtMachine(
+                WorldStation.gtMachine(
                         new BlockPos3(326, 4, -281), "gt.recipe.centrifuge", "基础离心机", 1, 361, -1)
                         .withExtraTag("gt:in_slots=1").withExtraTag("gt:out_slots=6")
         );
@@ -3425,7 +3457,7 @@ class CraftReliabilityFixesTest {
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
         stock.put(emptyCell, 64);
 
-        com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan plan = ProductionPlanner.plan(
                 nitrogenCell, 10, true, stock, lvStations, src, Collections.emptyMap(), null, null);
         assertTrue(plan.success,
                 "10x Nitrogen Cell must plan directly via Basic Compressor (241) + Basic Centrifuge (361) without Fluid Canner: " + plan.summary);
@@ -3441,56 +3473,56 @@ class CraftReliabilityFixesTest {
         //    玩家背包有 19x 锡锭（14x 归卷板机 + 5x 归线材轧机），因运行中 slot 2 已有 51/64 仅吃下 13x，1x 退回背包剩 6x；
         //    实测增量核算必须精准得出 actualLoaded = 19 - 6 = 13（还差 1x 待投），绝不能乐观清零！
         assertEquals(13,
-                com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+                MachineProcessAction.InputTopUpLogic
                         .computeVerifiedSolidLoadedDelta(19, 6, 14));
         assertEquals(14,
-                com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+                MachineProcessAction.InputTopUpLogic
                         .computeVerifiedSolidLoadedDelta(19, 5, 14));
         assertEquals(0,
-                com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+                MachineProcessAction.InputTopUpLogic
                         .computeVerifiedSolidLoadedDelta(19, 19, 14));
 
         // 2. 机器高速运转时，若第 2 个输入槽空闲且无需为第 2 种配料预留，直接将第 2 组 14x 投向干净空槽，规避 64 满叠竞态
-        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+        assertTrue(MachineProcessAction.InputTopUpLogic
                 .shouldPreferEmptySlotOverActivePartial(true, 51, 64, 14, 1, true, 0));
         // 双配料配方（如合金炉 铜+红石）尚有 1 种配料未上机时，严禁同种物品抢占最后 1 个预留空槽！
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+        assertFalse(MachineProcessAction.InputTopUpLogic
                 .shouldPreferEmptySlotOverActivePartial(true, 51, 64, 14, 1, true, 1));
 
         // 2b. 单槽高速机器（11:03:02 基础研磨机 15 组 960x 粉碎的红石矿石 -> 939/960）半满槽补投限幅与批量门限：
         //     59/64 运行中绝不进行 5x 碎包右键轰炸（返回 0）；跌至 40/64 时最多装至 62/64（补 22x，留 2 格防 S32 锁窗）；
         //     收尾仅剩 7x 需求且槽内 54/64（safeSpace=8 >= 7）时一次性投完 7x；空闲或空槽（0/64）直接满装 64x！
         assertEquals(0,
-                com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+                MachineProcessAction.InputTopUpLogic
                         .computeActivePartialTopUpAmount(true, 59, 64, 500, 64));
         assertEquals(22,
-                com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+                MachineProcessAction.InputTopUpLogic
                         .computeActivePartialTopUpAmount(true, 40, 64, 500, 64));
         assertEquals(7,
-                com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+                MachineProcessAction.InputTopUpLogic
                         .computeActivePartialTopUpAmount(true, 54, 64, 7, 28));
         assertEquals(12,
-                com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+                MachineProcessAction.InputTopUpLogic
                         .computeActivePartialTopUpAmount(true, 48, 64, 500, 12));
         assertEquals(64,
-                com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+                MachineProcessAction.InputTopUpLogic
                         .computeActivePartialTopUpAmount(true, 0, 64, 960, 64));
         assertEquals(24,
-                com.gtnhrts.execution.actions.MachineProcessAction.InputTopUpLogic
+                MachineProcessAction.InputTopUpLogic
                         .computeActivePartialTopUpAmount(false, 40, 64, 500, 64));
 
         // 3. 动态 UFC 目标储量：微量涉液（288L 熔融橡胶 + 144L 熔融红合金 -> maxStageCells=1, stages=2）仅需 12 个 UFC，不再恒定硬凑 64 个
         assertEquals(12,
-                com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy.computeTargetEmptyFluidCells(1, 2));
+                ProductionPlanner.FluidCellBootstrapPolicy.computeTargetEmptyFluidCells(1, 2));
         assertEquals(60,
-                com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy.computeTargetEmptyFluidCells(16, 6));
+                ProductionPlanner.FluidCellBootstrapPolicy.computeTargetEmptyFluidCells(16, 6));
 
         // 4. 辅助 UFC 工序兜底收尾策略：仅当所有主目标工序（> fluidCellBootstrapStageIndex）已 100% 完成时才允许干净结项
         boolean[] allMainDone = {true, false, true, true, true};
-        assertTrue(com.gtnhrts.execution.ProductionJob.BootstrapCompletionPolicy
+        assertTrue(ProductionJob.BootstrapCompletionPolicy
                 .canCompleteJobDespiteAuxiliaryBootstrapFailure(1, 1, allMainDone));
         boolean[] mainStillPending = {true, false, true, false, true};
-        assertFalse(com.gtnhrts.execution.ProductionJob.BootstrapCompletionPolicy
+        assertFalse(ProductionJob.BootstrapCompletionPolicy
                 .canCompleteJobDespiteAuxiliaryBootstrapFailure(1, 1, mainStillPending));
     }
 
@@ -3499,11 +3531,11 @@ class CraftReliabilityFixesTest {
     void fix028CannerFilledToEmptyDrainFilterAndBootstrapTimeZeroStockIsolationPreventChlorineCellSelfDrainCycle() {
         // [BUG-028]：验证装罐机「氯单元 -> 空单元」排空配方被过滤，而「空单元 + 氯 -> 氯单元」正向灌装与「锡板 -> 空单元」保持畅通；
         // 且前置 UFC 工序严格隔离在 t=0 初始剩余库存上，绝不反向依赖或偷用主计划目标氯单元！
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.ContainerCanningFilterPolicy
+        assertTrue(InGameRecipeSource.ContainerCanningFilterPolicy
                 .shouldSkipFilledToEmptyContainerOutput(true, true));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.ContainerCanningFilterPolicy
+        assertFalse(InGameRecipeSource.ContainerCanningFilterPolicy
                 .shouldSkipFilledToEmptyContainerOutput(false, false));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.ContainerCanningFilterPolicy
+        assertFalse(InGameRecipeSource.ContainerCanningFilterPolicy
                 .shouldSkipFilledToEmptyContainerOutput(true, false));
 
         ItemKey emptyCell = ItemKey.of("IC2:itemCellEmpty", 0, "空单元");
@@ -3521,50 +3553,50 @@ class CraftReliabilityFixesTest {
         initStock.put(ufc, 16);
         initStock.put(salt, 64);
         initStock.put(tinPlate, 64);
-        Map<ItemKey, Integer> stripped = com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy
+        Map<ItemKey, Integer> stripped = ProductionPlanner.FluidCellBootstrapPolicy
                 .isolateRemainingInitialStock(simStateStock, initStock, Collections.emptyMap());
         assertEquals(16, stripped.getOrDefault(chlorineCell, 0));
         assertFalse(simStateStock.containsKey(chlorineCell));
         assertEquals(16, simStateStock.getOrDefault(ufc, 0));
 
         // 即使某外部配方源仍暴露了「氯单元 -> 空单元」，规划 16x 氯单元（含 autoFluidCellKey=ufc）也绝不可选中排空氯单元！
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
-        map.put(ufc, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "craft:empty_to_ufc", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
-                0, -1, 1, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1)),
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
+        map.put(ufc, Collections.singletonList(new RecipeStep(
+                "craft:empty_to_ufc", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, Collections.singletonList(IngredientSpec.consumed(emptyCell, 1)),
                 Collections.emptyList(), false, ufc, 1, Collections.emptyList())));
         map.put(emptyCell, Arrays.asList(
-                new com.gtnhrts.recipe.RecipeStep(
-                        "gt:canner_drain_chlorine_trap", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.canner",
-                        1, -1, 16, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(chlorineCell, 1)),
+                new RecipeStep(
+                        "gt:canner_drain_chlorine_trap", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.canner",
+                        1, -1, 16, Collections.singletonList(IngredientSpec.consumed(chlorineCell, 1)),
                         Collections.emptyList(), false, emptyCell, 1, Collections.emptyList()),
-                new com.gtnhrts.recipe.RecipeStep(
-                        "craft:ufc_to_empty", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
-                        0, -1, 1, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(ufc, 1)),
+                new RecipeStep(
+                        "craft:ufc_to_empty", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                        0, -1, 1, Collections.singletonList(IngredientSpec.consumed(ufc, 1)),
                         Collections.emptyList(), false, emptyCell, 1, Collections.emptyList()),
-                new com.gtnhrts.recipe.RecipeStep(
-                        "gt:bender_tin_cell", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.bender",
-                        1, 12, 16, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(tinPlate, 2)),
+                new RecipeStep(
+                        "gt:bender_tin_cell", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.bender",
+                        1, 12, 16, Collections.singletonList(IngredientSpec.consumed(tinPlate, 2)),
                         Collections.emptyList(), false, emptyCell, 1, Collections.emptyList())
         ));
-        map.put(chlorineFluid, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:electrolyze_salt", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.electrolyzer",
-                1, -1, 100, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(salt, 2)),
+        map.put(chlorineFluid, Collections.singletonList(new RecipeStep(
+                "gt:electrolyze_salt", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.electrolyzer",
+                1, -1, 100, Collections.singletonList(IngredientSpec.consumed(salt, 2)),
                 Collections.emptyList(), false, chlorineFluid, 1000, Collections.emptyList())));
-        map.put(chlorineCell, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:can_chlorine", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.canner",
+        map.put(chlorineCell, Collections.singletonList(new RecipeStep(
+                "gt:can_chlorine", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.canner",
                 1, -1, 16, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(chlorineFluid, 1000)),
+                        IngredientSpec.consumed(emptyCell, 1),
+                        IngredientSpec.consumed(chlorineFluid, 1000)),
                 Collections.emptyList(), false, chlorineCell, 1, Collections.emptyList())));
 
-        com.gtnhrts.recipe.IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(327, 4, -280), "gt.recipe.canner", "基础装罐机", 1, 231, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(325, 4, -281), "gt.recipe.electrolyzer", "基础电解机", 1, 371, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(321, 4, -281), "gt.recipe.bender", "基础卷板机", 1, 221, -1));
 
-        com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan plan = ProductionPlanner.plan(
                 chlorineCell, 16, true, initStock, stations, src, Collections.emptyMap(), ufc, null);
         assertTrue(plan.success, "16x Chlorine Cell must plan cleanly without Canner self-drain cycle: " + plan.summary);
         assertFalse(plan.stages.stream().anyMatch(s -> "gt:canner_drain_chlorine_trap".equals(s.recipe.recipeId)),
@@ -3577,39 +3609,39 @@ class CraftReliabilityFixesTest {
         // 1. 复现 [BUG-029]（960x 红石 -> 96x 红宝石粉 + 288,000L 水银）：
         //    当机器已停机且连续 3 次访问既未收取产物、未投料、也未抽出任何流体（基地空单元耗尽且无流体垃圾桶）时，
         //    必须终止 sawOutputFluidWaitingForCells 无限重试，干净退出报错而非每 1.5s 死循环！
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.OutputFluidWaitPolicy
+        assertFalse(MachineProcessAction.OutputFluidWaitPolicy
                 .shouldFailWaitingForEmptyCells(true, false, 0, false, false, 1));
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.OutputFluidWaitPolicy
+        assertFalse(MachineProcessAction.OutputFluidWaitPolicy
                 .shouldFailWaitingForEmptyCells(true, false, 0, false, false, 2));
-        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.OutputFluidWaitPolicy
+        assertTrue(MachineProcessAction.OutputFluidWaitPolicy
                 .shouldFailWaitingForEmptyCells(true, false, 0, false, false, 3));
         // 只要本次成功抽出了流体、收到了固体产物或机器仍在工作，绝不误判为缺单元卡死
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.OutputFluidWaitPolicy
+        assertFalse(MachineProcessAction.OutputFluidWaitPolicy
                 .shouldFailWaitingForEmptyCells(true, false, 0, false, true, 5));
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.OutputFluidWaitPolicy
+        assertFalse(MachineProcessAction.OutputFluidWaitPolicy
                 .shouldFailWaitingForEmptyCells(true, true, 0, false, false, 5));
 
         // 2. 固体主产物 + 大宗副产物流体（96x 红宝石粉, 96 批, 每批 3000L 水银 -> 已收 19x 时剩余 77 批 = 231,000L）精准毫桶核算
         assertEquals(288000L,
-                com.gtnhrts.execution.actions.MachineProcessAction.OutputFluidWaitPolicy
+                MachineProcessAction.OutputFluidWaitPolicy
                         .computeRemainingStageOutputFluidMb(false, 96, 0, 96, 3000));
         assertEquals(231000L,
-                com.gtnhrts.execution.actions.MachineProcessAction.OutputFluidWaitPolicy
+                MachineProcessAction.OutputFluidWaitPolicy
                         .computeRemainingStageOutputFluidMb(false, 96, 19, 96, 3000));
 
         // 3. 无流体垃圾桶时，单方块 >16,000L 副产物流体（288,000L 水银 -> 需排空 278 格单元）自动突破 64 上限预造单元；
         //    有流体垃圾桶时维持 64 个循环周转上限；微量涉液（1 格）维持 12 个精简目标！
-        int drainCells = com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy
+        int drainCells = ProductionPlanner.FluidCellBootstrapPolicy
                 .computeSingleblockStageDrainCells(288000L, 16000, false);
         assertEquals(278, drainCells);
         assertEquals(278,
-                com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy
+                ProductionPlanner.FluidCellBootstrapPolicy
                         .computeTargetEmptyFluidCells(288, 1, drainCells, false));
         assertEquals(64,
-                com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy
+                ProductionPlanner.FluidCellBootstrapPolicy
                         .computeTargetEmptyFluidCells(288, 1, drainCells, true));
         assertEquals(12,
-                com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy
+                ProductionPlanner.FluidCellBootstrapPolicy
                         .computeTargetEmptyFluidCells(1, 2, 0, false));
 
         // 4. 端到端规划验证：960x 红石 -> 96x 红宝石粉（附带 288,000L 水银副产物），箱内仅有 43x UFC 但有足量锡板时，
@@ -3621,19 +3653,19 @@ class CraftReliabilityFixesTest {
         ItemKey emptyCell = ItemKey.of("IC2:itemCellEmpty", 0, "空单元");
         ItemKey ufc = ItemKey.of("IC2:itemFluidCell", 0, "通用流体单元");
 
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
-        map.put(rubyDust, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:centrifuge_redstone", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.centrifuge",
-                1, -1, 80, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(redstone, 10)),
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
+        map.put(rubyDust, Collections.singletonList(new RecipeStep(
+                "gt:centrifuge_redstone", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.centrifuge",
+                1, -1, 80, Collections.singletonList(IngredientSpec.consumed(redstone, 10)),
                 Collections.emptyList(), false, rubyDust, 1,
-                Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(mercuryFluid, 3000)))));
-        map.put(emptyCell, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:bender_cell", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.bender",
-                1, 12, 16, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(tinPlate, 2)),
+                Collections.singletonList(new RecipeStep.ItemAmount(mercuryFluid, 3000)))));
+        map.put(emptyCell, Collections.singletonList(new RecipeStep(
+                "gt:bender_cell", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.bender",
+                1, 12, 16, Collections.singletonList(IngredientSpec.consumed(tinPlate, 2)),
                 Collections.emptyList(), false, emptyCell, 1, Collections.emptyList())));
-        map.put(ufc, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "craft:empty_to_ufc", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
-                0, -1, 1, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1)),
+        map.put(ufc, Collections.singletonList(new RecipeStep(
+                "craft:empty_to_ufc", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, Collections.singletonList(IngredientSpec.consumed(emptyCell, 1)),
                 Collections.emptyList(), false, ufc, 1, Collections.emptyList())));
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
@@ -3642,12 +3674,12 @@ class CraftReliabilityFixesTest {
         stock.put(emptyCell, 35);
         stock.put(tinPlate, 600);
 
-        com.gtnhrts.recipe.IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(326, 4, -281), "gt.recipe.centrifuge", "基础离心机", 1, 361, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(321, 4, -281), "gt.recipe.bender", "基础卷板机", 1, 221, -1));
 
-        com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan plan = ProductionPlanner.plan(
                 rubyDust, 96, true, stock, stations, src, Collections.emptyMap(), ufc, null);
         assertTrue(plan.success, "96x Ruby Dust with 288kL Mercury byproduct must plan cleanly: " + plan.summary);
         int extraUfcCrafted = plan.stages.stream()
@@ -3664,13 +3696,13 @@ class CraftReliabilityFixesTest {
         // 1. [BUG-030] 铁桶排液兜底安全上限与取存保护对称性（Reservation Symmetry）：
         //    - 无对应桶容器的格雷流体（如水银/氟气 bucketCanAcceptStageFluid=false）严格返回 0 桶；
         //    - 可装桶流体（如杂酚油/水）即使需要 21 格排液，也严格封顶在 <= 2 个铁桶且受 (freeSlots - 3) 约束，杜绝 21 个满桶撑爆背包！
-        assertEquals(0, com.gtnhrts.execution.ProductionJob.EmptyDrainContainerPolicy
+        assertEquals(0, ProductionJob.EmptyDrainContainerPolicy
                 .computeSafeBucketDrainCap(21, 6, false));
-        assertEquals(0, com.gtnhrts.execution.ProductionJob.EmptyDrainContainerPolicy
+        assertEquals(0, ProductionJob.EmptyDrainContainerPolicy
                 .computeSafeBucketDrainCap(21, 3, true));
-        assertEquals(1, com.gtnhrts.execution.ProductionJob.EmptyDrainContainerPolicy
+        assertEquals(1, ProductionJob.EmptyDrainContainerPolicy
                 .computeSafeBucketDrainCap(21, 4, true));
-        assertEquals(2, com.gtnhrts.execution.ProductionJob.EmptyDrainContainerPolicy
+        assertEquals(2, ProductionJob.EmptyDrainContainerPolicy
                 .computeSafeBucketDrainCap(21, 6, true));
 
         ItemKey ufc = ItemKey.of("IC2:itemFluidCell", 0, "通用流体单元");
@@ -3678,13 +3710,13 @@ class CraftReliabilityFixesTest {
         ItemKey bucket = ItemKey.of("minecraft:bucket", 0, "Bucket");
         ItemKey clayBucket = ItemKey.of("IguanaTweaksTConstruct:clayBucketFired", 0, "Clay Bucket");
 
-        java.util.Set<ItemKey> keepAll = com.gtnhrts.execution.ProductionJob.EmptyDrainContainerPolicy
+        java.util.Set<ItemKey> keepAll = ProductionJob.EmptyDrainContainerPolicy
                 .computeProtectedDrainContainerKeys(true, ufc, true, true);
         assertTrue(keepAll.contains(ufc) && keepAll.contains(emptyCell)
                 && keepAll.contains(bucket) && keepAll.contains(clayBucket),
                 "StorageDeposit must protect all empty drain container types actively needed by running/target fluid stages");
 
-        java.util.Set<ItemKey> keepNonBucketGtFluid = com.gtnhrts.execution.ProductionJob.EmptyDrainContainerPolicy
+        java.util.Set<ItemKey> keepNonBucketGtFluid = ProductionJob.EmptyDrainContainerPolicy
                 .computeProtectedDrainContainerKeys(true, ufc, true, false);
         assertTrue(keepNonBucketGtFluid.contains(ufc) && keepNonBucketGtFluid.contains(emptyCell));
         assertFalse(keepNonBucketGtFluid.contains(bucket));
@@ -3692,10 +3724,10 @@ class CraftReliabilityFixesTest {
         // 2. [BUG-030 Note A] 非 1000L 整数倍流体（576L molten.glass / 864L molten.rubber）UFC 刚性底池隔离：
         //    即便库存有 22x IC2:itemCellEmpty + 仅 5x UFC，且先行单方块电解工序无垃圾桶额外锁死 7x UFC（fluorine），
         //    IC2:itemCellEmpty 绝不能抵扣 mandatoryUfcBaseline（12 + 7 = 19），规划器必须前置补造 14x 真 UFC！
-        int mandatoryUfc = com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy
+        int mandatoryUfc = ProductionPlanner.FluidCellBootstrapPolicy
                 .computeMandatoryUfcBaseline(1, 2, 7, false);
         assertEquals(19, mandatoryUfc);
-        assertEquals(5, com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy
+        assertEquals(5, ProductionPlanner.FluidCellBootstrapPolicy
                 .computeEffectiveExistingCells(5, 22, 19, mandatoryUfc),
                 "IC2:itemCellEmpty must NEVER count toward non-1000L mandatory UFC baseline");
 
@@ -3707,29 +3739,29 @@ class CraftReliabilityFixesTest {
         ItemKey mvTarget = ItemKey.of("gregtech:gt.blockmachines", 512, "进阶流体提取机");
         ItemKey tinPlate = ItemKey.of("gregtech:gt.metaitem.01", 17057, "锡板");
 
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
-        map.put(moltenGlass, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:extract_glass", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor",
-                1, -1, 32, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(quartzDust, 1)),
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
+        map.put(moltenGlass, Collections.singletonList(new RecipeStep(
+                "gt:extract_glass", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.fluidextractor",
+                1, -1, 32, Collections.singletonList(IngredientSpec.consumed(quartzDust, 1)),
                 Collections.emptyList(), false, moltenGlass, 72, Collections.emptyList())));
-        map.put(alumina, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:electrolyze_bauxite", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.electrolyzer",
-                2, -1, 80, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(bauxite, 1)),
+        map.put(alumina, Collections.singletonList(new RecipeStep(
+                "gt:electrolyze_bauxite", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.electrolyzer",
+                2, -1, 80, Collections.singletonList(IngredientSpec.consumed(bauxite, 1)),
                 Collections.emptyList(), false, alumina, 10,
-                Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(fluorine, 1000)))));
-        map.put(mvTarget, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:assemble_mv_512", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
+                Collections.singletonList(new RecipeStep.ItemAmount(fluorine, 1000)))));
+        map.put(mvTarget, Collections.singletonList(new RecipeStep(
+                "gt:assemble_mv_512", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.assembler",
                 1, -1, 64, Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(alumina, 70),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenGlass, 576)),
+                        IngredientSpec.consumed(alumina, 70),
+                        IngredientSpec.consumed(moltenGlass, 576)),
                 Collections.emptyList(), false, mvTarget, 1, Collections.emptyList())));
-        map.put(emptyCell, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:bender_cell", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.bender",
-                1, 12, 16, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(tinPlate, 2)),
+        map.put(emptyCell, Collections.singletonList(new RecipeStep(
+                "gt:bender_cell", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE, "gt.recipe.bender",
+                1, 12, 16, Collections.singletonList(IngredientSpec.consumed(tinPlate, 2)),
                 Collections.emptyList(), false, emptyCell, 1, Collections.emptyList())));
-        map.put(ufc, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "craft:empty_to_ufc", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
-                0, -1, 1, Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1)),
+        map.put(ufc, Collections.singletonList(new RecipeStep(
+                "craft:empty_to_ufc", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2, "vanilla:crafting_table",
+                0, -1, 1, Collections.singletonList(IngredientSpec.consumed(emptyCell, 1)),
                 Collections.emptyList(), false, ufc, 1, Collections.emptyList())));
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
@@ -3739,14 +3771,14 @@ class CraftReliabilityFixesTest {
         stock.put(emptyCell, 22);
         stock.put(tinPlate, 64);
 
-        com.gtnhrts.recipe.IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(327, 4, -281), "gt.recipe.fluidextractor", "基础流体提取机", 1, 511, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(325, 4, -281), "gt.recipe.electrolyzer", "进阶电解机", 2, 372, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(329, 4, -281), "gt.recipe.assembler", "基础组装机", 1, 211, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(321, 4, -281), "gt.recipe.bender", "基础卷板机", 1, 221, -1));
 
-        com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan plan = ProductionPlanner.plan(
                 mvTarget, 1, true, stock, stations, src, Collections.emptyMap(), ufc, null);
         assertTrue(plan.success, "Mixed 7000L fluorine + 576L molten.glass plan must succeed: " + plan.summary);
         int craftedUfcs = plan.stages.stream()
@@ -3757,13 +3789,13 @@ class CraftReliabilityFixesTest {
                 "Must prepend >= 14 real UFCs despite 22x IC2:itemCellEmpty in stock (crafted=" + craftedUfcs + ")");
 
         // 3. [BUG-030 Note B] 投影建造（PROJECT）期间入队的 CRAFT 在投影放置完归于空闲后立即自动唤醒启动！
-        assertFalse(com.gtnhrts.execution.TaskManager.QueueDispatchLogic
+        assertFalse(TaskManager.QueueDispatchLogic
                 .shouldAutoLaunchIdleRunningQueue(true, false, false, false, true, false, 1),
-                "While Projection/Baritone is still active, wait cleanly");
-        assertFalse(com.gtnhrts.execution.TaskManager.QueueDispatchLogic
+                "While Projection/Navigation is still active, wait cleanly");
+        assertFalse(TaskManager.QueueDispatchLogic
                 .shouldAutoLaunchIdleRunningQueue(true, false, false, false, false, true, 1),
                 "While a ready projection is still waiting in batch buffer, finish placing it first");
-        assertTrue(com.gtnhrts.execution.TaskManager.QueueDispatchLogic
+        assertTrue(TaskManager.QueueDispatchLogic
                 .shouldAutoLaunchIdleRunningQueue(true, false, false, false, false, false, 1),
                 "As soon as projection placement finishes and control becomes idle, auto-launch queued CRAFT");
     }
@@ -3774,21 +3806,21 @@ class CraftReliabilityFixesTest {
         // 1. [BUG-031a] 常温化工气体单元（fluorine 沸点 53K、nitrogen 77K、oxygen 90K，GTUtility.getHeatDamageFromItem == 0.0f）
         //    绝不误判为深冷冻伤危险物；而真正的深冷液态单元（liquid_oxygen / liquid_nitrogen）若作为无用副产物在有流体垃圾桶时，
         //    AntiScaldDispatchPolicy 直接返回 RECYCLE_AT_FLUID_TRASH，彻底根除 Fluid Trash Can <-> [AntiScald] 1s 死循环！
-        assertFalse(com.gtnhrts.execution.HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+        assertFalse(HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
                 0.0f, "ic2:itemfluidcell", 0, "fluorine", 53, false, "ic2.itemFluidCell", "通用流体单元"));
-        assertFalse(com.gtnhrts.execution.HotItemSafetyHelper.isHotKey(
+        assertFalse(HotItemSafetyHelper.isHotKey(
                 ItemKey.of("IC2:itemFluidCell#fluid=fluorine", 0, "通用流体单元 (氟)")));
-        assertTrue(com.gtnhrts.execution.HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
+        assertTrue(HotItemSafetyHelper.ProtectionPolicy.isLiveStackScaldOrFrostHazard(
                 0.0f, "ic2:itemfluidcell", 0, "liquid_oxygen", 90, false, "ic2.itemFluidCell", "液氧单元"));
 
         assertEquals(
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.RECYCLE_AT_FLUID_TRASH,
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.RECYCLE_AT_FLUID_TRASH,
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
                         false, false, false, false, false, true, false),
                 "Unneeded hazardous fluid cell with FLUID_TRASH online and safe health must dispose directly at FLUID_TRASH");
         assertEquals(
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.OFFLOAD_TO_SAFE_CHEST,
-                com.gtnhrts.execution.HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.Action.OFFLOAD_TO_SAFE_CHEST,
+                HotItemSafetyHelper.AntiScaldDispatchPolicy.decideAction(
                         false, false, false, false, false, true, true),
                 "At critical health (<=6.0F), emergency offload still takes life-saving priority");
 
@@ -3796,37 +3828,37 @@ class CraftReliabilityFixesTest {
         //    - #2 [工业高炉 -> 12x 钢锭 + CO2]（isBootstrapStage=true 或 primaryOutputIsFluid=false）在 totalEmptyUfc=1, ufcPending=true 时无条件放行！
         //    - #22 [576L molten.glass]（remainingPrimaryFluidMb=576 <= 1000）在 totalEmptyUfc=1 时因 1 >= cellsNeededToFinish(1) 立即放行！
         //    - 整千毫桶流体在 0 UFC + >=1 IC2:itemCellEmpty 时亦允许排空；停机满 40 tick 的 forceUnblockIdleDeadlock 强制破锁！
-        assertTrue(com.gtnhrts.execution.ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
+        assertTrue(ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
                 false, true, false, 0, 1, 12, true, true, false),
                 "UFC bootstrap prerequisite EBF stage (#2 -> 12x Steel) must never be blocked by ufcPending");
-        assertTrue(com.gtnhrts.execution.ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
+        assertTrue(ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
                 false, false, false, 0, 0, 0, false, true, false),
                 "Solid-primary machine stages must always be eligible to collect solid outputs");
-        assertTrue(com.gtnhrts.execution.ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
+        assertTrue(ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
                 false, false, true, 576, 1, 12, false, true, false),
                 "576L molten.glass only requires 1 UFC and must not be blocked when totalEmptyUfc == 1");
-        assertTrue(com.gtnhrts.execution.ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
+        assertTrue(ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
                 false, false, true, 2000, 0, 4, true, false, false),
                 "Exact 1000L-multiple fluid stage can drain with standard IC2:itemCellEmpty");
-        assertFalse(com.gtnhrts.execution.ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
+        assertFalse(ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
                 false, false, true, 4000, 1, 0, false, true, false),
                 "4000L non-1000L fluid stage defers briefly while bootstrap crafts more UFCs");
-        assertTrue(com.gtnhrts.execution.ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
+        assertTrue(ProductionJob.CollectEligibilityPolicy.canVisitForCollect(
                 false, false, true, 4000, 1, 0, false, true, true),
                 "Once all running machines stop for >=40 ticks, forceUnblockIdleDeadlock breaks any wait");
 
         // 3. [BUG-031c] 无流体垃圾桶时单方块历史残留槽缓冲（+16 格 = 16,000L 残留水银缓冲）+ 缺空单元自动补造重规划：
-        assertEquals(46, com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy.computeMandatoryUfcBaseline(
+        assertEquals(46, ProductionPlanner.FluidCellBootstrapPolicy.computeMandatoryUfcBaseline(
                 1, 3, 18,
-                com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy.SINGLEBLOCK_RESIDUAL_TANK_BUFFER_CELLS,
+                ProductionPlanner.FluidCellBootstrapPolicy.SINGLEBLOCK_RESIDUAL_TANK_BUFFER_CELLS,
                 false),
                 "12 base UFC + 18 byproduct cells + 16 singleblock residual tank buffer = 46 UFCs when !hasFluidTrash");
-        assertEquals(12, com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy.computeMandatoryUfcBaseline(
+        assertEquals(12, ProductionPlanner.FluidCellBootstrapPolicy.computeMandatoryUfcBaseline(
                 1, 3, 18,
-                com.gtnhrts.recipe.ProductionPlanner.FluidCellBootstrapPolicy.SINGLEBLOCK_RESIDUAL_TANK_BUFFER_CELLS,
+                ProductionPlanner.FluidCellBootstrapPolicy.SINGLEBLOCK_RESIDUAL_TANK_BUFFER_CELLS,
                 true),
                 "When FLUID_TRASH is present, byproduct cells recycle dynamically so baseline stays lean at 12");
-        assertTrue(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(
+        assertTrue(TaskManager.StopAndRecoveryPolicy.shouldAutoReplanEmptyFluidCells(
                 "基础流体提取机 output tank full of molten.glass (0/576); out of empty Fluid Cells", 0));
     }
 
@@ -3837,11 +3869,11 @@ class CraftReliabilityFixesTest {
         //    熔化 copper.molten 以合成 bronze.molten 必须精准返回冲突源 molten.zinc（保留有用的 tin.molten 与 bronze.molten）！
         List<String> contaminatedTank = Arrays.asList("tin.molten", "molten.zinc", "molten.brass", "bronze.molten");
         assertEquals("molten.zinc",
-                com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findConflictingResidualFluidInSmeltery(
+                TinkersRecipeBridge.findConflictingResidualFluidInSmeltery(
                         contaminatedTank, "copper.molten", "bronze.molten"),
                 "Must pinpoint molten.zinc as the unwanted brass-forming contaminant while preserving tin.molten");
         List<String> afterDrainTank = Arrays.asList("tin.molten", "molten.brass", "bronze.molten");
-        assertNull(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.findConflictingResidualFluidInSmeltery(
+        assertNull(TinkersRecipeBridge.findConflictingResidualFluidInSmeltery(
                 afterDrainTank, "copper.molten", "bronze.molten"),
                 "Once molten.zinc is drained via Seared Drain + UFC, copper.molten -> bronze.molten is 100% safe");
 
@@ -3850,8 +3882,8 @@ class CraftReliabilityFixesTest {
         //    由于 #1 和 #2 传递依赖于 #0，hasIndependentBlockingSmelteryWork 必须返回 false（绝不死等自身下游，立即放行触发排液）！
         BlockPos3 smDirtyPos = new BlockPos3(323, 5, -276);
         BlockPos3 tableDirtyPos = new BlockPos3(325, 5, -275);
-        com.gtnhrts.world.WorldStation smDirty = com.gtnhrts.world.WorldStation.ticSmeltery(smDirtyPos);
-        com.gtnhrts.world.WorldStation tableDirty = com.gtnhrts.world.WorldStation.ticCastingTable(
+        WorldStation smDirty = WorldStation.ticSmeltery(smDirtyPos);
+        WorldStation tableDirty = WorldStation.ticCastingTable(
                 tableDirtyPos, smDirtyPos, new BlockPos3(325, 6, -275));
 
         ItemKey malachiteOre = ItemKey.of("gregtech:gt.blockores2", 871, "孔雀石矿石");
@@ -3862,65 +3894,65 @@ class CraftReliabilityFixesTest {
         ItemKey bronzeIngot = ItemKey.of("gregtech:gt.metaitem.01", 11300, "青铜锭");
         ItemKey ingotCast = ItemKey.of("TConstruct:metalPattern", 0, "锭铸模");
 
-        com.gtnhrts.recipe.RecipeStep meltCopperStep = new com.gtnhrts.recipe.RecipeStep(
-                "tic:melt_malachite", com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT,
+        RecipeStep meltCopperStep = new RecipeStep(
+                "tic:melt_malachite", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_SMELTERY_MELT,
                 "tconstruct:smeltery", 0, -1, 60,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(malachiteOre, 1)),
+                Collections.singletonList(IngredientSpec.consumed(malachiteOre, 1)),
                 Collections.emptyList(), false, ticCopper, 144, Collections.emptyList());
-        com.gtnhrts.recipe.RecipeStep alloyBronzeStep = new com.gtnhrts.recipe.RecipeStep(
-                "tic:alloy_bronze", com.gtnhrts.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY,
+        RecipeStep alloyBronzeStep = new RecipeStep(
+                "tic:alloy_bronze", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_SMELTERY_ALLOY,
                 "tconstruct:smeltery", 0, -1, 10,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ticCopper, 432),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ticTin, 144)),
+                        IngredientSpec.consumed(ticCopper, 432),
+                        IngredientSpec.consumed(ticTin, 144)),
                 Collections.emptyList(), false, ticBronze, 576, Collections.emptyList());
-        com.gtnhrts.recipe.RecipeStep castBronzeStep = new com.gtnhrts.recipe.RecipeStep(
-                "tic:cast_bronze_ingot", com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_TABLE,
+        RecipeStep castBronzeStep = new RecipeStep(
+                "tic:cast_bronze_ingot", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_CASTING_TABLE,
                 "tconstruct:casting_table", 0, -1, 40,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ticBronze, 144),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(ingotCast)),
+                        IngredientSpec.consumed(ticBronze, 144),
+                        IngredientSpec.nonConsumedCatalyst(ingotCast)),
                 Collections.emptyList(), false, bronzeIngot, 1, Collections.emptyList());
 
-        com.gtnhrts.recipe.ProductionPlan.PlannedStage st0 = new com.gtnhrts.recipe.ProductionPlan.PlannedStage(
+        ProductionPlan.PlannedStage st0 = new ProductionPlan.PlannedStage(
                 0, meltCopperStep, smDirty, 20, 2880,
                 Collections.singletonMap(malachiteOre, 20), Collections.emptyList(), Collections.emptySet());
-        com.gtnhrts.recipe.ProductionPlan.PlannedStage st1 = new com.gtnhrts.recipe.ProductionPlan.PlannedStage(
+        ProductionPlan.PlannedStage st1 = new ProductionPlan.PlannedStage(
                 1, alloyBronzeStep, smDirty, 5, 2880,
                 Collections.singletonMap(ticCopper, 2160), Collections.emptyList(), Collections.singleton(0));
-        com.gtnhrts.recipe.ProductionPlan.PlannedStage st2 = new com.gtnhrts.recipe.ProductionPlan.PlannedStage(
+        ProductionPlan.PlannedStage st2 = new ProductionPlan.PlannedStage(
                 2, castBronzeStep, tableDirty, 10, 10,
                 Collections.singletonMap(ticBronze, 1440), Collections.singletonList(ingotCast), Collections.singleton(1));
-        com.gtnhrts.recipe.ProductionPlan chainPlan = com.gtnhrts.recipe.ProductionPlan.ok(
+        ProductionPlan chainPlan = ProductionPlan.ok(
                 bronzeIngot, 10, Arrays.asList(st0, st1, st2), Collections.emptyMap(), Collections.emptyMap(), null);
 
-        java.util.Set<Integer> downstreamOf0 = com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy
+        java.util.Set<Integer> downstreamOf0 = ProductionJob.SmelteryMeltGuardPolicy
                 .collectTransitiveDownstreamStages(chainPlan, 0);
         assertTrue(downstreamOf0.contains(1) && downstreamOf0.contains(2),
                 "Transitive downstream of stage #0 must include both #1 alloy and #2 cast");
-        assertFalse(com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy.hasIndependentBlockingSmelteryWork(
+        assertFalse(ProductionJob.SmelteryMeltGuardPolicy.hasIndependentBlockingSmelteryWork(
                 chainPlan, new boolean[]{false, false, false}, Collections.emptySet(),
                 contaminatedTank, smDirtyPos, 0, "copper.molten", "bronze.molten"),
                 "Downstream stages #1/#2 must NEVER block #0 from running and auto-draining residual molten.zinc");
 
         // 反例：若存在不依赖 #1 的独立先行浇铸工序 #0（正在消费 molten.zinc），则 #1 熔铜应礼让 #0 先浇完锌！
         ItemKey zincIngot = ItemKey.of("gregtech:gt.metaitem.01", 11036, "锌锭");
-        com.gtnhrts.recipe.RecipeStep castZincStep = new com.gtnhrts.recipe.RecipeStep(
-                "tic:cast_zinc", com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_TABLE,
+        RecipeStep castZincStep = new RecipeStep(
+                "tic:cast_zinc", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_CASTING_TABLE,
                 "tconstruct:casting_table", 0, -1, 40,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ticZinc, 144),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(ingotCast)),
+                        IngredientSpec.consumed(ticZinc, 144),
+                        IngredientSpec.nonConsumedCatalyst(ingotCast)),
                 Collections.emptyList(), false, zincIngot, 1, Collections.emptyList());
-        com.gtnhrts.recipe.ProductionPlan.PlannedStage indepZincCast = new com.gtnhrts.recipe.ProductionPlan.PlannedStage(
+        ProductionPlan.PlannedStage indepZincCast = new ProductionPlan.PlannedStage(
                 0, castZincStep, tableDirty, 1, 1,
                 Collections.singletonMap(ticZinc, 144), Collections.singletonList(ingotCast), Collections.emptySet());
-        com.gtnhrts.recipe.ProductionPlan.PlannedStage meltCuAfter = new com.gtnhrts.recipe.ProductionPlan.PlannedStage(
+        ProductionPlan.PlannedStage meltCuAfter = new ProductionPlan.PlannedStage(
                 1, meltCopperStep, smDirty, 3, 432,
                 Collections.singletonMap(malachiteOre, 3), Collections.emptyList(), Collections.emptySet());
-        com.gtnhrts.recipe.ProductionPlan parallelSmPlan = com.gtnhrts.recipe.ProductionPlan.ok(
+        ProductionPlan parallelSmPlan = ProductionPlan.ok(
                 bronzeIngot, 1, Arrays.asList(indepZincCast, meltCuAfter), Collections.emptyMap(), Collections.emptyMap(), null);
-        assertTrue(com.gtnhrts.execution.ProductionJob.SmelteryMeltGuardPolicy.hasIndependentBlockingSmelteryWork(
+        assertTrue(ProductionJob.SmelteryMeltGuardPolicy.hasIndependentBlockingSmelteryWork(
                 parallelSmPlan, new boolean[]{false, false}, Collections.emptySet(),
                 contaminatedTank, smDirtyPos, 1, "copper.molten", "bronze.molten"),
                 "Independent pending cast stage consuming molten.zinc should finish first before melting copper");
@@ -3934,52 +3966,52 @@ class CraftReliabilityFixesTest {
         ItemKey nuggetCast = ItemKey.of("TConstruct:metalPattern", 27, "粒铸模");
         ItemKey ingotMold = ItemKey.of("gregtech:gt.metaitem.01", 32306, "模具（锭）");
 
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
         map.put(ticCopper, Collections.singletonList(meltCopperStep));
         map.put(ticBronze, Collections.singletonList(alloyBronzeStep));
-        map.put(ticBronzeNugget, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "tic:cast_bronze_nugget", com.gtnhrts.recipe.RecipeStep.Kind.TIC_CASTING_TABLE,
+        map.put(ticBronzeNugget, Collections.singletonList(new RecipeStep(
+                "tic:cast_bronze_nugget", com.gtnhrts.production.recipe.RecipeStep.Kind.TIC_CASTING_TABLE,
                 "tconstruct:casting_table", 0, -1, 16,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(ticBronze, 16),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(nuggetCast)),
+                        IngredientSpec.consumed(ticBronze, 16),
+                        IngredientSpec.nonConsumedCatalyst(nuggetCast)),
                 Collections.emptyList(), false, ticBronzeNugget, 1, Collections.emptyList())));
-        map.put(bronzeBall, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "craft:bronze_ball", com.gtnhrts.recipe.RecipeStep.Kind.CRAFTING_2X2,
+        map.put(bronzeBall, Collections.singletonList(new RecipeStep(
+                "craft:bronze_ball", com.gtnhrts.production.recipe.RecipeStep.Kind.CRAFTING_2X2,
                 "minecraft:inventory", 0, -1, 10,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(ticBronzeNugget, 2)),
+                Collections.singletonList(IngredientSpec.consumed(ticBronzeNugget, 2)),
                 Collections.emptyList(), false, bronzeBall, 1, Collections.emptyList())));
-        map.put(gtBronzeNugget, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "smelt:ball_to_nugget", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        map.put(gtBronzeNugget, Collections.singletonList(new RecipeStep(
+                "smelt:ball_to_nugget", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "minecraft:furnace", 1, -1, 40,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(bronzeBall, 1)),
+                Collections.singletonList(IngredientSpec.consumed(bronzeBall, 1)),
                 Collections.emptyList(), false, gtBronzeNugget, 1, Collections.emptyList())));
-        map.put(copperIngot, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "smelt:malachite_to_copper", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        map.put(copperIngot, Collections.singletonList(new RecipeStep(
+                "smelt:malachite_to_copper", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "minecraft:furnace", 1, -1, 40,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(malachiteOre, 1)),
+                Collections.singletonList(IngredientSpec.consumed(malachiteOre, 1)),
                 Collections.emptyList(), false, copperIngot, 1, Collections.emptyList())));
         map.put(bronzeIngot, Arrays.asList(
-                new com.gtnhrts.recipe.RecipeStep(
-                        "gt:alloy_nuggets_to_ingot", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                new RecipeStep(
+                        "gt:alloy_nuggets_to_ingot", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                         "gt.recipe.alloysmelter", 1, -1, 50,
                         Arrays.asList(
-                                com.gtnhrts.recipe.IngredientSpec.consumed(gtBronzeNugget, 9),
-                                com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(ingotMold)),
+                                IngredientSpec.consumed(gtBronzeNugget, 9),
+                                IngredientSpec.nonConsumedCatalyst(ingotMold)),
                         Collections.emptyList(), false, bronzeIngot, 1, Collections.emptyList()),
-                new com.gtnhrts.recipe.RecipeStep(
-                        "gt:alloy_copper_tin_bronze", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                new RecipeStep(
+                        "gt:alloy_copper_tin_bronze", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                         "gt.recipe.alloysmelter", 1, -1, 100,
                         Arrays.asList(
-                                com.gtnhrts.recipe.IngredientSpec.consumed(copperIngot, 3),
-                                com.gtnhrts.recipe.IngredientSpec.consumed(tinIngot, 1)),
+                                IngredientSpec.consumed(copperIngot, 3),
+                                IngredientSpec.consumed(tinIngot, 1)),
                         Collections.emptyList(), false, bronzeIngot, 4, Collections.emptyList())));
 
         Map<ItemKey, Integer> dirtySmelteryFluids = new LinkedHashMap<>();
         dirtySmelteryFluids.put(ticTin, 1152);
         dirtySmelteryFluids.put(ticZinc, 48);
         dirtySmelteryFluids.put(ticBronze, 144);
-        com.gtnhrts.world.WorldStation liveDirtySmeltery = com.gtnhrts.world.WorldStation.ticSmeltery(
+        WorldStation liveDirtySmeltery = WorldStation.ticSmeltery(
                 smDirtyPos, dirtySmelteryFluids);
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
@@ -3988,14 +4020,14 @@ class CraftReliabilityFixesTest {
         stock.put(nuggetCast, 1);
         stock.put(ingotMold, 1);
 
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        List<WorldStation> stations = Arrays.asList(
                 liveDirtySmeltery,
                 tableDirty,
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(320, 4, -281), "minecraft:furnace", "基础电炉", 1, 201, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(322, 4, -281), "gt.recipe.alloysmelter", "基础合金炉", 1, 231, -1));
-        com.gtnhrts.recipe.IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
+        IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
 
-        com.gtnhrts.recipe.ProductionPlan bronzePlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan bronzePlan = ProductionPlanner.plan(
                 bronzeIngot, 10, true, stock, stations, src, Collections.emptyMap(), null, null);
         assertTrue(bronzePlan.success, "10x Bronze Ingot plan must succeed: " + bronzePlan.summary);
         assertTrue(bronzePlan.stages.stream().anyMatch(s -> "gt:alloy_copper_tin_bronze".equals(s.recipe.recipeId)),
@@ -4009,16 +4041,16 @@ class CraftReliabilityFixesTest {
     void fix033ReusableExtruderShapeNeverMeltedAndFluidSolidifierIsolatesSubThousandUfc() {
         // 1. [BUG-033a] 语言无关 + 中文 zh_CN 下严禁将 GT 压模机模头（32351 模头（杆））、流体固化模具（32306 模具（锭））、
         //    匠魂铸模（TConstruct:metalPattern / blankPattern）或 GTNH dreamcraft 模头/铸形投入流体提取机 / 研磨机 / 冶炼炉回熔！
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.metaitem.01", 32351, "gt.metaitem.01.32351 模头（杆）", false),
                 "Extruder Shape (Rod) [32351, zh_CN '模头（杆）'] must NEVER be accepted as Fluid Extractor input");
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.metaitem.01", 32300, "gt.metaitem.01.32300 空模板", false));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "TConstruct:metalPattern", 0, "item.tconstruct.metalpattern 锭铸模", false));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertTrue(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "dreamcraft:item.MoldFormRod", 0, "item.moldformrod 铸形（杆）", false));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isUndesirableGtRecycleInput(
+        assertFalse(InGameRecipeSource.isUndesirableGtRecycleInput(
                 "gregtech:gt.metaitem.03", 32190, "gt.metaitem.03.32190 砷化镓晶体", false),
                 "Bug #109 Gallium Arsenide crystal in gt.metaitem.03@32190 must remain allowed");
 
@@ -4040,72 +4072,72 @@ class CraftReliabilityFixesTest {
         ItemKey steelRod = ItemKey.of("gregtech:gt.metaitem.01", 23305, "钢杆");
         ItemKey mvMotor = ItemKey.of("gregtech:gt.metaitem.01", 32601, "电动马达（MV）");
 
-        Map<ItemKey, List<com.gtnhrts.recipe.RecipeStep>> map = new LinkedHashMap<>();
+        Map<ItemKey, List<RecipeStep>> map = new LinkedHashMap<>();
         // 陷阱配方：把模头（杆）化回 576L 熔融钢
-        com.gtnhrts.recipe.RecipeStep meltShapeTrap = new com.gtnhrts.recipe.RecipeStep(
-                "trap:melt_shape_rod", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        RecipeStep meltShapeTrap = new RecipeStep(
+                "trap:melt_shape_rod", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.fluidextractor", 2, -1, 40,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(shapeRod, 1)),
+                Collections.singletonList(IngredientSpec.consumed(shapeRod, 1)),
                 Collections.emptyList(), false, moltenSteel, 576, Collections.emptyList());
-        com.gtnhrts.recipe.RecipeStep meltSteelIngot = new com.gtnhrts.recipe.RecipeStep(
-                "gt:fext_steel_ingot", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        RecipeStep meltSteelIngot = new RecipeStep(
+                "gt:fext_steel_ingot", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.fluidextractor", 2, -1, 32,
-                Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(steelIngot, 1)),
+                Collections.singletonList(IngredientSpec.consumed(steelIngot, 1)),
                 Collections.emptyList(), false, moltenSteel, 144, Collections.emptyList());
         map.put(moltenSteel, Arrays.asList(meltShapeTrap, meltSteelIngot));
 
         // 钢锭：既有流体固化器铸锭，也有正统砖高炉炼钢
         map.put(steelIngot, Arrays.asList(
-                new com.gtnhrts.recipe.RecipeStep(
-                        "gt:solid_steel_ingot", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                new RecipeStep(
+                        "gt:solid_steel_ingot", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                         "gt.recipe.fluidsolidifier", 1, -1, 16,
                         Arrays.asList(
-                                com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(moldIngot),
-                                com.gtnhrts.recipe.IngredientSpec.consumed(moltenSteel, 144)),
+                                IngredientSpec.nonConsumedCatalyst(moldIngot),
+                                IngredientSpec.consumed(moltenSteel, 144)),
                         Collections.emptyList(), false, steelIngot, 1, Collections.emptyList()),
-                new com.gtnhrts.recipe.RecipeStep(
-                        "gt:bbf_steel", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                new RecipeStep(
+                        "gt:bbf_steel", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                         "gt.recipe.primitiveblastfurnace", 0, -1, 120,
                         Arrays.asList(
-                                com.gtnhrts.recipe.IngredientSpec.consumed(ironIngot, 10),
-                                com.gtnhrts.recipe.IngredientSpec.consumed(coal, 20)),
+                                IngredientSpec.consumed(ironIngot, 10),
+                                IngredientSpec.consumed(coal, 20)),
                         Collections.emptyList(), false, steelIngot, 10, Collections.emptyList())));
 
         // 铸形（单元） + 576L 熔融钢 -> 模头（单元）（正向造模具配方，必须被保留放行！）
-        map.put(shapeCell, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:solid_shape_cell", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        map.put(shapeCell, Collections.singletonList(new RecipeStep(
+                "gt:solid_shape_cell", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.fluidsolidifier", 2, -1, 64,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(formCell, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenSteel, 576)),
+                        IngredientSpec.consumed(formCell, 1),
+                        IngredientSpec.consumed(moltenSteel, 576)),
                 Collections.emptyList(), false, shapeCell, 1, Collections.emptyList())));
 
         // 钢环：纯流体 + 不消耗模具（环）（144L 熔融钢 -> 1x 钢环）
-        map.put(steelRing, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:solid_steel_ring", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        map.put(steelRing, Collections.singletonList(new RecipeStep(
+                "gt:solid_steel_ring", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.fluidsolidifier", 2, -1, 16,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(moldRing),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenSteel, 144)),
+                        IngredientSpec.nonConsumedCatalyst(moldRing),
+                        IngredientSpec.consumed(moltenSteel, 144)),
                 Collections.emptyList(), false, steelRing, 1, Collections.emptyList())));
 
         // 钢杆：需要不消耗的 模头（杆） (32351) —— 故意放在 MV Motor 的最后一项输入以测试逆 DFS 顺序保护！
-        map.put(steelRod, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:extrude_steel_rod", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        map.put(steelRod, Collections.singletonList(new RecipeStep(
+                "gt:extrude_steel_rod", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.extruder", 2, -1, 40,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelIngot, 1),
-                        com.gtnhrts.recipe.IngredientSpec.nonConsumedCatalyst(shapeRod)),
+                        IngredientSpec.consumed(steelIngot, 1),
+                        IngredientSpec.nonConsumedCatalyst(shapeRod)),
                 Collections.emptyList(), false, steelRod, 2, Collections.emptyList())));
 
-        map.put(mvMotor, Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:asm_mv_motor_sim", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        map.put(mvMotor, Collections.singletonList(new RecipeStep(
+                "gt:asm_mv_motor_sim", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.assembler", 1, -1, 60,
                 Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(shapeCell, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRing, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelIngot, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(steelRod, 4)),
+                        IngredientSpec.consumed(shapeCell, 1),
+                        IngredientSpec.consumed(steelRing, 1),
+                        IngredientSpec.consumed(steelIngot, 1),
+                        IngredientSpec.consumed(steelRod, 4)),
                 Collections.emptyList(), false, mvMotor, 4, Collections.emptyList())));
 
         Map<ItemKey, Integer> stock = new LinkedHashMap<>();
@@ -4116,20 +4148,20 @@ class CraftReliabilityFixesTest {
         stock.put(ironIngot, 40);
         stock.put(coal, 80);
 
-        List<com.gtnhrts.world.WorldStation> stations = Arrays.asList(
+        List<WorldStation> stations = Arrays.asList(
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(315, 4, -280), "gt.recipe.primitiveblastfurnace", "砖高炉", 0, 140, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(340, 4, -281), "gt.recipe.fluidextractor", "进阶流体提取机", 2, 512, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(342, 4, -281), "gt.recipe.fluidsolidifier", "进阶流体固化器", 2, 522, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(338, 4, -281), "gt.recipe.extruder", "进阶压模机", 2, 282, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(329, 4, -281), "gt.recipe.assembler", "基础组装机", 1, 211, -1));
-        com.gtnhrts.recipe.IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
+        IRecipeSource src = target -> map.getOrDefault(target, Collections.emptyList());
 
-        com.gtnhrts.recipe.ProductionPlan plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan plan = ProductionPlanner.plan(
                 mvMotor, 4, true, stock, stations, src, Collections.emptyMap(), null, null);
         assertTrue(plan.success, "4x MV Motor plan must succeed cleanly: " + plan.summary);
 
         // A. 绝不允许任何工序消耗/化掉 1x 模头（杆） (32351)！
-        for (com.gtnhrts.recipe.ProductionPlan.PlannedStage st : plan.stages) {
+        for (ProductionPlan.PlannedStage st : plan.stages) {
             assertFalse(st.consumedInputs.containsKey(shapeRod),
                     "Reusable Extruder Shape (Rod) [32351] must NEVER be melted! Offending stage: " + st);
             assertNotEquals("gt:solid_steel_ingot", st.recipe.recipeId,
@@ -4138,7 +4170,7 @@ class CraftReliabilityFixesTest {
 
         // B. 144L 钢环固化器与 576L 模头（单元）固化器的上游熔融钢提取阶段必须严格拆分隔离（144L + 576L 各自独立 UFC，绝不合并成单个 720L 单元）！
         List<Integer> moltenSteelStageOutputs = new ArrayList<>();
-        for (com.gtnhrts.recipe.ProductionPlan.PlannedStage st : plan.stages) {
+        for (ProductionPlan.PlannedStage st : plan.stages) {
             if (moltenSteel.equals(st.recipe.primaryOutput)) {
                 moltenSteelStageOutputs.add(st.expectedOutputCount);
             }
@@ -4153,47 +4185,47 @@ class CraftReliabilityFixesTest {
     void fix034UnstackableFluidBucketFetchCapPartialSuccessAndMultiWaveStreaming() {
         // 1. [BUG-034 实机同构复现]：12 格空闲槽位从储物抽屉/箱子提取 clayBucketWater@0（maxStackSize=1, 1000 mB/桶）满足 16,000L 水需求
         //    Wave 1 严格封顶为 (12 - 2) * 1 * 1000 = 10,000L（保留 2 格空槽），绝不请求 16,000L 塞爆背包报错！
-        int wave1Take = com.gtnhrts.execution.ProductionJob.FetchCapacityPolicy.computeMaxFetchAmountForTrip(
+        int wave1Take = ProductionJob.FetchCapacityPolicy.computeMaxFetchAmountForTrip(
                 16000, 12, 1, 1000, 0, 0, 1000);
         assertEquals(10000, wave1Take,
                 "Wave 1 must cap unstackable clayBucketWater (maxStack=1) at 10,000L for 12 free slots (leaving 2 spare slots)");
 
         // 2. Tick T+1 流式交接不变量：Wave 1 提取 10 桶水后 freeSlots=2 且 alreadyCarried=10,000L >= singleBatchMin(1,000L)，
         //    剩余 6,000L 缺口本轮必须封顶返回 0，立即放行前往进阶电解机倾倒第一波！
-        int postWave1RemainingFetch = com.gtnhrts.execution.ProductionJob.FetchCapacityPolicy.computeMaxFetchAmountForTrip(
+        int postWave1RemainingFetch = ProductionJob.FetchCapacityPolicy.computeMaxFetchAmountForTrip(
                 6000, 2, 1, 1000, 0, 10000, 1000);
         assertEquals(0, postWave1RemainingFetch,
                 "Once freeSlots reaches 2 and >=1 batch is carried, remaining fetch must return 0 so player streams Wave 1 to machine");
-        assertTrue(com.gtnhrts.execution.ProductionJob.FetchCapacityPolicy.canStreamPartialWaveToMachine(
+        assertTrue(ProductionJob.FetchCapacityPolicy.canStreamPartialWaveToMachine(
                 true, true, true, postWave1RemainingFetch == 0));
 
         // 3. 可堆叠通用流体单元（UFC, maxStackSize=64）不受单桶上限误伤：12 格空槽一趟即可取完 64,000L 水！
-        int stackableUfcTake = com.gtnhrts.execution.ProductionJob.FetchCapacityPolicy.computeMaxFetchAmountForTrip(
+        int stackableUfcTake = ProductionJob.FetchCapacityPolicy.computeMaxFetchAmountForTrip(
                 64000, 12, 64, 1000, 0, 0, 1000);
         assertEquals(64000, stackableUfcTake,
                 "Stackable Universal Fluid Cells (maxStack=64) must fetch all 64,000L in a single trip");
 
         // 4. StorageFetchAction.PartialFetchPolicy（储物抽屉 + 普通箱子双通道部分提取成功保护）：
-        assertFalse(com.gtnhrts.execution.actions.StorageFetchAction.PartialFetchPolicy.shouldFinishAsPartialSuccess(
+        assertFalse(StorageFetchAction.PartialFetchPolicy.shouldFinishAsPartialSuccess(
                 0, 0, 1, false),
                 "0 space BEFORE fetching anything must still report inventory full failure");
-        assertTrue(com.gtnhrts.execution.actions.StorageFetchAction.PartialFetchPolicy.shouldFinishAsPartialSuccess(
+        assertTrue(StorageFetchAction.PartialFetchPolicy.shouldFinishAsPartialSuccess(
                 2, 2, 1, true),
                 "Unstackable item/bucket fetch must cleanly finish with Status.DONE once emptySlots reaches 2 after fetching >=1");
-        assertFalse(com.gtnhrts.execution.actions.StorageFetchAction.PartialFetchPolicy.shouldFinishAsPartialSuccess(
+        assertFalse(StorageFetchAction.PartialFetchPolicy.shouldFinishAsPartialSuccess(
                 54, 2, 64, true),
                 "Stackable items/cells with mergeable stack space must continue filling existing stack");
-        assertTrue(com.gtnhrts.execution.actions.StorageFetchAction.PartialFetchPolicy.shouldFinishAsPartialSuccess(
+        assertTrue(StorageFetchAction.PartialFetchPolicy.shouldFinishAsPartialSuccess(
                 0, 0, 64, true),
                 "Any container running out of space AFTER fetching >=1 item must finish partial wave as Status.DONE");
 
         // 5. ShoppingSweepPolicy 顺带预取预算与单波次槽位估算封顶：
         //    不可堆叠流体桶（isFluid=true, maxStackSize=1）在 extraSlotBudget=3 时最多预取 3,000L（绝不按 maxStack=64 误算 16,000L）！
-        int piggybackClayWater = com.gtnhrts.execution.ProductionJob.ShoppingSweepPolicy.computePreFetchQuantity(
+        int piggybackClayWater = ProductionJob.ShoppingSweepPolicy.computePreFetchQuantity(
                 0, 0, 16000, 32000, 1, true, 1000, 3);
         assertEquals(3000, piggybackClayWater,
                 "Piggyback pre-fetch of unstackable fluid buckets must respect maxStackSize=1 and extraSlotBudget=3");
-        assertEquals(12, com.gtnhrts.execution.ProductionJob.FetchCapacityPolicy.clampSingleWaveSlotEstimate(64, true),
+        assertEquals(12, ProductionJob.FetchCapacityPolicy.clampSingleWaveSlotEstimate(64, true),
                 "64 raw unstackable slots on a streamable machine stage must clamp to 12 single-wave slots");
 
         // 6. 64x Oxygen Cell（64,000L 水，clayBucketWater@0 maxStack=1 -> 倾倒后坍缩为 maxStack=16 的 clayBucketFired@0）全流程多波次流式仿真：
@@ -4202,12 +4234,12 @@ class CraftReliabilityFixesTest {
         int emptyFiredClayBuckets = 0;
         int waves = 0;
         while (remainingToPourMb > 0 && waves < 16) {
-            int waveMb = com.gtnhrts.execution.ProductionJob.FetchCapacityPolicy.computeMaxFetchAmountForTrip(
+            int waveMb = ProductionJob.FetchCapacityPolicy.computeMaxFetchAmountForTrip(
                     remainingToPourMb, freeSlots, 1, 1000, 0, 0, 1000);
             assertTrue(waveMb > 0, "Each streaming wave must make positive progress");
             int bucketsFetched = waveMb / 1000;
             int freeAfterFetch = freeSlots - bucketsFetched;
-            assertTrue(freeAfterFetch >= com.gtnhrts.execution.ProductionJob.FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH,
+            assertTrue(freeAfterFetch >= ProductionJob.FetchCapacityPolicy.MIN_SPARE_INV_SLOTS_AFTER_FETCH,
                     "Every fetch wave must leave >=2 spare slots (had " + freeAfterFetch + ")");
             // 走到进阶电解机倾倒：bucketsFetched 个不可堆叠满水陶桶全部倒入流体槽，变为空陶桶（16 个/组）
             int oldEmptyBucketSlots = emptyFiredClayBuckets == 0 ? 0 : ((emptyFiredClayBuckets + 15) / 16);
@@ -4241,49 +4273,49 @@ class CraftReliabilityFixesTest {
         // 1. [BUG-036 实机同构复现]：基础装罐机退罐 3x 氢氯酸单元 (30683) -> 3000L hydrochloricacid_gt5u
         //    开窗时玩家背包携带 3x 氢氯酸单元（initialTargetCount = 3000L）。
         //    装入 3x 氢氯酸单元后，背包流体降至 0L，同时 targetUnitsLoadedAsInputThisVisit 记录 3 * 1000 = 3000L：
-        int loadedTargetMb = com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        int loadedTargetMb = MachineProcessAction.TargetDeltaPolicy
                 .computeTargetUnitsInLoadedSolidInput(
                         true, "hydrochloricacid_gt5u", "hydrochloricacid_gt5u", 1000, false, 3);
         assertEquals(3000, loadedTargetMb, "3x HCl GT Cells (1000 mB each) loaded into Canner must record 3000L consumed input baseline");
 
         //    装入后尚未抽液前：currentInv = 0, effectiveBaseline = 3000 - 3000 = 0 -> visitDelta = 0（不虚增）
-        assertEquals(0, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        assertEquals(0, MachineProcessAction.TargetDeltaPolicy
                 .computeVisitCollectedDelta(0, 3000, loadedTargetMb),
                 "Before draining output tank, visitDelta must remain 0");
 
         //    用 3x 通用流体单元（UFC）从装罐机输出槽抽出 3000L hydrochloricacid_gt5u 后：
         //    currentInv = 3000, effectiveBaseline = 3000 - 3000 = 0 -> visitDelta = 3000L（一次精准完工，绝不报 0 增量卡死！）
-        assertEquals(3000, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        assertEquals(3000, MachineProcessAction.TargetDeltaPolicy
                 .computeVisitCollectedDelta(3000, 3000, loadedTargetMb),
                 "After draining 3000L HCl into UFCs, visitDelta must equal 3000L instead of 0");
 
         // 2. 多组退罐同次访问中途补料（COLLECT_OR_TOPUP mid-visit top-up）守恒不变量：
         //    携带第 2 组 64x 单元（initial=64000L）进入 -> 先抽 16000L（cur=80000L, delta=16000L） ->
         //    中途补投 16x 单元（loaded=16000L, cur=64000L -> delta 保持 16000L） -> 再抽 16000L（cur=80000L -> delta=32000L）！
-        assertEquals(16000, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        assertEquals(16000, MachineProcessAction.TargetDeltaPolicy
                 .computeVisitCollectedDelta(80000, 64000, 0));
-        assertEquals(16000, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        assertEquals(16000, MachineProcessAction.TargetDeltaPolicy
                 .computeVisitCollectedDelta(64000, 64000, 16000));
-        assertEquals(32000, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        assertEquals(32000, MachineProcessAction.TargetDeltaPolicy
                 .computeVisitCollectedDelta(80000, 64000, 16000));
 
         // 3. 无关流体/固体输入（如 水 -> 氧气、铜板 -> 导线）返回 0，绝不影响常规产物计量；同键固体种子输入按 1:1 抵扣：
-        assertEquals(0, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        assertEquals(0, MachineProcessAction.TargetDeltaPolicy
                 .computeTargetUnitsInLoadedSolidInput(true, "oxygen", "water", 1000, false, 10));
-        assertEquals(2, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        assertEquals(2, MachineProcessAction.TargetDeltaPolicy
                 .computeTargetUnitsInLoadedSolidInput(false, null, null, 0, true, 2));
 
         // 4. [BUG-035] 全基地 54/54 满格箱子半组合并空间与双满防空跑守卫：
-        assertEquals(52, com.gtnhrts.execution.ProductionJob.StorageFullGuardPolicy
+        assertEquals(52, ProductionJob.StorageFullGuardPolicy
                 .computePartialStackMergeRoom(12, 64),
                 "54/54 chest holding 12x Stone Dust has 52 merge room in that partial stack");
-        assertEquals(0, com.gtnhrts.execution.ProductionJob.StorageFullGuardPolicy
+        assertEquals(0, ProductionJob.StorageFullGuardPolicy
                 .computePartialStackMergeRoom(128, 64),
                 "Exact multiples of 64 have 0 partial-stack merge room in a 54/54 full chest");
-        assertTrue(com.gtnhrts.execution.ProductionJob.StorageFullGuardPolicy
+        assertTrue(ProductionJob.StorageFullGuardPolicy
                 .shouldAbortForFullInventoryAndStorage(false, false, false, 0),
                 "Must abort cleanly with storage-full diagnostic when freeSlots=0, deposit=null, fetch=null, and inputs not carried");
-        assertFalse(com.gtnhrts.execution.ProductionJob.StorageFullGuardPolicy
+        assertFalse(ProductionJob.StorageFullGuardPolicy
                 .shouldAbortForFullInventoryAndStorage(false, false, true, 2),
                 "Must NOT abort when player already carries >=1 ready streaming wave (readyToLaunchWithCarriedInputs=true)");
     }
@@ -4293,25 +4325,25 @@ class CraftReliabilityFixesTest {
     void fix038MultiblockSub8kOutputHatchMismatchedFluidUnblockToZero() {
         // [BUG-038 实机同构复现]：工业高炉 LV 单流体输出仓（metaID=61, 8000L）残留 5000L carbondioxide（< 8000L），
         // 阻塞 6000L sulfurdioxide 产出导致控制器停机！
-        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.OutputHatchUnblockPolicy
+        assertTrue(MultiblockProcessAction.OutputHatchUnblockPolicy
                 .shouldRecordCandidateBlockingHatch(false, 5000, 0),
                 "5000L (<8000L) mismatched carbondioxide in Output Hatch must be recorded as blocking hatch candidate");
-        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.OutputHatchUnblockPolicy
+        assertTrue(MultiblockProcessAction.OutputHatchUnblockPolicy
                 .shouldRecordCandidateBlockingHatch(false, 1, 0),
                 "Even 1L of a mismatched fluid in a single-fluid Output Hatch blocks target fluid output");
-        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.OutputHatchUnblockPolicy
+        assertFalse(MultiblockProcessAction.OutputHatchUnblockPolicy
                 .shouldRecordCandidateBlockingHatch(true, 5000, 0),
                 "Target fluid itself must never be treated as a blocking byproduct");
-        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.OutputHatchUnblockPolicy
+        assertFalse(MultiblockProcessAction.OutputHatchUnblockPolicy
                 .shouldStartByproductUnblockPass(1, 1, 0, false, 0, true),
                 "While multiblock controller is actively running, do not interrupt to drain non-target fluid");
-        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.OutputHatchUnblockPolicy
+        assertFalse(MultiblockProcessAction.OutputHatchUnblockPolicy
                 .shouldStartByproductUnblockPass(1, 1, 1000, false, 0, false),
                 "When target fluid was already collected on this pass, do not waste empty cells on other hatches");
-        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.OutputHatchUnblockPolicy
+        assertTrue(MultiblockProcessAction.OutputHatchUnblockPolicy
                 .shouldStartByproductUnblockPass(1, 1, 0, false, 0, false),
                 "Once all Output Hatches are scanned with 0 target fluid collected and idle controller, unblock pass must start");
-        assertEquals(5000, com.gtnhrts.execution.actions.MultiblockProcessAction.OutputHatchUnblockPolicy
+        assertEquals(5000, MultiblockProcessAction.OutputHatchUnblockPolicy
                 .computeUnblockDrainTargetMb(5000),
                 "Unblock pass must drain all 5000L down to 0L (never cap at 4000L leaving 1000L blocking the hatch)");
     }
@@ -4320,21 +4352,21 @@ class CraftReliabilityFixesTest {
     @Test
     void fix039SingleStageOreDictVariantQuantizationAndSixSlotCircuitAssemblerBudget() {
         // 1. 策略层契约核验：工作台/流体输入保持粒度 1，机器固体矿辞按单批需求量（如 4x 电阻）向下整批对齐
-        assertEquals(1, com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+        assertEquals(1, ProductionPlanner.OreDictVariantQuantizationPolicy
                 .computeBatchQuantumUnit(false, false, 4));
-        assertEquals(1, com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+        assertEquals(1, ProductionPlanner.OreDictVariantQuantizationPolicy
                 .computeBatchQuantumUnit(true, true, 144));
-        assertEquals(4, com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+        assertEquals(4, ProductionPlanner.OreDictVariantQuantizationPolicy
                 .computeBatchQuantumUnit(true, false, 4));
-        assertEquals(0, com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+        assertEquals(0, ProductionPlanner.OreDictVariantQuantizationPolicy
                 .quantizeTakeToWholeBatches(2, 16, 4));
-        assertEquals(4, com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+        assertEquals(4, ProductionPlanner.OreDictVariantQuantizationPolicy
                 .quantizeTakeToWholeBatches(6, 16, 4));
-        assertFalse(com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+        assertFalse(ProductionPlanner.OreDictVariantQuantizationPolicy
                 .canFitAdditionalSolidVariantInStage(3, 3, 0, 6));
-        assertTrue(com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+        assertTrue(ProductionPlanner.OreDictVariantQuantizationPolicy
                 .canFitAdditionalSolidVariantInStage(2, 2, 0, 6));
-        assertTrue(com.gtnhrts.recipe.ProductionPlanner.OreDictVariantQuantizationPolicy
+        assertTrue(ProductionPlanner.OreDictVariantQuantizationPolicy
                 .shouldCoalesceStockIntoCraftedVariant(4, 16, 16, false));
 
         // 2. [BUG-039 实机同构复现]：6 槽进阶电路组装机（gt:in_slots=6）合成 4x 优质集成电路板（6 项固体输入 + 1152L 熔融铅）：
@@ -4354,39 +4386,39 @@ class CraftReliabilityFixesTest {
         ItemKey moltenLead = ItemKey.fluid("molten.lead", "熔融铅");
         ItemKey goodCircuit = ItemKey.of("gregtech:gt.metaitem.01", 32702, "优质集成电路板");
 
-        com.gtnhrts.recipe.RecipeStep craftSmdResistor = new com.gtnhrts.recipe.RecipeStep(
-                "gt:gt.recipe.assembler:smd_resistor", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        RecipeStep craftSmdResistor = new RecipeStep(
+                "gt:gt.recipe.assembler:smd_resistor", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.assembler", 2, 3, 160,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.circuit(3),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(carbonDust, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(electrumWire, 4),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenPe, 288)),
+                        IngredientSpec.circuit(3),
+                        IngredientSpec.consumed(carbonDust, 1),
+                        IngredientSpec.consumed(electrumWire, 4),
+                        IngredientSpec.consumed(moltenPe, 288)),
                 java.util.Collections.emptyList(), false, smdResistor, 16, java.util.Collections.emptyList());
 
-        com.gtnhrts.recipe.RecipeStep craftGoodCircuit = new com.gtnhrts.recipe.RecipeStep(
-                "gt:gt.recipe.cassembler:good_circuit", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        RecipeStep craftGoodCircuit = new RecipeStep(
+                "gt:gt.recipe.cassembler:good_circuit", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.cassembler", 2, -1, 400,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(goodBoard, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(logicCircuit, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumedAny(
+                        IngredientSpec.consumed(goodBoard, 1),
+                        IngredientSpec.consumed(logicCircuit, 2),
+                        IngredientSpec.consumedAny(
                                 java.util.Arrays.asList(legacyResistor, smdResistor), 4, "电阻"),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(smdDiode, 4),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(fineGoldWire, 4),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(silverBolt, 4),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(moltenLead, 288)),
+                        IngredientSpec.consumed(smdDiode, 4),
+                        IngredientSpec.consumed(fineGoldWire, 4),
+                        IngredientSpec.consumed(silverBolt, 4),
+                        IngredientSpec.consumed(moltenLead, 288)),
                 java.util.Collections.emptyList(), false, goodCircuit, 1, java.util.Collections.emptyList());
 
-        com.gtnhrts.recipe.IRecipeSource src = target -> {
+        IRecipeSource src = target -> {
             if (smdResistor.matches(target)) return java.util.Collections.singletonList(craftSmdResistor);
             if (goodCircuit.matches(target)) return java.util.Collections.singletonList(craftGoodCircuit);
             return java.util.Collections.emptyList();
         };
 
-        WorldStation mvAssembler = new WorldStation(new BlockPos3(344, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+        WorldStation mvAssembler = new WorldStation(new BlockPos3(344, 4, -281), StationType.GT_SINGLEBLOCK,
                 "gt.recipe.assembler", "进阶组装机 II", 2, 212, -1).withExtraTag("gt:in_slots=9");
-        WorldStation mvCircuitAssembler = new WorldStation(new BlockPos3(352, 4, -281), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+        WorldStation mvCircuitAssembler = new WorldStation(new BlockPos3(352, 4, -281), StationType.GT_SINGLEBLOCK,
                 "gt.recipe.cassembler", "进阶电路组装机", 2, 1181, -1).withExtraTag("gt:in_slots=6");
         java.util.List<WorldStation> stations = java.util.Arrays.asList(mvAssembler, mvCircuitAssembler);
 
@@ -4403,10 +4435,10 @@ class CraftReliabilityFixesTest {
         stockWith2Legacy.put(electrumWire, 16);
         stockWith2Legacy.put(moltenPe, 1000);
 
-        com.gtnhrts.recipe.ProductionPlan planA = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan planA = ProductionPlanner.plan(
                 goodCircuit, 4, false, stockWith2Legacy, stations, src, java.util.Collections.emptyMap());
         assertTrue(planA.success, "4x 优质集成电路板必须规划成功: " + planA.summary);
-        com.gtnhrts.recipe.ProductionPlan.PlannedStage finalStageA = planA.stages.get(planA.stages.size() - 1);
+        ProductionPlan.PlannedStage finalStageA = planA.stages.get(planA.stages.size() - 1);
         assertEquals(goodCircuit, finalStageA.recipe.primaryOutput);
         assertFalse(finalStageA.consumedInputs.containsKey(legacyResistor),
                 "不足单批需求量（4x）的 2x 旧电阻严禁混入机器工序输入表");
@@ -4418,10 +4450,10 @@ class CraftReliabilityFixesTest {
         // 场景 B：即便箱内有整 1 批（4x）旧电阻，由于 6 槽电路组装机无第 7 个空槽且 1 批贴片电阻直接产出 16x，也必须自动归并为单一 16x 贴片电阻
         java.util.Map<ItemKey, Integer> stockWith4Legacy = new java.util.LinkedHashMap<>(stockWith2Legacy);
         stockWith4Legacy.put(legacyResistor, 4);
-        com.gtnhrts.recipe.ProductionPlan planB = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan planB = ProductionPlanner.plan(
                 goodCircuit, 4, false, stockWith4Legacy, stations, src, java.util.Collections.emptyMap());
         assertTrue(planB.success);
-        com.gtnhrts.recipe.ProductionPlan.PlannedStage finalStageB = planB.stages.get(planB.stages.size() - 1);
+        ProductionPlan.PlannedStage finalStageB = planB.stages.get(planB.stages.size() - 1);
         assertFalse(finalStageB.consumedInputs.containsKey(legacyResistor),
                 "6 槽满配料机器无第 7 槽余量时必须回退旧电阻并归并为单一 16x 贴片电阻");
         assertEquals(Integer.valueOf(16), finalStageB.consumedInputs.get(smdResistor));
@@ -4448,7 +4480,7 @@ class CraftReliabilityFixesTest {
         reservedSolidItems.put(waterCell, 3);
 
         // 1. 库存扣减验证：保留实体水单元 3 个不变，但将虚拟 fluid:water 从 3893L 精确压回 893L（迫使 #3 去储物抽屉补取 2107L 水）
-        java.util.Map<ItemKey, Integer> effectiveInv = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        java.util.Map<ItemKey, Integer> effectiveInv = ProductionJob.FluidContainerReservationPolicy
                 .adjustStockFluidForReservedContainers(rawInv, reservedSolidItems);
         assertEquals(Integer.valueOf(3), effectiveInv.get(waterCell),
                 "后道工序 #8 需要该实体水单元，其实体计数必须保持 3 不变");
@@ -4456,35 +4488,35 @@ class CraftReliabilityFixesTest {
                 "虚拟 fluid:water 必须剔除被 #8 锁定的 3000L 实体水单元，真实暴露 2107L 缺口");
 
         // 2. 机器倾倒槽位隔离验证：3x 受保护水单元的允许倾倒上限必须为 0，点击方案为 [0, 0]；未受实体预留的 UFC 则完全放行
-        int reservedForWaterCell = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        int reservedForWaterCell = ProductionJob.FluidContainerReservationPolicy
                 .countMatchingSolidReservation(reservedSolidItems, waterCell);
         assertEquals(3, reservedForWaterCell);
-        assertEquals(0, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        assertEquals(0, ProductionJob.FluidContainerReservationPolicy
                 .computeMaxPourableFromSlot(3, 3, reservedForWaterCell));
-        assertArrayEquals(new int[]{0, 0}, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        assertArrayEquals(new int[]{0, 0}, ProductionJob.FluidContainerReservationPolicy
                 .computePourClickPlan(3, 0, 1000, 2107));
 
-        int reservedForUfc = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        int reservedForUfc = ProductionJob.FluidContainerReservationPolicy
                 .countMatchingSolidReservation(reservedSolidItems, waterUfc);
         assertEquals(0, reservedForUfc);
-        assertEquals(1, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        assertEquals(1, ProductionJob.FluidContainerReservationPolicy
                 .computeMaxPourableFromSlot(1, 1, reservedForUfc));
-        assertArrayEquals(new int[]{1, 1}, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        assertArrayEquals(new int[]{1, 1}, ProductionJob.FluidContainerReservationPolicy
                 .computePourClickPlan(1, 1, 893, 3000));
 
         // 3. 同叠混合盈余场景：若玩家同一槽位叠有 5x 水单元而 #8 仅预留 3x，则最多仅允许点击倾倒 2x 且强制禁用 batchAll 整叠连倒
-        int maxPourableMixed = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        int maxPourableMixed = ProductionJob.FluidContainerReservationPolicy
                 .computeMaxPourableFromSlot(5, 5, 3);
         assertEquals(2, maxPourableMixed);
-        int[] mixedPlan = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        int[] mixedPlan = ProductionJob.FluidContainerReservationPolicy
                 .computePourClickPlan(5, maxPourableMixed, 1000, 3000);
         assertEquals(0, mixedPlan[0], "槽位内混有受保护实体单元时严禁开启 batchAll 整叠倾倒");
         assertEquals(2, mixedPlan[1], "连续点击次数必须严格封顶在自由余量 2 次以内，确保保留 3x 水单元");
 
         // 4. 最终固体产物预留质量守恒核验
-        assertEquals(1, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        assertEquals(1, ProductionJob.FluidContainerReservationPolicy
                 .computeEffectiveTargetSolidReservation(4, 3));
-        assertEquals(4, com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        assertEquals(4, ProductionJob.FluidContainerReservationPolicy
                 .computeEffectiveTargetSolidReservation(4, 0));
     }
 
@@ -4508,25 +4540,25 @@ class CraftReliabilityFixesTest {
         ItemKey nitricIntermediate = ItemKey.of("gregtech:gt.metaitem.01", 30990, "含氮中间体");
         ItemKey ammoniaBundle = ItemKey.of("gregtech:gt.metaitem.01", 30659, "氨合成批");
 
-        java.util.Map<String, java.util.List<com.gtnhrts.recipe.RecipeStep>> recipesByKey = new java.util.LinkedHashMap<>();
-        com.gtnhrts.recipe.RecipeStep centrifugeAir = new com.gtnhrts.recipe.RecipeStep(
-                "gt:centrifuge_air_n2", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        java.util.Map<String, java.util.List<RecipeStep>> recipesByKey = new java.util.LinkedHashMap<>();
+        RecipeStep centrifugeAir = new RecipeStep(
+                "gt:centrifuge_air_n2", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.centrifuge", 2, 1, 80,
-                java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.circuit(1)),
+                java.util.Collections.singletonList(IngredientSpec.circuit(1)),
                 java.util.Collections.emptyList(), false, nitrogenFluid, 1000, java.util.Collections.emptyList());
-        com.gtnhrts.recipe.RecipeStep fluidNitrogenStep = new com.gtnhrts.recipe.RecipeStep(
-                "gt:chem_fluid_n2", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        RecipeStep fluidNitrogenStep = new RecipeStep(
+                "gt:chem_fluid_n2", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.chemicalreactor", 2, 1, 40,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(catalystDust, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(nitrogenFluid, 2000)),
+                        IngredientSpec.consumed(catalystDust, 1),
+                        IngredientSpec.consumed(nitrogenFluid, 2000)),
                 java.util.Collections.emptyList(), false, nitricIntermediate, 1, java.util.Collections.emptyList());
-        com.gtnhrts.recipe.RecipeStep finalAmmoniaStep = new com.gtnhrts.recipe.RecipeStep(
-                "gt:chem_ammonia_bundle", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        RecipeStep finalAmmoniaStep = new RecipeStep(
+                "gt:chem_ammonia_bundle", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.chemicalreactor", 2, 2, 60,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(nitrogenCell, 2),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(nitricIntermediate, 1)),
+                        IngredientSpec.consumed(nitrogenCell, 2),
+                        IngredientSpec.consumed(nitricIntermediate, 1)),
                 java.util.Collections.emptyList(), false, ammoniaBundle, 1, java.util.Collections.emptyList());
         recipesByKey.put(nitrogenFluid.canonicalKey(), java.util.Collections.singletonList(centrifugeAir));
         recipesByKey.put(nitricIntermediate.canonicalKey(), java.util.Collections.singletonList(fluidNitrogenStep));
@@ -4539,21 +4571,21 @@ class CraftReliabilityFixesTest {
         n2Stock.put(catalystDust, 4);
         n2Stock.put(emptyUfc, 16);
 
-        java.util.List<com.gtnhrts.world.WorldStation> hvStations = java.util.Arrays.asList(
+        java.util.List<WorldStation> hvStations = java.util.Arrays.asList(
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(354, 4, -281), "gt.recipe.centrifuge", "进阶离心机", 2, 362, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(343, 4, -278), "gt.recipe.chemicalreactor", "进阶化学反应釜 II", 3, 423, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(327, 4, -280), "gt.recipe.canner", "进阶装罐机", 2, 242, -1),
                 com.gtnhrts.world.WorldStation.gtMachine(new BlockPos3(340, 4, -278), "gt.recipe.electrolyzer", "进阶电解机", 2, 372, -1));
-        com.gtnhrts.recipe.IRecipeSource n2Src = target ->
+        IRecipeSource n2Src = target ->
                 target == null ? java.util.Collections.emptyList()
                         : recipesByKey.getOrDefault(target.canonicalKey(), java.util.Collections.emptyList());
 
-        com.gtnhrts.recipe.ProductionPlan n2Plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan n2Plan = ProductionPlanner.plan(
                 ammoniaBundle, 1, true, n2Stock, hvStations, n2Src, java.util.Collections.emptyMap(), emptyUfc, null);
         assertTrue(n2Plan.success, "700L 氮气 UFC + 2x 氮单元必须自动补排离心产氮以覆盖 2000L 流体缺口: " + n2Plan.summary);
         int airProducerIdx = -1;
-        com.gtnhrts.recipe.ProductionPlan.PlannedStage fluidConsumerStage = null;
-        for (com.gtnhrts.recipe.ProductionPlan.PlannedStage st : n2Plan.stages) {
+        ProductionPlan.PlannedStage fluidConsumerStage = null;
+        for (ProductionPlan.PlannedStage st : n2Plan.stages) {
             if ("gt:centrifuge_air_n2".equals(st.recipe.recipeId)) {
                 airProducerIdx = st.stageIndex;
                 assertTrue(st.expectedOutputCount >= 2000, "离心机必须补足至少 2000L 氮气以弥补 1300L 真实净缺口");
@@ -4576,23 +4608,23 @@ class CraftReliabilityFixesTest {
         ItemKey trichlorosilane = ItemKey.of("gregtech:gt.metaitem.01#fluid=trichlorosilane", 30972, "三氯氢硅单元");
         ItemKey chlorineFluid = ItemKey.fluid("chlorine", "氯");
 
-        java.util.Map<String, java.util.List<com.gtnhrts.recipe.RecipeStep>> hclMap = new java.util.LinkedHashMap<>();
-        com.gtnhrts.recipe.RecipeStep uncanHcl = new com.gtnhrts.recipe.RecipeStep(
-                "gt:canner_uncan_hcl", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        java.util.Map<String, java.util.List<RecipeStep>> hclMap = new java.util.LinkedHashMap<>();
+        RecipeStep uncanHcl = new RecipeStep(
+                "gt:canner_uncan_hcl", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.canner", 1, -1, 16,
-                java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(hclGtCell, 1)),
+                java.util.Collections.singletonList(IngredientSpec.consumed(hclGtCell, 1)),
                 java.util.Collections.emptyList(), false, hclFluid, 1000,
-                java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(emptyCell, 1)));
+                java.util.Collections.singletonList(new RecipeStep.ItemAmount(emptyCell, 1)));
         hclMap.put(hclFluid.canonicalKey(), new java.util.ArrayList<>(java.util.Collections.singletonList(uncanHcl)));
-        hclMap.put(trichlorosilane.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:chem_trichlorosilane", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        hclMap.put(trichlorosilane.canonicalKey(), java.util.Collections.singletonList(new RecipeStep(
+                "gt:chem_trichlorosilane", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.chemicalreactor", 1, 1, 60,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(siliconDust, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(hclFluid, 2500),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1)),
+                        IngredientSpec.consumed(siliconDust, 1),
+                        IngredientSpec.consumed(hclFluid, 2500),
+                        IngredientSpec.consumed(emptyCell, 1)),
                 java.util.Collections.emptyList(), false, trichlorosilane, 1, java.util.Collections.emptyList())));
-        com.gtnhrts.recipe.IRecipeSource hclSrc = target ->
+        IRecipeSource hclSrc = target ->
                 target == null ? java.util.Collections.emptyList()
                         : hclMap.getOrDefault(target.canonicalKey(), java.util.Collections.emptyList());
 
@@ -4604,25 +4636,25 @@ class CraftReliabilityFixesTest {
         hclStock.put(emptyCell, 16);
         hclStock.put(emptyUfc, 16);
 
-        com.gtnhrts.recipe.ProductionPlan trapPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan trapPlan = ProductionPlanner.plan(
                 trichlorosilane, 6, true, hclStock, hvStations, hclSrc, java.util.Collections.emptyMap(), emptyUfc, null);
         assertFalse(trapPlan.success, "物理总量仅 12000L HCl 时绝不可将已计入流体的 3x 30683 再次退罐虚增出 15000L");
         assertNotNull(trapPlan.rootTree);
         assertTrue(trapPlan.rootTree.missing, "失败诊断树同样必须同步镜像核销并诚实标记缺料节点");
 
-        hclMap.get(hclFluid.canonicalKey()).add(new com.gtnhrts.recipe.RecipeStep(
-                "gt:chem_synth_hcl", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        hclMap.get(hclFluid.canonicalKey()).add(new RecipeStep(
+                "gt:chem_synth_hcl", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.chemicalreactor", 1, 1, 20,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(hydrogenCell, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(chlorineFluid, 1000)),
+                        IngredientSpec.consumed(hydrogenCell, 1),
+                        IngredientSpec.consumed(chlorineFluid, 1000)),
                 java.util.Collections.emptyList(), false, hclFluid, 1000,
-                java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(emptyCell, 1))));
+                java.util.Collections.singletonList(new RecipeStep.ItemAmount(emptyCell, 1))));
         hclStock.put(hydrogenCell, 3);
         hclStock.put(ItemKey.fluid("hydrogen", "氢"), 3000);
         hclStock.put(chlorineFluid, 3000);
 
-        com.gtnhrts.recipe.ProductionPlan synthPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan synthPlan = ProductionPlanner.plan(
                 trichlorosilane, 6, true, hclStock, hvStations, hclSrc, java.util.Collections.emptyMap(), emptyUfc, null);
         assertTrue(synthPlan.success, "补齐 3x 氢单元 + 3000L 氯气后必须通过正向化反合成缺失的 3000L HCl: " + synthPlan.summary);
         assertTrue(synthPlan.stages.stream().anyMatch(
@@ -4638,33 +4670,33 @@ class CraftReliabilityFixesTest {
         ItemKey methaneFluid = ItemKey.fluid("methane", "甲烷");
         ItemKey saltDust = ItemKey.of("gregtech:gt.metaitem.01", 2817, "盐粉");
 
-        java.util.Map<String, java.util.List<com.gtnhrts.recipe.RecipeStep>> chcl3Map = new java.util.LinkedHashMap<>();
+        java.util.Map<String, java.util.List<RecipeStep>> chcl3Map = new java.util.LinkedHashMap<>();
         chcl3Map.put(chlorineFluid.canonicalKey(), java.util.Arrays.asList(
-                new com.gtnhrts.recipe.RecipeStep(
-                        "gt:electrolyze_chloroform", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                new RecipeStep(
+                        "gt:electrolyze_chloroform", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                         "gt.recipe.electrolyzer", 2, -1, 40,
-                        java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(chloroformFluid, 1000)),
+                        java.util.Collections.singletonList(IngredientSpec.consumed(chloroformFluid, 1000)),
                         java.util.Collections.emptyList(), false, chlorineFluid, 3000, java.util.Collections.emptyList()),
-                new com.gtnhrts.recipe.RecipeStep(
-                        "gt:electrolyze_salt", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                new RecipeStep(
+                        "gt:electrolyze_salt", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                         "gt.recipe.electrolyzer", 1, -1, 60,
-                        java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(saltDust, 2)),
+                        java.util.Collections.singletonList(IngredientSpec.consumed(saltDust, 2)),
                         java.util.Collections.emptyList(), false, chlorineFluid, 1000, java.util.Collections.emptyList())));
-        chcl3Map.put(chlorineCell.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:can_chlorine", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        chcl3Map.put(chlorineCell.canonicalKey(), java.util.Collections.singletonList(new RecipeStep(
+                "gt:can_chlorine", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.canner", 1, -1, 16,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(emptyCell, 1),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(chlorineFluid, 1000)),
+                        IngredientSpec.consumed(emptyCell, 1),
+                        IngredientSpec.consumed(chlorineFluid, 1000)),
                 java.util.Collections.emptyList(), false, chlorineCell, 1, java.util.Collections.emptyList())));
-        chcl3Map.put(chloroformCell.canonicalKey(), java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep(
-                "gt:chem_chloroform", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        chcl3Map.put(chloroformCell.canonicalKey(), java.util.Collections.singletonList(new RecipeStep(
+                "gt:chem_chloroform", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.chemicalreactor", 2, 1, 60,
                 java.util.Arrays.asList(
-                        com.gtnhrts.recipe.IngredientSpec.consumed(methaneFluid, 1000),
-                        com.gtnhrts.recipe.IngredientSpec.consumed(chlorineCell, 3)),
+                        IngredientSpec.consumed(methaneFluid, 1000),
+                        IngredientSpec.consumed(chlorineCell, 3)),
                 java.util.Collections.emptyList(), false, chloroformCell, 1, java.util.Collections.emptyList())));
-        com.gtnhrts.recipe.IRecipeSource chcl3Src = target ->
+        IRecipeSource chcl3Src = target ->
                 target == null ? java.util.Collections.emptyList()
                         : chcl3Map.getOrDefault(target.canonicalKey(), java.util.Collections.emptyList());
 
@@ -4676,7 +4708,7 @@ class CraftReliabilityFixesTest {
         chcl3Stock.put(emptyCell, 16);
         chcl3Stock.put(emptyUfc, 16);
 
-        com.gtnhrts.recipe.ProductionPlan chcl3Plan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan chcl3Plan = ProductionPlanner.plan(
                 chloroformCell, 2, true, chcl3Stock, hvStations, chcl3Src, java.util.Collections.emptyMap(), emptyUfc, null);
         assertTrue(chcl3Plan.success, "增产氯仿单元必须经盐粉电解正统路线成功规划: " + chcl3Plan.summary);
         assertFalse(chcl3Plan.stages.stream().anyMatch(s -> "gt:electrolyze_chloroform".equals(s.recipe.recipeId)),
@@ -4692,14 +4724,14 @@ class CraftReliabilityFixesTest {
         futurePlannedBeforeCan.put(chlorineCell, 16);
         java.util.Map<ItemKey, Integer> toolHold = java.util.Collections.singletonMap(moldShape, 1);
 
-        java.util.Map<ItemKey, Integer> netBeforeCan = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        java.util.Map<ItemKey, Integer> netBeforeCan = ProductionJob.FluidContainerReservationPolicy
                 .computeNetExistingSolidReservations(solidDemand, futurePlannedBeforeCan, toolHold);
         assertEquals(0, netBeforeCan.getOrDefault(chlorineCell, 0).intValue(),
                 "装罐阶段尚未产出 16x 氯单元前，不得把未来在途需求提前虚锁到箱内旧单元上");
         assertEquals(1, netBeforeCan.getOrDefault(moldShape, 0).intValue(),
                 "可复用模具/工具保留额必须始终恒定受保护");
 
-        java.util.Map<ItemKey, Integer> netAfterCan = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        java.util.Map<ItemKey, Integer> netAfterCan = ProductionJob.FluidContainerReservationPolicy
                 .computeNetExistingSolidReservations(solidDemand, java.util.Collections.emptyMap(), toolHold);
         assertEquals(16, netAfterCan.getOrDefault(chlorineCell, 0).intValue(),
                 "装罐阶段一旦完工（futurePlanned=0），刚产出的 16x 氯单元必须立即全额受实体锁定保护");
@@ -4712,27 +4744,27 @@ class CraftReliabilityFixesTest {
      */
     @Test
     void fix042SingleSlotLowTierMaceratorNeverStealsByproductStageInPlannerShardingOrRuntimeDispatch() {
-        com.gtnhrts.world.WorldStation lvMacerator = com.gtnhrts.world.WorldStation.gtMachine(
+        WorldStation lvMacerator = WorldStation.gtMachine(
                 new BlockPos3(333, 4, -281), "gt.recipe.macerator", "基础研磨机", 1, 301, -1);
-        com.gtnhrts.world.WorldStation mvMacerator = com.gtnhrts.world.WorldStation.gtMachine(
+        WorldStation mvMacerator = WorldStation.gtMachine(
                 new BlockPos3(334, 4, -281), "gt.recipe.macerator", "进阶研磨机", 2, 302, -1);
-        com.gtnhrts.world.WorldStation steamGrinderMulti = new com.gtnhrts.world.WorldStation(
-                new BlockPos3(320, 5, -275), com.gtnhrts.world.StationType.GT_MULTIBLOCK,
+        WorldStation steamGrinderMulti = new WorldStation(
+                new BlockPos3(320, 5, -275), StationType.GT_MULTIBLOCK,
                 "gt.recipe.macerator", "蒸汽研磨机", 1, 31041, -1,
                 0, false, java.util.Collections.singletonList("gt:out_slots=1"),
                 java.util.Collections.singletonList(new BlockPos3(319, 4, -275)),
                 java.util.Collections.singletonList(new BlockPos3(321, 4, -275)),
                 java.util.Collections.singletonList(new BlockPos3(320, 4, -274)),
                 java.util.Collections.emptyList());
-        com.gtnhrts.world.WorldStation hvMacerator = new com.gtnhrts.world.WorldStation(
-                new BlockPos3(341, 4, -278), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+        WorldStation hvMacerator = new WorldStation(
+                new BlockPos3(341, 4, -278), StationType.GT_SINGLEBLOCK,
                 "gt.recipe.macerator", "通用研磨机", 3, 303, -1,
                 0, false, java.util.Arrays.asList("gt:in_slots=1", "gt:out_slots=2"),
                 java.util.Collections.emptyList(), java.util.Collections.emptyList(),
                 java.util.Collections.emptyList(), java.util.Collections.emptyList());
-        com.gtnhrts.world.WorldStation evMacerator = com.gtnhrts.world.WorldStation.gtMachine(
+        WorldStation evMacerator = WorldStation.gtMachine(
                 new BlockPos3(342, 4, -278), "gt.recipe.macerator", "通用研磨机 II", 4, 304, -1);
-        com.gtnhrts.world.WorldStation ivMacerator = com.gtnhrts.world.WorldStation.gtMachine(
+        WorldStation ivMacerator = WorldStation.gtMachine(
                 new BlockPos3(343, 4, -278), "gt.recipe.macerator", "通用研磨机 III", 5, 305, -1);
 
         // 1. 输出槽容量解析契约：LV/MV 与蒸汽研磨机多方块均为 1 槽，HV=2 槽，EV=3 槽，IV=4 槽
@@ -4749,63 +4781,63 @@ class CraftReliabilityFixesTest {
         ItemKey crushedSphalerite = ItemKey.of("gregtech:gt.metaitem.01", 5109, "粉碎的闪锌矿矿石");
         ItemKey yellowGarnet = ItemKey.of("gregtech:gt.metaitem.01", 8528, "黄石榴石");
 
-        com.gtnhrts.recipe.RecipeStep yellowGarnetByproductStep = new com.gtnhrts.recipe.RecipeStep(
-                "gt:macerate_sphalerite_garnet", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+        RecipeStep yellowGarnetByproductStep = new RecipeStep(
+                "gt:macerate_sphalerite_garnet", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.macerator", 1, -1,
                 0, false, false, 2000, -1, 1,
                 400,
-                java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(netherSphalerite, 1)),
+                java.util.Collections.singletonList(IngredientSpec.consumed(netherSphalerite, 1)),
                 java.util.Collections.emptyList(), false,
                 yellowGarnet, 1,
-                java.util.Collections.singletonList(new com.gtnhrts.recipe.RecipeStep.ItemAmount(crushedSphalerite, 4)));
-        com.gtnhrts.recipe.RecipeStep crushedMainSlotStep = new com.gtnhrts.recipe.RecipeStep(
-                "gt:macerate_sphalerite_main", com.gtnhrts.recipe.RecipeStep.Kind.GT_MACHINE,
+                java.util.Collections.singletonList(new RecipeStep.ItemAmount(crushedSphalerite, 4)));
+        RecipeStep crushedMainSlotStep = new RecipeStep(
+                "gt:macerate_sphalerite_main", com.gtnhrts.production.recipe.RecipeStep.Kind.GT_MACHINE,
                 "gt.recipe.macerator", 1, -1,
                 0, false, false, 10000, -1, 0,
                 400,
-                java.util.Collections.singletonList(com.gtnhrts.recipe.IngredientSpec.consumed(netherSphalerite, 1)),
+                java.util.Collections.singletonList(IngredientSpec.consumed(netherSphalerite, 1)),
                 java.util.Collections.emptyList(), false,
                 crushedSphalerite, 4,
                 java.util.Collections.emptyList());
 
-        java.util.Map<String, java.util.List<com.gtnhrts.recipe.RecipeStep>> map = new java.util.LinkedHashMap<>();
+        java.util.Map<String, java.util.List<RecipeStep>> map = new java.util.LinkedHashMap<>();
         map.put(yellowGarnet.canonicalKey(), java.util.Collections.singletonList(yellowGarnetByproductStep));
         map.put(crushedSphalerite.canonicalKey(), java.util.Collections.singletonList(crushedMainSlotStep));
-        com.gtnhrts.recipe.IRecipeSource src = target ->
+        IRecipeSource src = target ->
                 target == null ? java.util.Collections.emptyList()
                         : map.getOrDefault(target.canonicalKey(), java.util.Collections.emptyList());
 
-        java.util.List<com.gtnhrts.world.WorldStation> baseMacerators = java.util.Arrays.asList(
+        java.util.List<WorldStation> baseMacerators = java.util.Arrays.asList(
                 lvMacerator, mvMacerator, steamGrinderMulti, hvMacerator);
         java.util.Map<ItemKey, Integer> stock = java.util.Collections.singletonMap(netherSphalerite, 256);
 
-        com.gtnhrts.recipe.ProductionPlan garnetPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan garnetPlan = ProductionPlanner.plan(
                 yellowGarnet, 9, true, stock, baseMacerators, src);
         assertTrue(garnetPlan.success, "拥有 HV 通用研磨机时 9x 黄石榴石副产物规划必须成功: " + garnetPlan.summary);
         assertEquals(1, garnetPlan.stages.size(), "副产物研磨阶段严禁分片到单输出槽 LV/MV/蒸汽研磨机");
-        com.gtnhrts.recipe.ProductionPlan.PlannedStage garnetStage = garnetPlan.stages.get(0);
+        ProductionPlan.PlannedStage garnetStage = garnetPlan.stages.get(0);
         assertEquals(hvMacerator.pos, garnetStage.station.pos, "副产物研磨阶段必须 100% 绑定在 HV 通用研磨机上");
 
         // 3. 运行期动态空闲机器转派校验（复现 HV 通用研磨机正忙于研磨荧石粉时，#4 黄石榴石寻找空闲并行机的场景）：
-        assertTrue(com.gtnhrts.execution.ProductionJob.StationSelectionPolicy
+        assertTrue(ProductionJob.StationSelectionPolicy
                 .canPeerStationExecuteStage(hvMacerator, garnetStage),
                 "HV 通用研磨机（2 输出槽）必须允许执行 slotIndex=1 的黄石榴石副产物工序");
-        assertFalse(com.gtnhrts.execution.ProductionJob.StationSelectionPolicy
+        assertFalse(ProductionJob.StationSelectionPolicy
                 .canPeerStationExecuteStage(lvMacerator, garnetStage),
                 "单输出槽 LV 基础研磨机在运行期严禁截胡承接 slotIndex=1 的黄石榴石副产物工序");
-        assertFalse(com.gtnhrts.execution.ProductionJob.StationSelectionPolicy
+        assertFalse(ProductionJob.StationSelectionPolicy
                 .canPeerStationExecuteStage(mvMacerator, garnetStage),
                 "单输出槽 MV 进阶研磨机在运行期严禁截胡承接 slotIndex=1 的黄石榴石副产物工序");
-        assertFalse(com.gtnhrts.execution.ProductionJob.StationSelectionPolicy
+        assertFalse(ProductionJob.StationSelectionPolicy
                 .canPeerStationExecuteStage(steamGrinderMulti, garnetStage),
                 "getItemOutputLimit()==1 的蒸汽研磨机多方块在运行期同样严禁承接副产物工序");
 
         // 4. 常规主产物槽（primaryOutputSlotIndex = 0，如粉碎闪锌矿石 / 锡粉）依然允许单输出槽低阶研磨机合法并行协助！
-        com.gtnhrts.recipe.ProductionPlan mainSlotPlan = com.gtnhrts.recipe.ProductionPlanner.plan(
+        ProductionPlan mainSlotPlan = ProductionPlanner.plan(
                 crushedSphalerite, 64, true, stock, java.util.Arrays.asList(lvMacerator, mvMacerator, hvMacerator), src);
         assertTrue(mainSlotPlan.success);
-        com.gtnhrts.recipe.ProductionPlan.PlannedStage mainStage = mainSlotPlan.stages.get(0);
-        assertTrue(com.gtnhrts.execution.ProductionJob.StationSelectionPolicy
+        ProductionPlan.PlannedStage mainStage = mainSlotPlan.stages.get(0);
+        assertTrue(ProductionJob.StationSelectionPolicy
                 .canPeerStationExecuteStage(lvMacerator, mainStage),
                 "primaryOutputSlotIndex=0 的主产物研磨工序仍可由空闲 LV 基础研磨机合法分担");
     }
@@ -4847,21 +4879,21 @@ class CraftReliabilityFixesTest {
         rawB.put(fluidOxygen, 45000);
         splitSnap.put(chestB, rawB);
 
-        java.util.Map<ItemKey, Integer> localResA = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        java.util.Map<ItemKey, Integer> localResA = ProductionJob.FluidContainerReservationPolicy
                 .computeLocalChestSolidReservations(splitSnap, chestA, globalReserve62);
         assertEquals(17, localResA.getOrDefault(oxygenCell, 0).intValue(),
                 "Chest B 已存有 45x 氧单元兜底，Chest A 仅需原地保留 62 - 45 = 17x 氧单元");
-        int withdrawableFromA = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        int withdrawableFromA = ProductionJob.FluidContainerReservationPolicy
                 .computeMaxPourableFromSlot(31, 31, localResA.getOrDefault(oxygenCell, 0));
         assertEquals(14, withdrawableFromA, "Chest A 应允许合法取出 31 - 17 = 14x 多余氧单元用于倾倒流体");
 
         java.util.Map<BlockPos3, java.util.Map<ItemKey, Integer>> unreservedSplit =
-                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                ProductionJob.FluidContainerReservationPolicy
                         .buildUnreservedPerStorageSnapshots(splitSnap, globalReserve62, java.util.Collections.emptyMap());
         assertEquals(14000, unreservedSplit.get(chestA).getOrDefault(fluidOxygen, 0).intValue());
         assertEquals(14000, unreservedSplit.get(chestB).getOrDefault(fluidOxygen, 0).intValue());
 
-        BlockPos3 pickedFor12k = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        BlockPos3 pickedFor12k = ProductionJob.FluidContainerReservationPolicy
                 .selectBestUnreservedStorageForBatch(
                         unreservedSplit,
                         java.util.Collections.singletonMap(fluidOxygen, 12000),
@@ -4873,11 +4905,11 @@ class CraftReliabilityFixesTest {
         // 取出 12x 后：Chest A 剩 19x，Chest B 剩 45x（箱内合计 64x >= 62x），玩家随身背包中的 12x 氧单元净锁定额必须为 0！
         rawA.put(oxygenCell, 19);
         rawA.put(fluidOxygen, 19000);
-        java.util.Map<ItemKey, Integer> allChestsAfterFetch = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        java.util.Map<ItemKey, Integer> allChestsAfterFetch = ProductionJob.FluidContainerReservationPolicy
                 .collectAllOtherStoragesSolidStock(splitSnap, null);
         assertEquals(64, allChestsAfterFetch.getOrDefault(oxygenCell, 0).intValue());
         java.util.Map<ItemKey, Integer> playerInvResAfterFetch =
-                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                ProductionJob.FluidContainerReservationPolicy
                         .computeLocalSolidReservationsAfterElsewhereStock(globalReserve62, allChestsAfterFetch);
         assertEquals(0, playerInvResAfterFetch.getOrDefault(oxygenCell, 0).intValue(),
                 "周边箱子已留足 64 >= 62x 氧单元，玩家随身取出的 12x 氧单元必须可全额倾倒进工业高炉输入仓");
@@ -4893,7 +4925,7 @@ class CraftReliabilityFixesTest {
         splitSnap.put(chestC, rawC);
 
         java.util.Map<BlockPos3, java.util.Map<ItemKey, Integer>> unreservedWithUfc =
-                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                ProductionJob.FluidContainerReservationPolicy
                         .buildUnreservedPerStorageSnapshots(splitSnap, globalReserve62, java.util.Collections.emptyMap());
         assertEquals(0, unreservedWithUfc.get(chestA).getOrDefault(fluidOxygen, 0).intValue(),
                 "Chest A 的 31x 氧单元全额受实体锁定，净可用 fluid:oxygen 必须为 0");
@@ -4903,7 +4935,7 @@ class CraftReliabilityFixesTest {
         assertEquals(31, unreservedWithUfc.get(chestA).getOrDefault(oxygenCell, 0).intValue(),
                 "实体氧单元键必须完整保留，供后续 #24/#27 化学反应釜作为固体配料正常提取");
 
-        BlockPos3 pickedUfcChest = com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+        BlockPos3 pickedUfcChest = ProductionJob.FluidContainerReservationPolicy
                 .selectBestUnreservedStorageForBatch(
                         unreservedWithUfc,
                         java.util.Collections.singletonMap(fluidOxygen, 12000),
@@ -4915,14 +4947,14 @@ class CraftReliabilityFixesTest {
         // 场景 3：兼容 FIX-040——箱内水单元为 0，随身持有 3x 水单元且全局锁定 3x 水单元时，随身背包必须全额锁定 3x
         java.util.Map<ItemKey, Integer> waterGlobalRes = java.util.Collections.singletonMap(waterCell, 3);
         java.util.Map<ItemKey, Integer> invWaterRes =
-                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                ProductionJob.FluidContainerReservationPolicy
                         .computeLocalSolidReservationsAfterElsewhereStock(waterGlobalRes, allChestsAfterFetch);
         assertEquals(3, invWaterRes.getOrDefault(waterCell, 0).intValue());
         java.util.Map<ItemKey, Integer> rawPlayerInv = new java.util.LinkedHashMap<>();
         rawPlayerInv.put(waterCell, 3);
         rawPlayerInv.put(fluidWater, 3000);
         java.util.Map<ItemKey, Integer> adjPlayerInv =
-                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                ProductionJob.FluidContainerReservationPolicy
                         .adjustStockFluidForReservedContainers(rawPlayerInv, invWaterRes);
         assertEquals(0, adjPlayerInv.getOrDefault(fluidWater, 0).intValue(),
                 "箱内无兜底水单元时，玩家随身 3x 水单元必须 100% 锁定，禁止折算为自由水被旁路电解工序偷倒");
@@ -4943,7 +4975,7 @@ class CraftReliabilityFixesTest {
         java.util.Map<ItemKey, java.util.Set<BlockPos3>> exhMap = new java.util.LinkedHashMap<>();
         exhMap.put(fluidOxygen, java.util.Collections.singleton(chestA));
         java.util.Map<BlockPos3, java.util.Map<ItemKey, Integer>> afterExh =
-                com.gtnhrts.execution.ProductionJob.FluidContainerReservationPolicy
+                ProductionJob.FluidContainerReservationPolicy
                         .buildUnreservedPerStorageSnapshots(
                                 java.util.Collections.singletonMap(chestA, rawA),
                                 java.util.Collections.emptyMap(),
@@ -4966,56 +4998,56 @@ class CraftReliabilityFixesTest {
     @Test
     void fix047MultiblockCollectOrTopUpAlwaysVisitsOutputBusAndDrainsByproductOutputHatch() {
         // 1. 仅当随身真实携带有待补固体/催化剂时才先访问 Input Bus，且补料后必串联进入 Output Collection
-        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertTrue(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldVisitInputBusOnCollectOrTopUp(true, true, true));
-        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertFalse(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldVisitInputBusOnCollectOrTopUp(true, false, true),
                 "随身未携带待补固体时应跳过空跑 Input Bus，直奔 Output Bus 收货");
-        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertTrue(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldProceedToOutputCollectionAfterTopUp(
-                        com.gtnhrts.execution.actions.MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, false),
+                        MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, false),
                 "COLLECT_OR_TOPUP 补完或扫完已满 Input Bus 后必须继续进入 Output Bus / Output Hatch 收货！");
-        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertFalse(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldProceedToOutputCollectionAfterTopUp(
-                        com.gtnhrts.execution.actions.MultiblockProcessAction.Mode.LOAD_ONLY, false));
-        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+                        MultiblockProcessAction.Mode.LOAD_ONLY, false));
+        assertFalse(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldProceedToOutputCollectionAfterTopUp(
-                        com.gtnhrts.execution.actions.MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, true));
+                        MultiblockProcessAction.Mode.COLLECT_OR_TOPUP, true));
 
         // 2. Output Bus 之后的 Output Hatch 巡检触发条件（产液配方必查；纯固体配方遇停机无产出时亦自动排查残液堵仓）
-        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertTrue(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldCheckOutputHatchesAfterOutputBus(true, 0, 20, true, true));
-        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertFalse(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldCheckOutputHatchesAfterOutputBus(false, 0, 20, true, true));
-        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertTrue(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldCheckOutputHatchesAfterOutputBus(false, 1, 0, false, true),
                 "纯固体配方若发生无进展停机，应顺带检查 Output Hatch 清理前序遗留的 15,000L 二氧化碳残液");
 
         // 3. 固体主产物收齐（stageComplete=true）后的尾批二氧化碳排空与空单元耗尽放行
-        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertTrue(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldDrainOutputHatchTank(false, true, false, 0, 15000),
                 "固体主产物（如 60/60 铝锭）刚收齐后，仍必须抽空 Output Hatch 内残留的 15,000L 二氧化碳副产物");
-        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertFalse(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldDrainOutputHatchTank(true, true, false, 0, 4000),
                 "流体主产物已达标且非排堵模式时无需超额抽取");
-        assertTrue(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertTrue(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldFlagWaitingForEmptyCellsOnOutputHatch(false, true, false));
-        assertFalse(com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertFalse(MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .shouldFlagWaitingForEmptyCellsOnOutputHatch(true, true, false),
                 "固体主产物已收齐（stageComplete=true）后若空单元刚好用尽，应直接完工而非挂起等待空单元");
 
         // 4. 并发排液真实抽液量核验（仓内 4000L 边抽 1000L 边被高炉新排入至 15000L 时，按背包净增 1000L 识别成功！）
-        assertEquals(1000, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertEquals(1000, MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .computeVerifiedOutputDrainMb(4000, 15000, 12000, 13000));
-        assertEquals(12000, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertEquals(12000, MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .computeVerifiedOutputDrainMb(16000, 4000, 0, 12000));
 
         // 5. 多方块单轮固体补料携带上限（418x 氧化铝粉在单输入总线高炉上限流为 128x = 2 组，留足背包槽位收铝锭与排二氧化碳）
-        assertEquals(128, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertEquals(128, MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .computeMultiblockTopUpTargetCarryPerSolidKey(418, 1, 10));
-        assertEquals(256, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertEquals(256, MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .computeMultiblockTopUpTargetCarryPerSolidKey(418, 2, 10));
-        assertEquals(62, com.gtnhrts.execution.actions.MultiblockProcessAction.MultiblockTopUpCollectPolicy
+        assertEquals(62, MultiblockProcessAction.MultiblockTopUpCollectPolicy
                 .computeMultiblockTopUpTargetCarryPerSolidKey(62, 1, 3));
     }
 
@@ -5029,63 +5061,63 @@ class CraftReliabilityFixesTest {
     @Test
     void fix049GalacticraftEmptyCanisterOxygenTankAndElectricCrystalGaugeItemsNeverRejectedAsBrokenTools() {
         // 1. 非碎裂标尺类名与接口识别（星系液体罐、氧气罐、电池及 IC2 电力物品/Forge 流体容器）
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertTrue(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeClassName("micdoodle8.mods.galacticraft.core.items.ItemCanisterGeneric"));
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertTrue(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeClassName("micdoodle8.mods.galacticraft.core.items.ItemOilCanister"));
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertTrue(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeClassName("micdoodle8.mods.galacticraft.core.items.ItemOxygenTank"));
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertTrue(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeClassName("ic2.api.item.IElectricItem"));
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertTrue(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeClassName("net.minecraftforge.fluids.IFluidContainerItem"));
-        assertFalse(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertFalse(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeClassName("net.minecraft.item.ItemPickaxe"));
 
         // 2. 注册名识别与专用星系液体罐防 UFC 误用保护
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertTrue(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeRegistryId("GalacticraftCore:item.oilCanisterPartial"));
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertTrue(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeRegistryId("GalaxySpace:item.ModuleSmallFuelCanister"));
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertTrue(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeRegistryId("GalacticraftCore:item.oxygenTankLightFull"));
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertTrue(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeRegistryId("IC2:itemBatCrystal"));
-        assertTrue(com.gtnhrts.baritone.world.ToolSet1710.DurabilityPolicy
+        assertTrue(ToolSet1710.DurabilityPolicy
                 .isNonShatteringGaugeRegistryId("IC2:itemBatLamaCrystal"));
 
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter
+        assertTrue(ItemKeyAdapter
                 .isDedicatedModCanisterRegistryId("GalacticraftCore:item.oilCanisterPartial"));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter
+        assertTrue(ItemKeyAdapter
                 .isDedicatedModCanisterRegistryId("GalaxySpace:item.liquidOxygenCanister#fluid=liquidoxygen"));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter
+        assertFalse(ItemKeyAdapter
                 .isDedicatedModCanisterRegistryId("IC2:itemFluidCell"));
 
         // 3. 空罐 @1001 归一化为 @32767 后与配方 @32767 精确匹配，且严格拒绝满油罐 #fluid=oil
-        int normEmptyCanisterMeta = com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.normalizeMeta(1001, true);
+        int normEmptyCanisterMeta = ItemKeyAdapter.MatchLogic.normalizeMeta(1001, true);
         assertEquals(ItemKey.WILDCARD_META, normEmptyCanisterMeta);
         ItemKey stockedEmptyCanister = ItemKey.of("GalacticraftCore:item.oilCanisterPartial", normEmptyCanisterMeta, "空罐");
         ItemKey recipeWantedCanister = ItemKey.of("GalacticraftCore:item.oilCanisterPartial", ItemKey.WILDCARD_META, "空罐");
         ItemKey filledOilCanister = ItemKey.of("GalacticraftCore:item.oilCanisterPartial#fluid=oil", ItemKey.WILDCARD_META, "原油罐");
 
         assertTrue(stockedEmptyCanister.matches(recipeWantedCanister));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
+        assertTrue(ItemKeyAdapter.MatchLogic.matchesSolidFast(
                 "GalacticraftCore:item.oilCanisterPartial", normEmptyCanisterMeta, null, null, recipeWantedCanister));
         assertFalse(filledOilCanister.matches(recipeWantedCanister),
                 "装满原油的油罐 #fluid=oil 严禁混充空罐配方原料");
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
+        assertFalse(ItemKeyAdapter.MatchLogic.matchesSolidFast(
                 "GalacticraftCore:item.oilCanisterPartial", normEmptyCanisterMeta, "oil", null, recipeWantedCanister));
 
         // 4. StorageDeposit 单件工具去重隔离：多件氧气罐、能量水晶、兰波顿水晶与空罐均为消耗组件，绝不可按重复单件工具驱逐第 2..8 件
-        assertFalse(com.gtnhrts.execution.actions.StorageDepositAction.EvictionPolicy
+        assertFalse(StorageDepositAction.EvictionPolicy
                 .isReusableSingleToolId("GalacticraftCore:item.oilCanisterPartial", 1, true, false));
-        assertFalse(com.gtnhrts.execution.actions.StorageDepositAction.EvictionPolicy
+        assertFalse(StorageDepositAction.EvictionPolicy
                 .isReusableSingleToolId("GalacticraftCore:item.oxygenTankLightFull", 1, true, false));
-        assertFalse(com.gtnhrts.execution.actions.StorageDepositAction.EvictionPolicy
+        assertFalse(StorageDepositAction.EvictionPolicy
                 .isReusableSingleToolId("IC2:itemBatCrystal", 1, true, false));
-        assertFalse(com.gtnhrts.execution.actions.StorageDepositAction.EvictionPolicy
+        assertFalse(StorageDepositAction.EvictionPolicy
                 .isReusableSingleToolId("IC2:itemBatLamaCrystal", 1, true, false));
-        assertTrue(com.gtnhrts.execution.actions.StorageDepositAction.EvictionPolicy
+        assertTrue(StorageDepositAction.EvictionPolicy
                 .isReusableSingleToolId("gregtech:gt.metatool.01", 1, false, false),
                 "真实可复用 GT 元工具仍正常保持单件去重保护");
     }
@@ -5098,57 +5130,57 @@ class CraftReliabilityFixesTest {
     @Test
     void fix052LargeFluidCellsVolumetricFlasksAndCanistersIsolatedFromGenericFluidDrainingAndTrashDisposal() {
         // 1. GT5u 全系列大型金属流体单元（钢 32405、钨钢 32406、铝 32407、不锈钢 32408、钛 32409、中子素 32413）必须全部隔离
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.metaitem.01", 32405, 64_000));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.metaitem.01#fluid=carbondioxide", 32405, 1000),
                 "即便在无头默认容量 1000mB 探测下，带 #fluid= 后缀的大型钢流体单元 32405 也必须被精准识别并拦截流体垃圾桶排液");
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.metaitem.01#fluid=oxygen", 32405, 64_000));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.metaitem.01", 32406, 384_000));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.metaitem.01", 32407, 32_000));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.metaitem.01", 32408, 192_000));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.metaitem.01", 32409, 256_000));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.metaitem.01", 32413, 1_000_000));
 
         // 2. GT 容量烧瓶（即便调至 <=1000mB 精确配比）、星系液体罐及 >1000mB 便携储罐同样隔离
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.Volumetric_Flask", 0, 144));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.Volumetric_Flask_8k#fluid=nitrogen", 0, 8000));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "GalacticraftCore:item.oilCanisterPartial", 1001, 1000));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertTrue(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "ExtraUtilities:drum", 0, 256_000));
 
         // 3. 标准 1000mB 通用流体载体（IC2 UFC、IC2 空单元、GT 空单元 30000、GT 离散化学单元 30013、铁桶、粘土桶）必须 100% 放行
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertFalse(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "IC2:itemFluidCell", 0, 1000));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertFalse(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "IC2:itemFluidCell#fluid=oxygen", 0, 1000));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertFalse(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "IC2:itemCellEmpty", 0, 1000));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertFalse(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.metaitem.01", 30000, 1000));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertFalse(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "gregtech:gt.metaitem.01", 30013, 1000));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertFalse(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "minecraft:bucket", 0, 1000));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.isDedicatedFluidComponentKey(
+        assertFalse(ItemKeyAdapter.isDedicatedFluidComponentKey(
                 "IguanaTweaksTConstruct:clayBucketFired", 0, 1000));
 
         // 4. 固体匹配验证：空大型钢流体单元 32405 精确满足燃料注入器工作台配方，而已被污染的 #fluid=oxygen@32405 绝不混充空单元
         ItemKey wantedEmptyLargeSteelCell = ItemKey.of("gregtech:gt.metaitem.01", 32405, "大型钢流体单元");
         ItemKey pollutedLargeSteelCell = ItemKey.of("gregtech:gt.metaitem.01#fluid=oxygen", 32405, "大型钢流体单元");
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
+        assertTrue(ItemKeyAdapter.MatchLogic.matchesSolidFast(
                 "gregtech:gt.metaitem.01", 32405, null, null, wantedEmptyLargeSteelCell));
         assertFalse(pollutedLargeSteelCell.matches(wantedEmptyLargeSteelCell));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.matchesSolidFast(
+        assertFalse(ItemKeyAdapter.MatchLogic.matchesSolidFast(
                 "gregtech:gt.metaitem.01", 32405, "oxygen", null, wantedEmptyLargeSteelCell));
     }
 
@@ -5161,70 +5193,70 @@ class CraftReliabilityFixesTest {
     @Test
     void fix056PositivePrimaryFeedstockAllowlistBlocksRocketPartsFluidCellsAndPipesFromMeltingOrGrinding() {
         // 1. 流体提取机 -> molten.*：拦截全部星系一至四阶火箭成品零件、压缩航天板、大型流体单元、采矿管道与林业引擎
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("GalacticraftCore:item.rocketFins", 0, null, "", "item.rocketFins", "火箭尾鳍", "molten.steel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("GalacticraftCore:item.noseCone", 0, null, "", "item.noseCone", "鼻锥", "molten.stainlesssteel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("GalacticraftCore:item.heavyPlating", 0, null, "", "item.heavyPlating", "重型装甲板", "molten.steel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("GalacticraftCore:item.basicItem", 9, "compressed", "compressedSteel", "item.basicItem.compressedSteel", "航天钢板", "molten.steel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("GalaxySpace:item.ModuleSmallCanister", 0, null, "", "item.ModuleSmallCanister", "空油箱", "molten.steel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("GalaxySpace:item.ModuleSmallFuelCanister", 0, null, "", "item.ModuleSmallFuelCanister", "小型燃料罐", "molten.steel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 32405, null, "", "gt.metaitem.01.32405", "大型钢流体单元", "molten.steel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 32408, null, "", "gt.metaitem.01.32408", "大型不锈钢流体单元", "molten.stainlesssteel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 32462, null, "ingotHeavy1", "gt.metaitem.01.32462", "重型合金锭 T1", "molten.steel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("Forestry:engine", 0, null, "", "for.engine.0", "电动引擎", "molten.stainlesssteel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("IC2:blockMiningPipe", 0, null, "", "blockMiningPipe", "采矿管道", "molten.steel"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("SomeUnknownMod:mysteryGadget", 0, null, "", "item.mysteryGadget", "神秘合成装置", "molten.steel"),
                 "未列名的任意第三方模组合成品必须默认拒绝熔化");
 
         // 2. 研磨机/电弧炉 -> 金属粉/锭：拦截燃料罐、空油箱、大型流体单元、航天压缩钢板与采矿管道磨粉回炉
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMetalMaceratorOrArcFeedstock("GalaxySpace:item.ModuleSmallFuelCanister", 0, null, "", "item.ModuleSmallFuelCanister", "小型燃料罐"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMetalMaceratorOrArcFeedstock("GalaxySpace:item.ModuleSmallCanister", 0, null, "", "item.ModuleSmallCanister", "空油箱"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMetalMaceratorOrArcFeedstock("gregtech:gt.metaitem.01", 32405, null, "", "gt.metaitem.01.32405", "大型钢流体单元"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMetalMaceratorOrArcFeedstock("GalacticraftCore:item.basicItem", 9, "compressed", "compressedSteel", "item.basicItem.compressedSteel", "航天钢板"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertFalse(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMetalMaceratorOrArcFeedstock("IC2:blockMiningPipe", 0, null, "", "blockMiningPipe", "采矿管道"));
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.isRawOrNaturalPrefix("compressedSteel"),
+        assertFalse(com.gtnhrts.production.recipe.InGameRecipeSource.isRawOrNaturalPrefix("compressedSteel"),
                 "星系航天压缩钢板 compressedSteel 严禁被误判为压缩圆石等天然原石前缀");
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.isRawOrNaturalPrefix("compressedCobblestone1x"),
+        assertTrue(com.gtnhrts.production.recipe.InGameRecipeSource.isRawOrNaturalPrefix("compressedCobblestone1x"),
                 "压缩圆石等天然地形压缩块继续保留正向粉碎放行");
 
         // 3. 匠魂冶炼炉（消除旧版末尾死代码默认放行）：未列名火箭部件与流体单元一律返回 true（拒绝回炉）
-        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "GalacticraftCore:item.rocketFins", 0, "item.rocketFins", "火箭尾鳍", ""));
-        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "gregtech:gt.metaitem.01", 32405, "gt.metaitem.01.32405", "大型钢流体单元", ""));
-        assertTrue(com.gtnhrts.compat.tinkers.TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
+        assertTrue(TinkersRecipeBridge.isUndesirableSmelteryMeltDescriptor(
                 "SomeUnknownMod:mysteryGadget", 0, "item.mysteryGadget", "未知成品零件", ""));
 
         // 4. 正统初级原材料（普通单锭、矿粉、粒、存储块、玻璃、烈焰棒、原橡胶浆、月球生陨铁、火星生戴斯、砷化镓晶体）100% 放行
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertTrue(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 11305, "ingot", "ingotSteel", "gt.metaitem.01.11305", "钢锭", "molten.steel"));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertTrue(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 2305, "dust", "dustSteel", "gt.metaitem.01.2305", "钢粉", "molten.steel"));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertTrue(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("minecraft:glass", 0, "blockGlass", "blockGlass", "tile.glass", "玻璃", "molten.glass"));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertTrue(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMoltenExtractorFeedstock("gregtech:gt.metaitem.01", 2880, "dust", "dustRawRubber", "gt.metaitem.01.2880", "生橡胶粉", "molten.rubber"));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertTrue(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMetalMaceratorOrArcFeedstock("GalacticraftCore:item.meteoricIronRaw", 0, null, "", "item.meteoricIronRaw", "生陨铁"));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertTrue(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMetalMaceratorOrArcFeedstock("GalacticraftMars:item.null", 0, null, "", "item.rawDesh", "未加工的戴斯"));
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
+        assertTrue(InGameRecipeSource.PrimaryFeedstockAllowlistPolicy
                 .isAllowedMetalMaceratorOrArcFeedstock("gregtech:gt.metaitem.03", 32190, "crystal", "", "gt.metaitem.03.32190", "砷化镓晶体"));
     }
 
@@ -5243,14 +5275,14 @@ class CraftReliabilityFixesTest {
 
         // 1. 首道洗净锡矿工序需求 1000 mB 水：由洗矿机槽内 16000 mB 常备水全额抵扣（净取水缺口 = 0），槽内剩余可分配额度降为 15000 mB
         java.util.Map<String, Integer> stage1Need = java.util.Collections.singletonMap("water", 1000);
-        java.util.Map<String, Integer> credit1 = com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+        java.util.Map<String, Integer> credit1 = ProductionJob.PipedInputFluidPolicy
                 .allocateStageCreditsForStation(stationFluids, tainted, washerPos, stage1Need);
         assertEquals(Integer.valueOf(1000), credit1.get("water"));
         assertEquals(Integer.valueOf(15000), stationFluids.get(washerPos).get("water"));
 
         // 2. 同机后续大批量洗矿需求 20000 mB 水：最多仅能抵扣剩余 15000 mB（净缺口 5000 mB 仍需从仓储预取，严禁双倍透支同一 16000 mB 水槽）
         java.util.Map<String, Integer> stage2Need = java.util.Collections.singletonMap("water", 20000);
-        java.util.Map<String, Integer> credit2 = com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+        java.util.Map<String, Integer> credit2 = ProductionJob.PipedInputFluidPolicy
                 .allocateStageCreditsForStation(stationFluids, tainted, washerPos, stage2Need);
         assertEquals(Integer.valueOf(15000), credit2.get("water"));
         assertEquals(Integer.valueOf(0), stationFluids.get(washerPos).get("water"));
@@ -5261,31 +5293,31 @@ class CraftReliabilityFixesTest {
         java.util.Map<String, Integer> bathTank = new java.util.LinkedHashMap<>();
         bathTank.put("water", 8000);
         stationFluids.put(chemBathPos, bathTank);
-        java.util.Map<String, Integer> mercuryCredit = com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+        java.util.Map<String, Integer> mercuryCredit = ProductionJob.PipedInputFluidPolicy
                 .allocateStageCreditsForStation(stationFluids, tainted, chemBathPos,
                         java.util.Collections.singletonMap("mercury", 1000));
         assertTrue(mercuryCredit.isEmpty());
         assertTrue(tainted.contains(chemBathPos));
-        java.util.Map<String, Integer> afterConflictWaterCredit = com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+        java.util.Map<String, Integer> afterConflictWaterCredit = ProductionJob.PipedInputFluidPolicy
                 .allocateStageCreditsForStation(stationFluids, tainted, chemBathPos,
                         java.util.Collections.singletonMap("water", 1000));
         assertTrue(afterConflictWaterCredit.isEmpty(), "前序冲突工序将清空输入槽，后续工序不得再透支旧常备水");
 
         // 4. RETRIEVE_AND_CLEANUP 完工保留策略核验：
         //    a) 全程未倒水（poured=0, initial=16000, cur=15400）-> 100% 保留常备管道水，严禁误抽！
-        assertTrue(com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+        assertTrue(ProductionJob.PipedInputFluidPolicy
                 .shouldRetainInputTankFluidOnCleanup(15400, 16000, 0));
         //    b) 开窗时为空但运行期间外部管道自动注水（poured=0, initial=0, cur=400）-> 保留外接管线来水！
-        assertTrue(com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+        assertTrue(ProductionJob.PipedInputFluidPolicy
                 .shouldRetainInputTankFluidOnCleanup(400, 0, 0));
         //    c) 部分常备水 + 断管补倒 1 桶（initial=400, poured=1000, 消耗 1000 后剩 cur=400）-> 保留开局常备基线 400 mB！
-        assertTrue(com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+        assertTrue(ProductionJob.PipedInputFluidPolicy
                 .shouldRetainInputTankFluidOnCleanup(400, 400, 1000));
         //    d) 补倒 1 桶同时外部管道持续回充至满槽（initial=400, poured=1000, cur=16000 > 1400）-> 识别活跃管线并保留！
-        assertTrue(com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+        assertTrue(ProductionJob.PipedInputFluidPolicy
                 .shouldRetainInputTankFluidOnCleanup(16000, 400, 1000));
         //    e) 向初始为空的流体固化机倒入 1000L 熔融钢，加工后余下 388L 残液（initial=0, poured=1000, cur=388）-> 正常抽回空单元！
-        assertFalse(com.gtnhrts.execution.ProductionJob.PipedInputFluidPolicy
+        assertFalse(ProductionJob.PipedInputFluidPolicy
                 .shouldRetainInputTankFluidOnCleanup(388, 0, 1000));
     }
 
@@ -5300,27 +5332,27 @@ class CraftReliabilityFixesTest {
         int targetUnitsLoadedAsInput = 0;
 
         // 第 1 步：先倾倒 20L 乙醇 UFC（固体乙醇单元数量保持 4 -> 4，固体目标消耗增量 = 0）
-        targetUnitsLoadedAsInput += com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        targetUnitsLoadedAsInput += MachineProcessAction.TargetDeltaPolicy
                 .computeConsumedSolidTargetOnFluidPour(true, 4, 4);
         assertEquals(0, targetUnitsLoadedAsInput);
 
         // 第 2 步：倾倒 4x 乙醇单元（4000L bioethanol）入槽，背包内乙醇单元从 4 -> 0，记录消耗同目标固体输入 4 件
-        targetUnitsLoadedAsInput += com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        targetUnitsLoadedAsInput += MachineProcessAction.TargetDeltaPolicy
                 .computeConsumedSolidTargetOnFluidPour(true, 4, 0);
         assertEquals(4, targetUnitsLoadedAsInput);
 
         // 装罐完成前（背包乙醇单元 = 0）：净收集增量为 0，绝不提前虚报完工
-        assertEquals(0, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        assertEquals(0, MachineProcessAction.TargetDeltaPolicy
                 .computeVisitCollectedDelta(0, initialTargetCount, targetUnitsLoadedAsInput));
 
         // 装罐机将 4x 空单元 + 4000L 乙醇重新封装为 4x 乙醇单元并收回背包（preInv = 4）：
         // preDelta = 4 - (4 - 4) = 4 -> 立即判定 4/4 完工进入 RETRIEVE_AND_CLEANUP，绝不空等 20s 误报 stalled！
-        int preDelta = com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        int preDelta = MachineProcessAction.TargetDeltaPolicy
                 .computeVisitCollectedDelta(4, initialTargetCount, targetUnitsLoadedAsInput);
         assertEquals(4, preDelta);
 
         // 流体主产物工序（targetIsSolid = false）调用固体倾倒差额辅助函数时恒返 0，互不干扰
-        assertEquals(0, com.gtnhrts.execution.actions.MachineProcessAction.TargetDeltaPolicy
+        assertEquals(0, MachineProcessAction.TargetDeltaPolicy
                 .computeConsumedSolidTargetOnFluidPour(false, 4, 0));
     }
 
@@ -5332,19 +5364,19 @@ class CraftReliabilityFixesTest {
     void fix061PutItemSlotStackLimitVerifiedTransferAndGalacticraftFuelSlotRouting() {
         // 1. GT 四槽 HV 电池箱（slotStackLimit = 1, 大型钠电池 itemMaxStackSize = 64）：
         //    第 0 槽已有 1 节电池时剩余空间必须为 0，单次计划搬移量为 0（立即跳过第 0 槽依次装入空槽 1、2、3，每槽各 1 节）
-        assertEquals(1, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+        assertEquals(1, PutItemAction.PutSlotPolicy
                 .computeEffectiveSlotCapacity(1, 64));
-        assertEquals(0, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+        assertEquals(0, PutItemAction.PutSlotPolicy
                 .computeRemainingSlotSpace(1, 64, 1));
-        assertEquals(0, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+        assertEquals(0, PutItemAction.PutSlotPolicy
                 .computePlannedMoveCount(3, 3, 1, 64, 1));
-        assertEquals(1, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+        assertEquals(1, PutItemAction.PutSlotPolicy
                 .computePlannedMoveCount(3, 3, 1, 64, 0));
 
         // 2. 双端实测转移量核验：若容器拒绝接收（点击前后背包仍剩 3 节），实测搬移量必须为 0，严禁虚报装填完成
-        assertEquals(0, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+        assertEquals(0, PutItemAction.PutSlotPolicy
                 .computeVerifiedMovedCount(3, 3, 1));
-        assertEquals(1, com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+        assertEquals(1, PutItemAction.PutSlotPolicy
                 .computeVerifiedMovedCount(3, 2, 1));
 
         // 3. Galacticraft 加注机（ContainerFuelLoader）：第 0 槽为 SlotSpecific(IItemElectric, IElectricItem)，第 1 槽为通用燃料容器 Slot
@@ -5352,28 +5384,28 @@ class CraftReliabilityFixesTest {
                 "micdoodle8.mods.galacticraft.api.item.IItemElectric",
                 "ic2.api.item.IElectricItem",
                 "ic2.api.item.ISpecialElectricItem");
-        assertTrue(com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+        assertTrue(PutItemAction.PutSlotPolicy
                 .shouldSkipElectricDischargeSlotForFluidContainer(
                         true,
                         "micdoodle8.mods.galacticraft.core.inventory.SlotSpecific",
                         false,
                         gcElectricClasses),
                 "GT @30709 硝基燃料单元等流体容器必须跳过加注机第 0 号纯电力电池槽，精准进入第 1 号燃料输入槽");
-        assertFalse(com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+        assertFalse(PutItemAction.PutSlotPolicy
                 .shouldSkipElectricDischargeSlotForFluidContainer(
                         false,
                         "micdoodle8.mods.galacticraft.core.inventory.SlotSpecific",
                         false,
                         gcElectricClasses),
                 "真正的非流体电池（sampleIsFluidContainer=false）必须正常获准装入第 0 号电池槽");
-        assertFalse(com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+        assertFalse(PutItemAction.PutSlotPolicy
                 .shouldSkipElectricDischargeSlotForFluidContainer(
                         true,
                         "net.minecraft.inventory.Slot",
                         false,
                         java.util.Collections.emptyList()),
                 "加注机第 1 号普通燃料槽与常规箱子槽位必须正常接纳燃料单元");
-        assertFalse(com.gtnhrts.execution.actions.PutItemAction.PutSlotPolicy
+        assertFalse(PutItemAction.PutSlotPolicy
                 .shouldSkipElectricDischargeSlotForFluidContainer(
                         true,
                         "micdoodle8.mods.galacticraft.core.inventory.SlotSpecific",
@@ -5389,29 +5421,29 @@ class CraftReliabilityFixesTest {
     @Test
     void fix062StopCancelsActiveQueueOrderWithoutGhostResurrectionAndDistinguishesPause() {
         // 1. 策略层核验：显式 STOP（explicitUserStop=true）移除活动订单且不写恢复快照；世界卸载（false）保留恢复快照
-        assertTrue(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+        assertTrue(TaskManager.StopAndRecoveryPolicy
                 .shouldCancelActiveOrderOnStop(true, false));
-        assertFalse(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+        assertFalse(TaskManager.StopAndRecoveryPolicy
                 .shouldCancelActiveOrderOnStop(false, false));
-        assertFalse(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+        assertFalse(TaskManager.StopAndRecoveryPolicy
                 .shouldCancelActiveOrderOnStop(true, true));
 
-        assertFalse(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+        assertFalse(TaskManager.StopAndRecoveryPolicy
                 .shouldPersistRecoverySnapshotOnStop(true, true, false),
                 "显式 STOP 取消任务时严禁写入断点恢复快照");
-        assertTrue(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+        assertTrue(TaskManager.StopAndRecoveryPolicy
                 .shouldPersistRecoverySnapshotOnStop(false, true, false),
                 "世界卸载或断线等非取消停止必须继续保存断点恢复快照");
 
-        assertFalse(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+        assertFalse(TaskManager.StopAndRecoveryPolicy
                 .shouldAutoAdvanceAfterSingleEntryStart(false),
                 "空闲态单目标 CRAFT 启动不得默认开启全队列连排");
-        assertTrue(com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+        assertTrue(TaskManager.StopAndRecoveryPolicy
                 .shouldAutoAdvanceAfterSingleEntryStart(true),
                 "繁忙态追加订单必须开启队列顺延");
 
         // 2. 生产队列实机同构仿真（128x 石墨粉 -> STOP 取消 -> 8x 小型线圈完工收货 -> 队列归零不再幽灵复活石墨粉）：
-        com.gtnhrts.recipe.ProductionQueue queue = new com.gtnhrts.recipe.ProductionQueue();
+        ProductionQueue queue = new ProductionQueue();
         ItemKey graphiteDust = ItemKey.of("gregtech:gt.metaitem.01", 2865, "石墨粉");
         ItemKey smallCoil = ItemKey.of("gregtech:gt.metaitem.01", 32450, "小型线圈");
         ItemKey pinnedCircuit = ItemKey.of("gregtech:gt.metaitem.01", 32701, "集成逻辑电路");
@@ -5424,7 +5456,7 @@ class CraftReliabilityFixesTest {
         String graphiteEntryId = queue.getEntries().get(graphiteIdx).entryId;
 
         // 模拟显式 STOP 精准取消当前活动的 128x 石墨粉订单
-        if (com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy.shouldCancelActiveOrderOnStop(true, false)) {
+        if (TaskManager.StopAndRecoveryPolicy.shouldCancelActiveOrderOnStop(true, false)) {
             assertTrue(queue.removeByEntryId(graphiteEntryId));
         }
         assertTrue(queue.isEmpty(), "STOP 后被取消的 128x 石墨粉订单必须从活动队列移除");
@@ -5436,10 +5468,10 @@ class CraftReliabilityFixesTest {
         int coilIdx = queue.setOrAdd(smallCoil, null, 8);
         assertEquals(0, coilIdx);
         String coilEntryId = queue.getEntries().get(coilIdx).entryId;
-        boolean runningQueue = com.gtnhrts.execution.TaskManager.StopAndRecoveryPolicy
+        boolean runningQueue = TaskManager.StopAndRecoveryPolicy
                 .shouldAutoAdvanceAfterSingleEntryStart(false);
         assertTrue(queue.removeByEntryId(coilEntryId));
-        assertFalse(com.gtnhrts.execution.TaskManager.QueueDispatchLogic
+        assertFalse(TaskManager.QueueDispatchLogic
                 .shouldAutoAdvanceAfterCompletion(runningQueue, queue.size()),
                 "8x 小型线圈收货后队列为空且无残留旧单，严禁复活已取消的 128x 石墨粉");
     }
@@ -5450,20 +5482,20 @@ class CraftReliabilityFixesTest {
     @Test
     void fix063BlockPlaceInteractiveSupportPreferenceDualSneakAndGuiSuppression() {
         // 1. 可交互依附方块识别：带 TileEntity 的 GT 机器/仓室及无 TE 工作台/门/箱子必须潜行；普通石块与 GT 外壳/加热线圈无需潜行
-        assertTrue(com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+        assertTrue(BlockPlaceAction.InteractiveSupportPolicy
                 .requiresSneakForSupport(true, true, "BlockMachines", "gregtech:gt.blockmachines"),
                 "GT 机器与多方块仓室具有 TileEntity 与交互界面，贴面放置方块时必须潜行右键");
-        assertTrue(com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+        assertTrue(BlockPlaceAction.InteractiveSupportPolicy
                 .requiresSneakForSupport(false, false, "BlockWorkbench", "minecraft:crafting_table"),
                 "原版工作台虽无 TileEntity 但右键会开窗，必须潜行右键");
-        assertFalse(com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+        assertFalse(BlockPlaceAction.InteractiveSupportPolicy
                 .requiresSneakForSupport(false, false, "BlockCasings5", "gregtech:gt.blockcasings5"),
                 "GT 隔热机械方块与镍铬加热线圈无 GUI 且无 TileEntity，属于纯实体安全支撑面");
-        assertFalse(com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+        assertFalse(BlockPlaceAction.InteractiveSupportPolicy
                 .requiresSneakForSupport(false, false, "BlockStone", "minecraft:stone"));
 
         // 2. 支撑锚点排序：普通方块/线圈在下方为带 GUI 仓室（索引 0）而北侧为已放好的无 GUI 外壳（索引 1）时，优先依附索引 1
-        java.util.List<Integer> coilOrder = com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+        java.util.List<Integer> coilOrder = BlockPlaceAction.InteractiveSupportPolicy
                 .orderCandidateSupports(
                         false,
                         new int[]{0, 1, 2},
@@ -5474,7 +5506,7 @@ class CraftReliabilityFixesTest {
                 "普通方块放置应优先依附无 GUI 的纯实体支撑面（1），将带 GUI 仓室支撑面（0）降为次选回退");
 
         // GT6 管道/线缆（preferGtNeighbor=true）则优先依附相邻 GT 方块（索引 0）以触发放置即自动连通
-        java.util.List<Integer> pipeOrder = com.gtnhrts.execution.actions.BlockPlaceAction.InteractiveSupportPolicy
+        java.util.List<Integer> pipeOrder = BlockPlaceAction.InteractiveSupportPolicy
                 .orderCandidateSupports(
                         true,
                         new int[]{0, 1},
@@ -5484,34 +5516,34 @@ class CraftReliabilityFixesTest {
         assertEquals(Arrays.asList(0, 1), pipeOrder);
 
         // 3. 站位评分优待能直视非交互纯实体支撑面的安全站位
-        double plainLosScore = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+        double plainLosScore = BlockPlaceAction.VantageLogic.scorePlaceVantage(
                 330, 5, -275, 331, 5, -275, 330, 5, -276, 0, 0,
                 false, false, true, true, true, false, false, 0, false);
-        double interactiveOnlyLosScore = com.gtnhrts.execution.actions.BlockPlaceAction.VantageLogic.scorePlaceVantage(
+        double interactiveOnlyLosScore = BlockPlaceAction.VantageLogic.scorePlaceVantage(
                 330, 5, -275, 331, 5, -275, 330, 5, -276, 0, 0,
                 false, false, true, true, true, false, false, 0, true);
         assertTrue(plainLosScore < interactiveOnlyLosScore,
                 "同距离站位应优先选择能直视纯实体无 GUI 支撑面的一侧");
 
         // 4. 客户端 movementInput.sneak 与服务端 C0BPacketEntityAction(1/2) 双端同步契约
-        assertTrue(com.gtnhrts.baritone.control.InputOverrideHandler.SneakRightClickPolicy
+        assertTrue(InputOverrideHandler.SneakRightClickPolicy
                 .shouldSendSneakPackets(true, false));
-        assertFalse(com.gtnhrts.baritone.control.InputOverrideHandler.SneakRightClickPolicy
+        assertFalse(InputOverrideHandler.SneakRightClickPolicy
                 .shouldSendSneakPackets(true, true),
                 "玩家原本已处于潜行态时不得重复补发或提前解除潜行包");
-        assertTrue(com.gtnhrts.baritone.control.InputOverrideHandler.SneakRightClickPolicy
+        assertTrue(InputOverrideHandler.SneakRightClickPolicy
                 .effectiveClientSneakDuringClick(true, false),
                 "调用 onPlayerRightClick 期间客户端 movementInput.sneak 必须为 true，防止 EntityPlayerSP.isSneaking() 返回 false");
-        assertFalse(com.gtnhrts.baritone.control.InputOverrideHandler.SneakRightClickPolicy
+        assertFalse(InputOverrideHandler.SneakRightClickPolicy
                 .restoredMovementSneakAfterClick(false));
 
         // 5. 非开窗类自动化动作期间意外服务端容器弹窗抑制：静默拦截并关窗，绝不误判为玩家手动开窗而卡死在“等待玩家完成容器交互”
-        assertTrue(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy
+        assertTrue(HeadlessContainerHelper.LatePopupPolicy
                 .shouldSuppressUnintendedAutoGui(false, false, 2000L, 1500L));
-        assertFalse(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy
+        assertFalse(HeadlessContainerHelper.LatePopupPolicy
                 .shouldSuppressUnintendedAutoGui(true, false, 2000L, 1500L),
                 "真人玩家主动右键触发的容器界面绝不拦截");
-        assertFalse(com.gtnhrts.execution.HeadlessContainerHelper.LatePopupPolicy
+        assertFalse(HeadlessContainerHelper.LatePopupPolicy
                 .shouldSuppressUnintendedAutoGui(false, true, 2000L, 1500L),
                 "自动化显式请求打开的机器/箱子容器绝不误拦截");
     }
@@ -5522,60 +5554,60 @@ class CraftReliabilityFixesTest {
     @Test
     void fix064UseItemGtCoverAndItemBlockSneakCenterAimAndPostconditionVerification() {
         // 1. GT 覆盖板交互判定：GT 机器 + 电动泵/传送带等覆盖板启用覆盖板安装模式；维护仓正面贴胶带维修必须豁免不潜行
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .isGtCoverInstallInteraction(true, true, false));
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .isGtCoverInstallInteraction(true, true, true),
                 "手持胶带修复多方块维护仓必须走免潜行维修分支，绝不能潜行贴成装饰胶带板");
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .isGtCoverInstallInteraction(true, false, false));
 
         // 2. 双端潜行、意外弹窗抑制与禁用空气 sendUseItem 补发契约
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .requiresSneakRightClick(true, false, true),
                 "向 GT 机器安装覆盖板必须双端同步潜行右键");
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .requiresSneakRightClick(false, true, true),
                 "通过 USE_ITEM 手持线圈等 ItemBlock 点击带 GUI 机器/仓室放方块时必须双端潜行右键");
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .requiresSneakRightClick(false, true, false),
                 "点击无 GUI 的纯实体外壳放方块无需强制潜行");
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .shouldSuppressAutoGuiPopup(true, false));
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .shouldSuppressAutoGuiPopup(false, true));
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .shouldFallbackToSendUseItem(false, true, true),
                 "覆盖板与实体方块严禁回退发送空气 sendUseItem 包");
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .shouldFallbackToSendUseItem(false, true, false),
                 "水桶/粘土桶等流体容器在未被方块消费时必须保留 sendUseItem 空气倒液/舀液逻辑");
 
         // 3. GTUtility.determineWrenchingSide 中心安全瞄准子区域 [0.28..0.72] 校验（避开 <0.25 与 >0.75 的邻面/背面折射区）
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .isCenterCoverAimSubCoord(0.50D, 0.50D));
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .isCenterCoverAimSubCoord(0.36D, 0.64D));
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .isCenterCoverAimSubCoord(0.20D, 0.50D),
                 "0.20 < 0.25 会被 GT 九宫格折射到相邻侧面，严禁作为目标面直瞄点");
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .isCenterCoverAimSubCoord(0.85D, 0.85D));
 
         // 4. 覆盖板安装与 ItemBlock 贴面放置后置条件验真：未消耗且未装上/未成块时严禁谎报成功
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .isCoverInstallVerified(2, 2, false),
                 "覆盖板既未消耗且目标面仍无覆盖板时必须判定未生效并触发重试/诚实报错");
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .isCoverInstallVerified(2, 1, false));
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .isCoverInstallVerified(2, 2, true));
 
-        assertFalse(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertFalse(UseItemOnBlockAction.UseItemPolicy
                 .isItemBlockPlaceVerified(16, 16, true, false));
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .isItemBlockPlaceVerified(16, 15, true, false));
-        assertTrue(com.gtnhrts.execution.actions.UseItemOnBlockAction.UseItemPolicy
+        assertTrue(UseItemOnBlockAction.UseItemPolicy
                 .isItemBlockPlaceVerified(16, 16, true, true));
     }
 
@@ -5586,56 +5618,56 @@ class CraftReliabilityFixesTest {
     @Test
     void fix065MultiOutputPerSlotCollectionSafeCursorMoveAndChancedShortfallPreservation() {
         // 1. 多输出槽独立 Shift 计数：第 0、1 号副产槽 Shift 收取后切换至第 5 号方钠石粉槽时必须归 1 重新优先走 Shift 收取
-        int s0 = com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+        int s0 = MachineProcessAction.OutputCollectionPolicy
                 .updatePerSlotShiftAttempts(-1, 4, 0);
         assertEquals(1, s0);
-        int s1 = com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+        int s1 = MachineProcessAction.OutputCollectionPolicy
                 .updatePerSlotShiftAttempts(4, 5, s0);
         assertEquals(1, s1, "切换到另一输出槽时必须重置为第 1 次 Shift 点击，严禁跨槽继承导致主产物槽首击被迫走 MoveExact");
-        int s1Retry = com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+        int s1Retry = MachineProcessAction.OutputCollectionPolicy
                 .updatePerSlotShiftAttempts(5, 5, s1);
         assertEquals(2, s1Retry);
-        int s1Fallback = com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+        int s1Fallback = MachineProcessAction.OutputCollectionPolicy
                 .updatePerSlotShiftAttempts(5, 5, s1Retry);
         assertEquals(3, s1Fallback, "仅同一输出槽连续 2 次 Shift 未搬动时才允许在第 3 次回退精确搬移");
 
         // 2. 精确搬移安全容量截断：向已有 62x 方钠石粉（上限 64）的半满槽搬移 18x 产物时，必须截断为 2x，杜绝 16x 滞留鼠标光标漏计
-        assertEquals(2, com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+        assertEquals(2, MachineProcessAction.OutputCollectionPolicy
                 .computeSafeExactMoveAmount(18, true, 62, 64),
                 "半满玩家槽剩余容量仅 2 格时必须截断搬移 2 个，绝不把 16 个余量留在鼠标光标上");
-        assertEquals(9, com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+        assertEquals(9, MachineProcessAction.OutputCollectionPolicy
                 .computeSafeExactMoveAmount(18, true, 55, 64),
                 "复现并验证 BUG-055 热力离心机 55/64 半满槽仅安全补满 9 个，剩余 9 个留待下一空槽收取而不丢账");
-        assertEquals(18, com.gtnhrts.execution.actions.MachineProcessAction.OutputCollectionPolicy
+        assertEquals(18, MachineProcessAction.OutputCollectionPolicy
                 .computeSafeExactMoveAmount(18, false, 0, 64));
 
         // 3. 概率产出耗尽检测与短轮询 sawActive 保护（BUG-065 / BUG-054）
-        assertTrue(com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy
+        assertTrue(ActiveMachineRun.ChancedRunPolicy
                 .shouldResetPollSawActive(true, false, false),
                 "尚有待补投原料时部分收料后允许重置短轮询 sawActive");
-        assertFalse(com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy
+        assertFalse(ActiveMachineRun.ChancedRunPolicy
                 .shouldResetPollSawActive(false, false, false),
                 "原料已全部耗尽且机器已停机时，部分收料严禁将 sawActive 洗成 false");
-        assertTrue(com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy
+        assertTrue(ActiveMachineRun.ChancedRunPolicy
                 .isChancedBatchWaveExhausted(2500, true, false, false, false, false),
                 "即便极速超频洗矿机在 0/1 产出（BUG-054）或部分收料后已停机空槽，只要 loadedOnce=true 且输入耗尽即必须触发 chancedShortfall");
-        assertFalse(com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy
+        assertFalse(ActiveMachineRun.ChancedRunPolicy
                 .isChancedBatchWaveExhausted(10000, true, true, false, false, false),
                 "100% 确定性配方绝不误入概率缺口分支");
-        assertFalse(com.gtnhrts.execution.ActiveMachineRun.ChancedRunPolicy
+        assertFalse(ActiveMachineRun.ChancedRunPolicy
                 .isChancedBatchWaveExhausted(2500, true, true, false, true, false),
                 "机器输入槽尚有未加工完的原料时不得提前判为概率缺口");
 
         // 4. 规划层确定性主产路线优先与低概率安全初始批次（压过原矿 2000+4000 库存亲和分）
-        assertEquals(0, com.gtnhrts.recipe.ProductionPlanner.ChancedRecipePriorityPolicy
+        assertEquals(0, ProductionPlanner.ChancedRecipePriorityPolicy
                 .computeAlternativeChancePenalty(10000));
-        int penalty10Pct = com.gtnhrts.recipe.ProductionPlanner.ChancedRecipePriorityPolicy
+        int penalty10Pct = ProductionPlanner.ChancedRecipePriorityPolicy
                 .computeAlternativeChancePenalty(1000);
         assertTrue(penalty10Pct > 15000,
                 "10% 概率副产路线（如研磨钻石矿赌石墨粉）的惩罚必须显著高于大宗原矿库存亲和加分，确保优先选择 100% 确定性路线");
-        assertEquals(12, com.gtnhrts.recipe.ProductionPlanner.ChancedRecipePriorityPolicy
+        assertEquals(12, ProductionPlanner.ChancedRecipePriorityPolicy
                 .computeInitialChancedBatches(12, 10000));
-        assertTrue(com.gtnhrts.recipe.ProductionPlanner.ChancedRecipePriorityPolicy
+        assertTrue(ProductionPlanner.ChancedRecipePriorityPolicy
                 .computeInitialChancedBatches(1, 1000) >= 19,
                 "10% 低概率配方单件需求初始投料应带 +4 保底余量以显著降低首波 0 产出概率");
     }
@@ -5647,97 +5679,97 @@ class CraftReliabilityFixesTest {
     @Test
     void fix066CleanroomAlloyDoorOrthogonalPlateCenterWaitAndSameSideButtonActivation() {
         // 1. 严禁跨门或擦门对角斜切移动，强制走正交轴线踩准压力板正中心 (px+0.5, pz+0.5)
-        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertTrue(MobilityMath.RedstoneDoorPolicy
                 .shouldForbidDiagonalNearDoor(false, true, false, false),
                 "目标格为防爆门时严禁从侧斜角对角切入，必须先正交踏上门口压力板格");
-        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertTrue(MobilityMath.RedstoneDoorPolicy
                 .shouldForbidDiagonalNearDoor(true, false, false, false),
                 "刚穿过门洞时严禁直接对角斜出刮碰门框");
-        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertTrue(MobilityMath.RedstoneDoorPolicy
                 .shouldForbidDiagonalNearDoor(false, false, true, false));
-        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertFalse(MobilityMath.RedstoneDoorPolicy
                 .shouldForbidDiagonalNearDoor(false, false, false, false));
 
         // 2. 踏板正中心驻留等待门扇真实打开契约
-        assertEquals(0.18D, com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.PRESSURE_PLATE_CENTER_RADIUS, 1e-6);
-        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertEquals(0.18D, MobilityMath.RedstoneDoorPolicy.PRESSURE_PLATE_CENTER_RADIUS, 1e-6);
+        assertTrue(MobilityMath.RedstoneDoorPolicy
                 .shouldHoldOnPlateUntilDoorOpens(false, true, 2, 14),
                 "门扇尚未同步打开前必须在压力板正中心驻留等待，绝不提前猛冲撞门");
-        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertFalse(MobilityMath.RedstoneDoorPolicy
                 .shouldHoldOnPlateUntilDoorOpens(true, true, 2, 14),
                 "门扇一旦打开立即放行沿正交中轴线直穿门洞");
 
         // 3. 复现真实存档超净间门禁坐标：防爆门 (360,4,-278)，外侧石压力板 (359,4,-278)，内侧无踏板但东侧墙面 (361,5,-277, meta=1 附着西墙 360,5,-277) 装有石按钮
-        com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind plate =
-                com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.PRESSURE_PLATE;
-        com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind button =
-                com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.BUTTON;
-        com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind lever =
-                com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.TriggerKind.LEVER;
+        MobilityMath.RedstoneDoorPolicy.TriggerKind plate =
+                MobilityMath.RedstoneDoorPolicy.TriggerKind.PRESSURE_PLATE;
+        MobilityMath.RedstoneDoorPolicy.TriggerKind button =
+                MobilityMath.RedstoneDoorPolicy.TriggerKind.BUTTON;
+        MobilityMath.RedstoneDoorPolicy.TriggerKind lever =
+                MobilityMath.RedstoneDoorPolicy.TriggerKind.LEVER;
 
         // 外侧 (359,4,-278) -> 门 (360,4,-278)：可踩外侧压力板进入
-        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertTrue(MobilityMath.RedstoneDoorPolicy
                 .isTriggerAccessibleFromApproachSide(360, 4, -278, 359, 4, -278, 359, 4, -278, plate, 0));
         // 内侧 (361,4,-278) -> 门 (360,4,-278)：隔着闭合门踩不到外侧 (359,4,-278) 的压力板！
-        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertFalse(MobilityMath.RedstoneDoorPolicy
                 .isTriggerAccessibleFromApproachSide(360, 4, -278, 361, 4, -278, 359, 4, -278, plate, 0),
                 "内侧出门时绝不能把门外侧的压力板误判为内侧可踩踏");
         // 内侧 (361,4,-278) -> 门 (360,4,-278)：可触及同在东侧的内壁石按钮 (361,5,-277, meta=1 -> 强充能门框 360,5,-277)！
-        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertTrue(MobilityMath.RedstoneDoorPolicy
                 .isTriggerAccessibleFromApproachSide(360, 4, -278, 361, 4, -278, 361, 5, -277, button, 1),
                 "内侧附着在门框墙壁上的石按钮必须被识别为合法同侧开门机关");
         // 外侧拉杆 (359,4,-277, meta=2 -> 附着东墙 360,4,-277) 对外侧可见，对内侧隔墙不可见
-        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertTrue(MobilityMath.RedstoneDoorPolicy
                 .isTriggerAccessibleFromApproachSide(360, 4, -278, 359, 4, -278, 359, 4, -277, lever, 2));
-        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertFalse(MobilityMath.RedstoneDoorPolicy
                 .isTriggerAccessibleFromApproachSide(360, 4, -278, 361, 4, -278, 359, 4, -277, lever, 2));
 
         // 4. 机关优先级：压力板 < 脉冲按钮（自动回弹保超净间 10000 洁净度） < 常驻拉杆
-        int pScore = com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.triggerPriorityScore(plate, 0.5D);
-        int bScore = com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.triggerPriorityScore(button, 1.2D);
-        int lScore = com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.triggerPriorityScore(lever, 1.0D);
+        int pScore = MobilityMath.RedstoneDoorPolicy.triggerPriorityScore(plate, 0.5D);
+        int bScore = MobilityMath.RedstoneDoorPolicy.triggerPriorityScore(button, 1.2D);
+        int lScore = MobilityMath.RedstoneDoorPolicy.triggerPriorityScore(lever, 1.0D);
         assertTrue(pScore < bScore && bScore < lScore);
 
         // 5. 复现直播截图 0.1875 薄门板夹心死区脱困：门位于 (360,4,-278) 且 lowerMeta=0（西边缘 x ∈ [360.0, 360.1875]），
         //    玩家卡在门格内部东侧 posX = 360.4875 时，碰撞箱 [360.1875, 360.7875] 位于东侧 {+1, 0}，
         //    必须仅认领东侧 (361,4,-278) 退步踏板或东侧 (361,5,-277) 按钮，绝不隔门认领西侧 (359,4,-278) 踏板或 (359,4,-277) 拉杆！
-        int[] sandwichSide = com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        int[] sandwichSide = MobilityMath.RedstoneDoorPolicy
                 .resolvePlayerSideOfClosedDoor(360, -278, 0, 360.4875D, -277.5D);
         assertArrayEquals(new int[]{1, 0}, sandwichSide, "posX=360.4875 位于西缘 0.1875 薄门板东侧，必须判定为东侧 {+1,0}");
-        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertTrue(MobilityMath.RedstoneDoorPolicy
                 .doesStepCrossClosedDoorSlab(360, -278, 0, 360.4875D, -277.5D, 359, -278),
                 "从门格东侧口袋迈向西侧 (359,4,-278) 必须判定为横穿闭合薄门板");
-        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertFalse(MobilityMath.RedstoneDoorPolicy
                 .doesStepCrossClosedDoorSlab(360, -278, 0, 360.4875D, -277.5D, 361, -278),
                 "从门格东侧口袋退回东侧 (361,4,-278) 不横穿薄门板，可直接退步重踩本侧压力板");
-        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertFalse(MobilityMath.RedstoneDoorPolicy
                 .isTriggerAccessibleFromApproachSide(360, 4, -278, 360, 4, -278, 359, 4, -278, plate, 0),
                 "严禁在未解析薄门板真实侧向时把门格坐标直接放行至对侧压力板");
         int approachX = 360 + sandwichSide[0];
         int approachZ = -278 + sandwichSide[1];
-        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertTrue(MobilityMath.RedstoneDoorPolicy
                 .isTriggerAccessibleFromApproachSide(360, 4, -278, approachX, 4, approachZ, 361, 4, -278, plate, 0));
-        assertTrue(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertTrue(MobilityMath.RedstoneDoorPolicy
                 .isTriggerAccessibleFromApproachSide(360, 4, -278, approachX, 4, approachZ, 361, 5, -277, button, 1));
-        assertFalse(com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertFalse(MobilityMath.RedstoneDoorPolicy
                 .isTriggerAccessibleFromApproachSide(360, 4, -278, approachX, 4, approachZ, 359, 4, -278, plate, 0));
         // 验证其余 3 种门朝向（北缘 1、东缘 2、南缘 3）的 0.1875 薄门板侧向判定对称性
-        assertArrayEquals(new int[]{0, 1}, com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertArrayEquals(new int[]{0, 1}, MobilityMath.RedstoneDoorPolicy
                 .resolvePlayerSideOfClosedDoor(10, 20, 1, 10.5D, 20.48D));
-        assertArrayEquals(new int[]{-1, 0}, com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertArrayEquals(new int[]{-1, 0}, MobilityMath.RedstoneDoorPolicy
                 .resolvePlayerSideOfClosedDoor(10, 20, 2, 10.52D, 20.5D));
-        assertArrayEquals(new int[]{0, -1}, com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy
+        assertArrayEquals(new int[]{0, -1}, MobilityMath.RedstoneDoorPolicy
                 .resolvePlayerSideOfClosedDoor(10, 20, 3, 10.5D, 20.52D));
 
         // 6. 验证范围交互目标（GoalGetToBlock / GoalNear）严禁以门洞格 (360,4,-278) 作为驻留终点，必须一气呵成穿出到门另一侧完整格！
-        com.gtnhrts.baritone.api.Goal getToCleanroomMachine =
-                com.gtnhrts.baritone.api.Goals.getToBlock(new BlockPos3(363, 4, -278));
+        Goal getToCleanroomMachine =
+                Goals.getToBlock(new BlockPos3(363, 4, -278));
         assertTrue(getToCleanroomMachine.isInGoal(360, 4, -278));
         assertFalse(getToCleanroomMachine.allowsStoppingInDoorwayAt(360, 4, -278),
                 "GoalGetToBlock 严禁允许玩家停在超净间防爆门门框格内");
-        assertTrue(com.gtnhrts.baritone.api.Goals.block(new BlockPos3(360, 4, -278))
+        assertTrue(Goals.block(new BlockPos3(360, 4, -278))
                 .allowsStoppingInDoorwayAt(360, 4, -278));
-        assertTrue(359.5D + com.gtnhrts.baritone.pathing.MobilityMath.RedstoneDoorPolicy.DOORWAY_EXIT_CLEAR_RADIUS + 0.30D < 360.0D,
+        assertTrue(359.5D + MobilityMath.RedstoneDoorPolicy.DOORWAY_EXIT_CLEAR_RADIUS + 0.30D < 360.0D,
                 "出口完整格中心 0.18m 出清半径保证 0.6m 宽玩家碰撞箱 100% 脱离门框 [360.0, 361.0]");
     }
 
@@ -5753,11 +5785,11 @@ class CraftReliabilityFixesTest {
     @Test
     void rainforestOakSaplingPrunesSelfLoopAndPinnedGtIronDustSmeltLocksExactVariant() {
         // 1. [FIX-067]：宽泛分类矿辞过滤与多合一树苗合成去自环
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("treeSapling"),
+        assertFalse(com.gtnhrts.production.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("treeSapling"),
                 "treeSapling 属于跨树种宽泛分类矿辞，严禁把抽屉内的普通橡树树苗误判为雨林橡树树苗");
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("logWood"));
-        assertFalse(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("plankWood"));
-        assertTrue(com.gtnhrts.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("dustIron"),
+        assertFalse(com.gtnhrts.production.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("logWood"));
+        assertFalse(com.gtnhrts.production.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("plankWood"));
+        assertTrue(com.gtnhrts.production.recipe.ItemKeyAdapter.MatchLogic.isSpecificMaterialOreTag("dustIron"),
                 "具体材质矿辞 dustIron 必须保持跨模组材质等价能力");
 
         ItemKey oakSapling = ItemKey.of("minecraft:sapling", 0, "橡树树苗");
@@ -5769,9 +5801,9 @@ class CraftReliabilityFixesTest {
         IngredientSpec saplingOreSpec = new IngredientSpec(
                 Arrays.asList(oakSapling, birchSapling, rainforestSapling), 6, false, false, -1, "treeSapling");
         IngredientSpec dyeSpec = IngredientSpec.consumed(yellowDye, 3);
-        assertFalse(com.gtnhrts.recipe.InGameRecipeSource.CraftingSelfLoopPolicy.isPureSingleIngredientReskin(
+        assertFalse(InGameRecipeSource.CraftingSelfLoopPolicy.isPureSingleIngredientReskin(
                 Arrays.asList(saplingOreSpec, dyeSpec), rainforestSapling, 2));
-        IngredientSpec prunedSaplings = com.gtnhrts.recipe.InGameRecipeSource.CraftingSelfLoopPolicy
+        IngredientSpec prunedSaplings = InGameRecipeSource.CraftingSelfLoopPolicy
                 .pruneSelfOutputFromSpec(saplingOreSpec, rainforestSapling);
         assertNotNull(prunedSaplings, "剥离雨林橡树树苗自身后仍保留橡树/白桦树苗候选，配方严禁被丢弃");
         assertFalse(prunedSaplings.accepts(rainforestSapling), "剥离后配料槽不得再接受产物自身，杜绝自依赖死循环");
@@ -5782,7 +5814,7 @@ class CraftReliabilityFixesTest {
                 new IngredientSpec(Arrays.asList(oakSapling, rainforestSapling), 1, false, false, -1, "treeSapling"),
                 IngredientSpec.consumed(yellowDye, 1),
                 null);
-        List<IngredientSpec> prunedGrid = com.gtnhrts.recipe.InGameRecipeSource.CraftingSelfLoopPolicy
+        List<IngredientSpec> prunedGrid = InGameRecipeSource.CraftingSelfLoopPolicy
                 .pruneSelfOutputFromGrid(grid9, rainforestSapling);
         assertNotNull(prunedGrid);
         assertFalse(prunedGrid.get(0).accepts(rainforestSapling));
@@ -5791,7 +5823,7 @@ class CraftReliabilityFixesTest {
         // 纯 1:1 单配料换皮配方（如 1x stencilTable -> 1x oakStencilTable）仍被准确识别并拦截
         IngredientSpec singleReskin = new IngredientSpec(
                 Arrays.asList(oakSapling, rainforestSapling), 1, false, false, -1, "treeSapling");
-        assertTrue(com.gtnhrts.recipe.InGameRecipeSource.CraftingSelfLoopPolicy.isPureSingleIngredientReskin(
+        assertTrue(InGameRecipeSource.CraftingSelfLoopPolicy.isPureSingleIngredientReskin(
                 Collections.singletonList(singleReskin), rainforestSapling, 1));
 
         // 2. [FIX-068]：NEI [R] 钉选「GT 铁粉 -> 铁锭」（哪怕矿辞首项是 EIO 铁粉，且玩家钉选自 vanilla:furnace 页签而基地仅有 GT 电炉）
@@ -5819,22 +5851,22 @@ class CraftReliabilityFixesTest {
                 Collections.emptyList(), false, ironIngot, 2, Collections.emptyList());
 
         // 模拟玩家在 NEI 原版熔炉页签将槽位聚焦在 GT 铁粉上并点击 [R]
-        List<com.gtnhrts.recipe.PinnedRecipeSpec.SlotInput> focusedCardSlots = Collections.singletonList(
-                new com.gtnhrts.recipe.PinnedRecipeSpec.SlotInput(Arrays.asList(gtIronDust, eioIronDust), 1));
-        String pinSpec = com.gtnhrts.recipe.PinnedRecipeSpec.encodeWithFocusedInputs(vanillaFurnaceDustStep, focusedCardSlots);
+        List<PinnedRecipeSpec.SlotInput> focusedCardSlots = Collections.singletonList(
+                new PinnedRecipeSpec.SlotInput(Arrays.asList(gtIronDust, eioIronDust), 1));
+        String pinSpec = PinnedRecipeSpec.encodeWithFocusedInputs(vanillaFurnaceDustStep, focusedCardSlots);
         assertTrue(pinSpec.contains("gregtech:gt.metaitem.01@2032"),
                 "聚焦 GT 铁粉编码的钉选签名必须锁定 gregtech:gt.metaitem.01@2032，而非首项 EIO 铁粉");
-        assertTrue(com.gtnhrts.recipe.PinnedRecipeSpec.matchesExactRecipe(vanillaFurnaceDustStep, pinSpec));
-        assertTrue(com.gtnhrts.recipe.PinnedRecipeSpec.matchesExactRecipe(gtElectricFurnaceDustStep, pinSpec),
+        assertTrue(PinnedRecipeSpec.matchesExactRecipe(vanillaFurnaceDustStep, pinSpec));
+        assertTrue(PinnedRecipeSpec.matchesExactRecipe(gtElectricFurnaceDustStep, pinSpec),
                 "vanilla:furnace 钉选必须兼容匹配基地内的 gt.recipe.furnace 电炉同输入配方");
-        assertFalse(com.gtnhrts.recipe.PinnedRecipeSpec.matchesExactRecipe(gtElectricFurnacePyriteStep, pinSpec),
+        assertFalse(PinnedRecipeSpec.matchesExactRecipe(gtElectricFurnacePyriteStep, pinSpec),
                 "严禁把烧制下界黄铁矿矿石的电炉配方误匹配为铁粉钉选配方");
 
         IRecipeSource ironSrc = target -> ironIngot.matches(target)
                 ? Arrays.asList(gtElectricFurnacePyriteStep, gtElectricFurnaceDustStep, vanillaFurnaceDustStep)
                 : Collections.emptyList();
         WorldStation lvElectricFurnace = new WorldStation(
-                new BlockPos3(2, 64, 0), com.gtnhrts.world.StationType.GT_SINGLEBLOCK,
+                new BlockPos3(2, 64, 0), StationType.GT_SINGLEBLOCK,
                 "gt.recipe.furnace", "基础电炉", 1, 200, -1);
         Map<String, String> pins = Collections.singletonMap(ironIngot.canonicalKey(), pinSpec);
 
@@ -5871,67 +5903,67 @@ class CraftReliabilityFixesTest {
     @Test
     void communityFeedbackStorageAutoOutputBinnieWhitelistMultiblockAndHopperPolicies() {
         // 1. [FIX-069]：独立世界流体储罐严格仅认 ExtraUtilities 铁桶鼓与 BuildCraft 流体储罐，100% 排除机器/锅炉/流体管道
-        assertTrue(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+        assertTrue(UnifiedStorageBridge.StandaloneFluidTankPolicy
                 .isStandaloneFluidTankClass("com.rwtema.extrautils.tileentity.TileEntityDrum"));
-        assertTrue(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+        assertTrue(UnifiedStorageBridge.StandaloneFluidTankPolicy
                 .isStandaloneFluidTankClass("buildcraft.factory.TileTank"));
-        assertTrue(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+        assertTrue(UnifiedStorageBridge.StandaloneFluidTankPolicy
                 .isBuildCraftColumnTankClass("buildcraft.factory.TileTank"));
-        assertFalse(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+        assertFalse(UnifiedStorageBridge.StandaloneFluidTankPolicy
                 .isBuildCraftColumnTankClass("com.rwtema.extrautils.tileentity.TileEntityDrum"));
-        assertFalse(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+        assertFalse(UnifiedStorageBridge.StandaloneFluidTankPolicy
                 .isStandaloneFluidTankClass("gregtech.api.metatileentity.BaseMetaTileEntity"));
-        assertFalse(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+        assertFalse(UnifiedStorageBridge.StandaloneFluidTankPolicy
                 .isStandaloneFluidTankClass("gregtech.api.metatileentity.BaseMetaPipeEntity"));
-        assertFalse(com.gtnhrts.compat.UnifiedStorageBridge.StandaloneFluidTankPolicy
+        assertFalse(UnifiedStorageBridge.StandaloneFluidTankPolicy
                 .isStandaloneFluidTankClass("mods.railcraft.common.blocks.machine.beta.TileEngineSteamHobby"));
 
         // 2. [FIX-070]：未注册产线的独立 GT 单方块开启物品自动输出（mItemTransfer）时，仅在停机、槽空、未达标且未重试时衔接相邻箱取货
-        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertTrue(MachineProcessAction.AutoOutputHarvestPolicy
                 .shouldHarvestAdjacentAutoOutputChest(true, false, false, 0, 4, false, true, false));
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertFalse(MachineProcessAction.AutoOutputHarvestPolicy
                 .shouldHarvestAdjacentAutoOutputChest(true, false, true, 0, 4, false, true, false),
                 "机器仍在运行中时不得提前中断切去开箱");
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertFalse(MachineProcessAction.AutoOutputHarvestPolicy
                 .shouldHarvestAdjacentAutoOutputChest(true, false, false, 0, 4, true, true, false),
                 "机器自身输出槽已有产物时应直接从机器输出槽提取");
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertFalse(MachineProcessAction.AutoOutputHarvestPolicy
                 .shouldHarvestAdjacentAutoOutputChest(true, true, false, 0, 4000, false, true, false),
                 "主产物为流体时严禁走物品缓存箱收货");
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertFalse(MachineProcessAction.AutoOutputHarvestPolicy
                 .shouldHarvestAdjacentAutoOutputChest(true, false, false, 0, 4, false, true, true),
                 "单次访问仅允许衔接检查一次相邻输出箱，防止空箱死循环");
         // [FIX-070 回归保护]：切换前往/打开相邻自动输出箱（ContainerChest）期间，严禁被 machineWindow 守护拦截误触发机器重开死循环！
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertFalse(MachineProcessAction.AutoOutputHarvestPolicy
                 .requiresOpenMachineWindow("WALK_AND_OPEN"));
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertFalse(MachineProcessAction.AutoOutputHarvestPolicy
                 .requiresOpenMachineWindow("AUTO_OUTPUT_CHEST_OPEN"),
                 "关闭机器 ModularContainer 前往相邻自动输出箱时严禁误判机器 GUI 意外关闭");
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertFalse(MachineProcessAction.AutoOutputHarvestPolicy
                 .requiresOpenMachineWindow("AUTO_OUTPUT_CHEST_COLLECT"),
                 "读取相邻自动输出箱 ContainerChest 时严禁因 open != machineWindow 被拦截重开机器");
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertFalse(MachineProcessAction.AutoOutputHarvestPolicy
                 .requiresOpenMachineWindow("CLOSING"));
-        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertTrue(MachineProcessAction.AutoOutputHarvestPolicy
                 .requiresOpenMachineWindow("CONFIGURE_CIRCUIT"));
-        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertTrue(MachineProcessAction.AutoOutputHarvestPolicy
                 .requiresOpenMachineWindow("INSERT_INPUTS"));
-        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertTrue(MachineProcessAction.AutoOutputHarvestPolicy
                 .requiresOpenMachineWindow("WAIT_AND_COLLECT"));
-        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertTrue(MachineProcessAction.AutoOutputHarvestPolicy
                 .requiresOpenMachineWindow("RETRIEVE_AND_CLEANUP"));
         // 电子激发处理器等装有非消耗透镜/模具的单方块从相邻箱收齐产物后，必须重开机器进入 RETRIEVE_AND_CLEANUP 取回透镜；无催化剂则直接关窗完成
-        assertTrue(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertTrue(MachineProcessAction.AutoOutputHarvestPolicy
                 .shouldReopenMachineAfterAutoOutputHarvest(true, false, false, false, true),
                 "已装非消耗透镜/模具的机器在相邻箱收齐成品后必须折返重开机器收回透镜");
         assertEquals("RETRIEVE_AND_CLEANUP",
-                com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                MachineProcessAction.AutoOutputHarvestPolicy
                         .resolveResumePhaseAfterAutoOutputHarvest(true));
-        assertFalse(com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+        assertFalse(MachineProcessAction.AutoOutputHarvestPolicy
                 .shouldReopenMachineAfterAutoOutputHarvest(true, true, false, false, false),
                 "无非消耗催化剂且已收齐成品时应直接关窗完成，不产生多余机器重开");
         assertEquals("WAIT_AND_COLLECT",
-                com.gtnhrts.execution.actions.MachineProcessAction.AutoOutputHarvestPolicy
+                MachineProcessAction.AutoOutputHarvestPolicy
                         .resolveResumePhaseAfterAutoOutputHarvest(false));
 
         // 3. [FIX-071]：林业 Binnie 8 页 400 格钻石组合箱（ContainerCraftGUI）绕过单页 Shift 限制走 clickType=0 跨页直搬
@@ -5951,61 +5983,61 @@ class CraftReliabilityFixesTest {
         BlockPos3 feet = new BlockPos3(0, 64, 0);
         BlockPos3 baseFurnace = new BlockPos3(3, 64, 3);
         BlockPos3 dungeonFurnace = new BlockPos3(10, 50, 10);
-        assertFalse(com.gtnhrts.world.StorageAccessConfig.evaluateStationAccess(
-                dungeonFurnace, feet, 64, 32, com.gtnhrts.world.StorageAccessConfig.StorageFilterMode.WHITELIST,
+        assertFalse(StorageAccessConfig.evaluateStationAccess(
+                dungeonFurnace, feet, 64, 32, StorageAccessConfig.StorageFilterMode.WHITELIST,
                 false, false, true, true, false),
                 "WHITELIST 模式下未列入白名单的地牢熔炉与野生机器必须 100% 屏蔽");
-        assertTrue(com.gtnhrts.world.StorageAccessConfig.evaluateStationAccess(
-                baseFurnace, feet, 64, 32, com.gtnhrts.world.StorageAccessConfig.StorageFilterMode.WHITELIST,
+        assertTrue(StorageAccessConfig.evaluateStationAccess(
+                baseFurnace, feet, 64, 32, StorageAccessConfig.StorageFilterMode.WHITELIST,
                 true, false, true, true, false));
-        assertFalse(com.gtnhrts.world.StorageAccessConfig.evaluateStationAccess(
-                baseFurnace, feet, 64, 32, com.gtnhrts.world.StorageAccessConfig.StorageFilterMode.WHITELIST,
+        assertFalse(StorageAccessConfig.evaluateStationAccess(
+                baseFurnace, feet, 64, 32, StorageAccessConfig.StorageFilterMode.WHITELIST,
                 true, true, true, true, false),
                 "黑名单必须拥有最高否决权：即便工位落在白名单区域内，只要被拉黑也一律禁用");
-        assertFalse(com.gtnhrts.world.StorageAccessConfig.evaluateStorageAccess(
-                baseFurnace, feet, 64, 32, com.gtnhrts.world.StorageAccessConfig.StorageFilterMode.WHITELIST,
+        assertFalse(StorageAccessConfig.evaluateStorageAccess(
+                baseFurnace, feet, 64, 32, StorageAccessConfig.StorageFilterMode.WHITELIST,
                 true, true, true, true, false, true),
                 "存储容器在 WHITELIST 模式下若同时命中黑名单，黑名单同样必须优先否决");
 
         // 5. [FIX-073]：多方块共墙/紧邻放置防串台（有直接引用时跳过 BFS 收仓；3x4x3 工业高炉定向包络盒排除紧贴隔壁的总线）
-        assertFalse(com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(true),
+        assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(true),
                 "已成型控制器直接携带非空仓室列表时严禁再通过连通外壳 BFS 吞并隔壁多方块总线");
-        assertTrue(com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(false));
+        assertTrue(GtMachineInspector.MultiblockEnvelopePolicy.shouldCollectHatchesViaBfs(false));
         // 工业高炉控制器在 (332, 4, -274)，正面朝北 (0,0,-1) -> 背侧腹地朝南 (backX=0, backZ=+1)，真实 3x4x3 范围为 X∈[331,333], Y∈[4,7], Z∈[-274,-272]
-        int[] ebfBounds = com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.computeEnvelopeBounds(
+        int[] ebfBounds = GtMachineInspector.MultiblockEnvelopePolicy.computeEnvelopeBounds(
                 332, 4, -274, 0, 1, "MTEElectricBlastFurnace", "gt.recipe.blastfurnace");
-        assertTrue(com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 333, 4, -273));
-        assertFalse(com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 334, 4, -274),
+        assertTrue(GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 333, 4, -273));
+        assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 334, 4, -274),
                 "紧贴高炉东侧外壁 (X=334) 的隔壁多方块输入/输出总线必须被 3x4x3 定向包络盒严格排除");
-        assertFalse(com.gtnhrts.world.GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 332, 4, -275),
+        assertFalse(GtMachineInspector.MultiblockEnvelopePolicy.isWithinEnvelope(ebfBounds, 332, 4, -275),
                 "控制器正前方外部坐标 (Z=-275) 不属于高炉结构包络");
 
         // 6. [FIX-074]：漏斗/熔炉/导管自动化缓存箱识别与同仓房同类物品自动归箱亲和度优先
         // 箱子在 (10, 65, 10)：正下方 (10, 64, 10) 的漏斗抽箱子，上方 (10, 66, 10) 朝下 (meta=0) 的漏斗灌箱子，西侧 (9, 65, 10) 朝东 (meta=5) 的漏斗灌箱子
-        assertTrue(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+        assertTrue(StationRegistry.AutomationBufferChestPolicy
                 .isHopperBoundToChest(10, 65, 10, 10, 64, 10, 0));
-        assertTrue(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+        assertTrue(StationRegistry.AutomationBufferChestPolicy
                 .isHopperBoundToChest(10, 65, 10, 10, 66, 10, 0));
-        assertTrue(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+        assertTrue(StationRegistry.AutomationBufferChestPolicy
                 .isHopperBoundToChest(10, 65, 10, 9, 65, 10, 5));
         // 西侧 (9, 65, 10) 但朝北 (meta=2) 指向别处的漏斗未与该箱绑定
-        assertFalse(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+        assertFalse(StationRegistry.AutomationBufferChestPolicy
                 .isHopperBoundToChest(10, 65, 10, 9, 65, 10, 2));
-        assertTrue(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+        assertTrue(StationRegistry.AutomationBufferChestPolicy
                 .isAutomatedMachineOrPipeNeighborClass("net.minecraft.tileentity.TileEntityFurnace"));
-        assertTrue(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+        assertTrue(StationRegistry.AutomationBufferChestPolicy
                 .isAutomatedMachineOrPipeNeighborClass("crazypants.enderio.conduit.TileConduitBundle"));
-        assertFalse(com.gtnhrts.world.StationRegistry.AutomationBufferChestPolicy
+        assertFalse(StationRegistry.AutomationBufferChestPolicy
                 .isAutomatedMachineOrPipeNeighborClass("tconstruct.tools.logic.CraftingStationLogic"),
                 "匠魂工作站旁紧贴的普通材料箱必须允许正常存入，不得误判为自动化机器缓存箱");
 
         // 同仓房（距离差 <= 6 格）内：距离稍远 3 格但已存有 2 种待归仓同类物品的箱子，必须优先于脚边空杂物箱被选中
         BlockPos3 nearEmptyChest = new BlockPos3(2, 64, 0);
         BlockPos3 sortedRoomChest = new BlockPos3(5, 64, 0);
-        BlockPos3 chosenDeposit = com.gtnhrts.world.StationRegistry.StorageSelector.selectBestDeposit(
+        BlockPos3 chosenDeposit = StationRegistry.StorageSelector.selectBestDeposit(
                 Arrays.asList(
-                        new com.gtnhrts.world.StationRegistry.StorageSelector.DepositCandidate(nearEmptyChest, 27, 0),
-                        new com.gtnhrts.world.StationRegistry.StorageSelector.DepositCandidate(sortedRoomChest, 18, 2)),
+                        new StationRegistry.StorageSelector.DepositCandidate(nearEmptyChest, 27, 0),
+                        new StationRegistry.StorageSelector.DepositCandidate(sortedRoomChest, 18, 2)),
                 new BlockPos3(0, 64, 0), 4);
         assertEquals(sortedRoomChest, chosenDeposit,
                 "同仓房 6 格半径内应优先选已包含同类物品的分类箱以实现自动归类堆叠");

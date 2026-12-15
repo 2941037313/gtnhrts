@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 
 $ErrorActionPreference = 'Stop'
@@ -11,9 +11,14 @@ try {
     try {
         $versionPath = Join-Path $PSScriptRoot 'VERSION'
         $current = [version]([IO.File]::ReadAllText($versionPath).Trim())
-        # 保留主版本、次版本和补丁版本，每次交付只增加第四段。
-        $revision = [Math]::Max(0, $current.Revision) + 1
-        $next = [version]::new($current.Major, $current.Minor, $current.Build, $revision).ToString()
+        # 新系列首包使用三段版本号，之后按第四段递增。VERSION 只记录成功交付的包。
+        $series = [version]'0.1.7'
+        if ($current -lt $series) {
+            $next = $series.ToString()
+        } else {
+            $revision = [Math]::Max(0, $current.Revision) + 1
+            $next = [version]::new($current.Major, $current.Minor, $current.Build, $revision).ToString()
+        }
 
         & .\gradlew.bat "-PrtsPackageVersion=$next" reobfJar --console=plain
         if ($LASTEXITCODE -ne 0) { throw "Gradle failed to package $next (exit $LASTEXITCODE)" }

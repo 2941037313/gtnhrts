@@ -2,8 +2,9 @@ package com.gtnhrts.features.crops;
 
 import com.gtnhrts.GtnhRtsMod;
 import com.gtnhrts.client.RtsI18n;
-import com.gtnhrts.recipe.ItemKey;
-import com.gtnhrts.recipe.ItemKeyAdapter;
+import com.gtnhrts.production.recipe.ItemKey;
+import com.gtnhrts.production.recipe.ItemKeyAdapter;
+import com.gtnhrts.world.BlockPos3;
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.item.ItemStack;
@@ -430,7 +431,7 @@ public final class CropsNhRegistryBridge {
     }
 
     /** 读取包含实时 {@code canBreed} / {@code canCross} 繁育阈值在内的完整地块状态。 */
-    public static CropsNhPlanner.CropPlotState readPlotState(com.gtnhrts.baritone.api.BlockPos3 pos, TileEntity te) {
+    public static CropsNhPlanner.CropPlotState readPlotState(BlockPos3 pos, TileEntity te) {
         if (!isCropStickTile(te)) return null;
         try {
             boolean weed = Boolean.TRUE.equals(mTileHasWeed.invoke(te));
@@ -685,7 +686,7 @@ public final class CropsNhRegistryBridge {
                     Collections.unmodifiableMap(rawDetByOutNorm));
             cacheSnapshot = snap;
             long elapsed = System.currentTimeMillis() - t0;
-            com.gtnhrts.core.ClientWarmupManager.logPerf("crops_registry_cache", elapsed,
+            com.gtnhrts.client.lifecycle.ClientWarmupManager.logPerf("crops_registry_cache", elapsed,
                     "crops=" + records.size() + ", mutations=" + detMuts.size() + ", pools=" + pools.size());
             return snap;
         }

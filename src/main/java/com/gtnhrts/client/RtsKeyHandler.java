@@ -1,11 +1,13 @@
 package com.gtnhrts.client;
 
 import com.gtnhrts.RtsConfig;
-import com.gtnhrts.execution.TaskManager;
+import com.gtnhrts.building.projection.DemolitionManager;
+import com.gtnhrts.building.projection.ProjectionManager;
+import com.gtnhrts.building.topdown.client.bootstrap.ClientKeyMappings;
+import com.gtnhrts.building.topdown.client.controller.ClientRtsController;
+import com.gtnhrts.production.execution.TaskManager;
 import com.gtnhrts.ui.island.MuoniumIslandBridge;
 import com.gtnhrts.ui.screen.LiquidCommanderScreen;
-import com.rtsbuilding.rtsbuilding.client.bootstrap.ClientKeyMappings;
-import com.rtsbuilding.rtsbuilding.client.controller.ClientRtsController;
 import cpw.mods.fml.client.registry.ClientRegistry;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.InputEvent;
@@ -94,10 +96,10 @@ public final class RtsKeyHandler {
         if (KEY_STOP_ALL.isPressed()) {
             // 修复 Bug #15：F6 / KEY_STOP_ALL 切换「暂停 <-> 继续」（按 Shift+F6 执行紧急硬停止/取消！）
             if (net.minecraft.client.gui.GuiScreen.isShiftKeyDown()) {
-                boolean hasQueuedBuildOrDemo = (com.gtnhrts.projection.ProjectionManager.get().isAutoBuildEnabled()
-                        && !com.gtnhrts.projection.ProjectionManager.get().isEmpty())
-                        || (com.gtnhrts.projection.DemolitionManager.get().isAutoDemolishEnabled()
-                        && !com.gtnhrts.projection.DemolitionManager.get().isEmpty());
+                boolean hasQueuedBuildOrDemo = (ProjectionManager.get().isAutoBuildEnabled()
+                        && !ProjectionManager.get().isEmpty())
+                        || (DemolitionManager.get().isAutoDemolishEnabled()
+                        && !DemolitionManager.get().isEmpty());
                 if (TaskManager.get().isAutoControlActive()
                         || TaskManager.get().hasPausedOrSuspendedJob()
                         || hasQueuedBuildOrDemo) {
